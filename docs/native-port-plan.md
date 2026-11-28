@@ -87,6 +87,29 @@ patrol run and 32 in orbit that never executed before. The 160x90 target is not 
 engine binds a 20x45 target at that address and samples it as 160x90, so how it is written is still
 open.
 
+What recording at the call needs (the contracts in the way, in the order they get replaced):
+
+1. **Constants.** The engine sets constant buffers through Sony's constant update engine (CUE, the
+   `00f8b...` library calls hooked as `s_set_cbs` and friends). Some draws read constants that live in
+   the console's constant-engine RAM, whose final contents are known only when the list is submitted
+   (`LateCb`, filled by `fill_late` at submission from the constant-engine state carried across lists
+   in submission order). A draw cannot be recorded at its call while its constants are only decided
+   at submission. Native: the CUE calls write native upload memory at the call, the shader reads its
+   constants from there, and the constant-engine state and late filling are deleted.
+2. **The context's command buffer.** `cmdlist_begin` (`007dcce0`) and `cmdlist_begin_inherit`
+   (`007dd6a0`) start a Vulkan command buffer for the context (an inheriting worker list starts in the
+   render view's snapshot state); `cmdlist_end` (`007dcec0`) ends it and queues it; `device_submit_queued`
+   (`007dd060`) submits in the engine's order. The main context is used by four threads in turn (the
+   engine serialises them), so the command buffer belongs to the context, not to a thread.
+3. **Set targets and draw.** `set_render_targets` (`007dfd10`), `bind_single_rt`, `restore_viewport_and_targets`
+   begin dynamic rendering with the targets' own images; the setters (shaders, textures, samplers,
+   streams, index buffer, presets) update the context's native state; `draw` records `vkCmdDraw*` with
+   the pipeline and descriptors resolved from that state. The draw capture, draw records,
+   `record_list`, pre-pass, resolve and the renderer lock on the draw path are then deleted.
+4. **Synchronisation.** `gpu_flush_wait` (`007e03a0`), the waits after clears, copies and dispatches,
+   `decompress_target` (`007e2000`), `resolve_depth` (`007e08a0`) and `unbind_texture_everywhere`
+   (`007e1510`) become barriers; hazard inference and feedback snapshots are deleted.
+
 Already native and kept: textures and buffers owned by engine objects, render states, target images made
 at record fill, per-thread recording infrastructure, submission grouping.
 
