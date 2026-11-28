@@ -248,6 +248,14 @@ an interval between `set_render_targets` calls on a context, or the set of worke
 the same snapshot; the render graph identifies passes that way and gives each draw its pass, so one
 pass's lists, recorded on different threads, share one plan (barriers, one read-while-write copy).
 
+Measured with each draw carrying its pass (`Draw::pass`; hooks on `007dfd10`, `007e0240`, `007e0430`
+and the inherit): about 174 passes a frame in Earth patrol, and 99.4-99.8% of them are recorded in
+a single list (at most 2). Each worker list inherits its own snapshot. So a pass already maps to one
+list, and the per-list snapshot copy is already one copy per pass: there is no duplicated
+read-while-write copy to remove. What the graph still changes is when the decisions are made: the
+targets, barriers and copies of a pass are known from its binding (and, for worker lists, the
+snapshot) before its draws are recorded, instead of being worked out run by run under the lock.
+
 Still to do in this stage: measure on the Arc (lavapipe on two cores cannot show lock wait
 reliably); two recording stalls of 130-145 ms without new shaders or pipelines, not yet explained.
 

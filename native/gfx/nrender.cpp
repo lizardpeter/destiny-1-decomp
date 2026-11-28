@@ -1188,6 +1188,9 @@ struct Renderer {
         std::unique_lock lk(shared_targets_m);
         shared_targets[hash_bytes(t, 32)] = st;
     }
+    std::mutex pass_stats_m;
+    std::unordered_map<uint64_t, uint32_t> pass_lists;  // engine pass -> lists that drew in it (this interval)
+    uint64_t pass_draws = 0;
     std::atomic<uint64_t> lr_pre_free{0}, lr_fb_locked{0};  // (runs whose feedback check needed the lock)  // (the pre-pass's texture views, resolved without the lock)
     std::atomic<uint64_t> lr_phase[7]{};  // locked: pre-pass, targets, feedback, resolve, pass begin; unlocked: draws; locked: end
     bool record_list(const std::vector<Draw*>& items, uint32_t& handle, std::vector<LateCb>& late);
@@ -5735,6 +5738,21 @@ bool Renderer::record_list(const std::vector<Draw*>& items, uint32_t& handle, st
     tr = &R;
     struct Restore { Recorder* p; ~Restore() { tr = p; } } restore{prev_tr};
     const uint64_t t_start = now_ns();
+    {   // how the engine's passes spread over lists (render graph: one plan per pass)
+        static thread_local std::vector<uint64_t> seen;
+        seen.clear();
+        size_t draws = 0;
+        for (const Draw* d : items)
+            if (d->kind == Draw::Indexed || d->kind == Draw::Auto) {
+                ++draws;
+                if (d->pass && std::find(seen.begin(), seen.end(), d->pass) == seen.end()) seen.push_back(d->pass);
+            }
+        if (!seen.empty()) {
+            std::lock_guard pl(pass_stats_m);
+            for (uint64_t p : seen) ++pass_lists[p];
+            pass_draws += draws;
+        }
+    }
     std::unique_lock lk(m, std::defer_lock);
     uint64_t waited = 0;
     auto relock = [&] {
@@ -7237,6 +7255,15 @@ void print_stats() {
             (unsigned long long)g->resident_descriptor_hits,(unsigned long long)g->readback_unused_skipped,
             double(g->ring_worker_reserved)/1048576.0,double(g->ring_worker_payload)/1048576.0);
         g->resident_descriptor_hits=g->readback_unused_skipped=g->ring_worker_reserved=g->ring_worker_payload=0;
+        {
+            std::lock_guard pl(g->pass_stats_m);
+            size_t multi = 0, most = 0;
+            for (auto& [p, n] : g->pass_lists) multi += n > 1, most = std::max<size_t>(most, n);
+            const double fr2 = double(std::max<uint64_t>(1, s.frames - s.t_frames));
+            log("native renderer: engine passes: %.0f per frame, %.1f%% recorded in several lists (at most %zu lists)",
+                double(g->pass_lists.size()) / fr2, g->pass_lists.empty() ? 0.0 : 100.0 * double(multi) / double(g->pass_lists.size()), most);
+            g->pass_lists.clear(), g->pass_draws = 0;
+        }
         log("native renderer: render-target records: %llu filled (%llu new images), %llu released, %zu known; "
             "targets first made at a draw %llu",
             (unsigned long long)g->rec_fills, (unsigned long long)g->rec_made, (unsigned long long)g->rec_releases,

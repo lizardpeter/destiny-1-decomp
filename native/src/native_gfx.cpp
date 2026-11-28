@@ -415,7 +415,7 @@ ng::Draw* alloc_draw() {
     if (cache.empty()) return new ng::Draw;
     ng::Draw* d = cache.back();
     cache.pop_back();
-    d->kind = ng::Draw::Auto, d->prim = 4, d->index32 = 0, d->clear_flags = 0, d->state = 0;
+    d->kind = ng::Draw::Auto, d->prim = 4, d->index32 = 0, d->clear_flags = 0, d->state = 0, d->pass = 0;
     d->count = 0, d->instances = 1, d->index_addr = 0, d->order = 0, d->seq = 0, d->frame = 0, d->caller = 0;
     d->vs = d->ps = nullptr, d->num_vb = 0;
     d->dma_src_spans.clear();d->dma_dst_spans.clear();d->dma_checked=false;
@@ -1610,7 +1610,11 @@ constexpr int kMaxCtx = 16;
 std::atomic<uint64_t> g_devs[kMaxCtx];
 std::atomic<int> g_ndevs{0};
 std::mutex g_devs_m;
-struct Ctx { std::atomic<List*> cur{nullptr}; };
+// pass: the engine pass the context draws in now. A new one begins at every target binding
+// (set_render_targets, bind_single_rt, restore_viewport_and_targets); a worker list that inherits
+// a render view's state snapshot joins the pass of every other list inheriting that snapshot in
+// this frame (docs/draw-interface.md).
+struct Ctx { std::atomic<List*> cur{nullptr}; std::atomic<uint64_t> pass{0}; };
 Ctx g_ctx[kMaxCtx];
 std::atomic<uint64_t> g_lists_made{0}, g_lists_run{0}, g_orphans{0};
 
@@ -1662,7 +1666,12 @@ void clear_current(uint64_t dev, List* list) {
     if (c >= 0) g_ctx[c].cur.compare_exchange_strong(list, nullptr);
 }
 
+std::atomic<uint64_t> g_pass_serial{0};
+void new_pass(uint64_t dev) {
+    if (const int c = ctx_of_dev(dev); c >= 0) g_ctx[c].pass.store(++g_pass_serial, std::memory_order_relaxed);
+}
 void add(int c, ng::Draw* d) {
+    if (c >= 0) d->pass = g_ctx[c].pass.load(std::memory_order_relaxed);
     if (List* l = list_of(c)) l->items.push_back({d, {}});
     else nr::release_draw(d);
 }
@@ -1673,10 +1682,28 @@ uint64_t native_begin(uint64_t dev);
 D1_SYSV uint64_t h_begin(uint64_t dev) {
     return native_begin(dev);
 }
+std::mutex g_inherit_m;
+std::unordered_map<uint64_t, uint64_t> g_inherit_pass;  // (snapshot, frame) -> pass
+uint64_t g_inherit_frame = 0;
 D1_SYSV void h_begin_inherit(uint64_t dev, uint64_t rec, uint64_t a, uint64_t saved) {
     o_begin_inherit(dev, rec, a, saved);
     begin_list(dev);
+    if (const int c = ctx_of_dev(dev); c >= 0) {
+        const uint64_t frame = gpu_flip_count();
+        std::lock_guard lk(g_inherit_m);
+        if (frame != g_inherit_frame) g_inherit_pass.clear(), g_inherit_frame = frame;
+        auto [it, added] = g_inherit_pass.try_emplace(saved, 0);
+        if (added) it->second = ++g_pass_serial;
+        g_ctx[c].pass.store(it->second, std::memory_order_relaxed);
+    }
 }
+using SetTargetsFn = D1_SYSV void (*)(uint64_t, uint64_t);
+SetTargetsFn o_set_targets, o_bind_single_rt;
+using DevFn = D1_SYSV void (*)(uint64_t);
+DevFn o_restore_targets;
+D1_SYSV void h_set_targets(uint64_t dev, uint64_t set) { o_set_targets(dev, set); new_pass(dev); }
+D1_SYSV void h_bind_single_rt(uint64_t dev, uint64_t rt) { o_bind_single_rt(dev, rt); new_pass(dev); }
+D1_SYSV void h_restore_targets(uint64_t dev) { o_restore_targets(dev); new_pass(dev); }
 template<class T> void put_field(uint64_t base,uint64_t offset,T value) {
     std::memcpy(reinterpret_cast<void*>(base+offset),&value,sizeof value);
 }
@@ -2245,6 +2272,9 @@ bool install() {
     rep(0x7DB810,reinterpret_cast<const void*>(&h_record_segment));
     rep(0x7DCCE0,reinterpret_cast<const void*>(&h_begin));
     ok &= hook(0x7DD6A0, &h_begin_inherit, o_begin_inherit, "cmdlist_begin_inherit");
+    ok &= hook(0x7DFD10, &h_set_targets, o_set_targets, "set_render_targets");
+    ok &= hook(0x7E0240, &h_bind_single_rt, o_bind_single_rt, "bind_single_rt");
+    ok &= hook(0x7E0430, &h_restore_targets, o_restore_targets, "restore_viewport_and_targets");
     rep(0x7DCEC0,reinterpret_cast<const void*>(&h_end));
     rep(0x7DE950,reinterpret_cast<const void*>(&h_end_submit));
     rep(0x7DD060,reinterpret_cast<const void*>(&h_drain));

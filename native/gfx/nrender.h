@@ -99,6 +99,7 @@ struct Draw {
     bool samples_target = false;          // true if any active texture slot references a render target
     // registers
     uint32_t state = 0;         // RenderState id (render_state)
+    uint64_t pass = 0;          // the engine pass it belongs to (one target binding, or one inherited snapshot)
     uint32_t stencil_ref = 0;   // DB_STENCILREFMASK: test value, test mask, write mask, op value
     float poly_offset = 0, poly_scale = 0;
     int32_t vp[4] = {};         // x, y, w, h
