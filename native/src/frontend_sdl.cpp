@@ -21,6 +21,11 @@
 #include "pc_frontend.h"
 #include "../gfx/nrender.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#include <dwmapi.h>
+#endif
+
 namespace d1 {
 void log(const char* fmt, ...);
 void hooks_request_launch();
@@ -536,6 +541,18 @@ bool open(int width, int height, bool fullscreen) {
         g_window = nullptr;
         return false;
     }
+#ifdef _WIN32
+    // Windows 11 rounds a window's corners, which cuts the game image at the bottom corners in
+    // windowed mode (the title bar has the top ones); a game window keeps its corners square,
+    // with a dark title bar. (Windows 10 ignores both attributes.)
+    if (h.type == Handles::kWin32) {
+        const HWND hwnd = reinterpret_cast<HWND>(h.window);
+        const DWORD square = 1;  // DWMWCP_DONOTROUND
+        DwmSetWindowAttribute(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &square, sizeof square);
+        const BOOL dark = TRUE;
+        DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
+    }
+#endif
     update_drawable_size();
     open_first_controller();
     d1::log("window: %s, %ux%u", h.type == Handles::kWin32 ? "Windows" : "X11", g_w.load(), g_h.load());

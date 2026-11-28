@@ -73,7 +73,7 @@ add_executable(d1-native
 if(WIN32)
   target_sources(d1-native PRIVATE src/os_win.cpp win/d1-native.rc)
   # One self-contained .exe: C/C++ runtime and winpthreads linked in statically.
-  target_link_libraries(d1-native PRIVATE ws2_32 winmm -static)
+  target_link_libraries(d1-native PRIVATE ws2_32 winmm dwmapi -static)
   target_compile_definitions(d1-native PRIVATE _FILE_OFFSET_BITS=64 _WIN32_WINNT=0x0A00 WINVER=0x0A00)
 else()
   target_sources(d1-native PRIVATE src/os_posix.cpp)

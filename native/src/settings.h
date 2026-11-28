@@ -26,7 +26,7 @@ struct Settings {
     // window
     int window_width = 1280;
     int window_height = 720;
-    bool fullscreen = false;
+    bool fullscreen = true;
     // "on" (vsync, Fifo), "off" (Mailbox: no vsync wait, no tearing), "off-tearing" (Immediate)
     std::string vsync = "off-tearing";
     // stats overlay (FPS, resolutions, v-sync, GPU) shown at start; F3 toggles it in game

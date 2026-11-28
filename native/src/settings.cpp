@@ -33,10 +33,11 @@ backend = local                # [D1_BACKEND]
 # console), e.g. 2560x1440 or 3840x2160. Not an upscale: every render target is this size.
 render_resolution = 1920x1080  # [D1_RENDER_RESOLUTION=2560x1440]
 
-# Window size in pixels and fullscreen (F11 or Alt+Enter toggles while running).
+# Fullscreen (borderless, the desktop's resolution) or a window of the size below; F11 or
+# Alt+Enter toggles while running.
 window_width = 1280            # [D1_WINDOW_SIZE=1920x1080]
 window_height = 720
-fullscreen = false             # [D1_FULLSCREEN=1]
+fullscreen = true              # [D1_FULLSCREEN=0]
 
 # V-sync: on | off | off-tearing
 #   on          wait for the display refresh (smoothest, adds latency)
