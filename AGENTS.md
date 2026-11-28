@@ -87,8 +87,17 @@ runs it.
 fix a bug in `src/`. **Everything worth fixing goes in `records/bugs.tsv`**: columns id (`B` + 4 digits),
 build, va, function, source, kind, priority, description, evidence, enhanced (`planned`, `fixed <patch id>`
 or `keep`). Kinds: `security`, `crash`, `hang`, `logic`, `ub`, `robustness`, `limit`, `precision`,
-`performance`, `quality`. `enhanced/` and `records/patches.tsv` are created with the first change to
-reconstructed code.
+`performance`, `quality`.
+
+**Every change to the original game's code is a row in `records/patches.tsv`**: id (`P` + 4 digits),
+build, functions, kind (`bugfix`, `security`, `modernize`, `feature`, `quality`), form (hook, replacement,
+byte or data patch), description, test, state. Replacing the PS4 itself (system software, GPU, files,
+network, window and devices) is platform work in `native/` and is not a patch; changing what Destiny's
+own code does is. Changes made so far live as hooks and byte patches in `native/src/hooks.cpp`, with
+no faithful source behind them yet. Each one moves to `enhanced/` (an override of a verified `src/`
+function, created with the first one) as the decomp reaches it; patches that exist only for offline
+play belong with the backend's stand-in for the servers. Research and test switches are listed too,
+marked as such.
 
 ## Addresses
 
