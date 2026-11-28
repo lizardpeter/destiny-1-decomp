@@ -101,6 +101,15 @@ What recording at the call needs (the contracts in the way, in the order they ge
    rely on constant bindings carried across lists in submission order (set in one list, read by a
    draw in another); the native version has to reproduce where they come from (most likely the
    main context's bindings at the moment a worker list inherits its state) before late filling can go.
+   All of them are one binding: vertex and pixel constant slot 13 (the slot comes from the shader's
+   metadata, `+0x90` VS / `+0x120` PS), 64 bytes, read by worker lists. It is a render view's screen
+   constants, written by `0081fb90` (and the similar `00820330` / `00820480`) from the view's
+   parameters at `+0x1010` and bound once per view on the context that sets the view up. The binding
+   in effect when the worker list began matches the submission-order value 47% of the time, and the
+   draw's own context's binding 4%: several views are set up one after another before their worker
+   lists run, so neither "now" nor "at begin" is the view's binding. Native: the view's constant block
+   belongs to the render view; a worker list that inherits a view's snapshot (`+0xC18`) binds that
+   view's block. Still to find: where the snapshot is saved, to tie the block to it.
 2. **The context's command buffer.** `cmdlist_begin` (`007dcce0`) and `cmdlist_begin_inherit`
    (`007dd6a0`) start a Vulkan command buffer for the context (an inheriting worker list starts in the
    render view's snapshot state); `cmdlist_end` (`007dcec0`) ends it and queues it; `device_submit_queued`
