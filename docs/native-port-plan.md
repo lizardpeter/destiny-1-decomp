@@ -96,6 +96,11 @@ What recording at the call needs (the contracts in the way, in the order they ge
    in submission order). A draw cannot be recorded at its call while its constants are only decided
    at submission. Native: the CUE calls write native upload memory at the call, the shader reads its
    constants from there, and the constant-engine state and late filling are deleted.
+   Measured in Earth patrol: about 4,400 late constant buffers in a run (about 3 a frame), and 96% of
+   them differ from the binding the draw's own context had when the draw was made. So the engine does
+   rely on constant bindings carried across lists in submission order (set in one list, read by a
+   draw in another); the native version has to reproduce where they come from (most likely the
+   main context's bindings at the moment a worker list inherits its state) before late filling can go.
 2. **The context's command buffer.** `cmdlist_begin` (`007dcce0`) and `cmdlist_begin_inherit`
    (`007dd6a0`) start a Vulkan command buffer for the context (an inheriting worker list starts in the
    render view's snapshot state); `cmdlist_end` (`007dcec0`) ends it and queues it; `device_submit_queued`
