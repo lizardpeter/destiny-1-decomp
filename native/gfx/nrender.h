@@ -157,6 +157,10 @@ void native_buffer_event(uint64_t obj, uint64_t res, uint64_t base, uint64_t siz
 void prefetch_shader(const uint8_t* obj, bool is_vs, uint64_t res = 0, uint64_t tag = 0);
 void prefetch_shader_pair(const uint8_t* vs_obj, const uint8_t* ps_obj);
 void cpu_wrote(uint64_t addr, uint64_t size);
+// The engine filled a render-target record (its render target or its T#) / is releasing it:
+// the renderer owns the record's image from the fill (made before any draw uses it).
+void target_record_filled(const uint32_t* record);
+void target_record_released(const uint32_t* record);
 void discard_recorded(uint32_t handle);
 void after_gpu(std::function<void()> fn);
 void flip(uint64_t addr, uint32_t width, uint32_t height, uint64_t frame, bool dump);

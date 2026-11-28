@@ -444,6 +444,7 @@ struct Image {
     VkImageAspectFlags att_aspect = 0;  // attachment view made when first rendered to (0: none)
     std::unordered_map<uint64_t, ViewHandle> views;
     std::unordered_map<uint64_t, VkImageView> slice_attachments;
+    bool bound = false;  // (a pass has rendered to it: a target made ahead for an engine record is not, at first)
     std::atomic<uint64_t> last_used{0};  // (latest submission that used it; recording threads raise it: touch_image)
     uint32_t bind_slice = 0;  // layered target: the slice the current pass renders
     uint64_t src_addr = 0, src_size = 0, version = ~0ull, checked = 0;
@@ -1155,6 +1156,16 @@ struct Renderer {
         return it == dyn_mem.end() ? ~0ull : it->second.second + 1;
     }
     std::atomic<uint64_t> lr_lists{0}, lr_ns{0}, lr_wait_ns{0}, lr_sub_ns{0}, lr_runs{0}, lr_resolve_locked{0}, lr_lock_why[3]{};  // (statistics)
+    // Render-target records the engine filled or released (target_record_filled / _released),
+    // applied by the next pre-pass: each filled record's image is made then, ahead of its draws.
+    struct RecordEvent { const uint32_t* rec; bool release; bool depth; uint32_t rt[13]; };
+    std::mutex rec_m;
+    std::vector<RecordEvent> rec_q;
+    struct TargetRecord { Image* img = nullptr; bool live = false; };
+    std::unordered_map<const uint32_t*, TargetRecord> records;
+    uint64_t rec_fills = 0, rec_made = 0, rec_releases = 0, targets_at_draw = 0;
+    bool from_record = false;  // (color_target / depth_target called for a record fill)
+    void apply_record_events();
     std::atomic<uint64_t> lr_pre_free{0}, lr_fb_locked{0};  // (runs whose feedback check needed the lock)  // (the pre-pass's texture views, resolved without the lock)
     std::atomic<uint64_t> lr_phase[7]{};  // locked: pre-pass, targets, feedback, resolve, pass begin; unlocked: draws; locked: end
     bool record_list(const std::vector<Draw*>& items, uint32_t& handle, std::vector<LateCb>& late);
@@ -2467,10 +2478,12 @@ Image* Renderer::color_target(const uint32_t* c, bool bind) {
         (++targets_gen, ++gen_why[2]);
         targets[key] = std::move(n);
         ++st.targets;
+        if (!from_record) ++targets_at_draw;
     }
     target_bases.insert(base);
     if(bind){
         if(img->swap!=swap){img->swap=swap;++target_views_gen;}
+        if(!img->bound)img->bound=true,++target_views_gen;
         set_base(target_by_base,base,img);
         img->last_used=rc().submit_no;
     }
@@ -2551,9 +2564,11 @@ Image* Renderer::depth_target(const uint32_t* d, bool bind) {
         (++targets_gen, ++gen_why[3]);
         targets[key] = std::move(n);
         ++st.targets;
+        if (!from_record) ++targets_at_draw;
     }
     const uint64_t read_base = uint64_t(d[2]) << 8;  // Z_READ_BASE
     target_bases.insert(base), target_bases.insert(read_base);
+    if(bind&&!img->bound)img->bound=true,++target_views_gen;
     if(bind)set_base(target_by_base,base,img);
     if(bind&&read_base)set_base(target_by_base,read_base,img);
     if (sfmt)  // the stencil plane lives at its own address; shaders read it as an 8-bit texture
@@ -3090,7 +3105,9 @@ Image* Renderer::target_for(const fmt::TSharp& ts) {
     const VkFormat f = fmt::vk_format(ts.dfmt, ts.nfmt);
     Image *exact = nullptr, *depth = nullptr, *sized = nullptr;
     for (Image* c : all->second) {  // (creation order: the newest of equals wins)
-        if (c->w != ts.width || c->h != ts.height) continue;
+        // (an image made for an engine record that no pass has rendered to yet holds nothing:
+        // the memory's contents are another alias's)
+        if (!c->bound || c->w != ts.width || c->h != ts.height) continue;
         sized = c;
         if (c->depth) depth = c;
         else if (c->format == f) exact = c;
@@ -4936,6 +4953,28 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
 
 // Resources first (copies cannot run inside a render pass): targets, then textures (each
 // distinct target set and T# once per recording: thousands of draws share a few).
+void Renderer::apply_record_events() {
+    std::vector<RecordEvent> q;
+    {
+        std::lock_guard lk(rec_m);
+        q.swap(rec_q);
+    }
+    for (const RecordEvent& e : q) {
+        TargetRecord& r = records[e.rec];
+        if (e.release) {
+            r.live = false, ++rec_releases;
+            continue;
+        }
+        ++rec_fills;
+        const uint64_t before = st.targets;
+        from_record = true;
+        Image* img = e.depth ? depth_target(e.rt, false) : color_target(e.rt, false);
+        from_record = false;
+        if (st.targets != before) ++rec_made;
+        r.img = img, r.live = img != nullptr;
+    }
+}
+
 // The submission's resources before its lists record: targets, then each draw's texture views. The
 // views come from the native texture table and the per-thread caches, so that part runs without the
 // renderer lock (lk unlocked, relock() to take it again); textures that are not engine textures
@@ -4944,6 +4983,7 @@ void Renderer::pre_pass(Draw* const* draws, size_t count, std::unique_lock<std::
                         const std::function<void()>& relock) {
     const uint64_t tp = now_ns();
     apply_cpu_writes();
+    if (up_rec.cur != UINT32_MAX) apply_record_events();
     if (reload_all) {
         reload_all = false;
         for (auto& [k, img] : textures)
@@ -6775,6 +6815,19 @@ void prefetch_shader(const uint8_t* shader, bool vs, uint64_t res, uint64_t obj)
     if (!g || !res || !shader) return;
     g->prefetch({uint8_t(vs ? 2 : 3), {}, uint64_t(shader), 0, res, obj});
 }
+void target_record_filled(const uint32_t* rec) {
+    if (!g || !(rec[0] & 0x10000)) return;  // (the T# alone: a texture the CPU writes, no render target)
+    Renderer::RecordEvent e{rec, false, (rec[0] & 0x100000) != 0, {}};
+    if (e.depth) std::memcpy(e.rt, rec + 0x15, 52);
+    else std::memcpy(e.rt, rec + 0x22, 44);
+    std::lock_guard lk(g->rec_m);
+    g->rec_q.push_back(e);
+}
+void target_record_released(const uint32_t* rec) {
+    if (!g || !(rec[0] & 0x10000)) return;
+    std::lock_guard lk(g->rec_m);
+    g->rec_q.push_back({rec, true, false, {}});
+}
 void cpu_wrote(uint64_t addr, uint64_t size) {
     if (!g || !g->dynamic_copy || addr < 0x10000) return;
     std::lock_guard lk(g->dyn_m);
@@ -7138,6 +7191,11 @@ void print_stats() {
             (unsigned long long)g->resident_descriptor_hits,(unsigned long long)g->readback_unused_skipped,
             double(g->ring_worker_reserved)/1048576.0,double(g->ring_worker_payload)/1048576.0);
         g->resident_descriptor_hits=g->readback_unused_skipped=g->ring_worker_reserved=g->ring_worker_payload=0;
+        log("native renderer: render-target records: %llu filled (%llu new images), %llu released, %zu known; "
+            "targets first made at a draw %llu",
+            (unsigned long long)g->rec_fills, (unsigned long long)g->rec_made, (unsigned long long)g->rec_releases,
+            g->records.size(), (unsigned long long)g->targets_at_draw);
+        g->rec_fills = g->rec_made = g->rec_releases = g->targets_at_draw = 0;
         log("native renderer: split low layouts reconstructed without a captured descriptor %llu",(unsigned long long)g->split_layout_guesses);
         log("native renderer: expired/invalid upload epochs %llu, missing exact resident views %llu, high-only texture uploads %llu",
             (unsigned long long)g->expired_texture_epochs,(unsigned long long)g->texture_view_mismatches,
