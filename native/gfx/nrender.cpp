@@ -837,6 +837,8 @@ struct Renderer {
         std::vector<Copy> copies;
         // attachments the current pass's draws sample: read from a copy made before the pass
         std::vector<std::pair<Image*, Image*>> snaps;  // (attachment, snapshot)
+        // views of the snapshots for the T#s this list samples: (T# hash ^ snapshot set, view or none)
+        std::vector<std::pair<uint64_t, ViewHandle>> snap_views;
         // Transfer writes not yet made available to sampling/attachments.
         std::vector<Image*> pending_uploads;
         std::vector<Image*> written_targets;
@@ -1166,6 +1168,26 @@ struct Renderer {
     uint64_t rec_fills = 0, rec_made = 0, rec_releases = 0, targets_at_draw = 0;
     bool from_record = false;  // (color_target / depth_target called for a record fill)
     void apply_record_events();
+    // Render-target answers for a T# (which target's view it samples), shared by every recording
+    // thread: the first thread to meet a T# resolves it under the lock, the others read it here.
+    // Valid while the target tables are unchanged (target_views_gen); answers that depend on which
+    // aliased target is current at the address (stencil, fallback) stay per thread.
+    struct SharedTarget { uint32_t words[8]; ViewHandle vh; uint64_t tg; };
+    std::shared_mutex shared_targets_m;
+    std::unordered_map<uint64_t, SharedTarget> shared_targets;
+    bool shared_target(const uint32_t* t, uint64_t tg, SharedTarget& out) {
+        std::shared_lock lk(shared_targets_m);
+        auto it = shared_targets.find(hash_bytes(t, 32));
+        if (it == shared_targets.end() || it->second.tg != tg || std::memcmp(it->second.words, t, 32) != 0) return false;
+        out = it->second;
+        return true;
+    }
+    void publish_shared_target(const uint32_t* t, uint64_t tg, ViewHandle vh) {
+        SharedTarget st{{}, vh, tg};
+        std::memcpy(st.words, t, 32);
+        std::unique_lock lk(shared_targets_m);
+        shared_targets[hash_bytes(t, 32)] = st;
+    }
     std::atomic<uint64_t> lr_pre_free{0}, lr_fb_locked{0};  // (runs whose feedback check needed the lock)  // (the pre-pass's texture views, resolved without the lock)
     std::atomic<uint64_t> lr_phase[7]{};  // locked: pre-pass, targets, feedback, resolve, pass begin; unlocked: draws; locked: end
     bool record_list(const std::vector<Draw*>& items, uint32_t& handle, std::vector<LateCb>& late);
@@ -1732,6 +1754,7 @@ void Renderer::begin_record() {
     if (bindless_set && pipe_layout)
         vkCmdBindDescriptorSets(sb.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, 0, 1, &bindless_set, 0, nullptr);
     rc().snaps.clear(), rc().snap_key = 0, rc().fresh.clear(), rc().pass_live.clear(), rc().pass_written.clear();
+    rc().snap_views.clear();
     rc().pending_uploads.clear();
     rc().written_targets.clear();
     barrier();  // earlier submissions' writes before anything here
@@ -4379,6 +4402,11 @@ void Renderer::resolve_draw_resources(Draw* const* draws, size_t count, std::uni
                     e.res==tres&&std::memcmp(e.words,T,32)==0 && !(e.tex && e.tex->stale.load(std::memory_order_relaxed))) {
                     vh = e.vh;
                     if (e.tex) touch_image(e.tex, sub_no, __atomic_load_n(&st.frames, __ATOMIC_RELAXED));
+                } else if (SharedTarget hit; shared_target(T, tg, hit)) {
+                    // (another thread already resolved this T# to a render target: same answer)
+                    vh = hit.vh;
+                    e = {key, gen, dependency, 0, vh, nullptr, tres, {}, true, false};
+                    std::memcpy(e.words, T, 32);
                 } else {
                     locked(1);
                     vh = texture_view(T, dim);
@@ -4390,22 +4418,34 @@ void Renderer::resolve_draw_resources(Draw* const* draws, size_t count, std::uni
                         vh = texture_view(T, ri->is3d ? gcn::TexDim::Tex3D : gcn::TexDim::Tex2D), tex = nullptr, target = true, order |= tf_fallback;
                     e = {key, gen, dependency, rebind_of(ts.base), vh, tex,tres,{},target,order};
                     std::memcpy(e.words,T,32);
+                    if (target && !order && !tres) publish_shared_target(T, tg, vh);
                 }
                 // Snapshots are pass-local, not part of the persistent cache.
                 // Resolve by the actual target object, including stencil/read aliases.
                 if (!tres && !rc().snaps.empty()) {
+                    // (this list's own snapshot views, keyed by the T# and the snapshot set: the
+                    // lock only for the first run that samples it)
+                    uint64_t sk = hash_bytes(T, 32);
+                    for (auto& [a, b] : rc().snaps) sk = mix(mix(sk, uint64_t(a)), uint64_t(b));
+                    bool found = false;
+                    for (auto& [k2, v2] : rc().snap_views)
+                        if (k2 == sk) { if (v2.id) vh = v2; found = true; break; }
+                    if (found) goto snap_done;
                     locked(2);
                     const auto ts = fmt::decode_tsharp(T);
                     auto sit = stencil_by_base.find(ts.base);
                     const bool stencil = sit != stencil_by_base.end() && sit->second->stencil;
                     Image* att = stencil ? sit->second : target_for(ts);
+                    ViewHandle snapped{};
                     for (auto& [source, snap] : rc().snaps) {
                         if (source != att) continue;
-                        vh = stencil ? view(snap, VK_IMAGE_VIEW_TYPE_2D, {}, 0, true, true)
-                                     : target_view(snap, source, T);
+                        vh = snapped = stencil ? view(snap, VK_IMAGE_VIEW_TYPE_2D, {}, 0, true, true)
+                                               : target_view(snap, source, T);
                         break;
                     }
+                    rc().snap_views.push_back({sk, snapped});
                 }
+                snap_done:
                 dr.tex_view[s][slot] = vh.id;
                 const uint8_t dk = uint8_t((vh.dim & 3) | ((vh.kind & 3) << 2));
                 dr.tex_dk[s][slot] = dk;

@@ -229,6 +229,14 @@ counters): a rebind only affects cached answers for its own address. Lavapipe, E
 lookups 125 -> 60 per interval, runs needing the lock 10% -> 8%; the rest is mostly runs that read
 a feedback snapshot (about 170 per interval).
 
+Render-target answers are shared across recording threads: the first thread to meet a T# that
+samples a render target resolves it under the lock and publishes the answer (valid while the target
+tables are unchanged); the others take it without the lock. Each list keeps the views of its own
+feedback snapshots, so only the first run in a list that samples one takes the lock. Lavapipe,
+Earth patrol: new lookups 57 -> 45 per interval; the remaining lock use is mostly the first
+snapshot of a pass in each list (about 165 per interval, one copy each), which the render graph
+replaces with one planned copy per pass.
+
 Still to do in this stage: measure on the Arc (lavapipe on two cores cannot show lock wait
 reliably); two recording stalls of 130-145 ms without new shaders or pipelines, not yet explained.
 
