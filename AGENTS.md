@@ -21,6 +21,19 @@ Priority order:
 5. Ahead-of-time shader translation and pipeline preparation, persistent validated caches; no gameplay compilation in the steady state.
 6. Native file I/O, libc, allocation, threads, synchronization, timing and other platform services; remove remaining original PRX and console platform dependencies as complete contracts are recovered.
 
+**Replace, never optimise the translation.** Before every change, answer in the commit message: does it
+remove a piece of the console-translation layer (capturing the engine's console-format device state into
+draw records, decoding descriptors or register words, replaying, guessing hazards, targets or aliasing
+from addresses), or does it make that layer faster or smarter? Work that only optimises the translation
+layer is not progress toward the goal and is not done, however well it measures, unless the project owner
+asks for it explicitly as a named stopgap. The native design works at the engine's own boundaries and
+uses what the engine already states: its device-context calls record Vulkan directly on the engine's own
+contexts and threads, its explicit synchronisation calls (flush/wait, decompress, unbind before
+render-to-texture) become the barriers, its memory pools become Vulkan memory with targets placed at the
+engine's own offsets, its own command-list ordering becomes the submission order. When a plan step builds
+on the capture/draw-record path, stop and redesign it at the engine boundary first. The current plan and
+what each step deletes is in [docs/native-port-plan.md](docs/native-port-plan.md).
+
 Keep original gameplay semantics and the faithful `src/` reconstruction separate from PC enhancements. Native code is not evidence of original binary equivalence by itself. Large coherent patches are preferred over tiny speculative optimizations or repetitive progress reports. Diagnose root causes from original machine code, runtime logs and measured CPU/GPU data. Never sacrifice correctness to make a benchmark look better.
 
 Acceptance: compile and run tests on Windows/Linux, launch the game, compare rendered output and streaming stability (including long runs and pool reuse), measure CPU capture/preparation/recording, GPU time, FPS, frame pacing and memory. Record build SHA, configuration and baseline. A successful compile, native API name, function count or theoretical speedup is NOT proof of PC parity. No fabricated progress or completion percentages. See [native-only architecture](docs/native-only-architecture.md) for the migration checklist.

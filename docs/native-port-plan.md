@@ -22,6 +22,39 @@ fallback switches, and nothing counts as done until the full game is built, laun
 Pieces 1-3 together are the renderer. They come first because they are where the frame time and the
 visible faults are.
 
+### The renderer from here (decided after a wrong turn)
+
+Pieces 1 and 2 were built as a capture layer: the engine's device-context calls run unchanged, write
+console-format state into the context, and d1-native captures each draw into a draw record that the
+renderer replays into Vulkan. Much of the recent work (lock reductions, shared and per-thread lookup
+caches, per-address rebind counters, target selection by surface, feedback-snapshot caching, pass tags
+on draw records) optimised that layer instead of replacing it. That is not the goal (AGENTS.md: replace,
+never optimise the translation). The order now:
+
+1. **Render-target pools as Vulkan memory.** The engine places targets at offsets in its own pools
+   (`0081be00`: record `+0x40` offset, `+0x50` pool) and reuses the memory within a frame on purpose.
+   Each pool becomes a Vulkan memory allocation and each record's image is bound at the engine's own
+   offset (aliased), so reading through another alias is the same memory, as on the console; format
+   changes between aliases that Vulkan does not define become planned copies. Deletes: target selection
+   by surface (`target_for`), "current target at an address", rebind counters, the never-rendered image
+   rule, base_targets aliasing counts.
+2. **A native device layer.** Each engine device context (the main one, the four workers) is a Vulkan
+   recorder; the device-context functions (`007dc180`-`007e5590`) are replaced one by one with native
+   versions that record directly: set targets (render pass), presets (render states, done), set VS/PS,
+   textures, samplers, vertex streams, index buffer, constants, draw, clear, copy, dispatch. The engine's
+   synchronisation calls (`gpu_flush_wait` `007e03a0`, waits after clears/copies/dispatch,
+   `decompress_target` `007e2000`, `resolve_depth` `007e08a0`, `unbind_texture_everywhere` `007e1510`)
+   become the barriers. Command-list begin/inherit/end/submit (`007dcce0`, `007dd6a0`, `007dcec0`,
+   `007dd060`) become command buffers and `vkQueueSubmit` in the engine's order. Each function is
+   reconstructed faithfully in `src/` and the native version is its override. Deletes: draw capture and
+   draw records, record_list and its replay, pre-pass, resolve_draw_resources, feedback snapshots,
+   hazard inference, the renderer lock on the draw path, pass tags, the per-thread and shared lookup
+   caches.
+3. **Ahead-of-time shaders** with pipeline libraries.
+
+Already native and kept: textures and buffers owned by engine objects, render states, target images made
+at record fill, per-thread recording infrastructure, submission grouping.
+
 ## Piece 1: GPU resources
 
 Every GPU asset the engine loads (textures, vertex and index buffers, shaders) is announced through the
