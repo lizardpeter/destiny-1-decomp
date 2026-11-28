@@ -131,6 +131,21 @@ only when the descriptor's flag `0x10` is clear, and always fills the T# (`0081a
 targets are the two fills (create the image and its sampled view from the record's own words) and
 the release (end of use), with CPU-written records kept apart from render targets by that flag.
 
+Render-graph step 1, done: the renderer hooks the two fills and both release calls. Each fill of a
+record with a render target queues it, and the next pre-pass makes its image, so every render
+target in Earth patrol and orbit exists before a draw uses it (47 records; 0 targets first made at
+a draw after loading, about 3,500 fills and 1,700 releases per statistics interval, all of
+existing surfaces). Two things this exposed, both fixed at the cause:
+- An image made for a record that no pass has rendered to yet holds nothing: the memory's
+  contents belong to another alias. Such images are not candidates for a sampled T#, and they do
+  not count as aliases of their address (which kept small results, such as exposure, from being
+  read back to the CPU and turned the whole frame green).
+- The colour-grading LUT is a layered target whose first slice is bound with SLICE_MAX 0. That
+  binding made a separate 2D image, so slice 0 of the LUT was never in the 3D image the grading
+  pass samples (a pre-existing bug; with the record's layered image made first, the 2D image won
+  the lookup instead, which also turned the frame green). A binding of slice 0 of a layered surface
+  now renders into slice 0 of the layered image.
+
 Still order-dependent, to be replaced before lists are recorded on engine threads: targets the CPU
 rewrites (`target_current`), feedback copies of attachments a pass samples, occlusion queries and
 predication, and GPU results read back into guest memory.

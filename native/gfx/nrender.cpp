@@ -1261,7 +1261,7 @@ struct Renderer {
     void write_zpass_results(Sub& sb);
     struct TraceRec { uint64_t ps, vs, caller, off; uint32_t bytes, w, blend, count; };
     std::vector<TraceRec> traces;  // D1_NG_TRACE
-    std::unordered_map<uint64_t, uint32_t> base_targets;  // render target images made per address
+    std::unordered_map<uint64_t, uint32_t> base_targets;  // render target images rendered to, per address
     std::unordered_map<uint64_t, Image*> stencil_by_base;  // separate stencil planes of depth targets (DB_STENCIL_*_BASE)
     std::unordered_map<uint64_t, std::vector<Image*>> images_by_base;  // every render target image per address
     Image* target_for(const fmt::TSharp& ts);
@@ -2444,7 +2444,9 @@ Image* Renderer::color_target(const uint32_t* c, bool bind) {
     // descriptor; the image is made as deep as the slices seen (at least its width, as for a
     // cube LUT) and rebuilt deeper if a later slice needs it.
     const uint32_t slice = c[3] & 0x7FF, slice_max = (c[3] >> 13) & 0x7FF;
-    const bool layered = slice_max > 0;
+    // A binding of slice 0 alone (SLICE_MAX 0) of a surface that is layered is that slice of the
+    // layered image: the memory is the same, and the engine's record makes it layered up front.
+    const bool layered = slice_max > 0 || targets.count(mix(mix(mix(mix(base, f), w), h), true)) != 0;
     const uint64_t key = mix(mix(mix(mix(base, f), w), h), layered);
     auto it = targets.find(key);
     Image* img = it != targets.end() ? it->second.get() : nullptr;
@@ -2460,13 +2462,6 @@ Image* Renderer::color_target(const uint32_t* c, bool bind) {
             vkCmdClearColorImage(rc().cmd, n->image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &r);
         }
         n->base = base, n->swap = swap;
-        if (++base_targets[base] > 1) {  // the same memory as another target (aliasing): diagnostics
-            static int told = 0;
-            auto prev = target_by_base.find(base);
-            if (told++ < 60 && prev != target_by_base.end())
-                log("native renderer: target %llx now also %ux%u format %d (was %ux%u format %d)", (unsigned long long)base, w, h,
-                    int(f), prev->second->w, prev->second->h, int(prev->second->format));
-        }
         img = n.get();
         if (auto old = targets.find(key); old != targets.end()) {
             auto& v = images_by_base[base];
@@ -2483,11 +2478,22 @@ Image* Renderer::color_target(const uint32_t* c, bool bind) {
     target_bases.insert(base);
     if(bind){
         if(img->swap!=swap){img->swap=swap;++target_views_gen;}
-        if(!img->bound)img->bound=true,++target_views_gen;
+        if(!img->bound){
+            img->bound=true,++target_views_gen;
+            // (aliasing counts targets that are rendered to: an engine record's image is made
+            // ahead, but only shares the memory once a pass writes it)
+            if (++base_targets[base] > 1) {
+                static int told = 0;
+                auto prev = target_by_base.find(base);
+                if (told++ < 60 && prev != target_by_base.end())
+                    log("native renderer: target %llx now also %ux%u format %d (was %ux%u format %d)", (unsigned long long)base, w, h,
+                        int(f), prev->second->w, prev->second->h, int(prev->second->format));
+            }
+        }
         set_base(target_by_base,base,img);
         img->last_used=rc().submit_no;
     }
-    img->bind_slice = std::min(slice, img->d - 1);
+    if (bind) img->bind_slice = std::min(slice, img->d - 1);  // (the slice this binding renders)
     img->tile_mode = c[5] & 0x1F, img->pitch = ((c[1] & 0x7FF) + 1) * 8;
     img->bpp = fmt::data_format(fmt::color_to_data_format(format)).bpp;
     // rendered to (once a frame): remember the memory's version (see target_current)
