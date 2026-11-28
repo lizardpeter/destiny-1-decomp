@@ -52,6 +52,17 @@ never optimise the translation). The order now:
    caches.
 3. **Ahead-of-time shaders** with pipeline libraries.
 
+Step 1 findings so far: the record table has 8 memory pools at table `+0x6538` (16 bytes each: base,
+size, in-use flag), set up by `0081cad0` from 8 engine GPU resources (`007d5e50(i)` gives each pool's
+resource handle; base `00078970`, size `00078d50`). `0081be00` places a record in pool `param_2` only
+while that pool is free (`0081cca0` marks it in use, `0081cce0` frees it), at the pool's base aligned up
+to the record's alignment, and stores the address at record `+0x40` and the bytes used at `+0x50`. So a
+pool holds one record at a time and records reuse it one after another; that is the aliasing seen at
+target addresses. A second allocator, the surface slots at table `+0x5428` (`0xB8` per slot, split
+bits, `0081cba0` acquire / `0081cc40` release, "graphics:surfaces"), hands out other target memory; which
+targets come from which is the next thing to measure. The native version allocates each pool (and each
+surface slot) as Vulkan memory and binds every record's image at its engine offset.
+
 Already native and kept: textures and buffers owned by engine objects, render states, target images made
 at record fill, per-thread recording infrastructure, submission grouping.
 
