@@ -1160,7 +1160,11 @@ struct Renderer {
     std::atomic<uint64_t> lr_lists{0}, lr_ns{0}, lr_wait_ns{0}, lr_sub_ns{0}, lr_runs{0}, lr_resolve_locked{0}, lr_lock_why[3]{};  // (statistics)
     // Render-target records the engine filled or released (target_record_filled / _released),
     // applied by the next pre-pass: each filled record's image is made then, ahead of its draws.
-    struct RecordEvent { const uint32_t* rec; bool release; bool depth; uint32_t rt[13]; uint64_t addr; uint32_t bytes; };
+    struct RecordEvent { const uint32_t* rec; bool release; bool depth; uint32_t rt[13]; uint64_t addr; uint32_t bytes; bool has_t; uint32_t t[8]; };
+    // The T# a record's users sample (copied from record +0xB4) -> the record's image: which target
+    // a sampled T# reads, stated by the engine (filled under the renderer lock).
+    std::unordered_map<uint64_t, std::pair<std::array<uint32_t, 8>, Image*>> record_tsharps;
+    uint64_t tsharp_record_hits = 0, tsharp_record_differs = 0, tsharp_surface_only = 0;
     std::mutex rec_m;
     std::vector<RecordEvent> rec_q;
     struct TargetRecord { Image* img = nullptr; bool live = false; };
@@ -3174,6 +3178,12 @@ ViewHandle Renderer::texture_view(const uint32_t* t, gcn::TexDim dim) {
         return view(sit->second, VK_IMAGE_VIEW_TYPE_2D, {}, 0, true, true);
     }
     if (Image* img = target_for(ts)) {
+        if (auto rt = record_tsharps.find(hash_bytes(t, 32)); rt != record_tsharps.end() && std::memcmp(rt->second.first.data(), t, 32) == 0)
+        {
+            ++tsharp_record_hits;
+            if (rt->second.second != img) ++tsharp_record_differs;
+        }
+        else ++tsharp_surface_only;
         img->sampled = true;
         sampled_bases.insert(ts.base);
         if (img->depth) return view(img, VK_IMAGE_VIEW_TYPE_2D, {}, 0, true);
@@ -5027,6 +5037,11 @@ void Renderer::apply_record_events() {
         from_record = false;
         if (st.targets != before) ++rec_made;
         r.img = img, r.live = img != nullptr;
+        if (img && e.has_t) {
+            std::array<uint32_t, 8> w;
+            std::memcpy(w.data(), e.t, 32);
+            record_tsharps[hash_bytes(e.t, 32)] = {w, img};
+        }
         if (img && e.bytes) {
             const uint64_t region = *reinterpret_cast<const uint64_t*>(rec_region_base);
             if (region && e.addr >= region && e.addr < region + 0x1C200000ull) ++rec_region; else ++rec_out;
@@ -6894,7 +6909,9 @@ void prefetch_shader(const uint8_t* shader, bool vs, uint64_t res, uint64_t obj)
 }
 void target_record_filled(const uint32_t* rec) {
     if (!g || !(rec[0] & 0x10000)) return;  // (the T# alone: a texture the CPU writes, no render target)
-    Renderer::RecordEvent e{rec, false, (rec[0] & 0x100000) != 0, {}, *reinterpret_cast<const uint64_t*>(rec + 0x10), rec[0x14]};
+    Renderer::RecordEvent e{rec, false, (rec[0] & 0x100000) != 0, {}, *reinterpret_cast<const uint64_t*>(rec + 0x10), rec[0x14],
+                            (rec[0] & 0x20000) != 0, {}};
+    if (e.has_t) std::memcpy(e.t, rec + 0x2D, 32);
     // (the table is 0x18 + id * 0xE0 before the record, id at record +0x14; the region base at table +0x155D0)
     if (!g->rec_region_base)
         g->rec_region_base = reinterpret_cast<uint64_t>(rec) - 0x18 - uint64_t(rec[5]) * 0xE0 + 0x155D0;
@@ -6906,7 +6923,7 @@ void target_record_filled(const uint32_t* rec) {
 void target_record_released(const uint32_t* rec) {
     if (!g || !(rec[0] & 0x10000)) return;
     std::lock_guard lk(g->rec_m);
-    g->rec_q.push_back({rec, true, false, {}, 0, 0});
+    g->rec_q.push_back({rec, true, false, {}, 0, 0, false, {}});
 }
 void cpu_wrote(uint64_t addr, uint64_t size) {
     if (!g || !g->dynamic_copy || addr < 0x10000) return;
@@ -7288,6 +7305,9 @@ void print_stats() {
         log("native renderer: render-target placement: %llu in the engine's region, %llu outside; Vulkan needs more than the engine's bytes for %llu (at most %.2fx)",
             (unsigned long long)g->rec_region, (unsigned long long)g->rec_out, (unsigned long long)g->rec_over, g->rec_ratio_max);
         g->rec_region = g->rec_out = g->rec_over = 0, g->rec_ratio_max = 0;
+        log("native renderer: sampled targets: %llu named by a record's T# (%llu of them resolved to another image), %llu by surface only",
+            (unsigned long long)g->tsharp_record_hits, (unsigned long long)g->tsharp_record_differs, (unsigned long long)g->tsharp_surface_only);
+        g->tsharp_record_hits = g->tsharp_record_differs = g->tsharp_surface_only = 0;
         log("native renderer: split low layouts reconstructed without a captured descriptor %llu",(unsigned long long)g->split_layout_guesses);
         log("native renderer: expired/invalid upload epochs %llu, missing exact resident views %llu, high-only texture uploads %llu",
             (unsigned long long)g->expired_texture_epochs,(unsigned long long)g->texture_view_mismatches,

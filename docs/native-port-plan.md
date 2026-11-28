@@ -67,6 +67,16 @@ size. Which image a T# reads is answered by the record itself (the sampling T# i
 `+0xB4`), not by memory placement: that replaces target selection by surface; reading through a
 different-format alias is undefined in Vulkan, so the few deliberate cases become explicit copies.
 
+Measured with the record T#s registered: every render target sampled in Earth patrol is named by a
+record's own T#, and in every case so far the surface lookup (`target_for`) picked a different image:
+the T# names a 160x90 (format 97) record and a 34x34 (format 37) record that no pass ever rendered to,
+and the lookup fell back to another target at the same address (20x45, 80x45). The 160x90 target is
+written by a compute dispatch (5x5 groups), and compute dispatches are not executed at all: the device
+layer's `dispatch` (`007e0780`) still runs the original, whose console commands go nowhere since the
+command-buffer path was removed (4 dispatches in a whole Earth patrol run, at load). So the first piece
+of the native device layer is dispatch: compute shaders recorded on the engine's context, writing the
+record's own image.
+
 Already native and kept: textures and buffers owned by engine objects, render states, target images made
 at record fill, per-thread recording infrastructure, submission grouping.
 
