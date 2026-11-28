@@ -1160,14 +1160,20 @@ struct Renderer {
     std::atomic<uint64_t> lr_lists{0}, lr_ns{0}, lr_wait_ns{0}, lr_sub_ns{0}, lr_runs{0}, lr_resolve_locked{0}, lr_lock_why[3]{};  // (statistics)
     // Render-target records the engine filled or released (target_record_filled / _released),
     // applied by the next pre-pass: each filled record's image is made then, ahead of its draws.
-    struct RecordEvent { const uint32_t* rec; bool release; bool depth; uint32_t rt[13]; };
+    struct RecordEvent { const uint32_t* rec; bool release; bool depth; uint32_t rt[13]; uint64_t addr; uint32_t bytes; };
     std::mutex rec_m;
     std::vector<RecordEvent> rec_q;
     struct TargetRecord { Image* img = nullptr; bool live = false; };
     std::unordered_map<const uint32_t*, TargetRecord> records;
     uint64_t rec_fills = 0, rec_made = 0, rec_releases = 0, targets_at_draw = 0;
+    // Native placement in the engine's render-target region (0x81A8F0: 0x1C200000 bytes, class 0xE):
+    // how a target's Vulkan memory need compares with the bytes the engine gives it there.
+    uint64_t rec_region = 0, rec_over = 0, rec_out = 0;
+    double rec_ratio_max = 0;
+    uint64_t rec_align_max = 0;
     bool from_record = false;  // (color_target / depth_target called for a record fill)
     void apply_record_events();
+    uint64_t rec_region_base = 0;  // (address of the engine's region base: table +0x155D0)
     // Render-target answers for a T# (which target's view it samples), shared by every recording
     // thread: the first thread to meet a T# resolves it under the lock, the others read it here.
     // Valid while the target tables are unchanged (target_views_gen); answers that depend on which
@@ -5021,6 +5027,13 @@ void Renderer::apply_record_events() {
         from_record = false;
         if (st.targets != before) ++rec_made;
         r.img = img, r.live = img != nullptr;
+        if (img && e.bytes) {
+            const uint64_t region = *reinterpret_cast<const uint64_t*>(rec_region_base);
+            if (region && e.addr >= region && e.addr < region + 0x1C200000ull) ++rec_region; else ++rec_out;
+            const double ratio = double(img->mem.size) / double(e.bytes);
+            if (ratio > 1.0) ++rec_over;
+            rec_ratio_max = std::max(rec_ratio_max, ratio);
+        }
     }
 }
 
@@ -6881,7 +6894,10 @@ void prefetch_shader(const uint8_t* shader, bool vs, uint64_t res, uint64_t obj)
 }
 void target_record_filled(const uint32_t* rec) {
     if (!g || !(rec[0] & 0x10000)) return;  // (the T# alone: a texture the CPU writes, no render target)
-    Renderer::RecordEvent e{rec, false, (rec[0] & 0x100000) != 0, {}};
+    Renderer::RecordEvent e{rec, false, (rec[0] & 0x100000) != 0, {}, *reinterpret_cast<const uint64_t*>(rec + 0x10), rec[0x14]};
+    // (the table is 0x18 + id * 0xE0 before the record, id at record +0x14; the region base at table +0x155D0)
+    if (!g->rec_region_base)
+        g->rec_region_base = reinterpret_cast<uint64_t>(rec) - 0x18 - uint64_t(rec[5]) * 0xE0 + 0x155D0;
     if (e.depth) std::memcpy(e.rt, rec + 0x15, 52);
     else std::memcpy(e.rt, rec + 0x22, 44);
     std::lock_guard lk(g->rec_m);
@@ -6890,7 +6906,7 @@ void target_record_filled(const uint32_t* rec) {
 void target_record_released(const uint32_t* rec) {
     if (!g || !(rec[0] & 0x10000)) return;
     std::lock_guard lk(g->rec_m);
-    g->rec_q.push_back({rec, true, false, {}});
+    g->rec_q.push_back({rec, true, false, {}, 0, 0});
 }
 void cpu_wrote(uint64_t addr, uint64_t size) {
     if (!g || !g->dynamic_copy || addr < 0x10000) return;
@@ -7269,6 +7285,9 @@ void print_stats() {
             (unsigned long long)g->rec_fills, (unsigned long long)g->rec_made, (unsigned long long)g->rec_releases,
             g->records.size(), (unsigned long long)g->targets_at_draw);
         g->rec_fills = g->rec_made = g->rec_releases = g->targets_at_draw = 0;
+        log("native renderer: render-target placement: %llu in the engine's region, %llu outside; Vulkan needs more than the engine's bytes for %llu (at most %.2fx)",
+            (unsigned long long)g->rec_region, (unsigned long long)g->rec_out, (unsigned long long)g->rec_over, g->rec_ratio_max);
+        g->rec_region = g->rec_out = g->rec_over = 0, g->rec_ratio_max = 0;
         log("native renderer: split low layouts reconstructed without a captured descriptor %llu",(unsigned long long)g->split_layout_guesses);
         log("native renderer: expired/invalid upload epochs %llu, missing exact resident views %llu, high-only texture uploads %llu",
             (unsigned long long)g->expired_texture_epochs,(unsigned long long)g->texture_view_mismatches,
