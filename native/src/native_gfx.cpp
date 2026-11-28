@@ -1675,6 +1675,22 @@ void add(int c, ng::Draw* d) {
     if (List* l = list_of(c)) l->items.push_back({d, {}});
     else nr::release_draw(d);
 }
+// 0x7E05C0 compute_copy(D, source RT, sx, sy, w, h, destination RT, dx, dy): the engine's copy of
+// a region of one render target into another (constant buffer {dx, dy, sx, sy, w, h} for the copy
+// shader at G+0x68, dispatched in 8x8 groups). Recorded natively as an image copy between the two
+// targets' own images, in order with the context's draws.
+D1_SYSV void r_compute_copy(uint64_t dev, const uint32_t* src, uint32_t sx, uint32_t sy, uint32_t w, uint32_t h,
+                            const uint32_t* dst, uint32_t dx, uint32_t dy) {
+    const int c = ctx_of_dev(dev);
+    if (c < 0 || !src || !dst || !w || !h) return;
+    ng::Draw* d = nr::alloc_draw();
+    d->kind = ng::Draw::CopyTarget;
+    std::memcpy(d->color[0], src, 44);
+    std::memcpy(d->color[1], dst, 44);
+    const uint32_t r[6] = {sx, sy, w, h, dx, dy};
+    std::memcpy(d->copy_rect, r, sizeof r);
+    add(c, d);
+}
 
 using Dev4Fn = D1_SYSV void (*)(uint64_t,uint64_t,uint64_t,uint64_t);
 Dev4Fn o_begin_inherit;
@@ -2653,6 +2669,8 @@ bool native_gfx_install() {
     ok &= replace_eboot_function(0x7DEC20,reinterpret_cast<const void*>(&r_set_vertex_buffer));
     ok &= replace_eboot_function(0x7DEE30,reinterpret_cast<const void*>(&r_set_index_buffer));
     ok &= hook(0x7E0780, &r_dispatch, o_dispatch, "dispatch");
+    if (!replace_eboot_function(0x7E05C0, reinterpret_cast<const void*>(&nd::r_compute_copy)))
+        ok = false, log("native gfx: replacing compute_copy (eboot+0x7e05c0) failed");
     ok &= asset_backing::install();
     ok &= nd::install();
     log("native gfx: %s", ok ? "native device ready" : "required native device hooks failed");

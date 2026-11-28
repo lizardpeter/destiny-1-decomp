@@ -48,10 +48,13 @@ struct Draw {
     // Dma / WriteData: CP memory writes (DMA_DATA: src index_addr -> dst caller, count bytes,
     // prim = src_sel, index32 = dst_sel, instances = fill value; WRITE_DATA: inline_vertices -> caller),
     // done in order so draws after them read the new data
-    enum Kind : uint8_t { Indexed, Auto, Clear, ZPass, PredOn, PredOff, Dma, WriteData, Eop };
+    // CopyTarget: the engine's target-to-target copy (compute_copy 0x7E05C0): color[0] is the
+    // source render target, color[1] the destination, copy_rect the region.
+    enum Kind : uint8_t { Indexed, Auto, Clear, ZPass, PredOn, PredOff, Dma, WriteData, Eop, CopyTarget };
     Kind kind = Auto;
     uint8_t prim = 4;           // VGT_DI_PRIM_TYPE
     uint8_t index32 = 0;
+    uint32_t copy_rect[6] = {};  // CopyTarget: source x, y, width, height, destination x, y
     uint8_t clear_flags = 0;    // Clear: bits 2..5 color MRT 0..3, 0x40 depth, 0x80 stencil
     uint32_t count = 0, instances = 1;
     uint64_t index_addr = 0;    // Indexed: first index

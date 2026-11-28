@@ -77,6 +77,16 @@ command-buffer path was removed (4 dispatches in a whole Earth patrol run, at lo
 of the native device layer is dispatch: compute shaders recorded on the engine's context, writing the
 record's own image.
 
+Native device layer, first function: both of the engine's dispatch callers are utilities, not
+general compute: `compute_copy` (`007e05c0`, copy a region of one render target into another,
+used by `00818ae0` to copy a bound record into another) and `clear_by_compute` (`007e1d10`, CMASK /
+HTILE / fast-clear metadata, which Vulkan does not have). `compute_copy` is now replaced by a native
+target copy recorded in order on the engine's context (a blit between the two targets' own images,
+nearest sampling, or an image copy where the device cannot blit the format): 25 copies in an Earth
+patrol run and 32 in orbit that never executed before. The 160x90 target is not one of them: the
+engine binds a 20x45 target at that address and samples it as 160x90, so how it is written is still
+open.
+
 Already native and kept: textures and buffers owned by engine objects, render states, target images made
 at record fill, per-thread recording infrastructure, submission grouping.
 

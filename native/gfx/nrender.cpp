@@ -1479,6 +1479,8 @@ struct Renderer {
         merge(r);
     }
     void clear(const Draw& dr);
+    void copy_target(const Draw& dr);
+    uint64_t target_copies = 0;
     // presentation
     bool make_swapchain(uint32_t w, uint32_t h);
     void destroy_swapchain(bool keep_surface);
@@ -4163,6 +4165,45 @@ void Renderer::begin_pass(Image* const* colors, Image* depth, bool secondaries) 
     rc().pass_key = key, rc().pass_depth = depth, rc().pass_w = w, rc().pass_h = h;
 }
 
+// The engine's copy of a region of one render target into another (compute_copy, 0x7E05C0): a
+// blit between the two targets' own images (the engine's copy shader converts between formats and
+// does no filtering), recorded in order with the context's draws.
+void Renderer::copy_target(const Draw& dr) {
+    Image* src = color_target(dr.color[0], false);
+    Image* dst = color_target(dr.color[1], true);
+    if (!src || !dst || src == dst || src->depth || dst->depth) return;
+    const uint32_t* r = dr.copy_rect;
+    uint32_t sx = r[0], sy = r[1], w = r[2], h = r[3], dx = r[4], dy = r[5];
+    if (uint64_t(dx) + w > dst->w || uint64_t(dy) + h > dst->h) dx = dy = 0;  // (callers with six arguments leave dx, dy unset)
+    w = std::min({w, src->w - std::min(sx, src->w), dst->w - std::min(dx, dst->w)});
+    h = std::min({h, src->h - std::min(sy, src->h), dst->h - std::min(dy, dst->h)});
+    if (!w || !h) return;
+    if (rc().in_pass) end_pass();
+    barrier();
+    const VkFormatFeatureFlags fs = format_props(src->format).optimalTilingFeatures, fd = format_props(dst->format).optimalTilingFeatures;
+    if ((fs & VK_FORMAT_FEATURE_BLIT_SRC_BIT) && (fd & VK_FORMAT_FEATURE_BLIT_DST_BIT) &&
+        is_int_format(src->format) == is_int_format(dst->format)) {
+        VkImageBlit b{};
+        b.srcSubresource = b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        b.srcOffsets[0] = {int32_t(sx), int32_t(sy), 0}, b.srcOffsets[1] = {int32_t(sx + w), int32_t(sy + h), 1};
+        b.dstOffsets[0] = {int32_t(dx), int32_t(dy), 0}, b.dstOffsets[1] = {int32_t(dx + w), int32_t(dy + h), 1};
+        vkCmdBlitImage(rc().cmd, src->image, VK_IMAGE_LAYOUT_GENERAL, dst->image, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
+    } else if (src->format == dst->format) {
+        VkImageCopy c{};
+        c.srcSubresource = c.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        c.srcOffset = {int32_t(sx), int32_t(sy), 0}, c.dstOffset = {int32_t(dx), int32_t(dy), 0}, c.extent = {w, h, 1};
+        vkCmdCopyImage(rc().cmd, src->image, VK_IMAGE_LAYOUT_GENERAL, dst->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+    } else {
+        static int told = 0;
+        if (told++ < 8) log("native renderer: target copy from format %d to %d not supported by the device", int(src->format), int(dst->format));
+        return;
+    }
+    barrier();
+    mark_target_write(dst, 3);
+    ++target_copies;
+    rc().snaps.clear(), rc().snap_key = 0;  // (the copy changes a target the pass may have snapshotted)
+}
+
 void Renderer::clear(const Draw& dr) {
     if (debug && st.frames >= debug_from && debug_lines < 600) {
         ++debug_lines;
@@ -5841,6 +5882,7 @@ bool Renderer::record_list(const std::vector<Draw*>& items, uint32_t& handle, st
         Draw* d = items[i];
         switch (d->kind) {
         case Draw::Clear: clear(*d); break;
+        case Draw::CopyTarget: copy_target(*d); break;
         case Draw::ZPass: zpass(d->index_addr); break;
         case Draw::PredOn: predicate(d->index_addr, d->count & 1); break;
         case Draw::PredOff: R.pred_cur = -1; break;
@@ -7305,6 +7347,8 @@ void print_stats() {
         log("native renderer: render-target placement: %llu in the engine's region, %llu outside; Vulkan needs more than the engine's bytes for %llu (at most %.2fx)",
             (unsigned long long)g->rec_region, (unsigned long long)g->rec_out, (unsigned long long)g->rec_over, g->rec_ratio_max);
         g->rec_region = g->rec_out = g->rec_over = 0, g->rec_ratio_max = 0;
+        log("native renderer: engine target copies %llu", (unsigned long long)g->target_copies);
+        g->target_copies = 0;
         log("native renderer: sampled targets: %llu named by a record's T# (%llu of them resolved to another image), %llu by surface only",
             (unsigned long long)g->tsharp_record_hits, (unsigned long long)g->tsharp_record_differs, (unsigned long long)g->tsharp_surface_only);
         g->tsharp_record_hits = g->tsharp_record_differs = g->tsharp_surface_only = 0;
