@@ -237,6 +237,17 @@ Earth patrol: new lookups 57 -> 45 per interval; the remaining lock use is mostl
 snapshot of a pass in each list (about 165 per interval, one copy each), which the render graph
 replaces with one planned copy per pass.
 
+Where passes begin (traced for the render graph, Earth patrol, per statistics interval): about 9,800
+target sets are bound through the record table (`0081c5a0` -> `007dfd10`), all on one device
+context (the table's `+0x5420`), from four different threads in turn; that context draws about
+13,500 draws, mostly post-processing passes of one or two draws each. The world itself, about 370,000
+draws, is drawn on four worker contexts, one per thread, which never bind targets: each worker list
+starts with `cmdlist_begin_inherit` (`007dd6a0`, called only by the job `00810660`), restoring a
+state snapshot (targets, viewport, presets) that a render view keeps at `+0xC18`. So a pass is either
+an interval between `set_render_targets` calls on a context, or the set of worker lists that inherit
+the same snapshot; the render graph identifies passes that way and gives each draw its pass, so one
+pass's lists, recorded on different threads, share one plan (barriers, one read-while-write copy).
+
 Still to do in this stage: measure on the Arc (lavapipe on two cores cannot show lock wait
 reliably); two recording stalls of 130-145 ms without new shaders or pipelines, not yet explained.
 
