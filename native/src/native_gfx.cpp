@@ -140,8 +140,6 @@ struct CbEvent {
     uint8_t stage, slot;
     ng::Draw::Cb cb;
 };
-ng::Draw::Cb g_ce[ng::kStages][16] = {};  // bindings as of the end of the last submission
-bool g_ce_known[ng::kStages][16] = {}; // distinguish explicit unbind from no inherited state
 struct CueState {
     ng::Draw::Cb cb[ng::kStages][16] = {};
 };
@@ -1590,6 +1588,9 @@ struct Item {
     ng::Draw* d = nullptr;  // null: a constant buffer binding
     nr::CbEvent cb{};
 };
+// Constant buffers bound on each device context: they stay bound across its command lists (the
+// console keeps them in constant-engine RAM between command buffers), so a list starts with them.
+ng::Draw::Cb g_ctx_cb[16][ng::kStages][16] = {};
 struct List {
     uint64_t dev = 0;
     ng::TextureLeaseSet texture_versions;
@@ -1600,8 +1601,6 @@ struct List {
     uint64_t made = 0;
     bool recorded = false;
     uint32_t handle = 0;
-    std::vector<ng::LateCb> late;
-    ng::Draw::Cb dflt[ng::kStages][16] = {};
 };
 // 0x7DD060 submits record+0x30 directly. The registry transfers the native
 // list once for each record use.
@@ -1658,6 +1657,10 @@ void begin_list(uint64_t dev) {
     if (List* old = g_ctx[c].cur.exchange(nullptr)) g_records.abandon(old);
     auto* l = new List;
     l->dev = dev, l->made = gpu_flip_count();
+    for (int st = 0; st < ng::kStages; ++st)
+        for (int sl = 0; sl < 16; ++sl)
+            if (const ng::Draw::Cb& cb = g_ctx_cb[c][st][sl]; cb.addr)
+                l->items.push_back({nullptr, nr::CbEvent{0, 0, uint8_t(st), uint8_t(sl), cb}});
     g_ctx[c].cur.store(l, std::memory_order_relaxed);
     ++g_lists_made;
 }
@@ -2049,12 +2052,12 @@ void record(List* l) {
                 for (int sl = 0; sl < 16; ++sl) {
                     ng::Draw::Cb& c = d->cb[st][sl];
                     if (bound[st][sl]) c = local[st][sl];
-                    else { if (!l->dflt[st][sl].addr && c.addr) l->dflt[st][sl] = c; c = {ng::kLateCb | uint64_t(st) << 4 | uint64_t(sl), c.size}; }
+
                 }
         }
         items.push_back(d);
     }
-    l->recorded = ng::record_list(items, l->handle, l->late);
+    l->recorded = ng::record_list(items, l->handle);
     for (const auto& v : saved) std::memcpy(v.draw->cb, v.cb, sizeof v.cb);
 }
 void native_close(uint64_t dev,uint32_t kind,bool worker) {
@@ -2245,6 +2248,7 @@ D1_SYSV void s_set_cbs(uint64_t cue, uint32_t stage, uint32_t first, uint32_t co
             cbv = {base, uint32_t(std::min<uint64_t>(bytes, 1u << 20))};
         }
         if (l) l->items.push_back({nullptr, nr::CbEvent{0, 0, uint8_t(s), uint8_t(first + k), cbv}});
+        if (const int cc = ctx_of_cb(cue - 0xC0); cc >= 0) g_ctx_cb[cc][s][first + k] = cbv;
     }
 }
 
@@ -2257,14 +2261,18 @@ void retire_chunks(std::vector<uint8_t*>&& cs) {
     // recycle their backing chunks solely because three frames have elapsed.
     // Other captured pointers retain the existing conservative grace period;
     // full capture ownership will replace it in the native allocator.
+    // (bindings that stay bound: each context's, and each render view snapshot's)
     auto inherited = [](uint8_t* chunk) {
         const uint64_t base = uint64_t(chunk);
-        for (int s = 0; s < ng::kStages; ++s)
-            for (int i = 0; i < 16; ++i) {
-                const uint64_t addr = nr::g_ce[s][i].addr;
-                if (nr::g_ce_known[s][i] && addr >= base && addr - base < kArenaChunk)
-                    return true;
-            }
+        auto in = [&](const ng::Draw::Cb& cb) { return cb.addr >= base && cb.addr - base < kArenaChunk; };
+        for (int c = 0; c < kMaxCtx; ++c)
+            for (int s = 0; s < ng::kStages; ++s)
+                for (int i = 0; i < 16; ++i)
+                    if (in(g_ctx_cb[c][s][i])) return true;
+        std::lock_guard lk(g_snap_cb_m);
+        for (const auto& [view, cbs] : g_snap_cb)
+            for (const ng::Draw::Cb& cb : cbs)
+                if (in(cb)) return true;
         return false;
     };
     for (auto it = g_retired.begin(); it != g_retired.end();) {
@@ -2817,14 +2825,9 @@ void native_device_execute_submit(NativeSubmission* batch) {
                         copies.push_back(it.d);
                 if (!copies.empty()) ng::apply_memory_writes(copies.data(), copies.size());
             }
-            for (const ng::LateCb& lc : l->late) {
-                const ng::Draw::Cb& c = nr::g_ce_known[lc.stage][lc.slot] ? nr::g_ce[lc.stage][lc.slot] : l->dflt[lc.stage][lc.slot];
-                { static std::atomic<uint64_t> n{0}; if (++n % 500 == 0) log("native gfx: %llu constant buffers decided at submission", (unsigned long long)n.load()); }
-                ng::fill_late(lc, c.addr, c.size);
-            }
             recorded.push_back(l->handle);
             for (nd::Item& it : l->items) {
-                if (!it.d) { nr::g_ce[it.cb.stage][it.cb.slot] = it.cb.cb; nr::g_ce_known[it.cb.stage][it.cb.slot] = true; continue; }
+                if (!it.d) continue;
                 if (it.d->kind == ng::Draw::WriteData && it.d->prim == ng::kEopLabel)
                     labels.push_back({it.d->caller, owned->completion_mappings.count(it.d) ? owned->completion_mappings[it.d] : 0, it.d->count != 0, it.d->inline_vertices});
             }

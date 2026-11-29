@@ -829,9 +829,6 @@ struct Renderer {
         bool lr = false;
         std::vector<Sub::DynUse> dyn;  // (see Sub::dyn)
         std::vector<Sub::ReCopy> recopy;  // (see Sub::recopy)
-        struct Late { uint64_t off = 0; uint32_t size = 0; };
-        Late late[kStages][16];
-        std::vector<LateCb> late_list;
         // D1_NG_VERIFY_LATE: what was copied while recording, compared again at submission
         struct Copy { uint8_t kind; uint64_t addr, size, hash; };
         std::vector<Copy> copies;
@@ -1005,7 +1002,6 @@ struct Renderer {
         }
         load_cv.notify_one();
     }
-    std::atomic<uint32_t> late_hint[kStages][16] = {};  // largest inherited constant buffer seen per slot
     bool list_rec = false;
     bool dynamic_copy = false;  // engine resource events on: memory that is no resource is copied per draw, never write-tracked
     // Dynamic memory without write tracking: the CPU writes the engine announces (dynamic
@@ -1203,7 +1199,7 @@ struct Renderer {
     uint64_t pass_draws = 0;
     std::atomic<uint64_t> lr_pre_free{0}, lr_fb_locked{0};  // (runs whose feedback check needed the lock)  // (the pre-pass's texture views, resolved without the lock)
     std::atomic<uint64_t> lr_phase[7]{};  // locked: pre-pass, targets, feedback, resolve, pass begin; unlocked: draws; locked: end
-    bool record_list(const std::vector<Draw*>& items, uint32_t& handle, std::vector<LateCb>& late);
+    bool record_list(const std::vector<Draw*>& items, uint32_t& handle);
     void pre_pass(Draw* const* draws, size_t count, std::unique_lock<std::mutex>& lk, const std::function<void()>& relock);
     void submit_recorded(const std::vector<uint32_t>& handles);
     void discard_recorded(uint32_t handle);
@@ -4804,17 +4800,7 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
                 continue;
             uint64_t off;
             uint32_t size = std::max(16u, (c.size + 15) & ~15u);
-            if ((c.addr & kLateCb) && rc().lr) {
-                Recorder::Late& L = rc().late[s][slot];
-                if (!L.size) {
-                    const uint32_t want = std::min<uint32_t>(65536, std::max({256u, (c.size + 255) & ~255u, late_hint[s][slot].load()}));
-                    L.off = rec_ring(r, want);
-                    if (L.off == UINT64_MAX) return skip("ring full");
-                    L.size = want;
-                    rc().late_list.push_back({uint8_t(s), uint8_t(slot), want, L.off});
-                }
-                off = L.off, size = L.size;
-            } else if (c.addr >= 0x10000 && !(c.addr & kLateCb)) {
+            if (c.addr >= 0x10000) {
                 off = rec_ring(r, size, 16);
                 if (off != UINT64_MAX) {
                     std::memcpy(ring.map + off, reinterpret_cast<const void*>(c.addr), c.size);
@@ -5798,7 +5784,7 @@ void Renderer::load_shader(const LoadJob& j) {
 // target set-up (into the shared upload slot, submitted before any list that follows), pass
 // changes, clears, queries, readbacks, and resource-ID resolution - and released for
 // plain draw emission. Recorded slots wait for submit_recorded, in the engine's order.
-bool Renderer::record_list(const std::vector<Draw*>& items, uint32_t& handle, std::vector<LateCb>& late) {
+bool Renderer::record_list(const std::vector<Draw*>& items, uint32_t& handle) {
     static thread_local std::unique_ptr<Recorder> R_ptr;
     if (!R_ptr) R_ptr = std::make_unique<Recorder>();
     Recorder& R = *R_ptr;
@@ -5845,9 +5831,6 @@ bool Renderer::record_list(const std::vector<Draw*>& items, uint32_t& handle, st
         retire_completed();
         begin_record();
     }
-    for (auto& row : R.late)
-        for (auto& l : row) l = {};
-    R.late_list.clear();
     R.copies.clear();
     R.dyn.clear();
     R.recopy.clear();
@@ -5959,7 +5942,6 @@ bool Renderer::record_list(const std::vector<Draw*>& items, uint32_t& handle, st
     R.recopy.clear();
     for (const auto& c : R.copies) subs[R.cur].copies.push_back({c.kind, c.addr, c.size, c.hash});
     handle = R.cur;
-    late = R.late_list;
     R.cur = UINT32_MAX, R.cmd = VK_NULL_HANDLE;
     return true;
 }
@@ -6901,28 +6883,13 @@ static std::unique_lock<std::mutex> queue_lock() {
     g_queue_lock_wait_ns += now_ns() - t;
     return lk;
 }
-bool record_list(const std::vector<Draw*>& items, uint32_t& handle, std::vector<LateCb>& late) {
-    return g && g->record_list(items, handle, late);
+bool record_list(const std::vector<Draw*>& items, uint32_t& handle) {
+    return g && g->record_list(items, handle);
 }
 void apply_memory_writes(Draw* const* items, size_t count) {
     if (!g || !count) return;
     auto lk = queue_lock();
     g->run_copies(items, count, true);
-}
-void fill_late(const LateCb& l, uint64_t src, uint32_t size) {
-    if (!g) return;
-    if (l.off > g->ring.size || l.size > g->ring.size - l.off) return;
-    uint8_t* dst = g->ring.map + l.off;
-    const uint32_t n = src >= 0x10000 ?
-        uint32_t(std::min<uint64_t>(std::min(size, l.size), guest_region_extent(src))) : 0;
-    if (n) std::memcpy(dst, reinterpret_cast<const void*>(src), n);
-    if (n < l.size) std::memset(dst + n, 0, l.size - n);
-    if (size > l.size) {  // (bigger next time)
-        auto& h = g->late_hint[l.stage & 1][l.slot & 15];
-        uint32_t cur = h.load();
-        const uint32_t want = std::min<uint32_t>(65536, (size + 255) & ~255u);
-        while (cur < want && !h.compare_exchange_weak(cur, want)) {}
-    }
 }
 void native_texture_event(uint64_t obj, uint64_t res, bool moved) {
     if (g) g->native_texture_event(obj, res, moved);
