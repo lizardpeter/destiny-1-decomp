@@ -115,7 +115,13 @@ are in lists inheriting a saved snapshot, and 97% of those equal the constant bi
 context had at that moment. So the saving context's constant bindings now belong to the snapshot
 (hook on `007db900`), and a worker list starts with them bound: late constants went from about
 4,500 to under 500 in an Earth patrol run. The rest (lists that inherit nothing, and the 3% that
-differ) are still decided at submission; they are next.
+differ) are still decided at submission. Those were all lists that inherit nothing, reading a
+binding made on the same device context in an earlier list (the device context alternates between
+two GfxContexts, and the console keeps constant bindings in constant-engine RAM across them): every
+one matched the device context's own last binding. So each list now starts with its context's
+bindings, and an inheriting list with its view snapshot's on top. Late constants: 0. The late
+machinery (LateCb, fill_late, per-list late ring slots, the submission-order constant-engine
+state) is deleted.
 2. **The context's command buffer.** `cmdlist_begin` (`007dcce0`) and `cmdlist_begin_inherit`
    (`007dd6a0`) start a Vulkan command buffer for the context (an inheriting worker list starts in the
    render view's snapshot state); `cmdlist_end` (`007dcec0`) ends it and queues it; `device_submit_queued`
