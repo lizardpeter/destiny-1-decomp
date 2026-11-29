@@ -1698,12 +1698,40 @@ uint64_t native_begin(uint64_t dev);
 D1_SYSV uint64_t h_begin(uint64_t dev) {
     return native_begin(dev);
 }
+// A render view's state snapshot (0x7DB900 saves the main context's state into the view at +0xC18
+// as its list ends; worker lists restore it through cmdlist_begin_inherit). The constant buffers
+// bound on the saving context at that moment belong to the snapshot: the view's screen constants
+// (slot 13, written per view by 0x81FB90 / 0x820330 / 0x820480) are bound there and read by the
+// worker lists. A worker list starts with them bound, so its draws need no binding decided at
+// submission (docs/native-port-plan.md).
+using SaveStateFn = D1_SYSV void (*)(uint64_t, uint64_t, uint32_t);
+SaveStateFn o_save_state;
+std::mutex g_snap_cb_m;
+std::unordered_map<uint64_t, std::array<ng::Draw::Cb, ng::kStages * 16>> g_snap_cb;
+D1_SYSV void h_save_state(uint64_t out, uint64_t dev, uint32_t kind) {
+    o_save_state(out, dev, kind);
+    const uint64_t ctx = field<uint64_t>(dev, 0x50);
+    nr::CueState* cs = ctx ? nr::cue_state(ctx + 0xC0, false) : nullptr;
+    std::array<ng::Draw::Cb, ng::kStages * 16> a{};
+    if (cs) std::memcpy(a.data(), cs->cb, sizeof cs->cb);
+    std::lock_guard lk(g_snap_cb_m);
+    g_snap_cb[out] = a;
+}
 std::mutex g_inherit_m;
 std::unordered_map<uint64_t, uint64_t> g_inherit_pass;  // (snapshot, frame) -> pass
 uint64_t g_inherit_frame = 0;
 D1_SYSV void h_begin_inherit(uint64_t dev, uint64_t rec, uint64_t a, uint64_t saved) {
     o_begin_inherit(dev, rec, a, saved);
     begin_list(dev);
+    if (const int c = ctx_of_dev(dev); c >= 0)
+        if (List* l = g_ctx[c].cur.load()) {
+            std::lock_guard lk(g_snap_cb_m);
+            if (auto it = g_snap_cb.find(saved); it != g_snap_cb.end())
+                for (int st = 0; st < ng::kStages; ++st)
+                    for (int sl = 0; sl < 16; ++sl)
+                        if (const ng::Draw::Cb& cb = it->second[st * 16 + sl]; cb.addr)
+                            l->items.push_back({nullptr, nr::CbEvent{0, 0, uint8_t(st), uint8_t(sl), cb}});
+        }
     if (const int c = ctx_of_dev(dev); c >= 0) {
         const uint64_t frame = gpu_flip_count();
         std::lock_guard lk(g_inherit_m);
@@ -2288,6 +2316,7 @@ bool install() {
     rep(0x7DB810,reinterpret_cast<const void*>(&h_record_segment));
     rep(0x7DCCE0,reinterpret_cast<const void*>(&h_begin));
     ok &= hook(0x7DD6A0, &h_begin_inherit, o_begin_inherit, "cmdlist_begin_inherit");
+    ok &= hook(0x7DB900, &h_save_state, o_save_state, "cmdlist_save_state");
     ok &= hook(0x7DFD10, &h_set_targets, o_set_targets, "set_render_targets");
     ok &= hook(0x7E0240, &h_bind_single_rt, o_bind_single_rt, "bind_single_rt");
     ok &= hook(0x7E0430, &h_restore_targets, o_restore_targets, "restore_viewport_and_targets");
@@ -2790,6 +2819,7 @@ void native_device_execute_submit(NativeSubmission* batch) {
             }
             for (const ng::LateCb& lc : l->late) {
                 const ng::Draw::Cb& c = nr::g_ce_known[lc.stage][lc.slot] ? nr::g_ce[lc.stage][lc.slot] : l->dflt[lc.stage][lc.slot];
+                { static std::atomic<uint64_t> n{0}; if (++n % 500 == 0) log("native gfx: %llu constant buffers decided at submission", (unsigned long long)n.load()); }
                 ng::fill_late(lc, c.addr, c.size);
             }
             recorded.push_back(l->handle);

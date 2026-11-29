@@ -109,7 +109,13 @@ What recording at the call needs (the contracts in the way, in the order they ge
    draw's own context's binding 4%: several views are set up one after another before their worker
    lists run, so neither "now" nor "at begin" is the view's binding. Native: the view's constant block
    belongs to the render view; a worker list that inherits a view's snapshot (`+0xC18`) binds that
-   view's block. Still to find: where the snapshot is saved, to tie the block to it.
+   view's block. The snapshot is saved by `007db900` (out, main context, kind) as the main
+context's list ends (`00811ab0`), into the view's block at `+0xC18`. Measured: 97% of late constants
+are in lists inheriting a saved snapshot, and 97% of those equal the constant binding the saving
+context had at that moment. So the saving context's constant bindings now belong to the snapshot
+(hook on `007db900`), and a worker list starts with them bound: late constants went from about
+4,500 to under 500 in an Earth patrol run. The rest (lists that inherit nothing, and the 3% that
+differ) are still decided at submission; they are next.
 2. **The context's command buffer.** `cmdlist_begin` (`007dcce0`) and `cmdlist_begin_inherit`
    (`007dd6a0`) start a Vulkan command buffer for the context (an inheriting worker list starts in the
    render view's snapshot state); `cmdlist_end` (`007dcec0`) ends it and queues it; `device_submit_queued`
