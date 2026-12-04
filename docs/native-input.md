@@ -93,6 +93,18 @@ Reversed earlier (findings-log 2026-10-13 and 2026-10-14):
   Input Timing Lab can measure it end to end.
 - Recorded in records/patches.tsv as each function moves to `enhanced/`.
 
+## Decompiled first
+
+Each function this touches is reconstructed faithfully in `src/` with a replay test, then overridden in
+`enhanced/` (docs/verification.md). Done:
+- the keyboard and mouse device readers (`000ad300`, `000ad3a0`, `000ad670`, `000ad6a0`, `000ad6c0`): `integrated`
+  (`src/evil/shared/engine/source/engine/input/input_keyboard_mouse.cpp`, `tests/replay/verify_input_keyboard_mouse.py`)
+
+Next:
+- the device's per-frame update and reset (`000acf80`, `000ad160`)
+- `input_abstraction_update` (`00926910`)
+- then the enhanced overrides
+
 ## Order
 
 1. Native input thread and key table (raw input), with keys moved to abstract actions through the

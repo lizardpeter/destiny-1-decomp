@@ -4,6 +4,7 @@
 // so calls go straight to a host function with the same System V signature (declared
 // D1_SYSV, which matters on Windows). Addresses are
 // eboot offsets documented in docs/findings-log.md; they are only valid for the 01.33 build.
+#include "d1/image.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -2564,8 +2565,33 @@ static float read_scaled_world_fov_rad(bool allow_debug_global) {
 static D1_SYSV float camera_default_fov_replacement() { return read_scaled_world_fov_rad(true); }
 static D1_SYSV float camera_fp_base_fov_replacement() { return read_scaled_world_fov_rad(false); }
 
+// Reconstructed functions (src/, and enhanced/ overrides in the enhanced build) at their original
+// addresses: every caller, original or reconstructed, reaches them there (include/d1/image.h).
+static void install_reconstructed(const Module& exe) {
+    if (exe.base != d1::kImageBase) {
+        log("reconstructed: eboot.bin is at %#llx, not %#llx; none installed", (unsigned long long)exe.base,
+            (unsigned long long)d1::kImageBase);
+        return;
+    }
+    std::map<uint64_t, const d1::ReconstructedFunction*> chosen;
+    for (auto* f = d1::reconstructed_functions(); f; f = f->next) {
+        auto& c = chosen[f->va];
+        if (!c || (f->enhanced && !c->enhanced)) c = f;
+    }
+    size_t faithful = 0, enhanced = 0;
+    for (auto& [va, f] : chosen) {
+        if (!replace_eboot_function(va, f->fn)) {
+            log("reconstructed: %08llx %s could not be installed", (unsigned long long)va, f->name);
+            continue;
+        }
+        ++(f->enhanced ? enhanced : faithful);
+    }
+    log("reconstructed: %zu faithful and %zu enhanced functions in place of the original", faithful, enhanced);
+}
+
 void install_game_hooks() {
     const Module& exe = rt().modules[0];
+    install_reconstructed(exe);
     g_job_context = reinterpret_cast<JobContextFn>(exe.base + 0xFC520);
     g_steal_orig = reinterpret_cast<StealFn>(hook_function(exe.base + 0xFAAC0, reinterpret_cast<const void*>(&steal_guard)));
     if (!g_steal_orig) log("hooks: job-steal guard FAILED");

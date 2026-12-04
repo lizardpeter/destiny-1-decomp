@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [native/**, backend/**, records/import_names.tsv, .github/workflows/build.yml]
+    paths: [native/**, backend/**, src/**, include/**, enhanced/**, records/import_names.tsv, .github/workflows/build.yml]
   pull_request:
-    paths: [native/**, backend/**, records/import_names.tsv, .github/workflows/build.yml]
+    paths: [native/**, backend/**, src/**, include/**, enhanced/**, records/import_names.tsv, .github/workflows/build.yml]
 
 concurrency:
   group: build-${{ github.ref }}

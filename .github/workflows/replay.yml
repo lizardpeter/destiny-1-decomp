@@ -1,0 +1,28 @@
+# Native replay tests: every reconstruction in src/ against the original code, side by side in one process
+# (tests/replay/replay.py), and records/functions.tsv may not claim matches or integrated for anything no
+# passing test covers.
+name: replay
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [src/**, include/**, enhanced/**, tests/replay/**, records/functions.tsv, target.toml, .github/workflows/replay.yml]
+  pull_request:
+    paths: [src/**, include/**, enhanced/**, tests/replay/**, records/functions.tsv, target.toml, .github/workflows/replay.yml]
+
+concurrency:
+  group: replay-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compiler
+        run: sudo apt-get update -q && sudo apt-get install -y -q clang
+      - name: Fetch the original
+        run: python3 tools/fetch_originals.py ps4-0133 /tmp/in
+      - name: Replay tests and records check
+        run: python3 tests/replay/run.py /tmp/in/ps4-0133.elf --check-records

@@ -79,6 +79,20 @@ else()
   target_sources(d1-native PRIVATE src/os_posix.cpp)
 endif()
 target_include_directories(d1-native PRIVATE src ${CMAKE_CURRENT_BINARY_DIR})
+
+# The decompilation: the faithful reconstruction (../src) and, in the enhanced build (the default), its
+# overrides (../enhanced). Each function registers itself and is put in place of the original at its
+# address (include/d1/image.h, install_reconstructed in hooks.cpp).
+option(D1_ENHANCED "Link enhanced/ overrides over the faithful reconstruction" ON)
+file(GLOB_RECURSE D1_FAITHFUL_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/../src/*.cpp)
+target_sources(d1-native PRIVATE ${D1_FAITHFUL_SOURCES})
+if(D1_ENHANCED)
+  file(GLOB_RECURSE D1_ENHANCED_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/../enhanced/*.cpp)
+  target_sources(d1-native PRIVATE ${D1_ENHANCED_SOURCES})
+endif()
+# (the reconstruction is built with the same flags as the native replay tests: tests/replay/replay.py)
+set_source_files_properties(${D1_FAITHFUL_SOURCES} ${D1_ENHANCED_SOURCES} PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+target_include_directories(d1-native PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../include ${CMAKE_CURRENT_SOURCE_DIR}/../src)
 target_link_libraries(d1-native PRIVATE Threads::Threads d1_gfx)
 target_compile_options(d1-native PRIVATE -Wall -Wno-unused-function -fno-omit-frame-pointer)
 if(NOT WIN32)

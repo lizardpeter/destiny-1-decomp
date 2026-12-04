@@ -45,7 +45,7 @@ Every file is exactly one of these. They never share a folder.
 | Kind | Where | Who writes it |
 |---|---|---|
 | **Generated** | `analysis/<build>/`, `STATUS.md` | Only the scripts in `tools/`. Never hand-edit. |
-| **Authored** | `src/`, `native/`, `backend/`, `tests/`, `docs/`, `records/` | People and agents. |
+| **Authored** | `src/`, `include/`, `enhanced/`, `native/`, `backend/`, `tests/`, `docs/`, `records/` | People and agents. |
 
 If a generated file is wrong, fix the script that wrote it and re-run. Don't patch the output.
 
@@ -67,11 +67,15 @@ records/             AUTHORED small facts
   functions.tsv        status of each reconstructed function
   bugs.tsv             everything worth fixing, for the enhanced build
   import_names.tsv     NID -> library and name, read by the runtime build and the Ghidra pipeline
+include/             AUTHORED shared declarations: d1/image.h (image base, globals, calls to the original, the
+                     registry of reconstructed functions) and engine structures with named fields
 src/                 AUTHORED faithful reconstruction, mirroring the original source tree (see docs/source-tree.md)
+enhanced/            AUTHORED overrides of src/ functions for the PC (same layout; each one a row in records/patches.tsv)
 native/              AUTHORED d1-native: runs the original executable on a PC (loader, PS4 system layer,
                      native Vulkan renderer). Reconstructed functions from src/ replace original ones here.
 backend/             AUTHORED d1-backend: stands in for Bungie's servers
-tests/               differential tests (once the first function is reconstructed)
+tests/replay/        native replay tests: the original and the src/ reconstruction side by side in one process
+                     (docs/verification.md); CI: .github/workflows/replay.yml
 docs/<topic>.md      method notes and findings. Topic names, never dates.
 tools/               pipeline scripts (ghidra/, model.py, status.py, fetch_originals.py)
 ```
@@ -95,6 +99,11 @@ runs it.
   there, not in `src/`.
 
 ## Faithful and enhanced
+
+**Every function a change touches is decompiled first**, as in `lizardpeter/black-ops-2-decomp`. The faithful
+function goes into `src/` with a passing replay test. The PC change is its override in `enhanced/`, with a
+`records/patches.tsv` row. Native work never goes straight into hooks with no faithful source behind it. How it's
+done: [docs/verification.md](docs/verification.md).
 
 `src/` is the **faithful** decomp: original behaviour, bugs included, verified function by function. Never
 fix a bug in `src/`. **Everything worth fixing goes in `records/bugs.tsv`**: columns id (`B` + 4 digits),
@@ -139,6 +148,22 @@ Every function has exactly one status:
 passing automated test; CI fails if a record claims more than the tests show, names an address that is not a
 function, or points at a source file that does not exist. `STATUS.md` is computed by `tools/status.py`.
 Don't track progress anywhere else.
+
+## Rules for every reconstruction
+
+Adapted from black-ops-2-decomp.
+
+1. **Named fields, not raw offsets.** Read a structure through its fields, laid out at the original offsets and
+   checked by `static_assert` (e.g. `InputGlobals` in `include/engine/input/input_globals.h`). Pad what isn't
+   known; don't invent field names. Extend an existing definition instead of adding a second one.
+2. **File what you reproduce.** Anything odd that a faithful reconstruction keeps gets a row in
+   `records/bugs.tsv` in the same change, and a comment at the code that points to it.
+3. **Say when a name is made up.** There are no symbols for this build: a name in `records/names.tsv` starts its
+   note with `name made up` unless a string in the binary gives it.
+4. **CI runs every test.** A new test is added to a workflow in the same change. A record can't cite a test that
+   CI doesn't run.
+5. **`-ffp-contract=off`** for every build of `src/` and `enhanced/`: d1-native, and the replay tests.
+6. **A test must be able to fail.** For a new harness or unit, check that a deliberate change fails it.
 
 ## Working rules
 
