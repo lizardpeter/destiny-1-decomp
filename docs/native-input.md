@@ -190,6 +190,17 @@ float* action). Sections, as read so far:
     combined and clamped. Then the state's axes 0 and 1 (`+0x2c0`/`+0x2c4`) take action[0] and
     action[1].
 
+Reconstruction progress (`src/evil/shared/engine/source/omaha/player_control/player_control_player.cpp`,
+not registered until complete and tested):
+- Sections 1 (stick look, snap, curves, axes) and 2 (kick and weapon sway) are written and checked against
+  the disassembly by reading.
+- Section 3 is next: the recoil recovery at `0091c261`-`0091c3a0` (control floats `+0xd0`-`+0xdc`) and
+  its else branch at `0091c71a`.
+- Quirks kept:
+  - B0006: the snap swaps the two sticks' x components.
+  - B0007: in per-frame mode the sway reads an unwritten local, which is 0 in the reconstruction; the test
+    must account for it.
+
 ### Mouse look in the engine's own path (the design)
 
 The engine has a per-frame look mode: with `look_per_frame` set (the keyboard section sets it), sections 1
