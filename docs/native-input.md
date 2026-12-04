@@ -200,7 +200,8 @@ reach action[5]/[6] through the engine's own path:
 - They get the zoom slowdown (section 5), the platform turn (9) and the recoil bookkeeping (10), as the
   stick does. P0004 adds the mouse after all of that today.
 - They also get the aim friction (section 7), which slows the view near targets: console aim assist.
-  Whether the mouse should get it is a choice for the owner (Destiny 2 on PC gives the mouse none).
+  Decided (owner, 2026-12-04): **no friction for the mouse**, as on Destiny 2 PC. The mouse is exactly counts
+  x sensitivity, with only the zoom slowdown. The controller keeps the console's aim friction.
 - Prerequisite: `0091b500` reconstructed faithfully with a replay test, as the abstraction was. The mouse
   then moves out of P0004's hook into the enhanced abstraction (axes 2 and 4) and, where the choice above
   needs it, an enhanced `0091b500`.
