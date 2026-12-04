@@ -8,6 +8,39 @@ before the next starts. When nothing calls into the original executable any more
 The rules in [AGENTS.md](../AGENTS.md) apply: one production implementation per replaced subsystem, no
 fallback switches, and nothing counts as done until the full game is built, launched and measured.
 
+## Next steps (start here)
+
+Where to pick up. Keep this list current, and remove a step when it's done.
+
+1. **Native keyboard and mouse: highest priority.** Today keys and mouse buttons reach the game as
+   an emulated DualShock 4, and mouse look is applied once per 30 Hz tick. Plan, findings and
+   acceptance are in [native-input.md](native-input.md). In order:
+   - a raw-input thread and native key table
+   - keys go to the abstract actions through a reconstructed `input_abstraction_update` (`0x926910`),
+     and the emulated pad is deleted for keyboard and mouse
+   - direct weapon selection
+   - the menu cursor on the mouse
+   - the per-frame camera from the latest input, together with the frame scheduler (piece 4)
+2. **Renderer, the draw interface** (piece 2; detail in "The renderer from here" below):
+   - done: native constants (no late constants), and constant memory the GPU reads directly
+     (`ac7888e`)
+   - next: a Vulkan command buffer per device context, started by `cmdlist_begin` /
+     `cmdlist_begin_inherit`, ended by `cmdlist_end`, submitted in the engine's order
+   - then: set targets and draw recorded at the call, which deletes draw capture, draw records,
+     `record_list`, pre-pass, resolve, feedback snapshots and the renderer lock on the draw path
+   - then: the engine's sync calls become barriers (`007e03a0`, `007e2000`, `007e08a0`, `007e1510`)
+   - open question: a 20×45 target is bound at an address that is later sampled as 160×90
+3. **Shaders ahead of time** (piece 3), with pipeline libraries.
+4. **Frame scheduler** (piece 4): frame rate decoupled from the tick (game speed, physics,
+   animation), with no added camera latency. Shared with input step 1.
+5. **Platform shape** (piece 5): files, libc and the allocator are native. Threads, audio and
+   network run on PC APIs, but the game still calls them through Sony-shaped functions we provide.
+   These go as the calling game code is reconstructed.
+6. **Game code** (piece 6): 0 of about 54,800 functions rebuilt in `src/` so far (STATUS.md).
+
+On the owner's machine, when there's time to test: run with `$env:D1_NATIVE_FRAME_TRACE=1` and
+`$env:D1_NG_GPU_TIMING=1` for GPU timing and a frame trace.
+
 ## Order
 
 | # | Piece | Boundary to replace | Replaces |
