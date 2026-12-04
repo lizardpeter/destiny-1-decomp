@@ -141,6 +141,15 @@ struct Options {
 
 bool init(const Options& opt);
 bool active();
+// The game's constant memory (the command-buffer arena its device contexts allocate constants from)
+// becomes GPU-visible, as it is on the console: the range is imported as Vulkan memory and draws bind
+// their constants by offset into it, so the GPU reads the game's own writes. Returns the bytes
+// imported from base (at most size; limited by the GPU's storage-buffer range), 0 on failure.
+uint64_t import_constant_memory(void* base, uint64_t size);
+// Recording serials: memory a list used, dropped at record_serial(), may be reused once
+// records_done(that serial) — every recording made up to then has completed on the GPU.
+uint64_t record_serial();
+bool records_done(uint64_t serial);
 
 constexpr uint8_t kEopLabel = 0xE0;  // Draw::prim of a WriteData that is an end-of-pipe label
 bool record_list(const std::vector<Draw*>& items, uint32_t& handle);

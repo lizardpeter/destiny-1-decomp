@@ -2119,24 +2119,36 @@ D1_SYSV void h_end_submit(uint64_t dev) {
 }
 
 D1_SYSV uint64_t s_noop() { return 0; }
-constexpr uint64_t kArenaChunk = 256 << 10, kArenaSize = 1ull << 30;
+// The command-buffer arena: the memory the device contexts allocate constants from (s_alloc). On
+// the console it is GPU-visible; here it is imported into the renderer as Vulkan memory
+// (ng::import_constant_memory), so draws bind constants by offset and the GPU reads the game's
+// own writes, including writes made after the draw call.
+constexpr uint64_t kArenaChunk = 256 << 10, kArenaReserve = 256ull << 20;  // (peak use measured 36 MiB; imported memory is pinned)
+uint64_t g_arena_size = 0;  // the part the GPU imported (chunks are handed out only from it)
 std::mutex g_arena_m;
 uint8_t* g_arena = nullptr;
 std::vector<uint32_t> g_arena_free;
+bool arena_init() {
+    for (uint64_t at : {0xF80000000ull, 0xF00000000ull, 0xE80000000ull, 0xE00000000ull, 0xD00000000ull}) {
+        void* p = os::alloc(at, kArenaReserve, os::kRead | os::kWrite, true);
+        if (p == reinterpret_cast<void*>(at)) { g_arena = static_cast<uint8_t*>(p); break; }
+        if (p) os::release(p, kArenaReserve);
+    }
+    if (!g_arena) { log("nd: no command-buffer arena below 1 TiB"); return false; }
+    g_arena_size = ng::import_constant_memory(g_arena, kArenaReserve) / kArenaChunk * kArenaChunk;
+    if (!g_arena_size) { log("nd: the GPU cannot read the command-buffer arena"); return false; }
+    register_native_host_region(uint64_t(g_arena), g_arena_size);
+    for (uint32_t i = uint32_t(g_arena_size / kArenaChunk); i-- > 0;) g_arena_free.push_back(i);
+    log("nd: command-buffer arena at %p (%llu MiB, GPU-visible)", (void*)g_arena, (unsigned long long)(g_arena_size >> 20));
+    return true;
+}
 uint8_t* arena_chunk() {
     std::lock_guard lk(g_arena_m);
-    if (!g_arena) {
-        for (uint64_t at : {0xF80000000ull, 0xF00000000ull, 0xE80000000ull, 0xE00000000ull, 0xD00000000ull}) {
-            void* p = os::alloc(at, kArenaSize, os::kRead | os::kWrite, true);
-            if (p == reinterpret_cast<void*>(at)) { g_arena = static_cast<uint8_t*>(p); break; }
-            if (p) os::release(p, kArenaSize);
-        }
-        if (!g_arena) { log("nd: no command-buffer arena below 1 TiB"); return nullptr; }
-        register_native_host_region(uint64_t(g_arena), kArenaSize);
-        for (uint32_t i = uint32_t(kArenaSize / kArenaChunk); i-- > 0;) g_arena_free.push_back(i);
-        log("nd: command-buffer arena at %p (%llu MiB)", (void*)g_arena, (unsigned long long)(kArenaSize >> 20));
+    if (g_arena_free.empty()) {
+        static bool once = false;
+        if (!once) once = true, log("nd: the command-buffer arena is exhausted (%llu MiB)", (unsigned long long)(g_arena_size >> 20));
+        return nullptr;
     }
-    if (g_arena_free.empty()) return nullptr;
     const uint32_t i = g_arena_free.back();
     g_arena_free.pop_back();
     return g_arena + uint64_t(i) * kArenaChunk;
@@ -2252,16 +2264,15 @@ D1_SYSV void s_set_cbs(uint64_t cue, uint32_t stage, uint32_t first, uint32_t co
     }
 }
 
+// A list's chunks are reused once the GPU has finished every recording made up to the list's
+// release (the GPU reads constants from them directly). A chunk that holds a binding that stays
+// bound (a context's, or a render view snapshot's) can be read by later lists: it waits, and its
+// release serial moves to the latest recording.
 std::mutex g_retired_m;
 std::deque<std::pair<uint64_t, std::vector<uint8_t*>>> g_retired;
 void retire_chunks(std::vector<uint8_t*>&& cs) {
-    const uint64_t now = gpu_flip_count();
+    const uint64_t now = ng::record_serial();
     std::lock_guard lk(g_retired_m);
-    // Constants can remain inherited across arbitrarily many flips. Do not
-    // recycle their backing chunks solely because three frames have elapsed.
-    // Other captured pointers retain the existing conservative grace period;
-    // full capture ownership will replace it in the native allocator.
-    // (bindings that stay bound: each context's, and each render view snapshot's)
     auto inherited = [](uint8_t* chunk) {
         const uint64_t base = uint64_t(chunk);
         auto in = [&](const ng::Draw::Cb& cb) { return cb.addr >= base && cb.addr - base < kArenaChunk; };
@@ -2275,18 +2286,20 @@ void retire_chunks(std::vector<uint8_t*>&& cs) {
                 if (in(cb)) return true;
         return false;
     };
+    std::vector<uint8_t*> still_bound;
     for (auto it = g_retired.begin(); it != g_retired.end();) {
-        if (it->first + 3 > now) break;
+        if (!ng::records_done(it->first)) break;
         auto& chunks = it->second;
         for (size_t i = 0; i < chunks.size();) {
-            if (inherited(chunks[i])) { ++i; continue; }
+            if (inherited(chunks[i])) { still_bound.push_back(chunks[i]); ++i; continue; }
             arena_free(chunks[i]);
             chunks[i] = chunks.back();
             chunks.pop_back();
         }
-        if (chunks.empty()) it = g_retired.erase(it);
-        else ++it;
+        // (the still-bound ones are released again below, at the current serial)
+        it = g_retired.erase(it);
     }
+    for (uint8_t* c : still_bound) cs.push_back(c);
     if (!cs.empty()) g_retired.emplace_back(now, std::move(cs));
 }
 void free_list(List* l) {
@@ -2689,6 +2702,10 @@ bool native_gfx_install() {
         if (opt.window_handles)
             os::error_box("The renderer could not start, so nothing can be drawn.\n\nIt needs a GPU driver with "
                           "Vulkan 1.4 (update the graphics driver). Details are in d1-native.log.");
+        return false;
+    }
+    if (!nd::arena_init()) {
+        os::error_box("The GPU could not map the game's constant memory.\n\nDetails are in d1-native.log.");
         return false;
     }
     bool ok = true;

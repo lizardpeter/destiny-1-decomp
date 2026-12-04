@@ -159,6 +159,7 @@ private:
     ResRef resolve(uint32_t first_sgpr, size_t inst_index, uint8_t want_type);
     Id ring_var();
     Id ring_load(Id dword_idx);
+    Id cb_load(Id cb_word, Id dword_idx);
     Id tex_array_var(TexDim td, uint8_t tk);
     Id sampler_array_var();
     Id load_texture(uint8_t api);
@@ -277,7 +278,8 @@ Id Translator::ring_var() {
         m_.decorate(st, DecBlock);
         m_.member_decorate(st, 0, DecOffset, {0});
         m_.member_decorate(st, 0, DecNonWritable);
-        ring_var_ = global(m_.t_ptr(SCStorageBuffer, st), SCStorageBuffer);
+        const Id bufs = m_.t_array(st, kBindlessRingBuffers);
+        ring_var_ = global(m_.t_ptr(SCStorageBuffer, bufs), SCStorageBuffer);
         m_.decorate(ring_var_, DecDescriptorSet, {0});
         m_.decorate(ring_var_, DecBinding, {kBindlessRingBinding});
     }
@@ -286,7 +288,19 @@ Id Translator::ring_var() {
 
 Id Translator::ring_load(Id dword_idx) {
     const Id pu = m_.t_ptr(SCStorageBuffer, tu_);
-    const Id p = m_.op_r(OpAccessChain, pu, {ring_var(), m_.c_u32(0), dword_idx});
+    const Id p = m_.op_r(OpAccessChain, pu, {ring_var(), m_.c_u32(0), m_.c_u32(0), dword_idx});
+    return ld(p, tu_);
+}
+
+// A constant-buffer read: cb_word is the buffer's table entry (dword offset, kConstMemoryBit for the
+// game's constant memory), dword_idx the offset already added to it. The buffer index is the same
+// for every invocation of a draw.
+Id Translator::cb_load(Id cb_word, Id dword_idx) {
+    const Id pu = m_.t_ptr(SCStorageBuffer, tu_);
+    m_.capability(CapStorageBufferArrayDynamicIndexing);
+    const Id buf = m_.op_r(OpShiftRightLogical, tu_, {cb_word, m_.c_u32(31)});
+    const Id idx = m_.op_r(OpBitwiseAnd, tu_, {dword_idx, m_.c_u32(~kConstMemoryBit)});
+    const Id p = m_.op_r(OpAccessChain, pu, {ring_var(), buf, m_.c_u32(0), idx});
     return ld(p, tu_);
 }
 
@@ -581,7 +595,7 @@ void Translator::emit_smrd(const Inst& in, size_t index) {
     const Id ring_base = m_.op_r(OpIAdd, tu_, {cb_base, base});
     for (uint32_t i = 0; i < n; ++i) {
         const Id idx = i ? m_.op_r(OpIAdd, tu_, {ring_base, m_.c_u32(i)}) : ring_base;
-        write_s(in.dst.code + i, ring_load(idx));
+        write_s(in.dst.code + i, cb_load(cb_base, idx));
     }
 }
 
@@ -1149,7 +1163,7 @@ void Translator::emit_buffer_load(const Inst& in, size_t index) {
     const Id ring_base = m_.op_r(OpIAdd, tu_, {cb_base, base});
     for (uint32_t i = 0; i < n; ++i) {
         const Id idx = i ? m_.op_r(OpIAdd, tu_, {ring_base, m_.c_u32(i)}) : ring_base;
-        write_v(in.vdata + i, ring_load(idx));
+        write_v(in.vdata + i, cb_load(cb_base, idx));
     }
 }
 

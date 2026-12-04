@@ -627,6 +627,14 @@ struct Renderer {
     std::mutex m;
     VkCommandPool pool = VK_NULL_HANDLE;
     Buffer ring;
+    // the game's constant memory, imported (see import_constant_memory)
+    VkDeviceMemory cmem_mem = VK_NULL_HANDLE;
+    VkBuffer cmem_buf = VK_NULL_HANDLE;
+    uint64_t cmem_base = 0, cmem_size = 0;
+    uint64_t cmem_outside = 0;  // constant buffers bound outside it (draws skipped)
+    std::atomic<uint64_t> records_floor{0};  // min_live_submit() when last computed
+    uint64_t import_constant_memory(void* base, uint64_t size);
+    void publish_records_floor();
     uint64_t ring_head = 0;                 // absolute position of the next ring allocation
     std::vector<Sub> subs;
     std::deque<uint32_t> inflight;          // submitted, in order
@@ -1622,7 +1630,8 @@ bool Renderer::init(const Options& o) {
         bindings[gcn::kBindlessSamplerBinding] = {gcn::kBindlessSamplerBinding, VK_DESCRIPTOR_TYPE_SAMPLER,
                                                   gcn::kMaxBindlessSamplers, stages, nullptr};
         bflags[gcn::kBindlessSamplerBinding] = uab;
-        bindings[gcn::kBindlessRingBinding] = {gcn::kBindlessRingBinding, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, stages, nullptr};
+        bindings[gcn::kBindlessRingBinding] = {gcn::kBindlessRingBinding, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                               gcn::kBindlessRingBuffers, stages, nullptr};
         bflags[gcn::kBindlessRingBinding] = VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT;
 
         VkDescriptorSetLayoutBindingFlagsCreateInfo bfci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};
@@ -1665,9 +1674,10 @@ bool Renderer::init(const Options& o) {
         std::vector<VkDescriptorImageInfo> smp_infos(gcn::kMaxBindlessSamplers, {dummy_sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL});
         writes[12] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, bindless_set, gcn::kBindlessSamplerBinding, 0, gcn::kMaxBindlessSamplers,
                       VK_DESCRIPTOR_TYPE_SAMPLER, smp_infos.data(), nullptr, nullptr};
-        VkDescriptorBufferInfo ring_info{ring.buf, 0, ring.size};
-        writes[13] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, bindless_set, gcn::kBindlessRingBinding, 0, 1,
-                      VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &ring_info, nullptr};
+        // (element 1, the game's constant memory, is the ring until import_constant_memory)
+        VkDescriptorBufferInfo ring_info[2]{{ring.buf, 0, ring.size}, {ring.buf, 0, ring.size}};
+        writes[13] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, bindless_set, gcn::kBindlessRingBinding, 0,
+                      gcn::kBindlessRingBuffers, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, ring_info, nullptr};
         vkUpdateDescriptorSets(ctx.device, 14, writes, 0, nullptr);
     }
     // pipeline cache from the last run (the driver checks it matches this GPU and driver)
@@ -1946,6 +1956,7 @@ void Renderer::retire_one(bool known_complete,bool reclaim) {
     sb.state = Sub::Idle;
     idle_subs.push_back(i);
     if(reclaim)reap();
+    publish_records_floor();
 }
 
 // The oldest recording any submission slot in use (recording, recorded or in flight) made:
@@ -1987,6 +1998,70 @@ void Renderer::reap() {
     }
 }
 
+uint64_t Renderer::import_constant_memory(void* base, uint64_t size) {
+    std::lock_guard lk(m);
+    if (cmem_buf) return 0;
+    VkPhysicalDeviceExternalMemoryHostPropertiesEXT hp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
+    VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &hp};
+    vkGetPhysicalDeviceProperties2(ctx.gpu, &p2);
+    const uint64_t align = std::max<uint64_t>(hp.minImportedHostPointerAlignment, 4096);
+    if (uint64_t(base) % align) {
+        log("native renderer: constant memory %p is not aligned to %llu", base, (unsigned long long)align);
+        return 0;
+    }
+    size = std::min<uint64_t>(size, ctx.props.limits.maxStorageBufferRange) & ~(align - 1);
+    const auto handle = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+    VkMemoryHostPointerPropertiesEXT mp{VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
+    if (vkGetMemoryHostPointerPropertiesEXT(ctx.device, handle, base, &mp) != VK_SUCCESS || !mp.memoryTypeBits) {
+        log("native renderer: the GPU cannot import constant memory at %p", base);
+        return 0;
+    }
+    VkExternalMemoryBufferCreateInfo ebci{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
+    ebci.handleTypes = handle;
+    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &ebci};
+    bci.size = size;
+    bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vkCreateBuffer(ctx.device, &bci, nullptr, &cmem_buf) != VK_SUCCESS) {
+        log("native renderer: constant-memory buffer creation failed");
+        cmem_buf = VK_NULL_HANDLE;
+        return 0;
+    }
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(ctx.device, cmem_buf, &req);
+    const uint32_t bits = req.memoryTypeBits & mp.memoryTypeBits;
+    uint32_t type = find_memory_type(ctx, bits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (type == UINT32_MAX || req.size > size) {
+        log("native renderer: no coherent memory type for constant memory (bits %#x, needs %llu bytes)", bits,
+            (unsigned long long)req.size);
+        vkDestroyBuffer(ctx.device, cmem_buf, nullptr);
+        cmem_buf = VK_NULL_HANDLE;
+        return 0;
+    }
+    VkImportMemoryHostPointerInfoEXT imp{VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT};
+    imp.handleType = handle;
+    imp.pHostPointer = base;
+    VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &imp};
+    mai.allocationSize = size;
+    mai.memoryTypeIndex = type;
+    if (vkAllocateMemory(ctx.device, &mai, nullptr, &cmem_mem) != VK_SUCCESS ||
+        vkBindBufferMemory(ctx.device, cmem_buf, cmem_mem, 0) != VK_SUCCESS) {
+        log("native renderer: importing %llu MiB of constant memory failed", (unsigned long long)(size >> 20));
+        if (cmem_mem) vkFreeMemory(ctx.device, cmem_mem, nullptr);
+        vkDestroyBuffer(ctx.device, cmem_buf, nullptr);
+        cmem_mem = VK_NULL_HANDLE, cmem_buf = VK_NULL_HANDLE;
+        return 0;
+    }
+    VkDescriptorBufferInfo info{cmem_buf, 0, size};
+    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, bindless_set, gcn::kBindlessRingBinding, 1, 1,
+                           VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &info, nullptr};
+    vkUpdateDescriptorSets(ctx.device, 1, &w, 0, nullptr);
+    cmem_base = uint64_t(base), cmem_size = size;
+    log("native renderer: game constant memory at %p (%llu MiB) is GPU-visible (memory type %u)", base,
+        (unsigned long long)(size >> 20), type);
+    return size;
+}
+
 void Renderer::retire_completed() {
     VkFence completed=VK_NULL_HANDLE;
     bool retired=false;
@@ -2003,6 +2078,13 @@ void Renderer::retire_completed() {
         retire_one(true,false);retired=true;
     }
     if(retired)reap();
+    publish_records_floor();
+}
+
+// (under the lock) every recording below the floor has completed on the GPU
+void Renderer::publish_records_floor() {
+    const uint64_t floor = min_live_submit();
+    records_floor.store(floor == UINT64_MAX ? submit_seq.load() + 1 : floor, std::memory_order_release);
 }
 
 void Renderer::wait_serial(uint64_t serial) {
@@ -4800,21 +4882,23 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
                 continue;
             uint64_t off;
             uint32_t size = std::max(16u, (c.size + 15) & ~15u);
+            uint32_t dw_off;
             if (c.addr >= 0x10000) {
-                off = rec_ring(r, size, 16);
-                if (off != UINT64_MAX) {
-                    std::memcpy(ring.map + off, reinterpret_cast<const void*>(c.addr), c.size);
-                    if (size > c.size) std::memset(ring.map + off + c.size, 0, size - c.size);
+                // the game's constant memory, read by the GPU where the game wrote it
+                if (c.addr < cmem_base || c.addr - cmem_base + c.size > cmem_size) {
+                    if (cmem_outside++ < 8)
+                        log("native renderer: constant buffer %#llx (%u bytes) is outside the game's constant memory",
+                            (unsigned long long)c.addr, c.size);
+                    return skip("constants outside constant memory");
                 }
-                r.bytes_cb += c.size;
-                note_copy(0, c.addr, c.size);
-                if (rc().lr && off != UINT64_MAX && c.addr < 0xD00000000ull) r.recopy.push_back({c.addr, off, c.size, 0});
+                dw_off = uint32_t((c.addr - cmem_base) >> 2) | gcn::kConstMemoryBit;
             } else {
+                // (no buffer bound: zeros)
                 off = rec_ring(r, size);
-                if (off != UINT64_MAX) std::memset(ring.map + off, 0, size);
+                if (off == UINT64_MAX) return skip("ring full");
+                std::memset(ring.map + off, 0, size);
+                dw_off = uint32_t(off >> 2);
             }
-            if (off == UINT64_MAX) return skip("ring full");
-            const uint32_t dw_off = uint32_t(off >> 2);
             ds.cb_bound[s][slot] = c;
             ds.cb_valid_mask[s]|=uint16_t(1u<<slot);
             if (ds.stage_table[s][slot] != dw_off) {
@@ -6876,6 +6960,11 @@ bool init(const Options& opt) {
     return true;
 }
 bool active() { return g != nullptr; }
+uint64_t import_constant_memory(void* base, uint64_t size) { return g ? g->import_constant_memory(base, size) : 0; }
+uint64_t record_serial() { return g ? g->submit_seq.load() : 0; }
+bool records_done(uint64_t serial) {
+    return !g || serial < g->records_floor.load(std::memory_order_acquire);
+}
 // Time the queue thread waits for the renderer lock (statistics; read by the slow-frame report).
 static std::unique_lock<std::mutex> queue_lock() {
     const uint64_t t = now_ns();

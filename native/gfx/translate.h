@@ -30,6 +30,11 @@ namespace d1::gcn {
 constexpr uint32_t kBindlessImageBindings = 12;
 constexpr uint32_t kBindlessSamplerBinding = 12;
 constexpr uint32_t kBindlessRingBinding = 13;
+// Binding 13 holds two storage buffers: [0] the renderer's ring (draw tables, copied data) and
+// [1] the game's constant memory (its command-buffer arena, imported as Vulkan memory). A
+// constant buffer's table entry is a dword offset; this bit selects the game's memory.
+constexpr uint32_t kBindlessRingBuffers = 2;
+constexpr uint32_t kConstMemoryBit = 0x80000000u;
 constexpr uint32_t kMaxBindlessViews = 16384;
 constexpr uint32_t kMaxBindlessSamplers = 1024;
 

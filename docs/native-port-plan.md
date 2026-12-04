@@ -122,6 +122,20 @@ one matched the device context's own last binding. So each list now starts with 
 bindings, and an inheriting list with its view snapshot's on top. Late constants: 0. The late
 machinery (LateCb, fill_late, per-list late ring slots, the submission-order constant-engine
 state) is deleted.
+
+   **Constant memory (done).** Recording at the draw call needs the constants' final contents, and
+   they aren't final at the call: in Earth patrol 2,133,815 of 7,650,091 constant buffers (about 28%)
+   were written after their draw call and before the list closed (dynamic geometry: 0 of 170,391).
+   On the console that's fine because the GPU reads the constant memory directly. Every bound
+   constant buffer is in the command-buffer arena the device contexts allocate from (`s_alloc`; the first
+   million checked, none elsewhere), and peak use is 36 MiB. So the arena (256 MiB at `0xF80000000`) is
+   imported as Vulkan memory (`VK_EXT_external_memory_host`, now required) and is binding 13's second
+   storage buffer. A draw binds each constant buffer by its dword offset in it (`kConstMemoryBit`
+   marks it in the draw table), and the GPU reads the game's own writes. The copy of every constant
+   buffer into the ring when a list was replayed is deleted. Arena chunks are reused once every
+   recording made before their list was released has completed on the GPU (a recording-serial
+   floor published by the renderer), instead of after three flips. A chunk that holds a binding
+   still bound to a context or a view snapshot waits until it isn't.
 2. **The context's command buffer.** `cmdlist_begin` (`007dcce0`) and `cmdlist_begin_inherit`
    (`007dd6a0`) start a Vulkan command buffer for the context (an inheriting worker list starts in the
    render view's snapshot state); `cmdlist_end` (`007dcec0`) ends it and queues it; `device_submit_queued`

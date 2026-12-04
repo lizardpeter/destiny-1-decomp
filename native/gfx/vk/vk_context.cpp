@@ -144,6 +144,7 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
     else if (!f14.maintenance5) missing = "maintenance5";
     else if (!f.features.shaderImageGatherExtended) missing = "shaderImageGatherExtended";
     else if (!f.features.shaderSampledImageArrayDynamicIndexing) missing = "shaderSampledImageArrayDynamicIndexing";
+    else if (!f.features.shaderStorageBufferArrayDynamicIndexing) missing = "shaderStorageBufferArrayDynamicIndexing";
     if (missing) return fail("%s lacks the Vulkan feature %s", ctx.name, missing);
     ctx.host_image_copy = f14.hostImageCopy;
 
@@ -172,6 +173,7 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
     VkPhysicalDeviceFeatures2 ef{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &e11};
     ef.features.shaderImageGatherExtended = VK_TRUE;
     ef.features.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
+    ef.features.shaderStorageBufferArrayDynamicIndexing = VK_TRUE;  // (ring or constant memory, per draw)
     ef.features.independentBlend = f.features.independentBlend;
     ef.features.samplerAnisotropy = f.features.samplerAnisotropy;
     ef.features.depthClamp = f.features.depthClamp;
@@ -200,10 +202,12 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
         e14.pNext = &ecr;
         ctx.conditional_rendering = true;
     }
-    if (has_extension(exts, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME)) {
-        dev_exts.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
-        ctx.external_memory_host = true;
-    }
+    // The game's constant memory is GPU-visible on the console: the command-buffer arena the game
+    // allocates constants from is imported as Vulkan memory, so the GPU reads the game's own writes.
+    if (!has_extension(exts, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME))
+        return fail("%s lacks the Vulkan extension VK_EXT_external_memory_host", ctx.name);
+    dev_exts.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
+    ctx.external_memory_host = true;
 
     // one graphics + compute queue
     vkGetPhysicalDeviceQueueFamilyProperties(pick, &n, nullptr);
