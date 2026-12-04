@@ -105,7 +105,12 @@ Each function this touches is reconstructed faithfully in `src/` with a replay t
   update times the frame and polls the pads, and never touches the keyboard and mouse state. Its enhanced
   override is where the native keyboard and mouse are sampled into the engine's own device.
 
-Next:
+- `input_abstraction_update` (`00926910`): `integrated` (`src/evil/shared/engine/source/engine/input/input_abstraction.cpp`,
+  sections as helpers in `include/engine/input/input_abstraction_update.h`; `tests/replay/verify_input_abstraction.py`,
+  4,000 cases with every callee recorded; mutations in the swipe, square-to-circle, radial, touch-region and
+  keyboard sections each fail it). B0004 (mouse-button analog quirk) and B0005 (unchecked binding id) filed.
+
+Earlier notes on it, as mapped before the reconstruction:
 - `input_abstraction_update` (`00926910`): 7,155 bytes, about 1,600 lines of disassembly. Map of the function
   (from the pseudocode, `analysis/ps4-0133/pseudocode/00920000.c` lines 3304-4200), for the reconstruction:
   - **Entry.**
