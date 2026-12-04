@@ -13,13 +13,15 @@ fallback switches, and nothing counts as done until the full game is built, laun
 Where to pick up. Keep this list current, and remove a step when it's done.
 
 1. **Native keyboard and mouse: highest priority.** Today keys and mouse buttons reach the game as
-   an emulated DualShock 4, and mouse look is applied once per 30 Hz tick. Plan, findings and
+   an emulated DualShock 4 (fixed: P0019), and mouse look is applied once per 30 Hz tick (now through the
+   engine's own per-frame look path, P0020; still once per tick until the per-frame camera). Plan, findings and
    acceptance are in [native-input.md](native-input.md). In order:
    - a raw-input thread and native key table
    - keys go to the abstract actions through a reconstructed `input_abstraction_update` (`0x926910`),
      and the emulated pad is deleted for keyboard and mouse
    - direct weapon selection
    - the menu cursor on the mouse
+   - done: mouse look through the engine's own look path (`0091b500` reconstructed, P0020)
    - the per-frame camera from the latest input, together with the frame scheduler (piece 4)
 2. **Renderer, the draw interface** (piece 2; detail in "The renderer from here" below):
    - done: native constants (no late constants), and constant memory the GPU reads directly

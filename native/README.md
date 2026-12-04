@@ -217,14 +217,15 @@ glyph part for the key bound to the matching action, growing the text run it dec
 
 ### Mouse look
 
-The game has no mouse support; its look runs pad -> input abstraction (dead zones,
-0x926910) -> player control (response curves, turn-speed acceleration, aim assist, zoom
-scaling, 0x91B500), which ends with this frame's yaw and pitch deltas in radians.
-d1-native hooks the end of that function and adds the mouse counts there, so the mouse
-skips every stick stage (no quantization, curve, acceleration, dead zone or aim assist).
-Counts come from SDL's relative mode on raw input with no OS pointer acceleration, and
-reach the game at most about 1 ms after the window sees them. A controller keeps working
-alongside. Settings in `d1-native.cfg`:
+The game's look runs input abstraction (0x926910) -> player control (0x91B500), which ends
+with this frame's yaw and pitch deltas in radians. Both are reconstructed (`src/`), and their
+enhanced versions take the mouse through the engine's own per-frame look path (P0020,
+docs/native-input.md): the counts in radians become the per-frame look deltas, so the mouse
+skips every stick stage (no quantization, curve, acceleration or dead zone) and gets no aim
+friction, while the zoom slowdown, camera kick, moving platforms and recoil apply as the game
+applies them. Counts come from raw input (WM_INPUT on Windows, SDL relative mode elsewhere)
+with no OS pointer acceleration. A controller keeps working alongside, with the console's aim
+assist. Settings in `d1-native.cfg`:
 
 | setting | default | meaning |
 |---|---|---|

@@ -1,0 +1,30 @@
+// The probe for verify_player_control_player_enhanced.py: the enhanced player_control_update_player (P0020) with
+// the faithful sections and the faithful test's callee recorders, and the mouse zoom exponent set by the test.
+#include "player_control_player_probe.cpp"
+#include "pc_frontend.h"
+
+namespace d1 {
+namespace omaha {
+D1_GAME_ABI void player_control_update_player_enhanced(float dt, float f2, int32_t slot, uint32_t player,
+                                                       engine::InputAbstractionPlayer* state, uint8_t* control,
+                                                       float* action);
+}
+namespace {
+float g_exponent = 1.0f;
+}
+namespace render {
+float mouse_zoom_exponent() { return g_exponent; }
+}  // namespace render
+}  // namespace d1
+
+extern "C" {
+void probe_exponent(float e) { d1::g_exponent = e; }
+// The original with its aim friction made neutral (scales 0: the rates are kept as they are).
+void probe_no_friction() { std::memset(g_tuning + 0x1c0, 0, 8); }
+// What the zoom recorders return for this case: 00bd3a50's yaw and pitch factors, 00bd3740's magnification.
+void probe_zoom_values(float* out) { out[0] = rf(22, 0, 0, 0.2f, 1.0f), out[1] = rf(23, 0, 0, 0.2f, 1.0f), out[2] = rf(24, 0, 0, 0.5f, 3.0f); }
+void recon_enhanced(float dt, float f2, int32_t slot, uint32_t player, void* state, uint8_t* control, float* action) {
+    d1::omaha::player_control_update_player_enhanced(dt, f2, slot, player,
+                                                     static_cast<d1::engine::InputAbstractionPlayer*>(state), control, action);
+}
+}

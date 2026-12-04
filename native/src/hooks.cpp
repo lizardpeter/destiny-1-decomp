@@ -67,6 +67,23 @@ static size_t prologue_len(const uint8_t* p) {
 }
 static void* hook_function(uint64_t guest, const void* host) {
     auto* g = reinterpret_cast<uint8_t*>(guest);
+    if (g[0] == 0xE9) {  // a reconstructed function installed here (replace_eboot_function): wrap its jump
+        int32_t rel;
+        std::memcpy(&rel, g + 1, 4);
+        const uint64_t target = guest + 5 + int64_t(rel);
+        uint8_t* tramp = near_alloc(14);
+        uint8_t* stub = near_alloc(14);
+        if (!tramp || !stub) return nullptr;
+        uint8_t jmp[14] = {0xFF, 0x25, 0, 0, 0, 0};
+        std::memcpy(jmp + 6, &target, 8);
+        std::memcpy(tramp, jmp, 14);
+        const uint64_t h = reinterpret_cast<uint64_t>(host);
+        std::memcpy(jmp + 6, &h, 8);
+        std::memcpy(stub, jmp, 14);
+        rel = int32_t(reinterpret_cast<int64_t>(stub) - int64_t(guest + 5));
+        std::memcpy(g + 1, &rel, 4);
+        return tramp;
+    }
     size_t n = 0;
     while (n < 5) {
         size_t l = prologue_len(g + n);
@@ -160,27 +177,18 @@ static D1_SYSV uint32_t task9_bypass(void* h) {
     return r;
 }
 
-// ---- native mouse look (eboot+0x91B500, the per-player control update)
-// void player_control_update(float dt, float, int slot, uint player, input_state* s,
-//                            control* c, float* action)
-// The game turns the right stick into this frame's look: stick -> deadzones (input
-// abstraction 0x926910) -> response curves and turn-speed acceleration (0x928670: yaw rate =
-// s[+0x2CC] * 120 deg/s, pitch rate = s[+0x2D4] * 60 deg/s) -> aim assist, zoom scaling ->
-// action[5] = yaw_rate * dt, action[6] = pitch_rate * dt (radians; +yaw turns left, +pitch
-// looks up). The hook runs after all of that and adds raw mouse counts straight into those
-// two deltas: no stick quantization, curve, acceleration, deadzone or aim assist, and the
-// counts are at most ~1 ms old (window event loop). A controller keeps working alongside.
+// ---- after player control (eboot+0x91B500, player_control_update_player; reconstructed in
+// src/.../omaha/player_control/player_control_player.cpp and wrapped here): the weapon keys, traces and the
+// timing log run after each local player's update. Mouse look is no longer added here (P0004 removed): it
+// goes through the engine's own look path (the enhanced input_abstraction_update's per-frame look deltas).
 using PlayerControlFn = D1_SYSV void (*)(float, float, int32_t, uint32_t, void*, int32_t*, float*);
 using GuestBoolFn = D1_SYSV bool (*)();
-using ZoomMagFn = D1_SYSV float (*)(int32_t unit, int32_t zoom);
-using ZoomAxesFn = D1_SYSV void (*)(int32_t unit, float* yaw, float* pitch);
 static PlayerControlFn g_pc_orig = nullptr;
 static void trace_cameras();
 static void trace_references();
 static void roster_tick();
 static std::atomic<int32_t> g_spawn_entity{-1};
 static int client_references(uint64_t b, int type, uint8_t** out, int max);
-static int32_t g_mouse_test_dx = 0, g_mouse_test_dy = 0;  // D1_MOUSE_TEST=dx,dy (headless)
 
 // ---- direct weapon selection (PC keys 1 / 2 / 3)
 // The console has no "weapon n" button: Triangle tapped toggles primary and special, held
@@ -522,49 +530,40 @@ static D1_SYSV void player_control_hook(float dt, float f2, int32_t slot, uint32
             }
         }
     }
+}
+
+// Mouse look for one game input frame (pc_frontend.h). The enhanced input_abstraction_update turns it into the
+// per-frame look deltas, which player control (0091b500) takes through the engine's own look path.
+namespace render {
+bool mouse_look(float& yaw, float& pitch) {
+    static int32_t test_dx = 0, test_dy = 0;  // D1_MOUSE_TEST=dx,dy (headless)
+    static const bool test = [] {
+        const char* t = getenv("D1_MOUSE_TEST");
+        return t && std::sscanf(t, "%d,%d", &test_dx, &test_dy) == 2;
+    }();
     int32_t dx = 0, dy = 0;
-    bool have = render::take_mouse_motion(dx, dy);
-    if (!have && (g_mouse_test_dx || g_mouse_test_dy)) dx = g_mouse_test_dx, dy = g_mouse_test_dy, have = true;
-    // counts gathered while the game was not running player control (loading, menus) are stale
+    bool have = take_mouse_motion(dx, dy);
+    // Counts gathered while no frame read them (a loading screen) are stale. A gap of a second, not a slow
+    // frame: motion during a hitch still turns the view.
     static auto last = std::chrono::steady_clock::now();
     const auto now = std::chrono::steady_clock::now();
-    const bool stale = now - last > std::chrono::milliseconds(250);
+    if (now - last > std::chrono::seconds(1)) have = false;
     last = now;
-    if (!have || stale || (dx == 0 && dy == 0)) return;
-    const Module& exe = rt().modules[0];
-    auto* globals = *reinterpret_cast<uint8_t**>(exe.base + 0x273EB28);  // player_control_globals
-    // the game zeroes the look deltas while look is locked (+0xC bit 0) or the game is paused
-    if (!globals || (globals[0xC] & 1) || reinterpret_cast<GuestBoolFn>(exe.base + 0x591B30)()) return;
+    if (!have && test) {  // in the world only: in menus it would take over from the scripted pad presses
+        const char* gs = game_state();
+        if (gs && !std::strcmp(gs, "activity:in_world")) dx = test_dx, dy = test_dy, have = true;
+    }
+    if (!have || (dx == 0 && dy == 0)) return false;
     const Settings& cfg = settings();
-    double yaw_scale = 1.0, pitch_scale = 1.0;
-    if (slot >= 0 && slot < 4 && cfg.mouse_zoom_scale > 0) {
-        const int32_t unit = *reinterpret_cast<int32_t*>(globals + 0x20 + slot * 0x1A0);
-        const int16_t zoom = *reinterpret_cast<int16_t*>(globals + 0x6E + slot * 0x1A0);
-        if (unit != -1 && zoom != -1) {  // the same slowdown the game applies to the stick when zoomed
-            const float mag = reinterpret_cast<ZoomMagFn>(exe.base + 0xBD3740)(unit, zoom);
-            float y = 1.0f, p = 1.0f;
-            reinterpret_cast<ZoomAxesFn>(exe.base + 0xBD3A50)(unit, &y, &p);
-            if (mag > 0.01f) {
-                yaw_scale = std::pow(std::clamp(double(y / mag), 0.02, 1.0), cfg.mouse_zoom_scale);
-                pitch_scale = std::pow(std::clamp(double(p / mag), 0.02, 1.0), cfg.mouse_zoom_scale);
-            }
-        }
-    }
     const double rad_per_count = cfg.mouse_sensitivity * 0.0066 * 3.14159265358979 / 180.0;  // Destiny 2 scale
-    const float yaw = float(-dx * rad_per_count * yaw_scale);
-    const float pitch = float((cfg.mouse_invert ? -dy : dy) * rad_per_count * pitch_scale);  // + pitch: down (screen y)
-    static int traced = 0;
-    if (getenv("D1_MOUSE_TRACE") && traced < 40) {
-        ++traced;
-        const float* facing = reinterpret_cast<const float*>(globals + 0x20 + slot * 0x1A0 + 0x18);
-        log("mouse: dt %.4f counts %d,%d game look %.5f,%.5f + mouse %.5f,%.5f (zoom %.3f,%.3f) facing %.4f,%.4f",
-            dt, dx, dy, action[5], action[6], yaw, pitch, yaw_scale, pitch_scale, facing[0], facing[1]);
-    }
-    action[5] += yaw;
-    action[6] += pitch;
+    yaw = float(-dx * rad_per_count);
+    pitch = float((cfg.mouse_invert ? -dy : dy) * rad_per_count);
     static bool announced = false;
     if (!announced) { announced = true; log("input: mouse look active (%.2f sensitivity)", cfg.mouse_sensitivity); }
+    return true;
 }
+float mouse_zoom_exponent() { return float(settings().mouse_zoom_scale); }
+}  // namespace render
 
 // ---- loading-cinematic suppression (eboot+0x766750): investment activity selection
 // (*0x26BC068) byte 0 == 1, or the face-to-face join check (0x78C710). D1_TRACE_CINE logs
@@ -2724,14 +2723,13 @@ void install_game_hooks() {
         }
     }
     g_pc_orig = reinterpret_cast<PlayerControlFn>(hook_function(exe.base + 0x91B500, reinterpret_cast<const void*>(&player_control_hook)));
-    if (!g_pc_orig) log("hooks: mouse look hook FAILED");
+    if (!g_pc_orig) log("hooks: player control hook FAILED");
     g_impulse_orig = reinterpret_cast<ImpulseFn>(hook_function(exe.base + 0x900AD0, reinterpret_cast<const void*>(&impulse_hook)));
     if (!g_impulse_orig) log("hooks: camera kick hook FAILED");
     // PC button prompts (key names instead of DualShock 4 glyphs while on keyboard and mouse)
     g_run_alloc_orig = reinterpret_cast<RunAllocFn>(hook_function(exe.base + 0x8DA760, reinterpret_cast<const void*>(&run_alloc_hook)));
     if (g_run_alloc_orig) replace_function(exe.base + 0x8D5530, reinterpret_cast<const void*>(&string_part_decode));
     else log("hooks: text run hook FAILED (controller prompts stay)");
-    if (const char* t = getenv("D1_MOUSE_TEST")) std::sscanf(t, "%d,%d", &g_mouse_test_dx, &g_mouse_test_dy);
     g_state_step_orig = reinterpret_cast<StateStepFn>(hook_function(exe.base + 0x783AC0, reinterpret_cast<const void*>(&state_step_hook)));
     if (const char* v = getenv("D1_NATIVE_FRAME_TRACE"); v && std::atoi(v)) {
         g_publish_frame_time_orig = reinterpret_cast<PublishFrameTimeFn>(

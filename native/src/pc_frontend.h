@@ -27,6 +27,14 @@ bool read_pad(PadState& out);  // false when there is no window: caller keeps it
 // Raw mouse motion (device counts, no OS acceleration) accumulated since the last call while
 // the window holds the cursor; the counts are consumed. False when the cursor is not captured.
 bool take_mouse_motion(int32_t& dx, int32_t& dy);
+// Mouse look for one game input frame, read by the enhanced input_abstraction_update (hooks.cpp): the raw
+// counts since the last call in radians (sensitivity on Destiny 2's scale: 0.0066 degrees per count at 1),
+// +yaw turning left and +pitch as the game's look delta (mouse_invert flips it). False when nothing moved or
+// the counts are stale (no frame took them for a second, e.g. a loading screen). D1_MOUSE_TEST=dx,dy (headless)
+// gives those counts every frame while in the world.
+bool mouse_look(float& yaw, float& pitch);
+// The exponent on the zoom slowdown for mouse look (mouse_zoom_scale; 1 = the game's own slowdown).
+float mouse_zoom_exponent();
 // A weapon key (weapon_1..3 binding) pressed since the last call: weapon index 0..2, or -1.
 int take_weapon_request();
 // Button prompts: true while the keyboard and mouse are the last input used (and prompts are

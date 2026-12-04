@@ -9,14 +9,14 @@ shooters. The game must never see an emulated controller for keyboard and mouse.
 The game only knows the PS4 pad: its imports are `scePad*` and `sceImeDialog*`. What d1-native does
 today:
 
-- **Mouse look:** close to the right shape, but it runs once per game tick.
-  - Raw counts (SDL relative mode on WM_INPUT, no OS acceleration) are accumulated by the 1 ms window
-    loop into `g_mouse_dx/dy` (frontend_sdl.cpp).
-  - A hook on `player_control_update_player` (`0x91B500`, hooks.cpp) drains them and adds yaw/pitch
-    to the unit action after the game's own math. The stick pipeline is skipped: no quantisation,
-    response curve, acceleration, dead zone or aim assist.
-  - The hook runs once per simulation tick (30 Hz). So the camera turns at most once per tick, and a
-    count can wait up to a tick (33 ms) before it moves the view, however high the frame rate.
+- **Mouse look:** through the engine's own look path (P0020), but still once per game tick.
+  - Raw counts (WM_INPUT on Windows, SDL relative mode elsewhere, no OS acceleration) are turned into
+    radians and given to player 0 as the per-frame look deltas by the enhanced `input_abstraction_update`;
+    the enhanced `player_control_update_player` (`0091b500`, reconstructed) turns them into the look
+    action like the stick's, without aim friction. See "Mouse look in the engine's own path" below.
+  - Player control runs once per simulation tick (30 Hz). So the camera turns at most once per tick, and a
+    count can wait up to a tick (33 ms) before it moves the view, however high the frame rate. The
+    per-frame camera (frame scheduler) is what removes that.
 - **Keys and mouse buttons:** wrong in principle.
   - Until P0019, bindings (`bind_*` in d1-native.cfg) became DualShock 4 buttons and stick
     directions in `scePadRead` (hle_input.cpp): an emulated controller. Now deleted: see "Done"
@@ -113,7 +113,7 @@ Reversed earlier (findings-log 2026-10-13 and 2026-10-14):
   or an idle pad).
   - Weapon keys still select through `select_weapon` (hooks.cpp), now pressing abstract button 13
     instead of the pad's Triangle.
-  - Mouse look is still P0004's raw counts at the end of player control.
+  - Mouse look: the per-frame look deltas (P0020, below).
 - Tests:
   - `tests/replay/verify_input_abstraction_enhanced.py`: with no input, memory identical to the
     original; with bound input, exactly the bound buttons and axes. An inverted axis fails it.
@@ -127,9 +127,9 @@ Reversed earlier (findings-log 2026-10-13 and 2026-10-14):
 - Next:
   - the menu cursor on the mouse
   - direct weapon selection without the Triangle press
-  - mouse look through the engine's per-frame look path, with the per-frame camera
+  - the per-frame camera (frame scheduler), which takes mouse look below one tick
 
-## In progress: player_control_update_player (0091b500)
+## Done: player_control_update_player (0091b500)
 
 Order agreed with the owner (2026-12-04): this function first, for mouse look in the engine's own look path,
 together with the frame scheduler; direct weapon selection later.
@@ -137,7 +137,7 @@ together with the frame scheduler; direct weapon selection later.
 9,488 bytes, about 2,000 lines of disassembly (pseudocode `analysis/ps4-0133/pseudocode/00910000.c` lines
 7104-8401), 56 callees. Arguments: (float dt, float f2, int slot, uint player, abstraction state of the
 player (`+0x2a0` look_per_frame, `+0x2a2` sticks, `+0x2ac` angles, `+0x2c0` axes), int* control record,
-float* action). Sections, as read so far:
+float* action). Sections:
 1. **Stick look** (when `look_per_frame` is 0):
    - `00928520` reads the player's look settings into a local block; `00926320` converts the sticks to
      floats.
@@ -153,7 +153,7 @@ float* action). Sections, as read so far:
    - `00900ad0` (P0003's hook) gives the kick and a flag.
    - When the unit has a zoom level (`*control != -1`, `+0x4e != -1`) and `00743be0` says so, a
      weapon-sway term from the motion (`+0x2b4`, `+0x2b8`, x 16/9) is added, scaled by
-     `00bd3a50`/`00bd3740` (the zoom slowdown P0004 uses).
+     `00bd3a50`/`00bd3740` (the zoom slowdown).
 3. **Recoil recovery**:
    - `00bd3540`, `00bc9890`, `00bc9960`, `000915e0`, `00091710`, `000915f0` pull the accumulated kick
      (`control[0x34]`, `[0x35]`) back over time; `00bc99e0`.
@@ -166,8 +166,8 @@ float* action). Sections, as read so far:
      `00920990`, `0091acb0`, `0091abd0`) scales the rate over time.
 5. **Rate limits and zoom**:
    - When stick look is off, a curve record (`00920990` with kind 1) clamps both rates to +-its limit.
-   - With a zoom level (`control +0x6e`), the rates are scaled by `00bd3a50` / `00bd3740` (the zoom
-     slowdown P0004 copies).
+   - With a zoom level (`control +0x4e`), the rates are scaled by `00bd3a50` / `00bd3740` (the zoom
+     slowdown).
 6. **Camera kick and movement**:
    - `00920b90` applies the kick unless a menu, vehicle or emote check says otherwise (`008e3ae0`,
      `008e3b10`, `00958d30`/`00959fc0`, `009299b0`, `003f6ff0`).
@@ -177,7 +177,7 @@ float* action). Sections, as read so far:
    - `00901580` builds the move part of the action (`action + 0xc`, `+0x1c`).
 7. **Aim friction** (aim assist slowdown):
    - `006167a0(unit)` decides whether the target-friction pair (`local_60`) applies, and it's stored at
-     `control +0x160`.
+     `control +0x140`.
    - While it does, and anything is moving, the look rates are blended toward the friction rates using
      the tuning block from `00526f80()` (`+0x1c0`, `+0x1c4`, `+0x1cc`, `+0x1d0`).
 8. **The action**: `action[5] = yaw rate x dt`, `action[6] = pitch rate x dt`, `action[11]` = state
@@ -185,47 +185,57 @@ float* action). Sections, as read so far:
 9. **Moving platforms**: when the unit stands on a platform that rotates it (`00bcf9e0`, the tag lookups
    through `006ed8f0`/`006ed9f0`, `00bcead0`, platform flags `+0xba` bit 3), the platform's turn since the
    last update (`000a7520`, `000a7d00`, `000a8030`, `00090bc0`, `fmodf` wrapped to 2 pi) is added to
-   action[5] and action[6], and the platform's transform is kept at `control +0x118` (`+0x154` = its id).
+   action[5] and action[6], and the platform's transform is kept at `control +0xf8` (`+0x134` = its id).
 10. **Recoil bookkeeping**: the action's pitch and the accumulated kick (`control[0x34]`, `[0x35]`) are
     combined and clamped. Then the state's axes 0 and 1 (`+0x2c0`/`+0x2c4`) take action[0] and
     action[1].
 
-Reconstruction progress (`src/evil/shared/engine/source/omaha/player_control/player_control_player.cpp`,
-not registered until complete and tested):
-- Sections 1 (stick look, snap, curves, axes), 2 (kick and weapon sway) and 3 (recoil growth and recovery,
-  control floats `+0xd0`-`+0xdc`) are written and checked against the disassembly by reading.
-- Also written: the look acceleration ramp, the rate limit, the kick application, the zoom scaling, the
-  platform basis rotation (SIMD, the same instructions in order), and the aim friction.
-- Still to write:
-  - the function body that ties the sections together (order and call sequence from `0091c385` on:
-    `00bc99e0`, `00928590`, `0091da30`, `00526f80`, `009230f0`, look locked or paused at `0091c469`, the look
-    rate `00928670` at `0091c7dc`, `00914460`/`00090ae0` the basis, `00901580` the move build,
-    `006167a0` the friction flag into pc `+0x160`, action[5]/[6]/[11] at `0091d999`)
-  - section 9: the moving-platform turn (`0091c487`-`0091c69e` and `0091d227`-`0091d40b`; tag lookups
-    through the tables at `02692220` and `026897f0`)
-  - section 10: the final recoil bookkeeping (`0091c6b7`-`0091c71a`, `0091d006`-`0091d13d`) and the axes
-    0 and 1 written from action[0] and [1]
-- Quirks kept:
-  - B0006: the snap swaps the two sticks' x components.
-  - B0007: in per-frame mode the sway reads an unwritten local, which is 0 in the reconstruction; the test
-    must account for it.
+The control record is the slot's record, `*0273eb28 + 0x20 + slot x 0x1a0` (the disassembly addresses it from
+`*0273eb28 + slot x 0x1a0`, so its offsets there are 0x20 larger: desired yaw/pitch `+0x38`/`+0x3c` there are
+`control +0x18`/`+0x1c`).
 
-### Mouse look in the engine's own path (the design)
+Reconstruction: `src/evil/shared/engine/source/omaha/player_control/player_control_player.cpp`, the sections
+shared with the enhanced override through `include/omaha/player_control/player_control_player.h`. `integrated`.
+- `tests/replay/verify_player_control_player.py`: 3,000 cases (stick and per-frame look, all four players and
+  player 4, locked look, zoom, platforms, kick and recoil, curve records, the ramp's cut-off) identical to the
+  original in every call, argument, byte of probe memory, action and abstraction state. Mutations of the
+  stick store order, the recoil growth, the ramp cut-off, the platform's 2 pi, the friction flag, action[11]
+  and a friction limit each fail it.
+- Quirks kept: B0006 (the snap swaps the sticks' x components), B0007 (in per-frame mode the sway reads an
+  unwritten local; 0 here, and the test runs those cases without sway), B0008 (no abstraction player: the
+  ramp factors are unset; 1 here, unreachable).
+- Mistakes the test caught while reconstructing: the slot record's offsets (0x20 too large, as above), the
+  ramp's cut-off (0.0001, not 0), and two-float returns (`0091acb0`, `0091abd0`) that come back in xmm0.
+
+### Mouse look in the engine's own path (P0020)
 
 The engine has a per-frame look mode: with `look_per_frame` set (the keyboard section sets it), sections 1
-and 4's stick curves, snap and acceleration ramp are skipped. `00928670` takes the axes 2 and 4 as this
-frame's deltas, and section 8 multiplies the rate by dt back into the same delta. So mouse counts
-converted to radians and divided by the turn speeds, the way Bungie's keyboard section did with -pi/1000,
-reach action[5]/[6] through the engine's own path:
-- They get the zoom slowdown (section 5), the platform turn (9) and the recoil bookkeeping (10), as the
-  stick does. P0004 adds the mouse after all of that today.
-- They also get the aim friction (section 7), which slows the view near targets: console aim assist.
-  Decided (owner, 2026-12-04): **no friction for the mouse**, as on Destiny 2 PC. The mouse is exactly counts
-  x sensitivity, with only the zoom slowdown. The controller keeps the console's aim friction.
-- Prerequisite: `0091b500` reconstructed faithfully with a replay test, as the abstraction was. The mouse
-  then moves out of P0004's hook into the enhanced abstraction (axes 2 and 4) and, where the choice above
-  needs it, an enhanced `0091b500`.
-- The per-frame camera (the frame scheduler) is what then takes the delay below one frame.
+and 4's stick curves, snap and acceleration ramp are skipped, and `00928670` adds the axes 2 and 4 divided by
+dt to the rates, which section 8 multiplies by dt back into the look action. Bungie's keyboard section fed its
+mouse there (counts x -pi/1000 / turn speed). Now:
+- The enhanced `input_abstraction_update` takes the mouse look each frame (`render::mouse_look`, hooks.cpp:
+  counts x sensitivity x 0.0066 degrees, Destiny 2's scale; mouse_invert) and writes axes 2 and 4 as those
+  radians divided by the player's turn speeds (`00928590`). Mouse motion makes the bindings drive player 0
+  like any bound input.
+- The enhanced `player_control_update_player` is the faithful one with two changes when look is per-frame
+  (keyboard and mouse): no aim friction (decided by the owner, 2026-12-04: as on Destiny 2 PC, the mouse is
+  counts x sensitivity; the controller keeps the console's friction), and the zoom slowdown raised to
+  `mouse_zoom_scale` (1, the default, is the game's own slowdown). The zoom slowdown, camera kick, moving
+  platforms and recoil bookkeeping apply to the mouse in the engine's order, as they do to the stick.
+- P0004's hook (counts added after player control) is deleted; hooks.cpp still wraps `0091b500` for the
+  weapon keys and traces (`hook_function` wraps an installed reconstruction's jump).
+- Tests: `verify_input_abstraction_enhanced.py` (the deltas are the radians over the turn speeds; a swapped
+  speed fails it) and `verify_player_control_player_enhanced.py` (stick look identical to the original;
+  per-frame look identical to the original with its friction neutralised, and the zoom exponent's scale;
+  re-enabling friction for per-frame look, removing it for the stick, or a wrong exponent each fail it).
+- In-game (Linux, lavapipe, Earth patrol via `D1_LAUNCH_ACTIVITY=93`, `D1_MOUSE_TEST=40,-10`, `D1_TIMING_TRACE`):
+  every one of 212 updates turned the desired facing by 0.00691 rad yaw and 0.00173 rad pitch, which is 40 and
+  10 counts at sensitivity 1.5 (0.0066 degrees per count), however long the frame took (0.2-1.7 s with software
+  rendering). Not tested yet: a real mouse on Windows, zoomed aim with a real weapon, a controller and mouse
+  together.
+- Known, unrelated: some runs stall at `bootflow:intro_screen_display` (seen in runs before this change too);
+  a rerun gets past it. Not investigated yet.
+- Next: the per-frame camera (the frame scheduler), which is what takes the delay below one tick.
 
 ## Next: direct weapon selection (player_control_update, 0091ee90)
 

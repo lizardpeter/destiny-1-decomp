@@ -1,22 +1,18 @@
-// player_control_update_player (0091b500): one local player's look and move for this update. IN PROGRESS:
-// sections are added as they are reconstructed (docs/native-input.md has the map); the function is not
-// registered (D1_FAITHFUL) until it is complete and its replay test passes. The file path is a proposal
-// (docs/source-tree.md); the names are made up (records/names.tsv).
+// player_control_update_player (0091b500): one local player's look and move for this update
+// (docs/native-input.md has the map of its sections). Verified by tests/replay/verify_player_control_player.py.
+// The sections are shared with the enhanced override (include/omaha/player_control/player_control_player.h).
+// The file path is a proposal (docs/source-tree.md); the names are made up (records/names.tsv).
 #include <emmintrin.h>
 #include <xmmintrin.h>
 
 #include <cmath>
 #include <cstring>
 
-#include "engine/input/input_abstraction.h"
+#include "omaha/player_control/player_control_player.h"
 
 namespace d1::omaha {
 
-using engine::InputAbstractionPlayer;
-
-namespace {
-template <class F>
-F* fn(uint64_t va) { return game_function<F>(va); }
+namespace player_control {
 float vec2_length(const float* v) { return fn<D1_GAME_ABI float(const float*)>(0x000aa520)(v); }
 void vec2_set(float x, float y, float* out) { fn<D1_GAME_ABI void(float, float, float*)>(0x000aa760)(x, y, out); }
 float atan2f_(float y, float x) { return fn<D1_GAME_ABI float(float, float)>(0x012aaf80)(y, x); }  // atan2f
@@ -166,16 +162,6 @@ void stick_look(int32_t slot, uint32_t player, InputAbstractionPlayer& st, float
     if (settings[0x9d]) a[6] = neg(a[6]), a[7] = neg(a[7]);
 }
 
-// The look state that crosses sections: the sticks as floats (section 1; B0007: in per-frame look mode
-// section 1 doesn't run and the original reads o[2], o[3] from a local never written; here they are 0).
-struct LookFrame {
-    float o[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    float kick[2] = {0.0f, 0.0f};   // rbp-0x178: from 00900ad0, plus the weapon sway
-    float recoil[2] = {0.0f, 0.0f}; // rbp-0x298
-    uint8_t kick_block[8];          // rbp-0x230 (00900ad0's third output, passed on to 0091da30)
-    bool kicked = false;            // rbp-0x321
-};
-
 int32_t& control_unit(uint8_t* control) { return *reinterpret_cast<int32_t*>(control); }
 int16_t& control_zoom(uint8_t* control) { return *reinterpret_cast<int16_t*>(control + 0x4e); }
 
@@ -297,6 +283,12 @@ void ramp_axis(float value, float threshold, float start, float time_constant, f
     sign = sign_zero(value);
 }
 
+// Two floats returned together (SysV: in xmm0's low lanes).
+struct Float2 {
+    float v[2];
+};
+static_assert(sizeof(Float2) == 8);
+
 // Section 4b: the look acceleration ramp (stick look only). Returns the right stick's two factors, which
 // scale this update's look rates.
 void look_ramp(float dt, int32_t slot, uint32_t player, const LookFrame& f, float factors[2]) {
@@ -310,22 +302,16 @@ void look_ramp(float dt, int32_t slot, uint32_t player, const LookFrame& f, floa
         scale[s][0] = 1.0f, scale[s][1] = 1.0f;
         CurveQuery q;
         if (!look_curve(slot, player, s, q)) continue;
-        float start[2];
-        {
-            const uint64_t v = fn<D1_GAME_ABI uint64_t(CurveQuery*)>(0x0091acb0)(&q);  // (two floats in xmm0)
-            std::memcpy(start, &v, 8);
-        }
+        const Float2 sv = fn<D1_GAME_ABI Float2(CurveQuery*)>(0x0091acb0)(&q);  // (two floats in xmm0)
+        const float start[2] = {sv.v[0], sv.v[1]};
         const uint8_t kind = *(q.primary ? q.primary : q.fallback);
-        if (!((start[0] > 0.0f || start[1] > 0.0f) && kind)) {
+        if (!((start[0] > 0.0001f || start[1] > 0.0001f) && kind)) {
             st->ramp_time[s][0] = st->ramp_time[s][1] = 0.0f;
             st->ramp_sign[s][0] = st->ramp_sign[s][1] = 0.0f;
             continue;
         }
-        float tc[2];
-        {
-            const uint64_t v = fn<D1_GAME_ABI uint64_t(CurveQuery*)>(0x0091abd0)(&q);
-            std::memcpy(tc, &v, 8);
-        }
+        const Float2 tv = fn<D1_GAME_ABI Float2(CurveQuery*)>(0x0091abd0)(&q);
+        const float tc[2] = {tv.v[0], tv.v[1]};
         const float* tp = q.secondary ? reinterpret_cast<const float*>(q.secondary)
                                       : reinterpret_cast<const float*>((q.primary ? q.primary : q.fallback) + 4);
         const float threshold = *tp;
@@ -404,14 +390,6 @@ void zoom_rates(uint8_t* pc, float rate[2]) {
 // so the result is bit-identical on the same CPU. Constants are read where the game keeps them.
 __m128 g128(uint64_t va) { return _mm_loadu_ps(&image_global<float>(va)); }
 #define SH(v, imm) _mm_castsi128_ps(_mm_shuffle_epi32(_mm_castps_si128(v), imm))
-__m128 rotate_by(__m128 q, __m128 w2c, __m128 v, __m128 xyz) {  // 2 * (w*cross + q*dot + v*(w^2 - c)), xyz only
-    const __m128 p = _mm_mul_ps(q, v);
-    const __m128 dot = _mm_add_ps(SH(p, 0xaa), _mm_add_ps(SH(p, 0x00), SH(p, 0x55)));
-    const __m128 cross = _mm_sub_ps(_mm_mul_ps(SH(q, 0xc9), SH(v, 0xd2)), _mm_mul_ps(SH(q, 0xd2), SH(v, 0xc9)));
-    __m128 r = _mm_add_ps(_mm_mul_ps(SH(q, 0xff), cross), _mm_add_ps(_mm_mul_ps(w2c, v), _mm_mul_ps(q, dot)));
-    r = _mm_add_ps(r, r);
-    return _mm_and_ps(r, xyz);
-}
 __m128 platform_basis(__m128 basis, __m128 platform_q, const float* own_q) {
     const __m128 Q = _mm_loadu_ps(own_q);
     const __m128 m = g128(0x01ac62b0);
@@ -458,7 +436,7 @@ __m128 platform_basis(__m128 basis, __m128 platform_q, const float* own_q) {
 }
 #undef SH
 
-// Section 7: aim friction. While it applies (pc +0x160) and anything moves, the look rates blend toward the
+// Section 7: aim friction. While it applies (pc +0x140) and anything moves, the look rates blend toward the
 // friction rates the move build reported (f[2], f[3]), clamped by the tuning block's limits.
 void aim_friction(float dt, float f2, const uint8_t* tuning, float move[4], float rate[2], const float* action) {
     if (!(dt > 0.0f)) return;
@@ -491,6 +469,192 @@ void aim_friction(float dt, float f2, const uint8_t* tuning, float move[4], floa
     rate[0] = k0 + bf * m0c;
     rate[1] = k1 + bf * m1c;
 }
-}  // namespace
+
+// ---- Datum tables (raw offsets: these structures have no mapped layout yet)
+// Object definitions per object (index & 0x1fff): base at 02692228, stride at 02692230.
+const uint8_t* object_def(int32_t unit) {
+    const uint32_t i = fn<D1_GAME_ABI uint32_t(int32_t)>(0x006ed8f0)(unit) & 0x1fff;
+    return image_global<const uint8_t*>(0x02692228) + uint64_t(i * image_global<uint32_t>(0x02692230));
+}
+// Objects (index & 0x1fff): base at 026897f8, stride at 02689800, the header mask at 02689818.
+const uint8_t* object_datum(uint32_t handle) {
+    const uint64_t off = uint64_t((handle & 0x1fff) * image_global<uint32_t>(0x02689800));
+    const uint8_t* base = image_global<const uint8_t*>(0x026897f8);
+    const uint64_t header = *reinterpret_cast<const uint64_t*>(base + off + 8);
+    return base + off - (uint64_t(int64_t(image_global<int32_t>(0x02689818))) & header);
+}
+int32_t def_i32(const uint8_t* def, int off) { int32_t v; std::memcpy(&v, def + off, 4); return v; }
+int32_t object_of(int32_t handle) { return fn<D1_GAME_ABI int32_t(int32_t)>(0x006ed9f0)(handle); }
+
+// Section 9: standing on a platform that turns the unit, the platform's turn since the last update is added
+// to this update's yaw and pitch; pc +0x118 keeps the platform's transform (0x34 bytes), +0x154 its id.
+void platform_turn(uint8_t* pc, float* action) {
+    const int32_t unit = *reinterpret_cast<int32_t*>(pc);
+    if (unit == -1) return;
+    if (!fn<D1_GAME_ABI bool(int32_t)>(0x00bcf9e0)(unit)) return;
+    struct alignas(16) {
+        uint8_t look[8];   // rbp-0xb0 (000ab3c0's output)
+        uint8_t rec[0x34]; // rbp-0xa8: the platform's transform
+    } buf;
+    fn<D1_GAME_ABI void(float, float, void*)>(0x000ab3c0)(action[6], action[5], buf.look);
+    int32_t& last = *reinterpret_cast<int32_t*>(pc + 0x134);
+    const auto reset = [&] { last = -1; };
+    if (def_i32(object_def(unit), 0x44) == -1) return reset();
+    {
+        const int32_t obj = object_of(def_i32(object_def(unit), 0x44));
+        const uint8_t type = object_datum(uint32_t(obj))[0x42];
+        if (!((3u >> (type & 31)) & 1)) return reset();
+    }
+    {
+        const uint32_t h = uint32_t(def_i32(object_datum(uint32_t(unit)), 0x68));
+        const uint32_t h2 = uint32_t(def_i32(object_datum(h), 0x7a0));
+        if (h2 == 0xffffffffu) return reset();
+        const uint8_t* d = fn<D1_GAME_ABI const uint8_t*(const uint8_t*)>(0x00102980)(object_datum(h2));
+        if (!(d[0xba] & 8)) return reset();
+    }
+    if (def_i32(object_def(unit), 0x40) == -1) return reset();
+    const int32_t obj2 = object_of(def_i32(object_def(unit), 0x44));
+    int16_t seat;
+    std::memcpy(&seat, object_def(unit) + 0x40, 2);
+    std::memcpy(buf.rec, fn<D1_GAME_ABI const uint8_t*(int32_t, int32_t)>(0x00bcead0)(obj2, seat), 0x34);
+    const int32_t obj3 = object_of(def_i32(object_def(unit), 0x44));
+    if (obj3 == -1) return reset();
+    uint8_t* kept = pc + 0xf8;
+    if (obj3 == last) {
+        // The unit's forward axis (the x axis rotated by its definition's quaternion).
+        const __m128 q = _mm_loadu_ps(reinterpret_cast<const float*>(object_def(*reinterpret_cast<int32_t*>(pc)) + 0xb0));
+        const __m128 v = _mm_and_ps(q, g128(0x0166b5c0));
+        const __m128 w = _mm_castsi128_ps(_mm_shuffle_epi32(_mm_castps_si128(q), 0xff));
+        const __m128 vx = _mm_mul_ps(v, _mm_castsi128_ps(_mm_shuffle_epi32(_mm_castps_si128(v), 0x00)));
+        const __m128 w2 = _mm_sub_ps(_mm_mul_ps(w, w), g128(0x01ac63c0));
+        const __m128 a = _mm_add_ps(vx, _mm_move_ss(_mm_setzero_ps(), w2));
+        // (lanes: v.w (0, masked), v.z, -v.y, v.w): pshufd 0x0b, insertps of -y into lane 2, blendps lane 3
+        alignas(16) float vl[4];
+        _mm_store_ps(vl, v);
+        const float ny = 0.0f - vl[1];
+        const __m128 c = _mm_setr_ps(vl[3], vl[2], ny, vl[3]);
+        __m128 fwd = _mm_add_ps(a, _mm_mul_ps(w, c));
+        fwd = _mm_add_ps(fwd, fwd);
+        alignas(16) float vec[4];
+        _mm_store_ps(vec, fwd);
+        // 00090760 returns a vector in xmm0 (x, y) and xmm1 (z): a 12-byte struct of floats, as declared here
+        struct V3 { float x, y, z; };
+        const V3 r = fn<D1_GAME_ABI V3(const float*)>(0x00090760)(vec);
+        alignas(16) float c0[4] = {r.x, r.y, r.z, 0.0f};
+        alignas(16) uint8_t m138[0x38], m148[0x10];
+        float o150[2], o158[2];
+        fn<D1_GAME_ABI void(const void*, float*)>(0x000a7520)(kept, vec);
+        fn<D1_GAME_ABI void(const void*, const float*, void*)>(0x000a7d00)(buf.rec, vec, m138);
+        fn<D1_GAME_ABI void(const void*, const float*, void*)>(0x000a8030)(m138, c0, m148);
+        fn<D1_GAME_ABI void(float*, const void*)>(0x00090bc0)(o150, m148);
+        fn<D1_GAME_ABI void(float*, const void*)>(0x00090bc0)(o158, c0);
+        const auto fmodf_ = fn<D1_GAME_ABI float(float, float)>(0x012ab990);  // fmodf
+        const float tau = 6.2831855f;
+        const float a0 = fmodf_(tau + o158[0], tau);
+        const float b0 = fmodf_(tau + o150[0], tau);
+        const float d1 = b0 - a0;
+        const float d2 = o150[0] - o158[0];
+        const float delta = std::fabs(d1) > std::fabs(d2) ? d2 : d1;
+        action[5] = delta + action[5];
+        action[6] = (o150[1] - o158[1]) + action[6];
+    }
+    std::memcpy(kept, buf.rec, 0x34);
+    last = obj3;
+}
+
+// Section 10: the pitch delta and the accumulated kick. Same direction (and action[11] too): the kick is
+// cleared; otherwise the delta adds to it and the second component is clamped to +-its size.
+void recoil_bookkeeping(uint8_t* control, const float* action) {
+    const float p = action[6];
+    float& d0 = control_float(control, 0xd0);
+    float& d4 = control_float(control, 0xd4);
+    if (!(std::fabs(p) > 0.0001f) || !(std::fabs(d0) > 0.0001f)) return;
+    if (sign_zero(p) == sign_zero(d0) && sign_zero(action[11]) == sign_zero(d0)) {
+        d0 = 0.0f, d4 = 0.0f;
+        return;
+    }
+    d0 = p + d0;
+    const float a = std::fabs(d0);
+    float v = d4;
+    if (!(v + a >= 0.0f)) v = neg(a);
+    d4 = v - a >= 0.0f ? a : v;
+}
+}  // namespace player_control
+
+using namespace player_control;
+
+// 0091b500: one local player's look and move for this update (dt, the frame's f2, the control slot, the
+// player, its input abstraction state, its control record, the unit action being built).
+D1_GAME_ABI void player_control_update_player(float dt, float f2, int32_t slot, uint32_t player,
+                                              InputAbstractionPlayer* state, uint8_t* control, float* action) {
+    const int32_t id0 = fn<D1_GAME_ABI int32_t(int32_t)>(0x009230f0)(slot);
+    LookFrame f;
+    if (!state->look_per_frame) stick_look(slot, player, *state, f.o);
+    kick_and_sway(f2, slot, *state, control, f);
+    f.kicked = recoil(f2, control, f) || f.kicked;
+    const int32_t unit = control_unit(control);
+    const int32_t weapon = unit != -1 ? fn<D1_GAME_ABI int32_t(int32_t)>(0x00bd3540)(unit) : -1;
+    alignas(16) float platform_q[4];
+    const bool on_platform = fn<D1_GAME_ABI bool(int32_t, float*)>(0x00bc99e0)(weapon, platform_q);
+    float speeds[2];
+    fn<D1_GAME_ABI void(uint32_t, float*)>(0x00928590)(player, speeds);
+    fn<D1_GAME_ABI void(int32_t, uint8_t, void*, float*, InputAbstractionPlayer*, uint8_t*, float*)>(0x0091da30)(
+        id0, uint8_t(f.kicked), f.kick_block, speeds, state, control, action);
+    const uint8_t* tuning = fn<D1_GAME_ABI const uint8_t*()>(0x00526f80)();
+    uint8_t* globals = image_global<uint8_t*>(0x0273eb28);
+    const int32_t id = fn<D1_GAME_ABI int32_t(int32_t)>(0x009230f0)(slot);
+    if (player <= 3) {
+        uint8_t* pc = globals + 0x20 + int64_t(slot) * 0x1a0;
+        InputAbstractionPlayer* look = fn<D1_GAME_ABI InputAbstractionPlayer*(uint32_t)>(0x00928560)(player);
+        const bool locked = (image_global<uint8_t*>(0x0273eb28)[0xc] & 1) || fn<D1_GAME_ABI bool()>(0x00591b30)();
+        if (locked) {
+            action[5] = 0.0f, action[6] = 0.0f;
+            action[11] = 0.0f;
+        } else {
+            float rate[2];
+            fn<D1_GAME_ABI void(float, InputAbstractionPlayer*, float*, int32_t, float*)>(0x00928670)(dt, look, speeds, 0, rate);
+            if (!look->look_per_frame) {
+                float k[2];
+                look_ramp(dt, slot, player, f, k);
+                rate[0] = k[0] * rate[0];
+                rate[1] = k[1] * rate[1];
+                limit_rates(slot, player, rate);
+            }
+            apply_kick(dt, slot, player, f);
+            zoom_rates(pc, rate);
+            alignas(16) uint8_t basis_out[16];
+            fn<D1_GAME_ABI void(float, float, int32_t, void*)>(0x00914460)(control_float(pc, 0x1c), control_float(pc, 0x18), id, basis_out);
+            __m128 basis = fn<D1_GAME_ABI __m128(const void*)>(0x00090ae0)(basis_out);
+            if (on_platform && *reinterpret_cast<int32_t*>(pc) != -1) {
+                alignas(16) float own_q[4];
+                fn<D1_GAME_ABI void(float*, int32_t, int32_t)>(0x008e7990)(own_q, *reinterpret_cast<int32_t*>(pc), 0);
+                basis = platform_basis(basis, _mm_load_ps(platform_q), own_q);
+            }
+            alignas(16) float basis_v[4];
+            _mm_store_ps(basis_v, basis);
+            alignas(16) float move[4];
+            fn<D1_GAME_ABI void(int32_t, uint8_t*, int32_t, float*, float*, float*, float*)>(0x00901580)(
+                slot, pc + 0x10, 1, basis_v, move, action + 0xc, action + 0x1c);
+            bool friction;
+            if (fn<D1_GAME_ABI bool(int32_t)>(0x006167a0)(*reinterpret_cast<int32_t*>(pc))) {
+                move[2] = 0.0f, move[3] = 0.0f;
+                friction = false;
+            } else {
+                friction = move[2] > 0.0f || move[3] > 0.0f;
+            }
+            pc[0x140] = friction;
+            if (friction) aim_friction(dt, f2, tuning, move, rate, action);
+            action[5] = rate[0] * dt;
+            action[6] = rate[1] * dt;
+            action[11] = look->axes[5];
+        }
+        platform_turn(pc, action);
+    }
+    recoil_bookkeeping(control, action);
+    state->axes[0] = action[0];
+    state->axes[1] = action[1];
+}
+
+D1_FAITHFUL(0091b500, player_control_update_player);
 
 }  // namespace d1::omaha

@@ -1,0 +1,118 @@
+// Enhanced player_control_update_player (0091b500), P0020: mouse look through the engine's own look path.
+//
+// The enhanced input_abstraction_update (P0019) gives player 0's mouse look as the per-frame look deltas
+// (look_per_frame set, axes 2 and 4), the way Bungie's keyboard section did. The faithful function already
+// turns them into the look action: no stick curves, snap or acceleration ramp, the zoom slowdown, the camera
+// kick, moving platforms and the recoil bookkeeping, all in the engine's order. Two changes for the mouse
+// (owner's decision, docs/native-input.md):
+// - no aim friction (the console's aim assist slowdown near targets): mouse look is counts x sensitivity,
+//   as on Destiny 2 PC. The controller (stick mode) keeps it;
+// - the zoom slowdown raised to mouse_zoom_scale (1, the default, is the game's own slowdown).
+// Everything else is the faithful code (include/omaha/player_control/player_control_player.h).
+#include <emmintrin.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+#include "omaha/player_control/player_control_player.h"
+#include "pc_frontend.h"
+
+namespace d1::omaha {
+
+namespace {
+using namespace player_control;
+
+// Section 5b for mouse look: the zoom slowdown (the same calls and arithmetic as zoom_rates) raised to the power
+// mouse_zoom_scale, clamped to 0.02-1 when the power isn't 1 (and the magnification is a real one, above 0.01).
+void mouse_zoom_rates(uint8_t* pc, float rate[2]) {
+    const int32_t unit = *reinterpret_cast<int32_t*>(pc);
+    const int16_t zoom = *reinterpret_cast<int16_t*>(pc + 0x4e);
+    if (unit == -1 || zoom == -1) return;
+    const float mag = fn<D1_GAME_ABI float(int32_t, int32_t)>(0x00bd3740)(unit, zoom);
+    float y, p;
+    fn<D1_GAME_ABI void(int32_t, float*, float*)>(0x00bd3a50)(unit, &y, &p);
+    float py = p / mag, fy = y / mag;
+    if (const float e = render::mouse_zoom_exponent(); e != 1.0f && mag > 0.01f) {  // (else as the game does)
+        fy = std::pow(std::clamp(fy, 0.02f, 1.0f), e);
+        py = std::pow(std::clamp(py, 0.02f, 1.0f), e);
+    }
+    rate[0] = fy * rate[0];
+    rate[1] = py * rate[1];
+}
+}  // namespace
+
+D1_GAME_ABI void player_control_update_player_enhanced(float dt, float f2, int32_t slot, uint32_t player,
+                                                       InputAbstractionPlayer* state, uint8_t* control, float* action) {
+    const int32_t id0 = fn<D1_GAME_ABI int32_t(int32_t)>(0x009230f0)(slot);
+    LookFrame f;
+    if (!state->look_per_frame) stick_look(slot, player, *state, f.o);
+    kick_and_sway(f2, slot, *state, control, f);
+    f.kicked = recoil(f2, control, f) || f.kicked;
+    const int32_t unit = control_unit(control);
+    const int32_t weapon = unit != -1 ? fn<D1_GAME_ABI int32_t(int32_t)>(0x00bd3540)(unit) : -1;
+    alignas(16) float platform_q[4];
+    const bool on_platform = fn<D1_GAME_ABI bool(int32_t, float*)>(0x00bc99e0)(weapon, platform_q);
+    float speeds[2];
+    fn<D1_GAME_ABI void(uint32_t, float*)>(0x00928590)(player, speeds);
+    fn<D1_GAME_ABI void(int32_t, uint8_t, void*, float*, InputAbstractionPlayer*, uint8_t*, float*)>(0x0091da30)(
+        id0, uint8_t(f.kicked), f.kick_block, speeds, state, control, action);
+    const uint8_t* tuning = fn<D1_GAME_ABI const uint8_t*()>(0x00526f80)();
+    uint8_t* globals = image_global<uint8_t*>(0x0273eb28);
+    const int32_t id = fn<D1_GAME_ABI int32_t(int32_t)>(0x009230f0)(slot);
+    if (player <= 3) {
+        uint8_t* pc = globals + 0x20 + int64_t(slot) * 0x1a0;
+        InputAbstractionPlayer* look = fn<D1_GAME_ABI InputAbstractionPlayer*(uint32_t)>(0x00928560)(player);
+        const bool locked = (image_global<uint8_t*>(0x0273eb28)[0xc] & 1) || fn<D1_GAME_ABI bool()>(0x00591b30)();
+        if (locked) {
+            action[5] = 0.0f, action[6] = 0.0f;
+            action[11] = 0.0f;
+        } else {
+            float rate[2];
+            fn<D1_GAME_ABI void(float, InputAbstractionPlayer*, float*, int32_t, float*)>(0x00928670)(dt, look, speeds, 0, rate);
+            if (!look->look_per_frame) {
+                float k[2];
+                look_ramp(dt, slot, player, f, k);
+                rate[0] = k[0] * rate[0];
+                rate[1] = k[1] * rate[1];
+                limit_rates(slot, player, rate);
+            }
+            apply_kick(dt, slot, player, f);
+            if (look->look_per_frame) mouse_zoom_rates(pc, rate);  // P0020
+            else zoom_rates(pc, rate);
+            alignas(16) uint8_t basis_out[16];
+            fn<D1_GAME_ABI void(float, float, int32_t, void*)>(0x00914460)(control_float(pc, 0x1c), control_float(pc, 0x18), id, basis_out);
+            __m128 basis = fn<D1_GAME_ABI __m128(const void*)>(0x00090ae0)(basis_out);
+            if (on_platform && *reinterpret_cast<int32_t*>(pc) != -1) {
+                alignas(16) float own_q[4];
+                fn<D1_GAME_ABI void(float*, int32_t, int32_t)>(0x008e7990)(own_q, *reinterpret_cast<int32_t*>(pc), 0);
+                basis = platform_basis(basis, _mm_load_ps(platform_q), own_q);
+            }
+            alignas(16) float basis_v[4];
+            _mm_store_ps(basis_v, basis);
+            alignas(16) float move[4];
+            fn<D1_GAME_ABI void(int32_t, uint8_t*, int32_t, float*, float*, float*, float*)>(0x00901580)(
+                slot, pc + 0x10, 1, basis_v, move, action + 0xc, action + 0x1c);
+            bool friction;
+            if (fn<D1_GAME_ABI bool(int32_t)>(0x006167a0)(*reinterpret_cast<int32_t*>(pc))) {
+                move[2] = 0.0f, move[3] = 0.0f;
+                friction = false;
+            } else {
+                friction = move[2] > 0.0f || move[3] > 0.0f;
+            }
+            pc[0x140] = friction;
+            if (friction && !look->look_per_frame) aim_friction(dt, f2, tuning, move, rate, action);  // P0020: not the mouse
+            action[5] = rate[0] * dt;
+            action[6] = rate[1] * dt;
+            action[11] = look->axes[5];
+        }
+        platform_turn(pc, action);
+    }
+    recoil_bookkeeping(control, action);
+    state->axes[0] = action[0];
+    state->axes[1] = action[1];
+}
+
+D1_ENHANCED(0091b500, player_control_update_player_enhanced);
+
+}  // namespace d1::omaha

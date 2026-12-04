@@ -5,8 +5,9 @@
 // and mouse are a device of their own: the bindings (bind_* in d1-native.cfg, read from native input by
 // render::bound_input) set player 0's abstract buttons and move axes whenever any bound input is in use, and
 // otherwise as the original when there is no pad or it is idle. Every other section is the faithful one
-// (include/engine/input/input_abstraction_update.h). Mouse look stays the raw counts added at the end of
-// player control (P0004); here the per-frame look deltas are zero, as in the original with no mouse.
+// (include/engine/input/input_abstraction_update.h). Mouse look (P0020) is the engine's own per-frame look, as
+// Bungie's keyboard section had it: the counts in radians become this frame's look deltas (axes 2 and 4, in
+// units of the player's turn speeds), which player control (0091b500) turns back into the look action.
 #include <chrono>
 #include <cstring>
 
@@ -24,11 +25,17 @@ using namespace input_abstraction;
 
 // Player 0's abstract buttons and axes from the bindings. Like the original's keyboard section it sets the
 // held time, down frames and analog value of all 21 buttons (not the frames before or the flags).
-void update_from_bindings(const render::BoundInput& in) {
+void update_from_bindings(const render::BoundInput& in, bool mouse, float yaw, float pitch) {
     InputAbstractionPlayer& pl = input_abstraction_player(0);
     pl.look_per_frame = 1;
     float* a = pl.axes;
-    a[2] = 0.0f, a[4] = 0.0f;  // per-frame look (P0004 adds the mouse after player control)
+    a[2] = 0.0f, a[4] = 0.0f;
+    if (mouse) {  // the look deltas in turn-speed units: player control multiplies by the same speeds (00928590)
+        float speeds[2];
+        game_function<D1_GAME_ABI void(uint32_t, float*)>(0x00928590)(0, speeds);
+        if (speeds[0] > 0.0f) a[2] = yaw / speeds[0];
+        if (speeds[1] > 0.0f) a[4] = pitch / speeds[1];
+    }
     std::memset(pl.ramp_time, 0, sizeof(pl.ramp_time) + sizeof(pl.ramp_sign));
     a[3] = 0.0f, a[5] = 0.0f;
     a[6] = a[4], a[7] = a[5];
@@ -72,7 +79,10 @@ D1_GAME_ABI void input_abstraction_update_enhanced() {
         if (p == 0) {
             render::BoundInput in;
             render::bound_input(in);
-            if (in.any || (hooks_injected_buttons() & 0x1000) || !connected || pad_idle()) update_from_bindings(in);
+            float yaw = 0.0f, pitch = 0.0f;
+            const bool mouse = render::mouse_look(yaw, pitch);
+            if (in.any || mouse || (hooks_injected_buttons() & 0x1000) || !connected || pad_idle())
+                update_from_bindings(in, mouse, yaw, pitch);
         } else if (!connected) {
             clear_inactive(p);
         }
