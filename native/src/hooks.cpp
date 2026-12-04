@@ -273,22 +273,6 @@ const char* game_state();
 // D1_TIMING_TRACE=1 (research): log every player control update in the world: wall time,
 // the update's dt, the summed dt (game time) and the desired facing (yaw, pitch), to compare
 // runs at different frame rates (with D1_STATE_PRESS scripting turns, fire, movement).
-using ImpulseFn = D1_SYSV uint64_t (*)(float, int32_t, float*, float*, void*);
-static ImpulseFn g_impulse_orig = nullptr;
-// Camera kick (recoil) samples (0x900AD0) are per-tick amounts tuned for 30 ticks a second,
-// scaled by t / nominal tick (both the tick length now): scale them by tick / (1/30) so a
-// kick moves the view by the same total at any tick rate.
-static D1_SYSV uint64_t impulse_hook(float t, int32_t slot, float* total, float* kick, void* c) {
-    const float nominal = reinterpret_cast<D1_SYSV float (*)()>(rt().modules[0].base + 0x591B80)();
-    const float scale = nominal > 0.0f ? std::min(nominal * 30.0f, 1.0f) : 1.0f;
-    const uint64_t r = g_impulse_orig(t * scale, slot, total, kick, c);
-    static const bool trace = getenv("D1_TIMING_TRACE") != nullptr;
-    if (!trace) return r;
-    if (slot == 0 && (total[0] != 0 || total[1] != 0 || kick[0] != 0 || kick[1] != 0))
-        log("timing: impulse t %.5f nominal %.5f total %.5f %.5f kick %.5f %.5f", t,
-            reinterpret_cast<D1_SYSV float (*)()>(rt().modules[0].base + 0x591B80)(), total[0], total[1], kick[0], kick[1]);
-    return r;
-}
 static void timing_trace(float dt, float f2, int32_t slot) {
     static const bool on = getenv("D1_TIMING_TRACE") != nullptr;
     if (!on || slot != 0) return;
@@ -2724,8 +2708,6 @@ void install_game_hooks() {
     }
     g_pc_orig = reinterpret_cast<PlayerControlFn>(hook_function(exe.base + 0x91B500, reinterpret_cast<const void*>(&player_control_hook)));
     if (!g_pc_orig) log("hooks: player control hook FAILED");
-    g_impulse_orig = reinterpret_cast<ImpulseFn>(hook_function(exe.base + 0x900AD0, reinterpret_cast<const void*>(&impulse_hook)));
-    if (!g_impulse_orig) log("hooks: camera kick hook FAILED");
     // PC button prompts (key names instead of DualShock 4 glyphs while on keyboard and mouse)
     g_run_alloc_orig = reinterpret_cast<RunAllocFn>(hook_function(exe.base + 0x8DA760, reinterpret_cast<const void*>(&run_alloc_hook)));
     if (g_run_alloc_orig) replace_function(exe.base + 0x8D5530, reinterpret_cast<const void*>(&string_part_decode));

@@ -42,7 +42,9 @@ Known:
 
 - Camera kick (weapon recoil), `00900ad0`: applied per tick and scaled by tick / nominal tick, so at
   a higher fixed rate the full kick lands on every tick (measured earlier at 5x the recoil at 144
-  ticks a second). `B0001`.
+  ticks a second). `B0001`. Fixed: decompiled (`camera_impulse.cpp`, replay-tested), and the enhanced
+  override (P0003) scales by the tick's length in 30 Hz ticks; one second of kick sums the same at 30,
+  60, 144 and 240 Hz (to the curve's sampling).
 
 Candidates from a scan of the executable for floating-point constants: 15 uses of 1/30 in 11
 functions, to be classified one by one:
