@@ -129,6 +129,44 @@ Reversed earlier (findings-log 2026-10-13 and 2026-10-14):
   - direct weapon selection without the Triangle press
   - mouse look through the engine's per-frame look path, with the per-frame camera
 
+## In progress: player_control_update_player (0091b500)
+
+Order agreed with the owner (2026-12-04): this function first, for mouse look in the engine's own look path,
+together with the frame scheduler; direct weapon selection later.
+
+9,488 bytes, about 2,000 lines of disassembly (pseudocode `analysis/ps4-0133/pseudocode/00910000.c` lines
+7104-8401), 56 callees. Arguments: (float dt, float f2, int slot, uint player, abstraction state of the
+player (`+0x2a0` look_per_frame, `+0x2a2` sticks, `+0x2ac` angles, `+0x2c0` axes), int* control record,
+float* action). Sections, as read so far:
+1. **Stick look** (when `look_per_frame` is 0):
+   - `00928520` reads the player's look settings into a local block; `00926320` converts the sticks to
+     floats.
+   - Look layouts 1 and 3 swap the sticks; layouts 2 and 3 apply an angular snap: near a cardinal
+     direction (within 0.61 rad for one stick, 0.17 rad for the other; the table at `0166b6a0`) the
+     stick is pulled onto the axis, and the angle is recomputed with `atan2f`.
+   - For each stick, the response curve and dead zone come from `00920990` (a curve record: type 2 is
+     linear, otherwise `00239650` maps the length through the curve and `_FSin` rebuilds the vector), and
+     `000aa760` normalises.
+   - The axes are written to the state's `+0x2c0`-`+0x2dc`, with the same negation settings as the
+     abstraction.
+2. **Camera kick**:
+   - `00900ad0` (P0003's hook) gives the kick and a flag.
+   - When the unit has a zoom level (`*control != -1`, `+0x4e != -1`) and `00743be0` says so, a
+     weapon-sway term from the motion (`+0x2b4`, `+0x2b8`, x 16/9) is added, scaled by
+     `00bd3a50`/`00bd3740` (the zoom slowdown P0004 uses).
+3. **Recoil recovery**:
+   - `00bd3540`, `00bc9890`, `00bc9960`, `000915e0`, `00091710`, `000915f0` pull the accumulated kick
+     (`control[0x34]`, `[0x35]`) back over time; `00bc99e0`.
+4. **Look rate**:
+   - `00928590` turn speeds, then `0091da30` (aim assist and the rest).
+   - With look unlocked (`*0273eb28 + 0xc` bit 0 clear) and the game not paused (`00591b30`),
+     `00928670` turns the axes into this frame's rates. In per-frame mode it takes the deltas as they
+     are.
+   - When not per-frame, an acceleration ramp per axis (state `+0x2e0`-`+0x2f4`, curve records from
+     `00920990`, `0091acb0`, `0091abd0`) scales the rate over time.
+5. To read: the rest (7900-8401), which builds the action, look and move (action[5] and [6] are the yaw
+   and pitch deltas, as findings-log 2026-10-13 says).
+
 ## Next: direct weapon selection (player_control_update, 0091ee90)
 
 The weapon keys still select by pressing the swap button (abstract button 13) through `select_weapon`
