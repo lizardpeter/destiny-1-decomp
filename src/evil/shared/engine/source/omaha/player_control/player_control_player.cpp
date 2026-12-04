@@ -3,6 +3,7 @@
 // registered (D1_FAITHFUL) until it is complete and its replay test passes. The file path is a proposal
 // (docs/source-tree.md); the names are made up (records/names.tsv).
 #include <emmintrin.h>
+#include <xmmintrin.h>
 
 #include <cmath>
 #include <cstring>
@@ -353,6 +354,142 @@ void look_ramp(float dt, int32_t slot, uint32_t player, const LookFrame& f, floa
     }
     factors[0] = scale[1][0];
     factors[1] = scale[1][1];
+}
+
+float maxss(float a, float b) { return a > b ? a : b; }  // (NaN gives b, as the instruction does)
+float minss(float a, float b) { return a < b ? a : b; }
+
+// Section 5a: with stick look, a curve record (00920990 kind 1) limits both rates to +-its limit.
+void limit_rates(int32_t slot, uint32_t player, float rate[2]) {
+    CurveQuery q;
+    if (!look_curve(slot, player, 1, q)) return;
+    const float* p;
+    if (q.secondary) p = reinterpret_cast<const float*>(q.secondary + 0x30);
+    else if (q.primary) p = reinterpret_cast<const float*>(q.primary + 0x30);
+    else p = reinterpret_cast<const float*>(q.fallback + 0x128);
+    const float limit = *p;
+    rate[0] = minss(maxss(rate[0], neg(limit)), limit);
+    rate[1] = minss(maxss(rate[1], neg(limit)), limit);
+}
+
+// Section 6a: the camera kick goes to the camera (00920b90) unless a menu, vehicle or emote check says
+// otherwise; only when this update kicked (exactly 1).
+void apply_kick(float dt, int32_t slot, uint32_t player, LookFrame& f) {
+    if (fn<D1_GAME_ABI bool(int32_t)>(0x008e3ae0)(slot)) return;
+    const bool a = fn<D1_GAME_ABI bool(int32_t)>(0x008e3b10)(slot);
+    void* e = fn<D1_GAME_ABI void*()>(0x00958d30)();
+    const bool b = fn<D1_GAME_ABI bool(void*, uint32_t)>(0x00959fc0)(e, player);
+    const bool c = fn<D1_GAME_ABI bool()>(0x009299b0)();
+    const bool d = fn<D1_GAME_ABI bool()>(0x003f6ff0)();
+    if (a || b || c || d) return;
+    if (!f.kicked) return;
+    fn<D1_GAME_ABI void(float, float, float, int32_t)>(0x00920b90)(neg(f.kick[0]), f.kick[1], dt, slot);
+}
+
+// Section 5b: zoomed, the rates slow by the weapon's zoom slowdown (what P0004 copies for the mouse).
+void zoom_rates(uint8_t* pc, float rate[2]) {
+    const int32_t unit = *reinterpret_cast<int32_t*>(pc);
+    const int16_t zoom = *reinterpret_cast<int16_t*>(pc + 0x4e);
+    if (unit == -1 || zoom == -1) return;
+    const float mag = fn<D1_GAME_ABI float(int32_t, int32_t)>(0x00bd3740)(unit, zoom);
+    float y, p;
+    fn<D1_GAME_ABI void(int32_t, float*, float*)>(0x00bd3a50)(unit, &y, &p);
+    const float py = p / mag;
+    rate[0] = y / mag * rate[0];
+    rate[1] = py * rate[1];
+}
+
+// ---- Section 6b: the movement basis rotated by a moving platform (three quaternion rotations, then a
+// normalisation through rsqrtps and one Newton step), instruction for instruction as the original does it,
+// so the result is bit-identical on the same CPU. Constants are read where the game keeps them.
+__m128 g128(uint64_t va) { return _mm_loadu_ps(&image_global<float>(va)); }
+#define SH(v, imm) _mm_castsi128_ps(_mm_shuffle_epi32(_mm_castps_si128(v), imm))
+__m128 rotate_by(__m128 q, __m128 w2c, __m128 v, __m128 xyz) {  // 2 * (w*cross + q*dot + v*(w^2 - c)), xyz only
+    const __m128 p = _mm_mul_ps(q, v);
+    const __m128 dot = _mm_add_ps(SH(p, 0xaa), _mm_add_ps(SH(p, 0x00), SH(p, 0x55)));
+    const __m128 cross = _mm_sub_ps(_mm_mul_ps(SH(q, 0xc9), SH(v, 0xd2)), _mm_mul_ps(SH(q, 0xd2), SH(v, 0xc9)));
+    __m128 r = _mm_add_ps(_mm_mul_ps(SH(q, 0xff), cross), _mm_add_ps(_mm_mul_ps(w2c, v), _mm_mul_ps(q, dot)));
+    r = _mm_add_ps(r, r);
+    return _mm_and_ps(r, xyz);
+}
+__m128 platform_basis(__m128 basis, __m128 platform_q, const float* own_q) {
+    const __m128 Q = _mm_loadu_ps(own_q);
+    const __m128 m = g128(0x01ac62b0);
+    const __m128 c = g128(0x01ac63c0);
+    const __m128 xyz = g128(0x0166b5c0);
+    const __m128 half = g128(0x0166b5d0);
+    // the platform's own quaternion with the masked lanes negated (its conjugate)
+    const __m128 qc = _mm_or_ps(_mm_andnot_ps(m, Q), _mm_and_ps(m, _mm_sub_ps(_mm_setzero_ps(), Q)));
+    // (the first rotation: B by qc, with the operands in the original's order)
+    const __m128 p1 = _mm_mul_ps(basis, qc);
+    const __m128 dot1 = _mm_add_ps(SH(p1, 0xaa), _mm_add_ps(SH(p1, 0x00), SH(p1, 0x55)));
+    const __m128 cross1 = _mm_sub_ps(_mm_mul_ps(SH(basis, 0xd2), SH(qc, 0xc9)), _mm_mul_ps(SH(basis, 0xc9), SH(qc, 0xd2)));
+    const __m128 w1 = SH(qc, 0xff);
+    __m128 v1 = _mm_add_ps(_mm_mul_ps(w1, cross1),
+                           _mm_add_ps(_mm_mul_ps(basis, _mm_sub_ps(_mm_mul_ps(w1, w1), c)), _mm_mul_ps(qc, dot1)));
+    v1 = _mm_and_ps(_mm_add_ps(v1, v1), xyz);
+    // the second: by the unit's platform quaternion
+    const __m128 P = platform_q;
+    const __m128 pw = SH(P, 0xff);
+    const __m128 p2 = _mm_mul_ps(P, v1);
+    const __m128 dot2 = _mm_add_ps(SH(p2, 0xaa), _mm_add_ps(SH(p2, 0x00), SH(p2, 0x55)));
+    const __m128 cross2 = _mm_sub_ps(_mm_mul_ps(SH(P, 0xc9), SH(v1, 0xd2)), _mm_mul_ps(SH(P, 0xd2), SH(v1, 0xc9)));
+    __m128 v2 = _mm_add_ps(_mm_mul_ps(pw, cross2),
+                           _mm_add_ps(_mm_mul_ps(_mm_sub_ps(_mm_mul_ps(pw, pw), c), v1), _mm_mul_ps(P, dot2)));
+    v2 = _mm_and_ps(_mm_add_ps(v2, v2), xyz);
+    // the third: back by the platform's own quaternion
+    const __m128 qw = SH(Q, 0xff);
+    const __m128 p3 = _mm_mul_ps(Q, v2);
+    const __m128 dot3 = _mm_add_ps(SH(p3, 0xaa), _mm_add_ps(SH(p3, 0x00), SH(p3, 0x55)));
+    const __m128 cross3 = _mm_sub_ps(_mm_mul_ps(SH(Q, 0xc9), SH(v2, 0xd2)), _mm_mul_ps(SH(Q, 0xd2), SH(v2, 0xc9)));
+    __m128 v3 = _mm_add_ps(_mm_mul_ps(qw, cross3),
+                           _mm_add_ps(_mm_mul_ps(_mm_sub_ps(_mm_mul_ps(qw, qw), c), v2), _mm_mul_ps(Q, dot3)));
+    v3 = _mm_and_ps(_mm_add_ps(v3, v3), xyz);
+    // normalise: rsqrt with one Newton step (the step's NaNs fall back to the estimate); a zero length gives 0
+    const __m128 sq = _mm_mul_ps(v3, v3);
+    const __m128 len2 = _mm_add_ps(SH(sq, 0xaa), _mm_add_ps(SH(sq, 0x00), SH(sq, 0x55)));
+    const __m128 h = _mm_mul_ps(len2, half);
+    const __m128 r = _mm_rsqrt_ps(len2);
+    __m128 n = _mm_add_ps(r, _mm_mul_ps(r, _mm_sub_ps(half, _mm_mul_ps(_mm_mul_ps(r, r), h))));
+    const __m128 ok = _mm_cmpeq_ps(n, n);
+    n = _mm_or_ps(_mm_andnot_ps(ok, r), _mm_and_ps(ok, n));
+    __m128 out = _mm_mul_ps(v3, n);
+    return _mm_andnot_ps(_mm_cmpeq_ps(n, g128(0x0166b5e0)), out);
+}
+#undef SH
+
+// Section 7: aim friction. While it applies (pc +0x160) and anything moves, the look rates blend toward the
+// friction rates the move build reported (f[2], f[3]), clamped by the tuning block's limits.
+void aim_friction(float dt, float f2, const uint8_t* tuning, float move[4], float rate[2], const float* action) {
+    if (!(dt > 0.0f)) return;
+    if (!(std::fabs(rate[0]) > 0.0001f) && !(std::fabs(rate[1]) > 0.0001f) && !(std::fabs(action[0]) > 0.0001f) &&
+        !(std::fabs(action[1]) > 0.0001f))
+        return;
+    float c0, c1, l0, l1;
+    std::memcpy(&c0, tuning + 0x1c0, 4);
+    std::memcpy(&c1, tuning + 0x1c4, 4);
+    if (!(c1 >= 0.0f)) c1 = 0.0f;
+    if (!(c0 >= 0.0f)) c0 = 0.0f;
+    const float r = f2 / dt;
+    const float a = c0 + -1.0f >= 0.0f ? 1.0f : c0;
+    std::memcpy(&l0, tuning + 0x1cc, 4);
+    float m0 = r * move[0];
+    if (!(l0 + m0 >= 0.0f)) m0 = neg(l0);
+    const float b = c1 + -1.0f >= 0.0f ? 1.0f : c1;
+    const float af = a * move[2];
+    const float bf = b * move[3];
+    std::memcpy(&l1, tuning + 0x1d0, 4);
+    const float m0c = m0 - l0 >= 0.0f ? l0 : m0;
+    const float keep = 1.0f - af;
+    float m1 = r * move[1];
+    move[0] = m0c;
+    if (!(l1 + m1 >= 0.0f)) m1 = neg(l1);
+    const float k1 = rate[1] * keep;
+    const float k0 = rate[0] * keep;
+    const float m1c = m1 - l1 >= 0.0f ? l1 : m1;
+    move[1] = m1c;
+    rate[0] = k0 + bf * m0c;
+    rate[1] = k1 + bf * m1c;
 }
 }  // namespace
 
