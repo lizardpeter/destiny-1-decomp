@@ -350,7 +350,7 @@ void update_from_keyboard_mouse() {
         a[2] = float(mouse[0]) * -0.0031415927f / 2.0943952f;  // turn speed 120 deg/s
         a[4] = float(mouse[1]) * -0.0031415927f / 1.0471976f;  // 60 deg/s
     }
-    std::memset(pl.unknown_2e0, 0, sizeof(pl.unknown_2e0));
+    std::memset(pl.ramp_time, 0, sizeof(pl.ramp_time) + sizeof(pl.ramp_sign));
     const auto down = [](int32_t k) { return int32_t(key_down_frames(k)) > 0 ? 1 : 0; };
     // (each pair is read in the original's order: first the positive key, then the negative)
     const auto axis = [&](int32_t plus, int32_t minus) {

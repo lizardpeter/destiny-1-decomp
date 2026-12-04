@@ -29,7 +29,7 @@ void update_from_bindings(const render::BoundInput& in) {
     pl.look_per_frame = 1;
     float* a = pl.axes;
     a[2] = 0.0f, a[4] = 0.0f;  // per-frame look (P0004 adds the mouse after player control)
-    std::memset(pl.unknown_2e0, 0, sizeof(pl.unknown_2e0));
+    std::memset(pl.ramp_time, 0, sizeof(pl.ramp_time) + sizeof(pl.ramp_sign));
     a[3] = 0.0f, a[5] = 0.0f;
     a[6] = a[4], a[7] = a[5];
     a[0] = in.forward;  // +1 forward (the original's W minus S)

@@ -52,8 +52,13 @@ struct InputAbstractionPlayer {
     float stick_angle[2];       // +0x2ac: atan2(y, x) of each stick
     float motion[3];            // +0x2b4: smoothed from the pad's +0xb0, +0xb4, +0xb8
     float axes[8];              // +0x2c0: move and look; 0x2c8 and 0x2d0 are the mouse's look yaw and pitch
-    uint8_t unknown_2e0[0x20];
+    // +0x2e0: the look acceleration ramp per stick (player_control_update_player): how long each axis has
+    // been held past the curve's threshold, and the direction it was held in (cleared by the keyboard section)
+    float ramp_time[2][2];
+    float ramp_sign[2][2];
 };
+static_assert(offsetof(InputAbstractionPlayer, ramp_time) == 0x2e0);
+static_assert(offsetof(InputAbstractionPlayer, ramp_sign) == 0x2f0);
 static_assert(offsetof(InputAbstractionPlayer, settings_copy) == 0x1a4);
 static_assert(offsetof(InputAbstractionPlayer, touch) == 0x240);
 static_assert(offsetof(InputAbstractionPlayer, look_per_frame) == 0x2a0);

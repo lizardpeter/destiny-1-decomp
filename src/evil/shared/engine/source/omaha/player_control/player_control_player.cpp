@@ -266,6 +266,94 @@ bool recoil(float f2, uint8_t* control, LookFrame& f) {
     d4 = r * d4;
     return true;
 }
+
+// The sign, keeping a zero (with its sign) and giving -1 for NaN.
+float sign_zero(float v) {
+    if (!(v >= 0.0f)) return -1.0f;
+    if (-0.0f >= v) return v;
+    return 1.0f;
+}
+// The ramp factor: from `start` toward 1 over `time_constant` (or `start` with no time constant).
+float ramp_factor(float start, float held, float time_constant) {
+    if (time_constant > 0.0001f) {
+        float k = held / time_constant;
+        k = k > 0.0f ? k : 0.0f;  // (maxss: NaN gives 0)
+        k = 1.0f < k ? 1.0f : k;  // (minss)
+        return (start + -1.0f) * k + 1.0f;
+    }
+    return start;
+}
+// One axis of the ramp: reset on reversal or inside the threshold, otherwise ramp and remember the direction.
+void ramp_axis(float value, float threshold, float start, float time_constant, float dt, float& time, float& sign,
+               float& factor) {
+    if (sign == neg(sign_zero(value)) || !(std::fabs(value) >= threshold)) {
+        time = 0.0f;
+        sign = 0.0f;
+        return;
+    }
+    factor = ramp_factor(start, time, time_constant);
+    time = time + dt;
+    sign = sign_zero(value);
+}
+
+// Section 4b: the look acceleration ramp (stick look only). Returns the right stick's two factors, which
+// scale this update's look rates.
+void look_ramp(float dt, int32_t slot, uint32_t player, const LookFrame& f, float factors[2]) {
+    InputAbstractionPlayer* st = fn<D1_GAME_ABI InputAbstractionPlayer*(uint32_t)>(0x00928560)(player);
+    if (!st) {  // B0008: the original then scales by whatever 00928560 left in xmm0/xmm1
+        factors[0] = factors[1] = 1.0f;
+        return;
+    }
+    float scale[2][2] = {{1.0f, 1.0f}, {1.0f, 1.0f}};
+    for (int s = 0; s < 2; ++s) {
+        scale[s][0] = 1.0f, scale[s][1] = 1.0f;
+        CurveQuery q;
+        if (!look_curve(slot, player, s, q)) continue;
+        float start[2];
+        {
+            const uint64_t v = fn<D1_GAME_ABI uint64_t(CurveQuery*)>(0x0091acb0)(&q);  // (two floats in xmm0)
+            std::memcpy(start, &v, 8);
+        }
+        const uint8_t kind = *(q.primary ? q.primary : q.fallback);
+        if (!((start[0] > 0.0f || start[1] > 0.0f) && kind)) {
+            st->ramp_time[s][0] = st->ramp_time[s][1] = 0.0f;
+            st->ramp_sign[s][0] = st->ramp_sign[s][1] = 0.0f;
+            continue;
+        }
+        float tc[2];
+        {
+            const uint64_t v = fn<D1_GAME_ABI uint64_t(CurveQuery*)>(0x0091abd0)(&q);
+            std::memcpy(tc, &v, 8);
+        }
+        const float* tp = q.secondary ? reinterpret_cast<const float*>(q.secondary)
+                                      : reinterpret_cast<const float*>((q.primary ? q.primary : q.fallback) + 4);
+        const float threshold = *tp;
+        const float x = f.o[2 * s], y = f.o[2 * s + 1];
+        const double vec[2] = {double(x), double(y)};
+        const double ax = std::fabs(double(x)), ay = std::fabs(double(y));
+        float& t0 = st->ramp_time[s][0];
+        float& t1 = st->ramp_time[s][1];
+        float& s0 = st->ramp_sign[s][0];
+        float& s1 = st->ramp_sign[s][1];
+        if (kind == 2) {  // each axis on its own
+            ramp_axis(x, threshold, start[0], tc[0], dt, t0, s0, scale[s][0]);
+            ramp_axis(y, threshold, start[1], tc[1], dt, t1, s1, scale[s][1]);
+            continue;
+        }
+        // The stick's length drives whichever axis is larger.
+        const double len = fn<D1_GAME_ABI double(const double*)>(0x000ab190)(vec);
+        if (ay > ax) {
+            t0 = 0.0f, s0 = 0.0f;
+        } else {
+            ramp_axis(float(len), threshold, start[0], tc[0], dt, t0, s0, scale[s][0]);
+        }
+        const double len2 = fn<D1_GAME_ABI double(const double*)>(0x000ab190)(vec);
+        if (ay > ax) ramp_axis(float(len2), threshold, start[1], tc[1], dt, t1, s1, scale[s][1]);
+        else t1 = 0.0f, s1 = 0.0f;
+    }
+    factors[0] = scale[1][0];
+    factors[1] = scale[1][1];
+}
 }  // namespace
 
 }  // namespace d1::omaha
