@@ -164,8 +164,47 @@ float* action). Sections, as read so far:
      are.
    - When not per-frame, an acceleration ramp per axis (state `+0x2e0`-`+0x2f4`, curve records from
      `00920990`, `0091acb0`, `0091abd0`) scales the rate over time.
-5. To read: the rest (7900-8401), which builds the action, look and move (action[5] and [6] are the yaw
-   and pitch deltas, as findings-log 2026-10-13 says).
+5. **Rate limits and zoom**:
+   - When stick look is off, a curve record (`00920990` with kind 1) clamps both rates to +-its limit.
+   - With a zoom level (`control +0x6e`), the rates are scaled by `00bd3a50` / `00bd3740` (the zoom
+     slowdown P0004 copies).
+6. **Camera kick and movement**:
+   - `00920b90` applies the kick unless a menu, vehicle or emote check says otherwise (`008e3ae0`,
+     `008e3b10`, `00958d30`/`00959fc0`, `009299b0`, `003f6ff0`).
+   - `00914460` gives the movement basis.
+   - When `00bc99e0` reports a platform, the basis is rotated by the platform's orientation
+     (`008e7990`, quaternion maths, the constants at `01ac62b0`/`01ac63c0`/`0166b5d0`).
+   - `00901580` builds the move part of the action (`action + 0xc`, `+0x1c`).
+7. **Aim friction** (aim assist slowdown):
+   - `006167a0(unit)` decides whether the target-friction pair (`local_60`) applies, and it's stored at
+     `control +0x160`.
+   - While it does, and anything is moving, the look rates are blended toward the friction rates using
+     the tuning block from `00526f80()` (`+0x1c0`, `+0x1c4`, `+0x1cc`, `+0x1d0`).
+8. **The action**: `action[5] = yaw rate x dt`, `action[6] = pitch rate x dt`, `action[11]` = state
+   `+0x2d4`. With look locked or the game paused, all three are 0.
+9. **Moving platforms**: when the unit stands on a platform that rotates it (`00bcf9e0`, the tag lookups
+   through `006ed8f0`/`006ed9f0`, `00bcead0`, platform flags `+0xba` bit 3), the platform's turn since the
+   last update (`000a7520`, `000a7d00`, `000a8030`, `00090bc0`, `fmodf` wrapped to 2 pi) is added to
+   action[5] and action[6], and the platform's transform is kept at `control +0x118` (`+0x154` = its id).
+10. **Recoil bookkeeping**: the action's pitch and the accumulated kick (`control[0x34]`, `[0x35]`) are
+    combined and clamped. Then the state's axes 0 and 1 (`+0x2c0`/`+0x2c4`) take action[0] and
+    action[1].
+
+### Mouse look in the engine's own path (the design)
+
+The engine has a per-frame look mode: with `look_per_frame` set (the keyboard section sets it), sections 1
+and 4's stick curves, snap and acceleration ramp are skipped. `00928670` takes the axes 2 and 4 as this
+frame's deltas, and section 8 multiplies the rate by dt back into the same delta. So mouse counts
+converted to radians and divided by the turn speeds, the way Bungie's keyboard section did with -pi/1000,
+reach action[5]/[6] through the engine's own path:
+- They get the zoom slowdown (section 5), the platform turn (9) and the recoil bookkeeping (10), as the
+  stick does. P0004 adds the mouse after all of that today.
+- They also get the aim friction (section 7), which slows the view near targets: console aim assist.
+  Whether the mouse should get it is a choice for the owner (Destiny 2 on PC gives the mouse none).
+- Prerequisite: `0091b500` reconstructed faithfully with a replay test, as the abstraction was. The mouse
+  then moves out of P0004's hook into the enhanced abstraction (axes 2 and 4) and, where the choice above
+  needs it, an enhanced `0091b500`.
+- The per-frame camera (the frame scheduler) is what then takes the delay below one frame.
 
 ## Next: direct weapon selection (player_control_update, 0091ee90)
 
