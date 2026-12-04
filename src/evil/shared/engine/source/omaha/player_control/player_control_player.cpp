@@ -219,6 +219,53 @@ void kick_and_sway(float f2, int32_t slot, InputAbstractionPlayer& st, uint8_t* 
     }
     f.kicked = f.kicked || sway;
 }
+
+float& control_float(uint8_t* control, int off) { return *reinterpret_cast<float*>(control + off); }
+
+// Section 3: the accumulated kick (control +0xd0, +0xd4) grows with this update's recoil while the weapon
+// reports limits (00bc9960 into +0xd8, +0xdc), and otherwise recovers toward zero, pulling the view back by
+// what it gives up. Returns whether it recovered this update.
+bool recoil(float f2, uint8_t* control, LookFrame& f) {
+    const int32_t unit = control_unit(control);
+    const int32_t weapon = unit != -1 ? fn<D1_GAME_ABI int32_t(int32_t)>(0x00bd3540)(unit) : -1;
+    const float rx = f.recoil[0], ry = f.recoil[1];
+    float& d0 = control_float(control, 0xd0);
+    float& d4 = control_float(control, 0xd4);
+    const bool moving = ry != 0.0f || std::isnan(ry) || rx != 0.0f || std::isnan(rx) ||
+                        fn<D1_GAME_ABI bool(int32_t)>(0x00bc9890)(weapon);
+    if (moving) {
+        if (weapon == -1) {
+            control_float(control, 0xd8) = 0.0f, control_float(control, 0xdc) = 0.0f;
+            d0 = 0.0f, d4 = 0.0f;
+        } else {
+            fn<D1_GAME_ABI void(int32_t, float*, float*)>(0x00bc9960)(weapon, &control_float(control, 0xd8), &control_float(control, 0xdc));
+            if (control_float(control, 0xd8) > 0.0f && control_float(control, 0xdc) > 0.0f) {
+                d0 = ry + d0;
+                d4 = rx * 0.5f + d4;
+            } else {
+                d0 = 0.0f, d4 = 0.0f;
+            }
+        }
+        return false;
+    }
+    const float len = std::sqrt(d0 * d0 + d4 * d4);
+    const float rate_in = unit != -1 ? fn<D1_GAME_ABI float(int32_t)>(0x00bd36a0)(unit) : 0.0f;
+    const float rate = fn<D1_GAME_ABI float(float, float, float)>(0x000915e0)(control_float(control, 0xd8), control_float(control, 0xdc), rate_in);
+    if (!(len > 0.0001f) || !(rate > 0.0f)) {
+        d0 = 0.0f, d4 = 0.0f;
+        return false;
+    }
+    float left;
+    if (len > 0.04363323f) left = fn<D1_GAME_ABI float(float, float, float)>(0x000915f0)(len, 0.0f, rate * f2);
+    else left = fn<D1_GAME_ABI float(float, float, float, float)>(0x00091710)(len, 0.0f, rate / 0.04363323f, f2);
+    const float r = left / len;
+    const float give = 1.0f - r;
+    f.kick[1] = f.kick[1] - d0 * give;
+    f.kick[0] = f.kick[0] - give * d4;
+    d0 = r * d0;
+    d4 = r * d4;
+    return true;
+}
 }  // namespace
 
 }  // namespace d1::omaha

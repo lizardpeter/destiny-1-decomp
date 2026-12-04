@@ -192,10 +192,11 @@ float* action). Sections, as read so far:
 
 Reconstruction progress (`src/evil/shared/engine/source/omaha/player_control/player_control_player.cpp`,
 not registered until complete and tested):
-- Sections 1 (stick look, snap, curves, axes) and 2 (kick and weapon sway) are written and checked against
-  the disassembly by reading.
-- Section 3 is next: the recoil recovery at `0091c261`-`0091c3a0` (control floats `+0xd0`-`+0xdc`) and
-  its else branch at `0091c71a`.
+- Sections 1 (stick look, snap, curves, axes), 2 (kick and weapon sway) and 3 (recoil growth and recovery,
+  control floats `+0xd0`-`+0xdc`) are written and checked against the disassembly by reading.
+- Section 4 is next, from `0091c385`: `00bc99e0` (platform), `00928590` (turn speeds), `0091da30` (the
+  arguments: `9230f0`'s result, the kicked-or-recovered flag, the kick block, the turn-speed block, the
+  state, the control record and the action), then the look rate (`00928670` at `0091c7dc`).
 - Quirks kept:
   - B0006: the snap swaps the two sticks' x components.
   - B0007: in per-frame mode the sway reads an unwritten local, which is 0 in the reconstruction; the test
