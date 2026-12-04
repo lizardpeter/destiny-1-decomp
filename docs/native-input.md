@@ -100,8 +100,12 @@ Each function this touches is reconstructed faithfully in `src/` with a replay t
 - the keyboard and mouse device readers (`000ad300`, `000ad3a0`, `000ad670`, `000ad6a0`, `000ad6c0`): `integrated`
   (`src/evil/shared/engine/source/engine/input/input_keyboard_mouse.cpp`, `tests/replay/verify_input_keyboard_mouse.py`)
 
+- the input system's per-frame update and reset (`000acf80`, `000ad160`): `integrated`
+  (`src/evil/shared/engine/source/engine/input/input_system.cpp`, `tests/replay/verify_input_system.py`). The
+  update times the frame and polls the pads, and never touches the keyboard and mouse state. Its enhanced
+  override is where the native keyboard and mouse are sampled into the engine's own device.
+
 Next:
-- the device's per-frame update and reset (`000acf80`, `000ad160`)
 - `input_abstraction_update` (`00926910`)
 - then the enhanced overrides
 
