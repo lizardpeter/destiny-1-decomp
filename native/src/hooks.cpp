@@ -1700,27 +1700,24 @@ static D1_SYSV bool flag_true() { return true; }
 // globals (0x26BC880: +4 ticks per second, +8 seconds per tick) from it, and time-scale effects
 // recompute from the same integer (0x591710). The main loop (0x594460) paces frames by +0x08
 // (`add rcx, [rsi+8]` at 0x594A3B) and the game-time update (0x591710) turns the real elapsed time
-// into ticks of +0x08 each. So the tick rate is configured once, here, at its source: the rate and
-// the period both become the `fps` setting. One fixed tick per frame at that rate, no
-// interpolation and no tick that follows the frame time (a per-frame tick rate is what made the
-// orbit planet, trees and sky shake). Systems that assume 30 ticks a second are fixed where they
-// are, in the game code (records/bugs.tsv, kind limit).
+// into ticks of +0x08 each. The tick rate is configured once, here, at its source: the rate and the
+// period become the `tick_rate` setting, so the tick, the nominal tick and the game-time globals
+// agree and nothing changes per frame (a per-frame tick rate is what made the orbit planet, trees and
+// sky shake). Frames are paced apart from it by the enhanced main loop (P0021, the `fps` setting).
+// Systems that assume 30 ticks a second are fixed where they are, in the game code (records/bugs.tsv,
+// kind limit).
 using TimeInitFn = D1_SYSV void (*)(void*);
 static TimeInitFn g_time_init_orig = nullptr;
-static int tick_rate() {
-    const int fps = settings().fps;
-    return fps >= 30 ? std::min(fps, 1000) : 30;
-}
 static D1_SYSV void time_init_hook(void* cfg) {
     g_time_init_orig(cfg);
     auto* tc = *reinterpret_cast<uint8_t**>(rt().modules[0].base + 0x26BCD08);
     if (!tc) return;
-    const int rate = tick_rate();
+    const int rate = settings().tick_rate;
     const int64_t console_period = *reinterpret_cast<int64_t*>(tc + 0x08);
     const int32_t console_rate = *reinterpret_cast<int32_t*>(tc + 0x38);
     *reinterpret_cast<int64_t*>(tc + 0x08) = (1000000 + rate / 2) / rate;
     *reinterpret_cast<int32_t*>(tc + 0x38) = rate;
-    log("hooks: fixed game tick %d Hz, one per frame (period %lld us; the console's was %d Hz, %lld us)", rate,
+    log("hooks: fixed game tick %d Hz (period %lld us; the console's was %d Hz, %lld us)", rate,
         (long long)*reinterpret_cast<int64_t*>(tc + 0x08), console_rate, (long long)console_period);
 }
 

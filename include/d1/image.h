@@ -32,6 +32,11 @@ inline F* game_function(uint64_t va) {
     return reinterpret_cast<F*>(kImageBase + va);
 }
 
+// The guest thread pointer: what the game's code reads at fs:[0] (its TCB; static TLS lies below it). The
+// game's thread-local variables are this plus an offset the game keeps in a global. Defined by the runtime
+// (d1-native: the current guest thread's TCB) and by the replay tests' probes.
+void* guest_thread_pointer();
+
 // Reconstructed functions register themselves, so the runtime can put them in place of the original.
 // Faithful (src/) and enhanced (enhanced/) definitions of the same address may both be linked; the
 // enhanced one wins in the enhanced build.

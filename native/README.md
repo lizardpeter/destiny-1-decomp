@@ -87,7 +87,8 @@ with commented defaults. Environment variables override it:
 | `overlay` | `D1_OVERLAY=1` | stats overlay (FPS, frame time, where a frame's time goes, render and window resolution, v-sync, GPU, game state); F3 toggles it while running. The same breakdown is logged every 10 s as a `perf:` line |
 | `render_resolution` | `D1_RENDER_RESOLUTION=2560x1440` | the game's own internal resolution (1920x1080 on the console): display buffers and UI at this size; the 3D scene follows it up to 1920x1080 (above that the game crashes in a job at the title screen; `D1_SCENE_RESOLUTION=0` keeps the scene at 1920x1080) |
 | `vsync` | `D1_VSYNC` | `off-tearing` (default: Immediate, lowest latency, may tear), `off` (Mailbox: newest frame at the next refresh, no tearing), `on` (Fifo) |
-| `fps` | `D1_FPS` | frame rate: the game runs one fixed simulation tick per frame at this rate (30 = the console's; default 30 while systems tuned for 30 ticks a second are fixed). Below the rate the game slows down rather than skipping time |
+| `fps` | `D1_FPS` | frame-rate cap: 0 = unlimited (default). Frames are paced apart from the simulation: look and the camera follow the mouse every frame, the world advances on its own tick |
+| `tick_rate` | `D1_TICK_RATE` | simulation ticks per second (default 30, the console's; 30-1000). Higher rates wait on the game's systems tuned for 30 ticks a second being fixed. Below it the game slows down rather than skipping time |
 | `aim` | `D1_AIM=toggle` | aim down sights: `hold` (default) or `toggle` (press to aim, press again to stop) |
 | `discord`, `discord_app_id` | `D1_DISCORD=0`, `D1_DISCORD_APP_ID` | Discord Rich Presence over Discord's local IPC socket; needs the Discord desktop app and an application id |
 

@@ -49,11 +49,14 @@ vsync = off-tearing            # [D1_VSYNC]
 # Stats overlay (FPS, render/window resolution, v-sync, GPU). F3 toggles it while running.
 overlay = false                # [D1_OVERLAY=1]
 
-# Frame rate: the game runs one fixed simulation tick per frame at this rate, e.g. 30 (the
-# console's), 60, 120 or 144. Set it to what the PC sustains: below it the game slows down
-# rather than skipping time. Use vsync = on to lock to the display. Above 30, systems the game
-# tuned for 30 ticks a second (weapon recoil, for one) are still being fixed.
-fps = 30                       # [D1_FPS]
+# Frame-rate cap: 0 = unlimited (the default), e.g. 141 to stay under a 144 Hz G-Sync/FreeSync
+# display. Frames are paced apart from the simulation: your look and the camera follow the
+# mouse every frame, the world advances on its own fixed tick (tick_rate).
+fps = 0                        # [D1_FPS]
+
+# Simulation ticks per second. 30 is the console's rate; higher rates wait on the game's
+# systems tuned for 30 ticks a second being fixed (docs/frame-scheduler.md).
+tick_rate = 30                 # [D1_TICK_RATE]
 
 # Discord Rich Presence (needs the Discord desktop app running).
 discord = true                 # [D1_DISCORD=0]
@@ -146,6 +149,7 @@ static void apply_setting(const std::string& key, const std::string& v) {
     else if (key == "vsync") s.vsync = v;
     else if (key == "overlay") s.overlay = truthy(v);
     else if (key == "fps") s.fps = std::atoi(v.c_str());
+    else if (key == "tick_rate") s.tick_rate = std::atoi(v.c_str());
     else if (key == "fov") s.fov = static_cast<float>(std::atof(v.c_str()));
     else if (key == "discord") s.discord = truthy(v);
     else if (key == "discord_app_id") s.discord_app_id = v;
@@ -210,6 +214,12 @@ void load_settings(const std::string& path) {
     if (const char* v = getenv("D1_FULLSCREEN")) s.fullscreen = truthy(v);
     if (const char* v = getenv("D1_VSYNC")) s.vsync = v;
     if (const char* v = getenv("D1_FPS")) s.fps = std::atoi(v);
+    if (const char* v = getenv("D1_TICK_RATE")) s.tick_rate = std::atoi(v);
+    if (s.fps < 0) s.fps = 0;
+    if (s.tick_rate < 30 || s.tick_rate > 1000) {
+        log("settings: tick_rate %d out of range (30-1000); using 30", s.tick_rate);
+        s.tick_rate = 30;
+    }
     if (const char* v = getenv("D1_FOV")) s.fov = static_cast<float>(std::atof(v));
     if (const char* v = getenv("D1_OVERLAY")) s.overlay = truthy(v);
     if (const char* v = getenv("D1_DISCORD")) s.discord = truthy(v);
@@ -231,10 +241,17 @@ void load_settings(const std::string& path) {
     }
     log("settings: name %s", s.name.c_str());
     log("settings: render resolution %dx%d", s.render_width, s.render_height);
-    log("settings: %s (game %s, backend %s, window %dx%d%s, vsync %s, fps %s, fov %.1f, discord %s)", g_path.c_str(), s.game_dir.c_str(), s.backend.c_str(), s.window_width,
+    log("settings: %s (game %s, backend %s, window %dx%d%s, vsync %s, fps %s, tick %d, fov %.1f, discord %s)", g_path.c_str(), s.game_dir.c_str(), s.backend.c_str(), s.window_width,
         s.window_height, s.fullscreen ? " fullscreen" : "", s.vsync.c_str(),
-        std::to_string(s.fps).c_str(), s.fov,
+        s.fps ? std::to_string(s.fps).c_str() : "unlimited", s.tick_rate, s.fov,
         !s.discord ? "off" : s.discord_app_id.empty() ? "no app id" : "on");
 }
+
+namespace render {
+int64_t frame_period_us() {
+    const int fps = settings().fps;
+    return fps > 0 ? (1000000 + fps / 2) / fps : 0;
+}
+}  // namespace render
 
 }  // namespace d1

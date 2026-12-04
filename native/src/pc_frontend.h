@@ -35,6 +35,9 @@ bool take_mouse_motion(int32_t& dx, int32_t& dy);
 bool mouse_look(float& yaw, float& pitch);
 // The exponent on the zoom slowdown for mouse look (mouse_zoom_scale; 1 = the game's own slowdown).
 float mouse_zoom_exponent();
+// Frame pacing for the enhanced main loop (hooks.cpp): microseconds from one frame's start to the next's, 0
+// for as fast as the renderer and display allow (the fps setting: 0 = unlimited, else 1 / fps).
+int64_t frame_period_us();
 // A weapon key (weapon_1..3 binding) pressed since the last call: weapon index 0..2, or -1.
 int take_weapon_request();
 // Button prompts: true while the keyboard and mouse are the last input used (and prompts are

@@ -1,9 +1,28 @@
 # Frame scheduler (native port, piece 4)
 
-Destiny's simulation runs on a fixed tick: 30 per second on the console. The PC port keeps a fixed
-tick and raises its rate: one simulation tick per rendered frame at the `fps` setting, with no
-interpolation between ticks and no tick that follows the frame time. Game logic runs at the frame
-rate itself.
+Destiny's simulation runs on a fixed tick: 30 per second on the console. The PC port follows the model of
+modern Call of Duty (owner's decision, 2026-12-04): frames are paced apart from the tick, your look and the
+camera follow the latest input every rendered frame with no interpolation, and the world advances on its own
+fixed tick. Next steps: the world drawn between its last two ticks, then the local player's movement every
+frame (prediction), shots checked against what was on screen, and a higher world tick once its 30 Hz
+assumptions are fixed.
+
+The engine already keeps frame and tick apart (below); only the console's main loop tied them, by starting
+the next frame one tick period after the last.
+
+## How a frame runs
+
+- The main loop (`00594460`, reconstructed) starts a frame when it is due and the render and GPU stage
+  graphs are free: `00593970` publishes the frame's time (`00591d40`) and kicks three stage graphs (game,
+  render, GPU).
+- `00591710` turns the frame's real elapsed time into ticks of the time control's period, carrying the
+  remainder: zero ticks in a frame is allowed. At most `00b9f400()` ticks per frame (one in the runs so far),
+  so below the tick rate the game slows down rather than skipping time, as on the console.
+- The game stage (`0074bb00`) runs input and player control (look, `0091ee90` -> `0091b500`) once per frame,
+  with the frame's time when no tick is due, then the due ticks.
+- The camera is a stage of its own (`0074d110` -> `004cca40` -> the director `008ed0f0` -> the camera's
+  update, `c_first_person_camera` `008e6980`), once per frame. It builds the view from player control's facing
+  (`00920240`), not from the tick.
 
 ## How the console schedules a tick
 
@@ -19,18 +38,18 @@ rate itself.
 
 ## What the port does
 
-`time_init_hook` (`native/src/hooks.cpp`) sets `+0x08` and `+0x38` once, after `00593f00` builds them:
-period `1/fps`, rate `fps`. Everything above derives from those two values, so the tick rate, the
-nominal tick and the frame pacing agree, and nothing changes per frame. Removed with it: the
-per-frame rewrite of the tick rate from the frame's duration (the cause of the shaking in orbit and
-the world), the unlimited-rate patch of the main loop's wait, and the research switches
-`D1_TICK_RATE_FORCE`, `D1_TICK_NOMINAL30` and `D1_NATIVE_FIXED_TICK`.
-
-A PC that cannot sustain the rate slows the game down, as the console does; it never skips time.
-The default stays 30 until the systems below are fixed.
-
-Checked on lavapipe: at 30 and 60 Hz the game reaches Earth patrol and renders correctly, and the
-log reports the configured tick.
+- `time_init_hook` (`native/src/hooks.cpp`) sets the time control's period and rate once, after `00593f00`
+  builds them, from the `tick_rate` setting (default 30, the console's). Everything that derives from them
+  (the tick, the nominal tick, the game-time globals) agrees and nothing changes per frame. (A per-frame tick
+  rate was the cause of the shaking in orbit and the world; it is gone.)
+- The enhanced main loop (P0021, `enhanced/.../engine/frame/main_loop.cpp`) paces frames by the `fps`
+  setting (0, the default: as fast as the renderer and display allow; else 1 / fps) instead of the tick
+  period. It is the faithful loop with that one value replaced; `tests/replay/verify_main_loop.py` checks the
+  loop against the original and `verify_main_loop_enhanced.py` the pacing.
+- Checked (Linux, lavapipe, Earth patrol): the game reaches the world with `fps` unlimited and a 30 Hz tick;
+  scripted mouse look turned the facing by its exact amount at every player control update. Software
+  rendering runs at about 2.6 frames a second, below the tick, so frames without a tick (the case this
+  enables) have not run yet; they need a real GPU.
 
 ## Systems that assume 30 ticks a second
 

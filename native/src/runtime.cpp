@@ -352,6 +352,9 @@ void tls_set_current(void* tcb) {
     t_tcb = static_cast<Tcb*>(tcb);
 }
 
+// include/d1/image.h: the current guest thread's TCB (what the game reads at fs:[0]).
+void* guest_thread_pointer() { return t_tcb; }
+
 void tls_destroy_thread_block(void*) { /* leaked deliberately in the prototype */ }
 
 // __tls_get_addr(tls_index*): dynamic TLS for modules loaded after the executable.

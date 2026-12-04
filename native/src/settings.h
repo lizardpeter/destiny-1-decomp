@@ -31,8 +31,10 @@ struct Settings {
     std::string vsync = "off-tearing";
     // stats overlay (FPS, resolutions, v-sync, GPU) shown at start; F3 toggles it in game
     bool overlay = false;
-    // frame-rate cap for the game's own limiter; 0 = unlimited (one game tick per frame)
-    int fps = 30;
+    // frame-rate cap (the enhanced main loop's frame pacing); 0 = unlimited
+    int fps = 0;
+    // simulation ticks per second (the console's 30 until the systems tuned for 30 are fixed)
+    int tick_rate = 30;
     // Discord Rich Presence
     bool discord = true;
     std::string discord_app_id = "1559335126528426075";  // the "Destiny" Discord application

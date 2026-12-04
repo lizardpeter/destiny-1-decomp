@@ -9,14 +9,14 @@ shooters. The game must never see an emulated controller for keyboard and mouse.
 The game only knows the PS4 pad: its imports are `scePad*` and `sceImeDialog*`. What d1-native does
 today:
 
-- **Mouse look:** through the engine's own look path (P0020), but still once per game tick.
+- **Mouse look:** through the engine's own look path (P0020), every frame (P0021).
   - Raw counts (WM_INPUT on Windows, SDL relative mode elsewhere, no OS acceleration) are turned into
     radians and given to player 0 as the per-frame look deltas by the enhanced `input_abstraction_update`;
     the enhanced `player_control_update_player` (`0091b500`, reconstructed) turns them into the look
     action like the stick's, without aim friction. See "Mouse look in the engine's own path" below.
-  - Player control runs once per simulation tick (30 Hz). So the camera turns at most once per tick, and a
-    count can wait up to a tick (33 ms) before it moves the view, however high the frame rate. The
-    per-frame camera (frame scheduler) is what removes that.
+  - Player control and the camera run once per frame, and frames are now paced apart from the tick (P0021,
+    docs/frame-scheduler.md), so the view turns every frame from the latest counts. Not yet confirmed on a
+    real GPU (software rendering runs below the tick rate).
 - **Keys and mouse buttons:** wrong in principle.
   - Until P0019, bindings (`bind_*` in d1-native.cfg) became DualShock 4 buttons and stick
     directions in `scePadRead` (hle_input.cpp): an emulated controller. Now deleted: see "Done"
@@ -127,7 +127,7 @@ Reversed earlier (findings-log 2026-10-13 and 2026-10-14):
 - Next:
   - the menu cursor on the mouse
   - direct weapon selection without the Triangle press
-  - the per-frame camera (frame scheduler), which takes mouse look below one tick
+  - frames between ticks confirmed on a real GPU (P0021 paces frames apart from the tick)
 
 ## Done: player_control_update_player (0091b500)
 
@@ -235,7 +235,8 @@ mouse there (counts x -pi/1000 / turn speed). Now:
   together.
 - Known, unrelated: some runs stall at `bootflow:intro_screen_display` (seen in runs before this change too);
   a rerun gets past it. Not investigated yet.
-- Next: the per-frame camera (the frame scheduler), which is what takes the delay below one tick.
+- Next: confirm frames between ticks on a real GPU; then sample the mouse as late as possible before the
+  camera is built, and present without extra queued frames.
 
 ## Next: direct weapon selection (player_control_update, 0091ee90)
 

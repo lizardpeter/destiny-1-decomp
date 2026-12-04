@@ -22,7 +22,10 @@ Where to pick up. Keep this list current, and remove a step when it's done.
    - direct weapon selection
    - the menu cursor on the mouse
    - done: mouse look through the engine's own look path (`0091b500` reconstructed, P0020)
-   - the per-frame camera from the latest input, together with the frame scheduler (piece 4)
+   - done: frames paced apart from the tick (`00594460` reconstructed, P0021), so look and the camera run
+     every frame (docs/frame-scheduler.md); to be confirmed on a real GPU
+   - next (piece 4, the Call of Duty model): the world drawn between its last two ticks, the local
+     player's movement every frame, shots checked against what was shown, then a higher world tick
 2. **Renderer, the draw interface** (piece 2; detail in "The renderer from here" below):
    - done: native constants (no late constants), and constant memory the GPU reads directly
      (`ac7888e`)
@@ -33,8 +36,9 @@ Where to pick up. Keep this list current, and remove a step when it's done.
    - then: the engine's sync calls become barriers (`007e03a0`, `007e2000`, `007e08a0`, `007e1510`)
    - open question: a 20×45 target is bound at an address that is later sampled as 160×90
 3. **Shaders ahead of time** (piece 3), with pipeline libraries.
-4. **Frame scheduler** (piece 4): frame rate decoupled from the tick (game speed, physics,
-   animation), with no added camera latency. Shared with input step 1.
+4. **Frame scheduler** (piece 4): frame rate decoupled from the tick (done: P0021), look and camera every
+   frame with no interpolation, the world on its own fixed tick drawn between ticks (next). Shared with
+   input step 1.
 5. **Platform shape** (piece 5): files, libc and the allocator are native. Threads, audio and
    network run on PC APIs, but the game still calls them through Sony-shaped functions we provide.
    These go as the calling game code is reconstructed.
