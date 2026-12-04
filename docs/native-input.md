@@ -106,7 +106,47 @@ Each function this touches is reconstructed faithfully in `src/` with a replay t
   override is where the native keyboard and mouse are sampled into the engine's own device.
 
 Next:
-- `input_abstraction_update` (`00926910`)
+- `input_abstraction_update` (`00926910`): 7,155 bytes, about 1,600 lines of disassembly. Map of the function
+  (from the pseudocode, `analysis/ps4-0133/pseudocode/00920000.c` lines 3304-4200), for the reconstruction:
+  - **Entry.**
+    - If `00001f70()` is true, `00926600(p)` clears players 0-3.
+    - `000ad120` takes the input owner word.
+    - At the end, `000ad140` releases it.
+  - **Per player p (0-3).** Settings are at `0273ed48 + p*0xa8`; the abstraction state is at
+    `0273efe0 + p*0x300`, 21 abstract buttons of 0x14 bytes each:
+    - `+0` u16 held time
+    - `+2` u8 down frames
+    - `+3` u8 down frames before
+    - `+4` flags (bit 0 cleared on release)
+    - `+8` float analog
+  - **Settings copy.** The player's first 0x90 bytes of settings are copied to state `+0x1a4`. Settings `+0x90`
+    (s16) is the stick layout (0-3: which stick moves and which looks, with sign flips); `+0x93`, `+0x94` and
+    `+0x95` are invert flags.
+  - **When the pad is connected** (`000ad490(p)` is non-null):
+    - Stick processing for each stick (pad `+0x44`/`+0x48`, s16 x/y), giving the stick at state `+0x282`/`+0x286`
+      and its angle (atan2f) at `+0x28c`/`+0x290`:
+      - when `0273fbe9` is set, optional per-player scaling from `005287f0(p)` (mode 2: square to circle)
+      - a radial dead zone from table `0166b8dc` or the settings
+      - re-scaling (`000ab190` is the vector length; sin and cos via `_FSin`), stored through `0092e580`
+    - Touch and motion copies from the pad (`+0x50`-`+0xa2`, smoothed by `000915e0` with 0.6).
+    - Buttons 0-16 from the pad (held time from pad `+0x1a`, down from `+4`, analog from the triggers `+0/+1`),
+      or through the player's remap table (`005288b0`, `00528780`, `00528a00`).
+    - Chords and dual bindings through `019b3300`/`019b3308` (0.4 analog thresholds), and buttons 17-20 are
+      cleared unless a chord set them.
+    - `00926320(p, sticks, out)` makes the move and look floats (`+0x2a0`-`+0x2bc`), placed by stick layout
+      and invert flags.
+  - **The keyboard and mouse branch** (player 0 only, when the pad and every abstract button are idle:
+    `0005ce00` is all-zero over the sticks and the buttons):
+    - `+0x280 = 1` (the per-frame look mode)
+    - mouse dx/dy times -pi/1000, divided by the turn speeds 2.0944 and 1.0472, into `+0x2a8`/`+0x2b0`
+    - arrow keys to look when no modifier is held, WASD-style keys to move
+    - Bungie's fixed developer keys and mouse buttons into all 21 buttons (analog 1.0 when down)
+  - **Otherwise**, when the player had input last frame (`0273fbe4 + p`), every button, both sticks and the
+    floats are cleared.
+- Then the enhanced override:
+  - the faithful function, with the fixed developer keys replaced by d1-native.cfg's bindings
+  - keyboard and mouse handled as a device of their own, not only while the pad is idle
+  - the enhanced `input_update` sampling the raw-input thread's keys and mouse into the engine's device
 - then the enhanced overrides
 
 ## Order
