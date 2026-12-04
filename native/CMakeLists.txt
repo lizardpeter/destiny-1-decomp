@@ -60,6 +60,7 @@ add_executable(d1-native
   src/hle_pthread.cpp
   src/hle_services.cpp
   src/hle_input.cpp
+  src/native_input.cpp
   src/hle_gpu.cpp
   src/hle_audio.cpp
   src/hle_net.cpp

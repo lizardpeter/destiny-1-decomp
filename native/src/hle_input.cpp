@@ -1,5 +1,7 @@
-// libScePad: one always-connected DualShock 4. Input comes from the renderer's window
-// (keyboard / controller) when there is one, plus D1_AUTOPRESS for headless tests.
+// libScePad: one always-connected DualShock 4. Input comes from a real game controller on the window
+// (SDL's game-controller mapping), plus D1_AUTOPRESS / D1_STATE_PRESS for headless tests. The keyboard
+// and mouse are never pad input: they reach the game's abstract buttons through the bindings
+// (native_input.h, enhanced input_abstraction_update).
 #include <time.h>
 
 #include <cstdlib>
@@ -12,7 +14,6 @@
 
 namespace d1 {
 
-uint32_t hooks_injected_buttons();  // hooks.cpp: Triangle presses for the weapon keys
 
 struct PadTouch { uint16_t x, y; uint8_t id, reserve[3]; };
 struct PadData {
@@ -145,7 +146,7 @@ static void fill(PadData* d) {
     clock_gettime(CLOCK_MONOTONIC, &ts);
     d->timestamp = uint64_t(ts.tv_sec) * 1000000 + ts.tv_nsec / 1000;
     StickPush stick{0, 0};
-    d->buttons = scripted_buttons(d->timestamp) | state_buttons(d->timestamp, stick) | hooks_injected_buttons();
+    d->buttons = scripted_buttons(d->timestamp) | state_buttons(d->timestamp, stick);
     d->lx = uint8_t(0x80 + stick.x), d->ly = uint8_t(0x80 + stick.y);
     d->rx = uint8_t(0x80 + stick.rx), d->ry = uint8_t(0x80 + stick.ry);
     if (d->buttons & 0x200u) d->r2 = 0xFF;  // triggers are analog too

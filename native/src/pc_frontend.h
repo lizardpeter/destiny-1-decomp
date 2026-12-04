@@ -4,12 +4,23 @@
 namespace d1::render {
 // Native PC window, input and audio services. No firmware types or GPU
 // command builders cross this interface.
-// Native PC frontend input snapshot. The existing action mapping uses the
-// retail button-bit convention at the input adapter boundary.
+// A game controller (SDL's game-controller mapping), in the pad's button bits. Only a real
+// controller: the keyboard and mouse never become pad input (bound_input).
 struct PadState {
     uint32_t buttons;
     uint8_t lx, ly, rx, ry, l2, r2;
 };
+
+// The keyboard and mouse through the bindings (bind_* in d1-native.cfg), for one game input frame:
+// the abstract buttons held (bit k for abstract button k, 0-20, as input_abstraction_update numbers
+// them), the move axes (+1 forward, +1 left), and whether any bound input is in use. Read once per
+// frame by the enhanced input_abstraction_update.
+struct BoundInput {
+    uint32_t slots;
+    float forward, left;
+    bool any;
+};
+void bound_input(BoundInput& out);
 
 bool window_active();
 bool read_pad(PadState& out);  // false when there is no window: caller keeps its own input

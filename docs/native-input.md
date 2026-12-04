@@ -18,10 +18,9 @@ today:
   - The hook runs once per simulation tick (30 Hz). So the camera turns at most once per tick, and a
     count can wait up to a tick (33 ms) before it moves the view, however high the frame rate.
 - **Keys and mouse buttons:** wrong in principle.
-  - Bindings (`bind_*` in d1-native.cfg) become DualShock 4 buttons and stick directions in
-    `scePadRead` (hle_input.cpp). WASD is a stick and weapon keys tap or hold Triangle
-    (`hooks_injected_buttons`).
-  - This is an emulated controller, which is exactly what must go.
+  - Until P0019, bindings (`bind_*` in d1-native.cfg) became DualShock 4 buttons and stick
+    directions in `scePadRead` (hle_input.cpp): an emulated controller. Now deleted: see "Done"
+    below.
 - **Menu cursor:** the UI cursor (Director, character screen) moves with the left stick, so with WASD.
 - **Prompts:** already right. Button glyphs become the bound key's name (string_part_decode, hooks.cpp).
 
@@ -92,6 +91,43 @@ Reversed earlier (findings-log 2026-10-13 and 2026-10-14):
   camera includes it. Target: under one frame at any frame rate, with no 30 Hz steps. The owner's
   Input Timing Lab can measure it end to end.
 - Recorded in records/patches.tsv as each function moves to `enhanced/`.
+
+## Done: native keyboard and mouse (P0019)
+
+- `native/src/native_input.{h,cpp}`: the key table (SDL scancodes, positional), mouse buttons,
+  wheel and 64-bit motion counters. A press counter per key, so a tap shorter than a frame still
+  counts once.
+  - On Windows a raw-input thread of its own (WM_INPUT on a message-only window,
+    `RIDEV_INPUTSINK`, time-critical priority) produces the keyboard and mouse. The cursor is
+    hidden and held at the window's centre; SDL's relative mode is not used, since it would
+    register raw input for its own window. A refused registration stops the game with an error.
+  - Elsewhere the window's event loop produces them (SDL relative mouse mode: the X server's raw
+    motion).
+- `frontend_sdl.cpp`: `bound_input` evaluates the bindings once per game input frame. They target
+  abstract buttons, not pad bits: hold, the game's short press (reload), move axes, aim toggle, and
+  weapon keys. The pad (`poll_input`, `hle_input.cpp`) carries only a real controller.
+- `enhanced/evil/shared/engine/source/engine/input/input_abstraction.cpp`: the enhanced
+  `input_abstraction_update`. Every section is the faithful one except the keyboard and mouse
+  section, where the bindings set player 0's 21 buttons (held time in ms, down frames, analog) and
+  move axes. It runs whenever any bound input is in use, and otherwise as the original does (no pad,
+  or an idle pad).
+  - Weapon keys still select through `select_weapon` (hooks.cpp), now pressing abstract button 13
+    instead of the pad's Triangle.
+  - Mouse look is still P0004's raw counts at the end of player control.
+- Tests:
+  - `tests/replay/verify_input_abstraction_enhanced.py`: with no input, memory identical to the
+    original; with bound input, exactly the bound buttons and axes. An inverted axis fails it.
+  - In-game (`D1_KEY_TEST=activity:in_world:W@20+40,...`, through the same native input):
+    - W moves the player.
+    - Space raises the height by about 1.4.
+    - Shift+W moves several times faster.
+    - With every key released the player stays still for the remaining four minutes.
+- Not tested yet: the Windows raw-input thread on a real machine (it compiles; the Linux event loop
+  was the producer in these runs), and menus with the keyboard.
+- Next:
+  - the menu cursor on the mouse
+  - direct weapon selection without the Triangle press
+  - mouse look through the engine's per-frame look path, with the per-frame camera
 
 ## Decompiled first
 

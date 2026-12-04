@@ -178,6 +178,14 @@ Clicking in the window captures the mouse (F2 or switching away releases it), an
 motion goes straight into the game's aim as raw counts, without stick emulation (see
 "Mouse look" below).
 
+The keyboard and mouse are never turned into controller input. On Windows a thread of their
+own reads them with raw input (WM_INPUT: device counts, no pointer acceleration, every key
+and button event); the game stops with an error if Windows refuses raw input, rather than
+falling back to the cursor. The bindings drive the game's own abstract actions (the 21
+buttons and the move axes that `input_abstraction_update` builds), as a device of their own
+next to a controller: whichever is in use drives the player (docs/native-input.md, P0019).
+The action names in the table below say which controller button each one stands for.
+
 | key | action (what the game sees) |
 |---|---|
 | W A S D | move (left stick) |

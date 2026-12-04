@@ -1,9 +1,9 @@
-// SDL2 window, event loop, input and audio for builds with the native renderer (no
-// shadPS4). Controls are PC key bindings (Destiny 2 defaults, bind_* in d1-native.cfg; the
-// table is kActions below) turned into the DualShock 4 input the game reads, plus raw
-// mouse look fed straight into the game's aim (hooks.cpp) and direct weapon selection.
-// Clicking in the window captures the mouse; F2 or losing focus releases it. F11 or
-// Alt+Enter toggles borderless fullscreen. Controllers use SDL's game-controller mapping.
+// SDL2 window, event loop, controller and audio for builds with the native renderer. The keyboard
+// and mouse are native (native_input.h): on Windows a raw-input thread of their own, elsewhere this
+// event loop; they reach the game's abstract buttons through the bindings (bind_* in d1-native.cfg,
+// kActions below; bound_input) and never become pad input. Raw mouse look goes straight into the
+// game's aim (hooks.cpp). Clicking in the window captures the mouse; F2 or losing focus releases it.
+// F11 or Alt+Enter toggles borderless fullscreen. Controllers use SDL's game-controller mapping.
 #include <SDL.h>
 #include <SDL_syswm.h>
 
@@ -17,6 +17,8 @@
 #include <vector>
 
 #include "frontend.h"
+#include "native_input.h"
+#include "os.h"
 #include "settings.h"
 #include "pc_frontend.h"
 #include "../gfx/nrender.h"
@@ -30,6 +32,7 @@ namespace d1 {
 void log(const char* fmt, ...);
 void hooks_request_launch();
 void hooks_request_join();
+const char* game_state();
 }
 
 namespace d1::render {
@@ -52,13 +55,39 @@ PadState g_state{0, 0x80, 0x80, 0x80, 0x80, 0, 0};
 // Mouse: motion is accumulated by the event loop (1 ms cadence) and drained by the game's
 // aim hook, so a count reaches the game at most ~1 ms after SDL sees it.
 std::atomic<bool> g_captured{false};
-std::atomic<int32_t> g_mouse_dx{0}, g_mouse_dy{0};
 
+bool g_focused = false;
+// SDL's mouse buttons to the bindings' Mouse1-5 (left, right, middle, back, forward)
+int mouse_button_of(int sdl) {
+    switch (sdl) {
+    case SDL_BUTTON_LEFT: return 1;
+    case SDL_BUTTON_RIGHT: return 2;
+    case SDL_BUTTON_MIDDLE: return 3;
+    case SDL_BUTTON_X1: return 4;
+    case SDL_BUTTON_X2: return 5;
+    }
+    return 0;
+}
 void set_capture(bool on) {
     if (on == g_captured.load()) return;
-    SDL_SetRelativeMouseMode(on ? SDL_TRUE : SDL_FALSE);
-    g_mouse_dx = 0, g_mouse_dy = 0;
+#ifdef _WIN32
+    // The raw-input thread reads the mouse; the cursor is only hidden and held at the window's centre
+    // (SDL's relative mode would register raw input for its own window in place of that thread).
+    SDL_ShowCursor(on ? SDL_DISABLE : SDL_ENABLE);
+    SDL_SetWindowGrab(g_window, on ? SDL_TRUE : SDL_FALSE);
+    if (on) {
+        int w = 0, h = 0;
+        SDL_GetWindowSize(g_window, &w, &h);
+        const SDL_Rect centre{w / 2, h / 2, 1, 1};
+        SDL_SetWindowMouseRect(g_window, &centre);
+    } else {
+        SDL_SetWindowMouseRect(g_window, nullptr);
+    }
+#else
+    SDL_SetRelativeMouseMode(on ? SDL_TRUE : SDL_FALSE);  // X server raw motion
+#endif
     g_captured = on;
+    d1::input::set_focus(g_focused, on);
     d1::log("input: mouse %s", on ? "captured (F2 releases)" : "released");
 }
 
@@ -74,65 +103,72 @@ void update_drawable_size() {
 }
 
 // ---- key bindings (PC defaults as in Destiny 2; bind_<action> lines in d1-native.cfg)
-// Each action turns into the DualShock 4 input the game reads: a held button, a short tap
-// (reload is Square tapped, interact Square held), a stick direction, or a direct weapon
-// selection (weapon_1..3, see select_weapon in hooks.cpp).
-enum class Kind { hold, tap, stick, weapon };
-enum Stick { kLeftX, kLeftY };
+// Each action drives the game's abstract buttons (input_abstraction_update numbers them 0-20, the
+// pad's buttons in the order 0 L2, 1 R2, 2-5 d-pad up/down/left/right, 6 Options, 7 touch pad, 8 L3,
+// 9 R3, 10 Cross, 11 Circle, 12 Square, 13 Triangle, 14 L1, 15 R1, 16 touch pad): held, or a short
+// press where the game gives one button two meanings (reload is Square pressed briefly, interact Square
+// held), a move axis, or a direct weapon selection (weapon_1..3, see select_weapon in hooks.cpp).
+enum class Kind { hold, tap, move, weapon };
+enum Axis { kForward, kLeftward };
+constexpr uint32_t slot(int k) { return 1u << k; }
+constexpr uint32_t kSlotL2 = slot(0), kSlotR2 = slot(1), kSlotUp = slot(2), kSlotDown = slot(3), kSlotLeft = slot(4),
+                   kSlotRight = slot(5), kSlotOptions = slot(6), kSlotTouchPad = slot(7) | slot(16), kSlotL3 = slot(8),
+                   kSlotR3 = slot(9), kSlotCross = slot(10), kSlotCircle = slot(11), kSlotSquare = slot(12),
+                   kSlotTriangle = slot(13), kSlotL1 = slot(14), kSlotR1 = slot(15);
 struct Action {
     const char* name;
     const char* defaults;
     Kind kind;
-    uint32_t buttons;  // hold / tap: button bits; stick: axis (kLeftX / kLeftY) and sign; weapon: index
+    uint32_t slots;  // hold / tap: abstract buttons; move: axis (kForward / kLeftward); weapon: index
     int sign;
 };
 constexpr Action kActions[] = {
-    {"move_forward", "W", Kind::stick, kLeftY, -1},
-    {"move_back", "S", Kind::stick, kLeftY, +1},
-    {"move_left", "A", Kind::stick, kLeftX, -1},
-    {"move_right", "D", Kind::stick, kLeftX, +1},
-    {"jump", "Space", Kind::hold, kCross, 0},
-    {"crouch", "Left Ctrl", Kind::hold, kCircle, 0},
-    {"sprint", "Left Shift", Kind::hold, kL3, 0},
-    {"fire", "Mouse1", Kind::hold, kR2, 0},
-    {"aim", "Mouse2", Kind::hold, kL2, 0},
-    {"reload", "R", Kind::tap, kSquare, 0},
-    {"interact", "E", Kind::hold, kSquare, 0},
-    {"melee", "C", Kind::hold, kR1, 0},
-    {"grenade", "Q", Kind::hold, kL1, 0},
-    {"super", "F", Kind::hold, kL1 | kR1, 0},
+    {"move_forward", "W", Kind::move, kForward, +1},
+    {"move_back", "S", Kind::move, kForward, -1},
+    {"move_left", "A", Kind::move, kLeftward, +1},
+    {"move_right", "D", Kind::move, kLeftward, -1},
+    {"jump", "Space", Kind::hold, kSlotCross, 0},
+    {"crouch", "Left Ctrl", Kind::hold, kSlotCircle, 0},
+    {"sprint", "Left Shift", Kind::hold, kSlotL3, 0},
+    {"fire", "Mouse1", Kind::hold, kSlotR2, 0},
+    {"aim", "Mouse2", Kind::hold, kSlotL2, 0},
+    {"reload", "R", Kind::tap, kSlotSquare, 0},
+    {"interact", "E", Kind::hold, kSlotSquare, 0},
+    {"melee", "C", Kind::hold, kSlotR1, 0},
+    {"grenade", "Q", Kind::hold, kSlotL1, 0},
+    {"super", "F", Kind::hold, kSlotL1 | kSlotR1, 0},
     {"weapon_1", "1", Kind::weapon, 0, 0},
     {"weapon_2", "2", Kind::weapon, 1, 0},
     {"weapon_3", "3", Kind::weapon, 2, 0},
-    {"swap_weapon", "`", Kind::tap, kTriangle, 0},
-    {"next_weapon", "WheelUp", Kind::tap, kTriangle, 0},
-    {"prev_weapon", "WheelDown", Kind::tap, kTriangle, 0},
-    {"ghost", "Tab", Kind::hold, kTouchPad, 0},
-    {"director", "M", Kind::tap, kTouchPad, 0},
-    {"character", "I", Kind::tap, kOptions, 0},
-    {"menu", "Escape", Kind::hold, kOptions, 0},
-    {"back", "Backspace", Kind::hold, kCircle, 0},
-    {"confirm", "Return", Kind::hold, kCross, 0},
-    {"emote_up", "Up", Kind::hold, kUp, 0},
-    {"emote_down", "Down", Kind::hold, kDown, 0},
-    {"emote_left", "Left", Kind::hold, kLeft, 0},
-    {"emote_right", "Right", Kind::hold, kRight, 0},
-    {"pad_cross", "", Kind::hold, kCross, 0},
-    {"pad_circle", "", Kind::hold, kCircle, 0},
-    {"pad_square", "", Kind::hold, kSquare, 0},
-    {"pad_triangle", "", Kind::hold, kTriangle, 0},
-    {"pad_l1", "", Kind::hold, kL1, 0},
-    {"pad_r1", "", Kind::hold, kR1, 0},
-    {"pad_l2", "", Kind::hold, kL2, 0},
-    {"pad_r2", "", Kind::hold, kR2, 0},
-    {"pad_l3", "", Kind::hold, kL3, 0},
-    {"pad_r3", "", Kind::hold, kR3, 0},
-    {"pad_options", "", Kind::hold, kOptions, 0},
-    {"pad_touchpad", "", Kind::hold, kTouchPad, 0},
-    {"pad_up", "", Kind::hold, kUp, 0},
-    {"pad_down", "", Kind::hold, kDown, 0},
-    {"pad_left", "", Kind::hold, kLeft, 0},
-    {"pad_right", "", Kind::hold, kRight, 0},
+    {"swap_weapon", "`", Kind::tap, kSlotTriangle, 0},
+    {"next_weapon", "WheelUp", Kind::tap, kSlotTriangle, 0},
+    {"prev_weapon", "WheelDown", Kind::tap, kSlotTriangle, 0},
+    {"ghost", "Tab", Kind::hold, kSlotTouchPad, 0},
+    {"director", "M", Kind::tap, kSlotTouchPad, 0},
+    {"character", "I", Kind::tap, kSlotOptions, 0},
+    {"menu", "Escape", Kind::hold, kSlotOptions, 0},
+    {"back", "Backspace", Kind::hold, kSlotCircle, 0},
+    {"confirm", "Return", Kind::hold, kSlotCross, 0},
+    {"emote_up", "Up", Kind::hold, kSlotUp, 0},
+    {"emote_down", "Down", Kind::hold, kSlotDown, 0},
+    {"emote_left", "Left", Kind::hold, kSlotLeft, 0},
+    {"emote_right", "Right", Kind::hold, kSlotRight, 0},
+    {"pad_cross", "", Kind::hold, kSlotCross, 0},
+    {"pad_circle", "", Kind::hold, kSlotCircle, 0},
+    {"pad_square", "", Kind::hold, kSlotSquare, 0},
+    {"pad_triangle", "", Kind::hold, kSlotTriangle, 0},
+    {"pad_l1", "", Kind::hold, kSlotL1, 0},
+    {"pad_r1", "", Kind::hold, kSlotR1, 0},
+    {"pad_l2", "", Kind::hold, kSlotL2, 0},
+    {"pad_r2", "", Kind::hold, kSlotR2, 0},
+    {"pad_l3", "", Kind::hold, kSlotL3, 0},
+    {"pad_r3", "", Kind::hold, kSlotR3, 0},
+    {"pad_options", "", Kind::hold, kSlotOptions, 0},
+    {"pad_touchpad", "", Kind::hold, kSlotTouchPad, 0},
+    {"pad_up", "", Kind::hold, kSlotUp, 0},
+    {"pad_down", "", Kind::hold, kSlotDown, 0},
+    {"pad_left", "", Kind::hold, kSlotLeft, 0},
+    {"pad_right", "", Kind::hold, kSlotRight, 0},
 };
 constexpr int kActionCount = int(sizeof kActions / sizeof kActions[0]);
 constexpr uint32_t kTapMs = 120;  // long enough for the game to see a press, short of a hold
@@ -143,7 +179,6 @@ struct Input {
     int code;
 };
 std::vector<Input> g_binds[kActionCount];
-std::atomic<uint32_t> g_wheel_up_until{0}, g_wheel_down_until{0};
 std::atomic<int> g_weapon_request{-1};
 
 bool parse_input(std::string name, Input& out) {
@@ -190,9 +225,6 @@ void load_binds_once() {
     }
 }
 
-// Last input device: key names in prompts while the keyboard and mouse are in use, button
-// glyphs once a controller is (settings "prompts": auto, keyboard or controller).
-std::atomic<bool> g_kbm_last{true};
 
 std::string input_name(const Input& in) {
     switch (in.type) {
@@ -239,68 +271,9 @@ const char* glyph_action(uint32_t glyph) {
     return nullptr;
 }
 
+// The controller only: the keyboard and mouse never become pad input (bound_input).
 void poll_input() {
-    std::call_once(g_binds_once, load_binds_once);
     PadState s{0, 0x80, 0x80, 0x80, 0x80, 0, 0};
-    const uint8_t* k = SDL_GetKeyboardState(nullptr);
-    const uint32_t now = SDL_GetTicks();
-    const uint32_t mouse = g_captured ? SDL_GetMouseState(nullptr, nullptr) : 0;
-    const bool alt = k[SDL_SCANCODE_LALT] || k[SDL_SCANCODE_RALT];  // Alt+Enter is the fullscreen toggle
-    auto down = [&](const Input& in) {
-        switch (in.type) {
-        case Input::key:
-            return k[in.code] != 0 && !(alt && in.code == SDL_SCANCODE_RETURN);
-        case Input::mouse: {
-            // Mouse1-5 = left, right, middle, back, forward (SDL numbers middle 2, right 3)
-            static const int sdl[] = {0, SDL_BUTTON_LEFT, SDL_BUTTON_RIGHT, SDL_BUTTON_MIDDLE, SDL_BUTTON_X1, SDL_BUTTON_X2};
-            return (mouse & SDL_BUTTON(sdl[in.code])) != 0;
-        }
-        case Input::wheel_up:
-            return g_captured && int32_t(g_wheel_up_until.load() - now) > 0;
-        case Input::wheel_down:
-            return g_captured && int32_t(g_wheel_down_until.load() - now) > 0;
-        }
-        return false;
-    };
-    static bool was[kActionCount] = {};
-    static uint32_t tap_until[kActionCount] = {};
-    static bool toggled[kActionCount] = {};
-    static const bool aim_toggle = d1::settings().aim_toggle;
-    int lx = 0, ly = 0;
-    for (int a = 0; a < kActionCount; ++a) {
-        bool on = false;
-        for (const Input& in : g_binds[a]) on |= down(in);
-        const bool pressed = on && !was[a];
-        was[a] = on;
-        const Action& act = kActions[a];
-        switch (act.kind) {
-        case Kind::hold:
-            if (aim_toggle && act.buttons == kL2 && std::strcmp(act.name, "aim") == 0) {
-                // toggle aim: a press starts aiming, the next press stops (as does losing
-                // the mouse capture)
-                if (pressed) toggled[a] = !toggled[a];
-                if (!g_captured) toggled[a] = false;
-                if (toggled[a]) s.buttons |= act.buttons;
-            } else if (on) {
-                s.buttons |= act.buttons;
-            }
-            break;
-        case Kind::tap:
-            if (pressed) tap_until[a] = now + kTapMs;
-            if (int32_t(tap_until[a] - now) > 0) s.buttons |= act.buttons;
-            break;
-        case Kind::stick:
-            if (on) (act.buttons == kLeftX ? lx : ly) += act.sign;
-            break;
-        case Kind::weapon:
-            if (pressed) g_weapon_request = int(act.buttons);
-            break;
-        }
-    }
-    s.lx = lx < 0 ? 0x00 : lx > 0 ? 0xFF : 0x80;
-    s.ly = ly < 0 ? 0x00 : ly > 0 ? 0xFF : 0x80;
-    if (s.buttons & kL2) s.l2 = 0xFF;
-    if (s.buttons & kR2) s.r2 = 0xFF;
 
     if (g_pad) {
         struct { SDL_GameControllerButton b; uint32_t bit; } btns[] = {
@@ -331,6 +304,51 @@ void poll_input() {
     g_state = s;
 }
 
+// D1_KEY_TEST=<state>:<key>@<seconds>[+<hold>],... (test runs): presses keys by name from when the game
+// enters the state, through the same native input as a real keyboard.
+void scripted_keys() {
+    static const char* env = getenv("D1_KEY_TEST");
+    if (!env) return;
+    struct Press { int sc; double at, hold; bool down; };
+    static std::vector<Press> presses;
+    static std::string state;
+    static bool parsed = false;
+    static uint32_t since = 0;
+    if (!parsed) {
+        parsed = true;
+        std::string spec = env;
+        const size_t colon = spec.rfind(':', spec.find('@'));  // (state names have colons: activity:in_world)
+        state = spec.substr(0, colon);
+        std::string rest = spec.substr(colon + 1);
+        size_t pos = 0;
+        while (pos < rest.size()) {
+            size_t comma = rest.find(',', pos);
+            const std::string item = rest.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+            const size_t at = item.find('@');
+            if (at != std::string::npos) {
+                const SDL_Scancode sc = SDL_GetScancodeFromName(item.substr(0, at).c_str());
+                const size_t plus = item.find('+', at);
+                presses.push_back({int(sc), atof(item.c_str() + at + 1), plus == std::string::npos ? 0.5 : atof(item.c_str() + plus + 1), false});
+            }
+            if (comma == std::string::npos) break;
+            pos = comma + 1;
+        }
+    }
+    if (!since) {
+        if (const char* gs = d1::game_state(); gs && state == gs) since = SDL_GetTicks(), d1::input::set_focus(true, true);
+        return;
+    }
+    const double t = (SDL_GetTicks() - since) / 1000.0;
+    for (Press& p : presses) {
+        const bool want = t >= p.at && t < p.at + p.hold;
+        if (want != p.down) {
+            p.down = want;
+            d1::input::key_event(p.sc, want);
+            d1::log("input: test key %s %s", SDL_GetScancodeName(SDL_Scancode(p.sc)), want ? "down" : "up");
+        }
+    }
+}
+
 void open_first_controller() {
     if (g_pad) return;
     for (int i = 0; i < SDL_NumJoysticks(); ++i)
@@ -340,6 +358,58 @@ void open_first_controller() {
         }
 }
 }  // namespace
+
+void bound_input(BoundInput& out) {
+    std::call_once(g_binds_once, load_binds_once);
+    out = {};
+    static d1::input::Sample in;
+    d1::input::sample(in);
+    const bool alt = in.key[SDL_SCANCODE_LALT] || in.key[SDL_SCANCODE_RALT];  // Alt+Enter is the fullscreen toggle
+    const auto down = [&](const Input& i) {
+        switch (i.type) {
+        case Input::key: return in.key[i.code] && !(alt && i.code == SDL_SCANCODE_RETURN);
+        case Input::mouse: return in.mouse[i.code];
+        case Input::wheel_up: return in.wheel_up > 0;
+        case Input::wheel_down: return in.wheel_down > 0;
+        }
+        return false;
+    };
+    const uint32_t now = SDL_GetTicks();
+    static bool was[kActionCount] = {};
+    static uint32_t tap_until[kActionCount] = {};
+    static bool toggled[kActionCount] = {};
+    static const bool aim_toggle = d1::settings().aim_toggle;
+    for (int a = 0; a < kActionCount; ++a) {
+        bool on = false;
+        for (const Input& i : g_binds[a]) on |= down(i);
+        const bool pressed = on && !was[a];
+        was[a] = on;
+        out.any |= on;
+        const Action& act = kActions[a];
+        switch (act.kind) {
+        case Kind::hold:
+            if (aim_toggle && std::strcmp(act.name, "aim") == 0) {
+                // toggle aim: a press starts aiming, the next press stops (as does losing the mouse capture)
+                if (pressed) toggled[a] = !toggled[a];
+                if (!in.captured) toggled[a] = false;
+                if (toggled[a]) out.slots |= act.slots, out.any = true;
+            } else if (on) {
+                out.slots |= act.slots;
+            }
+            break;
+        case Kind::tap:  // the game reads a short press of this button (reload is Square pressed briefly)
+            if (pressed) tap_until[a] = now + kTapMs;
+            if (int32_t(tap_until[a] - now) > 0) out.slots |= act.slots, out.any = true;
+            break;
+        case Kind::move:
+            if (on) (act.slots == kForward ? out.forward : out.left) += float(act.sign);
+            break;
+        case Kind::weapon:
+            if (pressed) g_weapon_request = int(act.slots);
+            break;
+        }
+    }
+}
 
 bool window_active() {
     return g_window != nullptr;
@@ -353,7 +423,7 @@ bool keyboard_prompts() {
     const std::string& mode = d1::settings().prompts;
     if (mode == "controller") return false;
     if (mode == "keyboard") return true;
-    return g_kbm_last.load(std::memory_order_relaxed);
+    return d1::input::keyboard_mouse_last();
 }
 
 int prompt_label(uint32_t glyph, char16_t* out, int max) {
@@ -383,9 +453,9 @@ int prompt_label(uint32_t glyph, char16_t* out, int max) {
 }
 
 bool take_mouse_motion(int32_t& dx, int32_t& dy) {
-    if (!g_window || !g_captured.load(std::memory_order_relaxed)) return false;
-    dx = g_mouse_dx.exchange(0, std::memory_order_relaxed);
-    dy = g_mouse_dy.exchange(0, std::memory_order_relaxed);
+    int64_t x = 0, y = 0;
+    if (!g_window || !d1::input::take_mouse_motion(x, y)) return false;
+    dx = int32_t(x), dy = int32_t(y);
     return true;
 }
 
@@ -441,30 +511,49 @@ void run_window_loop() {
                 if (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_MINIMIZED ||
                     e.window.event == SDL_WINDOWEVENT_RESTORED || e.window.event == SDL_WINDOWEVENT_MAXIMIZED)
                     update_drawable_size();
-                if (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) set_capture(false);
-                break;
-            case SDL_CONTROLLERBUTTONDOWN:
-                g_kbm_last = false;
-                break;
-            case SDL_CONTROLLERAXISMOTION:
-                if (std::abs(int(e.caxis.value)) > 16000) g_kbm_last = false;
-                break;
-            case SDL_MOUSEMOTION:
-                if (g_captured && (std::abs(e.motion.xrel) > 2 || std::abs(e.motion.yrel) > 2)) g_kbm_last = true;
-                if (g_captured) {
-                    g_mouse_dx.fetch_add(e.motion.xrel, std::memory_order_relaxed);
-                    g_mouse_dy.fetch_add(e.motion.yrel, std::memory_order_relaxed);
+                if (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+                    g_focused = false;
+                    set_capture(false);
+                    d1::input::set_focus(false, false);
+                }
+                if (e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
+                    g_focused = true;
+                    d1::input::set_focus(true, g_captured);
                 }
                 break;
-            case SDL_MOUSEBUTTONDOWN:
-                if (!g_captured && e.button.button == SDL_BUTTON_LEFT) set_capture(true);
+            case SDL_CONTROLLERBUTTONDOWN:
+                d1::input::controller_used();
                 break;
-            case SDL_MOUSEWHEEL:  // a notch reads as a press for 80 ms (bindings see its edge)
-                if (g_captured && e.wheel.y > 0) g_wheel_up_until = SDL_GetTicks() + 80;
-                if (g_captured && e.wheel.y < 0) g_wheel_down_until = SDL_GetTicks() + 80;
+            case SDL_CONTROLLERAXISMOTION:
+                if (std::abs(int(e.caxis.value)) > 16000) d1::input::controller_used();
+                break;
+#ifndef _WIN32  // (on Windows the raw-input thread produces the keyboard and mouse)
+            case SDL_MOUSEMOTION:
+                d1::input::mouse_motion(e.motion.xrel, e.motion.yrel);
+                break;
+            case SDL_MOUSEBUTTONUP:
+                d1::input::mouse_button_event(mouse_button_of(e.button.button), false);
+                break;
+            case SDL_MOUSEWHEEL:
+                d1::input::mouse_wheel(e.wheel.y);
+                break;
+            case SDL_KEYUP:
+                d1::input::key_event(int(e.key.keysym.scancode), false);
+                break;
+#endif
+            case SDL_MOUSEBUTTONDOWN:
+                if (!g_captured && e.button.button == SDL_BUTTON_LEFT) {
+                    set_capture(true);  // the click that captures the mouse is not a game press
+                    break;
+                }
+#ifndef _WIN32
+                d1::input::mouse_button_event(mouse_button_of(e.button.button), true);
+#endif
                 break;
             case SDL_KEYDOWN:
-                g_kbm_last = true;
+#ifndef _WIN32
+                if (!e.key.repeat) d1::input::key_event(int(e.key.keysym.scancode), true);
+#endif
                 if (!e.key.repeat && e.key.keysym.sym == SDLK_F2) set_capture(!g_captured);
                 if (!e.key.repeat && e.key.keysym.sym == SDLK_F9) d1::hooks_request_launch();   // co-op test keys
                 if (!e.key.repeat && e.key.keysym.sym == SDLK_F10) d1::hooks_request_join();
@@ -493,6 +582,7 @@ void run_window_loop() {
             }
         }
         poll_input();
+        scripted_keys();
         {
             std::lock_guard lk(g_title_m);
             if (g_status_dirty) {
@@ -540,6 +630,11 @@ bool open(int width, int height, bool fullscreen) {
         SDL_DestroyWindow(g_window);
         g_window = nullptr;
         return false;
+    }
+    // The keyboard and mouse: raw input on a thread of its own (Windows). No fallback to cursor input.
+    if (!d1::input::start_raw_input()) {
+        d1::os::error_box("Windows refused raw keyboard and mouse input.\n\nDetails are in d1-native.log.");
+        std::_Exit(1);
     }
 #ifdef _WIN32
     // Windows 11 rounds a window's corners, which cuts the game image at the bottom corners in

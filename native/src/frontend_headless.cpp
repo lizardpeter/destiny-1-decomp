@@ -5,6 +5,7 @@
 namespace d1::render {
 bool window_active() { return false; }
 bool read_pad(PadState&) { return false; }
+void bound_input(BoundInput& out) { out = {}; }
 bool take_mouse_motion(int32_t&, int32_t&) { return false; }
 int take_weapon_request() { return -1; }
 // headless testing: D1_PROMPTS=keyboard labels every glyph "[#<code>]"

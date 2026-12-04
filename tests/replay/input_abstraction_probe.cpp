@@ -40,6 +40,7 @@ alignas(16) uint8_t g_table[4][0x400];
 int32_t g_region_kind = 7, g_swipe_kind = 9;  // what 019b3300 / 019b3308 point at
 uint64_t g_guard = 0x1234;                     // what the stack-guard slot points at
 uint8_t g_connected, g_custom_cfg, g_table_mask;
+bool g_keys_off;  // the keyboard and mouse readers report nothing (enhanced test)
 
 D1_GAME_ABI uint32_t reset_players() { log({1}); return mix(1) & 1; }
 D1_GAME_ABI void reset_player(int32_t p) { log({2, uint32_t(p)}); }
@@ -66,12 +67,12 @@ D1_GAME_ABI uint32_t all_zero(const void* p, uint64_t n) {
         if (static_cast<const uint8_t*>(p)[i]) return false;
     return true;
 }
-D1_GAME_ABI uint32_t key_frames(int32_t k) { log({18, uint32_t(k)}); return mix(18, k) % 3 ? 0 : uint8_t(mix(19, k)); }
-D1_GAME_ABI uint32_t key_held(int32_t k) { log({20, uint32_t(k)}); return uint16_t(mix(20, k)); }
+D1_GAME_ABI uint32_t key_frames(int32_t k) { log({18, uint32_t(k)}); return g_keys_off || mix(18, k) % 3 ? 0 : uint8_t(mix(19, k)); }
+D1_GAME_ABI uint32_t key_held(int32_t k) { log({20, uint32_t(k)}); return g_keys_off ? 0 : uint16_t(mix(20, k)); }
 alignas(16) int32_t g_mouse[3];
-D1_GAME_ABI const int32_t* mouse() { log({21}); return mix(21) % 4 ? g_mouse : nullptr; }
-D1_GAME_ABI uint32_t mouse_frames(int32_t b) { log({22, uint32_t(b)}); return mix(22, b) % 2 ? 0 : uint8_t(mix(23, b)); }
-D1_GAME_ABI uint32_t mouse_held(int32_t b) { log({24, uint32_t(b)}); return uint16_t(mix(24, b) % 3 ? 0 : mix(25, b)); }
+D1_GAME_ABI const int32_t* mouse() { log({21}); return !g_keys_off && mix(21) % 4 ? g_mouse : nullptr; }
+D1_GAME_ABI uint32_t mouse_frames(int32_t b) { log({22, uint32_t(b)}); return g_keys_off || mix(22, b) % 2 ? 0 : uint8_t(mix(23, b)); }
+D1_GAME_ABI uint32_t mouse_held(int32_t b) { log({24, uint32_t(b)}); return g_keys_off ? 0 : uint16_t(mix(24, b) % 3 ? 0 : mix(25, b)); }
 
 void build_table(int p) {
     uint8_t* t = g_table[p];
@@ -164,4 +165,5 @@ uint32_t probe_log(uint64_t* out) {
     return g_log_n;
 }
 void recon_update() { d1::engine::input_abstraction_update(); }
+void probe_keys_off(int off) { g_keys_off = off != 0; }
 }
