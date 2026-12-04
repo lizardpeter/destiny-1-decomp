@@ -129,6 +129,30 @@ Reversed earlier (findings-log 2026-10-13 and 2026-10-14):
   - direct weapon selection without the Triangle press
   - mouse look through the engine's per-frame look path, with the per-frame camera
 
+## Next: direct weapon selection (player_control_update, 0091ee90)
+
+The weapon keys still select by pressing the swap button (abstract button 13) through `select_weapon`
+(hooks.cpp), timed until the unit reports the weapon. The game's own path, in `player_control_update`
+(`0091ee90`, 4,932 bytes, about 1,100 lines of disassembly, 56 callees; pseudocode
+`analysis/ps4-0133/pseudocode/00910000.c` lines 9192-9964), per local player record (`pbVar21`, player
+control globals `*0273eb28 + 0x20`, stride 0x1a0):
+- `+0x64`: the unit's current weapon, refreshed from the unit (`00bd5b80`) when it differs from
+  `00bd5bf0()`.
+- `+0x68`: the desired weapon index.
+  - When it is -1 or the unit has no weapon in that slot (`00bd5340`), it becomes the next usable one
+    (`00bd7310(unit, -1, 0)`).
+  - When the swap button was pressed this update (the control flags' bit 0, unless the weapon's
+    definition `+0xb8` bit 4 blocks it), it becomes `00bd7310(unit, current, 1)` (the next), and
+    `+0x6e`/`+0x6f` = 0xff, `+0x178` = 0.
+  - Then the unit's own pending weapon (`00bd8040`), if it has one and it isn't the current one
+    (`00bd5aa0`), overrides it. That is why writing `+0x68` from outside never held.
+- Plan:
+  - Reconstruct `0091ee90` faithfully, with a replay test.
+  - The enhanced override sets `+0x68` to the requested index after that override, when the unit has a
+    weapon in the slot.
+  - The weapon keys then select through the game's own path, and `select_weapon`'s timed presses are
+    deleted.
+
 ## Decompiled first
 
 Each function this touches is reconstructed faithfully in `src/` with a replay test, then overridden in
