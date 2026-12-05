@@ -7,6 +7,7 @@ bool window_active() { return false; }
 bool read_pad(PadState&) { return false; }
 void bound_input(BoundInput& out) { out = {}; }
 bool take_mouse_motion(int32_t&, int32_t&) { return false; }
+bool menu_pointer(float, float, float&, float&) { return false; }
 int take_weapon_request() { return -1; }
 // headless testing: D1_PROMPTS=keyboard labels every glyph "[#<code>]"
 bool keyboard_prompts() { return d1::settings().prompts == "keyboard"; }

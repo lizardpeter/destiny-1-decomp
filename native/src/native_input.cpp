@@ -95,6 +95,11 @@ bool take_mouse_motion(int64_t& dx, int64_t& dy) {
     return true;
 }
 
+void discard_motion() {
+    g_dx.store(0, std::memory_order_relaxed);
+    g_dy.store(0, std::memory_order_relaxed);
+}
+
 bool keyboard_mouse_last() { return g_kbm_last.load(std::memory_order_relaxed); }
 void controller_used() { g_kbm_last.store(false, std::memory_order_relaxed); }
 

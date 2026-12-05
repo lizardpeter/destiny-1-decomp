@@ -21,7 +21,8 @@ today:
   - Until P0019, bindings (`bind_*` in d1-native.cfg) became DualShock 4 buttons and stick
     directions in `scePadRead` (hle_input.cpp): an emulated controller. Now deleted: see "Done"
     below.
-- **Menu cursor:** the UI cursor (Director, character screen) moves with the left stick, so with WASD.
+- **Menu cursor:** a mouse pointer (P0022): while a menu cursor is up, the cursor sits exactly where the mouse
+  is in the window; left click selects, right click goes back. See "Menu cursor" below.
 - **Prompts:** already right. Button glyphs become the bound key's name (string_part_decode, hooks.cpp).
 
 ## What the engine already has
@@ -76,8 +77,8 @@ Reversed earlier (findings-log 2026-10-13 and 2026-10-14):
      the camera.
    - Then: the latest input sampled as late as possible before the camera is built, and the frame
      presented without queueing extra frames (present mode, frames in flight).
-5. **Menu cursor driven by the mouse.** Find the UI cursor code (Director, character and inventory
-   screens) and give it absolute mouse positions, with clicks as select.
+5. **Menu cursor driven by the mouse.** Done (P0022): the cursor sits at the pointer, clicks select and go
+   back ("Menu cursor" below).
 6. **Settings:** sensitivity (Destiny 2 / MW2019 scale, already done), ADS sensitivity multiplier,
    aim toggle/hold (`aim = toggle`, done), invert, key bindings in d1-native.cfg.
 
@@ -125,7 +126,6 @@ Reversed earlier (findings-log 2026-10-13 and 2026-10-14):
 - Not tested yet: the Windows raw-input thread on a real machine (it compiles; the Linux event loop
   was the producer in these runs), and menus with the keyboard.
 - Next:
-  - the menu cursor on the mouse
   - direct weapon selection without the Triangle press
   - frames between ticks confirmed on a real GPU (P0021 paces frames apart from the tick)
 
@@ -328,5 +328,34 @@ Earlier notes on it, as mapped before the reconstruction:
 1. Native input thread and key table (raw input), with keys moved to abstract actions through the
    reconstructed `input_abstraction_update`. The emulated pad is deleted for keyboard and mouse.
 2. Direct weapon selection.
-3. Menu cursor.
+3. Menu cursor (done, P0022).
 4. Per-frame camera from the latest input, with the frame scheduler (plan piece 4).
+
+## Menu cursor (P0022)
+
+How the console's cursor works (found with hardware watchpoints on player 0's stick fields and on a stick
+event, in orbit):
+- `ui_input_translate` (`0094e520`, once per frame) turns the abstraction's sticks into UI analog events
+  (type 0xf, ids 0x1f/0x20 left stick x/y).
+- The cursor's stick handler (`00a7de40`) turns each event into a speed through the cursor's curve and adds it
+  to the cursor's velocity.
+- Each frame the screen's cursor update (`00985cd0`) runs the cursor update (`00a7e060`, reconstructed): the
+  velocity slowed by curves, the moving state, the position (screen pixels) moved and kept in the area. The
+  cursor object is at screen +0x310; hover and selection read its position and state.
+- Bungie's own mouse path: `00985cd0` adds the engine's mouse deltas (`000ad670`, InputGlobals) and the arrow
+  keys straight to the cursor position. Nothing produces those on the console (or here).
+
+Since P0019 the bindings drive player 0 and don't write the sticks, so nothing moved the cursor. The enhanced
+cursor update places the cursor at the pointer instead:
+- The frontend (`render::menu_pointer`) enters pointer mode while the game keeps asking (the menu is up: at
+  least 250 ms or three of its frames): on Windows the hold-at-centre rectangle is lifted (the window grab
+  stays), elsewhere relative mode is left; the OS pointer stays hidden and starts where the game's cursor is.
+  Mouse motion taken in pointer mode never reaches look (it is discarded on both switches).
+- Whenever the pointer moved, the cursor's position is the pointer's window fraction x the screen size, kept
+  in the area; the moving state advances as for a move and the velocity is left at 0 (a kept velocity made the
+  stick's integration carry the move on). With the mouse still, the original update runs, so the stick works.
+- In pointer mode the mouse buttons select (left: Cross) and go back (right: Circle) instead of their game
+  bindings.
+- Checked (Linux, Xvfb): in orbit the cursor sat exactly at the pointer at four positions, and the Director
+  opened with the pointer on SET DESTINATION. Not tested yet: a real mouse on Windows, the character and
+  inventory screens, menus opened in the world.

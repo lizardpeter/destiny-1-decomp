@@ -36,6 +36,8 @@ struct Sample {
 void sample(Sample& out);
 // Mouse motion since the last call (device counts), and whether the mouse is captured.
 bool take_mouse_motion(int64_t& dx, int64_t& dy);
+// Drops the mouse motion not yet taken (the menu pointer took over the mouse, or gave it back).
+void discard_motion();
 // True while the keyboard and mouse were the last devices used (prompts, device choice).
 bool keyboard_mouse_last();
 void controller_used();

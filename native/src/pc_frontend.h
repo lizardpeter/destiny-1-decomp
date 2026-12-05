@@ -35,6 +35,13 @@ bool take_mouse_motion(int32_t& dx, int32_t& dy);
 bool mouse_look(float& yaw, float& pitch);
 // The exponent on the zoom slowdown for mouse look (mouse_zoom_scale; 1 = the game's own slowdown).
 float mouse_zoom_exponent();
+// The menu cursor as a mouse pointer (P0022), called by the enhanced menu cursor update each frame a menu
+// cursor is on screen. While it keeps being called the mouse is released from look capture (the OS pointer
+// hidden over the window, the game drawing its own cursor) and the mouse buttons select (left) and go back
+// (right). cursor_x/y: the game cursor's position as a fraction of the screen, where the pointer starts when
+// a menu opens. True, with the pointer's position as a fraction of the window in x/y, when the mouse moved
+// since the last call.
+bool menu_pointer(float cursor_x, float cursor_y, float& x, float& y);
 // Frame pacing for the enhanced main loop (hooks.cpp): microseconds from one frame's start to the next's, 0
 // for as fast as the renderer and display allow (the fps setting: 0 = unlimited, else 1 / fps).
 int64_t frame_period_us();

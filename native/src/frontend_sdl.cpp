@@ -55,6 +55,7 @@ PadState g_state{0, 0x80, 0x80, 0x80, 0x80, 0, 0};
 // Mouse: motion is accumulated by the event loop (1 ms cadence) and drained by the game's
 // aim hook, so a count reaches the game at most ~1 ms after SDL sees it.
 std::atomic<bool> g_captured{false};
+std::atomic<bool> g_pointer_mode{false};  // the menu pointer (P0022, below)
 
 bool g_focused = false;
 // SDL's mouse buttons to the bindings' Mouse1-5 (left, right, middle, back, forward)
@@ -87,8 +88,61 @@ void set_capture(bool on) {
     SDL_SetRelativeMouseMode(on ? SDL_TRUE : SDL_FALSE);  // X server raw motion
 #endif
     g_captured = on;
+    if (!on) g_pointer_mode = false;  // (released: the next capture starts in mouse look)
     d1::input::set_focus(g_focused, on);
     d1::log("input: mouse %s", on ? "captured (F2 releases)" : "released");
+}
+
+// The menu pointer (P0022): while the game's menu cursor update keeps asking (menu_pointer), the mouse is
+// released from look capture inside the window: the OS pointer moves freely (still hidden, the game draws its
+// own cursor) and its position drives the game's cursor. Look capture returns when the menu closes.
+std::atomic<uint32_t> g_pointer_asked{0};  // SDL_GetTicks of the game's last call (0: never)
+std::atomic<float> g_pointer_x{0.5f}, g_pointer_y{0.5f}, g_cursor_x{0.5f}, g_cursor_y{0.5f};
+std::atomic<uint32_t> g_pointer_moves{0};
+std::atomic<uint32_t> g_pointer_interval{0};  // ms between the game's last two calls (one per frame)
+// The menu is gone once the game stops asking for 250 ms, or three of its frames when frames are slower.
+uint32_t pointer_hold_ms() { return std::max<uint32_t>(250, 3 * g_pointer_interval.load(std::memory_order_relaxed)); }
+
+void set_pointer_mode(bool on) {
+    int w = 0, h = 0;
+    SDL_GetWindowSize(g_window, &w, &h);
+#ifdef _WIN32
+    if (on) {
+        SDL_SetWindowMouseRect(g_window, nullptr);  // free inside the window (the grab stays)
+    } else {
+        const SDL_Rect centre{w / 2, h / 2, 1, 1};
+        SDL_SetWindowMouseRect(g_window, &centre);
+    }
+#else
+    SDL_SetRelativeMouseMode(on ? SDL_FALSE : SDL_TRUE);
+    if (on) SDL_SetWindowGrab(g_window, SDL_TRUE), SDL_ShowCursor(SDL_DISABLE);
+#endif
+    if (on) {  // start where the game's cursor is
+        const int x = int(g_cursor_x.load() * float(w)), y = int(g_cursor_y.load() * float(h));
+        SDL_WarpMouseInWindow(g_window, x, y);
+        g_pointer_x = float(x) / float(w > 0 ? w : 1), g_pointer_y = float(y) / float(h > 0 ? h : 1);
+    }
+    d1::input::discard_motion();  // motion while the menu was up never turns the view
+    g_pointer_mode = on;
+    d1::log("input: %s", on ? "menu pointer (the mouse moves the menu cursor)" : "menu pointer off (mouse look)");
+}
+
+// Once per event-loop pass: enter or leave pointer mode, and follow the OS pointer.
+void update_pointer() {
+    const uint32_t asked = g_pointer_asked.load(std::memory_order_relaxed);
+    // (signed: the game thread may have asked after this thread read the clock)
+    const bool want = g_captured && asked && int32_t(SDL_GetTicks() - asked) < int32_t(pointer_hold_ms());
+    if (want != g_pointer_mode.load()) set_pointer_mode(want);
+    if (!g_pointer_mode) return;
+    int mx = 0, my = 0, w = 0, h = 0;
+    SDL_GetMouseState(&mx, &my);
+    SDL_GetWindowSize(g_window, &w, &h);
+    if (w <= 0 || h <= 0) return;
+    const float x = std::clamp(float(mx) / float(w), 0.0f, 1.0f), y = std::clamp(float(my) / float(h), 0.0f, 1.0f);
+    if (x != g_pointer_x.load() || y != g_pointer_y.load()) {
+        g_pointer_x = x, g_pointer_y = y;
+        g_pointer_moves.fetch_add(1, std::memory_order_release);
+    }
 }
 
 uint8_t axis(int v) {  // SDL -32768..32767 -> 0..255
@@ -365,10 +419,15 @@ void bound_input(BoundInput& out) {
     static d1::input::Sample in;
     d1::input::sample(in);
     const bool alt = in.key[SDL_SCANCODE_LALT] || in.key[SDL_SCANCODE_RALT];  // Alt+Enter is the fullscreen toggle
+    const bool pointer = g_pointer_mode.load(std::memory_order_relaxed);
+    if (pointer) {
+        if (in.mouse[1]) out.slots |= kSlotCross, out.any = true;
+        if (in.mouse[2]) out.slots |= kSlotCircle, out.any = true;
+    }
     const auto down = [&](const Input& i) {
         switch (i.type) {
         case Input::key: return in.key[i.code] && !(alt && i.code == SDL_SCANCODE_RETURN);
-        case Input::mouse: return in.mouse[i.code];
+        case Input::mouse: return in.mouse[i.code] && !pointer;  // (menu pointer: left selects, right goes back)
         case Input::wheel_up: return in.wheel_up > 0;
         case Input::wheel_down: return in.wheel_down > 0;
         }
@@ -452,9 +511,23 @@ int prompt_label(uint32_t glyph, char16_t* out, int max) {
     return 0;
 }
 
+bool menu_pointer(float cursor_x, float cursor_y, float& x, float& y) {
+    g_cursor_x = cursor_x, g_cursor_y = cursor_y;
+    const uint32_t now = SDL_GetTicks() | 1, before = g_pointer_asked.load(std::memory_order_relaxed);
+    if (before) g_pointer_interval.store(std::min<uint32_t>(now - before, 1000), std::memory_order_relaxed);
+    g_pointer_asked.store(now, std::memory_order_relaxed);
+    static uint32_t seen = 0;
+    if (!g_pointer_mode.load()) return false;
+    const uint32_t m = g_pointer_moves.load(std::memory_order_acquire);
+    if (m == seen) return false;
+    seen = m;
+    x = g_pointer_x.load(), y = g_pointer_y.load();
+    return true;
+}
+
 bool take_mouse_motion(int32_t& dx, int32_t& dy) {
     int64_t x = 0, y = 0;
-    if (!g_window || !d1::input::take_mouse_motion(x, y)) return false;
+    if (!g_window || g_pointer_mode.load() || !d1::input::take_mouse_motion(x, y)) return false;
     dx = int32_t(x), dy = int32_t(y);
     return true;
 }
@@ -502,6 +575,7 @@ bool read_pad(PadState& out) {
 void run_window_loop() {
     if (!g_window) return;
     for (;;) {
+        update_pointer();
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             switch (e.type) {
