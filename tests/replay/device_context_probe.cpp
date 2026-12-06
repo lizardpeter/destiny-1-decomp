@@ -177,6 +177,12 @@ R int r079280(const void* d) { log({117, rel(d)}); return int(mix(850) % 3); }
 R void rf7eb50(void* c, uint32_t v) { log({118, rel(c), v}); }
 R void rf80550(void* c, uint32_t v) { log({119, rel(c), v}); }
 R void rf7eaf0(void* c, float v) { log({120, rel(c), fbits(v)}); }
+R bool rf7e4c0(const void* d) { log({121, rel(d)}); return mix(870) % 4 != 0; }
+R void rf7fcd0(void* c, uint32_t v) { log({122, rel(c), v}); }
+R void rf7ea20(void* c) { log({123, rel(c)}); }
+R void rf81b70(uint32_t* r, uint32_t a) { log({124, *r, a}); *r = *r * 9 + a; }
+R void rf81b60(uint32_t* r, uint32_t a) { log({125, *r, a}); *r = *r * 11 + a; }
+R void rf7e8d0(void* c, uint32_t a, uint32_t b) { log({126, rel(c), a, b}); }
 R void rf81a70(uint32_t* r) { log({115, *r}); *r = *r * 5 + 3; }
 R void rf8b980(void* q, const void* cs) { log({109, rel(q), rel(cs)}); }
 R void rf8e680(void* q, void* c, void* b) { log({110, rel(q), rel(c), rel(b)}); }
@@ -216,7 +222,9 @@ uint64_t probe_hook(int i) {
                        (const void*)&rf81e70, (const void*)&rf7e840, (const void*)&rf7e9b0, (const void*)&rf806d0,
                        (const void*)&rf8b980, (const void*)&rf8e680, (const void*)&rf7f4a0, (const void*)&rf81090, (const void*)&rf80e00,
                        (const void*)&rf80f10, (const void*)&rf81a70, (const void*)&r7e2200,
-                       (const void*)&r079280, (const void*)&rf7eb50, (const void*)&rf80550, (const void*)&rf7eaf0};
+                       (const void*)&r079280, (const void*)&rf7eb50, (const void*)&rf80550, (const void*)&rf7eaf0,
+                       (const void*)&rf7e4c0, (const void*)&rf7fcd0, (const void*)&rf7ea20, (const void*)&rf81b70, (const void*)&rf81b60,
+                       (const void*)&rf7e8d0};
     return uint64_t(f[i]);
 }
 uint64_t probe_mem() { return uint64_t(g_mem); }
@@ -589,6 +597,9 @@ void probe_clear_values(uint64_t seed) {  // (the device's clear color, depth, s
     g_device[0x25] = uint8_t(mix(862, seed));
     g_device[0x24] = uint8_t(mix(863, seed) & 1);
     g_device[0x25EC] = uint8_t(mix(864, seed));
+}
+void recon_cdbd(void* device, void* t) {
+    d1::engine::gfx::clear_depth_by_draw(static_cast<d1::engine::gfx::GfxDevice*>(device), static_cast<const d1::engine::gfx::DepthTargetRegs*>(t));
 }
 void recon_fullscreen(float u, float v, void* device, int32_t w, int32_t h) {
     d1::engine::gfx::draw_fullscreen(u, v, static_cast<d1::engine::gfx::GfxDevice*>(device), w, h);

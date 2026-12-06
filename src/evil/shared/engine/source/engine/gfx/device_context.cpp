@@ -1274,6 +1274,58 @@ D1_GAME_ABI void clear(GfxDevice* device, uint32_t mask) {
 
 D1_FAITHFUL(007e2a00, clear);
 
+D1_GAME_ABI void clear_depth_by_draw(GfxDevice* device, const DepthTargetRegs* target) {
+    if (!game_function<D1_GAME_ABI bool(const DepthTargetRegs*)>(0x00f7e4c0)(target)) return;
+    GfxContext* c = device->context;
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7fcd0)(c, 0x2C);
+    game_function<D1_GAME_ABI void(GfxContext*, const DepthTargetRegs*)>(0x00f7eec0)(c, target);
+    game_function<D1_GAME_ABI void(GfxContext*)>(0x00f7ea20)(c);
+    auto init_reg = game_function<D1_GAME_ABI void(uint32_t*)>(0x00992780);
+    uint32_t render[2];  // depth render control: clear depth and stencil
+    init_reg(render);
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t)>(0x00f81b70)(render, 1);
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t)>(0x00f81b60)(render, 1);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f80550)(c, render[0]);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint32_t)>(0x00f7e8d0)(c, 0, 0xCC);
+    const uint32_t size = target->w[12];  // (width | height << 16)
+    const float half = image_global<float>(0x0165fe7c);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint32_t, uint32_t, uint32_t, float, float)>(0x00f8f4b0)(
+        c, 0, 0, size & 0xFFFF, size >> 16, half, half);
+    auto* cue = reinterpret_cast<uint8_t*>(c) + 0xC0;
+    auto bind_ps = game_function<D1_GAME_ABI void(void*, const void*)>(0x00f8b8c0);
+    auto bind_vs = game_function<D1_GAME_ABI void(void*, const void*, uint32_t, uint64_t)>(0x00f8b790);
+    bind_ps(cue, nullptr);
+    const VsWrapper* vs;
+    std::memcpy(&vs, reinterpret_cast<uint8_t*>(device->globals) + 0x20, 8);
+    bind_vs(cue, vs->gnm_vs, vs->modifier, vs->fetch_shader);
+    set_prim()(c, 0x11);
+    pre_draw(c);
+    draw_auto()(c, 3);
+    post_draw(c);
+    // Wait for the clear to land (an end-of-pipe label and a wait on it).
+    GfxContext* w = device->context;
+    auto* label = game_function<D1_GAME_ABI uint32_t*(GfxContext*, uint32_t, int32_t)>(0x00f7feb0)(w, 4, 3);
+    *label = 0;
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint32_t, uint32_t*, uint32_t, uint32_t, uint32_t, uint32_t)>(
+        0x00f80c90)(w, 4, 0, label, 1, 1, 0, 0);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t*, uint32_t, uint32_t, uint32_t)>(0x00f80e00)(w, label, 0xFFFFFFFF, 3, 1);
+    game_function<D1_GAME_ABI void(GfxDevice*, uint32_t, uint32_t, uint32_t, uint32_t, float, float)>(0x007dfac0)(
+        device, device->viewport_xywh[0], device->viewport_xywh[1], device->viewport_xywh[2], device->viewport_xywh[3],
+        device->viewport_z[0], device->viewport_z[1]);  // set_viewport: the device's again
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint32_t)>(0x00f7e8d0)(c, 1, 0xCC);
+    uint32_t plain[2];
+    init_reg(plain);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f80550)(c, plain[0]);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7e950)(c, device->state_25d0[3]);
+    if (&device->depth != target) game_function<D1_GAME_ABI void(GfxContext*, const DepthTargetRegs*)>(0x00f7eec0)(c, &device->depth);
+    device->vs = reinterpret_cast<const VsWrapper*>(uintptr_t(1));
+    device->ps = reinterpret_cast<const void*>(uintptr_t(1));
+    bind_vs(cue, nullptr, 0, 0);
+    bind_ps(cue, nullptr);
+}
+
+D1_FAITHFUL(007df850, clear_depth_by_draw);
+
 namespace {
 // SceVideoOutFlipStatus, the fields this reads.
 struct FlipStatus {
