@@ -419,6 +419,18 @@ void recon_buffers(void* device, uint32_t which, uint64_t a, uint32_t h, uint32_
     else if (which == 1) d1::engine::gfx::set_vertex_stream(d, h, uint16_t(stream), off, n);
     else d1::engine::gfx::set_index_buffer(d, h);
 }
+// For set_texture: a stage (0..8), a slot, and a texture (null, the one cached, or one in probe memory).
+uint64_t probe_case_texture(uint64_t seed, uint32_t stage, uint32_t slot) {
+    probe_case_restore(seed);
+    const uint64_t t = mix(790) % 4 == 0 ? 0 : uint64_t(g_mem + 0x18C00 + (mix(791) % 8) * 0x20);
+    static const int gnm[8] = {0, 1, 2, 3, 5, 0, 6, 4};
+    if (stage >= 1 && stage <= 7 && slot < 16 && mix(792) % 3 == 0)
+        std::memcpy(g_device + 0x1E78 + (gnm[stage] * 16 + slot) * 8, &t, 8);
+    return t;
+}
+void recon_texture(void* device, int32_t stage, uint32_t slot, void* t) {
+    d1::engine::gfx::set_texture(static_cast<d1::engine::gfx::GfxDevice*>(device), stage, slot, t);
+}
 uint32_t probe_calls(uint32_t code) { return g_calls[code]; }
 uint64_t probe_labels() { return uint64_t(g_labels); }
 uint64_t probe_completed() { return uint64_t(&g_completed); }

@@ -173,8 +173,8 @@ struct GfxDevice {
     const IndexBufferData* index_buffer;  // +0x1d70 and what it resolved to
     uint32_t stream_handle[32];   // +0x1d78 per stream: the vertex buffer's tag handle bound (-1 none)
     uint32_t stream_offset[32];   // +0x1df8 and the byte offset into it
-    const void* samplers[7][16];  // +0x1e78 per stage and slot: the sampler last set
-    const void* textures[7][16];  // +0x21f8 the texture last set
+    const void* textures[7][16];  // +0x1e78 per Gnm stage and slot: the texture (T#) last set
+    const void* samplers[7][16];  // +0x21f8 the sampler (S#) last set
     uint32_t viewport_xywh[4];    // +0x2578
     float viewport_z[2];          // +0x2588 min, max
     uint32_t scissor[4];          // +0x2590 x, y, w, h
@@ -199,10 +199,10 @@ struct GfxDevice {
     uint32_t target_flags[4];     // +0x27c4
 };
 static_assert(offsetof(GfxDevice, context) == 0x50 && offsetof(GfxDevice, contexts) == 0x60);
-static_assert(offsetof(GfxDevice, vs) == 0x1D28 && offsetof(GfxDevice, samplers) == 0x1E78);
+static_assert(offsetof(GfxDevice, vs) == 0x1D28 && offsetof(GfxDevice, textures) == 0x1E78);
 static_assert(offsetof(GfxDevice, layout) == 0x1D60 && offsetof(GfxDevice, index_buffer) == 0x1D70);
 static_assert(offsetof(GfxDevice, stream_handle) == 0x1D78 && offsetof(GfxDevice, stream_offset) == 0x1DF8);
-static_assert(offsetof(GfxDevice, textures) == 0x21F8 && offsetof(GfxDevice, viewport_xywh) == 0x2578);
+static_assert(offsetof(GfxDevice, samplers) == 0x21F8 && offsetof(GfxDevice, viewport_xywh) == 0x2578);
 static_assert(offsetof(GfxDevice, scissor) == 0x2590 && offsetof(GfxDevice, state_25ac) == 0x25AC);
 static_assert(offsetof(GfxDevice, depth_bounds_on) == 0x25C4 && offsetof(GfxDevice, state_25d0) == 0x25D0);
 static_assert(offsetof(GfxDevice, state_25e8) == 0x25E8 && offsetof(GfxDevice, state_25f0) == 0x25F0);
@@ -249,10 +249,10 @@ struct SavedDeviceState {
     uint32_t state_180, state_184;// +0x180
     uint32_t state_188[6];        // +0x188
     uint32_t cue_mode;            // +0x1a0
-    uint8_t textures[7][16][16];  // +0x1a4 (T#s)
-    uint8_t texture_set[7][16];   // +0x8a4
-    uint8_t samplers[7][16][32];  // +0x914 (S#s and their flags)
-    uint8_t sampler_set[7][16];   // +0x1714
+    uint8_t samplers[7][16][16];  // +0x1a4 (S#s)
+    uint8_t sampler_set[7][16];   // +0x8a4
+    uint8_t textures[7][16][32];  // +0x914 (T#s)
+    uint8_t texture_set[7][16];   // +0x1714
     uint32_t context_index;       // +0x1784 the context the view recorded on
     uint8_t unknown_1788[0x10];
     uint8_t context_cache[0xFC];  // +0x1798 the context's cached state, +0xd0..+0x1cc
@@ -262,8 +262,8 @@ struct SavedDeviceState {
 static_assert(offsetof(SavedDeviceState, targets) == 0x4C && offsetof(SavedDeviceState, target_flags) == 0x128);
 static_assert(offsetof(SavedDeviceState, depth) == 0x13C && offsetof(SavedDeviceState, vs) == 0x170);
 static_assert(offsetof(SavedDeviceState, state_188) == 0x188 && offsetof(SavedDeviceState, cue_mode) == 0x1A0);
-static_assert(offsetof(SavedDeviceState, texture_set) == 0x8A4 && offsetof(SavedDeviceState, samplers) == 0x914);
-static_assert(offsetof(SavedDeviceState, sampler_set) == 0x1714 && offsetof(SavedDeviceState, context_index) == 0x1784);
+static_assert(offsetof(SavedDeviceState, sampler_set) == 0x8A4 && offsetof(SavedDeviceState, textures) == 0x914);
+static_assert(offsetof(SavedDeviceState, texture_set) == 0x1714 && offsetof(SavedDeviceState, context_index) == 0x1784);
 static_assert(offsetof(SavedDeviceState, context_cache) == 0x1798 && offsetof(SavedDeviceState, view_data) == 0x2338);
 
 // cmdlist_begin (007dcce0): take the next record, reset it, register it with the ordering system,
@@ -305,6 +305,10 @@ D1_GAME_ABI void set_vertex_layout(GfxDevice* device, const VertexLayout* layout
 D1_GAME_ABI void set_vertex_stream(GfxDevice* device, uint32_t handle, uint16_t stream, uint32_t offset, int32_t vertices);
 // set_index_buffer (007dee30): bind the index buffer a tag handle names.
 D1_GAME_ABI void set_index_buffer(GfxDevice* device, uint32_t handle);
+
+// set_texture (007def20): bind a texture (null or invalid: the dummy at *01a1f4b8) to a slot of one of the
+// engine's stages (1..7, mapped to Gnm stages 1, 2, 3, 5, 0, 6, 4), unless it is the one bound.
+D1_GAME_ABI void set_texture(GfxDevice* device, int32_t api_stage, uint32_t slot, const void* texture);
 
 // set_ps (007de7b0) and set_vs (007de800): bind a shader on the context's constant engine when it differs
 // from the one the device last bound.

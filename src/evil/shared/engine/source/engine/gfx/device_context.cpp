@@ -239,26 +239,27 @@ D1_GAME_ABI void cmdlist_begin_inherit(GfxDevice* device, CmdListRecord* record,
         }
     }
 
-    // Textures and samplers, 7 stages by 16 slots, set where they differ from what the device last set.
-    auto set_texture = game_function<D1_GAME_ABI void(uintptr_t, int32_t, int32_t, uint32_t, const void*)>(0x00f8b410);
-    auto set_sampler = game_function<D1_GAME_ABI void(uintptr_t, int32_t, int32_t, uint32_t, const void*)>(0x00f8afd0);
-    auto sampler_valid = game_function<D1_GAME_ABI bool(const void*)>(0x00f84710);
+    // Samplers and textures, 7 Gnm stages by 16 slots, set where they differ from what the device last set
+    // (an invalid texture: the dummy at 026df2b4).
+    auto set_sampler = game_function<D1_GAME_ABI void(uintptr_t, int32_t, int32_t, uint32_t, const void*)>(0x00f8b410);
+    auto set_texture = game_function<D1_GAME_ABI void(uintptr_t, int32_t, int32_t, uint32_t, const void*)>(0x00f8afd0);
+    auto texture_valid = game_function<D1_GAME_ABI bool(const void*)>(0x00f84710);
     for (int32_t stage = 0; stage < 7; stage++) {
         for (int32_t slot = 0; slot < 16; slot++) {
-            const void* t = saved->textures[stage][slot];
-            if (saved->texture_set[stage][slot] == 0) {
-                set_texture(cue, stage, slot, 1, nullptr);
-            } else if (t != device->textures[stage][slot]) {
-                device->textures[stage][slot] = t;
-                set_texture(reinterpret_cast<uintptr_t>(device->context) + 0xC0, stage, slot, 1, t);
-            }
-            const void* smp = saved->samplers[stage][slot];
+            const void* smp0 = saved->samplers[stage][slot];
             if (saved->sampler_set[stage][slot] == 0) {
                 set_sampler(cue, stage, slot, 1, nullptr);
-            } else if (smp != device->samplers[stage][slot]) {
-                const void* use = sampler_valid(smp) ? smp : &image_global<uint8_t>(0x026df2b4);
-                set_sampler(reinterpret_cast<uintptr_t>(device->context) + 0xC0, stage, slot, 1, use);
-                device->samplers[stage][slot] = use;
+            } else if (smp0 != device->samplers[stage][slot]) {
+                device->samplers[stage][slot] = smp0;
+                set_sampler(reinterpret_cast<uintptr_t>(device->context) + 0xC0, stage, slot, 1, smp0);
+            }
+            const void* tex = saved->textures[stage][slot];
+            if (saved->texture_set[stage][slot] == 0) {
+                set_texture(cue, stage, slot, 1, nullptr);
+            } else if (tex != device->textures[stage][slot]) {
+                const void* use = texture_valid(tex) ? tex : &image_global<uint8_t>(0x026df2b4);
+                set_texture(reinterpret_cast<uintptr_t>(device->context) + 0xC0, stage, slot, 1, use);
+                device->textures[stage][slot] = use;
             }
         }
     }
@@ -557,6 +558,22 @@ D1_GAME_ABI void set_index_buffer(GfxDevice* device, uint32_t handle) {
 }
 
 D1_FAITHFUL(007dee30, set_index_buffer);
+
+D1_GAME_ABI void set_texture(GfxDevice* device, int32_t api_stage, uint32_t slot, const void* t) {
+    // The engine's stage numbers (1..7) map to Gnm stages; anything else sets nothing.
+    static constexpr int32_t kGnmStage[8] = {-1, 1, 2, 3, 5, 0, 6, 4};
+    if (api_stage < 1 || api_stage > 7) return;
+    const int32_t stage = kGnmStage[api_stage];
+    const void* dummy = image_global<const void*>(0x01a1f4b8);
+    if (t == nullptr) t = dummy;
+    if (t == device->textures[stage][slot]) return;
+    if (!game_function<D1_GAME_ABI bool(const void*)>(0x00f84710)(t)) t = dummy;
+    game_function<D1_GAME_ABI void(uintptr_t, int32_t, uint32_t, uint32_t, const void*)>(0x00f8afd0)(
+        reinterpret_cast<uintptr_t>(device->context) + 0xC0, stage, slot, 1, t);
+    device->textures[stage][slot] = t;
+}
+
+D1_FAITHFUL(007def20, set_texture);
 
 D1_GAME_ABI void set_ps(GfxDevice* device, const void* ps) {
     if (device->ps == ps) return;

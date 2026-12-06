@@ -21,7 +21,7 @@ FUNCTIONS = [("ps4-0133", "007dcce0", "cmdlist_begin"), ("ps4-0133", "007dcec0",
              ("ps4-0133", "007e17c0", "draw"), ("ps4-0133", "007e1840", "draw_quads"), ("ps4-0133", "007e1960", "draw_inline"),
              ("ps4-0133", "007de7b0", "set_ps"), ("ps4-0133", "007de800", "set_vs"),
              ("ps4-0133", "007deb70", "set_vertex_layout"), ("ps4-0133", "007dec20", "set_vertex_stream"),
-             ("ps4-0133", "007dee30", "set_index_buffer")]
+             ("ps4-0133", "007dee30", "set_index_buffer"), ("ps4-0133", "007def20", "set_texture")]
 TARGET_HOOKS = [0xf82b00, 0xf7d980, 0xf7d780, 0xf7e440, 0x7dfac0,  # (after SUBMIT_HOOK in the probe's table)
                 0x992780, 0xf81d60, 0xf81ec0, 0xf81b40, 0xf81b30, 0xf7e950, 0xf819f0, 0xf7e7c0, 0xf7e740, 0x263ef0,
                 0xf82690, 0xf8f4b0,
@@ -55,6 +55,9 @@ def main(eboot):
         lib.probe_case_draw.argtypes = [C.c_uint64]
         lib.probe_case_shader.argtypes = [C.c_uint64, C.c_uint32]
         lib.probe_case_buffers.argtypes = [C.c_uint64]
+        lib.probe_case_texture.argtypes = [C.c_uint64, C.c_uint32, C.c_uint32]
+        lib.probe_case_texture.restype = C.c_uint64
+        lib.recon_texture.argtypes = [C.c_void_p, C.c_int32, C.c_uint32, C.c_void_p]
         lib.probe_tag_cell.restype = C.c_uint64
         lib.probe_handle.restype = C.c_uint32
         lib.recon_buffers.argtypes = [C.c_void_p, C.c_uint32, C.c_uint64, C.c_uint32, C.c_uint32, C.c_uint32, C.c_int32]
@@ -309,6 +312,21 @@ def main(eboot):
                     raise AssertionError(("buffers", which, case, "log", [hex(x) for x in la][:40], [hex(x) for x in lb][:40],
                                           "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
             print(f"set_vertex_layout, set_vertex_stream, set_index_buffer: {CASES} cases identical (cases with calls: {seen})", flush=True)
+            mem.view[0x01a1f4b8:0x01a1f4c0] = (lib.probe_mem() + 0x18F00).to_bytes(8, "little")  # the dummy texture
+            o_tex = C.CFUNCTYPE(None, C.c_void_p, C.c_int32, C.c_uint32, C.c_void_p)(mem.addr + 0x7def20)
+            for case in range(CASES):
+                seed, stage, slot = rng.getrandbits(64), rng.randrange(-1, 9), rng.randrange(0, 16)
+                results = []
+                for side in (o_tex, lib.recon_texture):
+                    t = lib.probe_case_texture(seed, stage & 0xFFFFFFFF, slot)
+                    side(lib.probe_device(), stage, slot, t or None)
+                    k = lib.probe_log(out)
+                    results.append((list(out[:k]), bytes(probe)))
+                if results[0] != results[1]:
+                    (la, ma), (lb, mb) = results
+                    raise AssertionError(("texture", stage, case, "log", [hex(x) for x in la], [hex(x) for x in lb],
+                                          "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
+            print(f"set_texture: {CASES} cases identical", flush=True)
 
 
 if __name__ == "__main__":
