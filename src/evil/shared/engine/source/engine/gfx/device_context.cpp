@@ -1326,6 +1326,45 @@ D1_GAME_ABI void clear_depth_by_draw(GfxDevice* device, const DepthTargetRegs* t
 
 D1_FAITHFUL(007df850, clear_depth_by_draw);
 
+D1_GAME_ABI bool decompress_target(GfxDevice* device, const RenderTargetRegs* target, uint32_t shift) {
+    // Only a target with compression to undo (00f82b70): flush and invalidate its range, then a built-in draw
+    // over it in decompress mode (00f7e8d0 2), a wait, and the device's targets and state again.
+    if (!game_function<D1_GAME_ABI bool(const RenderTargetRegs*)>(0x00f82b70)(target)) return false;
+    GfxContext* c = device->context;
+    const uint32_t base = game_function<D1_GAME_ABI uint32_t(const RenderTargetRegs*)>(0x00057e60)(target);
+    uint32_t format = game_function<D1_GAME_ABI uint32_t(const RenderTargetRegs*)>(0x00f82b00)(target);
+    const uint32_t bytes = game_function<D1_GAME_ABI uint32_t(uint32_t*)>(0x00f7d730)(&format);
+    const uint32_t pitch = game_function<D1_GAME_ABI uint32_t(const RenderTargetRegs*)>(0x00f82ae0)(target);
+    const uint8_t log2_samples = game_function<D1_GAME_ABI uint8_t(const RenderTargetRegs*)>(0x00f826c0)(target);
+    const uint32_t size = ((pitch * 0x40 + 0x40) * bytes << (log2_samples & 31)) >> 8;
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t)>(0x00f7fd40)(
+        c, base, size, 0x40u << (shift & 31), 0, 0x2000000, 1);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7fcd0)(c, 0x2E);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint32_t)>(0x00f7e8d0)(c, 2, 0xCC);
+    game_function<D1_GAME_ABI void(GfxDevice*, const RenderTargetRegs*)>(0x007e0240)(device, target);  // bind_single_rt
+    auto* cue = reinterpret_cast<uint8_t*>(c) + 0xC0;
+    const VsWrapper* vs;
+    std::memcpy(&vs, reinterpret_cast<uint8_t*>(device->globals) + 0x20, 8);
+    game_function<D1_GAME_ABI void(void*, const void*, uint32_t, uint64_t)>(0x00f8b790)(cue, vs->gnm_vs, vs->modifier,
+                                                                                      vs->fetch_shader);
+    game_function<D1_GAME_ABI void(void*, const void*)>(0x00f8b8c0)(cue, nullptr);
+    set_prim()(c, 0x11);
+    pre_draw(c);
+    draw_auto()(c, 3);
+    post_draw(c);
+    GfxContext* w = device->context;
+    auto* label = game_function<D1_GAME_ABI uint32_t*(GfxContext*, uint32_t, int32_t)>(0x00f7feb0)(w, 4, 3);
+    *label = 0;
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint32_t, uint32_t*, uint32_t, uint32_t, uint32_t, uint32_t)>(
+        0x00f80c90)(w, 4, 0, label, 1, 1, 0, 0);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t*, uint32_t, uint32_t, uint32_t)>(0x00f80e00)(w, label, 0xFFFFFFFF, 3, 1);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint32_t)>(0x00f7e8d0)(c, 1, 0xCC);
+    game_function<D1_GAME_ABI void(GfxDevice*)>(0x007e0430)(device);  // restore_viewport_and_targets
+    return true;
+}
+
+D1_FAITHFUL(007e2000, decompress_target);
+
 namespace {
 // SceVideoOutFlipStatus, the fields this reads.
 struct FlipStatus {

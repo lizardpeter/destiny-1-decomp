@@ -183,6 +183,12 @@ R void rf7ea20(void* c) { log({123, rel(c)}); }
 R void rf81b70(uint32_t* r, uint32_t a) { log({124, *r, a}); *r = *r * 9 + a; }
 R void rf81b60(uint32_t* r, uint32_t a) { log({125, *r, a}); *r = *r * 11 + a; }
 R void rf7e8d0(void* c, uint32_t a, uint32_t b) { log({126, rel(c), a, b}); }
+R bool rf82b70(const void* t) { log({127, rel(t)}); return mix(880) % 4 != 0; }
+R uint32_t r057e60(const void* t) { log({128, rel(t)}); return uint32_t(mix(881)); }
+R uint32_t rf7d730(uint32_t* f) { log({129, *f}); return uint32_t(1 + mix(882) % 16); }
+R uint32_t rf82ae0(const void* t) { log({130, rel(t)}); return uint32_t(mix(883) % 4096); }
+R uint8_t rf826c0(const void* t) { log({131, rel(t)}); return uint8_t(mix(884) % 4); }
+R void rf7fd40(void* c, uint32_t a, uint32_t b, uint32_t d, uint32_t e, uint32_t f, uint32_t g) { log({132, rel(c), a, b, d, e, f, g}); }
 R void rf81a70(uint32_t* r) { log({115, *r}); *r = *r * 5 + 3; }
 R void rf8b980(void* q, const void* cs) { log({109, rel(q), rel(cs)}); }
 R void rf8e680(void* q, void* c, void* b) { log({110, rel(q), rel(c), rel(b)}); }
@@ -224,7 +230,8 @@ uint64_t probe_hook(int i) {
                        (const void*)&rf80f10, (const void*)&rf81a70, (const void*)&r7e2200,
                        (const void*)&r079280, (const void*)&rf7eb50, (const void*)&rf80550, (const void*)&rf7eaf0,
                        (const void*)&rf7e4c0, (const void*)&rf7fcd0, (const void*)&rf7ea20, (const void*)&rf81b70, (const void*)&rf81b60,
-                       (const void*)&rf7e8d0};
+                       (const void*)&rf7e8d0, (const void*)&rf82b70, (const void*)&r057e60, (const void*)&rf7d730, (const void*)&rf82ae0,
+                       (const void*)&rf826c0, (const void*)&rf7fd40};
     return uint64_t(f[i]);
 }
 uint64_t probe_mem() { return uint64_t(g_mem); }
@@ -600,6 +607,10 @@ void probe_clear_values(uint64_t seed) {  // (the device's clear color, depth, s
 }
 void recon_cdbd(void* device, void* t) {
     d1::engine::gfx::clear_depth_by_draw(static_cast<d1::engine::gfx::GfxDevice*>(device), static_cast<const d1::engine::gfx::DepthTargetRegs*>(t));
+}
+uint32_t recon_decompress(void* device, void* t, uint32_t shift) {
+    return d1::engine::gfx::decompress_target(static_cast<d1::engine::gfx::GfxDevice*>(device),
+                                              static_cast<const d1::engine::gfx::RenderTargetRegs*>(t), shift);
 }
 void recon_fullscreen(float u, float v, void* device, int32_t w, int32_t h) {
     d1::engine::gfx::draw_fullscreen(u, v, static_cast<d1::engine::gfx::GfxDevice*>(device), w, h);
