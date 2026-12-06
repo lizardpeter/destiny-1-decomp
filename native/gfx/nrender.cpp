@@ -469,7 +469,11 @@ struct Shader {
 };
 
 struct Pipeline {
+    // Built on a compile thread (pipeline_resolve queues it): draws use it once `ready` is set.
+    enum : uint8_t { Pending, Ready, Failed };
+    std::atomic<uint8_t> status{Pending};
     VkPipeline pipeline = VK_NULL_HANDLE;
+    bool ready() const { return status.load(std::memory_order_acquire) == Ready; }
     Shader* vs = nullptr;
     Shader* ps = nullptr;
     uint16_t vertex_slots=0,instance_slots=0,range_slots=0;
@@ -496,6 +500,9 @@ struct Stats {
     // geometry, descriptors, commands; frames counted for averages
     uint64_t geo_stale = 0, predicated = 0, zpass_dumps = 0, t_bind = 0, t_view = 0, t_vkimg = 0, t_heap = 0, heap_scans = 0, heap_blocks_new = 0, t_detile = 0, t_fill = 0, t_watch = 0, t_mkimg = 0, t_tgt = 0, t_tex_hit = 0, t_tex_load = 0, tex_checks = 0, tex_unwatched = 0, t_pre = 0, t_pipe = 0, t_geo = 0, t_desc = 0, t_cmd = 0, t_frames = 0, t_draws = 0, memo_hits = 0, memo_misses = 0, memo_gen = 0;
     uint64_t t_wait = 0, t_submit = 0;  // waiting for the GPU (fences), vkQueueSubmit2
+    // CPU time (ns) spent translating shaders and building pipelines, on whatever thread did it
+    std::atomic<uint64_t> t_translate{0}, t_pipeline_build{0};
+    std::atomic<uint64_t> waiting_pipeline{0};  // draws skipped while their pipeline compiled
     uint64_t t_acquire = 0, t_present_call = 0, t_frame_end = 0, t_cache_save = 0;
     uint64_t max_acquire = 0, max_present_call = 0, max_frame_end = 0, max_cache_save = 0;
     double gpu_span_ns = 0, gpu_span_max_ns = 0;
@@ -1453,6 +1460,17 @@ struct Renderer {
         std::vector<Sub::ReCopy> recopy;        // (see Sub::recopy)
     };
     std::mutex pipe_m, geo_m, tex_m, set_m, ring_m, skip_m;
+    // Pipeline compiles run on their own threads, never on a thread that records draws or holds pipe_m:
+    // a draw whose pipeline is still compiling is skipped until it is ready (st.waiting_pipeline).
+    struct PipelineJob;
+    std::mutex compile_m;
+    std::condition_variable compile_cv;
+    std::deque<std::unique_ptr<PipelineJob>> compile_queue;
+    std::vector<std::thread> compile_threads;
+    std::atomic<uint32_t> compiles_queued{0};
+    std::atomic<uint64_t> pipelines_built{0};  // the cache files are saved when this moves
+    void start_compile_threads();
+    void compile_thread();
     uint64_t rec_ring(Rec& r, uint64_t size, uint64_t align = 256);
     uint64_t rec_copy(Rec& r, const void* src, uint64_t size) {
         const uint64_t p = rec_ring(r, std::max<uint64_t>(size, 16));
@@ -1703,6 +1721,7 @@ bool Renderer::init(const Options& o) {
         }
         if (!data.empty()) log("native renderer: pipeline cache %.1f MiB from the last run", double(data.size()) / 1048576.0);
         load_pipeline_specs();
+        start_compile_threads();
     }
 
     opt.frames_in_flight = std::clamp(opt.frames_in_flight, 1u, 4u);
@@ -3569,6 +3588,7 @@ Shader* Renderer::shader(const Draw& dr, bool vs, const gcn::TexDim* dims, const
         }
     }
     if (g.code && g.code_size) {
+        const auto t0 = std::chrono::steady_clock::now();
         sh->res = gcn::translate(d);
         if (const char* dir = std::getenv("D1_NG_DUMP_SPV")) {  // every translated shader, for spirv-val
             static int n = 0;
@@ -3583,6 +3603,7 @@ Shader* Renderer::shader(const Draw& dr, bool vs, const gcn::TexDim* dims, const
         mci.codeSize = sh->res.spirv.size() * 4;
         mci.pCode = sh->res.spirv.data();
         sh->ok = !sh->res.spirv.empty() && vkCreateShaderModule(ctx.device, &mci, nullptr, &sh->module) == VK_SUCCESS;
+        st.t_translate += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
         if (!sh->res.problems.empty() && sh->ok) {
             static int logged = 0;
             if (logged++ < 20)
@@ -3669,6 +3690,34 @@ Pipeline* Renderer::pipeline(const Draw& dr, Image* const* colors, Image* depth)
     return p;
 }
 
+// A pipeline's create call and what it points at, owned by the job.
+struct Renderer::PipelineJob {
+    Pipeline* p = nullptr;
+    VkPipelineShaderStageCreateInfo stages[3]{};
+    uint32_t nstages = 0;
+    std::vector<VkVertexInputBindingDescription> vbind;
+    std::vector<VkVertexInputAttributeDescription> vattr;
+    VkPipelineVertexInputStateCreateInfo vi{};
+    VkPipelineInputAssemblyStateCreateInfo ia{};
+    VkPipelineViewportStateCreateInfo vp{};
+    VkPipelineRasterizationStateCreateInfo rs{};
+    VkPipelineMultisampleStateCreateInfo ms{};
+    VkPipelineDepthStencilStateCreateInfo ds{};
+    VkPipelineColorBlendAttachmentState cb[8]{};
+    VkPipelineColorBlendStateCreateInfo cbs{};
+    VkDynamicState dyn[6]{};
+    VkPipelineDynamicStateCreateInfo dy{};
+    VkFormat cfmt[8]{};
+    VkPipelineRenderingCreateInfo rci{};
+    VkGraphicsPipelineCreateInfo gci{};
+    DiskPipeSpec spec{};
+    const uint8_t* vs_obj = nullptr;
+    const uint8_t* ps_obj = nullptr;
+    const Shader* vs_shader = nullptr;
+    const Shader* ps_shader = nullptr;
+    uint32_t prim = 0, ncolor = 0;
+};
+
 Pipeline* Renderer::pipeline_resolve(const Draw& dr, Image* const* colors, Image* depth) {
     gcn::TexDim dims[2][16];
     uint8_t kinds[2][16] = {};
@@ -3719,7 +3768,7 @@ Pipeline* Renderer::pipeline_resolve(const Draw& dr, Image* const* colors, Image
     for (int i = 0; i < 8; ++i) key = mix(key, colors[i] ? colors[i]->format : 0);
     key = mix(key, depth ? depth->format : 0);
     auto it = pipelines.find(key);
-    if (it != pipelines.end()) return it->second->pipeline ? it->second.get() : nullptr;  // failed before
+    if (it != pipelines.end()) return it->second.get();  // ready, compiling or failed: the caller checks
 
     auto p = std::make_unique<Pipeline>();
     p->vs = vs, p->ps = ps;
@@ -3844,55 +3893,131 @@ Pipeline* Renderer::pipeline_resolve(const Draw& dr, Image* const* colors, Image
     gci.pColorBlendState = &cbs;
     gci.pDynamicState = &dy;
     gci.layout = pipe_layout;
-    if (const VkResult r = vkCreateGraphicsPipelines(ctx.device, pcache, 1, &gci, nullptr, &p->pipeline); r != VK_SUCCESS) {
-        p->pipeline = VK_NULL_HANDLE;
-        static int logged = 0;
-        if (logged++ < 20)
-            log("native renderer: pipeline creation failed (%d): vs %p ps %p prim %u, %zu vertex inputs, %u colour targets",
-                int(r), (const void*)dr.vs, (const void*)dr.ps, dr.prim, vattr.size(), ncolor);
-        if (const char* dir = std::getenv("D1_NG_DUMP_FAILED")) {  // the SPIR-V, for spirv-val
-            char path[512];
-            for (int k = 0; k < 2; ++k) {
-                const Shader* sh = k ? ps : vs;
-                if (!sh) continue;
-                std::snprintf(path, sizeof path, "%s/%s_%p.spv", dir, k ? "ps" : "vs", (const void*)(k ? dr.ps : dr.vs));
-                if (FILE* f = std::fopen(path, "wb")) {
-                    std::fwrite(sh->res.spirv.data(), 4, sh->res.spirv.size(), f);
-                    std::fclose(f);
-                }
-            }
-        }
+
+    // The spec this pipeline is remembered by (warmed at load on later runs), recorded once it builds.
+    DiskPipeSpec sp{};
+    sp.vs_hash = shader_code_hash(dr.vs, true, dr.shader_res[0]);
+    sp.ps_hash = dr.ps ? shader_code_hash(dr.ps, false, dr.shader_res[1]) : 0;
+    sp.tex_sig[0] = dr.tex_sig[0] & shader_tex_mask64(dr.vs, true, dr.shader_res[0]);
+    sp.tex_sig[1] = dr.ps ? (dr.tex_sig[1] & shader_tex_mask64(dr.ps, false, dr.shader_res[1])) : 0;
+    sp.vb_sig = dr.vb_sig;
+    for (int i = 0; i < 16; ++i) {
+        sp.vb1[i] = dr.vb[i][1];
+        sp.vb3[i] = dr.vb[i][3];
     }
-    if (p->pipeline) {
-        DiskPipeSpec sp{};
-        sp.vs_hash = shader_code_hash(dr.vs, true, dr.shader_res[0]);
-        sp.ps_hash = dr.ps ? shader_code_hash(dr.ps, false, dr.shader_res[1]) : 0;
-        sp.tex_sig[0] = dr.tex_sig[0] & shader_tex_mask64(dr.vs, true, dr.shader_res[0]);
-        sp.tex_sig[1] = dr.ps ? (dr.tex_sig[1] & shader_tex_mask64(dr.ps, false, dr.shader_res[1])) : 0;
-        sp.vb_sig = dr.vb_sig;
-        for (int i = 0; i < 16; ++i) {
-            sp.vb1[i] = dr.vb[i][1];
-            sp.vb3[i] = dr.vb[i][3];
-        }
-        sp.state = st8;
-        for (int i = 0; i < 8; ++i) sp.color_fmt[i] = uint16_t(colors[i] ? colors[i]->format : 0);
-        sp.depth_fmt = uint16_t(depth ? depth->format : 0);
-        sp.depth_stencil = uint8_t(depth && depth->stencil ? 1 : 0);
-        for (int s = 0; s < 2; ++s) {
-            const uint64_t m64 = s ? (dr.ps ? shader_tex_mask64(dr.ps, false, dr.shader_res[1]) : 0) : shader_tex_mask64(dr.vs, true, dr.shader_res[0]);
-            for (int i = 0; i < 16; ++i)
-                sp.tex_dk[s][i] = ((m64 >> (i * 4)) & 0xF) ? dr.tex_dk[s][i] : 0;
-        }
-        const uint64_t sh = hash_bytes(&sp, sizeof sp);
-        if (pipe_spec_hashes.insert(sh).second) {
-            pipe_specs.push_back(sp);
-            spec_warmed.push_back(1);
-        }
+    sp.state = st8;
+    for (int i = 0; i < 8; ++i) sp.color_fmt[i] = uint16_t(colors[i] ? colors[i]->format : 0);
+    sp.depth_fmt = uint16_t(depth ? depth->format : 0);
+    sp.depth_stencil = uint8_t(depth && depth->stencil ? 1 : 0);
+    for (int s = 0; s < 2; ++s) {
+        const uint64_t m64 = s ? (dr.ps ? shader_tex_mask64(dr.ps, false, dr.shader_res[1]) : 0) : shader_tex_mask64(dr.vs, true, dr.shader_res[0]);
+        for (int i = 0; i < 16; ++i)
+            sp.tex_dk[s][i] = ((m64 >> (i * 4)) & 0xF) ? dr.tex_dk[s][i] : 0;
     }
+
+    // Everything the create call reads, copied into the job: it runs on a compile thread.
+    auto job = std::make_unique<PipelineJob>();
+    job->p = p.get();
+    std::copy(stages, stages + nstages, job->stages);
+    job->nstages = nstages;
+    job->vbind = std::move(vbind);
+    job->vattr = std::move(vattr);
+    job->vi = vi, job->ia = ia, job->vp = vp, job->rs = rs, job->ms = ms, job->ds = ds, job->cbs = cbs, job->rci = rci;
+    std::copy(cb, cb + 8, job->cb);
+    std::copy(cfmt, cfmt + 8, job->cfmt);
+    std::copy(dyn, dyn + 6, job->dyn);
+    job->gci = gci;
+    job->spec = sp;
+    job->vs_obj = dr.vs, job->ps_obj = dr.ps, job->prim = dr.prim, job->ncolor = ncolor;
+    job->vs_shader = vs, job->ps_shader = ps;
     ++st.pipelines;
     Pipeline* out = p.get();
     pipelines[key] = std::move(p);
-    return out->pipeline ? out : nullptr;
+    {
+        std::lock_guard lk(compile_m);
+        compile_queue.push_back(std::move(job));
+        compiles_queued.fetch_add(1, std::memory_order_relaxed);
+    }
+    compile_cv.notify_one();
+    return out;
+}
+
+
+void Renderer::start_compile_threads() {
+    const unsigned hw = std::max(2u, std::thread::hardware_concurrency());
+    const unsigned n = std::clamp(hw / 4, 1u, 4u);
+    for (unsigned i = 0; i < n; ++i) {
+        compile_threads.emplace_back([this] { compile_thread(); });
+        compile_threads.back().detach();  // (they live as long as the device)
+    }
+    log("native renderer: %u pipeline compile threads", n);
+}
+
+void Renderer::compile_thread() {
+    for (;;) {
+        std::unique_ptr<PipelineJob> j;
+        {
+            std::unique_lock lk(compile_m);
+            compile_cv.wait(lk, [&] { return !compile_queue.empty(); });
+            j = std::move(compile_queue.front());
+            compile_queue.pop_front();
+        }
+        // re-point the create call at the job's own copies
+        j->vi.pVertexBindingDescriptions = j->vbind.data();
+        j->vi.vertexBindingDescriptionCount = uint32_t(j->vbind.size());
+        j->vi.pVertexAttributeDescriptions = j->vattr.data();
+        j->vi.vertexAttributeDescriptionCount = uint32_t(j->vattr.size());
+        j->cbs.pAttachments = j->cb;
+        j->dy = VkPipelineDynamicStateCreateInfo{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+        j->dy.dynamicStateCount = 6;
+        j->dy.pDynamicStates = j->dyn;
+        j->rci.pColorAttachmentFormats = j->cfmt;
+        j->gci.pNext = &j->rci;
+        j->gci.stageCount = j->nstages;
+        j->gci.pStages = j->stages;
+        j->gci.pVertexInputState = &j->vi;
+        j->gci.pInputAssemblyState = &j->ia;
+        j->gci.pViewportState = &j->vp;
+        j->gci.pRasterizationState = &j->rs;
+        j->gci.pMultisampleState = &j->ms;
+        j->gci.pDepthStencilState = &j->ds;
+        j->gci.pColorBlendState = &j->cbs;
+        j->gci.pDynamicState = &j->dy;
+        VkPipeline pipe = VK_NULL_HANDLE;
+        const auto build0 = std::chrono::steady_clock::now();
+        const VkResult r = vkCreateGraphicsPipelines(ctx.device, pcache, 1, &j->gci, nullptr, &pipe);
+        st.t_pipeline_build += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - build0).count());
+        if (r != VK_SUCCESS) {
+            static std::atomic<int> logged{0};
+            if (logged++ < 20)
+                log("native renderer: pipeline creation failed (%d): vs %p ps %p prim %u, %u vertex inputs, %u colour targets",
+                    int(r), (const void*)j->vs_obj, (const void*)j->ps_obj, j->prim, uint32_t(j->vattr.size()), j->ncolor);
+            if (const char* dir = std::getenv("D1_NG_DUMP_FAILED")) {  // the SPIR-V, for spirv-val
+                char path[512];
+                for (int k = 0; k < 2; ++k) {
+                    const Shader* sh = k ? j->ps_shader : j->vs_shader;
+                    if (!sh) continue;
+                    std::snprintf(path, sizeof path, "%s/%s_%p.spv", dir, k ? "ps" : "vs", (const void*)(k ? j->ps_obj : j->vs_obj));
+                    if (FILE* f = std::fopen(path, "wb")) {
+                        std::fwrite(sh->res.spirv.data(), 4, sh->res.spirv.size(), f);
+                        std::fclose(f);
+                    }
+                }
+            }
+            j->p->status.store(Pipeline::Failed, std::memory_order_release);
+        } else {
+            j->p->pipeline = pipe;
+            j->p->status.store(Pipeline::Ready, std::memory_order_release);
+            std::lock_guard lk(pipe_m);  // remember the spec for the next run's warm-up
+            pipelines_built.fetch_add(1, std::memory_order_relaxed);
+            const uint64_t sh = hash_bytes(&j->spec, sizeof j->spec);
+            if (pipe_spec_hashes.insert(sh).second) {
+                pipe_specs.push_back(j->spec);
+                spec_warmed.push_back(1);
+            }
+        }
+        compiles_queued.fetch_sub(1, std::memory_order_relaxed);
+    }
 }
 
 void Renderer::end_pass() {
@@ -4676,6 +4801,11 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
         }
     }
     if (!p) return skip("pipeline");
+    if (!p->ready()) {  // still compiling on a compile thread, or failed to build
+        if (p->status.load(std::memory_order_acquire) == Pipeline::Failed) return skip("pipeline");
+        ++st.waiting_pipeline;
+        return skip("pipeline_compiling");
+    }
     r.last_pipeline_draw=&dr;r.last_pipeline=p;
     // If translation published a mask, force normal lookup on the next draw.
     r.last_pipeline_mask_epoch=mask_epoch;
@@ -6734,8 +6864,8 @@ void Renderer::present(uint64_t addr) {
 // Written next to the game's data whenever enough new pipelines were built (the process ends
 // without a shutdown path, so there is no "on exit").
 void Renderer::save_pipeline_cache() {
-    if (!opt.pipeline_cache || !pcache || st.pipelines == pcache_saved_pipelines || pcache_writing.load()) return;
-    const uint64_t saving_pipelines = st.pipelines;
+    const uint64_t saving_pipelines = pipelines_built.load(std::memory_order_relaxed);
+    if (!opt.pipeline_cache || !pcache || saving_pipelines == pcache_saved_pipelines || pcache_writing.load()) return;
     size_t n = 0;
     if (vkGetPipelineCacheData(ctx.device, pcache, &n, nullptr) != VK_SUCCESS || !n) return;
     auto data = std::make_shared<std::vector<char>>(n);
@@ -6790,7 +6920,7 @@ void Renderer::end_frame() {
     const uint64_t now = now_ns();
     if (st.frames >= 30 && (!pcache_last_attempt_ns || now - pcache_last_attempt_ns >= 10000000000ull)) {
         std::unique_lock lk(pipe_m, std::try_to_lock);
-        if (lk.owns_lock() && st.pipelines != pcache_saved_pipelines) {
+        if (lk.owns_lock() && pipelines_built.load(std::memory_order_relaxed) != pcache_saved_pipelines) {
             pcache_last_attempt_ns = now;
             save_pipeline_cache();
             const uint64_t ns = now_ns() - now;
@@ -7157,7 +7287,8 @@ void request_passlog(uint32_t frames) {
 }
 Counters counters() {
     if (!g) return {};
-    return {g->st.pipelines, g->st.shaders, g->st.textures, g->st.bytes_tex, g->st.draws};
+    return {g->st.pipelines, g->st.shaders, g->st.textures, g->st.bytes_tex, g->st.draws, g->st.t_translate.load(),
+            g->st.t_pipeline_build.load(), g->st.t_tex_load};
 }
 
 uint64_t presented_frames() { return g ? g->sc.presented : 0; }

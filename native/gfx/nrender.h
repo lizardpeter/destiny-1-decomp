@@ -178,7 +178,10 @@ void print_stats();
 void describe_owner(uint64_t addr, char* out, size_t n);
 void request_passlog(uint32_t frames);
 uint64_t presented_frames();
-struct Counters { uint64_t pipelines, shaders, textures, tex_bytes, draws; };
+struct Counters {
+    uint64_t pipelines, shaders, textures, tex_bytes, draws;
+    uint64_t translate_ns, pipeline_ns, texture_ns;  // CPU time translating shaders, building pipelines, loading textures
+};
 Counters counters();
 const char* gpu_name();
 

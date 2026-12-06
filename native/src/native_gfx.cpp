@@ -2898,13 +2898,15 @@ void native_gfx_flip(void* addr, uint32_t width, uint32_t height) {
             if (ms > 40.0 && told < 300) {
                 ++told;
                 const char* gs = game_state();
-                log("slow frame: %.1f ms | recording %.1f ms (lock wait %.1f ms, memory copies %.1f MiB), present %.1f ms | new pipelines %llu, shaders %llu, textures %llu "
-                    "(%.1f MiB) | %llu draws, %llu write faults (%s)",
+                log("slow frame: %.1f ms | recording %.1f ms (lock wait %.1f ms, memory copies %.1f MiB), present %.1f ms | new pipelines %llu (%.1f ms), "
+                    "shaders %llu (%.1f ms), textures %llu (%.1f MiB, %.1f ms) | %llu draws, %llu write faults (%s)",
                     ms, double(nr::g_exec_ns >= exec0 ? nr::g_exec_ns - exec0 : nr::g_exec_ns) / 1e6,
                     double(ng::g_queue_lock_wait_ns.load() - lockw0) / 1e6, double(ng::g_dma_bytes.load() - dma0) / 1048576.0,
                     double(flip_ns) / 1e6,
-                    (unsigned long long)(c.pipelines - c0.pipelines), (unsigned long long)(c.shaders - c0.shaders),
+                    (unsigned long long)(c.pipelines - c0.pipelines), double(c.pipeline_ns - c0.pipeline_ns) / 1e6,
+                    (unsigned long long)(c.shaders - c0.shaders), double(c.translate_ns - c0.translate_ns) / 1e6,
                     (unsigned long long)(c.textures - c0.textures), double(c.tex_bytes - c0.tex_bytes) / 1048576.0,
+                    double(c.texture_ns - c0.texture_ns) / 1e6,
                     (unsigned long long)(c.draws - c0.draws), (unsigned long long)(faults - faults0), gs ? gs : "?");
             }
             last = now, exec0 = nr::g_exec_ns, faults0 = faults, c0 = c, lockw0 = ng::g_queue_lock_wait_ns.load(), dma0 = ng::g_dma_bytes.load();

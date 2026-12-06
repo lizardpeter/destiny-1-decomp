@@ -93,7 +93,7 @@ present
 | Engine object | Native object | Notes |
 |---|---|---|
 | shader object (VS / PS) | `VkShaderModule` (translated, cached on disk by code hash) | The vertex shader is keyed with its fetch shader. Variants by bound texture dimensions. |
-| VS + PS + vertex decl + blend / depth / raster / stencil index + target formats + primitive | `VkPipeline` (cached; pipeline cache on disk) | ~400 per frame in-world; precompile known combinations at load. |
+| VS + PS + vertex decl + blend / depth / raster / stencil index + target formats + primitive | `VkPipeline` (cached; pipeline cache on disk) | ~400 per frame in-world. Built on compile threads, never on a draw thread; known combinations are queued at load. |
 | texture `T#` (pointer to a stable engine object) | `VkImage` + view | Detiled on first use; refreshed when the engine streams new data in. |
 | render target / depth target | `VkImage` (render target + sampled) | Same memory is aliased by the engine. Keyed by (address, format, size), so aliasing creates a separate image only when the description differs. |
 | vertex / index buffer handle | `VkBuffer` | Imported guest memory (`VK_EXT_external_memory_host`) where possible, else copied with page-write tracking. |
@@ -346,3 +346,33 @@ Replaced the emulator-style per-draw descriptor/register translator path with a 
 - **First-person world camera FOV unlock (`fov` in `d1-native.cfg`, `D1_FOV`, default `72`)**:
   - Added `key == "fov"` and `D1_FOV` parsing in `native/src/settings.cpp`.
   - Replaced `0x526FE0` (default world camera horizontal FOV in radians) and `0x5270E0` (first-person base world horizontal FOV in radians before ADS zoom division in `0xBD3BF0`) in `native/src/hooks.cpp`, updating the world camera and visibility culling frustum (`0x8EFAB0` -> `DAT_0273c3e0 + 0x4ac`) before frustum culling while leaving weapon viewmodel FOV (`0x737C80` -> `DAT_0273c3e0 + 0x554`) unchanged and ADS zoom proportional.
+
+
+## Pipelines never block a frame
+
+The user's Windows log (Intel Arc) showed 17 hitches of 80-250 ms in-world, each on a frame that built new
+pipelines, shaders and textures (for example a 108.9 ms frame with 13 pipelines, 10 shaders, 24 MiB of
+textures). Pipelines were built with `vkCreateGraphicsPipelines` on the draw thread, under `pipe_m`.
+
+- `pipeline_resolve` now only fills a `PipelineJob` (the create info and everything it points at, copied) and
+  queues it. The `Pipeline` entry exists at once with `status = Pending`; a compile thread (1-4, a quarter of the
+  hardware threads) builds it, then publishes `pipeline` and `status = Ready` with release ordering and records
+  its `DiskPipeSpec` for the next run's warm-up. The cache files are saved when the count of *built* pipelines
+  moves, so a save never misses specs that were still compiling.
+- A draw whose pipeline is pending is skipped (`skipped: pipeline_compiling=N` in the log, `st.waiting_pipeline`):
+  that object is missing for the frames its pipeline takes to build, the frame itself is not held. A pipeline
+  that failed to build is skipped as before (`skipped: pipeline`).
+- `warm_shader_specs` queues the recorded specs the same way, so warm-up no longer builds under the lock either.
+- Slow-frame lines give the time spent: `new pipelines N (ms), shaders N (ms), textures N (MiB, ms)`.
+
+Measured headless (lavapipe, 2 cores, 1 compile thread), Earth Patrol (activity 93), 15 minutes each:
+
+| run | in-world slow frames | draws skipped while compiling |
+|---|---|---|
+| empty shader cache | 0 | 137,333, then flat |
+| recorded specs (669) | 0 | 141,500, almost all in the first in-world minutes (one software-rendered compile thread); flat afterwards, a handful per new pipeline |
+
+Shader translation stays on the draw thread for now: about 0.4 ms a shader here, and the frames that translate
+hundreds at once are all in loading and menu states (`prepare_for_orbit`, `initial_slice_set_loading`,
+`investment_signin`). In the user's in-world hitches it was ~10 shaders a frame.
+
