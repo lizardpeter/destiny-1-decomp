@@ -77,6 +77,13 @@ struct ShaderDesc {
     // the Gnm semantic tables of the PS and the VS it runs with); 0xFF = not exported (reads 0)
     bool remap_inputs = false;
     uint8_t input_location[32] = {};
+    // vertex: where each parameter export goes (0xFF: its own index, 0xFE: dropped) and the locations it does not export,
+    // written as 0 (a pixel shader reading a parameter the vertex shader does not have reads 0). With
+    // locations fixed by semantic (location = semantic - 15 for the game's semantics 15..22) a pixel shader
+    // is translated without knowing its vertex shader.
+    uint8_t export_location[32] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+                                   0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    uint32_t zero_outputs = 0;
 };
 
 struct Binding {

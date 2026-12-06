@@ -194,7 +194,16 @@ private:
     std::map<size_t, std::vector<Origin>> origins_;
     Id tex_array_vars_[kBindlessImageBindings] = {};
     Id samp_array_var_ = 0, ring_var_ = 0, push_var_ = 0, table_off_ = 0;
-    std::map<uint32_t, Id> ps_inputs_, ps_flat_inputs_, outputs_;
+    std::map<uint32_t, Id> ps_inputs_, ps_flat_inputs_, outputs_, vs_outputs_;
+    Id vs_output(uint32_t loc) {  // a vertex parameter output by location
+        Id& var = vs_outputs_[loc];
+        if (!var) {
+            var = global(m_.t_ptr(SCOutput, tv4f_), SCOutput);
+            m_.decorate(var, DecLocation, {loc});
+            r_.param_exports |= 1u << loc;
+        }
+        return var;
+    }
     Id frag_coord_ = 0, front_facing_ = 0, position_out_ = 0, frag_depth_ = 0;
     Id vertex_index_ = 0, instance_index_ = 0;
     std::vector<Id> attrib_vars_;
@@ -892,13 +901,9 @@ void Translator::emit_exp(const Inst& in) {
             }
             st(position_out_, vec4());
         } else if (t >= 32 && t < 64) {
-            Id& var = outputs_[t - 32];
-            if (!var) {
-                var = global(m_.t_ptr(SCOutput, tv4f_), SCOutput);
-                m_.decorate(var, DecLocation, {t - 32});
-                r_.param_exports |= 1u << (t - 32);
-            }
-            st(var, vec4());
+            const uint32_t loc = d_.export_location[t - 32] != 0xFF ? d_.export_location[t - 32] : t - 32;
+            if (loc == 0xFE) return;  // no semantic: no pixel shader can read it
+            st(vs_output(loc), vec4());
         } else if (t >= 13 && t <= 15) {
             // POS1..3 (point size, clip distances): not used by the native pipelines yet
         } else problem("vertex export target " + std::to_string(t));
@@ -1216,6 +1221,9 @@ void Translator::run() {
     m_.capability(CapShader);
     const Id fn = m_.begin_function(tvoid_, m_.t_func(tvoid_));
     prologue();
+    if (d_.stage == Stage::Vertex)  // parameters this shader does not export read as 0 (exports overwrite)
+        for (uint32_t m = d_.zero_outputs; m; m &= m - 1)
+            st(vs_output(uint32_t(__builtin_ctz(m))), m_.op_r(OpCompositeConstruct, tv4f_, {m_.c_f32(0.0f), m_.c_f32(0.0f), m_.c_f32(0.0f), m_.c_f32(0.0f)}));
 
     auto is_branch = [](Op op) {
         return op == Op::S_BRANCH || op == Op::S_CBRANCH_SCC0 || op == Op::S_CBRANCH_SCC1 ||

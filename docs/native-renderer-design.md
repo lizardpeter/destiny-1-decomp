@@ -448,3 +448,15 @@ running game:
   offset in the program payload (it follows the vertex shader directly), the pointer at `+0x08` is fixed up
   to it; the vertex shader proper (`+0x14`) gets the payload's address like a pixel shader.
 
+## Each shader translated on its own
+
+A pixel shader used to be translated for the vertex shader it ran with (its inputs at that vertex
+shader's export indices), so it could not be translated, or compiled into a pipeline library, before the
+pair was drawn. Every vertex and pixel shader in the packages uses the parameter semantics 15..22 only
+(measured over all 8,078 vertex and 18,305 pixel programs). Shaders whose semantics are all in that range
+now pass parameters at location `semantic - 15`: the vertex shader writes its exports there and 0 to the
+locations it does not export (a pixel shader reading a parameter its vertex shader lacks reads 0, as
+before), exports without a semantic are dropped, and the pixel shader reads its own semantics' locations.
+A shader outside the range keeps the pairwise mapping. Headless Earth Patrol: frames unchanged, 3,678
+translations (3,728 before: pixel shaders are no longer translated once per vertex shader).
+

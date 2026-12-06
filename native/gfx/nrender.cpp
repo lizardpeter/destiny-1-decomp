@@ -110,6 +110,12 @@ uint32_t rd32(const uint8_t* p) {
     return v;
 }
 
+// The game's parameter semantics are 15..22 (every vertex and pixel shader in the packages, measured):
+// a shader whose semantics are all among them passes parameters at location semantic - 15, so a pixel
+// shader is translated without knowing its vertex shader (see translate.h export_location).
+constexpr uint32_t kSemanticBase = 15, kSemanticCount = 8;
+bool fixed_semantics(const GnmShader& g);
+
 // vs: engine vertex shader object (fetch shader size, fetch address, Gnm VsShader at +0x14)
 GnmShader parse_shader(const uint8_t* obj, bool vs) {
     GnmShader s;
@@ -142,6 +148,12 @@ GnmShader parse_shader(const uint8_t* obj, bool vs) {
         for (uint32_t k = 0; k < counts[0]; ++k, p += 2) s.semantics.push_back(uint16_t(p[0] | p[1] << 8));
     }
     return s;
+}
+
+bool fixed_semantics(const GnmShader& g) {
+    for (uint16_t e : g.semantics)
+        if ((e & 0xFF) < kSemanticBase || (e & 0xFF) >= kSemanticBase + kSemanticCount) return false;
+    return true;
 }
 
 // ---------------------------------------------------------------------------- formats
@@ -3663,14 +3675,17 @@ Shader* Renderer::shader(const Draw& dr, bool vs, const gcn::TexDim* dims, const
     uint64_t key = mix(mix(native_id, vs), hash_bytes(masked_dims, 16 * sizeof(gcn::TexDim)));
     key = mix(mix(key, hash_bytes(masked_kinds, 16)), uint64_t(uint_in) | uint64_t(sint_in) << 32);
     if (scaled_in) key = mix(key, scaled_in);
-    if (!vs) key = mix(key, link_id);  // the input mapping depends on the VS
+    // parameter locations: fixed by semantic (no dependence on the other stage), or, for a shader outside the
+    // game's semantics, the pixel shader follows its vertex shader's export indices
+    const GnmShader g = parse_shader(obj, vs);
+    const bool fixed = fixed_semantics(g) && (vs || fixed_semantics(parse_shader(dr.vs, true)));
+    key = mix(key, fixed ? 0x5E3Aull : (vs ? 0 : link_id));
     auto it = shaders.find(key);
     if (it != shaders.end()) {
         if (it->second->ok) publish_shader_mask(object_key, it->second->res.tex_mask);
         return it->second.get();
     }
     auto sh = std::make_unique<Shader>();
-    const GnmShader g = parse_shader(obj, vs);
     gcn::ShaderDesc d;
     d.stage = vs ? gcn::Stage::Vertex : gcn::Stage::Pixel;
     d.id = uint64_t(obj);
@@ -3678,7 +3693,19 @@ Shader* Renderer::shader(const Draw& dr, bool vs, const gcn::TexDim* dims, const
     d.ps_input_addr = g.ps_input_addr, d.fetch = g.fetch, d.fetch_size = g.fetch_size;
     for (int i = 0; i < 16; ++i) d.tex_dims[i] = masked_dims[i], d.tex_kind[i] = masked_kinds[i];
     d.uint_inputs = uint_in, d.sint_inputs = sint_in, d.scaled_inputs = scaled_in;
-    if (!vs) {
+    if (fixed && vs) {
+        std::memset(d.export_location, 0xFE, sizeof d.export_location);  // exports without a semantic: dropped
+        d.zero_outputs = (1u << kSemanticCount) - 1;
+        for (uint16_t e : g.semantics) {
+            const uint32_t loc = (e & 0xFF) - kSemanticBase;
+            d.export_location[e >> 8 & 0x1F] = uint8_t(loc);
+            d.zero_outputs &= ~(1u << loc);
+        }
+    } else if (fixed) {
+        d.remap_inputs = true;
+        std::memset(d.input_location, 0xFF, sizeof d.input_location);
+        for (size_t i = 0; i < g.semantics.size() && i < 32; ++i) d.input_location[i] = uint8_t((g.semantics[i] & 0xFF) - kSemanticBase);
+    } else if (!vs) {
         const GnmShader v = parse_shader(dr.vs, true);
         d.remap_inputs = true;
         std::memset(d.input_location, 0xFF, sizeof d.input_location);
@@ -3747,7 +3774,7 @@ Shader* Renderer::shader(const Draw& dr, bool vs, const gcn::TexDim* dims, const
     uint64_t canon_key = mix(mix(native_id, vs), hash_bytes(masked_dims, 16 * sizeof(gcn::TexDim)));
     canon_key = mix(mix(canon_key, hash_bytes(masked_kinds, 16)), uint64_t(uint_in) | uint64_t(sint_in) << 32);
     if (scaled_in) canon_key = mix(canon_key, scaled_in);
-    if (!vs) canon_key = mix(canon_key, link_id);
+    canon_key = mix(canon_key, fixed ? 0x5E3Aull : (vs ? 0 : link_id));
     if (translated_now) {
         if (!cacheable) ++shader_miss_uncacheable;
         else if (auto di = shader_disk_index.find(canon_key); di != shader_disk_index.end() && di->second.first != SIZE_MAX) ++shader_miss_key;
