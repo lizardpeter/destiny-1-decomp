@@ -80,8 +80,28 @@ R void rf80c90(void* c, uint32_t a, uint32_t b, uint32_t* l, uint32_t d, uint32_
     log({25, rel(c), a, b, rel(l), d, e, f, g});
 }
 // cmdlist_begin_inherit's callees
+// A pointer into probe memory as its offset; one to the caller's stack (a local descriptor) as its first words.
+uint64_t ref(const void* t) {
+    const auto p = static_cast<const uint8_t*>(t);
+    if (!t || (p >= g_mem && p < g_mem + sizeof g_mem)) return rel(t);
+    const uint8_t here = 0;  // (only a pointer into this thread's stack is a local descriptor; others stay values)
+    const auto sp = reinterpret_cast<uintptr_t>(&here), at = reinterpret_cast<uintptr_t>(p);
+    if (at < sp || at > sp + 0x100000) return rel(t);
+    uint64_t a;
+    std::memcpy(&a, t, 8);
+    return a ^ 0x5EF0000000000000ull;
+}
 uint32_t fbits(float f) { uint32_t u; std::memcpy(&u, &f, 4); return u; }
-R void rf8f0e0(void* c, uint32_t i, const uint32_t* t) { log({30, rel(c), i, rel(t)}); }
+R void rf8f0e0(void* c, uint32_t i, const uint32_t* t) {
+    const auto p = reinterpret_cast<const uint8_t*>(t);
+    if (t && (p < g_mem || p >= g_mem + sizeof g_mem)) {  // (a target on the caller's stack: its words)
+        uint64_t a, b;
+        std::memcpy(&a, t, 8), std::memcpy(&b, t + 2, 8);
+        log({30, rel(c), i, a, b});
+    } else {
+        log({30, rel(c), i, rel(t)});
+    }
+}
 R void rf7eec0(void* c, const uint32_t* d) { log({31, rel(c), rel(d)}); }
 R void rf80340(void* c, uint32_t i, const float* sc, const float* of) {
     log({32, rel(c), i, fbits(sc[0]), fbits(sc[1]), fbits(sc[2]), fbits(of[0]), fbits(of[1]), fbits(of[2])});
@@ -109,7 +129,7 @@ R void rf8b790(void* q, const void* t, uint32_t n, uint64_t x) { log({48, rel(q)
 R void rf7fe20(void* c, uint32_t m) { log({49, rel(c), m}); }
 R void rf7fa90(void* c, uint32_t a, uint32_t b) { log({50, rel(c), a, b}); }
 R void rf8b410(void* q, int32_t st, int32_t sl, uint32_t k, const void* t) { log({51, rel(q), uint32_t(st), uint32_t(sl), k, rel(t)}); }
-R void rf8afd0(void* q, int32_t st, int32_t sl, uint32_t k, const void* t) { log({52, rel(q), uint32_t(st), uint32_t(sl), k, rel(t)}); }
+R void rf8afd0(void* q, int32_t st, int32_t sl, uint32_t k, const void* t) { log({52, rel(q), uint32_t(st), uint32_t(sl), k, ref(t)}); }
 R bool rf84710(const void* smp) { log({53, rel(smp)}); return mix(400, uint64_t(smp)) % 3 != 0; }
 R bool r7dd060(void* d) { log({54, rel(d)}); return true; }
 // set_render_targets' callees: the format checks answer from the probe's seed
@@ -135,8 +155,8 @@ R void rf7e950(void* c, uint32_t v) { log({65, rel(c), v}); }
 R void rf819f0(uint32_t* r, uint32_t a) { log({66, *r, a}); *r = ~*r + a; }
 R void rf7e7c0(void* c, uint32_t i, uint32_t v) { log({67, rel(c), i, v}); }
 R void rf7e740(void* c, uint32_t v) { log({68, rel(c), v}); }
-R uint32_t r263ef0(const void* t) { log({69, rel(t)}); return uint32_t(mix(721) % 8192); }
-R uint32_t rf82690(const void* t) { log({70, rel(t)}); return uint32_t(mix(722) % 8192); }
+R uint32_t r263ef0(const void* t) { log({69, ref(t)}); return uint32_t(mix(721) % 8192); }
+R uint32_t rf82690(const void* t) { log({70, ref(t)}); return uint32_t(mix(722) % 8192); }
 R void rf8f4b0(void* c, uint32_t x, uint32_t y, uint32_t w, uint32_t h, float a, float b) {
     log({71, rel(c), x, y, w, h, fbits(a), fbits(b)});
 }
@@ -190,6 +210,16 @@ R uint32_t rf82ae0(const void* t) { log({130, rel(t)}); return uint32_t(mix(883)
 R uint8_t rf826c0(const void* t) { log({131, rel(t)}); return uint8_t(mix(884) % 4); }
 R void rf7fd40(void* c, uint32_t a, uint32_t b, uint32_t d, uint32_t e, uint32_t f, uint32_t g) { log({132, rel(c), a, b, d, e, f, g}); }
 R void rf83e80(uint8_t* t, const void* src, uint32_t k) { log({133, rel(src), k}); for (int i = 0; i < 32; ++i) t[i] = uint8_t(mix(890, i) ^ uint64_t(src)); }
+R int32_t rf7e540(const void* d) { log({134, rel(d)}); return int32_t(mix(900, uint64_t(d)) % 512); }
+R uint32_t rf7e2e0(const void* d) { log({135, rel(d)}); return uint32_t(mix(901, uint64_t(d))); }
+R void rf83530(uint8_t* t, uint32_t w, uint32_t h, uint32_t a, uint32_t b, uint32_t f) {
+    log({136, w, h, a, b, f}); for (int i = 0; i < 32; ++i) t[i] = uint8_t(w * 3 + h + i);
+}
+R void rf841b0(uint8_t* t, uint32_t a) { log({137, t[0], a}); t[1] ^= uint8_t(a); }
+R void rf81f80(uint8_t* t, uint32_t w, uint32_t h, uint32_t a, uint32_t f, uint32_t b) {
+    log({138, w, h, a, f, b}); for (int i = 0; i < 48; ++i) t[i] = uint8_t(w + h * 5 + i);
+}
+R void rc2e290(uint8_t* t, uint32_t a) { log({139, t[0], a}); t[2] ^= uint8_t(a); }
 R void rf81a70(uint32_t* r) { log({115, *r}); *r = *r * 5 + 3; }
 R void rf8b980(void* q, const void* cs) { log({109, rel(q), rel(cs)}); }
 R void rf8e680(void* q, void* c, void* b) { log({110, rel(q), rel(c), rel(b)}); }
@@ -232,7 +262,9 @@ uint64_t probe_hook(int i) {
                        (const void*)&r079280, (const void*)&rf7eb50, (const void*)&rf80550, (const void*)&rf7eaf0,
                        (const void*)&rf7e4c0, (const void*)&rf7fcd0, (const void*)&rf7ea20, (const void*)&rf81b70, (const void*)&rf81b60,
                        (const void*)&rf7e8d0, (const void*)&rf82b70, (const void*)&r057e60, (const void*)&rf7d730, (const void*)&rf82ae0,
-                       (const void*)&rf826c0, (const void*)&rf7fd40, (const void*)&rf83e80};
+                       (const void*)&rf826c0, (const void*)&rf7fd40, (const void*)&rf83e80,
+                       (const void*)&rf7e540, (const void*)&rf7e2e0, (const void*)&rf83530, (const void*)&rf841b0, (const void*)&rf81f80,
+                       (const void*)&rc2e290};
     return uint64_t(f[i]);
 }
 uint64_t probe_mem() { return uint64_t(g_mem); }
@@ -620,6 +652,10 @@ void probe_copy_shaders() {  // (globals +0x48, +0x50, +0x60)
     const uint64_t a = uint64_t(g_mem + 0x18900), b = uint64_t(g_mem + 0x18940), c = uint64_t(g_mem + 0x18980);
     std::memcpy(g_globals + 0x48, &a, 8), std::memcpy(g_globals + 0x50, &b, 8), std::memcpy(g_globals + 0x60, &c, 8);
     if (mix(891) % 3 == 0) std::memset(g_device + 0x1EF8, 0, 8);
+}
+void recon_resolve(void* device, void* s, void* d) {
+    d1::engine::gfx::resolve_depth(static_cast<d1::engine::gfx::GfxDevice*>(device), static_cast<const d1::engine::gfx::DepthTargetRegs*>(s),
+                                   static_cast<const d1::engine::gfx::DepthTargetRegs*>(d));
 }
 void recon_fullscreen(float u, float v, void* device, int32_t w, int32_t h) {
     d1::engine::gfx::draw_fullscreen(u, v, static_cast<d1::engine::gfx::GfxDevice*>(device), w, h);

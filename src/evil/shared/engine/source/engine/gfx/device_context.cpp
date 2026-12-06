@@ -1413,6 +1413,57 @@ D1_GAME_ABI void copy_texture(GfxDevice* device, const void* source, const Rende
 
 D1_FAITHFUL(007e0040, copy_texture);
 
+D1_GAME_ABI void resolve_depth(GfxDevice* device, const DepthTargetRegs* source, const DepthTargetRegs* dest) {
+    auto pitch_of = game_function<D1_GAME_ABI int32_t(const DepthTargetRegs*)>(0x00f7e540);
+    auto bytes_of = game_function<D1_GAME_ABI uint32_t(const DepthTargetRegs*)>(0x00f7e2e0);
+    auto stencil_addr = game_function<D1_GAME_ABI uint32_t(const DepthTargetRegs*)>(0x00079280);
+    // A T# over the source's surface, as 32-bit data (format 0xfac00a), and a color target over the destination.
+    uint8_t texture[32];
+    {
+        const int32_t p = pitch_of(source);
+        const uint32_t n = bytes_of(source);
+        const uint32_t w = uint32_t(p * 8 + 8);
+        const uint32_t h = n / uint32_t(pitch_of(source) * 8 + 8) >> 2;
+        game_function<D1_GAME_ABI void(void*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t)>(
+            0x00f83530)(texture, w, h, 1, 1, 0xFAC00A, 8, 0, 0);
+        game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f841b0)(texture, stencil_addr(source));
+    }
+    GfxContext* c = device->context;
+    uint8_t target[48];
+    {
+        const int32_t p = pitch_of(dest);
+        const uint32_t n = bytes_of(dest);
+        const uint32_t w = uint32_t(p * 8 + 8);
+        const uint32_t h = n / uint32_t(pitch_of(dest) * 8 + 8) >> 2;
+        game_function<D1_GAME_ABI void(void*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint64_t, uint64_t)>(
+            0x00f81f80)(target, w, h, 1, 0xFAC00A, 8, 0, 0, 0, 0);
+        game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00c2e290)(target, stencil_addr(dest));
+    }
+    game_function<D1_GAME_ABI void(GfxDevice*, const void*)>(0x007e0240)(device, target);  // bind_single_rt
+    uint8_t* g = reinterpret_cast<uint8_t*>(device->globals);
+    const VsWrapper* vs20;
+    const uint8_t* vs48;
+    const void* ps;
+    std::memcpy(&vs20, g + 0x20, 8);
+    std::memcpy(&vs48, g + 0x48, 8);
+    std::memcpy(&ps, g + 0x50, 8);
+    auto* cue = reinterpret_cast<uint8_t*>(c) + 0xC0;
+    game_function<D1_GAME_ABI void(void*, const void*, uint32_t, uint64_t)>(0x00f8b790)(cue, vs48 + 0x14, vs20->modifier,
+                                                                                      vs20->fetch_shader);
+    game_function<D1_GAME_ABI void(void*, const void*)>(0x00f8b8c0)(cue, ps);
+    set_textures_cue()(reinterpret_cast<uintptr_t>(cue), 1, 0, 1, texture);
+    set_prim()(c, 0x11);
+    pre_draw(c);
+    draw_auto()(c, 3);
+    post_draw(c);
+    game_function<D1_GAME_ABI void(GfxDevice*)>(0x007e0430)(device);  // restore_viewport_and_targets
+    const void* t0 = device->textures[1][0];
+    if (t0 == nullptr) t0 = image_global<const void*>(0x01a1f4b8);
+    set_textures_cue()(cue_of(device), 1, 0, 1, t0);
+}
+
+D1_FAITHFUL(007e08a0, resolve_depth);
+
 namespace {
 // SceVideoOutFlipStatus, the fields this reads.
 struct FlipStatus {

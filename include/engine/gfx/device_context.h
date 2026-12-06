@@ -391,6 +391,10 @@ D1_GAME_ABI bool decompress_target(GfxDevice* device, const RenderTargetRegs* ta
 // copy_texture (007e0040): copy source (as a texture) into a color target with a built-in draw, then wait.
 D1_GAME_ABI void copy_texture(GfxDevice* device, const void* source, const RenderTargetRegs* target);
 
+// resolve_depth (007e08a0): copy a depth target's data into another's surface, as 32-bit color, with a built-in
+// draw (no wait).
+D1_GAME_ABI void resolve_depth(GfxDevice* device, const DepthTargetRegs* source, const DepthTargetRegs* dest);
+
 // reset_device_state (007dc270): forget every cached binding and state (full: the register words and stencil
 // too) and, on a context, set the console context back to nothing bound.
 D1_GAME_ABI void reset_device_state(GfxDevice* device, uint8_t full);
