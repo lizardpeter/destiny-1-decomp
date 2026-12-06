@@ -230,11 +230,11 @@ state) is deleted.
    - The command buffer is begun by `cmdlist_begin` / `cmdlist_begin_inherit` (P0023: the list
      already starts there) and ended by `cmdlist_end`; `device_submit_queued` submits it.
    Progress measure: the Gnm calls d1-native turns into no-ops (59 in native_gfx.cpp's `kNoops`)
-   can all go once every engine function that calls them has an override. After the device layer,
-   draws and setters, 27 engine callers remain without faithful source, most of them the built-in
-   passes (`clear_depth_by_draw` `7df850`, `clear_color_targets` `7e2480`, `clear_depth_stencil`
-   `7e2760`, `decompress_target` `7e2000`, `copy_texture` `7e0040`, `draw_fullscreen` `7e2cb0`,
-   `resolve_depth` `7e08a0`, `copy_depth` `7e0ae0`, `set_viewport` `7dfac0`, `7e5590`).
+   can all go once every engine function that calls them has an override. Every one of those engine
+   callers now has faithful source with a replay test (tests/replay/verify_device_context.py, 5,000
+   cases per section): the device layer, draws, setters, the built-in passes (clears, copies,
+   resolves, decompress, compute fill and copy, occlusion queries, flush and wait) and the frame
+   begin and present. What remains is the overrides themselves.
    Deleted at the end: `capture`, `ng::Draw` records, `record_list`, `pre_pass`, `target_for`,
    the renderer lock on the draw path and the Gnm no-op table for the calls the overrides replace.
 4. **Synchronisation.** `gpu_flush_wait` (`007e03a0`), the waits after clears, copies and dispatches,
