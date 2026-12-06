@@ -157,11 +157,13 @@ struct DepthTargetRegs { uint32_t w[13]; };
 // The engine's graphics device (one per thread that records: the main one and four workers).
 struct GfxDevice {
     GfxGlobals* globals;      // +0x00
-    uint8_t unknown_08[0x1C];
-    uint8_t flag_24;          // +0x24 (from a saved state's +0x48)
-    uint8_t unknown_25;
-    uint8_t flag_26;          // +0x26 (from a saved state's +0x49)
-    uint8_t unknown_27[0x29];
+    uint8_t unknown_08[0x18];
+    float clear_depth;        // +0x20 the depth clear() clears to
+    uint8_t flag_24;          // +0x24 (from a saved state's +0x48; 0: depth reversed, clear() clears to 1 - depth)
+    uint8_t clear_stencil;    // +0x25 the stencil value clear() clears to
+    uint8_t flag_26;          // +0x26 draws on (from a saved state's +0x49)
+    uint8_t unknown_27[0x19];
+    alignas(16) float clear_color[4];  // +0x40 the color clear() clears to
     GfxContext* context;      // +0x50 the context recording now
     CmdListRecord* record;    // +0x58 the list being recorded
     GfxContext contexts[2];   // +0x60
@@ -199,7 +201,8 @@ struct GfxDevice {
                                   //   [2] blend control, [3] depth-stencil control, [4] stencil ops and
                                   //   masks, [5] stencil reference bytes
     uint32_t stencil_ref;         // +0x25e8 (set_stencil_ref)
-    uint8_t unknown_25ec[4];
+    uint8_t stencil_write_mask;   // +0x25ec (clear_depth_stencil's stencil write mask)
+    uint8_t unknown_25ed[3];
     uint32_t state_25f0;          // +0x25f0 (the constant engine's mode)
     uint8_t unknown_25f4[0xBC];
     DepthTargetRegs depth;        // +0x26b0
@@ -209,6 +212,8 @@ struct GfxDevice {
     uint32_t target_flags[4];     // +0x27c4
 };
 static_assert(offsetof(GfxDevice, context) == 0x50 && offsetof(GfxDevice, contexts) == 0x60);
+static_assert(offsetof(GfxDevice, clear_depth) == 0x20 && offsetof(GfxDevice, clear_color) == 0x40);
+static_assert(offsetof(GfxDevice, stencil_write_mask) == 0x25EC);
 static_assert(offsetof(GfxDevice, vs) == 0x1D28 && offsetof(GfxDevice, textures) == 0x1E78);
 static_assert(offsetof(GfxDevice, cache_1d48) == 0x1D48 && offsetof(GfxDevice, layout) == 0x1D60 && offsetof(GfxDevice, index_buffer) == 0x1D70);
 static_assert(offsetof(GfxDevice, stream_handle) == 0x1D78 && offsetof(GfxDevice, stream_offset) == 0x1DF8);
@@ -367,6 +372,13 @@ typedef float Color4 __attribute__((vector_size(16)));
 // clear_color_targets (007e2480): clear the color targets mask names (bits 2..5) to color: those a fast
 // clear does not take, with the built-in clear shaders over the whole target; the device's state after.
 D1_GAME_ABI void clear_color_targets(Color4 color, GfxDevice* device, uint32_t mask);
+
+// clear_depth_stencil (007e2760): clear depth (mask bit 6) to depth and stencil (bit 7, when the depth target
+// has stencil) to stencil, with a built-in full-target draw; the device's state after.
+D1_GAME_ABI void clear_depth_stencil(float depth, GfxDevice* device, uint32_t mask, uint8_t stencil);
+// clear (007e2a00): clear what mask names (bits 2..5 color targets 0..3, 6 depth, 7 stencil) to the device's
+// clear values.
+D1_GAME_ABI void clear(GfxDevice* device, uint32_t mask);
 
 // reset_device_state (007dc270): forget every cached binding and state (full: the register words and stencil
 // too) and, on a context, set the console context back to nothing bound.

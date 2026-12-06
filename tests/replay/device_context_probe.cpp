@@ -173,6 +173,10 @@ CTX1(rf80790, 96) CTX1(rf80640, 97) REG2(rf81ad0, 98) CTXF(rf808a0, 99) CTXF(rf8
 REG1(rf81b80, 102) REG1(rf81d90, 103) REG3(rf81e50, 104) REG3(rf81e70, 105) CTX1(rf7e840, 106) CTX1(rf7e9b0, 107)
 CTX1(rf806d0, 108)
 R uint32_t r7e2200(void* d, uint32_t m) { log({116, rel(d), m}); return uint32_t(mix(840, m)) & m; }
+R int r079280(const void* d) { log({117, rel(d)}); return int(mix(850) % 3); }
+R void rf7eb50(void* c, uint32_t v) { log({118, rel(c), v}); }
+R void rf80550(void* c, uint32_t v) { log({119, rel(c), v}); }
+R void rf7eaf0(void* c, float v) { log({120, rel(c), fbits(v)}); }
 R void rf81a70(uint32_t* r) { log({115, *r}); *r = *r * 5 + 3; }
 R void rf8b980(void* q, const void* cs) { log({109, rel(q), rel(cs)}); }
 R void rf8e680(void* q, void* c, void* b) { log({110, rel(q), rel(c), rel(b)}); }
@@ -211,7 +215,8 @@ uint64_t probe_hook(int i) {
                        (const void*)&rf80910, (const void*)&rf80830, (const void*)&rf81b80, (const void*)&rf81d90, (const void*)&rf81e50,
                        (const void*)&rf81e70, (const void*)&rf7e840, (const void*)&rf7e9b0, (const void*)&rf806d0,
                        (const void*)&rf8b980, (const void*)&rf8e680, (const void*)&rf7f4a0, (const void*)&rf81090, (const void*)&rf80e00,
-                       (const void*)&rf80f10, (const void*)&rf81a70, (const void*)&r7e2200};
+                       (const void*)&rf80f10, (const void*)&rf81a70, (const void*)&r7e2200,
+                       (const void*)&r079280, (const void*)&rf7eb50, (const void*)&rf80550, (const void*)&rf7eaf0};
     return uint64_t(f[i]);
 }
 uint64_t probe_mem() { return uint64_t(g_mem); }
@@ -571,6 +576,19 @@ void probe_set_clear_entry(uint64_t e) { g_clear_entry = e; }
 void orig_clear(float r, float g, float b, float a, void* device, uint32_t mask) {
     d1::engine::gfx::Color4 c = {r, g, b, a};
     reinterpret_cast<void(D1_GAME_ABI*)(d1::engine::gfx::Color4, void*, uint32_t)>(g_clear_entry)(c, device, mask);
+}
+void recon_cds(float depth, void* device, uint32_t mask, uint32_t st) {
+    d1::engine::gfx::clear_depth_stencil(depth, static_cast<d1::engine::gfx::GfxDevice*>(device), mask, uint8_t(st));
+}
+void recon_cleardev(void* device, uint32_t mask) { d1::engine::gfx::clear(static_cast<d1::engine::gfx::GfxDevice*>(device), mask); }
+void probe_clear_values(uint64_t seed) {  // (the device's clear color, depth, stencil, reversed-depth flag)
+    float col[4] = {float(mix(860, seed) % 4) / 4.f, 1.f, 0.f, 0.5f};
+    std::memcpy(g_device + 0x40, col, 16);
+    const float d = float(mix(861, seed) % 5) / 4.f;
+    std::memcpy(g_device + 0x20, &d, 4);
+    g_device[0x25] = uint8_t(mix(862, seed));
+    g_device[0x24] = uint8_t(mix(863, seed) & 1);
+    g_device[0x25EC] = uint8_t(mix(864, seed));
 }
 void recon_fullscreen(float u, float v, void* device, int32_t w, int32_t h) {
     d1::engine::gfx::draw_fullscreen(u, v, static_cast<d1::engine::gfx::GfxDevice*>(device), w, h);
