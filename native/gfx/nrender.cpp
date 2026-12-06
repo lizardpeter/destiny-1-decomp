@@ -481,7 +481,8 @@ struct Pipeline {
     // Built on a compile thread (pipeline_resolve queues it): draws use it once `ready` is set.
     enum : uint8_t { Pending, Ready, Failed };
     std::atomic<uint8_t> status{Pending};
-    VkPipeline pipeline = VK_NULL_HANDLE;
+    // the fast-linked pipeline, replaced by the link-time-optimised one once that is built (both stay alive)
+    std::atomic<VkPipeline> pipeline{VK_NULL_HANDLE};
     bool ready() const { return status.load(std::memory_order_acquire) == Ready; }
     // Whoever claims a pending pipeline builds it: a compile thread (warm-up, ahead of the draws) or the
     // draw that needs it now, which never waits for the queue. `job` is the create call (Renderer::PipelineJob).
@@ -824,6 +825,7 @@ struct Renderer {
         uint32_t raw_pass_w=0,raw_pass_h=0;
         float raw_znear=0,raw_zfar=0,raw_zk=0;
         uint32_t raw_state=0,raw_stencil_ref=0;
+        uint64_t dyn_key = 0;  // render state + depth/stencil presence the dynamic depth/raster state was set for
         uint32_t sref = 0, cmask = 0, wmask = 0;
         float bias[2]{};
         VkBuffer ib = VK_NULL_HANDLE;
@@ -1494,6 +1496,14 @@ struct Renderer {
     Pipeline* draw_pipeline(const Draw& dr, Image* const* colors, Image* depth, uint64_t key);
     bool pipeline_now(Pipeline* p);
     void build_pipeline(PipelineJob& j);
+    // Pipeline libraries (VK_EXT_graphics_pipeline_library): each part built once per key, by whichever
+    // thread needs it first (others wait for that build).
+    struct Lib { std::mutex m; VkPipeline p = VK_NULL_HANDLE; bool done = false; };
+    std::mutex libs_m;
+    std::unordered_map<uint64_t, std::unique_ptr<Lib>> libs;
+    std::atomic<uint64_t> libs_built{0}, t_libs{0}, links{0}, t_link{0}, optimised{0}, t_optimise{0};
+    VkPipeline library(uint64_t key, const std::function<VkPipeline()>& make);
+    VkResult link_pipeline(PipelineJob& j, VkPipeline& out);
     void memo_put(uint64_t key, Pipeline* p);
     std::mutex compile_m;
     std::condition_variable compile_cv;
@@ -3866,6 +3876,8 @@ struct Renderer::PipelineJob {
     const Shader* vs_shader = nullptr;
     const Shader* ps_shader = nullptr;
     uint32_t prim = 0, ncolor = 0;
+    VkPipeline libs[4]{};   // vertex input, pre-rasterization, fragment shader, fragment output
+    bool optimise = false;  // the second pass: the link-time-optimised pipeline from the same libraries
 };
 
 Pipeline* Renderer::pipeline_resolve(const Draw& dr, Image* const* colors, Image* depth) {
@@ -4113,9 +4125,129 @@ void Renderer::compile_thread() {
             j = std::move(compile_queue.front());
             compile_queue.pop_front();
         }
-        if (j->p->claimed.exchange(true, std::memory_order_acq_rel)) continue;  // a draw built it (and counted it)
+        if (!j->optimise && j->p->claimed.exchange(true, std::memory_order_acq_rel)) continue;  // a draw built it (and counted it)
         build_pipeline(*j);
     }
+}
+
+VkPipeline Renderer::library(uint64_t key, const std::function<VkPipeline()>& make) {
+    Lib* l;
+    {
+        std::lock_guard lk(libs_m);
+        auto& e = libs[key];
+        if (!e) e = std::make_unique<Lib>();
+        l = e.get();
+    }
+    std::lock_guard lk(l->m);
+    if (!l->done) {
+        const auto t0 = std::chrono::steady_clock::now();
+        l->p = make();
+        t_libs += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+        ++libs_built;
+        l->done = true;
+    }
+    return l->p;
+}
+
+// The four parts of a pipeline, each a library keyed by only what it depends on, linked into the pipeline.
+// Render state other than blending is dynamic (set per draw), so it does not create parts.
+VkResult Renderer::link_pipeline(PipelineJob& j, VkPipeline& out) {
+    auto lib_ci = [&](VkGraphicsPipelineLibraryFlagsEXT part, VkGraphicsPipelineLibraryCreateInfoEXT& li,
+                      VkGraphicsPipelineCreateInfo& g, const void* next) {
+        li = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT};
+        li.pNext = next;
+        li.flags = part;
+        g = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+        g.pNext = &li;
+        g.flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR | VK_PIPELINE_CREATE_RETAIN_LINK_TIME_OPTIMIZATION_INFO_BIT_EXT;
+        g.layout = pipe_layout;
+    };
+    auto create = [&](const VkGraphicsPipelineCreateInfo& g) {
+        VkPipeline p = VK_NULL_HANDLE;
+        if (vkCreateGraphicsPipelines(ctx.device, pcache, 1, &g, nullptr, &p) != VK_SUCCESS) return VkPipeline(VK_NULL_HANDLE);
+        return p;
+    };
+    if (!j.libs[0]) {  // vertex input: bindings, attributes, topology
+        uint64_t k = mix(0x5649, hash_bytes(j.vbind.data(), j.vbind.size() * sizeof(j.vbind[0])));
+        k = mix(mix(k, hash_bytes(j.vattr.data(), j.vattr.size() * sizeof(j.vattr[0]))), uint64_t(j.ia.topology) << 1 | j.ia.primitiveRestartEnable);
+        j.libs[0] = library(k, [&] {
+            VkGraphicsPipelineLibraryCreateInfoEXT li;
+            VkGraphicsPipelineCreateInfo g;
+            lib_ci(VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT, li, g, nullptr);
+            g.pVertexInputState = &j.vi;
+            g.pInputAssemblyState = &j.ia;
+            return create(g);
+        });
+    }
+    if (!j.libs[1]) {  // pre-rasterization: the vertex shader (and the rect-list geometry shader)
+        const VkShaderModule gs = j.nstages > 1 && j.stages[j.nstages - 1].stage == VK_SHADER_STAGE_GEOMETRY_BIT ? j.stages[j.nstages - 1].module : VK_NULL_HANDLE;
+        const uint64_t k = mix(mix(0x5052, uint64_t(j.stages[0].module)), uint64_t(gs));
+        j.libs[1] = library(k, [&] {
+            static const VkDynamicState d[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_BIAS,
+                                               VK_DYNAMIC_STATE_CULL_MODE, VK_DYNAMIC_STATE_FRONT_FACE, VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE};
+            VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+            dy.dynamicStateCount = 6, dy.pDynamicStates = d;
+            VkPipelineShaderStageCreateInfo st2[2] = {j.stages[0]};
+            uint32_t n = 1;
+            if (gs) st2[n++] = j.stages[j.nstages - 1];
+            VkGraphicsPipelineLibraryCreateInfoEXT li;
+            VkGraphicsPipelineCreateInfo g;
+            lib_ci(VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT, li, g, nullptr);
+            g.stageCount = n, g.pStages = st2;
+            g.pViewportState = &j.vp;
+            g.pRasterizationState = &j.rs;
+            g.pDynamicState = &dy;
+            return create(g);
+        });
+    }
+    if (!j.libs[2]) {  // fragment shader (none for depth-only draws), with the target formats it runs on
+        const bool has_ps = j.nstages > 1 && j.stages[1].stage == VK_SHADER_STAGE_FRAGMENT_BIT;
+        uint64_t k = mix(0x4653, has_ps ? uint64_t(j.stages[1].module) : 0);
+        k = mix(mix(k, hash_bytes(j.cfmt, sizeof j.cfmt)), uint64_t(j.rci.depthAttachmentFormat) << 32 | j.rci.stencilAttachmentFormat);
+        k = mix(k, j.rci.colorAttachmentCount);
+        j.libs[2] = library(k, [&] {
+            static const VkDynamicState d[] = {VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
+                                               VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,
+                                               VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP,
+                                               VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE, VK_DYNAMIC_STATE_STENCIL_OP};
+            VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+            dy.dynamicStateCount = 8, dy.pDynamicStates = d;
+            VkGraphicsPipelineLibraryCreateInfoEXT li;
+            VkGraphicsPipelineCreateInfo g;
+            lib_ci(VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT, li, g, &j.rci);
+            if (has_ps) g.stageCount = 1, g.pStages = &j.stages[1];
+            g.pDepthStencilState = &j.ds;
+            g.pMultisampleState = &j.ms;
+            g.pDynamicState = &dy;
+            return create(g);
+        });
+    }
+    if (!j.libs[3]) {  // fragment output: target formats and blending
+        uint64_t k = mix(0x464F, hash_bytes(j.cfmt, sizeof j.cfmt));
+        k = mix(mix(k, hash_bytes(j.cb, sizeof(j.cb[0]) * j.cbs.attachmentCount)), uint64_t(j.rci.depthAttachmentFormat) << 32 | j.rci.stencilAttachmentFormat);
+        k = mix(k, j.rci.colorAttachmentCount);
+        j.libs[3] = library(k, [&] {
+            VkGraphicsPipelineLibraryCreateInfoEXT li;
+            VkGraphicsPipelineCreateInfo g;
+            lib_ci(VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT, li, g, &j.rci);
+            g.pColorBlendState = &j.cbs;
+            g.pMultisampleState = &j.ms;
+            return create(g);
+        });
+    }
+    for (VkPipeline l : j.libs)
+        if (!l) return VK_ERROR_INITIALIZATION_FAILED;
+    VkPipelineLibraryCreateInfoKHR lk{VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR};
+    lk.libraryCount = 4, lk.pLibraries = j.libs;
+    VkGraphicsPipelineCreateInfo g{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &lk};
+    g.flags = j.optimise ? VK_PIPELINE_CREATE_LINK_TIME_OPTIMIZATION_BIT_EXT : 0;
+    g.layout = pipe_layout;
+    const auto t0 = std::chrono::steady_clock::now();
+    const VkResult r = vkCreateGraphicsPipelines(ctx.device, pcache, 1, &g, nullptr, &out);
+    const uint64_t ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+    if (j.optimise) ++optimised, t_optimise += ns;
+    else ++links, t_link += ns;
+    return r;
 }
 
 void Renderer::build_pipeline(PipelineJob& jr) {
@@ -4144,8 +4276,12 @@ void Renderer::build_pipeline(PipelineJob& jr) {
         j->gci.pDynamicState = &j->dy;
         VkPipeline pipe = VK_NULL_HANDLE;
         const auto build0 = std::chrono::steady_clock::now();
-        const VkResult r = vkCreateGraphicsPipelines(ctx.device, pcache, 1, &j->gci, nullptr, &pipe);
+        const VkResult r = link_pipeline(*j, pipe);
         st.t_pipeline_build += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - build0).count());
+        if (j->optimise) {  // the optimised build replaces the fast-linked pipeline (or is dropped on failure)
+            if (r == VK_SUCCESS) j->p->pipeline.store(pipe, std::memory_order_release);
+            return;
+        }
         if (r != VK_SUCCESS) {
             static std::atomic<int> logged{0};
             if (logged++ < 20)
@@ -4165,8 +4301,15 @@ void Renderer::build_pipeline(PipelineJob& jr) {
             }
             j->p->status.store(Pipeline::Failed, std::memory_order_release);
         } else {
-            j->p->pipeline = pipe;
+            j->p->pipeline.store(pipe, std::memory_order_release);
             j->p->status.store(Pipeline::Ready, std::memory_order_release);
+            {  // then the optimised one, in the background (lowest priority: the end of the queue)
+                auto opt_job = std::make_shared<PipelineJob>(*j);
+                opt_job->optimise = true;
+                std::lock_guard qk(compile_m);
+                compile_queue.push_back(std::move(opt_job));
+            }
+            compile_cv.notify_one();
             std::lock_guard lk(pipe_m);  // remember the spec for the next run's warm-up
             pipelines_built.fetch_add(1, std::memory_order_relaxed);
             const uint64_t sh = hash_bytes(&j->spec, sizeof j->spec);
@@ -5283,8 +5426,8 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
     }
 
     // 5. State-diffed command emission
-    if (!ds.valid || ds.pipe != p->pipeline)
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p->pipeline), ds.pipe = p->pipeline;
+    if (const VkPipeline pp = p->pipeline.load(std::memory_order_acquire); !ds.valid || ds.pipe != pp)
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pp), ds.pipe = pp;
     if (push_dirty)
         vkCmdPushConstants(cmd, pipe_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 8, ds.stage_table_dword);
     stage_commit.committed=true;
@@ -5330,6 +5473,23 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
     std::memcpy(ds.raw_vp,dr.vp,sizeof dr.vp);
     ds.raw_pass_w=rc().pass_w;ds.raw_pass_h=rc().pass_h;
     ds.raw_znear=dr.znear;ds.raw_zfar=dr.zfar;ds.raw_zk=dr.zk;
+    }
+    if (const uint64_t dkey = uint64_t(dr.state) << 2 | (depth ? 1 : 0) | (depth && depth->stencil ? 2 : 0);
+        !ds.valid || ds.dyn_key != dkey) {
+        // the render state that pipelines leave dynamic (VK_EXT_graphics_pipeline_library parts)
+        const RenderState& rsd = render_state_of(dr.state);
+        vkCmdSetCullMode(cmd, opt.no_cull ? VK_CULL_MODE_NONE : VkCullModeFlags(rsd.cull));
+        vkCmdSetFrontFace(cmd, VkFrontFace(rsd.front_face));
+        vkCmdSetDepthBiasEnable(cmd, rsd.depth_bias);
+        vkCmdSetDepthTestEnable(cmd, depth && rsd.depth_test);
+        vkCmdSetDepthWriteEnable(cmd, depth && rsd.depth_write);
+        vkCmdSetDepthCompareOp(cmd, VkCompareOp(rsd.depth_compare));
+        vkCmdSetStencilTestEnable(cmd, depth && depth->stencil && rsd.stencil_test);
+        vkCmdSetStencilOp(cmd, VK_STENCIL_FACE_FRONT_BIT, VkStencilOp(rsd.front.fail), VkStencilOp(rsd.front.pass),
+                          VkStencilOp(rsd.front.depth_fail), VkCompareOp(rsd.front.compare));
+        vkCmdSetStencilOp(cmd, VK_STENCIL_FACE_BACK_BIT, VkStencilOp(rsd.back.fail), VkStencilOp(rsd.back.pass),
+                          VkStencilOp(rsd.back.depth_fail), VkCompareOp(rsd.back.compare));
+        ds.dyn_key = dkey;
     }
     if(!ds.valid||ds.raw_state!=dr.state||ds.raw_stencil_ref!=dr.stencil_ref){
         uint32_t sref, swm;
@@ -7772,6 +7932,9 @@ void print_stats() {
         (unsigned long long)g->shader_miss_key, (unsigned long long)g->shader_miss_variant,
         (unsigned long long)g->shader_miss_code, (unsigned long long)g->shader_miss_uncacheable,
         (unsigned long long)g->shader_disk_hits, double(s.t_pipeline_build.load()) / 1e6, g->compiles_queued.load());
+    log("native renderer: pipeline parts: %llu libraries (%.1f ms), %llu fast links (%.1f ms), %llu optimised (%.1f ms)",
+        (unsigned long long)g->libs_built.load(), double(g->t_libs.load()) / 1e6, (unsigned long long)g->links.load(),
+        double(g->t_link.load()) / 1e6, (unsigned long long)g->optimised.load(), double(g->t_optimise.load()) / 1e6);
 }
 
 }  // namespace d1::ng

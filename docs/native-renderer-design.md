@@ -403,3 +403,26 @@ to translate. Pipeline builds are what remains slow headless: lavapipe builds on
 pipeline cache (its `native_pipelines.bin` is 32 bytes). On the user's Arc they take about 0.5 ms each.
 With draws no longer skipped, a headless run in Earth Patrol skips 0 draws.
 
+## Pipelines from parts (VK_EXT_graphics_pipeline_library)
+
+The user's Arc log (test-57) showed the remaining hitches were Intel's driver compiling pipelines: 100-350 ms
+for one pipeline that met a shader for the first time, and 20-30 ms for one that only changed render state,
+because every pipeline was a full compile of both shaders. test-58 logged the driver's support: graphics
+pipeline library with fast linking, extended dynamic state 3, driver 101.9175.
+
+- Graphics pipeline libraries are now **required** (like `VK_EXT_external_memory_host`); lavapipe, Intel,
+  NVIDIA and AMD drivers have them.
+- A pipeline is four libraries, each keyed by only what it depends on and built once by whichever thread needs
+  it first (`library`, others wait for that build):
+  vertex input (bindings, attributes, topology), pre-rasterization (the vertex shader, and the rect-list
+  geometry shader), fragment shader (the pixel shader, or none, with the target formats), fragment output
+  (target formats and blending). `link_pipeline` fast-links them (no link-time optimisation); the
+  optimised pipeline from the same libraries is then built at the end of the compile queue and replaces it
+  (`Pipeline::pipeline` is atomic; both stay alive).
+- Cull mode, front face, depth bias enable, depth test/write/compare and stencil test/ops are dynamic, set
+  per draw from the render state (`DrawState::dyn_key`), so they no longer make new shader compiles.
+- Log line: `pipeline parts: N libraries (ms), N fast links (ms), N optimised (ms)`.
+
+Measured headless (lavapipe, Earth Patrol, empty caches): 654 pipelines from 716 libraries (4.6 s, all the
+shader compiling), 654 fast links in 3.5 ms total, 0 skipped draws, frames visually unchanged.
+

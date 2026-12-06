@@ -238,6 +238,23 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
     dev_exts.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
     ctx.external_memory_host = true;
 
+    // Pipelines are built in parts: each shader stage is compiled once into a library and the parts are
+    // linked per state (fast), with the optimised pipeline built in the background.
+    VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT gpl_q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT};
+    {
+        VkPhysicalDeviceFeatures2 q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &gpl_q};
+        vkGetPhysicalDeviceFeatures2(pick, &q);
+    }
+    if (!gpl_q.graphicsPipelineLibrary || !has_extension(exts, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME) ||
+        !has_extension(exts, VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME))
+        return fail("%s lacks the Vulkan extension VK_EXT_graphics_pipeline_library", ctx.name);
+    dev_exts.push_back(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME);
+    dev_exts.push_back(VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME);
+    VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT gpl_e{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT};
+    gpl_e.graphicsPipelineLibrary = VK_TRUE;
+    gpl_e.pNext = e14.pNext;
+    e14.pNext = &gpl_e;
+
     // one graphics + compute queue
     vkGetPhysicalDeviceQueueFamilyProperties(pick, &n, nullptr);
     std::vector<VkQueueFamilyProperties> fams(n);
