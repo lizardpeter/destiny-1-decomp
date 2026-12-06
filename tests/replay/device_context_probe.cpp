@@ -227,7 +227,7 @@ uint64_t probe_case_inherit(uint64_t seed) {
     if (mix(508) % 2) std::memcpy(sv + 0x3C, d + 0x25C8, 8);
     else putf(sv + 0x3C, float(mix(509) % 10) / 10.f), putf(sv + 0x40, 1.f);
     if (mix(510) % 7 == 0) put32(sv + 0x3C, 0x7FC00000);  // NaN
-    // the constant engine's table, count and mode
+    // the shaders (VS wrapper, PS) and the primitive-setup mode
     const uint64_t tables[] = {0, 1, uint64_t(g_mem + 0x18000), uint64_t(g_mem + 0x18100)};
     uint64_t table = tables[mix(511) % 4];
     if (mix(512) % 3 == 0) std::memcpy(&table, d + 0x1D28, 8);
@@ -349,6 +349,18 @@ void probe_case_draw(uint64_t seed) {
     uint8_t* q = g_mem + 0x18200;
     const uint64_t qp = uint64_t(q);
     std::memcpy(g_globals, &qp, 8);
+}
+// For set_vs / set_ps: the shader to bind (null, the one bound, or a VS wrapper / PS in probe memory).
+uint64_t probe_case_shader(uint64_t seed, uint32_t vs) {
+    probe_case_restore(seed);
+    const uint64_t s = mix(760) % 4 == 0 ? 0 : uint64_t(g_mem + 0x18800 + (mix(761) % 4) * 0x40);
+    if (mix(762) % 3 == 0) std::memcpy(g_device + (vs ? 0x1D28 : 0x1D30), &s, 8);
+    return s;
+}
+void recon_shader(void* device, uint32_t vs, void* s) {
+    auto* d = static_cast<d1::engine::gfx::GfxDevice*>(device);
+    if (vs) d1::engine::gfx::set_vs(d, static_cast<const d1::engine::gfx::VsWrapper*>(s));
+    else d1::engine::gfx::set_ps(d, s);
 }
 uint32_t probe_calls(uint32_t code) { return g_calls[code]; }
 uint64_t probe_labels() { return uint64_t(g_labels); }

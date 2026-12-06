@@ -194,7 +194,7 @@ D1_GAME_ABI void cmdlist_begin_inherit(GfxDevice* device, CmdListRecord* record,
         }
     }
 
-    // The constant engine's state.
+    // The shaders and the constant engine's state.
     Ctx* c0 = device->context;
     uintptr_t cue = 0xC0;  // (no context: the original goes on with this address)
     if (c0 != nullptr) {
@@ -204,32 +204,25 @@ D1_GAME_ABI void cmdlist_begin_inherit(GfxDevice* device, CmdListRecord* record,
         game_function<D1_GAME_ABI void(Ctx*, uint32_t)>(0x00f7f7e0)(c0, 0);
         cue = reinterpret_cast<uintptr_t>(c0) + 0xC0;
         game_function<D1_GAME_ABI void(uintptr_t, uint32_t, uint32_t, uint32_t, uint32_t)>(0x00f8b500)(cue, 2, 0, 1, 0);
-        auto set_count = game_function<D1_GAME_ABI void(uintptr_t, uint64_t)>(0x00f8b8c0);
-        uint64_t count = saved->cue_count;
-        if (device->cue_count != count) {
-            set_count(reinterpret_cast<uintptr_t>(device->context) + 0xC0, count);
-            device->cue_count = count;
-            count = saved->cue_count;
+        auto bind_ps = game_function<D1_GAME_ABI void(uintptr_t, const void*)>(0x00f8b8c0);
+        const void* ps = saved->ps;
+        if (device->ps != ps) {
+            bind_ps(reinterpret_cast<uintptr_t>(device->context) + 0xC0, ps);
+            device->ps = ps;
+            ps = saved->ps;
         }
-        if (count < 2) set_count(cue, 0);
-        auto set_table = game_function<D1_GAME_ABI void(uintptr_t, const uint8_t*, uint32_t, uint64_t)>(0x00f8b790);
-        const uint8_t* table = saved->cue_table;
-        if (device->cue_table != table) {
+        if (reinterpret_cast<uintptr_t>(ps) < 2) bind_ps(cue, nullptr);
+        auto bind_vs = game_function<D1_GAME_ABI void(uintptr_t, const void*, uint32_t, uint64_t)>(0x00f8b790);
+        const VsWrapper* vs = saved->vs;
+        if (device->vs != vs) {
             const uintptr_t to = reinterpret_cast<uintptr_t>(device->context) + 0xC0;
-            if (table == nullptr) {
-                set_table(to, nullptr, 0, 0);
-            } else {
-                uint32_t n;
-                uint64_t q;
-                std::memcpy(&n, table, 4);
-                std::memcpy(&q, table + 8, 8);
-                set_table(to, table + 0x14, n, q);
-            }
-            device->cue_table = table;
-            table = saved->cue_table;
+            if (vs == nullptr) bind_vs(to, nullptr, 0, 0);
+            else bind_vs(to, vs->gnm_vs, vs->modifier, vs->fetch_shader);
+            device->vs = vs;
+            vs = saved->vs;
         }
-        // (1 counts as none here but is read above when it differs from the device's: B0012)
-        if (reinterpret_cast<uintptr_t>(table) < 2) set_table(cue, nullptr, 0, 0);
+        // (1 counts as none here, but is read above when it differs from the device's: B0012)
+        if (reinterpret_cast<uintptr_t>(vs) < 2) bind_vs(cue, nullptr, 0, 0);
         auto set_mode = game_function<D1_GAME_ABI void(Ctx*, uint32_t)>(0x00f7fe20);
         uint32_t* mode_slot = reinterpret_cast<uint32_t*>(reinterpret_cast<uint8_t*>(c0) + 0x3A8);
         *mode_slot = device->state_25f0;
@@ -475,8 +468,8 @@ D1_GAME_ABI void restore_viewport_and_targets(GfxDevice* device) {
     for (uint32_t i = 0; i < 5; i++) set_target(c, i, &device->targets[i]);
     game_function<D1_GAME_ABI void(GfxContext*, const DepthTargetRegs*)>(0x00f7eec0)(c, &device->depth);
     const uintptr_t cue = reinterpret_cast<uintptr_t>(c) + 0xC0;
-    device->cue_table = reinterpret_cast<const void*>(uintptr_t(1));  // (1: none set; B0012)
-    device->cue_count = 1;
+    device->vs = reinterpret_cast<const VsWrapper*>(uintptr_t(1));  // (1: none, so the next set_vs / set_ps binds; B0012)
+    device->ps = reinterpret_cast<const void*>(uintptr_t(1));
     game_function<D1_GAME_ABI void(uintptr_t, const uint8_t*, uint32_t, uint64_t)>(0x00f8b790)(cue, nullptr, 0, 0);
     game_function<D1_GAME_ABI void(uintptr_t, uint64_t)>(0x00f8b8c0)(cue, 0);
     const uint32_t mode = device->state_25f0;
@@ -486,6 +479,26 @@ D1_GAME_ABI void restore_viewport_and_targets(GfxDevice* device) {
 }
 
 D1_FAITHFUL(007e0430, restore_viewport_and_targets);
+
+D1_GAME_ABI void set_ps(GfxDevice* device, const void* ps) {
+    if (device->ps == ps) return;
+    game_function<D1_GAME_ABI void(uintptr_t, const void*)>(0x00f8b8c0)(reinterpret_cast<uintptr_t>(device->context) + 0xC0,
+                                                                         ps == nullptr ? nullptr : ps);
+    device->ps = ps;
+}
+
+D1_FAITHFUL(007de7b0, set_ps);
+
+D1_GAME_ABI void set_vs(GfxDevice* device, const VsWrapper* vs) {
+    if (device->vs == vs) return;
+    auto bind_vs = game_function<D1_GAME_ABI void(uintptr_t, const void*, uint32_t, uint64_t)>(0x00f8b790);
+    const uintptr_t to = reinterpret_cast<uintptr_t>(device->context) + 0xC0;
+    if (vs == nullptr) bind_vs(to, nullptr, 0, 0);
+    else bind_vs(to, vs->gnm_vs, vs->modifier, vs->fetch_shader);
+    device->vs = vs;
+}
+
+D1_FAITHFUL(007de800, set_vs);
 
 namespace {
 uint32_t prim_type(uint32_t prim) {

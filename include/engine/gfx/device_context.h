@@ -110,6 +110,17 @@ static_assert(offsetof(GfxContext, dcb_cursor) == 0x10 && offsetof(GfxContext, c
 static_assert(offsetof(GfxContext, view_data) == 0xC8 && offsetof(GfxContext, cached_d0) == 0xD0 && offsetof(GfxContext, cached_fa) == 0xFA);
 static_assert(offsetof(GfxContext, cached_1c5) == 0x1C5 && offsetof(GfxContext, cached_1cb) == 0x1CB);
 
+// The engine's vertex shader as set_vs takes it (name made up): the shader modifier, the fetch shader's
+// address and the Gnm VsShader.
+struct VsWrapper {
+    uint32_t modifier;            // +0x00
+    uint8_t unknown_04[4];
+    uint64_t fetch_shader;        // +0x08
+    uint8_t unknown_10[4];
+    uint8_t gnm_vs[1];            // +0x14 (a Gnm VsShader)
+};
+static_assert(offsetof(VsWrapper, fetch_shader) == 8 && offsetof(VsWrapper, gnm_vs) == 0x14);
+
 // A Gnm render target (11 dwords) and depth render target (13 dwords) as the device caches them.
 struct RenderTargetRegs { uint32_t w[11]; };
 struct DepthTargetRegs { uint32_t w[13]; };
@@ -126,8 +137,8 @@ struct GfxDevice {
     CmdListRecord* record;    // +0x58 the list being recorded
     GfxContext contexts[2];   // +0x60
     uint8_t unknown_1d20[8];
-    const void* cue_table;    // +0x1d28 the constant engine's table last set (none: null)
-    uint64_t cue_count;       // +0x1d30 and its count
+    const VsWrapper* vs;      // +0x1d28 the vertex shader last set (set_vs; 1: none, to force the next)
+    const void* ps;           // +0x1d30 the pixel shader (a Gnm PsShader) last set (set_ps; 1 the same)
     uint8_t unknown_1d38[0x28];
     const uint32_t* inline_layout;  // +0x1d60 the vertex layout draw_inline builds its buffers from
     uint32_t cache_1d68;          // +0x1d68 (draw_inline: -1)
@@ -162,7 +173,7 @@ struct GfxDevice {
     uint32_t target_flags[4];     // +0x27c4
 };
 static_assert(offsetof(GfxDevice, context) == 0x50 && offsetof(GfxDevice, contexts) == 0x60);
-static_assert(offsetof(GfxDevice, cue_table) == 0x1D28 && offsetof(GfxDevice, samplers) == 0x1E78);
+static_assert(offsetof(GfxDevice, vs) == 0x1D28 && offsetof(GfxDevice, samplers) == 0x1E78);
 static_assert(offsetof(GfxDevice, inline_layout) == 0x1D60 && offsetof(GfxDevice, index_buffer) == 0x1D70);
 static_assert(offsetof(GfxDevice, cache_1df8) == 0x1DF8);
 static_assert(offsetof(GfxDevice, textures) == 0x21F8 && offsetof(GfxDevice, viewport_xywh) == 0x2578);
@@ -207,8 +218,8 @@ struct SavedDeviceState {
     uint32_t target_flags[4];     // +0x128
     uint8_t unknown_138[4];
     DepthTargetRegs depth;        // +0x13c
-    const uint8_t* cue_table;     // +0x170
-    uint64_t cue_count;           // +0x178
+    const VsWrapper* vs;          // +0x170 the shaders bound
+    const void* ps;               // +0x178
     uint32_t state_180, state_184;// +0x180
     uint32_t state_188[6];        // +0x188
     uint32_t cue_mode;            // +0x1a0
@@ -223,7 +234,7 @@ struct SavedDeviceState {
     uint8_t view_data[8];         // +0x2338 (its address becomes the context's view_data)
 };
 static_assert(offsetof(SavedDeviceState, targets) == 0x4C && offsetof(SavedDeviceState, target_flags) == 0x128);
-static_assert(offsetof(SavedDeviceState, depth) == 0x13C && offsetof(SavedDeviceState, cue_table) == 0x170);
+static_assert(offsetof(SavedDeviceState, depth) == 0x13C && offsetof(SavedDeviceState, vs) == 0x170);
 static_assert(offsetof(SavedDeviceState, state_188) == 0x188 && offsetof(SavedDeviceState, cue_mode) == 0x1A0);
 static_assert(offsetof(SavedDeviceState, texture_set) == 0x8A4 && offsetof(SavedDeviceState, samplers) == 0x914);
 static_assert(offsetof(SavedDeviceState, sampler_set) == 0x1714 && offsetof(SavedDeviceState, context_index) == 0x1784);
@@ -260,6 +271,11 @@ D1_GAME_ABI void bind_single_rt(GfxDevice* device, const RenderTargetRegs* targe
 // restore_viewport_and_targets (007e0430): set the device's cached viewport, blend preset, blend and depth
 // controls, five color targets and depth target on its context again, and the constant engine's state.
 D1_GAME_ABI void restore_viewport_and_targets(GfxDevice* device);
+
+// set_ps (007de7b0) and set_vs (007de800): bind a shader on the context's constant engine when it differs
+// from the one the device last bound.
+D1_GAME_ABI void set_ps(GfxDevice* device, const void* ps);
+D1_GAME_ABI void set_vs(GfxDevice* device, const VsWrapper* vs);
 
 // The draws (each sets the primitive type through the table at 015d13c0, wraps the draw in the constant
 // engine's pre- and post-draw, and draws nothing while the device's draw flag, +0x26, is clear):

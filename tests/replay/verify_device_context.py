@@ -18,7 +18,8 @@ FUNCTIONS = [("ps4-0133", "007dcce0", "cmdlist_begin"), ("ps4-0133", "007dcec0",
              ("ps4-0133", "007dfd10", "set_render_targets"), ("ps4-0133", "007e0240", "bind_single_rt"),
              ("ps4-0133", "007e0430", "restore_viewport_and_targets"), ("ps4-0133", "007e15d0", "draw_indexed"),
              ("ps4-0133", "007e16a0", "draw_indexed_instanced"), ("ps4-0133", "007e1710", "draw_instanced"),
-             ("ps4-0133", "007e17c0", "draw"), ("ps4-0133", "007e1840", "draw_quads"), ("ps4-0133", "007e1960", "draw_inline")]
+             ("ps4-0133", "007e17c0", "draw"), ("ps4-0133", "007e1840", "draw_quads"), ("ps4-0133", "007e1960", "draw_inline"),
+             ("ps4-0133", "007de7b0", "set_ps"), ("ps4-0133", "007de800", "set_vs")]
 TARGET_HOOKS = [0xf82b00, 0xf7d980, 0xf7d780, 0xf7e440, 0x7dfac0,  # (after SUBMIT_HOOK in the probe's table)
                 0x992780, 0xf81d60, 0xf81ec0, 0xf81b40, 0xf81b30, 0xf7e950, 0xf819f0, 0xf7e7c0, 0xf7e740, 0x263ef0,
                 0xf82690, 0xf8f4b0,
@@ -50,6 +51,9 @@ def main(eboot):
         lib.recon_single.argtypes = [C.c_void_p, C.c_void_p]
         lib.recon_restore.argtypes = [C.c_void_p]
         lib.probe_case_draw.argtypes = [C.c_uint64]
+        lib.probe_case_shader.argtypes = [C.c_uint64, C.c_uint32]
+        lib.probe_case_shader.restype = C.c_uint64
+        lib.recon_shader.argtypes = [C.c_void_p, C.c_uint32, C.c_void_p]
         lib.recon_draw.argtypes = [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32, C.c_int32, C.c_uint32, C.c_void_p, C.c_int32]
         lib.probe_case_reserve.argtypes = [C.c_uint64]
         lib.recon_worker.argtypes = [C.c_void_p]
@@ -255,6 +259,21 @@ def main(eboot):
                     raise AssertionError(("draw", which, case, "log", [hex(x) for x in la], [hex(x) for x in lb],
                                           "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
             print(f"draws (six entry points): {CASES} cases identical", flush=True)
+            for case in range(CASES):
+                seed, vs = rng.getrandbits(64), case & 1
+                fn = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p)(mem.addr + (0x7de800 if vs else 0x7de7b0))
+                results = []
+                for side in ("orig", "recon"):
+                    sh = lib.probe_case_shader(seed, vs)
+                    if side == "orig": fn(lib.probe_device(), sh or None)
+                    else: lib.recon_shader(lib.probe_device(), vs, sh or None)
+                    n = lib.probe_log(out)
+                    results.append((list(out[:n]), bytes(probe)))
+                if results[0] != results[1]:
+                    (la, ma), (lb, mb) = results
+                    raise AssertionError(("shader", vs, case, "log", [hex(x) for x in la], [hex(x) for x in lb],
+                                          "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
+            print(f"set_ps, set_vs: {CASES} cases identical", flush=True)
 
 
 if __name__ == "__main__":
