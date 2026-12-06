@@ -415,6 +415,11 @@ static_assert(offsetof(OcclusionQuery, counters) == 8);
 D1_GAME_ABI void occlusion_begin(GfxDevice* device, OcclusionQuery* const* query);
 D1_GAME_ABI void occlusion_end(GfxDevice* device, OcclusionQuery* const* query);
 
+// compute_copy (007e05c0): copy a w by h rectangle from source (sx, sy) to dest (dx, dy) with the built-in
+// compute shader, and wait for it.
+D1_GAME_ABI void compute_copy(GfxDevice* device, const void* source, int32_t sx, int32_t sy, int32_t w, int32_t h,
+                              const void* dest, int32_t dx, int32_t dy);
+
 // reset_device_state (007dc270): forget every cached binding and state (full: the register words and stencil
 // too) and, on a context, set the console context back to nothing bound.
 D1_GAME_ABI void reset_device_state(GfxDevice* device, uint8_t full);

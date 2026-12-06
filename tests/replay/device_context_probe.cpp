@@ -224,6 +224,8 @@ R int32_t rf7e550(const void* d) { log({140, rel(d)}); return int32_t(mix(902, u
 R uint32_t r066dc0(const void* d) { log({141, rel(d)}); return uint32_t(mix(903, uint64_t(d))); }
 R void rf80ae0(void* c, uint32_t a, void* p) { log({142, rel(c), a, rel(p)}); }
 R void rf805c0(void* c, uint32_t a, uint32_t b, uint32_t d) { log({143, rel(c), a, b, d}); }
+R void rf839a0(uint8_t* t, uint32_t k) { log({144, t[0], k}); t[3] = uint8_t(k); }
+R void rf8b1f0(void* q, uint32_t st, uint32_t sl, uint32_t k, const void* t) { log({145, rel(q), st, sl, k, ref(t)}); }
 R void rf81a70(uint32_t* r) { log({115, *r}); *r = *r * 5 + 3; }
 R void rf8b980(void* q, const void* cs) { log({109, rel(q), rel(cs)}); }
 R void rf8e680(void* q, void* c, void* b) { log({110, rel(q), rel(c), rel(b)}); }
@@ -269,7 +271,7 @@ uint64_t probe_hook(int i) {
                        (const void*)&rf826c0, (const void*)&rf7fd40, (const void*)&rf83e80,
                        (const void*)&rf7e540, (const void*)&rf7e2e0, (const void*)&rf83530, (const void*)&rf841b0, (const void*)&rf81f80,
                        (const void*)&rc2e290, (const void*)&rf7e550, (const void*)&r066dc0,
-                       (const void*)&rf80ae0, (const void*)&rf805c0};
+                       (const void*)&rf80ae0, (const void*)&rf805c0, (const void*)&rf839a0, (const void*)&rf8b1f0};
     return uint64_t(f[i]);
 }
 uint64_t probe_mem() { return uint64_t(g_mem); }
@@ -693,6 +695,9 @@ void recon_occlusion(void* device, uint32_t end, void* q) {
     auto* p = static_cast<d1::engine::gfx::OcclusionQuery* const*>(q);
     if (end) d1::engine::gfx::occlusion_end(d, p);
     else d1::engine::gfx::occlusion_begin(d, p);
+}
+void recon_ccopy(void* device, void* src, int32_t sx, int32_t sy, int32_t w, int32_t h, void* dst, int32_t dx, int32_t dy) {
+    d1::engine::gfx::compute_copy(static_cast<d1::engine::gfx::GfxDevice*>(device), src, sx, sy, w, h, dst, dx, dy);
 }
 void recon_fullscreen(float u, float v, void* device, int32_t w, int32_t h) {
     d1::engine::gfx::draw_fullscreen(u, v, static_cast<d1::engine::gfx::GfxDevice*>(device), w, h);

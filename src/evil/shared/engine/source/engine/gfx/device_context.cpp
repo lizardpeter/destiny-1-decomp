@@ -1566,6 +1566,45 @@ D1_GAME_ABI void occlusion_end(GfxDevice* device, OcclusionQuery* const* query) 
 
 D1_FAITHFUL(007e1390, occlusion_end);
 
+D1_GAME_ABI void compute_copy(GfxDevice* device, const void* source, int32_t sx, int32_t sy, int32_t w, int32_t h,
+                              const void* dest, int32_t dx, int32_t dy) {
+    // The built-in copy compute shader (globals +0x68) over 8x8 tiles of w by h, its constants {dx, dy, sx, sy,
+    // w, h}, the source as texture 0 and the destination as RW texture 0; waits for it.
+    GfxContext* c = device->context;
+    auto* k = game_function<D1_GAME_ABI int32_t*(GfxContext*, uint32_t, int32_t)>(0x00f7feb0)(c, 0x18, 4);
+    k[0] = dx;
+    k[1] = dy;
+    k[2] = sx;
+    k[3] = sy;
+    k[4] = w;
+    k[5] = h;
+    uint8_t buffer[16];
+    game_function<D1_GAME_ABI void(void*, void*, uint32_t)>(0x00f7d180)(buffer, k, 0x18);
+    game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f7d010)(buffer, 0x10);
+    auto* cue = reinterpret_cast<uint8_t*>(c) + 0xC0;
+    auto set_cbs = game_function<D1_GAME_ABI void(void*, uint32_t, uint32_t, uint32_t, const void*)>(0x00f8b500);
+    set_cbs(cue, 0, 0, 1, buffer);
+    uint8_t src[32], dst[32];
+    auto texture_of = game_function<D1_GAME_ABI void(void*, const void*, uint32_t)>(0x00f83e80);
+    auto set_type = game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f839a0);
+    texture_of(src, source, 0);
+    set_type(src, 0x10);
+    texture_of(dst, dest, 0);
+    set_type(dst, 0x6D);
+    set_textures_cue()(reinterpret_cast<uintptr_t>(cue), 0, 0, 1, src);
+    auto set_rw = game_function<D1_GAME_ABI void(void*, uint32_t, uint32_t, uint32_t, const void*)>(0x00f8b1f0);
+    set_rw(cue, 0, 0, 1, dst);
+    const void* cs;
+    std::memcpy(&cs, reinterpret_cast<uint8_t*>(device->globals) + 0x68, 8);
+    game_function<D1_GAME_ABI void(GfxDevice*, const void*, int32_t, int32_t, uint32_t, int32_t)>(0x007e0780)(
+        device, cs, (w + 7) / 8, (h + 7) / 8, 1, 1);  // dispatch, waiting
+    set_textures_cue()(reinterpret_cast<uintptr_t>(cue), 0, 0, 1, nullptr);
+    set_rw(cue, 0, 0, 1, nullptr);
+    set_cbs(cue, 0, 0, 1, nullptr);
+}
+
+D1_FAITHFUL(007e05c0, compute_copy);
+
 namespace {
 // SceVideoOutFlipStatus, the fields this reads.
 struct FlipStatus {

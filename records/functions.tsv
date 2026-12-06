@@ -66,3 +66,4 @@ ps4-0133	007e03a0	matches	src/evil/shared/engine/source/engine/gfx/device_contex
 ps4-0133	007e1510	matches	src/evil/shared/engine/source/engine/gfx/device_context.cpp	unbind_texture_everywhere; tests/replay/verify_device_context.py (5,000 cases over it and gpu_flush_wait: the texture bound in some slots, the dummy in others; mutation-checked)
 ps4-0133	007e12c0	matches	src/evil/shared/engine/source/engine/gfx/device_context.cpp	occlusion_begin; tests/replay/verify_device_context.py (5,000 cases over the pair: queries in flight or not, with and without a context; mutation-checked)
 ps4-0133	007e1390	matches	src/evil/shared/engine/source/engine/gfx/device_context.cpp	occlusion_end; tests/replay/verify_device_context.py (5,000 cases over the pair; mutation-checked)
+ps4-0133	007e05c0	matches	src/evil/shared/engine/source/engine/gfx/device_context.cpp	compute_copy; tests/replay/verify_device_context.py (5,000 cases, negative sizes included; mutation-checked)

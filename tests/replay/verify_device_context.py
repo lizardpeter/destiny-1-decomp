@@ -38,7 +38,8 @@ FUNCTIONS = [("ps4-0133", "007dcce0", "cmdlist_begin"), ("ps4-0133", "007dcec0",
              ("ps4-0133", "007e2000", "decompress_target"), ("ps4-0133", "007e0040", "copy_texture"),
              ("ps4-0133", "007e08a0", "resolve_depth"), ("ps4-0133", "007e0ae0", "copy_depth"),
              ("ps4-0133", "007e03a0", "gpu_flush_wait"), ("ps4-0133", "007e1510", "unbind_texture_everywhere"),
-             ("ps4-0133", "007e12c0", "occlusion_begin"), ("ps4-0133", "007e1390", "occlusion_end")]
+             ("ps4-0133", "007e12c0", "occlusion_begin"), ("ps4-0133", "007e1390", "occlusion_end"),
+             ("ps4-0133", "007e05c0", "compute_copy")]
 TARGET_HOOKS = [0xf82b00, 0xf7d980, 0xf7d780, 0xf7e440, 0x7dfac0,  # (after SUBMIT_HOOK in the probe's table)
                 0x992780, 0xf81d60, 0xf81ec0, 0xf81b40, 0xf81b30, 0xf7e950, 0xf819f0, 0xf7e7c0, 0xf7e740, 0x263ef0,
                 0xf82690, 0xf8f4b0,
@@ -48,7 +49,7 @@ TARGET_HOOKS = [0xf82b00, 0xf7d980, 0xf7d780, 0xf7e440, 0x7dfac0,  # (after SUBM
                 0xf8b980, 0xf8e680, 0xf7f4a0, 0xf81090, 0xf80e00, 0xf80f10, 0xf81a70, 0x7e2200, 0x079280, 0xf7eb50, 0xf80550, 0xf7eaf0,
                 0xf7e4c0, 0xf7fcd0, 0xf7ea20, 0xf81b70, 0xf81b60, 0xf7e8d0,
                 0xf82b70, 0x057e60, 0xf7d730, 0xf82ae0, 0xf826c0, 0xf7fd40, 0xf83e80,
-                0xf7e540, 0xf7e2e0, 0xf83530, 0xf841b0, 0xf81f80, 0xc2e290, 0xf7e550, 0x066dc0, 0xf80ae0, 0xf805c0]
+                0xf7e540, 0xf7e2e0, 0xf83530, 0xf841b0, 0xf81f80, 0xc2e290, 0xf7e550, 0x066dc0, 0xf80ae0, 0xf805c0, 0xf839a0, 0xf8b1f0]
 HOOKS = [0x06ac60, 0x7ef890, 0x7dc270, 0x7ef9c0, 0x12aa980, 0xf7feb0, 0x7ef3a0, 0xf81220, 0x7db810,
          0x0f2c60, 0x0f2dc0, 0x12aba50, 0x0fb860, 0x12ab3b0, 0xf84740, 0xf84750, 0x068e80, 0x068ea0, 0x12aba60,
          0x7efc00, 0xf7d2f0, 0xf8ede0, 0xf84db0, 0xf7e5e0, 0xf80c90,
@@ -106,6 +107,8 @@ def main(eboot):
         lib.probe_query.argtypes = [C.c_uint64]
         lib.probe_query.restype = C.c_uint64
         lib.recon_occlusion.argtypes = [C.c_void_p, C.c_uint32, C.c_void_p]
+        I = C.c_int32
+        lib.recon_ccopy.argtypes = [C.c_void_p, C.c_void_p, I, I, I, I, C.c_void_p, I, I]
         lib.recon_unbind.argtypes = [C.c_void_p, C.c_void_p]
         lib.probe_bound_textures.argtypes = [C.c_uint64]
         for fn in (lib.recon_clear, lib.orig_clear):
@@ -672,6 +675,25 @@ def main(eboot):
                     raise AssertionError(("occlusion", end, case, [hex(x) for x in la], [hex(x) for x in lb],
                                           "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
             print(f"occlusion_begin, occlusion_end: {CASES} cases identical", flush=True)
+            unhook(mem, 0x7e0780) if 0x7e0780 in ORIGINAL else None
+            I = C.c_int32
+            o_cc = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, I, I, I, I, C.c_void_p, I, I)(mem.addr + 0x7e05c0)
+            for case in range(CASES):
+                seed = rng.getrandbits(64)
+                a = [rng.randrange(-20, 4096) for _ in range(6)]
+                results = []
+                for side in (o_cc, lib.recon_ccopy):
+                    lib.probe_case_clear(seed)
+                    g = lib.probe_device()
+                    side(g, lib.probe_mem() + 0x18A00, a[0], a[1], a[2], a[3], lib.probe_mem() + 0x18B00, a[4], a[5])
+                    k = lib.probe_log(out)
+                    results.append((list(out[:k]), bytes(probe)))
+                if results[0] != results[1]:
+                    (la, ma), (lb, mb) = results
+                    k = next((i for i in range(min(len(la), len(lb))) if la[i] != lb[i]), min(len(la), len(lb)))
+                    raise AssertionError(("ccopy", case, len(la), len(lb), k, [hex(x) for x in la][max(0, k - 8):k + 8], [hex(x) for x in lb][max(0, k - 8):k + 8],
+                                          "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
+            print(f"compute_copy: {CASES} cases identical", flush=True)
 
 
 if __name__ == "__main__":
