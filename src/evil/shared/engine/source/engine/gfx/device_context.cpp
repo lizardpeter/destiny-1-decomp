@@ -849,6 +849,73 @@ D1_GAME_ABI void dispatch(GfxDevice* device, const void* cs, uint32_t x, uint32_
 
 D1_FAITHFUL(007e0780, dispatch);
 
+D1_GAME_ABI void reset_device_state(GfxDevice* device, uint8_t full) {
+    const auto none = reinterpret_cast<const void*>(uintptr_t(1));
+    device->vs = reinterpret_cast<const VsWrapper*>(none);
+    device->shader_1d20 = none;
+    device->shader_1d38 = none;
+    device->shader_1d40 = none;
+    device->ps = none;
+    device->cache_1d48 = 1;
+    device->shader_1d50 = none;
+    device->depth_bounds_on = 0;
+    device->depth_bounds[1] = 0.0f;
+    device->depth_bounds[0] = 0.0f;
+    device->layout = nullptr;
+    for (int i = 0; i < 32; i++) {
+        device->stream_handle[i] = 0xFFFFFFFF;
+        device->stream_offset[i] = 0;
+    }
+    std::memset(device->textures, 0, 0x700);  // (textures and samplers)
+    device->index_handle = 0xFFFFFFFF;
+    device->index_buffer = nullptr;
+    device->state_25a8 = 0x0FFFFFFF;
+    device->blend_preset = 0;
+    device->depth_bounds[0] = 0.0f;
+    device->depth_bounds_on = 0;
+    device->poly_offset_preset = 0;
+    device->depth_preset = 0;
+    device->depth_bounds[1] = 1.0f;
+    device->state_25f0 = 0;
+    if (full != 0) {
+        auto init_reg = game_function<D1_GAME_ABI void(uint32_t*)>(0x00992780);
+        init_reg(&device->state_25d0[0]);
+        game_function<D1_GAME_ABI void(uint32_t*)>(0x00f81a70)(&device->state_25d0[1]);
+        init_reg(&device->state_25d0[2]);
+        init_reg(&device->state_25d0[3]);
+        init_reg(&device->state_25d0[4]);
+        device->state_25d0[5] = 0;
+        device->stencil_preset = 0;
+        device->stencil_ref = 0xFFFFFFFF;
+    }
+    device->index_reset = 0;
+    GfxContext* c = device->context;
+    if (c == nullptr) return;
+    auto set_target = game_function<D1_GAME_ABI void(GfxContext*, uint32_t, const RenderTargetRegs*)>(0x00f8f0e0);
+    for (uint32_t i = 0; i < 4; i++) set_target(c, i, nullptr);
+    game_function<D1_GAME_ABI void(GfxContext*, const DepthTargetRegs*)>(0x00f7eec0)(c, nullptr);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7f790)(c, 0);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7f840)(c, 0);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f80730)(c, 0xFFFF);
+    game_function<D1_GAME_ABI void(GfxContext*, uint64_t)>(0x00f7f7e0)(c, 0);
+    auto* cue = reinterpret_cast<uint8_t*>(c) + 0xC0;
+    game_function<D1_GAME_ABI void(void*, const void*, uint32_t, uint64_t)>(0x00f8b790)(cue, nullptr, 0, 0);
+    game_function<D1_GAME_ABI void(void*, const void*)>(0x00f8b8c0)(cue, nullptr);
+    game_function<D1_GAME_ABI void(void*, uint32_t, uint32_t, uint32_t, const void*)>(0x00f8b500)(cue, 2, 0, 1, nullptr);
+    const uint32_t mode = device->state_25f0;
+    std::memcpy(reinterpret_cast<uint8_t*>(c) + 0x3A8, &mode, 4);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7fe20)(c, mode);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f806d0)(c, device->index_reset);
+    auto set_textures = game_function<D1_GAME_ABI void(uintptr_t, uint32_t, uint32_t, uint32_t, const void*)>(0x00f8afd0);
+    for (uint32_t stage = 0; stage < 7; stage++)
+        for (uint32_t slot = 0; slot < 16; slot++) set_textures(cue_of(device), stage, slot, 1, nullptr);
+    auto set_samplers_cue = game_function<D1_GAME_ABI void(uintptr_t, uint32_t, uint32_t, uint32_t, const void*)>(0x00f8b410);
+    for (uint32_t stage = 0; stage < 7; stage++)
+        for (uint32_t slot = 0; slot < 16; slot++) set_samplers_cue(cue_of(device), stage, slot, 1, nullptr);
+}
+
+D1_FAITHFUL(007dc270, reset_device_state);
+
 D1_GAME_ABI void set_ps(GfxDevice* device, const void* ps) {
     if (device->ps == ps) return;
     game_function<D1_GAME_ABI void(uintptr_t, const void*)>(0x00f8b8c0)(reinterpret_cast<uintptr_t>(device->context) + 0xC0,

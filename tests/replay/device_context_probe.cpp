@@ -172,6 +172,7 @@ REG3(rf81a10, 90) REG3(rf81a30, 91) REG1(rf7e410, 92) REG2(rf81a90, 93) REG1(rf7
 CTX1(rf80790, 96) CTX1(rf80640, 97) REG2(rf81ad0, 98) CTXF(rf808a0, 99) CTXF(rf80910, 100) CTX1(rf80830, 101)
 REG1(rf81b80, 102) REG1(rf81d90, 103) REG3(rf81e50, 104) REG3(rf81e70, 105) CTX1(rf7e840, 106) CTX1(rf7e9b0, 107)
 CTX1(rf806d0, 108)
+R void rf81a70(uint32_t* r) { log({115, *r}); *r = *r * 5 + 3; }
 R void rf8b980(void* q, const void* cs) { log({109, rel(q), rel(cs)}); }
 R void rf8e680(void* q, void* c, void* b) { log({110, rel(q), rel(c), rel(b)}); }
 R void rf7f4a0(void* c, uint32_t x, uint32_t y, uint32_t z) { log({111, rel(c), x, y, z}); }
@@ -209,7 +210,7 @@ uint64_t probe_hook(int i) {
                        (const void*)&rf80910, (const void*)&rf80830, (const void*)&rf81b80, (const void*)&rf81d90, (const void*)&rf81e50,
                        (const void*)&rf81e70, (const void*)&rf7e840, (const void*)&rf7e9b0, (const void*)&rf806d0,
                        (const void*)&rf8b980, (const void*)&rf8e680, (const void*)&rf7f4a0, (const void*)&rf81090, (const void*)&rf80e00,
-                       (const void*)&rf80f10};
+                       (const void*)&rf80f10, (const void*)&rf81a70};
     return uint64_t(f[i]);
 }
 uint64_t probe_mem() { return uint64_t(g_mem); }
@@ -536,6 +537,9 @@ void recon_state(void* device, uint32_t which, uint32_t a, uint32_t b, float lo,
 }
 void recon_dispatch(void* device, void* cs, uint32_t x, uint32_t y, uint32_t z, int32_t wait) {
     d1::engine::gfx::dispatch(static_cast<d1::engine::gfx::GfxDevice*>(device), cs, x, y, z, wait);
+}
+void recon_reset(void* device, uint32_t full) {
+    d1::engine::gfx::reset_device_state(static_cast<d1::engine::gfx::GfxDevice*>(device), uint8_t(full));
 }
 uint32_t probe_calls(uint32_t code) { return g_calls[code]; }
 uint64_t probe_labels() { return uint64_t(g_labels); }

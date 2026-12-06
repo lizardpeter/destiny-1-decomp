@@ -165,12 +165,14 @@ struct GfxDevice {
     GfxContext* context;      // +0x50 the context recording now
     CmdListRecord* record;    // +0x58 the list being recorded
     GfxContext contexts[2];   // +0x60
-    uint8_t unknown_1d20[8];
+    const void* shader_1d20;      // +0x1d20 a shader cache (reset_device_state: 1, none)
     const VsWrapper* vs;      // +0x1d28 the vertex shader last set (set_vs; 1: none, to force the next)
     const void* ps;           // +0x1d30 the pixel shader (a Gnm PsShader) last set (set_ps; 1 the same)
-    uint8_t unknown_1d38[0x10];
-    uint64_t cache_1d48;          // +0x1d48 (dispatch: 0)
-    uint8_t unknown_1d50[0x10];
+    const void* shader_1d38;      // +0x1d38 shader caches (reset_device_state: 1, none)
+    const void* shader_1d40;      // +0x1d40
+    uint64_t cache_1d48;          // +0x1d48 the compute shader's (dispatch: 0)
+    const void* shader_1d50;      // +0x1d50
+    uint8_t unknown_1d58[8];
     const VertexLayout* layout;   // +0x1d60 the vertex layout bound (set_vertex_layout)
     uint32_t index_handle;        // +0x1d68 the index buffer's tag handle bound (set_index_buffer; -1 none)
     uint8_t unknown_1d6c[4];
@@ -182,7 +184,8 @@ struct GfxDevice {
     uint32_t viewport_xywh[4];    // +0x2578
     float viewport_z[2];          // +0x2588 min, max
     uint32_t scissor[4];          // +0x2590 x, y, w, h
-    uint8_t unknown_25a0[0xC];
+    uint8_t unknown_25a0[8];
+    uint32_t state_25a8;          // +0x25a8 (reset_device_state: 0x0fffffff)
     uint32_t state_25ac;          // +0x25ac
     uint32_t state_25b0;          // +0x25b0 (1: stencil states from the table at *01a1f4c0)
     uint32_t blend_preset;        // +0x25b4 index into the preset table at 015d16c0 (0x24 bytes each)
@@ -350,6 +353,10 @@ D1_GAME_ABI void set_index_reset(GfxDevice* device, uint8_t on);
 // dispatch (007e0780): run a compute shader over x*y*z thread groups; wait: 1 to wait for it to finish
 // before the list goes on (an end-of-shader label and a wait on it).
 D1_GAME_ABI void dispatch(GfxDevice* device, const void* cs, uint32_t x, uint32_t y, uint32_t z, int32_t wait);
+
+// reset_device_state (007dc270): forget every cached binding and state (full: the register words and stencil
+// too) and, on a context, set the console context back to nothing bound.
+D1_GAME_ABI void reset_device_state(GfxDevice* device, uint8_t full);
 
 // set_ps (007de7b0) and set_vs (007de800): bind a shader on the context's constant engine when it differs
 // from the one the device last bound.
