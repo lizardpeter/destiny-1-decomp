@@ -36,7 +36,7 @@ FUNCTIONS = [("ps4-0133", "007dcce0", "cmdlist_begin"), ("ps4-0133", "007dcec0",
              ("ps4-0133", "007e2480", "clear_color_targets"), ("ps4-0133", "007e2760", "clear_depth_stencil"),
              ("ps4-0133", "007e2a00", "clear"), ("ps4-0133", "007df850", "clear_depth_by_draw"),
              ("ps4-0133", "007e2000", "decompress_target"), ("ps4-0133", "007e0040", "copy_texture"),
-             ("ps4-0133", "007e08a0", "resolve_depth")]
+             ("ps4-0133", "007e08a0", "resolve_depth"), ("ps4-0133", "007e0ae0", "copy_depth")]
 TARGET_HOOKS = [0xf82b00, 0xf7d980, 0xf7d780, 0xf7e440, 0x7dfac0,  # (after SUBMIT_HOOK in the probe's table)
                 0x992780, 0xf81d60, 0xf81ec0, 0xf81b40, 0xf81b30, 0xf7e950, 0xf819f0, 0xf7e7c0, 0xf7e740, 0x263ef0,
                 0xf82690, 0xf8f4b0,
@@ -46,7 +46,7 @@ TARGET_HOOKS = [0xf82b00, 0xf7d980, 0xf7d780, 0xf7e440, 0x7dfac0,  # (after SUBM
                 0xf8b980, 0xf8e680, 0xf7f4a0, 0xf81090, 0xf80e00, 0xf80f10, 0xf81a70, 0x7e2200, 0x079280, 0xf7eb50, 0xf80550, 0xf7eaf0,
                 0xf7e4c0, 0xf7fcd0, 0xf7ea20, 0xf81b70, 0xf81b60, 0xf7e8d0,
                 0xf82b70, 0x057e60, 0xf7d730, 0xf82ae0, 0xf826c0, 0xf7fd40, 0xf83e80,
-                0xf7e540, 0xf7e2e0, 0xf83530, 0xf841b0, 0xf81f80, 0xc2e290]
+                0xf7e540, 0xf7e2e0, 0xf83530, 0xf841b0, 0xf81f80, 0xc2e290, 0xf7e550, 0x066dc0]
 HOOKS = [0x06ac60, 0x7ef890, 0x7dc270, 0x7ef9c0, 0x12aa980, 0xf7feb0, 0x7ef3a0, 0xf81220, 0x7db810,
          0x0f2c60, 0x0f2dc0, 0x12aba50, 0x0fb860, 0x12ab3b0, 0xf84740, 0xf84750, 0x068e80, 0x068ea0, 0x12aba60,
          0x7efc00, 0xf7d2f0, 0xf8ede0, 0xf84db0, 0xf7e5e0, 0xf80c90,
@@ -99,6 +99,7 @@ def main(eboot):
         lib.recon_decompress.restype = C.c_uint32
         lib.recon_copy.argtypes = [C.c_void_p, C.c_void_p, C.c_void_p]
         lib.recon_resolve.argtypes = [C.c_void_p, C.c_void_p, C.c_void_p]
+        lib.recon_copy_depth.argtypes = [C.c_void_p, C.c_void_p, C.c_void_p]
         for fn in (lib.recon_clear, lib.orig_clear):
             fn.argtypes = [C.c_float] * 4 + [C.c_void_p, C.c_uint32]
         lib.recon_fullscreen.argtypes = [C.c_float, C.c_float, C.c_void_p, C.c_int32, C.c_int32]
@@ -613,6 +614,22 @@ def main(eboot):
                     raise AssertionError(("resolve", case, len(la), len(lb), k, [hex(x) for x in la][max(0, k - 8):k + 8], [hex(x) for x in lb][max(0, k - 8):k + 8],
                                           "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
             print(f"resolve_depth: {CASES} cases identical", flush=True)
+            o_cd = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, C.c_void_p)(mem.addr + 0x7e0ae0)
+            for case in range(CASES):
+                seed = rng.getrandbits(64)
+                results = []
+                for side in (o_cd, lib.recon_copy_depth):
+                    lib.probe_case_clear(seed)
+                    lib.probe_copy_shaders()
+                    side(lib.probe_device(), lib.probe_mem() + 0x17000, lib.probe_device() + 0x26b0)
+                    k = lib.probe_log(out)
+                    results.append((list(out[:k]), bytes(probe)))
+                if results[0] != results[1]:
+                    (la, ma), (lb, mb) = results
+                    k = next((i for i in range(min(len(la), len(lb))) if la[i] != lb[i]), min(len(la), len(lb)))
+                    raise AssertionError(("copy_depth", case, len(la), len(lb), k, [hex(x) for x in la][max(0, k - 8):k + 8], [hex(x) for x in lb][max(0, k - 8):k + 8],
+                                          "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
+            print(f"copy_depth: {CASES} cases identical", flush=True)
 
 
 if __name__ == "__main__":

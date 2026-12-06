@@ -395,6 +395,10 @@ D1_GAME_ABI void copy_texture(GfxDevice* device, const void* source, const Rende
 // draw (no wait).
 D1_GAME_ABI void resolve_depth(GfxDevice* device, const DepthTargetRegs* source, const DepthTargetRegs* dest);
 
+// copy_depth (007e0ae0): copy a depth target's depth (and, when both have it, stencil through resolve_depth)
+// into another with built-in draws.
+D1_GAME_ABI void copy_depth(GfxDevice* device, const DepthTargetRegs* source, const DepthTargetRegs* dest);
+
 // reset_device_state (007dc270): forget every cached binding and state (full: the register words and stencil
 // too) and, on a context, set the console context back to nothing bound.
 D1_GAME_ABI void reset_device_state(GfxDevice* device, uint8_t full);

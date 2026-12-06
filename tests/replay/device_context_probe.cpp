@@ -220,6 +220,8 @@ R void rf81f80(uint8_t* t, uint32_t w, uint32_t h, uint32_t a, uint32_t f, uint3
     log({138, w, h, a, f, b}); for (int i = 0; i < 48; ++i) t[i] = uint8_t(w + h * 5 + i);
 }
 R void rc2e290(uint8_t* t, uint32_t a) { log({139, t[0], a}); t[2] ^= uint8_t(a); }
+R int32_t rf7e550(const void* d) { log({140, rel(d)}); return int32_t(mix(902, uint64_t(d)) % 512); }
+R uint32_t r066dc0(const void* d) { log({141, rel(d)}); return uint32_t(mix(903, uint64_t(d))); }
 R void rf81a70(uint32_t* r) { log({115, *r}); *r = *r * 5 + 3; }
 R void rf8b980(void* q, const void* cs) { log({109, rel(q), rel(cs)}); }
 R void rf8e680(void* q, void* c, void* b) { log({110, rel(q), rel(c), rel(b)}); }
@@ -264,7 +266,7 @@ uint64_t probe_hook(int i) {
                        (const void*)&rf7e8d0, (const void*)&rf82b70, (const void*)&r057e60, (const void*)&rf7d730, (const void*)&rf82ae0,
                        (const void*)&rf826c0, (const void*)&rf7fd40, (const void*)&rf83e80,
                        (const void*)&rf7e540, (const void*)&rf7e2e0, (const void*)&rf83530, (const void*)&rf841b0, (const void*)&rf81f80,
-                       (const void*)&rc2e290};
+                       (const void*)&rc2e290, (const void*)&rf7e550, (const void*)&r066dc0};
     return uint64_t(f[i]);
 }
 uint64_t probe_mem() { return uint64_t(g_mem); }
@@ -649,13 +651,19 @@ void recon_copy(void* device, void* src, void* t) {
     d1::engine::gfx::copy_texture(static_cast<d1::engine::gfx::GfxDevice*>(device), src, static_cast<const d1::engine::gfx::RenderTargetRegs*>(t));
 }
 void probe_copy_shaders() {  // (globals +0x48, +0x50, +0x60)
-    const uint64_t a = uint64_t(g_mem + 0x18900), b = uint64_t(g_mem + 0x18940), c = uint64_t(g_mem + 0x18980);
+    const uint64_t a = uint64_t(g_mem + 0x18900), b = uint64_t(g_mem + 0x18940), c = uint64_t(g_mem + 0x18980),
+                   d = uint64_t(g_mem + 0x189C0);
     std::memcpy(g_globals + 0x48, &a, 8), std::memcpy(g_globals + 0x50, &b, 8), std::memcpy(g_globals + 0x60, &c, 8);
+    std::memcpy(g_globals + 0x58, &d, 8);
     if (mix(891) % 3 == 0) std::memset(g_device + 0x1EF8, 0, 8);
 }
 void recon_resolve(void* device, void* s, void* d) {
     d1::engine::gfx::resolve_depth(static_cast<d1::engine::gfx::GfxDevice*>(device), static_cast<const d1::engine::gfx::DepthTargetRegs*>(s),
                                    static_cast<const d1::engine::gfx::DepthTargetRegs*>(d));
+}
+void recon_copy_depth(void* device, void* s, void* d) {
+    d1::engine::gfx::copy_depth(static_cast<d1::engine::gfx::GfxDevice*>(device), static_cast<const d1::engine::gfx::DepthTargetRegs*>(s),
+                                static_cast<const d1::engine::gfx::DepthTargetRegs*>(d));
 }
 void recon_fullscreen(float u, float v, void* device, int32_t w, int32_t h) {
     d1::engine::gfx::draw_fullscreen(u, v, static_cast<d1::engine::gfx::GfxDevice*>(device), w, h);
