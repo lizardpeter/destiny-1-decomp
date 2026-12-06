@@ -483,10 +483,10 @@ struct Pipeline {
     std::atomic<uint8_t> status{Pending};
     VkPipeline pipeline = VK_NULL_HANDLE;
     bool ready() const { return status.load(std::memory_order_acquire) == Ready; }
-    // A draw thread's request (request_pipeline): the pipeline it resolved to, once a compile thread
-    // has translated its shaders and queued it. Null on real pipelines.
-    std::atomic<Pipeline*> forward{nullptr};
-    bool request = false;
+    // Whoever claims a pending pipeline builds it: a compile thread (warm-up, ahead of the draws) or the
+    // draw that needs it now, which never waits for the queue. `job` is the create call (Renderer::PipelineJob).
+    std::atomic<bool> claimed{false};
+    std::shared_ptr<void> job;
     Shader* vs = nullptr;
     Shader* ps = nullptr;
     uint16_t vertex_slots=0,instance_slots=0,range_slots=0;
@@ -515,7 +515,7 @@ struct Stats {
     uint64_t t_wait = 0, t_submit = 0;  // waiting for the GPU (fences), vkQueueSubmit2
     // CPU time (ns) spent translating shaders and building pipelines, on whatever thread did it
     std::atomic<uint64_t> t_translate{0}, t_pipeline_build{0};
-    std::atomic<uint64_t> waiting_pipeline{0};  // draws skipped while their pipeline compiled
+    std::atomic<uint64_t> waiting_pipeline{0};  // pipelines a draw built itself (not yet built by a compile thread)
     uint64_t t_acquire = 0, t_present_call = 0, t_frame_end = 0, t_cache_save = 0;
     uint64_t max_acquire = 0, max_present_call = 0, max_frame_end = 0, max_cache_save = 0;
     double gpu_span_ns = 0, gpu_span_max_ns = 0;
@@ -1488,18 +1488,16 @@ struct Renderer {
     };
     std::mutex pipe_m, geo_m, tex_m, set_m, ring_m, skip_m;
     // Pipeline compiles run on their own threads, never on a thread that records draws or holds pipe_m:
-    // a draw whose pipeline is still compiling is skipped until it is ready (st.waiting_pipeline).
+    // a draw whose pipeline is not built yet builds it itself (st.waiting_pipeline), never skips.
     struct PipelineJob;
-    struct ResolveJob;
-    std::mutex memo_m;  // pipe_memo (draw threads take only this one, never pipe_m)
-    std::deque<std::unique_ptr<ResolveJob>> resolve_queue;
-    std::vector<std::unique_ptr<Pipeline>> requests;  // (owned here; memo and thread-local memos point at them)
-    Pipeline* request_pipeline(const Draw& dr, Image* const* colors, Image* depth, uint64_t key);
-    void resolve(ResolveJob& j);
+    std::mutex memo_m;  // pipe_memo
+    Pipeline* draw_pipeline(const Draw& dr, Image* const* colors, Image* depth, uint64_t key);
+    bool pipeline_now(Pipeline* p);
+    void build_pipeline(PipelineJob& j);
     void memo_put(uint64_t key, Pipeline* p);
     std::mutex compile_m;
     std::condition_variable compile_cv;
-    std::deque<std::unique_ptr<PipelineJob>> compile_queue;
+    std::deque<std::shared_ptr<PipelineJob>> compile_queue;
     std::vector<std::thread> compile_threads;
     std::atomic<uint32_t> compiles_queued{0};
     std::atomic<uint64_t> pipelines_built{0};  // the cache files are saved when this moves
@@ -3804,21 +3802,9 @@ void Renderer::memo_put(uint64_t k, Pipeline* p) {  // (memo_m held)
     }
 }
 
-// What a draw thread asks for: the pipeline if one is known for this key, otherwise a request that a
-// compile thread resolves (shader translation, then the build). Never translates or builds here.
-struct Renderer::ResolveJob {
-    Draw d;
-    VkFormat color_fmt[8]{};
-    VkFormat depth_fmt = VK_FORMAT_UNDEFINED;
-    bool depth_stencil = false;
-    uint64_t key = 0;
-    Pipeline* request = nullptr;
-};
-
-Pipeline* Renderer::request_pipeline(const Draw& dr, Image* const* colors, Image* depth, uint64_t k) {
+// A draw's pipeline: from the memo, else resolved here (shaders come from the shader cache).
+Pipeline* Renderer::draw_pipeline(const Draw& dr, Image* const* colors, Image* depth, uint64_t k) {
     const size_t mask = pipe_memo.size() - 1;
-    std::unique_ptr<ResolveJob> job;
-    Pipeline* req = nullptr;
     {
         std::lock_guard lk(memo_m);
         for (size_t pr = 0; pr < 4; ++pr) {
@@ -3827,63 +3813,30 @@ Pipeline* Renderer::request_pipeline(const Draw& dr, Image* const* colors, Image
             if (!e.p) break;
         }
         ++st.memo_misses;
-        requests.push_back(std::make_unique<Pipeline>());
-        req = requests.back().get();
-        req->request = true;
-        memo_put(k, req);
-        job = std::make_unique<ResolveJob>();
     }
-    job->d = dr;
-    for (int i = 0; i < 8; ++i) job->color_fmt[i] = colors && colors[i] ? colors[i]->format : VK_FORMAT_UNDEFINED;
-    if (depth) job->depth_fmt = depth->format, job->depth_stencil = depth->stencil;
-    job->key = k;
-    job->request = req;
-    {
-        std::lock_guard lk(compile_m);
-        resolve_queue.push_back(std::move(job));
+    std::lock_guard lk(pipe_m);
+    Pipeline* p = pipeline_resolve(dr, colors, depth);
+    if (p) {
+        const uint64_t k2 = pipe_key(dr, colors, depth);  // (after translation published the slot masks)
+        std::lock_guard mk(memo_m);
+        memo_put(k, p);
+        if (k2 != k) memo_put(k2, p);
     }
-    compile_cv.notify_one();
-    return req;
+    return p;
 }
 
-// On a compile thread: translate what the draw needs and queue its pipeline.
-void Renderer::resolve(ResolveJob& j) {
-    Image c_imgs[8]{}, d_img{};
-    Image* c_ptrs[8]{};
-    for (int k = 0; k < 8; ++k)
-        if (j.color_fmt[k]) c_imgs[k].format = j.color_fmt[k], c_ptrs[k] = &c_imgs[k];
-    Image* d_ptr = nullptr;
-    if (j.depth_fmt) {
-        d_img.format = j.depth_fmt, d_img.depth = true, d_img.stencil = j.depth_stencil;
-        d_ptr = &d_img;
+// The draw needs it now: build it here unless a compile thread already is, then wait for that.
+// A draw is never skipped for a pipeline that can be built (a skipped pass leaves its targets stale).
+bool Renderer::pipeline_now(Pipeline* p) {
+    if (p->ready()) return true;
+    if (!p->claimed.exchange(true, std::memory_order_acq_rel)) {
+        auto j = std::static_pointer_cast<PipelineJob>(p->job);
+        ++st.waiting_pipeline;
+        build_pipeline(*j);
+    } else {
+        while (p->status.load(std::memory_order_acquire) == Pipeline::Pending) std::this_thread::yield();
     }
-    Pipeline* p = nullptr;
-    {
-        std::lock_guard lk(pipe_m);
-        // the shader objects must still be the ones the draw saw (the engine may have reloaded them)
-        const bool live = opt.res_current && opt.res_current(uint64_t(j.d.vs)) == j.d.shader_res[0] &&
-                          (!j.d.ps || opt.res_current(uint64_t(j.d.ps)) == j.d.shader_res[1]);
-        if (live || !opt.res_current) p = pipeline_resolve(j.d, c_ptrs, d_ptr);
-        if (p) {
-            const uint64_t k2 = pipe_key(j.d, c_ptrs, d_ptr);  // (after translation published the slot masks)
-            std::lock_guard mk(memo_m);
-            memo_put(j.key, p);
-            if (k2 != j.key) memo_put(k2, p);
-        }
-    }
-    if (p) j.request->forward.store(p, std::memory_order_release);
-    else {
-        // nothing to forward to: the draw thread drops its entry and asks again on a later draw
-        {
-            std::lock_guard mk(memo_m);
-            const size_t mask = pipe_memo.size() - 1;
-            for (size_t pr = 0; pr < 4; ++pr) {
-                PipeMemo& e = pipe_memo[(j.key + pr) & mask];
-                if (e.key == j.key && e.p == j.request) { e.p = nullptr, e.key = 0; break; }
-            }
-        }
-        j.request->status.store(Pipeline::Failed, std::memory_order_release);
-    }
+    return p->ready();
 }
 
 // A pipeline's create call and what it points at, owned by the job.
@@ -4111,8 +4064,8 @@ Pipeline* Renderer::pipeline_resolve(const Draw& dr, Image* const* colors, Image
             sp.tex_dk[s][i] = ((m64 >> (i * 4)) & 0xF) ? dr.tex_dk[s][i] : 0;
     }
 
-    // Everything the create call reads, copied into the job: it runs on a compile thread.
-    auto job = std::make_unique<PipelineJob>();
+    // Everything the create call reads, copied into the job: it may run on a compile thread.
+    auto job = std::make_shared<PipelineJob>();
     job->p = p.get();
     std::copy(stages, stages + nstages, job->stages);
     job->nstages = nstages;
@@ -4128,6 +4081,7 @@ Pipeline* Renderer::pipeline_resolve(const Draw& dr, Image* const* colors, Image
     job->vs_shader = vs, job->ps_shader = ps;
     ++st.pipelines;
     Pipeline* out = p.get();
+    out->job = job;
     pipelines[key] = std::move(p);
     {
         std::lock_guard lk(compile_m);
@@ -4151,23 +4105,21 @@ void Renderer::start_compile_threads() {
 
 void Renderer::compile_thread() {
     for (;;) {
-        std::unique_ptr<PipelineJob> j;
-        std::unique_ptr<ResolveJob> rj;
+        std::shared_ptr<PipelineJob> j;
         {
             std::unique_lock lk(compile_m);
-            compile_cv.wait(lk, [&] { return !compile_queue.empty() || !resolve_queue.empty(); });
-            if (!resolve_queue.empty()) {  // (translation first: it queues the build)
-                rj = std::move(resolve_queue.front());
-                resolve_queue.pop_front();
-            } else {
-                j = std::move(compile_queue.front());
-                compile_queue.pop_front();
-            }
+            compile_cv.wait(lk, [&] { return !compile_queue.empty(); });
+            j = std::move(compile_queue.front());
+            compile_queue.pop_front();
         }
-        if (rj) {
-            resolve(*rj);
-            continue;
-        }
+        if (j->p->claimed.exchange(true, std::memory_order_acq_rel)) continue;  // a draw built it (and counted it)
+        build_pipeline(*j);
+    }
+}
+
+void Renderer::build_pipeline(PipelineJob& jr) {
+    PipelineJob* const j = &jr;
+    {
         // re-point the create call at the job's own copies
         j->vi.pVertexBindingDescriptions = j->vbind.data();
         j->vi.vertexBindingDescriptionCount = uint32_t(j->vbind.size());
@@ -5000,28 +4952,11 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
             p = e.p;
             ++r.memo_tl;
         } else {
-            p = request_pipeline(dr, colors, depth, k);
-            e = {k, p};
-        }
-        if (p->request) {  // resolved by a compile thread yet?
-            if (Pipeline* f = p->forward.load(std::memory_order_acquire)) {
-                p = f;
-                e.p = f;
-            } else if (p->status.load(std::memory_order_acquire) == Pipeline::Failed) {
-                e = {};  // (ask again next time)
-                return skip("pipeline");
-            } else {
-                ++st.waiting_pipeline;
-                return skip("pipeline_compiling");
-            }
+            p = draw_pipeline(dr, colors, depth, k);
+            if (p) e = {k, p};
         }
     }
-    if (!p) return skip("pipeline");
-    if (!p->ready()) {  // still compiling on a compile thread, or failed to build
-        if (p->status.load(std::memory_order_acquire) == Pipeline::Failed) return skip("pipeline");
-        ++st.waiting_pipeline;
-        return skip("pipeline_compiling");
-    }
+    if (!p || !pipeline_now(p)) return skip("pipeline");  // (failed to build)
     r.last_pipeline_draw=&dr;r.last_pipeline=p;
     // If translation published a mask, force normal lookup on the next draw.
     r.last_pipeline_mask_epoch=mask_epoch;

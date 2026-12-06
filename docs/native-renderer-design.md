@@ -348,37 +348,33 @@ Replaced the emulator-style per-draw descriptor/register translator path with a 
   - Replaced `0x526FE0` (default world camera horizontal FOV in radians) and `0x5270E0` (first-person base world horizontal FOV in radians before ADS zoom division in `0xBD3BF0`) in `native/src/hooks.cpp`, updating the world camera and visibility culling frustum (`0x8EFAB0` -> `DAT_0273c3e0 + 0x4ac`) before frustum culling while leaving weapon viewmodel FOV (`0x737C80` -> `DAT_0273c3e0 + 0x554`) unchanged and ADS zoom proportional.
 
 
-## Pipelines never block a frame
+## Pipelines: built ahead on compile threads, never skipped
 
 The user's Windows log (Intel Arc) showed 17 hitches of 80-250 ms in-world, each on a frame that built new
-pipelines, shaders and textures (for example a 108.9 ms frame with 13 pipelines, 10 shaders, 24 MiB of
-textures). Pipelines were built with `vkCreateGraphicsPipelines` on the draw thread, under `pipe_m`.
+pipelines, shaders and textures. Pipelines were built with `vkCreateGraphicsPipelines` on the draw thread,
+under `pipe_m`.
 
-- `pipeline_resolve` now only fills a `PipelineJob` (the create info and everything it points at, copied) and
-  queues it. The `Pipeline` entry exists at once with `status = Pending`; a compile thread (1-4, a quarter of the
-  hardware threads) builds it, then publishes `pipeline` and `status = Ready` with release ordering and records
-  its `DiskPipeSpec` for the next run's warm-up. The cache files are saved when the count of *built* pipelines
-  moves, so a save never misses specs that were still compiling.
-- A draw whose pipeline is pending is skipped (`skipped: pipeline_compiling=N` in the log, `st.waiting_pipeline`):
-  that object is missing for the frames its pipeline takes to build, the frame itself is not held. A pipeline
-  that failed to build is skipped as before (`skipped: pipeline`).
-- `warm_shader_specs` queues the recorded specs the same way, so warm-up no longer builds under the lock either.
+- `pipeline_resolve` fills a `PipelineJob` (the create info and everything it points at, copied) and queues it
+  for the compile threads (1-4, a quarter of the hardware threads). Whoever *claims* a pending pipeline builds
+  it: a compile thread working ahead (the recorded specs queued at load), or the draw that needs it now, which
+  builds it itself rather than wait for the queue (`pipeline_now`, counted in `st.waiting_pipeline`). If a
+  compile thread is already building it, the draw waits for that one build.
+- **Draws are never skipped for a pipeline that can be built.** test-55/56 skipped a draw while its pipeline
+  was pending: on the user's Arc that made the whole screen and textures flicker black and garbled, because a
+  skipped draw in a pass (G-buffer, lighting, post-processing, a full-screen composite) leaves its target
+  stale or empty for the passes after it. Not drawing the frame correctly is worse than a late frame.
+- The cache files are saved when the count of *built* pipelines moves.
 - Slow-frame lines give the time spent: `new pipelines N (ms), shaders N (ms), textures N (MiB, ms)`.
 
-Measured headless (lavapipe, 2 cores, 1 compile thread), Earth Patrol (activity 93), 15 minutes each:
+On the user's Arc (test-56, second run with the caches): 3,805 of 3,817 shaders came from the shader cache, all
+pipeline builds together took 0.8 s for 1,625 pipelines (about 0.5 ms each), and the remaining in-world
+hitches were texture uploads (for example 24 MiB in 52.8 ms in one frame).
 
-| run | in-world slow frames | draws skipped while compiling |
-|---|---|---|
-| empty shader cache | 0 | 137,333, then flat |
-| recorded specs (669) | 0 | 141,500, almost all in the first in-world minutes (one software-rendered compile thread); flat afterwards, a handful per new pipeline |
+## Shaders are translated once
 
-## Shaders never translate on a draw thread, and are translated once
-
-- **Draw threads only ask.** A draw whose pipeline key is not in the memo gets a *request* (`request_pipeline`):
-  a placeholder `Pipeline` put in the memo at once, and a `ResolveJob` (a copy of the draw and its target
-  formats) for the compile threads. A compile thread checks the shader objects are still the ones the draw saw,
-  translates what is missing and queues the build (`resolve`); the request then forwards to the real pipeline.
-  Draw threads take only `memo_m`, never `pipe_m`, so a translation or a load-time warm-up never holds them.
+- A draw whose pipeline is not in the memo resolves it on its own thread (`draw_pipeline`); its shaders come
+  from the shader cache below, so after the first run that is a lookup and a module creation, not a
+  translation. (test-56 moved this onto the compile threads and skipped the draw meanwhile: see above.)
 - **Shader cache on disk** (`data\shader_cache\native_pipelines.bin.shaders`): every translation, keyed by
   content only (code hash, the VS it links with, texture dimensions and kinds of the slots the code uses,
   integer and scaled vertex inputs), with the code's own texture-slot mask, so a shader's first lookup in a new
@@ -403,7 +399,7 @@ Measured headless, Earth Patrol, 15-minute runs (the log's `shaders:` line):
 | after the fix, second run | 0 | 3,724 | 15 MB |
 
 A cached shader costs about 0.1 ms (decompressed once at start-up, then module creation) against about 0.4 ms
-to translate. The draws still skipped on these runs are pipeline builds: lavapipe builds one in about 150 ms on
-the single compile thread and keeps no pipeline cache (its `native_pipelines.bin` is 32 bytes). On a GPU
-driver the pipeline cache from the last run makes these builds cheap.
+to translate. Pipeline builds are what remains slow headless: lavapipe builds one in about 150 ms and keeps no
+pipeline cache (its `native_pipelines.bin` is 32 bytes). On the user's Arc they take about 0.5 ms each.
+With draws no longer skipped, a headless run in Earth Patrol skips 0 draws.
 
