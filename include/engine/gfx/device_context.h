@@ -121,6 +121,33 @@ struct VsWrapper {
 };
 static_assert(offsetof(VsWrapper, fetch_shader) == 8 && offsetof(VsWrapper, gnm_vs) == 0x14);
 
+// A vertex layout as set_vertex_layout takes it (name made up): elements, each from one of four streams.
+struct VertexLayout {
+    uint32_t count;               // +0x00 elements
+    uint32_t stride[4];           // +0x04 bytes per vertex of each stream
+    struct Element {
+        uint32_t format;          // +0x00 (a Gnm buffer data format)
+        uint8_t offset;           // +0x04 bytes into the vertex
+        uint8_t stream;           // +0x05
+        uint8_t unknown_06[2];
+    } elements[32];               // +0x14
+};
+static_assert(offsetof(VertexLayout, elements) == 0x14 && sizeof(VertexLayout::Element) == 8);
+
+// A vertex or index buffer as its tag handle resolves (names made up).
+struct VertexBufferData {
+    uint8_t unknown_00[0x28];
+    uint64_t address;             // +0x28
+    int32_t vertices;             // +0x30
+};
+struct IndexBufferData {
+    uint8_t unknown_00[0x30];
+    uint64_t address;             // +0x30
+    uint32_t wide;                // +0x38 1: 32-bit indices, 0: 16-bit
+    uint32_t count;               // +0x3c
+};
+static_assert(offsetof(VertexBufferData, vertices) == 0x30 && offsetof(IndexBufferData, count) == 0x3C);
+
 // A Gnm render target (11 dwords) and depth render target (13 dwords) as the device caches them.
 struct RenderTargetRegs { uint32_t w[11]; };
 struct DepthTargetRegs { uint32_t w[13]; };
@@ -140,14 +167,12 @@ struct GfxDevice {
     const VsWrapper* vs;      // +0x1d28 the vertex shader last set (set_vs; 1: none, to force the next)
     const void* ps;           // +0x1d30 the pixel shader (a Gnm PsShader) last set (set_ps; 1 the same)
     uint8_t unknown_1d38[0x28];
-    const uint32_t* inline_layout;  // +0x1d60 the vertex layout draw_inline builds its buffers from
-    uint32_t cache_1d68;          // +0x1d68 (draw_inline: -1)
+    const VertexLayout* layout;   // +0x1d60 the vertex layout bound (set_vertex_layout)
+    uint32_t index_handle;        // +0x1d68 the index buffer's tag handle bound (set_index_buffer; -1 none)
     uint8_t unknown_1d6c[4];
-    const uint8_t* index_buffer;  // +0x1d70 the bound index buffer: +0x30 address, +0x38 1 for 32-bit indices
-    uint32_t cache_1d78;          // +0x1d78 (draw_inline: -1)
-    uint8_t unknown_1d7c[0x7C];
-    uint32_t cache_1df8;          // +0x1df8 (draw_inline: 0)
-    uint8_t unknown_1dfc[0x7C];
+    const IndexBufferData* index_buffer;  // +0x1d70 and what it resolved to
+    uint32_t stream_handle[32];   // +0x1d78 per stream: the vertex buffer's tag handle bound (-1 none)
+    uint32_t stream_offset[32];   // +0x1df8 and the byte offset into it
     const void* samplers[7][16];  // +0x1e78 per stage and slot: the sampler last set
     const void* textures[7][16];  // +0x21f8 the texture last set
     uint32_t viewport_xywh[4];    // +0x2578
@@ -169,13 +194,14 @@ struct GfxDevice {
     uint8_t unknown_25f4[0xBC];
     DepthTargetRegs depth;        // +0x26b0
     RenderTargetRegs targets[5];  // +0x26e4 (the fifth only restore_viewport_and_targets binds)
-    uint8_t unknown_27c0[4];
+    uint8_t index_reset;          // +0x27c0 primitive restart on (set_index_reset)
+    uint8_t unknown_27c1[3];
     uint32_t target_flags[4];     // +0x27c4
 };
 static_assert(offsetof(GfxDevice, context) == 0x50 && offsetof(GfxDevice, contexts) == 0x60);
 static_assert(offsetof(GfxDevice, vs) == 0x1D28 && offsetof(GfxDevice, samplers) == 0x1E78);
-static_assert(offsetof(GfxDevice, inline_layout) == 0x1D60 && offsetof(GfxDevice, index_buffer) == 0x1D70);
-static_assert(offsetof(GfxDevice, cache_1df8) == 0x1DF8);
+static_assert(offsetof(GfxDevice, layout) == 0x1D60 && offsetof(GfxDevice, index_buffer) == 0x1D70);
+static_assert(offsetof(GfxDevice, stream_handle) == 0x1D78 && offsetof(GfxDevice, stream_offset) == 0x1DF8);
 static_assert(offsetof(GfxDevice, textures) == 0x21F8 && offsetof(GfxDevice, viewport_xywh) == 0x2578);
 static_assert(offsetof(GfxDevice, scissor) == 0x2590 && offsetof(GfxDevice, state_25ac) == 0x25AC);
 static_assert(offsetof(GfxDevice, depth_bounds_on) == 0x25C4 && offsetof(GfxDevice, state_25d0) == 0x25D0);
@@ -271,6 +297,14 @@ D1_GAME_ABI void bind_single_rt(GfxDevice* device, const RenderTargetRegs* targe
 // restore_viewport_and_targets (007e0430): set the device's cached viewport, blend preset, blend and depth
 // controls, five color targets and depth target on its context again, and the constant engine's state.
 D1_GAME_ABI void restore_viewport_and_targets(GfxDevice* device);
+
+// set_vertex_layout (007deb70): bind a layout (null: keep the bound one); forgets every stream's buffer.
+D1_GAME_ABI void set_vertex_layout(GfxDevice* device, const VertexLayout* layout);
+// set_vertex_stream (007dec20): bind the vertex buffer a tag handle names (-1: none) to one stream, from a
+// byte offset (vertices: how many from there; 0, the rest of the buffer).
+D1_GAME_ABI void set_vertex_stream(GfxDevice* device, uint32_t handle, uint16_t stream, uint32_t offset, int32_t vertices);
+// set_index_buffer (007dee30): bind the index buffer a tag handle names.
+D1_GAME_ABI void set_index_buffer(GfxDevice* device, uint32_t handle);
 
 // set_ps (007de7b0) and set_vs (007de800): bind a shader on the context's constant engine when it differs
 // from the one the device last bound.

@@ -480,6 +480,84 @@ D1_GAME_ABI void restore_viewport_and_targets(GfxDevice* device) {
 
 D1_FAITHFUL(007e0430, restore_viewport_and_targets);
 
+namespace {
+// What a tag handle names (the engine's handle table, *01a238a0: 0x40 bytes per block; the low 13 bits are
+// the element in the block).
+const uint8_t* resolve_tag(uint32_t handle) {
+    const int32_t hi = int32_t(handle) >> 13;
+    const uint64_t block = uint64_t((uint32_t(hi) >> 18 | 0x3FF) & uint32_t(hi)) << 6;
+    const uint8_t* table = *image_global<const uint8_t* const*>(0x01a238a0);
+    const uint8_t* base;
+    int32_t size, mask;
+    std::memcpy(&base, table + block + 0x10, 8);
+    std::memcpy(&size, table + block + 0x30, 4);
+    std::memcpy(&mask, table + block + 0x34, 4);
+    const uint64_t at = uint64_t(uint32_t((handle & 0x1FFF) * uint32_t(size)));
+    uint64_t gen;
+    std::memcpy(&gen, base + at + 8, 8);
+    return base + at - (uint64_t(int64_t(mask)) & gen);
+}
+}  // namespace
+
+D1_GAME_ABI void set_vertex_layout(GfxDevice* device, const VertexLayout* layout) {
+    if (layout == nullptr || device->layout == layout) return;
+    device->layout = layout;
+    for (int i = 0; i < 32; i++) {
+        device->stream_handle[i] = 0xFFFFFFFF;
+        device->stream_offset[i] = 0xFFFFFFFF;
+    }
+}
+
+D1_FAITHFUL(007deb70, set_vertex_layout);
+
+D1_GAME_ABI void set_vertex_stream(GfxDevice* device, uint32_t handle, uint16_t stream, uint32_t offset, int32_t vertices) {
+    if (handle == 0xFFFFFFFF) return;
+    if (device->stream_handle[stream] == handle && device->stream_offset[stream] == offset) return;
+    const VertexLayout* layout = device->layout;
+    if (layout == nullptr) return;
+    const uint32_t stride = layout->stride[stream];
+    if (stride == 0) return;
+    const auto* vb = reinterpret_cast<const VertexBufferData*>(resolve_tag(handle));
+    const uint64_t address = vb->address;
+    int32_t n = vb->vertices;
+    if (offset != 0) {
+        n = vertices;
+        if (vertices == 0) n = vb->vertices - int32_t(offset / stride);
+    }
+    uint8_t buffers[32][16];  // V#s
+    uint32_t count = layout->count;
+    for (uint32_t i = 0; i < count; i++) {
+        if (layout->elements[i].stream != stream) continue;
+        game_function<D1_GAME_ABI void(void*, uint64_t, uint32_t, uint32_t, int32_t)>(0x00f7cf90)(
+            buffers[i], uint64_t(uint32_t(layout->elements[i].offset + offset)) + address, layout->elements[i].format,
+            stride, n);
+        game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f7d010)(buffers[i], 0x10);
+        game_function<D1_GAME_ABI void(void*, uint32_t, uint32_t, uint32_t, const void*)>(0x00f8b600)(
+            reinterpret_cast<uint8_t*>(device->context) + 0xC0, 2, i, 1, buffers[i]);
+        count = layout->count;
+    }
+    device->stream_handle[stream] = handle;
+    device->stream_offset[stream] = offset;
+}
+
+D1_FAITHFUL(007dec20, set_vertex_stream);
+
+D1_GAME_ABI void set_index_buffer(GfxDevice* device, uint32_t handle) {
+    if (device->index_handle == handle) return;
+    device->index_handle = handle;
+    const auto* ib = reinterpret_cast<const IndexBufferData*>(resolve_tag(handle));
+    device->index_buffer = ib;
+    const uint32_t wide = ib->wide;
+    GfxContext* c = device->context;
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7f790)(c, wide);
+    if (device->index_reset != 0)
+        game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f80730)(c, wide == 0 ? 0xFFFF : 0xFFFFFFFF);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7f840)(c, device->index_buffer->count);
+    game_function<D1_GAME_ABI void(GfxContext*, uint64_t)>(0x00f7f7e0)(c, device->index_buffer->address);
+}
+
+D1_FAITHFUL(007dee30, set_index_buffer);
+
 D1_GAME_ABI void set_ps(GfxDevice* device, const void* ps) {
     if (device->ps == ps) return;
     game_function<D1_GAME_ABI void(uintptr_t, const void*)>(0x00f8b8c0)(reinterpret_cast<uintptr_t>(device->context) + 0xC0,
@@ -524,10 +602,8 @@ auto draw_index() { return game_function<D1_GAME_ABI void(GfxContext*, uint32_t,
 D1_GAME_ABI void draw_indexed(GfxDevice* device, uint32_t prim, uint64_t, int32_t first_index, uint32_t count) {
     if (device->flag_26 == 0) return;
     set_prim()(device->context, prim_type(prim));
-    uint64_t base;
-    uint32_t wide;
-    std::memcpy(&base, device->index_buffer + 0x30, 8);
-    std::memcpy(&wide, device->index_buffer + 0x38, 4);
+    const uint64_t base = device->index_buffer->address;
+    const uint32_t wide = device->index_buffer->wide;
     game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7f840)(device->context, count);
     const uint64_t at = uint64_t(uint32_t((wide * 2 + 2) * uint32_t(first_index))) + base;
     game_function<D1_GAME_ABI void(GfxContext*, uint64_t)>(0x00f7f7e0)(device->context, at);
@@ -609,7 +685,7 @@ D1_GAME_ABI void draw_quads(GfxDevice* device, uint32_t prim, uint32_t first, in
 D1_FAITHFUL(007e1840, draw_quads);
 
 D1_GAME_ABI void draw_inline(GfxDevice* device, uint32_t prim, int32_t prims, const void* data, int32_t stride) {
-    const uint32_t* layout = device->inline_layout;
+    const VertexLayout* layout = device->layout;
     if (layout == nullptr) return;
     const uint32_t type = prim_type(prim);
     GfxContext* c = device->context;
@@ -618,18 +694,18 @@ D1_GAME_ABI void draw_inline(GfxDevice* device, uint32_t prim, int32_t prims, co
     uint8_t* v = game_function<D1_GAME_ABI uint8_t*(GfxContext*, uint32_t, int32_t)>(0x00f7feb0)(c, uint32_t(n * stride), 2);
     game_function<D1_GAME_ABI void*(void*, const void*, size_t)>(0x012aa7c0)(v, data, size_t(int64_t(n * stride)));  // memcpy
     uint8_t buffers[16][16];  // V#s
-    for (uint32_t i = 0; i < layout[0]; i++) {
+    for (uint32_t i = 0; i < layout->count; i++) {
         game_function<D1_GAME_ABI void(void*, const void*, uint32_t, int32_t, int32_t)>(0x00f7cf90)(
-            buffers[i], v + uint8_t(layout[i * 2 + 6]), layout[i * 2 + 5], stride, n);
+            buffers[i], v + layout->elements[i].offset, layout->elements[i].format, stride, n);
         game_function<D1_GAME_ABI void(void*, uint32_t, uint32_t, uint32_t, const void*)>(0x00f8b600)(cue, 2, i, 1, buffers[i]);
     }
     set_prim()(c, type);
     pre_draw(c);
     draw_auto()(c, uint32_t(n));
     post_draw(c);
-    device->cache_1d78 = 0xFFFFFFFF;
-    device->cache_1df8 = 0;
-    device->cache_1d68 = 0xFFFFFFFF;
+    device->stream_handle[0] = 0xFFFFFFFF;
+    device->stream_offset[0] = 0;
+    device->index_handle = 0xFFFFFFFF;
 }
 
 D1_FAITHFUL(007e1960, draw_inline);

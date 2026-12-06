@@ -10,7 +10,7 @@ namespace {
 uint64_t g_log[4096];
 uint32_t g_log_n;
 uint64_t g_seed;
-alignas(64) uint8_t g_mem[0x19800];  // (device, globals to +0x13438, labels, a render view's saved state)
+alignas(64) uint8_t g_mem[0x1A000];  // (device, globals to +0x13438, labels, a render view's saved state)
 uint8_t* const g_device = g_mem;          // GfxDevice (0x27d4)
 uint8_t* const g_globals = g_mem + 0x3000;  // GfxGlobals (0x135e0)
 uint8_t* const g_labels = g_mem + 0x16800;  // the ordering system's labels (*026e4840)
@@ -152,6 +152,7 @@ R void rf8b600(void* q, uint32_t st, uint32_t sl, uint32_t k, const uint8_t* v) 
     std::memcpy(&a, v, 8), std::memcpy(&b, v + 8, 8);
     log({81, rel(q), st, sl, k, a, b});
 }
+R void rf7d010(uint8_t* v, uint32_t a) { log({82, a}); v[3] ^= uint8_t(a); }
 // memcpy (import thunk 012aa7c0): done, not logged
 R void* r12aa7c0(void* d, const void* src, size_t n) { return std::memcpy(d, src, n); }
 // memset (import thunk 012aa980; imports are not bound here): done, not logged (the memory is compared)
@@ -176,7 +177,8 @@ uint64_t probe_hook(int i) {
                        (const void*)&rf7e950, (const void*)&rf819f0, (const void*)&rf7e7c0, (const void*)&rf7e740, (const void*)&r263ef0,
                        (const void*)&rf82690, (const void*)&rf8f4b0,
                        (const void*)&rf7f1e0, (const void*)&rf8df60, (const void*)&rf7f320,
-                       (const void*)&rf8e880, (const void*)&rf7f890, (const void*)&rf7f260, (const void*)&rf7cf90, (const void*)&rf8b600};
+                       (const void*)&rf8e880, (const void*)&rf7f890, (const void*)&rf7f260, (const void*)&rf7cf90, (const void*)&rf8b600,
+                       (const void*)&rf7d010};
     return uint64_t(f[i]);
 }
 uint64_t probe_mem() { return uint64_t(g_mem); }
@@ -361,6 +363,61 @@ void recon_shader(void* device, uint32_t vs, void* s) {
     auto* d = static_cast<d1::engine::gfx::GfxDevice*>(device);
     if (vs) d1::engine::gfx::set_vs(d, static_cast<const d1::engine::gfx::VsWrapper*>(s));
     else d1::engine::gfx::set_ps(d, s);
+}
+// The engine's tag handle table for the buffer setters: *01a238a0 -> cell -> table (4 blocks of 0x40 bytes),
+// each block's elements 0x40 bytes apart in probe memory; a block with mask -1 subtracts the element's +8.
+uint64_t probe_tag_cell() { return uint64_t(g_mem + 0x189F0); }
+void build_tags() {
+    uint8_t* table = g_mem + 0x18A00;
+    const uint64_t tp = uint64_t(table);
+    std::memcpy(g_mem + 0x189F0, &tp, 8);
+    for (int b = 0; b < 4; ++b) {
+        const uint64_t base = uint64_t(g_mem + 0x19040 + b * 0x200);
+        const int32_t size = 0x20, mask = (b & 1) ? -1 : 0;
+        std::memcpy(table + b * 0x40 + 0x10, &base, 8);
+        std::memcpy(table + b * 0x40 + 0x30, &size, 4);
+        std::memcpy(table + b * 0x40 + 0x34, &mask, 4);
+    }
+    for (int i = 0; i < 0x880 / 8; ++i) {  // elements: random fields, a small "generation" at +8 of each
+        uint64_t v = mix(770, i);
+        if (i % 4 == 1) v = (v % 2) * 0x20;
+        if (i % 4 == 2) v = (v & 0x7FF) | (v & 0x100000000ull);  // (vertices / wide + count: small)
+        std::memcpy(g_mem + 0x19000 + i * 8, &v, 8);
+    }
+}
+uint32_t probe_handle() { return uint32_t((mix(771) % 4) << 13 | (1 + mix(772) % 15)); }
+// For set_vertex_layout / set_vertex_stream / set_index_buffer.
+void probe_case_buffers(uint64_t seed) {
+    probe_case_restore(seed);
+    build_tags();
+    uint8_t* lay = g_mem + 0x18500;
+    const uint32_t n = uint32_t(mix(773) % 33);
+    std::memcpy(lay, &n, 4);
+    for (int i = 0; i < 4; ++i) {
+        const uint32_t st = mix(774, i) % 5 == 0 ? 0 : uint32_t(4 + mix(775, i) % 60);
+        std::memcpy(lay + 4 + i * 4, &st, 4);
+    }
+    for (int i = 0; i < 32; ++i) {
+        const uint32_t f = uint32_t(mix(776, i));
+        std::memcpy(lay + 0x14 + i * 8, &f, 4);
+        lay[0x18 + i * 8] = uint8_t(mix(777, i));
+        lay[0x19 + i * 8] = uint8_t(mix(778, i) % 5);
+    }
+    const uint64_t lp = mix(779) % 8 == 0 ? 0 : uint64_t(lay);
+    std::memcpy(g_device + 0x1D60, &lp, 8);
+    g_device[0x27C0] = uint8_t(mix(780) & 1);
+    for (int i = 0; i < 4; ++i)  // (some streams' cache already holds the handle and offset the case binds)
+        if (mix(781, i) % 3 == 0) {
+            const uint32_t h = probe_handle(), o = uint32_t(mix(782) % 3 == 0 ? 0 : mix(783) % 4096);
+            std::memcpy(g_device + 0x1D78 + i * 4, &h, 4), std::memcpy(g_device + 0x1DF8 + i * 4, &o, 4);
+        }
+    if (mix(784) % 3 == 0) { const uint32_t h = probe_handle(); std::memcpy(g_device + 0x1D68, &h, 4); }
+}
+void recon_buffers(void* device, uint32_t which, uint64_t a, uint32_t h, uint32_t stream, uint32_t off, int32_t n) {
+    auto* d = static_cast<d1::engine::gfx::GfxDevice*>(device);
+    if (which == 0) d1::engine::gfx::set_vertex_layout(d, reinterpret_cast<const d1::engine::gfx::VertexLayout*>(a));
+    else if (which == 1) d1::engine::gfx::set_vertex_stream(d, h, uint16_t(stream), off, n);
+    else d1::engine::gfx::set_index_buffer(d, h);
 }
 uint32_t probe_calls(uint32_t code) { return g_calls[code]; }
 uint64_t probe_labels() { return uint64_t(g_labels); }

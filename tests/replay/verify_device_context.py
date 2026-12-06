@@ -19,11 +19,13 @@ FUNCTIONS = [("ps4-0133", "007dcce0", "cmdlist_begin"), ("ps4-0133", "007dcec0",
              ("ps4-0133", "007e0430", "restore_viewport_and_targets"), ("ps4-0133", "007e15d0", "draw_indexed"),
              ("ps4-0133", "007e16a0", "draw_indexed_instanced"), ("ps4-0133", "007e1710", "draw_instanced"),
              ("ps4-0133", "007e17c0", "draw"), ("ps4-0133", "007e1840", "draw_quads"), ("ps4-0133", "007e1960", "draw_inline"),
-             ("ps4-0133", "007de7b0", "set_ps"), ("ps4-0133", "007de800", "set_vs")]
+             ("ps4-0133", "007de7b0", "set_ps"), ("ps4-0133", "007de800", "set_vs"),
+             ("ps4-0133", "007deb70", "set_vertex_layout"), ("ps4-0133", "007dec20", "set_vertex_stream"),
+             ("ps4-0133", "007dee30", "set_index_buffer")]
 TARGET_HOOKS = [0xf82b00, 0xf7d980, 0xf7d780, 0xf7e440, 0x7dfac0,  # (after SUBMIT_HOOK in the probe's table)
                 0x992780, 0xf81d60, 0xf81ec0, 0xf81b40, 0xf81b30, 0xf7e950, 0xf819f0, 0xf7e7c0, 0xf7e740, 0x263ef0,
                 0xf82690, 0xf8f4b0,
-                0xf7f1e0, 0xf8df60, 0xf7f320, 0xf8e880, 0xf7f890, 0xf7f260, 0xf7cf90, 0xf8b600]
+                0xf7f1e0, 0xf8df60, 0xf7f320, 0xf8e880, 0xf7f890, 0xf7f260, 0xf7cf90, 0xf8b600, 0xf7d010]
 HOOKS = [0x06ac60, 0x7ef890, 0x7dc270, 0x7ef9c0, 0x12aa980, 0xf7feb0, 0x7ef3a0, 0xf81220, 0x7db810,
          0x0f2c60, 0x0f2dc0, 0x12aba50, 0x0fb860, 0x12ab3b0, 0xf84740, 0xf84750, 0x068e80, 0x068ea0, 0x12aba60,
          0x7efc00, 0xf7d2f0, 0xf8ede0, 0xf84db0, 0xf7e5e0, 0xf80c90,
@@ -52,6 +54,10 @@ def main(eboot):
         lib.recon_restore.argtypes = [C.c_void_p]
         lib.probe_case_draw.argtypes = [C.c_uint64]
         lib.probe_case_shader.argtypes = [C.c_uint64, C.c_uint32]
+        lib.probe_case_buffers.argtypes = [C.c_uint64]
+        lib.probe_tag_cell.restype = C.c_uint64
+        lib.probe_handle.restype = C.c_uint32
+        lib.recon_buffers.argtypes = [C.c_void_p, C.c_uint32, C.c_uint64, C.c_uint32, C.c_uint32, C.c_uint32, C.c_int32]
         lib.probe_case_shader.restype = C.c_uint64
         lib.recon_shader.argtypes = [C.c_void_p, C.c_uint32, C.c_void_p]
         lib.recon_draw.argtypes = [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32, C.c_int32, C.c_uint32, C.c_void_p, C.c_int32]
@@ -274,6 +280,35 @@ def main(eboot):
                     raise AssertionError(("shader", vs, case, "log", [hex(x) for x in la], [hex(x) for x in lb],
                                           "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
             print(f"set_ps, set_vs: {CASES} cases identical", flush=True)
+            mem.view[0x01a238a0:0x01a238a8] = lib.probe_tag_cell().to_bytes(8, "little")
+            o_layout = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p)(mem.addr + 0x7deb70)
+            o_stream = C.CFUNCTYPE(None, C.c_void_p, C.c_uint32, C.c_uint16, C.c_uint32, C.c_int32)(mem.addr + 0x7dec20)
+            o_index = C.CFUNCTYPE(None, C.c_void_p, C.c_uint32)(mem.addr + 0x7dee30)
+            seen = {}
+            for case in range(CASES):
+                seed, which = rng.getrandbits(64), case % 3
+                lay = rng.choice((0, lib.probe_mem() + 0x18500, lib.probe_mem() + 0x18100))
+                stream, n = rng.randrange(0, 4), rng.choice((0, rng.randrange(1, 500)))
+                off = rng.choice((0, rng.randrange(0, 4096)))
+                results = []
+                for side in ("orig", "recon"):
+                    lib.probe_case_buffers(seed)
+                    h = lib.probe_handle() if rng.random() < 2 else 0
+                    if case % 7 == 0: h = 0xFFFFFFFF if which == 1 else h
+                    if side == "orig":
+                        if which == 0: o_layout(lib.probe_device(), lay or None)
+                        elif which == 1: o_stream(lib.probe_device(), h, stream, off, n)
+                        else: o_index(lib.probe_device(), h)
+                    else:
+                        lib.recon_buffers(lib.probe_device(), which, lay, h, stream, off, n)
+                    k = lib.probe_log(out)
+                    results.append((list(out[:k]), bytes(probe)))
+                    if side == "orig" and k: seen[which] = seen.get(which, 0) + 1
+                if results[0] != results[1]:
+                    (la, ma), (lb, mb) = results
+                    raise AssertionError(("buffers", which, case, "log", [hex(x) for x in la][:40], [hex(x) for x in lb][:40],
+                                          "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
+            print(f"set_vertex_layout, set_vertex_stream, set_index_buffer: {CASES} cases identical (cases with calls: {seen})", flush=True)
 
 
 if __name__ == "__main__":
