@@ -236,6 +236,9 @@ R void rf7ed40(void* c, uint32_t t, const uint32_t* p) { log({149, rel(c), t, p[
 R void rf7d0a0(uint8_t* v, const void* a, uint32_t f, uint32_t n) { log({150, rel(a), f, n}); for (int i = 0; i < 16; ++i) v[i] = uint8_t(n + i * 7); }
 R void rf8b2e0(void* q, uint32_t a, uint32_t b, uint32_t d, const void* v) { log({151, rel(q), a, b, d, ref(v)}); }
 R void rf8b0c0(void* q, uint32_t a, uint32_t b, uint32_t d, const void* v) { log({152, rel(q), a, b, d, ref(v)}); }
+R uint32_t r2836d0(const void* t) { log({153, rel(t)}); return uint32_t(mix(940)); }
+R int32_t rf82ba0(const void* t) { log({154, rel(t)}); return int32_t(mix(941) % 4096); }
+R uint32_t rf7d710(uint32_t* f) { log({155, *f}); return uint32_t(8 << (mix(942) % 5)); }
 R void rf81a70(uint32_t* r) { log({115, *r}); *r = *r * 5 + 3; }
 R void rf8b980(void* q, const void* cs) { log({109, rel(q), rel(cs)}); }
 R void rf8e680(void* q, void* c, void* b) { log({110, rel(q), rel(c), rel(b)}); }
@@ -283,7 +286,8 @@ uint64_t probe_hook(int i) {
                        (const void*)&rc2e290, (const void*)&rf7e550, (const void*)&r066dc0,
                        (const void*)&rf80ae0, (const void*)&rf805c0, (const void*)&rf839a0, (const void*)&rf8b1f0,
                        (const void*)&rf7ed40, (const void*)&rf7d0a0,
-                       (const void*)&rf8b2e0, (const void*)&rf8b0c0};
+                       (const void*)&rf8b2e0, (const void*)&rf8b0c0,
+                       (const void*)&r2836d0, (const void*)&rf82ba0, (const void*)&rf7d710};
     return uint64_t(f[i]);
 }
 uint64_t probe_mem() { return uint64_t(g_mem); }
@@ -741,6 +745,17 @@ void probe_set_misc_entry(uint64_t e) { g_misc_entry = e; }
 void orig_fast_clear(void* device, float r, float g, float b, float a, uint32_t bits, uint32_t t) {
     d1::engine::gfx::Color4 c = {r, g, b, a};
     reinterpret_cast<void(D1_GAME_ABI*)(d1::engine::gfx::Color4, void*, uint32_t, uint32_t)>(g_misc_entry)(c, device, bits, t);
+}
+uint32_t recon_fast_clear(void* device, float r, float g, float b, float a, void* t, uint32_t slot) {
+    d1::engine::gfx::Color4 c = {r, g, b, a};
+    return d1::engine::gfx::fast_clear_target(c, static_cast<d1::engine::gfx::GfxDevice*>(device),
+                                              static_cast<const d1::engine::gfx::RenderTargetRegs*>(t), slot);
+}
+uint64_t g_fast_entry;
+void probe_set_fast_entry(uint64_t e) { g_fast_entry = e; }
+uint32_t orig_fast_clear_target(void* device, float r, float g, float b, float a, void* t, uint32_t slot) {
+    d1::engine::gfx::Color4 c = {r, g, b, a};
+    return reinterpret_cast<bool(D1_GAME_ABI*)(d1::engine::gfx::Color4, void*, void*, uint32_t)>(g_fast_entry)(c, device, t, slot);
 }
 void probe_ring(uint64_t seed) {  // (the context's constant-engine ring pointer at +0x40: set or not)
     uint8_t* c;

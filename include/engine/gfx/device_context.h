@@ -432,6 +432,9 @@ D1_GAME_ABI void set_fast_clear_color(Color4 color, GfxDevice* device, uint32_t 
 // clear_by_compute (007e1d10): fill a buffer with a repeated pattern on the GPU, and wait for it.
 D1_GAME_ABI void clear_by_compute(GfxDevice* device, void* dest, uint32_t bytes, const void* pattern, uint32_t pattern_bytes);
 
+// fast_clear_target (007e1ea0): fast-clear a color target to color (its metadata zeroed, its clear color set).
+D1_GAME_ABI bool fast_clear_target(Color4 color, GfxDevice* device, const RenderTargetRegs* target, uint32_t slot);
+
 // reset_device_state (007dc270): forget every cached binding and state (full: the register words and stencil
 // too) and, on a context, set the console context back to nothing bound.
 D1_GAME_ABI void reset_device_state(GfxDevice* device, uint8_t full);

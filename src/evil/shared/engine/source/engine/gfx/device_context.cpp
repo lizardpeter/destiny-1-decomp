@@ -1722,6 +1722,32 @@ D1_GAME_ABI void clear_by_compute(GfxDevice* device, void* dest, uint32_t bytes,
 
 D1_FAITHFUL(007e1d10, clear_by_compute);
 
+D1_GAME_ABI bool fast_clear_target(Color4 color, GfxDevice* device, const RenderTargetRegs* target, uint32_t slot) {
+    // A target with compression metadata (00f82b70): its metadata (CMASK) zeroed by the compute fill, its fast
+    // clear color set, and a wait. false: it has none.
+    if (!game_function<D1_GAME_ABI bool(const RenderTargetRegs*)>(0x00f82b70)(target)) return false;
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7fcd0)(device->context, 0x31);
+    const uint32_t meta = game_function<D1_GAME_ABI uint32_t(const RenderTargetRegs*)>(0x002836d0)(target);
+    const int32_t blocks = game_function<D1_GAME_ABI int32_t(const RenderTargetRegs*)>(0x00f82ba0)(target);
+    auto alloc = game_function<D1_GAME_ABI uint32_t*(GfxContext*, uint32_t, int32_t)>(0x00f7feb0);
+    uint32_t* zero = alloc(device->context, 4, 2);
+    *zero = 0;
+    game_function<D1_GAME_ABI void(GfxDevice*, uint64_t, uint32_t, const void*, uint32_t)>(0x007e1d10)(
+        device, uint64_t(meta) << 8, uint32_t(blocks << 7) + 0x80, zero, 4);  // clear_by_compute
+    uint32_t format = game_function<D1_GAME_ABI uint32_t(const RenderTargetRegs*)>(0x00f82b00)(target);
+    const uint32_t bits = game_function<D1_GAME_ABI uint32_t(uint32_t*)>(0x00f7d710)(&format);
+    game_function<D1_GAME_ABI void(Color4, GfxDevice*, uint32_t, uint32_t)>(0x007e1b60)(color, device, bits, slot);
+    GfxContext* w = device->context;
+    auto* label = alloc(w, 4, 3);
+    *label = 0;
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint32_t, uint32_t*, uint32_t, uint32_t, uint32_t, uint32_t)>(
+        0x00f80c90)(w, 4, 0, label, 1, 1, 0, 0);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t*, uint32_t, uint32_t, uint32_t)>(0x00f80e00)(w, label, 0xFFFFFFFF, 3, 1);
+    return true;
+}
+
+D1_FAITHFUL(007e1ea0, fast_clear_target);
+
 namespace {
 // SceVideoOutFlipStatus, the fields this reads.
 struct FlipStatus {
