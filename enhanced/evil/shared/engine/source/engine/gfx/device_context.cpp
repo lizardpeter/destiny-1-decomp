@@ -64,9 +64,64 @@ D1_GAME_ABI CmdListRecord* cmdlist_begin_enhanced(GfxDevice* device) {
 }
 D1_ENHANCED(007dcce0, cmdlist_begin_enhanced);
 
-D1_GAME_ABI void cmdlist_begin_inherit_enhanced(GfxDevice* device, CmdListRecord* record, uint64_t unused,
+D1_GAME_ABI void cmdlist_begin_inherit_enhanced(GfxDevice* device, CmdListRecord* record, uint64_t,
                                                 const SavedDeviceState* saved) {
-    cmdlist_begin_inherit(device, record, unused, saved);
+    // P0026: the device state the faithful function restores, without the console context's.
+    device->record = record;
+    void* ordering = &image_global<uint8_t>(kOrdering);
+    auto reset = game_function<D1_GAME_ABI void(GfxDevice*, uint32_t)>(0x007dc270);
+    if (saved == nullptr) {
+        reset(device, 0);
+        device->context = &device->contexts[device->globals->context_index];
+        record->context_index = device->globals->context_index;
+        game_function<D1_GAME_ABI void(void*, GfxContext**)>(0x007ef9c0)(ordering, &device->context);
+    } else {
+        reset(device, 1);
+        device->context = &device->contexts[saved->context_index];
+        record->context_index = saved->context_index;
+        game_function<D1_GAME_ABI void(void*, GfxContext**)>(0x007ef9c0)(ordering, &device->context);
+        for (uint32_t i = 0; i < 4; i++) {
+            device->targets[i] = saved->targets[i];
+            device->target_flags[i] = saved->target_flags[i];
+        }
+        device->depth = saved->depth;
+        device->state_25ac = saved->state_180;
+        device->state_25b0 = saved->state_184;
+        device->flag_26 = saved->flag_49;
+        device->stencil_preset = saved->state_2c;
+        device->stencil_ref = saved->state_44;
+        device->flag_24 = saved->flag_48;
+        for (int i = 0; i < 6; i++) device->state_25d0[i] = saved->state_188[i];
+        for (int i = 0; i < 4; i++) device->viewport_xywh[i] = saved->viewport_xywh[i];
+        device->viewport_z[0] = saved->viewport_z[0];
+        device->viewport_z[1] = saved->viewport_z[1];
+        for (int i = 0; i < 4; i++) device->scissor[i] = saved->scissor[i];
+        game_function<D1_GAME_ABI void(GfxDevice*, uint32_t)>(0x007de4a0)(device, saved->preset_28);
+        game_function<D1_GAME_ABI void(GfxDevice*, uint32_t)>(0x007de590)(device, saved->preset_34);
+        game_function<D1_GAME_ABI void(GfxDevice*, uint32_t)>(0x007de640)(device, saved->preset_30);
+        const uint8_t on = saved->depth_bounds_on;  // (B0010 kept: the enable changes only with the bounds)
+        if (device->depth_bounds_on != on &&
+            !(device->depth_bounds[0] == saved->depth_bounds[0] && device->depth_bounds[1] == saved->depth_bounds[1])) {
+            game_function<D1_GAME_ABI void(uint32_t*, uint32_t)>(0x00f81dd0)(&device->state_25d0[3], on);
+            device->depth_bounds_on = on;
+            device->depth_bounds[0] = saved->depth_bounds[0];
+            device->depth_bounds[1] = saved->depth_bounds[1];
+        }
+        // The constant buffers the faithful function clears (VS slot 0) through the native binding.
+        game_function<D1_GAME_ABI void(uintptr_t, uint32_t, uint32_t, uint32_t, const void*)>(0x00f8b500)(
+            reinterpret_cast<uintptr_t>(device->context) + 0xC0, 2, 0, 1, nullptr);
+        device->ps = saved->ps;
+        device->vs = saved->vs;
+        device->state_25f0 = saved->cue_mode;
+        const void* dummy = &image_global<uint8_t>(0x026df2b4);
+        for (int st = 0; st < 7; st++)
+            for (int sl = 0; sl < 16; sl++) {
+                if (saved->sampler_set[st][sl] != 0) device->samplers[st][sl] = saved->samplers[st][sl];
+                const void* t = saved->textures[st][sl];
+                if (saved->texture_set[st][sl] != 0 && t != device->textures[st][sl])
+                    device->textures[st][sl] = game_function<D1_GAME_ABI bool(const void*)>(0x00f84710)(t) ? t : dummy;
+            }
+    }
     // P0023: the worker's native list starts with the render view's constant buffers and pass
     device_list_begin(uint64_t(device));
     device_list_inherit(uint64_t(device), uint64_t(saved));
@@ -88,7 +143,7 @@ D1_GAME_ABI void cmdlist_end_enhanced(GfxDevice* device, uint64_t, int32_t kind)
         g->prev_label = g->last_label;
         const uint8_t* labels = image_global<uint8_t*>(kOrdering);
         std::memcpy(&g->last_label, labels + uint64_t(uint32_t(device->record->order_slot)) * 8, 4);
-        game_function<D1_GAME_ABI void(GfxContext*)>(0x00f81220)(device->context);
+        // P0026: no console command-buffer write (00f81220)
     }
     game_function<D1_GAME_ABI void(CmdListRecord*, GfxContext*, int32_t, uint32_t, int32_t)>(0x007db810)(
         device->record, device->context, 2, need, 1);
@@ -140,21 +195,41 @@ D1_GAME_ABI void cmdlist_end_worker_enhanced(GfxDevice* device) {
 }
 D1_ENHANCED(007de950, cmdlist_end_worker_enhanced);
 
-// The target-binding calls: the faithful functions, then a new pass on the context's list (P0024).
+// The target-binding calls (P0024, P0026): the device's cached targets as the faithful functions leave
+// them, then a new pass on the context's native list. No console context writes.
 D1_GAME_ABI void set_render_targets_enhanced(GfxDevice* device, const RenderTargetSet* set) {
-    set_render_targets(device, set);
+    if (device->context == nullptr) return;
+    for (uint32_t i = 0; i < 4; i++) {
+        bool bind = false;
+        if (set->enabled[i] == 1) {
+            uint32_t format = game_function<D1_GAME_ABI uint32_t(const RenderTargetRegs*)>(0x00f82b00)(&set->targets[i]);
+            const uint32_t f = format & 0xFF;
+            bind = f <= 0x16 && f != 0 && (f | 2) != 0xF &&
+                   game_function<D1_GAME_ABI bool(uint32_t*, uint32_t)>(0x00f7d980)(&format, 0) &&
+                   game_function<D1_GAME_ABI bool(uint32_t*, uint32_t)>(0x00f7d780)(&format, 0) && uint8_t(format) != 0;
+        }
+        device->targets[i] = bind ? set->targets[i] : RenderTargetRegs{};
+        device->target_flags[i] = bind ? set->target_flags[i] : 0;
+    }
+    const bool depth = set->depth_enabled == 1 &&
+                       game_function<D1_GAME_ABI int(const DepthTargetRegs*)>(0x00f7e440)(&set->depth) != 0;
+    device->depth = depth ? set->depth : DepthTargetRegs{};
+    if (set->width != 0 && set->height != 0)
+        game_function<D1_GAME_ABI void(GfxDevice*, uint32_t, uint32_t, uint32_t, uint32_t, float, float)>(0x007dfac0)(
+            device, 0, 0, set->width, set->height, 0.0f, image_global<float>(0x0165fe98));  // set_viewport_scissor
     device_list_new_pass(uint64_t(device));
 }
 D1_ENHANCED(007dfd10, set_render_targets_enhanced);
 
-D1_GAME_ABI void bind_single_rt_enhanced(GfxDevice* device, const RenderTargetRegs* target) {
-    bind_single_rt(device, target);
+D1_GAME_ABI void bind_single_rt_enhanced(GfxDevice* device, const RenderTargetRegs*) {
+    // (The faithful function changes no device state: it binds the target on the console context only.)
     device_list_new_pass(uint64_t(device));
 }
 D1_ENHANCED(007e0240, bind_single_rt_enhanced);
 
 D1_GAME_ABI void restore_viewport_and_targets_enhanced(GfxDevice* device) {
-    restore_viewport_and_targets(device);
+    device->vs = reinterpret_cast<const VsWrapper*>(uintptr_t(1));
+    device->ps = reinterpret_cast<const void*>(uintptr_t(1));
     device_list_new_pass(uint64_t(device));
 }
 D1_ENHANCED(007e0430, restore_viewport_and_targets_enhanced);
@@ -225,6 +300,440 @@ D1_GAME_ABI void compute_copy_enhanced(GfxDevice* device, const void* source, in
     native_compute_copy(uint64_t(device), source, sx, sy, w, h, dest, dx, dy);
 }
 D1_ENHANCED(007e05c0, compute_copy_enhanced);
+
+// ---- P0026: the device's state setters and built-in passes without the console context ----
+// Each keeps the device state the faithful function leaves (the caches and register words the native
+// renderer reads) and makes none of its console context calls (the Gnm calls d1-native stubbed out).
+namespace {
+auto reg1() { return game_function<D1_GAME_ABI void(uint32_t*, uint32_t)>; }
+const void* dummy_pointer() { return image_global<const void*>(0x01a1f4b8); }
+bool texture_valid(const void* t) { return game_function<D1_GAME_ABI bool(const void*)>(0x00f84710)(t); }
+uintptr_t cue_of(GfxDevice* device) { return reinterpret_cast<uintptr_t>(device->context) + 0xC0; }
+void set_cbs(GfxDevice* device, uint32_t stage, uint32_t slot, const void* v) {  // (the native binding)
+    game_function<D1_GAME_ABI void(uintptr_t, uint32_t, uint32_t, uint32_t, const void*)>(0x00f8b500)(cue_of(device), stage,
+                                                                                                    slot, 1, v);
+}
+void* alloc(GfxDevice* device, uint32_t bytes, int32_t align) {  // (the native constant allocation)
+    return game_function<D1_GAME_ABI void*(GfxContext*, uint32_t, int32_t)>(0x00f7feb0)(device->context, bytes, align);
+}
+}  // namespace
+
+D1_GAME_ABI void set_ps_enhanced(GfxDevice* device, const void* ps) { device->ps = ps; }
+D1_ENHANCED(007de7b0, set_ps_enhanced);
+D1_GAME_ABI void set_vs_enhanced(GfxDevice* device, const VsWrapper* vs) { device->vs = vs; }
+D1_ENHANCED(007de800, set_vs_enhanced);
+
+D1_GAME_ABI void set_texture_enhanced(GfxDevice* device, int32_t api_stage, uint32_t slot, const void* t) {
+    static constexpr int32_t kGnmStage[8] = {-1, 1, 2, 3, 5, 0, 6, 4};
+    if (api_stage < 1 || api_stage > 7) return;
+    const int32_t stage = kGnmStage[api_stage];
+    if (t == nullptr) t = dummy_pointer();
+    if (t == device->textures[stage][slot]) return;
+    device->textures[stage][slot] = texture_valid(t) ? t : dummy_pointer();
+}
+D1_ENHANCED(007def20, set_texture_enhanced);
+
+D1_GAME_ABI void set_texture_gnm_stage_enhanced(GfxDevice* device, uint32_t stage, uint32_t slot, const void* t) {
+    if (t == nullptr) t = dummy_pointer();
+    if (t == device->textures[stage][slot]) return;
+    device->textures[stage][slot] = texture_valid(t) ? t : dummy_pointer();
+}
+D1_ENHANCED(007de8c0, set_texture_gnm_stage_enhanced);
+
+D1_GAME_ABI void set_ps_texture_enhanced(GfxDevice* device, uint32_t slot, const void* t) {
+    set_texture_gnm_stage_enhanced(device, 1, slot, t);
+}
+D1_ENHANCED(007df310, set_ps_texture_enhanced);
+
+D1_GAME_ABI void set_ps_texture_from_tag_enhanced(GfxDevice* device, uint32_t slot, uint32_t handle) {
+    // (the tag resolved as the faithful function does: through the engine's handle table)
+    const int32_t hi = int32_t(handle) >> 13;
+    const uint64_t block = uint64_t((uint32_t(hi) >> 18 | 0x3FF) & uint32_t(hi)) << 6;
+    const uint8_t* table = *image_global<const uint8_t* const*>(0x01a238a0);
+    const uint8_t* base;
+    int32_t size, mask;
+    std::memcpy(&base, table + block + 0x10, 8);
+    std::memcpy(&size, table + block + 0x30, 4);
+    std::memcpy(&mask, table + block + 0x34, 4);
+    const uint64_t at = uint64_t(uint32_t((handle & 0x1FFF) * uint32_t(size)));
+    uint64_t gen;
+    std::memcpy(&gen, base + at + 8, 8);
+    const void* t = game_function<D1_GAME_ABI const void*(const uint8_t*)>(0x00057f80)(base + at - (uint64_t(int64_t(mask)) & gen));
+    set_texture_gnm_stage_enhanced(device, 1, slot, t);
+}
+D1_ENHANCED(007df250, set_ps_texture_from_tag_enhanced);
+
+D1_GAME_ABI void set_ps_texture_null_enhanced(GfxDevice* device, uint32_t slot) {
+    if (device->textures[1][slot] == dummy_pointer()) return;  // (B0014 kept)
+    device->textures[1][slot] = &image_global<uint8_t>(0x026df2b4);
+}
+D1_ENHANCED(007e1110, set_ps_texture_null_enhanced);
+
+namespace {
+void samplers_enhanced(GfxDevice* device, uint32_t stage, uint16_t first, uint32_t count, const uint8_t* p) {
+    uint16_t slot = first;
+    for (uint16_t n = uint16_t(count); n != 0; --n, ++p, ++slot) device->samplers[stage][slot] = p;  // (B0013 kept)
+}
+}  // namespace
+D1_GAME_ABI void set_samplers_ps_enhanced(GfxDevice* d, uint16_t f, uint32_t n, const void* s) { samplers_enhanced(d, 1, f, n, static_cast<const uint8_t*>(s)); }
+D1_ENHANCED(007df420, set_samplers_ps_enhanced);
+D1_GAME_ABI void set_samplers_vs_enhanced(GfxDevice* d, uint16_t f, uint32_t n, const void* s) { samplers_enhanced(d, 2, f, n, static_cast<const uint8_t*>(s)); }
+D1_ENHANCED(007df4b0, set_samplers_vs_enhanced);
+D1_GAME_ABI void set_samplers_es_enhanced(GfxDevice* d, uint16_t f, uint32_t n, const void* s) { samplers_enhanced(d, 4, f, n, static_cast<const uint8_t*>(s)); }
+D1_ENHANCED(007df540, set_samplers_es_enhanced);
+D1_GAME_ABI void set_samplers_gs_enhanced(GfxDevice* d, uint16_t f, uint32_t n, const void* s) { samplers_enhanced(d, 3, f, n, static_cast<const uint8_t*>(s)); }
+D1_ENHANCED(007df5c0, set_samplers_gs_enhanced);
+
+D1_GAME_ABI void set_blend_preset_enhanced(GfxDevice* device, uint32_t preset) {
+    if (device->blend_preset == preset) return;
+    const uint8_t* row = &image_global<uint8_t>(0x015d16c0) + uint64_t(preset) * 0x24;
+    auto u32 = [&](int o) { uint32_t v; std::memcpy(&v, row + o, 4); return v; };
+    uint32_t* blend = &device->state_25d0[2];
+    reg1()(0x00f819f0)(blend, row[4]);
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t, uint32_t)>(0x00f81a10)(blend, u32(8), u32(0x10), u32(0xC));
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t, uint32_t)>(0x00f81a30)(blend, u32(0x14), u32(0x1C), u32(0x18));
+    reg1()(0x00f7e410)(blend, 1);
+    device->blend_preset = preset;
+}
+D1_ENHANCED(007de4a0, set_blend_preset_enhanced);
+
+D1_GAME_ABI void set_depth_preset_enhanced(GfxDevice* device, uint32_t preset) {
+    if (device->depth_preset == preset) return;
+    const uint8_t* row = &image_global<uint8_t>(0x015d2390) + uint64_t(preset) * 0x10;
+    uint32_t func, op;
+    std::memcpy(&func, row + 4, 4);
+    std::memcpy(&op, row + 8, 4);
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t)>(0x00f81a90)(&device->state_25d0[1], func, func);
+    reg1()(0x00f7e100)(&device->state_25d0[1], op);
+    const uint32_t no_clear = row[0xC] ^ 1u;
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t)>(0x00f81c50)(&device->state_25d0[0], no_clear, no_clear);
+    device->depth_preset = preset;
+}
+D1_ENHANCED(007de590, set_depth_preset_enhanced);
+
+D1_GAME_ABI void set_poly_offset_preset_enhanced(GfxDevice* device, uint32_t preset) {
+    if (device->poly_offset_preset == preset || device->context == nullptr) return;
+    const uint8_t* row = &image_global<uint8_t>(0x015d2420) + uint64_t(preset) * 0xC;
+    float units;
+    std::memcpy(&units, row + 4, 4);
+    const uint32_t on = (units + units) != 0.0f;
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t)>(0x00f81ad0)(&device->state_25d0[1], on, on);
+    device->poly_offset_preset = preset;
+}
+D1_ENHANCED(007de640, set_poly_offset_preset_enhanced);
+
+D1_GAME_ABI void set_depth_bounds_enhanced(GfxDevice* device, uint8_t on, float lo, float hi) {
+    if (device->depth_bounds_on == on) return;
+    if (device->depth_bounds[0] == lo && device->depth_bounds[1] == hi) return;  // (B0010 kept)
+    reg1()(0x00f81dd0)(&device->state_25d0[3], on);
+    device->depth_bounds_on = on;
+    device->depth_bounds[0] = lo;
+    device->depth_bounds[1] = hi;
+}
+D1_ENHANCED(007de710, set_depth_bounds_enhanced);
+
+D1_GAME_ABI void set_primitive_setup_enhanced(GfxDevice* device, uint32_t mode) { device->state_25f0 = mode; }
+D1_ENHANCED(007de860, set_primitive_setup_enhanced);
+
+namespace {
+const uint8_t* stencil_state(GfxDevice* device, uint32_t preset) {
+    if (device->state_25b0 == 1) {
+        uint32_t k;
+        std::memcpy(&k, &image_global<uint8_t>(0x018ded80) + uint64_t(preset) * 4, 4);
+        return image_global<const uint8_t*>(0x01a1f4c0) + uint64_t(k) * 0x28;
+    }
+    return &image_global<uint8_t>(0x015d1e38);
+}
+void apply_stencil(GfxDevice* device, const uint8_t* st, bool ref_from_state, uint8_t ref) {
+    auto u32 = [&](int o) { uint32_t v; std::memcpy(&v, st + o, 4); return v; };
+    uint32_t* dsc = &device->state_25d0[3];
+    reg1()(0x00f81b30)(dsc, st[4]);
+    reg1()(0x00f81b80)(dsc, st[4]);
+    reg1()(0x00f81ec0)(dsc, u32(8));
+    reg1()(0x00f81d90)(dsc, u32(0x18));
+    auto ops = game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t, uint32_t)>;
+    ops(0x00f81e50)(&device->state_25d0[4], u32(0x10), u32(0xC), u32(0x14));
+    ops(0x00f81e70)(&device->state_25d0[4], u32(0x20), u32(0x1C), u32(0x24));
+    auto* refs = reinterpret_cast<uint8_t*>(&device->state_25d0[5]);
+    device->state_25d0[5] = 0;
+    refs[1] = st[5];
+    refs[2] = st[6];
+    const uint8_t r = ref_from_state && st[4] == 0 ? 0 : ref;
+    refs[0] = r;
+    refs[3] = r;
+}
+}  // namespace
+
+D1_GAME_ABI void set_stencil_preset_enhanced(GfxDevice* device, uint32_t preset, uint8_t ref) {
+    uint32_t row_index;
+    std::memcpy(&row_index, &image_global<uint8_t>(0x018dec70) + uint64_t(preset) * 4, 4);
+    const uint8_t* row = &image_global<uint8_t>(device->flag_24 != 0 ? 0x015d1cd0 : 0x015d1d70) + uint64_t(row_index) * 0xC;
+    const uint8_t* st = stencil_state(device, preset);
+    uint32_t sel;
+    std::memcpy(&sel, row + 8, 4);
+    reg1()(0x00f81b40)(&device->state_25d0[3], row[4]);
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t)>(0x00f81d60)(&device->state_25d0[3], row[5], sel);
+    apply_stencil(device, st, true, ref);
+    device->stencil_preset = preset;
+}
+D1_ENHANCED(007e0de0, set_stencil_preset_enhanced);
+
+D1_GAME_ABI void set_stencil_enhanced(GfxDevice* device, uint32_t preset) {
+    if (device->stencil_preset == preset || device->context == nullptr) return;
+    set_stencil_preset_enhanced(device, preset, uint8_t(device->stencil_ref));
+}
+D1_ENHANCED(007e0f70, set_stencil_enhanced);
+
+D1_GAME_ABI void set_stencil_ref_enhanced(GfxDevice* device, uint32_t ref) {
+    if (device->context == nullptr || device->stencil_ref == ref) return;
+    apply_stencil(device, stencil_state(device, device->stencil_preset), false, uint8_t(ref));
+    device->stencil_ref = ref;
+}
+D1_ENHANCED(007e0f90, set_stencil_ref_enhanced);
+
+D1_GAME_ABI void set_index_reset_enhanced(GfxDevice* device, uint8_t on) {
+    if (device->context != nullptr) device->index_reset = on;
+}
+D1_ENHANCED(007e2a80, set_index_reset_enhanced);
+
+D1_GAME_ABI void set_viewport_scissor_enhanced(GfxDevice* device, uint32_t x, uint32_t y, uint32_t w, uint32_t h, float zmin,
+                                               float zmax) {
+    device->viewport_xywh[0] = x, device->viewport_xywh[1] = y, device->viewport_xywh[2] = w, device->viewport_xywh[3] = h;
+    device->viewport_z[0] = zmin, device->viewport_z[1] = zmax;
+    device->scissor[0] = x, device->scissor[1] = y, device->scissor[2] = w, device->scissor[3] = h;
+}
+D1_ENHANCED(007dfac0, set_viewport_scissor_enhanced);
+
+D1_GAME_ABI void set_viewport_enhanced(GfxDevice* device, uint32_t x, uint32_t y, uint32_t w, uint32_t h, float zmin, float zmax) {
+    device->viewport_xywh[0] = x, device->viewport_xywh[1] = y, device->viewport_xywh[2] = w, device->viewport_xywh[3] = h;
+    device->viewport_z[0] = zmin, device->viewport_z[1] = zmax;
+}
+D1_ENHANCED(007de370, set_viewport_enhanced);
+
+D1_GAME_ABI void reset_device_state_enhanced(GfxDevice* device, uint8_t full) {
+    const auto none = reinterpret_cast<const void*>(uintptr_t(1));
+    device->vs = reinterpret_cast<const VsWrapper*>(none);
+    device->shader_1d20 = device->shader_1d38 = device->shader_1d40 = device->shader_1d50 = none;
+    device->ps = none;
+    device->cache_1d48 = 1;
+    device->layout = nullptr;
+    for (int i = 0; i < 32; i++) device->stream_handle[i] = 0xFFFFFFFF, device->stream_offset[i] = 0;
+    std::memset(device->textures, 0, 0x700);
+    device->index_handle = 0xFFFFFFFF;
+    device->index_buffer = nullptr;
+    device->state_25a8 = 0x0FFFFFFF;
+    device->blend_preset = 0;
+    device->depth_bounds[0] = 0.0f;
+    device->depth_bounds_on = 0;
+    device->poly_offset_preset = 0;
+    device->depth_preset = 0;
+    device->depth_bounds[1] = 1.0f;
+    device->state_25f0 = 0;
+    if (full != 0) {
+        auto init_reg = game_function<D1_GAME_ABI void(uint32_t*)>(0x00992780);
+        init_reg(&device->state_25d0[0]);
+        game_function<D1_GAME_ABI void(uint32_t*)>(0x00f81a70)(&device->state_25d0[1]);
+        init_reg(&device->state_25d0[2]);
+        init_reg(&device->state_25d0[3]);
+        init_reg(&device->state_25d0[4]);
+        device->state_25d0[5] = 0;
+        device->stencil_preset = 0;
+        device->stencil_ref = 0xFFFFFFFF;
+    }
+    device->index_reset = 0;
+    if (device->context != nullptr) set_cbs(device, 2, 0, nullptr);  // (VS constants slot 0, natively)
+}
+D1_ENHANCED(007dc270, reset_device_state_enhanced);
+
+D1_GAME_ABI void dispatch_enhanced(GfxDevice* device, const void*, uint32_t, uint32_t, uint32_t, int32_t) {
+    device->cache_1d48 = 0;
+}
+D1_ENHANCED(007e0780, dispatch_enhanced);
+
+D1_GAME_ABI void draw_fullscreen_enhanced(float u, float v, GfxDevice* device, int32_t w, int32_t h) {
+    // (Its draw is not one the native renderer makes; the device state it leaves, and the vertex constants it
+    // binds for the draws after it, are kept.)
+    device->vs = device->globals->fullscreen_vs;
+    device->ps = device->globals->fullscreen_ps;
+    if (auto* cb = static_cast<float*>(alloc(device, 0x10, 4))) {
+        const float one = image_global<float>(0x0165feb8);
+        cb[0] = one / float(w);
+        cb[1] = one / float(h);
+        cb[2] = u;
+        cb[3] = v;
+        uint8_t* buffer = device->globals->fullscreen_cb;
+        game_function<D1_GAME_ABI void(void*, void*, uint32_t)>(0x00f7d180)(buffer, cb, 0xA0);
+        game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f7d010)(buffer, 0x10);
+        set_cbs(device, 2, 0, buffer);
+    }
+    game_function<D1_GAME_ABI void(GfxDevice*, uint32_t)>(0x007de4a0)(device, 1);
+    if (device->depth_preset != 1) {
+        game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t)>(0x00f81a90)(&device->state_25d0[1], 2, 2);
+        reg1()(0x00f7e100)(&device->state_25d0[1], 0);
+        game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t)>(0x00f81c50)(&device->state_25d0[0], 0, 0);
+        device->depth_preset = 1;
+    }
+}
+D1_ENHANCED(007e2cb0, draw_fullscreen_enhanced);
+
+D1_GAME_ABI void clear_color_targets_enhanced(Color4, GfxDevice* device, uint32_t mask) {
+    if (game_function<D1_GAME_ABI uint32_t(GfxDevice*, uint32_t)>(0x007e2200)(device, mask & 0x3C) == 0) return;
+    game_function<D1_GAME_ABI void(GfxDevice*)>(0x007e0430)(device);  // restore_viewport_and_targets
+    set_cbs(device, 1, 0, nullptr);
+}
+D1_ENHANCED(007e2480, clear_color_targets_enhanced);
+
+D1_GAME_ABI void clear_depth_stencil_enhanced(float, GfxDevice* device, uint32_t, uint8_t) {
+    device->vs = reinterpret_cast<const VsWrapper*>(uintptr_t(1));
+    device->ps = reinterpret_cast<const void*>(uintptr_t(1));
+}
+D1_ENHANCED(007e2760, clear_depth_stencil_enhanced);
+
+D1_GAME_ABI void clear_depth_by_draw_enhanced(GfxDevice* device, const DepthTargetRegs* target) {
+    if (!game_function<D1_GAME_ABI bool(const DepthTargetRegs*)>(0x00f7e4c0)(target)) return;
+    game_function<D1_GAME_ABI void(GfxDevice*, uint32_t, uint32_t, uint32_t, uint32_t, float, float)>(0x007dfac0)(
+        device, device->viewport_xywh[0], device->viewport_xywh[1], device->viewport_xywh[2], device->viewport_xywh[3],
+        device->viewport_z[0], device->viewport_z[1]);
+    device->vs = reinterpret_cast<const VsWrapper*>(uintptr_t(1));
+    device->ps = reinterpret_cast<const void*>(uintptr_t(1));
+}
+D1_ENHANCED(007df850, clear_depth_by_draw_enhanced);
+
+D1_GAME_ABI bool decompress_target_enhanced(GfxDevice* device, const RenderTargetRegs* target, uint32_t) {
+    if (!game_function<D1_GAME_ABI bool(const RenderTargetRegs*)>(0x00f82b70)(target)) return false;
+    game_function<D1_GAME_ABI void(GfxDevice*, const RenderTargetRegs*)>(0x007e0240)(device, target);
+    game_function<D1_GAME_ABI void(GfxDevice*)>(0x007e0430)(device);
+    return true;
+}
+D1_ENHANCED(007e2000, decompress_target_enhanced);
+
+D1_GAME_ABI void copy_texture_enhanced(GfxDevice* device, const void*, const RenderTargetRegs* target) {
+    game_function<D1_GAME_ABI void(GfxDevice*, const RenderTargetRegs*)>(0x007e0240)(device, target);
+    game_function<D1_GAME_ABI void(GfxDevice*)>(0x007e0430)(device);
+}
+D1_ENHANCED(007e0040, copy_texture_enhanced);
+
+D1_GAME_ABI void resolve_depth_enhanced(GfxDevice* device, const DepthTargetRegs*, const DepthTargetRegs*) {
+    game_function<D1_GAME_ABI void(GfxDevice*, const void*)>(0x007e0240)(device, nullptr);
+    game_function<D1_GAME_ABI void(GfxDevice*)>(0x007e0430)(device);
+}
+D1_ENHANCED(007e08a0, resolve_depth_enhanced);
+
+D1_GAME_ABI void copy_depth_enhanced(GfxDevice* device, const DepthTargetRegs* source, const DepthTargetRegs* dest) {
+    auto clear_by_draw = game_function<D1_GAME_ABI void(GfxDevice*, const DepthTargetRegs*)>(0x007df850);
+    clear_by_draw(device, source);
+    game_function<D1_GAME_ABI void(GfxDevice*, const void*)>(0x007e0240)(device, nullptr);
+    game_function<D1_GAME_ABI void(GfxDevice*)>(0x007e0430)(device);
+    auto stencil_addr = game_function<D1_GAME_ABI uint32_t(const DepthTargetRegs*)>(0x00079280);
+    if (stencil_addr(source) != 0 && stencil_addr(dest) != 0)
+        game_function<D1_GAME_ABI void(GfxDevice*, const DepthTargetRegs*, const DepthTargetRegs*)>(0x007e08a0)(device, source, dest);
+    clear_by_draw(device, dest);
+    device->vs = reinterpret_cast<const VsWrapper*>(uintptr_t(1));
+    device->ps = reinterpret_cast<const void*>(uintptr_t(1));
+}
+D1_ENHANCED(007e0ae0, copy_depth_enhanced);
+
+D1_GAME_ABI void gpu_flush_wait_enhanced(GfxDevice*) {}  // (no console wait: step 4 makes it a barrier)
+D1_ENHANCED(007e03a0, gpu_flush_wait_enhanced);
+
+D1_GAME_ABI void flush_render_targets_enhanced(GfxDevice*, const RenderTargetSet*) {}  // (the same)
+D1_ENHANCED(007df6e0, flush_render_targets_enhanced);
+
+D1_GAME_ABI void unbind_texture_everywhere_enhanced(GfxDevice* device, const void* texture) {
+    const void* dummy = &image_global<uint8_t>(0x026df2b4);
+    for (auto& stage : device->textures)
+        for (auto& t : stage)
+            if (t == texture && t != dummy) t = dummy;
+}
+D1_ENHANCED(007e1510, unbind_texture_everywhere_enhanced);
+
+D1_GAME_ABI void occlusion_begin_enhanced(GfxDevice* device, OcclusionQuery* const* query) {
+    OcclusionQuery* q = *query;
+    if (q->busy != 0 || device->context == nullptr) return;
+    for (int i = 0; i < 16; i++) q->counters[i] = 0;
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint64_t*)>(0x00f80ae0)(device->context, 0, q->counters);  // (native)
+}
+D1_ENHANCED(007e12c0, occlusion_begin_enhanced);
+
+D1_GAME_ABI void occlusion_end_enhanced(GfxDevice* device, OcclusionQuery* const* query) {
+    OcclusionQuery* q = *query;
+    if (q->busy != 0 || device->context == nullptr) return;
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint64_t*)>(0x00f80ae0)(device->context, 1, q->counters);  // (native)
+}
+D1_ENHANCED(007e1390, occlusion_end_enhanced);
+
+D1_GAME_ABI void set_fast_clear_color_enhanced(Color4, GfxDevice*, uint32_t, uint32_t) {}  // (console only)
+D1_ENHANCED(007e1b60, set_fast_clear_color_enhanced);
+
+D1_GAME_ABI void clear_by_compute_enhanced(GfxDevice* device, void*, uint32_t, const void*, uint32_t) {
+    device->cache_1d48 = 0;  // (as its dispatch leaves it)
+    set_cbs(device, 0, 0, nullptr);
+}
+D1_ENHANCED(007e1d10, clear_by_compute_enhanced);
+
+D1_GAME_ABI bool fast_clear_target_enhanced(Color4, GfxDevice* device, const RenderTargetRegs* target, uint32_t) {
+    if (!game_function<D1_GAME_ABI bool(const RenderTargetRegs*)>(0x00f82b70)(target)) return false;
+    game_function<D1_GAME_ABI void(GfxDevice*, void*, uint32_t, const void*, uint32_t)>(0x007e1d10)(device, nullptr, 0, nullptr, 0);
+    return true;
+}
+D1_ENHANCED(007e1ea0, fast_clear_target_enhanced);
+
+D1_GAME_ABI void device_frame_reset_enhanced(GfxDevice* device) {
+    // BLOCKER (docs/native-port-plan.md): Gnmx's context reset (00f8ede0) still runs. Without it Earth patrol
+    // renders black once in the world (lavapipe), and what of its state the renderer still depends on is
+    // not found yet. The console constant-engine ring rewind (00f84db0, 00f7e5e0) is gone.
+    game_function<D1_GAME_ABI void(GfxContext*)>(0x00f8ede0)(device->context);
+    game_function<D1_GAME_ABI void(GfxDevice*, uint8_t)>(0x007dc270)(device, 1);
+}
+D1_ENHANCED(007dcaf0, device_frame_reset_enhanced);
+
+D1_GAME_ABI bool device_frame_begin_enhanced(GfxDevice* device) {
+    // The faithful flip-sample update (through the presenter's flip status, as device_submit_queued_enhanced).
+    const NativeFlipCompletion fs = native_flip_completion();
+    GfxGlobals* g = device->globals;
+    const int64_t n = g->sample_count;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (fs.arg >= 0) {
+        const int start = sample_index(n);
+        bool found = false;
+        int i = start;
+        do {
+            FlipSample& sm = g->samples[i];
+            if (fs.arg == sm.arg && (found = true, sm.flip_tsc == 0)) {
+                sm.flip_tsc = fs.tsc;
+                sm.gc_queue = fs.queue_count;
+                sm.flip_pending = fs.pending_count;
+            }
+            i = (i + 1) % 8;
+        } while (i != start && !found);
+    }
+    g->next_record = 0;
+    g->ring_count = 0;
+    g->buffer_state[g->display_buffer] = 0;
+    g->threaded = 0;
+    g->queued = 0;
+    game_function<D1_GAME_ABI CmdListRecord*(GfxDevice*)>(0x007dcce0)(device);
+    game_function<D1_GAME_ABI void(GfxDevice*)>(0x007dcaf0)(device);  // device_frame_reset (inlined in the original)
+    return true;
+}
+D1_ENHANCED(007dcb50, device_frame_begin_enhanced);
+
+D1_GAME_ABI bool present_prepare_enhanced(GfxDevice* device, const uint16_t* resolution) {
+    game_function<D1_GAME_ABI bool(GfxDevice*)>(0x007dcb50)(device);
+    game_function<D1_GAME_ABI void(GfxDevice*, uint32_t, uint32_t, uint32_t, uint32_t, float, float)>(0x007dfac0)(
+        device, 0, 0, device->display_width, device->display_height, 0.0f, image_global<float>(0x0165fef0));
+    const auto* current = game_function<D1_GAME_ABI const uint16_t*(uint32_t)>(0x00818ec0)(1);
+    if (resolution[0] != current[0] || resolution[1] != current[1]) {
+        game_function<D1_GAME_ABI void()>(0x00818240)();
+        uint32_t lo;
+        std::memcpy(&lo, resolution, 4);
+        game_function<D1_GAME_ABI void(uint64_t)>(0x00818250)(uint64_t(resolution[2]) << 32 | lo);
+        game_function<D1_GAME_ABI void()>(0x00818300)();
+    }
+    game_function<D1_GAME_ABI void(const RenderTargetRegs*)>(0x00818e20)(&device->display_targets[device->globals->display_buffer]);
+    return true;
+}
+D1_ENHANCED(007e5590, present_prepare_enhanced);
 
 D1_GAME_ABI bool device_submit_queued_enhanced(GfxDevice* device) {
     GfxGlobals* g = device->globals;

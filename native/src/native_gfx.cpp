@@ -8,7 +8,9 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <array>
 #include <atomic>
+#include <utility>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -1882,7 +1884,6 @@ void list_close(uint64_t dev, uint64_t rec) {
     clear_current(dev, list);
 }
 
-D1_SYSV uint64_t s_noop() { return 0; }
 // The command-buffer arena: the memory the device contexts allocate constants from (s_alloc). On
 // the console it is GPU-visible; here it is imported into the renderer as Vulkan memory
 // (ng::import_constant_memory), so draws bind constants by offset and the GPU reads the game's
@@ -2081,15 +2082,6 @@ bool install() {
     auto rep = [&](uint64_t off, const void* fn) {
         if (!replace_eboot_function(off, fn)) ok = false, log("nd: replacing eboot+%#llx failed", (unsigned long long)off);
     };
-    static const uint32_t kNoops[] = {
-        0xF7E740, 0xF7E7C0, 0xF7E840, 0xF7E8D0, 0xF7E950, 0xF7E9B0, 0xF7EA20, 0xF7EA80, 0xF7EAF0, 0xF7EB50, 0xF7EBB0,
-        0xF7EC30, 0xF7ED40, 0xF7EEC0, 0xF7F1E0, 0xF7F260, 0xF7F320, 0xF7F4A0, 0xF7F790, 0xF7F7E0, 0xF7F840, 0xF7F890,
-        0xF7FA90, 0xF7FCD0, 0xF7FD40, 0xF7FE20, 0xF80340, 0xF80440, 0xF804F0, 0xF80550, 0xF805C0, 0xF80640, 0xF806D0,
-        0xF80730, 0xF80790, 0xF80830, 0xF808A0, 0xF80910, 0xF80E00, 0xF80F10, 0xF81090, 0xF81220,
-        0xF7E5E0, 0xF84DB0, 0xF811C0,
-        0xF8AFD0, 0xF8B0C0, 0xF8B1F0, 0xF8B2E0, 0xF8B410, 0xF8B600, 0xF8B790, 0xF8B8C0, 0xF8B980, 0xF8DF60, 0xF8E680,
-        0xF8E880, 0xF8F0E0, 0xF8F4B0};
-    for (uint32_t off : kNoops) rep(off, reinterpret_cast<const void*>(&s_noop));
     rep(0xF7FEB0, reinterpret_cast<const void*>(&s_alloc));
     rep(0xF80C90, reinterpret_cast<const void*>(&s_eop_label));
     rep(0xF80D70, reinterpret_cast<const void*>(&s_eop_interrupt));
@@ -2113,8 +2105,8 @@ bool install() {
         rep(0x7EF5C0,reinterpret_cast<const void*>(&h_cbm_destroy));
     }
     g_on = ok;
-    log("nd: native device layer: %zu Gnm entry points replaced%s",
-        sizeof kNoops / sizeof kNoops[0] + 8, ok ? "" : " - REQUIRED REPLACEMENTS FAILED");
+    log("nd: native device layer: Gnm allocation, labels, queries, DMA and constant bindings replaced%s",
+        ok ? "" : " - REQUIRED REPLACEMENTS FAILED");
     return ok;
 }
 }  // namespace nd

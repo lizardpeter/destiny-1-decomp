@@ -234,7 +234,10 @@ state) is deleted.
    callers now has faithful source with a replay test (tests/replay/verify_device_context.py, 5,000
    cases per section): the device layer, draws, setters, the built-in passes (clears, copies,
    resolves, decompress, compute fill and copy, occlusion queries, flush and wait) and the frame
-   begin and present. What remains is the overrides themselves.
+   begin and present. The overrides are in (P0025, P0026): none of those engine functions calls Gnm
+   any more, and the no-op table is deleted. One blocker is left: device_frame_reset still calls
+   Gnmx's context reset (`00f8ede0`), because without it Earth patrol renders black once in the
+   world and the state the renderer still takes from it is not found yet.
    Deleted at the end: `capture`, `ng::Draw` records, `record_list`, `pre_pass`, `target_for`,
    the renderer lock on the draw path and the Gnm no-op table for the calls the overrides replace.
 4. **Synchronisation.** `gpu_flush_wait` (`007e03a0`), the waits after clears, copies and dispatches,
