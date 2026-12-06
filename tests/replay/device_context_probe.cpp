@@ -172,6 +172,7 @@ REG3(rf81a10, 90) REG3(rf81a30, 91) REG1(rf7e410, 92) REG2(rf81a90, 93) REG1(rf7
 CTX1(rf80790, 96) CTX1(rf80640, 97) REG2(rf81ad0, 98) CTXF(rf808a0, 99) CTXF(rf80910, 100) CTX1(rf80830, 101)
 REG1(rf81b80, 102) REG1(rf81d90, 103) REG3(rf81e50, 104) REG3(rf81e70, 105) CTX1(rf7e840, 106) CTX1(rf7e9b0, 107)
 CTX1(rf806d0, 108)
+R uint32_t r7e2200(void* d, uint32_t m) { log({116, rel(d), m}); return uint32_t(mix(840, m)) & m; }
 R void rf81a70(uint32_t* r) { log({115, *r}); *r = *r * 5 + 3; }
 R void rf8b980(void* q, const void* cs) { log({109, rel(q), rel(cs)}); }
 R void rf8e680(void* q, void* c, void* b) { log({110, rel(q), rel(c), rel(b)}); }
@@ -210,7 +211,7 @@ uint64_t probe_hook(int i) {
                        (const void*)&rf80910, (const void*)&rf80830, (const void*)&rf81b80, (const void*)&rf81d90, (const void*)&rf81e50,
                        (const void*)&rf81e70, (const void*)&rf7e840, (const void*)&rf7e9b0, (const void*)&rf806d0,
                        (const void*)&rf8b980, (const void*)&rf8e680, (const void*)&rf7f4a0, (const void*)&rf81090, (const void*)&rf80e00,
-                       (const void*)&rf80f10, (const void*)&rf81a70};
+                       (const void*)&rf80f10, (const void*)&rf81a70, (const void*)&r7e2200};
     return uint64_t(f[i]);
 }
 uint64_t probe_mem() { return uint64_t(g_mem); }
@@ -552,6 +553,24 @@ void probe_case_fullscreen(uint64_t seed) {
     if (mix(832) % 2) std::memcpy(g_device + 0x1D28, &vs, 8);
     if (mix(833) % 2) std::memcpy(g_device + 0x1D30, &ps, 8);
     g_device[0x26] = uint8_t(mix(834) % 4 != 0);
+}
+// For clear_color_targets: the built-in clear shaders (globals +0x20 vertex wrapper, +0x28.. pixel).
+void probe_case_clear(uint64_t seed) {
+    probe_case_fullscreen(seed);
+    const uint64_t vs = uint64_t(g_mem + 0x18880);
+    std::memcpy(g_globals + 0x20, &vs, 8);
+    for (int i = 0; i < 4; ++i) { const uint64_t ps = uint64_t(g_mem + 0x188C0 + i * 0x10); std::memcpy(g_globals + 0x28 + i * 8, &ps, 8); }
+}
+void recon_clear(float r, float g, float b, float a, void* device, uint32_t mask) {
+    d1::engine::gfx::Color4 c = {r, g, b, a};
+    d1::engine::gfx::clear_color_targets(c, static_cast<d1::engine::gfx::GfxDevice*>(device), mask);
+}
+// The original's entry, called with the color in xmm0 (ctypes can't pass a vector).
+uint64_t g_clear_entry;
+void probe_set_clear_entry(uint64_t e) { g_clear_entry = e; }
+void orig_clear(float r, float g, float b, float a, void* device, uint32_t mask) {
+    d1::engine::gfx::Color4 c = {r, g, b, a};
+    reinterpret_cast<void(D1_GAME_ABI*)(d1::engine::gfx::Color4, void*, uint32_t)>(g_clear_entry)(c, device, mask);
 }
 void recon_fullscreen(float u, float v, void* device, int32_t w, int32_t h) {
     d1::engine::gfx::draw_fullscreen(u, v, static_cast<d1::engine::gfx::GfxDevice*>(device), w, h);

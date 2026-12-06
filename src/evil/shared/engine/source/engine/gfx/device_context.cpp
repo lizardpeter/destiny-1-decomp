@@ -1133,6 +1133,68 @@ D1_GAME_ABI void draw_fullscreen(float u, float v, GfxDevice* device, int32_t w,
 
 D1_FAITHFUL(007e2cb0, draw_fullscreen);
 
+D1_GAME_ABI void clear_color_targets(Color4 color, GfxDevice* device, uint32_t mask) {
+    // The targets a fast clear (007e2200) did not take; none left, nothing to draw.
+    const uint32_t left = game_function<D1_GAME_ABI uint32_t(GfxDevice*, uint32_t)>(0x007e2200)(device, mask & 0x3C);
+    if (left == 0) return;
+    GfxContext* c = device->context;
+    const uint32_t zero = 0;
+    std::memcpy(reinterpret_cast<uint8_t*>(c) + 0x3A8, &zero, 4);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7fe20)(c, 0);
+    auto init_reg = game_function<D1_GAME_ABI void(uint32_t*)>(0x00992780);
+    uint32_t depth_control[2];  // depth test and write off, compare 7 (always)
+    init_reg(depth_control);
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t)>(0x00f81d60)(depth_control, 0, 7);
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t)>(0x00f81ec0)(depth_control, 7);
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t)>(0x00f81b40)(depth_control, 0);
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t)>(0x00f81b30)(depth_control, 0);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7e950)(c, depth_control[0]);
+    // The write mask of the targets left (bits 2..5: targets 0..3) and the clear shader for that many.
+    const uint32_t m0 = uint32_t(int32_t(left << 29) >> 31) & 0xF;
+    const uint32_t m1 = (left & 8) ? m0 + 0xF0 : m0;
+    const uint64_t n1 = (left & 0x10) ? 2 : (uint64_t(((left & 8) >> 3) ^ 1) ^ 1);
+    const uint32_t m2 = (left & 0x10) ? (m1 | 0xF00) : m1;
+    const uint32_t m3 = (left & 0x20) ? (m2 | 0xF000) : m2;
+    const uint64_t last = (left & 0x20) ? 3 : n1;
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7e740)(c, m3);
+    auto* cb = game_function<D1_GAME_ABI uint8_t*(GfxContext*, uint32_t, int32_t)>(0x00f7feb0)(c, 0x10, 4);
+    std::memcpy(cb, &color, 16);
+    uint8_t buffer[16];  // V#
+    game_function<D1_GAME_ABI void(void*, void*, uint32_t)>(0x00f7d180)(buffer, cb, 0x10);
+    game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f7d010)(buffer, 0x10);
+    auto* cue = reinterpret_cast<uint8_t*>(c) + 0xC0;
+    auto set_cbs = game_function<D1_GAME_ABI void(void*, uint32_t, uint32_t, uint32_t, const void*)>(0x00f8b500);
+    set_cbs(cue, 1, 0, 1, buffer);
+    uint32_t blend[2];  // blending off
+    init_reg(blend);
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t)>(0x00f819f0)(blend, 0);
+    auto set_blend = game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint32_t)>(0x00f7e7c0);
+    for (uint32_t i = 0; i < 4; i++) set_blend(c, i, blend[0]);
+    // The built-in clear shaders (globals +0x20 vertex, +0x28 + n*8 pixel), bound past the device's cache.
+    uint8_t* g = reinterpret_cast<uint8_t*>(device->globals);
+    const VsWrapper* vs;
+    std::memcpy(&vs, g + 0x20, 8);
+    game_function<D1_GAME_ABI void(void*, const void*, uint32_t, uint64_t)>(0x00f8b790)(cue, vs->gnm_vs, vs->modifier,
+                                                                                      vs->fetch_shader);
+    const void* ps;
+    std::memcpy(&ps, g + 0x28 + last * 8, 8);
+    game_function<D1_GAME_ABI void(void*, const void*)>(0x00f8b8c0)(cue, ps);
+    set_prim()(c, 0x11);
+    pre_draw(c);
+    draw_auto()(c, 3);
+    post_draw(c);
+    // The device's own state again.
+    uint32_t preset_mask;
+    std::memcpy(&preset_mask, &image_global<uint8_t>(0x015d16e0) + uint64_t(device->blend_preset) * 0x24, 4);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7e740)(c, preset_mask);
+    for (uint32_t i = 0; i < 4; i++) set_blend(c, i, device->state_25d0[2]);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7e950)(c, device->state_25d0[3]);
+    game_function<D1_GAME_ABI void(GfxDevice*)>(0x007e0430)(device);  // restore_viewport_and_targets
+    set_cbs(cue, 1, 0, 1, nullptr);
+}
+
+D1_FAITHFUL(007e2480, clear_color_targets);
+
 namespace {
 // SceVideoOutFlipStatus, the fields this reads.
 struct FlipStatus {

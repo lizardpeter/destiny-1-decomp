@@ -361,6 +361,13 @@ D1_GAME_ABI void set_viewport(GfxDevice* device, uint32_t x, uint32_t y, uint32_
 // preset 1), its vertex constants 1/w, 1/h, u, v.
 D1_GAME_ABI void draw_fullscreen(float u, float v, GfxDevice* device, int32_t w, int32_t h);
 
+// A color in one SSE register (the clears take it in xmm0).
+typedef float Color4 __attribute__((vector_size(16)));
+
+// clear_color_targets (007e2480): clear the color targets mask names (bits 2..5) to color: those a fast
+// clear does not take, with the built-in clear shaders over the whole target; the device's state after.
+D1_GAME_ABI void clear_color_targets(Color4 color, GfxDevice* device, uint32_t mask);
+
 // reset_device_state (007dc270): forget every cached binding and state (full: the register words and stencil
 // too) and, on a context, set the console context back to nothing bound.
 D1_GAME_ABI void reset_device_state(GfxDevice* device, uint8_t full);
