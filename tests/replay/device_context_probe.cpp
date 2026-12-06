@@ -603,7 +603,7 @@ void recon_reset(void* device, uint32_t full) {
     d1::engine::gfx::reset_device_state(static_cast<d1::engine::gfx::GfxDevice*>(device), uint8_t(full));
 }
 void recon_viewport(void* device, uint32_t x, uint32_t y, uint32_t w, uint32_t h, float z0, float z1) {
-    d1::engine::gfx::set_viewport(static_cast<d1::engine::gfx::GfxDevice*>(device), x, y, w, h, z0, z1);
+    d1::engine::gfx::set_viewport_scissor(static_cast<d1::engine::gfx::GfxDevice*>(device), x, y, w, h, z0, z1);
 }
 // For draw_fullscreen: the built-in shaders (globals +0x132f0/+0x132f8), sometimes the bound ones.
 void probe_case_fullscreen(uint64_t seed) {
@@ -669,6 +669,12 @@ void recon_resolve(void* device, void* s, void* d) {
 void recon_copy_depth(void* device, void* s, void* d) {
     d1::engine::gfx::copy_depth(static_cast<d1::engine::gfx::GfxDevice*>(device), static_cast<const d1::engine::gfx::DepthTargetRegs*>(s),
                                 static_cast<const d1::engine::gfx::DepthTargetRegs*>(d));
+}
+void recon_viewport_only(void* device, uint32_t x, uint32_t y, uint32_t w, uint32_t h, float z0, float z1) {
+    d1::engine::gfx::set_viewport(static_cast<d1::engine::gfx::GfxDevice*>(device), x, y, w, h, z0, z1);
+}
+void recon_flush_targets(void* device, void* set) {
+    d1::engine::gfx::flush_render_targets(static_cast<d1::engine::gfx::GfxDevice*>(device), static_cast<const d1::engine::gfx::RenderTargetSet*>(set));
 }
 void recon_flush(void* device) { d1::engine::gfx::gpu_flush_wait(static_cast<d1::engine::gfx::GfxDevice*>(device)); }
 void recon_unbind(void* device, void* t) {

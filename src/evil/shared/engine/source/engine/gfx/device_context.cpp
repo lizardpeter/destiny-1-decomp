@@ -62,9 +62,8 @@ inline float min_ss(float a, float b) { return a < b ? a : b; }
 namespace {
 // A viewport (x, y, w, h, depth range) and scissor on the device and its context: the viewport's scale and
 // offset, the window offset that centres the scissor in 16-pixel units, and the guard band
-// (cmdlist_begin_inherit, set_viewport).
-void apply_viewport(GfxDevice* device, uint32_t vx, uint32_t vy, uint32_t vw, uint32_t vh, float zmin, float zmax,
-                    uint32_t sx, uint32_t sy, uint32_t sw, uint32_t sh) {
+// (cmdlist_begin_inherit, set_viewport_scissor; set_viewport the viewport part alone).
+void apply_viewport_only(GfxDevice* device, uint32_t vx, uint32_t vy, uint32_t vw, uint32_t vh, float zmin, float zmax) {
     using Ctx = GfxContext;
     // The viewport: scale and offset of x, y, z.
     const float half = image_global<float>(0x0165fe40);
@@ -88,6 +87,14 @@ void apply_viewport(GfxDevice* device, uint32_t vx, uint32_t vy, uint32_t vw, ui
     device->viewport_z[1] = zmax;
     game_function<D1_GAME_ABI void(Ctx*, uint32_t, const float*, const float*)>(0x00f80340)(device->context, 0, scale,
                                                                                             offset);
+}
+
+void apply_viewport(GfxDevice* device, uint32_t vx, uint32_t vy, uint32_t vw, uint32_t vh, float zmin, float zmax,
+                    uint32_t sx, uint32_t sy, uint32_t sw, uint32_t sh) {
+    using Ctx = GfxContext;
+    apply_viewport_only(device, vx, vy, vw, vh, zmin, zmax);
+    const float half = image_global<float>(0x0165fe40);
+    const float neg_half = image_global<float>(0x0165fe48);
 
     // The scissor, the window offset that centres it in 16-pixel units, and the guard band.
     game_function<D1_GAME_ABI void(Ctx*, uint32_t, uint32_t, uint32_t, uint32_t)>(0x00f80440)(device->context, sx, sy,
@@ -422,7 +429,7 @@ D1_GAME_ABI void set_render_targets(GfxDevice* device, const RenderTargetSet* se
     }
     if (set->width != 0 && set->height != 0)
         game_function<D1_GAME_ABI void(GfxDevice*, uint32_t, uint32_t, uint32_t, uint32_t, float, float)>(0x007dfac0)(
-            device, 0, 0, set->width, set->height, 0.0f, image_global<float>(0x0165fe98));  // set_viewport
+            device, 0, 0, set->width, set->height, 0.0f, image_global<float>(0x0165fe98));  // set_viewport_scissor_scissor
 }
 
 D1_FAITHFUL(007dfd10, set_render_targets);
@@ -925,11 +932,17 @@ D1_GAME_ABI void reset_device_state(GfxDevice* device, uint8_t full) {
 
 D1_FAITHFUL(007dc270, reset_device_state);
 
-D1_GAME_ABI void set_viewport(GfxDevice* device, uint32_t x, uint32_t y, uint32_t w, uint32_t h, float zmin, float zmax) {
+D1_GAME_ABI void set_viewport_scissor(GfxDevice* device, uint32_t x, uint32_t y, uint32_t w, uint32_t h, float zmin, float zmax) {
     apply_viewport(device, x, y, w, h, zmin, zmax, x, y, w, h);
 }
 
-D1_FAITHFUL(007dfac0, set_viewport);
+D1_FAITHFUL(007dfac0, set_viewport_scissor);
+
+D1_GAME_ABI void set_viewport(GfxDevice* device, uint32_t x, uint32_t y, uint32_t w, uint32_t h, float zmin, float zmax) {
+    apply_viewport_only(device, x, y, w, h, zmin, zmax);
+}
+
+D1_FAITHFUL(007de370, set_viewport);
 
 D1_GAME_ABI void set_ps(GfxDevice* device, const void* ps) {
     if (device->ps == ps) return;
@@ -1311,7 +1324,7 @@ D1_GAME_ABI void clear_depth_by_draw(GfxDevice* device, const DepthTargetRegs* t
     game_function<D1_GAME_ABI void(GfxContext*, uint32_t*, uint32_t, uint32_t, uint32_t)>(0x00f80e00)(w, label, 0xFFFFFFFF, 3, 1);
     game_function<D1_GAME_ABI void(GfxDevice*, uint32_t, uint32_t, uint32_t, uint32_t, float, float)>(0x007dfac0)(
         device, device->viewport_xywh[0], device->viewport_xywh[1], device->viewport_xywh[2], device->viewport_xywh[3],
-        device->viewport_z[0], device->viewport_z[1]);  // set_viewport: the device's again
+        device->viewport_z[0], device->viewport_z[1]);  // set_viewport_scissor: the device's again
     game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint32_t)>(0x00f7e8d0)(c, 1, 0xCC);
     uint32_t plain[2];
     init_reg(plain);
@@ -1604,6 +1617,30 @@ D1_GAME_ABI void compute_copy(GfxDevice* device, const void* source, int32_t sx,
 }
 
 D1_FAITHFUL(007e05c0, compute_copy);
+
+D1_GAME_ABI void flush_render_targets(GfxDevice* device, const RenderTargetSet* set) {
+    // Each enabled color target of a format the device renders: flush its range from the color caches
+    // (00f7fd40, action 0x38) so it can be read as a texture.
+    GfxContext* c = device->context;
+    for (uint32_t i = 0; i < 4; i++) {
+        if (set->enabled[i] != 1) continue;
+        const RenderTargetRegs* t = &set->targets[i];
+        uint32_t format = game_function<D1_GAME_ABI uint32_t(const RenderTargetRegs*)>(0x00f82b00)(t);
+        const uint32_t f = format & 0xFF;
+        if (f > 0x16 || f == 0 || (f | 2) == 0xF) continue;
+        if (!game_function<D1_GAME_ABI bool(uint32_t*, uint32_t)>(0x00f7d980)(&format, 0)) continue;
+        if (!game_function<D1_GAME_ABI bool(uint32_t*, uint32_t)>(0x00f7d780)(&format, 0) || uint8_t(format) == 0) continue;
+        const uint32_t base = game_function<D1_GAME_ABI uint32_t(const RenderTargetRegs*)>(0x00057e60)(t);
+        uint32_t format2 = game_function<D1_GAME_ABI uint32_t(const RenderTargetRegs*)>(0x00f82b00)(t);
+        const uint32_t bytes = game_function<D1_GAME_ABI uint32_t(uint32_t*)>(0x00f7d730)(&format2);
+        const uint32_t pitch = game_function<D1_GAME_ABI uint32_t(const RenderTargetRegs*)>(0x00f82ae0)(t);
+        const uint8_t log2_samples = game_function<D1_GAME_ABI uint8_t(const RenderTargetRegs*)>(0x00f826c0)(t);
+        game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t)>(0x00f7fd40)(
+            c, base, ((pitch * 0x40 + 0x40) * bytes << (log2_samples & 31)) >> 8, 0x40, 0x38, 0x2000000, 1);
+    }
+}
+
+D1_FAITHFUL(007df6e0, flush_render_targets);
 
 namespace {
 // SceVideoOutFlipStatus, the fields this reads.

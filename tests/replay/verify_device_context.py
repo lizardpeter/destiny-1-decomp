@@ -32,14 +32,14 @@ FUNCTIONS = [("ps4-0133", "007dcce0", "cmdlist_begin"), ("ps4-0133", "007dcec0",
              ("ps4-0133", "007de860", "set_primitive_setup"), ("ps4-0133", "007e0de0", "set_stencil_preset"),
              ("ps4-0133", "007e0f70", "set_stencil"), ("ps4-0133", "007e0f90", "set_stencil_ref"),
              ("ps4-0133", "007e2a80", "set_index_reset"), ("ps4-0133", "007e0780", "dispatch"), ("ps4-0133", "007dc270", "reset_device_state"),
-             ("ps4-0133", "007dfac0", "set_viewport"), ("ps4-0133", "007e2cb0", "draw_fullscreen"),
+             ("ps4-0133", "007dfac0", "set_viewport_scissor"), ("ps4-0133", "007de370", "set_viewport"), ("ps4-0133", "007e2cb0", "draw_fullscreen"),
              ("ps4-0133", "007e2480", "clear_color_targets"), ("ps4-0133", "007e2760", "clear_depth_stencil"),
              ("ps4-0133", "007e2a00", "clear"), ("ps4-0133", "007df850", "clear_depth_by_draw"),
              ("ps4-0133", "007e2000", "decompress_target"), ("ps4-0133", "007e0040", "copy_texture"),
              ("ps4-0133", "007e08a0", "resolve_depth"), ("ps4-0133", "007e0ae0", "copy_depth"),
              ("ps4-0133", "007e03a0", "gpu_flush_wait"), ("ps4-0133", "007e1510", "unbind_texture_everywhere"),
              ("ps4-0133", "007e12c0", "occlusion_begin"), ("ps4-0133", "007e1390", "occlusion_end"),
-             ("ps4-0133", "007e05c0", "compute_copy")]
+             ("ps4-0133", "007e05c0", "compute_copy"), ("ps4-0133", "007df6e0", "flush_render_targets")]
 TARGET_HOOKS = [0xf82b00, 0xf7d980, 0xf7d780, 0xf7e440, 0x7dfac0,  # (after SUBMIT_HOOK in the probe's table)
                 0x992780, 0xf81d60, 0xf81ec0, 0xf81b40, 0xf81b30, 0xf7e950, 0xf819f0, 0xf7e7c0, 0xf7e740, 0x263ef0,
                 0xf82690, 0xf8f4b0,
@@ -104,6 +104,7 @@ def main(eboot):
         lib.recon_resolve.argtypes = [C.c_void_p, C.c_void_p, C.c_void_p]
         lib.recon_copy_depth.argtypes = [C.c_void_p, C.c_void_p, C.c_void_p]
         lib.recon_flush.argtypes = [C.c_void_p]
+        lib.recon_flush_targets.argtypes = [C.c_void_p, C.c_void_p]
         lib.probe_query.argtypes = [C.c_uint64]
         lib.probe_query.restype = C.c_uint64
         lib.recon_occlusion.argtypes = [C.c_void_p, C.c_uint32, C.c_void_p]
@@ -115,6 +116,7 @@ def main(eboot):
             fn.argtypes = [C.c_float] * 4 + [C.c_void_p, C.c_uint32]
         lib.recon_fullscreen.argtypes = [C.c_float, C.c_float, C.c_void_p, C.c_int32, C.c_int32]
         lib.recon_viewport.argtypes = [C.c_void_p] + [C.c_uint32] * 4 + [C.c_float] * 2
+        lib.recon_viewport_only.argtypes = [C.c_void_p] + [C.c_uint32] * 4 + [C.c_float] * 2
         lib.recon_dispatch.argtypes = [C.c_void_p, C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32, C.c_int32]
         lib.probe_stencil_table.restype = C.c_uint64
         lib.recon_state.argtypes = [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32, C.c_float, C.c_float]
@@ -494,12 +496,14 @@ def main(eboot):
             print(f"reset_device_state: {CASES} cases identical", flush=True)
             unhook(mem, 0x7dfac0)  # (a recorder for set_render_targets' section)
             o_vp = C.CFUNCTYPE(None, C.c_void_p, *([C.c_uint32] * 4), C.c_float, C.c_float)(mem.addr + 0x7dfac0)
+            o_vpo = C.CFUNCTYPE(None, C.c_void_p, *([C.c_uint32] * 4), C.c_float, C.c_float)(mem.addr + 0x7de370)
             for case in range(CASES):
                 seed = rng.getrandbits(64)
+                pair = (o_vp, lib.recon_viewport) if case & 1 else (o_vpo, lib.recon_viewport_only)
                 x, y, w, h = (rng.randrange(0, 4096) for _ in range(4))
                 z0, z1 = rng.choice((0.0, 0.25, 0.5)), rng.choice((1.0, 0.5, 0.75))
                 results = []
-                for side in (o_vp, lib.recon_viewport):
+                for side in pair:
                     lib.probe_case_state(seed, 0)
                     side(lib.probe_device(), x, y, w, h, z0, z1)
                     k = lib.probe_log(out)
@@ -508,7 +512,7 @@ def main(eboot):
                     (la, ma), (lb, mb) = results
                     raise AssertionError(("viewport", case, "log", [hex(v) for v in la], [hex(v) for v in lb],
                                           "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
-            print(f"set_viewport: {CASES} cases identical", flush=True)
+            print(f"set_viewport_scissor, set_viewport: {CASES} cases identical", flush=True)
             o_fs = C.CFUNCTYPE(None, C.c_float, C.c_float, C.c_void_p, C.c_int32, C.c_int32)(mem.addr + 0x7e2cb0)
             for case in range(CASES):
                 seed = rng.getrandbits(64)
@@ -694,6 +698,21 @@ def main(eboot):
                     raise AssertionError(("ccopy", case, len(la), len(lb), k, [hex(x) for x in la][max(0, k - 8):k + 8], [hex(x) for x in lb][max(0, k - 8):k + 8],
                                           "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
             print(f"compute_copy: {CASES} cases identical", flush=True)
+            o_ft = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p)(mem.addr + 0x7df6e0)
+            for case in range(CASES):
+                seed = rng.getrandbits(64)
+                results = []
+                for side in (o_ft, lib.recon_flush_targets):
+                    st = lib.probe_case_targets(seed)
+                    lib.probe_case_restore(seed)  # (a context)
+                    side(lib.probe_device(), st)
+                    k = lib.probe_log(out)
+                    results.append((list(out[:k]), bytes(probe)))
+                if results[0] != results[1]:
+                    (la, ma), (lb, mb) = results
+                    raise AssertionError(("flush_targets", case, [hex(x) for x in la][:40], [hex(x) for x in lb][:40],
+                                          "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
+            print(f"flush_render_targets: {CASES} cases identical", flush=True)
 
 
 if __name__ == "__main__":

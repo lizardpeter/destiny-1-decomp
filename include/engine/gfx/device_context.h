@@ -359,7 +359,9 @@ D1_GAME_ABI void set_index_reset(GfxDevice* device, uint8_t on);
 // before the list goes on (an end-of-shader label and a wait on it).
 D1_GAME_ABI void dispatch(GfxDevice* device, const void* cs, uint32_t x, uint32_t y, uint32_t z, int32_t wait);
 
-// set_viewport (007dfac0): a viewport and depth range, the scissor the same rectangle.
+// set_viewport_scissor (007dfac0): a viewport and depth range, the scissor the same rectangle. set_viewport
+// (007de370): the viewport alone.
+D1_GAME_ABI void set_viewport_scissor(GfxDevice* device, uint32_t x, uint32_t y, uint32_t w, uint32_t h, float zmin, float zmax);
 D1_GAME_ABI void set_viewport(GfxDevice* device, uint32_t x, uint32_t y, uint32_t w, uint32_t h, float zmin, float zmax);
 
 // draw_fullscreen (007e2cb0): the built-in full-target draw (a 3-vertex rect list, blend preset 1, depth
@@ -419,6 +421,9 @@ D1_GAME_ABI void occlusion_end(GfxDevice* device, OcclusionQuery* const* query);
 // compute shader, and wait for it.
 D1_GAME_ABI void compute_copy(GfxDevice* device, const void* source, int32_t sx, int32_t sy, int32_t w, int32_t h,
                               const void* dest, int32_t dx, int32_t dy);
+
+// flush_render_targets (007df6e0): flush a target set's color targets out of the caches, to be read.
+D1_GAME_ABI void flush_render_targets(GfxDevice* device, const RenderTargetSet* set);
 
 // reset_device_state (007dc270): forget every cached binding and state (full: the register words and stencil
 // too) and, on a context, set the console context back to nothing bound.
