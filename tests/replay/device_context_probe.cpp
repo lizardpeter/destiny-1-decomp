@@ -673,6 +673,16 @@ void recon_copy_depth(void* device, void* s, void* d) {
 void recon_viewport_only(void* device, uint32_t x, uint32_t y, uint32_t w, uint32_t h, float z0, float z1) {
     d1::engine::gfx::set_viewport(static_cast<d1::engine::gfx::GfxDevice*>(device), x, y, w, h, z0, z1);
 }
+// For flush_render_targets: a context, and a target set with targets enabled or not (as probe_case_targets).
+uint64_t probe_case_flush_targets(uint64_t seed) {
+    probe_case_restore(seed);
+    uint8_t* set = g_saved;
+    for (int i = 0; i < 4; ++i) {
+        const int32_t e = mix(710, i) % 4 ? 1 : int32_t(mix(711, i) % 3);
+        std::memcpy(set + 0xC0 + i * 4, &e, 4);
+    }
+    return uint64_t(set);
+}
 void recon_flush_targets(void* device, void* set) {
     d1::engine::gfx::flush_render_targets(static_cast<d1::engine::gfx::GfxDevice*>(device), static_cast<const d1::engine::gfx::RenderTargetSet*>(set));
 }

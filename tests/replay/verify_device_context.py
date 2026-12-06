@@ -699,20 +699,23 @@ def main(eboot):
                                           "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
             print(f"compute_copy: {CASES} cases identical", flush=True)
             o_ft = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p)(mem.addr + 0x7df6e0)
+            lib.probe_case_flush_targets.argtypes = [C.c_uint64]
+            lib.probe_case_flush_targets.restype = C.c_uint64
+            seen_ft = 0
             for case in range(CASES):
                 seed = rng.getrandbits(64)
                 results = []
                 for side in (o_ft, lib.recon_flush_targets):
-                    st = lib.probe_case_targets(seed)
-                    lib.probe_case_restore(seed)  # (a context)
+                    st = lib.probe_case_flush_targets(seed)
                     side(lib.probe_device(), st)
+                    if side is o_ft and lib.probe_calls(132): seen_ft += 1
                     k = lib.probe_log(out)
                     results.append((list(out[:k]), bytes(probe)))
                 if results[0] != results[1]:
                     (la, ma), (lb, mb) = results
                     raise AssertionError(("flush_targets", case, [hex(x) for x in la][:40], [hex(x) for x in lb][:40],
                                           "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
-            print(f"flush_render_targets: {CASES} cases identical", flush=True)
+            print(f"flush_render_targets: {CASES} cases identical ({seen_ft} flushed a target)", flush=True)
 
 
 if __name__ == "__main__":
