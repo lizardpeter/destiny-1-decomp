@@ -89,7 +89,19 @@ never optimise the translation). The order now:
    draw records, record_list and its replay, pre-pass, resolve_draw_resources, feedback snapshots,
    hazard inference, the renderer lock on the draw path, pass tags, the per-thread and shared lookup
    caches.
-3. **Ahead-of-time shaders** with pipeline libraries.
+3. **Ahead-of-time shaders** with pipeline libraries (done: every shader in the packages is compiled
+   on first launch, pipelines are fast-linked from per-shader libraries; docs/native-renderer-design.md).
+
+**Steps 1 and 2 go together.** Placing targets at the engine's offsets in one Vulkan allocation means
+images of different formats share memory. Vulkan allows it, but when a different image takes over the
+memory it must be told at that point in the GPU's work (an `UNDEFINED` transition: on GPUs that keep
+compression metadata, such as the user's Intel Arc, skipping it corrupts the surface). The engine states
+those points itself (a record fill hands out the memory; its flush, wait and decompress calls order the
+work), but the replay records lists after the fact and cannot place a barrier at them; doing it there
+would mean guessing. So the order is: the context's command buffer (2.2 below), set targets and draw at
+the call (2.3) with targets placed in the region (step 1) and the record fill as the handover, then the
+engine's synchronisation calls as barriers (2.4). Measured for step 1: Vulkan needs at most 1.06x the
+engine's bytes for a target on the user's Arc (Earth patrol, test-58), 1.58x on lavapipe.
 
 Step 1 findings: the eight record pools at table `+0x6538` (`0081cad0`, used only by `008187e0`,
 itself called from one place) are empty in play. All render-target memory is one engine region made by
