@@ -180,15 +180,18 @@ struct GfxDevice {
     uint32_t scissor[4];          // +0x2590 x, y, w, h
     uint8_t unknown_25a0[0xC];
     uint32_t state_25ac;          // +0x25ac
-    uint32_t state_25b0;          // +0x25b0
+    uint32_t state_25b0;          // +0x25b0 (1: stencil states from the table at *01a1f4c0)
     uint32_t blend_preset;        // +0x25b4 index into the preset table at 015d16c0 (0x24 bytes each)
-    uint32_t state_25b8;          // +0x25b8
-    uint8_t unknown_25bc[8];
+    uint32_t stencil_preset;      // +0x25b8 (set_stencil_preset)
+    uint32_t poly_offset_preset;  // +0x25bc (set_poly_offset_preset)
+    uint32_t depth_preset;        // +0x25c0 (set_depth_preset)
     uint8_t depth_bounds_on;      // +0x25c4
     uint8_t unknown_25c5[3];
     float depth_bounds[2];        // +0x25c8 min, max
-    uint32_t state_25d0[6];       // +0x25d0
-    uint32_t state_25e8;          // +0x25e8
+    uint32_t state_25d0[6];       // +0x25d0 register words: [0] depth render control, [1] depth control,
+                                  //   [2] blend control, [3] depth-stencil control, [4] stencil ops and
+                                  //   masks, [5] stencil reference bytes
+    uint32_t stencil_ref;         // +0x25e8 (set_stencil_ref)
     uint8_t unknown_25ec[4];
     uint32_t state_25f0;          // +0x25f0 (the constant engine's mode)
     uint8_t unknown_25f4[0xBC];
@@ -205,7 +208,7 @@ static_assert(offsetof(GfxDevice, stream_handle) == 0x1D78 && offsetof(GfxDevice
 static_assert(offsetof(GfxDevice, samplers) == 0x21F8 && offsetof(GfxDevice, viewport_xywh) == 0x2578);
 static_assert(offsetof(GfxDevice, scissor) == 0x2590 && offsetof(GfxDevice, state_25ac) == 0x25AC);
 static_assert(offsetof(GfxDevice, depth_bounds_on) == 0x25C4 && offsetof(GfxDevice, state_25d0) == 0x25D0);
-static_assert(offsetof(GfxDevice, state_25e8) == 0x25E8 && offsetof(GfxDevice, state_25f0) == 0x25F0);
+static_assert(offsetof(GfxDevice, stencil_ref) == 0x25E8 && offsetof(GfxDevice, state_25f0) == 0x25F0);
 static_assert(offsetof(GfxDevice, depth) == 0x26B0 && offsetof(GfxDevice, targets) == 0x26E4);
 static_assert(offsetof(GfxDevice, target_flags) == 0x27C4);
 
@@ -324,6 +327,21 @@ D1_GAME_ABI void set_samplers_gs(GfxDevice* device, uint16_t first, uint32_t cou
 // alloc_constant_buffer (007df630): bytes from the context's command buffer, bound as constant buffer slot
 // of a Gnm stage; returns them for the caller to fill.
 D1_GAME_ABI void* alloc_constant_buffer(GfxDevice* device, uint32_t stage, uint32_t slot, uint32_t bytes);
+
+// The render-state setters (each sets nothing when the device already has the value):
+// set_blend_preset (007de4a0), set_depth_preset (007de590), set_poly_offset_preset (007de640): a row of the
+// preset tables at 015d16c0 / 015d2390 / 015d2420. set_depth_bounds (007de710). set_primitive_setup (007de860).
+// set_stencil_preset (007e0de0) with a reference value, set_stencil (007e0f70) with the device's, and
+// set_stencil_ref (007e0f90). set_index_reset (007e2a80): primitive restart.
+D1_GAME_ABI void set_blend_preset(GfxDevice* device, uint32_t preset);
+D1_GAME_ABI void set_depth_preset(GfxDevice* device, uint32_t preset);
+D1_GAME_ABI void set_poly_offset_preset(GfxDevice* device, uint32_t preset);
+D1_GAME_ABI void set_depth_bounds(GfxDevice* device, uint8_t on, float lo, float hi);
+D1_GAME_ABI void set_primitive_setup(GfxDevice* device, uint32_t mode);
+D1_GAME_ABI void set_stencil_preset(GfxDevice* device, uint32_t preset, uint8_t ref);
+D1_GAME_ABI void set_stencil(GfxDevice* device, uint32_t preset);
+D1_GAME_ABI void set_stencil_ref(GfxDevice* device, uint32_t ref);
+D1_GAME_ABI void set_index_reset(GfxDevice* device, uint8_t on);
 
 // set_ps (007de7b0) and set_vs (007de800): bind a shader on the context's constant engine when it differs
 // from the one the device last bound.

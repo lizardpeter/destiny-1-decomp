@@ -112,8 +112,8 @@ D1_GAME_ABI void cmdlist_begin_inherit(GfxDevice* device, CmdListRecord* record,
     device->state_25ac = saved->state_180;
     device->state_25b0 = saved->state_184;
     device->flag_26 = saved->flag_49;
-    device->state_25b8 = saved->state_2c;
-    device->state_25e8 = saved->state_44;
+    device->stencil_preset = saved->state_2c;
+    device->stencil_ref = saved->state_44;
     device->flag_24 = saved->flag_48;
     for (int i = 0; i < 6; i++) device->state_25d0[i] = saved->state_188[i];
 
@@ -170,11 +170,11 @@ D1_GAME_ABI void cmdlist_begin_inherit(GfxDevice* device, CmdListRecord* record,
     device->scissor[3] = sh;
 
     if (device->context != nullptr) {
-        // state_25e8 and state_25b8 were set from the same fields above, so this never calls (B0011).
+        // stencil_ref and stencil_preset were set from the same fields above, so this never calls (B0011).
         const uint32_t v = saved->state_44;
-        if (device->state_25e8 != v || device->state_25b8 != saved->state_2c) {
+        if (device->stencil_ref != v || device->stencil_preset != saved->state_2c) {
             game_function<D1_GAME_ABI void(GfxDevice*, uint32_t, uint32_t)>(0x007e0de0)(device, saved->state_2c, v);
-            device->state_25e8 = v;
+            device->stencil_ref = v;
         }
     }
     game_function<D1_GAME_ABI void(GfxDevice*, uint32_t)>(0x007de4a0)(device, saved->preset_28);
@@ -669,6 +669,160 @@ D1_GAME_ABI void* alloc_constant_buffer(GfxDevice* device, uint32_t stage, uint3
 }
 
 D1_FAITHFUL(007df630, alloc_constant_buffer);
+
+namespace {
+uint32_t u32_at(uint64_t va) { uint32_t v; std::memcpy(&v, &image_global<uint8_t>(va), 4); return v; }
+template <class T> T load(const uint8_t* p) { T v; std::memcpy(&v, p, sizeof v); return v; }
+}  // namespace
+
+D1_GAME_ABI void set_blend_preset(GfxDevice* device, uint32_t preset) {
+    if (device->blend_preset == preset) return;
+    const uint8_t* row = &image_global<uint8_t>(0x015d16c0) + uint64_t(preset) * 0x24;
+    uint32_t* blend = &device->state_25d0[2];
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t)>(0x00f819f0)(blend, row[4]);
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t, uint32_t)>(0x00f81a10)(
+        blend, load<uint32_t>(row + 8), load<uint32_t>(row + 0x10), load<uint32_t>(row + 0xC));
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t, uint32_t)>(0x00f81a30)(
+        blend, load<uint32_t>(row + 0x14), load<uint32_t>(row + 0x1C), load<uint32_t>(row + 0x18));
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t)>(0x00f7e410)(blend, 1);
+    auto set_blend = game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint32_t)>(0x00f7e7c0);
+    for (uint32_t i = 0; i < 4; i++) set_blend(device->context, i, device->state_25d0[2]);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7e740)(device->context, load<uint32_t>(row + 0x20));
+    device->blend_preset = preset;
+}
+
+D1_FAITHFUL(007de4a0, set_blend_preset);
+
+D1_GAME_ABI void set_depth_preset(GfxDevice* device, uint32_t preset) {
+    if (device->depth_preset == preset) return;
+    const uint8_t* row = &image_global<uint8_t>(0x015d2390) + uint64_t(preset) * 0x10;
+    uint32_t* depth = &device->state_25d0[1];
+    const uint32_t func = load<uint32_t>(row + 4);
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t)>(0x00f81a90)(depth, func, func);
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t)>(0x00f7e100)(depth, load<uint32_t>(row + 8));
+    const uint32_t no_clear = row[0xC] ^ 1u;
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t)>(0x00f81c50)(&device->state_25d0[0], no_clear, no_clear);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f80790)(device->context, device->state_25d0[1]);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f80640)(device->context, device->state_25d0[0]);
+    device->depth_preset = preset;
+}
+
+D1_FAITHFUL(007de590, set_depth_preset);
+
+D1_GAME_ABI void set_poly_offset_preset(GfxDevice* device, uint32_t preset) {
+    if (device->poly_offset_preset == preset || device->context == nullptr) return;
+    const uint8_t* row = &image_global<uint8_t>(0x015d2420) + uint64_t(preset) * 0xC;
+    float scale = load<float>(row + 8);
+    const float units = load<float>(row + 4);
+    const float units2 = units + units;
+    const uint32_t on = units2 != 0.0f;  // (vcmpneqss: NaN counts as on)
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t)>(0x00f81ad0)(&device->state_25d0[1], on, on);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f80790)(device->context, device->state_25d0[1]);
+    scale = scale * image_global<float>(0x0165fe78);
+    game_function<D1_GAME_ABI void(GfxContext*, float, float)>(0x00f808a0)(device->context, scale, units2);
+    game_function<D1_GAME_ABI void(GfxContext*, float, float)>(0x00f80910)(device->context, scale, units2);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f80830)(device->context, device->state_25ac);
+    device->poly_offset_preset = preset;
+}
+
+D1_FAITHFUL(007de640, set_poly_offset_preset);
+
+D1_GAME_ABI void set_depth_bounds(GfxDevice* device, uint8_t on, float lo, float hi) {
+    // Only when the enable changes, and then not when the bounds are the same (B0010, as cmdlist_begin_inherit).
+    if (device->depth_bounds_on == on) return;
+    if (device->depth_bounds[0] == lo && device->depth_bounds[1] == hi) return;
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t)>(0x00f81dd0)(&device->state_25d0[3], on);
+    game_function<D1_GAME_ABI void(GfxContext*, float, float)>(0x00f7ea80)(device->context, lo, hi);
+    device->depth_bounds_on = on;
+    device->depth_bounds[0] = lo;
+    device->depth_bounds[1] = hi;
+}
+
+D1_FAITHFUL(007de710, set_depth_bounds);
+
+D1_GAME_ABI void set_primitive_setup(GfxDevice* device, uint32_t mode) {
+    if (device->state_25f0 == mode) return;
+    GfxContext* c = device->context;
+    std::memcpy(reinterpret_cast<uint8_t*>(c) + 0x3A8, &mode, 4);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7fe20)(c, mode);
+    if (mode != 0xAD && mode != 0xB0)
+        game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint32_t)>(0x00f7fa90)(device->context, 0, 0);
+    device->state_25f0 = mode;
+}
+
+D1_FAITHFUL(007de860, set_primitive_setup);
+
+namespace {
+// The stencil state a preset uses: from the table at *01a1f4c0 (0x28 bytes each) when the device's +0x25b0 is
+// 1, else the built-in one at 015d1e38.
+const uint8_t* stencil_state(GfxDevice* device, uint32_t preset) {
+    if (device->state_25b0 == 1)
+        return image_global<const uint8_t*>(0x01a1f4c0) + uint64_t(u32_at(0x018ded80 + uint64_t(preset) * 4)) * 0x28;
+    return &image_global<uint8_t>(0x015d1e38);
+}
+// The stencil part of the depth-stencil control, the stencil ops and masks and the reference bytes, from st.
+void apply_stencil(GfxDevice* device, const uint8_t* st, bool ref_from_state, uint8_t ref) {
+    uint32_t* dsc = &device->state_25d0[3];
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t)>(0x00f81b30)(dsc, st[4]);
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t)>(0x00f81b80)(dsc, st[4]);
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t)>(0x00f81ec0)(dsc, load<uint32_t>(st + 8));
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t)>(0x00f81d90)(dsc, load<uint32_t>(st + 0x18));
+    auto ops = game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t, uint32_t)>;
+    ops(0x00f81e50)(&device->state_25d0[4], load<uint32_t>(st + 0x10), load<uint32_t>(st + 0xC), load<uint32_t>(st + 0x14));
+    ops(0x00f81e70)(&device->state_25d0[4], load<uint32_t>(st + 0x20), load<uint32_t>(st + 0x1C), load<uint32_t>(st + 0x24));
+    auto* refs = reinterpret_cast<uint8_t*>(&device->state_25d0[5]);
+    device->state_25d0[5] = 0;
+    refs[1] = st[5];
+    refs[2] = st[6];
+    if (ref_from_state && st[4] == 0) {
+        refs[0] = 0;
+        refs[3] = 0;
+    } else {
+        refs[0] = ref;
+        refs[3] = ref;
+    }
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7e950)(device->context, device->state_25d0[3]);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7e840)(device->context, device->state_25d0[5]);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7e9b0)(device->context, device->state_25d0[4]);
+}
+}  // namespace
+
+D1_GAME_ABI void set_stencil_preset(GfxDevice* device, uint32_t preset, uint8_t ref) {
+    const uint64_t row_index = u32_at(0x018dec70 + uint64_t(preset) * 4);
+    const uint8_t* rows = &image_global<uint8_t>(device->flag_24 != 0 ? 0x015d1cd0 : 0x015d1d70);
+    const uint8_t* st = stencil_state(device, preset);
+    const uint8_t* row = rows + row_index * 0xC;
+    uint32_t* dsc = &device->state_25d0[3];
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t)>(0x00f81b40)(dsc, row[4]);
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t)>(0x00f81d60)(dsc, row[5], load<uint32_t>(row + 8));
+    apply_stencil(device, st, true, ref);
+    device->stencil_preset = preset;
+}
+
+D1_FAITHFUL(007e0de0, set_stencil_preset);
+
+D1_GAME_ABI void set_stencil(GfxDevice* device, uint32_t preset) {
+    if (device->stencil_preset == preset || device->context == nullptr) return;
+    game_function<D1_GAME_ABI void(GfxDevice*, uint32_t, uint32_t)>(0x007e0de0)(device, preset, device->stencil_ref);
+}
+
+D1_FAITHFUL(007e0f70, set_stencil);
+
+D1_GAME_ABI void set_stencil_ref(GfxDevice* device, uint32_t ref) {
+    if (device->context == nullptr || device->stencil_ref == ref) return;
+    apply_stencil(device, stencil_state(device, device->stencil_preset), false, uint8_t(ref));
+    device->stencil_ref = ref;
+}
+
+D1_FAITHFUL(007e0f90, set_stencil_ref);
+
+D1_GAME_ABI void set_index_reset(GfxDevice* device, uint8_t on) {
+    if (device->context == nullptr || on == device->index_reset) return;
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f806d0)(device->context, on);
+    device->index_reset = on;
+}
+
+D1_FAITHFUL(007e2a80, set_index_reset);
 
 D1_GAME_ABI void set_ps(GfxDevice* device, const void* ps) {
     if (device->ps == ps) return;

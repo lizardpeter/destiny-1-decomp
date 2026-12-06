@@ -162,6 +162,16 @@ R const void* r057f80(const uint8_t* tag) {
     return mix(800, uint64_t(tag)) % 5 == 0 ? nullptr : g_mem + 0x18C00 + (mix(801, uint64_t(tag)) % 8) * 0x20;
 }
 R void rf7d180(uint8_t* v, void* a, uint32_t n) { log({84, rel(a), n}); std::memset(v, int(n & 0xFF), 16); }
+// render-state setters' callees: register builders fold their arguments into the word
+#define REG3(name, code) R void name(uint32_t* r, uint32_t a, uint32_t b, uint32_t c) { log({code, *r, a, b, c}); *r = *r * 31 + a * 7 + b * 3 + c; }
+#define REG2(name, code) R void name(uint32_t* r, uint32_t a, uint32_t b) { log({code, *r, a, b}); *r = *r * 17 + a * 5 + b; }
+#define REG1(name, code) R void name(uint32_t* r, uint32_t a) { log({code, *r, a}); *r = (*r ^ a) * 13 + 1; }
+#define CTX1(name, code) R void name(void* c, uint32_t v) { log({code, rel(c), v}); }
+#define CTXF(name, code) R void name(void* c, float a, float b) { log({code, rel(c), fbits(a), fbits(b)}); }
+REG3(rf81a10, 90) REG3(rf81a30, 91) REG1(rf7e410, 92) REG2(rf81a90, 93) REG1(rf7e100, 94) REG2(rf81c50, 95)
+CTX1(rf80790, 96) CTX1(rf80640, 97) REG2(rf81ad0, 98) CTXF(rf808a0, 99) CTXF(rf80910, 100) CTX1(rf80830, 101)
+REG1(rf81b80, 102) REG1(rf81d90, 103) REG3(rf81e50, 104) REG3(rf81e70, 105) CTX1(rf7e840, 106) CTX1(rf7e9b0, 107)
+CTX1(rf806d0, 108)
 // memcpy (import thunk 012aa7c0): done, not logged
 R void* r12aa7c0(void* d, const void* src, size_t n) { return std::memcpy(d, src, n); }
 // memset (import thunk 012aa980; imports are not bound here): done, not logged (the memory is compared)
@@ -187,7 +197,11 @@ uint64_t probe_hook(int i) {
                        (const void*)&rf82690, (const void*)&rf8f4b0,
                        (const void*)&rf7f1e0, (const void*)&rf8df60, (const void*)&rf7f320,
                        (const void*)&rf8e880, (const void*)&rf7f890, (const void*)&rf7f260, (const void*)&rf7cf90, (const void*)&rf8b600,
-                       (const void*)&rf7d010, (const void*)&r057f80, (const void*)&rf7d180};
+                       (const void*)&rf7d010, (const void*)&r057f80, (const void*)&rf7d180,
+                       (const void*)&rf81a10, (const void*)&rf81a30, (const void*)&rf7e410, (const void*)&rf81a90, (const void*)&rf7e100,
+                       (const void*)&rf81c50, (const void*)&rf80790, (const void*)&rf80640, (const void*)&rf81ad0, (const void*)&rf808a0,
+                       (const void*)&rf80910, (const void*)&rf80830, (const void*)&rf81b80, (const void*)&rf81d90, (const void*)&rf81e50,
+                       (const void*)&rf81e70, (const void*)&rf7e840, (const void*)&rf7e9b0, (const void*)&rf806d0};
     return uint64_t(f[i]);
 }
 uint64_t probe_mem() { return uint64_t(g_mem); }
@@ -476,6 +490,40 @@ void recon_more(void* device, uint32_t which, uint32_t a, uint32_t b, uint32_t c
     case 6: set_samplers_es(d, uint16_t(a), b, q); break;
     case 7: set_samplers_gs(d, uint16_t(a), b, q); break;
     default: g_log[g_log_n++] = uint64_t(alloc_constant_buffer(d, a, b, c)); break;
+    }
+}
+// For the render-state setters: presets, modes and bounds sometimes the device's own; a stencil-state table
+// (*01a1f4c0, set by the driver) of random bytes.
+void probe_case_state(uint64_t seed, uint32_t may_lack_context) {
+    probe_case_restore(seed);
+    for (int i = 0; i < 0x400; ++i) g_mem[0x19900 + i] = uint8_t(mix(820, i));
+    const uint32_t mode1 = uint32_t(mix(821) & 1);
+    std::memcpy(g_device + 0x25B0, &mode1, 4);
+    for (int off : {0x25B4, 0x25B8, 0x25BC, 0x25C0, 0x25E8, 0x25F0}) {
+        const uint32_t v = uint32_t(mix(822, off) % 6);
+        std::memcpy(g_device + off, &v, 4);
+    }
+    g_device[0x25C4] = uint8_t(mix(823) & 1);
+    g_device[0x27C0] = uint8_t(mix(824) & 1);
+    g_device[0x24] = uint8_t(mix(825) & 1);
+    const float lo = float(mix(826) % 4) / 4.f, hi = 1.f;
+    std::memcpy(g_device + 0x25C8, &lo, 4), std::memcpy(g_device + 0x25CC, &hi, 4);
+    if (may_lack_context && mix(827) % 8 == 0) std::memset(g_device + 0x50, 0, 8);  // (only setters that test for one)
+}
+uint64_t probe_stencil_table() { return uint64_t(g_mem + 0x19900); }
+void recon_state(void* device, uint32_t which, uint32_t a, uint32_t b, float lo, float hi) {
+    using namespace d1::engine::gfx;
+    auto* d = static_cast<GfxDevice*>(device);
+    switch (which) {
+    case 0: set_blend_preset(d, a); break;
+    case 1: set_depth_preset(d, a); break;
+    case 2: set_poly_offset_preset(d, a); break;
+    case 3: set_depth_bounds(d, uint8_t(a), lo, hi); break;
+    case 4: set_primitive_setup(d, a); break;
+    case 5: set_stencil_preset(d, a, uint8_t(b)); break;
+    case 6: set_stencil(d, a); break;
+    case 7: set_stencil_ref(d, a); break;
+    default: set_index_reset(d, uint8_t(a)); break;
     }
 }
 uint32_t probe_calls(uint32_t code) { return g_calls[code]; }
