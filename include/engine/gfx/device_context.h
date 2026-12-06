@@ -357,6 +357,10 @@ D1_GAME_ABI void dispatch(GfxDevice* device, const void* cs, uint32_t x, uint32_
 // set_viewport (007dfac0): a viewport and depth range, the scissor the same rectangle.
 D1_GAME_ABI void set_viewport(GfxDevice* device, uint32_t x, uint32_t y, uint32_t w, uint32_t h, float zmin, float zmax);
 
+// draw_fullscreen (007e2cb0): the built-in full-target draw (a 3-vertex rect list, blend preset 1, depth
+// preset 1), its vertex constants 1/w, 1/h, u, v.
+D1_GAME_ABI void draw_fullscreen(float u, float v, GfxDevice* device, int32_t w, int32_t h);
+
 // reset_device_state (007dc270): forget every cached binding and state (full: the register words and stencil
 // too) and, on a context, set the console context back to nothing bound.
 D1_GAME_ABI void reset_device_state(GfxDevice* device, uint8_t full);

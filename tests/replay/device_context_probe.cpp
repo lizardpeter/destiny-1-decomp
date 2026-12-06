@@ -544,6 +544,18 @@ void recon_reset(void* device, uint32_t full) {
 void recon_viewport(void* device, uint32_t x, uint32_t y, uint32_t w, uint32_t h, float z0, float z1) {
     d1::engine::gfx::set_viewport(static_cast<d1::engine::gfx::GfxDevice*>(device), x, y, w, h, z0, z1);
 }
+// For draw_fullscreen: the built-in shaders (globals +0x132f0/+0x132f8), sometimes the bound ones.
+void probe_case_fullscreen(uint64_t seed) {
+    probe_case_state(seed, 0);
+    const uint64_t vs = mix(830) % 5 == 0 ? 0 : uint64_t(g_mem + 0x18800), ps = mix(831) % 5 == 0 ? 0 : uint64_t(g_mem + 0x18840);
+    std::memcpy(g_globals + 0x132F0, &vs, 8), std::memcpy(g_globals + 0x132F8, &ps, 8);
+    if (mix(832) % 2) std::memcpy(g_device + 0x1D28, &vs, 8);
+    if (mix(833) % 2) std::memcpy(g_device + 0x1D30, &ps, 8);
+    g_device[0x26] = uint8_t(mix(834) % 4 != 0);
+}
+void recon_fullscreen(float u, float v, void* device, int32_t w, int32_t h) {
+    d1::engine::gfx::draw_fullscreen(u, v, static_cast<d1::engine::gfx::GfxDevice*>(device), w, h);
+}
 uint32_t probe_calls(uint32_t code) { return g_calls[code]; }
 uint64_t probe_labels() { return uint64_t(g_labels); }
 uint64_t probe_completed() { return uint64_t(&g_completed); }

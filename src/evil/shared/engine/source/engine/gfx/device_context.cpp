@@ -1083,6 +1083,56 @@ D1_GAME_ABI void draw_inline(GfxDevice* device, uint32_t prim, int32_t prims, co
 
 D1_FAITHFUL(007e1960, draw_inline);
 
+D1_GAME_ABI void draw_fullscreen(float u, float v, GfxDevice* device, int32_t w, int32_t h) {
+    // The built-in vertex and pixel shaders (globals +0x132f0, +0x132f8), bound as set_vs / set_ps do.
+    uint8_t* g = reinterpret_cast<uint8_t*>(device->globals);
+    const VsWrapper* vs;
+    std::memcpy(&vs, g + 0x132F0, 8);
+    if (device->vs != vs) {
+        auto bind_vs = game_function<D1_GAME_ABI void(uintptr_t, const void*, uint32_t, uint64_t)>(0x00f8b790);
+        if (vs == nullptr) bind_vs(cue_of(device), nullptr, 0, 0);
+        else bind_vs(cue_of(device), vs->gnm_vs, vs->modifier, vs->fetch_shader);
+        device->vs = vs;
+    }
+    const void* ps;
+    std::memcpy(&ps, g + 0x132F8, 8);
+    if (device->ps != ps) {
+        game_function<D1_GAME_ABI void(uintptr_t, const void*)>(0x00f8b8c0)(cue_of(device), ps == nullptr ? nullptr : ps);
+        device->ps = ps;
+    }
+    // The vertex shader's constants: one over the size, and u, v.
+    auto* cb = game_function<D1_GAME_ABI float*(GfxContext*, uint32_t, int32_t)>(0x00f7feb0)(device->context, 0x10, 4);
+    if (cb != nullptr) {
+        const float one = image_global<float>(0x0165feb8);
+        cb[0] = one / float(w);
+        cb[1] = one / float(h);
+        cb[2] = u;
+        cb[3] = v;
+        uint8_t* buffer = g + 0x13300;  // (the V#, kept in the globals)
+        game_function<D1_GAME_ABI void(void*, void*, uint32_t)>(0x00f7d180)(buffer, cb, 0xA0);
+        game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f7d010)(buffer, 0x10);
+        game_function<D1_GAME_ABI void(uintptr_t, uint32_t, uint32_t, uint32_t, const void*)>(0x00f8b500)(cue_of(device), 2, 0,
+                                                                                                        1, buffer);
+    }
+    game_function<D1_GAME_ABI void(GfxDevice*, uint32_t)>(0x007de4a0)(device, 1);  // set_blend_preset
+    if (device->depth_preset != 1) {  // (depth preset 1, written out)
+        game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t)>(0x00f81a90)(&device->state_25d0[1], 2, 2);
+        game_function<D1_GAME_ABI void(uint32_t*, uint32_t)>(0x00f7e100)(&device->state_25d0[1], 0);
+        game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t)>(0x00f81c50)(&device->state_25d0[0], 0, 0);
+        game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f80790)(device->context, device->state_25d0[1]);
+        game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f80640)(device->context, device->state_25d0[0]);
+        device->depth_preset = 1;
+    }
+    if (device->flag_26 == 0) return;
+    set_prim()(device->context, 0x11);  // (a rect list)
+    GfxContext* c = device->context;
+    pre_draw(c);
+    draw_auto()(c, 3);
+    post_draw(c);
+}
+
+D1_FAITHFUL(007e2cb0, draw_fullscreen);
+
 namespace {
 // SceVideoOutFlipStatus, the fields this reads.
 struct FlipStatus {
