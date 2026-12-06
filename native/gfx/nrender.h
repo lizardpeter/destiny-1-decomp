@@ -166,6 +166,9 @@ void native_buffer_event(uint64_t obj, uint64_t res, uint64_t base, uint64_t siz
 // Exact native geometry source ownership, called under the resource capture gate.
 void prefetch_shader(const uint8_t* obj, bool is_vs, uint64_t res = 0, uint64_t tag = 0);
 void prefetch_shader_pair(const uint8_t* vs_obj, const uint8_t* ps_obj);
+// Ahead of time: translate a shader the caller read from the packages (an engine object in the caller's memory,
+// valid for the call) and compile its pipeline library. Thread-safe.
+void precompile_shader(const uint8_t* obj, bool vs);
 void cpu_wrote(uint64_t addr, uint64_t size);
 // The engine filled a render-target record (its render target or its T#) / is releasing it:
 // the renderer owns the record's image from the fill (made before any draw uses it).

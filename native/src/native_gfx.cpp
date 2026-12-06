@@ -51,6 +51,7 @@
 #include "../gfx/native_resource_binding.h"
 #include "../gfx/native_blit_queue.h"
 #include "runtime.h"
+#include "package_scan.h"
 #include "tiling.h"
 
 #ifndef _WIN32
@@ -2704,6 +2705,7 @@ bool native_gfx_install() {
                           "Vulkan 1.4 (update the graphics driver). Details are in d1-native.log.");
         return false;
     }
+    d1::pkg::start_shader_precompile(rt().app0, rt().data_root + "/shader_cache");
     if (!nd::arena_init()) {
         os::error_box("The GPU could not map the game's constant memory.\n\nDetails are in d1-native.log.");
         return false;

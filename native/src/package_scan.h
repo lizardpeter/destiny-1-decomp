@@ -26,6 +26,11 @@ struct Scan {
 std::vector<std::string> package_names(const std::string& app0);
 
 // Every shader header whose payload is in the same package. Needs the game image mapped (its decoder).
-Scan scan_shaders(const std::string& app0, const std::function<void(const ShaderEntry&)>& each);
+Scan scan_shaders(const std::string& app0, const std::function<void(const ShaderEntry&)>& each,
+                  const std::function<bool(uint32_t kind)>& wanted = nullptr);
+
+// The first-launch shader compile: every vertex and pixel shader in the packages translated and compiled
+// into the renderer's caches, on background threads. Skipped when the caches already hold this build's.
+void start_shader_precompile(const std::string& app0, const std::string& cache_dir);
 
 }  // namespace d1::pkg

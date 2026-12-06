@@ -16,6 +16,7 @@
 #include "d1/image.h"
 #include "hle.h"
 #include "runtime.h"
+#include <chrono>
 
 namespace fs = std::filesystem;
 
@@ -158,6 +159,7 @@ std::vector<std::string> package_names(const std::string& app0) {
             if (n.size() < 6 || n.compare(n.size() - 4, 4, ".pkg")) continue;
             const size_t us = n.rfind('_');
             if (us == std::string::npos) continue;
+            if (std::string(sub) == "pkgcache" && fs::exists(fs::path(app0) / "packages" / n, ec)) continue;
             const std::string base = (de.path().parent_path() / n.substr(0, us)).string();
             const int patch = std::atoi(n.c_str() + us + 1);
             auto it = newest.find(base);
@@ -169,7 +171,8 @@ std::vector<std::string> package_names(const std::string& app0) {
     return out;
 }
 
-Scan scan_shaders(const std::string& app0, const std::function<void(const ShaderEntry&)>& each) {
+Scan scan_shaders(const std::string& app0, const std::function<void(const ShaderEntry&)>& each,
+                  const std::function<bool(uint32_t kind)>& wanted) {
     Scan s;
     for (const std::string& name : package_names(app0)) {
         const size_t us = name.rfind('_');
@@ -185,6 +188,7 @@ Scan scan_shaders(const std::string& app0, const std::function<void(const Shader
             if (e.type() != 32) continue;  // shader headers: 32:<kind> -> 1:<kind> payload (GCN program)
             const uint32_t kind = e.subtype();
             ++s.headers[kind];
+            if (wanted && !wanted(kind)) continue;
             const uint32_t ref = e.reference;
             if (ref == 0xFFFFFFFF || (ref >> 13) != ((0x80800000u + (uint32_t(p.id) << 13)) >> 13)) {
                 ++s.external;
@@ -210,4 +214,128 @@ Scan scan_shaders(const std::string& app0, const std::function<void(const Shader
     return s;
 }
 
+// ---------------------------------------------------------------------------- first-launch shader compile
+
+namespace {
+constexpr uint32_t kVertexKind = 9, kPixelKind = 8;
+
+// A stored shader as the engine's object: the header with its program (and, for a vertex shader, its fetch
+// shader) addresses filled in, as the engine's loader does (docs/native-renderer-design.md).
+struct BuiltShader {
+    std::vector<uint8_t> mem;
+    const uint8_t* obj = nullptr;
+};
+bool build_object(const ShaderEntry& e, BuiltShader& b) {
+    const bool vs = e.kind == kVertexKind;
+    const size_t hsize = (e.header.size() + 0xFF + 64) & ~size_t(0xFF);
+    b.mem.assign(hsize + e.code.size() + 0x200, 0);
+    uint8_t* base = reinterpret_cast<uint8_t*>((uintptr_t(b.mem.data()) + 0xFF) & ~uintptr_t(0xFF));
+    uint8_t* obj = base;
+    uint8_t* prog = base + hsize;
+    std::memcpy(obj, e.header.data(), e.header.size());
+    std::memcpy(prog, e.code.data(), e.code.size());
+    uint8_t* gs = obj + (vs ? 0x14 : 0);
+    if (e.header.size() < size_t(gs - obj) + 0x30) return false;
+    const uint64_t a = uint64_t(prog);
+    const uint32_t lo = uint32_t(a >> 8), hi = uint32_t(a >> 40);
+    std::memcpy(gs + 8, &lo, 4), std::memcpy(gs + 12, &hi, 4);
+    if (vs) {
+        uint32_t fetch_off;
+        std::memcpy(&fetch_off, obj + 4, 4);
+        if (fetch_off >= e.code.size()) return false;
+        const uint64_t f = a + fetch_off;
+        std::memcpy(obj + 8, &f, 8);
+    }
+    b.obj = obj;
+    return true;
+}
+}  // namespace
+
 }  // namespace d1::pkg
+
+#include "../gfx/nrender.h"
+#include "../gfx/translate.h"
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
+#include <unordered_set>
+
+namespace d1::pkg {
+
+void start_shader_precompile(const std::string& app0, const std::string& cache_dir) {
+    const std::string marker = cache_dir + "/precompiled";
+    const std::string want = gcn::translator_build_id() + "|" + ng::gpu_name() + "\n";
+    if (FILE* f = std::fopen(marker.c_str(), "rb")) {
+        char buf[512] = {};
+        const size_t n = std::fread(buf, 1, sizeof buf - 1, f);
+        std::fclose(f);
+        if (std::string(buf, n) == want) {
+            log("shader precompile: done on an earlier launch (this build, this GPU)");
+            return;
+        }
+    }
+    std::thread([app0, marker, want] {
+        const auto t0 = std::chrono::steady_clock::now();
+        std::mutex m;
+        std::condition_variable cv;
+        std::deque<ShaderEntry> work;
+        bool done_reading = false;
+        std::atomic<uint32_t> compiled{0}, failed{0};
+        const unsigned nthreads = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u);
+        std::vector<std::thread> pool;
+        for (unsigned t = 0; t < nthreads; ++t)
+            pool.emplace_back([&] {
+                for (;;) {
+                    ShaderEntry e;
+                    {
+                        std::unique_lock lk(m);
+                        cv.wait(lk, [&] { return !work.empty() || done_reading; });
+                        if (work.empty()) return;
+                        e = std::move(work.front());
+                        work.pop_front();
+                    }
+                    cv.notify_all();
+                    BuiltShader b;
+                    if (!build_object(e, b)) {
+                        ++failed;
+                        continue;
+                    }
+                    ng::precompile_shader(b.obj, e.kind == kVertexKind);
+                    const uint32_t n = ++compiled;
+                    if (n % 1000 == 0)
+                        log("shader precompile: %u shaders (%.0f s)", n,
+                            std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+                }
+            });
+        std::unordered_set<uint64_t> seen;
+        const Scan s = scan_shaders(app0, [&](const ShaderEntry& e) {
+            uint64_t h = 1469598103934665603ull ^ e.kind;
+            for (uint8_t c : e.code) h = (h ^ c) * 1099511628211ull;
+            for (uint8_t c : e.header) h = (h ^ c) * 1099511628211ull;
+            if (!seen.insert(h).second) return;
+            std::unique_lock lk(m);
+            cv.wait(lk, [&] { return work.size() < 256; });
+            work.push_back(e);
+            lk.unlock();
+            cv.notify_all();
+        }, [](uint32_t kind) { return kind == kVertexKind || kind == kPixelKind; });
+        {
+            std::lock_guard lk(m);
+            done_reading = true;
+        }
+        cv.notify_all();
+        for (auto& t : pool) t.join();
+        log("shader precompile: %u shaders compiled, %u unusable, from %u packages in %.0f s",
+            compiled.load(), failed.load(), s.packages,
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+        if (FILE* f = std::fopen(marker.c_str(), "wb")) {
+            std::fwrite(want.data(), 1, want.size(), f);
+            std::fclose(f);
+        }
+    }).detach();
+}
+
+}  // namespace d1::pkg
+

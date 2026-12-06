@@ -460,3 +460,26 @@ before), exports without a semantic are dropped, and the pixel shader reads its 
 A shader outside the range keeps the pairwise mapping. Headless Earth Patrol: frames unchanged, 3,678
 translations (3,728 before: pixel shaders are no longer translated once per vertex shader).
 
+## First-launch shader compile
+
+`d1::pkg::start_shader_precompile` (native/src/package_scan.cpp) runs once per translator build and GPU
+(marker `data/shader_cache/precompiled`): it reads every vertex and pixel shader from the packages, builds
+the engine object the way the loader does, and hands each to `ng::precompile_shader` on background
+threads (half the hardware threads, at most 8) while the game boots. Each shader is translated with
+the default variant (2D float textures, float vertex inputs; parameters by semantic), written to the
+shader cache, and compiled into its pipeline library, which goes into the driver's pipeline cache; then
+the module and library are destroyed, so memory stays flat (measured: ~3 GB at the title screen with
+and without the compile running). Translation no longer holds the pipeline lock (`shader` releases it
+while `gcn::translate` runs), so neither draws nor the compile threads wait for each other's
+translations. A shader a draw is already using is skipped (`shader(..., detach)`).
+
+The shader cache file stays on disk: it is a run of zstd frames of about 1 MiB of records each, indexed
+at start-up (frame, offset) without keeping the decompressed data; a lookup decompresses its frame (the 8
+most recent are kept). The whole game is 26,785 translations, about 1 GiB uncompressed, 140 MiB on disk.
+
+Measured headless (lavapipe, 2 cores): the compile of all 26,785 shaders took 374 s with the game idle
+at the title screen (slower when the game is playing on the same 2 cores). Then an Earth Patrol run:
+3,382 shaders from the cache and 32 translated (19 variants the default does not cover, 13 shaders the
+packages do not contain), against 3,728 translated with no cache. Lavapipe keeps no pipeline cache, so
+the effect on the driver's compile time has to be measured on a real driver.
+
