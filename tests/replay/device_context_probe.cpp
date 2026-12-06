@@ -10,7 +10,7 @@ namespace {
 uint64_t g_log[4096];
 uint32_t g_log_n;
 uint64_t g_seed;
-alignas(64) uint8_t g_mem[0x1A000];  // (device, globals to +0x13438, labels, a render view's saved state)
+alignas(64) uint8_t g_mem[0x1C000];  // (device, globals to +0x13438, labels, a render view's saved state)
 uint8_t* const g_device = g_mem;          // GfxDevice (0x27d4)
 uint8_t* const g_globals = g_mem + 0x3000;  // GfxGlobals (0x135e0)
 uint8_t* const g_labels = g_mem + 0x16800;  // the ordering system's labels (*026e4840)
@@ -43,7 +43,7 @@ R uint64_t r7ef9c0(void* order, uint64_t* ctx) { log({4, rel(order), rel(ctx), r
 R uint64_t rf7feb0(uint8_t* ctx, uint32_t need, int32_t k) {
     log({6, rel(ctx), need, uint32_t(k)});
     ctx[0x20] ^= 1;
-    return uint64_t(g_mem + 0x18400);  // (draw_inline copies its vertices here: up to 0x1000 bytes)
+    return uint64_t(g_mem + 0x1A000);  // (draw_inline copies its vertices here: up to 240 * 32 bytes)
 }
 R uint64_t r7ef3a0(void* order, bool flush, int32_t slot, uint8_t* rec, uint8_t* ctx) { log({7, rel(order), flush, uint32_t(slot), rel(rec), rel(ctx)}); return mix(7); }
 R uint64_t rf81220(uint8_t* ctx) { log({8, rel(ctx)}); return mix(8); }
