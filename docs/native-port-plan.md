@@ -189,9 +189,10 @@ state) is deleted.
    still bound to a context or a view snapshot waits until it isn't.
 2. **The context's command buffer.** Faithful sources first (src/evil/shared/engine/source/engine/gfx/
    device_context.cpp, tests/replay/verify_device_context.py): `cmdlist_begin` (`007dcce0`),
-   `cmdlist_end` (`007dcec0`), `device_submit_queued` (`007dd060`) and `cmdlist_begin_inherit`
-   (`007dd6a0`: restores a render view's saved state, viewport and guard-band float maths included)
-   match the original (5,000 cases each, every path; quirks B0010-B0012). Next: the native overrides
+   `cmdlist_end` (`007dcec0`), `device_submit_queued` (`007dd060`), `cmdlist_begin_inherit`
+   (`007dd6a0`: restores a render view's saved state, viewport and guard-band float maths included),
+   `cmdlist_end_worker` (`007de950`) and `cmdlist_reserve` (`007dea90`) match the original (5,000 cases
+   each, every path; quirks B0010-B0012). Next: the native overrides
    in `enhanced/`.
    The plan for them: `cmdlist_begin` (`007dcce0`) and `cmdlist_begin_inherit`
    (`007dd6a0`) start a Vulkan command buffer for the context (an inheriting worker list starts in the

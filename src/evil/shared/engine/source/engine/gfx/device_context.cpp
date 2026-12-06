@@ -315,6 +315,71 @@ D1_GAME_ABI void cmdlist_end(GfxDevice* device, uint64_t, int32_t kind) {
 
 D1_FAITHFUL(007dcec0, cmdlist_end);
 
+// cmdlist_end_worker (007de950): close a worker list (one cmdlist_reserve queued in the ring before it
+// was recorded). A list that recorded nothing gets no end label. When the main thread submits as it goes
+// (018dcc30) and the GPU has caught up with the last flip's label, the ring is submitted now.
+D1_GAME_ABI void cmdlist_end_worker(GfxDevice* device) {
+    GfxContext* c = device->context;
+    bool behind;
+    if ((uint32_t(c->dcb_cursor) - uint32_t(c->dcb_begin) & 0xFFFFFFFCu) == 0 &&
+        (uint32_t(c->ccb_cursor) - uint32_t(c->ccb_begin) & 0xFFFFFFFCu) == 0) {
+        behind = true;  // (nothing recorded: no submit)
+    } else {
+        if (c->dcb_end - c->dcb_cursor < 0x18) {
+            game_function<D1_GAME_ABI void(GfxContext*, uint32_t, int32_t)>(0x00f7feb0)(c, 0x18, 2);
+            c = device->context;
+        }
+        const uint32_t flush = image_global<uint8_t>(0x026df291) ^ 1u;
+        game_function<D1_GAME_ABI void(void*, uint32_t, int32_t, CmdListRecord*, GfxContext*)>(0x007ef3a0)(
+            &image_global<uint8_t>(kOrdering), flush, device->record->order_slot, device->record, c);
+        const uint32_t prev = device->globals->prev_label;
+        const uint32_t completed = *image_global<uint32_t*>(kOrdering + 0x20);
+        game_function<D1_GAME_ABI void(CmdListRecord*, GfxContext*, int32_t, uint32_t, int32_t)>(0x007db810)(
+            device->record, device->context, 3, 0x18, 1);
+        device->context->dcb_begin = device->context->dcb_cursor;
+        behind = (completed - prev) >> 31;
+        device->context->ccb_begin = device->context->ccb_cursor;
+    }
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    int32_t seen = __atomic_load_n(&device->record->ready, __ATOMIC_RELAXED);
+    while (!__atomic_compare_exchange_n(&device->record->ready, &seen, 1, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+    }
+    device->context = nullptr;
+    device->record = nullptr;
+    if (image_global<uint8_t>(0x018dcc30) != 0 && !behind)  // (a tail call, through the address: whichever is installed)
+        game_function<D1_GAME_ABI bool(GfxDevice*)>(0x007dd060)(device);
+}
+
+D1_FAITHFUL(007de950, cmdlist_end_worker);
+
+// cmdlist_reserve (007dea90): reset a worker's record and queue it in the submit ring now, before it is
+// recorded, so the ring keeps the engine's order however the workers finish; flips the context index.
+D1_GAME_ABI void cmdlist_reserve(GfxDevice* device, CmdListRecord* r) {
+    device->globals->threaded = image_global<uint8_t>(0x018dcc30);
+    game_function<D1_GAME_ABI void(CmdListRecord*)>(0x0006ac60)(r);
+    int32_t seen = __atomic_load_n(&r->ready, __ATOMIC_RELAXED);
+    while (!__atomic_compare_exchange_n(&r->ready, &seen, 0, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+    }
+    r->order_slot = 0;
+    r->submit_count = 0;
+    r->final_close = 0;
+    r->count_730 = 0;
+    r->count_830 = 0;
+    r->count_930 = 0;
+    std::memset(r->dcb_ranges, 0, 0x604);
+    GfxGlobals* g = device->globals;
+    ++g->ring_count;
+    const uint32_t head = device->globals->ring_head;
+    device->globals->ring[head & 0x3F] = r;
+    ++device->globals->queued;
+    r->count_930 = head & 0x3F;
+    ++device->globals->ring_head;
+    device->globals->context_index ^= 1;
+    game_function<D1_GAME_ABI void(void*, int32_t*)>(0x007ef890)(&image_global<uint8_t>(kOrdering), &r->order_slot);
+}
+
+D1_FAITHFUL(007dea90, cmdlist_reserve);
+
 namespace {
 // SceVideoOutFlipStatus, the fields this reads.
 struct FlipStatus {

@@ -103,6 +103,7 @@ R void rf7fa90(void* c, uint32_t a, uint32_t b) { log({50, rel(c), a, b}); }
 R void rf8b410(void* q, int32_t st, int32_t sl, uint32_t k, const void* t) { log({51, rel(q), uint32_t(st), uint32_t(sl), k, rel(t)}); }
 R void rf8afd0(void* q, int32_t st, int32_t sl, uint32_t k, const void* t) { log({52, rel(q), uint32_t(st), uint32_t(sl), k, rel(t)}); }
 R bool rf84710(const void* smp) { log({53, rel(smp)}); return mix(400, uint64_t(smp)) % 3 != 0; }
+R bool r7dd060(void* d) { log({54, rel(d)}); return true; }
 // memcpy (import thunk 012aa7c0): done, not logged
 R void* r12aa7c0(void* d, const void* src, size_t n) { return std::memcpy(d, src, n); }
 // memset (import thunk 012aa980; imports are not bound here): done, not logged (the memory is compared)
@@ -121,7 +122,7 @@ uint64_t probe_hook(int i) {
                        (const void*)&rf7ec30, (const void*)&r7e0de0, (const void*)&r7de4a0, (const void*)&r7de590, (const void*)&r7de640,
                        (const void*)&rf81dd0, (const void*)&rf7ea80, (const void*)&rf7f790, (const void*)&rf7f840, (const void*)&rf80730,
                        (const void*)&rf7f7e0, (const void*)&rf8b500, (const void*)&rf8b8c0, (const void*)&rf8b790, (const void*)&rf7fe20,
-                       (const void*)&rf7fa90, (const void*)&rf8b410, (const void*)&rf8afd0, (const void*)&rf84710, (const void*)&r12aa7c0};
+                       (const void*)&rf7fa90, (const void*)&rf8b410, (const void*)&rf8afd0, (const void*)&rf84710, (const void*)&r12aa7c0, (const void*)&r7dd060};
     return uint64_t(f[i]);
 }
 uint64_t probe_mem() { return uint64_t(g_mem); }
@@ -196,6 +197,38 @@ uint64_t probe_case_inherit(uint64_t seed) {
             if (mix(523, k) % 3 == 0) std::memcpy(d + 0x1E78 + k * 8, &smp, 8);
         }
     return uint64_t(sv);
+}
+// For cmdlist_end_worker: probe_case_end, with the lists sometimes empty, the submit-as-you-go flag and
+// the completion label either side of the last flip's.
+void probe_case_worker(uint64_t seed) {
+    probe_case_end(seed);
+    uint8_t* ctx;
+    std::memcpy(&ctx, g_device + 0x50, 8);
+    if (mix(600) % 3 == 0) {  // nothing recorded (sometimes a dword's slack in the command buffer's)
+        uint64_t cur, cb;
+        std::memcpy(&cur, ctx + 0x10, 8);
+        cur += mix(601) % 4;
+        std::memcpy(ctx + 0x10, &cur, 8);
+        uint64_t b = cur - mix(602) % 4;
+        std::memcpy(ctx, &b, 8);
+        std::memcpy(&cb, ctx + 0x90, 8);
+        uint64_t cbb = cb - (mix(603) % 5 == 0 ? 8 : mix(604) % 4);
+        std::memcpy(ctx + 0x80, &cbb, 8);
+    }
+    g_completed = uint32_t(mix(605));
+    const uint32_t prev = g_completed + uint32_t(int32_t(mix(606) % 5) - 2);
+    std::memcpy(g_globals + 0xBC, &prev, 4);
+}
+// For cmdlist_reserve: a record to reset and queue.
+uint64_t probe_case_reserve(uint64_t seed) {
+    probe_case(seed);
+    const uint32_t head = uint32_t(mix(610));
+    std::memcpy(g_globals + 0x2C8, &head, 4);
+    return uint64_t(g_globals + 0x2E0 + (mix(611) % 32) * 0x938);
+}
+void recon_worker(void* device) { d1::engine::gfx::cmdlist_end_worker(static_cast<d1::engine::gfx::GfxDevice*>(device)); }
+void recon_reserve(void* device, void* r) {
+    d1::engine::gfx::cmdlist_reserve(static_cast<d1::engine::gfx::GfxDevice*>(device), static_cast<d1::engine::gfx::CmdListRecord*>(r));
 }
 uint32_t probe_calls(uint32_t code) { return g_calls[code]; }
 uint64_t probe_labels() { return uint64_t(g_labels); }

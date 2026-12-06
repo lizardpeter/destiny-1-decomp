@@ -42,7 +42,7 @@ with the per-stage caches below). Bungie "API stage" (TFX / 0x7def20 arg) maps 1
 | 7dcce0 | cmdlist_begin | (D) | take slot G+0x2e0+n*0x938 (command-list record), select GfxContext D+0x60+idx*0xE60 (idx = G+0xB4), reset cached state (7dc270), register with the ordering system 0x26e4840 (7ef9c0) | 6 |
 | 7dd6a0 | cmdlist_begin_inherit | (D, cmdlist rec, ?, saved_state*) | begin a worker list and *restore* a full state snapshot (4 RTs + depth RT, viewport/scissor, blend/DS/raster presets, …) from the main context: used by parallel render jobs | 1 (0x810660) |
 | 7dcec0 | cmdlist_end | (D, ?, flush_kind) | close DCB (7ef3a0 end-of-list label, 7db810 records DCB/CCB ranges), queue the record into G's submit ring (G+200[64]), flip GfxContext index | 4 |
-| 7de950 | cmdlist_end_and_maybe_submit | (D) | as above, then 7dd060 if `DAT_018dcc30` | 1 |
+| 7de950 | cmdlist_end_worker | (D) | as above, then 7dd060 if `DAT_018dcc30` | 1 |
 | 7dd060 | device_submit_queued | (D) | drain G's ring: wait for GPU progress, `sceGnmSubmitCommandBuffers` / `sceGnmSubmitAndFlipCommandBuffers` (import thunks 0x12ac5f6 / 0x12ac606), GPU timing stats at G+0x13310.. | 4 |
 | 7dcaf0 | device_frame_reset | (D) | gfx reset (f8ede0), CE ring reset (f84db0), 7dc270 | 3 |
 | 7dacf0 / 7db340 | gpu_copy_queue_flush / _item | | ring of pending GPU memory copies (0x26df268, 16-dword items) → DmaData (f8f3a0) in ≤4000-item command lists. Used for buffer/texture uploads to GPU memory (GUESS: streaming) | 4 / 1 |

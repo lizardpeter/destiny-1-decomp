@@ -13,13 +13,15 @@ import sys
 import replay
 
 FUNCTIONS = [("ps4-0133", "007dcce0", "cmdlist_begin"), ("ps4-0133", "007dcec0", "cmdlist_end"),
-             ("ps4-0133", "007dd060", "device_submit_queued"), ("ps4-0133", "007dd6a0", "cmdlist_begin_inherit")]
+             ("ps4-0133", "007dd060", "device_submit_queued"), ("ps4-0133", "007dd6a0", "cmdlist_begin_inherit"),
+             ("ps4-0133", "007de950", "cmdlist_end_worker"), ("ps4-0133", "007dea90", "cmdlist_reserve")]
 HOOKS = [0x06ac60, 0x7ef890, 0x7dc270, 0x7ef9c0, 0x12aa980, 0xf7feb0, 0x7ef3a0, 0xf81220, 0x7db810,
          0x0f2c60, 0x0f2dc0, 0x12aba50, 0x0fb860, 0x12ab3b0, 0xf84740, 0xf84750, 0x068e80, 0x068ea0, 0x12aba60,
          0x7efc00, 0xf7d2f0, 0xf8ede0, 0xf84db0, 0xf7e5e0, 0xf80c90,
          0xf8f0e0, 0xf7eec0, 0xf80340, 0xf80440, 0xf7ebb0, 0xf7ec30, 0x7e0de0, 0x7de4a0, 0x7de590, 0x7de640,
          0xf81dd0, 0xf7ea80, 0xf7f790, 0xf7f840, 0xf80730, 0xf7f7e0, 0xf8b500, 0xf8b8c0, 0xf8b790, 0xf7fe20,
          0xf7fa90, 0xf8b410, 0xf8afd0, 0xf84710, 0x12aa7c0]
+SUBMIT_HOOK = 0x7dd060  # (hooked only after device_submit_queued's own cases: cmdlist_end_worker ends in it)
 # (import thunks: 0x12aa980 memset, 0x12aba50 sceVideoOutGetFlipStatus, 0x12ab3b0 sceKernelUsleep,
 #  0x12aba60 sceVideoOutSetFlipRate, 0x12aa7c0 memcpy; 0x12aa7f0 __stack_chk_fail is never reached)
 CASES = int(__import__("os").environ.get("CASES", 5000))
@@ -32,7 +34,11 @@ def hook(mem, va, target):
 def main(eboot):
     with replay.tempdir() as tmp:
         lib = replay.build("device_context_probe.cpp", tmp, ["evil/shared/engine/source/engine/gfx/device_context.cpp"])
-        for name in ("probe_case_inherit", "probe_record", "probe_hook", "probe_mem", "probe_mem_size", "probe_device", "recon", "probe_labels", "probe_completed"):
+        lib.probe_case_worker.argtypes = [C.c_uint64]
+        lib.probe_case_reserve.argtypes = [C.c_uint64]
+        lib.recon_worker.argtypes = [C.c_void_p]
+        lib.recon_reserve.argtypes = [C.c_void_p, C.c_void_p]
+        for name in ("probe_case_reserve", "probe_case_inherit", "probe_record", "probe_hook", "probe_mem", "probe_mem_size", "probe_device", "recon", "probe_labels", "probe_completed"):
             getattr(lib, name).restype = C.c_uint64
         lib.probe_case.argtypes = [C.c_uint64]
         lib.probe_log.restype = C.c_uint32
@@ -126,6 +132,43 @@ def main(eboot):
                     raise AssertionError(("inherit", case, "log", len(la), len(lb), k, [hex(x) for x in la[max(0, k - 6):k + 6]],
                                           [hex(x) for x in lb[max(0, k - 6):k + 6]], "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
             print(f"cmdlist_begin_inherit: {CASES} cases identical (calls: {dict(sorted(seen.items()))})", flush=True)
+            hook(mem, SUBMIT_HOOK, lib.probe_hook(len(HOOKS)))
+            orig_worker = C.CFUNCTYPE(None, C.c_void_p)(mem.addr + 0x7de950)
+            seen = {}  # (cases: 7 end label written, 54 ring submitted)
+            for case in range(CASES):
+                seed = rng.getrandbits(64)
+                mem.view[0x018dcc30] = rng.choice((0, 1))
+                mem.view[0x026df291] = rng.choice((0, 1))
+                results = []
+                for side in (orig_worker, lib.recon_worker):
+                    lib.probe_case_worker(seed)
+                    side(lib.probe_device())
+                    n = lib.probe_log(out)
+                    results.append((list(out[:n]), bytes(probe)))
+                    if side is orig_worker:
+                        for code in (7, 54):
+                            if lib.probe_calls(code):
+                                seen[code] = seen.get(code, 0) + 1
+                if results[0] != results[1]:
+                    (la, ma), (lb, mb) = results
+                    raise AssertionError(("worker", case, "log", [hex(x) for x in la], [hex(x) for x in lb],
+                                          "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
+            print(f"cmdlist_end_worker: {CASES} cases identical (calls: {dict(sorted(seen.items()))})", flush=True)
+            orig_reserve = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p)(mem.addr + 0x7dea90)
+            for case in range(CASES):
+                seed = rng.getrandbits(64)
+                mem.view[0x018dcc30] = rng.choice((0, 1))
+                results = []
+                for side in (orig_reserve, lib.recon_reserve):
+                    rec = lib.probe_case_reserve(seed)
+                    side(lib.probe_device(), rec)
+                    n = lib.probe_log(out)
+                    results.append((list(out[:n]), bytes(probe)))
+                if results[0] != results[1]:
+                    (la, ma), (lb, mb) = results
+                    raise AssertionError(("reserve", case, "log", [hex(x) for x in la], [hex(x) for x in lb],
+                                          "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
+            print(f"cmdlist_reserve: {CASES} cases identical", flush=True)
 
 
 if __name__ == "__main__":

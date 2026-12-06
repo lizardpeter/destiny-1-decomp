@@ -216,6 +216,13 @@ D1_GAME_ABI void cmdlist_begin_inherit(GfxDevice* device, CmdListRecord* record,
 // command ranges, mark it ready and, if it holds commands, queue it in the submit ring and flip the context.
 D1_GAME_ABI void cmdlist_end(GfxDevice* device, uint64_t unused, int32_t kind);
 
+// cmdlist_end_worker (007de950): close a worker list (queued already by cmdlist_reserve), mark it ready,
+// and submit the ring now if the main thread submits as it goes and the GPU is not behind.
+D1_GAME_ABI void cmdlist_end_worker(GfxDevice* device);
+
+// cmdlist_reserve (007dea90): reset a worker's record and queue it in the submit ring before it records.
+D1_GAME_ABI void cmdlist_reserve(GfxDevice* device, CmdListRecord* record);
+
 // device_submit_queued (007dd060): submit every ready list in the submit ring, in order; a list closed
 // for a flip is submitted with the flip, after the flip timing samples are measured.
 D1_GAME_ABI bool device_submit_queued(GfxDevice* device);
