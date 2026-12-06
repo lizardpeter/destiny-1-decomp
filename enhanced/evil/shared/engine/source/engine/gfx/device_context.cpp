@@ -140,6 +140,25 @@ D1_GAME_ABI void cmdlist_end_worker_enhanced(GfxDevice* device) {
 }
 D1_ENHANCED(007de950, cmdlist_end_worker_enhanced);
 
+// The target-binding calls: the faithful functions, then a new pass on the context's list (P0024).
+D1_GAME_ABI void set_render_targets_enhanced(GfxDevice* device, const RenderTargetSet* set) {
+    set_render_targets(device, set);
+    device_list_new_pass(uint64_t(device));
+}
+D1_ENHANCED(007dfd10, set_render_targets_enhanced);
+
+D1_GAME_ABI void bind_single_rt_enhanced(GfxDevice* device, const RenderTargetRegs* target) {
+    bind_single_rt(device, target);
+    device_list_new_pass(uint64_t(device));
+}
+D1_ENHANCED(007e0240, bind_single_rt_enhanced);
+
+D1_GAME_ABI void restore_viewport_and_targets_enhanced(GfxDevice* device) {
+    restore_viewport_and_targets(device);
+    device_list_new_pass(uint64_t(device));
+}
+D1_ENHANCED(007e0430, restore_viewport_and_targets_enhanced);
+
 D1_GAME_ABI bool device_submit_queued_enhanced(GfxDevice* device) {
     GfxGlobals* g = device->globals;
     if (g->threaded) {

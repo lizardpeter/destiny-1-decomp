@@ -15,6 +15,9 @@ void device_list_inherit(uint64_t device, uint64_t saved);
 // The list closes: recorded, and attached to its command-list record for the submit (before the record
 // is marked ready).
 void device_list_close(uint64_t device, uint64_t record);
+// The context's targets were bound (set_render_targets, bind_single_rt, restore_viewport_and_targets):
+// the draws after it are a new pass.
+void device_list_new_pass(uint64_t device);
 // The record's list, taken for submission (its work, labels and end-of-pipe events).
 NativeSubmission* native_device_capture_record(uint64_t record);
 }  // namespace d1

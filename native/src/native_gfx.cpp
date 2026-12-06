@@ -1737,13 +1737,6 @@ void list_inherit(uint64_t dev, uint64_t saved) {
         g_ctx[c].pass.store(it->second, std::memory_order_relaxed);
     }
 }
-using SetTargetsFn = D1_SYSV void (*)(uint64_t, uint64_t);
-SetTargetsFn o_set_targets, o_bind_single_rt;
-using DevFn = D1_SYSV void (*)(uint64_t);
-DevFn o_restore_targets;
-D1_SYSV void h_set_targets(uint64_t dev, uint64_t set) { o_set_targets(dev, set); new_pass(dev); }
-D1_SYSV void h_bind_single_rt(uint64_t dev, uint64_t rt) { o_bind_single_rt(dev, rt); new_pass(dev); }
-D1_SYSV void h_restore_targets(uint64_t dev) { o_restore_targets(dev); new_pass(dev); }
 template<class T> void put_field(uint64_t base,uint64_t offset,T value) {
     std::memcpy(reinterpret_cast<void*>(base+offset),&value,sizeof value);
 }
@@ -2130,9 +2123,6 @@ bool install() {
     rep(0xF8B500, reinterpret_cast<const void*>(&s_set_cbs));
     rep(0x7DB810,reinterpret_cast<const void*>(&h_record_segment));
     ok &= hook(0x7DB900, &h_save_state, o_save_state, "cmdlist_save_state");
-    ok &= hook(0x7DFD10, &h_set_targets, o_set_targets, "set_render_targets");
-    ok &= hook(0x7E0240, &h_bind_single_rt, o_bind_single_rt, "bind_single_rt");
-    ok &= hook(0x7E0430, &h_restore_targets, o_restore_targets, "restore_viewport_and_targets");
     rep(0x7EF7D0,reinterpret_cast<const void*>(&h_cbm_init));
     {
         rep(0x7EF180,reinterpret_cast<const void*>(&h_cbm_wait));
@@ -2551,6 +2541,7 @@ NativeSubmission* native_device_capture_record(uint64_t record) {
 void device_list_begin(uint64_t device) { nd::begin_list(device); }
 void device_list_inherit(uint64_t device, uint64_t saved) { nd::list_inherit(device, saved); }
 void device_list_close(uint64_t device, uint64_t record) { nd::list_close(device, record); }
+void device_list_new_pass(uint64_t device) { nd::new_pass(device); }
 void native_device_execute_submit(NativeSubmission* batch) {
     if (!batch) return;
     std::unique_ptr<NativeSubmission> owned(batch);

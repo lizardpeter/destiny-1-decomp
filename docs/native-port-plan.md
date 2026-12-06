@@ -196,7 +196,10 @@ state) is deleted.
    source/engine/gfx/device_context.cpp) attach each context's native list to the engine's
    command-list record and submit through the engine's own ring; the native record FIFO, the
    begin/close/drain hooks and the Gnm submit adapter are deleted. Orbit and Earth patrol render as
-   before (lavapipe). Next: the list becomes a Vulkan command buffer recorded at the call (step 3).
+   before (lavapipe). The three target-binding calls (step 3's entry points) have faithful sources
+   too (`set_render_targets`, `bind_single_rt`, `restore_viewport_and_targets`, 5,000 replay cases
+   each) and are enhanced overrides that start the list's new pass (P0024). Next: the list becomes a
+   Vulkan command buffer recorded at the call (step 3).
    The plan for them: `cmdlist_begin` (`007dcce0`) and `cmdlist_begin_inherit`
    (`007dd6a0`) start a Vulkan command buffer for the context (an inheriting worker list starts in the
    render view's snapshot state); `cmdlist_end` (`007dcec0`) ends it and queues it; `device_submit_queued`
