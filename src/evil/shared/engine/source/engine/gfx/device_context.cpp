@@ -1098,17 +1098,14 @@ D1_FAITHFUL(007e1960, draw_inline);
 
 D1_GAME_ABI void draw_fullscreen(float u, float v, GfxDevice* device, int32_t w, int32_t h) {
     // The built-in vertex and pixel shaders (globals +0x132f0, +0x132f8), bound as set_vs / set_ps do.
-    uint8_t* g = reinterpret_cast<uint8_t*>(device->globals);
-    const VsWrapper* vs;
-    std::memcpy(&vs, g + 0x132F0, 8);
+    const VsWrapper* vs = device->globals->fullscreen_vs;
     if (device->vs != vs) {
         auto bind_vs = game_function<D1_GAME_ABI void(uintptr_t, const void*, uint32_t, uint64_t)>(0x00f8b790);
         if (vs == nullptr) bind_vs(cue_of(device), nullptr, 0, 0);
         else bind_vs(cue_of(device), vs->gnm_vs, vs->modifier, vs->fetch_shader);
         device->vs = vs;
     }
-    const void* ps;
-    std::memcpy(&ps, g + 0x132F8, 8);
+    const void* ps = device->globals->fullscreen_ps;
     if (device->ps != ps) {
         game_function<D1_GAME_ABI void(uintptr_t, const void*)>(0x00f8b8c0)(cue_of(device), ps == nullptr ? nullptr : ps);
         device->ps = ps;
@@ -1121,7 +1118,7 @@ D1_GAME_ABI void draw_fullscreen(float u, float v, GfxDevice* device, int32_t w,
         cb[1] = one / float(h);
         cb[2] = u;
         cb[3] = v;
-        uint8_t* buffer = g + 0x13300;  // (the V#, kept in the globals)
+        uint8_t* buffer = device->globals->fullscreen_cb;  // (the V#, kept in the globals)
         game_function<D1_GAME_ABI void(void*, void*, uint32_t)>(0x00f7d180)(buffer, cb, 0xA0);
         game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f7d010)(buffer, 0x10);
         game_function<D1_GAME_ABI void(uintptr_t, uint32_t, uint32_t, uint32_t, const void*)>(0x00f8b500)(cue_of(device), 2, 0,
@@ -1889,5 +1886,49 @@ D1_GAME_ABI bool device_submit_queued(GfxDevice* device) {
 }
 
 D1_FAITHFUL(007dd060, device_submit_queued);
+
+D1_GAME_ABI bool device_frame_begin(GfxDevice* device) {
+    FlipStatus fs;
+    game_function<D1_GAME_ABI int(int32_t, FlipStatus*)>(0x012aba50)(device->globals->video_out, &fs);  // sceVideoOutGetFlipStatus
+    GfxGlobals* g = device->globals;
+    const int64_t n = g->sample_count;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (fs.arg >= 0) {  // the flip with this argument: its time, the first time it is seen
+        const int start = sample_index(n);
+        bool found = false;
+        int i = start;
+        do {
+            FlipSample& sm = g->samples[i];
+            if (fs.arg == sm.arg && (found = true, sm.flip_tsc == 0)) {
+                sm.flip_tsc = fs.tsc;
+                sm.gc_queue = fs.gc_queue;
+                sm.flip_pending = fs.flip_pending;
+            }
+            i = (i + 1) % 8;
+        } while (i != start && !found);
+    }
+    device->globals->next_record = 0;
+    device->globals->ring_count = 0;
+    device->globals->buffer_state[device->globals->display_buffer] = 0;
+    device->globals->threaded = 0;
+    device->globals->queued = 0;
+    game_function<D1_GAME_ABI CmdListRecord*(GfxDevice*)>(0x007dcce0)(device);  // cmdlist_begin
+    // device_frame_reset, inlined
+    game_function<D1_GAME_ABI void(GfxContext*)>(0x00f8ede0)(device->context);
+    GfxContext* c = device->context;
+    auto* cb = reinterpret_cast<uint8_t*>(c);
+    uint64_t ring;
+    std::memcpy(&ring, cb + 0x40, 8);
+    if (ring != 0) game_function<D1_GAME_ABI void(void*)>(0x00f84db0)(cb + 0x40);
+    game_function<D1_GAME_ABI void(GfxContext*)>(0x00f7e5e0)(c);
+    const uint16_t z16 = 0;
+    const uint32_t z32 = 0;
+    std::memcpy(cb + 0xC84, &z16, 2);
+    std::memcpy(cb + 0xC80, &z32, 4);
+    game_function<D1_GAME_ABI void(GfxDevice*, uint8_t)>(0x007dc270)(device, 1);  // reset_device_state
+    return true;
+}
+
+D1_FAITHFUL(007dcb50, device_frame_begin);
 
 }  // namespace d1::engine::gfx

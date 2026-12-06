@@ -41,7 +41,8 @@ FUNCTIONS = [("ps4-0133", "007dcce0", "cmdlist_begin"), ("ps4-0133", "007dcec0",
              ("ps4-0133", "007e12c0", "occlusion_begin"), ("ps4-0133", "007e1390", "occlusion_end"),
              ("ps4-0133", "007e05c0", "compute_copy"), ("ps4-0133", "007df6e0", "flush_render_targets"),
              ("ps4-0133", "007dcaf0", "device_frame_reset"), ("ps4-0133", "007e1b60", "set_fast_clear_color"),
-             ("ps4-0133", "007e1d10", "clear_by_compute"), ("ps4-0133", "007e1ea0", "fast_clear_target")]
+             ("ps4-0133", "007e1d10", "clear_by_compute"), ("ps4-0133", "007e1ea0", "fast_clear_target"),
+             ("ps4-0133", "007dcb50", "device_frame_begin")]
 TARGET_HOOKS = [0xf82b00, 0xf7d980, 0xf7d780, 0xf7e440, 0x7dfac0,  # (after SUBMIT_HOOK in the probe's table)
                 0x992780, 0xf81d60, 0xf81ec0, 0xf81b40, 0xf81b30, 0xf7e950, 0xf819f0, 0xf7e7c0, 0xf7e740, 0x263ef0,
                 0xf82690, 0xf8f4b0,
@@ -117,6 +118,9 @@ def main(eboot):
             fn.argtypes = [C.c_void_p, F, F, F, F, C.c_void_p, C.c_uint32]
             fn.restype = C.c_uint32
         lib.probe_set_fast_entry.argtypes = [C.c_uint64]
+        lib.recon_frame_begin.argtypes = [C.c_void_p]
+        lib.recon_frame_begin.restype = C.c_uint32
+        lib.probe_frame.argtypes = [C.c_uint64]
         lib.probe_query.argtypes = [C.c_uint64]
         lib.probe_query.restype = C.c_uint64
         lib.recon_occlusion.argtypes = [C.c_void_p, C.c_uint32, C.c_void_p]
@@ -771,6 +775,23 @@ def main(eboot):
                     raise AssertionError(("fast_clear", case, len(la), len(lb), k, [hex(v) for v in la][max(0, k - 8):k + 8], [hex(v) for v in lb][max(0, k - 8):k + 8],
                                           "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
             print(f"fast_clear_target: {CASES} cases identical", flush=True)
+            o_fb = C.CFUNCTYPE(C.c_uint8, C.c_void_p)(mem.addr + 0x7dcb50)
+            for case in range(CASES):
+                seed = rng.getrandbits(64)
+                results = []
+                for side in (o_fb, lib.recon_frame_begin):
+                    lib.probe_case_clear(seed)
+                    lib.probe_ring(seed)
+                    lib.probe_frame(seed)
+                    r = side(lib.probe_device())
+                    k = lib.probe_log(out)
+                    results.append((list(out[:k]) + [r & 1], bytes(probe)))
+                if results[0] != results[1]:
+                    (la, ma), (lb, mb) = results
+                    k = next((i for i in range(min(len(la), len(lb))) if la[i] != lb[i]), min(len(la), len(lb)))
+                    raise AssertionError(("frame_begin", case, len(la), len(lb), k, [hex(v) for v in la][max(0, k - 8):k + 8], [hex(v) for v in lb][max(0, k - 8):k + 8],
+                                          "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
+            print(f"device_frame_begin: {CASES} cases identical", flush=True)
 
 
 if __name__ == "__main__":

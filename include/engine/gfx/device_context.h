@@ -68,7 +68,11 @@ struct GfxGlobals {
     uint8_t unknown_2d9[3];
     uint32_t next_record;     // +0x2dc records used (index of the next one)
     CmdListRecord records[32];// +0x2e0
-    uint8_t unknown_129e0[0x13310 - 0x129E0];
+    uint8_t unknown_129e0[0x132E0 - 0x129E0];
+    uint32_t buffer_state[4];     // +0x132e0 per display buffer (device_frame_begin: the next one's 0)
+    const struct VsWrapper* fullscreen_vs;  // +0x132f0 draw_fullscreen's shaders
+    const void* fullscreen_ps;    // +0x132f8
+    uint8_t fullscreen_cb[16];    // +0x13300 and its constant buffer's V#
     FlipSample samples[8];    // +0x13310
     int64_t sample_count;     // +0x13410
     int64_t flip_count;       // +0x13418 flip arguments handed out
@@ -78,6 +82,7 @@ struct GfxGlobals {
     uint64_t last_flip_tsc;   // +0x13430
 };
 static_assert(offsetof(GfxGlobals, context_index) == 0xB4 && offsetof(GfxGlobals, records) == 0x2E0);
+static_assert(offsetof(GfxGlobals, buffer_state) == 0x132E0 && offsetof(GfxGlobals, fullscreen_cb) == 0x13300);
 static_assert(offsetof(GfxGlobals, ring) == 0xC8 && offsetof(GfxGlobals, ring_head) == 0x2C8 && offsetof(GfxGlobals, ring_count) == 0x2D0);
 static_assert(offsetof(GfxGlobals, threaded) == 0x2D8 && offsetof(GfxGlobals, samples) == 0x13310);
 static_assert(offsetof(GfxGlobals, flip_rate) == 0x13428 && offsetof(GfxGlobals, last_flip_tsc) == 0x13430);
@@ -425,6 +430,9 @@ D1_GAME_ABI void compute_copy(GfxDevice* device, const void* source, int32_t sx,
 // flush_render_targets (007df6e0): flush a target set's color targets out of the caches, to be read.
 D1_GAME_ABI void flush_render_targets(GfxDevice* device, const RenderTargetSet* set);
 
+// device_frame_begin (007dcb50): record the last flip's timing, empty the ring and records, begin the frame's
+// first list, rewind the context and forget every cached state.
+D1_GAME_ABI bool device_frame_begin(GfxDevice* device);
 // device_frame_reset (007dcaf0): rewind the context's command buffers and forget every cached state.
 D1_GAME_ABI void device_frame_reset(GfxDevice* device);
 // set_fast_clear_color (007e1b60): a color target's fast-clear color, packed for its bits per pixel.

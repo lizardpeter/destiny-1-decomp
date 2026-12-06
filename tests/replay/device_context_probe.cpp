@@ -757,6 +757,13 @@ uint32_t orig_fast_clear_target(void* device, float r, float g, float b, float a
     d1::engine::gfx::Color4 c = {r, g, b, a};
     return reinterpret_cast<bool(D1_GAME_ABI*)(d1::engine::gfx::Color4, void*, void*, uint32_t)>(g_fast_entry)(c, device, t, slot);
 }
+uint32_t recon_frame_begin(void* device) { return d1::engine::gfx::device_frame_begin(static_cast<d1::engine::gfx::GfxDevice*>(device)); }
+void probe_frame(uint64_t seed) {  // (sample count non-negative, display buffer 0..3, video handle any)
+    const int64_t n = int64_t(mix(950, seed) % 1000);
+    std::memcpy(g_globals + 0x13410, &n, 8);
+    const int32_t b = int32_t(mix(951, seed) % 4);
+    std::memcpy(g_globals + 0xB0, &b, 4);
+}
 void probe_ring(uint64_t seed) {  // (the context's constant-engine ring pointer at +0x40: set or not)
     uint8_t* c;
     std::memcpy(&c, g_device + 0x50, 8);
