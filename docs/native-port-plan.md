@@ -212,6 +212,25 @@ state) is deleted.
    streams, index buffer, presets) update the context's native state; `draw` records `vkCmdDraw*` with
    the pipeline and descriptors resolved from that state. The draw capture, draw records,
    `record_list`, pre-pass, resolve and the renderer lock on the draw path are then deleted.
+   How step 3 goes, call by call (each function faithful in src/ with a replay test first, then its
+   enhanced override; the console context's Gnm calls the override no longer makes are what the
+   faithful code shows):
+   - The context's native state, kept on the context (not on a draw): shaders (`set_vs` `7de800`,
+     `set_ps` `7de7b0`), vertex layout and streams (`7deb70`, `7dec20`), index buffer (`7dee30`),
+     textures and samplers (`7def20`, `7de8c0`, `7df310`, `7df250`, `7e1110`, `7df420`..`7df5c0`),
+     constant buffers (`alloc_constant_buffer` `7df630`), presets (`7de4a0`, `7de590`, `7de640`),
+     stencil (`7e0f70`, `7e0f90`, `7e0de0`), depth bounds (`7de710`), primitive setup (`7de860`),
+     index reset (`7e2a80`). Each setter's override updates that state; the engine objects it is
+     handed (shader wrappers, texture and buffer tags) are what the native tables already own.
+   - Targets: the binding calls (done, P0024) resolve the context's target images once, at the call.
+   - Draws (faithful: done): the override takes the pipeline and descriptors from the context's state
+     and records the draw into the context's Vulkan command buffer, inside dynamic rendering on its
+     targets. `clear` (`7e2a00`), `dispatch` (`7e0780`), `compute_copy` (`7e05c0`) and
+     `draw_fullscreen` (`7e2cb0`) the same way.
+   - The command buffer is begun by `cmdlist_begin` / `cmdlist_begin_inherit` (P0023: the list
+     already starts there) and ended by `cmdlist_end`; `device_submit_queued` submits it.
+   Deleted at the end: `capture`, `ng::Draw` records, `record_list`, `pre_pass`, `target_for`,
+   the renderer lock on the draw path and the Gnm no-op table for the calls the overrides replace.
 4. **Synchronisation.** `gpu_flush_wait` (`007e03a0`), the waits after clears, copies and dispatches,
    `decompress_target` (`007e2000`), `resolve_depth` (`007e08a0`) and `unbind_texture_everywhere`
    (`007e1510`) become barriers; hazard inference and feedback snapshots are deleted.
