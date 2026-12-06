@@ -541,6 +541,9 @@ void recon_dispatch(void* device, void* cs, uint32_t x, uint32_t y, uint32_t z, 
 void recon_reset(void* device, uint32_t full) {
     d1::engine::gfx::reset_device_state(static_cast<d1::engine::gfx::GfxDevice*>(device), uint8_t(full));
 }
+void recon_viewport(void* device, uint32_t x, uint32_t y, uint32_t w, uint32_t h, float z0, float z1) {
+    d1::engine::gfx::set_viewport(static_cast<d1::engine::gfx::GfxDevice*>(device), x, y, w, h, z0, z1);
+}
 uint32_t probe_calls(uint32_t code) { return g_calls[code]; }
 uint64_t probe_labels() { return uint64_t(g_labels); }
 uint64_t probe_completed() { return uint64_t(&g_completed); }

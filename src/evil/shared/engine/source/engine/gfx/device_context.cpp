@@ -59,6 +59,63 @@ inline float to_float(uint32_t v) { return float(int64_t(uint64_t(v))); }
 inline float min_ss(float a, float b) { return a < b ? a : b; }
 }  // namespace
 
+namespace {
+// A viewport (x, y, w, h, depth range) and scissor on the device and its context: the viewport's scale and
+// offset, the window offset that centres the scissor in 16-pixel units, and the guard band
+// (cmdlist_begin_inherit, set_viewport).
+void apply_viewport(GfxDevice* device, uint32_t vx, uint32_t vy, uint32_t vw, uint32_t vh, float zmin, float zmax,
+                    uint32_t sx, uint32_t sy, uint32_t sw, uint32_t sh) {
+    using Ctx = GfxContext;
+    // The viewport: scale and offset of x, y, z.
+    const float half = image_global<float>(0x0165fe40);
+    const float one = image_global<float>(0x0165fe44);
+    const float neg_half = image_global<float>(0x0165fe48);
+    const float w_half = to_float(vw) * half;
+    const float hf = to_float(vh);
+    const float depth = zmax - zmin;
+    float scale[3], offset[3];
+    scale[0] = w_half;
+    scale[1] = hf * neg_half;
+    offset[2] = zmin / depth;
+    scale[2] = one / depth;
+    offset[0] = to_float(vx) + w_half;
+    offset[1] = to_float(vy) + hf * half;
+    device->viewport_xywh[0] = vx;
+    device->viewport_xywh[1] = vy;
+    device->viewport_xywh[2] = vw;
+    device->viewport_xywh[3] = vh;
+    device->viewport_z[0] = zmin;
+    device->viewport_z[1] = zmax;
+    game_function<D1_GAME_ABI void(Ctx*, uint32_t, const float*, const float*)>(0x00f80340)(device->context, 0, scale,
+                                                                                            offset);
+
+    // The scissor, the window offset that centres it in 16-pixel units, and the guard band.
+    game_function<D1_GAME_ABI void(Ctx*, uint32_t, uint32_t, uint32_t, uint32_t)>(0x00f80440)(device->context, sx, sy,
+                                                                                              sw, sh);
+    const float sixteenth = image_global<float>(0x0165fe4c);
+    const float sw_half = to_float(sw) * half;
+    const float cx = to_float(sx) + sw_half;
+    const int32_t ox = int32_t(std::floor(cx * sixteenth + half));
+    const float shf = to_float(sh);
+    const float cy = to_float(sy) + shf * half;
+    const int32_t oy = int32_t(std::floor(cy * sixteenth + half));
+    game_function<D1_GAME_ABI void(Ctx*, int32_t, int32_t)>(0x00f7ebb0)(device->context, ox, oy);
+    const float far_edge = image_global<float>(0x0165fe50);
+    const float near_edge = image_global<float>(0x0165fe54);
+    const float hw = std::fabs(sw_half);
+    const float hh = std::fabs(shf * neg_half);
+    const float ox16 = float(int32_t(uint32_t(ox) << 4));
+    const float oy16 = float(int32_t(uint32_t(oy) << 4));
+    const float xclip = min_ss(((cx - hw) - ox16) + near_edge, ox16 + ((far_edge - hw) - cx)) / hw;
+    const float yclip = min_ss(((cy - hh) - oy16) + near_edge, oy16 + ((far_edge - hh) - cy)) / hh;
+    game_function<D1_GAME_ABI void(Ctx*, float, float)>(0x00f7ec30)(device->context, xclip, yclip);
+    device->scissor[0] = sx;
+    device->scissor[1] = sy;
+    device->scissor[2] = sw;
+    device->scissor[3] = sh;
+}
+}  // namespace
+
 D1_GAME_ABI void cmdlist_begin_inherit(GfxDevice* device, CmdListRecord* record, uint64_t,
                                        const SavedDeviceState* saved) {
     using Ctx = GfxContext;
@@ -117,57 +174,9 @@ D1_GAME_ABI void cmdlist_begin_inherit(GfxDevice* device, CmdListRecord* record,
     device->flag_24 = saved->flag_48;
     for (int i = 0; i < 6; i++) device->state_25d0[i] = saved->state_188[i];
 
-    // The viewport: scale and offset of x, y, z.
-    const float half = image_global<float>(0x0165fe40);
-    const float one = image_global<float>(0x0165fe44);
-    const float neg_half = image_global<float>(0x0165fe48);
-    const uint32_t vx = saved->viewport_xywh[0], vy = saved->viewport_xywh[1];
-    const uint32_t vw = saved->viewport_xywh[2], vh = saved->viewport_xywh[3];
-    const float zmin = saved->viewport_z[0], zmax = saved->viewport_z[1];
-    const float w_half = to_float(vw) * half;
-    const float hf = to_float(vh);
-    const float depth = zmax - zmin;
-    float scale[3], offset[3];
-    scale[0] = w_half;
-    scale[1] = hf * neg_half;
-    offset[2] = zmin / depth;
-    scale[2] = one / depth;
-    offset[0] = to_float(vx) + w_half;
-    offset[1] = to_float(vy) + hf * half;
-    device->viewport_xywh[0] = vx;
-    device->viewport_xywh[1] = vy;
-    device->viewport_xywh[2] = vw;
-    device->viewport_xywh[3] = vh;
-    device->viewport_z[0] = zmin;
-    device->viewport_z[1] = zmax;
-    game_function<D1_GAME_ABI void(Ctx*, uint32_t, const float*, const float*)>(0x00f80340)(device->context, 0, scale,
-                                                                                            offset);
-
-    // The scissor, the window offset that centres it in 16-pixel units, and the guard band.
-    const uint32_t sx = saved->scissor[0], sy = saved->scissor[1], sw = saved->scissor[2], sh = saved->scissor[3];
-    game_function<D1_GAME_ABI void(Ctx*, uint32_t, uint32_t, uint32_t, uint32_t)>(0x00f80440)(device->context, sx, sy,
-                                                                                              sw, sh);
-    const float sixteenth = image_global<float>(0x0165fe4c);
-    const float sw_half = to_float(sw) * half;
-    const float cx = to_float(sx) + sw_half;
-    const int32_t ox = int32_t(std::floor(cx * sixteenth + half));
-    const float shf = to_float(sh);
-    const float cy = to_float(sy) + shf * half;
-    const int32_t oy = int32_t(std::floor(cy * sixteenth + half));
-    game_function<D1_GAME_ABI void(Ctx*, int32_t, int32_t)>(0x00f7ebb0)(device->context, ox, oy);
-    const float far_edge = image_global<float>(0x0165fe50);
-    const float near_edge = image_global<float>(0x0165fe54);
-    const float hw = std::fabs(sw_half);
-    const float hh = std::fabs(shf * neg_half);
-    const float ox16 = float(int32_t(uint32_t(ox) << 4));
-    const float oy16 = float(int32_t(uint32_t(oy) << 4));
-    const float xclip = min_ss(((cx - hw) - ox16) + near_edge, ox16 + ((far_edge - hw) - cx)) / hw;
-    const float yclip = min_ss(((cy - hh) - oy16) + near_edge, oy16 + ((far_edge - hh) - cy)) / hh;
-    game_function<D1_GAME_ABI void(Ctx*, float, float)>(0x00f7ec30)(device->context, xclip, yclip);
-    device->scissor[0] = sx;
-    device->scissor[1] = sy;
-    device->scissor[2] = sw;
-    device->scissor[3] = sh;
+    apply_viewport(device, saved->viewport_xywh[0], saved->viewport_xywh[1], saved->viewport_xywh[2],
+                   saved->viewport_xywh[3], saved->viewport_z[0], saved->viewport_z[1], saved->scissor[0],
+                   saved->scissor[1], saved->scissor[2], saved->scissor[3]);
 
     if (device->context != nullptr) {
         // stencil_ref and stencil_preset were set from the same fields above, so this never calls (B0011).
@@ -413,7 +422,7 @@ D1_GAME_ABI void set_render_targets(GfxDevice* device, const RenderTargetSet* se
     }
     if (set->width != 0 && set->height != 0)
         game_function<D1_GAME_ABI void(GfxDevice*, uint32_t, uint32_t, uint32_t, uint32_t, float, float)>(0x007dfac0)(
-            device, 0, 0, set->width, set->height, 0.0f, image_global<float>(0x0165fe98));
+            device, 0, 0, set->width, set->height, 0.0f, image_global<float>(0x0165fe98));  // set_viewport
 }
 
 D1_FAITHFUL(007dfd10, set_render_targets);
@@ -915,6 +924,12 @@ D1_GAME_ABI void reset_device_state(GfxDevice* device, uint8_t full) {
 }
 
 D1_FAITHFUL(007dc270, reset_device_state);
+
+D1_GAME_ABI void set_viewport(GfxDevice* device, uint32_t x, uint32_t y, uint32_t w, uint32_t h, float zmin, float zmax) {
+    apply_viewport(device, x, y, w, h, zmin, zmax, x, y, w, h);
+}
+
+D1_FAITHFUL(007dfac0, set_viewport);
 
 D1_GAME_ABI void set_ps(GfxDevice* device, const void* ps) {
     if (device->ps == ps) return;

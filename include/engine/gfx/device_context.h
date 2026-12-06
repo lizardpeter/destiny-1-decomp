@@ -354,6 +354,9 @@ D1_GAME_ABI void set_index_reset(GfxDevice* device, uint8_t on);
 // before the list goes on (an end-of-shader label and a wait on it).
 D1_GAME_ABI void dispatch(GfxDevice* device, const void* cs, uint32_t x, uint32_t y, uint32_t z, int32_t wait);
 
+// set_viewport (007dfac0): a viewport and depth range, the scissor the same rectangle.
+D1_GAME_ABI void set_viewport(GfxDevice* device, uint32_t x, uint32_t y, uint32_t w, uint32_t h, float zmin, float zmax);
+
 // reset_device_state (007dc270): forget every cached binding and state (full: the register words and stencil
 // too) and, on a context, set the console context back to nothing bound.
 D1_GAME_ABI void reset_device_state(GfxDevice* device, uint8_t full);
