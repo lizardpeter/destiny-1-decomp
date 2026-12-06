@@ -84,8 +84,8 @@ All draws: `setPrimitiveType(table 0x15d13c0[prim])` (f7f1e0) → `cue.preDraw` 
 | 7e16a0 | draw_indexed_instanced | (D, prim, …, instances, …) | setNumInstances + 7e15d0 | 1 (via 7da3b0) |
 | 7e17c0 | draw | (D, prim, vertex_count) | DrawIndexAuto | 40 |
 | 7e1710 | draw_instanced | (D, prim, count, ?, instances) | NumInstances + DrawIndexAuto | 3 |
-| 7e1840 | draw_indexed_up | (D, prim, index_ptr, prim_count) | indices in user memory (CPU pointer *D+0?), count from prim count | 2 |
-| 7e1960 | draw_up | (D, prim, prim_count, vertices*, stride) | copies vertices into the DCB (f7feb0), V# per layout element, DrawIndexAuto ("draw user primitives": UI/debug) | 4 |
+| 7e1840 | draw_quads | (D, prim, first, prims) | prims primitives through the shared 16-bit index list at globals +0 (no draw-flag test) | 2 |
+| 7e1960 | draw_inline | (D, prim, prim_count, vertices*, stride) | copies vertices into the DCB (f7feb0), V# per layout element, DrawIndexAuto ("draw user primitives": UI/debug) | 4 |
 | 7e0780 | dispatch | (D, cs?, x, y, z, flush) | CUE preDispatch (f8e680), DispatchDirect (f7f4a0); optional EOS label + wait | 2 (7e05c0, 7e1d10) |
 | 7e2cb0 | draw_fullscreen | (u0v0, u1v1 (xmm), D, w, h) | built-in VS/PS at G+0x132f0/+0x132f8, CB VS0 = {1/w,1/h,uv}, rect list (prim 0x11), 3 verts | 2 |
 

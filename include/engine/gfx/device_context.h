@@ -49,7 +49,8 @@ struct FlipSample {
 static_assert(sizeof(FlipSample) == 0x20);
 
 struct GfxGlobals {
-    uint8_t unknown_000[0x80];
+    const uint16_t* quad_indices;  // +0x000 the shared 16-bit index list draw_quads draws through
+    uint8_t unknown_008[0x78];
     int32_t video_out;        // +0x080 the video-out handle
     uint8_t unknown_084[0x2C];
     int32_t display_buffer;   // +0x0b0 the display buffer the next flip shows
@@ -127,7 +128,15 @@ struct GfxDevice {
     uint8_t unknown_1d20[8];
     const void* cue_table;    // +0x1d28 the constant engine's table last set (none: null)
     uint64_t cue_count;       // +0x1d30 and its count
-    uint8_t unknown_1d38[0x140];
+    uint8_t unknown_1d38[0x28];
+    const uint32_t* inline_layout;  // +0x1d60 the vertex layout draw_inline builds its buffers from
+    uint32_t cache_1d68;          // +0x1d68 (draw_inline: -1)
+    uint8_t unknown_1d6c[4];
+    const uint8_t* index_buffer;  // +0x1d70 the bound index buffer: +0x30 address, +0x38 1 for 32-bit indices
+    uint32_t cache_1d78;          // +0x1d78 (draw_inline: -1)
+    uint8_t unknown_1d7c[0x7C];
+    uint32_t cache_1df8;          // +0x1df8 (draw_inline: 0)
+    uint8_t unknown_1dfc[0x7C];
     const void* samplers[7][16];  // +0x1e78 per stage and slot: the sampler last set
     const void* textures[7][16];  // +0x21f8 the texture last set
     uint32_t viewport_xywh[4];    // +0x2578
@@ -154,6 +163,8 @@ struct GfxDevice {
 };
 static_assert(offsetof(GfxDevice, context) == 0x50 && offsetof(GfxDevice, contexts) == 0x60);
 static_assert(offsetof(GfxDevice, cue_table) == 0x1D28 && offsetof(GfxDevice, samplers) == 0x1E78);
+static_assert(offsetof(GfxDevice, inline_layout) == 0x1D60 && offsetof(GfxDevice, index_buffer) == 0x1D70);
+static_assert(offsetof(GfxDevice, cache_1df8) == 0x1DF8);
 static_assert(offsetof(GfxDevice, textures) == 0x21F8 && offsetof(GfxDevice, viewport_xywh) == 0x2578);
 static_assert(offsetof(GfxDevice, scissor) == 0x2590 && offsetof(GfxDevice, state_25ac) == 0x25AC);
 static_assert(offsetof(GfxDevice, depth_bounds_on) == 0x25C4 && offsetof(GfxDevice, state_25d0) == 0x25D0);
@@ -249,6 +260,23 @@ D1_GAME_ABI void bind_single_rt(GfxDevice* device, const RenderTargetRegs* targe
 // restore_viewport_and_targets (007e0430): set the device's cached viewport, blend preset, blend and depth
 // controls, five color targets and depth target on its context again, and the constant engine's state.
 D1_GAME_ABI void restore_viewport_and_targets(GfxDevice* device);
+
+// The draws (each sets the primitive type through the table at 015d13c0, wraps the draw in the constant
+// engine's pre- and post-draw, and draws nothing while the device's draw flag, +0x26, is clear):
+// draw_indexed (007e15d0): count indices from the bound index buffer, from first_index.
+D1_GAME_ABI void draw_indexed(GfxDevice* device, uint32_t prim, uint64_t unused, int32_t first_index, uint32_t count);
+// draw_indexed_instanced (007e16a0): the same, instances times.
+D1_GAME_ABI void draw_indexed_instanced(GfxDevice* device, uint32_t prim, uint32_t count, uint64_t unused,
+                                        uint32_t instances, uint64_t unused2, int32_t first_index);
+// draw_instanced (007e1710) and draw (007e17c0): count vertices, no index buffer.
+D1_GAME_ABI void draw_instanced(GfxDevice* device, uint32_t prim, uint32_t count, uint64_t unused, uint32_t instances);
+D1_GAME_ABI void draw(GfxDevice* device, uint32_t prim, uint32_t count);
+// draw_quads (007e1840): prims primitives through the shared quad index list from index first (no draw-flag
+// test).
+D1_GAME_ABI void draw_quads(GfxDevice* device, uint32_t prim, uint32_t first, int32_t prims);
+// draw_inline (007e1960): prims primitives from vertices the caller passes (stride bytes each), copied into
+// the command buffer and bound as vertex buffers by the device's inline layout.
+D1_GAME_ABI void draw_inline(GfxDevice* device, uint32_t prim, int32_t prims, const void* data, int32_t stride);
 
 // device_submit_queued (007dd060): submit every ready list in the submit ring, in order; a list closed
 // for a flip is submitted with the flip, after the flip timing samples are measured.

@@ -488,6 +488,140 @@ D1_GAME_ABI void restore_viewport_and_targets(GfxDevice* device) {
 D1_FAITHFUL(007e0430, restore_viewport_and_targets);
 
 namespace {
+uint32_t prim_type(uint32_t prim) {
+    uint32_t t;
+    std::memcpy(&t, &image_global<uint8_t>(0x015d13c0) + uint64_t(prim) * 4, 4);
+    return t;
+}
+// the constant engine's pre-draw (00f8df60) and post-draw (00f8e880) around a draw on context c
+void pre_draw(GfxContext* c) {
+    auto* b = reinterpret_cast<uint8_t*>(c);
+    game_function<D1_GAME_ABI void(void*, GfxContext*, void*)>(0x00f8df60)(b + 0xC0, c, b + 0x80);
+}
+void post_draw(GfxContext* c) {
+    auto* b = reinterpret_cast<uint8_t*>(c);
+    game_function<D1_GAME_ABI void(void*, GfxContext*, void*)>(0x00f8e880)(b + 0xC0, c, b + 0x80);
+}
+auto set_prim() { return game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7f1e0); }
+auto set_instances() { return game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7f890); }
+auto draw_auto() { return game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7f260); }
+auto draw_index() { return game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint64_t)>(0x00f7f320); }
+}  // namespace
+
+D1_GAME_ABI void draw_indexed(GfxDevice* device, uint32_t prim, uint64_t, int32_t first_index, uint32_t count) {
+    if (device->flag_26 == 0) return;
+    set_prim()(device->context, prim_type(prim));
+    uint64_t base;
+    uint32_t wide;
+    std::memcpy(&base, device->index_buffer + 0x30, 8);
+    std::memcpy(&wide, device->index_buffer + 0x38, 4);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7f840)(device->context, count);
+    const uint64_t at = uint64_t(uint32_t((wide * 2 + 2) * uint32_t(first_index))) + base;
+    game_function<D1_GAME_ABI void(GfxContext*, uint64_t)>(0x00f7f7e0)(device->context, at);
+    GfxContext* c = device->context;
+    pre_draw(c);
+    draw_index()(c, count, at);
+    post_draw(c);
+}
+
+D1_FAITHFUL(007e15d0, draw_indexed);
+
+D1_GAME_ABI void draw_indexed_instanced(GfxDevice* device, uint32_t prim, uint32_t count, uint64_t, uint32_t instances,
+                                        uint64_t, int32_t first_index) {
+    if (device->flag_26 == 0) return;
+    set_instances()(device->context, instances);
+    game_function<D1_GAME_ABI void(GfxDevice*, uint32_t, uint64_t, int32_t, uint32_t)>(0x007e15d0)(device, prim, 0,
+                                                                                                    first_index, count);
+    set_instances()(device->context, 1);
+}
+
+D1_FAITHFUL(007e16a0, draw_indexed_instanced);
+
+D1_GAME_ABI void draw_instanced(GfxDevice* device, uint32_t prim, uint32_t count, uint64_t, uint32_t instances) {
+    if (device->flag_26 == 0) return;
+    set_instances()(device->context, instances);
+    set_prim()(device->context, prim_type(prim));
+    GfxContext* c = device->context;
+    pre_draw(c);
+    draw_auto()(c, count);
+    post_draw(c);
+    set_instances()(device->context, 1);
+}
+
+D1_FAITHFUL(007e1710, draw_instanced);
+
+D1_GAME_ABI void draw(GfxDevice* device, uint32_t prim, uint32_t count) {
+    if (device->flag_26 == 0) return;
+    set_prim()(device->context, prim_type(prim));
+    GfxContext* c = device->context;
+    pre_draw(c);
+    draw_auto()(c, count);
+    post_draw(c);
+}
+
+D1_FAITHFUL(007e17c0, draw);
+
+namespace {
+// indices (vertices) for prims primitives of type prim; 0 for an unknown type. Triangles (3) and type 6 are
+// 3 per primitive.
+int32_t prim_vertices(uint32_t prim, int32_t prims) {
+    switch (prim) {
+    case 0: return prims;
+    case 1: return prims * 2;
+    case 2: return prims + 1;
+    case 3:
+    case 6: return prims * 3;
+    case 4:
+    case 5: return prims + 2;
+    case 7: return prims << 2;
+    default: return 0;
+    }
+}
+}  // namespace
+
+D1_GAME_ABI void draw_quads(GfxDevice* device, uint32_t prim, uint32_t first, int32_t prims) {
+    const int32_t n = prim_vertices(prim, prims);
+    const uint64_t at = uint64_t(first) * 2 + uint64_t(device->globals->quad_indices);
+    set_prim()(device->context, prim_type(prim));
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7f790)(device->context, 0);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f80730)(device->context, 0xFFFF);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7f840)(device->context, uint32_t(n));
+    game_function<D1_GAME_ABI void(GfxContext*, uint64_t)>(0x00f7f7e0)(device->context, at);
+    GfxContext* c = device->context;
+    pre_draw(c);
+    draw_index()(c, uint32_t(n), at);
+    post_draw(c);
+}
+
+D1_FAITHFUL(007e1840, draw_quads);
+
+D1_GAME_ABI void draw_inline(GfxDevice* device, uint32_t prim, int32_t prims, const void* data, int32_t stride) {
+    const uint32_t* layout = device->inline_layout;
+    if (layout == nullptr) return;
+    const uint32_t type = prim_type(prim);
+    GfxContext* c = device->context;
+    const int32_t n = prim_vertices(prim, prims);
+    auto* cue = reinterpret_cast<uint8_t*>(c) + 0xC0;
+    uint8_t* v = game_function<D1_GAME_ABI uint8_t*(GfxContext*, uint32_t, int32_t)>(0x00f7feb0)(c, uint32_t(n * stride), 2);
+    game_function<D1_GAME_ABI void*(void*, const void*, size_t)>(0x012aa7c0)(v, data, size_t(int64_t(n * stride)));  // memcpy
+    uint8_t buffers[16][16];  // V#s
+    for (uint32_t i = 0; i < layout[0]; i++) {
+        game_function<D1_GAME_ABI void(void*, const void*, uint32_t, int32_t, int32_t)>(0x00f7cf90)(
+            buffers[i], v + uint8_t(layout[i * 2 + 6]), layout[i * 2 + 5], stride, n);
+        game_function<D1_GAME_ABI void(void*, uint32_t, uint32_t, uint32_t, const void*)>(0x00f8b600)(cue, 2, i, 1, buffers[i]);
+    }
+    set_prim()(c, type);
+    pre_draw(c);
+    draw_auto()(c, uint32_t(n));
+    post_draw(c);
+    device->cache_1d78 = 0xFFFFFFFF;
+    device->cache_1df8 = 0;
+    device->cache_1d68 = 0xFFFFFFFF;
+}
+
+D1_FAITHFUL(007e1960, draw_inline);
+
+namespace {
 // SceVideoOutFlipStatus, the fields this reads.
 struct FlipStatus {
     uint64_t count, process_time, tsc;

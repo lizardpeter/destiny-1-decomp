@@ -16,10 +16,13 @@ FUNCTIONS = [("ps4-0133", "007dcce0", "cmdlist_begin"), ("ps4-0133", "007dcec0",
              ("ps4-0133", "007dd060", "device_submit_queued"), ("ps4-0133", "007dd6a0", "cmdlist_begin_inherit"),
              ("ps4-0133", "007de950", "cmdlist_end_worker"), ("ps4-0133", "007dea90", "cmdlist_reserve"),
              ("ps4-0133", "007dfd10", "set_render_targets"), ("ps4-0133", "007e0240", "bind_single_rt"),
-             ("ps4-0133", "007e0430", "restore_viewport_and_targets")]
+             ("ps4-0133", "007e0430", "restore_viewport_and_targets"), ("ps4-0133", "007e15d0", "draw_indexed"),
+             ("ps4-0133", "007e16a0", "draw_indexed_instanced"), ("ps4-0133", "007e1710", "draw_instanced"),
+             ("ps4-0133", "007e17c0", "draw"), ("ps4-0133", "007e1840", "draw_quads"), ("ps4-0133", "007e1960", "draw_inline")]
 TARGET_HOOKS = [0xf82b00, 0xf7d980, 0xf7d780, 0xf7e440, 0x7dfac0,  # (after SUBMIT_HOOK in the probe's table)
                 0x992780, 0xf81d60, 0xf81ec0, 0xf81b40, 0xf81b30, 0xf7e950, 0xf819f0, 0xf7e7c0, 0xf7e740, 0x263ef0,
-                0xf82690, 0xf8f4b0]
+                0xf82690, 0xf8f4b0,
+                0xf7f1e0, 0xf8df60, 0xf7f320, 0xf8e880, 0xf7f890, 0xf7f260, 0xf7cf90, 0xf8b600]
 HOOKS = [0x06ac60, 0x7ef890, 0x7dc270, 0x7ef9c0, 0x12aa980, 0xf7feb0, 0x7ef3a0, 0xf81220, 0x7db810,
          0x0f2c60, 0x0f2dc0, 0x12aba50, 0x0fb860, 0x12ab3b0, 0xf84740, 0xf84750, 0x068e80, 0x068ea0, 0x12aba60,
          0x7efc00, 0xf7d2f0, 0xf8ede0, 0xf84db0, 0xf7e5e0, 0xf80c90,
@@ -46,6 +49,8 @@ def main(eboot):
         lib.probe_case_restore.argtypes = [C.c_uint64]
         lib.recon_single.argtypes = [C.c_void_p, C.c_void_p]
         lib.recon_restore.argtypes = [C.c_void_p]
+        lib.probe_case_draw.argtypes = [C.c_uint64]
+        lib.recon_draw.argtypes = [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32, C.c_int32, C.c_uint32, C.c_void_p, C.c_int32]
         lib.probe_case_reserve.argtypes = [C.c_uint64]
         lib.recon_worker.argtypes = [C.c_void_p]
         lib.recon_reserve.argtypes = [C.c_void_p, C.c_void_p]
@@ -219,6 +224,37 @@ def main(eboot):
                         raise AssertionError((name, case, "log", [hex(x) for x in la], [hex(x) for x in lb],
                                               "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
             print(f"bind_single_rt, restore_viewport_and_targets: {CASES} cases identical", flush=True)
+            # the draws: (address, how the original is called)
+            I, U = C.c_int32, C.c_uint32
+            sigs = [(0x7e15d0, [C.c_void_p, U, C.c_uint64, I, U], lambda p, n, f, k: (p, 0, f, n)),
+                    (0x7e16a0, [C.c_void_p, U, U, C.c_uint64, U, C.c_uint64, I], lambda p, n, f, k: (p, n, 0, k, 0, f)),
+                    (0x7e1710, [C.c_void_p, U, U, C.c_uint64, U], lambda p, n, f, k: (p, n, 0, k)),
+                    (0x7e17c0, [C.c_void_p, U, U], lambda p, n, f, k: (p, n)),
+                    (0x7e1840, [C.c_void_p, U, U, I], lambda p, n, f, k: (p, f, n)),
+                    (0x7e1960, [C.c_void_p, U, I, C.c_void_p, I], None)]
+            data = (C.c_uint8 * 0x1000)(*[rng.getrandbits(8) for _ in range(0x1000)])
+            for case in range(CASES):
+                seed = rng.getrandbits(64)
+                which = case % 6
+                prim = rng.choice((0, 1, 2, 3, 4, 5, 6, 7, 8, 17))
+                count, first, inst = rng.randrange(0, 60), rng.randrange(0, 5000), rng.randrange(1, 9)
+                stride = rng.choice((4, 8, 12, 16, 32))
+                va, argt, mk = sigs[which]
+                results = []
+                for side in ("orig", "recon"):
+                    lib.probe_case_draw(seed)
+                    if side == "orig":
+                        fn = C.CFUNCTYPE(None, *argt)(mem.addr + va)
+                        fn(lib.probe_device(), *(mk(prim, count, first, inst) if mk else (prim, count, data, stride)))
+                    else:
+                        lib.recon_draw(lib.probe_device(), which, prim, count, first, inst, data, stride)
+                    n = lib.probe_log(out)
+                    results.append((list(out[:n]), bytes(probe)))
+                if results[0] != results[1]:
+                    (la, ma), (lb, mb) = results
+                    raise AssertionError(("draw", which, case, "log", [hex(x) for x in la], [hex(x) for x in lb],
+                                          "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
+            print(f"draws (six entry points): {CASES} cases identical", flush=True)
 
 
 if __name__ == "__main__":

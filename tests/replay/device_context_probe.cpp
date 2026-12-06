@@ -40,7 +40,11 @@ R uint64_t r6ac60(uint8_t* rec) { log({1, rel(rec)}); rec[0x10] ^= 0x5A; return 
 R uint64_t r7ef890(void* order, int32_t* slot) { log({2, rel(order), rel(slot), uint32_t(*slot)}); *slot = int32_t(mix(2)); return mix(3); }
 R uint64_t r7dc270(uint8_t* dev, uint32_t a) { log({3, rel(dev), a}); return mix(4); }
 R uint64_t r7ef9c0(void* order, uint64_t* ctx) { log({4, rel(order), rel(ctx), rel(reinterpret_cast<void*>(*ctx))}); return mix(5); }
-R uint64_t rf7feb0(uint8_t* ctx, uint32_t need, int32_t k) { log({6, rel(ctx), need, uint32_t(k)}); ctx[0x20] ^= 1; return mix(6); }
+R uint64_t rf7feb0(uint8_t* ctx, uint32_t need, int32_t k) {
+    log({6, rel(ctx), need, uint32_t(k)});
+    ctx[0x20] ^= 1;
+    return uint64_t(g_mem + 0x18400);  // (draw_inline copies its vertices here: up to 0x1000 bytes)
+}
 R uint64_t r7ef3a0(void* order, bool flush, int32_t slot, uint8_t* rec, uint8_t* ctx) { log({7, rel(order), flush, uint32_t(slot), rel(rec), rel(ctx)}); return mix(7); }
 R uint64_t rf81220(uint8_t* ctx) { log({8, rel(ctx)}); return mix(8); }
 R uint64_t r7db810(uint8_t* rec, uint8_t* ctx, int32_t a, uint32_t b, int32_t c) { log({9, rel(rec), rel(ctx), uint32_t(a), b, uint32_t(c)}); return mix(9); }
@@ -94,7 +98,7 @@ R void rf7ea80(void* c, float a, float b) { log({41, rel(c), fbits(a), fbits(b)}
 R void rf7f790(void* c, uint32_t a) { log({42, rel(c), a}); }
 R void rf7f840(void* c, uint32_t a) { log({43, rel(c), a}); }
 R void rf80730(void* c, uint32_t a) { log({44, rel(c), a}); }
-R void rf7f7e0(void* c, uint32_t a) { log({45, rel(c), a}); }
+R void rf7f7e0(void* c, uint64_t a) { log({45, rel(c), rel(reinterpret_cast<void*>(a))}); }
 R void rf8b500(void* q, uint32_t a, uint32_t b, uint32_t d, uint32_t e) { log({46, rel(q), a, b, d, e}); }
 R void rf8b8c0(void* q, uint64_t n) { log({47, rel(q), n}); }
 R void rf8b790(void* q, const void* t, uint32_t n, uint64_t x) { log({48, rel(q), rel(t), n, x}); }
@@ -132,6 +136,22 @@ R uint32_t rf82690(const void* t) { log({70, rel(t)}); return uint32_t(mix(722) 
 R void rf8f4b0(void* c, uint32_t x, uint32_t y, uint32_t w, uint32_t h, float a, float b) {
     log({71, rel(c), x, y, w, h, fbits(a), fbits(b)});
 }
+// the draws' callees
+R void rf7f1e0(void* c, uint32_t t) { log({72, rel(c), t}); }
+R void rf8df60(void* q, void* c, void* b) { log({75, rel(q), rel(c), rel(b)}); }
+R void rf7f320(void* c, uint32_t n, uint64_t a) { log({76, rel(c), n, rel(reinterpret_cast<void*>(a))}); }
+R void rf8e880(void* q, void* c, void* b) { log({77, rel(q), rel(c), rel(b)}); }
+R void rf7f890(void* c, uint32_t n) { log({78, rel(c), n}); }
+R void rf7f260(void* c, uint32_t n) { log({79, rel(c), n}); }
+R void rf7cf90(uint8_t* v, const uint8_t* a, uint32_t f, int32_t st, int32_t n) {
+    log({80, rel(a), f, uint32_t(st), uint32_t(n)});
+    for (int i = 0; i < 16; ++i) v[i] = uint8_t(mix(740, i) ^ f ^ uint64_t(a));
+}
+R void rf8b600(void* q, uint32_t st, uint32_t sl, uint32_t k, const uint8_t* v) {
+    uint64_t a, b;
+    std::memcpy(&a, v, 8), std::memcpy(&b, v + 8, 8);
+    log({81, rel(q), st, sl, k, a, b});
+}
 // memcpy (import thunk 012aa7c0): done, not logged
 R void* r12aa7c0(void* d, const void* src, size_t n) { return std::memcpy(d, src, n); }
 // memset (import thunk 012aa980; imports are not bound here): done, not logged (the memory is compared)
@@ -154,7 +174,9 @@ uint64_t probe_hook(int i) {
                        (const void*)&rf82b00, (const void*)&rf7d980, (const void*)&rf7d780, (const void*)&rf7e440, (const void*)&r7dfac0,
                        (const void*)&r992780, (const void*)&rf81d60, (const void*)&rf81ec0, (const void*)&rf81b40, (const void*)&rf81b30,
                        (const void*)&rf7e950, (const void*)&rf819f0, (const void*)&rf7e7c0, (const void*)&rf7e740, (const void*)&r263ef0,
-                       (const void*)&rf82690, (const void*)&rf8f4b0};
+                       (const void*)&rf82690, (const void*)&rf8f4b0,
+                       (const void*)&rf7f1e0, (const void*)&rf8df60, (const void*)&rf7f320,
+                       (const void*)&rf8e880, (const void*)&rf7f890, (const void*)&rf7f260, (const void*)&rf7cf90, (const void*)&rf8b600};
     return uint64_t(f[i]);
 }
 uint64_t probe_mem() { return uint64_t(g_mem); }
@@ -292,8 +314,41 @@ void probe_case_restore(uint64_t seed) {
 void recon_single(void* device, void* t) {
     d1::engine::gfx::bind_single_rt(static_cast<d1::engine::gfx::GfxDevice*>(device), static_cast<const d1::engine::gfx::RenderTargetRegs*>(t));
 }
+void recon_draw(void* device, uint32_t which, uint32_t prim, uint32_t count, int32_t first, uint32_t inst,
+                const void* data, int32_t stride) {
+    auto* d = static_cast<d1::engine::gfx::GfxDevice*>(device);
+    using namespace d1::engine::gfx;
+    switch (which) {
+    case 0: draw_indexed(d, prim, 0, first, count); break;
+    case 1: draw_indexed_instanced(d, prim, count, 0, inst, 0, first); break;
+    case 2: draw_instanced(d, prim, count, 0, inst); break;
+    case 3: draw(d, prim, count); break;
+    case 4: draw_quads(d, prim, uint32_t(first), int32_t(count)); break;
+    default: draw_inline(d, prim, int32_t(count), data, stride); break;
+    }
+}
 void recon_restore(void* device) {
     d1::engine::gfx::restore_viewport_and_targets(static_cast<d1::engine::gfx::GfxDevice*>(device));
+}
+// For the draws: a context, the draw flag, an index buffer, an inline vertex layout (or none) and the quad
+// index list, all in probe memory; the command-buffer allocator (f7feb0) answers with probe memory.
+void probe_case_draw(uint64_t seed) {
+    probe_case_restore(seed);
+    g_device[0x26] = uint8_t(mix(750) % 4 != 0);
+    uint8_t* ib = g_mem + 0x18000;
+    const uint64_t base = 0x123450000ull + (mix(751) & 0xFFFF);
+    const uint32_t wide = uint32_t(mix(752) & 1);
+    std::memcpy(ib + 0x30, &base, 8), std::memcpy(ib + 0x38, &wide, 4);
+    const uint64_t ibp = uint64_t(ib);
+    std::memcpy(g_device + 0x1D70, &ibp, 8);
+    uint8_t* lay = g_mem + 0x18100;
+    const uint32_t n = uint32_t(mix(753) % 17);
+    std::memcpy(lay, &n, 4);
+    const uint64_t layp = mix(754) % 6 == 0 ? 0 : uint64_t(lay);
+    std::memcpy(g_device + 0x1D60, &layp, 8);
+    uint8_t* q = g_mem + 0x18200;
+    const uint64_t qp = uint64_t(q);
+    std::memcpy(g_globals, &qp, 8);
 }
 uint32_t probe_calls(uint32_t code) { return g_calls[code]; }
 uint64_t probe_labels() { return uint64_t(g_labels); }

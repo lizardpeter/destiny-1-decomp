@@ -198,8 +198,10 @@ state) is deleted.
    begin/close/drain hooks and the Gnm submit adapter are deleted. Orbit and Earth patrol render as
    before (lavapipe). The three target-binding calls (step 3's entry points) have faithful sources
    too (`set_render_targets`, `bind_single_rt`, `restore_viewport_and_targets`, 5,000 replay cases
-   each) and are enhanced overrides that start the list's new pass (P0024). Next: the list becomes a
-   Vulkan command buffer recorded at the call (step 3).
+   each) and are enhanced overrides that start the list's new pass (P0024). The six draws
+   (`draw_indexed` `007e15d0`, `draw_indexed_instanced` `007e16a0`, `draw_instanced` `007e1710`,
+   `draw` `007e17c0`, `draw_quads` `007e1840`, `draw_inline` `007e1960`) have faithful sources too
+   (5,000 replay cases). Next: the list becomes a Vulkan command buffer recorded at the call (step 3).
    The plan for them: `cmdlist_begin` (`007dcce0`) and `cmdlist_begin_inherit`
    (`007dd6a0`) start a Vulkan command buffer for the context (an inheriting worker list starts in the
    render view's snapshot state); `cmdlist_end` (`007dcec0`) ends it and queues it; `device_submit_queued`
