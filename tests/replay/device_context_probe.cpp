@@ -40,10 +40,16 @@ R uint64_t r6ac60(uint8_t* rec) { log({1, rel(rec)}); rec[0x10] ^= 0x5A; return 
 R uint64_t r7ef890(void* order, int32_t* slot) { log({2, rel(order), rel(slot), uint32_t(*slot)}); *slot = int32_t(mix(2)); return mix(3); }
 R uint64_t r7dc270(uint8_t* dev, uint32_t a) { log({3, rel(dev), a}); return mix(4); }
 R uint64_t r7ef9c0(void* order, uint64_t* ctx) { log({4, rel(order), rel(ctx), rel(reinterpret_cast<void*>(*ctx))}); return mix(5); }
+uint32_t g_alloc;  // the allocator's next offset in its 0x2000-byte area, from 0 each case
 R uint64_t rf7feb0(uint8_t* ctx, uint32_t need, int32_t k) {
     log({6, rel(ctx), need, uint32_t(k)});
     ctx[0x20] ^= 1;
-    return uint64_t(g_mem + 0x1A000);  // (draw_inline copies its vertices here: up to 240 * 32 bytes)
+    // Successive allocations in a case don't overlap (so a later one can't hide what an earlier held);
+    // draw_inline's up to 240 * 32 bytes always fit.
+    if (g_alloc + need > 0x2000) g_alloc = 0;
+    const uint64_t at = uint64_t(g_mem + 0x1A000 + g_alloc);
+    g_alloc = (g_alloc + need + 15) & ~15u;
+    return at;
 }
 R uint64_t r7ef3a0(void* order, bool flush, int32_t slot, uint8_t* rec, uint8_t* ctx) { log({7, rel(order), flush, uint32_t(slot), rel(rec), rel(ctx)}); return mix(7); }
 R uint64_t rf81220(uint8_t* ctx) { log({8, rel(ctx)}); return mix(8); }
@@ -226,6 +232,10 @@ R void rf80ae0(void* c, uint32_t a, void* p) { log({142, rel(c), a, rel(p)}); }
 R void rf805c0(void* c, uint32_t a, uint32_t b, uint32_t d) { log({143, rel(c), a, b, d}); }
 R void rf839a0(uint8_t* t, uint32_t k) { log({144, t[0], k}); t[3] = uint8_t(k); }
 R void rf8b1f0(void* q, uint32_t st, uint32_t sl, uint32_t k, const void* t) { log({145, rel(q), st, sl, k, ref(t)}); }
+R void rf7ed40(void* c, uint32_t t, const uint32_t* p) { log({149, rel(c), t, p[0], p[1]}); }
+R void rf7d0a0(uint8_t* v, const void* a, uint32_t f, uint32_t n) { log({150, rel(a), f, n}); for (int i = 0; i < 16; ++i) v[i] = uint8_t(n + i * 7); }
+R void rf8b2e0(void* q, uint32_t a, uint32_t b, uint32_t d, const void* v) { log({151, rel(q), a, b, d, ref(v)}); }
+R void rf8b0c0(void* q, uint32_t a, uint32_t b, uint32_t d, const void* v) { log({152, rel(q), a, b, d, ref(v)}); }
 R void rf81a70(uint32_t* r) { log({115, *r}); *r = *r * 5 + 3; }
 R void rf8b980(void* q, const void* cs) { log({109, rel(q), rel(cs)}); }
 R void rf8e680(void* q, void* c, void* b) { log({110, rel(q), rel(c), rel(b)}); }
@@ -271,7 +281,9 @@ uint64_t probe_hook(int i) {
                        (const void*)&rf826c0, (const void*)&rf7fd40, (const void*)&rf83e80,
                        (const void*)&rf7e540, (const void*)&rf7e2e0, (const void*)&rf83530, (const void*)&rf841b0, (const void*)&rf81f80,
                        (const void*)&rc2e290, (const void*)&rf7e550, (const void*)&r066dc0,
-                       (const void*)&rf80ae0, (const void*)&rf805c0, (const void*)&rf839a0, (const void*)&rf8b1f0};
+                       (const void*)&rf80ae0, (const void*)&rf805c0, (const void*)&rf839a0, (const void*)&rf8b1f0,
+                       (const void*)&rf7ed40, (const void*)&rf7d0a0,
+                       (const void*)&rf8b2e0, (const void*)&rf8b0c0};
     return uint64_t(f[i]);
 }
 uint64_t probe_mem() { return uint64_t(g_mem); }
@@ -280,6 +292,7 @@ uint64_t probe_device() { return uint64_t(g_device); }
 void probe_case(uint64_t seed) {
     g_seed = seed, g_log_n = 0;
     std::memset(g_calls, 0, sizeof g_calls);
+    g_alloc = 0;
     for (size_t i = 0; i < sizeof g_mem; ++i) g_mem[i] = uint8_t(mix(100, i));
     const uint64_t globals = uint64_t(g_globals);
     std::memcpy(g_device, &globals, 8);
@@ -714,6 +727,26 @@ void recon_occlusion(void* device, uint32_t end, void* q) {
 }
 void recon_ccopy(void* device, void* src, int32_t sx, int32_t sy, int32_t w, int32_t h, void* dst, int32_t dx, int32_t dy) {
     d1::engine::gfx::compute_copy(static_cast<d1::engine::gfx::GfxDevice*>(device), src, sx, sy, w, h, dst, dx, dy);
+}
+void recon_misc(uint32_t which, void* device, float r, float g, float b, float a, uint32_t x, uint32_t y, void* p, void* q) {
+    using namespace d1::engine::gfx;
+    auto* d = static_cast<GfxDevice*>(device);
+    Color4 c = {r, g, b, a};
+    if (which == 0) device_frame_reset(d);
+    else if (which == 1) set_fast_clear_color(c, d, x, y);
+    else clear_by_compute(d, p, x, q, y);
+}
+uint64_t g_misc_entry;
+void probe_set_misc_entry(uint64_t e) { g_misc_entry = e; }
+void orig_fast_clear(void* device, float r, float g, float b, float a, uint32_t bits, uint32_t t) {
+    d1::engine::gfx::Color4 c = {r, g, b, a};
+    reinterpret_cast<void(D1_GAME_ABI*)(d1::engine::gfx::Color4, void*, uint32_t, uint32_t)>(g_misc_entry)(c, device, bits, t);
+}
+void probe_ring(uint64_t seed) {  // (the context's constant-engine ring pointer at +0x40: set or not)
+    uint8_t* c;
+    std::memcpy(&c, g_device + 0x50, 8);
+    const uint64_t v = mix(930, seed) % 2 ? uint64_t(g_mem + 0x18F80) : 0;
+    std::memcpy(c + 0x40, &v, 8);
 }
 void recon_fullscreen(float u, float v, void* device, int32_t w, int32_t h) {
     d1::engine::gfx::draw_fullscreen(u, v, static_cast<d1::engine::gfx::GfxDevice*>(device), w, h);

@@ -39,7 +39,9 @@ FUNCTIONS = [("ps4-0133", "007dcce0", "cmdlist_begin"), ("ps4-0133", "007dcec0",
              ("ps4-0133", "007e08a0", "resolve_depth"), ("ps4-0133", "007e0ae0", "copy_depth"),
              ("ps4-0133", "007e03a0", "gpu_flush_wait"), ("ps4-0133", "007e1510", "unbind_texture_everywhere"),
              ("ps4-0133", "007e12c0", "occlusion_begin"), ("ps4-0133", "007e1390", "occlusion_end"),
-             ("ps4-0133", "007e05c0", "compute_copy"), ("ps4-0133", "007df6e0", "flush_render_targets")]
+             ("ps4-0133", "007e05c0", "compute_copy"), ("ps4-0133", "007df6e0", "flush_render_targets"),
+             ("ps4-0133", "007dcaf0", "device_frame_reset"), ("ps4-0133", "007e1b60", "set_fast_clear_color"),
+             ("ps4-0133", "007e1d10", "clear_by_compute")]
 TARGET_HOOKS = [0xf82b00, 0xf7d980, 0xf7d780, 0xf7e440, 0x7dfac0,  # (after SUBMIT_HOOK in the probe's table)
                 0x992780, 0xf81d60, 0xf81ec0, 0xf81b40, 0xf81b30, 0xf7e950, 0xf819f0, 0xf7e7c0, 0xf7e740, 0x263ef0,
                 0xf82690, 0xf8f4b0,
@@ -49,7 +51,7 @@ TARGET_HOOKS = [0xf82b00, 0xf7d980, 0xf7d780, 0xf7e440, 0x7dfac0,  # (after SUBM
                 0xf8b980, 0xf8e680, 0xf7f4a0, 0xf81090, 0xf80e00, 0xf80f10, 0xf81a70, 0x7e2200, 0x079280, 0xf7eb50, 0xf80550, 0xf7eaf0,
                 0xf7e4c0, 0xf7fcd0, 0xf7ea20, 0xf81b70, 0xf81b60, 0xf7e8d0,
                 0xf82b70, 0x057e60, 0xf7d730, 0xf82ae0, 0xf826c0, 0xf7fd40, 0xf83e80,
-                0xf7e540, 0xf7e2e0, 0xf83530, 0xf841b0, 0xf81f80, 0xc2e290, 0xf7e550, 0x066dc0, 0xf80ae0, 0xf805c0, 0xf839a0, 0xf8b1f0]
+                0xf7e540, 0xf7e2e0, 0xf83530, 0xf841b0, 0xf81f80, 0xc2e290, 0xf7e550, 0x066dc0, 0xf80ae0, 0xf805c0, 0xf839a0, 0xf8b1f0, 0xf7ed40, 0xf7d0a0, 0xf8b2e0, 0xf8b0c0]
 HOOKS = [0x06ac60, 0x7ef890, 0x7dc270, 0x7ef9c0, 0x12aa980, 0xf7feb0, 0x7ef3a0, 0xf81220, 0x7db810,
          0x0f2c60, 0x0f2dc0, 0x12aba50, 0x0fb860, 0x12ab3b0, 0xf84740, 0xf84750, 0x068e80, 0x068ea0, 0x12aba60,
          0x7efc00, 0xf7d2f0, 0xf8ede0, 0xf84db0, 0xf7e5e0, 0xf80c90,
@@ -105,6 +107,11 @@ def main(eboot):
         lib.recon_copy_depth.argtypes = [C.c_void_p, C.c_void_p, C.c_void_p]
         lib.recon_flush.argtypes = [C.c_void_p]
         lib.recon_flush_targets.argtypes = [C.c_void_p, C.c_void_p]
+        F = C.c_float
+        lib.recon_misc.argtypes = [C.c_uint32, C.c_void_p, F, F, F, F, C.c_uint32, C.c_uint32, C.c_void_p, C.c_void_p]
+        lib.orig_fast_clear.argtypes = [C.c_void_p, F, F, F, F, C.c_uint32, C.c_uint32]
+        lib.probe_set_misc_entry.argtypes = [C.c_uint64]
+        lib.probe_ring.argtypes = [C.c_uint64]
         lib.probe_query.argtypes = [C.c_uint64]
         lib.probe_query.restype = C.c_uint64
         lib.recon_occlusion.argtypes = [C.c_void_p, C.c_uint32, C.c_void_p]
@@ -716,6 +723,33 @@ def main(eboot):
                     raise AssertionError(("flush_targets", case, [hex(x) for x in la][:40], [hex(x) for x in lb][:40],
                                           "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
             print(f"flush_render_targets: {CASES} cases identical ({seen_ft} flushed a target)", flush=True)
+            lib.probe_set_misc_entry(mem.addr + 0x7e1b60)
+            o_fr = C.CFUNCTYPE(None, C.c_void_p)(mem.addr + 0x7dcaf0)
+            o_cbc = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, C.c_uint32, C.c_void_p, C.c_uint32)(mem.addr + 0x7e1d10)
+            for case in range(CASES):
+                seed, which = rng.getrandbits(64), case % 3
+                col = [rng.choice((0.0, 1.0, 0.5, 0.25, 0.9)) for _ in range(4)]
+                bits = rng.choice((8, 16, 32, 64, 0, 24, 128))
+                x, y = rng.randrange(0, 0x10000), rng.randrange(0, 0x400)
+                results = []
+                for side in ("orig", "recon"):
+                    lib.probe_case_clear(seed)
+                    lib.probe_ring(seed)
+                    p, q = lib.probe_mem() + 0x18A00, lib.probe_mem() + 0x18B00
+                    if side == "orig":
+                        if which == 0: o_fr(lib.probe_device())
+                        elif which == 1: lib.orig_fast_clear(lib.probe_device(), *col, bits, y)
+                        else: o_cbc(lib.probe_device(), p, x, q, y)
+                    else:
+                        lib.recon_misc(which, lib.probe_device(), *col, bits if which == 1 else x, y, p, q)
+                    k = lib.probe_log(out)
+                    results.append((list(out[:k]), bytes(probe)))
+                if results[0] != results[1]:
+                    (la, ma), (lb, mb) = results
+                    k = next((i for i in range(min(len(la), len(lb))) if la[i] != lb[i]), min(len(la), len(lb)))
+                    raise AssertionError(("misc", which, case, len(la), len(lb), k, [hex(v) for v in la][max(0, k - 8):k + 8], [hex(v) for v in lb][max(0, k - 8):k + 8],
+                                          "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
+            print(f"device_frame_reset, set_fast_clear_color, clear_by_compute: {CASES} cases identical", flush=True)
 
 
 if __name__ == "__main__":

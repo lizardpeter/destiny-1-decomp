@@ -69,3 +69,6 @@ ps4-0133	007e12c0	matches	src/evil/shared/engine/source/engine/gfx/device_contex
 ps4-0133	007e1390	matches	src/evil/shared/engine/source/engine/gfx/device_context.cpp	occlusion_end; tests/replay/verify_device_context.py (5,000 cases over the pair; mutation-checked)
 ps4-0133	007e05c0	matches	src/evil/shared/engine/source/engine/gfx/device_context.cpp	compute_copy; tests/replay/verify_device_context.py (5,000 cases, negative sizes included; mutation-checked)
 ps4-0133	007df6e0	matches	src/evil/shared/engine/source/engine/gfx/device_context.cpp	flush_render_targets; tests/replay/verify_device_context.py (5,000 cases: enabled targets and every format path; mutation-checked)
+ps4-0133	007dcaf0	matches	src/evil/shared/engine/source/engine/gfx/device_context.cpp	device_frame_reset; tests/replay/verify_device_context.py (5,000 cases over the three: constant-engine ring set or not; mutation-checked)
+ps4-0133	007e1b60	matches	src/evil/shared/engine/source/engine/gfx/device_context.cpp	set_fast_clear_color; tests/replay/verify_device_context.py (5,000 cases over the three: every bits-per-pixel path; mutation-checked)
+ps4-0133	007e1d10	matches	src/evil/shared/engine/source/engine/gfx/device_context.cpp	clear_by_compute; tests/replay/verify_device_context.py (5,000 cases over the three: power-of-two and other pattern lengths; mutation-checked)

@@ -1642,6 +1642,86 @@ D1_GAME_ABI void flush_render_targets(GfxDevice* device, const RenderTargetSet* 
 
 D1_FAITHFUL(007df6e0, flush_render_targets);
 
+D1_GAME_ABI void device_frame_reset(GfxDevice* device) {
+    // The context's command buffers rewound (Gnmx reset, the constant engine's ring), then every cached state.
+    game_function<D1_GAME_ABI void(GfxContext*)>(0x00f8ede0)(device->context);
+    GfxContext* c = device->context;
+    auto* cb = reinterpret_cast<uint8_t*>(c);
+    uint64_t ring;
+    std::memcpy(&ring, cb + 0x40, 8);
+    if (ring != 0) game_function<D1_GAME_ABI void(void*)>(0x00f84db0)(cb + 0x40);
+    game_function<D1_GAME_ABI void(GfxContext*)>(0x00f7e5e0)(c);
+    const uint16_t z16 = 0;
+    const uint32_t z32 = 0;
+    std::memcpy(cb + 0xC84, &z16, 2);
+    std::memcpy(cb + 0xC80, &z32, 4);
+    game_function<D1_GAME_ABI void(GfxDevice*, uint8_t)>(0x007dc270)(device, 1);  // reset_device_state
+}
+
+D1_FAITHFUL(007dcaf0, device_frame_reset);
+
+namespace {
+uint32_t unorm(float v, float scale) { return uint32_t(int64_t(v * scale)); }  // (cvttss2si to 64 bits)
+}  // namespace
+
+D1_GAME_ABI void set_fast_clear_color(Color4 color, GfxDevice* device, uint32_t bits, uint32_t target) {
+    // The clear color packed for a target of bits per pixel (8: 2-2-2, 16: 4-4-4-4, 32: 8-8-8-8, 64: 8-8-8-8
+    // twice; others 0) for the color target's fast clear.
+    uint32_t packed[2] = {0, 0};
+    const float r = color[0], g = color[1], b = color[2], a = color[3];
+    if (bits < 0x40) {
+        if (bits == 8) {
+            const float k = image_global<float>(0x0165feac);
+            packed[0] = unorm(b, k) << 4 | (unorm(g, k) << 2 | unorm(r, k));
+        } else if (bits == 0x10) {
+            const float k = image_global<float>(0x0165fea8);
+            packed[0] = unorm(a, k) << 12 | (unorm(b, k) << 8 | (unorm(g, k) << 4 | unorm(r, k)));
+        } else if (bits == 0x20) {
+            const float k = image_global<float>(0x0165fea4);
+            packed[0] = unorm(a, k) << 24 | (unorm(b, k) << 16 | (unorm(g, k) << 8 | unorm(r, k)));
+        }
+    } else if (bits == 0x40) {
+        const float k = image_global<float>(0x0165fea4);
+        packed[0] = unorm(a, k) << 24 | (unorm(b, k) << 16 | (unorm(g, k) << 8 | unorm(r, k)));
+        packed[1] = packed[0];
+    }
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t, const uint32_t*)>(0x00f7ed40)(device->context, target, packed);
+}
+
+D1_FAITHFUL(007e1b60, set_fast_clear_color);
+
+D1_GAME_ABI void clear_by_compute(GfxDevice* device, void* dest, uint32_t bytes, const void* pattern, uint32_t pattern_bytes) {
+    // Fill dest (bytes, as dwords) with pattern (pattern_bytes) by the built-in compute fill (globals +0x70, or
+    // +0x78 for a pattern length other than a power of two), 64 dwords a group; waits for it.
+    GfxContext* c = device->context;
+    const uint32_t n = bytes >> 2;
+    uint8_t rw[16], src[16], k[16];
+    game_function<D1_GAME_ABI void(void*, void*, uint32_t, uint32_t)>(0x00f7d0a0)(rw, dest, 0x4404, n);
+    game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f7d010)(rw, 0x6D);
+    auto* cue = reinterpret_cast<uint8_t*>(c) + 0xC0;
+    game_function<D1_GAME_ABI void(void*, uint32_t, uint32_t, uint32_t, const void*)>(0x00f8b2e0)(cue, 0, 0, 1, rw);
+    uint32_t m = pattern_bytes >> 2;
+    game_function<D1_GAME_ABI void(void*, const void*, uint32_t, uint32_t)>(0x00f7d0a0)(src, pattern, 0x4404, m);
+    game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f7d010)(src, 0x10);
+    game_function<D1_GAME_ABI void(void*, uint32_t, uint32_t, uint32_t, const void*)>(0x00f8b0c0)(cue, 0, 0, 1, src);
+    auto* consts = game_function<D1_GAME_ABI uint32_t*(GfxContext*, uint32_t, int32_t)>(0x00f7feb0)(c, 8, 2);
+    const uint32_t odd = (m + 0x3FFFFFFF) & m;
+    m -= odd == 0 ? 1 : 0;
+    consts[0] = n;
+    consts[1] = m;
+    game_function<D1_GAME_ABI void(void*, void*, uint32_t)>(0x00f7d180)(k, consts, 8);
+    game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f7d010)(k, 0x10);
+    auto set_cbs = game_function<D1_GAME_ABI void(void*, uint32_t, uint32_t, uint32_t, const void*)>(0x00f8b500);
+    set_cbs(cue, 0, 0, 1, k);
+    const void* cs;
+    std::memcpy(&cs, reinterpret_cast<uint8_t*>(device->globals) + (odd != 0 ? 0x78 : 0x70), 8);
+    game_function<D1_GAME_ABI void(GfxDevice*, const void*, uint32_t, uint32_t, uint32_t, int32_t)>(0x007e0780)(
+        device, cs, (n + 0x3F) >> 6, 1, 1, 1);  // dispatch, waiting
+    set_cbs(cue, 0, 0, 1, nullptr);
+}
+
+D1_FAITHFUL(007e1d10, clear_by_compute);
+
 namespace {
 // SceVideoOutFlipStatus, the fields this reads.
 struct FlipStatus {

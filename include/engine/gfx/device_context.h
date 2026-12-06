@@ -425,6 +425,13 @@ D1_GAME_ABI void compute_copy(GfxDevice* device, const void* source, int32_t sx,
 // flush_render_targets (007df6e0): flush a target set's color targets out of the caches, to be read.
 D1_GAME_ABI void flush_render_targets(GfxDevice* device, const RenderTargetSet* set);
 
+// device_frame_reset (007dcaf0): rewind the context's command buffers and forget every cached state.
+D1_GAME_ABI void device_frame_reset(GfxDevice* device);
+// set_fast_clear_color (007e1b60): a color target's fast-clear color, packed for its bits per pixel.
+D1_GAME_ABI void set_fast_clear_color(Color4 color, GfxDevice* device, uint32_t bits, uint32_t target);
+// clear_by_compute (007e1d10): fill a buffer with a repeated pattern on the GPU, and wait for it.
+D1_GAME_ABI void clear_by_compute(GfxDevice* device, void* dest, uint32_t bytes, const void* pattern, uint32_t pattern_bytes);
+
 // reset_device_state (007dc270): forget every cached binding and state (full: the register words and stencil
 // too) and, on a context, set the console context back to nothing bound.
 D1_GAME_ABI void reset_device_state(GfxDevice* device, uint8_t full);
