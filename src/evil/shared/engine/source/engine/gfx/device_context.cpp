@@ -380,6 +380,50 @@ D1_GAME_ABI void cmdlist_reserve(GfxDevice* device, CmdListRecord* r) {
 
 D1_FAITHFUL(007dea90, cmdlist_reserve);
 
+D1_GAME_ABI void set_render_targets(GfxDevice* device, const RenderTargetSet* set) {
+    if (device->context == nullptr) return;
+    auto set_target = game_function<D1_GAME_ABI void(GfxContext*, uint32_t, const RenderTargetRegs*)>(0x00f8f0e0);
+    for (uint32_t i = 0; i < 4; i++) {
+        bool bind = false;
+        if (set->enabled[i] == 1) {
+            // the target's data format: a color format the device renders (1..0x16, not 0xd or 0xf), that
+            // both Gnm checks accept
+            uint32_t format = game_function<D1_GAME_ABI uint32_t(const RenderTargetRegs*)>(0x00f82b00)(&set->targets[i]);
+            const uint32_t f = format & 0xFF;
+            bind = f <= 0x16 && f != 0 && (f | 2) != 0xF &&
+                   game_function<D1_GAME_ABI bool(uint32_t*, uint32_t)>(0x00f7d980)(&format, 0) &&
+                   game_function<D1_GAME_ABI bool(uint32_t*, uint32_t)>(0x00f7d780)(&format, 0) && uint8_t(format) != 0;
+        }
+        if (bind) {
+            if (device->context != nullptr) {
+                const uint32_t flags = set->target_flags[i];
+                set_target(device->context, i, &set->targets[i]);
+                device->targets[i] = set->targets[i];
+                device->target_flags[i] = flags;
+            }
+        } else if (device->context != nullptr) {
+            set_target(device->context, i, nullptr);
+            device->targets[i] = RenderTargetRegs{};
+            device->target_flags[i] = 0;
+        }
+    }
+    auto set_depth = game_function<D1_GAME_ABI void(GfxContext*, const DepthTargetRegs*)>(0x00f7eec0);
+    if (set->depth_enabled == 1 && game_function<D1_GAME_ABI int(const DepthTargetRegs*)>(0x00f7e440)(&set->depth) != 0) {
+        if (device->context != nullptr) {
+            set_depth(device->context, &set->depth);
+            device->depth = set->depth;
+        }
+    } else if (device->context != nullptr) {
+        set_depth(device->context, nullptr);
+        device->depth = DepthTargetRegs{};
+    }
+    if (set->width != 0 && set->height != 0)
+        game_function<D1_GAME_ABI void(GfxDevice*, uint32_t, uint32_t, uint32_t, uint32_t, float, float)>(0x007dfac0)(
+            device, 0, 0, set->width, set->height, 0.0f, image_global<float>(0x0165fe98));
+}
+
+D1_FAITHFUL(007dfd10, set_render_targets);
+
 namespace {
 // SceVideoOutFlipStatus, the fields this reads.
 struct FlipStatus {

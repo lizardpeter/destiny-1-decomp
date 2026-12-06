@@ -14,7 +14,9 @@ import replay
 
 FUNCTIONS = [("ps4-0133", "007dcce0", "cmdlist_begin"), ("ps4-0133", "007dcec0", "cmdlist_end"),
              ("ps4-0133", "007dd060", "device_submit_queued"), ("ps4-0133", "007dd6a0", "cmdlist_begin_inherit"),
-             ("ps4-0133", "007de950", "cmdlist_end_worker"), ("ps4-0133", "007dea90", "cmdlist_reserve")]
+             ("ps4-0133", "007de950", "cmdlist_end_worker"), ("ps4-0133", "007dea90", "cmdlist_reserve"),
+             ("ps4-0133", "007dfd10", "set_render_targets")]
+TARGET_HOOKS = [0xf82b00, 0xf7d980, 0xf7d780, 0xf7e440, 0x7dfac0]  # (after SUBMIT_HOOK in the probe's table)
 HOOKS = [0x06ac60, 0x7ef890, 0x7dc270, 0x7ef9c0, 0x12aa980, 0xf7feb0, 0x7ef3a0, 0xf81220, 0x7db810,
          0x0f2c60, 0x0f2dc0, 0x12aba50, 0x0fb860, 0x12ab3b0, 0xf84740, 0xf84750, 0x068e80, 0x068ea0, 0x12aba60,
          0x7efc00, 0xf7d2f0, 0xf8ede0, 0xf84db0, 0xf7e5e0, 0xf80c90,
@@ -35,6 +37,9 @@ def main(eboot):
     with replay.tempdir() as tmp:
         lib = replay.build("device_context_probe.cpp", tmp, ["evil/shared/engine/source/engine/gfx/device_context.cpp"])
         lib.probe_case_worker.argtypes = [C.c_uint64]
+        lib.probe_case_targets.argtypes = [C.c_uint64]
+        lib.probe_case_targets.restype = C.c_uint64
+        lib.recon_targets.argtypes = [C.c_void_p, C.c_void_p]
         lib.probe_case_reserve.argtypes = [C.c_uint64]
         lib.recon_worker.argtypes = [C.c_void_p]
         lib.recon_reserve.argtypes = [C.c_void_p, C.c_void_p]
@@ -169,6 +174,27 @@ def main(eboot):
                     raise AssertionError(("reserve", case, "log", [hex(x) for x in la], [hex(x) for x in lb],
                                           "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
             print(f"cmdlist_reserve: {CASES} cases identical", flush=True)
+            for k, va in enumerate(TARGET_HOOKS):
+                hook(mem, va, lib.probe_hook(len(HOOKS) + 1 + k))
+            orig_targets = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p)(mem.addr + 0x7dfd10)
+            seen = {}  # (cases whose original made the call: 30 target set, 31 depth set, 59 viewport)
+            for case in range(CASES):
+                seed = rng.getrandbits(64)
+                results = []
+                for side in (orig_targets, lib.recon_targets):
+                    st = lib.probe_case_targets(seed)
+                    side(lib.probe_device(), st)
+                    n = lib.probe_log(out)
+                    results.append((list(out[:n]), bytes(probe)))
+                    if side is orig_targets:
+                        for code in (30, 31, 59):
+                            if lib.probe_calls(code):
+                                seen[code] = seen.get(code, 0) + 1
+                if results[0] != results[1]:
+                    (la, ma), (lb, mb) = results
+                    raise AssertionError(("targets", case, "log", [hex(x) for x in la], [hex(x) for x in lb],
+                                          "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
+            print(f"set_render_targets: {CASES} cases identical (calls: {dict(sorted(seen.items()))})", flush=True)
 
 
 if __name__ == "__main__":

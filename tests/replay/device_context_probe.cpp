@@ -104,6 +104,19 @@ R void rf8b410(void* q, int32_t st, int32_t sl, uint32_t k, const void* t) { log
 R void rf8afd0(void* q, int32_t st, int32_t sl, uint32_t k, const void* t) { log({52, rel(q), uint32_t(st), uint32_t(sl), k, rel(t)}); }
 R bool rf84710(const void* smp) { log({53, rel(smp)}); return mix(400, uint64_t(smp)) % 3 != 0; }
 R bool r7dd060(void* d) { log({54, rel(d)}); return true; }
+// set_render_targets' callees: the format checks answer from the probe's seed
+R uint32_t rf82b00(const uint32_t* rt) {
+    log({55, rel(rt)});
+    const uint64_t m = mix(700, uint64_t(rt));
+    const uint32_t f = m % 4 == 0 ? uint32_t(m >> 8) : uint32_t(1 + (m >> 8) % 0x18) | uint32_t(m >> 16) << 8;
+    return f;
+}
+R bool rf7d980(uint32_t* f, uint32_t a) { log({56, *f, a}); return mix(701, *f) % 5 != 0; }
+R bool rf7d780(uint32_t* f, uint32_t a) { log({57, *f, a}); if (mix(703, *f) % 7 == 0) *f &= ~0xFFu; return mix(702, *f) % 5 != 0; }
+R int rf7e440(const uint32_t* d) { log({58, rel(d)}); return int(mix(704) % 3); }
+R void r7dfac0(void* dev, uint32_t x, uint32_t y, uint32_t w, uint32_t h, float z0, float z1) {
+    log({59, rel(dev), x, y, w, h, fbits(z0), fbits(z1)});
+}
 // memcpy (import thunk 012aa7c0): done, not logged
 R void* r12aa7c0(void* d, const void* src, size_t n) { return std::memcpy(d, src, n); }
 // memset (import thunk 012aa980; imports are not bound here): done, not logged (the memory is compared)
@@ -122,7 +135,8 @@ uint64_t probe_hook(int i) {
                        (const void*)&rf7ec30, (const void*)&r7e0de0, (const void*)&r7de4a0, (const void*)&r7de590, (const void*)&r7de640,
                        (const void*)&rf81dd0, (const void*)&rf7ea80, (const void*)&rf7f790, (const void*)&rf7f840, (const void*)&rf80730,
                        (const void*)&rf7f7e0, (const void*)&rf8b500, (const void*)&rf8b8c0, (const void*)&rf8b790, (const void*)&rf7fe20,
-                       (const void*)&rf7fa90, (const void*)&rf8b410, (const void*)&rf8afd0, (const void*)&rf84710, (const void*)&r12aa7c0, (const void*)&r7dd060};
+                       (const void*)&rf7fa90, (const void*)&rf8b410, (const void*)&rf8afd0, (const void*)&rf84710, (const void*)&r12aa7c0, (const void*)&r7dd060,
+                       (const void*)&rf82b00, (const void*)&rf7d980, (const void*)&rf7d780, (const void*)&rf7e440, (const void*)&r7dfac0};
     return uint64_t(f[i]);
 }
 uint64_t probe_mem() { return uint64_t(g_mem); }
@@ -229,6 +243,25 @@ uint64_t probe_case_reserve(uint64_t seed) {
 void recon_worker(void* device) { d1::engine::gfx::cmdlist_end_worker(static_cast<d1::engine::gfx::GfxDevice*>(device)); }
 void recon_reserve(void* device, void* r) {
     d1::engine::gfx::cmdlist_reserve(static_cast<d1::engine::gfx::GfxDevice*>(device), static_cast<d1::engine::gfx::CmdListRecord*>(r));
+}
+// For set_render_targets: a target set (in the saved-state area) with targets and depth enabled or not.
+uint64_t probe_case_targets(uint64_t seed) {
+    probe_case(seed);
+    uint8_t* set = g_saved;
+    for (int i = 0; i < 4; ++i) {
+        const int32_t e = mix(710, i) % 4 ? 1 : int32_t(mix(711, i) % 3);
+        std::memcpy(set + 0xC0 + i * 4, &e, 4);
+    }
+    const int32_t de = mix(712) % 4 ? 1 : 0;
+    std::memcpy(set + 0x108, &de, 4);
+    const uint16_t w = mix(713) % 3 ? uint16_t(mix(714)) : 0, h = mix(715) % 3 ? uint16_t(mix(716)) : 0;
+    std::memcpy(set + 0x1B0, &w, 2), std::memcpy(set + 0x1B2, &h, 2);
+    if (mix(717) % 8 == 0) std::memset(g_device + 0x50, 0, 8);  // (no context)
+    return uint64_t(set);
+}
+void recon_targets(void* device, void* set) {
+    d1::engine::gfx::set_render_targets(static_cast<d1::engine::gfx::GfxDevice*>(device),
+                                        static_cast<const d1::engine::gfx::RenderTargetSet*>(set));
 }
 uint32_t probe_calls(uint32_t code) { return g_calls[code]; }
 uint64_t probe_labels() { return uint64_t(g_labels); }

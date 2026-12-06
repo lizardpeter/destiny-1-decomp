@@ -161,6 +161,21 @@ static_assert(offsetof(GfxDevice, state_25e8) == 0x25E8 && offsetof(GfxDevice, s
 static_assert(offsetof(GfxDevice, depth) == 0x26B0 && offsetof(GfxDevice, targets) == 0x26E4);
 static_assert(offsetof(GfxDevice, target_flags) == 0x27C4);
 
+// The targets a pass draws into, as set_render_targets takes them (name made up).
+struct RenderTargetSet {
+    uint32_t target_flags[4];     // +0x000 (become the device's target_flags)
+    RenderTargetRegs targets[4];  // +0x010
+    int32_t enabled[4];           // +0x0c0 1: target i is bound
+    uint8_t unknown_0d0[4];
+    DepthTargetRegs depth;        // +0x0d4
+    int32_t depth_enabled;        // +0x108 1: the depth target is bound
+    uint8_t unknown_10c[0xA4];
+    uint16_t width, height;       // +0x1b0 the full-target viewport (none when either is 0)
+};
+static_assert(offsetof(RenderTargetSet, targets) == 0x10 && offsetof(RenderTargetSet, enabled) == 0xC0);
+static_assert(offsetof(RenderTargetSet, depth) == 0xD4 && offsetof(RenderTargetSet, depth_enabled) == 0x108);
+static_assert(offsetof(RenderTargetSet, width) == 0x1B0);
+
 // A render view's saved device state (007db900 saves it; cmdlist_begin_inherit restores it).
 struct SavedDeviceState {
     uint32_t viewport_xywh[4];    // +0x000
@@ -222,6 +237,10 @@ D1_GAME_ABI void cmdlist_end_worker(GfxDevice* device);
 
 // cmdlist_reserve (007dea90): reset a worker's record and queue it in the submit ring before it records.
 D1_GAME_ABI void cmdlist_reserve(GfxDevice* device, CmdListRecord* record);
+
+// set_render_targets (007dfd10): bind the set's enabled color targets (a target whose format the device
+// cannot render is unbound) and its depth target, and set a full-target viewport when the set has a size.
+D1_GAME_ABI void set_render_targets(GfxDevice* device, const RenderTargetSet* set);
 
 // device_submit_queued (007dd060): submit every ready list in the submit ring, in order; a list closed
 // for a flip is submitted with the flip, after the flip timing samples are measured.
