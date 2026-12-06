@@ -15,8 +15,11 @@ import replay
 FUNCTIONS = [("ps4-0133", "007dcce0", "cmdlist_begin"), ("ps4-0133", "007dcec0", "cmdlist_end"),
              ("ps4-0133", "007dd060", "device_submit_queued"), ("ps4-0133", "007dd6a0", "cmdlist_begin_inherit"),
              ("ps4-0133", "007de950", "cmdlist_end_worker"), ("ps4-0133", "007dea90", "cmdlist_reserve"),
-             ("ps4-0133", "007dfd10", "set_render_targets")]
-TARGET_HOOKS = [0xf82b00, 0xf7d980, 0xf7d780, 0xf7e440, 0x7dfac0]  # (after SUBMIT_HOOK in the probe's table)
+             ("ps4-0133", "007dfd10", "set_render_targets"), ("ps4-0133", "007e0240", "bind_single_rt"),
+             ("ps4-0133", "007e0430", "restore_viewport_and_targets")]
+TARGET_HOOKS = [0xf82b00, 0xf7d980, 0xf7d780, 0xf7e440, 0x7dfac0,  # (after SUBMIT_HOOK in the probe's table)
+                0x992780, 0xf81d60, 0xf81ec0, 0xf81b40, 0xf81b30, 0xf7e950, 0xf819f0, 0xf7e7c0, 0xf7e740, 0x263ef0,
+                0xf82690, 0xf8f4b0]
 HOOKS = [0x06ac60, 0x7ef890, 0x7dc270, 0x7ef9c0, 0x12aa980, 0xf7feb0, 0x7ef3a0, 0xf81220, 0x7db810,
          0x0f2c60, 0x0f2dc0, 0x12aba50, 0x0fb860, 0x12ab3b0, 0xf84740, 0xf84750, 0x068e80, 0x068ea0, 0x12aba60,
          0x7efc00, 0xf7d2f0, 0xf8ede0, 0xf84db0, 0xf7e5e0, 0xf80c90,
@@ -40,6 +43,9 @@ def main(eboot):
         lib.probe_case_targets.argtypes = [C.c_uint64]
         lib.probe_case_targets.restype = C.c_uint64
         lib.recon_targets.argtypes = [C.c_void_p, C.c_void_p]
+        lib.probe_case_restore.argtypes = [C.c_uint64]
+        lib.recon_single.argtypes = [C.c_void_p, C.c_void_p]
+        lib.recon_restore.argtypes = [C.c_void_p]
         lib.probe_case_reserve.argtypes = [C.c_uint64]
         lib.recon_worker.argtypes = [C.c_void_p]
         lib.recon_reserve.argtypes = [C.c_void_p, C.c_void_p]
@@ -195,6 +201,24 @@ def main(eboot):
                     raise AssertionError(("targets", case, "log", [hex(x) for x in la], [hex(x) for x in lb],
                                           "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
             print(f"set_render_targets: {CASES} cases identical (calls: {dict(sorted(seen.items()))})", flush=True)
+            orig_single = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p)(mem.addr + 0x7e0240)
+            orig_restore = C.CFUNCTYPE(None, C.c_void_p)(mem.addr + 0x7e0430)
+            for case in range(CASES):
+                seed = rng.getrandbits(64)
+                for name, o, r, case_fn, args in (
+                        ("single", orig_single, lib.recon_single, lib.probe_case_restore, lambda: (lib.probe_device(), lib.probe_mem() + 0x17000)),
+                        ("restore", orig_restore, lib.recon_restore, lib.probe_case_restore, lambda: (lib.probe_device(),))):
+                    results = []
+                    for side in (o, r):
+                        case_fn(seed)
+                        side(*args())
+                        n = lib.probe_log(out)
+                        results.append((list(out[:n]), bytes(probe)))
+                    if results[0] != results[1]:
+                        (la, ma), (lb, mb) = results
+                        raise AssertionError((name, case, "log", [hex(x) for x in la], [hex(x) for x in lb],
+                                              "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
+            print(f"bind_single_rt, restore_viewport_and_targets: {CASES} cases identical", flush=True)
 
 
 if __name__ == "__main__":

@@ -424,6 +424,69 @@ D1_GAME_ABI void set_render_targets(GfxDevice* device, const RenderTargetSet* se
 
 D1_FAITHFUL(007dfd10, set_render_targets);
 
+D1_GAME_ABI void bind_single_rt(GfxDevice* device, const RenderTargetRegs* target) {
+    GfxContext* c = device->context;
+    auto set_target = game_function<D1_GAME_ABI void(GfxContext*, uint32_t, const RenderTargetRegs*)>(0x00f8f0e0);
+    set_target(c, 0, target);
+    set_target(c, 1, nullptr);
+    set_target(c, 2, nullptr);
+    set_target(c, 3, nullptr);
+    game_function<D1_GAME_ABI void(GfxContext*, const DepthTargetRegs*)>(0x00f7eec0)(c, nullptr);
+    auto init_reg = game_function<D1_GAME_ABI void(uint32_t*)>(0x00992780);
+    uint32_t depth_control;  // depth test and write off, compare 7 (always)
+    init_reg(&depth_control);
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t)>(0x00f81d60)(&depth_control, 0, 7);
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t)>(0x00f81ec0)(&depth_control, 7);
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t)>(0x00f81b40)(&depth_control, 0);
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t)>(0x00f81b30)(&depth_control, 0);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7e950)(c, depth_control);
+    uint32_t blend;  // blending off
+    init_reg(&blend);
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t)>(0x00f819f0)(&blend, 0);
+    auto set_blend = game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint32_t)>(0x00f7e7c0);
+    for (uint32_t i = 0; i < 4; i++) set_blend(c, i, blend);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7e740)(c, 0xF);
+    const uint32_t w = game_function<D1_GAME_ABI uint32_t(const RenderTargetRegs*)>(0x00263ef0)(target);
+    const uint32_t h = game_function<D1_GAME_ABI uint32_t(const RenderTargetRegs*)>(0x00f82690)(target);
+    const float half = image_global<float>(0x0165fe9c);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint32_t, uint32_t, uint32_t, float, float)>(0x00f8f4b0)(
+        c, 0, 0, w, h, half, half);
+}
+
+D1_FAITHFUL(007e0240, bind_single_rt);
+
+D1_GAME_ABI void restore_viewport_and_targets(GfxDevice* device) {
+    const float zmin = device->viewport_z[0];
+    const float depth = device->viewport_z[1] - zmin;
+    const float scale = image_global<float>(0x0165fea0) / depth;
+    const float offset = zmin / depth;
+    GfxContext* c = device->context;
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint32_t, uint32_t, uint32_t, float, float)>(0x00f8f4b0)(
+        c, device->viewport_xywh[0], device->viewport_xywh[1], device->viewport_xywh[2], device->viewport_xywh[3], scale,
+        offset);
+    const uint8_t* presets = &image_global<uint8_t>(0x015d16c0);
+    uint32_t mask;
+    std::memcpy(&mask, presets + uint64_t(device->blend_preset) * 0x24 + 0x20, 4);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7e740)(c, mask);
+    auto set_blend = game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint32_t)>(0x00f7e7c0);
+    for (uint32_t i = 0; i < 4; i++) set_blend(c, i, device->state_25d0[2]);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7e950)(c, device->state_25d0[3]);
+    auto set_target = game_function<D1_GAME_ABI void(GfxContext*, uint32_t, const RenderTargetRegs*)>(0x00f8f0e0);
+    for (uint32_t i = 0; i < 5; i++) set_target(c, i, &device->targets[i]);
+    game_function<D1_GAME_ABI void(GfxContext*, const DepthTargetRegs*)>(0x00f7eec0)(c, &device->depth);
+    const uintptr_t cue = reinterpret_cast<uintptr_t>(c) + 0xC0;
+    device->cue_table = reinterpret_cast<const void*>(uintptr_t(1));  // (1: none set; B0012)
+    device->cue_count = 1;
+    game_function<D1_GAME_ABI void(uintptr_t, const uint8_t*, uint32_t, uint64_t)>(0x00f8b790)(cue, nullptr, 0, 0);
+    game_function<D1_GAME_ABI void(uintptr_t, uint64_t)>(0x00f8b8c0)(cue, 0);
+    const uint32_t mode = device->state_25f0;
+    GfxContext* c1 = device->context;
+    std::memcpy(reinterpret_cast<uint8_t*>(c1) + 0x3A8, &mode, 4);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7fe20)(c1, mode);
+}
+
+D1_FAITHFUL(007e0430, restore_viewport_and_targets);
+
 namespace {
 // SceVideoOutFlipStatus, the fields this reads.
 struct FlipStatus {

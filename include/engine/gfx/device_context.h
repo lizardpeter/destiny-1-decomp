@@ -136,7 +136,7 @@ struct GfxDevice {
     uint8_t unknown_25a0[0xC];
     uint32_t state_25ac;          // +0x25ac
     uint32_t state_25b0;          // +0x25b0
-    uint8_t unknown_25b4[4];
+    uint32_t blend_preset;        // +0x25b4 index into the preset table at 015d16c0 (0x24 bytes each)
     uint32_t state_25b8;          // +0x25b8
     uint8_t unknown_25bc[8];
     uint8_t depth_bounds_on;      // +0x25c4
@@ -148,8 +148,8 @@ struct GfxDevice {
     uint32_t state_25f0;          // +0x25f0 (the constant engine's mode)
     uint8_t unknown_25f4[0xBC];
     DepthTargetRegs depth;        // +0x26b0
-    RenderTargetRegs targets[4];  // +0x26e4
-    uint8_t unknown_2794[0x30];
+    RenderTargetRegs targets[5];  // +0x26e4 (the fifth only restore_viewport_and_targets binds)
+    uint8_t unknown_27c0[4];
     uint32_t target_flags[4];     // +0x27c4
 };
 static_assert(offsetof(GfxDevice, context) == 0x50 && offsetof(GfxDevice, contexts) == 0x60);
@@ -241,6 +241,14 @@ D1_GAME_ABI void cmdlist_reserve(GfxDevice* device, CmdListRecord* record);
 // set_render_targets (007dfd10): bind the set's enabled color targets (a target whose format the device
 // cannot render is unbound) and its depth target, and set a full-target viewport when the set has a size.
 D1_GAME_ABI void set_render_targets(GfxDevice* device, const RenderTargetSet* set);
+
+// bind_single_rt (007e0240): draw into one color target alone: no other target, no depth, depth and
+// blending off, all channels written, a viewport over the whole target.
+D1_GAME_ABI void bind_single_rt(GfxDevice* device, const RenderTargetRegs* target);
+
+// restore_viewport_and_targets (007e0430): set the device's cached viewport, blend preset, blend and depth
+// controls, five color targets and depth target on its context again, and the constant engine's state.
+D1_GAME_ABI void restore_viewport_and_targets(GfxDevice* device);
 
 // device_submit_queued (007dd060): submit every ready list in the submit ring, in order; a list closed
 // for a flip is submitted with the flip, after the flip timing samples are measured.

@@ -117,6 +117,21 @@ R int rf7e440(const uint32_t* d) { log({58, rel(d)}); return int(mix(704) % 3); 
 R void r7dfac0(void* dev, uint32_t x, uint32_t y, uint32_t w, uint32_t h, float z0, float z1) {
     log({59, rel(dev), x, y, w, h, fbits(z0), fbits(z1)});
 }
+// bind_single_rt's and restore_viewport_and_targets' callees: register builders write values from the seed
+R void r992780(uint32_t* r) { log({60}); *r = uint32_t(mix(720)); }
+R void rf81d60(uint32_t* r, uint32_t a, uint32_t b) { log({61, *r, a, b}); *r = *r * 3 + a + b * 7; }
+R void rf81ec0(uint32_t* r, uint32_t a) { log({62, *r, a}); *r ^= a << 4; }
+R void rf81b40(uint32_t* r, uint32_t a) { log({63, *r, a}); *r += a + 1; }
+R void rf81b30(uint32_t* r, uint32_t a) { log({64, *r, a}); *r = (*r << 1) | a; }
+R void rf7e950(void* c, uint32_t v) { log({65, rel(c), v}); }
+R void rf819f0(uint32_t* r, uint32_t a) { log({66, *r, a}); *r = ~*r + a; }
+R void rf7e7c0(void* c, uint32_t i, uint32_t v) { log({67, rel(c), i, v}); }
+R void rf7e740(void* c, uint32_t v) { log({68, rel(c), v}); }
+R uint32_t r263ef0(const void* t) { log({69, rel(t)}); return uint32_t(mix(721) % 8192); }
+R uint32_t rf82690(const void* t) { log({70, rel(t)}); return uint32_t(mix(722) % 8192); }
+R void rf8f4b0(void* c, uint32_t x, uint32_t y, uint32_t w, uint32_t h, float a, float b) {
+    log({71, rel(c), x, y, w, h, fbits(a), fbits(b)});
+}
 // memcpy (import thunk 012aa7c0): done, not logged
 R void* r12aa7c0(void* d, const void* src, size_t n) { return std::memcpy(d, src, n); }
 // memset (import thunk 012aa980; imports are not bound here): done, not logged (the memory is compared)
@@ -136,7 +151,10 @@ uint64_t probe_hook(int i) {
                        (const void*)&rf81dd0, (const void*)&rf7ea80, (const void*)&rf7f790, (const void*)&rf7f840, (const void*)&rf80730,
                        (const void*)&rf7f7e0, (const void*)&rf8b500, (const void*)&rf8b8c0, (const void*)&rf8b790, (const void*)&rf7fe20,
                        (const void*)&rf7fa90, (const void*)&rf8b410, (const void*)&rf8afd0, (const void*)&rf84710, (const void*)&r12aa7c0, (const void*)&r7dd060,
-                       (const void*)&rf82b00, (const void*)&rf7d980, (const void*)&rf7d780, (const void*)&rf7e440, (const void*)&r7dfac0};
+                       (const void*)&rf82b00, (const void*)&rf7d980, (const void*)&rf7d780, (const void*)&rf7e440, (const void*)&r7dfac0,
+                       (const void*)&r992780, (const void*)&rf81d60, (const void*)&rf81ec0, (const void*)&rf81b40, (const void*)&rf81b30,
+                       (const void*)&rf7e950, (const void*)&rf819f0, (const void*)&rf7e7c0, (const void*)&rf7e740, (const void*)&r263ef0,
+                       (const void*)&rf82690, (const void*)&rf8f4b0};
     return uint64_t(f[i]);
 }
 uint64_t probe_mem() { return uint64_t(g_mem); }
@@ -262,6 +280,20 @@ uint64_t probe_case_targets(uint64_t seed) {
 void recon_targets(void* device, void* set) {
     d1::engine::gfx::set_render_targets(static_cast<d1::engine::gfx::GfxDevice*>(device),
                                         static_cast<const d1::engine::gfx::RenderTargetSet*>(set));
+}
+// For bind_single_rt and restore_viewport_and_targets: a context, and a blend preset index inside the table (015d16c0, 0x24 bytes each).
+void probe_case_restore(uint64_t seed) {
+    probe_case(seed);
+    const uint32_t preset = uint32_t(mix(730) % 16);
+    std::memcpy(g_device + 0x25B4, &preset, 4);
+    const uint64_t ctx = uint64_t(g_device + 0x60 + (mix(731) & 1) * 0xE60);
+    std::memcpy(g_device + 0x50, &ctx, 8);
+}
+void recon_single(void* device, void* t) {
+    d1::engine::gfx::bind_single_rt(static_cast<d1::engine::gfx::GfxDevice*>(device), static_cast<const d1::engine::gfx::RenderTargetRegs*>(t));
+}
+void recon_restore(void* device) {
+    d1::engine::gfx::restore_viewport_and_targets(static_cast<d1::engine::gfx::GfxDevice*>(device));
 }
 uint32_t probe_calls(uint32_t code) { return g_calls[code]; }
 uint64_t probe_labels() { return uint64_t(g_labels); }
