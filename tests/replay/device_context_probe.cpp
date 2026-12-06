@@ -665,6 +665,16 @@ void recon_copy_depth(void* device, void* s, void* d) {
     d1::engine::gfx::copy_depth(static_cast<d1::engine::gfx::GfxDevice*>(device), static_cast<const d1::engine::gfx::DepthTargetRegs*>(s),
                                 static_cast<const d1::engine::gfx::DepthTargetRegs*>(d));
 }
+void recon_flush(void* device) { d1::engine::gfx::gpu_flush_wait(static_cast<d1::engine::gfx::GfxDevice*>(device)); }
+void recon_unbind(void* device, void* t) {
+    d1::engine::gfx::unbind_texture_everywhere(static_cast<d1::engine::gfx::GfxDevice*>(device), t);
+}
+void probe_bound_textures(uint64_t dummy) {  // (some slots hold the texture the case unbinds, some the dummy)
+    for (int k = 0; k < 7 * 16; ++k) {
+        const uint64_t v = mix(910, k) % 3 == 0 ? uint64_t(g_mem + 0x18C00) : mix(910, k) % 3 == 1 ? dummy : uint64_t(g_mem + 0x18C20);
+        std::memcpy(g_device + 0x1E78 + k * 8, &v, 8);
+    }
+}
 void recon_fullscreen(float u, float v, void* device, int32_t w, int32_t h) {
     d1::engine::gfx::draw_fullscreen(u, v, static_cast<d1::engine::gfx::GfxDevice*>(device), w, h);
 }

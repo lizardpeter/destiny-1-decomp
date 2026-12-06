@@ -399,6 +399,11 @@ D1_GAME_ABI void resolve_depth(GfxDevice* device, const DepthTargetRegs* source,
 // into another with built-in draws.
 D1_GAME_ABI void copy_depth(GfxDevice* device, const DepthTargetRegs* source, const DepthTargetRegs* dest);
 
+// gpu_flush_wait (007e03a0): the GPU finishes everything recorded before it (label, wait, cache flush).
+D1_GAME_ABI void gpu_flush_wait(GfxDevice* device);
+// unbind_texture_everywhere (007e1510): bind the dummy texture wherever texture is bound.
+D1_GAME_ABI void unbind_texture_everywhere(GfxDevice* device, const void* texture);
+
 // reset_device_state (007dc270): forget every cached binding and state (full: the register words and stencil
 // too) and, on a context, set the console context back to nothing bound.
 D1_GAME_ABI void reset_device_state(GfxDevice* device, uint8_t full);

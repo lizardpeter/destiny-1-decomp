@@ -1514,6 +1514,35 @@ D1_GAME_ABI void copy_depth(GfxDevice* device, const DepthTargetRegs* source, co
 
 D1_FAITHFUL(007e0ae0, copy_depth);
 
+D1_GAME_ABI void gpu_flush_wait(GfxDevice* device) {
+    // An end-of-pipe label, a wait on it, and a cache flush (event 0x38): the GPU finishes what came before.
+    GfxContext* c = device->context;
+    auto* label = game_function<D1_GAME_ABI uint32_t*(GfxContext*, uint32_t, int32_t)>(0x00f7feb0)(c, 4, 3);
+    *label = 0;
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint32_t, uint32_t*, uint32_t, uint32_t, uint32_t, uint32_t)>(
+        0x00f80c90)(c, 4, 0, label, 1, 1, 0, 0);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t*, uint32_t, uint32_t, uint32_t)>(0x00f80e00)(c, label, 0xFFFFFFFF, 3, 1);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint32_t, uint32_t)>(0x00f80f10)(c, 0x38, 0, 1);
+}
+
+D1_FAITHFUL(007e03a0, gpu_flush_wait);
+
+D1_GAME_ABI void unbind_texture_everywhere(GfxDevice* device, const void* texture) {
+    // Every stage and slot bound to texture gets the dummy texture instead (before it is freed or rendered to).
+    const void* dummy = &image_global<uint8_t>(0x026df2b4);
+    for (uint32_t stage = 0; stage < 7; stage++)
+        for (uint32_t slot = 0; slot < 16; slot++) {
+            const void*& t = device->textures[stage][slot];
+            if (t == texture && t != dummy) {
+                game_function<D1_GAME_ABI bool(const void*)>(0x00f84710)(dummy);
+                set_textures_cue()(cue_of(device), stage, slot, 1, dummy);
+                t = dummy;
+            }
+        }
+}
+
+D1_FAITHFUL(007e1510, unbind_texture_everywhere);
+
 namespace {
 // SceVideoOutFlipStatus, the fields this reads.
 struct FlipStatus {

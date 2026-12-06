@@ -36,7 +36,8 @@ FUNCTIONS = [("ps4-0133", "007dcce0", "cmdlist_begin"), ("ps4-0133", "007dcec0",
              ("ps4-0133", "007e2480", "clear_color_targets"), ("ps4-0133", "007e2760", "clear_depth_stencil"),
              ("ps4-0133", "007e2a00", "clear"), ("ps4-0133", "007df850", "clear_depth_by_draw"),
              ("ps4-0133", "007e2000", "decompress_target"), ("ps4-0133", "007e0040", "copy_texture"),
-             ("ps4-0133", "007e08a0", "resolve_depth"), ("ps4-0133", "007e0ae0", "copy_depth")]
+             ("ps4-0133", "007e08a0", "resolve_depth"), ("ps4-0133", "007e0ae0", "copy_depth"),
+             ("ps4-0133", "007e03a0", "gpu_flush_wait"), ("ps4-0133", "007e1510", "unbind_texture_everywhere")]
 TARGET_HOOKS = [0xf82b00, 0xf7d980, 0xf7d780, 0xf7e440, 0x7dfac0,  # (after SUBMIT_HOOK in the probe's table)
                 0x992780, 0xf81d60, 0xf81ec0, 0xf81b40, 0xf81b30, 0xf7e950, 0xf819f0, 0xf7e7c0, 0xf7e740, 0x263ef0,
                 0xf82690, 0xf8f4b0,
@@ -100,6 +101,9 @@ def main(eboot):
         lib.recon_copy.argtypes = [C.c_void_p, C.c_void_p, C.c_void_p]
         lib.recon_resolve.argtypes = [C.c_void_p, C.c_void_p, C.c_void_p]
         lib.recon_copy_depth.argtypes = [C.c_void_p, C.c_void_p, C.c_void_p]
+        lib.recon_flush.argtypes = [C.c_void_p]
+        lib.recon_unbind.argtypes = [C.c_void_p, C.c_void_p]
+        lib.probe_bound_textures.argtypes = [C.c_uint64]
         for fn in (lib.recon_clear, lib.orig_clear):
             fn.argtypes = [C.c_float] * 4 + [C.c_void_p, C.c_uint32]
         lib.recon_fullscreen.argtypes = [C.c_float, C.c_float, C.c_void_p, C.c_int32, C.c_int32]
@@ -630,6 +634,24 @@ def main(eboot):
                     raise AssertionError(("copy_depth", case, len(la), len(lb), k, [hex(x) for x in la][max(0, k - 8):k + 8], [hex(x) for x in lb][max(0, k - 8):k + 8],
                                           "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
             print(f"copy_depth: {CASES} cases identical", flush=True)
+            o_flush = C.CFUNCTYPE(None, C.c_void_p)(mem.addr + 0x7e03a0)
+            o_unbind = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p)(mem.addr + 0x7e1510)
+            for case in range(CASES):
+                seed, which = rng.getrandbits(64), case & 1
+                t = rng.choice((lib.probe_mem() + 0x18C00, mem.addr + 0x026df2b4, lib.probe_mem() + 0x18C40))
+                results = []
+                for side in ("orig", "recon"):
+                    lib.probe_case_clear(seed)
+                    lib.probe_bound_textures(mem.addr + 0x026df2b4)
+                    if which == 0: (o_flush if side == "orig" else lib.recon_flush)(lib.probe_device())
+                    else: (o_unbind if side == "orig" else lib.recon_unbind)(lib.probe_device(), t)
+                    k = lib.probe_log(out)
+                    results.append((list(out[:k]), bytes(probe)))
+                if results[0] != results[1]:
+                    (la, ma), (lb, mb) = results
+                    raise AssertionError(("flush/unbind", which, case, [hex(x) for x in la][:30], [hex(x) for x in lb][:30],
+                                          "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
+            print(f"gpu_flush_wait, unbind_texture_everywhere: {CASES} cases identical", flush=True)
 
 
 if __name__ == "__main__":
