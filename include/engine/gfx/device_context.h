@@ -404,6 +404,17 @@ D1_GAME_ABI void gpu_flush_wait(GfxDevice* device);
 // unbind_texture_everywhere (007e1510): bind the dummy texture wherever texture is bound.
 D1_GAME_ABI void unbind_texture_everywhere(GfxDevice* device, const void* texture);
 
+// An occlusion query as the engine keeps it (name made up).
+struct OcclusionQuery {
+    int32_t busy;                 // +0x00 nonzero: in flight, begin and end do nothing
+    uint8_t unknown_04[4];
+    uint64_t* counters;           // +0x08 16 counters the GPU writes
+};
+static_assert(offsetof(OcclusionQuery, counters) == 8);
+// occlusion_begin (007e12c0), occlusion_end (007e1390): count the samples the draws between them pass.
+D1_GAME_ABI void occlusion_begin(GfxDevice* device, OcclusionQuery* const* query);
+D1_GAME_ABI void occlusion_end(GfxDevice* device, OcclusionQuery* const* query);
+
 // reset_device_state (007dc270): forget every cached binding and state (full: the register words and stencil
 // too) and, on a context, set the console context back to nothing bound.
 D1_GAME_ABI void reset_device_state(GfxDevice* device, uint8_t full);

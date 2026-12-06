@@ -1543,6 +1543,29 @@ D1_GAME_ABI void unbind_texture_everywhere(GfxDevice* device, const void* textur
 
 D1_FAITHFUL(007e1510, unbind_texture_everywhere);
 
+D1_GAME_ABI void occlusion_begin(GfxDevice* device, OcclusionQuery* const* query) {
+    // A query not in flight: its 16 counters zeroed, counting on (ZPASS into them), predication off.
+    OcclusionQuery* q = *query;
+    if (q->busy != 0 || device->context == nullptr) return;
+    GfxContext* c = device->context;
+    uint64_t* counters = q->counters;
+    for (int i = 0; i < 16; i++) counters[i] = 0;
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint64_t*)>(0x00f80ae0)(c, 0, counters);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint32_t, uint32_t)>(0x00f805c0)(c, 0, 1, 0);
+}
+
+D1_FAITHFUL(007e12c0, occlusion_begin);
+
+D1_GAME_ABI void occlusion_end(GfxDevice* device, OcclusionQuery* const* query) {
+    OcclusionQuery* q = *query;
+    if (q->busy != 0 || device->context == nullptr) return;
+    GfxContext* c = device->context;
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint64_t*)>(0x00f80ae0)(c, 1, q->counters);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint32_t, uint32_t)>(0x00f805c0)(c, 0, 0, 0);
+}
+
+D1_FAITHFUL(007e1390, occlusion_end);
+
 namespace {
 // SceVideoOutFlipStatus, the fields this reads.
 struct FlipStatus {

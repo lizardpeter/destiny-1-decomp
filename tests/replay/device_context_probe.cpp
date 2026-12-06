@@ -222,6 +222,8 @@ R void rf81f80(uint8_t* t, uint32_t w, uint32_t h, uint32_t a, uint32_t f, uint3
 R void rc2e290(uint8_t* t, uint32_t a) { log({139, t[0], a}); t[2] ^= uint8_t(a); }
 R int32_t rf7e550(const void* d) { log({140, rel(d)}); return int32_t(mix(902, uint64_t(d)) % 512); }
 R uint32_t r066dc0(const void* d) { log({141, rel(d)}); return uint32_t(mix(903, uint64_t(d))); }
+R void rf80ae0(void* c, uint32_t a, void* p) { log({142, rel(c), a, rel(p)}); }
+R void rf805c0(void* c, uint32_t a, uint32_t b, uint32_t d) { log({143, rel(c), a, b, d}); }
 R void rf81a70(uint32_t* r) { log({115, *r}); *r = *r * 5 + 3; }
 R void rf8b980(void* q, const void* cs) { log({109, rel(q), rel(cs)}); }
 R void rf8e680(void* q, void* c, void* b) { log({110, rel(q), rel(c), rel(b)}); }
@@ -266,7 +268,8 @@ uint64_t probe_hook(int i) {
                        (const void*)&rf7e8d0, (const void*)&rf82b70, (const void*)&r057e60, (const void*)&rf7d730, (const void*)&rf82ae0,
                        (const void*)&rf826c0, (const void*)&rf7fd40, (const void*)&rf83e80,
                        (const void*)&rf7e540, (const void*)&rf7e2e0, (const void*)&rf83530, (const void*)&rf841b0, (const void*)&rf81f80,
-                       (const void*)&rc2e290, (const void*)&rf7e550, (const void*)&r066dc0};
+                       (const void*)&rc2e290, (const void*)&rf7e550, (const void*)&r066dc0,
+                       (const void*)&rf80ae0, (const void*)&rf805c0};
     return uint64_t(f[i]);
 }
 uint64_t probe_mem() { return uint64_t(g_mem); }
@@ -674,6 +677,22 @@ void probe_bound_textures(uint64_t dummy) {  // (some slots hold the texture the
         const uint64_t v = mix(910, k) % 3 == 0 ? uint64_t(g_mem + 0x18C00) : mix(910, k) % 3 == 1 ? dummy : uint64_t(g_mem + 0x18C20);
         std::memcpy(g_device + 0x1E78 + k * 8, &v, 8);
     }
+}
+// For the occlusion pair: a query (pointer at +0x18700 to the query at +0x18710, counters at +0x18780).
+uint64_t probe_query(uint64_t seed) {
+    probe_case_state(seed, 1);
+    uint8_t* q = g_mem + 0x18710;
+    const int32_t busy = mix(920) % 3 == 0 ? 1 : 0;
+    const uint64_t counters = uint64_t(g_mem + 0x18780), qp = uint64_t(q);
+    std::memcpy(q, &busy, 4), std::memcpy(q + 8, &counters, 8), std::memcpy(g_mem + 0x18700, &qp, 8);
+    for (int i = 0; i < 0x80; ++i) g_mem[0x18780 + i] = uint8_t(mix(921, i));
+    return uint64_t(g_mem + 0x18700);
+}
+void recon_occlusion(void* device, uint32_t end, void* q) {
+    auto* d = static_cast<d1::engine::gfx::GfxDevice*>(device);
+    auto* p = static_cast<d1::engine::gfx::OcclusionQuery* const*>(q);
+    if (end) d1::engine::gfx::occlusion_end(d, p);
+    else d1::engine::gfx::occlusion_begin(d, p);
 }
 void recon_fullscreen(float u, float v, void* device, int32_t w, int32_t h) {
     d1::engine::gfx::draw_fullscreen(u, v, static_cast<d1::engine::gfx::GfxDevice*>(device), w, h);
