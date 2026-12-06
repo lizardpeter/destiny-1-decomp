@@ -1365,6 +1365,54 @@ D1_GAME_ABI bool decompress_target(GfxDevice* device, const RenderTargetRegs* ta
 
 D1_FAITHFUL(007e2000, decompress_target);
 
+D1_GAME_ABI void copy_texture(GfxDevice* device, const void* source, const RenderTargetRegs* target) {
+    GfxContext* c = device->context;
+    uint8_t texture[32];  // a T# over the source (00f83e80)
+    game_function<D1_GAME_ABI void(void*, const void*, uint32_t)>(0x00f83e80)(texture, source, 0);
+    game_function<D1_GAME_ABI void(GfxDevice*, const RenderTargetRegs*)>(0x007e0240)(device, target);  // bind_single_rt
+    // The built-in copy shaders: the vertex shader at globals +0x48 (with +0x20's modifier and fetch shader), the
+    // pixel shader +0x50 for formats that bit 0x1f8bf7 marks, else +0x60.
+    uint8_t* g = reinterpret_cast<uint8_t*>(device->globals);
+    const VsWrapper* vs20;
+    const uint8_t* vs48;
+    std::memcpy(&vs20, g + 0x20, 8);
+    std::memcpy(&vs48, g + 0x48, 8);
+    auto* cue = reinterpret_cast<uint8_t*>(c) + 0xC0;
+    game_function<D1_GAME_ABI void(void*, const void*, uint32_t, uint64_t)>(0x00f8b790)(cue, vs48 + 0x14, vs20->modifier,
+                                                                                      vs20->fetch_shader);
+    uint32_t format = game_function<D1_GAME_ABI uint32_t(const RenderTargetRegs*)>(0x00f82b00)(target);
+    const uint32_t f = format & 0xFF;
+    uint64_t ps_at = 0x60;
+    if (f <= 0x16 && f != 0 && (f | 2) != 0xF &&
+        game_function<D1_GAME_ABI bool(uint32_t*, uint32_t)>(0x00f7d980)(&format, 0) &&
+        game_function<D1_GAME_ABI bool(uint32_t*, uint32_t)>(0x00f7d780)(&format, 0)) {
+        const uint32_t k = uint32_t(uint8_t(format)) - 1;
+        if (k < 0x15 && ((0x1F8BF7u >> k) & 1) != 0) ps_at = 0x50;
+    }
+    const void* ps;
+    std::memcpy(&ps, g + ps_at, 8);
+    game_function<D1_GAME_ABI void(void*, const void*)>(0x00f8b8c0)(cue, ps);
+    set_textures_cue()(reinterpret_cast<uintptr_t>(cue), 1, 0, 1, texture);
+    set_prim()(c, 0x11);
+    pre_draw(c);
+    draw_auto()(c, 3);
+    post_draw(c);
+    GfxContext* w = device->context;
+    auto* label = game_function<D1_GAME_ABI uint32_t*(GfxContext*, uint32_t, int32_t)>(0x00f7feb0)(w, 4, 3);
+    *label = 0;
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint32_t, uint32_t*, uint32_t, uint32_t, uint32_t, uint32_t)>(
+        0x00f80c90)(w, 4, 0, label, 1, 1, 0, 0);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t*, uint32_t, uint32_t, uint32_t)>(0x00f80e00)(w, label, 0xFFFFFFFF, 3, 1);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint32_t, uint32_t)>(0x00f80f10)(w, 0x38, 0, 1);
+    game_function<D1_GAME_ABI void(GfxDevice*)>(0x007e0430)(device);  // restore_viewport_and_targets
+    // The pixel shader's first texture as the device had it (none: the dummy).
+    const void* t0 = device->textures[1][0];
+    if (t0 == nullptr) t0 = image_global<const void*>(0x01a1f4b8);
+    set_textures_cue()(cue_of(device), 1, 0, 1, t0);
+}
+
+D1_FAITHFUL(007e0040, copy_texture);
+
 namespace {
 // SceVideoOutFlipStatus, the fields this reads.
 struct FlipStatus {
