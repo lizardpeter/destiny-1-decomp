@@ -187,7 +187,12 @@ state) is deleted.
    recording made before their list was released has completed on the GPU (a recording-serial
    floor published by the renderer), instead of after three flips. A chunk that holds a binding
    still bound to a context or a view snapshot waits until it isn't.
-2. **The context's command buffer.** `cmdlist_begin` (`007dcce0`) and `cmdlist_begin_inherit`
+2. **The context's command buffer.** Faithful sources first (src/evil/shared/engine/source/engine/gfx/
+   device_context.cpp, tests/replay/verify_device_context.py): `cmdlist_begin` (`007dcce0`),
+   `cmdlist_end` (`007dcec0`) and `device_submit_queued` (`007dd060`) match the original (5,000 cases
+   each, every path). Next: `cmdlist_begin_inherit` (`007dd6a0`, 3,234 bytes: restores a render view's
+   saved state, viewport and guard-band float maths included), then the native overrides in `enhanced/`.
+   The plan for them: `cmdlist_begin` (`007dcce0`) and `cmdlist_begin_inherit`
    (`007dd6a0`) start a Vulkan command buffer for the context (an inheriting worker list starts in the
    render view's snapshot state); `cmdlist_end` (`007dcec0`) ends it and queues it; `device_submit_queued`
    (`007dd060`) submits in the engine's order. The main context is used by four threads in turn (the
