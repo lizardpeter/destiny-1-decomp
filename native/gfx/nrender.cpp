@@ -1758,6 +1758,7 @@ bool Renderer::init(const Options& o) {
     }
 
     opt.frames_in_flight = std::clamp(opt.frames_in_flight, 1u, 4u);
+    log("native renderer: %s", ctx.pipeline_caps.c_str());
     log("native renderer: %s, Vulkan %u.%u, %llu MiB upload ring, %u frame%s in flight%s%s", ctx.name,
         VK_API_VERSION_MAJOR(ctx.api_version), VK_API_VERSION_MINOR(ctx.api_version), (unsigned long long)ring_mb,
         opt.frames_in_flight, opt.frames_in_flight == 1 ? "" : "s", sc.failed ? "" : ", presenting to the window",

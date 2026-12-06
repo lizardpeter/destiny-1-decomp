@@ -4,6 +4,7 @@
 // native renderer uses is listed once below and resolved through vkGetInstanceProcAddr /
 // vkGetDeviceProcAddr. Headers: Khronos Vulkan-Headers (fetched by CMake), VK_NO_PROTOTYPES.
 #pragma once
+#include <string>
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 
@@ -72,6 +73,7 @@ struct Context {
     bool host_image_copy = false;     // VK 1.4 hostImageCopy feature
     bool external_memory_host = false;
     bool conditional_rendering = false;  // VK_EXT_conditional_rendering
+    std::string pipeline_caps;  // what this GPU offers for building pipelines (logged; decides the shader-compile design)
     bool multi_draw_indirect = false;
     bool occlusion_precise = false;      // exact sample counts from occlusion queries
     char name[256] = {};

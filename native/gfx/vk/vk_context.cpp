@@ -194,6 +194,35 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
     std::vector<VkExtensionProperties> exts(n);
     vkEnumerateDeviceExtensionProperties(pick, nullptr, &n, exts.data());
     std::vector<const char*> dev_exts;
+    {
+        // Logged only: whether pipelines can be built in parts (shader stages compiled once, linked per
+        // state) and how much render state can be dynamic. Measured on each GPU before it is designed for.
+        VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT gpl{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT};
+        VkPhysicalDeviceExtendedDynamicState3FeaturesEXT eds3{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT, &gpl};
+        VkPhysicalDeviceExtendedDynamicState2FeaturesEXT eds2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT, &eds3};
+        VkPhysicalDeviceFeatures2 q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &eds2};
+        vkGetPhysicalDeviceFeatures2(pick, &q);
+        VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT gplp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_PROPERTIES_EXT};
+        VkPhysicalDeviceDriverProperties drv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES, &gplp};
+        VkPhysicalDeviceProperties2 pp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &drv};
+        vkGetPhysicalDeviceProperties2(pick, &pp);
+        auto yn = [&](const char* e) { return has_extension(exts, e) ? "yes" : "no"; };
+        char b[1024];
+        std::snprintf(b, sizeof b,
+                      "driver %s %s | graphics pipeline library %s (fast linking %u, independent interpolation %u), "
+                      "shader object %s, extended dynamic state 3 %s (blend enable %u, blend equation %u, write mask %u, "
+                      "polygon mode %u, depth clamp %u, logic op %u), extended dynamic state 2 logic op %u, "
+                      "patch control points %u, pipeline creation cache control %s",
+                      drv.driverName, drv.driverInfo, yn(VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME),
+                      gplp.graphicsPipelineLibraryFastLinking, gplp.graphicsPipelineLibraryIndependentInterpolationDecoration,
+                      yn("VK_EXT_shader_object"), yn(VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME),
+                      eds3.extendedDynamicState3ColorBlendEnable, eds3.extendedDynamicState3ColorBlendEquation,
+                      eds3.extendedDynamicState3ColorWriteMask, eds3.extendedDynamicState3PolygonMode,
+                      eds3.extendedDynamicState3DepthClampEnable, eds3.extendedDynamicState3LogicOpEnable,
+                      eds2.extendedDynamicState2LogicOp, eds2.extendedDynamicState2PatchControlPoints,
+                      yn(VK_EXT_PIPELINE_CREATION_CACHE_CONTROL_EXTENSION_NAME));
+        ctx.pipeline_caps = b;
+    }
     if (num_inst_exts && has_extension(exts, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) dev_exts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
     VkPhysicalDeviceConditionalRenderingFeaturesEXT ecr{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT};
     if (fcr.conditionalRendering && has_extension(exts, VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME)) {
