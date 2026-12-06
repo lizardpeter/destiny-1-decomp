@@ -12,9 +12,14 @@ import sys
 
 import replay
 
-FUNCTIONS = [("ps4-0133", "007dcce0", "cmdlist_begin"), ("ps4-0133", "007dcec0", "cmdlist_end")]
-HOOKS = [0x06ac60, 0x7ef890, 0x7dc270, 0x7ef9c0, 0x12aa980, 0xf7feb0, 0x7ef3a0, 0xf81220, 0x7db810]  # (0x12aa980: memset)
-CASES = 5000
+FUNCTIONS = [("ps4-0133", "007dcce0", "cmdlist_begin"), ("ps4-0133", "007dcec0", "cmdlist_end"),
+             ("ps4-0133", "007dd060", "device_submit_queued")]
+HOOKS = [0x06ac60, 0x7ef890, 0x7dc270, 0x7ef9c0, 0x12aa980, 0xf7feb0, 0x7ef3a0, 0xf81220, 0x7db810,
+         0x0f2c60, 0x0f2dc0, 0x12aba50, 0x0fb860, 0x12ab3b0, 0xf84740, 0xf84750, 0x068e80, 0x068ea0, 0x12aba60,
+         0x7efc00, 0xf7d2f0, 0xf8ede0, 0xf84db0, 0xf7e5e0, 0xf80c90]
+# (import thunks: 0x12aa980 memset, 0x12aba50 sceVideoOutGetFlipStatus, 0x12ab3b0 sceKernelUsleep,
+#  0x12aba60 sceVideoOutSetFlipRate; 0x12aa7f0 __stack_chk_fail is never reached)
+CASES = int(__import__("os").environ.get("CASES", 5000))
 
 
 def hook(mem, va, target):
@@ -24,13 +29,16 @@ def hook(mem, va, target):
 def main(eboot):
     with replay.tempdir() as tmp:
         lib = replay.build("device_context_probe.cpp", tmp, ["evil/shared/engine/source/engine/gfx/device_context.cpp"])
-        for name in ("probe_hook", "probe_mem", "probe_mem_size", "probe_device", "recon", "probe_labels"):
+        for name in ("probe_hook", "probe_mem", "probe_mem_size", "probe_device", "recon", "probe_labels", "probe_completed"):
             getattr(lib, name).restype = C.c_uint64
         lib.probe_case.argtypes = [C.c_uint64]
         lib.probe_log.restype = C.c_uint32
         lib.recon.argtypes = [C.c_void_p]
         lib.probe_case_end.argtypes = [C.c_uint64]
         lib.recon_end.argtypes = [C.c_void_p, C.c_uint64, C.c_int32]
+        lib.probe_case_submit.argtypes = [C.c_uint64]
+        lib.recon_submit.argtypes = [C.c_void_p]
+        lib.recon_submit.restype = C.c_bool
         with replay.map_image(eboot) as mem:
             orig = C.CFUNCTYPE(C.c_uint64, C.c_void_p)(mem.addr + 0x7dcce0)
             for i, va in enumerate(HOOKS):
@@ -70,6 +78,26 @@ def main(eboot):
                     raise AssertionError(("end", case, kind, "log", [hex(x) for x in la], [hex(x) for x in lb],
                                           "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
             print(f"cmdlist_end: {CASES} cases identical", flush=True)
+            orig_submit = C.CFUNCTYPE(C.c_bool, C.c_void_p)(mem.addr + 0x7dd060)
+            struct.pack_into("<Q", mem.view, 0x026e4860, lib.probe_completed())
+            seen = {}  # (which paths the cases took: 13 wait, 15 submit, 16 flip, 21 refused flip resubmitted)
+            for case in range(CASES):
+                seed = rng.getrandbits(64)
+                results = []
+                for side in (orig_submit, lib.recon_submit):
+                    lib.probe_case_submit(seed)
+                    ret = side(lib.probe_device())
+                    n = lib.probe_log(out)
+                    results.append((ret, list(out[:n]), bytes(probe)))
+                for code in (13, 15, 16, 21):
+                    if code in results[0][1]:
+                        seen[code] = seen.get(code, 0) + 1
+                if results[0] != results[1]:
+                    (ra, la, ma), (rb, lb, mb) = results
+                    k = next((i for i in range(min(len(la), len(lb))) if la[i] != lb[i]), min(len(la), len(lb)))
+                    raise AssertionError(("submit", case, ra, rb, "log", len(la), len(lb), k, [hex(x) for x in la[max(0, k - 6):k + 6]],
+                                          [hex(x) for x in lb[max(0, k - 6):k + 6]], "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
+            print(f"device_submit_queued: {CASES} cases identical (paths: {dict(sorted(seen.items()))})", flush=True)
 
 
 if __name__ == "__main__":
