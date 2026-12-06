@@ -1931,4 +1931,31 @@ D1_GAME_ABI bool device_frame_begin(GfxDevice* device) {
 
 D1_FAITHFUL(007dcb50, device_frame_begin);
 
+D1_GAME_ABI bool present_prepare(GfxDevice* device, const uint16_t* resolution) {
+    game_function<D1_GAME_ABI bool(GfxDevice*)>(0x007dcb50)(device);  // device_frame_begin
+    game_function<D1_GAME_ABI void(GfxContext*, int32_t, int32_t)>(0x00f811c0)(device->context, device->globals->video_out,
+                                                                              device->globals->display_buffer);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f7e740)(device->context, 0xFFFF);
+    uint32_t reg[2];
+    game_function<D1_GAME_ABI void(uint32_t*)>(0x00f81c70)(reg);
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t)>(0x00f81c80)(reg, 0);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t)>(0x00f804f0)(device->context, reg[0]);
+    game_function<D1_GAME_ABI void(GfxDevice*, uint32_t, uint32_t, uint32_t, uint32_t, float, float)>(0x007dfac0)(
+        device, 0, 0, device->display_width, device->display_height, 0.0f, image_global<float>(0x0165fef0));  // set_viewport_scissor
+    const auto* current = game_function<D1_GAME_ABI const uint16_t*(uint32_t)>(0x00818ec0)(1);
+    if (resolution[0] != current[0] || resolution[1] != current[1]) {
+        game_function<D1_GAME_ABI void()>(0x00818240)();
+        uint32_t lo;
+        std::memcpy(&lo, resolution, 4);
+        game_function<D1_GAME_ABI void(uint64_t)>(0x00818250)(uint64_t(resolution[2]) << 32 | lo);
+        game_function<D1_GAME_ABI void()>(0x00818300)();
+    }
+    game_function<D1_GAME_ABI void(const RenderTargetRegs*)>(0x00818e20)(&device->display_targets[device->globals->display_buffer]);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t, const RenderTargetRegs*)>(0x00f8f0e0)(
+        device->context, 0, &device->display_targets[device->globals->display_buffer]);
+    return true;
+}
+
+D1_FAITHFUL(007e5590, present_prepare);
+
 }  // namespace d1::engine::gfx

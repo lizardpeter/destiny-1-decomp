@@ -239,6 +239,16 @@ R void rf8b0c0(void* q, uint32_t a, uint32_t b, uint32_t d, const void* v) { log
 R uint32_t r2836d0(const void* t) { log({153, rel(t)}); return uint32_t(mix(940)); }
 R int32_t rf82ba0(const void* t) { log({154, rel(t)}); return int32_t(mix(941) % 4096); }
 R uint32_t rf7d710(uint32_t* f) { log({155, *f}); return uint32_t(8 << (mix(942) % 5)); }
+R void rf811c0(void* c, int32_t h, int32_t b) { log({156, rel(c), uint32_t(h), uint32_t(b)}); }
+R void rf81c70(uint32_t* r) { log({157}); *r = uint32_t(mix(960)); }
+R void rf81c80(uint32_t* r, uint32_t a) { log({158, *r, a}); *r += a + 3; }
+R void rf804f0(void* c, uint32_t v) { log({159, rel(c), v}); }
+uint16_t g_resolution[3];
+R const uint16_t* r818ec0(uint32_t a) { log({160, a}); return g_resolution; }
+R void r818240() { log({161}); }
+R void r818250(uint64_t v) { log({162, v}); }
+R void r818300() { log({163}); }
+R void r818e20(const void* t) { log({164, rel(t)}); }
 R void rf81a70(uint32_t* r) { log({115, *r}); *r = *r * 5 + 3; }
 R void rf8b980(void* q, const void* cs) { log({109, rel(q), rel(cs)}); }
 R void rf8e680(void* q, void* c, void* b) { log({110, rel(q), rel(c), rel(b)}); }
@@ -287,7 +297,9 @@ uint64_t probe_hook(int i) {
                        (const void*)&rf80ae0, (const void*)&rf805c0, (const void*)&rf839a0, (const void*)&rf8b1f0,
                        (const void*)&rf7ed40, (const void*)&rf7d0a0,
                        (const void*)&rf8b2e0, (const void*)&rf8b0c0,
-                       (const void*)&r2836d0, (const void*)&rf82ba0, (const void*)&rf7d710};
+                       (const void*)&r2836d0, (const void*)&rf82ba0, (const void*)&rf7d710,
+                       (const void*)&rf811c0, (const void*)&rf81c70, (const void*)&rf81c80, (const void*)&rf804f0, (const void*)&r818ec0,
+                       (const void*)&r818240, (const void*)&r818250, (const void*)&r818300, (const void*)&r818e20};
     return uint64_t(f[i]);
 }
 uint64_t probe_mem() { return uint64_t(g_mem); }
@@ -763,6 +775,17 @@ void probe_frame(uint64_t seed) {  // (sample count non-negative, display buffer
     std::memcpy(g_globals + 0x13410, &n, 8);
     const int32_t b = int32_t(mix(951, seed) % 4);
     std::memcpy(g_globals + 0xB0, &b, 4);
+}
+uint32_t recon_present(void* device, void* res) {
+    return d1::engine::gfx::present_prepare(static_cast<d1::engine::gfx::GfxDevice*>(device), static_cast<const uint16_t*>(res));
+}
+uint64_t probe_resolution(uint64_t seed) {  // (the current mode, and a requested one the same or not)
+    g_resolution[0] = 1920, g_resolution[1] = 1080, g_resolution[2] = 60;
+    uint16_t* r = reinterpret_cast<uint16_t*>(g_mem + 0x18F90);
+    r[0] = mix(970, seed) % 3 ? 1920 : 1280, r[1] = mix(971, seed) % 3 ? 1080 : 720, r[2] = uint16_t(mix(972, seed));
+    const int32_t b = int32_t(mix(973, seed) % 3);
+    std::memcpy(g_globals + 0xB0, &b, 4);
+    return uint64_t(r);
 }
 void probe_ring(uint64_t seed) {  // (the context's constant-engine ring pointer at +0x40: set or not)
     uint8_t* c;

@@ -215,6 +215,11 @@ struct GfxDevice {
     uint8_t index_reset;          // +0x27c0 primitive restart on (set_index_reset)
     uint8_t unknown_27c1[3];
     uint32_t target_flags[4];     // +0x27c4
+    uint8_t unknown_27d4[0x2860 - 0x27D4];
+    RenderTargetRegs display_targets[3];  // +0x2860 one per display buffer
+    uint8_t unknown_28e4[0x14];
+    uint32_t display_width;       // +0x28f8
+    uint32_t display_height;      // +0x28fc
 };
 static_assert(offsetof(GfxDevice, context) == 0x50 && offsetof(GfxDevice, contexts) == 0x60);
 static_assert(offsetof(GfxDevice, clear_depth) == 0x20 && offsetof(GfxDevice, clear_color) == 0x40);
@@ -227,7 +232,8 @@ static_assert(offsetof(GfxDevice, scissor) == 0x2590 && offsetof(GfxDevice, stat
 static_assert(offsetof(GfxDevice, depth_bounds_on) == 0x25C4 && offsetof(GfxDevice, state_25d0) == 0x25D0);
 static_assert(offsetof(GfxDevice, stencil_ref) == 0x25E8 && offsetof(GfxDevice, state_25f0) == 0x25F0);
 static_assert(offsetof(GfxDevice, depth) == 0x26B0 && offsetof(GfxDevice, targets) == 0x26E4);
-static_assert(offsetof(GfxDevice, target_flags) == 0x27C4);
+static_assert(offsetof(GfxDevice, target_flags) == 0x27C4 && offsetof(GfxDevice, display_targets) == 0x2860);
+static_assert(offsetof(GfxDevice, display_width) == 0x28F8);
 
 // The targets a pass draws into, as set_render_targets takes them (name made up).
 struct RenderTargetSet {
@@ -433,6 +439,10 @@ D1_GAME_ABI void flush_render_targets(GfxDevice* device, const RenderTargetSet* 
 // device_frame_begin (007dcb50): record the last flip's timing, empty the ring and records, begin the frame's
 // first list, rewind the context and forget every cached state.
 D1_GAME_ABI bool device_frame_begin(GfxDevice* device);
+// present_prepare (007e5590): begin the frame (device_frame_begin), all channels written, a full-display
+// viewport, the display mode changed if resolution differs from the current one, and the display buffer's
+// target bound as target 0.
+D1_GAME_ABI bool present_prepare(GfxDevice* device, const uint16_t* resolution);
 // device_frame_reset (007dcaf0): rewind the context's command buffers and forget every cached state.
 D1_GAME_ABI void device_frame_reset(GfxDevice* device);
 // set_fast_clear_color (007e1b60): a color target's fast-clear color, packed for its bits per pixel.
