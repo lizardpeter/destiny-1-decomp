@@ -85,6 +85,7 @@ add_executable(d1-native
   src/native_gfx.cpp
   src/settings.cpp
   src/discord.cpp
+  src/package_scan.cpp
   ${IMPORT_NAMES})
 if(WIN32)
   target_sources(d1-native PRIVATE src/os_win.cpp win/d1-native.rc)

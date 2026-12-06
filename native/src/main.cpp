@@ -32,6 +32,9 @@
 #include "pc_frontend.h"
 #include "settings.h"
 #include "runtime.h"
+#include "package_scan.h"
+#include <map>
+#include <set>
 #include "fios_imports.h"
 
 namespace d1 {
@@ -249,6 +252,34 @@ int main(int argc, char** argv) {
     pthread_attr_setstacksize(&a, 16 << 20);  // PS4 main thread default is smaller; be generous
     pthread_t t;
     pthread_create(&t, &a, main_thread, nullptr);
+    if (const char* w = getenv("D1_PKG_SCAN")) {  // research: read every shader straight from the packages
+        std::thread([secs = unsigned(atoi(w))] {
+            std::this_thread::sleep_for(std::chrono::seconds(secs));
+            const auto t0 = std::chrono::steady_clock::now();
+            uint32_t logged = 0;
+            std::map<uint32_t, std::set<uint64_t>> unique;  // per kind: distinct programs
+            const auto s = d1::pkg::scan_shaders(rt().app0, [&](const d1::pkg::ShaderEntry& e) {
+                uint64_t h = 1469598103934665603ull;
+                for (uint8_t c : e.code) h = (h ^ c) * 1099511628211ull;
+                if (unique[e.kind].insert(h).second && e.kind != 4 && e.kind != 6 && e.kind != 7 && e.kind != 1)
+                    if (const char* dir = getenv("D1_PKG_SCAN_DUMP")) {  // research: the distinct programs
+                        char path[512];
+                        std::snprintf(path, sizeof path, "%s/k%u_%016llx", dir, e.kind, (unsigned long long)h);
+                        if (FILE* f = std::fopen((std::string(path) + ".hdr").c_str(), "wb")) std::fwrite(e.header.data(), 1, e.header.size(), f), std::fclose(f);
+                        if (FILE* f = std::fopen((std::string(path) + ".code").c_str(), "wb")) std::fwrite(e.code.data(), 1, e.code.size(), f), std::fclose(f);
+                    }
+                if (logged++ < 6)
+                    log("pkg scan: kind %u package %04x entry %u: header %zu bytes, code %zu bytes, first %02x%02x%02x%02x",
+                        e.kind, e.package, e.index, e.header.size(), e.code.size(), e.code.size() > 3 ? e.code[0] : 0,
+                        e.code.size() > 3 ? e.code[1] : 0, e.code.size() > 3 ? e.code[2] : 0, e.code.size() > 3 ? e.code[3] : 0);
+            });
+            std::string kinds;
+            for (auto [k, n] : s.headers) kinds += " " + std::to_string(k) + ":" + std::to_string(n) + "/" + std::to_string(unique[k].size());
+            log("pkg scan: %u packages (%u unreadable), %u shaders read (%.1f MiB), %u external, %u bad, %.1f s | headers by kind%s",
+                s.packages, s.bad_packages, s.shaders, double(s.bytes) / 1048576.0, s.external, s.bad,
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), kinds.c_str());
+        }).detach();
+    }
     if (const char* w = getenv("D1_WATCHDOG")) {  // seconds: dump every guest thread, then exit
         std::thread([secs = unsigned(atoi(w))] {
             std::this_thread::sleep_for(std::chrono::seconds(secs));

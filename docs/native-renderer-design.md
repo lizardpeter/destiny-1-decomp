@@ -426,3 +426,25 @@ pipeline library with fast linking, extended dynamic state 3, driver 101.9175.
 Measured headless (lavapipe, Earth Patrol, empty caches): 654 pipelines from 716 libraries (4.6 s, all the
 shader compiling), 654 fast links in 3.5 ms total, 0 skipped draws, frames visually unchanged.
 
+## Every shader in the game, read from the packages
+
+For the first-launch shader compile (CoD-style: everything compiled before play), d1-native reads the
+packages itself (`native/src/package_scan.cpp`, Tiger v24 per docs/tiger-package-format.md): the newest
+patch of each package holds the tables, blocks come from the patch file their entry names, and compressed
+blocks are decoded by the game's own Oodle LZ decoder called in place (`0126c8c0` decoder create with
+caller memory, `0126ca00` decode-some; no thread-local state, so any host thread can call it).
+Research switch `D1_PKG_SCAN=<secs>` (and `D1_PKG_SCAN_DUMP=<dir>`) logs a census.
+
+Measured (headless, all 822 packages, 148 s with blocks already local): shader headers are entry type 32,
+their program type 1 with the same subtype. Distinct programs by subtype: 8 (pixel) 18,305, 9 (vertex)
+8,078, 2 155, 11 65, 12 66, 3 3, 18 2 (the other stages); 4, 6 and 7 are not programs (7 is constant data).
+Every vertex and pixel shader the running game translated in an Earth Patrol run is one of these programs,
+byte for byte (3,226 vertex, 380 pixel; 6 differ, under investigation).
+
+How a stored shader becomes the engine's object (what `parse_shader` reads), measured against the
+running game:
+- pixel: the header is the object; the program address goes in at `+0x08`/`+0x0C` (address >> 8, >> 40).
+- vertex: the header is the object; word `+0x00` is the fetch shader's size (low 23 bits), word `+0x04` its
+  offset in the program payload (it follows the vertex shader directly), the pointer at `+0x08` is fixed up
+  to it; the vertex shader proper (`+0x14`) gets the payload's address like a pixel shader.
+
