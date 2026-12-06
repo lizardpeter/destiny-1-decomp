@@ -15,19 +15,15 @@ int main() {
     Registry registry;
     List a{1}, b{2};
     require(!registry.publish(0, &a));
-    require(!registry.publish(UINT64_MAX, &a));
     require(!registry.publish(0x1000, nullptr));
     require(registry.publish(0x1000, &a));
     require(!registry.publish(0x1000, &b));
-    require(!registry.take(0x1000, 1));
-    require(!registry.take(0x1030, 0));
-    require(!registry.take(0x1030, 65));
-    require(registry.take(0x1030, 1) == &a);
-    require(!registry.take(0x1030, 1));
+    require(!registry.take_record(0x1030));
+    require(registry.take_record(0x1000) == &a);
+    require(!registry.take_record(0x1000));
     require(registry.publish(0x1000, &b));
-    require(registry.take(0x1030, 64) == &b);
+    require(registry.take_record(0x1000) == &b);
     require(registry.publish(0x1000,&a));
-    require(!registry.take(0x1030,0));
     require(registry.take_record(0x1000)==&a);
     require(!registry.take_record(0x1000));
     registry.abandon(&a);
@@ -45,8 +41,8 @@ int main() {
             item.payload = (uint64_t(t) << 32) | i;
             require(registry.publish(rec, &item));
             require(!registry.publish(rec, &a));
-            require(registry.take(Registry::key(rec), 1) == &item);
-            require(!registry.take(Registry::key(rec), 1));
+            require(registry.take_record(rec) == &item);
+            require(!registry.take_record(rec));
             ++completed;
         }
     });

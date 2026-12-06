@@ -363,7 +363,6 @@ static void signal_eop() {
 
 bool native_device_active();
 struct NativeSubmission;
-NativeSubmission* native_device_capture_submit(uint32_t count, uint32_t* const* dcbs, const uint32_t* sizes);
 void native_device_execute_submit(NativeSubmission* batch);
 void gnm_signal_eop() { signal_eop(); }
 
@@ -471,31 +470,6 @@ void native_queue_submit(NativeSubmission* batch,bool flip,int32_t buffer,int64_
     } else gpuq::run(j);
 }
 
-static int32_t submit(uint32_t count, uint32_t* const* dcbs, const uint32_t* dcb_sizes) {
-    if(!native_device_active()) {
-        log("native GPU: submit attempted without an installed native device");
-        std::abort();
-    }
-    native_queue_submit(native_device_capture_submit(count,dcbs,dcb_sizes),false,-1,0);
-    return SCE_OK;
-}
-
-static int32_t sceGnmSubmitCommandBuffers(uint32_t count, uint32_t* const* dcbs, const uint32_t* dcb_sizes,
-                                          uint32_t* const* ccbs, const uint32_t* ccb_sizes) {
-    return submit(count, dcbs, dcb_sizes);
-}
-HLE("sceGnmSubmitCommandBuffers", sceGnmSubmitCommandBuffers)
-static int32_t sceGnmSubmitAndFlipCommandBuffers(uint32_t count, uint32_t* const* dcbs, const uint32_t* dcb_sizes,
-                                                 uint32_t* const* ccbs, const uint32_t* ccb_sizes, uint32_t,
-                                                 uint32_t buf, uint32_t, int64_t arg) {
-    if(!native_device_active()) {
-        log("native GPU: flip attempted without an installed native device");
-        std::abort();
-    }
-    native_queue_submit(native_device_capture_submit(count, dcbs, dcb_sizes),true,int32_t(buf),arg);
-    return SCE_OK;
-}
-HLE("sceGnmSubmitAndFlipCommandBuffers", sceGnmSubmitAndFlipCommandBuffers)
 static int32_t sceGnmSubmitDone() {
     return SCE_OK;
 }

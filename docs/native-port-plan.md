@@ -192,8 +192,11 @@ state) is deleted.
    `cmdlist_end` (`007dcec0`), `device_submit_queued` (`007dd060`), `cmdlist_begin_inherit`
    (`007dd6a0`: restores a render view's saved state, viewport and guard-band float maths included),
    `cmdlist_end_worker` (`007de950`) and `cmdlist_reserve` (`007dea90`) match the original (5,000 cases
-   each, every path; quirks B0010-B0012). Next: the native overrides
-   in `enhanced/`.
+   each, every path; quirks B0010-B0012). Their enhanced overrides (P0023, enhanced/evil/shared/engine/
+   source/engine/gfx/device_context.cpp) attach each context's native list to the engine's
+   command-list record and submit through the engine's own ring; the native record FIFO, the
+   begin/close/drain hooks and the Gnm submit adapter are deleted. Orbit and Earth patrol render as
+   before (lavapipe). Next: the list becomes a Vulkan command buffer recorded at the call (step 3).
    The plan for them: `cmdlist_begin` (`007dcce0`) and `cmdlist_begin_inherit`
    (`007dd6a0`) start a Vulkan command buffer for the context (an inheriting worker list starts in the
    render view's snapshot state); `cmdlist_end` (`007dcec0`) ends it and queues it; `device_submit_queued`

@@ -277,11 +277,6 @@ add_executable(native-staging-pages-test tests/native_staging_pages_test.cpp)
 target_include_directories(native-staging-pages-test PRIVATE gfx)
 add_test(NAME native-staging-pages COMMAND native-staging-pages-test)
 
-add_executable(native-record-fifo-test tests/native_record_fifo_test.cpp)
-target_include_directories(native-record-fifo-test PRIVATE gfx)
-target_link_libraries(native-record-fifo-test PRIVATE Threads::Threads)
-add_test(NAME native-record-fifo COMMAND native-record-fifo-test)
-set_tests_properties(native-record-fifo PROPERTIES TIMEOUT 60)
 
 add_executable(native-mapping-contract-test tests/native_mapping_contract_test.cpp)
 target_include_directories(native-mapping-contract-test PRIVATE src)

@@ -41,10 +41,10 @@
 #include "../gfx/native_texture_constructor.h"
 #include "../gfx/native_small_surface_layout.h"
 #include "native_record_registry.h"
-#include "../gfx/native_record_fifo.h"
 #include "../gfx/native_cbm_contract.h"
 #include "../gfx/native_cbm_pool.h"
 #include "native_submission.h"
+#include "device_lists.h"
 #include "../gfx/native_close_contract.h"
 #include "../gfx/native_resource_identity.h"
 #include "../gfx/native_texture_leases.h"
@@ -1696,12 +1696,6 @@ D1_SYSV void r_compute_copy(uint64_t dev, const uint32_t* src, uint32_t sx, uint
     add(c, d);
 }
 
-using Dev4Fn = D1_SYSV void (*)(uint64_t,uint64_t,uint64_t,uint64_t);
-Dev4Fn o_begin_inherit;
-uint64_t native_begin(uint64_t dev);
-D1_SYSV uint64_t h_begin(uint64_t dev) {
-    return native_begin(dev);
-}
 // A render view's state snapshot (0x7DB900 saves the main context's state into the view at +0xC18
 // as its list ends; worker lists restore it through cmdlist_begin_inherit). The constant buffers
 // bound on the saving context at that moment belong to the snapshot: the view's screen constants
@@ -1724,9 +1718,7 @@ D1_SYSV void h_save_state(uint64_t out, uint64_t dev, uint32_t kind) {
 std::mutex g_inherit_m;
 std::unordered_map<uint64_t, uint64_t> g_inherit_pass;  // (snapshot, frame) -> pass
 uint64_t g_inherit_frame = 0;
-D1_SYSV void h_begin_inherit(uint64_t dev, uint64_t rec, uint64_t a, uint64_t saved) {
-    o_begin_inherit(dev, rec, a, saved);
-    begin_list(dev);
+void list_inherit(uint64_t dev, uint64_t saved) {
     if (const int c = ctx_of_dev(dev); c >= 0)
         if (List* l = g_ctx[c].cur.load()) {
             std::lock_guard lk(g_snap_cb_m);
@@ -1869,168 +1861,10 @@ D1_SYSV void h_cbm_destroy(uint64_t cbm){
     // As with the backing-only mode, the mapped bytes are not recycled
     // during this process; delayed completion writes retain their identity.
 }
-std::mutex g_fifo_m;
-std::unordered_map<uint64_t,std::unique_ptr<ng::NativeRecordFifo>> g_fifos;
-ng::NativeRecordFifo& native_fifo(uint64_t global) {
-    std::lock_guard lock(g_fifo_m);
-    auto& fifo=g_fifos[global];
-    if(!fifo) {
-        const uint32_t head=field<uint32_t>(global,0x2CC),tail=field<uint32_t>(global,0x2C8);
-        if(head!=tail){log("nd: cannot adopt nonempty original ring");std::abort();}
-        fifo=std::make_unique<ng::NativeRecordFifo>(head);
-    }
-    return *fifo;
-}
-void append_record(uint64_t global,uint64_t record,bool ready) {
-    auto mirror=[&](uint32_t sequence) {
-        const uint32_t slot=ng::record_ring_slot(sequence);
-        put_field(global,0x2D0,field<uint32_t>(global,0x2D0)+1);
-        put_field(global,0xC8+uint64_t(slot)*8,record);
-        put_field(global,0xC0,field<uint32_t>(global,0xC0)+1);
-        put_field(record,0x930,slot);
-        __atomic_store_n(reinterpret_cast<uint32_t*>(global+0x2C8),sequence+1,__ATOMIC_RELEASE);
-        put_field(global,0xB4,field<uint32_t>(global,0xB4)^1u);
-    };
-    if(!native_fifo(global).reserve(record,ready,mirror)){
-        log("nd: native record FIFO full or duplicate reservation");std::abort();
-    }
-}
 D1_SYSV void h_record_segment(uint64_t record,uint64_t context,uint32_t kind,uint32_t hint,uint32_t final_flag){
     if(!ng::record_segment(reinterpret_cast<void*>(record),reinterpret_cast<const void*>(context),kind,hint,final_flag)){
         log("nd: native command segment ledger exhausted");std::abort();
     }
-}
-void reset_record(uint64_t record) {
-    // 0x6AC60 initializes the common 24-byte record header.
-    put_field(record,0,uint64_t(0xffffffff80000000ull));
-    put_field(record,8,uint64_t(UINT64_MAX));
-    put_field(record,0x10,uint64_t(0));
-    __atomic_exchange_n(reinterpret_cast<uint32_t*>(record+0x18),0u,__ATOMIC_SEQ_CST);
-    put_field(record,0x1C,uint32_t(0));
-    put_field(record,0x24,uint32_t(0));
-    put_field(record,0x28,uint8_t(0));
-    put_field(record,0x730,uint32_t(0));
-    put_field(record,0x830,uint32_t(0));
-    put_field(record,0x930,uint32_t(0));
-    std::memset(reinterpret_cast<void*>(record+0x30),0,0x604);
-}
-void allocate_record_label(uint64_t record) {
-    using LabelFn=D1_SYSV void(*)(uint64_t,uint64_t);
-    reinterpret_cast<LabelFn>(nr::g_base+0x7EF890)(nr::g_base+0x26E4840,record+0x1C);
-}
-uint64_t native_begin(uint64_t dev) {
-    const uint64_t global=field<uint64_t>(dev,0);
-    const uint32_t index=field<uint32_t>(global,0x2DC);
-    // 32 full 0x938-byte records fit between +0x2E0 and +0x132E0.
-    if(index>=32){log("nd: main record array exhausted");std::abort();}
-    const uint64_t record=global+0x2E0+uint64_t(index)*0x938;
-    put_field(global,0x2DC,index+1);
-    reset_record(record);
-    allocate_record_label(record);
-    begin_list(dev);
-    put_field(dev,0x58,record);
-    using ResetFn=D1_SYSV void(*)(uint64_t,uint32_t);
-    reinterpret_cast<ResetFn>(nr::g_base+0x7DC270)(dev,0);
-    const uint32_t context=field<uint32_t>(global,0xB4);
-    if(context>1){log("nd: invalid native context index");std::abort();}
-    const uint64_t base=dev+uint64_t(context)*0xE60;
-    put_field(dev,0x50,base+0x60);
-    put_field(base,0x225,uint32_t(UINT32_MAX));
-    put_field(base,0x229,uint16_t(UINT16_MAX));
-    put_field(base,0x22B,uint8_t(UINT8_MAX));
-    put_field(base,0x152,uint8_t(UINT8_MAX));
-    put_field(base,0x150,uint16_t(UINT16_MAX));
-    for(uint64_t off=0x130;off<=0x148;off+=8)put_field(base,off,uint64_t(UINT64_MAX));
-    std::memset(reinterpret_cast<void*>(base+0x15A),0xFF,0xC4);
-    put_field(record,0x20,context);
-    using ContextFn=D1_SYSV void(*)(uint64_t,uint64_t);
-    reinterpret_cast<ContextFn>(nr::g_base+0x7EF9C0)(nr::g_base+0x26E4840,dev+0x50);
-    return record;
-}
-D1_SYSV void h_reserve_record(uint64_t dev,uint64_t record) {
-    const uint64_t global=field<uint64_t>(dev,0);
-    put_field(global,0x2D8,nr::eb<uint8_t>(0x18DCC30));
-    reset_record(record);
-    append_record(global,record,false);
-    allocate_record_label(record);
-}
-// 01.33 0x7DD060: retain original compatibility fields, but consume
-// native record identities rather than importing a Gnm submission. The
-// original scheduler lock and cooperative progress helper are still required.
-D1_SYSV bool h_drain(uint64_t dev) {
-    const uint64_t global=field<uint64_t>(dev,0);
-    using LockFn=D1_SYSV void(*)(uint32_t,uint32_t);
-    using HelpFn=D1_SYSV bool(*)();
-    using TickFn=D1_SYSV uint64_t(*)();
-    using FrequencyFn=D1_SYSV int64_t(*)();
-    const auto lock=reinterpret_cast<LockFn>(nr::g_base+0xF2C60);
-    const auto unlock=reinterpret_cast<LockFn>(nr::g_base+0xF2DC0);
-    const auto help=reinterpret_cast<HelpFn>(nr::g_base+0xFB860);
-    const auto ticks=reinterpret_cast<TickFn>(nr::g_base+0x68E80);
-    const auto frequency=reinterpret_cast<FrequencyFn>(nr::g_base+0x68EA0);
-    const bool threaded=field<uint8_t>(global,0x2D8)!=0;
-    const uint32_t lock_id=field<uint32_t>(global,0x2D4);
-    if(threaded)lock(lock_id,0);
-    auto sample_addr=[&](uint32_t slot){return global+0x13310+uint64_t(slot&7)*0x20;};
-    const auto status=native_flip_completion();
-    if(status.arg>=0) {
-        const auto start=uint32_t(field<uint64_t>(global,0x13410))&7;
-        for(uint32_t i=0;i<8;++i) {
-            const auto addr=sample_addr(start+i);
-            if(field<int64_t>(addr,0)!=status.arg)continue;
-            if(!field<uint64_t>(addr,0x10)){
-                put_field(addr,0x10,status.tsc);
-                put_field(addr,0x18,status.queue_count);
-                put_field(addr,0x1C,status.pending_count);
-            }
-            break;
-        }
-    }
-    for(;;){
-        uint64_t record=0;
-        auto mirror=[&](uint32_t head){
-            put_field(global,0xC8+uint64_t(ng::record_ring_slot(head))*8,uint64_t(0));
-            put_field(global,0x2CC,head+1);
-        };
-        record=native_fifo(global).take_ready(mirror);
-        if(!record)break;
-        for(;;){
-            const auto progress=field<uint64_t>(nr::g_base+0x26E4840,0x20);
-            if(ng::progress_ready(__atomic_load_n(reinterpret_cast<uint32_t*>(progress),__ATOMIC_ACQUIRE),
-                                   field<uint32_t>(global,0xBC)))break;
-            if(!help())os::sleep_us(300);
-        }
-        const bool flip=field<uint8_t>(record,0x28)!=0;
-        uint64_t arg=0;
-        if(flip){
-            const uint64_t stamp=ticks();
-            const auto cursor=__atomic_fetch_add(reinterpret_cast<uint64_t*>(global+0x13410),uint64_t(1),__ATOMIC_SEQ_CST);
-            arg=__atomic_fetch_add(reinterpret_cast<uint64_t*>(global+0x13418),uint64_t(1),__ATOMIC_SEQ_CST)+1;
-            const auto addr=sample_addr(uint32_t(cursor));
-            put_field(addr,0,arg);put_field(addr,8,stamp);
-            put_field(addr,0x10,uint64_t(0));put_field(addr,0x18,uint64_t(0));
-            const auto start=uint32_t(field<uint64_t>(global,0x13410))&7;
-            for(uint32_t i=0;i<8;++i){
-                const auto sample=sample_addr(start+i);
-                const uint64_t finished=field<uint64_t>(sample,0x10);
-                const int64_t id=field<int64_t>(sample,0);
-                if(!finished||!ng::flip_sample_newer(id,field<int64_t>(global,0x13420)))continue;
-                if(!field<uint32_t>(global,0x13428))put_field(global,0x13428,uint32_t(1));
-                else {
-                    const auto hz=frequency();
-                    if(hz>0&&double(finished-field<uint64_t>(sample,8))/double(hz)>57.0)
-                        put_field(global,0x13428,uint32_t(0));
-                }
-                put_field(global,0x13430,finished);
-                put_field(global,0x13420,id);
-            }
-            native_flip_rate_hint(field<uint32_t>(global,0x13428));
-        }
-        native_queue_submit(native_device_capture_record(record),flip,
-                            int32_t(field<uint32_t>(global,0xB0)),int64_t(arg));
-    }
-    if(threaded)unlock(lock_id,0);
-    return true;
 }
 // Source-defined close for ordinary and worker command lists. The engine
 // still owns its ordered ring and its progress labels, but native work does
@@ -2061,62 +1895,21 @@ void record(List* l) {
     l->recorded = ng::record_list(items, l->handle);
     for (const auto& v : saved) std::memcpy(v.draw->cb, v.cb, sizeof v.cb);
 }
-void native_close(uint64_t dev,uint32_t kind,bool worker) {
-    const int c=ctx_of_dev(dev);
-    const uint64_t global=field<uint64_t>(dev,0),gfx=field<uint64_t>(dev,0x50),rec=field<uint64_t>(dev,0x58);
-    if(c<0||!global||!gfx||!rec) {
+void list_close(uint64_t dev, uint64_t rec) {
+    const int c = ctx_of_dev(dev);
+    if (c < 0 || !rec) {
         log("nd: invalid native close context");
         std::abort();
     }
-    List* list=list_of(c);
-    const uint64_t label_state=nr::g_base+0x26E4840;
-    const uint32_t label_index=field<uint32_t>(rec,0x1C);
-    const auto plan=ng::close_plan(kind,nr::eb<uint8_t>(0x26DF291),worker);
-    // 0x7EF3A0 updates the engine's dependency label and invokes the
-    // already-native EOP callback before the record is made ready.
-    using CloseLabel=D1_SYSV void(*)(uint64_t,uint32_t,uint32_t,uint64_t,uint64_t);
-    reinterpret_cast<CloseLabel>(nr::g_base+0x7EF3A0)(label_state,plan.label_flag,label_index,rec,gfx);
-    uint32_t completed=0,previous=0;
-    if(worker) {
-        previous=field<uint32_t>(global,0xBC);
-        completed=field<uint32_t>(field<uint64_t>(label_state,0x20),0);
-    }
-    if(plan.update_progress) {
-        put_field(global,0xBC,field<uint32_t>(global,0xB8));
-        put_field(global,0xB8,field<uint32_t>(field<uint64_t>(label_state,0),uint64_t(label_index)*8));
-    }
-    // Preserve actual ranges for remaining engine readers. No synthetic
-    // command extent is required for native queue publication.
-    h_record_segment(rec,gfx,plan.segment_kind,plan.segment_hint,1);
-    put_field(gfx,0,field<uint64_t>(gfx,0x10));
-    put_field(gfx,0x80,field<uint64_t>(gfx,0x90));
-    if(!worker)put_field(rec,0x28,uint8_t(plan.flip));
+    List* list = list_of(c);
     record(list);
-    // All close-time events are captured now. Publish before either the
-    // already-enqueued worker record or the main ring entry becomes ready.
-    if(!g_records.publish(rec,list)) {
-        log("nd: native close record reused before submission (%#llx)",(unsigned long long)rec);
+    // All close-time events are captured now (the end label included). Attached before the record is
+    // marked ready, so the submit always finds it.
+    if (!g_records.publish(rec, list)) {
+        log("nd: native close record reused before submission (%#llx)", (unsigned long long)rec);
         std::abort();
     }
-    clear_current(dev,list);
-    auto ready=[&]{__atomic_exchange_n(reinterpret_cast<uint32_t*>(rec+0x18),1u,__ATOMIC_SEQ_CST);};
-    if(plan.append_ring){ready();append_record(global,rec,true);}
-    else {
-        if(!native_fifo(global).publish(rec,ready)){
-            log("nd: worker closed without a native FIFO reservation");std::abort();
-        }
-    }
-    put_field(dev,0x50,uint64_t(0));
-    put_field(dev,0x58,uint64_t(0));
-    // Worker records were enqueued by 0x7DEA90 before recording started.
-    if(worker&&ng::worker_should_submit(completed,previous,nr::eb<uint8_t>(0x18DCC30)))
-        h_drain(dev);
-}
-D1_SYSV void h_end(uint64_t dev, uint64_t, uint64_t kind) {
-    native_close(dev,uint32_t(kind),false);
-}
-D1_SYSV void h_end_submit(uint64_t dev) {
-    native_close(dev,0,true);
+    clear_current(dev, list);
 }
 
 D1_SYSV uint64_t s_noop() { return 0; }
@@ -2336,16 +2129,10 @@ bool install() {
     rep(0xF8F3A0, reinterpret_cast<const void*>(&s_dma));
     rep(0xF8B500, reinterpret_cast<const void*>(&s_set_cbs));
     rep(0x7DB810,reinterpret_cast<const void*>(&h_record_segment));
-    rep(0x7DCCE0,reinterpret_cast<const void*>(&h_begin));
-    ok &= hook(0x7DD6A0, &h_begin_inherit, o_begin_inherit, "cmdlist_begin_inherit");
     ok &= hook(0x7DB900, &h_save_state, o_save_state, "cmdlist_save_state");
     ok &= hook(0x7DFD10, &h_set_targets, o_set_targets, "set_render_targets");
     ok &= hook(0x7E0240, &h_bind_single_rt, o_bind_single_rt, "bind_single_rt");
     ok &= hook(0x7E0430, &h_restore_targets, o_restore_targets, "restore_viewport_and_targets");
-    rep(0x7DCEC0,reinterpret_cast<const void*>(&h_end));
-    rep(0x7DE950,reinterpret_cast<const void*>(&h_end_submit));
-    rep(0x7DD060,reinterpret_cast<const void*>(&h_drain));
-    rep(0x7DEA90,reinterpret_cast<const void*>(&h_reserve_record));
     rep(0x7EF7D0,reinterpret_cast<const void*>(&h_cbm_init));
     {
         rep(0x7EF180,reinterpret_cast<const void*>(&h_cbm_wait));
@@ -2761,13 +2548,9 @@ static NativeSubmission* capture_native_list(nd::List* submitted) {
 NativeSubmission* native_device_capture_record(uint64_t record) {
     return capture_native_list(nd::g_records.take_record(record));
 }
-NativeSubmission* native_device_capture_submit(uint32_t count, uint32_t* const* dcbs, const uint32_t* sizes) {
-    const uint64_t array=uint64_t(dcbs);
-    auto* list=count<=64 && array>0x30
-        ? nd::g_records.take_record(array-0x30) : nd::g_records.take(array,count);
-    if(!list)log("nd: unknown retail submission record %#llx (%u segments)",(unsigned long long)array,count);
-    return capture_native_list(list);
-}
+void device_list_begin(uint64_t device) { nd::begin_list(device); }
+void device_list_inherit(uint64_t device, uint64_t saved) { nd::list_inherit(device, saved); }
+void device_list_close(uint64_t device, uint64_t record) { nd::list_close(device, record); }
 void native_device_execute_submit(NativeSubmission* batch) {
     if (!batch) return;
     std::unique_ptr<NativeSubmission> owned(batch);
