@@ -37,6 +37,19 @@ FetchContent_GetProperties(vulkan_headers)
 if(NOT vulkan_headers_POPULATED)
   FetchContent_Populate(vulkan_headers)
 endif()
+# zstd (BSD): the shader cache on disk is compressed (translated SPIR-V shrinks several times).
+set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_STATIC ON CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(ZSTD_LEGACY_SUPPORT OFF CACHE BOOL "" FORCE)
+set(ZSTD_MULTITHREAD_SUPPORT OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(zstd
+  GIT_REPOSITORY https://github.com/facebook/zstd.git
+  GIT_TAG v1.5.6
+  GIT_SHALLOW TRUE
+  SOURCE_SUBDIR build/cmake)
+FetchContent_MakeAvailable(zstd)
 add_library(d1_gfx STATIC
   gfx/gcn_decode.cpp
   gfx/spirv.cpp
@@ -46,6 +59,8 @@ add_library(d1_gfx STATIC
   gfx/nrender.cpp
   gfx/vk/vk_context.cpp)
 target_include_directories(d1_gfx PUBLIC gfx ${vulkan_headers_SOURCE_DIR}/include)
+target_include_directories(d1_gfx PRIVATE ${zstd_SOURCE_DIR}/lib)
+target_link_libraries(d1_gfx PRIVATE libzstd_static)
 if(NOT WIN32)
   target_link_libraries(d1_gfx PUBLIC ${CMAKE_DL_LIBS})
 endif()
@@ -139,6 +154,10 @@ add_test(NAME native-record-registry COMMAND native-record-registry-test)
 add_executable(frame-time-contract-test tests/frame_time_contract_test.cpp)
 target_include_directories(frame-time-contract-test PRIVATE src)
 add_test(NAME frame-time-contract COMMAND frame-time-contract-test)
+
+add_executable(shader-cache-test tests/shader_cache_test.cpp gfx/translate.cpp gfx/spirv.cpp gfx/gcn_decode.cpp)
+target_include_directories(shader-cache-test PRIVATE gfx)
+add_test(NAME shader-cache COMMAND shader-cache-test)
 
 add_executable(native-ranges-test tests/native_ranges_test.cpp)
 target_include_directories(native-ranges-test PRIVATE src)

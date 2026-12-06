@@ -92,7 +92,7 @@ present
 
 | Engine object | Native object | Notes |
 |---|---|---|
-| shader object (VS / PS) | `VkShaderModule` (translated, cached on disk by code hash) | The vertex shader is keyed with its fetch shader. Variants by bound texture dimensions. |
+| shader object (VS / PS) | `VkShaderModule` (translated on a compile thread, cached on disk by content: `<pipeline cache>.shaders`) | The vertex shader is keyed with its fetch shader. Variants by bound texture dimensions. |
 | VS + PS + vertex decl + blend / depth / raster / stencil index + target formats + primitive | `VkPipeline` (cached; pipeline cache on disk) | ~400 per frame in-world. Built on compile threads, never on a draw thread; known combinations are queued at load. |
 | texture `T#` (pointer to a stable engine object) | `VkImage` + view | Detiled on first use; refreshed when the engine streams new data in. |
 | render target / depth target | `VkImage` (render target + sampled) | Same memory is aliased by the engine. Keyed by (address, format, size), so aliasing creates a separate image only when the description differs. |
@@ -372,7 +372,38 @@ Measured headless (lavapipe, 2 cores, 1 compile thread), Earth Patrol (activity 
 | empty shader cache | 0 | 137,333, then flat |
 | recorded specs (669) | 0 | 141,500, almost all in the first in-world minutes (one software-rendered compile thread); flat afterwards, a handful per new pipeline |
 
-Shader translation stays on the draw thread for now: about 0.4 ms a shader here, and the frames that translate
-hundreds at once are all in loading and menu states (`prepare_for_orbit`, `initial_slice_set_loading`,
-`investment_signin`). In the user's in-world hitches it was ~10 shaders a frame.
+## Shaders never translate on a draw thread, and are translated once
+
+- **Draw threads only ask.** A draw whose pipeline key is not in the memo gets a *request* (`request_pipeline`):
+  a placeholder `Pipeline` put in the memo at once, and a `ResolveJob` (a copy of the draw and its target
+  formats) for the compile threads. A compile thread checks the shader objects are still the ones the draw saw,
+  translates what is missing and queues the build (`resolve`); the request then forwards to the real pipeline.
+  Draw threads take only `memo_m`, never `pipe_m`, so a translation or a load-time warm-up never holds them.
+- **Shader cache on disk** (`data\shader_cache\native_pipelines.bin.shaders`): every translation, keyed by
+  content only (code hash, the VS it links with, texture dimensions and kinds of the slots the code uses,
+  integer and scaled vertex inputs), with the code's own texture-slot mask, so a shader's first lookup in a new
+  run already has the key it was saved under. A save appends one zstd frame (zstd 1.5.6, BSD, fetched at
+  configure time); a frame cut short by a crash is dropped and the file rewritten. The file starts with the
+  translator's build id (compile times of `translate.cpp`, `spirv.cpp`, `gcn_decode.cpp`): another build's
+  file is translated again from scratch. `shader-cache-test` checks the record format and the fetch shader end.
+- **Fetch shaders are hashed by their instructions only.** The size field before a vertex shader's fetch shader
+  counts whole allocation units; after its last instruction (`s_setpc_b64` back to the vertex shader) is padding
+  the engine never writes, which differs from run to run (garbage in one run, zeros in the next). Hashing it
+  gave the same vertex shader a new identity every run *and within a run*, so 4,419 of 4,704 vertex shader
+  hashes differed between two runs: the shader cache could not hit, and recorded pipeline specs (which name
+  the VS by hash) never warmed those pipelines. `parse_shader` now ends the fetch shader at its `s_setpc_b64`.
+
+Measured headless, Earth Patrol, 15-minute runs (the log's `shaders:` line):
+
+| run | translated | from the cache | cache file |
+|---|---|---|---|
+| before the fetch shader fix, empty cache | 5,682 | 0 | 22 MB |
+| same, second run | 2,285 | 3,147 | 30 MB, growing every run |
+| after the fix, empty cache | 3,978 | 0 | 15 MB (125 MB uncompressed) |
+| after the fix, second run | 0 | 3,724 | 15 MB |
+
+A cached shader costs about 0.1 ms (decompressed once at start-up, then module creation) against about 0.4 ms
+to translate. The draws still skipped on these runs are pipeline builds: lavapipe builds one in about 150 ms on
+the single compile thread and keeps no pipeline cache (its `native_pipelines.bin` is 32 bytes). On a GPU
+driver the pipeline cache from the last run makes these builds cheap.
 

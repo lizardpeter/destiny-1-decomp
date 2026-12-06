@@ -9,6 +9,7 @@
 #include <cstring>
 #include <map>
 #include <set>
+#include <type_traits>
 
 #include "gcn.h"
 #include "spirv.h"
@@ -1316,6 +1317,10 @@ void Translator::run() {
 
 }  // namespace
 
+std::string translator_build_id() {
+    return std::string(__DATE__ " " __TIME__) + "|" + decode_build_stamp() + "|" + spv::build_stamp();
+}
+
 Result translate(const ShaderDesc& d) {
     Result r;
     Translator t(d, r);
@@ -1395,5 +1400,75 @@ std::vector<uint32_t> rect_list_gs(uint32_t param_exports) {
     m.execution_mode(fn, ExecutionMode(26), {4});          // OutputVertices
     m.execution_mode(fn, ExecutionMode(0), {1});           // Invocations
     return m.binary();
+}
+
+namespace {
+struct Out {
+    std::vector<uint8_t> b;
+    template <class T> void pod(const T& v) {
+        const auto* p = reinterpret_cast<const uint8_t*>(&v);
+        b.insert(b.end(), p, p + sizeof v);
+    }
+    template <class T> void vec(const std::vector<T>& v) {
+        pod(uint32_t(v.size()));
+        const auto* p = reinterpret_cast<const uint8_t*>(v.data());
+        b.insert(b.end(), p, p + v.size() * sizeof(T));
+    }
+};
+struct In {
+    const uint8_t* p;
+    size_t n;
+    bool ok = true;
+    template <class T> void pod(T& v) {
+        if (!ok || n < sizeof v) { ok = false; return; }
+        std::memcpy(&v, p, sizeof v), p += sizeof v, n -= sizeof v;
+    }
+    template <class T> void vec(std::vector<T>& v) {
+        uint32_t c = 0;
+        pod(c);
+        if (!ok || c > n / sizeof(T)) { ok = false; return; }
+        v.resize(c);
+        std::memcpy(v.data(), p, c * sizeof(T)), p += c * sizeof(T), n -= c * sizeof(T);
+    }
+};
+static_assert(std::is_trivially_copyable_v<Binding> && std::is_trivially_copyable_v<VertexAttrib>);
+constexpr uint32_t kResultFormat = 1;  // bump when Result changes
+}  // namespace
+
+std::vector<uint8_t> write_result(const Result& r) {
+    Out o;
+    o.pod(kResultFormat);
+    o.vec(r.spirv), o.vec(r.bindings), o.vec(r.attribs);
+    o.pod(r.tex_mask), o.pod(r.samp_mask), o.pod(r.cb_mask), o.pod(r.param_exports), o.pod(r.ps_inputs);
+    o.pod(r.ps_flat_inputs), o.pod(r.color_outputs);
+    o.pod(uint8_t(r.writes_depth | r.discards << 1 | r.uses_branches << 2));
+    o.pod(r.sampler_textures);
+    o.pod(uint32_t(r.problems.size()));
+    for (const auto& pr : r.problems) o.vec(std::vector<char>(pr.begin(), pr.end()));
+    return std::move(o.b);
+}
+
+bool read_result(const uint8_t* p, size_t n, Result& r) {
+    In in{p, n};
+    uint32_t fmt = 0;
+    in.pod(fmt);
+    if (fmt != kResultFormat) return false;
+    in.vec(r.spirv), in.vec(r.bindings), in.vec(r.attribs);
+    in.pod(r.tex_mask), in.pod(r.samp_mask), in.pod(r.cb_mask), in.pod(r.param_exports), in.pod(r.ps_inputs);
+    in.pod(r.ps_flat_inputs), in.pod(r.color_outputs);
+    uint8_t flags = 0;
+    in.pod(flags);
+    r.writes_depth = flags & 1, r.discards = flags & 2, r.uses_branches = flags & 4;
+    in.pod(r.sampler_textures);
+    uint32_t np = 0;
+    in.pod(np);
+    if (!in.ok || np > 1024) return false;
+    r.problems.clear();
+    for (uint32_t i = 0; i < np && in.ok; ++i) {
+        std::vector<char> c;
+        in.vec(c);
+        r.problems.emplace_back(c.begin(), c.end());
+    }
+    return in.ok && in.n == 0;
 }
 }  // namespace d1::gcn

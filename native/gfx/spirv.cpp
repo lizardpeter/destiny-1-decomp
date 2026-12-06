@@ -236,4 +236,6 @@ std::vector<uint32_t> Module::binary() const {
     return out;
 }
 
+// (part of the shader cache key: cached translations are dropped when the translator is rebuilt)
+const char* build_stamp() { return __DATE__ " " __TIME__; }
 }  // namespace d1::spv

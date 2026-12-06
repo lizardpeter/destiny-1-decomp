@@ -25,6 +25,10 @@
 #include <string>
 #include <vector>
 
+namespace d1::spv {
+const char* build_stamp();
+}
+
 namespace d1::gcn {
 
 constexpr uint32_t kBindlessImageBindings = 12;
@@ -109,6 +113,15 @@ struct Result {
 };
 
 Result translate(const ShaderDesc& d);
+
+// Identifies this build of the translator (its three sources' compile times): the shader cache on
+// disk is only used by the build that wrote it.
+std::string translator_build_id();
+const char* decode_build_stamp();
+
+// A translation as bytes (the shader cache on disk), and back. read() fails on anything malformed.
+std::vector<uint8_t> write_result(const Result& r);
+bool read_result(const uint8_t* p, size_t n, Result& r);
 
 }  // namespace d1::gcn
 

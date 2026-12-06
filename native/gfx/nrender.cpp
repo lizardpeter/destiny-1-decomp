@@ -10,7 +10,9 @@
 // while); render targets are our own images keyed by (address, format, size), and a T# that
 // points at one samples it directly. Device memory for images is suballocated from large
 // blocks. Flips blit the video-out target into the window's swapchain.
+#include <zstd.h>
 #include "nrender.h"
+#include "gcn.h"
 #include "native_memory_policy.h"
 #include "native_staging_pages.h"
 #include "native_resource_identity.h"
@@ -129,6 +131,13 @@ GnmShader parse_shader(const uint8_t* obj, bool vs) {
         std::memcpy(&f, obj + 8, 8);
         s.fetch = reinterpret_cast<const uint8_t*>(f);
         if (!s.fetch_size) s.fetch = nullptr;
+        // The size field counts whole allocation units: past the fetch shader's last instruction
+        // (s_setpc_b64 back to the vertex shader) is padding the engine never wrote, which differs
+        // from run to run. The fetch shader is its instructions only (also what the shader cache hashes).
+        if (s.fetch) {
+            const gcn::Program fp = gcn::decode(s.fetch, s.fetch_size);
+            if (fp.ended && !fp.insts.empty()) s.fetch_size = fp.insts.back().pc + fp.insts.back().size;
+        }
     } else {
         for (uint32_t k = 0; k < counts[0]; ++k, p += 2) s.semantics.push_back(uint16_t(p[0] | p[1] << 8));
     }
@@ -474,6 +483,10 @@ struct Pipeline {
     std::atomic<uint8_t> status{Pending};
     VkPipeline pipeline = VK_NULL_HANDLE;
     bool ready() const { return status.load(std::memory_order_acquire) == Ready; }
+    // A draw thread's request (request_pipeline): the pipeline it resolved to, once a compile thread
+    // has translated its shaders and queued it. Null on real pipelines.
+    std::atomic<Pipeline*> forward{nullptr};
+    bool request = false;
     Shader* vs = nullptr;
     Shader* ps = nullptr;
     uint16_t vertex_slots=0,instance_slots=0,range_slots=0;
@@ -1328,6 +1341,21 @@ struct Renderer {
         uint8_t depth_stencil = 0, tex_dk[2][16] = {}, pad[9] = {};
     };
     static_assert(sizeof(DiskPipeSpec) == 264, "no implicit padding: specs are hashed and stored as bytes");
+    // Translated shaders on disk (<pipeline cache>.shaders): key -> where its Result is in shader_disk.
+    // Written by this translator build only; new translations are appended when the caches are saved.
+    std::vector<uint8_t> shader_disk;
+    std::unordered_map<uint64_t, std::pair<size_t, uint32_t>> shader_disk_index;
+    // the texture slots each shader's code uses (a property of the code): known before its first draw,
+    // so the first lookup already has the canonical key the cache was written under
+    std::unordered_map<uint64_t, uint16_t> shader_disk_masks;
+    std::vector<uint8_t> shader_disk_new;  // records not yet on disk
+    bool shader_disk_fresh = false;        // the file must be started over (missing or another build's)
+    uint64_t shader_disk_hits = 0;
+    // translations the cache could not supply: looked up under another key than it was saved under /
+    // a variant of known code / code not in the cache / not cacheable (no content hash)
+    uint64_t shader_miss_key = 0, shader_miss_variant = 0, shader_miss_code = 0, shader_miss_uncacheable = 0;
+    void load_shader_disk();
+    static std::string shader_disk_id() { return "D1SHADERS3\n" + gcn::translator_build_id() + "\n"; }
     std::vector<DiskPipeSpec> pipe_specs;
     std::vector<uint8_t> spec_warmed;
     std::unordered_set<uint64_t> pipe_spec_hashes;
@@ -1406,7 +1434,6 @@ struct Renderer {
         if (told.insert(int(f)).second) log("native renderer: vertex format %d (data format %u, number format %u) is NOT supported by this GPU", int(f), dfmt, nfmt);
         return f;
     }
-    Pipeline* pipeline(const Draw& dr, Image* const* colors, Image* depth);
     Pipeline* pipeline_resolve(const Draw& dr, Image* const* colors, Image* depth);
     void begin_pass(Image* const* colors, Image* depth, bool secondaries = false);
     // parallel recording of runs of plain draws (secondary command buffers, worker threads)
@@ -1463,6 +1490,13 @@ struct Renderer {
     // Pipeline compiles run on their own threads, never on a thread that records draws or holds pipe_m:
     // a draw whose pipeline is still compiling is skipped until it is ready (st.waiting_pipeline).
     struct PipelineJob;
+    struct ResolveJob;
+    std::mutex memo_m;  // pipe_memo (draw threads take only this one, never pipe_m)
+    std::deque<std::unique_ptr<ResolveJob>> resolve_queue;
+    std::vector<std::unique_ptr<Pipeline>> requests;  // (owned here; memo and thread-local memos point at them)
+    Pipeline* request_pipeline(const Draw& dr, Image* const* colors, Image* depth, uint64_t key);
+    void resolve(ResolveJob& j);
+    void memo_put(uint64_t key, Pipeline* p);
     std::mutex compile_m;
     std::condition_variable compile_cv;
     std::deque<std::unique_ptr<PipelineJob>> compile_queue;
@@ -1721,6 +1755,7 @@ bool Renderer::init(const Options& o) {
         }
         if (!data.empty()) log("native renderer: pipeline cache %.1f MiB from the last run", double(data.size()) / 1048576.0);
         load_pipeline_specs();
+        load_shader_disk();
         start_compile_threads();
     }
 
@@ -3493,6 +3528,7 @@ void Renderer::warm_shader_specs(const uint8_t* obj, bool vs, uint64_t res) {
         if (!p) spec_warmed[i] = 0;
         if (p) {
             const uint64_t pk = pipe_key(d, c_ptrs, d_ptr);
+            std::lock_guard mk(memo_m);
             const size_t mask = pipe_memo.size() - 1;
             for (size_t pr = 0; pr < 4; ++pr) {
                 PipeMemo& me = pipe_memo[(pk + pr) & mask];
@@ -3500,6 +3536,66 @@ void Renderer::warm_shader_specs(const uint8_t* obj, bool vs, uint64_t res) {
             }
         }
     }
+}
+
+void Renderer::load_shader_disk() {
+    shader_disk_fresh = true;
+    if (!opt.pipeline_cache) return;
+    FILE* f = std::fopen((std::string(opt.pipeline_cache) + ".shaders").c_str(), "rb");
+    if (!f) return;
+    std::fseek(f, 0, SEEK_END);
+    const long n = std::ftell(f);
+    std::fseek(f, 0, SEEK_SET);
+    if (n > 0) {
+        shader_disk.resize(size_t(n));
+        if (std::fread(shader_disk.data(), 1, shader_disk.size(), f) != shader_disk.size()) shader_disk.clear();
+    }
+    std::fclose(f);
+    const std::string id = shader_disk_id();
+    if (shader_disk.size() < id.size() || std::memcmp(shader_disk.data(), id.data(), id.size()) != 0) {
+        if (!shader_disk.empty()) log("native renderer: shader cache is from another build, translating again");
+        shader_disk.clear();
+        return;  // (started over at the first save)
+    }
+    // the frames, decompressed back to back
+    const size_t file_size = shader_disk.size();
+    std::vector<uint8_t> raw;
+    bool torn = false;
+    {
+        ZSTD_DStream* zs = ZSTD_createDStream();
+        ZSTD_initDStream(zs);
+        ZSTD_inBuffer in{shader_disk.data() + id.size(), shader_disk.size() - id.size(), 0};
+        std::vector<uint8_t> chunk(ZSTD_DStreamOutSize());
+        size_t last = 1;
+        while (in.pos < in.size) {
+            ZSTD_outBuffer out{chunk.data(), chunk.size(), 0};
+            last = ZSTD_decompressStream(zs, &out, &in);
+            if (ZSTD_isError(last)) { torn = true; break; }
+            raw.insert(raw.end(), chunk.data(), chunk.data() + out.pos);
+        }
+        if (last != 0) torn = true;  // (a frame cut short)
+        ZSTD_freeDStream(zs);
+    }
+    shader_disk = std::move(raw);
+    size_t at = 0;
+    while (shader_disk.size() - at >= 24) {
+        uint64_t k, code;
+        uint16_t mask;
+        uint32_t len;
+        std::memcpy(&k, shader_disk.data() + at, 8);
+        std::memcpy(&code, shader_disk.data() + at + 8, 8);
+        std::memcpy(&mask, shader_disk.data() + at + 16, 2);
+        std::memcpy(&len, shader_disk.data() + at + 20, 4);
+        if (shader_disk.size() - at - 24 < len) break;  // (cut short)
+        shader_disk_index[k] = {at + 24, len};
+        shader_disk_masks[code] = mask;
+        at += 24 + len;
+    }
+    shader_disk_fresh = torn || at != shader_disk.size();
+    if (shader_disk_fresh)  // the end was cut short (a crash while saving): written again whole at the next save
+        shader_disk_new.assign(shader_disk.begin(), shader_disk.begin() + ptrdiff_t(at));
+    log("native renderer: shader cache %.1f MiB on disk, %.1f MiB, %zu translations%s", double(file_size) / 1048576.0,
+        double(shader_disk.size()) / 1048576.0, shader_disk_index.size(), shader_disk_fresh ? " (cut short: rewritten)" : "");
 }
 
 void Renderer::load_pipeline_specs() {
@@ -3544,7 +3640,10 @@ Shader* Renderer::shader(const Draw& dr, bool vs, const gcn::TexDim* dims, const
     uint8_t masked_kinds[16] = {};
     for (int i = 0; i < 16; ++i) masked_dims[i] = dims[i], masked_kinds[i] = kinds[i];
     {
-        const uint64_t m64 = shader_tex_mask64(obj, vs, res);
+        uint64_t m64 = shader_tex_mask64(obj, vs, res);
+        if (auto mit = shader_disk_masks.find(mix(native_id, vs)); mit != shader_disk_masks.end())
+            for (int i = m64 = 0; i < 16; ++i)
+                if (mit->second >> i & 1) m64 |= 0xFull << (i * 4);
         for (int i = 0; i < 16; ++i) {
             if (!((m64 >> (i * 4)) & 0xF)) {
                 masked_dims[i] = gcn::TexDim::Tex2D;
@@ -3587,9 +3686,20 @@ Shader* Renderer::shader(const Draw& dr, bool vs, const gcn::TexDim* dims, const
             if (FILE* f = std::fopen(path, "wb")) std::fwrite(g.fetch, 1, g.fetch_size, f), std::fclose(f);
         }
     }
+    // the cache key holds only content (code hashes, variant): it is the same in every run
+    const bool cacheable = code_hash && (vs || vs_hash);
+    bool from_disk = false, translated_now = false;
+    const bool code_known = shader_disk_masks.count(mix(native_id, vs)) != 0;
     if (g.code && g.code_size) {
         const auto t0 = std::chrono::steady_clock::now();
-        sh->res = gcn::translate(d);
+        if (auto dit = cacheable ? shader_disk_index.find(key) : shader_disk_index.end();
+            dit != shader_disk_index.end() && dit->second.first != SIZE_MAX)
+            from_disk = gcn::read_result(shader_disk.data() + dit->second.first, dit->second.second, sh->res);
+        if (from_disk) ++shader_disk_hits;
+        else {
+            sh->res = gcn::translate(d);
+            translated_now = true;
+        }
         if (const char* dir = std::getenv("D1_NG_DUMP_SPV")) {  // every translated shader, for spirv-val
             static int n = 0;
             char path[512];
@@ -3629,6 +3739,24 @@ Shader* Renderer::shader(const Draw& dr, bool vs, const gcn::TexDim* dims, const
     canon_key = mix(mix(canon_key, hash_bytes(masked_kinds, 16)), uint64_t(uint_in) | uint64_t(sint_in) << 32);
     if (scaled_in) canon_key = mix(canon_key, scaled_in);
     if (!vs) canon_key = mix(canon_key, link_id);
+    if (translated_now) {
+        if (!cacheable) ++shader_miss_uncacheable;
+        else if (auto di = shader_disk_index.find(canon_key); di != shader_disk_index.end() && di->second.first != SIZE_MAX) ++shader_miss_key;
+        else if (code_known) ++shader_miss_variant;
+        else ++shader_miss_code;
+    }
+    if (translated_now && cacheable && out->ok && opt.pipeline_cache && !shader_disk_index.count(canon_key)) {
+        // record: canonical key, code key, the code's texture slots, size, Result
+        struct { uint64_t key, code; uint16_t mask, pad; uint32_t n; } h{canon_key, mix(native_id, vs), actual_tmask, 0, 0};
+        const std::vector<uint8_t> b = gcn::write_result(out->res);
+        h.n = uint32_t(b.size());
+        static_assert(sizeof h == 24);
+        const auto* hp = reinterpret_cast<const uint8_t*>(&h);
+        shader_disk_new.insert(shader_disk_new.end(), hp, hp + sizeof h);
+        shader_disk_new.insert(shader_disk_new.end(), b.begin(), b.end());
+        shader_disk_index[canon_key] = {SIZE_MAX, 0};  // (written once per run)
+        shader_disk_masks[mix(native_id, vs)] = actual_tmask;
+    }
     auto [cit, inserted] = shaders.try_emplace(canon_key, std::move(sh));
     if (!inserted && sh && sh->module) vkDestroyShaderModule(ctx.device, sh->module, nullptr);
     return cit->second.get();
@@ -3668,26 +3796,94 @@ uint64_t Renderer::pipe_key(const Draw& dr,uint64_t color_signature,uint64_t dep
     return mix(mix(k,color_signature),depth_signature);
 }
 
-Pipeline* Renderer::pipeline(const Draw& dr, Image* const* colors, Image* depth) {
+void Renderer::memo_put(uint64_t k, Pipeline* p) {  // (memo_m held)
     const size_t mask = pipe_memo.size() - 1;
-    uint64_t k = pipe_key(dr, colors, depth);
-    for (size_t pr = 0; pr < 4; ++pr) {
-        PipeMemo& e = pipe_memo[(k + pr) & mask];
-        if (e.key == k && e.p) return ++st.memo_hits, e.p;
-        if (!e.p) break;
-    }
-    // Never warm unrelated pipelines on a draw miss. The loader handles
-    // speculative warmup; the foreground builds only the pipeline requested.
-    const uint64_t prev_pipes = st.pipelines;
-    Pipeline* p = pipeline_resolve(dr, colors, depth);
-    k = pipe_key(dr, colors, depth);  // recompute after shader_tex_mask64 is populated
-    if (st.pipelines == prev_pipes && p) ++st.memo_hits;
-    else ++st.memo_misses;
     for (size_t pr = 0; pr < 4; ++pr) {
         PipeMemo& e = pipe_memo[(k + pr) & mask];
         if (!e.p || e.key == k || pr == 3) { e = {k, 1, p}; break; }
     }
-    return p;
+}
+
+// What a draw thread asks for: the pipeline if one is known for this key, otherwise a request that a
+// compile thread resolves (shader translation, then the build). Never translates or builds here.
+struct Renderer::ResolveJob {
+    Draw d;
+    VkFormat color_fmt[8]{};
+    VkFormat depth_fmt = VK_FORMAT_UNDEFINED;
+    bool depth_stencil = false;
+    uint64_t key = 0;
+    Pipeline* request = nullptr;
+};
+
+Pipeline* Renderer::request_pipeline(const Draw& dr, Image* const* colors, Image* depth, uint64_t k) {
+    const size_t mask = pipe_memo.size() - 1;
+    std::unique_ptr<ResolveJob> job;
+    Pipeline* req = nullptr;
+    {
+        std::lock_guard lk(memo_m);
+        for (size_t pr = 0; pr < 4; ++pr) {
+            PipeMemo& e = pipe_memo[(k + pr) & mask];
+            if (e.key == k && e.p) return ++st.memo_hits, e.p;
+            if (!e.p) break;
+        }
+        ++st.memo_misses;
+        requests.push_back(std::make_unique<Pipeline>());
+        req = requests.back().get();
+        req->request = true;
+        memo_put(k, req);
+        job = std::make_unique<ResolveJob>();
+    }
+    job->d = dr;
+    for (int i = 0; i < 8; ++i) job->color_fmt[i] = colors && colors[i] ? colors[i]->format : VK_FORMAT_UNDEFINED;
+    if (depth) job->depth_fmt = depth->format, job->depth_stencil = depth->stencil;
+    job->key = k;
+    job->request = req;
+    {
+        std::lock_guard lk(compile_m);
+        resolve_queue.push_back(std::move(job));
+    }
+    compile_cv.notify_one();
+    return req;
+}
+
+// On a compile thread: translate what the draw needs and queue its pipeline.
+void Renderer::resolve(ResolveJob& j) {
+    Image c_imgs[8]{}, d_img{};
+    Image* c_ptrs[8]{};
+    for (int k = 0; k < 8; ++k)
+        if (j.color_fmt[k]) c_imgs[k].format = j.color_fmt[k], c_ptrs[k] = &c_imgs[k];
+    Image* d_ptr = nullptr;
+    if (j.depth_fmt) {
+        d_img.format = j.depth_fmt, d_img.depth = true, d_img.stencil = j.depth_stencil;
+        d_ptr = &d_img;
+    }
+    Pipeline* p = nullptr;
+    {
+        std::lock_guard lk(pipe_m);
+        // the shader objects must still be the ones the draw saw (the engine may have reloaded them)
+        const bool live = opt.res_current && opt.res_current(uint64_t(j.d.vs)) == j.d.shader_res[0] &&
+                          (!j.d.ps || opt.res_current(uint64_t(j.d.ps)) == j.d.shader_res[1]);
+        if (live || !opt.res_current) p = pipeline_resolve(j.d, c_ptrs, d_ptr);
+        if (p) {
+            const uint64_t k2 = pipe_key(j.d, c_ptrs, d_ptr);  // (after translation published the slot masks)
+            std::lock_guard mk(memo_m);
+            memo_put(j.key, p);
+            if (k2 != j.key) memo_put(k2, p);
+        }
+    }
+    if (p) j.request->forward.store(p, std::memory_order_release);
+    else {
+        // nothing to forward to: the draw thread drops its entry and asks again on a later draw
+        {
+            std::lock_guard mk(memo_m);
+            const size_t mask = pipe_memo.size() - 1;
+            for (size_t pr = 0; pr < 4; ++pr) {
+                PipeMemo& e = pipe_memo[(j.key + pr) & mask];
+                if (e.key == j.key && e.p == j.request) { e.p = nullptr, e.key = 0; break; }
+            }
+        }
+        j.request->status.store(Pipeline::Failed, std::memory_order_release);
+    }
 }
 
 // A pipeline's create call and what it points at, owned by the job.
@@ -3956,11 +4152,21 @@ void Renderer::start_compile_threads() {
 void Renderer::compile_thread() {
     for (;;) {
         std::unique_ptr<PipelineJob> j;
+        std::unique_ptr<ResolveJob> rj;
         {
             std::unique_lock lk(compile_m);
-            compile_cv.wait(lk, [&] { return !compile_queue.empty(); });
-            j = std::move(compile_queue.front());
-            compile_queue.pop_front();
+            compile_cv.wait(lk, [&] { return !compile_queue.empty() || !resolve_queue.empty(); });
+            if (!resolve_queue.empty()) {  // (translation first: it queues the build)
+                rj = std::move(resolve_queue.front());
+                resolve_queue.pop_front();
+            } else {
+                j = std::move(compile_queue.front());
+                compile_queue.pop_front();
+            }
+        }
+        if (rj) {
+            resolve(*rj);
+            continue;
         }
         // re-point the create call at the job's own copies
         j->vi.pVertexBindingDescriptions = j->vbind.data();
@@ -4794,10 +5000,20 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
             p = e.p;
             ++r.memo_tl;
         } else {
-            // The loader also creates shaders and pipelines, even during serial draws.
-            std::lock_guard lk(pipe_m);
-            p = pipeline(dr, colors, depth);
-            if (p) e = {k, p};
+            p = request_pipeline(dr, colors, depth, k);
+            e = {k, p};
+        }
+        if (p->request) {  // resolved by a compile thread yet?
+            if (Pipeline* f = p->forward.load(std::memory_order_acquire)) {
+                p = f;
+                e.p = f;
+            } else if (p->status.load(std::memory_order_acquire) == Pipeline::Failed) {
+                e = {};  // (ask again next time)
+                return skip("pipeline");
+            } else {
+                ++st.waiting_pipeline;
+                return skip("pipeline_compiling");
+            }
         }
     }
     if (!p) return skip("pipeline");
@@ -6872,11 +7088,29 @@ void Renderer::save_pipeline_cache() {
     if (vkGetPipelineCacheData(ctx.device, pcache, &n, data->data()) != VK_SUCCESS) return;
     data->resize(n);
     auto specs = std::make_shared<std::vector<DiskPipeSpec>>(pipe_specs);
+    auto shaders_new = std::make_shared<std::vector<uint8_t>>(std::move(shader_disk_new));
+    shader_disk_new.clear();
+    const bool shaders_fresh = shader_disk_fresh && !shaders_new->empty();
+    if (shaders_fresh) shader_disk_fresh = false;
     pcache_saved_pipelines = saving_pipelines;
     pcache_writing = true;
     // (the files are written on a thread of their own: neither the renderer lock nor the frame
     // waits for the disk)
-    std::thread([this, data, specs, path = std::string(opt.pipeline_cache)] {
+    std::thread([this, data, specs, shaders_new, shaders_fresh, path = std::string(opt.pipeline_cache)] {
+        if (!shaders_new->empty()) {  // appended: a file cut short by a crash loses only its last record
+            const std::string sh_path = path + ".shaders";
+            if (FILE* f = std::fopen(sh_path.c_str(), shaders_fresh ? "wb" : "ab")) {
+                if (shaders_fresh) {
+                    const std::string id = shader_disk_id();
+                    std::fwrite(id.data(), 1, id.size(), f);
+                }
+                // one zstd frame per save (frames read back to back)
+                std::vector<uint8_t> z(ZSTD_compressBound(shaders_new->size()));
+                const size_t zn = ZSTD_compress(z.data(), z.size(), shaders_new->data(), shaders_new->size(), 6);
+                if (!ZSTD_isError(zn)) std::fwrite(z.data(), 1, zn, f);
+                std::fclose(f);
+            }
+        }
         const std::string tmp = path + ".tmp";
         if (FILE* f = std::fopen(tmp.c_str(), "wb")) {
             const bool ok = std::fwrite(data->data(), 1, data->size(), f) == data->size();
@@ -7596,6 +7830,12 @@ void print_stats() {
     std::string why;
     for (auto& [k, v] : s.skip) why += " " + k + "=" + std::to_string(v);
     if (!why.empty()) log("native renderer: skipped:%s", why.c_str());
+    log("native renderer: shaders: %llu translated (%.1f ms; not in the cache: %llu other key, %llu new variant, %llu new code, "
+        "%llu no hash), %llu from the shader cache | pipelines: %.1f ms building, %u queued",
+        (unsigned long long)(s.shaders - g->shader_disk_hits), double(s.t_translate.load()) / 1e6,
+        (unsigned long long)g->shader_miss_key, (unsigned long long)g->shader_miss_variant,
+        (unsigned long long)g->shader_miss_code, (unsigned long long)g->shader_miss_uncacheable,
+        (unsigned long long)g->shader_disk_hits, double(s.t_pipeline_build.load()) / 1e6, g->compiles_queued.load());
 }
 
 }  // namespace d1::ng
