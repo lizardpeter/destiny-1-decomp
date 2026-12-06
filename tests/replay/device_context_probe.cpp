@@ -7,17 +7,20 @@
 #include "engine/gfx/device_context.h"
 
 namespace {
-uint64_t g_log[64];
+uint64_t g_log[4096];
 uint32_t g_log_n;
 uint64_t g_seed;
-alignas(64) uint8_t g_mem[0x16000];  // (device, globals to +0x13438, labels)
-uint8_t* const g_device = g_mem;          // GfxDevice (0x1d20)
-uint8_t* const g_globals = g_mem + 0x2000;  // GfxGlobals (0x135e0)
-uint8_t* const g_labels = g_mem + 0x15800;  // the ordering system's labels (*026e4840)
+alignas(64) uint8_t g_mem[0x19800];  // (device, globals to +0x13438, labels, a render view's saved state)
+uint8_t* const g_device = g_mem;          // GfxDevice (0x27d4)
+uint8_t* const g_globals = g_mem + 0x3000;  // GfxGlobals (0x135e0)
+uint8_t* const g_labels = g_mem + 0x16800;  // the ordering system's labels (*026e4840)
+uint8_t* const g_saved = g_mem + 0x17000;   // SavedDeviceState (0x2340)
 
+uint32_t g_calls[64];  // calls per recorder (the first logged value), since the last case began
 void log(std::initializer_list<uint64_t> v) {
+    if (*v.begin() < 64) ++g_calls[*v.begin()];
     for (uint64_t x : v)
-        if (g_log_n < 64) g_log[g_log_n++] = x;
+        if (g_log_n < 4096) g_log[g_log_n++] = x;
 }
 uint64_t rel(const void* p) {
     const uint64_t a = uint64_t(p);
@@ -72,6 +75,36 @@ R void rf7e5e0(void* c) { log({24, rel(c)}); }
 R void rf80c90(void* c, uint32_t a, uint32_t b, uint32_t* l, uint32_t d, uint32_t e, uint32_t f, uint32_t g) {
     log({25, rel(c), a, b, rel(l), d, e, f, g});
 }
+// cmdlist_begin_inherit's callees
+uint32_t fbits(float f) { uint32_t u; std::memcpy(&u, &f, 4); return u; }
+R void rf8f0e0(void* c, uint32_t i, const uint32_t* t) { log({30, rel(c), i, rel(t)}); }
+R void rf7eec0(void* c, const uint32_t* d) { log({31, rel(c), rel(d)}); }
+R void rf80340(void* c, uint32_t i, const float* sc, const float* of) {
+    log({32, rel(c), i, fbits(sc[0]), fbits(sc[1]), fbits(sc[2]), fbits(of[0]), fbits(of[1]), fbits(of[2])});
+}
+R void rf80440(void* c, uint32_t a, uint32_t b, uint32_t d, uint32_t e) { log({33, rel(c), a, b, d, e}); }
+R void rf7ebb0(void* c, int32_t x, int32_t y) { log({34, rel(c), uint32_t(x), uint32_t(y)}); }
+R void rf7ec30(void* c, float x, float y) { log({35, rel(c), fbits(x), fbits(y)}); }
+R void r7e0de0(void* d, uint32_t a, uint32_t b) { log({36, rel(d), a, b}); }
+R void r7de4a0(void* d, uint32_t a) { log({37, rel(d), a}); }
+R void r7de590(void* d, uint32_t a) { log({38, rel(d), a}); }
+R void r7de640(void* d, uint32_t a) { log({39, rel(d), a}); }
+R void rf81dd0(void* p, uint32_t a) { log({40, rel(p), a & 0xFF}); }
+R void rf7ea80(void* c, float a, float b) { log({41, rel(c), fbits(a), fbits(b)}); }
+R void rf7f790(void* c, uint32_t a) { log({42, rel(c), a}); }
+R void rf7f840(void* c, uint32_t a) { log({43, rel(c), a}); }
+R void rf80730(void* c, uint32_t a) { log({44, rel(c), a}); }
+R void rf7f7e0(void* c, uint32_t a) { log({45, rel(c), a}); }
+R void rf8b500(void* q, uint32_t a, uint32_t b, uint32_t d, uint32_t e) { log({46, rel(q), a, b, d, e}); }
+R void rf8b8c0(void* q, uint64_t n) { log({47, rel(q), n}); }
+R void rf8b790(void* q, const void* t, uint32_t n, uint64_t x) { log({48, rel(q), rel(t), n, x}); }
+R void rf7fe20(void* c, uint32_t m) { log({49, rel(c), m}); }
+R void rf7fa90(void* c, uint32_t a, uint32_t b) { log({50, rel(c), a, b}); }
+R void rf8b410(void* q, int32_t st, int32_t sl, uint32_t k, const void* t) { log({51, rel(q), uint32_t(st), uint32_t(sl), k, rel(t)}); }
+R void rf8afd0(void* q, int32_t st, int32_t sl, uint32_t k, const void* t) { log({52, rel(q), uint32_t(st), uint32_t(sl), k, rel(t)}); }
+R bool rf84710(const void* smp) { log({53, rel(smp)}); return mix(400, uint64_t(smp)) % 3 != 0; }
+// memcpy (import thunk 012aa7c0): done, not logged
+R void* r12aa7c0(void* d, const void* src, size_t n) { return std::memcpy(d, src, n); }
 // memset (import thunk 012aa980; imports are not bound here): done, not logged (the memory is compared)
 R void* r12aa980(void* d, int c, size_t n) { return std::memset(d, c, n); }
 #undef R
@@ -83,7 +116,12 @@ uint64_t probe_hook(int i) {
                        (const void*)&rf2c60, (const void*)&rf2dc0, (const void*)&r12aba50, (const void*)&rfb860, (const void*)&r12ab3b0,
                        (const void*)&rf84740, (const void*)&rf84750, (const void*)&r68e80, (const void*)&r68ea0, (const void*)&r12aba60,
                        (const void*)&r7efc00, (const void*)&rf7d2f0, (const void*)&rf8ede0, (const void*)&rf84db0, (const void*)&rf7e5e0,
-                       (const void*)&rf80c90};
+                       (const void*)&rf80c90,
+                       (const void*)&rf8f0e0, (const void*)&rf7eec0, (const void*)&rf80340, (const void*)&rf80440, (const void*)&rf7ebb0,
+                       (const void*)&rf7ec30, (const void*)&r7e0de0, (const void*)&r7de4a0, (const void*)&r7de590, (const void*)&r7de640,
+                       (const void*)&rf81dd0, (const void*)&rf7ea80, (const void*)&rf7f790, (const void*)&rf7f840, (const void*)&rf80730,
+                       (const void*)&rf7f7e0, (const void*)&rf8b500, (const void*)&rf8b8c0, (const void*)&rf8b790, (const void*)&rf7fe20,
+                       (const void*)&rf7fa90, (const void*)&rf8b410, (const void*)&rf8afd0, (const void*)&rf84710, (const void*)&r12aa7c0};
     return uint64_t(f[i]);
 }
 uint64_t probe_mem() { return uint64_t(g_mem); }
@@ -91,6 +129,7 @@ uint64_t probe_mem_size() { return sizeof g_mem; }
 uint64_t probe_device() { return uint64_t(g_device); }
 void probe_case(uint64_t seed) {
     g_seed = seed, g_log_n = 0;
+    std::memset(g_calls, 0, sizeof g_calls);
     for (size_t i = 0; i < sizeof g_mem; ++i) g_mem[i] = uint8_t(mix(100, i));
     const uint64_t globals = uint64_t(g_globals);
     std::memcpy(g_device, &globals, 8);
@@ -113,6 +152,52 @@ void probe_case_end(uint64_t seed) {
     if (mix(117) % 3 == 0) std::memcpy(reinterpret_cast<uint8_t*>(rec) + 0x430, &zero, 4), std::memcpy(reinterpret_cast<uint8_t*>(rec) + 0x530, &zero, 4);
     else if (mix(117) % 3 == 1) std::memcpy(reinterpret_cast<uint8_t*>(rec) + 0x430, &zero, 4);
 }
+// For cmdlist_begin_inherit: a record, and (most cases) a render view's saved state that partly matches
+// what the device last set. Returns the saved state, or 0 for none.
+uint64_t probe_case_inherit(uint64_t seed) {
+    probe_case(seed);
+    if (mix(500) % 8 == 0) return 0;
+    uint8_t* sv = g_saved;
+    uint8_t* d = g_device;
+    auto put32 = [](uint8_t* p, uint32_t v) { std::memcpy(p, &v, 4); };
+    auto putf = [](uint8_t* p, float v) { std::memcpy(p, &v, 4); };
+    put32(sv + 0x1784, uint32_t(mix(501) & 1));
+    // viewport and scissor: screen-sized (a float of a value past 2^31 would not convert back, on either side)
+    for (int i = 0; i < 4; ++i) put32(sv + i * 4, uint32_t(mix(502, i) % 4096));
+    for (int i = 0; i < 4; ++i) put32(sv + 0x18 + i * 4, uint32_t(mix(503, i) % 4096));
+    putf(sv + 0x10, float(mix(504) % 100) / 100.f);
+    putf(sv + 0x14, mix(505) % 5 == 0 ? float(mix(504) % 100) / 100.f : 1.f);
+    // depth bounds: the enable sometimes the device's, the bounds sometimes the device's
+    sv[0x38] = uint8_t(mix(506) % 3 == 0 ? d[0x25C4] : mix(507) & 1);
+    if (mix(508) % 2) std::memcpy(sv + 0x3C, d + 0x25C8, 8);
+    else putf(sv + 0x3C, float(mix(509) % 10) / 10.f), putf(sv + 0x40, 1.f);
+    if (mix(510) % 7 == 0) put32(sv + 0x3C, 0x7FC00000);  // NaN
+    // the constant engine's table, count and mode
+    const uint64_t tables[] = {0, 1, uint64_t(g_mem + 0x18000), uint64_t(g_mem + 0x18100)};
+    uint64_t table = tables[mix(511) % 4];
+    if (mix(512) % 3 == 0) std::memcpy(&table, d + 0x1D28, 8);
+    if (table == 1) std::memcpy(d + 0x1D28, &table, 8);  // (1 counts as none, but is read if the device's differs: B0012)
+    std::memcpy(sv + 0x170, &table, 8);
+    uint64_t count = mix(513) % 4;
+    if (mix(514) % 3 == 0) std::memcpy(&count, d + 0x1D30, 8);
+    std::memcpy(sv + 0x178, &count, 8);
+    const uint32_t modes[] = {0xAD, 0xB0, 0x12, uint32_t(mix(515))};
+    uint32_t mode = modes[mix(516) % 4];
+    if (mix(517) % 3 == 0) std::memcpy(&mode, d + 0x25F0, 4);
+    put32(sv + 0x1A0, mode);
+    // textures and samplers: set or not; the device's cache sometimes already names the saved one
+    for (int st = 0; st < 7; ++st)
+        for (int sl = 0; sl < 16; ++sl) {
+            const int k = st * 16 + sl;
+            sv[0x8A4 + k] = uint8_t(mix(520, k) % 4 != 0);
+            sv[0x1714 + k] = uint8_t(mix(521, k) % 4 != 0);
+            const uint64_t t = uint64_t(sv + 0x1A4 + k * 16), smp = uint64_t(sv + 0x914 + k * 32);
+            if (mix(522, k) % 3 == 0) std::memcpy(d + 0x21F8 + k * 8, &t, 8);
+            if (mix(523, k) % 3 == 0) std::memcpy(d + 0x1E78 + k * 8, &smp, 8);
+        }
+    return uint64_t(sv);
+}
+uint32_t probe_calls(uint32_t code) { return g_calls[code]; }
 uint64_t probe_labels() { return uint64_t(g_labels); }
 uint64_t probe_completed() { return uint64_t(&g_completed); }
 // For device_submit_queued: a ring of queued lists, some ready, some for a flip; flip samples; a lock.
@@ -163,6 +248,12 @@ void recon_end(void* device, uint64_t unused, int32_t kind) {
 bool recon_submit(void* device) {
     return d1::engine::gfx::device_submit_queued(static_cast<d1::engine::gfx::GfxDevice*>(device));
 }
+void recon_inherit(void* device, void* record, uint64_t unused, void* saved) {
+    d1::engine::gfx::cmdlist_begin_inherit(static_cast<d1::engine::gfx::GfxDevice*>(device),
+                                           static_cast<d1::engine::gfx::CmdListRecord*>(record), unused,
+                                           static_cast<const d1::engine::gfx::SavedDeviceState*>(saved));
+}
+uint64_t probe_record() { return uint64_t(g_globals + 0x2E0 + (mix(530) % 32) * 0x938); }
 uint64_t recon(void* device) {
     return uint64_t(d1::engine::gfx::cmdlist_begin(static_cast<d1::engine::gfx::GfxDevice*>(device)));
 }

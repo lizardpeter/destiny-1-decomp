@@ -4,6 +4,7 @@
 // made up (records/names.tsv).
 #include "engine/gfx/device_context.h"
 
+#include <cmath>
 #include <cstring>
 
 namespace d1::engine::gfx {
@@ -50,6 +51,227 @@ D1_GAME_ABI CmdListRecord* cmdlist_begin(GfxDevice* device) {
 }
 
 D1_FAITHFUL(007dcce0, cmdlist_begin);
+
+namespace {
+// The device's u32 fields convert to float through a 64-bit signed conversion (exact for every u32).
+inline float to_float(uint32_t v) { return float(int64_t(uint64_t(v))); }
+// vminss a, b: a when a < b, else b (b when either is NaN).
+inline float min_ss(float a, float b) { return a < b ? a : b; }
+}  // namespace
+
+D1_GAME_ABI void cmdlist_begin_inherit(GfxDevice* device, CmdListRecord* record, uint64_t,
+                                       const SavedDeviceState* saved) {
+    using Ctx = GfxContext;
+    device->record = record;
+    void* ordering = &image_global<uint8_t>(kOrdering);
+    if (saved == nullptr) {
+        game_function<D1_GAME_ABI void(GfxDevice*, uint32_t)>(0x007dc270)(device, 0);
+        const uint32_t ci = device->globals->context_index;
+        Ctx* c = &device->contexts[ci];
+        device->context = c;
+        c->cached_1cb = 0xFF;
+        c->cached_1c9 = 0xFFFF;
+        c->cached_1c5 = 0xFFFFFFFF;
+        c->cached_f2 = 0xFF;
+        c->cached_f0 = 0xFFFF;
+        c->cached_d0[3] = -1;
+        c->cached_d0[2] = -1;
+        c->cached_d0[1] = -1;
+        c->cached_d0[0] = -1;
+        std::memset(c->cached_fa, 0xFF, sizeof c->cached_fa);
+        record->context_index = device->globals->context_index;
+        game_function<D1_GAME_ABI void(void*, Ctx**)>(0x007ef9c0)(ordering, &device->context);
+        return;
+    }
+    game_function<D1_GAME_ABI void(GfxDevice*, uint32_t)>(0x007dc270)(device, 1);
+    device->context = &device->contexts[saved->context_index];
+    record->context_index = saved->context_index;
+    Ctx* c = device->context;
+    c->view_data = saved->view_data;
+    // The cached state, +0xd0..+0x1cc, except the two 7-byte entries at +0xf3 and +0x1be.
+    auto* cb = reinterpret_cast<uint8_t*>(c);
+    std::memcpy(cb + 0xD0, saved->context_cache + 0x00, 0x23);
+    std::memcpy(cb + 0xFA, saved->context_cache + 0x2A, 0xC4);
+    std::memcpy(cb + 0x1C5, saved->context_cache + 0xF5, 7);
+    game_function<D1_GAME_ABI void(void*, Ctx**)>(0x007ef9c0)(ordering, &device->context);
+
+    auto set_target = game_function<D1_GAME_ABI void(Ctx*, uint32_t, const RenderTargetRegs*)>(0x00f8f0e0);
+    if (device->context != nullptr) {
+        for (uint32_t i = 0; i < 4; i++) {
+            const uint32_t flags = saved->target_flags[i];
+            set_target(device->context, i, &saved->targets[i]);
+            device->targets[i] = saved->targets[i];
+            device->target_flags[i] = flags;
+            if (i < 3 && device->context == nullptr) break;
+        }
+        if (device->context != nullptr) {
+            game_function<D1_GAME_ABI void(Ctx*, const DepthTargetRegs*)>(0x00f7eec0)(device->context, &saved->depth);
+            device->depth = saved->depth;
+        }
+    }
+    device->state_25ac = saved->state_180;
+    device->state_25b0 = saved->state_184;
+    device->flag_26 = saved->flag_49;
+    device->state_25b8 = saved->state_2c;
+    device->state_25e8 = saved->state_44;
+    device->flag_24 = saved->flag_48;
+    for (int i = 0; i < 6; i++) device->state_25d0[i] = saved->state_188[i];
+
+    // The viewport: scale and offset of x, y, z.
+    const float half = image_global<float>(0x0165fe40);
+    const float one = image_global<float>(0x0165fe44);
+    const float neg_half = image_global<float>(0x0165fe48);
+    const uint32_t vx = saved->viewport_xywh[0], vy = saved->viewport_xywh[1];
+    const uint32_t vw = saved->viewport_xywh[2], vh = saved->viewport_xywh[3];
+    const float zmin = saved->viewport_z[0], zmax = saved->viewport_z[1];
+    const float w_half = to_float(vw) * half;
+    const float hf = to_float(vh);
+    const float depth = zmax - zmin;
+    float scale[3], offset[3];
+    scale[0] = w_half;
+    scale[1] = hf * neg_half;
+    offset[2] = zmin / depth;
+    scale[2] = one / depth;
+    offset[0] = to_float(vx) + w_half;
+    offset[1] = to_float(vy) + hf * half;
+    device->viewport_xywh[0] = vx;
+    device->viewport_xywh[1] = vy;
+    device->viewport_xywh[2] = vw;
+    device->viewport_xywh[3] = vh;
+    device->viewport_z[0] = zmin;
+    device->viewport_z[1] = zmax;
+    game_function<D1_GAME_ABI void(Ctx*, uint32_t, const float*, const float*)>(0x00f80340)(device->context, 0, scale,
+                                                                                            offset);
+
+    // The scissor, the window offset that centres it in 16-pixel units, and the guard band.
+    const uint32_t sx = saved->scissor[0], sy = saved->scissor[1], sw = saved->scissor[2], sh = saved->scissor[3];
+    game_function<D1_GAME_ABI void(Ctx*, uint32_t, uint32_t, uint32_t, uint32_t)>(0x00f80440)(device->context, sx, sy,
+                                                                                              sw, sh);
+    const float sixteenth = image_global<float>(0x0165fe4c);
+    const float sw_half = to_float(sw) * half;
+    const float cx = to_float(sx) + sw_half;
+    const int32_t ox = int32_t(std::floor(cx * sixteenth + half));
+    const float shf = to_float(sh);
+    const float cy = to_float(sy) + shf * half;
+    const int32_t oy = int32_t(std::floor(cy * sixteenth + half));
+    game_function<D1_GAME_ABI void(Ctx*, int32_t, int32_t)>(0x00f7ebb0)(device->context, ox, oy);
+    const float far_edge = image_global<float>(0x0165fe50);
+    const float near_edge = image_global<float>(0x0165fe54);
+    const float hw = std::fabs(sw_half);
+    const float hh = std::fabs(shf * neg_half);
+    const float ox16 = float(int32_t(uint32_t(ox) << 4));
+    const float oy16 = float(int32_t(uint32_t(oy) << 4));
+    const float xclip = min_ss(((cx - hw) - ox16) + near_edge, ox16 + ((far_edge - hw) - cx)) / hw;
+    const float yclip = min_ss(((cy - hh) - oy16) + near_edge, oy16 + ((far_edge - hh) - cy)) / hh;
+    game_function<D1_GAME_ABI void(Ctx*, float, float)>(0x00f7ec30)(device->context, xclip, yclip);
+    device->scissor[0] = sx;
+    device->scissor[1] = sy;
+    device->scissor[2] = sw;
+    device->scissor[3] = sh;
+
+    if (device->context != nullptr) {
+        // state_25e8 and state_25b8 were set from the same fields above, so this never calls (B0011).
+        const uint32_t v = saved->state_44;
+        if (device->state_25e8 != v || device->state_25b8 != saved->state_2c) {
+            game_function<D1_GAME_ABI void(GfxDevice*, uint32_t, uint32_t)>(0x007e0de0)(device, saved->state_2c, v);
+            device->state_25e8 = v;
+        }
+    }
+    game_function<D1_GAME_ABI void(GfxDevice*, uint32_t)>(0x007de4a0)(device, saved->preset_28);
+    game_function<D1_GAME_ABI void(GfxDevice*, uint32_t)>(0x007de590)(device, saved->preset_34);
+    game_function<D1_GAME_ABI void(GfxDevice*, uint32_t)>(0x007de640)(device, saved->preset_30);
+
+    // Depth bounds: only when the enable changes, and then not when the bounds are the same (B0010).
+    const uint8_t on = saved->depth_bounds_on;
+    if (device->depth_bounds_on != on) {
+        const float lo = saved->depth_bounds[0], hi = saved->depth_bounds[1];
+        if (!(device->depth_bounds[0] == lo && device->depth_bounds[1] == hi)) {
+            game_function<D1_GAME_ABI void(uint32_t*, uint32_t)>(0x00f81dd0)(&device->state_25d0[3], on);
+            game_function<D1_GAME_ABI void(Ctx*, float, float)>(0x00f7ea80)(device->context, lo, hi);
+            device->depth_bounds_on = on;
+            device->depth_bounds[0] = lo;
+            device->depth_bounds[1] = hi;
+        }
+    }
+
+    // The constant engine's state.
+    Ctx* c0 = device->context;
+    uintptr_t cue = 0xC0;  // (no context: the original goes on with this address)
+    if (c0 != nullptr) {
+        game_function<D1_GAME_ABI void(Ctx*, uint32_t)>(0x00f7f790)(c0, 0);
+        game_function<D1_GAME_ABI void(Ctx*, uint32_t)>(0x00f7f840)(c0, 0);
+        game_function<D1_GAME_ABI void(Ctx*, uint32_t)>(0x00f80730)(c0, 0xFFFF);
+        game_function<D1_GAME_ABI void(Ctx*, uint32_t)>(0x00f7f7e0)(c0, 0);
+        cue = reinterpret_cast<uintptr_t>(c0) + 0xC0;
+        game_function<D1_GAME_ABI void(uintptr_t, uint32_t, uint32_t, uint32_t, uint32_t)>(0x00f8b500)(cue, 2, 0, 1, 0);
+        auto set_count = game_function<D1_GAME_ABI void(uintptr_t, uint64_t)>(0x00f8b8c0);
+        uint64_t count = saved->cue_count;
+        if (device->cue_count != count) {
+            set_count(reinterpret_cast<uintptr_t>(device->context) + 0xC0, count);
+            device->cue_count = count;
+            count = saved->cue_count;
+        }
+        if (count < 2) set_count(cue, 0);
+        auto set_table = game_function<D1_GAME_ABI void(uintptr_t, const uint8_t*, uint32_t, uint64_t)>(0x00f8b790);
+        const uint8_t* table = saved->cue_table;
+        if (device->cue_table != table) {
+            const uintptr_t to = reinterpret_cast<uintptr_t>(device->context) + 0xC0;
+            if (table == nullptr) {
+                set_table(to, nullptr, 0, 0);
+            } else {
+                uint32_t n;
+                uint64_t q;
+                std::memcpy(&n, table, 4);
+                std::memcpy(&q, table + 8, 8);
+                set_table(to, table + 0x14, n, q);
+            }
+            device->cue_table = table;
+            table = saved->cue_table;
+        }
+        // (1 counts as none here but is read above when it differs from the device's: B0012)
+        if (reinterpret_cast<uintptr_t>(table) < 2) set_table(cue, nullptr, 0, 0);
+        auto set_mode = game_function<D1_GAME_ABI void(Ctx*, uint32_t)>(0x00f7fe20);
+        uint32_t* mode_slot = reinterpret_cast<uint32_t*>(reinterpret_cast<uint8_t*>(c0) + 0x3A8);
+        *mode_slot = device->state_25f0;
+        set_mode(c0, device->state_25f0);
+        const uint32_t mode = saved->cue_mode;
+        if (device->state_25f0 != mode) {
+            Ctx* c1 = device->context;
+            *reinterpret_cast<uint32_t*>(reinterpret_cast<uint8_t*>(c1) + 0x3A8) = mode;
+            set_mode(c1, mode);
+            if (mode != 0xAD && mode != 0xB0) {
+                game_function<D1_GAME_ABI void(Ctx*, uint32_t, uint32_t)>(0x00f7fa90)(device->context, 0, 0);
+            }
+            device->state_25f0 = mode;
+        }
+    }
+
+    // Textures and samplers, 7 stages by 16 slots, set where they differ from what the device last set.
+    auto set_texture = game_function<D1_GAME_ABI void(uintptr_t, int32_t, int32_t, uint32_t, const void*)>(0x00f8b410);
+    auto set_sampler = game_function<D1_GAME_ABI void(uintptr_t, int32_t, int32_t, uint32_t, const void*)>(0x00f8afd0);
+    auto sampler_valid = game_function<D1_GAME_ABI bool(const void*)>(0x00f84710);
+    for (int32_t stage = 0; stage < 7; stage++) {
+        for (int32_t slot = 0; slot < 16; slot++) {
+            const void* t = saved->textures[stage][slot];
+            if (saved->texture_set[stage][slot] == 0) {
+                set_texture(cue, stage, slot, 1, nullptr);
+            } else if (t != device->textures[stage][slot]) {
+                device->textures[stage][slot] = t;
+                set_texture(reinterpret_cast<uintptr_t>(device->context) + 0xC0, stage, slot, 1, t);
+            }
+            const void* smp = saved->samplers[stage][slot];
+            if (saved->sampler_set[stage][slot] == 0) {
+                set_sampler(cue, stage, slot, 1, nullptr);
+            } else if (smp != device->samplers[stage][slot]) {
+                const void* use = sampler_valid(smp) ? smp : &image_global<uint8_t>(0x026df2b4);
+                set_sampler(reinterpret_cast<uintptr_t>(device->context) + 0xC0, stage, slot, 1, use);
+                device->samplers[stage][slot] = use;
+            }
+        }
+    }
+}
+
+D1_FAITHFUL(007dd6a0, cmdlist_begin_inherit);
 
 D1_GAME_ABI void cmdlist_end(GfxDevice* device, uint64_t, int32_t kind) {
     const uint32_t need = kind == 1 ? 0x118 : 0x18;  // room for the end label (and the flip's)

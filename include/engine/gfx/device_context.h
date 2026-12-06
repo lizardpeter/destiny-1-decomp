@@ -91,7 +91,8 @@ struct GfxContext {
     uint64_t ccb_begin;       // +0x080 the constant command buffer, the same way
     uint8_t unknown_088[8];
     uint64_t ccb_cursor;      // +0x090
-    uint8_t unknown_098[0x38];
+    uint8_t unknown_098[0x30];
+    const void* view_data;    // +0x0c8 a render view's saved data (cmdlist_begin_inherit)
     int64_t cached_d0[4];     // +0x0d0..+0x0f0 set to -1 (none) at begin
     uint16_t cached_f0;       // +0x0f0
     uint8_t cached_f2;        // +0x0f2
@@ -105,22 +106,111 @@ struct GfxContext {
 } __attribute__((packed));
 static_assert(sizeof(GfxContext) == 0xE60);
 static_assert(offsetof(GfxContext, dcb_cursor) == 0x10 && offsetof(GfxContext, ccb_cursor) == 0x90);
-static_assert(offsetof(GfxContext, cached_d0) == 0xD0 && offsetof(GfxContext, cached_fa) == 0xFA);
+static_assert(offsetof(GfxContext, view_data) == 0xC8 && offsetof(GfxContext, cached_d0) == 0xD0 && offsetof(GfxContext, cached_fa) == 0xFA);
 static_assert(offsetof(GfxContext, cached_1c5) == 0x1C5 && offsetof(GfxContext, cached_1cb) == 0x1CB);
+
+// A Gnm render target (11 dwords) and depth render target (13 dwords) as the device caches them.
+struct RenderTargetRegs { uint32_t w[11]; };
+struct DepthTargetRegs { uint32_t w[13]; };
 
 // The engine's graphics device (one per thread that records: the main one and four workers).
 struct GfxDevice {
     GfxGlobals* globals;      // +0x00
-    uint8_t unknown_08[0x48];
+    uint8_t unknown_08[0x1C];
+    uint8_t flag_24;          // +0x24 (from a saved state's +0x48)
+    uint8_t unknown_25;
+    uint8_t flag_26;          // +0x26 (from a saved state's +0x49)
+    uint8_t unknown_27[0x29];
     GfxContext* context;      // +0x50 the context recording now
     CmdListRecord* record;    // +0x58 the list being recorded
     GfxContext contexts[2];   // +0x60
+    uint8_t unknown_1d20[8];
+    const void* cue_table;    // +0x1d28 the constant engine's table last set (none: null)
+    uint64_t cue_count;       // +0x1d30 and its count
+    uint8_t unknown_1d38[0x140];
+    const void* samplers[7][16];  // +0x1e78 per stage and slot: the sampler last set
+    const void* textures[7][16];  // +0x21f8 the texture last set
+    uint32_t viewport_xywh[4];    // +0x2578
+    float viewport_z[2];          // +0x2588 min, max
+    uint32_t scissor[4];          // +0x2590 x, y, w, h
+    uint8_t unknown_25a0[0xC];
+    uint32_t state_25ac;          // +0x25ac
+    uint32_t state_25b0;          // +0x25b0
+    uint8_t unknown_25b4[4];
+    uint32_t state_25b8;          // +0x25b8
+    uint8_t unknown_25bc[8];
+    uint8_t depth_bounds_on;      // +0x25c4
+    uint8_t unknown_25c5[3];
+    float depth_bounds[2];        // +0x25c8 min, max
+    uint32_t state_25d0[6];       // +0x25d0
+    uint32_t state_25e8;          // +0x25e8
+    uint8_t unknown_25ec[4];
+    uint32_t state_25f0;          // +0x25f0 (the constant engine's mode)
+    uint8_t unknown_25f4[0xBC];
+    DepthTargetRegs depth;        // +0x26b0
+    RenderTargetRegs targets[4];  // +0x26e4
+    uint8_t unknown_2794[0x30];
+    uint32_t target_flags[4];     // +0x27c4
 };
 static_assert(offsetof(GfxDevice, context) == 0x50 && offsetof(GfxDevice, contexts) == 0x60);
+static_assert(offsetof(GfxDevice, cue_table) == 0x1D28 && offsetof(GfxDevice, samplers) == 0x1E78);
+static_assert(offsetof(GfxDevice, textures) == 0x21F8 && offsetof(GfxDevice, viewport_xywh) == 0x2578);
+static_assert(offsetof(GfxDevice, scissor) == 0x2590 && offsetof(GfxDevice, state_25ac) == 0x25AC);
+static_assert(offsetof(GfxDevice, depth_bounds_on) == 0x25C4 && offsetof(GfxDevice, state_25d0) == 0x25D0);
+static_assert(offsetof(GfxDevice, state_25e8) == 0x25E8 && offsetof(GfxDevice, state_25f0) == 0x25F0);
+static_assert(offsetof(GfxDevice, depth) == 0x26B0 && offsetof(GfxDevice, targets) == 0x26E4);
+static_assert(offsetof(GfxDevice, target_flags) == 0x27C4);
+
+// A render view's saved device state (007db900 saves it; cmdlist_begin_inherit restores it).
+struct SavedDeviceState {
+    uint32_t viewport_xywh[4];    // +0x000
+    float viewport_z[2];          // +0x010
+    uint32_t scissor[4];          // +0x018
+    uint32_t preset_28;           // +0x028 (007de4a0)
+    uint32_t state_2c;            // +0x02c
+    uint32_t preset_30;           // +0x030 (007de640)
+    uint32_t preset_34;           // +0x034 (007de590)
+    uint8_t depth_bounds_on;      // +0x038
+    uint8_t unknown_039[3];
+    float depth_bounds[2];        // +0x03c
+    uint32_t state_44;            // +0x044
+    uint8_t flag_48, flag_49;     // +0x048
+    uint8_t unknown_04a[2];
+    RenderTargetRegs targets[4];  // +0x04c
+    uint8_t unknown_0fc[0x2C];
+    uint32_t target_flags[4];     // +0x128
+    uint8_t unknown_138[4];
+    DepthTargetRegs depth;        // +0x13c
+    const uint8_t* cue_table;     // +0x170
+    uint64_t cue_count;           // +0x178
+    uint32_t state_180, state_184;// +0x180
+    uint32_t state_188[6];        // +0x188
+    uint32_t cue_mode;            // +0x1a0
+    uint8_t textures[7][16][16];  // +0x1a4 (T#s)
+    uint8_t texture_set[7][16];   // +0x8a4
+    uint8_t samplers[7][16][32];  // +0x914 (S#s and their flags)
+    uint8_t sampler_set[7][16];   // +0x1714
+    uint32_t context_index;       // +0x1784 the context the view recorded on
+    uint8_t unknown_1788[0x10];
+    uint8_t context_cache[0xFC];  // +0x1798 the context's cached state, +0xd0..+0x1cc
+    uint8_t unknown_1894[0x2338 - 0x1894];
+    uint8_t view_data[8];         // +0x2338 (its address becomes the context's view_data)
+};
+static_assert(offsetof(SavedDeviceState, targets) == 0x4C && offsetof(SavedDeviceState, target_flags) == 0x128);
+static_assert(offsetof(SavedDeviceState, depth) == 0x13C && offsetof(SavedDeviceState, cue_table) == 0x170);
+static_assert(offsetof(SavedDeviceState, state_188) == 0x188 && offsetof(SavedDeviceState, cue_mode) == 0x1A0);
+static_assert(offsetof(SavedDeviceState, texture_set) == 0x8A4 && offsetof(SavedDeviceState, samplers) == 0x914);
+static_assert(offsetof(SavedDeviceState, sampler_set) == 0x1714 && offsetof(SavedDeviceState, context_index) == 0x1784);
+static_assert(offsetof(SavedDeviceState, context_cache) == 0x1798 && offsetof(SavedDeviceState, view_data) == 0x2338);
 
 // cmdlist_begin (007dcce0): take the next record, reset it, register it with the ordering system,
 // invalidate the cached state of the context it records on. Returns the record.
 D1_GAME_ABI CmdListRecord* cmdlist_begin(GfxDevice* device);
+
+// cmdlist_begin_inherit (007dd6a0): start recording a list another thread began (record), on the
+// context and with the device state a render view saved (saved; null: a clean context, as cmdlist_begin).
+D1_GAME_ABI void cmdlist_begin_inherit(GfxDevice* device, CmdListRecord* record, uint64_t unused,
+                                       const SavedDeviceState* saved);
 
 // cmdlist_end (007dcec0): close the list (kind 1: the frame's last, before a flip): its end label, the
 // command ranges, mark it ready and, if it holds commands, queue it in the submit ring and flip the context.
