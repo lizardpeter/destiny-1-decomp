@@ -465,10 +465,6 @@ void push(ng::Draw* d) {
 
 }  // namespace nr
 
-using ClearFn = D1_SYSV void (*)(uint64_t, uint32_t);
-using DispatchFn = D1_SYSV void (*)(uint64_t, uint64_t, uint32_t, uint32_t, uint32_t, int32_t);
-ClearFn o_clear;
-DispatchFn o_dispatch;
 
 // 0x7E16A0 sets an instance count, calls 0x7E15D0 and restores one.
 // Both original paths now generate the same native record directly,
@@ -499,40 +495,25 @@ void capture_indexed(uint64_t dev,uint32_t prim,int32_t first,uint32_t count,uin
         nr::push(d);
     }
 }
-D1_SYSV void r_draw_indexed(uint64_t dev,uint64_t prim,uint64_t,int32_t first,uint32_t count){
-    capture_indexed(dev,uint32_t(prim),first,count,1,uint64_t(__builtin_return_address(0)));
-}
-D1_SYSV void r_draw(uint64_t dev, uint64_t prim, uint32_t count) {
+void r_draw(uint64_t dev, uint32_t prim, uint32_t count, uint32_t instances, uint64_t caller) {
     if (field<uint8_t>(dev, 0x26)) {
-        ng::Draw* d = nr::capture(dev, uint32_t(prim), uint64_t(__builtin_return_address(0)));
-        d->kind = ng::Draw::Auto;
-        d->count = count;
-        nr::push(d);
-    }
-}
-D1_SYSV void r_draw_instanced(uint64_t dev, uint32_t prim, uint32_t count, uint64_t, uint32_t instances) {
-    if (field<uint8_t>(dev, 0x26)) {
-        ng::Draw* d = nr::capture(dev, prim, uint64_t(__builtin_return_address(0)));
+        ng::Draw* d = nr::capture(dev, prim, caller);
         d->kind = ng::Draw::Auto;
         d->count = count, d->instances = instances;
         nr::push(d);
     }
 }
-D1_SYSV void r_draw_indexed_instanced(uint64_t dev,uint32_t prim,uint32_t count,uint64_t,uint32_t instances,
-                                     uint64_t,uint32_t first){
-    capture_indexed(dev,prim,int32_t(first),count,instances?instances:1,uint64_t(__builtin_return_address(0)));
-}
-D1_SYSV void r_draw_quads(uint64_t dev, uint32_t prim, uint64_t first, int32_t prims) {
-    ng::Draw* d = nr::capture(dev, prim, uint64_t(__builtin_return_address(0)));
+void r_draw_quads(uint64_t dev, uint32_t prim, uint64_t first, int32_t prims, uint64_t caller) {
+    ng::Draw* d = nr::capture(dev, prim, caller);
     d->kind = ng::Draw::Indexed;
     d->index_addr = field<uint64_t>(field<uint64_t>(dev, 0), 0) + (first & 0xFFFFFFFF) * 2;
     d->count = nr::vertex_count(prim, uint32_t(prims));
     nr::push(d);
 }
-D1_SYSV void r_draw_inline(uint64_t dev, uint32_t prim, int32_t prims, const void* data, int32_t stride) {
+void r_draw_inline(uint64_t dev, uint32_t prim, int32_t prims, const void* data, int32_t stride, uint64_t caller) {
     const uint64_t decl = field<uint64_t>(dev, kVertexDecl);
     if (decl && data) {
-        ng::Draw* d = nr::capture(dev,prim,uint64_t(__builtin_return_address(0)),false);
+        ng::Draw* d = nr::capture(dev,prim,caller,false);
         d->kind = ng::Draw::Auto;
         d->count = nr::vertex_count(prim, uint32_t(prims));
         d->inline_vertices.assign(static_cast<const uint8_t*>(data),
@@ -553,7 +534,7 @@ D1_SYSV void r_draw_inline(uint64_t dev, uint32_t prim, int32_t prims, const voi
         nr::push(d);
     }
 }
-D1_SYSV void r_clear(uint64_t dev, uint32_t flags) {
+void r_clear(uint64_t dev, uint32_t flags) {
     if (flags & 0xFC) {
         // Native Vulkan attachment clears do not consume a material or
         // vertex allocation. Do not resolve or pin any of those resources.
@@ -567,9 +548,8 @@ D1_SYSV void r_clear(uint64_t dev, uint32_t flags) {
         d->stencil_ref = (d->stencil_ref & 0xFF00FFFFu) | uint32_t(field<uint8_t>(dev, 0x25EC)) << 16;
         nr::push(d);
     }
-    o_clear(dev, flags);
 }
-D1_SYSV uint64_t r_alloc_constants(uint64_t dev, uint32_t stage, uint32_t slot, uint32_t bytes) {
+uint64_t r_alloc_constants(uint64_t dev, uint32_t stage, uint32_t slot, uint32_t bytes) {
     // The original body only allocates aligned storage, constructs a
     // constant descriptor and calls the already-native binding entry.
     const uint64_t ctx=field<uint64_t>(dev,0x50);
@@ -585,7 +565,7 @@ D1_SYSV uint64_t r_alloc_constants(uint64_t dev, uint32_t stage, uint32_t slot, 
 }
 // 0x7DEC20: Gnm V# writes were already no-ops. Publish the actual
 // native stream state and mirror only the engine's binding cache fields.
-D1_SYSV void r_set_vertex_buffer(uint64_t dev,uint32_t handle,uint32_t stream,uint32_t offset,int32_t count){
+void r_set_vertex_buffer(uint64_t dev,uint32_t handle,uint32_t stream,uint32_t offset,int32_t count){
     const uint32_t s=uint16_t(stream);
     if(handle==UINT32_MAX||s>=32)return;
     auto* ds=nr::dev_state(dev);
@@ -605,14 +585,11 @@ D1_SYSV void r_set_vertex_buffer(uint64_t dev,uint32_t handle,uint32_t stream,ui
 }
 // 0x7DEE30: the original packet setters are all replaced. Preserve
 // the handle and resolved index object used by direct native draws.
-D1_SYSV void r_set_index_buffer(uint64_t dev,uint32_t handle){
+void r_set_index_buffer(uint64_t dev,uint32_t handle){
     if(field<uint32_t>(dev,0x1d68)==handle)return;
     const auto object=handle==UINT32_MAX?uint64_t(0):nr::resolve_handle_safe(handle);
     std::memcpy(reinterpret_cast<void*>(dev+0x1d68),&handle,4);
     std::memcpy(reinterpret_cast<void*>(dev+0x1d70),&object,8);
-}
-D1_SYSV void r_dispatch(uint64_t dev, uint64_t cs, uint32_t x, uint32_t y, uint32_t z, int32_t flag) {
-    o_dispatch(dev, cs, x, y, z, flag);
 }
 
 template <class Fn>
@@ -2488,22 +2465,9 @@ bool native_gfx_install() {
         return false;
     }
     bool ok = true;
-    ok &= replace_eboot_function(0x7E15D0,reinterpret_cast<const void*>(&r_draw_indexed));
-    ok &= replace_eboot_function(0x7E17C0,reinterpret_cast<const void*>(&r_draw));
-    ok &= replace_eboot_function(0x7E1710,reinterpret_cast<const void*>(&r_draw_instanced));
-    ok &= replace_eboot_function(0x7E16A0,reinterpret_cast<const void*>(&r_draw_indexed_instanced));
-    ok &= replace_eboot_function(0x7E1840,reinterpret_cast<const void*>(&r_draw_quads));
-    ok &= replace_eboot_function(0x7E1960,reinterpret_cast<const void*>(&r_draw_inline));
-    ok &= hook(0x7E2A00, &r_clear, o_clear, "clear");
     ok &= replace_eboot_function(0xF7CF90,reinterpret_cast<const void*>(&nr::build_vsharp));
     ok &= replace_eboot_function(0xF7D180,reinterpret_cast<const void*>(&nr::build_csharp));
     ok &= replace_eboot_function(0xF7D010,reinterpret_cast<const void*>(&nr::set_buffer_memory_type));
-    ok &= replace_eboot_function(0x7DF630,reinterpret_cast<const void*>(&r_alloc_constants));
-    ok &= replace_eboot_function(0x7DEC20,reinterpret_cast<const void*>(&r_set_vertex_buffer));
-    ok &= replace_eboot_function(0x7DEE30,reinterpret_cast<const void*>(&r_set_index_buffer));
-    ok &= hook(0x7E0780, &r_dispatch, o_dispatch, "dispatch");
-    if (!replace_eboot_function(0x7E05C0, reinterpret_cast<const void*>(&nd::r_compute_copy)))
-        ok = false, log("native gfx: replacing compute_copy (eboot+0x7e05c0) failed");
     ok &= asset_backing::install();
     ok &= nd::install();
     log("native gfx: %s", ok ? "native device ready" : "required native device hooks failed");
@@ -2542,6 +2506,31 @@ void device_list_begin(uint64_t device) { nd::begin_list(device); }
 void device_list_inherit(uint64_t device, uint64_t saved) { nd::list_inherit(device, saved); }
 void device_list_close(uint64_t device, uint64_t record) { nd::list_close(device, record); }
 void device_list_new_pass(uint64_t device) { nd::new_pass(device); }
+void native_draw(uint64_t device, uint32_t prim, uint32_t count, uint32_t instances, uint64_t caller) {
+    r_draw(device, prim, count, instances, caller);
+}
+void native_draw_indexed(uint64_t device, uint32_t prim, int32_t first, uint32_t count, uint32_t instances, uint64_t caller) {
+    capture_indexed(device, prim, first, count, instances, caller);
+}
+void native_draw_quads(uint64_t device, uint32_t prim, uint32_t first, int32_t prims, uint64_t caller) {
+    r_draw_quads(device, prim, first, prims, caller);
+}
+void native_draw_inline(uint64_t device, uint32_t prim, int32_t prims, const void* data, int32_t stride, uint64_t caller) {
+    r_draw_inline(device, prim, prims, data, stride, caller);
+}
+void native_clear(uint64_t device, uint32_t mask) { r_clear(device, mask); }
+uint64_t native_alloc_constants(uint64_t device, uint32_t stage, uint32_t slot, uint32_t bytes) {
+    return r_alloc_constants(device, stage, slot, bytes);
+}
+void native_set_vertex_stream(uint64_t device, uint32_t handle, uint32_t stream, uint32_t offset, int32_t vertices) {
+    r_set_vertex_buffer(device, handle, stream, offset, vertices);
+}
+void native_set_index_buffer(uint64_t device, uint32_t handle) { r_set_index_buffer(device, handle); }
+void native_compute_copy(uint64_t device, const void* src, int32_t sx, int32_t sy, int32_t w, int32_t h, const void* dst,
+                         int32_t dx, int32_t dy) {
+    nd::r_compute_copy(device, static_cast<const uint32_t*>(src), uint32_t(sx), uint32_t(sy), uint32_t(w), uint32_t(h),
+                       static_cast<const uint32_t*>(dst), uint32_t(dx), uint32_t(dy));
+}
 void native_device_execute_submit(NativeSubmission* batch) {
     if (!batch) return;
     std::unique_ptr<NativeSubmission> owned(batch);

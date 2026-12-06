@@ -18,6 +18,19 @@ void device_list_close(uint64_t device, uint64_t record);
 // The context's targets were bound (set_render_targets, bind_single_rt, restore_viewport_and_targets):
 // the draws after it are a new pass.
 void device_list_new_pass(uint64_t device);
+// The draws, clears and resource setters the engine's device layer makes (enhanced/.../device_context.cpp):
+// a draw on the context's list (caller: the engine call site, for diagnostics), a clear of the targets mask
+// names, constants allocated and bound, a vertex stream or index buffer bound, a compute copy.
+void native_draw(uint64_t device, uint32_t prim, uint32_t count, uint32_t instances, uint64_t caller);
+void native_draw_indexed(uint64_t device, uint32_t prim, int32_t first, uint32_t count, uint32_t instances, uint64_t caller);
+void native_draw_quads(uint64_t device, uint32_t prim, uint32_t first, int32_t prims, uint64_t caller);
+void native_draw_inline(uint64_t device, uint32_t prim, int32_t prims, const void* data, int32_t stride, uint64_t caller);
+void native_clear(uint64_t device, uint32_t mask);
+uint64_t native_alloc_constants(uint64_t device, uint32_t stage, uint32_t slot, uint32_t bytes);
+void native_set_vertex_stream(uint64_t device, uint32_t handle, uint32_t stream, uint32_t offset, int32_t vertices);
+void native_set_index_buffer(uint64_t device, uint32_t handle);
+void native_compute_copy(uint64_t device, const void* src, int32_t sx, int32_t sy, int32_t w, int32_t h, const void* dst,
+                         int32_t dx, int32_t dy);
 // The record's list, taken for submission (its work, labels and end-of-pipe events).
 NativeSubmission* native_device_capture_record(uint64_t record);
 }  // namespace d1

@@ -159,6 +159,73 @@ D1_GAME_ABI void restore_viewport_and_targets_enhanced(GfxDevice* device) {
 }
 D1_ENHANCED(007e0430, restore_viewport_and_targets_enhanced);
 
+// The draws, clears and resource setters: the native renderer's (P0025). The console command-buffer writes
+// the faithful functions make (primitive type, index buffer and size, instance count, the constant engine's
+// pre- and post-draw, V#s, the draw packets) are not made at all.
+D1_GAME_ABI void draw_indexed_enhanced(GfxDevice* device, uint32_t prim, uint64_t, int32_t first_index, uint32_t count) {
+    if (device->flag_26 == 0) return;
+    native_draw_indexed(uint64_t(device), prim, first_index, count, 1, uint64_t(__builtin_return_address(0)));
+}
+D1_ENHANCED(007e15d0, draw_indexed_enhanced);
+
+D1_GAME_ABI void draw_indexed_instanced_enhanced(GfxDevice* device, uint32_t prim, uint32_t count, uint64_t,
+                                                 uint32_t instances, uint64_t, int32_t first_index) {
+    if (device->flag_26 == 0) return;
+    native_draw_indexed(uint64_t(device), prim, first_index, count, instances ? instances : 1,
+                        uint64_t(__builtin_return_address(0)));
+}
+D1_ENHANCED(007e16a0, draw_indexed_instanced_enhanced);
+
+D1_GAME_ABI void draw_instanced_enhanced(GfxDevice* device, uint32_t prim, uint32_t count, uint64_t, uint32_t instances) {
+    native_draw(uint64_t(device), prim, count, instances, uint64_t(__builtin_return_address(0)));
+}
+D1_ENHANCED(007e1710, draw_instanced_enhanced);
+
+D1_GAME_ABI void draw_enhanced(GfxDevice* device, uint32_t prim, uint32_t count) {
+    native_draw(uint64_t(device), prim, count, 1, uint64_t(__builtin_return_address(0)));
+}
+D1_ENHANCED(007e17c0, draw_enhanced);
+
+D1_GAME_ABI void draw_quads_enhanced(GfxDevice* device, uint32_t prim, uint32_t first, int32_t prims) {
+    native_draw_quads(uint64_t(device), prim, first, prims, uint64_t(__builtin_return_address(0)));
+}
+D1_ENHANCED(007e1840, draw_quads_enhanced);
+
+D1_GAME_ABI void draw_inline_enhanced(GfxDevice* device, uint32_t prim, int32_t prims, const void* data, int32_t stride) {
+    native_draw_inline(uint64_t(device), prim, prims, data, stride, uint64_t(__builtin_return_address(0)));
+}
+D1_ENHANCED(007e1960, draw_inline_enhanced);
+
+D1_GAME_ABI void clear_enhanced(GfxDevice* device, uint32_t mask) {
+    // The native clear of the targets, then the faithful clear for the device state it leaves (its built-in
+    // passes restore the targets and forget the bound shaders; their console writes are no-ops).
+    native_clear(uint64_t(device), mask);
+    clear(device, mask);
+}
+D1_ENHANCED(007e2a00, clear_enhanced);
+
+D1_GAME_ABI void* alloc_constant_buffer_enhanced(GfxDevice* device, uint32_t stage, uint32_t slot, uint32_t bytes) {
+    return reinterpret_cast<void*>(native_alloc_constants(uint64_t(device), stage, slot, bytes));
+}
+D1_ENHANCED(007df630, alloc_constant_buffer_enhanced);
+
+D1_GAME_ABI void set_vertex_stream_enhanced(GfxDevice* device, uint32_t handle, uint16_t stream, uint32_t offset,
+                                            int32_t vertices) {
+    native_set_vertex_stream(uint64_t(device), handle, stream, offset, vertices);
+}
+D1_ENHANCED(007dec20, set_vertex_stream_enhanced);
+
+D1_GAME_ABI void set_index_buffer_enhanced(GfxDevice* device, uint32_t handle) {
+    native_set_index_buffer(uint64_t(device), handle);
+}
+D1_ENHANCED(007dee30, set_index_buffer_enhanced);
+
+D1_GAME_ABI void compute_copy_enhanced(GfxDevice* device, const void* source, int32_t sx, int32_t sy, int32_t w, int32_t h,
+                                       const void* dest, int32_t dx, int32_t dy) {
+    native_compute_copy(uint64_t(device), source, sx, sy, w, h, dest, dx, dy);
+}
+D1_ENHANCED(007e05c0, compute_copy_enhanced);
+
 D1_GAME_ABI bool device_submit_queued_enhanced(GfxDevice* device) {
     GfxGlobals* g = device->globals;
     if (g->threaded) {
