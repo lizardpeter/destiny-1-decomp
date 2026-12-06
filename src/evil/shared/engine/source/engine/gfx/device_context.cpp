@@ -23,11 +23,11 @@ D1_GAME_ABI CmdListRecord* cmdlist_begin(GfxDevice* device) {
     }
     r->order_slot = 0;
     r->unknown_024 = 0;
-    r->unknown_028 = 0;
+    r->final_close = 0;
     r->count_730 = 0;
     r->count_830 = 0;
     r->count_930 = 0;
-    std::memset(r->ranges, 0, sizeof r->ranges);
+    std::memset(r->dcb_ranges, 0, 0x604);
     game_function<D1_GAME_ABI void(void*, int32_t*)>(0x007ef890)(&image_global<uint8_t>(kOrdering), &r->order_slot);
     device->record = r;
     game_function<D1_GAME_ABI void(GfxDevice*, uint32_t)>(0x007dc270)(device, 0);
@@ -50,5 +50,47 @@ D1_GAME_ABI CmdListRecord* cmdlist_begin(GfxDevice* device) {
 }
 
 D1_FAITHFUL(007dcce0, cmdlist_begin);
+
+D1_GAME_ABI void cmdlist_end(GfxDevice* device, uint64_t, int32_t kind) {
+    const uint32_t need = kind == 1 ? 0x118 : 0x18;  // room for the end label (and the flip's)
+    GfxContext* c = device->context;
+    if (c->dcb_end - c->dcb_cursor < need) {
+        game_function<D1_GAME_ABI void(GfxContext*, uint32_t, int32_t)>(0x00f7feb0)(c, need, 2);
+        c = device->context;
+    }
+    const bool flush_label = image_global<uint8_t>(0x026df291) == 0 || kind == 1;
+    game_function<D1_GAME_ABI void(void*, bool, int32_t, CmdListRecord*, GfxContext*)>(0x007ef3a0)(
+        &image_global<uint8_t>(kOrdering), flush_label, device->record->order_slot, device->record, c);
+    if (kind == 1) {
+        GfxGlobals* g = device->globals;
+        g->prev_label = g->last_label;
+        const uint8_t* labels = image_global<uint8_t*>(kOrdering);
+        std::memcpy(&g->last_label, labels + uint64_t(uint32_t(device->record->order_slot)) * 8, 4);
+        game_function<D1_GAME_ABI void(GfxContext*)>(0x00f81220)(device->context);
+    }
+    game_function<D1_GAME_ABI void(CmdListRecord*, GfxContext*, int32_t, uint32_t, int32_t)>(0x007db810)(
+        device->record, device->context, 2, need, 1);
+    device->context->dcb_begin = device->context->dcb_cursor;
+    device->context->ccb_begin = device->context->ccb_cursor;
+    device->record->final_close = kind != 0;
+    int32_t seen = __atomic_load_n(&device->record->ready, __ATOMIC_RELAXED);
+    while (!__atomic_compare_exchange_n(&device->record->ready, &seen, 1, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+    }
+    CmdListRecord* r = device->record;
+    if (r->dcb_range_count != 0 || r->ccb_range_count != 0) {
+        GfxGlobals* g = device->globals;
+        ++g->ring_count;
+        const uint32_t head = g->ring_head;
+        g->ring[head & 0x3F] = r;
+        ++g->queued;
+        r->count_930 = head & 0x3F;
+        ++g->ring_head;
+        g->context_index ^= 1;
+    }
+    device->record = nullptr;
+    device->context = nullptr;
+}
+
+D1_FAITHFUL(007dcec0, cmdlist_end);
 
 }  // namespace d1::engine::gfx

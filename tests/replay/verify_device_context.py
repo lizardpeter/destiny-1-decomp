@@ -12,8 +12,8 @@ import sys
 
 import replay
 
-FUNCTIONS = [("ps4-0133", "007dcce0", "cmdlist_begin")]
-HOOKS = [0x06ac60, 0x7ef890, 0x7dc270, 0x7ef9c0, 0x12aa980]  # (the last: the memset import thunk)
+FUNCTIONS = [("ps4-0133", "007dcce0", "cmdlist_begin"), ("ps4-0133", "007dcec0", "cmdlist_end")]
+HOOKS = [0x06ac60, 0x7ef890, 0x7dc270, 0x7ef9c0, 0x12aa980, 0xf7feb0, 0x7ef3a0, 0xf81220, 0x7db810]  # (0x12aa980: memset)
 CASES = 5000
 
 
@@ -24,11 +24,13 @@ def hook(mem, va, target):
 def main(eboot):
     with replay.tempdir() as tmp:
         lib = replay.build("device_context_probe.cpp", tmp, ["evil/shared/engine/source/engine/gfx/device_context.cpp"])
-        for name in ("probe_hook", "probe_mem", "probe_mem_size", "probe_device", "recon"):
+        for name in ("probe_hook", "probe_mem", "probe_mem_size", "probe_device", "recon", "probe_labels"):
             getattr(lib, name).restype = C.c_uint64
         lib.probe_case.argtypes = [C.c_uint64]
         lib.probe_log.restype = C.c_uint32
         lib.recon.argtypes = [C.c_void_p]
+        lib.probe_case_end.argtypes = [C.c_uint64]
+        lib.recon_end.argtypes = [C.c_void_p, C.c_uint64, C.c_int32]
         with replay.map_image(eboot) as mem:
             orig = C.CFUNCTYPE(C.c_uint64, C.c_void_p)(mem.addr + 0x7dcce0)
             for i, va in enumerate(HOOKS):
@@ -52,6 +54,22 @@ def main(eboot):
                     raise AssertionError((case, "return", hex(ra), hex(rb), "log", [hex(x) for x in la], [hex(x) for x in lb],
                                           "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
             print(f"cmdlist_begin: {CASES} cases identical", flush=True)
+            orig_end = C.CFUNCTYPE(None, C.c_void_p, C.c_uint64, C.c_int32)(mem.addr + 0x7dcec0)
+            struct.pack_into("<Q", mem.view, 0x026e4840, lib.probe_labels())
+            for case in range(CASES):
+                seed, kind = rng.getrandbits(64), rng.choice((0, 1, 2, 1))
+                mem.view[0x026df291] = rng.choice((0, 1))
+                results = []
+                for side in (orig_end, lib.recon_end):
+                    lib.probe_case_end(seed)
+                    side(lib.probe_device(), 7, kind)
+                    n = lib.probe_log(out)
+                    results.append((list(out[:n]), bytes(probe)))
+                if results[0] != results[1]:
+                    (la, ma), (lb, mb) = results
+                    raise AssertionError(("end", case, kind, "log", [hex(x) for x in la], [hex(x) for x in lb],
+                                          "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
+            print(f"cmdlist_end: {CASES} cases identical", flush=True)
 
 
 if __name__ == "__main__":
