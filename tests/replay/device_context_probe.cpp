@@ -99,7 +99,11 @@ R void rf7f790(void* c, uint32_t a) { log({42, rel(c), a}); }
 R void rf7f840(void* c, uint32_t a) { log({43, rel(c), a}); }
 R void rf80730(void* c, uint32_t a) { log({44, rel(c), a}); }
 R void rf7f7e0(void* c, uint64_t a) { log({45, rel(c), rel(reinterpret_cast<void*>(a))}); }
-R void rf8b500(void* q, uint32_t a, uint32_t b, uint32_t d, uint32_t e) { log({46, rel(q), a, b, d, e}); }
+R void rf8b500(void* q, uint32_t a, uint32_t b, uint32_t d, uint64_t e) {
+    uint64_t lo = e, hi = 0;  // (a V# on the caller's stack: its contents)
+    if (e > 0x10000) std::memcpy(&lo, reinterpret_cast<void*>(e), 8), std::memcpy(&hi, reinterpret_cast<uint8_t*>(e) + 8, 8);
+    log({46, rel(q), a, b, d, lo, hi});
+}
 R void rf8b8c0(void* q, uint64_t n) { log({47, rel(q), n}); }
 R void rf8b790(void* q, const void* t, uint32_t n, uint64_t x) { log({48, rel(q), rel(t), n, x}); }
 R void rf7fe20(void* c, uint32_t m) { log({49, rel(c), m}); }
@@ -153,6 +157,11 @@ R void rf8b600(void* q, uint32_t st, uint32_t sl, uint32_t k, const uint8_t* v) 
     log({81, rel(q), st, sl, k, a, b});
 }
 R void rf7d010(uint8_t* v, uint32_t a) { log({82, a}); v[3] ^= uint8_t(a); }
+R const void* r057f80(const uint8_t* tag) {
+    log({83, rel(tag)});
+    return mix(800, uint64_t(tag)) % 5 == 0 ? nullptr : g_mem + 0x18C00 + (mix(801, uint64_t(tag)) % 8) * 0x20;
+}
+R void rf7d180(uint8_t* v, void* a, uint32_t n) { log({84, rel(a), n}); std::memset(v, int(n & 0xFF), 16); }
 // memcpy (import thunk 012aa7c0): done, not logged
 R void* r12aa7c0(void* d, const void* src, size_t n) { return std::memcpy(d, src, n); }
 // memset (import thunk 012aa980; imports are not bound here): done, not logged (the memory is compared)
@@ -178,7 +187,7 @@ uint64_t probe_hook(int i) {
                        (const void*)&rf82690, (const void*)&rf8f4b0,
                        (const void*)&rf7f1e0, (const void*)&rf8df60, (const void*)&rf7f320,
                        (const void*)&rf8e880, (const void*)&rf7f890, (const void*)&rf7f260, (const void*)&rf7cf90, (const void*)&rf8b600,
-                       (const void*)&rf7d010};
+                       (const void*)&rf7d010, (const void*)&r057f80, (const void*)&rf7d180};
     return uint64_t(f[i]);
 }
 uint64_t probe_mem() { return uint64_t(g_mem); }
@@ -430,6 +439,44 @@ uint64_t probe_case_texture(uint64_t seed, uint32_t stage, uint32_t slot) {
 }
 void recon_texture(void* device, int32_t stage, uint32_t slot, void* t) {
     d1::engine::gfx::set_texture(static_cast<d1::engine::gfx::GfxDevice*>(device), stage, slot, t);
+}
+// For the other texture setters, the sampler setters and alloc_constant_buffer: some cache slots already hold
+// what the case binds (textures from probe memory, samplers an array in probe memory, stepped a byte a slot).
+uint64_t g_image;  // the mapped image's base (probe_set_image)
+void probe_set_image(uint64_t base) { g_image = base; }
+uint64_t probe_case_more(uint64_t seed) {
+    probe_case_restore(seed);
+    build_tags();
+    const uint64_t t = mix(810) % 4 == 0 ? 0 : uint64_t(g_mem + 0x18C00 + (mix(811) % 8) * 0x20);
+    for (int k = 0; k < 7 * 16; ++k)
+        if (mix(812, k) % 3 == 0) {
+            const uint64_t tk = mix(813, k) % 2 ? t : uint64_t(g_mem + 0x18C00 + (mix(814, k) % 8) * 0x20);
+            std::memcpy(g_device + 0x1E78 + k * 8, &tk, 8);
+            const uint64_t sk = uint64_t(g_mem + 0x18D00 + (k % 16) + (mix(815, k) % 2) * 0x80);
+            std::memcpy(g_device + 0x21F8 + k * 8, &sk, 8);
+        }
+    for (int k = 16; k < 32; ++k)  // (the PS stage: some slots hold the dummy pointer or the dummy texture)
+        if (mix(816, k) % 3 == 0) {
+            const uint64_t dk = mix(817, k) % 2 ? uint64_t(g_mem + 0x18F00) : g_image + 0x026DF2B4;
+            std::memcpy(g_device + 0x1E78 + k * 8, &dk, 8);
+        }
+    return t;
+}
+void recon_more(void* device, uint32_t which, uint32_t a, uint32_t b, uint32_t c, uint64_t p) {
+    using namespace d1::engine::gfx;
+    auto* d = static_cast<GfxDevice*>(device);
+    const void* q = reinterpret_cast<const void*>(p);
+    switch (which) {
+    case 0: set_texture_gnm_stage(d, a, b, q); break;
+    case 1: set_ps_texture_from_tag(d, a, b); break;
+    case 2: set_ps_texture(d, a, q); break;
+    case 3: set_ps_texture_null(d, a); break;
+    case 4: set_samplers_ps(d, uint16_t(a), b, q); break;
+    case 5: set_samplers_vs(d, uint16_t(a), b, q); break;
+    case 6: set_samplers_es(d, uint16_t(a), b, q); break;
+    case 7: set_samplers_gs(d, uint16_t(a), b, q); break;
+    default: g_log[g_log_n++] = uint64_t(alloc_constant_buffer(d, a, b, c)); break;
+    }
 }
 uint32_t probe_calls(uint32_t code) { return g_calls[code]; }
 uint64_t probe_labels() { return uint64_t(g_labels); }

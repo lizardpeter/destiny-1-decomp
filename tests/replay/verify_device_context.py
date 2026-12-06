@@ -21,11 +21,16 @@ FUNCTIONS = [("ps4-0133", "007dcce0", "cmdlist_begin"), ("ps4-0133", "007dcec0",
              ("ps4-0133", "007e17c0", "draw"), ("ps4-0133", "007e1840", "draw_quads"), ("ps4-0133", "007e1960", "draw_inline"),
              ("ps4-0133", "007de7b0", "set_ps"), ("ps4-0133", "007de800", "set_vs"),
              ("ps4-0133", "007deb70", "set_vertex_layout"), ("ps4-0133", "007dec20", "set_vertex_stream"),
-             ("ps4-0133", "007dee30", "set_index_buffer"), ("ps4-0133", "007def20", "set_texture")]
+             ("ps4-0133", "007dee30", "set_index_buffer"), ("ps4-0133", "007def20", "set_texture"),
+             ("ps4-0133", "007de8c0", "set_texture_gnm_stage"), ("ps4-0133", "007df250", "set_ps_texture_from_tag"),
+             ("ps4-0133", "007df310", "set_ps_texture"), ("ps4-0133", "007e1110", "set_ps_texture_null"),
+             ("ps4-0133", "007df420", "set_samplers_ps"), ("ps4-0133", "007df4b0", "set_samplers_vs"),
+             ("ps4-0133", "007df540", "set_samplers_es"), ("ps4-0133", "007df5c0", "set_samplers_gs"),
+             ("ps4-0133", "007df630", "alloc_constant_buffer")]
 TARGET_HOOKS = [0xf82b00, 0xf7d980, 0xf7d780, 0xf7e440, 0x7dfac0,  # (after SUBMIT_HOOK in the probe's table)
                 0x992780, 0xf81d60, 0xf81ec0, 0xf81b40, 0xf81b30, 0xf7e950, 0xf819f0, 0xf7e7c0, 0xf7e740, 0x263ef0,
                 0xf82690, 0xf8f4b0,
-                0xf7f1e0, 0xf8df60, 0xf7f320, 0xf8e880, 0xf7f890, 0xf7f260, 0xf7cf90, 0xf8b600, 0xf7d010]
+                0xf7f1e0, 0xf8df60, 0xf7f320, 0xf8e880, 0xf7f890, 0xf7f260, 0xf7cf90, 0xf8b600, 0xf7d010, 0x057f80, 0xf7d180]
 HOOKS = [0x06ac60, 0x7ef890, 0x7dc270, 0x7ef9c0, 0x12aa980, 0xf7feb0, 0x7ef3a0, 0xf81220, 0x7db810,
          0x0f2c60, 0x0f2dc0, 0x12aba50, 0x0fb860, 0x12ab3b0, 0xf84740, 0xf84750, 0x068e80, 0x068ea0, 0x12aba60,
          0x7efc00, 0xf7d2f0, 0xf8ede0, 0xf84db0, 0xf7e5e0, 0xf80c90,
@@ -56,6 +61,9 @@ def main(eboot):
         lib.probe_case_shader.argtypes = [C.c_uint64, C.c_uint32]
         lib.probe_case_buffers.argtypes = [C.c_uint64]
         lib.probe_case_texture.argtypes = [C.c_uint64, C.c_uint32, C.c_uint32]
+        lib.probe_case_more.argtypes = [C.c_uint64]
+        lib.probe_case_more.restype = C.c_uint64
+        lib.recon_more.argtypes = [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32, C.c_uint32, C.c_uint64]
         lib.probe_case_texture.restype = C.c_uint64
         lib.recon_texture.argtypes = [C.c_void_p, C.c_int32, C.c_uint32, C.c_void_p]
         lib.probe_tag_cell.restype = C.c_uint64
@@ -327,6 +335,42 @@ def main(eboot):
                     raise AssertionError(("texture", stage, case, "log", [hex(x) for x in la], [hex(x) for x in lb],
                                           "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
             print(f"set_texture: {CASES} cases identical", flush=True)
+            mem.view[0x026df2b4:0x026df2b8] = b"\x07\x00\x00\x00"
+            lib.probe_set_image.argtypes = [C.c_uint64]
+            lib.probe_set_image(mem.addr)
+            V, U, U16 = C.c_void_p, C.c_uint32, C.c_uint16
+            more = [(0x7de8c0, [V, U, U, V]), (0x7df250, [V, U, U]), (0x7df310, [V, U, V]), (0x7e1110, [V, U]),
+                    (0x7df420, [V, U16, U, V]), (0x7df4b0, [V, U16, U, V]), (0x7df540, [V, U16, U, V]),
+                    (0x7df5c0, [V, U16, U, V]), (0x7df630, [V, U, U, U])]
+            for case in range(CASES):
+                seed, which = rng.getrandbits(64), case % 9
+                a, b, c = rng.randrange(0, 16), rng.randrange(0, 16), rng.randrange(0, 0x400)
+                va, argt = more[which]
+                if which == 0: a, b = rng.randrange(0, 7), rng.randrange(0, 16)
+                if which == 1: b = rng.randrange(0, 4) << 13 | rng.randrange(1, 16)
+                if 4 <= which <= 7: b = rng.randrange(0, 17 - a)
+                if which == 8: a, b = rng.randrange(0, 7), rng.randrange(0, 20)
+                smp = lib.probe_mem() + 0x18D00 + a + rng.randrange(0, 2) * 0x80
+                results = []
+                for side in ("orig", "recon"):
+                    t = lib.probe_case_more(seed)
+                    p = smp if 4 <= which <= 7 else t
+                    if side == "orig":
+                        fn = C.CFUNCTYPE(C.c_uint64 if which == 8 else None, *argt)(mem.addr + va)
+                        args = {0: (a, b, p or None), 1: (a, b), 2: (a, p or None), 3: (a,), 8: (a, b, c)}.get(which, (a, b, p))
+                        r = fn(lib.probe_device(), *args)
+                        n0 = lib.probe_log(out)
+                        lst = list(out[:n0]) + ([r] if which == 8 else [])
+                    else:
+                        lib.recon_more(lib.probe_device(), which, a, b, c, p)
+                        n0 = lib.probe_log(out)
+                        lst = list(out[:n0])
+                    results.append((lst, bytes(probe)))
+                if results[0] != results[1]:
+                    (la, ma), (lb, mb) = results
+                    raise AssertionError(("more", which, case, "log", [hex(x) for x in la], [hex(x) for x in lb],
+                                          "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
+            print(f"texture, sampler and constant-buffer setters (nine): {CASES} cases identical", flush=True)
 
 
 if __name__ == "__main__":

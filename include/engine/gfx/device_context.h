@@ -310,6 +310,21 @@ D1_GAME_ABI void set_index_buffer(GfxDevice* device, uint32_t handle);
 // engine's stages (1..7, mapped to Gnm stages 1, 2, 3, 5, 0, 6, 4), unless it is the one bound.
 D1_GAME_ABI void set_texture(GfxDevice* device, int32_t api_stage, uint32_t slot, const void* texture);
 
+// set_texture_gnm_stage (007de8c0): set_texture by Gnm stage. set_ps_texture (007df310), from a tag handle
+// set_ps_texture_from_tag (007df250), the dummy set_ps_texture_null (007e1110): the pixel shader's.
+D1_GAME_ABI void set_texture_gnm_stage(GfxDevice* device, uint32_t stage, uint32_t slot, const void* texture);
+D1_GAME_ABI void set_ps_texture(GfxDevice* device, uint32_t slot, const void* texture);
+D1_GAME_ABI void set_ps_texture_from_tag(GfxDevice* device, uint32_t slot, uint32_t handle);
+D1_GAME_ABI void set_ps_texture_null(GfxDevice* device, uint32_t slot);
+// set_samplers_ps / _vs / _es / _gs (007df420, 007df4b0, 007df540, 007df5c0): count samplers from slot first.
+D1_GAME_ABI void set_samplers_ps(GfxDevice* device, uint16_t first, uint32_t count, const void* samplers);
+D1_GAME_ABI void set_samplers_vs(GfxDevice* device, uint16_t first, uint32_t count, const void* samplers);
+D1_GAME_ABI void set_samplers_es(GfxDevice* device, uint16_t first, uint32_t count, const void* samplers);
+D1_GAME_ABI void set_samplers_gs(GfxDevice* device, uint16_t first, uint32_t count, const void* samplers);
+// alloc_constant_buffer (007df630): bytes from the context's command buffer, bound as constant buffer slot
+// of a Gnm stage; returns them for the caller to fill.
+D1_GAME_ABI void* alloc_constant_buffer(GfxDevice* device, uint32_t stage, uint32_t slot, uint32_t bytes);
+
 // set_ps (007de7b0) and set_vs (007de800): bind a shader on the context's constant engine when it differs
 // from the one the device last bound.
 D1_GAME_ABI void set_ps(GfxDevice* device, const void* ps);

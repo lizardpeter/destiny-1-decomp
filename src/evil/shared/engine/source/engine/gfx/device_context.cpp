@@ -575,6 +575,101 @@ D1_GAME_ABI void set_texture(GfxDevice* device, int32_t api_stage, uint32_t slot
 
 D1_FAITHFUL(007def20, set_texture);
 
+namespace {
+auto set_textures_cue() { return game_function<D1_GAME_ABI void(uintptr_t, uint32_t, uint32_t, uint32_t, const void*)>(0x00f8afd0); }
+uintptr_t cue_of(GfxDevice* device) { return reinterpret_cast<uintptr_t>(device->context) + 0xC0; }
+}  // namespace
+
+D1_GAME_ABI void set_texture_gnm_stage(GfxDevice* device, uint32_t stage, uint32_t slot, const void* t) {
+    const void* dummy = image_global<const void*>(0x01a1f4b8);
+    if (t == nullptr) t = dummy;
+    if (t == device->textures[stage][slot]) return;
+    if (!game_function<D1_GAME_ABI bool(const void*)>(0x00f84710)(t)) t = dummy;
+    set_textures_cue()(cue_of(device), stage, slot, 1, t);
+    device->textures[stage][slot] = t;
+}
+
+D1_FAITHFUL(007de8c0, set_texture_gnm_stage);
+
+D1_GAME_ABI void set_ps_texture_from_tag(GfxDevice* device, uint32_t slot, uint32_t handle) {
+    const void* t = game_function<D1_GAME_ABI const void*(const uint8_t*)>(0x00057f80)(resolve_tag(handle));
+    const void* dummy = image_global<const void*>(0x01a1f4b8);
+    if (t == nullptr) t = dummy;
+    if (t == device->textures[1][slot]) return;
+    if (!game_function<D1_GAME_ABI bool(const void*)>(0x00f84710)(t)) t = dummy;
+    set_textures_cue()(cue_of(device), 1, slot, 1, t);
+    device->textures[1][slot] = t;
+}
+
+D1_FAITHFUL(007df250, set_ps_texture_from_tag);
+
+D1_GAME_ABI void set_ps_texture(GfxDevice* device, uint32_t slot, const void* t) {
+    const void* dummy = image_global<const void*>(0x01a1f4b8);
+    if (t == nullptr) t = dummy;
+    if (t == device->textures[1][slot]) return;
+    if (!game_function<D1_GAME_ABI bool(const void*)>(0x00f84710)(t)) t = dummy;
+    set_textures_cue()(cue_of(device), 1, slot, 1, t);
+    device->textures[1][slot] = t;
+}
+
+D1_FAITHFUL(007df310, set_ps_texture);
+
+D1_GAME_ABI void set_ps_texture_null(GfxDevice* device, uint32_t slot) {
+    // Compares with the dummy pointer (*01a1f4b8) but binds the dummy texture at 026df2b4, and ignores the
+    // validity check's answer (B0014).
+    if (device->textures[1][slot] == image_global<const void*>(0x01a1f4b8)) return;
+    const void* t = &image_global<uint8_t>(0x026df2b4);
+    game_function<D1_GAME_ABI bool(const void*)>(0x00f84710)(t);
+    set_textures_cue()(cue_of(device), 1, slot, 1, t);
+    device->textures[1][slot] = t;
+}
+
+D1_FAITHFUL(007e1110, set_ps_texture_null);
+
+namespace {
+// count samplers (16 bytes each) from first, on a Gnm stage; bound when any slot's cached pointer differs.
+// The cache steps the pointer by one byte per slot, not one sampler (B0013).
+void set_samplers(GfxDevice* device, uint32_t stage, uint16_t first, uint32_t count, const uint8_t* samplers) {
+    if (uint16_t(count) == 0) return;
+    bool changed = false;
+    uint16_t slot = first;
+    const uint8_t* p = samplers;
+    uint16_t n = uint16_t(count);
+    do {
+        if (p != device->samplers[stage][slot]) {
+            device->samplers[stage][slot] = p;
+            changed = true;
+        }
+        ++p;
+        ++slot;
+    } while (--n != 0);
+    if (changed)
+        game_function<D1_GAME_ABI void(uintptr_t, uint32_t, uint32_t, uint32_t, const void*)>(0x00f8b410)(
+            cue_of(device), stage, first, count, samplers);
+}
+}  // namespace
+
+D1_GAME_ABI void set_samplers_ps(GfxDevice* d, uint16_t first, uint32_t count, const void* s) { set_samplers(d, 1, first, count, static_cast<const uint8_t*>(s)); }
+D1_FAITHFUL(007df420, set_samplers_ps);
+D1_GAME_ABI void set_samplers_vs(GfxDevice* d, uint16_t first, uint32_t count, const void* s) { set_samplers(d, 2, first, count, static_cast<const uint8_t*>(s)); }
+D1_FAITHFUL(007df4b0, set_samplers_vs);
+D1_GAME_ABI void set_samplers_es(GfxDevice* d, uint16_t first, uint32_t count, const void* s) { set_samplers(d, 4, first, count, static_cast<const uint8_t*>(s)); }
+D1_FAITHFUL(007df540, set_samplers_es);
+D1_GAME_ABI void set_samplers_gs(GfxDevice* d, uint16_t first, uint32_t count, const void* s) { set_samplers(d, 3, first, count, static_cast<const uint8_t*>(s)); }
+D1_FAITHFUL(007df5c0, set_samplers_gs);
+
+D1_GAME_ABI void* alloc_constant_buffer(GfxDevice* device, uint32_t stage, uint32_t slot, uint32_t bytes) {
+    void* data = game_function<D1_GAME_ABI void*(GfxContext*, uint32_t, int32_t)>(0x00f7feb0)(device->context, bytes, 4);
+    uint8_t buffer[16];  // V#
+    game_function<D1_GAME_ABI void(void*, void*, uint32_t)>(0x00f7d180)(buffer, data, bytes);
+    game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f7d010)(buffer, 0x10);
+    game_function<D1_GAME_ABI void(uintptr_t, uint32_t, uint32_t, uint32_t, const void*)>(0x00f8b500)(cue_of(device), stage,
+                                                                                                    slot, 1, buffer);
+    return data;
+}
+
+D1_FAITHFUL(007df630, alloc_constant_buffer);
+
 D1_GAME_ABI void set_ps(GfxDevice* device, const void* ps) {
     if (device->ps == ps) return;
     game_function<D1_GAME_ABI void(uintptr_t, const void*)>(0x00f8b8c0)(reinterpret_cast<uintptr_t>(device->context) + 0xC0,
