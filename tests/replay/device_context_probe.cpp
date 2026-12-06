@@ -172,6 +172,12 @@ REG3(rf81a10, 90) REG3(rf81a30, 91) REG1(rf7e410, 92) REG2(rf81a90, 93) REG1(rf7
 CTX1(rf80790, 96) CTX1(rf80640, 97) REG2(rf81ad0, 98) CTXF(rf808a0, 99) CTXF(rf80910, 100) CTX1(rf80830, 101)
 REG1(rf81b80, 102) REG1(rf81d90, 103) REG3(rf81e50, 104) REG3(rf81e70, 105) CTX1(rf7e840, 106) CTX1(rf7e9b0, 107)
 CTX1(rf806d0, 108)
+R void rf8b980(void* q, const void* cs) { log({109, rel(q), rel(cs)}); }
+R void rf8e680(void* q, void* c, void* b) { log({110, rel(q), rel(c), rel(b)}); }
+R void rf7f4a0(void* c, uint32_t x, uint32_t y, uint32_t z) { log({111, rel(c), x, y, z}); }
+R void rf81090(void* c, uint32_t e, uint64_t* l, uint32_t k) { log({112, rel(c), e, *l, k}); }
+R void rf80e00(void* c, uint64_t* l, uint32_t m, uint32_t f, uint32_t k) { log({113, rel(c), *l, m, f, k}); }
+R void rf80f10(void* c, uint32_t e, uint32_t a, uint32_t k) { log({114, rel(c), e, a, k}); }
 // memcpy (import thunk 012aa7c0): done, not logged
 R void* r12aa7c0(void* d, const void* src, size_t n) { return std::memcpy(d, src, n); }
 // memset (import thunk 012aa980; imports are not bound here): done, not logged (the memory is compared)
@@ -201,7 +207,9 @@ uint64_t probe_hook(int i) {
                        (const void*)&rf81a10, (const void*)&rf81a30, (const void*)&rf7e410, (const void*)&rf81a90, (const void*)&rf7e100,
                        (const void*)&rf81c50, (const void*)&rf80790, (const void*)&rf80640, (const void*)&rf81ad0, (const void*)&rf808a0,
                        (const void*)&rf80910, (const void*)&rf80830, (const void*)&rf81b80, (const void*)&rf81d90, (const void*)&rf81e50,
-                       (const void*)&rf81e70, (const void*)&rf7e840, (const void*)&rf7e9b0, (const void*)&rf806d0};
+                       (const void*)&rf81e70, (const void*)&rf7e840, (const void*)&rf7e9b0, (const void*)&rf806d0,
+                       (const void*)&rf8b980, (const void*)&rf8e680, (const void*)&rf7f4a0, (const void*)&rf81090, (const void*)&rf80e00,
+                       (const void*)&rf80f10};
     return uint64_t(f[i]);
 }
 uint64_t probe_mem() { return uint64_t(g_mem); }
@@ -525,6 +533,9 @@ void recon_state(void* device, uint32_t which, uint32_t a, uint32_t b, float lo,
     case 7: set_stencil_ref(d, a); break;
     default: set_index_reset(d, uint8_t(a)); break;
     }
+}
+void recon_dispatch(void* device, void* cs, uint32_t x, uint32_t y, uint32_t z, int32_t wait) {
+    d1::engine::gfx::dispatch(static_cast<d1::engine::gfx::GfxDevice*>(device), cs, x, y, z, wait);
 }
 uint32_t probe_calls(uint32_t code) { return g_calls[code]; }
 uint64_t probe_labels() { return uint64_t(g_labels); }

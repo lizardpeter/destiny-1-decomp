@@ -31,13 +31,14 @@ FUNCTIONS = [("ps4-0133", "007dcce0", "cmdlist_begin"), ("ps4-0133", "007dcec0",
              ("ps4-0133", "007de640", "set_poly_offset_preset"), ("ps4-0133", "007de710", "set_depth_bounds"),
              ("ps4-0133", "007de860", "set_primitive_setup"), ("ps4-0133", "007e0de0", "set_stencil_preset"),
              ("ps4-0133", "007e0f70", "set_stencil"), ("ps4-0133", "007e0f90", "set_stencil_ref"),
-             ("ps4-0133", "007e2a80", "set_index_reset")]
+             ("ps4-0133", "007e2a80", "set_index_reset"), ("ps4-0133", "007e0780", "dispatch")]
 TARGET_HOOKS = [0xf82b00, 0xf7d980, 0xf7d780, 0xf7e440, 0x7dfac0,  # (after SUBMIT_HOOK in the probe's table)
                 0x992780, 0xf81d60, 0xf81ec0, 0xf81b40, 0xf81b30, 0xf7e950, 0xf819f0, 0xf7e7c0, 0xf7e740, 0x263ef0,
                 0xf82690, 0xf8f4b0,
                 0xf7f1e0, 0xf8df60, 0xf7f320, 0xf8e880, 0xf7f890, 0xf7f260, 0xf7cf90, 0xf8b600, 0xf7d010, 0x057f80, 0xf7d180,
                 0xf81a10, 0xf81a30, 0xf7e410, 0xf81a90, 0xf7e100, 0xf81c50, 0xf80790, 0xf80640, 0xf81ad0, 0xf808a0,
-                0xf80910, 0xf80830, 0xf81b80, 0xf81d90, 0xf81e50, 0xf81e70, 0xf7e840, 0xf7e9b0, 0xf806d0]
+                0xf80910, 0xf80830, 0xf81b80, 0xf81d90, 0xf81e50, 0xf81e70, 0xf7e840, 0xf7e9b0, 0xf806d0,
+                0xf8b980, 0xf8e680, 0xf7f4a0, 0xf81090, 0xf80e00, 0xf80f10]
 HOOKS = [0x06ac60, 0x7ef890, 0x7dc270, 0x7ef9c0, 0x12aa980, 0xf7feb0, 0x7ef3a0, 0xf81220, 0x7db810,
          0x0f2c60, 0x0f2dc0, 0x12aba50, 0x0fb860, 0x12ab3b0, 0xf84740, 0xf84750, 0x068e80, 0x068ea0, 0x12aba60,
          0x7efc00, 0xf7d2f0, 0xf8ede0, 0xf84db0, 0xf7e5e0, 0xf80c90,
@@ -78,6 +79,7 @@ def main(eboot):
         lib.probe_case_texture.argtypes = [C.c_uint64, C.c_uint32, C.c_uint32]
         lib.probe_case_more.argtypes = [C.c_uint64]
         lib.probe_case_state.argtypes = [C.c_uint64, C.c_uint32]
+        lib.recon_dispatch.argtypes = [C.c_void_p, C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32, C.c_int32]
         lib.probe_stencil_table.restype = C.c_uint64
         lib.recon_state.argtypes = [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32, C.c_float, C.c_float]
         lib.probe_case_more.restype = C.c_uint64
@@ -423,6 +425,22 @@ def main(eboot):
                     raise AssertionError(("state", which, case, "log", [hex(x) for x in la][:30], [hex(x) for x in lb][:30],
                                           "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
             print(f"render-state setters (nine): {CASES} cases identical", flush=True)
+            o_dispatch = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32, C.c_int32)(mem.addr + 0x7e0780)
+            for case in range(CASES):
+                seed = rng.getrandbits(64)
+                cs = rng.choice((0, lib.probe_mem() + 0x18E00))
+                x, y, z, wait = rng.randrange(0, 300), rng.randrange(0, 300), rng.randrange(1, 4), rng.choice((0, 1, 2))
+                results = []
+                for side in (o_dispatch, lib.recon_dispatch):
+                    lib.probe_case_state(seed, 0)
+                    side(lib.probe_device(), cs or None, x, y, z, wait)
+                    k = lib.probe_log(out)
+                    results.append((list(out[:k]), bytes(probe)))
+                if results[0] != results[1]:
+                    (la, ma), (lb, mb) = results
+                    raise AssertionError(("dispatch", case, "log", [hex(x) for x in la], [hex(x) for x in lb],
+                                          "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
+            print(f"dispatch: {CASES} cases identical", flush=True)
 
 
 if __name__ == "__main__":

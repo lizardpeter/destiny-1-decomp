@@ -88,7 +88,9 @@ struct GfxContext {
     uint64_t dcb_begin;       // +0x000 the draw command buffer: where this list's commands start
     uint64_t dcb_end;         // +0x008 its end
     uint64_t dcb_cursor;      // +0x010 the next command
-    uint8_t unknown_018[0x68];
+    uint8_t unknown_018[0x10];
+    uint64_t flags;           // +0x028 (bit 1: a dispatch is being recorded)
+    uint8_t unknown_030[0x50];
     uint64_t ccb_begin;       // +0x080 the constant command buffer, the same way
     uint8_t unknown_088[8];
     uint64_t ccb_cursor;      // +0x090
@@ -166,7 +168,9 @@ struct GfxDevice {
     uint8_t unknown_1d20[8];
     const VsWrapper* vs;      // +0x1d28 the vertex shader last set (set_vs; 1: none, to force the next)
     const void* ps;           // +0x1d30 the pixel shader (a Gnm PsShader) last set (set_ps; 1 the same)
-    uint8_t unknown_1d38[0x28];
+    uint8_t unknown_1d38[0x10];
+    uint64_t cache_1d48;          // +0x1d48 (dispatch: 0)
+    uint8_t unknown_1d50[0x10];
     const VertexLayout* layout;   // +0x1d60 the vertex layout bound (set_vertex_layout)
     uint32_t index_handle;        // +0x1d68 the index buffer's tag handle bound (set_index_buffer; -1 none)
     uint8_t unknown_1d6c[4];
@@ -203,7 +207,7 @@ struct GfxDevice {
 };
 static_assert(offsetof(GfxDevice, context) == 0x50 && offsetof(GfxDevice, contexts) == 0x60);
 static_assert(offsetof(GfxDevice, vs) == 0x1D28 && offsetof(GfxDevice, textures) == 0x1E78);
-static_assert(offsetof(GfxDevice, layout) == 0x1D60 && offsetof(GfxDevice, index_buffer) == 0x1D70);
+static_assert(offsetof(GfxDevice, cache_1d48) == 0x1D48 && offsetof(GfxDevice, layout) == 0x1D60 && offsetof(GfxDevice, index_buffer) == 0x1D70);
 static_assert(offsetof(GfxDevice, stream_handle) == 0x1D78 && offsetof(GfxDevice, stream_offset) == 0x1DF8);
 static_assert(offsetof(GfxDevice, samplers) == 0x21F8 && offsetof(GfxDevice, viewport_xywh) == 0x2578);
 static_assert(offsetof(GfxDevice, scissor) == 0x2590 && offsetof(GfxDevice, state_25ac) == 0x25AC);
@@ -342,6 +346,10 @@ D1_GAME_ABI void set_stencil_preset(GfxDevice* device, uint32_t preset, uint8_t 
 D1_GAME_ABI void set_stencil(GfxDevice* device, uint32_t preset);
 D1_GAME_ABI void set_stencil_ref(GfxDevice* device, uint32_t ref);
 D1_GAME_ABI void set_index_reset(GfxDevice* device, uint8_t on);
+
+// dispatch (007e0780): run a compute shader over x*y*z thread groups; wait: 1 to wait for it to finish
+// before the list goes on (an end-of-shader label and a wait on it).
+D1_GAME_ABI void dispatch(GfxDevice* device, const void* cs, uint32_t x, uint32_t y, uint32_t z, int32_t wait);
 
 // set_ps (007de7b0) and set_vs (007de800): bind a shader on the context's constant engine when it differs
 // from the one the device last bound.

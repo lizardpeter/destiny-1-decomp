@@ -824,6 +824,31 @@ D1_GAME_ABI void set_index_reset(GfxDevice* device, uint8_t on) {
 
 D1_FAITHFUL(007e2a80, set_index_reset);
 
+D1_GAME_ABI void dispatch(GfxDevice* device, const void* cs, uint32_t x, uint32_t y, uint32_t z, int32_t wait) {
+    GfxContext* c = device->context;
+    c->flags |= 2;
+    auto* cb = reinterpret_cast<uint8_t*>(c);
+    auto set_cs = game_function<D1_GAME_ABI void(void*, const void*)>(0x00f8b980);
+    set_cs(cb + 0xC0, cs);
+    game_function<D1_GAME_ABI void(void*, GfxContext*, void*)>(0x00f8e680)(cb + 0xC0, c, cb + 0x80);
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint32_t, uint32_t)>(0x00f7f4a0)(c, x, y, z);
+    game_function<D1_GAME_ABI void(void*, GfxContext*, void*)>(0x00f8e880)(cb + 0xC0, c, cb + 0x80);
+    if (wait == 1) {
+        GfxContext* w = device->context;
+        auto* label = game_function<D1_GAME_ABI uint64_t*(GfxContext*, uint32_t, int32_t)>(0x00f7feb0)(w, 8, 3);
+        *label = 0;
+        game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint64_t*, uint32_t)>(0x00f81090)(w, 0x2F, label, 1);
+        game_function<D1_GAME_ABI void(GfxContext*, uint64_t*, uint32_t, uint32_t, uint32_t)>(0x00f80e00)(
+            w, label, 0xFFFFFFFF, 3, 1);
+        game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint32_t, uint32_t)>(0x00f80f10)(w, 0x38, 0, 1);
+    }
+    *reinterpret_cast<uint8_t*>(&c->flags) &= 0xFD;
+    device->cache_1d48 = 0;
+    set_cs(cb + 0xC0, nullptr);
+}
+
+D1_FAITHFUL(007e0780, dispatch);
+
 D1_GAME_ABI void set_ps(GfxDevice* device, const void* ps) {
     if (device->ps == ps) return;
     game_function<D1_GAME_ABI void(uintptr_t, const void*)>(0x00f8b8c0)(reinterpret_cast<uintptr_t>(device->context) + 0xC0,
