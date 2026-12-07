@@ -18,6 +18,13 @@ PS4 final D1 package structures are little-endian. `CONFIRMED_BINARY`
 
 ## Package header
 
+File names are `<name>_<id>_<patch>.pkg` (`<name>_<id>_<language>_<patch>.pkg` for a language variant), except
+the three start-up packages, which carry no id in the name: `ps4_client_bootstrap_unp4_0.pkg` (id `0179`),
+`ps4_ui_bootflow_unp4_0.pkg` (`0049`), `ps4_ui_startup_unp4_0.pkg` (`0042`). The executable names the `_unp4_`
+files (strings `client_bootstrap_unp4_0`, `ui_startup_unp4_0`, `ui_bootflow_unp4_0`); the `_unp3_` and
+`_unpatchable_` files beside them are older versions (header `0x20` patch id 6 and 3 against 10). Without them
+the game stops with "Problem reading game content".
+
 The supplied sample parses as version 24 with the following known fields. Offsets below are from the start of the package.
 
 | Offset | Size | Type | Meaning | Status |
@@ -196,8 +203,8 @@ uint32_t class_hash;
 uint8_t  name[60];
 ```
 
-Status: `CONFIRMED_BINARY`. The header holds the table's count and offset at `0xEC`. The 405 current 01.33 packages
-(language-neutral and English) hold 1,111 named tags (`analysis/ps4-0133/packages/named.tsv`,
+Status: `CONFIRMED_BINARY`. The header holds the table's count and offset at `0xEC`. The 408 current 01.33 packages
+(language-neutral and English) hold 1,114 named tags (`analysis/ps4-0133/packages/named.tsv`,
 tools/packages/package_index.py); the client loads an activity's scenario through them (docs/investment.md,
 "Activities"). A row can name a tag of another package: 13 do.
 

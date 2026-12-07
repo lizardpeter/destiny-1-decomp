@@ -8,10 +8,13 @@ hash	class	name	package	language
 8085a000	8080213a	ui_pve	002d	-
 80868000	8080213a	ui_pvp	0034	-
 80876000	8080213a	ui_social	003b	-
+80884000	8080213a	ui_startup_unpatchable	0042	-
+80892000	8080213a	ui_bootflow_unpatchable	0049	-
 808a0000	8080213a	ui_cinematics	0050	-
 80a58000	80803389	investment_globals	012c	-
 80a6a000	80803458	investment_assets	0135	-
 80ae4000	80800341	client_bootstrap_patchable	0172	-
+80af2000	80800341	client_bootstrap_unpatchable	0179	-
 80b00000	80800341	client_development_fallback	0180	-
 80b1a000	80800341	client_startup_globals	018d	-
 80b46001	808008ba	ambient_bootstrap	01a3	-

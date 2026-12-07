@@ -356,23 +356,33 @@ def packages():
     """package_index.py on synthetic package files (the English and language-neutral current patches are
     chosen; the named table is read), then the committed index's two tables against each other."""
     names = ["a_0010_0.pkg", "a_0010_3.pkg", "a_0010_12.pkg", "b_0011_en_0.pkg", "b_0011_en_2.pkg", "b_0011_fr_5.pkg",
-             "b_0011_jpn_9.pkg", "c_0012_1.pkg", "notes.txt"]
+             "b_0011_jpn_9.pkg", "c_0012_1.pkg", "notes.txt", "s_unp3_0.pkg", "s_unp4_0.pkg", "s_unpatchable_0.pkg"]
     assert package_index.current(names) == {(0x10, None): "a_0010_12.pkg", (0x11, "en"): "b_0011_en_2.pkg",
-                                            (0x12, None): "c_0012_1.pkg"}, package_index.current(names)
+                                            (0x12, None): "c_0012_1.pkg", ("s", None): "s_unp4_0.pkg"}, \
+        package_index.current(names)
     with tempfile.TemporaryDirectory() as tmp:
         build_package(Path(tmp) / "a_0010_12.pkg", 0x10, 12, [(1, 0, 0, 0, 4), (2, 0, 0, 0, 4)], [(12, b"abcd", None)],
                       named=[(0x80820000, 0x808008BA, "one"), (0x80820001, 0x80800616, "one:scenario_client")])
         build_package(Path(tmp) / "c_0012_1.pkg", 0x12, 1, [(1, 0, 0, 0, 4)], [(1, b"abcd", None)])
-        rows = package_index.index({(0x10, None): "a_0010_12.pkg", (0x12, None): "c_0012_1.pkg"},
-                                   lambda n: open(Path(tmp) / n, "rb"))
+        build_package(Path(tmp) / "s_unp4_0.pkg", 0x42, 0, [(1, 0, 0, 0, 4)], [(0, b"abcd", None)])
+        opener = lambda n: open(Path(tmp) / n, "rb")  # noqa: E731
+        rows = package_index.index({(0x10, None): "a_0010_12.pkg", (0x12, None): "c_0012_1.pkg",
+                                    ("s", None): "s_unp4_0.pkg"}, opener)
         assert rows == {(0x10, None): ("a_0010_12.pkg", 2, [(0x80820000, 0x808008BA, "one"),
                                                              (0x80820001, 0x80800616, "one:scenario_client")]),
-                        (0x12, None): ("c_0012_1.pkg", 1, [])}, rows
+                        (0x12, None): ("c_0012_1.pkg", 1, []), (0x42, None): ("s_unp4_0.pkg", 1, [])}, rows
+        for bad in ({(0x13, None): "c_0012_1.pkg"}, {(0x12, None): "c_0012_1.pkg", ("c", None): "c_0012_1.pkg"}):
+            try:
+                package_index.index(bad, opener)
+            except ValueError:
+                continue
+            raise AssertionError(f"{bad} indexed")
         package_index.write(rows, Path(tmp) / "out")
         assert package_index.read_named(Path(tmp) / "out") == [(0x80820000, 0x808008BA, "one", 0x10, None),
                                                                 (0x80820001, 0x80800616, "one:scenario_client", 0x10, None)]
         assert package_index.read_packages(Path(tmp) / "out") == {(0x10, None): ("a_0010_12.pkg", 2, 2),
-                                                                   (0x12, None): ("c_0012_1.pkg", 1, 0)}
+                                                                   (0x12, None): ("c_0012_1.pkg", 1, 0),
+                                                                   (0x42, None): ("s_unp4_0.pkg", 1, 0)}
     committed = package_index.read_packages()
     named = package_index.read_named()
     counts = {}

@@ -5,7 +5,10 @@
     python3 -I tools/packages/package_index.py <URL prefix> <file listing the package files> [out dir]
 
 A logical package is <name>_<id>_<patch>.pkg (or <name>_<id>_<language>_<patch>.pkg for a language variant; only
-English, `en`, is indexed). Its highest patch holds the current tables (tiger.py). From that file's header this
+English, `en`, is indexed). Its highest patch holds the current tables (tiger.py). The three start-up packages
+(client_bootstrap, ui_bootflow, ui_startup) are named without an id, <name>_unp4_0.pkg: the variant the
+executable names (its strings `client_bootstrap_unp4_0` etc.; `_unp3_` and `_unpatchable_` are older ones);
+their id is read from the header. From that file's header this
 reads the entry count and the named-tag table (68-byte rows {u32 file hash, u32 class, char[60] name},
 docs/tiger-package-format.md) and writes, under out dir (default analysis/ps4-0133/packages):
 
@@ -28,14 +31,19 @@ import tiger  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "analysis" / "ps4-0133" / "packages"
 NAME = re.compile(r"^(?P<base>.+)_(?P<id>[0-9a-f]{4})(?:_(?P<lang>[a-z]{2,3}))?_(?P<patch>\d+)\.pkg$")
+UNP4 = re.compile(r"^(?P<base>.+)_unp4_(?P<patch>\d+)\.pkg$")   # id in the header only
 LANGUAGES = (None, "en")
 NAMED_AT = 0xEC   # version 24: named-tag count, offset
 
 
 def current(names):
-    """{(id, language): current patch file name} of the listed package files (English and language-neutral)."""
+    """{(id, language): current patch file name} of the listed package files (English and language-neutral).
+    A start-up package's key is (its base name, None) until index() reads its id."""
     latest = {}
     for name in names:
+        if u := UNP4.match(name):
+            latest[(u["base"], None)] = (int(u["patch"]), name)
+            continue
         m = NAME.match(name)
         if not m or m["lang"] not in LANGUAGES:
             continue
@@ -46,11 +54,12 @@ def current(names):
 
 
 def header(f):
-    """(entries, [(hash, class, name)]) from a version 24 package file."""
+    """(id, entries, [(hash, class, name)]) from a version 24 package file."""
     h = f.read(tiger.HEADER_SIZE)
     version, = struct.unpack_from("<H", h, 0)
     if version != 24:
         raise ValueError(f"package version {version}")
+    pid, = struct.unpack_from("<H", h, 4)
     entries, = struct.unpack_from("<I", h, 0xB4)
     count, offset = struct.unpack_from("<II", h, NAMED_AT)
     named = []
@@ -60,17 +69,25 @@ def header(f):
         for i in range(count):
             fh, cls = struct.unpack_from("<II", raw, 68 * i)
             named.append((fh, cls, raw[68 * i + 8:68 * i + 68].split(b"\0", 1)[0].decode("latin1")))
-    return entries, named
+    return pid, entries, named
 
 
 def index(files, opener):
-    """{(id, language): (file, entries, named)} for files {(id, language): file name}; opener(name) -> file."""
+    """{(id, language): (file, entries, named)} for files {(id or base name, language): file name} (current());
+    opener(name) -> file. The id is the header's; a file whose name gives another id is an error."""
     def one(item):
-        key, name = item
+        (key, lang), name = item
         with opener(name) as f:
-            return key, (name, *header(f))
+            pid, entries, named = header(f)
+        if isinstance(key, int) and key != pid:
+            raise ValueError(f"{name}: header id {pid:04x}")
+        return (pid, lang), (name, entries, named)
     with concurrent.futures.ThreadPoolExecutor(16) as ex:
-        return dict(ex.map(one, sorted(files.items(), key=lambda kv: (kv[0][0], kv[0][1] or ""))))
+        rows = list(ex.map(one, sorted(files.items(), key=lambda kv: kv[1])))
+    out = dict(rows)
+    if len(out) != len(rows):
+        raise ValueError("two package files with one id")
+    return out
 
 
 def write(rows, out):

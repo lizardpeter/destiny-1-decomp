@@ -8,6 +8,8 @@ id	language	file	entries	named
 002d	-	ps4_ui_pve_002d_6.pkg	15	1
 0034	-	ps4_ui_pvp_0034_6.pkg	15	1
 003b	-	ps4_ui_social_003b_6.pkg	5135	1
+0042	-	ps4_ui_startup_unp4_0.pkg	855	1
+0049	-	ps4_ui_bootflow_unp4_0.pkg	1055	1
 0050	-	ps4_ui_cinematics_0050_6.pkg	1165	1
 0059	-	ps4_arch_cabal_0059_2.pkg	8192	0
 005b	-	ps4_arch_cabal_005b_4.pkg	664	0
@@ -81,6 +83,7 @@ id	language	file	entries	named
 0169	-	ps4_globals_pvp_0169_5.pkg	3282	0
 016b	en	ps4_globals_pvp_016b_en_5.pkg	1727	0
 0172	-	ps4_client_bootstrap_patchabl_0172_5.pkg	1063	1
+0179	-	ps4_client_bootstrap_unp4_0.pkg	1064	1
 0180	-	ps4_client_development_fallba_0180_0.pkg	5383	1
 018d	-	ps4_client_startup_globals_018d_5.pkg	1114	1
 01a3	-	ps4_bootstrap_01a3_2.pkg	139	4

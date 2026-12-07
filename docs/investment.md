@@ -455,10 +455,11 @@ bytes) of that name, whose `+0x40` is the file hash of its `:scenario_client` ta
 instance checksum at `+0x0c`, the public one at `+0x10` (the client picks by its activity client kind,
 `00299b00`) and the bubble TagArray at `+0x48` (its count must equal the instance's bubble count). The named
 entry `<name>:scenario_client` is not used: a named table can name a tag of another package or generation (13
-of the 1,111 named tags do), and the child link is what the plain tag states.
+of the 1,114 named tags do), and the child link is what the plain tag states.
 
 `tools/packages/package_index.py` writes `analysis/ps4-0133/packages/`: the current patch file of each of the
-405 packages (language-neutral and English; other languages are left out) and every named tag of their tables.
+408 packages (language-neutral and English; other languages are left out; the three start-up packages are the
+`_unp4_` files the executable names, their id read from the header) and every named tag of their tables.
 It reads only each package's header and named table, so it runs against R2 in seconds; nothing needs to scan the
 packages for a name again. `tools/packages/activity_table.py` reads the activity table and, through that index,
 the 330 plain and scenario client tags (286 KB, committed under `analysis/ps4-0133/activities/tags/` with their
