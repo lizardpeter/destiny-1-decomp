@@ -116,6 +116,31 @@ Its caller `00274230` calls it in a loop until the amount is used up (or changes
 step with the policies re-evaluated at each rank. With no table loaded, the function reads address 8 once
 the multiplier is not negligible (B0201).
 
+### Unlock expressions
+
+A policy clause, and other definitions, hold an unlock expression: a `TagArray` of 8-byte ops `{i8 opcode, pad,
+u32 operand}` run as a postfix stack program by `unlock_expression_value` (`0028e590`, jump table `0028e988`) on
+the profile's unlock state (profile `+4`: 0x2000 flag bytes, then 0x800 i32 counters). `0028e530` and `0028e570`
+fetch the profile through the context (`002601f0`); `0028e560` takes the state directly; `0028eba0` says whether an
+expression is non-null and non-empty.
+
+| opcode | effect |
+|---|---|
+| `1` | push flag `operand`: 1 if its byte is 2, else 0; an index past 0x1fff (low 16 bits) pushes 0 (`0028cfe0`) |
+| `0xa` | push counter `operand`; past 0x7ff pushes 0 (`0028d160`) |
+| `0xb` | push `operand` |
+| `2`, `0x15` | not, negate (on an empty stack the result is 0) |
+| `3`, `4`, `5`, `7` | or, and, nor, nand (of values as booleans) |
+| `6` and `9`, `8` | not equal, equal |
+| `0xc`-`0xf` | `>`, `>=`, `<`, `<=` (signed) |
+| `0x10`-`0x14` | `+`, `-`, `*` (wrapping), `/`, `%` (signed; a zero divisor gives 0) |
+
+The stack holds 64 values. Pushing a 65th, or a binary op with fewer than two values, stops the program; the
+result is the only value left, or 0 if there is not exactly one. An unknown opcode gives 0. A count whose low 32
+bits are 0, or that is not positive, gives 0. `INT32_MIN / -1` and `INT32_MIN % -1` trap in `idiv` (B0203).
+The backend's evaluator (`backend/src/progression.rs`) follows this; for the trapping case it still wraps, which no
+client ever reaches (to become an error with the backend's differential test).
+
 ## Who runs it
 
 Static evidence so far (not yet traced in the running game):
