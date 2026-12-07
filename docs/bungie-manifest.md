@@ -3,8 +3,8 @@
 The Bungie.net API serves a content database for Destiny 1 (the "mobile world content"): an SQLite file whose
 tables hold one JSON definition per row. It is Bungie's data, not the game's packages, and it is the final live
 Destiny 1 (manifest version `88857.20.11.05.1145-2`), not a snapshot of patch 01.33. The English database's zip
-archive is committed exactly as served, in `analysis/research/bungie-manifest/`, with its URL and sha256 in
-`target.toml`. `tools/manifest/manifest.py` unpacks that copy (`unpack`; `fetch` downloads it again instead,
+archive is committed exactly as served, in `analysis/research/bungie-manifest/en/`, with its URL and sha256 in
+`target.toml`; the rest of what the API still served is beside it (see "Everything else the API serves"). `tools/manifest/manifest.py` unpacks that copy (`unpack`; `fetch` downloads it again instead,
 which needs a Bungie.net API key: `BUNGIE_API_KEY`, sent as `X-API-Key`), writes the generated tables in
 `analysis/bungie-manifest/` (`extract`) and compares the database with the 01.33 packages (`crosscheck`).
 `tools/manifest/test_manifest.py` (CI: tools.yml) checks the extractor on a synthetic database, re-extracts the
@@ -61,3 +61,31 @@ lack" in [investment.md](investment.md)); the manifest narrows it to pools but d
 - Reward pools (a package's guaranteed and possible items, an item's sources): as the set of items a reward may
   contain. Choosing from a pool needs a weight the manifest does not give; any weight the backend uses is ours,
   recorded as such where it is set, never presented as Bungie's.
+
+## Everything else the API serves
+
+Downloaded on 7 Dec 2026 in case the D1 API is taken down, kept as served in `analysis/research/bungie-manifest/`
+(sha256 of each file in its `SHA256SUMS`, checked by `test_manifest.py`):
+
+- The content database in the six other languages (`fr`, `es`, `de`, `it`, `ja`, `pt-br`): the same
+  definitions with translated names and descriptions.
+- The gear asset databases (`asset/`): `asset_sql_content_6fe4d7d9…` (versions 1 and 2 of the manifest's
+  list) gives, for 4,646 items, the gear file and the mobile geometry and textures, with dye, gender and region
+  index sets; `asset_sql_content_fd24e5f9…` (version 0) has the same 4,646 rows, all empty.
+- `api/manifest.json`: the manifest response, with every path above and the mobile gear CDN folders.
+- `api/advisors-v1.json`, `api/advisors-v2.json`: the daily and weekly rotation, which the D1 servers still
+  reset every week (this copy: the week of 1 to 8 Dec 2026): Nightfall, weekly heroic strike, story and
+  Crucible playlists, featured raid and every raid, Prison of Elders and Challenge of the Elders, Trials of
+  Osiris, Iron Banner, Arms Day and Xûr, each with its activity tiers (recommended Light, displayed rewards),
+  modifiers (skulls), bounties and quests where it has them. One week only: other weeks' rotations are not here.
+- `api/grimoire-definition.json` (grimoire themes, pages and cards with their text), `api/stats-definition.json`
+  (the historical stat definitions) and `api/events.json` (empty: no special event was running).
+
+The files the gear and world databases name are ~1.4 GB, too large for git: `tools/manifest/cdn.py` lists
+them (25,328 paths: 4,646 gear files, 6,215 geometry files, 6,437 texture files, ~8,000 icons and images) and
+mirrors them, checking every file named by its MD5 (Bungie names gear files that way) and writing an index of
+size and sha256 per file.
+
+Not kept: post-game carnage reports (they still answer, but carry kills, deaths and scores of named players and
+no rewards), account and character endpoints (they need a player; none was fetched), and the vendor endpoint
+(no longer served).

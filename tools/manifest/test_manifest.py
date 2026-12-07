@@ -148,7 +148,23 @@ def test_real():
             raise AssertionError("a changed archive was accepted")
 
 
+def test_research_copy():
+    """Every file in analysis/research/bungie-manifest/ matches SHA256SUMS, and SHA256SUMS lists them all."""
+    import hashlib
+    folder = manifest.ROOT / "analysis" / "research" / "bungie-manifest"
+    listed = {}
+    for line in (folder / "SHA256SUMS").read_text().splitlines():
+        digest, name = line.split("  ", 1)
+        listed[name.removeprefix("./")] = digest
+    present = {str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file() and p.name != "SHA256SUMS"}
+    assert present == set(listed), present ^ set(listed)
+    for name, digest in listed.items():
+        assert hashlib.sha256((folder / name).read_bytes()).hexdigest() == digest, name
+    assert listed[manifest.source()["copy"].split("bungie-manifest/", 1)[1]] == manifest.source()["sha256"]
+
+
 if __name__ == "__main__":
+    test_research_copy()
     test_synthetic()
     test_committed()
     test_real()

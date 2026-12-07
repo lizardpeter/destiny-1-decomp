@@ -35,7 +35,7 @@ id = "bungie-manifest"
 version = "88857.20.11.05.1145-2"
 url = "https://www.bungie.net/common/destiny_content/sqlite/en/world_sql_content_39adcbfdc2021172e8ccf4720ca76023.content"
 sha256 = "927932ac4d20ab10b34da4a8efc67d8fcb220e00b429e09caa1a47b3257e3fc6"
-copy = "analysis/research/bungie-manifest/world_sql_content_39adcbfdc2021172e8ccf4720ca76023.content"  # the archive as served
+copy = "analysis/research/bungie-manifest/en/world_sql_content_39adcbfdc2021172e8ccf4720ca76023.content"  # the archive as served
 
 # The X360 internal alpha (3 Dec 2013, build 36735): game packages only, no executable (R2 holds no xex). Its
 # packages are version 11 (tools/packages/tiger.py) and decode with the 01.33 executable's Oodle. The ones

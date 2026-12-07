@@ -17,7 +17,7 @@ Data kept as delivered by an outside source, under the same rule (never edit; re
 
 | File | Version | Contents |
 |---|---|---|
-| `bungie-manifest/world_sql_content_39adcbfdc2021172e8ccf4720ca76023.content` | Bungie.net Destiny 1 manifest `88857.20.11.05.1145-2`, English, downloaded 7 Dec 2026 | The zip archive exactly as the API served it (one SQLite database, 58,973,184 bytes unpacked); sha256 in `target.toml`. `tools/manifest/manifest.py unpack` verifies and unpacks it; [docs/bungie-manifest.md](../../docs/bungie-manifest.md) says what it holds. |
+| `bungie-manifest/` | Bungie.net Destiny 1 API, manifest `88857.20.11.05.1145-2`, downloaded 7 Dec 2026 | Everything the D1 API still served, exactly as served (sha256 of each in `bungie-manifest/SHA256SUMS`): the content database in seven languages (`<lang>/world_sql_content_*.content`, zip archives of SQLite; English pinned in `target.toml`), the two gear asset databases (`asset/`), and the JSON responses of the manifest, both versions of the last daily/weekly rotation (Advisors), the grimoire definition, the historical stat definitions and the (empty) events list (`api/`). [docs/bungie-manifest.md](../../docs/bungie-manifest.md) says what they hold. |
 
 ## Missing
 
