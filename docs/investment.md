@@ -363,6 +363,39 @@ Row 117 (the character level) from the packages: scope 1 (character), 40 steps 0
 (multipliers 1.1, 1.25, 1.5 and rank caps 7, 34, 40 behind unlock expressions). Row 118 is a single repeating
 step of 25,000.
 
+## Item definitions
+
+The client names an item by its **index**: the row of the inventory item map (root `+0x288`, tag `80a5ffbe`).
+The definitions manager's slot `+0x410` resolves an index to its definition. Each map row is 0x18 bytes
+`{u32 item hash, 12 bytes, u32 definition tag, 4 bytes}`, and the definition tags (class `80801806`, one per item,
+in packages `0131` and `0132`) hold:
+
+| offset | what | read by |
+|---|---|---|
+| `+0x78` | u32 item hash (the map row's) | |
+| `+0x88`, `+0x89`, `+0x8a` | u8 item slot code, required level, tier | can-equip check `00269a50` (slot) |
+| `+0x18` (relative) | equip block: `+0x00` list of requirement lists (`{u32, u32 unlock flag}`), `+0x14` i32 exclusive group (exotics share one), `+0x18` i8 equipment slot row | `00269a50` |
+| `+0x50` (relative) | stats: list of `{u8 stat, 3 bytes, i32 value}` | item stat value `0026fa00` |
+| `+0x60` (relative) | arrangement: `+0x00` list of `{i8 key, u8, i16 gear}` (key -1: the base gear), `+0x20` the gear parts, `+0x60` i16 weapon sandbox pattern (-1 none) | |
+
+A relative offset is an i64 from its own position (0: absent); a list is a TagArray `{i64 count, i64 offset}`
+whose data starts `offset + 0x18` bytes after it. `tools/packages/item_table.py` writes all 8,609 items to
+`analysis/ps4-0133/investment/items.tsv`, and the tools workflow regenerates it from the real packages and
+requires it byte-identical. Every item that can be equipped has an equip block (5,296 do); the slot code alone
+does not say so (481 definitions with an equipment slot code have none).
+
+An item's class is the class whose unlock flags its equip requirements name: Hunter 2488–2492, Titan 2510–2514,
+Warlock 2517–2521 (ranges from the earlier repo's notes). All 3,058 classes this gives agree with the class
+Bungie's manifest gives the same hash. The other class-limited items in the manifest (234) carry no class flag
+in their requirements. Their names are not in the definition: the display tags (`80a5ff9c`, one per item)
+point into localized string banks that nothing here decodes yet, so the backend takes names from Bungie's
+manifest by hash.
+
+This replaced `backend/data/items.json`, written by a tool that is in neither repo. The two agree on hash,
+definition, slot, level, tier, stats, pattern, base gear and gear parts for every item, except where the old
+file left values out: it dropped 610 all-zero stat lists, and it gave a slot to 1,522 items that cannot be
+equipped while leaving it off 229 that can (187 of them emblems).
+
 ## Reading packages
 
 `tools/packages/` reads Tiger v24 packages (docs/tiger-package-format.md): `tiger.py` (patch generations,

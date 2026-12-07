@@ -31,3 +31,10 @@ real definitions (docs/investment.md). `cargo test` checks the level table (row 
 evaluator's edges; the replay comparison runs in the replay workflow, which needs `cargo`.
 Not yet wired to a service: activity completion and the reward bundle (`002788c0`) come first.
 
+## Data
+
+`gear.rs` reads the item table generated from the 01.33 packages (`analysis/ps4-0133/investment/items.tsv`,
+tools/packages/item_table.py; docs/investment.md, "Item definitions"), with names from Bungie's manifest
+(`analysis/bungie-manifest/items.tsv`). The other files in `data/` predate the generated tables and are being
+replaced the same way: `investment_schema.json` (the wire format of every message, dumped from a running client
+and merged with layouts scanned from the executable), `activities.json` and `unlock_flag_slots.json`.

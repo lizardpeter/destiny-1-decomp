@@ -26,11 +26,23 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import tiger  # noqa: E402
+import item_table  # noqa: E402
 
 ROOT = HERE.parents[1]
 R2 = "https://r2.houseofkublai.com/"
 REAL = {"ps4_investment_globals_012f_5.pkg": "eed252147702c4c0a8e26b6273ee60de13b62f1399a4a6d2e50d53c4beaaab59",
-        "ps4_investment_globals_012f_6.pkg": "64c3ca342bdb741e4672aa4593e2925466f8122e5ed7aba20b862af88d61bbb9"}
+        "ps4_investment_globals_012f_6.pkg": "64c3ca342bdb741e4672aa4593e2925466f8122e5ed7aba20b862af88d61bbb9",
+        # the item definitions (item_table.py)
+        "ps4_investment_globals_0131_2.pkg": "0c8f3e926413cd54227523706c598bdf3e2edcf84068f416823488e8a48b4dd1",
+        "ps4_investment_globals_0131_3.pkg": "adc28dd039064ec4787b3e1127e57f5de6631e91ab8780c0e1fe550092380385",
+        "ps4_investment_globals_0131_4.pkg": "22e15d06cdd0439471311665f7a0f25964d7deae94a0476144e4db2591d78b41",
+        "ps4_investment_globals_0131_5.pkg": "5e808f4b7b6a16f57d446c4bab29824d55bb964f9a37458dbf09e0570a9382ca",
+        "ps4_investment_globals_0131_6.pkg": "47bdd13ca9b0186318077ef6ea0b1b0fa38dce2f406658253857af6503de9ecc",
+        "ps4_investment_globals_0132_2.pkg": "d10d863cbd6704302de594fa931a53a89f4b5793fc43cf3ad527e61aa5a5e83a",
+        "ps4_investment_globals_0132_3.pkg": "de2aab9df11b314765c69c475bbdce3dd8f572ad91ef25b4df6fb498a88f2330",
+        "ps4_investment_globals_0132_4.pkg": "a3bbb632d7a1871c7ecefa64a09dd3c595919af959d42c33b7b678abafb5fa3a",
+        "ps4_investment_globals_0132_5.pkg": "55bb47b8a762145bfaeefb7a81a188583d1db6af13295e1cf438f10acc2cd25a",
+        "ps4_investment_globals_0132_6.pkg": "6f978a6c98d57af7cbeab4d7a84fc2a0bbc7c98a6fab4832051fb1cffc2b1eea"}
 GLOBALS, PROGRESSIONS = 0x80A5FFB4, 0x80A5FFC4
 ALPHA = ("destiny/X360 Internal Alpha 2013-12-03/packages/360_investment_globals_0071_0.pkg",
          "24c238224c7463dd81abe839b75c6d8b14a6aa53846b9a335152244442d8c652")
@@ -152,6 +164,11 @@ def real(eboot):
             assert (len(blob), hashlib.sha256(blob).hexdigest()) == expected[h], hex(h)
         g = pkgs.read(GLOBALS)
         assert struct.unpack_from("<h", g, 8 + 0x166)[0] == 117  # the level progression's index
+        out = Path(tmp) / "items.tsv"
+        item_table.write(item_table.table(pkgs.read(item_table.ITEM_MAP),
+                                          lambda h: (pkgs.entry(h).reference, pkgs.read(h))), out)
+        assert out.read_bytes() == (item_table.INVESTMENT / "items.tsv").read_bytes(), "items.tsv differs"
+        print("items: items.tsv regenerated from the real packages, byte-identical")
     print("oodle: real blocks decoded with the game's decoder and match index.tsv")
     # The X360 alpha (version 11): its blocks decode with the same decoder; the investment root's bytes are pinned.
     with tempfile.TemporaryDirectory() as tmp:
@@ -167,7 +184,62 @@ def real(eboot):
     print("oodle: alpha (version 11) blocks decoded with the same decoder; investment root as pinned")
 
 
+def items():
+    """item_table.py on a synthetic definition, then the committed items.tsv against the committed item map and
+    Bungie's manifest (every class it derives must be the class Bungie gives the same hash)."""
+    blob = bytearray(0x200)
+    struct.pack_into("<I", blob, 0x78, 0xDEADBEEF)
+    blob[0x88:0x8b] = bytes([9, 20, 4])
+    struct.pack_into("<q", blob, 0x18, 0xE0)                     # equip block at 0xf8
+    struct.pack_into("<qq", blob, 0xF8, 1, 0x20)                  # one requirement list at 0x130
+    struct.pack_into("<ib", blob, 0xF8 + 0x14, 7, 3)              # exclusive 7, equipment row 3
+    struct.pack_into("<qq", blob, 0x130, 2, 0x18)                 # two flags at 0x160
+    struct.pack_into("<IIII", blob, 0x160, 1, 2518, 1, 99)
+    struct.pack_into("<q", blob, 0x50, 0x120)                     # stats at 0x170
+    struct.pack_into("<qq", blob, 0x170, 2, 0x8)                  # at 0x190
+    struct.pack_into("<BxxxiBxxxi", blob, 0x190, 1, -5, 12, 40)
+    struct.pack_into("<q", blob, 0x60, 0x48)                      # arrangement at 0xa8
+    struct.pack_into("<qq", blob, 0xA8, 2, 0xE0)                  # base list at 0xb0 + 0xe0 + 0x10 = 0x1a0
+    struct.pack_into("<bBhbBh", blob, 0x1A0, 3, 0, 11, -1, 0, 1229)
+    struct.pack_into("<qq", blob, 0xC8, 1, 0xE8)                  # gear list at 0xd0 + 0xe8 + 0x10 = 0x1c8
+    struct.pack_into("<bBh", blob, 0x1C8, 5, 0, 4066)
+    struct.pack_into("<h", blob, 0xA8 + 0x60, 39)
+    imap = bytearray(0x30 + 0x18)
+    struct.pack_into("<qq", imap, 8, 1, 0x10)                     # one row at 0x30
+    struct.pack_into("<I", imap, 0x30, 0xDEADBEEF)
+    struct.pack_into("<I", imap, 0x30 + 16, 0x80A62DA1)
+    rows = item_table.table(bytes(imap), lambda h: (item_table.DEFINITION_CLASS, bytes(blob)))
+    assert rows == [{"index": 0, "hash": 0xDEADBEEF, "definition": "80a62da1", "slot": 9, "level": 20, "tier": 4,
+                     "equipment_row": 3, "exclusive": 7, "required_flags": "2518,99", "class": "warlock",
+                     "stats": "1:-5,12:40", "pattern": 39, "base": 1229, "gear": "5:4066"}], rows
+    for bad in (lambda h: (0x80801807, bytes(blob)), lambda h: (item_table.DEFINITION_CLASS, bytes(0x200))):
+        try:
+            item_table.table(bytes(imap), bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("a wrong class or hash was accepted")
+
+    committed = [l.split("\t") for l in (item_table.INVESTMENT / "items.tsv").read_text().splitlines()[1:]]
+    assert committed[0] == item_table.COLUMNS, committed[0]
+    imap = (item_table.INVESTMENT / "tags" / f"{item_table.ITEM_MAP:08x}.bin").read_bytes()
+    assert [(int(r[1]), int(r[2], 16)) for r in committed[1:]] == item_table.item_map(imap)
+    assert [int(r[0]) for r in committed[1:]] == list(range(len(committed) - 1))
+    manifest = {}
+    with open(ROOT / "analysis/bungie-manifest/items.tsv") as f:
+        header = f.readline().rstrip("\n").split("\t")
+        for line in f:
+            r = dict(zip(header, line.rstrip("\n").split("\t")))
+            manifest[r["hash"]] = r
+    names = {"0": "titan", "1": "hunter", "2": "warlock"}
+    derived = [(r[1], r[9]) for r in committed[1:] if r[9]]
+    assert len(derived) > 3000 and all(names.get(manifest[h]["class"]) == c for h, c in derived)
+    print(f"items: synthetic definition ok; {len(committed) - 1} committed rows match the item map, "
+          f"{len(derived)} classes match Bungie's manifest")
+
+
 if __name__ == "__main__":
     synthetic()
+    items()
     if len(sys.argv) > 1:
         real(sys.argv[1])
