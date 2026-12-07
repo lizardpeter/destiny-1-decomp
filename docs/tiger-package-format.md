@@ -198,6 +198,33 @@ uint8_t  name[60];
 
 Status: `SOURCE_DERIVED`; this sample has zero named tags, so independent binary validation requires another package.
 
+## Version 11: the December 2013 Xbox 360 internal alpha
+
+The alpha's packages (R2 `destiny/X360 Internal Alpha 2013-12-03/packages/`, 133 files, all patch 0) are version
+11, big-endian, platform 3. `tools/packages/tiger.py` reads them with the same code as version 24; what differs:
+
+| Offset | Size | Type | Meaning | Status |
+|---:|---:|---|---|---|
+| `0x00` | 2 | u16 BE | version (`11`) | CONFIRMED_BINARY |
+| `0x02` | 2 | u16 BE | platform (`3`) | CONFIRMED_BINARY |
+| `0x04` | 2 | u16 BE | package id | CONFIRMED_BINARY |
+| `0x14` | 4 | u32 BE | build time (unix: `0x529d8307` = 3 Dec 2013) | CONFIRMED_BINARY for the sample |
+| `0x18` | 4 | u32 BE | build number (`0x8f7f` = 36735, as in the tool string) | CONFIRMED_BINARY for the sample |
+| `0x20` | 128 | char[] | tool/build string (`alpha tool test pc_x64 36735.13.12.02.1953.alpha 13.12.02 1953`) | CONFIRMED_BINARY |
+| `0xA0` | 4 | char[4] | `Ysrh`, then count and offset (`0x1000`) of a 16-byte-row index of the entries (file hash, an offset, size, info); not needed to read files | UNKNOWN beyond the layout |
+| `0x100` | 4+4+20 | u32, u32, SHA-1 | file-entry count, table offset, table SHA-1 | CONFIRMED_BINARY (hash checked) |
+| `0x11C` | 4+4+20 | u32, u32, SHA-1 | block-entry count, table offset, table SHA-1 | CONFIRMED_BINARY (hash checked) |
+
+- Entries are the version 24 layout with each field big-endian (the packed u64 included).
+- A block entry's `+8` is one u32, `patch | flags << 16`, so on a big-endian disk the flags come first.
+- Every SHA-1 (the two tables', each block's) is stored as five 32-bit words byte-swapped.
+- Compressed blocks (flag 1) decode with the PS4 executable's own Oodle decoder (`oodle.py`).
+- No named-tag table was found. A language package carries `_en` before the patch number, as on PS4.
+
+Tag contents are big-endian too. An array is `{u32 count, u32 offset}` and its data starts after a header
+`{0x80800142, u32 count, u32 element class}` (PS4: `{i64 count, i64 offset}`, header `0x80800184`, i64 count,
+u32 element class). Class ids differ between the two builds, so tables are matched by structure, not by id.
+
 ## Unknowns / required next validations
 
 1. Precisely name/interpret header fields at `0x06`, `0x08`, `0xA4`, `0xA8`, `0xAC`.

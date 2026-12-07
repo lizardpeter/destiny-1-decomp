@@ -1,8 +1,10 @@
-"""Tiger package reader (Destiny 1 PS4, package version 24). Layout: docs/tiger-package-format.md.
+"""Tiger package reader: Destiny 1 PS4 (package version 24, little-endian) and the December 2013 Xbox 360 internal
+alpha (version 11, big-endian). Layout: docs/tiger-package-format.md.
 
 A logical package is the set of files <name>_<id>_<patch>.pkg; the highest patch holds the current entry and
 block tables, and each block names the patch file that stores it. Stored blocks are checked against their
-SHA-1 before use; compressed blocks (flag 1) are decoded with the game's own Oodle decoder (oodle.py).
+SHA-1 before use (version 11 stores each SHA-1 as five byte-swapped words); compressed blocks (flag 1) are
+decoded with the game's own Oodle decoder (oodle.py; the PS4 executable's decoder reads the alpha's blocks too).
 
     pkgs = Packages("<dir with .pkg files>")
     data = pkgs.read(0x80a5ffbe)   # a tag by its file hash (0x80800000 + (package id << 13) + entry index)
@@ -38,6 +40,7 @@ class Entry:
     __slots__ = ("reference", "info", "block", "offset", "size")
 
     def __init__(self, reference, info, packed):
+        # reference: the tag's class (a type id shaped like a file hash, e.g. 0x80801750)
         self.reference, self.info = reference, info
         self.block = packed & 0x3FFF
         self.offset = ((packed >> 14) & 0x3FFF) << 4
@@ -55,9 +58,20 @@ class Entry:
 class Block:
     __slots__ = ("offset", "size", "patch", "flags", "sha1")
 
-    def __init__(self, raw):
-        self.offset, self.size, self.patch, self.flags = struct.unpack_from("<IIHH", raw, 0)
-        self.sha1 = bytes(raw[12:32])
+    def __init__(self, raw, order="<"):
+        # +8 is one u32, patch | flags << 16, in the package's byte order
+        self.offset, self.size, word = struct.unpack_from(order + "III", raw, 0)
+        self.patch, self.flags = word & 0xFFFF, word >> 16
+        self.sha1 = bytes(raw[12:32]) if order == "<" else swap_words(raw[12:32])
+
+
+def swap_words(sha1):
+    """A version 11 SHA-1: five 32-bit words stored byte-swapped."""
+    return b"".join(sha1[i:i + 4][::-1] for i in range(0, 20, 4))
+
+
+# Per version: byte order, entry table (count, offset, SHA-1) and block table header offsets, named-tag table.
+FORMATS = {24: ("<", 0xB4, 0xD0, 0xEC), 11: (">", 0x100, 0x11C, None)}
 
 
 class Package:
@@ -67,27 +81,41 @@ class Package:
         latest = self.path(self.patches[-1])
         with open(latest, "rb") as f:
             h = f.read(HEADER_SIZE)
-            version, platform, pid = struct.unpack_from("<HHH", h, 0)
-            if version != 24 or pid != package_id:
-                raise ValueError(f"{latest}: version {version}, id {pid:#x}")
-            self.platform = platform
-            self.patch_id, self.language = struct.unpack_from("<HH", h, 0x20)
-            ne, eo = struct.unpack_from("<II", h, 0xB4)
-            nb, bo = struct.unpack_from("<II", h, 0xD0)
-            nn, no = struct.unpack_from("<II", h, 0xEC)
+            version = struct.unpack_from("<H", h, 0)[0]
+            if version not in FORMATS:
+                version = struct.unpack_from(">H", h, 0)[0]
+            if version not in FORMATS:
+                raise ValueError(f"{latest}: unknown package version")
+            order, entries_at, blocks_at, named_at = FORMATS[version]
+            self.version, self.order = version, order
+            self.platform, pid = struct.unpack_from(order + "HH", h, 2)
+            if pid != package_id:
+                raise ValueError(f"{latest}: id {pid:#x}")
+            if version == 24:
+                self.patch_id, self.language = struct.unpack_from("<HH", h, 0x20)
+            else:
+                self.patch_id, self.language = self.patches[-1], None  # not located in the version 11 header
+            ne, eo = struct.unpack_from(order + "II", h, entries_at)
+            nb, bo = struct.unpack_from(order + "II", h, blocks_at)
             f.seek(eo)
             raw = f.read(16 * ne)
-            self.entries = [Entry(*struct.unpack_from("<IIQ", raw, 16 * i)) for i in range(ne)]
+            if version == 11 and hashlib.sha1(raw).digest() != swap_words(h[entries_at + 8:entries_at + 28]):
+                raise ValueError(f"{latest}: entry table fails its SHA-1")
+            self.entries = [Entry(*struct.unpack_from(order + "IIQ", raw, 16 * i)) for i in range(ne)]
             f.seek(bo)
             raw = f.read(32 * nb)
-            self.blocks = [Block(raw[32 * i:32 * i + 32]) for i in range(nb)]
-            f.seek(no)
-            raw = f.read(68 * nn)
+            if version == 11 and hashlib.sha1(raw).digest() != swap_words(h[blocks_at + 8:blocks_at + 28]):
+                raise ValueError(f"{latest}: block table fails its SHA-1")
+            self.blocks = [Block(raw[32 * i:32 * i + 32], order) for i in range(nb)]
             self.named = []
-            for i in range(nn):
-                fh, cls = struct.unpack_from("<II", raw, 68 * i)
-                name = raw[68 * i + 8:68 * i + 68].split(b"\0", 1)[0].decode("latin1")
-                self.named.append((fh, cls, name))
+            if named_at is not None:
+                nn, no = struct.unpack_from(order + "II", h, named_at)
+                f.seek(no)
+                raw = f.read(68 * nn)
+                for i in range(nn):
+                    fh, cls = struct.unpack_from("<II", raw, 68 * i)
+                    name = raw[68 * i + 8:68 * i + 68].split(b"\0", 1)[0].decode("latin1")
+                    self.named.append((fh, cls, name))
         self._files = {}
         self._cache = OrderedDict()
 

@@ -243,9 +243,15 @@ a bundle or a loot table contains. That is recorded as a blocker, not filled in:
 
 - **Blocker:** reward bundle, loot table, loot selection, roll modifier and count policy contents for 01.33. No
   payout is invented in their place.
-- Candidate source to examine: the X360 internal alpha's packages (in R2), whose investment root may still carry
-  these tables. Anything taken from it is alpha data, recorded as such with every alpha-to-retail difference
-  found, not presented as retail.
+- The X360 internal alpha (3 Dec 2013, build 36735) does not obviously fill the gap. Its investment root is tag
+  `808e2002` (class `80801b2d`, 528 bytes, in `360_investment_globals_0071_0.pkg`; `tiger.py` reads version 11):
+  64 handles at an 8-byte stride from +0xc, against 89 at a 16-byte stride in 01.33. Five are -1 (slots 40, 41,
+  43, 44, 45), clustered near the end like retail's +0x3a8 to +0x418, which suggests the alpha's client packages
+  strip the same server-only tables. That is not yet established: the alpha's 59 tables still have to be
+  matched to retail's by structure (class ids differ between the builds), and a table there with bundle- or
+  loot-shaped rows would change this. The alpha has host-only packages (`360_hostonly_*`, mission content) but
+  no server package. Anything taken from the alpha is alpha data, recorded as such with every difference from
+  retail, never presented as retail.
 - What the client does carry and the backend can pay from today: progression grants on item-use descriptors
   (1,232 rows), progression curves and policies, grant categories, and the activity-specific selectors the
   handoff lists as present.
