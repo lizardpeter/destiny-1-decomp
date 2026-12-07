@@ -1625,7 +1625,7 @@ Veteran test characters (`D1B_PROLOGUE_DONE=1`): 836 true, 2838 false, plus 98, 
 - **Tower zones.** Walking into a private zone (PRV72.72) starts a z-leg slice-set transition
   (token 2) that precaches and then waits for the host-tabulated region table to carry the
   region with the player's new token. The client reports where it goes in
-  client_authoritative_data_update (21), which is delta-encoded and not decoded yet.
+  client_authoritative_data_update (21), (decoded since: see "moving between zones").
 - **Item table.** tools/d1_item_table.py -> backend/data/items.json: client item index = row
   of the inventory item map 80A5FFBE (vtable +0x168/+0x410), names from 80A5FF9C (= the
   client's 0x549570 table) and the string banks 80A5E21A, slot/level/tier at definition
@@ -1935,3 +1935,20 @@ among the abandoned cars. The cause is the instance message the backend sent.
   need the host's mission script.
 - `D1_TRACE_REFS` (native, research) now also logs the type-0x10 references' slice set and spawn group, the
   current slice set, and the spawn registry's tags and points.
+
+## 2026-12-07: moving between zones (client authoritative data)
+
+In Cosmodrome patrol (`patrol_deltas_com01`) the player spawned at (-634, -559, 63), inside the private set
+`PRV64.64`. The client began a z-leg to that set (token 2) and waited for the host-tabulated region table to list
+region 64 with token 2 in its slot (`00778d60`: the entry's region equals the target and its token at the local
+peer index equals the transition token). The backend always listed only the start region with token 1, so the
+move never completed and the player stood still (reported from the owner's PC; reproduced headless).
+
+- **Type 21 decoded.** `client_authoritative_data_update` is one "present" bit, then 0x80800C56 {properties
+  0x80800B1F, slice sets 0x80800D9F, ..}. Each member has its own "present" bit and is sent only when it
+  changed: that is the "delta" encoding. 0x80800D9F holds one 0x80800D82 per activity client, private then
+  public: {i10 region, u32, i32, i2, i2, u8 transition token, region report 0x80800B18}. The ambassador's
+  region session is in the public one's region report.
+- **The backend** keeps each connection's (region, token) and builds the table from them: one entry per
+  region a player is in, each slot's token there (0 where it is not), the start region with token 1 for a
+  player who has not reported yet. A change pushes membership.

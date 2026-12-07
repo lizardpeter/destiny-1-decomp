@@ -103,13 +103,16 @@ const TYPE_MEMBERSHIP: &str = "0x808009ed";
 /// ```
 /// A region is ready for a player once its entry carries the player's current slice-set
 /// transition token (1 for the initial transition) in that player's byte.
-fn region_table(regions: &[i64], players: usize, session: Option<&RegionSession>) -> Value {
+/// `regions`: each region a player is in, with every slot's transition token there (0: not in it).
+fn region_table(regions: &[(i64, Vec<i64>)], players: usize, session: Option<&RegionSession>) -> Value {
     use Value::*;
-    let tokens: Vec<Option<Value>> = (0..players).map(|_| Some(Int(1))).collect();
     let peers = (1i64 << players) - 1;
     let mut entries: Vec<Option<Value>> = regions
         .iter()
-        .map(|&id| {
+        .map(|(id, slot_tokens)| {
+            let id = *id;
+            let tokens: Vec<Option<Value>> =
+                (0..players).map(|i| Some(Int(slot_tokens.get(i).copied().unwrap_or(0)))).collect();
             // @0x28 {u8, u20, i8[20] transition tokens, session description (0x808043BC: u8
             // count + bytes; the region session's 78-byte data, as the ambassador reports it),
             // i64 public activity host instance}: what citizens join (0x77CD20)
@@ -169,6 +172,33 @@ pub fn find_region_session(data: &[u8]) -> Option<Vec<u8>> {
     })
 }
 
+/// Client authoritative data (type 21 payload: one "present" bit, then 0x80800C56 {properties
+/// 0x80800B1F, slice sets 0x80800D9F, ..}). Every member carries a "present" bit and is sent
+/// only when it changed since the client's previous update. The slice sets 0x80800D9F hold one
+/// 0x80800D82 per activity client (private, then public): {i10 region, u32, i32, i2, i2, u8
+/// transition token, region report 0x80800B18}. Returns, for the private and the public
+/// client, the region and the token of this update, where it sent them.
+pub fn slice_set_reports(data: &[u8]) -> [(Option<i64>, Option<i64>); 2] {
+    let mut out = [(None, None); 2];
+    let mut r = BitReader::new(data);
+    if !r.bit() {
+        return out;
+    }
+    let v = invest::decode(&mut r, TYPE_CLIENT_AUTHORITATIVE);
+    let member = |v: &Value, i: usize| match v {
+        Value::Struct(m) => m.get(i).cloned().flatten(),
+        _ => None,
+    };
+    if let Some(sets) = member(&v, 1) {
+        for (k, o) in out.iter_mut().enumerate() {
+            if let Some(set) = member(&sets, k) {
+                *o = (member(&set, 0).map(|x| x.int()), member(&set, 5).map(|x| x.int()));
+            }
+        }
+    }
+    out
+}
+
 /// Membership with the given players (identity blocks) in slots 0.., all valid.
 /// A player in the activity, as given in its join request (0x80800E98 members 2 and 3).
 #[derive(Clone)]
@@ -180,13 +210,33 @@ pub struct Player {
     pub properties: Option<Value>,
 }
 
-pub fn membership(players: &[Player]) -> Vec<u8> {
-    membership_with(players, None, 0)
+/// The host-tabulated regions from each slot's slice set (region, transition token), as its
+/// client reported it (`slice_set_reports`); a slot that has not reported is in the start
+/// region with token 1, the token of the client's initial transition. A client's slice-set
+/// transition completes once the table lists its target region with its token in its slot
+/// (0x778D60; "PAH tabulated data now includes us").
+fn region_entries(slots: &[Option<(i64, i64)>], start: i64) -> Vec<(i64, Vec<i64>)> {
+    let mut out: Vec<(i64, Vec<i64>)> = vec![(start, vec![0; slots.len()])];
+    for (i, s) in slots.iter().enumerate() {
+        let (region, token) = s.unwrap_or((start, 1));
+        let k = match out.iter().position(|(r, _)| *r == region) {
+            Some(k) => k,
+            None => {
+                out.push((region, vec![0; slots.len()]));
+                out.len() - 1
+            }
+        };
+        out[k].1[i] = token;
+    }
+    // the start region stays listed only while someone is in it
+    if out.len() > 1 && out[0].1.iter().all(|&t| t == 0) {
+        out.remove(0);
+    }
+    out
 }
 
-/// `start`: the region the instance starts in (start_region); the host-tabulated region table
-/// lists it, so the client's initial slice-set transition to it completes.
-pub fn membership_with(players: &[Player], region: Option<&RegionSession>, start: i32) -> Vec<u8> {
+/// `regions`: the host-tabulated region table (`region_entries`).
+pub fn membership_with(players: &[Player], region: Option<&RegionSession>, regions: &[(i64, Vec<i64>)]) -> Vec<u8> {
     let slots: Vec<Option<Value>> = players
         .iter()
         .enumerate()
@@ -209,7 +259,7 @@ pub fn membership_with(players: &[Player], region: Option<&RegionSession>, start
         Some(Value::Int(change)),
         Some(Value::Int(1)),
         Some(Value::Array(slots)),
-        Some(region_table(&[start as i64], players.len(), region)),
+        Some(region_table(regions, players.len(), region)),
         Some(Value::Int(mask)),
         Some(Value::Int(mask)),
         // @0x5030: players whose machines replicate to each other: the simulation's domain
@@ -375,6 +425,7 @@ pub const HOST_CLIENT_REFERENCE: u32 = 7;
 
 /// Client -> host: client_authoritative_data_update (delta-encoded client data).
 pub const CLIENT_AUTHORITATIVE_DATA_UPDATE: u32 = 21;
+const TYPE_CLIENT_AUTHORITATIVE: &str = "0x80800c56";
 /// Client -> host: request_peer_reservation (payload 0x80800BB9).
 pub const CLIENT_REQUEST_PEER_RESERVATION: u32 = 12;
 const TYPE_PEER_RESERVATION: &str = "0x80800bb9";
@@ -447,12 +498,19 @@ struct Instance {
     members: Vec<(u64, Player, Option<Push>)>,
     /// the public region's session, once its ambassador reported it
     region: Option<RegionSession>,
+    /// each member connection's slice set in this instance: (region, transition token), from
+    /// its client's authoritative data updates
+    slice_sets: std::collections::HashMap<u64, (i64, i64)>,
 }
 
 impl Instance {
     fn membership(&self) -> Vec<u8> {
         let players: Vec<Player> = self.members.iter().map(|(_, p, _)| p.clone()).collect();
-        membership_with(&players, self.region.as_ref(), self.start_region())
+        membership_with(&players, self.region.as_ref(), &self.regions())
+    }
+    fn regions(&self) -> Vec<(i64, Vec<i64>)> {
+        let slots: Vec<Option<(i64, i64)>> = self.members.iter().map(|(c, _, _)| self.slice_sets.get(c).copied()).collect();
+        region_entries(&slots, self.start_region() as i64)
     }
     fn start_region(&self) -> i32 {
         start_region(self.kind, self.activity.0)
@@ -579,7 +637,7 @@ impl Host {
     pub fn register(&mut self, id: u64) {
         self.instance = id;
         if let Some(a) = self.activity {
-            instances().lock().unwrap().insert(id, Instance { activity: a, kind: self.kind, members: Vec::new(), region: None });
+            instances().lock().unwrap().insert(id, Instance { activity: a, kind: self.kind, members: Vec::new(), region: None, slice_sets: Default::default() });
         }
     }
 
@@ -683,11 +741,11 @@ impl Host {
                     (HOST_MEMBERSHIP, {
                         let all = instances().lock().unwrap();
                         let inst = all.get(&self.instance);
-                        membership_with(
-                            &players,
-                            inst.and_then(|i| i.region.as_ref()),
-                            inst.map_or(start_region(self.kind, self.activity.map_or(-1, |a| a.0)), |i| i.start_region()),
-                        )
+                        let regions = inst.map_or_else(
+                            || region_entries(&vec![None; players.len()], start_region(self.kind, self.activity.map_or(-1, |a| a.0)) as i64),
+                            |i| i.regions(),
+                        );
+                        membership_with(&players, inst.and_then(|i| i.region.as_ref()), &regions)
                     }),
                     (HOST_INSTANCE, self.instance()),
                 ]
@@ -697,10 +755,29 @@ impl Host {
                 .collect()
             }
             CLIENT_AUTHORITATIVE_DATA_UPDATE => {
-                let Some(data) = find_region_session(m.data) else {
-                    return Vec::new();
-                };
                 let mut all = instances().lock().unwrap();
+                // this connection's activity client: the private or the public slice set
+                let (region, token) = slice_set_reports(m.data)[usize::from(self.kind == INSTANCE_PUBLIC)];
+                let mut moved = false;
+                if let Some(inst) = all.get_mut(&self.instance) {
+                    if region.is_some() || token.is_some() {
+                        let start = (inst.start_region() as i64, 1);
+                        let old = inst.slice_sets.get(&self.connection).copied().unwrap_or(start);
+                        let new = (region.unwrap_or(old.0), token.unwrap_or(old.1));
+                        if new != old {
+                            info!("activity host: instance {:#x}: connection {} in region {} with token {}",
+                                  self.instance, self.connection, new.0, new.1);
+                            inst.slice_sets.insert(self.connection, new);
+                            moved = true;
+                        }
+                    }
+                }
+                let Some(data) = find_region_session(m.data) else {
+                    return match all.get(&self.instance) {
+                        Some(inst) if moved => vec![(HOST_MEMBERSHIP, inst.push_membership(self.connection))],
+                        _ => Vec::new(),
+                    };
+                };
                 // the public host is linked when the ambassador joins it (see join)
                 let host = all.get(&self.instance).and_then(|i| i.region.as_ref()).map_or(0, |r| r.host);
                 if let Some(inst) = all.get_mut(&self.instance) {
@@ -709,6 +786,9 @@ impl Host {
                         info!("activity host: instance {:#x}: region session {} on public host {host:#x}",
                               self.instance, crate::pb::hex(&data[..8]));
                         inst.region = Some(RegionSession { data, host });
+                        moved = true;
+                    }
+                    if moved {
                         return vec![(HOST_MEMBERSHIP, inst.push_membership(self.connection))];
                     }
                 }
@@ -877,6 +957,26 @@ mod instance_tests {
     }
 
     #[test]
+    fn slice_set_reports_and_region_table() {
+        // the captured update above: the public client's slice set (region 0, the ambassador's
+        // region report), no token, nothing for the private client
+        let p = crate::pb::unhex("a802000000010000000128049d1079a265f15910061400041e041801fe01fe000001fe01fe00001400041e041805a23f89fd8e0400000000005881226e3b7eac11bd58eccabcc14e24000000000000000000000000000000");
+        assert_eq!(slice_set_reports(&p), [(None, None), (Some(0), None)]);
+        // a private z-leg to region 64 with transition token 2 (patrol_deltas_com01)
+        let set = Value::Struct(vec![Some(Value::Int(64)), Some(Value::Int(0xC1D8_2EEC)), Some(Value::Int(0)),
+                                     Some(Value::Int(0)), Some(Value::Int(0)), Some(Value::Int(2)), None]);
+        let v = Value::Struct(vec![None, Some(Value::Struct(vec![Some(set), None, None, None, None])), None, None]);
+        let mut w = BitWriter::default();
+        w.bit(true);
+        invest::encode(&mut w, TYPE_CLIENT_AUTHORITATIVE, &v);
+        assert_eq!(slice_set_reports(&w.finish()), [(Some(64), Some(2)), (None, None)]);
+        // the table: one slot moved on, one not reported yet (start region, token 1)
+        assert_eq!(region_entries(&[Some((64, 2)), None], 0), vec![(0, vec![0, 1]), (64, vec![2, 0])]);
+        assert_eq!(region_entries(&[Some((64, 2))], 112), vec![(64, vec![2])]);
+        assert_eq!(region_entries(&[None], 112), vec![(112, vec![1])]);
+    }
+
+    #[test]
     fn region_session_in_authoritative_update() {
         // captured client_authoritative_data_update (type 21) after the ambassador created
         // its region session 883CD132:F8AC8803 at 10.0.2.15:3074
@@ -887,3 +987,4 @@ mod instance_tests {
         assert_eq!(&d[8..14], &[10, 0, 2, 15, 0x02, 0x0c]);
     }
 }
+
