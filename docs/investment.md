@@ -271,6 +271,10 @@ a bundle or a loot table contains. That is recorded as a blocker, not filled in:
   u32s: the item hashes in slot 30's order plus 86 other hashes, an index). Nothing in the alpha says what a
   bundle or a loot roll pays. The alpha's host-only packages (`360_hostonly_*`, mission content) remain for
   the mission scripts; there is no server package.
+- Bungie's public Destiny 1 manifest ([bungie-manifest.md](bungie-manifest.md)) has the same item, objective,
+  progression, perk, talent grid and unlock flag sets as these tables, and adds reward pools (vendor packages'
+  guaranteed and possible items, item sources) and vendor stock with prices, but no chances, weights or
+  counts. It narrows the blocker to pools; it does not close it.
 - What the client does carry and the backend can pay from today: progression grants on item-use descriptors
   (1,232 rows), progression curves and policies, grant categories, and the activity-specific selectors the
   handoff lists as present.

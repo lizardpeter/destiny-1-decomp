@@ -1,0 +1,7 @@
+manifest_table	root_offset	tag	tag_rows	manifest_rows	manifest_hashes_in_tag
+DestinyInventoryItemDefinition	288	80a5ffbe	8609	8609	8609
+DestinyObjectiveDefinition	2c8	80a5ffbf	1388	1388	1388
+DestinyProgressionDefinition	338	80a5ffc4	252	252	252
+DestinyTalentGridDefinition	468	80a5e227	1405	1405	1405
+DestinySandboxPerkDefinition	4d8	80a5e36a	1058	1058	1058
+DestinyUnlockFlagDefinition	538	80a5ffcd	7731	7731	7731

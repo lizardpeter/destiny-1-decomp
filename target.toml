@@ -24,3 +24,14 @@ analyze = false  # analysed (analysis/ps4-0133); set true only to redo it
 title_id = "CUSA00219"
 version = "01.33"
 exe = { key = "destiny/CUSA00219_01.33/eboot.bin", sha256 = "672f03411c0503dfbcda804cbb9fb27cdd9a8d73a8bcb71bf0c4f688073b0833" }
+
+# Bungie's public Destiny 1 content database (the "mobile world content" of the Bungie.net API), English, as the
+# API served it on 2026-12-07. Not one of our builds and not from the game's packages: it is the final live D1
+# content (manifest version below), which tools/manifest/manifest.py turns into analysis/bungie-manifest/. Its
+# item, objective, progression, unlock flag and talent grid hashes are the same sets as the 01.33 investment
+# tables (docs/bungie-manifest.md). Downloading needs a Bungie.net API key (X-API-Key header).
+[[source]]
+id = "bungie-manifest"
+version = "88857.20.11.05.1145-2"
+url = "https://www.bungie.net/common/destiny_content/sqlite/en/world_sql_content_39adcbfdc2021172e8ccf4720ca76023.content"
+sha256 = "927932ac4d20ab10b34da4a8efc67d8fcb220e00b429e09caa1a47b3257e3fc6"
