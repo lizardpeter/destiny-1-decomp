@@ -2,12 +2,16 @@
 // The file path is a proposal (docs/source-tree.md); the names are made up (records/names.tsv).
 #include "spasaha/investment/progression.h"
 
+#include <cmath>
+#include <cstring>
+#include <immintrin.h>
+
 namespace d1::spasaha {
 
 // progression_walk_steps (00274af0). With no definition or no steps every count is -1. The step count is a
 // 64-bit value but the loop runs to its low 32 bits, signed. B0200: a repeating table whose last step costs 0 or
 // less never ends (the loop pins the index to the last step and only a cost above the points left stops it).
-D1_GAME_ABI void progression_walk_steps(const ProgressionStepsDefinition* definition, int32_t total, int32_t* completed,
+D1_GAME_ABI void progression_walk_steps(const ProgressionDefinition* definition, int32_t total, int32_t* completed,
                                         int32_t* remaining, int32_t* next_cost, int32_t* step_index) {
     int32_t index = -1;
     int32_t done = -1;
@@ -87,5 +91,176 @@ D1_GAME_ABI ProgressionRecord* progression_find_record(void* context, uint32_t i
     }
 }
 D1_FAITHFUL(00275a00, progression_find_record);
+
+namespace {
+
+int32_t wrap_add(int32_t a, int32_t b) { return int32_t(uint32_t(a) + uint32_t(b)); }
+int32_t wrap_sub(int32_t a, int32_t b) { return int32_t(uint32_t(a) - uint32_t(b)); }
+int32_t trunc_f(float f) { return _mm_cvttss_si32(_mm_set_ss(f)); }
+
+const ProgressionDefinition* progression_steps(uint32_t index_register) {
+    void* definitions = definitions_manager();
+    return virtual_slot<D1_GAME_ABI const ProgressionDefinition*(void*, uint32_t)>(definitions,
+                                                                                    kDefinitionsProgressionSteps)(
+        definitions, index_register);
+}
+
+// The step count of a total, as 00275370 inlines the walk (progression_walk_steps' completed count).
+int32_t completed_steps(const ProgressionDefinition* definition, int32_t total) {
+    if (definition == nullptr || definition->steps.count <= 0) return -1;
+    const int32_t n = int32_t(definition->steps.count);
+    int32_t done = 0;
+    if (n <= 0) return done;
+    const ProgressionStep* steps = definition->steps.data();
+    int32_t left = total;
+    int32_t index = 0;
+    while (true) {
+        if (left < steps[index].cost) break;
+        left = wrap_sub(left, steps[index].cost);
+        ++index;
+        if (definition->repeat_last && index > n - 1) index = n - 1;
+        ++done;
+        if (!(index < n)) break;
+    }
+    return done;
+}
+
+uint8_t* context_state(void* context) {
+    return virtual_slot<D1_GAME_ABI uint8_t*(void*)>(context, kContextState)(context);
+}
+
+}  // namespace
+
+// progression_apply_to_record (00275370). The amount is scaled by the policies' multiplier (product, truncated)
+// and clipped: a positive grant to the end of the current step, a negative one to its start (one point short of
+// it unless the record is on its first costed step), then to caps A and B and the rank cap. The record's three
+// accumulators all move by the clipped amount. It returns the unscaled amount it used: all of it when nothing
+// moved, when a positive grant reached the end of a table that does not repeat, or when a negative one was on
+// the first costed step; otherwise the clipped amount divided back by the multiplier, rounded away from zero.
+// Every rank the total passes is reported to 0026a4a0, and the target's rank budget is lowered by them.
+// B0201: the table is dereferenced without a null check once the multiplier is not negligible.
+// The progression index is handed to the definitions manager in a register whose upper half is whatever the
+// progression-table call (slot +0x1b8, its result otherwise unused) left there; the callees read only the i16.
+D1_GAME_ABI int32_t progression_apply_to_record(void* context, void* cause, ProgressionTarget* target,
+                                                ProgressionRecord* record, int32_t amount) {
+    void* definitions = definitions_manager();
+    const uint64_t table =
+        virtual_slot<D1_GAME_ABI uint64_t(void*)>(definitions, kDefinitionsProgressionTable)(definitions);
+    const uint32_t index_register = (uint32_t(table) & 0xffff0000u) | uint16_t(record->progression);
+    const int32_t rank_cap = game_function<decltype(progression_rank_cap)>(kProgressionRankCap)(context, target, record);
+    const int32_t rank = completed_steps(progression_steps(uint16_t(record->progression)), record->total);
+    float multiplier;
+    int32_t cap_a;
+    int32_t cap_b;
+    game_function<decltype(progression_policy_terms)>(kProgressionPolicyTerms)(context, target, index_register, rank,
+                                                                               rank_cap, &multiplier, &cap_a, &cap_b);
+    uint32_t bits;
+    std::memcpy(&bits, &multiplier, 4);
+    if ((bits & 0x7f800000u) != 0x7f800000u && 0.001f > std::fabs(multiplier)) return amount;
+
+    const ProgressionDefinition* definition = progression_steps(index_register);
+    // The current step: its index, the points into it, and what it costs.
+    int32_t into = record->total;
+    int32_t index = -1;
+    int32_t step_cost = 0;
+    if (definition != nullptr && definition->steps.count > 0) {
+        const int32_t n = int32_t(definition->steps.count);
+        index = 0;
+        if (n > 0) {
+            const ProgressionStep* steps = definition->steps.data();
+            while (true) {
+                if (into < steps[index].cost) break;
+                into = wrap_sub(into, steps[index].cost);
+                ++index;
+                if (definition->repeat_last && index > n - 1) index = n - 1;
+                if (!(index < n)) break;
+            }
+        }
+        if (index >= 0 && int64_t(index) < definition->steps.count) {
+            const int32_t cost = definition->steps.data()[index].cost;
+            step_cost = cost < 0 ? 0 : cost;
+        }
+    }
+    const int32_t scaled = trunc_f(float(amount) * multiplier);
+    int32_t delta;
+    int32_t used;
+    if (amount >= 0) {
+        delta = wrap_sub(step_cost, into);
+        if (delta > scaled) delta = scaled;
+        used = (int64_t(index) == definition->steps.count && !definition->repeat_last) ? amount : 0;
+    } else {
+        int64_t first = 0;
+        while (first < definition->steps.count && definition->steps.data()[first].cost == 0) ++first;
+        if (index == int32_t(first)) {
+            delta = wrap_sub(0, into);
+            if (scaled >= delta) delta = scaled;
+            used = amount;
+        } else {
+            delta = ~into;
+            if (scaled >= delta) delta = scaled;
+            used = 0;
+        }
+    }
+    if (cap_a != 0 && wrap_add(record->accumulator_a, delta) > cap_a) {
+        const int32_t room = wrap_sub(cap_a, record->accumulator_a);
+        delta = room < 0 ? 0 : room;
+    }
+    if (cap_b != 0 && wrap_add(record->accumulator_b, delta) > cap_b) {
+        const int32_t room = wrap_sub(cap_b, record->accumulator_b);
+        delta = room < 0 ? 0 : room;
+    }
+    if (rank_cap != 0) {
+        // The points of the first rank_cap steps.
+        const ProgressionDefinition* capped = progression_steps(index_register);
+        int32_t limit = 0;
+        if (capped != nullptr && capped->steps.count > 0) {
+            const int32_t n = int32_t(capped->steps.count);
+            if (n > 0 && rank_cap > 0) {
+                const ProgressionStep* steps = capped->steps.data();
+                if (capped->repeat_last) {
+                    int32_t i = 0;
+                    for (int32_t k = 1;; ++k) {
+                        limit = wrap_add(limit, steps[i].cost);
+                        ++i;
+                        if (i > n - 1) i = n - 1;
+                        if (i >= n || !(k < rank_cap)) break;
+                    }
+                } else {
+                    const int32_t m = uint32_t(-rank_cap) > uint32_t(-n) ? rank_cap : n;
+                    for (int32_t i = 0; i < m; ++i) limit = wrap_add(limit, steps[i].cost);
+                }
+            }
+        }
+        if (wrap_add(record->total, delta) > limit) {
+            const int32_t room = wrap_sub(limit, record->total);
+            delta = room < 0 ? 0 : room;
+        }
+    }
+
+    if (delta == 0) used = amount;
+    const int32_t old_rank = completed_steps(progression_steps(uint16_t(record->progression)), record->total);
+    record->total = wrap_add(record->total, delta);
+    record->accumulator_a = wrap_add(record->accumulator_a, delta);
+    record->accumulator_b = wrap_add(record->accumulator_b, delta);
+    context_state(context)[2] = 1;
+    const int32_t new_rank = completed_steps(progression_steps(uint16_t(record->progression)), record->total);
+    if (old_rank != new_rank) context_state(context)[0] = 0;
+    if (definition != nullptr && new_rank > old_rank) {
+        for (int64_t k = old_rank; int32_t(k) != new_rank; ++k) {
+            if (int32_t(k) >= 0 && k < definition->steps.count && definition->steps.data()[k].on_reach != -1)
+                context_state(context)[0] = 0;
+            game_function<D1_GAME_ABI void(void*, void*, uint32_t, int32_t)>(kProgressionRankReached)(
+                context, cause, uint16_t(record->progression), int32_t(k));
+        }
+        if (target->rank_budget != -1) {
+            const int32_t budget = wrap_add(target->rank_budget, wrap_sub(old_rank, new_rank));
+            target->rank_budget = budget < 0 ? 0 : budget;
+        }
+    }
+    if (used != 0) return used;
+    const float back = float(delta) / multiplier;
+    return trunc_f(amount >= 0 ? std::ceil(back) : std::floor(back));
+}
+D1_FAITHFUL(00275370, progression_apply_to_record);
 
 }  // namespace d1::spasaha

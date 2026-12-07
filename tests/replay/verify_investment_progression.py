@@ -23,8 +23,9 @@ import sys
 import replay
 
 FUNCTIONS = [("ps4-0133", "00274af0", "progression_walk_steps"),
-             ("ps4-0133", "00275a00", "progression_find_record")]
-HOOKS = [0x25a550, 0x2601f0, 0x2693a0, 0x269300]
+             ("ps4-0133", "00275a00", "progression_find_record"),
+             ("ps4-0133", "00275370", "progression_apply_to_record")]
+HOOKS = [0x25a550, 0x2601f0, 0x2693a0, 0x269300, 0x274c10, 0x275220, 0x26a4a0]
 STACK_GUARD = 0x01a1f100
 CASES = 20000
 LEVEL_STEPS = [0, 900, 4100, 5000, 6000, 7000, 8000] + [9000] * 30 + [10000, 15000, 20000]
@@ -32,7 +33,7 @@ SIG = [C.c_void_p, C.c_int32, C.c_void_p, C.c_void_p, C.c_void_p, C.c_void_p]
 
 
 def table(buf, repeat, count, costs):
-    """Lay out a ProgressionStepsDefinition at buf+0: header, then the array header at +0x30, steps from +0x40."""
+    """Lay out a ProgressionDefinition at buf+0: header, then the array header at +0x30, steps from +0x40."""
     C.memset(buf, 0xA5, 0x1000)
     struct.pack_into("<5sB2sqq", (C.c_char * 0x18).from_address(buf), 0, b"\x11" * 5, repeat, b"\x22\x22", count, 0x20)
     for i, c in enumerate(costs):
@@ -96,6 +97,7 @@ def main(eboot):
                 compare(case, defn, total, rng.randrange(16))
             print(f"progression_walk_steps: level table and {CASES} cases identical", flush=True)
             find_record(lib, mem)
+            apply_to_record(lib, mem)
 
 
 def hook(mem, va, target):
@@ -138,6 +140,36 @@ def find_record(lib, mem):
         found[None if r is None else 0 if r < 0x4000 else 1 if r < 0x8000 else 2] += 1
     print(f"progression_find_record: {CASES} cases identical (account {found[0]}, character {found[1]}, "
           f"item {found[2]}, none {found[None]})", flush=True)
+
+
+def apply_to_record(lib, mem):
+    """progression_apply_to_record (00275370): the probe builds each case (step table, record, target, the policy
+    terms its hooked helpers return, amount) and runs one side on it; results, calls and memory must agree."""
+    lib.probe_apply.restype = C.c_uint64
+    lib.probe_apply_run.restype = C.c_int32
+    lib.probe_apply_run.argtypes = [C.c_uint64, C.c_uint64]
+    pm, size = lib.probe_mem(), lib.probe_mem_size()
+    probe = (C.c_uint8 * size).from_address(pm)
+    log = (C.c_uint64 * 4096)()
+    rng = random.Random(370)
+    lib.probe_reached.restype = C.c_uint32
+    lib.probe_state_calls.restype = C.c_uint32
+    crossed = early = 0
+    for case in range(CASES):
+        seed = rng.getrandbits(64)
+        results = []
+        for fn in (mem.addr + 0x275370, lib.probe_apply()):
+            r = lib.probe_apply_run(fn, seed)
+            n = lib.probe_log(log)
+            results.append((r, list(log[:n]), bytes(probe)))
+        if results[0] != results[1]:
+            (ra, la, ma), (rb, lb, mb) = results
+            raise AssertionError((case, hex(seed), "result", ra, rb, "log", la[:40], lb[:40],
+                                  "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:6]))
+        crossed += lib.probe_reached() > 0
+        early += lib.probe_state_calls() == 0  # returned at the negligible-multiplier check
+    print(f"progression_apply_to_record: {CASES} cases identical ({crossed} crossed a rank, {early} returned "
+          f"at the multiplier check)", flush=True)
 
 
 if __name__ == "__main__":

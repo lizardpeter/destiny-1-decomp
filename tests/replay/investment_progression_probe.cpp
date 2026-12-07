@@ -75,6 +75,38 @@ R void it_next(EquipmentIterator* it) {
     ++it->slot;
     it->valid = it->slot < g_equipped;
 }
+
+// progression_apply_to_record's callees. The step table is at kSteps (definition row, then steps from +0x40).
+constexpr size_t kSteps = 0x10000;
+constexpr size_t kApply = 0x18000;  // target +0, record +0x40, context state +0x80
+uint64_t g_table_ret;
+bool g_no_definition;
+int32_t g_rank_cap;
+float g_multiplier;
+int32_t g_cap_a, g_cap_b;
+R uint64_t defs_table(void* self) { log({10, rel(self)}); return g_table_ret; }
+R const void* defs_steps(void* self, uint32_t index) {
+    log({11, rel(self), index});
+    return g_no_definition ? nullptr : g_mem + kSteps;
+}
+uint32_t g_state_calls;
+R uint8_t* ctx_state(void* self) { ++g_state_calls; log({12, rel(self)}); return g_mem + kApply + 0x80; }
+R int32_t rank_cap(void* ctx, const void* target, const void* record) {
+    log({13, rel(ctx), rel(target), rel(record)});
+    return g_rank_cap;
+}
+R void policy_terms(void* ctx, const void* target, uint32_t index, int32_t rank, int32_t bound, float* m, int32_t* a,
+                    int32_t* b) {
+    log({14, rel(ctx), rel(target), index, uint32_t(rank), uint32_t(bound)});
+    *m = g_multiplier;
+    *a = g_cap_a;
+    *b = g_cap_b;
+}
+uint32_t g_reached;
+R void rank_reached(void* ctx, void* cause, uint32_t progression, int32_t rank) {
+    ++g_reached;
+    log({15, rel(ctx), uint64_t(cause), progression, uint32_t(rank)});
+}
 #undef R
 
 const void* g_defs_vtable[0x100];
@@ -84,12 +116,19 @@ const void* g_ctx_vtable[0x20];
 extern "C" {
 uint64_t probe_walk_steps() { return uint64_t(&progression_walk_steps); }
 uint64_t probe_find_record() { return uint64_t(&progression_find_record); }
+uint32_t probe_reached() { return g_reached; }
+uint32_t probe_state_calls() { return g_state_calls; }
+uint64_t probe_apply() { return uint64_t(&progression_apply_to_record); }
 uint64_t probe_mem() { return uint64_t(g_mem); }
 uint64_t probe_mem_size() { return kMemSize; }
 uint64_t probe_context() { return uint64_t(g_mem + kObjects + 0x100); }
-// Hooks, by number: 0 definitions manager, 1 context profile, 2 iterator begin, 3 iterator next.
+// Hooks, by number: 0 definitions manager, 1 context profile, 2 iterator begin, 3 iterator next,
+// 4 rank cap (00274c10), 5 policy terms (00275220), 6 rank reached (0026a4a0).
 uint64_t probe_hook(int i) {
     switch (i) {
+    case 4: return uint64_t(&rank_cap);
+    case 5: return uint64_t(&policy_terms);
+    case 6: return uint64_t(&rank_reached);
     case 0: return uint64_t(&defs_manager);
     case 1: return uint64_t(&ctx_profile);
     case 2: return uint64_t(&it_begin);
@@ -136,13 +175,89 @@ void probe_case(uint64_t seed) {
     // Vtables.
     for (auto& v : g_defs_vtable) v = nullptr;
     g_defs_vtable[0x470 / 8] = reinterpret_cast<const void*>(&defs_progression);
+    g_defs_vtable[0x1b8 / 8] = reinterpret_cast<const void*>(&defs_table);
+    g_defs_vtable[0x478 / 8] = reinterpret_cast<const void*>(&defs_steps);
     void** defs_obj = reinterpret_cast<void**>(g_mem + kObjects);
     defs_obj[0] = g_defs_vtable;
     for (auto& v : g_ctx_vtable) v = nullptr;
     g_ctx_vtable[0x08 / 8] = reinterpret_cast<const void*>(&ctx_account);
     g_ctx_vtable[0x10 / 8] = reinterpret_cast<const void*>(&ctx_character);
     g_ctx_vtable[0x40 / 8] = reinterpret_cast<const void*>(&ctx_item);
+    g_ctx_vtable[0xc8 / 8] = reinterpret_cast<const void*>(&ctx_state);
     void** ctx_obj = reinterpret_cast<void**>(g_mem + kObjects + 0x100);
     ctx_obj[0] = g_ctx_vtable;
+}
+
+// A progression_apply_to_record case (after probe_case): a step table, a record, a target, the policies' terms
+// and an amount; runs fn (the original or the reconstruction) on them and returns its result.
+int32_t probe_apply_run(uint64_t fn, uint64_t seed) {
+    probe_case(seed);
+    auto pick = [](uint64_t k, std::initializer_list<int64_t> v) { return v.begin()[mix(k) % v.size()]; };
+    // Steps: the level table sometimes, else random costs (0 and negative included).
+    static const int32_t level[] = {0, 900, 4100, 5000, 6000, 7000, 8000, 9000, 9000, 9000, 9000, 9000, 9000, 9000,
+                                    9000, 9000, 9000, 9000, 9000, 9000, 9000, 9000, 9000, 9000, 9000, 9000, 9000,
+                                    9000, 9000, 9000, 9000, 9000, 9000, 9000, 9000, 9000, 9000, 10000, 15000, 20000};
+    const bool use_level = mix(20) % 5 == 0;
+    const bool repeat = !use_level && mix(21) % 3 == 0;
+    const int32_t n = use_level ? 40 : int32_t(pick(22, {0, 1, 2, 3, 5, 8, 40, int64_t(mix(23) % 60 + 1)}));
+    int64_t count = mix(24) % 8 ? n : pick(25, {-1, 0, -int64_t(n), (1ll << 32) + n, 0x80000000ll + n});
+    if (repeat && n > 0) count = n;  // B0200: only tables whose repeated step ends (cost >= 1000) are run
+    uint8_t* def = g_mem + kSteps;
+    def[4] = uint8_t(mix(26) % 3);
+    def[5] = repeat;
+    std::memcpy(def + 8, &count, 8);
+    const int64_t offset = 0x20;
+    std::memcpy(def + 0x10, &offset, 8);
+    for (int i = 0; i < 0x400; ++i) {  // past the table too: some counts read beyond n
+        const uint64_t r = mix(27, i);
+        int32_t cost = use_level && i < 40 ? level[i]
+                       : i >= n           ? int32_t(r % 5000 + 1)
+                       : r % 7 == 0       ? 0
+                       : r % 11 == 0      ? -int32_t(r >> 40 & 63)
+                                          : int32_t(r >> 8) % (r % 2 ? 20 : 12000);
+        if (repeat && i == n - 1 && cost < 1000) cost = 1000 + int32_t(r >> 20) % 9000;
+        const int16_t reach = r >> 60 & 1 ? -1 : int16_t(r >> 32);
+        std::memcpy(def + 0x40 + 8 * i, &cost, 4);
+        std::memcpy(def + 0x44 + 8 * i, &reach, 2);
+    }
+    for (size_t i = 0; i < 0x100; i += 8) {
+        const uint64_t v = mix(57, i);
+        std::memcpy(g_mem + kApply + i, &v, 8);
+    }
+    // Totals near a step boundary (or anywhere); accumulators near the caps.
+    int32_t sum = 0;
+    const int32_t at = n ? int32_t(mix(28) % (n + 1)) : 0;
+    for (int i = 0; i < at; ++i) sum += *reinterpret_cast<int32_t*>(def + 0x40 + 8 * i);
+    const int32_t total = int32_t(pick(29, {sum, sum - 1, sum + 1, sum + int64_t(mix(30) % 2000) - 1000, 0, -1,
+                                            0x7fffffff, int64_t(INT32_MIN), int64_t(int32_t(mix(31)))}));
+    auto* record = reinterpret_cast<ProgressionRecord*>(g_mem + kApply + 0x40);
+    record->total = total;
+    record->accumulator_a = int32_t(pick(32, {0, total, int64_t(mix(33) % 100000), 0x7ffffff0, int64_t(int32_t(mix(34)))}));
+    record->accumulator_b = int32_t(pick(35, {0, total, int64_t(mix(36) % 100000), int64_t(int32_t(mix(37)))}));
+    record->progression = int16_t(mix(38));
+    auto* target = reinterpret_cast<ProgressionTarget*>(g_mem + kApply);
+    target->rank_budget = int32_t(pick(39, {-1, -1, 0, 1, 2, 5, -2, int64_t(int32_t(mix(40)))}));
+    // The policies' terms.
+    g_table_ret = mix(41);
+    g_rank_cap = int32_t(pick(42, {0, 0, 0, 1, 2, 7, 34, 40, -1, int64_t(mix(43) % 64)}));
+    const float nan = __builtin_nanf(""), inf = __builtin_inff();
+    const float mults[] = {1.0f, 1.0f, 1.1f, 1.25f, 1.5f, 0.0f, 0.0005f, -0.0005f, 0.001f, -0.001f, 2.0f, -1.0f,
+                           nan, inf, -inf, 1e-30f, float(mix(44) % 3000) / 1000.0f};
+    g_multiplier = mults[mix(45) % (sizeof mults / sizeof *mults)];
+    g_cap_a = int32_t(pick(46, {0, 0, record->accumulator_a, int64_t(record->accumulator_a) + int64_t(mix(47) % 3000),
+                                int64_t(mix(48) % 100000)}));
+    g_cap_b = int32_t(pick(49, {0, 0, record->accumulator_b, int64_t(record->accumulator_b) + int64_t(mix(50) % 3000),
+                                int64_t(mix(51) % 100000)}));
+    // No table: the original reads it once the multiplier is not negligible (B0201), so only with one that is.
+    g_no_definition = mix(52) % 30 == 0;
+    if (g_no_definition) g_multiplier = 0.0f;
+    const int32_t amount = int32_t(pick(53, {0, 1, -1, 100, -100, 900, 4100, 25000, -25000, 0x7fffffff,
+                                             int64_t(INT32_MIN), int64_t(int32_t(mix(54)) >> int(mix(55) % 31))}));
+    void* cause = reinterpret_cast<void*>(mix(56));
+    g_log_n = 0;
+    g_reached = 0;
+    g_state_calls = 0;
+    using Apply = D1_GAME_ABI int32_t (*)(void*, void*, ProgressionTarget*, ProgressionRecord*, int32_t);
+    return reinterpret_cast<Apply>(fn)(g_mem + kObjects + 0x100, cause, target, record, amount);
 }
 }

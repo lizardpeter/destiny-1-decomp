@@ -26,8 +26,8 @@ the step in progress and its index:
 
 The character level is progression index 117 (definitions globals `+0x166`), 40 steps:
 0, 900, 4100, 5000, 6000, 7000, 8000, 30 × 9000, 10000, 15000, 20000 (346,000 points for level 40). The replay
-test walks this table at every threshold. (The table itself was read from the running game with
-`D1_TRACE_LEVEL`; extracting it from the packages is part of the content work below.)
+test walks this table at every threshold. The table was first read from the running game with `D1_TRACE_LEVEL`
+and is now extracted from the packages (below), where it is the same.
 
 ## Where a progression's record lives
 
@@ -44,6 +44,35 @@ context. The definition (vtable `+0x470`) has a scope byte at `+0x04`:
 The index is an i16; the register it arrives in is passed to the definitions manager whole (callers
 zero-extend). So a progression is never "the XP": the backend keeps keyed records per owner (account,
 character, item) and definition index, as the client does.
+
+## Applying points to a record
+
+`progression_apply_to_record` (`00275370`; context, cause, target, record, amount → amount used) is the one
+place a record's points change. The progression definition is the 0x38-byte row (`include/spasaha/investment/
+progression.h`, `ProgressionDefinition`), whose policies (`+0x18`, 0x40 bytes each, `ProgressionPolicy`) decide
+a multiplier and caps for the record's current rank:
+
+1. rank cap = `00274c10` (the smallest rank cap of the policies that hold, 0 none); rank = steps completed;
+   `00275220` gives the multiplier (the product over the policies that hold, from 1.0) and caps A and B (the
+   smallest nonzero). A finite multiplier under 0.001 in size returns the whole amount and changes nothing.
+2. scaled = trunc(float(amount) × multiplier) (cvttss2si: out of range gives `INT32_MIN`).
+3. Amount ≥ 0: delta = min(next step cost − points into it, scaled) — a grant never crosses more than the step in
+   progress (zero-cost steps aside). Amount < 0: delta = max(scaled, −points into the step) when the record is on
+   its first step with a nonzero cost, else max(scaled, −points − 1) (it can drop one point into the step below).
+4. Caps: if A (or B) is set and accumulator A (or B) + delta passes it, delta = cap − accumulator, not below 0;
+   with a rank cap, the total may not pass the points of the first rank-cap steps (repeating tables count the
+   last step again).
+5. The total and both accumulators move by delta (32-bit wrapping adds). The context's state bytes
+   (vtable `+0xc8`) record a change (`+2` = 1) and, if the rank changed or a reached step has an `on_reach` value
+   other than −1 (step `+4`), clear `+0`. Each rank reached is reported to `0026a4a0(context, cause, index,
+   rank)`; the target's rank budget, unless −1, goes down by the ranks gained, not below 0.
+6. Returned: the whole amount if delta is 0, if a positive amount reached the end of a table that does not
+   repeat, or if a negative one was on the first costed step; otherwise delta ÷ multiplier, rounded up for a
+   positive amount and down for a negative one.
+
+Its caller `00274230` calls it in a loop until the amount is used up (or changes sign), so a large grant walks step by
+step with the policies re-evaluated at each rank. With no table loaded, the function reads address 8 once
+the multiplier is not negligible (B0201).
 
 ## Where the definitions come from
 
