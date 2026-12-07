@@ -679,10 +679,9 @@ D1_GAME_ABI bool fast_clear_target_enhanced(Color4, GfxDevice* device, const Ren
 D1_ENHANCED(007e1ea0, fast_clear_target_enhanced);
 
 D1_GAME_ABI void device_frame_reset_enhanced(GfxDevice* device) {
-    // BLOCKER (docs/native-port-plan.md): Gnmx's context reset (00f8ede0) still runs. Without it Earth patrol
-    // renders black once in the world (lavapipe), and what of its state the renderer still depends on is
-    // not found yet. The console constant-engine ring rewind (00f84db0, 00f7e5e0) is gone.
-    game_function<D1_GAME_ABI void(GfxContext*)>(0x00f8ede0)(device->context);
+    // The faithful reset without the console context's: Gnmx's context reset (00f8ede0: command-buffer cursors,
+    // the constant engine and its null shader binds) and the constant-engine ring rewind (00f84db0, 00f7e5e0)
+    // reset console state nothing reads any more. Then the device's cached state, as the faithful function.
     game_function<D1_GAME_ABI void(GfxDevice*, uint8_t)>(0x007dc270)(device, 1);
 }
 D1_ENHANCED(007dcaf0, device_frame_reset_enhanced);

@@ -50,16 +50,13 @@ inferring barriers. What's left is replacing that layer, in this order. Each ite
 deletes; nothing is done until the deleted code is gone and the game has been run and measured
 ("Acceptance" below).
 
-1. **Blocker: Gnmx context reset in `device_frame_reset` (`007dcaf0`).** The override still calls
-   `00f8ede0`. Without the call, Earth patrol renders black once in the world (bisected: the build with
-   the call is lit). The call resets the constant update engine (`00f8be80`), resets the draw and
-   constant command-buffer cursors, zeroes context `+0xcb8` (0x180 bytes) and `+0xe38`, copies
-   `+0xc88`/`+0xc90`/`+0xc98`, and binds null VS/PS/CS. Something in d1-native still reads one of these.
-   Suspects: the constant-binding hook `s_set_cbs` (`00f8b500`, still replaced, reads constant engine
-   state at context `+0xc0`), and the arena mapping `ctx_of_cb`, which finds a context by command-buffer
-   cursor address. To find it: apply the pieces of `00f8ede0` one at a time natively until the black
-   frame comes back. Then make that state the native device layer's own and delete the call.
-   Deletes: the last Gnmx call from the device layer.
+1. **Done: the Gnmx context reset is gone from `device_frame_reset` (`007dcaf0`).** It was kept as a
+   blocker because a run without it ended on a black frame. Every Earth patrol run, with or without the
+   call and on the build before P0023 too, shows the same black stretch while the world loads (frames
+   about 11,400 to 16,200 at 640x360 on lavapipe) and is lit after it; the run without the call renders
+   the world lit from frame 17,400 on. The earlier run had simply ended inside that stretch. Nothing in
+   d1-native reads the console state `00f8ede0` resets, so the call is deleted. The device layer makes no
+   Gnmx call any more.
 2. **Draws recorded at the call** (step 3 proper). Each device context owns a Vulkan command buffer,
    begun by `cmdlist_begin` / `cmdlist_begin_inherit` and ended by `cmdlist_end`. `device_submit_queued`
    submits them in the engine's order (P0023 already attaches a native list to each engine
@@ -69,7 +66,28 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    `clear`, `dispatch`, `compute_copy` and `draw_fullscreen` work the same way. The main context is
    used by four engine threads in turn (the engine serialises them), so the command buffer belongs to
    the context, not to a thread.
-   Deletes: `capture`, `ng::Draw` records, `record_list` and its replay, `pre_pass`,
+   Progress: a list now owns its command buffer from its first segment and records each segment (the
+   draws since the last target binding) when the engine binds new targets, on the engine thread,
+   instead of replaying the whole list at its end; `record_list` is gone (`recording_add` /
+   `recording_end` in `native/gfx/nrender.cpp`). Earth patrol on lavapipe renders the same, with the
+   same 174 passes per frame; engine-thread recording 76 ms per frame against 82. Next: one draw per
+   segment, which needs the target and texture lookups to work without the renderer lock.
+   Where a list's recording time goes now (Earth patrol, lavapipe, ms per frame of engine-thread time,
+   80 in all, 10 of it waiting for the lock), and what replaces each part:
+   - draws 34 (no lock): `draw()` rebuilds pipeline keys, geometry and descriptors from each captured
+     record. Replaced by recording from the context's state, which the setters already keep (P0026):
+     only what changed since the last draw is bound.
+   - resolve 7, pre-pass 6 (both partly under the lock): texture views, first-use buffer uploads,
+     CPU-written textures and render-target images made at record fills. Engine textures and buffers
+     are owned natively already; what is left moves to the engine calls that create the memory
+     (record fill, dynamic-texture writes) so a draw only reads finished objects.
+   - feedback 6.6 (under the lock): copies of targets a draw samples while rendering into them. Goes
+     with step 4 (the engine's own decompress / unbind calls as barriers).
+   - texture views 3: the native table lookups, kept per thread.
+   - end 2: ending the list's command buffer and its readbacks under the lock; the slot bookkeeping
+     becomes per context.
+   The lock goes when none of these needs a shared table: then a draw is recorded at its call.
+   Deletes: `capture`, `ng::Draw` records, the remaining replay, `pre_pass`,
    `resolve_draw_resources`, the draw batch tables, pass tags, the per-thread and shared lookup caches,
    and the renderer lock on the draw path.
 3. **Render targets in the engine's region** (step 1). All render-target memory is one engine region
@@ -305,9 +323,8 @@ state) is deleted.
    cases per section): the device layer, draws, setters, the built-in passes (clears, copies,
    resolves, decompress, compute fill and copy, occlusion queries, flush and wait) and the frame
    begin and present. The overrides are in (P0025, P0026): none of those engine functions calls Gnm
-   any more, and the no-op table is deleted. One blocker is left: device_frame_reset still calls
-   Gnmx's context reset (`00f8ede0`), because without it Earth patrol renders black once in the
-   world and the state the renderer still takes from it is not found yet.
+   any more, and the no-op table is deleted. device_frame_reset no longer calls Gnmx's context
+   reset (`00f8ede0`) either (item 1 of "Renderer: remaining work").
    Deleted at the end: `capture`, `ng::Draw` records, `record_list`, `pre_pass`, `target_for`,
    the renderer lock on the draw path and the Gnm no-op table for the calls the overrides replace.
 4. **Synchronisation.** `gpu_flush_wait` (`007e03a0`), the waits after clears, copies and dispatches,

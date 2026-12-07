@@ -152,7 +152,14 @@ uint64_t record_serial();
 bool records_done(uint64_t serial);
 
 constexpr uint8_t kEopLabel = 0xE0;  // Draw::prim of a WriteData that is an end-of-pipe label
-bool record_list(const std::vector<Draw*>& items, uint32_t& handle);
+// A list recorded as the engine builds it (renderer step 2): recording_add records items into the list's
+// own command buffer (called at each target binding and at the list's end), recording_end ends it and
+// returns its submission handle (false: nothing recorded), recording_abort drops it unsubmitted.
+struct ListRecording;
+ListRecording* recording_new();
+bool recording_add(ListRecording* list, Draw* const* items, size_t count);
+bool recording_end(ListRecording* list, uint32_t& handle);
+void recording_abort(ListRecording* list);
 // GPU memory copies and data writes of a recorded list, applied at its submission, in its order.
 void apply_memory_writes(Draw* const* items, size_t count);
 void submit_recorded(const std::vector<uint32_t>& handles);

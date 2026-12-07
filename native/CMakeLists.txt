@@ -58,6 +58,18 @@ add_library(d1_gfx STATIC
   gfx/formats.cpp
   gfx/nrender.cpp
   gfx/vk/vk_context.cpp)
+# The shader translator's identity is the content of its sources (and the compiler that builds them),
+# not the time it was built: the shader cache and the precompile marker stay valid across builds that
+# don't change the translator. A change to one of these files re-runs this hash (configure dependency).
+set(D1_TRANSLATOR_SOURCES gfx/gcn.h gfx/gcn_decode.cpp gfx/spirv.h gfx/spirv.cpp gfx/translate.h gfx/translate.cpp)
+set(d1_translator_text "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
+foreach(f IN LISTS D1_TRANSLATOR_SOURCES)
+  file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/${f}" h)
+  string(APPEND d1_translator_text " ${f}=${h}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${f}")
+endforeach()
+string(SHA256 D1_TRANSLATOR_HASH "${d1_translator_text}")
+set_source_files_properties(gfx/translate.cpp PROPERTIES COMPILE_DEFINITIONS "D1_TRANSLATOR_HASH=\"${D1_TRANSLATOR_HASH}\"")
 target_include_directories(d1_gfx PUBLIC gfx ${vulkan_headers_SOURCE_DIR}/include)
 target_include_directories(d1_gfx PRIVATE ${zstd_SOURCE_DIR}/lib)
 target_link_libraries(d1_gfx PRIVATE libzstd_static)

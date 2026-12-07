@@ -1581,6 +1581,13 @@ struct List {
     uint64_t made = 0;
     bool recorded = false;
     uint32_t handle = 0;
+    // Recorded as the engine builds it (renderer step 2): items before `flushed` are in the list's
+    // command buffer already. The constant bindings the list made so far (CbEvents) carry over
+    // from one segment to the next.
+    ng::ListRecording* rec = nullptr;
+    size_t flushed = 0;
+    ng::Draw::Cb local[ng::kStages][16] = {};
+    bool bound[ng::kStages][16] = {};
 };
 // 0x7DD060 submits record+0x30 directly. The registry transfers the native
 // list once for each record use.
@@ -1650,8 +1657,13 @@ void clear_current(uint64_t dev, List* list) {
 }
 
 std::atomic<uint64_t> g_pass_serial{0};
+void flush(List* l);
 void new_pass(uint64_t dev) {
-    if (const int c = ctx_of_dev(dev); c >= 0) g_ctx[c].pass.store(++g_pass_serial, std::memory_order_relaxed);
+    const int c = ctx_of_dev(dev);
+    if (c < 0) return;
+    // The draws made into the previous targets are recorded now, on this engine thread.
+    if (List* l = g_ctx[c].cur.load(std::memory_order_relaxed)) flush(l);
+    g_ctx[c].pass.store(++g_pass_serial, std::memory_order_relaxed);
 }
 void add(int c, ng::Draw* d) {
     if (c >= 0) d->pass = g_ctx[c].pass.load(std::memory_order_relaxed);
@@ -1838,34 +1850,38 @@ D1_SYSV void h_record_segment(uint64_t record,uint64_t context,uint32_t kind,uin
         log("nd: native command segment ledger exhausted");std::abort();
     }
 }
-// Source-defined close for ordinary and worker command lists. The engine
-// still owns its ordered ring and its progress labels, but native work does
-// not need a fake nonzero DCB extent. Preserve any genuine segment metadata.
-void record(List* l) {
-    if (l->items.empty()) return;
+// Records the list's items since the last segment into its command buffer. A draw reads the constant
+// buffers the list bound before it (the CbEvents in order), on top of what it captured.
+void flush(List* l) {
+    if (l->flushed >= l->items.size()) return;
     struct SavedCb { ng::Draw* draw; ng::Draw::Cb cb[ng::kStages][16]; };
-    std::vector<SavedCb> saved;
-    ng::Draw::Cb local[ng::kStages][16] = {};
-    bool bound[ng::kStages][16] = {};
-    std::vector<ng::Draw*> items;
-    items.reserve(l->items.size());
-    for (Item& it : l->items) {
-        if (!it.d) { local[it.cb.stage][it.cb.slot] = it.cb.cb; bound[it.cb.stage][it.cb.slot] = true; continue; }
+    static thread_local std::vector<SavedCb> saved;
+    static thread_local std::vector<ng::Draw*> items;
+    saved.clear(), items.clear();
+    for (size_t i = l->flushed; i < l->items.size(); ++i) {
+        Item& it = l->items[i];
+        if (!it.d) { l->local[it.cb.stage][it.cb.slot] = it.cb.cb; l->bound[it.cb.stage][it.cb.slot] = true; continue; }
         ng::Draw* d = it.d;
         if (d->kind <= ng::Draw::Clear) {
             saved.emplace_back(); saved.back().draw = d;
             std::memcpy(saved.back().cb, d->cb, sizeof d->cb);
             for (int st = 0; st < ng::kStages; ++st)
-                for (int sl = 0; sl < 16; ++sl) {
-                    ng::Draw::Cb& c = d->cb[st][sl];
-                    if (bound[st][sl]) c = local[st][sl];
-
-                }
+                for (int sl = 0; sl < 16; ++sl)
+                    if (l->bound[st][sl]) d->cb[st][sl] = l->local[st][sl];
         }
         items.push_back(d);
     }
-    l->recorded = ng::record_list(items, l->handle);
+    l->flushed = l->items.size();
+    if (items.empty()) return;
+    if (!l->rec) l->rec = ng::recording_new();
+    ng::recording_add(l->rec, items.data(), items.size());
     for (const auto& v : saved) std::memcpy(v.draw->cb, v.cb, sizeof v.cb);
+}
+void finish(List* l) {
+    flush(l);
+    if (!l->rec) return;
+    l->recorded = ng::recording_end(l->rec, l->handle);
+    l->rec = nullptr;
 }
 void list_close(uint64_t dev, uint64_t rec) {
     const int c = ctx_of_dev(dev);
@@ -1874,7 +1890,7 @@ void list_close(uint64_t dev, uint64_t rec) {
         std::abort();
     }
     List* list = list_of(c);
-    record(list);
+    finish(list);
     // All close-time events are captured now (the end label included). Attached before the record is
     // marked ready, so the submit always finds it.
     if (!g_records.publish(rec, list)) {
@@ -2068,6 +2084,7 @@ void retire_chunks(std::vector<uint8_t*>&& cs) {
     if (!cs.empty()) g_retired.emplace_back(now, std::move(cs));
 }
 void free_list(List* l) {
+    if (l->rec) ng::recording_abort(l->rec), l->rec = nullptr;
     retire_chunks(std::move(l->chunks));
     std::vector<ng::Draw*> ds;
     for (Item& it : l->items)

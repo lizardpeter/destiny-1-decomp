@@ -1326,7 +1326,7 @@ void Translator::run() {
 }  // namespace
 
 std::string translator_build_id() {
-    return std::string(__DATE__ " " __TIME__) + "|" + decode_build_stamp() + "|" + spv::build_stamp();
+    return D1_TRANSLATOR_HASH;  // content hash of the translator sources (CMakeLists.txt)
 }
 
 Result translate(const ShaderDesc& d) {

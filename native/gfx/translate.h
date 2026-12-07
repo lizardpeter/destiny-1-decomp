@@ -25,9 +25,6 @@
 #include <string>
 #include <vector>
 
-namespace d1::spv {
-const char* build_stamp();
-}
 
 namespace d1::gcn {
 
@@ -121,10 +118,10 @@ struct Result {
 
 Result translate(const ShaderDesc& d);
 
-// Identifies this build of the translator (its three sources' compile times): the shader cache on
-// disk is only used by the build that wrote it.
+// Identifies the translator by the content of its sources and the compiler (a hash made by
+// CMakeLists.txt): the shader cache on disk and the precompile marker are used by every build with the
+// same translator, and by no other.
 std::string translator_build_id();
-const char* decode_build_stamp();
 
 // A translation as bytes (the shader cache on disk), and back. read() fails on anything malformed.
 std::vector<uint8_t> write_result(const Result& r);
