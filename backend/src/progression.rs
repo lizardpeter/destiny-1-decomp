@@ -14,7 +14,7 @@ mod tags {
     include!(concat!(env!("OUT_DIR"), "/investment_tags.rs"));
 }
 
-fn i16_at(b: &[u8], o: usize) -> i16 {
+pub(crate) fn i16_at(b: &[u8], o: usize) -> i16 {
     i16::from_le_bytes(b[o..o + 2].try_into().unwrap())
 }
 fn i32_at(b: &[u8], o: usize) -> i32 {
@@ -23,7 +23,7 @@ fn i32_at(b: &[u8], o: usize) -> i32 {
 fn u32_at(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
 }
-fn i64_at(b: &[u8], o: usize) -> i64 {
+pub(crate) fn i64_at(b: &[u8], o: usize) -> i64 {
     i64::from_le_bytes(b[o..o + 8].try_into().unwrap())
 }
 fn f32_at(b: &[u8], o: usize) -> f32 {
@@ -116,7 +116,7 @@ const ROOT_PROGRESSIONS: u32 = 0x338;
 const ROOT_CATEGORIES: u32 = 0x358;
 const ROOT_GLOBALS: u32 = 0xa8;
 
-fn tag(root_offset: u32) -> &'static [u8] {
+pub(crate) fn tag(root_offset: u32) -> &'static [u8] {
     tags::TAGS.iter().find(|t| t.1 == Some(root_offset)).map(|t| t.2).expect("investment tag")
 }
 

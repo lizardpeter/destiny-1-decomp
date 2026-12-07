@@ -615,7 +615,11 @@ const VETERAN_FLAGS: &[i64] = &[98, 2539, 2549, 2566, 3850, 3916,
 /// test `834 or (833 and not 830)`).
 const OWNERSHIP_FLAGS: &[i64] = &[833, 2668, 2669, 2670, 5021, 6029];
 
-/// Where a master flag index is stored (data/unlock_flag_slots.json, dumped from the client).
+/// Where a master flag index is stored: the unlock flag storage tag (investment root +0x528, 80a5ffcc), read by
+/// the definitions manager's +0x290 (profile, 3,100 slots), +0x298 (profile extra, 274) and +0x2A0 (character,
+/// 2,189): TagArrays at +0x08, +0x18 and +0x28 of 8-byte rows {u32 hash, i16 flag index, i16}. A slot's position
+/// in its list is where the flag's state is kept (profile 0x808018C7 +0x383C, +0x5430; active character
+/// +0x53C0). Flags in none of these come from the override lists, the schedule (scope 12) or derived scopes.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum FlagSlot {
     Profile(usize),
@@ -623,20 +627,24 @@ enum FlagSlot {
     Character(usize),
 }
 
+const UNLOCK_FLAG_STORAGE: u32 = 0x528;
+
+/// The flag indices of one storage list of the unlock flag storage tag.
+fn storage_list(tag: &[u8], at: usize) -> Vec<i64> {
+    use crate::progression::{i16_at, i64_at};
+    let (count, offset) = (i64_at(tag, at), i64_at(tag, at + 8));
+    let start = (at as i64 + 8 + offset + 0x10) as usize;
+    (0..count.max(0) as usize).map(|i| i16_at(tag, start + 8 * i + 4) as i64).collect()
+}
+
 fn flag_slot(flag: i64) -> Option<FlagSlot> {
-    #[derive(serde::Deserialize)]
-    struct Slots {
-        profile: Vec<i64>,
-        profile_extra: Vec<i64>,
-        character: Vec<i64>,
-    }
     static M: OnceLock<HashMap<i64, FlagSlot>> = OnceLock::new();
     M.get_or_init(|| {
-        let s: Slots = serde_json::from_str(include_str!("../data/unlock_flag_slots.json")).expect("unlock_flag_slots.json");
+        let tag = crate::progression::tag(UNLOCK_FLAG_STORAGE);
         let mut m = HashMap::new();
-        m.extend(s.profile.iter().enumerate().map(|(i, &f)| (f, FlagSlot::Profile(i))));
-        m.extend(s.profile_extra.iter().enumerate().map(|(i, &f)| (f, FlagSlot::ProfileExtra(i))));
-        m.extend(s.character.iter().enumerate().map(|(i, &f)| (f, FlagSlot::Character(i))));
+        m.extend(storage_list(tag, 0x08).into_iter().enumerate().map(|(i, f)| (f, FlagSlot::Profile(i))));
+        m.extend(storage_list(tag, 0x18).into_iter().enumerate().map(|(i, f)| (f, FlagSlot::ProfileExtra(i))));
+        m.extend(storage_list(tag, 0x28).into_iter().enumerate().map(|(i, f)| (f, FlagSlot::Character(i))));
         m
     })
     .get(&flag)
@@ -1115,6 +1123,16 @@ mod tests {
         assert!(show(&character_head(ch)).starts_with(&format!("{{{}, {{1, 0, 2}}", first_character_id())));
         // the pushes encode
         assert!(!queuez_update(&[account_baseline(), profile_baseline()]).is_empty());
+    }
+
+    #[test]
+    fn unlock_flag_storage_lists() {
+        let tag = crate::progression::tag(UNLOCK_FLAG_STORAGE);
+        let (p, x, c) = (storage_list(tag, 0x08), storage_list(tag, 0x18), storage_list(tag, 0x28));
+        assert_eq!((p.len(), x.len(), c.len()), (3100, 274, 2189));
+        assert_eq!((&p[..3], &x[..3], &c[..3]), (&[0, 1, 2][..], &[304, 305, 306][..], &[34, 35, 36][..]));
+        assert_eq!(flag_slot(305), Some(FlagSlot::ProfileExtra(1)));
+        assert_eq!(flag_slot(36), Some(FlagSlot::Character(2)));
     }
 
     #[test]

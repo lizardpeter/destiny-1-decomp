@@ -427,6 +427,21 @@ and the executable keeps them only as code and per-type pools (each pool's size 
 its maximum count), so they are not generated. The tools workflow regenerates the schema from the executable and
 requires it byte-identical.
 
+## Unlock flag storage
+
+Which unlock flags the server stores, and where: tag `80a5ffcc` (root `+0x528`). Its three TagArrays hold 8-byte
+rows `{u32 hash, i16 flag index, i16}`:
+
+| TagArray | read by (definitions manager vtable) | slots | where a flag's state is kept |
+|---|---|---|---|
+| `+0x08` | `+0x290` (`0025f6d0`) | 3,100 | profile `+0x383c` |
+| `+0x18` | `+0x298` (`0025f750`) | 274 | profile `+0x5430` |
+| `+0x28` | `+0x2a0` (`0025f7d0`) | 2,189 | active character `+0x53c0` |
+
+A row's position in its list is the flag's storage slot. The backend reads the embedded tag. Before, it read
+`backend/data/unlock_flag_slots.json`, which had been dumped from a running client; the two lists agree entry for
+entry.
+
 ## Reading packages
 
 `tools/packages/` reads Tiger v24 packages (docs/tiger-package-format.md): `tiger.py` (patch generations,
