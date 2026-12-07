@@ -87,6 +87,16 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    - end 2: ending the list's command buffer and its readbacks under the lock; the slot bookkeeping
      becomes per context.
    The lock goes when none of these needs a shared table: then a draw is recorded at its call.
+   Measured on the owner's Intel Arc laptop (test-64, Earth patrol): the engine makes 36,000-48,000
+   draw calls a frame, and capturing them costs 1.4-1.6 us each, 50-78 ms of engine-thread time a
+   frame: three to four times the recording above. In thread CPU time on lavapipe the capture splits
+   into record allocation 38 ms, textures/samplers/constants 35, shader and texture resolution 24,
+   vertex streams 17, fixed-function state and targets 12 (with the timers' own cost included). Reusing
+   the context's resolved bindings while the engine's bound objects stay the same (93% of draws keep
+   their textures, 89% their material) saved almost nothing (textures 35 to 31 ms, resolution 24 to
+   23): the cost is building a 4 KiB record per draw in memory that is cold by the time it is reused,
+   not the lookups. So the draw record goes, not just its lookups: a draw is recorded at its call from
+   the context's state, which is the next step.
    Deletes: `capture`, `ng::Draw` records, the remaining replay, `pre_pass`,
    `resolve_draw_resources`, the draw batch tables, pass tags, the per-thread and shared lookup caches,
    and the renderer lock on the draw path.
