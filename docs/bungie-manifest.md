@@ -94,7 +94,11 @@ One player's account, Dattowatto (chosen by the project owner; a public PlayStat
 games' APIs in `analysis/research/bungie-accounts/`: real level-40 characters with their inventories, item
 detail, progression, grimoire and full activity histories (the research README lists what each archive holds).
 They show what a late-game account looked like to the servers, which the backend's persistence can be checked
-against. A character's `Complete` view needs the player signed in and was refused.
+against. Of the 114 progression entries of the three characters, the 111 the manifest defines all have the level their
+step table gives for the total progress, counting the last step again for each level past the table's end where
+the manifest marks it repeating (`faction_cryptarch` reaches level 274 on a 50-step table, `character_prestige`
+level 1732 on a 1-step table); the other 3 are not in the manifest. The backend's level arithmetic must
+reproduce that. A character's `Complete` view needs the player signed in and was refused.
 
 Not kept: post-game carnage reports (they still answer, but carry kills, deaths and scores of the other players
 and no rewards), and the vendor endpoint (no longer served).
@@ -118,13 +122,15 @@ What the full run adds:
 | D2 | Every image the English definitions name | ~81,000 files, ~4 GB (estimated from a sample of 40) |
 | D2 | Milestones, settings and stat definitions from the API | small |
 
-How: the owner has the downloader as `DestinyArchive.zip` (`bungie_archive.py`, standard-library Python, and
-`Download Destiny Archive.bat`, which asks for the Bungie API key, keeps it in that window only, and runs
-everything for both games into `\DestinyArchive`). It resumes when run again, checks every file named by its MD5
-(and keeps the few images named by a random UUID unchecked), and writes `index.tsv` (path, size, sha256, checked
-or not) and `failed.tsv` per game. It was tested for both games' content and API data, the Dattowatto account and
-the D1 CDN; the .bat itself was not run on Windows. The downloader is not in this repo: a script lives in `tools/`
-only if the pipeline or CI runs it.
+How: `tools/archive/` holds the downloader. On Windows, double-click `tools/archive/Download Destiny Archive.bat`:
+it finds Python 3, asks for the Bungie API key (hidden, kept in that window only), and runs everything for both
+games and the Dattowatto account into `\DestinyArchive` on the same drive (edit `OUT` in the .bat to move it).
+Elsewhere: `python3 -I tools/archive/bungie_archive.py <out> [--games d1,d2] [--langs all] [--account NAME]`
+with `BUNGIE_API_KEY` set for the session. It resumes when run again, checks every file named by its MD5 (and
+keeps the few images named by a random UUID unchecked), and writes `index.tsv` (path, size, sha256, checked or
+not) and `failed.tsv` per game. It was run here for both games' content and API data, the Dattowatto account and
+the D1 CDN; the .bat itself has not been run on Windows. `tools/archive/test_archive.py` (CI) checks its rules
+offline against a local server.
 
 When it is done: keep the files where they cannot be lost (the R2 bucket), commit each game's `index.tsv` (D1's
 should equal `cdn_index.tsv` plus the content files), and record the D2 manifest version it was taken from
