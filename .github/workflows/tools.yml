@@ -2,16 +2,18 @@
 # (tools/packages/test_packages.py: synthetic packages, then real investment-package blocks decoded with the
 # executable's own Oodle decoder and checked against analysis/ps4-0133/investment/index.tsv), and the Bungie
 # manifest extractor (tools/manifest/test_manifest.py: a synthetic content database, and the committed archive in
-# analysis/research/bungie-manifest/ re-extracted against the committed analysis/bungie-manifest/ tables).
+# analysis/research/bungie-manifest/ re-extracted against the committed analysis/bungie-manifest/ tables), and the
+# script reader (tools/scripts/test_scripts.py: synthetic format 14 chunks, then the X360 alpha's script packages
+# extracted again against analysis/x360-alpha/scripts/).
 name: tools
 
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [tools/**, analysis/ps4-0133/investment/**, analysis/bungie-manifest/**, analysis/research/bungie-manifest/**, target.toml, .github/workflows/tools.yml]
+    paths: [tools/**, analysis/ps4-0133/investment/**, analysis/bungie-manifest/**, analysis/research/bungie-manifest/**, analysis/x360-alpha/**, target.toml, .github/workflows/tools.yml]
   pull_request:
-    paths: [tools/**, analysis/ps4-0133/investment/**, analysis/bungie-manifest/**, analysis/research/bungie-manifest/**, target.toml, .github/workflows/tools.yml]
+    paths: [tools/**, analysis/ps4-0133/investment/**, analysis/bungie-manifest/**, analysis/research/bungie-manifest/**, analysis/x360-alpha/**, target.toml, .github/workflows/tools.yml]
 
 jobs:
   packages:
@@ -24,3 +26,5 @@ jobs:
         run: python3 -I tools/packages/test_packages.py /tmp/in/ps4-0133.elf
       - name: Bungie manifest extractor
         run: python3 -I tools/manifest/test_manifest.py
+      - name: Script reader and the alpha's scripts
+        run: python3 -I tools/scripts/test_scripts.py /tmp/in/ps4-0133.elf

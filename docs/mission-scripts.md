@@ -1,0 +1,105 @@
+# Mission scripts
+
+Destiny's activities, encounters and much of its sandbox setup are scripts compiled to Havok Script bytecode
+(a Lua 5.1 derivative; chunk format 14). The X360 internal alpha (3 Dec 2013, build 36735) keeps them whole,
+with debug information, in seven of its packages. Everything below is alpha data: the alpha is used for
+structure, and nothing here is presented as retail 01.33 until the retail scripts are read and compared.
+
+## Tools and output
+
+- `tools/scripts/hks.py` reads a format 14 chunk and disassembles it; its docstring gives the layout.
+- `tools/scripts/alpha_scripts.py` fetches the script packages `target.toml` lists (source `x360-alpha`, sha256
+  pinned) and writes `analysis/x360-alpha/scripts/`: one listing per script tag, `<package>/<name>.txt`
+  (wrapper fields, then every function's constants, locals, upvalues and instructions with line numbers), and
+  `scripts.tsv` (one row per tag: package, entry, tag, name, compiled path, source, chunk size and sha256,
+  functions, instructions, constants, bound names, dependencies). The packages decode with the 01.33
+  executable's Oodle.
+- `tools/scripts/test_scripts.py` (CI: tools.yml) checks the reader on chunks it writes field by field (every
+  field, the exact disassembly text, damaged chunks refused) and, with the executable, extracts the packages
+  again and requires every committed file to be identical. Six deliberate faults in `hks.py` (padding counted
+  from the buffer, B and C swapped, the constant bit, the trailer check, the jump target, the opcode range) each
+  fail it.
+
+## The format
+
+A chunk starts with the Lua 5.1 header (`\x1bLua`, 0x51, format 14), eight bytes that say big-endian, 4-byte
+int, size_t, instruction and number, float numbers, then 7 and 0, and a table of 13 type names (TNIL to
+TSTRUCT). The main function follows, then a fixed trailer (u32 1, u32 0) in all 152 chunks.
+
+A function holds its counts (upvalues, parameters, vararg flags, max stack), its instructions (aligned to 4
+bytes from the chunk's start; the padding bytes are 0x5f), typed constants, a u32 debug flag with the debug
+information when it is 1 (line per instruction, locals with their pc ranges, upvalue names, source and line
+range), and its child functions. Every alpha chunk has the debug information.
+
+An instruction is A (8 bits at 0), C (9 bits at 8), B (8 bits at 17) and the opcode (7 bits at 25). These are
+Havok Script's field sizes, and the opcode numbers are those of the open-source hksc compiler
+(github.com/Jake-NotTheMuss/hksc, `src/lopcodes.def`) without the bit-operation opcodes it compiles in only for
+Black Ops III. Evidence that this is the table the alpha used: its code uses 45 distinct opcodes, all at or
+below GETGLOBAL_MEM (91); every one of the 41,781 DATA words follows GETFIELD, GETFIELD_R1, GETTABLE_S,
+GETGLOBAL_MEM, CLOSURE or another DATA, never an arithmetic, call or jump; and decoded code reads as its
+constants say (the main
+function of `c_encounter__story_common` builds `_M`, sets `decl_name`, fetches `print` and `assert` and defines
+`import`). Nil constants are cache slots: each GETGLOBAL_MEM is followed by a DATA naming one.
+
+The tag around a chunk (class `80800b48`) carries the script's dotted name, its compiled path, the names it binds
+(the functions the engine calls: `init_d_execute_impl`, `main_d_execute_impl`, `import`, ...), two tag
+references into the activity's main host-only package and the compiled paths and tags of the scripts it
+depends on; `alpha_scripts.py` documents the offsets.
+
+## Census
+
+165 script tags, 152 with a chunk (13 tags name a script without code), 127 distinct chunks; 1,817 functions,
+124,325 instruction words.
+
+| package | source kind | tags | functions | instructions | bound names |
+|---|---|---|---|---|---|
+| 360_globals | `.bs` | 25 | 356 | 72,015 | 306 |
+| 360_hostonly_venus | `.es` | 27 | 252 | 10,304 | 123 |
+| 360_hostonly_venus | `.esp` | 8 | 183 | 6,651 | 83 |
+| 360_hostonly_venus | `.esu` | 46 | 543 | 17,084 | 347 |
+| 360_hostonly_venus | `.bs` | 2 | 20 | 306 | 16 |
+| 360_city_tower | `.es` / `.bs` | 5 / 2 | 109 / 20 | 4,570 / 306 | 81 / 16 |
+| 360_hostonly_action_mock | `.es` / `.esu` / `.bs` | 1 / 10 / 2 | 8 / 139 / 20 | 904 / 3,622 / 306 | 4 / 94 / 16 |
+| 360_hostonly_pvp_factory, _greenhouse, _marsbattle | `.bs` | 7 each | 51 each | 2,631 each | 37 each |
+| (same) | `.es` | 1 each | 4 / 4 / 6 | 92 / 92 / 180 | 2 / 2 / 2 |
+
+Against the lost v46 research (analysis/research, recovery addendum §327): its census of
+`360_hostonly_venus_0cdc_0.pkg` (same sha256) reported 27 `.es` trees with 252 prototypes and 10,304
+instruction words, which this reader, written without it, reproduces exactly; the test checks it. For `.esp`,
+`.esu` and `.bs` it reported fewer (7, 30, 1 trees) because 18 entries and one block were unreadable to it;
+all 84 entries read here. Its "root bindings" (150 for `.es`) are a different count from the bound names
+here (123) and were not defined in what survives.
+
+## What the scripts are
+
+- `360_hostonly_venus`: the Venus chapter 2 story missions (`venus_chapter_2_mission1` to `4`, `.esp`) and their
+  activity script, strike 1 (missions 1 to 4), a bounty, an ambient encounter script per zone
+  (`enc_<zone>_amb1.es`), mission encounters (`enc_entrance_ch2m1`, `enc_south_tides_ch2m3`, ...), a loot script
+  per zone (`loot_<zone>.esu`) and the shared utility scripts: `dropship_encounter`, `wave_encounter`,
+  `ambush_encounter`, `simple_encounter`, `kill_squad_objective`, `collect_loot_objective`,
+  `countdown_objective`, `destructible_objective`, `interactable_objective`, `trigger_volume_objective`,
+  `dialog_trigger`, the public-event scripts (`u_event_*`), `vex_warp_gate`, `venus_raid_pillar_switch`.
+- `360_globals`: shared libraries (`util.mathlib`, `weapons.weapon_utils`), the game manager, the player datum
+  (`players.player_datum`, 29,906 instructions), sandbox configuration, character stats, damage, and the weapon
+  stat translation for each weapon type (auto, pulse and scout rifles, hand cannons, machine guns, rocket
+  launchers, shotguns, sniper rifles, submachine guns, laser blasters).
+- `360_city_tower`: the Tower's ambient encounters, which place the vendors, NPCs and patrols.
+- The PvP maps: free-for-all and slayer.
+
+A mission script runs as coroutines over the engine's objects: it sleeps until predicates such as
+`enc_entrance_ch2m1.sq_fallen_captain.alive_count() == 0` or `md_c2_m1_d010.is_done()` hold, starts dialog
+and objectives (`objective_begin`, `objective_end`), and drives encounters through the engine's methods
+(`place`, `drop_squad`, `add_wave`, `add_squad`, `respawn`, `kill`, `activate_temperament`,
+`cs_dropship_open_doors`, `set_objective`, `test_any_inside`). The squads, spawn points and trigger volumes
+it names (`sq_fallen_captain`, `pt_entrance_md01`, `tv_entrance_md01`) are data tags in the activity's main
+host-only package (`360_hostonly_venus_00dc`), not script; reading those is next.
+
+## Not yet done
+
+- The engine side: the native libraries the scripts import (`native.activitylib`, `native.bundlelib`,
+  `native.spasahalib`) and the binding of `*_d_execute_impl` functions are in the executable; none of it is
+  reconstructed.
+- Retail 01.33: whether its packages carry the same scripts, compiled the same way, has not been checked here
+  (the v44 research reported only fragments). Until it is, every alpha-to-retail difference is unknown, not
+  absent. The alpha has no Cosmodrome scripts, so the prologue is not among them.
+- No instruction has been executed; the listings are a disassembly, not a decompilation to Lua source.

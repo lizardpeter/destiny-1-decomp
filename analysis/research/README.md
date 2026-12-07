@@ -33,5 +33,6 @@ Versions v44–v46 of the same handoff were lost and are not here. By the resear
   encounters, mission scripting, raid logic, utilities, quest sequencing); 5.40 GB of blocks scanned, one
   block left undecoded, alpha-to-retail differences unresolved.
 
-The recovery addendum above keeps their reported totals and the v46 provenance, but none of the decoded output. It has to be redone; the decoder should then live in `tools/` and its output
-in generated analysis.
+The recovery addendum above keeps their reported totals and the v46 provenance, but none of the decoded output. It has been redone: the decoder is `tools/scripts/` and its output
+`analysis/x360-alpha/scripts/` ([docs/mission-scripts.md](../../docs/mission-scripts.md)), which reproduces the
+v46 `.es` census exactly and reads the entries v46 could not.

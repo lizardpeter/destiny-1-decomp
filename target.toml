@@ -36,3 +36,20 @@ version = "88857.20.11.05.1145-2"
 url = "https://www.bungie.net/common/destiny_content/sqlite/en/world_sql_content_39adcbfdc2021172e8ccf4720ca76023.content"
 sha256 = "927932ac4d20ab10b34da4a8efc67d8fcb220e00b429e09caa1a47b3257e3fc6"
 copy = "analysis/research/bungie-manifest/world_sql_content_39adcbfdc2021172e8ccf4720ca76023.content"  # the archive as served
+
+# The X360 internal alpha (3 Dec 2013, build 36735): game packages only, no executable (R2 holds no xex). Its
+# packages are version 11 (tools/packages/tiger.py) and decode with the 01.33 executable's Oodle. The ones
+# listed hold the compiled scripts (tag class 80800b48), which tools/scripts/alpha_scripts.py disassembles into
+# analysis/x360-alpha/scripts/ (docs/mission-scripts.md). Alpha data, never presented as retail.
+[[source]]
+id = "x360-alpha"
+prefix = "destiny/X360 Internal Alpha 2013-12-03/packages/"
+packages = [
+  { name = "360_globals_0c80_0.pkg", sha256 = "86ecd496bb7e6d63954ae5f9e28299ecac542a5b480466ec63fa1b353d28b818" },
+  { name = "360_hostonly_venus_0cdc_0.pkg", sha256 = "c11d1e12ac873cd7d0c1b30a7ce3d072767965cb99a6b42387ff647b218fa6b0" },
+  { name = "360_city_tower_0cf1_0.pkg", sha256 = "96d50e3f6d363b415723ebd44bde46be6e490864a34633a90d555bfb5e217d0c" },
+  { name = "360_hostonly_pvp_factory_0d06_0.pkg", sha256 = "eb36688b750509be0b03b84cdc41e6d0b85f6fa6c52d98a30fe80ae74aa5dcf3" },
+  { name = "360_hostonly_pvp_greenhouse_0d1b_0.pkg", sha256 = "dce9146c2976b41a3686a3a8b43bcc32f7eec670814091177fecec6157a677ab" },
+  { name = "360_hostonly_pvp_marsbattle_0d30_0.pkg", sha256 = "e3eee4ac149b2129acebfba50cdc11ced2d20d532893b2d3afaa58da1a7d42e0" },
+  { name = "360_hostonly_action_mock_0d45_0.pkg", sha256 = "4d026165c4d71822236c5eb20b805fc0fc75371e6232464c6816eef99732b7f0" },
+]

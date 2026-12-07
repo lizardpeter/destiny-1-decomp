@@ -57,6 +57,7 @@ target.toml          builds (sha256 + R2 key of each original file), project id,
 STATUS.md            GENERATED progress table
 analysis/research/   EXTERNAL research handoffs, verbatim (README lists versions and what's missing)
 analysis/bungie-manifest/ GENERATED from Bungie's public D1 content database (tools/manifest; docs/bungie-manifest.md)
+analysis/x360-alpha/ GENERATED from the X360 internal alpha's packages (tools/scripts; docs/mission-scripts.md)
 analysis/<build>/    GENERATED per build
   functions.tsv        every function: address, size, unwind length, name, bytes hash, decompile status
   imports.tsv          every imported symbol slot: NID, library, name
