@@ -70,6 +70,25 @@ a multiplier and caps for the record's current rank:
    repeat, or if a negative one was on the first costed step; otherwise delta ÷ multiplier, rounded up for a
    positive amount and down for a negative one.
 
+### Grant categories
+
+Points are granted by category, not by progression: `progression_grant_category` (`00274230`; context, cause,
+category, amount, snapshot) takes a 0x28-byte category row (definitions manager `+0x468`; 204 rows in the
+shipped table): `+4` "for all items", `+8` the progression indices it feeds, `+0x18` counter effects (0x18 bytes:
+u16 unlock counter, condition expression at `+8`). For each progression (no definition: skipped) the scope picks
+the records:
+
+- account (0): the account slot's record, only if it carries that progression;
+- character (1): every record of the active character's list with it (an iterator over the list, skipping
+  records whose index is −1);
+- item (2): every inventory item whose own progression it is. The target's byte `+4` says whether the item is
+  listed in the grant's snapshot (always 1 when the category is for all items), `+5` whether it is equipped.
+
+Each record gets the whole amount through `progression_apply_to_record` in a loop until it is used (or what is
+left changes sign), with its rank budget taken from the snapshot (−1 when the snapshot has none; the last match
+wins). Then every counter effect whose condition holds, or that has none, adds the amount to its counter
+(`0028d4f0`). An amount of 0 applies nothing but still walks the records and adds 0 to the counters.
+
 ### Policies
 
 A policy (`ProgressionPolicy`) holds when its clauses, combined with or (mode 0) or and (mode 1, starting
@@ -96,6 +115,26 @@ character depends on its unlock flags, so the backend needs the unlock expressio
 Its caller `00274230` calls it in a loop until the amount is used up (or changes sign), so a large grant walks step by
 step with the policies re-evaluated at each rank. With no table loaded, the function reads address 8 once
 the multiplier is not negligible (B0201).
+
+## Who runs it
+
+Static evidence so far (not yet traced in the running game):
+
+- The rank-reached callback `0026a4a0` (and its siblings `0026a300`, `0026a3e0`, `0026a570`, `0026a640`, the
+  counter callbacks) checks the incident engine at `*0x2651be0` (`0024ba50`; its vtable `+0` says whether to go
+  on), then builds an incident handler on its stack with the vtable at `0190a120`, whose type info is
+  `c_incident_worldserver_shim` (name string `015b6f80`), and dispatches through `0024bd30`.
+- Slot `+0x18` of that vtable is `0024c9c0`, the only caller of the incident reward evaluator `00278ff0`
+  (→ `002788c0` reward bundles → `0027a080` → `002741c0` → `00274230`). So the client carries the world
+  server's incident → reward path as a shim; the incident engine pointer is set once, by `005416d0`.
+- The prologue's mission logic (phases, objectives, script objects) is not in the client at all
+  (findings-log, 2026-10-15): it ran on the activity host. Its completion and completion rewards are therefore
+  script-driven, and the alpha's host scripts (docs/mission-scripts.md, to come) come before the in-game
+  prologue run.
+
+Still to establish at run time: whether the retail incident engine says yes at `*0x2651be0` (the client then
+evaluates rewards itself as the shim) or no (the world server's results arrive by replication only), with one
+kill and one level-up traced on `0024c9c0`, `00278ff0`, `00274230` and `00275370`.
 
 ## Where the definitions come from
 

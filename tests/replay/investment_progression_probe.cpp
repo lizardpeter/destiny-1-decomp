@@ -47,6 +47,8 @@ uint64_t g_ids[16];
 
 #define R D1_GAME_ABI
 bool g_policy_mode;  // the policy tests: slot +0x470 answers with the definition at kSteps
+bool g_grant_mode;   // the grant test: slot +0x478 answers from the grant definitions (low 16 bits logged)
+constexpr size_t kGrant = 0x1a000;  // category +0, definitions +0x400 (16 of 0x40), snapshot +0x800
 R void* defs_manager() { log({1}); return g_mem + kObjects; }
 R const void* defs_progression(void* self, uint32_t index) {
     log({2, rel(self), index});
@@ -87,6 +89,11 @@ float g_multiplier;
 int32_t g_cap_a, g_cap_b;
 R uint64_t defs_table(void* self) { log({10, rel(self)}); return g_table_ret; }
 R const void* defs_steps(void* self, uint32_t index) {
+    if (g_grant_mode) {  // the callee reads the i16 only: the rest of the register is not logged
+        log({11, rel(self), index & 0xffff});
+        const int16_t i = int16_t(index);
+        return mix(90, uint16_t(i)) % 9 == 0 ? nullptr : g_mem + kGrant + 0x400 + (uint16_t(i) % 16) * 0x40;
+    }
     log({11, rel(self), index});
     return g_no_definition ? nullptr : g_mem + kSteps;
 }
@@ -118,10 +125,58 @@ R uint8_t expr_evaluate(void* ctx, const void* expr) {
     const uint64_t r = mix(61, rel(expr));
     return r % 16 == 0 ? uint8_t(r >> 8) : uint8_t(r & 1);  // bytes other than 0 and 1 too: passed on raw
 }
+// progression_grant_category's callees.
+R const void* defs_category(void* self, uint32_t index) {
+    log({18, rel(self), index});
+    return g_mem + kGrant;
+}
+R void* ctx_account_object(void* self) { log({19, rel(self)}); return g_mem + kAccount; }
+R void* ctx_character_object(void* self) { log({20, rel(self)}); return g_mem + kCharacter; }
+R void* ctx_items(void* self) { log({21, rel(self)}); return g_mem + kObjects + 0x300; }
+int32_t g_inventory_count;
+R void inventory_next(InventoryIterator* it) {
+    log({22, rel(it->entries), uint32_t(it->index), it->valid, uint32_t(it->unknown_18), rel(it->items_a), rel(it->items_b)});
+    it->valid = it->index < g_inventory_count;
+}
+R uint8_t* inventory_item(void* items, const uint8_t* entry) {
+    log({23, rel(items), rel(entry)});
+    return g_mem + kItems + (mix(91, rel(entry)) % 16) * 0x100;
+}
+R uint8_t inventory_equipped(void* equipment, void* mask, const uint8_t* entry) {
+    log({24, rel(equipment), rel(mask), rel(entry)});
+    const uint64_t r = mix(92, rel(entry));
+    return r % 5 == 0 ? uint8_t(r >> 8) : uint8_t(r & 1);
+}
+R bool records_valid(CharacterRecordIterator* it) {
+    log({25, uint32_t(it->index), it->valid});
+    return it->valid;
+}
+R void records_next(CharacterRecordIterator* it) {
+    log({26, rel(it->character), rel(it->character_b), uint32_t(it->index), it->valid});
+    auto* list = reinterpret_cast<CharacterProgressions*>(it->character_b + kCharacterProgressions);
+    ++it->index;
+    while (it->index < list->count && list->records[it->index].progression == -1) ++it->index;
+    it->valid = it->index < list->count;
+}
+uint32_t g_apply_calls;
+R int32_t apply_stand_in(void* ctx, void* cause, ProgressionTarget* target, ProgressionRecord* record, int32_t amount) {
+    uint64_t t;
+    std::memcpy(&t, target, 8);
+    log({27, rel(ctx), uint64_t(cause), t, rel(record), uint32_t(amount)});
+    // Uses part of the amount, sometimes more than is left (the caller's loop must stop on the sign).
+    const uint64_t r = mix(93, ++g_apply_calls);
+    const int64_t a = amount;
+    int64_t used = r % 4 == 0 ? a : r % 4 == 1 ? (a > 0 ? 1 : -1) * int64_t(r >> 8 & 0xff) + (a > 0 ? 1 : -1)
+                 : r % 4 == 2 ? a / 2 + (a > 0 ? 1 : -1) : a + (a > 0 ? 1 : -1) * int64_t(r >> 16 & 7);
+    if (r % 97 == 0) used = -used;  // the wrong sign once in a while: what is left grows
+    if (++g_apply_calls > 5000) used = a;  // keep a case bounded
+    return int32_t(used);
+}
+R void counter_add(void* ctx, uint32_t counter, int32_t amount) { log({28, rel(ctx), counter, uint32_t(amount)}); }
 #undef R
 
 const void* g_defs_vtable[0x100];
-const void* g_ctx_vtable[0x20];
+const void* g_ctx_vtable[0x40];
 }  // namespace
 
 extern "C" {
@@ -133,13 +188,16 @@ uint64_t probe_policy_applies() { return uint64_t(&progression_policy_applies); 
 uint64_t probe_rank_cap() { return uint64_t(&progression_rank_cap); }
 uint64_t probe_policy_terms() { return uint64_t(&progression_policy_terms); }
 uint64_t probe_combine(int which) { return which ? uint64_t(&policy_combine_and) : uint64_t(&policy_combine_or); }
+uint64_t probe_grant() { return uint64_t(&progression_grant_category); }
 uint64_t probe_apply() { return uint64_t(&progression_apply_to_record); }
 uint64_t probe_mem() { return uint64_t(g_mem); }
 uint64_t probe_mem_size() { return kMemSize; }
 uint64_t probe_context() { return uint64_t(g_mem + kObjects + 0x100); }
 // Hooks, by number: 0 definitions manager, 1 context profile, 2 iterator begin, 3 iterator next,
 // 4 rank cap (00274c10), 5 policy terms (00275220), 6 rank reached (0026a4a0), 7 expression present (0028eba0),
-// 8 expression evaluate (0028e530).
+// 8 expression evaluate (0028e530), 9 inventory iterator next (01016840, also its vtable 0190f7d0 +0x10),
+// 10 inventory item (00260190), 11 equipped (00269780), 12 apply to record (00275370), 13 unlock counter add
+// (0028d4f0), 14 / 15 character record iterator valid / next (vtable 0190fc30 +0x08 / +0x10).
 uint64_t probe_hook(int i) {
     switch (i) {
     case 4: return uint64_t(&rank_cap);
@@ -147,6 +205,13 @@ uint64_t probe_hook(int i) {
     case 6: return uint64_t(&rank_reached);
     case 7: return uint64_t(&expr_present);
     case 8: return uint64_t(&expr_evaluate);
+    case 9: return uint64_t(&inventory_next);
+    case 10: return uint64_t(&inventory_item);
+    case 11: return uint64_t(&inventory_equipped);
+    case 12: return uint64_t(&apply_stand_in);
+    case 13: return uint64_t(&counter_add);
+    case 14: return uint64_t(&records_valid);
+    case 15: return uint64_t(&records_next);
     case 0: return uint64_t(&defs_manager);
     case 1: return uint64_t(&ctx_profile);
     case 2: return uint64_t(&it_begin);
@@ -194,6 +259,7 @@ void probe_case(uint64_t seed) {
     for (auto& v : g_defs_vtable) v = nullptr;
     g_defs_vtable[0x470 / 8] = reinterpret_cast<const void*>(&defs_progression);
     g_defs_vtable[0x1b8 / 8] = reinterpret_cast<const void*>(&defs_table);
+    g_defs_vtable[0x468 / 8] = reinterpret_cast<const void*>(&defs_category);
     g_defs_vtable[0x478 / 8] = reinterpret_cast<const void*>(&defs_steps);
     void** defs_obj = reinterpret_cast<void**>(g_mem + kObjects);
     defs_obj[0] = g_defs_vtable;
@@ -202,6 +268,9 @@ void probe_case(uint64_t seed) {
     g_ctx_vtable[0x10 / 8] = reinterpret_cast<const void*>(&ctx_character);
     g_ctx_vtable[0x40 / 8] = reinterpret_cast<const void*>(&ctx_item);
     g_ctx_vtable[0xc8 / 8] = reinterpret_cast<const void*>(&ctx_state);
+    g_ctx_vtable[0x88 / 8] = reinterpret_cast<const void*>(&ctx_account_object);
+    g_ctx_vtable[0x90 / 8] = reinterpret_cast<const void*>(&ctx_character_object);
+    g_ctx_vtable[0xa8 / 8] = reinterpret_cast<const void*>(&ctx_items);
     void** ctx_obj = reinterpret_cast<void**>(g_mem + kObjects + 0x100);
     ctx_obj[0] = g_ctx_vtable;
 }
@@ -274,6 +343,7 @@ int32_t probe_apply_run(uint64_t fn, uint64_t seed) {
     void* cause = reinterpret_cast<void*>(mix(56));
     g_log_n = 0;
     g_policy_mode = false;
+    g_grant_mode = false;
     g_reached = 0;
     g_state_calls = 0;
     using Apply = D1_GAME_ABI int32_t (*)(void*, void*, ProgressionTarget*, ProgressionRecord*, int32_t);
@@ -348,5 +418,84 @@ uint64_t probe_policy_run(uint64_t fn, uint64_t seed, int kind) {
         return 0;
     }
     }
+}
+
+// A progression_grant_category case: a category of up to 12 progressions (indices from a small set, so records
+// match), their definitions (scopes 0-2 and others, account slots), character records, inventory entries and
+// items carrying those indices, a snapshot (listed items, rank budgets per record), counter effects; runs fn.
+uint64_t probe_grant_run(uint64_t fn, uint64_t seed) {
+    probe_case(seed);
+    g_grant_mode = true;
+    g_apply_calls = 0;
+    for (size_t i = 0; i < 0x1000; i += 8) {
+        const uint64_t v = mix(100, kGrant + i);
+        std::memcpy(g_mem + kGrant + i, &v, 8);
+    }
+    auto index = [](uint64_t k) { return int16_t(mix(k) % 24) - 2; };  // -2..21 (-1 included)
+    uint8_t* cat = g_mem + kGrant;
+    cat[4] = uint8_t(mix(101) % 3 == 0 ? mix(102) & 0xff : 0);
+    const int64_t n = int64_t(mix(103) % 13);
+    const int64_t offset = 0x100 - 0x10 - 0x10;  // progressions at +0x100
+    std::memcpy(cat + 8, &n, 8);
+    std::memcpy(cat + 0x10, &offset, 8);
+    for (int i = 0; i < n; ++i) {
+        const int16_t v = index(104 + i);
+        std::memcpy(cat + 0x100 + 2 * i, &v, 2);
+    }
+    const int64_t m = int64_t(mix(120) % 5);
+    const int64_t offset2 = 0x200 - 0x20 - 0x10;  // counter effects at +0x200
+    std::memcpy(cat + 0x18, &m, 8);
+    std::memcpy(cat + 0x20, &offset2, 8);
+    for (int d = 0; d < 16; ++d) {  // definitions: scope, account slot
+        uint8_t* def = g_mem + kGrant + 0x400 + d * 0x40;
+        const uint64_t r = mix(121, d);
+        def[4] = uint8_t(r % 8 < 7 ? r % 3 : (r >> 8) & 0xff);
+        const int16_t slot = int16_t((r >> 16) % 48);
+        std::memcpy(def + 0x30, &slot, 2);
+        // the account slot's record carries this index or another
+        const int16_t at = r >> 40 & 1 ? int16_t(d) : index(122 + d);
+        std::memcpy(g_mem + kAccount + 0x304c + slot * 16 + 0xc, &at, 2);
+    }
+    // Character records: indices from the small set, some -1.
+    const int32_t count = int32_t(mix(123) % 10 == 0 ? -int32_t(mix(124) % 3) : int32_t(mix(124) % 40));
+    std::memcpy(g_mem + kCharacter + 0x3660, &count, 4);
+    for (int i = 0; i < 127; ++i) {
+        const int16_t v = mix(125, i) % 4 == 0 ? -1 : index(126 + i * 7);
+        std::memcpy(g_mem + kCharacter + 0x3664 + i * 16 + 0xc, &v, 2);
+    }
+    // Inventory: entries at character +0x40 (ids), items with indices from the set.
+    g_inventory_count = int32_t(mix(127) % 24);
+    for (int i = 0; i < 16; ++i) {
+        const int16_t v = index(128 + i * 5);
+        std::memcpy(g_mem + kItems + i * 0x100 + 0x44, &v, 2);
+    }
+    // Snapshot: listed item ids (some of the inventory's), budgets for some records.
+    uint8_t* snap = g_mem + kGrant + 0x800;
+    const int32_t items = int32_t(mix(129) % 22) - 1;
+    std::memcpy(snap, &items, 4);
+    for (int k = 0; k < 20; ++k) {
+        const uint64_t id = mix(130, k) % 2 ? *reinterpret_cast<uint64_t*>(g_mem + kCharacter + 0x40 + (mix(131, k) % 24) * 0x20)
+                                            : mix(132, k);
+        std::memcpy(snap + 8 + 8 * k, &id, 8);
+    }
+    const int32_t budgets = int32_t(mix(133) % 9) - 1;
+    std::memcpy(snap + 0xa8, &budgets, 4);
+    for (int k = 0; k < 8; ++k) {
+        const uint64_t r = mix(134, k);
+        uint8_t* rec = r % 3 == 0   ? g_mem + kAccount + 0x304c + (r >> 8) % 48 * 16
+                       : r % 3 == 1 ? g_mem + kCharacter + 0x3664 + (r >> 8) % 40 * 16
+                                    : g_mem + kItems + (r >> 8) % 16 * 0x100 + 0x38;
+        const int32_t b = int32_t(r >> 32) % 7 - 1;
+        std::memcpy(snap + 0xb0 + 16 * k, &rec, 8);
+        std::memcpy(snap + 0xb8 + 16 * k, &b, 4);
+    }
+    const int32_t amount = int32_t(mix(135) % 6 == 0 ? 0 : mix(135) % 6 == 1 ? -int32_t(mix(136) % 5000) - 1
+                                                                                  : int32_t(mix(136) % 50000) + 1);
+    void* cause = reinterpret_cast<void*>(mix(137));
+    const uint32_t category_register = uint32_t(mix(138));
+    g_log_n = 0;
+    using Grant = D1_GAME_ABI void (*)(void*, void*, uint32_t, int32_t, const void*);
+    reinterpret_cast<Grant>(fn)(g_mem + kObjects + 0x100, cause, category_register, amount, snap);
+    return g_apply_calls;
 }
 }

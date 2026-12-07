@@ -87,8 +87,9 @@ static_assert(offsetof(ProgressionDefinition, account_slot) == 0x30);
 // the ranks a grant crosses, not below 0) and two condition bytes the policies can test.
 struct ProgressionTarget {
     int32_t rank_budget;  // +0x00
-    uint8_t flag_4;       // +0x04
-    uint8_t flag_5;       // +0x05
+    uint8_t flag_4;       // +0x04 00274230: the item is listed in the grant's snapshot (or the category is for all)
+    uint8_t flag_5;       // +0x05 00274230: the item is equipped
+    uint8_t unknown_06[2];
 };
 
 // A progression record (engine type 0x8080176B, 16 bytes): the total points, two more accumulators that every
@@ -122,6 +123,7 @@ inline void* definitions_manager() { return game_function<D1_GAME_ABI void*()>(k
 constexpr int kContextAccount = 0x08;    // () -> account object
 constexpr int kContextCharacter = 0x10;  // () -> active character object
 constexpr int kContextItem = 0x40;       // (u64 item id) -> item object or null
+constexpr uint64_t kProgressionApplyToRecord = 0x00275370;
 constexpr uint64_t kProgressionRankCap = 0x00274c10;
 constexpr uint64_t kProgressionPolicyApplies = 0x00274fd0;
 constexpr uint64_t kUnlockExpressionPresent = 0x0028eba0;   // (expression) -> bool
@@ -169,6 +171,85 @@ D1_GAME_ABI void progression_walk_steps(const ProgressionDefinition* definition,
 // record (scope 1) or the first equipped item's own record (scope 2) with that definition index; null if none.
 // The index is an i16 in the low half of its register (callers zero-extend it).
 D1_GAME_ABI ProgressionRecord* progression_find_record(void* context, uint32_t index_register);
+
+// A grant category (0x28-byte row, definitions manager +0x468): the progressions an amount goes to, and the
+// unlock counters it also adds to.
+struct GrantCounterEffect {
+    uint16_t counter;                // +0x00 unlock counter index (0028d4f0)
+    uint8_t unknown_02[6];
+    TagArray<uint8_t> expression;    // +0x08 condition (none: always)
+};
+static_assert(sizeof(GrantCounterEffect) == 0x18);
+struct GrantCategory {
+    uint32_t hash;                          // +0x00
+    uint8_t all_items;                      // +0x04 0: only items listed in the snapshot
+    uint8_t unknown_05[3];
+    TagArray<int16_t> progressions;         // +0x08 progression definition indices
+    TagArray<GrantCounterEffect> counters;  // +0x18
+};
+static_assert(sizeof(GrantCategory) == 0x28);
+constexpr int kDefinitionsGrantCategory = 0x468;  // (i16 index) -> GrantCategory*
+
+// What a grant was given for (00274230's last argument; built by its callers): the items it is for, and a rank
+// budget per record.
+struct GrantSnapshotBudget {
+    const void* record;  // +0x00 a ProgressionRecord
+    int32_t budget;      // +0x08
+    uint8_t unknown_0c[4];
+};
+struct GrantSnapshot {
+    int32_t item_count;                 // +0x00
+    uint8_t unknown_04[4];
+    uint64_t items[20];                 // +0x08 inventory entry ids
+    int32_t budget_count;               // +0xa8
+    uint8_t unknown_ac[4];
+    GrantSnapshotBudget budgets[1];     // +0xb0 (budget_count of them)
+};
+static_assert(offsetof(GrantSnapshot, items) == 0x08);
+static_assert(offsetof(GrantSnapshot, budget_count) == 0xa8);
+static_assert(offsetof(GrantSnapshot, budgets) == 0xb0);
+
+// Context slots 00274230 uses: the account, the active character, the item resolver.
+constexpr int kContextAccountObject = 0x88;
+constexpr int kContextCharacterObject = 0x90;
+constexpr int kContextItems = 0xa8;
+
+// The character's inventory as an iterator walks it (vtable 0190f7d0; its +0x10, 01016840, also starts it).
+struct InventoryIterator {
+    const void* vtable;   // +0x00
+    uint8_t* entries;     // +0x08 character +0x30: entries of 0x20 from +0x10, the first u64 the entry id
+    int32_t index;        // +0x10
+    uint8_t valid;        // +0x14
+    uint8_t unknown_15[3];
+    int32_t unknown_18;   // +0x18
+    uint8_t unknown_1c[4];
+    void* items_a;        // +0x20
+    void* items_b;        // +0x28 the item resolver
+};
+static_assert(sizeof(InventoryIterator) == 0x30);
+constexpr uint64_t kInventoryIteratorVtable = 0x0190f7d0;
+constexpr uint64_t kInventoryIteratorNext = 0x01016840;
+constexpr uint64_t kInventoryItem = 0x00260190;      // (resolver, entry) -> item object
+constexpr uint64_t kInventoryEquipped = 0x00269780;  // (character +0x2b80, profile +0x4804, entry) -> bool
+constexpr int kItemProgressionIndex = 0x44;
+
+// The character's progression records as an iterator walks them (vtable 0190fc30: +0x08 valid, +0x10 next).
+struct CharacterRecordIterator {
+    const void* vtable;  // +0x00
+    uint8_t* character;  // +0x08
+    int32_t index;       // +0x10
+    uint8_t valid;       // +0x14
+    uint8_t unknown_15[3];
+    uint8_t* character_b;  // +0x18
+};
+static_assert(sizeof(CharacterRecordIterator) == 0x20);
+constexpr uint64_t kCharacterRecordIteratorVtable = 0x0190fc30;
+constexpr uint64_t kUnlockCounterAdd = 0x0028d4f0;  // (context, u16 counter, amount)
+
+// 00274230: distribute an amount to every record of the category's progressions the context owns (account slot,
+// active character, inventory items), then add it to the category's unlock counters.
+D1_GAME_ABI void progression_grant_category(void* context, void* cause, uint32_t category_register, int32_t amount,
+                                            const GrantSnapshot* snapshot);
 
 // 00275200 / 00275210: the policy combine operators (bytes or'ed / and'ed, as passed).
 D1_GAME_ABI uint8_t policy_combine_or(uint8_t a, uint8_t b);

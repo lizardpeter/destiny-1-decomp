@@ -29,10 +29,13 @@ FUNCTIONS = [("ps4-0133", "00274af0", "progression_walk_steps"),
              ("ps4-0133", "00274c10", "progression_rank_cap"),
              ("ps4-0133", "00275220", "progression_policy_terms"),
              ("ps4-0133", "00275200", "policy_combine_or"),
-             ("ps4-0133", "00275210", "policy_combine_and")]
+             ("ps4-0133", "00275210", "policy_combine_and"),
+             ("ps4-0133", "00274230", "progression_grant_category")]
 # Probe stand-ins by hook number (probe_hook): installed per test, in order, as each needs them.
 HOOKS = {0: 0x25a550, 1: 0x2601f0, 2: 0x2693a0, 3: 0x269300, 4: 0x274c10, 5: 0x275220, 6: 0x26a4a0,
-         7: 0x28eba0, 8: 0x28e530}
+         7: 0x28eba0, 8: 0x28e530, 9: 0x1016840, 10: 0x260190, 11: 0x269780, 12: 0x275370, 13: 0x28d4f0}
+# Image vtable slots the probe's stand-ins fill (replay.py maps the image without relocations).
+VTABLE_SLOTS = {9: 0x190f7d0 + 0x10, 14: 0x190fc30 + 0x08, 15: 0x190fc30 + 0x10}
 COMBINE_TABLE = 0x0190fba0  # {?, fn} rows: or (00275200), and (00275210); replay.py does not relocate
 STACK_GUARD = 0x01a1f100
 CASES = 20000
@@ -107,6 +110,7 @@ def main(eboot):
             find_record(lib, mem)
             policies(lib, mem)
             apply_to_record(lib, mem)
+            grant_category(lib, mem)
 
 
 def hook(mem, va, target):
@@ -225,6 +229,36 @@ def apply_to_record(lib, mem):
         early += lib.probe_state_calls() == 0  # returned at the negligible-multiplier check
     print(f"progression_apply_to_record: {CASES} cases identical ({crossed} crossed a rank, {early} returned "
           f"at the multiplier check)", flush=True)
+
+
+def grant_category(lib, mem):
+    """progression_grant_category (00274230): every callee is a stand-in, progression_apply_to_record included
+    (it uses part of the amount, sometimes more or the wrong sign, so the caller's loops are exercised)."""
+    for i in (9, 10, 11, 12, 13):
+        hook(mem, HOOKS[i], lib.probe_hook(i))
+    for i, va in VTABLE_SLOTS.items():
+        struct.pack_into("<Q", mem.view, va, lib.probe_hook(i))
+    lib.probe_grant_run.restype = C.c_uint64
+    lib.probe_grant_run.argtypes = [C.c_uint64, C.c_uint64]
+    lib.probe_grant.restype = C.c_uint64
+    pm, size = lib.probe_mem(), lib.probe_mem_size()
+    probe = (C.c_uint8 * size).from_address(pm)
+    log = (C.c_uint64 * 4096)()
+    rng = random.Random(4230)
+    applied = 0
+    for case in range(CASES):
+        seed = rng.getrandbits(64)
+        results = []
+        for fn in (mem.addr + 0x274230, lib.probe_grant()):
+            r = lib.probe_grant_run(fn, seed)
+            n = lib.probe_log(log)
+            results.append((r, list(log[:n]), bytes(probe)))
+        if results[0] != results[1]:
+            (ra, la, ma), (rb, lb, mb) = results
+            raise AssertionError((case, hex(seed), "apply calls", ra, rb, "log", la[:60], lb[:60],
+                                  "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:6]))
+        applied += results[0][0] > 0
+    print(f"progression_grant_category: {CASES} cases identical ({applied} applied to records)", flush=True)
 
 
 if __name__ == "__main__":

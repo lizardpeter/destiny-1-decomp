@@ -380,4 +380,140 @@ D1_GAME_ABI int32_t progression_apply_to_record(void* context, void* cause, Prog
 }
 D1_FAITHFUL(00275370, progression_apply_to_record);
 
+namespace {
+
+int32_t snapshot_budget(const GrantSnapshot* snapshot, const void* record) {
+    int32_t budget = -1;
+    for (int32_t k = 0; k < snapshot->budget_count; ++k)
+        if (snapshot->budgets[k].record == record) budget = snapshot->budgets[k].budget;
+    return budget;
+}
+
+// The caller's loop: apply until the amount is used, as long as what is left keeps its sign.
+void apply_all(void* context, void* cause, ProgressionTarget* target, ProgressionRecord* record, int32_t amount) {
+    if (amount == 0) return;
+    const auto apply = game_function<decltype(progression_apply_to_record)>(kProgressionApplyToRecord);
+    int32_t left = amount;
+    if (amount > 0) {
+        do {
+            left = wrap_sub(left, apply(context, cause, target, record, left));
+        } while (left > 0 || (left & amount) < 0);
+    } else {
+        do {
+            left = wrap_sub(left, apply(context, cause, target, record, left));
+        } while ((amount & left) < 0);
+    }
+}
+
+template <class F>
+F* image_vtable_slot(const void* vtable, int offset) {
+    return reinterpret_cast<F*>(*reinterpret_cast<const uint64_t*>(static_cast<const uint8_t*>(vtable) + offset));
+}
+
+}  // namespace
+
+// progression_grant_category (00274230). Each progression of the category is looked up (+0x478; none: skipped)
+// and its scope picks the records: the account slot if its record has that progression; every character record
+// with it; every inventory item whose own progression it is (with a category that is not for all items, only
+// items the snapshot lists count as listed: target byte +4; equipped: +5). Each record gets the whole amount
+// through progression_apply_to_record in a loop, with its rank budget from the snapshot (-1 if not there; the
+// last match wins). With an amount of 0 nothing is applied but the records are still walked. Then each counter
+// effect whose condition holds (or that has none) adds the amount to its unlock counter.
+D1_GAME_ABI void progression_grant_category(void* context, void* cause, uint32_t category_register, int32_t amount,
+                                            const GrantSnapshot* snapshot) {
+    uint8_t* account = virtual_slot<D1_GAME_ABI uint8_t*(void*)>(context, kContextAccountObject)(context);
+    uint8_t* character = virtual_slot<D1_GAME_ABI uint8_t*(void*)>(context, kContextCharacterObject)(context);
+    void* items = virtual_slot<D1_GAME_ABI void*(void*)>(context, kContextItems)(context);
+    uint8_t* profile = game_function<D1_GAME_ABI uint8_t*(void*)>(kContextProfile)(context);
+    void* definitions = definitions_manager();
+    const auto* category =
+        virtual_slot<D1_GAME_ABI const GrantCategory*(void*, uint32_t)>(definitions, kDefinitionsGrantCategory)(
+            definitions, category_register);
+    for (int64_t i = 0; i < category->progressions.count; ++i) {
+        const int16_t progression = category->progressions.data()[i];
+        const ProgressionDefinition* definition = progression_steps(uint16_t(progression));
+        if (definition == nullptr) continue;
+        switch (int(definition->scope)) {
+        case int(ProgressionScope::equipped_item): {
+            InventoryIterator it;
+            it.entries = character + 0x30;
+            it.valid = 0;
+            it.items_a = items;
+            it.vtable = &image_global<uint8_t>(kInventoryIteratorVtable);
+            it.items_b = items;
+            it.unknown_18 = 0;
+            it.index = 0;
+            game_function<D1_GAME_ABI void(InventoryIterator*)>(kInventoryIteratorNext)(&it);
+            while (it.valid) {
+                uint8_t* item = game_function<D1_GAME_ABI uint8_t*(void*, const void*)>(kInventoryItem)(
+                    it.items_b, it.entries + it.index * 0x20 + 0x10);
+                if (*reinterpret_cast<int16_t*>(item + kItemProgressionIndex) == progression) {
+                    uint8_t listed = 1;
+                    if (category->all_items == 0) {
+                        listed = 0;
+                        const uint64_t id = *reinterpret_cast<const uint64_t*>(it.entries + it.index * 0x20 + 0x10);
+                        for (int32_t k = 0; k < snapshot->item_count; ++k)
+                            if (snapshot->items[k] == id) listed = 1;
+                    }
+                    auto* record = reinterpret_cast<ProgressionRecord*>(item + kItemProgression);
+                    const uint8_t equipped = game_function<D1_GAME_ABI uint8_t(void*, void*, const void*)>(
+                        kInventoryEquipped)(character + kCharacterEquipment, profile + kProfileEquipmentMask,
+                                            it.entries + it.index * 0x20 + 0x10);
+                    ProgressionTarget target{snapshot_budget(snapshot, record), listed, equipped, {0, 0}};
+                    apply_all(context, cause, &target, record, amount);
+                }
+                ++it.index;
+                image_vtable_slot<D1_GAME_ABI void(InventoryIterator*)>(it.vtable, 0x10)(&it);
+            }
+            break;
+        }
+        case int(ProgressionScope::character): {
+            CharacterRecordIterator it;
+            it.character = character;
+            it.vtable = &image_global<uint8_t>(kCharacterRecordIteratorVtable);
+            it.character_b = character;
+            it.index = 0;
+            it.valid = 0;
+            auto* list = reinterpret_cast<CharacterProgressions*>(character + kCharacterProgressions);
+            if (list->count <= 0) break;
+            int32_t first = 0;
+            while (list->records[first].progression == -1) {
+                it.index = ++first;
+                if (!(first < list->count)) break;
+            }
+            if (!(first < list->count)) break;
+            it.valid = 1;
+            while (true) {
+                auto* records = reinterpret_cast<CharacterProgressions*>(it.character_b + kCharacterProgressions);
+                ProgressionRecord* record = &records->records[it.index];
+                if (record->progression == progression) {
+                    ProgressionTarget target{snapshot_budget(snapshot, record), 0, 0, {0, 0}};
+                    apply_all(context, cause, &target, record, amount);
+                }
+                image_vtable_slot<D1_GAME_ABI void(CharacterRecordIterator*)>(it.vtable, 0x10)(&it);
+                if (!image_vtable_slot<D1_GAME_ABI bool(CharacterRecordIterator*)>(it.vtable, 0x08)(&it)) break;
+            }
+            break;
+        }
+        case int(ProgressionScope::account): {
+            auto* record = reinterpret_cast<ProgressionRecord*>(account + kAccountProgressions) + definition->account_slot;
+            if (record->progression != progression) break;
+            ProgressionTarget target{snapshot_budget(snapshot, record), 0, 0, {0, 0}};
+            apply_all(context, cause, &target, record, amount);
+            break;
+        }
+        default:
+            break;
+        }
+    }
+    for (int64_t k = 0; k < category->counters.count; ++k) {
+        const GrantCounterEffect* effect = &category->counters.data()[k];
+        if (!game_function<D1_GAME_ABI bool(const void*)>(kUnlockExpressionPresent)(&effect->expression) ||
+            game_function<D1_GAME_ABI bool(void*, const void*)>(kUnlockExpressionEvaluate)(context, &effect->expression))
+            game_function<D1_GAME_ABI void(void*, uint32_t, int32_t)>(kUnlockCounterAdd)(context, effect->counter,
+                                                                                          amount);
+    }
+}
+D1_FAITHFUL(00274230, progression_grant_category);
+
 }  // namespace d1::spasaha
