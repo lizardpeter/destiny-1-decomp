@@ -195,8 +195,10 @@ What the test does not cover: modes other than 0 and 1 (none shipped), a raw equ
 are both quadratic (B0204): ranks reached on such a table are kept to thousands. Mutations of the Rust that the
 test does not catch, all unreachable with the shipped definitions: a multiplier threshold of 0.01 for 0.001 (the
 shipped multipliers are 0, 1.1, 1.25 and 1.5), `>=` for `>` against cap A (equal deltas), the budget's clamp at 0
-(a budget reaches -1 only by gaining two ranks in one step of a `needs_no_budget` progression), and the repeat
-index of a rank cap above a repeating table's step count.
+(a budget reaches -1 only by gaining two ranks in one step of a `needs_no_budget` progression), the repeat
+index of a rank cap above a repeating table's step count, and masking the combined clause to bit 0 (the Rust
+combines only 0 and 1; the client's bytes other than 0 and 1 come from an equipped query the backend keeps as a
+bool). 15 of 20 mutations are caught.
 
 ## Who runs it
 
