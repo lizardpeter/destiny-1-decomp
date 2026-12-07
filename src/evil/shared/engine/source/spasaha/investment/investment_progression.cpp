@@ -516,4 +516,38 @@ D1_GAME_ABI void progression_grant_category(void* context, void* cause, uint32_t
 }
 D1_FAITHFUL(00274230, progression_grant_category);
 
+D1_GAME_ABI void progression_grant_list(void* context, void* cause, int32_t count, const ProgressionGrant* grants,
+                                        const GrantSnapshot* snapshot, float multiplier) {
+    if (count <= 0) return;
+    for (const ProgressionGrant* grant = grants; count != 0; ++grant, --count) {
+        int32_t amount = grant->amount;
+        if (grant->scaled != 0) amount = trunc_f(float(amount) * multiplier);
+        game_function<D1_GAME_ABI void(void*, void*, uint32_t, int32_t, const GrantSnapshot*)>(
+            kProgressionGrantCategory)(context, cause, uint16_t(grant->category), amount, snapshot);
+    }
+}
+D1_FAITHFUL(002741c0, progression_grant_list);
+
+// B0205: like the step walk (B0200), a repeating last step that costs 0 or less never ends the loop.
+D1_GAME_ABI int32_t progression_record_rank(const ProgressionRecord* record) {
+    const ProgressionDefinition* definition = progression_steps(uint16_t(record->progression));
+    if (definition == nullptr || definition->steps.count <= 0) return -1;
+    const int32_t n = int32_t(definition->steps.count);
+    int32_t rank = 0;
+    if (n <= 0) return rank;
+    const ProgressionStep* steps = definition->steps.data();
+    int32_t left = record->total;
+    int32_t index = 0;
+    do {
+        const int32_t cost = steps[index].cost;
+        if (left < cost) break;  // SUB; JL: the signed compare, as if the difference did not wrap
+        left = int32_t(uint32_t(left) - uint32_t(cost));
+        ++index;
+        if (definition->repeat_last != 0 && index > n - 1) index = n - 1;
+        ++rank;
+    } while (index < n);
+    return rank;
+}
+D1_FAITHFUL(00274e30, progression_record_rank);
+
 }  // namespace d1::spasaha

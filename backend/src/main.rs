@@ -13,6 +13,7 @@ mod gear;
 mod invest;
 mod npwebapi;
 mod pb;
+mod progression;
 mod psn;
 mod signon;
 

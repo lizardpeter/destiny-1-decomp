@@ -173,6 +173,9 @@ R int32_t apply_stand_in(void* ctx, void* cause, ProgressionTarget* target, Prog
     return int32_t(used);
 }
 R void counter_add(void* ctx, uint32_t counter, int32_t amount) { log({28, rel(ctx), counter, uint32_t(amount)}); }
+R void grant_category_stand_in(void* ctx, void* cause, uint64_t category, int32_t amount, const void* snapshot) {
+    log({29, rel(ctx), uint64_t(cause), category, uint32_t(amount), rel(snapshot)});
+}
 #undef R
 
 const void* g_defs_vtable[0x100];
@@ -189,6 +192,8 @@ uint64_t probe_rank_cap() { return uint64_t(&progression_rank_cap); }
 uint64_t probe_policy_terms() { return uint64_t(&progression_policy_terms); }
 uint64_t probe_combine(int which) { return which ? uint64_t(&policy_combine_and) : uint64_t(&policy_combine_or); }
 uint64_t probe_grant() { return uint64_t(&progression_grant_category); }
+uint64_t probe_grant_list() { return uint64_t(&progression_grant_list); }
+uint64_t probe_record_rank() { return uint64_t(&progression_record_rank); }
 uint64_t probe_apply() { return uint64_t(&progression_apply_to_record); }
 uint64_t probe_mem() { return uint64_t(g_mem); }
 uint64_t probe_mem_size() { return kMemSize; }
@@ -212,6 +217,7 @@ uint64_t probe_hook(int i) {
     case 13: return uint64_t(&counter_add);
     case 14: return uint64_t(&records_valid);
     case 15: return uint64_t(&records_next);
+    case 16: return uint64_t(&grant_category_stand_in);
     case 0: return uint64_t(&defs_manager);
     case 1: return uint64_t(&ctx_profile);
     case 2: return uint64_t(&it_begin);
@@ -497,5 +503,73 @@ uint64_t probe_grant_run(uint64_t fn, uint64_t seed) {
     using Grant = D1_GAME_ABI void (*)(void*, void*, uint32_t, int32_t, const void*);
     reinterpret_cast<Grant>(fn)(g_mem + kObjects + 0x100, cause, category_register, amount, snap);
     return g_apply_calls;
+}
+
+// A progression_grant_list case: up to 40 grants (categories over the i16 range, extreme amounts, scaled or not:
+// the flag byte is any value), counts that are negative, 0 or past the list, multipliers 1, 0, 1.1, 1.25, 1.5,
+// negative, huge, NaN and infinities; runs fn with 00274230 stood in for (grant_category_stand_in).
+void probe_grant_list_run(uint64_t fn, uint64_t seed) {
+    probe_case(seed);
+    uint8_t* rows = g_mem + kGrant + 0xc00;
+    for (int i = 0; i < 40; ++i) {
+        const uint64_t r = mix(140, i);
+        const int16_t category = int16_t(r % 4 == 0 ? r >> 8 : (r >> 8) % 204);
+        const int32_t amounts[] = {0, 1, -1, 0x7fffffff, int32_t(0x80000000u), 100, 2500, -40};
+        const int32_t amount = r % 3 == 0 ? amounts[(r >> 24) % 8] : int32_t(r >> 32) % 100000;
+        const uint8_t scaled = (r >> 56) % 3 == 0 ? 0 : (r >> 56) % 3 == 1 ? 1 : uint8_t(r >> 48);
+        std::memcpy(rows + 12 * i, &category, 2);
+        std::memcpy(rows + 12 * i + 4, &amount, 4);
+        rows[12 * i + 8] = scaled;
+    }
+    const uint64_t r = mix(141);
+    const int32_t count = r % 8 == 0 ? -int32_t(r >> 8 & 7) : int32_t((r >> 8) % 41);
+    const uint32_t mbits[] = {0x3f800000u, 0, 0x3f8ccccdu, 0x3fa00000u, 0x3fc00000u, 0xbf800000u, 0x7f7fffffu,
+                              0x7fc00000u, 0x7f800000u, 0xff800000u, 0x4f000000u, 0x3dcccccdu};
+    float multiplier;
+    const uint32_t bits = r % 5 == 0 ? uint32_t(r >> 32) : mbits[(r >> 16) % 12];
+    std::memcpy(&multiplier, &bits, 4);
+    void* cause = reinterpret_cast<void*>(mix(142));
+    g_log_n = 0;
+    reinterpret_cast<decltype(&progression_grant_list)>(fn)(g_mem + kObjects + 0x100, cause, count,
+        reinterpret_cast<const ProgressionGrant*>(rows), reinterpret_cast<const GrantSnapshot*>(g_mem + kGrant + 0x800),
+        multiplier);
+}
+
+// A progression_record_rank case: a step table at kSteps (0-40 steps, counts with zero or negative low 32 bits,
+// repeating or not, costs around 0 and extreme; a repeating table's last step costs enough to end, B0205), or no
+// definition; a record total at and around the step sums. Returns the result.
+int32_t probe_record_rank_run(uint64_t fn, uint64_t seed) {
+    probe_case(seed);
+    g_grant_mode = false;
+    g_policy_mode = false;
+    uint8_t* def = g_mem + kSteps;
+    const uint64_t r = mix(150);
+    const int n = int(r % 41);
+    const int64_t count = r % 9 == 0 ? (int64_t(1) << 32) + (r % 18 == 0 ? 0 : n) : r % 17 == 0 ? -int64_t(n) : n;
+    const int64_t offset = 0x20;
+    std::memcpy(def + 8, &count, 8);
+    std::memcpy(def + 0x10, &offset, 8);
+    def[5] = uint8_t(r >> 8) % 3 == 0 ? 0 : uint8_t(r >> 16);
+    int64_t sum = 0;
+    int32_t sums[42] = {0};
+    for (int i = 0; i < n; ++i) {
+        const uint64_t c = mix(151, i);
+        int32_t cost = c % 7 == 0 ? 0 : c % 11 == 0 ? -int32_t(c >> 8 & 0xff) : c % 23 == 0 ? int32_t(0x7fffffff)
+                     : int32_t(c >> 8) % 20000;
+        if (i == n - 1 && def[5] != 0 && cost < 1000) cost = 1000 + int32_t(c >> 40 & 0xffff);
+        std::memcpy(def + 0x40 + 8 * i, &cost, 4);
+        sum += cost;
+        sums[i + 1] = int32_t(sum);
+    }
+    g_no_definition = mix(152) % 25 == 0;
+    auto* record = reinterpret_cast<ProgressionRecord*>(g_mem + kApply + 0x40);
+    record->progression = int16_t(mix(154) % 3 == 0 ? mix(154) >> 16 : mix(154) >> 16 & 0xff);  // negative too
+    const uint64_t t = mix(153);
+    const int32_t totals[] = {0, -1, 1, int32_t(0x7fffffff), int32_t(0x80000000u)};
+    record->total = t % 4 == 0 ? totals[(t >> 8) % 5]
+                  : t % 4 == 1 ? int32_t(uint32_t(sums[(t >> 8) % (n + 1)]) + uint32_t(int32_t(t >> 16) % 3 - 1))
+                               : int32_t(t >> 32) % 400000;
+    g_log_n = 0;
+    return reinterpret_cast<decltype(&progression_record_rank)>(fn)(record);
 }
 }

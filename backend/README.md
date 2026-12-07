@@ -20,3 +20,14 @@ D1_BACKEND=127.0.0.1 D1_BYPASS=prereq,transport d1-native --eboot ... --app0 /pa
 Status: the game signs on, passes `content_check` and `package_registration`, and
 reaches `bootflow:bap_signin`. The protocol notes live in each module and in
 `docs/findings-log.md`.
+
+## Progression (`progression.rs`)
+
+XP, ranks and the policies that scale and cap them, as the client computes them, on the original
+definitions extracted from the game's packages (`build.rs` embeds `analysis/ps4-0133/investment/`). Every
+function is the Rust form of a matched reconstruction in `src/` (named at each function), and
+`tests/replay/verify_backend_progression.py` checks the whole grant against the original client code on the
+real definitions (docs/investment.md). `cargo test` checks the level table (row 117: 40 steps) and the
+evaluator's edges; the replay comparison runs in the replay workflow, which needs `cargo`.
+Not yet wired to a service: activity completion and the reward bundle (`002788c0`) come first.
+

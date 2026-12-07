@@ -138,8 +138,65 @@ expression is non-null and non-empty.
 The stack holds 64 values. Pushing a 65th, or a binary op with fewer than two values, stops the program; the
 result is the only value left, or 0 if there is not exactly one. An unknown opcode gives 0. A count whose low 32
 bits are 0, or that is not positive, gives 0. `INT32_MIN / -1` and `INT32_MIN % -1` trap in `idiv` (B0203).
-The backend's evaluator (`backend/src/progression.rs`) follows this; for the trapping case it still wraps, which no
-client ever reaches (to become an error with the backend's differential test).
+The backend's evaluator (`backend/src/progression.rs`) follows this and returns `Trap` where the client traps; a
+grant that reaches it has no outcome (the client would have died), so the backend discards it. No shipped
+expression was seen to reach it in the differential test below.
+
+## A reward bundle's progression grants
+
+A reward bundle (`002788c0`, still to reconstruct) carries its progression grants at +0x18 as 12-byte rows
+`{i16 category, i32 amount, u8 scaled}`. `reward_apply_progression` (`0027a080`) applies them:
+
+1. It walks the character's inventory rows (0x154 rows of 0x20 bytes from character +0x38) with the item-record
+   iterator (`00283780` … `00283640`) and notes, for each item whose record has a progression, the item, its row
+   and the record's rank (`progression_record_rank`, `00274e30`: the step walk's completed count, -1 without a
+   definition). The three lists hold 340 entries, as many as the rows.
+2. `progression_grant_list` (`002741c0`) passes each grant to `progression_grant_category` (`00274230`); a scaled
+   amount is `cvttss2si(float(amount) * multiplier)`.
+3. For each noted item whose rank rose, `00283da0` recomputes its talent grid (record, character +0x4c98, the
+   context, the profile's unlock state, the cause, the item); then, if the row is not empty and `00287d50` says a
+   talent threshold was crossed between the two ranks, the row's notification entry (`0026df50` on character
+   +0x2ab8, kind 3) gets bit 2 at +9.
+
+All three match the original (`verify_investment_progression.py`, `verify_investment_rewards.py`). The talent grid
+and the notification list are not reconstructed yet; the backend needs the grid for weapon and armour ranks.
+`00274e30` has the step walk's hang on a repeating step costing 0 or less (B0205; none shipped).
+
+## A stat over the equipment
+
+`equipment_stat_total` (`002661e0`) totals one stat over a character's equipped items. Its arguments: a stat
+context (passed on to `00281930` and `00281d80`), a header whose byte +2 starts the iterator, the equipment
+entries and slot mask, the item resolver, a flag byte, the stat, an override table and a list of excluded slots.
+If the override table is active (+0xc) and one of its seven entries `{u8 stat, i32 value}` (from +0x10) is the
+stat, that value is the answer, with no adjustment. Otherwise the iterator (`00269470`, vtable `0190fa40`) visits
+the equipped slots; a slot in the excluded list is skipped; a slot with an item resolves it (`002601c0`) and takes
+the definition from the item's u16 at +0x24, a slot without one uses its default definition (`00269540`), both
+through definitions manager +0x410. Each adds `0026fa00(definition, item, stat, flag, null)` times
+`00281930(definition, stat, context)` (32-bit, wrapping; the factor is computed first). `00281d80(context, stat,
+total, &total, null)` then adjusts the total in place, and the adjusted value is returned. Matched over 20,000
+cases (`verify_investment_stats.py`); the stat functions themselves are not reconstructed yet.
+
+## The backend's progression code
+
+`backend/src/progression.rs` is the Rust form of the reconstructions above: the step walk, the unlock
+expressions, policies, rank cap and terms, applying to a record and its loop, and the grant category, with the
+same 32-bit wrapping, `cvttss2si` and order of effects. It reads the definitions from the extracted tags
+(`backend/build.rs` embeds `analysis/ps4-0133/investment/`). `tests/replay/verify_backend_progression.py` runs
+the original chain from `00274230` down on the same real definitions and the same random grants (all 204
+categories, account, character and item records, snapshot items and rank budgets, unlock states) and requires the
+Rust to give the same records and the same rank-reached and counter-add events in the same order: 6000 grants,
+identical (measured: 2432 changed records, 1268 reached ranks, 1056 added counters). Since the shipped
+expressions use little of the unlock evaluator, 20,000 random programs also go through the original `0028e590`
+and the Rust evaluator: identical, the 98 that trap included. The derived-state refresh a reached step with
+`on_reach` asks for (context state +0xc8) is client-side and not modelled.
+
+What the test does not cover: modes other than 0 and 1 (none shipped), a raw equipped byte other than 0 or 1
+(the backend keeps a bool), and unbounded totals and amounts on repeating tables, where the original and the Rust
+are both quadratic (B0204): ranks reached on such a table are kept to thousands. Mutations of the Rust that the
+test does not catch, all unreachable with the shipped definitions: a multiplier threshold of 0.01 for 0.001 (the
+shipped multipliers are 0, 1.1, 1.25 and 1.5), `>=` for `>` against cap A (equal deltas), the budget's clamp at 0
+(a budget reaches -1 only by gaining two ranks in one step of a `needs_no_budget` progression), and the repeat
+index of a rank cap above a repeating table's step count.
 
 ## Who runs it
 

@@ -251,6 +251,27 @@ constexpr uint64_t kUnlockCounterAdd = 0x0028d4f0;  // (context, u16 counter, am
 D1_GAME_ABI void progression_grant_category(void* context, void* cause, uint32_t category_register, int32_t amount,
                                             const GrantSnapshot* snapshot);
 
+// A progression grant of a reward bundle (12 bytes, bundle +0x18): a grant category, an amount and whether the
+// bundle's multiplier scales it.
+struct ProgressionGrant {
+    int16_t category;        // +0x00
+    uint8_t unknown_02[2];
+    int32_t amount;          // +0x04
+    uint8_t scaled;          // +0x08
+    uint8_t unknown_09[3];
+};
+static_assert(sizeof(ProgressionGrant) == 0xc);
+constexpr uint64_t kProgressionGrantCategory = 0x00274230;
+
+// 002741c0: each grant in turn to progression_grant_category; a scaled amount is cvttss2si(float(amount) *
+// multiplier). The count is a 32-bit loop count (none if not positive).
+D1_GAME_ABI void progression_grant_list(void* context, void* cause, int32_t count, const ProgressionGrant* grants,
+                                        const GrantSnapshot* snapshot, float multiplier);
+
+// 00274e30: the rank of a progression record: its completed steps (the walk of 00274af0 on the record's total),
+// -1 when the definition (slot +0x478) is null or has no steps.
+D1_GAME_ABI int32_t progression_record_rank(const ProgressionRecord* record);
+
 // 00275200 / 00275210: the policy combine operators (bytes or'ed / and'ed, as passed).
 D1_GAME_ABI uint8_t policy_combine_or(uint8_t a, uint8_t b);
 D1_GAME_ABI uint8_t policy_combine_and(uint8_t a, uint8_t b);
