@@ -66,7 +66,13 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    `clear`, `dispatch`, `compute_copy` and `draw_fullscreen` work the same way. The main context is
    used by four engine threads in turn (the engine serialises them), so the command buffer belongs to
    the context, not to a thread.
-   Deletes: `capture`, `ng::Draw` records, `record_list` and its replay, `pre_pass`,
+   Progress: a list now owns its command buffer from its first segment and records each segment (the
+   draws since the last target binding) when the engine binds new targets, on the engine thread,
+   instead of replaying the whole list at its end; `record_list` is gone (`recording_add` /
+   `recording_end` in `native/gfx/nrender.cpp`). Earth patrol on lavapipe renders the same, with the
+   same 174 passes per frame; engine-thread recording 76 ms per frame against 82. Next: one draw per
+   segment, which needs the target and texture lookups to work without the renderer lock.
+   Deletes: `capture`, `ng::Draw` records, the remaining replay, `pre_pass`,
    `resolve_draw_resources`, the draw batch tables, pass tags, the per-thread and shared lookup caches,
    and the renderer lock on the draw path.
 3. **Render targets in the engine's region** (step 1). All render-target memory is one engine region

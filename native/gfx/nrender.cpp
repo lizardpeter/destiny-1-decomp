@@ -1244,7 +1244,13 @@ struct Renderer {
     uint64_t pass_draws = 0;
     std::atomic<uint64_t> lr_pre_free{0}, lr_fb_locked{0};  // (runs whose feedback check needed the lock)  // (the pre-pass's texture views, resolved without the lock)
     std::atomic<uint64_t> lr_phase[7]{};  // locked: pre-pass, targets, feedback, resolve, pass begin; unlocked: draws; locked: end
-    bool record_list(const std::vector<Draw*>& items, uint32_t& handle);
+    // A list recorded as the engine builds it: each segment (the items since the last target binding)
+    // is recorded into the list's own command buffer when the context binds new targets, not replayed
+    // at the list's end (docs/native-port-plan.md, renderer step 2).
+    struct ListRecording;
+    bool recording_add(ListRecording& L, Draw* const* items, size_t n);
+    bool recording_end(ListRecording& L, uint32_t& handle);
+    void recording_abort(ListRecording& L);
     void pre_pass(Draw* const* draws, size_t count, std::unique_lock<std::mutex>& lk, const std::function<void()>& relock);
     void submit_recorded(const std::vector<uint32_t>& handles);
     void discard_recorded(uint32_t handle);
@@ -1547,6 +1553,13 @@ struct Renderer {
         if (p != UINT64_MAX) std::memcpy(ring.map + p, src, size);
         return p;
     }
+    struct ListRecording {
+        Recorder R;
+        Rec run;
+        std::vector<uint64_t> passes;  // engine passes this list drew in (statistics)
+        size_t draws = 0;
+        bool queries_reset = false;
+    };
     void merge(const Rec& r) {
         st.t_pipe += r.t_pipe, st.t_geo += r.t_geo, st.t_desc += r.t_desc, st.t_cmd += r.t_cmd, st.draws += r.draws;
         st.bytes_vtx += r.bytes_vtx, st.bytes_idx += r.bytes_idx, st.bytes_cb += r.bytes_cb, st.predicated += r.predicated;
@@ -6439,28 +6452,19 @@ void Renderer::load_shader(const LoadJob& j) {
 // target set-up (into the shared upload slot, submitted before any list that follows), pass
 // changes, clears, queries, readbacks, and resource-ID resolution - and released for
 // plain draw emission. Recorded slots wait for submit_recorded, in the engine's order.
-bool Renderer::record_list(const std::vector<Draw*>& items, uint32_t& handle) {
-    static thread_local std::unique_ptr<Recorder> R_ptr;
-    if (!R_ptr) R_ptr = std::make_unique<Recorder>();
-    Recorder& R = *R_ptr;
+bool Renderer::recording_add(ListRecording& L, Draw* const* items, size_t count) {
+    if (!count) return true;
+    Recorder& R = L.R;
     Recorder* const prev_tr = tr;
     R.lr = true;
     tr = &R;
     struct Restore { Recorder* p; ~Restore() { tr = p; } } restore{prev_tr};
     const uint64_t t_start = now_ns();
-    {   // how the engine's passes spread over lists (render graph: one plan per pass)
-        static thread_local std::vector<uint64_t> seen;
-        seen.clear();
-        size_t draws = 0;
-        for (const Draw* d : items)
-            if (d->kind == Draw::Indexed || d->kind == Draw::Auto) {
-                ++draws;
-                if (d->pass && std::find(seen.begin(), seen.end(), d->pass) == seen.end()) seen.push_back(d->pass);
-            }
-        if (!seen.empty()) {
-            std::lock_guard pl(pass_stats_m);
-            for (uint64_t p : seen) ++pass_lists[p];
-            pass_draws += draws;
+    for (size_t i = 0; i < count; ++i) {
+        const Draw* d = items[i];
+        if (d->kind == Draw::Indexed || d->kind == Draw::Auto) {
+            ++L.draws;
+            if (d->pass && std::find(L.passes.begin(), L.passes.end(), d->pass) == L.passes.end()) L.passes.push_back(d->pass);
         }
     }
     std::unique_lock lk(m, std::defer_lock);
@@ -6473,37 +6477,40 @@ bool Renderer::record_list(const std::vector<Draw*>& items, uint32_t& handle) {
     relock();
     struct Account {
         Renderer* g; const uint64_t& t0; const uint64_t& w;
-        ~Account() { g->lr_ns += now_ns() - t0, g->lr_wait_ns += w, ++g->lr_lists; }
+        ~Account() { g->lr_ns += now_ns() - t0, g->lr_wait_ns += w; }
     } account{this, t_start, waited};
-    R.submit_no = ++submit_seq;
-    ++st.submits;
-    retire_completed();
-    begin_record();
-    while (R.cur == UINT32_MAX) {  // every slot is recorded and waiting for the queue thread
-        lk.unlock();
-        std::this_thread::yield();
-        relock();
+    if (R.cur == UINT32_MAX) {  // the list's first segment: its command buffer
+        R.submit_no = ++submit_seq;
+        ++st.submits;
         retire_completed();
         begin_record();
+        while (R.cur == UINT32_MAX) {  // every slot is recorded and waiting for the queue thread
+            lk.unlock();
+            std::this_thread::yield();
+            relock();
+            retire_completed();
+            begin_record();
+        }
+        R.copies.clear();
+        R.dyn.clear();
+        R.recopy.clear();
+        R.q_on = false;
+        R.pred_cur = -1;
+        L.run = Rec{};
+        L.run.cmd = R.cmd, L.run.ds = &R.dstate, L.run.parallel = true;  // (one ring chunk stream for the list)
     }
-    R.copies.clear();
-    R.dyn.clear();
-    R.recopy.clear();
-    R.q_on = false;
-    R.pred_cur = -1;
-    // uploads and new targets into the shared slot
+    // uploads and new targets into the shared slot, submitted ahead of every list
     tr = &up_rec;
     up_rec.lr = true;
     up_rec.submit_no = R.submit_no;
     begin_record();
     uint64_t lap0 = now_ns();
-    // (the list's GPU memory copies are applied at its submission: apply_memory_writes)
-    pre_pass(items.data(), items.size(), lk, relock);
+    pre_pass(items, count, lk, relock);
     lr_phase[0] += now_ns() - lap0;
     tr = &R;
-    // Resolve once per plain run after its actual targets have been bound.
-    for (const Draw* d : items) R.q_on |= d->kind == Draw::ZPass;
-    if (R.q_on) {
+    bool queries = false;
+    for (size_t i = 0; i < count; ++i) queries |= items[i]->kind == Draw::ZPass;
+    if (queries && !L.queries_reset) {  // (once per command buffer, outside a render pass)
         Sub& sb = subs[R.cur];
         if (!sb.qpool) {
             VkQueryPoolCreateInfo qci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
@@ -6511,17 +6518,20 @@ bool Renderer::record_list(const std::vector<Draw*>& items, uint32_t& handle) {
             qci.queryCount = kQueries;
             vkCreateQueryPool(ctx.device, &qci, nullptr, &sb.qpool);
         }
-        if (sb.qpool) vkCmdResetQueryPool(R.cmd, sb.qpool, 0, kQueries);
-        else R.q_on = false;
+        if (sb.qpool) {
+            end_pass();
+            vkCmdResetQueryPool(R.cmd, sb.qpool, 0, kQueries);
+            R.q_on = true;
+        }
+        L.queries_reset = true;
     }
-    Rec run_rec;  // (plain draws: one ring chunk stream for the whole list)
-    run_rec.cmd = R.cmd, run_rec.ds = &R.dstate, run_rec.parallel = true;
-    for (size_t i = 0; i < items.size(); ++i) {
+    Rec& run_rec = L.run;
+    for (size_t i = 0; i < count; ++i) {
         Draw* d = items[i];
         switch (d->kind) {
         case Draw::Clear: clear(*d); break;
         case Draw::CopyTarget: copy_target(*d); break;
-        case Draw::ZPass: zpass(d->index_addr); break;
+        case Draw::ZPass: if (R.q_on) zpass(d->index_addr); break;
         case Draw::PredOn: predicate(d->index_addr, d->count & 1); break;
         case Draw::PredOff: R.pred_cur = -1; break;
         case Draw::Dma: break;  // (applied at the list's submission: apply_memory_writes)
@@ -6534,7 +6544,7 @@ bool Renderer::record_list(const std::vector<Draw*>& items, uint32_t& handle) {
                 return (x->kind == Draw::Indexed || x->kind == Draw::Auto) && std::memcmp(x->color, d->color, sizeof d->color) == 0 &&
                        std::memcmp(x->depth, d->depth, sizeof d->depth) == 0;
             };
-            while (j < items.size() && plain(items[j])) ++j;
+            while (j < count && plain(items[j])) ++j;
             uint64_t lap = now_ns();
             Image* colors[8] = {};
             for (int k = 0; k < 5; ++k) colors[k] = color_target(d->color[k]);
@@ -6548,21 +6558,20 @@ bool Renderer::record_list(const std::vector<Draw*>& items, uint32_t& handle) {
             // A run that samples no attached target needs no snapshot, and only this list's own pass
             // state changes: decided without the lock from this thread's target lookups.
             lk.unlock();
-            if (!feedback_snapshots(items.data() + i, j - i, colors, depth, false, true)) {
+            if (!feedback_snapshots(items + i, j - i, colors, depth, false, true)) {
                 relock();
-                feedback_snapshots(items.data() + i, j - i, colors, depth);
+                feedback_snapshots(items + i, j - i, colors, depth);
                 ++lr_fb_locked;
                 lk.unlock();
             }
             lr_phase[2] += now_ns() - lap, lap = now_ns();
             ++lr_runs;
-            resolve_draw_resources(items.data() + i, j - i, &lk);
+            resolve_draw_resources(items + i, j - i, &lk);
             if (!lk.owns_lock()) relock();
             lr_phase[3] += now_ns() - lap, lap = now_ns();
             begin_pass(colors, depth);
             lr_phase[4] += now_ns() - lap;
-            // The early recorder shares Rec across attachment runs; the
-            // adjacent PSO fast path is valid only inside the current run.
+            // The adjacent PSO fast path is valid only inside the current run.
             run_rec.last_pipeline_draw=nullptr;
             run_rec.last_pipeline=nullptr;
             lk.unlock();
@@ -6575,10 +6584,25 @@ bool Renderer::record_list(const std::vector<Draw*>& items, uint32_t& handle) {
         }
         }
     }
-    uint64_t lap_end = now_ns();
-    par_draws += run_rec.draws;
+    return true;
+}
+
+bool Renderer::recording_end(ListRecording& L, uint32_t& handle) {
+    Recorder& R = L.R;
+    if (R.cur == UINT32_MAX) return false;  // (nothing was recorded)
+    Recorder* const prev_tr = tr;
+    tr = &R;
+    struct Restore { Recorder* p; ~Restore() { tr = p; } } restore{prev_tr};
+    const uint64_t t_start = now_ns();
+    std::lock_guard lk(m);
+    if (!L.passes.empty()) {
+        std::lock_guard pl(pass_stats_m);
+        for (uint64_t p : L.passes) ++pass_lists[p];
+        pass_draws += L.draws;
+    }
+    par_draws += L.run.draws;
     ++par_runs;
-    merge(run_rec);
+    merge(L.run);
     end_pass();
     R.pred_cur = -1;
     if (R.q_on) store_query_predicates();
@@ -6588,7 +6612,6 @@ bool Renderer::record_list(const std::vector<Draw*>& items, uint32_t& handle) {
     if (subs[R.cur].timepool)
         vkCmdWriteTimestamp2(R.cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, subs[R.cur].timepool, 1);
     vkEndCommandBuffer(R.cmd);
-    lr_phase[6] += now_ns() - lap_end;
     subs[R.cur].state = Sub::Recorded;
     subs[R.cur].copies.clear();
     subs[R.cur].dyn = std::move(R.dyn);
@@ -6598,7 +6621,19 @@ bool Renderer::record_list(const std::vector<Draw*>& items, uint32_t& handle) {
     for (const auto& c : R.copies) subs[R.cur].copies.push_back({c.kind, c.addr, c.size, c.hash});
     handle = R.cur;
     R.cur = UINT32_MAX, R.cmd = VK_NULL_HANDLE;
+    const uint64_t t = now_ns() - t_start;
+    lr_phase[6] += t, lr_ns += t;
+    ++lr_lists;
     return true;
+}
+
+// A list abandoned before its end (the engine began another on the context): its command buffer is
+// ended and its slot returned without being submitted.
+void Renderer::recording_abort(ListRecording& L) {
+    uint32_t h;
+    if (!recording_end(L, h)) return;
+    std::lock_guard lk(m);
+    discard_recorded(h);
 }
 
 // The recorded lists of one submission, after the shared upload slot.
@@ -7573,8 +7608,22 @@ static std::unique_lock<std::mutex> queue_lock() {
     g_queue_lock_wait_ns += now_ns() - t;
     return lk;
 }
-bool record_list(const std::vector<Draw*>& items, uint32_t& handle) {
-    return g && g->record_list(items, handle);
+ListRecording* recording_new() { return g ? reinterpret_cast<ListRecording*>(new Renderer::ListRecording) : nullptr; }
+bool recording_add(ListRecording* l, Draw* const* items, size_t n) {
+    return g && l && g->recording_add(*reinterpret_cast<Renderer::ListRecording*>(l), items, n);
+}
+bool recording_end(ListRecording* l, uint32_t& handle) {
+    if (!g || !l) return false;
+    auto* r = reinterpret_cast<Renderer::ListRecording*>(l);
+    const bool ok = g->recording_end(*r, handle);
+    delete r;
+    return ok;
+}
+void recording_abort(ListRecording* l) {
+    if (!g || !l) return;
+    auto* r = reinterpret_cast<Renderer::ListRecording*>(l);
+    g->recording_abort(*r);
+    delete r;
 }
 void apply_memory_writes(Draw* const* items, size_t count) {
     if (!g || !count) return;
