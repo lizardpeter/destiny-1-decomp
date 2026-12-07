@@ -189,8 +189,66 @@ In order:
 It matches the original on 20,000 bundles (`verify_investment_rewards.py`). The mutation check caught 17 of 19
 changes; the two survivors are in the item type's base-type path, which the original also never reaches (it tests
 `flags & 0x40` only after `flags & 0x78` was 0). Nested bundles have no depth limit or cycle check (B0206).
-Still to reconstruct before the backend can pay a bundle: the loot evaluation (`0027ab00`), the modifiers
-(`0027d430`), the pending grant queue (`002710b0`) and the unlock effects (`0027a330`).
+Still to reconstruct: the loot evaluation (`0027ab00`) and its selection and roll functions, the modifiers
+(`0027d430`), the pending grant queue (`002710b0`) and the unlock effects (`0027a330`). The loot counts are below.
+The 01.33 packages carry no bundle or loot tables at all (see "What the client packages lack").
+
+## Loot counts
+
+How many items a loot entry gives is decided by its count policy (`loot_count`, `0027b410`), with the character's
+roll state at character +0x4c98: a u32 seed, then one float accumulator per accumulated policy. Every draw advances
+the seed as `seed * 0x19660d + 0x3c6ef35f` (the Numerical Recipes LCG) and uses its upper 16 bits.
+
+The policy is a 0x28-byte row of the tag the investment root names at +0x408 (its array at +0x18; definitions slot
++0x200 returns the same tag's +8 array of references to those rows). The type of the tag the row's +4 names picks
+one of three families:
+
+| family | type global | what it does |
+|---|---|---|
+| accumulated | `0197e218` | `0027be50`: add the scale to the policy's accumulator, read the chance curve (+0x18, `01017850`) there, clamp it to [0, 1]; draw once (always); if the chance is positive and not below draw / 65535, pick a count from the weighted values (+8, a second draw). `0027bc30` puts the accumulator back to 0 after an entry gave items. |
+| weighted | `0197e220` | pick a count from the weighted values (+8) |
+| by rank | `0197e228` | `0027bf80`: only with a source item; its record rank (`00284960`), then the weighted values of the last rank row (+8, rows `{i32 min rank, values}`) it reaches |
+
+A weighted pick sums the i16 weights with 16-bit wrap and makes no draw when there are no values or the sum is not
+positive; otherwise bucket = (draw * sum) >> 16 and the first value whose running weight (16-bit) exceeds it, or
+the last. The accumulated family is a pity counter: the chance of a drop grows with the scale accumulated since
+the last one.
+
+All nine functions match the original (`verify_investment_loot.py`, 20,000 cases each, the lerp and curve in
+`engine/math/curve.cpp` included). The mutation check caught 27 of 34 changes; the seven survivors are
+equivalent (lerp operand order, the curve's `x - last >= 0` against `x >= last`, an early exit from the slot
+search over distinct rows, `slot < 0` against `slot == -1`, the chance's clamp to 0 and `>` against `>=` at the
+clamp to 1, a NaN-only comparison on a value that is never NaN). The slot search counts with an i8 and never ends
+with more than 127 policies (B0207).
+
+## What the client packages lack
+
+The 01.33 investment root (`80a58001`) has a handle of -1 at 13 offsets: +0x68, +0x78, +0x1c8, +0x218, +0x388,
++0x3a8, +0x3b8, +0x3c8, +0x3d8, +0x3e8, +0x3f8, +0x408, +0x418. Among them are every table the reward code above
+pays from:
+
+| root | accessor | what reads it |
+|---|---|---|
+| +0x3f8 | `+0x1f8` (`0025ec30`, null for -1), `+0x4b0` | reward bundles (0x98-byte rows): `002788c0` |
+| +0x3e8 | `+0x1f0` (`0025ebb0`), `+0x4b8` | loot tables: `0027ab00` |
+| +0x3d8 | `+0x208` (`0025eda0`) | loot selections: `0027b640` |
+| +0x3a8 | `+0x218` (`0025eea0`) | loot roll modifiers: `0027b910` |
+| +0x408 | `+0x200` (`0025ed20`), root `+0x408` | count policies: `0027b410`, `0027bd80` |
+
+The handoff reached the same conclusion from the other direction (§188, §322: 4,911 item-use descriptors name a
+loot selector and 765 a bundle, but no table holds what they name). The packaged client carries the code that
+executes bundles and rolls loot, faithfully reconstructed here, but not the data: in retail that ran with the
+server's own tables. So the backend can run these formulas exactly, but the client's packages cannot tell it what
+a bundle or a loot table contains. That is recorded as a blocker, not filled in:
+
+- **Blocker:** reward bundle, loot table, loot selection, roll modifier and count policy contents for 01.33. No
+  payout is invented in their place.
+- Candidate source to examine: the X360 internal alpha's packages (in R2), whose investment root may still carry
+  these tables. Anything taken from it is alpha data, recorded as such with every alpha-to-retail difference
+  found, not presented as retail.
+- What the client does carry and the backend can pay from today: progression grants on item-use descriptors
+  (1,232 rows), progression curves and policies, grant categories, and the activity-specific selectors the
+  handoff lists as present.
 
 ## A stat over the equipment
 

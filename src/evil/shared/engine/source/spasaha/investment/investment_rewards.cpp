@@ -54,7 +54,7 @@ D1_GAME_ABI void reward_apply_progression(void* context, void* cause, int32_t co
         if (after <= before) continue;
         uint8_t* profile = game_function<D1_GAME_ABI uint8_t*(void*)>(kContextProfile)(context);
         game_function<D1_GAME_ABI void(ProgressionRecord*, uint8_t*, uint64_t, void*, uint8_t*, void*, uint8_t*)>(
-            kTalentGridRecompute)(record, character + kCharacterTalentState, 0, context, profile + kProfileUnlockState,
+            kTalentGridRecompute)(record, character + kCharacterRollState, 0, context, profile + kProfileUnlockState,
                                   cause, item);
         uint8_t* slot = character + kCharacterInventory + row * 0x20;
         if (*reinterpret_cast<int16_t*>(slot) == -1) continue;

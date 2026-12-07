@@ -125,6 +125,7 @@ constexpr int kContextCharacter = 0x10;  // () -> active character object
 constexpr int kContextItem = 0x40;       // (u64 item id) -> item object or null
 constexpr uint64_t kProgressionApplyToRecord = 0x00275370;
 constexpr uint64_t kProgressionRankCap = 0x00274c10;
+constexpr uint64_t kProgressionRank = 0x00274e30;  // progression_record_rank
 constexpr uint64_t kProgressionPolicyApplies = 0x00274fd0;
 constexpr uint64_t kUnlockExpressionPresent = 0x0028eba0;   // (expression) -> bool
 constexpr uint64_t kUnlockExpressionEvaluate = 0x0028e530;  // (context, expression) -> bool

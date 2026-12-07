@@ -5,6 +5,7 @@
 #include <cstdint>
 
 #include "d1/image.h"
+#include "engine/tag/tag_handle.h"
 
 namespace d1::omaha {
 
@@ -39,19 +40,7 @@ constexpr uint64_t kCameraImpulsesPointer = 0x0273da50;
 constexpr int kImpulseDefinitionDuration = 0x08;
 constexpr int kImpulseDefinitionCurve = 0x18;
 
-// Tag data for a tag handle, through the tag table (*01a238a0: 0x40-byte pools, +0x10 base, +0x30 stride,
-// +0x34 header mask), as the engine resolves it inline.
-inline const uint8_t* tag_data(int32_t handle) {
-    const int32_t hi = handle >> 13;
-    const uint32_t pool = uint32_t(hi) & ((uint32_t(hi) >> 18) | 0x3ffu);
-    const uint8_t* table = *image_global<const uint8_t**>(0x01a238a0);
-    const uint8_t* rec = table + uint64_t(pool) * 0x40;
-    const uint8_t* base = *reinterpret_cast<const uint8_t* const*>(rec + 0x10);
-    const uint64_t mask = uint64_t(int64_t(*reinterpret_cast<const int32_t*>(rec + 0x34)));
-    const uint32_t off = uint32_t(handle & 0x1fff) * *reinterpret_cast<const uint32_t*>(rec + 0x30);
-    const uint64_t header = *reinterpret_cast<const uint64_t*>(base + off + 8);
-    return base + off - (mask & header);
-}
+using d1::tag_data;  // engine/tag/tag_handle.h
 
 // The sums of the active impulses for one tick (shared by the faithful 00900ad0 and its enhanced override).
 void camera_impulse_accumulate(float factor, float a[2], float b[2], bool& active);

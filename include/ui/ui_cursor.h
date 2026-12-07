@@ -8,6 +8,7 @@
 #include <cstdint>
 
 #include "d1/image.h"
+#include "engine/tag/tag_handle.h"
 
 namespace d1::ui {
 
@@ -40,17 +41,7 @@ struct UiCursorTuning {
 static_assert(offsetof(UiCursorTuning, slow_left) == 0x08);
 static_assert(offsetof(UiCursorTuning, damping) == 0x18);
 
-// Tag data for a tag handle (the engine's inline lookup through *01a238a0); null data stays null.
-inline const uint8_t* tag_data(int32_t handle) {
-    const int32_t hi = handle >> 13;
-    const uint32_t pool = uint32_t(hi) & ((uint32_t(hi) >> 18) | 0x3ffu);
-    const uint8_t* rec = *image_global<const uint8_t**>(0x01a238a0) + uint64_t(pool) * 0x40;
-    const uint8_t* base = *reinterpret_cast<const uint8_t* const*>(rec + 0x10);
-    const uint64_t mask = uint64_t(int64_t(*reinterpret_cast<const int32_t*>(rec + 0x34)));
-    const uint32_t off = uint32_t(handle & 0x1fff) * *reinterpret_cast<const uint32_t*>(rec + 0x30);
-    const uint64_t header = *reinterpret_cast<const uint64_t*>(base + off + 8);
-    return base + off - (mask & header);
-}
+using d1::tag_data;  // engine/tag/tag_handle.h
 
 // 00a7e060: one frame of the cursor: the velocity slowed by the tuning's curves, the moving state, then the
 // position moved by velocity x dt (dt at most 0.034 s) in screen pixels and kept in the area.
