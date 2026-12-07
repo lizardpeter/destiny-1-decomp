@@ -50,16 +50,13 @@ inferring barriers. What's left is replacing that layer, in this order. Each ite
 deletes; nothing is done until the deleted code is gone and the game has been run and measured
 ("Acceptance" below).
 
-1. **Blocker: Gnmx context reset in `device_frame_reset` (`007dcaf0`).** The override still calls
-   `00f8ede0`. Without the call, Earth patrol renders black once in the world (bisected: the build with
-   the call is lit). The call resets the constant update engine (`00f8be80`), resets the draw and
-   constant command-buffer cursors, zeroes context `+0xcb8` (0x180 bytes) and `+0xe38`, copies
-   `+0xc88`/`+0xc90`/`+0xc98`, and binds null VS/PS/CS. Something in d1-native still reads one of these.
-   Suspects: the constant-binding hook `s_set_cbs` (`00f8b500`, still replaced, reads constant engine
-   state at context `+0xc0`), and the arena mapping `ctx_of_cb`, which finds a context by command-buffer
-   cursor address. To find it: apply the pieces of `00f8ede0` one at a time natively until the black
-   frame comes back. Then make that state the native device layer's own and delete the call.
-   Deletes: the last Gnmx call from the device layer.
+1. **Done: the Gnmx context reset is gone from `device_frame_reset` (`007dcaf0`).** It was kept as a
+   blocker because a run without it ended on a black frame. Every Earth patrol run, with or without the
+   call and on the build before P0023 too, shows the same black stretch while the world loads (frames
+   about 11,400 to 16,200 at 640x360 on lavapipe) and is lit after it; the run without the call renders
+   the world lit from frame 17,400 on. The earlier run had simply ended inside that stretch. Nothing in
+   d1-native reads the console state `00f8ede0` resets, so the call is deleted. The device layer makes no
+   Gnmx call any more.
 2. **Draws recorded at the call** (step 3 proper). Each device context owns a Vulkan command buffer,
    begun by `cmdlist_begin` / `cmdlist_begin_inherit` and ended by `cmdlist_end`. `device_submit_queued`
    submits them in the engine's order (P0023 already attaches a native list to each engine
@@ -305,9 +302,8 @@ state) is deleted.
    cases per section): the device layer, draws, setters, the built-in passes (clears, copies,
    resolves, decompress, compute fill and copy, occlusion queries, flush and wait) and the frame
    begin and present. The overrides are in (P0025, P0026): none of those engine functions calls Gnm
-   any more, and the no-op table is deleted. One blocker is left: device_frame_reset still calls
-   Gnmx's context reset (`00f8ede0`), because without it Earth patrol renders black once in the
-   world and the state the renderer still takes from it is not found yet.
+   any more, and the no-op table is deleted. device_frame_reset no longer calls Gnmx's context
+   reset (`00f8ede0`) either (item 1 of "Renderer: remaining work").
    Deleted at the end: `capture`, `ng::Draw` records, `record_list`, `pre_pass`, `target_for`,
    the renderer lock on the draw path and the Gnm no-op table for the calls the overrides replace.
 4. **Synchronisation.** `gpu_flush_wait` (`007e03a0`), the waits after clears, copies and dispatches,
