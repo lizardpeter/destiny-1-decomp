@@ -4,13 +4,14 @@
     python3 -I tools/manifest/cdn.py list <world.sqlite> <asset.sqlite>            print the paths
     python3 -I tools/manifest/cdn.py mirror <world.sqlite> <asset.sqlite> <dest> [threads]
 
-The asset database (analysis/research/bungie-manifest/asset_sql_content_6fe4d7d9b58c335d4d484ab081e3ef36.content,
+The asset database (analysis/research/bungie-manifest/asset/asset_sql_content_6fe4d7d9b58c335d4d484ab081e3ef36.content,
 unpacked) names, per item, a gear file (.js) and the mobile geometry (.tgxm) and textures (.tgxm.bin); the world
-database names icons and images (.png, .jpg) under /common and /img. These are ~1.4 GB, too large for git:
+database names icons and images (.png, .jpg) under /common and /img. These are 1.66 GB, too large for git:
 `mirror` downloads them under <dest> with their Bungie.net paths, skips files it already has, checks each file
-whose name is 32 hex digits against its MD5 (Bungie names gear files by the MD5 of their content), and writes
+whose name is 32 hex digits against its MD5 (Bungie names gear files by the MD5 of their content; a name that is
+not its MD5 but has the shape of a version-4 UUID is kept unchecked), and writes
 <dest>/index.tsv (path, size, sha256, md5 of the name checked or not). Run it again to resume. Requests carry
-X-API-Key from BUNGIE_API_KEY when it is set. docs/bungie-manifest.md says where a copy is kept.
+X-API-Key from BUNGIE_API_KEY when it is set. The index of the mirror is analysis/bungie-manifest/cdn_index.tsv.
 """
 import concurrent.futures
 import hashlib
@@ -49,6 +50,9 @@ def paths(world, asset):
     return sorted(out)
 
 
+UUID4 = re.compile(r"[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}")
+
+
 def md5_name(path):
     stem = Path(path).name.split(".")[0]
     return stem if re.fullmatch(r"[0-9a-f]{32}", stem) else None
@@ -72,8 +76,10 @@ def get(path, dest):
     data = target.read_bytes()
     expect = md5_name(path)
     if expect and hashlib.md5(data).hexdigest() != expect:
-        target.unlink()
-        return path, None, "md5 does not match the name"
+        if not UUID4.fullmatch(expect):
+            target.unlink()
+            return path, None, "md5 does not match the name"
+        expect = None  # some vendor images are named by a random UUID (version 4, no dashes), not an MD5
     return path, (len(data), hashlib.sha256(data).hexdigest(), "md5" if expect else "-"), None
 
 

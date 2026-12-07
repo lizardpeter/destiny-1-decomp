@@ -8,7 +8,8 @@
 
 3. The committed archive (analysis/research/bungie-manifest/, sha256 in target.toml) is unpacked and extracted
    again, and every table must equal the committed one; an archive with one byte changed must be refused.
-   The crosscheck tables need the 01.33 packages and are checked only for their shape.
+   The mirror's index (cdn_index.tsv) must list exactly the files tools/manifest/cdn.py derives from the
+   committed world and asset databases. The crosscheck tables need the 01.33 packages and are checked only for their shape.
 """
 import csv
 import json
@@ -122,6 +123,8 @@ def test_committed():
         table = read(out / name)
         width = len(table[0])
         assert all(len(r) == width for r in table), name
+        if name == CDN_INDEX:
+            continue  # keyed by path, checked by test_cdn_index
         if name == "crosscheck.tsv":
             assert all(r[3] == r[4] == r[5] for r in table[1:]), table
             continue
@@ -148,6 +151,40 @@ def test_real():
             raise AssertionError("a changed archive was accepted")
 
 
+CDN_INDEX = "cdn_index.tsv"
+# Paths the databases name that Bungie.net no longer serves (HTTP 404 when the mirror was made).
+CDN_GONE = {"/img/destiny_content/sources/801000_sm.png"}
+
+
+def test_cdn_index():
+    """The mirror's index lists every path cdn.py derives from the committed databases (but the gone ones),
+    once, in order, each with a sha256, and an MD5 check only where the name is an MD5 and not a UUID."""
+    import re
+    import zipfile
+    import cdn
+    table = read(manifest.DEFAULT_OUT / CDN_INDEX)
+    assert table[0] == ["path", "size", "sha256", "verified"], table[0]
+    listed = [r[0] for r in table[1:]]
+    assert listed == sorted(set(listed)), "cdn_index.tsv: paths not sorted or not unique"
+    for path, size, digest, verified in table[1:]:
+        assert int(size) > 0 and re.fullmatch(r"[0-9a-f]{64}", digest), path
+        assert verified in ("md5", "-"), path
+        if verified == "md5":
+            assert cdn.md5_name(path), path
+        elif cdn.md5_name(path):
+            assert cdn.UUID4.fullmatch(cdn.md5_name(path)), f"{path}: MD5-shaped name left unchecked"
+    asset_zip = manifest.ROOT / "analysis/research/bungie-manifest/asset/asset_sql_content_6fe4d7d9b58c335d4d484ab081e3ef36.content"
+    with tempfile.TemporaryDirectory() as tmp:
+        world = manifest.unpack(Path(tmp) / "db")
+        with zipfile.ZipFile(asset_zip) as z:
+            [member] = z.namelist()
+            asset = Path(tmp) / "asset.sqlite"
+            asset.write_bytes(z.read(member))
+        expected = set(cdn.paths(world, asset))
+    assert CDN_GONE <= expected
+    assert set(listed) == expected - CDN_GONE, sorted(set(listed) ^ (expected - CDN_GONE))[:10]
+
+
 def test_research_copy():
     """Every file in analysis/research/bungie-manifest/ matches SHA256SUMS, and SHA256SUMS lists them all."""
     import hashlib
@@ -168,4 +205,5 @@ if __name__ == "__main__":
     test_synthetic()
     test_committed()
     test_real()
+    test_cdn_index()
     print("manifest: ok")

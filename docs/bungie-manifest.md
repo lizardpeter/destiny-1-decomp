@@ -81,10 +81,14 @@ Downloaded on 7 Dec 2026 in case the D1 API is taken down, kept as served in `an
 - `api/grimoire-definition.json` (grimoire themes, pages and cards with their text), `api/stats-definition.json`
   (the historical stat definitions) and `api/events.json` (empty: no special event was running).
 
-The files the gear and world databases name are ~1.4 GB, too large for git: `tools/manifest/cdn.py` lists
-them (25,328 paths: 4,646 gear files, 6,215 geometry files, 6,437 texture files, ~8,000 icons and images) and
-mirrors them, checking every file named by its MD5 (Bungie names gear files that way) and writing an index of
-size and sha256 per file.
+The files the gear and world databases name are 1.66 GB, too large for git: `tools/manifest/cdn.py` lists
+them (25,328 paths: 17,298 gear, geometry and texture files, 1,109 grimoire images, 6,541 icons and 380 other
+images) and mirrors them. It checks every file whose name is an MD5 against its content (Bungie names gear,
+geometry, texture and most image files that way; 23,684 files pass); 19 vendor images are named by a random
+UUID instead and are kept unchecked. `analysis/bungie-manifest/cdn_index.tsv` is the mirror's index: path, size,
+sha256 and whether the MD5 was checked, for the 25,327 files Bungie.net still served; the one it did not,
+`/img/destiny_content/sources/801000_sm.png`, answered 404. The test requires the index to list exactly the paths
+`cdn.py` derives from the committed databases. The files themselves are not in git.
 
 Not kept: post-game carnage reports (they still answer, but carry kills, deaths and scores of named players and
 no rewards), account and character endpoints (they need a player; none was fetched), and the vendor endpoint
