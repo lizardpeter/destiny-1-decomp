@@ -413,5 +413,4 @@ std::string disassemble(const Inst& in) {
     return s;
 }
 
-const char* decode_build_stamp() { return __DATE__ " " __TIME__; }
 }  // namespace d1::gcn

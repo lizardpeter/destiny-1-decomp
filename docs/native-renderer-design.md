@@ -380,8 +380,12 @@ hitches were texture uploads (for example 24 MiB in 52.8 ms in one frame).
   integer and scaled vertex inputs), with the code's own texture-slot mask, so a shader's first lookup in a new
   run already has the key it was saved under. A save appends one zstd frame (zstd 1.5.6, BSD, fetched at
   configure time); a frame cut short by a crash is dropped and the file rewritten. The file starts with the
-  translator's build id (compile times of `translate.cpp`, `spirv.cpp`, `gcn_decode.cpp`): another build's
-  file is translated again from scratch. `shader-cache-test` checks the record format and the fetch shader end.
+  translator's id: a SHA-256 of the translator's sources (`gcn.h`, `gcn_decode.cpp`, `spirv.h`, `spirv.cpp`,
+  `translate.h`, `translate.cpp`) and the compiler, made by CMakeLists.txt. A file with another id is
+  translated again from scratch; a new build whose translator is unchanged keeps the cache and the shader
+  precompile marker. (The id used to be those files' compile times, so every new build, a CI build above
+  all, started cold: test-61 retranslated about 18,000 shaders and built about 15,900 pipeline libraries
+  while the owner played, with in-world frame rates down to 2-26 fps.) `shader-cache-test` checks the record format and the fetch shader end.
 - **Fetch shaders are hashed by their instructions only.** The size field before a vertex shader's fetch shader
   counts whole allocation units; after its last instruction (`s_setpc_b64` back to the vertex shader) is padding
   the engine never writes, which differs from run to run (garbage in one run, zeros in the next). Hashing it
