@@ -46,6 +46,7 @@ Every file is exactly one of these. They never share a folder.
 |---|---|---|
 | **Generated** | `analysis/<build>/`, `STATUS.md` | Only the scripts in `tools/`. Never hand-edit. |
 | **Authored** | `src/`, `include/`, `enhanced/`, `native/`, `backend/`, `tests/`, `docs/`, `records/` | People and agents. |
+| **External research** | `analysis/research/` | Research handoffs kept verbatim. Never edit; replace with a newer version. See its README. |
 
 If a generated file is wrong, fix the script that wrote it and re-run. Don't patch the output.
 
@@ -54,6 +55,7 @@ If a generated file is wrong, fix the script that wrote it and re-run. Don't pat
 ```
 target.toml          builds (sha256 + R2 key of each original file), project id, Ghidra version
 STATUS.md            GENERATED progress table
+analysis/research/   EXTERNAL research handoffs, verbatim (README lists versions and what's missing)
 analysis/<build>/    GENERATED per build
   functions.tsv        every function: address, size, unwind length, name, bytes hash, decompile status
   imports.tsv          every imported symbol slot: NID, library, name
