@@ -1657,12 +1657,20 @@ void clear_current(uint64_t dev, List* list) {
 }
 
 std::atomic<uint64_t> g_pass_serial{0};
+std::atomic<uint64_t> g_draw_call_ns{0}, g_draw_calls{0}, g_segment_ns{0};  // (statistics: see DrawCallTimer)
+inline uint64_t mono_ns() {
+    return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
 void flush(List* l);
 void new_pass(uint64_t dev) {
     const int c = ctx_of_dev(dev);
     if (c < 0) return;
     // The draws made into the previous targets are recorded now, on this engine thread.
-    if (List* l = g_ctx[c].cur.load(std::memory_order_relaxed)) flush(l);
+    if (List* l = g_ctx[c].cur.load(std::memory_order_relaxed)) {
+        const uint64_t t0 = mono_ns();
+        flush(l);
+        g_segment_ns += mono_ns() - t0;
+    }
     g_ctx[c].pass.store(++g_pass_serial, std::memory_order_relaxed);
 }
 void add(int c, ng::Draw* d) {
@@ -2515,16 +2523,26 @@ void device_list_begin(uint64_t device) { nd::begin_list(device); }
 void device_list_inherit(uint64_t device, uint64_t saved) { nd::list_inherit(device, saved); }
 void device_list_close(uint64_t device, uint64_t record) { nd::list_close(device, record); }
 void device_list_new_pass(uint64_t device) { nd::new_pass(device); }
+// Engine-thread time spent in the draw calls (capturing each draw into its record) and in recording
+// segments at target bindings: what recording at the call replaces (statistics).
+struct DrawCallTimer {
+    uint64_t t0 = nd::mono_ns();
+    ~DrawCallTimer() { nd::g_draw_call_ns += nd::mono_ns() - t0, ++nd::g_draw_calls; }
+};
 void native_draw(uint64_t device, uint32_t prim, uint32_t count, uint32_t instances, uint64_t caller) {
+    DrawCallTimer t;
     r_draw(device, prim, count, instances, caller);
 }
 void native_draw_indexed(uint64_t device, uint32_t prim, int32_t first, uint32_t count, uint32_t instances, uint64_t caller) {
+    DrawCallTimer t;
     capture_indexed(device, prim, first, count, instances, caller);
 }
 void native_draw_quads(uint64_t device, uint32_t prim, uint32_t first, int32_t prims, uint64_t caller) {
+    DrawCallTimer t;
     r_draw_quads(device, prim, first, prims, caller);
 }
 void native_draw_inline(uint64_t device, uint32_t prim, int32_t prims, const void* data, int32_t stride, uint64_t caller) {
+    DrawCallTimer t;
     r_draw_inline(device, prim, prims, data, stride, caller);
 }
 void native_clear(uint64_t device, uint32_t mask) { r_clear(device, mask); }
@@ -2718,6 +2736,12 @@ void native_gfx_flip(void* addr, uint32_t width, uint32_t height) {
                 faults0 = faults;
                 ng::print_stats();
                 if (wt::g_log_faults) wt::print_census(), faultlog::print();
+                {
+                    const uint64_t calls = nd::g_draw_calls.exchange(0), ns = nd::g_draw_call_ns.exchange(0);
+                    log("nd: engine draw calls %.0f per frame, %.2f ms per frame capturing them (%.0f ns each); segments recorded at target bindings %.2f ms per frame",
+                        double(calls) / frames, double(ns) / 1e6 / frames, calls ? double(ns) / double(calls) : 0.0,
+                        double(nd::g_segment_ns.exchange(0)) / 1e6 / frames);
+                }
                 log("nd: texture updates announced at their source: %llu glyph cache uploads, %llu tiled surfaces",
                     (unsigned long long)resev::g_glyph_uploads.exchange(0), (unsigned long long)resev::g_tiled.exchange(0));
             }
