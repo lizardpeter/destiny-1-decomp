@@ -72,6 +72,21 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    `recording_end` in `native/gfx/nrender.cpp`). Earth patrol on lavapipe renders the same, with the
    same 174 passes per frame; engine-thread recording 76 ms per frame against 82. Next: one draw per
    segment, which needs the target and texture lookups to work without the renderer lock.
+   Where a list's recording time goes now (Earth patrol, lavapipe, ms per frame of engine-thread time,
+   80 in all, 10 of it waiting for the lock), and what replaces each part:
+   - draws 34 (no lock): `draw()` rebuilds pipeline keys, geometry and descriptors from each captured
+     record. Replaced by recording from the context's state, which the setters already keep (P0026):
+     only what changed since the last draw is bound.
+   - resolve 7, pre-pass 6 (both partly under the lock): texture views, first-use buffer uploads,
+     CPU-written textures and render-target images made at record fills. Engine textures and buffers
+     are owned natively already; what is left moves to the engine calls that create the memory
+     (record fill, dynamic-texture writes) so a draw only reads finished objects.
+   - feedback 6.6 (under the lock): copies of targets a draw samples while rendering into them. Goes
+     with step 4 (the engine's own decompress / unbind calls as barriers).
+   - texture views 3: the native table lookups, kept per thread.
+   - end 2: ending the list's command buffer and its readbacks under the lock; the slot bookkeeping
+     becomes per context.
+   The lock goes when none of these needs a shared table: then a draw is recorded at its call.
    Deletes: `capture`, `ng::Draw` records, the remaining replay, `pre_pass`,
    `resolve_draw_resources`, the draw batch tables, pass tags, the per-thread and shared lookup caches,
    and the renderer lock on the draw path.
