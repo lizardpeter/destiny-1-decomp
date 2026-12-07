@@ -36,7 +36,7 @@ ITEM_MAP = 0x80a5ffbe
 DEFINITION_CLASS = 0x80801806
 # The class-limited unlock flags an item's equip requirements name (research notes of the earlier repo; the test
 # checks every class this gives against the class Bungie's manifest gives the same item hash).
-CLASS_FLAGS = {"hunter": range(2488, 2493), "titan": range(2510, 2515), "warlock": range(2517, 2522)}
+CLASS_FLAGS = {"hunter": range(2488, 2494), "titan": range(2510, 2516), "warlock": range(2517, 2523)}
 COLUMNS = ["index", "hash", "definition", "slot", "level", "tier", "equipment_row", "exclusive", "required_flags",
            "class", "stats", "pattern", "base", "gear"]
 

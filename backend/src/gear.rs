@@ -12,7 +12,10 @@ use crate::invest::Value;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+/// A row of the item table. Not every column is read by the families yet (level, tier and class
+/// are there for the reward and import code to come).
 #[derive(Clone, Default)]
+#[allow(dead_code)]
 pub struct Item {
     pub index: i64,
     /// item hash (the map row; Bungie.net's itemHash)
@@ -74,7 +77,7 @@ fn parse_items(table: &str, manifest: &str) -> Vec<Item> {
             let index: i64 = r["index"].parse().expect("index");
             assert_eq!(index, i as i64, "items.tsv out of order");
             let hash: u32 = r["hash"].parse().expect("hash");
-            let equippable = opt(r["equipment_row"]).map_or(false, |row| row >= 0);
+            let equippable = opt(r["equipment_row"]).is_some_and(|row| row >= 0);
             let (name, ty) = names.get(&hash).cloned().unwrap_or_default();
             Item {
                 index,
@@ -94,183 +97,50 @@ fn parse_items(table: &str, manifest: &str) -> Vec<Item> {
         .collect()
 }
 
-fn by_name() -> &'static HashMap<String, Vec<usize>> {
-    static M: OnceLock<HashMap<String, Vec<usize>>> = OnceLock::new();
-    M.get_or_init(|| {
-        let mut m: HashMap<String, Vec<usize>> = HashMap::new();
-        for (i, it) in items().iter().enumerate() {
-            if let Some(n) = &it.name {
-                m.entry(n.to_lowercase()).or_default().push(i);
-            }
-        }
-        m
-    })
+/// The item table row of an item hash.
+pub fn by_hash(hash: u32) -> Option<&'static Item> {
+    static M: OnceLock<HashMap<u32, usize>> = OnceLock::new();
+    let m = M.get_or_init(|| items().iter().enumerate().map(|(i, it)| (it.hash, i)).collect());
+    m.get(&hash).map(|&i| &items()[i])
 }
 
-/// The item index for a name (first match, preferring one equippable by `class`).
-pub fn find(name: &str, class: Option<&str>) -> Option<i64> {
-    let rows = by_name().get(&name.trim().to_lowercase())?;
-    let pick = rows
-        .iter()
-        .find(|&&i| items()[i].slot.is_some() && (class.is_none() || items()[i].class.is_none() || items()[i].class.as_deref() == class))
-        .or_else(|| rows.first())?;
-    Some(items()[*pick].index)
+/// The subclass a new character of a class starts with: Striker, Gunslinger, Voidwalker (by
+/// class value 0, 1, 2). The item data cannot single them out (the Taken King subclasses also
+/// require only the class flag; the second subclasses add flag 2480), so they are named here:
+/// each class began Destiny in this subclass. What else the original servers granted at creation
+/// is server data the client does not hold; everything else comes from play
+/// (docs/backend-accounts.md).
+pub const STARTING_SUBCLASSES: [u32; 3] = [2455559914, 1716862031, 3828867689];
+
+pub fn starting_subclass(class: i64) -> u32 {
+    STARTING_SUBCLASSES[class.clamp(0, 2) as usize]
 }
 
-/// Class name for the character creation's class value (0x808017FC member 2).
-pub fn class_name(class: i64) -> &'static str {
-    match class {
-        0 => "titan",
-        1 => "hunter",
-        _ => "warlock",
-    }
+/// The equipped items of a character, with their table rows (items whose hash the table
+/// does not know are skipped).
+fn equipped(items: &[crate::account::Item]) -> impl Iterator<Item = (&crate::account::Item, &'static Item)> {
+    items.iter().filter(|i| i.equipped).filter_map(|i| by_hash(i.hash).map(|row| (i, row)))
 }
 
-/// The default kit per class, by item name.
-fn default_kit(class: &str) -> Vec<&'static str> {
-    let mut kit = vec![
-        match class {
-            "titan" => "Striker",
-            "hunter" => "Gunslinger",
-            _ => "Voidwalker",
-        },
-        "Fatebringer",
-        "Praedyth's Revenge",
-        "Gjallarhorn",
-    ];
-    // one exotic armor piece (the game allows one), the rest the Iron Banner set
-    kit.extend(match class {
-        "titan" => ["Helm of Saint-14", "Days of Iron Gauntlets", "Days of Iron Cuirass", "Days of Iron Greaves"],
-        "hunter" => ["Celestial Nighthawk", "Days of Iron Grips", "Days of Iron Hauberk", "Days of Iron Boots"],
-        _ => ["Obsidian Mind", "Days of Iron Gloves", "Days of Iron Raiment", "Days of Iron Steps"],
-    });
-    kit
-}
-
-/// Item indices to equip: D1B_LOADOUT=<name>;<name>;... overrides the default kit (names as in
-/// Bungie's manifest); slots the list leaves empty (class item, ghost, ship, sparrow, emblem,
-/// shader) are filled with the first legendary of that slot for the class.
-pub fn loadout(class: i64) -> Vec<i64> {
-    let class = class_name(class);
-    let names: Vec<String> = match std::env::var("D1B_LOADOUT") {
-        Ok(v) if !v.trim().is_empty() => v.split(';').map(|s| s.to_string()).collect(),
-        _ => default_kit(class).into_iter().map(String::from).collect(),
-    };
-    let mut out: Vec<i64> = Vec::new();
-    let mut slots: Vec<u8> = Vec::new();
-    for n in &names {
-        match find(n, Some(class)) {
-            Some(i) => {
-                let it = &items()[i as usize];
-                // one item per slot: a later name replaces an earlier one
-                if let Some(s) = it.slot {
-                    if let Some(p) = slots.iter().position(|&x| x == s) {
-                        out[p] = i;
-                        continue;
-                    }
-                    slots.push(s);
-                } else {
-                    slots.push(0);
-                }
-                out.push(i);
-            }
-            None => tracing::warn!("gear: no item named {n:?}"),
-        }
-    }
-    // the sparrow (13) used to crash on summoning (0x7420F0) when items had no instances;
-    // D1B_NO_SPARROW=1 leaves it out again
-    let no_sparrow = std::env::var("D1B_NO_SPARROW").map(|v| v == "1").unwrap_or(false);
-    for s in [6u8, 2, 3, 4, 7, 8, 9, 10, 11, 14, 12, 13, 25, 27] {
-        if s == 13 && no_sparrow {
-            continue;
-        }
-        if slots.contains(&s) {
-            continue;
-        }
-        let fill = items()
-            .iter()
-            .filter(|it| it.slot == Some(s) && (it.class.is_none() || it.class.as_deref() == Some(class)))
-            .max_by_key(|it| (it.tier.unwrap_or(0).min(4), std::cmp::Reverse(it.index)));
-        if let Some(it) = fill {
-            out.push(it.index);
-            slots.push(s);
-        }
-    }
-    out.truncate(20);
-    out
-}
-
-/// Unequipped items carried in the character's buckets (the inventory screen and the
-/// character screen's slot pickers): D1B_BACKPACK=<name>;<name>;... or a default set of
-/// exotic weapons. Instance ids continue after the equipped ones (backpack_id).
-pub fn backpack(class: i64) -> Vec<i64> {
-    let class = class_name(class);
-    let names: Vec<String> = match std::env::var("D1B_BACKPACK") {
-        Ok(v) => v.split(';').map(|s| s.to_string()).filter(|s| !s.trim().is_empty()).collect(),
-        _ => [
-            "Thorn", "The Last Word", "Red Death", "Hawkmoon", "Ice Breaker", "Plan C", "Black Hammer",
-            "Truth", "Thunderlord", "Super Good Advice",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect(),
-    };
-    names
-        .iter()
-        .filter_map(|n| {
-            let i = find(n, Some(class));
-            if i.is_none() {
-                tracing::warn!("gear: no item named {n:?}");
-            }
-            i
-        })
-        .collect()
-}
-
-/// Instance id of the character's k-th backpack item.
-pub fn backpack_id(character: i64, k: usize) -> i64 {
-    item_id(character, 0x100 + k)
-}
-
-/// Item objects for the backpack (same layout as item_values).
-pub fn backpack_values(character: i64, items: &[i64]) -> Vec<(i64, Value)> {
-    item_values(character, items)
-        .into_iter()
-        .enumerate()
-        .map(|(k, (_, v))| {
-            let id = backpack_id(character, k);
-            let v = match v {
-                Value::Struct(mut m) => {
-                    m[0] = Some(Value::Int(id));
-                    Value::Struct(m)
-                }
-                v => v,
-            };
-            (id, v)
-        })
-        .collect()
-}
-
-/// A loadout value (0x80801855) with these items equipped, in equipment slot order; each
-/// entry names its inventory item (item_id, item_values).
-pub fn loadout_value(character: i64, items: &[i64]) -> Value {
+/// A loadout value (0x80801855) with the character's equipped items, in equipment slot order;
+/// each entry names its inventory item by instance id (item_values).
+pub fn loadout_value(items: &[crate::account::Item]) -> Value {
     use Value::*;
     // entry p is equipment slot p (EQUIPMENT_SLOTS): the player configuration (0x912240)
     // reads the subclass, weapons, ... at fixed entries
-    let mut slot: Vec<(i64, i64)> = vec![(0, -1); 20];
-    for (k, &index) in items.iter().enumerate() {
-        if let Some(code) = crate::gear::items().get(index as usize).and_then(|it| it.slot) {
-            if let Some(p) = EQUIPMENT_SLOTS.iter().position(|&s| s == code) {
-                slot[p] = (item_id(character, k), index);
-            }
+    let mut slot: Vec<Option<(i64, &Item)>> = vec![None; 20];
+    for (inst, row) in equipped(items) {
+        if let Some(p) = row.slot.and_then(|code| EQUIPMENT_SLOTS.iter().position(|&s| s == code)) {
+            slot[p] = Some((inst.id, row));
         }
     }
     let entries: Vec<Option<Value>> = slot
         .into_iter()
         // {i64 instance, i16 item index @8, i16 weapon sandbox pattern index @0xA (0x910C60 takes
         // the weapon's gear from the 0x54C7F0 pattern table; 0 elsewhere), i16 base gear @0xC}
-        .map(|(id, index)| {
-            let item = crate::gear::items().get(index.max(0) as usize).filter(|_| index >= 0);
+        .map(|e| {
+            let (id, index) = e.map_or((0, -1), |(id, it)| (id, it.index));
+            let item = e.map(|(_, it)| it);
             let pattern = item.and_then(|it| it.pattern).unwrap_or(0);
             // member 3 (@0xC): the item's base gear index (0x54C5B0 table: the definition
             // arrangement's base). 0x54DFF0 resolves its parts (weapon / armor models) from it into
@@ -296,12 +166,7 @@ pub fn loadout_value(character: i64, items: &[i64]) -> Value {
     // numbers (magazine, reserve ammo, ...). Traced with D1_TRACE_GEAR: the weapon configs'
     // stat slots carry these values. Member 12 (+0x808) is another list, left empty.
     for (member, code) in [(13usize, 2u8), (14, 3), (15, 4)] {
-        let stats = items
-            .iter()
-            .filter_map(|&i| crate::gear::items().get(i as usize))
-            .find(|it| it.slot == Some(code))
-            .map(|it| it.stats.clone())
-            .unwrap_or_default();
+        let stats = equipped(items).map(|(_, row)| row).find(|it| it.slot == Some(code)).map(|it| it.stats.clone()).unwrap_or_default();
         let mut list: Vec<Option<Value>> = stats
             .iter()
             .take(16)
@@ -318,54 +183,55 @@ pub fn loadout_value(character: i64, items: &[i64]) -> Value {
 /// loadout entry's item through its instance id (0x56DC00).
 pub const TYPE_ITEM: &str = "0x80801732";
 
-/// Instance id of the character's k-th equipped item.
-pub fn item_id(character: i64, k: usize) -> i64 {
-    character.wrapping_add(0x1_0000 + k as i64)
-}
+/// Location (member 1.1) of a character's items. Research: 1 is what the game accepts for
+/// equipped and carried items alike; the other values are not known yet.
+const LOCATION_CHARACTER: i64 = 1;
 
-/// The item objects for a character's equipped items (instance ids from item_id). Location:
-/// D1B_ITEM_LOCATION (research; default 1).
-pub fn item_values(character: i64, items: &[i64]) -> Vec<(i64, Value)> {
+/// The item objects for a character's items.
+pub fn item_values(character: i64, items: &[crate::account::Item]) -> Vec<(i64, Value)> {
     use Value::*;
-    let location = std::env::var("D1B_ITEM_LOCATION").ok().and_then(|v| v.parse().ok()).unwrap_or(1i64);
     items
         .iter()
-        .enumerate()
-        .map(|(k, &index)| {
-            let id = item_id(character, k);
+        .filter_map(|inst| by_hash(inst.hash).map(|row| (inst, row)))
+        .map(|(inst, row)| {
             let mut m = vec![None; 8];
-            m[0] = Some(Int(id));
-            m[1] = Some(Struct(vec![Some(Int(character)), Some(Int(location))]));
-            m[2] = Some(Struct(vec![Some(Int(1)), Some(Int(0)), Some(Int(0))]));
-            m[3] = Some(Int(index));
+            m[0] = Some(Int(inst.id));
+            m[1] = Some(Struct(vec![Some(Int(character)), Some(Int(LOCATION_CHARACTER))]));
+            m[2] = Some(Struct(vec![Some(Int(inst.quantity as i64)), Some(Int(0)), Some(Int(0))]));
+            m[3] = Some(Int(row.index));
             // member 5 (@0x38, 0x80801846) instance data, member 0 the primary stat
             // 0x8080176B {i32 stat index, i32 value, i32 max, i16} (research: the character's
             // Light is the average of the equipped items' primary stats; attack is stat 11 on
             // weapons, defense stat 1 on armour: the definition's first stat, valued 0 there)
-            if let Some((stat, value)) = primary_stat(index) {
-                m[5] = Some(Struct(vec![Some(Struct(vec![Some(Int(stat)), Some(Int(value)), Some(Int(value))]))]));
+            if let (Some(stat), Some(value)) = (primary_stat(row), inst.primary) {
+                let v = value as i64;
+                m[5] = Some(Struct(vec![Some(Struct(vec![Some(Int(stat)), Some(Int(v)), Some(Int(v))]))]));
             }
-            (id, Struct(m))
+            (inst.id, Struct(m))
         })
         .collect()
 }
 
-/// An item's primary stat: (stat index, value). D1B_ITEM_LIGHT (default 400) for weapons and
-/// armour; none for other items.
-fn primary_stat(index: i64) -> Option<(i64, i64)> {
-    let it = items().get(index.max(0) as usize)?;
-    let light = std::env::var("D1B_ITEM_LIGHT").ok().and_then(|v| v.parse().ok()).unwrap_or(400i64);
-    let stat = match it.stats.first() {
-        Some([k, _]) => *k,
-        None => match it.slot? {
-            2..=4 => 11,
-            7..=11 | 14 | 36 => 1,
-            _ => return None,
-        },
-    };
+/// The stat an item's primary value is for: the definition's first stat, for weapons and armour.
+fn primary_stat(it: &Item) -> Option<i64> {
     match it.slot? {
-        2..=4 | 7..=11 | 14 | 36 => Some((stat, light)),
+        2..=4 | 7..=11 | 14 | 36 => Some(match it.stats.first() {
+            Some([k, _]) => *k,
+            None if (2..=4).contains(&it.slot?) => 11,
+            None => 1,
+        }),
         _ => None,
+    }
+}
+
+/// The character's Light as the game computes it (0x265C50: the average of the equipped items'
+/// primary stats; 0 with none).
+pub fn light(items: &[crate::account::Item]) -> i64 {
+    let values: Vec<i64> = equipped(items).filter(|(_, row)| primary_stat(row).is_some()).filter_map(|(i, _)| i.primary).map(i64::from).collect();
+    if values.is_empty() {
+        0
+    } else {
+        values.iter().sum::<i64>() / values.len() as i64
     }
 }
 
@@ -377,14 +243,12 @@ pub const EQUIPMENT_SLOTS: [u8; 17] = [6, 7, 8, 9, 10, 11, 2, 3, 4, 12, 13, 14, 
 /// The active character's equipped item ids (0x80801714 member 5 at +0x2B80, 0x808045DA:
 /// 20 x i64 in equipment slot order; iterated by c_investment_character_equipment_const_iterator
 /// 0x269230, which resolves each id to its inventory item).
-pub fn equipment_value(character: i64, items: &[i64]) -> Value {
+pub fn equipment_value(items: &[crate::account::Item]) -> Value {
     use Value::*;
     let mut ids = vec![0i64; 20];
-    for (k, &index) in items.iter().enumerate() {
-        if let Some(code) = crate::gear::items().get(index as usize).and_then(|it| it.slot) {
-            if let Some(p) = EQUIPMENT_SLOTS.iter().position(|&s| s == code) {
-                ids[p] = item_id(character, k);
-            }
+    for (inst, row) in equipped(items) {
+        if let Some(p) = row.slot.and_then(|code| EQUIPMENT_SLOTS.iter().position(|&s| s == code)) {
+            ids[p] = inst.id;
         }
     }
     Array(ids.into_iter().map(|i| Some(Int(i))).collect())
@@ -397,17 +261,14 @@ pub fn equipment_value(character: i64, items: &[i64]) -> Value {
 /// (0x5551A0 with the definition's +0x58 index), checking equipped ones against the
 /// equipment (0x269750). Without it the in-world weapons, the ship and the item slots have
 /// nothing loaded. The three i32 are not known yet and are left out.
-pub fn inventory_value(character: i64, equipped: &[i64], backpack: &[i64]) -> Value {
+pub fn inventory_value(items: &[crate::account::Item]) -> Value {
     use Value::*;
-    let mut entries: Vec<Option<Value>> = Vec::new();
-    for (k, &index) in equipped.iter().enumerate() {
-        entries.push(Some(Struct(vec![Some(Int(index)), Some(Int(item_id(character, k)))])));
-    }
-    for (k, &index) in backpack.iter().enumerate() {
-        entries.push(Some(Struct(vec![Some(Int(index)), Some(Int(backpack_id(character, k)))])));
-    }
-    let n = entries.len() as i64;
-    Struct(vec![Some(Int(n)), Some(Array(entries))])
+    let entries: Vec<Option<Value>> = items
+        .iter()
+        .filter_map(|inst| by_hash(inst.hash).map(|row| Some(Struct(vec![Some(Int(row.index)), Some(Int(inst.id))]))))
+        .take(340)
+        .collect();
+    Struct(vec![Some(Int(entries.len() as i64)), Some(Array(entries))])
 }
 
 

@@ -497,18 +497,67 @@ pub const TYPE_CHARACTER_SUMMARY: &str = "0x80801954";
 
 pub const TYPE_CREATE_REQUEST: &str = "0x80801860";
 
-/// Characters on the account. D1B_TEST_CHARACTER=1 adds a default one when there is none
-/// (headless tests, which cannot drive the creation screens).
+/// Characters on the account. D1B_TEST_CHARACTER=1 creates one when there is none (headless
+/// tests, which cannot drive the creation screens), as the creation screens would. A character
+/// stored before the backend kept items, records and flags (all three empty) is given what a
+/// new character starts with.
 pub fn characters() -> Vec<crate::account::Character> {
-    let mut list = crate::account::characters();
+    let list = crate::account::characters();
     if list.is_empty() && std::env::var("D1B_TEST_CHARACTER").map(|v| v != "0").unwrap_or(false) {
-        // stored like a created one, so its client state persists
-        let ch = crate::account::Character { id: first_character_id(), creation: TEST_CHARACTER_CREATION.into(), client_state: None };
-        crate::account::with(|a| a.characters.push(ch.clone()));
-        list.push(ch);
+        new_character(TEST_CHARACTER_CREATION.into());
+        return crate::account::characters();
+    }
+    if list.iter().any(|c| c.items.is_empty() && c.records.is_empty() && c.flags.is_empty()) {
+        let offset = crate::account::id_offset();
+        crate::account::with(|a| {
+            for i in 0..a.characters.len() {
+                let c = &a.characters[i];
+                if c.items.is_empty() && c.records.is_empty() && c.flags.is_empty() {
+                    starting_state(a, offset, i);
+                }
+            }
+        });
+        return crate::account::characters();
     }
     list
 }
+
+/// Store a new character from its creation request (hex of 0x80801860); returns its id.
+fn new_character(creation: String) -> i64 {
+    let first = first_character_id();
+    let offset = crate::account::id_offset();
+    crate::account::with(|a| {
+        let id = first + a.characters.len() as i64;
+        a.characters.push(crate::account::Character {
+            id,
+            creation,
+            client_state: None,
+            items: vec![],
+            records: vec![],
+            flags: Default::default(),
+        });
+        starting_state(a, offset, a.characters.len() - 1);
+        id
+    })
+}
+
+/// What a new character starts with: its class's starting subclass, equipped
+/// (gear::starting_subclass), a level record at 0 (level 1: the level progression's first step
+/// costs nothing) and flag 2838 true (a new character: the prologue holds it; it also gates
+/// joining, 0x546F20).
+fn starting_state(a: &mut crate::account::Account, offset: i64, index: usize) {
+    let class = creation_class(&a.characters[index].creation);
+    let mut subclass = crate::account::new_item(a, offset, crate::gear::starting_subclass(class));
+    subclass.equipped = true;
+    let level = crate::progression::definitions().level_progression;
+    let ch = &mut a.characters[index];
+    ch.items.push(subclass);
+    ch.records.push(crate::progression::Record { total: 0, accumulator_a: 0, accumulator_b: 0, progression: level });
+    ch.flags.insert(NEW_CHARACTER_FLAG, 2);
+}
+
+/// Master flag 2838 (character slot 673): true for a character that has not finished the prologue.
+const NEW_CHARACTER_FLAG: i32 = 2838;
 /// The test character's creation request: one made on the creation screens (race, gender,
 /// class and appearance). An empty request leaves the player's configuration unset (player
 /// +0x850 race/gender/class 0xFF, +0x1660 -1), and such a player never gets a unit: the
@@ -652,9 +701,9 @@ fn flag_slot(flag: i64) -> Option<FlagSlot> {
 }
 
 /// Write this account's flag settings that have a storage slot of the kind `pick` selects.
-fn set_slots(flags: &mut Value, pick: impl Fn(FlagSlot) -> Option<usize>) {
+fn set_slots(flags: &mut Value, ch: Option<&crate::account::Character>, pick: impl Fn(FlagSlot) -> Option<usize>) {
     if let Value::Array(a) = flags {
-        for (f, state) in flag_settings() {
+        for (f, state) in flag_settings(ch) {
             if let Some(i) = flag_slot(f).and_then(&pick).filter(|&i| i < a.len()) {
                 a[i] = Some(Value::Int(state));
             }
@@ -663,17 +712,19 @@ fn set_slots(flags: &mut Value, pick: impl Fn(FlagSlot) -> Option<usize>) {
 }
 
 /// The override lists (profile: at most 64): the settings of flags with no storage slot.
-fn profile_flag_overrides() -> Vec<(i64, i64)> {
-    let mut ov: Vec<(i64, i64)> = flag_settings().into_iter().filter(|&(f, _)| flag_slot(f).is_none()).collect();
+fn profile_flag_overrides(ch: Option<&crate::account::Character>) -> Vec<(i64, i64)> {
+    let mut ov: Vec<(i64, i64)> = flag_settings(ch).into_iter().filter(|&(f, _)| flag_slot(f).is_none()).collect();
     ov.truncate(64);
     ov
 }
 
-/// Flag settings for this account (state 1 false / 2 true): the fixed overrides; a new
-/// character has 2838 true (with 836 false the prologue starts); with D1B_PROLOGUE_DONE=1
-/// 836 true, 2838 false and the veteran flags true; then D1B_FLAGS_TRUE / D1B_FLAGS_FALSE
-/// (comma-separated master flag indices, research).
-fn flag_settings() -> Vec<(i64, i64)> {
+/// Flag settings for this account and character (state 1 false / 2 true): the fixed overrides,
+/// then the flags stored for the account and for the character (a new character has 2838 true:
+/// with 836 false the prologue starts); with D1B_PROLOGUE_DONE=1 836 true, 2838 false and the
+/// veteran flags true; then D1B_FLAGS_TRUE / D1B_FLAGS_FALSE (comma-separated master flag
+/// indices, research).
+fn flag_settings(ch: Option<&crate::account::Character>) -> Vec<(i64, i64)> {
+    let account: Vec<(i32, i64)> = crate::account::with(|a| a.flags.iter().map(|(&f, &v)| (f, v)).collect());
     let env_on = |k: &str| std::env::var(k).is_ok_and(|v| v == "1");
     let list = |k: &str| -> Vec<i64> {
         std::env::var(k).unwrap_or_default().split(',').filter_map(|t| t.trim().parse().ok()).collect()
@@ -683,7 +734,9 @@ fn flag_settings() -> Vec<(i64, i64)> {
         Some(e) => e.1 = state,
         None => ov.push((flag, state)),
     };
-    set(2838, 2);
+    for (f, state) in account.into_iter().chain(ch.into_iter().flat_map(|c| c.flags.iter().map(|(&f, &v)| (f, v)))) {
+        set(f as i64, state);
+    }
     // content ownership (account flags the server derives from purchased offers; the world
     // transition's purchase prerequisites 0x5505C0 test them, e.g. Moon missions need 2668):
     // everything is owned unless D1B_OWN_ALL=0
@@ -727,10 +780,14 @@ fn character_head(ch: &crate::account::Character) -> Value {
     Struct(vec![Some(Int(ch.id)), Some(rgc.unwrap_or(Struct(vec![Some(Int(0)), Some(Int(0)), Some(Int(0))]))), look])
 }
 
-/// The character's class value (creation {race, gender, class} member 2).
-fn character_class(ch: &crate::account::Character) -> i64 {
-    match creation(ch).0 {
-        Some(Value::Struct(f)) => f.get(2).cloned().flatten().map(|v| v.int()).unwrap_or(0),
+/// The class value of a creation request (hex; its {race, gender, class} member 2).
+fn creation_class(creation: &str) -> i64 {
+    let bytes = unhex(creation);
+    match decode(&mut BitReader::new(&bytes), TYPE_CREATE_REQUEST) {
+        Value::Struct(f) => match f.first().cloned().flatten() {
+            Some(Value::Struct(rgc)) => rgc.get(2).cloned().flatten().map(|v| v.int()).unwrap_or(0),
+            _ => 0,
+        },
         _ => 0,
     }
 }
@@ -742,71 +799,38 @@ fn character_with_loadout(ch: &crate::account::Character, at: usize) -> Value {
         Value::Struct(f) => f,
         v => return v,
     };
-    let class = character_class(ch);
-    let items = crate::gear::loadout(class);
-    tracing::info!(
-        "gear: character {} ({}) equips {:?}",
-        ch.id,
-        crate::gear::class_name(class),
-        items.iter().map(|&i| crate::gear::items()[i as usize].name.clone().unwrap_or_default()).collect::<Vec<_>>()
-    );
     f.resize(at + 2, None);
-    f[at] = Some(crate::gear::loadout_value(ch.id, &items));
-    // next member: 0x80801923 {f32, i32, i16}, read as {progress, level, light} (research)
-    f[at + 1] = Some(level_value());
+    f[at] = Some(crate::gear::loadout_value(&ch.items));
+    // next member: 0x80801923 {f32 progress, i32 grimoire, i16}
+    f[at + 1] = Some(level_value(ch));
     Value::Struct(f)
 }
 
-/// Character level and light for test characters: D1B_LEVEL (default 40) and D1B_LIGHT
-/// (default 400).
-fn level() -> (i64, i64) {
-    let get = |k: &str, d: i64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
-    (get("D1B_LEVEL", 40), get("D1B_LIGHT", 400))
-}
-
-/// The character level progression (definitions globals +0x166) and its steps' xp (01.33
-/// data, read with D1_TRACE_LEVEL): level n needs the sum of the first n steps.
-const LEVEL_PROGRESSION: i64 = 117;
-const LEVEL_STEPS: [i64; 40] = [
-    0, 900, 4100, 5000, 6000, 7000, 8000, 9000, 9000, 9000, 9000, 9000, 9000, 9000, 9000, 9000, 9000, 9000, 9000, 9000,
-    9000, 9000, 9000, 9000, 9000, 9000, 9000, 9000, 9000, 9000, 9000, 9000, 9000, 9000, 9000, 9000, 9000, 10000, 15000, 20000,
-];
-fn level_xp(level: i64) -> i64 {
-    LEVEL_STEPS.iter().take(level.clamp(0, 40) as usize).sum()
+/// The character's level (the level progression's record walked through its steps, 0x274AF0)
+/// and the progress towards the next level (0..1).
+fn level(ch: &crate::account::Character) -> (i64, f32) {
+    let defs = crate::progression::definitions();
+    let Some(r) = ch.records.iter().find(|r| r.progression == defs.level_progression) else { return (0, 0.0) };
+    let (done, left, next, _) = crate::progression::walk_steps(defs.progression(r.progression), r.total);
+    let progress = if next > 0 { left as f32 / next as f32 } else { 0.0 };
+    (done.max(0) as i64, progress)
 }
 
 /// 0x80801923 {f32, i32, i16} (summary member 5, peer character member 4, active character
 /// member 17 +8): the nameplate's progress bar towards the next level (0..1), the grimoire
 /// score (the stacked-cards number under the level on the character screen: 0x266520 sums
 /// the scores of the unlocked grimoire cards) and an index the game sets itself (-1 none).
-/// Checked on screen with D1B_LEVEL_VALUE=0.5,123,7: half a bar, grimoire 123.
-fn level_value() -> Value {
+fn level_value(ch: &crate::account::Character) -> Value {
     use Value::*;
-    if let Ok(v) = std::env::var("D1B_LEVEL_VALUE") {
-        let p: Vec<&str> = v.split(',').collect();
-        if p.len() == 3 {
-            return Struct(vec![
-                Some(Float(p[0].parse().unwrap_or(0.0))),
-                Some(Int(p[1].parse().unwrap_or(0))),
-                Some(Int(p[2].parse().unwrap_or(-1))),
-            ]);
-        }
-    }
-    let grimoire = std::env::var("D1B_GRIMOIRE").ok().and_then(|v| v.parse().ok()).unwrap_or(0i64);
-    Struct(vec![Some(Float(0.0)), Some(Int(grimoire)), Some(Int(-1))])
+    let grimoire = crate::account::with(|a| a.grimoire) as i64;
+    Struct(vec![Some(Float(level(ch).1)), Some(Int(grimoire)), Some(Int(-1))])
 }
 
 /// Character creation (0x1F5): store it and return its id.
 pub fn create_character(req: &Request) -> i64 {
     let mut w = BitWriter::default();
     encode(&mut w, TYPE_CREATE_REQUEST, req.body.as_ref().unwrap_or(&Value::Struct(vec![])));
-    let creation = hex(&w.finish());
-    let first = first_character_id();
-    crate::account::with(|a| {
-        let id = first + a.characters.len() as i64;
-        a.characters.push(crate::account::Character { id, creation, client_state: None });
-        id
-    })
+    new_character(hex(&w.finish()))
 }
 
 pub fn account_baseline() -> FamilyUpdate {
@@ -837,11 +861,11 @@ pub fn profile_baseline() -> FamilyUpdate {
     profile[5] = stored_state(crate::account::with(|a| a.client_state.clone()), TYPE_ACCOUNT_CLIENT_STATE)
         .or_else(test_account_state);
     let mut stored = unlock_flags(3100);
-    set_slots(&mut stored, |s| match s { FlagSlot::Profile(i) => Some(i), _ => None });
+    set_slots(&mut stored, active.as_ref(), |s| match s { FlagSlot::Profile(i) => Some(i), _ => None });
     profile[10] = Some(stored);
     // +0x4AC0 (0x80800FD7): {i64, {count, 64 {flag, state}}, {count, 64 {value, i32}}}:
     // overrides for flags of no storage scope (applied by 0x28BC60 case 5)
-    let ov: Vec<Option<Value>> = profile_flag_overrides()
+    let ov: Vec<Option<Value>> = profile_flag_overrides(active.as_ref())
         .into_iter()
         .map(|(flag, state)| Some(Struct(vec![Some(Int(flag)), Some(Int(state))])))
         .collect();
@@ -849,7 +873,7 @@ pub fn profile_baseline() -> FamilyUpdate {
                                    Some(Struct(vec![Some(Int(0)), Some(Array(vec![]))]))]));
     // +0x5428 (0x80801807): {i64, 512 more flags}
     let mut extra = unlock_flags(512);
-    set_slots(&mut extra, |s| match s { FlagSlot::ProfileExtra(i) => Some(i), _ => None });
+    set_slots(&mut extra, active.as_ref(), |s| match s { FlagSlot::ProfileExtra(i) => Some(i), _ => None });
     profile[14] = Some(Struct(vec![None, Some(extra)]));
     let profile = Struct(profile);
     let mut objects = vec![Object { ty: TYPE_PROFILE, soid: account_id(), value: Struct(vec![Some(profile)]) }];
@@ -870,37 +894,38 @@ pub fn profile_baseline() -> FamilyUpdate {
         // character flags (slot 673 = flag 2838: a new character, held in the prologue;
         // it also gates joining, 0x546F20)
         let mut flags = unlock_flags(2560);
-        set_slots(&mut flags, |s| match s { FlagSlot::Character(i) => Some(i), _ => None });
+        set_slots(&mut flags, Some(&ch), |s| match s { FlagSlot::Character(i) => Some(i), _ => None });
         c[11] = Some(flags);
         // +0x6FD0 (0x808018BB) +0x84: up to 20 {flag, state} overrides for flags kept
         // nowhere else (applied by 0x28BC60 scope 0, after the stored lists; e.g. 836, which
         // gates the prologue)
-        let overrides: Vec<Option<Value>> = profile_flag_overrides()
+        let overrides: Vec<Option<Value>> = profile_flag_overrides(Some(&ch))
             .into_iter()
             .take(20)
             .map(|(f, st)| Some(Struct(vec![Some(Int(f)), Some(Int(st))])))
             .collect();
         // member 5: equipped item ids in equipment slot order
-        let kit = crate::gear::loadout(character_class(&ch));
-        c[5] = Some(crate::gear::equipment_value(ch.id, &kit));
-        // member 3: the character's inventory (equipped + backpack items)
-        if std::env::var("D1B_NO_INVENTORY").map(|v| v != "1").unwrap_or(true) {
-            c[3] = Some(crate::gear::inventory_value(ch.id, &kit, &crate::gear::backpack(character_class(&ch))));
-        }
+        c[5] = Some(crate::gear::equipment_value(&ch.items));
+        // member 3: the character's inventory (every item it carries)
+        c[3] = Some(crate::gear::inventory_value(&ch.items));
         // member 8 (+0x3660, 0x808047A7): the character's progressions, {7-bit count, up to
-        // 127 x 0x8080176B {i32 total xp, i32 level (research), i32, i16 progression index}} (0x275A00, scope
-        // 1). The character level is the level progression's (definitions globals +0x166:
-        // 117) xp walked through its 40 steps (0x274AF0); 0x265C50 recomputes member 17 from
-        // it, so the level the game shows comes from here.
-        let (lv, light) = level();
-        c[8] = Some(Struct(vec![
-            Some(Int(1)),
-            Some(Array(vec![Some(Struct(vec![Some(Int(level_xp(lv))), Some(Int(lv)), Some(Int(0)), Some(Int(LEVEL_PROGRESSION))]))])),
-        ]));
+        // 127 x 0x8080176B {i32 total, i32, i32, i16 progression index}} (0x275A00, scope 1).
+        // The character level is the level progression's (definitions globals +0x166) total
+        // walked through its steps (0x274AF0); 0x265C50 recomputes member 17 from it.
+        let records: Vec<Option<Value>> = ch
+            .records
+            .iter()
+            .take(127)
+            .map(|r| {
+                Some(Struct(vec![Some(Int(r.total as i64)), Some(Int(r.accumulator_a as i64)), Some(Int(r.accumulator_b as i64)),
+                                 Some(Int(r.progression as i64))]))
+            })
+            .collect();
+        c[8] = Some(Struct(vec![Some(Int(records.len() as i64)), Some(Array(records))]));
         // member 17 0x808016F8 {i32 level, i32 light, 0x80801923 {f32 progress, ...}}:
         // recomputed by the game (0x265C50: level from the progression above, light from the
-        // equipped items' stat 0)
-        c[17] = Some(Struct(vec![Some(Int(lv)), Some(Int(light)), Some(level_value())]));
+        // equipped items' primary stats)
+        c[17] = Some(Struct(vec![Some(Int(level(&ch).0)), Some(Int(crate::gear::light(&ch.items))), Some(level_value(&ch))]));
         let mut st = vec![None; 8];
         st[5] = Some(Struct(vec![Some(Int(overrides.len() as i64)), Some(Array(overrides))]));
         // member 7 (+0x714C): every activity passes its requirement checks (0x2648D0: the
@@ -911,12 +936,8 @@ pub fn profile_baseline() -> FamilyUpdate {
         }
         c[15] = Some(Struct(st));
         objects.push(Object { ty: TYPE_ACTIVE_CHARACTER, soid: ch.id, value: Struct(vec![Some(Struct(c))]) });
-        // the equipped items as inventory items (slot 3)
-        for (id, v) in crate::gear::item_values(ch.id, &crate::gear::loadout(character_class(&ch))) {
-            objects.push(Object { ty: crate::gear::TYPE_ITEM, soid: id, value: v });
-        }
-        // unequipped items in the character's buckets
-        for (id, v) in crate::gear::backpack_values(ch.id, &crate::gear::backpack(character_class(&ch))) {
+        // the character's items as inventory items (slot 3)
+        for (id, v) in crate::gear::item_values(ch.id, &ch.items) {
             objects.push(Object { ty: crate::gear::TYPE_ITEM, soid: id, value: v });
         }
     }
@@ -1121,8 +1142,32 @@ mod tests {
         assert!(show(&v).contains(&first_character_id().to_string()), "{}", show(&v));
         let ch = &crate::account::characters()[0];
         assert!(show(&character_head(ch)).starts_with(&format!("{{{}, {{1, 0, 2}}", first_character_id())));
+        // what a new character starts with: the warlock's starting subclass, equipped, a level
+        // record at 0 (level 1) and flag 2838 true; nothing else
+        let sub = &ch.items[..];
+        assert_eq!(sub.len(), 1);
+        assert_eq!((sub[0].hash, sub[0].equipped, sub[0].id), (3828867689, true, crate::account::FIRST_ITEM_ID));
+        assert_eq!(ch.records, vec![crate::progression::Record { total: 0, accumulator_a: 0, accumulator_b: 0, progression: 117 }]);
+        assert_eq!(ch.flags.get(&2838), Some(&2));
+        assert_eq!(level(ch), (1, 0.0));
+        // the families are built from that storage
+        let profile = profile_baseline();
+        let active = profile.objects.iter().find(|o| o.ty == TYPE_ACTIVE_CHARACTER).expect("active character");
+        let Value::Struct(w) = &active.value else { panic!() };
+        let Some(Value::Struct(c)) = &w[0] else { panic!() };
+        // equipment entry 0 is the subclass slot; the inventory holds the one item
+        assert!(show(c[5].as_ref().unwrap()).starts_with(&format!("[{}, 0,", crate::account::FIRST_ITEM_ID)), "{}", show(c[5].as_ref().unwrap()));
+        assert!(show(c[3].as_ref().unwrap()).starts_with(&format!("{{1, [{{713, {}}}", crate::account::FIRST_ITEM_ID)), "{}", show(c[3].as_ref().unwrap()));
+        assert!(show(c[8].as_ref().unwrap()).starts_with("{1, [{0, 0, 0, 117}"), "{}", show(c[8].as_ref().unwrap()));
+        assert!(show(c[17].as_ref().unwrap()).starts_with("{1, 0,"), "{}", show(c[17].as_ref().unwrap()));
+        let items: Vec<&Object> = profile.objects.iter().filter(|o| o.ty == crate::gear::TYPE_ITEM).collect();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].soid, crate::account::FIRST_ITEM_ID);
+        let summary = account_baseline();
+        let s = summary.objects.iter().find(|o| o.ty == TYPE_CHARACTER_SUMMARY).expect("summary");
+        assert!(show(&s.value).contains(&format!("{{{}, 713, ", crate::account::FIRST_ITEM_ID)), "{}", show(&s.value));
         // the pushes encode
-        assert!(!queuez_update(&[account_baseline(), profile_baseline()]).is_empty());
+        assert!(!queuez_update(&[summary, profile]).is_empty());
     }
 
     #[test]

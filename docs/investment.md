@@ -384,10 +384,11 @@ whose data starts `offset + 0x18` bytes after it. `tools/packages/item_table.py`
 requires it byte-identical. Every item that can be equipped has an equip block (5,296 do); the slot code alone
 does not say so (481 definitions with an equipment slot code have none).
 
-An item's class is the class whose unlock flags its equip requirements name: Hunter 2488–2492, Titan 2510–2514,
-Warlock 2517–2521 (ranges from the earlier repo's notes). All 3,058 classes this gives agree with the class
-Bungie's manifest gives the same hash. The other class-limited items in the manifest (234) carry no class flag
-in their requirements. Their names are not in the definition: the display tags (`80a5ff9c`, one per item)
+An item's class is the class whose unlock flags its equip requirements name: Hunter 2488–2493, Titan 2510–2515,
+Warlock 2517–2522 (ranges from the earlier repo's notes, which stopped one short: 2493, 2515 and 2522 are the
+only flag the subclass items require besides 2480 for the second subclasses). All 3,070 classes this gives
+agree with the class Bungie's manifest gives the same hash. The other class-limited items in the manifest
+(222) carry no class flag in their requirements. Their names are not in the definition: the display tags (`80a5ff9c`, one per item)
 point into localized string banks that nothing here decodes yet, so the backend takes names from Bungie's
 manifest by hash.
 

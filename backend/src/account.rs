@@ -11,11 +11,43 @@
 //! with every id offset by n << 32.
 //!
 //! A character is stored as the bitstream of its creation request (0x1F5, type 0x80801860:
-//! {race/gender/class, appearance, ...}), decoded again whenever its objects are built.
+//! {race/gender/class, appearance, ...}), decoded again whenever its objects are built, with
+//! what the server keeps for it: its item instances, its progression records and its unlock
+//! flag states. The account keeps its own records, vault items, flag states and grimoire score.
+//! Every family the backend serves is built from this storage (invest.rs, gear.rs); nothing is
+//! made up per connection.
 
+use crate::progression::Record;
 use serde::{Deserialize, Serialize};
-use std::{cell::RefCell, collections::HashMap, path::PathBuf, sync::Mutex};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+    sync::Mutex,
+};
 use tracing::{info, warn};
+
+/// An item instance (the server's side of inventory item 0x80801732): the item by its hash (as
+/// in Bungie's data and the item table, gear::items), its instance id, stack size, whether it
+/// is equipped, its primary stat value (attack or defense; the stat itself is the definition's
+/// first) and its own progression record (items with a progression, e.g. weapon xp).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Item {
+    pub id: i64,
+    pub hash: u32,
+    #[serde(default = "one")]
+    pub quantity: i32,
+    #[serde(default)]
+    pub equipped: bool,
+    #[serde(default)]
+    pub primary: Option<i32>,
+    #[serde(default)]
+    pub record: Option<Record>,
+}
+
+fn one() -> i32 {
+    1
+}
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Character {
@@ -26,11 +58,35 @@ pub struct Character {
     /// last reported it (world server request 0x2BE), hex of its encoding
     #[serde(default)]
     pub client_state: Option<String>,
+    /// item instances carried by the character (equipped or in its buckets)
+    #[serde(default)]
+    pub items: Vec<Item>,
+    /// character-scope progression records (0x8080176B; scope 1), e.g. the level
+    #[serde(default)]
+    pub records: Vec<Record>,
+    /// unlock flag states kept for this character (master flag index -> 1 false / 2 true)
+    #[serde(default)]
+    pub flags: BTreeMap<i32, i64>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
 pub struct Account {
     pub characters: Vec<Character>,
+    /// account-scope progression records (scope 0), by account slot
+    #[serde(default)]
+    pub records: Vec<Record>,
+    /// items in the vault
+    #[serde(default)]
+    pub vault: Vec<Item>,
+    /// unlock flag states kept for the account (master flag index -> 1 false / 2 true)
+    #[serde(default)]
+    pub flags: BTreeMap<i32, i64>,
+    /// grimoire score (summary 0x80801923 member 1)
+    #[serde(default)]
+    pub grimoire: i32,
+    /// item instances created so far (instance ids are allocated from it: item_id)
+    #[serde(default)]
+    pub items_created: i64,
     /// last version sent per family type (queuez versions must keep increasing)
     #[serde(default)]
     pub versions: HashMap<u32, i32>,
@@ -185,4 +241,15 @@ pub fn next_version(family: u32) -> i32 {
         *v += 1;
         *v
     })
+}
+
+/// First item instance id of slot 0; ids of slot n are offset by n << 32 like every other id.
+pub const FIRST_ITEM_ID: i64 = 0x4D31_0000_1000_0000;
+
+/// A new item instance on an account whose ids are offset by `offset` (id_offset(), read
+/// before `with` takes the store), not yet placed anywhere.
+pub fn new_item(a: &mut Account, offset: i64, hash: u32) -> Item {
+    let id = FIRST_ITEM_ID + offset + a.items_created;
+    a.items_created += 1;
+    Item { id, hash, quantity: 1, equipped: false, primary: None, record: None }
 }

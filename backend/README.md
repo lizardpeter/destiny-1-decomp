@@ -31,6 +31,12 @@ real definitions (docs/investment.md). `cargo test` checks the level table (row 
 evaluator's edges; the replay comparison runs in the replay workflow, which needs `cargo`.
 Not yet wired to a service: activity completion and the reward bundle (`002788c0`) come first.
 
+## Accounts
+
+Each player's characters, item instances, progression records, unlock flags and grimoire score are stored in
+the data directory, and every family the backend serves is built from them (docs/backend-accounts.md). A new
+character starts with its class's starting subclass and level 1; the rest comes from play.
+
 ## Data
 
 `gear.rs` reads the item table generated from the 01.33 packages (`analysis/ps4-0133/investment/items.tsv`,
