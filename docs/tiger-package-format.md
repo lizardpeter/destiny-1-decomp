@@ -196,7 +196,10 @@ uint32_t class_hash;
 uint8_t  name[60];
 ```
 
-Status: `SOURCE_DERIVED`; this sample has zero named tags, so independent binary validation requires another package.
+Status: `CONFIRMED_BINARY`. The header holds the table's count and offset at `0xEC`. The 405 current 01.33 packages
+(language-neutral and English) hold 1,111 named tags (`analysis/ps4-0133/packages/named.tsv`,
+tools/packages/package_index.py); the client loads an activity's scenario through them (docs/investment.md,
+"Activities"). A row can name a tag of another package: 13 do.
 
 ## Version 11: the December 2013 Xbox 360 internal alpha
 

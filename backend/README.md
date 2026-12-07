@@ -38,5 +38,6 @@ tools/packages/item_table.py; docs/investment.md, "Item definitions"), with name
 (`analysis/bungie-manifest/items.tsv`). `invest.rs` reads the wire schema generated from the executable and the
 investment message table (`analysis/ps4-0133/investment/wire_schema.json`, tools/packages/wire_schema.py;
 docs/investment.md, "The wire schema"). Where each unlock flag is stored comes from the investment tags
-(docs/investment.md, "Unlock flag storage"). One file in `data/` predates the generated tables and is still to
-be replaced the same way: `activities.json`.
+(docs/investment.md, "Unlock flag storage"). `ah.rs` reads each activity's scenario (name, checksums, bubble
+count) from `analysis/ps4-0133/activities/activities.tsv` (tools/packages/activity_table.py; docs/investment.md,
+"Activities"). Nothing hand-made is left in `data/`.

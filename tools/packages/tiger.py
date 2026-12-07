@@ -8,10 +8,17 @@ decoded with the game's own Oodle decoder (oodle.py; the PS4 executable's decode
 
     pkgs = Packages("<dir with .pkg files>")
     data = pkgs.read(0x80a5ffbe)   # a tag by its file hash (0x80800000 + (package id << 13) + entry index)
+
+Packages.remote(<URL prefix>, <current patch file names>) reads packages served over HTTP with range requests
+(RangeFile), fetching only the header, tables and the blocks that are read.
 """
 import hashlib
 import re
 import struct
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from collections import OrderedDict
 from pathlib import Path
 
@@ -74,12 +81,57 @@ def swap_words(sha1):
 FORMATS = {24: ("<", 0xB4, 0xD0, 0xEC), 11: (">", 0x100, 0x11C, None)}
 
 
+class RangeFile:
+    """A package file read over HTTP with range requests (read-only, seek and read), for a reader that needs a few
+    tags from packages too large to download whole. Block contents are still checked against their SHA-1."""
+
+    def __init__(self, url):
+        self.url, self.pos = url, 0
+
+    def seek(self, pos):
+        self.pos = pos
+
+    def read(self, n):
+        if n <= 0:
+            return b""
+        req = urllib.request.Request(self.url, headers={"User-Agent": "destiny-1/tiger",
+                                                         "Range": f"bytes={self.pos}-{self.pos + n - 1}"})
+        for attempt in range(4):  # the server sometimes answers 5xx or drops a connection; retry those
+            try:
+                with urllib.request.urlopen(req, timeout=120) as r:
+                    data = r.read()
+                break
+            except urllib.error.HTTPError as e:
+                if e.code < 500 or attempt == 3:
+                    raise
+            except (urllib.error.URLError, OSError):
+                if attempt == 3:
+                    raise
+            time.sleep(2 ** attempt)
+        if len(data) != n:
+            raise ValueError(f"{self.url}: asked for {n} bytes at {self.pos}, got {len(data)}")
+        self.pos += len(data)
+        return data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _open(path):
+    if isinstance(path, str) and path.startswith(("http://", "https://")):
+        return RangeFile(path)
+    return open(path, "rb")
+
+
 class Package:
     def __init__(self, directory, base, package_id, patches):
-        self.directory, self.base, self.id = Path(directory), base, package_id
+        self.directory, self.base, self.id = directory, base, package_id
         self.patches = sorted(patches)
         latest = self.path(self.patches[-1])
-        with open(latest, "rb") as f:
+        with _open(latest) as f:
             h = f.read(HEADER_SIZE)
             version = struct.unpack_from("<H", h, 0)[0]
             if version not in FORMATS:
@@ -120,7 +172,10 @@ class Package:
         self._cache = OrderedDict()
 
     def path(self, patch):
-        return self.directory / f"{self.base}_{self.id:04x}_{patch}.pkg"
+        name = f"{self.base}_{self.id:04x}_{patch}.pkg"
+        if isinstance(self.directory, str):  # a URL prefix (Packages.remote)
+            return self.directory + urllib.parse.quote(name)
+        return self.directory / name
 
     def block(self, i):
         if i in self._cache:
@@ -131,7 +186,7 @@ class Package:
             raise ValueError(f"package {self.id:04x} block {i}: unsupported flags {b.flags:#x}")
         f = self._files.get(b.patch)
         if f is None:
-            f = self._files[b.patch] = open(self.path(b.patch), "rb")
+            f = self._files[b.patch] = _open(self.path(b.patch))
         f.seek(b.offset)
         raw = f.read(b.size)
         if len(raw) != b.size or hashlib.sha1(raw).digest() != b.sha1:
@@ -176,6 +231,19 @@ class Packages:
         for (base, pid), patches in groups.items():
             self._groups.setdefault(pid, (base, patches))
         self._open = {}
+
+    @classmethod
+    def remote(cls, url, names, eboot=None):
+        """Packages served at url (a prefix ending in /), read with range requests: names lists each package's
+        latest patch file (<name>_<id>_<patch>.pkg); older patch files are found from the block table."""
+        if eboot:
+            oodle.init(eboot)
+        self = cls.__new__(cls)
+        self.directory, self._groups, self._open = url, {}, {}
+        for n in names:
+            m = _NAME.match(n)
+            self._groups[int(m["id"], 16)] = (m["base"], [int(m["patch"])])
+        return self
 
     def ids(self):
         return sorted(self._groups)

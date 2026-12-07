@@ -265,9 +265,10 @@ fn world_globals() -> Option<(u32, Vec<u8>)> {
 /// mismatch") and its bubble (zone) count (+0x48 of that tag, which must match the instance's
 /// +0x10: 0x2A0D20, "invalid host activity state").
 ///
-/// From `data/activities.json` (tools/d1_activity_table.py): every activity definition of the
-/// client (index = the client's activity index, as in the host startup request) with the
-/// scenario data read from the packages.
+/// From `analysis/ps4-0133/activities/activities.tsv` (tools/packages/activity_table.py): every
+/// activity definition of the client (index = the client's activity index, as in the host startup
+/// request) with the scenario data read from the packages. A definition whose scenario name has no
+/// plain tag in the packages (the gen-0 patrols `cosmo_patrols_1` and the like) has none.
 pub struct Scenario {
     pub name: String,
     /// checksum of a private instance; a public one is checked against `checksum_public`
@@ -277,41 +278,42 @@ pub struct Scenario {
     pub bubbles: u32,
 }
 
-#[derive(serde::Deserialize)]
 struct ActivityRow {
-    index: i32,
-    hash: String,
-    name: Option<String>,
-    checksum: Option<String>,
-    checksum_public: Option<String>,
-    bubbles: Option<u32>,
+    hash: u32,
+    scenario: Option<Scenario>,
+}
+
+fn parse_activities(text: &str) -> std::collections::HashMap<i32, ActivityRow> {
+    let mut lines = text.lines().filter(|l| !l.starts_with('#'));
+    let header: Vec<&str> = lines.next().expect("activities.tsv header").split('\t').collect();
+    lines
+        .map(|l| {
+            let r: std::collections::HashMap<&str, &str> = header.iter().copied().zip(l.split('\t')).collect();
+            let hex = |k: &str| u32::from_str_radix(r[k], 16).expect("hex");
+            let scenario = (r["scenario_tag"] != "-").then(|| Scenario {
+                name: r["name"].to_string(),
+                checksum: hex("checksum"),
+                checksum_public: hex("checksum_public"),
+                bubbles: r["bubbles"].parse().expect("bubbles"),
+            });
+            (r["index"].parse().expect("index"), ActivityRow { hash: hex("hash"), scenario })
+        })
+        .collect()
 }
 
 fn activity_table() -> &'static std::collections::HashMap<i32, ActivityRow> {
     static T: std::sync::OnceLock<std::collections::HashMap<i32, ActivityRow>> = std::sync::OnceLock::new();
-    T.get_or_init(|| {
-        let rows: Vec<ActivityRow> = serde_json::from_str(include_str!("../data/activities.json")).expect("activities.json");
-        rows.into_iter().map(|r| (r.index, r)).collect()
-    })
-}
-
-fn hex_u32(s: &str) -> Option<u32> {
-    u32::from_str_radix(s.trim_start_matches("0x"), 16).ok()
+    T.get_or_init(|| parse_activities(include_str!("../../analysis/ps4-0133/activities/activities.tsv")))
 }
 
 pub fn scenario_for(activity_index: i32) -> Option<Scenario> {
-    let r = activity_table().get(&activity_index)?;
-    Some(Scenario {
-        name: r.name.clone()?,
-        checksum: hex_u32(r.checksum.as_deref()?)?,
-        checksum_public: hex_u32(r.checksum_public.as_deref()?)?,
-        bubbles: r.bubbles?,
-    })
+    let s = activity_table().get(&activity_index)?.scenario.as_ref()?;
+    Some(Scenario { name: s.name.clone(), checksum: s.checksum, checksum_public: s.checksum_public, bubbles: s.bubbles })
 }
 
 /// Activity hash of an activity index (the client's matchmaking key).
 pub fn activity_hash(activity_index: i32) -> Option<u32> {
-    hex_u32(&activity_table().get(&activity_index)?.hash)
+    Some(activity_table().get(&activity_index)?.hash)
 }
 
 const TYPE_INSTANCE: &str = "0x80800e76";
@@ -812,6 +814,21 @@ mod tests {
 #[cfg(test)]
 mod instance_tests {
     use super::*;
+
+    #[test]
+    fn activity_table_from_the_packages() {
+        assert_eq!(activity_table().len(), 653);
+        let tower = scenario_for(1).expect("tower");
+        assert_eq!((tower.name.as_str(), tower.checksum, tower.checksum_public, tower.bubbles),
+                   ("city_tower_default1", 0x2434_0499, 0xD067_231D, 5));
+        // the prologue: the checksum and bubble count the client checked in a played run
+        let prologue = scenario_for(164).expect("prologue");
+        assert_eq!((prologue.name.as_str(), prologue.checksum, prologue.bubbles), ("act_cosmo_m0_highway", 0x8FE0_7299, 22));
+        assert_eq!(activity_hash(164), Some(0x6E0D_AE89));
+        // gen-0 Earth patrol: its scenario name has no plain tag in the packages
+        assert!(scenario_for(8).is_none() && activity_hash(8) == Some(0xD950_510D));
+        assert!(scenario_for(653).is_none() && activity_hash(653).is_none());
+    }
 
     #[test]
     fn instance_name_roundtrip() {

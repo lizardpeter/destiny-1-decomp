@@ -442,6 +442,36 @@ A row's position in its list is the flag's storage slot. The backend reads the e
 `backend/data/unlock_flag_slots.json`, which had been dumped from a running client; the two lists agree entry for
 entry.
 
+## Activities
+
+The activity table is tag `80a63a73` (root `+0x48`, class `80801915`): a TagArray at `+0x08` of 653 rows of 16
+bytes, `{u32 activity hash, u32, i64 relative -> definition}`. A definition is 0x100 bytes: `+0x58` a relative
+string, the scenario name; `+0x88` the activity type tag; `+0xa4` the matchmaking content hash. A row's position
+is the client's activity index (the one the host startup request carries).
+
+The client loads a scenario by name through the packages' named-tag tables: the plain tag (class `808008ba`, 72
+bytes) of that name, whose `+0x40` is the file hash of its `:scenario_client` tag. That tag holds the private
+instance checksum at `+0x0c`, the public one at `+0x10` (the client picks by its activity client kind,
+`00299b00`) and the bubble TagArray at `+0x48` (its count must equal the instance's bubble count). The named
+entry `<name>:scenario_client` is not used: a named table can name a tag of another package or generation (13
+of the 1,111 named tags do), and the child link is what the plain tag states.
+
+`tools/packages/package_index.py` writes `analysis/ps4-0133/packages/`: the current patch file of each of the
+405 packages (language-neutral and English; other languages are left out) and every named tag of their tables.
+It reads only each package's header and named table, so it runs against R2 in seconds; nothing needs to scan the
+packages for a name again. `tools/packages/activity_table.py` reads the activity table and, through that index,
+the 330 plain and scenario client tags (286 KB, committed under `analysis/ps4-0133/activities/tags/` with their
+sha256 in `index.tsv`), and writes `activities.tsv`: 653 activities, 529 with a scenario. Both take a package
+directory or the R2 URL prefix (range requests: only the blocks holding the tags are fetched). CI regenerates
+`activities.tsv` from the committed tags byte for byte, checks its hashes against the 653 of Bungie's manifest,
+and reads the tags and the package headers back from R2.
+
+Four gen-0 patrol names (`cosmo_patrols_1`, `moon_patrols_1`, `venus_patrols_1`, `mars_patrols_1`, indices
+8-11) have no plain tag in 01.33: the client cannot load them (the patrols it uses are `patrol_deltas_com01` and
+the like). The backend used to read `backend/data/activities.json`, written by a tool that is in neither repo;
+it gave those four the tags of an older package generation, and `mercury_social` (40, 162) the scenario of
+`ambient_mercury`. Every other value agrees.
+
 ## Reading packages
 
 `tools/packages/` reads Tiger v24 packages (docs/tiger-package-format.md): `tiger.py` (patch generations,
