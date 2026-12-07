@@ -26,15 +26,7 @@ Where to pick up. Keep this list current, and remove a step when it's done.
      every frame (docs/frame-scheduler.md); to be confirmed on a real GPU
    - next (piece 4, the Call of Duty model): the world drawn between its last two ticks, the local
      player's movement every frame, shots checked against what was shown, then a higher world tick
-2. **Renderer, the draw interface** (piece 2; detail in "The renderer from here" below):
-   - done: native constants (no late constants), and constant memory the GPU reads directly
-     (`ac7888e`)
-   - next: a Vulkan command buffer per device context, started by `cmdlist_begin` /
-     `cmdlist_begin_inherit`, ended by `cmdlist_end`, submitted in the engine's order
-   - then: set targets and draw recorded at the call, which deletes draw capture, draw records,
-     `record_list`, pre-pass, resolve, feedback snapshots and the renderer lock on the draw path
-   - then: the engine's sync calls become barriers (`007e03a0`, `007e2000`, `007e08a0`, `007e1510`)
-   - open question: a 20×45 target is bound at an address that is later sampled as 160×90
+2. **Renderer**: the full list of what is left, in order, is "Renderer: remaining work" below.
 3. **Shaders ahead of time** (piece 3), with pipeline libraries.
 4. **Frame scheduler** (piece 4): frame rate decoupled from the tick (done: P0021), look and camera every
    frame with no interpolation, the world on its own fixed tick drawn between ticks (next). Shared with
@@ -46,6 +38,84 @@ Where to pick up. Keep this list current, and remove a step when it's done.
 
 On the owner's machine, when there's time to test: run with `$env:D1_NATIVE_FRAME_TRACE=1` and
 `$env:D1_NG_GPU_TIMING=1` for GPU timing and a frame trace.
+
+## Renderer: remaining work
+
+State at `7159d8e` (P0026). Every engine device-context function (`007dc180`-`007e5590`) has a faithful
+source in `src/` with a replay test and an enhanced override, and none of them calls the console's
+graphics library (Gnm/Gnmx) any more. But the overrides still feed the translation layer: a draw call
+(`native_draw*` in `native/src/device_lists.h`) is captured into an `ng::Draw` record, and the renderer
+(`native/gfx/nrender.cpp`) replays the records into Vulkan later, choosing targets by address and
+inferring barriers. What's left is replacing that layer, in this order. Each item lists what it
+deletes; nothing is done until the deleted code is gone and the game has been run and measured
+("Acceptance" below).
+
+1. **Blocker: Gnmx context reset in `device_frame_reset` (`007dcaf0`).** The override still calls
+   `00f8ede0`. Without the call, Earth patrol renders black once in the world (bisected: the build with
+   the call is lit). The call resets the constant update engine (`00f8be80`), resets the draw and
+   constant command-buffer cursors, zeroes context `+0xcb8` (0x180 bytes) and `+0xe38`, copies
+   `+0xc88`/`+0xc90`/`+0xc98`, and binds null VS/PS/CS. Something in d1-native still reads one of these.
+   Suspects: the constant-binding hook `s_set_cbs` (`00f8b500`, still replaced, reads constant engine
+   state at context `+0xc0`), and the arena mapping `ctx_of_cb`, which finds a context by command-buffer
+   cursor address. To find it: apply the pieces of `00f8ede0` one at a time natively until the black
+   frame comes back. Then make that state the native device layer's own and delete the call.
+   Deletes: the last Gnmx call from the device layer.
+2. **Draws recorded at the call** (step 3 proper). Each device context owns a Vulkan command buffer,
+   begun by `cmdlist_begin` / `cmdlist_begin_inherit` and ended by `cmdlist_end`. `device_submit_queued`
+   submits them in the engine's order (P0023 already attaches a native list to each engine
+   command-list record and submits in that order). The target-binding calls (P0024) begin dynamic
+   rendering on the targets' own images. Each draw (P0025) resolves the pipeline and descriptors from
+   the context's state, which the setters (P0026) keep, and records `vkCmdDraw*` immediately.
+   `clear`, `dispatch`, `compute_copy` and `draw_fullscreen` work the same way. The main context is
+   used by four engine threads in turn (the engine serialises them), so the command buffer belongs to
+   the context, not to a thread.
+   Deletes: `capture`, `ng::Draw` records, `record_list` and its replay, `pre_pass`,
+   `resolve_draw_resources`, the draw batch tables, pass tags, the per-thread and shared lookup caches,
+   and the renderer lock on the draw path.
+3. **Render targets in the engine's region** (step 1). All render-target memory is one engine region
+   (`0081a8f0`: `0x1C200000` bytes, fixed records, 20 surface slots and a LIFO heap; findings in "The
+   renderer from here" below). The region becomes Vulkan memory and each record's image is placed at the
+   engine's offset, scaled by the largest Vulkan-to-engine size ratio measured on the GPU at start-up
+   (1.06x on the owner's Intel Arc, 1.58x on lavapipe), or given its own Vulkan size. The record fill
+   (`00819f20` / `0081a330`, hooked today) hands memory over, so it records the `UNDEFINED` transition
+   there. The few deliberate reads through a different-format alias become explicit copies. The image a
+   T# samples is the record's own (record `+0xB4`), not one found by address.
+   Open question to settle here: a 20x45 target is bound at an address that is later sampled as 160x90
+   (format 97) by a T# naming a record no pass renders to.
+   Deletes: `target_for` (target selection by surface), "current target at an address", rebind
+   counters, the never-rendered image rule and base-target aliasing counts.
+   Steps 2 and 3 land together: aliased placement needs the barriers at the engine's own points,
+   which only recording at the call can provide (see "Steps 1 and 2 go together" below).
+4. **The engine's sync calls become barriers** (step 4). These calls become barriers on the context's
+   command buffer: `gpu_flush_wait` (`007e03a0`), `flush_render_targets` (`007df6e0`), the waits after
+   clears, copies and dispatches, `decompress_target` (`007e2000`), `resolve_depth` (`007e08a0`) and
+   `unbind_texture_everywhere` (`007e1510`). Their overrides are empty or device-state-only today
+   (P0026), because the replay infers hazards instead.
+   Deletes: hazard inference and feedback snapshots.
+5. **The rest of the address path.** Textures the CPU writes (the dynamic-texture slots, tracked today by
+   address ranges and generations) get native ownership, made at the engine call that creates them.
+   The texture lease registry (`native/gfx/native_texture_leases.h`), which now only stops a draw
+   copying a descriptor the engine is rewriting, goes with capture in item 2.
+   Deletes: range generations and the lease registry.
+6. **Remaining console-library replacements.** d1-native still replaces some Sony graphics-library
+   entry points directly instead of overriding the engine function that calls them:
+   - constant bindings: `00f8b500`, as `s_set_cbs`;
+   - V#/C# builders: `00f7cf90`, `00f7d180`, `00f7d010`;
+   - texture construction: `00f83530`, `00f83ab0`, `00f89bd0`;
+   - surface tiling: `00f8a330`.
+   Each engine caller gets a faithful source and replay test, then an override that works with native
+   objects, and the replacement is deleted. Flip and video out (`native_gfx_flip`, the event queues in
+   `native/src/hle_gpu.cpp`) go when the frame loop's present path (`present_prepare` `007e5590` is
+   already overridden) presents directly.
+7. **Measure on real GPUs.** Every item above needs the acceptance runs: Windows and Linux builds, orbit,
+   Earth patrol and the Tower against the baseline frames, and renderer CPU per frame, GPU time, frame
+   pacing and memory. Headless runs use lavapipe (about 0.8 fps), so frame pacing and GPU cost can only
+   be judged on the owner's machines. The latest package for that is test-61 (P0026); its result has
+   not come back yet.
+
+Not in this list: shaders (piece 3) are done. They are translated from GCN to SPIR-V ahead of time
+on first launch (`native/gfx/translate.cpp`), never during play. Piece 4 (the world drawn between ticks,
+the camera every frame) is frame-scheduler work, tracked in step 4 of "Next steps".
 
 ## Order
 
