@@ -7,9 +7,10 @@
 //! ...  request or response struct, serialized from the engine's type descriptors
 //! 1    has_extra; if set: u16 length + bytes
 //! ```
-//! The message table (id -> request/response type) lives in the investment globals content;
-//! `data/investment_schema.json` is a dump of it and of every type it reaches (taken from the
-//! running client, see docs/findings-log.md). Type descriptors (reader 0x101EB30, per-kind
+//! The message table (id -> request/response type, investment tag 80a5e37a) and the layout of
+//! every engine type (descriptors in the executable) are generated from the game's files into
+//! analysis/ps4-0133/investment/wire_schema.json by tools/packages/wire_schema.py
+//! (docs/investment.md, "The wire schema"). Type descriptors (reader 0x101EB30, per-kind
 //! handlers at 0x19131B0): a struct is a list of members; a member with `pres` is preceded
 //! by a presence bit; kind 1 nests another type. A type with `array` is a fixed array of
 //! its single member (`off` = stride); a kind-1 member with `count_at` holds a variable
@@ -22,7 +23,6 @@ use std::{collections::HashMap, sync::OnceLock};
 
 #[derive(Deserialize)]
 pub struct Schema {
-    pub families: Vec<FamilySlot>,
     pub messages: HashMap<String, MessageDef>,
     pub types: HashMap<String, TypeDef>,
 }
@@ -31,16 +31,6 @@ pub struct Schema {
 pub struct MessageDef {
     pub req: String,
     pub res: String,
-}
-
-/// Object types each server-object family holds (object manager +0x4FD90: 6 slots per family).
-#[derive(Deserialize)]
-pub struct FamilySlot {
-    pub family: u32,
-    pub slot: u32,
-    pub max: u32,
-    #[serde(rename = "type")]
-    pub ty: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -75,7 +65,7 @@ pub struct Member {
 
 pub fn schema() -> &'static Schema {
     static S: OnceLock<Schema> = OnceLock::new();
-    S.get_or_init(|| serde_json::from_str(include_str!("../data/investment_schema.json")).expect("investment schema"))
+    S.get_or_init(|| serde_json::from_str(include_str!("../../analysis/ps4-0133/investment/wire_schema.json")).expect("investment schema"))
 }
 
 fn ty(id: &str) -> &'static TypeDef {

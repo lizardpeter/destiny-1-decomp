@@ -16,6 +16,7 @@ decoder: its error path reaches unbound imports, eboot.py. The SHA-1 check in fr
 part tests.)
 """
 import hashlib
+import json
 import struct
 import sys
 import tempfile
@@ -27,6 +28,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import tiger  # noqa: E402
 import item_table  # noqa: E402
+import wire_schema  # noqa: E402
 
 ROOT = HERE.parents[1]
 R2 = "https://r2.houseofkublai.com/"
@@ -150,7 +152,47 @@ def fetch(key, sha, directory):
     (Path(directory) / Path(key).name).write_bytes(data)
 
 
+def schema():
+    """wire_schema.py on a synthetic executable and message table; the committed messages against the committed
+    message table."""
+    data = bytearray(0x400)
+    struct.pack_into("<QIIII", data, 0xE0, 0x10, 0x1234ABCD, 0, 0x80801899, 0x18)  # hash record of the 0x18-byte type
+    struct.pack_into("<QIIII", data, 0xF8, 0x10, 0x0BADF00D, 0, 0x80801899, 0x20)  # nearer, another size: not its hash
+    struct.pack_into("<I", data, 0x13C, wire_schema.DESCRIPTOR_CLASS)
+    struct.pack_into("<qIIIIII", data, 0x140, 3, 0x80801732, 0x18, 0, 0, 0, 0)
+    m = [0x160 + 0x28 * i for i in range(3)]
+    struct.pack_into("<i", data, m[0], 0); data[m[0] + 0x10] = 5; struct.pack_into("<Iiii", data, m[0] + 0x14, 0xFFFFFFFF, 0, 4, 0)
+    struct.pack_into("<i", data, m[1], 4); data[m[1] + 0x10:m[1] + 0x12] = bytes([1, 1])
+    struct.pack_into("<Iiii", data, m[1] + 0x14, 0x80800023, 1, 0, 0)
+    struct.pack_into("<i", data, m[2], 8); data[m[2] + 0x10] = 11; struct.pack_into("<Iiii", data, m[2] + 0x14, 0xFFFFFFFF, -3, 9, 7)
+    struct.pack_into("<I", data, 0x1EC, wire_schema.DESCRIPTOR_CLASS)               # an array type, no hash
+    struct.pack_into("<qIIIIII", data, 0x1F0, 1, 0x80800023, 8, 0, 0, 2, 0)
+    struct.pack_into("<i", data, 0x210, 4); data[0x220] = 5; struct.pack_into("<Iiii", data, 0x224, 0xFFFFFFFF, -2**31, 32, 0)
+    table = bytearray(0x20 + 0x10 + 0x40)
+    struct.pack_into("<qq", table, 0x18, 1, 0x10)
+    struct.pack_into("<III", table, 0x40 + 0x10, 0x1F7, 0x80801732, 0x80800023)
+    got = wire_schema.schema(bytes(data), bytes(table))
+    assert got == {"messages": {"0x1f7": {"req": "0x80801732", "res": "0x80800023"}}, "types": {
+        "0x80801732": {"hash": "0x1234abcd", "size": 0x18, "members": [
+            {"kind": 5, "off": 0, "bits": 4}, {"kind": 1, "off": 4, "pres": 1, "type": "0x80800023", "count_at": 0},
+            {"kind": 11, "off": 8, "bias": -3, "bits": 9, "p2": 7}]},
+        "0x80800023": {"size": 8, "array": 2, "members": [{"kind": 5, "off": 4, "bias": -2**31, "bits": 32}]}}}, got
+    data[m[2] + 0x10] = 60                                                         # an impossible kind: not a type
+    assert "0x80801732" not in wire_schema.types(bytes(data))
+    committed = json.loads((wire_schema.INVESTMENT / "wire_schema.json").read_text())
+    tags = wire_schema.INVESTMENT / "tags" / f"{wire_schema.MESSAGE_TABLE:08x}.bin"
+    assert committed["messages"] == wire_schema.messages(tags.read_bytes()) and len(committed["messages"]) == 101
+    missing = {t for msg in committed["messages"].values() for t in msg.values()} - set(committed["types"])
+    assert not missing, missing
+    print(f"schema: synthetic descriptors ok; {len(committed['messages'])} messages, {len(committed['types'])} types")
+
+
 def real(eboot):
+    out = Path(tempfile.mkdtemp()) / "wire_schema.json"
+    table = (wire_schema.INVESTMENT / "tags" / f"{wire_schema.MESSAGE_TABLE:08x}.bin").read_bytes()
+    wire_schema.write(wire_schema.schema(Path(eboot).read_bytes(), table), out)
+    assert out.read_bytes() == (wire_schema.INVESTMENT / "wire_schema.json").read_bytes(), "wire_schema.json differs"
+    print("schema: wire_schema.json regenerated from the executable, byte-identical")
     expected = {}
     for line in (ROOT / "analysis/ps4-0133/investment/index.tsv").read_text().splitlines()[2:]:
         _off, h, _cls, size, sha = line.split("\t")
@@ -241,5 +283,6 @@ def items():
 if __name__ == "__main__":
     synthetic()
     items()
+    schema()
     if len(sys.argv) > 1:
         real(sys.argv[1])

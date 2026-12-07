@@ -396,6 +396,37 @@ definition, slot, level, tier, stats, pattern, base gear and gear parts for ever
 file left values out: it dropped 610 all-zero stat lists, and it gave a slot to 1,522 items that cannot be
 equipped while leaving it off 229 that can (187 of them emblems).
 
+## The wire schema
+
+Investment messages (BAP 10/11) and the server objects pushed to the client are bitstreams written from the
+engine's own type descriptors (`backend/src/invest.rs` says how each field kind is written).
+`tools/packages/wire_schema.py` generates `analysis/ps4-0133/investment/wire_schema.json` from two sources:
+
+- **Messages:** the investment message table, tag `80a5e37a` (root `+0x588`). A TagArray at `+0x18` holds 101
+  rows of 0x40 bytes: `{u32 hash, 12 bytes, u32 message id, u32 request type, u32 response type, ...}`.
+- **Types:** every type descriptor in the executable. Each is the class word `0x8080010a`, then a header
+  `{i64 member count, u32 type id, u32 size, u32, u32, u32 array length, u32}`, then 0x28-byte members:
+  - `+0x00` offset;
+  - `+0x10` kind;
+  - `+0x11` presence bit;
+  - `+0x14` nested type;
+  - `+0x18` bias. For a nested type, 1 means a variable element count, which in all 118 cases is the struct's
+    first member;
+  - `+0x1c` bits;
+  - `+0x20` a third parameter.
+
+  The record before a descriptor, `{u32 hash, u32, u32 parent type, u32 size}` after a u64 length, gives the
+  type's hash.
+
+That gives 101 messages and 5,123 types. They replace `backend/data/investment_schema.json`, which had been
+dumped from a running client with gdb and merged with an earlier scan. The two agree exactly on every message
+and on all 4,120 types the old file laid out. The old file also had 17 "opaque" types with a hash and no layout;
+nothing refers to them except as typed values, which read no bits for them either way. It did not have 1,003 of
+the generated types. The old file also held the object manager's 19 family slots. The backend never read them,
+and the executable keeps them only as code and per-type pools (each pool's size is the slot type's size times
+its maximum count), so they are not generated. The tools workflow regenerates the schema from the executable and
+requires it byte-identical.
+
 ## Reading packages
 
 `tools/packages/` reads Tiger v24 packages (docs/tiger-package-format.md): `tiger.py` (patch generations,
