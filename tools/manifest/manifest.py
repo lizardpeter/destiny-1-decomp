@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
 """Bungie's public Destiny 1 content database -> analysis/bungie-manifest/ (generated tables).
 
-    python3 -I tools/manifest/manifest.py fetch <dest-dir>        download and verify (target.toml [[source]])
+    python3 -I tools/manifest/manifest.py unpack <dest-dir>       the committed copy (analysis/research/bungie-manifest/)
+    python3 -I tools/manifest/manifest.py fetch <dest-dir>        download it from Bungie instead
     python3 -I tools/manifest/manifest.py extract <db> [out-dir]  write the tables (default analysis/bungie-manifest)
     python3 -I tools/manifest/manifest.py crosscheck <db> <packages-dir> <eboot> [out-dir]
                                                                    compare its hashes with the 01.33 investment tables
 
 The database is the "mobile world content" of the Bungie.net API: an SQLite file whose tables hold one JSON
 definition per row. It is Bungie's data for the final live Destiny 1, not the game's packages; what it does and
-does not say is in docs/bungie-manifest.md. Downloading needs a Bungie.net API key, read from BUNGIE_API_KEY
+does not say is in docs/bungie-manifest.md. Both unpack and fetch verify the archive's sha256 (target.toml
+[[source]]) and write <dest-dir>/world.sqlite. The archive as Bungie served it is committed, so nothing else needs
+a key; downloading needs a Bungie.net API key, read from BUNGIE_API_KEY
 and sent as X-API-Key (where a proxy adds the header itself, the variable may be left unset).
 """
 import hashlib
+import io
 import json
 import os
 import sqlite3
@@ -31,22 +35,15 @@ def source():
     return next(s for s in cfg["source"] if s["id"] == "bungie-manifest")
 
 
-def fetch(dest):
+def unpack_archive(data, dest):
+    """Verify an archive's sha256 against target.toml and write its one member as <dest>/world.sqlite."""
     spec = source()
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != spec["sha256"]:
+        sys.exit(f"sha256 mismatch for the Bungie manifest: {digest}")
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
-    headers = {"User-Agent": "destiny-1/manifest"}
-    if os.environ.get("BUNGIE_API_KEY"):
-        headers["X-API-Key"] = os.environ["BUNGIE_API_KEY"]
-    archive = dest / "world.zip"
-    h = hashlib.sha256()
-    with urllib.request.urlopen(urllib.request.Request(spec["url"], headers=headers)) as r, open(archive, "wb") as f:
-        while chunk := r.read(1 << 20):
-            h.update(chunk)
-            f.write(chunk)
-    if h.hexdigest() != spec["sha256"]:
-        sys.exit(f"sha256 mismatch for {spec['url']}: {h.hexdigest()}")
-    with zipfile.ZipFile(archive) as z:
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
         names = z.namelist()
         if len(names) != 1 or "/" in names[0] or "\\" in names[0] or names[0].startswith("."):
             sys.exit(f"unexpected archive members: {names}")
@@ -54,6 +51,18 @@ def fetch(dest):
         out.write_bytes(z.read(names[0]))
     print(out)
     return out
+
+
+def unpack(dest):
+    return unpack_archive((ROOT / source()["copy"]).read_bytes(), dest)
+
+
+def fetch(dest):
+    headers = {"User-Agent": "destiny-1/manifest"}
+    if os.environ.get("BUNGIE_API_KEY"):
+        headers["X-API-Key"] = os.environ["BUNGIE_API_KEY"]
+    with urllib.request.urlopen(urllib.request.Request(source()["url"], headers=headers)) as r:
+        return unpack_archive(r.read(), dest)
 
 
 def rows(db, table):
@@ -230,7 +239,9 @@ def crosscheck(db_path, packages_dir, eboot, out=DEFAULT_OUT):
 
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
-    if cmd == "fetch" and len(sys.argv) == 3:
+    if cmd == "unpack" and len(sys.argv) == 3:
+        unpack(sys.argv[2])
+    elif cmd == "fetch" and len(sys.argv) == 3:
         fetch(sys.argv[2])
     elif cmd == "extract" and len(sys.argv) in (3, 4):
         extract(sys.argv[2], *sys.argv[3:])

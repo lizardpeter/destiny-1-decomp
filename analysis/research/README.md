@@ -13,6 +13,12 @@ part of the project move into `docs/` and `records/` in the usual way.
 | `investment-progression-handoff.md` | v43, 26–27 Nov 2026, against snapshot `4184cfd` | Progression, Light and stats, unlock VM, rewards and loot, inventory and items, talent grids, vendors, investment wire protocol (101 messages), incidents, activity completion, encounter, trigger and squad data, package census. |
 | `investment-progression-v44-v46-recovery-addendum.md` | recovery addendum (§324–§328), delivered 7 Dec 2026 | What survives of v44–v46: reported retail script-fragment counts, the v46 alpha host package census re-verified from the archived workflow log (65 trees, 814 prototypes, 30,274 instruction words, 502 bindings), its provenance (lizardpeter/r2-runners commit `0102f044`, package sha256 `c11d1e12…`) and what is still unresolved. Not the original v46 text. |
 
+Data kept as delivered by an outside source, under the same rule (never edit; replace with a newer version):
+
+| File | Version | Contents |
+|---|---|---|
+| `bungie-manifest/world_sql_content_39adcbfdc2021172e8ccf4720ca76023.content` | Bungie.net Destiny 1 manifest `88857.20.11.05.1145-2`, English, downloaded 7 Dec 2026 | The zip archive exactly as the API served it (one SQLite database, 58,973,184 bytes unpacked); sha256 in `target.toml`. `tools/manifest/manifest.py unpack` verifies and unpacks it; [docs/bungie-manifest.md](../../docs/bungie-manifest.md) says what it holds. |
+
 ## Missing
 
 Versions v44–v46 of the same handoff were lost and are not here. By the research agent's account they covered:

@@ -2,12 +2,14 @@
 
 The Bungie.net API serves a content database for Destiny 1 (the "mobile world content"): an SQLite file whose
 tables hold one JSON definition per row. It is Bungie's data, not the game's packages, and it is the final live
-Destiny 1 (manifest version `88857.20.11.05.1145-2`), not a snapshot of patch 01.33. `target.toml` pins the
-English database by URL and sha256; `tools/manifest/manifest.py` downloads it (`fetch`, which needs a Bungie.net
-API key: `BUNGIE_API_KEY`, sent as `X-API-Key`), writes the generated tables in `analysis/bungie-manifest/`
-(`extract`) and compares it with the 01.33 packages (`crosscheck`). `tools/manifest/test_manifest.py` (CI:
-tools.yml) checks the extractor on a synthetic database and the committed tables' shape; CI has no API key, so
-the real extraction is checked where it is run, with the results below.
+Destiny 1 (manifest version `88857.20.11.05.1145-2`), not a snapshot of patch 01.33. The English database's zip
+archive is committed exactly as served, in `analysis/research/bungie-manifest/`, with its URL and sha256 in
+`target.toml`. `tools/manifest/manifest.py` unpacks that copy (`unpack`; `fetch` downloads it again instead,
+which needs a Bungie.net API key: `BUNGIE_API_KEY`, sent as `X-API-Key`), writes the generated tables in
+`analysis/bungie-manifest/` (`extract`) and compares the database with the 01.33 packages (`crosscheck`).
+`tools/manifest/test_manifest.py` (CI: tools.yml) checks the extractor on a synthetic database, re-extracts the
+committed archive and requires every committed table to be the same, and refuses an archive with one byte
+changed. The crosscheck needs the 01.33 packages, which CI does not fetch; its results are below.
 
 ## It describes the 01.33 content
 

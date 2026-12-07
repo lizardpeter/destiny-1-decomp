@@ -6,8 +6,9 @@
 2. The committed analysis/bungie-manifest/ tables are well formed: each row has its header's width, the rows are
    in hash order, and the hashes are unique where they are keys.
 
-The real database needs a Bungie.net API key, which CI does not have; its extraction is checked where it is run
-(the counts and crosscheck in docs/bungie-manifest.md).
+3. The committed archive (analysis/research/bungie-manifest/, sha256 in target.toml) is unpacked and extracted
+   again, and every table must equal the committed one; an archive with one byte changed must be refused.
+   The crosscheck tables need the 01.33 packages and are checked only for their shape.
 """
 import csv
 import json
@@ -130,7 +131,25 @@ def test_committed():
             assert len(set(first)) == len(first), f"{name}: duplicate hash"
 
 
+def test_real():
+    with tempfile.TemporaryDirectory() as tmp:
+        db = manifest.unpack(Path(tmp) / "db")
+        out = Path(tmp) / "out"
+        counts = manifest.extract(db, out)
+        for name in counts:
+            assert (out / name).read_bytes() == (manifest.DEFAULT_OUT / name).read_bytes(), f"{name} differs"
+        data = bytearray((manifest.ROOT / manifest.source()["copy"]).read_bytes())
+        data[len(data) // 2] ^= 1
+        try:
+            manifest.unpack_archive(bytes(data), Path(tmp) / "bad")
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError("a changed archive was accepted")
+
+
 if __name__ == "__main__":
     test_synthetic()
     test_committed()
+    test_real()
     print("manifest: ok")
