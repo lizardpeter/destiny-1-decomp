@@ -44,3 +44,37 @@ context. The definition (vtable `+0x470`) has a scope byte at `+0x04`:
 The index is an i16; the register it arrives in is passed to the definitions manager whole (callers
 zero-extend). So a progression is never "the XP": the backend keeps keyed records per owner (account,
 character, item) and definition index, as the client does.
+
+## Where the definitions come from
+
+The client reads every investment table through its definitions manager (`0025a550` returns `*026527e0`,
+vtable `0190cf40`). Slot `+0x08` resolves the **root** tag from the handle at manager `+0x0c`; each table
+accessor reads a tag handle at a fixed offset of the root and returns that tag's data `+ 8`. For example:
+
+| accessor | root offset | tag (01.33) | what |
+|---|---|---|---|
+| `+0x68` | `+0xa8` | `80a5ffb4` (class `80801950`) | globals: `+0x166` level progression index (117), `+0x168` 124, `+0x16a` 118 |
+| `+0x1b8` (used by `+0x470` checked and `+0x478` unchecked) | `+0x338` | `80a5ffc4` (class `80801779`) | progression definitions, 0x38-byte rows |
+
+The root is tag `80a58001`, the only tag of class `80801750`, in `ps4_investment_globals_012f`. It names 76
+tables (about 2 MB). `tools/packages/investment_definitions.py` writes the root and every table it names,
+byte-exact, to `analysis/ps4-0133/investment/` (generated; `index.tsv` lists offset, hash, class, size and
+sha256). The backend reads those bytes with the same layouts as the client.
+
+**Correction to the v43 handoff (§12.3):** the "steps" definition (`+0x478`) and the "policy" definition
+(`+0x470`) are the same 0x38-byte row of the progression table; `+0x470` only adds a bounds check. Row layout:
+`+0x00` u32 hash, `+0x04` scope, `+0x05` repeat-last, `+0x08` steps (8-byte rows: i32 cost, i16 at `+4`),
+`+0x18` policies (0x40-byte rows), `+0x30` i16 account slot.
+
+Row 117 (the character level) from the packages: scope 1 (character), 40 steps 0, 900, 4100, 5000, 6000, 7000,
+8000, 30 × 9000, 10000, 15000, 20000 (each step's `+4` is an i16 such as 2532, 2543, ...), and nine policies
+(multipliers 1.1, 1.25, 1.5 and rank caps 7, 34, 40 behind unlock expressions). Row 118 is a single repeating
+step of 25,000.
+
+## Reading packages
+
+`tools/packages/` reads Tiger v24 packages (docs/tiger-package-format.md): `tiger.py` (patch generations,
+SHA-1 of every stored block, entries across blocks), `oodle.py` (blocks decoded with the executable's own
+statically linked Oodle LZ decoder, `0126c8c0` / `0126ca00`, as d1-native does) and `eboot.py` (the pinned
+executable mapped at `0x800000000` with its relative relocations applied and only libc's memory functions
+bound). No separate Oodle runtime is needed. Tests: `tools/packages/test_packages.py`, CI `tools.yml`.

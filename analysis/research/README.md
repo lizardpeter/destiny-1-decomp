@@ -11,6 +11,7 @@ part of the project move into `docs/` and `records/` in the usual way.
 | File | Version | Contents |
 |---|---|---|
 | `investment-progression-handoff.md` | v43, 26–27 Nov 2026, against snapshot `4184cfd` | Progression, Light and stats, unlock VM, rewards and loot, inventory and items, talent grids, vendors, investment wire protocol (101 messages), incidents, activity completion, encounter, trigger and squad data, package census. |
+| `investment-progression-v44-v46-recovery-addendum.md` | recovery addendum (§324–§328), delivered 7 Dec 2026 | What survives of v44–v46: reported retail script-fragment counts, the v46 alpha host package census re-verified from the archived workflow log (65 trees, 814 prototypes, 30,274 instruction words, 502 bindings), its provenance (lizardpeter/r2-runners commit `0102f044`, package sha256 `c11d1e12…`) and what is still unresolved. Not the original v46 text. |
 
 ## Missing
 
@@ -26,5 +27,5 @@ Versions v44–v46 of the same handoff were lost and are not here. By the resear
   encounters, mission scripting, raid logic, utilities, quest sequencing); 5.40 GB of blocks scanned, one
   block left undecoded, alpha-to-retail differences unresolved.
 
-Their decoded output has to be recovered or redone; the decoder should then live in `tools/` and its output
+The recovery addendum above keeps their reported totals and the v46 provenance, but none of the decoded output. It has to be redone; the decoder should then live in `tools/` and its output
 in generated analysis.

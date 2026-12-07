@@ -1,0 +1,22 @@
+# Tests of the pipeline tools that read the game's data: the package reader and the Oodle route
+# (tools/packages/test_packages.py: synthetic packages, then real investment-package blocks decoded with the
+# executable's own Oodle decoder and checked against analysis/ps4-0133/investment/index.tsv).
+name: tools
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [tools/**, analysis/ps4-0133/investment/**, target.toml, .github/workflows/tools.yml]
+  pull_request:
+    paths: [tools/**, analysis/ps4-0133/investment/**, target.toml, .github/workflows/tools.yml]
+
+jobs:
+  packages:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the original
+        run: python3 tools/fetch_originals.py ps4-0133 /tmp/in
+      - name: Package reader and Oodle
+        run: python3 -I tools/packages/test_packages.py /tmp/in/ps4-0133.elf
