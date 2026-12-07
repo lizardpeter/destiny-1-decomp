@@ -1946,9 +1946,16 @@ move never completed and the player stood still (reported from the owner's PC; r
 
 - **Type 21 decoded.** `client_authoritative_data_update` is one "present" bit, then 0x80800C56 {properties
   0x80800B1F, slice sets 0x80800D9F, ..}. Each member has its own "present" bit and is sent only when it
-  changed: that is the "delta" encoding. 0x80800D9F holds one 0x80800D82 per activity client, private then
-  public: {i10 region, u32, i32, i2, i2, u8 transition token, region report 0x80800B18}. The ambassador's
-  region session is in the public one's region report.
-- **The backend** keeps each connection's (region, token) and builds the table from them: one entry per
-  region a player is in, each slot's token there (0 where it is not), the start region with token 1 for a
-  player who has not reported yet. A change pushes membership.
+  changed: that is the "delta" encoding. 0x80800D9F is {0x80800D82 current, 0x80800D82 transition target, u8
+  transition token, u8, i3}; 0x80800D82 is {i10 region (-1 none), u32, i32, i2, i2, u8, region report
+  0x80800B18}. The target is the region of a transition under way; when it completes it becomes the current one
+  and the target is -1. Captured in patrol: the initial transition (target 0, token 1), its completion (current 0
+  with the ambassador's region session, target -1), then the z-leg (target 64, token 2). Every activity client
+  of a machine sends the same data.
+- **The backend** keeps each connection's slots and token and builds the table from them: one entry per region
+  a player is in or going to, each slot's token there (0 where it is not), the start region with token 1 for a
+  player who has not reported yet. The public region's session goes only in that region's entry. A change
+  pushes membership.
+- **Result.** The client now accepts region 64 ("PAH tabulated data now includes us", "PAH assigned
+  ambassadorship to us"), but the switch into the private set is never assigned (no "slice-set-switch task"
+  line) and the player still stands still. The next condition is in `00780e60`. Blocker, not solved.
