@@ -28,3 +28,19 @@ The character level is progression index 117 (definitions globals `+0x166`), 40 
 0, 900, 4100, 5000, 6000, 7000, 8000, 30 × 9000, 10000, 15000, 20000 (346,000 points for level 40). The replay
 test walks this table at every threshold. (The table itself was read from the running game with
 `D1_TRACE_LEVEL`; extracting it from the packages is part of the content work below.)
+
+## Where a progression's record lives
+
+`progression_find_record` (`00275a00`) resolves a progression definition index to its record in an investment
+context. The definition (vtable `+0x470`) has a scope byte at `+0x04`:
+
+| scope | record |
+|---|---|
+| 0 account | context slot `+0x08` → account; record at `+0x304c + slot × 16`, slot = i16 at definition `+0x30`. The record's own index is **not** checked. |
+| 1 character | context slot `+0x10` → active character; list at `+0x3660` (i32 count) / `+0x3664` (records), first with that index |
+| 2 equipped item | equipped-item iterator (`002693a0` over character `+0x2b80`, profile `+0x4804` mask); item from context slot `+0x40`; its record at item `+0x38` if the index at `+0x44` matches |
+| other | null |
+
+The index is an i16; the register it arrives in is passed to the definitions manager whole (callers
+zero-extend). So a progression is never "the XP": the backend keeps keyed records per owner (account,
+character, item) and definition index, as the client does.

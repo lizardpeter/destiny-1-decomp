@@ -1,5 +1,12 @@
 """spasaha/investment/investment_progression.cpp against the original (native replay, replay.py).
 
+progression_find_record (00275a00): the definitions manager, the context's profile and the equipped-item iterator
+are hooked to probe stand-ins, and the context, account, character and items are probe objects. Each case
+randomises the definitions' scopes (0-2 and others) and account slots, the character's record list (count 0,
+negative or up to 127), the items' progression indices and ids (repeats, missing items) and the number of
+equipped entries, and asks for a random index (-1, near the defined ones, any i16). Both sides must make the
+same calls, return the same record and leave the probe memory identical.
+
 progression_walk_steps (00274af0) calls nothing and reads only its definition. Each case builds a step table in
 probe memory (random counts including 0, negative and counts whose low 32 bits are not positive; costs including
 0 and negative ones; the repeat-last flag) or passes no definition, picks a total (boundaries of the cumulative
@@ -15,7 +22,10 @@ import sys
 
 import replay
 
-FUNCTIONS = [("ps4-0133", "00274af0", "progression_walk_steps")]
+FUNCTIONS = [("ps4-0133", "00274af0", "progression_walk_steps"),
+             ("ps4-0133", "00275a00", "progression_find_record")]
+HOOKS = [0x25a550, 0x2601f0, 0x2693a0, 0x269300]
+STACK_GUARD = 0x01a1f100
 CASES = 20000
 LEVEL_STEPS = [0, 900, 4100, 5000, 6000, 7000, 8000] + [9000] * 30 + [10000, 15000, 20000]
 SIG = [C.c_void_p, C.c_int32, C.c_void_p, C.c_void_p, C.c_void_p, C.c_void_p]
@@ -85,6 +95,49 @@ def main(eboot):
                 defn = None if rng.random() < 0.03 else base
                 compare(case, defn, total, rng.randrange(16))
             print(f"progression_walk_steps: level table and {CASES} cases identical", flush=True)
+            find_record(lib, mem)
+
+
+def hook(mem, va, target):
+    mem[va:va + 12] = b"\x48\xb8" + struct.pack("<Q", target) + b"\xff\xe0"
+
+
+def find_record(lib, mem):
+    """progression_find_record (00275a00): every callee is a probe stand-in (definitions, context, iterator)."""
+    for name in ("probe_find_record", "probe_mem", "probe_mem_size", "probe_context", "probe_hook"):
+        getattr(lib, name).restype = C.c_uint64
+    lib.probe_case.argtypes = [C.c_uint64]
+    lib.probe_log.restype = C.c_uint32
+    sig = [C.c_void_p, C.c_uint32]
+    orig = C.CFUNCTYPE(C.c_uint64, *sig)(mem.addr + 0x275a00)
+    recon = C.CFUNCTYPE(C.c_uint64, *sig)(lib.probe_find_record())
+    for i, va in enumerate(HOOKS):
+        hook(mem, va, lib.probe_hook(i))
+    guard = C.c_uint64(0x5151)
+    struct.pack_into("<Q", mem.view, STACK_GUARD, C.addressof(guard))
+    pm, size, ctx = lib.probe_mem(), lib.probe_mem_size(), lib.probe_context()
+    probe = (C.c_uint8 * size).from_address(pm)
+    log = (C.c_uint64 * 4096)()
+    rng = random.Random(275)
+    found = {0: 0, 1: 0, 2: 0, None: 0}
+    for case in range(CASES):
+        seed = rng.getrandbits(64)
+        index = rng.choice([-1, rng.randrange(-3, 67), rng.randrange(-0x8000, 0x8000)]) & 0xFFFF
+        index |= rng.choice([0, 0, 0, rng.getrandbits(16)]) << 16  # whatever the caller left above the i16
+        results = []
+        for side in (orig, recon):
+            lib.probe_case(seed)
+            r = side(ctx, index)
+            n = lib.probe_log(log)
+            results.append((r - pm if r else None, list(log[:n]), bytes(probe)))
+        if results[0] != results[1]:
+            (ra, la, ma), (rb, lb, mb) = results
+            raise AssertionError((case, "index", index, "result", ra, rb, "log", la[:24], lb[:24],
+                                  "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:6]))
+        r = results[0][0]
+        found[None if r is None else 0 if r < 0x4000 else 1 if r < 0x8000 else 2] += 1
+    print(f"progression_find_record: {CASES} cases identical (account {found[0]}, character {found[1]}, "
+          f"item {found[2]}, none {found[None]})", flush=True)
 
 
 if __name__ == "__main__":
