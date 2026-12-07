@@ -32,18 +32,18 @@ static_assert(sizeof(ProgressionStep) == 8);
 
 // A policy of a progression (0x40 bytes): when its clauses hold for a record, its multiplier and caps apply.
 // Clauses are combined with the operator `combine` picks from the table at 0190fba0 (0 or, 1 and), starting
-// from true for and, false for or; a clause is only tested when its field is set. With no clause the policy
-// holds.
+// from true for and, false for or; a clause is only tested when its field is set (00274fd0). With no clause
+// the policy holds. The field names are made up from what the clauses test.
 struct ProgressionPolicy {
     int8_t combine;              // +0x00
     uint8_t unknown_01[7];
     TagArray<uint8_t> expression;  // +0x08 unlock expression (0028eba0 tests it is present, 0028e530 evaluates)
-    int32_t min_rank;            // +0x18 clause rank >= min_rank
-    int32_t max_rank;            // +0x1c clause rank <= max_rank
-    int32_t below_bound_min;     // +0x20 clause bound - this >= rank (when a bound is given)
-    int32_t below_bound_max;     // +0x24 clause bound - this < rank (when a bound is given)
+    int32_t min_rank;            // +0x18 > 0: clause rank >= min_rank
+    int32_t max_rank;            // +0x1c > 0: clause rank <= max_rank
+    int32_t bound_margin_min;    // +0x20 > 0, with a bound: clause rank <= bound - this
+    int32_t bound_margin_max;    // +0x24 > 0, with a bound: clause rank > bound - this
     uint8_t unknown_28[2];
-    uint8_t needs_no_budget;     // +0x2a clause target budget in [0, 1) ... i.e. <= 0 and not -1
+    uint8_t needs_no_budget;     // +0x2a clause: the target's rank budget is <= 0 and not -1 (none)
     uint8_t needs_flag_4;        // +0x2b clause target byte +4 set
     uint8_t needs_not_flag_4;    // +0x2c clause target byte +4 clear
     uint8_t needs_flag_5;        // +0x2d clause target byte +5 set
@@ -123,6 +123,9 @@ constexpr int kContextAccount = 0x08;    // () -> account object
 constexpr int kContextCharacter = 0x10;  // () -> active character object
 constexpr int kContextItem = 0x40;       // (u64 item id) -> item object or null
 constexpr uint64_t kProgressionRankCap = 0x00274c10;
+constexpr uint64_t kProgressionPolicyApplies = 0x00274fd0;
+constexpr uint64_t kUnlockExpressionPresent = 0x0028eba0;   // (expression) -> bool
+constexpr uint64_t kUnlockExpressionEvaluate = 0x0028e530;  // (context, expression) -> bool
 constexpr uint64_t kProgressionPolicyTerms = 0x00275220;
 constexpr uint64_t kProgressionRankReached = 0x0026a4a0;  // (context, cause, u16 progression, rank)
 constexpr int kContextState = 0xc8;      // () -> state bytes: +0 derived state valid, +2 progress changed
@@ -167,8 +170,9 @@ D1_GAME_ABI void progression_walk_steps(const ProgressionDefinition* definition,
 // The index is an i16 in the low half of its register (callers zero-extend it).
 D1_GAME_ABI ProgressionRecord* progression_find_record(void* context, uint32_t index_register);
 
-// 00274e30: the steps a record's total completes (-1 with no definition or no steps).
-D1_GAME_ABI int32_t progression_record_rank(const ProgressionRecord* record);
+// 00275200 / 00275210: the policy combine operators (bytes or'ed / and'ed, as passed).
+D1_GAME_ABI uint8_t policy_combine_or(uint8_t a, uint8_t b);
+D1_GAME_ABI uint8_t policy_combine_and(uint8_t a, uint8_t b);
 // 00274fd0: whether a policy holds for a target at a rank (bound 0: the bound clauses are skipped).
 D1_GAME_ABI bool progression_policy_applies(const ProgressionPolicy* policy, void* context, const ProgressionTarget* target,
                                             int32_t rank, int32_t bound);

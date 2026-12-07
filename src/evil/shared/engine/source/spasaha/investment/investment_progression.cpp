@@ -125,11 +125,128 @@ int32_t completed_steps(const ProgressionDefinition* definition, int32_t total) 
     return done;
 }
 
+// A policy's combine operator, from the table at 0190fba0 (its pointers relocated with the image). The mode is
+// sign-extended and then zero-extended as the original indexes it; modes other than 0 and 1 read past the table.
+uint8_t combine(const ProgressionPolicy* policy, uint8_t acc, uint8_t clause) {
+    const uint64_t entry = kPolicyCombineTable + uint64_t(uint32_t(int32_t(policy->combine))) * 16 + 8;
+    return reinterpret_cast<D1_GAME_ABI uint8_t (*)(uint8_t, uint8_t)>(image_global<uint64_t>(entry))(acc, clause);
+}
+
 uint8_t* context_state(void* context) {
     return virtual_slot<D1_GAME_ABI uint8_t*(void*)>(context, kContextState)(context);
 }
 
 }  // namespace
+
+D1_GAME_ABI uint8_t policy_combine_or(uint8_t a, uint8_t b) { return a | b; }
+D1_FAITHFUL(00275200, policy_combine_or);
+D1_GAME_ABI uint8_t policy_combine_and(uint8_t a, uint8_t b) { return a & b; }
+D1_FAITHFUL(00275210, policy_combine_and);
+
+// progression_policy_applies (00274fd0). The clause values are passed to the operator as bytes: the expression's
+// result and the target's flag bytes as they are, so a flag byte other than 0 or 1 combines bitwise.
+D1_GAME_ABI bool progression_policy_applies(const ProgressionPolicy* policy, void* context,
+                                            const ProgressionTarget* target, int32_t rank, int32_t bound) {
+    const int8_t mode = policy->combine;
+    const bool present = game_function<D1_GAME_ABI bool(const void*)>(kUnlockExpressionPresent)(&policy->expression);
+    uint8_t acc = mode == 1;
+    bool any = false;
+    if (present) {
+        const uint8_t value = game_function<D1_GAME_ABI uint8_t(void*, const void*)>(kUnlockExpressionEvaluate)(
+            context, &policy->expression);
+        acc = combine(policy, mode == 1, value);
+        any = true;
+    }
+    if (policy->min_rank > 0) {
+        acc = combine(policy, acc, policy->min_rank <= rank);
+        any = true;
+    }
+    if (policy->max_rank > 0) {
+        acc = combine(policy, acc, policy->max_rank >= rank);
+        any = true;
+    }
+    if (bound != 0) {
+        if (policy->bound_margin_min > 0) {
+            acc = combine(policy, acc, wrap_sub(bound, policy->bound_margin_min) >= rank);
+            any = true;
+        }
+        if (policy->bound_margin_max > 0) {
+            acc = combine(policy, acc, wrap_sub(bound, policy->bound_margin_max) < rank);
+            any = true;
+        }
+    }
+    if (policy->needs_flag_4) {
+        acc = combine(policy, acc, target->flag_4);
+        any = true;
+    }
+    if (policy->needs_not_flag_4) {
+        acc = combine(policy, acc, target->flag_4 == 0);
+        any = true;
+    }
+    if (policy->needs_flag_5) {
+        acc = combine(policy, acc, target->flag_5);
+        any = true;
+    }
+    if (policy->needs_not_flag_5) {
+        acc = combine(policy, acc, target->flag_5 == 0);
+        any = true;
+    }
+    if (policy->needs_no_budget) {
+        acc = combine(policy, acc, target->rank_budget <= 0 && target->rank_budget != -1);
+        any = true;
+    }
+    return any ? acc != 0 : true;
+}
+D1_FAITHFUL(00274fd0, progression_policy_applies);
+
+// progression_rank_cap (00274c10): the smallest rank cap among the policies with one that hold at the record's
+// rank (no bound). The definition comes from the bounds-checked slot and is not checked for null (B0202).
+D1_GAME_ABI int32_t progression_rank_cap(void* context, const ProgressionTarget* target,
+                                         const ProgressionRecord* record) {
+    void* definitions = definitions_manager();
+    const auto* definition =
+        virtual_slot<D1_GAME_ABI const ProgressionDefinition*(void*, uint32_t)>(definitions, kDefinitionsProgression)(
+            definitions, uint16_t(record->progression));
+    int32_t cap = 0;
+    for (int64_t i = 0; i < definition->policies.count; ++i) {
+        const ProgressionPolicy* policy = &definition->policies.data()[i];
+        if (policy->rank_cap == 0) continue;
+        const int32_t rank = completed_steps(progression_steps(uint16_t(record->progression)), record->total);
+        if (game_function<decltype(progression_policy_applies)>(kProgressionPolicyApplies)(policy, context, target,
+                                                                                            rank, 0))
+            cap = cap == 0 ? policy->rank_cap : (cap > policy->rank_cap ? policy->rank_cap : cap);
+    }
+    return cap;
+}
+D1_FAITHFUL(00274c10, progression_rank_cap);
+
+// progression_policy_terms (00275220): over the policies that hold, the product of their multipliers (from 1)
+// and the smallest nonzero cap A and cap B (0 none). Null outputs are skipped. Same definition lookup as
+// progression_rank_cap (B0202).
+D1_GAME_ABI void progression_policy_terms(void* context, const ProgressionTarget* target, uint32_t index_register,
+                                          int32_t rank, int32_t bound, float* multiplier, int32_t* cap_a,
+                                          int32_t* cap_b) {
+    void* definitions = definitions_manager();
+    const auto* definition =
+        virtual_slot<D1_GAME_ABI const ProgressionDefinition*(void*, uint32_t)>(definitions, kDefinitionsProgression)(
+            definitions, index_register);
+    float product = 1.0f;
+    int32_t a = 0;
+    int32_t b = 0;
+    for (int64_t i = 0; i < definition->policies.count; ++i) {
+        const ProgressionPolicy* policy = &definition->policies.data()[i];
+        if (!game_function<decltype(progression_policy_applies)>(kProgressionPolicyApplies)(policy, context, target,
+                                                                                             rank, bound))
+            continue;
+        product = product * policy->multiplier;
+        if (policy->cap_a != 0) a = a == 0 ? policy->cap_a : (a > policy->cap_a ? policy->cap_a : a);
+        if (policy->cap_b != 0) b = b == 0 ? policy->cap_b : (b > policy->cap_b ? policy->cap_b : b);
+    }
+    if (multiplier != nullptr) *multiplier = product;
+    if (cap_a != nullptr) *cap_a = a;
+    if (cap_b != nullptr) *cap_b = b;
+}
+D1_FAITHFUL(00275220, progression_policy_terms);
 
 // progression_apply_to_record (00275370). The amount is scaled by the policies' multiplier (product, truncated)
 // and clipped: a positive grant to the end of the current step, a negative one to its start (one point short of

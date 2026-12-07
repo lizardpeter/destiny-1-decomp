@@ -24,8 +24,16 @@ import replay
 
 FUNCTIONS = [("ps4-0133", "00274af0", "progression_walk_steps"),
              ("ps4-0133", "00275a00", "progression_find_record"),
-             ("ps4-0133", "00275370", "progression_apply_to_record")]
-HOOKS = [0x25a550, 0x2601f0, 0x2693a0, 0x269300, 0x274c10, 0x275220, 0x26a4a0]
+             ("ps4-0133", "00275370", "progression_apply_to_record"),
+             ("ps4-0133", "00274fd0", "progression_policy_applies"),
+             ("ps4-0133", "00274c10", "progression_rank_cap"),
+             ("ps4-0133", "00275220", "progression_policy_terms"),
+             ("ps4-0133", "00275200", "policy_combine_or"),
+             ("ps4-0133", "00275210", "policy_combine_and")]
+# Probe stand-ins by hook number (probe_hook): installed per test, in order, as each needs them.
+HOOKS = {0: 0x25a550, 1: 0x2601f0, 2: 0x2693a0, 3: 0x269300, 4: 0x274c10, 5: 0x275220, 6: 0x26a4a0,
+         7: 0x28eba0, 8: 0x28e530}
+COMBINE_TABLE = 0x0190fba0  # {?, fn} rows: or (00275200), and (00275210); replay.py does not relocate
 STACK_GUARD = 0x01a1f100
 CASES = 20000
 LEVEL_STEPS = [0, 900, 4100, 5000, 6000, 7000, 8000] + [9000] * 30 + [10000, 15000, 20000]
@@ -97,6 +105,7 @@ def main(eboot):
                 compare(case, defn, total, rng.randrange(16))
             print(f"progression_walk_steps: level table and {CASES} cases identical", flush=True)
             find_record(lib, mem)
+            policies(lib, mem)
             apply_to_record(lib, mem)
 
 
@@ -113,8 +122,8 @@ def find_record(lib, mem):
     sig = [C.c_void_p, C.c_uint32]
     orig = C.CFUNCTYPE(C.c_uint64, *sig)(mem.addr + 0x275a00)
     recon = C.CFUNCTYPE(C.c_uint64, *sig)(lib.probe_find_record())
-    for i, va in enumerate(HOOKS):
-        hook(mem, va, lib.probe_hook(i))
+    for i in (0, 1, 2, 3):
+        hook(mem, HOOKS[i], lib.probe_hook(i))
     guard = C.c_uint64(0x5151)
     struct.pack_into("<Q", mem.view, STACK_GUARD, C.addressof(guard))
     pm, size, ctx = lib.probe_mem(), lib.probe_mem_size(), lib.probe_context()
@@ -142,9 +151,55 @@ def find_record(lib, mem):
           f"item {found[2]}, none {found[None]})", flush=True)
 
 
+def policies(lib, mem):
+    """The policy helpers (00274fd0, 00274c10, 00275220) and the combine operators. The operators run on every
+    pair of bytes. The helpers call each other at their original addresses (the original ones, on both sides);
+    the unlock expression calls are probe stand-ins and the combine table gets its relocated pointers."""
+    lib.probe_combine.restype = C.c_uint64
+    for va in (0x275200, 0x275210):
+        orig = C.CFUNCTYPE(C.c_uint8, C.c_uint8, C.c_uint8)(mem.addr + va)
+        recon = C.CFUNCTYPE(C.c_uint8, C.c_uint8, C.c_uint8)(lib.probe_combine(va == 0x275210))
+        for a in range(256):
+            for b in range(256):
+                if orig(a, b) != recon(a, b):
+                    raise AssertionError((hex(va), a, b, orig(a, b), recon(a, b)))
+    print("policy_combine_or, policy_combine_and: every pair of bytes identical", flush=True)
+    for row, va in enumerate((0x275200, 0x275210)):
+        struct.pack_into("<Q", mem.view, COMBINE_TABLE + 16 * row + 8, mem.addr + va)
+    for i in (7, 8):
+        hook(mem, HOOKS[i], lib.probe_hook(i))
+    lib.probe_policy_run.restype = C.c_uint64
+    lib.probe_policy_run.argtypes = [C.c_uint64, C.c_uint64, C.c_int]
+    for name in ("probe_policy_applies", "probe_rank_cap", "probe_policy_terms"):
+        getattr(lib, name).restype = C.c_uint64
+    pm, size = lib.probe_mem(), lib.probe_mem_size()
+    probe = (C.c_uint8 * size).from_address(pm)
+    log = (C.c_uint64 * 4096)()
+    rng = random.Random(4)
+    for kind, va, name in ((0, 0x274fd0, "progression_policy_applies"), (1, 0x274c10, "progression_rank_cap"),
+                           (2, 0x275220, "progression_policy_terms")):
+        recon = getattr(lib, "probe_" + name.split("_", 1)[1])()
+        values = set()
+        for case in range(CASES):
+            seed = rng.getrandbits(64)
+            results = []
+            for fn in (mem.addr + va, recon):
+                r = lib.probe_policy_run(fn, seed, kind)
+                n = lib.probe_log(log)
+                results.append((r, list(log[:n]), bytes(probe)))
+            if results[0] != results[1]:
+                (ra, la, ma), (rb, lb, mb) = results
+                raise AssertionError((name, case, hex(seed), "result", ra, rb, "log", la[:40], lb[:40],
+                                      "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:6]))
+            values.add(results[0][0] if kind < 2 else bytes(probe[0x180a0:0x180ac]))
+        print(f"{name}: {CASES} cases identical ({len(values)} distinct results)", flush=True)
+
+
 def apply_to_record(lib, mem):
     """progression_apply_to_record (00275370): the probe builds each case (step table, record, target, the policy
     terms its hooked helpers return, amount) and runs one side on it; results, calls and memory must agree."""
+    for i in (4, 5, 6):
+        hook(mem, HOOKS[i], lib.probe_hook(i))
     lib.probe_apply.restype = C.c_uint64
     lib.probe_apply_run.restype = C.c_int32
     lib.probe_apply_run.argtypes = [C.c_uint64, C.c_uint64]

@@ -46,10 +46,11 @@ int g_equipped;            // number of equipped entries the iterator visits
 uint64_t g_ids[16];
 
 #define R D1_GAME_ABI
+bool g_policy_mode;  // the policy tests: slot +0x470 answers with the definition at kSteps
 R void* defs_manager() { log({1}); return g_mem + kObjects; }
 R const void* defs_progression(void* self, uint32_t index) {
     log({2, rel(self), index});
-    return g_mem + kDefs + (index % 64) * 0x40;
+    return g_policy_mode ? g_mem + 0x10000 : g_mem + kDefs + (index % 64) * 0x40;
 }
 R void* ctx_account(void* self) { log({3, rel(self)}); return g_mem + kAccount; }
 R void* ctx_character(void* self) { log({4, rel(self)}); return g_mem + kCharacter; }
@@ -107,6 +108,16 @@ R void rank_reached(void* ctx, void* cause, uint32_t progression, int32_t rank) 
     ++g_reached;
     log({15, rel(ctx), uint64_t(cause), progression, uint32_t(rank)});
 }
+// The unlock expressions of the policies: present and true or false by the expression's address.
+R bool expr_present(const void* expr) {
+    log({16, rel(expr)});
+    return mix(60, rel(expr)) % 4 != 0;
+}
+R uint8_t expr_evaluate(void* ctx, const void* expr) {
+    log({17, rel(ctx), rel(expr)});
+    const uint64_t r = mix(61, rel(expr));
+    return r % 16 == 0 ? uint8_t(r >> 8) : uint8_t(r & 1);  // bytes other than 0 and 1 too: passed on raw
+}
 #undef R
 
 const void* g_defs_vtable[0x100];
@@ -118,17 +129,24 @@ uint64_t probe_walk_steps() { return uint64_t(&progression_walk_steps); }
 uint64_t probe_find_record() { return uint64_t(&progression_find_record); }
 uint32_t probe_reached() { return g_reached; }
 uint32_t probe_state_calls() { return g_state_calls; }
+uint64_t probe_policy_applies() { return uint64_t(&progression_policy_applies); }
+uint64_t probe_rank_cap() { return uint64_t(&progression_rank_cap); }
+uint64_t probe_policy_terms() { return uint64_t(&progression_policy_terms); }
+uint64_t probe_combine(int which) { return which ? uint64_t(&policy_combine_and) : uint64_t(&policy_combine_or); }
 uint64_t probe_apply() { return uint64_t(&progression_apply_to_record); }
 uint64_t probe_mem() { return uint64_t(g_mem); }
 uint64_t probe_mem_size() { return kMemSize; }
 uint64_t probe_context() { return uint64_t(g_mem + kObjects + 0x100); }
 // Hooks, by number: 0 definitions manager, 1 context profile, 2 iterator begin, 3 iterator next,
-// 4 rank cap (00274c10), 5 policy terms (00275220), 6 rank reached (0026a4a0).
+// 4 rank cap (00274c10), 5 policy terms (00275220), 6 rank reached (0026a4a0), 7 expression present (0028eba0),
+// 8 expression evaluate (0028e530).
 uint64_t probe_hook(int i) {
     switch (i) {
     case 4: return uint64_t(&rank_cap);
     case 5: return uint64_t(&policy_terms);
     case 6: return uint64_t(&rank_reached);
+    case 7: return uint64_t(&expr_present);
+    case 8: return uint64_t(&expr_evaluate);
     case 0: return uint64_t(&defs_manager);
     case 1: return uint64_t(&ctx_profile);
     case 2: return uint64_t(&it_begin);
@@ -255,9 +273,80 @@ int32_t probe_apply_run(uint64_t fn, uint64_t seed) {
                                              int64_t(INT32_MIN), int64_t(int32_t(mix(54)) >> int(mix(55) % 31))}));
     void* cause = reinterpret_cast<void*>(mix(56));
     g_log_n = 0;
+    g_policy_mode = false;
     g_reached = 0;
     g_state_calls = 0;
     using Apply = D1_GAME_ABI int32_t (*)(void*, void*, ProgressionTarget*, ProgressionRecord*, int32_t);
+    if (fn == 0) return amount;
     return reinterpret_cast<Apply>(fn)(g_mem + kObjects + 0x100, cause, target, record, amount);
+}
+
+// The policy helpers: a definition at kSteps with a step table (as above) and random policies, a record, a
+// target. kind 0 runs progression_policy_applies on one policy, 1 progression_rank_cap, 2
+// progression_policy_terms (outputs written to kApply + 0xa0.., some left null). Returns the result.
+uint64_t probe_policy_run(uint64_t fn, uint64_t seed, int kind) {
+    probe_apply_run(0, seed);  // fn 0: only builds the case
+    g_policy_mode = true;
+    uint8_t* def = g_mem + kSteps;
+    const int64_t count = int64_t(mix(70) % 10 ? mix(71) % 12 : mix(72) % 64);
+    const int64_t offset = 0x2400 - 0x20 - 0x10;
+    std::memcpy(def + 0x18, &count, 8);
+    std::memcpy(def + 0x20, &offset, 8);
+    auto* record = reinterpret_cast<ProgressionRecord*>(g_mem + kApply + 0x40);
+    const int32_t near = int32_t(mix(73) % 42);  // ranks around the record's and the level table's
+    auto around = [&](uint64_t k) -> int32_t {
+        const uint64_t r = mix(k);
+        return r % 3 == 0 ? 0 : r % 7 == 0 ? -int32_t(r >> 32 & 7) : near + int32_t(r >> 8 & 7) - 3;
+    };
+    for (int i = 0; i < 64; ++i) {
+        auto* p = reinterpret_cast<ProgressionPolicy*>(g_mem + kSteps + 0x2400 + i * 0x40);
+        for (int j = 0; j < 0x40; j += 8) {
+            const uint64_t v = mix(74, i, j);
+            std::memcpy(reinterpret_cast<uint8_t*>(p) + j, &v, 8);
+        }
+        const uint64_t r = mix(75, i);
+        p->combine = int8_t(r & 1);
+        p->min_rank = r >> 1 & 1 ? around(mix(76, i)) : 0;
+        p->max_rank = r >> 2 & 1 ? around(mix(77, i)) : 0;
+        p->bound_margin_min = r >> 3 & 1 ? around(mix(78, i)) : 0;
+        p->bound_margin_max = r >> 4 & 1 ? around(mix(79, i)) : 0;
+        p->needs_no_budget = r >> 5 & 3 ? 0 : uint8_t(r >> 40 & 3);
+        p->needs_flag_4 = r >> 7 & 3 ? 0 : 1;
+        p->needs_not_flag_4 = r >> 9 & 3 ? 0 : 1;
+        p->needs_flag_5 = r >> 11 & 3 ? 0 : 1;
+        p->needs_not_flag_5 = r >> 13 & 3 ? 0 : 1;
+        const float mults[] = {1.0f, 1.1f, 1.25f, 1.5f, 0.0f, 2.0f, 0.5f, -1.0f, __builtin_nanf(""), 1e30f};
+        p->multiplier = mults[(r >> 16) % 10];
+        p->cap_a = (r >> 20) % 3 == 0 ? 0 : int32_t(mix(80, i) % 200000) - 1000;
+        p->cap_b = (r >> 22) % 3 == 0 ? 0 : int32_t(mix(81, i) % 200000) - 1000;
+        p->rank_cap = (r >> 24) % 3 == 0 ? 0 : int32_t(mix(82, i) % 50) - 5;
+    }
+    auto* target = reinterpret_cast<ProgressionTarget*>(g_mem + kApply);
+    const uint64_t t = mix(83);
+    target->flag_4 = uint8_t(t % 4 == 3 ? t >> 8 : t & 1);
+    target->flag_5 = uint8_t(t % 8 == 7 ? t >> 16 : t >> 1 & 1);
+    void* ctx = g_mem + kObjects + 0x100;
+    const int32_t rank = near + int32_t(mix(84) % 9) - 4;
+    const int32_t bound = mix(85) % 3 == 0 ? 0 : near + int32_t(mix(86) % 15) - 7;
+    g_log_n = 0;
+    using Applies = D1_GAME_ABI bool (*)(const void*, void*, const void*, int32_t, int32_t);
+    using RankCap = D1_GAME_ABI int32_t (*)(void*, const void*, const void*);
+    using Terms = D1_GAME_ABI void (*)(void*, const void*, uint32_t, int32_t, int32_t, float*, int32_t*, int32_t*);
+    switch (kind) {
+    case 0: {
+        const auto* p = g_mem + kSteps + 0x2400 + (mix(87) % 64) * 0x40;
+        return reinterpret_cast<Applies>(fn)(p, ctx, target, rank, bound);
+    }
+    case 1: return uint32_t(reinterpret_cast<RankCap>(fn)(ctx, target, record));
+    default: {
+        uint8_t* out = g_mem + kApply + 0xa0;
+        const uint64_t nulls = mix(88);
+        const uint32_t index = uint32_t(mix(89));
+        reinterpret_cast<Terms>(fn)(ctx, target, index, rank, bound, nulls % 5 ? reinterpret_cast<float*>(out) : nullptr,
+                                    nulls % 7 ? reinterpret_cast<int32_t*>(out + 4) : nullptr,
+                                    nulls % 9 ? reinterpret_cast<int32_t*>(out + 8) : nullptr);
+        return 0;
+    }
+    }
 }
 }

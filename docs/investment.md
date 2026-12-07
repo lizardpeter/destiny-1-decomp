@@ -70,6 +70,29 @@ a multiplier and caps for the record's current rank:
    repeat, or if a negative one was on the first costed step; otherwise delta ÷ multiplier, rounded up for a
    positive amount and down for a negative one.
 
+### Policies
+
+A policy (`ProgressionPolicy`) holds when its clauses, combined with or (mode 0) or and (mode 1, starting
+true) by the operator in the table at `0190fba0`, are true (`progression_policy_applies`, `00274fd0`). A clause is
+tested only when its field is set:
+
+| field | clause |
+|---|---|
+| `+0x08` unlock expression (non-empty) | `0028e530(context, expression)` |
+| `+0x18` > 0 | rank ≥ it |
+| `+0x1c` > 0 | rank ≤ it |
+| `+0x20` > 0 (bound given) | rank ≤ bound − it |
+| `+0x24` > 0 (bound given) | rank > bound − it |
+| `+0x2b` / `+0x2c` | target byte `+4` set / clear |
+| `+0x2d` / `+0x2e` | target byte `+5` set / clear |
+| `+0x2a` | target rank budget ≤ 0 and not −1 |
+
+With no clause it holds. The values are combined as bytes, so a flag byte other than 0 or 1 is or'ed/and'ed
+bitwise. `progression_rank_cap` (`00274c10`) asks it with bound 0 at the record's rank; `progression_policy_terms`
+(`00275220`) with the caller's rank and bound. Both read the definition from the bounds-checked slot without a
+null check (B0202). The level progression's nine policies (row 117) are in the extracted tags; which hold for a
+character depends on its unlock flags, so the backend needs the unlock expression evaluator (`0028e530`) too.
+
 Its caller `00274230` calls it in a loop until the amount is used up (or changes sign), so a large grant walks step by
 step with the policies re-evaluated at each rank. With no table loaded, the function reads address 8 once
 the multiplier is not negligible (B0201).
