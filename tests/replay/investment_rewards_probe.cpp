@@ -104,9 +104,82 @@ R uint8_t* notification(uint8_t* list, uint8_t* row, uint64_t kind) {
     log({15, rel(list), rel(row), kind});
     return g_mem + kNotes + (mix(23, rel(row)) % 16) * 0x10;
 }
+
+// reward_bundle_execute's callees.
+constexpr size_t kBundles = 0x1e000;   // bundle rows of 0x400 (bundle at +8), 7 of them
+constexpr size_t kTypes = 0x1fc00;     // the global's table (+8 the type), the type, a base type
+constexpr size_t kStack = 0x1fe00;
+uint32_t g_grant_size;
+void log_bytes(const void* p, size_t n) {
+    for (size_t i = 0; i < n; i += 8) {
+        uint64_t v = 0;
+        std::memcpy(&v, static_cast<const uint8_t*>(p) + i, n - i < 8 ? n - i : 8);
+        log({v});
+    }
+}
+R const uint8_t* ctx_settings(void* self) { log({20, rel(self)}); return g_mem + kObjects + 0x200; }
+R void modifier(void* ctx, uint64_t index, const RewardContext* reward, float* progression, float* loot, uint8_t* suppress) {
+    uint32_t a, b;
+    std::memcpy(&a, progression, 4);
+    std::memcpy(&b, loot, 4);
+    log({21, rel(ctx), index, rel(reward), a, b, *suppress});
+    const uint64_t r = mix(30, index, a);
+    if (r % 3 == 0) *progression *= 1.0f + float(r >> 8 & 0xff) / 64.0f;
+    if (r % 4 == 0) *loot *= float(r >> 16 & 0xff) / 32.0f;
+    if (r % 9 == 0) *suppress = uint8_t(r >> 24) | 1;
+}
+R void apply_progression(void* ctx, void* cause, uint64_t count, const void* grants, const void* snapshot, float scale) {
+    uint32_t bits;
+    std::memcpy(&bits, &scale, 4);
+    log({22, rel(ctx), uint64_t(cause), count, rel(grants), rel(snapshot), bits});
+}
+R int32_t owned_count(void* ctx, uint64_t definition, uint64_t all) {
+    log({23, rel(ctx), definition, all});
+    return int32_t(mix(31, definition) % 50);
+}
+R void consumption(uint64_t definition, uint64_t quantity, uint8_t* out) {
+    log({24, definition, quantity});
+    for (int i = 0; i < 0x27; ++i) out[i] = uint8_t(mix(32, definition, i));
+    out[0x10] = uint8_t(quantity);
+}
+R void consume(void* ctx, const uint8_t* what, uint64_t all) {
+    log({25, rel(ctx), all});
+    log_bytes(what, 0x27);
+}
+R void* memset_stand_in(void* dst, int v, size_t n) { return std::memset(dst, v, n); }  // libc: not logged
+R uint64_t type_size(const uint8_t* type, uint64_t zero, uint64_t all) { log({27, rel(type), zero, all}); return g_grant_size; }
+R const uint8_t* type_base(const uint8_t* type, const void* object) {
+    log({28, rel(type), object != nullptr});
+    return mix(33) % 3 == 0 ? nullptr : g_mem + kTypes + 0x100;
+}
+R void type_construct(const uint8_t* type, uint8_t* object, uint64_t a, uint64_t b, uint64_t c) {
+    log({29, rel(type), a, b, c});
+    for (int i = 0x24; i < 0x34; ++i) object[i] = uint8_t(mix(34, i));  // what the constructor sets, kept
+    object[0x0a] = 0x5a;
+}
+R int32_t grant_id(void* character) { log({30, rel(character)}); return int32_t(mix(35)); }
+R void queue_grant(void* ctx, void* cause, uint64_t queue, const uint8_t* grant) {
+    log({31, rel(ctx), uint64_t(cause), queue});
+    log_bytes(grant, g_grant_size);
+}
+R const void* loot_tables(void* self) { log({32, rel(self)}); return mix(36) % 4 == 0 ? nullptr : g_mem; }
+R const uint8_t* bundle_row(void* self, uint64_t index) {
+    log({33, rel(self), index});
+    return g_mem + kBundles + (index % 7) * 0x400;
+}
+R void loot(void* ctx, void* cause, uint64_t table, uint64_t, const RewardContext* scaled, uint64_t byte, uint64_t a,
+            uint64_t b, uint64_t c) {
+    log({34, rel(ctx), uint64_t(cause), table & 0xffff, byte, a & 0xffff, b, c});
+    log_bytes(scaled, sizeof *scaled);
+}
+R void unlock_effects(void* ctx, const void* flags, const void* values) { log({35, rel(ctx), rel(flags), rel(values)}); }
+R void preset(void* ctx, void* cause, uint64_t index, uint64_t kind) { log({36, rel(ctx), uint64_t(cause), index, kind}); }
+R void bookkeeping(void* ctx, const void* id) { log({37, rel(ctx), rel(id)}); }
+R void* defs_manager() { log({38}); return g_mem + kObjects + 0x300; }
 #undef R
 
 const void* g_ctx_vtable[0x40];
+const void* g_defs_vtable[0x100];
 }  // namespace
 
 extern "C" {
@@ -114,6 +187,7 @@ uint64_t probe_mem() { return uint64_t(g_mem); }
 uint64_t probe_mem_size() { return sizeof g_mem; }
 uint64_t probe_log() { return uint64_t(g_log); }
 uint64_t probe_function() { return uint64_t(&reward_apply_progression); }
+uint64_t probe_bundle_function() { return uint64_t(&reward_bundle_execute); }
 // Hooks: 0 profile (002601f0), 1 set up, 2 first, 3 valid, 4 record, 5 item, 6 row, 7 next, 8 rank (00274e30),
 // 9 grant list (002741c0), 10 talent grid (00283da0), 11 threshold (00287d50), 12 notification (0026df50).
 uint64_t probe_hook(int i) {
@@ -131,6 +205,28 @@ uint64_t probe_hook(int i) {
     case 10: return uint64_t(&talent_recompute);
     case 11: return uint64_t(&threshold_crossed);
     case 12: return uint64_t(&notification);
+    // reward_bundle_execute: 13 modifier (0027d430), 14 apply progression (0027a080), 15 owned count (0026d6e0),
+    // 16 consumption (0026be50), 17 consume (0026d360), 18 memset (import slot 01a20200), 19 type size (000e8680),
+    // 20 type base (000e8a90), 21 construct (000e6730), 22 grant id (002710a0), 23 queue (002710b0), 24 loot
+    // (0027ab00), 25 unlock effects (0027a330), 26 preset (00278230), 27 bookkeeping (00280870), 28 definitions
+    // manager (0025a550), 29 the type table (the global at 0197e230 points to it).
+    case 13: return uint64_t(&modifier);
+    case 14: return uint64_t(&apply_progression);
+    case 15: return uint64_t(&owned_count);
+    case 16: return uint64_t(&consumption);
+    case 17: return uint64_t(&consume);
+    case 18: return uint64_t(&memset_stand_in);
+    case 19: return uint64_t(&type_size);
+    case 20: return uint64_t(&type_base);
+    case 21: return uint64_t(&type_construct);
+    case 22: return uint64_t(&grant_id);
+    case 23: return uint64_t(&queue_grant);
+    case 24: return uint64_t(&loot);
+    case 25: return uint64_t(&unlock_effects);
+    case 26: return uint64_t(&preset);
+    case 27: return uint64_t(&bookkeeping);
+    case 28: return uint64_t(&defs_manager);
+    case 29: return uint64_t(g_mem + kTypes);
     }
     return 0;
 }
@@ -166,6 +262,87 @@ uint32_t probe_run(uint64_t fn, uint64_t seed) {
     reinterpret_cast<decltype(&reward_apply_progression)>(fn)(
         g_mem + kObjects, reinterpret_cast<void*>(mix(8)), count, reinterpret_cast<const ProgressionGrant*>(g_mem + kGrants),
         reinterpret_cast<const GrantSnapshot*>(g_mem + kGrants + 0x400), multiplier);
+    return g_log_n;
+}
+}  // extern "C"
+
+namespace {
+// A tag array at `at` (count, offset) whose elements start at `data`.
+void array_at(size_t at, int64_t count, size_t data) {
+    const int64_t offset = int64_t(data) - int64_t(at + 8) - 0x10;
+    std::memcpy(g_mem + at, &count, 8);
+    std::memcpy(g_mem + at + 8, &offset, 8);
+}
+// Bundle row k (bundle at +8): rows 1-4 may nest rows 5 and 6, row 0 (the one run) may nest 1-4; 5 and 6 nest none.
+void build_bundle(int k) {
+    const size_t row = kBundles + size_t(k) * 0x400, b = row + 8, data = row + 0x100;
+    const uint64_t r = mix(40, k);
+    const int16_t loot_table = r % 3 == 0 ? -1 : int16_t(r >> 8);
+    std::memcpy(g_mem + b, &loot_table, 2);
+    auto count = [&](int field, int most) { return int64_t(mix(41, k, field) % 6 == 0 ? 0 : mix(41, k, field) % (most + 1)); };
+    array_at(b + 0x08, count(1, 4), data);            // items: 8-byte rows
+    const bool no_grants = mix(42, k) % 5 == 0;       // offset 0: the grants pointer is null
+    array_at(b + 0x18, count(2, 5), data + 0x40);
+    if (no_grants) std::memset(g_mem + b + 0x20, 0, 8);
+    array_at(b + 0x48, count(3, 4), data + 0x80);     // consumed: 8-byte rows
+    array_at(b + 0x58, count(4, 4), data + 0xc0);     // presets: u16
+    array_at(b + 0x68, count(5, 4), data + 0xe0);     // modifiers: u16
+    const int64_t nested = k == 0 ? count(6, 3) : k <= 4 ? count(7, 2) : 0;
+    array_at(b + 0x78, nested, data + 0x100);
+    for (int i = 0; i < 4; ++i) {
+        const int16_t def = int16_t(mix(43, k, i));
+        const int32_t q = mix(44, k, i) % 4 == 0 ? 0 : int32_t(mix(44, k, i) >> 8) % 1000;
+        std::memcpy(g_mem + data + 8 * i, &def, 2);
+        std::memcpy(g_mem + data + 8 * i + 4, &q, 4);
+        std::memcpy(g_mem + data + 0x80 + 8 * i, &def, 2);
+        std::memcpy(g_mem + data + 0x80 + 8 * i + 4, &q, 4);
+    }
+    for (int i = 0; i < 3; ++i) {
+        const uint16_t target = uint16_t(uint16_t(mix(45, k, i) % 9000) * 7 + (k == 0 ? 1 + i : 5 + i % 2));
+        std::memcpy(g_mem + data + 0x100 + 2 * i, &target, 2);
+    }
+    g_mem[b + 0x88] = mix(46, k) % 3 == 0 ? 0xff : uint8_t(mix(46, k) >> 8);
+}
+}  // namespace
+extern "C" {
+// A reward_bundle_execute case: bundle 0 with nested bundles two levels deep, a reward context, an index stack
+// already holding a few entries, the item-grant type's flags and bits, the settings bit that enables modifiers.
+// Returns the log length.
+uint32_t probe_bundle_run(uint64_t fn, uint64_t seed) {
+    g_seed = seed;
+    g_log_n = 0;
+    for (size_t i = 0; i < sizeof g_mem; i += 8) {
+        const uint64_t r = mix(1, i);
+        std::memcpy(g_mem + i, &r, 8);
+    }
+    for (int k = 0; k < 7; ++k) build_bundle(k);
+    auto** ctx = reinterpret_cast<const void**>(g_mem + kObjects);
+    ctx[0] = g_ctx_vtable;
+    g_ctx_vtable[kContextCharacterObject / 8] = reinterpret_cast<const void*>(&ctx_character);
+    g_ctx_vtable[kContextSettings / 8] = reinterpret_cast<const void*>(&ctx_settings);
+    g_mem[kObjects + 0x200 + 0x2dc] = mix(50) % 3 == 0 ? 0 : uint8_t(mix(50) >> 8) | 4;
+    auto** defs = reinterpret_cast<const void**>(g_mem + kObjects + 0x300);
+    defs[0] = g_defs_vtable;
+    g_defs_vtable[kDefinitionsLootTables / 8] = reinterpret_cast<const void*>(&loot_tables);
+    g_defs_vtable[kDefinitionsRewardBundle / 8] = reinterpret_cast<const void*>(&bundle_row);
+    *reinterpret_cast<uint8_t**>(g_mem + kTypes + 8) = g_mem + kTypes + 0x80;  // the type
+    const uint16_t flags = uint16_t(mix(51) % 3 == 0 ? mix(51) >> 8 : (mix(51) >> 8) & ~0x78u);
+    std::memcpy(g_mem + kTypes + 0x80 + 0x1c, &flags, 2);
+    const uint32_t bits = uint32_t(mix(52) % 2 ? mix(52) >> 8 : (mix(52) >> 8) & ~0xc08070u);
+    std::memcpy(g_mem + kTypes + 0x80 + 0x20, &bits, 4);
+    const uint32_t base_bits = uint32_t(mix(53) % 2 ? mix(53) >> 8 : (mix(53) >> 8) & ~0xc08070u);
+    std::memcpy(g_mem + kTypes + 0x100 + 0x20, &base_bits, 4);
+    const uint32_t sizes[] = {0x38, 0x36, 0x35};
+    g_grant_size = sizes[mix(54) % 3];
+    auto* stack = reinterpret_cast<RewardBundleStack*>(g_mem + kStack);
+    stack->depth = int32_t(mix(55) % 5);
+    auto* reward = reinterpret_cast<RewardContext*>(g_mem + kObjects + 0x400);
+    const float scales[] = {1.0f, 0.5f, 2.25f, 0.0f};
+    reward->scale = scales[mix(56) % 4];
+    reinterpret_cast<decltype(&reward_bundle_execute)>(fn)(
+        g_mem + kObjects, reinterpret_cast<void*>(mix(57)), reinterpret_cast<const GrantSnapshot*>(g_mem + kGrants),
+        reward, reinterpret_cast<const RewardBundle*>(g_mem + kBundles + 8), uint32_t(mix(58)) & 0xffff, stack);
+    log({99, uint32_t(stack->depth)});
     return g_log_n;
 }
 }

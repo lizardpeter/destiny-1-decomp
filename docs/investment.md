@@ -144,7 +144,7 @@ expression was seen to reach it in the differential test below.
 
 ## A reward bundle's progression grants
 
-A reward bundle (`002788c0`, still to reconstruct) carries its progression grants at +0x18 as 12-byte rows
+A reward bundle (executed by `002788c0`, below) carries its progression grants at +0x18 as 12-byte rows
 `{i16 category, i32 amount, u8 scaled}`. `reward_apply_progression` (`0027a080`) applies them:
 
 1. It walks the character's inventory rows (0x154 rows of 0x20 bytes from character +0x38) with the item-record
@@ -161,6 +161,36 @@ A reward bundle (`002788c0`, still to reconstruct) carries its progression grant
 All three match the original (`verify_investment_progression.py`, `verify_investment_rewards.py`). The talent grid
 and the notification list are not reconstructed yet; the backend needs the grid for weapon and armour ranks.
 `00274e30` has the step walk's hang on a repeating step costing 0 or less (B0205; none shipped).
+
+## Executing a reward bundle
+
+`reward_bundle_execute` (`002788c0`) runs one reward bundle row (the bundle starts at row +8). Its arguments are
+the context, the cause, the grant snapshot, a 0x28-byte reward context (kind, two values, a float scale at +0x18,
+the queue byte at +0x20), the bundle, its u16 index (0xffff at the top) and an index stack `{i32 depth, u16[]}`.
+In order:
+
+1. Push the index. If the settings object (context +0x18) has bit 2 of +0x2dc, each modifier index (+0x68) goes
+   to `0027d430`, which may scale the progression and loot multipliers (both start at 1.0) and set "suppress
+   items".
+2. The progression grants (+0x18) go to `reward_apply_progression` with the progression multiplier; a grant array
+   whose offset is 0 is passed as null.
+3. Each consumed item (+0x48, rows `{u16 definition, i32 quantity}`) is removed: quantity 0 means all owned
+   (`0026d6e0`), `0026be50` builds the consumption record and `0026d360` applies it.
+4. Unless suppressed: each explicit item (+8) becomes a 0x38-byte pending grant of the engine type at
+   `*(0197e230)+8` (sized, zeroed and constructed through the type), carrying the reward context's kind and
+   values, the character's id (`002710a0`), the quantity, the definition and, unless it is 0xff, the bundle's
+   item byte (+0x88); `002710b0` queues it. Then, if the loot table (+0) is not -1 and the definitions have loot
+   tables, `0027ab00` evaluates it with a copy of the reward context whose scale is multiplied by the loot
+   multiplier.
+5. The unlock effects (+0x28 flags, +0x38 values, `0027a330`), each state preset (+0x58, `00278230` kind 3), each
+   nested bundle (+0x78, the row from definitions +0x4b0, run recursively), the bookkeeping (+0x8c, `00280870`);
+   pop the index.
+
+It matches the original on 20,000 bundles (`verify_investment_rewards.py`). The mutation check caught 17 of 19
+changes; the two survivors are in the item type's base-type path, which the original also never reaches (it tests
+`flags & 0x40` only after `flags & 0x78` was 0). Nested bundles have no depth limit or cycle check (B0206).
+Still to reconstruct before the backend can pay a bundle: the loot evaluation (`0027ab00`), the modifiers
+(`0027d430`), the pending grant queue (`002710b0`) and the unlock effects (`0027a330`).
 
 ## A stat over the equipment
 
