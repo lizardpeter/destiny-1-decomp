@@ -1889,3 +1889,20 @@ queues (0xFA750, mfence loop) and wait on semaphores: most of the CPU use.
 Decision: replace the conversion of PM4 command buffers with a native Vulkan implementation
 of Bungie's GPU device layer (0x7DB000-0x7E6000, calling Gnmx at 0xF88000-0xF90000 and the
 Gnm builders at 0xF7C000-0xF88000). Mapping in progress.
+
+## 2026-12-07: the stored character in the prologue
+
+- A fresh account with the stored model (docs/backend-accounts.md; `D1B_TEST_CHARACTER=1`, a Hunter with
+  only Gunslinger equipped, level record 117 at total 0, flag 2838) goes signin -> prologue (activity 164,
+  `act_cosmo_m0_highway`, scenario checksum 0x8FE07299 from the package table) -> `activity:in_world`.
+  Frames: the transmat, then first person with the radar and the Ghost; no weapon, as a new character
+  has none before the mission gives one. Build 811668e, headless, llvmpipe at about 1.5 fps in the world.
+- On llvmpipe the game's own hitch watchdog (BLOCK_DETECT, 0x92A3D0: "hitch detected ... world
+  controller state ...") ended the first run with an illegal instruction in its crash routine
+  (0x9489D0 -> 0xB407A0) about a minute into the world; `D1_NO_BLOCK_DETECT=1` is needed for software
+  rendering.
+- Activity host client messages the backend leaves unanswered in the prologue: 15 (keepalive),
+  17 (state refresh request), 28 (entity-slot authority), 36 (membership acknowledgement, 4 bytes),
+  37 (heartbeat, 1,320 bytes). None of them stops the spawn. The mission itself (resurrection,
+  objectives, the first weapon) is the host's script (`script_state` / `script_event`, 38/39), which
+  the backend does not run yet.
