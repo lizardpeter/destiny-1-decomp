@@ -45,5 +45,5 @@ tools/packages/item_table.py; docs/investment.md, "Item definitions"), with name
 investment message table (`analysis/ps4-0133/investment/wire_schema.json`, tools/packages/wire_schema.py;
 docs/investment.md, "The wire schema"). Where each unlock flag is stored comes from the investment tags
 (docs/investment.md, "Unlock flag storage"). `ah.rs` reads each activity's scenario (name, checksums, bubble
-count) from `analysis/ps4-0133/activities/activities.tsv` (tools/packages/activity_table.py; docs/investment.md,
+count, start region) from `analysis/ps4-0133/activities/activities.tsv` (tools/packages/activity_table.py; docs/investment.md,
 "Activities"). Nothing hand-made is left in `data/`.

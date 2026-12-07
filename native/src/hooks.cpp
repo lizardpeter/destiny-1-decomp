@@ -738,6 +738,61 @@ static void trace_references() {
             n += std::snprintf(line + n, sizeof line - n, " [%d]%08x", e, *reinterpret_cast<const uint32_t*>(ent));
         }
         log("%s", line);
+        // activity mode (type 0x10, read by 0x10CB60 for the player's start): each entry's group,
+        // tag and object offset; bound ones with the slice set @+0x674 and spawn group @+0x678
+        // the spawn uses while that slice set is current (0x412800)
+        for (int16_t i = 0; type == 0x10 && i < count; ++i) {
+            const int16_t e = *reinterpret_cast<const int16_t*>(mgr + 0x2A51C + (start_i + i) * 2);
+            if (e < 0) continue;
+            const uint8_t* ent = mgr + 0x520 + e * 0x38;
+            int32_t key = 0;
+            for (int g = 0; g < gi[2] && g < 64; ++g) {
+                const int32_t* r = gi + 5 + g * 5;
+                if (e >= r[4] && e < r[4] + r[3]) key = r[0];
+            }
+            const uint32_t h = *reinterpret_cast<const uint32_t*>(ent);
+            const int64_t off = *reinterpret_cast<const int64_t*>(ent + 8);
+            const uint8_t* obj = h == 0xFFFFFFFFu ? nullptr : tag_data(b, h);
+            log("refs:   activity mode [%d] group %08x tag %08x +%#llx slice set %d spawn group %08x", e, key, h,
+                (long long)off, obj ? *reinterpret_cast<const int32_t*>(obj + off + 0x674) : -2,
+                obj ? *reinterpret_cast<const uint32_t*>(obj + off + 0x678) : 0u);
+        }
+        if (type == 0x10) {
+            // spawn point registry *0x25D7678 (iterator 0x131590 / 0x131630 / 0x131830, point
+            // 0x1319C0): +4 count of spawn-point tags, +8 their handles; a tag's points are 0x30
+            // bytes from tag +0x10 + rel + 0x20 (position first), group hash at point +0x10;
+            // also lists of 0x30-byte points at +0x420 (count +0x410) and +0x1030 (count +0x1020)
+            const uint8_t* reg = *reinterpret_cast<uint8_t* const*>(b + 0x25D7678);
+            if (reg) {
+                const int32_t ntags = *reinterpret_cast<const int32_t*>(reg + 4);
+                log("refs:   spawn points: %d tags, %d + %d listed", ntags, *reinterpret_cast<const int32_t*>(reg + 0x410),
+                    *reinterpret_cast<const int32_t*>(reg + 0x1020));
+                for (int32_t t = 0; t < ntags && t < 256; ++t) {
+                    const uint32_t h = *reinterpret_cast<const uint32_t*>(reg + 8 + t * 4);
+                    const uint8_t* tg = tag_data(b, h);
+                    if (!tg) continue;
+                    const int64_t cnt = *reinterpret_cast<const int64_t*>(tg + 8);
+                    const uint8_t* pts = tg + 0x10 + *reinterpret_cast<const int64_t*>(tg + 0x10) + 0x20;
+                    for (int64_t i = 0; i < cnt && i < 64; ++i) {
+                        const float* f = reinterpret_cast<const float*>(pts + i * 0x30);
+                        log("refs:   spawn tag %d (%08x) point %lld group %08x at %.1f %.1f %.1f", t, h, (long long)i,
+                            *reinterpret_cast<const uint32_t*>(pts + i * 0x30 + 0x10), f[0], f[1], f[2]);
+                    }
+                }
+                for (int list = 0; list < 2; ++list) {
+                    const int32_t cnt = *reinterpret_cast<const int32_t*>(reg + (list ? 0x1020 : 0x410));
+                    const uint8_t* pts = reg + (list ? 0x1030 : 0x420);
+                    for (int32_t i = 0; i < cnt && i < 64; ++i) {
+                        const float* f = reinterpret_cast<const float*>(pts + i * 0x30);
+                        log("refs:   spawn list %d point %d group %08x at %.1f %.1f %.1f", list, i,
+                            *reinterpret_cast<const uint32_t*>(pts + i * 0x30 + 0x10), f[0], f[1], f[2]);
+                    }
+                }
+            }
+            // current slice set: 0x345610(0x3430B0()) = *(*(0x2693B60 + 8) + 0x2114)
+            const uint8_t* ss = *reinterpret_cast<uint8_t* const*>(b + 0x2693B60 + 8);
+            log("refs:   current slice set %d", ss ? *reinterpret_cast<const int32_t*>(ss + 0x2114) : -2);
+        }
         // first bound entry: the object's message delegate block at +0x108 (0x29D7E0 / 0x353340)
         for (int16_t i = 0; i < count; ++i) {
             const int16_t e = *reinterpret_cast<const int16_t*>(mgr + 0x2A51C + (start_i + i) * 2);

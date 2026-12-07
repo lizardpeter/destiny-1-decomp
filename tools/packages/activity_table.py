@@ -6,7 +6,7 @@
 The definitions come from the activity table (investment root +0x48, tag 80a63a73, already extracted by
 investment_definitions.py): a TagArray at +0x08 of 16-byte rows {u32 activity hash, u32, i64 relative -> the
 0x100-byte definition}. A definition holds at +0x58 a relative string, the scenario name; +0x88 a type tag;
-+0xa4 the matchmaking content hash. The client loads a scenario by that name through the packages' named-tag
++0xa4 the activity type (FNV-1 of its name: 648999f4 = "story", Bungie's ACTIVITY_TYPE_STORY). The client loads a scenario by that name through the packages' named-tag
 tables (package_index.py, analysis/ps4-0133/packages/named.tsv): the plain tag of class 0x808008ba with that
 name, whose +0x40 is the file hash of its `:scenario_client` tag (+0x0c the private instance checksum, +0x10 the public one, +0x48 the bubble TagArray). The named entry
 `<name>:scenario_client` itself can name an entry of another package generation, so the child link is followed.
@@ -37,12 +37,13 @@ INVESTMENT = ROOT / "analysis" / "ps4-0133" / "investment"
 OUT = ROOT / "analysis" / "ps4-0133" / "activities"
 ACTIVITY_TABLE = 0x80A63A73
 PLAIN_CLASS = 0x808008BA
-COLUMNS = ["index", "hash", "type_tag", "mm_hash", "name", "plain_tag", "scenario_tag", "checksum",
-           "checksum_public", "bubbles"]
+COLUMNS = ["index", "hash", "type_tag", "activity_type", "name", "plain_tag", "scenario_tag", "checksum",
+           "checksum_public", "bubbles", "start_region"]
+SLICE_SET = 0x3C   # a bubble's slice-set entry: +4 name hash (FNV-1), +0x30 bubble hash, +0x34 its tag
 
 
 def definitions(table):
-    """(activity hash, type tag, matchmaking hash, scenario name or None) of each row of the activity table."""
+    """(activity hash, type tag, activity type hash, scenario name or None) of each row of the activity table."""
     count, offset = struct.unpack_from("<qq", table, 8)
     base = 8 + 8 + offset + 0x10
     out = []
@@ -65,19 +66,44 @@ def scenario(plain, client):
     return child, checksum, public, bubbles
 
 
+def start_region(client):
+    """The region a private instance of this scenario starts in, or None: the bubble holding a slice set named after
+    the scenario's first phase, at that bubble's base slice set (region = bubble * 8 + slice set, the client's
+    slice-set slot). Scenario client tag: +0x48 bubbles {count, rel} -> 0x18-byte {u32 name hash, i64 count, i64 rel}
+    -> SLICE_SET-byte slice sets; +0x58 phases {count, rel} -> 8-byte {u32 name hash, u32}. The prologue's first
+    phase, cosmo_m0_phase00_highway_intro, names the highway bubble's slice set 1: there the activity host played the
+    resurrection cinematic, which places the player (that set has no spawn points of its own); the base set 0
+    (region 112) is the highway with its spawn points."""
+    def array(at):
+        count, rel = struct.unpack_from("<qq", client, at)
+        return count, at + 8 + rel + 0x10
+    phases, at = array(0x58)
+    if not phases:
+        return None
+    first, = struct.unpack_from("<I", client, at)
+    bubbles, at = array(0x48)
+    for b in range(bubbles):
+        sets, sat = array(at + 0x18 * b + 8)
+        if any(struct.unpack_from("<I", client, sat + SLICE_SET * s + 4)[0] == first for s in range(sets)):
+            return b * 8
+    return None
+
+
 def table(activity_table, plain_by_name, read):
     """The rows of activities.tsv; plain_by_name: scenario name -> plain tag hash; read(hash) -> tag bytes."""
     rows = []
     for index, (h, type_tag, mm, name) in enumerate(definitions(activity_table)):
-        row = {"index": index, "hash": f"{h:08x}", "type_tag": f"{type_tag:08x}", "mm_hash": f"{mm:08x}",
+        row = {"index": index, "hash": f"{h:08x}", "type_tag": f"{type_tag:08x}", "activity_type": f"{mm:08x}",
                "name": name or "-", "plain_tag": "-", "scenario_tag": "-", "checksum": "-", "checksum_public": "-",
-               "bubbles": "-"}
+               "bubbles": "-", "start_region": "-"}
         plain = plain_by_name.get(name)
         if plain is not None:
             tag = read(plain)
-            child, checksum, public, bubbles = scenario(tag, read(struct.unpack_from("<I", tag, 0x40)[0]))
+            client = read(struct.unpack_from("<I", tag, 0x40)[0])
+            child, checksum, public, bubbles = scenario(tag, client)
+            start = start_region(client)
             row.update(plain_tag=f"{plain:08x}", scenario_tag=f"{child:08x}", checksum=f"{checksum:08x}",
-                       checksum_public=f"{public:08x}", bubbles=bubbles)
+                       checksum_public=f"{public:08x}", bubbles=bubbles, start_region="-" if start is None else start)
         rows.append(row)
     return rows
 

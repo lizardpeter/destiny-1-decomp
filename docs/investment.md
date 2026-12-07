@@ -447,7 +447,8 @@ entry.
 
 The activity table is tag `80a63a73` (root `+0x48`, class `80801915`): a TagArray at `+0x08` of 653 rows of 16
 bytes, `{u32 activity hash, u32, i64 relative -> definition}`. A definition is 0x100 bytes: `+0x58` a relative
-string, the scenario name; `+0x88` the activity type tag; `+0xa4` the matchmaking content hash. A row's position
+string, the scenario name; `+0x88` the activity type tag; `+0xa4` the activity type, the FNV-1 hash of its name (`story` is
+`648999f4`; the client's activity-type rules table, `003dd170`, is keyed by it). A row's position
 is the client's activity index (the one the host startup request carries).
 
 The client loads a scenario by name through the packages' named-tag tables: the plain tag (class `808008ba`, 72
@@ -463,7 +464,16 @@ of the 1,114 named tags do), and the child link is what the plain tag states.
 It reads only each package's header and named table, so it runs against R2 in seconds; nothing needs to scan the
 packages for a name again. `tools/packages/activity_table.py` reads the activity table and, through that index,
 the 330 plain and scenario client tags (286 KB, committed under `analysis/ps4-0133/activities/tags/` with their
-sha256 in `index.tsv`), and writes `activities.tsv`: 653 activities, 529 with a scenario. Both take a package
+sha256 in `index.tsv`), and writes `activities.tsv`: 653 activities, 529 with a scenario.
+
+The `start_region` column is where a private instance starts. The scenario client's `+0x58` is its phases
+(8-byte entries `{u32 name hash, u32}`), and each bubble entry (0x18 bytes, `{u32 name hash, i64 count, i64
+rel}`) holds 0x3c-byte slice sets, named at `+4`. A region is `bubble * 8 + slice set`. The first phase names a
+slice set; the start region is that bubble's base set. The prologue's first phase, `cosmo_m0_phase00_highway_intro`,
+names the highway bubble's (14) set 1, region 113. That set has no spawn points: the activity host's resurrection
+cinematic placed the player there. Set 0, region 112, is the highway among the cars, where the player spawns. The
+backend sends it in the instance message (`@0x54`) and the membership region table. With no start region the
+client starts in region 0 (the prologue's `array` bubble, at night). Both take a package
 directory or the R2 URL prefix (range requests: only the blocks holding the tags are fetched). CI regenerates
 `activities.tsv` from the committed tags byte for byte, checks its hashes against the 653 of Bungie's manifest,
 and reads the tags and the package headers back from R2.

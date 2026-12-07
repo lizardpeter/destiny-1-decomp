@@ -181,10 +181,12 @@ pub struct Player {
 }
 
 pub fn membership(players: &[Player]) -> Vec<u8> {
-    membership_with(players, None)
+    membership_with(players, None, 0)
 }
 
-pub fn membership_with(players: &[Player], region: Option<&RegionSession>) -> Vec<u8> {
+/// `start`: the region the instance starts in (start_region); the host-tabulated region table
+/// lists it, so the client's initial slice-set transition to it completes.
+pub fn membership_with(players: &[Player], region: Option<&RegionSession>, start: i32) -> Vec<u8> {
     let slots: Vec<Option<Value>> = players
         .iter()
         .enumerate()
@@ -207,7 +209,7 @@ pub fn membership_with(players: &[Player], region: Option<&RegionSession>) -> Ve
         Some(Value::Int(change)),
         Some(Value::Int(1)),
         Some(Value::Array(slots)),
-        Some(region_table(&[0], players.len(), region)),
+        Some(region_table(&[start as i64], players.len(), region)),
         Some(Value::Int(mask)),
         Some(Value::Int(mask)),
         // @0x5030: players whose machines replicate to each other: the simulation's domain
@@ -269,6 +271,7 @@ fn world_globals() -> Option<(u32, Vec<u8>)> {
 /// activity definition of the client (index = the client's activity index, as in the host startup
 /// request) with the scenario data read from the packages. A definition whose scenario name has no
 /// plain tag in the packages (the gen-0 patrols `cosmo_patrols_1` and the like) has none.
+#[derive(Clone)]
 pub struct Scenario {
     pub name: String,
     /// checksum of a private instance; a public one is checked against `checksum_public`
@@ -276,6 +279,9 @@ pub struct Scenario {
     pub checksum: u32,
     pub checksum_public: u32,
     pub bubbles: u32,
+    /// the region (slice-set slot, bubble * 8 + set) a private instance starts in, from the
+    /// scenario's first phase (activity_table.py `start_region`); none: region 0
+    pub start_region: Option<i32>,
 }
 
 struct ActivityRow {
@@ -295,6 +301,7 @@ fn parse_activities(text: &str) -> std::collections::HashMap<i32, ActivityRow> {
                 checksum: hex("checksum"),
                 checksum_public: hex("checksum_public"),
                 bubbles: r["bubbles"].parse().expect("bubbles"),
+                start_region: (r["start_region"] != "-").then(|| r["start_region"].parse().expect("start_region")),
             });
             (r["index"].parse().expect("index"), ActivityRow { hash: hex("hash"), scenario })
         })
@@ -308,7 +315,7 @@ fn activity_table() -> &'static std::collections::HashMap<i32, ActivityRow> {
 
 pub fn scenario_for(activity_index: i32) -> Option<Scenario> {
     let s = activity_table().get(&activity_index)?.scenario.as_ref()?;
-    Some(Scenario { name: s.name.clone(), checksum: s.checksum, checksum_public: s.checksum_public, bubbles: s.bubbles })
+    Some(s.clone())
 }
 
 /// Activity hash of an activity index (the client's matchmaking key).
@@ -321,7 +328,11 @@ const TYPE_INSTANCE: &str = "0x80800e76";
 /// Details (0x80800CC5 @0x60): ..., @0x628 char[40] activity (scenario) name: the named tag
 /// the client loads (e.g. "act_cosmo_m0_highway"; looked up across package named tables by
 /// 0xD8970). The prologue loader reads it through 0x29A5E0 / 0x75F040.
-pub fn instance(activity_name: &str, checksum: u32, bubbles: u32, activity_index: i32, insertion_point: i32) -> Vec<u8> {
+///
+/// @0x54 i32 is the region (slice-set slot) the client's initial slice-set transition goes to,
+/// @0x58 u32 the spawn group hash handed on with it (0x77FBF0 -> 0x77FD50: transition +0x130 /
+/// +0x134); 0x811C9DC5 ("", FNV-1) leaves the spawn to the client's default.
+pub fn instance(activity_name: &str, checksum: u32, bubbles: u32, activity_index: i32, insertion_point: i32, start_region: i32) -> Vec<u8> {
     let name: Vec<Option<Value>> = activity_name.bytes().take(39).map(|c| Some(Value::Int(c as i64))).collect();
     // @0x620 u16 activity index (read back by 0x78DF40), @0x622 u16 insertion point
     let mut details = vec![None; 10];
@@ -334,7 +345,8 @@ pub fn instance(activity_name: &str, checksum: u32, bubbles: u32, activity_index
     fields.push(Some(Value::Int(0))); // @8
     fields.push(Some(Value::Int(bubbles as i64)));
     fields.push(Some(Value::Array((0..bubbles).map(|_| Some(Value::Int(0))).collect())));
-    fields.resize(8, None);
+    fields.push(Some(Value::Int(start_region as i64))); // @0x54
+    fields.push(Some(Value::Int(0x811C_9DC5))); // @0x58
     fields.push(Some(Value::Int(checksum as i64))); // @0x5C
     fields.push(Some(Value::Struct(details)));
     let state = Value::Struct(fields);
@@ -440,7 +452,10 @@ struct Instance {
 impl Instance {
     fn membership(&self) -> Vec<u8> {
         let players: Vec<Player> = self.members.iter().map(|(_, p, _)| p.clone()).collect();
-        membership_with(&players, self.region.as_ref())
+        membership_with(&players, self.region.as_ref(), self.start_region())
+    }
+    fn start_region(&self) -> i32 {
+        start_region(self.kind, self.activity.0)
     }
     /// Send the current membership to every member except `skip`.
     fn push_membership(&self, skip: u64) -> Vec<u8> {
@@ -453,6 +468,16 @@ impl Instance {
             }
         }
         m
+    }
+}
+
+/// The region an instance of an activity starts in. A private instance starts where the
+/// scenario's first phase is (the prologue: the highway, region 112); a public one in region 0
+/// (public slice sets go through their region's ambassador, docs/findings-log.md).
+fn start_region(kind: u8, activity_index: i32) -> i32 {
+    match (kind, scenario_for(activity_index)) {
+        (INSTANCE_PRIVATE, Some(Scenario { start_region: Some(r), .. })) => r,
+        _ => 0,
     }
 }
 
@@ -657,7 +682,12 @@ impl Host {
                     }),
                     (HOST_MEMBERSHIP, {
                         let all = instances().lock().unwrap();
-                        membership_with(&players, all.get(&self.instance).and_then(|i| i.region.as_ref()))
+                        let inst = all.get(&self.instance);
+                        membership_with(
+                            &players,
+                            inst.and_then(|i| i.region.as_ref()),
+                            inst.map_or(start_region(self.kind, self.activity.map_or(-1, |a| a.0)), |i| i.start_region()),
+                        )
                     }),
                     (HOST_INSTANCE, self.instance()),
                 ]
@@ -755,11 +785,11 @@ impl Host {
         match scenario_for(index) {
             Some(sc) => {
                 let checksum = if self.kind == INSTANCE_PUBLIC { sc.checksum_public } else { sc.checksum };
-                instance(&sc.name, checksum, sc.bubbles, index, insertion)
+                instance(&sc.name, checksum, sc.bubbles, index, insertion, start_region(self.kind, index))
             }
             None => {
                 warn!("activity host: no scenario known for activity index {index}");
-                instance("", 0, 0, index, insertion)
+                instance("", 0, 0, index, insertion, 0)
             }
         }
     }
@@ -825,6 +855,12 @@ mod instance_tests {
         let prologue = scenario_for(164).expect("prologue");
         assert_eq!((prologue.name.as_str(), prologue.checksum, prologue.bubbles), ("act_cosmo_m0_highway", 0x8FE0_7299, 22));
         assert_eq!(activity_hash(164), Some(0x6E0D_AE89));
+        // the highway bubble's base slice set, where the player spawned among the cars in a played run
+        assert_eq!(prologue.start_region, Some(112));
+        assert_eq!(start_region(INSTANCE_PRIVATE, 164), 112);
+        assert_ne!(INSTANCE_PRIVATE, INSTANCE_PUBLIC);
+        assert_eq!(start_region(INSTANCE_PUBLIC, 164), 0);
+        assert_eq!(tower.start_region, None);
         // gen-0 Earth patrol: its scenario name has no plain tag in the packages
         assert!(scenario_for(8).is_none() && activity_hash(8) == Some(0xD950_510D));
         assert!(scenario_for(653).is_none() && activity_hash(653).is_none());
@@ -832,9 +868,11 @@ mod instance_tests {
 
     #[test]
     fn instance_name_roundtrip() {
-        let bytes = instance("act_cosmo_m0_highway", 0x8FE0_7299, 22, 164, -1);
+        let bytes = instance("act_cosmo_m0_highway", 0x8FE0_7299, 22, 164, -1, 112);
         let v = invest::decode(&mut BitReader::new(&bytes), TYPE_INSTANCE);
         let s = invest::show(&v);
+        // @0x54 the start region, @0x58 the spawn hash (FNV-1 of "": the default), then the checksum
+        assert!(s.contains("], 112, -2128831035, -1881116007, {"), "{s}");
         assert!(s.contains("\"act_cosmo_m0_highway\""), "{s}");
     }
 

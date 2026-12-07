@@ -1395,7 +1395,7 @@ into the activity-selection manager (0x574DC0(*0x26BC068, &sel)) and requesting 
 
 **Activity table.** Definitions: content globals (*0x26527E8) vtable +0x38 -> block {count,
 relptr -> 16-byte entries, relptr @+8 -> 0x100-byte definition}; +0 activity hash, +0x58
-relative string = scenario name, +0x88 type tag, +0xA4 matchmaking content hash. 653
+relative string = scenario name, +0x88 type tag, +0xA4 activity type (FNV-1 of its name). 653
 definitions. The scenario name's named tag (class 0x808008BA) has its `:scenario_client`
 child at +0x40 (checksum +0xC, bubbles +0x48); the named entry `<name>:scenario_client` can
 name a reused entry in later generations, so the child link is used.
@@ -1906,3 +1906,32 @@ Gnm builders at 0xF7C000-0xF88000). Mapping in progress.
   37 (heartbeat, 1,320 bytes). None of them stops the spawn. The mission itself (resurrection,
   objectives, the first weapon) is the host's script (`script_state` / `script_event`, 38/39), which
   the backend does not run yet.
+
+## 2026-12-07: where the prologue starts
+
+The stored character entered the prologue at night on the `array` bubble. On retail it starts on the highway
+among the abandoned cars. The cause is the instance message the backend sent.
+
+- **Names are FNV-1 hashes** (32-bit, basis `811c9dc5`, multiply then xor; `811c9dc5` is ""):
+  `act_cosmo_m0_highway` = `992bb471`, `story` = `648999f4` (the definition's `+0xa4`, earlier called the
+  matchmaking content hash), `default` = `2ea8fb98` (the default spawn group, `026adbf8`).
+- **The spawn path.** `player_spawning_update` (`00412800`) reads the activity-mode client reference (type
+  0x10). Its `+0x674` is a slice set and `+0x678` a spawn group, used while that slice set is current. Otherwise
+  it uses the player definition's `+0x580`; "" means the four default strategies at `01936ff0`. In our runs the
+  one type-0x10 reference has slice set -1 and group "" (the host filled them on retail). The spawn registry
+  (`*0x25d7678`) lists the spawn-point tags of the loaded slice sets: class `80800701`, count at `+8`, 0x30-byte
+  points from `+0x30` (rotation, position `+0x10`, group hash `+0x20`).
+- **Regions.** A scenario client's bubbles are sorted by name (prologue: 22, `array` 0 … `highway` 14 …). A
+  region is `bubble * 8 + slice set`. The client's earlier `PRV72.72` was `dome_c`'s base set.
+- **The instance message** (HOST_INSTANCE 1, type `80800e76` -> `80800b8f`) carries the start region at `@0x54`
+  and a spawn hash at `@0x58` (`0077fbf0` -> `0077fd50`, kept at the transition's `+0x130`/`+0x134`, passed to
+  `0033cc80`). The membership's region table must list that region with the player. The per-bubble array
+  (`@0x14`) takes 0 or 1 only: the client rejects anything larger ("activity client bubble state > 1 chosen").
+- **Result.** Region 113 (the intro phase's set, highway set 1): the client changes to it (`PRV113.1`) but finds
+  no spawn points and stays black. That set is where the host's resurrection cinematic (`pf_104_res`) runs.
+  Region 112 (highway set 0): the player spawns among the cars by the Cosmodrome wall, in daylight.
+- **Now.** `activity_table.py` derives `start_region` from the first phase (prologue 112; 33 activities have
+  one) and the backend sends it for a private instance. The cinematic, the objectives and the first weapon still
+  need the host's mission script.
+- `D1_TRACE_REFS` (native, research) now also logs the type-0x10 references' slice set and spawn group, the
+  current slice set, and the spawn registry's tags and points.
