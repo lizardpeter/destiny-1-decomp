@@ -191,7 +191,8 @@ changes; the two survivors are in the item type's base-type path, which the orig
 `flags & 0x40` only after `flags & 0x78` was 0). Nested bundles have no depth limit or cycle check (B0206).
 Still to reconstruct: the loot evaluation (`0027ab00`) and its selection and roll functions, the modifiers
 (`0027d430`), the pending grant queue (`002710b0`) and the unlock effects (`0027a330`). The loot counts are below.
-The 01.33 packages carry no bundle or loot tables at all (see "What the client packages lack").
+The 01.33 packages carry no loot tables and only one bundle table, the threshold bundles at root +0x398, whose
+250 rows pay unlock effects and nothing else (see "What the client packages lack").
 
 ## Loot counts
 
@@ -243,15 +244,33 @@ a bundle or a loot table contains. That is recorded as a blocker, not filled in:
 
 - **Blocker:** reward bundle, loot table, loot selection, roll modifier and count policy contents for 01.33. No
   payout is invented in their place.
-- The X360 internal alpha (3 Dec 2013, build 36735) does not obviously fill the gap. Its investment root is tag
-  `808e2002` (class `80801b2d`, 528 bytes, in `360_investment_globals_0071_0.pkg`; `tiger.py` reads version 11):
-  64 handles at an 8-byte stride from +0xc, against 89 at a 16-byte stride in 01.33. Five are -1 (slots 40, 41,
-  43, 44, 45), clustered near the end like retail's +0x3a8 to +0x418, which suggests the alpha's client packages
-  strip the same server-only tables. That is not yet established: the alpha's 59 tables still have to be
-  matched to retail's by structure (class ids differ between the builds), and a table there with bundle- or
-  loot-shaped rows would change this. The alpha has host-only packages (`360_hostonly_*`, mission content) but
-  no server package. Anything taken from the alpha is alpha data, recorded as such with every difference from
-  retail, never presented as retail.
+- The one bundle table the client does carry is root +0x398 (tag `80a5e243`, accessor `+0x1e8`, `0025eb30`):
+  250 rows of 0x98 bytes from +0x30, each a u32 hash, a u32 and a bundle at +8. In all 250 the bundle has no loot
+  entry (-1) and empty item, grant, consumed, preset, modifier and nested arrays; every one sets unlock flags and
+  values (+0x28 to +0x48) and nothing else. They pay unlocks, not items or progress.
+- The X360 internal alpha (3 Dec 2013, build 36735) does not fill the gap. Its investment root is tag `808e2002`
+  (class `80801b2d`, 528 bytes, in `360_investment_globals_0071_0.pkg`; `tiger.py` reads version 11): 64
+  handles at an 8-byte stride from +0xc, against 89 at a 16-byte stride in 01.33. The R2 upload holds the
+  alpha's packages only, no executable, so its tables are matched to retail's by position and shape (class ids
+  differ between the builds):
+
+  | alpha slot | retail | what it is |
+  |---|---|---|
+  | 40, 41 | +0x388 | -1 (the alpha has two here, retail one) |
+  | 42 (`808e205b`, 50 rows) | +0x398 (250 rows) | the table before the stripped group in both; see below |
+  | 43, 44, 45 | +0x3a8 to +0x418 (8 slots) | -1 in both: the server-only group (bundles, loot, selections, modifiers, count policies) |
+  | 46 (8 bytes, no array) | +0x428 (no array) | the global site selector scalar |
+  | 63 (20 bytes, no array) | +0x598 (40 bytes, no array) | the last slot in both |
+
+  So the alpha's client packages strip the same group retail's do, at the same place; retail has five more
+  slots in it. Alpha slot 42's rows (class `80801843`, 0x1c bytes: a u32 hash and three nested arrays of
+  classes `8080183b`, `8080183d`, `8080183f`) hold no item hash and no tag handle anywhere in their 121,604
+  bytes; they are not reward bundles in retail's shape, and without the alpha's code their fields stay unread.
+  Of all 59 alpha tables, only two hold item hashes: slot 30 (983 item definitions: `{u32 hash, u32 0, u32
+  handle}`, each item tag 48 to 458 bytes with two short arrays and no loot or reward data) and slot 51 (709
+  u32s: the item hashes in slot 30's order plus 86 other hashes, an index). Nothing in the alpha says what a
+  bundle or a loot roll pays. The alpha's host-only packages (`360_hostonly_*`, mission content) remain for
+  the mission scripts; there is no server package.
 - What the client does carry and the backend can pay from today: progression grants on item-use descriptors
   (1,232 rows), progression curves and policies, grant categories, and the activity-specific selectors the
   handoff lists as present.
