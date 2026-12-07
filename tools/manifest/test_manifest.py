@@ -186,9 +186,16 @@ def test_cdn_index():
 
 
 def test_research_copy():
-    """Every file in analysis/research/bungie-manifest/ matches SHA256SUMS, and SHA256SUMS lists them all."""
+    """The research copies (the manifest and the accounts) match their SHA256SUMS; the English database is pinned."""
+    research = manifest.ROOT / "analysis" / "research"
+    assert check_sums(research / "bungie-accounts")
+    listed = check_sums(research / "bungie-manifest")
+    assert listed[manifest.source()["copy"].split("bungie-manifest/", 1)[1]] == manifest.source()["sha256"]
+
+
+def check_sums(folder):
+    """Every file in folder matches its SHA256SUMS, and SHA256SUMS lists them all."""
     import hashlib
-    folder = manifest.ROOT / "analysis" / "research" / "bungie-manifest"
     listed = {}
     for line in (folder / "SHA256SUMS").read_text().splitlines():
         digest, name = line.split("  ", 1)
@@ -197,7 +204,7 @@ def test_research_copy():
     assert present == set(listed), present ^ set(listed)
     for name, digest in listed.items():
         assert hashlib.sha256((folder / name).read_bytes()).hexdigest() == digest, name
-    assert listed[manifest.source()["copy"].split("bungie-manifest/", 1)[1]] == manifest.source()["sha256"]
+    return listed
 
 
 if __name__ == "__main__":

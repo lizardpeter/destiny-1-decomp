@@ -11,9 +11,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [tools/**, analysis/ps4-0133/investment/**, analysis/bungie-manifest/**, analysis/research/bungie-manifest/**, analysis/x360-alpha/**, target.toml, .github/workflows/tools.yml]
+    paths: [tools/**, analysis/ps4-0133/investment/**, analysis/bungie-manifest/**, analysis/research/bungie-manifest/**, analysis/research/bungie-accounts/**, analysis/x360-alpha/**, target.toml, .github/workflows/tools.yml]
   pull_request:
-    paths: [tools/**, analysis/ps4-0133/investment/**, analysis/bungie-manifest/**, analysis/research/bungie-manifest/**, analysis/x360-alpha/**, target.toml, .github/workflows/tools.yml]
+    paths: [tools/**, analysis/ps4-0133/investment/**, analysis/bungie-manifest/**, analysis/research/bungie-manifest/**, analysis/research/bungie-accounts/**, analysis/x360-alpha/**, target.toml, .github/workflows/tools.yml]
 
 jobs:
   packages:

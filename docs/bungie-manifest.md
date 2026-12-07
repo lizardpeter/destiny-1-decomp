@@ -90,6 +90,11 @@ sha256 and whether the MD5 was checked, for the 25,327 files Bungie.net still se
 `/img/destiny_content/sources/801000_sm.png`, answered 404. The test requires the index to list exactly the paths
 `cdn.py` derives from the committed databases. The files themselves are not in git.
 
-Not kept: post-game carnage reports (they still answer, but carry kills, deaths and scores of named players and
-no rewards), account and character endpoints (they need a player; none was fetched), and the vendor endpoint
-(no longer served).
+One player's account, Dattowatto (chosen by the project owner; a public PlayStation account), is kept from both
+games' APIs in `analysis/research/bungie-accounts/`: real level-40 characters with their inventories, item
+detail, progression, grimoire and full activity histories (the research README lists what each archive holds).
+They show what a late-game account looked like to the servers, which the backend's persistence can be checked
+against. A character's `Complete` view needs the player signed in and was refused.
+
+Not kept: post-game carnage reports (they still answer, but carry kills, deaths and scores of the other players
+and no rewards), and the vendor endpoint (no longer served).
