@@ -98,3 +98,34 @@ against. A character's `Complete` view needs the player signed in and was refuse
 
 Not kept: post-game carnage reports (they still answer, but carry kills, deaths and scores of the other players
 and no rewards), and the vendor endpoint (no longer served).
+
+## Still to download: the full archive of both games
+
+Bungie may stop serving any of this, so the project owner wants a full copy of everything both games' APIs still
+serve. It is not done yet: it needs ~30 GB and a machine with room for it, and will be run from the owner's PC.
+
+What is already safe: the D1 content databases (seven languages), the D1 asset databases, the D1 API data and
+the Dattowatto account (all in `analysis/research/`), and the index of the D1 CDN files (`cdn_index.tsv`;
+the 1.66 GB of files themselves were mirrored once but are not kept anywhere yet).
+
+What the full run adds:
+
+| Game | What | Size |
+|---|---|---|
+| D1 | The CDN files: gear, geometry, textures, icons and images (25,328 paths, listed in `cdn_index.tsv`) | 1.66 GB |
+| D2 | The content database in every language (SQLite and JSON), every definition component, the asset and clan banner databases | ~0.85 GB per language, about 13 languages |
+| D2 | The gear, geometry, texture, plate-region and shader files the gear asset databases name | ~79,000 files, ~16 GB (estimated from a sample of 40) |
+| D2 | Every image the English definitions name | ~81,000 files, ~4 GB (estimated from a sample of 40) |
+| D2 | Milestones, settings and stat definitions from the API | small |
+
+How: the owner has the downloader as `DestinyArchive.zip` (`bungie_archive.py`, standard-library Python, and
+`Download Destiny Archive.bat`, which asks for the Bungie API key, keeps it in that window only, and runs
+everything for both games into `\DestinyArchive`). It resumes when run again, checks every file named by its MD5
+(and keeps the few images named by a random UUID unchecked), and writes `index.tsv` (path, size, sha256, checked
+or not) and `failed.tsv` per game. It was tested for both games' content and API data, the Dattowatto account and
+the D1 CDN; the .bat itself was not run on Windows. The downloader is not in this repo: a script lives in `tools/`
+only if the pipeline or CI runs it.
+
+When it is done: keep the files where they cannot be lost (the R2 bucket), commit each game's `index.tsv` (D1's
+should equal `cdn_index.tsv` plus the content files), and record the D2 manifest version it was taken from
+(`245114.26.10.13.2000-1-bnet.66137` when the downloader was tested).
