@@ -25,6 +25,8 @@
 #include <map>
 #include <set>
 #include <mutex>
+#include <csignal>
+#include <exception>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -664,8 +666,50 @@ void dump_all_threads() {
     dump_ring();
 }
 
+// Last chance: an exception nothing handled, whatever its code (heap corruption, an unhandled
+// C++ exception, ...), which the vectored handler above lets pass. Logged so a crash never
+// leaves the log without a reason.
+static LONG WINAPI on_unhandled(EXCEPTION_POINTERS* ep) {
+    const CONTEXT* c = ep->ContextRecord;
+    log("\n=== unhandled exception %#lx at %s thread %u ===", (unsigned long)ep->ExceptionRecord->ExceptionCode,
+        describe_addr(c->Rip).c_str(), gettid32());
+    walk(c->Rip, c->Rbp);
+    dump_ring();
+    std::fflush(nullptr);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static void on_terminate() {
+    const char* what = "unknown";
+    std::string text;
+    if (auto e = std::current_exception()) {
+        try {
+            std::rethrow_exception(e);
+        } catch (const std::exception& x) {
+            text = x.what();
+            what = text.c_str();
+        } catch (...) {
+        }
+    } else {
+        what = "no exception";
+    }
+    log("\n=== std::terminate (%s) thread %u ===", what, gettid32());
+    dump_ring();
+    std::fflush(nullptr);
+    std::abort();
+}
+
+static void on_abort(int) {
+    log("\n=== abort() thread %u ===", gettid32());
+    dump_ring();
+    std::fflush(nullptr);
+}
+
 void install_crash_handler() {
     AddVectoredExceptionHandler(1, on_exception);
+    SetUnhandledExceptionFilter(on_unhandled);
+    std::set_terminate(on_terminate);
+    std::signal(SIGABRT, on_abort);
     g_trace_all = getenv("D1_TRACE") != nullptr;
     g_abort_on_unimpl = getenv("D1_ABORT_ON_UNIMPL") != nullptr;
 }

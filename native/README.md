@@ -64,7 +64,8 @@ How the Windows port works (`src/os_win.cpp`, `src/os.h`):
   MapViewOfFile3), so mappings land at exact addresses; direct memory is a pagefile-backed
   section mapped as aliasing views.
 - **Faults**: a vectored exception handler serves the renderer's write tracking and crash
-  reports. `scePthreadExit` returns to the thread's start without unwinding game frames.
+  reports. Whatever it lets pass is logged too when nothing handles it (an unhandled exception
+  filter), as are `std::terminate` and `abort()`, so a crash always leaves its reason in the log. `scePthreadExit` returns to the thread's start without unwinding game frames.
 
 ### Linux
 
