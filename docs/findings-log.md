@@ -1957,8 +1957,24 @@ move never completed and the player stood still (reported from the owner's PC; r
   player who has not reported yet. The public region's session goes only in that region's entry. A change
   pushes membership.
 - **Result.** The client now accepts region 64 ("PAH tabulated data now includes us", "PAH assigned
-  ambassadorship to us"), but the switch into the private set is never assigned (no "slice-set-switch task"
-  line) and the player still stands still. The next condition is in `00780e60`. Blocker, not solved.
+  ambassadorship to us") and precaches the private set. It does not switch while the player stands at the
+  patrol spawn, and that is the game's own rule, not a missing message: for a z-leg (transition type 3) the
+  phase is not timed. `0077f480` walks the activation volumes the player's unit is in (iterator `00307f80`,
+  per-unit list at `*0x2689648`): every volume has a bubble (+0xe), a kind (`00308260`) and a distance
+  (`00308220`), and the manager keeps the nearest one at +0x36c (bubble), +0x374 (volume), +0x378 (distance)
+  and a smoothed distance at +0x380. The smoothed distance against three thresholds (`001ec2f0`, `001ec320`,
+  `001ec350`, scaled by `001ec380`) gives phase 1, 2 or 3. Phase 4 (the switch, with +0x390 "held" set) needs
+  the unit in volumes of one bubble only, at least one of kind 2 and none of kind 1 or 4, and the unit's
+  "inside one bubble" bit (`00306870`, set by `00306a90`). At the Steppes patrol spawn (about -634, -560, 63)
+  the player is in bubble 17, volume 372, distance 32, phase 3; walking out into the open gives volume 350,
+  distance 47, phase 2; walking back into the building behind the spawn gives volume 370, distance 18, then
+  volume 335, distance 29 at its back wall.
+- **Not verified.** The switch itself (phase 4, the "slice-set-switch task" for PRV64.64, the private set
+  instantiated) has not been seen: the headless test could not steer the character through the building to a
+  kind 2 volume (about one frame a second on software rendering, and the same scripted walk sometimes stops at
+  the spawn). It needs a played run that walks from the patrol spawn into the neighbouring area.
 - `D1_TRACE_SLICE=1` (native, research) logs the slice-set transition manager (`*0x26ca098`) whenever the state
   its switch decision (`00780e60`) reads changes: transition type, task bits, current and target region, phase,
-  token, the host-tabulated entry, the target's load status, the target group instance status.
+  token, the host-tabulated entry, the target's load status, the target group instance status, and the z-leg
+  bubble, volume and distance. `D1_STATE_PRESS` takes `Y@<secs>+<yaw>` (turn until the player faces that yaw)
+  for headless walks.
