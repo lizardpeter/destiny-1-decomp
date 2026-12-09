@@ -1,0 +1,50 @@
+{
+  "account_object": {
+    "class": 4,
+    "key": "0xD1E26575BE038483",
+    "rsat_payload": null,
+    "rsat_status": "unresolved-current-gate; do not fill by analogy",
+    "type": 0
+  },
+  "character_object": {
+    "account_soid": "0xD1E26575BE038483",
+    "class": 3,
+    "delivery_status": "encoder helper exists; timing/live acceptance unresolved",
+    "identity": {
+      "class": "titan",
+      "gender": "female",
+      "race": "human",
+      "status": "synthetic test selection"
+    },
+    "key": "0xD184B7530019FBF2"
+  },
+  "fixture_version": 1,
+  "launch_selection": {
+    "activity_definition_status": "must be selected from owned 01.29 content",
+    "activity_hash": null,
+    "default_destination_status": "resolve both client-config fallback hashes first",
+    "destination_hash": null
+  },
+  "participant": {
+    "account_soid": "0xD1E26575BE038483",
+    "character_soid": "0xD184B7530019FBF2",
+    "np_online_id": "D113617c5e7e38",
+    "participant_id": "guardian-1",
+    "platform_user_id": "local-d4b996e9"
+  },
+  "profile": {
+    "brightness": 0,
+    "last_orbited_destination": "0x811C9DC5",
+    "persistence_required": true,
+    "profile_setup_done": false,
+    "screen_bounds": 0,
+    "subtitles": 0
+  },
+  "provenance": "synthetic-fixture; no captured identity, token, key, or activity hash",
+  "security": {
+    "captured_material": false,
+    "credentials": null,
+    "network_key_material": "generated separately by the protocol owner per run"
+  },
+  "seed_sha256": "3360d034a604a57ae74228e36d484983dea4a59aa2269d7d42248128492a2c59"
+}

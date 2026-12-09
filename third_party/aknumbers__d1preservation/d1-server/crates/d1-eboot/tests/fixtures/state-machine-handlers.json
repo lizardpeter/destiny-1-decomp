@@ -1,0 +1,807 @@
+[
+ {
+  "class": "c_world_controller_state_bootflow_media_check_handler",
+  "short": "bootflow_media_check",
+  "rung": 1,
+  "state": "bootflow:media_check",
+  "vtable": 26404416,
+  "slots": {
+   "slot10": 7980592,
+   "enter": 7981392,
+   "exit": 7679280,
+   "update_guard": 7935200,
+   "update": 7981440,
+   "slot40": 17375552
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": false,
+   "update_guard": false,
+   "update": true,
+   "slot40": false
+  }
+ },
+ {
+  "class": "c_world_controller_state_bootflow_bootload_handler",
+  "short": "bootflow_bootload",
+  "rung": 2,
+  "state": "bootflow:bootload",
+  "vtable": 26402192,
+  "slots": {
+   "slot10": 7964816,
+   "enter": 7965888,
+   "exit": 7679280,
+   "update_guard": 7935200,
+   "update": 7965936,
+   "slot40": 17375552
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": false,
+   "update_guard": false,
+   "update": true,
+   "slot40": false
+  }
+ },
+ {
+  "class": "c_world_controller_state_bootflow_intro_screen_display_handler",
+  "short": "bootflow_intro_screen_display",
+  "rung": 3,
+  "state": "bootflow:intro_screen_display",
+  "vtable": 26403984,
+  "slots": {
+   "slot10": 7978448,
+   "enter": 7978464,
+   "exit": 7977744,
+   "update_guard": 7935200,
+   "update": 7978528,
+   "slot40": 17375552
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": true,
+   "update_guard": false,
+   "update": true,
+   "slot40": false
+  }
+ },
+ {
+  "class": "c_world_controller_state_bootflow_start_handler",
+  "short": "bootflow_start",
+  "rung": 4,
+  "state": "bootflow:start",
+  "vtable": 26406192,
+  "slots": {
+   "slot10": 7991216,
+   "enter": 7991232,
+   "exit": 7977744,
+   "update_guard": 7935200,
+   "update": 7991440,
+   "slot40": 17375552
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": true,
+   "update_guard": false,
+   "update": true,
+   "slot40": false
+  }
+ },
+ {
+  "class": "c_world_controller_state_bootflow_platform_signin_handler",
+  "short": "bootflow_platform_signin",
+  "rung": 5,
+  "state": "bootflow:platform_signin",
+  "vtable": 26405040,
+  "slots": {
+   "slot10": 7985088,
+   "enter": 7985120,
+   "exit": 7987472,
+   "update_guard": 7935200,
+   "update": 7985392,
+   "slot40": 17375552
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": true,
+   "update_guard": false,
+   "update": true,
+   "slot40": false
+  }
+ },
+ {
+  "class": "c_world_controller_state_bootflow_platform_account_warnings_handler",
+  "short": "bootflow_platform_account_warnings",
+  "rung": 6,
+  "state": "bootflow:platform_account_warnings",
+  "vtable": 26404832,
+  "slots": {
+   "slot10": 7983936,
+   "enter": 7984080,
+   "exit": 7984272,
+   "update_guard": 7935200,
+   "update": 7984288,
+   "slot40": 17375552
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": true,
+   "update_guard": false,
+   "update": true,
+   "slot40": false
+  }
+ },
+ {
+  "class": "c_world_controller_state_bootflow_enumerate_content_rights_handler",
+  "short": "bootflow_enumerate_content_rights",
+  "rung": 7,
+  "state": "bootflow:enumerate_content_rights",
+  "vtable": 26403536,
+  "slots": {
+   "slot10": 7958560,
+   "enter": 7977072,
+   "exit": 7679280,
+   "update_guard": 7935200,
+   "update": 7977120,
+   "slot40": 17375552
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": false,
+   "update_guard": false,
+   "update": true,
+   "slot40": false
+  }
+ },
+ {
+  "class": "c_world_controller_state_bootflow_account_signin_handler",
+  "short": "bootflow_account_signin",
+  "rung": 8,
+  "state": "bootflow:account_signin",
+  "vtable": 26401712,
+  "slots": {
+   "slot10": 7958560,
+   "enter": 7958576,
+   "exit": 7959488,
+   "update_guard": 7935200,
+   "update": 7959584,
+   "slot40": 17375552
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": true,
+   "update_guard": false,
+   "update": true,
+   "slot40": false
+  }
+ },
+ {
+  "class": "c_world_controller_state_bootflow_eula_handler",
+  "short": "bootflow_eula",
+  "rung": 9,
+  "state": "bootflow:eula",
+  "vtable": 26403664,
+  "slots": {
+   "slot10": 7958560,
+   "enter": 7977696,
+   "exit": 7977744,
+   "update_guard": 7935200,
+   "update": 7977760,
+   "slot40": 17375552
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": true,
+   "update_guard": false,
+   "update": true,
+   "slot40": false
+  }
+ },
+ {
+  "class": "c_world_controller_state_bootflow_upsell_handler",
+  "short": "bootflow_upsell",
+  "rung": 10,
+  "state": "bootflow:upsell",
+  "vtable": 26406496,
+  "slots": {
+   "slot10": 7992624,
+   "enter": 7992688,
+   "exit": 7977744,
+   "update_guard": 7935200,
+   "update": 7992752,
+   "slot40": 17375552
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": true,
+   "update_guard": false,
+   "update": true,
+   "slot40": false
+  }
+ },
+ {
+  "class": "c_world_controller_state_bootflow_email_handler",
+  "short": "bootflow_email",
+  "rung": 11,
+  "state": "bootflow:email",
+  "vtable": 26403168,
+  "slots": {
+   "slot10": 7958560,
+   "enter": 7976272,
+   "exit": 7976336,
+   "update_guard": 7935200,
+   "update": 7976368,
+   "slot40": 17375552
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": true,
+   "update_guard": false,
+   "update": true,
+   "slot40": false
+  }
+ },
+ {
+  "class": "c_world_controller_state_bootflow_confirm_account_transfer_handler",
+  "short": "bootflow_confirm_account_transfer",
+  "rung": 12,
+  "state": "bootflow:confirm_account_transfer",
+  "vtable": 26402368,
+  "slots": {
+   "slot10": 7958560,
+   "enter": 7970656,
+   "exit": 7970704,
+   "update_guard": 7935200,
+   "update": 7970736,
+   "slot40": 17375552
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": true,
+   "update_guard": false,
+   "update": true,
+   "slot40": false
+  }
+ },
+ {
+  "class": "c_world_controller_state_bootflow_content_check_handler",
+  "short": "bootflow_content_check",
+  "rung": 13,
+  "state": "bootflow:content_check",
+  "vtable": 26402736,
+  "slots": {
+   "slot10": 7971504,
+   "enter": 7971552,
+   "exit": 7973008,
+   "update_guard": 7935200,
+   "update": 7971712,
+   "slot40": 17375552
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": true,
+   "update_guard": false,
+   "update": true,
+   "slot40": false
+  }
+ },
+ {
+  "class": "c_world_controller_state_bootflow_content_install_handler",
+  "short": "bootflow_content_install",
+  "rung": 14,
+  "state": "bootflow:content_install",
+  "vtable": 26402864,
+  "slots": {
+   "slot10": 7973456,
+   "enter": 7973488,
+   "exit": 7975152,
+   "update_guard": 7935200,
+   "update": 7973968,
+   "slot40": 17375552
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": true,
+   "update_guard": false,
+   "update": true,
+   "slot40": false
+  }
+ },
+ {
+  "class": "c_world_controller_state_bootflow_queuing_handler",
+  "short": "bootflow_queuing",
+  "rung": 17,
+  "state": "bootflow:queuing",
+  "vtable": 26405856,
+  "slots": {
+   "slot10": 7990144,
+   "enter": 7990160,
+   "exit": 7990272,
+   "update_guard": 7935200,
+   "update": 7990304,
+   "slot40": 17375552
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": true,
+   "update_guard": false,
+   "update": true,
+   "slot40": false
+  }
+ },
+ {
+  "class": "c_world_controller_state_bootflow_package_registration_handler",
+  "short": "bootflow_package_registration",
+  "rung": 18,
+  "state": "bootflow:package_registration",
+  "vtable": 26404592,
+  "slots": {
+   "slot10": 7962576,
+   "enter": 7982256,
+   "exit": 7982288,
+   "update_guard": 7935200,
+   "update": 7982336,
+   "slot40": 17375552
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": true,
+   "update_guard": false,
+   "update": true,
+   "slot40": false
+  }
+ },
+ {
+  "class": "c_world_controller_state_bootflow_bap_signin_handler",
+  "short": "bootflow_bap_signin",
+  "rung": 19,
+  "state": "bootflow:bap_signin",
+  "vtable": 26402032,
+  "slots": {
+   "slot10": 7962576,
+   "enter": 7962592,
+   "exit": 7962624,
+   "update_guard": 7935200,
+   "update": 7962672,
+   "slot40": 17375552
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": true,
+   "update_guard": false,
+   "update": true,
+   "slot40": false
+  }
+ },
+ {
+  "class": "c_world_controller_state_bootflow_investment_signin_handler",
+  "short": "bootflow_investment_signin",
+  "rung": 20,
+  "state": "bootflow:investment_signin",
+  "vtable": 26404288,
+  "slots": {
+   "slot10": 7978928,
+   "enter": 7978944,
+   "exit": 7679280,
+   "update_guard": 7935200,
+   "update": 7978992,
+   "slot40": 17375552
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": false,
+   "update_guard": false,
+   "update": true,
+   "slot40": false
+  }
+ },
+ {
+  "class": "c_world_controller_state_bootflow_profile_setup_handler",
+  "short": "bootflow_profile_setup",
+  "rung": 21,
+  "state": "bootflow:profile_setup",
+  "vtable": 26405536,
+  "slots": {
+   "slot10": 7988240,
+   "enter": 7989264,
+   "exit": 7977744,
+   "update_guard": 7935200,
+   "update": 7989296,
+   "slot40": 17375552
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": true,
+   "update_guard": false,
+   "update": true,
+   "slot40": false
+  }
+ },
+ {
+  "class": "c_world_controller_state_bootflow_prepare_for_orbit_handler",
+  "short": "bootflow_prepare_for_orbit",
+  "rung": 22,
+  "state": "bootflow:prepare_for_orbit",
+  "vtable": 26405408,
+  "slots": {
+   "slot10": 7988240,
+   "enter": 7988256,
+   "exit": 7679280,
+   "update_guard": 7935200,
+   "update": 7988304,
+   "slot40": 17375552
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": false,
+   "update_guard": false,
+   "update": true,
+   "slot40": false
+  }
+ },
+ {
+  "class": "c_world_controller_state_character_signin_handler",
+  "short": "character_signin",
+  "rung": 23,
+  "state": "character:signin",
+  "vtable": 26406912,
+  "slots": {
+   "slot10": 7988240,
+   "enter": 7995488,
+   "exit": 7995632,
+   "update_guard": 7935200,
+   "update": 7995744,
+   "slot40": 17375552
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": true,
+   "update_guard": false,
+   "update": true,
+   "slot40": false
+  }
+ },
+ {
+  "class": "c_world_controller_state_character_prologue_handler",
+  "short": "character_prologue",
+  "rung": 24,
+  "state": "character:prologue",
+  "vtable": 26406784,
+  "slots": {
+   "slot10": 7993824,
+   "enter": 7993840,
+   "exit": 7994000,
+   "update_guard": 7935200,
+   "update": 7994080,
+   "slot40": 17375552
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": true,
+   "update_guard": false,
+   "update": true,
+   "slot40": false
+  }
+ },
+ {
+  "class": "c_world_controller_state_cleanup_handler",
+  "short": "cleanup",
+  "rung": 25,
+  "state": "cleanup",
+  "vtable": 26407232,
+  "slots": {
+   "slot10": 7997264,
+   "enter": 8007952,
+   "exit": 8009232,
+   "update_guard": 7935200,
+   "update": 8009552,
+   "slot40": 8012704
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": true,
+   "update_guard": false,
+   "update": true,
+   "slot40": true
+  }
+ },
+ {
+  "class": "c_world_controller_state_setup_orbit_loading_handler",
+  "short": "setup_orbit_loading",
+  "rung": 26,
+  "state": "setup:orbit_loading",
+  "vtable": 26408080,
+  "slots": {
+   "slot10": 8045744,
+   "enter": 8046016,
+   "exit": 7679280,
+   "update_guard": 7935200,
+   "update": 8046128,
+   "slot40": 17375552
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": false,
+   "update_guard": false,
+   "update": true,
+   "slot40": false
+  }
+ },
+ {
+  "class": "c_world_controller_state_setup_orbit_handler",
+  "short": "setup_orbit",
+  "rung": 27,
+  "state": "setup:orbit",
+  "vtable": 26407952,
+  "slots": {
+   "slot10": 8039456,
+   "enter": 8039504,
+   "exit": 8040032,
+   "update_guard": 7935200,
+   "update": 8040288,
+   "slot40": 17375552
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": true,
+   "update_guard": false,
+   "update": true,
+   "slot40": false
+  }
+ },
+ {
+  "class": "c_world_controller_state_setup_activity_session_creation_handler",
+  "short": "setup_activity_session_creation",
+  "rung": 28,
+  "state": "setup:activity_session_creation",
+  "vtable": 26407568,
+  "slots": {
+   "slot10": 8021312,
+   "enter": 8023264,
+   "exit": 8023360,
+   "update_guard": 7935200,
+   "update": 8023392,
+   "slot40": 8024144
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": true,
+   "update_guard": false,
+   "update": true,
+   "slot40": true
+  }
+ },
+ {
+  "class": "c_world_controller_state_setup_matchmaking_handler",
+  "short": "setup_matchmaking",
+  "rung": 29,
+  "state": "setup:matchmaking",
+  "vtable": 26407824,
+  "slots": {
+   "slot10": 8030752,
+   "enter": 8030864,
+   "exit": 8031312,
+   "update_guard": 7935200,
+   "update": 8031504,
+   "slot40": 17375552
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": true,
+   "update_guard": false,
+   "update": true,
+   "slot40": false
+  }
+ },
+ {
+  "class": "c_world_controller_state_setup_activity_host_setup_handler",
+  "short": "setup_activity_host_setup",
+  "rung": 30,
+  "state": "setup:activity_host_setup",
+  "vtable": 26407440,
+  "slots": {
+   "slot10": 8015808,
+   "enter": 8015888,
+   "exit": 7679280,
+   "update_guard": 7935200,
+   "update": 8016464,
+   "slot40": 8020864
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": false,
+   "update_guard": false,
+   "update": true,
+   "slot40": true
+  }
+ },
+ {
+  "class": "c_world_controller_state_setup_prologue_intro_loading_handler",
+  "short": "setup_prologue_intro_loading",
+  "rung": 31,
+  "state": "setup:prologue_intro_loading",
+  "vtable": 26408336,
+  "slots": {
+   "slot10": 8047408,
+   "enter": 8047968,
+   "exit": 7679280,
+   "update_guard": 7935200,
+   "update": 8048016,
+   "slot40": 8020864
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": false,
+   "update_guard": false,
+   "update": true,
+   "slot40": true
+  }
+ },
+ {
+  "class": "c_world_controller_state_setup_orbit_outro_handler",
+  "short": "setup_orbit_outro",
+  "rung": 32,
+  "state": "setup:orbit_outro",
+  "vtable": 26408208,
+  "slots": {
+   "slot10": 8047408,
+   "enter": 7679280,
+   "exit": 7679280,
+   "update_guard": 7935200,
+   "update": 8047504,
+   "slot40": 17375552
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": false,
+   "update_guard": false,
+   "update": true,
+   "slot40": false
+  }
+ },
+ {
+  "class": "c_world_controller_state_setup_activity_world_transition_handler",
+  "short": "setup_activity_world_transition",
+  "rung": 33,
+  "state": "setup:activity_world_transition",
+  "vtable": 26407696,
+  "slots": {
+   "slot10": 8024768,
+   "enter": 8026880,
+   "exit": 7679280,
+   "update_guard": 7935200,
+   "update": 8027136,
+   "slot40": 8027776
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": false,
+   "update_guard": false,
+   "update": true,
+   "slot40": true
+  }
+ },
+ {
+  "class": "c_world_controller_state_activity_initial_slice_set_loading_handler",
+  "short": "activity_initial_slice_set_loading",
+  "rung": 34,
+  "state": "activity:initial_slice_set_loading",
+  "vtable": 26401200,
+  "slots": {
+   "slot10": 7946320,
+   "enter": 7950480,
+   "exit": 7679280,
+   "update_guard": 7935200,
+   "update": 7950640,
+   "slot40": 7950720
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": false,
+   "update_guard": false,
+   "update": true,
+   "slot40": true
+  }
+ },
+ {
+  "class": "c_world_controller_state_activity_physics_join_handler",
+  "short": "activity_physics_join",
+  "rung": 35,
+  "state": "activity:physics_join",
+  "vtable": 26401456,
+  "slots": {
+   "slot10": 7955328,
+   "enter": 7955376,
+   "exit": 7955392,
+   "update_guard": 7935200,
+   "update": 7955552,
+   "slot40": 17375552
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": true,
+   "update_guard": false,
+   "update": true,
+   "slot40": false
+  }
+ },
+ {
+  "class": "c_world_controller_state_activity_in_world_handler",
+  "short": "activity_in_world",
+  "rung": 36,
+  "state": "activity:in_world",
+  "vtable": 26401328,
+  "slots": {
+   "slot10": 7951216,
+   "enter": 7951840,
+   "exit": 7952240,
+   "update_guard": 7935200,
+   "update": 7952352,
+   "slot40": 17375552
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": true,
+   "update_guard": false,
+   "update": true,
+   "slot40": false
+  }
+ },
+ {
+  "class": "c_world_controller_state_activity_watch_video_handler",
+  "short": "activity_watch_video",
+  "rung": 37,
+  "state": "activity:watch_video",
+  "vtable": 26401584,
+  "slots": {
+   "slot10": 7956464,
+   "enter": 7956480,
+   "exit": 7956624,
+   "update_guard": 7935200,
+   "update": 7956848,
+   "slot40": 17375552
+  },
+  "overridden": {
+   "slot10": true,
+   "enter": true,
+   "exit": true,
+   "update_guard": false,
+   "update": true,
+   "slot40": false
+  }
+ }
+]

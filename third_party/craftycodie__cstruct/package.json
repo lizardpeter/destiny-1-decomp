@@ -1,0 +1,74 @@
+{
+  "name": "@craftycodie/cstruct",
+  "version": "2.0.2",
+  "description": "Schema-first binary struct layouts for TypeScript (packed read/write with c.struct and @c.class)",
+  "type": "module",
+  "main": "./dist-cjs/index.js",
+  "types": "./dist-cjs/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist-cjs/index.d.ts",
+        "default": "./dist-cjs/index.js"
+      },
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "dist-cjs"
+  ],
+  "scripts": {
+    "build": "node scripts/clean-dist.mjs && node scripts/prepare-build-src.mjs && tsc -p tsconfig.build.json && tsc -p tsconfig.build.cjs.json && node scripts/write-cjs-package-json.mjs",
+    "check": "ultracite check",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.stage3.json --noEmit",
+    "docs": "vitepress dev docs",
+    "docs:build": "vitepress build docs",
+    "docs:preview": "vitepress preview docs",
+    "fix": "ultracite fix",
+    "test": "vitest run",
+    "lint:package": "publint --strict && attw --pack .",
+    "validate": "npm run check && npm run test && npm run typecheck && npm run build && npm run lint:package && npm run docs:build",
+    "release": "node scripts/release.mjs",
+    "prepack": "npm run build"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/craftycodie/cstruct.git"
+  },
+  "bugs": {
+    "url": "https://github.com/craftycodie/cstruct/issues"
+  },
+  "homepage": "https://craftycodie.github.io/cstruct/",
+  "keywords": [
+    "binary",
+    "struct",
+    "decorators",
+    "serialization",
+    "packed",
+    "cstruct",
+    "buffer",
+    "schema"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.5",
+    "@biomejs/biome": "2.4.15",
+    "@types/node": "^25.9.1",
+    "publint": "^0.3.25",
+    "typescript": "^5",
+    "ultracite": "7.7.0",
+    "vitepress": "^1.6.4",
+    "vitest": "^3.2.4"
+  }
+}

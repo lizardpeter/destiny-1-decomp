@@ -1,0 +1,139 @@
+{
+  "fixture_kind": "fixed_roster_private_elimination_3v3",
+  "players": [
+    {
+      "account_soid": "0xE1E7ACD8FBF8C63D",
+      "character_soid": "0xE2CF938F967C9714",
+      "eligibility": {
+        "activity": "unknown",
+        "loadout": "unknown",
+        "subscription": "unknown"
+      },
+      "entity_index": 100,
+      "participant_id": "participant-1-5caf76b2",
+      "peer_index": 0,
+      "platform_account_id": "0xE0597C0DFF0C961D",
+      "platform_online_id": "d1fix1_f97639",
+      "security": {
+        "identifier_hex": "c492ea60bcd558faf1483bc342afb733",
+        "key_hex": "b78fd55b05b867edad9700487b979db7e7c3e9d0d5063de0fd79a4884f537165",
+        "origin": "generated_synthetic_fixture"
+      },
+      "team": "alpha"
+    },
+    {
+      "account_soid": "0xE1E32081966E89AB",
+      "character_soid": "0xE24056A28C49B2A2",
+      "eligibility": {
+        "activity": "unknown",
+        "loadout": "unknown",
+        "subscription": "unknown"
+      },
+      "entity_index": 101,
+      "participant_id": "participant-2-6a335b7e",
+      "peer_index": 1,
+      "platform_account_id": "0xE02D7C96E199F996",
+      "platform_online_id": "d1fix2_cc42f8",
+      "security": {
+        "identifier_hex": "0c707de8eba151c557a4412de5247eda",
+        "key_hex": "cb057a09d897f3b8eeee45488e68a0df8d1dedce0fab54f71bdc4f8def5c17e4",
+        "origin": "generated_synthetic_fixture"
+      },
+      "team": "alpha"
+    },
+    {
+      "account_soid": "0xE10D48489302AA26",
+      "character_soid": "0xE21688B5B2B6F00E",
+      "eligibility": {
+        "activity": "unknown",
+        "loadout": "unknown",
+        "subscription": "unknown"
+      },
+      "entity_index": 102,
+      "participant_id": "participant-3-cbb25043",
+      "peer_index": 2,
+      "platform_account_id": "0xE071124632723972",
+      "platform_online_id": "d1fix3_0cb7c7",
+      "security": {
+        "identifier_hex": "ff57233164c536445b1902253dbe8b38",
+        "key_hex": "7aea50630673acc366f346ea2e9feceea4a845668dd59114f460a951f85414b9",
+        "origin": "generated_synthetic_fixture"
+      },
+      "team": "alpha"
+    },
+    {
+      "account_soid": "0xE13311FC3074B0E8",
+      "character_soid": "0xE235E336892E3C18",
+      "eligibility": {
+        "activity": "unknown",
+        "loadout": "unknown",
+        "subscription": "unknown"
+      },
+      "entity_index": 103,
+      "participant_id": "participant-4-82498f55",
+      "peer_index": 3,
+      "platform_account_id": "0xE09F0322B16E8939",
+      "platform_online_id": "d1fix4_13e15e",
+      "security": {
+        "identifier_hex": "1fcc935d041a16f96bda3ac3d49ae57e",
+        "key_hex": "4062fd95432c41a9983b0154b3a11c3634247613716557a301b26a5b6356aa7d",
+        "origin": "generated_synthetic_fixture"
+      },
+      "team": "bravo"
+    },
+    {
+      "account_soid": "0xE1BCB7D57B7FC24D",
+      "character_soid": "0xE29F675D0B14FFE5",
+      "eligibility": {
+        "activity": "unknown",
+        "loadout": "unknown",
+        "subscription": "unknown"
+      },
+      "entity_index": 104,
+      "participant_id": "participant-5-8a153341",
+      "peer_index": 4,
+      "platform_account_id": "0xE0943EB3DB44FDEA",
+      "platform_online_id": "d1fix5_ce524e",
+      "security": {
+        "identifier_hex": "421399597004fe57491fde31e497651b",
+        "key_hex": "eca7786217704894108840cc808ff4cdd46943d4aa0e1e5f4e95c76e2e42c4f9",
+        "origin": "generated_synthetic_fixture"
+      },
+      "team": "bravo"
+    },
+    {
+      "account_soid": "0xE1240FA8BC99A63A",
+      "character_soid": "0xE24D5C3B9626B07B",
+      "eligibility": {
+        "activity": "unknown",
+        "loadout": "unknown",
+        "subscription": "unknown"
+      },
+      "entity_index": 105,
+      "participant_id": "participant-6-6fcca066",
+      "peer_index": 5,
+      "platform_account_id": "0xE0289144D6D27858",
+      "platform_online_id": "d1fix6_d6ada0",
+      "security": {
+        "identifier_hex": "245cc6d46c8e4cb10425cb49379b5efe",
+        "key_hex": "2c30495a90f8437397d4831c7d7e676d9ef17c0f683558b79fae2004176d91ba",
+        "origin": "generated_synthetic_fixture"
+      },
+      "team": "bravo"
+    }
+  ],
+  "schema_version": 1,
+  "seed_sha256": "64518981fb04074c2287bee53169fc6d5392d17ecc8b55c579c71c20cc761992",
+  "teams": {
+    "alpha": [
+      "participant-1-5caf76b2",
+      "participant-2-6a335b7e",
+      "participant-3-cbb25043"
+    ],
+    "bravo": [
+      "participant-4-82498f55",
+      "participant-5-8a153341",
+      "participant-6-6fcca066"
+    ]
+  }
+}

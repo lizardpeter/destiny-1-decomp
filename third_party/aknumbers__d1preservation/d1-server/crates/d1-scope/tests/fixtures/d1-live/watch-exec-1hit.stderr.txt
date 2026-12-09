@@ -1,0 +1,4 @@
+  a:0x5648f8cf442e -> abs 0x5648f8cf442e
+DEBUGREG CONTROL: PASS  u_debugreg[0] at 0x350 - POKEUSER rejects 0x348; accepts DR0..DR3 at 0x350..=0x368; rejects the DR4/DR5 hole at 0x370,0x378; accepts DR6,DR7 at 0x380,0x388; rejects 0x390
+ARMED   pid 1915527  DR0  Exec 1 byte(s) at 0x5648f8cf442e  on 1 thread(s)
+WAITING up to 4s for 1 hit(s) - Ctrl-C disarms cleanly.

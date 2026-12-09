@@ -1,0 +1,15 @@
+/target
+/target_ra
+/Cargo.lock
+/files/
+/packages/
+/vgmtoolbox
+/AppDir
+/libs
+/out
+/.idea
+
+tagblob.bin
+tagblob.txt
+
+oo2core_*.dll

@@ -1,0 +1,103 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "extends": ["ultracite/biome/core"],
+  "files": {
+    "includes": ["!dist", "!dist-cjs", "!node_modules"]
+  },
+  "linter": {
+    "rules": {
+      "style": {
+        "useNumericSeparators": "off"
+      }
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["src/**"],
+      "linter": {
+        "rules": {
+          "correctness": {
+            // Published ESM must use fully specified relative imports for
+            // Node.js ("./api.js", "./field-types/index.js").
+            "useImportExtensions": {
+              "level": "error",
+              "options": { "forceJsExtensions": true }
+            }
+          },
+          "complexity": {
+            "noBannedTypes": "off",
+            "noExcessiveCognitiveComplexity": "off"
+          },
+          "suspicious": {
+            "noExplicitAny": "off",
+            "noBitwiseOperators": "off",
+            "noShadowRestrictedNames": "off",
+            // Chain methods are typed by merging an interface into each class
+            // and installed on the prototypes at startup (src/chain.ts).
+            "noUnsafeDeclarationMerging": "off"
+          },
+          "style": {
+            "noNamespace": "off",
+            "useUnifiedTypeSignatures": "off"
+          },
+          "performance": {
+            "noBarrelFile": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/**/*.test.ts"],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noUnusedPrivateClassMembers": "off"
+          },
+          "style": {
+            "useReadonlyClassProperties": "off"
+          },
+          "performance": {
+            "useTopLevelRegex": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["tests/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "useReadonlyClassProperties": "off"
+          },
+          "suspicious": {
+            "noBitwiseOperators": "off"
+          },
+          "performance": {
+            "useTopLevelRegex": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["docs/.vitepress/**/*.vue"],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noUnusedImports": "off",
+            "noUnusedVariables": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["docs/.vitepress/theme/style.css"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noDescendingSpecificity": "off"
+          }
+        }
+      }
+    }
+  ]
+}

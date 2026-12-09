@@ -1,0 +1,87 @@
+{
+  "pid": 1907998,
+  "addr": 93960812957696,
+  "addr_vaddr": null,
+  "len": 8,
+  "rw": "write",
+  "slot": 0,
+  "threads_armed": 1,
+  "threads_failed": [],
+  "follow_clone": false,
+  "clones_armed": 0,
+  "unattributed_sigtraps": 0,
+  "foreign_stops": 0,
+  "signals_forwarded": {},
+  "seconds": 0.001236111,
+  "stop_reason": "--count 2 reached",
+  "hits": [
+    {
+      "seq": 1,
+      "elapsed_ms": 0,
+      "tid": 1907998,
+      "comm": "d1-live",
+      "dr6": 4294905841,
+      "rip": 93960571409457,
+      "rip_vaddr": null,
+      "writer": 93960571409454,
+      "writer_vaddr": null,
+      "writer_text": "mov [rdi],rsi",
+      "writer_confidence": "longest of several memory-writing decodes - confirm with d1-eboot disasm",
+      "candidates": [
+        {
+          "addr": 93960571409455,
+          "len": 2,
+          "text": "mov [rdi],esi",
+          "bytes": "8937",
+          "writes_memory": true
+        },
+        {
+          "addr": 93960571409454,
+          "len": 3,
+          "text": "mov [rdi],rsi",
+          "bytes": "488937",
+          "writes_memory": true
+        }
+      ],
+      "value_after": "00e2040000000000",
+      "rsp": 140728094297416,
+      "rdi": 93960812957696,
+      "rsi": 320000,
+      "rbx": 93960812957696
+    },
+    {
+      "seq": 2,
+      "elapsed_ms": 1,
+      "tid": 1907998,
+      "comm": "d1-live",
+      "dr6": 4294905841,
+      "rip": 93960571409457,
+      "rip_vaddr": null,
+      "writer": 93960571409454,
+      "writer_vaddr": null,
+      "writer_text": "mov [rdi],rsi",
+      "writer_confidence": "longest of several memory-writing decodes - confirm with d1-eboot disasm",
+      "candidates": [
+        {
+          "addr": 93960571409455,
+          "len": 2,
+          "text": "mov [rdi],esi",
+          "bytes": "8937",
+          "writes_memory": true
+        },
+        {
+          "addr": 93960571409454,
+          "len": 3,
+          "text": "mov [rdi],rsi",
+          "bytes": "488937",
+          "writes_memory": true
+        }
+      ],
+      "value_after": "01e2040000000000",
+      "rsp": 140728094297416,
+      "rdi": 93960812957696,
+      "rsi": 320001,
+      "rbx": 93960812957696
+    }
+  ]
+}

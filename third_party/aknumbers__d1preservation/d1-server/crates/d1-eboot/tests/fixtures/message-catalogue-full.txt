@@ -1,0 +1,300 @@
+=== POSITIVE CONTROLS ========================================================
+  schema character  ck=0x3431f1ba -> tag=0x80801954 fields=6 span=704   OK
+  schema roster     ck=0xa2ac2c74 -> tag=0x80801951 fields=4 span=4   OK
+  schema account    ck=0x64ae75bf -> tag=0x80801803 fields=1 span=7680   OK
+  schema profile    ck=0x8127f15a -> tag=0x80801743 fields=1 span=6173   OK
+  503 response 0x80801825   : fields=5 size=968 kinds=['0x1', '0x6', '0x9', '0x9', '0x1']   OK
+  envelope ids: RTTI scan 63 · shape scan 63 · symmetric difference none   OK
+  header class sizes          : [6, 6, 8, 14, 6, 24, 32, 8]   (expect [6, 6, 8, 14, 6, 24, 32, 8])   OK
+  policy family 19            : req=0xab rsp=0x0   (expect 0xab/0x0)   OK
+  policy family 13            : req=0xc rsp=0xd   (expect 0xc/0xd)   OK
+  definition row  59          : id=206 req=0x80801774 rsp=0x80801869   OK
+  definition row  76          : id=503 req=0x80801726 rsp=0x80801825   OK
+  raw u32 0x808033f4 occurrences :      0   (expect 0)
+  raw u32 0x80800050 occurrences :  14817   <- CONTROL, must be large   OK
+  investment schema tags      : 202 distinct, 0 unresolved []   OK
+  schema records found        : 1688, length-rule violations 0   OK
+  ==> controls PASS
+
+=== BAP ENVELOPE MESSAGE CATALOGUE - 63 classes, read from RTTI + vtable constants ===
+  type   hdr sz  role            response   class / notes
+  0x0006    1   6  policy-request  0x0007                   …client_to_activity_host_manager_request   [log name 'c->ah mgr req']
+  0x0007    2   8  policy-request  NONE - do not answer     …client_to_activity_host_manager_response   [log name 'c->ah mgr rsp']
+  0x0008    3  14  policy-request  NONE - do not answer     …client_to_activity_host_notification   [log name 'c->ah not']
+  0x0009    0   6  policy-request  NONE - do not answer     …bap_to_client_notification   [log name 'b->c not']
+  0x000a    1   6  policy-request  0x000b                   …client_to_world_server_request   [log name 'c->ws req']
+  0x000b    2   8  response        (is itself a reply)      …client_to_world_server_response   [log name 'c->ws rsp']
+  0x000c    1   6  policy-request  0x000d                   …client_to_bap_subscription_request   [log name 'c->b sub req']
+  0x000d    2   8  response        (is itself a reply)      …client_to_bap_subscription_response   [log name 'c->b sub rsp']
+  0x000e    1   6  policy-request  0x000f                   …client_to_bap_unsubscribe_request   [log name 'c->b unsubscribe_request']
+  0x000f    2   8  response        (is itself a reply)      …client_to_bap_unsubscribe_response   [log name 'c->b_unsubscribe_response']
+  0x0010    1   6  policy-request  0x0011                   …client_to_bap_get_activity_host_proxy_request   [log name 'c->b_ahp req']
+  0x0011    2   8  response        (is itself a reply)      …client_to_bap_get_activity_host_proxy_response   [log name 'c->b_ahp rsp']
+  0x0012    1   6  policy-request  0x0013                   …client_to_bap_client_config_request   [log name 'c->b_client_config_request']
+  0x0013    2   8  response        (is itself a reply)      …client_to_bap_client_config_response   [log name 'c->b_client_config_response']
+  0x0014    0   6  policy-request  NONE - do not answer     …bap_to_client_server_shutdown_notification   [log name 'b->c shutdown not']
+  0x0015    1   6  policy-request  0x0016                   …client_to_bap_update_purchased_offers_request   [log name 'c->b upo req']
+  0x0016    2   8  response        (is itself a reply)      …client_to_bap_update_purchased_offers_response   [log name 'c->b upo rsp']
+  0x0017    1   6  policy-request  0x0018                   …client_to_bap_account_id_translation_request   [log name 'c->b accot_id_trans req']
+  0x0018    2   8  response        (is itself a reply)      …client_to_bap_account_id_translation_response   [log name 'c->b acct_id_trans rsp']
+  0x0019    1   6  handshake-request 0x001a (kind 1)          …client_to_bap_secure_hello_request   [log name 'b->c shello req']
+  0x001a    2   8  handshake-reply (is itself a reply)      …client_to_bap_secure_hello_response   [log name 'b->c shello rsp']
+  0x001b    0   6  policy-request  NONE - do not answer     …bap_to_client_log_notification   [log name 'b->c log not']
+  0x001c    4   6  server-push     NONE (type-only dispatch) …server_challenge_request   [log name 'b->c log not']
+  0x001d    4   6  policy-request  NONE - do not answer     …server_challenge_response   [log name 'b->c log not']
+  0x001e    1   6  handshake-request 0x001f (kind 5)          …client_to_bap_channel_startup_request   [log name 'c->b start req']
+  0x001f    2   8  handshake-reply (is itself a reply)      …client_to_bap_channel_startup_response   [log name 'c->b start rsp']
+  0x0020    1   6  policy-request  0x0021                   …bap_to_client_user_message_request   [log name 'c->b user msg req']
+  0x0021    2   8  response        (is itself a reply)      …bap_to_client_user_message_response   [log name 'b->c user msg rsp']
+  0x0022    1   6  policy-request  0x0023                   …client_to_bap_update_matchmaking_skill_request   [log name 'c->b skill req']
+  0x0023    2   8  response        (is itself a reply)      …client_to_bap_update_matchmaking_skill_response   [log name 'c->b skill rsp']
+  0x0024    1   6  policy-request  0x0025                   …client_to_bap_friends_update_request   [no log name]
+  0x0025    2   8  response        (is itself a reply)      …client_to_bap_friends_generic_response   [no log name]
+  0x0026    1   6  policy-request  0x0027                   …client_to_bap_party_invite_request   [no log name]
+  0x0027    2   8  response        (is itself a reply)      …client_to_bap_party_invite_response   [no log name]
+  0x0028    1   6  policy-request  0x0029                   …client_to_bap_check_party_invite_request   [no log name]
+  0x0029    2   8  response        (is itself a reply)      …client_to_bap_check_party_invite_response   [no log name]
+  0x002a    1   6  policy-request  0x002b                   …client_to_bap_update_matchmaking_core_request   [log name 'c->b mm req']
+  0x002b    2   8  response        (is itself a reply)      …client_to_bap_update_matchmaking_core_response   [log name 'c->b mm rsp']
+  0x002c    1   6  policy-request  0x002d                   …client_to_bap_clan_request   [log name 'c->b clan req']
+  0x002d    2   8  response        (is itself a reply)      …client_to_bap_clan_response   [log name 'c->b clan rsp']
+  0x002e    1   6  policy-request  NONE - do not answer     …client_to_bap_nat_punch_request   [log name 'c->b nat req']
+  0x002f    4   6  server-push     NONE (type-only dispatch) …bap_to_client_nat_punch_relay_intro_notification   [log name 'b->c nat not']
+  0x0064    6  32  policy-request  NONE - do not answer     …activity_host_to_client_notification   [no log name]
+  0x0066    5  24  policy-request  NONE - do not answer     …activity_host_to_client_log_notification   [no log name]
+  0x006e    5  24  policy-request  0x0070                   …service_to_world_server_request   [no log name]
+  0x0070    7   8  response        (is itself a reply)      …activity_host_to_world_server_response   [no log name]
+  0x0079    1   6  handshake-request 0x007a (kind 3)          …client_to_bap_queuez_register_request   [no log name]
+  0x007a    2   8  handshake-reply (is itself a reply)      …client_to_bap_queuez_register_response   [no log name]
+  0x007b    4   6  server-push     NONE (type-only dispatch) …queuez_to_client_update_notification   [no log name]
+  0x007c    4   6  server-push     NONE (type-only dispatch) …queuez_to_client_subscription_lost_notification   [no log name]
+  0x0096    5  24  policy-request  0x0097                   …bap_to_activity_host_manager_request   [no log name]
+  0x0097    7   8  response        (is itself a reply)      …bap_to_activity_host_manager_response   [no log name]
+  0x0099    6  32  unbound         UNKNOWN - no policy, no push policy …bap_to_activity_host_socket_handoff_request   [no log name]
+  0x00a0    6  32  policy-request  NONE - do not answer     …bap_to_activity_host_notification   [no log name]
+  0x00a1    6  32  policy-request  0x00a2                   …bap_to_activity_host_request   [no log name]
+  0x00a2    7   8  policy-request  NONE - do not answer     …bap_to_activity_host_response   [no log name]
+  0x00ab    1   6  policy-request  NONE - do not answer     …client_to_xetrov_request   [no log name]
+  0x00fa    1   6  handshake-request 0x00fb (kind 2)          …client_to_bap_echo_request   [no log name]
+  0x00fb    2   8  handshake-reply (is itself a reply)      …client_to_bap_echo_response   [no log name]
+  0x012c    1   6  policy-request  NONE - do not answer     …client_to_bap_initiate_relay_connection_notification   [no log name]
+  0x012d    4   6  server-push     NONE (type-only dispatch) …bap_to_client_request_relay_connection_notification   [no log name]
+  0x012e    1   6  policy-request  0x012f                   …client_to_bap_register_relay_client_request   [no log name]
+  0x012f    2   8  handshake-reply (is itself a reply)      …client_to_bap_register_relay_client_response   [no log name]
+
+  ⚠ named in the log table but WITHOUT a message class (unreachable in this build): ["0x00 'none'", "0x03 'c->b goodbye not'"]
+
+=== POLICY FAMILIES - index space of 0x55F400/0x55F410; slot +0x30 is the answer ===
+  fam  request  response  display name (0x1923AA0)                   RTTI class
+    0  0x0000a  0x00000b  client_to_world_server_nondeterministic_re …client_to_world_server_deterministic_request
+    1  0x0000a  0x00000b  client_to_world_server_deterministic_reque …client_to_world_server_nondeterministic_request
+    2  0x00006  0x000007  client_to_activity_host_manager_request    …client_to_activity_host_manager_request
+    3  0x00007  0x000000  client_to_activity_host_manager_response   …client_to_activity_host_manager_response  <-- ONE-WAY, do not answer
+    4  0x000a1  0x0000a2  bap_to_activity_host_request               …bap_to_activity_host_request
+    5  0x000a2  0x000000  bap_to_activity_host_response              …bap_to_activity_host_response  <-- ONE-WAY, do not answer
+    6  0x00064  0x000000  activity_host_to_client_notification       …activity_host_to_client_notification  <-- ONE-WAY, do not answer
+    7  0x00066  0x000000  activity_host_to_client_log_notification   …activity_host_to_client_log_notification  <-- ONE-WAY, do not answer
+    8  0x0006e  0x000070  service_to_world_server_request            …service_to_world_server_request
+    9  0x00009  0x000000  bap_to_client_notification                 …bap_to_client_notification  <-- ONE-WAY, do not answer
+   10  0x0001b  0x000000  bap_to_client_log_notification             …bap_to_client_log_notification  <-- ONE-WAY, do not answer
+   11  0x00014  0x000000  bap_to_client_server_shutdown_notification …bap_to_client_server_shutdown_notification  <-- ONE-WAY, do not answer
+   12  0x00017  0x000018  client_to_bap_account_id_translation_platf …client_to_bap_account_id_translation_request
+   13  0x0000c  0x00000d  client_to_bap_subscription_request         …client_to_bap_subscription_request
+   14  0x0000e  0x00000f  client_to_bap_unsubscribe_request          …client_to_bap_unsubscribe_request
+   15  0x00012  0x000013  client_to_bap_client_config_request        …client_to_bap_client_config_request
+   16  0x0012c  0x000000  client_to_bap_initiate_relay_connection_no …client_to_bap_initiate_relay_connection_notification  <-- ONE-WAY, do not answer
+   17  0x00008  0x000000  client_to_activity_host_notification       …client_to_activity_host_notification  <-- ONE-WAY, do not answer
+   18  0x000a0  0x000000  bap_to_activity_host_notification          …bap_to_activity_host_notification  <-- ONE-WAY, do not answer
+   19  0x000ab  0x000000  client_to_xetrov_notification              …client_to_xetrov_notification  <-- ONE-WAY, do not answer
+   20  0x0012e  0x00012f  client_to_bap_register_secure_address_requ …client_to_bap_register_relay_client_request
+   21  0x00096  0x000097  bap_to_activity_host_manager_request       …bap_to_activity_host_manager_request
+   22  0x00010  0x000011  client_to_bap_get_activity_host_proxy_requ …client_to_bap_get_activity_host_proxy_request
+   23  0x00015  0x000016  client_to_bap_update_purchased_offers_requ …client_to_bap_update_purchased_offers_request
+   24  0x0001d  0x000000  client_to_bap_challenge_response           …client_to_bap_challenge_response  <-- ONE-WAY, do not answer
+   25  0x00020  0x000021  bap_to_client_user_message                 …bap_to_client_user_message
+   26  0x00022  0x000023  client_to_bap_matchmaking_skill_request    …client_to_bap_matchmaking_skill_request
+   27  0x00024  0x000025  client_to_bap_friends_update_request       …client_to_bap_friends_update_request
+   28  0x00026  0x000027  client_to_bap_friends_party_invite_request …client_to_bap_friends_party_invite_request
+   29  0x00028  0x000029  client_to_bap_friends_check_party_invite_r …client_to_bap_friends_check_party_invite_request
+   30  0x0002a  0x00002b  client_to_bap_matchmaking_core_request     …client_to_bap_matchmaking_core_request
+   31  0x0002c  0x00002d  client_to_bap_clan_request                 …client_to_bap_clan_request
+   32  0x0002e  0x000000  client_to_bap_nat_punch_intro_request      …client_to_bap_nat_punch_intro_request  <-- ONE-WAY, do not answer
+
+  display name vs RTTI class: 29/33 agree; differing families [0, 1, 12, 20]
+
+=== PUSH POLICIES - server-initiated, dispatched by TYPE ALONE (no sequence) ===
+  0x0006  …bap_client_to_activity_host_manager_request
+  0x0008  …bap_client_to_activity_host_notification
+  0x0009  …bap_to_client_notification
+  0x0014  …bap_to_client_server_shutdown_notification
+  0x001b  …bap_to_client_log_notification
+  0x001c  …bap_to_client_challenge_request
+  0x002f  …bap_to_client_nat_punch_relay_intro_notification
+  0x0064  …activity_host_to_client_notification
+  0x007b  …queuez_to_client_update_notification
+  0x007c  …queuez_to_client_subscription_lost_notification
+  0x00a0  …bap_to_activity_host_notification
+  0x00a1  …bap_to_activity_host_request
+  0x012d  …bap_to_client_request_relay_connection_notification
+
+=== protocol_source request kind -> reply type (0x15D1B40) ===
+  kind 1 -> 0x001a
+  kind 2 -> 0x00fb
+  kind 3 -> 0x007a
+  kind 4 -> 0x012f
+  kind 5 -> 0x001f
+
+=== RSAT SCHEMA RECORDS - 1688 records with an instance checksum ===
+  RECORD BASE = anchor - 0x50.  `0x56B6F8` reads `object+0x08` for the instance checksum,
+  so the base is 8 BELOW the checksum, and the u64 at +0x00 is the record's own length.
+  Only the pinned four are printed; use --json for all.
+
+  record 0x12fa3f0 checksum 0x64ae75bf tag 0x80801803 fields  1 span  7680 size 0x07338 len 0x00a0
+  record 0x1304800 checksum 0x8127f15a tag 0x80801743 fields  1 span  6173 size 0x07078 len 0x00a0
+  record 0x1350750 checksum 0x3431f1ba tag 0x80801954 fields  6 span   704 size 0x00a80 len 0x0168
+  record 0x139add0 checksum 0xa2ac2c74 tag 0x80801951 fields  4 span     4 size 0x000a0 len 0x0118
+
+=== INVESTMENT SUB-ID SPACE - 101 ids inside envelope 0x000A (CONTENT, not eboot) ===
+  ⚠ `span` is the raw word at anchor+0x1C.  It is CONFIRMED as the RSAT dirty-field span
+    for the four pinned QueueZ objects, and it is NOT a serialized body length for
+    message schemas: many response schemas read 0 while their child subtree plainly
+    carries bits (e.g. 0x80801845 -> child 0x80801796 = 4+32 bits).  `[U]` - treat the
+    field count and the child tree as the catalogue; treat span as a hint only.
+  row   id    request tag   f  span   size   response tag  f  span   size
+    0  1701   0x80801033  2    64    784   0x80801034  1     0      8
+    1  1702   0x80801035  1    64    520   0x80801036  1     0      8
+    2  1201   0x80801742  1     2      8   0x80801817  1     0      8
+    3  1202   0x8080172f  7     0     20   0x8080186f  1     0      8
+    4  1222   0x808018f0  2     0      8   0x808018bc  1     0      8
+    5  1203   0x808016e9  2     0      8   0x808016c1  1     0      8
+    6  1219   0x80801960  1     0      1   0x808017cf  1     0      8
+    7  1212   0x80801880  2     0      8   0x80801775  1     0      8
+    8  1210   0x808016e6  0     0      1   0x80801723  1     0      8
+    9  1211   0x808017d2  0     0      1   0x80801958  1     0      8
+   10  1213   0x8080170a  5     0     10   0x808016cd  1     0      8
+   11  1215   0x808017ad  1     0    129   0x808017bc  1     0      8
+   12  1220   0x8080193e  0     0      1   0x808018f7  1     0      8
+   13  1240   0x80801039  1     0    256   0x8080103a  1     0      8
+   14  1205   0x808017b8  1   126    404   0x80801859  1     0      8
+   15  1209   0x80801815  1     2      8   0x8080190e  1     0      8
+   16  1206   0x808017f4  3     0     12   0x8080174b  1     0      8
+   17  1236   0x8080103b  4     0     16   0x8080103c  1     0      8
+   18  1224   0x80801901  3     0      3   0x80801884  1     0      8
+   19  1227   0x80801858  3     0      3   0x808016d6  1     0      8
+   20  1207   0x8080175d  2     0      4   0x80801895  1     0      8
+   21  1208   0x808017eb  0     0      1   0x8080175b  1     0      8
+   22  1214   0x80801709  1     0      2   0x8080180f  1     0      1
+   23  1216   0x808018a9  2     0      8   0x808017d7  1     0      8
+   24  1221   0x8080188e  1     0      1   0x8080182c  1     0      8
+   25  1238   0x80801037  5     0      5   0x80801038  1     0      8
+   26  1228   0x808019c5  0     0      1   0x80801a3a  1     0      8
+   27  1229   0x808016d5  3     0     16   0x80801a08  1     0      8
+   28  1218   0x8080181b  3     0    736   0x80801926  1     0      1
+   29  1223   0x808017bf  5     0     32   0x80801940  1     0      8
+   30  1225   0x8080187b  2     0      8   0x80801835  1     0      1
+   31  1226   0x808018e0  2     0      8   0x8080172e  1     0      1
+   32  1230   0x808019db  1     0      4   0x80801a24  1     0      8
+   33  1231   0x808017ef  2     0      8   0x80801a12  1     0      1
+   34  1237   0x8080103d  2     0    258   0x8080103e  1     0      1
+   35  1239   0x8080103f  2     0    260   0x80801040  1     0      1
+   36  1232   0x808019ac  1     0    256   0x80801a05  1     0      1
+   37  1233   0x808019cf  1     0      2   0x808019b0  1     0      1
+   38  1601   0x808019b9  2     0     64   0x808019bd  2     0     16
+   39  1602   0x808019c4  2     0     16   0x80801a2b  1     0      8
+   40  1606   0x80801957  1     0      8   0x80801a36  1     0      8
+   41  1609   0x808019f3  1     0      8   0x80801a28  1     0      8
+   42  1610   0x80801e82  2     0     16   0x80801a0d  1     0      8
+   43  1611   0x80801a35  3     0     24   0x808019bf  1     0      8
+   44  1612   0x808019ba  2     0     24   0x808019b6  1     0      8
+   45  1613   0x808019dd  2     0     16   0x808019f1  1     0      8
+   46  1614   0x808019c8  2     0     64   0x808019c7  1     0      8
+   47   104   0x80801811  1     0      1   0x808018f8  2     0     12
+   48   105   0x808018af  1     0      2   0x80801702  1     0      8
+   49  1303   0x8080186e  6     0    140   0x808017aa 10   102   1576
+   50  1301   0x80801746  4     0     16   0x808016e7  1     0      1
+   51  1302   0x8080173f  0     0      1   0x8080185b  1     0      1
+   52  1304   0x8080195e  4     0     24   0x8080193d  4     0      4
+   53  1305   0x8080199a  0     0      1   0x80801a34  3   102    216
+   54  1306   0x8080102f  0     0      1   0x80801030  2   578   3120
+   55  1307   0x808019ca  1   258    784   0x808019d9  1     0      8
+   56   201   0x8080170b  1     0      8   0x80801813  2  7680  29504
+   57   207   0x8080182d  1     0      8   0x808016ca  2     0     36
+   58   202   0x8080192b  1     0      8   0x808018eb  2  6173  28800
+   59   206   0x80801774  2     0     16   0x80801869  1     0      1
+   60   203   0x8080177c  2     0     16   0x808016d9  2    25    192
+   61   204   0x80801748  0     0      1   0x808017c9  2     0     16
+   62   205   0x80801874  0     0      1   0x80801827  2   209    952
+   63   208   0x808019b7  1     0      8   0x808019b1  2     3     80
+   64   209   0x80801a15  1     0      8   0x808017a7  2   203   1632
+   65   211   0x80801a19  1     0      8   0x808019c9  2     2     32
+   66   304   0x80801802  3     0    736   0x8080188c  1     0      1
+   67   305   0x8080184e  3     0    736   0x808016ea  1     0      1
+   68   303   0x808016fd  2     0     16   0x808016ec  1     0      8
+   69   402   0x80801767  2     0     32   0x80801953  1     0      8
+   70   403   0x80801942  1     0      8   0x80801834  1     0      8
+   71   404   0x8080189a  1     0      8   0x808018ab  1     0      8
+   72   405   0x808018ce  5     0     24   0x80801719  1     0      8
+   73   406   0x80801a03  2     0     32   0x80801a40  1     0      8
+   74   501   0x80801860  3     3     60   0x8080185d  2     0     16
+   75   502   0x80801939  1     0      8   0x808017f9  1     0      8
+   76   503   0x80801726  1     0     48   0x80801825  5   209    968
+   77   504   0x808017ce  1     0      8   0x80801845  1     0      8
+   78   505   0x808017e5  0     0      1   0x80801886  1     0      8
+   79   506   0x80801814  3     0     40   0x80801736  1     0      8
+   80   601   0x80801757  2     0     32   0x808017ab  2     0     32
+   81  1401   0x80801703  0     0      1   0x8080194a  1     0      8
+   82   701   0x808016dd  1   286   1088   0x8080189b  1     0      8
+   83   702   0x808016cf  1   109   2592   0x8080194d  1     0      8
+   84  1801   0x80801041  1     0      2   0x80801042  1     0      8
+   85  1803   0x80801046  3     0      4   0x80801047  1     0      8
+   86  1802   0x80801043  1     0      1   0x80801044  1     0      8
+   87  1501   0x80801818 21     0    144   0x808018a8  1     0      1
+   88  1103   0x80801799  1     0      1   0x8080175c  2     0      8
+   89  1101   0x80801718  1     0      4   0x8080188d  1     0      1
+   90  1102   0x808018a4  1     0      4   0x8080187e  1     0      1
+   91  1901   0x8080104d  2     0     48   0x8080104e  1     0      8
+   92   801   0x8080171f  2     0     16   0x80801720  1     0      8
+   93   804   0x80801a1f  3     0     24   0x808019ea  1     0      8
+   94   802   0x8080174d  2     0     16   0x8080183d  1     0      8
+   95   803   0x8080184a  3     0     16   0x80801792  1     0      8
+   96   901   0x80801777  3     2     16   0x80801888  2     0     12
+   97   902   0x8080180d  2     0     32   0x808016ef  1     0      8
+   98   905   0x80801e76  4     2     32   0x808019bc  1     0      8
+   99   903   0x80801734  3     0     32   0x8080183a  1     0      8
+  100   904   0x808019ee  4     0     12   0x808019b8  1     0      8
+
+  records with any field beyond {name_hash, id, request_tag, response_tag}: 0
+  ⇒ the definition record carries NO direction flag, NO 'response optional' bit and NO
+    handler binding.  Every one of the 101 ids has BOTH tags non-zero, so 'does this
+    investment message need a reply' is NOT answerable from this table.  The envelope
+    layer answers it instead: policy families 0 and 1 both map 0x000A -> 0x000B.
+
+=== d1-bap CROSS-CHECK - a disagreement here is a bug in OUR code ===
+  TYPE_CLIENT_TO_WORLD_SERVER_REQUEST    0x000a  0xb / 0xb client_to_world_server_request
+  TYPE_CLIENT_TO_WORLD_SERVER_RESPONSE   0x000b  response  client_to_world_server_response
+  TYPE_CLIENT_TO_BAP_SUBSCRIPTION_REQUEST 0x000c  0xd       client_to_bap_subscription_request
+  TYPE_CLIENT_TO_BAP_SUBSCRIPTION_RESPONSE 0x000d  response  client_to_bap_subscription_response
+  TYPE_CLIENT_CONFIG_REQUEST             0x0012  0x13      client_to_bap_client_config_request
+  TYPE_CLIENT_CONFIG_RESPONSE            0x0013  response  client_to_bap_client_config_response
+  TYPE_UPO_REQUEST                       0x0015  0x16      client_to_bap_update_purchased_offers_request
+  TYPE_UPO_RESPONSE                      0x0016  response  client_to_bap_update_purchased_offers_response
+  TYPE_ACCOUNT_ID_XLAT_REQUEST           0x0017  0x18      client_to_bap_account_id_translation_request   <-- NAME DIFFERS
+  TYPE_ACCOUNT_ID_XLAT_RESPONSE          0x0018  response  client_to_bap_account_id_translation_response   <-- NAME DIFFERS
+  TYPE_SECURE_HELLO_REQUEST              0x0019  handshake client_to_bap_secure_hello_request
+  TYPE_SECURE_HELLO_RESPONSE             0x001a  handshake client_to_bap_secure_hello_response
+  TYPE_SERVER_CHALLENGE                  0x001c  push      server_challenge_request
+  TYPE_SERVER_CHALLENGE_ANSWER           0x001d  one-way   server_challenge_response   <-- NAME DIFFERS
+  TYPE_CHANNEL_STARTUP_REQUEST           0x001e  handshake client_to_bap_channel_startup_request
+  TYPE_CHANNEL_STARTUP_RESPONSE          0x001f  handshake client_to_bap_channel_startup_response
+  TYPE_USER_MSG_REQUEST                  0x0020  0x21      bap_to_client_user_message_request
+  TYPE_USER_MSG_RESPONSE                 0x0021  response  bap_to_client_user_message_response
+  TYPE_QUEUEZ_REGISTER_REQUEST           0x0079  handshake client_to_bap_queuez_register_request
+  TYPE_QUEUEZ_REGISTER_RESPONSE          0x007a  handshake client_to_bap_queuez_register_response
+  TYPE_QUEUEZ_OBJECT                     0x007b  push      queuez_to_client_update_notification   <-- NAME DIFFERS
+  TYPE_QUEUEZ_SUBSCRIPTION_LOST          0x007c  push      queuez_to_client_subscription_lost_notification
+  TYPE_CLIENT_TO_XETROV_REQUEST          0x00ab  one-way   client_to_xetrov_request
+  TYPE_ECHO_REQUEST                      0x00fa  handshake client_to_bap_echo_request
+  TYPE_ECHO_RESPONSE                     0x00fb  handshake client_to_bap_echo_response
+  TYPE_REGISTER_RELAY_CLIENT_REQUEST     0x012e  0x12f     client_to_bap_register_relay_client_request
+  TYPE_REGISTER_RELAY_CLIENT_RESPONSE    0x012f  response  client_to_bap_register_relay_client_response
+

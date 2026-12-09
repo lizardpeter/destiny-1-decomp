@@ -1,0 +1,25 @@
+{
+  "what": "Recorded `d1-live --json` documents, captured OFFLINE against d1-live's own `__writer` control child. The emulator was never touched.",
+  "captured_utc": "2026-08-10T18:16:35.072421+00:00",
+  "d1_live_binary": "$HOME/dev/destiny1-preservation/d1-server/target/release/d1-live",
+  "d1_live_binary_mtime": "2026-08-09T13:00 (target/release/d1-live)",
+  "target": "d1-live __writer (a throwaway child of d1-live's own binary), NOT shadPS4",
+  "emulator_pids_present_and_untouched": [
+    1389389
+  ],
+  "kernel": "Linux 7.0.12-101.fc43.x86_64",
+  "u_debugreg_offset_measured": "0x350 (848)",
+  "files": {
+    "controls.json": "`d1-live --json controls` \u2014 4/4 PASS. exit 0.",
+    "watch-write-2hits.json": "`--json watch --rw write --count 2` on a hot address. exit 0. stop_reason '--count 2 reached'.",
+    "watch-write-nohit.json": "same, on the never-written DECOY, --max-seconds 2. exit 1, hits []. THE ZERO-HIT DOCUMENT.",
+    "watch-exec-1hit.json": "`--rw exec --len 1` on the store instruction. exit 0. rip == writer, confidence 'exact'.",
+    "watch-error.stderr.txt": "`--pid 0` \u2014 the ERROR shape: exit 1 with EMPTY stdout and one 'd1-live: ...' line on stderr.",
+    "*.stderr.txt": "the provenance stream --json sends to stderr (address resolution, DEBUGREG CONTROL, ARMED, WAITING)."
+  },
+  "contract_notes": [
+    "exit 0 = >=1 hit; exit 1 = no hit (stdout carries a full report) OR an error (stdout EMPTY). Discriminate on stdout, not on the exit code.",
+    "All numbers are DECIMAL in JSON, including addr/rip/writer/dr6.",
+    "signals_forwarded is a map with STRING keys (serde_json map-key coercion of i32)."
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "roots": ["0x80000001"],
+  "nodes": [
+    {"tag":"0x80000001","package":"synthetic_activity.pkg","entry":1,"class_tag":"0x90000001","refs":["0x80000002","0x80000003"],"evidence":"synthetic-fixture"},
+    {"tag":"0x80000002","package":"synthetic_destination.pkg","entry":2,"class_tag":"0x90000002","refs":["0x80000003"],"evidence":"synthetic-fixture"},
+    {"tag":"0x80000003","package":"synthetic_slice.pkg","entry":3,"class_tag":"0x90000003","refs":[],"evidence":"synthetic-fixture"}
+  ]
+}

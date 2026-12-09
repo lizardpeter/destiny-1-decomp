@@ -1,0 +1,330 @@
+kind	target	offset	size	name	type	evidence	note
+struct	s_world_controller_task_entry		32			C	one entry of a world-controller task set; runner 0x1092690 walks these at +0x08, stride 0x20
+field	s_world_controller_task_entry	0	8	prereq_mask	ulong	C	run only when (done ^ requested) & prereq_mask == 0
+field	s_world_controller_task_entry	8	8	fn_plain	void *	C	called directly when non-NULL
+field	s_world_controller_task_entry	16	8	pmf_ptr	void *	C	Itanium pointer-to-member-function; low bit set = virtual, index into the vtable
+field	s_world_controller_task_entry	24	8	pmf_this_adjust	long	C	the `this` adjustment
+struct	s_world_controller_task_set_1		64			C	1-task set; the loop is UNROLLED; no callable runner - rungs 26, 33, 36 carry the body inline; masks at 8+1*0x20
+field	s_world_controller_task_set_1	0	8	f_0x00	undefined8	U	
+field	s_world_controller_task_set_1	8	32	entries	s_world_controller_task_entry[1]	C	
+field	s_world_controller_task_set_1	40	8	requested_mask	ulong	C	"the client's own word - cleanup logs it as ""requested: '0x%016llx'"""
+field	s_world_controller_task_set_1	48	8	i_started_mask	ulong	I	"set when a task returns 1 or 2; cleanup logs requested ^ this as ""pending"""
+field	s_world_controller_task_set_1	56	8	i_done_mask	ulong	I	set only when a task returns 2; the runner stops when it equals requested_mask
+struct	s_world_controller_task_set_3		128			C	3-task set; runner 0x1092230; masks at 8+3*0x20
+field	s_world_controller_task_set_3	0	8	f_0x00	undefined8	U	
+field	s_world_controller_task_set_3	8	96	entries	s_world_controller_task_entry[3]	C	
+field	s_world_controller_task_set_3	104	8	requested_mask	ulong	C	"the client's own word - cleanup logs it as ""requested: '0x%016llx'"""
+field	s_world_controller_task_set_3	112	8	i_started_mask	ulong	I	"set when a task returns 1 or 2; cleanup logs requested ^ this as ""pending"""
+field	s_world_controller_task_set_3	120	8	i_done_mask	ulong	I	set only when a task returns 2; the runner stops when it equals requested_mask
+struct	s_world_controller_task_set_7		256			C	7-task set; runner 0x1092690; masks at 8+7*0x20
+field	s_world_controller_task_set_7	0	8	f_0x00	undefined8	U	
+field	s_world_controller_task_set_7	8	224	entries	s_world_controller_task_entry[7]	C	
+field	s_world_controller_task_set_7	232	8	requested_mask	ulong	C	"the client's own word - cleanup logs it as ""requested: '0x%016llx'"""
+field	s_world_controller_task_set_7	240	8	i_started_mask	ulong	I	"set when a task returns 1 or 2; cleanup logs requested ^ this as ""pending"""
+field	s_world_controller_task_set_7	248	8	i_done_mask	ulong	I	set only when a task returns 2; the runner stops when it equals requested_mask
+struct	s_world_controller_task_set_11		384			C	11-task set; runner 0x1092160; masks at 8+11*0x20
+field	s_world_controller_task_set_11	0	8	f_0x00	undefined8	U	
+field	s_world_controller_task_set_11	8	352	entries	s_world_controller_task_entry[11]	C	
+field	s_world_controller_task_set_11	360	8	requested_mask	ulong	C	"the client's own word - cleanup logs it as ""requested: '0x%016llx'"""
+field	s_world_controller_task_set_11	368	8	i_started_mask	ulong	I	"set when a task returns 1 or 2; cleanup logs requested ^ this as ""pending"""
+field	s_world_controller_task_set_11	376	8	i_done_mask	ulong	I	set only when a task returns 2; the runner stops when it equals requested_mask
+struct	s_world_controller_task_set_51		1664			C	51-task set; runner 0x10924C0; masks at 8+51*0x20
+field	s_world_controller_task_set_51	0	8	f_0x00	undefined8	U	
+field	s_world_controller_task_set_51	8	1632	entries	s_world_controller_task_entry[51]	C	
+field	s_world_controller_task_set_51	1640	8	requested_mask	ulong	C	"the client's own word - cleanup logs it as ""requested: '0x%016llx'"""
+field	s_world_controller_task_set_51	1648	8	i_started_mask	ulong	I	"set when a task returns 1 or 2; cleanup logs requested ^ this as ""pending"""
+field	s_world_controller_task_set_51	1656	8	i_done_mask	ulong	I	set only when a task returns 2; the runner stops when it equals requested_mask
+struct	c_world_controller_tiger_base_state_handler		48			C	the shared base of all 35 world-controller state handlers; size 0x30 measured from the ctor at 0x790E40
+field	c_world_controller_tiger_base_state_handler	0	8	vptr	void *	C	ctor 0x790E40 writes the class vtable here
+field	c_world_controller_tiger_base_state_handler	8	8	i_state_mask	ulong	I	64-bit mask over state ids; base vfunc[7-1]=0x7914E0 iterates its bits
+field	c_world_controller_tiger_base_state_handler	16	1	i_flags	byte	I	ctor does |= 1
+field	c_world_controller_tiger_base_state_handler	24	4	f_0x18	undefined4	U	ctor zeroes 6 u32 at 0x18..0x2C
+field	c_world_controller_tiger_base_state_handler	28	4	f_0x1c	undefined4	U	
+field	c_world_controller_tiger_base_state_handler	32	4	f_0x20	undefined4	U	
+field	c_world_controller_tiger_base_state_handler	36	4	f_0x24	undefined4	U	
+field	c_world_controller_tiger_base_state_handler	40	4	f_0x28	undefined4	U	
+field	c_world_controller_tiger_base_state_handler	44	4	f_0x2c	undefined4	U	
+apply	0x790e40	0		c_world_controller_tiger_base_state_handler	c_world_controller_tiger_base_state_handler *	C	c_world_controller_tiger_base_state_handler member
+apply	0x7914e0	0		c_world_controller_tiger_base_state_handler	c_world_controller_tiger_base_state_handler *	C	c_world_controller_tiger_base_state_handler::vfunc[6]
+struct	c_world_controller_state_cleanup_handler		1808			I	one rung of the boot/activity ladder (design/activity-launch-ladder.md §2)
+field	c_world_controller_state_cleanup_handler	0	48	base	c_world_controller_tiger_base_state_handler	C	the shared base object, 0x30 bytes
+field	c_world_controller_state_cleanup_handler	56	1664	tasks	s_world_controller_task_set_51	C	vfunc[7] 0x7A3750 calls the 51-task runner 0x10924C0 with (this+0x38, this)
+field	c_world_controller_state_cleanup_handler	1720	1	i_result_flags	byte	C	vfunc[4] does |= 1, |= 2, |= 4; vfunc[4] tests & 7
+field	c_world_controller_state_cleanup_handler	1721	1	f_0x6b9	undefined1	U	
+field	c_world_controller_state_cleanup_handler	1723	1	f_0x6bb	undefined1	U	
+field	c_world_controller_state_cleanup_handler	1724	4	status	undefined4	C	"the client's own word: ""status: '%d'"" in the cleanup progress log"
+field	c_world_controller_state_cleanup_handler	1732	4	enter_reason	uint	C	vfunc[4] 0x7A3110 stores its 3rd argument here
+field	c_world_controller_state_cleanup_handler	1736	4	pending_goal_state	undefined4	C	vfunc[7]: request_state(this->pending_goal_state, this->pending_goal_reason)
+field	c_world_controller_state_cleanup_handler	1740	4	pending_goal_reason	undefined4	C	ditto
+field	c_world_controller_state_cleanup_handler	1748	8	f_0x6d4	undefined8	U	
+field	c_world_controller_state_cleanup_handler	1756	4	f_0x6dc	undefined4	U	
+field	c_world_controller_state_cleanup_handler	1760	8	f_0x6e0	undefined8	U	
+field	c_world_controller_state_cleanup_handler	1768	4	f_0x6e8	undefined4	U	
+field	c_world_controller_state_cleanup_handler	1776	8	f_0x6f0	undefined8	U	
+field	c_world_controller_state_cleanup_handler	1784	8	f_0x6f8	undefined8	U	
+field	c_world_controller_state_cleanup_handler	1792	4	f_0x700	undefined4	U	
+field	c_world_controller_state_cleanup_handler	1796	4	f_0x704	undefined4	U	
+field	c_world_controller_state_cleanup_handler	1800	4	f_0x708	undefined4	U	
+field	c_world_controller_state_cleanup_handler	1804	1	f_0x70c	undefined1	U	
+field	c_world_controller_state_cleanup_handler	1805	1	f_0x70d	undefined1	U	
+apply	0x7a0750	0		c_world_controller_state_cleanup_handler	c_world_controller_state_cleanup_handler *	C	c_world_controller_state_cleanup_handler::vfunc[2]
+apply	0x7a3110	0		c_world_controller_state_cleanup_handler	c_world_controller_state_cleanup_handler *,int,uint	C	c_world_controller_state_cleanup_handler::vfunc[4]
+apply	0x7a3610	0		c_world_controller_state_cleanup_handler	c_world_controller_state_cleanup_handler *,int	C	c_world_controller_state_cleanup_handler::vfunc[5]
+apply	0x7a3750	0		c_world_controller_state_cleanup_handler	c_world_controller_state_cleanup_handler *	C	c_world_controller_state_cleanup_handler::vfunc[7]
+struct	c_world_controller_state_setup_orbit_loading_handler		120			I	one rung of the boot/activity ladder (design/activity-launch-ladder.md §2)
+field	c_world_controller_state_setup_orbit_loading_handler	0	48	base	c_world_controller_tiger_base_state_handler	C	the shared base object, 0x30 bytes
+field	c_world_controller_state_setup_orbit_loading_handler	48	64	tasks	s_world_controller_task_set_1	C	an N=1 set with the runner UNROLLED into vfunc[7] 0x7AC630: it tests (requested ^ done) & entries[0].prereq_mask & 1, then calls the plain fn or the PMF
+field	c_world_controller_state_setup_orbit_loading_handler	112	4	enter_reason	undefined4	C	vfunc[7] passes it as the reason to 0x782720(0x1B = rung 27 setup:orbit, reason, NULL) once the task set drains
+apply	0x7ac4b0	0		c_world_controller_state_setup_orbit_loading_handler	c_world_controller_state_setup_orbit_loading_handler *	C	c_world_controller_state_setup_orbit_loading_handler::vfunc[2]
+apply	0x7ac5c0	0		c_world_controller_state_setup_orbit_loading_handler	c_world_controller_state_setup_orbit_loading_handler *,undefined8,int	C	c_world_controller_state_setup_orbit_loading_handler::vfunc[4]
+apply	0x7ac630	0		c_world_controller_state_setup_orbit_loading_handler	c_world_controller_state_setup_orbit_loading_handler *	C	c_world_controller_state_setup_orbit_loading_handler::vfunc[7]
+struct	c_world_controller_state_setup_orbit_handler		96			I	one rung of the boot/activity ladder (design/activity-launch-ladder.md §2)
+field	c_world_controller_state_setup_orbit_handler	0	48	base	c_world_controller_tiger_base_state_handler	C	the shared base object, 0x30 bytes
+field	c_world_controller_state_setup_orbit_handler	48	4	enter_reason	int	C	vfunc[4] 0x7AAC50 stores its 3rd argument; vfunc[7] passes it to 0x783690
+field	c_world_controller_state_setup_orbit_handler	56	8	debounce_ms	long	C	⭐ init -1 by vfunc[4]; vfunc[7] exits while == -1 and while now-this < 0x1389 (5001 ms).  THE gate that held the client in setup:orbit - design/RUNG-28-REACHED.md
+field	c_world_controller_state_setup_orbit_handler	64	8	f_0x40	long	U	vfunc[4] inits to -1 like debounce_ms; no reader found
+field	c_world_controller_state_setup_orbit_handler	72	1	i_abort_to_cleanup	byte	C	vfunc[7]: non-zero -> request_state(25 cleanup, reason 9)
+field	c_world_controller_state_setup_orbit_handler	76	12	i_cached_activity_start_status	undefined1	I	0xC bytes memcmp'd against params->activity_start_status.m_value (+0x8B8 +0xE4); first u16 init 0xFFFF
+field	c_world_controller_state_setup_orbit_handler	88	4	f_0x58	undefined4	U	vfunc[4] inits to -1
+field	c_world_controller_state_setup_orbit_handler	92	4	f_0x5c	undefined4	U	vfunc[4] inits to 0
+apply	0x7aac20	0		c_world_controller_state_setup_orbit_handler	c_world_controller_state_setup_orbit_handler *	C	c_world_controller_state_setup_orbit_handler::vfunc[2]
+apply	0x7aac50	0		c_world_controller_state_setup_orbit_handler	c_world_controller_state_setup_orbit_handler *,undefined8,int	C	c_world_controller_state_setup_orbit_handler::vfunc[4]
+apply	0x7aae60	0		c_world_controller_state_setup_orbit_handler	c_world_controller_state_setup_orbit_handler *,undefined8,int	C	c_world_controller_state_setup_orbit_handler::vfunc[5]
+apply	0x7aaf60	0		c_world_controller_state_setup_orbit_handler	c_world_controller_state_setup_orbit_handler *	C	c_world_controller_state_setup_orbit_handler::vfunc[7]
+struct	c_world_controller_state_setup_activity_session_creation_handler		312			I	one rung of the boot/activity ladder (design/activity-launch-ladder.md §2)
+field	c_world_controller_state_setup_activity_session_creation_handler	0	48	base	c_world_controller_tiger_base_state_handler	C	the shared base object, 0x30 bytes
+field	c_world_controller_state_setup_activity_session_creation_handler	48	256	tasks	s_world_controller_task_set_7	C	vfunc[7] 0x7A6D60 calls the 7-task runner 0x1092690 with (this+0x30, this); vfunc[4] writes the literal 0x7F into tasks.requested_mask
+field	c_world_controller_state_setup_activity_session_creation_handler	304	4	enter_reason	undefined4	C	vfunc[4] 0x7A6CE0 stores its 3rd argument; vfunc[7] passes it to request_state(0x1D = rung 29, reason)
+field	c_world_controller_state_setup_activity_session_creation_handler	308	4	status	undefined4	C	0 on enter · 1 tasks.done != tasks.requested · 2 waiting on host peer properties · 3 rung 29 requested
+apply	0x7a6540	0		c_world_controller_state_setup_activity_session_creation_handler	c_world_controller_state_setup_activity_session_creation_handler *	C	c_world_controller_state_setup_activity_session_creation_handler::vfunc[2]
+apply	0x7a6ce0	0		c_world_controller_state_setup_activity_session_creation_handler	c_world_controller_state_setup_activity_session_creation_handler *,undefined8,undefined4	C	c_world_controller_state_setup_activity_session_creation_handler::vfunc[4]
+apply	0x7a6d40	0		c_world_controller_state_setup_activity_session_creation_handler	c_world_controller_state_setup_activity_session_creation_handler *,int	C	c_world_controller_state_setup_activity_session_creation_handler::vfunc[5]
+apply	0x7a6d60	0		c_world_controller_state_setup_activity_session_creation_handler	c_world_controller_state_setup_activity_session_creation_handler *	C	c_world_controller_state_setup_activity_session_creation_handler::vfunc[7]
+struct	c_world_controller_state_setup_matchmaking_handler		96			I	one rung of the boot/activity ladder (design/activity-launch-ladder.md §2)
+field	c_world_controller_state_setup_matchmaking_handler	0	48	base	c_world_controller_tiger_base_state_handler	C	the shared base object, 0x30 bytes
+field	c_world_controller_state_setup_matchmaking_handler	56	1	f_0x38	undefined1	U	
+field	c_world_controller_state_setup_matchmaking_handler	57	1	f_0x39	undefined1	U	
+field	c_world_controller_state_setup_matchmaking_handler	58	1	f_0x3a	undefined1	U	
+field	c_world_controller_state_setup_matchmaking_handler	59	1	f_0x3b	undefined1	U	
+field	c_world_controller_state_setup_matchmaking_handler	64	8	f_0x40	undefined8	U	
+field	c_world_controller_state_setup_matchmaking_handler	72	8	f_0x48	undefined8	U	
+field	c_world_controller_state_setup_matchmaking_handler	80	2	i_activity_id	undefined2	I	u16 passed to 0x5441C0 / 0x5444A0 - the same pair the ladder calls on activity ids
+field	c_world_controller_state_setup_matchmaking_handler	84	4	f_0x54	undefined4	U	
+field	c_world_controller_state_setup_matchmaking_handler	88	1	f_0x58	undefined1	U	
+apply	0x7a8a20	0		c_world_controller_state_setup_matchmaking_handler	c_world_controller_state_setup_matchmaking_handler *	C	c_world_controller_state_setup_matchmaking_handler::vfunc[2]
+apply	0x7a8a90	0		c_world_controller_state_setup_matchmaking_handler	c_world_controller_state_setup_matchmaking_handler *,undefined8,int	C	c_world_controller_state_setup_matchmaking_handler::vfunc[4]
+apply	0x7a8c50	0		c_world_controller_state_setup_matchmaking_handler	c_world_controller_state_setup_matchmaking_handler *,int,undefined4	C	c_world_controller_state_setup_matchmaking_handler::vfunc[5]
+apply	0x7a8d10	0		c_world_controller_state_setup_matchmaking_handler	c_world_controller_state_setup_matchmaking_handler *	C	c_world_controller_state_setup_matchmaking_handler::vfunc[7]
+struct	c_world_controller_state_setup_activity_host_setup_handler		64			I	one rung of the boot/activity ladder (design/activity-launch-ladder.md §2)
+field	c_world_controller_state_setup_activity_host_setup_handler	0	48	base	c_world_controller_tiger_base_state_handler	C	the shared base object, 0x30 bytes
+field	c_world_controller_state_setup_activity_host_setup_handler	48	4	i_status	undefined4	C	vfunc[7] 0x7A5250 assigns 1..8 to it and branches on it - a substate, not a reason
+field	c_world_controller_state_setup_activity_host_setup_handler	56	1	f_0x38	undefined1	U	
+field	c_world_controller_state_setup_activity_host_setup_handler	60	4	f_0x3c	undefined4	U	
+apply	0x7a4fc0	0		c_world_controller_state_setup_activity_host_setup_handler	c_world_controller_state_setup_activity_host_setup_handler *	C	c_world_controller_state_setup_activity_host_setup_handler::vfunc[2]
+apply	0x7a5010	0		c_world_controller_state_setup_activity_host_setup_handler	c_world_controller_state_setup_activity_host_setup_handler *	C	c_world_controller_state_setup_activity_host_setup_handler::vfunc[4]
+apply	0x7a5250	0		c_world_controller_state_setup_activity_host_setup_handler	c_world_controller_state_setup_activity_host_setup_handler *	C	c_world_controller_state_setup_activity_host_setup_handler::vfunc[7]
+struct	c_world_controller_state_setup_prologue_intro_loading_handler		64			I	one rung of the boot/activity ladder (design/activity-launch-ladder.md §2)
+field	c_world_controller_state_setup_prologue_intro_loading_handler	0	48	base	c_world_controller_tiger_base_state_handler	C	the shared base object, 0x30 bytes
+field	c_world_controller_state_setup_prologue_intro_loading_handler	48	4	i_status	int	C	vfunc[7] 0x7ACD90 assigns 1, 2, 3 and branches on it
+field	c_world_controller_state_setup_prologue_intro_loading_handler	52	4	i_retry_countdown	int	C	vfunc[7]: if (< 1) status = 3; else --  - a per-frame countdown
+field	c_world_controller_state_setup_prologue_intro_loading_handler	56	1	f_0x38	undefined1	U	
+apply	0x7acd60	0		c_world_controller_state_setup_prologue_intro_loading_handler	c_world_controller_state_setup_prologue_intro_loading_handler *	C	c_world_controller_state_setup_prologue_intro_loading_handler::vfunc[4]
+apply	0x7acd90	0		c_world_controller_state_setup_prologue_intro_loading_handler	c_world_controller_state_setup_prologue_intro_loading_handler *	C	c_world_controller_state_setup_prologue_intro_loading_handler::vfunc[7]
+struct	c_world_controller_state_setup_orbit_outro_handler		48			I	one rung of the boot/activity ladder (design/activity-launch-ladder.md §2)
+field	c_world_controller_state_setup_orbit_outro_handler	0	48	base	c_world_controller_tiger_base_state_handler	C	the shared base object, 0x30 bytes
+struct	c_world_controller_state_setup_activity_world_transition_handler		1752			I	one rung of the boot/activity ladder (design/activity-launch-ladder.md §2)
+field	c_world_controller_state_setup_activity_world_transition_handler	0	48	base	c_world_controller_tiger_base_state_handler	C	the shared base object, 0x30 bytes
+field	c_world_controller_state_setup_activity_world_transition_handler	48	1	f_0x30	undefined1	U	
+field	c_world_controller_state_setup_activity_world_transition_handler	56	1	f_0x38	undefined1	U	
+field	c_world_controller_state_setup_activity_world_transition_handler	64	1	f_0x40	undefined1	U	
+field	c_world_controller_state_setup_activity_world_transition_handler	1256	4	f_0x4e8	undefined4	U	
+field	c_world_controller_state_setup_activity_world_transition_handler	1260	1	f_0x4ec	undefined1	U	
+field	c_world_controller_state_setup_activity_world_transition_handler	1476	1	f_0x5c4	undefined1	U	
+field	c_world_controller_state_setup_activity_world_transition_handler	1616	2	f_0x650	undefined2	U	
+field	c_world_controller_state_setup_activity_world_transition_handler	1618	2	f_0x652	undefined2	U	
+field	c_world_controller_state_setup_activity_world_transition_handler	1664	4	f_0x680	undefined4	U	
+field	c_world_controller_state_setup_activity_world_transition_handler	1672	8	f_0x688	undefined8	U	
+field	c_world_controller_state_setup_activity_world_transition_handler	1680	4	f_0x690	undefined4	U	
+field	c_world_controller_state_setup_activity_world_transition_handler	1688	64	tasks	s_world_controller_task_set_1	C	N=1, runner unrolled into vfunc[7] 0x7A7C00; masks land on 0x6C0/0x6C8/0x6D0
+apply	0x7a72c0	0		c_world_controller_state_setup_activity_world_transition_handler	c_world_controller_state_setup_activity_world_transition_handler *	C	c_world_controller_state_setup_activity_world_transition_handler::vfunc[2]
+apply	0x7a7b00	0		c_world_controller_state_setup_activity_world_transition_handler	c_world_controller_state_setup_activity_world_transition_handler *	C	c_world_controller_state_setup_activity_world_transition_handler::vfunc[4]
+apply	0x7a7c00	0		c_world_controller_state_setup_activity_world_transition_handler	c_world_controller_state_setup_activity_world_transition_handler *	C	c_world_controller_state_setup_activity_world_transition_handler::vfunc[7]
+struct	c_world_controller_state_activity_initial_slice_set_loading_handler		440			I	one rung of the boot/activity ladder (design/activity-launch-ladder.md §2)
+field	c_world_controller_state_activity_initial_slice_set_loading_handler	0	48	base	c_world_controller_tiger_base_state_handler	C	the shared base object, 0x30 bytes
+field	c_world_controller_state_activity_initial_slice_set_loading_handler	48	384	tasks	s_world_controller_task_set_11	C	vfunc[7] 0x795130 calls the 11-task runner 0x1092160 with (this+0x30, this)
+field	c_world_controller_state_activity_initial_slice_set_loading_handler	432	8	f_0x1b0	undefined8	U	
+apply	0x794050	0		c_world_controller_state_activity_initial_slice_set_loading_handler	c_world_controller_state_activity_initial_slice_set_loading_handler *	C	c_world_controller_state_activity_initial_slice_set_loading_handler::vfunc[2]
+apply	0x795090	0		c_world_controller_state_activity_initial_slice_set_loading_handler	c_world_controller_state_activity_initial_slice_set_loading_handler *	C	c_world_controller_state_activity_initial_slice_set_loading_handler::vfunc[4]
+apply	0x795130	0		c_world_controller_state_activity_initial_slice_set_loading_handler	c_world_controller_state_activity_initial_slice_set_loading_handler *	C	c_world_controller_state_activity_initial_slice_set_loading_handler::vfunc[7]
+struct	c_world_controller_state_activity_physics_join_handler		56			I	one rung of the boot/activity ladder (design/activity-launch-ladder.md §2)
+field	c_world_controller_state_activity_physics_join_handler	0	48	base	c_world_controller_tiger_base_state_handler	C	the shared base object, 0x30 bytes
+field	c_world_controller_state_activity_physics_join_handler	48	4	f_0x30	undefined4	U	
+apply	0x796380	0		c_world_controller_state_activity_physics_join_handler	c_world_controller_state_activity_physics_join_handler *	C	c_world_controller_state_activity_physics_join_handler::vfunc[2]
+apply	0x796460	0		c_world_controller_state_activity_physics_join_handler	c_world_controller_state_activity_physics_join_handler *	C	c_world_controller_state_activity_physics_join_handler::vfunc[7]
+struct	c_world_controller_state_activity_in_world_handler		128			I	one rung of the boot/activity ladder (design/activity-launch-ladder.md §2)
+field	c_world_controller_state_activity_in_world_handler	0	48	base	c_world_controller_tiger_base_state_handler	C	the shared base object, 0x30 bytes
+field	c_world_controller_state_activity_in_world_handler	48	1	f_0x30	undefined1	U	
+field	c_world_controller_state_activity_in_world_handler	49	1	f_0x31	undefined1	U	
+field	c_world_controller_state_activity_in_world_handler	50	1	f_0x32	undefined1	U	
+field	c_world_controller_state_activity_in_world_handler	56	8	f_0x38	undefined8	U	
+field	c_world_controller_state_activity_in_world_handler	64	64	tasks	s_world_controller_task_set_1	C	N=1, runner unrolled into vfunc[7] 0x7957E0; masks land on 0x68/0x70/0x78
+apply	0x795370	0		c_world_controller_state_activity_in_world_handler	c_world_controller_state_activity_in_world_handler *	C	c_world_controller_state_activity_in_world_handler::vfunc[2]
+apply	0x7955e0	0		c_world_controller_state_activity_in_world_handler	c_world_controller_state_activity_in_world_handler *	C	c_world_controller_state_activity_in_world_handler::vfunc[4]
+apply	0x7957e0	0		c_world_controller_state_activity_in_world_handler	c_world_controller_state_activity_in_world_handler *	C	c_world_controller_state_activity_in_world_handler::vfunc[7]
+struct	c_world_controller_state_activity_watch_video_handler		328			I	one rung of the boot/activity ladder (design/activity-launch-ladder.md §2)
+field	c_world_controller_state_activity_watch_video_handler	0	48	base	c_world_controller_tiger_base_state_handler	C	the shared base object, 0x30 bytes
+field	c_world_controller_state_activity_watch_video_handler	48	4	f_0x30	undefined4	U	
+field	c_world_controller_state_activity_watch_video_handler	56	8	f_0x38	undefined8	U	
+field	c_world_controller_state_activity_watch_video_handler	64	1	f_0x40	undefined1	U	
+field	c_world_controller_state_activity_watch_video_handler	320	4	f_0x140	undefined4	U	
+apply	0x7967f0	0		c_world_controller_state_activity_watch_video_handler	c_world_controller_state_activity_watch_video_handler *	C	c_world_controller_state_activity_watch_video_handler::vfunc[2]
+apply	0x796800	0		c_world_controller_state_activity_watch_video_handler	c_world_controller_state_activity_watch_video_handler *	C	c_world_controller_state_activity_watch_video_handler::vfunc[4]
+apply	0x796890	0		c_world_controller_state_activity_watch_video_handler	*	C	c_world_controller_state_activity_watch_video_handler::vfunc[5]
+apply	0x796970	0		c_world_controller_state_activity_watch_video_handler	c_world_controller_state_activity_watch_video_handler *	C	c_world_controller_state_activity_watch_video_handler::vfunc[7]
+struct	c_world_controller_state_bootflow_media_check_handler		176			I	one rung of the boot/activity ladder (design/activity-launch-ladder.md §2)
+field	c_world_controller_state_bootflow_media_check_handler	0	48	base	c_world_controller_tiger_base_state_handler	C	the shared base object, 0x30 bytes
+field	c_world_controller_state_bootflow_media_check_handler	48	128	tasks	s_world_controller_task_set_3	C	vfunc[7] 0x79C980 calls the 3-task runner 0x1092230 with (this+0x30, this)
+apply	0x79c630	0		c_world_controller_state_bootflow_media_check_handler	c_world_controller_state_bootflow_media_check_handler *	C	c_world_controller_state_bootflow_media_check_handler::vfunc[2]
+apply	0x79c980	0		c_world_controller_state_bootflow_media_check_handler	c_world_controller_state_bootflow_media_check_handler *	C	c_world_controller_state_bootflow_media_check_handler::vfunc[7]
+struct	c_network_session_parameter_base		225			C	every session parameter starts with this; ctor 0xB8D440
+field	c_network_session_parameter_base	0	8	vptr	void *	C	ctor 0xB8D440
+field	c_network_session_parameter_base	24	8	i_session	void *	I	0xB8D630 reads [+0x18] then [that + 0x8C48]
+field	c_network_session_parameter_base	56	168	i_peer_ack_vector	undefined1	I	0xA8 bytes of 0xFF at rest - the per-peer version/ack vector (session-params.py)
+field	c_network_session_parameter_base	224	1	has_value	byte	C	0xB8D600 returns this & 1
+struct	s_activity_host_connection_information		32			I	payload size from capture-rig/session-params.py PARAMS
+field	s_activity_host_connection_information	8	8	i_activity_host_id	undefined8	I	⭐ rung 28 blocks on 'no AH ids' - design/RUNG-28-REACHED.md §3.1
+struct	s_activity_information		168			I	payload size from capture-rig/session-params.py PARAMS
+field	s_activity_information	2	2	activity_id	undefined2	C	0xB8C130 returns it (0xFFFF = unset); 1 = the Tower, design/RUNG-28-REACHED.md §3.3
+struct	s_network_session_parameter_orbit		4			I	payload size from capture-rig/session-params.py PARAMS
+field	s_network_session_parameter_orbit	0	4	i_orbit_name_hash	undefined4	I	orbit's update compares it against 0x811C9DC5, the FNV-1 'unset' basis
+struct	s_network_session_world_controller_goal		12			I	payload size from capture-rig/session-params.py PARAMS
+field	s_network_session_world_controller_goal	0	4	goal_a	int	C	0xB91090 returns this when has_value && seq != 0
+field	s_network_session_world_controller_goal	4	4	goal_b	int	I	
+field	s_network_session_world_controller_goal	8	1	seq	byte	C	0xB91090 guards on it being non-zero
+struct	c_network_session_parameter_world_controller_goal		256			I	size = the gap to the next parameter; payload s_network_session_world_controller_goal
+field	c_network_session_parameter_world_controller_goal	0	225	base	c_network_session_parameter_base	C	
+field	c_network_session_parameter_world_controller_goal	228	12	m_value	s_network_session_world_controller_goal	C	the authority's value
+field	c_network_session_parameter_world_controller_goal	240	12	m_pending	s_network_session_world_controller_goal	C	what a non-authority asks the host for
+struct	c_network_session_parameter_active_join_controls		240			I	size = the gap to the next parameter; payload s_network_session_active_join_controls
+field	c_network_session_parameter_active_join_controls	0	225	base	c_network_session_parameter_base	C	
+field	c_network_session_parameter_active_join_controls	226	6	m_value	undefined1[6]	C	the authority's value
+field	c_network_session_parameter_active_join_controls	232	6	m_pending	undefined1[6]	C	what a non-authority asks the host for
+struct	c_network_session_parameter_atomic_cascade_join_data		416			I	size = the gap to the next parameter; payload s_network_session_atomic_cascade_join_data
+field	c_network_session_parameter_atomic_cascade_join_data	0	225	base	c_network_session_parameter_base	C	
+field	c_network_session_parameter_atomic_cascade_join_data	232	92	m_value	undefined1[92]	C	the authority's value
+field	c_network_session_parameter_atomic_cascade_join_data	324	92	m_pending	undefined1[92]	C	what a non-authority asks the host for
+struct	c_network_session_parameter_activity_host		296			I	size = the gap to the next parameter; payload s_activity_host_connection_information
+field	c_network_session_parameter_activity_host	0	225	base	c_network_session_parameter_base	C	
+field	c_network_session_parameter_activity_host	232	32	m_value	s_activity_host_connection_information	C	the authority's value
+field	c_network_session_parameter_activity_host	264	32	m_pending	s_activity_host_connection_information	C	what a non-authority asks the host for
+struct	c_network_session_parameter_orbit		240			I	size = the gap to the next parameter; payload s_network_session_parameter_orbit
+field	c_network_session_parameter_orbit	0	225	base	c_network_session_parameter_base	C	
+field	c_network_session_parameter_orbit	228	4	m_value	s_network_session_parameter_orbit	C	the authority's value
+field	c_network_session_parameter_orbit	232	4	m_pending	s_network_session_parameter_orbit	C	what a non-authority asks the host for
+struct	c_network_session_parameter_desired_activity		544			I	size = the gap to the next parameter; payload s_desired_activity_information
+field	c_network_session_parameter_desired_activity	0	225	base	c_network_session_parameter_base	C	
+field	c_network_session_parameter_desired_activity	228	156	m_value	undefined1[156]	C	the authority's value
+field	c_network_session_parameter_desired_activity	384	156	m_pending	undefined1[156]	C	what a non-authority asks the host for
+struct	c_network_session_parameter_desired_roster_join_activity		240			I	size = the gap to the next parameter; payload s_desired_roster_join_activity
+field	c_network_session_parameter_desired_roster_join_activity	0	225	base	c_network_session_parameter_base	C	
+field	c_network_session_parameter_desired_roster_join_activity	228	4	m_value	undefined1[4]	C	the authority's value
+field	c_network_session_parameter_desired_roster_join_activity	232	4	m_pending	undefined1[4]	C	what a non-authority asks the host for
+struct	c_network_session_parameter_activity_start_status		256			I	size = the gap to the next parameter; payload s_activity_start_status
+field	c_network_session_parameter_activity_start_status	0	225	base	c_network_session_parameter_base	C	
+field	c_network_session_parameter_activity_start_status	228	12	m_value	undefined1[12]	C	the authority's value
+field	c_network_session_parameter_activity_start_status	240	12	m_pending	undefined1[12]	C	what a non-authority asks the host for
+struct	c_network_session_parameter_activity		568			I	size = the gap to the next parameter; payload s_activity_information
+field	c_network_session_parameter_activity	0	225	base	c_network_session_parameter_base	C	
+field	c_network_session_parameter_activity	232	168	m_value	s_activity_information	C	the authority's value
+field	c_network_session_parameter_activity	400	168	m_pending	s_activity_information	C	what a non-authority asks the host for
+struct	c_network_session_parameter_user_join_controls		232			I	size = the gap to the next parameter; payload s_network_session_user_join_controls
+field	c_network_session_parameter_user_join_controls	0	225	base	c_network_session_parameter_base	C	
+field	c_network_session_parameter_user_join_controls	226	2	m_value	undefined1[2]	C	the authority's value
+field	c_network_session_parameter_user_join_controls	228	2	m_pending	undefined1[2]	C	what a non-authority asks the host for
+struct	c_network_session_parameter_desired_join_controls		240			I	size = the gap to the next parameter; payload s_network_session_desired_join_controls
+field	c_network_session_parameter_desired_join_controls	0	225	base	c_network_session_parameter_base	C	
+field	c_network_session_parameter_desired_join_controls	228	6	m_value	undefined1[6]	C	the authority's value
+field	c_network_session_parameter_desired_join_controls	234	6	m_pending	undefined1[6]	C	what a non-authority asks the host for
+struct	c_network_session_parameter_language		240			I	size = the gap to the next parameter; payload e_language
+field	c_network_session_parameter_language	0	225	base	c_network_session_parameter_base	C	
+field	c_network_session_parameter_language	228	4	m_value	int	C	the authority's value
+field	c_network_session_parameter_language	232	4	m_pending	int	C	what a non-authority asks the host for
+struct	c_network_session_parameter_countdown_timer		288			I	size = the gap to the next parameter; payload s_network_session_parameter_countdown_timer
+field	c_network_session_parameter_countdown_timer	0	225	base	c_network_session_parameter_base	C	
+field	c_network_session_parameter_countdown_timer	232	28	m_value	undefined1[28]	C	the authority's value
+field	c_network_session_parameter_countdown_timer	260	28	m_pending	undefined1[28]	C	what a non-authority asks the host for
+struct	c_network_session_parameter_remote_session_join_data		472			I	size = the gap to the next parameter; payload s_network_session_remote_session_join_data
+field	c_network_session_parameter_remote_session_join_data	0	225	base	c_network_session_parameter_base	C	
+field	c_network_session_parameter_remote_session_join_data	232	120	m_value	undefined1[120]	C	the authority's value
+field	c_network_session_parameter_remote_session_join_data	352	120	m_pending	undefined1[120]	C	what a non-authority asks the host for
+struct	c_network_session_parameter_remote_session_join_data_2		472			I	size = the gap to the next parameter; payload s_network_session_remote_session_join_data
+field	c_network_session_parameter_remote_session_join_data_2	0	225	base	c_network_session_parameter_base	C	
+field	c_network_session_parameter_remote_session_join_data_2	232	120	m_value	undefined1[120]	C	the authority's value
+field	c_network_session_parameter_remote_session_join_data_2	352	120	m_pending	undefined1[120]	C	what a non-authority asks the host for
+struct	c_network_session_parameter_remote_session_join_result		264			I	size = the gap to the next parameter; payload s_network_session_remote_session_join_result
+field	c_network_session_parameter_remote_session_join_result	0	225	base	c_network_session_parameter_base	C	
+field	c_network_session_parameter_remote_session_join_result	232	16	m_value	undefined1[16]	C	the authority's value
+field	c_network_session_parameter_remote_session_join_result	248	16	m_pending	undefined1[16]	C	what a non-authority asks the host for
+struct	c_network_session_parameter_bool_1		232			I	size = the gap to the next parameter; payload bool
+field	c_network_session_parameter_bool_1	0	225	base	c_network_session_parameter_base	C	
+field	c_network_session_parameter_bool_1	225	1	m_value	bool	C	the authority's value
+field	c_network_session_parameter_bool_1	226	1	m_pending	bool	C	what a non-authority asks the host for
+struct	c_network_session_parameter_session_messaging		256			I	size = the gap to the next parameter; payload s_network_session_parameter_session_messaging
+field	c_network_session_parameter_session_messaging	0	225	base	c_network_session_parameter_base	C	
+field	c_network_session_parameter_session_messaging	228	12	m_value	undefined1[12]	C	the authority's value
+field	c_network_session_parameter_session_messaging	240	12	m_pending	undefined1[12]	C	what a non-authority asks the host for
+struct	c_network_session_parameter_bool_2		232			I	size = the gap to the next parameter; payload bool
+field	c_network_session_parameter_bool_2	0	225	base	c_network_session_parameter_base	C	
+field	c_network_session_parameter_bool_2	225	1	m_value	bool	C	the authority's value
+field	c_network_session_parameter_bool_2	226	1	m_pending	bool	C	what a non-authority asks the host for
+struct	c_network_session_parameter_life_cycle_disbanding_reason		240			I	size = the gap to the next parameter; payload e_life_cycle_disbanding_reason
+field	c_network_session_parameter_life_cycle_disbanding_reason	0	225	base	c_network_session_parameter_base	C	
+field	c_network_session_parameter_life_cycle_disbanding_reason	228	4	m_value	int	C	the authority's value
+field	c_network_session_parameter_life_cycle_disbanding_reason	232	4	m_pending	int	C	what a non-authority asks the host for
+struct	c_network_session_parameter_matchmaking_progress		264			I	size = the gap to the next parameter; payload s_replicated_activity_matchmaking_progress
+field	c_network_session_parameter_matchmaking_progress	0	225	base	c_network_session_parameter_base	C	
+field	c_network_session_parameter_matchmaking_progress	232	16	m_value	undefined1[16]	C	the authority's value
+field	c_network_session_parameter_matchmaking_progress	248	16	m_pending	undefined1[16]	C	what a non-authority asks the host for
+struct	c_network_session_parameter_initial_slice_set_status		256			I	size = the gap to the next parameter; payload s_network_session_parameter_initial_slice_set_status
+field	c_network_session_parameter_initial_slice_set_status	0	225	base	c_network_session_parameter_base	C	
+field	c_network_session_parameter_initial_slice_set_status	228	12	m_value	undefined1[12]	C	the authority's value
+field	c_network_session_parameter_initial_slice_set_status	240	12	m_pending	undefined1[12]	C	what a non-authority asks the host for
+struct	c_network_session_parameter_live_quality		296			I	size = the gap to the next parameter; payload s_network_quality_live_for_all_peers
+field	c_network_session_parameter_live_quality	0	225	base	c_network_session_parameter_base	C	
+field	c_network_session_parameter_live_quality	232	32	m_value	undefined1[32]	C	the authority's value
+field	c_network_session_parameter_live_quality	264	32	m_pending	undefined1[32]	C	what a non-authority asks the host for
+struct	s_network_session_parameter_set		7040			C	what 0x773FC0 returns: 23 contiguous replicated parameters (capture-rig/session-params.py, 7 controls)
+field	s_network_session_parameter_set	0	256	world_controller_goal	c_network_session_parameter_world_controller_goal	C	
+field	s_network_session_parameter_set	256	240	active_join_controls	c_network_session_parameter_active_join_controls	C	
+field	s_network_session_parameter_set	496	416	atomic_cascade_join_data	c_network_session_parameter_atomic_cascade_join_data	C	
+field	s_network_session_parameter_set	912	296	activity_host	c_network_session_parameter_activity_host	C	
+field	s_network_session_parameter_set	1208	240	orbit	c_network_session_parameter_orbit	C	
+field	s_network_session_parameter_set	1448	544	desired_activity	c_network_session_parameter_desired_activity	C	
+field	s_network_session_parameter_set	1992	240	desired_roster_join_activity	c_network_session_parameter_desired_roster_join_activity	C	
+field	s_network_session_parameter_set	2232	256	activity_start_status	c_network_session_parameter_activity_start_status	C	
+field	s_network_session_parameter_set	2488	568	activity	c_network_session_parameter_activity	C	
+field	s_network_session_parameter_set	3056	232	user_join_controls	c_network_session_parameter_user_join_controls	C	
+field	s_network_session_parameter_set	3288	240	desired_join_controls	c_network_session_parameter_desired_join_controls	C	
+field	s_network_session_parameter_set	3528	240	language	c_network_session_parameter_language	C	
+field	s_network_session_parameter_set	3768	288	countdown_timer	c_network_session_parameter_countdown_timer	C	
+field	s_network_session_parameter_set	4056	472	remote_session_join_data	c_network_session_parameter_remote_session_join_data	C	
+field	s_network_session_parameter_set	4528	472	remote_session_join_data_2	c_network_session_parameter_remote_session_join_data_2	C	
+field	s_network_session_parameter_set	5000	264	remote_session_join_result	c_network_session_parameter_remote_session_join_result	C	
+field	s_network_session_parameter_set	5264	232	bool_1	c_network_session_parameter_bool_1	C	
+field	s_network_session_parameter_set	5496	256	session_messaging	c_network_session_parameter_session_messaging	C	
+field	s_network_session_parameter_set	5752	232	bool_2	c_network_session_parameter_bool_2	C	
+field	s_network_session_parameter_set	5984	240	life_cycle_disbanding_reason	c_network_session_parameter_life_cycle_disbanding_reason	C	
+field	s_network_session_parameter_set	6224	264	matchmaking_progress	c_network_session_parameter_matchmaking_progress	C	
+field	s_network_session_parameter_set	6488	256	initial_slice_set_status	c_network_session_parameter_initial_slice_set_status	C	
+field	s_network_session_parameter_set	6744	296	live_quality	c_network_session_parameter_live_quality	C	
+sig	0x773fc0	0		network_session_parameters	s_network_session_parameter_set *	C	manager[0x26B1850] + idx*0x131C8 + inner*0x98E0 + 0x6B38, NULL unless state 4..10 (capture-rig/session-params.py, 7 controls)
+param	0x773fc0	0		a0	int	C	
+sig	0x783690	0		world_controller_request_state	void	I	(state_id, reason) -> 0x782720(state, reason, NULL); design/activity-launch-ladder.md §1.2
+param	0x783690	0		a0	int	I	
+param	0x783690	1		a1	int	I	
+sig	0xb8c130	0		network_session_parameter_activity_id	undefined2	I	reads m_value+2; named for the caller we have evidence for (orbit's update)
+param	0xb8c130	0		a0	c_network_session_parameter_activity *	I	
+sig	0xb8d600	0		network_session_parameter_has_value	bool	C	
+param	0xb8d600	0		a0	c_network_session_parameter_base *	C	
+sig	0xb91090	0		network_session_parameter_goal_a	int	I	reads m_value+0 guarded by m_value+8
+param	0xb91090	0		a0	c_network_session_parameter_world_controller_goal *	I	

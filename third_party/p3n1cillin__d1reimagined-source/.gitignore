@@ -1,0 +1,59 @@
+# Keep personally dumped game and account data out of source control.
+captures/
+original_dump/
+working_dump/
+logs/
+*.iso
+*.data/
+__pycache__/
+*.pyc
+/Destiny (Europe) (EnFrDeEsItPt) PS3/
+/Destiny (Europe) (EnFrDeEsItPt) PS3 TTK/
+# Private runtime and data (game dump, RPCS3 build and config, saves, stand-in data, logs,
+# captures). Never commit anything from here.
+/local/
+# Stray installer logs from the Qt/QtCreator tooling.
+aqtinstall.log
+# Source footage, machine configuration and NAS queue never belong in Git.
+/content-outbox/
+/tools/content_capture/config.local.json
+
+# Public PS4 source ships generators, never owned-input outputs.
+/ps4/dumps/
+/ps4/cfw-staging/
+/ps4/external/
+/ps4/historicaldocs/
+/ps4/runs/
+/ps4/captures/
+/ps4/catalogue/
+/ps4/manifest/
+**/target/
+*.pkg
+*.PUP
+*.elf
+*.self
+*.pem
+*.key
+.env
+.env.*
+/ps4/capture-rig/**/*.bin
+/ps4/capture-rig/**/*.tsv
+/ps4/ghidra/lists/
+/ps4/ghidra/structs/
+/ps4/d1-server/crates/d1-eboot/tests/fixtures/
+
+# The pad helper stamps its last press beside itself (read by d1-idle-guard.sh).
+/tools/ps4_setup/d1-pad-last.txt
+
+# Personal scrub patterns for tools/import_lab_history.py (see tools/scrub-patterns.example.txt).
+/tools/scrub-patterns.local.txt
+/lab/tower-route/*.png
+
+# The launcher's build output (tools/launcher/build.ps1).
+/tools/launcher/build/
+/tools/launcher/.generated/
+/tools/launcher/ui/node_modules/
+/tools/launcher/ui/dist/
+
+# Generated base scripts are derived from the private content exports: generate locally, never commit (tools/ps4_setup/d1-script-base.md).
+ps4/scripts/56578/generated/

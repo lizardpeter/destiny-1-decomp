@@ -1,0 +1,46 @@
+{
+  "pid": 1915527,
+  "addr": 94871411967022,
+  "addr_vaddr": null,
+  "len": 1,
+  "rw": "exec",
+  "slot": 0,
+  "threads_armed": 1,
+  "threads_failed": [],
+  "follow_clone": false,
+  "clones_armed": 0,
+  "unattributed_sigtraps": 0,
+  "foreign_stops": 0,
+  "signals_forwarded": {},
+  "seconds": 0.000948002,
+  "stop_reason": "--count 1 reached",
+  "hits": [
+    {
+      "seq": 1,
+      "elapsed_ms": 0,
+      "tid": 1915527,
+      "comm": "d1-live",
+      "dr6": 4294905841,
+      "rip": 94871411967022,
+      "rip_vaddr": null,
+      "writer": 94871411967022,
+      "writer_vaddr": null,
+      "writer_text": "mov [rdi],rsi",
+      "writer_confidence": "exact",
+      "candidates": [
+        {
+          "addr": 94871411967022,
+          "len": 3,
+          "text": "mov [rdi],rsi",
+          "bytes": "488937",
+          "writes_memory": true
+        }
+      ],
+      "value_after": "48",
+      "rsp": 140732709359512,
+      "rdi": 94871557074944,
+      "rsi": 2500000,
+      "rbx": 94871557074944
+    }
+  ]
+}

@@ -1,0 +1,150 @@
+# Per-event handling of pull requests and issues. pull_request_target runs this file from main with a
+# write token, so nothing here checks out or executes pull request code; conventions reads the PR's
+# commits as git objects only.
+# - conventions: moved to conventions.yml (pull_request), since GitHub restricts pull_request_target
+#   on public repositories by default (December 2026);
+# - triage: welcome a first issue or PR; the open-PR limit (3 ready PRs until an author has a PR merged,
+#   then 20, none from 20; drafts don't count); "needs review"; size labels; auto-merge for the maintainer's and Dependabot's PRs;
+# - areas: labels from .github/labeler.yml (they group the weekly release notes);
+# - report: the automatic pre-review report on contributors' PRs (.github/scripts/pr_report.py).
+name: Triage
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+  issues:
+    types: [opened]
+
+permissions: {}
+
+concurrency:
+  group: triage-${{ github.event.pull_request.number || github.event.issue.number }}-${{ github.event.action }}
+  cancel-in-progress: true
+
+jobs:
+  triage:
+    if: github.event.action != 'edited' && !endsWith(github.actor, '[bot]') || github.actor == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const action = context.payload.action;
+            const item = context.payload.pull_request || context.payload.issue;
+            const isPR = !!context.payload.pull_request;
+            const author = item.user.login;
+            const maintainer = author === owner;
+            const site = `https://github.com/${owner}/${repo}/blob/main`;
+
+            if (action === 'opened' && !maintainer && !author.endsWith('[bot]')) {
+              const found = await github.rest.search.issuesAndPullRequests({ q: `repo:${owner}/${repo} author:${author}`, per_page: 2 });
+              if (found.data.total_count <= 1) {
+                await github.rest.issues.createComment({ owner, repo, issue_number: item.number, body: [
+                  `Thanks for your first ${isPR ? 'pull request' : 'issue'}, @${author}, and welcome to D1 Reimagined.`, '',
+                  `A maintainer will take a look. The [contributing guide](${site}/CONTRIBUTING.md) explains how ${isPR ? 'pull requests move from review to merge' : 'issues and pull requests are handled'}, and the [contributor checkpoint](${site}/docs/STATUS.md) is where to start.`,
+                  ...(isPR ? ['Unfinished is fine: mark it as a draft and say what is missing, and we will help get it over the line. Leave "Allow edits by maintainers" ticked so a maintainer can push small fixes for you.'] : []),
+                  'Questions and early ideas are welcome on the [community Discord](https://d1reimagined.com/discord) (help and ideas forums).', '',
+                  'Please keep game files, keys, firmware and account data out of issues and pull requests.',
+                ].join('\n') });
+              }
+            }
+            if (!isPR) return;
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: item.number });
+            if (pr.state !== 'open' || pr.base.ref !== 'main') return;
+
+            const lines = pr.additions + pr.deletions;
+            const size = `size/${lines <= 10 ? 'XS' : lines <= 100 ? 'S' : lines <= 500 ? 'M' : lines <= 1000 ? 'L' : 'XL'}`;
+            for (const l of pr.labels.map((l) => l.name).filter((n) => n.startsWith('size/') && n !== size)) {
+              await github.rest.issues.removeLabel({ owner, repo, issue_number: pr.number, name: l }).catch((e) => { if (e.status !== 404) throw e; });
+            }
+            const add = pr.labels.some((l) => l.name === size) ? [] : [size];
+
+            if (maintainer || author === 'dependabot[bot]') {
+              if (add.length) await github.rest.issues.addLabels({ owner, repo, issue_number: pr.number, labels: add });
+              if (!pr.draft && !pr.auto_merge) {
+                await github.graphql('mutation($id:ID!){enablePullRequestAutoMerge(input:{pullRequestId:$id,mergeMethod:SQUASH}){clientMutationId}}', { id: pr.node_id })
+                  .catch((e) => core.warning(`auto-merge: ${e.message}`));
+              }
+              return;
+            }
+
+            if (['opened', 'reopened', 'ready_for_review'].includes(action)) {
+              const merged = (await github.rest.search.issuesAndPullRequests({ q: `repo:${owner}/${repo} is:pr is:merged base:main author:${author}`, per_page: 1 })).data.total_count;
+              if (merged < 20) {
+                const limit = merged >= 1 ? 20 : 3;
+                const open = new Set((await github.paginate(github.rest.pulls.list, { owner, repo, state: 'open', base: 'main', per_page: 100 }))
+                  .filter((p) => p.user.login === author && !p.draft).map((p) => p.number));
+                if (!pr.draft) open.add(pr.number);
+                if (open.size > limit) {
+                  await github.rest.issues.addLabels({ owner, repo, issue_number: pr.number, labels: ['open PR limit', ...add] });
+                  await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body:
+                    `Thanks for your contribution! Until an author has a pull request merged they can have 3 ready for review at a time, then 20, and from 20 merged there is no limit; drafts don't count. ` +
+                    'This one was closed automatically because that limit was reached. It is not a judgement of the change: reopen it as a draft, or once one of your open pull requests is merged or closed.' });
+                  await github.rest.pulls.update({ owner, repo, pull_number: pr.number, state: 'closed' });
+                  return;
+                }
+              }
+              if (!pr.draft && !pr.labels.some((l) => ['approved', 'changes requested'].includes(l.name))) add.push('needs review');
+            }
+            if (add.length) await github.rest.issues.addLabels({ owner, repo, issue_number: pr.number, labels: add });
+
+  # After triage: the labeler reads a PR's labels when it starts and writes the whole set back, so run
+  # side by side it erased the labels triage had just added (#103 lost "needs review" and its size).
+  areas:
+    needs: triage
+    if: ${{ !cancelled() && github.event_name == 'pull_request_target' && github.event.action != 'edited' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github
+      - uses: actions/labeler@v7
+
+  # The automatic pre-review report on contributors' PRs (.github/scripts/pr_report.py): template, linked
+  # issues, scope, tests, and what review should look at hardest. One comment, updated in place.
+  report:
+    needs: triage
+    if: >-
+      ${{ !cancelled() && github.event_name == 'pull_request_target'
+      && github.event.pull_request.user.login != github.repository_owner
+      && !endsWith(github.event.pull_request.user.login, '[bot]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          git fetch --no-tags origin "+refs/pull/$PR/head:refs/pr/head"
+          printf '%s' "$BODY" > "$RUNNER_TEMP/body.md"
+          python3 -I .github/scripts/pr_report.py --base HEAD --head "$HEAD_SHA" --body-file "$RUNNER_TEMP/body.md" > "$RUNNER_TEMP/report.md"
+          marker='<!-- pr-report -->'
+          id=$(gh api "repos/$GH_REPO/issues/$PR/comments" --paginate \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" | head -n1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$GH_REPO/issues/comments/$id" -F body=@"$RUNNER_TEMP/report.md" > /dev/null
+          else
+            gh pr comment "$PR" --body-file "$RUNNER_TEMP/report.md"
+          fi

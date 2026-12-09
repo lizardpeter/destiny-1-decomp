@@ -64,10 +64,12 @@ route is our own decoder for the compiled scripts in the retail packages: see "T
 
 ## Where the copies are
 
-The copies marked "yes" were taken on 2026-12-09, each with a `MANIFEST.tsv` of the commits. They are
-kept **outside this repo** (several have no licence, and the repo holds no third-party code). They were
-handed to the project owner as `d1-external-copies.tar.xz`. Its long-term home is the owner's storage,
-not git.
+The copies marked "yes" are in [`third_party/`](../third_party/README.md), taken on 2026-12-09, with
+`MANIFEST.tsv` giving each one's commit. They are references only: nothing in them is built or tested,
+and GPL code is re-derived, not pasted.
+
+Searched and not found: the Wayback Machine has only `Blam-Network/tiger`'s front page (2026-10-13).
+It has no package pages, no source archive and no release pages. Software Heritage never archived it.
 
 ## Live-server captures
 

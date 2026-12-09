@@ -1,0 +1,300 @@
+# The checks main requires (ruleset "main: PRs with green CI"): the job names below are the required
+# contexts, so rename them only together with the ruleset. Fork PRs run with a read-only token and no
+# secrets. CI has no game files: tests that need them skip here and run on contributors' machines.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - run: python -m pip install -r requirements.txt
+      - name: Unit tests
+        run: |
+          for dir in server scripts tests tools/content_capture; do
+            echo "::group::$dir"
+            python -m unittest discover -s "$dir" -p 'test_*.py'
+            echo "::endgroup::"
+          done
+
+  # Keep the existing required Linux 'python' check context unchanged.
+  python-windows:
+    runs-on: windows-latest
+    # The pwsh-driven tests/ suite alone takes about 14 minutes on a desktop; 15 cancelled every run from 7 Dec.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - run: python -m pip install -r requirements.txt
+      - name: Windows unit tests
+        shell: pwsh
+        run: |
+          foreach ($dir in @('server', 'scripts', 'tests', 'tools/content_capture')) {
+            Write-Host "::group::$dir"
+            python -m unittest discover -s $dir -p 'test_*.py'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Write-Host "::endgroup::"
+          }
+
+  rust-package-tools:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ps4/d1-server
+    steps:
+      - uses: actions/checkout@v7
+      - name: Package and platform tests
+        run: cargo test --locked -p d1-pkg --bin d1-byte-scan --bin d1-platform --bin d1-pkg-header-audit
+      - name: Scanner and platform controls
+        run: |
+          cargo run --locked -p d1-pkg --bin d1-byte-scan -- controls
+          cargo run --locked -p d1-pkg --bin d1-platform -- controls
+      - name: Synthetic tracer and gate tests
+        run: cargo test --locked --manifest-path ../d1-trace/Cargo.toml --no-default-features
+
+  # Left out: d1-activity-host (needs private game inputs), d1-pkg (covered above),
+  # and d1-live live-process tests (a fixture process and ptrace debug registers).
+  rust-workspace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ps4/d1-server
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ps4/d1-server/target
+          key: rust-workspace-${{ hashFiles('ps4/d1-server/Cargo.lock') }}
+          restore-keys: rust-workspace-
+      - name: Native build dependencies for shadnet-proto and d1-oracle
+        run: sudo apt-get update -q && sudo apt-get install -y -q protobuf-compiler libclang-dev ninja-build
+      - name: Workspace tests
+        run: >-
+          cargo test --locked --no-fail-fast --workspace
+          --exclude d1-activity-host --exclude d1-pkg --exclude d1-live
+      - name: Explain d1-oracle tests skipped without private inputs
+        run: cargo test --locked -p d1-oracle -- --show-output
+      - name: d1-live library tests
+        run: cargo test --locked -p d1-live --lib
+
+  # Keep the existing required Linux 'rust-workspace' check context unchanged.
+  rust-workspace-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ps4/d1-server/target
+          key: rust-workspace-windows-${{ hashFiles('ps4/d1-server/Cargo.lock') }}
+          restore-keys: rust-workspace-windows-
+      - name: Native build dependencies for shadnet-proto and d1-oracle
+        shell: pwsh
+        run: |
+          if (-not (Get-Command protoc -ErrorAction SilentlyContinue)) {
+            choco install protoc -y --no-progress
+          }
+          protoc --version
+          $llvmBin = 'C:\Program Files\LLVM\bin'
+          if (-not (Test-Path "$llvmBin\libclang.dll")) {
+            choco install llvm -y --no-progress
+          }
+          if (-not (Test-Path "$llvmBin\libclang.dll")) {
+            throw "libclang.dll not found under $llvmBin"
+          }
+          "LIBCLANG_PATH=$llvmBin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Workspace tests
+        shell: pwsh
+        run: python tools/check.py --rust
+      - name: d1-live library tests
+        working-directory: ps4/d1-server
+        shell: pwsh
+        run: cargo test --locked -p d1-live --lib
+
+  # The mission-script sidecar's Node tests (tools/script-host), against BullShcript (MIT) built
+  # from Blam Network's public tiger repository at a pinned commit. The sparse checkout leaves out
+  # packages/fukugen-daihon: those scripts are unlicensed and stay out of CI as well as the repo,
+  # so the tests that need them skip here. Not a required check.
+  # Since 22 Nov 2026 that repository is no longer public. When it can't be cloned, the job warns and
+  # skips instead of failing every pull request. Run the tests locally against your own copy:
+  # D1_TIGER_DIR=<your tiger checkout> node --test (in tools/script-host).
+  script-host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TIGER_COMMIT: 82c57cb482767e0ba07030e988b7bfaa6b1a4bd9
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Build BullShcript
+        id: tiger
+        env:
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          if ! git clone --quiet --filter=blob:none --no-checkout https://github.com/Blam-Network/tiger.git "$RUNNER_TEMP/tiger"; then
+            echo "::warning title=script-host tests skipped::Blam Network's tiger repository could not be cloned (it is no longer public). The script-host Node tests did not run; run them locally with D1_TIGER_DIR set."
+            echo "skip=1" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          cd "$RUNNER_TEMP/tiger"
+          git sparse-checkout set --cone packages/bullshcript packages/gibbon packages/poodle packages/rsat packages/datamine packages/tiger-packets scripts
+          git checkout --quiet "$TIGER_COMMIT"
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build -w @blamnetwork/bullshcript
+      - name: Node tests
+        if: steps.tiger.outputs.skip != '1'
+        working-directory: tools/script-host
+        env:
+          D1_TIGER_DIR: ${{ runner.temp }}/tiger
+        run: node --test
+
+  launcher-ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: tools/launcher/ui/package-lock.json
+      - name: Check and build the React launcher UI
+        working-directory: tools/launcher/ui
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm test
+          npm run build
+
+  # No game files, firmware, keys or large binaries. After reviewing an exception, a maintainer labels
+  # the PR "inputs-reviewed" and re-runs this job.
+  inputs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'inputs-reviewed')
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'inputs-reviewed')
+        name: Reject game files, keys and large binaries
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          status=0
+          while IFS= read -r file; do
+            name="${file,,}"; name="${name%.part[0-9]*}"
+            case "$name" in
+              *.pkg|*.elf|*.self|*.sprx|*.prx|*.sfo|*.edat|*.sdat|*.rap|*.rif|*.pup|*.iso|*.exe|*.dll|*.key|*.pem|*.p12|*.pfx)
+                echo "::error file=$file::This file type can't be contributed: game files, firmware, binaries and keys stay out of the repository."
+                status=1;;
+            esac
+            size=$(git cat-file -s "HEAD:$file" 2>/dev/null || echo 0)
+            if [ "$size" -gt 5242880 ]; then
+              echo "::error file=$file::Files over 5 MB need a maintainer's review (label: inputs-reviewed)."
+              status=1
+            fi
+          done < <(git diff --name-only --diff-filter=A "$BASE"...HEAD)
+          exit $status
+
+  # Lint findings on the lines a pull request adds, as inline warnings (.github/scripts/new_findings.py).
+  # Not a required check: existing code has warnings of its own, and these are review hints.
+  lint:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BASE: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Changed files
+        id: files
+        run: |
+          echo "py=$(git diff --name-only --diff-filter=AM "$BASE"...HEAD -- '*.py' | paste -sd ' ')" >> "$GITHUB_OUTPUT"
+          echo "rs=$(git diff --name-only --diff-filter=AM "$BASE"...HEAD -- 'ps4/d1-server/*.rs' | paste -sd ' ')" >> "$GITHUB_OUTPUT"
+      - name: Python (ruff)
+        if: steps.files.outputs.py != ''
+        env:
+          FILES: ${{ steps.files.outputs.py }}
+        run: |
+          python3 -m pip install -q ruff
+          read -ra changed <<< "$FILES"
+          # Syntax errors, undefined names, unused imports and variables, redefinitions.
+          ruff check --no-cache --output-format=concise --select E9,F63,F7,F82,F401,F811,F841 "${changed[@]}" |
+            python3 .github/scripts/new_findings.py --base "$BASE" --tool ruff || true
+      - name: Rust formatting (rustfmt)
+        if: steps.files.outputs.rs != ''
+        env:
+          FILES: ${{ steps.files.outputs.rs }}
+        run: |
+          read -ra changed <<< "$FILES"
+          rustfmt --check --edition 2021 "${changed[@]}" 2>&1 | python3 .github/scripts/new_findings.py --base "$BASE" --tool rustfmt || true
+      - uses: actions/cache@v6
+        if: steps.files.outputs.rs != ''
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ps4/d1-server/target
+          key: lint-${{ hashFiles('ps4/d1-server/Cargo.lock') }}
+          restore-keys: |
+            lint-
+            rust-workspace-
+      - name: protoc for shadnet-proto
+        if: steps.files.outputs.rs != ''
+        run: sudo apt-get update -q && sudo apt-get install -y -q protobuf-compiler
+      - name: Rust lints (clippy)
+        if: steps.files.outputs.rs != ''
+        working-directory: ps4/d1-server
+        run: |
+          cargo clippy --locked --workspace --exclude d1-oracle --exclude d1-activity-host --all-targets \
+            --message-format=short 2>&1 |
+            python3 ../../.github/scripts/new_findings.py --base "$BASE" --tool clippy --prefix ps4/d1-server || true
+
+  # Lints the workflows themselves (expressions, permissions, shell). Not a required check.
+  workflows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker://rhysd/actionlint:1.7.7
+        with:
+          args: -color

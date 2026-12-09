@@ -1,0 +1,4 @@
+# The three positive controls from historicaldocs/design/ghidra.md §5.
+0x34c010   # command-queue pump      (ACTIVITY-LAUNCH-SOLVED.md §1)
+0x260200   # availability builder    (availability-and-item-gate-probes.md §1.1)
+0x753540   # world_controller change-world (world-launch-command.md)

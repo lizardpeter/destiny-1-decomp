@@ -1,0 +1,69 @@
+0x80801825  struct 968 bytes, 5 field(s)   [anchor 0x1324070]
+   [0] @+0x000  kind 0x1  -> 0x80801796   sstart 0x0
+   0x80801796  struct 8 bytes, 2 field(s)   [anchor 0x139d228]
+      [0] @+0x000  kind 0x3  LEAF 4 bits   sstart 0x0
+      [1] @+0x004  kind 0x5  LEAF 32 bits   sstart 0x0
+      ↳ fit: last field @+0x4 + 4 = 8 vs struct 8  OK
+   [1] @+0x008  kind 0x6  LEAF 64 bits   sstart 0x0
+   [2] @+0x010  kind 0x9  LEAF 32 bits   sstart 0x0
+   [3] @+0x014  kind 0x9  LEAF 32 bits   sstart 0x0
+   [4] @+0x018  kind 0x1  -> 0x80801941   sstart 0x0
+   0x80801941  struct 944 bytes, 8 field(s)   [anchor 0x13a90a0]
+      [0] @+0x000  kind 0x106  LEAF 64 bits   sstart 0x0
+      [1] @+0x008  kind 0x106  LEAF 64 bits   sstart 0x1
+      [2] @+0x010  kind 0x101  -> 0x808045f0   sstart 0x3
+      0x808045f0  struct 44 bytes, 2 field(s)   [anchor 0x12e61b8]
+         [0] @+0x000  kind 0x5  LEAF 5 bits   sstart 0x0
+         [1] @+0x004  kind 0x1  -> 0x808046a3   sstart 0x0
+         0x808046a3  struct 40 bytes, 1 field(s)   [anchor 0x13047b0]
+            [0] @+0x002  kind 0x4  LEAF 16 bits   sstart 0x0
+            ↳ fit: last field @+0x2 + 2 = 4 vs struct 40  OK
+         ↳ fit: last field @+0x4 + 40 = 44 vs struct 44  OK
+      [3] @+0x03c  kind 0x101  -> 0x80804681   sstart 0x4
+      0x80804681  struct 204 bytes, 2 field(s)   [anchor 0x131b588]
+         [0] @+0x000  kind 0x5  LEAF 6 bits   sstart 0x0
+         [1] @+0x004  kind 0x1  -> 0x80804717   sstart 0x0
+         0x80804717  struct 200 bytes, 1 field(s)   [anchor 0x132a290]
+            [0] @+0x004  kind 0x1  -> 0x8080185c   sstart 0x2
+            0x8080185c  struct 4 bytes, 2 field(s)   [anchor 0x13c05c0]
+               [0] @+0x000  kind 0x104  LEAF 16 bits   sstart 0x0
+               [1] @+0x002  kind 0x103  LEAF 2 bits   sstart 0x1
+               ↳ fit: last field @+0x2 + 1 = 3 vs struct 4  OK
+            ↳ fit: last field @+0x4 + 4 = 8 vs struct 200  OK
+         ↳ fit: last field @+0x4 + 200 = 204 vs struct 204  OK
+      [4] @+0x108  kind 0x101  -> 0x80804ee0   sstart 0x69
+      0x80804ee0  struct 404 bytes, 2 field(s)   [anchor 0x12f34c8]
+         [0] @+0x000  kind 0x5  LEAF 6 bits   sstart 0x0
+         [1] @+0x004  kind 0x1  -> 0x80805bc4   sstart 0x0
+         0x80805bc4  struct 400 bytes, 1 field(s)   [anchor 0x1324520]
+            [0] @+0x008  kind 0x1  -> 0x80801a3c   sstart 0x2
+            0x80801a3c  struct 8 bytes, 2 field(s)   [anchor 0x13c5ec8]
+               [0] @+0x000  kind 0x104  LEAF 16 bits   sstart 0x0
+               [1] @+0x004  kind 0x105  LEAF 32 bits   sstart 0x1
+               ↳ fit: last field @+0x4 + 4 = 8 vs struct 8  OK
+            ↳ fit: last field @+0x8 + 8 = 16 vs struct 400  OK
+         ↳ fit: last field @+0x4 + 400 = 404 vs struct 404  OK
+      [5] @+0x29c  kind 0x101  -> 0x80800307   sstart 0xce
+      0x80800307  struct 64 bytes, 2 field(s)   [anchor 0x1326378]
+         [0] @+0x000  kind 0x5  LEAF 3 bits   sstart 0x0
+         [1] @+0x004  kind 0x1  -> 0x80800309   sstart 0x0
+         0x80800309  struct 60 bytes, 1 field(s)   [anchor 0x13055f0]
+            [0] @+0x00c  kind 0x1  -> 0x80801747   sstart 0x0
+            0x80801747  struct 12 bytes, 3 field(s)   [anchor 0x131a3c0]
+               [0] @+0x000  kind 0x9  LEAF 32 bits   sstart 0x0
+               [1] @+0x004  kind 0x9  LEAF 32 bits   sstart 0x0
+               [2] @+0x008  kind 0x4  LEAF 16 bits   sstart 0x0
+               ↳ fit: last field @+0x8 + 2 = 10 vs struct 12  OK
+            ↳ fit: last field @+0xc + 12 = 24 vs struct 60  OK
+         ↳ fit: last field @+0x4 + 60 = 64 vs struct 64  OK
+      [6] @+0x2dc  kind 0x109  LEAF 32 bits   sstart 0xcf
+      [7] @+0x2e0  kind 0x101  -> 0x80800308   sstart 0xd0
+      0x80800308  struct 204 bytes, 2 field(s)   [anchor 0x12f9d38]
+         [0] @+0x000  kind 0x5  LEAF 6 bits   sstart 0x0
+         [1] @+0x004  kind 0x1  -> 0x8080030a   sstart 0x0
+         0x8080030a  struct 200 bytes, 1 field(s)   [anchor 0x12f7940]
+            [0] @+0x004  kind 0x9  LEAF 32 bits   sstart 0x0
+            ↳ fit: last field @+0x4 + 4 = 8 vs struct 200  OK
+         ↳ fit: last field @+0x4 + 200 = 204 vs struct 204  OK
+      ↳ fit: last field @+0x2e0 + 204 = 940 vs struct 944  OK
+   ↳ fit: last field @+0x18 + 944 = 968 vs struct 968  OK

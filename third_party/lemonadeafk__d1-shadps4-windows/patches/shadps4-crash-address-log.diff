@@ -1,0 +1,80 @@
+diff --git a/src/core/signals.cpp b/src/core/signals.cpp
+index dcfd50a3..c4ecde4e 100644
+--- a/src/core/signals.cpp
++++ b/src/core/signals.cpp
+@@ -143,6 +143,75 @@ static LONG WINAPI SignalHandler(EXCEPTION_POINTERS* pExp) noexcept {
+         use_static_windows_guest_red_zone_protection ? static_protection_exception : true;
+     if (report_unhandled) {
+         LOG_CRITICAL(Debug, "Unhandled Exception code {:#x} at {}", code, address);
++        if (code == EXCEPTION_ACCESS_VIOLATION && pExp->ExceptionRecord->NumberParameters >= 2) {
++            // Which address the guest touched and how, with the registers that usually hold it.
++            const auto* ctx = pExp->ContextRecord;
++            LOG_CRITICAL(Debug,
++                         "Access violation: {} of {:#x}; rsp={:#x} rbp={:#x} rdi={:#x} rsi={:#x} "
++                         "rax={:#x} rcx={:#x} rdx={:#x} r12={:#x}",
++                         pExp->ExceptionRecord->ExceptionInformation[0] == 1 ? "write" : "read",
++                         pExp->ExceptionRecord->ExceptionInformation[1], ctx->Rsp, ctx->Rbp,
++                         ctx->Rdi, ctx->Rsi, ctx->Rax, ctx->Rcx, ctx->Rdx, ctx->R12);
++            // Guest code keeps frame pointers: walk a few frames so the log names the callers.
++            // [rsp] first, for a fault in a function's prologue before its frame is set up.
++            const auto readable = [](u64 addr) {
++                MEMORY_BASIC_INFORMATION mbi;
++                return addr != 0 && VirtualQuery(reinterpret_cast<void*>(addr), &mbi, sizeof(mbi)) &&
++                       mbi.State == MEM_COMMIT &&
++                       (mbi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_EXECUTE_READ |
++                                       PAGE_EXECUTE_READWRITE)) != 0;
++            };
++            std::string chain;
++            if (readable(ctx->Rsp)) {
++                chain += fmt::format(" [rsp]={:#x}", *reinterpret_cast<u64*>(ctx->Rsp));
++            }
++            u64 frame = ctx->Rbp;
++            for (int i = 0; i < 8 && readable(frame) && readable(frame + 8); ++i) {
++                chain += fmt::format(" ret{}={:#x}", i, *reinterpret_cast<u64*>(frame + 8));
++                const u64 next = *reinterpret_cast<u64*>(frame);
++                if (next <= frame) {
++                    break;
++                }
++                frame = next;
++            }
++            LOG_CRITICAL(Debug, "Callers:{}", chain);
++            // Everything else: the remaining registers, what the pointer-like ones point at, and
++            // the five callee-saved registers each of the first frames pushed (r15 r14 r13 r12
++            // rbx - the caller's values, which are usually the loop state that explains a fault).
++            LOG_CRITICAL(Debug,
++                         "Registers: rbx={:#x} r8={:#x} r9={:#x} r10={:#x} r11={:#x} r13={:#x} "
++                         "r14={:#x} r15={:#x}",
++                         ctx->Rbx, ctx->R8, ctx->R9, ctx->R10, ctx->R11, ctx->R13, ctx->R14,
++                         ctx->R15);
++            const auto dump = [&](const char* name, u64 addr) {
++                if (!readable(addr) || !readable(addr + 0x3F)) {
++                    return;
++                }
++                std::string hex;
++                for (int i = 0; i < 0x40; i += 4) {
++                    hex += fmt::format(" {:08x}", *reinterpret_cast<u32*>(addr + i));
++                }
++                LOG_CRITICAL(Debug, "  [{}={:#x}]:{}", name, addr, hex);
++            };
++            dump("rbx", ctx->Rbx);
++            dump("r13", ctx->R13);
++            dump("r14", ctx->R14);
++            dump("rdi", ctx->Rdi);
++            dump("r8", ctx->R8);
++            frame = ctx->Rbp;
++            for (int i = 0; i < 3 && readable(frame - 0x28) && readable(frame + 8); ++i) {
++                const u64* saved = reinterpret_cast<u64*>(frame);
++                LOG_CRITICAL(Debug, "  frame{}: saved r15={:#x} r14={:#x} r13={:#x} r12={:#x} rbx={:#x}",
++                             i, saved[-1], saved[-2], saved[-3], saved[-4], saved[-5]);
++                dump("saved r14", saved[-2]);
++                dump("saved r13", saved[-3]);
++                const u64 next = saved[0];
++                if (next <= frame) {
++                    break;
++                }
++                frame = next;
++            }
++        }
+         Common::Singleton<Core::Emulator>::Instance()->Shutdown();
+     }
+ 
