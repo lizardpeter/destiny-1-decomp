@@ -2,6 +2,7 @@
 // (SDL's game-controller mapping), plus D1_AUTOPRESS / D1_STATE_PRESS for headless tests. The keyboard
 // and mouse are never pad input: they reach the game's abstract buttons through the bindings
 // (native_input.h, enhanced input_abstraction_update).
+#include <cmath>
 #include <time.h>
 
 #include <cstdlib>
@@ -78,9 +79,11 @@ static uint32_t scripted_buttons(uint64_t now_us) {
 // reaches that state (exact name), press each button (letters as for D1_AUTOPRESS) at the
 // given time, once, for two seconds (several frames even with software rendering) or the
 // given hold (m Options, u / d D-pad up / down, q / e L1 / R1, f R2 fire, a L2 aim). h j k l push the left stick
-// left / down / up / right (moves the cursor); y / g push the right stick right / up. E.g.
+// left / down / up / right (moves the cursor); y / g push the right stick right / up;
+// Y@<secs>+<yaw> pushes it right until the player faces that yaw (radians, 0 to 6.28). E.g.
 // setup:orbit:h@5+1.5,j@7+0.8,x@9 moves the orbit cursor down-left onto a button and
 // presses Cross.
+float hooks_player_yaw();
 struct StickPush { int8_t x, y, rx = 0, ry = 0; };
 static uint32_t state_buttons(uint64_t now_us, StickPush& stick) {
     static const char* env = getenv("D1_STATE_PRESS");
@@ -117,6 +120,15 @@ static uint32_t state_buttons(uint64_t now_us, StickPush& stick) {
     static size_t announced = 0;
     for (size_t i = 0; i < presses.size(); ++i) {
         const auto& [c, at, hold] = presses[i];
+        if (c == 'Y') {  // turn until the player faces the yaw given in place of the hold
+            static bool reached = false;
+            if (now_us - since < at || reached) continue;
+            const float d = std::remainder(hooks_player_yaw() - float(hold / 1e6), 6.2831853f);
+            if (std::fabs(d) < 0.2f) { reached = true; continue; }
+            stick.rx = 127;
+            if (announced <= i) announced = i + 1, log("input: state turn to yaw %.2f at %.1f s", hold / 1e6, at / 1e6);
+            continue;
+        }
         if (now_us - since < at || now_us - since >= at + hold) continue;
         switch (c) {
             case 'h': stick.x = -127; break;

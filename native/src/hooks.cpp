@@ -206,6 +206,11 @@ static int client_references(uint64_t b, int type, uint8_t** out, int max);
 using UnitWeaponFn = D1_SYSV int32_t (*)(int32_t unit, int16_t index);
 using UnitCurrentWeaponFn = D1_SYSV int32_t (*)(int32_t unit);
 static std::atomic<uint32_t> g_injected_buttons{0};
+// The local player's desired yaw (player control record +0x38), for scripted turns (hle_input.cpp).
+float hooks_player_yaw() {
+    const auto* pc = *reinterpret_cast<uint8_t* const*>(rt().modules[0].base + 0x273EB28);
+    return pc ? *reinterpret_cast<const float*>(pc + 0x38) : 0.0f;
+}
 uint32_t hooks_injected_buttons() { return g_injected_buttons.load(std::memory_order_relaxed); }
 static void trace_gear_states();
 static void select_weapon() {
