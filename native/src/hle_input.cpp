@@ -121,10 +121,10 @@ static uint32_t state_buttons(uint64_t now_us, StickPush& stick) {
     for (size_t i = 0; i < presses.size(); ++i) {
         const auto& [c, at, hold] = presses[i];
         if (c == 'Y') {  // turn until the player faces the yaw given in place of the hold
-            static bool reached = false;
-            if (now_us - since < at || reached) continue;
+            static std::vector<bool> reached(presses.size());
+            if (now_us - since < at || reached[i]) continue;
             const float d = std::remainder(hooks_player_yaw() - float(hold / 1e6), 6.2831853f);
-            if (std::fabs(d) < 0.2f) { reached = true; continue; }
+            if (std::fabs(d) < 0.2f) { reached[i] = true; continue; }
             stick.rx = 127;
             if (announced <= i) announced = i + 1, log("input: state turn to yaw %.2f at %.1f s", hold / 1e6, at / 1e6);
             continue;
