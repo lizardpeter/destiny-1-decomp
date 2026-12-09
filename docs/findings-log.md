@@ -1889,3 +1889,19 @@ queues (0xFA750, mfence loop) and wait on semaphores: most of the CPU use.
 Decision: replace the conversion of PM4 command buffers with a native Vulkan implementation
 of Bungie's GPU device layer (0x7DB000-0x7E6000, calling Gnmx at 0xF88000-0xF90000 and the
 Gnm builders at 0xF7C000-0xF88000). Mapping in progress.
+
+## 2026-12-09: how missions reach the client (sensor rows), and other D1 projects
+
+Read the other Destiny 1 PC projects against our open question on host-spawned entities. Details
+and addresses: [activity-host-sensors.md](activity-host-sensors.md); the projects, licences and
+which copies we hold: [related-projects.md](related-projects.md).
+
+- The activity host never replicates entities. Mission state goes down as sensor rows in host
+  message 5 `sensor_auth_update` (queue element 0x13 -> frame decoder 0x2A1C40 -> walker
+  0x2D0CD0), and the physics host spawns AI to match. Kills and triggers come back in message 6.
+  This is Bungie's own model (GDC 2015) and what D1 Reimagined serves on our exact executable.
+- A row is named by our client reference id {group key, kind, index}. The unbound phases and
+  script objects are host-only and are expected to stay unbound.
+- The Demonware/replication stack is for console-to-console co-op, not for the activity host.
+- Not yet verified in d1-native. Next: the row table in backend/src/ah.rs, lifetime and cinematic
+  rows for the prologue's revive.
