@@ -691,10 +691,13 @@ static void trace_slice_sets() {
     const int32_t leaving = reinterpret_cast<GroupFn>(b + 0x775270)(2, nullptr);
     char line[256];
     std::snprintf(line, sizeof line,
-                  "type %d bits %02x current %d target %d public %d conn %d phase %d token %d held %d | entry %d amb %d/%d/%d token %d peer %d | load %d group %d leaving %d",
+                  "type %d bits %02x current %d target %d public %d conn %d phase %d token %d held %d | entry %d amb %d/%d/%d token %d peer %d | load %d group %d leaving %d | leg %d volume %d distance %d",
                   int8_t(m[0x89]), m[0x8A], *reinterpret_cast<const int32_t*>(m + 0x90), target, m[0x13C], m[0x141], int8_t(m[0x1D2]),
                   m[0x1D0], m[0x390], *reinterpret_cast<const int32_t*>(m + 0x490), m[0x498], m[0x499], m[0x49A],
-                  m[0x4C8 + *reinterpret_cast<const int32_t*>(m + 0x3B4)], *reinterpret_cast<const int32_t*>(m + 0x3B4), load, group, leaving);
+                  m[0x4C8 + *reinterpret_cast<const int32_t*>(m + 0x3B4)], *reinterpret_cast<const int32_t*>(m + 0x3B4), load, group, leaving,
+                  *reinterpret_cast<const int16_t*>(m + 0x36C), *reinterpret_cast<const int16_t*>(m + 0x374),
+                  // the z-leg the player is in (0077f480): bubble, volume, distance (whole units; unset = max float)
+                  *reinterpret_cast<const float*>(m + 0x378) > 1e30f ? -1 : int(*reinterpret_cast<const float*>(m + 0x378)));
     static std::string last;
     if (last != line) {
         last = line;
