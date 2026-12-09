@@ -1959,3 +1959,6 @@ move never completed and the player stood still (reported from the owner's PC; r
 - **Result.** The client now accepts region 64 ("PAH tabulated data now includes us", "PAH assigned
   ambassadorship to us"), but the switch into the private set is never assigned (no "slice-set-switch task"
   line) and the player still stands still. The next condition is in `00780e60`. Blocker, not solved.
+- `D1_TRACE_SLICE=1` (native, research) logs the slice-set transition manager (`*0x26ca098`) whenever the state
+  its switch decision (`00780e60`) reads changes: transition type, task bits, current and target region, phase,
+  token, the host-tabulated entry, the target's load status, the target group instance status.

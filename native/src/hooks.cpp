@@ -186,6 +186,7 @@ using GuestBoolFn = D1_SYSV bool (*)();
 static PlayerControlFn g_pc_orig = nullptr;
 static void trace_cameras();
 static void trace_references();
+static void trace_slice_sets();
 static void roster_tick();
 static std::atomic<int32_t> g_spawn_entity{-1};
 static int client_references(uint64_t b, int type, uint8_t** out, int max);
@@ -298,6 +299,7 @@ static D1_SYSV void player_control_hook(float dt, float f2, int32_t slot, uint32
     if (player != 0 || !action) return;
     trace_cameras();
     trace_references();
+    trace_slice_sets();
     select_weapon();
     if (getenv("D1_TRACE_GEARCACHE")) trace_gear_states();
     if (getenv("D1_TRACE_SPAWN")) {  // research: why the local player gets no unit
@@ -668,6 +670,38 @@ static int client_references(uint64_t b, int type, uint8_t** out, int max) {
     }
     return n;
 }
+// D1_TRACE_SLICE=1 (research): log the slice-set transition manager (*0x26CA098) whenever the
+// state its switch decision (0x780E60) reads changes: transition type +0x89, task bits +0x8A,
+// current region +0x90, target +0x130, target public +0x13C, phase +0x1D2, token +0x1D0, the
+// host-tabulated entry copied to +0x490, the target's load status (0x3454C0), the target
+// group activity instance status (0x75CBE0(1,1)) and "still in the group session" (0x775270(2)).
+static void trace_slice_sets() {
+    static const bool on = getenv("D1_TRACE_SLICE") != nullptr;
+    if (!on) return;
+    const uint64_t b = rt().modules[0].base;
+    const uint8_t* m = *reinterpret_cast<uint8_t* const*>(b + 0x26CA098);
+    if (!m) return;
+    using StatusFn = D1_SYSV int32_t (*)(int32_t, int32_t);
+    using GroupFn = D1_SYSV uint8_t (*)(int32_t, void*);
+    using RegionsFn = D1_SYSV void* (*)();
+    using LoadFn = D1_SYSV int32_t (*)(void*, int32_t);
+    const int32_t target = *reinterpret_cast<const int32_t*>(m + 0x130);
+    const int32_t load = target == -1 ? 0 : reinterpret_cast<LoadFn>(b + 0x3454C0)(reinterpret_cast<RegionsFn>(b + 0x3430B0)(), target);
+    const int32_t group = reinterpret_cast<StatusFn>(b + 0x75CBE0)(1, 1);
+    const int32_t leaving = reinterpret_cast<GroupFn>(b + 0x775270)(2, nullptr);
+    char line[256];
+    std::snprintf(line, sizeof line,
+                  "type %d bits %02x current %d target %d public %d conn %d phase %d token %d held %d | entry %d amb %d/%d/%d token %d peer %d | load %d group %d leaving %d",
+                  int8_t(m[0x89]), m[0x8A], *reinterpret_cast<const int32_t*>(m + 0x90), target, m[0x13C], m[0x141], int8_t(m[0x1D2]),
+                  m[0x1D0], m[0x390], *reinterpret_cast<const int32_t*>(m + 0x490), m[0x498], m[0x499], m[0x49A],
+                  m[0x4C8 + *reinterpret_cast<const int32_t*>(m + 0x3B4)], *reinterpret_cast<const int32_t*>(m + 0x3B4), load, group, leaving);
+    static std::string last;
+    if (last != line) {
+        last = line;
+        log("slice: %s", line);
+    }
+}
+
 // D1_TRACE_REFS=<secs> (research): once, <secs> after player control starts, log every client
 // reference type's count and its first entries (tag handle, object offset, first bytes).
 static void trace_references() {
