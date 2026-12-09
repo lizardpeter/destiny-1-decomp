@@ -158,6 +158,12 @@ constexpr uint8_t kEopLabel = 0xE0;  // Draw::prim of a WriteData that is an end
 struct ListRecording;
 ListRecording* recording_new();
 bool recording_add(ListRecording* list, Draw* const* items, size_t count);
+// A draw that needs nothing shared to be recorded: its material resolved, every texture it samples
+// an engine texture with a native view, every buffer it reads a native buffer already.
+bool draw_self_contained(const Draw* draw);
+// One self-contained draw recorded at its call (the caller keeps no record of it afterwards): into
+// the list's open render pass when its targets match, otherwise as recording_add does.
+void recording_draw(ListRecording* list, Draw* draw);
 bool recording_end(ListRecording* list, uint32_t& handle);
 void recording_abort(ListRecording* list);
 // GPU memory copies and data writes of a recorded list, applied at its submission, in its order.

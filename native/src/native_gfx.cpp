@@ -405,8 +405,10 @@ ng::Draw* capture(uint64_t dev,uint32_t engine_prim,uint64_t caller=0,bool captu
 
 std::mutex g_free_m;
 std::vector<ng::Draw*> g_free;
+// Each engine thread's draws: a draw recorded at its call goes straight back here for its next one.
+thread_local std::vector<ng::Draw*> t_draw_cache;
 ng::Draw* alloc_draw() {
-    thread_local std::vector<ng::Draw*> cache;
+    std::vector<ng::Draw*>& cache = t_draw_cache;
     if (cache.empty()) {
         std::lock_guard lk(g_free_m);
         const size_t n = std::min<size_t>(g_free.size(), 128);
@@ -455,6 +457,10 @@ void release_draws(std::vector<ng::Draw*>& ds) {
     ds.clear();
 }
 void release_draw(ng::Draw* d) {
+    if (t_draw_cache.size() < 256 && d->inline_vertices.capacity() <= 65536) {
+        t_draw_cache.push_back(d);
+        return;
+    }
     std::vector<ng::Draw*> v{d};
     release_draws(v);
 }
@@ -1565,8 +1571,7 @@ bool install() {
 namespace nd {
 bool g_on = false;
 struct Item {
-    ng::Draw* d = nullptr;  // null: a constant buffer binding
-    nr::CbEvent cb{};
+    ng::Draw* d = nullptr;  // a memory copy, data write or end-of-pipe label (done at submission)
 };
 // Constant buffers bound on each device context: they stay bound across its command lists (the
 // console keeps them in constant-engine RAM between command buffers), so a list starts with them.
@@ -1581,11 +1586,13 @@ struct List {
     uint64_t made = 0;
     bool recorded = false;
     uint32_t handle = 0;
-    // Recorded as the engine builds it (renderer step 2): items before `flushed` are in the list's
-    // command buffer already. The constant bindings the list made so far (CbEvents) carry over
-    // from one segment to the next.
+    // Recorded as the engine builds it (renderer step 2): a self-contained draw is recorded at its
+    // call and its record reused at once; anything else waits in `pending` (in order) and is
+    // recorded before the next self-contained draw or at the next target binding. `items` keeps only
+    // what the list's submission does (memory copies, data writes, end-of-pipe labels).
     ng::ListRecording* rec = nullptr;
-    size_t flushed = 0;
+    std::vector<ng::Draw*> pending;
+    // The constant buffers the list has bound so far: a draw reads them on top of what it captured.
     ng::Draw::Cb local[ng::kStages][16] = {};
     bool bound[ng::kStages][16] = {};
 };
@@ -1628,6 +1635,9 @@ int ctx_of_cb(uint64_t cb) {
     }
     return -1;
 }
+void bind_cb(List* l, int stage, int slot, const ng::Draw::Cb& cb) {
+    l->local[stage][slot] = cb, l->bound[stage][slot] = true;
+}
 List* list_of(int c) {
     if (c < 0) return nullptr;
     List* l = g_ctx[c].cur.load(std::memory_order_relaxed);
@@ -1646,8 +1656,7 @@ void begin_list(uint64_t dev) {
     l->dev = dev, l->made = gpu_flip_count();
     for (int st = 0; st < ng::kStages; ++st)
         for (int sl = 0; sl < 16; ++sl)
-            if (const ng::Draw::Cb& cb = g_ctx_cb[c][st][sl]; cb.addr)
-                l->items.push_back({nullptr, nr::CbEvent{0, 0, uint8_t(st), uint8_t(sl), cb}});
+            if (const ng::Draw::Cb& cb = g_ctx_cb[c][st][sl]; cb.addr) bind_cb(l, st, sl, cb);
     g_ctx[c].cur.store(l, std::memory_order_relaxed);
     ++g_lists_made;
 }
@@ -1657,7 +1666,7 @@ void clear_current(uint64_t dev, List* list) {
 }
 
 std::atomic<uint64_t> g_pass_serial{0};
-std::atomic<uint64_t> g_draw_call_ns{0}, g_draw_calls{0}, g_segment_ns{0};  // (statistics: see DrawCallTimer)
+std::atomic<uint64_t> g_draw_call_ns{0}, g_draw_calls{0}, g_segment_ns{0}, g_close_ns{0};  // (statistics: see DrawCallTimer)
 inline uint64_t mono_ns() {
     return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
@@ -1675,8 +1684,29 @@ void new_pass(uint64_t dev) {
 }
 void add(int c, ng::Draw* d) {
     if (c >= 0) d->pass = g_ctx[c].pass.load(std::memory_order_relaxed);
-    if (List* l = list_of(c)) l->items.push_back({d, {}});
-    else nr::release_draw(d);
+    List* l = list_of(c);
+    if (!l) return nr::release_draw(d);
+    switch (d->kind) {
+    case ng::Draw::Dma:
+    case ng::Draw::WriteData:
+    case ng::Draw::Eop: l->items.push_back({d}); return;  // (done at the list's submission)
+    case ng::Draw::Indexed:
+    case ng::Draw::Auto:
+    case ng::Draw::Clear:
+        for (int st = 0; st < ng::kStages; ++st)
+            for (int sl = 0; sl < 16; ++sl)
+                if (l->bound[st][sl]) d->cb[st][sl] = l->local[st][sl];
+        break;
+    default: break;
+    }
+    if (ng::draw_self_contained(d)) {
+        flush(l);
+        if (!l->rec) l->rec = ng::recording_new();
+        ng::recording_draw(l->rec, d);
+        nr::release_draw(d);
+        return;
+    }
+    l->pending.push_back(d);
 }
 // 0x7E05C0 compute_copy(D, source RT, sx, sy, w, h, destination RT, dx, dy): the engine's copy of
 // a region of one render target into another (constant buffer {dx, dy, sx, sy, w, h} for the copy
@@ -1724,8 +1754,7 @@ void list_inherit(uint64_t dev, uint64_t saved) {
             if (auto it = g_snap_cb.find(saved); it != g_snap_cb.end())
                 for (int st = 0; st < ng::kStages; ++st)
                     for (int sl = 0; sl < 16; ++sl)
-                        if (const ng::Draw::Cb& cb = it->second[st * 16 + sl]; cb.addr)
-                            l->items.push_back({nullptr, nr::CbEvent{0, 0, uint8_t(st), uint8_t(sl), cb}});
+                        if (const ng::Draw::Cb& cb = it->second[st * 16 + sl]; cb.addr) bind_cb(l, st, sl, cb);
         }
     if (const int c = ctx_of_dev(dev); c >= 0) {
         const uint64_t frame = gpu_flip_count();
@@ -1858,35 +1887,23 @@ D1_SYSV void h_record_segment(uint64_t record,uint64_t context,uint32_t kind,uin
         log("nd: native command segment ledger exhausted");std::abort();
     }
 }
-// Records the list's items since the last segment into its command buffer. A draw reads the constant
-// buffers the list bound before it (the CbEvents in order), on top of what it captured.
+// Records the list's pending items (those that were not self-contained), in order, and reuses them.
 void flush(List* l) {
-    if (l->flushed >= l->items.size()) return;
-    struct SavedCb { ng::Draw* draw; ng::Draw::Cb cb[ng::kStages][16]; };
-    static thread_local std::vector<SavedCb> saved;
-    static thread_local std::vector<ng::Draw*> items;
-    saved.clear(), items.clear();
-    for (size_t i = l->flushed; i < l->items.size(); ++i) {
-        Item& it = l->items[i];
-        if (!it.d) { l->local[it.cb.stage][it.cb.slot] = it.cb.cb; l->bound[it.cb.stage][it.cb.slot] = true; continue; }
-        ng::Draw* d = it.d;
-        if (d->kind <= ng::Draw::Clear) {
-            saved.emplace_back(); saved.back().draw = d;
-            std::memcpy(saved.back().cb, d->cb, sizeof d->cb);
-            for (int st = 0; st < ng::kStages; ++st)
-                for (int sl = 0; sl < 16; ++sl)
-                    if (l->bound[st][sl]) d->cb[st][sl] = l->local[st][sl];
-        }
-        items.push_back(d);
-    }
-    l->flushed = l->items.size();
-    if (items.empty()) return;
+    if (l->pending.empty()) return;
     if (!l->rec) l->rec = ng::recording_new();
-    ng::recording_add(l->rec, items.data(), items.size());
-    for (const auto& v : saved) std::memcpy(v.draw->cb, v.cb, sizeof v.cb);
+    ng::recording_add(l->rec, l->pending.data(), l->pending.size());
+    nr::release_draws(l->pending);
 }
 void finish(List* l) {
     flush(l);
+    if (!l->rec && !l->items.empty()) {
+        // A list of memory copies and data writes only: it still needs its submission slot.
+        static thread_local std::vector<ng::Draw*> v;
+        v.clear();
+        for (const Item& it : l->items) v.push_back(it.d);
+        l->rec = ng::recording_new();
+        ng::recording_add(l->rec, v.data(), v.size());
+    }
     if (!l->rec) return;
     l->recorded = ng::recording_end(l->rec, l->handle);
     l->rec = nullptr;
@@ -1898,7 +1915,9 @@ void list_close(uint64_t dev, uint64_t rec) {
         std::abort();
     }
     List* list = list_of(c);
+    const uint64_t t0 = mono_ns();
     finish(list);
+    g_close_ns += mono_ns() - t0;
     // All close-time events are captured now (the end label included). Attached before the record is
     // marked ready, so the submit always finds it.
     if (!g_records.publish(rec, list)) {
@@ -1990,7 +2009,7 @@ D1_SYSV void s_eop_label(uint64_t cb, uint32_t, uint32_t, uint64_t addr, uint32_
         d->inline_vertices.resize(data_sel == 1 ? 4 : 8);
         d->count = data_sel == 3;
         std::memcpy(d->inline_vertices.data(), &data, d->inline_vertices.size());
-        l->items.push_back({d, {}});
+        l->items.push_back({d});
     }
     if (int_sel) l->eop = true;
 }
@@ -2048,7 +2067,7 @@ D1_SYSV void s_set_cbs(uint64_t cue, uint32_t stage, uint32_t first, uint32_t co
             const uint64_t bytes = stride ? uint64_t(stride) * records : records;
             cbv = {base, uint32_t(std::min<uint64_t>(bytes, 1u << 20))};
         }
-        if (l) l->items.push_back({nullptr, nr::CbEvent{0, 0, uint8_t(s), uint8_t(first + k), cbv}});
+        if (l) bind_cb(l, s, first + k, cbv);
         if (const int cc = ctx_of_cb(cue - 0xC0); cc >= 0) g_ctx_cb[cc][s][first + k] = cbv;
     }
 }
@@ -2093,6 +2112,7 @@ void retire_chunks(std::vector<uint8_t*>&& cs) {
 }
 void free_list(List* l) {
     if (l->rec) ng::recording_abort(l->rec), l->rec = nullptr;
+    nr::release_draws(l->pending);
     retire_chunks(std::move(l->chunks));
     std::vector<ng::Draw*> ds;
     for (Item& it : l->items)
@@ -2738,9 +2758,9 @@ void native_gfx_flip(void* addr, uint32_t width, uint32_t height) {
                 if (wt::g_log_faults) wt::print_census(), faultlog::print();
                 {
                     const uint64_t calls = nd::g_draw_calls.exchange(0), ns = nd::g_draw_call_ns.exchange(0);
-                    log("nd: engine draw calls %.0f per frame, %.2f ms per frame capturing them (%.0f ns each); segments recorded at target bindings %.2f ms per frame",
+                    log("nd: engine draw calls %.0f per frame, %.2f ms per frame capturing them (%.0f ns each); segments recorded at target bindings %.2f ms per frame, lists ended %.2f ms per frame",
                         double(calls) / frames, double(ns) / 1e6 / frames, calls ? double(ns) / double(calls) : 0.0,
-                        double(nd::g_segment_ns.exchange(0)) / 1e6 / frames);
+                        double(nd::g_segment_ns.exchange(0)) / 1e6 / frames, double(nd::g_close_ns.exchange(0)) / 1e6 / frames);
                 }
                 log("nd: texture updates announced at their source: %llu glyph cache uploads, %llu tiled surfaces",
                     (unsigned long long)resev::g_glyph_uploads.exchange(0), (unsigned long long)resev::g_tiled.exchange(0));

@@ -1243,12 +1243,14 @@ struct Renderer {
     std::unordered_map<uint64_t, uint32_t> pass_lists;  // engine pass -> lists that drew in it (this interval)
     uint64_t pass_draws = 0;
     std::atomic<uint64_t> lr_pre_free{0}, lr_fb_locked{0};  // (runs whose feedback check needed the lock)  // (the pre-pass's texture views, resolved without the lock)
+    std::atomic<uint64_t> lr_fast_draws{0}, lr_slow_draws{0};  // (draws recorded at the call into the open pass / through recording_add)
     std::atomic<uint64_t> lr_phase[7]{};  // locked: pre-pass, targets, feedback, resolve, pass begin; unlocked: draws; locked: end
     // A list recorded as the engine builds it: each segment (the items since the last target binding)
     // is recorded into the list's own command buffer when the context binds new targets, not replayed
     // at the list's end (docs/native-port-plan.md, renderer step 2).
     struct ListRecording;
     bool recording_add(ListRecording& L, Draw* const* items, size_t n);
+    void recording_draw(ListRecording& L, Draw* d);
     bool recording_end(ListRecording& L, uint32_t& handle);
     void recording_abort(ListRecording& L);
     void pre_pass(Draw* const* draws, size_t count, std::unique_lock<std::mutex>& lk, const std::function<void()>& relock);
@@ -1510,7 +1512,14 @@ struct Renderer {
         bool target_signature_valid = false;
         uint64_t target_color_signature=0,target_depth_signature=0;
         uint64_t t_pipe = 0, t_geo = 0, t_desc = 0, t_cmd = 0, draws = 0, bytes_vtx = 0, bytes_idx = 0, bytes_cb = 0, predicated = 0, memo_tl = 0;
-        const Draw* last_pipeline_draw=nullptr;
+        // The previous draw's pipeline identity, by value: a draw recorded at its call is reused
+        // for the next one, so no pointer to it may be kept.
+        struct PipeIdent {
+            const void *vs = nullptr, *ps = nullptr;
+            uint64_t shader_res[2] = {}, vb_sig = 0, tex_sig[2] = {};
+            uint32_t state = 0;
+        } last_ident;
+        bool last_pipeline_draw = false;
         Pipeline* last_pipeline=nullptr;
         uint64_t last_pipeline_mask_epoch=0;
         uint64_t batched_draws=0,indirect_batches=0,native_geometry_bindings=0;
@@ -1559,6 +1568,15 @@ struct Renderer {
         std::vector<uint64_t> passes;  // engine passes this list drew in (statistics)
         size_t draws = 0;
         bool queries_reset = false;
+        // The render pass the list's last run left open: a later draw into the same targets whose
+        // textures and geometry are all native GPU objects is recorded into it at its call
+        // (recording_draw), without the lock or a record kept.
+        bool pass_open = false;
+        uint64_t pass_key = 0;
+        Image* colors[8] = {};
+        Image* depth = nullptr;
+        uint32_t color_regs[5][11] = {};
+        uint32_t depth_regs[13] = {};
     };
     void merge(const Rec& r) {
         st.t_pipe += r.t_pipe, st.t_geo += r.t_geo, st.t_desc += r.t_desc, st.t_cmd += r.t_cmd, st.draws += r.draws;
@@ -5218,11 +5236,11 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
     // 1. Pipeline lookup via lock-free thread-local memo table (invariant across target changes)
     Pipeline* p = nullptr;
     const auto mask_epoch=shader_mask_epoch.load(std::memory_order_acquire);
-    const Draw* prev=r.last_pipeline_draw;
+    const Rec::PipeIdent* prev=r.last_pipeline_draw?&r.last_ident:nullptr;
     // Rec is scoped to one fixed-attachment run. Identical adjacent PSO
     // state needs neither a hash nor a thread-local/global pipeline lookup.
     if(run_colors&&prev&&r.last_pipeline&&r.last_pipeline_mask_epoch==mask_epoch&&
-       prev->vs==dr.vs&&prev->ps==dr.ps&&
+       prev->vs==(const void*)dr.vs&&prev->ps==(const void*)dr.ps&&
        prev->shader_res[0]==dr.shader_res[0]&&prev->shader_res[1]==dr.shader_res[1]&&
        prev->state==dr.state&&prev->vb_sig==dr.vb_sig&&
        prev->tex_sig[0]==dr.tex_sig[0]&&prev->tex_sig[1]==dr.tex_sig[1]){
@@ -5243,7 +5261,8 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
         }
     }
     if (!p || !pipeline_now(p)) return skip("pipeline");  // (failed to build)
-    r.last_pipeline_draw=&dr;r.last_pipeline=p;
+    r.last_ident={(const void*)dr.vs,(const void*)dr.ps,{dr.shader_res[0],dr.shader_res[1]},dr.vb_sig,{dr.tex_sig[0],dr.tex_sig[1]},dr.state};
+    r.last_pipeline_draw=true;r.last_pipeline=p;
     // If translation published a mask, force normal lookup on the next draw.
     r.last_pipeline_mask_epoch=mask_epoch;
     lap(r.t_pipe);
@@ -6528,6 +6547,7 @@ bool Renderer::recording_add(ListRecording& L, Draw* const* items, size_t count)
     Rec& run_rec = L.run;
     for (size_t i = 0; i < count; ++i) {
         Draw* d = items[i];
+        if (d->kind != Draw::Indexed && d->kind != Draw::Auto) L.pass_open = false;
         switch (d->kind) {
         case Draw::Clear: clear(*d); break;
         case Draw::CopyTarget: copy_target(*d); break;
@@ -6571,9 +6591,14 @@ bool Renderer::recording_add(ListRecording& L, Draw* const* items, size_t count)
             lr_phase[3] += now_ns() - lap, lap = now_ns();
             begin_pass(colors, depth);
             lr_phase[4] += now_ns() - lap;
-            // The adjacent PSO fast path is valid only inside the current run.
-            run_rec.last_pipeline_draw=nullptr;
+            // The adjacent PSO fast path and the attachment formats are valid only inside this run.
+            run_rec.last_pipeline_draw=false;
             run_rec.last_pipeline=nullptr;
+            run_rec.target_signature_valid=false;
+            L.pass_open = true, L.pass_key = R.pass_key, L.depth = depth;
+            std::memcpy(L.colors, colors, sizeof L.colors);
+            std::memcpy(L.color_regs, d->color, sizeof L.color_regs);
+            std::memcpy(L.depth_regs, d->depth, sizeof L.depth_regs);
             lk.unlock();
             lap = now_ns();
             for (size_t k = i; k < j; ++k) draw(*items[k], run_rec, colors, depth);
@@ -6585,6 +6610,35 @@ bool Renderer::recording_add(ListRecording& L, Draw* const* items, size_t count)
         }
     }
     return true;
+}
+
+// A draw recorded at its call. Into the list's open render pass when its targets are the ones the
+// pass was opened for (draw_self_contained holds: nothing to upload or look up under the lock);
+// otherwise through recording_add, which opens the pass for later draws.
+void Renderer::recording_draw(ListRecording& L, Draw* d) {
+    Recorder& R = L.R;
+    const bool open = L.pass_open && R.cur != UINT32_MAX && R.in_pass && R.pass_key == L.pass_key &&
+                      std::memcmp(d->color, L.color_regs, sizeof L.color_regs) == 0 &&
+                      std::memcmp(d->depth, L.depth_regs, sizeof L.depth_regs) == 0;
+    if (!open) {
+        recording_add(L, &d, 1);
+        ++lr_slow_draws;
+        return;
+    }
+    const uint64_t t0 = now_ns();
+    Recorder* const prev_tr = tr;
+    tr = &R;
+    d->native_geo_mask = d->geo_captured;
+    ++L.draws;
+    if (d->pass && (L.passes.empty() || L.passes.back() != d->pass) &&
+        std::find(L.passes.begin(), L.passes.end(), d->pass) == L.passes.end())
+        L.passes.push_back(d->pass);
+    resolve_draw_resources(&d, 1, nullptr);
+    draw(*d, L.run, L.colors, L.depth);
+    tr = prev_tr;
+    ++lr_fast_draws;
+    const uint64_t t = now_ns() - t0;
+    lr_phase[5] += t, lr_ns += t;
 }
 
 bool Renderer::recording_end(ListRecording& L, uint32_t& handle) {
@@ -7612,6 +7666,20 @@ ListRecording* recording_new() { return g ? reinterpret_cast<ListRecording*>(new
 bool recording_add(ListRecording* l, Draw* const* items, size_t n) {
     return g && l && g->recording_add(*reinterpret_cast<Renderer::ListRecording*>(l), items, n);
 }
+bool draw_self_contained(const Draw* d) {
+    if ((d->kind != Draw::Indexed && d->kind != Draw::Auto) || !d->material_ready ||
+        d->native_tex_ready[0] != d->active_tex_mask[0] || d->native_tex_ready[1] != d->active_tex_mask[1])
+        return false;
+    auto needs = [&](unsigned slot, const Draw::Res& r) { return r.id && r.size && r.object && !(d->geo_captured >> slot & 1); };
+    if (d->kind == Draw::Indexed && needs(16, d->ires)) return false;
+    if (d->inline_vertices.empty())
+        for (unsigned slot = 0; slot < 16; ++slot)
+            if (needs(slot, d->vres[slot])) return false;
+    return true;
+}
+void recording_draw(ListRecording* l, Draw* d) {
+    if (g && l && d) g->recording_draw(*reinterpret_cast<Renderer::ListRecording*>(l), d);
+}
 bool recording_end(ListRecording* l, uint32_t& handle) {
     if (!g || !l) return false;
     auto* r = reinterpret_cast<Renderer::ListRecording*>(l);
@@ -7955,6 +8023,10 @@ void print_stats() {
             p[0], p[1], p[2], runs > 0 ? 100.0 * double(g->lr_fb_locked.exchange(0)) / runs : 0.0, p[4], p[6], p[3], runs > 0 ? 100.0 * locked_runs / runs : 0.0,
             (unsigned long long)g->lr_lock_why[1].exchange(0),
             (unsigned long long)g->lr_lock_why[2].exchange(0), pre_free, p[5]);
+        const double fast = double(g->lr_fast_draws.exchange(0)), slow = double(g->lr_slow_draws.exchange(0));
+        if (fast + slow > 0)
+            log("native renderer: draws recorded at the call: %.0f per frame into the open pass, %.0f per frame through a run (%.0f%%)",
+                fast / f, slow / f, 100.0 * slow / (fast + slow));
     }
     if (const double f = double(s.frames - s.t_frames); f > 0)
         log("native renderer: pre-pass per frame: targets %.2f ms, texture checks %.2f ms (%.0f, %.0f unwatched), texture loads %.2f ms "
