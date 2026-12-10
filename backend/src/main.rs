@@ -17,6 +17,7 @@ mod item_stats;
 mod npwebapi;
 mod pb;
 mod progression;
+mod rewards;
 mod psn;
 mod sensor;
 mod signon;

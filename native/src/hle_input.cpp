@@ -75,30 +75,32 @@ static uint32_t scripted_buttons(uint64_t now_us) {
     }
 }
 
-// D1_STATE_PRESS=<state>:<letter>@<secs>[+<hold secs>],... (headless testing): once the game
-// reaches that state (exact name), press each button (letters as for D1_AUTOPRESS) at the
-// given time, once, for two seconds (several frames even with software rendering) or the
-// given hold (m Options, u / d D-pad up / down, q / e L1 / R1, f R2 fire, a L2 aim). h j k l push the left stick
-// left / down / up / right (moves the cursor); y / g push the right stick right / up;
-// Y@<secs>+<yaw> pushes it right until the player faces that yaw (radians, 0 to 6.28). E.g.
-// setup:orbit:h@5+1.5,j@7+0.8,x@9 moves the orbit cursor down-left onto a button and
-// presses Cross.
+// D1_STATE_PRESS=<state>:<letter>@<secs>[+<hold secs>],...[;<state>:...] (headless testing):
+// once the game reaches that state (exact name), press each button (letters as for
+// D1_AUTOPRESS) at the given time after it, once, for two seconds (several frames even with
+// software rendering) or the given hold (m Options, u / d D-pad up / down, q / e L1 / R1, f R2
+// fire, a L2 aim). h j k l push the left stick left / down / up / right (moves the cursor);
+// y / g push the right stick right / up; Y@<secs>+<yaw> pushes it right until the player faces
+// that yaw (radians, 0 to 6.28). Several scripts, separated by ';', each start the first time
+// the game reaches their state. E.g. setup:orbit:h@5+1.5,j@7+0.8,x@9 moves the orbit cursor
+// down-left onto a button and presses Cross.
 float hooks_player_yaw();
 struct StickPush { int8_t x, y, rx = 0, ry = 0; };
-static uint32_t state_buttons(uint64_t now_us, StickPush& stick) {
-    static const char* env = getenv("D1_STATE_PRESS");
-    if (!env) return 0;
-    struct Press { char c; uint64_t at, hold; };
-    static std::string prefix;
-    static std::vector<Press> presses;
-    static bool parsed = false;
-    static uint64_t since = 0;
-    if (!parsed) {
-        parsed = true;
-        const std::string spec = env;
+namespace {
+struct Press { char c; uint64_t at, hold; bool announced = false, reached = false; };
+struct StateScript { std::string state; std::vector<Press> presses; uint64_t since = 0; };
+}  // namespace
+static std::vector<StateScript> parse_state_scripts(const std::string& env) {
+    std::vector<StateScript> scripts;
+    size_t start = 0;
+    while (start < env.size()) {
+        size_t semi = env.find(';', start);
+        const std::string spec = env.substr(start, semi == std::string::npos ? std::string::npos : semi - start);
+        start = semi == std::string::npos ? env.size() : semi + 1;
         const size_t colon = spec.rfind(':', spec.find('@'));
-        prefix = spec.substr(0, colon);
-        std::string rest = spec.substr(colon + 1);
+        if (colon == std::string::npos) continue;
+        StateScript script{spec.substr(0, colon), {}};
+        const std::string rest = spec.substr(colon + 1);
         size_t pos = 0;
         while (pos < rest.size()) {
             size_t comma = rest.find(',', pos);
@@ -106,44 +108,52 @@ static uint32_t state_buttons(uint64_t now_us, StickPush& stick) {
             if (item.size() > 2 && item[1] == '@') {
                 const size_t plus = item.find('+');
                 const double hold = plus == std::string::npos ? 2.0 : atof(item.c_str() + plus + 1);
-                presses.push_back({item[0], uint64_t(atof(item.c_str() + 2) * 1e6), uint64_t(hold * 1e6)});
+                script.presses.push_back({item[0], uint64_t(atof(item.c_str() + 2) * 1e6), uint64_t(hold * 1e6)});
             }
             if (comma == std::string::npos) break;
             pos = comma + 1;
         }
+        scripts.push_back(std::move(script));
     }
-    if (!since) {
-        if (const char* gs = game_state(); gs && prefix == gs) since = now_us;  // exact: setup:orbit is not setup:orbit_loading
-        return 0;
-    }
+    return scripts;
+}
+static uint32_t state_buttons(uint64_t now_us, StickPush& stick) {
+    static const char* env = getenv("D1_STATE_PRESS");
+    if (!env) return 0;
+    static std::vector<StateScript> scripts = parse_state_scripts(env);
+    const char* gs = game_state();
     uint32_t b = 0;
-    static size_t announced = 0;
-    for (size_t i = 0; i < presses.size(); ++i) {
-        const auto& [c, at, hold] = presses[i];
-        if (c == 'Y') {  // turn until the player faces the yaw given in place of the hold
-            static std::vector<bool> reached(presses.size());
-            if (now_us - since < at || reached[i]) continue;
-            const float d = std::remainder(hooks_player_yaw() - float(hold / 1e6), 6.2831853f);
-            if (std::fabs(d) < 0.2f) { reached[i] = true; continue; }
-            stick.rx = 127;
-            if (announced <= i) announced = i + 1, log("input: state turn to yaw %.2f at %.1f s", hold / 1e6, at / 1e6);
+    for (auto& s : scripts) {
+        if (!s.since) {
+            if (gs && s.state == gs) s.since = now_us;  // exact: setup:orbit is not setup:orbit_loading
             continue;
         }
-        if (now_us - since < at || now_us - since >= at + hold) continue;
-        switch (c) {
-            case 'h': stick.x = -127; break;
-            case 'l': stick.x = 127; break;
-            case 'k': stick.y = -127; break;
-            case 'j': stick.y = 127; break;
-            case 'y': stick.rx = 127; break;  // right stick right (turn)
-            case 'g': stick.ry = -127; break;  // right stick up (look up)
-            default:
-                b |= c == 'o' ? 0x2000u : c == 't' ? 0x1000u : c == 's' ? 0x8000u : c == 'p' ? 0x100000u
-                   : c == 'm' ? 0x8u /* Options */ : c == 'u' ? 0x10u : c == 'd' ? 0x40u : c == 'q' ? 0x400u : c == 'e' ? 0x800u
-                   : c == 'f' ? 0x200u /* R2 fire */ : c == 'a' ? 0x100u /* L2 aim */
-                   : 0x4000u;
+        const uint64_t t = now_us - s.since;
+        for (auto& p : s.presses) {
+            if (p.c == 'Y') {  // turn until the player faces the yaw given in place of the hold
+                if (t < p.at || p.reached) continue;
+                const float d = std::remainder(hooks_player_yaw() - float(p.hold / 1e6), 6.2831853f);
+                if (std::fabs(d) < 0.2f) { p.reached = true; continue; }
+                stick.rx = 127;
+                if (!p.announced) p.announced = true, log("input: %s: turn to yaw %.2f at %.1f s", s.state.c_str(), p.hold / 1e6, p.at / 1e6);
+                continue;
+            }
+            if (t < p.at || t >= p.at + p.hold) continue;
+            switch (p.c) {
+                case 'h': stick.x = -127; break;
+                case 'l': stick.x = 127; break;
+                case 'k': stick.y = -127; break;
+                case 'j': stick.y = 127; break;
+                case 'y': stick.rx = 127; break;  // right stick right (turn)
+                case 'g': stick.ry = -127; break;  // right stick up (look up)
+                default:
+                    b |= p.c == 'o' ? 0x2000u : p.c == 't' ? 0x1000u : p.c == 's' ? 0x8000u : p.c == 'p' ? 0x100000u
+                       : p.c == 'm' ? 0x8u /* Options */ : p.c == 'u' ? 0x10u : p.c == 'd' ? 0x40u : p.c == 'q' ? 0x400u
+                       : p.c == 'e' ? 0x800u : p.c == 'f' ? 0x200u /* R2 fire */ : p.c == 'a' ? 0x100u /* L2 aim */
+                       : 0x4000u;
+            }
+            if (!p.announced) p.announced = true, log("input: %s: press '%c' at %.1f s", s.state.c_str(), p.c, p.at / 1e6);
         }
-        if (announced <= i) announced = i + 1, log("input: state press '%c' at %.1f s", c, at / 1e6);
     }
     return b;
 }

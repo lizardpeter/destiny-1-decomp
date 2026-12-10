@@ -29,7 +29,12 @@ function is the Rust form of a matched reconstruction in `src/` (named at each f
 `tests/replay/verify_backend_progression.py` checks the whole grant against the original client code on the
 real definitions (docs/investment.md). `cargo test` checks the level table (row 117: 40 steps) and the
 evaluator's edges; the replay comparison runs in the replay workflow, which needs `cargo`.
-Not yet wired to a service: activity completion and the reward bundle (`002788c0`) come first.
+`rewards.rs` applies a grant category to the active character, its equipped items and the account on those
+definitions, with the unlock state the policies test (the backend's flags and the release schedule at the server
+time), and the profile push carries the result to the client (docs/investment.md, "Incidents to the world server,
+and what the backend pays"). Nothing pays yet: what a kill or a completion is worth is server data the packages
+lack, and the incidents that would trigger it go to the activity host. `D1B_TEST_XP=<amount>` (research) grants
+combat experience at every character state report.
 
 ## Accounts
 

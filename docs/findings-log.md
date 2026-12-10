@@ -2135,6 +2135,19 @@ Details: [backend-accounts.md](backend-accounts.md).
   quest-step flags the Director also tests (e.g. 3526, 3532, 3601, 3137: 154 of the flags its expressions
   name have no stored slot) cannot be imported.
 
+- **Rewards: what the backend can pay and how it gets there (2026-12-10).** Three investment messages carry an
+  incident to the world server (`0x130`, `0x131`, `0x4c2`); headless patrols with emotes and the trigger held sent
+  none, only one activity-host incident (message 18) per run. An activity's incident reward entries are another
+  stripped table (root `+0x3c8`, read through definitions manager `+0x4a8` by `0027a430`). Grant category 114 is
+  combat experience (level, prestige, display xp, base item level, the listed items' weapon, armour, ghost and
+  subclass progressions). `backend/src/rewards.rs` applies it with the release schedule (root `+0x518`) at the
+  server time; the level policies cap at 40 / 34 / 7 by 435, 5021 and 2668 and hold a character at level 2 while
+  character flag 2867 is false (unknown what sets it). In game (`D1B_TEST_XP=2500`, the Warlock's level record
+  set to 1,000 xp, `D1B_FLAGS_TRUE=2867`, orbit): the backend's grant took her from level 2 to 3 and the client's
+  stored level followed after the profile push (`D1_TRACE_LEVEL`). The client reports its character state about
+  twice in 15 minutes in orbit, so that is how often the research switch pays. `D1_STATE_PRESS` takes several
+  state scripts separated by `;` (character screen, then the world).
+
 ## 2026-12-10: the backend's rows spawn the player in A Guardian Rises
 
 Same bench as above (d1-native on Linux, `D1_WINDOW=0`, lavapipe, `D1_AUTOPRESS=3`,

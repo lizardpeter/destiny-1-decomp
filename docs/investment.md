@@ -235,6 +235,7 @@ pays from:
 | +0x3d8 | `+0x208` (`0025eda0`) | loot selections: `0027b640` |
 | +0x3a8 | `+0x218` (`0025eea0`) | loot roll modifiers: `0027b910` |
 | +0x408 | `+0x200` (`0025ed20`), root `+0x408` | count policies: `0027b410`, `0027bd80` |
+| +0x3c8 | `+0x228` (`0025efa0`), `+0x4a8` (`0025b590`, 0x18-byte rows) | an activity's incident reward entries: `0027a430` walks the activity definition's `+0x48` list `{expression, u16 entry}` and takes each entry through `+0x4a8`; `00278ff0` runs the bundle at entry `+0x20` |
 
 The handoff reached the same conclusion from the other direction (§188, §322: 4,911 item-use descriptors name a
 loot selector and 765 a bundle, but no table holds what they name). The packaged client carries the code that
@@ -336,6 +337,33 @@ Static evidence so far (not yet traced in the running game):
 Still to establish at run time: whether the retail incident engine says yes at `*0x2651be0` (the client then
 evaluates rewards itself as the shim) or no (the world server's results arrive by replication only), with one
 kill and one level-up traced on `0024c9c0`, `00278ff0`, `00274230` and `00275370`.
+
+## Incidents to the world server, and what the backend pays
+
+Three investment messages carry an incident to the world server: `0x130` (request `80801802`), `0x131`
+(`8080184e`) and `0x4c2` (`8080181b`), each two u64s and the incident payload `8080097d` (kinds, values, a
+metadata blob), answered with a 4-bit status. In headless patrols on the Cosmodrome, with emotes and the trigger
+held, the client sent none of them; the one incident it sent went to the activity host (message 18, 83 bytes,
+once per run). What an incident pays is in the activity's incident reward entries (root `+0x3c8`, above), which
+the client packages do not have.
+
+Which progressions a payment reaches is the client's own data. Grant category 114 (`9ac9edfd`) is combat
+experience: the character level (117), prestige (118), display xp and base item level, and every weapon, armour,
+ghost and subclass progression of the items the grant lists (`all_items` off). Category 119 is the same over
+every item. `backend/src/rewards.rs` applies a category to the active character with its equipped items listed,
+on the state the policies test: the flags the backend sets, then the release schedule at the server time (root
+`+0x518`: 8,476 rows `{i16 flag, i16 state, i64 time}`, applied in order once their time is reached; scope 12 of
+`0x28BC60` does the same, then the weekly rotations of `0028d5e0`, which the backend does not run). The level
+policies give, with the costs 0, 900, 4100, 5000, …:
+
+- a cap of 40 with The Taken King released (435, from the schedule) and owned (5021), 34 without either, 7
+  without The Dark Below (2668);
+- a hold at level 2 (from rank 2 on, multiplier 0) while character flag 2867 is false. Nothing public says what
+  sets 2867 (no activity has it as its completion flag); the imported characters are all past level 2.
+- multipliers of 1.1 (5005, 4745), 1.5 (2585) and 1.25 (2233 or 2211).
+
+`D1B_TEST_XP=<amount>` (research) grants that much combat experience at every character state report and pushes
+the profile, to see the client take a level reached mid-session.
 
 ## Where the definitions come from
 

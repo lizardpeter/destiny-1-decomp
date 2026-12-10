@@ -770,7 +770,7 @@ fn profile_flag_overrides(ch: Option<&crate::account::Character>) -> Vec<(i64, i
 /// with 836 false the prologue starts; an imported character past the prologue has 836 true, 2838
 /// false and the veteran flags true, bungie.rs); then D1B_FLAGS_TRUE / D1B_FLAGS_FALSE
 /// (comma-separated master flag indices, research).
-fn flag_settings(ch: Option<&crate::account::Character>) -> Vec<(i64, i64)> {
+pub(crate) fn flag_settings(ch: Option<&crate::account::Character>) -> Vec<(i64, i64)> {
     let account: Vec<(i32, i64)> = crate::account::with(|a| a.flags.iter().map(|(&f, &v)| (f, v)).collect());
     let list = |k: &str| -> Vec<i64> {
         std::env::var(k).unwrap_or_default().split(',').filter_map(|t| t.trim().parse().ok()).collect()
@@ -1179,6 +1179,19 @@ pub fn respond(req: &Request) -> Option<Vec<u8>> {
             // only an account state change is pushed back right away
             if state.map_or(false, |v| store_client_state(req.id, &v)) && req.id == 0x2bd {
                 PROFILE_DIRTY.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            // D1B_TEST_XP=<amount> (research): every character state report grants that much
+            // combat experience to the active character and pushes the profile, standing in for
+            // the kill rewards the activity host would pay (rewards.rs) to see the client take
+            // a level reached mid-session
+            if req.id == 0x2be {
+                if let Some(amount) = std::env::var("D1B_TEST_XP").ok().and_then(|v| v.parse().ok()) {
+                    if let Some(g) = crate::rewards::grant_active(crate::rewards::COMBAT_XP, amount) {
+                        tracing::info!("rewards: {amount} combat xp to character {}: level {} -> {} ({} events)",
+                                       g.character, g.level_before, g.level_after, g.events.len());
+                        PROFILE_DIRTY.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
             }
             empty_response(req.id)
         }

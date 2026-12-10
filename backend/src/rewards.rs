@@ -1,0 +1,197 @@
+//! Rewards the backend pays: progression grants on the active character, its items and the
+//! account, through the client's own grant code (progression.rs), then pushed back to the client.
+//!
+//! What a reward is worth is server data the client packages do not carry (docs/investment.md,
+//! "What the client packages lack"): reward bundles (root +0x3f8), loot tables (+0x3e8) and the
+//! activities' incident reward entries (+0x3c8, read through definitions manager +0x4a8 by
+//! `0027a430`). Which progressions an amount reaches is the client's data: combat experience is
+//! grant category 114 (character level, prestige and display xp, the base item level, and every
+//! weapon, armour, ghost and subclass progression of the items listed in the grant), the
+//! category whose rows match a kill's grant.
+//!
+//! The unlock flags the grant's policies test (level caps, xp multipliers) are those the
+//! backend sets (invest::flag_settings) and the release schedule at the server time (scope 12
+//! of 0x28BC60: root +0x518 rows `{i16 flag, i16 state, i64 time}`, in order). Not modelled:
+//! the weekly rotations scope 12 also runs (`0028d5e0`), the flags the client derives from
+//! progression records (scope 8) and items (scope 10), and the unlock counters; no level cap or
+//! multiplier of category 114 reads a counter.
+
+use crate::progression::{self, Event, ItemProgress, Owner, Record, Snapshot, Unlocks};
+
+/// Grant category 114 (hash 9ac9edfd): combat experience.
+pub const COMBAT_XP: usize = 114;
+
+/// The release schedule (root +0x518): flag, state (1 false, 2 true), from this Unix time.
+fn schedule() -> &'static [(i16, i16, i64)] {
+    use std::sync::OnceLock;
+    static S: OnceLock<Vec<(i16, i16, i64)>> = OnceLock::new();
+    S.get_or_init(|| {
+        let tag = progression::tag(0x518);
+        let (n, s) = progression::tag_array(tag, 8);
+        (0..n.max(0) as usize)
+            .map(|i| (progression::i16_at(tag, s + 16 * i), progression::i16_at(tag, s + 16 * i + 2), progression::i64_at(tag, s + 16 * i + 8)))
+            .collect()
+    })
+}
+
+/// The unlock state a grant sees: the backend's flag settings first (stored and override
+/// scopes; the client's merge keeps the first non-zero value), then the schedule at `time`.
+pub fn unlock_state(settings: &[(i64, i64)], time: i64) -> Unlocks {
+    let mut u = Unlocks::default();
+    for &(flag, state) in settings {
+        if let Some(b) = u.flags.get_mut(flag as usize) {
+            *b = state as u8;
+        }
+    }
+    let mut scheduled = vec![0u8; u.flags.len()];
+    for &(flag, state, from) in schedule() {
+        if from <= time {
+            if let Some(b) = scheduled.get_mut(flag as u16 as usize) {
+                *b = state as u8;
+            }
+        }
+    }
+    for (b, s) in u.flags.iter_mut().zip(scheduled) {
+        if *b == 0 {
+            *b = s;
+        }
+    }
+    u
+}
+
+/// What a grant did to the active character.
+#[derive(Debug, PartialEq)]
+pub struct Granted {
+    pub character: i64,
+    pub level_before: i32,
+    pub level_after: i32,
+    pub events: Vec<Event>,
+}
+
+/// Apply `amount` of grant category `category` to the account's active character, listing its
+/// equipped items (combat experience goes to what the character has equipped), and save the
+/// records. None: no active character, or the client would have trapped in an expression (the
+/// records stay as they were).
+pub fn grant_active(category: usize, amount: i32) -> Option<Granted> {
+    let active = crate::account::with(|a| a.active.and_then(|id| a.characters.iter().find(|c| c.id == id).cloned()))?;
+    let state = unlock_state(&crate::invest::flag_settings(Some(&active)), crate::invest::server_time());
+    crate::account::with(|a| {
+        let ch = a.characters.iter_mut().find(|c| c.id == active.id)?;
+        let mut account = std::mem::take(&mut a.records);
+        let r = grant(&mut account, ch, category, amount, &state);
+        a.records = account;
+        r
+    })
+}
+
+/// The grant itself, on the records of an account (its list of account-scope records) and a
+/// character.
+pub fn grant(
+    account: &mut Vec<Record>,
+    ch: &mut crate::account::Character,
+    category: usize,
+    amount: i32,
+    state: &Unlocks,
+) -> Option<Granted> {
+    let defs = progression::definitions();
+    let category = defs.categories.get(category)?;
+    // the account's records at their definition's account slot, as the client keeps them
+    let mut slots = vec![Record { total: 0, accumulator_a: 0, accumulator_b: 0, progression: -1 }; 127];
+    for r in account.iter() {
+        if let Some(s) = defs.progression(r.progression).map(|d| d.account_slot as usize).filter(|&s| s < slots.len()) {
+            slots[s] = r.clone();
+        }
+    }
+    let mut records = ch.records.clone();
+    let mut items: Vec<ItemProgress> = ch
+        .items
+        .iter()
+        .filter_map(|i| i.record.clone().map(|record| ItemProgress { id: i.id as u64, equipped: i.equipped, record }))
+        .collect();
+    let snapshot = Snapshot { items: ch.items.iter().filter(|i| i.equipped).map(|i| i.id as u64).collect(), budgets: Vec::new() };
+    let mut events = Vec::new();
+    let mut owner = Owner { account: &mut slots, character: &mut records, items: &mut items };
+    progression::grant_category(defs, category, &mut owner, &snapshot, state, amount, &mut events).ok()?;
+    let level_before = progression::character_level(defs, &ch.records);
+    ch.records = records;
+    for p in items {
+        if let Some(item) = ch.items.iter_mut().find(|i| i.id as u64 == p.id) {
+            item.record = Some(p.record);
+        }
+    }
+    for r in account.iter_mut() {
+        if let Some(s) = defs.progression(r.progression).map(|d| d.account_slot as usize).filter(|&s| s < slots.len()) {
+            *r = slots[s].clone();
+        }
+    }
+    Some(Granted { character: ch.id, level_before, level_after: progression::character_level(defs, &ch.records), events })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flag(u: &Unlocks, f: usize) -> u8 {
+        u.flags[f]
+    }
+
+    #[test]
+    fn schedule_at_time() {
+        // The Taken King (435, 434) on 2015-09-15 17:00 UTC; 430 true from House of Wolves
+        // (2015-05-19) and false again with The Taken King
+        let before = unlock_state(&[], 1442307599);
+        let after = unlock_state(&[], 1442307600);
+        assert_eq!((flag(&before, 435), flag(&before, 430)), (0, 2));
+        assert_eq!((flag(&after, 435), flag(&after, 430), flag(&after, 434)), (2, 1, 2));
+        // a flag the backend sets wins over the schedule
+        assert_eq!(flag(&unlock_state(&[(435, 1)], 1442307600), 435), 1);
+        assert_eq!(schedule().len(), 8476);
+    }
+
+    fn new_character(level_total: i32) -> crate::account::Character {
+        let defs = progression::definitions();
+        let mut ch: crate::account::Character = serde_json::from_str(r#"{"id": 7, "creation": ""}"#).unwrap();
+        ch.records.push(Record { total: level_total, accumulator_a: 0, accumulator_b: 0, progression: defs.level_progression });
+        ch
+    }
+
+    #[test]
+    fn combat_xp_levels() {
+        let defs = progression::definitions();
+        assert_eq!(defs.categories[COMBAT_XP].hash, 0x9ac9edfd);
+        let level_after = |flags: &[(i64, i64)], amount: i32| {
+            let mut ch = new_character(0);
+            let g = grant(&mut Vec::new(), &mut ch, COMBAT_XP, amount, &unlock_state(flags, 1500000000)).unwrap();
+            assert_eq!(g.level_before, 1);
+            g
+        };
+        // a new character after The Taken King, owning it (5021), The Dark Below (2668) and past
+        // character flag 2867: the level table's costs are 0, 900, 4100, 5000, ...; 10,000 xp
+        // make level 4
+        let owned = [(5021, 2), (2668, 2), (2867, 2)];
+        let g = level_after(&owned, 10_000);
+        assert_eq!(g.level_after, 4);
+        assert!(g.events.iter().any(|e| matches!(e, Event::RankReached { progression: 117, rank: 3 })));
+        // without 2867 a policy (rank 2 on, multiplier 0) holds the level at 2
+        assert_eq!(level_after(&[(5021, 2), (2668, 2)], 10_000).level_after, 2);
+        // the level caps: 40 with The Taken King, 34 without it (5021 false), 7 without The
+        // Dark Below either (2668 false)
+        assert_eq!(level_after(&owned, i32::MAX / 4).level_after, 40);
+        assert_eq!(level_after(&[(5021, 1), (2668, 2), (2867, 2)], i32::MAX / 4).level_after, 34);
+        assert_eq!(level_after(&[(5021, 1), (2668, 1), (2867, 2)], i32::MAX / 4).level_after, 7);
+        // the items it lists (the equipped ones) get the same experience on their own
+        // progression; an item in the inventory gets none
+        let rifle = *progression::index_by_hash(defs).get(&19601097).expect("weapon_rare_auto_rifle") as i16;
+        let mut ch = new_character(0);
+        for (id, equipped) in [(1, true), (2, false)] {
+            let mut item: crate::account::Item = serde_json::from_value(serde_json::json!({"id": id, "hash": 1})).unwrap();
+            item.equipped = equipped;
+            item.record = Some(Record { total: 0, accumulator_a: 0, accumulator_b: 0, progression: rifle });
+            ch.items.push(item);
+        }
+        let mut account = vec![];
+        grant(&mut account, &mut ch, COMBAT_XP, 1000, &unlock_state(&owned, 1500000000)).unwrap();
+        let totals: Vec<i32> = ch.items.iter().map(|i| i.record.as_ref().unwrap().total).collect();
+        assert_eq!(totals, [1000, 0]);
+    }
+}
