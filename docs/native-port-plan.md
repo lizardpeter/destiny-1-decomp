@@ -189,6 +189,17 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    set at the end of each fill). Other writers of a T#'s base (`00f841b0` callers) are `007d3cb0`,
    `007d4480`, `007d61a0`, `007dc7b0`, `007e08a0`, `007e5990`, `0081d990` and `008b3440`: the
    re-pointing of records and the heap objects holding target T#s are among them.
+   Settled with hardware watchpoints on record 95 in Earth patrol: nothing re-points a record behind
+   the fills. Every change to its address (`+0x40`, written by the allocators `0081b920` and
+   `0081b5e0`) is followed by the fills, and every write to its T# comes from the fills (P0028 sees
+   them all, the third release included since 9b2c3bf). Record ids are reused within a frame: a
+   record is filled, sampled, released and filled again for another target. The stale words came
+   from resolving the sample later (at the list's run) than the draw that made it. So a sampled
+   target's identity has to be taken at the draw call itself: the capture reads the slot's record
+   and takes the image the record has at that moment (each record's image published at its fill,
+   lock-free for the capture; none after its release, which is B0016's case). Still to settle
+   before the surface lookup can go: T#-only records (no target of their own; they read memory a
+   target record renders) and the heap objects holding target T#s (`0x404122060`).
    Deletes: `target_for` (target selection by surface), "current target at an address", rebind
    counters, the never-rendered image rule and base-target aliasing counts.
    Steps 2 and 3 land together: aliased placement needs the barriers at the engine's own points,
