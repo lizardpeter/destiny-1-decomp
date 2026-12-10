@@ -2311,7 +2311,9 @@ static D1_SYSV void state_step_hook(void* sm) {
         if (st != 0x24) { since = {}; return; }
         const auto now = std::chrono::steady_clock::now();
         if (since == std::chrono::steady_clock::time_point{}) since = now;
-        if (now - since < std::chrono::seconds(20)) return;
+        // D1_TRACE_GEAR=<n> with n > 1: n seconds instead of 20
+        static const int wait = [] { const int n = std::atoi(getenv("D1_TRACE_GEAR")); return n > 1 ? n : 20; }();
+        if (now - since < std::chrono::seconds(wait)) return;
         done = true;
         const uint64_t b = rt().modules[0].base;
         const uint64_t pd = *reinterpret_cast<const uint64_t*>(*reinterpret_cast<const uint64_t*>(b + 0x273EA80) + 8);
@@ -2332,6 +2334,16 @@ static D1_SYSV void state_step_hook(void* sm) {
             }
             log("gear: weapon config +%#x: +0x318 = %d; stat slots:%s", w, i32(w + 0x318), v.c_str());
         }
+        // the sandbox perks 0x910C60 / 0x912240 resolved from the loadout's perk lists: 16
+        // per weapon config at +0x2D8, 31 for the player at +0x1010 (what 0x33FC20 finds for
+        // the row's sandbox perk hash: tag handles; -1 unused)
+        auto ints = [&](int at, int n) {
+            std::string v;
+            for (int k = 0; k < n; ++k) v += " " + std::to_string(i32(at + k * 4));
+            return v;
+        };
+        log("gear: perks: player%s; weapons%s |%s |%s", ints(0x1010, 31).c_str(), ints(0x368 + 0x2D8, 16).c_str(),
+            ints(0x688 + 0x2D8, 16).c_str(), ints(0x9A8 + 0x2D8, 16).c_str());
         // the gear table 0x54C7B0 indexes (0x54C7F0: {i32 count, i64 rel}, 0x20 rows) and the
         // loaded definitions of D1_GEAR_ITEMS=<i>,... (definitions vtable +0x410)
         using TblFn = D1_SYSV const int32_t* (*)();

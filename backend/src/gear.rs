@@ -112,6 +112,35 @@ pub fn stat_index(hash: u32) -> Option<i64> {
     (0..n.max(0) as usize).position(|i| crate::progression::u32_at(b, s + 16 * i) == hash).map(|i| i as i64)
 }
 
+/// The row of a perk hash in the perk table (investment root +0x4d8: 8-byte rows {u32 hash,
+/// i16, u16 has a sandbox perk}), for the perks the game simulates. The loadout's perk lists
+/// hold these rows: the client (0x910C60, 0x912240) looks each up with 0x54C9B0 in a table of
+/// the sandbox root (tag 80a5ffaa: one 16-byte row per row here, a sandbox perk hash or none
+/// in each; the 641 rows with a hash there are the 641 rows flagged here).
+pub fn perk_index(hash: u32) -> Option<i64> {
+    let b = crate::progression::tag(0x4d8);
+    let (n, s) = crate::progression::tag_array(b, 8);
+    (0..n.max(0) as usize)
+        .position(|i| crate::progression::u32_at(b, s + 8 * i) == hash)
+        .filter(|&i| u16::from_le_bytes([b[s + 8 * i + 6], b[s + 8 * i + 7]]) != 0)
+        .map(|i| i as i64)
+}
+
+/// The rows of the active perks of the equipped items a filter takes, as a loadout perk list
+/// of `len` entries (-1 = unused).
+fn perk_list(items: &[crate::account::Item], len: usize, take: impl Fn(&Item) -> bool) -> Value {
+    let mut list: Vec<Option<Value>> = equipped(items)
+        .filter(|(_, row)| take(row))
+        .flat_map(|(inst, _)| inst.reported.iter().flat_map(|r| r.perks.iter()))
+        .filter(|p| p.1)
+        .filter_map(|p| perk_index(p.0))
+        .take(len)
+        .map(|i| Some(Value::Int(i)))
+        .collect();
+    list.resize(len, Some(Value::Int(-1)));
+    Value::Array(list)
+}
+
 /// The subclass a new character of a class starts with: Striker, Gunslinger, Voidwalker (by
 /// class value 0, 1, 2). The item data cannot single them out (the Taken King subclasses also
 /// require only the class flag; the second subclasses add flag 2480), so they are named here:
@@ -179,6 +208,15 @@ pub fn loadout_value(items: &[crate::account::Item], level: i64, stats: &[(u32, 
         .collect();
     list.resize(16, Some(Struct(vec![Some(Int(-1)), Some(Int(0))])));
     m[12] = Some(Array(list));
+    // members 9-11 (16 x i16 each, character data +0x1400 / +0x1420 / +0x1440): the active
+    // perks of the primary, special and heavy weapon, which 0x910C60 gives the weapon's
+    // configuration; member 8 (32 x i16, +0x13C0): the active perks of everything else worn,
+    // which 0x912240 gives the player's. Rows of the perk table, -1 = unused.
+    const WEAPONS: [u8; 3] = [2, 3, 4];
+    m[8] = Some(perk_list(items, 32, |row| !row.slot.is_some_and(|s| WEAPONS.contains(&s))));
+    for (member, code) in [(9usize, 2u8), (10, 3), (11, 4)] {
+        m[member] = Some(perk_list(items, 16, |row| row.slot == Some(code)));
+    }
     // members 13-15 (0x80804703 at +0x888 / +0x908 / +0x988: 16 x {i8 stat index, i32 value},
     // -1 = unused): the primary, special and heavy weapon's stats. The character data keeps
     // them at +0x14E0 / +0x1560 / +0x15E0 (loadout + 0xC58, like the perk lists, members 9-11
@@ -303,5 +341,18 @@ mod stat_tests {
         assert_eq!(stat_index(LIGHT_STAT), Some(0));
         assert_eq!((stat_index(3897883278), stat_index(144602215), stat_index(3555269338)), (Some(1), Some(5), Some(28)));
         assert_eq!(stat_index(1), None);
+    }
+
+    #[test]
+    fn perk_rows() {
+        // a simulated perk has its row; a perk the game does not simulate (no sandbox perk in
+        // its row: flag 0) and an unknown hash have none
+        assert_eq!(perk_index(1863078623), Some(397));
+        assert_eq!(perk_index(2144441188), None);
+        assert_eq!(perk_index(1), None);
+        let b = crate::progression::tag(0x4d8);
+        let (n, s) = crate::progression::tag_array(b, 8);
+        let simulated = (0..n as usize).filter(|&i| perk_index(crate::progression::u32_at(b, s + 8 * i)).is_some()).count();
+        assert_eq!((n, simulated), (1058, 641));
     }
 }

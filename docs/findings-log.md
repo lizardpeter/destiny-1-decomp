@@ -2081,3 +2081,7 @@ Details: [backend-accounts.md](backend-accounts.md).
   `d1-backend new-character`.
 - **Open.** Item instance data (talent grids, rolls), so the client's own per-item stats are 0. Activity
   completions, so `D1B_ALL_ACTIVITIES=1` is still needed to list every activity.
+- **Perk lists (added the same day).** The loadout's perk lists (members 8 to 11) are rows of the investment perk
+  table; the client maps a row to a sandbox perk through a table of the sandbox definitions root with the same
+  1058 rows. They are now filled from the active perks Bungie.net reported for the equipped items. `D1_TRACE_LEVEL`
+  also logs the level and Light the client computes (40 and 400 for the imported characters).

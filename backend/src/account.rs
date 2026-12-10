@@ -61,6 +61,9 @@ pub struct Reported {
     pub nodes: Vec<(bool, i32, i32)>,
     /// (stat hash, value)
     pub stats: Vec<(u32, i32)>,
+    /// the instance's perks: (perk hash, active)
+    #[serde(default)]
+    pub perks: Vec<(u32, bool)>,
 }
 
 fn one() -> i32 {

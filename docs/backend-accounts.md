@@ -31,7 +31,7 @@ An item instance is `{id, hash, quantity, equipped, primary, record, reported}`:
 `itemHash`; the row of the item table, `analysis/ps4-0133/investment/items.tsv`), its instance id, stack size,
 equipped state, primary stat value (attack or defense; which stat is the definition's first) and its own
 progression record (scope 2); `reported` keeps what Bungie.net gave for an imported instance besides those
-(item level, quality, damage type, talent grid hash and node states, stat values). A progression record is the client's 0x8080176B `{i32 total, i32, i32, i16
+(item level, quality, damage type, talent grid hash and node states, stat values, perks with their active state). A progression record is the client's 0x8080176B `{i32 total, i32, i32, i16
 progression index}` (`progression::Record`).
 
 Instance ids are allocated from `0x4D31_0000_1000_0000` (plus the player's slot << 32), after the account
@@ -44,6 +44,8 @@ Instance ids are allocated from `0x4D31_0000_1000_0000` (plus the player's slot 
 | 3: character summary 0x80801954, member 4 loadout | the character's equipped items |
 | 3: summary member 4 loadout, member 0 | the character's level: the number in the character screen's list |
 | 3: summary member 4 loadout, member 12 | the character's stats by stat table row; row 0 (Light) is the list's Light |
+| 3: summary member 4 loadout, members 9 to 11 | the active perks of the primary, special and heavy weapon (16 each), by perk table row |
+| 3: summary member 4 loadout, member 8 | the active perks of everything else worn (32), by perk table row |
 | 3: summary member 5 0x80801923 | progress to the next level (level record), grimoire score |
 | 0: peer character 0x808017FD, member 3 loadout | the character's equipped items |
 | 4: active character member 3 (inventory) | every item the character carries (at most 340) |
@@ -128,6 +130,18 @@ flag 2838 false, the account's 836 true and the flags of a character past the op
 responses. Grimoire cards and activity completions have no known place in the families. So an imported
 character has its equipped gear and nothing else to switch to, and every activity it has finished is not
 marked: `D1B_ALL_ACTIVITIES=1` still stands in for the activity unlocks.
+
+## Perks
+
+A loadout perk list holds rows of the investment perk table (root `+0x4d8`: 1058 rows `{u32 hash, i16, u16
+simulated}`), `-1` for an unused entry. The client resolves a row with `0x54C9B0` in a table of the sandbox
+definitions root (tag `80a5ffaa`, root `80a58000` `+0x360`): one row per perk table row, holding a sandbox perk
+hash or none. The 641 rows with a sandbox perk are the 641 rows the perk table flags, so only those are sent; a
+perk without one (most armour perks that only change a number the server computed) has nothing to simulate.
+`0x910C60` reads the weapon lists (character data `+0x1400`, `+0x1420`, `+0x1440`) into each weapon's
+configuration and `0x912240` reads the list at `+0x13C0` into the player's. `D1_TRACE_GEAR=1` logs what they
+resolved (`D1_TRACE_GEAR=<n>`: n seconds after entering the world instead of 20). Seen in the game with the
+imported Warlock: 13 perks resolved for the player and 1, 2 and 2 for her weapons, one for every row sent. Only imported items have perks: an item made by the backend has none until talent grids are built.
 
 ## Not known yet
 

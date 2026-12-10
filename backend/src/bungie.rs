@@ -95,6 +95,9 @@ fn item(it: &Json, index: &std::collections::HashMap<u32, usize>) -> Result<Item
                 n.iter().map(|n| (n["isActivated"].as_bool().unwrap_or(false), i32_of(&n["stepIndex"]), i32_of(&n["state"]))).collect()
             }),
             stats: it["stats"].as_array().map_or(vec![], |s| s.iter().map(|s| (u32_of(&s["statHash"]), i32_of(&s["value"]))).collect()),
+            perks: it["perks"].as_array().map_or(vec![], |p| {
+                p.iter().map(|p| (u32_of(&p["perkHash"]), p["isActive"].as_bool().unwrap_or(false))).collect()
+            }),
         }),
     })
 }
@@ -220,6 +223,18 @@ mod tests {
         assert_eq!(primary.record.map(|r| r.total), Some(55403));
         let rep = primary.reported.as_ref().unwrap();
         assert_eq!((rep.item_level, rep.talent_grid, rep.nodes.len(), rep.nodes[2]), (60, 3526033362, 13, (true, 0, 10)));
+        // the loadout's perk lists: the active perks the game simulates, by perk table row
+        use crate::invest::Value;
+        let Value::Struct(m) = crate::gear::loadout_value(&a.characters[0].items, 40, &[]) else { panic!() };
+        let rows = |i: usize| match &m[i] {
+            Some(Value::Array(l)) => l.iter().map(|v| if let Some(Value::Int(i)) = v { *i } else { panic!() }).collect::<Vec<_>>(),
+            _ => panic!(),
+        };
+        let used = |i: usize| rows(i).into_iter().filter(|&r| r != -1).collect::<Vec<_>>();
+        assert_eq!((rows(8).len(), rows(9).len(), rows(10).len(), rows(11).len()), (32, 16, 16, 16));
+        assert_eq!((used(9), used(10)), (vec![397], vec![615, 1029]));
+        assert_eq!(used(11), vec![929, 930, 935]);
+        assert_eq!(used(8), vec![722, 1005, 687, 460, 66, 795, 1003, 717, 796, 1004, 719, 810]);
         // nothing but the standing note: every progression and item is one the client has
         assert_eq!(notes.len(), 1, "{notes:?}");
         // Light 400 among the 13 stats Bungie.net computed
