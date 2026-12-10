@@ -164,9 +164,14 @@ bool recording_add(ListRecording* list, Draw* const* items, size_t count);
 // A draw that needs nothing shared to be recorded: its material resolved, every texture it samples
 // an engine texture with a native view, every buffer it reads a native buffer already.
 bool draw_self_contained(const Draw* draw);
-// One self-contained draw recorded at its call (the caller keeps no record of it afterwards): into
-// the list's open render pass when its targets match, otherwise as recording_add does.
-void recording_draw(ListRecording* list, Draw* draw);
+// A draw whose only reads that are not native objects are textures that are not engine resources
+// (the game's render targets, mostly): recorded at its call when this thread already knows them.
+bool draw_samples_targets_only(const Draw* draw);
+// One draw recorded at its call (the caller keeps no record of it afterwards): into the list's open
+// render pass when its targets match and it needs no lock; a self-contained draw otherwise as
+// recording_add does. Returns false (nothing recorded) for a draw that is not self-contained and
+// cannot be recorded that way: it waits for the list's next run.
+bool recording_draw(ListRecording* list, Draw* draw, bool self_contained);
 bool recording_end(ListRecording* list, uint32_t& handle);
 void recording_abort(ListRecording* list);
 // GPU memory copies and data writes of a recorded list, applied at its submission, in its order.

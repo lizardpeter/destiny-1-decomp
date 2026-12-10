@@ -1866,9 +1866,14 @@ void add(int c, ng::Draw* d) {
     if (ng::draw_self_contained(d)) {
         flush(l);
         if (!l->rec) l->rec = ng::recording_new();
-        ng::recording_draw(l->rec, d);
+        ng::recording_draw(l->rec, d, true);
         nr::release_draw(d);
         return;
+    }
+    if (ng::draw_samples_targets_only(d)) {
+        flush(l);
+        if (!l->rec) l->rec = ng::recording_new();
+        if (ng::recording_draw(l->rec, d, false)) return nr::release_draw(d);
     }
     if (d->live) {  // (waits for recording: a copy, the context's draw changes with its next call)
         ng::Draw* c = nr::alloc_draw();

@@ -130,6 +130,17 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    which finds the target by its surface under the lock. Making those native (a sampled target
    resolved from its surface without the lock, kept per thread, valid while no target changes) is the
    next part of this item and the bulk of what is left of the lock.
+   Progress: a draw that samples render targets is now recorded at its call too, into the open pass,
+   when this thread has already resolved each target it samples (`sampled_target` and the view caches,
+   valid while no target changes), none of them is an attachment of the pass or a depth target's
+   stencil, and nothing in the pass reads an attachment in place (`pass_live`, which also now guards
+   the self-contained path). `resolve_draw_resources` resolves such a draw without the lock or refuses
+   (`refused`), and then the draw waits for the list's next run as before. In Earth patrol about
+   7,460 draws per renderer frame are recorded at the call, 5,730 of them sampling targets, about 30
+   go through a run, none are refused. Engine-thread CPU time 211 -> 147 ms per stats frame; the
+   renderer's recording time 75 -> 57 ms, lock wait 14.6 -> 10.2 ms, frames the same. Left of the
+   lock: targets made at record fills and first bindings, CPU-written textures (`apply_cpu_writes`,
+   uploads in the pre-pass), feedback copies, and list ends.
    Deletes: `capture`, `ng::Draw` records, the remaining replay, `pre_pass`,
    `resolve_draw_resources`, the draw batch tables, pass tags, the per-thread and shared lookup caches,
    and the renderer lock on the draw path.
