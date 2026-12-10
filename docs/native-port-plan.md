@@ -181,6 +181,14 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
      `0x4041220b0`: 512x512 R8 and 512x1 RGBA16F in the target region).
    So the source of a sampled target's identity is: the re-pointing function, the alias records and
    the T#-holding objects, each to be found and reconstructed before the surface lookup can go.
+   Where to start (static analysis): the record table has more entry points than the four P0028
+   covers. `008187e0` allocates (`0081be00`), fills the target unless the descriptor's flag `0x10` is
+   set (a T#-only record), always fills the T#, and on a failed fill releases through a third path,
+   `00818890` (`0081bfe0`), which P0028 does not see. `00818930` allocates through `0081b920` and
+   fills both. The fill bits are the record's own (`0x10000` / `0x20000` are byte 2 bits 0 and 1,
+   set at the end of each fill). Other writers of a T#'s base (`00f841b0` callers) are `007d3cb0`,
+   `007d4480`, `007d61a0`, `007dc7b0`, `007e08a0`, `007e5990`, `0081d990` and `008b3440`: the
+   re-pointing of records and the heap objects holding target T#s are among them.
    Deletes: `target_for` (target selection by surface), "current target at an address", rebind
    counters, the never-rendered image rule and base-target aliasing counts.
    Steps 2 and 3 land together: aliased placement needs the barriers at the engine's own points,
