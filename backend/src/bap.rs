@@ -289,6 +289,8 @@ async fn session(sock: TcpStream, role: Role) -> std::io::Result<()> {
         }
     });
     let mut tick = tokio::time::interval(ah::KEEPALIVE_INTERVAL);
+    let mut sensor_tick = tokio::time::interval(crate::sensor::TICK);
+    sensor_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let (push_tx, mut push_rx) = tokio::sync::mpsc::unbounded_channel::<(u32, Vec<u8>)>();
     loop {
         let env = tokio::select! {
@@ -302,6 +304,16 @@ async fn session(sock: TcpStream, role: Role) -> std::io::Result<()> {
                     let msg = notification(MSG_BAP_TO_CLIENT, notify_seq, &ah::host_payload(ah_id, ty, &data));
                     send(&mut sock, &mut chan, &msg).await?;
                     info!("bap[AH]: pushed activity message type {ty} ({} bytes)", data.len());
+                }
+                continue;
+            }
+            _ = sensor_tick.tick() => {
+                if role == Role::ActivityHost && chan.is_some() {
+                    for (ty, data) in ah_state.sensor_tick() {
+                        notify_seq += 1;
+                        let msg = notification(MSG_BAP_TO_CLIENT, notify_seq, &ah::host_payload(ah_id, ty, &data));
+                        send(&mut sock, &mut chan, &msg).await?;
+                    }
                 }
                 continue;
             }

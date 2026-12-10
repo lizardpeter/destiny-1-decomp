@@ -125,6 +125,16 @@ impl BitWriter {
     pub fn bit(&mut self, b: bool) {
         self.bits(b as u64, 1);
     }
+    /// Bits written so far.
+    pub fn bit_len(&self) -> usize {
+        self.out.len() * 8 + self.n as usize
+    }
+    /// Append the first `bits` bits of another writer's output (MSB first).
+    pub fn append(&mut self, data: &[u8], bits: usize) {
+        for i in 0..bits {
+            self.bit((data[i / 8] >> (7 - i % 8)) & 1 == 1);
+        }
+    }
     pub fn finish(mut self) -> Vec<u8> {
         if self.n > 0 {
             self.out.push((self.acc << (8 - self.n)) as u8);
@@ -174,6 +184,8 @@ fn encode_scalar(w: &mut BitWriter, m: &Member, v: Option<&Value>) {
     let v = v.cloned().unwrap_or(Value::Int(0));
     match m.kind {
         2 => w.bit(v.int() != 0),
+        // quantized float (0x72C20): the raw p2-bit integer, as decode_scalar returns it
+        11 if m.p2 > 0 && m.p2 < 32 => w.bits(v.int() as u64 & mask(m.p2 as u32), m.p2 as u32),
         11 => w.bits(match v { Value::Float(f) => f.to_bits() as u64, other => (other.int() as f32).to_bits() as u64 }, 32),
         3..=10 => w.bits((v.int().wrapping_add(m.bias as i64)) as u64 & mask(m.bits), m.bits),
         // type handle (0x102C1D0): presence bit, then u32; -1 = absent

@@ -7,6 +7,7 @@
 
 mod account;
 mod ah;
+mod sensor;
 mod bap;
 mod content;
 mod gear;
