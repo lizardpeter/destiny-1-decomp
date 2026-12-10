@@ -3359,6 +3359,22 @@ Image* Renderer::target_for(const fmt::TSharp& ts) {
         else if (c->format == f) exact = c;
     }
     tf_fallback = !exact && !depth && !sized;
+    static const bool log_targets = std::getenv("D1_NG_LOG_TARGETS") != nullptr;
+    if (log_targets && tf_fallback) {
+        static std::unordered_set<uint64_t> told;
+        const uint64_t k = ts.base ^ uint64_t(ts.width) << 40 ^ uint64_t(ts.height) << 52 ^ uint64_t(f) << 20;
+        if (told.size() < 64 && told.insert(k).second) {
+            std::string c;
+            char b[128];
+            for (Image* x : all->second) {
+                std::snprintf(b, sizeof b, " [%ux%u fmt %d tile %u pitch %u bpp %u%s%s]", x->w, x->h, int(x->format), x->tile_mode,
+                              x->pitch, x->bpp, x->bound ? " bound" : "", x == rt->second ? " current" : "");
+                c += b;
+            }
+            log("native renderer: T# %llx %ux%u dfmt %u nfmt %u (vk %d) tile %u pitch %u matches no target there; images:%s",
+                (unsigned long long)ts.base, ts.width, ts.height, ts.dfmt, ts.nfmt, int(f), ts.tiling, ts.pitch, c.c_str());
+        }
+    }
     return exact ? exact : depth ? depth : sized ? sized : rt->second;
 }
 
@@ -3385,7 +3401,17 @@ ViewHandle Renderer::texture_view(const uint32_t* t, gcn::TexDim dim) {
         if (auto rt = record_tsharps.find(hash_bytes(t, 32)); rt != record_tsharps.end() && std::memcmp(rt->second.first.data(), t, 32) == 0)
         {
             ++tsharp_record_hits;
-            if (rt->second.second != img) ++tsharp_record_differs;
+            if (rt->second.second != img) {
+                ++tsharp_record_differs;
+                static const bool log_targets = std::getenv("D1_NG_LOG_TARGETS") != nullptr;
+                static std::unordered_set<uint64_t> told;
+                const Image* r = rt->second.second;
+                if (log_targets && told.size() < 64 && told.insert(uint64_t(uintptr_t(r)) ^ uint64_t(uintptr_t(img)) << 1).second)
+                    log("native renderer: record T# %llx %ux%u: record image %p %ux%u fmt %d tile %u pitch %u base %llx%s, sampled image %p %ux%u fmt %d tile %u pitch %u base %llx%s",
+                        (unsigned long long)ts.base, ts.width, ts.height, (const void*)r, r->w, r->h, int(r->format), r->tile_mode, r->pitch,
+                        (unsigned long long)r->base, r->bound ? " bound" : "", (const void*)img, img->w, img->h, int(img->format), img->tile_mode,
+                        img->pitch, (unsigned long long)img->base, img->bound ? " bound" : "");
+            }
         }
         else ++tsharp_surface_only;
         img->sampled = true;
