@@ -128,6 +128,7 @@ struct DevState {
         0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
     uint32_t vb_offset[32] = {};
     int32_t vb_raw_count[32] = {};
+    struct LiveDraw* live = nullptr;  // the draw its setters describe (capture_live)
 };
 
 std::mutex g_m;
@@ -285,6 +286,70 @@ void init() {
 
 ng::Draw* alloc_draw();
 
+// The vertex streams the device's declaration describes, as V#s and native buffer resources.
+// Returns the declaration's stream mask (the streams it reads).
+uint32_t capture_vertex_streams(uint64_t dev, DevState* ds, ng::Draw* d, uint64_t decl) {
+    uint64_t vbsig = 0;
+    const uint32_t n = std::min(field<uint32_t>(decl, 0), 16u);
+    d->num_vb = n;
+    // A vertex declaration describes attributes, not independent resources.
+    // Resolve each bound stream exactly once; all attributes in that stream
+    // consume the same native allocation identity, offset and vertex count.
+    struct StreamBinding {
+        uint64_t base,resource_base,resource_size,identity,object;
+        uint32_t count;
+        bool valid;
+    };
+    StreamBinding streams[32];
+    uint32_t prepared=0;
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint32_t fmt = field<uint32_t>(decl, 0x14 + 8 * i);
+        const uint32_t off = field<uint8_t>(decl, 0x18 + 8 * i), stream = field<uint8_t>(decl, 0x19 + 8 * i) & 31;
+        const uint32_t stride = field<uint32_t>(decl, 4 + 4 * stream);
+        if (!stride) continue;
+        auto& binding=streams[stream];
+        const uint32_t bit=1u<<stream;
+        if (!(prepared&bit)) {
+            prepared|=bit;
+            binding={};
+            uint32_t h=field<uint32_t>(dev,0x1D78+4*stream);
+            uint32_t stream_off=field<uint32_t>(dev,0x1DF8+4*stream);
+            uint32_t vcnt=ds->vb_count[stream];
+            uint64_t obj=0;
+            // A declaration change clears the device's cached handles,
+            // but not the bound streams. Preserve the original fallback.
+            if(h==0xFFFFFFFFu&&ds->vb_handle[stream]!=0xFFFFFFFFu){
+                h=ds->vb_handle[stream];
+                stream_off=ds->vb_offset[stream];
+                obj=resolve_handle_safe(h);
+                if(obj>=0x10000){
+                    uint32_t tot=field<uint32_t>(obj,0x30);
+                    vcnt=ng::vertex_records(tot,stream_off,stride,ds->vb_raw_count[stream]);
+                }
+            }else if(h!=0xFFFFFFFFu) obj=resolve_handle_safe(h);
+            if(obj>=0x10000){
+                binding.resource_base=field<uint64_t>(obj,0x28);
+                binding.base=binding.resource_base+stream_off;
+                binding.count=vcnt;
+                if(resreg::g_on){
+                    binding.identity=resreg::get(obj);
+                    binding.resource_size=field<uint32_t>(obj,0);
+                    binding.object=obj;
+                }
+                binding.valid=true;
+            }
+        }
+        if(!binding.valid)continue;
+        build_vsharp(d->vb[i],binding.base+off,fmt,stride,binding.count);
+        vbsig = mix(vbsig, uint64_t(i) << 48 | uint64_t(d->vb[i][1] >> 16) | uint64_t(d->vb[i][3]) << 32);
+        if(resreg::g_on){
+            d->vres[i]={binding.identity,binding.resource_base,binding.resource_size,binding.object};
+        }
+    }
+    d->vb_sig = vbsig;
+    return prepared;
+}
+
 thread_local uint64_t t_capture_dev = 0;
 ng::Draw* capture(uint64_t dev,uint32_t engine_prim,uint64_t caller=0,bool capture_vertices=true,bool capture_material=true) {
     t_capture_dev = dev;
@@ -302,66 +367,8 @@ ng::Draw* capture(uint64_t dev,uint32_t engine_prim,uint64_t caller=0,bool captu
     // The pool retirement gate covers both static geometry and texture
     // capture; capture cannot publish a lease after its epoch is retired.
     auto gate=ng::texture_leases().capture();
-    uint64_t vbsig = 0;
-    if(capture_vertices)if (const uint64_t decl = field<uint64_t>(dev, kVertexDecl)) {
-        const uint32_t n = std::min(field<uint32_t>(decl, 0), 16u);
-        d->num_vb = n;
-        // A vertex declaration describes attributes, not independent resources.
-        // Resolve each bound stream exactly once; all attributes in that stream
-        // consume the same native allocation identity, offset and vertex count.
-        struct StreamBinding {
-            uint64_t base,resource_base,resource_size,identity,object;
-            uint32_t count;
-            bool valid;
-        };
-        StreamBinding streams[32];
-        uint32_t prepared=0;
-        for (uint32_t i = 0; i < n; ++i) {
-            const uint32_t fmt = field<uint32_t>(decl, 0x14 + 8 * i);
-            const uint32_t off = field<uint8_t>(decl, 0x18 + 8 * i), stream = field<uint8_t>(decl, 0x19 + 8 * i) & 31;
-            const uint32_t stride = field<uint32_t>(decl, 4 + 4 * stream);
-            if (!stride) continue;
-            auto& binding=streams[stream];
-            const uint32_t bit=1u<<stream;
-            if (!(prepared&bit)) {
-                prepared|=bit;
-                binding={};
-                uint32_t h=field<uint32_t>(dev,0x1D78+4*stream);
-                uint32_t stream_off=field<uint32_t>(dev,0x1DF8+4*stream);
-                uint32_t vcnt=ds->vb_count[stream];
-                uint64_t obj=0;
-                // A declaration change clears the device's cached handles,
-                // but not the bound streams. Preserve the original fallback.
-                if(h==0xFFFFFFFFu&&ds->vb_handle[stream]!=0xFFFFFFFFu){
-                    h=ds->vb_handle[stream];
-                    stream_off=ds->vb_offset[stream];
-                    obj=resolve_handle_safe(h);
-                    if(obj>=0x10000){
-                        uint32_t tot=field<uint32_t>(obj,0x30);
-                        vcnt=ng::vertex_records(tot,stream_off,stride,ds->vb_raw_count[stream]);
-                    }
-                }else if(h!=0xFFFFFFFFu) obj=resolve_handle_safe(h);
-                if(obj>=0x10000){
-                    binding.resource_base=field<uint64_t>(obj,0x28);
-                    binding.base=binding.resource_base+stream_off;
-                    binding.count=vcnt;
-                    if(resreg::g_on){
-                        binding.identity=resreg::get(obj);
-                        binding.resource_size=field<uint32_t>(obj,0);
-                        binding.object=obj;
-                    }
-                    binding.valid=true;
-                }
-            }
-            if(!binding.valid)continue;
-            build_vsharp(d->vb[i],binding.base+off,fmt,stride,binding.count);
-            vbsig = mix(vbsig, uint64_t(i) << 48 | uint64_t(d->vb[i][1] >> 16) | uint64_t(d->vb[i][3]) << 32);
-            if(resreg::g_on){
-                d->vres[i]={binding.identity,binding.resource_base,binding.resource_size,binding.object};
-            }
-        }
-    }
-    d->vb_sig = vbsig;
+    if (capture_vertices)
+        if (const uint64_t decl = field<uint64_t>(dev, kVertexDecl)) capture_vertex_streams(dev, ds, d, decl);
     for (int s = 0; s < 2; ++s) {
         const uint32_t gnm = s ? 1 : 2;
         for (int i = 0; i < 16; ++i) {
@@ -401,6 +408,161 @@ ng::Draw* capture(uint64_t dev,uint32_t engine_prim,uint64_t caller=0,bool captu
     for (int i = 0; i < 5; ++i) std::memcpy(d->color[i], reinterpret_cast<const void*>(dev + kColorTarget0 + 0x2C * i), 44);
     std::memcpy(d->depth, reinterpret_cast<const void*>(dev + 0x26B0), 52);
     return d;
+}
+
+// The draw a device context's setters describe, kept per context and updated in place by each draw
+// call: only what changed since the context's last draw is captured and resolved again (renderer
+// step 2, draws recorded from the context's state). A result that came from the resource registry or
+// the renderer's native tables is reused only while neither has changed (`gen`).
+std::atomic<uint64_t> g_live_fresh{0}, g_live_vertices{0}, g_live_textures{0}, g_live_slots{0}, g_live_shaders{0}, g_live_unready{0};  // (statistics)
+struct LiveDraw {
+    ng::Draw d;
+    uint64_t gen = 0;
+    unsigned dirty = ng::kMaterialAll;  // the parts resolve_material has to redo at the push
+    // the vertex streams' inputs: the declaration (its words) and each stream it reads
+    bool vertices = false;
+    uint64_t decl = 0;
+    uint32_t decl_words[(0x14 + 8 * 16) / 4] = {};
+    uint32_t streams = 0;
+    struct Stream { uint32_t handle, offset, count, cached_handle, cached_offset; int32_t raw; } stream[32] = {};
+    // the textures' and samplers' sources, the shaders, the fixed-function state's inputs
+    uint64_t tex_src[ng::kStages][16] = {}, smp_src[ng::kStages][16] = {};
+    const uint8_t *vs = nullptr, *ps = nullptr;
+    bool state = false;
+    uint32_t state_in[6] = {};
+    ng::Draw::Kind kind = ng::Draw::Auto;
+    ng::Draw::Res ires{};
+};
+inline bool same_res(const ng::Draw::Res& a, const ng::Draw::Res& b) {
+    return a.id == b.id && a.base == b.base && a.size == b.size && a.object == b.object;
+}
+ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller) {
+    t_capture_dev = dev;
+    DevState* ds = dev_state(dev);
+    if (!ds->live) ds->live = new LiveDraw, ds->live->d.live = true;
+    LiveDraw& L = *ds->live;
+    ng::Draw* d = &L.d;
+    // what each call sets
+    d->kind = ng::Draw::Auto, d->index32 = 0, d->clear_flags = 0, d->pass = 0, d->seq = 0, d->frame = 0;
+    d->count = 0, d->instances = 1, d->index_addr = 0, d->ires = {};
+    d->caller = caller ? caller - g_base : 0;
+    d->prim = uint8_t(eb<uint32_t>(0x15D13C0 + uint64_t(engine_prim) * 4));
+    d->vs = reinterpret_cast<const uint8_t*>(field<uint64_t>(dev, kVsShader));
+    d->ps = reinterpret_cast<const uint8_t*>(field<uint64_t>(dev, kPsShader));
+    const uint64_t ctx = field<uint64_t>(dev, 0x50);
+    d->order = ctx ? field<uint64_t>(ctx, 0x10) : 0;
+    CueState* cs = ctx ? cue_state(ctx + 0xC0, false) : nullptr;
+    const uint64_t gen = (resreg::g_registry ? resreg::g_registry->generation() : 0) + ng::material_generation();
+    const bool fresh = gen != L.gen;
+    L.gen = gen;
+    if (fresh) L.dirty = ng::kMaterialAll, ++g_live_fresh;
+    {
+        auto gate = ng::texture_leases().capture();
+        // vertex streams
+        const uint64_t decl = field<uint64_t>(dev, kVertexDecl);
+        bool same = !fresh && L.vertices && decl == L.decl;
+        if (same && decl) same = std::memcmp(L.decl_words, reinterpret_cast<const void*>(decl), sizeof L.decl_words) == 0;
+        if (same)
+            for (uint32_t m = L.streams; m && same; m &= m - 1) {
+                const uint32_t k = __builtin_ctz(m);
+                const LiveDraw::Stream& st = L.stream[k];
+                same = st.handle == field<uint32_t>(dev, 0x1D78 + 4 * k) && st.offset == field<uint32_t>(dev, 0x1DF8 + 4 * k) &&
+                       st.count == ds->vb_count[k] && st.cached_handle == ds->vb_handle[k] &&
+                       st.cached_offset == ds->vb_offset[k] && st.raw == ds->vb_raw_count[k];
+            }
+        if (!same) {
+            std::memset(d->vb, 0, sizeof d->vb);
+            for (auto& r : d->vres) r = {};
+            d->num_vb = 0, d->vb_sig = 0;
+            L.decl = decl, L.streams = 0;
+            if (decl) {
+                std::memcpy(L.decl_words, reinterpret_cast<const void*>(decl), sizeof L.decl_words);
+                L.streams = capture_vertex_streams(dev, ds, d, decl);
+                for (uint32_t m = L.streams; m; m &= m - 1) {
+                    const uint32_t k = __builtin_ctz(m);
+                    L.stream[k] = {field<uint32_t>(dev, 0x1D78 + 4 * k), field<uint32_t>(dev, 0x1DF8 + 4 * k), ds->vb_count[k],
+                                   ds->vb_handle[k], ds->vb_offset[k], ds->vb_raw_count[k]};
+                }
+            }
+            L.vertices = true;
+            L.dirty |= ng::kMaterialVertices;
+        }
+        // textures and samplers
+        for (int s = 0; s < 2; ++s) {
+            const uint32_t gnm = s ? 1 : 2;
+            for (int i = 0; i < 16; ++i) {
+                const uint16_t bit = uint16_t(1u << i);
+                const uint64_t t = field<uint64_t>(dev, 0x1E78 + gnm * 0x80 + i * 8);
+                if (t >= 0x10000) {
+                    if (fresh || L.tex_src[s][i] != t || !(d->tex_mask[s] & bit) ||
+                        std::memcmp(d->tex[s][i], reinterpret_cast<const void*>(t), 32) != 0) {
+                        const auto before = resreg::g_on ? resreg::get(t) : 0;
+                        std::memcpy(d->tex[s][i], reinterpret_cast<const void*>(t), 32);
+                        const auto after = resreg::g_on ? resreg::get(t) : 0;
+                        // Do not relabel captured words with a different generation.
+                        // A concurrent transition must not turn into an unregistered read.
+                        if (before == after) d->tex_mask[s] |= bit, d->tex_res[s][i] = after, d->tex_obj[s][i] = t;
+                        else d->tex_mask[s] &= uint16_t(~bit), d->tex_res[s][i] = 0, d->tex_obj[s][i] = 0;
+                        L.tex_src[s][i] = t;
+                        if (!(L.dirty & ng::kMaterialTextures)) ++g_live_slots;
+                        L.dirty |= ng::kMaterialTextures;
+                    }
+                } else if (L.tex_src[s][i] != t || (d->tex_mask[s] & bit)) {
+                    d->tex_mask[s] &= uint16_t(~bit), d->tex_res[s][i] = 0, d->tex_obj[s][i] = 0;
+                    L.tex_src[s][i] = t;
+                    L.dirty |= ng::kMaterialTextures;
+                }
+                const uint64_t p = field<uint64_t>(dev, (s ? 0x2278 : 0x22F8) + i * 8);
+                if (p >= 0x10000) {
+                    if (L.smp_src[s][i] != p || !(d->smp_mask[s] & bit) ||
+                        std::memcmp(d->smp[s][i], reinterpret_cast<const void*>(p), 16) != 0) {
+                        std::memcpy(d->smp[s][i], reinterpret_cast<const void*>(p), 16);
+                        d->smp_mask[s] |= bit;
+                        L.smp_src[s][i] = p;
+                    }
+                } else {
+                    d->smp_mask[s] &= uint16_t(~bit);
+                    L.smp_src[s][i] = p;
+                }
+                d->cb[s][i] = cs ? cs->cb[s][i] : ds->cb[s][i];
+            }
+        }
+    }
+    if (d->vs != L.vs || d->ps != L.ps) {
+        if (!(L.dirty & ng::kMaterialTextures)) ++g_live_shaders;
+        L.vs = d->vs, L.ps = d->ps, L.dirty |= ng::kMaterialTextures;
+    }
+    // the fixed-function state (see capture)
+    const uint32_t in[6] = {d->prim, field<uint32_t>(dev, 0x25D4), field<uint32_t>(dev, 0x25D8),
+                            eb<uint32_t>(0x15D16E0 + uint64_t(field<uint32_t>(dev, kBlendIndex)) * 0x24),
+                            field<uint32_t>(dev, 0x25DC), field<uint32_t>(dev, 0x25E0)};
+    if (!L.state || std::memcmp(in, L.state_in, sizeof in) != 0) {
+        d->state = ng::render_state(uint8_t(in[0]), in[1], in[2], in[3], in[4], in[5]);
+        std::memcpy(L.state_in, in, sizeof in);
+        L.state = true;
+    }
+    d->stencil_ref = field<uint32_t>(dev, 0x25E4);
+    const uint64_t rast = 0x15D2424 + uint64_t(field<uint32_t>(dev, kRasterIndex)) * 0xC;
+    d->poly_offset = eb<float>(rast) * 2.0f;
+    d->poly_scale = eb<float>(rast + 4) * eb<float>(0x165FE78);
+    for (int i = 0; i < 4; ++i) d->vp[i] = field<int32_t>(dev, 0x2578 + 4 * i);
+    d->znear = field<float>(dev, 0x2588), d->zfar = field<float>(dev, 0x258C), d->zk = eb<float>(0x165FEA0);
+    for (int i = 0; i < 5; ++i) std::memcpy(d->color[i], reinterpret_cast<const void*>(dev + kColorTarget0 + 0x2C * i), 44);
+    std::memcpy(d->depth, reinterpret_cast<const void*>(dev + 0x26B0), 52);
+    return d;
+}
+// The material of a live draw: only the parts whose inputs changed since its last push.
+void resolve_live(ng::Draw* d) {
+    LiveDraw& L = *dev_state(t_capture_dev)->live;  // (the device the draw was captured from)
+    unsigned parts = L.dirty;
+    if (parts & ng::kMaterialVertices) ++g_live_vertices;
+    if (!(parts & ng::kMaterialTextures) &&
+        (!d->material_ready || d->native_tex_ready[0] != d->active_tex_mask[0] || d->native_tex_ready[1] != d->active_tex_mask[1]))
+        parts |= ng::kMaterialTextures, ++g_live_unready;
+    if (d->kind != L.kind || (d->kind == ng::Draw::Indexed && !same_res(d->ires, L.ires))) parts |= ng::kMaterialIndex;
+    if (parts & ng::kMaterialTextures) ++g_live_textures;
+    ng::resolve_material(d, parts);
+    L.dirty = 0, L.kind = d->kind, L.ires = d->ires;
 }
 
 std::mutex g_free_m;
@@ -457,6 +619,7 @@ void release_draws(std::vector<ng::Draw*>& ds) {
     ds.clear();
 }
 void release_draw(ng::Draw* d) {
+    if (d->live) return;  // (a context's own)
     if (t_draw_cache.size() < 256 && d->inline_vertices.capacity() <= 65536) {
         t_draw_cache.push_back(d);
         return;
@@ -466,7 +629,8 @@ void release_draw(ng::Draw* d) {
 }
 
 void push(ng::Draw* d) {
-    ng::resolve_material(d);
+    if (d->live) resolve_live(d);
+    else ng::resolve_material(d);
     if (nd_push(t_capture_dev, d)) return;
     release_draw(d);
 }
@@ -479,7 +643,7 @@ void push(ng::Draw* d) {
 // without a console draw trampoline or thread-local instance override.
 void capture_indexed(uint64_t dev,uint32_t prim,int32_t first,uint32_t count,uint32_t instances,uint64_t caller){
     if (field<uint8_t>(dev, 0x26)) {
-        ng::Draw* d = nr::capture(dev,prim,caller);
+        ng::Draw* d = nr::capture_live(dev,prim,caller);
         d->kind = ng::Draw::Indexed;
         {
         const uint64_t ib = field<uint64_t>(dev, 0x1D70);
@@ -505,14 +669,14 @@ void capture_indexed(uint64_t dev,uint32_t prim,int32_t first,uint32_t count,uin
 }
 void r_draw(uint64_t dev, uint32_t prim, uint32_t count, uint32_t instances, uint64_t caller) {
     if (field<uint8_t>(dev, 0x26)) {
-        ng::Draw* d = nr::capture(dev, prim, caller);
+        ng::Draw* d = nr::capture_live(dev, prim, caller);
         d->kind = ng::Draw::Auto;
         d->count = count, d->instances = instances;
         nr::push(d);
     }
 }
 void r_draw_quads(uint64_t dev, uint32_t prim, uint64_t first, int32_t prims, uint64_t caller) {
-    ng::Draw* d = nr::capture(dev, prim, caller);
+    ng::Draw* d = nr::capture_live(dev, prim, caller);
     d->kind = ng::Draw::Indexed;
     d->index_addr = field<uint64_t>(field<uint64_t>(dev, 0), 0) + (first & 0xFFFFFFFF) * 2;
     d->count = nr::vertex_count(prim, uint32_t(prims));
@@ -1706,6 +1870,12 @@ void add(int c, ng::Draw* d) {
         nr::release_draw(d);
         return;
     }
+    if (d->live) {  // (waits for recording: a copy, the context's draw changes with its next call)
+        ng::Draw* c = nr::alloc_draw();
+        *c = *d;
+        c->live = false;
+        d = c;
+    }
     l->pending.push_back(d);
 }
 // 0x7E05C0 compute_copy(D, source RT, sx, sy, w, h, destination RT, dx, dy): the engine's copy of
@@ -2761,6 +2931,11 @@ void native_gfx_flip(void* addr, uint32_t width, uint32_t height) {
                     log("nd: engine draw calls %.0f per frame, %.2f ms per frame capturing them (%.0f ns each); segments recorded at target bindings %.2f ms per frame, lists ended %.2f ms per frame",
                         double(calls) / frames, double(ns) / 1e6 / frames, calls ? double(ns) / double(calls) : 0.0,
                         double(nd::g_segment_ns.exchange(0)) / 1e6 / frames, double(nd::g_close_ns.exchange(0)) / 1e6 / frames);
+                    if (calls)
+                        log("nd: draws from the contexts' live state: %.1f%% after a resource change, %.1f%% with new vertex streams, %.1f%% resolving textures again (%.1f%% a slot changed, %.1f%% the shaders, %.1f%% a texture not native)",
+                            100.0 * double(nr::g_live_fresh.exchange(0)) / double(calls), 100.0 * double(nr::g_live_vertices.exchange(0)) / double(calls),
+                            100.0 * double(nr::g_live_textures.exchange(0)) / double(calls), 100.0 * double(nr::g_live_slots.exchange(0)) / double(calls),
+                            100.0 * double(nr::g_live_shaders.exchange(0)) / double(calls), 100.0 * double(nr::g_live_unready.exchange(0)) / double(calls));
                 }
                 log("nd: texture updates announced at their source: %llu glyph cache uploads, %llu tiled surfaces",
                     (unsigned long long)resev::g_glyph_uploads.exchange(0), (unsigned long long)resev::g_tiled.exchange(0));

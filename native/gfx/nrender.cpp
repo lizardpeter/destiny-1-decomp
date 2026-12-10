@@ -1023,6 +1023,7 @@ struct Renderer {
         std::shared_ptr<const std::vector<uint8_t>> cpu;      // index buffers: the bytes, for draws that need them on the CPU
     };
     std::shared_mutex nbuf_mu;  // the table; taken after m when both are needed
+    std::atomic<uint64_t> nbuf_gen{1};  // bumped whenever a buffer's native allocation appears, changes or goes
     std::unordered_map<uint64_t, NativeBuffer> nbuf;  // key: engine buffer object
     std::deque<std::pair<uint64_t, uint32_t>> nbuf_q;  // (object, id) to upload [ntex_qm]
     std::atomic<uint64_t> nbuf_events{0}, nbuf_moves{0}, nbuf_uploads{0}, nbuf_bytes{0}, nbuf_retired{0},
@@ -1031,7 +1032,7 @@ struct Renderer {
     bool native_buffer_upload(uint64_t obj, uint32_t id, bool into_current = false);  // [m]
     bool native_buffer(const Draw::Res& r, Draw::NativeGeometry& out);
     void native_buffer_sweep();
-    void resolve_material(Draw* d);
+    void resolve_material(Draw* d, unsigned parts = kMaterialAll);
     void load_shader(const LoadJob& j);
     void prefetch(const LoadJob& j) {
         if (!load_on) return;
@@ -6289,31 +6290,32 @@ bool Renderer::native_texture_view(uint64_t obj, uint64_t res, const uint32_t* t
 // Engine thread, at capture: everything about the draw's material that does not depend on render
 // targets bound later. Unregistered textures (render targets, CPU-written dynamic textures) are left
 // to the recording pass, which knows the targets.
-void Renderer::resolve_material(Draw* d) {
+void Renderer::resolve_material(Draw* d, unsigned parts) {
     if (d->kind != Draw::Indexed && d->kind != Draw::Auto) return;
-    d->shader_res[0] = d->vs && opt.res_current ? opt.res_current(uint64_t(d->vs)) : 0;
-    d->shader_res[1] = d->ps && opt.res_current ? opt.res_current(uint64_t(d->ps)) : 0;
-    d->active_tex_mask[0] = d->tex_mask[0] & shader_slots(shader_tex_mask64(d->vs, true, d->shader_res[0]));
-    d->active_tex_mask[1] = d->tex_mask[1] & shader_slots(shader_tex_mask64(d->ps, false, d->shader_res[1]));
-    d->native_tex_ready[0] = d->native_tex_ready[1] = 0;
-    d->tex_filter_mask[0] = d->tex_filter_mask[1] = 0;
-    for (int s = 0; s < 2; ++s)
-        for (uint32_t m = d->active_tex_mask[s]; m; m &= m - 1) {
-            const uint32_t i = __builtin_ctz(m);
-            if (!d->tex_res[s][i]) continue;
-            const uint32_t* t = d->tex[s][i];
-            ViewHandle vh;
-            if (!native_texture_view(d->tex_obj[s][i], d->tex_res[s][i], t, slot_dim(t), vh)) continue;
-            const uint16_t bit = uint16_t(1u << i);
-            d->native_tex_ready[s] |= bit;
-            d->tex_view[s][i] = vh.id;
-            d->tex_dk[s][i] = uint8_t((vh.dim & 3) | ((vh.kind & 3) << 2));
-            if (vh.filterable) d->tex_filter_mask[s] |= bit;
-        }
-    d->material_ready = true;
+    if (parts & kMaterialTextures) {
+        d->shader_res[0] = d->vs && opt.res_current ? opt.res_current(uint64_t(d->vs)) : 0;
+        d->shader_res[1] = d->ps && opt.res_current ? opt.res_current(uint64_t(d->ps)) : 0;
+        d->active_tex_mask[0] = d->tex_mask[0] & shader_slots(shader_tex_mask64(d->vs, true, d->shader_res[0]));
+        d->active_tex_mask[1] = d->tex_mask[1] & shader_slots(shader_tex_mask64(d->ps, false, d->shader_res[1]));
+        d->native_tex_ready[0] = d->native_tex_ready[1] = 0;
+        d->tex_filter_mask[0] = d->tex_filter_mask[1] = 0;
+        for (int s = 0; s < 2; ++s)
+            for (uint32_t m = d->active_tex_mask[s]; m; m &= m - 1) {
+                const uint32_t i = __builtin_ctz(m);
+                if (!d->tex_res[s][i]) continue;
+                const uint32_t* t = d->tex[s][i];
+                ViewHandle vh;
+                if (!native_texture_view(d->tex_obj[s][i], d->tex_res[s][i], t, slot_dim(t), vh)) continue;
+                const uint16_t bit = uint16_t(1u << i);
+                d->native_tex_ready[s] |= bit;
+                d->tex_view[s][i] = vh.id;
+                d->tex_dk[s][i] = uint8_t((vh.dim & 3) | ((vh.kind & 3) << 2));
+                if (vh.filterable) d->tex_filter_mask[s] |= bit;
+            }
+        d->material_ready = true;
+    }
     // Engine vertex and index buffers already prepared on the GPU: bind them directly. Buffers not
     // prepared yet are uploaded by the pre-pass of the list that records them.
-    d->native_geo_mask = d->geo_captured = 0;
     auto take = [&](unsigned slot, const Draw::Res& r) {
         if (Draw::NativeGeometry g; native_buffer(r, g)) {
             d->native_geo[slot] = g;
@@ -6321,9 +6323,15 @@ void Renderer::resolve_material(Draw* d) {
             d->geo_captured |= 1u << slot;
         }
     };
-    if (d->kind == Draw::Indexed) take(16, d->ires);
-    if (d->inline_vertices.empty())
-        for (unsigned slot = 0; slot < 16; ++slot) take(slot, d->vres[slot]);
+    if (parts & kMaterialIndex) {
+        d->native_geo_mask &= 0xFFFFu, d->geo_captured &= 0xFFFFu;
+        if (d->kind == Draw::Indexed) take(16, d->ires);
+    }
+    if (parts & kMaterialVertices) {
+        d->native_geo_mask &= 1u << 16, d->geo_captured &= 1u << 16;
+        if (d->inline_vertices.empty())
+            for (unsigned slot = 0; slot < 16; ++slot) take(slot, d->vres[slot]);
+    }
 }
 
 // An engine buffer was bound or moved. A bind of a new resource copies the bytes it describes
@@ -6350,6 +6358,7 @@ void Renderer::native_buffer_event(uint64_t obj, uint64_t res, uint64_t base, ui
         if (e.id == id && e.size == size) return;  // (another thread got there first)
         if (e.block >= 0) geo_free_later(e.block, e.off, e.size), ++nbuf_retired;
         e = NativeBuffer{id, size, -1, 0, bytes, index ? bytes : nullptr};
+        nbuf_gen.fetch_add(1, std::memory_order_release);
     }
     {
         std::lock_guard lk(ntex_qm);
@@ -6408,6 +6417,7 @@ bool Renderer::native_buffer_upload(uint64_t obj, uint32_t id, bool into_current
         const auto it = nbuf.find(obj);
         if (it != nbuf.end() && it->second.id == id && it->second.block < 0) {
             it->second.block = block, it->second.off = off, it->second.pending.reset();
+            nbuf_gen.fetch_add(1, std::memory_order_release);
             published = true;
         }
     }
@@ -6441,6 +6451,7 @@ void Renderer::native_buffer_sweep() {
         if (it->second.block >= 0) geo_free_later(it->second.block, it->second.off, it->second.size);
         ++nbuf_retired;
         it = nbuf.erase(it);
+        nbuf_gen.fetch_add(1, std::memory_order_release);
     }
 }
 
@@ -7701,8 +7712,14 @@ void apply_memory_writes(Draw* const* items, size_t count) {
 void native_texture_event(uint64_t obj, uint64_t res, bool moved) {
     if (g) g->native_texture_event(obj, res, moved);
 }
-void resolve_material(Draw* d) {
-    if (g && d) g->resolve_material(d);
+void resolve_material(Draw* d, unsigned parts) {
+    if (g && d) g->resolve_material(d, parts);
+}
+uint64_t material_generation() {
+    // (each counter only grows, so the sum changes whenever one of them does)
+    return g ? g->ntex_gen.load(std::memory_order_acquire) + g->shader_mask_epoch.load(std::memory_order_acquire) +
+                   g->nbuf_gen.load(std::memory_order_acquire)
+             : 0;
 }
 
 void prefetch_shader_pair(const uint8_t* vs_obj, const uint8_t* ps_obj) {

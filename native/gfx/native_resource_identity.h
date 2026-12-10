@@ -28,6 +28,9 @@ class ResourceRegistry {
     std::unique_ptr<std::atomic<uint64_t>[]> pools_=std::make_unique<std::atomic<uint64_t>[]>(16384);
     std::mutex mutex_;
     uint32_t next_id_=0;
+    // Bumped by every change a lookup could see (a published identity, a pool retirement):
+    // a result derived from lookups stays valid while it is unchanged.
+    std::atomic<uint64_t> generation_{1};
     static size_t home(uint64_t key) { return size_t((key*0x9E3779B97F4A7C15ull)>>(64-Bits)); }
     uint64_t epoch(uint32_t handle) const {
         return handle==UINT32_MAX?0:pools_[handle_pool(handle)].load();
@@ -38,6 +41,7 @@ class ResourceRegistry {
         return (e&1)||s.pool_epoch.load()!=e;
     }
 public:
+    uint64_t generation() const { return generation_.load(std::memory_order_acquire); }
     struct Snapshot { uint64_t identity=0; uint32_t handle=UINT32_MAX; uint64_t pool_epoch=0; };
     bool current(const Snapshot& s) const {
         const auto e=epoch(s.handle);
@@ -49,13 +53,14 @@ public:
         const auto e=pools_[pool].load();
         if(e&1)return false;
         pools_[pool].store(e+1);
+        generation_.fetch_add(1,std::memory_order_release);
         return true;
     }
     void end_pool_retire(uint32_t pool) {
         if(pool>=16384)return;
         std::lock_guard lock(mutex_);
         const auto e=pools_[pool].load();
-        if(e&1)pools_[pool].store(e+1);
+        if(e&1)pools_[pool].store(e+1),generation_.fetch_add(1,std::memory_order_release);
     }
     Snapshot get(uint64_t key) const {
         if(!key)return {};
@@ -114,6 +119,7 @@ public:
         s.pool_epoch.store(e);
         s.identity.store(id);
         s.sequence.fetch_add(1);
+        generation_.fetch_add(1,std::memory_order_release);
         if(published)*published=id;
         return true;
     }

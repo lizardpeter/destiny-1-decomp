@@ -113,6 +113,9 @@ struct Draw {
     float clear_depth = 1;
     uint8_t clear_stencil = 0;
     std::vector<uint8_t> inline_vertices;  // draw from an inline vertex buffer: V# bases are offsets into it
+    // A context's live draw: the state its setters left, updated in place by each draw call and
+    // recorded at the call; never queued or released (a queued draw is a copy).
+    bool live = false;
 };
 
 // A window to present to (native handles; see vk::create_surface).
@@ -174,7 +177,13 @@ void submit_recorded(const std::vector<uint32_t>& handles);
 void native_texture_event(uint64_t obj, uint64_t res, bool moved);
 // Called on the engine thread that captured the draw: resolves the draw's shader identities, the texture
 // slots its shaders read and the native views of its engine textures, so recording does not repeat it.
-void resolve_material(Draw* d);
+// `parts` limits it to what changed since the draw's last resolution (a context's live draw):
+// shader identities and textures, the vertex streams' buffers, the index buffer.
+enum : unsigned { kMaterialTextures = 1, kMaterialVertices = 2, kMaterialIndex = 4, kMaterialAll = 7 };
+void resolve_material(Draw* d, unsigned parts = kMaterialAll);
+// Changes whenever a result resolve_material produced may have changed (a texture's image or
+// mips, a shader's published texture slots, a buffer's native allocation).
+uint64_t material_generation();
 void native_buffer_event(uint64_t obj, uint64_t res, uint64_t base, uint64_t size, bool index);
 // Exact native geometry source ownership, called under the resource capture gate.
 void prefetch_shader(const uint8_t* obj, bool is_vs, uint64_t res = 0, uint64_t tag = 0);
