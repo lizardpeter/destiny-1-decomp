@@ -15,6 +15,8 @@ analysis/ps4-0133/investment/items.tsv; docs/investment.md, "Item definitions"):
                             +0x18 i8 equipment slot row (-1: not equippable), +0x14 i32 exclusive group (0 none)
     required_flags          the equip block's +0x00 list of requirement lists, each element {u32, u32 unlock flag}:
                             the flags, comma-separated in order
+    requirements            the same lists as unlock expressions (0028ea60 wants every one to hold, each through
+                            0028e590): expressions separated by ";", instructions by ",", each opcode:operand
     class                   titan, hunter or warlock when a required flag is one of that class's (CLASS_FLAGS)
     stats                   relative offset at +0x50 (read by 0026fa00): {u8 stat, 3 bytes, i32 value} as stat:value
     pattern base gear       the arrangement (relative offset at +0x60): +0x60 i16 weapon sandbox pattern (-1 none), +0x00 list
@@ -43,7 +45,7 @@ DEFINITION_CLASS = 0x80801806
 # checks every class this gives against the class Bungie's manifest gives the same item hash).
 CLASS_FLAGS = {"hunter": range(2488, 2494), "titan": range(2510, 2516), "warlock": range(2517, 2523)}
 COLUMNS = ["index", "hash", "definition", "slot", "level", "tier", "equipment_row", "exclusive", "required_flags",
-           "class", "stats", "pattern", "base", "gear", "talent_grid"]
+           "class", "stats", "pattern", "base", "gear", "talent_grid", "requirements"]
 
 
 def tag_array(data, at):
@@ -65,11 +67,17 @@ def item_map(data):
             for i in range(count)]
 
 
+def expression(data, at):
+    """The unlock expression in the TagArray at `at`: [(i8 opcode, i32 operand)] (8-byte instructions, operand at +4)."""
+    n, start = tag_array(data, at)
+    return [struct.unpack_from("<b3xi", data, start + 8 * k) for k in range(n)]
+
+
 def definition(data):
     """The columns of one item definition tag (as a dict, cells as strings)."""
     slot, level, tier = data[0x88], data[0x89], data[0x8a]
     row = {"slot": slot, "level": level, "tier": tier, "equipment_row": "", "exclusive": "", "required_flags": "",
-           "class": "", "stats": "", "pattern": "", "base": "", "gear": "", "talent_grid": ""}
+           "class": "", "stats": "", "pattern": "", "base": "", "gear": "", "talent_grid": "", "requirements": ""}
     equip = relative(data, 0x18)
     if equip is not None:
         row["equipment_row"] = struct.unpack_from("<b", data, equip + 0x18)[0]
@@ -80,6 +88,8 @@ def definition(data):
             n, inner = tag_array(data, at + 16 * g)
             flags += [struct.unpack_from("<I", data, inner + 8 * k + 4)[0] for k in range(n)]
         row["required_flags"] = ",".join(map(str, flags))
+        row["requirements"] = ";".join(
+            ",".join(f"{op}:{operand}" for op, operand in expression(data, at + 16 * g)) for g in range(groups))
         classes = {c for c, r in CLASS_FLAGS.items() for f in flags if f in r}
         if len(classes) > 1:
             raise ValueError(f"item requires flags of several classes: {sorted(classes)}")

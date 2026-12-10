@@ -2351,9 +2351,14 @@ static void trace_character_numbers() {
     const int stat = reinterpret_cast<D1_SYSV int8_t (*)()>(b + 0x282280)();
     if (!character || !context || stat == -1) return;
     int32_t excluded[6] = {};
-    const int total = reinterpret_cast<D1_SYSV int (*)(void*, void*, void*, void*, void*, uint8_t, char, void*, void*)>(b + 0x2661E0)(
-        context + 4, character + 8, character + 0x2B80, context + 0x4804, resolver, 0, char(stat), character + 0x6FD0, excluded);
-    log("level: the client's own Light over the equipment: %d", total);
+    const auto total_of = [&](int row) {
+        return reinterpret_cast<D1_SYSV int (*)(void*, void*, void*, void*, void*, uint8_t, char, void*, void*)>(b + 0x2661E0)(
+            context + 4, character + 8, character + 0x2B80, context + 0x4804, resolver, 0, char(row), character + 0x6FD0, excluded);
+    };
+    log("level: the client's own Light over the equipment: %d", total_of(stat));
+    // stat table rows 5 to 7 the same way: Intellect, Discipline, Strength
+    const int intellect = total_of(5), discipline = total_of(6), strength = total_of(7);
+    log("level: the client's own Intellect %d, Discipline %d, Strength %d over the equipment", intellect, discipline, strength);
 }
 
 static D1_SYSV void state_step_hook(void* sm) {

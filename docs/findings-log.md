@@ -2101,3 +2101,17 @@ Details: [backend-accounts.md](backend-accounts.md).
   .../16/180 -> 3`. Reproduces without the perk lists; the evidence went to the session working on the sensors.
   `D1_TRACE_ROWTYPES=1` (new) logs each type the update decoder is asked for: the walker decodes 17 row types
   with a descriptor, the lifetime type among them, then a row whose type handle is 0.
+- **Stat rolls (2026-12-10).** `talent_grids.tsv` now carries each variant's stat entries and level bonus, and
+  the backend computes an instance's stats the way `0026fa00` does (`item_stats.rs`). Intellect, Discipline and
+  Strength are split over the armour slots by weights in the stat's curves (9 : 8 : 12 : 11 : 5 : 5 : 10 of
+  516 at level 60). The roll bytes sent are the ones that give Bungie.net's numbers: all 21 such items of the
+  saved account match exactly.
+- **Equipped items that the client refused.** The artifact, emblem and emote failed the can-equip check: the
+  artifact slot's unlock (4998) and the items' own requirement flags (2120, 3263) were false. The import now
+  sets the flags an equipped item's slot and requirement expressions name (`items.tsv` has the expressions as
+  `requirements`; the slot list is root `+0x1b8`). Seen in the game: all 17 items pass, and the client's own
+  totals are Intellect 213, Discipline 314, Strength 198 for the Hunter, as on Bungie.net (the Warlock's were
+  79 / 286 / 222 against 79 / 323 / 303 before, short by exactly her artifact).
+- **The definitions manager's vtable** is at `0190cf40`; a slot's function names the list it reads by the
+  root offset (e.g. `+0x100` reads root `+0x1b8`, `+0x290` to `+0x2a0` read `+0x528`).
+

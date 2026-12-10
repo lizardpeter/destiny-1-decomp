@@ -374,7 +374,7 @@ in packages `0131` and `0132`) hold:
 |---|---|---|
 | `+0x78` | u32 item hash (the map row's) | |
 | `+0x88`, `+0x89`, `+0x8a` | u8 item slot code, required level, tier | can-equip check `00269a50` (slot) |
-| `+0x18` (relative) | equip block: `+0x00` list of requirement lists (`{u32, u32 unlock flag}`), `+0x14` i32 exclusive group (exotics share one), `+0x18` i8 equipment slot row | `00269a50` |
+| `+0x18` (relative) | equip block: `+0x00` list of requirement lists (unlock expressions, 8-byte instructions `{i8 opcode, i32 operand at +4}`; all must hold), `+0x14` i32 exclusive group (exotics share one), `+0x18` i8 equipment slot row | `00269a50` |
 | `+0x50` (relative) | stats: list of `{u8 stat, 3 bytes, i32 value}` | item stat value `0026fa00` |
 | `+0x58` (relative) | i16 talent grid: a row of the talent grid list (`talent_grids.tsv`) | an instance carries it at instance data `+0x20` (`00283da0`) |
 | `+0x60` (relative) | arrangement: `+0x00` list of `{i8 key, u8, i16 gear}` (key -1: the base gear), `+0x20` the gear parts, `+0x60` i16 weapon sandbox pattern (-1 none) | |
@@ -408,7 +408,7 @@ and `0133`) hold the nodes as a TagArray at `+0x10`, 0x40 bytes each:
 | node offset | what |
 |---|---|
 | `+0x00` | u32 node hash |
-| `+0x18` | TagArray of steps, 0x90 bytes each; a step's first i32 is its variant count (variants 0x58 bytes each, with the i16 level bonus at variant `+0x48`) |
+| `+0x18` | TagArray of steps, 0x90 bytes each; a step starts with the TagArray of its variants, 0x58 bytes each: stat entries (TagArray at variant `+0x10`, 0x10 bytes `{i32 fixed value, f32 minimum weight, f32 maximum weight, i8 stat table row, i8 roll byte index}`) and the i16 level bonus at variant `+0x48` |
 | `+0x28` (relative) | i8 roll byte index (-1: none) |
 | `+0x30` (relative) | unlock expression |
 | `+0x38` | u32 hash (`811c9dc5` none) |
@@ -424,7 +424,8 @@ An instance (inventory item member 5, at item `+0x38`) carries the grid row at `
   is -1);
 - `00286ce0` scales a grid stat between its minimum and maximum by `roll byte / 255`.
 
-`tools/packages/talent_grids.py` writes every grid's nodes (steps, roll byte index, flags, variants per step) to
+`tools/packages/talent_grids.py` writes every grid's nodes (steps, roll byte index, flags, variants per step)
+and what each variant gives (level bonus and stat entries) to
 `analysis/ps4-0133/investment/talent_grids.tsv`, and `item_table.py` writes each item's grid row. The tools
 workflow regenerates both from the real packages and requires them byte-identical. 5,015 items name the grid
 whose hash Bungie's manifest gives the same item; for 67 more the manifest lists none.
@@ -445,6 +446,58 @@ Checked in the game with `D1_TRACE_LEVEL=1`, which logs each item's `0026fa00` r
 Light the client totals over the equipment the way `00265c50` does (`equipment_stat_total` with the Light
 stat): the imported Hunter's nine weapons and armour pieces each give 400, two of them from level 50 with
 quality 100, and the total is 400, the Light Bungie.net reports for her.
+
+## An item's other stats, and its rolls
+
+The same function gives every stat of an instance (`backend/src/item_stats.rs` is its Rust form):
+
+- The grid iterator (`00282790`) visits the nodes whose byte is not 0. A node that advances step by step (no
+  roll pointer, or fewer than two steps) gives every activated step; a random pick gives only the picked one.
+  The variant is `00284240`: for a node with one step and a roll byte, `roll byte % variants`; otherwise the
+  last variant of the node's first step.
+- Each stat entry of the visited variants that names the stat adds one term (`00281a20`), with the weight
+  `minimum + (maximum - minimum) * roll byte / 255` when the entry names a roll byte, else the minimum.
+- The definition's own stats (`+0x50`) each add a term with weight 1.
+- A term is `int(fixed * weight)` when the entry has a fixed value. Otherwise it is `int(curve * share *
+  weight)`: the stat's curve as above, and for a stat whose table row has its byte `+4` set, the share of the
+  item's equipment slot. The shares are the third list of the stat's curves (`+0x20`, 4 bytes `{u8, i8
+  equipment slot row, i16 weight}`): the slot's weight over the sum of all of them. Every term is cut to a
+  whole number on its own.
+
+Intellect, Discipline and Strength (stat rows 5 to 7) reach 516 from level 54 on and are split 9 : 8 : 12 : 11
+: 5 : 5 : 10 over helmet, gauntlets, chest, legs, class item, ghost and artifact. A level 60 gauntlet whose
+grid gives Discipline between 0.5 and 1 of its share therefore shows `int(516 * 8 / 60 * weight)`, 34 to 68.
+
+**Rolls.** Bungie.net reports an instance's stats but not its roll bytes. `item_stats::solve` takes, for each
+roll byte a visited stat entry reads, the byte (among those that give the nodes their reported variants) for
+which the client's own value is the reported one. All 21 armour pieces, ghosts, class items and artifacts of
+the saved account reproduce their reported Intellect, Discipline and Strength exactly, and every weapon and
+armour piece its attack or defense. A weapon's other stats (impact, range, ...) on Bungie.net come through a
+display table and are not compared; no weapon stat of the saved account reads a roll byte.
+
+Checked in the game the same way (`D1_TRACE_LEVEL=1` also logs the client's own Intellect, Discipline and
+Strength over the equipment): the Hunter's totals are 213, 314 and 198 and the Warlock's 79, 323 and 303, the
+numbers Bungie.net reports for them.
+
+## Equipment slots and what an item needs to be equipped
+
+The equipment slot list is root `+0x1b8` (tag `80a5e231`, definitions manager `+0x100` and, by row, `+0x3d0`):
+17 rows of 0x38 bytes `{u32 bucket hash, u8, u8 item slot code, 2 bytes, unlock expression at +0x08, a second
+at +0x18}`. Rows 6 to 8 (the weapons) need flags 2503, 2504 and 2502, row 16 (the artifact) needs 4998 and
+2566; the other rows have no expression, and no row has a second one.
+
+The can-equip check (`00269a50`) fails an item when its slot's expression does not hold (reason bit 0x20) or
+when one of its own requirement lists does not (`0028ea60`, bit 4; each list is an unlock expression, the
+`requirements` column of `items.tsv`). `0x260A00` keeps a mask of the slots that passed, and
+`equipment_stat_total` skips the others, so an item that fails is neither worn nor counted.
+
+An imported account gets these flags from its items: Bungie.net reports an item as equipped, so the slot's and
+the item's expressions held on Bungie's servers. Where such an expression is only flags joined by "and", each
+flag is set, with the character if the client stores it there, with the account if it stores it there, and
+not at all if it stores it nowhere (class and weapon type flags are derived). For the saved account that is
+the artifact slot (4998), the equipped emblems (2120) and emotes (3263, 3265) and a subclass (2480); before,
+the artifact, emblem and emote failed the check and the artifact's stats were missing from the totals.
+`D1_TRACE_EQUIP=1` logs each check.
 
 ## The wire schema
 

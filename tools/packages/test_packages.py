@@ -249,7 +249,7 @@ def items():
     struct.pack_into("<qq", blob, 0xF8, 1, 0x20)                  # one requirement list at 0x130
     struct.pack_into("<ib", blob, 0xF8 + 0x14, 7, 3)              # exclusive 7, equipment row 3
     struct.pack_into("<qq", blob, 0x130, 2, 0x18)                 # two flags at 0x160
-    struct.pack_into("<IIII", blob, 0x160, 1, 2518, 1, 99)
+    struct.pack_into("<IIII", blob, 0x160, 1, 2518, 0xFE, 99)     # {i8 opcode, i32 operand}: 1, and -2
     struct.pack_into("<q", blob, 0x50, 0x120)                     # stats at 0x170
     struct.pack_into("<qq", blob, 0x170, 2, 0x8)                  # at 0x190
     struct.pack_into("<BxxxiBxxxi", blob, 0x190, 1, -5, 12, 40)
@@ -268,7 +268,8 @@ def items():
     rows = item_table.table(bytes(imap), lambda h: (item_table.DEFINITION_CLASS, bytes(blob)))
     assert rows == [{"index": 0, "hash": 0xDEADBEEF, "definition": "80a62da1", "slot": 9, "level": 20, "tier": 4,
                      "equipment_row": 3, "exclusive": 7, "required_flags": "2518,99", "class": "warlock",
-                     "stats": "1:-5,12:40", "pattern": 39, "base": 1229, "gear": "5:4066", "talent_grid": 1249}], rows
+                     "stats": "1:-5,12:40", "pattern": 39, "base": 1229, "gear": "5:4066", "talent_grid": 1249,
+                     "requirements": "1:2518,-2:99"}], rows
     for bad in (lambda h: (0x80801807, bytes(blob)), lambda h: (item_table.DEFINITION_CLASS, bytes(0x200))):
         try:
             item_table.table(bytes(imap), bad)
@@ -302,7 +303,7 @@ def grids():
     struct.pack_into("<qq", glist, 8, 1, 0x10)                    # one row at 0x30
     struct.pack_into("<I", glist, 0x30, 0xFEEDF00D)
     struct.pack_into("<I", glist, 0x30 + 16, 0x80A66151)
-    grid = bytearray(0x300)
+    grid = bytearray(0x700)
     struct.pack_into("<qq", grid, 0x10, 2, 0x18)                  # two nodes at 0x40
     struct.pack_into("<qq", grid, 0x40 + 0x18, 1, 0x80)           # node 0: one step at 0xf0, no roll
     struct.pack_into("<I", grid, 0x40 + 0x3C, 0x1A)
@@ -312,8 +313,17 @@ def grids():
     struct.pack_into("<b", grid, 0x100, 5)
     struct.pack_into("<i", grid, 0x180, 3)
     struct.pack_into("<i", grid, 0x180 + 0x90, 4)
+    struct.pack_into("<q", grid, 0xF0 + 8, 0x1B8)                 # node 0 step 0: its variant at 0x2c0
+    struct.pack_into("<qq", grid, 0x2C0 + 0x10, 2, 0x38)          # two stat entries at 0x320
+    struct.pack_into("<iffbb", grid, 0x320, 0, 0.5, 0.6, 7, 0)
+    struct.pack_into("<iffbb", grid, 0x330, -10, 1.0, 1.0, 18, -1)
+    struct.pack_into("<h", grid, 0x2C0 + 0x48, 62)
+    struct.pack_into("<q", grid, 0x180 + 8, 0x268)                # node 1's variants (empty) at 0x400 and 0x500
+    struct.pack_into("<q", grid, 0x180 + 0x90 + 8, 0x2D8)
     rows = talent_grids.table(bytes(glist), lambda h: (talent_grids.GRID_CLASS, bytes(grid)))
-    assert rows == [{"index": 0, "hash": 0xFEEDF00D, "tag": "80a66151", "nodes": "1:-:1a:1 2:5:0:3/4"}], rows
+    assert rows == [{"index": 0, "hash": 0xFEEDF00D, "tag": "80a66151", "nodes": "1:-:1a:1 2:5:0:3/4",
+                     "stats": "0.0.0:62:7,0,0.5,0.6,0;18,-10,1,1,-1"}], rows
+    assert [talent_grids.number(x) for x in (0.25, struct.unpack("<f", struct.pack("<f", 0.1))[0], 1.0)] == ["0.25", "0.1", "1"]
     try:
         talent_grids.table(bytes(glist), lambda h: (0x80801806, bytes(grid)))
     except ValueError:

@@ -694,7 +694,7 @@ const OWNERSHIP_FLAGS: &[i64] = &[833, 2668, 2669, 2670, 5021, 6029];
 /// in its list is where the flag's state is kept (profile 0x808018C7 +0x383C, +0x5430; active character
 /// +0x53C0). Flags in none of these come from the override lists, the schedule (scope 12) or derived scopes.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum FlagSlot {
+pub(crate) enum FlagSlot {
     Profile(usize),
     ProfileExtra(usize),
     Character(usize),
@@ -710,7 +710,7 @@ fn storage_list(tag: &[u8], at: usize) -> Vec<i64> {
     (0..count.max(0) as usize).map(|i| i16_at(tag, start + 8 * i + 4) as i64).collect()
 }
 
-fn flag_slot(flag: i64) -> Option<FlagSlot> {
+pub(crate) fn flag_slot(flag: i64) -> Option<FlagSlot> {
     static M: OnceLock<HashMap<i64, FlagSlot>> = OnceLock::new();
     M.get_or_init(|| {
         let tag = crate::progression::tag(UNLOCK_FLAG_STORAGE);

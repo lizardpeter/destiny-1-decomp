@@ -45,7 +45,7 @@ pub struct UnlockOp {
     pub operand: i32,
 }
 
-fn expression(b: &[u8], o: usize) -> Vec<UnlockOp> {
+pub(crate) fn expression(b: &[u8], o: usize) -> Vec<UnlockOp> {
     let (count, start) = tag_array(b, o);
     (0..count.max(0) as usize)
         .map(|i| UnlockOp { opcode: b[start + 8 * i] as i8, operand: i32_at(b, start + 8 * i + 4) })

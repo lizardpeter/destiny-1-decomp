@@ -51,7 +51,7 @@ Instance ids are allocated from `0x4D31_0000_1000_0000` (plus the player's slot 
 | 0: peer character 0x808017FD, member 3 loadout | the character's equipped items |
 | 4: active character member 3 (inventory) | every item the character carries (at most 340) |
 | 4: inventory item member 2 `{level, required level, quality}` | the instance's reported level and quality (0 for an item the backend made) |
-| 4: inventory item member 5 (instance data) | the item's own record, its talent grid row, node bytes and roll bytes from the reported node states |
+| 4: inventory item member 5 (instance data) | the item's own record, its talent grid row, node bytes from the reported node states, roll bytes that give the reported variants and stats ([investment.md](investment.md), "An item's other stats, and its rolls") |
 | 4: active character member 5 (equipment) | equipped item ids in equipment slot order |
 | 4: active character member 8 (progressions) | the character's records (at most 127) |
 | 4: active character member 17 | level (the level record walked, `00274af0`), Light (the stored stat) |
@@ -148,10 +148,6 @@ imported Warlock: 13 perks resolved for the player and 1, 2 and 2 for her weapon
 
 ## Not known yet
 
-- **Stat rolls.** A grid stat lies `roll byte / 255` of the way from its minimum to its maximum (`00286ce0`).
-  The roll bytes a node reads are solved from Bungie.net's node states; the ones only a stat reads stay 0, so
-  a rolled stat (an armour piece's Intellect, say) sits at its minimum in the client's own numbers. Solving
-  them needs the grids' stat entries, which `talent_grids.tsv` does not carry yet.
 - **Instance data members 1 and 5** (5 x `{2 x i8, i8}` at `+0x10`, u8 at `+0x4E`): not sent.
 - **Where the stack size goes.** Inventory item member 2 was sent as `{quantity, 0, 0}`; it is `{level, required
   level, quality}`. The reported stack size is stored but no member is known to carry it (every imported item

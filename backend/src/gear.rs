@@ -40,6 +40,11 @@ pub struct Item {
     pub gear: Vec<[i64; 2]>,
     /// the arrangement's base gear (its key -1 part)
     pub base: Option<i64>,
+    /// the equip block's equipment slot row (definition +0x18 block, +0x18)
+    pub equipment_row: Option<i64>,
+    /// the equip block's requirement lists, as unlock expressions: the can-equip check
+    /// (00269a50 -> 0028ea60) wants every one to hold
+    pub requirements: Vec<Vec<crate::progression::UnlockOp>>,
     /// the item's talent grid: a row of `grids()` (the i16 behind definition +0x58)
     pub talent_grid: Option<i64>,
 }
@@ -52,6 +57,26 @@ pub struct GridNode {
     pub roll: Option<i8>,
     pub flags: u32,
     pub variants: Vec<i64>,
+    /// what a step's variant gives, by (step, variant), for those that give anything
+    pub gives: HashMap<(usize, usize), Variant>,
+}
+
+/// A variant's level bonus (variant +0x48) and stat entries.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Variant {
+    pub bonus: i16,
+    pub stats: Vec<StatEntry>,
+}
+
+/// A stat entry of a variant: {i32 fixed value (0: the stat's curve), f32 minimum and maximum
+/// weight, i8 stat table row, i8 roll byte index (-1: the minimum is the weight)}.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StatEntry {
+    pub stat: i8,
+    pub fixed: i32,
+    pub min: f32,
+    pub max: f32,
+    pub roll: i8,
 }
 
 /// A row of the talent grid list (investment root +0x468): the index an instance names its
@@ -77,9 +102,27 @@ pub fn grids() -> &'static [Grid] {
                         roll: (f[1] != "-").then(|| f[1].parse().expect("roll")),
                         flags: u32::from_str_radix(f[2], 16).expect("flags"),
                         variants: f[3].split('/').filter(|v| !v.is_empty()).map(|v| v.parse().expect("variants")).collect(),
+                        gives: HashMap::new(),
                     }
                 });
-                Grid { hash: r["hash"].parse().expect("hash"), nodes: nodes.collect() }
+                let mut nodes: Vec<GridNode> = nodes.collect();
+                // `node.step.variant:bonus:stat,fixed,min,max,roll;...`
+                for cell in r.get("stats").copied().unwrap_or_default().split_whitespace() {
+                    let f: Vec<&str> = cell.split(':').collect();
+                    let at: Vec<usize> = f[0].split('.').map(|x| x.parse().expect("place")).collect();
+                    let stats = f[2].split(';').filter(|e| !e.is_empty()).map(|e| {
+                        let v: Vec<&str> = e.split(',').collect();
+                        StatEntry {
+                            stat: v[0].parse().expect("stat"),
+                            fixed: v[1].parse().expect("fixed"),
+                            min: v[2].parse().expect("min"),
+                            max: v[3].parse().expect("max"),
+                            roll: v[4].parse().expect("roll"),
+                        }
+                    });
+                    nodes[at[0]].gives.insert((at[1], at[2]), Variant { bonus: f[1].parse().expect("bonus"), stats: stats.collect() });
+                }
+                Grid { hash: r["hash"].parse().expect("hash"), nodes }
             })
             .collect()
     })
@@ -99,6 +142,21 @@ pub fn grids() -> &'static [Grid] {
 /// A node with several steps and no roll pointer advances step by step; none of the saved
 /// account's items has one, so its byte (steps passed, plus one when activated) is inferred.
 pub fn instance_bytes(grid: &Grid, nodes: &[(bool, i32, i32)]) -> Result<([u8; 36], [u8; 8]), String> {
+    let (bytes, wanted) = node_bytes(grid, nodes)?;
+    let mut rolls = [0u8; 8];
+    for (r, w) in wanted.iter().enumerate() {
+        rolls[r] = roll_candidates(w).next().ok_or_else(|| format!("grid {}: no roll byte {r} gives {w:?}", grid.hash))?;
+    }
+    Ok((bytes, rolls))
+}
+
+/// The roll bytes that give every node reading the byte its variant: (modulus, residue) each.
+pub fn roll_candidates(wanted: &[(i64, i64)]) -> impl Iterator<Item = u8> + '_ {
+    (0..=255u8).filter(move |&b| wanted.iter().all(|&(m, v)| b as i64 % m == v))
+}
+
+/// The node bytes, and per roll byte what the nodes need of it: (modulus, residue) each.
+pub fn node_bytes(grid: &Grid, nodes: &[(bool, i32, i32)]) -> Result<([u8; 36], [Vec<(i64, i64)>; 8]), String> {
     if nodes.len() != grid.nodes.len() || nodes.len() > 36 {
         return Err(format!("grid {} has {} nodes, the instance {}", grid.hash, grid.nodes.len(), nodes.len()));
     }
@@ -138,13 +196,7 @@ pub fn instance_bytes(grid: &Grid, nodes: &[(bool, i32, i32)]) -> Result<([u8; 3
             }
         }
     }
-    let mut rolls = [0u8; 8];
-    for (r, w) in wanted.iter().enumerate() {
-        rolls[r] = (0..=255u8)
-            .find(|&b| w.iter().all(|&(m, v)| b as i64 % m == v))
-            .ok_or_else(|| format!("grid {}: no roll byte {r} gives {w:?}", grid.hash))?;
-    }
-    Ok((bytes, rolls))
+    Ok((bytes, wanted))
 }
 
 /// analysis/ps4-0133/investment/items.tsv (tools/packages/item_table.py, from the 01.33 packages), with names
@@ -197,6 +249,13 @@ fn parse_items(table: &str, manifest: &str) -> Vec<Item> {
                 stats: pairs(r["stats"]),
                 gear: pairs(r["gear"]),
                 base: opt(r["base"]),
+                equipment_row: opt(r["equipment_row"]),
+                requirements: r.get("requirements").copied().unwrap_or_default().split(';').filter(|e| !e.is_empty()).map(|e| {
+                    e.split(',').map(|op| {
+                        let (code, operand) = op.split_once(':').expect("instruction");
+                        crate::progression::UnlockOp { opcode: code.parse().expect("opcode"), operand: operand.parse().expect("operand") }
+                    }).collect()
+                }).collect(),
                 talent_grid: r.get("talent_grid").and_then(|g| opt(g)).filter(|&g| g >= 0),
             }
         })
@@ -376,9 +435,9 @@ pub fn item_values(character: i64, items: &[crate::account::Item]) -> Vec<(i64, 
             // progression record (scope 2; 0027a080 walks these records for each inventory row),
             // member 2 (i16 @+0x20) the talent grid, member 3 (@+0x22) the 36 node bytes and
             // member 4 (@+0x46) the 8 roll bytes (instance_bytes). Member 1 (5 x {2 x i8, i8}
-            // @+0x10) and member 5 (u8 @+0x4E) are not known. Stat rolls (0x286CE0 scales a
-            // grid stat between its minimum and maximum by roll byte / 255) are not solved:
-            // roll bytes no node reads stay 0.
+            // @+0x10) and member 5 (u8 @+0x4E) are not known. A roll byte that weights a stat
+            // (0x286CE0 scales a grid stat between its minimum and maximum by roll byte / 255) is
+            // the one that gives the stat Bungie.net reports (item_stats::solve).
             let mut data = vec![None; 6];
             if let Some(r) = inst.record {
                 data[0] = Some(Struct(vec![Some(Int(r.total as i64)), Some(Int(r.accumulator_a as i64)),
@@ -388,7 +447,7 @@ pub fn item_values(character: i64, items: &[crate::account::Item]) -> Vec<(i64, 
             if let (Some((g, grid)), Some(rep)) = (grid, rep) {
                 // (the import notes an instance whose node states do not fit the grid; it is
                 // then served without one)
-                if let Ok((nodes, rolls)) = instance_bytes(grid, &rep.nodes) {
+                if let Ok((nodes, rolls, _)) = crate::item_stats::solve(row, grid, rep.item_level, rep.quality_level, &rep.nodes, &rep.stats) {
                     data[2] = Some(Int(g));
                     data[3] = Some(Array(nodes.iter().map(|&b| Some(Int(b as i64))).collect()));
                     data[4] = Some(Array(rolls.iter().map(|&b| Some(Int(b as i64))).collect()));
@@ -409,6 +468,36 @@ pub const LIGHT_STAT: u32 = 2391494160;
 /// code @+5}): subclass, helmet, gauntlets, chest, legs, class item, primary, special, heavy,
 /// ship, sparrow, ghost, emblem, shader, emote, horn, artifact.
 pub const EQUIPMENT_SLOTS: [u8; 17] = [6, 7, 8, 9, 10, 11, 2, 3, 4, 12, 13, 14, 25, 27, 28, 30, 36];
+
+/// The unlock expression of an equipment slot (investment root +0x1b8, the list behind
+/// definitions manager +0x100 and +0x3d0: 17 rows of 0x38 bytes {u32 bucket hash, u8, u8 item
+/// slot code @+5, expression @+8, a second expression @+0x18 that no row has}). The can-equip
+/// check (00269a50) refuses an item whose slot's expression does not hold (reason 0x20).
+pub fn slot_unlock(row: i64) -> Vec<crate::progression::UnlockOp> {
+    let b = crate::progression::tag(0x1b8);
+    let (n, s) = crate::progression::tag_array(b, 8);
+    if row < 0 || row >= n {
+        return vec![];
+    }
+    crate::progression::expression(b, s + 0x38 * row as usize + 8)
+}
+
+/// The unlock flags that are true wherever this item is equipped: those of its slot's
+/// expression and of its own requirement lists, for the expressions that are nothing but
+/// flags joined by "and" (opcodes 1 and 4). The second number counts the expressions that are
+/// something else, from which no single flag follows.
+pub fn equip_flags(item: &Item) -> (Vec<i32>, usize) {
+    let slot = item.equipment_row.map(slot_unlock).unwrap_or_default();
+    let (mut flags, mut other) = (vec![], 0);
+    for e in std::iter::once(&slot).chain(&item.requirements).filter(|e| !e.is_empty()) {
+        if e.iter().all(|op| op.opcode == 1 || op.opcode == 4) {
+            flags.extend(e.iter().filter(|op| op.opcode == 1).map(|op| op.operand));
+        } else {
+            other += 1;
+        }
+    }
+    (flags, other)
+}
 
 /// The active character's equipped item ids (0x80801714 member 5 at +0x2B80, 0x808045DA:
 /// 20 x i64 in equipment slot order; iterated by c_investment_character_equipment_const_iterator
@@ -476,7 +565,7 @@ mod stat_tests {
 
     #[test]
     fn grid_bytes() {
-        let node = |steps, roll, variants: &[i64]| GridNode { steps, roll, flags: 0, variants: variants.to_vec() };
+        let node = |steps, roll, variants: &[i64]| GridNode { steps, roll, flags: 0, variants: variants.to_vec(), gives: HashMap::new() };
         let grid = Grid {
             hash: 7,
             nodes: vec![
@@ -511,6 +600,27 @@ mod stat_tests {
         assert_eq!(grids().len(), 1405);
         assert!(grids().iter().all(|g| g.nodes.len() <= 36 && g.nodes.iter().all(|n| n.roll.is_none_or(|r| (-1..8).contains(&r)))));
         assert_eq!(by_hash(3490124916).unwrap().talent_grid, Some(1249));
+    }
+
+    #[test]
+    fn equip_requirements() {
+        let op = |opcode, operand| crate::progression::UnlockOp { opcode, operand };
+        // the slots' expressions: the weapons' flags, the artifact's two; armour has none
+        assert_eq!(slot_unlock(6), [op(1, 2503)]);
+        assert_eq!(slot_unlock(16), [op(1, 4998), op(1, 2566), op(4, -1)]);
+        assert!(slot_unlock(1).is_empty() && slot_unlock(17).is_empty() && slot_unlock(-1).is_empty());
+        // an artifact: its slot's flags and its own
+        let artifact = by_hash(327933420).unwrap();
+        assert_eq!((artifact.equipment_row, &artifact.requirements), (Some(16), &vec![vec![op(1, 5000)]]));
+        assert_eq!(equip_flags(artifact), (vec![4998, 2566, 5000], 0));
+        // an emote (slot without an expression); a weapon whose second list says "not": no
+        // single flag follows from that one
+        assert_eq!(equip_flags(by_hash(4264299181).unwrap()), (vec![3263], 0));
+        let primary = by_hash(3490124916).unwrap();
+        assert_eq!(primary.requirements.len(), 2);
+        assert_eq!(equip_flags(primary), (vec![2503, 2529], 1));
+        // an item that cannot be equipped has none
+        assert_eq!(equip_flags(items().iter().find(|i| i.equipment_row.is_none()).unwrap()), (vec![], 0));
     }
 
     #[test]

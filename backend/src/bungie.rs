@@ -111,7 +111,11 @@ fn grid_problem(row: &crate::gear::Item, reported: Option<&Reported>) -> Option<
     match grid {
         None => (rep.talent_grid != 0).then(|| format!("Bungie.net gives it talent grid {}, the client none", rep.talent_grid)),
         Some(g) if g.hash != rep.talent_grid => Some(format!("Bungie.net gives it talent grid {}, the client {}", rep.talent_grid, g.hash)),
-        Some(g) => crate::gear::instance_bytes(g, &rep.nodes).err(),
+        Some(g) => match crate::item_stats::solve(row, g, rep.item_level, rep.quality_level, &rep.nodes, &rep.stats) {
+            Err(e) => Some(e),
+            Ok((_, _, missed)) if !missed.is_empty() => Some(format!("no roll gives the reported value of stat rows {missed:?}")),
+            Ok(_) => None,
+        },
     }
 }
 
@@ -168,6 +172,19 @@ pub fn import(dir: &Path) -> Result<(Account, Vec<String>), String> {
                         }
                     }
                 }
+                // Bungie.net has the item equipped, so its servers found the slot unlocked and the
+                // item's requirements met: the flags those name are true. A flag is kept where the
+                // client stores it (the account's or the character's list); one with no stored
+                // slot is derived (the class, the weapon types) and not ours to keep.
+                if let Some(row) = crate::gear::by_hash(it.hash).filter(|_| it.equipped) {
+                    for f in crate::gear::equip_flags(row).0 {
+                        match crate::invest::flag_slot(f as i64) {
+                            Some(crate::invest::FlagSlot::Character(_)) => drop(ch.flags.insert(f, 2)),
+                            Some(_) => drop(account.flags.insert(f, 2)),
+                            None => {}
+                        }
+                    }
+                }
                 ch.items.push(it);
             }
         }
@@ -191,11 +208,11 @@ pub fn import(dir: &Path) -> Result<(Account, Vec<String>), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     /// analysis/research/bungie-accounts/d1-Dattowatto.tar.xz, unpacked with the system's tar.
-    fn dattowatto(test: &str) -> std::path::PathBuf {
+    pub fn dattowatto(test: &str) -> std::path::PathBuf {
         let out = std::env::temp_dir().join(format!("d1-backend-dattowatto-{}-{test}", std::process::id()));
         let _ = std::fs::remove_dir_all(&out);
         std::fs::create_dir_all(&out).unwrap();
@@ -236,6 +253,16 @@ mod tests {
         assert_eq!(a.records.len(), 4);
         assert!(a.records.iter().all(|r| (0..127).contains(&defs.progressions[r.progression as usize].account_slot)));
         assert_eq!(a.flags.get(&836), Some(&2));
+        // what the equipped items prove: each character has the artifact slot (4998, kept with
+        // the character) and the weapon slots; the account has the emblems' and emotes' unlocks
+        // and a subclass's (2480). Flags the client keeps nowhere (2566, a class's) are not kept
+        for c in &a.characters {
+            assert_eq!(c.flags.iter().map(|(&f, &v)| (f, v)).collect::<Vec<_>>(), [(2502, 2), (2503, 2), (2504, 2), (2838, 1), (4998, 2)]);
+        }
+        for f in [2120, 2480, 3263, 3265] {
+            assert_eq!(a.flags.get(&f), Some(&2), "{f}");
+        }
+        assert!(!a.flags.contains_key(&5000) && !a.flags.contains_key(&2513));
         // the Titan's primary: Light 400, with its own progression and its grid as reported
         let primary = a.characters[0].items.iter().find(|i| i.hash == 3490124916).expect("primary");
         assert_eq!((primary.id, primary.primary), (6917529109527221583, Some(400)));

@@ -19,6 +19,15 @@ docs/investment.md, "Talent grids"):
                      variants  the first i32 of each step row (0x90 bytes each), `/`-separated: how many
                                variants the step has (00286770 picks one by roll byte % variants)
 
+    stats            what the steps' variants give, space-separated, one cell per variant that gives anything:
+                     `node.step.variant:bonus:entries`
+                     bonus     the variant's i16 at +0x48: levels of quality the item gains (00286770)
+                     entries   the variant's stat entries (TagArray at variant +0x10, 0x10 bytes each; 00282c50),
+                               `;`-separated `stat,fixed,min,max,roll`: i8 stat table row at +0xc, i32 fixed
+                               value at +0 (0: the stat's curve is used), f32 minimum and maximum weight at
+                               +4 / +8, i8 roll byte index at +0xd (-1: the minimum is the weight)
+                     A step's variants are a TagArray at the step's start, 0x58 bytes each.
+
 The nodes are a TagArray at grid +0x10, 0x40 bytes each; a node's steps are a TagArray at node +0x18. Generated
 output: never edit it, re-run this.
 """
@@ -32,7 +41,7 @@ ROOT = Path(__file__).resolve().parents[2]
 INVESTMENT = ROOT / "analysis" / "ps4-0133" / "investment"
 GRID_LIST = 0x80a5e227
 GRID_CLASS = 0x80801963
-COLUMNS = ["index", "hash", "tag", "nodes"]
+COLUMNS = ["index", "hash", "tag", "nodes", "stats"]
 
 
 def tag_array(data, at):
@@ -62,6 +71,36 @@ def nodes(data):
     return out
 
 
+def number(x):
+    """A float32 in the shortest decimal form that reads back to the same float32."""
+    for digits in range(1, 10):
+        text = f"{x:.{digits}g}"
+        if struct.pack("<f", float(text)) == struct.pack("<f", x):
+            return text
+    raise ValueError(x)
+
+
+def stats(data):
+    """[(node, step, variant, bonus, [(stat, fixed, min, max, roll)])] for the variants that give something."""
+    count, start = tag_array(data, 0x10)
+    out = []
+    for i in range(count):
+        steps, first = tag_array(data, start + 0x40 * i + 0x18)
+        for k in range(steps):
+            variants, v0 = tag_array(data, first + 0x90 * k)
+            for v in range(variants):
+                at = v0 + 0x58 * v
+                bonus, = struct.unpack_from("<h", data, at + 0x48)
+                n, e0 = tag_array(data, at + 0x10)
+                entries = []
+                for e in range(n):
+                    fixed, low, high, stat, roll = struct.unpack_from("<iffbb", data, e0 + 0x10 * e)
+                    entries.append((stat, fixed, low, high, roll))
+                if bonus or entries:
+                    out.append((i, k, v, bonus, entries))
+    return out
+
+
 def table(list_data, read):
     """The rows of talent_grids.tsv; read(handle) -> (class, grid tag bytes)."""
     rows = []
@@ -71,7 +110,10 @@ def table(list_data, read):
             raise ValueError(f"grid {index}: tag {tag:08x} has class {cls:08x}")
         cells = [f"{steps}:{'-' if roll is None else roll}:{flags:x}:{'/'.join(map(str, variants))}"
                  for steps, roll, flags, variants in nodes(blob)]
-        rows.append({"index": index, "hash": h, "tag": f"{tag:08x}", "nodes": " ".join(cells)})
+        gives = [f"{i}.{k}.{v}:{bonus}:" + ";".join(f"{stat},{fixed},{number(low)},{number(high)},{roll}"
+                                                    for stat, fixed, low, high, roll in entries)
+                 for i, k, v, bonus, entries in stats(blob)]
+        rows.append({"index": index, "hash": h, "tag": f"{tag:08x}", "nodes": " ".join(cells), "stats": " ".join(gives)})
     return rows
 
 

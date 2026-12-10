@@ -13,6 +13,7 @@ mod bungie;
 mod content;
 mod gear;
 mod invest;
+mod item_stats;
 mod npwebapi;
 mod pb;
 mod progression;
