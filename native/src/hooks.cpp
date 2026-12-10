@@ -608,6 +608,32 @@ static void trace_cameras() {
                 (unsigned long long)(*reinterpret_cast<uint64_t*>(p + 0x10) - rt().modules[0].base));
 }
 
+// D1_TRACE_ROWTYPES=1 (research): every distinct engine type the update decoder (0x2C9AE0) is
+// asked for, with its caller and whether the type's tag has a member descriptor (tag +0x48, as
+// 0x2C8340 resolves it). A type without one crashes the member reader 0x101EB30.
+using TypeUpdateFn = D1_SYSV char (*)(void*, void*, int*, uint32_t, int);
+static TypeUpdateFn g_type_update_orig = nullptr;
+static D1_SYSV char type_update_hook(void* bits, void* value, int* size, uint32_t type, int mode) {
+    const uint64_t b = rt().modules[0].base;
+    const uint64_t caller = reinterpret_cast<uint64_t>(__builtin_return_address(0)) - b;
+    {
+        static std::mutex m;
+        static std::set<std::pair<uint32_t, uint64_t>> seen;
+        std::lock_guard<std::mutex> lock(m);
+        if (seen.emplace(type, caller).second) {
+            const uint32_t hi = uint32_t(int32_t(type) >> 13);
+            const uint64_t slot = uint64_t(((hi >> 18) | 0x3FF) & hi) * 0x40;
+            const uint64_t table = **reinterpret_cast<uint64_t**>(b + 0x1A238A0);
+            const uint64_t data = *reinterpret_cast<uint64_t*>(table + 0x10 + slot);
+            const uint64_t at = uint64_t(type & 0x1FFF) * *reinterpret_cast<int32_t*>(table + 0x30 + slot);
+            const uint64_t tag = (data + at) - (uint64_t(int64_t(*reinterpret_cast<int32_t*>(table + 0x34 + slot))) & *reinterpret_cast<uint64_t*>(data + 8 + at));
+            log("rowtype: type handle %08x from eboot+%#llx: tag class %08x, descriptor %s", type, (unsigned long long)caller,
+                tag ? *reinterpret_cast<uint32_t*>(tag) : 0u, tag && *reinterpret_cast<int64_t*>(tag + 0x48) ? "present" : "NONE");
+        }
+    }
+    return g_type_update_orig(bits, value, size, type, mode);
+}
+
 // D1_TRACE_LEVEL (research): the client's own stat of an item (0x26FA00: item definition, item
 // object 0x80801732, stat type; the sum over the instance's talent grid of each stat entry on
 // the stat's curve at the item's level and quality, 0x286CE0 / 0x281A20). Logs each distinct
@@ -2779,6 +2805,8 @@ void install_game_hooks() {
     g_publish_fireteam = getenv("D1_BYPASS") && std::strstr(getenv("D1_BYPASS"), "spawn");
     if (g_trace_spawn || g_publish_fireteam)
         g_can_spawn_orig = reinterpret_cast<CanSpawnFn>(hook_function(exe.base + 0x415700, reinterpret_cast<const void*>(&can_spawn_hook)));
+    if (getenv("D1_TRACE_ROWTYPES"))
+        g_type_update_orig = reinterpret_cast<TypeUpdateFn>(hook_function(exe.base + 0x2C9AE0, reinterpret_cast<const void*>(&type_update_hook)));
     if (getenv("D1_TRACE_LEVEL"))
         g_item_stat_orig = reinterpret_cast<ItemStatFn>(hook_function(exe.base + 0x26FA00, reinterpret_cast<const void*>(&item_stat_hook)));
     if (const char* v = getenv("D1_FORCE_LIFETIME"); v || (getenv("D1_BYPASS") && std::strstr(getenv("D1_BYPASS"), "spawn"))) {

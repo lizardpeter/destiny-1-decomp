@@ -2099,3 +2099,5 @@ Details: [backend-accounts.md](backend-accounts.md).
   Cosmodrome patrol the client's row walker (`0x2D0CD0`, first decode at `0x2d0f2a`) decodes a row's A image with
   a null type descriptor (`0x101eb6b`, fault address 0x18). Last backend line both times: `sensor: lifetime
   .../16/180 -> 3`. Reproduces without the perk lists; the evidence went to the session working on the sensors.
+  `D1_TRACE_ROWTYPES=1` (new) logs each type the update decoder is asked for: the walker decodes 17 row types
+  with a descriptor, the lifetime type among them, then a row whose type handle is 0.
