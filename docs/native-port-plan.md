@@ -168,6 +168,19 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    record's own image (this one then reads an image nothing rendered) leaves Earth patrol frames
    visibly unchanged. So record identity can replace the surface lookup; what remains for it is
    the same check in orbit and the Tower, and a defined (cleared) first content for record images.
+   Record images already start cleared (color_target / depth_target clear a new target). Tried and
+   measured (Earth patrol, not kept): making each record's image at the engine's fill (P0028) and
+   resolving a sampled target from the slot's object pointer (record `+0xB4`) misses most targets, for
+   three reasons the next steps have to cover first:
+   - Records are changed after their fill without another fill: record 95's T# (640x360) is sampled
+     with base `0x5666e000` and different words 1 and 3 than it had at its fill (base `0x56680000`), so
+     something re-points records (their address `+0x40` and T#) after `00819f20` / `0081a330`.
+   - T#-only records (no target flag `0x10000`: 116, 117, 118, 640x360 and 1x1) are sampled at
+     addresses whose memory another record's target renders: aliases of a target in another format.
+   - Engine objects outside the table hold target T#s too (heap objects at `0x404122060` /
+     `0x4041220b0`: 512x512 R8 and 512x1 RGBA16F in the target region).
+   So the source of a sampled target's identity is: the re-pointing function, the alias records and
+   the T#-holding objects, each to be found and reconstructed before the surface lookup can go.
    Deletes: `target_for` (target selection by surface), "current target at an address", rebind
    counters, the never-rendered image rule and base-target aliasing counts.
    Steps 2 and 3 land together: aliased placement needs the barriers at the engine's own points,
