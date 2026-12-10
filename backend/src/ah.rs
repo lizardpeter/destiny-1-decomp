@@ -622,6 +622,17 @@ fn start_region(kind: u8, activity_index: i32) -> i32 {
     }
 }
 
+/// The mission host of the player on `machine` who joins instance `me` of an activity: the
+/// latest earlier instance of that activity that is not a public one and has that machine
+/// (a public instance's client asks with insertion point -1, so only the index is compared).
+fn mission_host_of(all: &std::collections::HashMap<u64, Instance>, me: u64, activity: i32, machine: &Option<Value>) -> Option<u64> {
+    all.iter()
+        .filter(|(id, i)| **id < me && i.activity.0 == activity && i.kind != INSTANCE_PUBLIC)
+        .filter(|(_, i)| i.members.iter().any(|(_, p, _)| machine_of(&p.identity) == *machine))
+        .map(|(id, _)| *id)
+        .max()
+}
+
 fn instances() -> &'static std::sync::Mutex<std::collections::HashMap<u64, Instance>> {
     static I: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u64, Instance>>> = std::sync::OnceLock::new();
     I.get_or_init(Default::default)
@@ -786,15 +797,9 @@ impl Host {
                             let activity = inst.activity;
                             let me = self.instance;
                             let this_machine = machine.clone();
-                            // a player joining a second instance of the same activity: that is the
-                            // public host of the region the first instance's region entry names
-                            let private = all
-                                .iter()
-                                // same activity index (the public client asks with insertion point -1)
-                                .filter(|(id, i)| **id < me && i.activity.0 == activity.0)
-                                .filter(|(_, i)| i.members.iter().any(|(_, p, _)| machine_of(&p.identity) == this_machine))
-                                .map(|(id, _)| *id)
-                                .max();
+                            // a player joining another instance of the activity its mission host runs:
+                            // that is the public host of the region that player is heading for
+                            let private = mission_host_of(&all, me, activity.0, &this_machine);
                             let mut hosted = None;
                             if let Some(pid) = private {
                                 if let Some(pi) = all.get_mut(&pid) {
@@ -1119,6 +1124,15 @@ mod instance_tests {
         assert_eq!(inst.region_of(1), 56);
         inst.slice_sets.insert(1, SliceSets { regions: [56, 48], token: 2 });
         assert_eq!(inst.region_of(1), 48);
+        // a second public instance is linked to the mission host, not to the first public one
+        let member = |kind| Instance { activity: (93, 0), kind, members: inst.members.clone(), sessions: Vec::new(), public_region: None,
+                                       slice_sets: Default::default() };
+        let all: std::collections::HashMap<u64, Instance> =
+            [(1, member(INSTANCE_PRIVATE)), (2, member(INSTANCE_PUBLIC)), (3, member(INSTANCE_PUBLIC))].into_iter().collect();
+        let machine = machine_of(&Value::Int(0));
+        assert_eq!(mission_host_of(&all, 3, 93, &machine), Some(1));
+        assert_eq!(mission_host_of(&all, 2, 93, &machine), Some(1));
+        assert_eq!((mission_host_of(&all, 1, 93, &machine), mission_host_of(&all, 3, 94, &machine)), (None, None));
     }
 
     #[test]

@@ -1994,3 +1994,23 @@ which copies we hold: [related-projects.md](related-projects.md).
 - The Demonware/replication stack is for console-to-console co-op, not for the activity host.
 - Not yet verified in d1-native. Next: the row table in backend/src/ah.rs, lifetime and cinematic
   rows for the prologue's revive.
+
+## 2026-12-10: the activity host against the live host (start regions, region records)
+
+Compared `backend/src/ah.rs` with what D1 Reimagined's notes report from live-server captures. The full table of
+differences is in [activity-host-sensors.md](activity-host-sensors.md), "Where our host differs from the live host".
+
+- **Start regions.** The live host started story missions in the slice set named after the first phase (the
+  prologue: 113), one above the base set we had derived. All 24 activities with a package-derived start and a
+  captured one agree, so `activities.tsv` now gives the phase set itself, the scenario's public regions (slice-set
+  entry `+0x0c`) and the captured start. Patrols and the Tower have no phases and take the capture: the Cosmodrome
+  patrol starts in public region 56, not 0.
+- **Verified in the game (headless, activity 93).** The player now spawns in the Steppes in daylight, at about
+  (47, -739, 12), where before it stood by a building at night at (-634, -560, 63) in region 0. With no input the
+  client starts a z-leg to `PUB48.48` about 20 s later, as D1 Reimagined saw in its lab and in the live capture, and
+  starts a second public instance for it.
+- **Bug found by that run.** The second public instance was linked to the first public instance instead of the
+  mission host, so the mission host never advertised its host id for region 48. Fixed (`mission_host_of`).
+- **The highway start of the prologue is a stand-in.** Region 112 was chosen because 113 has no spawn points. The
+  live host started in 113 and placed the player with the resurrection cinematic's sensor row. `Scenario::
+  mission_start` keeps the base set until those rows exist.
