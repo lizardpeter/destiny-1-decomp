@@ -18,6 +18,7 @@
 
 #include <map>
 #include <set>
+#include <tuple>
 #include <mutex>
 #include "hle.h"
 #include "os.h"
@@ -605,6 +606,26 @@ static void trace_cameras() {
         if (uint8_t* p = d.load())
             log("camera: director %p current type %d (camera vtable +%#llx)", (void*)p, camera_type(p),
                 (unsigned long long)(*reinterpret_cast<uint64_t*>(p + 0x10) - rt().modules[0].base));
+}
+
+// D1_TRACE_LEVEL (research): the client's own stat of an item (0x26FA00: item definition, item
+// object 0x80801732, stat type; the sum over the instance's talent grid of each stat entry on
+// the stat's curve at the item's level and quality, 0x286CE0 / 0x281A20). Logs each distinct
+// (item index, stat, value) once, the first 200.
+using ItemStatFn = D1_SYSV int (*)(const uint8_t*, const uint8_t*, char, uint8_t, const char*);
+static ItemStatFn g_item_stat_orig = nullptr;
+static D1_SYSV int item_stat_hook(const uint8_t* def, const uint8_t* item, char stat, uint8_t a4, const char* a5) {
+    const int value = g_item_stat_orig(def, item, stat, a4, a5);
+    if (item) {
+        static std::mutex m;
+        static std::set<std::tuple<int, int, int>> seen;
+        const int index = *reinterpret_cast<const int16_t*>(item + 0x24);
+        std::lock_guard<std::mutex> lock(m);
+        if (seen.size() < 200 && seen.emplace(index, stat, value).second)
+            log("level: item %d (level %d, quality %d, grid %d) stat %d = %d", index, *reinterpret_cast<const int32_t*>(item + 0x18),
+                *reinterpret_cast<const int16_t*>(item + 0x20), *reinterpret_cast<const int16_t*>(item + 0x58), int(stat), value);
+    }
+    return value;
 }
 
 // ---- activity lifetime state (eboot+0x10C500): byte +0x1AC of the object behind client
@@ -2273,9 +2294,9 @@ static void trace_level_once() {
     }
 }
 
-// D1_TRACE_LEVEL=1 (research): the level and Light the client computed for the active character
-// (0x265C50 writes them at +0x7364 / +0x7368 of the object its vtable +0x90 returns), logged
-// whenever they change. The character is the investment profile's (0x5753C0(4)).
+// D1_TRACE_LEVEL=1 (research): the level and Light of the active character (the server's
+// member 17; 0x265C50 rewrites them at +0x7364 / +0x7368 of the object its vtable +0x90 returns
+// when something changes), logged whenever they change. The character is the investment profile's (0x5753C0(4)).
 static void trace_character_numbers() {
     static const bool on = getenv("D1_TRACE_LEVEL") != nullptr;
     if (!on) return;
@@ -2286,9 +2307,27 @@ static void trace_character_numbers() {
     if (!numbers) return;
     const int32_t level = *reinterpret_cast<const int32_t*>(numbers + 0x7364), light = *reinterpret_cast<const int32_t*>(numbers + 0x7368);
     static int32_t last_level = -1, last_light = -1;
-    if (level == last_level && light == last_light) return;
-    last_level = level, last_light = light;
-    log("level: the client computes level %d, Light %d", level, light);
+    if (level != last_level || light != last_light) {
+        last_level = level, last_light = light;
+        log("level: the active character's level %d, Light %d (as stored: the server's, or the client's after a change)", level, light);
+    }
+    // once, in orbit: the Light the client itself totals over the equipment, the way 0x265C50
+    // does it (equipment_stat_total 0x2661E0 with the Light stat 0x282280); item_stat_hook
+    // logs each item's share
+    static bool totalled = false;
+    const char* gs = game_state();
+    if (totalled || !gs || std::strcmp(gs, "setup:orbit") != 0) return;
+    totalled = true;
+    void** vt = *reinterpret_cast<void***>(profile);
+    const auto character = reinterpret_cast<D1_SYSV uint8_t* (*)(void*)>(vt[0x10 / 8])(profile);
+    const auto context = reinterpret_cast<D1_SYSV uint8_t* (*)(void*)>(b + 0x2601F0)(profile);
+    void* resolver = reinterpret_cast<D1_SYSV void* (*)(void*)>(vt[0x30 / 8])(profile);
+    const int stat = reinterpret_cast<D1_SYSV int8_t (*)()>(b + 0x282280)();
+    if (!character || !context || stat == -1) return;
+    int32_t excluded[6] = {};
+    const int total = reinterpret_cast<D1_SYSV int (*)(void*, void*, void*, void*, void*, uint8_t, char, void*, void*)>(b + 0x2661E0)(
+        context + 4, character + 8, character + 0x2B80, context + 0x4804, resolver, 0, char(stat), character + 0x6FD0, excluded);
+    log("level: the client's own Light over the equipment: %d", total);
 }
 
 static D1_SYSV void state_step_hook(void* sm) {
@@ -2740,6 +2779,8 @@ void install_game_hooks() {
     g_publish_fireteam = getenv("D1_BYPASS") && std::strstr(getenv("D1_BYPASS"), "spawn");
     if (g_trace_spawn || g_publish_fireteam)
         g_can_spawn_orig = reinterpret_cast<CanSpawnFn>(hook_function(exe.base + 0x415700, reinterpret_cast<const void*>(&can_spawn_hook)));
+    if (getenv("D1_TRACE_LEVEL"))
+        g_item_stat_orig = reinterpret_cast<ItemStatFn>(hook_function(exe.base + 0x26FA00, reinterpret_cast<const void*>(&item_stat_hook)));
     if (const char* v = getenv("D1_FORCE_LIFETIME"); v || (getenv("D1_BYPASS") && std::strstr(getenv("D1_BYPASS"), "spawn"))) {
         g_force_lifetime = v ? std::atoi(v) : 3;
         g_lifetime_orig = reinterpret_cast<LifetimeFn>(hook_function(exe.base + 0x10C500, reinterpret_cast<const void*>(&lifetime_hook)));

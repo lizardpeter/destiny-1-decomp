@@ -89,6 +89,7 @@ fn item(it: &Json, index: &std::collections::HashMap<u32, usize>) -> Result<Item
         reported: Some(Reported {
             item_level: i32_of(&it["itemLevel"]),
             quality_level: i32_of(&it["qualityLevel"]),
+            equip_level: i32_of(&it["equipRequiredLevel"]),
             damage_type: i32_of(&it["damageType"]),
             talent_grid: u32_of(&it["talentGridHash"]),
             nodes: it["nodes"].as_array().map_or(vec![], |n| {
@@ -100,6 +101,18 @@ fn item(it: &Json, index: &std::collections::HashMap<u32, usize>) -> Result<Item
             }),
         }),
     })
+}
+
+/// Why an item's reported talent grid cannot be served, if it cannot: the client's definition
+/// names another grid, or the node states do not fit the grid's nodes.
+fn grid_problem(row: &crate::gear::Item, reported: Option<&Reported>) -> Option<String> {
+    let rep = reported?;
+    let grid = row.talent_grid.and_then(|g| crate::gear::grids().get(g as usize));
+    match grid {
+        None => (rep.talent_grid != 0).then(|| format!("Bungie.net gives it talent grid {}, the client none", rep.talent_grid)),
+        Some(g) if g.hash != rep.talent_grid => Some(format!("Bungie.net gives it talent grid {}, the client {}", rep.talent_grid, g.hash)),
+        Some(g) => crate::gear::instance_bytes(g, &rep.nodes).err(),
+    }
 }
 
 /// The account in `dir` and notes on what was left out.
@@ -146,8 +159,14 @@ pub fn import(dir: &Path) -> Result<(Account, Vec<String>), String> {
         for group in inventory["buckets"].as_object().ok_or("inventory.json: no buckets")?.values() {
             for it in group.as_array().into_iter().flatten().flat_map(|b| b["items"].as_array().into_iter().flatten()) {
                 let it = item(it, &index).map_err(|e| format!("character {id}: {e}"))?;
-                if crate::gear::by_hash(it.hash).is_none() {
-                    notes.push(format!("character {id}: item {} is not in the client's item table (kept, not served)", it.hash));
+                match crate::gear::by_hash(it.hash) {
+                    None => notes.push(format!("character {id}: item {} is not in the client's item table (kept, not served)", it.hash)),
+                    // the node states must be those of the grid the client gives the item
+                    Some(row) => {
+                        if let Some(e) = grid_problem(row, it.reported.as_ref()) {
+                            notes.push(format!("character {id}: item {}: {e} (served without its talent grid)", it.hash));
+                        }
+                    }
                 }
                 ch.items.push(it);
             }
@@ -223,8 +242,42 @@ mod tests {
         assert_eq!(primary.record.map(|r| r.total), Some(55403));
         let rep = primary.reported.as_ref().unwrap();
         assert_eq!((rep.item_level, rep.talent_grid, rep.nodes.len(), rep.nodes[2]), (60, 3526033362, 13, (true, 0, 10)));
-        // the loadout's perk lists: the active perks the game simulates, by perk table row
         use crate::invest::Value;
+        // every item's talent grid is the one the client's definition names, and its node states
+        // fit that grid (no note); the Titan's primary: 13 nodes, 8 activated, no rolls
+        let grid = crate::gear::grids()[crate::gear::by_hash(primary.hash).unwrap().talent_grid.unwrap() as usize].clone();
+        assert_eq!((grid.hash, grid.nodes.len()), (3526033362, 13));
+        let (nodes, rolls) = crate::gear::instance_bytes(&grid, &rep.nodes).unwrap();
+        assert_eq!((&nodes[..13], nodes[13..].iter().all(|&b| b == 0), rolls), (&[0u8, 0, 1, 1, 1, 1, 1, 1, 0, 1, 1, 0, 0][..], true, [0u8; 8]));
+        // an item with rolled nodes: each roll byte gives every node that reads it its variant
+        let mut rolled = 0;
+        for it in a.characters.iter().flat_map(|c| &c.items) {
+            let (row, rep) = (crate::gear::by_hash(it.hash).unwrap(), it.reported.as_ref().unwrap());
+            let Some(g) = row.talent_grid else { continue };
+            let grid = &crate::gear::grids()[g as usize];
+            let (nodes, rolls) = crate::gear::instance_bytes(grid, &rep.nodes).unwrap();
+            for ((def, &(activated, step, _)), &byte) in grid.nodes.iter().zip(&rep.nodes).zip(&nodes) {
+                match (def.steps, def.roll) {
+                    (1, Some(r)) if def.variants[0] > 1 => {
+                        assert_eq!((rolls[r as usize] as i64 % def.variants[0], byte), (step as i64, activated as u8));
+                        rolled += 1;
+                    }
+                    (1, _) => assert_eq!(byte, activated as u8),
+                    _ => assert_eq!(byte, step as u8 + 1),
+                }
+            }
+        }
+        assert!(rolled > 100, "{rolled}");
+        // the item object: level 60 (attack 400 on the stat's curve), required level 40, quality 0,
+        // and the instance data with the record, the grid and the bytes
+        let (_, Value::Struct(item)) = crate::gear::item_values(1, std::slice::from_ref(primary)).remove(0) else { panic!() };
+        assert_eq!(item[2], Some(Value::Struct(vec![Some(Value::Int(60)), Some(Value::Int(40)), Some(Value::Int(0))])));
+        let Some(Value::Struct(data)) = &item[5] else { panic!() };
+        assert!(data[0].is_some() && data[1].is_none() && data[5].is_none());
+        assert_eq!(data[2], Some(Value::Int(1249)));
+        assert_eq!(data[3], Some(Value::Array(nodes.iter().map(|&b| Some(Value::Int(b as i64))).collect())));
+        assert_eq!(data[4], Some(Value::Array(vec![Some(Value::Int(0)); 8])));
+        // the loadout's perk lists: the active perks the game simulates, by perk table row
         let Value::Struct(m) = crate::gear::loadout_value(&a.characters[0].items, 40, &[]) else { panic!() };
         let rows = |i: usize| match &m[i] {
             Some(Value::Array(l)) => l.iter().map(|v| if let Some(Value::Int(i)) = v { *i } else { panic!() }).collect::<Vec<_>>(),

@@ -54,6 +54,9 @@ pub struct Item {
 pub struct Reported {
     pub item_level: i32,
     pub quality_level: i32,
+    /// the character level the item needs to be equipped
+    #[serde(default)]
+    pub equip_level: i32,
     pub damage_type: i32,
     /// talent grid hash (0 none)
     pub talent_grid: u32,
@@ -165,6 +168,16 @@ pub fn init(dir: Option<PathBuf>) {
     info!("account: {} players known; first account {} characters", s.slots.len(), a.characters.len());
     s.accounts.insert(0, a);
     *STORE.lock().unwrap() = Some(s);
+}
+
+/// For tests that use the store: an empty in-memory store, and a guard that keeps other such
+/// tests out until it is dropped (the store is one per process and tests run in parallel).
+#[cfg(test)]
+pub fn test_store() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init(None);
+    guard
 }
 
 fn file(s: &Store, slot: usize) -> Option<PathBuf> {

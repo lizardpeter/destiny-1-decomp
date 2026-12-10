@@ -376,6 +376,7 @@ in packages `0131` and `0132`) hold:
 | `+0x88`, `+0x89`, `+0x8a` | u8 item slot code, required level, tier | can-equip check `00269a50` (slot) |
 | `+0x18` (relative) | equip block: `+0x00` list of requirement lists (`{u32, u32 unlock flag}`), `+0x14` i32 exclusive group (exotics share one), `+0x18` i8 equipment slot row | `00269a50` |
 | `+0x50` (relative) | stats: list of `{u8 stat, 3 bytes, i32 value}` | item stat value `0026fa00` |
+| `+0x58` (relative) | i16 talent grid: a row of the talent grid list (`talent_grids.tsv`) | an instance carries it at instance data `+0x20` (`00283da0`) |
 | `+0x60` (relative) | arrangement: `+0x00` list of `{i8 key, u8, i16 gear}` (key -1: the base gear), `+0x20` the gear parts, `+0x60` i16 weapon sandbox pattern (-1 none) | |
 
 A relative offset is an i64 from its own position (0: absent); a list is a TagArray `{i64 count, i64 offset}`
@@ -396,6 +397,54 @@ This replaced `backend/data/items.json`, written by a tool that is in neither re
 definition, slot, level, tier, stats, pattern, base gear and gear parts for every item, except where the old
 file left values out: it dropped 610 all-zero stat lists, and it gave a slot to 1,522 items that cannot be
 equipped while leaving it off 229 that can (187 of them emblems).
+
+## Talent grids
+
+An item instance names its talent grid by its **row** in the talent grid list (root `+0x468`, tag `80a5e227`:
+1,405 rows of 24 bytes `{u32 grid hash, 12 bytes, u32 grid tag, 4 bytes}`). The definitions manager's slot
+`+0x4e0` resolves a row to its grid. The grid tags (class `80801963`, 1,225 distinct, in packages `012f`, `0132`
+and `0133`) hold the nodes as a TagArray at `+0x10`, 0x40 bytes each:
+
+| node offset | what |
+|---|---|
+| `+0x00` | u32 node hash |
+| `+0x18` | TagArray of steps, 0x90 bytes each; a step's first i32 is its variant count (variants 0x58 bytes each, with the i16 level bonus at variant `+0x48`) |
+| `+0x28` (relative) | i8 roll byte index (-1: none) |
+| `+0x30` (relative) | unlock expression |
+| `+0x38` | u32 hash (`811c9dc5` none) |
+| `+0x3c` | flags: bits 0-1 the node activates by the item's level, bit 2 by an unlock |
+
+An instance (inventory item member 5, at item `+0x38`) carries the grid row at `+0x20`, one byte per node at
+`+0x22` (36) and 8 roll bytes at `+0x46`. From `00283da0` (activation) and `00286770` (the grid's level bonus):
+
+- a node byte is the number of the node's steps that are activated;
+- a node with one step and a roll byte shows variant `roll byte % variants` of that step;
+- a node with several steps and a roll pointer is a random pick: its byte is the picked step + 1, and while it
+  is 0 the client picks when the node activates (`roll byte % steps`, or its own random number when the index
+  is -1);
+- `00286ce0` scales a grid stat between its minimum and maximum by `roll byte / 255`.
+
+`tools/packages/talent_grids.py` writes every grid's nodes (steps, roll byte index, flags, variants per step) to
+`analysis/ps4-0133/investment/talent_grids.tsv`, and `item_table.py` writes each item's grid row. The tools
+workflow regenerates both from the real packages and requires them byte-identical. 5,015 items name the grid
+whose hash Bungie's manifest gives the same item; for 67 more the manifest lists none.
+
+## An item's attack or defense
+
+`0026fa00` (item definition, item object, stat) sums, over the stat entries of the instance's grid
+(`00286ce0`), `00281a20`: the stat's curve at **level + (quality + the grid's level bonus) / 10**, times the
+entry's weight. Level is the i32 at item `+0x18` and quality the i16 at `+0x20` (inventory item member 2,
+`0x80801711 {i32 level, i32, i16 quality}`); the second i32 takes the level's place when `0x14D0` returns 1,
+which it never does in this build. A stat's row in the stat table (root `+0x448`, 16 bytes `{u32 hash, u32,
+i64 relative}`) points to its curves: an integer table `{level, value}` (attack and defense: 0→3, 1→5, 20→100,
+40→200, 45→250, 50→300, 60→400, 70→500, 80→600) and before it the float table that turns the quality sum into
+levels (-100→-10, 250→25). Without a grid the function returns 0. Bungie.net's `itemLevel` and `qualityLevel`
+are these two fields: its level 60 items show 400.
+
+Checked in the game with `D1_TRACE_LEVEL=1`, which logs each item's `0026fa00` result and, once in orbit, the
+Light the client totals over the equipment the way `00265c50` does (`equipment_stat_total` with the Light
+stat): the imported Hunter's nine weapons and armour pieces each give 400, two of them from level 50 with
+quality 100, and the total is 400, the Light Bungie.net reports for her.
 
 ## The wire schema
 

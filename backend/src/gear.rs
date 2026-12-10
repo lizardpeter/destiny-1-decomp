@@ -40,6 +40,111 @@ pub struct Item {
     pub gear: Vec<[i64; 2]>,
     /// the arrangement's base gear (its key -1 part)
     pub base: Option<i64>,
+    /// the item's talent grid: a row of `grids()` (the i16 behind definition +0x58)
+    pub talent_grid: Option<i64>,
+}
+
+/// A talent grid node: its steps, the roll byte it reads (the i8 behind node +0x28, when the
+/// node has one), node +0x3c, and how many variants each step has.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GridNode {
+    pub steps: usize,
+    pub roll: Option<i8>,
+    pub flags: u32,
+    pub variants: Vec<i64>,
+}
+
+/// A row of the talent grid list (investment root +0x468): the index an instance names its
+/// grid by (instance data +0x20; definitions manager vtable +0x4e0).
+#[derive(Clone, Debug)]
+pub struct Grid {
+    pub hash: u32,
+    pub nodes: Vec<GridNode>,
+}
+
+/// analysis/ps4-0133/investment/talent_grids.tsv (tools/packages/talent_grids.py, from the 01.33 packages).
+pub fn grids() -> &'static [Grid] {
+    static T: OnceLock<Vec<Grid>> = OnceLock::new();
+    T.get_or_init(|| {
+        rows(include_str!("../../analysis/ps4-0133/investment/talent_grids.tsv"))
+            .enumerate()
+            .map(|(i, r)| {
+                assert_eq!(r["index"].parse::<usize>().expect("index"), i, "talent_grids.tsv out of order");
+                let nodes = r.get("nodes").copied().unwrap_or_default().split_whitespace().map(|n| {
+                    let f: Vec<&str> = n.split(':').collect();
+                    GridNode {
+                        steps: f[0].parse().expect("steps"),
+                        roll: (f[1] != "-").then(|| f[1].parse().expect("roll")),
+                        flags: u32::from_str_radix(f[2], 16).expect("flags"),
+                        variants: f[3].split('/').filter(|v| !v.is_empty()).map(|v| v.parse().expect("variants")).collect(),
+                    }
+                });
+                Grid { hash: r["hash"].parse().expect("hash"), nodes: nodes.collect() }
+            })
+            .collect()
+    })
+}
+
+/// An instance's node bytes (instance data +0x22, 36) and roll bytes (+0x46, 8) for the node
+/// states Bungie.net reports: (activated, step index) per node, in grid order.
+///
+/// What the client does with them (talent_grid_auto_activate 00283da0, 00286770):
+/// - a node byte is the number of the node's steps that are activated;
+/// - a node with one step and a roll byte shows variant `roll byte % variants` of that step
+///   (Bungie.net's step index of such a node is that variant: 137 nodes of the saved account
+///   have one within the step's variant count, none beyond it);
+/// - a node with several steps and a roll pointer is a random pick: its byte is the picked
+///   step + 1 (0: not picked yet, the client picks when the node activates; with a roll byte
+///   index other than -1 the pick is `roll byte % steps`).
+/// A node with several steps and no roll pointer advances step by step; none of the saved
+/// account's items has one, so its byte (steps passed, plus one when activated) is inferred.
+pub fn instance_bytes(grid: &Grid, nodes: &[(bool, i32, i32)]) -> Result<([u8; 36], [u8; 8]), String> {
+    if nodes.len() != grid.nodes.len() || nodes.len() > 36 {
+        return Err(format!("grid {} has {} nodes, the instance {}", grid.hash, grid.nodes.len(), nodes.len()));
+    }
+    let mut bytes = [0u8; 36];
+    // per roll byte: (modulus, residue) it must satisfy
+    let mut wanted: [Vec<(i64, i64)>; 8] = Default::default();
+    for (i, (def, &(activated, step, _))) in grid.nodes.iter().zip(nodes).enumerate() {
+        let step = step as i64;
+        let roll = def.roll.filter(|&r| r >= 0).map(|r| r as usize);
+        if roll.is_some_and(|r| r >= 8) {
+            return Err(format!("grid {} node {i}: roll byte {:?}", grid.hash, def.roll));
+        }
+        if def.steps <= 1 {
+            let variants = def.variants.first().copied().unwrap_or(1).max(1);
+            match roll {
+                Some(r) if variants > 1 => {
+                    if step >= variants {
+                        return Err(format!("grid {} node {i}: variant {step} of {variants}", grid.hash));
+                    }
+                    wanted[r].push((variants, step));
+                }
+                _ if step != 0 => return Err(format!("grid {} node {i}: step {step} of a node with one", grid.hash)),
+                _ => {}
+            }
+            bytes[i] = activated as u8;
+        } else {
+            if step >= def.steps as i64 {
+                return Err(format!("grid {} node {i}: step {step} of {}", grid.hash, def.steps));
+            }
+            if def.roll.is_some() {
+                if let Some(r) = roll {
+                    wanted[r].push((def.steps as i64, step));
+                }
+                bytes[i] = if activated { step as u8 + 1 } else { 0 };
+            } else {
+                bytes[i] = step as u8 + activated as u8;
+            }
+        }
+    }
+    let mut rolls = [0u8; 8];
+    for (r, w) in wanted.iter().enumerate() {
+        rolls[r] = (0..=255u8)
+            .find(|&b| w.iter().all(|&(m, v)| b as i64 % m == v))
+            .ok_or_else(|| format!("grid {}: no roll byte {r} gives {w:?}", grid.hash))?;
+    }
+    Ok((bytes, rolls))
 }
 
 /// analysis/ps4-0133/investment/items.tsv (tools/packages/item_table.py, from the 01.33 packages), with names
@@ -92,6 +197,7 @@ fn parse_items(table: &str, manifest: &str) -> Vec<Item> {
                 stats: pairs(r["stats"]),
                 gear: pairs(r["gear"]),
                 base: opt(r["base"]),
+                talent_grid: r.get("talent_grid").and_then(|g| opt(g)).filter(|&g| g >= 0),
             }
         })
         .collect()
@@ -255,16 +361,41 @@ pub fn item_values(character: i64, items: &[crate::account::Item]) -> Vec<(i64, 
             let mut m = vec![None; 8];
             m[0] = Some(Int(inst.id));
             m[1] = Some(Struct(vec![Some(Int(character)), Some(Int(LOCATION_CHARACTER))]));
-            m[2] = Some(Struct(vec![Some(Int(inst.quantity as i64)), Some(Int(0)), Some(Int(0))]));
+            // member 2 (@0x18, 0x80801711) {i32 level, i32, i16 quality}: what the client computes
+            // the item's attack or defense from (00281a20: the stat's curve at level + (quality +
+            // the grid's bonus) / 10; level 60 is 400). Bungie.net's itemLevel and qualityLevel.
+            // The second i32 is read by the same function in place of the level when 0x14D0
+            // returns 1, which it never does in this build; research on the 2014 builds names it
+            // the required level (third_party tiger_test_harness), so that is what goes there.
+            // An item the backend made itself has no level yet (rewards are not built).
+            let rep = inst.reported.as_ref();
+            let (level, equip, quality) = rep.map_or((0, 0, 0), |r| (r.item_level, r.equip_level, r.quality_level));
+            m[2] = Some(Struct(vec![Some(Int(level as i64)), Some(Int(equip as i64)), Some(Int(quality as i64))]));
             m[3] = Some(Int(row.index));
-            // member 5 (@0x38, 0x80801846) instance data, member 0 (0x8080176B) the item's own
-            // progression record (scope 2): 0027a080 walks these records for each inventory row.
-            // The rest (talent grid index @+0x20, node bytes @+0x22, roll bytes @+0x46, from
-            // which 0026fa00 / 00286ce0 compute the item's stats) is not built yet
-            // (docs/backend-accounts.md, "Not known yet").
+            // member 5 (@0x38, 0x80801846) instance data: member 0 (0x8080176B) the item's own
+            // progression record (scope 2; 0027a080 walks these records for each inventory row),
+            // member 2 (i16 @+0x20) the talent grid, member 3 (@+0x22) the 36 node bytes and
+            // member 4 (@+0x46) the 8 roll bytes (instance_bytes). Member 1 (5 x {2 x i8, i8}
+            // @+0x10) and member 5 (u8 @+0x4E) are not known. Stat rolls (0x286CE0 scales a
+            // grid stat between its minimum and maximum by roll byte / 255) are not solved:
+            // roll bytes no node reads stay 0.
+            let mut data = vec![None; 6];
             if let Some(r) = inst.record {
-                m[5] = Some(Struct(vec![Some(Struct(vec![Some(Int(r.total as i64)), Some(Int(r.accumulator_a as i64)),
-                                                         Some(Int(r.accumulator_b as i64)), Some(Int(r.progression as i64))]))]));
+                data[0] = Some(Struct(vec![Some(Int(r.total as i64)), Some(Int(r.accumulator_a as i64)),
+                                           Some(Int(r.accumulator_b as i64)), Some(Int(r.progression as i64))]));
+            }
+            let grid = row.talent_grid.and_then(|g| Some((g, grids().get(g as usize)?)));
+            if let (Some((g, grid)), Some(rep)) = (grid, rep) {
+                // (the import notes an instance whose node states do not fit the grid; it is
+                // then served without one)
+                if let Ok((nodes, rolls)) = instance_bytes(grid, &rep.nodes) {
+                    data[2] = Some(Int(g));
+                    data[3] = Some(Array(nodes.iter().map(|&b| Some(Int(b as i64))).collect()));
+                    data[4] = Some(Array(rolls.iter().map(|&b| Some(Int(b as i64))).collect()));
+                }
+            }
+            if data.iter().any(Option::is_some) {
+                m[5] = Some(Struct(data));
             }
             (inst.id, Struct(m))
         })
@@ -341,6 +472,45 @@ mod stat_tests {
         assert_eq!(stat_index(LIGHT_STAT), Some(0));
         assert_eq!((stat_index(3897883278), stat_index(144602215), stat_index(3555269338)), (Some(1), Some(5), Some(28)));
         assert_eq!(stat_index(1), None);
+    }
+
+    #[test]
+    fn grid_bytes() {
+        let node = |steps, roll, variants: &[i64]| GridNode { steps, roll, flags: 0, variants: variants.to_vec() };
+        let grid = Grid {
+            hash: 7,
+            nodes: vec![
+                node(1, None, &[1]),          // plain
+                node(1, Some(2), &[3]),       // variant 2 of 3 on roll byte 2
+                node(1, Some(2), &[5]),       // variant 4 of 5 on the same byte
+                node(3, Some(-1), &[1, 1, 1]), // a random pick with no roll byte
+                node(4, Some(5), &[1, 1, 1, 1]), // a pick on roll byte 5
+                node(3, None, &[1, 1, 1]),    // step by step
+            ],
+        };
+        let states = [(true, 0, 0), (false, 2, 0), (true, 4, 0), (true, 1, 0), (false, 3, 0), (true, 1, 0)];
+        let (nodes, rolls) = instance_bytes(&grid, &states).unwrap();
+        // roll byte 2 is the smallest with b % 3 == 2 and b % 5 == 4: 14
+        assert_eq!((&nodes[..6], rolls), (&[1u8, 0, 1, 2, 0, 2][..], [0, 0, 14, 0, 0, 3, 0, 0]));
+        // refused: a node count that is not the grid's, a variant or step the node does not have,
+        // two nodes that want different variants of the same count from one byte
+        assert!(instance_bytes(&grid, &states[..5]).is_err());
+        let mut bad = states;
+        bad[1].1 = 3;
+        assert!(instance_bytes(&grid, &bad).is_err());
+        bad = states;
+        bad[5].1 = 3;
+        assert!(instance_bytes(&grid, &bad).is_err());
+        bad = states;
+        bad[0].1 = 1;
+        assert!(instance_bytes(&grid, &bad).is_err());
+        let clash = Grid { hash: 8, nodes: vec![node(1, Some(0), &[2]), node(1, Some(0), &[2])] };
+        assert!(instance_bytes(&clash, &[(true, 0, 0), (true, 1, 0)]).is_err());
+        // the committed table: 1405 grids, none with more nodes than an instance has bytes, and
+        // every roll byte index within the 8 (or -1)
+        assert_eq!(grids().len(), 1405);
+        assert!(grids().iter().all(|g| g.nodes.len() <= 36 && g.nodes.iter().all(|n| n.roll.is_none_or(|r| (-1..8).contains(&r)))));
+        assert_eq!(by_hash(3490124916).unwrap().talent_grid, Some(1249));
     }
 
     #[test]

@@ -31,7 +31,8 @@ An item instance is `{id, hash, quantity, equipped, primary, record, reported}`:
 `itemHash`; the row of the item table, `analysis/ps4-0133/investment/items.tsv`), its instance id, stack size,
 equipped state, primary stat value (attack or defense; which stat is the definition's first) and its own
 progression record (scope 2); `reported` keeps what Bungie.net gave for an imported instance besides those
-(item level, quality, damage type, talent grid hash and node states, stat values, perks with their active state). A progression record is the client's 0x8080176B `{i32 total, i32, i32, i16
+(item level, quality, the level needed to equip it, damage type, talent grid hash and node states, stat values,
+perks with their active state). A progression record is the client's 0x8080176B `{i32 total, i32, i32, i16
 progression index}` (`progression::Record`).
 
 Instance ids are allocated from `0x4D31_0000_1000_0000` (plus the player's slot << 32), after the account
@@ -49,6 +50,8 @@ Instance ids are allocated from `0x4D31_0000_1000_0000` (plus the player's slot 
 | 3: summary member 5 0x80801923 | progress to the next level (level record), grimoire score |
 | 0: peer character 0x808017FD, member 3 loadout | the character's equipped items |
 | 4: active character member 3 (inventory) | every item the character carries (at most 340) |
+| 4: inventory item member 2 `{level, required level, quality}` | the instance's reported level and quality (0 for an item the backend made) |
+| 4: inventory item member 5 (instance data) | the item's own record, its talent grid row, node bytes and roll bytes from the reported node states |
 | 4: active character member 5 (equipment) | equipped item ids in equipment slot order |
 | 4: active character member 8 (progressions) | the character's records (at most 127) |
 | 4: active character member 17 | level (the level record walked, `00274af0`), Light (the stored stat) |
@@ -145,14 +148,15 @@ imported Warlock: 13 perks resolved for the player and 1, 2 and 2 for her weapon
 
 ## Not known yet
 
-- **Item instance data** (inventory item member 5, 0x80801846, at item `+0x38`). Only member 0, the item's
-  record, is sent. The client computes an item's stats (`0026fa00` -> `00286ce0` -> `00281a20`) from the
-  talent grid index (i16 at `+0x20`, definitions manager `+0x4e0`), the node bytes (`+0x22`, 36) and the
-  roll bytes (`+0x46`, 8: a node's step is `byte % steps`, a stat's value lies `byte / 255` of the way from
-  its minimum to its maximum), plus item `+0x18` / `+0x20`. Until those are built from the talent grid
-  definitions (their hashes are in the tag at investment root `+0x468`; the grids themselves are not extracted yet), the client's
-  own Light and stat numbers for an item are 0 and the character's stats are only what the server stored
-  (Bungie.net's values for an imported character, nothing for a new one).
+- **Stat rolls.** A grid stat lies `roll byte / 255` of the way from its minimum to its maximum (`00286ce0`).
+  The roll bytes a node reads are solved from Bungie.net's node states; the ones only a stat reads stay 0, so
+  a rolled stat (an armour piece's Intellect, say) sits at its minimum in the client's own numbers. Solving
+  them needs the grids' stat entries, which `talent_grids.tsv` does not carry yet.
+- **Instance data members 1 and 5** (5 x `{2 x i8, i8}` at `+0x10`, u8 at `+0x4E`): not sent.
+- **Where the stack size goes.** Inventory item member 2 was sent as `{quantity, 0, 0}`; it is `{level, required
+  level, quality}`. The reported stack size is stored but no member is known to carry it (every imported item
+  is a single one).
+- **Items the backend makes itself** (a new character's subclass) have level 0 and no node states.
 - Summary loadout members 1 to 3 (three floats).
 
 - The item location values (inventory item member 1.1): 1 is what the client accepts for equipped and

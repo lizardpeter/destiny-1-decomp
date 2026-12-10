@@ -2085,3 +2085,17 @@ Details: [backend-accounts.md](backend-accounts.md).
   table; the client maps a row to a sandbox perk through a table of the sandbox definitions root with the same
   1058 rows. They are now filled from the active perks Bungie.net reported for the equipped items. `D1_TRACE_LEVEL`
   also logs the level and Light the client computes (40 and 400 for the imported characters).
+- **Item level, quality and talent grid (added the same day).** Inventory item member 2 is `{i32 level, i32,
+  i16 quality}`, not a quantity: `00281a20` computes attack and defense from the stat's curve at level +
+  quality / 10 (level 60 is 400, which is what Bungie.net shows for its level 60 items). An item's talent grid
+  is the i16 behind definition `+0x58`, a row of the grid list at root `+0x468`. `talent_grids.tsv` is generated
+  from the 1,225 grid tags, and the instance data now carries the grid row, node bytes and roll bytes built from
+  Bungie.net's node states. Details: [investment.md](investment.md), "Talent grids". Seen in the game: the
+  client's own total over the imported character's equipment is Light 400 (each weapon and armour piece 400,
+  two of them from level 50 and quality 100), where every item gave 0 before.
+- **A test race, fixed.** Two backend tests each reset the one account store; the new code only changed their
+  timing. Tests that use the store now hold `account::test_store()`.
+- **Patrol crash since 273f2a1 (sensor rows, not this work).** A few seconds after `activity:in_world` in the
+  Cosmodrome patrol the client's row walker (`0x2D0CD0`, first decode at `0x2d0f2a`) decodes a row's A image with
+  a null type descriptor (`0x101eb6b`, fault address 0x18). Last backend line both times: `sensor: lifetime
+  .../16/180 -> 3`. Reproduces without the perk lists; the evidence went to the session working on the sensors.

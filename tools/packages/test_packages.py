@@ -30,12 +30,14 @@ sys.path.insert(0, str(HERE))
 import tiger  # noqa: E402
 import activity_table  # noqa: E402
 import item_table  # noqa: E402
+import talent_grids  # noqa: E402
 import package_index  # noqa: E402
 import wire_schema  # noqa: E402
 
 ROOT = HERE.parents[1]
 R2 = "https://r2.houseofkublai.com/"
-REAL = {"ps4_investment_globals_012f_5.pkg": "eed252147702c4c0a8e26b6273ee60de13b62f1399a4a6d2e50d53c4beaaab59",
+REAL = {"ps4_investment_globals_012f_0.pkg": "a81dedd6b16f74dd17da6a136fd6544e97432ed1d687a2f5b3e4dcb63b635303",
+        "ps4_investment_globals_012f_5.pkg": "eed252147702c4c0a8e26b6273ee60de13b62f1399a4a6d2e50d53c4beaaab59",
         "ps4_investment_globals_012f_6.pkg": "64c3ca342bdb741e4672aa4593e2925466f8122e5ed7aba20b862af88d61bbb9",
         # the item definitions (item_table.py)
         "ps4_investment_globals_0131_2.pkg": "0c8f3e926413cd54227523706c598bdf3e2edcf84068f416823488e8a48b4dd1",
@@ -47,7 +49,10 @@ REAL = {"ps4_investment_globals_012f_5.pkg": "eed252147702c4c0a8e26b6273ee60de13
         "ps4_investment_globals_0132_3.pkg": "de2aab9df11b314765c69c475bbdce3dd8f572ad91ef25b4df6fb498a88f2330",
         "ps4_investment_globals_0132_4.pkg": "a3bbb632d7a1871c7ecefa64a09dd3c595919af959d42c33b7b678abafb5fa3a",
         "ps4_investment_globals_0132_5.pkg": "55bb47b8a762145bfaeefb7a81a188583d1db6af13295e1cf438f10acc2cd25a",
-        "ps4_investment_globals_0132_6.pkg": "6f978a6c98d57af7cbeab4d7a84fc2a0bbc7c98a6fab4832051fb1cffc2b1eea"}
+        "ps4_investment_globals_0132_6.pkg": "6f978a6c98d57af7cbeab4d7a84fc2a0bbc7c98a6fab4832051fb1cffc2b1eea",
+        # with 012f_0 and 0132: the talent grids (talent_grids.py)
+        "ps4_investment_globals_0133_5.pkg": "32d084807adbf40b70785ae54af13267dd8cbf9fbc79fcfc4d338ce52d183e34",
+        "ps4_investment_globals_0133_6.pkg": "d976e040f955173c112ff007438da3de5f166df34f2668c8fb16aa1344fcb2f9"}
 GLOBALS, PROGRESSIONS = 0x80A5FFB4, 0x80A5FFC4
 ALPHA = ("destiny/X360 Internal Alpha 2013-12-03/packages/360_investment_globals_0071_0.pkg",
          "24c238224c7463dd81abe839b75c6d8b14a6aa53846b9a335152244442d8c652")
@@ -214,6 +219,11 @@ def real(eboot):
                                           lambda h: (pkgs.entry(h).reference, pkgs.read(h))), out)
         assert out.read_bytes() == (item_table.INVESTMENT / "items.tsv").read_bytes(), "items.tsv differs"
         print("items: items.tsv regenerated from the real packages, byte-identical")
+        out = Path(tmp) / "talent_grids.tsv"
+        talent_grids.write(talent_grids.table(pkgs.read(talent_grids.GRID_LIST),
+                                              lambda h: (pkgs.entry(h).reference, pkgs.read(h))), out)
+        assert out.read_bytes() == (talent_grids.INVESTMENT / "talent_grids.tsv").read_bytes(), "talent_grids.tsv differs"
+        print("grids: talent_grids.tsv regenerated from the real packages, byte-identical")
     print("oodle: real blocks decoded with the game's decoder and match index.tsv")
     # The X360 alpha (version 11): its blocks decode with the same decoder; the investment root's bytes are pinned.
     with tempfile.TemporaryDirectory() as tmp:
@@ -249,6 +259,8 @@ def items():
     struct.pack_into("<qq", blob, 0xC8, 1, 0xE8)                  # gear list at 0xd0 + 0xe8 + 0x10 = 0x1c8
     struct.pack_into("<bBh", blob, 0x1C8, 5, 0, 4066)
     struct.pack_into("<h", blob, 0xA8 + 0x60, 39)
+    struct.pack_into("<q", blob, 0x58, 0x190)                     # talent grid block at 0x1e8
+    struct.pack_into("<h", blob, 0x1E8, 1249)
     imap = bytearray(0x30 + 0x18)
     struct.pack_into("<qq", imap, 8, 1, 0x10)                     # one row at 0x30
     struct.pack_into("<I", imap, 0x30, 0xDEADBEEF)
@@ -256,7 +268,7 @@ def items():
     rows = item_table.table(bytes(imap), lambda h: (item_table.DEFINITION_CLASS, bytes(blob)))
     assert rows == [{"index": 0, "hash": 0xDEADBEEF, "definition": "80a62da1", "slot": 9, "level": 20, "tier": 4,
                      "equipment_row": 3, "exclusive": 7, "required_flags": "2518,99", "class": "warlock",
-                     "stats": "1:-5,12:40", "pattern": 39, "base": 1229, "gear": "5:4066"}], rows
+                     "stats": "1:-5,12:40", "pattern": 39, "base": 1229, "gear": "5:4066", "talent_grid": 1249}], rows
     for bad in (lambda h: (0x80801807, bytes(blob)), lambda h: (item_table.DEFINITION_CLASS, bytes(0x200))):
         try:
             item_table.table(bytes(imap), bad)
@@ -281,6 +293,61 @@ def items():
     assert len(derived) > 3000 and all(names.get(manifest[h]["class"]) == c for h, c in derived)
     print(f"items: synthetic definition ok; {len(committed) - 1} committed rows match the item map, "
           f"{len(derived)} classes match Bungie's manifest")
+
+
+def grids():
+    """talent_grids.py on a synthetic list and grid, then the committed talent_grids.tsv against the committed grid
+    list, and every item's talent_grid column against the grid Bungie's manifest gives the same item."""
+    glist = bytearray(0x30 + 24)
+    struct.pack_into("<qq", glist, 8, 1, 0x10)                    # one row at 0x30
+    struct.pack_into("<I", glist, 0x30, 0xFEEDF00D)
+    struct.pack_into("<I", glist, 0x30 + 16, 0x80A66151)
+    grid = bytearray(0x300)
+    struct.pack_into("<qq", grid, 0x10, 2, 0x18)                  # two nodes at 0x40
+    struct.pack_into("<qq", grid, 0x40 + 0x18, 1, 0x80)           # node 0: one step at 0xf0, no roll
+    struct.pack_into("<I", grid, 0x40 + 0x3C, 0x1A)
+    struct.pack_into("<i", grid, 0xF0, 1)
+    struct.pack_into("<qq", grid, 0x80 + 0x18, 2, 0xD0)           # node 1: two steps at 0x180
+    struct.pack_into("<q", grid, 0x80 + 0x28, 0x58)               # roll byte index at 0x100
+    struct.pack_into("<b", grid, 0x100, 5)
+    struct.pack_into("<i", grid, 0x180, 3)
+    struct.pack_into("<i", grid, 0x180 + 0x90, 4)
+    rows = talent_grids.table(bytes(glist), lambda h: (talent_grids.GRID_CLASS, bytes(grid)))
+    assert rows == [{"index": 0, "hash": 0xFEEDF00D, "tag": "80a66151", "nodes": "1:-:1a:1 2:5:0:3/4"}], rows
+    try:
+        talent_grids.table(bytes(glist), lambda h: (0x80801806, bytes(grid)))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a wrong grid class was accepted")
+
+    committed = [l.split("\t") for l in (talent_grids.INVESTMENT / "talent_grids.tsv").read_text().splitlines()[1:]]
+    assert committed[0] == talent_grids.COLUMNS, committed[0]
+    glist = (talent_grids.INVESTMENT / "tags" / f"{talent_grids.GRID_LIST:08x}.bin").read_bytes()
+    assert [(int(r[1]), int(r[2], 16)) for r in committed[1:]] == talent_grids.grid_list(glist)
+    assert all(len(r[3].split()) <= 36 for r in committed[1:])   # an instance has 36 node bytes
+    hashes = [r[1] for r in committed[1:]]
+    manifest = {}
+    with open(ROOT / "analysis/bungie-manifest/items.tsv") as f:
+        header = f.readline().rstrip("\n").split("\t")
+        for line in f:
+            r = dict(zip(header, line.rstrip("\n").split("\t")))
+            manifest[r["hash"]] = r["talent_grid"]
+    items = [l.split("\t") for l in (item_table.INVESTMENT / "items.tsv").read_text().splitlines()[2:]]
+    column = item_table.COLUMNS.index("talent_grid")
+    same = other = 0
+    for r in items:
+        theirs = manifest[r[1]]
+        if r[column] in ("", "-1"):
+            assert theirs in ("", "0"), (r[1], theirs)            # no grid here: none there
+        elif theirs not in ("", "0"):                             # (the manifest lists no grid for 67 that have one)
+            assert hashes[int(r[column])] == theirs, (r[1], r[column], theirs)
+            same += 1
+        else:
+            other += 1
+    assert same > 5000 and other < 100, (same, other)
+    print(f"grids: synthetic grid ok; {len(committed) - 1} committed rows match the grid list, "
+          f"{same} items name the grid Bungie's manifest gives them")
 
 
 def activities():
@@ -440,6 +507,7 @@ def packages_real():
 if __name__ == "__main__":
     synthetic()
     items()
+    grids()
     packages()
     activities()
     schema()

@@ -1170,7 +1170,7 @@ mod tests {
 
     #[test]
     fn create_character_roundtrip() {
-        crate::account::init(None);
+        let _store = crate::account::test_store();
         // request: race 1, gender 0, class 2 and a default appearance
         let body = Value::Struct(vec![Some(Value::Struct(vec![Some(Value::Int(1)), Some(Value::Int(0)), Some(Value::Int(2))]))]);
         let mut w = BitWriter::default();
@@ -1221,7 +1221,7 @@ mod tests {
     /// An account with several characters: nothing is played until the client chooses (0x1F8).
     #[test]
     fn character_selection_and_what_the_screens_show() {
-        crate::account::init(None);
+        let _store = crate::account::test_store();
         crate::account::as_player("selection-test", || {
             let make = |id: i64, xp: i32| crate::account::Character {
                 id,

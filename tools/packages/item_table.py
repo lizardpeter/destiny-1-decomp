@@ -21,6 +21,11 @@ analysis/ps4-0133/investment/items.tsv; docs/investment.md, "Item definitions"):
                             of {i8 key, u8, i16 gear} whose key -1 row is the base gear, +0x20 the same for the
                             gear parts (key:gear)
 
+    talent_grid             the i16 at the start of the block behind the relative offset at +0x58: the item's talent
+                            grid, a row of talent_grids.tsv (-1 none). An instance carries it at instance data
+                            +0x20 (00283da0); the 40 items of the saved Bungie.net account name the same row
+                            by their talentGridHash (the backend's import test)
+
 A list is a TagArray {i64 count, i64 offset}: its data starts offset + 0x18 bytes after the TagArray. A relative
 offset of 0 means the block is absent (written as empty cells). Generated output: never edit it, re-run this.
 """
@@ -38,7 +43,7 @@ DEFINITION_CLASS = 0x80801806
 # checks every class this gives against the class Bungie's manifest gives the same item hash).
 CLASS_FLAGS = {"hunter": range(2488, 2494), "titan": range(2510, 2516), "warlock": range(2517, 2523)}
 COLUMNS = ["index", "hash", "definition", "slot", "level", "tier", "equipment_row", "exclusive", "required_flags",
-           "class", "stats", "pattern", "base", "gear"]
+           "class", "stats", "pattern", "base", "gear", "talent_grid"]
 
 
 def tag_array(data, at):
@@ -64,7 +69,7 @@ def definition(data):
     """The columns of one item definition tag (as a dict, cells as strings)."""
     slot, level, tier = data[0x88], data[0x89], data[0x8a]
     row = {"slot": slot, "level": level, "tier": tier, "equipment_row": "", "exclusive": "", "required_flags": "",
-           "class": "", "stats": "", "pattern": "", "base": "", "gear": ""}
+           "class": "", "stats": "", "pattern": "", "base": "", "gear": "", "talent_grid": ""}
     equip = relative(data, 0x18)
     if equip is not None:
         row["equipment_row"] = struct.unpack_from("<b", data, equip + 0x18)[0]
@@ -84,6 +89,9 @@ def definition(data):
         n, at = tag_array(data, stats)
         row["stats"] = ",".join(f"{data[at + 8 * k]}:{struct.unpack_from('<i', data, at + 8 * k + 4)[0]}"
                                 for k in range(n))
+    grid = relative(data, 0x58)
+    if grid is not None:
+        row["talent_grid"] = struct.unpack_from("<h", data, grid)[0]
     arrangement = relative(data, 0x60)
     if arrangement is not None:
         row["pattern"] = struct.unpack_from("<h", data, arrangement + 0x60)[0]
