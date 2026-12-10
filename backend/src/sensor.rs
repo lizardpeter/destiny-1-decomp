@@ -75,8 +75,9 @@ pub mod kind {
     pub const LIFETIME: u8 = 16;
 }
 
-/// The mission host's player bundle for players[0] (the activity group's sub 5).
-pub const MISSION_PLAYER_SUB: u16 = 5;
+/// The group of the game's global sensor bundle (0x80B4600F and others in the tables): the
+/// story missions' lifetime and player bundles, and the patrols' private players.
+pub const GLOBAL_GROUP: u32 = 0x4786_C0E0;
 /// FNV-1 of the empty string: the client's "no hash".
 const NONE_HASH: i64 = 0x811c_9dc5;
 
@@ -156,10 +157,9 @@ pub struct RowTable {
     /// The client's first sense of this world arrived: deltas from now on.
     in_world: bool,
     lifetime_row: Option<RowKey>,
-    /// The activity bundle's group key in the tables; the client files that bundle's rows under
-    /// a key of its own per load (learned from its first sense naming one of them).
+    /// The activity bundle's group key in the tables. The client names every row by its own
+    /// bundle's group, as the tables do: rows are never renamed.
     activity_group: u32,
-    activity_key_learned: bool,
     /// The join grant: the joining client's machine id and the world's bubble count. Sent with
     /// every full list; the walker dispatches a row's value only on a machine that owns it.
     authority: Option<(Value, usize)>,
@@ -195,7 +195,6 @@ impl RowTable {
             in_world: false,
             lifetime_row,
             activity_group,
-            activity_key_learned: false,
             authority: None,
             full_again: false,
             senses: 0,
@@ -233,14 +232,17 @@ impl RowTable {
         true
     }
 
-    /// Name the joining player in the mission's player bundle (players[0], sub 5): its key at
+    /// Name the joining player in the first player bundle (kind 12, lowest index) of the activity
+    /// group, or of the global group when the activity has none (A Guardian Rises: global 12:5,
+    /// which is both; the patrols: global). Its key at
     /// value +0x40 and the gate (+9) and task 9 (+8) bytes set, the client's defaults elsewhere.
     /// The spawner links the player to the bundle whose key matches (0x1195F0), and the spawn
     /// gate (0x415700) and loading task 9 read those two bytes. `key`: the join identity's
     /// character id (+0x18), which the bundle holds byte-reversed.
     pub fn set_player(&mut self, character_id: u64) -> bool {
-        let k = RowKey { group: self.activity_group, kind: kind::PLAYER_BUNDLE, index: MISSION_PLAYER_SUB };
-        let Some(row) = self.rows.get_mut(&k) else { return false };
+        let lowest = |g: u32| self.rows.keys().find(|k| k.group == g && k.kind == kind::PLAYER_BUNDLE).copied();
+        let Some(k) = lowest(self.activity_group).or_else(|| lowest(GLOBAL_GROUP)) else { return false };
+        let row = self.rows.get_mut(&k).expect("key from the table");
         row.a = Some(player_bundle(character_id));
         row.dirty = true;
         info!("sensor: player bundle {:#010x}/12/{} names character {character_id:#018x}", k.group, k.index);
@@ -294,55 +296,11 @@ impl RowTable {
         )
     }
 
-    /// The client names the activity bundle's group `key` (its own key for this load): rename
-    /// the table's rows of that bundle and send them all again.
-    fn learn_activity_key(&mut self, key: u32) {
-        self.activity_key_learned = true;
-        if key == self.activity_group {
-            return;
-        }
-        info!("sensor: the client files the activity bundle under {key:#010x} (tables: {:#010x}); its rows are renamed", self.activity_group);
-        let old = std::mem::take(&mut self.rows);
-        self.rows = old
-            .into_iter()
-            .map(|(mut k, mut r)| {
-                if k.group == self.activity_group {
-                    k.group = key;
-                }
-                r.dirty = true;
-                (k, r)
-            })
-            .collect();
-        for k in self.held.iter_mut().filter(|k| k.group == self.activity_group) {
-            k.group = key;
-        }
-        if let Some(l) = self.lifetime_row.as_mut() {
-            if l.group == self.activity_group {
-                l.group = key;
-            }
-        }
-        self.activity_group = key;
-        // a full list again: the renamed rows were never applied
-        self.in_world = false;
-        self.last_frame = None;
-    }
-
     /// A message 6 from the client. Returns true when it made the client ready.
     pub fn on_sense(&mut self, data: &[u8]) -> bool {
         let Some(s) = parse_sense_header(data) else { return false };
         if self.senses < 8 {
             info!("sensor: sense (initial {}, gen {}): first entry {:?}", s.initial, s.gen, s.first_name);
-        }
-        if let Some(name) = s.first_name {
-            // the player rows (kind 12) are the activity bundle's only rows the client senses
-            if !self.activity_key_learned && name.kind == PLAYER_ROW_KIND {
-                let renamed = name.group != self.activity_group;
-                self.learn_activity_key(name.group);
-                if renamed {
-                    // full lists until the client's next sense
-                    return false;
-                }
-            }
         }
         if s.gen != self.gen {
             info!("sensor: sense for gen {} (table gen {}) ignored", s.gen, self.gen);
@@ -759,24 +717,37 @@ mod tests {
     }
 
     #[test]
-    fn the_client_names_the_activity_key() {
-        let mut t = RowTable::new(0, &[a_only(LIFE)], LIFE.group);
+    fn a_sense_from_another_group_renames_nothing() {
+        // the patrols: the activity bundle is 0x0EC11855, the client's first sense names a
+        // player row of the global group. Renaming the activity's rows onto the global group
+        // sent images to client rows of other types (a crash in 0x101EB30).
+        let act = RowKey { group: 0x0ec1_1855, kind: kind::LIFETIME, index: 180 };
+        let mut t = RowTable::new(0, &[a_only(act), a_only(LIFE)], act.group);
         t.set_lifetime(lifetime::PREGAME);
         let t0 = Instant::now();
         t.tick(t0).unwrap();
-        // the client's first sense names a player row under its own key for the bundle
         let mut w = BitWriter::default();
         w.bit(true);
         w.bits(0, 8);
         w.bit(false);
         w.bit(true);
-        invest::encode(&mut w, TYPE_NAME, &name_value(RowKey { group: 0x3c2f5ed5, kind: PLAYER_ROW_KIND, index: 5 }));
-        assert!(!t.on_sense(&w.finish()));
-        // the renamed rows go out again as a full list
-        let (_, _, init, e) = decode(&t.tick(t0 + Duration::from_millis(100)).unwrap());
-        assert!(init);
-        assert_eq!(e[0].0, RowKey { group: 0x3c2f5ed5, ..LIFE });
-        assert!(t.set_lifetime(lifetime::ACTIVE));
+        invest::encode(&mut w, TYPE_NAME, &name_value(RowKey { group: GLOBAL_GROUP, kind: PLAYER_ROW_KIND, index: 5 }));
+        t.on_sense(&w.finish());
+        let (_, _, _, e) = decode(&t.tick(t0 + Duration::from_millis(100)).unwrap());
+        let keys: Vec<RowKey> = e.iter().map(|x| x.0).collect();
+        assert_eq!(keys, vec![act, LIFE]);
+    }
+
+    #[test]
+    fn the_player_bundle_falls_back_to_the_global_group() {
+        let own = RowKey { group: 0x0ec1_1855, kind: kind::LIFETIME, index: 180 };
+        let global = |i| Declared { key: RowKey { group: GLOBAL_GROUP, kind: kind::PLAYER_BUNDLE, index: i }, has_a: true, has_b: true };
+        let mut t = RowTable::new(0, &[a_only(own), global(6), global(5)], own.group);
+        assert!(t.set_player(0x4d31_0000_0000_0100));
+        assert!(t.rows[&RowKey { group: GLOBAL_GROUP, kind: kind::PLAYER_BUNDLE, index: 5 }].a.is_some());
+        assert!(t.rows[&RowKey { group: GLOBAL_GROUP, kind: kind::PLAYER_BUNDLE, index: 6 }].a.is_none());
+        let mut t = RowTable::new(0, &[a_only(own)], own.group);
+        assert!(!t.set_player(1));
     }
 
     #[test]
@@ -832,7 +803,7 @@ mod tests {
         let v = player_bundle(0x4D30_0000_0000_0201);
         let mut w = BitWriter::default();
         invest::encode(&mut w, "0x808022a5", &v);
-        let bits = w.bit_len();
+        
         let data = w.finish();
         let mut r = BitReader::new(&data);
         let Value::Struct(f) = invest::decode(&mut r, "0x808022a5") else { panic!() };

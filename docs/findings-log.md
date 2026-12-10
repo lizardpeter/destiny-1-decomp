@@ -1984,3 +1984,24 @@ slice set 113 (from `D1_TRACE_PENDING_ALL`). `D1_TRACE_SPAWN` logs the gate ever
 Next: generate the bundle tables from the packages so the 99 rows come from content (retiring
 `D1B_SENSOR_CLIENTS`), then remove P0013's task-9 and fireteam stand-ins from the default bypass
 list, then the cinematic rows for the revive and the script runtime.
+
+## 2026-12-10: patrol crash from renamed rows (fixed)
+
+Reported from the account/items session: since 273f2a1 the Cosmodrome patrol (activity 93) crashed
+a few seconds after in_world in 0x101EB30 (null descriptor, fault address 0x18) under the row
+walker 0x2D0CD0, on a row whose A type handle (+0xC) is 0 while the frame said an image was
+present.
+
+- Cause: the backend renamed the activity bundle's rows to the group of the first player row the
+  client sensed (a guess from 2026-10-15 that the client files the activity bundle under a key of
+  its own). In A Guardian Rises the two are the same group (0x4786C0E0), so nothing changed. In the
+  patrol the activity bundle is 0x0EC11855 and the sensed player row is in the global group
+  0x4786C0E0: all 0x0EC11855 rows were renamed onto the global group and their images reached
+  client rows of other types.
+- Fix: rows keep their bundle's group, as the tables give it; no renaming. The player bundle is the
+  lowest kind-12 row of the activity group, else of the global group (D1 Reimagined's rule; for A
+  Guardian Rises both give 0x4786C0E0/12/5).
+- Checked: patrol 93 from orbit (`D1B_PROLOGUE_DONE=1 D1_LAUNCH_ACTIVITY=93 D1B_ALL_ACTIVITIES=1`,
+  521 declared rows) stays up for minutes past lifetime 3; A Guardian Rises still loads.
+- Open: which kind-16 row the patrol's lifetime getter reads (the backend writes the activity
+  bundle's 16:180; the global bundle also declares 16:3), and the patrol's spawn from served rows.
