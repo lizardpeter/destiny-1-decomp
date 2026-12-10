@@ -154,6 +154,15 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    T# samples is the record's own (record `+0xB4`), not one found by address.
    Open question to settle here: a 20x45 target is bound at an address that is later sampled as 160x90
    (format 97) by a T# naming a record no pass renders to.
+   Measured again (`D1_NG_LOG_TARGETS=1` logs each case): in Earth patrol this is the only sampled
+   target whose record's image is not the one the surface lookup picks, and the only T# that matches
+   no image at its address. At `0x565fc0000` there are four images: 160x90 RGBA16F (the record's,
+   tile mode 14, pitch 256, never rendered), 160x90 RGBA8 (never rendered), and 40x45 and 20x45
+   RGBA16F (pitch 128, both rendered; the 20x45 is the current one, which the fallback samples). Every
+   other T# that names a record resolves to that record's own image. So record identity can replace
+   the surface lookup for every sampled target but this one, which needs what writes the 160x90
+   surface (the compute dispatch at load, or memory the 40x45 and 20x45 passes share with it) settled
+   first.
    Deletes: `target_for` (target selection by surface), "current target at an address", rebind
    counters, the never-rendered image rule and base-target aliasing counts.
    Steps 2 and 3 land together: aliased placement needs the barriers at the engine's own points,
