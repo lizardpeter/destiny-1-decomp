@@ -548,7 +548,29 @@ impl Host {
             warn!("activity host: activity {index} is not in the world tables; no sensor rows");
             return;
         };
-        let declared = t.rows(world, start, group);
+        let mut declared = t.rows(world, start, group);
+        // Research input: D1B_SENSOR_CLIENTS=<file> replaces the derived list with the client's own
+        // (lines `GROUP KIND INDEX HAS_A HAS_B`, as d1-native's D1_TRACE_PENDING_ALL lists them).
+        if let Some(path) = std::env::var_os("D1B_SENSOR_CLIENTS") {
+            match std::fs::read_to_string(&path) {
+                Ok(text) => {
+                    declared = text
+                        .lines()
+                        .filter_map(|l| {
+                            let p: Vec<&str> = l.split_whitespace().collect();
+                            let group = u32::from_str_radix(p.first()?.trim_start_matches("0x"), 16).ok()?;
+                            Some(crate::sensor::Declared {
+                                key: crate::sensor::RowKey { group, kind: p.get(1)?.parse().ok()?, index: p.get(2)?.parse().ok()? },
+                                has_a: *p.get(3)? == "1",
+                                has_b: *p.get(4)? == "1",
+                            })
+                        })
+                        .collect();
+                    info!("activity host: {} sensor clients from {}", declared.len(), std::path::Path::new(&path).display());
+                }
+                Err(e) => warn!("activity host: D1B_SENSOR_CLIENTS: {e}"),
+            }
+        }
         // world generation: +0x1D of the client's world, from its clock object (+0x5010); 0 for
         // the first world (D1 Reimagined's client reads), not yet read from our runtime
         let mut table = crate::sensor::RowTable::new(0, &declared, group);
@@ -633,10 +655,22 @@ impl Host {
                 info!("activity host: join request {}", invest::show(&identity));
                 self.joined = true;
                 if self.rows.is_none() {
-                    if let Value::Struct(f) = &identity {
-                        self.machine = f.get(2).cloned().flatten().as_ref().and_then(machine_of);
-                    }
+                    let player = match &identity {
+                        Value::Struct(f) => f.get(2).cloned().flatten(),
+                        _ => None,
+                    };
+                    self.machine = player.as_ref().and_then(machine_of);
                     self.start_rows();
+                    // identity {machine[8], player[8], account, character @+0x18, fireteam}
+                    let character = match &player {
+                        Some(Value::Struct(p)) => p.get(3).cloned().flatten().map(|v| v.int() as u64),
+                        _ => None,
+                    };
+                    if let (Some(t), Some(c)) = (self.rows.as_mut(), character) {
+                        if !t.set_player(c) {
+                            warn!("activity host: the world has no mission player bundle");
+                        }
+                    }
                 }
                 let player = match &identity {
                     Value::Struct(f) => f.get(2).cloned().flatten().map(|id| Player {

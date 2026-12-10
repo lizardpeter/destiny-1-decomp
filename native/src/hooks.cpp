@@ -607,6 +607,59 @@ static void trace_cameras() {
 // never gets a value: nothing in the client writes +0x1AD, so the state comes from the
 // activity's script owner (the activity host). Until that is served, the spawn bypass
 // reports state 3 while the game has none; D1_FORCE_LIFETIME=<n> picks another value.
+// D1_TRACE_PENDING=<n>: research. Wrap the sensor walker's terminator 0x2D1600 (false while a
+// client the local machine must receive is pending) and, for its first <n> false results, log
+// every such client: the replica pool [walker+0], walked as 0x2D1600 does (live bitset over
+// pool+0x14 slots, slot -> handle -> registry **0x1A238A0), name {u32, i8 @+4, i16 @+6}, B/A
+// tags @+8/@+0xC, pending @+0x15, owner @+0x60.
+using TerminatorFn = D1_SYSV uint64_t (*)(uint64_t*);
+static TerminatorFn g_terminator_orig = nullptr;
+static std::atomic<int> g_trace_pending{0};
+static uint64_t g_image_base = 0;
+static D1_SYSV uint64_t terminator_hook(uint64_t* walker) {
+    uint64_t r = g_terminator_orig(walker);
+    if ((r & 0xff) || g_trace_pending.fetch_sub(1) <= 0) return r;
+    const uint8_t* pool = reinterpret_cast<const uint8_t*>(walker[0]);
+    if (!pool || !*reinterpret_cast<uint8_t* const*>(pool) || !*reinterpret_cast<uint8_t* const*>(pool + 8)) return r;
+    const uint32_t count = *reinterpret_cast<const uint32_t*>(pool + 0x14);
+    const uint8_t* head = *reinterpret_cast<uint8_t* const*>(pool);
+    const uint32_t* bits = *reinterpret_cast<uint32_t* const*>(*reinterpret_cast<uint8_t* const*>(head + 8) + 0x10);
+    const uint8_t* reg = **reinterpret_cast<uint8_t* const* const*>(g_image_base + 0x1A238A0);
+    const uint32_t local = (*reinterpret_cast<const uint32_t*>(*reinterpret_cast<uint8_t* const*>(g_image_base + 0x2693B60 + 8) + 0x2114) >> 3) & 0x3F;
+    int pending = 0, live = 0;
+    for (uint32_t slot = 0; slot < count; ++slot) {
+        if (!((bits[slot >> 5] >> (slot & 31)) & 1)) continue;
+        ++live;
+        const uint8_t* data = *reinterpret_cast<uint8_t* const*>(pool + 8);
+        const uint32_t v5 = *reinterpret_cast<const uint32_t*>(data + *reinterpret_cast<const uint32_t*>(pool + 0x1C) +
+                                                             uint64_t(*reinterpret_cast<const uint32_t*>(pool + 0x20)) * slot) &
+                            *reinterpret_cast<const uint32_t*>(pool + 0x24);
+        const uint32_t v6 = *reinterpret_cast<const uint32_t*>(pool + 0x34);
+        const uint32_t h = (v6 & 0x40000000) == 0 ? ((v5 & 0xff) << 23 | (v6 & 0x3ff) << 13 | (slot & 0x1fff))
+                                                  : ((v5 & 7) << 27 | (v6 & 0x3fff) << 13 | (slot & 0x1fff) | 0x80000000u);
+        const int32_t hs = int32_t(h) >> 13;
+        const uint64_t idx = ((uint32_t(hs) >> 18 | 0x3ff) & uint32_t(hs));
+        const uint8_t* e = reg + idx * 0x40;
+        const uint8_t* base = *reinterpret_cast<uint8_t* const*>(e + 0x10);
+        if (!base) continue;
+        const uint64_t off = uint64_t(h & 0x1fff) * *reinterpret_cast<const int32_t*>(e + 0x30);
+        const uint8_t* obj = (base + off) - (int64_t(*reinterpret_cast<const int32_t*>(e + 0x34)) & *reinterpret_cast<const uint64_t*>(base + 8 + off));
+        if (reinterpret_cast<uintptr_t>(obj) < 0x10000) continue;
+        const uint32_t owner = *reinterpret_cast<const uint32_t*>(obj + 0x60);
+        if (getenv("D1_TRACE_PENDING_ALL"))
+            log("client: %08x/%d/%d B %08x A %08x pending %d owner %08x", *reinterpret_cast<const uint32_t*>(obj), int(int8_t(obj[4])),
+                int(*reinterpret_cast<const int16_t*>(obj + 6)), *reinterpret_cast<const uint32_t*>(obj + 8),
+                *reinterpret_cast<const uint32_t*>(obj + 0xC), obj[0x15], owner);
+        if (!obj[0x15] || !(owner == local || owner > 0x7f)) continue;
+        ++pending;
+        log("pending: client %08x/%d/%d B %08x A %08x owner %08x", *reinterpret_cast<const uint32_t*>(obj), int(int8_t(obj[4])),
+            int(*reinterpret_cast<const int16_t*>(obj + 6)), *reinterpret_cast<const uint32_t*>(obj + 8),
+            *reinterpret_cast<const uint32_t*>(obj + 0xC), owner);
+    }
+    log("pending: %d of %d live clients (local machine %u) <- %p", pending, live, local, __builtin_return_address(0));
+    return r;
+}
+
 using LifetimeFn = D1_SYSV bool (*)(int32_t*);
 static LifetimeFn g_lifetime_orig = nullptr;
 static int32_t g_force_lifetime = -1;
@@ -2612,6 +2665,11 @@ void install_game_hooks() {
     g_publish_fireteam = getenv("D1_BYPASS") && std::strstr(getenv("D1_BYPASS"), "spawn");
     if (g_trace_spawn || g_publish_fireteam)
         g_can_spawn_orig = reinterpret_cast<CanSpawnFn>(hook_function(exe.base + 0x415700, reinterpret_cast<const void*>(&can_spawn_hook)));
+    if (const char* v = getenv("D1_TRACE_PENDING")) {
+        g_image_base = exe.base;
+        g_trace_pending = std::atoi(v);
+        g_terminator_orig = reinterpret_cast<TerminatorFn>(hook_function(exe.base + 0x2D1600, reinterpret_cast<const void*>(&terminator_hook)));
+    }
     if (const char* v = getenv("D1_FORCE_LIFETIME"); v || (getenv("D1_BYPASS") && std::strstr(getenv("D1_BYPASS"), "spawn"))) {
         g_force_lifetime = v ? std::atoi(v) : 3;
         g_lifetime_orig = reinterpret_cast<LifetimeFn>(hook_function(exe.base + 0x10C500, reinterpret_cast<const void*>(&lifetime_hook)));

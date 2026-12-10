@@ -201,42 +201,53 @@ Known BullShcript defect (D1R PR #327): member lookup by 32-bit FNV-1 hash accep
 
 ## In the backend (`backend/src/sensor.rs`)
 
-Built, unit-tested, **not yet run against the game**:
+**The backend's rows spawn the player in A Guardian Rises** (findings-log, 2026-12-10, second
+entry): the lifetime goes 1 -> 3, the spawn gate opens and the Guardian is in the Cosmodrome with
+the native spawn stand-ins (task 9, the fireteam publish) off.
 
 - The message 5 encoder, written from our own pseudocode of `0x2A1C40` and the walker `0x2D0CD0`
   (layout in the module's doc). Row images go through the same descriptor codec as investment
-  messages (`invest.rs`): `0x2C9AE0` reads a present bit, then `0x2C8340` → `0x101EB30`, the
-  reader the investment codec mirrors. No authority block is sent: a row whose owner (+0x60) is
-  still the client's initial `0xFFFFFFFF` accepts entries (`> 0x7F`).
-- The row table: the full list (`init = 1`) once a second until the client's first sense frame
-  shows its world is set up, then deltas and 3 s heartbeats, stamps at 10 Hz.
-- The world's declared rows come from the world tables (bundles per slice set and the activity's
-  bundle). For A Guardian Rises at slice set 113 the derivation gives exactly the client's own
-  24-row list (test `prologue_rows_match_the_client`). The tables are D1 Reimagined's generated
-  ones, read at run time from `third_party/` (or `data/worlds` beside the exe in the packaged
-  build); generating them ourselves from the packages is still to do.
-- Tested against the running game (findings-log, 2026-12-10): the client takes the frames, binds
-  the rows at physics_join (the backend sends the full list again at the client's first sense,
-  which arrives then), every declared row now goes out (the ones without a layout as fresh,
-  image absent, which clears their pending flag), and the full list carries the live join
-  authority grant. The lifetime value is decoded but not yet applied: the walker's apply loop
-  never reaches 0x2D2F30, so the game still reads no lifetime from the host.
-- Only the lifetime row (kind 16, `0x808008A3`) is written so far. Rows of other kinds are held
-  back until their layout and defaults are established: a wrong tag would make the client misread
-  every entry after it in the frame. They stay pending, so completion can't happen yet.
+  messages (`invest.rs`).
+- The row table: the full list (`init = 1`) once a second until the client's first sense, the
+  full list once more at that sense (the client binds its rows at physics_join, when that sense
+  arrives), then deltas and 3 s heartbeats, stamps at 10 Hz. Full lists carry the live join
+  authority grant (blocks 0..bubbles-1 and 64 to the client's machine id).
+- **Every row the client holds must be named**, or nothing is applied (0x2D1600). Rows without a
+  known layout go out fresh with the image absent: the client's default value.
+- **A default is not the idle value.** Rows written with the live hosts' images:
+  - lifetime `0x808008A3`: the state plus +1 -1, +2 true, no ids at +4/+8/+0xC, the tail id and
+    hash, +0x4D8 -1, an empty name ref at +0x4DC and an empty hash at +0x4E4. With only the state
+    set (the rest zero) the gate opens but the player never gets a unit;
+  - player bundle `0x808022A5` (the mission's players[0], activity group kind 12 index 5): the
+    character id byte-reversed at +0x40 and the task-9 (+8) and gate (+9) bytes set, so the
+    spawner links the player to it (0x1195F0);
+  - cinematic `0x8080254D`: {0, 2, false, false, no row, -1}; player trigger `0x80800463`:
+    enabled, arming 0 (the client's zero trigger is disabled).
+- The declared rows come from the world tables (D1 Reimagined's generated ones, read at run time).
+  For slice set 113 they give 24 rows; the client's pool then holds **99**: the bundles 0x80cb905a,
+  0x80cb905b and 0x80cd0c01 are missing from those tables. `D1B_SENSOR_CLIENTS=<file>` (research)
+  replaces the derived list with one read from the client (`GROUP KIND INDEX HAS_A HAS_B` per
+  line, e.g. from `D1_TRACE_PENDING_ALL`). Generating complete tables from the packages ourselves
+  is the next step, which retires that switch.
 - Lifetime: pregame (1) at the join, active (3) when the client sends a sense frame with entries
-  after its first one. That readiness rule is a stand-in, the same one D1 Reimagined uses; the
-  live host copied the player bundle's sense into its auth about 0.6 s after the first senses.
-- World generation (+0x1D) is sent as 0, as read from the client by D1 Reimagined; our runtime
-  has not read it yet. A wrong value makes the client ignore every frame (log: no first sense).
+  after its first one (D1 Reimagined's readiness rule; the live host copied the player bundle's
+  sense into its auth about 0.6 s after the first senses).
+- World generation (+0x1D) is sent as 0; it is taken.
+- Types the schema lacked: 24 child types referenced by known layouts were missing from
+  `backend/data/investment_schema.json` (among them `0x80804D0F`, inside the cinematic). They are
+  decoded from the descriptors in eboot.bin (meta `0x8080_0050 0x8080_010A`, tag at +0x10, size
+  +0x14, array count +0x20, 0x28-byte member records from +0x28: offset, kind (+0x100 = presence
+  bit), child, bias, bits, p2). The same decoder reproduces 3,932 of the 3,946 layouts already in
+  the schema exactly (the rest differ only in kind 11's unused range word); six of the 24 have no
+  descriptor and are kept opaque.
 
 ## Plan for `backend/src/ah.rs`
 
 1. **Row table**: the world's declared rows, keyed by client reference. Send the full list (`init = 1`)
    at join and world load, then deltas and heartbeats on a 10 Hz stamp. Encode the rows with our own
    bitstream codec (`invest.rs`), not by calling the client's.
-2. **Lifetime and cinematic rows**: enough for the prologue's revive and a lifetime of 3, so the
-   original intro plays instead of the ambient spawn.
+2. **Lifetime and cinematic rows**: done for the spawn (above). Still to do: the cinematic rows
+   driven by the script, so the original revive plays instead of the ambient spawn.
 3. **Decode message 6**: squad alive counts, trigger hits.
 4. **Squad and objective rows**: the game's own spawn code places enemies.
 5. **Completion**: the message 18 chain above.
