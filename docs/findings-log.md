@@ -2123,3 +2123,61 @@ Details: [backend-accounts.md](backend-accounts.md).
   ship, emblem and shader flags (2090, 2075, 2544) belonged to the invented kit and are gone. The Cosmodrome patrol launches without `D1B_ALL_ACTIVITIES`. The Warlock's
   own Intellect, Discipline and Strength over her equipment are 79 / 323 / 303, as on Bungie.net.
 
+## 2026-12-10: the backend's rows spawn the player in A Guardian Rises
+
+Same bench as above (d1-native on Linux, `D1_WINDOW=0`, lavapipe, `D1_AUTOPRESS=3`,
+`D1_NO_BLOCK_DETECT=1`), with `D1B_TEST_CHARACTER=1` (the headless bench cannot drive the
+creation screens: the cursor-based menus need a pointer on a card, and stick pushes move it a
+frame-rate-dependent distance) and `D1B_SENSOR_CLIENTS` holding the client's own 99-row pool for
+slice set 113 (from `D1_TRACE_PENDING_ALL`). `D1_TRACE_SPAWN` logs the gate every 10 s.
+
+| run | lifetime image | native stand-ins | gate (0x415700) | unit |
+|---|---|---|---|---|
+| A | state only, rest zero | task 9, fireteam publish | open after lifetime 3 | **-1 for 130 s** |
+| B | none applied (rows pending) | task 9, fireteam publish, lifetime 3 | open | after ~60 s |
+| C | A + cinematic and trigger idle values | as A | open | -1 for 200 s |
+| D | **live idle image** (below) | as A | open | **at the first trace** |
+| E | as D | **none** (`D1_BYPASS` without `spawn`; `D1_FORCE_LIFETIME=1` only covers the unset getter during boot) | open | **at the first trace** |
+
+- **The served player bundle links the player.** Row 0x4786C0E0/12/5 with the character id
+  byte-reversed at +0x40 and +8/+9 set lands at the object's +0x218; +0x258 holds the id, the
+  spawner's link (0x1195F0) binds the entity to it, and the local B copy reads `01 01 00 02` at
+  +0x298 (the gate byte +0x299 latches).
+- **The lifetime's other fields matter.** With only the state set the gate opens at state 3 and
+  stays open, but no unit is created. With the live hosts' idle image (+1 -1, +2 true, -1 ids
+  at +4/+0xC, empty hash at +8, the tail id/hash at +0x4C8, -1 at +0x4D8, an empty name ref at
+  +0x4DC, empty hash at +0x4E4: D1 Reimagined's audited image, re-encoded through our layout)
+  the unit appears at once. Which of these fields the spawner reads is not isolated yet.
+- Run E is the first spawn on this runtime with no spawn stand-in: frame dump in world shows the
+  Guardian first-person in the Cosmodrome at night with a sidearm and HUD (the ambient start, not
+  the scripted revive: no cinematic is driven yet).
+- Schema: the cinematic layout (0x8080254D) reaches `0x80804D0F` (16 x 8-byte ids), which the
+  schema lacked; 24 such child types were missing. Decoded from eboot.bin's descriptors (format in
+  docs/activity-host-sensors.md) and merged.
+- Bench note: the class/appearance screens stalled every test without a test character, and a
+  frame dump every 15 flips filled the disk (6 MB per 1080p PPM); dump sparsely.
+
+Next: generate the bundle tables from the packages so the 99 rows come from content (retiring
+`D1B_SENSOR_CLIENTS`), then remove P0013's task-9 and fireteam stand-ins from the default bypass
+list, then the cinematic rows for the revive and the script runtime.
+
+## 2026-12-10: patrol crash from renamed rows (fixed)
+
+Reported from the account/items session: since 273f2a1 the Cosmodrome patrol (activity 93) crashed
+a few seconds after in_world in 0x101EB30 (null descriptor, fault address 0x18) under the row
+walker 0x2D0CD0, on a row whose A type handle (+0xC) is 0 while the frame said an image was
+present.
+
+- Cause: the backend renamed the activity bundle's rows to the group of the first player row the
+  client sensed (a guess from 2026-10-15 that the client files the activity bundle under a key of
+  its own). In A Guardian Rises the two are the same group (0x4786C0E0), so nothing changed. In the
+  patrol the activity bundle is 0x0EC11855 and the sensed player row is in the global group
+  0x4786C0E0: all 0x0EC11855 rows were renamed onto the global group and their images reached
+  client rows of other types.
+- Fix: rows keep their bundle's group, as the tables give it; no renaming. The player bundle is the
+  lowest kind-12 row of the activity group, else of the global group (D1 Reimagined's rule; for A
+  Guardian Rises both give 0x4786C0E0/12/5).
+- Checked: patrol 93 from orbit (`D1B_PROLOGUE_DONE=1 D1_LAUNCH_ACTIVITY=93 D1B_ALL_ACTIVITIES=1`,
+  521 declared rows) stays up for minutes past lifetime 3; A Guardian Rises still loads.
+- Open: which kind-16 row the patrol's lifetime getter reads (the backend writes the activity
+  bundle's 16:180; the global bundle also declares 16:3), and the patrol's spawn from served rows.

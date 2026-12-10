@@ -66,13 +66,53 @@ pub struct RowKey {
 /// Others are declared by the world but held back until their layout is established: a wrong
 /// tag would make the client misread every entry after it in the frame.
 pub mod kind {
+    /// A cinematic (0x8080254D).
+    pub const CINEMATIC: u8 = 6;
+    /// A player trigger volume (0x80800463 {bool enabled, i32 arming}).
+    pub const PLAYER_TRIGGER: u8 = 29;
+    /// The activity's player bundles (one per player slot; the mission's players[0] is sub 5).
+    pub const PLAYER_BUNDLE: u8 = 12;
     pub const LIFETIME: u8 = 16;
 }
+
+/// The group of the game's global sensor bundle (0x80B4600F and others in the tables): the
+/// story missions' lifetime and player bundles, and the patrols' private players.
+pub const GLOBAL_GROUP: u32 = 0x4786_C0E0;
+/// FNV-1 of the empty string: the client's "no hash".
+const NONE_HASH: i64 = 0x811c_9dc5;
 
 /// The A image type of a kind, where it is established (docs/activity-host-sensors.md).
 pub fn a_tag(kind: u8) -> Option<&'static str> {
     match kind {
         kind::LIFETIME => Some("0x808008a3"),
+        kind::PLAYER_BUNDLE => Some("0x808022a5"),
+        kind::CINEMATIC => Some("0x8080254d"),
+        kind::PLAYER_TRIGGER => Some("0x80800463"),
+        _ => None,
+    }
+}
+
+/// The value a live mission host gave a row of `kind` that nothing had set yet, where it is
+/// known; other rows go out value-less (the client's default). A default is not neutral: the
+/// client's zero value of a cinematic names row {0, 0, 0} and is not idle, and its zero trigger
+/// is disabled and never fires. Both images are the live A Guardian Rises host's (first
+/// gameplay frame, as recorded in D1 Reimagined's fixtures, facts re-derived from the type
+/// layouts here).
+pub fn idle_value(kind: u8) -> Option<Value> {
+    let int = |v: i64| Some(Value::Int(v));
+    let b = |v: bool| Some(Value::Bool(v));
+    match kind {
+        // {i32 0, u32 2 (done), bool, bool, no row named {none, -1, -1}, i8 -1}
+        kind::CINEMATIC => Some(Value::Struct(vec![
+            int(0),
+            int(2),
+            b(false),
+            b(false),
+            Some(Value::Struct(vec![int(NONE_HASH), int(-1), int(-1)])),
+            int(-1),
+        ])),
+        // enabled, arming 0
+        kind::PLAYER_TRIGGER => Some(Value::Struct(vec![b(true), int(0)])),
         _ => None,
     }
 }
@@ -117,10 +157,9 @@ pub struct RowTable {
     /// The client's first sense of this world arrived: deltas from now on.
     in_world: bool,
     lifetime_row: Option<RowKey>,
-    /// The activity bundle's group key in the tables; the client files that bundle's rows under
-    /// a key of its own per load (learned from its first sense naming one of them).
+    /// The activity bundle's group key in the tables. The client names every row by its own
+    /// bundle's group, as the tables do: rows are never renamed.
     activity_group: u32,
-    activity_key_learned: bool,
     /// The join grant: the joining client's machine id and the world's bubble count. Sent with
     /// every full list; the walker dispatches a row's value only on a machine that owns it.
     authority: Option<(Value, usize)>,
@@ -144,7 +183,8 @@ impl RowTable {
             if a_tag(k.kind).is_none() {
                 held.push(k);
             }
-            rows.insert(k, Row { has_a: d.has_a, has_b: d.has_b, a: None, dirty: true });
+            let a = if d.has_a { idle_value(k.kind) } else { None };
+            rows.insert(k, Row { has_a: d.has_a, has_b: d.has_b, a, dirty: true });
         }
         RowTable {
             gen,
@@ -155,7 +195,6 @@ impl RowTable {
             in_world: false,
             lifetime_row,
             activity_group,
-            activity_key_learned: false,
             authority: None,
             full_again: false,
             senses: 0,
@@ -187,9 +226,26 @@ impl RowTable {
     pub fn set_lifetime(&mut self, state: i64) -> bool {
         let Some(k) = self.lifetime_row else { return false };
         let row = self.rows.get_mut(&k).expect("lifetime row is in the table");
-        row.a = Some(Value::Struct(vec![Some(Value::Int(state))]));
+        row.a = Some(lifetime_value(state));
         row.dirty = true;
         info!("sensor: lifetime {:#010x}/{}/{} -> {state}", k.group, k.kind, k.index);
+        true
+    }
+
+    /// Name the joining player in the first player bundle (kind 12, lowest index) of the activity
+    /// group, or of the global group when the activity has none (A Guardian Rises: global 12:5,
+    /// which is both; the patrols: global). Its key at
+    /// value +0x40 and the gate (+9) and task 9 (+8) bytes set, the client's defaults elsewhere.
+    /// The spawner links the player to the bundle whose key matches (0x1195F0), and the spawn
+    /// gate (0x415700) and loading task 9 read those two bytes. `key`: the join identity's
+    /// character id (+0x18), which the bundle holds byte-reversed.
+    pub fn set_player(&mut self, character_id: u64) -> bool {
+        let lowest = |g: u32| self.rows.keys().find(|k| k.group == g && k.kind == kind::PLAYER_BUNDLE).copied();
+        let Some(k) = lowest(self.activity_group).or_else(|| lowest(GLOBAL_GROUP)) else { return false };
+        let row = self.rows.get_mut(&k).expect("key from the table");
+        row.a = Some(player_bundle(character_id));
+        row.dirty = true;
+        info!("sensor: player bundle {:#010x}/12/{} names character {character_id:#018x}", k.group, k.index);
         true
     }
 
@@ -240,55 +296,11 @@ impl RowTable {
         )
     }
 
-    /// The client names the activity bundle's group `key` (its own key for this load): rename
-    /// the table's rows of that bundle and send them all again.
-    fn learn_activity_key(&mut self, key: u32) {
-        self.activity_key_learned = true;
-        if key == self.activity_group {
-            return;
-        }
-        info!("sensor: the client files the activity bundle under {key:#010x} (tables: {:#010x}); its rows are renamed", self.activity_group);
-        let old = std::mem::take(&mut self.rows);
-        self.rows = old
-            .into_iter()
-            .map(|(mut k, mut r)| {
-                if k.group == self.activity_group {
-                    k.group = key;
-                }
-                r.dirty = true;
-                (k, r)
-            })
-            .collect();
-        for k in self.held.iter_mut().filter(|k| k.group == self.activity_group) {
-            k.group = key;
-        }
-        if let Some(l) = self.lifetime_row.as_mut() {
-            if l.group == self.activity_group {
-                l.group = key;
-            }
-        }
-        self.activity_group = key;
-        // a full list again: the renamed rows were never applied
-        self.in_world = false;
-        self.last_frame = None;
-    }
-
     /// A message 6 from the client. Returns true when it made the client ready.
     pub fn on_sense(&mut self, data: &[u8]) -> bool {
         let Some(s) = parse_sense_header(data) else { return false };
         if self.senses < 8 {
             info!("sensor: sense (initial {}, gen {}): first entry {:?}", s.initial, s.gen, s.first_name);
-        }
-        if let Some(name) = s.first_name {
-            // the player rows (kind 12) are the activity bundle's only rows the client senses
-            if !self.activity_key_learned && name.kind == PLAYER_ROW_KIND {
-                let renamed = name.group != self.activity_group;
-                self.learn_activity_key(name.group);
-                if renamed {
-                    // full lists until the client's next sense
-                    return false;
-                }
-            }
         }
         if s.gen != self.gen {
             info!("sensor: sense for gen {} (table gen {}) ignored", s.gen, self.gen);
@@ -375,6 +387,44 @@ pub fn encode_frame<'a>(gen: u8, authority: Option<&Authority>, stamp: u32, init
     }
     w.bit(false);
     w.finish()
+}
+
+/// The lifetime value (0x808008A3) in `state`, its other fields as the live hosts sent them
+/// (D1 Reimagined's audited images; layout from the type here): +1 -1, +2 true, no id or name
+/// at +4/+8/+0xC, the tail id (+0x4C8) and hash, +0x4D8 -1, an empty name ref at +0x4DC and an
+/// empty hash at +0x4E4. A zero image is not the idle one: +2 false, ids 0.
+pub fn lifetime_value(state: i64) -> Value {
+    let int = |v: i64| Some(Value::Int(v));
+    Value::Struct(vec![
+        int(state),
+        int(-1),
+        Some(Value::Bool(true)),
+        int(-1),
+        int(NONE_HASH),
+        int(-1),
+        None,
+        int(0),
+        int(-1),
+        int(NONE_HASH),
+        Some(Value::Bool(false)),
+        Some(Value::Float(0.0)),
+        int(-1),
+        Some(Value::Struct(vec![int(NONE_HASH), int(-1), int(-1)])),
+        int(NONE_HASH),
+    ])
+}
+
+/// A mission player bundle image (0x808022A5) naming `character_id`.
+pub fn player_bundle(character_id: u64) -> Value {
+    let int = |v: i64| Some(Value::Int(v));
+    Value::Struct(vec![
+        // 0x80800540: i32 -1, empty hash, task 9 byte (+8), gate byte (+9)
+        Some(Value::Struct(vec![int(-1), int(NONE_HASH), Some(Value::Bool(true)), Some(Value::Bool(true))])),
+        // 0x80802619: the i32 at +0x38 is -1 by default
+        Some(Value::Struct(vec![None, None, int(-1)])),
+        // 0x80800646: the 8-byte key at +0x40, in memory order the id's bytes reversed
+        Some(Value::Struct(vec![int(character_id.swap_bytes() as i64)])),
+    ])
 }
 
 /// An authority table and which of its blocks changed.
@@ -614,7 +664,8 @@ mod tests {
 
     #[test]
     fn full_list_then_deltas() {
-        let cine = RowKey { group: 0x992bb471, kind: 6, index: 1 };
+        // a sequence row: no layout here yet, so it goes out with the client's default
+        let cine = RowKey { group: 0x992bb471, kind: 5, index: 1 };
         let declared = [a_only(LIFE), a_only(cine)];
         let mut t = RowTable::new(0, &declared, LIFE.group);
         assert_eq!(t.held(), &[cine]);
@@ -666,24 +717,37 @@ mod tests {
     }
 
     #[test]
-    fn the_client_names_the_activity_key() {
-        let mut t = RowTable::new(0, &[a_only(LIFE)], LIFE.group);
+    fn a_sense_from_another_group_renames_nothing() {
+        // the patrols: the activity bundle is 0x0EC11855, the client's first sense names a
+        // player row of the global group. Renaming the activity's rows onto the global group
+        // sent images to client rows of other types (a crash in 0x101EB30).
+        let act = RowKey { group: 0x0ec1_1855, kind: kind::LIFETIME, index: 180 };
+        let mut t = RowTable::new(0, &[a_only(act), a_only(LIFE)], act.group);
         t.set_lifetime(lifetime::PREGAME);
         let t0 = Instant::now();
         t.tick(t0).unwrap();
-        // the client's first sense names a player row under its own key for the bundle
         let mut w = BitWriter::default();
         w.bit(true);
         w.bits(0, 8);
         w.bit(false);
         w.bit(true);
-        invest::encode(&mut w, TYPE_NAME, &name_value(RowKey { group: 0x3c2f5ed5, kind: PLAYER_ROW_KIND, index: 5 }));
-        assert!(!t.on_sense(&w.finish()));
-        // the renamed rows go out again as a full list
-        let (_, _, init, e) = decode(&t.tick(t0 + Duration::from_millis(100)).unwrap());
-        assert!(init);
-        assert_eq!(e[0].0, RowKey { group: 0x3c2f5ed5, ..LIFE });
-        assert!(t.set_lifetime(lifetime::ACTIVE));
+        invest::encode(&mut w, TYPE_NAME, &name_value(RowKey { group: GLOBAL_GROUP, kind: PLAYER_ROW_KIND, index: 5 }));
+        t.on_sense(&w.finish());
+        let (_, _, _, e) = decode(&t.tick(t0 + Duration::from_millis(100)).unwrap());
+        let keys: Vec<RowKey> = e.iter().map(|x| x.0).collect();
+        assert_eq!(keys, vec![act, LIFE]);
+    }
+
+    #[test]
+    fn the_player_bundle_falls_back_to_the_global_group() {
+        let own = RowKey { group: 0x0ec1_1855, kind: kind::LIFETIME, index: 180 };
+        let global = |i| Declared { key: RowKey { group: GLOBAL_GROUP, kind: kind::PLAYER_BUNDLE, index: i }, has_a: true, has_b: true };
+        let mut t = RowTable::new(0, &[a_only(own), global(6), global(5)], own.group);
+        assert!(t.set_player(0x4d31_0000_0000_0100));
+        assert!(t.rows[&RowKey { group: GLOBAL_GROUP, kind: kind::PLAYER_BUNDLE, index: 5 }].a.is_some());
+        assert!(t.rows[&RowKey { group: GLOBAL_GROUP, kind: kind::PLAYER_BUNDLE, index: 6 }].a.is_none());
+        let mut t = RowTable::new(0, &[a_only(own)], own.group);
+        assert!(!t.set_player(1));
     }
 
     #[test]
@@ -706,6 +770,50 @@ mod tests {
         assert_eq!(b0[1].as_ref().map(Value::int), Some(1));
         let Some(Value::Struct(b30)) = &blocks[30] else { panic!() };
         assert!(b30[0].is_none());
+    }
+
+    #[test]
+    fn idle_values_match_the_live_images() {
+        // 0x8080254D as the live host sent it: 00000000 02000000 0000 0000 c59d1c81 ff 00 ffff ff ...
+        for (kind, ty, bits) in [(kind::CINEMATIC, "0x8080254d", None), (kind::PLAYER_TRIGGER, "0x80800463", Some(33))] {
+            let v = idle_value(kind).unwrap();
+            let mut w = BitWriter::default();
+            invest::encode(&mut w, ty, &v);
+            if let Some(n) = bits {
+                assert_eq!(w.bit_len(), n);
+            }
+            let data = w.finish();
+            let Value::Struct(f) = invest::decode(&mut BitReader::new(&data), ty) else { panic!() };
+            match kind {
+                kind::CINEMATIC => {
+                    assert_eq!(f[1].as_ref().map(Value::int), Some(2));
+                    let Some(Value::Struct(name)) = &f[4] else { panic!() };
+                    assert_eq!(name[0].as_ref().map(|v| v.int() as u32 as i64), Some(NONE_HASH));
+                    assert_eq!(name[1].as_ref().map(Value::int), Some(-1));
+                    assert_eq!(name[2].as_ref().map(Value::int), Some(-1));
+                    assert_eq!(f[5].as_ref().map(Value::int), Some(-1));
+                }
+                _ => assert_eq!(f[0].as_ref().map(Value::int), Some(1)),
+            }
+        }
+    }
+
+    #[test]
+    fn player_bundle_round_trips() {
+        let v = player_bundle(0x4D30_0000_0000_0201);
+        let mut w = BitWriter::default();
+        invest::encode(&mut w, "0x808022a5", &v);
+        
+        let data = w.finish();
+        let mut r = BitReader::new(&data);
+        let Value::Struct(f) = invest::decode(&mut r, "0x808022a5") else { panic!() };
+        let Some(Value::Struct(head)) = &f[0] else { panic!() };
+        assert_eq!(head[0].as_ref().map(Value::int), Some(-1));
+        assert_eq!(head[1].as_ref().map(|v| v.int() as u32 as i64), Some(NONE_HASH));
+        assert_eq!(head[3].as_ref().map(Value::int), Some(1));
+        let Some(Value::Struct(id)) = &f[2] else { panic!() };
+        // memory order at +0x40: 4D 30 00 00 00 00 02 01 (the id's bytes reversed)
+        assert_eq!((id[0].as_ref().unwrap().int() as u64).to_le_bytes(), [0x4D, 0x30, 0, 0, 0, 0, 0x02, 0x01]);
     }
 
     #[test]

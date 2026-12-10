@@ -127,8 +127,9 @@ The record says what it is: `008187e0` fills the render target (`00819f20`, reco
 only when the descriptor's flag `0x10` is clear, and always fills the T# (`0081a330`, flag
 `0x20000`); a descriptor with `0x10` set is a texture the CPU writes (locked and unlocked through
 `00818f80` / `00818fa0`, double-buffered: flag `8` selects the second buffer at `+0x48`). Release
-(`008183e0`, `00818620`) unbinds the record if bound and clears both. So the hooks for native
-targets are the two fills (create the image and its sampled view from the record's own words) and
+(`008183e0`, `00818620`) unbinds the record if bound and clears both. So the native renderer's entry points
+for targets are the two fills (reconstructed in `engine/gfx/render_target_records.cpp`, enhanced
+by P0028) (create the image and its sampled view from the record's own words) and
 the release (end of use), with CPU-written records kept apart from render targets by that flag.
 
 Render-graph step 1, done: the renderer hooks the two fills and both release calls. Each fill of a

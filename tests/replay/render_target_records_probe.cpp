@@ -1,0 +1,90 @@
+// The probe for verify_render_target_records.py: the reconstruction (engine/gfx/render_target_records.cpp)
+// and a recorder for every callee of the record fills (00819f20, 0081a330) and releases (008183e0,
+// 00818620). Recorders log their calls (pointers relative to the image) and return values that depend
+// only on the case's seed; the ones that build a target or a T# write to it, as the originals do.
+#include <cstdint>
+#include <cstring>
+#include <initializer_list>
+
+#include "engine/gfx/render_target_records.h"
+
+namespace {
+uint64_t g_log[1024];
+uint32_t g_log_n;
+uint64_t g_seed, g_image;
+
+void log(std::initializer_list<uint64_t> v) {
+    for (uint64_t x : v)
+        if (g_log_n < 1024) g_log[g_log_n++] = x;
+}
+uint64_t rel(const void* p) { return uint64_t(p) - g_image; }
+uint64_t mix(uint64_t a, uint64_t b = 0) {
+    uint64_t z = g_seed ^ (a * 0x9E3779B97F4A7C15ull) ^ (b * 0xC2B2AE3D27D4EB4Full);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+}
+void scribble(uint32_t* p, int words, uint64_t tag) {
+    for (int i = 0; i < words; ++i) p[i] = uint32_t(mix(tag, i));
+}
+
+#define R D1_GAME_ABI
+R void r81a0e0(uint16_t w, uint16_t h, uint16_t s, uint32_t code, uint32_t* cb, uint64_t addr, uint32_t flags) {
+    log({1, w, h, s, code, rel(cb), addr, flags});
+    scribble(cb, 11, 1);
+}
+R void r819f80(uint16_t w, uint16_t h, uint32_t code, uint32_t* db, uint64_t addr) {
+    log({2, w, h, code, rel(db), addr});
+    scribble(db, 12, 2);
+}
+R uint32_t rf7e4b0(uint32_t* db) { log({3, rel(db)}); return uint32_t(mix(3)); }
+R void rf83530(uint32_t* t, uint32_t w, uint32_t h, uint32_t a, uint32_t b, uint32_t code, uint32_t surface, uint32_t c, uint32_t d) {
+    log({4, rel(t), w, h, a, b, code, surface, c, d});
+    scribble(t, 8, 4);
+}
+R uint32_t r079280(uint32_t* db) { log({5, rel(db)}); return uint32_t(mix(5)); }
+R void rf841b0(uint32_t* t, uint64_t base) { log({6, rel(t), base}); t[0] ^= uint32_t(base); }
+R void rf84200(uint32_t* t, uint32_t* db, uint32_t z) { log({7, rel(t), rel(db), z}); scribble(t, 8, 7); }
+R int32_t r263ef0(uint32_t* cb) { log({8, rel(cb)}); return mix(8) % 3 ? int32_t(mix(9) % 5) : 0; }
+R void rf83e80(uint32_t* t, uint32_t* cb, uint32_t z) { log({9, rel(t), rel(cb), z}); scribble(t, 8, 9); }
+R void rf839e0(uint32_t* t, uint32_t v) { log({10, rel(t), v}); t[3] ^= v; }
+R void r81a480(uint16_t w, uint16_t h, uint16_t s, uint32_t code, uint32_t* t, uint64_t addr, uint32_t flags) {
+    log({11, w, h, s, code, rel(t), addr, flags});
+    scribble(t, 8, 11);
+}
+R void r81c5a0(void* table, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) { log({12, rel(table), a, b, c, d, e}); }
+R void r81a2b0(uint32_t* rec) { log({13, rel(rec)}); rec[0] ^= uint32_t(mix(13)) & 0x20000; }
+R void r7e1510(uint64_t a, uint32_t* t) { log({14, a, rel(t)}); }
+R void r81a5a0(uint32_t* rec) { log({15, rel(rec)}); rec[0] &= ~0x20000u; }
+R void r81b830(void* table, uint32_t id) { log({16, rel(table), id}); }
+R void r81bba0(void* table, uint32_t id) { log({17, rel(table), id}); }
+#undef R
+}  // namespace
+
+extern "C" {
+uint64_t probe_hook(int i) {
+    const void* fns[] = {(const void*)&r81a0e0, (const void*)&r819f80, (const void*)&rf7e4b0, (const void*)&rf83530,
+                         (const void*)&r079280, (const void*)&rf841b0, (const void*)&rf84200, (const void*)&r263ef0,
+                         (const void*)&rf83e80, (const void*)&rf839e0, (const void*)&r81a480, (const void*)&r81c5a0,
+                         (const void*)&r81a2b0, (const void*)&r7e1510, (const void*)&r81a5a0, (const void*)&r81b830,
+                         (const void*)&r81bba0};
+    return uint64_t(fns[i]);
+}
+void probe_case(uint64_t seed, uint64_t image) {
+    g_seed = seed, g_image = image, g_log_n = 0;
+}
+uint32_t probe_log(uint64_t* out) {
+    std::memcpy(out, g_log, g_log_n * 8);
+    return g_log_n;
+}
+void recon_fill(void* rec, const void* fmt) {
+    d1::engine::gfx::render_target_fill(static_cast<d1::engine::gfx::RenderTargetRecord*>(rec),
+                                        static_cast<const d1::engine::gfx::RenderTargetFormat*>(fmt));
+}
+void recon_fill_tsharp(void* rec, const void* fmt) {
+    d1::engine::gfx::render_target_fill_tsharp(static_cast<d1::engine::gfx::RenderTargetRecord*>(rec),
+                                               static_cast<const d1::engine::gfx::RenderTargetFormat*>(fmt));
+}
+uint64_t recon_release(uint32_t id) { return d1::engine::gfx::render_target_release(id); }
+uint64_t recon_release_b(uint32_t id) { return d1::engine::gfx::render_target_release_b(id); }
+}

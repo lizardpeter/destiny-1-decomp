@@ -1664,39 +1664,9 @@ D1_SYSV void h_register(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t
     patch_table();
     log("nd: engine resource callbacks registered: bind / re-point / release wrapped");
 }
-// ---- render-target records (table 0x26F2398, records of 0xE0 bytes at +0x18). The engine fills a
-// record's render target (0x819F20: colour at +0x88, depth at +0x54) and its T# (0x81A330, +0xB4)
-// when it creates or re-creates it, and releases it through 0x8183E0 / 0x818620 (record id). The
-// renderer owns a native image per filled record from that moment, ahead of any draw.
-using FillFn = D1_SYSV void (*)(uint32_t*, const uint32_t*);
-using ReleaseFn = D1_SYSV uint64_t (*)(uint32_t);
-FillFn o_fill_target, o_fill_tsharp;
-ReleaseFn o_release_target_a, o_release_target_b;
-constexpr uint64_t kTargetRecords = 0x26F23B0;
-D1_SYSV void h_fill_target(uint32_t* rec, const uint32_t* fmt) {
-    o_fill_target(rec, fmt);
-    ng::target_record_filled(rec);
-}
-D1_SYSV void h_fill_tsharp(uint32_t* rec, const uint32_t* fmt) {
-    o_fill_tsharp(rec, fmt);
-    ng::target_record_filled(rec);
-}
-D1_SYSV uint64_t h_release_target_a(uint32_t id) {
-    ng::target_record_released(reinterpret_cast<const uint32_t*>(nr::g_base + kTargetRecords + uint64_t(id) * 0xE0));
-    return o_release_target_a(id);
-}
-D1_SYSV uint64_t h_release_target_b(uint32_t id) {
-    ng::target_record_released(reinterpret_cast<const uint32_t*>(nr::g_base + kTargetRecords + uint64_t(id) * 0xE0));
-    return o_release_target_b(id);
-}
-
 bool install() {
     bool ok = true;
     nr::resreg::init();
-    ok &= hook(0x819F20, &h_fill_target, o_fill_target, "target_record_fill");
-    ok &= hook(0x81A330, &h_fill_tsharp, o_fill_tsharp, "target_record_fill_tsharp");
-    ok &= hook(0x8183E0, &h_release_target_a, o_release_target_a, "target_record_release");
-    ok &= hook(0x818620, &h_release_target_b, o_release_target_b, "target_record_release_b");
     // Complete source-defined bodies have no retail trampoline.
     auto replace=[&](uint64_t address,const void* fn,const char* name){
         const bool installed=replace_eboot_function(address,fn);
@@ -2743,6 +2713,8 @@ void native_draw_indexed(uint64_t device, uint32_t prim, int32_t first, uint32_t
     DrawCallTimer t;
     capture_indexed(device, prim, first, count, instances, caller);
 }
+void native_render_target_filled(const void* record) { ng::target_record_filled(static_cast<const uint32_t*>(record)); }
+void native_render_target_released(const void* record) { ng::target_record_released(static_cast<const uint32_t*>(record)); }
 void native_draw_fullscreen(uint64_t device, uint64_t caller) {
     DrawCallTimer t;
     r_draw_fullscreen(device, caller);
