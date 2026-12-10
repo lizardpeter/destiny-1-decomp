@@ -499,6 +499,23 @@ the artifact slot (4998), the equipped emblems (2120) and emotes (3263, 3265) an
 the artifact, emblem and emote failed the check and the artifact's stats were missing from the totals.
 `D1_TRACE_EQUIP=1` logs each check.
 
+## The Director's nodes
+
+The Director's node lists are the destination tags (class `808017ae`) that the 14 rows of root `+0x38` (tag
+`80a5e221`, 0x18-byte rows `{u32 destination hash, 12 bytes, u32 tag}`) name: 381 nodes in all. A destination
+tag holds its nodes as a TagArray at `+0x08`, 0x28 bytes each: `{u32 node hash, TagArray of activities at +0x08,
+TagArray of states at +0x18}`. An activity entry is 0x18 bytes `{u32 node hash, u32 activity index (a row of
+the activity table, root +0x48), TagArray}`; a state entry is 0x18 bytes `{i8 state, TagArray unlock expression
+at +0x08}`. `00264360` gives a node's state: from the last entry back, the first whose expression is empty or
+holds; none gives 0. The Director (`0058fd40`) shows a node from state 3 on; 0 hides it and 2 shows it locked.
+Many story nodes end in state 4 once the activity's completion flag is set (`{4: flag}`), and some in 4
+unconditionally, so 4 is not only "completed". `D1_TRACE_DIRECTOR=1` logs each node with its hash, its
+activities and its states. The destination tags are not extracted to the repository yet.
+
+An activity's completion flag is in Bungie's manifest (`completion_flag`, a flag hash). The flag storage rows
+(`{u32 hash, i16 flag index}`, "Unlock flag storage" below) give its index: every one of the 564 is a character
+flag (the character list at `+0x28`), and they are the flags the nodes' expressions test.
+
 ## The wire schema
 
 Investment messages (BAP 10/11) and the server objects pushed to the client are bitstreams written from the

@@ -96,12 +96,12 @@ id} (delete, by its place next to create), 0x1F9 {} and 0x1FA {i8, i8, appearanc
 
 `d1-backend --data-dir <dir> import-bungie <membership folder> [--player <online id>]` replaces a player's
 account with one saved from Bungie.net's Destiny 1 API (`backend/src/bungie.rs`). The folder is one
-membership of `analysis/research/bungie-accounts` (`summary.json`, `character-<id>/inventory.json` and
-`progression.json`). Run it while the server is stopped.
+membership of `analysis/research/bungie-accounts` (`summary.json`, `character-<id>/inventory.json`,
+`progression.json` and `activities.json`). Run it while the server is stopped.
 
 Without running anything: `account = Dattowatto` in `d1-native.cfg` (or `D1_ACCOUNT`) plays the saved account
 in `accounts/Dattowatto` next to d1-native, which the Windows build's download carries (the three files per
-character the import reads, taken from the archive by the build workflow). d1-native then starts the backend
+character and the summary the import reads, taken from the archive by the build workflow). d1-native then starts the backend
 with `--data-dir data/backend-Dattowatto --starter-account accounts/Dattowatto`, and the backend imports the
 folder when that data folder has no characters yet. The player's own account in `data/backend` is not touched;
 clearing the setting goes back to it.
@@ -115,6 +115,8 @@ clearing the setting goes back to it.
 | equipped items | item instances; all 51 are in the client's item table | in the game the Warlock holds her hand cannon, with special and heavy in the HUD |
 | characterBase.stats | the character's stats | the character screen shows Light 400 |
 | grimoireScore | the account's grimoire score | |
+| activities marked `isCompleted` | the activity's completion flag, true on the character: Bungie's manifest names it by hash (`completion_flag`), the client's flag storage gives its index; all 564 activities that have one name a character flag | 89, 68 and 71 flags for the Titan, Warlock and Hunter; in the game the Director's node states follow them (below) |
+| equipped items | the unlock flags their slot's and their own requirement expressions name ([investment.md](investment.md), "Equipment slots") | all 17 items pass the can-equip check, and the client's own Intellect, Discipline and Strength equal Bungie.net's |
 
 **Appearance.** The client names a face and the colours by position in two hash lists (root `+0x488`, `+0x4b8`)
 and hair, feature and decal by option number; Bungie.net gives the same choices as those lists' hashes. The
@@ -127,12 +129,25 @@ mapped. The request's last 17 bytes are the name the screens send, "Guardian".
 
 **Derived, because Bungie.net gives no unlock flags.** A character above level 1 has finished the prologue:
 flag 2838 false, the account's 836 true and the flags of a character past the opening story
-(`invest::VETERAN_FLAGS`). The account's client state starts with every one-time screen seen.
+(`invest::VETERAN_FLAGS`: 98, 2539, 2549, 2566, 3916, none of them a completion flag or an equip requirement of
+the saved account; 3850, The Dreadnaught's completion flag, and the weapon slot flags were in the list and now come from the
+data; so were 2090, 2075 and 2544, the requirements of the default ship, emblem and shader of the kit the
+backend used to invent, which the imported items do not have: the shader's 2544 has no stored slot, and the
+client passes it without the backend's help). The account's client state starts with every one-time screen
+seen.
 
 **Not imported.** The backpack, the vault and currencies need a signed-in API call and are not in the saved
-responses. Grimoire cards and activity completions have no known place in the families. So an imported
-character has its equipped gear and nothing else to switch to, and every activity it has finished is not
-marked: `D1B_ALL_ACTIVITIES=1` still stands in for the activity unlocks.
+responses. Grimoire cards have no known place in the families. Quest steps and the unlock counters the
+Director's expressions also test (e.g. counter 951 for the Dreadnaught patrol, 1473 for the Iron Temple) are
+in no public response. So an imported character has its equipped gear and nothing else to switch to.
+
+**The Director with the imported completions** (Warlock, headless, `D1_TRACE_DIRECTOR=1`, no
+`D1B_ALL_ACTIVITIES`): of 252 nodes 94 are hidden (state 0), 4 locked (2), 27 in state 3 and 127 in state 4;
+without the completions it was 106, 17, 60 and 69. Most nodes whose activities Bungie.net reports completed
+are in state 4. Still different from Bungie.net: 8 nodes it lists are hidden and 1 is locked, all behind
+quest counters, release-schedule flags (433 to 435, 5998) or quest flags (6036 to 6038) the data does not
+carry. The Cosmodrome patrol launches and reaches the world without `D1B_ALL_ACTIVITIES` (its permission check
+passes); other activities were not tried.
 
 ## Perks
 

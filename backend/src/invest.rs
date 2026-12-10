@@ -677,11 +677,9 @@ const PROFILE_FLAG_OVERRIDES: &[(i64, i64)] = &[(836, 1), (0x1A3, 2), (0x1B8, 2)
 /// Flags a character past the opening story has (research: read off the director's activity
 /// and destination lists, D1_TRACE_DIRECTOR / D1_TRACE_UNLOCK): destinations and story nodes
 /// stay hidden while these are false. Release-dated flags (430/434/435/5998: expansions) come
-/// from the schedule and the server time instead.
-pub(crate) const VETERAN_FLAGS: &[i64] = &[98, 2539, 2549, 2566, 3850, 3916,
-    // weapon equipment slots (primary, special, heavy: the slot unlock lists the can-equip check
-    // 0x269A50 tests, D1_TRACE_EQUIP) and the default ship / emblem / shader items' unlocks
-    2502, 2503, 2504, 2090, 2075, 2544];
+/// from the schedule and the server time instead. Completion flags (3850, The Dreadnaught's) and
+/// equip requirements (the weapon slots) come from an imported account's data (bungie.rs).
+pub(crate) const VETERAN_FLAGS: &[i64] = &[98, 2539, 2549, 2566, 3916];
 
 /// Content ownership flags (profile extra slots; found by running every activity's purchase
 /// prerequisite check, D1_DUMP_PREREQS, against an account owning nothing; 407 activities
@@ -708,6 +706,27 @@ fn storage_list(tag: &[u8], at: usize) -> Vec<i64> {
     let (count, offset) = (i64_at(tag, at), i64_at(tag, at + 8));
     let start = (at as i64 + 8 + offset + 0x10) as usize;
     (0..count.max(0) as usize).map(|i| i16_at(tag, start + 8 * i + 4) as i64).collect()
+}
+
+/// The master flag index of an unlock flag hash (each storage row is {u32 hash, i16 flag index}):
+/// how a flag named by hash, such as an activity's completion flag in Bungie's manifest, is
+/// found in the client's numbering.
+pub(crate) fn flag_by_hash(hash: u32) -> Option<i64> {
+    static M: OnceLock<HashMap<u32, i64>> = OnceLock::new();
+    M.get_or_init(|| {
+        use crate::progression::{i16_at, tag_array, u32_at};
+        let tag = crate::progression::tag(UNLOCK_FLAG_STORAGE);
+        let mut m = HashMap::new();
+        for at in [0x08, 0x18, 0x28] {
+            let (n, s) = tag_array(tag, at);
+            for i in 0..n.max(0) as usize {
+                m.insert(u32_at(tag, s + 8 * i), i16_at(tag, s + 8 * i + 4) as i64);
+            }
+        }
+        m
+    })
+    .get(&hash)
+    .copied()
 }
 
 pub(crate) fn flag_slot(flag: i64) -> Option<FlagSlot> {

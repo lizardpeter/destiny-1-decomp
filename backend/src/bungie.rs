@@ -2,7 +2,8 @@
 //!
 //! `<dir>` is one membership's folder of responses as tools/archive saves them (the layout of
 //! analysis/research/bungie-accounts): `summary.json` (Account/Summary) and, per character,
-//! `character-<id>/inventory.json` (Inventory) and `progression.json` (Progression). What is
+//! `character-<id>/inventory.json` (Inventory), `progression.json` (Progression) and
+//! `activities.json` (Activities). What is
 //! taken, and where it goes (account.rs):
 //!
 //! | Bungie.net | stored as |
@@ -13,6 +14,8 @@
 //! | inventory items (itemHash, stackSize, isEquipped, primaryStat, progression) | the character's item instances; the rest of the instance data as `reported` |
 //! | characterBase.stats | the character's stats (Light, ...) as Bungie.net computed them |
 //! | grimoireScore | the account's grimoire score |
+//! | activities marked isCompleted | the activity's completion flag (Bungie's manifest, by hash in the client's flag storage), true on the character |
+//! | equipped items | the unlock flags their equipment slot's and their own requirements name (gear::equip_flags) |
 //!
 //! Derived, since Bungie.net does not give unlock flags: a character above level 1 has finished
 //! the prologue (flag 2838 false; the account's 836 true and the flags of a character past the
@@ -21,13 +24,32 @@
 //!
 //! Not in the public responses, so not imported: the backpack and the vault (signed-in calls
 //! only), currencies (reported as 0 without sign-in). Not carried by the families yet: grimoire
-//! cards, activity completions and the items' talent grids (docs/backend-accounts.md).
+//! cards (docs/backend-accounts.md).
 
 use crate::account::{Account, Character, Item, Reported};
 use crate::appearance::{creation_request, Look};
 use crate::progression::Record;
 use serde_json::Value as Json;
 use std::path::Path;
+
+/// The client's flag index of an activity's completion flag (Bungie's manifest,
+/// analysis/bungie-manifest/activities.tsv `completion_flag`).
+fn completion_flag(activity: u32) -> Option<i64> {
+    static M: std::sync::OnceLock<std::collections::HashMap<u32, u32>> = std::sync::OnceLock::new();
+    let m = M.get_or_init(|| {
+        let text = include_str!("../../analysis/bungie-manifest/activities.tsv");
+        let mut lines = text.lines().filter(|l| !l.starts_with('#'));
+        let head: Vec<&str> = lines.next().unwrap_or_default().split('\t').collect();
+        let (h, c) = (head.iter().position(|&x| x == "hash").unwrap(), head.iter().position(|&x| x == "completion_flag").unwrap());
+        lines
+            .filter_map(|l| {
+                let f: Vec<&str> = l.split('\t').collect();
+                Some((f.get(h)?.parse().ok()?, f.get(c)?.parse().ok().filter(|&x: &u32| x != 0)?))
+            })
+            .collect()
+    });
+    crate::invest::flag_by_hash(*m.get(&activity)?)
+}
 
 fn read(path: &Path) -> Result<Json, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -188,6 +210,20 @@ pub fn import(dir: &Path) -> Result<(Account, Vec<String>), String> {
                 ch.items.push(it);
             }
         }
+        // completed activities: the completion flag Bungie's manifest gives each activity, by its
+        // hash in the client's flag storage (every one is a character flag)
+        match read(&folder.join("activities.json")) {
+            Err(e) => notes.push(format!("character {id}: no activity completions ({e})")),
+            Ok(acts) => {
+                for a in acts["available"].as_array().into_iter().flatten().filter(|a| a["isCompleted"].as_bool() == Some(true)) {
+                    let hash = u32_of(&a["activityHash"]);
+                    match completion_flag(hash) {
+                        Some(f) => drop(ch.flags.insert(f as i32, 2)),
+                        None => notes.push(format!("character {id}: activity {hash} has no completion flag the client stores")),
+                    }
+                }
+            }
+        }
         let level = crate::progression::character_level(defs, &ch.records);
         if level != i32_of(&c["characterLevel"]) {
             notes.push(format!("character {id}: level {level} from its record, Bungie.net says {}", c["characterLevel"]));
@@ -203,7 +239,7 @@ pub fn import(dir: &Path) -> Result<(Account, Vec<String>), String> {
         }
         account.characters.push(ch);
     }
-    notes.push("not imported: backpack, vault and currencies (signed-in API calls only); grimoire cards and activity completions (no known place in the families)".into());
+    notes.push("not imported: backpack, vault and currencies (signed-in API calls only); grimoire cards (no known place in the families)".into());
     Ok((account, notes))
 }
 
@@ -257,8 +293,20 @@ pub mod tests {
         // the character) and the weapon slots; the account has the emblems' and emotes' unlocks
         // and a subclass's (2480). Flags the client keeps nowhere (2566, a class's) are not kept
         for c in &a.characters {
-            assert_eq!(c.flags.iter().map(|(&f, &v)| (f, v)).collect::<Vec<_>>(), [(2502, 2), (2503, 2), (2504, 2), (2838, 1), (4998, 2)]);
+            for (f, v) in [(2502, 2), (2503, 2), (2504, 2), (2838, 1), (4998, 2)] {
+                assert_eq!(c.flags.get(&f), Some(&v), "{f}");
+            }
         }
+        // and the completed activities their completion flags (Bungie's manifest by hash in the
+        // client's flag storage): the Titan's 133 completed activities set 89 flags (tiers of one
+        // activity share one), among them The Dark Within's (134), Cult of the Worm's (2981) and
+        // Skolas's Revenge's (2983); the Warlock has not finished the Dreadnaught patrol (3374),
+        // and nobody the Iron Temple (5752)
+        let done = |c: &Character| c.flags.iter().filter(|(&f, &v)| v == 2 && ![2502, 2503, 2504, 4998].contains(&f)).count();
+        assert_eq!(a.characters.iter().map(done).collect::<Vec<_>>(), [89, 68, 71]);
+        assert!([134, 2981, 2983].iter().all(|f| a.characters[0].flags.get(f) == Some(&2)));
+        assert_eq!(a.characters.iter().map(|c| c.flags.get(&3374) == Some(&2)).collect::<Vec<_>>(), [true, false, true]);
+        assert!(a.characters.iter().all(|c| c.flags.get(&5752).is_none()));
         for f in [2120, 2480, 3263, 3265] {
             assert_eq!(a.flags.get(&f), Some(&2), "{f}");
         }

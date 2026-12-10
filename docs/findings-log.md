@@ -2114,4 +2114,12 @@ Details: [backend-accounts.md](backend-accounts.md).
   79 / 286 / 222 against 79 / 323 / 303 before, short by exactly her artifact).
 - **The definitions manager's vtable** is at `0190cf40`; a slot's function names the list it reads by the
   root offset (e.g. `+0x100` reads root `+0x1b8`, `+0x290` to `+0x2a0` read `+0x528`).
+- **Activity completions (2026-12-10).** Bungie's manifest names each activity's completion flag by hash, and
+  the client's flag storage maps the hash to a character flag index (all 564). The import sets the flags of the
+  activities `activities.json` marks completed. The Director's nodes are the destination tags named by root
+  `+0x38` (docs/investment.md, "The Director's nodes"); with the completions, the Warlock's Director has 94
+  hidden, 4 locked, 27 state-3 and 127 state-4 nodes (was 106 / 17 / 60 / 69). 3850, in the hard-coded
+  veteran flags, is The Dreadnaught's completion flag and comes from the data now, and so do the weapon slot flags; the default
+  ship, emblem and shader flags (2090, 2075, 2544) belonged to the invented kit and are gone. The Cosmodrome patrol launches without `D1B_ALL_ACTIVITIES`. The Warlock's
+  own Intellect, Discipline and Strength over her equipment are 79 / 323 / 303, as on Bungie.net.
 

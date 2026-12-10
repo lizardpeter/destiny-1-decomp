@@ -1741,7 +1741,22 @@ static D1_SYSV int32_t activity_state_hook(void* c, const uint8_t* list) {
             const auto* expr = reinterpret_cast<const int64_t*>(e + 8);
             entries += " {" + std::to_string(int(int8_t(e[0]))) + ":" + expr_ops(expr) + "}";
         }
-        log("director: activity %p state %d (%lld entries)%s <- %s", (const void*)list, r, (long long)n, entries.c_str(),
+        // the list's first 0x18 bytes (its row's own fields)
+        const auto* head = reinterpret_cast<const uint32_t*>(list);
+        {
+            // the TagArray at +8: its first elements, raw
+            const int64_t k = *reinterpret_cast<const int64_t*>(list + 8);
+            const uint8_t* el = list + 0x10 + *reinterpret_cast<const int64_t*>(list + 0x10) + 0x10;
+            std::string raw;
+            for (int64_t i = 0; i < std::min<int64_t>(k * 4, 24); ++i) {
+                char buf[16];
+                std::snprintf(buf, sizeof buf, " %08x", reinterpret_cast<const uint32_t*>(el)[i]);
+                raw += buf;
+            }
+            log("director: node %08x elements (%lld):%s", head[0], (long long)k, raw.c_str());
+        }
+        log("director: activity %p [%08x %08x %08x %08x %08x %08x] state %d (%lld entries)%s <- %s", (const void*)list, head[0],
+            head[1], head[2], head[3], head[4], head[5], r, (long long)n, entries.c_str(),
             describe_addr(reinterpret_cast<uint64_t>(__builtin_return_address(0))).c_str());
     }
     return r;
