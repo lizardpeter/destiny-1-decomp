@@ -88,4 +88,45 @@ D1_GAME_ABI uint64_t render_target_release_b(uint32_t id) {
 }
 D1_FAITHFUL(00818620, render_target_release_b);
 
+// 00818890: releases record id, its id given back through 0081bfe0 (the release after a failed
+// allocation; see render_target_allocate).
+D1_GAME_ABI void render_target_release_c(uint32_t id) {
+    release_record(id);
+    game_function<D1_GAME_ABI void(void*, uint32_t)>(0x0081bfe0)(&image_global<uint8_t>(kRenderTargetTable), id);
+}
+D1_FAITHFUL(00818890, render_target_release_c);
+
+// 008187e0: allocates a record for a descriptor (0081be00) and fills it: its target unless the
+// descriptor's flag 0x10 says it is a T# alone, then its T#. Returns the record id (0: none).
+D1_GAME_ABI uint32_t render_target_allocate(uint32_t key, const RenderTargetDescriptor* desc) {
+    const uint32_t id = game_function<D1_GAME_ABI uint32_t(void*, uint32_t, const RenderTargetDescriptor*)>(0x0081be00)(
+        &image_global<uint8_t>(kRenderTargetTable), key, desc);
+    if (id == 0) return 0;
+    RenderTargetRecord* rec = render_target_record(id);
+    const bool tsharp_only = (desc->flags & 0x10) != 0;
+    uint32_t filled = 0;
+    if (!tsharp_only) {
+        game_function<D1_GAME_ABI void(RenderTargetRecord*, const RenderTargetFormat*)>(0x00819f20)(rec, desc->target_format());
+        filled = id;
+    }
+    game_function<D1_GAME_ABI void(RenderTargetRecord*, const RenderTargetFormat*)>(0x0081a330)(rec, desc->tsharp_format());
+    if (tsharp_only || filled == id) return id;
+    game_function<D1_GAME_ABI void(uint32_t)>(0x00818890)(id);
+    return 0;
+}
+D1_FAITHFUL(008187e0, render_target_allocate);
+
+// 00818930: allocates a record through 0081b920 and fills its target and its T#.
+D1_GAME_ABI uint32_t render_target_allocate_b(uint32_t a, uint32_t b, const RenderTargetDescriptor* desc) {
+    const uint32_t id = game_function<D1_GAME_ABI uint32_t(void*, uint32_t, uint32_t, const RenderTargetDescriptor*)>(0x0081b920)(
+        &image_global<uint8_t>(kRenderTargetTable), a, b, desc);
+    if (id != 0) {
+        RenderTargetRecord* rec = render_target_record(id);
+        game_function<D1_GAME_ABI void(RenderTargetRecord*, const RenderTargetFormat*)>(0x00819f20)(rec, desc->target_format());
+        game_function<D1_GAME_ABI void(RenderTargetRecord*, const RenderTargetFormat*)>(0x0081a330)(rec, desc->tsharp_format());
+    }
+    return id;
+}
+D1_FAITHFUL(00818930, render_target_allocate_b);
+
 }  // namespace d1::engine::gfx

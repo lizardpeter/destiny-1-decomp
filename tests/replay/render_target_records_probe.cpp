@@ -58,6 +58,18 @@ R void r7e1510(uint64_t a, uint32_t* t) { log({14, a, rel(t)}); }
 R void r81a5a0(uint32_t* rec) { log({15, rel(rec)}); rec[0] &= ~0x20000u; }
 R void r81b830(void* table, uint32_t id) { log({16, rel(table), id}); }
 R void r81bba0(void* table, uint32_t id) { log({17, rel(table), id}); }
+R uint32_t r81be00(void* table, uint32_t key, const void* desc) {
+    log({18, rel(table), key, uint64_t(desc)});
+    return mix(18) % 4 ? uint32_t(mix(19) % 390) : 0;
+}
+R uint32_t r81b920(void* table, uint32_t a, uint32_t b, const void* desc) {
+    log({19, rel(table), a, b, uint64_t(desc)});
+    return mix(20) % 4 ? uint32_t(mix(21) % 390) : 0;
+}
+R void r81bfe0(void* table, uint32_t id) { log({20, rel(table), id}); }
+R void r819f20(void* rec, const void* fmt) { log({21, rel(rec), uint64_t(fmt)}); }
+R void r81a330(void* rec, const void* fmt) { log({22, rel(rec), uint64_t(fmt)}); }
+R void r818890(uint32_t id) { log({23, id}); }
 #undef R
 }  // namespace
 
@@ -67,7 +79,8 @@ uint64_t probe_hook(int i) {
                          (const void*)&r079280, (const void*)&rf841b0, (const void*)&rf84200, (const void*)&r263ef0,
                          (const void*)&rf83e80, (const void*)&rf839e0, (const void*)&r81a480, (const void*)&r81c5a0,
                          (const void*)&r81a2b0, (const void*)&r7e1510, (const void*)&r81a5a0, (const void*)&r81b830,
-                         (const void*)&r81bba0};
+                         (const void*)&r81bba0, (const void*)&r81be00, (const void*)&r81b920, (const void*)&r81bfe0,
+                         (const void*)&r819f20, (const void*)&r81a330, (const void*)&r818890};
     return uint64_t(fns[i]);
 }
 void probe_case(uint64_t seed, uint64_t image) {
@@ -87,4 +100,11 @@ void recon_fill_tsharp(void* rec, const void* fmt) {
 }
 uint64_t recon_release(uint32_t id) { return d1::engine::gfx::render_target_release(id); }
 uint64_t recon_release_b(uint32_t id) { return d1::engine::gfx::render_target_release_b(id); }
+void recon_release_c(uint32_t id) { d1::engine::gfx::render_target_release_c(id); }
+uint32_t recon_allocate(uint32_t key, const void* desc) {
+    return d1::engine::gfx::render_target_allocate(key, static_cast<const d1::engine::gfx::RenderTargetDescriptor*>(desc));
+}
+uint32_t recon_allocate_b(uint32_t a, uint32_t b, const void* desc) {
+    return d1::engine::gfx::render_target_allocate_b(a, b, static_cast<const d1::engine::gfx::RenderTargetDescriptor*>(desc));
+}
 }

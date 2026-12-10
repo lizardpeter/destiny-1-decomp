@@ -30,4 +30,10 @@ D1_GAME_ABI uint64_t render_target_release_b_enhanced(uint32_t id) {
 }
 D1_ENHANCED(00818620, render_target_release_b_enhanced);
 
+D1_GAME_ABI void render_target_release_c_enhanced(uint32_t id) {
+    native_render_target_released(render_target_record(id));
+    render_target_release_c(id);
+}
+D1_ENHANCED(00818890, render_target_release_c_enhanced);
+
 }  // namespace d1::engine::gfx

@@ -905,7 +905,7 @@ struct Renderer {
     // (new_pass: the run gets a render pass instance of its own)
     bool feedback_snapshots(const Draw* const* run, size_t n, Image* const* colors, Image* depth, bool new_pass = false,
                             bool unlocked = false);
-    bool sampled_target(const uint32_t* t, bool fill, Image*& target, Image*& stencil);
+    bool sampled_target(const uint32_t* t, uintptr_t rt, bool fill, Image*& target, Image*& stencil);
     // what these draws may write: bit i color target i, bit 8 depth, bit 9 stencil
     static uint32_t run_writes(const Draw* const* run, size_t n);
     // Shared images (render targets, snapshots) are set up - layout, first clear - in the upload
@@ -1200,25 +1200,25 @@ struct Renderer {
         return it == dyn_mem.end() ? ~0ull : it->second.second + 1;
     }
     std::atomic<uint64_t> lr_lists{0}, lr_ns{0}, lr_wait_ns{0}, lr_sub_ns{0}, lr_runs{0}, lr_resolve_locked{0}, lr_lock_why[3]{};  // (statistics)
-    // Render-target records the engine filled or released (target_record_filled / _released),
-    // applied by the next pre-pass: each filled record's image is made then, ahead of its draws.
-    struct RecordEvent { const uint32_t* rec; bool release; bool depth; uint32_t rt[13]; uint64_t addr; uint32_t bytes; bool has_t; uint32_t t[8]; };
-    // The T# a record's users sample (copied from record +0xB4) -> the record's image: which target
-    // a sampled T# reads, stated by the engine (filled under the renderer lock).
-    std::unordered_map<uint64_t, std::pair<std::array<uint32_t, 8>, Image*>> record_tsharps;
-    uint64_t tsharp_record_hits = 0, tsharp_record_differs = 0, tsharp_surface_only = 0;
-    std::mutex rec_m;
-    std::vector<RecordEvent> rec_q;
-    struct TargetRecord { Image* img = nullptr; bool live = false; };
-    std::unordered_map<const uint32_t*, TargetRecord> records;
+    // The engine's render-target records (engine/gfx/render_target_records.h), by id: each record's
+    // image is made at the engine's own fill (record_filled, under the lock) and published for the
+    // draws that sample it (record_target, lock-free: a draw takes the image its slot's record has at
+    // the call, since the engine reuses a record id within a frame). 1 after the record's release;
+    // 0 for a record with no target of its own (a T# alone).
+    std::unique_ptr<std::atomic<uintptr_t>[]> rec_img;
+    size_t rec_n = 0;
+    std::atomic<uint64_t> rec0{0};  // (address of record 0, once the first fill has placed the table)
     uint64_t rec_fills = 0, rec_made = 0, rec_releases = 0, targets_at_draw = 0;
+    std::atomic<uint64_t> rec_samples{0}, rec_stale_samples{0}, surface_samples{0};  // (statistics)
+    void record_filled(const uint32_t* rec);
+    void record_released(const uint32_t* rec);
+    ViewHandle record_view(Image* img, bool stencil, const uint32_t* t);
     // Native placement in the engine's render-target region (0x81A8F0: 0x1C200000 bytes, class 0xE):
     // how a target's Vulkan memory need compares with the bytes the engine gives it there.
     uint64_t rec_region = 0, rec_over = 0, rec_out = 0;
     double rec_ratio_max = 0;
     uint64_t rec_align_max = 0;
     bool from_record = false;  // (color_target / depth_target called for a record fill)
-    void apply_record_events();
     uint64_t rec_region_base = 0;  // (address of the engine's region base: table +0x155D0)
     // Render-target answers for a T# (which target's view it samples), shared by every recording
     // thread: the first thread to meet a T# resolves it under the lock, the others read it here.
@@ -3398,22 +3398,7 @@ ViewHandle Renderer::texture_view(const uint32_t* t, gcn::TexDim dim) {
         return view(sit->second, VK_IMAGE_VIEW_TYPE_2D, {}, 0, true, true);
     }
     if (Image* img = target_for(ts)) {
-        if (auto rt = record_tsharps.find(hash_bytes(t, 32)); rt != record_tsharps.end() && std::memcmp(rt->second.first.data(), t, 32) == 0)
-        {
-            ++tsharp_record_hits;
-            if (rt->second.second != img) {
-                ++tsharp_record_differs;
-                static const bool log_targets = std::getenv("D1_NG_LOG_TARGETS") != nullptr;
-                static std::unordered_set<uint64_t> told;
-                const Image* r = rt->second.second;
-                if (log_targets && told.size() < 64 && told.insert(uint64_t(uintptr_t(r)) ^ uint64_t(uintptr_t(img)) << 1).second)
-                    log("native renderer: record T# %llx %ux%u: record image %p %ux%u fmt %d tile %u pitch %u base %llx%s, sampled image %p %ux%u fmt %d tile %u pitch %u base %llx%s",
-                        (unsigned long long)ts.base, ts.width, ts.height, (const void*)r, r->w, r->h, int(r->format), r->tile_mode, r->pitch,
-                        (unsigned long long)r->base, r->bound ? " bound" : "", (const void*)img, img->w, img->h, int(img->format), img->tile_mode,
-                        img->pitch, (unsigned long long)img->base, img->bound ? " bound" : "");
-            }
-        }
-        else ++tsharp_surface_only;
+        ++surface_samples;
         img->sampled = true;
         sampled_bases.insert(ts.base);
         if (img->depth) return view(img, VK_IMAGE_VIEW_TYPE_2D, {}, 0, true);
@@ -3434,6 +3419,24 @@ ViewHandle Renderer::texture_view(const uint32_t* t, gcn::TexDim dim) {
     tv_texture = img;
     const uint32_t first = std::min(std::max(ts.base_level, (ts.min_lod + 255) >> 8), img->levels ? img->levels - 1 : 0);
     return view(img, vt, comp, first, false);
+}
+
+// The view a T# reads a render target through: its stencil, its depth, or its colour with the T#'s
+// swizzle (a target the engine binds with swapped red and blue is read back in the T#'s order).
+ViewHandle Renderer::record_view(Image* img, bool stencil, const uint32_t* t) {
+    const auto ts = fmt::decode_tsharp(t);
+    img->sampled = true;
+    sampled_bases.insert(ts.base);
+    if (stencil) return view(img, VK_IMAGE_VIEW_TYPE_2D, {}, 0, true, true);
+    if (img->depth) return view(img, VK_IMAGE_VIEW_TYPE_2D, {}, 0, true);
+    VkComponentMapping comp{swz(ts.dst_sel & 7), swz(ts.dst_sel >> 3 & 7), swz(ts.dst_sel >> 6 & 7), swz(ts.dst_sel >> 9 & 7)};
+    if (img->swap == 1) {
+        auto back = [](VkComponentSwizzle s) {
+            return s == VK_COMPONENT_SWIZZLE_R ? VK_COMPONENT_SWIZZLE_B : s == VK_COMPONENT_SWIZZLE_B ? VK_COMPONENT_SWIZZLE_R : s;
+        };
+        comp = {back(comp.r), back(comp.g), back(comp.b), back(comp.a)};
+    }
+    return view(img, img->is3d ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D, comp, 0, false);
 }
 
 uint16_t Renderer::sampler_id(const uint32_t* s, bool nearest) {
@@ -4582,7 +4585,12 @@ VkCommandBuffer Renderer::secondary(uint32_t w) {
 // answer depended on which aliased target is current (target_for's fallback, stencil), until a
 // rebind at that address (rebind_of). fill: look it up in the tables (renderer lock held); otherwise
 // false on a miss.
-bool Renderer::sampled_target(const uint32_t* t, bool fill, Image*& target, Image*& stencil) {
+bool Renderer::sampled_target(const uint32_t* t, uintptr_t rt, bool fill, Image*& target, Image*& stencil) {
+    if (rt) {  // (the record's target, taken at the draw call)
+        target = rt == 1 ? nullptr : reinterpret_cast<Image*>(rt & ~uintptr_t(2));
+        stencil = rt & 2 ? target : nullptr;
+        return true;
+    }
     struct Entry { uint64_t key = 0, tg = 0; uint32_t rg = 0; uint32_t words[8]{}; Image* target = nullptr; Image* stencil = nullptr; bool order = false; const Renderer* owner = nullptr; };
     static thread_local std::unique_ptr<Entry[]> cache_ptr;
     if (!cache_ptr) cache_ptr = std::make_unique<Entry[]>(1024);
@@ -4644,7 +4652,7 @@ bool Renderer::feedback_snapshots(const Draw* const* run, size_t n, Image* const
                 const uint32_t slot = __builtin_ctz(msk);
                 if (dr.tex_res[st2][slot] != 0) continue;  // registered textures are never render targets
                 Image *ri = nullptr, *sti = nullptr;
-                if (!sampled_target(dr.tex[st2][slot], !unlocked, ri, sti)) return false;
+                if (!sampled_target(dr.tex[st2][slot], dr.tex_target[st2][slot], !unlocked, ri, sti)) return false;
                 if (depth && depth->stencil && sti == depth) {
                     add(depth, 2);
                     continue;
@@ -5149,12 +5157,31 @@ void Renderer::resolve_draw_resources(Draw* const* draws, size_t count, std::uni
                     ++ntex_unowned_draws;
                     continue;
                 }
-                const uint64_t key = (hash_bytes(T, 32) ^ tres * 0xC2B2AE3D27D4EB4Full) ^
+                const uintptr_t rt = dr.tex_target[s][slot];
+                if (rt == 1) {  // (B0016: a released record's T#; nothing the game rendered is there for it)
+                    const ViewHandle nv{dummy_views[int(dim) * 3], 0, uint8_t(dim), 0, true};
+                    const uint8_t dk = uint8_t((nv.dim & 3) | ((nv.kind & 3) << 2));
+                    dr.tex_view[s][slot] = nv.id, dr.tex_dk[s][slot] = dk;
+                    fmask |= bit;
+                    tsig |= uint64_t(dk & 0xF) << (slot * 4);
+                    ++rec_stale_samples;
+                    continue;
+                }
+                const uint64_t key = (hash_bytes(T, 32) ^ tres * 0xC2B2AE3D27D4EB4Full ^ uint64_t(rt) * 0xD6E8FEB86659FD93ull) ^
                                      (uint64_t(dim) + 1) * 0x9E3779B97F4A7C15ull;
                 TvEntry& e = tvc[key & 4095];
                 ViewHandle vh;
                 const uint64_t dependency = tres ? 0 : tg;
-                if (e.key == key && (e.target || e.gen == gen) && e.target_gen == dependency &&
+                if (rt) {
+                    ++rec_samples;
+                    if (e.key == key && e.target_gen == dependency && e.vh.id && std::memcmp(e.words, T, 32) == 0) vh = e.vh;
+                    else {
+                        if (!locked(1)) return;
+                        vh = record_view(reinterpret_cast<Image*>(rt & ~uintptr_t(2)), rt & 2, T);
+                        e = {key, gen, dependency, 0, vh, nullptr, tres, {}, true, false};
+                        std::memcpy(e.words, T, 32);
+                    }
+                } else if (e.key == key && (e.target || e.gen == gen) && e.target_gen == dependency &&
                     (!e.order || e.rebind_gen == rebind_of((uint64_t(T[0]) | uint64_t(T[1] & 0xFF) << 32) << 8)) && e.vh.id &&
                     e.res==tres&&std::memcmp(e.words,T,32)==0 && !(e.tex && e.tex->stale.load(std::memory_order_relaxed))) {
                     vh = e.vh;
@@ -5180,6 +5207,17 @@ void Renderer::resolve_draw_resources(Draw* const* draws, size_t count, std::uni
                 // Snapshots are pass-local, not part of the persistent cache.
                 // Resolve by the actual target object, including stencil/read aliases.
                 if (!tres && !rc().snaps.empty()) {
+                    if (rt) {
+                        Image* att = reinterpret_cast<Image*>(rt & ~uintptr_t(2));
+                        const bool stencil = rt & 2;
+                        for (auto& [source, snap] : rc().snaps)
+                            if (source == att) {
+                                if (!locked(2)) return;
+                                vh = stencil ? view(snap, VK_IMAGE_VIEW_TYPE_2D, {}, 0, true, true) : target_view(snap, source, T);
+                                break;
+                            }
+                        goto snap_done;
+                    }
                     // (this list's own snapshot views, keyed by the T# and the snapshot set: the
                     // lock only for the first run that samples it)
                     uint64_t sk = hash_bytes(T, 32);
@@ -5764,38 +5802,54 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
 
 // Resources first (copies cannot run inside a render pass): targets, then textures (each
 // distinct target set and T# once per recording: thousands of draws share a few).
-void Renderer::apply_record_events() {
-    std::vector<RecordEvent> q;
-    {
-        std::lock_guard lk(rec_m);
-        q.swap(rec_q);
+// A record the engine just filled (its target, then its T#): its image is made now, in the shared
+// upload slot ahead of every list that renders to it or samples it, and published for the draws.
+void Renderer::record_filled(const uint32_t* rec) {
+    const uint32_t id = rec[5];
+    if (!rec0.load(std::memory_order_relaxed)) {
+        // (records follow a 0x18-byte header; the region base is at the table's +0x155D0)
+        const uint64_t r0 = reinterpret_cast<uint64_t>(rec) - uint64_t(id) * 0xE0;
+        rec_region_base = r0 - 0x18 + 0x155D0;
+        rec_n = (0x155D0 - 0x18) / 0xE0;
+        rec_img = std::make_unique<std::atomic<uintptr_t>[]>(rec_n);
+        rec0.store(r0, std::memory_order_release);
     }
-    for (const RecordEvent& e : q) {
-        TargetRecord& r = records[e.rec];
-        if (e.release) {
-            r.live = false, ++rec_releases;
-            continue;
-        }
-        ++rec_fills;
-        const uint64_t before = st.targets;
-        from_record = true;
-        Image* img = e.depth ? depth_target(e.rt, false) : color_target(e.rt, false);
-        from_record = false;
-        if (st.targets != before) ++rec_made;
-        r.img = img, r.live = img != nullptr;
-        if (img && e.has_t) {
-            std::array<uint32_t, 8> w;
-            std::memcpy(w.data(), e.t, 32);
-            record_tsharps[hash_bytes(e.t, 32)] = {w, img};
-        }
-        if (img && e.bytes) {
-            const uint64_t region = *reinterpret_cast<const uint64_t*>(rec_region_base);
-            if (region && e.addr >= region && e.addr < region + 0x1C200000ull) ++rec_region; else ++rec_out;
-            const double ratio = double(img->mem.size) / double(e.bytes);
-            if (ratio > 1.0) ++rec_over;
-            rec_ratio_max = std::max(rec_ratio_max, ratio);
-        }
+    if (id >= rec_n) return;
+    const bool depth = (rec[0] & 0x100000) != 0;
+    uint32_t rt[13];
+    if (depth) std::memcpy(rt, rec + 0x15, 52);
+    else std::memcpy(rt, rec + 0x22, 44);
+    Recorder* const prev = tr;
+    tr = &up_rec;
+    up_rec.lr = true;
+    if (up_rec.cur == UINT32_MAX) up_rec.submit_no = submit_seq.load(), begin_record();
+    ++rec_fills;
+    const uint64_t before = st.targets;
+    from_record = true;
+    Image* img = up_rec.cur == UINT32_MAX ? nullptr : depth ? depth_target(rt, false) : color_target(rt, false);
+    from_record = false;
+    tr = prev;
+    if (st.targets != before) ++rec_made;
+    if (!img) return;
+    // A depth record's T# reads the stencil when 0081a330 built it from the stencil plane.
+    const bool stencil = depth && img->stencil && (rec[0] & 0x20000) && (rec[0x21] & 0xFFFF) != 0 &&
+                         fmt::decode_tsharp(rec + 0x2D).base != img->base;
+    rec_img[id].store(reinterpret_cast<uintptr_t>(img) | (stencil ? 2 : 0), std::memory_order_release);
+    const uint32_t bytes = rec[0x14];
+    const uint64_t addr = *reinterpret_cast<const uint64_t*>(rec + 0x10);
+    if (bytes) {
+        const uint64_t region = *reinterpret_cast<const uint64_t*>(rec_region_base);
+        if (region && addr >= region && addr < region + 0x1C200000ull) ++rec_region; else ++rec_out;
+        const double ratio = double(img->mem.size) / double(bytes);
+        if (ratio > 1.0) ++rec_over;
+        rec_ratio_max = std::max(rec_ratio_max, ratio);
     }
+}
+void Renderer::record_released(const uint32_t* rec) {
+    const uint32_t id = rec[5];
+    if (!rec0.load(std::memory_order_relaxed) || id >= rec_n) return;
+    if (rec_img[id].load(std::memory_order_relaxed)) rec_img[id].store(1, std::memory_order_release);
+    ++rec_releases;
 }
 
 // The submission's resources before its lists record: targets, then each draw's texture views. The
@@ -5806,7 +5860,6 @@ void Renderer::pre_pass(Draw* const* draws, size_t count, std::unique_lock<std::
                         const std::function<void()>& relock) {
     const uint64_t tp = now_ns();
     apply_cpu_writes();
-    if (up_rec.cur != UINT32_MAX) apply_record_events();
     if (reload_all) {
         reload_all = false;
         for (auto& [k, img] : textures)
@@ -5921,6 +5974,7 @@ void Renderer::pre_pass(Draw* const* draws, size_t count, std::unique_lock<std::
                         ++ntex_unowned_draws;
                         continue;
                     }
+                    if (d->tex_target[s][i]) continue;  // (a record's target, taken at the draw call)
                     later.push_back(t);  // (render targets and CPU-written textures: under the lock, below)
                 }
         }
@@ -6680,7 +6734,7 @@ bool Renderer::recording_draw(ListRecording& L, Draw* d, bool self_contained) {
                 const uint32_t slot = __builtin_ctz(m);
                 if (d->tex_res[s][slot]) return false;  // (an engine texture without a native view yet)
                 Image *ri = nullptr, *sti = nullptr;
-                if (!sampled_target(d->tex[s][slot], false, ri, sti) || !ri || sti || ri == L.depth) return false;
+                if (!sampled_target(d->tex[s][slot], d->tex_target[s][slot], false, ri, sti) || !ri || sti || ri == L.depth) return false;
                 for (Image* c : L.colors)
                     if (c == ri) return false;
             }
@@ -7809,22 +7863,21 @@ void prefetch_shader(const uint8_t* shader, bool vs, uint64_t res, uint64_t obj)
     g->prefetch({uint8_t(vs ? 2 : 3), {}, uint64_t(shader), 0, res, obj});
 }
 void target_record_filled(const uint32_t* rec) {
-    if (!g || !(rec[0] & 0x10000)) return;  // (the T# alone: a texture the CPU writes, no render target)
-    Renderer::RecordEvent e{rec, false, (rec[0] & 0x100000) != 0, {}, *reinterpret_cast<const uint64_t*>(rec + 0x10), rec[0x14],
-                            (rec[0] & 0x20000) != 0, {}};
-    if (e.has_t) std::memcpy(e.t, rec + 0x2D, 32);
-    // (the table is 0x18 + id * 0xE0 before the record, id at record +0x14; the region base at table +0x155D0)
-    if (!g->rec_region_base)
-        g->rec_region_base = reinterpret_cast<uint64_t>(rec) - 0x18 - uint64_t(rec[5]) * 0xE0 + 0x155D0;
-    if (e.depth) std::memcpy(e.rt, rec + 0x15, 52);
-    else std::memcpy(e.rt, rec + 0x22, 44);
-    std::lock_guard lk(g->rec_m);
-    g->rec_q.push_back(e);
+    if (!g || !(rec[0] & 0x10000)) return;  // (a T# alone: no target of its own)
+    std::lock_guard lk(g->m);
+    g->record_filled(rec);
 }
 void target_record_released(const uint32_t* rec) {
     if (!g || !(rec[0] & 0x10000)) return;
-    std::lock_guard lk(g->rec_m);
-    g->rec_q.push_back({rec, true, false, {}, 0, 0, false, {}});
+    std::lock_guard lk(g->m);
+    g->record_released(rec);
+}
+uintptr_t record_target(uint64_t obj) {
+    const uint64_t r0 = g ? g->rec0.load(std::memory_order_acquire) : 0;
+    if (!r0 || obj < r0 + 0xB4) return 0;
+    const uint64_t off = obj - r0 - 0xB4;
+    if (off % 0xE0 || off / 0xE0 >= g->rec_n) return 0;
+    return g->rec_img[off / 0xE0].load(std::memory_order_acquire);
 }
 void cpu_wrote(uint64_t addr, uint64_t size) {
     if (!g || !g->dynamic_copy || addr < 0x10000) return;
@@ -8209,19 +8262,17 @@ void print_stats() {
                 double(g->pass_lists.size()) / fr2, g->pass_lists.empty() ? 0.0 : 100.0 * double(multi) / double(g->pass_lists.size()), most);
             g->pass_lists.clear(), g->pass_draws = 0;
         }
-        log("native renderer: render-target records: %llu filled (%llu new images), %llu released, %zu known; "
-            "targets first made at a draw %llu",
+        log("native renderer: render-target records: %llu filled (%llu new images), %llu released; targets first made at a draw %llu; "
+            "sampled targets: %llu views taken from the draw's record, %llu of released records (B0016), %llu found by surface",
             (unsigned long long)g->rec_fills, (unsigned long long)g->rec_made, (unsigned long long)g->rec_releases,
-            g->records.size(), (unsigned long long)g->targets_at_draw);
+            (unsigned long long)g->targets_at_draw, (unsigned long long)g->rec_samples.exchange(0),
+            (unsigned long long)g->rec_stale_samples.exchange(0), (unsigned long long)g->surface_samples.exchange(0));
         g->rec_fills = g->rec_made = g->rec_releases = g->targets_at_draw = 0;
         log("native renderer: render-target placement: %llu in the engine's region, %llu outside; Vulkan needs more than the engine's bytes for %llu (at most %.2fx)",
             (unsigned long long)g->rec_region, (unsigned long long)g->rec_out, (unsigned long long)g->rec_over, g->rec_ratio_max);
         g->rec_region = g->rec_out = g->rec_over = 0, g->rec_ratio_max = 0;
         log("native renderer: engine target copies %llu", (unsigned long long)g->target_copies);
         g->target_copies = 0;
-        log("native renderer: sampled targets: %llu named by a record's T# (%llu of them resolved to another image), %llu by surface only",
-            (unsigned long long)g->tsharp_record_hits, (unsigned long long)g->tsharp_record_differs, (unsigned long long)g->tsharp_surface_only);
-        g->tsharp_record_hits = g->tsharp_record_differs = g->tsharp_surface_only = 0;
         log("native renderer: split low layouts reconstructed without a captured descriptor %llu",(unsigned long long)g->split_layout_guesses);
         log("native renderer: expired/invalid upload epochs %llu, missing exact resident views %llu, high-only texture uploads %llu",
             (unsigned long long)g->expired_texture_epochs,(unsigned long long)g->texture_view_mismatches,

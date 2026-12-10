@@ -382,6 +382,7 @@ ng::Draw* capture(uint64_t dev,uint32_t engine_prim,uint64_t caller=0,bool captu
                     d->tex_mask[s] |= uint16_t(1u << i);
                     d->tex_res[s][i]=after;
                     d->tex_obj[s][i]=t;
+                    d->tex_target[s][i]=after?0:ng::record_target(t);
                 }
             }
             if (const uint64_t p = field<uint64_t>(dev, (s ? 0x2278 : 0x22F8) + i * 8); p >= 0x10000) {
@@ -527,6 +528,8 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
                     L.smp_src[s][i] = p;
                 }
                 d->cb[s][i] = cs ? cs->cb[s][i] : ds->cb[s][i];
+                // (a render target: the image its record has at this call, every call)
+                d->tex_target[s][i] = (d->tex_mask[s] & bit) && !d->tex_res[s][i] ? ng::record_target(d->tex_obj[s][i]) : 0;
             }
         }
     }
@@ -600,6 +603,7 @@ ng::Draw* alloc_draw() {
     d->samples_target = false;
     std::memset(d->tex_res, 0, sizeof d->tex_res);
     std::memset(d->tex_obj, 0, sizeof d->tex_obj);
+    std::memset(d->tex_target, 0, sizeof d->tex_target);
     std::memset(d->tex_view, 0, sizeof d->tex_view);
     std::memset(d->tex_dk, 0, sizeof d->tex_dk);
     std::memset(d->smp_lin, 0, sizeof d->smp_lin);

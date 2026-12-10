@@ -43,6 +43,19 @@ struct RenderTargetFormat {
     uint32_t kind;
 };
 
+// What the engine asks a record for (008187e0, 00818930): flags at +0x10 (0x10: a T# alone, no target),
+// the target's format at +0x18 and the T#'s at +0x1C.
+struct RenderTargetDescriptor {
+    uint8_t unknown_00[0x10];
+    uint8_t flags;
+    uint8_t unknown_11[7];
+    uint32_t formats[3];  // +0x18: the target's format {code, kind} at +0x18, the T#'s at +0x1C (they overlap)
+    const RenderTargetFormat* target_format() const { return reinterpret_cast<const RenderTargetFormat*>(&formats[0]); }
+    const RenderTargetFormat* tsharp_format() const { return reinterpret_cast<const RenderTargetFormat*>(&formats[1]); }
+};
+static_assert(offsetof(RenderTargetDescriptor, formats) == 0x18);
+static_assert(offsetof(RenderTargetDescriptor, flags) == 0x10);
+
 constexpr uint64_t kRenderTargetTable = 0x026f2398;    // the table (records at +0x18)
 constexpr uint64_t kRenderTargetRecords = 0x026f23b0;  // record 0
 
@@ -54,5 +67,8 @@ D1_GAME_ABI void render_target_fill(RenderTargetRecord* rec, const RenderTargetF
 D1_GAME_ABI void render_target_fill_tsharp(RenderTargetRecord* rec, const RenderTargetFormat* format);
 D1_GAME_ABI uint64_t render_target_release(uint32_t id);
 D1_GAME_ABI uint64_t render_target_release_b(uint32_t id);
+D1_GAME_ABI void render_target_release_c(uint32_t id);
+D1_GAME_ABI uint32_t render_target_allocate(uint32_t key, const RenderTargetDescriptor* desc);
+D1_GAME_ABI uint32_t render_target_allocate_b(uint32_t a, uint32_t b, const RenderTargetDescriptor* desc);
 
 }  // namespace d1::engine::gfx

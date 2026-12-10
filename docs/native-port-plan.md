@@ -168,6 +168,45 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    record's own image (this one then reads an image nothing rendered) leaves Earth patrol frames
    visibly unchanged. So record identity can replace the surface lookup; what remains for it is
    the same check in orbit and the Tower, and a defined (cleared) first content for record images.
+   Record images already start cleared (color_target / depth_target clear a new target). Tried and
+   measured (Earth patrol, not kept): making each record's image at the engine's fill (P0028) and
+   resolving a sampled target from the slot's object pointer (record `+0xB4`) misses most targets, for
+   three reasons the next steps have to cover first:
+   - Records are changed after their fill without another fill: record 95's T# (640x360) is sampled
+     with base `0x5666e000` and different words 1 and 3 than it had at its fill (base `0x56680000`), so
+     something re-points records (their address `+0x40` and T#) after `00819f20` / `0081a330`.
+   - T#-only records (no target flag `0x10000`: 116, 117, 118, 640x360 and 1x1) are sampled at
+     addresses whose memory another record's target renders: aliases of a target in another format.
+   - Engine objects outside the table hold target T#s too (heap objects at `0x404122060` /
+     `0x4041220b0`: 512x512 R8 and 512x1 RGBA16F in the target region).
+   So the source of a sampled target's identity is: the re-pointing function, the alias records and
+   the T#-holding objects, each to be found and reconstructed before the surface lookup can go.
+   Where to start (static analysis): the record table has more entry points than the four P0028
+   covers. `008187e0` allocates (`0081be00`), fills the target unless the descriptor's flag `0x10` is
+   set (a T#-only record), always fills the T#, and on a failed fill releases through a third path,
+   `00818890` (`0081bfe0`), which P0028 does not see. `00818930` allocates through `0081b920` and
+   fills both. The fill bits are the record's own (`0x10000` / `0x20000` are byte 2 bits 0 and 1,
+   set at the end of each fill). Other writers of a T#'s base (`00f841b0` callers) are `007d3cb0`,
+   `007d4480`, `007d61a0`, `007dc7b0`, `007e08a0`, `007e5990`, `0081d990` and `008b3440`: the
+   re-pointing of records and the heap objects holding target T#s are among them.
+   Settled with hardware watchpoints on record 95 in Earth patrol: nothing re-points a record behind
+   the fills. Every change to its address (`+0x40`, written by the allocators `0081b920` and
+   `0081b5e0`) is followed by the fills, and every write to its T# comes from the fills (P0028 sees
+   them all, the third release included since 9b2c3bf). Record ids are reused within a frame: a
+   record is filled, sampled, released and filled again for another target. The stale words came
+   from resolving the sample later (at the list's run) than the draw that made it. So a sampled
+   target's identity has to be taken at the draw call itself: the capture reads the slot's record
+   and takes the image the record has at that moment (each record's image published at its fill,
+   lock-free for the capture; none after its release, which is B0016's case). Still to settle
+   before the surface lookup can go: T#-only records (no target of their own; they read memory a
+   target record renders) and the heap objects holding target T#s (`0x404122060`).
+   Done: each record's image is made at the engine's fill (`record_filled`, no queue) and published
+   per record id; a draw's capture takes the image its slot's record has at the call
+   (`Draw::tex_target`, lock-free), and resolution, feedback copies and the at-call path use it.
+   A released record's T# (B0016) reads a blank view. Earth patrol per stats interval: about 5,400
+   sampled-target views from the draw's record, 14 of released records, 8-10 still found by surface
+   (the T#-only records and heap objects above); 7,517 draws per frame recorded at the call (5,756
+   sampling targets), frames the same.
    Deletes: `target_for` (target selection by surface), "current target at an address", rebind
    counters, the never-rendered image rule and base-target aliasing counts.
    Steps 2 and 3 land together: aliased placement needs the barriers at the engine's own points,
