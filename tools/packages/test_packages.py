@@ -185,6 +185,9 @@ def schema():
             {"kind": 5, "off": 0, "bits": 4}, {"kind": 1, "off": 4, "pres": 1, "type": "0x80800023", "count_at": 0},
             {"kind": 11, "off": 8, "bias": -3, "bits": 9, "p2": 7}]},
         "0x80800023": {"size": 8, "array": 2, "members": [{"kind": 5, "off": 4, "bias": -2**31, "bits": 32}]}}}, got
+    opaque = bytearray(data)                                                       # a type with no descriptor
+    struct.pack_into("<I", opaque, m[0] + 0x14, 0x80800777)
+    assert wire_schema.types(bytes(opaque))["0x80800777"] == {"opaque": True}
     data[m[2] + 0x10] = 60                                                         # an impossible kind: not a type
     assert "0x80801732" not in wire_schema.types(bytes(data))
     committed = json.loads((wire_schema.INVESTMENT / "wire_schema.json").read_text())
@@ -192,6 +195,9 @@ def schema():
     assert committed["messages"] == wire_schema.messages(tags.read_bytes()) and len(committed["messages"]) == 101
     missing = {t for msg in committed["messages"].values() for t in msg.values()} - set(committed["types"])
     assert not missing, missing
+    named = {m["type"] for t in committed["types"].values() for m in t.get("members", []) if "type" in m}
+    assert named <= set(committed["types"]), named - set(committed["types"])
+    assert sorted(k for k, t in committed["types"].items() if t.get("opaque")) == ["0x8080018d", "0x808014b8", "0x808014eb"]
     print(f"schema: synthetic descriptors ok; {len(committed['messages'])} messages, {len(committed['types'])} types")
 
 

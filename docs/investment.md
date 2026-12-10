@@ -547,6 +547,10 @@ and the executable keeps them only as code and per-type pools (each pool's size 
 its maximum count), so they are not generated. The tools workflow regenerates the schema from the executable and
 requires it byte-identical.
 
+Three types that layouts name have no descriptor in the executable (`8080018d`, `808014b8`, `808014eb`). The
+schema lists them as opaque, with no members, so the backend can encode every row that names them (it refused
+any type missing from the schema, and the sensor rows name these three).
+
 ## Unlock flag storage
 
 Which unlock flags the server stores, and where: tag `80a5ffcc` (root `+0x528`). Its three TagArrays hold 8-byte

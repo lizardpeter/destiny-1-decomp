@@ -15,7 +15,8 @@ types     every engine type descriptor in the executable. A descriptor is the cl
           (0xffffffff none), +0x18 i32 bias (for a nested type (kind 1): 1 = its element count is variable, read
           from the struct's first member, `count_at` 0), +0x1c i32 bits, +0x20 i32 third parameter (`p2`).
           A type's hash is in the record that precedes the descriptor: a u64 length, then {u32 hash, u32, u32
-          parent type, u32 size} whose size is the type's.
+          parent type, u32 size} whose size is the type's. A type that a member names but that has no descriptor
+          is listed as {"opaque": true}: it has no members.
 
 The field kinds and how each is written are in backend/src/invest.rs. Generated output: never edit it, re-run this.
 """
@@ -101,6 +102,12 @@ def types(data):
         if key in out:
             raise ValueError(f"type {key} described twice")
         out[key] = t
+    # a type a member names that has no descriptor of its own (three in 01.33): listed as opaque, with no members,
+    # so every type a layout names is in the schema
+    for t in list(out.values()):
+        for m in t["members"]:
+            if "type" in m and m["type"] not in out:
+                out[m["type"]] = {"opaque": True}
     return out
 
 
