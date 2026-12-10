@@ -1,0 +1,836 @@
+diff --git a/build-again.bat b/build-again.bat
+new file mode 100644
+index 00000000..14eebdab
+--- /dev/null
++++ b/build-again.bat
+@@ -0,0 +1,6 @@
++@echo off
++set "PATH=C:\Program Files (x86)\Microsoft Visual Studio\Installer;%LOCALAPPDATA%\Microsoft\WinGet\Links;C:\Program Files\LLVM\bin;%PATH%"
++call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" >nul
++cd /d C:\d1server\shadPS4\build
++ninja > C:\d1server\shadPS4\build-log.txt 2>&1
++echo NINJA_EXIT=%ERRORLEVEL%
+diff --git a/src/core/libraries/voice/voice.cpp b/src/core/libraries/voice/voice.cpp
+index 9379cadc..ab61b62f 100644
+--- a/src/core/libraries/voice/voice.cpp
++++ b/src/core/libraries/voice/voice.cpp
+@@ -1,6 +1,8 @@
+ // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
++#include <atomic>
++
+ #include "common/logging/log.h"
+ #include "core/libraries/error_codes.h"
+ #include "core/libraries/libs.h"
+@@ -13,8 +15,16 @@ s32 PS4_SYSV_ABI sceVoiceConnectIPortToOPort() {
+     return ORBIS_OK;
+ }
+ 
+-s32 PS4_SYSV_ABI sceVoiceCreatePort() {
+-    LOG_ERROR(Lib_Voice, "(STUBBED) called");
++s32 PS4_SYSV_ABI sceVoiceCreatePort(u32* port_id, const void* param) {
++    // The stub used to take no parameters, so callers got ORBIS_OK but never a port id. Destiny 1
++    // keeps the id in its voice slots; left at 0xFFFFFFFF they make its fireteam session lookup
++    // return NULL, and the game crashes entering orbit. Hand out unique ids; no audio is wired.
++    static std::atomic<u32> next_port_id{0};
++    if (port_id == nullptr || param == nullptr) {
++        return ORBIS_OK; // old stub behaviour; no voice error code is defined here
++    }
++    *port_id = next_port_id++;
++    LOG_ERROR(Lib_Voice, "(STUBBED) called, port_id = {}", *port_id);
+     return ORBIS_OK;
+ }
+ 
+@@ -61,8 +71,12 @@ s32 PS4_SYSV_ABI sceVoiceGetPortInfo(u32 port_id, OrbisVoicePortInfo* info) {
+     return ORBIS_OK;
+ }
+ 
+-s32 PS4_SYSV_ABI sceVoiceGetResourceInfo() {
++s32 PS4_SYSV_ABI sceVoiceGetResourceInfo(OrbisVoiceResourceInfo* info) {
+     LOG_ERROR(Lib_Voice, "(STUBBED) called");
++    if (info == nullptr) {
++        return ORBIS_OK; // old stub behaviour; no voice error code is defined here
++    }
++    *info = {};
+     return ORBIS_OK;
+ }
+ 
+diff --git a/src/core/libraries/voice/voice.h b/src/core/libraries/voice/voice.h
+index 89467c83..8759f705 100644
+--- a/src/core/libraries/voice/voice.h
++++ b/src/core/libraries/voice/voice.h
+@@ -22,7 +22,15 @@ struct OrbisVoicePortInfo {
+ };
+ 
+ s32 PS4_SYSV_ABI sceVoiceConnectIPortToOPort();
+-s32 PS4_SYSV_ABI sceVoiceCreatePort();
++struct OrbisVoiceResourceInfo {
++    u16 max_in_voice_port;
++    u16 max_out_voice_port;
++    u16 max_in_device;
++    u16 max_out_device;
++    u16 max_port_connection;
++};
++
++s32 PS4_SYSV_ABI sceVoiceCreatePort(u32* port_id, const void* param);
+ s32 PS4_SYSV_ABI sceVoiceDeletePort();
+ s32 PS4_SYSV_ABI sceVoiceDisconnectIPortFromOPort();
+ s32 PS4_SYSV_ABI sceVoiceEnd();
+@@ -30,7 +38,7 @@ s32 PS4_SYSV_ABI sceVoiceGetBitRate(u32 port_id, u32* bitrate);
+ s32 PS4_SYSV_ABI sceVoiceGetMuteFlag();
+ s32 PS4_SYSV_ABI sceVoiceGetPortAttr();
+ s32 PS4_SYSV_ABI sceVoiceGetPortInfo(u32 port_id, OrbisVoicePortInfo* info);
+-s32 PS4_SYSV_ABI sceVoiceGetResourceInfo();
++s32 PS4_SYSV_ABI sceVoiceGetResourceInfo(OrbisVoiceResourceInfo* info);
+ s32 PS4_SYSV_ABI sceVoiceGetVolume();
+ s32 PS4_SYSV_ABI sceVoiceInit();
+ s32 PS4_SYSV_ABI sceVoiceInitHQ();
+diff --git a/src/core/signals.cpp b/src/core/signals.cpp
+index dcfd50a3..c4ecde4e 100644
+--- a/src/core/signals.cpp
++++ b/src/core/signals.cpp
+@@ -143,6 +143,75 @@ static LONG WINAPI SignalHandler(EXCEPTION_POINTERS* pExp) noexcept {
+         use_static_windows_guest_red_zone_protection ? static_protection_exception : true;
+     if (report_unhandled) {
+         LOG_CRITICAL(Debug, "Unhandled Exception code {:#x} at {}", code, address);
++        if (code == EXCEPTION_ACCESS_VIOLATION && pExp->ExceptionRecord->NumberParameters >= 2) {
++            // Which address the guest touched and how, with the registers that usually hold it.
++            const auto* ctx = pExp->ContextRecord;
++            LOG_CRITICAL(Debug,
++                         "Access violation: {} of {:#x}; rsp={:#x} rbp={:#x} rdi={:#x} rsi={:#x} "
++                         "rax={:#x} rcx={:#x} rdx={:#x} r12={:#x}",
++                         pExp->ExceptionRecord->ExceptionInformation[0] == 1 ? "write" : "read",
++                         pExp->ExceptionRecord->ExceptionInformation[1], ctx->Rsp, ctx->Rbp,
++                         ctx->Rdi, ctx->Rsi, ctx->Rax, ctx->Rcx, ctx->Rdx, ctx->R12);
++            // Guest code keeps frame pointers: walk a few frames so the log names the callers.
++            // [rsp] first, for a fault in a function's prologue before its frame is set up.
++            const auto readable = [](u64 addr) {
++                MEMORY_BASIC_INFORMATION mbi;
++                return addr != 0 && VirtualQuery(reinterpret_cast<void*>(addr), &mbi, sizeof(mbi)) &&
++                       mbi.State == MEM_COMMIT &&
++                       (mbi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_EXECUTE_READ |
++                                       PAGE_EXECUTE_READWRITE)) != 0;
++            };
++            std::string chain;
++            if (readable(ctx->Rsp)) {
++                chain += fmt::format(" [rsp]={:#x}", *reinterpret_cast<u64*>(ctx->Rsp));
++            }
++            u64 frame = ctx->Rbp;
++            for (int i = 0; i < 8 && readable(frame) && readable(frame + 8); ++i) {
++                chain += fmt::format(" ret{}={:#x}", i, *reinterpret_cast<u64*>(frame + 8));
++                const u64 next = *reinterpret_cast<u64*>(frame);
++                if (next <= frame) {
++                    break;
++                }
++                frame = next;
++            }
++            LOG_CRITICAL(Debug, "Callers:{}", chain);
++            // Everything else: the remaining registers, what the pointer-like ones point at, and
++            // the five callee-saved registers each of the first frames pushed (r15 r14 r13 r12
++            // rbx - the caller's values, which are usually the loop state that explains a fault).
++            LOG_CRITICAL(Debug,
++                         "Registers: rbx={:#x} r8={:#x} r9={:#x} r10={:#x} r11={:#x} r13={:#x} "
++                         "r14={:#x} r15={:#x}",
++                         ctx->Rbx, ctx->R8, ctx->R9, ctx->R10, ctx->R11, ctx->R13, ctx->R14,
++                         ctx->R15);
++            const auto dump = [&](const char* name, u64 addr) {
++                if (!readable(addr) || !readable(addr + 0x3F)) {
++                    return;
++                }
++                std::string hex;
++                for (int i = 0; i < 0x40; i += 4) {
++                    hex += fmt::format(" {:08x}", *reinterpret_cast<u32*>(addr + i));
++                }
++                LOG_CRITICAL(Debug, "  [{}={:#x}]:{}", name, addr, hex);
++            };
++            dump("rbx", ctx->Rbx);
++            dump("r13", ctx->R13);
++            dump("r14", ctx->R14);
++            dump("rdi", ctx->Rdi);
++            dump("r8", ctx->R8);
++            frame = ctx->Rbp;
++            for (int i = 0; i < 3 && readable(frame - 0x28) && readable(frame + 8); ++i) {
++                const u64* saved = reinterpret_cast<u64*>(frame);
++                LOG_CRITICAL(Debug, "  frame{}: saved r15={:#x} r14={:#x} r13={:#x} r12={:#x} rbx={:#x}",
++                             i, saved[-1], saved[-2], saved[-3], saved[-4], saved[-5]);
++                dump("saved r14", saved[-2]);
++                dump("saved r13", saved[-3]);
++                const u64 next = saved[0];
++                if (next <= frame) {
++                    break;
++                }
++                frame = next;
++            }
++        }
+         Common::Singleton<Core::Emulator>::Instance()->Shutdown();
+     }
+ 
+diff --git a/src/shader_recompiler/frontend/control_flow_graph.cpp b/src/shader_recompiler/frontend/control_flow_graph.cpp
+index f38f0777..fc2a36fb 100644
+--- a/src/shader_recompiler/frontend/control_flow_graph.cpp
++++ b/src/shader_recompiler/frontend/control_flow_graph.cpp
+@@ -169,6 +169,12 @@ void CFG::SplitDivergenceScopes() {
+                // with SAVEEXEC to mask the threads that didn't pass the condition
+                // of initial branch.
+                (inst.opcode == Opcode::S_ANDN2_B64 && inst.dst[0].field == OperandField::ExecLo) ||
++               // A plain AND into EXEC narrows the mask the same way SAVEEXEC does when the
++               // compiler already holds the previous mask in a register (Destiny 1: the vertex
++               // shader of the shadow cascade fitting pass does `s_and_b64 exec, s, vcc`, two
++               // masked v_mov, then `s_andn2_b64 exec, s, exec`). Without a scope the masked
++               // writes run for every lane and clobber the register the else-side compares.
++               (inst.opcode == Opcode::S_AND_B64 && inst.dst[0].field == OperandField::ExecLo) ||
+                inst.IsCmpx();
+     };
+     const auto is_close_scope = [](const GcnInst& inst) {
+diff --git a/src/shader_recompiler/frontend/translate/vector_alu.cpp b/src/shader_recompiler/frontend/translate/vector_alu.cpp
+index 6f2075fb..d85350dc 100644
+--- a/src/shader_recompiler/frontend/translate/vector_alu.cpp
++++ b/src/shader_recompiler/frontend/translate/vector_alu.cpp
+@@ -1368,15 +1368,38 @@ void Translator::V_CMP_CLASS_F32(const GcnInst& inst) {
+     const IR::U32 src1{GetSrc(inst.src[1])};
+     IR::U1 value;
+     if (src1.IsImmediate()) {
+-        const auto class_mask = static_cast<IR::FloatClassFunc>(src1.U32());
+-        if ((class_mask & IR::FloatClassFunc::NaN) == IR::FloatClassFunc::NaN) {
+-            value = ir.FPIsNan(src0);
+-        } else if ((class_mask & IR::FloatClassFunc::Infinity) == IR::FloatClassFunc::Infinity) {
+-            value = ir.FPIsInf(src0);
+-        } else if ((class_mask & IR::FloatClassFunc::Negative) == IR::FloatClassFunc::Negative) {
+-            value = ir.FPLessThanEqual(src0, ir.Imm32(-0.f));
+-        } else {
+-            UNREACHABLE_MSG("Unsupported float class mask: {:#x}", static_cast<u32>(class_mask));
++        // GCN's class mask is an arbitrary subset of ten float classes, so build the predicate per
++        // bit instead of matching a few whole groups. The stock code only handled masks containing
++        // ALL of NaN, ALL of Infinity or ALL of Negative, and hit UNREACHABLE on anything else -
++        // Destiny 1 (CUSA00219 01.29) uses a quiet-NaN-only mask (0x2) while loading its first world.
++        // Signalling and quiet NaN cannot be told apart in a shader, nor can denormals from normals
++        // once denormals are flushed, so each of those pairs shares one test.
++        const u32 mask = src1.U32();
++        const auto has = [mask](IR::FloatClassFunc bit) { return (mask & static_cast<u32>(bit)) != 0; };
++        const IR::U32 bits{ir.BitCast<IR::U32>(src0)};
++        const IR::U1 is_inf{ir.FPIsInf(src0)};
++        value = ir.Imm1(false);
++        const auto add = [&](const IR::U1& term) { value = ir.LogicalOr(value, term); };
++        if (has(IR::FloatClassFunc::SignalingNan) || has(IR::FloatClassFunc::QuietNan)) {
++            add(ir.FPIsNan(src0));
++        }
++        if (has(IR::FloatClassFunc::NegativeInfinity)) {
++            add(ir.LogicalAnd(is_inf, ir.FPLessThan(src0, ir.Imm32(0.f))));
++        }
++        if (has(IR::FloatClassFunc::PositiveInfinity)) {
++            add(ir.LogicalAnd(is_inf, ir.FPGreaterThan(src0, ir.Imm32(0.f))));
++        }
++        if (has(IR::FloatClassFunc::NegativeNormal) || has(IR::FloatClassFunc::NegativeDenorm)) {
++            add(ir.LogicalAnd(ir.LogicalNot(is_inf), ir.FPLessThan(src0, ir.Imm32(0.f))));
++        }
++        if (has(IR::FloatClassFunc::PositiveNormal) || has(IR::FloatClassFunc::PositiveDenorm)) {
++            add(ir.LogicalAnd(ir.LogicalNot(is_inf), ir.FPGreaterThan(src0, ir.Imm32(0.f))));
++        }
++        if (has(IR::FloatClassFunc::NegativeZero)) {
++            add(ir.IEqual(bits, ir.Imm32(0x80000000u)));
++        }
++        if (has(IR::FloatClassFunc::PositiveZero)) {
++            add(ir.IEqual(bits, ir.Imm32(0u)));
+         }
+     } else {
+         // We don't know the type yet, delay its resolution.
+diff --git a/src/video_core/amdgpu/liverpool.cpp b/src/video_core/amdgpu/liverpool.cpp
+index 547ba8b5..835e39bb 100644
+--- a/src/video_core/amdgpu/liverpool.cpp
++++ b/src/video_core/amdgpu/liverpool.cpp
+@@ -1,6 +1,9 @@
+ // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
++#include <cstdio>
++#include <optional>
++#include <cstdlib>
+ #include <boost/preprocessor/stringize.hpp>
+ 
+ #include "common/assert.h"
+@@ -20,6 +23,29 @@
+ 
+ namespace AmdGpu {
+ 
++// Destiny 1: trace of occlusion queries and predication (env D1_OQ_TRACE = lines to write).
++static u64 oq_trace_draws = 0;
++template <typename... Args>
++static void OqTrace(fmt::format_string<Args...> f, Args&&... args) {
++    static int left = [] {
++        const char* e = std::getenv("D1_OQ_TRACE");
++        return e ? std::atoi(e) : 0;
++    }();
++    static FILE* out = left > 0 ? std::fopen("oq-trace.txt", "w") : nullptr;
++    if (!out || left <= 0) {
++        return;
++    }
++    --left;
++    const auto line = fmt::format(f, std::forward<Args>(args)...);
++    std::fputs(line.c_str(), out);
++    std::fputc(10, out);
++    if (left == 0) {
++        std::fclose(out);
++        out = nullptr;
++    }
++}
++
++
+ static const char* dcb_task_name{"DCB_TASK"};
+ static const char* ccb_task_name{"CCB_TASK"};
+ 
+@@ -256,6 +282,20 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
+         case 3:
+             const u32 count = header->type3.NumWords();
+             const PM4ItOpcode opcode = header->type3.opcode;
++            if (opcode == PM4ItOpcode::DrawIndex2 || opcode == PM4ItOpcode::DrawIndexOffset2 ||
++                opcode == PM4ItOpcode::DrawIndexAuto) {
++                ++oq_trace_draws;
++                if ((header->raw & 1u) != 0) {
++                    OqTrace("PREDICATED-DRAW draw#{} opcode={:#x} skip={}", oq_trace_draws,
++                            u32(opcode), predication_skip);
++                }
++            }
++            // A packet with the predicate bit is dropped while the predication set by
++            // IT_SET_PREDICATION fails.
++            if (predication_skip && (header->raw & 1u) != 0) {
++                dcb = NextPacket(dcb, header->type3.NumWords() + 1);
++                continue;
++            }
+             switch (opcode) {
+             case PM4ItOpcode::Nop: {
+                 const auto* nop = reinterpret_cast<const PM4CmdNop*>(header);
+@@ -411,7 +451,22 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
+                 break;
+             }
+             case PM4ItOpcode::SetPredication: {
+-                LOG_WARNING(Render, "Unimplemented IT_SET_PREDICATION");
++                // {start address low; address high 0-7, action 8 (1 = draw when visible),
++                // hint 12 (1 = draw when the result is not there yet), operation 16-18
++                // (0 clear, 1 z-pass, 2 primitive count), continue 31}
++                const u32 lo = count > 0 ? header[1].raw : 0u;
++                const u32 ctl = count > 1 ? header[2].raw : 0u;
++                const u32 op = (ctl >> 16) & 7u;
++                predication_skip = false;
++                if (op == 1 && rasterizer) {
++                    const VAddr results = (u64(ctl & 0xFFu) << 32) | lo;
++                    const bool draw_if_visible = ((ctl >> 8) & 1u) != 0;
++                    if (const auto samples = rasterizer->OcclusionResult(results)) {
++                        predication_skip = (*samples != 0) != draw_if_visible;
++                    }
++                    OqTrace("PRED draw#{} addr={:x} ctl={:08x} skip={}", oq_trace_draws, results,
++                            ctl, predication_skip);
++                }
+                 break;
+             }
+             case PM4ItOpcode::IndexType: {
+@@ -670,10 +725,41 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
+                         static constexpr u64 OcclusionCounterValidMask = 0x8000000000000000ULL;
+                         static constexpr u64 OcclusionCounterStep = 0x2FFFFFFULL;
+                         u64* results = event->Address<u64*>();
+-                        for (s32 i = 0; i < num_counter_pairs; ++i, results += 2) {
+-                            *results = pixel_counter | OcclusionCounterValidMask;
++                        // Results are pairs of {begin, end} counters, one pair per render
++                        // backend: the begin event is given the address of a pair's begin, the
++                        // end event that of its end (+8). The host counts the query's draw; what
++                        // is written here is the last FINISHED result for this address (the
++                        // query that is ending has not run on the host yet) - begin 0, end the
++                        // count, all of it in the first pair. Until a result is known the old
++                        // ever-growing counter is written (= always visible).
++                        const VAddr addr = VAddr(uintptr_t(results));
++                        const bool is_end = (addr & 8u) != 0;
++                        std::optional<u64> known{};
++                        if (rasterizer) {
++                            if (is_end) {
++                                rasterizer->EndOcclusionQuery(addr - 8);
++                                known = occlusion_begin_real
++                                            ? rasterizer->OcclusionResult(addr - 8)
++                                            : std::nullopt;
++                            } else {
++                                rasterizer->BeginOcclusionQuery(addr);
++                                known = rasterizer->OcclusionResult(addr);
++                                occlusion_begin_real = known.has_value();
++                            }
++                        }
++                        OqTrace("ZPASS draw#{} addr={:x} known={}", oq_trace_draws, addr,
++                                known ? s64(*known) : s64(-1));
++                        if (known) {
++                            for (s32 i = 0; i < num_counter_pairs; ++i, results += 2) {
++                                *results = (is_end && i == 0 ? *known : 0) |
++                                           OcclusionCounterValidMask;
++                            }
++                        } else {
++                            for (s32 i = 0; i < num_counter_pairs; ++i, results += 2) {
++                                *results = pixel_counter | OcclusionCounterValidMask;
++                            }
++                            pixel_counter += OcclusionCounterStep;
+                         }
+-                        pixel_counter += OcclusionCounterStep;
+                     }
+                 }
+                 break;
+diff --git a/src/video_core/amdgpu/liverpool.h b/src/video_core/amdgpu/liverpool.h
+index 1d7fae48..f9b692c7 100644
+--- a/src/video_core/amdgpu/liverpool.h
++++ b/src/video_core/amdgpu/liverpool.h
+@@ -209,6 +209,8 @@ private:
+     VAddr indirect_args_addr{};
+     u32 num_counter_pairs{};
+     u64 pixel_counter{};
++    bool predication_skip{};      ///< Packets with the predicate bit are dropped
++    bool occlusion_begin_real{};  ///< The open occlusion query's begin was written as a real 0
+ 
+     struct ConstantEngine {
+         void Reset() {
+diff --git a/src/video_core/renderdoc.cpp b/src/video_core/renderdoc.cpp
+index 0fe7e9fc..1f83bcc7 100644
+--- a/src/video_core/renderdoc.cpp
++++ b/src/video_core/renderdoc.cpp
+@@ -1,7 +1,11 @@
+ // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
++#include <chrono>
++
+ #include "common/assert.h"
++#include "common/logging/log.h"
++#include "common/path_util.h"
+ #include "common/logging/formatter.h"
+ #include "core/emulator_settings.h"
+ #include "video_core/renderdoc.h"
+@@ -93,10 +97,30 @@ void LoadRenderDoc() {
+     }
+ }
+ 
++// D1-WINDOWS: a file-based trigger for unattended captures. If <user dir>/capture.trigger exists
++// it is deleted and the next frame is captured - no window focus or hotkey needed.
++static void PollCaptureTriggerFile() {
++    static auto last_poll = std::chrono::steady_clock::now();
++    const auto now = std::chrono::steady_clock::now();
++    if (now - last_poll < std::chrono::milliseconds(500)) {
++        return;
++    }
++    last_poll = now;
++    static const auto trigger =
++        Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "capture.trigger";
++    std::error_code ec;
++    if (capture_state == CaptureState::Idle && std::filesystem::exists(trigger, ec)) {
++        std::filesystem::remove(trigger, ec);
++        LOG_WARNING(Common, "RenderDoc capture triggered by {}", trigger.string());
++        capture_state = CaptureState::Triggered;
++    }
++}
++
+ void StartCapture() {
+     if (!rdoc_api) {
+         return;
+     }
++    PollCaptureTriggerFile();
+ 
+     if (capture_state == CaptureState::Triggered) {
+         rdoc_api->StartFrameCapture(nullptr, nullptr);
+diff --git a/src/video_core/renderer_vulkan/vk_instance.cpp b/src/video_core/renderer_vulkan/vk_instance.cpp
+index b3acd6e9..188f9134 100644
+--- a/src/video_core/renderer_vulkan/vk_instance.cpp
++++ b/src/video_core/renderer_vulkan/vk_instance.cpp
+@@ -412,6 +412,7 @@ bool Instance::CreateDevice() {
+                 .wideLines = features.wideLines,
+                 .multiViewport = features.multiViewport,
+                 .samplerAnisotropy = features.samplerAnisotropy,
++                .occlusionQueryPrecise = features.occlusionQueryPrecise,
+                 .vertexPipelineStoresAndAtomics = features.vertexPipelineStoresAndAtomics,
+                 .fragmentStoresAndAtomics = features.fragmentStoresAndAtomics,
+                 .shaderImageGatherExtended = features.shaderImageGatherExtended,
+diff --git a/src/video_core/renderer_vulkan/vk_instance.h b/src/video_core/renderer_vulkan/vk_instance.h
+index 621f020c..03e121d6 100644
+--- a/src/video_core/renderer_vulkan/vk_instance.h
++++ b/src/video_core/renderer_vulkan/vk_instance.h
+@@ -142,6 +142,16 @@ public:
+         return shader_stencil_export;
+     }
+ 
++    /// Returns true when query pools can be reset from the host (Vulkan 1.2 hostQueryReset)
++    bool IsHostQueryResetSupported() const {
++        return vk12_features.hostQueryReset;
++    }
++
++    /// Returns true when occlusion queries can return exact sample counts
++    bool IsOcclusionQueryPreciseSupported() const {
++        return features.occlusionQueryPrecise;
++    }
++
+     /// Returns true when VK_EXT_depth_clip_control is supported
+     bool IsDepthClipControlSupported() const {
+         return depth_clip_control;
+diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.cpp b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
+index 6a1a4a5c..703f0d07 100644
+--- a/src/video_core/renderer_vulkan/vk_rasterizer.cpp
++++ b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
+@@ -55,6 +55,23 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
+ 
+ Rasterizer::~Rasterizer() = default;
+ 
++/// True for a stencil clear (DB_RENDER_CONTROL.STENCIL_CLEAR_ENABLE) whose stencil write mask
++/// selects only some of the bits.
++static bool IsMaskedStencilClear(const AmdGpu::Regs& regs) {
++    if (!regs.depth_render_control.stencil_clear_enable || !regs.depth_control.stencil_enable ||
++        !regs.depth_buffer.StencilValid()) {
++        return false;
++    }
++    const u8 mask = regs.stencil_ref_front.stencil_write_mask;
++    static u32 seen[8]{};
++    if ((seen[mask >> 5] & (1u << (mask & 31))) == 0) {
++        seen[mask >> 5] |= 1u << (mask & 31);
++        LOG_INFO(Render_Vulkan, "stencil clear with write mask {:#x}, clear value {:#x}", mask,
++                 regs.stencil_clear);
++    }
++    return mask != 0xFF && mask != 0;
++}
++
+ bool Rasterizer::FilterDraw() {
+     const auto& regs = liverpool->regs;
+     if (regs.color_control.mode == AmdGpu::ColorControl::OperationMode::EliminateFastClear) {
+@@ -222,6 +239,15 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
+     const auto cmdbuf = scheduler.CommandBuffer();
+     cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline->Handle());
+ 
++    // An open occlusion query counts the samples of its first draw. Begin and end are both
++    // inside the render pass instance the draw is in.
++    const bool counted = occlusion_active != 0 && !occlusion_counted && occlusion_pool;
++    if (counted) {
++        cmdbuf.beginQuery(*occlusion_pool, occlusion_slot,
++                          instance.IsOcclusionQueryPreciseSupported()
++                              ? vk::QueryControlFlagBits::ePrecise
++                              : vk::QueryControlFlags{});
++    }
+     if (is_indexed) {
+         cmdbuf.drawIndexed(regs.num_indices, regs.num_instances.NumInstances(), 0,
+                            s32(vertex_offset), instance_offset);
+@@ -229,6 +255,10 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
+         cmdbuf.draw(regs.num_indices, regs.num_instances.NumInstances(), vertex_offset,
+                     instance_offset);
+     }
++    if (counted) {
++        cmdbuf.endQuery(*occlusion_pool, occlusion_slot);
++        occlusion_counted = true;
++    }
+     DebugState.IncDrawCall();
+ 
+     ResetBindings(false);
+@@ -407,6 +437,69 @@ void Rasterizer::OnFence() {
+     texture_cache.ProcessDownloadImages();
+ }
+ 
++void Rasterizer::BeginOcclusionQuery(VAddr results) {
++    if (!instance.IsHostQueryResetSupported()) {
++        return;
++    }
++    if (!occlusion_pool) {
++        auto [pool_result, pool] = instance.GetDevice().createQueryPoolUnique({
++            .queryType = vk::QueryType::eOcclusion,
++            .queryCount = NumOcclusionQueries,
++        });
++        if (pool_result != vk::Result::eSuccess) {
++            return;
++        }
++        occlusion_pool = std::move(pool);
++        instance.GetDevice().resetQueryPool(*occlusion_pool, 0, NumOcclusionQueries);
++    }
++    PollOcclusionQueries();
++    if (occlusion_pending.size() >= NumOcclusionQueries - 1) {
++        // The oldest slot is about to be reused: its result is given up
++        occlusion_pending.pop_front();
++    }
++    occlusion_active = results;
++    occlusion_slot = occlusion_next;
++    occlusion_next = (occlusion_next + 1) % NumOcclusionQueries;
++    occlusion_counted = false;
++    instance.GetDevice().resetQueryPool(*occlusion_pool, occlusion_slot, 1);
++}
++
++void Rasterizer::EndOcclusionQuery(VAddr results) {
++    if (occlusion_active == 0) {
++        return;
++    }
++    if (occlusion_counted && results == occlusion_active) {
++        occlusion_pending.push_back({occlusion_active, occlusion_slot});
++    }
++    // (a query without a draw - filtered out, or no pipeline - leaves the last result as it is)
++    occlusion_active = 0;
++    occlusion_counted = false;
++}
++
++void Rasterizer::PollOcclusionQueries() {
++    while (!occlusion_pending.empty()) {
++        const auto& query = occlusion_pending.front();
++        std::array<u64, 2> data{};
++        const auto result = instance.GetDevice().getQueryPoolResults(
++            *occlusion_pool, query.slot, 1, sizeof(data), data.data(), sizeof(data),
++            vk::QueryResultFlagBits::e64 | vk::QueryResultFlagBits::eWithAvailability);
++        if (result != vk::Result::eSuccess || data[1] == 0) {
++            break; // not executed yet; the later ones are not either
++        }
++        occlusion_results[query.results] = data[0];
++        occlusion_pending.pop_front();
++    }
++}
++
++std::optional<u64> Rasterizer::OcclusionResult(VAddr results) {
++    if (!occlusion_pool) {
++        return std::nullopt;
++    }
++    PollOcclusionQueries();
++    const auto it = occlusion_results.find(results);
++    return it != occlusion_results.end() ? std::optional<u64>{it->second} : std::nullopt;
++}
++
+ bool Rasterizer::BindResources(const Pipeline* pipeline) {
+     if (IsComputeImageCopy(pipeline) || IsComputeMetaClear(pipeline) ||
+         IsComputeImageClear(pipeline)) {
+@@ -1095,7 +1188,10 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
+             (regs.depth_render_control.depth_clear_enable && regs.depth_control.depth_enable &&
+              regs.depth_control.depth_write_enable) ||
+             texture_cache.IsMetaCleared(htile_address, slice);
+-        const bool is_stencil_clear = regs.depth_render_control.stencil_clear_enable;
++        // A stencil clear under a partial write mask clears those bits only: it is done by
++        // the draw itself (UpdateDynamicState), not by clearing the whole attachment.
++        const bool is_stencil_clear =
++            regs.depth_render_control.stencil_clear_enable && !IsMaskedStencilClear(regs);
+         texture_cache.TouchMeta(htile_address, slice, false);
+         ASSERT(desc.view_info.range.extent.levels == 1 && !image.binding.needs_rebind);
+ 
+@@ -1531,6 +1627,23 @@ void Rasterizer::UpdateDepthStencilState() const {
+         dynamic_state.SetStencilWriteMasks(!stencil_clear ? front.stencil_write_mask : 0U,
+                                            !stencil_clear ? back.stencil_write_mask : 0U);
+         dynamic_state.SetStencilCompareMasks(front.stencil_mask, back.stencil_mask);
++        if (IsMaskedStencilClear(regs)) {
++            // Destiny 1 keeps per-pixel material bits in the stencil buffer and clears only its
++            // light-volume bits before the lighting passes, which read the material bits back
++            // as a texture. Clearing the attachment lost them (the menu's Guardian came out
++            // unlit). The covered pixels get the clear value in the masked bits.
++            const StencilOps clear_ops{
++                .fail_op = vk::StencilOp::eReplace,
++                .pass_op = vk::StencilOp::eReplace,
++                .depth_fail_op = vk::StencilOp::eReplace,
++                .compare_op = vk::CompareOp::eAlways,
++            };
++            dynamic_state.SetStencilOps(clear_ops, clear_ops);
++            dynamic_state.SetStencilReferences(regs.stencil_clear & 0xFFu,
++                                               regs.stencil_clear & 0xFFu);
++            dynamic_state.SetStencilWriteMasks(front.stencil_write_mask,
++                                               front.stencil_write_mask);
++        }
+     }
+ }
+ 
+diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.h b/src/video_core/renderer_vulkan/vk_rasterizer.h
+index e01715c5..6189fb4b 100644
+--- a/src/video_core/renderer_vulkan/vk_rasterizer.h
++++ b/src/video_core/renderer_vulkan/vk_rasterizer.h
+@@ -3,6 +3,9 @@
+ 
+ #pragma once
+ 
++#include <unordered_map>
++#include <optional>
++#include <deque>
+ #include "common/recursive_lock.h"
+ #include "common/shared_first_mutex.h"
+ #include "video_core/buffer_cache/buffer_cache.h"
+@@ -84,6 +87,13 @@ public:
+     void OnSubmit();
+     void OnFence();
+ 
++    /// Occlusion queries (ZPASS_DONE PixelPipeStatDump events). A query is identified by the
++    /// guest address of its results; the first draw between begin and end is counted.
++    void BeginOcclusionQuery(VAddr results);
++    void EndOcclusionQuery(VAddr results);
++    /// Sample count of the most recent FINISHED query at `results`; nullopt when none is known.
++    std::optional<u64> OcclusionResult(VAddr results);
++
+     PipelineCache& GetPipelineCache() {
+         return pipeline_cache;
+     }
+@@ -135,6 +145,21 @@ private:
+ private:
+     friend class VideoCore::BufferCache;
+ 
++    void PollOcclusionQueries();
++
++    static constexpr u32 NumOcclusionQueries = 8192;
++    struct PendingOcclusionQuery {
++        VAddr results;
++        u32 slot;
++    };
++    vk::UniqueQueryPool occlusion_pool;
++    std::deque<PendingOcclusionQuery> occlusion_pending;
++    std::unordered_map<VAddr, u64> occlusion_results;
++    VAddr occlusion_active{};  ///< Results address of the query that is open, 0 when none
++    u32 occlusion_slot{};      ///< Its slot in the pool
++    u32 occlusion_next{};      ///< Next slot to hand out
++    bool occlusion_counted{};  ///< The open query has had its draw
++
+     const Instance& instance;
+     Scheduler& scheduler;
+     Runtime& runtime;
+diff --git a/src/video_core/renderer_vulkan/vk_runtime.cpp b/src/video_core/renderer_vulkan/vk_runtime.cpp
+index 7e1c025a..964278cb 100644
+--- a/src/video_core/renderer_vulkan/vk_runtime.cpp
++++ b/src/video_core/renderer_vulkan/vk_runtime.cpp
+@@ -57,16 +57,19 @@ static std::pair<u32, u32> SanitizeCopyLayers(const VideoCore::ImageInfo& src_in
+             src_layers = dst_layers = std::min(src_layers, dst_layers);
+         }
+     } else {
+-        // For 2D <-> 3D copies, 2D layer count must equal 3D depth.
++        // For 2D <-> 3D copies the 2D layer count maps onto 3D depth slices. Only CLAMP it: an
++        // array with fewer layers than the volume is deep is a partial write of the volume (Destiny
++        // renders its 32^3 colour-grading LUT as four batches of 8 slices), and asking Vulkan for
++        // more layers than the array has is an invalid copy that silently drops those slices.
+         if (vk_src_type == vk::ImageType::e2D && vk_dst_type == vk::ImageType::e3D &&
+-            src_layers != depth) {
++            src_layers > depth) {
+             LOG_WARNING(Render_Vulkan,
+                         "Coercing copy 2D source layers {} to 3D destination depth {}", src_layers,
+                         depth);
+             src_layers = depth;
+         }
+         if (vk_src_type == vk::ImageType::e3D && vk_dst_type == vk::ImageType::e2D &&
+-            dst_layers != depth) {
++            dst_layers > depth) {
+             LOG_WARNING(Render_Vulkan,
+                         "Coercing copy 2D destination layers {} to 3D source depth {}", dst_layers,
+                         depth);
+diff --git a/src/video_core/texture_cache/image.cpp b/src/video_core/texture_cache/image.cpp
+index 38f76d7f..2e89d273 100644
+--- a/src/video_core/texture_cache/image.cpp
++++ b/src/video_core/texture_cache/image.cpp
+@@ -225,6 +225,15 @@ void Image::GetBarriers(Barriers& barriers, vk::ImageLayout dst_layout, vk::Acce
+     auto& last_state = backing->state;
+     auto& subresource_states = backing->subresource_states;
+ 
++    // A 3D image is one array layer as far as barriers go (Vulkan requires baseArrayLayer 0 /
++    // layerCount 1 for VK_IMAGE_TYPE_3D). A render target drawing into depth slices through a 2D
++    // array view arrives here with the SLICE range as layers; collapse it, or the per-layer state
++    // below indexes past the single layer this image has.
++    if (subres_range && info.props.is_volume) {
++        subres_range->base.layer = 0;
++        subres_range->extent.layers = info.resources.layers;
++    }
++
+     const bool needs_partial_transition =
+         subres_range &&
+         (subres_range->base != SubresourceBase{} || subres_range->extent != info.resources);
+diff --git a/src/video_core/texture_cache/texture_cache.cpp b/src/video_core/texture_cache/texture_cache.cpp
+index 1e7a23de..1e14de8d 100644
+--- a/src/video_core/texture_cache/texture_cache.cpp
++++ b/src/video_core/texture_cache/texture_cache.cpp
+@@ -22,6 +22,18 @@
+ 
+ namespace VideoCore {
+ 
++// `array` is a single-mip, non-volume image whose layers are depth slices of `volume`: same
++// address, format, tiling and footprint, and no more layers than the volume has slices. This is
++// how a render target draws into a 3D texture (CB slice_start..slice_max over a volume).
++static bool IsSliceArrayOfVolume(const ImageInfo& array, const ImageInfo& volume) {
++    return volume.props.is_volume && !array.props.is_volume &&
++           array.guest_address == volume.guest_address &&
++           array.pixel_format == volume.pixel_format && array.tile_mode == volume.tile_mode &&
++           array.size.width == volume.size.width && array.size.height == volume.size.height &&
++           array.resources.levels == 1 && volume.resources.levels == 1 &&
++           array.resources.layers <= volume.size.depth;
++}
++
+ static constexpr u32 MAX_IMAGES = std::numeric_limits<u16>::max();
+ static constexpr u32 MAX_IMAGE_VIEWS = std::numeric_limits<u16>::max();
+ static constexpr u32 MAX_SAMPLERS = std::numeric_limits<u16>::max();
+@@ -275,6 +287,31 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
+ 
+     // Equal address
+     if (image_info.guest_address == cache_image.info.guest_address) {
++        // A render target drawn into slices of a cached 3D image: render into the volume itself
++        // through a 2D-array view (3D images are created 2D_ARRAY_COMPATIBLE), so the slices land
++        // where the 3D sampler reads them. Without this each slice pass made a separate 2D array.
++        if (binding == BindingType::RenderTarget &&
++            IsSliceArrayOfVolume(image_info, cache_image.info)) {
++            return {cache_image_id, -1, -1};
++        }
++
++        // FindImage keeps walking the other overlaps with the image it has already resolved to.
++        // Once that is a volume: meeting ITSELF must not "expand" it into a fresh copy (one new
++        // 3D image per rendered slice), and meeting the stale 2D-array its slices were once drawn
++        // through must not copy that array over it again - Destiny 1's 32^3 colour-grading LUT
++        // lost slices 0-6 to exactly that, which turned every dark colour into pure black.
++        if (merged_image_id && slot_images[merged_image_id].info.props.is_volume) {
++            if (cache_image_id == merged_image_id) {
++                return {merged_image_id, -1, -1};
++            }
++            if (IsSliceArrayOfVolume(cache_image.info, slot_images[merged_image_id].info)) {
++                if (safe_to_delete) {
++                    FreeImage(cache_image_id);
++                }
++                return {merged_image_id, -1, -1};
++            }
++        }
++
+         const u32 lhs_block_size = image_info.num_bits * image_info.num_samples;
+         const u32 rhs_block_size = cache_image.info.num_bits * cache_image.info.num_samples;
+         if (image_info.BlockDim() != cache_image.info.BlockDim() ||
+@@ -334,6 +371,30 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
+             return {merged_image_id, -1, -1};
+         }
+ 
++        // A 3D texture requested where the cache holds the 2D-array render target its slices were
++        // drawn through (same format and footprint, no more layers than the volume has slices).
++        // Destiny 1 (CUSA00219 01.29) builds its 32x32x32 colour-grading LUT this way. Copy the
++        // drawn slices into the volume - an empty new 3D image here blacks out the whole frame.
++        if (IsSliceArrayOfVolume(cache_image.info, image_info)) {
++            return {ExpandImage(image_info, cache_image_id), -1, -1};
++        }
++
++        // Size is greater, the image type differs and the resources cannot grow into each other:
++        // the address was reused for an unrelated image of another dimensionality. Treat it like
++        // the pool-allocation case above instead of aborting.
++        if (image_info.type != cache_image.info.type) {
++            LOG_WARNING(Render_Vulkan,
++                        "Image at {:#x} reused with a different type ({} -> {}), size {:#x} -> "
++                        "{:#x}; treating as a new allocation",
++                        image_info.guest_address, static_cast<int>(cache_image.info.type),
++                        static_cast<int>(image_info.type), cache_image.info.guest_size,
++                        image_info.guest_size);
++            if (safe_to_delete) {
++                FreeImage(cache_image_id);
++            }
++            return {merged_image_id, -1, -1};
++        }
++
+         // Enhanced debug logging for unreachable case
+         // Calculate expected size based on format and dimensions
+         u64 expected_size =
+@@ -570,7 +631,26 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
+         if (exact_fmt && info.pixel_format != image_resolved.info.pixel_format) {
+             // Cannot reuse this image as we need the exact requested format.
+             image_id = {};
+-        } else if (image_resolved.info.resources < info.resources) {
++        } else if (image_resolved.info.resources < info.resources &&
++                   !IsSliceArrayOfVolume(info, image_resolved.info)) {
++            // D1-WINDOWS DIAGNOSTIC (temporary): name each failing image once, both descriptions.
++            static std::unordered_set<VAddr> d1_logged;
++            if (d1_logged.size() < 64 && d1_logged.insert(info.guest_address).second) {
++                LOG_WARNING(
++                    Render_Vulkan,
++                    "D1DIAG resolve-failed @{:#x}: requested {} type {} {}x{}x{} lv {} ly {} sz {:#x} "
++                    "binding {} | resolved @{:#x} {} type {} {}x{}x{} lv {} ly {} sz {:#x} | {} cached",
++                    info.guest_address, vk::to_string(info.pixel_format),
++                    static_cast<int>(info.type), info.size.width, info.size.height,
++                    info.size.depth, info.resources.levels, info.resources.layers,
++                    info.guest_size, static_cast<int>(desc.type),
++                    image_resolved.info.guest_address,
++                    vk::to_string(image_resolved.info.pixel_format),
++                    static_cast<int>(image_resolved.info.type), image_resolved.info.size.width,
++                    image_resolved.info.size.height, image_resolved.info.size.depth,
++                    image_resolved.info.resources.levels, image_resolved.info.resources.layers,
++                    image_resolved.info.guest_size, image_ids.size());
++            }
+             // The image was clearly picked up wrong.
+             FreeImage(image_id);
+             image_id = {};

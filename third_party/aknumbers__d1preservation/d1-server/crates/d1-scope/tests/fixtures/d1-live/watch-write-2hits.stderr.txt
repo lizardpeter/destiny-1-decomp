@@ -1,0 +1,5 @@
+  a:0x5574f4e11000 -> abs 0x5574f4e11000
+DEBUGREG CONTROL: PASS  u_debugreg[0] at 0x350 - POKEUSER rejects 0x348; accepts DR0..DR3 at 0x350..=0x368; rejects the DR4/DR5 hole at 0x370,0x378; accepts DR6,DR7 at 0x380,0x388; rejects 0x390
+ARMED   pid 1907998  DR0  Write 8 byte(s) at 0x5574f4e11000  on 1 thread(s)
+        ⚠ a data breakpoint is a TRAP: the reported RIP is the instruction AFTER the store. `writer` below is the decoded store.
+WAITING up to 4s for 2 hit(s) - Ctrl-C disarms cleanly.

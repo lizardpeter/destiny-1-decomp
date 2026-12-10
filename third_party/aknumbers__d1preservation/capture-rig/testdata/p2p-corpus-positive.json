@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "run_id": "fixture-run",
+  "capture": {"source": "synthetic-fixture", "dropped": 0, "provenance": {"fixture": true}},
+  "packets": [
+    {"packet_id": "packet-1", "instance_id": "instance-a", "participant_id": "participant-a", "peer_id": "participant-b", "sequence": 1, "time": {"global_ns": 1100}, "direction": "send", "plane": "unknown", "source_endpoint": "10.77.0.2:3074", "destination_endpoint": "10.77.0.3:3074", "raw_hex": "0102", "captured_length": 2, "wire_length": 2, "truncated": false, "reach": "synthetic-minimal", "provenance": {"fixture": true}, "bounded_unknown": {"description": "undecoded payload", "minimum_length": 2, "maximum_length": 2}}
+  ]
+}

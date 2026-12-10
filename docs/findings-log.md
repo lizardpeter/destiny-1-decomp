@@ -1978,3 +1978,19 @@ move never completed and the player stood still (reported from the owner's PC; r
   token, the host-tabulated entry, the target's load status, the target group instance status, and the z-leg
   bubble, volume and distance. `D1_STATE_PRESS` takes `Y@<secs>+<yaw>` (turn until the player faces that yaw)
   for headless walks.
+
+## 2026-12-09: how missions reach the client (sensor rows), and other D1 projects
+
+Read the other Destiny 1 PC projects against our open question on host-spawned entities. Details
+and addresses: [activity-host-sensors.md](activity-host-sensors.md); the projects, licences and
+which copies we hold: [related-projects.md](related-projects.md).
+
+- The activity host never replicates entities. Mission state goes down as sensor rows in host
+  message 5 `sensor_auth_update` (queue element 0x13 -> frame decoder 0x2A1C40 -> walker
+  0x2D0CD0), and the physics host spawns AI to match. Kills and triggers come back in message 6.
+  This is Bungie's own model (GDC 2015) and what D1 Reimagined serves on our exact executable.
+- A row is named by our client reference id {group key, kind, index}. The unbound phases and
+  script objects are host-only and are expected to stay unbound.
+- The Demonware/replication stack is for console-to-console co-op, not for the activity host.
+- Not yet verified in d1-native. Next: the row table in backend/src/ah.rs, lifetime and cinematic
+  rows for the prologue's revive.

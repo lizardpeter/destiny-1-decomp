@@ -1,0 +1,97 @@
+# The critical path to a 3v3 private match, as address lists for D1Decompile.
+#
+# Every address here is copied from a doc, with the doc named. Nothing was invented.
+# ⚠ These are the SITES our docs cite. Some are call sites inside a larger function --
+#    D1Decompile resolves a mid-function address to its containing function, so a request
+#    site and its enclosing function decompile to the same file. That is intended.
+#
+# ⛔ CORRECTED 2026-08-08 - this file's rung labels were SHIFTED BY ONE.
+#    It labelled 0x7a6d60 "29 setup:matchmaking". 0x7a6d60 is rung 28's OWN handler
+#    (c_world_controller_state_setup_activity_session_creation_handler::vfunc[7]); it merely
+#    *requests* 29 before it exits.
+#      ⇒ THE RULE: **the requester of rung N is the handler of rung N-1.**
+#    Every line below is now labelled by the rung it IS (from the class's own RTTI name, via
+#    `python3 -B capture-rig/state-machine.py`), with the rung it requests stated separately.
+#    Same correction, stated first: historicaldocs/design/activity-launch-ladder.md §2.2.
+#
+# Regenerate/extend by reading historicaldocs/design/activity-launch-ladder.md §2 (the ladder) and
+# historicaldocs/design/THE-CHAIN.md §5 (the transition census).
+
+# ---- the boot ladder, 25..37 -- each rung's UPDATE (vfunc[7]), which IS that rung ----------
+# "requests N" = the next-rung transition this handler performs before it returns.
+0x7a3750   # rung 25 cleanup                              requests a STORED goal (this->pending_goal_state, +0x6C8)
+0x7ac630   # rung 26 setup:orbit_loading                  requests 27, at 0x7AC6B4 (jmp -> 0x783690)
+0x7aaf60   # rung 27 setup:orbit                          requests 28, at 0x7AB460  <-- ⭐ the orbit gate
+0x7a6d60   # rung 28 setup:activity_session_creation      requests 29, at 0x7A6E7C
+0x7a8d10   # rung 29 setup:matchmaking                    (its own update; 0x7A9C20 below requests 30)
+0x7a5250   # rung 30 setup:activity_host_setup            requests 31, at 0x7A636C
+0x7acd90   # rung 31 setup:prologue_intro_loading         requests 32, at 0x7ACFB5
+0x7acb90   # rung 32 setup:orbit_outro                    requests 33, at 0x7ACBBF (jmp)
+0x7a7c00   # rung 33 setup:activity_world_transition      requests 34, at 0x7A7E36
+0x795130   # rung 34 activity:initial_slice_set_loading   requests 35, at 0x795165 (jmp)
+0x796460   # rung 35 activity:physics_join                requests 36, at 0x7964EE   <-- the P2P rung
+0x7957e0   # rung 36 activity:in_world                    THE GOAL
+0x796970   # rung 37 activity:watch_video                 (the sibling rung 27 can also request)
+
+# ---- the enters (vfunc[2]) that set up the rungs we are blocked on -------------------------
+0x7aac20   # rung 27 setup:orbit          enter
+0x7aac50   # rung 27 setup:orbit          vfunc[4] -- initialises this->debounce_ms to -1 (RUNG-28-REACHED.md §2)
+0x7a6540   # rung 28 session_creation     enter
+0x7a6ce0   # rung 28 session_creation     vfunc[4] -- writes tasks.requested_mask = 0x7F
+0x7a3110   # rung 25 cleanup              vfunc[4] -- stores enter_reason at +0x6C4
+
+# ---- the transition primitives (historicaldocs/design/activity-launch-ladder.md §1.2) ---------------------
+0x783690   # world_controller_request_state(state, reason) -> 0x782720(state, reason, NULL)
+0x782720   # the real one; owns `world_controller:state_manager`
+0x7838a0   # reads the current state
+0x7838c0   # reads the goal state
+
+# ---- the task runners: one per instantiation; each rung's update pumps its own -------------
+# 8 + N*0x20 == the runner's own mask offset, verified for all four (ghidra/gen-structs.py).
+0x1092230  # N=3   media_check          (this+0x30)
+0x1092690  # N=7   session_creation     (this+0x30)   <-- rung 28
+0x1092160  # N=11  initial_slice_set    (this+0x30)
+0x10924c0  # N=51  cleanup              (this+0x38)
+
+# ---- the session parameters: the activity-launch seam (activity-launch-ladder.md §3) -------
+0x773fc0   # network_session_parameters(idx) -> s_network_session_parameter_set *
+0xb8d600   # parameter->has_value
+0xb8d630   # am-I-authority
+0xb8c130   # activity parameter -> activity_id (0xFFFF = unset)
+0xb91090   # world_controller_goal parameter -> goal_a (guarded by seq)
+0xb8d440   # c_network_session_parameter_base::ctor
+0x7a6a90   # emits "Waiting for session peer properties to be in the expected state (no AH ids)"
+
+# ---- [U] rung 26's requester: still unknown, and now for a STATED reason -------------------
+# cleanup (0x7A3750) transitions to a value it REMEMBERS (+0x6C8), not an immediate, so no
+# constant exists to scan for. historicaldocs/design/activity-launch-ladder.md §2.2 note 3.
+# ⛔ Rung 28's requester is NO LONGER unknown: it is 0x7AB460 inside 0x7AAF60 (orbit's own
+#    update). It is none of the three candidates the census guessed, and 0x797420 is positively
+#    ELIMINATED (its dynamic site is bounded to states 13/17/18).
+0x797530   # was a candidate; kept only so a re-read can re-eliminate it cheaply
+
+# ---- the launch seam: how a change-world command is actually delivered ------
+# ACTIVITY-LAUNCH-SOLVED.md §1, world-launch-command.md
+0x34c010   # the lock-free command-queue pump (dispatches at 0x34C0BC)
+0x34c140   # the queue registry accessor
+0x751060   # pump entry: rdi = 0x34C140(); jmp 0x34C010
+0x753540   # world_controller change-world -- command-queue slot 3
+0x754320   # builds a command, calls 0x753540 at 0x75440D  (slot 0xA)
+0x754460   # takes an already-built command and passes it through (slot 0xB)
+0x752ed0   # registers slot 3 at 0x752F47 (lea rdx,[rip+0x5f2])
+0x341500   # activity-name lookup; emits "activity '%s' not found" at 0x341564
+0xcdbb0    # thunk: xor esi,esi; jmp 0xD89A0
+0xd89a0    # the name -> index resolver; -1 = not found
+0x7a7ed0   # rung 33's producer of activity_name + world options (activity-launch-ladder.md §4)
+
+# ---- the director / availability chain (why the destination list is blank) --
+# THE-CHAIN.md §3, director-selectability.md
+0x25ff40   # a consumer asks for availability
+0x260a10   # vtable[0x80]: rebuild
+0x2609c0   # freshness check
+0x260200   # THE availability builder; single common exit 0x260438
+0x260c10   # family 4/2 accessor (25 xrefs -- the positive control)
+0x260c20   # family 4/4 accessor (ZERO xrefs)
+0x56ca70   # registry find(registry, family, type, key)
+0x574440   # clears the validity byte
+0x574460   # clears the validity byte

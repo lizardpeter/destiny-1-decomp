@@ -1,0 +1,18 @@
+{
+  "pid": 1907998,
+  "addr": 93960812957712,
+  "addr_vaddr": null,
+  "len": 8,
+  "rw": "write",
+  "slot": 0,
+  "threads_armed": 1,
+  "threads_failed": [],
+  "follow_clone": false,
+  "clones_armed": 0,
+  "unattributed_sigtraps": 0,
+  "foreign_stops": 0,
+  "signals_forwarded": {},
+  "seconds": 2.000052249,
+  "stop_reason": "--max-seconds 2 reached",
+  "hits": []
+}

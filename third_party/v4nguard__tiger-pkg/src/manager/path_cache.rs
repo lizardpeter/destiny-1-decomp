@@ -1,0 +1,230 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+use ahash::HashMap;
+use directories::ProjectDirs;
+use itertools::Itertools;
+use lazy_static::lazy_static;
+use tracing::info;
+
+use super::PackageManager;
+use crate::{package::PackagePlatform, GameVersion, Version};
+
+impl PackageManager {
+    #[cfg(feature = "ignore_package_cache")]
+    pub(super) fn read_package_cache(silent: bool) -> Option<PathCache> {
+        if !silent {
+            info!("Not loading tag cache: ignore_package_cache is enabled")
+        }
+        None
+    }
+
+    #[cfg(feature = "ignore_package_cache")]
+    pub(super) fn write_package_cache(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    #[cfg(not(feature = "ignore_package_cache"))]
+    pub(super) fn read_package_cache(silent: bool) -> Option<PathCache> {
+        let cache: Option<PathCache> = serde_json::from_str(
+            &std::fs::read_to_string(cache_relative_path("package_cache.json")).ok()?,
+        )
+        .ok();
+
+        if let Some(ref c) = cache {
+            if c.cache_version != PathCache::VERSION {
+                if !silent {
+                    tracing::warn!("Package cache is outdated, building a new one");
+                }
+                return None;
+            }
+        }
+
+        cache
+    }
+
+    #[cfg(not(feature = "ignore_package_cache"))]
+    pub(super) fn write_package_cache(&self) -> anyhow::Result<()> {
+        let mut cache = Self::read_package_cache(true).unwrap_or_default();
+
+        let timestamp = fs::metadata(&self.package_dir)
+            .ok()
+            .and_then(|m| {
+                Some(
+                    m.modified()
+                        .ok()?
+                        .duration_since(SystemTime::UNIX_EPOCH)
+                        .ok()?
+                        .as_secs(),
+                )
+            })
+            .unwrap_or(0);
+
+        let entry = cache
+            .versions
+            .entry(self.cache_key())
+            .or_insert_with(|| PathCacheEntry {
+                timestamp,
+                version: self.version,
+                platform: self.platform,
+                base_path: self.package_dir.clone(),
+                paths: Default::default(),
+            });
+
+        entry.timestamp = timestamp;
+        entry.base_path = self.package_dir.clone();
+        entry.paths.clear();
+
+        for (id, path) in &self.package_paths {
+            entry.paths.insert(*id, path.path.clone());
+        }
+
+        Ok(std::fs::write(
+            cache_relative_path("package_cache.json"),
+            serde_json::to_string_pretty(&cache)?,
+        )?)
+    }
+
+    pub(super) fn validate_cache(
+        version: GameVersion,
+        platform: Option<PackagePlatform>,
+        packages_dir: &Path,
+    ) -> Result<HashMap<u16, String>, String> {
+        if let Some(cache) = Self::read_package_cache(false) {
+            info!("Loading package cache");
+            if let Some(p) = cache
+                .get_paths(version, platform, Some(packages_dir))
+                .ok()
+                .flatten()
+            {
+                let timestamp = fs::metadata(packages_dir)
+                    .ok()
+                    .and_then(|m| {
+                        Some(
+                            m.modified()
+                                .ok()?
+                                .duration_since(SystemTime::UNIX_EPOCH)
+                                .ok()?
+                                .as_secs(),
+                        )
+                    })
+                    .unwrap_or(0);
+
+                if p.timestamp < timestamp {
+                    Err("Package directory changed".to_string())
+                } else if p.base_path != packages_dir {
+                    Err("Package directory path changed".to_string())
+                } else {
+                    Ok(p.paths.clone())
+                }
+            } else {
+                Err(format!(
+                    "No cache entry found for version {version:?}, platform {platform:?}"
+                ))
+            }
+        } else {
+            Err("Failed to load package cache".to_string())
+        }
+    }
+
+    /// Generates a key unique to the game version + platform combination
+    /// eg. GameVersion::DestinyTheTakenKing and PackagePlatform::PS4 generates cache key "d1_ttk_ps4"
+    pub fn cache_key(&self) -> String {
+        format!("{}_{}", self.version.id(), self.platform)
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct PathCache {
+    cache_version: usize,
+    versions: HashMap<String, PathCacheEntry>,
+}
+
+impl Default for PathCache {
+    fn default() -> Self {
+        Self {
+            cache_version: Self::VERSION,
+            versions: HashMap::default(),
+        }
+    }
+}
+
+impl PathCache {
+    pub const VERSION: usize = 5;
+
+    /// Gets path cache entry by version and platform
+    /// If `platform` is None, the first
+    /// This function will return an error if there are multiple entries for the same version when `platform` is None
+    pub fn get_paths(
+        &self,
+        version: GameVersion,
+        platform: Option<PackagePlatform>,
+        base_path: Option<&Path>,
+    ) -> anyhow::Result<Option<&PathCacheEntry>> {
+        if let Some(platform) = platform {
+            return Ok(self.versions.get(&format!("{}_{}", version.id(), platform)));
+        }
+
+        let mut matches = self
+            .versions
+            .iter()
+            .filter(|(_k, v)| {
+                v.version == version && platform.map(|p| v.platform == p).unwrap_or(true)
+            })
+            .map(|(_, v)| v)
+            .collect_vec();
+
+        if matches.len() > 1 {
+            if let Some(base_path) = base_path {
+                matches.retain(|c| c.base_path == base_path)
+            }
+        }
+
+        if matches.len() > 1 {
+            anyhow::bail!(
+                "There is more than one cache entry for version '{}', but no platform was given",
+                version.name()
+            );
+        }
+
+        Ok(matches.first().copied())
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct PathCacheEntry {
+    /// Timestamp of the packages directory
+    timestamp: u64,
+    version: GameVersion,
+    platform: PackagePlatform,
+    base_path: PathBuf,
+    paths: HashMap<u16, String>,
+}
+
+pub fn exe_directory() -> PathBuf {
+    std::env::current_exe()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+lazy_static! {
+    static ref PROJECT_DIRECTORIES: ProjectDirs = {
+        let dirs = ProjectDirs::from("dev", "v4nguard", "tiger-pkg")
+            .expect("Could not determine tiger-pkg project directories");
+
+        if !dirs.cache_dir().exists() {
+            std::fs::create_dir_all(dirs.cache_dir()).unwrap();
+        }
+
+        dirs
+    };
+}
+
+pub fn cache_relative_path(path: &str) -> PathBuf {
+    PROJECT_DIRECTORIES.cache_dir().join(path)
+}

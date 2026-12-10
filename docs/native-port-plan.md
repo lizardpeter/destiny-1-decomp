@@ -97,6 +97,23 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    23): the cost is building a 4 KiB record per draw in memory that is cold by the time it is reused,
    not the lookups. So the draw record goes, not just its lookups: a draw is recorded at its call from
    the context's state, which is the next step.
+   Progress: draws are recorded at their call. A draw that needs nothing shared
+   (`ng::draw_self_contained`: material resolved, every sampled texture an engine texture with a native
+   view, every buffer already native) is recorded straight into the list's open render pass without the
+   lock (`recording_draw`), and its record goes back to the thread's own cache for the next call, so the
+   record stays hot and the shared free list is not touched. Anything else (draws sampling render
+   targets, clears, copies, queries, predication) waits in order and is recorded through
+   `recording_add` before the next self-contained draw or at the next target binding. Constant-buffer
+   bindings are applied to a draw when it is made, not replayed from list events; a list keeps only
+   what its submission does (memory copies, data writes, end-of-pipe labels). The pipeline fast path
+   keeps the previous draw's identity by value, since its record is reused. Earth patrol on lavapipe:
+   98% of draws take the open-pass path, the frames render the same, and the engine threads' CPU time
+   in draw calls, segments and list ends together fell from 440 to 271 ms per (stats) frame against
+   `e44e339` (thread CPU clock, same scene, runs back to back); the renderer's own recording wall time
+   from 126 to 82 ms, lock wait from 17.7 to 12.0. Still left of this item: the record itself (draws
+   are still captured into an `ng::Draw` before recording), the pending path for draws sampling targets
+   (goes with step 4), and the per-draw pipeline, geometry and descriptor work in `draw()`, which the
+   context's dirty state replaces.
    Deletes: `capture`, `ng::Draw` records, the remaining replay, `pre_pass`,
    `resolve_draw_resources`, the draw batch tables, pass tags, the per-thread and shared lookup caches,
    and the renderer lock on the draw path.

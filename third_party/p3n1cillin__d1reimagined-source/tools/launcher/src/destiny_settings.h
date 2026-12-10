@@ -1,0 +1,41 @@
+// SPDX-FileCopyrightText: Copyright 2026 xpbeats00-sudo (Platinum Banner)
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Destiny.exe - the Settings screen (drawn in the main window with Dear ImGui): display, frame rate, mouse and key bindings.
+#pragma once
+
+#include <windows.h>
+
+#include <string>
+
+#include "imgui.h"
+
+namespace d1l_settings {
+
+// Opens the screen over the home screen. Saving writes:
+//   %APPDATA%\d1reimagined\launcher.env     the D1_* knobs (read by tools/launcher/Start-D1Session.ps1);
+//   %APPDATA%\d1reimagined\input\*.ini      the key bindings, when a key is changed.
+// A session applies the render size to <emulator>\user\config.json and copies the key bindings into <emulator>\user\input_config for
+// its own length only (destiny_main.cpp), and puts the originals back. Everything applies at the next start.
+void open();
+bool isOpen();
+// True once after "Change key" (Servers tab) was pressed: the caller opens Setup at the key box.
+bool takeKeyRequest();
+// True once after "Change name..." (Servers tab) was pressed: the caller opens the Guardian name dialog.
+bool takeRenameRequest();
+// The name now shown (account.json), for the dialog's box; "" when there is none.
+std::string guardianName();
+// Reads the saved account again (after a rename went through).
+void refreshAccount();
+
+// Draws the screen (between gfxBegin and gfxEnd, inside the full-window ImGui window). True when it needs animation frames.
+bool draw(ImVec2 size);
+
+// Call for every message before dispatching: returns true when the message was a key press taken for a binding that is being set.
+bool preTranslate(const MSG& msg);
+
+// Snapshot mode only (snapshot.cpp): the screen with the default settings and sample PC details, on a tab (0 Display, 1 Controls,
+// 2 Keys), optionally with one key waiting for a press (-1 none). Reads and writes nothing.
+void preview(int tab, int capturing);
+
+}  // namespace d1l_settings

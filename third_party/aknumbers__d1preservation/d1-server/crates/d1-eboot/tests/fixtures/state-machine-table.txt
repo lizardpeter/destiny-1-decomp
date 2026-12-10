@@ -1,0 +1,42 @@
+rung  state                                       enter       exit update_guard     update     slot10     slot40
+   1  bootflow:media_check                   0x0079c950          -          - 0x0079c980 0x0079c630          -
+   2  bootflow:bootload                      0x00798cc0          -          - 0x00798cf0 0x00798890          -
+   3  bootflow:intro_screen_display          0x0079bde0 0x0079bb10          - 0x0079be20 0x0079bdd0          -
+   4  bootflow:start                         0x0079efc0 0x0079bb10          - 0x0079f090 0x0079efb0          -
+   5  bootflow:platform_signin               0x0079d7e0 0x0079e110          - 0x0079d8f0 0x0079d7c0          -
+   6  bootflow:platform_account_warnings     0x0079d3d0 0x0079d490          - 0x0079d4a0 0x0079d340          -
+   7  bootflow:enumerate_content_rights      0x0079b870          -          - 0x0079b8a0 0x00797020          -
+   8  bootflow:account_signin                0x00797030 0x007973c0          - 0x00797420 0x00797020          -
+   9  bootflow:eula                          0x0079bae0 0x0079bb10          - 0x0079bb20 0x00797020          -
+  10  bootflow:upsell                        0x0079f570 0x0079bb10          - 0x0079f5b0 0x0079f530          -
+  11  bootflow:email                         0x0079b550 0x0079b590          - 0x0079b5b0 0x00797020          -
+  12  bootflow:confirm_account_transfer      0x00799f60 0x00799f90          - 0x00799fb0 0x00797020          -
+  13  bootflow:content_check                 0x0079a2e0 0x0079a890          - 0x0079a380 0x0079a2b0          -
+  14  bootflow:content_install               0x0079aa70 0x0079b0f0          - 0x0079ac50 0x0079aa50          -
+  17  bootflow:queuing                       0x0079eb90 0x0079ec00          - 0x0079ec20 0x0079eb80          -
+  18  bootflow:package_registration          0x0079ccb0 0x0079ccd0          - 0x0079cd00 0x00797fd0          -
+  19  bootflow:bap_signin                    0x00797fe0 0x00798000          - 0x00798030 0x00797fd0          -
+  20  bootflow:investment_signin             0x0079bfc0          -          - 0x0079bff0 0x0079bfb0          -
+  21  bootflow:profile_setup                 0x0079e810 0x0079bb10          - 0x0079e830 0x0079e410          -
+  22  bootflow:prepare_for_orbit             0x0079e420          -          - 0x0079e450 0x0079e410          -
+  23  character:signin                       0x007a0060 0x007a00f0          - 0x007a0160 0x0079e410          -
+  24  character:prologue                     0x0079f9f0 0x0079fa90          - 0x0079fae0 0x0079f9e0          -
+  25  cleanup                                0x007a3110 0x007a3610          - 0x007a3750 0x007a0750 0x007a43a0
+  26  setup:orbit_loading                    0x007ac5c0          -          - 0x007ac630 0x007ac4b0          -
+  27  setup:orbit                            0x007aac50 0x007aae60          - 0x007aaf60 0x007aac20          -
+  28  setup:activity_session_creation        0x007a6ce0 0x007a6d40          - 0x007a6d60 0x007a6540 0x007a7050
+  29  setup:matchmaking                      0x007a8a90 0x007a8c50          - 0x007a8d10 0x007a8a20          -
+  30  setup:activity_host_setup              0x007a5010          -          - 0x007a5250 0x007a4fc0 0x007a6380
+  31  setup:prologue_intro_loading           0x007acd60          -          - 0x007acd90 0x007acb30 0x007a6380
+  32  setup:orbit_outro                      0x00752d30          -          - 0x007acb90 0x007acb30          -
+  33  setup:activity_world_transition        0x007a7b00          -          - 0x007a7c00 0x007a72c0 0x007a7e80
+  34  activity:initial_slice_set_loading     0x00795090          -          - 0x00795130 0x00794050 0x00795180
+  35  activity:physics_join                  0x007963b0 0x007963c0          - 0x00796460 0x00796380          -
+  36  activity:in_world                      0x007955e0 0x00795770          - 0x007957e0 0x00795370          -
+  37  activity:watch_video                   0x00796800 0x00796890          - 0x00796970 0x007967f0          -
+
+35 handlers. '-' = inherits the base (c_world_controller_tiger_base_state_handler, vtable 0x192d920).
+ENTER (+0x20, slot 4) and EXIT (+0x28, slot 5) are the per-transition pair - dispatched by
+the pump 0x782300 immediately after its own "Entering/Leaving state" printfs.
+UPDATE (+0x38) is the per-frame tick - the rung's own decision to advance lives there,
+gated by the predicate at +0x30.

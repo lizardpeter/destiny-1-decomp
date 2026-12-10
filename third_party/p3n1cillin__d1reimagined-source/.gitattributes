@@ -1,0 +1,37 @@
+patches/rpcs3-destiny-main-memory-blit.patch -text whitespace=-blank-at-eol,-space-before-tab
+patches/rpcs3-fragment-leading-nop-literals.patch -text whitespace=-blank-at-eol,-space-before-tab
+patches/rpcs3-fragment-binding-probe.patch -text whitespace=-blank-at-eol,-space-before-tab
+patches/rpcs3-fragment-depth-only-candidate.patch -text whitespace=-blank-at-eol,-space-before-tab
+patches/rpcs3-device-fault-detail.patch -text whitespace=-blank-at-eol,-space-before-tab
+patches/rpcs3-present-capture-lifetime.patch -text whitespace=-blank-at-eol,-space-before-tab
+patches/rpcs3-present-image-usage.patch -text whitespace=-blank-at-eol,-space-before-tab
+patches/rpcs3-descriptor-binding-cache.patch -text whitespace=-blank-at-eol,-space-before-tab
+patches/rpcs3-descriptor-pool-retirement.patch -text whitespace=-blank-at-eol,-space-before-tab
+patches/rpcs3-recording-fragments.patch -text whitespace=-blank-at-eol,-space-before-tab
+patches/rpcs3-gpu-checkpoints.patch -text whitespace=-blank-at-eol,-space-before-tab
+patches/rpcs3-gpu-readback-context.patch -text whitespace=-blank-at-eol,-space-before-tab
+patches/rpcs3-queue-synchronization.patch -text whitespace=-blank-at-eol,-space-before-tab
+patches/rpcs3-query-scope.patch -text whitespace=-blank-at-eol,-space-before-tab
+patches/rpcs3-gc-scope.patch -text whitespace=-blank-at-eol,-space-before-tab
+patches/rpcs3-fence-completion.patch -text whitespace=-blank-at-eol,-space-before-tab
+patches/rpcs3-descriptor-timeline.patch -text whitespace=-blank-at-eol,-space-before-tab
+patches/rpcs3-attachment-layout.patch -text whitespace=-blank-at-eol,-space-before-tab
+patches/rpcs3-native-rsx-capture-marker.patch -text whitespace=-blank-at-eol,-space-before-tab
+patches/rpcs3-native-rsx-replay-context.patch -text whitespace=-blank-at-eol,-space-before-tab
+patches/rpcs3-native-rsx-replay-display.patch -text whitespace=-blank-at-eol,-space-before-tab
+tools/ps4_setup/*.sh text eol=lf
+tools/ps4_setup/d1-pkg-local-owner.patch -text whitespace=-blank-at-eol,-space-before-tab
+tools/ps4_setup/canonical-preparation.patch -text whitespace=-blank-at-eol,-space-before-tab
+
+ps4/** text eol=lf
+ps4/**/*.patch -text
+*.md whitespace=cr-at-eol
+# Preserve upstream source and golden hashes rather than reformat the imported snapshot.
+ps4/** whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab,cr-at-eol
+
+# Shell scripts run under Git Bash or WSL: always LF, whatever core.autocrlf says.
+*.sh text eol=lf
+# Served fixtures are byte-exact server objects.
+ps4/fixtures/**/*.bin binary
+ps4/fixtures/**/*.obj binary
+ps4/fixtures/56578/worlds/*.tsv text eol=lf

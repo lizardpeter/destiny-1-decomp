@@ -1,0 +1,3379 @@
+diff --git a/build-server.bat b/build-server.bat
+new file mode 100644
+index 0000000..54aacb9
+--- /dev/null
++++ b/build-server.bat
+@@ -0,0 +1,7 @@
++@echo off
++rem Builds the Rust server inside the MSVC env (unicorn-engine-sys needs VS's bundled cmake).
++set "PATH=C:\Program Files (x86)\Microsoft Visual Studio\Installer;%LOCALAPPDATA%\Microsoft\WinGet\Links;%USERPROFILE%\.cargo\bin;C:\Program Files\CMake\bin;%PATH%"
++call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" >nul
++cd /d C:\d1server\d1preservation\d1-server
++cargo build --release %* > C:\d1server\d1preservation\build-server-log.txt 2>&1
++echo CARGO_EXIT=%ERRORLEVEL%
+diff --git a/capture-rig/inventory/00-Subclass.bin b/capture-rig/inventory/00-Subclass.bin
+index c0a6137..5df4fc9 100644
+Binary files a/capture-rig/inventory/00-Subclass.bin and b/capture-rig/inventory/00-Subclass.bin differ
+diff --git a/d1-server/crates/d1-activity-host/src/codec.rs b/d1-server/crates/d1-activity-host/src/codec.rs
+index ba405fc..08c627d 100644
+--- a/d1-server/crates/d1-activity-host/src/codec.rs
++++ b/d1-server/crates/d1-activity-host/src/codec.rs
+@@ -113,6 +113,18 @@ pub trait AhWireCodec: Send + Sync {
+ 
+     /// Deserialise from the wire into the client's struct image.
+     fn decode(&self, user_defined_type: u32, wire: &[u8]) -> Result<Vec<u8>, AhError>;
++
++    /// Deserialise a **replicated** body (only the changed fields are on the wire) on top of the
++    /// previous image, as the client's own receiver does. Codecs without the notion fall back to
++    /// [`Self::decode`].
++    fn decode_seeded(
++        &self,
++        user_defined_type: u32,
++        wire: &[u8],
++        _seed: &[u8],
++    ) -> Result<Vec<u8>, AhError> {
++        self.decode(user_defined_type, wire)
++    }
+ }
+ 
+ // ── the oracle worker ────────────────────────────────────────────────────────────────────────────
+@@ -120,6 +132,7 @@ pub trait AhWireCodec: Send + Sync {
+ enum Job {
+     Encode { udt: u32, image: Vec<u8>, reply: Sender<Result<Vec<u8>, String>> },
+     Decode { udt: u32, wire: Vec<u8>, reply: Sender<Result<Vec<u8>, String>> },
++    DecodeSeeded { udt: u32, wire: Vec<u8>, seed: Vec<u8>, reply: Sender<Result<Vec<u8>, String>> },
+     StructSize { udt: u32, reply: Sender<Result<Vec<u8>, String>> },
+     /// ⭐⭐ Build the bespoke udt-5 `sensor_auth_update` frame. Runs on the oracle thread because
+     /// [`d1_oracle::sensor`] uses `ObjectOracle` (Unicorn, `!Send`).
+@@ -165,6 +178,13 @@ impl OracleWorker {
+                                 .map_err(|e| e.to_string());
+                             let _ = reply.send(r);
+                         }
++                        Job::DecodeSeeded { udt, wire, seed, reply } => {
++                            let r = codec
++                                .decode_seeded(udt, &wire, &seed)
++                                .map(|d| d.object)
++                                .map_err(|e| e.to_string());
++                            let _ = reply.send(r);
++                        }
+                         Job::StructSize { udt, reply } => {
+                             let r = codec
+                                 .struct_size(udt)
+@@ -341,6 +361,18 @@ impl AhWireCodec for SchemaCodec {
+             .call(|reply| Job::Decode { udt: user_defined_type, wire, reply })
+             .map_err(|d| SchemaCodec::classify(user_defined_type, d))
+     }
++
++    fn decode_seeded(
++        &self,
++        user_defined_type: u32,
++        wire: &[u8],
++        seed: &[u8],
++    ) -> Result<Vec<u8>, AhError> {
++        let (wire, seed) = (wire.to_vec(), seed.to_vec());
++        oracle()
++            .call(|reply| Job::DecodeSeeded { udt: user_defined_type, wire, seed, reply })
++            .map_err(|d| SchemaCodec::classify(user_defined_type, d))
++    }
+ }
+ 
+ /// ⭐ Inbound ids this Activity Host **deliberately does not decode**, with the reason - so the run
+diff --git a/d1-server/crates/d1-activity-host/src/lib.rs b/d1-server/crates/d1-activity-host/src/lib.rs
+index b641c0d..95c99e0 100644
+--- a/d1-server/crates/d1-activity-host/src/lib.rs
++++ b/d1-server/crates/d1-activity-host/src/lib.rs
+@@ -81,6 +81,7 @@ pub mod entity;
+ pub mod fireteam;
+ pub mod listener;
+ pub mod messages;
++pub mod mission;
+ pub mod protocol;
+ pub mod push;
+ pub mod registry;
+diff --git a/d1-server/crates/d1-activity-host/src/listener.rs b/d1-server/crates/d1-activity-host/src/listener.rs
+index c535359..5b99a53 100644
+--- a/d1-server/crates/d1-activity-host/src/listener.rs
++++ b/d1-server/crates/d1-activity-host/src/listener.rs
+@@ -151,6 +151,9 @@ pub struct AhConnection {
+     /// host is no longer saying anything the client can act on, and the run should be read as
+     /// **truncated**, not as a protocol result.
+     pub codec_faults: usize,
++    /// ⭐ The client's own authoritative state (udt 21) as the client holds it: each update is a
++    /// replicated delta (only dirty fields, mask `ac+0x6B88`), so it is decoded on top of this.
++    authoritative_image: Vec<u8>,
+ }
+ 
+ /// BAP id 6, `client_to_activity_host_manager_request`.
+@@ -176,6 +179,7 @@ impl AhConnection {
+             )),
+             captured: std::collections::BTreeSet::new(),
+             codec_faults: 0,
++            authoritative_image: Vec::new(),
+         }
+     }
+ 
+@@ -372,6 +376,20 @@ impl AhConnection {
+         let mut events = Vec::new();
+         // ⭐ Deliberate non-decode, stated as such. See `AhEvent::NotDecoded`.
+         events.extend(self.capture_once(udt, payload));
++        if udt == 18 {
++            // an incident: its prepared answer, if there is one, goes out with this very frame
++            for push in self.instance.incident_answers(payload) {
++                events.push(AhEvent::WantsToPush { user_defined_type: push.message.user_defined_type() });
++                events.extend(self.try_push(push));
++            }
++        }
++        if udt == 6 || udt == 18 {
++            // the mission engine: a reaction with no delay leaves with this very frame
++            for push in self.instance.mission_report(payload, now) {
++                events.push(AhEvent::WantsToPush { user_defined_type: push.message.user_defined_type() });
++                events.extend(self.try_push(push));
++            }
++        }
+         if let Some(why) = crate::codec::undecodable_reason(udt) {
+             events.push(AhEvent::NotDecoded {
+                 user_defined_type: udt,
+@@ -381,7 +399,18 @@ impl AhConnection {
+             });
+             return events;
+         }
+-        let image = match self.codec.decode(udt, payload) {
++        let decoded = if udt == crate::protocol::UDT_CLIENT_AUTHORITATIVE_DATA_UPDATE {
++            if self.authoritative_image.is_empty() {
++                self.authoritative_image = vec![0; 0x220];
++            }
++            self.codec.decode_seeded(udt, payload, &self.authoritative_image).map(|i| {
++                self.authoritative_image = i.clone();
++                i
++            })
++        } else {
++            self.codec.decode(udt, payload)
++        };
++        let image = match decoded {
+             Ok(i) => i,
+             Err(e) => {
+                 events.push(AhEvent::NamedGate { what: "AH wire codec", detail: e.to_string() });
+@@ -496,6 +525,20 @@ impl AhConnection {
+             });
+             events.extend(self.try_push(push));
+         }
++        // ⭐ The mission engine's delayed steps.
++        for push in self.instance.mission_due(now) {
++            events.push(AhEvent::WantsToPush {
++                user_defined_type: push.message.user_defined_type(),
++            });
++            events.extend(self.try_push(push));
++        }
++        // ⭐ Injected udt-5 frames (`D1_AH_SENSOR_INJECT_DIR`): the experiment channel.
++        for push in self.instance.injected_due() {
++            events.push(AhEvent::WantsToPush {
++                user_defined_type: push.message.user_defined_type(),
++            });
++            events.extend(self.try_push(push));
++        }
+         let mut out = self.conv.drain(now);
+         out.extend(self.pending_pushes.drain(..));
+         let sealed = self.seal_all(out, &mut events);
+@@ -508,7 +551,11 @@ impl AhConnection {
+     /// motivated this, and ten copies of one byte is not ten vectors. The first is the one worth
+     /// keeping - it is the one sent from a known state.
+     fn capture_once(&mut self, udt: u32, payload: &[u8]) -> Vec<AhEvent> {
+-        if self.captured.insert(udt) {
++        // udt 6 `sensor_sense_update` is logged EVERY time: it is the client reporting what the
++        // player does at a sensor (approach / interact), i.e. what the host's script would answer.
++        // udt 18 `incident` likewise: the client sends one when a served player trigger fires
++        // (e.g. the player reaches the rifle), which is the cue the mission script waits for.
++        if self.captured.insert(udt) || udt == 6 || udt == 18 {
+             vec![payload_event(udt, payload)]
+         } else {
+             Vec::new()
+@@ -552,6 +599,10 @@ impl AhConnection {
+ /// heartbeat period, so three consecutive missed polls still leave the client's host-crash timeout
+ /// un-tripped. Never zero.
+ fn conn_heartbeat_poll(instance: &ActivityInstance) -> std::time::Duration {
++    if instance.has_mission() || std::env::var_os("D1_AH_ACTIVITY_OPTIONS_FILE").is_some() {
++        // delayed mission steps are sent from the tick: keep it short
++        return std::time::Duration::from_millis(100);
++    }
+     (instance.host_heartbeat() / 4).max(std::time::Duration::from_millis(100))
+ }
+ 
+@@ -609,12 +660,20 @@ async fn drive(
+     let mut buf: Vec<u8> = Vec::new();
+     let mut chunk = [0u8; 8192];
+     tracing::info!("AH connection from {peer}");
++    let mut last_tick = Instant::now();
+     loop {
+-        let n = match tokio::time::timeout(poll, sock.read(&mut chunk)).await {
++        // ⭐ The tick must not depend on the client going quiet: in a mission the client sends
++        // udt-6 sense updates continuously, the read never times out, and the repeat frames and
++        // injected frames (both driven only from `on_tick`) stopped (run 20261011-135107-WIN-LIGHTS2).
++        let starved = last_tick.elapsed() >= poll;
++        let n = match if starved { Err(()) } else {
++            tokio::time::timeout(poll, sock.read(&mut chunk)).await.map_err(|_| ())
++        } {
+             Ok(r) => r?,
+             // ⭐⭐ Nothing arrived. The client's liveness test is OUR transmit idle time, so this
+             // is precisely the case that killed run 20260809-054417-RUNG33-BYPASS.
+-            Err(_elapsed) => {
++            Err(()) => {
++                last_tick = Instant::now();
+                 let (replies, events) = conn.on_tick(Instant::now());
+                 for e in events {
+                     // ⭐⭐ The heartbeat path used to print EVERY event at INFO, including the
+diff --git a/d1-server/crates/d1-activity-host/src/main.rs b/d1-server/crates/d1-activity-host/src/main.rs
+index d6bf57f..c6c240f 100644
+--- a/d1-server/crates/d1-activity-host/src/main.rs
++++ b/d1-server/crates/d1-activity-host/src/main.rs
+@@ -443,8 +443,13 @@ fn main() -> anyhow::Result<()> {
+                 .ok()
+                 .and_then(&parse_u32)
+                 .or(Some(u32::from(ActivityInstance::DEFAULT_SLICE_TOKEN)));
+-            let slice_region =
+-                std::env::var("D1_AH_SLICE_REGION").ok().and_then(&parse_u32).unwrap_or(0);
++            // Default: the region of the world's initial bubble (`D1_AH_SENSOR_WORLD=<tag>:<bubble>`,
++            // region id = bubble * 8). A mission does not start in bubble 0: "A Guardian Rises"
++            // starts in bubble 14, the one carrying the content of its first phase.
++            let slice_region = std::env::var("D1_AH_SLICE_REGION")
++                .ok()
++                .and_then(&parse_u32)
++                .unwrap_or(initial_bubble() as u32 * 8);
+             let slice_peer = std::env::var("D1_AH_SLICE_PEER")
+                 .ok()
+                 .and_then(&parse_u32)
+@@ -487,7 +492,9 @@ fn main() -> anyhow::Result<()> {
+             // phase (`record+0x1AC`) the player-spawn gate reads. Off unless `D1_AH_SENSOR_PHASE`
+             // is set - this is `synthetic-minimal` and its post-pass dispatch is `[U]` until the
+             // live watch on `record+0x1AC` confirms it. ⇒ design/activity-lifetime-state.md.
+-            let sensor_payload = match std::env::var("D1_AH_SENSOR_PHASE")
++            // `bubble = None` is the frame for the bubble the world loads into; `Some(b)` is the
++            // frame sent when the client transitions into bubble `b` (its groups differ).
++            let build_sensor_for = |bubble: Option<usize>, alt: bool| -> Option<Vec<u8>> { match std::env::var("D1_AH_SENSOR_PHASE")
+                 .ok()
+                 .and_then(|s| s.trim().parse::<i8>().ok())
+             {
+@@ -496,18 +503,39 @@ fn main() -> anyhow::Result<()> {
+                     // client's globals table). The default is the measured in-world pvp_moonbase
+                     // group-0 hash; a different map needs `D1_AH_SENSOR_NAME_HASH` set from
+                     // `d1-replay sensor-name <snapshot>`. gen must equal the client's `world+0x1D`.
++                    // ⭐ 2026-10-10: it IS derivable - the name is content. With
++                    // `D1_AH_SENSOR_WORLD` the lifetime record's {hash, kind, sub} comes from the
++                    // world's packages (`d1_oracle::world_sensors`); the three env knobs remain as
++                    // explicit overrides.
++                    let derived = derived_world_sensors(bubble);
++                    if bubble.is_some() && derived.is_none() {
++                        return None;
++                    }
++                    let lifetime = derived.and_then(|w| w.lifetime());
++                    if let Some(w) = derived {
++                        if w.checksum != activity_checksum {
++                            tracing::warn!(
++                                "⚠ D1_AH_SENSOR_WORLD's record carries checksum {:#010x} but this                                  host publishes {activity_checksum:#010x} - the sensor names are                                  for a different world than the one being served",
++                                w.checksum
++                            );
++                        }
++                    }
+                     let name_hash = std::env::var("D1_AH_SENSOR_NAME_HASH")
+                         .ok()
+                         .and_then(&parse_u32)
++                        .or(lifetime.map(|l| l.name_hash))
+                         .unwrap_or(0xC2DA_CAF7);
+                     let name_sub = std::env::var("D1_AH_SENSOR_NAME_SUB")
+                         .ok()
+                         .and_then(|s| s.trim().parse::<i16>().ok())
++                        .or(lifetime.map(|l| l.sub))
+                         .unwrap_or(3);
+                     let name_i8 = std::env::var("D1_AH_SENSOR_NAME_I8")
+                         .ok()
+                         .and_then(&parse_u32)
+-                        .unwrap_or(0x10) as u8;
++                        .map(|v| v as u8)
++                        .or(lifetime.map(|l| l.kind))
++                        .unwrap_or(0x10);
+                     let gen = std::env::var("D1_AH_SENSOR_GEN")
+                         .ok()
+                         .and_then(&parse_u32)
+@@ -526,9 +554,37 @@ fn main() -> anyhow::Result<()> {
+                         name_sub,
+                         phase,
+                         tail,
++                        init: sensor_init_manifest(bubble, alt),
++                        // ⭐ `D1_AH_SENSOR_TIME_OF_DAY=<fraction>`: the lifetime value also sets
++                        // the world clock (0.5 = noon); unset = the client's midnight default.
++                        // Only on arrival: a transition frame must not turn the clock back.
++                        time_of_day: std::env::var("D1_AH_SENSOR_TIME_OF_DAY")
++                            .ok()
++                            .filter(|_| bubble.is_none())
++                            .and_then(|v| v.trim().parse::<f32>().ok()),
++                        // ⭐ `D1_AH_SENSOR_AUTHORITY=<peer index>[:<generation>[:<valid 0|1>]]`:
++                        // the sensor authority table entry for that peer (see SensorAuthority).
++                        authority: std::env::var("D1_AH_SENSOR_AUTHORITY").ok().and_then(|v| {
++                            let mut it = v.split(':');
++                            // ⭐ The table is indexed by BUBBLE (the owner index a bubble's own
++                            // slots carry at slot+0x60 / record+0x48: 0 in the Tower's start
++                            // bubble, 3 in the plaza), so each bubble's frame opens its own entry.
++                            Some(d1_oracle::sensor::SensorAuthority {
++                                peer_index: it.next()?.trim().parse::<u8>().ok()?
++                                    + bubble.unwrap_or_else(initial_bubble) as u8,
++                                generation: it.next().and_then(|g| g.trim().parse().ok()).unwrap_or(1),
++                                valid: it.next().map_or(true, |v| v.trim() != "0"),
++                            })
++                        }),
+                     };
+                     match d1_activity_host::codec::SchemaCodec::build_sensor(&params) {
+                         Ok(bytes) => {
++                            if !params.init.is_empty() {
++                                tracing::info!(
++                                    "⭐ D1_AH_SENSOR_INIT: the frame also brings {} authority sensor slots to their schema default (fresh=1, presence=0) - the client's post-pass waits for every one of them",
++                                    params.init.len()
++                                );
++                            }
+                             tracing::info!(
+                                 "⭐⭐ D1_AH_SENSOR_PHASE={phase} - armed a udt-5 sensor_auth_update \
+                                  ({} bytes) to write activity lifetime phase {phase} into \
+@@ -551,7 +607,35 @@ fn main() -> anyhow::Result<()> {
+                     }
+                 }
+                 None => None,
+-            };
++            } };
++            let sensor_payload = build_sensor_for(None, false);
++            // ⭐ `D1_AH_SENSOR_KIND_RESEQ=<kind>[,...]`: those kinds' value+0 is a sequence number
++            // (kind 4, scripted objects: FUN_001238D0). An ALTERNATE frame with it bumped to 1 is
++            // built per bubble and every other repeat sends it: a value that changes makes the
++            // client re-run the setter, which retries creating objects that could not be made on
++            // the first apply (measured: 7 of 21 kind-4 objects made it on arrival; the rest were
++            // created as soon as a changed value came in). Unchanged frames are not re-applied.
++            let reseq = !reseq_kinds().is_empty();
++            let sensor_alt_payload = if reseq { build_sensor_for(None, true) } else { None };
++            let mut bubble_sensor_alt_payloads = std::collections::BTreeMap::new();
++            // ⭐ One frame per bubble, keyed by region id (`bubble * 8`): each bubble loads its own
++            // squad/objective groups, whose slots need initial state and member values when the
++            // player walks in. Sent by `ActivityInstance::follow_slice_transition`.
++            let mut bubble_sensor_payloads = std::collections::BTreeMap::new();
++            if sensor_payload.is_some() {
++                let bubbles = derived_world_sensors(None).map_or(0, |w| w.bubble_hashes.len());
++                for b in 0..bubbles {
++                    if let Some(p) = build_sensor_for(Some(b), false) {
++                        tracing::info!("bubble {b} (region {}): {}-byte sensor frame ready", b * 8, p.len());
++                        bubble_sensor_payloads.insert((b * 8) as u32, p);
++                    }
++                    if reseq {
++                        if let Some(p) = build_sensor_for(Some(b), true) {
++                            bubble_sensor_alt_payloads.insert((b * 8) as u32, p);
++                        }
++                    }
++                }
++            }
+ 
+             // ⭐ `D1_AH_SENSOR_REPEAT_S`: re-send the armed sensor frame every N seconds instead of
+             // once. The once-after-Live send lands during world load before the content record
+@@ -564,6 +648,13 @@ fn main() -> anyhow::Result<()> {
+             if let Some(s) = sensor_repeat_s {
+                 tracing::info!("udt-5 sensor repeat armed: every {s} s while Live");
+             }
++            let sensor_repeat_max: Option<u64> = std::env::var("D1_AH_SENSOR_REPEAT_MAX")
++                .ok()
++                .and_then(|v| v.parse().ok())
++                .filter(|n| *n > 0);
++            if let Some(n) = sensor_repeat_max {
++                tracing::info!("udt-5 sensor repeat capped at {n} frames");
++            }
+ 
+             let session_id = format!("d1ah-{ah_id:016x}");
+             let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+@@ -574,16 +665,25 @@ fn main() -> anyhow::Result<()> {
+                     i.set_activity_name(activity.clone());
+                     i.set_activity_index(activity_index);
+                     i.set_activity_checksum(activity_checksum);
++                    i.set_initial_region(initial_bubble() as u32 * 8);
+                     i.set_bubble_count(bubble_count);
+                     i.set_bubble_chosen(bubble_chosen.clone());
+                     if let Some((r, p, t)) = pah_region {
+                         i.set_pah_region(r, p, t);
+                     }
++                    i.set_bubble_sensor_payloads(bubble_sensor_payloads.clone());
++                    i.set_sensor_alt_payloads(sensor_alt_payload.clone(), bubble_sensor_alt_payloads.clone());
+                     if let Some(bytes) = sensor_payload.clone() {
+                         i.set_sensor_payload(bytes);
+                         if let Some(s) = sensor_repeat_s {
+                             i.set_sensor_repeat(std::time::Duration::from_secs(s));
+                         }
++                        if let Some(n) = sensor_repeat_max {
++                            i.set_sensor_repeat_max(n);
++                        }
++                        if let Some(n) = std::env::var("D1_AH_SENSOR_FOLLOW_MAX").ok().and_then(|v| v.parse().ok()).filter(|n| *n > 0) {
++                            i.set_sensor_follow_max(n);
++                        }
+                     }
+                     i.set_host_heartbeat(std::time::Duration::from_millis(heartbeat_ms));
+                     i
+@@ -593,3 +693,233 @@ fn main() -> anyhow::Result<()> {
+         }
+     }
+ }
++
++/// ⭐ `D1_AH_SENSOR_INIT=<file>`: the replicated sensor slots the activity host is authority for,
++/// one per line `hash i8 sub part2` (`#` comments). Each goes into the udt-5 frame as a fresh,
++/// default-state entry ahead of the phase entry: the client only runs the setter post-pass once
++/// none of these slots is still awaiting its initial state (`FUN_002D0B70`). Measured per world
++/// (Windows glue: `capture/tower-sensor-init.txt`). Unset = the old single-entry frame.
++/// Kinds named by `D1_AH_SENSOR_KIND_RESEQ` (see where the alternate frames are built).
++fn reseq_kinds() -> Vec<u8> {
++    std::env::var("D1_AH_SENSOR_KIND_RESEQ")
++        .map(|v| v.split(',').filter_map(|k| k.trim().parse().ok()).collect())
++        .unwrap_or_default()
++}
++
++fn sensor_init_manifest(bubble: Option<usize>, alt: bool) -> Vec<d1_oracle::sensor::SensorInitEntry> {
++    let mut out = Vec::new();
++    let (path, text) = match std::env::var("D1_AH_SENSOR_INIT") {
++        Ok(path) => match std::fs::read_to_string(&path) {
++            Ok(t) => (path, t),
++            Err(e) => {
++                tracing::error!("⛔ D1_AH_SENSOR_INIT={path}: {e} - sending the phase entry alone");
++                return Vec::new();
++            }
++        },
++        // No measured file: derive the slots from content (every slot but the lifetime record,
++        // which the phase entry itself carries).
++        Err(_) => {
++            if let Some(w) = derived_world_sensors(bubble) {
++                out.extend(
++                    w.slots
++                        .iter()
++                        .filter(|s| s.kind != d1_oracle::world_sensors::KIND_LIFETIME)
++                        .map(|s| d1_oracle::sensor::SensorInitEntry {
++                            name_hash: s.name_hash,
++                            name_i8: s.kind,
++                            name_sub: s.sub,
++                            has_part2: s.part2_tag.is_some(),
++                            value: None,
++                            no_value_part: s.value_tag == u32::MAX,
++                        }),
++                );
++            }
++            (String::new(), String::new())
++        }
++    };
++    let num = |s: &str| -> Option<i64> {
++        match s.strip_prefix("0x") {
++            Some(h) => i64::from_str_radix(h, 16).ok(),
++            None => s.parse().ok(),
++        }
++    };
++    for (n, line) in text.lines().enumerate() {
++        let line = line.split('#').next().unwrap_or("").trim();
++        if line.is_empty() {
++            continue;
++        }
++        let f: Vec<Option<i64>> = line.split_whitespace().map(num).collect();
++        match f.as_slice() {
++            [Some(h), Some(i), Some(sub), Some(p2)] => out.push(d1_oracle::sensor::SensorInitEntry {
++                name_hash: *h as u32,
++                name_i8: *i as u8,
++                name_sub: *sub as i16,
++                has_part2: *p2 != 0,
++                value: None,
++                no_value_part: false,
++            }),
++            _ => tracing::error!("⛔ D1_AH_SENSOR_INIT={path} line {}: want `hash i8 sub part2`", n + 1),
++        }
++    }
++    // ⭐ `D1_AH_SENSOR_PLAYER_SLOT=<sub>[:<owner>]`: that kind-12 player slot (i8 12) is sent with
++    // a real value assigning it to `owner` (default: the profile SOID the BAP side serves,
++    // 0xD100000000000201) - the activity host's job of seating the player, which the client's
++    // spawn gate and rung-34 task 9 wait for.
++    if let Ok(spec) = std::env::var("D1_AH_SENSOR_PLAYER_SLOT") {
++        let mut it = spec.split(':');
++        // `auto` = the world's first player slot
++        let sub = match it.next() {
++            Some("auto") => out.iter().find(|e| e.name_i8 == 12).map(|e| e.name_sub),
++            other => other.and_then(num).map(|v| v as i16),
++        };
++        let owner = it.next().and_then(|o| match o.trim().strip_prefix("0x") {
++            Some(h) => u64::from_str_radix(h, 16).ok(),
++            None => o.trim().parse().ok(),
++        });
++        let owner = owner.unwrap_or(0xD100_0000_0000_0201);
++        match sub.and_then(|sub| out.iter_mut().find(|e| e.name_i8 == 12 && e.name_sub == sub)) {
++            Some(e) => {
++                e.value = Some((
++                    d1_oracle::sensor::TAG_PLAYER_SLOT_VALUE,
++                    // `D1_AH_SENSOR_PLAYER_TEAM`: the team index the slot carries (must equal the
++                    // client's own; 0 in the Tower, -1 in a story mission).
++                    d1_oracle::sensor::player_slot_value(
++                        owner,
++                        std::env::var("D1_AH_SENSOR_PLAYER_TEAM")
++                            .ok()
++                            .and_then(|v| v.trim().parse().ok())
++                            .unwrap_or(0),
++                    ),
++                ));
++                tracing::info!(
++                    "⭐ D1_AH_SENSOR_PLAYER_SLOT: player slot sub {} assigned to owner {owner:#018x}",
++                    e.name_sub
++                );
++            }
++            None => tracing::error!(
++                "⛔ D1_AH_SENSOR_PLAYER_SLOT={spec}: no i8-12 entry with that sub in the manifest"
++            ),
++        }
++    }
++    // ⭐ `D1_AH_SENSOR_KIND_VALUE=<kind>:<tag>:<image file>[,...]` (experiment): every slot of
++    // that kind is sent with this value image instead of the bare default. Used to probe what a
++    // record class does with host state - e.g. squad members (kind 2, 0x80800868), whose setter
++    // FUN_001BE5F0 spawns the actor when value+6 is set and value+5 is 0 or 2 (FUN_001BE9B0).
++    // ⭐ `D1_AH_SENSOR_KIND_SKIP=<kind>@<bubble>[,...]`: in that bubble the kind keeps its bare
++    // default instead of the KIND_VALUE image - e.g. `2@3`: the Wall's squads do not spawn when
++    // the player walks in; the mission script brings them in on its own cues.
++    let here = bubble.unwrap_or_else(initial_bubble);
++    let skipped: Vec<u8> = std::env::var("D1_AH_SENSOR_KIND_SKIP")
++        .map(|v| {
++            v.split(',')
++                .filter_map(|item| {
++                    let (k, b) = item.trim().split_once('@')?;
++                    (b.trim().parse::<usize>().ok()? == here).then(|| k.trim().parse().ok()).flatten()
++                })
++                .collect()
++        })
++        .unwrap_or_default();
++    // ⭐ `D1_AH_SENSOR_SLOT_VALUE=<group hex>:<sub>:<tag hex>:<image file>[,...]`: ONE record
++    // carries this value from the area's first frame on (wins over KIND_VALUE). Used to serve a
++    // scripted object in its mission state at arrival - e.g. the gate into the Wall's dark room
++    // already removed, instead of a script opening it once the host's arrival frames are over.
++    if let Ok(spec) = std::env::var("D1_AH_SENSOR_SLOT_VALUE") {
++        for item in spec.split(',') {
++            let f: Vec<&str> = item.splitn(4, ':').collect();
++            let parsed = match f.as_slice() {
++                [g, sub, t, path] => (|| {
++                    Some((
++                        u32::from_str_radix(g.trim().trim_start_matches("0x"), 16).ok()?,
++                        sub.trim().parse::<i16>().ok()?,
++                        u32::from_str_radix(t.trim().trim_start_matches("0x"), 16).ok()?,
++                        std::fs::read(path.trim()).ok()?,
++                    ))
++                })(),
++                _ => None,
++            };
++            let Some((group, sub, tag, image)) = parsed else {
++                tracing::error!("⛔ D1_AH_SENSOR_SLOT_VALUE: cannot use `{item}` (want group:sub:tag:file)");
++                continue;
++            };
++            for e in out.iter_mut().filter(|e| e.name_hash == group && e.name_sub == sub) {
++                e.value = Some((tag, image.clone()));
++                tracing::info!("⭐ D1_AH_SENSOR_SLOT_VALUE: {group:08x}:{sub} carries a {}-byte value of {tag:#010x}", image.len());
++            }
++        }
++    }
++    if let Ok(spec) = std::env::var("D1_AH_SENSOR_KIND_VALUE") {
++        for item in spec.split(',') {
++            if item.split(':').next().and_then(|k| k.trim().parse::<u8>().ok()).is_some_and(|k| skipped.contains(&k)) {
++                tracing::info!("D1_AH_SENSOR_KIND_SKIP: bubble {here} keeps the default for `{item}`");
++                continue;
++            }
++            let f: Vec<&str> = item.splitn(3, ':').collect();
++            let parsed = match f.as_slice() {
++                [k, t, path] => k.trim().parse::<u8>().ok().zip(
++                    u32::from_str_radix(t.trim().trim_start_matches("0x"), 16).ok(),
++                ).zip(std::fs::read(path.trim()).ok()),
++                _ => None,
++            };
++            match parsed {
++                Some(((kind, tag), image)) => {
++                    let mut n = 0;
++                    let mut image = image;
++                    if alt && reseq_kinds().contains(&kind) && image.len() >= 4 {
++                        image[..4].copy_from_slice(&1u32.to_le_bytes());
++                    }
++                    for e in out.iter_mut().filter(|e| e.name_i8 == kind && e.value.is_none()) {
++                        e.value = Some((tag, image.clone()));
++                        n += 1;
++                    }
++                    tracing::info!(
++                        "⭐ D1_AH_SENSOR_KIND_VALUE: {n} kind-{kind} slots carry a {}-byte value of {tag:#010x}",
++                        image.len()
++                    );
++                }
++                None => tracing::error!("⛔ D1_AH_SENSOR_KIND_VALUE: cannot use `{item}` (want kind:tag:file)"),
++            }
++        }
++    }
++    out
++}
++
++/// The bubble the activity starts in: the optional second part of `D1_AH_SENSOR_WORLD=<tag>:<bubble>`.
++fn initial_bubble() -> usize {
++    std::env::var("D1_AH_SENSOR_WORLD")
++        .ok()
++        .and_then(|s| s.split(':').nth(1).and_then(|b| b.trim().parse().ok()))
++        .unwrap_or(0)
++}
++
++/// ⭐ `D1_AH_SENSOR_WORLD=<world record tag>[:<initial bubble>]`: derive the world's sensor slots
++/// from its packages (`$D1_PKGDIR`) instead of a measured manifest - the init entries, the
++/// lifetime record's name and the player slots. Derived once (≈8 s for the Tower).
++fn derived_world_sensors(bubble: Option<usize>) -> Option<&'static d1_oracle::world_sensors::WorldSensors> {
++    static CELL: std::sync::Mutex<
++        std::collections::BTreeMap<usize, Option<&'static d1_oracle::world_sensors::WorldSensors>>,
++    > = std::sync::Mutex::new(std::collections::BTreeMap::new());
++    let spec = std::env::var("D1_AH_SENSOR_WORLD").ok()?;
++    let mut it = spec.split(':');
++    let tag = u32::from_str_radix(it.next()?.trim().trim_start_matches("0x"), 16).ok()?;
++    let initial: usize = it.next().and_then(|b| b.trim().parse().ok()).unwrap_or(0);
++    let bubble = bubble.unwrap_or(initial);
++    let mut cell = CELL.lock().ok()?;
++    *cell.entry(bubble).or_insert_with(|| {
++        match d1_oracle::world_sensors::derive_cached(tag, bubble) {
++            Ok(w) => {
++                tracing::info!(
++                    "⭐ D1_AH_SENSOR_WORLD={tag:#010x} bubble {bubble}: {} sensor slots in groups {:x?}                      derived from content (checksum {:#010x}, lifetime {:x?})",
++                    w.slots.len(),
++                    w.group_hashes,
++                    w.checksum,
++                    w.lifetime().map(|l| (l.name_hash, l.kind, l.sub))
++                );
++                Some(&*Box::leak(Box::new(w)))
++            }
++            Err(e) => {
++                tracing::warn!("D1_AH_SENSOR_WORLD={tag:#010x} bubble {bubble}: {e} - no derived sensor slots");
++                None
++            }
++        }
++    })
++}
+diff --git a/d1-server/crates/d1-activity-host/src/messages.rs b/d1-server/crates/d1-activity-host/src/messages.rs
+index 4e17610..27f1d72 100644
+--- a/d1-server/crates/d1-activity-host/src/messages.rs
++++ b/d1-server/crates/d1-activity-host/src/messages.rs
+@@ -403,6 +403,16 @@ impl GlobalActivityState {
+         self.blob[Self::CHECKSUM..Self::CHECKSUM + 4].copy_from_slice(&checksum.to_le_bytes());
+     }
+ 
++    /// ⭐ The region the client starts in, a `u32` at blob `+0x54` (and the hash at `+0x58`).
++    /// `FUN_0077E440` (the initial-slice-set transition) reads `FUN_002A1F50(world) + 0x54` and
++    /// starts `transitioning:initial_slice_set` to it; `0` = bubble 0, which is where the Tower
++    /// starts but not where a mission does ("A Guardian Rises" starts in bubble 14 = region 112).
++    pub const INITIAL_REGION: usize = 0x54;
++
++    pub fn set_initial_region(&mut self, region: u32) {
++        self.blob[Self::INITIAL_REGION..Self::INITIAL_REGION + 4].copy_from_slice(&region.to_le_bytes());
++    }
++
+     /// The activity checksum currently in the blob, for the run log and for controls.
+     pub fn activity_checksum(&self) -> u32 {
+         u32::from_le_bytes(
+@@ -525,6 +535,22 @@ impl GlobalActivityState {
+         Ok(())
+     }
+ 
++    /// Activity option overrides: `(name hash, type tag, value)` per slot, e.g.
++    /// `(0xe0f3e461, 0x80800004 bool, 1)` = the option FUN_006676B0 reads to strip the player's
++    /// weapons. Replaces whatever the slots held; more than 50 are dropped.
++    pub fn set_options(&mut self, options: &[(u32, u32, u32)]) {
++        let n = options.len().min(Self::LAUNCH_SLOT_CAPACITY);
++        for (i, (hash, tag, value)) in options.iter().take(n).enumerate() {
++            let at = Self::LAUNCH_SLOTS + i * Self::LAUNCH_SLOT_STRIDE;
++            self.blob[at..at + Self::LAUNCH_SLOT_STRIDE].fill(0);
++            self.blob[at..at + 4].copy_from_slice(&hash.to_le_bytes());
++            self.blob[at + 4..at + 8].copy_from_slice(&tag.to_le_bytes());
++            self.blob[at + 8..at + 12].copy_from_slice(&value.to_le_bytes());
++        }
++        self.blob[Self::LAUNCH_SLOT_COUNT..Self::LAUNCH_SLOT_COUNT + 4]
++            .copy_from_slice(&(n as u32).to_le_bytes());
++    }
++
+     pub fn struct_bytes(&self) -> Result<Vec<u8>, AhError> {
+         if self.blob.len() != GLOBAL_ACTIVITY_STATE_BLOB_SIZE {
+             return Err(AhError::BadStructSize {
+@@ -538,7 +564,11 @@ impl GlobalActivityState {
+         // activity-slot count makes the client's own encoder deref the content registry
+         // (*DAT_01A0B420) to size a dynamic-width leaf, which a static image does not carry.
+         // ⇒ Self::LAUNCH_SLOT_COUNT.
+-        if self.launch_slot_count() != 0 {
++        // 2026-10-12: the slots are the ACTIVITY OPTION overrides ({name hash, type tag, value};
++        // the client merges them into "Activity Options Game State", FUN_00416B20), and they DO
++        // encode once the value's type tag is in the oracle's registry (D1_ORACLE_EXTRA_TAGS).
++        // `D1_AH_ACTIVITY_OPTIONS_FILE` is the deliberate way in; without it the refusal stands.
++        if self.launch_slot_count() != 0 && std::env::var_os("D1_AH_ACTIVITY_OPTIONS_FILE").is_none() {
+             return Err(AhError::FieldOverflow {
+                 field: "global_activity_state.launch_slot_count is non-zero: the CLIENT'S OWN \
+                         encoder faults on the content registry (READ_UNMAPPED at 0x105B74A via \
+@@ -744,6 +774,48 @@ impl ReplicateMembership {
+         Ok(())
+     }
+ 
++    /// ⭐ The whole tabulated array: one record per `(region, token)`, then a `-1` terminator.
++    ///
++    /// The client's matcher `FUN_007775B0` scans this array ONCE per transition (when the
++    /// transition starts and resets `sstm+0x3B0`) and again only when the membership's member
++    /// count `+0x00` changes - which a solo session never does. So an answer published *after* the
++    /// client asks arrives too late: measured live 2026-10-10, the client held `{0x18, token 2}` in
++    /// its own copy (`ac+0x3CB8`) and still waited forever. A host has to tabulate ahead: every
++    /// region the player can walk into, with the token the next transition will carry.
++    pub fn set_pah_table(&mut self, records: &[(u32, u8)], peer_index: usize) -> Result<(), AhError> {
++        if peer_index >= Self::PAH_PEER_TOKEN_CAPACITY {
++            return Err(AhError::FieldOverflow {
++                field: "replicate_membership.pah_region.peer_index",
++                len: peer_index + 1,
++                max: Self::PAH_PEER_TOKEN_CAPACITY,
++            });
++        }
++        if records.len() >= Self::PAH_REGION_CAPACITY {
++            return Err(AhError::FieldOverflow {
++                field: "replicate_membership.pah_regions",
++                len: records.len() + 1,
++                max: Self::PAH_REGION_CAPACITY,
++            });
++        }
++        if self.image.len() < Self::PAH_REGIONS + Self::PAH_REGION_CAPACITY * Self::PAH_REGION_STRIDE {
++            return Err(AhError::BadStructSize {
++                user_defined_type: protocol::UDT_REPLICATE_MEMBERSHIP,
++                got: self.image.len(),
++                want: Self::STRUCT_SIZE,
++            });
++        }
++        for (i, &(region_id, token)) in records.iter().enumerate() {
++            let slot = Self::PAH_REGIONS + i * Self::PAH_REGION_STRIDE;
++            self.image[slot + Self::PAH_REGION_ID..slot + Self::PAH_REGION_ID + 4]
++                .copy_from_slice(&region_id.to_le_bytes());
++            self.image[slot + Self::PAH_PEER_TOKENS + peer_index] = token;
++        }
++        let end = Self::PAH_REGIONS + records.len() * Self::PAH_REGION_STRIDE;
++        self.image[end + Self::PAH_REGION_ID..end + Self::PAH_REGION_ID + 4]
++            .copy_from_slice(&u32::MAX.to_le_bytes());
++        Ok(())
++    }
++
+     /// The region id currently in slot 0 of the tabulated array, for the run log and the controls.
+     pub fn pah_region_id(&self) -> u32 {
+         let o = Self::PAH_REGIONS + Self::PAH_REGION_ID;
+diff --git a/d1-server/crates/d1-activity-host/src/mission.rs b/d1-server/crates/d1-activity-host/src/mission.rs
+new file mode 100644
+index 0000000..d5c7f1d
+--- /dev/null
++++ b/d1-server/crates/d1-activity-host/src/mission.rs
+@@ -0,0 +1,206 @@
++// SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++//! ⭐ The mission engine: a mission's script played by the host itself, reacting to what the
++//! client reports.
++//!
++//! The mission scripts of the original service never shipped with the client: the content holds
++//! only the records (squads, triggers, objectives, sequences ...), not what makes one follow
++//! another. So the script is authored (`tools/mission_compile.py` in the Windows glue turns an
++//! event script into this form) and this module plays it.
++//!
++//! `D1_AH_MISSION=<dir>/mission.txt`, tab-separated, one item per line:
++//!
++//! ```text
++//! cue   start                       runs when the client sends its first sense update
++//! cue   <group hex>:<kind>:<sub>     runs the first time the client reports that record
++//! cue   <group hex>:<kind>:<sub>:changed   ... reported with a value different from the one it
++//!                                    had once its arrival frames were over (30 s after first seen)
++//! <seconds>  frame  <file>  <label>  a finished udt-5 frame in <dir>, sent that long after the cue
++//! <seconds>  fire   <cue>   <label>  start another cue (if it has not run)
++//! <seconds>  file   <file>  <dst>  <label>   copy <dir>/<file> to <dst> (e.g. a loadout swap)
++//! ```
++//!
++//! A step with delay 0 goes out with the very frame whose report started the cue - the client
++//! sees the reaction one round trip after it acted. Frames are encoded before the run starts, so
++//! nothing is built while the player waits.
++
++use std::collections::{HashMap, HashSet};
++use std::path::{Path, PathBuf};
++use std::time::{Duration, Instant};
++
++#[derive(Debug, Clone, PartialEq, Eq, Hash)]
++pub enum Cue {
++    Start,
++    Report { group: u32, kind: u8, sub: u16, changed: bool },
++}
++
++#[derive(Debug, Clone)]
++enum Action {
++    Frame(Vec<u8>),
++    Fire(Cue),
++    File { src: PathBuf, dst: PathBuf },
++}
++
++#[derive(Debug, Clone)]
++struct Step {
++    delay: Duration,
++    action: Action,
++    label: String,
++}
++
++/// What the engine wants sent or done now.
++#[derive(Debug)]
++pub enum Output {
++    Frame { payload: Vec<u8>, label: String },
++}
++
++#[derive(Debug)]
++pub struct Mission {
++    cues: Vec<(Cue, Vec<Step>)>,
++    fired: HashSet<Cue>,
++    pending: Vec<(Instant, Step)>,
++    /// For "changed" cues: when the record was first reported, and its settled value bits.
++    first_seen: HashMap<(u32, u8, u16), Instant>,
++    settled: HashMap<(u32, u8, u16), Vec<u8>>,
++    started: bool,
++}
++
++fn parse_cue(s: &str) -> Option<Cue> {
++    if s == "start" {
++        return Some(Cue::Start);
++    }
++    let p: Vec<&str> = s.split(':').collect();
++    if p.len() < 3 {
++        return None;
++    }
++    Some(Cue::Report {
++        group: u32::from_str_radix(p[0].trim_start_matches("0x"), 16).ok()?,
++        kind: p[1].parse().ok()?,
++        sub: p[2].parse().ok()?,
++        changed: p.get(3) == Some(&"changed"),
++    })
++}
++
++impl Mission {
++    pub fn load(path: &Path) -> anyhow::Result<Self> {
++        let dir = path.parent().unwrap_or(Path::new("."));
++        let text = std::fs::read_to_string(path)?;
++        let mut cues: Vec<(Cue, Vec<Step>)> = Vec::new();
++        for (n, line) in text.lines().enumerate() {
++            let f: Vec<&str> = line.split('\t').collect();
++            if f.is_empty() || f[0].trim().is_empty() || f[0].starts_with('#') {
++                continue;
++            }
++            if f[0] == "cue" {
++                let cue = f.get(1).and_then(|c| parse_cue(c))
++                    .ok_or_else(|| anyhow::anyhow!("mission line {}: bad cue", n + 1))?;
++                cues.push((cue, Vec::new()));
++                continue;
++            }
++            let delay: f64 = f[0].parse().map_err(|_| anyhow::anyhow!("mission line {}: bad delay", n + 1))?;
++            let action = match (f.get(1).copied(), f.get(2).copied()) {
++                (Some("frame"), Some(file)) => Action::Frame(std::fs::read(dir.join(file))?),
++                (Some("fire"), Some(c)) => Action::Fire(
++                    parse_cue(c).ok_or_else(|| anyhow::anyhow!("mission line {}: bad cue", n + 1))?,
++                ),
++                (Some("file"), Some(src)) => Action::File {
++                    src: dir.join(src),
++                    dst: PathBuf::from(f.get(3).copied().unwrap_or_default()),
++                },
++                _ => anyhow::bail!("mission line {}: unknown step", n + 1),
++            };
++            let label = f.last().copied().unwrap_or_default().to_string();
++            let Some(last) = cues.last_mut() else { anyhow::bail!("mission line {}: step before any cue", n + 1) };
++            last.1.push(Step { delay: Duration::from_secs_f64(delay.max(0.0)), action, label });
++        }
++        Ok(Self {
++            cues,
++            fired: HashSet::new(),
++            pending: Vec::new(),
++            first_seen: HashMap::new(),
++            settled: HashMap::new(),
++            started: false,
++        })
++    }
++
++    pub fn cue_count(&self) -> usize {
++        self.cues.len()
++    }
++
++    fn fire(&mut self, cue: &Cue, now: Instant) {
++        if self.fired.contains(cue) {
++            return;
++        }
++        // every block written for this cue (a compiled script may have several)
++        let steps: Vec<Step> = self.cues.iter().filter(|(c, _)| c == cue).flat_map(|(_, s)| s.clone()).collect();
++        if steps.is_empty() {
++            return;
++        }
++        self.fired.insert(cue.clone());
++        tracing::info!("⭐ mission: cue {cue:?} ({} steps)", steps.len());
++        for s in steps {
++            self.pending.push((now + s.delay, s));
++        }
++    }
++
++    /// A udt-6 sense update or udt-18 incident from the client.
++    pub fn on_report(&mut self, payload: &[u8], now: Instant) {
++        if !self.started {
++            self.started = true;
++            self.fire(&Cue::Start, now);
++        }
++        let bits: Vec<u8> = payload.iter().flat_map(|b| (0..8).rev().map(move |i| (b >> i) & 1)).collect();
++        let watched: Vec<Cue> = self.cues.iter().map(|(c, _)| c.clone()).filter(|c| !self.fired.contains(c)).collect();
++        for cue in watched {
++            let Cue::Report { group, kind, sub, changed } = cue else { continue };
++            // name reference, 55 bits MSB first: u32 group, 7 bits kind + 1, 16 bits sub + 0x8000
++            let want = ((group as u64) << 23) | ((kind as u64 + 1) << 16) | (sub as u64 + 0x8000);
++            let at = (bits.len() >= 55)
++                .then(|| (0..=bits.len() - 55).find(|&a| bits[a..a + 55].iter().fold(0u64, |v, b| (v << 1) | *b as u64) == want))
++                .flatten();
++            let Some(at) = at else { continue };
++            if !changed {
++                self.fire(&cue, now);
++                continue;
++            }
++            // the value that follows the reference (up to 48 bits) stands in for the value
++            let value: Vec<u8> = bits[at + 55..(at + 55 + 48).min(bits.len())].to_vec();
++            let key = (group, kind, sub);
++            let first = *self.first_seen.entry(key).or_insert(now);
++            if now.duration_since(first) < Duration::from_secs(30) {
++                self.settled.insert(key, value);
++            } else if self.settled.get(&key).is_some_and(|v| *v != value) {
++                self.fire(&cue, now);
++            } else {
++                self.settled.entry(key).or_insert(value);
++            }
++        }
++    }
++
++    /// Everything due now, in order.
++    pub fn due(&mut self, now: Instant) -> Vec<Output> {
++        let mut out = Vec::new();
++        loop {
++            self.pending.sort_by_key(|(t, _)| *t);
++            let Some(pos) = self.pending.iter().position(|(t, _)| *t <= now) else { break };
++            let (_, step) = self.pending.remove(pos);
++            match step.action {
++                Action::Frame(payload) => {
++                    tracing::info!("⭐ mission: {}", step.label);
++                    out.push(Output::Frame { payload, label: step.label });
++                }
++                Action::Fire(cue) => {
++                    tracing::info!("⭐ mission: {} (fires {cue:?})", step.label);
++                    self.fire(&cue, now);
++                }
++                Action::File { src, dst } => {
++                    let tmp = dst.with_extension("tmp");
++                    let ok = std::fs::copy(&src, &tmp).and_then(|_| std::fs::rename(&tmp, &dst)).is_ok();
++                    tracing::info!("⭐ mission: {} ({} -> {}: {})", step.label, src.display(), dst.display(), if ok { "ok" } else { "FAILED" });
++                }
++            }
++        }
++        out
++    }
++}
+diff --git a/d1-server/crates/d1-activity-host/src/state.rs b/d1-server/crates/d1-activity-host/src/state.rs
+index 891ceb8..b468a9c 100644
+--- a/d1-server/crates/d1-activity-host/src/state.rs
++++ b/d1-server/crates/d1-activity-host/src/state.rs
+@@ -171,6 +171,8 @@ pub struct ActivityInstance {
+     /// ⭐⭐ The activity checksum published at `global_activity_state+0x5C`. `0` reproduces every
+     /// run to date and is rejected by `FUN_00299100` with `Activity checksum mismatch!`.
+     activity_checksum: u32,
++    /// The region published at `global_activity_state+0x54`: where the client starts.
++    initial_region: u32,
+     /// ⭐⭐ The bubble count published at `global_activity_state+0x10` (and the `0xFF` unchosen
+     /// bytes at `+0x14`). `FUN_002A0320` runs right after the checksum passes and requires this to
+     /// equal the world's scenario bubble count (`orbit` = 16). `0` = every run to date =
+@@ -222,8 +224,40 @@ pub struct ActivityInstance {
+     /// content record exists**, and the applier drops it silently (task #4) - so a repeating send
+     /// is how at least one copy arrives after the world is resident.
+     sensor_repeat: Option<Duration>,
++    /// Stop repeating after this many frames (`D1_AH_SENSOR_REPEAT_MAX`). With `D1_AH_SENSOR_INIT`
++    /// every frame re-defaults ~100 live slots (`fresh=1`); a real host sends initial state once,
++    /// so the repeats should end once the world has had time to become resident.
++    sensor_repeat_max: Option<u64>,
++    /// `sensors_sent` when the current burst of repeats began (the cap counts from here).
++    sensor_burst_base: u64,
++    /// Frame cap of the bursts after a region switch; see [`Self::set_sensor_follow_max`].
++    sensor_follow_max: Option<u64>,
++    /// The region the client last reported being in (udt 21 `+0xB8`).
++    current_region: u32,
++    /// ⭐ `D1_AH_SENSOR_INJECT_DIR`: every `*.udt5` file that appears here is sent to the client
++    /// as one udt-5 `sensor_auth_update` payload and renamed `*.sent`. Built with
++    /// `d1-oracle` example `sensor_frame`. A live experiment channel - off unless set.
++    /// The client has sent `free_entity_indices` at least once. See `RequestStateRefresh`.
++    client_pool_settled: bool,
++    /// Modification time of `D1_AH_ACTIVITY_OPTIONS_FILE` when last published.
++    options_mtime: Option<std::time::SystemTime>,
++    /// When each trigger's prepared answer was last sent. See [`Self::incident_answers`].
++    incident_answered: std::collections::HashMap<(u32, u32), Instant>,
++    /// ⭐ `D1_AH_MISSION`: the mission engine, see [`crate::mission`].
++    mission: Option<crate::mission::Mission>,
++    inject_dir: Option<std::path::PathBuf>,
++    /// ⭐ `D1_AH_INCIDENT_READY_DIR`: answers to player-trigger incidents, prepared ahead of
++    /// time. See [`Self::incident_answers`].
++    incident_ready_dir: Option<std::path::PathBuf>,
++    /// Per-bubble sensor frames keyed by region id; a transition into that region re-arms the
++    /// sender with it (each bubble loads its own squad/objective groups).
++    bubble_sensor_payloads: std::collections::BTreeMap<u32, Vec<u8>>,
+     /// When the sensor frame last went out (repeat mode pacing).
+     sensor_last_sent: Option<Instant>,
++    /// ⭐ `D1_AH_SENSOR_KIND_RESEQ`: the alternate frame (same slots, bumped sequence in the named
++    /// kinds' values) sent on every other repeat, for the arrival bubble and per region.
++    sensor_alt_payload: Option<Vec<u8>>,
++    bubble_sensor_alt_payloads: std::collections::BTreeMap<u32, Vec<u8>>,
+ }
+ 
+ impl ActivityInstance {
+@@ -306,6 +340,7 @@ impl ActivityInstance {
+             // 0 is what every run so far sent, and naming what 0 means is the point.
+             activity_index: 0,
+             activity_checksum: 0,
++            initial_region: 0,
+             bubble_count: 0,
+             bubble_chosen: Vec::new(),
+             pah_region: None,
+@@ -320,6 +355,32 @@ impl ActivityInstance {
+             sensor_sent: false,
+             sensors_sent: 0,
+             sensor_repeat: None,
++            sensor_repeat_max: None,
++            sensor_burst_base: 0,
++            sensor_follow_max: None,
++            current_region: 0,
++            client_pool_settled: false,
++            incident_answered: std::collections::HashMap::new(),
++            options_mtime: std::env::var_os("D1_AH_ACTIVITY_OPTIONS_FILE")
++                .and_then(|p| std::fs::metadata(p).ok())
++                .and_then(|m| m.modified().ok()),
++            mission: std::env::var_os("D1_AH_MISSION").and_then(|p| {
++                match crate::mission::Mission::load(std::path::Path::new(&p)) {
++                    Ok(m) => {
++                        tracing::info!("⭐ mission engine: {} cues from {}", m.cue_count(), std::path::Path::new(&p).display());
++                        Some(m)
++                    }
++                    Err(e) => {
++                        tracing::error!("⛔ D1_AH_MISSION {}: {e}", std::path::Path::new(&p).display());
++                        None
++                    }
++                }
++            }),
++            inject_dir: std::env::var_os("D1_AH_SENSOR_INJECT_DIR").map(std::path::PathBuf::from),
++            incident_ready_dir: std::env::var_os("D1_AH_INCIDENT_READY_DIR").map(std::path::PathBuf::from),
++            bubble_sensor_payloads: std::collections::BTreeMap::new(),
++            sensor_alt_payload: None,
++            bubble_sensor_alt_payloads: std::collections::BTreeMap::new(),
+             sensor_last_sent: None,
+         }
+     }
+@@ -435,6 +496,186 @@ impl ActivityInstance {
+         self.sensor_repeat = Some(every);
+     }
+ 
++    /// The prepared answers to one udt-18 `incident`.
++    ///
++    /// An enabled player trigger (record kind 29) makes the client send an incident about ten
++    /// times a second for as long as the player stands in its volume, until the server turns
++    /// the trigger off. Answering through the injection folder took about a second (a script
++    /// reads the log, builds the frame, the host picks it up); a client that was still sending
++    /// when part of the world was deleted crashed (0xBBDEDE, 2026-10-12 run PLAY2). So the
++    /// answer is prepared: `<dir>/<group:08x>-<sub>.udt5` is a finished sensor frame, and it is
++    /// sent in the same frame the first incident naming that record arrives. The record's name
++    /// reference is 55 bits, most significant first, at any bit offset of the payload:
++    /// u32 group, 7 bits kind + 1, 16 bits sub + 0x8000.
++    pub fn incident_answers(&mut self, payload: &[u8]) -> Vec<AhPush> {
++        let Some(dir) = &self.incident_ready_dir else { return Vec::new() };
++        let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
++        let bits: Vec<u8> = payload.iter().flat_map(|b| (0..8).rev().map(move |i| (b >> i) & 1)).collect();
++        let mut out = Vec::new();
++        for path in rd.filter_map(|e| e.ok()).map(|e| e.path()) {
++            if path.extension().and_then(|x| x.to_str()) != Some("udt5") {
++                continue;
++            }
++            let Some((group, sub)) = path
++                .file_stem()
++                .and_then(|x| x.to_str())
++                .and_then(|x| x.split_once('-'))
++                .and_then(|(g, s)| Some((u32::from_str_radix(g, 16).ok()?, s.parse::<u32>().ok()?)))
++            else {
++                continue;
++            };
++            const KIND_PLAYER_TRIGGER: u64 = 29;
++            let want = ((group as u64) << 23) | ((KIND_PLAYER_TRIGGER + 1) << 16) | (sub as u64 + 0x8000);
++            let found = bits.len() >= 55
++                && (0..=bits.len() - 55)
++                    .any(|at| bits[at..at + 55].iter().fold(0u64, |v, b| (v << 1) | *b as u64) == want);
++            if !found {
++                continue;
++            }
++            if let Ok(frame) = std::fs::read(&path) {
++                if frame.is_empty() {
++                    continue;
++                }
++                // kept for the next time (a trigger armed again fires again); at most every 2 s
++                let key = (group, sub);
++                if self.incident_answered.get(&key).is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
++                    continue;
++                }
++                self.incident_answered.insert(key, Instant::now());
++                tracing::info!("⭐ incident names {group:08x}:{sub}: sending its prepared answer ({} bytes)", frame.len());
++                self.sensors_sent += 1;
++                self.sensor_burst_base += 1;
++                out.push(AhPush::new(self.ah_id, AhMessage::SensorAuthUpdate { payload: frame }));
++            }
++        }
++        out
++    }
++
++    pub fn has_mission(&self) -> bool {
++        self.mission.is_some()
++    }
++
++    /// A client report (udt 6 / 18) for the mission engine; returns what is due at once, so a
++    /// zero-delay reaction leaves with the frame that carried the report.
++    pub fn mission_report(&mut self, payload: &[u8], now: Instant) -> Vec<AhPush> {
++        if !matches!(self.state, InstanceState::Live) {
++            return Vec::new();
++        }
++        if let Some(m) = self.mission.as_mut() {
++            m.on_report(payload, now);
++        }
++        self.mission_due(now)
++    }
++
++    /// The mission engine's steps that are due - and the activity state again when the activity
++    /// options file has changed (a mission switching an option, e.g. weapons disabled, at a
++    /// moment of its own).
++    pub fn mission_due(&mut self, now: Instant) -> Vec<AhPush> {
++        if !matches!(self.state, InstanceState::Live) {
++            return Vec::new();
++        }
++        let mut republish = Vec::new();
++        if let Some(path) = std::env::var_os("D1_AH_ACTIVITY_OPTIONS_FILE") {
++            let m = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
++            if m.is_some() && m != self.options_mtime {
++                self.options_mtime = m;
++                tracing::info!("⭐ activity options changed: publishing the activity state again");
++                republish.push(self.publish_activity_state());
++            }
++        }
++        let Some(m) = self.mission.as_mut() else { return republish };
++        let outs = m.due(now);
++        let mut pushes = republish;
++        for crate::mission::Output::Frame { payload, .. } in outs {
++            // counted like an injected frame: not part of the current burst
++            self.sensors_sent += 1;
++            self.sensor_burst_base += 1;
++            pushes.push(AhPush::new(self.ah_id, AhMessage::SensorAuthUpdate { payload }));
++        }
++        pushes
++    }
++
++    /// Frames dropped into [`Self::inject_dir`] since the last tick, oldest name first.
++    pub fn injected_due(&mut self) -> Vec<AhPush> {
++        let Some(dir) = &self.inject_dir else { return Vec::new() };
++        if !matches!(self.state, InstanceState::Live) {
++            return Vec::new();
++        }
++        let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
++        let mut files: Vec<std::path::PathBuf> = rd
++            .filter_map(|e| e.ok())
++            .map(|e| e.path())
++            // `<name>.udt5` = a sensor frame; `<name>.udtN` = the encoded payload of any other
++            // AH->client message (e.g. `d1-oracle activity-host encode --udt 2`), sent as-is.
++            .filter(|p| {
++                p.extension()
++                    .and_then(|x| x.to_str())
++                    .is_some_and(|x| x.strip_prefix("udt").is_some_and(|n| n.parse::<u32>().is_ok()))
++            })
++            .collect();
++        files.sort();
++        let mut out = Vec::new();
++        for f in files {
++            match std::fs::read(&f) {
++                Ok(payload) if !payload.is_empty() => {
++                    let udt: u32 = f
++                        .extension()
++                        .and_then(|x| x.to_str())
++                        .and_then(|x| x.strip_prefix("udt"))
++                        .and_then(|n| n.parse().ok())
++                        .unwrap_or(5);
++                    tracing::info!("⭐ injecting {} ({} bytes) as udt-{udt}", f.display(), payload.len());
++                    let _ = std::fs::rename(&f, f.with_extension("sent"));
++                    if udt == 5 {
++                        // Counted in the total but NOT in the current burst: the burst cap and
++                        // the odd/even choice of the alternate frame are both measured from
++                        // `sensor_burst_base`. Injected frames that arrived in the seconds after
++                        // an area switch used up the follow-up frames, so the frame that creates
++                        // the area's scripted objects was never sent (2026-10-12, run PLAY1).
++                        self.sensors_sent += 1;
++                        self.sensor_burst_base += 1;
++                        out.push(AhPush::new(self.ah_id, AhMessage::SensorAuthUpdate { payload }));
++                    } else {
++                        out.push(AhPush::new(
++                            self.ah_id,
++                            AhMessage::Opaque { user_defined_type: udt, bytes: payload },
++                        ));
++                    }
++                }
++                // empty = still being written; pick it up on the next tick
++                _ => {}
++            }
++        }
++        out
++    }
++
++    /// The alternate frames; see [`Self::sensor_alt_payload`].
++    pub fn set_sensor_alt_payloads(
++        &mut self,
++        arrival: Option<Vec<u8>>,
++        per_region: std::collections::BTreeMap<u32, Vec<u8>>,
++    ) {
++        self.sensor_alt_payload = arrival;
++        self.bubble_sensor_alt_payloads = per_region;
++    }
++
++    /// The per-bubble frames; see [`Self::bubble_sensor_payloads`].
++    pub fn set_bubble_sensor_payloads(&mut self, payloads: std::collections::BTreeMap<u32, Vec<u8>>) {
++        self.bubble_sensor_payloads = payloads;
++    }
++
++    /// Cap the bursts sent after a region switch at `max` frames (`D1_AH_SENSOR_FOLLOW_MAX`): the
++    /// world is already resident then, so a few frames are enough and a mission script can start
++    /// sending its own values sooner without the repeats overwriting them.
++    pub fn set_sensor_follow_max(&mut self, max: u64) {
++        self.sensor_follow_max = Some(max);
++    }
++
++    /// Cap the repeating mode at `max` frames in total ([`Self::sensor_repeat_max`]).
++    pub fn set_sensor_repeat_max(&mut self, max: u64) {
++        self.sensor_repeat_max = Some(max);
++    }
++
+     /// ⭐⭐ The udt-5 `sensor_auth_update`, sent **once** after the instance reaches [`Live`]
+     /// (or on an interval, in [`Self::set_sensor_repeat`] mode).
+     ///
+@@ -462,6 +703,11 @@ impl ActivityInstance {
+             }
+             // Repeat mode: pace on the interval since the last send.
+             Some(every) => {
++                // A burst that follows the player into another bubble may have its own, shorter cap.
++                let cap = if self.current_region != self.initial_region { self.sensor_follow_max.or(self.sensor_repeat_max) } else { self.sensor_repeat_max };
++                if cap.is_some_and(|m| self.sensors_sent - self.sensor_burst_base >= m) {
++                    return None;
++                }
+                 if let Some(last) = self.sensor_last_sent {
+                     if now.saturating_duration_since(last) < every {
+                         return None;
+@@ -469,7 +715,13 @@ impl ActivityInstance {
+                 }
+             }
+         }
+-        let payload = self.sensor_payload.clone()?;
++        // Every other frame of a burst is the alternate one (when built): the change is what
++        // makes the client re-apply the values.
++        let odd = (self.sensors_sent - self.sensor_burst_base) % 2 == 1;
++        let payload = match (&self.sensor_alt_payload, odd) {
++            (Some(alt), true) => alt.clone(),
++            _ => self.sensor_payload.clone()?,
++        };
+         self.sensor_sent = true;
+         self.sensor_last_sent = Some(now);
+         self.sensors_sent += 1;
+@@ -510,6 +762,7 @@ impl ActivityInstance {
+         s.set_activity_index(self.activity_index);
+         // ⭐⭐ The field that aborts rung 33's world transition when it disagrees with content.
+         s.set_activity_checksum(self.activity_checksum);
++        s.set_initial_region(self.initial_region);
+         // ⭐⭐ The bubble count + unchosen bytes that FUN_002A0320 validates right after. Bounded
+         // to the 64-byte field; a too-large count is a config error, so publish what we can and let
+         // the loud "bubble count mismatch" name a wrong number rather than silently truncating.
+@@ -518,6 +771,20 @@ impl ActivityInstance {
+         // field, so order is load-bearing. An all-`0xFF` blob passes rung 33 and then UNREGISTERS
+         // every slice-set region, which is rung 34's `error.sstm_slice_not_found`.
+         let _ = s.set_bubble_chosen(&self.bubble_chosen);
++        // ⭐ `D1_AH_ACTIVITY_OPTIONS_FILE`: activity option overrides, one `hash tag value` (hex)
++        // per line, re-read on every publish so a mission script can change them mid-activity
++        // (e.g. `e0f3e461 80800004 1` = weapons disabled until the player takes the rifle).
++        if let Some(path) = std::env::var_os("D1_AH_ACTIVITY_OPTIONS_FILE") {
++            let options: Vec<(u32, u32, u32)> = std::fs::read_to_string(&path)
++                .unwrap_or_default()
++                .lines()
++                .filter_map(|l| {
++                    let mut p = l.split_whitespace().map(|x| u32::from_str_radix(x.trim_start_matches("0x"), 16));
++                    Some((p.next()?.ok()?, p.next()?.ok()?, p.next()?.ok()?))
++                })
++                .collect();
++            s.set_options(&options);
++        }
+         AhPush::new(self.ah_id, AhMessage::GlobalActivityState(s))
+     }
+ 
+@@ -586,6 +853,23 @@ impl ActivityInstance {
+         // the operator reads it; every re-publish after it logs at DEBUG, because a refresh every
+         // few seconds repeating the same receipt turns the run log into noise and hides the
+         // warnings. The condition is the join/refresh discriminator we already track.
++        // ⭐ Tabulate ahead (2026-10-10): the record the client is on now, then every bubble's
++        // region (`bubble * 8`, FUN_0012D6A0) with the NEXT token, which is what the next walk
++        // into another bubble will carry. See `ReplicateMembership::set_pah_table`.
++        if let Some((region, peer, token)) = self.pah_region {
++            let next = token.wrapping_add(1).max(1);
++            let mut table = vec![(region, token)];
++            for &b in &self.bubble_chosen {
++                table.push(((b as u32) * 8, next));
++            }
++            if table.len() > 1 {
++                match m.set_pah_table(&table, peer) {
++                    Ok(()) => tracing::info!("⭐ PAH tabulated regions published (region, token): {table:?}"),
++                    Err(e) => tracing::warn!("⚠ PAH table NOT published ({e})"),
++                }
++                return Some(m);
++            }
++        }
+         match self.pah_region {
+             Some((region, peer, token)) => match m.set_pah_region(region, peer, token) {
+                 Ok(()) if first => tracing::info!(
+@@ -723,6 +1007,7 @@ impl ActivityInstance {
+             }
+             ClientMessage::FreeEntityIndices(mask) => {
+                 self.entities.free(mask);
++                self.client_pool_settled = true;
+                 Vec::new()
+             }
+ 
+@@ -752,13 +1037,28 @@ impl ActivityInstance {
+             // guard that stops the *join* from repeating them.
+             ClientMessage::RequestStateRefresh { .. } => {
+                 self.state_refreshes += 1;
+-                let mut out = vec![
+-                    AhPush::new(
++                // ⚠ HYPOTHESIS UNDER TEST (2026-10-13), not an established fact: once the client
++                // has handed indices back (`free_entity_indices`, about 7 s into every session)
++                // it runs its own pool, and what is still "granted" here includes indices it is
++                // USING. Re-sending that mask on every later refresh (each area switch) may put
++                // in-use indices back among its free ones - two entities on one index, and the
++                // stale-reference pass later finds an entity whose index maps to slot -1
++                // (crash 0xBBDEDE). So the grant is not repeated after the first free.
++                // Default: repeat (unchanged); `D1_AH_REFRESH_SLOTS=0` = the experiment.
++                // Default since 2026-10-13: not repeated (crashes at area switches, spawns and weapon swaps
++                // all hit the stale-reference pass). D1_AH_REFRESH_SLOTS=1 = the old repeat.
++                let repeat_grant = !self.client_pool_settled
++                    || std::env::var("D1_AH_REFRESH_SLOTS").map(|v| v == "1").unwrap_or(false);
++                let mut out = Vec::new();
++                if repeat_grant {
++                    out.push(AhPush::new(
+                         recipient,
+                         AhMessage::EntitySlotsAllocated(self.entities.granted().clone()),
+-                    ),
+-                    self.publish_activity_state(),
+-                ];
++                    ));
++                } else {
++                    tracing::info!("state refresh: entity slot grant NOT repeated (the client has freed indices)");
++                }
++                out.push(self.publish_activity_state());
+                 // The membership stays an ECHO. With no stored request there is nothing to echo
+                 // and the push is lost rather than fabricated - the same rule as the join.
+                 //
+@@ -817,13 +1117,71 @@ impl ActivityInstance {
+             //
+             // Accepted and recorded, not acted on. A stub with one peer has nothing to reserve
+             // against, and `43 reservations_failed` is for failures we cannot have.
+-            ClientMessage::ClientAuthoritativeDataUpdate { .. }
+-            | ClientMessage::MembershipAcknowledgement { .. }
++            // ⭐ …except one thing in it IS a request to the host: the client's pending slice-set
++            // transition. Walking into another bubble makes the slice_set_transition_manager pick
++            // a PENDING region (sstm+0x138) and advance its token (sstm+0x1D0); the client mirrors
++            // both into this struct (+0x158 = region, 10 bits; +0x1F8 = token, measured live
++            // 2026-10-10: 0x18 / 2 byte-identical to sstm) and then waits on "ready for switch, but
++            // we do not yet have valid host-tabulated data for it". The host's answer is a PAH
++            // tabulated record {region, token} in a re-published membership - the same record the
++            // join publishes for the first region.
++            ClientMessage::ClientAuthoritativeDataUpdate { struct_image } => {
++                self.follow_slice_transition(struct_image)
++            }
++            ClientMessage::MembershipAcknowledgement { .. }
+             | ClientMessage::ClientIdentityUpdate { .. }
+             | ClientMessage::Other { .. } => Vec::new(),
+         }
+     }
+ 
++    /// Follow the client's slice-set state out of its udt 21: re-publish the PAH tabulated regions
++    /// when a new transition starts, and send the sensor frame of the bubble it is now IN.
++    ///
++    /// Measured 2026-10-10: `+0xB8` is the CURRENT region and `+0x158` the PENDING one. A
++    /// transition is requested long before the switch (the new bubble only precaches), and when
++    /// it completes PENDING goes back to 0 with the SAME token - which must not be read as "going
++    /// to region 0". So a pending change counts only when the token advances, and the bubble's
++    /// sensor frame is keyed on CURRENT (the bubble's own groups exist only after the switch).
++    fn follow_slice_transition(&mut self, image: &[u8]) -> Vec<AhPush> {
++        const CURRENT_REGION: usize = 0xB8;
++        const PENDING_REGION: usize = 0x158;
++        const TOKEN: usize = 0x1F8;
++        if image.len() < TOKEN + 1 {
++            return Vec::new();
++        }
++        let region_at = |o: usize| u32::from_le_bytes(image[o..o + 4].try_into().unwrap()) & 0x3FF;
++
++        let current = region_at(CURRENT_REGION);
++        if current != 0x3FF && current != self.current_region {
++            tracing::info!("⭐ the client is now in region {current} (was {})", self.current_region);
++            self.current_region = current;
++            if let Some(p) = self.bubble_sensor_payloads.get(&current) {
++                tracing::info!("⭐ arming the {}-byte sensor frame of region {current}", p.len());
++                self.sensor_payload = Some(p.clone());
++                self.sensor_alt_payload = self.bubble_sensor_alt_payloads.get(&current).cloned();
++                self.sensor_burst_base = self.sensors_sent;
++                self.sensor_last_sent = None;
++            }
++        }
++
++        let region = region_at(PENDING_REGION);
++        let token = image[TOKEN];
++        let (peer, last_token) = self.pah_region.map_or((0, 0), |(_, p, t)| (p, t));
++        // 0x3FF = -1 in the 10-bit field: nothing pending. Token 0 is never valid.
++        if region == 0x3FF || token == 0 || token == last_token {
++            return Vec::new();
++        }
++        tracing::info!(
++            "⭐ slice-set transition requested: region {region} (PRV{:02}), token {token} -              re-publishing the membership with that PAH tabulated record",
++            region
++        );
++        self.pah_region = Some((region, peer, token));
++        match self.join_request_image.clone().and_then(|img| self.build_membership(&img)) {
++            Some(m) => vec![AhPush::new(self.ah_id, AhMessage::ReplicateMembership(m))],
++            None => Vec::new(),
++        }
++    }
++
+     /// Advance the replication epoch. `[C]` a `u8`; the wire payload is `{u8 epoch, u8 suppress}`.
+     ///
+     /// Nothing in a stub needs to call this - it exists because the epoch is authoritative state
+@@ -894,6 +1252,13 @@ impl ActivityInstance {
+         self.activity_checksum = checksum;
+     }
+ 
++    /// The region the client starts in (`global_activity_state+0x54`); also the region whose
++    /// sensor frame is armed first.
++    pub fn set_initial_region(&mut self, region: u32) {
++        self.initial_region = region;
++        self.current_region = region;
++    }
++
+     /// The bubble count this instance publishes at `global_activity_state+0x10`.
+     pub fn bubble_count(&self) -> u32 {
+         self.bubble_count
+diff --git a/d1-server/crates/d1-bap/src/lib.rs b/d1-server/crates/d1-bap/src/lib.rs
+index 54853a5..b8c1186 100644
+--- a/d1-server/crates/d1-bap/src/lib.rs
++++ b/d1-server/crates/d1-bap/src/lib.rs
+@@ -2530,7 +2530,57 @@ fn pack_msb_first(mut bits: Vec<bool>) -> Vec<u8> {
+ /// `+0x68`. Before this, every account we sent left `+0x68` zero, so `0x585820` returned at its
+ /// first check and the gate could only ever return 3.
+ pub fn account_rsat(account_soid: u64, characters: &[u64], profile_soid: u64) -> Vec<u8> {
+-    account_rsat_with_serial(account_soid, characters, profile_soid, 0)
++    with_client_state(account_rsat_with_serial(account_soid, characters, profile_soid, 0))
++}
++
++/// The account object with the client's own block written back into it.
++///
++/// Investment **701** is the client uploading its account-level state: schema `0x80801716`,
++/// 1088 bytes, the very structure that sits at `+0x80` of the account object (`0x808018C7`).
++/// It holds, among other things, a 32-bit set of the announcements the player has dismissed
++/// (`+0x404` of the block - three "X OK" pop-ups in orbit set three bits, measured 2026-10-13).
++/// An account that always carries an empty block shows every announcement on every login.
++///
++/// `D1_CLIENT_STATE_DIR/701.bin` is the latest upload (the responder keeps it), and
++/// `D1_OBJECT_FILE` names d1-oracle's `object_file` example: both objects go through the
++/// client's own codec (decode account, decode the upload, copy 1088 bytes, encode). Without
++/// either variable, or on any failure, the account is returned unchanged.
++pub fn with_client_state(rsat: Vec<u8>) -> Vec<u8> {
++    const BLOCK_AT: usize = 0x80;
++    const BLOCK_SIZE: usize = 1088;
++    let (Ok(dir), Ok(exe)) = (std::env::var("D1_CLIENT_STATE_DIR"), std::env::var("D1_OBJECT_FILE")) else {
++        return rsat;
++    };
++    let Ok(upload) = std::fs::read(format!("{dir}/701.bin")) else { return rsat };
++    if upload.len() < 3 {
++        return rsat;
++    }
++    let tmp = std::env::temp_dir();
++    let path = |n: &str| tmp.join(format!("d1-acct-{}-{n}", std::process::id()));
++    let run = |args: &[&std::ffi::OsStr]| {
++        std::process::Command::new(&exe).args(args).output().map(|o| o.status.success()).unwrap_or(false)
++    };
++    let (acct_bin, acct_img, up_bin, up_img, out_bin) =
++        (path("a.bin"), path("a.img"), path("u.bin"), path("u.img"), path("o.bin"));
++    let patched = (|| {
++        std::fs::write(&acct_bin, &rsat).ok()?;
++        std::fs::write(&up_bin, &upload[2..]).ok()?; // after the u16 message id
++        run(&["decode".as_ref(), "0x808018c7".as_ref(), acct_bin.as_os_str(), acct_img.as_os_str()]).then_some(())?;
++        run(&["decode".as_ref(), "0x808016dd".as_ref(), up_bin.as_os_str(), up_img.as_os_str()]).then_some(())?;
++        let mut image = std::fs::read(&acct_img).ok()?;
++        let block = std::fs::read(&up_img).ok()?;
++        if block.len() != BLOCK_SIZE || image.len() < BLOCK_AT + BLOCK_SIZE {
++            return None;
++        }
++        image[BLOCK_AT..BLOCK_AT + BLOCK_SIZE].copy_from_slice(&block);
++        std::fs::write(&acct_img, &image).ok()?;
++        run(&["encode".as_ref(), "0x808018c7".as_ref(), acct_img.as_os_str(), out_bin.as_os_str()]).then_some(())?;
++        std::fs::read(&out_bin).ok().filter(|b| !b.is_empty())
++    })();
++    for f in [&acct_bin, &acct_img, &up_bin, &up_img, &out_bin] {
++        let _ = std::fs::remove_file(f);
++    }
++    patched.unwrap_or(rsat)
+ }
+ 
+ /// [`account_rsat`] with account schema field **[2]** - the 32-bit leaf at object `+0x60` - set to
+diff --git a/d1-server/crates/d1-oracle/examples/class_find.rs b/d1-server/crates/d1-oracle/examples/class_find.rs
+new file mode 100644
+index 0000000..c889617
+--- /dev/null
++++ b/d1-server/crates/d1-oracle/examples/class_find.rs
+@@ -0,0 +1,12 @@
++﻿// Entries of a class across packages:   class_find <class hex> <package-name substring>...
++fn main() {
++    let mut a = std::env::args().skip(1);
++    let class = u32::from_str_radix(a.next().expect("class").trim_start_matches("0x"), 16).unwrap();
++    let subs: Vec<String> = a.collect();
++    let c = d1_oracle::oodle::Content::open_default().expect("content");
++    for p in c.estate().packages.iter().filter(|p| subs.is_empty() || subs.iter().any(|s| p.name.contains(s.as_str()))) {
++        for e in p.entries().filter(|e| e.class_tag == class) {
++            println!("{} {} {:#010x}", p.name, e.index, d1_pkg::make_tag(p.header.id, e.index));
++        }
++    }
++}
+diff --git a/d1-server/crates/d1-oracle/examples/content_grep.rs b/d1-server/crates/d1-oracle/examples/content_grep.rs
+new file mode 100644
+index 0000000..c0dddb2
+--- /dev/null
++++ b/d1-server/crates/d1-oracle/examples/content_grep.rs
+@@ -0,0 +1,28 @@
++// Find a byte pattern in package entries.   content_grep <hex bytes> <package-name substring>...
++fn main() {
++    let mut a = std::env::args().skip(1);
++    let hex = a.next().expect("hex pattern");
++    let pat: Vec<u8> = (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap()).collect();
++    let subs: Vec<String> = a.collect();
++    let mut c = d1_oracle::oodle::Content::open_default().expect("content");
++    let pkgs: Vec<(String, u32)> = c
++        .estate()
++        .packages
++        .iter()
++        .filter(|p| subs.iter().any(|s| p.name.contains(s.as_str())))
++        .map(|p| (p.name.clone(), p.entries().count() as u32))
++        .collect();
++    for (name, n) in pkgs {
++        let mut hits = 0;
++        for idx in 0..n {
++            let Ok((class, b)) = c.entry_bytes(&name, idx) else { continue };
++            if let Some(o) = b.windows(pat.len()).position(|w| w == pat.as_slice()) {
++                hits += 1;
++                if hits <= 6 {
++                    println!("{name} entry {idx} class {class:#010x} size {} at {o:#x}", b.len());
++                }
++            }
++        }
++        eprintln!("{name}: {n} entries, {hits} hits");
++    }
++}
+diff --git a/d1-server/crates/d1-oracle/examples/content_strings.rs b/d1-server/crates/d1-oracle/examples/content_strings.rs
+new file mode 100644
+index 0000000..2815f4c
+--- /dev/null
++++ b/d1-server/crates/d1-oracle/examples/content_strings.rs
+@@ -0,0 +1,37 @@
++// Print every printable ASCII run (>= 4 chars) in the given packages' entries, one per line.
++//   content_strings <package-name substring>...
++use std::io::Write;
++fn main() {
++    let subs: Vec<String> = std::env::args().skip(1).collect();
++    let mut c = d1_oracle::oodle::Content::open_default().expect("content");
++    let pkgs: Vec<(String, u32)> = c
++        .estate()
++        .packages
++        .iter()
++        .filter(|p| subs.iter().any(|s| p.name.contains(s.as_str())))
++        .map(|p| (p.name.clone(), p.entries().count() as u32))
++        .collect();
++    let out = std::io::stdout();
++    let mut out = out.lock();
++    for (name, n) in pkgs {
++        for idx in 0..n {
++            let Ok((_, b)) = c.entry_bytes(&name, idx) else { continue };
++            let mut start = None;
++            for (i, &ch) in b.iter().chain(std::iter::once(&0u8)).enumerate() {
++                let ok = ch.is_ascii_alphanumeric() || ch == b'_';
++                match (ok, start) {
++                    (true, None) => start = Some(i),
++                    (false, Some(s)) => {
++                        if i - s >= 4 {
++                            let _ = out.write_all(&b[s..i]);
++                            let _ = out.write_all(b"\n");
++                        }
++                        start = None;
++                    }
++                    _ => {}
++                }
++            }
++        }
++        eprintln!("{name}: {n} entries");
++    }
++}
+diff --git a/d1-server/crates/d1-oracle/examples/derive_global.rs b/d1-server/crates/d1-oracle/examples/derive_global.rs
+new file mode 100644
+index 0000000..7b2594b
+--- /dev/null
++++ b/d1-server/crates/d1-oracle/examples/derive_global.rs
+@@ -0,0 +1,12 @@
++// Which schema tag a runtime-filled descriptor global names: derive_global <hex global>...
++fn main() {
++    let image = d1_eboot::image::Image::open_default().expect("image");
++    let index = d1_eboot::descriptors::index(&image).expect("index");
++    for g in std::env::args().skip(1) {
++        let g = u64::from_str_radix(g.trim_start_matches("0x"), 16).unwrap();
++        match d1_oracle::activity_host::derive(&image, &index, 0, g, None) {
++            Ok(s) => println!("{g:#x}: record {:#x} tag {:#010x}", s.runtime_record, s.tag),
++            Err(e) => println!("{g:#x}: {e}"),
++        }
++    }
++}
+diff --git a/d1-server/crates/d1-oracle/examples/object_file.rs b/d1-server/crates/d1-oracle/examples/object_file.rs
+new file mode 100644
+index 0000000..4080659
+--- /dev/null
++++ b/d1-server/crates/d1-oracle/examples/object_file.rs
+@@ -0,0 +1,24 @@
++// Decode / re-encode a large object payload via files (Windows caps command-line length).
++//   object_file decode <tag> <payload in> <image out>
++//   object_file encode <tag> <image in> <payload out>   (refuses unless it round-trips)
++fn main() {
++    let a: Vec<String> = std::env::args().skip(1).collect();
++    let tag = u32::from_str_radix(a[1].trim_start_matches("0x"), 16).unwrap();
++    let mut o = d1_oracle::object::ObjectOracle::new(tag).expect("oracle");
++    let input = std::fs::read(&a[2]).expect("read");
++    match a[0].as_str() {
++        "decode" => {
++            let d = o.decode(&input).expect("decode");
++            std::fs::write(&a[3], &d.object).unwrap();
++            println!("decoded {} bits -> {} bytes", d.bits, d.object.len());
++        }
++        "encode" => {
++            let e = o.encode(&input, 0x10_0000).expect("encode");
++            let back = o.decode(&e.payload).expect("re-decode").object;
++            assert!(back == input, "round trip differs - refusing to write");
++            std::fs::write(&a[3], &e.payload).unwrap();
++            println!("encoded {} bits -> {} bytes, round trip identical", e.bits, e.payload.len());
++        }
++        _ => panic!("decode|encode"),
++    }
++}
+diff --git a/d1-server/crates/d1-oracle/examples/sensor_frame.rs b/d1-server/crates/d1-oracle/examples/sensor_frame.rs
+new file mode 100644
+index 0000000..4de2f4d
+--- /dev/null
++++ b/d1-server/crates/d1-oracle/examples/sensor_frame.rs
+@@ -0,0 +1,79 @@
++// Build one udt-5 sensor_auth_update payload that sets values on named sensor slots.
++//
++//   sensor_frame <world tag> <bubble> <out file> <entry>...
++//   entry = <group hash>:<sub>:<value image hex>     (kind, value tag and part 2 come from content)
++//   entry = <group hash>:<sub>                       (default-init only)
++//   entry = @<file>                                  (entries, one per line)
++//
++// The frame also carries the lifetime phase entry (phase 3, same value the host already sent), so
++// it is a valid frame on its own. Drop the output into the activity host's
++// D1_AH_SENSOR_INJECT_DIR as <name>.udt5 to send it to a running client.
++use d1_oracle::sensor::{SensorInitEntry, SensorPhaseUpdate};
++
++fn hex(s: &str) -> u32 {
++    u32::from_str_radix(s.trim_start_matches("0x"), 16).expect("hex")
++}
++
++fn main() {
++    let a: Vec<String> = std::env::args().skip(1).collect();
++    if a.len() < 3 {
++        eprintln!("usage: sensor_frame <world tag> <bubble> <out> <hash:sub[:hex image]>...");
++        std::process::exit(2);
++    }
++    let w = d1_oracle::world_sensors::derive_cached(hex(&a[0]), a[1].parse().expect("bubble")).expect("derive");
++    let life = w.lifetime().expect("the world has a lifetime record");
++    let mut init = Vec::new();
++    // `@<file>` = one entry per line (a Windows command line holds ~32 K characters; 45 squad
++    // member values do not fit).
++    let mut entries: Vec<String> = Vec::new();
++    for e in &a[3..] {
++        match e.strip_prefix('@') {
++            Some(path) => entries.extend(
++                std::fs::read_to_string(path).expect("entry file").lines().map(str::trim)
++                    .filter(|l| !l.is_empty()).map(String::from),
++            ),
++            None => entries.push(e.clone()),
++        }
++    }
++    for e in &entries {
++        let f: Vec<&str> = e.split(':').collect();
++        let (hash, sub) = (hex(f[0]), f[1].parse::<i16>().expect("sub"));
++        let slot = w
++            .slots
++            .iter()
++            .find(|s| s.name_hash == hash && s.sub == sub)
++            .unwrap_or_else(|| panic!("no sensor slot {hash:#010x} sub {sub} in this bubble"));
++        let value = f.get(2).map(|h| {
++            let img: Vec<u8> = (0..h.len() / 2).map(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).unwrap()).collect();
++            (slot.value_tag, img)
++        });
++        init.push(SensorInitEntry {
++            name_hash: hash,
++            name_i8: slot.kind,
++            name_sub: sub,
++            has_part2: slot.part2_tag.is_some(),
++            value,
++            no_value_part: slot.value_tag == u32::MAX,
++        });
++    }
++    let frame = SensorPhaseUpdate {
++        gen: 0,
++        name_hash: life.name_hash,
++        name_i8: life.kind,
++        name_sub: life.sub,
++        // SENSOR_FRAME_PHASE / SENSOR_FRAME_TOD: experiment with other lifetime phases on a live
++        // client (default: phase 3, the value the host already sent).
++        phase: std::env::var("SENSOR_FRAME_PHASE").ok().and_then(|v| v.parse().ok()).unwrap_or(3),
++        tail: None,
++        init,
++        time_of_day: std::env::var("SENSOR_FRAME_TOD").ok().and_then(|v| v.parse().ok()),
++        authority: None,
++    }
++    .encode()
++    .expect("encode");
++    // write under a temporary name so the host never reads a half-written file
++    let tmp = format!("{}.tmp", a[2]);
++    std::fs::write(&tmp, &frame).expect("write");
++    std::fs::rename(&tmp, &a[2]).expect("rename");
++    println!("{} bytes -> {}", frame.len(), a[2]);
++}
+diff --git a/d1-server/crates/d1-oracle/examples/tagof.rs b/d1-server/crates/d1-oracle/examples/tagof.rs
+new file mode 100644
+index 0000000..27c8121
+--- /dev/null
++++ b/d1-server/crates/d1-oracle/examples/tagof.rs
+@@ -0,0 +1,12 @@
++// Print the schema tag behind a runtime-filled `.data` descriptor global (activity_host §2 method).
++fn main() {
++    let (image, _) = d1_oracle::harness::Harness::open_default().expect("image");
++    let index = d1_eboot::descriptors::index(&image).expect("index");
++    for a in std::env::args().skip(1) {
++        let g = u64::from_str_radix(a.trim_start_matches("0x"), 16).unwrap();
++        match d1_oracle::activity_host::derive(&image, &index, 0, g, None) {
++            Ok(s) => println!("{g:#x} -> record {:#x} tag {:#010x} size {:#x} fields {}", s.runtime_record, s.tag, s.struct_size, s.field_count),
++            Err(e) => println!("{g:#x}: {e}"),
++        }
++    }
++}
+diff --git a/d1-server/crates/d1-oracle/examples/world_sensors.rs b/d1-server/crates/d1-oracle/examples/world_sensors.rs
+new file mode 100644
+index 0000000..8366cd9
+--- /dev/null
++++ b/d1-server/crates/d1-oracle/examples/world_sensors.rs
+@@ -0,0 +1,26 @@
++// Print a world's sensor manifest derived from content, in D1_AH_SENSOR_INIT format.
++//   world_sensors <world tag> [initial bubble] [cache]
++fn main() {
++    let mut a = std::env::args().skip(1);
++    let world = u32::from_str_radix(a.next().expect("world tag").trim_start_matches("0x"), 16).unwrap();
++    let bubble: usize = a.next().map_or(0, |s| s.parse().unwrap());
++    // `world_sensors <tag> <bubble> cache` fills the activity host's cache (it derives every
++    // bubble at startup; a cold 22-bubble world takes minutes) and prints one summary line.
++    if a.next().as_deref() == Some("cache") {
++        match d1_oracle::world_sensors::derive_cached(world, bubble) {
++            Ok(w) => println!("bubble {bubble}: {} slots, {} groups", w.slots.len(), w.group_hashes.len()),
++            Err(e) => println!("bubble {bubble}: {e}"),
++        }
++        return;
++    }
++    let mut c = d1_oracle::oodle::Content::open_default().expect("content");
++    let w = d1_oracle::world_sensors::derive(&mut c, world, bubble).expect("derive");
++    println!("# world {world:#010x} checksum {:#010x}", w.checksum);
++    println!("# bubbles {:x?}", w.bubble_hashes);
++    println!("# groups {:x?}", w.group_hashes);
++    println!("# lifetime {:x?}", w.lifetime());
++    println!("# hash kind sub part2  (value tag)");
++    for s in &w.slots {
++        println!("{:#010x} {} {} {}  # {:#010x}", s.name_hash, s.kind, s.sub, u8::from(s.part2_tag.is_some()), s.value_tag);
++    }
++}
+diff --git a/d1-server/crates/d1-oracle/src/activity_host.rs b/d1-server/crates/d1-oracle/src/activity_host.rs
+index 443c865..9373d7a 100644
+--- a/d1-server/crates/d1-oracle/src/activity_host.rs
++++ b/d1-server/crates/d1-oracle/src/activity_host.rs
+@@ -121,6 +121,9 @@ pub const CALL_SITES: &[(u32, u64, Option<usize>)] = &[
+     (0, 0x0190_2310, Some(0x600)),  // entity_slots_allocated  FUN_010579F0 memset(buf, 0, 0x600)
+     (1, 0x0190_2380, None),         // global_activity_state    FUN_01057B80
+     (4, 0x0190_22F8, Some(0x1A8)),  // join_result              FUN_01058020 local_1e0[424]
++    // udt 2 `world_globals_state`: FUN_01057EF0 decodes through *DAT_01902388 into an 8-byte
++    // local and FUN_002A2270 stores it at world_globals+0x14 with the "received" byte +0x10 = 1.
++    (2, 0x0190_2388, Some(0x8)),    // world_globals_state      FUN_01057EF0 local_38[8]
+     // ⭐ udt 11 `replicate_membership`. Its handler is `FUN_0029CF50 -> FUN_0029C730`, which states
+     // the size TWICE and in two different ways - `local_528c = 0x5038` (the buffer size it hands
+     // the codec) and `memcpy(image, ac+0xE70, 0x5038)` (the current state it seeds with) - so the
+diff --git a/d1-server/crates/d1-oracle/src/character.rs b/d1-server/crates/d1-oracle/src/character.rs
+index 3ba6f83..a1a63f3 100644
+--- a/d1-server/crates/d1-oracle/src/character.rs
++++ b/d1-server/crates/d1-oracle/src/character.rs
+@@ -1547,11 +1547,10 @@ pub fn equipment_from_inventory_with(
+         if let Some((t, _)) = art {
+             match t.equip_slot_for(content_index) {
+                 Some(s) if s < EQUIPMENT_SLOTS => {
++                    // The FIRST staged item of an ordinal is the equipped one; later ones are
++                    // spares that live in family 4/3 and the backpack only.
+                     if out[s] != EquipSlot::EMPTY {
+-                        return Err(OracleError::Shape(format!(
+-                            "two staged items claim equipped ordinal {s} (content indices {} and \
+-                             {content_index}) - the consumer 0x269080 can only see one of them",
+-                            out[s].content_index)));
++                        continue;
+                     }
+                     if s == EMBLEM_SLOT {
+                         return Err(OracleError::Shape(format!(
+diff --git a/d1-server/crates/d1-oracle/src/harness.rs b/d1-server/crates/d1-oracle/src/harness.rs
+index 06a7864..fe25b3f 100644
+--- a/d1-server/crates/d1-oracle/src/harness.rs
++++ b/d1-server/crates/d1-oracle/src/harness.rs
+@@ -115,6 +115,9 @@ struct State {
+     /// Shim-visible YMM state - only what the AVX shim actually emulates.
+     ymm: HashMap<u8, [u8; 32]>,
+     notes: Vec<String>,
++    /// `D1_HARNESS_TRACE=1`: the last instructions executed, reported with a unicorn fault
++    /// (unicorn's own RIP on a memory fault is the start of the translation block).
++    trace: Option<std::collections::VecDeque<u64>>,
+ }
+ 
+ impl State {
+@@ -238,6 +241,7 @@ impl Harness {
+             memset_allow: HashSet::new(),
+             ymm: HashMap::new(),
+             notes: Vec::new(),
++            trace: std::env::var_os("D1_HARNESS_TRACE").map(|_| std::collections::VecDeque::new()),
+         }));
+ 
+         // ── THE ONE CODE HOOK ────────────────────────────────────────────────────────────────────
+@@ -248,6 +252,17 @@ impl Harness {
+             let stub = {
+                 let mut s = hs.borrow_mut();
+                 s.steps += 1;
++                if let Some(t) = s.trace.as_mut() {
++                    if t.len() >= 200_000 {
++                        t.pop_front();
++                    }
++                    t.push_back(address);
++                    // the codec's struct entry: which schema tag it is walking (edi)
++                    if address == 0x2C_8420 || address == 0x2C_7510 {
++                        let edi = uc.reg_read(RegisterX86::RDI).unwrap_or(0);
++                        t.push_back(0xEEEE_0000_0000_0000 | edi);
++                    }
++                }
+                 if s.steps > s.step_limit && s.fault.is_none() {
+                     let n = s.step_limit;
+                     s.fault = Some(format!("instruction limit ({n}) exceeded"));
+@@ -456,7 +471,21 @@ impl Harness {
+         }
+         run.map_err(|e| {
+             let rip = self.uc.pc_read().unwrap_or(0);
+-            OracleError::Unicorn(format!("{e:?} calling {addr:#x}, RIP {rip:#x}"))
++            let trace = self.st.borrow().trace.as_ref().map(|t| {
++                let regs = [RegisterX86::RAX, RegisterX86::RBX, RegisterX86::RCX, RegisterX86::RDX,
++                    RegisterX86::RSI, RegisterX86::RDI, RegisterX86::R8, RegisterX86::R12,
++                    RegisterX86::R13, RegisterX86::R14, RegisterX86::R15, RegisterX86::RSP];
++                let r: Vec<String> = regs.iter().map(|r| format!("{:#x}", self.uc.reg_read(*r).unwrap_or(0))).collect();
++                let r12 = self.uc.reg_read(RegisterX86::R12).unwrap_or(0);
++                let rsp = self.uc.reg_read(RegisterX86::RSP).unwrap_or(0);
++                let hex = |a: u64, n: usize| self.uc.mem_read_as_vec(a, n).map(|v| v.iter().map(|b| format!("{b:02x}")).collect::<String>()).unwrap_or_default();
++                let marks: Vec<String> = t.iter().filter(|a| *a >> 48 == 0xEEEE).map(|a| format!("{:#x}", a & 0xFFFF_FFFF)).collect();
++                let mut t: Vec<u64> = t.iter().rev().filter(|a| *a >> 48 != 0xEEEE).take(24).copied().collect();
++                t.reverse();
++                format!(" | struct tags walked: {} | last: {:x?} | rax rbx rcx rdx rsi rdi r8 r12 r13 r14 r15 rsp = {} | [r12] {} | [rsp] {}",
++                    marks.join(" "), t, r.join(" "), hex(r12, 0x100), hex(rsp, 0x100))
++            }).unwrap_or_default();
++            OracleError::Unicorn(format!("{e:?} calling {addr:#x}, RIP {rip:#x}{trace}"))
+         })?;
+         let pc = self.uc.pc_read().map_err(uce)?;
+         if pc != STOP {
+@@ -617,6 +646,7 @@ mod tests {
+             memset_allow: HashSet::new(),
+             ymm: HashMap::new(),
+             notes: Vec::new(),
++            trace: None,
+         };
+         let scaffolding = s.alloc(0x1000, 16).unwrap();
+         assert_eq!(scaffolding, HEAP);
+@@ -663,6 +693,7 @@ mod tests {
+             memset_allow: HashSet::new(),
+             ymm: HashMap::new(),
+             notes: Vec::new(),
++            trace: None,
+         };
+         let mut n = 0;
+         let err = loop {
+diff --git a/d1-server/crates/d1-oracle/src/inventory.rs b/d1-server/crates/d1-oracle/src/inventory.rs
+index c219d4f..96407f3 100644
+--- a/d1-server/crates/d1-oracle/src/inventory.rs
++++ b/d1-server/crates/d1-oracle/src/inventory.rs
+@@ -254,6 +254,17 @@ pub const BUCKET_IDS: &[(&str, u8)] = &[
+     ("Ships", 0x0C),
+     ("Vehicle", 0x0D),
+     ("Ghost", 0x0E),
++    // ⭐ The five count-10 buckets, DETERMINED 2026-10-11 from content: every item definition
++    // states its bucket id at `def+0x88` (The Last Word 0x02, Praedyth's Revenge 0x03, Bladedancer
++    // 0x06 - the known rows agree), and each equipped ordinal's items all name one bucket:
++    // ordinal 12 (emblems, 242 items) -> 0x19, 13 (emotes, 125) -> 0x1B, 14 (shaders, 142, the
++    // only one with dye gear) -> 0x1C, 15 (horns, 18) -> 0x1E, 16 (artifacts, 94, level-curved)
++    // -> 0x24. Ordinal 9 is Ships (0x0C).
++    ("Emblems", 0x19),
++    ("Emotes", 0x1B),
++    ("Shaders", 0x1C),
++    ("Sparrow Horn", 0x1E),
++    ("Artifacts", 0x24),
+ ];
+ 
+ /// ⛔ **Materials** - bucket `0x05`, slots 0-19. Every item this project has ever shipped landed
+@@ -322,6 +333,9 @@ pub struct ItemSpec {
+     pub progression_ordinal: u16,
+     /// `+0x58`. Default [`EMPTY_INDEX`].
+     pub talent_grid: u16,
++    /// `+0x5A`, one byte per grid node: 0 = node off, N = active at step N (1-based) -
++    /// `FUN_002824C0` skips a node whose byte is 0 and otherwise takes step `byte - 1`.
++    pub node_states: [u8; 36],
+     /// `+0x88` / `+0x98`, paired. `[U]` - the key array's empty marker has no identified reader, so
+     /// the default is *empty* (all zero, exactly what every fixture has had) rather than a guessed
+     /// sentinel. Set it only with a discriminator in mind.
+@@ -338,6 +352,26 @@ pub struct ItemSpec {
+     pub item_hash: u32,
+ }
+ 
++/// ⭐ The talent-grid index an item's DEFINITION names, or `None` when it names none.
++///
++/// The definition entry (class 0x808016BD rows -> world tag, identity hash at `+0x78`) carries
++/// `{tag 0x808017BD, u32 grid index}`: the index is the u32 just AFTER that tag. Measured
++/// 2026-10-11 on a whole loadout: Bladedancer 130, The Last Word 295, Praedyth's Revenge 319,
++/// Corrective Measure 314, the Prime Zealot set 154/151/152/155 and its cloak 153, a Ghost shell
++/// 897, an artifact 278; the vehicle and horn name none. The nine subclasses read 130-135 and
++/// 888-890. (The first reading, "the u32 before tag 0x80801A06", only held for subclasses, where
++/// the two tags happen to be adjacent; on The Last Word it reads 0.)
++///
++/// A served element with `0xFFFF` here has no grid: the character screen then shows the item with
++/// its attack value only (no stats, no Details), and a subclass shows no nodes.
++pub fn talent_grid_from_definition(d: &[u8]) -> Option<u16> {
++    const GRID_TAG: u32 = 0x8080_17BD;
++    (0..d.len().saturating_sub(7)).step_by(4).find_map(|o| {
++        let at = |x: usize| u32::from_le_bytes(d[x..x + 4].try_into().unwrap());
++        (at(o) == GRID_TAG && at(o + 4) < u32::from(EMPTY_INDEX)).then(|| at(o + 4) as u16)
++    })
++}
++
+ impl ItemSpec {
+     /// A well-formed element for `hash`, with the content index resolved out of the measured table.
+     ///
+@@ -355,6 +389,7 @@ impl ItemSpec {
+             progress_points: 0,
+             progression_ordinal: EMPTY_INDEX,
+             talent_grid: EMPTY_INDEX,
++            node_states: [0; 36],
+             stats: Vec::new(),
+             state_bits: 1,
+             flag_86: 1,
+@@ -376,6 +411,7 @@ impl ItemSpec {
+             progress_points: 0,
+             progression_ordinal: 0,
+             talent_grid: 0,
++            node_states: [0; 36],
+             stats: Vec::new(),
+             state_bits: 1,
+             flag_86: 1,
+@@ -437,6 +473,7 @@ impl ItemSpec {
+         o[OFF_PROGRESSION_ORDINAL..OFF_PROGRESSION_ORDINAL + 2]
+             .copy_from_slice(&self.progression_ordinal.to_le_bytes());
+         o[OFF_TALENT_GRID..OFF_TALENT_GRID + 2].copy_from_slice(&self.talent_grid.to_le_bytes());
++        o[OFF_NODE_STATES..OFF_NODE_STATES + 36].copy_from_slice(&self.node_states);
+         o[OFF_FLAG_86] = self.flag_86;
+         for (i, (key, value)) in self.stats.iter().enumerate() {
+             let k = OFF_STAT_KEYS + i * 2;
+@@ -666,6 +703,7 @@ pub fn controls(table: Option<&IndexTable>) -> Vec<Control> {
+         progress_points: 0,
+         progression_ordinal: EMPTY_INDEX,
+         talent_grid: EMPTY_INDEX,
++        node_states: [0; 36],
+         stats: Vec::new(),
+         state_bits: 1,
+         flag_86: 1,
+@@ -791,16 +829,13 @@ pub fn controls(table: Option<&IndexTable>) -> Vec<Control> {
+         )),
+     }
+     match (slot_for_bucket("Artifacts", 0), slot_for_bucket("Sparrow Horn", 0)) {
+-        (None, None) => v.push(ok(
+-            "undetermined-bucket-returns-none",
+-            "Artifacts and Sparrow Horn have no determined bucket id - they are two of the five \
+-             equippable count-10 buckets 0x19/0x1B/0x1C/0x1E/0x24 and item counts cannot \
+-             discriminate five buckets that all hold ten. slot_for_bucket refuses rather than \
+-             guessing one in five",
++        (Some(280), Some(240)) => v.push(ok(
++            "count-10-buckets-read-from-content",
++            "Artifacts -> slot 280 (bucket 0x24), Sparrow Horn -> slot 240 (bucket 0x1E): the              bucket id is the byte at def+0x88 of the item definition",
+         )),
+         (a, b) => v.push(no(
+-            "undetermined-bucket-returns-none",
+-            format!("Artifacts -> {a:?}, Sparrow Horn -> {b:?} - a bucket id was invented"),
++            "count-10-buckets-read-from-content",
++            format!("Artifacts -> {a:?}, Sparrow Horn -> {b:?}"),
+         )),
+     }
+ 
+@@ -1024,7 +1059,7 @@ mod tests {
+         assert_eq!(bucket_for_slot(3), Some(MATERIALS_ID));
+         assert_eq!(bucket_for_slot(322), None, "one past the last range must be NOT FOUND");
+         assert_eq!(bucket_for_slot(137), Some(0x0F), "slots 133-142 are bucket 0x0F");
+-        assert_eq!(slot_for_bucket("Artifacts", 0), None, "an undetermined bucket must not be invented");
++        assert_eq!(slot_for_bucket("Artifacts", 0), Some(280));
+         for (name, _) in BUCKET_IDS.iter().filter(|(n, _)| *n != "Materials" && *n != "Consumables") {
+             let s = slot_for_bucket(name, 0).unwrap_or_else(|| panic!("{name} has no slot"));
+             assert_ne!(bucket_for_slot(s), Some(MATERIALS_ID), "{name} landed in Materials");
+diff --git a/d1-server/crates/d1-oracle/src/lib.rs b/d1-server/crates/d1-oracle/src/lib.rs
+index e571644..214bed7 100644
+--- a/d1-server/crates/d1-oracle/src/lib.rs
++++ b/d1-server/crates/d1-oracle/src/lib.rs
+@@ -74,8 +74,10 @@ pub mod object;
+ pub mod oodle;
+ pub mod profile;
+ pub mod sensor;
++pub mod world_sensors;
+ pub mod registry;
+ pub mod roster;
++pub mod runtime_ids;
+ pub mod schema;
+ 
+ pub use activity_host::{AhCodec, AhSchema};
+diff --git a/d1-server/crates/d1-oracle/src/main.rs b/d1-server/crates/d1-oracle/src/main.rs
+index 407b1a9..8e5dfa4 100644
+--- a/d1-server/crates/d1-oracle/src/main.rs
++++ b/d1-server/crates/d1-oracle/src/main.rs
+@@ -520,7 +520,21 @@ enum InventoryCmd {
+         /// `+0x1C`, content index `1`). Only for bisecting; `to_object` refuses it, so this exists
+         /// to show you the refusal.
+         #[arg(long)]
+-        legacy: bool,
++        /// Subclass only: set every talent-grid node state to this step (0 = all off). An
++        /// experiment knob - a real character has specific nodes chosen.
++        #[arg(long, default_value_t = 0)]
++        subclass_node_state: u8,
++        /// Subclass only: the talent-grid node indices to ACTIVATE (state 1 = first step), e.g.
++        /// `0,1,2,3,4,7,10,12,13,19,20,23,24,25` for Bladedancer (grid 130).
++        ///
++        /// A node state is "steps bought"; the client validates the set (FUN_00285E00) and walks
++        /// off the step array on an inconsistent one - a lone node 0, or all 36 on, crashes the
++        /// subclass screen. A valid set is ONE node per exclusive set (node +0x38, FNV-1 set
++        /// hash) plus every node with no set (hash 0x811C9DC5, flags bit 0: the base jump, super
++        /// and melee). Measured live 2026-10-11 from the grid definition (30 nodes, 1 step each).
++        #[arg(long, value_delimiter = ',')]
++        subclass_nodes: Vec<u8>,
++                legacy: bool,
+         #[arg(long)]
+         dry_run: bool,
+     },
+@@ -610,6 +624,9 @@ fn run_sensor(_cli: &Cli, cmd: &SensorCmd) -> anyhow::Result<ExitCode> {
+                 name_sub: *name_sub,
+                 phase: *phase,
+                 tail,
++                init: Vec::new(),
++                time_of_day: None,
++                authority: None,
+             };
+             let payload = m.encode()?;
+             println!(
+@@ -1096,12 +1113,14 @@ fn run_profile(cli: &Cli, cmd: &ProfileCmd) -> anyhow::Result<ExitCode> {
+                             (ci != profile::EMPTY_INDEX).then(|| t.equip_slot_for(ci)).flatten()
+                         }) {
+                             Some(s) if s < d1_oracle::profile::EQUIPPED_SLOTS => {
++                                // The FIRST staged item of an ordinal is the equipped one;
++                                // later ones are spares: family 4/3 + a backpack slot only (the
++                                // consumer 0x269080 can only see one per ordinal).
+                                 if eq[s] != 0 {
+-                                    anyhow::bail!(
+-                                        "two staged items claim equipped ordinal {s} - 0x269080 \
+-                                         can only see one of them");
++                                    eprintln!("  spare: content index {ci} stays in the backpack (ordinal {s} is already equipped)");
++                                } else {
++                                    eq[s] = it.soid;
+                                 }
+-                                eq[s] = it.soid;
+                             }
+                             Some(s) => anyhow::bail!("equipped ordinal {s} is out of range"),
+                             None if art.is_some() => {
+@@ -1983,7 +2002,7 @@ fn run_inventory(cli: &Cli, cmd: &InventoryCmd) -> anyhow::Result<ExitCode> {
+             Ok(if ok { ExitCode::SUCCESS } else { ExitCode::from(2) })
+         }
+ 
+-        InventoryCmd::Rebuild { dir, out_dir, level, equip_min, legacy, dry_run } => {
++        InventoryCmd::Rebuild { dir, out_dir, level, equip_min, subclass_node_state, subclass_nodes, legacy, dry_run } => {
+             let table = d1_oracle::item_index::IndexTable::load_default()?;
+             // The art table also carries the def-derived +0x20 curve offset and the def+0x68 stat
+             // list (both what the client's own constructor FUN_0026E0E0 would write). Optional:
+@@ -2003,6 +2022,9 @@ fn run_inventory(cli: &Cli, cmd: &InventoryCmd) -> anyhow::Result<ExitCode> {
+             }
+             let dst = out_dir.clone().unwrap_or_else(|| dir.clone());
+             let mut oracle = ObjectOracle::new(inv::TAG)?;
++            // The definitions (for the talent-grid index each item names). Optional like the art
++            // table: without the packages every element keeps `0xFFFF` = no grid.
++            let mut content = d1_oracle::oodle::Content::open_default().ok();
+             let mut wrote = 0usize;
+             let mut placements: Vec<(String, u64, u16, Option<u16>)> = Vec::new();
+ 
+@@ -2032,6 +2054,22 @@ fn run_inventory(cli: &Cli, cmd: &InventoryCmd) -> anyhow::Result<ExitCode> {
+                     let mut sp = inv::ItemSpec::resolved(s.soid, hash, &s.bucket, &table)?;
+                     sp.level = *level;
+                     sp.equip_min_stat = *equip_min;
++                    // Every item whose definition names a talent grid gets it (weapons, armour,
++                    // Ghost, artifact, subclass); see inv::talent_grid_from_definition. The node
++                    // states stay 0 (off) except the subclass's optional override.
++                    if let (Some(c), Some(tag)) = (content.as_mut(), table.world_tag_of(hash)) {
++                        if let Ok((_, _, _, def)) = c.entry_bytes_for_tag(tag) {
++                            if let Some(g) = inv::talent_grid_from_definition(&def) {
++                                sp.talent_grid = g;
++                                if s.bucket == "Subclass" {
++                                    sp.node_states = [*subclass_node_state; 36];
++                                    for &n in subclass_nodes.iter().filter(|&&n| n < 36) {
++                                        sp.node_states[n as usize] = 1;
++                                    }
++                                }
++                            }
++                        }
++                    }
+                     if let Some(a) = art.as_ref() {
+                         // ⭐ +0x20 and +0x88/+0x98, as FUN_0026E0E0 itself would set them.
+                         // `None` = the table never measured this item: leave the default alone.
+@@ -2048,9 +2086,10 @@ fn run_inventory(cli: &Cli, cmd: &InventoryCmd) -> anyhow::Result<ExitCode> {
+                 let slot = inv::slot_for_bucket(&spec.bucket, 0);
+                 println!(
+                     "  {:20} soid {:#018x}  hash {:#010x} -> content index {:<5}  \
+-                     +0x18 {:<4} +0x1C {:<4} +0x20 {:<3} stats {:<2}  slot {}",
++                     +0x18 {:<4} +0x1C {:<4} +0x20 {:<3} stats {:<2} grid {:<5} slot {}",
+                     spec.bucket, spec.soid, spec.item_hash, spec.content_index, spec.level,
+                     spec.equip_min_stat, spec.curve_offset, spec.stats.len(),
++                    if spec.talent_grid == inv::EMPTY_INDEX { "-".to_string() } else { spec.talent_grid.to_string() },
+                     slot.map(|x| x.to_string()).unwrap_or_else(|| "- (bucket range UNREAD)".into())
+                 );
+                 placements.push((spec.bucket.clone(), spec.soid, spec.content_index, slot));
+diff --git a/d1-server/crates/d1-oracle/src/registry.rs b/d1-server/crates/d1-oracle/src/registry.rs
+index 673bd65..8685f7f 100644
+--- a/d1-server/crates/d1-oracle/src/registry.rs
++++ b/d1-server/crates/d1-oracle/src/registry.rs
+@@ -83,6 +83,10 @@ pub fn closure(image: &Image, idx: &Index, root: u32) -> BTreeSet<u32> {
+             if f.child_tag != LEAF {
+                 todo.push(f.child_tag);
+             }
++            if f.kind == crate::runtime_ids::KIND_PLAYER_ID {
++                // a leaf that re-enters the codec under a runtime-registered id schema
++                todo.extend(crate::runtime_ids::tags(image, idx));
++            }
+         }
+     }
+     seen
+@@ -96,10 +100,20 @@ pub fn build(
+     idx: &Index,
+     root: u32,
+ ) -> Result<BTreeSet<u32>> {
+-    let tags = closure(image, idx, root);
++    let mut tags = closure(image, idx, root);
+     if tags.is_empty() {
+         return Err(OracleError::UnknownTag(root));
+     }
++    // ⭐ Schemas a codec can re-enter at RUNTIME, which no static closure reaches: the kind-0x22
++    // typed field encodes its type tag through 0x80800046 and its body through whatever tag the
++    // image names. `D1_ORACLE_EXTRA_TAGS=<tag>[,...]` adds body schemas a caller intends to use.
++    let mut extra = vec![0x8080_0046u32];
++    if let Ok(v) = std::env::var("D1_ORACLE_EXTRA_TAGS") {
++        extra.extend(v.split(',').filter_map(|t| u32::from_str_radix(t.trim().trim_start_matches("0x"), 16).ok()));
++    }
++    for t in extra {
++        tags.extend(closure(image, idx, t));
++    }
+     let mut slots: BTreeMap<u32, BTreeMap<u32, u64>> = BTreeMap::new();
+     for &t in &tags {
+         let (slot, index) = tag_slot(t);
+diff --git a/d1-server/crates/d1-oracle/src/runtime_ids.rs b/d1-server/crates/d1-oracle/src/runtime_ids.rs
+new file mode 100644
+index 0000000..a205907
+--- /dev/null
++++ b/d1-server/crates/d1-oracle/src/runtime_ids.rs
+@@ -0,0 +1,80 @@
++// SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++//! ⭐ Field **kind 0x23** - a 64-bit player/peer identifier - and the runtime state its codec needs.
++//!
++//! Kind 0x23 is a leaf in the descriptor tree, but its handler does not pack bits itself
++//! (encode `0x1069640`, entry `[0x18FAB40 + 0x150 + 0x23*8]`):
++//!
++//! ```text
++//! if FUN_0025C9E0()        ; [0x2639AE0] -> obj; obj->vfunc[0] = 0x1D1990: cmp [rdi+0xC],-1; setne
++//!     tag = *[0x19660C0]   ; BSS record 0x28AA1A0 -> 0x80801932 = one kind-6 64-bit leaf (full id)
++//! else
++//!     tag = *[0x19021B0]   ; BSS record 0x2680360 -> 0x808004AC = only byte +1 of the id (8 bits)
++//! jmp 0x2C8FF0(tag, field, bs, 1)
++//! ```
++//!
++//! Both tag records are BSS, filled when the client registers its schemas, so the bare harness
++//! reads 0 and faults. The tags are derived statically by the [`crate::activity_host`] §2 method
++//! (relocation → sorted checksum table → static record → anchored descriptor), never hardcoded.
++//! The live client (2026-10-10, Tower run `SERVED`) has the flag object at `0x2639AE0` with
++//! `+0xC = 0x80A58001` ⇒ **full 64-bit ids**, and BSS records holding exactly these two tags; the
++//! harness is seeded to match.
++
++use d1_eboot::descriptors::Index;
++use d1_eboot::image::Image;
++
++use crate::error::Result;
++use crate::harness::Harness;
++
++/// The descriptor kind of a 64-bit player identifier field.
++pub const KIND_PLAYER_ID: u32 = 0x23;
++
++const FLAG_GLOBAL: u64 = 0x2639AE0;
++/// `obj->vfunc[0]`: `cmp dword [rdi+0xC], -1; setne al; ret`.
++const FLAG_VFUNC: u64 = 0x1D1990;
++const FULL_ID_GLOBAL: u64 = 0x19660C0;
++const COMPACT_ID_GLOBAL: u64 = 0x19021B0;
++/// ⭐ Field kind 0x22 (FUN_010695C0) is a TYPED body `{u32 type tag, …, body @+0x10}`: it encodes
++/// the tag through the schema named by `*[0x197DEB0]` (BSS record 0x28C2380), then the body with
++/// that tag. Unseeded, the record reads zero and the walker runs on garbage (scripted-object
++/// state, value+0x70: run 20261011 LIGHTS3).
++/// Its static record (0x13C4078, found by the §2 checksum route) has the descriptor at +0x08
++/// rather than +0x50, so `derive` refuses it; the descriptor names itself 0x80800046 (4 bytes, one
++/// kind-0x17 tag field).
++const TYPED_FIELD_TAG_RECORD: (u64, u32) = (0x28C_2380, 0x8080_0046);
++
++/// `(runtime_record, tag)` for the full and the compact id schema. Derived once per process: the
++/// derivation walks the whole relocation table and every harness construction needs it.
++fn records(image: &Image, idx: &Index) -> &'static [(u64, u32)] {
++    static CELL: std::sync::OnceLock<Vec<(u64, u32)>> = std::sync::OnceLock::new();
++    CELL.get_or_init(|| {
++        [FULL_ID_GLOBAL, COMPACT_ID_GLOBAL]
++            .iter()
++            .filter_map(|g| crate::activity_host::derive(image, idx, 0, *g, None).ok())
++            .map(|s| (s.runtime_record, s.tag))
++            .collect()
++    })
++}
++
++/// The two id schemas (full, compact) that a kind-0x23 field can re-enter the codec with.
++pub fn tags(image: &Image, idx: &Index) -> Vec<u32> {
++    records(image, idx).iter().map(|(_, t)| *t).collect()
++}
++
++/// Seed the harness like the live client: both BSS tag records, and a flag object whose own
++/// `vfunc[0]` (the client's `0x1D1990`) answers "full 64-bit ids". Permanent scaffolding - call
++/// before the transient mark.
++pub fn seed(h: &mut Harness, image: &Image, idx: &Index) -> Result<()> {
++    for &(record, tag) in records(image, idx) {
++        h.write_u32(record, tag)?;
++    }
++    h.write_u32(TYPED_FIELD_TAG_RECORD.0, TYPED_FIELD_TAG_RECORD.1)?;
++    let vt = h.alloc(0x10)?;
++    h.write_u64(vt, FLAG_VFUNC)?;
++    let obj = h.alloc(0x20)?;
++    h.write_u64(obj, vt)?;
++    h.write_u32(obj + 0xC, 0)?; // != -1 => full ids
++    h.write_u64(FLAG_GLOBAL, obj)?;
++    Ok(())
++}
+diff --git a/d1-server/crates/d1-oracle/src/schema.rs b/d1-server/crates/d1-oracle/src/schema.rs
+index b58427a..447e75e 100644
+--- a/d1-server/crates/d1-oracle/src/schema.rs
++++ b/d1-server/crates/d1-oracle/src/schema.rs
+@@ -72,6 +72,7 @@ impl SchemaHarness {
+         h.stub(ID_TO_INDEX, Stub::Return(0));
+ 
+         registry::build(&mut h, &image, &index, tag)?;
++        crate::runtime_ids::seed(&mut h, &image, &index)?;
+ 
+         // ⭐ Everything allocated from here on is one call's scratch. Nothing after this line may
+         // allocate scaffolding that outlives a call - `begin_call` releases it.
+@@ -137,12 +138,25 @@ impl SchemaHarness {
+ 
+     /// Allocate a zeroed C object of the schema's declared size and seed it with `bytes`.
+     pub fn make_object(&mut self, bytes: &[u8]) -> Result<u64> {
+-        let size = self.struct_size.max(16) as u64;
++        // ⭐ An image LONGER than the struct carries out-of-line storage after it (a dynamic
++        // flags bitset's words, kind-0x22 fields), and any 8-aligned u64 of the form
++        // `0xD1D1D1 << 40 | offset` is a pointer to `object + offset` - the one way a host-built
++        // image can point at memory the client's codec can read in this harness.
++        let size = self.struct_size.max(16).max(bytes.len()) as u64;
+         let obj = self.h.alloc(size)?;
+         if !bytes.is_empty() {
+-            let n = bytes.len().min(self.struct_size);
+-            self.h.write(obj, &bytes[..n])?;
++            let mut img = bytes.to_vec();
++            for o in (0..img.len().saturating_sub(7)).step_by(8) {
++                let v = u64::from_le_bytes(img[o..o + 8].try_into().unwrap());
++                if v >> 40 == SELF_PTR_MARK {
++                    img[o..o + 8].copy_from_slice(&(obj + (v & 0xFFFF_FFFF)).to_le_bytes());
++                }
++            }
++            self.h.write(obj, &img)?;
+         }
+         Ok(obj)
+     }
+ }
++
++/// Top 24 bits of a self-relative pointer in a host-built object image (see `make_object`).
++pub const SELF_PTR_MARK: u64 = 0xD1_D1D1;
+diff --git a/d1-server/crates/d1-oracle/src/sensor.rs b/d1-server/crates/d1-oracle/src/sensor.rs
+index 0f39932..bbaeef8 100644
+--- a/d1-server/crates/d1-oracle/src/sensor.rs
++++ b/d1-server/crates/d1-oracle/src/sensor.rs
+@@ -90,7 +90,7 @@ const NONE_U32: u32 = 0xFFFF_FFFF;
+ /// `gen`, `name_hash` and `name_sub` are all run-time inputs, never constants - see the module
+ /// doc. `phase` is the signed enum the spawn gate reads (`-1` NONE, `3`, `6`, …); `tail` optionally
+ /// sets the two `FUN_0010CB60` spawn-precondition fields (`record+0x674`, `record+0x678`).
+-#[derive(Debug, Clone, PartialEq, Eq)]
++#[derive(Debug, Clone, PartialEq)]
+ pub struct SensorPhaseUpdate {
+     /// Replication generation; must equal the client's `world+0x1D` at receive, or the applier
+     /// silently skips the frame (`jne` @0x2A145C). A wrong value here is the project's signature
+@@ -107,6 +107,120 @@ pub struct SensorPhaseUpdate {
+     /// `Some((id, hash))` also sets `record+0x674`/`record+0x678` (value fields `[8]`/`[9]`), the
+     /// second spawn precondition `FUN_0010CB60` checks. `None` leaves them at their defaults.
+     pub tail: Option<(u32, u32)>,
++    /// ⭐ Initial-state entries sent in the SAME frame, ahead of the phase entry. The client's
++    /// post-pass (`FUN_002D0B70` gate @0x2D062A) refuses to run while ANY replicated slot owned
++    /// by the authority (`slot+0x60 < 0x80`) still has `slot+0x15` "awaiting initial state" set -
++    /// so a lone phase entry decodes, marks its slot dirty, and is never dispatched. Measured live
++    /// on the Tower (2026-10-10): 64 such slots. Empty = the old single-entry frame.
++    pub init: Vec<SensorInitEntry>,
++    /// `Some(f)`: also set the world's time of day to fraction `f` (0 = midnight, 0.5 = noon).
++    /// Value field `[10]` @+0x4D0 (bool) gates it and `[11]` @+0x4D4 (float) carries it; the setter
++    /// `FUN_0011DE30` then calls the `c_time_of_day` setter `0x8B46C0` with `record+0x680`
++    /// (@0x11DF72..0x11DFD6). Without it every activity starts at midnight.
++    pub time_of_day: Option<f32>,
++    /// ⭐ `Some(peer)`: also send the sensor AUTHORITY table (`has_sensor_block = 1`) declaring
++    /// that peer index's sensors live. See [`authority_table_image`].
++    pub authority: Option<SensorAuthority>,
++}
++
++/// Which peer's sensors the host declares live, and with what generation.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct SensorAuthority {
++    /// Index into the 65-entry table = the owner index sensor slots carry at `slot+0x60`.
++    /// It is the BUBBLE index (measured: 0 for the Tower's start bubble, 3 for the plaza), so the
++    /// field name is historical.
++    pub peer_index: u8,
++    /// Must differ from the client's stored value (0 at load) for the change to fire.
++    pub generation: u16,
++    /// `false` OPENS the hand-over: a new generation sets the peer's bits in `world+0xA70` and
++    /// `+0xA7C`; once its slots have their initial state the client clears `+0xA7C`
++    /// (@0x2A0B62) and from then on applies host values to squads/members (their setters gate on
++    /// `FUN_00108360` -> `FUN_002A1050`: bit set in +0xA70, clear in +0xA7C). `true` CLOSES it:
++    /// the authority-change callbacks fire and both bits are cleared.
++    pub valid: bool,
++}
++
++/// Schema of the sensor authority table (`*[0x1902280]`, struct 0x310): `{u32, 65 x {8-byte peer
++/// id, u16 generation, bool valid}}`, stored at `world+0xA88`.
++pub const TAG_AUTHORITY_TABLE: u32 = 0x8080_0CF7;
++pub const AUTHORITY_ENTRIES: usize = 65;
++
++/// ⭐ The authority table with one entry made live.
++///
++/// `FUN_002A1210` reads 65 "entry changed" bits, decodes the table, then runs `FUN_002A1080` per
++/// entry: a changed entry whose generation differs from the stored one (`world+0xA94+i*12`) is
++/// armed, and if its `valid` byte (+0x0A) is set the authority-change callbacks fire with that
++/// index (`FUN_002408B0`). `c_squad_sensor_authority_change_observer` (vtable 0x18EE5C0, slot 0
++/// `FUN_00106090`) acts when the index is the LOCAL peer and then walks the kind-1 (squad)
++/// records. Without this block the table stays zero and no squad is ever started - the "loaded
++/// but empty world". Re-sending the same generation does not re-fire.
++pub fn authority_table_image(a: SensorAuthority) -> Vec<u8> {
++    let mut b = vec![0u8; 4 + AUTHORITY_ENTRIES * 12];
++    let e = 4 + usize::from(a.peer_index) * 12;
++    b[e + 8..e + 10].copy_from_slice(&a.generation.to_le_bytes());
++    b[e + 10] = u8::from(a.valid);
++    b
++}
++
++/// One replicated slot to bring to its **schema default**: `fresh=1` makes the client default-init
++/// the replica (`FUN_002C9A10` @0x2D0426) and `presence=0` is the change-mask bit "no field
++/// changed" (`FUN_002C9050` reads it @0x2C91BA and decodes nothing when 0). That clears the slot's
++/// pending flag (`slot+0x15 = 0` @0x2D05DD) without inventing any value.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct SensorInitEntry {
++    pub name_hash: u32,
++    pub name_i8: u8,
++    pub name_sub: i16,
++    /// The slot has a second replicated part (`slot+0x08 != -1`); one 0 bit says "absent".
++    pub has_part2: bool,
++    /// `Some((schema tag, C image))`: send this value (`presence=1`) instead of the bare default.
++    pub value: Option<(u32, Vec<u8>)>,
++    /// The slot has NO first part (`slot+0x0C == -1`): the walk skips fresh/presence entirely
++    /// (@0x2D03E5 `cmp r15d,-1; je 0x2D04B5`) and reads only the second part's bit. Kind 14 on
++    /// the Crucible maps is such a record; left unserved it holds the post-pass forever.
++    pub no_value_part: bool,
++}
++
++/// Schema of a kind-12 player-slot sensor value (`slot+0x0C` of sensor slots `{group, i8 12, sub
++/// 4..33}` on the Tower). Its setter `FUN_00408740` copies the whole 0x78 bytes to
++/// `player_slot+0x218` (`rep movsd`, 30 dwords @0x408804).
++pub const TAG_PLAYER_SLOT_VALUE: u32 = 0x8080_22A5;
++
++/// ⭐ The value that assigns a player slot to `owner`.
++///
++/// The image is the schema default as the client default-inits it (read back from a fresh slot,
++/// `player_slot+0x218..+0x290`, identical on all 30 slots) with three fields set:
++/// * `+0x40` (kind 0x23, a full 64-bit id - see [`crate::runtime_ids`]) = **owner**, lands at
++///   `player_slot+0x258`, which the linker `FUN_001195E0` matches against the player-array element's
++///   id (`element+0x18`, compared in `FUN_003029A0`) - the profile SOID.
++/// * `+0x08` / `+0x09` = 1 → `player_slot+0x220` / `+0x221`.
++/// * `+0x38` = **0** (default NONE) → `player_slot+0x250`. Once the slot is ours the spawn gate
++///   reads the client's OWN block at `player_slot+0x290` (`FUN_001192A0` returns `slot +
++///   [rec+0x200]`, needs `[+9] != 0`), and the client's per-tick writer `FUN_00408910` sets that
++///   `+0x299` only when `slot+0x250 == slot+0x2C8 = (i8)players[i]+0x738` (0 for a fresh player)
++///   and `FUN_0077A170()` (game state byte == 4) @0x408D15..0x408D30. Measured live 2026-10-10:
++///   with NONE here the Guardian never spawns; with 0 it spawns and the arrival fade lifts itself.
++///
++/// `team` is that `+0x38`. It is the player's TEAM index: 0 in the Tower, but in a story mission
++/// ("A Guardian Rises", activity 165) the client's own `players[i]+0x738` is -1 (no team), and
++/// serving 0 there keeps `slot+0x299` clear forever (measured live 2026-10-11: gate fails at
++/// `cmp byte [rax+9],0`, slot+0x250 = 0 vs slot+0x2C8 = 0xFFFFFFFF).
++pub fn player_slot_value(owner: u64, team: i32) -> Vec<u8> {
++    const FNV: [u8; 4] = FNV1_BASIS.to_le_bytes();
++    let mut b = vec![0u8; 0x78];
++    put_u32(&mut b, 0x00, NONE_U32);
++    for off in [0x04, 0x14, 0x1C, 0x24, 0x2C] {
++        b[off..off + 4].copy_from_slice(&FNV);
++    }
++    put_u32(&mut b, 0x38, team as u32);
++    for off in (0x50..0x70).step_by(4) {
++        b[off..off + 4].copy_from_slice(&FNV);
++    }
++    put_u32(&mut b, 0x74, NONE_U32);
++    b[0x08] = 1;
++    b[0x09] = 1;
++    b[0x40..0x48].copy_from_slice(&owner.to_le_bytes());
++    b
+ }
+ 
+ impl SensorPhaseUpdate {
+@@ -124,6 +238,10 @@ impl SensorPhaseUpdate {
+         let (tail_id, tail_hash) = self.tail.unwrap_or((NONE_U32, FNV1_BASIS));
+         put_u32(&mut b, 0x4C8, tail_id);
+         put_u32(&mut b, 0x4CC, tail_hash);
++        if let Some(f) = self.time_of_day {
++            b[0x4D0] = 1;
++            b[0x4D4..0x4D8].copy_from_slice(&f.to_le_bytes());
++        }
+         put_u32(&mut b, 0x4D8, NONE_U32);
+         put_u32(&mut b, 0x4DC, FNV1_BASIS);
+         put_u32(&mut b, 0x4E0, 0xFFFF_00FF);
+@@ -149,8 +267,7 @@ impl SensorPhaseUpdate {
+ 
+     /// Encode the name reference through the client's own object codec.
+     pub fn name_ref_bits(&self) -> Result<(u32, Vec<u8>)> {
+-        let e = ObjectOracle::new(TAG_NAME_REF)?.encode(&self.name_ref_image(), 0x1_0000)?;
+-        Ok((e.bits, e.payload))
++        name_ref_bits(self.name_hash, self.name_i8, self.name_sub)
+     }
+ 
+     /// ⭐ Assemble the full 59-byte `sensor_auth_update` payload.
+@@ -163,9 +280,68 @@ impl SensorPhaseUpdate {
+         let (value_bits, value_pay) = self.value_bits()?;
+         let mut w = BitWriter::default();
+         w.put(u64::from(self.gen), 8);
+-        w.put(0, 1); // has_sensor_block = 0
++        match self.authority {
++            None => w.put(0, 1), // has_sensor_block = 0
++            Some(a) => {
++                if usize::from(a.peer_index) >= AUTHORITY_ENTRIES {
++                    return Err(OracleError::Shape(format!(
++                        "sensor authority peer index {} is outside the 65-entry table",
++                        a.peer_index
++                    )));
++                }
++                w.put(1, 1); // has_sensor_block
++                for i in 0..AUTHORITY_ENTRIES {
++                    w.put(u64::from(i == usize::from(a.peer_index)), 1); // entry changed
++                }
++                let t = ObjectOracle::new(TAG_AUTHORITY_TABLE)?
++                    .encode_replicated(&authority_table_image(a), 0x1_0000)?;
++                w.raw(&t.payload, t.bits as usize);
++            }
++        }
+         w.put(0, 32); // stamp
+         w.put(1, 1); // init
++        // One oracle encodes every name, and identical values are encoded once: a frame carries
++        // ~100 names and e.g. 26 byte-identical squad-member values, and constructing an oracle
++        // per entry made the frame take ~20 s to build.
++        let mut names = ObjectOracle::new(TAG_NAME_REF)?;
++        let mut memo: Vec<((u32, &[u8]), (u32, Vec<u8>))> = Vec::new();
++        for e in &self.init {
++            let (nb, np) = name_ref_bits_with(&mut names, e.name_hash, e.name_i8, e.name_sub)?;
++            w.put(1, 1); // has_entry
++            w.raw(&np, nb as usize);
++            let value = match &e.value {
++                Some((tag, image)) => {
++                    let key = (*tag, image.as_slice());
++                    let hit = memo.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone());
++                    Some(match hit {
++                        Some(v) => v,
++                        None => {
++                            let v = ObjectOracle::new(*tag)?.encode(image, 0x1_0000)?;
++                            memo.push((key, (v.bits, v.payload.clone())));
++                            (v.bits, v.payload)
++                        }
++                    })
++                }
++                None => None,
++            };
++            let vbits = value.as_ref().map_or(0, |(n, _)| u64::from(*n));
++            if e.no_value_part {
++                w.put(u64::from(e.has_part2), 32); // body_bit_length: the second part's bit only
++            } else {
++                w.put(2 + vbits + u64::from(e.has_part2), 32); // body_bit_length
++                w.put(1, 1); // fresh: default-init the replica
++                match &value {
++                    Some((n, pay)) => {
++                        w.put(1, 1); // presence: the value follows
++                        w.raw(pay, *n as usize);
++                    }
++                    None => w.put(0, 1), // presence: no field changed
++                }
++            }
++            if e.has_part2 {
++                w.put(0, 1); // second part absent
++            }
++        }
+         w.put(1, 1); // has_entry
+         w.raw(&name_pay, name_bits as usize);
+         w.put(u64::from(2 + value_bits), 32); // body_bit_length = fresh + presence + value
+@@ -173,6 +349,13 @@ impl SensorPhaseUpdate {
+         w.put(1, 1); // presence
+         w.raw(&value_pay, value_bits as usize);
+         w.put(0, 1); // terminator (has_entry = 0)
++        if !self.init.is_empty() || self.authority.is_some() {
++            // the multi-entry frame is not a byte multiple by construction; the reader stops at
++            // the terminator, so zero padding after it is never read
++            while w.bits.len() % 8 != 0 {
++                w.put(0, 1);
++            }
++        }
+         w.finish().map_err(|n| {
+             OracleError::Shape(format!(
+                 "sensor frame is {n} bits, not a byte multiple - a field width is wrong"
+@@ -181,6 +364,20 @@ impl SensorPhaseUpdate {
+     }
+ }
+ 
++/// The `{hash, i8, i16}` name reference through the client's own object codec.
++fn name_ref_bits(hash: u32, i8_: u8, sub: i16) -> Result<(u32, Vec<u8>)> {
++    name_ref_bits_with(&mut ObjectOracle::new(TAG_NAME_REF)?, hash, i8_, sub)
++}
++
++fn name_ref_bits_with(o: &mut ObjectOracle, hash: u32, i8_: u8, sub: i16) -> Result<(u32, Vec<u8>)> {
++    let mut b = vec![0u8; 8];
++    put_u32(&mut b, 0, hash);
++    b[4] = i8_;
++    b[6..8].copy_from_slice(&sub.to_le_bytes());
++    let e = o.encode(&b, 0x1_0000)?;
++    Ok((e.bits, e.payload))
++}
++
+ fn put_u32(b: &mut [u8], off: usize, v: u32) {
+     b[off..off + 4].copy_from_slice(&v.to_le_bytes());
+ }
+@@ -243,6 +440,9 @@ fn audit(phase: i8, tail: Option<(u32, u32)>) -> SensorPhaseUpdate {
+         name_sub: AUDIT_NAME_SUB,
+         phase,
+         tail,
++        init: Vec::new(),
++        time_of_day: None,
++        authority: None,
+     }
+ }
+ 
+diff --git a/d1-server/crates/d1-oracle/src/world_sensors.rs b/d1-server/crates/d1-oracle/src/world_sensors.rs
+new file mode 100644
+index 0000000..00d53dd
+--- /dev/null
++++ b/d1-server/crates/d1-oracle/src/world_sensors.rs
+@@ -0,0 +1,285 @@
++// SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++//! ⭐ A world's replicated sensor slots, **derived from content** instead of read out of a running
++//! client.
++//!
++//! The activity host must send the initial state of every authority sensor slot (the client's
++//! setter post-pass `FUN_002D0B70` waits for all of them), the lifetime phase on the lifetime
++//! record, and the player-slot values. Until 2026-10-10 those names were measured live. They are
++//! all content:
++//!
++//! ```text
++//! world record (scenario, e.g. city_tower_default1 0x80C7A005, class 0x8106216F)
++//!   +0x0C  activity checksum (the value D1_AH_ACTIVITY_CHECKSUM carries)
++//!   +0x70  bubble count, +0x80 bubble table {u32 region hash, u64 1, u64 off} stride 0x18
++//!          bubble body at entry + off + 0x50: {u32 region hash, u32 bubble content tag}
++//! bubble content (class 0x808008F0) -> bubble definition -> group tags (class 0x8080076E)
++//! group (one package entry): +0x0C group hash, u16 +0x10 replicated count,
++//!   +0x50 member count, members @+0x60 stride 0x10: {u32 kind, u32 _, u32 _, u32 _}
++//! record entries: the record's own name-ref {u32 group hash, u8 kind, u8 0, i16 sub} is embedded,
++//!   followed at +0x14 by the part-2 value tag (-1 = none) and at +0x18 by the value tag
++//!   (the arguments FUN_00107B10 passes to the slot initialiser FUN_002CF060).
++//! ```
++//!
++//! The groups a world loads are the INITIAL bubble's (`FUN_00345250` installs exactly that list
++//! via `FUN_00106D60`; measured on the Tower: bubble 0's definition lists the five loaded groups).
++//! A member only becomes a sensor slot when its record names a value tag; measured: the Tower's
++//! kind-9 member of group `f2d88bd0` has no slot.
++
++use crate::error::{OracleError, Result};
++use crate::oodle::Content;
++
++/// Class of a group entry.
++pub const GROUP_CLASS: u32 = 0x8080_076E;
++/// Class of a globals record entry (lifetime, players, squads, objectives ... all measured).
++pub const RECORD_CLASS: u32 = 0x8080_0861;
++/// Kind of the activity lifetime record (the phase setter's record).
++pub const KIND_LIFETIME: u8 = 0x10;
++/// Kind of a player-slot record.
++pub const KIND_PLAYER_SLOT: u8 = 12;
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct SensorSlot {
++    pub name_hash: u32,
++    pub kind: u8,
++    pub sub: i16,
++    /// Value schema (slot `+0x0C`).
++    pub value_tag: u32,
++    /// Second part's schema (slot `+0x08`); `None` = no second part.
++    pub part2_tag: Option<u32>,
++}
++
++#[derive(Debug, Clone)]
++pub struct WorldSensors {
++    pub checksum: u32,
++    pub bubble_hashes: Vec<u32>,
++    pub group_hashes: Vec<u32>,
++    pub slots: Vec<SensorSlot>,
++}
++
++impl WorldSensors {
++    pub fn lifetime(&self) -> Option<&SensorSlot> {
++        self.slots.iter().find(|s| s.kind == KIND_LIFETIME)
++    }
++    pub fn player_slots(&self) -> impl Iterator<Item = &SensorSlot> {
++        self.slots.iter().filter(|s| s.kind == KIND_PLAYER_SLOT)
++    }
++}
++
++fn u32_at(b: &[u8], o: usize) -> Option<u32> {
++    b.get(o..o + 4).map(|s| u32::from_le_bytes(s.try_into().unwrap()))
++}
++
++fn shape(msg: String) -> OracleError {
++    OracleError::Shape(msg)
++}
++
++/// Content tags are 0x80xxxxxx; 0x8080xxxx / 0x8106xxxx are schema and class tags.
++fn is_content_tag(v: u32) -> bool {
++    v >> 24 == 0x80 && v >> 16 != 0x8080
++}
++
++/// Content tags referenced anywhere in `b` (4-byte aligned).
++fn refs(b: &[u8]) -> Vec<u32> {
++    (0..b.len().saturating_sub(3))
++        .step_by(4)
++        .filter_map(|o| u32_at(b, o))
++        .filter(|&v| is_content_tag(v))
++        .collect()
++}
++
++/// Derive the sensor slots of `world_tag`, loading into bubble `initial_bubble`.
++pub fn derive(content: &mut Content, world_tag: u32, initial_bubble: usize) -> Result<WorldSensors> {
++    let (pkg, _, _, world) = content.entry_bytes_for_tag(world_tag)?;
++    let checksum = u32_at(&world, 0x0C).ok_or_else(|| shape("world record too short".into()))?;
++    let count = u32_at(&world, 0x70).unwrap_or(0) as usize;
++    let mut bubble_hashes = Vec::new();
++    let mut bubble_content = Vec::new();
++    for i in 0..count {
++        let e = 0x80 + i * 0x18;
++        let hash = u32_at(&world, e).ok_or_else(|| shape(format!("bubble {i} out of range")))?;
++        let off = u32_at(&world, e + 0x10).unwrap_or(0) as usize;
++        let body = e + off + 0x50;
++        if u32_at(&world, body) != Some(hash) {
++            return Err(shape(format!(
++                "bubble {i} ({hash:#010x}): body at {body:#x} does not repeat the hash - the world \
++                 record layout assumed here does not hold"
++            )));
++        }
++        bubble_hashes.push(hash);
++        bubble_content.push(u32_at(&world, body + 4).unwrap_or(u32::MAX));
++    }
++    let content_tag = *bubble_content
++        .get(initial_bubble)
++        .ok_or_else(|| shape(format!("no bubble {initial_bubble} (world has {count})")))?;
++
++    // bubble content -> its definition -> the definition's groups
++    let (_, _, _, bc) = content.entry_bytes_for_tag(content_tag)?;
++    // The definition is the tag at +0x1C. It is NOT always in the world's package: the Tower's
++    // is (0x80C7A020), the Cosmodrome's lives in the destination package (0x80CC3146).
++    let def = u32_at(&bc, 0x1C)
++        .filter(|&v| is_content_tag(v))
++        .ok_or_else(|| shape(format!("bubble content {content_tag:#010x} names no definition")))?;
++    let (_, _, _, defb) = content.entry_bytes_for_tag(def)?;
++    struct Group {
++        hash: u32,
++        members: Vec<u8>, // kinds of the replicated members, index = sub
++    }
++    let mut groups = Vec::new();
++    // bytes whose tag references name the packages holding the records
++    let mut referrers: Vec<Vec<u8>> = vec![defb.clone()];
++    for t in refs(&defb) {
++        let Ok((_, _, class, g)) = content.entry_bytes_for_tag(t) else { continue };
++        if class != GROUP_CLASS {
++            continue;
++        }
++        let hash = u32_at(&g, 0x0C).unwrap_or(0);
++        if groups.iter().any(|x: &Group| x.hash == hash) {
++            continue;
++        }
++        let rep = g.get(0x10..0x12).map_or(0, |s| u16::from_le_bytes([s[0], s[1]])) as usize;
++        let n = u32_at(&g, 0x50).unwrap_or(0) as usize;
++        let members = (0..rep.min(n)).map(|k| u32_at(&g, 0x60 + k * 0x10).unwrap_or(0) as u8).collect();
++        groups.push(Group { hash, members });
++        referrers.push(g);
++    }
++
++    // Every record of the packages this bubble draws on: the world's own package plus each
++    // package its definition and groups reference (the Tower's squads/objectives group 8d3f1166 is listed
++    // from the activities package but its records live in the ambient-activities package).
++    let mut pkg_names = vec![pkg.clone()];
++    for (r, o) in referrers
++        .iter()
++        .flat_map(|r| (0..r.len().saturating_sub(3)).step_by(4).map(move |o| (r, o)))
++    {
++        let v = u32_at(r, o).unwrap();
++        // content tags are 0x80xxxxxx; 0x8080xxxx / 0x8106xxxx are schema and class tags
++        if v >> 24 != 0x80 || v >> 16 == 0x8080 {
++            continue;
++        }
++        let id = d1_pkg::tag_pkg(v);
++        if id < 0 || id > i32::from(u16::MAX) {
++            continue;
++        }
++        if let Ok(i) = content.newest_index(id as u16) {
++            let name = content.estate().packages[i].name.clone();
++            if !pkg_names.contains(&name) {
++                pkg_names.push(name);
++            }
++        }
++    }
++    let mut slots: Vec<SensorSlot> = Vec::new();
++    for pkg in &pkg_names {
++        // The class is in the entry table, so only record entries are ever decompressed.
++        let records: Vec<u32> = content
++            .estate()
++            .find(pkg)
++            .ok_or_else(|| shape(format!("package {pkg} vanished")))?
++            .entries()
++            .filter(|e| e.class_tag == RECORD_CLASS)
++            .map(|e| e.index)
++            .collect();
++        for idx in records {
++            let Ok((_, b)) = content.entry_bytes(pkg, idx) else { continue };
++            for o in (0..b.len().saturating_sub(0x1C)).step_by(4) {
++                let h = u32_at(&b, o).unwrap();
++                let Some(g) = groups.iter().find(|g| g.hash == h) else { continue };
++                let kind = b[o + 4];
++                let sub = i16::from_le_bytes([b[o + 6], b[o + 7]]);
++                if b[o + 5] != 0 || sub < 0 || g.members.get(sub as usize) != Some(&kind) {
++                    continue;
++                }
++                // a record's OWN name is followed by its value tags; a mere reference to another
++                // record is not (measured: the lifetime record also names {group, 0x11, 1} at
++                // +0x790, followed by an array header). One entry may define several records.
++                let value_tag = u32_at(&b, o + 0x18).unwrap();
++                let part2 = u32_at(&b, o + 0x14).unwrap();
++                // A record may have no first part at all (value tag -1) and only the second:
++                // kind 14 on the Crucible maps. It is still a replicated slot the AH must serve.
++                let has_parts = value_tag >> 20 == 0x808 || (value_tag == u32::MAX && part2 >> 20 == 0x808);
++                if has_parts
++                    && !slots.iter().any(|s| s.name_hash == h && s.sub == sub)
++                {
++                    // D1_WS_DUMP=<dir>: write each record's entry for offline study.
++                    if let Ok(dir) = std::env::var("D1_WS_DUMP") {
++                        let _ = std::fs::write(
++                            format!("{dir}/{h:08x}-k{kind}-s{sub}-o{o:x}-{pkg}-{idx}.bin"), &b);
++                    }
++                    slots.push(SensorSlot {
++                        name_hash: h,
++                        kind,
++                        sub,
++                        value_tag,
++                        part2_tag: (part2 != u32::MAX).then_some(part2),
++                    });
++                }
++            }
++        }
++    }
++    slots.sort_by_key(|s| (groups.iter().position(|g| g.hash == s.name_hash), s.sub));
++    Ok(WorldSensors {
++        checksum,
++        bubble_hashes,
++        group_hashes: groups.iter().map(|g| g.hash).collect(),
++        slots,
++    })
++}
++
++impl WorldSensors {
++    /// A line-oriented dump for the on-disk cache (content never changes under a pinned dump).
++    pub fn to_text(&self) -> String {
++        let hex = |v: &[u32]| v.iter().map(|x| format!("{x:08x}")).collect::<Vec<_>>().join(" ");
++        let mut t = format!("checksum {:08x}
++bubbles {}
++groups {}
++", self.checksum,
++            hex(&self.bubble_hashes), hex(&self.group_hashes));
++        for s in &self.slots {
++            t += &format!("slot {:08x} {} {} {:08x} {:08x}
++", s.name_hash, s.kind, s.sub,
++                s.value_tag, s.part2_tag.unwrap_or(u32::MAX));
++        }
++        t
++    }
++
++    pub fn from_text(t: &str) -> Option<Self> {
++        let hexes = |s: &str| s.split_whitespace().map(|x| u32::from_str_radix(x, 16).ok()).collect::<Option<Vec<u32>>>();
++        let mut w = WorldSensors { checksum: 0, bubble_hashes: vec![], group_hashes: vec![], slots: vec![] };
++        for line in t.lines() {
++            let (key, rest) = line.split_once(' ').unwrap_or((line, ""));
++            match key {
++                "checksum" => w.checksum = u32::from_str_radix(rest.trim(), 16).ok()?,
++                "bubbles" => w.bubble_hashes = hexes(rest)?,
++                "groups" => w.group_hashes = hexes(rest)?,
++                "slot" => {
++                    let f: Vec<&str> = rest.split_whitespace().collect();
++                    let [h, k, sub, v, p2] = f.as_slice() else { return None };
++                    let p2 = u32::from_str_radix(p2, 16).ok()?;
++                    w.slots.push(SensorSlot {
++                        name_hash: u32::from_str_radix(h, 16).ok()?,
++                        kind: k.parse().ok()?,
++                        sub: sub.parse().ok()?,
++                        value_tag: u32::from_str_radix(v, 16).ok()?,
++                        part2_tag: (p2 != u32::MAX).then_some(p2),
++                    });
++                }
++                _ => {}
++            }
++        }
++        Some(w)
++    }
++}
++
++/// [`derive`] behind a disk cache in the temp directory (≈8 s per bubble uncached).
++pub fn derive_cached(world_tag: u32, bubble: usize) -> Result<WorldSensors> {
++    let dir = std::env::temp_dir().join("d1-world-sensors");
++    let path = dir.join(format!("v2-{world_tag:08x}-{bubble}.txt"));
++    if let Some(w) = std::fs::read_to_string(&path).ok().and_then(|t| WorldSensors::from_text(&t)) {
++        return Ok(w);
++    }
++    let w = derive(&mut Content::open_default()?, world_tag, bubble)?;
++    let _ = std::fs::create_dir_all(&dir);
++    let _ = std::fs::write(&path, w.to_text());
++    Ok(w)
++}
+diff --git a/d1-server/crates/d1-responder/src/main.rs b/d1-server/crates/d1-responder/src/main.rs
+index 6a76336..71ff291 100644
+--- a/d1-server/crates/d1-responder/src/main.rs
++++ b/d1-server/crates/d1-responder/src/main.rs
+@@ -1211,6 +1211,34 @@ fn character_lifecycle_reply(id: u16, args: &[u8], wire_body: &[u8]) -> Option<V
+             if let Some(p) = path {
+                 warn!("      ⭐ create-character transcript written: {p}");
+             }
++            // ⭐ `D1_CREATE_READY=<file>`: hold the answer until whoever builds the new Guardian
++            // from that transcript (tools\creation_service.py) has written this file - `NAME=value`
++            // lines that replace the content variables (D1_CHARACTER_FILE, D1_PROFILE_FILE,
++            // D1_INVENTORY, D1_ROSTER_DIR). The client signs the character in as soon as it has
++            // the SOID, so the objects it will then be served must exist first.
++            if let Some(ready) = std::env::var_os("D1_CREATE_READY").map(std::path::PathBuf::from) {
++                let wait = env_num::<u64>("D1_CREATE_READY_SECS", 90);
++                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait);
++                loop {
++                    if let Ok(text) = std::fs::read_to_string(&ready) {
++                        for line in text.lines() {
++                            if let Some((k, v)) = line.split_once('=') {
++                                #[allow(unused_unsafe)]
++                                unsafe { std::env::set_var(k.trim(), v.trim()) };
++                            }
++                        }
++                        let _ = std::fs::rename(&ready, ready.with_extension("done"));
++                        warn!("      ⭐ CREATE CHARACTER: the new Guardian's objects are ready - answering");
++                        break;
++                    }
++                    if std::time::Instant::now() > deadline {
++                        warn!("      ⛔ CREATE CHARACTER: {} did not appear in {wait} s - answering with \
++                               the objects already configured", ready.display());
++                        break;
++                    }
++                    std::thread::sleep(std::time::Duration::from_millis(250));
++                }
++            }
+             CREATED_CHARACTER_SOID.store(soid, std::sync::atomic::Ordering::Relaxed);
+             CHARACTER_CREATED.store(true, std::sync::atomic::Ordering::Relaxed);
+             Some(cl::create_character_response_body(soid))
+@@ -2158,6 +2186,7 @@ const KNOBS: &[(&str, &str, &str)] = &[
+     ("D1_AH_IP", "<D1_BAP_IP>", "⭐ address msg 17 resolves to"),
+     ("D1_AH_PORT", "<D1_BAP_PORT>", "⭐ port msg 17 resolves to; defaults to the primary BAP port"),
+     ("D1_AH_ENDIAN", "be", "⛔ msg 17 byte order. `le` REPRODUCES A FAILED RUN - see the note at the send site"),
++    ("D1_MM_TUNING", "<unset>", "⭐ msg 43 f4.1 tuning fields, e.g. 8=4. f8 = big-party size; 0 (the stub) loops setup:matchmaking with big-party-count-exceeds-teams"),
+     ("D1_MM_CONFIG", "1", "⭐ answer BAP msg 42 with msg 43 (matchmaking configuration, f4 present)"),
+     ("D1_AH_PUSH_100", "0", "⭐ send the msg 100 push. ✅ UNBLOCKED - header class 6 is 32 bytes"),
+     ("D1_AH_PUSH_102", "0", "⭐ attempt the msg 102 push. Refused: 102 is not on the accept-set"),
+@@ -2201,6 +2230,8 @@ const KNOBS: &[(&str, &str, &str)] = &[
+     ("D1_503_RAW", "<unset>", "exact 503 argument bitstream, hex"),
+     ("D1_503_FIELDS", "<unset>", "503 field probe, value:bits pairs"),
+     ("D1_205_RAW", "<unset>", "⭐ 205 body override - MUST agree with D1_503_RAW on the shared 0x80801941"),
++    ("D1_UNLOCK_FLAGS", "<the ten>", "⭐ unlock-flag indices to grant at value 2. 308/3389 = BANNED from social spaces (Tower) - drop them for the Director"),
++    ("D1_INVESTMENT_TIME", "now", "⭐ 0x80801941 field [1], the investment clock base (Unix s). 0/off = send 0 (old behaviour)"),
+     ("D1_504_RAW", "<unset>", "504 login_character body override"),
+     ("D1_701_RAW", "<unset>", "701 body override"),
+     ("D1_702_RAW", "<unset>", "702 body override"),
+@@ -2283,6 +2314,127 @@ fn shared_0x80801941_agrees(b503: &[u8], b205: &[u8]) -> Option<bool> {
+     Some(b503[21..] == b205[1..])
+ }
+ 
++// ── the investment clock ─────────────────────────────────────────────────────────────────────────
++//
++// `0x80801941` field [1] - the u64 right after the family-5 root, registry element `+0x008` - is the
++// INVESTMENT TIME: signed calendar seconds (Unix UTC). The client's clock (`0x584CB0`) is
++// `element[+8] + elapsed cycles / frequency`, kept in the runtime state `[0x26A3888+8]+0x58`. The
++// pinned bodies send the field PRESENT with value 0, so the client's investment time read
++// "1970 + uptime". Measured 2026-10-10 on Windows: base 0 live, clock advancing from 0.
++// The bit positions are where the client's own codec (`d1-oracle message --tag 0x80801827 --msgid
++// 205 --obj <+0x010 = t>`) puts it: bit 70 of the 205 body, i.e. bit 230 of the 503 argument
++// stream (they share the tail from 503[21] / 205[1]). Presence bit is the one before.
++const INVESTMENT_TIME_BIT_205: usize = 70;
++const INVESTMENT_TIME_BIT_503: usize = 21 * 8 + (INVESTMENT_TIME_BIT_205 - 8);
++
++/// `D1_INVESTMENT_TIME`: unset/`now` = current Unix seconds, `0`/`off` = leave the body alone (the
++/// old behaviour), a number = that fixed time.
++fn investment_time() -> Option<u64> {
++    match std::env::var("D1_INVESTMENT_TIME").ok().as_deref().map(str::trim) {
++        None | Some("") | Some("now") => std::time::SystemTime::now()
++            .duration_since(std::time::UNIX_EPOCH)
++            .ok()
++            .map(|d| d.as_secs()),
++        Some("0") | Some("off") => None,
++        Some(v) => v.parse().ok(),
++    }
++}
++
++fn bit_at(body: &[u8], bit: usize) -> bool {
++    body[bit / 8] >> (7 - bit % 8) & 1 == 1
++}
++
++fn set_bit(body: &mut [u8], bit: usize, on: bool) {
++    if on {
++        body[bit / 8] |= 1 << (7 - bit % 8);
++    } else {
++        body[bit / 8] &= !(1 << (7 - bit % 8));
++    }
++}
++
++/// True when `bit-1` is a set presence bit and the 64 bits at `bit` are all zero - the exact shape
++/// the pinned bodies carry. Anything else is a body we did not build, and is left alone.
++fn time_slot_is_zero(body: &[u8], bit: usize) -> bool {
++    bit >= 1 && body.len() * 8 >= bit + 64 && bit_at(body, bit - 1) && (0..64).all(|i| !bit_at(body, bit + i))
++}
++
++/// Write the investment time into a body whose time field is present-and-zero.
++fn splice_investment_time(body: &mut [u8], bit: usize, t: u64) -> bool {
++    if !time_slot_is_zero(body, bit) {
++        return false;
++    }
++    for i in 0..64 {
++        set_bit(body, bit + i, t >> (63 - i) & 1 == 1);
++    }
++    true
++}
++
++/// `D1_MM_TUNING=8=4,2=16,10=0.5` - fields of msg 43 `f4.1`, the matchmaking **tuning** message
++/// (descriptor `0x15B48B0`: f1-f4 u32, f5 u8, f6-f9 u32, f10/f11 f32). The client memcpy's the
++/// decoded configuration to `matchmaking_iface+0x38` and `0x5990B0` copies the eleven values into
++/// every matchmaking properties struct: f1->+0x08, f2->+0x98, f3->+0x58, f4->+0xB8, f5->+0x64,
++/// f6->+0x5C, f7->+0x60, **f8->+0xB0**, f9->+0xB4, f10->+0x130, f11->+0x40 (read live 2026-10-10).
++/// ⭐ f8 is the **big-party size**: `0xB09FEA` counts a party as "big" when `size >= props+0xB0`,
++/// and `0xB0A720` refuses with `big-party-count-exceeds-teams` when that count exceeds
++/// `props+0xC4` (0 for the Tower). With the empty `f4.1` stub f8 is 0, every solo player is a big
++/// party, and `setup:matchmaking` loops forever. Unset = the old empty stub.
++fn mm_tuning_configuration() -> Option<Vec<u8>> {
++    let spec = std::env::var("D1_MM_TUNING").ok().filter(|v| !v.trim().is_empty())?;
++    let mut inner = Vec::new();
++    let mut fields: Vec<(u32, &str)> = spec
++        .split(',')
++        .filter_map(|kv| kv.split_once('=').and_then(|(k, v)| Some((k.trim().parse().ok()?, v.trim()))))
++        .filter(|(k, _)| (1..=11).contains(k))
++        .collect();
++    fields.sort_by_key(|(k, _)| *k);
++    for (field, value) in fields {
++        if field >= 10 {
++            inner.push((field << 3 | 5) as u8); // fixed32
++            inner.extend_from_slice(&value.parse::<f32>().ok()?.to_le_bytes());
++        } else {
++            inner.push((field << 3) as u8); // varint
++            let mut v: u64 = value.parse().ok()?;
++            loop {
++                let byte = (v & 0x7F) as u8;
++                v >>= 7;
++                inner.push(if v == 0 { byte } else { byte | 0x80 });
++                if v == 0 {
++                    break;
++                }
++            }
++        }
++    }
++    // f4 body = { f4.1: tuning }. Lengths here are far below 128, so one length byte is enough.
++    let mut cfg = vec![0x0A, inner.len() as u8];
++    cfg.extend_from_slice(&inner);
++    Some(cfg)
++}
++
++/// `D1_UNLOCK_FLAGS=98,419,440,...` - the unlock-flag indices to grant (all at value 2) instead of
++/// the shipped ten. Why it exists: the ten include **308 and 3389**, and the Tower's requirement
++/// set (hash `0x6291ABC8`, read live 2026-10-10) is `NOT FLAG(3389)` and `NOT FLAG(308)` - with
++/// either set, selecting the Tower in the Director answers "ACTIVITY BANNED - This account is
++/// permanently banned from social spaces". Unset/empty = the shipped ten. The 503 built from a
++/// list carries the anchor account SOID (`0xD100000000000001`).
++fn unlock_flag_override() -> Option<Vec<u16>> {
++    let v = std::env::var("D1_UNLOCK_FLAGS").ok()?;
++    let ix: Vec<u16> = v.split(',').filter_map(|t| t.trim().parse().ok()).collect();
++    (!ix.is_empty()).then_some(ix)
++}
++
++/// [`shared_0x80801941_agrees`] with the investment-time slot zeroed in both bodies: the time is
++/// sampled per call, so two calls may differ by a second without disagreeing about anything else.
++fn served_bodies_agree(b503: &[u8], b205: &[u8]) -> Option<bool> {
++    let (mut a, mut b) = (b503.to_vec(), b205.to_vec());
++    if a.len() * 8 >= INVESTMENT_TIME_BIT_503 + 64 && b.len() * 8 >= INVESTMENT_TIME_BIT_205 + 64 {
++        for i in 0..64 {
++            set_bit(&mut a, INVESTMENT_TIME_BIT_503 + i, false);
++            set_bit(&mut b, INVESTMENT_TIME_BIT_205 + i, false);
++        }
++    }
++    shared_0x80801941_agrees(&a, &b)
++}
++
+ /// ⭐⭐⭐ **The 503 argument bitstream this responder actually sends.**
+ ///
+ /// The 503 arm and [`check_205_503_agree`] both call this, and that is the entire point. Before
+@@ -2319,7 +2471,17 @@ fn served_503_body() -> Vec<u8> {
+         return d1_bap::investment_503_fields(&fields);
+     }
+     // ⭐ THE DEFAULT: ten unlock flags at value 2, with the run's own account SOID spliced in.
+-    d1_bap::investment_503_unlocks_raw_for(env_soid("D1_ACCOUNT_SOID", 0xD100_0000_0000_0001))
++    // `D1_UNLOCK_FLAGS` replaces the ten with a caller-chosen list (see [`unlock_flag_override`]).
++    let mut body = match unlock_flag_override().and_then(|ix| d1_bap::unlock_flag_bodies(&ix)) {
++        Some((b503, _)) => b503,
++        None => d1_bap::investment_503_unlocks_raw_for(env_soid("D1_ACCOUNT_SOID", 0xD100_0000_0000_0001)),
++    };
++    if let Some(t) = investment_time() {
++        if !splice_investment_time(&mut body, INVESTMENT_TIME_BIT_503, t) {
++            warn!("      ⛔ 503: investment-time slot not where expected - clock left at 0");
++        }
++    }
++    body
+ }
+ 
+ /// The 205 response body this responder actually sends. Same contract as [`served_503_body`].
+@@ -2329,7 +2491,16 @@ fn served_205_body() -> Vec<u8> {
+         warn!("      205 RAW BODY override ({}B) - the ten-flag default is NOT in play", raw.len());
+         return raw;
+     }
+-    d1_bap::INVESTMENT_205_UNLOCKS_BODY.to_vec()
++    let mut body = match unlock_flag_override().and_then(|ix| d1_bap::unlock_flag_bodies(&ix)) {
++        Some((_, b205)) => b205,
++        None => d1_bap::INVESTMENT_205_UNLOCKS_BODY.to_vec(),
++    };
++    if let Some(t) = investment_time() {
++        if !splice_investment_time(&mut body, INVESTMENT_TIME_BIT_205, t) {
++            warn!("      ⛔ 205: investment-time slot not where expected - clock left at 0");
++        }
++    }
++    body
+ }
+ 
+ // ═══════════════════════════════════════════════════════════════════════════════════════════════
+@@ -2463,7 +2634,7 @@ fn run_controls() -> usize {
+           format!("[{} flags, missing {missing:?}]", flags.len()));
+     let b503 = served_503_body();
+     check("P0 205/503 agree on the shared 0x80801941",
+-          shared_0x80801941_agrees(&b503, &b205) == Some(true), String::new());
++          served_bodies_agree(&b503, &b205) == Some(true), String::new());
+ 
+     // ── ⭐⭐ P2. THE CONTROL AXIS, stated before the assertions:
+     //
+@@ -2572,8 +2743,22 @@ fn run_controls() -> usize {
+ }
+ 
+ fn check_205_503_agree() {
+-    let b503 = served_503_body();
+-    let b205 = served_205_body();
++    let mut b503 = served_503_body();
++    let mut b205 = served_205_body();
++    // The investment time is sampled per call; two calls can straddle a second. Compare the
++    // structs with the time slot zeroed in both, and report the time itself separately.
++    if b205.len() * 8 >= INVESTMENT_TIME_BIT_205 + 64 && b503.len() * 8 >= INVESTMENT_TIME_BIT_503 + 64 {
++        let t = (0..64).fold(0u64, |a, i| a << 1 | u64::from(bit_at(&b205, INVESTMENT_TIME_BIT_205 + i)));
++        if t == 0 {
++            warn!("  ⛔ investment time on the wire is 0 - the client's investment clock reads 1970");
++        } else {
++            info!("  ✅ investment time on the wire: {t} (Unix seconds)");
++        }
++        for i in 0..64 {
++            set_bit(&mut b205, INVESTMENT_TIME_BIT_205 + i, false);
++            set_bit(&mut b503, INVESTMENT_TIME_BIT_503 + i, false);
++        }
++    }
+     let (b503, b205) = (&b503[..], &b205[..]);
+ 
+     // ⭐⭐ WHAT THE OLD GUARD COULD NOT SAY: two byte-identical **empty** bodies agree perfectly.
+@@ -2850,6 +3035,10 @@ async fn main() -> Result<()> {
+                                     // task-8 bug happened, and a memcpy cannot drop a field.
+                                     let mut family4_span: Option<Vec<u8>> = None;
+                                     let mut family4_invalidated = false;
++                                    // ⭐ D1_SWAP_TRIGGER (see the block at the echo): the root each
++                                    // family was subscribed with, and how many deltas each has had.
++                                    let mut family_roots: std::collections::BTreeMap<u32, u64> = Default::default();
++                                    let mut swap_deltas: std::collections::BTreeMap<u32, u32> = Default::default();
+                                     // ⭐ THE STATE-1 RACE. `historicaldocs/design/subscription-race-verdict.md`:
+                                     // the client's manager tick sends 0x000C at 0x56A887 and
+                                     // UNCONDITIONALLY writes descriptor state 2 at 0x56A8A7; a later
+@@ -2867,6 +3056,87 @@ async fn main() -> Result<()> {
+                                     // once on the next inbound frame, by which point the client's tick
+                                     // has certainly stored state 2.
+                                     let mut resend_families: Vec<(u32, u64)> = Vec::new();
++                                    // The loadout swap (D1_SWAP_TRIGGER, see the comment at its first use): a macro so
++                                    // it can run both when a frame arrives and on the idle tick - waiting for the
++                                    // client's next keepalive cost about 5 s per equip (measured 2026-10-12).
++                                    macro_rules! push_swap { ($key:expr, $nonces:expr) => {{
++                                        use tokio::io::AsyncWriteExt;
++                                                                let trigger_file = std::env::var_os("D1_SWAP_TRIGGER").map(std::path::PathBuf::from);
++                                                                if let Some((path, text)) = trigger_file
++                                                                    .and_then(|p| std::fs::read_to_string(&p).ok().map(|t| (p, t)))
++                                                                {
++                                                                    let _ = std::fs::rename(&path, path.with_extension("done"));
++                                                                    let mut families: Vec<u32> = vec![0, 3, 4];
++                                                                    let mut family4_all = false;
++                                                                    for line in text.lines() {
++                                                                        let Some((k, v)) = line.split_once('=') else { continue };
++                                                                        if k.trim() == "FAMILIES" {
++                                                                            families = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
++                                                                        } else if k.trim() == "FAMILY4" {
++                                                                            // `FAMILY4=all`: send the item elements too (a NEW Guardian's
++                                                                            // items really are new); the default sends the profile only.
++                                                                            family4_all = v.trim() == "all";
++                                                                        } else {
++                                                                            #[allow(unused_unsafe)]
++                                                                            unsafe { std::env::set_var(k.trim(), v.trim()) };
++                                                                        }
++                                                                    }
++                                                                    let acct = env_soid("D1_ACCOUNT_SOID", 0xD100_0000_0000_0001);
++                                                                    let chr = env_soid("D1_CHARACTER_SOID", 0xD100_0000_0000_0101);
++                                                                    for class in families {
++                                                                        let body = match class {
++                                                                            d1_bap::QUEUEZ_FAMILY_ACCOUNT | d1_bap::QUEUEZ_FAMILY_CHARACTER =>
++                                                                                Some(build_family_body(class, acct, chr, "")),
++                                                                            _ => family_roots.get(&class).and_then(|r| build_roster_family_body(class, *r)),
++                                                                        };
++                                                                        let Some(mut body) = body else {
++                                                                            warn!("      ⛔ SWAP: family {class} has no body to send (not subscribed / no fixtures)");
++                                                                            continue;
++                                                                        };
++                                                                        // Family 4: only the PROFILE changes in a loadout swap. Re-sending
++                                                                        // the item elements makes the client announce every item as newly
++                                                                        // acquired (measured 2026-10-12: loot toasts after an equip).
++                                                                        if class == d1_bap::QUEUEZ_FAMILY_ACCOUNT && !family4_all {
++                                                                            if let Some(objs) = d1_bap::queuez_span_objects(&body) {
++                                                                                let keep: Vec<_> = objs.iter()
++                                                                                    .filter(|o| o.instance_type == d1_bap::PROFILE_INSTANCE_TYPE)
++                                                                                    .collect();
++                                                                                if let (Some(first), false) = (objs.first(), keep.is_empty()) {
++                                                                                    let mut slim = body[..first.payload.0 - 16].to_vec();
++                                                                                    slim[21..25].copy_from_slice(&(keep.len() as u32).to_be_bytes());
++                                                                                    for o in keep {
++                                                                                        slim.extend_from_slice(&body[o.payload.0 - 16..o.payload.1]);
++                                                                                    }
++                                                                                    body = slim;
++                                                                                }
++                                                                            }
++                                                                        }
++                                                                        let sent = swap_deltas.entry(class).or_insert(0);
++                                                                        let earlier = u32::from(class == d1_bap::QUEUEZ_FAMILY_ACCOUNT && family4_invalidated
++                                                                            && family4_invalidate_mode() != Family4Invalidate::Off);
++                                                                        let version = d1_bap::queuez_span_version(&body).unwrap_or(0) + 1 + *sent + earlier;
++                                                                        let Some(delta) = d1_bap::queuez_span_as_delta(&body, version) else {
++                                                                            warn!("      ⛔ SWAP: family {class} body could not be re-stamped as a delta");
++                                                                            continue;
++                                                                        };
++                                                                        match conv.push_with_sequence(d1_bap::TYPE_QUEUEZ_OBJECT, server_seq, &delta) {
++                                                                            Ok(push) => {
++                                                                                let sn = $nonces.peek(d1_bap::Direction::ServerToClient);
++                                                                                if let Ok(f) = d1_bap::seal_channel_frame($key, sn, &push) {
++                                                                                    $nonces.advance(d1_bap::Direction::ServerToClient);
++                                                                                    if sock.write_all(&f).await.is_ok() {
++                                                                                        warn!("      ⭐⭐ SWAP: FAMILY {class} DELTA seq {server_seq} (version {version}, {} objects, {}B)",
++                                                                                              d1_bap::queuez_span_object_count(&delta).unwrap_or(0), delta.len());
++                                                                                        server_seq += 1;
++                                                                                        *sent += 1;
++                                                                                    }
++                                                                                }
++                                                                            }
++                                                                            Err(e) => warn!("      [conv] ⛔ SWAP family {class} delta REFUSED by the push accept-set: {e}"),
++                                                                        }
++                                                                    }
++                                                                }
++                                    }} }
+                                     loop {
+                                         // ⭐ R2 NEEDS A CLOCK. `drain` can only synthesise a reply
+                                         // for an aged head when something calls it, and before this
+@@ -2877,6 +3147,11 @@ async fn main() -> Result<()> {
+                                         let read = tokio::time::timeout(tick, sock.read(&mut buf)).await;
+                                         match read {
+                                             Err(_elapsed) => {
++                                                if conn_index == 0 && conv.is_idle() {
++                                                    if let Some((key, nonces)) = chan.as_mut() {
++                                                        push_swap!(key, nonces);
++                                                    }
++                                                }
+                                                 if fifo && !conv.is_idle() {
+                                                     if let Some((key, nonces)) = chan.as_mut() {
+                                                         let out = drain_replies(&mut sock, key, nonces, &mut conv).await;
+@@ -3247,6 +3522,7 @@ async fn main() -> Result<()> {
+                                                                         // So this is only ARMED here; it is written after the
+                                                                         // ACK goes out.
+                                                                         answer_family = Some((class, root, i.sequence));
++                                                                        family_roots.insert(class, root);
+                                                                         // ⛔ RE-SEND DISABLED, 2026-08-08 - it was my own regression.
+                                                                         // It was added to beat the state-1 race, but the answer is
+                                                                         // a BASELINE (flags 0x01) and a second baseline on a family
+@@ -3306,6 +3582,21 @@ async fn main() -> Result<()> {
+                                                                     } else { 0 };
+                                                                     warn!("      INVESTMENT message id {id} ({} body bytes)",
+                                                                           plain.len().saturating_sub(6));
++                                                                    // 701 / 702 are the client's own state, uploaded every so
++                                                                    // often: 701 = the account's block (0x80801716, at +0x80 of
++                                                                    // the account object), 702 = the character's (0x8080193C, at
++                                                                    // +0x2C40 of the profile). `D1_CLIENT_STATE_DIR` keeps the
++                                                                    // latest of each so the next login can be served what the
++                                                                    // client last knew (announcements seen, settings).
++                                                                    if id == 701 || id == 702 {
++                                                                        if let Ok(dir) = std::env::var("D1_CLIENT_STATE_DIR") {
++                                                                            let _ = std::fs::create_dir_all(&dir);
++                                                                            let tmp = format!("{dir}/{id}.tmp");
++                                                                            if std::fs::write(&tmp, &plain[6..]).is_ok() {
++                                                                                let _ = std::fs::rename(&tmp, format!("{dir}/{id}.bin"));
++                                                                            }
++                                                                        }
++                                                                    }
+                                                                     // `D1_INV_STATUS` drives the decode-skip probe.
+                                                                     let st: u16 = std::env::var("D1_INV_STATUS").ok()
+                                                                         .and_then(|v| v.parse().ok()).unwrap_or(200);
+@@ -3438,6 +3729,41 @@ async fn main() -> Result<()> {
+                                                                                body ({}B): {}", b.len(),
+                                                                               b.iter().map(|x| format!("{x:02x}")).collect::<String>());
+                                                                         Some(b)
++                                                                    } else if id == 403 {
++                                                                        // 403 `inventory_equip_item` (request 0x80801942 = the
++                                                                        // item SOID). Its response 0x80801834 is one field of
++                                                                        // the SAME 0x80801796 {u4, u32} composite as
++                                                                        // 504/701/702, so 701's body is the right shape. The
++                                                                        // generic 2-byte answer made the client drop BAP the
++                                                                        // first time a player equipped something (run
++                                                                        // 20261011-000148-WIN-HUNTER).
++                                                                        let b = d1_bap::investment_701_response_body();
++                                                                        // The request (bit-packed item SOID) for whoever owns the
++                                                                        // inventory state: tools\equip_service.py reads this line,
++                                                                        // swaps the item in and answers through D1_SWAP_TRIGGER.
++                                                                        // `D1_EQUIP_READY_DIR`: that tool keeps the finished objects for
++                                                                        // every item not worn in <dir>\<soid:016x>.txt (swap lines). If
++                                                                        // this item has one, it becomes the swap file NOW and the swap
++                                                                        // block further down pushes it in this same frame - no build, no
++                                                                        // polling (" READY" tells the tool the push is already done).
++                                                                        let mut ready = "";
++                                                                        if let (Some(dir), Some(trigger), Some(b)) = (
++                                                                            std::env::var_os("D1_EQUIP_READY_DIR"),
++                                                                            std::env::var_os("D1_SWAP_TRIGGER"),
++                                                                            plain.get(8..16),
++                                                                        ) {
++                                                                            let soid = u64::from_be_bytes(b.try_into().unwrap_or([0; 8]));
++                                                                            let prepared = std::path::PathBuf::from(dir).join(format!("{soid:016x}.txt"));
++                                                                            if std::fs::copy(&prepared, &trigger).is_ok() {
++                                                                                ready = " READY";
++                                                                            }
++                                                                        }
++                                                                        warn!("      EQUIP REQUEST 403 body {}{ready}",
++                                                                              plain.get(8..).unwrap_or(&[]).iter().map(|x| format!("{x:02x}")).collect::<String>());
++                                                                        warn!("      -> native-oracle 403 inventory_equip_item response body ({}B): {}",
++                                                                              b.len(),
++                                                                              b.iter().map(|x| format!("{x:02x}")).collect::<String>());
++                                                                        Some(b)
+                                                                     } else if id == 701 {
+                                                                         // 701's response schema 0x8080189B is the SAME
+                                                                         // one-composite shape as 504's, so the client's own
+@@ -3950,6 +4276,10 @@ async fn main() -> Result<()> {
+                                                                                 d1_bap::matchmaking::MM_KIND_MATCHMAKING_CONFIGURATION, 0)
+                                                                         }
+                                                                     };
++                                                                    let mut rsp = rsp;
++                                                                    if let Some(cfg) = mm_tuning_configuration() {
++                                                                        rsp.configuration = Some(cfg);
++                                                                    }
+                                                                     let b = rsp.encode();
+                                                                     warn!("      -> msg 43 matchmaking_core_response: kind={:?} nonce={:?} \
+                                                                            f4 present={} ({}B body: {})",
+@@ -4267,6 +4597,19 @@ async fn main() -> Result<()> {
+                                                             // block so `family4_span` can only have been set on an
+                                                             // EARLIER frame - the client has demonstrably processed the
+                                                             // baseline by then, i.e. the descriptor is at state 3.
++                                                            // ⭐ `D1_SWAP_TRIGGER=<file>` - a mid-session loadout change, as
++                                                            // the real server sends after an equip or a scripted grant
++                                                            // (the mission's rifle). When the file appears it is read as
++                                                            // `NAME=value` lines that REPLACE this process's content
++                                                            // variables (D1_CHARACTER_FILE, D1_PROFILE_FILE, D1_INVENTORY,
++                                                            // D1_ROSTER_DIR; `FAMILIES=0,3,4` narrows the set), the family
++                                                            // bodies are rebuilt by the same builders as the baseline, and
++                                                            // each goes out as a DELTA (version + 1, never a second
++                                                            // baseline - see d1_bap::queuez_span_as_delta).
++                                                            if conn_index == 0 {
++                                                                push_swap!(key, nonces);
++                                                            }
++
+                                                             let f4mode = family4_invalidate_mode();
+                                                             if f4mode != Family4Invalidate::Off
+                                                                 && conn_index == 0
+@@ -4726,7 +5069,7 @@ mod tests {
+         assert_eq!(b503.len(), 70, "the served 503 must be the ten-flag body");
+         assert_eq!(b205.len(), 50, "the served 205 must be the ten-flag body");
+         assert_eq!(
+-            shared_0x80801941_agrees(&b503, &b205),
++            served_bodies_agree(&b503, &b205),
+             Some(true),
+             "the two SERVED bodies must agree over the shared 0x80801941 - 205 lands last, and \
+              more than once"
+diff --git a/design/activity-lifetime-state.md b/design/activity-lifetime-state.md
+index 3452a32..b03710d 100644
+--- a/design/activity-lifetime-state.md
++++ b/design/activity-lifetime-state.md
+@@ -1,5 +1,17 @@
+ # The activity-lifetime-state record - the wall behind tasks 9/10 and the spawn gate
+ 
++> # ✅ 2026-10-10 (Windows, Tower): THE `[U]` PROMOTION GATE IS SETTLED - served phase lands
++>
++> A wire element IS dispatched, but only once the post-pass runs, and the post-pass is held by
++> `FUN_002D0B70` (called @0x2D062A): it returns 0 while any replicated sensor slot still has
++> `slot+0x15` (awaiting initial state) set and is local-owned or unowned (`owner == local` or
++> `owner > 0x7F`, @0x2D0CBC/0x2D0CC7). A lone phase entry decodes, marks its slot dirty
++> (`+0x66`), and waits forever. Fix: the same udt-5 frame carries an initial-state entry for every
++> such slot with `fresh=1, presence=0` (default-init, empty change mask; `FUN_002C9050` reads the
++> bit @0x2C91BA). That is `SensorPhaseUpdate.init` + AH `D1_AH_SENSOR_INIT=<manifest>`. Tower:
++> 99 slots, names stable across boots. Measured: `record+0x1AC` 0xFF → 03 through `FUN_0011DE30`,
++> with no hook or poke (run `20261010-165533-WIN-SENSORINIT2`).
++
+ > # ✅✅ SERVED, 2026-08-11 - THE PHASE IS A WIRE FIELD, DELIVERED BY AH **udt 5 `sensor_auth_update`**
+ >
+ > **This supersedes the udt-7 conclusion in the retraction banner below AND §4d.** An

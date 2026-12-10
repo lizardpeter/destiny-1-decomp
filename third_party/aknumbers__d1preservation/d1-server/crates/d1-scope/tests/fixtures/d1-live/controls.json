@@ -1,0 +1,28 @@
+{
+  "lines": [
+    {
+      "name": "debugreg-offset",
+      "pass": true,
+      "axis": "offsetof(struct user, u_debugreg) is measured, not transcribed; the words on either side of the array must be REJECTED",
+      "detail": "u_debugreg[0] at 0x350 - POKEUSER rejects 0x348; accepts DR0..DR3 at 0x350..=0x368; rejects the DR4/DR5 hole at 0x370,0x378; accepts DR6,DR7 at 0x380,0x388; rejects 0x390"
+    },
+    {
+      "name": "catches-the-writer",
+      "pass": true,
+      "axis": "a write watchpoint catches the EXACT instruction that wrote the chosen address (the child reports its own store address from inline asm; RIP must be store + insn_len)",
+      "detail": "child pid 1907939 store 0x55d4fb32142e `mov [rdi],rsi` (confidence longest of several memory-writing decodes - confirm with d1-eboot disasm), trap RIP 0x55d4fb321431 == store+3 ✓, 1 thread(s) armed, hit in 0 ms"
+    },
+    {
+      "name": "address-specific",
+      "pass": true,
+      "axis": "the watchpoint is about the ADDRESS, not 'traps always fire': a decoy 16 bytes away must stay silent while the same, still-running child trips the real target",
+      "detail": "decoy 0x557041dc1010: 0 hits in 0.50s with 1 thread(s) armed; target 0x557041dc1000 (16 bytes away, same child, immediately after): 1 hit in 0 ms"
+    },
+    {
+      "name": "disarm-is-load-bearing",
+      "pass": true,
+      "axis": "Watcher's disarm path really removes the breakpoint - inverted by a helper that arms and abandons the target, which is what tells us whether disarming matters at all",
+      "detail": "⛔ SAFETY FINDING [C]: a tracer that exits while DR0 is armed KILLS its target - child 1907941 was killed by signal 5 (status 0x85). Our disarm path is therefore load-bearing, and it works: child 1907960 took a real hit, then survived `Watcher::drop`. ⇒ NEVER `SIGKILL` `d1-live watch` against shadPS4; Ctrl-C, SIGTERM and --max-seconds are all safe."
+    }
+  ]
+}
