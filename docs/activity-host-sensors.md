@@ -224,6 +224,31 @@ their captures (`d1-live-captures-2026-11-05.md`, `ps4-56578-public-instances-20
 Our own finding on zone switches ([findings-log.md](findings-log.md), "moving between zones") agrees with their
 reading of the region records: the mission host copies what the client reports in message 21.
 
+## In the backend (`backend/src/sensor.rs`)
+
+Built, unit-tested, **not yet run against the game**:
+
+- The message 5 encoder, written from our own pseudocode of `0x2A1C40` and the walker `0x2D0CD0`
+  (layout in the module's doc). Row images go through the same descriptor codec as investment
+  messages (`invest.rs`): `0x2C9AE0` reads a present bit, then `0x2C8340` → `0x101EB30`, the
+  reader the investment codec mirrors. No authority block is sent: a row whose owner (+0x60) is
+  still the client's initial `0xFFFFFFFF` accepts entries (`> 0x7F`).
+- The row table: the full list (`init = 1`) once a second until the client's first sense frame
+  shows its world is set up, then deltas and 3 s heartbeats, stamps at 10 Hz.
+- The world's declared rows come from the world tables (bundles per slice set and the activity's
+  bundle). For A Guardian Rises at slice set 113 the derivation gives exactly the client's own
+  24-row list (test `prologue_rows_match_the_client`). The tables are D1 Reimagined's generated
+  ones, read at run time from `third_party/` (or `data/worlds` beside the exe in the packaged
+  build); generating them ourselves from the packages is still to do.
+- Only the lifetime row (kind 16, `0x808008A3`) is written so far. Rows of other kinds are held
+  back until their layout and defaults are established: a wrong tag would make the client misread
+  every entry after it in the frame. They stay pending, so completion can't happen yet.
+- Lifetime: pregame (1) at the join, active (3) when the client sends a sense frame with entries
+  after its first one. That readiness rule is a stand-in, the same one D1 Reimagined uses; the
+  live host copied the player bundle's sense into its auth about 0.6 s after the first senses.
+- World generation (+0x1D) is sent as 0, as read from the client by D1 Reimagined; our runtime
+  has not read it yet. A wrong value makes the client ignore every frame (log: no first sense).
+
 ## Plan for `backend/src/ah.rs`
 
 1. **Row table**: the world's declared rows, keyed by client reference. Send the full list (`init = 1`)

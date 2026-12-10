@@ -654,6 +654,8 @@ pub struct Host {
     instance: u64,
     connection: u64,
     push: Option<Push>,
+    /// The world's sensor rows (message 5), from the join on.
+    rows: Option<crate::sensor::RowTable>,
 }
 
 impl Default for Host {
@@ -667,6 +669,7 @@ impl Default for Host {
             instance: 0,
             connection: NEXT_CONNECTION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             push: None,
+            rows: None,
         }
     }
 }
@@ -701,6 +704,40 @@ impl Host {
         let mut w = BitWriter::default();
         invest::encode(&mut w, TYPE_SYNC_TOKEN, &Value::Struct(vec![Some(Value::Int(self.sync_token))]));
         vec![(HOST_SYNC_TOKEN, w.finish())]
+    }
+
+    /// The sensor rows' frame due now, if any (called every sensor::TICK).
+    pub fn sensor_tick(&mut self) -> Vec<(u32, Vec<u8>)> {
+        match self.rows.as_mut().and_then(|t| t.tick(std::time::Instant::now())) {
+            Some(f) => vec![(crate::sensor::HOST_SENSOR_AUTH_UPDATE, f)],
+            None => Vec::new(),
+        }
+    }
+
+    /// The row table for the activity's start: every row its world declares at the start slice
+    /// set, the lifetime at pregame. Until the script runtime drives them, the only row written
+    /// is the lifetime (docs/activity-host-sensors.md).
+    fn start_rows(&mut self) {
+        let Some((index, _)) = self.activity else { return };
+        let Some(t) = crate::sensor::world_tables() else { return };
+        let Some((world, start, group)) = t.activity(index) else {
+            warn!("activity host: activity {index} is not in the world tables; no sensor rows");
+            return;
+        };
+        let declared = t.rows(world, start, group);
+        // world generation: +0x1D of the client's world, from its clock object (+0x5010); 0 for
+        // the first world (D1 Reimagined's client reads), not yet read from our runtime
+        let mut table = crate::sensor::RowTable::new(0, &declared);
+        info!(
+            "activity host: sensor rows for {world} slice set {start}: {} declared, {} written, {} held (no established layout)",
+            declared.len(),
+            table.sent_rows(),
+            table.held().len()
+        );
+        if !table.set_lifetime(crate::sensor::lifetime::PREGAME) {
+            warn!("activity host: {world} has no lifetime row in group {group:#010x}");
+        }
+        self.rows = Some(table);
     }
 
     /// Host startup request (activity host manager request kind 3), after the kind byte:
@@ -763,6 +800,9 @@ impl Host {
                 let identity = join_identity(m.data);
                 info!("activity host: join request {}", invest::show(&identity));
                 self.joined = true;
+                if self.rows.is_none() {
+                    self.start_rows();
+                }
                 let player = match &identity {
                     Value::Struct(f) => f.get(2).cloned().flatten().map(|id| Player {
                         identity: id,
@@ -857,6 +897,15 @@ impl Host {
                 .chain(world_globals())
                 .chain(claim_abandoned())
                 .collect()
+            }
+            crate::sensor::CLIENT_SENSOR_SENSE_UPDATE => {
+                if let Some(t) = self.rows.as_mut() {
+                    if t.on_sense(m.data) {
+                        // stand-in for the scripts' all_players_are_ready(): go live
+                        t.set_lifetime(crate::sensor::lifetime::ACTIVE);
+                    }
+                }
+                Vec::new()
             }
             CLIENT_AUTHORITATIVE_DATA_UPDATE => {
                 let mut all = instances().lock().unwrap();

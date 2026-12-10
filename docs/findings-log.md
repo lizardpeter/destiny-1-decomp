@@ -1995,6 +1995,19 @@ which copies we hold: [related-projects.md](related-projects.md).
 - Not yet verified in d1-native. Next: the row table in backend/src/ah.rs, lifetime and cinematic
   rows for the prologue's revive.
 
+## 2026-12-09: message 5 in the backend (lifetime only), from our own pseudocode
+
+- Read the message 5 path in our analysis: frame header in `0x2A1C40` (u8 gen, authority bit with
+  65 bits + object, u32 stamp), walker `0x2D0CD0` (init bit; per entry present bit, 55-bit name,
+  u32 bit length of the rest, A: fresh bit + image, B: has_b, flag, fresh, image, u32 revision).
+  Row images: present bit, then `0x2C8340` -> `0x101EB30`, the descriptor reader the investment
+  codec already mirrors. Bit helpers `0x73430` (1 bit), `0x72C70` (n bits), `0x732B0` (skip n
+  bits) are MSB-first; `0x732A0` only returns the bit position.
+- Sense writer `0x2D0640`: initial bit (`!+0x62B`), u8 gen (`+0x618`), reserved bit, entries with
+  B images delta-encoded against the last sent (`0x2C9D20`, change test `0x2C9E20`).
+- `backend/src/sensor.rs` sends the prologue's rows (lifetime pregame -> active); the derived row
+  list matches the client's own 24-row list for slice set 113. Not yet run with the game.
+
 ## 2026-12-10: the activity host against the live host (start regions, region records)
 
 Compared `backend/src/ah.rs` with what D1 Reimagined's notes report from live-server captures. The full table of

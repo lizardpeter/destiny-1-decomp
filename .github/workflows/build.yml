@@ -6,11 +6,11 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [native/**, backend/**, src/**, include/**, enhanced/**, records/import_names.tsv, analysis/ps4-0133/investment/**, analysis/ps4-0133/activities/activities.tsv, analysis/bungie-manifest/items.tsv,
-            .github/workflows/build.yml]
+    paths: [native/**, backend/**, third_party/p3n1cillin__d1reimagined-source/ps4/fixtures/56578/worlds/**, src/**, include/**, enhanced/**, records/import_names.tsv, analysis/ps4-0133/investment/**, analysis/ps4-0133/activities/activities.tsv, analysis/bungie-manifest/items.tsv,
+            analysis/research/bungie-accounts/d1-Dattowatto.tar.xz, .github/workflows/build.yml]
   pull_request:
-    paths: [native/**, backend/**, src/**, include/**, enhanced/**, records/import_names.tsv, analysis/ps4-0133/investment/**, analysis/ps4-0133/activities/activities.tsv, analysis/bungie-manifest/items.tsv,
-            .github/workflows/build.yml]
+    paths: [native/**, backend/**, third_party/p3n1cillin__d1reimagined-source/ps4/fixtures/56578/worlds/**, src/**, include/**, enhanced/**, records/import_names.tsv, analysis/ps4-0133/investment/**, analysis/ps4-0133/activities/activities.tsv, analysis/bungie-manifest/items.tsv,
+            analysis/research/bungie-accounts/d1-Dattowatto.tar.xz, .github/workflows/build.yml]
 
 concurrency:
   group: build-${{ github.ref }}
@@ -61,9 +61,12 @@ jobs:
           RUSTFLAGS: -C target-feature=+crt-static
         run: cargo build --release --target x86_64-pc-windows-gnullvm --manifest-path backend/Cargo.toml
       - name: Package
+        shell: bash
         run: |
           mkdir -p dist
           cp build/win/d1-native.exe backend/target/x86_64-pc-windows-gnullvm/release/d1-backend.exe dist/
+          mkdir -p dist/data/worlds
+          cp third_party/p3n1cillin__d1reimagined-source/ps4/fixtures/56578/worlds/{activities,slice-sets,bundles}.tsv dist/data/worlds/
           sha256sum dist/*.exe | tee dist/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:

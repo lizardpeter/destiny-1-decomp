@@ -17,6 +17,7 @@ mod npwebapi;
 mod pb;
 mod progression;
 mod psn;
+mod sensor;
 mod signon;
 
 use axum::{extract::Request, http::StatusCode, response::IntoResponse, routing::any, Router};
