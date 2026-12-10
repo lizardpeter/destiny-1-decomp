@@ -611,7 +611,12 @@ using LifetimeFn = D1_SYSV bool (*)(int32_t*);
 static LifetimeFn g_lifetime_orig = nullptr;
 static int32_t g_force_lifetime = -1;
 static D1_SYSV bool lifetime_hook(int32_t* out) {
-    if (g_lifetime_orig(out)) return true;
+    if (g_lifetime_orig(out)) {
+        // the activity host's lifetime row (sensor kind 16) reached the client
+        static std::atomic<int32_t> last{INT32_MIN};
+        if (last.exchange(*out) != *out) log("hooks: activity lifetime state %d (from the activity host)", *out);
+        return true;
+    }
     static bool logged = false;
     if (!logged) { logged = true; log("hooks: activity lifetime state unset; reporting %d", g_force_lifetime); }
     *out = g_force_lifetime;

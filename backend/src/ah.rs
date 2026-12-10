@@ -477,6 +477,8 @@ pub struct Host {
     push: Option<Push>,
     /// The world's sensor rows (message 5), from the join on.
     rows: Option<crate::sensor::RowTable>,
+    /// The joining client's 8-byte machine id (join request identity).
+    machine: Option<Value>,
 }
 
 impl Default for Host {
@@ -491,6 +493,7 @@ impl Default for Host {
             connection: NEXT_CONNECTION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             push: None,
             rows: None,
+            machine: None,
         }
     }
 }
@@ -548,16 +551,21 @@ impl Host {
         let declared = t.rows(world, start, group);
         // world generation: +0x1D of the client's world, from its clock object (+0x5010); 0 for
         // the first world (D1 Reimagined's client reads), not yet read from our runtime
-        let mut table = crate::sensor::RowTable::new(0, &declared);
-        info!(
-            "activity host: sensor rows for {world} slice set {start}: {} declared, {} written, {} held (no established layout)",
-            declared.len(),
-            table.sent_rows(),
-            table.held().len()
-        );
+        let mut table = crate::sensor::RowTable::new(0, &declared, group);
+        if let (Some(machine), Some(bubbles)) = (self.machine.clone(), t.bubbles(world)) {
+            table.grant(machine, bubbles);
+        } else {
+            warn!("activity host: no machine id or bubble count for the authority grant; the client will not apply rows");
+        }
         if !table.set_lifetime(crate::sensor::lifetime::PREGAME) {
             warn!("activity host: {world} has no lifetime row in group {group:#010x}");
         }
+        info!(
+            "activity host: sensor rows for {world} slice set {start}: {} declared, {} written, {} at their default (no established layout)",
+            declared.len(),
+            table.written_rows(),
+            table.held().len()
+        );
         self.rows = Some(table);
     }
 
@@ -616,12 +624,18 @@ impl Host {
 
     /// Handle one client message; returns host messages to send back (type, data).
     pub fn on_client(&mut self, m: &ClientMessage) -> Vec<(u32, Vec<u8>)> {
+        if std::env::var_os("D1B_LOG_AH").is_some() {
+            info!("activity host: client message {} ({} bytes): {}", m.ty, m.data.len(), crate::pb::hex(&m.data[..m.data.len().min(48)]));
+        }
         match m.ty {
             CLIENT_JOIN_REQUEST => {
                 let identity = join_identity(m.data);
                 info!("activity host: join request {}", invest::show(&identity));
                 self.joined = true;
                 if self.rows.is_none() {
+                    if let Value::Struct(f) = &identity {
+                        self.machine = f.get(2).cloned().flatten().as_ref().and_then(machine_of);
+                    }
                     self.start_rows();
                 }
                 let player = match &identity {

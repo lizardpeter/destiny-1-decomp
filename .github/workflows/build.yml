@@ -64,7 +64,7 @@ jobs:
           mkdir -p dist
           cp build/win/d1-native.exe backend/target/x86_64-pc-windows-gnullvm/release/d1-backend.exe dist/
           mkdir -p dist/data/worlds
-          cp third_party/p3n1cillin__d1reimagined-source/ps4/fixtures/56578/worlds/{activities,slice-sets,bundles}.tsv dist/data/worlds/
+          cp third_party/p3n1cillin__d1reimagined-source/ps4/fixtures/56578/worlds/{activities,slice-sets,bundles,worlds}.tsv dist/data/worlds/
           sha256sum dist/*.exe | tee dist/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
