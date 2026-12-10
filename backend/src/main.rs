@@ -7,7 +7,9 @@
 
 mod account;
 mod ah;
+mod appearance;
 mod bap;
+mod bungie;
 mod content;
 mod gear;
 mod invest;
@@ -47,8 +49,67 @@ struct Args {
     #[arg(long, env = "D1B_PACKAGES_DIR")]
     packages_dir: Option<std::path::PathBuf>,
     /// Where the account (characters) is saved. Without it nothing is kept between runs.
-    #[arg(long, env = "D1B_DATA_DIR")]
+    #[arg(long, env = "D1B_DATA_DIR", global = true)]
     data_dir: Option<std::path::PathBuf>,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+/// Account commands: they change the stored account in --data-dir and exit. Run them while the
+/// server is stopped (a running server keeps its own copy and writes it back).
+#[derive(clap::Subcommand, Debug, Clone)]
+enum Command {
+    /// Replace a player's account with one from Bungie.net's Destiny 1 API: a membership folder of
+    /// saved responses (summary.json, character-<id>/inventory.json and progression.json).
+    ImportBungie {
+        dir: std::path::PathBuf,
+        /// PSN online id of the player to give it to (default: the first player).
+        #[arg(long, default_value = "")]
+        player: String,
+    },
+    /// Add a new character without the creation screens (headless tests): the first of every
+    /// appearance option of its race and gender. Race, gender and class are the client's values
+    /// (race 0 Human, 1 Awoken, 2 Exo; gender 0 male, 1 female; class 0 Titan, 1 Hunter, 2 Warlock).
+    NewCharacter {
+        #[arg(long)]
+        race: i64,
+        #[arg(long)]
+        gender: i64,
+        #[arg(long)]
+        class: i64,
+        #[arg(long, default_value = "")]
+        player: String,
+    },
+}
+
+fn run(command: Command) -> Result<(), String> {
+    match command {
+        Command::ImportBungie { dir, player } => {
+            let (a, notes) = bungie::import(&dir)?;
+            for c in &a.characters {
+                println!("character {}: {} items, {} records", c.id, c.items.len(), c.records.len());
+            }
+            for n in notes {
+                println!("note: {n}");
+            }
+            account::replace(&player, a);
+        }
+        Command::NewCharacter { race, gender, class, player } => {
+            let (rh, gh, ch) = appearance::hashes_of(race, gender, class).ok_or("no such race, gender or class")?;
+            let look = appearance::first_look(race, gender).ok_or("no appearance options")?;
+            let request = appearance::creation_request(rh, gh, ch, &look)?;
+            let mut w = invest::BitWriter::default();
+            invest::encode(&mut w, invest::TYPE_CREATE_REQUEST, &request);
+            let creation: String = w.finish().iter().map(|x| format!("{x:02x}")).collect();
+            let id = account::as_player(&player, || {
+                let id = invest::new_character(creation);
+                account::with(|a| a.client_state.get_or_insert_with(invest::seen_everything_state).clone());
+                id
+            });
+            println!("character {id}");
+        }
+    }
+    Ok(())
 }
 
 /// State shared by all handlers.
@@ -70,6 +131,17 @@ async fn main() {
         .init();
     let args = Args::parse();
     account::init(args.data_dir.clone());
+    if let Some(command) = args.command.clone() {
+        if args.data_dir.is_none() {
+            eprintln!("--data-dir is needed: the account is stored there");
+            std::process::exit(2);
+        }
+        if let Err(e) = run(command) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     npwebapi::init(args.data_dir.clone());
 
     let st: Shared = Arc::new(Config {

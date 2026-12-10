@@ -553,6 +553,12 @@ async fn session(sock: TcpStream, role: Role) -> std::io::Result<()> {
                     send(&mut sock, &mut chan, &notification(MSG_QUEUEZ_UPDATE_NOTIFICATION, notify_seq, &n)).await?;
                     info!("bap: client state {:#x} changed; pushed profile ({} bytes)", req.id, n.len());
                 }
+                if req.id == 0x1f8 {
+                    let n = invest::queuez_update(&[invest::profile_baseline(), invest::peer_baseline()]);
+                    notify_seq += 1;
+                    send(&mut sock, &mut chan, &notification(MSG_QUEUEZ_UPDATE_NOTIFICATION, notify_seq, &n)).await?;
+                    info!("bap: character chosen; pushed profile and peer view ({} bytes)", n.len());
+                }
                 if req.id == 0x1f5 {
                     let n = invest::queuez_update(&[invest::account_baseline(), invest::profile_baseline()]);
                     notify_seq += 1;

@@ -104,6 +104,14 @@ pub fn by_hash(hash: u32) -> Option<&'static Item> {
     m.get(&hash).map(|&i| &items()[i])
 }
 
+/// The row of a stat hash in the stat table (investment root +0x448: 16-byte rows {u32 hash, ...};
+/// row 0 is Light, which is definitions globals +0x140).
+pub fn stat_index(hash: u32) -> Option<i64> {
+    let b = crate::progression::tag(0x448);
+    let (n, s) = crate::progression::tag_array(b, 8);
+    (0..n.max(0) as usize).position(|i| crate::progression::u32_at(b, s + 16 * i) == hash).map(|i| i as i64)
+}
+
 /// The subclass a new character of a class starts with: Striker, Gunslinger, Voidwalker (by
 /// class value 0, 1, 2). The item data cannot single them out (the Taken King subclasses also
 /// require only the class flag; the second subclasses add flag 2480), so they are named here:
@@ -124,7 +132,7 @@ fn equipped(items: &[crate::account::Item]) -> impl Iterator<Item = (&crate::acc
 
 /// A loadout value (0x80801855) with the character's equipped items, in equipment slot order;
 /// each entry names its inventory item by instance id (item_values).
-pub fn loadout_value(items: &[crate::account::Item]) -> Value {
+pub fn loadout_value(items: &[crate::account::Item], level: i64, stats: &[(u32, i32)]) -> Value {
     use Value::*;
     // entry p is equipment slot p (EQUIPMENT_SLOTS): the player configuration (0x912240)
     // reads the subclass, weapons, ... at fixed entries
@@ -158,13 +166,25 @@ pub fn loadout_value(items: &[crate::account::Item]) -> Value {
         })
         .collect();
     let mut m = vec![None; 16];
+    // member 0 (i32): the character's level, as the character screen's list shows it (checked
+    // on screen with a distinct value)
+    m[0] = Some(Int(level));
     m[6] = Some(Array(entries));
+    // member 12 (+0x808, 0x80804703: 16 x {i8 stat index, i32 value}, -1 = unused): the
+    // character's own stats (Light, defense, armor, ...), by their row in the stat table
+    let mut list: Vec<Option<Value>> = stats
+        .iter()
+        .filter_map(|&(hash, value)| stat_index(hash).map(|i| Some(Struct(vec![Some(Int(i)), Some(Int(value as i64))]))))
+        .take(16)
+        .collect();
+    list.resize(16, Some(Struct(vec![Some(Int(-1)), Some(Int(0))])));
+    m[12] = Some(Array(list));
     // members 13-15 (0x80804703 at +0x888 / +0x908 / +0x988: 16 x {i8 stat index, i32 value},
     // -1 = unused): the primary, special and heavy weapon's stats. The character data keeps
     // them at +0x14E0 / +0x1560 / +0x15E0 (loadout + 0xC58, like the perk lists, members 9-11
     // -> +0x1400) and the player configuration (0x910C60) turns them into the weapon's
     // numbers (magazine, reserve ammo, ...). Traced with D1_TRACE_GEAR: the weapon configs'
-    // stat slots carry these values. Member 12 (+0x808) is another list, left empty.
+    // stat slots carry these values.
     for (member, code) in [(13usize, 2u8), (14, 3), (15, 4)] {
         let stats = equipped(items).map(|(_, row)| row).find(|it| it.slot == Some(code)).map(|it| it.stats.clone()).unwrap_or_default();
         let mut list: Vec<Option<Value>> = stats
@@ -199,41 +219,22 @@ pub fn item_values(character: i64, items: &[crate::account::Item]) -> Vec<(i64, 
             m[1] = Some(Struct(vec![Some(Int(character)), Some(Int(LOCATION_CHARACTER))]));
             m[2] = Some(Struct(vec![Some(Int(inst.quantity as i64)), Some(Int(0)), Some(Int(0))]));
             m[3] = Some(Int(row.index));
-            // member 5 (@0x38, 0x80801846) instance data, member 0 the primary stat
-            // 0x8080176B {i32 stat index, i32 value, i32 max, i16} (research: the character's
-            // Light is the average of the equipped items' primary stats; attack is stat 11 on
-            // weapons, defense stat 1 on armour: the definition's first stat, valued 0 there)
-            if let (Some(stat), Some(value)) = (primary_stat(row), inst.primary) {
-                let v = value as i64;
-                m[5] = Some(Struct(vec![Some(Struct(vec![Some(Int(stat)), Some(Int(v)), Some(Int(v))]))]));
+            // member 5 (@0x38, 0x80801846) instance data, member 0 (0x8080176B) the item's own
+            // progression record (scope 2): 0027a080 walks these records for each inventory row.
+            // The rest (talent grid index @+0x20, node bytes @+0x22, roll bytes @+0x46, from
+            // which 0026fa00 / 00286ce0 compute the item's stats) is not built yet
+            // (docs/backend-accounts.md, "Not known yet").
+            if let Some(r) = inst.record {
+                m[5] = Some(Struct(vec![Some(Struct(vec![Some(Int(r.total as i64)), Some(Int(r.accumulator_a as i64)),
+                                                         Some(Int(r.accumulator_b as i64)), Some(Int(r.progression as i64))]))]));
             }
             (inst.id, Struct(m))
         })
         .collect()
 }
 
-/// The stat an item's primary value is for: the definition's first stat, for weapons and armour.
-fn primary_stat(it: &Item) -> Option<i64> {
-    match it.slot? {
-        2..=4 | 7..=11 | 14 | 36 => Some(match it.stats.first() {
-            Some([k, _]) => *k,
-            None if (2..=4).contains(&it.slot?) => 11,
-            None => 1,
-        }),
-        _ => None,
-    }
-}
-
-/// The character's Light as the game computes it (0x265C50: the average of the equipped items'
-/// primary stats; 0 with none).
-pub fn light(items: &[crate::account::Item]) -> i64 {
-    let values: Vec<i64> = equipped(items).filter(|(_, row)| primary_stat(row).is_some()).filter_map(|(i, _)| i.primary).map(i64::from).collect();
-    if values.is_empty() {
-        0
-    } else {
-        values.iter().sum::<i64>() / values.len() as i64
-    }
-}
+/// Light's hash (stat table row 0).
+pub const LIGHT_STAT: u32 = 2391494160;
 
 /// Equipment slot order (definitions manager vtable +0x100: 17 rows {bucket hash, item slot
 /// code @+5}): subclass, helmet, gauntlets, chest, legs, class item, primary, special, heavy,
@@ -288,5 +289,19 @@ mod tests {
         assert_eq!((robe.name.as_deref(), robe.slot, robe.class.as_deref(), robe.level), (Some("Robe of the Exodus"), Some(9), Some("warlock"), 20));
         // an item with no equip block is not equipment, whatever its slot code
         assert!(all.iter().filter(|it| it.slot.is_some()).count() == 5296);
+    }
+}
+
+#[cfg(test)]
+mod stat_tests {
+    use super::*;
+
+    #[test]
+    fn stat_rows() {
+        // Light is row 0 (definitions globals +0x140); defense, intellect and optics as the item
+        // table's stat lists number them
+        assert_eq!(stat_index(LIGHT_STAT), Some(0));
+        assert_eq!((stat_index(3897883278), stat_index(144602215), stat_index(3555269338)), (Some(1), Some(5), Some(28)));
+        assert_eq!(stat_index(1), None);
     }
 }

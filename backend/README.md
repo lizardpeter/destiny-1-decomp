@@ -37,6 +37,16 @@ Each player's characters, item instances, progression records, unlock flags and 
 the data directory, and every family the backend serves is built from them (docs/backend-accounts.md). A new
 character starts with its class's starting subclass and level 1; the rest comes from play.
 
+Two commands change the stored account and exit (run them while the server is stopped):
+
+- `d1-backend --data-dir <dir> import-bungie <membership folder>`: replace the account with one saved from
+  Bungie.net's Destiny 1 API (the layout of `analysis/research/bungie-accounts`): characters with their
+  appearance, progressions, equipped items and stats.
+- `d1-backend --data-dir <dir> new-character --race R --gender G --class C`: add a new character without the
+  creation screens (headless tests).
+
+The client chooses the character to play on the character screen (0x1F8).
+
 ## Data
 
 `gear.rs` reads the item table generated from the 01.33 packages (`analysis/ps4-0133/investment/items.tsv`,

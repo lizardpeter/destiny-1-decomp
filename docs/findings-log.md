@@ -2014,3 +2014,29 @@ differences is in [activity-host-sensors.md](activity-host-sensors.md), "Where o
 - **The highway start of the prologue is a stand-in.** Region 112 was chosen because 113 has no spawn points. The
   live host started in 113 and placed the player with the resurrection cinematic's sensor row. `Scenario::
   mission_start` keeps the base set until those rows exist.
+
+## 2026-12-10: characters served from real account data (Bungie.net import, character choice)
+
+Details: [backend-accounts.md](backend-accounts.md).
+
+- **Import.** `d1-backend import-bungie` turns a Bungie.net account (Dattowatto's, in
+  `analysis/research/bungie-accounts`) into a stored account: three characters with their appearance, 34 character
+  records each and 4 account records, their 17 equipped items each, stats and grimoire score. Nothing is made up;
+  what the public API does not give (backpack, vault, currencies) is not there.
+- **Appearance.** Bungie.net's customization hashes are the entries of two hash lists of the investment
+  definitions, and the client's appearance holds their positions. A customization option table (root `+0xf8`) lists
+  what each race and gender can take. A screen-made creation request is reproduced bit for bit from its hashes.
+- **Choosing a character is 0x1F8 {character id}.** The backend used to make the last character active on its own,
+  so the character screen never asked. Now none is active after sign-in.
+- **The character screen's level and Light.** Level is the summary loadout's member 0 (checked with a distinct
+  value: 15 showed). Light is row 0 of the loadout's member 12, the character's stat list. Both were unset before,
+  which is why the list showed 0 for every character.
+- **Item instance record.** Instance data member 0 is the item's own progression record. The backend sent
+  {stat index, value, value} there, against what 2026-10-17 had already found; it now sends the record.
+- **Seen in the game (headless).** The character screen lists Titan / Exo Male, Warlock / Awoken Female, Hunter /
+  Human Female at level 40 and Light 400 with their emblems and the Titan in his armour. Choosing the Warlock
+  loaded the Cosmodrome patrol with her hand cannon in hand and special and heavy in the HUD.
+- **Gone.** `D1B_TEST_CHARACTER`, `D1B_PROLOGUE_DONE`. Headless runs use an imported account or
+  `d1-backend new-character`.
+- **Open.** Item instance data (talent grids, rolls), so the client's own per-item stats are 0. Activity
+  completions, so `D1B_ALL_ACTIVITIES=1` is still needed to list every activity.

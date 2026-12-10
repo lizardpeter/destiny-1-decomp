@@ -497,16 +497,10 @@ pub const TYPE_CHARACTER_SUMMARY: &str = "0x80801954";
 
 pub const TYPE_CREATE_REQUEST: &str = "0x80801860";
 
-/// Characters on the account. D1B_TEST_CHARACTER=1 creates one when there is none (headless
-/// tests, which cannot drive the creation screens), as the creation screens would. A character
-/// stored before the backend kept items, records and flags (all three empty) is given what a
-/// new character starts with.
+/// Characters on the account. A character stored before the backend kept items, records and
+/// flags (all three empty) is given what a new character starts with.
 pub fn characters() -> Vec<crate::account::Character> {
     let list = crate::account::characters();
-    if list.is_empty() && std::env::var("D1B_TEST_CHARACTER").map(|v| v != "0").unwrap_or(false) {
-        new_character(TEST_CHARACTER_CREATION.into());
-        return crate::account::characters();
-    }
     if list.iter().any(|c| c.items.is_empty() && c.records.is_empty() && c.flags.is_empty()) {
         let offset = crate::account::id_offset();
         crate::account::with(|a| {
@@ -522,8 +516,26 @@ pub fn characters() -> Vec<crate::account::Character> {
     list
 }
 
-/// Store a new character from its creation request (hex of 0x80801860); returns its id.
-fn new_character(creation: String) -> i64 {
+/// The character the player is playing (account::Account::active), if one is chosen.
+pub fn active_character() -> Option<crate::account::Character> {
+    let id = crate::account::with(|a| a.active)?;
+    characters().into_iter().find(|c| c.id == id)
+}
+
+/// Choose the character to play (0x1F8); false if the account has no such character.
+pub fn select_character(id: i64) -> bool {
+    crate::account::with(|a| {
+        let known = a.characters.iter().any(|c| c.id == id);
+        if known {
+            a.active = Some(id);
+        }
+        known
+    })
+}
+
+/// Store a new character from its creation request (hex of 0x80801860) and make it the one
+/// being played; returns its id.
+pub fn new_character(creation: String) -> i64 {
     let first = first_character_id();
     let offset = crate::account::id_offset();
     crate::account::with(|a| {
@@ -535,8 +547,10 @@ fn new_character(creation: String) -> i64 {
             items: vec![],
             records: vec![],
             flags: Default::default(),
+            stats: vec![],
         });
         starting_state(a, offset, a.characters.len() - 1);
+        a.active = Some(id);
         id
     })
 }
@@ -557,13 +571,9 @@ fn starting_state(a: &mut crate::account::Account, offset: i64, index: usize) {
 }
 
 /// Master flag 2838 (character slot 673): true for a character that has not finished the prologue.
-const NEW_CHARACTER_FLAG: i32 = 2838;
-/// The test character's creation request: one made on the creation screens (race, gender,
-/// class and appearance). An empty request leaves the player's configuration unset (player
-/// +0x850 race/gender/class 0xFF, +0x1660 -1), and such a player never gets a unit: the
-/// world loads but stays black.
-const TEST_CHARACTER_CREATION: &str =
-    "c0e0303045b0301030e250e490ce10ea70ea90eaafffeffff0e6d0def02393b8ae3faf0f97274f0f74040404040404040400";
+pub(crate) const NEW_CHARACTER_FLAG: i32 = 2838;
+/// Master flag 836: true once the prologue is done (false gates the prologue).
+pub(crate) const PROLOGUE_DONE_FLAG: i32 = 836;
 /// Set when a client state report changed the profile; the connection then pushes it.
 static PROFILE_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn take_profile_dirty() -> bool {
@@ -578,17 +588,18 @@ fn stored_state(hex_state: Option<String>, ty: &str) -> Option<Value> {
     Some(decode(&mut BitReader::new(&bytes), ty))
 }
 
-/// D1B_TEST_CHARACTER accounts start with every "seen" bit of the account client state set
-/// (0x8080172C: 128 x u64 and 4 x u32; dismissing the Destiny 2 offer sets bits 11/15/16 of
-/// u32 [0], "Armsday" lives in the u32s too), so the one-time screens (the Destiny 2 pre-order offer, Armsday,
-/// ...) do not queue up in front of a test. The client's own reports replace it.
-fn test_account_state() -> Option<Value> {
+/// An account client state (hex of 0x80801716) with every "seen" bit set (0x8080172C: 128 x u64
+/// and 4 x u32; dismissing the Destiny 2 offer sets bits 11/15/16 of u32 [0], "Armsday" lives in
+/// the u32s too): the one-time screens (the Destiny 2 pre-order offer, Armsday, ...) do not come
+/// up. For accounts made without the client's first-run screens (`d1-backend import-bungie`,
+/// `new-character`); the client's own reports replace it.
+pub fn seen_everything_state() -> String {
     use Value::*;
-    if !std::env::var("D1B_TEST_CHARACTER").map(|v| v != "0").unwrap_or(false) {
-        return None;
-    }
     let words = Array((0..128).map(|_| Some(Int(-1))).collect());
-    Some(Struct(vec![Some(Struct(vec![Some(words), Some(Array((0..4).map(|_| Some(Int(0xFFFF_FFFF))).collect()))])), None]))
+    let v = Struct(vec![Some(Struct(vec![Some(words), Some(Array((0..4).map(|_| Some(Int(0xFFFF_FFFF))).collect()))])), None]);
+    let mut w = BitWriter::default();
+    encode(&mut w, TYPE_ACCOUNT_CLIENT_STATE, &v);
+    hex(&w.finish())
 }
 
 /// Store a reported client state (0x2BD account, 0x2BE active character); true if changed.
@@ -598,7 +609,8 @@ fn store_client_state(id: u16, v: &Value) -> bool {
     encode(&mut w, ty, v);
     let h = hex(&w.finish());
     crate::account::with(|a| {
-        let slot = if id == 0x2bd { Some(&mut a.client_state) } else { a.characters.last_mut().map(|c| &mut c.client_state) };
+        let active = a.active;
+        let slot = if id == 0x2bd { Some(&mut a.client_state) } else { a.characters.iter_mut().find(|c| Some(c.id) == active).map(|c| &mut c.client_state) };
         match slot {
             Some(cur) if cur.as_deref() != Some(h.as_str()) => {
                 *cur = Some(h);
@@ -654,7 +666,7 @@ const PROFILE_FLAG_OVERRIDES: &[(i64, i64)] = &[(836, 1), (0x1A3, 2), (0x1B8, 2)
 /// and destination lists, D1_TRACE_DIRECTOR / D1_TRACE_UNLOCK): destinations and story nodes
 /// stay hidden while these are false. Release-dated flags (430/434/435/5998: expansions) come
 /// from the schedule and the server time instead.
-const VETERAN_FLAGS: &[i64] = &[98, 2539, 2549, 2566, 3850, 3916,
+pub(crate) const VETERAN_FLAGS: &[i64] = &[98, 2539, 2549, 2566, 3850, 3916,
     // weapon equipment slots (primary, special, heavy: the slot unlock lists the can-equip check
     // 0x269A50 tests, D1_TRACE_EQUIP) and the default ship / emblem / shader items' unlocks
     2502, 2503, 2504, 2090, 2075, 2544];
@@ -720,12 +732,11 @@ fn profile_flag_overrides(ch: Option<&crate::account::Character>) -> Vec<(i64, i
 
 /// Flag settings for this account and character (state 1 false / 2 true): the fixed overrides,
 /// then the flags stored for the account and for the character (a new character has 2838 true:
-/// with 836 false the prologue starts); with D1B_PROLOGUE_DONE=1 836 true, 2838 false and the
-/// veteran flags true; then D1B_FLAGS_TRUE / D1B_FLAGS_FALSE (comma-separated master flag
-/// indices, research).
+/// with 836 false the prologue starts; an imported character past the prologue has 836 true, 2838
+/// false and the veteran flags true, bungie.rs); then D1B_FLAGS_TRUE / D1B_FLAGS_FALSE
+/// (comma-separated master flag indices, research).
 fn flag_settings(ch: Option<&crate::account::Character>) -> Vec<(i64, i64)> {
     let account: Vec<(i32, i64)> = crate::account::with(|a| a.flags.iter().map(|(&f, &v)| (f, v)).collect());
-    let env_on = |k: &str| std::env::var(k).is_ok_and(|v| v == "1");
     let list = |k: &str| -> Vec<i64> {
         std::env::var(k).unwrap_or_default().split(',').filter_map(|t| t.trim().parse().ok()).collect()
     };
@@ -742,13 +753,6 @@ fn flag_settings(ch: Option<&crate::account::Character>) -> Vec<(i64, i64)> {
     // everything is owned unless D1B_OWN_ALL=0
     if std::env::var("D1B_OWN_ALL").map_or(true, |v| v != "0") {
         for &f in OWNERSHIP_FLAGS {
-            set(f, 2);
-        }
-    }
-    if env_on("D1B_PROLOGUE_DONE") {
-        set(836, 2);
-        set(2838, 1);
-        for &f in VETERAN_FLAGS {
             set(f, 2);
         }
     }
@@ -800,7 +804,7 @@ fn character_with_loadout(ch: &crate::account::Character, at: usize) -> Value {
         v => return v,
     };
     f.resize(at + 2, None);
-    f[at] = Some(crate::gear::loadout_value(&ch.items));
+    f[at] = Some(crate::gear::loadout_value(&ch.items, level(ch).0, &ch.stats));
     // next member: 0x80801923 {f32 progress, i32 grimoire, i16}
     f[at + 1] = Some(level_value(ch));
     Value::Struct(f)
@@ -855,11 +859,23 @@ pub const TYPE_ACTIVE_CHARACTER: &str = "0x80801743";
 
 pub fn profile_baseline() -> FamilyUpdate {
     use Value::*;
-    let active = characters().last().cloned();
+    let active = active_character();
     let mut profile: Vec<Option<Value>> = vec![Some(Int(account_id())), Some(character_list()), None, active.as_ref().map(|c| Int(c.id))];
     profile.resize(15, None);
-    profile[5] = stored_state(crate::account::with(|a| a.client_state.clone()), TYPE_ACCOUNT_CLIENT_STATE)
-        .or_else(test_account_state);
+    profile[5] = stored_state(crate::account::with(|a| a.client_state.clone()), TYPE_ACCOUNT_CLIENT_STATE);
+    // member 9 (+0x304C, 0x80804745): 127 x 0x8080176B, the account-scope progression records
+    // (scope 0) at their definition's account slot (+0x30)
+    let defs = crate::progression::definitions();
+    let mut slots: Vec<Option<Value>> = vec![None; 127];
+    for r in crate::account::with(|a| a.records.clone()) {
+        if let Some(slot) = defs.progression(r.progression).map(|d| d.account_slot).filter(|s| (0..127).contains(s)) {
+            slots[slot as usize] = Some(Struct(vec![Some(Int(r.total as i64)), Some(Int(r.accumulator_a as i64)),
+                                                    Some(Int(r.accumulator_b as i64)), Some(Int(r.progression as i64))]));
+        }
+    }
+    if slots.iter().any(|s| s.is_some()) {
+        profile[9] = Some(Array(slots));
+    }
     let mut stored = unlock_flags(3100);
     set_slots(&mut stored, active.as_ref(), |s| match s { FlagSlot::Profile(i) => Some(i), _ => None });
     profile[10] = Some(stored);
@@ -923,9 +939,10 @@ pub fn profile_baseline() -> FamilyUpdate {
             .collect();
         c[8] = Some(Struct(vec![Some(Int(records.len() as i64)), Some(Array(records))]));
         // member 17 0x808016F8 {i32 level, i32 light, 0x80801923 {f32 progress, ...}}:
-        // recomputed by the game (0x265C50: level from the progression above, light from the
-        // equipped items' primary stats)
-        c[17] = Some(Struct(vec![Some(Int(level(&ch).0)), Some(Int(crate::gear::light(&ch.items))), Some(level_value(&ch))]));
+        // recomputed by the game (0x265C50: level from the progression above, Light by
+        // 002661e0 from the equipped items' instance data); sent as the server last had them
+        let light = ch.stats.iter().find(|s| s.0 == crate::gear::LIGHT_STAT).map_or(0, |s| s.1 as i64);
+        c[17] = Some(Struct(vec![Some(Int(level(&ch).0)), Some(Int(light)), Some(level_value(&ch))]));
         let mut st = vec![None; 8];
         st[5] = Some(Struct(vec![Some(Int(overrides.len() as i64)), Some(Array(overrides))]));
         // member 7 (+0x714C): every activity passes its requirement checks (0x2648D0: the
@@ -957,7 +974,7 @@ pub const TYPE_PEER_CHARACTER: &str = "0x808017fd";
 
 pub fn peer_baseline() -> FamilyUpdate {
     use Value::*;
-    let active = characters().last().cloned();
+    let active = active_character();
     let mut objects = vec![Object {
         ty: TYPE_PEER_ACCOUNT,
         soid: account_id(),
@@ -1077,8 +1094,11 @@ pub fn respond(req: &Request) -> Option<Vec<u8>> {
     use Value::*;
     Some(match req.id {
         // investment sign-in: {status {i8, i32}, i64, i32, i32, family-5 root object}
-        0x1f7 => response(0x1f7, &Struct(vec![None, Some(Int(account_id())), Some(Int(0)), Some(Int(0)),
-                                               Some(Struct(vec![Some(Int(FAMILY5_ROOT_SOID))]))])),
+        0x1f7 => {
+            crate::account::with(|a| a.active = None);
+            response(0x1f7, &Struct(vec![None, Some(Int(account_id())), Some(Int(0)), Some(Int(0)),
+                                               Some(Struct(vec![Some(Int(FAMILY5_ROOT_SOID))]))]))
+        }
         // subscribe to a family {family type, root soid}: status + the family's baseline
         0xce => {
             let family = match &req.body {
@@ -1103,6 +1123,18 @@ pub fn respond(req: &Request) -> Option<Vec<u8>> {
         // (0x2BE). The profile carries it back (members 5 / 7); without that the client
         // reverts to what the server has, e.g. the Destiny 2 pre-order screen comes back
         // right after every dismissal.
+        // character chosen on the character screen {character id}: {status}; the caller then
+        // pushes the profile with that character as the active one
+        0x1f8 => {
+            let id = match &req.body {
+                Some(Struct(f)) => f.first().cloned().flatten().map(|v| v.int()).unwrap_or(0),
+                _ => 0,
+            };
+            if !select_character(id) {
+                tracing::warn!("invest: 0x1f8 names character {id:#x}, which this account does not have");
+            }
+            empty_response(req.id)
+        }
         0x2bd | 0x2be => {
             let state = match &req.body {
                 Some(Struct(f)) => f.first().cloned().flatten(),
@@ -1168,6 +1200,81 @@ mod tests {
         assert!(show(&s.value).contains(&format!("{{{}, 713, ", crate::account::FIRST_ITEM_ID)), "{}", show(&s.value));
         // the pushes encode
         assert!(!queuez_update(&[summary, profile]).is_empty());
+    }
+
+    fn account_progression() -> i16 {
+        crate::progression::definitions().progressions.iter().position(|p| p.scope == 0 && p.account_slot >= 0).expect("account progression") as i16
+    }
+
+    /// An account with several characters: nothing is played until the client chooses (0x1F8).
+    #[test]
+    fn character_selection_and_what_the_screens_show() {
+        crate::account::init(None);
+        crate::account::as_player("selection-test", || {
+            let make = |id: i64, xp: i32| crate::account::Character {
+                id,
+                creation: String::new(),
+                client_state: None,
+                items: vec![],
+                records: vec![crate::progression::Record { total: xp, accumulator_a: 0, accumulator_b: 0, progression: 117 }],
+                flags: Default::default(),
+                stats: vec![(crate::gear::LIGHT_STAT, 400), (3897883278, 7)],
+            };
+            crate::account::with(|a| {
+                a.characters = vec![make(71, 346000), make(72, 900)];
+                // an account-scope record (the first progression with an account slot)
+                a.records = vec![crate::progression::Record { total: 4000, accumulator_a: 0, accumulator_b: 0, progression: account_progression() }];
+            });
+            let request = |id: u16, character: i64| {
+                let mut w = BitWriter::default();
+                w.bits(id as u64, 16);
+                encode(&mut w, &schema().messages[&format!("{id:#x}")].req, &Value::Struct(vec![Some(Value::Int(character))]));
+                w.bit(false);
+                respond(&parse_request(&w.finish())).unwrap()
+            };
+            // sign-in: no character is active, the profile names none and carries no active object
+            let profile = profile_baseline();
+            assert!(active_character().is_none());
+            assert!(profile.objects.iter().all(|o| o.ty != TYPE_ACTIVE_CHARACTER));
+            assert!(peer_baseline().objects.iter().all(|o| o.ty != TYPE_PEER_CHARACTER));
+            // a character the account does not have is not chosen
+            request(0x1f8, 99);
+            assert_eq!(crate::account::with(|a| a.active), None);
+            request(0x1f8, 72);
+            assert_eq!(active_character().map(|c| c.id), Some(72));
+            request(0x1f8, 71);
+            let profile = profile_baseline();
+            let active = profile.objects.iter().find(|o| o.ty == TYPE_ACTIVE_CHARACTER).expect("active character");
+            assert_eq!(active.soid, 71);
+            let Value::Struct(w) = &active.value else { panic!() };
+            let Some(Value::Struct(c)) = &w[0] else { panic!() };
+            // member 17: level 40 and the stored Light
+            assert!(show(c[17].as_ref().unwrap()).starts_with("{40, 400,"), "{}", show(c[17].as_ref().unwrap()));
+            // the profile's account records, at the definition's account slot
+            let Value::Struct(w) = &profile.objects[0].value else { panic!() };
+            let Some(Value::Struct(p)) = &w[0] else { panic!() };
+            let Some(Value::Array(slots)) = &p[9] else { panic!("no account records") };
+            let slot = crate::progression::definitions().progressions[account_progression() as usize].account_slot as usize;
+            assert_eq!((slots.len(), slots.iter().filter(|s| s.is_some()).count()), (127, 1));
+            assert_eq!(show(slots[slot].as_ref().unwrap()), format!("{{4000, 0, 0, {}}}", account_progression()));
+            // the character list: each summary's loadout starts with the level and lists the stats
+            let summary = account_baseline();
+            let levels: Vec<String> = summary.objects.iter().filter(|o| o.ty == TYPE_CHARACTER_SUMMARY).map(|o| {
+                let Value::Struct(f) = &o.value else { panic!() };
+                let Some(Value::Struct(l)) = &f[4] else { panic!() };
+                format!("{} {}", show(l[0].as_ref().unwrap()), &show(l[12].as_ref().unwrap())[..18])
+            }).collect();
+            assert_eq!(levels, vec!["40 [{0, 400}, {1, 7},", "2 [{0, 400}, {1, 7},"]);
+            // sign-in again: the choice is made anew
+            respond(&parse_request(&{
+                let mut w = BitWriter::default();
+                w.bits(0x1f7, 16);
+                encode(&mut w, &schema().messages["0x1f7"].req, &Value::Struct(vec![]));
+                w.bit(false);
+                w.finish()
+            }));
+            assert!(active_character().is_none());
+        });
     }
 
     #[test]

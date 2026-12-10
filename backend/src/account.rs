@@ -43,6 +43,24 @@ pub struct Item {
     pub primary: Option<i32>,
     #[serde(default)]
     pub record: Option<Record>,
+    /// What Bungie.net reported for the instance besides the above (imported items only). Kept
+    /// as reported; the families do not carry it yet (docs/backend-accounts.md, "Not known yet").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported: Option<Reported>,
+}
+
+/// Bungie.net's instance data of an imported item, as reported.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Reported {
+    pub item_level: i32,
+    pub quality_level: i32,
+    pub damage_type: i32,
+    /// talent grid hash (0 none)
+    pub talent_grid: u32,
+    /// the grid's nodes in order: (activated, step index, state)
+    pub nodes: Vec<(bool, i32, i32)>,
+    /// (stat hash, value)
+    pub stats: Vec<(u32, i32)>,
 }
 
 fn one() -> i32 {
@@ -67,6 +85,10 @@ pub struct Character {
     /// unlock flag states kept for this character (master flag index -> 1 false / 2 true)
     #[serde(default)]
     pub flags: BTreeMap<i32, i64>,
+    /// the character's stats as the server last computed them: (stat hash, value), e.g. Light.
+    /// Imported characters carry Bungie.net's values; the backend does not compute them yet.
+    #[serde(default)]
+    pub stats: Vec<(u32, i32)>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -94,6 +116,10 @@ pub struct Account {
     /// settings) as the client last reported it (world server request 0x2BD), hex
     #[serde(default)]
     pub client_state: Option<String>,
+    /// The character the player is playing: chosen on the character screen (0x1F8) or just
+    /// created. Not kept between runs: the client chooses again after every sign-in.
+    #[serde(skip)]
+    pub active: Option<i64>,
     /// The player's current network session id as reported to Xetrov (request kind 6,
     /// field 43.1, e.g. "FAK_..._000001@orb@<name>@02D100000001"); served to friends in
     /// family 7 so they can join.
@@ -251,5 +277,16 @@ pub const FIRST_ITEM_ID: i64 = 0x4D31_0000_1000_0000;
 pub fn new_item(a: &mut Account, offset: i64, hash: u32) -> Item {
     let id = FIRST_ITEM_ID + offset + a.items_created;
     a.items_created += 1;
-    Item { id, hash, quantity: 1, equipped: false, primary: None, record: None }
+    Item { id, hash, quantity: 1, equipped: false, primary: None, record: None, reported: None }
+}
+
+/// Replace a player's stored account (`d1-backend import-bungie`); the family versions sent so far
+/// are kept, so a client that reconnects sees them increase.
+pub fn replace(name: &str, mut account: Account) {
+    as_player(name, || {
+        with(|a| {
+            account.versions = std::mem::take(&mut a.versions);
+            *a = account;
+        })
+    })
 }

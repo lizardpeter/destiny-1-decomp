@@ -19,16 +19,19 @@ game's own records, so imported Bungie data and the client's messages map onto i
 | account | `grimoire` | grimoire score (summary 0x80801923 member 1) |
 | account | `items_created` | instance ids allocated so far |
 | account | `versions`, `client_state` | family versions sent; the account client state the client last reported |
+| account | `active` (not saved) | the character being played: chosen on the character screen or just created |
 | character | `creation` | the creation request (0x1F5, type 0x80801860), hex: race, gender, class, appearance |
 | character | `items` | item instances the character carries, equipped or not |
 | character | `records` | character-scope progression records (scope 1), e.g. the level |
 | character | `flags` | unlock flag states kept for the character |
 | character | `client_state` | the character client state the client last reported |
+| character | `stats` | the character's stats as the server last computed them: (stat hash, value), e.g. Light |
 
-An item instance is `{id, hash, quantity, equipped, primary, record}`: the item by its hash (Bungie's
+An item instance is `{id, hash, quantity, equipped, primary, record, reported}`: the item by its hash (Bungie's
 `itemHash`; the row of the item table, `analysis/ps4-0133/investment/items.tsv`), its instance id, stack size,
 equipped state, primary stat value (attack or defense; which stat is the definition's first) and its own
-progression record (scope 2). A progression record is the client's 0x8080176B `{i32 total, i32, i32, i16
+progression record (scope 2); `reported` keeps what Bungie.net gave for an imported instance besides those
+(item level, quality, damage type, talent grid hash and node states, stat values). A progression record is the client's 0x8080176B `{i32 total, i32, i32, i16
 progression index}` (`progression::Record`).
 
 Instance ids are allocated from `0x4D31_0000_1000_0000` (plus the player's slot << 32), after the account
@@ -39,13 +42,16 @@ Instance ids are allocated from `0x4D31_0000_1000_0000` (plus the player's slot 
 | Family / object | Built from |
 |---|---|
 | 3: character summary 0x80801954, member 4 loadout | the character's equipped items |
+| 3: summary member 4 loadout, member 0 | the character's level: the number in the character screen's list |
+| 3: summary member 4 loadout, member 12 | the character's stats by stat table row; row 0 (Light) is the list's Light |
 | 3: summary member 5 0x80801923 | progress to the next level (level record), grimoire score |
 | 0: peer character 0x808017FD, member 3 loadout | the character's equipped items |
 | 4: active character member 3 (inventory) | every item the character carries (at most 340) |
 | 4: active character member 5 (equipment) | equipped item ids in equipment slot order |
 | 4: active character member 8 (progressions) | the character's records (at most 127) |
-| 4: active character member 17 | level (the level record walked, `00274af0`), Light (mean of the equipped primary stats, as `00265c50` computes it) |
-| 4: inventory item objects 0x80801732 | every item instance of the active character |
+| 4: active character member 17 | level (the level record walked, `00274af0`), Light (the stored stat) |
+| 4: inventory item objects 0x80801732 | every item instance of the active character; instance data member 0 is the item's own record |
+| 4: profile member 9 (127 x 0x8080176B) | the account's records, each at its definition's account slot (`+0x30`) |
 | 4: profile and character flag lists | the fixed overrides, then the account's and the character's stored flags |
 
 The loadout's per-entry pattern, base gear and gear parts come from the item table; nothing is chosen per
@@ -68,10 +74,65 @@ Everything else comes from play: weapons, armour, ship, sparrow and ghost from t
 rewards (the next steps of the backend plan). A character saved before the backend kept items, records and
 flags (all three empty) is given the same start when it is next loaded.
 
-`D1B_TEST_CHARACTER=1` (headless tests, which cannot drive the creation screens) creates one character
-through the same path.
+`d1-backend --data-dir <dir> new-character --race R --gender G --class C` (headless tests, which cannot drive
+the creation screens) adds one through the same path, with the first of every appearance option of that race
+and gender (race 0 Human, 1 Awoken, 2 Exo; gender 0 male, 1 female; class 0 Titan, 1 Hunter, 2 Warlock).
+
+## Choosing a character
+
+After sign-in (0x1F7) no character is active: the profile names none (`+0x68`) and carries no active character
+object, so the client shows the character screen. Choosing one sends **0x1F8 {character id}**; the backend
+makes it the active character and pushes the profile (with the active character and its items) and the peer
+view. Creating a character (0x1F5) makes the new one active. Seen in the game: with three characters the
+client sent 0x1F8 with the id under the cursor and loaded into the patrol as that character. 0x1F6 {character
+id} (delete, by its place next to create), 0x1F9 {} and 0x1FA {i8, i8, appearance} are not handled yet.
+
+## Importing an account from Bungie.net
+
+`d1-backend --data-dir <dir> import-bungie <membership folder> [--player <online id>]` replaces a player's
+account with one saved from Bungie.net's Destiny 1 API (`backend/src/bungie.rs`). The folder is one
+membership of `analysis/research/bungie-accounts` (`summary.json`, `character-<id>/inventory.json` and
+`progression.json`). Run it while the server is stopped.
+
+| Bungie.net | Stored as | How it is checked |
+|---|---|---|
+| race, gender, class hash | positions in the client's lists (investment root `+0xd8`, `+0xc8`, `+0xb8`) | the character screen names the three imported characters Exo male Titan, Awoken female Warlock, Human female Hunter |
+| customization | the appearance of the creation request (`backend/src/appearance.rs`) | below |
+| characterId, itemInstanceId | ids, unchanged | |
+| progressions | records by the hash's row in the client's progression table; scope 1 on the character, scope 0 on the account | every rank Bungie.net reports is the rank `00274af0`'s walk gives the same total (102 progressions on three characters) |
+| equipped items | item instances; all 51 are in the client's item table | in the game the Warlock holds her hand cannon, with special and heavy in the HUD |
+| characterBase.stats | the character's stats | the character screen shows Light 400 |
+| grimoireScore | the account's grimoire score | |
+
+**Appearance.** The client names a face and the colours by position in two hash lists (root `+0x488`, `+0x4b8`)
+and hair, feature and decal by option number; Bungie.net gives the same choices as those lists' hashes. The
+customization option table (root `+0xf8`: per race and gender, ten arrays in the appearance's member order)
+says which values a race and gender can take. A request made on the creation screens has every member inside
+its array, and rebuilding it from its values' hashes gives the same bits (`appearance.rs` test). All three
+imported characters have every hash inside the array of the same name. Inferred, not traced: the feature
+colour is the triple at the hair colour's position (the screens offer no feature colour). `wearHelmet` is not
+mapped. The request's last 17 bytes are the name the screens send, "Guardian".
+
+**Derived, because Bungie.net gives no unlock flags.** A character above level 1 has finished the prologue:
+flag 2838 false, the account's 836 true and the flags of a character past the opening story
+(`invest::VETERAN_FLAGS`). The account's client state starts with every one-time screen seen.
+
+**Not imported.** The backpack, the vault and currencies need a signed-in API call and are not in the saved
+responses. Grimoire cards and activity completions have no known place in the families. So an imported
+character has its equipped gear and nothing else to switch to, and every activity it has finished is not
+marked: `D1B_ALL_ACTIVITIES=1` still stands in for the activity unlocks.
 
 ## Not known yet
+
+- **Item instance data** (inventory item member 5, 0x80801846, at item `+0x38`). Only member 0, the item's
+  record, is sent. The client computes an item's stats (`0026fa00` -> `00286ce0` -> `00281a20`) from the
+  talent grid index (i16 at `+0x20`, definitions manager `+0x4e0`), the node bytes (`+0x22`, 36) and the
+  roll bytes (`+0x46`, 8: a node's step is `byte % steps`, a stat's value lies `byte / 255` of the way from
+  its minimum to its maximum), plus item `+0x18` / `+0x20`. Until those are built from the talent grid
+  definitions (their hashes are in the tag at investment root `+0x468`; the grids themselves are not extracted yet), the client's
+  own Light and stat numbers for an item are 0 and the character's stats are only what the server stored
+  (Bungie.net's values for an imported character, nothing for a new one).
+- Summary loadout members 1 to 3 (three floats).
 
 - The item location values (inventory item member 1.1): 1 is what the client accepts for equipped and
   carried items; the vault's and the postmaster's are not traced.
@@ -85,3 +146,8 @@ backpack), at level 40 and Light 400, with item instance ids derived from the ch
 connection by switches: `D1B_LOADOUT`, `D1B_BACKPACK`, `D1B_NO_SPARROW`, `D1B_NO_INVENTORY`,
 `D1B_ITEM_LOCATION`, `D1B_ITEM_LIGHT`, `D1B_LEVEL`, `D1B_LIGHT`, `D1B_LEVEL_VALUE`, `D1B_GRIMOIRE`. They are
 gone; an account holds what it has earned or imported.
+
+Gone since the import exists: `D1B_TEST_CHARACTER` (a character made up when the account had none; use
+`new-character` or an imported account), `D1B_PROLOGUE_DONE` (flags forced per connection; an imported
+character has them stored), "the last character is the active one" (the client chooses), and the item's primary
+stat sent in place of its record.

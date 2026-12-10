@@ -20,7 +20,7 @@ pub(crate) fn i16_at(b: &[u8], o: usize) -> i16 {
 fn i32_at(b: &[u8], o: usize) -> i32 {
     i32::from_le_bytes(b[o..o + 4].try_into().unwrap())
 }
-fn u32_at(b: &[u8], o: usize) -> u32 {
+pub(crate) fn u32_at(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
 }
 pub(crate) fn i64_at(b: &[u8], o: usize) -> i64 {
@@ -32,7 +32,7 @@ fn f32_at(b: &[u8], o: usize) -> f32 {
 
 /// A tag array at `o`: a 64-bit count and an offset relative to the offset field; the
 /// elements follow a 16-byte header there. Returns (count, offset of the first element).
-fn tag_array(b: &[u8], o: usize) -> (i64, usize) {
+pub(crate) fn tag_array(b: &[u8], o: usize) -> (i64, usize) {
     let count = i64_at(b, o);
     let start = (o as i64 + 8 + i64_at(b, o + 8) + 0x10) as usize;
     (count, start)

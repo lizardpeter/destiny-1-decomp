@@ -132,7 +132,7 @@ bypass = prereq,transport,localres,spawn,profile   # [D1_BYPASS]
 # Any D1_* switch from the README can be set here too, e.g.
 # D1_NG_READBACK_SYNC = 0
 # and D1B_* backend settings for the local backend, e.g.
-# D1B_TEST_CHARACTER = 1
+# D1B_ALL_ACTIVITIES = 1
 )";
 
 static bool truthy(const std::string& v) { return v == "1" || v == "true" || v == "on" || v == "yes"; }
