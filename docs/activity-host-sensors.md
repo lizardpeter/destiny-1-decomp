@@ -240,6 +240,12 @@ Built, unit-tested, **not yet run against the game**:
   24-row list (test `prologue_rows_match_the_client`). The tables are D1 Reimagined's generated
   ones, read at run time from `third_party/` (or `data/worlds` beside the exe in the packaged
   build); generating them ourselves from the packages is still to do.
+- Tested against the running game (findings-log, 2026-12-10): the client takes the frames, binds
+  the rows at physics_join (the backend sends the full list again at the client's first sense,
+  which arrives then), every declared row now goes out (the ones without a layout as fresh,
+  image absent, which clears their pending flag), and the full list carries the live join
+  authority grant. The lifetime value is decoded but not yet applied: the walker's apply loop
+  never reaches 0x2D2F30, so the game still reads no lifetime from the host.
 - Only the lifetime row (kind 16, `0x808008A3`) is written so far. Rows of other kinds are held
   back until their layout and defaults are established: a wrong tag would make the client misread
   every entry after it in the frame. They stay pending, so completion can't happen yet.

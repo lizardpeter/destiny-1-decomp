@@ -94,6 +94,13 @@ account with one saved from Bungie.net's Destiny 1 API (`backend/src/bungie.rs`)
 membership of `analysis/research/bungie-accounts` (`summary.json`, `character-<id>/inventory.json` and
 `progression.json`). Run it while the server is stopped.
 
+Without running anything: `account = Dattowatto` in `d1-native.cfg` (or `D1_ACCOUNT`) plays the saved account
+in `accounts/Dattowatto` next to d1-native, which the Windows build's download carries (the three files per
+character the import reads, taken from the archive by the build workflow). d1-native then starts the backend
+with `--data-dir data/backend-Dattowatto --starter-account accounts/Dattowatto`, and the backend imports the
+folder when that data folder has no characters yet. The player's own account in `data/backend` is not touched;
+clearing the setting goes back to it.
+
 | Bungie.net | Stored as | How it is checked |
 |---|---|---|
 | race, gender, class hash | positions in the client's lists (investment root `+0xd8`, `+0xc8`, `+0xb8`) | the character screen names the three imported characters Exo male Titan, Awoken female Warlock, Human female Hunter |

@@ -29,6 +29,11 @@ name = Guardian                # [D1_NAME]
 # Backend: local (start d1-backend from this folder), off, or a server's host name / IP.
 backend = local                # [D1_BACKEND]
 
+# Account to play. Empty: your own (characters you create; kept in data/backend).
+# A name: the saved Bungie.net account in accounts/<name> next to d1-native, e.g. Dattowatto.
+# It is imported the first time and then kept in data/backend-<name>; your own is untouched.
+account =                      # [D1_ACCOUNT]
+
 # Internal render resolution: the size the game itself renders at (1920x1080 on the
 # console), e.g. 2560x1440 or 3840x2160. Not an upscale: every render target is this size.
 render_resolution = 1920x1080  # [D1_RENDER_RESOLUTION=2560x1440]
@@ -141,6 +146,7 @@ static void apply_setting(const std::string& key, const std::string& v) {
     auto& s = g_settings;
     if (key == "game_dir") s.game_dir = v;
     else if (key == "backend") s.backend = v;
+    else if (key == "account") s.account = v;
     else if (key == "bypass") s.bypass = v;
     else if (key == "render_resolution") std::sscanf(v.c_str(), "%dx%d", &s.render_width, &s.render_height);
     else if (key == "window_width") s.window_width = std::atoi(v.c_str());
@@ -204,6 +210,7 @@ void load_settings(const std::string& path) {
     auto& s = g_settings;
     if (const char* v = getenv("D1_GAME_DIR")) s.game_dir = v;
     if (const char* v = getenv("D1_BACKEND")) s.backend = v;
+    if (const char* v = getenv("D1_ACCOUNT")) s.account = v;
     if (const char* v = getenv("D1_BYPASS")) s.bypass = v;
     if (const char* v = getenv("D1_RENDER_RESOLUTION")) std::sscanf(v, "%dx%d", &s.render_width, &s.render_height);
     if (s.render_width < 640 || s.render_height < 360 || s.render_width > 7680 || s.render_height > 4320) {

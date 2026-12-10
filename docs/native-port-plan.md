@@ -114,6 +114,33 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    are still captured into an `ng::Draw` before recording), the pending path for draws sampling targets
    (goes with step 4), and the per-draw pipeline, geometry and descriptor work in `draw()`, which the
    context's dirty state replaces.
+   Progress: each device context now keeps one live draw (`LiveDraw` in `native/src/native_gfx.cpp`),
+   the state its setters left, updated in place by each draw call: vertex streams are rebuilt only when
+   the declaration or a bound stream changed, a texture or sampler slot only when its descriptor did,
+   the fixed-function state only when its inputs did, and the material (`resolve_material`, now in
+   parts) only for the parts whose inputs changed. Results that came from the resource registry or the
+   native tables are kept only while neither has changed (`ResourceRegistry::generation`,
+   `ng::material_generation`). No record is allocated or cleared for a draw any more; a draw that
+   waits is copied. In Earth patrol 0.1% of draws follow a resource change, 49% bring new vertex
+   streams, 7% a changed texture slot and 4% new shaders. Engine-thread CPU time (draw calls,
+   target bindings, list ends) 271 -> 211 ms per stats frame against the previous step, frames the
+   same.
+   What the live state shows next: 70% of draws sample a texture that is not an engine resource (the
+   game's render targets: G-buffer, shadow maps, lighting), so they still wait for `recording_add`,
+   which finds the target by its surface under the lock. Making those native (a sampled target
+   resolved from its surface without the lock, kept per thread, valid while no target changes) is the
+   next part of this item and the bulk of what is left of the lock.
+   Progress: a draw that samples render targets is now recorded at its call too, into the open pass,
+   when this thread has already resolved each target it samples (`sampled_target` and the view caches,
+   valid while no target changes), none of them is an attachment of the pass or a depth target's
+   stencil, and nothing in the pass reads an attachment in place (`pass_live`, which also now guards
+   the self-contained path). `resolve_draw_resources` resolves such a draw without the lock or refuses
+   (`refused`), and then the draw waits for the list's next run as before. In Earth patrol about
+   7,460 draws per renderer frame are recorded at the call, 5,730 of them sampling targets, about 30
+   go through a run, none are refused. Engine-thread CPU time 211 -> 147 ms per stats frame; the
+   renderer's recording time 75 -> 57 ms, lock wait 14.6 -> 10.2 ms, frames the same. Left of the
+   lock: targets made at record fills and first bindings, CPU-written textures (`apply_cpu_writes`,
+   uploads in the pre-pass), feedback copies, and list ends.
    Deletes: `capture`, `ng::Draw` records, the remaining replay, `pre_pass`,
    `resolve_draw_resources`, the draw batch tables, pass tags, the per-thread and shared lookup caches,
    and the renderer lock on the draw path.

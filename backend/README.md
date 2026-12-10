@@ -45,6 +45,9 @@ Two commands change the stored account and exit (run them while the server is st
 - `d1-backend --data-dir <dir> new-character --race R --gender G --class C`: add a new character without the
   creation screens (headless tests).
 
+`--starter-account <folder>` does the import by itself when the data directory has no characters yet;
+d1-native passes it for `account = <name>` in `d1-native.cfg` (docs/backend-accounts.md).
+
 The client chooses the character to play on the character screen (0x1F8).
 
 ## Data

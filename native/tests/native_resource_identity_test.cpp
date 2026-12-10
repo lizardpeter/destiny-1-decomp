@@ -10,7 +10,17 @@ static void check(bool v){if(!v)std::abort();}
 int main(){
     ResourceRegistry<10> r;
     check(!r.get(0x10000).identity);
+    // The generation changes with every published identity and every pool retirement, and with
+    // nothing else (a refused touch, a lookup).
+    const uint64_t g0=r.generation();
     check(r.touch(0x10000,true,5));
+    check(r.generation()!=g0);
+    {
+        const uint64_t g1=r.generation();
+        (void)r.get(0x10000);
+        check(!r.touch(0x10000,false,6));
+        check(r.generation()==g1);
+    }
     auto first=r.get(0x10000);
     check(first.handle==5&&uint32_t(first.identity)==1);
     uint64_t published=0;
@@ -41,10 +51,16 @@ int main(){
     check(handle_pool(0x80000000u|(0x2345u<<13)|7)==0x2345);
     check(pools.touch(0x40000,true,handle));
     const auto old=pools.get(0x40000);
+    const uint64_t before_retire=pools.generation();
     check(pools.begin_pool_retire(42));
+    check(pools.generation()!=before_retire);
     check(!pools.current(old)&&!pools.get(0x40000).identity);
     check(!pools.touch(0x40000,true,handle));
-    pools.end_pool_retire(42);
+    {
+        const uint64_t g=pools.generation();
+        pools.end_pool_retire(42);
+        check(pools.generation()!=g);
+    }
     check(!pools.touch(0x40000,false,handle));
     check(pools.touch(0x40000,true,handle));
     check(pools.get(0x40000).identity>>32!=old.identity>>32);

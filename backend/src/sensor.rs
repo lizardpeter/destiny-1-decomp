@@ -39,6 +39,12 @@ pub const HOST_SENSOR_AUTH_UPDATE: u32 = 5;
 pub const CLIENT_SENSOR_SENSE_UPDATE: u32 = 6;
 
 const TYPE_NAME: &str = "0x808004b1";
+/// The sensor authority table (0x2A1C40 copies it to world +0xA88): u32, then 65 blocks of
+/// {u8[8] machine, u16 seq, bool applied} (0x80800B83).
+const TYPE_AUTHORITY: &str = "0x80800cf7";
+pub const AUTHORITY_BLOCKS: usize = 65;
+/// The world domain block, granted with the bubbles' blocks at a join.
+const DOMAIN_BLOCK: usize = 64;
 
 /// The host's tick: stamps count 10 Hz ticks from the first frame of a table.
 pub const TICK: Duration = Duration::from_millis(100);
@@ -81,9 +87,22 @@ pub mod lifetime {
     pub const ENDED_CINEMATIC: i64 = 8;
 }
 
+/// A declared row: its name and whether the client's record has an A (auth) and a B (sense)
+/// image (bundles.tsv `KIND:INDEX:AB`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Declared {
+    pub key: RowKey,
+    pub has_a: bool,
+    pub has_b: bool,
+}
+
 #[derive(Clone, Debug)]
 struct Row {
-    a: Value,
+    has_a: bool,
+    has_b: bool,
+    /// The A value, for kinds whose layout is established; None: sent as the type's default
+    /// (fresh, image absent), which clears the client's pending flag without a layout.
+    a: Option<Value>,
     dirty: bool,
 }
 
@@ -98,36 +117,67 @@ pub struct RowTable {
     /// The client's first sense of this world arrived: deltas from now on.
     in_world: bool,
     lifetime_row: Option<RowKey>,
+    /// The activity bundle's group key in the tables; the client files that bundle's rows under
+    /// a key of its own per load (learned from its first sense naming one of them).
+    activity_group: u32,
+    activity_key_learned: bool,
+    /// The join grant: the joining client's machine id and the world's bubble count. Sent with
+    /// every full list; the walker dispatches a row's value only on a machine that owns it.
+    authority: Option<(Value, usize)>,
+    /// The next frame is a full list (init 1) even though the client is in the world.
+    full_again: bool,
     senses: u32,
     ready: bool,
 }
 
 impl RowTable {
-    /// `declared`: every row the world's loaded bundles declare. `lifetime`: the activity's
-    /// lifetime row, if the world has one.
-    pub fn new(gen: u8, declared: &[RowKey]) -> Self {
+    /// `declared`: every row the world's loaded bundles declare.
+    pub fn new(gen: u8, declared: &[Declared], activity_group: u32) -> Self {
         let mut rows = BTreeMap::new();
         let mut held = Vec::new();
         let mut lifetime_row = None;
-        for &k in declared {
-            match a_tag(k.kind) {
-                Some(_) => {
-                    if k.kind == kind::LIFETIME && lifetime_row.is_none() {
-                        lifetime_row = Some(k);
-                    }
-                    rows.insert(k, Row { a: Value::Struct(Vec::new()), dirty: true });
-                }
-                None => held.push(k),
+        for d in declared {
+            let k = d.key;
+            if k.kind == kind::LIFETIME && lifetime_row.is_none() && d.has_a {
+                lifetime_row = Some(k);
             }
+            if a_tag(k.kind).is_none() {
+                held.push(k);
+            }
+            rows.insert(k, Row { has_a: d.has_a, has_b: d.has_b, a: None, dirty: true });
         }
-        RowTable { gen, rows, held, first_frame: None, last_frame: None, in_world: false, lifetime_row, senses: 0, ready: false }
+        RowTable {
+            gen,
+            rows,
+            held,
+            first_frame: None,
+            last_frame: None,
+            in_world: false,
+            lifetime_row,
+            activity_group,
+            activity_key_learned: false,
+            authority: None,
+            full_again: false,
+            senses: 0,
+            ready: false,
+        }
     }
 
+    /// Grant authority blocks 0..bubbles and the domain block to `machine` (the client's 8-byte
+    /// machine id from its join request), as the live hosts did at a join.
+    pub fn grant(&mut self, machine: Value, bubbles: usize) {
+        self.authority = Some((machine, bubbles));
+    }
+
+    /// Rows sent with their default value (no established layout).
     pub fn held(&self) -> &[RowKey] {
         &self.held
     }
     pub fn sent_rows(&self) -> usize {
         self.rows.len()
+    }
+    pub fn written_rows(&self) -> usize {
+        self.rows.values().filter(|r| r.a.is_some()).count()
     }
     pub fn ready(&self) -> bool {
         self.ready
@@ -137,7 +187,7 @@ impl RowTable {
     pub fn set_lifetime(&mut self, state: i64) -> bool {
         let Some(k) = self.lifetime_row else { return false };
         let row = self.rows.get_mut(&k).expect("lifetime row is in the table");
-        row.a = Value::Struct(vec![Some(Value::Int(state))]);
+        row.a = Some(Value::Struct(vec![Some(Value::Int(state))]));
         row.dirty = true;
         info!("sensor: lifetime {:#010x}/{}/{} -> {state}", k.group, k.kind, k.index);
         true
@@ -153,6 +203,9 @@ impl RowTable {
             if since.is_some_and(|d| d < FULL_LIST_RETRY) {
                 return None;
             }
+            let keys: Vec<RowKey> = self.rows.keys().copied().collect();
+            self.encode(stamp, true, &keys)
+        } else if std::mem::take(&mut self.full_again) {
             let keys: Vec<RowKey> = self.rows.keys().copied().collect();
             self.encode(stamp, true, &keys)
         } else {
@@ -174,12 +227,69 @@ impl RowTable {
     }
 
     fn encode(&self, stamp: u32, init: bool, keys: &[RowKey]) -> Vec<u8> {
-        encode_frame(self.gen, stamp, init, keys.iter().map(|k| (*k, &self.rows[k].a)))
+        let authority = if init { self.authority.as_ref().map(|(m, b)| authority_grant(m, *b)) } else { None };
+        encode_frame(
+            self.gen,
+            authority.as_ref(),
+            stamp,
+            init,
+            keys.iter().map(|k| {
+                let r = &self.rows[k];
+                Entry { key: *k, has_a: r.has_a, has_b: r.has_b, a: r.a.as_ref() }
+            }),
+        )
+    }
+
+    /// The client names the activity bundle's group `key` (its own key for this load): rename
+    /// the table's rows of that bundle and send them all again.
+    fn learn_activity_key(&mut self, key: u32) {
+        self.activity_key_learned = true;
+        if key == self.activity_group {
+            return;
+        }
+        info!("sensor: the client files the activity bundle under {key:#010x} (tables: {:#010x}); its rows are renamed", self.activity_group);
+        let old = std::mem::take(&mut self.rows);
+        self.rows = old
+            .into_iter()
+            .map(|(mut k, mut r)| {
+                if k.group == self.activity_group {
+                    k.group = key;
+                }
+                r.dirty = true;
+                (k, r)
+            })
+            .collect();
+        for k in self.held.iter_mut().filter(|k| k.group == self.activity_group) {
+            k.group = key;
+        }
+        if let Some(l) = self.lifetime_row.as_mut() {
+            if l.group == self.activity_group {
+                l.group = key;
+            }
+        }
+        self.activity_group = key;
+        // a full list again: the renamed rows were never applied
+        self.in_world = false;
+        self.last_frame = None;
     }
 
     /// A message 6 from the client. Returns true when it made the client ready.
     pub fn on_sense(&mut self, data: &[u8]) -> bool {
         let Some(s) = parse_sense_header(data) else { return false };
+        if self.senses < 8 {
+            info!("sensor: sense (initial {}, gen {}): first entry {:?}", s.initial, s.gen, s.first_name);
+        }
+        if let Some(name) = s.first_name {
+            // the player rows (kind 12) are the activity bundle's only rows the client senses
+            if !self.activity_key_learned && name.kind == PLAYER_ROW_KIND {
+                let renamed = name.group != self.activity_group;
+                self.learn_activity_key(name.group);
+                if renamed {
+                    // full lists until the client's next sense
+                    return false;
+                }
+            }
+        }
         if s.gen != self.gen {
             info!("sensor: sense for gen {} (table gen {}) ignored", s.gen, self.gen);
             return false;
@@ -187,7 +297,13 @@ impl RowTable {
         self.senses += 1;
         if s.initial || !self.in_world {
             if !self.in_world {
-                info!("sensor: the client's first sense ({} entries) - in the world, deltas from now", if s.has_entries { "with" } else { "no" });
+                info!("sensor: the client's first sense ({} entries): its rows are bound now; the full list goes out once more", if s.has_entries { "with" } else { "no" });
+                // The first sense comes as the client enters physics_join, when it binds the
+                // world's rows: frames before it named rows it could not resolve yet.
+                for r in self.rows.values_mut() {
+                    r.dirty = true;
+                }
+                self.full_again = true;
             }
             if s.initial && self.in_world {
                 // a new world on the same table: send it all again
@@ -210,22 +326,49 @@ impl RowTable {
     }
 }
 
+/// One message 5 entry.
+pub struct Entry<'a> {
+    pub key: RowKey,
+    pub has_a: bool,
+    pub has_b: bool,
+    /// The A value; None sends the type's default (fresh with the image absent).
+    pub a: Option<&'a Value>,
+}
+
 /// Encode one message 5 frame.
-pub fn encode_frame<'a>(gen: u8, stamp: u32, init: bool, entries: impl Iterator<Item = (RowKey, &'a Value)>) -> Vec<u8> {
+pub fn encode_frame<'a>(gen: u8, authority: Option<&Authority>, stamp: u32, init: bool, entries: impl Iterator<Item = Entry<'a>>) -> Vec<u8> {
     let mut w = BitWriter::default();
     w.bits(gen as u64, 8);
-    w.bit(false); // no authority block
+    match authority {
+        None => w.bit(false),
+        Some(a) => {
+            w.bit(true);
+            for i in 0..AUTHORITY_BLOCKS {
+                w.bit(a.changed >> i & 1 == 1);
+            }
+            w.bit(true); // image present
+            invest::encode(&mut w, TYPE_AUTHORITY, &a.table);
+        }
+    }
     w.bits(stamp as u64, 32);
     w.bit(init);
-    for (k, a) in entries {
-        let tag = a_tag(k.kind).expect("only rows with an A tag are in the table");
+    for e in entries {
         w.bit(true);
-        invest::encode(&mut w, TYPE_NAME, &name_value(k));
+        invest::encode(&mut w, TYPE_NAME, &name_value(e.key));
         let mut body = BitWriter::default();
-        body.bit(true); // fresh
-        body.bit(true); // image present
-        invest::encode(&mut body, tag, a);
-        // no B tag on the kinds written here
+        if e.has_a {
+            body.bit(true); // fresh: reset to the type's default first (clears the pending flag)
+            match (e.a, a_tag(e.key.kind)) {
+                (Some(v), Some(tag)) => {
+                    body.bit(true); // image present
+                    invest::encode(&mut body, tag, v);
+                }
+                _ => body.bit(false), // image absent: the default stays
+            }
+        }
+        if e.has_b {
+            body.bit(false); // no B from the host
+        }
         let bits = body.bit_len();
         w.bits(bits as u64, 32);
         w.append(&body.finish(), bits);
@@ -234,14 +377,43 @@ pub fn encode_frame<'a>(gen: u8, stamp: u32, init: bool, entries: impl Iterator<
     w.finish()
 }
 
+/// An authority table and which of its blocks changed.
+pub struct Authority {
+    pub changed: u128,
+    pub table: Value,
+}
+
+/// The live join grant: blocks 0..bubbles and the domain block to `machine`, seq 1, not applied
+/// (the client's applier 0x2A1AB0 opens a transfer on a new seq).
+pub fn authority_grant(machine: &Value, bubbles: usize) -> Authority {
+    let blocks: Vec<usize> = (0..bubbles.min(DOMAIN_BLOCK)).chain([DOMAIN_BLOCK]).collect();
+    let mut changed = 0u128;
+    let entries = (0..AUTHORITY_BLOCKS)
+        .map(|i| {
+            if blocks.contains(&i) {
+                changed |= 1u128 << i;
+                Some(Value::Struct(vec![Some(machine.clone()), Some(Value::Int(1)), Some(Value::Bool(false))]))
+            } else {
+                Some(Value::Struct(vec![None, None, Some(Value::Bool(false))]))
+            }
+        })
+        .collect();
+    Authority { changed, table: Value::Struct(vec![None, Some(Value::Array(entries))]) }
+}
+
 fn name_value(k: RowKey) -> Value {
     Value::Struct(vec![Some(Value::Int(k.group as i64)), Some(Value::Int(k.kind as i8 as i64)), Some(Value::Int(k.index as i16 as i64))])
 }
+
+/// The activity bundle's player rows (one per player slot), which the client senses.
+const PLAYER_ROW_KIND: u8 = 12;
 
 pub struct SenseHeader {
     pub initial: bool,
     pub gen: u8,
     pub has_entries: bool,
+    /// The first entry's row name.
+    pub first_name: Option<RowKey>,
 }
 
 pub fn parse_sense_header(data: &[u8]) -> Option<SenseHeader> {
@@ -253,7 +425,19 @@ pub fn parse_sense_header(data: &[u8]) -> Option<SenseHeader> {
     let gen = r.bits(8) as u8;
     let _reserved = r.bit();
     let has_entries = r.bit();
-    (!r.overrun).then_some(SenseHeader { initial, gen, has_entries })
+    let first_name = if has_entries && r.remaining_bits() >= 55 {
+        match invest::decode(&mut r, TYPE_NAME) {
+            Value::Struct(f) => Some(RowKey {
+                group: f.first().cloned().flatten()?.int() as u32,
+                kind: f.get(1).cloned().flatten()?.int() as u8,
+                index: f.get(2).cloned().flatten()?.int() as u16,
+            }),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    (!r.overrun).then_some(SenseHeader { initial, gen, has_entries, first_name })
 }
 
 // ---- the world's declared rows --------------------------------------------------------------
@@ -264,10 +448,12 @@ pub fn parse_sense_header(data: &[u8]) -> Option<SenseHeader> {
 pub struct WorldTables {
     /// activity index -> (world, start slice set, activity sensor group)
     activities: BTreeMap<i32, (String, i32, u32)>,
+    /// world -> bubble count
+    bubbles: BTreeMap<String, usize>,
     /// (world, slice set) -> (bubble, bundle tags)
     slice_sets: BTreeMap<(String, i32), (i32, Vec<u32>)>,
-    /// bundle tag -> [(group, lookup bubble, clients (kind, index))]
-    bundles: BTreeMap<u32, Vec<(u32, i32, Vec<(u8, u16)>)>>,
+    /// bundle tag -> [(group, lookup bubble, clients (kind, index, has A, has B))]
+    bundles: BTreeMap<u32, Vec<(u32, i32, Vec<(u8, u16, bool, bool)>)>>,
 }
 
 fn hex(s: &str) -> Option<u32> {
@@ -294,6 +480,13 @@ impl WorldTables {
                 activities.insert(index, (world.clone(), start, group));
             }
         }
+        let mut bubbles = BTreeMap::new();
+        for r in tsv(&dir.join("worlds.tsv"))? {
+            // world scenario_tag family private_checksum public_checksum bubble_count ...
+            if let (Some(w), Some(Ok(n))) = (r.first(), r.get(5).map(|v| v.parse())) {
+                bubbles.insert(w.clone(), n);
+            }
+        }
         let mut slice_sets = BTreeMap::new();
         for r in tsv(&dir.join("slice-sets.tsv"))? {
             // world slice_set bubble valid public region_hash descriptor static_world static_bubble global authoritative private
@@ -316,12 +509,18 @@ impl WorldTables {
                 .split_whitespace()
                 .filter_map(|c| {
                     let mut p = c.split(':');
-                    Some((p.next()?.parse().ok()?, p.next()?.parse().ok()?))
+                    let (kind, index, ab) = (p.next()?.parse().ok()?, p.next()?.parse().ok()?, p.next()?.as_bytes());
+                    Some((kind, index, ab.first() == Some(&b'1'), ab.get(1) == Some(&b'1')))
                 })
                 .collect();
             bundles.entry(tag).or_default().push((group, bubble, clients));
         }
-        Ok(WorldTables { activities, slice_sets, bundles })
+        Ok(WorldTables { activities, bubbles, slice_sets, bundles })
+    }
+
+    /// A world's bubble count.
+    pub fn bubbles(&self, world: &str) -> Option<usize> {
+        self.bubbles.get(world).copied()
     }
 
     /// The activity's world, start slice set and sensor group.
@@ -331,14 +530,14 @@ impl WorldTables {
 
     /// Every row the client declares in `world` at `slice_set`: the slice set's bundles (rows for
     /// every bubble and for its own) and the activity's own bundle (group `activity_group`).
-    pub fn rows(&self, world: &str, slice_set: i32, activity_group: u32) -> Vec<RowKey> {
+    pub fn rows(&self, world: &str, slice_set: i32, activity_group: u32) -> Vec<Declared> {
         let mut out = std::collections::BTreeSet::new();
         let Some((bubble, tags)) = self.slice_sets.get(&(world.to_string(), slice_set)) else { return Vec::new() };
         let activity_tags = self.bundles.iter().filter(|(_, v)| v.iter().any(|(g, _, _)| *g == activity_group)).map(|(t, _)| *t);
         for tag in tags.iter().copied().chain(activity_tags) {
             for (group, lookup, clients) in self.bundles.get(&tag).map(Vec::as_slice).unwrap_or(&[]) {
                 if *lookup == -1 || lookup == bubble {
-                    out.extend(clients.iter().map(|&(kind, index)| RowKey { group: *group, kind, index }));
+                    out.extend(clients.iter().map(|&(kind, index, has_a, has_b)| Declared { key: RowKey { group: *group, kind, index }, has_a, has_b }));
                 }
             }
         }
@@ -379,7 +578,12 @@ mod tests {
     fn decode(frame: &[u8]) -> (u8, u32, bool, Vec<(RowKey, Value)>) {
         let mut r = BitReader::new(frame);
         let gen = r.bits(8) as u8;
-        assert!(!r.bit(), "authority block");
+        if r.bit() {
+            // authority block: 65 changed bits, present bit, the table
+            r.bits(AUTHORITY_BLOCKS as u32);
+            assert!(r.bit());
+            invest::decode(&mut r, TYPE_AUTHORITY);
+        }
         let stamp = r.bits(32) as u32;
         let init = r.bit();
         let mut out = Vec::new();
@@ -390,8 +594,7 @@ mod tests {
             let len = r.bits(32) as usize;
             let before = r.remaining_bits();
             assert!(r.bit(), "fresh");
-            assert!(r.bit(), "image present");
-            let a = invest::decode(&mut r, a_tag(k.kind).unwrap());
+            let a = if r.bit() { invest::decode(&mut r, a_tag(k.kind).unwrap()) } else { Value::Struct(Vec::new()) };
             assert_eq!(before - r.remaining_bits(), len, "entry length");
             out.push((k, a));
         }
@@ -400,21 +603,28 @@ mod tests {
     }
 
     const LIFE: RowKey = RowKey { group: 0x4786c0e0, kind: kind::LIFETIME, index: 3 };
+    fn a_only(key: RowKey) -> Declared {
+        Declared { key, has_a: true, has_b: false }
+    }
 
     #[test]
     fn heartbeat_is_six_bytes() {
-        assert_eq!(encode_frame(0, 45, false, std::iter::empty()).len(), 6);
+        assert_eq!(encode_frame(0, None, 45, false, std::iter::empty()).len(), 6);
     }
 
     #[test]
     fn full_list_then_deltas() {
-        let declared = [LIFE, RowKey { group: 0x992bb471, kind: 6, index: 1 }];
-        let mut t = RowTable::new(0, &declared);
-        assert_eq!(t.held(), &[declared[1]]);
+        let cine = RowKey { group: 0x992bb471, kind: 6, index: 1 };
+        let declared = [a_only(LIFE), a_only(cine)];
+        let mut t = RowTable::new(0, &declared, LIFE.group);
+        assert_eq!(t.held(), &[cine]);
         t.set_lifetime(lifetime::PREGAME);
         let t0 = Instant::now();
         let (gen, stamp, init, e) = decode(&t.tick(t0).unwrap());
         assert_eq!((gen, stamp, init), (0, 0, true));
+        // every declared row: the held one with its default (image absent)
+        assert_eq!(e.len(), 2);
+        assert_eq!(e[1], (cine, Value::Struct(Vec::new())));
         assert_eq!(e[0].0, LIFE);
         let Value::Struct(f) = &e[0].1 else { panic!() };
         assert_eq!(f[0].as_ref().unwrap().int(), lifetime::PREGAME);
@@ -422,22 +632,24 @@ mod tests {
         assert!(t.tick(t0 + Duration::from_millis(500)).is_none());
         let (_, stamp, init, _) = decode(&t.tick(t0 + Duration::from_millis(1000)).unwrap());
         assert_eq!((stamp, init), (10, true));
-        // first sense: in the world; nothing changed -> heartbeat after 3 s
+        // first sense: the rows are bound now; one more full list, then heartbeats after 3 s
         assert!(!t.on_sense(&[0b1000_0000, 0b0000_0000]));
-        assert!(t.tick(t0 + Duration::from_millis(1100)).is_none());
-        let (_, _, init, e) = decode(&t.tick(t0 + Duration::from_millis(4000)).unwrap());
+        let (_, _, init, e) = decode(&t.tick(t0 + Duration::from_millis(1100)).unwrap());
+        assert!(init && e.len() == 2);
+        assert!(t.tick(t0 + Duration::from_millis(1200)).is_none());
+        let (_, _, init, e) = decode(&t.tick(t0 + Duration::from_millis(4100)).unwrap());
         assert!(!init && e.is_empty());
         // a change goes out at the next tick as a delta
         t.set_lifetime(lifetime::ACTIVE);
-        let (_, stamp, init, e) = decode(&t.tick(t0 + Duration::from_millis(4100)).unwrap());
-        assert_eq!((stamp, init, e.len()), (41, false, 1));
+        let (_, stamp, init, e) = decode(&t.tick(t0 + Duration::from_millis(4200)).unwrap());
+        assert_eq!((stamp, init, e.len()), (42, false, 1));
         let Value::Struct(f) = &e[0].1 else { panic!() };
         assert_eq!(f[0].as_ref().unwrap().int(), lifetime::ACTIVE);
     }
 
     #[test]
     fn ready_on_a_later_sense_with_entries() {
-        let mut t = RowTable::new(3, &[LIFE]);
+        let mut t = RowTable::new(3, &[a_only(LIFE)], LIFE.group);
         // header: initial, gen 3, reserved, present
         let sense = |initial: bool, entries: bool| {
             let mut w = BitWriter::default();
@@ -451,6 +663,49 @@ mod tests {
         assert!(!t.on_sense(&sense(false, false)));
         assert!(t.on_sense(&sense(false, true)));
         assert!(t.ready());
+    }
+
+    #[test]
+    fn the_client_names_the_activity_key() {
+        let mut t = RowTable::new(0, &[a_only(LIFE)], LIFE.group);
+        t.set_lifetime(lifetime::PREGAME);
+        let t0 = Instant::now();
+        t.tick(t0).unwrap();
+        // the client's first sense names a player row under its own key for the bundle
+        let mut w = BitWriter::default();
+        w.bit(true);
+        w.bits(0, 8);
+        w.bit(false);
+        w.bit(true);
+        invest::encode(&mut w, TYPE_NAME, &name_value(RowKey { group: 0x3c2f5ed5, kind: PLAYER_ROW_KIND, index: 5 }));
+        assert!(!t.on_sense(&w.finish()));
+        // the renamed rows go out again as a full list
+        let (_, _, init, e) = decode(&t.tick(t0 + Duration::from_millis(100)).unwrap());
+        assert!(init);
+        assert_eq!(e[0].0, RowKey { group: 0x3c2f5ed5, ..LIFE });
+        assert!(t.set_lifetime(lifetime::ACTIVE));
+    }
+
+    #[test]
+    fn full_lists_carry_the_join_grant() {
+        let mut t = RowTable::new(0, &[a_only(LIFE)], LIFE.group);
+        let machine = Value::Array((1..=8).map(|b| Some(Value::Int(b))).collect());
+        t.grant(machine.clone(), 22);
+        let f = t.tick(Instant::now()).unwrap();
+        let mut r = BitReader::new(&f);
+        r.bits(8);
+        assert!(r.bit(), "authority block");
+        let changed = r.bits(AUTHORITY_BLOCKS as u32);
+        // block 0 is the first bit: blocks 0..22 and 64
+        assert_eq!(changed, ((1u64 << 22) - 1) << (65 - 22) | 1);
+        assert!(r.bit());
+        let Value::Struct(f) = invest::decode(&mut r, TYPE_AUTHORITY) else { panic!() };
+        let Some(Value::Array(blocks)) = &f[1] else { panic!() };
+        let Some(Value::Struct(b0)) = &blocks[0] else { panic!() };
+        assert_eq!(b0[0].as_ref(), Some(&machine));
+        assert_eq!(b0[1].as_ref().map(Value::int), Some(1));
+        let Some(Value::Struct(b30)) = &blocks[30] else { panic!() };
+        assert!(b30[0].is_none());
     }
 
     #[test]
@@ -488,7 +743,8 @@ mod world_tests {
             })
             .collect();
         theirs.sort();
-        assert_eq!(rows, theirs);
-        assert!(rows.contains(&RowKey { group, kind: kind::LIFETIME, index: 3 }));
+        let keys: Vec<RowKey> = rows.iter().map(|d| d.key).collect();
+        assert_eq!(keys, theirs);
+        assert!(rows.contains(&Declared { key: RowKey { group, kind: kind::LIFETIME, index: 3 }, has_a: true, has_b: false }));
     }
 }

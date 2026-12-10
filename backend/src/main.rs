@@ -52,8 +52,23 @@ struct Args {
     /// Where the account (characters) is saved. Without it nothing is kept between runs.
     #[arg(long, env = "D1B_DATA_DIR", global = true)]
     data_dir: Option<std::path::PathBuf>,
+    /// A Bungie.net account folder (as `import-bungie` takes; or a folder holding one) to start
+    /// the first player with when --data-dir holds no characters for them yet.
+    #[arg(long, env = "D1B_STARTER_ACCOUNT")]
+    starter_account: Option<std::path::PathBuf>,
     #[command(subcommand)]
     command: Option<Command>,
+}
+
+/// The membership folder in `dir`: `dir` itself when it holds summary.json, else its only
+/// subfolder that does.
+fn membership_folder(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    if dir.join("summary.json").is_file() {
+        return Some(dir.to_path_buf());
+    }
+    let mut found = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.join("summary.json").is_file());
+    let first = found.next()?;
+    found.next().is_none().then_some(first)
 }
 
 /// Account commands: they change the stored account in --data-dir and exit. Run them while the
@@ -143,6 +158,20 @@ async fn main() {
         }
         return;
     }
+    if let Some(dir) = &args.starter_account {
+        if account::as_player("", || account::characters().is_empty()) {
+            match membership_folder(dir).ok_or(format!("{}: no summary.json", dir.display())).and_then(|d| bungie::import(&d)) {
+                Ok((a, notes)) => {
+                    info!("account: started from {} ({} characters)", dir.display(), a.characters.len());
+                    for n in notes {
+                        info!("account: import note: {n}");
+                    }
+                    account::replace("", a);
+                }
+                Err(e) => warn!("account: starter account not used: {e}"),
+            }
+        }
+    }
     npwebapi::init(args.data_dir.clone());
 
     let st: Shared = Arc::new(Config {
@@ -202,4 +231,24 @@ async fn unhandled(req: Request) -> impl IntoResponse {
         String::from_utf8_lossy(&body[..body.len().min(2048)])
     );
     StatusCode::NOT_IMPLEMENTED
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn membership_folder_of_a_starter_account() {
+        let root = std::env::temp_dir().join(format!("d1-backend-starter-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("2-1")).unwrap();
+        // nothing to import yet
+        assert_eq!(super::membership_folder(&root), None);
+        std::fs::write(root.join("2-1/summary.json"), "{}").unwrap();
+        assert_eq!(super::membership_folder(&root), Some(root.join("2-1")));
+        assert_eq!(super::membership_folder(&root.join("2-1")), Some(root.join("2-1")));
+        // two memberships: which one is not ours to guess
+        std::fs::create_dir_all(root.join("2-2")).unwrap();
+        std::fs::write(root.join("2-2/summary.json"), "{}").unwrap();
+        assert_eq!(super::membership_folder(&root), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

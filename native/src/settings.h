@@ -18,6 +18,10 @@ struct Settings {
     // backend: "local" starts d1-backend from the executable's folder; "off" plays without
     // one; anything else is the host name or address of a backend server.
     std::string backend = "local";
+    // account: empty plays the player's own account (data/backend). A name plays the account
+    // in accounts/<name> beside the executable (a saved Bungie.net account, imported by the
+    // backend on first use) from its own folder data/backend-<name>.
+    std::string account;
     // research hooks needed to get past sign-in for now (see README)
     std::string bypass = "prereq,transport,localres,spawn,profile";
     // internal render resolution (the game's own render targets; 1920x1080 on the console)

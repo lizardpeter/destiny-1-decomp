@@ -2008,6 +2008,34 @@ which copies we hold: [related-projects.md](related-projects.md).
 - `backend/src/sensor.rs` sends the prologue's rows (lifetime pregame -> active); the derived row
   list matches the client's own 24-row list for slice set 113. Not yet run with the game.
 
+## 2026-12-10: message 5 against the running game (lavapipe, this repo's runtime)
+
+Run in a cloud workspace: d1-native (Linux, `D1_WINDOW=0`, lavapipe), the backend, a fresh test
+character, `D1_AUTOPRESS=3`, `D1_NO_BLOCK_DETECT=1` (software frames take ~0.5 s and trip the
+BLOCK_DETECT hitch watchdog, thread 0x92A3D0, which halts the game: the first run's "crash"),
+`D1_FORCE_LIFETIME=1` (the stand-in reports pregame, so only the backend can make it active).
+The prologue reaches activity:in_world in about 3 minutes.
+
+- **The client takes message 5.** The walker 0x2D0CD0 runs on every frame (gen 0 is right).
+- **Rows are bound at physics_join.** The name lookup (0x2CEC30 -> 0x1071D0) fails for every
+  frame before it and succeeds after. The client's first sense (message 6, initial) arrives at
+  the same instant as `activity:physics_join`, its second at `activity:in_world`. The backend now
+  sends the full list again at the first sense.
+- **Every declared row must be named.** The end-of-frame step runs only when no row is pending
+  (0x2D1600). A fresh entry with the image absent and no B clears a row's pending flag without
+  its layout; with all 24 rows sent this way 0x2D1600 returns true.
+- **The authority grant is taken.** Table 0x80800CF7 (u32, 65 x 0x80800B83 {u8[8] machine,
+  u16 seq, bool applied}); the live hosts' join grant is blocks 0..bubbles-1 and 64 to the
+  client's machine id, seq 1, not applied. 0x2A1AB0 runs for each granted block.
+- **The lifetime value is decoded but not applied yet.** 0x2C9AE0 decodes the 0x808008A3 image
+  (true) on every frame; the setter in this build is **0x11DE50** (method table entry at
+  0x1917038, class table 0x1916FF0; memcpy of 0x504 bytes to +0x1AC), reached through
+  0x2D2F30 -> 0x2CED30 -> 0x353420. 0x2D2F30 is never entered: the walker's apply loop over its
+  three client pools finds no row there. Open: what fills those pools.
+- The reference manager files the activity bundle's 21 references under 0x3C2F5ED5 (group 2)
+  and leaves group 0x4786C0E0 empty, while the client's own sense names its rows 0x4786C0E0
+  (as on 2026-10-15). Lookups of 0x4786C0E0 succeed after physics_join regardless.
+
 ## 2026-12-10: the activity host against the live host (start regions, region records)
 
 Compared `backend/src/ah.rs` with what D1 Reimagined's notes report from live-server captures. The full table of
