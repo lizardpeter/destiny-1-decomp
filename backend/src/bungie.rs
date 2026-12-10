@@ -311,6 +311,10 @@ pub mod tests {
             assert_eq!(a.flags.get(&f), Some(&2), "{f}");
         }
         assert!(!a.flags.contains_key(&5000) && !a.flags.contains_key(&2513));
+        // the veteran flags no record sets (98, 3916); 2539, 2549 and 2566 the client derives from
+        // the imported progression records, so the backend leaves them alone
+        assert!([98, 3916].iter().all(|f| a.flags.get(f) == Some(&2)));
+        assert!([2539, 2549].iter().all(|f| !a.flags.contains_key(f)));
         // the Titan's primary: Light 400, with its own progression and its grid as reported
         let primary = a.characters[0].items.iter().find(|i| i.hash == 3490124916).expect("primary");
         assert_eq!((primary.id, primary.primary), (6917529109527221583, Some(400)));

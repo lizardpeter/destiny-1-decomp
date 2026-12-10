@@ -129,8 +129,9 @@ mapped. The request's last 17 bytes are the name the screens send, "Guardian".
 
 **Derived, because Bungie.net gives no unlock flags.** A character above level 1 has finished the prologue:
 flag 2838 false, the account's 836 true and the flags of a character past the opening story
-(`invest::VETERAN_FLAGS`: 98, 2539, 2549, 2566, 3916, none of them a completion flag or an equip requirement of
-the saved account; 3850, The Dreadnaught's completion flag, and the weapon slot flags were in the list and now come from the
+(`invest::VETERAN_FLAGS`: 98 and 3916, which no imported record sets: 98 un-hides the story missions and
+destinations, 3916 is tested both ways by event nodes. 2539, 2549 and 2566 were in the list too; the client derives
+them from the imported progression records (unlock scope 8, a completed progression step), so they are gone. 3850, The Dreadnaught's completion flag, and the weapon slot flags were in the list and now come from the
 data; so were 2090, 2075 and 2544, the requirements of the default ship, emblem and shader of the kit the
 backend used to invent, which the imported items do not have: the shader's 2544 has no stored slot, and the
 client passes it without the backend's help). The account's client state starts with every one-time screen

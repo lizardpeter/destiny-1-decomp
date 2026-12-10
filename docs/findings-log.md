@@ -2122,6 +2122,18 @@ Details: [backend-accounts.md](backend-accounts.md).
   veteran flags, is The Dreadnaught's completion flag and comes from the data now, and so do the weapon slot flags; the default
   ship, emblem and shader flags (2090, 2075, 2544) belonged to the invented kit and are gone. The Cosmodrome patrol launches without `D1B_ALL_ACTIVITIES`. The Warlock's
   own Intellect, Discipline and Strength over her equipment are 79 / 323 / 303, as on Bungie.net.
+- **Every unlock flag scope (0x28BC60) and which hard-coded flags the client derives.** Scopes, merged first
+  non-zero wins (0x28E0C0): 0 character overrides (+0x7054 flags, +0x70a8 counters); 1 the caller's list
+  (+0x3c); 2 the current activity (+0x2c22/+0x2c24 through the manager's +0x328); 3 profile extra stored;
+  4 profile stored (0028c860); 5 profile overrides (+0x4ac8 flags, +0x4bcc counters: the backend's); 6 profile
+  counters (+0x4dd0); 7 character stored flags (+0x53c0) and counters; 8 progression records (0028cec0: a
+  completed step's flag, profile 00273d30, character 00273e40); 9 timers (+0x6dc0 against the time); 10 items
+  (0028cbf0: bucket-has-item flags, then each item's definition); 11 class (002664c0); 12 the schedule at the
+  server time (00265100). With an imported account and none of the backend's veteran flags
+  (`D1_WATCH_FLAGS`), 2539, 2549 and 2566 come out true by scope 8, 98 false by scope 4 and 3916 unset; the
+  veteran list is now 98 and 3916. Bungie's public inventory has empty quest and bounty buckets, so the
+  quest-step flags the Director also tests (e.g. 3526, 3532, 3601, 3137: 154 of the flags its expressions
+  name have no stored slot) cannot be imported.
 
 ## 2026-12-10: the backend's rows spawn the player in A Guardian Rises
 

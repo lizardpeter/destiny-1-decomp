@@ -674,12 +674,16 @@ fn character_list() -> Value {
 /// purchase prerequisite (world transition, 0x5505C0: "unpurchased prerequisites").
 const PROFILE_FLAG_OVERRIDES: &[(i64, i64)] = &[(836, 1), (0x1A3, 2), (0x1B8, 2)];
 
-/// Flags a character past the opening story has (research: read off the director's activity
-/// and destination lists, D1_TRACE_DIRECTOR / D1_TRACE_UNLOCK): destinations and story nodes
-/// stay hidden while these are false. Release-dated flags (430/434/435/5998: expansions) come
-/// from the schedule and the server time instead. Completion flags (3850, The Dreadnaught's) and
-/// equip requirements (the weapon slots) come from an imported account's data (bungie.rs).
-pub(crate) const VETERAN_FLAGS: &[i64] = &[98, 2539, 2549, 2566, 3916];
+/// Flags a character past the opening story has that nothing imported sets (research: read off
+/// the director's activity and destination lists, D1_TRACE_DIRECTOR / D1_TRACE_UNLOCK). 98 is a
+/// profile stored flag: story missions and destinations read "hidden if not 98". 3916 is a
+/// profile flag the Director tests both ways (some event nodes hidden while it is true, others
+/// while it is false); no public response names it. Measured with an imported account
+/// (D1_WATCH_FLAGS, docs/findings-log.md): the client derives 2539, 2549 and 2566 itself from
+/// the imported progression records (scope 8), so they are not here. Release-dated flags
+/// (430/434/435/5998) come from the schedule at the server time, completion flags and equip
+/// requirements from an imported account's data (bungie.rs).
+pub(crate) const VETERAN_FLAGS: &[i64] = &[98, 3916];
 
 /// Content ownership flags (profile extra slots; found by running every activity's purchase
 /// prerequisite check, D1_DUMP_PREREQS, against an account owning nothing; 407 activities
