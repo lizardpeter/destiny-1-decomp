@@ -14,9 +14,13 @@ import sys
 import replay
 
 FUNCTIONS = [("ps4-0133", "00819f20", "render_target_fill"), ("ps4-0133", "0081a330", "render_target_fill_tsharp"),
-             ("ps4-0133", "008183e0", "render_target_release"), ("ps4-0133", "00818620", "render_target_release_b")]
+             ("ps4-0133", "008183e0", "render_target_release"), ("ps4-0133", "00818620", "render_target_release_b"),
+             ("ps4-0133", "00818890", "render_target_release_c"), ("ps4-0133", "008187e0", "render_target_allocate"),
+             ("ps4-0133", "00818930", "render_target_allocate_b")]
 HOOKS = [0x81a0e0, 0x819f80, 0xf7e4b0, 0xf83530, 0x079280, 0xf841b0, 0xf84200, 0x263ef0, 0xf83e80, 0xf839e0,
-         0x81a480, 0x81c5a0, 0x81a2b0, 0x7e1510, 0x81a5a0, 0x81b830, 0x81bba0]
+         0x81a480, 0x81c5a0, 0x81a2b0, 0x7e1510, 0x81a5a0, 0x81b830, 0x81bba0, 0x81be00, 0x81b920, 0x81bfe0]
+# Hooked only for the allocations (phase 2): the fills and the release they call.
+CALLED = [0x819f20, 0x81a330, 0x818890]
 TABLE, RECORDS, RECORD = 0x026f2398, 0x026f23b0, 0xE0
 CASES = 3000
 
@@ -34,6 +38,10 @@ def main(eboot):
         lib.recon_fill.argtypes = lib.recon_fill_tsharp.argtypes = [C.c_void_p, C.c_void_p]
         lib.recon_release.argtypes = lib.recon_release_b.argtypes = [C.c_uint32]
         lib.recon_release.restype = lib.recon_release_b.restype = C.c_uint64
+        lib.recon_release_c.argtypes = [C.c_uint32]
+        lib.recon_allocate.argtypes = [C.c_uint32, C.c_void_p]
+        lib.recon_allocate_b.argtypes = [C.c_uint32, C.c_uint32, C.c_void_p]
+        lib.recon_allocate.restype = lib.recon_allocate_b.restype = C.c_uint32
         with replay.map_image(eboot) as mem:
             for i, va in enumerate(HOOKS):
                 hook(mem, va, lib.probe_hook(i))
@@ -80,6 +88,46 @@ def main(eboot):
                     raise AssertionError((case, kind, hex(flags), "result", ra, rb, "log", [hex(x) for x in la], [hex(x) for x in lb],
                                           "record", [hex(i) for i in range(RECORD) if ma[i] != mb[i]][:8]))
                 counts[kind] += 1
+            # release_c (its callees hooked above), then the allocations with the fills and the
+            # release they call hooked too.
+            rel_v = C.CFUNCTYPE(None, C.c_uint32)
+            alloc = C.CFUNCTYPE(C.c_uint32, C.c_uint32, C.c_void_p)
+            alloc_b = C.CFUNCTYPE(C.c_uint32, C.c_uint32, C.c_uint32, C.c_void_p)
+            desc = (C.c_uint8 * 0x40)()
+            for phase in ("release_c", "allocate"):
+                if phase == "allocate":
+                    for k, va in enumerate(CALLED):
+                        hook(mem, va, lib.probe_hook(len(HOOKS) + k))
+                    kinds = {"allocate": (alloc(mem.addr + 0x8187e0), lib.recon_allocate),
+                             "allocate_b": (alloc_b(mem.addr + 0x818930), lib.recon_allocate_b)}
+                else:
+                    kinds = {"release_c": (rel_v(mem.addr + 0x818890), lib.recon_release_c)}
+                for case in range(CASES // 2):
+                    kind = rng.choice(list(kinds))
+                    rid = rng.randrange(390)
+                    body = bytearray(rng.getrandbits(8) for _ in range(RECORD))
+                    struct.pack_into("<I", body, 0, rng.getrandbits(16) | rng.choice((0, 0x10000, 0x20000, 0x30000)))
+                    struct.pack_into("<i", body, 0x10, rng.choice((-1, rng.getrandbits(31))))
+                    dbytes = bytes(rng.getrandbits(8) for _ in range(0x40))
+                    args = (rng.getrandbits(32), rng.getrandbits(32))
+                    seed = rng.getrandbits(64)
+                    results = []
+                    for side in kinds[kind]:
+                        mem[RECORDS + rid * RECORD:RECORDS + (rid + 1) * RECORD] = bytes(body)
+                        C.memmove(desc, dbytes, 0x40)
+                        lib.probe_case(seed, mem.addr)
+                        if kind == "release_c":
+                            side(rid); r = 0
+                        elif kind == "allocate":
+                            r = side(args[0], C.addressof(desc))
+                        else:
+                            r = side(args[0], args[1], C.addressof(desc))
+                        n = lib.probe_log(log)
+                        entries = [x - C.addressof(desc) if C.addressof(desc) <= x < C.addressof(desc) + 0x40 else x for x in log[:n]]
+                        results.append((r, entries, bytes(mem[RECORDS + rid * RECORD:RECORDS + (rid + 1) * RECORD])))
+                    if results[0] != results[1]:
+                        raise AssertionError((phase, case, kind, results[0][:2], results[1][:2]))
+                    counts[kind] = counts.get(kind, 0) + 1
             print("render target records: " + ", ".join(f"{k} {v}" for k, v in counts.items()) + " cases identical", flush=True)
 
 
