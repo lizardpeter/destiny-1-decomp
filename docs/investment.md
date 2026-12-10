@@ -466,14 +466,22 @@ packages for a name again. `tools/packages/activity_table.py` reads the activity
 the 330 plain and scenario client tags (286 KB, committed under `analysis/ps4-0133/activities/tags/` with their
 sha256 in `index.tsv`), and writes `activities.tsv`: 653 activities, 529 with a scenario.
 
-The `start_region` column is where a private instance starts. The scenario client's `+0x58` is its phases
-(8-byte entries `{u32 name hash, u32}`), and each bubble entry (0x18 bytes, `{u32 name hash, i64 count, i64
-rel}`) holds 0x3c-byte slice sets, named at `+4`. A region is `bubble * 8 + slice set`. The first phase names a
-slice set; the start region is that bubble's base set. The prologue's first phase, `cosmo_m0_phase00_highway_intro`,
-names the highway bubble's (14) set 1, region 113. That set has no spawn points: the activity host's resurrection
-cinematic placed the player there. Set 0, region 112, is the highway among the cars, where the player spawns. The
-backend sends it in the instance message (`@0x54`) and the membership region table. With no start region the
-client starts in region 0 (the prologue's `array` bubble, at night). Both take a package
+The `start_region` column is the slice set named after the scenario's first phase. The scenario client's `+0x58`
+is its phases (8-byte entries `{u32 name hash, u32}`), and each bubble entry (0x18 bytes, `{u32 name hash, i64
+count, i64 rel}`) holds 0x3c-byte slice sets, named at `+4`, with a u32 at `+0x0c` that is 1 for a public set
+(`public_regions`: the sets the client logs as `PUBnn.nn`). A region is `bubble * 8 + slice set`. The prologue's
+first phase, `cosmo_m0_phase00_highway_intro`, names the highway bubble's (14) set 1, region 113. The
+`capture_start` column is where Bungie's own host started the activity, taken from D1 Reimagined's table of its
+live-server captures (`third_party/`, rows whose source is a capture; [related-projects.md](related-projects.md)).
+All 24 activities that have both columns agree, so the first-phase rule is what the live host did; the test checks
+it. Activities with no phases (patrols, the Tower) have only the capture: the Cosmodrome patrol starts in public
+region 56 (the Steppes), the Tower in 24.
+
+The backend sends the start region in the instance message (`@0x54`) and the membership region table
+(`Scenario::mission_start` in `ah.rs`). One stand-in remains: a private phase set such as 113 has no spawn points,
+because there the live host played the phase's cinematic through its sensor rows
+([activity-host-sensors.md](activity-host-sensors.md)), which our host does not send yet. Until it does, such an
+activity starts in its bubble's base set (the prologue: 112, the highway among the cars). Both take a package
 directory or the R2 URL prefix (range requests: only the blocks holding the tags are fetched). CI regenerates
 `activities.tsv` from the committed tags byte for byte, checks its hashes against the 653 of Bungie's manifest,
 and reads the tags and the package headers back from R2.

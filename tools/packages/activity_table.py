@@ -38,7 +38,10 @@ OUT = ROOT / "analysis" / "ps4-0133" / "activities"
 ACTIVITY_TABLE = 0x80A63A73
 PLAIN_CLASS = 0x808008BA
 COLUMNS = ["index", "hash", "type_tag", "activity_type", "name", "plain_tag", "scenario_tag", "checksum",
-           "checksum_public", "bubbles", "start_region"]
+           "checksum_public", "bubbles", "start_region", "public_regions", "capture_start"]
+# Where Bungie's activity host started each activity, as D1 Reimagined read it from its private captures of the
+# live servers (third_party snapshot; see docs/related-projects.md). Only rows whose source is a capture are taken.
+CAPTURES = ROOT / "third_party" / "p3n1cillin__d1reimagined-source" / "ps4" / "fixtures" / "56578" / "worlds" / "activities.tsv"
 SLICE_SET = 0x3C   # a bubble's slice-set entry: +4 name hash (FNV-1), +0x30 bubble hash, +0x34 its tag
 
 
@@ -67,13 +70,13 @@ def scenario(plain, client):
 
 
 def start_region(client):
-    """The region a private instance of this scenario starts in, or None: the bubble holding a slice set named after
-    the scenario's first phase, at that bubble's base slice set (region = bubble * 8 + slice set, the client's
-    slice-set slot). Scenario client tag: +0x48 bubbles {count, rel} -> 0x18-byte {u32 name hash, i64 count, i64 rel}
-    -> SLICE_SET-byte slice sets; +0x58 phases {count, rel} -> 8-byte {u32 name hash, u32}. The prologue's first
-    phase, cosmo_m0_phase00_highway_intro, names the highway bubble's slice set 1: there the activity host played the
-    resurrection cinematic, which places the player (that set has no spawn points of its own); the base set 0
-    (region 112) is the highway with its spawn points."""
+    """The region a private instance of this scenario starts in, or None: the slice set named after the scenario's
+    first phase (region = bubble * 8 + slice set, the client's slice-set slot). Scenario client tag: +0x48 bubbles
+    {count, rel} -> 0x18-byte {u32 name hash, i64 count, i64 rel} -> SLICE_SET-byte slice sets; +0x58 phases
+    {count, rel} -> 8-byte {u32 name hash, u32}. The prologue's first phase, cosmo_m0_phase00_highway_intro, names
+    the highway bubble's slice set 1 (region 113): there the activity host plays the resurrection cinematic, which
+    places the player (that set has no spawn points of its own). Every one of the 24 activities with both this and
+    a live capture start (capture_start) agrees; the test checks it."""
     def array(at):
         count, rel = struct.unpack_from("<qq", client, at)
         return count, at + 8 + rel + 0x10
@@ -84,24 +87,51 @@ def start_region(client):
     bubbles, at = array(0x48)
     for b in range(bubbles):
         sets, sat = array(at + 0x18 * b + 8)
-        if any(struct.unpack_from("<I", client, sat + SLICE_SET * s + 4)[0] == first for s in range(sets)):
-            return b * 8
+        for s in range(sets):
+            if struct.unpack_from("<I", client, sat + SLICE_SET * s + 4)[0] == first:
+                return b * 8 + s
     return None
 
 
-def table(activity_table, plain_by_name, read):
-    """The rows of activities.tsv; plain_by_name: scenario name -> plain tag hash; read(hash) -> tag bytes."""
+def public_regions(client):
+    """The scenario's public slice sets as regions: a slice-set entry's u32 at +0x0c is 1 (the client logs such a
+    set as PUBnn.nn, a private one as PRVnn.nn; in patrol_deltas_com01 they are 0, 48, 56, 88, 96 and 160)."""
+    def array(at):
+        count, rel = struct.unpack_from("<qq", client, at)
+        return count, at + 8 + rel + 0x10
+    out = []
+    bubbles, at = array(0x48)
+    for b in range(bubbles):
+        sets, sat = array(at + 0x18 * b + 8)
+        out += [b * 8 + s for s in range(sets) if struct.unpack_from("<I", client, sat + SLICE_SET * s + 0x0C)[0] == 1]
+    return out
+
+
+def capture_starts(path=CAPTURES):
+    """activity index -> start region, for the rows a live capture stands behind (start_source "capture...")."""
+    lines = [l.split("\t") for l in Path(path).read_text().splitlines() if not l.startswith("#")]
+    head = lines[0]
+    rows = [dict(zip(head, l)) for l in lines[1:]]
+    return {int(r["index"]): int(r["start_region"]) for r in rows if r["start_source"].startswith("capture")}
+
+
+def table(activity_table, plain_by_name, read, captures=None):
+    """The rows of activities.tsv; plain_by_name: scenario name -> plain tag hash; read(hash) -> tag bytes;
+    captures: activity index -> live start region (capture_starts())."""
+    captures = capture_starts() if captures is None else captures
     rows = []
     for index, (h, type_tag, mm, name) in enumerate(definitions(activity_table)):
         row = {"index": index, "hash": f"{h:08x}", "type_tag": f"{type_tag:08x}", "activity_type": f"{mm:08x}",
                "name": name or "-", "plain_tag": "-", "scenario_tag": "-", "checksum": "-", "checksum_public": "-",
-               "bubbles": "-", "start_region": "-"}
+               "bubbles": "-", "start_region": "-", "public_regions": "-", "capture_start": "-"}
         plain = plain_by_name.get(name)
         if plain is not None:
             tag = read(plain)
             client = read(struct.unpack_from("<I", tag, 0x40)[0])
             child, checksum, public, bubbles = scenario(tag, client)
             start = start_region(client)
+            row.update(public_regions=",".join(map(str, public_regions(client))) or "-",
+                       capture_start=captures.get(index, "-"))
             row.update(plain_tag=f"{plain:08x}", scenario_tag=f"{child:08x}", checksum=f"{checksum:08x}",
                        checksum_public=f"{public:08x}", bubbles=bubbles, start_region="-" if start is None else start)
         rows.append(row)

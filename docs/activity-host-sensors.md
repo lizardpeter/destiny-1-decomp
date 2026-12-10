@@ -199,6 +199,31 @@ Known BullShcript defect (D1R PR #327): member lookup by 32-bit FNV-1 hash accep
 `…sq_hive_entrance_thrall01.place[0]` and `amb_smpl_fallen_command01._trigger_volume` both hash to
 `0xB2BD1A98`, so `place` resolves to a trigger-volume row.
 
+## Where our host differs from the live host
+
+Checked on 2026-12-10 against `backend/src/ah.rs` at that date. "Live" is what D1 Reimagined's notes report from
+their captures (`d1-live-captures-2026-11-05.md`, `ps4-56578-public-instances-2026-11-05.md`,
+`ps4-56578-public-bubble-join-2026-11-06.md`).
+
+| Area | Live host | Ours | State |
+|---|---|---|---|
+| Sensor rows (message 5) | 569 frames in A Guardian Rises: authority table about 0.5 s after the join, the full row list, deltas, heartbeats | none sent | **open; this is why no mission runs** |
+| Sense (message 6) | read: squad counts, trigger hits, the player record | logged as unhandled | open |
+| Mission script | runs on the host and drives the rows | none | open |
+| Start region | the first phase's slice set (the prologue: 113), or for a patrol a public region (Cosmodrome: 56) | was the bubble's base set, and 0 for anything without phases | fixed for patrols and the Tower (`capture_start`); a private phase set still starts in its base set until the cinematic row exists (stand-in, `Scenario::mission_start`) |
+| Region record `+4` | 1 for a public region, 0 for a private one | was always 0 | fixed (`public_regions`) |
+| Region record `+0x19` | set about 10 s after a public region is published, cleared when the player leaves | always set | open; the client only reads it as the ambassador of a public region |
+| Public instance's membership | no region record at all | carried the mission host's table | fixed |
+| Public instance's start region | the region it hosts | 0 | fixed (the region its starter was heading for) |
+| Several public regions | one record and session per region, all kept | one session per mission host | fixed |
+| Entity-slot handover | answers the client's 25 with 23 and its 26 with 24, one shared counter; also sends 23 unprompted | 25 and 26 unanswered | open; cost unknown |
+| Entity indices | 500 per peer slot | 256 per slot of a 4,096 pool | open; not known to matter |
+| Instance and globals (messages 1, 2) | re-sent after trigger reports (53 each in A Guardian Rises) | sent once at the join | open; follows from the script |
+| Incidents (message 18) | join incident, authority changes, the completion chain | none sent; the client's are logged as unhandled | open |
+
+Our own finding on zone switches ([findings-log.md](findings-log.md), "moving between zones") agrees with their
+reading of the region records: the mission host copies what the client reports in message 21.
+
 ## Plan for `backend/src/ah.rs`
 
 1. **Row table**: the world's declared rows, keyed by client reference. Send the full list (`init = 1`)

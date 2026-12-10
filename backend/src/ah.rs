@@ -103,8 +103,9 @@ const TYPE_MEMBERSHIP: &str = "0x808009ed";
 /// ```
 /// A region is ready for a player once its entry carries the player's current slice-set
 /// transition token (1 for the initial transition) in that player's byte.
-/// `regions`: each region a player is in, with every slot's transition token there (0: not in it).
-fn region_table(regions: &[(i64, Vec<i64>)], players: usize, session: Option<&RegionSession>) -> Value {
+/// `regions`: each region a player is in, with every slot's transition token there (0: not in it);
+/// `sessions`: the public regions' sessions; `public`: the scenario's public regions.
+fn region_table(regions: &[(i64, Vec<i64>)], players: usize, sessions: &[RegionSession], public: &[i32]) -> Value {
     use Value::*;
     let peers = (1i64 << players) - 1;
     let mut entries: Vec<Option<Value>> = regions
@@ -116,7 +117,7 @@ fn region_table(regions: &[(i64, Vec<i64>)], players: usize, session: Option<&Re
             // @0x28 {u8, u20, i8[20] transition tokens, session description (0x808043BC: u8
             // count + bytes; the region session's 78-byte data, as the ambassador reports it),
             // i64 public activity host instance}: what citizens join (0x77CD20)
-            let (blob, ah) = match session.filter(|r| r.region == id) {
+            let (blob, ah) = match sessions.iter().find(|r| r.region == id) {
                 Some(r) => (
                     Struct(vec![
                         Some(Int(r.data.len() as i64)),
@@ -128,7 +129,9 @@ fn region_table(regions: &[(i64, Vec<i64>)], players: usize, session: Option<&Re
             };
             Some(Struct(vec![
                 Some(Int(id)),
-                Some(Int(0)),
+                // @4: 1 for a public region (the live mission host's record, as D1 Reimagined read it
+                // from its captures: docs/activity-host-sensors.md)
+                Some(Int(public.contains(&(id as i32)) as i64)),
                 // {u8, i2 ambassador state (1 assigned), i5 ambassador peer slot, bool @0x19
                 // "a player reached the matchmaking threshold": the ambassador stops searching
                 // for other public sessions and spins up a new one (0x77C3D0, +0x4A9)}. Nobody
@@ -279,8 +282,8 @@ fn region_entries(slots: &[Option<(i64, i64)>], start: i64) -> Vec<(i64, Vec<i64
     out
 }
 
-/// `regions`: the host-tabulated region table (`region_entries`).
-pub fn membership_with(players: &[Player], region: Option<&RegionSession>, regions: &[(i64, Vec<i64>)]) -> Vec<u8> {
+/// `regions`: the host-tabulated region table (`region_entries`); none for a public instance.
+pub fn membership_with(players: &[Player], sessions: &[RegionSession], regions: &[(i64, Vec<i64>)], public: &[i32]) -> Vec<u8> {
     let slots: Vec<Option<Value>> = players
         .iter()
         .enumerate()
@@ -303,7 +306,7 @@ pub fn membership_with(players: &[Player], region: Option<&RegionSession>, regio
         Some(Value::Int(change)),
         Some(Value::Int(1)),
         Some(Value::Array(slots)),
-        Some(region_table(regions, players.len(), region)),
+        Some(region_table(regions, players.len(), sessions, public)),
         Some(Value::Int(mask)),
         Some(Value::Int(mask)),
         // @0x5030: players whose machines replicate to each other: the simulation's domain
@@ -373,9 +376,29 @@ pub struct Scenario {
     pub checksum: u32,
     pub checksum_public: u32,
     pub bubbles: u32,
-    /// the region (slice-set slot, bubble * 8 + set) a private instance starts in, from the
-    /// scenario's first phase (activity_table.py `start_region`); none: region 0
+    /// the region (slice-set slot, bubble * 8 + set) named after the scenario's first phase
+    /// (activity_table.py `start_region`), where a story mission starts
     pub start_region: Option<i32>,
+    /// the scenario's public regions (the client's PUBnn.nn slice sets)
+    pub public_regions: Vec<i32>,
+    /// where Bungie's host started the activity, from a live capture (activity_table.py
+    /// `capture_starts`)
+    pub capture_start: Option<i32>,
+}
+
+impl Scenario {
+    /// The region the mission host starts the activity in: the live host's where a capture shows
+    /// it, else the first phase's slice set, else region 0.
+    ///
+    /// Stand-in: a private start in a phase slice set (set 1 of its bubble in all 24 captured
+    /// story missions; the prologue's 113) has no spawn points of its own, because there the
+    /// host plays the phase's cinematic through its sensor rows, which places the player
+    /// (docs/activity-host-sensors.md). Until this host sends those rows the instance starts
+    /// in the bubble's base set instead (the prologue: 112, the highway among the cars).
+    pub fn mission_start(&self) -> i32 {
+        let live = self.capture_start.or(self.start_region).unwrap_or(0);
+        if self.public_regions.contains(&live) { live } else { live & !7 }
+    }
 }
 
 struct ActivityRow {
@@ -396,6 +419,8 @@ fn parse_activities(text: &str) -> std::collections::HashMap<i32, ActivityRow> {
                 checksum_public: hex("checksum_public"),
                 bubbles: r["bubbles"].parse().expect("bubbles"),
                 start_region: (r["start_region"] != "-").then(|| r["start_region"].parse().expect("start_region")),
+                public_regions: r["public_regions"].split(',').filter(|v| *v != "-").map(|v| v.parse().expect("public region")).collect(),
+                capture_start: (r["capture_start"] != "-").then(|| r["capture_start"].parse().expect("capture_start")),
             });
             (r["index"].parse().expect("index"), ActivityRow { hash: hex("hash"), scenario })
         })
@@ -540,8 +565,10 @@ struct Instance {
     /// the session host for a fireteam member that has not joined yet) has connection 0 and
     /// no channel
     members: Vec<(u64, Player, Option<Push>)>,
-    /// the public region's session, once its ambassador reported it
-    region: Option<RegionSession>,
+    /// a mission host: its public regions' sessions, each once its ambassador reported it
+    sessions: Vec<RegionSession>,
+    /// a public instance: the region it hosts (the one its starter was heading for)
+    public_region: Option<i64>,
     /// each member connection's slice sets, from its client's authoritative data updates
     slice_sets: std::collections::HashMap<u64, SliceSets>,
 }
@@ -549,14 +576,27 @@ struct Instance {
 impl Instance {
     fn membership(&self) -> Vec<u8> {
         let players: Vec<Player> = self.members.iter().map(|(_, p, _)| p.clone()).collect();
-        membership_with(&players, self.region.as_ref(), &self.regions())
+        let public = scenario_for(self.activity.0).map(|s| s.public_regions).unwrap_or_default();
+        membership_with(&players, &self.sessions, &self.regions(), &public)
     }
+    /// The host-tabulated regions. Only the mission host keeps them: a live public instance's
+    /// membership had no region record at all (docs/activity-host-sensors.md).
     fn regions(&self) -> Vec<(i64, Vec<i64>)> {
+        if self.kind == INSTANCE_PUBLIC {
+            return Vec::new();
+        }
         let slots: Vec<Option<(i64, i64)>> = self.members.iter().map(|(c, _, _)| self.slice_sets.get(c).map(|s| s.table_entry())).collect();
         region_entries(&slots, self.start_region() as i64)
     }
     fn start_region(&self) -> i32 {
-        start_region(self.kind, self.activity.0)
+        match self.public_region {
+            Some(r) => r as i32,
+            None => start_region(self.kind, self.activity.0),
+        }
+    }
+    /// The region a member connection is heading for or in.
+    fn region_of(&self, connection: u64) -> i64 {
+        self.slice_sets.get(&connection).map_or(self.start_region() as i64, |s| s.table_entry().0)
     }
     /// Send the current membership to every member except `skip`.
     fn push_membership(&self, skip: u64) -> Vec<u8> {
@@ -572,12 +612,12 @@ impl Instance {
     }
 }
 
-/// The region an instance of an activity starts in. A private instance starts where the
-/// scenario's first phase is (the prologue: the highway, region 112); a public one in region 0
-/// (public slice sets go through their region's ambassador, docs/findings-log.md).
+/// The region an instance of an activity starts in: the mission host's (`Scenario::mission_start`).
+/// A public instance hosts the region its starter was heading for (`Instance::public_region`,
+/// set when it is linked to its mission host); before that, region 0.
 fn start_region(kind: u8, activity_index: i32) -> i32 {
     match (kind, scenario_for(activity_index)) {
-        (INSTANCE_PRIVATE, Some(Scenario { start_region: Some(r), .. })) => r,
+        (INSTANCE_PRIVATE, Some(sc)) => sc.mission_start(),
         _ => 0,
     }
 }
@@ -680,7 +720,7 @@ impl Host {
     pub fn register(&mut self, id: u64) {
         self.instance = id;
         if let Some(a) = self.activity {
-            instances().lock().unwrap().insert(id, Instance { activity: a, kind: self.kind, members: Vec::new(), region: None, slice_sets: Default::default() });
+            instances().lock().unwrap().insert(id, Instance { activity: a, kind: self.kind, members: Vec::new(), sessions: Vec::new(), public_region: None, slice_sets: Default::default() });
         }
     }
 
@@ -755,16 +795,29 @@ impl Host {
                                 .filter(|(_, i)| i.members.iter().any(|(_, p, _)| machine_of(&p.identity) == this_machine))
                                 .map(|(id, _)| *id)
                                 .max();
+                            let mut hosted = None;
                             if let Some(pid) = private {
                                 if let Some(pi) = all.get_mut(&pid) {
-                                    let start = pi.start_region() as i64;
-                                    let r = pi.region.get_or_insert(RegionSession { data: Vec::new(), host: 0, region: start });
+                                    // the region that machine is heading for on its mission host
+                                    let region = pi
+                                        .members
+                                        .iter()
+                                        .find(|(_, p, _)| machine_of(&p.identity) == this_machine)
+                                        .map_or(pi.start_region() as i64, |(c, _, _)| pi.region_of(*c));
+                                    hosted = Some(region);
+                                    if !pi.sessions.iter().any(|r| r.region == region) {
+                                        pi.sessions.push(RegionSession { data: Vec::new(), host: 0, region });
+                                    }
+                                    let r = pi.sessions.iter_mut().find(|r| r.region == region).expect("just added");
                                     if r.host != me {
                                         r.host = me;
-                                        info!("activity host: instance {pid:#x}: region public host {me:#x}");
+                                        info!("activity host: instance {pid:#x}: region {region} public host {me:#x}");
                                         pi.push_membership(0);
                                     }
                                 }
+                            }
+                            if let (Some(region), Some(inst)) = (hosted, all.get_mut(&me)) {
+                                inst.public_region.get_or_insert(region);
                             }
                             players
                         }
@@ -785,11 +838,13 @@ impl Host {
                     (HOST_MEMBERSHIP, {
                         let all = instances().lock().unwrap();
                         let inst = all.get(&self.instance);
-                        let regions = inst.map_or_else(
-                            || region_entries(&vec![None; players.len()], start_region(self.kind, self.activity.map_or(-1, |a| a.0)) as i64),
-                            |i| i.regions(),
-                        );
-                        membership_with(&players, inst.and_then(|i| i.region.as_ref()), &regions)
+                        match inst {
+                            Some(i) => i.membership(),
+                            None => {
+                                let start = start_region(self.kind, self.activity.map_or(-1, |a| a.0)) as i64;
+                                membership_with(&players, &[], &region_entries(&vec![None; players.len()], start), &[])
+                            }
+                        }
                     }),
                     (HOST_INSTANCE, self.instance()),
                 ]
@@ -823,16 +878,16 @@ impl Host {
                     };
                 };
                 // the public host is linked when the ambassador joins it (see join)
-                let host = all.get(&self.instance).and_then(|i| i.region.as_ref()).map_or(0, |r| r.host);
-                if let Some(inst) = all.get_mut(&self.instance) {
-                    let start = SliceSets::start(inst.start_region() as i64);
-                    let here = inst.slice_sets.get(&self.connection).copied().unwrap_or(start).table_entry().0;
-                    let region = report.session_region.unwrap_or(here);
-                    let changed = inst.region.as_ref().map_or(true, |r| r.data != data || r.host != host || r.region != region);
-                    if changed {
-                        info!("activity host: instance {:#x}: region {region} session {} on public host {host:#x}",
-                              self.instance, crate::pb::hex(&data[..8]));
-                        inst.region = Some(RegionSession { data, host, region });
+                if let Some(inst) = all.get_mut(&self.instance).filter(|i| i.kind != INSTANCE_PUBLIC) {
+                    let region = report.session_region.unwrap_or(inst.region_of(self.connection));
+                    if !inst.sessions.iter().any(|r| r.region == region) {
+                        inst.sessions.push(RegionSession { data: Vec::new(), host: 0, region });
+                    }
+                    let r = inst.sessions.iter_mut().find(|r| r.region == region).expect("just added");
+                    if r.data != data {
+                        info!("activity host: instance {:#x}: region {region} session {} on public host {:#x}",
+                              self.instance, crate::pb::hex(&data[..8]), r.host);
+                        r.data = data;
                         moved = true;
                     }
                     if moved {
@@ -912,7 +967,8 @@ impl Host {
         match scenario_for(index) {
             Some(sc) => {
                 let checksum = if self.kind == INSTANCE_PUBLIC { sc.checksum_public } else { sc.checksum };
-                instance(&sc.name, checksum, sc.bubbles, index, insertion, start_region(self.kind, index))
+                let start = instances().lock().unwrap().get(&self.instance).map_or(start_region(self.kind, index), |i| i.start_region());
+                instance(&sc.name, checksum, sc.bubbles, index, insertion, start)
             }
             None => {
                 warn!("activity host: no scenario known for activity index {index}");
@@ -982,12 +1038,25 @@ mod instance_tests {
         let prologue = scenario_for(164).expect("prologue");
         assert_eq!((prologue.name.as_str(), prologue.checksum, prologue.bubbles), ("act_cosmo_m0_highway", 0x8FE0_7299, 22));
         assert_eq!(activity_hash(164), Some(0x6E0D_AE89));
-        // the highway bubble's base slice set, where the player spawned among the cars in a played run
-        assert_eq!(prologue.start_region, Some(112));
+        // the intro phase's slice set, where the live host started it; this host starts in the
+        // bubble's base set until it plays the phase's cinematic (Scenario::mission_start)
+        assert_eq!((prologue.start_region, prologue.capture_start), (Some(113), Some(113)));
         assert_eq!(start_region(INSTANCE_PRIVATE, 164), 112);
         assert_ne!(INSTANCE_PRIVATE, INSTANCE_PUBLIC);
         assert_eq!(start_region(INSTANCE_PUBLIC, 164), 0);
-        assert_eq!(tower.start_region, None);
+        // the Tower: no phases; the live host started it in the plaza
+        assert_eq!((tower.start_region, tower.capture_start, tower.mission_start()), (None, Some(24), 24));
+        // the Cosmodrome patrol starts in a public region, the Steppes
+        let patrol = scenario_for(93).expect("patrol");
+        assert_eq!(patrol.public_regions, vec![0, 48, 56, 88, 96, 160]);
+        assert_eq!((patrol.start_region, patrol.capture_start, patrol.mission_start()), (None, Some(56), 56));
+        // a phase set that is not public falls back to its bubble's base set; a public one is kept
+        let mut sc = Scenario { start_region: Some(49), capture_start: None, ..patrol.clone() };
+        assert_eq!(sc.mission_start(), 48);
+        sc.public_regions.push(49);
+        assert_eq!(sc.mission_start(), 49);
+        sc.capture_start = Some(64);
+        assert_eq!(sc.mission_start(), 64);
         // gen-0 Earth patrol: its scenario name has no plain tag in the packages
         assert!(scenario_for(8).is_none() && activity_hash(8) == Some(0xD950_510D));
         assert!(scenario_for(653).is_none() && activity_hash(653).is_none());
@@ -1028,10 +1097,28 @@ mod instance_tests {
         assert_eq!(region_entries(&[Some((64, 2))], 112), vec![(64, vec![2])]);
         assert_eq!(region_entries(&[None], 112), vec![(112, vec![1])]);
         // the public region's session goes with its own entry only, not the private one's
-        let session = RegionSession { data: vec![7; 78], host: 5, region: 0 };
-        let table = invest::show(&region_table(&[(0, vec![0]), (64, vec![2])], 1, Some(&session)));
-        assert_eq!(table.matches("78, [7, 7").count(), 1, "{table}");
+        let sessions = [RegionSession { data: vec![7; 78], host: 5, region: 0 }, RegionSession { data: vec![9; 78], host: 6, region: 48 }];
+        let table = invest::show(&region_table(&[(0, vec![0]), (64, vec![2]), (48, vec![3])], 1, &sessions, &[0, 48]));
+        assert_eq!((table.matches("78, [7, 7").count(), table.matches("78, [9, 9").count()), (1, 1), "{table}");
+        // a private region: @4 0, no session; a public one: @4 1, its own session and host
         assert!(table.contains("{64, 0, {0, 1, 0, true}, 1, {0, 0, [2], {0, []}, 0}}"), "{table}");
+        assert!(table.contains("{48, 1, {0, 1, 0, true}, 1, {0, 0, [3], {78, [9, 9"), "{table}");
+        assert!(table.contains("9]}, 6}}"), "{table}");
+        // a public instance keeps no region records; it starts in the region it hosts
+        let mut inst = Instance { activity: (93, -1), kind: INSTANCE_PUBLIC, members: Vec::new(), sessions: Vec::new(),
+                                  public_region: None, slice_sets: Default::default() };
+        inst.slice_sets.insert(1, SliceSets::start(56));
+        assert!(inst.regions().is_empty());
+        assert_eq!(inst.start_region(), 0);
+        inst.public_region = Some(48);
+        assert_eq!(inst.start_region(), 48);
+        inst.kind = INSTANCE_PRIVATE;
+        inst.public_region = None;
+        inst.members.push((1, Player { identity: Value::Int(0), properties: None }, None));
+        assert_eq!((inst.start_region(), inst.regions()), (56, vec![(56, vec![1])]));
+        assert_eq!(inst.region_of(1), 56);
+        inst.slice_sets.insert(1, SliceSets { regions: [56, 48], token: 2 });
+        assert_eq!(inst.region_of(1), 48);
     }
 
     #[test]
