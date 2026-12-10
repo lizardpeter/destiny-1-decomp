@@ -551,8 +551,8 @@ D1_GAME_ABI void dispatch_enhanced(GfxDevice* device, const void*, uint32_t, uin
 D1_ENHANCED(007e0780, dispatch_enhanced);
 
 D1_GAME_ABI void draw_fullscreen_enhanced(float u, float v, GfxDevice* device, int32_t w, int32_t h) {
-    // (Its draw is not one the native renderer makes; the device state it leaves, and the vertex constants it
-    // binds for the draws after it, are kept.)
+    // The faithful function's state and constants, then its draw (a rect list of three vertices) made
+    // natively; the console context calls around it (prim type, pre/post draw) are not needed.
     device->vs = device->globals->fullscreen_vs;
     device->ps = device->globals->fullscreen_ps;
     if (auto* cb = static_cast<float*>(alloc(device, 0x10, 4))) {
@@ -573,6 +573,8 @@ D1_GAME_ABI void draw_fullscreen_enhanced(float u, float v, GfxDevice* device, i
         game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t)>(0x00f81c50)(&device->state_25d0[0], 0, 0);
         device->depth_preset = 1;
     }
+    if (device->flag_26 == 0) return;
+    native_draw_fullscreen(uint64_t(device), uint64_t(__builtin_return_address(0)));
 }
 D1_ENHANCED(007e2cb0, draw_fullscreen_enhanced);
 

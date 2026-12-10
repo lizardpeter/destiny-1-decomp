@@ -22,6 +22,8 @@ void device_list_new_pass(uint64_t device);
 // a draw on the context's list (caller: the engine call site, for diagnostics), a clear of the targets mask
 // names, constants allocated and bound, a vertex stream or index buffer bound, a compute copy.
 void native_draw(uint64_t device, uint32_t prim, uint32_t count, uint32_t instances, uint64_t caller);
+// draw_fullscreen's draw (007e2cb0): a three-vertex rect list with the shaders it bound.
+void native_draw_fullscreen(uint64_t device, uint64_t caller);
 void native_draw_indexed(uint64_t device, uint32_t prim, int32_t first, uint32_t count, uint32_t instances, uint64_t caller);
 void native_draw_quads(uint64_t device, uint32_t prim, uint32_t first, int32_t prims, uint64_t caller);
 void native_draw_inline(uint64_t device, uint32_t prim, int32_t prims, const void* data, int32_t stride, uint64_t caller);
