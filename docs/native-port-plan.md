@@ -149,7 +149,7 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    renderer from here" below). The region becomes Vulkan memory and each record's image is placed at the
    engine's offset, scaled by the largest Vulkan-to-engine size ratio measured on the GPU at start-up
    (1.06x on the owner's Intel Arc, 1.58x on lavapipe), or given its own Vulkan size. The record fill
-   (`00819f20` / `0081a330`, hooked today) hands memory over, so it records the `UNDEFINED` transition
+   (`00819f20` / `0081a330`, reconstructed with enhanced overrides, P0028) hands memory over, so it records the `UNDEFINED` transition
    there. The few deliberate reads through a different-format alias become explicit copies. The image a
    T# samples is the record's own (record `+0xB4`), not one found by address.
    Open question to settle here: a 20x45 target is bound at an address that is later sampled as 160x90

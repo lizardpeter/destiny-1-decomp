@@ -1,0 +1,87 @@
+"""engine/gfx/render_target_records.cpp against the original (native replay, replay.py).
+
+Every callee of the record fills (00819f20, 0081a330) and releases (008183e0, 00818620) is hooked to a
+recorder (the target and T# builders write to the record as the originals do). Each case fills a record
+(random id) with random bytes and chooses its flags (colour, depth, T#, a region allocation, a depth
+stencil, slices), the format (code; kind 1 or not) and the table word the releases pass on. Both sides must
+make the same calls with the same arguments, return the same value and leave the same record bytes.
+"""
+import ctypes as C
+import random
+import struct
+import sys
+
+import replay
+
+FUNCTIONS = [("ps4-0133", "00819f20", "render_target_fill"), ("ps4-0133", "0081a330", "render_target_fill_tsharp"),
+             ("ps4-0133", "008183e0", "render_target_release"), ("ps4-0133", "00818620", "render_target_release_b")]
+HOOKS = [0x81a0e0, 0x819f80, 0xf7e4b0, 0xf83530, 0x079280, 0xf841b0, 0xf84200, 0x263ef0, 0xf83e80, 0xf839e0,
+         0x81a480, 0x81c5a0, 0x81a2b0, 0x7e1510, 0x81a5a0, 0x81b830, 0x81bba0]
+TABLE, RECORDS, RECORD = 0x026f2398, 0x026f23b0, 0xE0
+CASES = 3000
+
+
+def hook(mem, va, target):
+    mem[va:va + 12] = b"\x48\xb8" + struct.pack("<Q", target) + b"\xff\xe0"
+
+
+def main(eboot):
+    with replay.tempdir() as tmp:
+        lib = replay.build("render_target_records_probe.cpp", tmp, ["evil/shared/engine/source/engine/gfx/render_target_records.cpp"])
+        lib.probe_hook.restype = C.c_uint64
+        lib.probe_case.argtypes = [C.c_uint64, C.c_uint64]
+        lib.probe_log.restype = C.c_uint32
+        lib.recon_fill.argtypes = lib.recon_fill_tsharp.argtypes = [C.c_void_p, C.c_void_p]
+        lib.recon_release.argtypes = lib.recon_release_b.argtypes = [C.c_uint32]
+        lib.recon_release.restype = lib.recon_release_b.restype = C.c_uint64
+        with replay.map_image(eboot) as mem:
+            for i, va in enumerate(HOOKS):
+                hook(mem, va, lib.probe_hook(i))
+            fill = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p)
+            rel = C.CFUNCTYPE(C.c_uint64, C.c_uint32)
+            sides = {
+                "fill": (fill(mem.addr + 0x819f20), lib.recon_fill),
+                "fill_tsharp": (fill(mem.addr + 0x81a330), lib.recon_fill_tsharp),
+                "release": (rel(mem.addr + 0x8183e0), lib.recon_release),
+                "release_b": (rel(mem.addr + 0x818620), lib.recon_release_b),
+            }
+            fmt = (C.c_uint32 * 2)()
+            log = (C.c_uint64 * 1024)()
+            rng = random.Random(11)
+            counts = {k: 0 for k in sides}
+            for case in range(CASES):
+                kind = rng.choice(list(sides))
+                rid = rng.randrange(390)
+                rec_va = RECORDS + rid * RECORD
+                body = bytearray(rng.getrandbits(8) for _ in range(RECORD))
+                flags = rng.getrandbits(16) | rng.choice((0, 0x10000, 0x20000, 0x30000)) | rng.choice((0, 0x100000))
+                struct.pack_into("<I", body, 0, flags)
+                struct.pack_into("<i", body, 0x10, rng.choice((-1, -1, rng.getrandbits(31))))
+                struct.pack_into("<H", body, 0x08, rng.choice((0, 1, 2, 3, rng.getrandbits(16))))
+                struct.pack_into("<H", body, 0x84, rng.choice((0, 0, 1, rng.getrandbits(16))))
+                word = rng.getrandbits(64)
+                fcode, fkind = rng.getrandbits(32), rng.choice((1, 1, 0, 2, rng.getrandbits(32)))
+                seed = rng.getrandbits(64)
+                results = []
+                for side in sides[kind]:
+                    mem[rec_va:rec_va + RECORD] = bytes(body)
+                    struct.pack_into("<Q", mem.view, TABLE + 0x5420, word)
+                    fmt[0], fmt[1] = fcode, fkind
+                    lib.probe_case(seed, mem.addr)
+                    if kind.startswith("fill"):
+                        side(mem.addr + rec_va, C.addressof(fmt))
+                        r = 0
+                    else:
+                        r = side(rid)
+                    n = lib.probe_log(log)
+                    results.append((r, list(log[:n]), bytes(mem[rec_va:rec_va + RECORD])))
+                if results[0] != results[1]:
+                    (ra, la, ma), (rb, lb, mb) = results
+                    raise AssertionError((case, kind, hex(flags), "result", ra, rb, "log", [hex(x) for x in la], [hex(x) for x in lb],
+                                          "record", [hex(i) for i in range(RECORD) if ma[i] != mb[i]][:8]))
+                counts[kind] += 1
+            print("render target records: " + ", ".join(f"{k} {v}" for k, v in counts.items()) + " cases identical", flush=True)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])
