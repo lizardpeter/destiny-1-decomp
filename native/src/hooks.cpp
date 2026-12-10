@@ -2273,6 +2273,24 @@ static void trace_level_once() {
     }
 }
 
+// D1_TRACE_LEVEL=1 (research): the level and Light the client computed for the active character
+// (0x265C50 writes them at +0x7364 / +0x7368 of the object its vtable +0x90 returns), logged
+// whenever they change. The character is the investment profile's (0x5753C0(4)).
+static void trace_character_numbers() {
+    static const bool on = getenv("D1_TRACE_LEVEL") != nullptr;
+    if (!on) return;
+    const uint64_t b = rt().modules[0].base;
+    void** profile = reinterpret_cast<D1_SYSV void** (*)(int)>(b + 0x5753C0)(4);
+    if (!profile) return;
+    const auto numbers = reinterpret_cast<D1_SYSV const uint8_t* (*)(void*)>((*reinterpret_cast<void***>(profile))[0x90 / 8])(profile);
+    if (!numbers) return;
+    const int32_t level = *reinterpret_cast<const int32_t*>(numbers + 0x7364), light = *reinterpret_cast<const int32_t*>(numbers + 0x7368);
+    static int32_t last_level = -1, last_light = -1;
+    if (level == last_level && light == last_light) return;
+    last_level = level, last_light = light;
+    log("level: the client computes level %d, Light %d", level, light);
+}
+
 static D1_SYSV void state_step_hook(void* sm) {
     g_state_step_orig(sm);
     const int32_t st = *reinterpret_cast<const int32_t*>(static_cast<uint8_t*>(sm) + 0x1B0);
@@ -2283,6 +2301,7 @@ static D1_SYSV void state_step_hook(void* sm) {
     trace_glyphs(st);
     dump_memory_tick();
     trace_level_once();
+    trace_character_numbers();
     find_memory_tick();
     find_memory_tick();
     static const bool trace = getenv("D1_TRACE_GEAR") != nullptr;
