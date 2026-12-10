@@ -1,4 +1,4 @@
-// The engine's render-target records: a table at 026f2398 (header 0x18 bytes) of 0xE0-byte records,
+// The engine's render-target records: a table at 026f2398 (header 0x18 bytes) of 96 0xE0-byte records,
 // one per render target the engine allocates in its render-target region (0x81A8F0). A record holds
 // the target's size and format, its address, its colour (CB) or depth (DB) register block and the T#
 // its users sample (they bind the record's own T#, record +0xB4). Names made up (records/names.tsv);
@@ -68,6 +68,10 @@ D1_GAME_ABI void render_target_fill_tsharp(RenderTargetRecord* rec, const Render
 D1_GAME_ABI uint64_t render_target_release(uint32_t id);
 D1_GAME_ABI uint64_t render_target_release_b(uint32_t id);
 D1_GAME_ABI void render_target_release_c(uint32_t id);
+// The T# copies (table +0x65CC, 0x20 bytes each): a snapshot of a record's T# its users bind.
+constexpr uint64_t kRenderTargetTsharpCopies = kRenderTargetTable + 0x65CC;
+D1_GAME_ABI uint32_t* render_target_copy_tsharp_in(uint8_t* table, uint32_t id);
+D1_GAME_ABI uint32_t* render_target_copy_tsharp(uint32_t id);
 D1_GAME_ABI uint32_t render_target_allocate(uint32_t key, const RenderTargetDescriptor* desc);
 D1_GAME_ABI uint32_t render_target_allocate_b(uint32_t a, uint32_t b, const RenderTargetDescriptor* desc);
 

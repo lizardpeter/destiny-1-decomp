@@ -82,3 +82,5 @@ ps4-0133	00818620	matches	src/evil/shared/engine/source/engine/gfx/render_target
 ps4-0133	00818890	matches	src/evil/shared/engine/source/engine/gfx/render_target_records.cpp	render_target_release_c; tests/replay/verify_render_target_records.py (mutation-checked); installed by d1-native with its enhanced override (P0028)
 ps4-0133	008187e0	matches	src/evil/shared/engine/source/engine/gfx/render_target_records.cpp	render_target_allocate; tests/replay/verify_render_target_records.py (mutation-checked)
 ps4-0133	00818930	matches	src/evil/shared/engine/source/engine/gfx/render_target_records.cpp	render_target_allocate_b; tests/replay/verify_render_target_records.py (mutation-checked)
+ps4-0133	0081c4b0	matches	src/evil/shared/engine/source/engine/gfx/render_target_records.cpp	render_target_copy_tsharp_in; tests/replay/verify_render_target_records.py (mutation-checked)
+ps4-0133	00818db0	matches	src/evil/shared/engine/source/engine/gfx/render_target_records.cpp	render_target_copy_tsharp; tests/replay/verify_render_target_records.py (mutation-checked)

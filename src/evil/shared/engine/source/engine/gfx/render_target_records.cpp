@@ -129,4 +129,27 @@ D1_GAME_ABI uint32_t render_target_allocate_b(uint32_t a, uint32_t b, const Rend
 }
 D1_FAITHFUL(00818930, render_target_allocate_b);
 
+// 0081c4b0: a copy of record id's T#, taken into the table's T# copies (+0x65CC, 0x20 bytes each; the
+// count at +0x5418, reset only by the table's initialisation 0081a650). Its users bind the copy.
+D1_GAME_ABI uint32_t* render_target_copy_tsharp_in(uint8_t* table, uint32_t id) {
+    const int32_t n = *reinterpret_cast<int32_t*>(table + 0x5418);
+    *reinterpret_cast<int32_t*>(table + 0x5418) = n + 1;
+    uint8_t* const src = table + 0xCC + uint64_t(id) * sizeof(RenderTargetRecord);  // (record id's T#)
+    uint8_t* const dst = table + 0x65CC + int64_t(n) * 0x20;
+    auto q = [](uint8_t* p) -> uint64_t& { return *reinterpret_cast<uint64_t*>(p); };
+    q(dst + 0x18) = q(src + 0x18);
+    q(dst + 0x10) = q(src + 0x10);
+    const uint64_t w0 = q(src);
+    q(dst + 0x08) = q(src + 0x08);
+    q(dst) = w0;
+    return reinterpret_cast<uint32_t*>(dst);
+}
+D1_FAITHFUL(0081c4b0, render_target_copy_tsharp_in);
+
+// 00818db0: the same, in the engine's table.
+D1_GAME_ABI uint32_t* render_target_copy_tsharp(uint32_t id) {
+    return game_function<D1_GAME_ABI uint32_t*(uint8_t*, uint32_t)>(0x0081c4b0)(&image_global<uint8_t>(kRenderTargetTable), id);
+}
+D1_FAITHFUL(00818db0, render_target_copy_tsharp);
+
 }  // namespace d1::engine::gfx

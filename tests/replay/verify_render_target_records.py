@@ -16,7 +16,8 @@ import replay
 FUNCTIONS = [("ps4-0133", "00819f20", "render_target_fill"), ("ps4-0133", "0081a330", "render_target_fill_tsharp"),
              ("ps4-0133", "008183e0", "render_target_release"), ("ps4-0133", "00818620", "render_target_release_b"),
              ("ps4-0133", "00818890", "render_target_release_c"), ("ps4-0133", "008187e0", "render_target_allocate"),
-             ("ps4-0133", "00818930", "render_target_allocate_b")]
+             ("ps4-0133", "00818930", "render_target_allocate_b"),
+             ("ps4-0133", "0081c4b0", "render_target_copy_tsharp_in"), ("ps4-0133", "00818db0", "render_target_copy_tsharp")]
 HOOKS = [0x81a0e0, 0x819f80, 0xf7e4b0, 0xf83530, 0x079280, 0xf841b0, 0xf84200, 0x263ef0, 0xf83e80, 0xf839e0,
          0x81a480, 0x81c5a0, 0x81a2b0, 0x7e1510, 0x81a5a0, 0x81b830, 0x81bba0, 0x81be00, 0x81b920, 0x81bfe0]
 # Hooked only for the allocations (phase 2): the fills and the release they call.
@@ -39,6 +40,10 @@ def main(eboot):
         lib.recon_release.argtypes = lib.recon_release_b.argtypes = [C.c_uint32]
         lib.recon_release.restype = lib.recon_release_b.restype = C.c_uint64
         lib.recon_release_c.argtypes = [C.c_uint32]
+        lib.recon_copy_in.argtypes = [C.c_void_p, C.c_uint32]
+        lib.recon_copy_in.restype = C.c_uint64
+        lib.recon_copy.argtypes = [C.c_uint32]
+        lib.recon_copy.restype = C.c_uint64
         lib.recon_allocate.argtypes = [C.c_uint32, C.c_void_p]
         lib.recon_allocate_b.argtypes = [C.c_uint32, C.c_uint32, C.c_void_p]
         lib.recon_allocate.restype = lib.recon_allocate_b.restype = C.c_uint32
@@ -128,6 +133,26 @@ def main(eboot):
                     if results[0] != results[1]:
                         raise AssertionError((phase, case, kind, results[0][:2], results[1][:2]))
                     counts[kind] = counts.get(kind, 0) + 1
+            # The T# copy: any count, any record; the copy, the count and the returned pointer.
+            copy = C.CFUNCTYPE(C.c_uint64, C.c_void_p, C.c_uint32)(mem.addr + 0x81c4b0)
+            copy_w = C.CFUNCTYPE(C.c_uint64, C.c_uint32)(mem.addr + 0x818db0)
+            for case in range(CASES // 2):
+                wrapper = case % 2 == 1
+                rid = rng.randrange(96)
+                body = bytes(rng.getrandbits(8) for _ in range(RECORD))
+                n = rng.randrange(1900)
+                results = []
+                sides_c = (lambda r: copy_w(r), lambda r: lib.recon_copy(r)) if wrapper else (lambda r: copy(mem.addr + TABLE, r), lambda r: lib.recon_copy_in(mem.addr + TABLE, r))
+                for side in sides_c:
+                    mem[RECORDS + rid * RECORD:RECORDS + (rid + 1) * RECORD] = body
+                    struct.pack_into("<i", mem.view, TABLE + 0x5418, n)
+                    dst = TABLE + 0x65CC + n * 0x20
+                    mem[dst:dst + 0x20] = b"\xAA" * 0x20
+                    r = side(rid) - mem.addr
+                    results.append((r, struct.unpack_from("<i", mem.view, TABLE + 0x5418)[0], bytes(mem[dst:dst + 0x20])))
+                if results[0] != results[1]:
+                    raise AssertionError(("copy", case, results))
+                counts["copy"] = counts.get("copy", 0) + 1
             print("render target records: " + ", ".join(f"{k} {v}" for k, v in counts.items()) + " cases identical", flush=True)
 
 

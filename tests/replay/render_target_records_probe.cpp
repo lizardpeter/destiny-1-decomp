@@ -101,6 +101,8 @@ void recon_fill_tsharp(void* rec, const void* fmt) {
 uint64_t recon_release(uint32_t id) { return d1::engine::gfx::render_target_release(id); }
 uint64_t recon_release_b(uint32_t id) { return d1::engine::gfx::render_target_release_b(id); }
 void recon_release_c(uint32_t id) { d1::engine::gfx::render_target_release_c(id); }
+uint64_t recon_copy(uint32_t id) { return uint64_t(d1::engine::gfx::render_target_copy_tsharp(id)); }
+uint64_t recon_copy_in(void* table, uint32_t id) { return uint64_t(d1::engine::gfx::render_target_copy_tsharp_in(static_cast<uint8_t*>(table), id)); }
 uint32_t recon_allocate(uint32_t key, const void* desc) {
     return d1::engine::gfx::render_target_allocate(key, static_cast<const d1::engine::gfx::RenderTargetDescriptor*>(desc));
 }
