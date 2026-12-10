@@ -200,6 +200,13 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    lock-free for the capture; none after its release, which is B0016's case). Still to settle
    before the surface lookup can go: T#-only records (no target of their own; they read memory a
    target record renders) and the heap objects holding target T#s (`0x404122060`).
+   Done: each record's image is made at the engine's fill (`record_filled`, no queue) and published
+   per record id; a draw's capture takes the image its slot's record has at the call
+   (`Draw::tex_target`, lock-free), and resolution, feedback copies and the at-call path use it.
+   A released record's T# (B0016) reads a blank view. Earth patrol per stats interval: about 5,400
+   sampled-target views from the draw's record, 14 of released records, 8-10 still found by surface
+   (the T#-only records and heap objects above); 7,517 draws per frame recorded at the call (5,756
+   sampling targets), frames the same.
    Deletes: `target_for` (target selection by surface), "current target at an address", rebind
    counters, the never-rendered image rule and base-target aliasing counts.
    Steps 2 and 3 land together: aliased placement needs the barriers at the engine's own points,
