@@ -83,9 +83,9 @@ struct Draw {
     // Engine resources: identity id << 32 | epoch, 0 when not a registered resource.
     uint64_t tex_res[kStages][16] = {};
     uint64_t tex_obj[kStages][16] = {};
-    // The render target a slot samples, taken at the draw call from the render-target record the slot
-    // points at (record_target): the image, bit 1 set when it reads the depth target's stencil, 1 for
-    // a record released since (B0016), 0 when the slot names no record's target.
+    // The render target a slot samples, taken at the draw call (record_target): the image the engine
+    // made the T# for (at its record's fill; the engine passes T#s on by value), bit 1 set when it
+    // reads the depth target's stencil; 0 when no record's fill made this T#.
     uintptr_t tex_target[kStages][16] = {};
     struct Res { uint64_t id = 0, base = 0, size = 0, object = 0; } vres[16], ires;
     // Native geometry references are produced by the ordered preparation
@@ -204,8 +204,8 @@ void cpu_wrote(uint64_t addr, uint64_t size);
 // The engine filled a render-target record (its render target or its T#) / is releasing it:
 // the renderer owns the record's image from the fill (made before any draw uses it).
 void target_record_filled(const uint32_t* record);
-// The target a slot pointing at obj samples now (see Draw::tex_target); lock-free.
-uintptr_t record_target(uint64_t obj);
+// The target a T# reads (see Draw::tex_target): the image its record's fill made it for; lock-free.
+uintptr_t record_target(const uint32_t* tsharp);
 void target_record_released(const uint32_t* record);
 void discard_recorded(uint32_t handle);
 void after_gpu(std::function<void()> fn);

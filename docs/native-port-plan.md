@@ -207,6 +207,17 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    sampled-target views from the draw's record, 14 of released records, 8-10 still found by surface
    (the T#-only records and heap objects above); 7,517 draws per frame recorded at the call (5,756
    sampling targets), frames the same.
+   Then settled what names a sampled target: the engine passes T#s on by value. Its users mostly bind
+   copies (`0081c4b0` copies a record's T# into the table's T# copies at `+0x65CC`, reconstructed and
+   tested; other copies live in heap structures and globals), so neither the slot's object nor the
+   record id at the draw names it. The T# the fill made does: each fill publishes its T#'s words ->
+   the image it was made for (`publish_desc`, a lock-free table read at the draw call), and a
+   T#-only record (no target of its own) is tied to the target whose memory it reads at its own fill.
+   The draw-time surface lookup, the shared-target cache and the queued record events are gone.
+   Earth patrol: every sampled target (about 35,000 resolutions per stats interval) is named by the
+   T# its record's fill made, none by surface; 7,481 draws per frame at the call (5,756 sampling
+   targets); frames the same. A released record's T# (B0016) now reads that record's own image,
+   which nothing rendered. `target_for` remains only where a T#-only record is filled.
    Deletes: `target_for` (target selection by surface), "current target at an address", rebind
    counters, the never-rendered image rule and base-target aliasing counts.
    Steps 2 and 3 land together: aliased placement needs the barriers at the engine's own points,
