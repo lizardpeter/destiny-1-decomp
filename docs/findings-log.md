@@ -2154,6 +2154,15 @@ Details: [backend-accounts.md](backend-accounts.md).
   of Ascendant Shell's nodes shares step 0's list. talent_grids.tsv gains `choices` and `costs`; the import
   reads the item pages' `materialsToUpgrade` and serves the choice that costs the same: the saved account's two
   shells want Relic Iron, choice 1.
+- Talent grid requests 0x321 / 0x322 / 0x324 come from the item screens (`00a43860`): activate, swap within an
+  exclusive set (node `+0x38`), activate with another item. They were answered and ignored. The backend now
+  applies 0x321 and 0x322 (inferred from the client's checks `00284e10`, `00286130`; the server's own code is
+  not in the client), keeps the rolls, swaps the simulated perks the change touches and pushes the profile
+  (bap.rs pushed only after client state reports). In game, `D1_TEST_GRID` sent 0x322 through the client's own
+  sender `005530e0`: the Hunter's Discipline / Strength over the equipment went 314 / 198 -> 337 / 175, as the
+  backend computes. An earlier run picked the Hunter rather than the Warlock at the character screen, and the
+  backend refused the Warlock's item, as it should.
+- A variant's perks (variant `+0x20`) match Bungie.net's perk list for 24 of 48 items; the rest list more.
 
 ## 2026-12-10: the backend's rows spawn the player in A Guardian Rises
 

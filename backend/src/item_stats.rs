@@ -120,6 +120,11 @@ fn visited<'a>(i: &'a Instance) -> impl Iterator<Item = &'a Variant> + 'a {
     })
 }
 
+/// The perk table rows of the variants the grid iterator visits.
+pub fn variant_perks(i: &Instance) -> Vec<u16> {
+    visited(i).flat_map(|v| v.perks.iter().copied()).collect()
+}
+
 /// The grid's level bonus (00286770).
 pub fn bonus(i: &Instance) -> i16 {
     visited(i).fold(0i16, |a, v| a.wrapping_add(v.bonus))
@@ -246,8 +251,8 @@ mod tests {
         // gives its only variant, node 1 the variant its roll byte picks, node 2 (a random
         // pick of three steps) only the picked step, node 3 is not activated
         let entry = |stat, fixed, min, max, roll| StatEntry { stat, fixed, min, max, roll };
-        let gives = |list: &[((usize, usize), i16, &[StatEntry])]| list.iter().map(|&(k, bonus, stats)| (k, Variant { bonus, stats: stats.to_vec() })).collect::<HashMap<_, _>>();
-        let node = |steps, roll, variants: &[i64], gives| GridNode { steps, roll, flags: 0, variants: variants.to_vec(), gives, costs: HashMap::new() };
+        let gives = |list: &[((usize, usize), i16, &[StatEntry])]| list.iter().map(|&(k, bonus, stats)| (k, Variant { bonus, stats: stats.to_vec(), perks: vec![] })).collect::<HashMap<_, _>>();
+        let node = |steps, roll, variants: &[i64], gives| GridNode { steps, roll, flags: 0, variants: variants.to_vec(), gives, costs: HashMap::new(), set: None };
         let grid = Grid {
             hash: 1,
             nodes: vec![

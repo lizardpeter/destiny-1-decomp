@@ -1121,6 +1121,24 @@ pub fn account_id() -> i64 {
     ACCOUNT_ID_BASE + crate::account::id_offset()
 }
 
+/// A talent grid request on one of the active character's items or the vault's.
+fn grid_request(item: i64, request: u16, node: i64) -> Result<(), String> {
+    let node = usize::try_from(node).map_err(|_| format!("node {node}"))?;
+    crate::account::with(|a| {
+        let active = a.active;
+        let items = a.characters.iter_mut().filter(|c| Some(c.id) == active).flat_map(|c| c.items.iter_mut()).chain(a.vault.iter_mut());
+        let mut found = None;
+        for it in items {
+            if it.id == item {
+                found = Some(it);
+                break;
+            }
+        }
+        let it = found.ok_or_else(|| "not an item of the active character or the vault".to_string())?;
+        crate::gear::grid_request(it, request, node)
+    })
+}
+
 /// Build the response payload for a world server request (None: no response). Every
 /// request needs an answer, in order: the client matches a response only against the oldest
 /// outstanding request of each send queue (0xB30960), so one unanswered message blocks the
@@ -1196,6 +1214,26 @@ pub fn respond(req: &Request) -> Option<Vec<u8>> {
             empty_response(req.id)
         }
         0xcd => response(0xcd, &Struct(vec![None, Some(Struct(vec![Some(Int(FAMILY5_ROOT_SOID))]))])),
+        // talent grid requests from the item screens {item id, node}: the item's node states
+        // change and the profile is pushed (gear::grid_request). A request the backend refuses
+        // is answered all the same (no failure status is known) and the item stays as it was.
+        // 0x324 (a node activated with another item, 0026f260) and 0x323 (no sender in this
+        // build) are not handled.
+        0x321 | 0x322 => {
+            let (item, node) = match &req.body {
+                Some(Struct(f)) => (f.first().cloned().flatten().map(|v| v.int()).unwrap_or(0),
+                                    f.get(1).cloned().flatten().map(|v| v.int()).unwrap_or(-1)),
+                _ => (0, -1),
+            };
+            match grid_request(item, req.id, node) {
+                Ok(()) => {
+                    tracing::info!("invest: {:#x}: item {item} node {node}", req.id);
+                    PROFILE_DIRTY.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                Err(e) => tracing::warn!("invest: {:#x}: item {item} node {node}: {e}", req.id),
+            }
+            empty_response(req.id)
+        }
         id => empty_response(id),
     })
 }
@@ -1333,6 +1371,95 @@ mod tests {
         assert_eq!((&p[..3], &x[..3], &c[..3]), (&[0, 1, 2][..], &[304, 305, 306][..], &[34, 35, 36][..]));
         assert_eq!(flag_slot(305), Some(FlagSlot::ProfileExtra(1)));
         assert_eq!(flag_slot(36), Some(FlagSlot::Character(2)));
+    }
+
+    #[test]
+    fn grid_requests_change_the_item() {
+        let _store = crate::account::test_store();
+        let dir = crate::bungie::tests::dattowatto("grid_requests");
+        let (mut account, _) = crate::bungie::import(&dir).expect("import");
+        let ch = account.characters[0].id;
+        account.active = Some(ch);
+        // the first item with a node whose set has another node active
+        let (item, node) = account.characters[0].items.iter().find_map(|it| {
+            let row = crate::gear::by_hash(it.hash)?;
+            let grid = crate::gear::grids().get(row.talent_grid? as usize)?;
+            let rep = it.reported.as_ref()?;
+            let n = (0..grid.nodes.len()).find(|&n| {
+                grid.nodes[n].set.is_some() && !rep.nodes[n].0
+                    && (0..grid.nodes.len()).any(|o| o != n && grid.nodes[o].set == grid.nodes[n].set && rep.nodes[o].0)
+            })?;
+            Some((it.clone(), n))
+        }).expect("an item with a node to swap to");
+        crate::account::replace(&crate::account::current(), account);
+        let request = |id: u16, node: usize| {
+            let mut w = BitWriter::default();
+            w.bits(id as u64, 16);
+            encode(&mut w, &schema().messages[&format!("{id:#x}")].req, &Value::Struct(vec![Some(Value::Int(item.id)), Some(Value::Int(node as i64))]));
+            w.bit(false);
+            let req = parse_request(&w.finish());
+            assert!(respond(&req).is_some());
+        };
+        let stored = || crate::account::with(|a| a.characters[0].items.iter().find(|i| i.id == item.id).unwrap().clone());
+        let bytes = |it: &crate::account::Item| {
+            let row = crate::gear::by_hash(it.hash).unwrap();
+            crate::gear::instance_of(row, &crate::gear::grids()[row.talent_grid.unwrap() as usize], it.reported.as_ref().unwrap()).unwrap()
+        };
+        let (before, rolls) = bytes(&item);
+        let _ = take_profile_dirty();
+        request(0x322, node);
+        assert!(take_profile_dirty());
+        let swapped = stored();
+        let (after, kept) = bytes(&swapped);
+        assert_eq!(kept, rolls);
+        assert!(before[node] == 0 && after[node] != 0);
+        let other = (0..36).find(|&o| o != node && before[o] != 0 && after[o] == 0).expect("the other node goes off");
+        assert_eq!((0..36).filter(|&i| before[i] != after[i]).count(), 2);
+        // a second swap to the same node, and an activation of it, are refused and change nothing
+        request(0x322, node);
+        request(0x321, node);
+        assert!(!take_profile_dirty());
+        assert_eq!(stored().reported, swapped.reported);
+        // swapping back gives the item as imported, with its rolls fixed
+        request(0x322, other);
+        let back = stored();
+        assert_eq!(bytes(&back), (before, rolls));
+        assert_eq!(back.reported.as_ref().unwrap().nodes, item.reported.as_ref().unwrap().nodes);
+        assert_eq!(back.reported.as_ref().unwrap().rolls, Some(rolls));
+        let sorted = |it: &crate::account::Item| {
+            let mut p = it.reported.as_ref().unwrap().perks.clone();
+            p.sort();
+            p
+        };
+        assert_eq!(sorted(&back), sorted(&item));
+        // a swap's perks: of the saved account's items, a swap that turns perks off and on
+        // gives the new variant's perks in place of the old one's
+        let (mut changed, mut checked) = (0, 0);
+        for it in crate::account::with(|a| a.characters.iter().flat_map(|c| c.items.clone()).collect::<Vec<_>>()) {
+            let row = crate::gear::by_hash(it.hash).unwrap();
+            let Some(grid) = row.talent_grid.and_then(|g| crate::gear::grids().get(g as usize)) else { continue };
+            for n in 0..grid.nodes.len() {
+                let mut swapped = it.clone();
+                if crate::gear::grid_request(&mut swapped, 0x322, n).is_err() {
+                    continue;
+                }
+                checked += 1;
+                let (_, rolls) = bytes(&it);
+                let inst = |i: &crate::account::Item| crate::item_stats::Instance { item: row, grid: Some(grid), level: 0, quality: 0, nodes: bytes(i).0, rolls };
+                let rows = |i: &crate::account::Item| crate::item_stats::variant_perks(&inst(i));
+                let (old, new) = (rows(&it), rows(&swapped));
+                let hashes = |rs: &[u16]| rs.iter().map(|&r| crate::gear::perk_hash(r).unwrap()).filter(|&h| crate::gear::perk_index(h).is_some()).collect::<Vec<_>>();
+                let has = |i: &crate::account::Item, h: u32| i.reported.as_ref().unwrap().perks.iter().any(|p| p.0 == h);
+                for h in hashes(&new).into_iter().filter(|h| !hashes(&old).contains(h)) {
+                    assert!(has(&swapped, h), "item {} node {n}: perk {h} of the new variant", it.id);
+                }
+                for h in hashes(&old).into_iter().filter(|h| !hashes(&new).contains(h)) {
+                    assert!(!has(&swapped, h), "item {} node {n}: perk {h} of the old variant", it.id);
+                }
+                changed += (hashes(&old) != hashes(&new)) as i32;
+            }
+        }
+        assert!(checked > 40 && changed > 10, "{checked} swaps, {changed} changing perks");
     }
 
     #[test]

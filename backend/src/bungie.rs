@@ -122,6 +122,7 @@ fn item(it: &Json, index: &std::collections::HashMap<u32, usize>) -> Result<Item
                 p.iter().map(|p| (u32_of(&p["perkHash"]), p["isActive"].as_bool().unwrap_or(false))).collect()
             }),
             materials: vec![],
+            rolls: None,
         }),
     })
 }
@@ -391,6 +392,16 @@ pub mod tests {
         let int = |v| Some(Value::Int(v));
         assert_eq!(choices.iter().filter(|c| c == &&(Some(1342), int(1))).count(), 2, "{choices:?}");
         assert!(choices.iter().filter(|c| c.0 != Some(1342)).all(|c| c.1 == int(0)), "{choices:?}");
+        // of each exclusive set at most one node is active (00284ca0 takes the first)
+        let sets_ok = a.characters.iter().flat_map(|c| &c.items).all(|i| {
+            let row = crate::gear::by_hash(i.hash).unwrap();
+            let Some(grid) = row.talent_grid.and_then(|g| crate::gear::grids().get(g as usize)) else { return true };
+            let nodes = &i.reported.as_ref().unwrap().nodes;
+            grid.nodes.iter().filter_map(|n| n.set).all(|set| {
+                grid.nodes.iter().zip(nodes).filter(|(d, s)| d.set == Some(set) && s.0).count() <= 1
+            })
+        });
+        assert!(sets_ok);
         // the loadout's perk lists: the active perks the game simulates, by perk table row
         let Value::Struct(m) = crate::gear::loadout_value(&a.characters[0].items, 40, &[]) else { panic!() };
         let rows = |i: usize| match &m[i] {

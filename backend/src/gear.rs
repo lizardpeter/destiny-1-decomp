@@ -62,13 +62,17 @@ pub struct GridNode {
     /// what activating a step costs, by step, for those that cost anything: requirement set
     /// indices (requirement_set), one, or one per material choice of the grid
     pub costs: HashMap<usize, Vec<u16>>,
+    /// the node's exclusive set (node +0x38; None for 811c9dc5): of the nodes with the same
+    /// value one at a time is active (00284ca0)
+    pub set: Option<u32>,
 }
 
-/// A variant's level bonus (variant +0x48) and stat entries.
+/// A variant's level bonus (variant +0x48), stat entries and perk table rows (variant +0x20).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Variant {
     pub bonus: i16,
     pub stats: Vec<StatEntry>,
+    pub perks: Vec<u16>,
 }
 
 /// A stat entry of a variant: {i32 fixed value (0: the stat's curve), f32 minimum and maximum
@@ -110,10 +114,11 @@ pub fn grids() -> &'static [Grid] {
                         variants: f[3].split('/').filter(|v| !v.is_empty()).map(|v| v.parse().expect("variants")).collect(),
                         gives: HashMap::new(),
                         costs: HashMap::new(),
+                        set: f.get(4).filter(|&&x| x != "-").map(|x| u32::from_str_radix(x, 16).expect("set")),
                     }
                 });
                 let mut nodes: Vec<GridNode> = nodes.collect();
-                // `node.step.variant:bonus:stat,fixed,min,max,roll;...`
+                // `node.step.variant:bonus:stat,fixed,min,max,roll;...:perk/perk/...`
                 for cell in r.get("stats").copied().unwrap_or_default().split_whitespace() {
                     let f: Vec<&str> = cell.split(':').collect();
                     let at: Vec<usize> = f[0].split('.').map(|x| x.parse().expect("place")).collect();
@@ -127,7 +132,8 @@ pub fn grids() -> &'static [Grid] {
                             roll: v[4].parse().expect("roll"),
                         }
                     });
-                    nodes[at[0]].gives.insert((at[1], at[2]), Variant { bonus: f[1].parse().expect("bonus"), stats: stats.collect() });
+                    let perks = f.get(3).copied().unwrap_or_default().split('/').filter(|p| !p.is_empty()).map(|p| p.parse().expect("perk row"));
+                    nodes[at[0]].gives.insert((at[1], at[2]), Variant { bonus: f[1].parse().expect("bonus"), stats: stats.collect(), perks: perks.collect() });
                 }
                 // `node.step:set/set/...`
                 for cell in r.get("costs").copied().unwrap_or_default().split_whitespace() {
@@ -235,6 +241,120 @@ pub fn instance_bytes(grid: &Grid, nodes: &[(bool, i32, i32)]) -> Result<([u8; 3
         rolls[r] = roll_candidates(w).next().ok_or_else(|| format!("grid {}: no roll byte {r} gives {w:?}", grid.hash))?;
     }
     Ok((bytes, rolls))
+}
+
+/// A node's byte (instance data +0x22) for its state as stored: (activated, step index).
+/// The inverse of what node_bytes writes.
+fn node_byte(def: &GridNode, (activated, step): (bool, i32)) -> i64 {
+    if def.steps > 1 && def.roll.is_none() { step as i64 + activated as i64 } else { activated as i64 }
+}
+
+/// The state for a node byte, keeping the step a roll gives.
+fn node_state(def: &GridNode, byte: i64, step: i32) -> (bool, i32) {
+    if def.steps > 1 && def.roll.is_none() { (byte > 0, (byte - 1).max(0) as i32) } else { (byte > 0, step) }
+}
+
+/// The node of `n`'s exclusive set that is active, other than `n` (00284ca0: the first in grid
+/// order whose byte is not 0).
+fn active_in_set(grid: &Grid, nodes: &[(bool, i32, i32)], n: usize) -> Option<usize> {
+    let set = grid.nodes[n].set?;
+    (0..grid.nodes.len()).find(|&i| i != n && grid.nodes[i].set == Some(set) && node_byte(&grid.nodes[i], (nodes[i].0, nodes[i].1)) != 0)
+}
+
+/// Talent grid request 0x321 {item id, node}: activate a node. What the client checks before it
+/// sends (00284e10) is checked again: the node exists, it does not activate by an unlock (flags
+/// bit 2), no other node of its exclusive set is active, and it has a step left (a node picked
+/// at random is activated once; one that advances step by step takes one step a request; a
+/// node with one step once). The server's own rules are not in the client: what activating
+/// does is inferred from these checks (the byte goes up by one), and the level a step needs
+/// (00285050) and what it costs (00285190) are left to the client, as the backend keeps no
+/// currencies or materials.
+pub fn activate_node(grid: &Grid, nodes: &mut [(bool, i32, i32)], n: usize) -> Result<(), String> {
+    let def = grid.nodes.get(n).filter(|_| n < nodes.len()).ok_or_else(|| format!("grid {}: no node {n}", grid.hash))?;
+    if def.flags & 4 != 0 {
+        return Err(format!("grid {} node {n} activates by an unlock", grid.hash));
+    }
+    if let Some(other) = active_in_set(grid, nodes, n) {
+        return Err(format!("grid {} node {n}: node {other} of its set is active", grid.hash));
+    }
+    let byte = node_byte(def, (nodes[n].0, nodes[n].1));
+    let last = if def.steps > 1 && def.roll.is_none() { def.steps as i64 } else { 1 };
+    if byte >= last {
+        return Err(format!("grid {} node {n} is fully activated", grid.hash));
+    }
+    let (activated, step) = node_state(def, byte + 1, nodes[n].1);
+    nodes[n].0 = activated;
+    nodes[n].1 = step;
+    Ok(())
+}
+
+/// Talent grid request 0x322 {item id, node}: make a node the active one of its exclusive set.
+/// As the client checks it (00286130): the node has a set and another node of it is active; the
+/// node then has that node's byte, at most its own number of steps, and the other none
+/// (inferred, as for activate_node).
+pub fn swap_node(grid: &Grid, nodes: &mut [(bool, i32, i32)], n: usize) -> Result<(), String> {
+    let def = grid.nodes.get(n).filter(|_| n < nodes.len()).ok_or_else(|| format!("grid {}: no node {n}", grid.hash))?;
+    let other = active_in_set(grid, nodes, n).ok_or_else(|| format!("grid {} node {n}: no other node of its set is active", grid.hash))?;
+    let odef = &grid.nodes[other];
+    let byte = node_byte(odef, (nodes[other].0, nodes[other].1)).min(def.steps.max(1) as i64);
+    let (activated, step) = node_state(def, byte, nodes[n].1);
+    nodes[n].0 = activated;
+    nodes[n].1 = step;
+    let (activated, step) = node_state(odef, 0, nodes[other].1);
+    nodes[other].0 = activated;
+    nodes[other].1 = step;
+    Ok(())
+}
+
+/// An instance's node and roll bytes for what is stored of it: the node states with the rolls
+/// kept since they changed, or solved from the stats Bungie.net reported.
+pub fn instance_of(row: &Item, grid: &Grid, rep: &crate::account::Reported) -> Result<([u8; 36], [u8; 8]), String> {
+    match rep.rolls {
+        Some(rolls) => {
+            let (nodes, wanted) = node_bytes(grid, &rep.nodes)?;
+            match wanted.iter().enumerate().find(|(r, w)| !w.iter().all(|&(m, v)| rolls[*r] as i64 % m == v)) {
+                Some((r, _)) => Err(format!("grid {}: roll byte {r} no longer gives the nodes their variants", grid.hash)),
+                None => Ok((nodes, rolls)),
+            }
+        }
+        None => crate::item_stats::solve(row, grid, rep.item_level, rep.quality_level, &rep.nodes, &rep.stats).map(|(n, r, _)| (n, r)),
+    }
+}
+
+/// Talent grid requests from the item screens (sent by 00a43860): 0x321 {item id, node}
+/// activates a node (activate_node), 0x322 {item id, node} makes it the active one of its set
+/// (swap_node). The item's rolls are kept as they were.
+pub fn grid_request(item: &mut crate::account::Item, request: u16, node: usize) -> Result<(), String> {
+    let row = by_hash(item.hash).ok_or_else(|| format!("item {} is not in the client's item table", item.hash))?;
+    let grid = row.talent_grid.and_then(|g| grids().get(g as usize)).ok_or_else(|| format!("item {} has no talent grid", item.hash))?;
+    let rep = item.reported.as_mut().ok_or_else(|| format!("item {} has no node states", item.id))?;
+    let (_, rolls) = instance_of(row, grid, rep)?;
+    let mut nodes = rep.nodes.clone();
+    match request {
+        0x321 => activate_node(grid, &mut nodes, node)?,
+        0x322 => swap_node(grid, &mut nodes, node)?,
+        r => return Err(format!("request {r:#x} is not a talent grid request the backend handles")),
+    }
+    // the perks of the variants the change turns off and on, of those the game simulates (the
+    // only ones the loadout lists hold): Bungie.net's list is kept for the rest (it is what the
+    // item was reported with; it shows fewer perks than the grid has, and the grid alone does
+    // not give it)
+    let instance = |nodes| crate::item_stats::Instance { item: row, grid: Some(grid), level: rep.item_level, quality: rep.quality_level, nodes, rolls };
+    let before = crate::item_stats::variant_perks(&instance(node_bytes(grid, &rep.nodes)?.0));
+    let after = crate::item_stats::variant_perks(&instance(node_bytes(grid, &nodes)?.0));
+    let hashes = |rows: &[u16], other: &[u16]| {
+        rows.iter().filter(|r| !other.contains(r)).filter_map(|&r| perk_hash(r)).filter(|&h| perk_index(h).is_some()).collect::<Vec<u32>>()
+    };
+    let (off, on) = (hashes(&before, &after), hashes(&after, &before));
+    rep.perks.retain(|p| !off.contains(&p.0));
+    for h in on {
+        if !rep.perks.iter().any(|p| p.0 == h) {
+            rep.perks.push((h, true));
+        }
+    }
+    rep.nodes = nodes;
+    rep.rolls = Some(rolls);
+    Ok(())
 }
 
 /// The roll bytes that give every node reading the byte its variant: (modulus, residue) each.
@@ -376,6 +496,13 @@ pub fn perk_index(hash: u32) -> Option<i64> {
         .position(|i| crate::progression::u32_at(b, s + 8 * i) == hash)
         .filter(|&i| u16::from_le_bytes([b[s + 8 * i + 6], b[s + 8 * i + 7]]) != 0)
         .map(|i| i as i64)
+}
+
+/// The hash of a perk table row.
+pub fn perk_hash(row: u16) -> Option<u32> {
+    let b = crate::progression::tag(0x4d8);
+    let (n, s) = crate::progression::tag_array(b, 8);
+    ((row as i64) < n).then(|| crate::progression::u32_at(b, s + 8 * row as usize))
 }
 
 /// The rows of the active perks of the equipped items a filter takes, as a loadout perk list
@@ -535,7 +662,7 @@ pub fn item_values(character: i64, items: &[crate::account::Item]) -> Vec<(i64, 
             if let (Some((g, grid)), Some(rep)) = (grid, rep) {
                 // (the import notes an instance whose node states do not fit the grid; it is
                 // then served without one)
-                if let Ok((nodes, rolls, _)) = crate::item_stats::solve(row, grid, rep.item_level, rep.quality_level, &rep.nodes, &rep.stats) {
+                if let Ok((nodes, rolls)) = instance_of(row, grid, rep) {
                     data[2] = Some(Int(g));
                     data[3] = Some(Array(nodes.iter().map(|&b| Some(Int(b as i64))).collect()));
                     data[4] = Some(Array(rolls.iter().map(|&b| Some(Int(b as i64))).collect()));
@@ -640,6 +767,42 @@ mod tests {
         assert!(all.iter().filter(|it| it.slot.is_some()).count() == 5296);
     }
 
+    /// Activation and swaps on a made-up grid: one node with one step, one picked at random
+    /// from three steps, one that advances through three, one that activates by an unlock, and
+    /// two of one exclusive set.
+    #[test]
+    fn node_requests() {
+        let node = |steps, roll, flags, set| GridNode { steps, roll, flags, variants: vec![1; steps], gives: HashMap::new(), costs: HashMap::new(), set };
+        let grid = Grid {
+            hash: 9,
+            nodes: vec![node(1, None, 0, None), node(3, Some(0), 0, None), node(3, None, 0, None), node(1, None, 4, None),
+                        node(1, None, 0, Some(5)), node(1, None, 0, Some(5))],
+            choices: 0,
+        };
+        let mut n = vec![(false, 0, 0), (false, 2, 0), (false, 0, 0), (false, 0, 0), (true, 0, 0), (false, 0, 0)];
+        let bytes = |n: &[(bool, i32, i32)]| node_bytes(&grid, n).unwrap().0[..6].to_vec();
+        assert_eq!(bytes(&n), [0, 0, 0, 0, 1, 0]);
+        activate_node(&grid, &mut n, 0).unwrap();
+        activate_node(&grid, &mut n, 1).unwrap();
+        activate_node(&grid, &mut n, 2).unwrap();
+        assert_eq!(bytes(&n), [1, 3, 1, 0, 1, 0]);
+        // once is all for one step and for a random pick; step by step to the last
+        assert!(activate_node(&grid, &mut n, 0).is_err() && activate_node(&grid, &mut n, 1).is_err());
+        activate_node(&grid, &mut n, 2).unwrap();
+        activate_node(&grid, &mut n, 2).unwrap();
+        assert!(activate_node(&grid, &mut n, 2).is_err());
+        assert_eq!(bytes(&n), [1, 3, 3, 0, 1, 0]);
+        // an unlock's node, a node whose set has another active, a node that is not there
+        assert!(activate_node(&grid, &mut n, 3).is_err() && activate_node(&grid, &mut n, 5).is_err() && activate_node(&grid, &mut n, 6).is_err());
+        // a swap moves the set's byte; to a node with no set, or to the active one, it is refused
+        swap_node(&grid, &mut n, 5).unwrap();
+        assert_eq!(bytes(&n), [1, 3, 3, 0, 0, 1]);
+        assert!(swap_node(&grid, &mut n, 5).is_err() && swap_node(&grid, &mut n, 0).is_err());
+        let before = n.clone();
+        assert!(activate_node(&grid, &mut n, 4).is_err());
+        assert_eq!(n, before);
+    }
+
     /// The ghost shells' grid (1342): four material choices, its upgrade nodes cost Glimmer and
     /// one of four materials by choice, as Bungie.net lists them for a saved account's shells.
     #[test]
@@ -692,7 +855,7 @@ mod stat_tests {
 
     #[test]
     fn grid_bytes() {
-        let node = |steps, roll, variants: &[i64]| GridNode { steps, roll, flags: 0, variants: variants.to_vec(), gives: HashMap::new(), costs: HashMap::new() };
+        let node = |steps, roll, variants: &[i64]| GridNode { steps, roll, flags: 0, variants: variants.to_vec(), gives: HashMap::new(), costs: HashMap::new(), set: None };
         let grid = Grid {
             hash: 7,
             nodes: vec![

@@ -313,6 +313,8 @@ def grids():
     struct.pack_into("<qq", grid, 0x10, 2, 0x18)                  # two nodes at 0x40
     struct.pack_into("<qq", grid, 0x40 + 0x18, 1, 0x80)           # node 0: one step at 0xf0, no roll
     struct.pack_into("<I", grid, 0x40 + 0x3C, 0x1A)
+    struct.pack_into("<I", grid, 0x40 + 0x38, 0x811C9DC5)          # node 0: no exclusive set
+    struct.pack_into("<I", grid, 0x80 + 0x38, 0x0BADCAFE)          # node 1: one
     struct.pack_into("<i", grid, 0xF0, 1)
     struct.pack_into("<qq", grid, 0x80 + 0x18, 2, 0xD0)           # node 1: two steps at 0x180
     struct.pack_into("<q", grid, 0x80 + 0x28, 0x58)               # roll byte index at 0x100
@@ -324,14 +326,16 @@ def grids():
     struct.pack_into("<iffbb", grid, 0x320, 0, 0.5, 0.6, 7, 0)
     struct.pack_into("<iffbb", grid, 0x330, -10, 1.0, 1.0, 18, -1)
     struct.pack_into("<h", grid, 0x2C0 + 0x48, 62)
+    struct.pack_into("<qq", grid, 0x2C0 + 0x20, 1, 0x328)          # one perk row (at 0x620)
+    struct.pack_into("<H", grid, 0x620, 850)
     struct.pack_into("<q", grid, 0x180 + 8, 0x268)                # node 1's variants (empty) at 0x400 and 0x500
     struct.pack_into("<q", grid, 0x180 + 0x90 + 8, 0x2D8)
     struct.pack_into("<B", grid, 0x32, 4)                         # four material choices
     struct.pack_into("<qq", grid, 0xF0 + 0x20, 2, 0x4D8)          # node 0 step 0 costs set 641 or 642 (at 0x600)
     struct.pack_into("<HH", grid, 0x600, 641, 642)
     rows = talent_grids.table(bytes(glist), lambda h: (talent_grids.GRID_CLASS, bytes(grid)))
-    assert rows == [{"index": 0, "hash": 0xFEEDF00D, "tag": "80a66151", "nodes": "1:-:1a:1 2:5:0:3/4",
-                     "stats": "0.0.0:62:7,0,0.5,0.6,0;18,-10,1,1,-1", "choices": 4, "costs": "0.0:641/642"}], rows
+    assert rows == [{"index": 0, "hash": 0xFEEDF00D, "tag": "80a66151", "nodes": "1:-:1a:1:- 2:5:0:3/4:0badcafe",
+                     "stats": "0.0.0:62:7,0,0.5,0.6,0;18,-10,1,1,-1:850", "choices": 4, "costs": "0.0:641/642"}], rows
     assert [talent_grids.number(x) for x in (0.25, struct.unpack("<f", struct.pack("<f", 0.1))[0], 1.0)] == ["0.25", "0.1", "1"]
     try:
         talent_grids.table(bytes(glist), lambda h: (0x80801806, bytes(grid)))

@@ -10,7 +10,7 @@ the list names from the packages and writes, per row (default analysis/ps4-0133/
 docs/investment.md, "Talent grids"):
 
     index hash tag   the list row
-    nodes            the grid's nodes in order, space-separated, each `steps:roll:flags:variants`:
+    nodes            the grid's nodes in order, space-separated, each `steps:roll:flags:variants:set`:
                      steps     number of steps (node +0x18)
                      roll      the node's roll byte index (i8 behind the relative offset at node +0x28; `-` when
                                the node has none: its offset is 0)
@@ -18,14 +18,19 @@ docs/investment.md, "Talent grids"):
                                unlock (talent_grid_auto_activate, 00283da0)
                      variants  the first i32 of each step row (0x90 bytes each), `/`-separated: how many
                                variants the step has (00286770 picks one by roll byte % variants)
+                     set       node +0x38 (hex), the node's exclusive set: of the nodes with the same value
+                               one at a time is active (00284ca0 finds it; 00286130 checks a swap to
+                               another); `-` for 811c9dc5, none
 
     stats            what the steps' variants give, space-separated, one cell per variant that gives anything:
-                     `node.step.variant:bonus:entries`
+                     `node.step.variant:bonus:entries:perks`
                      bonus     the variant's i16 at +0x48: levels of quality the item gains (00286770)
                      entries   the variant's stat entries (TagArray at variant +0x10, 0x10 bytes each; 00282c50),
                                `;`-separated `stat,fixed,min,max,roll`: i8 stat table row at +0xc, i32 fixed
                                value at +0 (0: the stat's curve is used), f32 minimum and maximum weight at
                                +4 / +8, i8 roll byte index at +0xd (-1: the minimum is the weight)
+                     perks     the variant's u16 perk table rows (TagArray at variant +0x20; investment root
+                               +0x4d8), `/`-separated
                      A step's variants are a TagArray at the step's start, 0x58 bytes each.
 
     choices          grid byte +0x32: how many material choices the grid has. Grid instance init (00283b20)
@@ -50,6 +55,7 @@ ROOT = Path(__file__).resolve().parents[2]
 INVESTMENT = ROOT / "analysis" / "ps4-0133" / "investment"
 GRID_LIST = 0x80a5e227
 GRID_CLASS = 0x80801963
+NO_SET = 0x811C9DC5
 COLUMNS = ["index", "hash", "tag", "nodes", "stats", "choices", "costs"]
 
 
@@ -67,7 +73,7 @@ def grid_list(data):
 
 
 def nodes(data):
-    """[(steps, roll index or None, flags, [variants of each step])] of one grid tag."""
+    """[(steps, roll index or None, flags, [variants of each step], exclusive set or None)] of one grid tag."""
     count, start = tag_array(data, 0x10)
     out = []
     for i in range(count):
@@ -76,7 +82,9 @@ def nodes(data):
         rel, = struct.unpack_from("<q", data, node + 0x28)
         roll = struct.unpack_from("<b", data, node + 0x28 + rel)[0] if rel else None
         flags, = struct.unpack_from("<I", data, node + 0x3c)
-        out.append((steps, roll, flags, [struct.unpack_from("<i", data, first + 0x90 * k)[0] for k in range(steps)]))
+        group, = struct.unpack_from("<I", data, node + 0x38)
+        out.append((steps, roll, flags, [struct.unpack_from("<i", data, first + 0x90 * k)[0] for k in range(steps)],
+                    None if group == NO_SET else group))
     return out
 
 
@@ -90,7 +98,7 @@ def number(x):
 
 
 def stats(data):
-    """[(node, step, variant, bonus, [(stat, fixed, min, max, roll)])] for the variants that give something."""
+    """[(node, step, variant, bonus, [(stat, fixed, min, max, roll)], [perk row])] for the variants that give something."""
     count, start = tag_array(data, 0x10)
     out = []
     for i in range(count):
@@ -105,8 +113,10 @@ def stats(data):
                 for e in range(n):
                     fixed, low, high, stat, roll = struct.unpack_from("<iffbb", data, e0 + 0x10 * e)
                     entries.append((stat, fixed, low, high, roll))
-                if bonus or entries:
-                    out.append((i, k, v, bonus, entries))
+                n, p0 = tag_array(data, at + 0x20)
+                perks = [struct.unpack_from("<H", data, p0 + 2 * e)[0] for e in range(n)]
+                if bonus or entries or perks:
+                    out.append((i, k, v, bonus, entries, perks))
     return out
 
 
@@ -130,11 +140,12 @@ def table(list_data, read):
         cls, blob = read(tag)
         if cls != GRID_CLASS:
             raise ValueError(f"grid {index}: tag {tag:08x} has class {cls:08x}")
-        cells = [f"{steps}:{'-' if roll is None else roll}:{flags:x}:{'/'.join(map(str, variants))}"
-                 for steps, roll, flags, variants in nodes(blob)]
+        cells = [f"{steps}:{'-' if roll is None else roll}:{flags:x}:{'/'.join(map(str, variants))}:"
+                 + ("-" if group is None else f"{group:08x}")
+                 for steps, roll, flags, variants, group in nodes(blob)]
         gives = [f"{i}.{k}.{v}:{bonus}:" + ";".join(f"{stat},{fixed},{number(low)},{number(high)},{roll}"
-                                                    for stat, fixed, low, high, roll in entries)
-                 for i, k, v, bonus, entries in stats(blob)]
+                                                    for stat, fixed, low, high, roll in entries) + ":" + "/".join(map(str, perks))
+                 for i, k, v, bonus, entries, perks in stats(blob)]
         paid = [f"{i}.{k}:" + "/".join(map(str, sets)) for i, k, sets in costs(blob)]
         rows.append({"index": index, "hash": h, "tag": f"{tag:08x}", "nodes": " ".join(cells), "stats": " ".join(gives),
                      "choices": blob[0x32], "costs": " ".join(paid)})

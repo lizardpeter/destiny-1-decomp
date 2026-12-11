@@ -436,10 +436,10 @@ and `0133`) hold the nodes as a TagArray at `+0x10`, 0x40 bytes each:
 | node offset | what |
 |---|---|
 | `+0x00` | u32 node hash |
-| `+0x18` | TagArray of steps, 0x90 bytes each; a step starts with the TagArray of its variants, 0x58 bytes each: stat entries (TagArray at variant `+0x10`, 0x10 bytes `{i32 fixed value, f32 minimum weight, f32 maximum weight, i8 stat table row, i8 roll byte index}`) and the i16 level bonus at variant `+0x48` |
+| `+0x18` | TagArray of steps, 0x90 bytes each; a step starts with the TagArray of its variants, 0x58 bytes each: stat entries (TagArray at variant `+0x10`, 0x10 bytes `{i32 fixed value, f32 minimum weight, f32 maximum weight, i8 stat table row, i8 roll byte index}`), perk table rows (TagArray of u16 at variant `+0x20`) and the i16 level bonus at variant `+0x48` |
 | `+0x28` (relative) | i8 roll byte index (-1: none) |
 | `+0x30` (relative) | unlock expression |
-| `+0x38` | u32 hash (`811c9dc5` none) |
+| `+0x38` | u32 exclusive set (`811c9dc5` none): of the nodes with the same value one at a time is active (`00284ca0` finds it) |
 | `+0x3c` | flags: bits 0-1 the node activates by the item's level, bit 2 by an unlock |
 
 An instance (inventory item member 5, at item `+0x38`) carries the grid row at `+0x20`, one byte per node at
@@ -465,9 +465,22 @@ sets 641 to 644: Glimmer 400 and five Spinmetal, Relic Iron, Helium Filaments or
 pages list what a node still costs (`talentNodes[].materialsToUpgrade`); for the saved account's two shells it
 is Relic Iron, choice 1. A second TagArray in the table (at `+0x18`, 186 rows) is not traced.
 
-`tools/packages/talent_grids.py` writes every grid's nodes (steps, roll byte index, flags, variants per step),
-what each variant gives (level bonus and stat entries), the grid's number of material choices and each step's
-requirement sets to
+**Requests from the item screens.** `00a43860` sends three talent grid requests, each `{item id, node}` and
+answered with `{status, i32}`: `0x321` activates a node (checked first by `00284e10`), `0x322` makes a node the
+active one of its exclusive set (checked by `00286130`; armour's Intellect / Discipline / Strength choices and
+weapons' scopes are such sets), `0x324` activates a node with another item (`0026f260`, a third u64). `0x323`
+`{item id, {2 x i8, i8}, u3}` has no sender in this build. The client only checks; what the server then did is
+not in it. The backend (`gear::grid_request`) infers it from the checks: activation raises the node's byte by
+one, a swap gives the node the other's byte (at most its own number of steps) and the other none. The variants'
+perks Bungie.net's list does not show stay as reported; those a change turns off and on are taken out and put in.
+
+A variant's perks only partly agree with Bungie.net's: of the saved account's 48 items with a grid, the
+simulated perks of the variants their active nodes pick equal Bungie.net's list for 24. The others have more
+perks than the list, and a few list a perk no active variant has (the damage type's, perhaps). Not traced.
+
+`tools/packages/talent_grids.py` writes every grid's nodes (steps, roll byte index, flags, variants per step,
+exclusive set), what each variant gives (level bonus, stat entries, perks), the grid's number of material
+choices and each step's requirement sets to
 `analysis/ps4-0133/investment/talent_grids.tsv`, and `item_table.py` writes each item's grid row. The tools
 workflow regenerates both from the real packages and requires them byte-identical. 5,015 items name the grid
 whose hash Bungie's manifest gives the same item; for 67 more the manifest lists none.

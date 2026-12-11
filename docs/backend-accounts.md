@@ -164,6 +164,24 @@ configuration and `0x912240` reads the list at `+0x13C0` into the player's. `D1_
 resolved (`D1_TRACE_GEAR=<n>`: n seconds after entering the world instead of 20). Seen in the game with the
 imported Warlock: 13 perks resolved for the player and 1, 2 and 2 for her weapons, one for every row sent. Only imported items have perks: an item made by the backend has none until talent grids are built.
 
+## Talent grid requests
+
+The item screens send `0x321` (activate a node) and `0x322` (make a node the active one of its exclusive set),
+each `{item id, node}` ([investment.md](investment.md), "Talent grids"). The backend changes the node states of
+the item (the active character's or the vault's), keeps the rolls it had (`Reported.rolls`: Bungie.net's stats
+no longer describe the item once it changed), swaps the simulated perks of the variants turned off and on,
+saves the account and pushes the profile. It checks what the client checks before it sends, except a step's
+level and cost: the backend keeps no currencies or materials, so it takes no Glimmer or materials either. A
+refused request is answered like any other (no failure status is known) and changes nothing. `0x324` (a node
+activated with another item) is not handled.
+
+Seen in the game (headless, the imported Hunter, `D1_TRACE_LEVEL=1
+D1_TEST_GRID=0x322:6917529113886628371:1`, which sends the request through the client's own sender 20 s into
+orbit): node 1 of her Nanomania Boots swapped from Strength to Discipline, and the client's own totals over the
+equipment went from Intellect 213, Discipline 314, Strength 198 to 213, 337, 175, the 23 points the backend's
+stat computation gives. Not tried in the game: activation, a weapon perk swap (the perk lists), the item screens
+themselves.
+
 ## Not known yet
 
 - **Instance data member 1** (5 x `{2 x i8, i8}` at `+0x10`): not sent.

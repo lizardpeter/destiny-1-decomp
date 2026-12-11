@@ -2410,7 +2410,35 @@ static void trace_character_numbers() {
     // logs each item's share
     static bool totalled = false;
     const char* gs = game_state();
-    if (totalled || !gs || std::strcmp(gs, "setup:orbit") != 0) return;
+    if (!gs || std::strcmp(gs, "setup:orbit") != 0) return;
+    // D1_TEST_GRID=<request>:<item id>:<node> (research, with D1_TRACE_LEVEL): 20 s into orbit,
+    // send a talent grid request through the client's own sender, as the item screens do
+    // (0x00A43860): 0x321 activate a node (0x553020), 0x322 make it the active one of its set
+    // (0x5530E0), body {item id, node}, no reply callback. 15 s later the totals below are
+    // logged again: a swap of an armour stat node moves them by what the backend predicts.
+    static const char* test = getenv("D1_TEST_GRID");
+    static std::chrono::steady_clock::time_point orbit{};
+    static int test_stage = 0;
+    if (orbit == std::chrono::steady_clock::time_point{}) orbit = std::chrono::steady_clock::now();
+    const auto in_orbit = std::chrono::steady_clock::now() - orbit;
+    if (test && test_stage == 0 && in_orbit > std::chrono::seconds(20)) {
+        test_stage = 1;
+        unsigned request = 0;
+        unsigned long long id = 0;
+        int node = -1;
+        if (std::sscanf(test, "%x:%llu:%d", &request, &id, &node) == 3 && (request == 0x321 || request == 0x322) && node >= 0) {
+            log("grid: sending %#x for item %llu node %d", request, id, node);
+            const uint64_t item = id;
+            reinterpret_cast<D1_SYSV void (*)(const uint64_t*, int, uint64_t)>(b + (request == 0x321 ? 0x553020 : 0x5530E0))(&item, node, 0);
+        } else {
+            log("grid: D1_TEST_GRID=%s is not <0x321|0x322>:<item id>:<node>", test);
+        }
+    }
+    if (test && test_stage == 1 && in_orbit > std::chrono::seconds(35)) {
+        test_stage = 2;
+        totalled = false;
+    }
+    if (totalled) return;
     totalled = true;
     void** vt = *reinterpret_cast<void***>(profile);
     const auto character = reinterpret_cast<D1_SYSV uint8_t* (*)(void*)>(vt[0x10 / 8])(profile);

@@ -62,7 +62,8 @@ tools/packages/item_table.py; docs/investment.md, "Item definitions"), with name
 (`analysis/bungie-manifest/items.tsv`). It reads the talent grids the same way
 (`analysis/ps4-0133/investment/talent_grids.tsv`, tools/packages/talent_grids.py; docs/investment.md, "Talent
 grids"); `item_stats.rs` is the client's own computation of an instance's stats on them, used to find the
-roll bytes that give the stats Bungie.net reports. `invest.rs` reads the wire schema generated from the executable and the
+roll bytes that give the stats Bungie.net reports. `gear::grid_request` applies the item screens' talent grid
+requests (0x321 activate, 0x322 swap within a set; docs/backend-accounts.md, "Talent grid requests"). `invest.rs` reads the wire schema generated from the executable and the
 investment message table (`analysis/ps4-0133/investment/wire_schema.json`, tools/packages/wire_schema.py;
 docs/investment.md, "The wire schema"). Where each unlock flag is stored comes from the investment tags
 (docs/investment.md, "Unlock flag storage"). `ah.rs` reads each activity's scenario (name, checksums, bubble

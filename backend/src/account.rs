@@ -72,6 +72,11 @@ pub struct Reported {
     /// talentNodes[].materialsToUpgrade); empty when the account has no page for the item.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub materials: Vec<(usize, Vec<(u32, i32)>)>,
+    /// the instance's roll bytes, kept once the node states above have changed in the game
+    /// (gear::grid_request): `stats` then no longer describe the item, so the rolls solved from
+    /// them before the change are kept. None: solved from `stats` (item_stats::solve).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rolls: Option<[u8; 8]>,
 }
 
 fn one() -> i32 {

@@ -559,11 +559,13 @@ async fn session(sock: TcpStream, role: Role) -> std::io::Result<()> {
                     continue;
                 };
                 send(&mut sock, &mut chan, &response(MSG_WORLD_SERVER_RESPONSE, sequence, STATUS_OK, &body)).await?;
-                if (req.id == 0x2bd || req.id == 0x2be) && invest::take_profile_dirty() {
+                // the profile changed: a client state report (0x2bd, 0x2be), a talent grid
+                // request (0x321, 0x322)
+                if matches!(req.id, 0x2bd | 0x2be | 0x321 | 0x322) && invest::take_profile_dirty() {
                     let n = invest::queuez_update(&[invest::profile_baseline()]);
                     notify_seq += 1;
                     send(&mut sock, &mut chan, &notification(MSG_QUEUEZ_UPDATE_NOTIFICATION, notify_seq, &n)).await?;
-                    info!("bap: client state {:#x} changed; pushed profile ({} bytes)", req.id, n.len());
+                    info!("bap: request {:#x} changed the profile; pushed it ({} bytes)", req.id, n.len());
                 }
                 if req.id == 0x1f8 {
                     let n = invest::queuez_update(&[invest::profile_baseline(), invest::peer_baseline()]);
