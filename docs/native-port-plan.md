@@ -43,6 +43,7 @@ the file I/O workers sit idle. Ruled out: the order of a read's completion callb
 its issuer (`0007eca0` / `0007ee40`). With a 3 ms stall after every callback-carrying `sceFiosFHPread`
 (more than 8,192 reads, so the completion ran first nearly every time) the launch still got past the
 title screen. A run that got past the title screen logs `sceNpTrophyCreateContext`; a hung one never does.
+At `ed79177` it did not recur in 9 further launches (6 plain, 2 with that stall, 1 under watchpoints).
 
 On the owner's machine, when there's time to test: run with `$env:D1_NATIVE_FRAME_TRACE=1` and
 `$env:D1_NG_GPU_TIMING=1` for GPU timing and a frame trace.
