@@ -478,10 +478,35 @@ A variant's perks only partly agree with Bungie.net's: of the saved account's 48
 simulated perks of the variants their active nodes pick equal Bungie.net's list for 24. The others have more
 perks than the list, and a few list a perk no active variant has (the damage type's, perhaps). Not traced.
 
+**Ability slots.** A variant's first TagArray (variant `+0x00`) holds 16-byte slot entries: i8 node / step /
+entry of the entry it refers to at `+8` / `+9` / `+10` (-1: none), i8 id at `+0xb` (-1: none), i8 slot at `+0xc`.
+Only the nine subclass grids (rows 130 to 135 and 888 to 890) have entries that name anything; their ids are the
+abilities. Instance data member 1 (`+0x10`, 5 x `{2 x i8, i8}`) holds five places `{node, step, entry}`, and the
+character build (`00288500`) resolves each place of the equipped subclass (`00285fd0`, in the variant the
+instance picked) and copies the entry's id into the build (`+0x10`, `+0x54`, `+0x98`, `+0xdc`, `+0x120`).
+`00284290` computes the five places, when grid instance init (`00283b20`) has activated a node:
+
+1. Walk the active steps (iterator vtable `0190fec0`/`0190ff20`, `00282790`): nodes in order whose byte is not 0;
+   a node with one step or no roll pointer gives steps 0 to byte - 1, any other its step byte - 1; of each step
+   the entries of the variant the instance picked (`00284240`: with one step and a roll byte index, roll byte %
+   step 0's variants; else step 0's last variant).
+2. The mask (`00283000`): the ids of every active entry, less the ids of the entries those refer to (a perk that
+   upgrades an ability takes its place).
+3. Each active entry whose id is in the mask follows its references in variant 0 to a root, counting them
+   (`00285e60`); of each root the entry with the most references wins.
+4. A slot that held a place keeps the winner of that place's root, or is emptied; a root left over goes to the
+   slot its root entry names (`+0xc`) when that is empty; empty slots then take the remaining roots in order.
+   With no active entries every slot is emptied.
+
+An empty slot is the default of the slot type (`01017af0` copies it from `0295b53c`, set from the type's
+reflection data at run time). The backend's port is `backend/src/grid_slots.rs`;
+`tests/replay/verify_backend_slots.py` runs it and the original on the nine grid tags and on synthetic ones.
+
 `tools/packages/talent_grids.py` writes every grid's nodes (steps, roll byte index, flags, variants per step,
 exclusive set), what each variant gives (level bonus, stat entries, perks), the grid's number of material
-choices and each step's requirement sets to
-`analysis/ps4-0133/investment/talent_grids.tsv`, and `item_table.py` writes each item's grid row. The tools
+choices, each step's requirement sets and the slot entries of the grids that name any to
+`analysis/ps4-0133/investment/talent_grids.tsv` (and those grids' tags to `analysis/ps4-0133/investment/grids/`),
+and `item_table.py` writes each item's grid row. The tools
 workflow regenerates both from the real packages and requires them byte-identical. 5,015 items name the grid
 whose hash Bungie's manifest gives the same item; for 67 more the manifest lists none.
 

@@ -226,10 +226,15 @@ def real(eboot):
         assert out.read_bytes() == (item_table.INVESTMENT / "items.tsv").read_bytes(), "items.tsv differs"
         print("items: items.tsv regenerated from the real packages, byte-identical")
         out = Path(tmp) / "talent_grids.tsv"
-        talent_grids.write(talent_grids.table(pkgs.read(talent_grids.GRID_LIST),
-                                              lambda h: (pkgs.entry(h).reference, pkgs.read(h))), out)
+        rows = talent_grids.table(pkgs.read(talent_grids.GRID_LIST), lambda h: (pkgs.entry(h).reference, pkgs.read(h)))
+        talent_grids.write(rows, out)
         assert out.read_bytes() == (talent_grids.INVESTMENT / "talent_grids.tsv").read_bytes(), "talent_grids.tsv differs"
-        print("grids: talent_grids.tsv regenerated from the real packages, byte-identical")
+        kept = {r["tag"]: r["blob"] for r in rows if r["blob"] is not None}
+        assert len(kept) >= 9, len(kept)  # the subclass grids
+        for tag, blob in kept.items():
+            assert (talent_grids.INVESTMENT / "grids" / f"{tag}.bin").read_bytes() == blob, tag
+        assert sorted(p.stem for p in (talent_grids.INVESTMENT / "grids").glob("*.bin")) == sorted(kept)
+        print(f"grids: talent_grids.tsv and {len(kept)} grid tags regenerated from the real packages, byte-identical")
     print("oodle: real blocks decoded with the game's decoder and match index.tsv")
     # The X360 alpha (version 11): its blocks decode with the same decoder; the investment root's bytes are pinned.
     with tempfile.TemporaryDirectory() as tmp:
@@ -333,9 +338,14 @@ def grids():
     struct.pack_into("<B", grid, 0x32, 4)                         # four material choices
     struct.pack_into("<qq", grid, 0xF0 + 0x20, 2, 0x4D8)          # node 0 step 0 costs set 641 or 642 (at 0x600)
     struct.pack_into("<HH", grid, 0x600, 641, 642)
+    struct.pack_into("<qq", grid, 0x2C0, 1, 0x368)                # one slot entry (at 0x640): id 3, slot 2
+    struct.pack_into("<bbbbb", grid, 0x640 + 8, -1, -1, -1, 3, 2)
     rows = talent_grids.table(bytes(glist), lambda h: (talent_grids.GRID_CLASS, bytes(grid)))
     assert rows == [{"index": 0, "hash": 0xFEEDF00D, "tag": "80a66151", "nodes": "1:-:1a:1:- 2:5:0:3/4:0badcafe",
-                     "stats": "0.0.0:62:7,0,0.5,0.6,0;18,-10,1,1,-1:850", "choices": 4, "costs": "0.0:641/642"}], rows
+                     "stats": "0.0.0:62:7,0,0.5,0.6,0;18,-10,1,1,-1:850", "choices": 4, "costs": "0.0:641/642",
+                     "slots": "0.0.0:3,2,-1,-1,-1", "blob": bytes(grid)}], rows
+    struct.pack_into("<b", grid, 0x640 + 0xB, -1)                 # nothing named: no slots, no tag kept
+    assert [(r["slots"], r["blob"]) for r in talent_grids.table(bytes(glist), lambda h: (talent_grids.GRID_CLASS, bytes(grid)))] == [("", None)]
     assert [talent_grids.number(x) for x in (0.25, struct.unpack("<f", struct.pack("<f", 0.1))[0], 1.0)] == ["0.25", "0.1", "1"]
     try:
         talent_grids.table(bytes(glist), lambda h: (0x80801806, bytes(grid)))

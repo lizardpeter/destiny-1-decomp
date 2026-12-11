@@ -638,6 +638,28 @@ static D1_SYSV char type_update_hook(void* bits, void* value, int* size, uint32_
 // object 0x80801732, stat type; the sum over the instance's talent grid of each stat entry on
 // the stat's curve at the item's level and quality, 0x286CE0 / 0x281A20). Logs each distinct
 // (item index, stat, value) once, the first 200.
+// D1_TRACE_LEVEL (research): the character build (00288500) writes the ids of the subclass
+// item's five ability slots (instance member 1, resolved by 00285fd0) at +0x10 / +0x54 / +0x98 /
+// +0xdc / +0x120 of its last argument; logged when they change, with the empty slot the client
+// compares the slots with (01017af0's copy at 0295b53c, its flag at 0295b53b).
+using BuildFn = D1_SYSV uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
+                                     uint64_t, uint64_t, uint8_t*);
+static BuildFn g_build_orig = nullptr;
+static D1_SYSV uint64_t build_hook(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6,
+                                   uint64_t a7, uint64_t a8, uint64_t a9, uint64_t a10, uint8_t* out) {
+    const uint64_t r = g_build_orig(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, out);
+    static int last[5] = {-2, -2, -2, -2, -2};
+    int ids[5];
+    for (int k = 0; k < 5; ++k) ids[k] = int8_t(out[0x10 + 0x44 * k]);
+    if (std::memcmp(ids, last, sizeof ids) != 0) {
+        std::memcpy(last, ids, sizeof ids);
+        const uint8_t* empty = reinterpret_cast<const uint8_t*>(rt().modules[0].base + 0x295B53B);
+        log("level: ability slot ids %d %d %d %d %d (empty slot %s{%d, %d, %d})", ids[0], ids[1], ids[2], ids[3], ids[4],
+            empty[0] ? "" : "not set yet ", int8_t(empty[1]), int8_t(empty[2]), int8_t(empty[3]));
+    }
+    return r;
+}
+
 using ItemStatFn = D1_SYSV int (*)(const uint8_t*, const uint8_t*, char, uint8_t, const char*);
 static ItemStatFn g_item_stat_orig = nullptr;
 static D1_SYSV int item_stat_hook(const uint8_t* def, const uint8_t* item, char stat, uint8_t a4, const char* a5) {
@@ -2908,8 +2930,10 @@ void install_game_hooks() {
         g_can_spawn_orig = reinterpret_cast<CanSpawnFn>(hook_function(exe.base + 0x415700, reinterpret_cast<const void*>(&can_spawn_hook)));
     if (getenv("D1_TRACE_ROWTYPES"))
         g_type_update_orig = reinterpret_cast<TypeUpdateFn>(hook_function(exe.base + 0x2C9AE0, reinterpret_cast<const void*>(&type_update_hook)));
-    if (getenv("D1_TRACE_LEVEL"))
+    if (getenv("D1_TRACE_LEVEL")) {
         g_item_stat_orig = reinterpret_cast<ItemStatFn>(hook_function(exe.base + 0x26FA00, reinterpret_cast<const void*>(&item_stat_hook)));
+        g_build_orig = reinterpret_cast<BuildFn>(hook_function(exe.base + 0x288500, reinterpret_cast<const void*>(&build_hook)));
+    }
     if (const char* v = getenv("D1_TRACE_PENDING")) {
         g_image_base = exe.base;
         g_trace_pending = std::atoi(v);

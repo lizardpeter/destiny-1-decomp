@@ -41,6 +41,13 @@ docs/investment.md, "Talent grids"):
                      with several it costs the set the instance's choice (+0x4e) names. A set is a row of the
                      requirement set table (investment root +0x458, definitions manager vtable +0x4e8, checked
                      by 00271d30).
+    slots            the variants' slot entries, for the grids whose entries name anything (an id or a reference;
+                     the subclass grids), space-separated, one cell per variant with entries:
+                     `node.step.variant:entries`, `;`-separated `id,slot,node,step,entry` (TagArray at variant
+                     +0x00, 0x10 bytes each): i8 id at +0xb (-1: none), i8 slot at +0xc, and the i8 node / step /
+                     entry at +8 / +9 / +10 of the entry this one refers to (-1: none). The ids of the entries on
+                     an item's active steps fill its five ability slots (instance member 1, 00284290)
+    grids/<tag>.bin  those grids' tags, as stored (tests/replay/verify_backend_slots.py runs the client on them)
 
 The nodes are a TagArray at grid +0x10, 0x40 bytes each; a node's steps are a TagArray at node +0x18. Generated
 output: never edit it, re-run this.
@@ -56,7 +63,7 @@ INVESTMENT = ROOT / "analysis" / "ps4-0133" / "investment"
 GRID_LIST = 0x80a5e227
 GRID_CLASS = 0x80801963
 NO_SET = 0x811C9DC5
-COLUMNS = ["index", "hash", "tag", "nodes", "stats", "choices", "costs"]
+COLUMNS = ["index", "hash", "tag", "nodes", "stats", "choices", "costs", "slots"]
 
 
 def tag_array(data, at):
@@ -133,6 +140,27 @@ def costs(data):
     return out
 
 
+def slots(data):
+    """[(node, step, variant, [(id, slot, node, step, entry)])] for the variants with slot entries, or [] when no
+    entry of the grid has an id or a reference."""
+    count, start = tag_array(data, 0x10)
+    out = []
+    for i in range(count):
+        steps, first = tag_array(data, start + 0x40 * i + 0x18)
+        for k in range(steps):
+            variants, v0 = tag_array(data, first + 0x90 * k)
+            for v in range(variants):
+                n, e0 = tag_array(data, v0 + 0x58 * v)
+                entries = []
+                for e in range(n):
+                    node, step, entry, id_, slot = struct.unpack_from("<bbbbb", data, e0 + 0x10 * e + 8)
+                    entries.append((id_, slot, node, step, entry))
+                if entries:
+                    out.append((i, k, v, entries))
+    named = any(e[0] != -1 or e[2:] != (-1, -1, -1) for *_, entries in out for e in entries)
+    return out if named else []
+
+
 def table(list_data, read):
     """The rows of talent_grids.tsv; read(handle) -> (class, grid tag bytes)."""
     rows = []
@@ -147,8 +175,10 @@ def table(list_data, read):
                                                     for stat, fixed, low, high, roll in entries) + ":" + "/".join(map(str, perks))
                  for i, k, v, bonus, entries, perks in stats(blob)]
         paid = [f"{i}.{k}:" + "/".join(map(str, sets)) for i, k, sets in costs(blob)]
+        named = [f"{i}.{k}.{v}:" + ";".join(",".join(map(str, e)) for e in entries) for i, k, v, entries in slots(blob)]
         rows.append({"index": index, "hash": h, "tag": f"{tag:08x}", "nodes": " ".join(cells), "stats": " ".join(gives),
-                     "choices": blob[0x32], "costs": " ".join(paid)})
+                     "choices": blob[0x32], "costs": " ".join(paid), "slots": " ".join(named),
+                     "blob": blob if named else None})
     return rows
 
 
@@ -165,7 +195,14 @@ def main():
     pkgs = tiger.Packages(packages, eboot)
     rows = table(pkgs.read(GRID_LIST), lambda h: (pkgs.entry(h).reference, pkgs.read(h)))
     write(rows, out)
-    print(f"{len(rows)} talent grids -> {out}")
+    tags = out.parent / "grids"
+    tags.mkdir(exist_ok=True)
+    for old in tags.glob("*.bin"):
+        old.unlink()
+    for r in rows:
+        if r["blob"] is not None:
+            (tags / f"{r['tag']}.bin").write_bytes(r["blob"])
+    print(f"{len(rows)} talent grids -> {out}, {sum(r['blob'] is not None for r in rows)} grid tags with slots -> {tags}")
 
 
 if __name__ == "__main__":

@@ -77,6 +77,10 @@ pub struct Reported {
     /// them before the change are kept. None: solved from `stats` (item_stats::solve).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rolls: Option<[u8; 8]>,
+    /// the instance's ability slots (instance member 1, grid_slots), kept once the node states
+    /// have changed in the game: a slot keeps its place across a change. None: all empty before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slots: Option<[[i8; 3]; 5]>,
 }
 
 fn one() -> i32 {

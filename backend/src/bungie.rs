@@ -123,6 +123,7 @@ fn item(it: &Json, index: &std::collections::HashMap<u32, usize>) -> Result<Item
             }),
             materials: vec![],
             rolls: None,
+            slots: None,
         }),
     })
 }
@@ -402,6 +403,21 @@ pub mod tests {
             })
         });
         assert!(sets_ok);
+        // the subclasses: five ability slots filled, each naming an entry with an id (what the
+        // character build reads: 00288500)
+        let mut abilities = vec![];
+        for i in a.characters.iter().flat_map(|c| &c.items) {
+            let row = crate::gear::by_hash(i.hash).unwrap();
+            let Some(g) = row.talent_grid.filter(|g| crate::gear::grids()[*g as usize].nodes.iter().any(|n| !n.slots.is_empty())) else { continue };
+            let grid = &crate::gear::grids()[g as usize];
+            let (nodes, rolls) = crate::gear::instance_of(row, grid, i.reported.as_ref().unwrap()).unwrap();
+            let slots = crate::gear::ability_slots(grid, &nodes, &rolls, None).unwrap();
+            abilities.push((i.equipped, g, crate::grid_slots::ids(grid, &rolls, &slots)));
+            let (_, Value::Struct(m)) = crate::gear::item_values(1, std::slice::from_ref(i)).remove(0) else { panic!() };
+            let Some(Value::Struct(data)) = &m[5] else { panic!() };
+            assert!(matches!(&data[1], Some(Value::Array(l)) if l.len() == 5));
+        }
+        assert_eq!(abilities, vec![(true, 133, [28, 15, 7, 9, 13]), (true, 135, [22, 10, 16, 6, 13]), (true, 888, [37, 2, 8, 3, 13])]);
         // the loadout's perk lists: the active perks the game simulates, by perk table row
         let Value::Struct(m) = crate::gear::loadout_value(&a.characters[0].items, 40, &[]) else { panic!() };
         let rows = |i: usize| match &m[i] {

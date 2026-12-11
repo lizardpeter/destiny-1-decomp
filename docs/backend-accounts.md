@@ -182,9 +182,18 @@ equipment went from Intellect 213, Discipline 314, Strength 198 to 213, 337, 175
 stat computation gives. Not tried in the game: activation, a weapon perk swap (the perk lists), the item screens
 themselves.
 
+## Ability slots
+
+Instance data member 1 is a subclass's five ability slots, each a place `{node, step, entry}` in its talent grid
+([investment.md](investment.md), "Talent grids"). The backend computes them as the client does (`00284290`, ported
+in `grid_slots.rs` and checked against the original by `tests/replay/verify_backend_slots.py`) from the node and
+roll bytes it serves, and sends them for the nine subclass grids. After a talent grid request the slots computed
+before it are kept with the item (`Reported.slots`), so a slot keeps its place across the change, as in the
+client. The imported subclasses name the abilities `[28, 15, 7, 9, 13]` (grid 133), `[22, 10, 16, 6, 13]` (135)
+and `[37, 2, 8, 3, 13]` (888). An empty slot is `{-1, -1, -1}`.
+
 ## Not known yet
 
-- **Instance data member 1** (5 x `{2 x i8, i8}` at `+0x10`): not sent.
 - **Where the stack size goes.** Inventory item member 2 was sent as `{quantity, 0, 0}`; it is `{level, required
   level, quality}`. The reported stack size is stored but no member is known to carry it (every imported item
   is a single one).
