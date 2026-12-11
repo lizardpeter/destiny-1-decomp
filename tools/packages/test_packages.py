@@ -326,9 +326,12 @@ def grids():
     struct.pack_into("<h", grid, 0x2C0 + 0x48, 62)
     struct.pack_into("<q", grid, 0x180 + 8, 0x268)                # node 1's variants (empty) at 0x400 and 0x500
     struct.pack_into("<q", grid, 0x180 + 0x90 + 8, 0x2D8)
+    struct.pack_into("<B", grid, 0x32, 4)                         # four material choices
+    struct.pack_into("<qq", grid, 0xF0 + 0x20, 2, 0x4D8)          # node 0 step 0 costs set 641 or 642 (at 0x600)
+    struct.pack_into("<HH", grid, 0x600, 641, 642)
     rows = talent_grids.table(bytes(glist), lambda h: (talent_grids.GRID_CLASS, bytes(grid)))
     assert rows == [{"index": 0, "hash": 0xFEEDF00D, "tag": "80a66151", "nodes": "1:-:1a:1 2:5:0:3/4",
-                     "stats": "0.0.0:62:7,0,0.5,0.6,0;18,-10,1,1,-1"}], rows
+                     "stats": "0.0.0:62:7,0,0.5,0.6,0;18,-10,1,1,-1", "choices": 4, "costs": "0.0:641/642"}], rows
     assert [talent_grids.number(x) for x in (0.25, struct.unpack("<f", struct.pack("<f", 0.1))[0], 1.0)] == ["0.25", "0.1", "1"]
     try:
         talent_grids.table(bytes(glist), lambda h: (0x80801806, bytes(grid)))
@@ -342,6 +345,8 @@ def grids():
     glist = (talent_grids.INVESTMENT / "tags" / f"{talent_grids.GRID_LIST:08x}.bin").read_bytes()
     assert [(int(r[1]), int(r[2], 16)) for r in committed[1:]] == talent_grids.grid_list(glist)
     assert all(len(r[3].split()) <= 36 for r in committed[1:])   # an instance has 36 node bytes
+    # a step costs one requirement set, or one per material choice of its grid (instance +0x4e indexes it)
+    assert all(len(c.split(":")[1].split("/")) in (1, int(r[5])) for r in committed[1:] for c in r[6].split())
     hashes = [r[1] for r in committed[1:]]
     manifest = {}
     with open(ROOT / "analysis/bungie-manifest/items.tsv") as f:

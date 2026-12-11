@@ -67,6 +67,11 @@ pub struct Reported {
     /// the instance's perks: (perk hash, active)
     #[serde(default)]
     pub perks: Vec<(u32, bool)>,
+    /// what activating the grid's nodes still costs, for the nodes that cost anything: (node
+    /// index, [(material item hash, count)]). From the item's own page (items/<id>.json,
+    /// talentNodes[].materialsToUpgrade); empty when the account has no page for the item.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub materials: Vec<(usize, Vec<(u32, i32)>)>,
 }
 
 fn one() -> i32 {

@@ -97,11 +97,12 @@ id} (delete, by its place next to create), 0x1F9 {} and 0x1FA {i8, i8, appearanc
 `d1-backend --data-dir <dir> import-bungie <membership folder> [--player <online id>]` replaces a player's
 account with one saved from Bungie.net's Destiny 1 API (`backend/src/bungie.rs`). The folder is one
 membership of `analysis/research/bungie-accounts` (`summary.json`, `character-<id>/inventory.json`,
-`progression.json` and `activities.json`). Run it while the server is stopped.
+`progression.json`, `activities.json` and, where saved, the item pages `items/<item id>.json`). Run it while
+the server is stopped.
 
 Without running anything: `account = Dattowatto` in `d1-native.cfg` (or `D1_ACCOUNT`) plays the saved account
-in `accounts/Dattowatto` next to d1-native, which the Windows build's download carries (the three files per
-character and the summary the import reads, taken from the archive by the build workflow). d1-native then starts the backend
+in `accounts/Dattowatto` next to d1-native, which the Windows build's download carries (the summary and each character's files the import reads, item pages included, taken from the archive by the
+build workflow). d1-native then starts the backend
 with `--data-dir data/backend-Dattowatto --starter-account accounts/Dattowatto`, and the backend imports the
 folder when that data folder has no characters yet. The player's own account in `data/backend` is not touched;
 clearing the setting goes back to it.
@@ -117,6 +118,7 @@ clearing the setting goes back to it.
 | grimoireScore | the account's grimoire score | |
 | activities marked `isCompleted` | the activity's completion flag, true on the character: Bungie's manifest names it by hash (`completion_flag`), the client's flag storage gives its index; all 564 activities that have one name a character flag | 89, 68 and 71 flags for the Titan, Warlock and Hunter; in the game the Director's node states follow them (below) |
 | equipped items | the unlock flags their slot's and their own requirement expressions name ([investment.md](investment.md), "Equipment slots") | all 17 items pass the can-equip check, and the client's own Intellect, Discipline and Strength equal Bungie.net's |
+| item pages: `talentNodes[].materialsToUpgrade` | the instance's material choice (instance data member 5, `+0x4E`): the choice whose requirement sets cost what Bungie.net lists (`gear::material_choice`; [investment.md](investment.md), "Talent grids"). With nothing left to pay for, or a step with one set, the choice cannot be seen and 0 is sent | 7 items list materials; the two ghost shells want Relic Iron, choice 1 of 4; the five ornament nodes have one set |
 
 **Appearance.** The client names a face and the colours by position in two hash lists (root `+0x488`, `+0x4b8`)
 and hair, feature and decal by option number; Bungie.net gives the same choices as those lists' hashes. The
@@ -164,7 +166,7 @@ imported Warlock: 13 perks resolved for the player and 1, 2 and 2 for her weapon
 
 ## Not known yet
 
-- **Instance data members 1 and 5** (5 x `{2 x i8, i8}` at `+0x10`, u8 at `+0x4E`): not sent.
+- **Instance data member 1** (5 x `{2 x i8, i8}` at `+0x10`): not sent.
 - **Where the stack size goes.** Inventory item member 2 was sent as `{quantity, 0, 0}`; it is `{level, required
   level, quality}`. The reported stack size is stored but no member is known to carry it (every imported item
   is a single one).

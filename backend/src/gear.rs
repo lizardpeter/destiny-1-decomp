@@ -59,6 +59,9 @@ pub struct GridNode {
     pub variants: Vec<i64>,
     /// what a step's variant gives, by (step, variant), for those that give anything
     pub gives: HashMap<(usize, usize), Variant>,
+    /// what activating a step costs, by step, for those that cost anything: requirement set
+    /// indices (requirement_set), one, or one per material choice of the grid
+    pub costs: HashMap<usize, Vec<u16>>,
 }
 
 /// A variant's level bonus (variant +0x48) and stat entries.
@@ -85,6 +88,9 @@ pub struct StatEntry {
 pub struct Grid {
     pub hash: u32,
     pub nodes: Vec<GridNode>,
+    /// how many material choices the grid has (grid byte +0x32): grid instance init (00283b20)
+    /// picks one at random into the instance (instance data +0x4e, member 5)
+    pub choices: u8,
 }
 
 /// analysis/ps4-0133/investment/talent_grids.tsv (tools/packages/talent_grids.py, from the 01.33 packages).
@@ -103,6 +109,7 @@ pub fn grids() -> &'static [Grid] {
                         flags: u32::from_str_radix(f[2], 16).expect("flags"),
                         variants: f[3].split('/').filter(|v| !v.is_empty()).map(|v| v.parse().expect("variants")).collect(),
                         gives: HashMap::new(),
+                        costs: HashMap::new(),
                     }
                 });
                 let mut nodes: Vec<GridNode> = nodes.collect();
@@ -122,10 +129,90 @@ pub fn grids() -> &'static [Grid] {
                     });
                     nodes[at[0]].gives.insert((at[1], at[2]), Variant { bonus: f[1].parse().expect("bonus"), stats: stats.collect() });
                 }
-                Grid { hash: r["hash"].parse().expect("hash"), nodes }
+                // `node.step:set/set/...`
+                for cell in r.get("costs").copied().unwrap_or_default().split_whitespace() {
+                    let (at, sets) = cell.split_once(':').expect("cost");
+                    let (node, step) = at.split_once('.').expect("place");
+                    let sets = sets.split('/').map(|x| x.parse().expect("requirement set")).collect();
+                    nodes[node.parse::<usize>().expect("node")].costs.insert(step.parse().expect("step"), sets);
+                }
+                let choices = r.get("choices").map_or(0, |c| c.parse().expect("choices"));
+                Grid { hash: r["hash"].parse().expect("hash"), nodes, choices }
             })
             .collect()
     })
+}
+
+/// One entry of a requirement set: an item table row, how many, and the entry's flags (1: the
+/// item is taken; 0x100: the item is not listed as a requirement, which Glimmer's entries carry).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cost {
+    pub item: i64,
+    pub count: i32,
+    pub flags: u16,
+}
+
+/// A row of the requirement set table (investment root +0x458, definitions manager vtable
+/// +0x4e8 via +0x2e8; checked by 00271d30): 16-byte rows {u32 hash, u32, i64 offset relative to
+/// itself to a TagArray of 12-byte entries {u16 item row, u16, i32 count, u16 flags}}.
+pub fn requirement_set(index: u16) -> Vec<Cost> {
+    let b = crate::progression::tag(0x458);
+    let (n, start) = crate::progression::tag_array(b, 8);
+    if index as i64 >= n {
+        return vec![];
+    }
+    let row = start + 0x10 * index as usize + 8;
+    let (n, start) = crate::progression::tag_array(b, (row as i64 + crate::progression::i64_at(b, row)) as usize);
+    (0..n.max(0) as usize)
+        .map(|e| {
+            let at = start + 12 * e;
+            Cost {
+                item: u16::from_le_bytes([b[at], b[at + 1]]) as i64,
+                count: i32::from_le_bytes(b[at + 4..at + 8].try_into().unwrap()),
+                flags: u16::from_le_bytes([b[at + 8], b[at + 9]]),
+            }
+        })
+        .collect()
+}
+
+/// The grid's material choice (instance data +0x4e, member 5) that makes its nodes cost what
+/// Bungie.net reports: (node, [(material item hash, count)]) per node that still costs anything.
+/// A step with one requirement set costs it whatever the choice (00285190); one with a set per
+/// choice costs the set the choice names. When nothing reported tells the choices apart (no
+/// node left to pay for, or one whose step has a single set), the choice cannot be seen in the
+/// game and 0 is served.
+pub fn material_choice(grid: &Grid, materials: &[(usize, Vec<(u32, i32)>)]) -> Result<u8, String> {
+    let wanted = |m: &[(u32, i32)]| {
+        let mut m = m.to_vec();
+        m.sort_unstable();
+        m
+    };
+    let paid = |set: u16| {
+        let mut m: Vec<(u32, i32)> = requirement_set(set)
+            .iter()
+            .map(|c| (items().get(c.item as usize).map_or(0, |i| i.hash), c.count))
+            .collect();
+        m.sort_unstable();
+        m
+    };
+    let mut candidates: Vec<u8> = (0..grid.choices.max(1)).collect();
+    for (node, mats) in materials.iter().filter(|(_, m)| !m.is_empty()) {
+        let def = grid.nodes.get(*node).ok_or_else(|| format!("grid {}: no node {node}", grid.hash))?;
+        let want = wanted(mats);
+        // the step paying is not named: any of the node's steps that costs this will do
+        if def.costs.values().any(|sets| sets.len() == 1 && paid(sets[0]) == want) {
+            continue;
+        }
+        let fits: Vec<u8> = def.costs.values()
+            .filter(|sets| sets.len() > 1)
+            .flat_map(|sets| sets.iter().enumerate().filter(|&(_, &s)| paid(s) == want).map(|(k, _)| k as u8))
+            .collect();
+        candidates.retain(|k| fits.contains(k));
+        if candidates.is_empty() {
+            return Err(format!("grid {}: no material choice makes node {node} cost {mats:?}", grid.hash));
+        }
+    }
+    Ok(candidates[0])
 }
 
 /// An instance's node bytes (instance data +0x22, 36) and roll bytes (+0x46, 8) for the node
@@ -435,7 +522,8 @@ pub fn item_values(character: i64, items: &[crate::account::Item]) -> Vec<(i64, 
             // progression record (scope 2; 0027a080 walks these records for each inventory row),
             // member 2 (i16 @+0x20) the talent grid, member 3 (@+0x22) the 36 node bytes and
             // member 4 (@+0x46) the 8 roll bytes (instance_bytes). Member 1 (5 x {2 x i8, i8}
-            // @+0x10) and member 5 (u8 @+0x4E) are not known. A roll byte that weights a stat
+            // @+0x10) is not known. Member 5 (u8 @+0x4E) is the grid's material choice
+            // (material_choice). A roll byte that weights a stat
             // (0x286CE0 scales a grid stat between its minimum and maximum by roll byte / 255) is
             // the one that gives the stat Bungie.net reports (item_stats::solve).
             let mut data = vec![None; 6];
@@ -451,6 +539,9 @@ pub fn item_values(character: i64, items: &[crate::account::Item]) -> Vec<(i64, 
                     data[2] = Some(Int(g));
                     data[3] = Some(Array(nodes.iter().map(|&b| Some(Int(b as i64))).collect()));
                     data[4] = Some(Array(rolls.iter().map(|&b| Some(Int(b as i64))).collect()));
+                    if let Ok(choice) = material_choice(grid, &rep.materials) {
+                        data[5] = Some(Int(choice as i64));
+                    }
                 }
             }
             if data.iter().any(Option::is_some) {
@@ -548,6 +639,42 @@ mod tests {
         // an item with no equip block is not equipment, whatever its slot code
         assert!(all.iter().filter(|it| it.slot.is_some()).count() == 5296);
     }
+
+    /// The ghost shells' grid (1342): four material choices, its upgrade nodes cost Glimmer and
+    /// one of four materials by choice, as Bungie.net lists them for a saved account's shells.
+    #[test]
+    fn material_choices() {
+        // Bungie.net's hashes of the materials (several items share some of these names)
+        let hash = |n: &str| match n {
+            "Glimmer" => 3159615086,
+            "Spinmetal" => 2882093969,
+            "Relic Iron" => 3242866270,
+            "Helium Filaments" => 1797491610,
+            "Spirit Bloom" => 2254123540,
+            _ => panic!("{n}"),
+        };
+        let named = |n: &str| by_hash(hash(n)).unwrap().index;
+        let glimmer = Cost { item: named("Glimmer"), count: 400, flags: 0x101 };
+        assert_eq!(requirement_set(642), vec![glimmer, Cost { item: named("Relic Iron"), count: 5, flags: 1 }]);
+        assert_eq!(requirement_set(644)[1].item, named("Spirit Bloom"));
+        let grid = &grids()[1342];
+        assert_eq!((grid.choices, &grid.nodes[5].costs[&0]), (4, &vec![641, 642, 643, 644]));
+        let costs = |m: &str| vec![(5, vec![(hash("Glimmer"), 400), (hash(m), 5)])];
+        assert_eq!(material_choice(grid, &costs("Spinmetal")), Ok(0));
+        assert_eq!(material_choice(grid, &costs("Relic Iron")), Ok(1));
+        assert_eq!(material_choice(grid, &costs("Helium Filaments")), Ok(2));
+        assert_eq!(material_choice(grid, &[]), Ok(0));
+        // node 6 costs one set (638) whatever the choice
+        let six: Vec<_> = requirement_set(638).iter().map(|c| (items()[c.item as usize].hash, c.count)).collect();
+        let mut both = costs("Helium Filaments");
+        both.push((6, six));
+        assert_eq!(material_choice(grid, &both), Ok(2));
+        // two nodes that want different choices, or a cost no set has
+        let mut clash = costs("Spinmetal");
+        clash.push((3, vec![(hash("Glimmer"), 400), (hash("Relic Iron"), 5)]));
+        assert!(material_choice(grid, &clash).is_err());
+        assert!(material_choice(grid, &[(5, vec![(hash("Glimmer"), 401)])]).is_err());
+    }
 }
 
 #[cfg(test)]
@@ -565,7 +692,7 @@ mod stat_tests {
 
     #[test]
     fn grid_bytes() {
-        let node = |steps, roll, variants: &[i64]| GridNode { steps, roll, flags: 0, variants: variants.to_vec(), gives: HashMap::new() };
+        let node = |steps, roll, variants: &[i64]| GridNode { steps, roll, flags: 0, variants: variants.to_vec(), gives: HashMap::new(), costs: HashMap::new() };
         let grid = Grid {
             hash: 7,
             nodes: vec![
@@ -576,6 +703,7 @@ mod stat_tests {
                 node(4, Some(5), &[1, 1, 1, 1]), // a pick on roll byte 5
                 node(3, None, &[1, 1, 1]),    // step by step
             ],
+            choices: 0,
         };
         let states = [(true, 0, 0), (false, 2, 0), (true, 4, 0), (true, 1, 0), (false, 3, 0), (true, 1, 0)];
         let (nodes, rolls) = instance_bytes(&grid, &states).unwrap();
@@ -593,7 +721,7 @@ mod stat_tests {
         bad = states;
         bad[0].1 = 1;
         assert!(instance_bytes(&grid, &bad).is_err());
-        let clash = Grid { hash: 8, nodes: vec![node(1, Some(0), &[2]), node(1, Some(0), &[2])] };
+        let clash = Grid { hash: 8, nodes: vec![node(1, Some(0), &[2]), node(1, Some(0), &[2])], choices: 0 };
         assert!(instance_bytes(&clash, &[(true, 0, 0), (true, 1, 0)]).is_err());
         // the committed table: 1405 grids, none with more nodes than an instance has bytes, and
         // every roll byte index within the 8 (or -1)

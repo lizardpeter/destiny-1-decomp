@@ -121,8 +121,19 @@ fn item(it: &Json, index: &std::collections::HashMap<u32, usize>) -> Result<Item
             perks: it["perks"].as_array().map_or(vec![], |p| {
                 p.iter().map(|p| (u32_of(&p["perkHash"]), p["isActive"].as_bool().unwrap_or(false))).collect()
             }),
+            materials: vec![],
         }),
     })
+}
+
+/// (node index, [(material item hash, count)]) of the nodes an item page says still cost anything.
+fn materials(nodes: &Json) -> Vec<(usize, Vec<(u32, i32)>)> {
+    nodes.as_array().into_iter().flatten()
+        .filter_map(|n| {
+            let m: Vec<(u32, i32)> = n["materialsToUpgrade"].as_array()?.iter().map(|m| (u32_of(&m["itemHash"]), i32_of(&m["count"]))).collect();
+            (!m.is_empty()).then(|| (n["nodeIndex"].as_u64().unwrap_or(0) as usize, m))
+        })
+        .collect()
 }
 
 /// Why an item's reported talent grid cannot be served, if it cannot: the client's definition
@@ -184,13 +195,21 @@ pub fn import(dir: &Path) -> Result<(Account, Vec<String>), String> {
         let inventory = read(&folder.join("inventory.json"))?;
         for group in inventory["buckets"].as_object().ok_or("inventory.json: no buckets")?.values() {
             for it in group.as_array().into_iter().flatten().flat_map(|b| b["items"].as_array().into_iter().flatten()) {
-                let it = item(it, &index).map_err(|e| format!("character {id}: {e}"))?;
+                let mut it = item(it, &index).map_err(|e| format!("character {id}: {e}"))?;
+                // the item's own page, where the account has it: what its nodes still cost
+                if let (Ok(page), Some(rep)) = (read(&folder.join("items").join(format!("{}.json", it.id))), it.reported.as_mut()) {
+                    rep.materials = materials(&page["talentNodes"]);
+                }
                 match crate::gear::by_hash(it.hash) {
                     None => notes.push(format!("character {id}: item {} is not in the client's item table (kept, not served)", it.hash)),
                     // the node states must be those of the grid the client gives the item
                     Some(row) => {
                         if let Some(e) = grid_problem(row, it.reported.as_ref()) {
                             notes.push(format!("character {id}: item {}: {e} (served without its talent grid)", it.hash));
+                        } else if let (Some(g), Some(rep)) = (row.talent_grid.and_then(|g| crate::gear::grids().get(g as usize)), it.reported.as_ref()) {
+                            if let Err(e) = crate::gear::material_choice(g, &rep.materials) {
+                                notes.push(format!("character {id}: item {}: {e} (served without a material choice)", it.hash));
+                            }
                         }
                     }
                 }
@@ -352,10 +371,26 @@ pub mod tests {
         let (_, Value::Struct(item)) = crate::gear::item_values(1, std::slice::from_ref(primary)).remove(0) else { panic!() };
         assert_eq!(item[2], Some(Value::Struct(vec![Some(Value::Int(60)), Some(Value::Int(40)), Some(Value::Int(0))])));
         let Some(Value::Struct(data)) = &item[5] else { panic!() };
-        assert!(data[0].is_some() && data[1].is_none() && data[5].is_none());
+        // (nothing left to pay for: the material choice cannot be seen and is served as 0)
+        assert!(data[0].is_some() && data[1].is_none() && data[5] == Some(Value::Int(0)));
         assert_eq!(data[2], Some(Value::Int(1249)));
         assert_eq!(data[3], Some(Value::Array(nodes.iter().map(|&b| Some(Value::Int(b as i64))).collect())));
         assert_eq!(data[4], Some(Value::Array(vec![Some(Value::Int(0)); 8])));
+        // the material choice: of the items whose pages list outstanding materials, the two
+        // ghost shells (grid 1342, four choices) want Relic Iron, choice 1 (requirement set 642:
+        // Glimmer 400 and Relic Iron 5); the ornaments' steps have one set, so any choice fits
+        let paying: Vec<_> = a.characters.iter().flat_map(|c| &c.items).filter(|i| !i.reported.as_ref().unwrap().materials.is_empty()).collect();
+        assert_eq!(paying.len(), 7);
+        let choice = |i: &crate::account::Item| {
+            let (_, Value::Struct(m)) = crate::gear::item_values(1, std::slice::from_ref(i)).remove(0) else { panic!() };
+            let Some(Value::Struct(data)) = &m[5] else { panic!() };
+            (crate::gear::by_hash(i.hash).unwrap().talent_grid, data[5].clone())
+        };
+        let mut choices: Vec<_> = paying.iter().map(|i| choice(i)).collect();
+        choices.sort_by_key(|c| c.0);
+        let int = |v| Some(Value::Int(v));
+        assert_eq!(choices.iter().filter(|c| c == &&(Some(1342), int(1))).count(), 2, "{choices:?}");
+        assert!(choices.iter().filter(|c| c.0 != Some(1342)).all(|c| c.1 == int(0)), "{choices:?}");
         // the loadout's perk lists: the active perks the game simulates, by perk table row
         let Value::Struct(m) = crate::gear::loadout_value(&a.characters[0].items, 40, &[]) else { panic!() };
         let rows = |i: usize| match &m[i] {

@@ -452,8 +452,22 @@ An instance (inventory item member 5, at item `+0x38`) carries the grid row at `
   is -1);
 - `00286ce0` scales a grid stat between its minimum and maximum by `roll byte / 255`.
 
-`tools/packages/talent_grids.py` writes every grid's nodes (steps, roll byte index, flags, variants per step)
-and what each variant gives (level bonus and stat entries) to
+**What a step costs, and the grid's material choice.** A step's requirement sets are a TagArray of u16 at step
+`+0x20` (the client's step pointer is 0x10 further on, so `00285190` reads it at `+0x10`). With one set the step
+costs that set; with more it costs the set the instance's byte at `+0x4e` names. Grid instance init
+(`00283b20`) sets that byte at random below the grid's byte `+0x32` (the number of choices: 0 in 322 grids, 1 in
+97, 4 in 986). A set is a row of the requirement set table (root `+0x458`, tag `80a5e242`, definitions manager
+slot `+0x4e8` via `+0x2e8`, checked by `00271d30`): 737 rows of 16 bytes `{u32 hash, u32, i64 offset relative
+to itself}` to a TagArray of 12-byte entries `{u16 item row, u16, i32 count, u16 flags}` (flags 1: the item is
+taken; Glimmer's entries carry 0x101, and Bungie.net marks those `omitFromRequirements`). Every list of the
+committed grids holds one set or one per choice. In the ghost shells' grid (row 1342) the upgrade nodes cost
+sets 641 to 644: Glimmer 400 and five Spinmetal, Relic Iron, Helium Filaments or Spirit Bloom. Bungie.net's item
+pages list what a node still costs (`talentNodes[].materialsToUpgrade`); for the saved account's two shells it
+is Relic Iron, choice 1. A second TagArray in the table (at `+0x18`, 186 rows) is not traced.
+
+`tools/packages/talent_grids.py` writes every grid's nodes (steps, roll byte index, flags, variants per step),
+what each variant gives (level bonus and stat entries), the grid's number of material choices and each step's
+requirement sets to
 `analysis/ps4-0133/investment/talent_grids.tsv`, and `item_table.py` writes each item's grid row. The tools
 workflow regenerates both from the real packages and requires them byte-identical. 5,015 items name the grid
 whose hash Bungie's manifest gives the same item; for 67 more the manifest lists none.

@@ -28,6 +28,15 @@ docs/investment.md, "Talent grids"):
                                +4 / +8, i8 roll byte index at +0xd (-1: the minimum is the weight)
                      A step's variants are a TagArray at the step's start, 0x58 bytes each.
 
+    choices          grid byte +0x32: how many material choices the grid has. Grid instance init (00283b20)
+                     picks one at random into instance data +0x4e (backend: instance member 5)
+    costs            what activating a step costs, space-separated, one cell per step that costs anything:
+                     `node.step:sets`, the step's u16 requirement set indices (TagArray at step +0x20; the
+                     client's step +0x10, 00285190), `/`-separated. With one set the step costs that set;
+                     with several it costs the set the instance's choice (+0x4e) names. A set is a row of the
+                     requirement set table (investment root +0x458, definitions manager vtable +0x4e8, checked
+                     by 00271d30).
+
 The nodes are a TagArray at grid +0x10, 0x40 bytes each; a node's steps are a TagArray at node +0x18. Generated
 output: never edit it, re-run this.
 """
@@ -41,7 +50,7 @@ ROOT = Path(__file__).resolve().parents[2]
 INVESTMENT = ROOT / "analysis" / "ps4-0133" / "investment"
 GRID_LIST = 0x80a5e227
 GRID_CLASS = 0x80801963
-COLUMNS = ["index", "hash", "tag", "nodes", "stats"]
+COLUMNS = ["index", "hash", "tag", "nodes", "stats", "choices", "costs"]
 
 
 def tag_array(data, at):
@@ -101,6 +110,19 @@ def stats(data):
     return out
 
 
+def costs(data):
+    """[(node, step, [requirement set index])] for the steps that cost anything."""
+    count, start = tag_array(data, 0x10)
+    out = []
+    for i in range(count):
+        steps, first = tag_array(data, start + 0x40 * i + 0x18)
+        for k in range(steps):
+            n, s0 = tag_array(data, first + 0x90 * k + 0x20)
+            if n:
+                out.append((i, k, [struct.unpack_from("<H", data, s0 + 2 * e)[0] for e in range(n)]))
+    return out
+
+
 def table(list_data, read):
     """The rows of talent_grids.tsv; read(handle) -> (class, grid tag bytes)."""
     rows = []
@@ -113,7 +135,9 @@ def table(list_data, read):
         gives = [f"{i}.{k}.{v}:{bonus}:" + ";".join(f"{stat},{fixed},{number(low)},{number(high)},{roll}"
                                                     for stat, fixed, low, high, roll in entries)
                  for i, k, v, bonus, entries in stats(blob)]
-        rows.append({"index": index, "hash": h, "tag": f"{tag:08x}", "nodes": " ".join(cells), "stats": " ".join(gives)})
+        paid = [f"{i}.{k}:" + "/".join(map(str, sets)) for i, k, sets in costs(blob)]
+        rows.append({"index": index, "hash": h, "tag": f"{tag:08x}", "nodes": " ".join(cells), "stats": " ".join(gives),
+                     "choices": blob[0x32], "costs": " ".join(paid)})
     return rows
 
 

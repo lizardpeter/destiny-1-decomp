@@ -2147,6 +2147,13 @@ Details: [backend-accounts.md](backend-accounts.md).
   stored level followed after the profile push (`D1_TRACE_LEVEL`). The client reports its character state about
   twice in 15 minutes in orbit, so that is how often the research switch pays. `D1_STATE_PRESS` takes several
   state scripts separated by `;` (character screen, then the world).
+- Talent grid material choice (instance `+0x4e`, member 5). `00285190` takes a step's requirement set from the
+  u16 list at the client's step `+0x10` (tool step `+0x20`): the only one, or the one `+0x4e` names. `00283b20`
+  sets `+0x4e` at random below grid byte `+0x32`. The sets are root `+0x458` rows (12-byte entries `{u16 item
+  row, u16, i32 count, u16 flags}`). Bungie.net's step index of a one-step node is a variant, so every variant
+  of Ascendant Shell's nodes shares step 0's list. talent_grids.tsv gains `choices` and `costs`; the import
+  reads the item pages' `materialsToUpgrade` and serves the choice that costs the same: the saved account's two
+  shells want Relic Iron, choice 1.
 
 ## 2026-12-10: the backend's rows spawn the player in A Guardian Rises
 
