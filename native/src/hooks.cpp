@@ -2477,6 +2477,13 @@ static void trace_character_numbers() {
     // stat table rows 5 to 7 the same way: Intellect, Discipline, Strength
     const int intellect = total_of(5), discipline = total_of(6), strength = total_of(7);
     log("level: the client's own Intellect %d, Discipline %d, Strength %d over the equipment", intellect, discipline, strength);
+    // the character build of the profile's own equipment, as the item screens compute it for a
+    // comparison (005539f0 -> 0054fcc0 mode 2 with no item: 0054e700 on the profile, which runs
+    // the build 00288500; build_hook logs the ability ids it reads from the subclass)
+    static uint8_t item[0x40], out[0x10000];
+    const bool built = reinterpret_cast<D1_SYSV char (*)(int, uint64_t, uint64_t, uint64_t, uint8_t*, uint8_t*)>(b + 0x54FCC0)(
+        2, 0, 0, 0, item, out);
+    log("level: the client's character build of the equipment: %s", built ? "built" : "not built");
 }
 
 static D1_SYSV void state_step_hook(void* sm) {
