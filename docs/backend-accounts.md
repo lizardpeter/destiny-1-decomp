@@ -190,14 +190,15 @@ in `grid_slots.rs` and checked against the original by `tests/replay/verify_back
 roll bytes it serves, and sends them for the nine subclass grids. After a talent grid request the slots computed
 before it are kept with the item (`Reported.slots`), so a slot keeps its place across the change, as in the
 client. The imported subclasses name the abilities `[28, 15, 7, 9, 13]` (grid 133), `[22, 10, 16, 6, 13]` (135)
-and `[37, 2, 8, 3, 13]` (888). An empty slot is taken to be `{-1, -1, -1}`: the character build tests each of
-the three bytes against -1, but the default itself is set at run time and has not been read in the game yet.
+and `[37, 2, 8, 3, 13]` (888). An empty slot is `{-1, -1, -1}`.
 
-Seen in the game (headless, Dattowatto, `D1_TRACE_LEVEL=1`): with the slots served the client reaches orbit
-(Light 400) and spawns into the Earth patrol (`D1_LAUNCH_ACTIVITY=93`) with no complaint from the backend. The
-character build (`00288500`, which `D1_TRACE_LEVEL` logs) ran neither in orbit nor in the patrol: its only
-caller chain is `0054fcc0` from `005539f0` and `00a98fe0`, which look like the equip and character screens. So
-it is not yet seen that the game reads these ids, nor where the abilities a spawned Guardian uses come from.
+Seen in the game (headless, Dattowatto, `D1_TRACE_LEVEL=1`): in orbit the trace runs the character build of the
+profile's own equipment once, as the item screens do for a comparison (`0054fcc0` mode 2, which runs `00288500`),
+and the build read the ability ids `37 2 8 3 13` from the active character's subclass (grid 888), the ones the
+backend computed; the client's empty slot (`0295b53c`) holds `{-1, -1, -1}`. With the slots served the client
+also spawns into the Earth patrol (`D1_LAUNCH_ACTIVITY=93`). The build does not run in orbit or in the patrol on
+its own (its callers are the item comparison `005539f0` and `00a98fe0`), so where a spawned Guardian's abilities
+come from is not traced.
 
 ## Not known yet
 

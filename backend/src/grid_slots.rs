@@ -31,8 +31,8 @@ pub struct SlotEntry {
 pub type Place = [i8; 3];
 
 /// An empty slot: the default of the slot type, which the client sets with 01017af0 (from the
-/// type's reflection data, at run time). {-1, -1, -1} is what the client holds there: see
-/// docs/backend-accounts.md, "Ability slots".
+/// type's reflection data, at run time). Read in the game: {-1, -1, -1} (docs/backend-accounts.md,
+/// "Ability slots").
 pub const EMPTY: Place = [-1, -1, -1];
 
 /// The variant of a node an instance picked (00284240): with one step and a roll byte index,

@@ -6,7 +6,7 @@ of vtable 0190ff20: 00282660, 00282790, 00282eb0, 00282be0, 00283260), the varia
 reference chain (00285e60) and the place resolver (00285fd0). It reads the real subclass grid tags
 (analysis/ps4-0133/investment/grids/, from tools/packages/talent_grids.py); only the definitions manager is stood
 in for (backend_slots_probe.cpp). The empty slot the client keeps at 0295b53c is set to {-1, -1, -1}
-(grid_slots::EMPTY; docs/backend-accounts.md, "Ability slots").
+(grid_slots::EMPTY, the value read in the game; docs/backend-accounts.md, "Ability slots").
 
 Each case is an instance of one of the nine grids with random node bytes (each 0 or a step count up to the
 node's), roll bytes and slots it had (empty, a place of the grid, or any in-bounds place); for real grids the
