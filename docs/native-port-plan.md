@@ -36,6 +36,14 @@ Where to pick up. Keep this list current, and remove a step when it's done.
    These go as the calling game code is reconstructed.
 6. **Game code** (piece 6): 0 of about 54,800 functions rebuilt in `src/` so far (STATUS.md).
 
+**Open: intermittent title-screen hang (headless, about one launch in five).** The UI stage waits for
+package `ui_bootflow_unpatchable` (stage bit 2). Its load request stays queued at 0x8027b8d08 because
+`00ac7490` completes a slot only when `008d9d60` (the request's sync object, through `00346c90`) reads 2;
+the file I/O workers sit idle. Ruled out: the order of a read's completion callback (`000802e0`) against
+its issuer (`0007eca0` / `0007ee40`). With a 3 ms stall after every callback-carrying `sceFiosFHPread`
+(more than 8,192 reads, so the completion ran first nearly every time) the launch still got past the
+title screen. A run that got past the title screen logs `sceNpTrophyCreateContext`; a hung one never does.
+
 On the owner's machine, when there's time to test: run with `$env:D1_NATIVE_FRAME_TRACE=1` and
 `$env:D1_NG_GPU_TIMING=1` for GPU timing and a frame trace.
 
