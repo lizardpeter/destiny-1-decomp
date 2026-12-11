@@ -92,7 +92,7 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    - feedback 6.6 (under the lock): copies of targets a draw samples while rendering into them. Goes
      with step 4 (the engine's own decompress / unbind calls as barriers).
    - texture views 3: the native table lookups, kept per thread.
-   - end 2: ending the list's command buffer and its readbacks under the lock; the slot bookkeeping
+   - end 2: ending the list's command buffer under the lock; the slot bookkeeping
      becomes per context.
    The lock goes when none of these needs a shared table: then a draw is recorded at its call.
    Measured on the owner's Intel Arc laptop (test-64, Earth patrol): the engine makes 36,000-48,000
@@ -241,6 +241,14 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    The texture lease registry (`native/gfx/native_texture_leases.h`), which now only stops a draw
    copying a descriptor the engine is rewriting, goes with capture in item 2.
    Deletes: range generations and the lease registry.
+   Done: the readback of small never-sampled targets is gone. It copied six of them into guest
+   memory after every submission: 80x45 R8, 32x32 RGBA8, 1x1 RGBA32F and three 40x1 targets.
+   Access watchpoints were set on the first dword of each, and on a second dword of the 1x1 and the
+   32x32, over two Earth patrol runs of about 23 and 11 minutes. No game code touched any of them.
+   The 5,800 hits all came from one site, the renderer's own tiling copy that wrote the readback.
+   Removed with it: `queue_readbacks`, the readback buffers (never freed before), the
+   sampled/T#/target-count address sets that only fed it, and the F7 toggle. A 22-minute run without
+   it renders the patrol at the same brightness as before (78.6 against 81.3).
 6. **Remaining console-library replacements.** d1-native still replaces some Sony graphics-library
    entry points directly instead of overriding the engine function that calls them:
    - constant bindings: `00f8b500`, as `s_set_cbs`;
