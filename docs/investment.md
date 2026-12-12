@@ -362,7 +362,8 @@ policies give, with the costs 0, 900, 4100, 5000, …:
   sets 2867 (no activity has it as its completion flag); the imported characters are all past level 2.
 - multipliers of 1.1 (5005, 4745), 1.5 (2585) and 1.25 (2233 or 2211).
 
-The backend pays kills and completions through `rewards::activity_event`, called by the activity host, with
+The backend pays kills and completions through `rewards::activity_event`, called by the activity host (the
+player's own connection pushes the changed profile on its next 100 ms tick), with
 placeholder amounts that are ours, not Bungie's: 50 combat experience a kill and 2,500 a completion (a new
 character reaches level 2 on one completion). A completion also drops one piece of gear (`backend/src/drops.rs`).
 Real data: the activity's level (the manifest's row for the activity table's hash), the item's level, quality range

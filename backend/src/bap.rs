@@ -308,6 +308,15 @@ async fn session(sock: TcpStream, role: Role) -> std::io::Result<()> {
                 continue;
             }
             _ = sensor_tick.tick() => {
+                // a change made off this connection (a reward the activity host paid,
+                // rewards::activity_event) is pushed on the player's own connection at once,
+                // not at the client's next request
+                if role == Role::Primary && chan.is_some() && invest::take_profile_dirty() {
+                    let n = invest::queuez_update(&[invest::profile_baseline()]);
+                    notify_seq += 1;
+                    send(&mut sock, &mut chan, &notification(MSG_QUEUEZ_UPDATE_NOTIFICATION, notify_seq, &n)).await?;
+                    info!("bap: the profile changed off this connection; pushed it ({} bytes)", n.len());
+                }
                 if role == Role::ActivityHost && chan.is_some() {
                     for (ty, data) in ah_state.sensor_tick() {
                         notify_seq += 1;
