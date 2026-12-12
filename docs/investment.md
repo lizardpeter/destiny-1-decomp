@@ -376,7 +376,7 @@ profile carries them is not traced. Seen in the game (headless, a copy of Dattow
 for the highest-level activity, row 651, level 42, equipped as the primary weapon): the client computed the
 dropped weapon's attack (item row 5176, level 41, quality 16) as 225, the value the backend's own computation
 (`item_stats::stat`) gives, and the character's Light over the equipment went from 400 to 379. The drop was put
-in the account directly: no activity completes in the game yet. `D1B_TEST_XP=<amount>` (research) grants that much combat
+in the account directly. A completion seen in the game: patrol 93 (`D1_LAUNCH_ACTIVITY=93:60`) with `D1B_COMPLETE_AFTER=60` (the activity host's research switch) dropped a Pompeii-LR3 (Uncommon sniper rifle, level 4, quality 0, required level 4) and paid 2,500 combat experience (the character was at the level-40 cap, so its total rose without a level); the player's connection pushed the changed profile (9,063 bytes) 70 ms later and the client stayed in the patrol with no error for the next two minutes. Kills are not paid in the game yet: the activity host does not decode the squads' alive counts. `D1B_TEST_XP=<amount>` (research) grants that much combat
 experience at every character state report and pushes the profile, to see the client take a level reached
 mid-session.
 
