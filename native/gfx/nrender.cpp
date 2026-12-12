@@ -472,7 +472,6 @@ struct Image {
     uint64_t src_addr = 0, src_size = 0, version = ~0ull, checked = 0;
     uint32_t torn = 0;
     uint32_t tile_mode = 0, pitch = 0, bpp = 0;
-    bool sampled = false;
     uint64_t tv_version = ~0ull, tv_size = 0, tv_frame = 0;
     std::atomic<uint64_t> last_frame{0};  // st.frames when last used (frame-based eviction horizon)
     uint64_t content = 0;
@@ -480,7 +479,6 @@ struct Image {
         return src_size && a < src_addr + src_size && e > src_addr;
     }
     std::atomic<bool> stale{false};  // (contents rewritten since the copy; set under the lock, read by recording threads)
-    std::atomic<uint64_t> last_write_submit{0};  // (the latest submission that wrote it; set by recording threads)
 };
 
 struct Shader {
@@ -523,7 +521,7 @@ struct Stats {
     uint64_t frames = 0, submits = 0, draws = 0, clears = 0, skipped = 0, pipelines = 0, textures = 0, targets = 0,
              shaders = 0, bad_shaders = 0, ring_peak = 0, evicted = 0;
     uint64_t bytes_vtx = 0, bytes_idx = 0, bytes_cb = 0, bytes_tex = 0;  // copied into the ring
-    uint64_t bytes_geo = 0, geo_hits = 0, tex_reloads = 0, tex_torn = 0, geo_torn = 0, readbacks = 0, target_writes = 0, mips_filled = 0, tex_inplace = 0;                 // geometry cache uploads
+    uint64_t bytes_geo = 0, geo_hits = 0, tex_reloads = 0, tex_torn = 0, geo_torn = 0, target_writes = 0, mips_filled = 0, tex_inplace = 0;                 // geometry cache uploads
     // CPU time per phase (ns): targets+textures pre-pass, then per draw: targets+pipeline,
     // geometry, descriptors, commands; frames counted for averages
     uint64_t geo_stale = 0, predicated = 0, zpass_dumps = 0, t_bind = 0, t_view = 0, t_vkimg = 0, t_heap = 0, heap_scans = 0, heap_blocks_new = 0, t_detile = 0, t_fill = 0, t_watch = 0, t_mkimg = 0, t_tgt = 0, t_tex_hit = 0, t_tex_load = 0, tex_checks = 0, tex_unwatched = 0, t_pre = 0, t_pipe = 0, t_geo = 0, t_desc = 0, t_cmd = 0, t_frames = 0, t_draws = 0, memo_hits = 0, memo_misses = 0, memo_gen = 0;
@@ -586,11 +584,6 @@ struct Sub {
     uint64_t geo_staging_used = 0, geo_staging_committed = 0;
     std::vector<VkDescriptorPool> pools;            // descriptor sets of this submission's draws
     size_t pool = 0;                                // the pool being allocated from
-    // small render targets the CPU reads: copied to the ring, written to guest memory when done
-    struct Readback { uint64_t base; tiling::Surface sf; uint64_t off; uint64_t mapping; };
-    std::vector<Readback> readbacks;
-    Buffer rb;             // their copies, in host-cached memory (the ring may be write-combined VRAM)
-    uint64_t rb_used = 0;
     // secondary command buffers recorded by the worker threads (one pool per worker)
     struct Secondaries { VkCommandPool pool = VK_NULL_HANDLE; std::vector<VkCommandBuffer> cbs; size_t used = 0; };
     std::vector<Secondaries> sec;
@@ -752,7 +745,6 @@ struct Renderer {
     void destroy_image(Image* img);
     ViewHandle view(Image* img, VkImageViewType type, VkComponentMapping comp, uint32_t base_level, bool depth_aspect, bool stencil_aspect = false);
     uint64_t ring_alloc(uint64_t size, uint64_t align = 256);
-    Buffer make_readback_buffer(uint64_t size);
     // bumped whenever a render target appears or the image bound at an address changes: what
     // T#s on render targets resolve to (pipeline memo below)
     std::atomic<uint64_t> targets_gen{1};
@@ -883,7 +875,6 @@ struct Renderer {
         std::vector<std::pair<uint64_t, ViewHandle>> snap_views;
         // Transfer writes not yet made available to sampling/attachments.
         std::vector<Image*> pending_uploads;
-        std::vector<Image*> written_targets;
         // snapshots that still equal their attachment at this point of this command buffer (no
         // command recorded here since the copy writes it): a later pass samples them uncopied.
         // Per command buffer: lists are recorded in any order but run in submission order.
@@ -944,9 +935,6 @@ struct Renderer {
     void mark_target_write(Image* img,uint8_t aspects){
         if(!img||!aspects)return;
         wrote_target(img,aspects);
-        auto& w=rc().written_targets;
-        if(std::find(w.begin(),w.end(),img)==w.end())w.push_back(img);
-        img->last_write_submit.store(rc().submit_no,std::memory_order_relaxed);
     }
     uint64_t snap_reused = 0, snap_failed=0;
     ViewHandle target_view(Image* img, const Image* like, const uint32_t* t);
@@ -1140,19 +1128,12 @@ struct Renderer {
                         "dynamic");
             }
     }
-    uint64_t dma_tex_hits = 0, feedback_draws = 0, readback_stale = 0, cpu_stale = 0;
+    uint64_t dma_tex_hits = 0, feedback_draws = 0, cpu_stale = 0;
     uint64_t texture_range_rejects=0, split_partial_kept=0, split_descriptor_rejects=0, texture_upload_failures=0;
-    uint64_t resident_descriptor_hits=0,readback_unused_skipped=0,split_layout_guesses=0,expired_texture_epochs=0;
+    uint64_t resident_descriptor_hits=0,split_layout_guesses=0,expired_texture_epochs=0;
     uint64_t texture_cohort_splits=0,texture_draw_epoch_conflicts=0,unused_texture_slots=0;
     uint64_t top_only_uploads=0,texture_view_mismatches=0,contiguous_high_uploads=0;
-    std::atomic<uint64_t> expired_gpu_results{0};
-    // The GPU's results reached guest memory (a readback): copies made from that memory (a
-    // texture over a render target's memory, e.g. glyphs drawn into a cache texture) are stale.
-    // (runs without the renderer's lock: the copies over it are marked stale when the CPU writes are applied)
-    void gpu_wrote(uint64_t a, uint64_t n) {
-        std::lock_guard dl(dyn_m);
-        dyn_q.push_back({a, n});
-    }
+    std::atomic<uint64_t> expired_gpu_results{0};  // query results whose guest mapping expired before they landed
     void apply_cpu_writes() {
         std::vector<std::pair<uint64_t, uint64_t>> q;
         {
@@ -1305,8 +1286,6 @@ struct Renderer {
     VkImageView attachment_view(Image* img);
     Image* depth_target(const uint32_t* d, bool bind = true);
     std::unordered_set<uint64_t> target_bases;  // every address ever rendered to
-    std::unordered_set<uint64_t> sampled_bases;  // render target addresses some draw sampled
-    std::unordered_set<uint64_t> tsharp_bases;   // every address a draw's T# named
     bool reload_all = false;
     // stencil clears that keep some bits (the engine clears stencil with a draw that honours the
     // write mask; vkCmdClearAttachments cannot)
@@ -1338,7 +1317,6 @@ struct Renderer {
     void write_zpass_results(Sub& sb);
     struct TraceRec { uint64_t ps, vs, caller, off; uint32_t bytes, w, blend, count; };
     std::vector<TraceRec> traces;  // D1_NG_TRACE
-    std::unordered_map<uint64_t, uint32_t> base_targets;  // render target images rendered to, per address
     std::unordered_map<uint64_t, Image*> stencil_by_base;  // separate stencil planes of depth targets (DB_STENCIL_*_BASE)
     std::unordered_map<uint64_t, std::vector<Image*>> images_by_base;  // every render target image per address
     Image* target_for(const fmt::TSharp& ts);
@@ -1486,7 +1464,6 @@ struct Renderer {
     void start_workers();
     VkCommandBuffer secondary(uint32_t worker);
     void end_pass();
-    void queue_readbacks();
     bool target_current(uint64_t base);
     uint32_t first_missing_mip(const fmt::TSharp& ts, const fmt::FormatInfo& fi, const tiling::Surface& sf, bool is3d, const uint8_t* source=nullptr);
     void fill_missing_mips(uint32_t first, uint8_t* staging, const std::vector<uint64_t>& off, const std::vector<uint64_t>& sizes,
@@ -1893,7 +1870,6 @@ void Renderer::begin_record() {
     rc().snaps.clear(), rc().snap_key = 0, rc().fresh.clear(), rc().pass_live.clear(), rc().pass_written.clear();
     rc().snap_views.clear();
     rc().pending_uploads.clear();
-    rc().written_targets.clear();
     barrier();  // earlier submissions' writes before anything here
 }
 
@@ -2014,18 +1990,6 @@ void Renderer::write_results(uint32_t i, uint64_t serial) {
     if (res_state[i].compare_exchange_strong(z, serial << 2 | 1, std::memory_order_acq_rel)) {
         Sub& sb = subs[i];
         write_zpass_results(sb);
-        for (const auto& rb : sb.readbacks) {
-            if (!sb.rb.map) continue;
-            struct TileResult { const Sub::Readback* rb; const uint8_t* source; };
-            TileResult data{&rb, sb.rb.map + rb.off};
-            if (guest_write_current_mapping(rb.base, rb.sf.total_size, rb.mapping,
-                    [](void* dest, void* opaque) {
-                        auto& d = *static_cast<TileResult*>(opaque);
-                        tiling::tile(d.rb->sf, 0, d.source, static_cast<uint8_t*>(dest));
-                    }, &data))
-                gpu_wrote(rb.base, rb.sf.total_size);
-            else ++expired_gpu_results;
-        }
         res_state[i].store(serial << 2 | 2, std::memory_order_release);
         return;
     }
@@ -2059,9 +2023,6 @@ void Renderer::retire_one(bool known_complete,bool reclaim) {
         }
     }
     write_results(i, sb.serial);
-    st.readbacks += sb.readbacks.size();
-    sb.readbacks.clear();
-    sb.rb_used = 0;
     for (auto& b : sb.staging) free_buffer(b);
     sb.staging.clear();
     for (auto& b : sb.geo_staging) free_buffer(b);
@@ -2263,11 +2224,6 @@ Buffer Renderer::make_buffer(uint64_t size,VkBufferUsageFlags usage,bool host,bo
     const VkMemoryPropertyFlags hv=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     return make_native_buffer(size,usage,host?hv:0,
                               (!host||prefer_device)?VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT:0,host);
-}
-
-Buffer Renderer::make_readback_buffer(uint64_t size) {
-    const VkMemoryPropertyFlags hv=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    return make_native_buffer(size,VK_BUFFER_USAGE_TRANSFER_DST_BIT,hv,VK_MEMORY_PROPERTY_HOST_CACHED_BIT,true);
 }
 
 Alloc Renderer::heap_alloc(VkMemoryRequirements req, VkImage image, bool requires_dedicated, bool prefers_dedicated) {
@@ -2712,15 +2668,6 @@ Image* Renderer::color_target(const uint32_t* c, bool bind) {
         if(img->swap!=swap){img->swap=swap;++target_views_gen;}
         if(!img->bound){
             img->bound=true,++target_views_gen;
-            // (aliasing counts targets that are rendered to: an engine record's image is made
-            // ahead, but only shares the memory once a pass writes it)
-            if (++base_targets[base] > 1) {
-                static int told = 0;
-                auto prev = target_by_base.find(base);
-                if (told++ < 60 && prev != target_by_base.end())
-                    log("native renderer: target %llx now also %ux%u format %d (was %ux%u format %d)", (unsigned long long)base, w, h,
-                        int(f), prev->second->w, prev->second->h, int(prev->second->format));
-            }
         }
         set_base(target_by_base,base,img);
         img->last_used=rc().submit_no;
@@ -2892,7 +2839,6 @@ Image* Renderer::upload_texture(const uint32_t* t) {
 
     LoadTimer load_timer{this, t_in};
     if (st.unreg_tex.size() < 100000) st.unreg_tex[TextureKeyHash{}(key)] = uint64_t(ts.width) * ts.height;
-    tsharp_bases.insert(ts.base);
 
     // The tiled source is copied first: the memory can be rewritten while it is detiled.
     static thread_local std::vector<uint8_t> source;
@@ -3380,8 +3326,6 @@ ViewHandle Renderer::texture_view(const uint32_t* t, gcn::TexDim dim) {
 // swizzle (a target the engine binds with swapped red and blue is read back in the T#'s order).
 ViewHandle Renderer::record_view(Image* img, bool stencil, const uint32_t* t) {
     const auto ts = fmt::decode_tsharp(t);
-    img->sampled = true;
-    sampled_bases.insert(ts.base);
     if (stencil) return view(img, VK_IMAGE_VIEW_TYPE_2D, {}, 0, true, true);
     if (img->depth) return view(img, VK_IMAGE_VIEW_TYPE_2D, {}, 0, true);
     VkComponentMapping comp{swz(ts.dst_sel & 7), swz(ts.dst_sel >> 3 & 7), swz(ts.dst_sel >> 6 & 7), swz(ts.dst_sel >> 9 & 7)};
@@ -5962,7 +5906,6 @@ void Renderer::pre_pass(Draw* const* draws, size_t count, std::unique_lock<std::
         for (const uint32_t* t : later) {
             const uint64_t b = fmt::decode_tsharp(t).base;
             const bool possible_target=target_bases.count(b)!=0;
-            if(possible_target)tsharp_bases.insert(b);
             // Preparing a later attachment must not publish it as
             // the owner of memory sampled by an earlier draw.
             const bool is_target=possible_target&&(target_by_base.count(b)||stencil_by_base.count(b));
@@ -6755,7 +6698,6 @@ bool Renderer::recording_end(ListRecording& L, uint32_t& handle) {
     R.pred_cur = -1;
     if (R.q_on) store_query_predicates();
     R.q_on = false;
-    queue_readbacks();
     flush_uploads();
     if (subs[R.cur].timepool)
         vkCmdWriteTimestamp2(R.cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, subs[R.cur].timepool, 1);
@@ -6873,7 +6815,7 @@ void Renderer::submit_recorded(const std::vector<uint32_t>& handles) {
 void Renderer::discard_recorded(uint32_t h) {
     if (h >= subs.size() || subs[h].state != Sub::Recorded) return;
     Sub& sb = subs[h];
-    sb.readbacks.clear(), sb.rb_used = 0, sb.zrecs.clear(), sb.q_used = 0;
+    sb.zrecs.clear(), sb.q_used = 0;
     for (auto& b : sb.staging) free_buffer(b);
     sb.staging.clear();
     for (auto& b : sb.geo_staging) free_buffer(b);
@@ -7175,66 +7117,6 @@ void Renderer::write_zpass_results(Sub& sb) {
     zcount_base += prefix[sb.q_used];
     sb.q_used = 0;
     sb.zrecs.clear();
-}
-
-// Small render targets that no draw samples are results the CPU reads back (the depth
-// reduction at 0x579200000 that fits the shadow cascades, for one): the game would find them
-// in guest memory once the GPU is done, so copy them there when this submission completes.
-// D1_NG_READBACK=<max pixels> (default 4096; 0 off).
-void Renderer::queue_readbacks() {
-    static const uint64_t max_pix = [] {
-        const char* v = std::getenv("D1_NG_READBACK");
-        return v ? std::strtoull(v, nullptr, 10) : 4096ull;
-    }();
-    if (!max_pix || (debug_toggles() & 4)) return;
-    bool any = false;
-    for(Image* img:rc().written_targets){
-        // only memory used for nothing else: one target there, never sampled or read as a texture
-        if (!img || img->last_used != rc().submit_no || img->depth || img->is3d || img->swap || !img->bpp || img->bpp % 8 ||
-            uint64_t(img->w) * img->h > max_pix || !img->base)
-            continue;
-        if(img->last_write_submit.load(std::memory_order_relaxed)!=rc().submit_no){++readback_unused_skipped;continue;}
-        if (img->sampled || sampled_bases.count(img->base) || base_targets[img->base] != 1 || tsharp_bases.count(img->base)) {
-            static std::unordered_set<uint64_t> told;
-            if (std::getenv("D1_NG_LOG_READBACK") && told.insert(img->base).second)
-                log("native renderer: not reading back %llx %ux%u: sampled %d/%d, targets %u, T# %d", (unsigned long long)img->base,
-                    img->w, img->h, int(img->sampled), int(sampled_bases.count(img->base)), base_targets[img->base],
-                    int(tsharp_bases.count(img->base)));
-            continue;
-        }
-        tiling::Surface sf;
-        sf.tile_mode = img->tile_mode, sf.bpp = img->bpp, sf.width = img->w, sf.height = img->h, sf.pitch = img->pitch;
-        tiling::layout(sf);
-        const uint64_t mapping = guest_mapping_identity(img->base, sf.total_size);
-        if (!mapping) continue;
-        const uint64_t bytes = uint64_t(img->w) * img->h * (img->bpp / 8);
-        Sub& sb = subs[rc().cur];
-        constexpr uint64_t kReadbackBytes = 4ull << 20;
-        if (!sb.rb.buf) sb.rb = make_readback_buffer(kReadbackBytes);
-        const uint64_t off = (sb.rb_used + 255) & ~255ull;
-        if (!sb.rb.map || off + bytes > kReadbackBytes) break;
-        sb.rb_used = off + bytes;
-        if (!any) barrier(), any = true;
-        VkBufferImageCopy r{};
-        r.bufferOffset = off;
-        r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        r.imageExtent = {img->w, img->h, 1};
-        vkCmdCopyImageToBuffer(rc().cmd, img->image, VK_IMAGE_LAYOUT_GENERAL, sb.rb.buf, 1, &r);
-        sb.readbacks.push_back({img->base, sf, off, mapping});
-        static std::unordered_set<uint64_t> seen;
-        if (seen.size() < 64 && seen.insert(img->base ^ uint64_t(img->w) << 40 ^ uint64_t(img->h) << 52).second)
-            log("native renderer: reading back target %llx %ux%u (format %d, tile mode %u) to guest memory",
-                (unsigned long long)img->base, img->w, img->h, int(img->format), img->tile_mode);
-    }
-    if (any) {
-        VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
-        mb.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT, mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-        mb.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT, mb.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
-        VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-        di.memoryBarrierCount = 1;
-        di.pMemoryBarriers = &mb;
-        vkCmdPipelineBarrier2(rc().cmd, &di);
-    }
 }
 
 // ---------------------------------------------------------------------------- presentation
@@ -7996,7 +7878,7 @@ static std::atomic<uint32_t> g_toggles{0};
 uint32_t debug_toggles() { return g_toggles.load(std::memory_order_relaxed); }
 void flip_debug_toggle(int bit) {
     const uint32_t v = g_toggles.fetch_xor(1u << bit) ^ (1u << bit);
-    static const char* names[] = {"occlusion queries", "waiting for readbacks (inverted: F6 turns waiting ON)", "readbacks", "geometry cache"};
+    static const char* names[] = {"occlusion queries", "waiting for readbacks (inverted: F6 turns waiting ON)", "(nothing)", "geometry cache"};
     log("native renderer: %s %s (F%d)", bit < 4 ? names[bit] : "?", (v >> bit & 1) ? "OFF" : "on", 5 + bit);
 }
 const char* debug_toggle_text() {
@@ -8005,7 +7887,6 @@ const char* debug_toggle_text() {
     buf[0] = 0;
     if (v & 1) std::strcat(buf, " [F5 queries off]");
     if (v & 2) std::strcat(buf, " [F6 readback wait flipped]");
-    if (v & 4) std::strcat(buf, " [F7 readbacks off]");
     if (v & 8) std::strcat(buf, " [F8 geometry cache off]");
     return buf;
 }
@@ -8051,10 +7932,10 @@ void print_stats() {
     const double fr = double(std::max<uint64_t>(1, s.frames));
     log("native renderer: copied per frame (average): vertices %.1f MiB, indices %.1f MiB, constants %.1f MiB, "
         "textures %.1f MiB | geometry cache: %.1f MiB uploaded per frame, %.0f hits per frame, %.0f MiB held | "
-        "%llu texture reloads (%llu torn, %llu in place), %llu torn geometry copies, %llu target readbacks, %llu targets rewritten by the CPU, %llu textures with rebuilt mips", double(s.bytes_vtx) / fr / 1048576.0, double(s.bytes_idx) / fr / 1048576.0,
+        "%llu texture reloads (%llu torn, %llu in place), %llu torn geometry copies, %llu targets rewritten by the CPU, %llu textures with rebuilt mips", double(s.bytes_vtx) / fr / 1048576.0, double(s.bytes_idx) / fr / 1048576.0,
         double(s.bytes_cb) / fr / 1048576.0, double(s.bytes_tex) / fr / 1048576.0, double(s.bytes_geo) / fr / 1048576.0,
         double(s.geo_hits) / fr, double(g->geo_bytes) / 1048576.0, (unsigned long long)s.tex_reloads,
-        (unsigned long long)s.tex_torn, (unsigned long long)s.tex_inplace, (unsigned long long)s.geo_torn, (unsigned long long)s.readbacks,
+        (unsigned long long)s.tex_torn, (unsigned long long)s.tex_inplace, (unsigned long long)s.geo_torn,
         (unsigned long long)s.target_writes, (unsigned long long)s.mips_filled);
     if (const double f = double(s.frames - s.t_frames); f > 0)
         log("native renderer: CPU per frame: pre-pass %.2f ms, pipelines %.2f ms, geometry %.2f ms, descriptors %.2f ms, "
@@ -8172,9 +8053,9 @@ void print_stats() {
                 (" | contents compared: " + std::to_string(g->dyn_verify_hits) + " unchanged, " + std::to_string(g->dyn_verify_missed) +
                  " changed without an event, " + std::to_string(g->dyn_late) + " changed after the list ended").c_str());
         g->dyn_events = g->dyn_bumps = g->dyn_verify_hits = g->dyn_verify_missed = g->dyn_target_bumps = g->dyn_late = 0;
-        log("native renderer: feedback loops: %llu target snapshots copied, %llu reused | texture copies made stale by copy commands %llu, by readbacks %llu, by CPU writes %llu",
+        log("native renderer: feedback loops: %llu target snapshots copied, %llu reused | texture copies made stale by copy commands %llu, by CPU writes %llu",
             (unsigned long long)g->snap_copies, (unsigned long long)g->snap_reused, (unsigned long long)g->dma_stale,
-            (unsigned long long)g->readback_stale, (unsigned long long)g->cpu_stale);
+            (unsigned long long)g->cpu_stale);
         log("native renderer: feedback snapshot allocation failures %llu", (unsigned long long)g->snap_failed);
         g->snap_failed=0;
         if (const uint64_t expired = g->expired_gpu_results.exchange(0))
@@ -8217,10 +8098,10 @@ void print_stats() {
             (unsigned long long)g->texture_range_rejects,(unsigned long long)g->split_descriptor_rejects,
             (unsigned long long)g->texture_upload_failures,(unsigned long long)g->split_partial_kept);
         g->texture_range_rejects=g->split_descriptor_rejects=g->texture_upload_failures=g->split_partial_kept=0;
-        log("native renderer: fast resident descriptor hits %llu, unwritten target readbacks avoided %llu, worker ring reserved %.1f MiB / payload %.1f MiB",
-            (unsigned long long)g->resident_descriptor_hits,(unsigned long long)g->readback_unused_skipped,
+        log("native renderer: fast resident descriptor hits %llu, worker ring reserved %.1f MiB / payload %.1f MiB",
+            (unsigned long long)g->resident_descriptor_hits,
             double(g->ring_worker_reserved)/1048576.0,double(g->ring_worker_payload)/1048576.0);
-        g->resident_descriptor_hits=g->readback_unused_skipped=g->ring_worker_reserved=g->ring_worker_payload=0;
+        g->resident_descriptor_hits=g->ring_worker_reserved=g->ring_worker_payload=0;
         {
             std::lock_guard pl(g->pass_stats_m);
             size_t multi = 0, most = 0;
@@ -8267,7 +8148,7 @@ void print_stats() {
                 (unsigned long long)g->view_exhausted,(unsigned long long)g->view_create_failed,
                 (unsigned long long)g->sampler_exhausted,(unsigned long long)g->sampler_create_failed);
         }
-        g->snap_copies = g->snap_reused = g->dma_stale = g->readback_stale = g->cpu_stale = 0;
+        g->snap_copies = g->snap_reused = g->dma_stale = g->cpu_stale = 0;
         log("native renderer: dynamic data refreshed at submission (no mapped VRAM reads): constants %llu of %llu, vertices %llu of %llu, indices %llu of %llu",
             (unsigned long long)g->recopy_changed[0], (unsigned long long)g->recopy_n[0], (unsigned long long)g->recopy_changed[1],
             (unsigned long long)g->recopy_n[1], (unsigned long long)g->recopy_changed[2], (unsigned long long)g->recopy_n[2]);
