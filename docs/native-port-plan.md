@@ -63,6 +63,19 @@ it to the resourcerer's queue (`+0x14080`). When the queue head has a lower prio
 (`00346de0`, `003473a0`, `00347770`, `00347880`, `003488e0`, `00349500`, `0034a590`, `0034b100`,
 `0034b230`). A lost update there would strand a queued load: to be checked against that state in
 the next stalled launch.
+Checked in a stalled launch and in a traced healthy one:
+- **Stalled:** `02693c04` = 0 and the queue at `+0x14080` is empty. The in-flight request at `+0x14094` is
+  that object (`02fa0001`), and the streaming message queue at `0256c880` is empty.
+- **Healthy, traced with breakpoints:**
+  - Each request goes `00347880` → `00347d10` (it gets an operation id in `02693c00`, 0 here, or
+    0xffff for a failed start).
+  - Its completion arrives as `0034b230` with kind 0 and the request id.
+  - That happens on the same job thread (`job #0`), after the request is already in `+0x14094`.
+So there is no cross-thread race with the loader. In the stall, the completion for the issued
+request never arrives at all. `00347d10` starts its read through the streaming module at
+`000cc2d0`…`000cdeb0` (`000cc750` posts its message 9, `000ccb60` cancels), which delivers
+completions through `00bb4690`. The lost completion is somewhere between that module and its
+file reads; that is the next place to trace.
 
 On the owner's machine, when there's time to test: run with `$env:D1_NATIVE_FRAME_TRACE=1` and
 `$env:D1_NG_GPU_TIMING=1` for GPU timing and a frame trace.
