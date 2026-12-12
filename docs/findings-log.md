@@ -2272,3 +2272,8 @@ Guardian Rises (0x4098E0's latch; D1 Reimagined's 14 Oct note).
 - Tower run: "senses its player bundle: team 0", then `@0x250 0 @0x2C8 0 @0x299 1` and the unit
   set; no spawn stand-ins. The game was then killed for memory (7 GB bench), not by the game.
 - A Guardian Rises rerun: team -1 sensed, spawns as before.
+- Same bench, A Guardian Rises with no P0013 stand-in at all (`D1_BYPASS` without `spawn`, no
+  `D1_FORCE_LIFETIME`): through orbit, cleanup and loading into the world, and the unit set from
+  the first trace on. With the Tower and the patrol also spawning from served rows, `spawn` leaves
+  the default bypass list (P0013 stays as an off-by-default switch for activities the host does not
+  serve yet). An existing d1-native.cfg keeps its own `bypass` line; delete `spawn` there by hand.

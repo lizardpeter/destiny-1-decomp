@@ -23,7 +23,7 @@ struct Settings {
     // backend on first use) from its own folder data/backend-<name>.
     std::string account;
     // research hooks needed to get past sign-in for now (see README)
-    std::string bypass = "prereq,transport,localres,spawn,profile";
+    std::string bypass = "prereq,transport,localres,profile";
     // internal render resolution (the game's own render targets; 1920x1080 on the console)
     int render_width = 1920;
     int render_height = 1080;
