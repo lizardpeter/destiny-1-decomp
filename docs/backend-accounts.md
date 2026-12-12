@@ -26,6 +26,7 @@ game's own records, so imported Bungie data and the client's messages map onto i
 | character | `flags` | unlock flag states kept for the character |
 | character | `client_state` | the character client state the client last reported |
 | character | `stats` | the character's stats as the server last computed them: (stat hash, value), e.g. Light |
+| character | `lost_items` | items at the postmaster's Lost Items: drops whose section was full |
 
 An item instance is `{id, hash, quantity, equipped, primary, record, reported}`: the item by its hash (Bungie's
 `itemHash`; the row of the item table, `analysis/ps4-0133/investment/items.tsv`), its instance id, stack size,
@@ -230,9 +231,9 @@ scripted presses (its first step waits at 5.5), so that path is untested in the 
   code that reads the scope is traced, and a vault item has not been seen in the game's vault screen.
 - The middle i32 of an inventory list entry (`0x808016E0`) and the meaning of the flags word after it (the
   first is the stack's quantity; docs/investment.md, "Inventory lists").
-- Where an item goes when its section is full (the postmasters' sections 16, 20 and 21), and a transfer
-  request's failure statuses (docs/investment.md, "Inventory lists": the backend answers every `0x195` alike).
-  The vault transfer has not been tried from the game's vault screen.
+- What the servers did with a drop when Lost Items was full too, and a transfer request's failure statuses
+  (docs/investment.md, "Inventory lists": the backend answers every `0x195` alike). Neither the vault transfer
+  nor claiming from Lost Items has been tried from the game's screens.
 - What the original servers granted at creation beyond the subclass, if anything.
 
 ## What this replaced

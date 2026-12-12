@@ -115,6 +115,10 @@ pub struct Character {
     /// Imported characters carry Bungie.net's values; the backend does not compute them yet.
     #[serde(default)]
     pub stats: Vec<(u32, i32)>,
+    /// items waiting at the postmaster's Lost Items (bucket 20, inventory.rs): what found its
+    /// own section full
+    #[serde(default)]
+    pub lost_items: Vec<Item>,
 }
 
 #[derive(Serialize, Deserialize, Default)]

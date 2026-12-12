@@ -87,9 +87,15 @@ fn drop_active(activity: i32) -> Result<Option<i64>, String> {
         let Some(k) = a.characters.iter().position(|c| c.id == active.id) else { return Ok(None) };
         let mut rng = time as u32 ^ (a.items_created as u32).wrapping_mul(0x9e3779b9);
         let item = crate::drops::completion_drop(a, offset, k, activity, &state, &mut rng)?;
-        Ok(item.map(|it| {
+        Ok(item.map(|(it, place)| {
             let id = it.id;
-            a.characters[k].items.push(it);
+            match place {
+                crate::drops::Place::Carried => a.characters[k].items.push(it),
+                crate::drops::Place::LostItems => {
+                    tracing::info!("rewards: item {id} goes to Lost Items: its section is full");
+                    a.characters[k].lost_items.push(it)
+                }
+            }
             id
         }))
     })

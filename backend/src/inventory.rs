@@ -84,6 +84,27 @@ pub fn entries<'a>(items: impl IntoIterator<Item = &'a Item>, list: List) -> (Ve
     fill(items.into_iter().map(|it| (it, gear::by_hash(it.hash).and_then(|row| bucket(row.bucket)))), list)
 }
 
+/// The postmaster's sections, by the bucket hash list (investment root +0x268, tag 80a5e238,
+/// definitions manager slot +0x158, read by bucket code in 0025b0e0): Bungie's manifest names
+/// 16 BUCKET_MAIL (Messages), 20 BUCKET_RECOVERY (Lost Items) and 21 BUCKET_COMMERCIALIZATION
+/// (Special Orders, the account's).
+pub const MESSAGES: u8 = 16;
+pub const LOST_ITEMS: u8 = 20;
+pub const SPECIAL_ORDERS: u8 = 21;
+
+/// The character's list: its items in their own sections and its Lost Items in bucket 20's.
+pub fn character_entries<'a>(items: &'a [Item], lost: &'a [Item]) -> (Vec<Option<Entry>>, Vec<String>) {
+    let own = items.iter().map(|it| (it, gear::by_hash(it.hash).and_then(|row| bucket(row.bucket))));
+    fill(own.chain(lost.iter().map(|it| (it, bucket(LOST_ITEMS)))), List::Character)
+}
+
+/// Room left in Lost Items for one more item (an entry).
+pub fn lost_items_room(lost: &[Item]) -> bool {
+    let b = bucket(LOST_ITEMS).expect("bucket 20");
+    let (out, errors) = fill(lost.iter().map(|it| (it, Some(b))), List::Character);
+    errors.is_empty() && out[b.first..b.first + b.entries].iter().any(|e| e.is_none())
+}
+
 /// The account's list: the vault's items, each in the vault section its bucket transfers to
 /// ([`vault_bucket`]), and the account-bucket items the characters carry. A vault item whose
 /// bucket the vault takes no item of is returned as an error.
@@ -230,23 +251,29 @@ fn free_units(out: &[Option<Entry>], b: &Bucket, row: &gear::Item) -> i64 {
     free + topping
 }
 
-/// Which way a transfer through the vault goes.
+/// Which way a transfer goes: into or out of the vault, or out of Lost Items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
     ToVault,
     FromVault,
+    FromLostItems,
 }
 
 /// The direction of a transfer request through vendor `vendor` (a vendor list index) for an
 /// item that is now in bucket `category`, as the client checks it before it sends the request
 /// (0026d970: the vendor's row whose `from` is `category`, 00290a30; its `to`, 255 meaning the
-/// item's own bucket, 0026c0e0). Only the vault is handled: the backend keeps no postmaster.
+/// item's own bucket, 0026c0e0). The vault's, and a postmaster's for Lost Items; the backend
+/// keeps no Messages or Special Orders.
 pub fn transfer_direction(vendor: i64, category: u8) -> Result<Direction, String> {
     let hash = vendor_hash(vendor).ok_or_else(|| format!("no vendor {vendor}"))?;
-    if hash != VAULT_VENDOR {
-        return Err(format!("vendor {vendor} ({hash}) is not the vault"));
-    }
     let rows = vendor_transfers(hash).unwrap_or_default();
+    if hash != VAULT_VENDOR {
+        return match rows.iter().find(|r| r.0 == category) {
+            Some(&(LOST_ITEMS, 255)) => Ok(Direction::FromLostItems),
+            Some(_) => Err(format!("vendor {vendor} ({hash}): bucket {category} is not kept")),
+            None => Err(format!("vendor {vendor} ({hash}) takes no item of bucket {category}")),
+        };
+    }
     // the vault's rows for its own sections say 255 (back to the item's own bucket); every
     // other row names one of its sections
     rows.iter().find(|r| r.0 == category).ok_or_else(|| format!("the vault takes no item of bucket {category}"))?;
@@ -257,12 +284,13 @@ pub fn transfer_direction(vendor: i64, category: u8) -> Result<Direction, String
 /// items of `from` to those of `to`, if `to` has room for them: a stack is split (the rest stays
 /// behind) and merged into a stack of the same item at the other end. An equipped item does not
 /// move (0026d850's error 9). The vault's room is in the section its row gives the item.
-pub fn transfer(direction: Direction, character: &mut Vec<Item>, vault: &mut Vec<Item>, instance: i64, hash: u32, quantity: i32)
-                -> Result<(), String> {
+pub fn transfer(direction: Direction, character: &mut Vec<Item>, lost: &mut Vec<Item>, vault: &mut Vec<Item>, instance: i64,
+                hash: u32, quantity: i32) -> Result<(), String> {
     let row = gear::by_hash(hash).ok_or_else(|| format!("no item {hash}"))?;
     let (from, to) = match direction {
         Direction::ToVault => (character, vault),
         Direction::FromVault => (vault, character),
+        Direction::FromLostItems => (lost, character),
     };
     let units = if row.unique { 1 } else { quantity };
     if units <= 0 {
@@ -281,7 +309,7 @@ pub fn transfer(direction: Direction, character: &mut Vec<Item>, vault: &mut Vec
             let b = vault_bucket(row.bucket).and_then(bucket).ok_or_else(|| format!("the vault takes no item of bucket {}", row.bucket))?;
             free_units(&account_entries(to, std::iter::empty()).0, b, row)
         }
-        Direction::FromVault => {
+        Direction::FromVault | Direction::FromLostItems => {
             let b = bucket(row.bucket).ok_or_else(|| format!("no bucket {}", row.bucket))?;
             free_units(&entries(to.iter(), b.list).0, b, row)
         }
@@ -390,37 +418,63 @@ mod tests {
         assert_eq!(acc.iter().flatten().count(), 5, "the carried weapon is the character's");
     }
 
+    fn transfer_(d: Direction, ch: &mut Vec<Item>, vault: &mut Vec<Item>, instance: i64, hash: u32, quantity: i32) -> Result<(), String> {
+        transfer(d, ch, &mut vec![], vault, instance, hash, quantity)
+    }
+
+    #[test]
+    fn lost_items_and_the_postmaster() {
+        assert_eq!(bucket(LOST_ITEMS).map(|b| (b.first, b.entries, b.list)), Some((189, 20, List::Character)));
+        assert_eq!(transfer_direction(20, LOST_ITEMS), Ok(Direction::FromLostItems));
+        assert_eq!(transfer_direction(36, LOST_ITEMS), Ok(Direction::FromLostItems), "the Reef's postmaster");
+        assert!(transfer_direction(20, MESSAGES).is_err() && transfer_direction(20, SPECIAL_ORDERS).is_err());
+        assert!(transfer_direction(20, 3).is_err());
+        let weapon = gear::items().iter().find(|it| it.bucket == 3 && it.unique).unwrap();
+        let mut ch: Vec<Item> = (0..10).map(|i| item(100 + i, weapon.hash, 1)).collect();
+        let mut lost = vec![item(200, weapon.hash, 1)];
+        let (out, errors) = character_entries(&ch, &lost);
+        assert!(errors.is_empty());
+        assert_eq!(out[189], Some((weapon.index, 200, 1)), "the first entry of Lost Items");
+        assert!(lost_items_room(&lost));
+        assert!(!lost_items_room(&(0..20).map(|i| item(300 + i, weapon.hash, 1)).collect::<Vec<_>>()));
+        // claimed with the section full: refused; with room: back in the special weapons
+        assert!(transfer(Direction::FromLostItems, &mut ch, &mut lost, &mut vec![], 200, weapon.hash, 1).is_err());
+        ch.pop();
+        transfer(Direction::FromLostItems, &mut ch, &mut lost, &mut vec![], 200, weapon.hash, 1).unwrap();
+        assert!(lost.is_empty() && ch.iter().any(|i| i.id == 200));
+    }
+
     #[test]
     fn transfers_through_the_vault() {
         assert_eq!(vendor_hash(26), Some(VAULT_VENDOR));
         assert_eq!(transfer_direction(26, 3), Ok(Direction::ToVault));
         assert_eq!(transfer_direction(26, 24), Ok(Direction::FromVault));
         assert!(transfer_direction(26, 6).is_err(), "subclasses do not go in the vault");
-        assert!(transfer_direction(20, 16).is_err(), "the postmaster is not handled");
+        assert!(transfer_direction(20, 16).is_err(), "no Messages are kept");
         let weapon = gear::items().iter().find(|it| it.bucket == 3 && it.unique).unwrap();
         let material = gear::items().iter().find(|it| it.bucket == 5 && !it.unique && it.max_stack >= 10).unwrap();
         let mut ch = vec![item(40, weapon.hash, 1), item(41, weapon.hash, 1), item(0, material.hash, 10)];
         ch[1].equipped = true;
         let mut vault = vec![];
-        transfer(Direction::ToVault, &mut ch, &mut vault, 40, weapon.hash, 1).unwrap();
-        assert!(transfer(Direction::ToVault, &mut ch, &mut vault, 41, weapon.hash, 1).is_err(), "equipped");
-        transfer(Direction::ToVault, &mut ch, &mut vault, 0, material.hash, 4).unwrap();
-        transfer(Direction::ToVault, &mut ch, &mut vault, 0, material.hash, 2).unwrap();
-        assert!(transfer(Direction::ToVault, &mut ch, &mut vault, 0, material.hash, 5).is_err(), "only 4 left");
+        transfer_(Direction::ToVault, &mut ch, &mut vault, 40, weapon.hash, 1).unwrap();
+        assert!(transfer_(Direction::ToVault, &mut ch, &mut vault, 41, weapon.hash, 1).is_err(), "equipped");
+        transfer_(Direction::ToVault, &mut ch, &mut vault, 0, material.hash, 4).unwrap();
+        transfer_(Direction::ToVault, &mut ch, &mut vault, 0, material.hash, 2).unwrap();
+        assert!(transfer_(Direction::ToVault, &mut ch, &mut vault, 0, material.hash, 5).is_err(), "only 4 left");
         assert_eq!(ch.iter().map(|i| (i.id, i.quantity)).collect::<Vec<_>>(), vec![(41, 1), (0, 4)]);
         assert_eq!(vault.iter().map(|i| (i.id, i.quantity)).collect::<Vec<_>>(), vec![(40, 1), (0, 6)]);
         let (acc, errors) = account_entries(&vault, std::iter::empty());
         assert!(errors.is_empty());
         assert_eq!((acc[200], acc[128]), (Some((weapon.index, 40, 1)), Some((material.index, 0, 6))));
-        transfer(Direction::FromVault, &mut ch, &mut vault, 0, material.hash, 6).unwrap();
+        transfer_(Direction::FromVault, &mut ch, &mut vault, 0, material.hash, 6).unwrap();
         assert_eq!(ch[1].quantity, 10);
         assert_eq!(vault.len(), 1);
         // a full vault weapon section (108 entries) takes no more
         let mut full: Vec<Item> = (0..108).map(|i| item(1000 + i, weapon.hash, 1)).collect();
-        assert!(transfer(Direction::ToVault, &mut vec![item(50, weapon.hash, 1)], &mut full, 50, weapon.hash, 1).is_err());
+        assert!(transfer_(Direction::ToVault, &mut vec![item(50, weapon.hash, 1)], &mut full, 50, weapon.hash, 1).is_err());
         // a character's full special weapon section takes nothing out of the vault
         let mut ten: Vec<Item> = (0..10).map(|i| item(2000 + i, weapon.hash, 1)).collect();
-        assert!(transfer(Direction::FromVault, &mut ten, &mut vault, 40, weapon.hash, 1).is_err());
+        assert!(transfer_(Direction::FromVault, &mut ten, &mut vault, 40, weapon.hash, 1).is_err());
     }
 
     #[test]

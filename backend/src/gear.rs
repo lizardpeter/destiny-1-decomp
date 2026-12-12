@@ -860,8 +860,8 @@ pub fn equipment_value(items: &[crate::account::Item]) -> Value {
 /// instance id, loads the item's gear (0x5551A0 with the definition's +0x58 index), checking
 /// equipped ones against the equipment (0x269750). Without it the in-world weapons, the ship
 /// and the item slots have nothing loaded.
-pub fn inventory_value(items: &[crate::account::Item]) -> Value {
-    let (entries, errors) = crate::inventory::entries(items, crate::inventory::List::Character);
+pub fn inventory_value(items: &[crate::account::Item], lost: &[crate::account::Item]) -> Value {
+    let (entries, errors) = crate::inventory::character_entries(items, lost);
     for e in errors {
         tracing::warn!("character inventory: {e}");
     }

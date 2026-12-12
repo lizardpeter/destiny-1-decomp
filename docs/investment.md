@@ -470,13 +470,24 @@ instances (`+0x8b`), matches the instance id; the entry finder (`0026c3..`) and 
 | 2, 3, 4 | primary, special, heavy weapons | character | 10 each from 93 |
 | 32, 33 | Vanguard Marks, Crucible Marks | character | 278, 279 |
 | 22, 23, 24 | the vault's sections: armour, general, weapons (no item names these; the vault vendor's transfers) | account | 20–127, 128–199, 200–307 |
-| 16, 20 / 21 | the postmaster's (its vendors take items of these) | character / account | — / 0–19 |
+| 16, 20 | the postmaster's Messages, Lost Items | character | 169–188, 189–208 |
+| 21 | the postmaster's Special Orders | account | 0–19 |
 | 31, 34, 35 | Glimmer, Silver, Legendary Marks | account | 308, 309, 310 |
 
 So currencies and materials are entries like any other item, whose units stack in the quantity, at most the
 definition's `+0x84` per entry, with no instance id and no item object. The entry's last i32 is a flags word:
 the remover ORs together the flags of the entries it empties, and the transfer status (`0026f2..`) carries its
 bit 0 through; what the bits mean is not traced. The middle i32 has no reader found yet.
+
+**Which bucket is which.** Root `+0x268` (tag `80a5e238`, definitions manager slot `+0x158`) is a TagArray of 40
+u32 bucket hashes, and `0025b0e0(manager, i8 bucket)` reads it by bucket code: code *n* is row *n*. Bungie's
+manifest (`DestinyInventoryBucketDefinition`) names every hash, and each code traced above gets the bucket it was
+seen to hold (1 consumables, 2–4 the weapons, 5 materials, 6 subclasses, 7–11 the armour, 22–24 the vault's
+Armor, General and Weapons, 31–35 the currencies). The rest: 12 ships, 13 vehicles, 14 ghosts, 15 missions, 16
+Messages (`BUCKET_MAIL`), 17 a five-entry bucket with no identifier, 18 hidden, 19 temporary, 20 Lost Items
+(`BUCKET_RECOVERY`), 21 Special Orders, 25 emblems, 26 bounties, 27 shaders, 28 emotes, 29 ornaments, 30 horns,
+36 artifacts, 37 quests, 38 and 39 record books. (The manifest's own fields do not tell the postmaster's three
+apart: all are location 4, 20 items, order 0.)
 
 **Vendors move items between sections.** The vendor list is root `+0x578` (tag `80a5ffcf`, definitions manager
 slot `+0x2d8` → `0025fd30`): 124 rows of 0x18 bytes `{u32 vendor hash, 12 bytes, u32 definition tag @+0x10, 4
@@ -509,14 +520,16 @@ the vendor is a vendor list index, the category the bucket the item is in now (t
 its bucket's section (a stack over several entries when it holds more than one entry's most). The account's list
 holds the account's stored items (`vault`), each in the section the vault's row gives its bucket (an
 account-bucket item, Glimmer, its own), and the account-bucket items the characters carry; a vault item of a
-bucket the vault does not take is not sent. A completion pays 250 Glimmer (a **placeholder**) into it. An item
-that finds its section full is not sent (and a drop into a full section is not made): where it would go instead,
-the postmaster's sections, is not traced. The vault's instanced items get item objects owned by the account
+bucket the vault does not take is not sent. A completion pays 250 Glimmer (a **placeholder**) into it. A drop
+that finds its section full goes to the character's Lost Items (bucket 20, `lost_items`; with those full too there
+is no drop: what the servers did then is not known), and is sent in that section of the character's list with an
+item object like a carried item's. The vault's instanced items get item objects owned by the account
 (`gear::owned_item_values`, owner scope 0). A `0x195` through the vault moves the item between the active
 character's items and the vault's (`inventory::transfer`): a stack is split by the quantity asked and merged at
 the other end, an equipped item does not move, and the destination section must have room; the profile is then
 pushed. A transfer the backend refuses is answered all the same (no failure status is known) and nothing moves.
-Transfers through other vendors (the postmasters) are refused: the backend keeps no postmaster.
+A `0x195` through a postmaster for bucket 20 claims a Lost Item back into its own section, if it has room;
+Messages and Special Orders are not kept, and transfers of them are refused.
 
 Seen in the game (headless, a copy of Dattowatto's account with 12,345 Glimmer stored for the account and 40
 Vanguard Marks on each character; `D1_TRACE_LEVEL` asks the client's own stack counter): in orbit the client

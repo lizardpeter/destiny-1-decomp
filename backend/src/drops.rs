@@ -103,7 +103,15 @@ fn next(rng: &mut u32) -> u32 {
 
 /// The drop for a completion of `activity` by `ch`, drawn from `rng`: an item made with its new
 /// instance and the source's level, a quality in the source's range and its required level.
-/// None: the activity has no level, nothing fits, or the item's slot is full.
+/// None: the activity has no level, or nothing fits. An item whose section is full goes to the
+/// postmaster's Lost Items ([`Place::LostItems`]); with that full too there is no drop (what the
+/// servers did then is not known).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Carried,
+    LostItems,
+}
+
 pub fn completion_drop(
     a: &mut crate::account::Account,
     offset: i64,
@@ -111,7 +119,7 @@ pub fn completion_drop(
     activity: i32,
     unlocks: &dyn crate::progression::UnlockState,
     rng: &mut u32,
-) -> Result<Option<crate::account::Item>, String> {
+) -> Result<Option<(crate::account::Item, Place)>, String> {
     let Some(level) = activity_level(activity) else { return Ok(None) };
     let class = crate::invest::creation_class(&a.characters[character].creation);
     let pool = candidates(class, level);
@@ -119,11 +127,15 @@ pub fn completion_drop(
         return Ok(None);
     }
     let (hash, source) = pool[(next(rng) as usize * pool.len()) >> 16];
-    if crate::inventory::room(&a.characters[character].items, hash) < 1 {
+    let place = if crate::inventory::room(&a.characters[character].items, hash) >= 1 {
+        Place::Carried
+    } else if crate::inventory::lost_items_room(&a.characters[character].lost_items) {
+        Place::LostItems
+    } else {
         let bucket = by_hash(hash).map(|r| r.bucket);
-        tracing::info!("drops: item {hash} not made: bucket {bucket:?} full; the postmaster is not traced");
+        tracing::info!("drops: item {hash} not made: bucket {bucket:?} and Lost Items full");
         return Ok(None);
-    }
+    };
     let mut item = crate::account::new_item(a, offset, hash);
     crate::gear::make_instance(&mut item, unlocks)?;
     let (q0, q1) = source.quality;
@@ -132,7 +144,7 @@ pub fn completion_drop(
     rep.item_level = source.level;
     rep.quality_level = quality;
     rep.equip_level = source.required.0;
-    Ok(Some(item))
+    Ok(Some((item, place)))
 }
 
 #[cfg(test)]
@@ -165,7 +177,7 @@ mod tests {
 
     /// A level-20 activity's drop for a new Warlock: a Warlock or any-class weapon or armour piece
     /// with the source's level and required level, a quality in its range and a grid instance;
-    /// none once the slot holds SLOT_CAPACITY items.
+    /// to Lost Items once the slot holds SLOT_CAPACITY items, and none once those are 20.
     #[test]
     fn a_completion_drops_gear() {
         for code in GEAR_SLOTS {
@@ -183,7 +195,7 @@ mod tests {
         let mut made = 0;
         for seed in 0..300u32 {
             let mut rng = seed;
-            let Some(item) = completion_drop(&mut a, 0, 0, activity, &state, &mut rng).unwrap() else { continue };
+            let Some((item, place)) = completion_drop(&mut a, 0, 0, activity, &state, &mut rng).unwrap() else { continue };
             let row = by_hash(item.hash).unwrap();
             assert!(row.class.as_deref().is_none_or(|c| c == "warlock"));
             let s = candidates(2, 20).into_iter().find(|(h, _)| *h == item.hash).unwrap().1;
@@ -192,9 +204,17 @@ mod tests {
             assert!((s.quality.0..=s.quality.1).contains(&rep.quality_level));
             assert!(rep.rolls.is_some() && !rep.nodes.is_empty());
             made += 1;
-            a.characters[0].items.push(item);
+            if place == Place::LostItems {
+                let full = by_hash(item.hash).map(|r| r.bucket).unwrap();
+                assert_eq!(a.characters[0].items.iter().filter(|i| by_hash(i.hash).map(|r| r.bucket) == Some(full)).count(), SLOT_CAPACITY,
+                           "Lost Items only for a full section");
+                a.characters[0].lost_items.push(item);
+            } else {
+                a.characters[0].items.push(item);
+            }
         }
         assert!(made > 0);
+        assert_eq!(a.characters[0].lost_items.len(), 20, "Lost Items filled, and no more");
         let mut slots: HashMap<Option<u8>, usize> = HashMap::new();
         for i in &a.characters[0].items {
             *slots.entry(by_hash(i.hash).and_then(|r| r.slot)).or_default() += 1;

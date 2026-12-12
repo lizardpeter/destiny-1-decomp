@@ -560,6 +560,7 @@ pub fn new_character(creation: String) -> i64 {
             records: vec![],
             flags: Default::default(),
             stats: vec![],
+            lost_items: vec![],
         });
         starting_state(a, offset, a.characters.len() - 1);
         a.active = Some(id);
@@ -983,7 +984,7 @@ pub fn profile_baseline() -> FamilyUpdate {
         // member 5: equipped item ids in equipment slot order
         c[5] = Some(crate::gear::equipment_value(&ch.items));
         // member 3: the character's inventory (every item it carries)
-        c[3] = Some(crate::gear::inventory_value(&ch.items));
+        c[3] = Some(crate::gear::inventory_value(&ch.items, &ch.lost_items));
         // member 8 (+0x3660, 0x808047A7): the character's progressions, {7-bit count, up to
         // 127 x 0x8080176B {i32 total, i32, i32, i16 progression index}} (0x275A00, scope 1).
         // The character level is the level progression's (definitions globals +0x166) total
@@ -1014,7 +1015,7 @@ pub fn profile_baseline() -> FamilyUpdate {
         c[15] = Some(Struct(st));
         objects.push(Object { ty: TYPE_ACTIVE_CHARACTER, soid: ch.id, value: Struct(vec![Some(Struct(c))]) });
         // the character's items as inventory items (slot 3)
-        for (id, v) in crate::gear::item_values(ch.id, &ch.items) {
+        for (id, v) in crate::gear::item_values(ch.id, &ch.items).into_iter().chain(crate::gear::item_values(ch.id, &ch.lost_items)) {
             objects.push(Object { ty: crate::gear::TYPE_ITEM, soid: id, value: v });
         }
     }
@@ -1299,7 +1300,7 @@ fn vendor_transfer(vendor: i64, category: i64, instance: i64, index: i64, quanti
     crate::account::with(|a| {
         let active = a.active.ok_or("no active character")?;
         let ch = a.characters.iter_mut().find(|c| c.id == active).ok_or("no active character")?;
-        crate::inventory::transfer(direction, &mut ch.items, &mut a.vault, instance, row.hash, quantity)
+        crate::inventory::transfer(direction, &mut ch.items, &mut ch.lost_items, &mut a.vault, instance, row.hash, quantity)
     })
 }
 
@@ -1373,6 +1374,7 @@ mod tests {
                 records: vec![crate::progression::Record { total: xp, accumulator_a: 0, accumulator_b: 0, progression: 117 }],
                 flags: Default::default(),
                 stats: vec![(crate::gear::LIGHT_STAT, 400), (3897883278, 7)],
+                lost_items: vec![],
             };
             crate::account::with(|a| {
                 a.characters = vec![make(71, 346000), make(72, 900)];
