@@ -200,12 +200,31 @@ also spawns into the Earth patrol (`D1_LAUNCH_ACTIVITY=93`). The build does not 
 its own (its callers are the item comparison `005539f0` and `00a98fe0`), so where a spawned Guardian's abilities
 come from is not traced.
 
+## Items the backend makes
+
+An item the backend makes itself (so far a new character's starting subclass) gets a new talent grid instance
+as the client's grid instance init makes one (`00283b20`, [investment.md](investment.md), "A new instance";
+ported in `grid_init.rs`, `gear::make_instance`): its own record on the grid's progression at 0, the material
+choice, the roll bytes, the nodes that activate by themselves at rank 0 and by the character's unlock state,
+and the ability slots. It is stored like an imported item's instance (node states, rolls, slots, and the
+choice), so talent grid requests work on it the same way. The generator is seeded from the instance id. A new
+Warlock's Voidwalker grid comes out with nodes 10, 13 and 22 active and abilities in slots 2 and 4.
+
+Seen in the game (headless, a copy of Dattowatto's account whose active character's subclass, grid 888, was
+given a new instance this way): in orbit the character build read the ability ids `31 2 8 3 13`, the ones the
+new instance's slots name (the imported instance gives `37 2 8 3 13`), and the client's template for a new
+instance (`00283b20` with no grid) is the one the replay test assumes: record progression `-1` at `+0xc`, five
+empty slots `{-1, -1, -1}` at `+0x10`, grid row `-1` at `+0x20`, everything else 0. A new character made with
+`new-character` was not taken into orbit headless: with one character the character screen does not take the
+scripted presses (its first step waits at 5.5), so that path is untested in the game.
+
 ## Not known yet
 
 - **Where the stack size goes.** Inventory item member 2 was sent as `{quantity, 0, 0}`; it is `{level, required
   level, quality}`. The reported stack size is stored but no member is known to carry it (every imported item
   is a single one).
-- **Items the backend makes itself** (a new character's subclass) have level 0 and no node states.
+- **The level and quality of items the backend makes itself** (a new character's subclass): 0 (rewards are not
+  built), and the seed Bungie's servers gave grid instance init.
 - Summary loadout members 1 to 3 (three floats).
 
 - The item location values (inventory item member 1.1): 1 is what the client accepts for equipped and

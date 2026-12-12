@@ -503,7 +503,8 @@ reflection data at run time). The backend's port is `backend/src/grid_slots.rs`;
 `tests/replay/verify_backend_slots.py` runs it and the original on the nine grid tags and on synthetic ones.
 
 **A new instance.** Grid instance init (`00283b20`: grid row, context, instance, generator state) copies an
-80-byte template (`0295b490`, built once from the instance type's reflection default; flag `0295b4e8`), sets the
+80-byte template (`0295b490`, built once from the instance type's reflection default, flag `0295b4e8`; in the
+game: record progression -1 at `+0xc`, empty ability slots `{-1, -1, -1}`, grid row -1, the rest 0), sets the
 grid row (`+0x20`) and the progression of the instance's record (`+0xc`) to the grid's i16 at `+0x30`, and then,
 with a generator (an LCG, `state * 0x19660d + 0x3c6ef35f`, each draw `state >> 16`):
 
