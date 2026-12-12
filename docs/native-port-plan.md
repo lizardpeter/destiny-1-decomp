@@ -53,6 +53,16 @@ In the stalled title-screen launch, the waited-on load's sync object (`02880001`
 thread waited on an event flag, and the job and async-job workers were idle on their semaphores.
 The hang looks timing-sensitive (a slower render thread exposes it); the job in state 3 is where to
 look next.
+Traced further: a watchpoint on that object's state bytes in a launch that got through shows each
+use of the slot going 0 → 3 (`00349cb0` makes it a queued load) → +7 = 1 (`0034a1d0`
+global_resource_load issues it) → +7 = 2 (`00346d30`, called from `0034b230` / `00347d10`, completes
+it). In the stall it stays issued and is never completed. For a state-3 object, `0034a1d0` only adds
+it to the resourcerer's queue (`+0x14080`). When the queue head has a lower priority and the global
+`02693c04` is 0, it posts message 9 to the resourcerer (`000cc750`) and sets `02693c04` to 2.
+`02693c04` (0 idle, 1 busy, 2 preempt requested) is a plain global written from several functions
+(`00346de0`, `003473a0`, `00347770`, `00347880`, `003488e0`, `00349500`, `0034a590`, `0034b100`,
+`0034b230`). A lost update there would strand a queued load: to be checked against that state in
+the next stalled launch.
 
 On the owner's machine, when there's time to test: run with `$env:D1_NATIVE_FRAME_TRACE=1` and
 `$env:D1_NG_GPU_TIMING=1` for GPU timing and a frame trace.
@@ -270,6 +280,21 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    - A sampled attachment the draw does not write (the snapshot case) uses a read-only or
      feedback-loop layout instead of a copy.
    - The renderer's pass splitting by written/sampled sets goes.
+   First part done (P0031): `gpu_flush_wait`, `flush_render_targets` and `resolve_depth` record a
+   `Draw::Sync` in the context's stream, and the renderer makes it a barrier at that point. A pass
+   instance's end no longer makes all earlier writes visible to shaders; it only orders attachment
+   writes and load/store, and makes them visible to the renderer's own copies.
+   Earth patrol (lavapipe): about 229 sync barriers per frame, and the same frame as before.
+   Synchronisation validation (`D1_VK_VALIDATION=sync`, which reports a deliberate hazard in a
+   standalone check) found no hazard up to and into the world. Under validation the process
+   reaches about 6 GB and is killed for memory there.
+   A control build without the sync barrier was clean too, so other full barriers still cover these
+   hazards. They are:
+   - one at the start of every command buffer (`begin_record`, about two per frame on a loading
+     screen);
+   - the query/predicate ones;
+   - the upload ones.
+   Removing those, so that the engine's sync points carry the ordering, is the next part.
    Deletes: hazard inference and feedback snapshots.
 
 5. **The rest of the address path.** Textures the CPU writes (the dynamic-texture slots, tracked today by

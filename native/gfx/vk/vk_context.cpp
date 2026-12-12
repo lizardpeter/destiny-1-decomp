@@ -81,9 +81,24 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
     ici.enabledExtensionCount = num_inst_exts;
     ici.ppEnabledExtensionNames = inst_exts;
     const char* validation = "VK_LAYER_KHRONOS_validation";
-    if (std::getenv("D1_VK_VALIDATION")) {
+    // D1_VK_VALIDATION=sync: synchronisation validation only (hazards between commands), core checks off.
+    std::vector<const char*> inst_ext_list(inst_exts, inst_exts + num_inst_exts);
+    VkValidationFeatureEnableEXT sync_enable = VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT;
+    VkValidationFeatureDisableEXT core_disable = VK_VALIDATION_FEATURE_DISABLE_CORE_CHECKS_EXT;
+    VkValidationFeaturesEXT features{VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT};
+    if (const char* v = std::getenv("D1_VK_VALIDATION")) {
         ici.enabledLayerCount = 1;
         ici.ppEnabledLayerNames = &validation;
+        if (std::strcmp(v, "sync") == 0) {
+            features.enabledValidationFeatureCount = 1;
+            features.pEnabledValidationFeatures = &sync_enable;
+            features.disabledValidationFeatureCount = 1;
+            features.pDisabledValidationFeatures = &core_disable;
+            inst_ext_list.push_back(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+            ici.pNext = &features;
+            ici.enabledExtensionCount = uint32_t(inst_ext_list.size());
+            ici.ppEnabledExtensionNames = inst_ext_list.data();
+        }
     }
     if (vkCreateInstance(&ici, nullptr, &ctx.instance) != VK_SUCCESS) return fail("vkCreateInstance failed");
 #define D1_VK_LOAD(f) f = reinterpret_cast<PFN_##f>(g_gipa(ctx.instance, #f));
