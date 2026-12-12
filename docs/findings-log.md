@@ -2280,7 +2280,7 @@ Guardian Rises (0x4098E0's latch; D1 Reimagined's 14 Oct note).
 
 ## 2026-12-12: the prologue's revive plays and hands over to the highway
 
-`D1B_PHASE_START=1` (P0033): A Guardian Rises starts in 113, where Bungie's host started it.
+`D1B_PHASE_START=1` (P0032): A Guardian Rises starts in 113, where Bungie's host started it.
 Run (imported account, `D1_LAUNCH_ACTIVITY=164`, no spawn stand-ins,
 `D1_RENDER_RESOLUTION=960x540`), host log:
 
