@@ -36,8 +36,10 @@ and what the backend pays"). `rewards::activity_event` is what the activity host
 something or an activity completes: it pays combat experience with **placeholder amounts** (50 a kill, 2,500 a
 completion; Bungie's amounts are server data neither the packages nor the manifest carry, and the owner chose
 substitutes for testing), and on a completion drops one piece of gear at the activity's level (`drops.rs`; the
-pick is a placeholder, the levels and quality ranges are Bungie's). The activity host (`ah.rs`) does not call it
-yet. `D1B_TEST_XP=<amount>` (research)
+pick is a placeholder, the levels and quality ranges are Bungie's) and pays 250 Glimmer (placeholder). The
+activity host (`ah.rs`) calls it on a completion (`D1B_COMPLETE_AFTER`, research). `inventory.rs` lays out the
+character's and the account's inventory lists by the game's bucket table: each item in its bucket's section,
+currencies and materials as stacks (docs/investment.md, "Inventory lists"). `D1B_TEST_XP=<amount>` (research)
 grants combat experience at every character state report.
 
 ## Accounts

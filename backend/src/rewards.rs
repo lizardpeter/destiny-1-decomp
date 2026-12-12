@@ -37,6 +37,11 @@ pub const PLACEHOLDER_KILL_XP: i32 = 50;
 /// Combat experience for completing an activity. PLACEHOLDER, as PLACEHOLDER_KILL_XP.
 pub const PLACEHOLDER_COMPLETION_XP: i32 = 2500;
 
+/// Glimmer for completing an activity. PLACEHOLDER, as PLACEHOLDER_KILL_XP.
+pub const PLACEHOLDER_COMPLETION_GLIMMER: i32 = 250;
+/// Glimmer's item hash (bucket 31: one entry of the account's list, inventory.rs).
+pub const GLIMMER: u32 = 3159615086;
+
 /// The combat experience an event is worth (placeholder values).
 pub fn combat_xp(e: ActivityEvent) -> i32 {
     match e {
@@ -58,6 +63,9 @@ pub fn activity_event(e: ActivityEvent) -> Option<Granted> {
             Ok(None) => {}
             Err(err) => tracing::warn!("rewards: {e:?}: no drop: {err}"),
         }
+        let paid = pay_glimmer(PLACEHOLDER_COMPLETION_GLIMMER);
+        tracing::info!("rewards: {e:?}: {paid} glimmer");
+        crate::invest::mark_profile_dirty();
     }
     let amount = combat_xp(e);
     let g = grant_active(COMBAT_XP, amount)?;
@@ -84,6 +92,17 @@ fn drop_active(activity: i32) -> Result<Option<i64>, String> {
             a.characters[k].items.push(it);
             id
         }))
+    })
+}
+
+/// Add Glimmer to the account's list (up to its stack's room). Returns what fitted.
+pub fn pay_glimmer(amount: i32) -> i32 {
+    let offset = crate::account::id_offset();
+    crate::account::with(|a| {
+        let mut vault = std::mem::take(&mut a.vault);
+        let paid = crate::inventory::add_stack(&mut vault, || crate::account::new_item(a, offset, GLIMMER), GLIMMER, amount);
+        a.vault = vault;
+        paid
     })
 }
 

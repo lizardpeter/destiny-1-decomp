@@ -220,16 +220,15 @@ scripted presses (its first step waits at 5.5), so that path is untested in the 
 
 ## Not known yet
 
-- **Where the stack size goes.** Inventory item member 2 was sent as `{quantity, 0, 0}`; it is `{level, required
-  level, quality}`. The reported stack size is stored but no member is known to carry it (every imported item
-  is a single one).
-- **The level and quality of items the backend makes itself** (a new character's subclass): 0 (rewards are not
-  built), and the seed Bungie's servers gave grid instance init.
+- **The level and quality of a new character's subclass**: 0 (a drop takes its source's), and the seed Bungie's
+  servers gave grid instance init (the backend seeds it from the instance id, drops from the time).
 - Summary loadout members 1 to 3 (three floats).
 
 - The item location values (inventory item member 1.1): 1 is what the client accepts for equipped and
   carried items; the vault's and the postmaster's are not traced.
-- The three i32 of an inventory list entry (0x808016E0).
+- The middle i32 of an inventory list entry (`0x808016E0`) and the meaning of the flags word after it (the
+  first is the stack's quantity; docs/investment.md, "Inventory lists").
+- Which vault section (buckets 22–24) a vault item takes, and the postmaster's place.
 - What the original servers granted at creation beyond the subclass, if anything.
 
 ## What this replaced

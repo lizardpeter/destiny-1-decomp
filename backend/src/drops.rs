@@ -15,9 +15,10 @@ use std::sync::OnceLock;
 
 /// PLACEHOLDER: how far a source's level may be from the activity's.
 pub const LEVEL_SPREAD: i32 = 2;
-/// How many items of one equipment slot a character carries, the equipped one included (Bungie's
-/// inventory bucket definitions, itemCount 10; not read from data here). A drop into a full slot
-/// would go to the postmaster, whose location is not traced: it is not made.
+/// How many items of one gear bucket a character carries, the equipped one included: the bucket
+/// table's section size (inventory::buckets; 10 for every weapon and armour bucket). A drop into
+/// a full section would go to the postmaster, whose location is not traced: it is not made.
+#[cfg(test)]
 pub const SLOT_CAPACITY: usize = 10;
 /// Weapon and armour slot codes (gear::Item::slot).
 const GEAR_SLOTS: [u8; 8] = [2, 3, 4, 7, 8, 9, 10, 11];
@@ -118,10 +119,9 @@ pub fn completion_drop(
         return Ok(None);
     }
     let (hash, source) = pool[(next(rng) as usize * pool.len()) >> 16];
-    let slot = by_hash(hash).and_then(|r| r.slot);
-    let held = a.characters[character].items.iter().filter(|i| by_hash(i.hash).and_then(|r| r.slot) == slot).count();
-    if held >= SLOT_CAPACITY {
-        tracing::info!("drops: item {hash} not made: slot {slot:?} full ({held}); the postmaster is not traced");
+    if crate::inventory::room(&a.characters[character].items, hash) < 1 {
+        let bucket = by_hash(hash).map(|r| r.bucket);
+        tracing::info!("drops: item {hash} not made: bucket {bucket:?} full; the postmaster is not traced");
         return Ok(None);
     }
     let mut item = crate::account::new_item(a, offset, hash);
@@ -168,6 +168,9 @@ mod tests {
     /// none once the slot holds SLOT_CAPACITY items.
     #[test]
     fn a_completion_drops_gear() {
+        for code in GEAR_SLOTS {
+            assert_eq!(crate::inventory::bucket(code).map(|b| b.entries), Some(SLOT_CAPACITY));
+        }
         let (rh, gh, ch) = crate::appearance::hashes_of(1, 1, 2).unwrap();
         let look = crate::appearance::first_look(1, 1).unwrap();
         let mut w = crate::invest::BitWriter::default();

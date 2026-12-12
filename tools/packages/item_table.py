@@ -27,6 +27,11 @@ analysis/ps4-0133/investment/items.tsv; docs/investment.md, "Item definitions"):
                             grid, a row of talent_grids.tsv (-1 none). An instance carries it at instance data
                             +0x20 (00283da0); the 40 items of the saved Bungie.net account name the same row
                             by their talentGridHash (the backend's import test)
+    unique                  definition +0x8b (u8): 1 when every unit is an instance of its own (the inventory list
+                            removes such an entry by its instance id, 01017320; the stack counter compares instance
+                            ids, 0026be90), 0 when units stack in one entry's quantity
+    max_stack               definition +0x84 (i32): the most units one stack holds (Bungie's maxStackSize for every
+                            one of the 577 items that stack more than one)
 
 A list is a TagArray {i64 count, i64 offset}: its data starts offset + 0x18 bytes after the TagArray. A relative
 offset of 0 means the block is absent (written as empty cells). Generated output: never edit it, re-run this.
@@ -45,7 +50,8 @@ DEFINITION_CLASS = 0x80801806
 # checks every class this gives against the class Bungie's manifest gives the same item hash).
 CLASS_FLAGS = {"hunter": range(2488, 2494), "titan": range(2510, 2516), "warlock": range(2517, 2523)}
 COLUMNS = ["index", "hash", "definition", "slot", "level", "tier", "equipment_row", "exclusive", "required_flags",
-           "class", "stats", "pattern", "base", "gear", "talent_grid", "requirements"]
+           "class", "stats", "pattern", "base", "gear", "talent_grid", "requirements",
+           "unique", "max_stack"]
 
 
 def tag_array(data, at):
@@ -77,7 +83,8 @@ def definition(data):
     """The columns of one item definition tag (as a dict, cells as strings)."""
     slot, level, tier = data[0x88], data[0x89], data[0x8a]
     row = {"slot": slot, "level": level, "tier": tier, "equipment_row": "", "exclusive": "", "required_flags": "",
-           "class": "", "stats": "", "pattern": "", "base": "", "gear": "", "talent_grid": "", "requirements": ""}
+           "class": "", "stats": "", "pattern": "", "base": "", "gear": "", "talent_grid": "", "requirements": "",
+           "unique": data[0x8b], "max_stack": struct.unpack_from("<i", data, 0x84)[0]}
     equip = relative(data, 0x18)
     if equip is not None:
         row["equipment_row"] = struct.unpack_from("<b", data, equip + 0x18)[0]

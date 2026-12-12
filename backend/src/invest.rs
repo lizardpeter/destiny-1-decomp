@@ -913,6 +913,22 @@ pub fn profile_baseline() -> FamilyUpdate {
     let mut profile: Vec<Option<Value>> = vec![Some(Int(account_id())), Some(character_list()), None, active.as_ref().map(|c| Int(c.id))];
     profile.resize(15, None);
     profile[5] = stored_state(crate::account::with(|a| a.client_state.clone()), TYPE_ACCOUNT_CLIENT_STATE);
+    // member 6 (+0x4C0, 0x80800FE6): the account's inventory list (inventory.rs): the vault's
+    // items and the account-wide currencies (Glimmer, Silver, Legendary Marks)
+    // (an account-bucket item kept on a character goes here too; a vault item of a character
+    // bucket, gear, has no traced vault section and is not served)
+    let (entries, errors) = crate::account::with(|a| {
+        for it in &a.vault {
+            if crate::gear::by_hash(it.hash).and_then(|r| crate::inventory::bucket(r.bucket)).is_some_and(|b| b.list != crate::inventory::List::Account) {
+                tracing::warn!("account inventory: vault item {} ({}) not served: its vault section is not traced", it.id, it.hash);
+            }
+        }
+        crate::inventory::entries(a.vault.iter().chain(a.characters.iter().flat_map(|c| c.items.iter())), crate::inventory::List::Account)
+    });
+    for e in errors {
+        tracing::warn!("account inventory: {e}");
+    }
+    profile[6] = Some(crate::inventory::list_value(&entries));
     // member 9 (+0x304C, 0x80804745): 127 x 0x8080176B, the account-scope progression records
     // (scope 0) at their definition's account slot (+0x30)
     let defs = crate::progression::definitions();
@@ -1288,9 +1304,12 @@ mod tests {
         let active = profile.objects.iter().find(|o| o.ty == TYPE_ACTIVE_CHARACTER).expect("active character");
         let Value::Struct(w) = &active.value else { panic!() };
         let Some(Value::Struct(c)) = &w[0] else { panic!() };
-        // equipment entry 0 is the subclass slot; the inventory holds the one item
+        // equipment entry 0 is the subclass slot; the inventory holds the one item, at the
+        // first entry of the subclass bucket's section (6: entries 40..43), the rest free
         assert!(show(c[5].as_ref().unwrap()).starts_with(&format!("[{}, 0,", crate::account::FIRST_ITEM_ID)), "{}", show(c[5].as_ref().unwrap()));
-        assert!(show(c[3].as_ref().unwrap()).starts_with(&format!("{{1, [{{713, {}}}", crate::account::FIRST_ITEM_ID)), "{}", show(c[3].as_ref().unwrap()));
+        let inv = show(c[3].as_ref().unwrap());
+        let free = "{-1}, ".repeat(40);
+        assert!(inv.starts_with(&format!("{{1, [{free}{{713, {}, 1}}, {{-1}}", crate::account::FIRST_ITEM_ID)), "{inv}");
         assert!(show(c[8].as_ref().unwrap()).starts_with("{1, [{0, 0, 0, 117}"), "{}", show(c[8].as_ref().unwrap()));
         assert!(show(c[17].as_ref().unwrap()).starts_with("{1, 0,"), "{}", show(c[17].as_ref().unwrap()));
         let items: Vec<&Object> = profile.objects.iter().filter(|o| o.ty == crate::gear::TYPE_ITEM).collect();

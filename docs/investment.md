@@ -416,7 +416,9 @@ in packages `0131` and `0132`) hold:
 | offset | what | read by |
 |---|---|---|
 | `+0x78` | u32 item hash (the map row's) | |
-| `+0x88`, `+0x89`, `+0x8a` | u8 item slot code, required level, tier | can-equip check `00269a50` (slot) |
+| `+0x84` | i32 the most units one stack holds (Bungie's `maxStackSize` for all 577 items that stack more than one) | |
+| `+0x88`, `+0x89`, `+0x8a` | u8 item slot code (also the inventory bucket, "Inventory lists" below), required level, tier | can-equip check `00269a50` (slot); every inventory list walk (bucket) |
+| `+0x8b` | u8: 1 when every unit is an instance of its own, 0 when units stack (Bungie's `instanced` for 8,542 of 8,609 items) | stack counter `0026be90`, remover `01017320` |
 | `+0x18` (relative) | equip block: `+0x00` list of requirement lists (unlock expressions, 8-byte instructions `{i8 opcode, i32 operand at +4}`; all must hold), `+0x14` i32 exclusive group (exotics share one), `+0x18` i8 equipment slot row | `00269a50` |
 | `+0x50` (relative) | stats: list of `{u8 stat, 3 bytes, i32 value}` | item stat value `0026fa00` |
 | `+0x58` (relative) | i16 talent grid: a row of the talent grid list (`talent_grids.tsv`) | an instance carries it at instance data `+0x20` (`00283da0`) |
@@ -440,6 +442,55 @@ This replaced `backend/data/items.json`, written by a tool that is in neither re
 definition, slot, level, tier, stats, pattern, base gear and gear parts for every item, except where the old
 file left values out: it dropped 610 all-zero stat lists, and it gave a slot to 1,522 items that cannot be
 equipped while leaving it off 229 that can (187 of them emblems).
+
+## Inventory lists
+
+What a character or the account has is a list of entries `0x808016E0 {i16 item index, i64 instance id, i32
+quantity, i32, u32 flags}`. There are two lists: the character's (active character member 3 at `+0x30`,
+`0x80800F9F {i32, 340 entries}`) and the account's (profile member 6 at `+0x4C0`, `0x80800FE6 {i32, 326
+entries}`). An entry with index -1 is free: the list iterator `01017460` skips them (`01017450`) and the
+free-entry counter (`0026c5..`) counts them. Every entry is sent; the client walks all of them, not the first
+member's count (the world loader `0x554B90` loads the gear of each entry with an instance id).
+
+The lists are cut into fixed sections, one per **inventory bucket**. The bucket table is root `+0x108` (tag
+`80a5ffb6`, definitions manager slot `+0x98` → `0025d480`): at `+0x84` the count (39), at `+0x88` rows of 0x14
+bytes `{u8 bucket code, i32 first entry @+4, i32 entries @+8, i32 @+0xc, u8 list @+0x10 (0 the character's, 1
+the account's), u8 @+0x11, u8 @+0x12}`. An item's bucket is its definition's `+0x88`. The client looks for an
+item only inside its bucket's section: the stack counter `0026be90` (does the profile hold at least N of an
+item) sums the quantity of the section's entries with the item's index, or, for an item whose units are
+instances (`+0x8b`), matches the instance id; the entry finder (`0026c3..`) and the remover (`0026d120` →
+`01017320`, which takes units from the section's last entries first) walk the same range. Some sections:
+
+| bucket | what (Bungie's names for its items) | list | entries |
+|---|---|---|---|
+| 5 | materials | character | 0–19 |
+| 1 | consumables | character | 20–39 |
+| 6 | subclasses | character | 40–42 |
+| 7–11 | helmet, gauntlets, chest, legs, class item | character | 10 each from 43 |
+| 2, 3, 4 | primary, special, heavy weapons | character | 10 each from 93 |
+| 32, 33 | Vanguard Marks, Crucible Marks | character | 278, 279 |
+| 22, 23, 24 | (no items name these: the vault's sections, by their size) | account | 20–127, 128–199, 200–307 |
+| 31, 34, 35 | Glimmer, Silver, Legendary Marks | account | 308, 309, 310 |
+
+So currencies and materials are entries like any other item, whose units stack in the quantity, at most the
+definition's `+0x84` per entry, with no instance id and no item object. The entry's last i32 is a flags word:
+the remover ORs together the flags of the entries it empties, and the transfer status (`0026f2..`) carries its
+bit 0 through; what the bits mean is not traced. The middle i32 has no reader found yet.
+
+`backend/src/inventory.rs` reads the bucket table and lays out both lists: each item at the first free entry of
+its bucket's section (a stack over several entries when it holds more than one entry's most), the account's list
+from the account's stored items (`vault`: the vault's and the account-wide currencies). A completion pays 250
+Glimmer (a **placeholder**) into it. An item that finds its section full is not sent (and a drop into a full
+section is not made): the postmaster's place is not traced. Items in the vault go in by their own bucket, which
+for gear is a character bucket: which vault section a vault item takes (22–24) is not traced, so the vault is
+not served yet.
+
+Seen in the game (headless, a copy of Dattowatto's account with 12,345 Glimmer stored for the account and 40
+Vanguard Marks on each character; `D1_TRACE_LEVEL` asks the client's own stack counter): in orbit the client
+counts 12,345 Glimmer and 40 Vanguard Marks. Patrol 93 with `D1B_COMPLETE_AFTER=60` paid 250 Glimmer; the next
+start counted 12,595, and after that run's completion and push the client counted 12,845 while in the world.
+The equipment resolves from the sections: the client's own totals over it are Light 400 and Intellect, Discipline
+and Strength 213 / 314 / 198, as before and as on Bungie.net.
 
 ## Talent grids
 

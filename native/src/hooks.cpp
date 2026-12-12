@@ -2410,6 +2410,32 @@ static void trace_level_once() {
     }
 }
 
+// D1_TRACE_LEVEL=1 (research): the client's own stack counts, logged whenever one changes
+// (0026be90: does the profile hold at least {i16 item index, i64 instance @+8, i32 quantity
+// @+0x10} in the item's bucket section; bucket -1: the definition's), found by halving:
+// Glimmer, Vanguard Marks, Silver, Legendary Marks. Checked every 5 s once a character exists.
+static void trace_stack_counts(uint64_t b, void** profile) {
+    static auto next = std::chrono::steady_clock::time_point{};
+    const auto now = std::chrono::steady_clock::now();
+    if (now < next) return;
+    next = now + std::chrono::seconds(5);
+    static int64_t last[4] = {-1, -1, -1, -1};
+    const int16_t indices[4] = {869, 870, 873, 4548};
+    for (int k = 0; k < 4; ++k) {
+        int64_t lo = 0, hi = int64_t(1) << 31;
+        while (hi - lo > 1) {
+            const int64_t mid = (lo + hi) / 2;
+            struct { int16_t index; int16_t pad[3]; uint64_t instance; int32_t quantity; int32_t pad2; } want{indices[k], {}, 0, int32_t(mid), 0};
+            const bool has = reinterpret_cast<D1_SYSV char (*)(void*, void*, int)>(b + 0x26BE90)(profile, &want, -1);
+            (has ? lo : hi) = mid;
+        }
+        if (lo != last[k]) {
+            last[k] = lo;
+            log("level: the client counts %lld of item %d", (long long)lo, indices[k]);
+        }
+    }
+}
+
 // D1_TRACE_LEVEL=1 (research): the level and Light of the active character (the server's
 // member 17; 0x265C50 rewrites them at +0x7364 / +0x7368 of the object its vtable +0x90 returns
 // when something changes), logged whenever they change. The character is the investment profile's (0x5753C0(4)).
@@ -2427,6 +2453,7 @@ static void trace_character_numbers() {
         last_level = level, last_light = light;
         log("level: the active character's level %d, Light %d (as stored: the server's, or the client's after a change)", level, light);
     }
+    trace_stack_counts(b, profile);
     // once, in orbit: the Light the client itself totals over the equipment, the way 0x265C50
     // does it (equipment_stat_total 0x2661E0 with the Light stat 0x282280); item_stat_hook
     // logs each item's share

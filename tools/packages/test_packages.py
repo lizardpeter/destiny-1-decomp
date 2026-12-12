@@ -255,7 +255,8 @@ def items():
     Bungie's manifest (every class it derives must be the class Bungie gives the same hash)."""
     blob = bytearray(0x200)
     struct.pack_into("<I", blob, 0x78, 0xDEADBEEF)
-    blob[0x88:0x8b] = bytes([9, 20, 4])
+    blob[0x88:0x8c] = bytes([9, 20, 4, 1])
+    struct.pack_into("<i", blob, 0x84, 25000)
     struct.pack_into("<q", blob, 0x18, 0xE0)                     # equip block at 0xf8
     struct.pack_into("<qq", blob, 0xF8, 1, 0x20)                  # one requirement list at 0x130
     struct.pack_into("<ib", blob, 0xF8 + 0x14, 7, 3)              # exclusive 7, equipment row 3
@@ -280,7 +281,7 @@ def items():
     assert rows == [{"index": 0, "hash": 0xDEADBEEF, "definition": "80a62da1", "slot": 9, "level": 20, "tier": 4,
                      "equipment_row": 3, "exclusive": 7, "required_flags": "2518,99", "class": "warlock",
                      "stats": "1:-5,12:40", "pattern": 39, "base": 1229, "gear": "5:4066", "talent_grid": 1249,
-                     "requirements": "1:2518,-2:99"}], rows
+                     "requirements": "1:2518,-2:99", "unique": 1, "max_stack": 25000}], rows
     for bad in (lambda h: (0x80801807, bytes(blob)), lambda h: (item_table.DEFINITION_CLASS, bytes(0x200))):
         try:
             item_table.table(bytes(imap), bad)

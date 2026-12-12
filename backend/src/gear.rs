@@ -47,6 +47,13 @@ pub struct Item {
     pub requirements: Vec<Vec<crate::progression::UnlockOp>>,
     /// the item's talent grid: a row of `grids()` (the i16 behind definition +0x58)
     pub talent_grid: Option<i64>,
+    /// the inventory bucket code (definition +0x88), equippable or not: which section of an
+    /// inventory list the item goes in (inventory::buckets)
+    pub bucket: u8,
+    /// every unit is an instance of its own (definition +0x8b); otherwise units stack
+    pub unique: bool,
+    /// the most units one stack holds (definition +0x84)
+    pub max_stack: i32,
 }
 
 /// A talent grid node: its steps, the roll byte it reads (the i8 behind node +0x28, when the
@@ -558,6 +565,9 @@ fn parse_items(table: &str, manifest: &str) -> Vec<Item> {
                     }).collect()
                 }).collect(),
                 talent_grid: r.get("talent_grid").and_then(|g| opt(g)).filter(|&g| g >= 0),
+                bucket: r["slot"].parse().expect("slot"),
+                unique: r["unique"] == "1",
+                max_stack: r["max_stack"].parse().expect("max_stack"),
             }
         })
         .collect()
@@ -724,6 +734,8 @@ pub fn item_values(character: i64, items: &[crate::account::Item]) -> Vec<(i64, 
     items
         .iter()
         .filter_map(|inst| by_hash(inst.hash).map(|row| (inst, row)))
+        // a stack has no instance and no item object (inventory.rs)
+        .filter(|(_, row)| row.unique)
         .map(|(inst, row)| {
             let mut m = vec![None; 8];
             m[0] = Some(Int(inst.id));
@@ -833,21 +845,18 @@ pub fn equipment_value(items: &[crate::account::Item]) -> Value {
     Array(ids.into_iter().map(|i| Some(Int(i))).collect())
 }
 
-/// The active character's inventory (0x80801714 member 3 at +0x30, 0x80800F9F): {i32 count,
-/// 340 x 0x808016E0 {i16 item index, i64 instance id, i32, i32, i32}}. This is the list the
-/// game treats as "items the character has": the world tag loader's character-instance
-/// filler (0x576410 -> 0x554B90) walks it from +0x38 and loads each item's gear
-/// (0x5551A0 with the definition's +0x58 index), checking equipped ones against the
-/// equipment (0x269750). Without it the in-world weapons, the ship and the item slots have
-/// nothing loaded. The three i32 are not known yet and are left out.
+/// The active character's inventory (0x80801714 member 3 at +0x30, 0x80800F9F; inventory.rs).
+/// This is the list the game treats as "items the character has": the world tag loader's
+/// character-instance filler (0x576410 -> 0x554B90) walks all 340 entries and, for each with an
+/// instance id, loads the item's gear (0x5551A0 with the definition's +0x58 index), checking
+/// equipped ones against the equipment (0x269750). Without it the in-world weapons, the ship
+/// and the item slots have nothing loaded.
 pub fn inventory_value(items: &[crate::account::Item]) -> Value {
-    use Value::*;
-    let entries: Vec<Option<Value>> = items
-        .iter()
-        .filter_map(|inst| by_hash(inst.hash).map(|row| Some(Struct(vec![Some(Int(row.index)), Some(Int(inst.id))]))))
-        .take(340)
-        .collect();
-    Struct(vec![Some(Int(entries.len() as i64)), Some(Array(entries))])
+    let (entries, errors) = crate::inventory::entries(items, crate::inventory::List::Character);
+    for e in errors {
+        tracing::warn!("character inventory: {e}");
+    }
+    crate::inventory::list_value(&entries)
 }
 
 

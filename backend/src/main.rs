@@ -15,6 +15,7 @@ mod gear;
 mod drops;
 mod grid_init;
 mod grid_slots;
+mod inventory;
 mod invest;
 mod item_stats;
 mod npwebapi;
