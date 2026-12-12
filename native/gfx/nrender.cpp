@@ -1493,6 +1493,10 @@ struct Renderer {
     VkCommandBuffer secondary(uint32_t worker);
     void end_pass();
     void attachment_barrier();
+    // A barrier scoped to the renderer's own operation (its copies, its query results): only the
+    // stages and accesses that operation uses, so it never orders the engine's rendering for it.
+    void scoped_barrier(VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access, VkPipelineStageFlags2 dst_stage, VkAccessFlags2 dst_access);
+    void predicate_barrier();
     std::atomic<uint64_t> syncs{0};  // (statistics: the engine's sync points recorded as barriers)
     bool target_current(uint64_t base);
     uint32_t first_missing_mip(const fmt::TSharp& ts, const fmt::FormatInfo& fi, const tiling::Surface& sf, bool is3d, const uint8_t* source=nullptr);
@@ -1710,6 +1714,9 @@ bool Renderer::init(const Options& o) {
             VkClearColorValue zero{};
             VkImageSubresourceRange r{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, VK_REMAINING_ARRAY_LAYERS};
             vkCmdClearColorImage(rc().cmd, dummy[k][kind]->image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &r);
+            // (the new image's clear before its first use)
+            scoped_barrier(VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                           VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
             VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
             vci.image = dummy[k][kind]->image;
             vci.viewType = view_type(dim);
@@ -1900,7 +1907,6 @@ void Renderer::begin_record() {
     rc().snaps.clear(), rc().snap_key = 0, rc().fresh.clear(), rc().pass_live.clear(), rc().pass_written.clear();
     rc().snap_views.clear();
     rc().pending_uploads.clear();
-    barrier();  // earlier submissions' writes before anything here
 }
 
 void Renderer::submit(const VkSemaphoreSubmitInfo* wait, const VkSemaphoreSubmitInfo* signal) {
@@ -2611,13 +2617,17 @@ void Renderer::barrier() {
 }
 
 // Native image upload dependencies are batched by image. A steady-state
-// preparation pass with no uploads emits no extra GPU barrier. Keep the
-// broader pass/submission barriers until the remaining shader and readback
-// hazards have been reconstructed.
+// preparation pass with no uploads emits no extra GPU barrier.
 void Renderer::before_upload(Image* img) {
     auto& pending = rc().pending_uploads;
     if (std::find(pending.begin(), pending.end(), img) != pending.end())
         flush_uploads(); // same image written again: order the two transfers
+    // (a batch's first upload: earlier reads and writes of the images it rewrites, CPU-written
+    // textures among them, finish before the copies)
+    if (pending.empty())
+        scoped_barrier(VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                       VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                       VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
     pending.push_back(img);
 }
 
@@ -2743,6 +2753,9 @@ Image* Renderer::make_color_target(const uint32_t* c, uint64_t base, VkFormat f,
             VkImageSubresourceRange r{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
             before_upload(n.get());
             vkCmdClearColorImage(rc().cmd, n->image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &r);
+            // (the new image's clear before its first use)
+            scoped_barrier(VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                           VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
         }
         n->base = base, n->swap = swap;
         img = n.get();
@@ -2823,6 +2836,9 @@ Image* Renderer::depth_target(const uint32_t* d, bool bind) {
             VkImageSubresourceRange r{VkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT | (sfmt ? VK_IMAGE_ASPECT_STENCIL_BIT : 0)), 0, 1, 0, 1};
             before_upload(n.get());
             vkCmdClearDepthStencilImage(rc().cmd, n->image, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &r);
+            // (the new image's clear before its first use)
+            scoped_barrier(VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                           VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
         }
         n->base = base;
         img = n.get();
@@ -4512,6 +4528,24 @@ void Renderer::end_pass() {
     rc().in_pass = false, rc().pass_secondary = false;
     attachment_barrier();
 }
+void Renderer::scoped_barrier(VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access, VkPipelineStageFlags2 dst_stage, VkAccessFlags2 dst_access) {
+    VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    mb.srcStageMask = src_stage, mb.srcAccessMask = src_access;
+    mb.dstStageMask = dst_stage, mb.dstAccessMask = dst_access;
+    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    di.memoryBarrierCount = 1;
+    di.pMemoryBarriers = &mb;
+    vkCmdPipelineBarrier2(rc().cmd, &di);
+}
+// The predicate system's own buffers: query copies (transfer), the reduction (compute) and the
+// conditional-rendering reads of the slots.
+void Renderer::predicate_barrier() {
+    constexpr VkPipelineStageFlags2 stages = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
+                                             VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT;
+    scoped_barrier(stages, VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, stages,
+                   VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
+                       VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT);
+}
 // Between render-pass instances: their attachment writes and load/store operations in order, and
 // visible to the renderer's own copies that follow (snapshots, target copies). Reads by shaders wait
 // for the engine's own sync calls (Draw::Sync: barrier()).
@@ -4765,7 +4799,9 @@ bool Renderer::feedback_snapshots(const Draw* const* run, size_t n, Image* const
                     log("native renderer: snapshot %ux%u fmt %d of %s, run of %zu from ps %#llx, writes %#x", img->w, img->h, int(img->format),
                         img == depth ? "the depth target" : "a color target", n, (unsigned long long)run[0]->ps, w);
         }
-        barrier();
+        // (the snapshots' copies before the draws that sample them)
+        scoped_barrier(VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                       VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     }
     rc().snaps = std::move(snaps);
     rc().snap_key = key;
@@ -4879,7 +4915,10 @@ void Renderer::copy_target(const Draw& dr) {
     h = std::min({h, src->h - std::min(sy, src->h), dst->h - std::min(dy, dst->h)});
     if (!w || !h) return;
     if (rc().in_pass) end_pass();
-    barrier();
+    // (earlier writes of either image, and earlier reads of the destination, before the copy)
+    scoped_barrier(VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                   VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                   VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
     const VkFormatFeatureFlags fs = format_props(src->format).optimalTilingFeatures, fd = format_props(dst->format).optimalTilingFeatures;
     if ((fs & VK_FORMAT_FEATURE_BLIT_SRC_BIT) && (fd & VK_FORMAT_FEATURE_BLIT_DST_BIT) &&
         is_int_format(src->format) == is_int_format(dst->format)) {
@@ -4898,7 +4937,9 @@ void Renderer::copy_target(const Draw& dr) {
         if (told++ < 8) log("native renderer: target copy from format %d to %d not supported by the device", int(src->format), int(dst->format));
         return;
     }
-    barrier();
+    // (the copy's writes before whatever reads or writes the destination next)
+    scoped_barrier(VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                   VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
     mark_target_write(dst, 3);
     ++target_copies;
     rc().snaps.clear(), rc().snap_key = 0;  // (the copy changes a target the pass may have snapshotted)
@@ -7072,7 +7113,7 @@ bool Renderer::init_pred_reduce() {
 bool Renderer::write_predicate(uint32_t slot, uint32_t first, uint32_t end, bool prepared) {
     Sub& sb = subs[rc().cur];
     if (first > end || end > sb.q_used) return false;
-    if (!prepared) barrier(); // any prior conditional read must finish before slot reuse
+    if (!prepared) predicate_barrier(); // any prior conditional read must finish before slot reuse
     if (first == end) {
         vkCmdFillBuffer(rc().cmd, pred_buf.buf, uint64_t(slot) * 4, 4, 0);
     } else {
@@ -7082,7 +7123,7 @@ bool Renderer::write_predicate(uint32_t slot, uint32_t first, uint32_t end, bool
         if (!prepared) {
             vkCmdCopyQueryPoolResults(rc().cmd, sb.qpool, first, end - first,
                 pred_scratch.buf, 0, 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
-            barrier();
+            predicate_barrier();
         }
         const uint32_t constants[3] = {end - first, slot, prepared ? first : 0};
         vkCmdBindPipeline(rc().cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pred_reduce);
@@ -7091,7 +7132,7 @@ bool Renderer::write_predicate(uint32_t slot, uint32_t first, uint32_t end, bool
         vkCmdPushConstants(rc().cmd, pred_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof constants, constants);
         vkCmdDispatch(rc().cmd, 1, 1, 1);
     }
-    if (!prepared) barrier();
+    if (!prepared) predicate_barrier();
     return true;
 }
 
@@ -7167,18 +7208,18 @@ void Renderer::store_query_predicates() {
     const bool batch = !rc().lr && pred_slots.size() + jobs.size() <= kPredSlots &&
         (!has_counts || (sb.qpool && init_pred_reduce()));
     if (batch) {
-        barrier();
+        predicate_barrier();
         if (has_counts) {
             vkCmdCopyQueryPoolResults(rc().cmd, sb.qpool, 0, sb.q_used, pred_scratch.buf,
                 0, 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
-            barrier();
+            predicate_barrier();
         }
     }
     for (const auto& j : jobs) {
         const uint32_t slot = pred_slot(j.base, j.mapping);
         if (!write_predicate(slot, j.first, j.end, batch)) pred_slots[j.base].mapping = 0;
     }
-    if (batch) barrier();
+    if (batch) predicate_barrier();
 }
 
 // When the submission is done: every dump's counter into guest memory (DB 0 carries the count,
@@ -7401,7 +7442,8 @@ void Renderer::present(uint64_t addr) {
             c.srcSubresource = c.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             c.extent = {src->w, src->h, 1};
             vkCmdCopyImage(rc().cmd, src->image, VK_IMAGE_LAYOUT_GENERAL, sc.raw->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
-            barrier();
+            scoped_barrier(VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                           VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
             from = sc.raw.get();
         }
     }

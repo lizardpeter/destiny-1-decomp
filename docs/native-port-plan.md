@@ -80,6 +80,23 @@ Rate at `c0b61f0` (Linux, lavapipe): 1 stall in 9 launches of the committed buil
 8 in a row reached the character screen. Launches with extra work on the render thread stalled more
 often. The next stall gets the engine's in-flight read counter (`01ac4f34`). If it is above 0, a read
 never completed in the native file queue; if 0, the engine lost a completion it was given.
+The next stall (with a build that scopes the renderer's own barriers; same signature) showed:
+- **Counters:** `01ac4f34` = 0. The streaming module's own in-flight count (`0254c538`) is 87, and
+  its read ring (head `0254612c`, count `02546130` = 91 of 640) holds 22,362,544 bytes. That is over
+  its 20 MB gate (`0254edb4` < 0x1400000 in `000cff90` state 0x10), so it schedules nothing more. The
+  ring's sizes add up exactly to that counter: no drift.
+- **The stuck reads:** the head slot (556) and 86 others are issued (status 1) with engine I/O
+  request ids 0x2f8…0x3fd, and their callback (`000d3470`) never ran. All are for one file object
+  (`0180c00e`, `ps4_ui_bootflow_unp4_0.pkg`).
+- **Their request records** (pool at `01a23928`, stride 0xb8) all read: state `+0x5c` = 5, kind
+  `+0` = 1, `+0x68` = 0 (not in flight), result `+0x94` = -1.
+- **The I/O scheduler:** its queues are empty (heads `01a2393a`, `01a23938` = 0xffff, per-priority
+  counts 0), and the `FILE ASYNC IO` thread waits on its event in `00080960`.
+- **Why nothing issues them:** `0007d370` only issues a state-5 request of kind 2 (`0007ee40`) or 3
+  (`0007eca0`). A watchpoint on a healthy launch shows the allocator (`0007f970`) writes kind 1
+  with state 5, so kind-1 reads take another path, from `0007c450` / `0007cf20`.
+The lost reads are kind-1 requests left out of every scheduler queue. Next: trace how a kind-1
+read is issued, and where it can be dropped.
 
 On the owner's machine, when there's time to test: run with `$env:D1_NATIVE_FRAME_TRACE=1` and
 `$env:D1_NG_GPU_TIMING=1` for GPU timing and a frame trace.
