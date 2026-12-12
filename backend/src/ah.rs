@@ -658,6 +658,9 @@ pub struct Host {
     rows: Option<crate::sensor::RowTable>,
     /// The joining client's 8-byte machine id (join request identity).
     machine: Option<Value>,
+    /// When the lifetime went active, and whether the activity has completed.
+    live_since: Option<std::time::Instant>,
+    completed: bool,
 }
 
 impl Default for Host {
@@ -673,6 +676,8 @@ impl Default for Host {
             push: None,
             rows: None,
             machine: None,
+            live_since: None,
+            completed: false,
         }
     }
 }
@@ -711,10 +716,36 @@ impl Host {
 
     /// The sensor rows' frame due now, if any (called every sensor::TICK).
     pub fn sensor_tick(&mut self) -> Vec<(u32, Vec<u8>)> {
+        if let (Some(since), Some(after)) = (self.live_since, complete_after()) {
+            if !self.completed && self.kind != INSTANCE_PUBLIC && since.elapsed() >= after {
+                info!("activity host: D1B_COMPLETE_AFTER: completing {:.0} s after going active (research)", after.as_secs_f32());
+                self.complete();
+            }
+        }
         match self.rows.as_mut().and_then(|t| t.tick(std::time::Instant::now())) {
             Some(f) => vec![(crate::sensor::HOST_SENSOR_AUTH_UPDATE, f)],
             None => Vec::new(),
         }
+    }
+
+    /// The activity completed: the lifetime goes to results and the player is paid. This is
+    /// where the scripts' completion will land. Not yet sent: the live host's message 18 with
+    /// incidents 965/3235/2937/2009/614 and the 0x80800595 body (docs/activity-host-sensors.md).
+    ///
+    /// Only the mission host completes: a patrol's player is in two instances, the private
+    /// mission host and the region's public one (`mission_host_of`), each with its own lifetime,
+    /// and the activity (and its rewards) is the private one's.
+    fn complete(&mut self) {
+        if self.completed || self.kind == INSTANCE_PUBLIC {
+            return;
+        }
+        self.completed = true;
+        if let Some(t) = self.rows.as_mut() {
+            t.set_lifetime(crate::sensor::lifetime::RESULTS);
+        }
+        let Some((activity, _)) = self.activity else { return };
+        let granted = crate::rewards::activity_event(crate::rewards::ActivityEvent::Completed { activity });
+        info!("activity host: activity {activity} completed; rewards {}", if granted.is_some() { "granted" } else { "none" });
     }
 
     /// The row table for the activity's start: every row its world declares at the start slice
@@ -950,7 +981,9 @@ impl Host {
                 if let Some(t) = self.rows.as_mut() {
                     if t.on_sense(m.data) {
                         // stand-in for the scripts' all_players_are_ready(): go live
-                        t.set_lifetime(crate::sensor::lifetime::ACTIVE);
+                        if t.set_lifetime(crate::sensor::lifetime::ACTIVE) {
+                            self.live_since.get_or_insert_with(std::time::Instant::now);
+                        }
                     }
                 }
                 Vec::new()
@@ -1244,3 +1277,13 @@ mod instance_tests {
     }
 }
 
+/// D1B_COMPLETE_AFTER=<seconds> (research, off by default): complete the activity that long after
+/// its lifetime goes active, through the same path the scripts' completion will take. For testing
+/// rewards before the scripts run.
+fn complete_after() -> Option<std::time::Duration> {
+    static AFTER: std::sync::OnceLock<Option<std::time::Duration>> = std::sync::OnceLock::new();
+    *AFTER.get_or_init(|| {
+        let v = std::env::var("D1B_COMPLETE_AFTER").ok()?.trim().parse::<f64>().ok()?;
+        (v >= 0.0).then(|| std::time::Duration::from_secs_f64(v))
+    })
+}

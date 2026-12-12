@@ -258,6 +258,14 @@ the native spawn stand-ins (task 9, the fireteam publish) off.
   after its first one (D1 Reimagined's readiness rule; the live host copied the player bundle's
   sense into its auth about 0.6 s after the first senses).
 - World generation (+0x1D) is sent as 0; it is taken.
+- Completion: `Host::complete` in ah.rs sets the lifetime to results (6) and calls
+  `rewards::activity_event(Completed { activity })`, on the mission host only (a patrol's player
+  is also in the region's public instance, whose host has a lifetime of its own; completing both
+  paid twice). Nothing calls it yet but the research switch `D1B_COMPLETE_AFTER=<seconds>` (from
+  the lifetime going active); the scripts will. The live completion message 18 is not sent yet.
+- Kills: no source yet. No kill incident is known from the client (D1 Reimagined's captures);
+  combatant deaths should come back as squad alive counts in the client's senses (message 6),
+  which are not decoded. `rewards::activity_event(Kill { combatant })` goes there once found.
 - Types the schema lacked: 24 child types referenced by known layouts were missing from
   `backend/data/investment_schema.json` (among them `0x80804D0F`, inside the cinematic). They are
   decoded from the descriptors in eboot.bin (meta `0x8080_0050 0x8080_010A`, tag at +0x10, size
