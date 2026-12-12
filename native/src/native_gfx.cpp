@@ -2834,6 +2834,13 @@ void native_device_execute_submit(NativeSubmission* batch) {
     for (nd::List* l : lists) nd::free_list(l);
 }
 
+// The video-out registration's display buffers: the targets the engine renders its frames into and
+// flips (their images are made at their first binding; nrender.cpp color_target).
+void native_gfx_display_buffers(int start, void* const* addrs, int n) {
+    uint64_t b[16] = {};
+    for (int i = 0; i < n && i < 16; ++i) b[i] = uint64_t(reinterpret_cast<uintptr_t>(addrs[i]));
+    ng::display_buffers(start, b, std::min(n, 16));
+}
 void native_gfx_flip(void* addr, uint32_t width, uint32_t height) {
     if (!nr::g_base || !ng::active()) return;
     if (nr::g_frame_executed) {

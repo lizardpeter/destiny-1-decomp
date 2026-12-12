@@ -210,6 +210,8 @@ void target_record_released(const uint32_t* record);
 void discard_recorded(uint32_t handle);
 void after_gpu(std::function<void()> fn);
 void flip(uint64_t addr, uint32_t width, uint32_t height, uint64_t frame, bool dump);
+// The display buffers sceVideoOutRegisterBuffers declared (the targets a flip shows).
+void display_buffers(int start, const uint64_t* bases, int n);
 void print_stats();
 void describe_owner(uint64_t addr, char* out, size_t n);
 void request_passlog(uint32_t frames);

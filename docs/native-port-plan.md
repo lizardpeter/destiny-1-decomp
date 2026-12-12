@@ -227,6 +227,14 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    T# its record's fill made, none by surface; 7,481 draws per frame at the call (5,756 sampling
    targets); frames the same. A released record's T# (B0016) now reads that record's own image,
    which nothing rendered. `target_for` remains only where a T#-only record is filled.
+   Bindings now go by record too. A record's fill files its image under the register words it made
+   (record `+0x88` colour, `+0x54` depth, leaving out the view word). The engine binds a target by
+   passing those words on, so `color_target` / `depth_target` take the record's image directly and
+   no longer make images at a draw. The only other targets the engine binds are the video-out display
+   buffers (`sceVideoOutRegisterBuffers`): each gets its image at its first binding, and present and
+   the frame dumps show the display buffer the flip names. Any other binding is logged as a blocker
+   and not rendered. Earth patrol (lavapipe, 45 minutes from launch): 0 blockers, about 4,400 record
+   bindings and 40 display-buffer bindings per stats interval, frames correct.
    Deletes: `target_for` (target selection by surface), "current target at an address", rebind
    counters, the never-rendered image rule and base-target aliasing counts.
    Steps 2 and 3 land together: aliased placement needs the barriers at the engine's own points,
