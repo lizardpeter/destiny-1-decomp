@@ -371,7 +371,11 @@ init, above). Ours, a placeholder: one drop per completion, picked with equal we
 Legendary weapons and armour the character's class can use with a source within 2 levels of the activity's. A
 slot that already holds 10 items (the equipped one included) gets no drop: it would go to the postmaster, whose
 location value is not traced. Currencies and materials are not dropped: the backend keeps none, and where the
-profile carries them is not traced. `D1B_TEST_XP=<amount>` (research) grants that much combat
+profile carries them is not traced. Seen in the game (headless, a copy of Dattowatto's account with a drop made
+for the highest-level activity, row 651, level 42, equipped as the primary weapon): the client computed the
+dropped weapon's attack (item row 5176, level 41, quality 16) as 225, the value the backend's own computation
+(`item_stats::stat`) gives, and the character's Light over the equipment went from 400 to 379. The drop was put
+in the account directly: no activity completes in the game yet. `D1B_TEST_XP=<amount>` (research) grants that much combat
 experience at every character state report and pushes the profile, to see the client take a level reached
 mid-session.
 
