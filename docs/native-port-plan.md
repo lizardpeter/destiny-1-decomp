@@ -97,6 +97,18 @@ The next stall (with a build that scopes the renderer's own barriers; same signa
   with state 5, so kind-1 reads take another path, from `0007c450` / `0007cf20`.
 The lost reads are kind-1 requests left out of every scheduler queue. Next: trace how a kind-1
 read is issued, and where it can be dropped.
+Traced on a healthy launch (breakpoints on the I/O thread's handlers, counted by request kind
+and state):
+- Kind 2 and 3 reads go through `0007d370` → `0007ee40` / `0007eca0` (via `0007c730` / `0007c600`).
+- Kind-1 state-5 requests only ever reach `0007e090`: 49,322 calls, from `0007cf20`. `0007cf20` sends
+  a request there only when its `+0x6c` counter is not 0; streaming code raises that counter
+  atomically through `000842f0` (callers `000ce9c0`, `000cf100`, `000d4e10`).
+- The stuck requests are kind 1 with `+0x6c` = 0. `0007cf20` sends those to `0007d370`, which has
+  nothing for kind 1, or to `0007ce00`, so they are never issued.
+Next: what kind 1 and `+0x6c` mean (`0007e090`'s branches and `000842f0`'s callers), and why these
+87 never got their counter raised.
+The renderer change that makes this stall reproducible (3 of 3 launches) is kept outside the repo
+for tracing. It is the scoped barriers taken back in `84c11de`.
 
 On the owner's machine, when there's time to test: run with `$env:D1_NATIVE_FRAME_TRACE=1` and
 `$env:D1_NG_GPU_TIMING=1` for GPU timing and a frame trace.
