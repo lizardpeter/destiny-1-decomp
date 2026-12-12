@@ -2300,3 +2300,25 @@ Guardian Rises (0x4098E0's latch; D1 Reimagined's 14 Oct note).
   the first trace on. With the Tower and the patrol also spawning from served rows, `spawn` leaves
   the default bypass list (P0013 stays as an off-by-default switch for activities the host does not
   serve yet). An existing d1-native.cfg keeps its own `bypass` line; delete `spawn` there by hand.
+
+## 2026-12-12: the prologue's revive plays and hands over to the highway
+
+`D1B_PHASE_START=1` (P0032): A Guardian Rises starts in 113, where Bungie's host started it.
+Run (imported account, `D1_LAUNCH_ACTIVITY=164`, no spawn stand-ins,
+`D1_RENDER_RESOLUTION=960x540`), host log:
+
+| time | event |
+|---|---|
+| +0 | lifetime 3; cinematic 992BB471/6/1 plays |
+| +4 s | client incident 2681 (cinematic started): an overhead shot of the car graveyard, letterboxed, "Skip" prompt |
+| +2 min | 891 (finished); /6/1 stops, /6/2 plays; 2681 |
+| +3 min | 891; teleport request (1) to 112 |
+| +3 min 10 s | the client's report: target 112; request finished (3) |
+| +3 min 17 s | the client is in 112; request dropped |
+| +3 min 21 s | 3403 (player trigger), 566 (player spawned); the unit set from then on |
+
+- At 1920x1080 the first run was killed for memory (the bench's 7 GB cgroup) as the client began
+  loading 112; at 960x540 it got through the hand-over and spawned, then was killed the same way a
+  few minutes later. Not a game crash.
+- Message 18 (client incidents) is decoded now; the in-world 3403 every second and 566 were in
+  every earlier run, unread.

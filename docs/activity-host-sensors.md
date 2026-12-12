@@ -270,6 +270,17 @@ the native spawn stand-ins (task 9, the fireteam publish) off.
   after its first one (D1 Reimagined's readiness rule; the live host copied the player bundle's
   sense into its auth about 0.6 s after the first senses).
 - World generation (+0x1D) is sent as 0; it is taken.
+- Client incidents (message 18): a 5-bit count, then per incident a 12-bit index, a list flag and
+  a 9-bit body length (D1 Reimagined's reading). The host logs them and acts on cinematic
+  finished/skipped (891/1726). In the world the client reports a player trigger (3403) about
+  every second while it stands in a trigger volume, and 566 when the player spawns.
+- The revive (research switch `D1B_PHASE_START=1`): the instance starts in the phase set (113);
+  at the player's readiness the host plays the set's cinematics in name order (992BB471/6/1, the
+  overhead shot of the car graveyard, then /6/2), each on the client's 891 for the one before.
+  The cinematic value: +0 the start stamp (frame stamp - 1 while playing, else 0), +4 a counter
+  advancing on every start and stop, +8 playing. Then the membership's group slice-set request
+  (region table +0x21C8, 0x80800BF9 {u3 state, {u8, i10 slice set, u32 hash}}) asks for 112:
+  state 1, 3 when the client's report shows 112 as its target, dropped when it is current.
 - Completion: `Host::complete` in ah.rs sets the lifetime to results (6) and calls
   `rewards::activity_event(Completed { activity })`, on the mission host only (a patrol's player
   is also in the region's public instance, whose host has a lifetime of its own; completing both
