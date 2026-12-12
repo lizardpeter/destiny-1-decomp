@@ -2259,6 +2259,29 @@ So the accept is not what is missing: a tag load never completes. The forced acc
 60 s on the screen the intro hook logs the stage, its mask and each UI globals package's load status.
 Where the load stops in the tag loader is not traced; the boot-flow hang in
 [native-port-plan.md](native-port-plan.md) (a stall at `bootflow:bootload`) may be the same kind.
+## 2026-12-12: both boot hangs are a job worker waiting on a GPU label that never completes
+
+The title-screen hang (above) and the stall at `bootflow:bootload` have one cause. Reproduced by booting
+repeatedly to the title screen (Dattowatto, `D1_AUTOPRESS=4`) with every core kept busy by spinning shell
+loops: 2 stalls in 26 boots (one on the title screen with UI globals package 1 at load status 0, one in
+`bootflow:bootload`); without the load, 0 in 8. In both, gdb's thread list shows the same thing:
+
+- guest job worker `job #2/4` loops in `device_submit_queued_enhanced`
+  (`enhanced/evil/shared/engine/source/engine/gfx/device_context.cpp`) on
+  `while (int32_t(*completed label - globals->prev_label) < 0) if (!0x000FB860()) sceKernelUsleep(300)`,
+  having taken the device's scheduler lock first when the device is threaded;
+- the native GPU queue thread (`d1::gpuq::cv`) is idle, with nothing queued, so nothing will ever write the
+  label the worker waits for;
+- every other guest thread is idle on its semaphore or event flag (the job workers, `FILE ASYNC IO`,
+  `ASYNC_0`) and the native file queue's workers have nothing to do.
+
+So the frame's flip list whose label `prev_label` names either never reached the native queue or reached it
+without its label write, and the game's own tag loads (the UI package) then wait behind the stuck worker.
+Load makes it more likely, so it is a race between closing that list (`cmdlist_end_enhanced` kind 1 sets
+`prev_label`) and the queue writing labels (`native_queue_submit`, `native/src/native_gfx.cpp`). Both files
+belong to the renderer work; this is recorded for it, not changed here. The 60 s title-screen diagnostic
+(`intro:` lines) now also logs the completed label and the ordering table's slot labels (`0x026E4840`).
+
 ## 2026-12-12: the Tower spawns once the host takes the client's sensed team
 
 The Tower (activity 0, `D1_BYPASS` with `activities`, without `spawn`) applied the backend's lifetime

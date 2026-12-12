@@ -2708,6 +2708,19 @@ static D1_SYSV void intro_update_hook(void* h) {
             log("intro: UI globals package %llu: bit %d, tag %08x, load status %d", (unsigned long long)i, e[0],
                 *reinterpret_cast<const uint32_t*>(e + 4), handle ? reinterpret_cast<const uint8_t*>(handle)[0x1B] : -1);
         }
+        // the GPU ordering labels (0x026E4840: label table, one u32 per order slot 8 bytes apart; +0x20
+        // the completed label): a submitter waits for the completed label to reach the one before the
+        // last flip list's (device_submit_queued_enhanced)
+        const uint64_t ord = b + 0x26E4840;
+        const auto* labels = *reinterpret_cast<const uint8_t* const*>(ord);
+        const auto* completed = *reinterpret_cast<const uint32_t* const*>(ord + 0x20);
+        std::string slots;
+        for (int i = 0; labels && i < 16; i++) {
+            char w[16];
+            std::snprintf(w, sizeof w, " %u", *reinterpret_cast<const uint32_t*>(labels + 8 * i));
+            slots += w;
+        }
+        log("intro: GPU ordering: completed label %u, slot labels%s", completed ? *completed : 0u, slots.c_str());
     }
     g_intro_update_orig(h);
 }
