@@ -76,6 +76,10 @@ request never arrives at all. `00347d10` starts its read through the streaming m
 `000cc2d0`…`000cdeb0` (`000cc750` posts its message 9, `000ccb60` cancels), which delivers
 completions through `00bb4690`. The lost completion is somewhere between that module and its
 file reads; that is the next place to trace.
+Rate at `c0b61f0` (Linux, lavapipe): 1 stall in 9 launches of the committed build, after which
+8 in a row reached the character screen. Launches with extra work on the render thread stalled more
+often. The next stall gets the engine's in-flight read counter (`01ac4f34`). If it is above 0, a read
+never completed in the native file queue; if 0, the engine lost a completion it was given.
 
 On the owner's machine, when there's time to test: run with `$env:D1_NATIVE_FRAME_TRACE=1` and
 `$env:D1_NG_GPU_TIMING=1` for GPU timing and a frame trace.
