@@ -2341,3 +2341,20 @@ clients (after merging a slice set's lookup groups and leaving out heads with ne
 0x80D56C7D/0x80D5E69A/0x80D4CC13/0x80D4C723, declare no clients. So the earlier note that three
 global bundles were missing for 113 was wrong (they are empty), and missing rows do not explain the
 Moon mission's stalled region 8. The backend reads the generated table.
+
+## 2026-12-12: the phase start on two more missions
+
+Same switch (P0032), 960x540, imported account:
+
+- **Moon (174), second run:** the phase-set cinematic 0x7029BD3D/6/0 plays (43 s), the request
+  moves the client 9 -> 8 in 10 s, and the player spawns (566; the unit set from then on). The
+  first run's stall in loading region 8 did not recur; cause still unknown (intermittent).
+- **Venus (184):** the cinematic 0x7B7AE5F8/6/0 plays (49 s), but the request's target, the
+  bubble's base set 160, is one of the scenario's public regions (32, 72, 80, 120, 160, 224). The
+  client heads there and joins a public instance (region 160) instead; region 160 then never
+  finishes loading and the player does not spawn.
+
+So "after the phase set's cinematics, go to the bubble's base set" holds where that set is private
+(the prologue, the Moon) and is wrong where it is public (Venus). Where a mission goes after its
+opening is the mission script's decision (its phases); the switch stays off by default until the
+scripts drive it.
