@@ -105,7 +105,7 @@ const TYPE_MEMBERSHIP: &str = "0x808009ed";
 /// transition token (1 for the initial transition) in that player's byte.
 /// `regions`: each region a player is in, with every slot's transition token there (0: not in it);
 /// `sessions`: the public regions' sessions; `public`: the scenario's public regions.
-fn region_table(regions: &[(i64, Vec<i64>)], players: usize, sessions: &[RegionSession], public: &[i32]) -> Value {
+fn region_table(regions: &[(i64, Vec<i64>)], players: usize, sessions: &[RegionSession], public: &[i32], teleport: Option<(u8, i64)>) -> Value {
     use Value::*;
     let peers = (1i64 << players) - 1;
     let mut entries: Vec<Option<Value>> = regions
@@ -145,7 +145,14 @@ fn region_table(regions: &[(i64, Vec<i64>)], players: usize, sessions: &[RegionS
     while entries.len() < 40 {
         entries.push(Some(Struct(vec![Some(Int(-1))])));
     }
-    Struct(vec![Some(Array(entries))])
+    // @0x21C8 (0x80800BF9 {u3 state, {u8, i10 slice set, u32 name hash}}): the host's request
+    // that the whole group move to a slice set (state 1 asks, 3 finishes); how Bungie's host
+    // moved A Guardian Rises from the revive (113) to the highway (112), as D1 Reimagined read
+    // it in 01.24 and used it in this build
+    let request = teleport.map(|(state, region)| {
+        Struct(vec![Some(Int(state as i64)), Some(Struct(vec![Some(Int(0)), Some(Int(region)), Some(Int(0x811c_9dc5))]))])
+    });
+    Struct(vec![Some(Array(entries)), None, request])
 }
 
 /// A region's public session, as its ambassador reported it.
@@ -283,7 +290,7 @@ fn region_entries(slots: &[Option<(i64, i64)>], start: i64) -> Vec<(i64, Vec<i64
 }
 
 /// `regions`: the host-tabulated region table (`region_entries`); none for a public instance.
-pub fn membership_with(players: &[Player], sessions: &[RegionSession], regions: &[(i64, Vec<i64>)], public: &[i32]) -> Vec<u8> {
+pub fn membership_with(players: &[Player], sessions: &[RegionSession], regions: &[(i64, Vec<i64>)], public: &[i32], teleport: Option<(u8, i64)>) -> Vec<u8> {
     let slots: Vec<Option<Value>> = players
         .iter()
         .enumerate()
@@ -306,7 +313,7 @@ pub fn membership_with(players: &[Player], sessions: &[RegionSession], regions: 
         Some(Value::Int(change)),
         Some(Value::Int(1)),
         Some(Value::Array(slots)),
-        Some(region_table(regions, players.len(), sessions, public)),
+        Some(region_table(regions, players.len(), sessions, public, teleport)),
         Some(Value::Int(mask)),
         Some(Value::Int(mask)),
         // @0x5030: players whose machines replicate to each other: the simulation's domain
@@ -397,7 +404,7 @@ impl Scenario {
     /// in the bubble's base set instead (the prologue: 112, the highway among the cars).
     pub fn mission_start(&self) -> i32 {
         let live = self.capture_start.or(self.start_region).unwrap_or(0);
-        if self.public_regions.contains(&live) { live } else { live & !7 }
+        if self.public_regions.contains(&live) || phase_start() { live } else { live & !7 }
     }
 }
 
@@ -571,13 +578,16 @@ struct Instance {
     public_region: Option<i64>,
     /// each member connection's slice sets, from its client's authoritative data updates
     slice_sets: std::collections::HashMap<u64, SliceSets>,
+    /// the host's slice-set request for the whole group (the host teleport): (state, region);
+    /// state 1 asks, 3 finishes, then it is dropped
+    teleport: Option<(u8, i64)>,
 }
 
 impl Instance {
     fn membership(&self) -> Vec<u8> {
         let players: Vec<Player> = self.members.iter().map(|(_, p, _)| p.clone()).collect();
         let public = scenario_for(self.activity.0).map(|s| s.public_regions).unwrap_or_default();
-        membership_with(&players, &self.sessions, &self.regions(), &public)
+        membership_with(&players, &self.sessions, &self.regions(), &public, self.teleport)
     }
     /// The host-tabulated regions. Only the mission host keeps them: a live public instance's
     /// membership had no region record at all (docs/activity-host-sensors.md).
@@ -661,6 +671,10 @@ pub struct Host {
     /// When the lifetime went active, and whether the activity has completed.
     live_since: Option<std::time::Instant>,
     completed: bool,
+    /// The start slice set's cinematics still to play, and the one playing (D1B_PHASE_START).
+    cinematics: Vec<crate::sensor::RowKey>,
+    playing: Option<crate::sensor::RowKey>,
+    logged_incidents: std::collections::HashSet<u32>,
 }
 
 impl Default for Host {
@@ -678,6 +692,9 @@ impl Default for Host {
             machine: None,
             live_since: None,
             completed: false,
+            cinematics: Vec::new(),
+            playing: None,
+            logged_incidents: Default::default(),
         }
     }
 }
@@ -746,6 +763,41 @@ impl Host {
         let Some((activity, _)) = self.activity else { return };
         let granted = crate::rewards::activity_event(crate::rewards::ActivityEvent::Completed { activity });
         info!("activity host: activity {activity} completed; rewards {}", if granted.is_some() { "granted" } else { "none" });
+    }
+
+    /// Play the next of the start slice set's cinematics, stopping the one before.
+    fn next_cinematic(&mut self) {
+        let now = std::time::Instant::now();
+        let Some(t) = self.rows.as_mut() else { return };
+        if let Some(k) = self.playing.take() {
+            t.play_cinematic(k, false, now);
+        }
+        if self.cinematics.is_empty() {
+            self.leave_phase_start();
+            return;
+        }
+        let k = self.cinematics.remove(0);
+        if t.play_cinematic(k, true, now) {
+            self.playing = Some(k);
+        }
+    }
+
+    /// The phase set's cinematics have played: ask the group to move to the bubble's base set,
+    /// where the mission plays (the prologue: 113 -> 112).
+    fn leave_phase_start(&mut self) {
+        let mut all = instances().lock().unwrap();
+        let Some(inst) = all.get_mut(&self.instance) else { return };
+        let target = (inst.start_region() & !7) as i64;
+        info!("activity host: the start slice set's cinematics have played; teleport request (1) to region {target}");
+        inst.teleport = Some((1, target));
+        inst.push_membership(0);
+    }
+
+    /// The client reports a cinematic finished or skipped (incidents 891, 1726).
+    fn cinematic_finished(&mut self) {
+        if self.playing.is_some() {
+            self.next_cinematic();
+        }
     }
 
     /// The client reports loading `regions` (slice sets): add their bundles' rows to the table.
@@ -846,7 +898,7 @@ impl Host {
     pub fn register(&mut self, id: u64) {
         self.instance = id;
         if let Some(a) = self.activity {
-            instances().lock().unwrap().insert(id, Instance { activity: a, kind: self.kind, members: Vec::new(), sessions: Vec::new(), public_region: None, slice_sets: Default::default() });
+            instances().lock().unwrap().insert(id, Instance { activity: a, kind: self.kind, members: Vec::new(), sessions: Vec::new(), public_region: None, slice_sets: Default::default(), teleport: None });
         }
     }
 
@@ -983,7 +1035,7 @@ impl Host {
                             Some(i) => i.membership(),
                             None => {
                                 let start = start_region(self.kind, self.activity.map_or(-1, |a| a.0)) as i64;
-                                membership_with(&players, &[], &region_entries(&vec![None; players.len()], start), &[])
+                                membership_with(&players, &[], &region_entries(&vec![None; players.len()], start), &[], None)
                             }
                         }
                     }),
@@ -1000,6 +1052,11 @@ impl Host {
                         // stand-in for the scripts' all_players_are_ready(): go live
                         if t.set_lifetime(crate::sensor::lifetime::ACTIVE) {
                             self.live_since.get_or_insert_with(std::time::Instant::now);
+                            if phase_start() && self.kind != INSTANCE_PUBLIC {
+                                self.cinematics = t.cinematics();
+                                info!("activity host: D1B_PHASE_START: {} cinematics to play", self.cinematics.len());
+                                self.next_cinematic();
+                            }
                         }
                     }
                 }
@@ -1027,6 +1084,17 @@ impl Host {
                             moved = true;
                         }
                         inst.slice_sets.insert(self.connection, new);
+                        if let Some((state, target)) = inst.teleport {
+                            if new.regions[0] == target {
+                                info!("activity host: instance {:#x}: the group is in region {target}; teleport request dropped", self.instance);
+                                inst.teleport = None;
+                                moved = true;
+                            } else if state == 1 && new.regions[1] == target {
+                                info!("activity host: instance {:#x}: the client moves to region {target}; teleport request finished (3)", self.instance);
+                                inst.teleport = Some((3, target));
+                                moved = true;
+                            }
+                        }
                     }
                 }
                 if !loading.is_empty() {
@@ -1101,6 +1169,21 @@ impl Host {
                         }
                     }
                     return vec![(HOST_MEMBERSHIP, mm)];
+                }
+                Vec::new()
+            }
+            CLIENT_INCIDENT => {
+                let incidents = parse_incidents(m.data);
+                for &(t, bits) in &incidents {
+                    if self.logged_incidents.insert(t) || !matches!(t, INCIDENT_PLAYER_TRIGGER) {
+                        info!("activity host: client incident {t} ({}; {bits}-bit body)", incident_name(t));
+                    }
+                    if t == INCIDENT_CINEMATIC_FINISHED || t == INCIDENT_CINEMATIC_SKIP {
+                        self.cinematic_finished();
+                    }
+                }
+                if incidents.is_empty() {
+                    warn!("activity host: client incidents not decoded: {}", crate::pb::hex(&m.data[..m.data.len().min(64)]));
                 }
                 Vec::new()
             }
@@ -1234,6 +1317,28 @@ mod instance_tests {
     }
 
     #[test]
+    fn the_teleport_request_is_in_the_region_table() {
+        let m = membership_with(&[], &[], &[], &[], Some((1, 112)));
+        let mut r = BitReader::new(&m);
+        assert!(r.bit());
+        let Value::Struct(f) = invest::decode(&mut r, TYPE_MEMBERSHIP) else { panic!() };
+        let Some(Value::Struct(table)) = &f[3] else { panic!() };
+        let Some(Value::Struct(req)) = &table[2] else { panic!("no request") };
+        assert_eq!(req[0].as_ref().map(Value::int), Some(1));
+        let Some(Value::Struct(to)) = &req[1] else { panic!() };
+        assert_eq!(to[1].as_ref().map(Value::int), Some(112));
+        let none = membership_with(&[], &[], &[], &[], None);
+        let mut r = BitReader::new(&none);
+        r.bit();
+        let Value::Struct(f) = invest::decode(&mut r, TYPE_MEMBERSHIP) else { panic!() };
+        let Some(Value::Struct(table)) = &f[3] else { panic!() };
+        // the field has no presence bit: without a request it goes out as the type's default,
+        // state 0 (as before this field was written)
+        let Some(Value::Struct(req)) = &table[2] else { panic!() };
+        assert_eq!(req[0].as_ref().map(Value::int), Some(0));
+    }
+
+    #[test]
     fn slice_set_report_and_region_table() {
         // the captured update below: the target slot (region 0, with the ambassador's region
         // report), no token
@@ -1259,7 +1364,7 @@ mod instance_tests {
         assert_eq!(region_entries(&[None], 112), vec![(112, vec![1])]);
         // the public region's session goes with its own entry only, not the private one's
         let sessions = [RegionSession { data: vec![7; 78], host: 5, region: 0 }, RegionSession { data: vec![9; 78], host: 6, region: 48 }];
-        let table = invest::show(&region_table(&[(0, vec![0]), (64, vec![2]), (48, vec![3])], 1, &sessions, &[0, 48]));
+        let table = invest::show(&region_table(&[(0, vec![0]), (64, vec![2]), (48, vec![3])], 1, &sessions, &[0, 48], None));
         assert_eq!((table.matches("78, [7, 7").count(), table.matches("78, [9, 9").count()), (1, 1), "{table}");
         // a private region: @4 0, no session; a public one: @4 1, its own session and host
         assert!(table.contains("{64, 0, {0, 1, 0, true}, 1, {0, 0, [2], {0, []}, 0}}"), "{table}");
@@ -1267,7 +1372,7 @@ mod instance_tests {
         assert!(table.contains("9]}, 6}}"), "{table}");
         // a public instance keeps no region records; it starts in the region it hosts
         let mut inst = Instance { activity: (93, -1), kind: INSTANCE_PUBLIC, members: Vec::new(), sessions: Vec::new(),
-                                  public_region: None, slice_sets: Default::default() };
+                                  public_region: None, slice_sets: Default::default(), teleport: None };
         inst.slice_sets.insert(1, SliceSets::start(56));
         assert!(inst.regions().is_empty());
         assert_eq!(inst.start_region(), 0);
@@ -1282,7 +1387,7 @@ mod instance_tests {
         assert_eq!(inst.region_of(1), 48);
         // a second public instance is linked to the mission host, not to the first public one
         let member = |kind| Instance { activity: (93, 0), kind, members: inst.members.clone(), sessions: Vec::new(), public_region: None,
-                                       slice_sets: Default::default() };
+                                       slice_sets: Default::default(), teleport: None };
         let all: std::collections::HashMap<u64, Instance> =
             [(1, member(INSTANCE_PRIVATE)), (2, member(INSTANCE_PUBLIC)), (3, member(INSTANCE_PUBLIC))].into_iter().collect();
         let machine = machine_of(&Value::Int(0));
@@ -1312,4 +1417,68 @@ fn complete_after() -> Option<std::time::Duration> {
         let v = std::env::var("D1B_COMPLETE_AFTER").ok()?.trim().parse::<f64>().ok()?;
         (v >= 0.0).then(|| std::time::Duration::from_secs_f64(v))
     })
+}
+
+/// Client message 18: incidents the client reports.
+pub const CLIENT_INCIDENT: u32 = 18;
+const INCIDENT_PLAYER_TRIGGER: u32 = 3403;
+const INCIDENT_CINEMATIC_FINISHED: u32 = 891;
+const INCIDENT_CINEMATIC_SKIP: u32 = 1726;
+
+/// Names of the incidents seen from the client (D1 Reimagined's catalogue of this build).
+fn incident_name(t: u32) -> &'static str {
+    match t {
+        566 => "player spawned (initial)",
+        2014 => "player spawned",
+        2079 => "player died",
+        2681 => "cinematic started",
+        891 => "cinematic finished",
+        1726 => "cinematic skipped",
+        3403 => "player trigger",
+        3569 => "interaction",
+        _ => "unnamed",
+    }
+}
+
+/// Message 18's incidents: a 5-bit count, then per incident a 12-bit index, a list flag and a
+/// 9-bit body length in bits, then the body (D1 Reimagined's reading of the wire; MSB first).
+/// A list body's length is not read the same way yet: decoding stops after the first one.
+fn parse_incidents(data: &[u8]) -> Vec<(u32, usize)> {
+    let mut r = crate::invest::BitReader::new(data);
+    let n = r.bits(5);
+    let mut out = Vec::new();
+    for _ in 0..n {
+        let t = r.bits(12) as u32;
+        let list = r.bit();
+        let len = r.bits(9) as usize;
+        if r.overrun {
+            break;
+        }
+        out.push((t, len));
+        if list {
+            break;
+        }
+        for _ in 0..len {
+            r.bit();
+        }
+    }
+    out
+}
+
+/// D1B_PHASE_START=1 (research, off by default): start a story mission where Bungie's host did,
+/// in its first phase's slice set (the prologue: 113, the revive), and play that set's
+/// cinematics in name order, each on the client's report that the one before finished.
+fn phase_start() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("D1B_PHASE_START").is_ok_and(|v| v.trim() == "1"))
+}
+
+#[cfg(test)]
+mod incident_tests {
+    #[test]
+    fn a_trigger_report_is_one_incident() {
+        // captured: incident 3403 with a 49-bit body
+        let d = crate::pb::unhex("0ea5862607353b48800000001c39f3cc800000001c39f3cc34d314148000000015ff1639b2f790e9f3bb3d5d2d4f400fc08e4ee280");
+        assert_eq!(super::parse_incidents(&d), vec![(3403, 49)]);
+    }
 }

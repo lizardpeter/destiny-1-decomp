@@ -282,6 +282,32 @@ impl RowTable {
         true
     }
 
+    /// The cinematic rows (kind 6) of the table, in name order.
+    pub fn cinematics(&self) -> Vec<RowKey> {
+        self.rows.iter().filter(|(k, r)| k.kind == kind::CINEMATIC && r.has_a).map(|(k, _)| *k).collect()
+    }
+
+    /// Start or stop a cinematic row. The value's +0 is the start stamp (the host's frame
+    /// stamp minus one while playing, else 0), +4 a counter that advances on each start and
+    /// stop, +8 playing (D1 Reimagined's reading of the live host's plays). Returns false when
+    /// the row is not there or already in that state.
+    pub fn play_cinematic(&mut self, key: RowKey, playing: bool, now: Instant) -> bool {
+        let stamp = self.first_frame.map_or(0, |f| (now.duration_since(f).as_millis() / TICK.as_millis()) as u32);
+        let Some(row) = self.rows.get_mut(&key) else { return false };
+        let Some(Value::Struct(f)) = row.a.as_mut() else { return false };
+        let was = matches!(f.get(2), Some(Some(Value::Bool(true))));
+        if was == playing || f.len() < 3 {
+            return false;
+        }
+        let counter = f[1].as_ref().map_or(1, Value::int) + 1;
+        f[0] = Some(Value::Int(if playing { i64::from(stamp.saturating_sub(1)) } else { 0 }));
+        f[1] = Some(Value::Int(counter));
+        f[2] = Some(Value::Bool(playing));
+        row.dirty = true;
+        info!("sensor: cinematic {:#010x}/6/{} {} (counter {counter})", key.group, key.index, if playing { "plays" } else { "stops" });
+        true
+    }
+
     /// The next frame to send, if one is due at `now`.
     pub fn tick(&mut self, now: Instant) -> Option<Vec<u8>> {
         let first = *self.first_frame.get_or_insert(now);
