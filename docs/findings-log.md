@@ -2239,6 +2239,11 @@ bound (named harmlessly).
 - Bench: the test character switch is gone (real account data); the headless bench imports the
   research account (`d1-backend --data-dir data/backend import-bungie <membership folder>`) and
   pushes the menu cursor onto a character card with `D1_STATE_PRESS='character:signin:l@40+8,l@80+4'`.
+- Same day, the Cosmodrome patrol (93, from orbit, same bench): lifetime 1 then 3 read from the
+  activity host, unit set from the second trace on, no spawn stand-ins. The client loaded region 48
+  besides the start (56); the backend added its 350 rows on the region report. A third instance
+  (the public one the client moves into) had no start region of its own yet and declared slice set
+  0 until the client's report added 56.
 
 ## 2026-12-12: the title-screen hang is a UI globals package that never loads
 
