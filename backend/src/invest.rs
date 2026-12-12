@@ -914,16 +914,10 @@ pub fn profile_baseline() -> FamilyUpdate {
     profile.resize(15, None);
     profile[5] = stored_state(crate::account::with(|a| a.client_state.clone()), TYPE_ACCOUNT_CLIENT_STATE);
     // member 6 (+0x4C0, 0x80800FE6): the account's inventory list (inventory.rs): the vault's
-    // items and the account-wide currencies (Glimmer, Silver, Legendary Marks)
-    // (an account-bucket item kept on a character goes here too; a vault item of a character
-    // bucket, gear, has no traced vault section and is not served)
+    // items, each in the vault section the vault vendor transfers its bucket to, and the
+    // account-wide currencies (Glimmer, Silver, Legendary Marks), also those a character carries
     let (entries, errors) = crate::account::with(|a| {
-        for it in &a.vault {
-            if crate::gear::by_hash(it.hash).and_then(|r| crate::inventory::bucket(r.bucket)).is_some_and(|b| b.list != crate::inventory::List::Account) {
-                tracing::warn!("account inventory: vault item {} ({}) not served: its vault section is not traced", it.id, it.hash);
-            }
-        }
-        crate::inventory::entries(a.vault.iter().chain(a.characters.iter().flat_map(|c| c.items.iter())), crate::inventory::List::Account)
+        crate::inventory::account_entries(&a.vault, a.characters.iter().flat_map(|c| c.items.iter()))
     });
     for e in errors {
         tracing::warn!("account inventory: {e}");
@@ -1023,6 +1017,10 @@ pub fn profile_baseline() -> FamilyUpdate {
         for (id, v) in crate::gear::item_values(ch.id, &ch.items) {
             objects.push(Object { ty: crate::gear::TYPE_ITEM, soid: id, value: v });
         }
+    }
+    // the vault's instanced items, owned by the account
+    for (id, v) in crate::account::with(|a| crate::gear::owned_item_values(account_id(), crate::gear::OWNER_ACCOUNT, &a.vault)) {
+        objects.push(Object { ty: crate::gear::TYPE_ITEM, soid: id, value: v });
     }
     FamilyUpdate { family: FAMILY_PROFILE, root: account_id(), version: crate::account::next_version(FAMILY_PROFILE), flags: 1, objects }
 }

@@ -39,7 +39,8 @@ substitutes for testing), and on a completion drops one piece of gear at the act
 pick is a placeholder, the levels and quality ranges are Bungie's) and pays 250 Glimmer (placeholder). The
 activity host (`ah.rs`) calls it on a completion (`D1B_COMPLETE_AFTER`, research). `inventory.rs` lays out the
 character's and the account's inventory lists by the game's bucket table: each item in its bucket's section,
-currencies and materials as stacks (docs/investment.md, "Inventory lists"). `D1B_TEST_XP=<amount>` (research)
+currencies and materials as stacks, the vault's items in the vault sections the vault vendor's transfer rows give
+(`analysis/ps4-0133/investment/vendors.tsv`; docs/investment.md, "Inventory lists"). `D1B_TEST_XP=<amount>` (research)
 grants combat experience at every character state report.
 
 ## Accounts

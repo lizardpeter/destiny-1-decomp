@@ -224,11 +224,15 @@ scripted presses (its first step waits at 5.5), so that path is untested in the 
   servers gave grid instance init (the backend seeds it from the instance id, drops from the time).
 - Summary loadout members 1 to 3 (three floats).
 
-- The item location values (inventory item member 1.1): 1 is what the client accepts for equipped and
-  carried items; the vault's and the postmaster's are not traced.
+- The owner scope of an item (inventory item member 1.1, `0x80801920 {i64 owner, i2 scope}`): 1 with the
+  character's id is what the client accepts for equipped and carried items. The values are taken to be the
+  progression scopes (0 account, 1 character, 2 item), so a vault item is sent as the account's (0); no client
+  code that reads the scope is traced, and a vault item has not been seen in the game's vault screen.
 - The middle i32 of an inventory list entry (`0x808016E0`) and the meaning of the flags word after it (the
   first is the stack's quantity; docs/investment.md, "Inventory lists").
-- Which vault section (buckets 22–24) a vault item takes, and the postmaster's place.
+- The request the client sends to move an item into or out of the vault (the vault's sections are known:
+  docs/investment.md, "Inventory lists"), and where an item goes when its section is full (the postmasters'
+  sections 16, 20 and 21).
 - What the original servers granted at creation beyond the subclass, if anything.
 
 ## What this replaced

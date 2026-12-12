@@ -724,12 +724,21 @@ pub fn loadout_value(items: &[crate::account::Item], level: i64, stats: &[(u32, 
 /// loadout entry's item through its instance id (0x56DC00).
 pub const TYPE_ITEM: &str = "0x80801732";
 
-/// Location (member 1.1) of a character's items. Research: 1 is what the game accepts for
-/// equipped and carried items alike; the other values are not known yet.
-const LOCATION_CHARACTER: i64 = 1;
+/// Member 1 (0x80801920) is the item's owner {i64 id, i2 scope (-1..2)}. Its scope values are
+/// read as the progression definitions' scope byte (docs/investment.md: 0 the account, 1 the
+/// character, 2 an item): a character's items, equipped or carried, are what the game accepts
+/// with 1 and the character's id; the vault's items are the account's (0, the account id).
+/// The client code that reads the scope is not traced.
+pub const OWNER_ACCOUNT: i64 = 0;
+pub const OWNER_CHARACTER: i64 = 1;
 
 /// The item objects for a character's items.
 pub fn item_values(character: i64, items: &[crate::account::Item]) -> Vec<(i64, Value)> {
+    owned_item_values(character, OWNER_CHARACTER, items)
+}
+
+/// The item objects for items of an owner of the given scope.
+pub fn owned_item_values(owner: i64, scope: i64, items: &[crate::account::Item]) -> Vec<(i64, Value)> {
     use Value::*;
     items
         .iter()
@@ -739,7 +748,7 @@ pub fn item_values(character: i64, items: &[crate::account::Item]) -> Vec<(i64, 
         .map(|(inst, row)| {
             let mut m = vec![None; 8];
             m[0] = Some(Int(inst.id));
-            m[1] = Some(Struct(vec![Some(Int(character)), Some(Int(LOCATION_CHARACTER))]));
+            m[1] = Some(Struct(vec![Some(Int(owner)), Some(Int(scope))]));
             // member 2 (@0x18, 0x80801711) {i32 level, i32, i16 quality}: what the client computes
             // the item's attack or defense from (00281a20: the stat's curve at level + (quality +
             // the grid's bonus) / 10; level 60 is 400). Bungie.net's itemLevel and qualityLevel.

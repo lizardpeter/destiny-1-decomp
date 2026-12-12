@@ -81,15 +81,40 @@ pub type Entry = (i64, i64, i32);
 /// section full is returned as an error (where it would go instead, the postmaster, is not
 /// traced).
 pub fn entries<'a>(items: impl IntoIterator<Item = &'a Item>, list: List) -> (Vec<Option<Entry>>, Vec<String>) {
+    fill(items.into_iter().map(|it| (it, gear::by_hash(it.hash).and_then(|row| bucket(row.bucket)))), list)
+}
+
+/// The account's list: the vault's items, each in the vault section its bucket transfers to
+/// ([`vault_bucket`]), and the account-bucket items the characters carry. A vault item whose
+/// bucket the vault takes no item of is returned as an error.
+pub fn account_entries<'a>(vault: &'a [Item], carried: impl IntoIterator<Item = &'a Item>) -> (Vec<Option<Entry>>, Vec<String>) {
+    let mut errors = vec![];
+    let mut placed = vec![];
+    for it in vault {
+        let Some(row) = gear::by_hash(it.hash) else { continue };
+        match vault_bucket(row.bucket).and_then(bucket) {
+            Some(b) => placed.push((it, Some(b))),
+            None => errors.push(format!("vault item {} ({}): the vault takes no item of bucket {}", it.id, it.hash, row.bucket)),
+        }
+    }
+    for it in carried {
+        placed.push((it, gear::by_hash(it.hash).and_then(|row| bucket(row.bucket))));
+    }
+    let (out, more) = fill(placed, List::Account);
+    errors.extend(more);
+    (out, errors)
+}
+
+fn fill<'a>(items: impl IntoIterator<Item = (&'a Item, Option<&'static Bucket>)>, list: List) -> (Vec<Option<Entry>>, Vec<String>) {
     let len = match list {
         List::Character => CHARACTER_ENTRIES,
         List::Account => ACCOUNT_ENTRIES,
     };
     let mut out: Vec<Option<Entry>> = vec![None; len];
     let mut errors = vec![];
-    for inst in items {
+    for (inst, b) in items {
         let Some(row) = gear::by_hash(inst.hash) else { continue };
-        let Some(b) = bucket(row.bucket).filter(|b| b.list == list) else { continue };
+        let Some(b) = b.filter(|b| b.list == list) else { continue };
         let mut left = if row.unique { 1 } else { inst.quantity.max(0) };
         while left > 0 {
             let take = if row.unique { 1 } else { left.min(row.max_stack.max(1)) };
@@ -103,6 +128,37 @@ pub fn entries<'a>(items: impl IntoIterator<Item = &'a Item>, list: List) -> (Ve
         }
     }
     (out, errors)
+}
+
+/// The vault vendor's hash (Bungie's manifest names vendor 892630493 "Vault"; row 26 of the
+/// vendor list).
+pub const VAULT_VENDOR: u32 = 892630493;
+
+/// The transfer rows {from bucket, to bucket} of a vendor (analysis/ps4-0133/investment/vendors.tsv,
+/// tools/packages/vendor_table.py: the list 00290a30 walks).
+pub fn vendor_transfers(vendor: u32) -> Option<Vec<(u8, u8)>> {
+    static TSV: &str = include_str!("../../analysis/ps4-0133/investment/vendors.tsv");
+    let line = TSV.lines().filter(|l| !l.starts_with('#')).skip(1).find(|l| l.split('\t').nth(1) == Some(&vendor.to_string()))?;
+    let cell = line.split('\t').nth(3).unwrap_or("");
+    Some(cell.split(',').filter(|c| !c.is_empty()).map(|c| {
+        let (a, b) = c.split_once(':').expect("from:to");
+        (a.parse().expect("from"), b.parse().expect("to"))
+    }).collect())
+}
+
+/// The bucket an item of bucket `code` sits in while it is in the vault: the vault's transfer
+/// row for `code` (0026d970 -> 00290a30 -> 0026d850 -> 0026c0e0), or `code` itself for a bucket
+/// of the account's list the vault has no row for (Glimmer and the other account currencies).
+/// None when the row says 255 (the vault's own sections) or for a character bucket it has no
+/// row for (subclasses, marks).
+pub fn vault_bucket(code: u8) -> Option<u8> {
+    static T: std::sync::OnceLock<Vec<(u8, u8)>> = std::sync::OnceLock::new();
+    let rows = T.get_or_init(|| vendor_transfers(VAULT_VENDOR).expect("the vault vendor"));
+    match rows.iter().find(|r| r.0 == code) {
+        Some(&(_, 255)) => None,
+        Some(&(_, to)) => Some(to),
+        None => bucket(code).filter(|b| b.list == List::Account).map(|_| code),
+    }
 }
 
 /// The list as its type wants it: {i32 entries in use, the entries}; a free entry has index -1.
@@ -211,6 +267,31 @@ mod tests {
         assert_eq!(errors.len(), 1);
         assert_eq!(room(&many[..10], weapon.hash), 0);
         assert_eq!(room(&many[..9], weapon.hash), 1);
+    }
+
+    #[test]
+    fn vault_items_go_in_the_vault_sections() {
+        // the vault vendor's transfer rows (vendors.tsv row 26)
+        assert_eq!((vault_bucket(2), vault_bucket(4), vault_bucket(7), vault_bucket(11)), (Some(24), Some(24), Some(22), Some(22)));
+        assert_eq!((vault_bucket(5), vault_bucket(1), vault_bucket(31), vault_bucket(35)), (Some(23), Some(23), Some(31), Some(35)));
+        assert_eq!((vault_bucket(6), vault_bucket(32), vault_bucket(22)), (None, None, None));
+        assert_eq!(vendor_transfers(2021251983), Some(vec![(16, 255), (21, 255), (20, 255)]), "the Tower's postmaster");
+        let weapon = gear::items().iter().find(|it| it.bucket == 3 && it.unique).unwrap();
+        let helmet = gear::items().iter().find(|it| it.bucket == 7 && it.unique).unwrap();
+        let material = gear::items().iter().find(|it| it.bucket == 5 && !it.unique && it.max_stack > 1).unwrap();
+        let subclass = gear::items().iter().find(|it| it.bucket == 6 && it.unique).unwrap();
+        let vault = vec![item(20, weapon.hash, 1), item(21, helmet.hash, 1), item(0, material.hash, 5),
+                         item(0, GLIMMER, 700), item(22, subclass.hash, 1)];
+        let carried = vec![item(30, weapon.hash, 1), item(0, gear::items()[873].hash, 3)];
+        let (acc, errors) = account_entries(&vault, &carried);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("bucket 6"), "{errors:?}");
+        assert_eq!(acc[200], Some((weapon.index, 20, 1)));
+        assert_eq!(acc[20], Some((helmet.index, 21, 1)));
+        assert_eq!(acc[128], Some((material.index, 0, 5)));
+        assert_eq!(acc[308], Some((869, 0, 700)));
+        assert_eq!(acc[309], Some((873, 0, 3)), "Silver a character carries is the account's");
+        assert_eq!(acc.iter().flatten().count(), 5, "the carried weapon is the character's");
     }
 
     #[test]

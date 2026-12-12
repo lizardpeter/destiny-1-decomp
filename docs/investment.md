@@ -469,7 +469,8 @@ instances (`+0x8b`), matches the instance id; the entry finder (`0026c3..`) and 
 | 7–11 | helmet, gauntlets, chest, legs, class item | character | 10 each from 43 |
 | 2, 3, 4 | primary, special, heavy weapons | character | 10 each from 93 |
 | 32, 33 | Vanguard Marks, Crucible Marks | character | 278, 279 |
-| 22, 23, 24 | (no items name these: the vault's sections, by their size) | account | 20–127, 128–199, 200–307 |
+| 22, 23, 24 | the vault's sections: armour, general, weapons (no item names these; the vault vendor's transfers) | account | 20–127, 128–199, 200–307 |
+| 16, 20 / 21 | the postmaster's (its vendors take items of these) | character / account | — / 0–19 |
 | 31, 34, 35 | Glimmer, Silver, Legendary Marks | account | 308, 309, 310 |
 
 So currencies and materials are entries like any other item, whose units stack in the quantity, at most the
@@ -477,13 +478,38 @@ definition's `+0x84` per entry, with no instance id and no item object. The entr
 the remover ORs together the flags of the entries it empties, and the transfer status (`0026f2..`) carries its
 bit 0 through; what the bits mean is not traced. The middle i32 has no reader found yet.
 
+**Vendors move items between sections.** The vendor list is root `+0x578` (tag `80a5ffcf`, definitions manager
+slot `+0x2d8` → `0025fd30`): 124 rows of 0x18 bytes `{u32 vendor hash, 12 bytes, u32 definition tag @+0x10, 4
+bytes}`; slot `+0x550` (`0025b9c0`) resolves a vendor index to its definition (class `0x8080171c`, vendor hash at
+`+8`). A definition's list at `+0x48` (i64 count, relative offset at `+0x50`, elements 0x10 bytes after it) holds
+2-byte rows `{u8 from bucket, u8 to bucket}`. A transfer through a vendor (`0026d970`) finds the row whose `from`
+is the item's bucket (`00290a30`), checks the item (`0026d850`: error 8 when the definition's `+0x8c` is set and
+`+0x88` is not the destination, 7 when the profile does not hold it, 9 when it is equipped) and moves it into the
+`to` bucket's section of that bucket's list (`0026c0e0` → `01016100` for the account's list, `010170b0` for the
+character's); 255 means the vendor takes no item of that bucket. `tools/packages/vendor_table.py` writes them
+all (`analysis/ps4-0133/investment/vendors.tsv`). Three vendors have rows: the Vault (row 26, 892630493 in
+Bungie's manifest) and the two Postmasters (rows 20 and 36):
+
+| vendor | from | to |
+|---|---|---|
+| Vault | armour 7–11 | 22 |
+| Vault | weapons 2, 3, 4 | 24 |
+| Vault | materials 5, consumables 1, 12, 13, 14, 25, 27, 28, 29, 30, 36 | 23 |
+| Vault | its own 22, 23, 24 | 255 |
+| Postmasters | 16, 20, 21 | 255 |
+
+So the vault keeps an item in the section its bucket transfers to, and keeps subclasses (6) and the character
+currencies (32, 33) not at all. The UI code that offers a transfer is `009f..`/`00a0d...` (it calls `0026d970`
+as a check, then `00a0de90`); the request it sends the server is not traced.
+
 `backend/src/inventory.rs` reads the bucket table and lays out both lists: each item at the first free entry of
-its bucket's section (a stack over several entries when it holds more than one entry's most), the account's list
-from the account's stored items (`vault`: the vault's and the account-wide currencies). A completion pays 250
-Glimmer (a **placeholder**) into it. An item that finds its section full is not sent (and a drop into a full
-section is not made): the postmaster's place is not traced. Items in the vault go in by their own bucket, which
-for gear is a character bucket: which vault section a vault item takes (22–24) is not traced, so the vault is
-not served yet.
+its bucket's section (a stack over several entries when it holds more than one entry's most). The account's list
+holds the account's stored items (`vault`), each in the section the vault's row gives its bucket (an
+account-bucket item, Glimmer, its own), and the account-bucket items the characters carry; a vault item of a
+bucket the vault does not take is not sent. A completion pays 250 Glimmer (a **placeholder**) into it. An item
+that finds its section full is not sent (and a drop into a full section is not made): where it would go instead,
+the postmaster's sections, is not traced. The vault's instanced items get item objects owned by the account
+(`gear::owned_item_values`, owner scope 0).
 
 Seen in the game (headless, a copy of Dattowatto's account with 12,345 Glimmer stored for the account and 40
 Vanguard Marks on each character; `D1_TRACE_LEVEL` asks the client's own stack counter): in orbit the client
