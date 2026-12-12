@@ -171,6 +171,8 @@ pub struct RowTable {
     /// lists once per FULL_LIST_RETRY until then, so each row is named after the client binds it
     /// (a row it has bound but never seen named stays pending and blocks every apply).
     full_until: Option<Instant>,
+    /// The joining player's bundle row (set_player).
+    player_row: Option<RowKey>,
     senses: u32,
     ready: bool,
 }
@@ -204,6 +206,7 @@ impl RowTable {
             authority: None,
             full_again: false,
             full_until: None,
+            player_row: None,
             senses: 0,
             ready: false,
         }
@@ -273,6 +276,7 @@ impl RowTable {
         let Some(k) = lowest(self.activity_group).or_else(|| lowest(GLOBAL_GROUP)) else { return false };
         let row = self.rows.get_mut(&k).expect("key from the table");
         row.a = Some(player_bundle(character_id));
+        self.player_row = Some(k);
         row.dirty = true;
         info!("sensor: player bundle {:#010x}/12/{} names character {character_id:#018x}", k.group, k.index);
         true
@@ -327,6 +331,28 @@ impl RowTable {
         )
     }
 
+    /// The client's sense of its own player bundle carries what only it knows, among them its
+    /// team (B +0x38, which the client copies from the player's +0x738). The spawn gate latches
+    /// only when the A value's +0x38 equals it (0x4098E0), so the host takes the sensed
+    /// 0x80802619 block into A, as the live host copied the bundle's B into its A. In A Guardian
+    /// Rises the team is -1 (the idle value already matches); in the Tower it is 0.
+    fn take_player_sense(&mut self, data: &[u8]) {
+        let Some(k) = self.player_row else { return };
+        let Some(sense) = parse_sense(data) else { return };
+        let Some(Value::Struct(b)) = sense.entries.into_iter().find(|(n, _)| *n == k).and_then(|(_, v)| v) else { return };
+        let Some(row) = self.rows.get_mut(&k) else { return };
+        let Some(Value::Struct(a)) = row.a.as_mut() else { return };
+        if a.len() > 1 && b.len() > 1 && b[1].is_some() && a[1] != b[1] {
+            let team = |v: &Option<Value>| match v {
+                Some(Value::Struct(f)) => f.get(2).cloned().flatten().map(|t| t.int()),
+                _ => None,
+            };
+            info!("sensor: the client senses its player bundle: team {:?} (was {:?}); taken into A", team(&b[1]), team(&a[1]));
+            a[1] = b[1].clone();
+            row.dirty = true;
+        }
+    }
+
     /// A message 6 from the client. Returns true when it made the client ready.
     pub fn on_sense(&mut self, data: &[u8]) -> bool {
         let Some(s) = parse_sense_header(data) else { return false };
@@ -338,6 +364,7 @@ impl RowTable {
             return false;
         }
         self.senses += 1;
+        self.take_player_sense(data);
         if s.initial || !self.in_world {
             if !self.in_world {
                 info!("sensor: the client's first sense ({} entries): its rows are bound now; the full list goes out once more", if s.has_entries { "with" } else { "no" });
@@ -519,6 +546,56 @@ pub fn parse_sense_header(data: &[u8]) -> Option<SenseHeader> {
         None
     };
     (!r.overrun).then_some(SenseHeader { initial, gen, has_entries, first_name })
+}
+
+/// The B (sense) value type of a row kind, as the client's records name them (D1 Reimagined's
+/// reads of this build; docs/activity-host-sensors.md).
+fn b_tag(kind: u8) -> Option<&'static str> {
+    Some(match kind {
+        0x01 => "0x80800357",
+        0x02 => "0x808005d9",
+        0x03 => "0x80800830",
+        0x04 => "0x80800387",
+        0x0c => "0x80802c30",
+        0x18 => "0x8080048a",
+        0x1c => "0x808005c3",
+        0x27 => "0x80802b18",
+        _ => return None,
+    })
+}
+
+/// A message 6 decoded as far as the B types of its rows are known.
+pub struct Sense {
+    pub initial: bool,
+    pub gen: u8,
+    /// (row, B image) in order; stops before the first row whose B type is not known.
+    pub entries: Vec<(RowKey, Option<Value>)>,
+}
+
+/// Message 6 (writer 0x2D0640): initial bit, u8 gen, a reserved bit, then entries {present bit,
+/// name 0x808004B1, B image (present bit + value, 0x2C9D20), u32 revision}.
+pub fn parse_sense(data: &[u8]) -> Option<Sense> {
+    let mut r = BitReader::new(data);
+    let initial = r.bit();
+    let gen = r.bits(8) as u8;
+    let _reserved = r.bit();
+    let mut entries = Vec::new();
+    while r.remaining_bits() >= 56 && r.bit() {
+        let Value::Struct(f) = invest::decode(&mut r, TYPE_NAME) else { break };
+        let key = RowKey {
+            group: f.first().cloned().flatten()?.int() as u32,
+            kind: f.get(1).cloned().flatten()?.int() as u8,
+            index: f.get(2).cloned().flatten()?.int() as u16,
+        };
+        let Some(ty) = b_tag(key.kind) else { break };
+        let image = r.bit().then(|| invest::decode(&mut r, ty));
+        let _revision = r.bits(32);
+        if r.overrun {
+            break;
+        }
+        entries.push((key, image));
+    }
+    Some(Sense { initial, gen, entries })
 }
 
 // ---- the world's declared rows --------------------------------------------------------------
@@ -808,6 +885,40 @@ mod tests {
         let late = t0 + Duration::from_secs(1) + DECLARE_WINDOW + Duration::from_secs(1);
         let (_, _, init, e) = decode(&t.tick(late).unwrap());
         assert!(!init && e.is_empty(), "heartbeat after the window");
+    }
+
+    #[test]
+    fn the_sensed_team_goes_into_the_player_bundle() {
+        let player = RowKey { group: 0x40aebf90, kind: kind::PLAYER_BUNDLE, index: 4 };
+        let mut t = RowTable::new(0, &[a_only(LIFE), Declared { key: player, has_a: true, has_b: true }], player.group);
+        assert!(t.set_player(0x2000_0000_070e_7cf3));
+        let team = |t: &RowTable| match &t.rows[&player].a {
+            Some(Value::Struct(f)) => match &f[1] {
+                Some(Value::Struct(g)) => g[2].as_ref().map(Value::int),
+                _ => None,
+            },
+            _ => None,
+        };
+        assert_eq!(team(&t), Some(-1));
+        // a sense frame: the player row's B with team 0, then a row of an unknown B type
+        let b = Value::Struct(vec![None, Some(Value::Struct(vec![None, None, Some(Value::Int(0))])), None]);
+        let mut w = BitWriter::default();
+        w.bit(false);
+        w.bits(0, 8);
+        w.bit(false);
+        w.bit(true);
+        invest::encode(&mut w, TYPE_NAME, &name_value(player));
+        w.bit(true);
+        invest::encode(&mut w, "0x80802c30", &b);
+        w.bits(7, 32);
+        w.bit(true);
+        invest::encode(&mut w, TYPE_NAME, &name_value(RowKey { group: 1, kind: 99, index: 0 }));
+        w.bits(0, 13);
+        let data = w.finish();
+        let s = parse_sense(&data).unwrap();
+        assert_eq!(s.entries.len(), 1);
+        t.take_player_sense(&data);
+        assert_eq!(team(&t), Some(0));
     }
 
     #[test]
