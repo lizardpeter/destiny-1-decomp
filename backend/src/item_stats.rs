@@ -252,7 +252,7 @@ mod tests {
         // pick of three steps) only the picked step, node 3 is not activated
         let entry = |stat, fixed, min, max, roll| StatEntry { stat, fixed, min, max, roll };
         let gives = |list: &[((usize, usize), i16, &[StatEntry])]| list.iter().map(|&(k, bonus, stats)| (k, Variant { bonus, stats: stats.to_vec(), perks: vec![] })).collect::<HashMap<_, _>>();
-        let node = |steps, roll, variants: &[i64], gives| GridNode { steps, roll, flags: 0, variants: variants.to_vec(), gives, costs: HashMap::new(), set: None, slots: HashMap::new() };
+        let node = |steps, roll, variants: &[i64], gives| GridNode { steps, roll, flags: 0, variants: variants.to_vec(), gives, costs: HashMap::new(), set: None, slots: HashMap::new(), auto: None };
         let grid = Grid {
             hash: 1,
             nodes: vec![
@@ -262,6 +262,8 @@ mod tests {
                 node(1, None, &[1], gives(&[((0, 0), 50, &[entry(9, 5, 1.0, 1.0, -1)])])),
             ],
             choices: 0,
+            rolls: vec![],
+            progression: -1,
         };
         let item = by_hash(3055446327).unwrap();
         assert_eq!(item.equipment_row, Some(2));

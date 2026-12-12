@@ -124,6 +124,7 @@ fn item(it: &Json, index: &std::collections::HashMap<u32, usize>) -> Result<Item
             materials: vec![],
             rolls: None,
             slots: None,
+            choice: None,
         }),
     })
 }

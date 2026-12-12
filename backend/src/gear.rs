@@ -68,6 +68,8 @@ pub struct GridNode {
     /// the slot entries of a step's variants, by (step, variant), for the grids whose entries
     /// name anything (grid_slots: what fills an item's ability slots)
     pub slots: HashMap<(usize, usize), Vec<crate::grid_slots::SlotEntry>>,
+    /// for a node that activates by itself (flags bits 0-2), what it needs (grid_init)
+    pub auto: Option<crate::grid_init::Auto>,
 }
 
 /// A variant's level bonus (variant +0x48), stat entries and perk table rows (variant +0x20).
@@ -98,6 +100,10 @@ pub struct Grid {
     /// how many material choices the grid has (grid byte +0x32): grid instance init (00283b20)
     /// picks one at random into the instance (instance data +0x4e, member 5)
     pub choices: u8,
+    /// the largest value of each roll byte grid instance init rolls (grid +0x20, byte +4 of each row)
+    pub rolls: Vec<u8>,
+    /// the progression of the instance's own record (grid +0x30; -1 none)
+    pub progression: i16,
 }
 
 /// analysis/ps4-0133/investment/talent_grids.tsv (tools/packages/talent_grids.py, from the 01.33 packages).
@@ -119,6 +125,7 @@ pub fn grids() -> &'static [Grid] {
                         costs: HashMap::new(),
                         set: f.get(4).filter(|&&x| x != "-").map(|x| u32::from_str_radix(x, 16).expect("set")),
                         slots: HashMap::new(),
+                        auto: None,
                     }
                 });
                 let mut nodes: Vec<GridNode> = nodes.collect();
@@ -156,8 +163,22 @@ pub fn grids() -> &'static [Grid] {
                     });
                     nodes[at[0]].slots.insert((at[1], at[2]), entries.collect());
                 }
+                // `node:levels:lists:block`
+                for cell in r.get("activation").copied().unwrap_or_default().split_whitespace() {
+                    let f: Vec<&str> = cell.split(':').collect();
+                    let node: usize = f[0].parse().expect("node");
+                    let levels: Vec<u8> = f[1].split('/').filter(|x| !x.is_empty()).map(|x| x.parse().expect("level")).collect();
+                    let lists = if levels.is_empty() { vec![] } else { f[2].split('/').map(crate::grid_init::unlock_list).collect() };
+                    let block = (f[3] != "-").then(|| {
+                        let (level, list) = f[3].split_once('@').expect("block");
+                        (level.parse().expect("block level"), crate::grid_init::unlock_list(list))
+                    });
+                    nodes[node].auto = Some(crate::grid_init::Auto { levels, lists, block });
+                }
                 let choices = r.get("choices").map_or(0, |c| c.parse().expect("choices"));
-                Grid { hash: r["hash"].parse().expect("hash"), nodes, choices }
+                let rolls = r.get("rolls").copied().unwrap_or_default().split('/').filter(|x| !x.is_empty()).map(|x| x.parse().expect("roll")).collect();
+                let progression = r.get("progression").map_or(-1, |c| c.parse().expect("progression"));
+                Grid { hash: r["hash"].parse().expect("hash"), nodes, choices, rolls, progression }
             })
             .collect()
     })
@@ -255,6 +276,53 @@ pub fn instance_bytes(grid: &Grid, nodes: &[(bool, i32, i32)]) -> Result<([u8; 3
         rolls[r] = roll_candidates(w).next().ok_or_else(|| format!("grid {}: no roll byte {r} gives {w:?}", grid.hash))?;
     }
     Ok((bytes, rolls))
+}
+
+/// The node states (activated, step index, state 0) of an instance's node and roll bytes: the
+/// inverse of node_bytes. A node picked at random that is not active yet shows the step its roll
+/// byte gives (step 0 without one).
+pub fn node_states(grid: &Grid, bytes: &[u8; 36], rolls: &[u8; 8]) -> Vec<(bool, i32, i32)> {
+    grid.nodes
+        .iter()
+        .zip(bytes)
+        .map(|(def, &b)| {
+            let roll = def.roll.filter(|&r| r >= 0).map(|r| rolls[r as usize & 7] as i32);
+            let step = if def.steps <= 1 {
+                let variants = def.variants.first().copied().unwrap_or(1).max(1) as i32;
+                roll.filter(|_| variants > 1).map_or(0, |r| r % variants)
+            } else if b > 0 {
+                b as i32 - 1
+            } else if def.roll.is_some() {
+                roll.map_or(0, |r| r % def.steps as i32)
+            } else {
+                0
+            };
+            (b > 0, step, 0)
+        })
+        .collect()
+}
+
+/// Give an item the backend makes a new talent grid instance (grid_init::new_instance, the
+/// client's 00283b20) for a character with unlock state `unlocks`: its record on the grid's
+/// progression at 0, and the node states, rolls, material choice and ability slots init makes.
+/// The generator is seeded from the instance id (what Bungie's servers seed it with is not
+/// known). An item without a grid is left as it is.
+pub fn make_instance(item: &mut crate::account::Item, unlocks: &dyn crate::progression::UnlockState) -> Result<(), String> {
+    let row = by_hash(item.hash).ok_or_else(|| format!("item {} is not in the client's item table", item.hash))?;
+    let Some(g) = row.talent_grid else { return Ok(()) };
+    let grid = grids().get(g as usize).ok_or_else(|| format!("item {}: no grid {g}", item.hash))?;
+    let mut rng = item.id as u32 ^ (item.id >> 32) as u32;
+    let made = crate::grid_init::new_instance(grid, &mut rng, Some(unlocks))?;
+    item.record = Some(crate::progression::Record { total: 0, accumulator_a: 0, accumulator_b: 0, progression: grid.progression });
+    item.reported = Some(crate::account::Reported {
+        talent_grid: grid.hash,
+        nodes: node_states(grid, &made.nodes, &made.rolls),
+        rolls: Some(made.rolls),
+        slots: Some(made.slots),
+        choice: Some(made.choice),
+        ..Default::default()
+    });
+    Ok(())
 }
 
 /// A node's byte (instance data +0x22) for its state as stored: (activated, step index).
@@ -692,7 +760,7 @@ pub fn item_values(character: i64, items: &[crate::account::Item]) -> Vec<(i64, 
                     data[2] = Some(Int(g));
                     data[3] = Some(Array(nodes.iter().map(|&b| Some(Int(b as i64))).collect()));
                     data[4] = Some(Array(rolls.iter().map(|&b| Some(Int(b as i64))).collect()));
-                    if let Ok(choice) = material_choice(grid, &rep.materials) {
+                    if let Ok(choice) = rep.choice.map_or_else(|| material_choice(grid, &rep.materials), Ok) {
                         data[5] = Some(Int(choice as i64));
                     }
                     if grid.nodes.iter().any(|n| !n.slots.is_empty()) {
@@ -806,12 +874,14 @@ mod tests {
     /// two of one exclusive set.
     #[test]
     fn node_requests() {
-        let node = |steps, roll, flags, set| GridNode { steps, roll, flags, variants: vec![1; steps], gives: HashMap::new(), costs: HashMap::new(), set, slots: HashMap::new() };
+        let node = |steps, roll, flags, set| GridNode { steps, roll, flags, variants: vec![1; steps], gives: HashMap::new(), costs: HashMap::new(), set, slots: HashMap::new(), auto: None };
         let grid = Grid {
             hash: 9,
             nodes: vec![node(1, None, 0, None), node(3, Some(0), 0, None), node(3, None, 0, None), node(1, None, 4, None),
                         node(1, None, 0, Some(5)), node(1, None, 0, Some(5))],
             choices: 0,
+            rolls: vec![],
+            progression: -1,
         };
         let mut n = vec![(false, 0, 0), (false, 2, 0), (false, 0, 0), (false, 0, 0), (true, 0, 0), (false, 0, 0)];
         let bytes = |n: &[(bool, i32, i32)]| node_bytes(&grid, n).unwrap().0[..6].to_vec();
@@ -889,7 +959,7 @@ mod stat_tests {
 
     #[test]
     fn grid_bytes() {
-        let node = |steps, roll, variants: &[i64]| GridNode { steps, roll, flags: 0, variants: variants.to_vec(), gives: HashMap::new(), costs: HashMap::new(), set: None, slots: HashMap::new() };
+        let node = |steps, roll, variants: &[i64]| GridNode { steps, roll, flags: 0, variants: variants.to_vec(), gives: HashMap::new(), costs: HashMap::new(), set: None, slots: HashMap::new(), auto: None };
         let grid = Grid {
             hash: 7,
             nodes: vec![
@@ -901,6 +971,8 @@ mod stat_tests {
                 node(3, None, &[1, 1, 1]),    // step by step
             ],
             choices: 0,
+            rolls: vec![],
+            progression: -1,
         };
         let states = [(true, 0, 0), (false, 2, 0), (true, 4, 0), (true, 1, 0), (false, 3, 0), (true, 1, 0)];
         let (nodes, rolls) = instance_bytes(&grid, &states).unwrap();
@@ -918,7 +990,7 @@ mod stat_tests {
         bad = states;
         bad[0].1 = 1;
         assert!(instance_bytes(&grid, &bad).is_err());
-        let clash = Grid { hash: 8, nodes: vec![node(1, Some(0), &[2]), node(1, Some(0), &[2])], choices: 0 };
+        let clash = Grid { hash: 8, nodes: vec![node(1, Some(0), &[2]), node(1, Some(0), &[2])], choices: 0, rolls: vec![], progression: -1 };
         assert!(instance_bytes(&clash, &[(true, 0, 0), (true, 1, 0)]).is_err());
         // the committed table: 1405 grids, none with more nodes than an instance has bytes, and
         // every roll byte index within the 8 (or -1)

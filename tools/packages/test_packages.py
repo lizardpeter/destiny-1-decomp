@@ -322,8 +322,8 @@ def grids():
     struct.pack_into("<I", grid, 0x80 + 0x38, 0x0BADCAFE)          # node 1: one
     struct.pack_into("<i", grid, 0xF0, 1)
     struct.pack_into("<qq", grid, 0x80 + 0x18, 2, 0xD0)           # node 1: two steps at 0x180
-    struct.pack_into("<q", grid, 0x80 + 0x28, 0x58)               # roll byte index at 0x100
-    struct.pack_into("<b", grid, 0x100, 5)
+    struct.pack_into("<q", grid, 0x80 + 0x28, 0x5D8)              # roll byte index at 0x680
+    struct.pack_into("<b", grid, 0x680, 5)
     struct.pack_into("<i", grid, 0x180, 3)
     struct.pack_into("<i", grid, 0x180 + 0x90, 4)
     struct.pack_into("<q", grid, 0xF0 + 8, 0x1B8)                 # node 0 step 0: its variant at 0x2c0
@@ -340,10 +340,32 @@ def grids():
     struct.pack_into("<HH", grid, 0x600, 641, 642)
     struct.pack_into("<qq", grid, 0x2C0, 1, 0x368)                # one slot entry (at 0x640): id 3, slot 2
     struct.pack_into("<bbbbb", grid, 0x640 + 8, -1, -1, -1, 3, 2)
+    struct.pack_into("<qq", grid, 0x20, 2, 0x628)                 # roll table: two rows at 0x660
+    struct.pack_into("<BB", grid, 0x660 + 4, 7, 0)
+    struct.pack_into("<B", grid, 0x668 + 4, 255)
+    struct.pack_into("<h", grid, 0x30, 117)                       # the instance record's progression
+    struct.pack_into("<B", grid, 0xF0 + 0x34, 3)                  # node 0 step 0: rank 3 (node 0 activates by itself)
+    struct.pack_into("<qq", grid, 0xF0 + 0x10, 1, 0x578)          # its unlock list: one expression at 0x690
+    struct.pack_into("<qq", grid, 0x690, 2, 8)                    # two ops at 0x6b0
+    struct.pack_into("<bxxxibxxxi", grid, 0x6B0, 1, 2544, -2, 0)
+    struct.pack_into("<q", grid, 0x40 + 0x30, 0x650)               # node 0's block at 0x6c0
+    struct.pack_into("<qq", grid, 0x6C0, 1, 0x10)                 # one expression at 0x6e8
+    struct.pack_into("<B", grid, 0x6C0 + 0x24, 9)                 # rank 9
+    struct.pack_into("<qq", grid, 0x6E8, 1, -8)                   # one op at 0x6f8
+    struct.pack_into("<bxxxi", grid, 0x6F8, 5, 7)
     rows = talent_grids.table(bytes(glist), lambda h: (talent_grids.GRID_CLASS, bytes(grid)))
     assert rows == [{"index": 0, "hash": 0xFEEDF00D, "tag": "80a66151", "nodes": "1:-:1a:1:- 2:5:0:3/4:0badcafe",
                      "stats": "0.0.0:62:7,0,0.5,0.6,0;18,-10,1,1,-1:850", "choices": 4, "costs": "0.0:641/642",
-                     "slots": "0.0.0:3,2,-1,-1,-1", "blob": bytes(grid)}], rows
+                     "slots": "0.0.0:3,2,-1,-1,-1", "rolls": "7/255", "progression": 117,
+                     "activation": "0:3:1,2544;-2,0:9@5,7", "blob": bytes(grid)}], rows
+    struct.pack_into("<q", grid, 0x690, 0)                        # an empty expression has no text
+    try:
+        talent_grids.table(bytes(glist), lambda h: (talent_grids.GRID_CLASS, bytes(grid)))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("an empty unlock expression was written")
+    struct.pack_into("<q", grid, 0x690, 2)
     struct.pack_into("<b", grid, 0x640 + 0xB, -1)                 # nothing named: no slots, no tag kept
     assert [(r["slots"], r["blob"]) for r in talent_grids.table(bytes(glist), lambda h: (talent_grids.GRID_CLASS, bytes(grid)))] == [("", None)]
     assert [talent_grids.number(x) for x in (0.25, struct.unpack("<f", struct.pack("<f", 0.1))[0], 1.0)] == ["0.25", "0.1", "1"]

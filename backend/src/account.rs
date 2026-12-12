@@ -43,13 +43,15 @@ pub struct Item {
     pub primary: Option<i32>,
     #[serde(default)]
     pub record: Option<Record>,
-    /// What Bungie.net reported for the instance besides the above (imported items only). Kept
-    /// as reported; the families do not carry it yet (docs/backend-accounts.md, "Not known yet").
+    /// The instance data besides the above: what Bungie.net reported for an imported item, or
+    /// what talent grid instance init made for an item the backend made (gear::make_instance).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported: Option<Reported>,
 }
 
-/// Bungie.net's instance data of an imported item, as reported.
+/// The instance data of an item: Bungie.net's, as reported, for an imported item; for an item the
+/// backend made, its talent grid instance (gear::make_instance) in the same form, with level,
+/// quality, stats and perks 0 or empty.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Reported {
     pub item_level: i32,
@@ -81,6 +83,10 @@ pub struct Reported {
     /// have changed in the game: a slot keeps its place across a change. None: all empty before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slots: Option<[[i8; 3]; 5]>,
+    /// the grid's material choice (instance +0x4e), for an instance the backend made. None:
+    /// found from `materials` (gear::material_choice).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<u8>,
 }
 
 fn one() -> i32 {

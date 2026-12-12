@@ -64,7 +64,7 @@ tools/packages/item_table.py; docs/investment.md, "Item definitions"), with name
 grids"); `item_stats.rs` is the client's own computation of an instance's stats on them, used to find the
 roll bytes that give the stats Bungie.net reports. `gear::grid_request` applies the item screens' talent grid
 requests (0x321 activate, 0x322 swap within a set; docs/backend-accounts.md, "Talent grid requests"). `grid_slots.rs` computes a subclass's five ability slots (instance member 1) as the client's 00284290 does
-(docs/investment.md, "Talent grids"; checked against the original by tests/replay/verify_backend_slots.py). `invest.rs` reads the wire schema generated from the executable and the
+(docs/investment.md, "Talent grids"; checked against the original by tests/replay/verify_backend_slots.py). `grid_init.rs` makes a new grid instance as the client's 00283b20 does (material choice, rolls, auto-activated nodes, ability slots; checked by tests/replay/verify_backend_grid_init.py); `gear::make_instance` gives one to the items the backend makes (a new character's subclass). `invest.rs` reads the wire schema generated from the executable and the
 investment message table (`analysis/ps4-0133/investment/wire_schema.json`, tools/packages/wire_schema.py;
 docs/investment.md, "The wire schema"). Where each unlock flag is stored comes from the investment tags
 (docs/investment.md, "Unlock flag storage"). `ah.rs` reads each activity's scenario (name, checksums, bubble

@@ -570,16 +570,22 @@ pub fn new_character(creation: String) -> i64 {
 /// What a new character starts with: its class's starting subclass, equipped
 /// (gear::starting_subclass), a level record at 0 (level 1: the level progression's first step
 /// costs nothing) and flag 2838 true (a new character: the prologue holds it; it also gates
-/// joining, 0x546F20).
+/// joining, 0x546F20). The subclass gets a new talent grid instance (gear::make_instance) for
+/// the character as it is then.
 fn starting_state(a: &mut crate::account::Account, offset: i64, index: usize) {
     let class = creation_class(&a.characters[index].creation);
     let mut subclass = crate::account::new_item(a, offset, crate::gear::starting_subclass(class));
     subclass.equipped = true;
     let level = crate::progression::definitions().level_progression;
     let ch = &mut a.characters[index];
-    ch.items.push(subclass);
     ch.records.push(crate::progression::Record { total: 0, accumulator_a: 0, accumulator_b: 0, progression: level });
     ch.flags.insert(NEW_CHARACTER_FLAG, 2);
+    let account: Vec<(i32, i64)> = a.flags.iter().map(|(&f, &v)| (f, v)).collect();
+    let state = crate::rewards::unlock_state(&flag_settings_of(account, Some(&a.characters[index])), server_time());
+    if let Err(e) = crate::gear::make_instance(&mut subclass, &state) {
+        tracing::warn!("item {}: no talent grid instance: {e}", subclass.id);
+    }
+    a.characters[index].items.push(subclass);
 }
 
 /// Master flag 2838 (character slot 673): true for a character that has not finished the prologue.
@@ -772,6 +778,11 @@ fn profile_flag_overrides(ch: Option<&crate::account::Character>) -> Vec<(i64, i
 /// (comma-separated master flag indices, research).
 pub(crate) fn flag_settings(ch: Option<&crate::account::Character>) -> Vec<(i64, i64)> {
     let account: Vec<(i32, i64)> = crate::account::with(|a| a.flags.iter().map(|(&f, &v)| (f, v)).collect());
+    flag_settings_of(account, ch)
+}
+
+/// flag_settings for an account whose flags are at hand (inside account::with).
+pub(crate) fn flag_settings_of(account: Vec<(i32, i64)>, ch: Option<&crate::account::Character>) -> Vec<(i64, i64)> {
     let list = |k: &str| -> Vec<i64> {
         std::env::var(k).unwrap_or_default().split(',').filter_map(|t| t.trim().parse().ok()).collect()
     };

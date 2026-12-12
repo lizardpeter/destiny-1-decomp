@@ -502,9 +502,39 @@ An empty slot is the default of the slot type (`01017af0` copies it from `0295b5
 reflection data at run time). The backend's port is `backend/src/grid_slots.rs`;
 `tests/replay/verify_backend_slots.py` runs it and the original on the nine grid tags and on synthetic ones.
 
+**A new instance.** Grid instance init (`00283b20`: grid row, context, instance, generator state) copies an
+80-byte template (`0295b490`, built once from the instance type's reflection default; flag `0295b4e8`), sets the
+grid row (`+0x20`) and the progression of the instance's record (`+0xc`) to the grid's i16 at `+0x30`, and then,
+with a generator (an LCG, `state * 0x19660d + 0x3c6ef35f`, each draw `state >> 16`):
+
+1. the material choice (`+0x4e`): `draw * choices >> 16` when the grid has two or more, else 0 (with no generator
+   init stops here);
+2. each roll byte: `draw * (max + 1) >> 16`, with `max` the byte at `+4` of each 8-byte row of the grid's roll
+   table (TagArray at `+0x20`; at most 8 rows in the data);
+3. auto activation (`00283da0`) with the unlock state of the context (`002601f0` + 4; none without one). The rank
+   is that of the record (`00274e30`: the steps of the progression its total pays for, -1 without the
+   progression; a repeating last step that costs nothing never ends). Each node whose flags have bits 0-2 and
+   whose exclusive set has no other active node activates:
+   - one with no roll pointer or fewer than two steps step by step, while the next step opens: its unlock
+     expressions (step `+0x10`, all must hold, `0028ea60`) for flag bit 2 with an unlock state, or its level
+     (step `+0x34`) at most the rank for bits 0-1;
+   - any other once, if still 0, when its block (relative at node `+0x30`: expressions at `+0`, level at
+     `+0x24`; no node has one in 01.33) opens it the same way: byte = step + 1, the step `roll byte % steps`
+     or, with roll index -1, `draw * steps >> 16`.
+
+   When a node activated, the ability slots are computed (`00284290`, above).
+
+The backend's port is `backend/src/grid_init.rs`; `tests/replay/verify_backend_grid_init.py` runs it and the
+original on the nine grid tags and on synthetic grids with roll tables, blocks and unlock expressions, generator
+state included. The backend gives every item it makes itself this way a new instance (`gear::make_instance`):
+for now the starting subclass of a new character. It seeds the generator from the instance id; what Bungie's
+servers seeded it with is not known.
+
 `tools/packages/talent_grids.py` writes every grid's nodes (steps, roll byte index, flags, variants per step,
 exclusive set), what each variant gives (level bonus, stat entries, perks), the grid's number of material
-choices, each step's requirement sets and the slot entries of the grids that name any to
+choices, each step's requirement sets, the slot entries of the grids that name any, the roll table's maxima, the
+grid's progression and what activates the nodes that activate by themselves (step levels and unlock
+expressions, node blocks) to
 `analysis/ps4-0133/investment/talent_grids.tsv` (and those grids' tags to `analysis/ps4-0133/investment/grids/`),
 and `item_table.py` writes each item's grid row. The tools
 workflow regenerates both from the real packages and requires them byte-identical. 5,015 items name the grid

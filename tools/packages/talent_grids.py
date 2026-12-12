@@ -47,6 +47,19 @@ docs/investment.md, "Talent grids"):
                      +0x00, 0x10 bytes each): i8 id at +0xb (-1: none), i8 slot at +0xc, and the i8 node / step /
                      entry at +8 / +9 / +10 of the entry this one refers to (-1: none). The ids of the entries on
                      an item's active steps fill its five ability slots (instance member 1, 00284290)
+    rolls            the grid's roll table (TagArray at +0x20, 8 bytes each), `/`-separated: the byte at +4 of each
+                     row, the largest value grid instance init (00283b20) rolls for that roll byte
+    progression      the grid's i16 at +0x30: the progression of the instance's own record (instance +0xc)
+    activation       what activates the nodes that activate by themselves (node flags bits 0-2;
+                     talent_grid_auto_activate, 00283da0), space-separated, one cell per such node:
+                     `node:levels:lists:node list`
+                     levels    each step's u8 at +0x34, `/`-separated: the rank of the instance's own
+                               progression the step needs (flags bits 0-1)
+                     lists     each step's unlock expressions (TagArray at +0x10 of 0x10-byte expressions, all of
+                               which must hold, 0028ea60; flag bit 2), `/`-separated, the expressions of one
+                               step `&`-separated, each `;`-separated `opcode,operand`
+                     node list for a node picked at random: the level (u8 at +0x24) and expressions of the
+                               block behind the relative offset at node +0x30, `level@expressions`; `-` none
     grids/<tag>.bin  those grids' tags, as stored (tests/replay/verify_backend_slots.py runs the client on them)
 
 The nodes are a TagArray at grid +0x10, 0x40 bytes each; a node's steps are a TagArray at node +0x18. Generated
@@ -63,7 +76,8 @@ INVESTMENT = ROOT / "analysis" / "ps4-0133" / "investment"
 GRID_LIST = 0x80a5e227
 GRID_CLASS = 0x80801963
 NO_SET = 0x811C9DC5
-COLUMNS = ["index", "hash", "tag", "nodes", "stats", "choices", "costs", "slots"]
+COLUMNS = ["index", "hash", "tag", "nodes", "stats", "choices", "costs", "slots", "rolls", "progression",
+           "activation"]
 
 
 def tag_array(data, at):
@@ -161,6 +175,39 @@ def slots(data):
     return out if named else []
 
 
+def expressions(data, at):
+    """The unlock expressions of the TagArray at `at` (0x10 each), each [(opcode, operand)] (8 bytes per op)."""
+    n, s = tag_array(data, at)
+    out = []
+    for i in range(n):
+        m, o = tag_array(data, s + 0x10 * i)
+        out.append([struct.unpack_from("<bxxxi", data, o + 8 * k) for k in range(m)])
+    return out
+
+
+def activation(data):
+    """[(node, [step level], [[expression] of each step], (level, [expression]) or None)] of the nodes whose
+    flags make them activate by themselves (bits 0-2)."""
+    count, start = tag_array(data, 0x10)
+    out = []
+    for i in range(count):
+        node = start + 0x40 * i
+        if not struct.unpack_from("<I", data, node + 0x3C)[0] & 7:
+            continue
+        steps, first = tag_array(data, node + 0x18)
+        rel, = struct.unpack_from("<q", data, node + 0x30)
+        block = (data[node + 0x30 + rel + 0x24], expressions(data, node + 0x30 + rel)) if rel else None
+        out.append((i, [data[first + 0x90 * k + 0x34] for k in range(steps)],
+                    [expressions(data, first + 0x90 * k + 0x10) for k in range(steps)], block))
+    return out
+
+
+def unlock_text(exprs):
+    if any(not e for e in exprs):
+        raise ValueError("an empty unlock expression (the text has no form for it)")
+    return "&".join(";".join(f"{op},{operand}" for op, operand in e) for e in exprs)
+
+
 def table(list_data, read):
     """The rows of talent_grids.tsv; read(handle) -> (class, grid tag bytes)."""
     rows = []
@@ -178,6 +225,12 @@ def table(list_data, read):
         named = [f"{i}.{k}.{v}:" + ";".join(",".join(map(str, e)) for e in entries) for i, k, v, entries in slots(blob)]
         rows.append({"index": index, "hash": h, "tag": f"{tag:08x}", "nodes": " ".join(cells), "stats": " ".join(gives),
                      "choices": blob[0x32], "costs": " ".join(paid), "slots": " ".join(named),
+                     "rolls": "/".join(str(blob[o + 4]) for o in [tag_array(blob, 0x20)[1] + 8 * k
+                                                                  for k in range(tag_array(blob, 0x20)[0])]),
+                     "progression": struct.unpack_from("<h", blob, 0x30)[0],
+                     "activation": " ".join(f"{i}:{'/'.join(map(str, levels))}:{'/'.join(map(unlock_text, lists))}:"
+                                            + ("-" if block is None else f"{block[0]}@{unlock_text(block[1])}")
+                                            for i, levels, lists, block in activation(blob)),
                      "blob": blob if named else None})
     return rows
 

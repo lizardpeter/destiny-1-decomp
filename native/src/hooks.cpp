@@ -2484,6 +2484,15 @@ static void trace_character_numbers() {
     const bool built = reinterpret_cast<D1_SYSV char (*)(int, uint64_t, uint64_t, uint64_t, uint8_t*, uint8_t*)>(b + 0x54FCC0)(
         2, 0, 0, 0, item, out);
     log("level: the client's character build of the equipment: %s", built ? "built" : "not built");
+    // the template a new talent grid instance starts from (00283b20 with no grid, row -1: it
+    // builds the template from the instance type's reflection default and copies it out)
+    const int16_t no_grid = -1;
+    uint8_t inst[0x50];
+    std::memset(inst, 0xAA, sizeof inst);
+    reinterpret_cast<D1_SYSV void (*)(const int16_t*, void*, void*, uint32_t*)>(b + 0x283B20)(&no_grid, nullptr, inst, nullptr);
+    char hex[0x50 * 2 + 1];
+    for (int i = 0; i < 0x50; i++) std::snprintf(hex + 2 * i, 3, "%02x", inst[i]);
+    log("level: a new talent grid instance's template: %s", hex);
 }
 
 static D1_SYSV void state_step_hook(void* sm) {

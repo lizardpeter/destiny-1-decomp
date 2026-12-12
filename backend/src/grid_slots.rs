@@ -259,12 +259,13 @@ mod tests {
                     variants: n.variants.clone(),
                     gives: Default::default(),
                     costs: Default::default(),
+                    auto: None,
                     set: None,
                     slots: n.slots.iter().filter(|(_, _, e)| !e.is_empty()).map(|(k, v, e)| {
                         ((*k, *v), e.iter().map(|&(id, slot, a, b, c)| SlotEntry { id, slot, refers: [a, b, c] }).collect())
                     }).collect(),
                 });
-                let synthetic = Grid { hash: 0, nodes: nodes.collect(), choices: 0 };
+                let synthetic = Grid { hash: 0, nodes: nodes.collect(), choices: 0, rolls: vec![], progression: -1 };
                 let grid = if c.grid == usize::MAX { &synthetic } else { &grids()[c.grid] };
                 if c.grid != usize::MAX && c.def.len() > 0 {
                     // the table's grid is the tag's (only real grids whose entries name anything have
