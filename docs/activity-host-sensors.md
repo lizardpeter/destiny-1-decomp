@@ -261,9 +261,13 @@ the native spawn stand-ins (task 9, the fireteam publish) off.
 - When the client reports loading a slice set (message 21's region report), that set's rows are
   added (`RowTable::declare`) and full lists go out once a second for 20 s, so each new row is named
   after the client binds it.
-- 113's and 105's global bundles 0x80CB905A, 0x80CB905B and 0x80CD0C01 are missing from D1
-  Reimagined's tables (their package set lacked them); our packages have all three (class
-  0x8080076E). They matter once a mission starts in its phase set.
+- The bundle table is ours now: `tools/packages/sensor_bundles.py` reads every activity bundle
+  (class 0x8080076E: group at +0x0C, lookup groups at +0x30, each lookup's host definition with
+  the sensor head {bundle, type, index, slice set, authority, hash, B schema, A schema}) into
+  `analysis/ps4-0133/worlds/bundles.tsv`. It reproduces D1 Reimagined's table line for line for all
+  1,575 bundles that declare clients; the other 117 bundles (0x80CB905A, 0x80CB905B among them)
+  declare none, so nothing was missing from that table. Activities, worlds and slice sets still come
+  from D1 Reimagined's tables.
 - `D1B_SENSOR_CLIENTS=<file>` (research) still replaces the derived list with one read from the
   client (`GROUP KIND INDEX HAS_A HAS_B` per line, e.g. from `D1_TRACE_PENDING_ALL`).
 - Lifetime: pregame (1) at the join, active (3) when the client sends a sense frame with entries

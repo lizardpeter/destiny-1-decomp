@@ -2331,3 +2331,13 @@ Run (imported account, `D1_LAUNCH_ACTIVITY=164`, no spawn stand-ins,
   loaded ones), after which the transition manager is disabled and a backend consumer reports a
   connection failure. In the prologue the same request reached 112 in 17 s. Not yet known why;
   the switch stays off by default.
+
+## 2026-12-12: our own sensor bundle table; no bundle was missing
+
+`tools/packages/sensor_bundles.py` decodes the activity bundles (class 0x8080076E) and their lookups'
+host definitions from the packages. Its table equals D1 Reimagined's for all 1,575 bundles with
+clients (after merging a slice set's lookup groups and leaving out heads with neither schema, type
+56). The 117 bundles that table lacks, including 113's 0x80CB905A/0x80CB905B and the Moon's
+0x80D56C7D/0x80D5E69A/0x80D4CC13/0x80D4C723, declare no clients. So the earlier note that three
+global bundles were missing for 113 was wrong (they are empty), and missing rows do not explain the
+Moon mission's stalled region 8. The backend reads the generated table.
