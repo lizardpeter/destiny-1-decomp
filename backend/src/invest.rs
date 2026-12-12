@@ -594,6 +594,10 @@ pub(crate) const NEW_CHARACTER_FLAG: i32 = 2838;
 pub(crate) const PROLOGUE_DONE_FLAG: i32 = 836;
 /// Set when a client state report changed the profile; the connection then pushes it.
 static PROFILE_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Push the profile at the connection's next chance (a reward changed it).
+pub(crate) fn mark_profile_dirty() {
+    PROFILE_DIRTY.store(true, std::sync::atomic::Ordering::Relaxed);
+}
 pub fn take_profile_dirty() -> bool {
     PROFILE_DIRTY.swap(false, std::sync::atomic::Ordering::Relaxed)
 }

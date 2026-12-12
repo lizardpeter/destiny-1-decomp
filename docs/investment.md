@@ -362,8 +362,11 @@ policies give, with the costs 0, 900, 4100, 5000, …:
   sets 2867 (no activity has it as its completion flag); the imported characters are all past level 2.
 - multipliers of 1.1 (5005, 4745), 1.5 (2585) and 1.25 (2233 or 2211).
 
-`D1B_TEST_XP=<amount>` (research) grants that much combat experience at every character state report and pushes
-the profile, to see the client take a level reached mid-session.
+The backend pays kills and completions through `rewards::activity_event`, called by the activity host, with
+placeholder amounts that are ours, not Bungie's: 50 combat experience a kill and 2,500 a completion (a new
+character reaches level 2 on one completion). `D1B_TEST_XP=<amount>` (research) grants that much combat
+experience at every character state report and pushes the profile, to see the client take a level reached
+mid-session.
 
 ## Where the definitions come from
 

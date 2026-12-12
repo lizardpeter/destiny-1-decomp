@@ -32,9 +32,11 @@ evaluator's edges; the replay comparison runs in the replay workflow, which need
 `rewards.rs` applies a grant category to the active character, its equipped items and the account on those
 definitions, with the unlock state the policies test (the backend's flags and the release schedule at the server
 time), and the profile push carries the result to the client (docs/investment.md, "Incidents to the world server,
-and what the backend pays"). Nothing pays yet: what a kill or a completion is worth is server data the packages
-lack, and the incidents that would trigger it go to the activity host. `D1B_TEST_XP=<amount>` (research) grants
-combat experience at every character state report.
+and what the backend pays"). `rewards::activity_event` is what the activity host calls when the player kills
+something or an activity completes: it pays combat experience with **placeholder amounts** (50 a kill, 2,500 a
+completion; Bungie's amounts are server data neither the packages nor the manifest carry, and the owner chose
+substitutes for testing). The activity host (`ah.rs`) does not call it yet. `D1B_TEST_XP=<amount>` (research)
+grants combat experience at every character state report.
 
 ## Accounts
 

@@ -21,6 +21,40 @@ use crate::progression::{self, Event, ItemProgress, Owner, Record, Snapshot, Unl
 /// Grant category 114 (hash 9ac9edfd): combat experience.
 pub const COMBAT_XP: usize = 114;
 
+/// What the activity host reports to the reward code (ah.rs calls activity_event).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ActivityEvent {
+    /// the player killed a combatant (its hash; 0 when the host does not know it)
+    Kill { combatant: u32 },
+    /// the activity completed (its row in the activity table)
+    Completed { activity: i32 },
+}
+
+/// Combat experience for a kill. PLACEHOLDER: Bungie's amounts are server data that neither the
+/// client packages nor the public manifest carry (docs/investment.md, "What the client packages
+/// lack"; docs/bungie-manifest.md); the owner chose substitute values for testing.
+pub const PLACEHOLDER_KILL_XP: i32 = 50;
+/// Combat experience for completing an activity. PLACEHOLDER, as PLACEHOLDER_KILL_XP.
+pub const PLACEHOLDER_COMPLETION_XP: i32 = 2500;
+
+/// The combat experience an event is worth (placeholder values).
+pub fn combat_xp(e: ActivityEvent) -> i32 {
+    match e {
+        ActivityEvent::Kill { .. } => PLACEHOLDER_KILL_XP,
+        ActivityEvent::Completed { .. } => PLACEHOLDER_COMPLETION_XP,
+    }
+}
+
+/// Pay an activity event to the active character (grant_active, combat experience) and mark the
+/// profile for pushing. None: no active character, or the grant would have trapped.
+pub fn activity_event(e: ActivityEvent) -> Option<Granted> {
+    let amount = combat_xp(e);
+    let g = grant_active(COMBAT_XP, amount)?;
+    tracing::info!("rewards: {e:?}: {amount} combat xp to character {}: level {} -> {}", g.character, g.level_before, g.level_after);
+    crate::invest::mark_profile_dirty();
+    Some(g)
+}
+
 /// The release schedule (root +0x518): flag, state (1 false, 2 true), from this Unix time.
 fn schedule() -> &'static [(i16, i16, i64)] {
     use std::sync::OnceLock;
@@ -193,5 +227,19 @@ mod tests {
         grant(&mut account, &mut ch, COMBAT_XP, 1000, &unlock_state(&owned, 1500000000)).unwrap();
         let totals: Vec<i32> = ch.items.iter().map(|i| i.record.as_ref().unwrap().total).collect();
         assert_eq!(totals, [1000, 0]);
+    }
+
+    /// The placeholder amounts on a new character: a kill keeps it at level 1, a completion
+    /// makes level 2 (the level table's second step costs 900, the third 4,100).
+    #[test]
+    fn activity_events_pay_combat_xp() {
+        let owned = unlock_state(&[(5021, 2), (2668, 2), (2867, 2)], 1500000000);
+        let level = |e: ActivityEvent| {
+            let mut ch = new_character(0);
+            grant(&mut Vec::new(), &mut ch, COMBAT_XP, combat_xp(e), &owned).unwrap().level_after
+        };
+        assert_eq!(combat_xp(ActivityEvent::Kill { combatant: 0 }), PLACEHOLDER_KILL_XP);
+        assert_eq!(level(ActivityEvent::Kill { combatant: 0 }), 1);
+        assert_eq!(level(ActivityEvent::Completed { activity: 0 }), 2);
     }
 }
