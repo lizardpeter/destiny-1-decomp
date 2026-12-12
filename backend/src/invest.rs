@@ -835,7 +835,7 @@ fn character_head(ch: &crate::account::Character) -> Value {
 }
 
 /// The class value of a creation request (hex; its {race, gender, class} member 2).
-fn creation_class(creation: &str) -> i64 {
+pub(crate) fn creation_class(creation: &str) -> i64 {
     let bytes = unhex(creation);
     match decode(&mut BitReader::new(&bytes), TYPE_CREATE_REQUEST) {
         Value::Struct(f) => match f.first().cloned().flatten() {

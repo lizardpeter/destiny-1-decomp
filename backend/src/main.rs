@@ -12,6 +12,7 @@ mod bap;
 mod bungie;
 mod content;
 mod gear;
+mod drops;
 mod grid_init;
 mod grid_slots;
 mod invest;

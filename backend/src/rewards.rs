@@ -47,12 +47,44 @@ pub fn combat_xp(e: ActivityEvent) -> i32 {
 
 /// Pay an activity event to the active character (grant_active, combat experience) and mark the
 /// profile for pushing. None: no active character, or the grant would have trapped.
+/// A completion also drops gear (drops::completion_drop, placeholder pick).
 pub fn activity_event(e: ActivityEvent) -> Option<Granted> {
+    if let ActivityEvent::Completed { activity } = e {
+        match drop_active(activity) {
+            Ok(Some(id)) => {
+                tracing::info!("rewards: {e:?}: item {id} dropped");
+                crate::invest::mark_profile_dirty();
+            }
+            Ok(None) => {}
+            Err(err) => tracing::warn!("rewards: {e:?}: no drop: {err}"),
+        }
+    }
     let amount = combat_xp(e);
     let g = grant_active(COMBAT_XP, amount)?;
     tracing::info!("rewards: {e:?}: {amount} combat xp to character {}: level {} -> {}", g.character, g.level_before, g.level_after);
     crate::invest::mark_profile_dirty();
     Some(g)
+}
+
+/// The completion drop for the active character, kept with its items. The generator is seeded
+/// from the server time and the account's item count (placeholder: Bungie's is not known).
+fn drop_active(activity: i32) -> Result<Option<i64>, String> {
+    let Some(active) = crate::account::with(|a| a.active.and_then(|id| a.characters.iter().find(|c| c.id == id).cloned())) else {
+        return Ok(None);
+    };
+    let time = crate::invest::server_time();
+    let state = unlock_state(&crate::invest::flag_settings(Some(&active)), time);
+    let offset = crate::account::id_offset();
+    crate::account::with(|a| {
+        let Some(k) = a.characters.iter().position(|c| c.id == active.id) else { return Ok(None) };
+        let mut rng = time as u32 ^ (a.items_created as u32).wrapping_mul(0x9e3779b9);
+        let item = crate::drops::completion_drop(a, offset, k, activity, &state, &mut rng)?;
+        Ok(item.map(|it| {
+            let id = it.id;
+            a.characters[k].items.push(it);
+            id
+        }))
+    })
 }
 
 /// The release schedule (root +0x518): flag, state (1 false, 2 true), from this Unix time.

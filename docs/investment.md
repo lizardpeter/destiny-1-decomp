@@ -364,7 +364,14 @@ policies give, with the costs 0, 900, 4100, 5000, …:
 
 The backend pays kills and completions through `rewards::activity_event`, called by the activity host, with
 placeholder amounts that are ours, not Bungie's: 50 combat experience a kill and 2,500 a completion (a new
-character reaches level 2 on one completion). `D1B_TEST_XP=<amount>` (research) grants that much combat
+character reaches level 2 on one completion). A completion also drops one piece of gear (`backend/src/drops.rs`).
+Real data: the activity's level (the manifest's row for the activity table's hash), the item's level, quality range
+and required level for its source nearest that level (`item_sources.tsv`), and its grid instance (grid instance
+init, above). Ours, a placeholder: one drop per completion, picked with equal weight among the Uncommon to
+Legendary weapons and armour the character's class can use with a source within 2 levels of the activity's. A
+slot that already holds 10 items (the equipped one included) gets no drop: it would go to the postmaster, whose
+location value is not traced. Currencies and materials are not dropped: the backend keeps none, and where the
+profile carries them is not traced. `D1B_TEST_XP=<amount>` (research) grants that much combat
 experience at every character state report and pushes the profile, to see the client take a level reached
 mid-session.
 

@@ -35,7 +35,9 @@ time), and the profile push carries the result to the client (docs/investment.md
 and what the backend pays"). `rewards::activity_event` is what the activity host calls when the player kills
 something or an activity completes: it pays combat experience with **placeholder amounts** (50 a kill, 2,500 a
 completion; Bungie's amounts are server data neither the packages nor the manifest carry, and the owner chose
-substitutes for testing). The activity host (`ah.rs`) does not call it yet. `D1B_TEST_XP=<amount>` (research)
+substitutes for testing), and on a completion drops one piece of gear at the activity's level (`drops.rs`; the
+pick is a placeholder, the levels and quality ranges are Bungie's). The activity host (`ah.rs`) does not call it
+yet. `D1B_TEST_XP=<amount>` (research)
 grants combat experience at every character state report.
 
 ## Accounts
