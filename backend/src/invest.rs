@@ -1019,7 +1019,9 @@ pub fn profile_baseline() -> FamilyUpdate {
         }
     }
     // the vault's instanced items, owned by the account
-    for (id, v) in crate::account::with(|a| crate::gear::owned_item_values(account_id(), crate::gear::OWNER_ACCOUNT, &a.vault)) {
+    // (the account id is read first: account::with holds the store's lock)
+    let owner = account_id();
+    for (id, v) in crate::account::with(|a| crate::gear::owned_item_values(owner, crate::gear::OWNER_ACCOUNT, &a.vault)) {
         objects.push(Object { ty: crate::gear::TYPE_ITEM, soid: id, value: v });
     }
     FamilyUpdate { family: FAMILY_PROFILE, root: account_id(), version: crate::account::next_version(FAMILY_PROFILE), flags: 1, objects }
