@@ -655,7 +655,10 @@ fn tsv(path: &std::path::Path) -> std::io::Result<Vec<Vec<String>>> {
 }
 
 impl WorldTables {
-    pub fn load(dir: &std::path::Path) -> std::io::Result<Self> {
+    /// `dir`: activities, worlds and slice sets; `bundles_file`: the bundle table
+    /// (tools/packages/sensor_bundles.py, analysis/ps4-0133/worlds/bundles.tsv; same format as D1
+    /// Reimagined's, which it reproduces for every bundle that table has).
+    pub fn load(dir: &std::path::Path, bundles_file: &std::path::Path) -> std::io::Result<Self> {
         let mut activities = BTreeMap::new();
         for r in tsv(&dir.join("activities.tsv"))? {
             // index hash name type world start_region start_source start_public private_start sensor_group ...
@@ -683,7 +686,7 @@ impl WorldTables {
             }
         }
         let mut bundles: BTreeMap<u32, Vec<_>> = BTreeMap::new();
-        for r in tsv(&dir.join("bundles.tsv"))? {
+        for r in tsv(bundles_file)? {
             // bundle_tag group lookup_bubble clients (KIND:INDEX:AB ...)
             if r.len() < 4 {
                 continue;
@@ -736,11 +739,15 @@ pub fn world_tables() -> Option<&'static WorldTables> {
     T.get_or_init(|| {
         let beside_exe = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("data").join("worlds")));
         let repo = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../third_party/p3n1cillin__d1reimagined-source/ps4/fixtures/56578/worlds"));
-        let dir = match std::env::var_os("D1B_WORLD_TABLES") {
-            Some(d) => std::path::PathBuf::from(d),
-            None => beside_exe.filter(|d| d.join("activities.tsv").is_file()).unwrap_or(repo),
+        let ours = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../analysis/ps4-0133/worlds/bundles.tsv"));
+        let (dir, bundles) = match std::env::var_os("D1B_WORLD_TABLES") {
+            Some(d) => (std::path::PathBuf::from(&d), std::path::PathBuf::from(d).join("bundles.tsv")),
+            None => match beside_exe.filter(|d| d.join("activities.tsv").is_file()) {
+                Some(d) => (d.clone(), d.join("bundles.tsv")),
+                None => (repo, ours),
+            },
         };
-        match WorldTables::load(&dir) {
+        match WorldTables::load(&dir, &bundles) {
             Ok(t) => {
                 info!("sensor: world tables from {} ({} activities)", dir.display(), t.activities.len());
                 Some(t)
