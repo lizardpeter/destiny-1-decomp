@@ -2222,3 +2222,20 @@ present.
   521 declared rows) stays up for minutes past lifetime 3; A Guardian Rises still loads.
 - Open: which kind-16 row the patrol's lifetime getter reads (the backend writes the activity
   bundle's 16:180; the global bundle also declares 16:3), and the patrol's spawn from served rows.
+
+## 2026-12-11: the player spawns from content-derived rows (no research list)
+
+The "24 declared rows vs the client's 99" gap was not missing bundles: the backend declared slice set
+113's rows (the tables' start, where Bungie's host started the prologue) while our instance starts the
+client in 112 (`Scenario::mission_start`, the stand-in until the revive cinematic is driven). The
+tables' rows for 112 contain all 99 of the client's rows, A/B flags included, plus 40 it had not
+bound (named harmlessly).
+
+- Fix: rows for the instance's own start region, and rows added for each slice set the client
+  reports loading (full lists for 20 s after).
+- Run (imported Bungie.net account, `D1_LAUNCH_ACTIVITY=164 D1B_ALL_ACTIVITIES=1`, `D1_BYPASS`
+  without `spawn`, no `D1B_SENSOR_CLIENTS`): 139 rows declared; lifetime 1 then 3 read "from the
+  activity host"; the spawn gate open and the player's unit set from the first trace on.
+- Bench: the test character switch is gone (real account data); the headless bench imports the
+  research account (`d1-backend --data-dir data/backend import-bungie <membership folder>`) and
+  pushes the menu cursor onto a character card with `D1_STATE_PRESS='character:signin:l@40+8,l@80+4'`.

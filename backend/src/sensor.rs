@@ -49,6 +49,8 @@ const DOMAIN_BLOCK: usize = 64;
 /// The host's tick: stamps count 10 Hz ticks from the first frame of a table.
 pub const TICK: Duration = Duration::from_millis(100);
 /// Idle frames after this long without another one.
+/// How long rows declared in the world go out in full lists (a slice set loads in seconds).
+const DECLARE_WINDOW: Duration = Duration::from_secs(20);
 const HEARTBEAT_AFTER: Duration = Duration::from_secs(3);
 /// The full list is sent again at this interval until the client's first sense shows it is in
 /// the world (frames sent before the world is set up are dropped by 0x2A1C40).
@@ -165,6 +167,10 @@ pub struct RowTable {
     authority: Option<(Value, usize)>,
     /// The next frame is a full list (init 1) even though the client is in the world.
     full_again: bool,
+    /// Rows were declared after the client entered the world (a slice set it is moving to): full
+    /// lists once per FULL_LIST_RETRY until then, so each row is named after the client binds it
+    /// (a row it has bound but never seen named stays pending and blocks every apply).
+    full_until: Option<Instant>,
     senses: u32,
     ready: bool,
 }
@@ -197,9 +203,32 @@ impl RowTable {
             activity_group,
             authority: None,
             full_again: false,
+            full_until: None,
             senses: 0,
             ready: false,
         }
+    }
+
+    /// Add the rows of a slice set the client is loading. Rows already declared keep their
+    /// values; new ones start at their idle value and go out in full lists for `DECLARE_WINDOW`.
+    /// Returns how many were new.
+    pub fn declare(&mut self, more: &[Declared], now: Instant) -> usize {
+        let mut added = 0;
+        for d in more {
+            if self.rows.contains_key(&d.key) {
+                continue;
+            }
+            if a_tag(d.key.kind).is_none() {
+                self.held.push(d.key);
+            }
+            let a = if d.has_a { idle_value(d.key.kind) } else { None };
+            self.rows.insert(d.key, Row { has_a: d.has_a, has_b: d.has_b, a, dirty: true });
+            added += 1;
+        }
+        if added > 0 && self.in_world {
+            self.full_until = Some(now + DECLARE_WINDOW);
+        }
+        added
     }
 
     /// Grant authority blocks 0..bubbles and the domain block to `machine` (the client's 8-byte
@@ -261,7 +290,9 @@ impl RowTable {
             }
             let keys: Vec<RowKey> = self.rows.keys().copied().collect();
             self.encode(stamp, true, &keys)
-        } else if std::mem::take(&mut self.full_again) {
+        } else if std::mem::take(&mut self.full_again)
+            || (self.full_until.is_some_and(|t| now < t) && !since.is_some_and(|d| d < FULL_LIST_RETRY))
+        {
             let keys: Vec<RowKey> = self.rows.keys().copied().collect();
             self.encode(stamp, true, &keys)
         } else {
@@ -748,6 +779,35 @@ mod tests {
         assert!(t.rows[&RowKey { group: GLOBAL_GROUP, kind: kind::PLAYER_BUNDLE, index: 6 }].a.is_none());
         let mut t = RowTable::new(0, &[a_only(own)], own.group);
         assert!(!t.set_player(1));
+    }
+
+    #[test]
+    fn rows_declared_in_the_world_go_out_in_full_lists() {
+        let mut t = RowTable::new(0, &[a_only(LIFE)], LIFE.group);
+        let t0 = Instant::now();
+        t.tick(t0).unwrap();
+        // the client's first sense: in the world, one more full list, then deltas
+        let mut w = BitWriter::default();
+        w.bit(true);
+        w.bits(0, 8);
+        w.bit(false);
+        w.bit(false);
+        t.on_sense(&w.finish());
+        let (_, _, init, _) = decode(&t.tick(t0 + Duration::from_millis(100)).unwrap());
+        assert!(init);
+        assert!(t.tick(t0 + Duration::from_millis(200)).is_none());
+        // a slice set loads: its rows are named in full lists for a while, then deltas again
+        let more = RowKey { group: 0x992bb471, kind: 5, index: 8 };
+        assert_eq!(t.declare(&[a_only(LIFE), a_only(more)], t0 + Duration::from_secs(1)), 1);
+        let (_, _, init, e) = decode(&t.tick(t0 + Duration::from_millis(1300)).unwrap());
+        assert!(init);
+        assert_eq!(e.len(), 2);
+        let (_, _, init, _) = decode(&t.tick(t0 + Duration::from_millis(2400)).unwrap());
+        assert!(init, "still in the window");
+        assert!(t.tick(t0 + Duration::from_millis(2500)).is_none(), "once a second");
+        let late = t0 + Duration::from_secs(1) + DECLARE_WINDOW + Duration::from_secs(1);
+        let (_, _, init, e) = decode(&t.tick(late).unwrap());
+        assert!(!init && e.is_empty(), "heartbeat after the window");
     }
 
     #[test]

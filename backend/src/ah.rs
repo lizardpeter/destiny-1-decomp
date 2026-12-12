@@ -748,16 +748,33 @@ impl Host {
         info!("activity host: activity {activity} completed; rewards {}", if granted.is_some() { "granted" } else { "none" });
     }
 
+    /// The client reports loading `regions` (slice sets): add their bundles' rows to the table.
+    fn declare_regions(&mut self, regions: &[i32]) {
+        let (Some((index, _)), Some(table), Some(t)) = (self.activity, self.rows.as_mut(), crate::sensor::world_tables()) else { return };
+        let Some((world, _, group)) = t.activity(index) else { return };
+        for &r in regions {
+            let added = table.declare(&t.rows(world, r, group), std::time::Instant::now());
+            info!("activity host: the client loads slice set {r} of {world}: {added} rows added");
+        }
+    }
+
     /// The row table for the activity's start: every row its world declares at the start slice
     /// set, the lifetime at pregame. Until the script runtime drives them, the only row written
     /// is the lifetime (docs/activity-host-sensors.md).
     fn start_rows(&mut self) {
         let Some((index, _)) = self.activity else { return };
         let Some(t) = crate::sensor::world_tables() else { return };
-        let Some((world, start, group)) = t.activity(index) else {
+        let Some((world, table_start, group)) = t.activity(index) else {
             warn!("activity host: activity {index} is not in the world tables; no sensor rows");
             return;
         };
+        // The slice set this instance actually starts the client in: the rows the client binds
+        // are that set's bundles. (The tables' start is where Bungie's host started; ours can
+        // differ: Scenario::mission_start starts a story mission in the phase's base set.)
+        let start = instances().lock().unwrap().get(&self.instance).map_or(table_start, |i| i.start_region());
+        if start != table_start {
+            info!("activity host: rows for slice set {start}, where this instance starts (the tables' start is {table_start})");
+        }
         let mut declared = t.rows(world, start, group);
         // Research input: D1B_SENSOR_CLIENTS=<file> replaces the derived list with the client's own
         // (lines `GROUP KIND INDEX HAS_A HAS_B`, as d1-native's D1_TRACE_PENDING_ALL lists them).
@@ -992,11 +1009,17 @@ impl Host {
                 let mut all = instances().lock().unwrap();
                 let report = slice_set_report(m.data);
                 let mut moved = false;
+                let mut loading: Vec<i32> = Vec::new();
                 if let Some(inst) = all.get_mut(&self.instance) {
                     if report != SliceSetReport::default() {
                         let start = SliceSets::start(inst.start_region() as i64);
                         let old = inst.slice_sets.get(&self.connection).copied().unwrap_or(start);
                         let new = old.apply(&report);
+                        for r in new.regions {
+                            if r >= 0 && !old.regions.contains(&r) {
+                                loading.push(r as i32);
+                            }
+                        }
                         if new.table_entry() != old.table_entry() {
                             let (region, token) = new.table_entry();
                             info!("activity host: instance {:#x}: connection {} in region {region} with token {token}",
@@ -1005,6 +1028,9 @@ impl Host {
                         }
                         inst.slice_sets.insert(self.connection, new);
                     }
+                }
+                if !loading.is_empty() {
+                    self.declare_regions(&loading);
                 }
                 let Some(data) = find_region_session(m.data) else {
                     return match all.get(&self.instance) {

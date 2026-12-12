@@ -248,12 +248,21 @@ the native spawn stand-ins (task 9, the fireteam publish) off.
     spawner links the player to it (0x1195F0);
   - cinematic `0x8080254D`: {0, 2, false, false, no row, -1}; player trigger `0x80800463`:
     enabled, arming 0 (the client's zero trigger is disabled).
-- The declared rows come from the world tables (D1 Reimagined's generated ones, read at run time).
-  For slice set 113 they give 24 rows; the client's pool then holds **99**: the bundles 0x80cb905a,
-  0x80cb905b and 0x80cd0c01 are missing from those tables. `D1B_SENSOR_CLIENTS=<file>` (research)
-  replaces the derived list with one read from the client (`GROUP KIND INDEX HAS_A HAS_B` per
-  line, e.g. from `D1_TRACE_PENDING_ALL`). Generating complete tables from the packages ourselves
-  is the next step, which retires that switch.
+- The declared rows come from the world tables (D1 Reimagined's generated ones, read at run time),
+  **for the slice set the instance actually starts the client in** (`Instance::start_region`), not
+  the tables' start. They differ for story missions: Bungie's host started A Guardian Rises in 113
+  (the revive's phase set), ours starts it in 112 (`Scenario::mission_start`) until the revive
+  cinematic is driven. The 99 rows the client held were 112's: the tables give all 99 for 112 (plus
+  40 the client had not bound yet, which are named harmlessly: the walker skips names it does not
+  hold). The earlier "24 rows vs 99" was rows for 113 against a client in 112.
+- When the client reports loading a slice set (message 21's region report), that set's rows are
+  added (`RowTable::declare`) and full lists go out once a second for 20 s, so each new row is named
+  after the client binds it.
+- 113's and 105's global bundles 0x80CB905A, 0x80CB905B and 0x80CD0C01 are missing from D1
+  Reimagined's tables (their package set lacked them); our packages have all three (class
+  0x8080076E). They matter once a mission starts in its phase set.
+- `D1B_SENSOR_CLIENTS=<file>` (research) still replaces the derived list with one read from the
+  client (`GROUP KIND INDEX HAS_A HAS_B` per line, e.g. from `D1_TRACE_PENDING_ALL`).
 - Lifetime: pregame (1) at the join, active (3) when the client sends a sense frame with entries
   after its first one (D1 Reimagined's readiness rule; the live host copied the player bundle's
   sense into its auth about 0.6 s after the first senses).
