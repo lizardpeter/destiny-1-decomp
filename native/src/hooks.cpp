@@ -2656,15 +2656,31 @@ static D1_SYSV void intro_update_hook(void* h) {
         using RegFn = D1_SYSV void (*)(void*);
         reinterpret_cast<RegFn>(b + 0x78E950)(static_cast<uint8_t*>(h) + 0x30);
     }
-    // Headless tests (D1_AUTOPRESS): occasionally the title screen's UI never delivers the
-    // accept (the listener is registered, the UI-side caller 0x9CE1D0 never calls it). After
-    // 20 s do what the listener's callback (0x79D860) does.
-    static const bool autopress = getenv("D1_AUTOPRESS") != nullptr;
+    // Leaving the screen needs the accept (+0x38, set by the listener's callback 0x79D860) and
+    // the current UI stage ready (0x788DF0 -> 0xAC55F0): the stage's row of the UI globals table
+    // (0x279D158, u16 per stage) masked by the bits of the UI globals packages loaded (+0xFA,
+    // set by 0xAC5130 once each package's load handle reaches status 1 at +0x1B). When a run
+    // stays on this screen, the stage (1) waits for bit 2: the package ui_bootflow_unpatchable
+    // (tag 80892000) was requested and its load never completes (handle status 0). Forcing the
+    // accept cannot help then; log what is still loading instead (docs/findings-log.md).
     static auto since = std::chrono::steady_clock::now();
-    if (autopress && !*(static_cast<uint8_t*>(h) + 0x38) &&
-        std::chrono::steady_clock::now() - since > std::chrono::seconds(20)) {
-        log("intro: no accept from the title screen after 20 s, continuing (D1_AUTOPRESS)");
-        *(static_cast<uint8_t*>(h) + 0x38) = 1;
+    static bool reported = false;
+    if (!reported && std::chrono::steady_clock::now() - since > std::chrono::seconds(60)) {
+        reported = true;
+        const uint8_t* t = reinterpret_cast<const uint8_t*>(b + 0x279D158);
+        const uint64_t ui = *reinterpret_cast<const uint64_t*>(b + 0x26CA0B0);
+        const int32_t stage = ui ? *reinterpret_cast<const int32_t*>(ui + 0x80) : -1;
+        const uint16_t loaded = *reinterpret_cast<const uint16_t*>(t + 0xFA);
+        const uint16_t need = stage >= 0 && stage < 0x7D ? *reinterpret_cast<const uint16_t*>(t + 2 * stage) : 0;
+        log("intro: still here after 60 s: accept %d, UI stage %d needs %#x, loaded %#x", *(static_cast<uint8_t*>(h) + 0x38),
+            stage, need, loaded);
+        const uint64_t n = *reinterpret_cast<const uint64_t*>(t + 0xB8);
+        const uint8_t* e = reinterpret_cast<const uint8_t*>((reinterpret_cast<uint64_t>(t) + 0x1F) & ~uint64_t(7));
+        for (uint64_t i = 0; i < n && i < 16; i++, e += 0x20) {
+            const uint64_t handle = *reinterpret_cast<const uint64_t*>(e + 8);
+            log("intro: UI globals package %llu: bit %d, tag %08x, load status %d", (unsigned long long)i, e[0],
+                *reinterpret_cast<const uint32_t*>(e + 4), handle ? reinterpret_cast<const uint8_t*>(handle)[0x1B] : -1);
+        }
     }
     g_intro_update_orig(h);
 }

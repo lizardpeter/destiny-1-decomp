@@ -1461,8 +1461,8 @@ What it took beyond the reservations:
 - **Intro-screen hang** (headless, ~1 in 4 two-instance boots): the handler's accept
   listener (0x78E950 -> mode UI object +0x21A0) is registered, but the title screen's UI
   (0x9CE1D0) never calls it. The vtable slot (0x1946568) now points to a wrapper that
-  re-registers while the flag is clear; with D1_AUTOPRESS (tests only) it also sets the flag
-  after 20 s. Bootload steps are traced (0x79A730).
+  re-registers while the flag is clear; with D1_AUTOPRESS (tests only) it also set the flag
+  after 20 s (removed: it never helped, see "the title-screen hang is a UI globals package"). Bootload steps are traced (0x79A730).
 
 **Next layer: the simulation's players.** D1_TRACE_PLAYERS logs the machine ids in the
 game's player records (*(*0x273EA80 + 8), 0x2AF0 each, machine id @0x620). In the shared
@@ -2239,3 +2239,18 @@ bound (named harmlessly).
 - Bench: the test character switch is gone (real account data); the headless bench imports the
   research account (`d1-backend --data-dir data/backend import-bungie <membership folder>`) and
   pushes the menu cursor onto a character card with `D1_STATE_PRESS='character:signin:l@40+8,l@80+4'`.
+
+## 2026-12-12: the title-screen hang is a UI globals package that never loads
+
+The 20 s forced accept (`D1_AUTOPRESS`, the intro-screen hang above) never got a run past the title
+screen: in the two runs that needed it, the game stayed there for the whole run. Leaving the screen
+(0x79D840) needs the accept flag and the current UI stage ready (0x788DF0 -> 0xAC55F0): the stage's row
+of the UI globals table (0x279D158, one u16 per stage) masked by the bits of the UI globals packages
+loaded (+0xFA, set by 0xAC5130 once each package's load handle reaches status 1 at +0x1B). Read from a
+stuck process (`/proc/<pid>/mem`): stage 1 needs 0x5, loaded 0x1; UI globals package 0 (bit 0, tag
+80884000, ui_startup_unpatchable) has status 1, package 1 (bit 2, tag 80892000,
+ui_bootflow_unpatchable, package 0049) was requested (0xAC9DB0 made its handle) and stays at status 0.
+So the accept is not what is missing: a tag load never completes. The forced accept is removed; after
+60 s on the screen the intro hook logs the stage, its mask and each UI globals package's load status.
+Where the load stops in the tag loader is not traced; the boot-flow hang in
+[native-port-plan.md](native-port-plan.md) (a stall at `bootflow:bootload`) may be the same kind.
