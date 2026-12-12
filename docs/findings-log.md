@@ -2259,3 +2259,21 @@ So the accept is not what is missing: a tag load never completes. The forced acc
 60 s on the screen the intro hook logs the stage, its mask and each UI globals package's load status.
 Where the load stops in the tag loader is not traced; the boot-flow hang in
 [native-port-plan.md](native-port-plan.md) (a stall at `bootflow:bootload`) may be the same kind.
+## 2026-12-12: the Tower spawns once the host takes the client's sensed team
+
+The Tower (activity 0, `D1_BYPASS` with `activities`, without `spawn`) applied the backend's lifetime
+(1, then 3) but never spawned: the gate byte +0x299 stayed 0 because the bundle's A +0x38 (-1)
+did not equal the player's team (+0x738, copied to obj +0x2C8), which is 0 in the Tower and -1 in A
+Guardian Rises (0x4098E0's latch; D1 Reimagined's 14 Oct note).
+
+- The client senses its player bundle in message 6 with the team at B +0x38. The backend now
+  decodes message 6 entries whose B type it knows and takes the sensed 0x80802619 block into the
+  player bundle's A, as the live host copied the bundle's B into its A.
+- Tower run: "senses its player bundle: team 0", then `@0x250 0 @0x2C8 0 @0x299 1` and the unit
+  set; no spawn stand-ins. The game was then killed for memory (7 GB bench), not by the game.
+- A Guardian Rises rerun: team -1 sensed, spawns as before.
+- Same bench, A Guardian Rises with no P0013 stand-in at all (`D1_BYPASS` without `spawn`, no
+  `D1_FORCE_LIFETIME`): through orbit, cleanup and loading into the world, and the unit set from
+  the first trace on. With the Tower and the patrol also spawning from served rows, `spawn` leaves
+  the default bypass list (P0013 stays as an off-by-default switch for activities the host does not
+  serve yet). An existing d1-native.cfg keeps its own `bypass` line; delete `spawn` there by hand.

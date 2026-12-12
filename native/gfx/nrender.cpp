@@ -1492,6 +1492,8 @@ struct Renderer {
     void start_workers();
     VkCommandBuffer secondary(uint32_t worker);
     void end_pass();
+    void attachment_barrier();
+    std::atomic<uint64_t> syncs{0};  // (statistics: the engine's sync points recorded as barriers)
     bool target_current(uint64_t base);
     uint32_t first_missing_mip(const fmt::TSharp& ts, const fmt::FormatInfo& fi, const tiling::Surface& sf, bool is3d, const uint8_t* source=nullptr);
     void fill_missing_mips(uint32_t first, uint8_t* staging, const std::vector<uint64_t>& off, const std::vector<uint64_t>& sizes,
@@ -4508,7 +4510,24 @@ void Renderer::end_pass() {
         vkCmdEndRendering(rc().cmd);
     }
     rc().in_pass = false, rc().pass_secondary = false;
-    barrier();
+    attachment_barrier();
+}
+// Between render-pass instances: their attachment writes and load/store operations in order, and
+// visible to the renderer's own copies that follow (snapshots, target copies). Reads by shaders wait
+// for the engine's own sync calls (Draw::Sync: barrier()).
+void Renderer::attachment_barrier() {
+    VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    mb.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+                      VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+    mb.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    mb.dstStageMask = mb.srcStageMask | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    mb.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
+                       VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                       VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    di.memoryBarrierCount = 1;
+    di.pMemoryBarriers = &mb;
+    vkCmdPipelineBarrier2(rc().cmd, &di);
 }
 
 // ---------------------------------------------------------------------------- parallel recording
@@ -6650,6 +6669,7 @@ bool Renderer::recording_add(ListRecording& L, Draw* const* items, size_t count)
         switch (d->kind) {
         case Draw::Clear: clear(*d); break;
         case Draw::CopyTarget: copy_target(*d); break;
+        case Draw::Sync: end_pass(); barrier(); ++syncs; break;  // (the engine's own sync point)
         case Draw::ZPass: if (R.q_on) zpass(d->index_addr); break;
         case Draw::PredOn: predicate(d->index_addr, d->count & 1); break;
         case Draw::PredOff: R.pred_cur = -1; break;
@@ -8144,6 +8164,7 @@ void print_stats() {
         log("native renderer: feedback loops: %llu target snapshots copied, %llu reused | texture copies made stale by copy commands %llu, by CPU writes %llu",
             (unsigned long long)g->snap_copies, (unsigned long long)g->snap_reused, (unsigned long long)g->dma_stale,
             (unsigned long long)g->cpu_stale);
+        log("native renderer: engine sync points recorded as barriers %llu", (unsigned long long)g->syncs.exchange(0));
         log("native renderer: feedback snapshot allocation failures %llu", (unsigned long long)g->snap_failed);
         g->snap_failed=0;
         if (const uint64_t expired = g->expired_gpu_results.exchange(0))

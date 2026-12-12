@@ -50,7 +50,9 @@ struct Draw {
     // done in order so draws after them read the new data
     // CopyTarget: the engine's target-to-target copy (compute_copy 0x7E05C0): color[0] is the
     // source render target, color[1] the destination, copy_rect the region.
-    enum Kind : uint8_t { Indexed, Auto, Clear, ZPass, PredOn, PredOff, Dma, WriteData, Eop, CopyTarget };
+    // Sync: one of the engine's own synchronisation calls (gpu_flush_wait 007e03a0, flush_render_targets
+    // 007df6e0, resolve_depth 007e08a0): what the context rendered before it is made visible to what follows.
+    enum Kind : uint8_t { Indexed, Auto, Clear, ZPass, PredOn, PredOff, Dma, WriteData, Eop, CopyTarget, Sync };
     Kind kind = Auto;
     uint8_t prim = 4;           // VGT_DI_PRIM_TYPE
     uint8_t index32 = 0;

@@ -246,6 +246,9 @@ the native spawn stand-ins (task 9, the fireteam publish) off.
   - player bundle `0x808022A5` (the mission's players[0], activity group kind 12 index 5): the
     character id byte-reversed at +0x40 and the task-9 (+8) and gate (+9) bytes set, so the
     spawner links the player to it (0x1195F0);
+  - the player bundle's 0x80802619 block (+0x10..+0x3F, the team at +0x38) is taken from the
+    client's own sense of the row (message 6, decoded where the rows' B types are known): the
+    spawn gate needs A +0x38 to equal the player's team (-1 in story missions, 0 in the Tower);
   - cinematic `0x8080254D`: {0, 2, false, false, no row, -1}; player trigger `0x80800463`:
     enabled, arming 0 (the client's zero trigger is disabled).
 - The declared rows come from the world tables (D1 Reimagined's generated ones, read at run time),

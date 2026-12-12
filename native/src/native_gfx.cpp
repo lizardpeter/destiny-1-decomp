@@ -2719,6 +2719,13 @@ void native_draw_indexed(uint64_t device, uint32_t prim, int32_t first, uint32_t
 }
 void native_render_target_filled(const void* record) { ng::target_record_filled(static_cast<const uint32_t*>(record)); }
 void native_render_target_released(const void* record) { ng::target_record_released(static_cast<const uint32_t*>(record)); }
+void native_gpu_sync(uint64_t device) {
+    const int c = nd::ctx_of_dev(device);
+    if (c < 0) return;
+    ng::Draw* d = nr::alloc_draw();
+    d->kind = ng::Draw::Sync;
+    nd::add(c, d);
+}
 void native_draw_fullscreen(uint64_t device, uint64_t caller) {
     DrawCallTimer t;
     r_draw_fullscreen(device, caller);
