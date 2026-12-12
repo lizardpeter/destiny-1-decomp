@@ -529,7 +529,11 @@ character's items and the vault's (`inventory::transfer`): a stack is split by t
 the other end, an equipped item does not move, and the destination section must have room; the profile is then
 pushed. A transfer the backend refuses is answered all the same (no failure status is known) and nothing moves.
 A `0x195` through a postmaster for bucket 20 claims a Lost Item back into its own section, if it has room;
-Messages and Special Orders are not kept, and transfers of them are refused.
+Messages and Special Orders are not kept, and transfers of them are refused. Seen in the game (headless, a copy of
+Dattowatto's account with every gear section of all three characters filled to 10 by copies of their own items,
+`D1B_COMPLETE_AFTER=60` on a patrol): the completion's drop went to Lost Items, the client took the profile push
+that carries it (19,291 bytes) and stayed in the world six more minutes, and counts the 250 Glimmer paid. The
+postmaster's screen showing it, and claiming it there, are not seen.
 
 Seen in the game (headless, a copy of Dattowatto's account with 12,345 Glimmer stored for the account and 40
 Vanguard Marks on each character; `D1_TRACE_LEVEL` asks the client's own stack counter): in orbit the client
