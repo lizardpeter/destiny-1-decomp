@@ -207,6 +207,102 @@ pub fn add_stack(items: &mut Vec<Item>, new: impl FnOnce() -> Item, hash: u32, q
     fit
 }
 
+/// The hash of the vendor at `index` of the vendor list (vendors.tsv), the index a transfer
+/// request names.
+pub fn vendor_hash(index: i64) -> Option<u32> {
+    static TSV: &str = include_str!("../../analysis/ps4-0133/investment/vendors.tsv");
+    let line = TSV.lines().filter(|l| !l.starts_with('#')).skip(1).find(|l| l.split('\t').next() == Some(&index.to_string()))?;
+    line.split('\t').nth(1)?.parse().ok()
+}
+
+/// Is `code` one of the vault's own sections (a bucket the vault's rows move items to)?
+pub fn is_vault_section(code: u8) -> bool {
+    vendor_transfers(VAULT_VENDOR).unwrap_or_default().iter().any(|r| r.1 == code)
+}
+
+/// Units of a stacking item, or 1 for an instanced one, that fit in bucket `b`'s section of
+/// a list laid out as `out`.
+fn free_units(out: &[Option<Entry>], b: &Bucket, row: &gear::Item) -> i64 {
+    let section = &out[b.first.min(out.len())..(b.first + b.entries).min(out.len())];
+    let per = if row.unique { 1 } else { row.max_stack.max(1) as i64 };
+    let free = section.iter().filter(|e| e.is_none()).count() as i64 * per;
+    let topping = section.iter().flatten().filter(|e| e.0 == row.index && !row.unique).map(|e| per - e.2 as i64).sum::<i64>();
+    free + topping
+}
+
+/// Which way a transfer through the vault goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    ToVault,
+    FromVault,
+}
+
+/// The direction of a transfer request through vendor `vendor` (a vendor list index) for an
+/// item that is now in bucket `category`, as the client checks it before it sends the request
+/// (0026d970: the vendor's row whose `from` is `category`, 00290a30; its `to`, 255 meaning the
+/// item's own bucket, 0026c0e0). Only the vault is handled: the backend keeps no postmaster.
+pub fn transfer_direction(vendor: i64, category: u8) -> Result<Direction, String> {
+    let hash = vendor_hash(vendor).ok_or_else(|| format!("no vendor {vendor}"))?;
+    if hash != VAULT_VENDOR {
+        return Err(format!("vendor {vendor} ({hash}) is not the vault"));
+    }
+    let rows = vendor_transfers(hash).unwrap_or_default();
+    // the vault's rows for its own sections say 255 (back to the item's own bucket); every
+    // other row names one of its sections
+    rows.iter().find(|r| r.0 == category).ok_or_else(|| format!("the vault takes no item of bucket {category}"))?;
+    Ok(if is_vault_section(category) { Direction::FromVault } else { Direction::ToVault })
+}
+
+/// Move `quantity` units of item `hash` (an instanced item: the one with `instance`) from the
+/// items of `from` to those of `to`, if `to` has room for them: a stack is split (the rest stays
+/// behind) and merged into a stack of the same item at the other end. An equipped item does not
+/// move (0026d850's error 9). The vault's room is in the section its row gives the item.
+pub fn transfer(direction: Direction, character: &mut Vec<Item>, vault: &mut Vec<Item>, instance: i64, hash: u32, quantity: i32)
+                -> Result<(), String> {
+    let row = gear::by_hash(hash).ok_or_else(|| format!("no item {hash}"))?;
+    let (from, to) = match direction {
+        Direction::ToVault => (character, vault),
+        Direction::FromVault => (vault, character),
+    };
+    let units = if row.unique { 1 } else { quantity };
+    if units <= 0 {
+        return Err(format!("quantity {quantity}"));
+    }
+    let at = from.iter().position(|it| it.hash == hash && (!row.unique || it.id == instance))
+        .ok_or_else(|| format!("item {instance} ({hash}) is not there"))?;
+    if from[at].equipped {
+        return Err(format!("item {instance} ({hash}) is equipped"));
+    }
+    if !row.unique && from[at].quantity < units {
+        return Err(format!("{units} of item {hash} asked, {} there", from[at].quantity));
+    }
+    let room = match direction {
+        Direction::ToVault => {
+            let b = vault_bucket(row.bucket).and_then(bucket).ok_or_else(|| format!("the vault takes no item of bucket {}", row.bucket))?;
+            free_units(&account_entries(to, std::iter::empty()).0, b, row)
+        }
+        Direction::FromVault => {
+            let b = bucket(row.bucket).ok_or_else(|| format!("no bucket {}", row.bucket))?;
+            free_units(&entries(to.iter(), b.list).0, b, row)
+        }
+    };
+    if room < units as i64 {
+        return Err(format!("no room for {units} of item {hash} (room for {room})"));
+    }
+    if row.unique {
+        let it = from.remove(at);
+        to.push(it);
+        return Ok(());
+    }
+    from[at].quantity -= units;
+    let template = if from[at].quantity == 0 { from.remove(at) } else { from[at].clone() };
+    match to.iter_mut().find(|it| it.hash == hash) {
+        Some(it) => it.quantity += units,
+        None => to.push(Item { quantity: units, ..template }),
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,6 +388,39 @@ mod tests {
         assert_eq!(acc[308], Some((869, 0, 700)));
         assert_eq!(acc[309], Some((873, 0, 3)), "Silver a character carries is the account's");
         assert_eq!(acc.iter().flatten().count(), 5, "the carried weapon is the character's");
+    }
+
+    #[test]
+    fn transfers_through_the_vault() {
+        assert_eq!(vendor_hash(26), Some(VAULT_VENDOR));
+        assert_eq!(transfer_direction(26, 3), Ok(Direction::ToVault));
+        assert_eq!(transfer_direction(26, 24), Ok(Direction::FromVault));
+        assert!(transfer_direction(26, 6).is_err(), "subclasses do not go in the vault");
+        assert!(transfer_direction(20, 16).is_err(), "the postmaster is not handled");
+        let weapon = gear::items().iter().find(|it| it.bucket == 3 && it.unique).unwrap();
+        let material = gear::items().iter().find(|it| it.bucket == 5 && !it.unique && it.max_stack >= 10).unwrap();
+        let mut ch = vec![item(40, weapon.hash, 1), item(41, weapon.hash, 1), item(0, material.hash, 10)];
+        ch[1].equipped = true;
+        let mut vault = vec![];
+        transfer(Direction::ToVault, &mut ch, &mut vault, 40, weapon.hash, 1).unwrap();
+        assert!(transfer(Direction::ToVault, &mut ch, &mut vault, 41, weapon.hash, 1).is_err(), "equipped");
+        transfer(Direction::ToVault, &mut ch, &mut vault, 0, material.hash, 4).unwrap();
+        transfer(Direction::ToVault, &mut ch, &mut vault, 0, material.hash, 2).unwrap();
+        assert!(transfer(Direction::ToVault, &mut ch, &mut vault, 0, material.hash, 5).is_err(), "only 4 left");
+        assert_eq!(ch.iter().map(|i| (i.id, i.quantity)).collect::<Vec<_>>(), vec![(41, 1), (0, 4)]);
+        assert_eq!(vault.iter().map(|i| (i.id, i.quantity)).collect::<Vec<_>>(), vec![(40, 1), (0, 6)]);
+        let (acc, errors) = account_entries(&vault, std::iter::empty());
+        assert!(errors.is_empty());
+        assert_eq!((acc[200], acc[128]), (Some((weapon.index, 40, 1)), Some((material.index, 0, 6))));
+        transfer(Direction::FromVault, &mut ch, &mut vault, 0, material.hash, 6).unwrap();
+        assert_eq!(ch[1].quantity, 10);
+        assert_eq!(vault.len(), 1);
+        // a full vault weapon section (108 entries) takes no more
+        let mut full: Vec<Item> = (0..108).map(|i| item(1000 + i, weapon.hash, 1)).collect();
+        assert!(transfer(Direction::ToVault, &mut vec![item(50, weapon.hash, 1)], &mut full, 50, weapon.hash, 1).is_err());
+        // a character's full special weapon section takes nothing out of the vault
+        let mut ten: Vec<Item> = (0..10).map(|i| item(2000 + i, weapon.hash, 1)).collect();
+        assert!(transfer(Direction::FromVault, &mut ten, &mut vault, 40, weapon.hash, 1).is_err());
     }
 
     #[test]

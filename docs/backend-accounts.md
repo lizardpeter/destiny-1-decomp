@@ -230,9 +230,9 @@ scripted presses (its first step waits at 5.5), so that path is untested in the 
   code that reads the scope is traced, and a vault item has not been seen in the game's vault screen.
 - The middle i32 of an inventory list entry (`0x808016E0`) and the meaning of the flags word after it (the
   first is the stack's quantity; docs/investment.md, "Inventory lists").
-- The request the client sends to move an item into or out of the vault (the vault's sections are known:
-  docs/investment.md, "Inventory lists"), and where an item goes when its section is full (the postmasters'
-  sections 16, 20 and 21).
+- Where an item goes when its section is full (the postmasters' sections 16, 20 and 21), and a transfer
+  request's failure statuses (docs/investment.md, "Inventory lists": the backend answers every `0x195` alike).
+  The vault transfer has not been tried from the game's vault screen.
 - What the original servers granted at creation beyond the subclass, if anything.
 
 ## What this replaced

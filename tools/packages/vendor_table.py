@@ -8,8 +8,8 @@ vtable +0x2d8 -> 0025fd30): a TagArray of 0x18-byte rows {u32 vendor hash, 12 by
 4 bytes}. vtable +0x550 (0025b9c0) resolves a vendor index to its definition tag (class 0x8080171c). The transfer
 lookup 00290a30 walks that tag's list at +0x48 (i64 count, relative offset at +0x50; elements start 0x10 bytes after
 the offset) of 2-byte rows {u8 from, u8 to} for the row whose `from` is an item's bucket, and the transfer through
-the vendor (0026d970 -> 0026d850 -> 0026c0e0) puts the item in bucket `to` (255: the vendor takes no item of that
-bucket). The vault is such a vendor: it is how the client knows which vault section an item goes in.
+the vendor (0026d970 -> 0026d850 -> 0026c0e0) puts the item in bucket `to` (255, -1 to 0026c0e0: the item's own
+bucket, the way out of the vault). The vault is such a vendor: it is how the client knows which vault section an item goes in.
 
 Writes (default analysis/ps4-0133/investment/vendors.tsv; docs/investment.md, "Inventory lists"):
 

@@ -1265,7 +1265,41 @@ pub fn respond(req: &Request) -> Option<Vec<u8>> {
             }
             empty_response(req.id)
         }
+        // a transfer through a vendor {i8 vendor, i8 category, i64 instance id, i16 item index,
+        // i32 quantity} (0x808018CE; sent by the item screen's action 7, 00a29d30 -> 005526a0,
+        // after the client's own check 0026d970): the vault's moves an item between the active
+        // character and the vault (inventory::transfer). A transfer the backend refuses is
+        // answered all the same (no failure status is known) and nothing moves.
+        0x195 => {
+            let f = match &req.body {
+                Some(Struct(f)) => f.clone(),
+                _ => vec![],
+            };
+            let int = |i: usize| f.get(i).cloned().flatten().map(|v| v.int());
+            let (vendor, category, instance, index, quantity) =
+                (int(0).unwrap_or(-1), int(1).unwrap_or(-1), int(2).unwrap_or(0), int(3).unwrap_or(-1), int(4).unwrap_or(0));
+            match vendor_transfer(vendor, category, instance, index, quantity) {
+                Ok(()) => {
+                    tracing::info!("invest: transfer: vendor {vendor} bucket {category} item {instance} (index {index}) x{quantity}");
+                    PROFILE_DIRTY.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                Err(e) => tracing::warn!("invest: transfer: vendor {vendor} bucket {category} item {instance} (index {index}) x{quantity}: {e}"),
+            }
+            empty_response(req.id)
+        }
         id => empty_response(id),
+    })
+}
+
+fn vendor_transfer(vendor: i64, category: i64, instance: i64, index: i64, quantity: i64) -> Result<(), String> {
+    let category = u8::try_from(category).map_err(|_| format!("bucket {category}"))?;
+    let direction = crate::inventory::transfer_direction(vendor, category)?;
+    let row = usize::try_from(index).ok().and_then(|i| crate::gear::items().get(i)).ok_or_else(|| format!("item index {index}"))?;
+    let quantity = i32::try_from(quantity).map_err(|_| format!("quantity {quantity}"))?;
+    crate::account::with(|a| {
+        let active = a.active.ok_or("no active character")?;
+        let ch = a.characters.iter_mut().find(|c| c.id == active).ok_or("no active character")?;
+        crate::inventory::transfer(direction, &mut ch.items, &mut a.vault, instance, row.hash, quantity)
     })
 }
 
@@ -1405,6 +1439,52 @@ mod tests {
         assert_eq!((&p[..3], &x[..3], &c[..3]), (&[0, 1, 2][..], &[304, 305, 306][..], &[34, 35, 36][..]));
         assert_eq!(flag_slot(305), Some(FlagSlot::ProfileExtra(1)));
         assert_eq!(flag_slot(36), Some(FlagSlot::Character(2)));
+    }
+
+    #[test]
+    fn vault_transfer_requests_move_items() {
+        let _store = crate::account::test_store();
+        let dir = crate::bungie::tests::dattowatto("vault_transfer");
+        let (mut account, _) = crate::bungie::import(&dir).expect("import");
+        let ch = account.characters[0].id;
+        account.active = Some(ch);
+        // an unequipped weapon the character carries (the public import has only what is
+        // equipped: a copy of one of those, under a new id)
+        let mut item = account.characters[0].items.iter()
+            .find(|it| crate::gear::by_hash(it.hash).is_some_and(|r| (2..=4).contains(&r.bucket) && r.unique))
+            .expect("a weapon").clone();
+        item.id = 7_000_000_001;
+        item.equipped = false;
+        account.characters[0].items.push(item.clone());
+        let row = crate::gear::by_hash(item.hash).unwrap();
+        crate::account::replace(&crate::account::current(), account);
+        let transfer = |category: u8| {
+            let body = Value::Struct([26, category as i64, item.id, row.index, 1].into_iter().map(|v| Some(Value::Int(v))).collect());
+            let mut w = BitWriter::default();
+            w.bits(0x195, 16);
+            encode(&mut w, &schema().messages["0x195"].req, &body);
+            w.bit(false);
+            assert!(respond(&parse_request(&w.finish())).is_some());
+        };
+        let account_list = || {
+            let p = profile_baseline();
+            let Value::Struct(top) = &p.objects[0].value else { panic!() };
+            let Some(Value::Struct(profile)) = &top[0] else { panic!() };
+            let Some(Value::Struct(list)) = &profile[6] else { panic!() };
+            let Some(Value::Array(e)) = &list[1] else { panic!() };
+            e.iter().enumerate().filter_map(|(i, v)| match v {
+                Some(Value::Struct(f)) if f.len() == 3 => Some((i, f[1].as_ref().map(|v| v.int()))),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        transfer(row.bucket);
+        assert!(crate::account::with(|a| a.vault.iter().any(|i| i.id == item.id) && !a.characters[0].items.iter().any(|i| i.id == item.id)));
+        assert_eq!(account_list(), vec![(200, Some(item.id))], "in the vault's weapon section");
+        let owned = profile_baseline().objects.iter().any(|o| o.soid == item.id && show(&o.value).contains(&format!("{{{}, {{{}, 0}}", item.id, account_id())));
+        assert!(owned, "the vault's item object is the account's");
+        transfer(24);
+        assert!(crate::account::with(|a| a.vault.is_empty() && a.characters[0].items.iter().any(|i| i.id == item.id)));
+        assert!(account_list().is_empty());
     }
 
     #[test]

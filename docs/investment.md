@@ -486,7 +486,8 @@ bytes}`; slot `+0x550` (`0025b9c0`) resolves a vendor index to its definition (c
 is the item's bucket (`00290a30`), checks the item (`0026d850`: error 8 when the definition's `+0x8c` is set and
 `+0x88` is not the destination, 7 when the profile does not hold it, 9 when it is equipped) and moves it into the
 `to` bucket's section of that bucket's list (`0026c0e0` → `01016100` for the account's list, `010170b0` for the
-character's); 255 means the vendor takes no item of that bucket. `tools/packages/vendor_table.py` writes them
+character's); 255 means the item's own bucket (`0026c0e0` takes -1 as the definition's `+0x88`), which is how an
+item comes back out of the vault or the postmaster. `tools/packages/vendor_table.py` writes them
 all (`analysis/ps4-0133/investment/vendors.tsv`). Three vendors have rows: the Vault (row 26, 892630493 in
 Bungie's manifest) and the two Postmasters (rows 20 and 36):
 
@@ -495,12 +496,14 @@ Bungie's manifest) and the two Postmasters (rows 20 and 36):
 | Vault | armour 7–11 | 22 |
 | Vault | weapons 2, 3, 4 | 24 |
 | Vault | materials 5, consumables 1, 12, 13, 14, 25, 27, 28, 29, 30, 36 | 23 |
-| Vault | its own 22, 23, 24 | 255 |
-| Postmasters | 16, 20, 21 | 255 |
+| Vault | its own 22, 23, 24 | 255 (back to the item's own bucket) |
+| Postmasters | 16, 20, 21 | 255 (to the item's own bucket) |
 
 So the vault keeps an item in the section its bucket transfers to, and keeps subclasses (6) and the character
-currencies (32, 33) not at all. The UI code that offers a transfer is `009f..`/`00a0d...` (it calls `0026d970`
-as a check, then `00a0de90`); the request it sends the server is not traced.
+currencies (32, 33) not at all. The item screens check a transfer with `0026d970` (`00a0d...`, `009f..`) and
+their action 7 (`00a29d30` → `005526a0` → `0027e910`) sends request `0x195` `0x808018CE {i8 vendor, i8
+category, i64 instance id @8, i16 item index @0x10, i32 quantity @0x14}`, answered with `{status {i4, i32}}`:
+the vendor is a vendor list index, the category the bucket the item is in now (the `from` of the row).
 
 `backend/src/inventory.rs` reads the bucket table and lays out both lists: each item at the first free entry of
 its bucket's section (a stack over several entries when it holds more than one entry's most). The account's list
@@ -509,7 +512,11 @@ account-bucket item, Glimmer, its own), and the account-bucket items the charact
 bucket the vault does not take is not sent. A completion pays 250 Glimmer (a **placeholder**) into it. An item
 that finds its section full is not sent (and a drop into a full section is not made): where it would go instead,
 the postmaster's sections, is not traced. The vault's instanced items get item objects owned by the account
-(`gear::owned_item_values`, owner scope 0).
+(`gear::owned_item_values`, owner scope 0). A `0x195` through the vault moves the item between the active
+character's items and the vault's (`inventory::transfer`): a stack is split by the quantity asked and merged at
+the other end, an equipped item does not move, and the destination section must have room; the profile is then
+pushed. A transfer the backend refuses is answered all the same (no failure status is known) and nothing moves.
+Transfers through other vendors (the postmasters) are refused: the backend keeps no postmaster.
 
 Seen in the game (headless, a copy of Dattowatto's account with 12,345 Glimmer stored for the account and 40
 Vanguard Marks on each character; `D1_TRACE_LEVEL` asks the client's own stack counter): in orbit the client
