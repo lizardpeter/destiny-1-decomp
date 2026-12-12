@@ -127,6 +127,18 @@ pub mod lifetime {
     pub const RESULTS: i64 = 6;
     pub const ENDED: i64 = 7;
     pub const ENDED_CINEMATIC: i64 = 8;
+
+    /// e_activity_lifetime_state's names as the scripts write them.
+    pub fn by_name(n: &str) -> Option<i64> {
+        Some(match n {
+            "pregame" => PREGAME,
+            "active" => ACTIVE,
+            "cinematic" => CINEMATIC,
+            "results" => RESULTS,
+            "ended" => ENDED,
+            _ => return None,
+        })
+    }
 }
 
 /// A declared row: its name and whether the client's record has an A (auth) and a B (sense)
@@ -262,6 +274,19 @@ impl RowTable {
         row.dirty = true;
         info!("sensor: lifetime {:#010x}/{}/{} -> {state}", k.group, k.kind, k.index);
         true
+    }
+
+    /// Set a row's A value (a script's command). False when the row is not in the table or
+    /// has no A.
+    pub fn set_value(&mut self, key: RowKey, value: Value) -> bool {
+        match self.rows.get_mut(&key) {
+            Some(row) if row.has_a => {
+                row.a = Some(value);
+                row.dirty = true;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Name the joining player in the first player bundle (kind 12, lowest index) of the activity
@@ -496,6 +521,29 @@ pub fn lifetime_value(state: i64) -> Value {
         Some(Value::Struct(vec![int(NONE_HASH), int(-1), int(-1)])),
         int(NONE_HASH),
     ])
+}
+
+/// A player objective value (0x80802A1B) for a script's stage (1 incoming, 2 active; anything
+/// else clears it), as D1 Reimagined reads build 56578's objective rows: mode +0 (1 shows the
+/// NEW MISSION banner with the title, 3 the title alone), the first nav point present (+0x40 = 1)
+/// for the client's machine (+0x4C) with no marker (+0x60 an empty name ref); a cleared
+/// objective is zero with +0x2C0 = -1. `machine`: byte 5 of the client's machine id.
+pub fn objective_value(stage: u8, machine: u8) -> Value {
+    let mut b = vec![0u8; 0x2F0];
+    b[0x2C0..0x2C4].fill(0xFF);
+    let mode = match stage {
+        1 => 1,
+        2 => 3,
+        _ => return invest::from_image("0x80802a1b", &b),
+    };
+    b[0] = mode;
+    b[0x40] = 1;
+    b[0x4C..0x50].copy_from_slice(&u32::from(machine).to_le_bytes());
+    b[0x5C..0x60].copy_from_slice(&1f32.to_le_bytes());
+    b[0x60..0x64].copy_from_slice(&(NONE_HASH as u32).to_le_bytes());
+    b[0x64] = 0xFF;
+    b[0x66..0x68].fill(0xFF);
+    invest::from_image("0x80802a1b", &b)
 }
 
 /// A mission player bundle image (0x808022A5) naming `character_id`.
@@ -918,6 +966,61 @@ mod tests {
         let late = t0 + Duration::from_secs(1) + DECLARE_WINDOW + Duration::from_secs(1);
         let (_, _, init, e) = decode(&t.tick(late).unwrap());
         assert!(!init && e.is_empty(), "heartbeat after the window");
+    }
+
+    #[test]
+    fn objective_values_encode_with_their_mode() {
+        for (stage, mode) in [(1u8, 1i64), (2, 3), (0, 0), (3, 0)] {
+            let v = objective_value(stage, 14);
+            let mut w = BitWriter::default();
+            invest::encode(&mut w, "0x80802a1b", &v);
+            let data = w.finish();
+            let Value::Struct(f) = invest::decode(&mut BitReader::new(&data), "0x80802a1b") else { panic!() };
+            assert_eq!(f[0].as_ref().map(Value::int), Some(mode), "stage {stage}");
+            let nav = match &f[8] { Some(Value::Array(n)) | Some(Value::Struct(n)) => n, o => panic!("nav points {o:?}") };
+            let Some(Value::Struct(first)) = &nav[0] else { panic!() };
+            assert_eq!(first[0].as_ref().map(Value::int), Some(if mode == 0 { 0 } else { 1 }));
+            assert_eq!(first[3].as_ref().map(Value::int), Some(if mode == 0 { 0 } else { 14 }));
+            assert_eq!(f[9].as_ref().map(Value::int), Some(-1), "+0x2C0");
+        }
+    }
+
+    #[test]
+    fn a_lifetime_image_reads_as_the_lifetime_value() {
+        // the live idle image as bytes (D1 Reimagined's audited image, offsets of 0x808008A3)
+        let mut b = vec![0u8; 0x4E8];
+        b[0] = 3;
+        b[1] = 0xFF;
+        b[2] = 1;
+        b[4..8].copy_from_slice(&(-1i32).to_le_bytes());
+        b[8..12].copy_from_slice(&0x811c_9dc5u32.to_le_bytes());
+        b[0xC..0x10].copy_from_slice(&(-1i32).to_le_bytes());
+        b[0x4C8..0x4CC].copy_from_slice(&(-1i32).to_le_bytes());
+        b[0x4CC..0x4D0].copy_from_slice(&0x811c_9dc5u32.to_le_bytes());
+        b[0x4D8..0x4DC].copy_from_slice(&(-1i32).to_le_bytes());
+        b[0x4DC..0x4E0].copy_from_slice(&0x811c_9dc5u32.to_le_bytes());
+        b[0x4E0..0x4E4].copy_from_slice(&[0xFF, 0x00, 0xFF, 0xFF]);
+        b[0x4E4..0x4E8].copy_from_slice(&0x811c_9dc5u32.to_le_bytes());
+        let enc = |v: &Value| {
+            let mut w = BitWriter::default();
+            invest::encode(&mut w, "0x808008a3", v);
+            w.finish()
+        };
+        let from = invest::from_image("0x808008a3", &b);
+        let mut ours = lifetime_value(3);
+        // ours leaves the optional members after +0x4E4 (and the block at +0x10) absent; the
+        // image has them all present with zero values, so compare the decoded fields instead
+        let Value::Struct(f) = &from else { panic!() };
+        let Value::Struct(o) = &mut ours else { panic!() };
+        for i in [0usize, 1, 2, 3, 4, 5, 8, 9, 12, 14] {
+            assert_eq!(f[i].as_ref().map(|v| v.int() as u32), o[i].as_ref().map(|v| v.int() as u32), "member {i}");
+        }
+        let name = |v: &Option<Value>| match v {
+            Some(Value::Struct(n)) => n.iter().map(|x| x.as_ref().map_or(0, |v| v.int() as u32)).collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
+        assert_eq!(name(&f[13]), name(&o[13]));
+        assert!(!enc(&from).is_empty());
     }
 
     #[test]

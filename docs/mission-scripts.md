@@ -94,6 +94,41 @@ and objectives (`objective_begin`, `objective_end`), and drives encounters throu
 it names (`sq_fallen_captain`, `pt_entrance_md01`, `tv_entrance_md01`) are data tags in the activity's main
 host-only package (`360_hostonly_venus_00dc`), not script; reading those is next.
 
+## Running D1 Reimagined's scripts in the backend (research, `D1B_SCRIPTS=1`, P0033)
+
+D1 Reimagined's `ps4/scripts/56578/<world>/es/<world>/` folders (third_party, GPL) are their own
+scripts for build 56578, written from the content's row names and one live capture of each world
+(their READMEs say what each part rests on): not Bungie's. `backend/src/script.rs` is our interpreter
+for the subset of BullShcript those 68 folders use (every one loads; a test checks it): indentation
+blocks, decorators, declarations (`<type> <name> [bind(...)]`, `static_array<type, n> name`, `bool name
+= false`), `def`/`script` functions, `if`/`elif`/`else`, `for`, `while`, assignment, `and`/`or`/`not`,
+comparisons, arithmetic, calls, attributes, indexing and lists; `sleep`, `sleep_until` and
+`sleep_until_timeout` re-evaluate their condition every 100 ms.
+
+- **Binding by name.** Every row of every activity bundle has a name, its script path
+  (`analysis/ps4-0133/worlds/rows.tsv`, from `tools/packages/sensor_bundles.py`): in A Guardian Rises
+  `cosmo_m0_phase00_highway.obj_m0_phase00_m1._player_objective` is 992BB471/32/3. A declaration in a
+  phase binds to `<phase>.<name>`, a class instance's field to `<phase>.<instance>.<field>`, a
+  declaration in an encounter file (`@activity_bundle(0x<group>)` or `("<name>")`) to `<name>` in that
+  group. The root's `@activity_bundle("<name>")` gives the mission's group (FNV-1 of the name).
+- **Order.** The root's `@startup` scripts, then each phase in the root's order: `init`, `main`,
+  `complete`.
+- **Natives.** Lifetime `set_state` and `end_game`; `all_players_are_ready` (the client's spawn
+  incident, 566 or 2014); player objectives (`set_incoming` mode 1, `set_active` mode 3, complete and
+  clear the cleared image, D1 Reimagined's reading of 56578's objective rows); cinematics (start, and
+  done on the client's 891/1726). Everything else (sequences, squads, objects, player triggers) is
+  logged as having no known effect: a command does nothing and a predicate answers *unknown*, and a
+  script that needs an unknown value holds there. Nothing succeeds on a guess.
+- **A Guardian Rises (one run, 960x540).** startup (pregame); the intro phase waits for the spawn
+  (566) and sets the lifetime active; the highway phase announces `obj_m0_phase00_m1` (incoming on
+  992BB471/32/3, 15 s for the incoming sequence, which is unknown, then active), places the pigeons
+  (no effect yet) and holds on `obj_m0_phase00_m1.reached()`, a player trigger the backend cannot yet
+  read. Not seen on screen: the incoming stage fell under the fade-in after the spawn, and a Nav Mode
+  check (the touchpad) did not fire on the bench; whether the client shows the objective is open.
+
+Next: the player trigger incident's body (3403, 49 bits) to answer `is_triggered`; squad rows (place,
+alive counts from their senses); objects; sequences.
+
 ## Not yet done
 
 - The engine side: the native libraries the scripts import (`native.activitylib`, `native.bundlelib`,

@@ -192,6 +192,16 @@ fn encode_scalar(w: &mut BitWriter, m: &Member, v: Option<&Value>) {
                 w.bits(b as u64, 8);
             }
         }
+        // three raw f32 (a position), as decode_scalar reads it
+        13 => {
+            let f: Vec<f32> = match &v {
+                Value::Struct(f) => f.iter().map(|x| match x { Some(Value::Float(v)) => *v, Some(o) => o.int() as f32, None => 0.0 }).collect(),
+                _ => Vec::new(),
+            };
+            for i in 0..3 {
+                w.bits(f.get(i).copied().unwrap_or(0.0).to_bits() as u64, 32);
+            }
+        }
         k => panic!("investment kind {k} not supported for encoding"),
     }
 }
@@ -345,6 +355,65 @@ fn encode_member(w: &mut BitWriter, m: &Member, v: Option<&Value>, parent: &Type
     } else {
         encode_scalar(w, m, v);
     }
+}
+
+/// A value read from a type's in-memory image (little-endian, at the members' offsets), every
+/// optional member present: for row values known as byte images (what the client holds), so
+/// they go through the same codec. Kind 11 with a quantized width takes the raw integer.
+pub fn from_image(type_id: &str, image: &[u8]) -> Value {
+    image_members(ty(type_id), image, 0)
+}
+
+fn image_members(t: &TypeDef, b: &[u8], base: usize) -> Value {
+    if t.array > 0 {
+        let m = &t.members[0];
+        let stride = m.off as usize;
+        return Value::Array((0..t.array as usize).map(|i| Some(image_member(m, b, base + i * stride, true))).collect());
+    }
+    Value::Struct(t.members.iter().map(|m| Some(image_member(m, b, base + m.off as usize, false))).collect())
+}
+
+fn image_member(m: &Member, b: &[u8], at: usize, element: bool) -> Value {
+    let get = |n: usize| -> u64 {
+        let mut v = [0u8; 8];
+        if at + n <= b.len() {
+            v[..n].copy_from_slice(&b[at..at + n]);
+        }
+        u64::from_le_bytes(v)
+    };
+    let sext = |v: u64, w: u32| ((v << (64 - w)) as i64) >> (64 - w);
+    let _ = element;
+    match m.kind {
+        1 => {
+            let sub = ty(m.ty.as_deref().unwrap());
+            if sub.array > 0 {
+                let em = &sub.members[0];
+                let stride = em.off as usize;
+                Value::Array((0..sub.array as usize).map(|i| Some(image_member_scalar_or_struct(em, b, at + i * stride))).collect())
+            } else {
+                image_members(sub, b, at)
+            }
+        }
+        2 => Value::Bool(get(1) != 0),
+        3 | 7 => Value::Int(sext(get(1), 8)),
+        4 | 8 => Value::Int(sext(get(2), 16)),
+        5 | 9 | 23 => Value::Int(sext(get(4), 32)),
+        6 | 10 | 35 => Value::Int(get(8) as i64),
+        11 if m.p2 > 0 && m.p2 < 32 => Value::Int(0),
+        11 => Value::Float(f32::from_bits(get(4) as u32)),
+        13 => Value::Struct((0..3).map(|i| Some(Value::Float(f32::from_bits({
+            let o = at + 4 * i;
+            if o + 4 <= b.len() { u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) } else { 0 }
+        })))).collect()),
+        _ => Value::Int(0),
+    }
+}
+
+fn image_member_scalar_or_struct(m: &Member, b: &[u8], at: usize) -> Value {
+    // an array element's member: its offset is the stride, the element starts at `at`
+    let mut e = m.clone();
+    e.off = 0;
+    image_member(&e, b, at, true)
 }
 
 pub fn decode(r: &mut BitReader, type_id: &str) -> Value {

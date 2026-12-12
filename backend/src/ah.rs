@@ -675,6 +675,9 @@ pub struct Host {
     cinematics: Vec<crate::sensor::RowKey>,
     playing: Option<crate::sensor::RowKey>,
     logged_incidents: std::collections::HashSet<u32>,
+    /// the mission's scripts (D1B_SCRIPTS), and the cinematic a script started
+    script: Option<crate::script::Shared>,
+    script_cinematic: Option<crate::sensor::RowKey>,
 }
 
 impl Default for Host {
@@ -695,12 +698,17 @@ impl Default for Host {
             cinematics: Vec::new(),
             playing: None,
             logged_incidents: Default::default(),
+            script: None,
+            script_cinematic: None,
         }
     }
 }
 
 impl Drop for Host {
     fn drop(&mut self) {
+        if let Some(w) = &self.script {
+            w.lock().unwrap().stop = true;
+        }
         // leave the instance; the others get the membership without this player
         let mut all = instances().lock().unwrap();
         if let Some(inst) = all.get_mut(&self.instance) {
@@ -732,7 +740,76 @@ impl Host {
     }
 
     /// The sensor rows' frame due now, if any (called every sensor::TICK).
+    /// D1B_SCRIPTS=1 (research, P0033): run the mission's scripts (crate::script) on the mission
+    /// host.
+    fn start_scripts(&mut self, world: &str) {
+        if !scripts_on() || self.kind == INSTANCE_PUBLIC || self.script.is_some() {
+            return;
+        }
+        let Some(dir) = crate::script::mission_dir(world) else {
+            info!("activity host: D1B_SCRIPTS: no scripts for {world}");
+            return;
+        };
+        let mission = match crate::script::Mission::load(world, &dir) {
+            Ok(m) => m,
+            Err(e) => {
+                warn!("activity host: D1B_SCRIPTS: {world}: {e}");
+                return;
+            }
+        };
+        let mut groups: std::collections::HashSet<u32> = mission.encounter_groups().collect();
+        groups.insert(mission.group);
+        let names = match crate::script::RowNames::load(&crate::script::rows_file(), &groups) {
+            Ok(n) => n,
+            Err(e) => {
+                warn!("activity host: D1B_SCRIPTS: rows.tsv: {e}");
+                return;
+            }
+        };
+        info!("activity host: D1B_SCRIPTS: {world}: phases {:?}", mission.phase_names());
+        let shared: crate::script::Shared = Default::default();
+        crate::script::start(std::sync::Arc::new(mission), std::sync::Arc::new(names), shared.clone());
+        self.script = Some(shared);
+    }
+
+    /// Apply what the scripts asked for since the last tick.
+    fn script_tick(&mut self) {
+        let Some(w) = self.script.clone() else { return };
+        let commands = std::mem::take(&mut w.lock().unwrap().commands);
+        let machine = match &self.machine {
+            Some(Value::Struct(b)) | Some(Value::Array(b)) => b.get(5).cloned().flatten().map_or(0, |v| v.int() as u8),
+            _ => 0,
+        };
+        for c in commands {
+            use crate::script::Command;
+            match c {
+                Command::Lifetime(s) => {
+                    if let Some(t) = self.rows.as_mut() {
+                        t.set_lifetime(s);
+                    }
+                    if s == crate::sensor::lifetime::ACTIVE {
+                        self.live_since.get_or_insert_with(std::time::Instant::now);
+                    }
+                }
+                Command::Objective(k, stage) => {
+                    let ok = self.rows.as_mut().is_some_and(|t| t.set_value(k, crate::sensor::objective_value(stage, machine)));
+                    info!("activity host: objective {:#010x}/32/{} stage {stage}{}", k.group, k.index, if ok { "" } else { " (not in the table)" });
+                }
+                Command::Cinematic(k) => {
+                    if let Some(t) = self.rows.as_mut() {
+                        if t.play_cinematic(k, true, std::time::Instant::now()) {
+                            self.script_cinematic = Some(k);
+                        }
+                    }
+                }
+                Command::Phase(p, region) => info!("activity host: script phase {p} (region {region:?})"),
+                Command::EndGame => self.complete(),
+            }
+        }
+    }
+
     pub fn sensor_tick(&mut self) -> Vec<(u32, Vec<u8>)> {
+        self.script_tick();
         if let (Some(since), Some(after)) = (self.live_since, complete_after()) {
             if !self.completed && self.kind != INSTANCE_PUBLIC && since.elapsed() >= after {
                 info!("activity host: D1B_COMPLETE_AFTER: completing {:.0} s after going active (research)", after.as_secs_f32());
@@ -868,6 +945,7 @@ impl Host {
             table.held().len()
         );
         self.rows = Some(table);
+        self.start_scripts(world);
     }
 
     /// Host startup request (activity host manager request kind 3), after the kind byte:
@@ -1178,8 +1256,21 @@ impl Host {
                     if self.logged_incidents.insert(t) || !matches!(t, INCIDENT_PLAYER_TRIGGER) {
                         info!("activity host: client incident {t} ({}; {bits}-bit body)", incident_name(t));
                     }
+                    if t == INCIDENT_PLAYER_SPAWNED_INITIAL || t == INCIDENT_PLAYER_SPAWNED {
+                        // the scripts' all_players_are_ready: the player is in the world with a body
+                        if let Some(w) = &self.script {
+                            w.lock().unwrap().ready = true;
+                        }
+                    }
                     if t == INCIDENT_CINEMATIC_FINISHED || t == INCIDENT_CINEMATIC_SKIP {
-                        self.cinematic_finished();
+                        if let (Some(k), Some(w)) = (self.script_cinematic.take(), &self.script) {
+                            if let Some(tb) = self.rows.as_mut() {
+                                tb.play_cinematic(k, false, std::time::Instant::now());
+                            }
+                            w.lock().unwrap().cinematics_done.insert(k);
+                        } else {
+                            self.cinematic_finished();
+                        }
                     }
                 }
                 if incidents.is_empty() {
@@ -1422,6 +1513,8 @@ fn complete_after() -> Option<std::time::Duration> {
 /// Client message 18: incidents the client reports.
 pub const CLIENT_INCIDENT: u32 = 18;
 const INCIDENT_PLAYER_TRIGGER: u32 = 3403;
+const INCIDENT_PLAYER_SPAWNED_INITIAL: u32 = 566;
+const INCIDENT_PLAYER_SPAWNED: u32 = 2014;
 const INCIDENT_CINEMATIC_FINISHED: u32 = 891;
 const INCIDENT_CINEMATIC_SKIP: u32 = 1726;
 
@@ -1463,6 +1556,12 @@ fn parse_incidents(data: &[u8]) -> Vec<(u32, usize)> {
         }
     }
     out
+}
+
+/// D1B_SCRIPTS=1 (research, off by default): run the mission's scripts (crate::script).
+fn scripts_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("D1B_SCRIPTS").is_ok_and(|v| v.trim() == "1"))
 }
 
 /// D1B_PHASE_START=1 (research, off by default): start a story mission where Bungie's host did,

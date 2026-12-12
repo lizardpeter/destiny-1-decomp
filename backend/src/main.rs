@@ -7,6 +7,7 @@
 
 mod account;
 mod ah;
+mod script;
 mod appearance;
 mod bap;
 mod bungie;
