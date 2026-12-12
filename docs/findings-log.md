@@ -2322,3 +2322,12 @@ Run (imported account, `D1_LAUNCH_ACTIVITY=164`, no spawn stand-ins,
   few minutes later. Not a game crash.
 - Message 18 (client incidents) is decoded now; the in-world 3403 every second and 566 were in
   every earlier run, unread.
+- Same switch on the first Moon mission (174, `act_moon_m1_launchtubes`, live start 9): its one
+  phase-set cinematic (0x7029BD3D/6/0) plays (2681, then 891 after 100 s) and the client takes
+  the request to 8 ("Starting teleportation to slice-set '8'", region 8 precaching, PAH data and
+  ambassadorship assigned). Then region 8 never finishes loading: "Region 'PRV08.08' is not yet
+  loaded; the slice-set-switch task is not possible yet" every 15 s for 10 minutes (0x780E60:
+  the region's state from 0x3454C0 is 3, i.e. it is in the set at +0x847 and not yet in the
+  loaded ones), after which the transition manager is disabled and a backend consumer reports a
+  connection failure. In the prologue the same request reached 112 in 17 s. Not yet known why;
+  the switch stays off by default.
