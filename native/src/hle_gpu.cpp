@@ -168,6 +168,7 @@ void native_gfx_on_unmap(uint64_t addr, uint64_t size);
 bool gpu_active() { return native_gfx_active(); }
 
 void native_gfx_flip(void* addr, uint32_t width, uint32_t height);
+void native_gfx_display_buffers(int start, void* const* addrs, int n);
 
 // ------------------------------------------------------------------ video out
 struct FlipStatus {
@@ -214,6 +215,7 @@ static int32_t sceVideoOutRegisterBuffers(int32_t, int32_t start, void* const* a
     for (int i = 0; i < num && start + i < 16; ++i) g_vo.buffers[start + i] = addrs[i];
     if (attr) g_vo.attr = *attr;
     g_vo.registered = std::max(g_vo.registered, start + num);
+    native_gfx_display_buffers(start, addrs, num);
     log("video out: %d buffers registered, %ux%u pitch %u format %#x tiling %u", num, g_vo.attr.width,
         g_vo.attr.height, g_vo.attr.pitch_in_pixel, g_vo.attr.pixel_format, g_vo.attr.tiling_mode);
     return 0;

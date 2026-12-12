@@ -1199,7 +1199,7 @@ struct Renderer {
     std::unique_ptr<DescEntry[]> descs = std::make_unique<DescEntry[]>(kDescEntries);
     void publish_desc(const uint32_t* t, uintptr_t img);
     uintptr_t find_desc(const uint32_t* t) const;
-    uint64_t rec_fills = 0, rec_made = 0, rec_releases = 0, targets_at_draw = 0;
+    uint64_t rec_fills = 0, rec_made = 0, rec_releases = 0;
     std::atomic<uint64_t> rec_samples{0}, cpu_texture_samples{0};  // (statistics)
     void record_filled(const uint32_t* rec);
     void record_released(const uint32_t* rec);
@@ -1212,6 +1212,34 @@ struct Renderer {
     double rec_ratio_max = 0;
     uint64_t rec_align_max = 0;
     bool from_record = false;  // (color_target / depth_target called for a record fill)
+    // Each target a record's fill made, by the register words of the fill (record +0x88 colour,
+    // +0x54 depth). The engine binds a target by passing those words on by value, so a binding names
+    // its record's image by them; the view word (slice range) is left out, as a binding of one slice
+    // of a layered target names the same record. Under the lock.
+    struct RegKey {
+        uint32_t n = 0;
+        uint32_t w[13] = {};
+        bool operator==(const RegKey& o) const { return n == o.n && std::memcmp(w, o.w, n * 4) == 0; }
+    };
+    struct RegKeyHash { size_t operator()(const RegKey& k) const { return size_t(hash_bytes(k.w, k.n * 4)) ^ k.n; } };
+    static RegKey reg_key(const uint32_t* regs, bool depth) {
+        RegKey k;
+        k.n = depth ? 13 : 11;
+        std::memcpy(k.w, regs, k.n * 4);
+        k.w[depth ? 8 : 3] = 0;  // (CB_COLOR_VIEW / DEPTH_VIEW: the slices this binding renders)
+        return k;
+    }
+    std::unordered_map<RegKey, Image*, RegKeyHash> rec_targets;
+    uint64_t binds_by_record = 0, binds_display = 0, binds_unrecorded = 0;
+    Image* make_color_target(const uint32_t* c, uint64_t base, VkFormat f, uint32_t w, uint32_t h, uint32_t swap);
+    Image* bind_depth(const uint32_t* d, Image* img, bool bind);
+    // The display buffers the video-out registration declared, and the image each one renders to.
+    struct Display { uint64_t base = 0; Image* img = nullptr; };
+    Display displays[16];
+    std::mutex display_m;
+    Image** display_target(uint64_t base);
+    void display_buffers(int start, const uint64_t* bases, int n);
+    Image* record_bound(const uint32_t* regs, bool depth);
     uint64_t rec_region_base = 0;  // (address of the engine's region base: table +0x155D0)
     std::mutex pass_stats_m;
     std::unordered_map<uint64_t, uint32_t> pass_lists;  // engine pass -> lists that drew in it (this interval)
@@ -2619,6 +2647,10 @@ void Renderer::flush_uploads() {
 }
 
 // Gnm RenderTarget: CB_COLOR_BASE, PITCH, SLICE, VIEW, INFO, ATTRIB, packed size, CMASK...
+// Colour target for one binding. A binding names its target by the register words the engine's
+// record fill made (record_filled): the record's image. The display buffers the video-out
+// registration declared (sceVideoOutRegisterBuffers) are the other targets the engine binds; they get
+// their image at their first binding. Anything else has no owner: a blocker, logged, not rendered.
 Image* Renderer::color_target(const uint32_t* c, bool bind) {
     const uint64_t base = uint64_t(c[0]) << 8;
     const uint32_t format = (c[4] >> 2) & 0x1F, number = (c[4] >> 8) & 7, swap = (c[4] >> 11) & 3;
@@ -2627,11 +2659,72 @@ Image* Renderer::color_target(const uint32_t* c, bool bind) {
     if (!w || !h) return nullptr;
     VkFormat f = fmt::vk_format(fmt::color_to_data_format(format), cb_number_to_nfmt(number));
     if (f == VK_FORMAT_UNDEFINED) return nullptr;
-    // CB_COLOR_VIEW: a layered target (rendered slice by slice, e.g. the 3D color-grading
-    // LUT): each pass names its slice in SLICE_START..SLICE_MAX. The depth is not in the
-    // descriptor; the image is made as deep as the slices seen (at least its width, as for a
-    // cube LUT) and rebuilt deeper if a later slice needs it.
     const uint32_t slice = c[3] & 0x7FF, slice_max = (c[3] >> 13) & 0x7FF;
+    Image* img = nullptr;
+    if (from_record) img = make_color_target(c, base, f, w, h, swap);
+    else {
+        auto it = rec_targets.find(reg_key(c, false));
+        if (it != rec_targets.end()) img = it->second, ++binds_by_record;
+        else if (Image** d = display_target(base)) {
+            if (!*d) {
+                from_record = true;
+                *d = make_color_target(c, base, f, w, h, swap);
+                from_record = false;
+            }
+            img = *d, ++binds_display;
+        }
+        if (!img || slice_max >= img->d) {
+            ++binds_unrecorded;
+            static int told = 0;
+            if (told++ < 16)
+                log("native renderer: BLOCKER: colour target %llx %ux%u format %d slices %u..%u has no record image (%s)",
+                    (unsigned long long)base, w, h, int(f), slice, slice_max, img ? "slice beyond the record's" : "no record filled these words");
+            return nullptr;
+        }
+    }
+    if (!img) return nullptr;
+    target_bases.insert(base);
+    if(bind){
+        if(img->swap!=swap){img->swap=swap;++target_views_gen;}
+        if(!img->bound){
+            img->bound=true,++target_views_gen;
+        }
+        set_base(target_by_base,base,img);
+        img->last_used=rc().submit_no;
+    }
+    if (bind) img->bind_slice = std::min(slice, img->d - 1);  // (the slice this binding renders)
+    img->tile_mode = c[5] & 0x1F, img->pitch = ((c[1] & 0x7FF) + 1) * 8;
+    img->bpp = fmt::data_format(fmt::color_to_data_format(format)).bpp;
+    const bool layered = img->d > 1;
+    // rendered to (once a frame): remember the memory's version (see target_current)
+    if (bind && (opt.watch || dynamic_copy) && !layered && img->tv_frame != st.frames + 1 && uint64_t(w) * h <= 512 * 512 && img->bpp) {
+        img->tv_frame = st.frames + 1;
+        if (!img->tv_size) {
+            tiling::Surface sf;
+            sf.tile_mode = img->tile_mode, sf.bpp = img->bpp, sf.width = w, sf.height = h, sf.pitch = img->pitch;
+            tiling::layout(sf);
+            img->tv_size = sf.total_size;
+        }
+        img->tv_version = guest_region_extent(base) >= img->tv_size ? mem_watch(base, img->tv_size) : ~0ull;
+        if (dynamic_copy) dyn_targets.insert(base);
+    }
+    return img;
+}
+Image** Renderer::display_target(uint64_t base) {
+    std::lock_guard dl(display_m);
+    for (auto& d : displays) if (d.base && d.base == base) return &d.img;
+    return nullptr;
+}
+void Renderer::display_buffers(int start, const uint64_t* bases, int n) {
+    std::lock_guard dl(display_m);
+    for (int i = 0; i < n && start + i < int(std::size(displays)); ++i)
+        if (displays[start + i].base != bases[i]) displays[start + i] = {bases[i], nullptr};
+}
+
+// A colour target's image, made at the engine's record fill (or a display buffer's first binding):
+// one image per surface (address, format, size), layered when the record renders slices.
+Image* Renderer::make_color_target(const uint32_t* c, uint64_t base, VkFormat f, uint32_t w, uint32_t h, uint32_t swap) {
+    const uint32_t slice_max = (c[3] >> 13) & 0x7FF;
     // A binding of slice 0 alone (SLICE_MAX 0) of a surface that is layered is that slice of the
     // layered image: the memory is the same, and the engine's record makes it layered up front.
     const bool layered = slice_max > 0 || targets.count(mix(mix(mix(mix(base, f), w), h), true)) != 0;
@@ -2661,35 +2754,9 @@ Image* Renderer::color_target(const uint32_t* c, bool bind) {
         (++targets_gen, ++gen_why[2]);
         targets[key] = std::move(n);
         ++st.targets;
-        if (!from_record) ++targets_at_draw;
-    }
-    target_bases.insert(base);
-    if(bind){
-        if(img->swap!=swap){img->swap=swap;++target_views_gen;}
-        if(!img->bound){
-            img->bound=true,++target_views_gen;
-        }
-        set_base(target_by_base,base,img);
-        img->last_used=rc().submit_no;
-    }
-    if (bind) img->bind_slice = std::min(slice, img->d - 1);  // (the slice this binding renders)
-    img->tile_mode = c[5] & 0x1F, img->pitch = ((c[1] & 0x7FF) + 1) * 8;
-    img->bpp = fmt::data_format(fmt::color_to_data_format(format)).bpp;
-    // rendered to (once a frame): remember the memory's version (see target_current)
-    if (bind && (opt.watch || dynamic_copy) && !layered && img->tv_frame != st.frames + 1 && uint64_t(w) * h <= 512 * 512 && img->bpp) {
-        img->tv_frame = st.frames + 1;
-        if (!img->tv_size) {
-            tiling::Surface sf;
-            sf.tile_mode = img->tile_mode, sf.bpp = img->bpp, sf.width = w, sf.height = h, sf.pitch = img->pitch;
-            tiling::layout(sf);
-            img->tv_size = sf.total_size;
-        }
-        img->tv_version = guest_region_extent(base) >= img->tv_size ? mem_watch(base, img->tv_size) : ~0ull;
-        if (dynamic_copy) dyn_targets.insert(base);
     }
     return img;
 }
-
 VkImageView Renderer::attachment_view(Image* img) {
     if (!img->is3d) {
         if (!img->attachment && img->att_aspect) {
@@ -2728,6 +2795,19 @@ Image* Renderer::depth_target(const uint32_t* d, bool bind) {
     const uint32_t w = d[12] & 0xFFFF, h = d[12] >> 16;
     if (!w || !h) return nullptr;
     const VkFormat f = sfmt ? VK_FORMAT_D32_SFLOAT_S8_UINT : zfmt == 1 ? VK_FORMAT_D16_UNORM : VK_FORMAT_D32_SFLOAT;
+    if (!from_record) {
+        auto rit = rec_targets.find(reg_key(d, true));
+        if (rit == rec_targets.end()) {
+            ++binds_unrecorded;
+            static int told = 0;
+            if (told++ < 16)
+                log("native renderer: BLOCKER: depth target %llx %ux%u has no record image (no record filled these words)",
+                    (unsigned long long)base, w, h);
+            return nullptr;
+        }
+        ++binds_by_record;
+        return bind_depth(d, rit->second, bind);
+    }
     const uint64_t key = mix(mix(mix(base, f), w), h);
     auto it = targets.find(key);
     Image* img;
@@ -2749,8 +2829,14 @@ Image* Renderer::depth_target(const uint32_t* d, bool bind) {
         (++targets_gen, ++gen_why[3]);
         targets[key] = std::move(n);
         ++st.targets;
-        if (!from_record) ++targets_at_draw;
     }
+    return bind_depth(d, img, bind);
+}
+
+// The per-binding state of a depth target (its read address, the stencil plane's addresses).
+Image* Renderer::bind_depth(const uint32_t* d, Image* img, bool bind) {
+    const uint64_t base = uint64_t(d[4]) << 8;
+    const uint32_t w = d[12] & 0xFFFF, h = d[12] >> 16, sfmt = d[1] & 1;
     const uint64_t read_base = uint64_t(d[2]) << 8;  // Z_READ_BASE
     target_bases.insert(base), target_bases.insert(read_base);
     if(bind&&!img->bound)img->bound=true,++target_views_gen;
@@ -5702,6 +5788,7 @@ void Renderer::record_filled(const uint32_t* rec) {
     tr = prev;
     if (st.targets != before) ++rec_made;
     if (!img) return;
+    rec_targets[reg_key(rt, depth)] = img;
     // A depth record's T# reads the stencil when 0081a330 built it from the stencil plane.
     const bool stencil = depth && img->stencil && (rec[0] & 0x20000) && (rec[0x21] & 0xFFFF) != 0 &&
                          fmt::decode_tsharp(rec + 0x2D).base != img->base;
@@ -7242,9 +7329,9 @@ VkFormat unorm_of(VkFormat f) {
 // Blit the flipped video-out image into the window, letterboxed to keep its aspect ratio.
 void Renderer::present(uint64_t addr) {
     if (sc.failed || !opt.window_size) return;
-    auto it = target_by_base.find(addr);
-    if (it == target_by_base.end() || !it->second || it->second->depth) return;
-    Image* src = it->second;
+    Image** disp = display_target(addr);
+    if (!disp || !*disp) return;
+    Image* src = *disp;
     uint32_t ww = 0, wh = 0;
     opt.window_size(ww, wh);
     if (!ww || !wh) return;  // minimised
@@ -7584,9 +7671,9 @@ bool Renderer::save_image(Image* img, const char* path) {
 void Renderer::dump(uint64_t addr, uint32_t, uint32_t, uint64_t frame) {
     if (!opt.frames_dir) return;
     char path[512];
-    if (auto it = target_by_base.find(addr); it != target_by_base.end()) {
+    if (Image** disp = display_target(addr); disp && *disp) {
         std::snprintf(path, sizeof path, "%s/f%06llu.ppm", opt.frames_dir, (unsigned long long)frame);
-        save_image(it->second, path);
+        save_image(*disp, path);
     }
     // D1_NG_TARGETS: every render target this frame used, in creation order
     if (opt.dump_targets) {
@@ -7717,6 +7804,7 @@ void prefetch_shader(const uint8_t* shader, bool vs, uint64_t res, uint64_t obj)
     if (!g || !res || !shader) return;
     g->prefetch({uint8_t(vs ? 2 : 3), {}, uint64_t(shader), 0, res, obj});
 }
+void display_buffers(int start, const uint64_t* bases, int n) { if (g) g->display_buffers(start, bases, n); }
 void target_record_filled(const uint32_t* rec) {
     if (!g) return;
     std::lock_guard lk(g->m);
@@ -8111,13 +8199,13 @@ void print_stats() {
                 double(g->pass_lists.size()) / fr2, g->pass_lists.empty() ? 0.0 : 100.0 * double(multi) / double(g->pass_lists.size()), most);
             g->pass_lists.clear(), g->pass_draws = 0;
         }
-        log("native renderer: render-target records: %llu filled (%llu new images), %llu released; targets first made at a draw %llu; "
+        log("native renderer: render-target records: %llu filled (%llu new images), %llu released; target bindings: %llu by record, %llu display buffers, %llu with no owner (blocker); "
             "sampled targets: %llu resolutions of a T# a record's fill made; CPU-written texture views %llu; T#-only records %llu",
             (unsigned long long)g->rec_fills, (unsigned long long)g->rec_made, (unsigned long long)g->rec_releases,
-            (unsigned long long)g->targets_at_draw, (unsigned long long)g->rec_samples.exchange(0),
+            (unsigned long long)g->binds_by_record, (unsigned long long)g->binds_display, (unsigned long long)g->binds_unrecorded, (unsigned long long)g->rec_samples.exchange(0),
             (unsigned long long)g->cpu_texture_samples.exchange(0),
             (unsigned long long)std::exchange(g->rec_tsharp_only, 0));
-        g->rec_fills = g->rec_made = g->rec_releases = g->targets_at_draw = 0;
+        g->rec_fills = g->rec_made = g->rec_releases = g->binds_by_record = g->binds_display = g->binds_unrecorded = 0;
         log("native renderer: render-target placement: %llu in the engine's region, %llu outside; Vulkan needs more than the engine's bytes for %llu (at most %.2fx)",
             (unsigned long long)g->rec_region, (unsigned long long)g->rec_out, (unsigned long long)g->rec_over, g->rec_ratio_max);
         g->rec_region = g->rec_out = g->rec_over = 0, g->rec_ratio_max = 0;
