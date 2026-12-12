@@ -44,6 +44,15 @@ its issuer (`0007eca0` / `0007ee40`). With a 3 ms stall after every callback-car
 (more than 8,192 reads, so the completion ran first nearly every time) the launch still got past the
 title screen. A run that got past the title screen logs `sceNpTrophyCreateContext`; a hung one never does.
 At `ed79177` it did not recur in 9 further launches (6 plain, 2 with that stall, 1 under watchpoints).
+A lead: a scratch census that took a host mutex and inserted into a `std::map` inside
+`unbind_texture_everywhere` (about 400 calls per frame, render thread) stalled the boot flow in both
+launches tried. One stalled at `bootflow:bootload`, one at the loading spinner after the title screen.
+The committed build and a lock-free version of the same census both reached the character screen.
+In the stalled title-screen launch, the waited-on load's sync object (`02880001`, state 2/1) forwards to
+`02fa0001`, which sat in state 3 with +7 = 1, so `00346c90` reported 1, not 2. The engine's main
+thread waited on an event flag, and the job and async-job workers were idle on their semaphores.
+The hang looks timing-sensitive (a slower render thread exposes it); the job in state 3 is where to
+look next.
 
 On the owner's machine, when there's time to test: run with `$env:D1_NATIVE_FRAME_TRACE=1` and
 `$env:D1_NG_GPU_TIMING=1` for GPU timing and a frame trace.
@@ -244,7 +253,25 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    clears, copies and dispatches, `decompress_target` (`007e2000`), `resolve_depth` (`007e08a0`) and
    `unbind_texture_everywhere` (`007e1510`). Their overrides are empty or device-state-only today
    (P0026), because the replay infers hazards instead.
+   Census (Earth patrol, lavapipe, about 10 frames per stats interval in the world, 188 engine passes
+   per frame). Per frame the engine makes about:
+   - 220 `gpu_flush_wait` calls (an end-of-pipe label, a wait on it, and a cache flush: more than one
+     per pass);
+   - 8 `flush_render_targets` calls;
+   - 1 `resolve_depth` call;
+   - 418 `unbind_texture_everywhere` calls;
+   - no `decompress_target` calls.
+   The renderer meanwhile copied 11 feedback snapshots per frame (2 more reused). Over the whole run,
+   5,219 frames including loading: 159,909 flush-waits, 2,876 target flushes, 857 depth resolves,
+   317,030 unbinds, 5,662 snapshots.
+   So the engine already marks every render-to-texture transition the console needs. The design:
+   - Each flush-wait and target flush becomes a barrier in the context's own stream, covering the
+     images written since the previous one.
+   - A sampled attachment the draw does not write (the snapshot case) uses a read-only or
+     feedback-loop layout instead of a copy.
+   - The renderer's pass splitting by written/sampled sets goes.
    Deletes: hazard inference and feedback snapshots.
+
 5. **The rest of the address path.** Textures the CPU writes (the dynamic-texture slots, tracked today by
    address ranges and generations) get native ownership, made at the engine call that creates them.
    The texture lease registry (`native/gfx/native_texture_leases.h`), which now only stops a draw
