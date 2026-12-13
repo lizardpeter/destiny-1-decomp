@@ -209,6 +209,7 @@ private:
     Id tex_array_vars_[kBindlessImageBindings] = {};
     Id samp_array_var_ = 0, push_var_ = 0;
     Id cb_vars_[16] = {};
+    Id cb_block_ = 0;  // the constant buffers' block type, shared (array types are de-duplicated: decorated once)
     std::map<uint32_t, Id> ps_inputs_, ps_flat_inputs_, outputs_, vs_outputs_;
     Id vs_output(uint32_t loc) {  // a vertex parameter output by location
         Id& var = vs_outputs_[loc];
@@ -301,12 +302,14 @@ ResRef Recompiler::resolve(uint32_t first_sgpr, size_t index, uint8_t want) {
 Id Recompiler::cb_read(uint8_t slot, Id dword_idx) {
     Id& v = cb_vars_[slot & 15];
     if (!v) {
-        const Id arr = m_.t_array(tu_, kConstBufferBytes / 4);
-        m_.decorate(arr, DecArrayStride, {4});
-        const Id st = m_.t_struct({arr});
-        m_.decorate(st, DecBlock);
-        m_.member_decorate(st, 0, DecOffset, {0});
-        v = global(m_.t_ptr(SCUniform, st), SCUniform);
+        if (!cb_block_) {
+            const Id arr = m_.t_array(tu_, kConstBufferBytes / 4);
+            m_.decorate(arr, DecArrayStride, {4});
+            cb_block_ = m_.t_struct({arr});
+            m_.decorate(cb_block_, DecBlock);
+            m_.member_decorate(cb_block_, 0, DecOffset, {0});
+        }
+        v = global(m_.t_ptr(SCUniform, cb_block_), SCUniform);
         m_.decorate(v, DecDescriptorSet, {kConstBufferSet});
         m_.decorate(v, DecBinding, {(d_.stage == Stage::Vertex ? 0u : 16u) + (slot & 15u)});
         char b[16];

@@ -1572,7 +1572,7 @@ struct Renderer {
         uint64_t chunk_reserved=0,chunk_payload=0;
         std::vector<Sub::ReCopy> recopy;        // (see Sub::recopy)
     };
-    std::mutex pipe_m, geo_m, tex_m, set_m, ring_m, skip_m;
+    std::mutex pipe_m, geo_m, tex_m, set_m, skip_m;
     // Pipeline compiles run on their own threads, never on a thread that records draws or holds pipe_m:
     // a draw whose pipeline is not built yet builds it itself (st.waiting_pipeline), never skips.
     struct PipelineJob;
@@ -1735,11 +1735,8 @@ bool Renderer::init(const Options& o) {
     }
     uint64_t ring_mb = 256;
     if (const char* v = std::getenv("D1_NG_RING_MB")) ring_mb = std::max<uint64_t>(64, std::strtoull(v, nullptr, 10));
-    if (ctx.props.limits.maxStorageBufferRange >= (64ull << 20))
-        ring_mb = std::min<uint64_t>(ring_mb, ctx.props.limits.maxStorageBufferRange >> 20);
     ring = make_buffer(ring_mb << 20, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
-                                          VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
-                                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                                          VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                           VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, std::getenv("D1_NG_RING_SYSMEM") == nullptr);
     if (!ring.map) {
         log("native renderer: no host-visible memory for the %llu MiB upload ring", (unsigned long long)ring_mb);
@@ -2634,9 +2631,12 @@ uint64_t Renderer::rec_ring(Rec& r, uint64_t size, uint64_t align) {
         // not a dedicated MiB. Grow only after actually filling a chunk.
         const uint64_t chunk=r.chunk_reserved ? (256ull<<10) : (64ull<<10);
         const uint64_t want = std::max(chunk, size + align);
+        // The ring's state (head, oldest, the submissions it waits on) belongs to the renderer's lock, as
+        // for every other caller of ring_alloc (the loader's uploads, the engine-thread lists' set-up, the
+        // submitting thread). A list's draws run without it, so it is taken here for the chunk.
         uint64_t c;
         {
-            std::lock_guard lk(ring_m);
+            std::lock_guard lk(m);
             c = ring_alloc(want, 256);
         }
         if (c == UINT64_MAX) return UINT64_MAX;

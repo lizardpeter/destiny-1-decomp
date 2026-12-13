@@ -145,6 +145,9 @@ A recompiled shader declares exactly what it reads:
   until then). The game's constant buffers are at most 64 KiB, but 74% are aligned to only 16 bytes,
   below NVIDIA's 64-byte uniform-buffer offset alignment: hence the copy, not a binding into the
   engine's memory.
+  The slots share one block type, decorated once: SPIR-V array types are de-duplicated, and declaring
+  the block per slot gave a shader reading two slots a doubled `ArrayStride`, invalid SPIR-V that the
+  validation layer caught in the game (the corpus's shaders read one slot each).
 - **Texture and sampler slots (done in part):** their bindless indices come from the push constants
   (128 bytes: 16 words per stage), set with the draw. Still to do: the bindless arrays go, and a draw's
   textures become descriptors of their own, from the engine's texture setters.
