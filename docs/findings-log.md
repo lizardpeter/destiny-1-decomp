@@ -2358,3 +2358,14 @@ So "after the phase set's cinematics, go to the bubble's base set" holds where t
 (the prologue, the Moon) and is wrong where it is public (Venus). Where a mission goes after its
 opening is the mission script's decision (its phases); the switch stays off by default until the
 scripts drive it.
+
+## 2026-12-12: player triggers from the client's incidents
+
+- Message 18's incidents name rows by sensor client refs (`0x808004B1`: u32 group, kind + 1 in 7 bits,
+  index + 0x8000 in 16 bits). The backend scans for them by its rows' groups; the scripts'
+  `is_triggered` answers from the triggers the client reported. Details and the run:
+  [mission-scripts.md](mission-scripts.md).
+- A trigger served at arming 0 is reported about once a second while the player is in it; the host now
+  re-arms a trigger on its first report, as the live host did.
+- Bench input: `D1_STATE_PRESS` takes `W@<secs>+<x>/<y>` (walk to a point: face it with the right stick,
+  push forward, jump when stuck; points in order). Player position: player globals `0x273EB28` +0x90.

@@ -116,7 +116,8 @@ comparisons, arithmetic, calls, attributes, indexing and lists; `sleep`, `sleep_
 - **Natives.** Lifetime `set_state` and `end_game`; `all_players_are_ready` (the client's spawn
   incident, 566 or 2014); player objectives (`set_incoming` mode 1, `set_active` mode 3, complete and
   clear the cleared image, D1 Reimagined's reading of 56578's objective rows); cinematics (start, and
-  done on the client's 891/1726). Everything else (sequences, squads, objects, player triggers) is
+  done on the client's 891/1726); player triggers (`is_triggered`, from the client's incidents, below).
+  Everything else (sequences, squads, objects) is
   logged as having no known effect: a command does nothing and a predicate answers *unknown*, and a
   script that needs an unknown value holds there. Nothing succeeds on a guess.
 - **A Guardian Rises (one run, 960x540).** startup (pregame); the intro phase waits for the spawn
@@ -126,8 +127,27 @@ comparisons, arithmetic, calls, attributes, indexing and lists; `sleep`, `sleep_
   read. Not seen on screen: the incoming stage fell under the fade-in after the spawn, and a Nav Mode
   check (the touchpad) did not fire on the bench; whether the client shows the objective is open.
 
-Next: the player trigger incident's body (3403, 49 bits) to answer `is_triggered`; squad rows (place,
-alive counts from their senses); objects; sequences.
+**Player triggers.** An incident names a row by a sensor client ref (type `0x808004B1`: u32 group,
+the kind plus 1 in 7 bits, the index plus 0x8000 in 16 bits, MSB first). The backend finds them at
+any bit offset of message 18 by the groups its rows are named by (as the tiger test harness does; D1
+Reimagined reads a 3403's trigger at body bit 303). The 49-bit 3403 bodies seen every second before
+were the incident's header alone (a u32 incident number counting up, then the submitter); a trigger
+the player is in adds its ref. A trigger the client reports joins the scripts' `triggered` set, and
+the host re-sends it with a new arming: at arming 0 the client reports it every second while the
+player stands in it, and the live host answered the first report with a new arming (D1 Reimagined's
+capture: 0x0707; a trigger fires at most once per arming).
+
+Run (A Guardian Rises, `D1B_SCRIPTS=1`, 640x360, about 1 frame a second on the bench), walking the
+highway with the bench's `W@<secs>+<x>/<y>` presses (`D1_STATE_PRESS`: face a point with the right
+stick, walk to it, one point after another; waypoints from D1 Reimagined's recorded route
+`missions/routes/enter_the_wall.json`, given on the command line, not copied): the client reported
+ECF574B5/29/31 at the spawn (as D1 Reimagined saw), then 992BB471/29/42, /31, /32 and ECF574B5/29/32
+and /33 along the highway, each once after its re-arming. The walk stuck on a ledge at (327.7,
+-820.2) short of the Wall, so `pt_first_obj` (992BB471/29/30, `obj_m0_phase00_m1._player_trigger`)
+and the phase change it starts are not yet seen.
+
+Next: the Wall (a walk that gets over the ledge); squad rows (place, alive counts from their
+senses); objects; sequences.
 
 ## Not yet done
 

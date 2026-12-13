@@ -190,6 +190,16 @@ pub struct RowTable {
 }
 
 impl RowTable {
+    /// Every row key the table holds or holds back.
+    pub fn knows(&self, key: &RowKey) -> bool {
+        self.rows.contains_key(key) || self.held.contains(key)
+    }
+
+    /// The groups the table's rows are named by.
+    pub fn groups(&self) -> std::collections::BTreeSet<u32> {
+        self.rows.keys().chain(self.held.iter()).map(|k| k.group).collect()
+    }
+
     /// `declared`: every row the world's loaded bundles declare.
     pub fn new(gen: u8, declared: &[Declared], activity_group: u32) -> Self {
         let mut rows = BTreeMap::new();
