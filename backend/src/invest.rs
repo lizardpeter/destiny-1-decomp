@@ -202,6 +202,43 @@ fn encode_scalar(w: &mut BitWriter, m: &Member, v: Option<&Value>) {
                 w.bits(f.get(i).copied().unwrap_or(0.0).to_bits() as u64, 32);
             }
         }
+        // an optional u32 handle: presence bit, then the u32; -1 = absent
+        18 | 20 | 21 | 22 => {
+            let h = v.int() as u32;
+            w.bit(h != u32::MAX);
+            if h != u32::MAX {
+                w.bits(h as u64, 32);
+            }
+        }
+        // a tagged id: a 6-bit kind, then the id in that kind's form. The writer (0x1028F90)
+        // takes the kind from the id (0x2CB180): none (-1) is kind 22. Encoded from
+        // Struct[kind, value]; anything else is none.
+        24 | 25 => match &v {
+            Value::Struct(f) if f.len() == 2 => {
+                let k = f[0].as_ref().map_or(22, |k| k.int()) as u8;
+                w.bits(k as u64, 6);
+                let mut inner = m.clone();
+                inner.kind = k;
+                encode_scalar(w, &inner, f[1].as_ref());
+            }
+            _ => {
+                w.bits(22, 6);
+                w.bit(false);
+            }
+        },
+        // typed value (0x80800046): presence bit, the u32 type, then that type. Encoded from
+        // Struct[type, value]; anything else is absent.
+        34 | 41 => match &v {
+            Value::Struct(f) if f.len() == 2 => {
+                let t = f[0].as_ref().map_or(u32::MAX, |t| t.int() as u32);
+                w.bit(t != u32::MAX);
+                if t != u32::MAX {
+                    w.bits(t as u64, 32);
+                    encode(w, &format!("{t:#010x}"), f[1].as_ref().unwrap_or(&Value::Struct(Vec::new())));
+                }
+            }
+            _ => w.bit(false),
+        },
         k => panic!("investment kind {k} not supported for encoding"),
     }
 }
@@ -349,12 +386,31 @@ fn encode_member(w: &mut BitWriter, m: &Member, v: Option<&Value>, parent: &Type
                 let e = e.as_ref().or(if em.pres != 0 { None } else { Some(&zero) });
                 encode_member(w, em, e, sub, &[]);
             }
+        } else if m.count_at.is_some() {
+            // a counted struct that is not an array type: `count` of them (0 or 1 in practice;
+            // 0x808046B4's list), given as an array of structs
+            let n = counted(m, parent, siblings);
+            for i in 0..n {
+                let f: Vec<Option<Value>> = match fields.get(i).cloned().flatten() {
+                    Some(Value::Struct(f)) => f,
+                    _ => Vec::new(),
+                };
+                encode_members(w, sub, &f);
+            }
         } else {
             encode_members(w, sub, &fields);
         }
     } else {
         encode_scalar(w, m, v);
     }
+}
+
+/// The count a `count_at` member names in its enclosing struct.
+fn counted(m: &Member, parent: &TypeDef, siblings: &[Option<Value>]) -> usize {
+    m.count_at
+        .and_then(|off| parent.members.iter().position(|s| s.off == off))
+        .and_then(|i| siblings.get(i).cloned().flatten())
+        .map_or(0, |v| v.int().max(0) as usize)
 }
 
 /// A value read from a type's in-memory image (little-endian, at the members' offsets), every
@@ -444,6 +500,9 @@ fn decode_member(r: &mut BitReader, m: &Member, parent: &TypeDef, siblings: &[Op
             let em = &sub.members[0];
             let elems = (0..n).map(|_| decode_member(r, em, sub, &[])).collect();
             Some(Value::Array(elems))
+        } else if m.count_at.is_some() {
+            let n = counted(m, parent, siblings).min(8);
+            Some(Value::Array((0..n).map(|_| Some(Value::Struct(decode_members(r, sub)))).collect()))
         } else {
             Some(Value::Struct(decode_members(r, sub)))
         }

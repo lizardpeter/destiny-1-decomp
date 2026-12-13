@@ -165,6 +165,32 @@ latest count per squad, and the scripts' `alive_count`, `is_alive` and `is_dead`
 the client has sensed the squad (before that they are unknown and a wait holds). `place` still sends
 nothing: D1 Reimagined saw the Wall's squads spawn from the client's own defaults.
 
+**Woken scripts.** A `script` function used as a value (`sc_breach.wake()`) starts on its own
+thread; all of a mission's threads share its objects. Encounters' own `@startup` scripts are woken
+when the mission starts.
+
+**Objects.** `create`, `destroy` and `set_device_position(p)` set an object's A value
+(`0x808007D9`): `+0` incarnation (counts creations), `+4` the device revision, `+8` present, a
+row reference (none) and a command list. A moved device carries one device command (`0x8080279A`,
+three (i32, i32, f32) channels) at rest but for channel 2 = (revision, 0, position): D1 Reimagined's
+reading of a live capture (their F41/F52). The codec gained what that needed: typed values (kind
+34) and tagged ids (kinds 24/25; the writer 0x1028F90 takes the kind from the id, 0x2CB180, and
+none is kind 22) for encoding, and counted structs that are not array types (0x808046B4's list),
+which it had decoded as always present.
+
+**Our own script files.** `backend/missions/56578/<world>/` holds scripts of ours, loaded after D1
+Reimagined's (a file of the same name replaces theirs). `act_cosmo_m0_highway/breach_lights.es`: the
+Breach's light-up, which their scripts leave out (on `pt_nux_ghost_light_up_start`: 22 s, the
+control, door and gating-light props created, 2 s, control and gating lights to position 1; the
+order is their reading of the 01.24 reference recording, the move their reading of a live capture).
+
+**Incident envelope.** Message 18 both ways is `0x8080097D` in the wire schema: a 5-bit count of
+12-bit incident indices, a raw u32 list (`0x808046B4`, 1-bit count), and one body for all of them:
+a 9-bit **byte** count, then the bytes. (The 49-bit bodies above were 49 bytes: the earlier reading
+took the count for bits. The captured 3403 is 54 bytes, which only the byte count fills.) The
+backend decodes it with the schema and can encode one (`encode_envelope`) for incidents of its
+own; none is sent yet.
+
 Next: squad placement (the A image, `0x8080071E`) (place, alive counts from their
 senses); objects; sequences.
 

@@ -291,6 +291,8 @@ pub struct Func {
     params: Vec<String>,
     body: Vec<Stmt>,
     pub decorators: Vec<String>,
+    /// declared with `script` (can be woken) rather than `def`
+    pub is_script: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -350,7 +352,7 @@ pub fn parse_file(stem: &str, text: &str) -> Result<File, String> {
                 } else {
                     (vec![simple(inline).map_err(err)?], i + 1)
                 };
-                f.funcs.push(Func { name: name.clone(), params, body, decorators: Vec::new() });
+                f.funcs.push(Func { name: name.clone(), params, body, decorators: Vec::new(), is_script: kw == "script" });
                 i = next;
                 continue;
             }
@@ -525,6 +527,14 @@ pub fn mission_dir(world: &str) -> Option<PathBuf> {
     d.join(format!("{world}.es")).is_file().then_some(d)
 }
 
+/// Our own script files for `world`, where there are any: data/missions/<world> beside the
+/// executable, else backend/missions/56578/<world> in the repository.
+pub fn overlay_dir(world: &str) -> Option<PathBuf> {
+    let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("data").join("missions").join(world)));
+    let repo = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/missions/56578")).join(world);
+    beside.filter(|p| p.is_dir()).or_else(|| repo.is_dir().then_some(repo))
+}
+
 fn read(path: &Path) -> Result<File, String> {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -538,7 +548,10 @@ impl Mission {
         let mut classes = HashMap::new();
         let mut encounters = HashMap::new();
         let mut files: HashMap<String, File> = HashMap::new();
-        for d in [dir.to_path_buf(), dir.join(world)] {
+        // D1 Reimagined's folders, then ours (backend/missions/56578/<world>): our files add
+        // encounters and phases theirs leave out, and replace theirs of the same name.
+        let ours = overlay_dir(world);
+        for d in [dir.to_path_buf(), dir.join(world)].into_iter().chain(ours) {
             let Ok(rd) = std::fs::read_dir(&d) else { continue };
             for e in rd.flatten() {
                 let p = e.path();
@@ -628,9 +641,18 @@ pub enum Command {
     /// a player objective's stage: 0 cleared, 1 incoming, 2 active, 3 complete
     Objective(RowKey, u8),
     Cinematic(RowKey),
+    /// an object created, destroyed or its device moved (create / destroy / set_device_position)
+    Object(RowKey, ObjectOp),
     /// the phase now running and the slice region the root gives it
     Phase(String, Option<String>),
     EndGame,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ObjectOp {
+    Create,
+    Destroy,
+    DevicePosition(f32),
 }
 
 #[derive(Default)]
@@ -641,6 +663,8 @@ pub struct World {
     pub cinematics_done: HashSet<RowKey>,
     /// player trigger rows a client incident named (the player entered the volume)
     pub triggered: HashSet<RowKey>,
+    /// woken scripts still running: (object, function)
+    pub running: HashSet<(usize, String)>,
     /// squads' live-member counts, as the client senses them
     pub squad_alive: HashMap<RowKey, i64>,
     pub stop: bool,
@@ -665,6 +689,8 @@ enum V {
     Obj(usize),
     /// a native object by name
     Native(&'static str),
+    /// a `script` function of an object, used as a value (`sc_x.wake()`)
+    Script(usize, String),
     Enum(&'static str, String),
 }
 
@@ -684,7 +710,8 @@ pub struct Run {
     mission: Arc<Mission>,
     names: Arc<RowNames>,
     world: Shared,
-    objs: Vec<Obj>,
+    /// every script object, shared by the mission's threads (a woken script runs on its own)
+    objs: Arc<Mutex<Vec<Obj>>>,
     holding: HashSet<String>,
 }
 
@@ -692,7 +719,8 @@ const TICK: Duration = Duration::from_millis(100);
 
 impl Run {
     fn file(&self, o: usize) -> &File {
-        let (k, n) = &self.objs[o].file;
+        let (k, n) = self.objs.lock().unwrap()[o].file.clone();
+        let n = &n;
         match k {
             0 => &self.mission.phases[n.parse::<usize>().unwrap()].1,
             1 => &self.mission.classes[n],
@@ -712,23 +740,26 @@ impl Run {
             };
             f.decls.clone()
         };
-        let id = self.objs.len();
-        self.objs.push(Obj { file, fields: HashMap::new() });
+        let id = {
+            let mut objs = self.objs.lock().unwrap();
+            objs.push(Obj { file, fields: HashMap::new() });
+            objs.len() - 1
+        };
         for d in decls {
             let path = if prefix.is_empty() { d.name.clone() } else { format!("{prefix}.{}", d.name) };
             if let Some(e) = &d.init {
                 let mut l = HashMap::new();
                 let v = self.eval(id, &mut l, e).unwrap_or(V::Unknown);
-                self.objs[id].fields.insert(d.name, v);
+                self.set_field(id, d.name, v);
                 continue;
             }
             if let Some(n) = d.count {
                 let items = (0..n).map(|i| self.bind_one(&d.ty, &format!("{path}[{i}]"), group)).collect();
-                self.objs[id].fields.insert(d.name, V::List(items));
+                self.set_field(id, d.name, V::List(items));
                 continue;
             }
             let v = self.bind_one(&d.ty, &path, group);
-            self.objs[id].fields.insert(d.name, v);
+            self.set_field(id, d.name, v);
         }
         id
     }
@@ -755,6 +786,24 @@ impl Run {
             };
             v
         }
+    }
+
+    fn field(&self, o: usize, n: &str) -> Option<V> {
+        self.objs.lock().unwrap()[o].fields.get(n).cloned()
+    }
+
+    fn set_field(&self, o: usize, n: String, v: V) {
+        self.objs.lock().unwrap()[o].fields.insert(n, v);
+    }
+
+    /// The same mission's runner for another thread: shared objects, its own notes.
+    fn fork(&self) -> Run {
+        Run { mission: self.mission.clone(), names: self.names.clone(), world: self.world.clone(), objs: self.objs.clone(), holding: HashSet::new() }
+    }
+
+    /// `script` functions of an object's file, by name.
+    fn is_script(&self, o: usize, n: &str) -> bool {
+        self.file(o).funcs.iter().any(|f| f.name == n && f.is_script)
     }
 
     fn stopped(&self) -> bool {
@@ -786,8 +835,8 @@ impl Run {
                 }
                 Stmt::Assign(n, e) => {
                     let v = self.eval(obj, locals, e)?;
-                    if !locals.contains_key(n) && self.objs[obj].fields.contains_key(n) {
-                        self.objs[obj].fields.insert(n.clone(), v);
+                    if !locals.contains_key(n) && self.field(obj, n).is_some() {
+                        self.set_field(obj, n.clone(), v);
                     } else {
                         locals.insert(n.clone(), v);
                     }
@@ -872,8 +921,11 @@ impl Run {
         if let Some(v) = locals.get(n) {
             return Some(v.clone());
         }
-        if let Some(v) = self.objs[obj].fields.get(n) {
-            return Some(v.clone());
+        if let Some(v) = self.field(obj, n) {
+            return Some(v);
+        }
+        if self.is_script(obj, n) {
+            return Some(V::Script(obj, n.to_string()));
         }
         match n {
             "true" => Some(V::Bool(true)),
@@ -937,7 +989,11 @@ impl Run {
                 let t = self.eval(obj, locals, t)?;
                 match t {
                     V::Native("e_activity_lifetime_state") => V::Enum("e_activity_lifetime_state", name.clone()),
-                    V::Obj(o) => self.objs[o].fields.get(name).cloned().ok_or_else(|| format!("no field {name}"))?,
+                    V::Obj(o) => match self.field(o, name) {
+                        Some(v) => v,
+                        None if self.is_script(o, name) => V::Script(o, name.clone()),
+                        None => return Err(format!("no field {name}")),
+                    },
                     other => return Err(format!("attribute {name} of {other:?}")),
                 }
             }
@@ -991,7 +1047,7 @@ impl Run {
                         _ => {}
                     }
                     // a function of this object's file
-                    if !locals.contains_key(n) && !self.objs[obj].fields.contains_key(n) {
+                    if !locals.contains_key(n) && self.field(obj, n).is_none() {
                         let a: Vec<V> = args.iter().map(|x| self.eval(obj, locals, x)).collect::<Result<_, _>>()?;
                         return self.call_func(obj, n, a)?.ok_or_else(|| format!("unknown function {n}"));
                     }
@@ -1003,6 +1059,7 @@ impl Run {
                     V::Obj(o) => self.call_func(o, method, a)?.ok_or_else(|| format!("no method {method}"))?,
                     V::Row(ty, path, key) => self.row_method(&ty, &path, key, method, &a),
                     V::Native(n) => self.native(n, method, &a),
+                    V::Script(o, name) => self.script_method(o, &name, method),
                     other => return Err(format!("method {method} of {other:?}")),
                 }
             }
@@ -1035,6 +1092,39 @@ impl Run {
         }
     }
 
+    /// A `script` function used as an object: `wake` starts it on its own thread (once while it
+    /// runs), `is_running` asks whether it still does.
+    fn script_method(&mut self, o: usize, name: &str, method: &str) -> V {
+        let id = (o, name.to_string());
+        match method {
+            "wake" | "start" => {
+                if !self.world.lock().unwrap().running.insert(id.clone()) {
+                    return V::Nil;
+                }
+                info!("script: {name} wakes");
+                let mut run = self.fork();
+                let name = name.to_string();
+                std::thread::Builder::new()
+                    .name(format!("script {name}"))
+                    .spawn(move || {
+                        if let Err(e) = run.call_func(o, &name, Vec::new()) {
+                            warn!("script: {name} stopped: {e}");
+                        } else {
+                            info!("script: {name} finished");
+                        }
+                        run.world.lock().unwrap().running.remove(&(o, name));
+                    })
+                    .expect("script thread");
+                V::Nil
+            }
+            "is_running" => V::Bool(self.world.lock().unwrap().running.contains(&id)),
+            m => {
+                self.note(&format!("script.{m}"));
+                V::Unknown
+            }
+        }
+    }
+
     fn note(&mut self, what: &str) {
         if self.holding.insert(format!("native {what}")) {
             info!("script: {what}: no known effect; does nothing (predicates answer unknown)");
@@ -1056,6 +1146,22 @@ impl Run {
                 };
                 info!("script: {path}.{m}");
                 self.command(Command::Objective(k, stage));
+                V::Nil
+            }
+            ("object", m @ ("create" | "destroy" | "set_device_position"), Some(k)) => {
+                let op = match m {
+                    "create" => ObjectOp::Create,
+                    "destroy" => ObjectOp::Destroy,
+                    _ => match _a.first() {
+                        Some(V::Num(p)) => ObjectOp::DevicePosition(*p as f32),
+                        other => {
+                            warn!("script: {path}.set_device_position({other:?}): not a number");
+                            return V::Nil;
+                        }
+                    },
+                };
+                info!("script: {path}.{m}");
+                self.command(Command::Object(k, op));
                 V::Nil
             }
             ("cinematic", "start" | "play", Some(k)) => {
@@ -1135,7 +1241,7 @@ pub fn start(mission: Arc<Mission>, names: Arc<RowNames>, world: Shared) {
     std::thread::Builder::new()
         .name(format!("script {}", mission.world))
         .spawn(move || {
-            let mut run = Run { mission: mission.clone(), names, world: world.clone(), objs: Vec::new(), holding: HashSet::new() };
+            let mut run = Run { mission: mission.clone(), names, world: world.clone(), objs: Default::default(), holding: HashSet::new() };
             let group = mission.group;
             let root = run.instantiate((3, String::new()), group, "");
             let startup: Vec<String> = mission.root.funcs.iter().filter(|f| f.decorators.iter().any(|d| d == "startup")).map(|f| f.name.clone()).collect();
@@ -1149,6 +1255,22 @@ pub fn start(mission: Arc<Mission>, names: Arc<RowNames>, world: Shared) {
             let result = (|| -> Result<(), String> {
                 for s in &startup {
                     run.call_func(root, s, Vec::new())?;
+                }
+                // encounters' own @startup scripts, each on its own thread, on the encounter's
+                // object (the one the root bound, else a new one)
+                let mut names: Vec<&String> = mission.encounters.keys().collect();
+                names.sort();
+                for name in names {
+                    let (g, f) = &mission.encounters[name];
+                    let starts: Vec<String> = f.funcs.iter().filter(|x| x.is_script && x.decorators.iter().any(|d| d == "startup")).map(|x| x.name.clone()).collect();
+                    if starts.is_empty() {
+                        continue;
+                    }
+                    let found = run.objs.lock().unwrap().iter().position(|o| o.file == (2, name.clone()));
+                    let o = found.unwrap_or_else(|| run.instantiate((2, name.clone()), *g, ""));
+                    for s in starts {
+                        run.script_method(o, &s, "wake");
+                    }
                 }
                 for (i, (phase, _)) in mission.phases.iter().enumerate() {
                     if run.stopped() {
@@ -1249,5 +1371,43 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         assert!(world.lock().unwrap().finished);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn woken_scripts_run_beside_the_phases() {
+        // an encounter's @startup script waits on a trigger, then creates and moves an object,
+        // while the phase holds on something unknown
+        let dir = std::env::temp_dir().join(format!("d1b-wake-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("m.es"), "@activity_bundle(\"m\")\n@phase(\"p1\", \"r\")\nm_mission1 p1\n").unwrap();
+        std::fs::write(dir.join("m_mission1.esp"), "def main():\n    sleep_until(c_player_script_utilities.all_players_are_ready())\n").unwrap();
+        std::fs::write(dir.join("e.es"), "@activity_bundle(0x10)\nobject o\nplayer_trigger t\n\n@startup()\nscript go():\n    sleep_until(t.is_triggered())\n    o.create()\n    o.set_device_position(1)\n").unwrap();
+        let m = Arc::new(Mission::load("m", &dir).unwrap());
+        let mut names = HashMap::new();
+        names.insert((0x10, "o".to_string()), (4u8, 0u16));
+        names.insert((0x10, "t".to_string()), (29u8, 120u16));
+        let world: Shared = Default::default();
+        start(m, Arc::new(RowNames(names)), world.clone());
+        std::thread::sleep(Duration::from_millis(400));
+        let o = RowKey { group: 0x10, kind: 4, index: 0 };
+        let objects = |w: &Shared| w.lock().unwrap().commands.iter().filter(|c| matches!(c, Command::Object(..))).count();
+        assert_eq!(objects(&world), 0);
+        world.lock().unwrap().triggered.insert(RowKey { group: 0x10, kind: 29, index: 120 });
+        std::thread::sleep(Duration::from_millis(400));
+        let c = world.lock().unwrap().commands.clone();
+        assert!(c.ends_with(&[Command::Object(o, ObjectOp::Create), Command::Object(o, ObjectOp::DevicePosition(1.0))]), "{c:?}");
+        assert!(!world.lock().unwrap().finished);
+        world.lock().unwrap().stop = true;
+        std::thread::sleep(Duration::from_millis(300));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_prologue_has_our_breach_lights() {
+        let Some(dir) = mission_dir("act_cosmo_m0_highway") else { return };
+        let m = Mission::load("act_cosmo_m0_highway", &dir).unwrap();
+        let (g, f) = &m.encounters["breach_lights"];
+        assert_eq!(*g, 0xfc0e_45a3);
+        assert!(f.funcs.iter().any(|x| x.is_script && x.decorators.iter().any(|d| d == "startup")));
     }
 }

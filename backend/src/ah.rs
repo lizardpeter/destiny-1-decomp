@@ -681,6 +681,8 @@ pub struct Host {
     arming: u16,
     /// each sensed squad's live-member count
     squads: std::collections::HashMap<crate::sensor::RowKey, i64>,
+    /// what the scripts have done to each object
+    objects: std::collections::HashMap<crate::sensor::RowKey, crate::sensor::ObjectState>,
     /// the mission's scripts (D1B_SCRIPTS), and the cinematic a script started
     script: Option<crate::script::Shared>,
     script_cinematic: Option<crate::sensor::RowKey>,
@@ -707,6 +709,7 @@ impl Default for Host {
             named_rows: Default::default(),
             arming: 0,
             squads: Default::default(),
+            objects: Default::default(),
             script: None,
             script_cinematic: None,
         }
@@ -810,6 +813,24 @@ impl Host {
                             self.script_cinematic = Some(k);
                         }
                     }
+                }
+                Command::Object(k, op) => {
+                    use crate::script::ObjectOp;
+                    let o = self.objects.entry(k).or_default();
+                    match op {
+                        ObjectOp::Create => {
+                            o.incarnation += 1;
+                            o.present = true;
+                        }
+                        ObjectOp::Destroy => o.present = false,
+                        ObjectOp::DevicePosition(p) => {
+                            let revision = o.device.map_or(0, |d| d.0) + 1;
+                            o.device = Some((revision, p));
+                        }
+                    }
+                    let o = *o;
+                    let ok = self.rows.as_mut().is_some_and(|t| t.set_value(k, crate::sensor::object_value(&o)));
+                    info!("activity host: object {:08X}/4/{}: {op:?} -> {o:?}{}", k.group, k.index, if ok { "" } else { " (not in the table)" });
                 }
                 Command::Phase(p, region) => info!("activity host: script phase {p} (region {region:?})"),
                 Command::EndGame => self.complete(),
@@ -1268,13 +1289,13 @@ impl Host {
                 Vec::new()
             }
             CLIENT_INCIDENT => {
-                let incidents = parse_incidents(m.data);
-                for (t, bits, body) in parse_incident_bodies(m.data) {
-                    if self.logged_bodies.insert((t, body.clone())) {
-                        info!("activity host: client incident {t} ({}; {bits}-bit body {body})", incident_name(t));
-                    }
+                let envelope = parse_envelope(m.data).unwrap_or_default();
+                let incidents = envelope.incidents.clone();
+                let names: Vec<String> = incidents.iter().map(|&t| format!("{t} {}", incident_name(t))).collect();
+                if self.logged_bodies.insert((incidents.first().copied().unwrap_or(0), format!("{incidents:?}"))) {
+                    info!("activity host: client incidents [{}]; {}-byte body {}", names.join(", "), envelope.body.len(), crate::pb::hex(&envelope.body));
                 }
-                for &(t, _) in &incidents {
+                for &t in &incidents {
                     if t == INCIDENT_PLAYER_SPAWNED_INITIAL || t == INCIDENT_PLAYER_SPAWNED {
                         // the scripts' all_players_are_ready: the player is in the world with a body
                         if let Some(w) = &self.script {
@@ -1618,13 +1639,6 @@ fn incident_name(t: u32) -> &'static str {
     incident_names().get(&t).map_or("unnamed", String::as_str)
 }
 
-/// Message 18's incidents: a 5-bit count, then per incident a 12-bit index, a list flag and a
-/// 9-bit body length in bits, then the body (D1 Reimagined's reading of the wire; MSB first).
-/// A list body's length is not read the same way yet: decoding stops after the first one.
-fn parse_incidents(data: &[u8]) -> Vec<(u32, usize)> {
-    parse_incident_bodies(data).into_iter().map(|(t, len, _)| (t, len)).collect()
-}
-
 /// Sensor client refs (type 0x808004B1: u32 group, the row kind plus 1 in 7 bits, the index plus
 /// 0x8000 in 16 bits; MSB first) in a message, at any bit offset, found by a group from `groups`.
 /// The layout of each incident's metadata is not decoded yet; the refs are found as the tiger test
@@ -1652,25 +1666,55 @@ fn scan_refs(data: &[u8], groups: &std::collections::BTreeSet<u32>) -> Vec<crate
     out
 }
 
-/// As parse_incidents, with each body's bits (MSB first, as a string of 0 and 1).
-fn parse_incident_bodies(data: &[u8]) -> Vec<(u32, usize, String)> {
+/// The incident envelope (`0x8080097D`, both ways: client message 18 and the host's): a list of
+/// up to 25 incident indices (5-bit count, 12 bits each), a raw u32 list (`0x808046B4`, empty in
+/// every live message D1 Reimagined read), and one metadata body that serves every incident
+/// listed (9-bit byte count, then the bytes; the body's type is the first incident's selector's).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Incidents {
+    pub incidents: Vec<u32>,
+    pub body: Vec<u8>,
+}
+
+pub const INCIDENT_ENVELOPE: &str = "0x8080097d";
+
+fn parse_envelope(data: &[u8]) -> Option<Incidents> {
     let mut r = crate::invest::BitReader::new(data);
-    let n = r.bits(5);
-    let mut out = Vec::new();
-    for _ in 0..n {
-        let t = r.bits(12) as u32;
-        let list = r.bit();
-        let len = r.bits(9) as usize;
-        if r.overrun {
-            break;
-        }
-        let body: String = if list { String::new() } else { (0..len).map(|_| if r.bit() { '1' } else { '0' }).collect() };
-        out.push((t, len, body));
-        if list {
-            break;
-        }
+    let v = crate::invest::decode(&mut r, INCIDENT_ENVELOPE);
+    if r.overrun {
+        return None;
     }
-    out
+    let Value::Struct(f) = v else { return None };
+    let list = |i: usize| -> Vec<i64> {
+        match f.get(i).cloned().flatten() {
+            Some(Value::Struct(g)) => match g.get(1).cloned().flatten() {
+                Some(Value::Array(a)) => a.into_iter().flatten().map(|x| match x {
+                    Value::Struct(e) => e.first().cloned().flatten().map_or(0, |v| v.int()),
+                    v => v.int(),
+                }).collect(),
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        }
+    };
+    Some(Incidents { incidents: list(0).into_iter().map(|t| t as u32).collect(), body: list(2).into_iter().map(|b| b as u8).collect() })
+}
+
+/// The envelope for incidents the host sends (message 18), with one body.
+pub fn encode_envelope(e: &Incidents) -> Vec<u8> {
+    let ints = |v: Vec<i64>| Value::Array(v.into_iter().map(|x| Some(Value::Int(x))).collect());
+    let value = Value::Struct(vec![
+        Some(Value::Struct(vec![Some(Value::Int(e.incidents.len() as i64)), Some(ints(e.incidents.iter().map(|&t| t as i64).collect()))])),
+        Some(Value::Struct(vec![Some(Value::Int(0)), Some(Value::Array(Vec::new()))])),
+        Some(Value::Struct(vec![Some(Value::Int(e.body.len() as i64)), Some(ints(e.body.iter().map(|&b| b as i64).collect()))])),
+    ]);
+    let mut w = crate::invest::BitWriter::default();
+    crate::invest::encode(&mut w, INCIDENT_ENVELOPE, &value);
+    w.finish()
+}
+
+fn parse_incidents(data: &[u8]) -> Vec<u32> {
+    parse_envelope(data).map(|e| e.incidents).unwrap_or_default()
 }
 
 /// D1B_SCRIPTS=1 (research, off by default): run the mission's scripts (crate::script).
@@ -1693,6 +1737,17 @@ mod incident_tests {
     fn a_trigger_report_is_one_incident() {
         // captured: incident 3403 with a 49-bit body
         let d = crate::pb::unhex("0ea5862607353b48800000001c39f3cc800000001c39f3cc34d314148000000015ff1639b2f790e9f3bb3d5d2d4f400fc08e4ee280");
-        assert_eq!(super::parse_incidents(&d), vec![(3403, 49)]);
+        let e = super::parse_envelope(&d).unwrap();
+        assert_eq!(e.incidents, vec![3403]);
+        // the length is in bytes: 49 of them, the rest of the 54-byte message
+        assert_eq!(e.body.len(), 49);
+        assert_eq!(e.body[..4], d[3..7].iter().zip(&d[4..8]).map(|(a, b)| (a << 3) | (b >> 5)).collect::<Vec<u8>>()[..]);
+    }
+
+    #[test]
+    fn the_host_envelope_round_trips() {
+        let e = super::Incidents { incidents: vec![1851, 965], body: vec![1, 2, 3, 0xFF] };
+        let bytes = super::encode_envelope(&e);
+        assert_eq!(super::parse_envelope(&bytes), Some(e));
     }
 }
