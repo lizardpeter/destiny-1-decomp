@@ -147,7 +147,10 @@ to /34 along the highway, each once after its re-arming. At the Wall the client 
 cleared `obj_m0_phase00_m1`, ended the highway phase and began `cosmo_m0_phase01_breach`, announcing
 `obj_investigate_wall` (incoming, active), and the client reported the breach's triggers 3C2F5ED5/29/46
 and /47. The first phase change driven by the mission's own scripts. (A first walk stuck on a ledge
-at (327.7, -820.2); the bench's jump when stuck had to last longer at 1 frame a second.)
+at (327.7, -820.2); the bench's jump when stuck had to last longer at 1 frame a second.) A second
+run repeated it to the Breach's two triggers, then went on into the Wall along D1 Reimagined's
+`breach.json`; at (345.9, -796.7) the game stopped logging and was gone two minutes later with no
+error of its own (the bench's 7 GB limit; not yet the Breach platform).
 
 **Incident names.** `tools/packages/incidents.py` reads the client's incident registry (class
 0x80800659, 3,902 records: index -> FNV-1 name hash) into `analysis/ps4-0133/incidents.tsv`; a name
