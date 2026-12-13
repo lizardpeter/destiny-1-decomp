@@ -123,8 +123,9 @@ The device layer already skips redundant binds; we push only what changed before
 
 ## Checks at each step
 
-- Every translated shader passes `spirv-val`. This is the `d1-shadertool translate` tool plus
-  the dump from `D1_NATIVE_GFX=observe D1_NATIVE_GFX_DUMP`.
+- Every compiled shader passes `spirv-val` (now: `d1-shadertool recompile <corpus>` with
+  `D1_VK_VALIDATION=1`, over every program in the packages) and matches its GCN original
+  (`d1-shadertool check`; docs/native-shaders.md).
 - Native frames are compared against the shadPS4 path on the same scene (lavapipe locally,
   `D1_RENDER_EVERY` for in-world).
 - Per-frame CPU cost goes in the perf overlay: the target is ~1–2 µs per draw on the engine's
@@ -370,7 +371,11 @@ On the user's Arc (test-56, second run with the caches): 3,805 of 3,817 shaders 
 pipeline builds together took 0.8 s for 1,625 pipelines (about 0.5 ms each), and the remaining in-world
 hitches were texture uploads (for example 24 MiB in 52.8 ms in one frame).
 
-## Shaders are translated once
+## Shaders are compiled once
+
+(The compiler is now the recompiler, `native/gfx/recompile.cpp`, which replaced the translator: see
+[native-shaders.md](native-shaders.md). The cache below works the same way; the measurements are from
+the translator.)
 
 - A draw whose pipeline is not in the memo resolves it on its own thread (`draw_pipeline`); its shaders come
   from the shader cache below, so after the first run that is a lookup and a module creation, not a
@@ -380,8 +385,8 @@ hitches were texture uploads (for example 24 MiB in 52.8 ms in one frame).
   integer and scaled vertex inputs), with the code's own texture-slot mask, so a shader's first lookup in a new
   run already has the key it was saved under. A save appends one zstd frame (zstd 1.5.6, BSD, fetched at
   configure time); a frame cut short by a crash is dropped and the file rewritten. The file starts with the
-  translator's id: a SHA-256 of the translator's sources (`gcn.h`, `gcn_decode.cpp`, `spirv.h`, `spirv.cpp`,
-  `translate.h`, `translate.cpp`) and the compiler, made by CMakeLists.txt. A file with another id is
+  compiler's id: a SHA-256 of the recompiler's sources (`gcn.h`, `gcn_decode.cpp`, `spirv.h`, `spirv.cpp`,
+  `recompile.h`, `recompile.cpp`) and the C++ compiler, made by CMakeLists.txt. A file with another id is
   translated again from scratch; a new build whose translator is unchanged keeps the cache and the shader
   precompile marker. (The id used to be those files' compile times, so every new build, a CI build above
   all, started cold: test-61 retranslated about 18,000 shaders and built about 15,900 pipeline libraries

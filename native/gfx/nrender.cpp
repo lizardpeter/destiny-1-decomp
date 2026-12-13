@@ -52,7 +52,7 @@
 
 #include "formats.h"
 #include "tiling.h"
-#include "translate.h"
+#include "recompile.h"
 #include "query_reduce.h"
 #include "vk/vk.h"
 
@@ -1413,7 +1413,7 @@ struct Renderer {
     // a variant of known code / code not in the cache / not cacheable (no content hash)
     uint64_t shader_miss_key = 0, shader_miss_variant = 0, shader_miss_code = 0, shader_miss_uncacheable = 0;
     void load_shader_disk();
-    static std::string shader_disk_id() { return "D1SHADERS3\n" + gcn::translator_build_id() + "\n"; }
+    static std::string shader_disk_id() { return "D1SHADERS3\n" + gcn::recompiler_build_id() + "\n"; }
     std::vector<DiskPipeSpec> pipe_specs;
     std::vector<uint8_t> spec_warmed;
     std::unordered_set<uint64_t> pipe_spec_hashes;
@@ -3880,7 +3880,7 @@ Shader* Renderer::shader(const Draw& dr, bool vs, const gcn::TexDim* dims, const
             // (the caller holds pipe_m: let it go while translating, so draws and the other compile
             // threads are not held up by this shader; the maps are only touched again after relocking)
             pipe_m.unlock();
-            sh->res = gcn::translate(d);
+            sh->res = gcn::recompile(d);
             pipe_m.lock();
             translated_now = true;
         }

@@ -5,6 +5,12 @@
 //   d1-shadertool survey <dir>          the shape of every program in a D1_PKG_SCAN_DUMP folder (k<kind>_*.code):
 //                                       control flow, exec-mask regions, constant reads, what does not decode;
 //                                       the facts the ahead-of-time recompiler is designed from
+//   d1-shadertool recompile <dir>      recompile every pixel and vertex program of a D1_PKG_SCAN_DUMP folder
+//                                       (k8_* / k9_*: the engine's shader object .hdr and its program .code),
+//                                       report what was not recompiled exactly and the shape of the result;
+//                                       with D1_VK_VALIDATION=1 every module also passes the validation layer
+//   d1-shadertool check <dir> [branchy|all] [n] every recompiled pixel shader against its GCN program (gcn_interp.h)
+//                                       on n sets of random inputs (shader_check.cpp); D1_CHECK_ONLY=<name>
 //   d1-shadertool translate <obj>...    translate dumped shader objects (vs_*.obj / ps_*.obj with
 //                                       their .code / .fetch next to them) to <obj>.spv and
 //                                       report what was not translated exactly
@@ -22,12 +28,13 @@
 #include <vector>
 
 #include "../gcn.h"
-#include "../translate.h"
+#include "../recompile.h"
 #include "../vk/vk.h"
 #include "../formats.h"
 #include "../tiling.h"
 
 using namespace d1::gcn;
+int shader_check(const char* dir, const char* which, int seeds);
 
 static std::vector<uint8_t> read_file(const char* path) {
     std::vector<uint8_t> d;
@@ -188,6 +195,110 @@ int survey(const char* dir) {
 }
 }  // namespace
 
+namespace {
+// A shader description from a stored shader object, as the renderer makes it from the object the engine
+// binds (the stage's Gnm shader: usage slots, user SGPRs, the pixel shader's input VGPR layout).
+bool desc_from_object(const std::vector<uint8_t>& obj, bool vs, ShaderDesc& d) {
+    const size_t g = vs ? 0x14 : 0;
+    const size_t regs = vs ? 0x1C : 0x30;
+    if (obj.size() < g + 8 + regs + 4) return false;
+    auto u32 = [&](size_t off) { uint32_t v; std::memcpy(&v, obj.data() + off, 4); return v; };
+    d.stage = vs ? Stage::Vertex : Stage::Pixel;
+    const uint32_t nslots = u32(g) >> 24;
+    if (obj.size() < g + 8 + regs + 4 + 4 * nslots) return false;
+    d.user_sgprs = (u32(g + 8 + 12) >> 1) & 0x1F;
+    if (!vs) d.ps_input_addr = u32(g + 8 + 0x1C);
+    for (uint32_t k = 0; k < nslots; ++k) {
+        const uint8_t* b = obj.data() + g + 8 + regs + 4 + 4 * k;
+        d.slots.push_back({b[0], b[1], b[2], b[3]});
+    }
+    return true;
+}
+int recompile_dir(const char* dir) {
+    d1::vk::Context ctx;
+    const bool validate = std::getenv("D1_VK_VALIDATION") != nullptr;
+    if (validate) {
+        char err[256] = {};
+        if (!d1::vk::create_context(ctx, -1, nullptr, 0, err, sizeof err)) {
+            std::printf("Vulkan: %s\n", err);
+            return 1;
+        }
+    }
+    struct Count { uint64_t programs = 0, clean = 0, branchy = 0, lane_ifs = 0, selects = 0, loops = 0, selections = 0, any = 0, invalid = 0, spirv_words = 0; };
+    std::map<uint32_t, Count> by_kind;
+    std::map<std::string, uint64_t> problems;
+    std::vector<std::string> names;
+    for (const auto& e : std::filesystem::directory_iterator(dir)) {
+        const std::string n = e.path().filename().string();
+        if ((n.rfind("k8_", 0) == 0 || n.rfind("k9_", 0) == 0) && n.size() > 5 && n.substr(n.size() - 5) == ".code") names.push_back(n);
+    }
+    std::sort(names.begin(), names.end());
+    const char* only = std::getenv("D1_RECOMPILE_ONLY");  // one program (file name), for debugging
+    for (const std::string& n : names) {
+        if (only && n.find(only) == std::string::npos) continue;
+        const bool vs = n[1] == '9';
+        const std::string base = std::string(dir) + "/" + n.substr(0, n.size() - 5);
+        const auto code = read_file((base + ".code").c_str());
+        const auto hdr = read_file((base + ".hdr").c_str());
+        ShaderDesc d;
+        if (!desc_from_object(hdr, vs, d)) continue;
+        d.code = code.data(), d.code_size = uint32_t(code.size());
+        if (vs) {  // the fetch shader is stored after the program (the loader points the object at it)
+            uint32_t fetch_off = 0;
+            std::memcpy(&fetch_off, hdr.data() + 4, 4);
+            if (fetch_off < code.size()) d.fetch = code.data() + fetch_off, d.fetch_size = uint32_t(code.size() - fetch_off);
+        }
+        const Result r = recompile(d);
+        Count& c = by_kind[vs ? 9 : 8];
+        ++c.programs;
+        c.clean += r.problems.empty();
+        c.branchy += r.uses_branches;
+        c.spirv_words += r.spirv.size();
+        // the shape of the result: per-lane ifs (selections on the EXEC bit are not told apart from the
+        // others in the binary: counted as all selections), selects, loops, subgroup votes
+        for (size_t w = 5; w < r.spirv.size();) {
+            const uint32_t op = r.spirv[w] & 0xFFFF, len = r.spirv[w] >> 16;
+            if (op == 247) ++c.selections;
+            if (op == 246) ++c.loops;
+            if (op == 169) ++c.selects;
+            if (op == 335) ++c.any;
+            if (!len) break;
+            w += len;
+        }
+        for (auto& p : r.problems) ++problems[p];
+        if (only) {
+            std::printf("%s: %zu words, %zu problems\n", n.c_str(), r.spirv.size(), r.problems.size());
+            if (FILE* f = std::fopen((n + ".spv").c_str(), "wb")) std::fwrite(r.spirv.data(), 4, r.spirv.size(), f), std::fclose(f);
+        }
+        if (validate) {
+            VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+            ci.codeSize = r.spirv.size() * 4, ci.pCode = r.spirv.data();
+            VkShaderModule m = VK_NULL_HANDLE;
+            std::fflush(stdout);
+            if (d1::vk::vkCreateShaderModule(ctx.device, &ci, nullptr, &m) != VK_SUCCESS) {
+                ++c.invalid;
+                std::printf("  invalid: %s\n", n.c_str());
+            } else {
+                d1::vk::vkDestroyShaderModule(ctx.device, m, nullptr);
+            }
+        }
+    }
+    for (auto& [k, c] : by_kind)
+        std::printf("kind %u: %llu programs, %llu without remarks, %llu branch | %llu selections, %llu loops, %llu selects, "
+                    "%llu subgroup votes | %.0f SPIR-V words on average%s\n",
+                    k, (unsigned long long)c.programs, (unsigned long long)c.clean, (unsigned long long)c.branchy,
+                    (unsigned long long)c.selections, (unsigned long long)c.loops, (unsigned long long)c.selects,
+                    (unsigned long long)c.any, c.programs ? double(c.spirv_words) / double(c.programs) : 0.0,
+                    validate ? (" | " + std::to_string(c.invalid) + " rejected by validation").c_str() : "");
+    std::vector<std::pair<uint64_t, std::string>> top;
+    for (auto& [p, c] : problems) top.push_back({c, p});
+    std::sort(top.rbegin(), top.rend());
+    for (size_t i = 0; i < top.size() && i < 30; ++i) std::printf("%8llu  %s\n", (unsigned long long)top[i].first, top[i].second.c_str());
+    if (validate) d1::vk::destroy_context(ctx);
+    return 0;
+}
+}  // namespace
+
 int main(int argc, char** argv) {
     if (argc < 3 && !(argc == 2 && std::string(argv[1]) == "vkinfo")) {
         std::fprintf(stderr, "usage: %s decode|dis <file>...\n", argv[0]);
@@ -195,6 +306,8 @@ int main(int argc, char** argv) {
     }
     const std::string cmd = argv[1];
     if (cmd == "survey") return survey(argv[2]);
+    if (cmd == "recompile") return recompile_dir(argv[2]);
+    if (cmd == "check") return shader_check(argv[2], argc > 3 ? argv[3] : "all", argc > 4 ? std::atoi(argv[4]) : 3);
     if (cmd == "dis") {
         auto d = read_file(argv[2]);
         Program p = decode(d.data(), uint32_t(d.size()));
@@ -318,7 +431,7 @@ int main(int argc, char** argv) {
             }
             d.code = code.data(), d.code_size = uint32_t(code.size());
             if (!fetch.empty()) d.fetch = fetch.data(), d.fetch_size = uint32_t(fetch.size());
-            auto r = d1::gcn::translate(d);
+            auto r = d1::gcn::recompile(d);
             if (FILE* f = std::fopen((base + ".spv").c_str(), "wb")) {
                 std::fwrite(r.spirv.data(), 4, r.spirv.size(), f);
                 std::fclose(f);

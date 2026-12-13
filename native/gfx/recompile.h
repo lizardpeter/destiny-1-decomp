@@ -1,13 +1,16 @@
-// GCN (gfx7) -> SPIR-V shader translation for the native renderer.
+// GCN (gfx7) -> SPIR-V: d1-native's shader recompiler (docs/native-shaders.md).
 //
-// d1-native's own translator. The model is one SPIR-V invocation per GCN lane:
-// - Scalar registers are per-invocation copies (all lanes compute the same values).
-// - The 64-bit lane masks (EXEC, VCC, compare results) become this lane's bit, stored as
-//   0/1 in the low half.
-// - Vector writes are predicated by the lane's EXEC bit.
-// - Skip branches on an empty EXEC (s_cbranch_execz/execnz) are dropped: predication already
-//   makes them no-ops. Other branches run through a per-invocation program-counter loop,
-//   which keeps the SPIR-V structured for any control flow.
+// Each game program becomes a structured native shader, one invocation per GCN lane:
+// - Control flow is SPIR-V selections and loops. GCN branches are decisions of the whole wave, so their
+//   conditions are subgroup-uniform: a scalar condition as it is, a lane mask through
+//   OpGroupNonUniformAny.
+// - Registers are function-local variables, which drivers make SSA values; scalar registers hold
+//   uniform values. Lane masks (EXEC, VCC, compare results) are this lane's bit, 0/1 in the low half.
+// - EXEC is data. Vector instructions between two EXEC changes run inside one per-lane `if (exec)`;
+//   where EXEC is known to be every lane (the whole-quad prologue, a restored copy) there is no `if`.
+//   Only instructions that read other lanes (implicit derivatives, swizzles, the first active lane) run
+//   in uniform control flow and write through a select on EXEC. The pixel shader's last export demotes
+//   lanes outside EXEC (discarded pixels).
 //
 // Resources are resolved statically: user SGPRs and extended user data (Gnm input usage
 // slots), resource tables and the SMRD loads that read them map every T#, S# and V# the
@@ -116,12 +119,12 @@ struct Result {
     std::vector<std::string> problems;  // anything not translated exactly
 };
 
-Result translate(const ShaderDesc& d);
+Result recompile(const ShaderDesc& d);
 
 // Identifies the translator by the content of its sources and the compiler (a hash made by
 // CMakeLists.txt): the shader cache on disk and the precompile marker are used by every build with the
 // same translator, and by no other.
-std::string translator_build_id();
+std::string recompiler_build_id();
 
 // A translation as bytes (the shader cache on disk), and back. read() fails on anything malformed.
 std::vector<uint8_t> write_result(const Result& r);

@@ -53,7 +53,7 @@ FetchContent_MakeAvailable(zstd)
 add_library(d1_gfx STATIC
   gfx/gcn_decode.cpp
   gfx/spirv.cpp
-  gfx/translate.cpp
+  gfx/recompile.cpp
   gfx/tiling.cpp
   gfx/formats.cpp
   gfx/nrender.cpp
@@ -61,15 +61,15 @@ add_library(d1_gfx STATIC
 # The shader translator's identity is the content of its sources (and the compiler that builds them),
 # not the time it was built: the shader cache and the precompile marker stay valid across builds that
 # don't change the translator. A change to one of these files re-runs this hash (configure dependency).
-set(D1_TRANSLATOR_SOURCES gfx/gcn.h gfx/gcn_decode.cpp gfx/spirv.h gfx/spirv.cpp gfx/translate.h gfx/translate.cpp)
-set(d1_translator_text "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
-foreach(f IN LISTS D1_TRANSLATOR_SOURCES)
+set(D1_RECOMPILER_SOURCES gfx/gcn.h gfx/gcn_decode.cpp gfx/spirv.h gfx/spirv.cpp gfx/recompile.h gfx/recompile.cpp)
+set(d1_recompiler_text "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
+foreach(f IN LISTS D1_RECOMPILER_SOURCES)
   file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/${f}" h)
-  string(APPEND d1_translator_text " ${f}=${h}")
+  string(APPEND d1_recompiler_text " ${f}=${h}")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${f}")
 endforeach()
-string(SHA256 D1_TRANSLATOR_HASH "${d1_translator_text}")
-set_source_files_properties(gfx/translate.cpp PROPERTIES COMPILE_DEFINITIONS "D1_TRANSLATOR_HASH=\"${D1_TRANSLATOR_HASH}\"")
+string(SHA256 D1_RECOMPILER_HASH "${d1_recompiler_text}")
+set_source_files_properties(gfx/recompile.cpp PROPERTIES COMPILE_DEFINITIONS "D1_RECOMPILER_HASH=\"${D1_RECOMPILER_HASH}\"")
 target_include_directories(d1_gfx PUBLIC gfx ${vulkan_headers_SOURCE_DIR}/include)
 target_include_directories(d1_gfx PRIVATE ${zstd_SOURCE_DIR}/lib)
 target_link_libraries(d1_gfx PRIVATE libzstd_static)
@@ -144,10 +144,11 @@ else()
   target_sources(d1-native PRIVATE src/frontend_headless.cpp)
 endif()
 
-# Development tool for the native shader translator (decode / disassemble / translate).
+# Development tool for the native shader recompiler (decode, disassemble, survey, recompile, check).
 if(NOT WIN32)
-  add_executable(d1-shadertool gfx/tools/d1_shadertool.cpp)
+  add_executable(d1-shadertool gfx/tools/d1_shadertool.cpp gfx/tools/gcn_interp.cpp gfx/tools/shader_check.cpp)
   target_link_libraries(d1-shadertool PRIVATE d1_gfx)
+  target_compile_options(d1-shadertool PRIVATE -ffp-contract=off)  # the GCN interpreter rounds every operation
   add_executable(tiling-fast-test gfx/tests/tiling_fast_test.cpp)
   target_link_libraries(tiling-fast-test PRIVATE d1_gfx)
 endif()
@@ -168,7 +169,7 @@ add_executable(frame-time-contract-test tests/frame_time_contract_test.cpp)
 target_include_directories(frame-time-contract-test PRIVATE src)
 add_test(NAME frame-time-contract COMMAND frame-time-contract-test)
 
-add_executable(shader-cache-test tests/shader_cache_test.cpp gfx/translate.cpp gfx/spirv.cpp gfx/gcn_decode.cpp)
+add_executable(shader-cache-test tests/shader_cache_test.cpp gfx/recompile.cpp gfx/spirv.cpp gfx/gcn_decode.cpp)
 target_include_directories(shader-cache-test PRIVATE gfx)
 add_test(NAME shader-cache COMMAND shader-cache-test)
 

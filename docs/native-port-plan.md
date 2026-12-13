@@ -38,17 +38,30 @@ Where to pick up. Keep this list current, and remove a step when it's done.
      recompiled once, ahead of time, into a proper native shader: structured control flow, values that
      are uniform across a draw kept uniform, and constant buffers bound per draw with the engine's own
      layouts. Each is checked against the original and stored as a build artifact, as the CPU code is
-     rebuilt into C++. The runtime translator (`native/gfx/translate.cpp`) is replaced, not improved.
-     Option B (hand-written replacement techniques) was not chosen. Design and the corpus survey:
-     [native-shaders.md](native-shaders.md).
+     rebuilt into C++. Option B (hand-written replacement techniques) was not chosen. Design, survey,
+     and status: [native-shaders.md](native-shaders.md).
+     - Done: the recompiler (`native/gfx/recompile.cpp`) replaced the translator. GCN branches are
+       decisions of the whole wave, so they become structured selections and loops on uniform
+       conditions; per-lane divergence is EXEC, which becomes per-lane `if` blocks only where it is not
+       every lane; registers are function-local values. No dispatch loop, no blanket write masking.
+       Every one of the game's 26,363 pixel and vertex programs recompiles and passes the SPIR-V
+       validator.
+     - Done: the check against the original (`d1-shadertool check`). A GCN interpreter runs the
+       original program on the same inputs as the recompiled shader on Vulkan, pixel by pixel. It
+       found two errors the old translator also had, both now fixed: constants at literal offsets read
+       from garbage (26% of the game's programs), and half overflow became infinity instead of the
+       largest half.
+     - Next: constants and resources as declared bindings, bound from the engine's context state (with
+       "Draws" below); then the stored, checked artifacts, which end shader work at load time.
    Speed: on the owner's RTX 5090 (tests 70-73, Earth patrol) the frame is GPU-bound, at about 2 us of
    GPU time per draw. Cutting the renderer's own barriers and copies (P0034-P0036) did not change the
    frame rate.
-   The translator's output is a suspect, not yet measured on that GPU:
-   - any GCN shader with a branch becomes a dispatch loop over a switch;
-   - every register is a private variable;
-   - vector writes are masked by a lane bit once a shader changes EXEC;
-   - every constant, texture and sampler is read through a lookup in one storage buffer.
+   The translator's output was a suspect: branchy shaders as a dispatch loop over a switch, every
+   register a module-global variable, vector writes masked by a lane bit once a shader changed EXEC.
+   The recompiler removes all three (per pixel program, on average: 147.7 `OpSelect` down to 30.8,
+   48 module-global variables down to 0, SPIR-V 29% smaller). Its effect on the 5090's frame rate is
+   pending the owner's measurement. Still the same as before: every constant, texture and sampler is
+   read through a lookup in one storage buffer (the bindings step above).
    Per-pass GPU timing (`D1_NG_GPU_TIMING=1`) splits the GPU time by kind of pass, and counts the draws
    whose pixel shader has branches. It is the baseline the recompiled shaders are measured against.
    First reading, on lavapipe (a CPU rasteriser, so only the shares mean anything), Earth patrol in the
@@ -306,7 +319,7 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    - A sync point with no GPU work since the last full barrier records nothing. The engine often
      waits again on what it has just waited for.
    - A sync point inside a render pass, with only draws since the last full barrier, is ordered by
-     that pass's end. Graphics shaders translate no memory stores, so the only writes to order are
+     that pass's end. Graphics shaders compile no memory stores, so the only writes to order are
      the pass's attachment writes. The pass end now makes those visible to every later read,
      including shader sampling. A draw of the same pass that samples its own attachment reads a
      snapshot.
@@ -335,7 +348,7 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    - Check: each recording keeps the targets it has rendered since its last full barrier that no
      flush has covered. A draw that samples one of them, other than its own attachment (a snapshot),
      is logged as a blocker and counted ("draws sampling an unflushed target").
-   - The translator rejects memory stores in shaders (translate.cpp, emit_buffer_load), so draws
+   - The recompiler rejects memory stores in shaders (recompile.cpp, emit_buffer_load), so draws
      write only their attachments. Both the in-pass handling above and this check rely on that.
    Earth patrol (lavapipe), in the world, per stats interval: 90 target flushes naming 130 targets.
    120 became readable at their own pass's end, 10 were readable already, none needed a pass split,
@@ -389,8 +402,9 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    be judged on the owner's machines. The latest package for that is test-61 (P0026); its result has
    not come back yet.
 
-Not in this list: shaders (piece 3) are done. They are translated from GCN to SPIR-V ahead of time
-on first launch (`native/gfx/translate.cpp`), never during play. Piece 4 (the world drawn between ticks,
+Not in this list: shaders (piece 3). They are recompiled from GCN to SPIR-V on first launch
+(`native/gfx/recompile.cpp`), never during play; storing them as checked build artifacts is part of
+"Renderer: no translation layer" above. Piece 4 (the world drawn between ticks,
 the camera every frame) is frame-scheduler work, tracked in step 4 of "Next steps".
 
 ## Order

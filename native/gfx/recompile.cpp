@@ -1,9 +1,11 @@
-// GCN (gfx7) -> SPIR-V translation. See translate.h for the execution model.
-#include "translate.h"
+// GCN (gfx7) -> SPIR-V recompiler. See recompile.h for the execution model.
+#include "recompile.h"
 
 #include <algorithm>
 #include <cmath>
 #include <array>
+#include <bitset>
+#include <functional>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -33,9 +35,9 @@ struct ResRef {
     uint8_t api = 0;
 };
 
-class Translator {
+class Recompiler {
 public:
-    Translator(const ShaderDesc& d, Result& r) : d_(d), r_(r) {}
+    Recompiler(const ShaderDesc& d, Result& r) : d_(d), r_(r) {}
     void run();
 
 private:
@@ -49,40 +51,40 @@ private:
         tv2u_ = m_.t_vec(tu_, 2), tv3u_ = m_.t_vec(tu_, 3), tv4u_ = m_.t_vec(tu_, 4);
         tv2i_ = m_.t_vec(ti_, 2), tv3i_ = m_.t_vec(ti_, 3);
         tpu_ = m_.t_ptr(SCPrivate, tu_);
+        tpuf_ = m_.t_ptr(SCFunction, tu_);
     }
     Id global(Id ptr_type, StorageClass sc, Id init = 0) {
         const Id v = m_.variable(ptr_type, sc, init);
         interface_.push_back(v);
         return v;
     }
+    // Registers are function-local variables: the driver turns them into SSA values, so a register
+    // written only with uniform values (every scalar register outside the lane masks) stays uniform.
+    Id reg_var(const char* prefix, uint32_t i, uint32_t init) {
+        const Id v = m_.function_variable(tpuf_, m_.c_u32(init));
+        char b[16];
+        std::snprintf(b, sizeof b, "%s%u", prefix, i);
+        m_.name(v, b);
+        return v;
+    }
     Id sreg(uint32_t i) {
         auto& v = sregs_[i];
-        if (!v) {
-            v = global(tpu_, SCPrivate, m_.c_u32(i == 126 ? 1u : 0u));  // EXEC starts with this lane on
-            char b[16];
-            std::snprintf(b, sizeof b, "s%u", i);
-            m_.name(v, b);
-        }
+        if (!v) v = reg_var("s", i, i == 126 ? 1u : 0u);  // EXEC starts with this lane on
         return v;
     }
     Id vreg(uint32_t i) {
         auto& v = vregs_[i];
-        if (!v) {
-            v = global(tpu_, SCPrivate, m_.c_u32(0));
-            char b[16];
-            std::snprintf(b, sizeof b, "v%u", i);
-            m_.name(v, b);
-        }
+        if (!v) v = reg_var("v", i, 0);
         return v;
     }
-    Id spill_var(uint32_t vgpr, uint32_t lane) {
+    Id spill_var(uint32_t vgpr, uint32_t lane) {  // v_writelane / v_readlane: one lane of a VGPR used as SGPR spill space
         Id& v = spills_[vgpr * 64 + (lane & 63)];
-        if (!v) v = global(tpu_, SCPrivate, m_.c_u32(0));
+        if (!v) v = reg_var("spill", vgpr * 64 + (lane & 63), 0);
         return v;
     }
     Id scc() {
         if (!scc_) {
-            scc_ = global(m_.t_ptr(SCPrivate, tbool_), SCPrivate, m_.c_bool(false));
+            scc_ = m_.function_variable(m_.t_ptr(SCFunction, tbool_), m_.c_bool(false));
             m_.name(scc_, "scc");
         }
         return scc_;
@@ -124,9 +126,11 @@ private:
     }
     Id read_i(const Operand& o, const Inst& in) { return u2i(read_u(o, in)); }
 
-    // Vector destination write, predicated by the lane's EXEC bit when the program changes it.
+    // Vector destination write. Vector instructions run inside a per-lane `if` on EXEC (Pred::Lane) or
+    // where every lane is known active (Pred::All), so the write is a plain store; only instructions that
+    // must run in uniform control flow (cross-lane and derivative operations) write through a select.
     void write_v(uint32_t vgpr, Id u) {
-        if (exec_changes_) {
+        if (mode_ == Pred::Select) {
             const Id old = ld(vreg(vgpr), tu_);
             u = m_.op_r(OpSelect, tu_, {exec_bit(), u, old});
         }
@@ -149,10 +153,17 @@ private:
             problem(b);
         }
     }
-    // A lane-mask destination (compare results): lane bit in the low register, high = 0.
+    // A lane-mask destination: lane bit in the low register, high = 0.
     void write_mask(uint32_t s, Id b) {
         write_s(s, b2u(b));
         write_s(s + 1, m_.c_u32(0));
+    }
+    // A mask written by a vector instruction (compare, carry): inactive lanes get 0. Inside a per-lane `if`
+    // that is the `else` the run closes with (zero_masks_); in uniform control flow it is the EXEC term.
+    void write_lane_mask(uint32_t s, Id b) {
+        if (mode_ == Pred::Select) b = m_.op_r(OpLogicalAnd, tbool_, {b, exec_bit()});
+        else if (mode_ == Pred::Lane) zero_masks_.insert(s);
+        write_mask(s, b);
     }
 
     // ---------------------------------------------------------------- resources
@@ -186,10 +197,14 @@ private:
     Program prog_, fetch_;
     std::set<std::string> problems_seen_;
     Id tvoid_{}, tbool_{}, tu_{}, ti_{}, tf_{}, tv2f_{}, tv3f_{}, tv4f_{}, tv2u_{}, tv3u_{}, tv4u_{}, tv2i_{}, tv3i_{};
-    Id tpu_{};
+    Id tpu_{}, tpuf_{};
     Id sregs_[128] = {}, vregs_[256] = {}, scc_ = 0;
     std::vector<Id> interface_;
-    bool exec_changes_ = false;
+    // how vector instructions are predicated on EXEC at the instruction being emitted
+    enum class Pred : uint8_t { All, Lane, Select } mode_ = Pred::All;
+    bool exec_all_ = true;              // every lane known active (EXEC all-ones) at this instruction
+    std::set<uint32_t> zero_masks_;     // masks the open per-lane `if` writes: its `else` zeroes them
+    void build();                       // the structured program (see below)
     // origins of the SGPRs each memory instruction uses, by instruction index
     std::map<size_t, std::vector<Origin>> origins_;
     Id tex_array_vars_[kBindlessImageBindings] = {};
@@ -211,7 +226,7 @@ private:
 };
 
 // ---------------------------------------------------------------------------- origins
-void Translator::analyse_origins(const Program& p) {
+void Recompiler::analyse_origins(const Program& p) {
     std::vector<Origin> cur(104);
     std::map<uint32_t, Origin> spilled;  // (VGPR * 64 + lane) -> origin of the spilled SGPR
     for (uint32_t i = 0; i < 16 && i < 104; ++i) cur[i] = {Origin::User, i, 0, 0, 0};
@@ -229,10 +244,12 @@ void Translator::analyse_origins(const Program& p) {
             const uint32_t n = in.op == Op::S_LOAD_DWORD ? 1 : in.op == Op::S_LOAD_DWORDX2 ? 2
                              : in.op == Op::S_LOAD_DWORDX4 ? 4 : in.op == Op::S_LOAD_DWORDX8 ? 8 : 16;
             const Origin base = cur[in.sbase];
-            const uint32_t off = in.smrd_imm ? in.smrd_offset : 0;  // dwords
+            // the offset in dwords: immediate, or a literal byte offset; through a register it is not known here
+            const bool known = in.smrd_imm || in.smrd_offset == 255;
+            const uint32_t off = in.smrd_imm ? in.smrd_offset : in.literal / 4;
             for (uint32_t i = 0; i < n && in.dst.code + i < 104; ++i) {
                 Origin o{};
-                if (base.kind == Origin::User) {
+                if (base.kind == Origin::User && known) {
                     const UsageSlot* s = slot_at(base.reg);
                     if (s && s->type == kUsagePtrExtendedUserData) o = {Origin::User, 16 + off + i, 0, 0, 0};
                     else if (s) o = {Origin::Table, 0, s->type, s->api_slot, off + i};
@@ -263,7 +280,7 @@ void Translator::analyse_origins(const Program& p) {
     }
 }
 
-ResRef Translator::resolve(uint32_t first_sgpr, size_t index, uint8_t want) {
+ResRef Recompiler::resolve(uint32_t first_sgpr, size_t index, uint8_t want) {
     auto it = origins_.find(index);
     if (it == origins_.end() || first_sgpr >= 104) return {};
     const Origin& o = it->second[first_sgpr];
@@ -280,7 +297,7 @@ ResRef Translator::resolve(uint32_t first_sgpr, size_t index, uint8_t want) {
     return {};
 }
 
-Id Translator::ring_var() {
+Id Recompiler::ring_var() {
     if (!ring_var_) {
         const Id arr = m_.t_runtime_array(tu_);
         m_.decorate(arr, DecArrayStride, {4});
@@ -296,7 +313,7 @@ Id Translator::ring_var() {
     return ring_var_;
 }
 
-Id Translator::ring_load(Id dword_idx) {
+Id Recompiler::ring_load(Id dword_idx) {
     const Id pu = m_.t_ptr(SCStorageBuffer, tu_);
     const Id p = m_.op_r(OpAccessChain, pu, {ring_var(), m_.c_u32(0), m_.c_u32(0), dword_idx});
     return ld(p, tu_);
@@ -305,7 +322,7 @@ Id Translator::ring_load(Id dword_idx) {
 // A constant-buffer read: cb_word is the buffer's table entry (dword offset, kConstMemoryBit for the
 // game's constant memory), dword_idx the offset already added to it. The buffer index is the same
 // for every invocation of a draw.
-Id Translator::cb_load(Id cb_word, Id dword_idx) {
+Id Recompiler::cb_load(Id cb_word, Id dword_idx) {
     const Id pu = m_.t_ptr(SCStorageBuffer, tu_);
     m_.capability(CapStorageBufferArrayDynamicIndexing);
     const Id buf = m_.op_r(OpShiftRightLogical, tu_, {cb_word, m_.c_u32(31)});
@@ -314,7 +331,7 @@ Id Translator::cb_load(Id cb_word, Id dword_idx) {
     return ld(p, tu_);
 }
 
-Id Translator::tex_array_var(TexDim td, uint8_t tk) {
+Id Recompiler::tex_array_var(TexDim td, uint8_t tk) {
     const uint32_t b = uint32_t(td) * 3 + (tk < 3 ? tk : 0);
     auto& v = tex_array_vars_[b];
     if (!v) {
@@ -330,7 +347,7 @@ Id Translator::tex_array_var(TexDim td, uint8_t tk) {
     return v;
 }
 
-Id Translator::sampler_array_var() {
+Id Recompiler::sampler_array_var() {
     if (!samp_array_var_) {
         m_.capability(CapSampledImageArrayDynamicIndexing);
         const Id arr = m_.t_array(m_.t_sampler(), kMaxBindlessSamplers);
@@ -341,7 +358,7 @@ Id Translator::sampler_array_var() {
     return samp_array_var_;
 }
 
-Id Translator::load_texture(uint8_t api) {
+Id Recompiler::load_texture(uint8_t api) {
     const uint8_t slot = api & 15;
     if (!(r_.tex_mask >> slot & 1)) {
         r_.tex_mask |= uint16_t(1u << slot);
@@ -359,7 +376,7 @@ Id Translator::load_texture(uint8_t api) {
     return ld(p_img, img_t);
 }
 
-Id Translator::load_sampler(uint8_t api) {
+Id Recompiler::load_sampler(uint8_t api) {
     const uint8_t slot = api & 15;
     if (!(r_.samp_mask >> slot & 1)) {
         r_.samp_mask |= uint16_t(1u << slot);
@@ -372,7 +389,7 @@ Id Translator::load_sampler(uint8_t api) {
     return ld(p_smp, m_.t_sampler());
 }
 
-Id Translator::load_cb_base(uint8_t api) {
+Id Recompiler::load_cb_base(uint8_t api) {
     const uint8_t slot = api & 15;
     if (!(r_.cb_mask >> slot & 1)) {
         r_.cb_mask |= uint16_t(1u << slot);
@@ -382,7 +399,7 @@ Id Translator::load_cb_base(uint8_t api) {
 }
 
 // ---------------------------------------------------------------------------- prologue
-void Translator::prologue() {
+void Recompiler::prologue() {
     {
         const Id pst = m_.t_struct({tu_, tu_});
         m_.decorate(pst, DecBlock);
@@ -426,7 +443,7 @@ void Translator::prologue() {
 
 // The fetch shader (vertex) loads each attribute with a typed buffer load into VGPRs; here
 // each load becomes a vertex input attribute written into the same VGPRs.
-void Translator::emit_fetch_call() {
+void Recompiler::emit_fetch_call() {
     if (!d_.fetch) {
         problem("fetch shader call without a fetch shader");
         return;
@@ -442,8 +459,9 @@ void Translator::emit_fetch_call() {
         if (in.enc == Enc::SMRD && in.opnum < 8) {
             const uint32_t n = in.op == Op::S_LOAD_DWORDX4 ? 4 : in.op == Op::S_LOAD_DWORDX8 ? 8 : in.op == Op::S_LOAD_DWORDX16 ? 16 : 1;
             for (uint32_t i = 0; i < n && in.dst.code + i < 104; ++i)
-                cur[in.dst.code + i] = in.sbase == vb_reg ? Origin{Origin::Table, 0, kUsagePtrVertexBufferTable, 0,
-                                                                    (in.smrd_imm ? in.smrd_offset : 0) + i}
+                cur[in.dst.code + i] = in.sbase == vb_reg && (in.smrd_imm || in.smrd_offset == 255)
+                                           ? Origin{Origin::Table, 0, kUsagePtrVertexBufferTable, 0,
+                                                    (in.smrd_imm ? in.smrd_offset : in.literal / 4) + i}
                                                           : Origin{};
         } else if (in.enc == Enc::MTBUF || (in.enc == Enc::MUBUF && in.opnum <= 3)) {
             const Origin& o = cur[in.srsrc];
@@ -488,7 +506,7 @@ void Translator::emit_fetch_call() {
 }
 
 // ---------------------------------------------------------------------------- emission
-void Translator::emit_scalar(const Inst& in) {
+void Recompiler::emit_scalar(const Inst& in) {
     auto s0 = [&] { return read_u(in.src[0], in); };
     auto s1 = [&] { return read_u(in.src[1], in); };
     auto hi = [&](const Operand& o) {
@@ -584,7 +602,7 @@ void Translator::emit_scalar(const Inst& in) {
     }
 }
 
-void Translator::emit_smrd(const Inst& in, size_t index) {
+void Recompiler::emit_smrd(const Inst& in, size_t index) {
     if (in.opnum < 8) return;  // descriptor loads through user-data pointers: resolved statically
     const uint32_t n = in.op == Op::S_BUFFER_LOAD_DWORD ? 1 : in.op == Op::S_BUFFER_LOAD_DWORDX2 ? 2
                      : in.op == Op::S_BUFFER_LOAD_DWORDX4 ? 4 : in.op == Op::S_BUFFER_LOAD_DWORDX8 ? 8 : 16;
@@ -609,7 +627,7 @@ void Translator::emit_smrd(const Inst& in, size_t index) {
     }
 }
 
-void Translator::emit_cmp(const Inst& in) {
+void Recompiler::emit_cmp(const Inst& in) {
     const Id a = read_f(in.src[0], in), b = read_f(in.src[1], in);
     auto ia = [&] { return read_i(in.src[0], in); };
     auto ib = [&] { return read_i(in.src[1], in); };
@@ -680,14 +698,12 @@ void Translator::emit_cmp(const Inst& in) {
         problem(std::string("compare ") + op_name(in.op));
         c = m_.c_bool(false);
     }
-    // inactive lanes write 0
-    if (exec_changes_) c = m_.op_r(OpLogicalAnd, tbool_, {c, exec_bit()});
     const uint32_t dst = in.enc == Enc::VOP3 ? in.dst.code : 106;
-    write_mask(dst, c);
-    if (in.op == Op::V_CMPX_EQ_I32 || in.op == Op::V_CMPX_LT_U32) write_mask(126, c);
+    write_lane_mask(dst, c);
+    if (in.op == Op::V_CMPX_EQ_I32 || in.op == Op::V_CMPX_LT_U32) write_mask(126, bit0(ld(sreg(dst), tu_)));  // (uniform control flow)
 }
 
-void Translator::emit_vop(const Inst& in) {
+void Recompiler::emit_vop(const Inst& in) {
     auto f = [&](int i) { return read_f(in.src[i], in); };
     auto u = [&](int i) { return read_u(in.src[i], in); };
     auto si = [&](int i) { return read_i(in.src[i], in); };
@@ -705,7 +721,15 @@ void Translator::emit_vop(const Inst& in) {
     auto u24 = [&](Id x) { return m_.op_r(OpBitwiseAnd, tu_, {x, m_.c_u32(0xFFFFFF)}); };
     switch (in.op) {
     case Op::V_MOV_B32: wu(u(0)); return;
-    case Op::V_READFIRSTLANE_B32: write_s(in.dst.code - 256, u(0)); return;  // own lane (uniform in practice)
+    case Op::V_READFIRSTLANE_B32: {  // the value of the first active lane (uniform control flow: Pred::Select)
+        m_.capability(CapGroupNonUniform);
+        m_.capability(CapGroupNonUniformBallot);
+        m_.capability(CapGroupNonUniformShuffle);
+        const Id ballot = m_.op_r(OpGroupNonUniformBallot, tv4u_, {m_.c_u32(3 /*Subgroup*/), exec_bit()});
+        const Id first = m_.op_r(OpGroupNonUniformBallotFindLSB, tu_, {m_.c_u32(3), ballot});
+        write_s(in.dst.code - 256, m_.op_r(OpGroupNonUniformShuffle, tu_, {m_.c_u32(3), u(0), first}));
+        return;
+    }
     case Op::V_ADD_F32: wf(m_.op_r(OpFAdd, tf_, {f(0), f(1)})); return;
     case Op::V_SUB_F32: wf(m_.op_r(OpFSub, tf_, {f(0), f(1)})); return;
     case Op::V_SUBREV_F32: wf(m_.op_r(OpFSub, tf_, {f(1), f(0)})); return;
@@ -761,9 +785,20 @@ void Translator::emit_vop(const Inst& in) {
     case Op::V_CVT_U32_F32:
         wu(m_.op_r(OpConvertFToU, tu_, {m_.ext(tf_, GlslNClamp, {f(0), m_.c_f32(0.0f), m_.c_f32(4294967040.0f)})}));
         return;
-    case Op::V_CVT_PKRTZ_F16_F32:
-        wu(m_.ext(tu_, GlslPackHalf2x16, {m_.op_r(OpCompositeConstruct, tv2f_, {f(0), f(1)})}));
+    case Op::V_CVT_PKRTZ_F16_F32: {
+        // two halves. The hardware rounds toward zero, so a finite value past the half range becomes +-65504,
+        // never infinity (an infinity in an HDR target spreads as NaN): finite values are clamped to +-65504
+        // first. In range, packHalf2x16 rounds to nearest: at most one half ulp from the hardware's result.
+        auto clamp_half = [&](Id x) {
+            const Id big = m_.c_f32(65504.0f), neg_big = m_.c_f32(-65504.0f);
+            const Id finite = m_.op_r(OpLogicalNot, tbool_, {m_.op_r(OpIsInf, tbool_, {x})});
+            const Id over = m_.op_r(OpLogicalAnd, tbool_, {finite, m_.op_r(OpFOrdGreaterThan, tbool_, {x, big})});
+            const Id under = m_.op_r(OpLogicalAnd, tbool_, {finite, m_.op_r(OpFOrdLessThan, tbool_, {x, neg_big})});
+            return m_.op_r(OpSelect, tf_, {over, big, m_.op_r(OpSelect, tf_, {under, neg_big, x})});  // (NaN stays NaN)
+        };
+        wu(m_.ext(tu_, GlslPackHalf2x16, {m_.op_r(OpCompositeConstruct, tv2f_, {clamp_half(f(0)), clamp_half(f(1))})}));
         return;
+    }
     case Op::V_CVT_PKNORM_U16_F32:
         wu(m_.ext(tu_, GlslPackUnorm2x16, {m_.op_r(OpCompositeConstruct, tv2f_, {f(0), f(1)})}));
         return;
@@ -777,7 +812,7 @@ void Translator::emit_vop(const Inst& in) {
         const Id v = m_.op_r(in.op == Op::V_ADD_I32 ? OpIAdd : OpISub, tu_, {a, b});
         wu(v);
         const Id carry = in.op == Op::V_ADD_I32 ? m_.op_r(OpULessThan, tbool_, {v, a}) : m_.op_r(OpULessThan, tbool_, {a, b});
-        write_mask(in.enc == Enc::VOP3 ? in.sdst.code : 106, carry);
+        write_lane_mask(in.enc == Enc::VOP3 ? in.sdst.code : 106, carry);
         return;
     }
     case Op::V_MUL_I32_I24: wu(i2u(m_.op_r(OpIMul, ti_, {i24(si(0)), i24(si(1))}))); return;
@@ -857,7 +892,7 @@ void Translator::emit_vop(const Inst& in) {
     }
 }
 
-void Translator::emit_interp(const Inst& in) {
+void Recompiler::emit_interp(const Inst& in) {
     const uint32_t attr = in.attr, chan = in.chan;
     if (in.op == Op::V_INTERP_P1_F32) return;  // the second half (p2) produces the value
     const bool flat = in.op == Op::V_INTERP_MOV_F32;
@@ -879,7 +914,7 @@ void Translator::emit_interp(const Inst& in) {
     write_v(uint32_t(in.dst.vgpr()), f2u(m_.op_r(OpCompositeExtract, tf_, {v, chan})));
 }
 
-void Translator::emit_exp(const Inst& in) {
+void Recompiler::emit_exp(const Inst& in) {
     const uint32_t t = in.exp_target;
     auto src_f = [&](int k) { return u2f(ld(vreg(in.exp_src[k]), tu_)); };
     auto vec4 = [&]() {
@@ -910,7 +945,7 @@ void Translator::emit_exp(const Inst& in) {
         return;
     }
     // pixel
-    if (in.exp_done && exec_changes_) {
+    if (in.exp_done && !exec_all_) {
         const Id l_kill = m_.label(), l_cont = m_.label();
         const Id alive = exec_bit();
         m_.op(OpSelectionMerge, {l_cont, 0});
@@ -982,7 +1017,7 @@ void Translator::emit_exp(const Inst& in) {
     } else problem("pixel export target " + std::to_string(t));
 }
 
-void Translator::emit_mimg(const Inst& in, size_t index) {
+void Recompiler::emit_mimg(const Inst& in, size_t index) {
     const ResRef tex = resolve(in.srsrc, index, kUsageImmResource);
     const bool sampling = in.op != Op::IMAGE_LOAD && in.op != Op::IMAGE_LOAD_MIP && in.op != Op::IMAGE_GET_RESINFO;
     ResRef smp{};
@@ -1139,7 +1174,7 @@ void Translator::emit_mimg(const Inst& in, size_t index) {
 
 // Typed / untyped buffer loads outside the fetch shader (skinning matrices and the like): the
 // engine binds these as constant buffers (V# stride 16), so they read the same storage buffer.
-void Translator::emit_buffer_load(const Inst& in, size_t index) {
+void Recompiler::emit_buffer_load(const Inst& in, size_t index) {
     const ResRef cb = resolve(in.srsrc, index, kUsageImmConstBuffer);
     if (!cb.ok) {
         problem(std::string(op_name(in.op)) + " from an unresolved buffer");
@@ -1176,7 +1211,7 @@ void Translator::emit_buffer_load(const Inst& in, size_t index) {
     }
 }
 
-void Translator::emit(const Inst& in, size_t index) {
+void Recompiler::emit(const Inst& in, size_t index) {
     switch (in.enc) {
     case Enc::SOP1: case Enc::SOP2: case Enc::SOPK: case Enc::SOPC:
         if (in.op == Op::S_SWAPPC_B64) return emit_fetch_call();
@@ -1211,14 +1246,176 @@ void Translator::emit(const Inst& in, size_t index) {
     }
 }
 
-void Translator::run() {
+// ---------------------------------------------------------------------------- structure
+//
+// GCN has one program counter per wave, so every branch is a decision of the whole wave: s_cbranch_scc*
+// on a scalar condition, s_cbranch_vcc* / exec* on whether any lane's bit is set. They become SPIR-V
+// selections and loops on subgroup-uniform conditions (a uniform SCC directly, a lane mask through
+// OpGroupNonUniformAny). Divergence between lanes lives only in EXEC: the vector instructions between
+// two EXEC changes are one per-lane `if (exec)` (a run), and where EXEC is known to be all lanes - most
+// of every program, after the whole-quad prologue - there is no `if` at all.
+namespace {
+
+bool is_branch(Op o) {
+    return o == Op::S_BRANCH || o == Op::S_CBRANCH_SCC0 || o == Op::S_CBRANCH_SCC1 || o == Op::S_CBRANCH_VCCZ ||
+           o == Op::S_CBRANCH_VCCNZ || o == Op::S_CBRANCH_EXECZ || o == Op::S_CBRANCH_EXECNZ;
+}
+uint32_t branch_target(const Inst& in) { return uint32_t(int64_t(in.pc) + 4 + int64_t(in.simm16) * 4); }
+
+using Regs = std::bitset<128>;  // SGPRs 0..103, VCC 106/107, M0 124, EXEC 126/127
+
+bool is_b64(Op o) {
+    return o == Op::S_MOV_B64 || o == Op::S_AND_B64 || o == Op::S_OR_B64 || o == Op::S_XOR_B64 || o == Op::S_ANDN2_B64 ||
+           o == Op::S_NAND_B64 || o == Op::S_WQM_B64 || o == Op::S_AND_SAVEEXEC_B64 || o == Op::S_SWAPPC_B64 ||
+           o == Op::S_SETPC_B64;
+}
+uint32_t smrd_dwords(Op o) {
+    switch (o) {
+    case Op::S_LOAD_DWORDX2: case Op::S_BUFFER_LOAD_DWORDX2: return 2;
+    case Op::S_LOAD_DWORDX4: case Op::S_BUFFER_LOAD_DWORDX4: return 4;
+    case Op::S_LOAD_DWORDX8: case Op::S_BUFFER_LOAD_DWORDX8: return 8;
+    case Op::S_LOAD_DWORDX16: case Op::S_BUFFER_LOAD_DWORDX16: return 16;
+    default: return 1;
+    }
+}
+bool is_compare(const Inst& in) { return in.enc == Enc::VOPC || (in.enc == Enc::VOP3 && in.opnum < 0x100); }
+
+// The SGPRs an instruction reads and writes, over-approximated (they only decide whether a scalar
+// instruction may move ahead of a run of vector instructions).
+void sgpr_use(const Inst& in, Regs& rd, Regs& wr) {
+    auto add = [](Regs& r, uint32_t code, uint32_t n) {
+        for (uint32_t i = 0; i < n; ++i)
+            if (code + i < 128) r.set(code + i);
+    };
+    const bool b64 = is_b64(in.op);
+    switch (in.enc) {
+    case Enc::SOP1: case Enc::SOP2: case Enc::SOPC: case Enc::SOPK:
+        for (uint32_t i = 0; i < in.num_src; ++i) add(rd, in.src[i].code, b64 ? 2 : 1);
+        if (in.enc == Enc::SOPK) add(rd, in.dst.code, 1);
+        if (in.enc != Enc::SOPC) add(wr, in.dst.code, b64 ? 2 : 1);
+        if (in.op == Op::S_AND_SAVEEXEC_B64) add(rd, 126, 2), add(wr, 126, 2);
+        return;
+    case Enc::SMRD:
+        add(rd, in.sbase, 2);
+        if (!in.smrd_imm) add(rd, in.smrd_offset, 1);
+        add(wr, in.dst.code, smrd_dwords(in.op));
+        return;
+    case Enc::VOP1: case Enc::VOP2: case Enc::VOPC: case Enc::VOP3:
+        add(rd, 126, 2);
+        for (uint32_t i = 0; i < in.num_src; ++i) add(rd, in.src[i].code, 2);  // (a mask source is a pair)
+        if (in.op == Op::V_CNDMASK_B32 && in.enc == Enc::VOP2) add(rd, 106, 2);
+        if (in.enc == Enc::VOPC) add(wr, 106, 2);
+        else if (is_compare(in)) add(wr, in.dst.code, 2);
+        if (in.op == Op::V_ADD_I32 || in.op == Op::V_SUB_I32) add(wr, in.enc == Enc::VOP3 ? in.sdst.code : 106, 2);
+        if (in.op == Op::V_READFIRSTLANE_B32) add(wr, in.dst.code - 256u, 1);
+        if (in.op == Op::V_READLANE_B32) add(wr, in.dst.code, 1);
+        if (in.op == Op::V_CMPX_EQ_I32 || in.op == Op::V_CMPX_LT_U32) add(wr, 126, 2);
+        return;
+    case Enc::VINTRP: case Enc::DS: add(rd, 124, 1), add(rd, 126, 2); return;
+    case Enc::MIMG: add(rd, in.srsrc, 8), add(rd, in.ssamp, 4), add(rd, 126, 2); return;
+    case Enc::MUBUF: case Enc::MTBUF: add(rd, in.srsrc, 4), add(rd, in.soffset.code, 1), add(rd, 126, 2); return;
+    default: add(rd, 126, 2); return;
+    }
+}
+
+enum class Cls : uint8_t {
+    Skip,     // s_waitcnt, s_nop, branches (the structure carries those)
+    Scalar,   // runs once per wave: a uniform value, or a lane mask computed from masks
+    Vector,   // per lane, under EXEC
+    Mask,     // per lane, and writes a lane mask (compares, carries): inactive lanes get 0
+    Uniform,  // per lane but reads other lanes (derivatives, swizzles, first lane), or lane-independent
+              // (v_writelane, the fetch shader): in uniform control flow, vector results through a select
+    Exec,     // changes EXEC
+    Done,     // the pixel shader's last export (lanes outside EXEC are discarded there)
+};
+Cls classify(const Inst& in, Stage stage) {
+    switch (in.enc) {
+    case Enc::SOPP: return Cls::Skip;
+    case Enc::SOP1: case Enc::SOP2: case Enc::SOPC: case Enc::SOPK:
+        if (in.op == Op::S_SWAPPC_B64) return Cls::Uniform;
+        if (in.op == Op::S_AND_SAVEEXEC_B64 || (in.enc != Enc::SOPC && (in.dst.code == 126 || in.dst.code == 127))) return Cls::Exec;
+        return Cls::Scalar;
+    case Enc::SMRD: return Cls::Scalar;
+    case Enc::VOPC: case Enc::VOP3: case Enc::VOP1: case Enc::VOP2:
+        if (in.op == Op::V_CMPX_EQ_I32 || in.op == Op::V_CMPX_LT_U32) return Cls::Exec;
+        if (is_compare(in) || in.op == Op::V_ADD_I32 || in.op == Op::V_SUB_I32) return Cls::Mask;
+        if (in.op == Op::V_READFIRSTLANE_B32 || in.op == Op::V_READLANE_B32 || in.op == Op::V_WRITELANE_B32) return Cls::Uniform;
+        return Cls::Vector;
+    case Enc::MIMG:
+        if (stage == Stage::Pixel && (in.op == Op::IMAGE_SAMPLE || in.op == Op::IMAGE_SAMPLE_B || in.op == Op::IMAGE_GET_LOD))
+            return Cls::Uniform;  // implicit derivatives: the quad's coordinates, active or not (as on GCN)
+        return Cls::Vector;
+    case Enc::DS: return in.op == Op::DS_SWIZZLE_B32 ? Cls::Uniform : Cls::Vector;
+    case Enc::EXP: return stage == Stage::Pixel && in.exp_done ? Cls::Done : Cls::Vector;
+    default: return Cls::Vector;
+    }
+}
+
+// What is known about EXEC and SCC before an instruction: EXEC all lanes, which SGPR pairs hold an
+// all-lanes mask (saved copies of an all-lanes EXEC), whether SCC is a uniform scalar condition.
+struct Flow {
+    bool known = false, exec_all = true, scc_uniform = true;
+    Regs all;
+    void meet(const Flow& o) {
+        if (!o.known) return;
+        if (!known) { *this = o; return; }
+        exec_all = exec_all && o.exec_all, scc_uniform = scc_uniform && o.scc_uniform, all &= o.all;
+    }
+    bool operator==(const Flow& o) const {
+        return known == o.known && exec_all == o.exec_all && scc_uniform == o.scc_uniform && all == o.all;
+    }
+};
+void step(Flow& f, const Inst& in) {
+    Regs rd, wr;
+    sgpr_use(in, rd, wr);
+    auto all_of = [&](const Operand& o) {
+        if (o.code == 126) return f.exec_all;
+        if (o.code == 193) return true;  // inline -1
+        return o.code < 126 && f.all[o.code];
+    };
+    const uint32_t d = in.dst.code;
+    bool res = false, pair = true;
+    switch (in.op) {
+    case Op::S_MOV_B64: case Op::S_WQM_B64: res = all_of(in.src[0]); break;
+    case Op::S_AND_B64: res = all_of(in.src[0]) && all_of(in.src[1]); break;
+    case Op::S_OR_B64: res = all_of(in.src[0]) || all_of(in.src[1]); break;
+    case Op::S_AND_SAVEEXEC_B64: {
+        const bool e = f.exec_all;
+        f.exec_all = e && all_of(in.src[0]);
+        for (uint32_t r = 0; r < 126; ++r)
+            if (wr[r] || wr[r + 1]) f.all[r] = false;
+        if (d < 126) f.all[d] = e;
+        f.scc_uniform = false;
+        return;
+    }
+    default: pair = false;
+    }
+    for (uint32_t r = 0; r < 126; ++r)
+        if (wr[r] || wr[r + 1]) f.all[r] = false;
+    if (wr[126] || wr[127]) f.exec_all = false;
+    if (pair) {
+        if (d == 126) f.exec_all = res;
+        else if (d < 126) f.all[d] = res;
+    }
+    if (in.enc == Enc::SOPC || (in.enc == Enc::SOP2 && !is_b64(in.op))) f.scc_uniform = true;
+    else if ((in.enc == Enc::SOP1 || in.enc == Enc::SOP2) && is_b64(in.op) && in.op != Op::S_MOV_B64 &&
+             in.op != Op::S_SWAPPC_B64 && in.op != Op::S_SETPC_B64)
+        f.scc_uniform = false;
+}
+
+struct Block {
+    size_t first = 0, end = 0;  // instructions [first, end), the terminator included
+    int taken = -1, next = -1;  // successors: branch target, fall-through (-1 none, -2 the end of the program)
+    bool cond = false, ret = false;
+};
+
+}  // namespace
+
+void Recompiler::run() {
     types();
     prog_ = decode(d_.code, d_.code_size);
     for (auto& p : prog_.problems) problem("decode: " + p);
     if (!prog_.ended) problem("program has no end");
-    for (const Inst& in : prog_.insts)
-        if ((in.enc == Enc::SOP1 || in.enc == Enc::SOP2) && in.dst.code == 126) exec_changes_ = true;
-        else if (in.op == Op::V_CMPX_EQ_I32 || in.op == Op::V_CMPX_LT_U32) exec_changes_ = true;
     analyse_origins(prog_);
 
     m_.capability(CapShader);
@@ -1227,93 +1424,7 @@ void Translator::run() {
     if (d_.stage == Stage::Vertex)  // parameters this shader does not export read as 0 (exports overwrite)
         for (uint32_t m = d_.zero_outputs; m; m &= m - 1)
             st(vs_output(uint32_t(__builtin_ctz(m))), m_.op_r(OpCompositeConstruct, tv4f_, {m_.c_f32(0.0f), m_.c_f32(0.0f), m_.c_f32(0.0f), m_.c_f32(0.0f)}));
-
-    auto is_branch = [](Op op) {
-        return op == Op::S_BRANCH || op == Op::S_CBRANCH_SCC0 || op == Op::S_CBRANCH_SCC1 ||
-               op == Op::S_CBRANCH_VCCZ || op == Op::S_CBRANCH_VCCNZ;
-    };
-    std::set<uint32_t> starts{0};
-    for (const Inst& in : prog_.insts)
-        if (is_branch(in.op)) {
-            starts.insert(uint32_t(int64_t(in.pc) + 4 + int64_t(in.simm16) * 4));
-            starts.insert(in.pc + in.size);
-        }
-    const size_t n = prog_.insts.size();
-    if (starts.size() == 1) {
-        for (size_t k = 0; k < n; ++k) emit(prog_.insts[k], k);
-        m_.op(OpReturn, {});
-    } else {
-        r_.uses_branches = true;
-        std::map<uint32_t, uint32_t> block_of;
-        for (uint32_t s : starts) block_of[s] = uint32_t(block_of.size());
-        const uint32_t end_block = uint32_t(block_of.size());
-        const Id pc = global(tpu_, SCPrivate, m_.c_u32(0));
-        m_.name(pc, "block");
-        const Id l_header = m_.label(), l_switch = m_.label(), l_merge = m_.label(), l_cont = m_.label(),
-                 l_sw_merge = m_.label();
-        m_.op(OpBranch, {l_header});
-        m_.place_label(l_header);
-        m_.op(OpLoopMerge, {l_merge, l_cont, 0});
-        m_.op(OpBranch, {l_switch});
-        m_.place_label(l_switch);
-        std::vector<Id> labels;
-        std::vector<uint32_t> sw{ld(pc, tu_), l_sw_merge};
-        for (uint32_t b = 0; b < end_block; ++b) {
-            labels.push_back(m_.label());
-            sw.push_back(b);
-            sw.push_back(labels.back());
-        }
-        m_.op(OpSelectionMerge, {l_sw_merge, 0});
-        m_.op_v(OpSwitch, sw);
-        std::vector<uint32_t> bstart(block_of.size());
-        for (auto& [spc, bi] : block_of) bstart[bi] = spc;
-        size_t k = 0;
-        for (uint32_t b = 0; b < end_block; ++b) {
-            m_.place_label(labels[b]);
-            const uint32_t next_start = b + 1 < end_block ? bstart[b + 1] : 0xFFFFFFFFu;
-            while (k < n && prog_.insts[k].pc < bstart[b]) ++k;
-            Id next = m_.c_u32(b + 1 < end_block ? b + 1 : end_block);
-            bool ended = false;
-            while (k < n && prog_.insts[k].pc < next_start) {
-                const Inst& in = prog_.insts[k];
-                if (is_branch(in.op)) {
-                    const uint32_t tpc = uint32_t(int64_t(in.pc) + 4 + int64_t(in.simm16) * 4);
-                    const uint32_t tb = block_of.count(tpc) ? block_of[tpc] : end_block;
-                    if (in.op == Op::S_BRANCH) next = m_.c_u32(tb);
-                    else {
-                        Id cond;
-                        if (in.op == Op::S_CBRANCH_SCC0) cond = m_.op_r(OpLogicalNot, tbool_, {ld(scc(), tbool_)});
-                        else if (in.op == Op::S_CBRANCH_SCC1) cond = ld(scc(), tbool_);
-                        else if (in.op == Op::S_CBRANCH_VCCZ) cond = m_.op_r(OpLogicalNot, tbool_, {bit0(ld(sreg(106), tu_))});
-                        else cond = bit0(ld(sreg(106), tu_));
-                        static const bool lane_branch = std::getenv("D1_NG_LANE_BRANCH") != nullptr;
-                        const bool negated = in.op == Op::S_CBRANCH_SCC0 || in.op == Op::S_CBRANCH_VCCZ;
-                        if (!lane_branch) {
-                            Id lane = negated ? m_.op_r(OpLogicalNot, tbool_, {cond}) : cond;
-                            m_.capability(Capability(62));  // GroupNonUniformVote
-                            Id any = m_.op_r(Opcode(335), tbool_, {m_.c_u32(3), lane});  // OpGroupNonUniformAny, Subgroup
-                            cond = negated ? m_.op_r(OpLogicalNot, tbool_, {any}) : any;
-                        }
-                        next = m_.op_r(OpSelect, tu_, {cond, m_.c_u32(tb), next});
-                    }
-                } else if (in.op == Op::S_ENDPGM) {
-                    ended = true;
-                } else {
-                    emit(in, k);
-                }
-                ++k;
-            }
-            st(pc, ended ? m_.c_u32(end_block) : next);
-            m_.op(OpBranch, {l_sw_merge});
-        }
-        m_.place_label(l_sw_merge);
-        m_.op(OpBranch, {l_cont});
-        m_.place_label(l_cont);
-        const Id done = m_.op_r(OpUGreaterThanEqual, tbool_, {ld(pc, tu_), m_.c_u32(end_block)});
-        m_.op(OpBranchConditional, {done, l_merge, l_header});
-        m_.place_label(l_merge);
-        m_.op(OpReturn, {});
-    }
+    build();
     m_.end_function();
     std::vector<Id> iface = interface_;
     if (d_.stage == Stage::Pixel) {
@@ -1326,15 +1437,313 @@ void Translator::run() {
     r_.spirv = m_.binary();
 }
 
-}  // namespace
+void Recompiler::build() {
+    const auto& I = prog_.insts;
+    const size_t n = I.size();
+    // ---- blocks
+    std::map<uint32_t, int> leader{{0u, 0}};
+    for (const Inst& in : I)
+        if (is_branch(in.op)) leader[branch_target(in)] = 0, leader[in.pc + in.size] = 0;
+    std::vector<Block> B;
+    std::map<uint32_t, int> block_at;
+    for (size_t k = 0; k < n; ++k)
+        if (leader.count(I[k].pc)) {
+            if (!B.empty()) B.back().end = k;
+            block_at[I[k].pc] = int(B.size());
+            B.push_back({k, n});
+        }
+    const int nb = int(B.size());
+    auto target = [&](uint32_t pc) { auto it = block_at.find(pc); return it == block_at.end() ? -2 : it->second; };
+    for (int b = 0; b < nb; ++b) {
+        Block& bl = B[size_t(b)];
+        const Inst& last = I[bl.end - 1];
+        const int fall = bl.end < n ? target(I[bl.end].pc) : -2;
+        if (last.op == Op::S_ENDPGM) bl.ret = true;
+        else if (last.op == Op::S_BRANCH) bl.taken = target(branch_target(last));
+        else if (is_branch(last.op)) bl.taken = target(branch_target(last)), bl.next = fall, bl.cond = true;
+        else bl.next = fall;
+    }
+    r_.uses_branches = nb > 1;
+    auto succs = [&](int b) {
+        std::vector<int> v;
+        const Block& bl = B[size_t(b)];
+        if (bl.taken >= 0) v.push_back(bl.taken);
+        if (bl.next >= 0 && bl.next != bl.taken) v.push_back(bl.next);
+        return v;
+    };
+    // ---- what is known about EXEC and SCC at each instruction
+    std::vector<Flow> in_flow(static_cast<size_t>(nb));
+    in_flow[0].known = true;
+    std::vector<uint8_t> exec_all_at(n, 1), scc_uniform_at(n, 1);
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (int b = 0; b < nb; ++b) {
+            Flow f = in_flow[size_t(b)];
+            if (!f.known) continue;
+            for (size_t k = B[size_t(b)].first; k < B[size_t(b)].end; ++k) {
+                exec_all_at[k] = f.exec_all, scc_uniform_at[k] = f.scc_uniform;
+                step(f, I[k]);
+            }
+            for (int t : succs(b)) {
+                Flow m = in_flow[size_t(t)];
+                m.meet(f);
+                if (!(m == in_flow[size_t(t)])) in_flow[size_t(t)] = m, changed = true;
+            }
+        }
+    }
+    // ---- dominators and loops (every graph in the game is reducible: docs/native-shaders.md)
+    std::vector<std::vector<int>> pred(static_cast<size_t>(nb));
+    for (int b = 0; b < nb; ++b)
+        for (int t : succs(b)) pred[size_t(t)].push_back(b);
+    std::vector<std::vector<bool>> dom(size_t(nb), std::vector<bool>(size_t(nb), true));
+    dom[0].assign(size_t(nb), false), dom[0][0] = true;
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (int b = 1; b < nb; ++b) {
+            std::vector<bool> d(size_t(nb), !pred[size_t(b)].empty());
+            for (int q : pred[size_t(b)])
+                for (int i = 0; i < nb; ++i) d[size_t(i)] = d[size_t(i)] && dom[size_t(q)][size_t(i)];
+            d[size_t(b)] = true;
+            if (d != dom[size_t(b)]) dom[size_t(b)] = d, changed = true;
+        }
+    }
+    struct Loop { std::vector<bool> body; std::set<int> exits; };
+    std::map<int, Loop> loops;  // by header
+    for (int b = 0; b < nb; ++b)
+        for (int h : succs(b)) {
+            if (!dom[size_t(b)][size_t(h)]) continue;  // not a back edge
+            Loop& L = loops[h];
+            if (L.body.empty()) L.body.assign(size_t(nb), false);
+            std::vector<int> work{b};
+            L.body[size_t(h)] = true;
+            while (!work.empty()) {
+                const int x = work.back();
+                work.pop_back();
+                if (L.body[size_t(x)]) continue;
+                L.body[size_t(x)] = true;
+                for (int p : pred[size_t(x)]) work.push_back(p);
+            }
+        }
+    for (auto& [h, L] : loops) {
+        for (int b = 0; b < nb; ++b)
+            if (L.body[size_t(b)])
+                for (int t : succs(b))
+                    if (!L.body[size_t(t)]) L.exits.insert(t);
+        for (int b = 0; b < nb; ++b)
+            if (L.body[size_t(b)] && B[size_t(b)].ret) L.exits.insert(-2);
+        if (L.exits.size() > 1) problem("loop with more than one exit");
+    }
+    for (const Block& bl : B)
+        if (bl.taken < 0 && bl.next < 0 && !bl.ret) problem("block without a successor");
+    for (int b = 0; b < nb; ++b)
+        for (int t : succs(b))
+            if (t <= b && !dom[size_t(b)][size_t(t)]) problem("irreducible control flow");
+    // ---- the merge of a selection: its immediate post-dominator inside the enclosing loop (or the
+    // program). Edges back to the loop's header, out of the loop and to the end of the program all go to
+    // one sink; -1 when that sink is the merge (every path continues, breaks or returns).
+    std::map<int, std::vector<std::vector<bool>>> pdom_cache;
+    auto pdoms = [&](int loop) -> const std::vector<std::vector<bool>>& {
+        auto it = pdom_cache.find(loop);
+        if (it != pdom_cache.end()) return it->second;
+        const std::vector<bool>* body = loop >= 0 ? &loops[loop].body : nullptr;
+        auto inside = [&](int b) { return b >= 0 && (!body || (*body)[size_t(b)]) && b != loop; };
+        const int sink = nb;
+        std::vector<std::vector<int>> out(static_cast<size_t>(nb));
+        for (int b = 0; b < nb; ++b) {
+            if (!inside(b) && b != loop) continue;
+            for (int t : succs(b)) out[size_t(b)].push_back(inside(t) ? t : sink);
+            if (B[size_t(b)].ret || B[size_t(b)].taken == -2 || B[size_t(b)].next == -2) out[size_t(b)].push_back(sink);
+        }
+        std::vector<std::vector<bool>> pd(size_t(nb) + 1, std::vector<bool>(size_t(nb) + 1, true));
+        pd[size_t(sink)].assign(size_t(nb) + 1, false), pd[size_t(sink)][size_t(sink)] = true;
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (int b = nb - 1; b >= 0; --b) {
+                if (out[size_t(b)].empty()) continue;
+                std::vector<bool> d(size_t(nb) + 1, true);
+                for (int t : out[size_t(b)])
+                    for (int i = 0; i <= nb; ++i) d[size_t(i)] = d[size_t(i)] && pd[size_t(t)][size_t(i)];
+                d[size_t(b)] = true;
+                if (d != pd[size_t(b)]) pd[size_t(b)] = d, changed = true;
+            }
+        }
+        return pdom_cache[loop] = pd;
+    };
+    auto merge_of = [&](int b, int loop) {
+        const auto& pd = pdoms(loop);
+        // the immediate post-dominator: the strict post-dominator every other strict post-dominator post-dominates
+        for (int c = 0; c <= nb; ++c) {
+            if (c == b || !pd[size_t(b)][size_t(c)]) continue;
+            bool imm = true;
+            for (int o = 0; o <= nb && imm; ++o)
+                if (o != b && o != c && pd[size_t(b)][size_t(o)] && !pd[size_t(c)][size_t(o)]) imm = false;
+            if (imm) return c == nb ? -1 : c;
+        }
+        return -1;
+    };
 
-std::string translator_build_id() {
-    return D1_TRANSLATOR_HASH;  // content hash of the translator sources (CMakeLists.txt)
+    // ---- block contents: runs of vector instructions under one per-lane `if`
+    auto emit_block = [&](int b) {
+        const Block& bl = B[size_t(b)];
+        const size_t body_end = (bl.ret || is_branch(I[bl.end - 1].op)) ? bl.end - 1 : bl.end;
+        struct Item { bool run = false; size_t k = 0; std::vector<size_t> pre, body; };
+        std::vector<Item> items;
+        Item* run = nullptr;
+        Regs run_reads, run_masks;
+        for (size_t k = bl.first; k < body_end; ++k) {
+            const Inst& in = I[k];
+            const Cls c = classify(in, d_.stage);
+            if (c == Cls::Skip) continue;
+            Regs rd, wr;
+            sgpr_use(in, rd, wr);
+            if ((c == Cls::Vector || c == Cls::Mask) && !exec_all_at[k]) {
+                if (!run) items.push_back({true}), run = &items.back(), run_reads.reset(), run_masks.reset();
+                run->body.push_back(k);
+                run_reads |= rd;
+                if (c == Cls::Mask) run_masks |= wr;
+                continue;
+            }
+            if (c == Cls::Scalar && run && (wr & run_reads).none() && ((rd | wr) & run_masks).none()) {
+                run->pre.push_back(k);  // a scalar instruction the run does not depend on: ahead of its `if`
+                continue;
+            }
+            run = nullptr;
+            items.push_back({false, k});
+        }
+        for (const Item& it : items) {
+            if (!it.run) {
+                exec_all_ = exec_all_at[it.k] != 0;
+                mode_ = exec_all_ ? Pred::All : Pred::Select;
+                if (classify(I[it.k], d_.stage) == Cls::Done) mode_ = Pred::All;  // (lanes outside EXEC are demoted)
+                emit(I[it.k], it.k);
+                continue;
+            }
+            exec_all_ = true, mode_ = Pred::All;
+            for (size_t k : it.pre) emit(I[k], k);
+            const Id l_then = m_.label(), l_else = m_.label(), l_merge = m_.label();
+            const Id cond = exec_bit();
+            m_.op(OpSelectionMerge, {l_merge, 0});
+            m_.op(OpBranchConditional, {cond, l_then, l_else});
+            m_.place_label(l_then);
+            exec_all_ = false, mode_ = Pred::Lane;
+            zero_masks_.clear();
+            for (size_t k : it.body) emit(I[k], k);
+            m_.op(OpBranch, {l_merge});
+            m_.place_label(l_else);
+            for (uint32_t s : zero_masks_) write_mask(s, m_.c_bool(false));  // inactive lanes' compare bits
+            m_.op(OpBranch, {l_merge});
+            m_.place_label(l_merge);
+        }
+        exec_all_ = true, mode_ = Pred::All;
+    };
+    // the condition of a block's branch, uniform across the subgroup
+    auto any = [&](Id lane) {
+        m_.capability(CapGroupNonUniform);
+        m_.capability(CapGroupNonUniformVote);
+        return m_.op_r(OpGroupNonUniformAny, tbool_, {m_.c_u32(3 /*Subgroup*/), lane});
+    };
+    auto branch_cond = [&](const Inst& in, size_t k) -> Id {
+        switch (in.op) {
+        case Op::S_CBRANCH_SCC0: case Op::S_CBRANCH_SCC1: {
+            const Id scc_v = ld(scc(), tbool_);
+            const Id c = scc_uniform_at[k] ? scc_v : any(scc_v);
+            return in.op == Op::S_CBRANCH_SCC1 ? c : m_.op_r(OpLogicalNot, tbool_, {c});
+        }
+        case Op::S_CBRANCH_VCCZ: case Op::S_CBRANCH_VCCNZ: {
+            const Id c = any(bit0(ld(sreg(106), tu_)));
+            return in.op == Op::S_CBRANCH_VCCNZ ? c : m_.op_r(OpLogicalNot, tbool_, {c});
+        }
+        default: {
+            const Id c = any(exec_bit());
+            return in.op == Op::S_CBRANCH_EXECNZ ? c : m_.op_r(OpLogicalNot, tbool_, {c});
+        }
+        }
+    };
+
+    // ---- the structure
+    struct Ctx {
+        int stop = -1;  // the merge this walk ends at
+        Id stop_label = 0;
+        int loop = -1;  // innermost loop header
+        Id brk = 0, cont = 0;
+        int exit = -1;
+    };
+    size_t emitted = 0;
+    std::function<void(int, const Ctx&, bool)> walk = [&](int b, const Ctx& c, bool entering) {
+        for (;;) {
+            if (++emitted > size_t(nb) * 64) {  // (only an irreducible graph gets here)
+                problem("control flow does not structure");
+                m_.op(OpReturn, {});
+                return;
+            }
+            if (b == -2) { m_.op(OpReturn, {}); return; }
+            if (b == c.stop && c.stop >= 0) { m_.op(OpBranch, {c.stop_label}); return; }
+            if (c.loop >= 0 && !entering) {
+                if (b == c.loop) { m_.op(OpBranch, {c.cont}); return; }
+                if (b == c.exit) { m_.op(OpBranch, {c.brk}); return; }
+                if (!loops[c.loop].body[size_t(b)]) {
+                    problem("branch out of a loop other than to its exit");
+                    m_.op(OpBranch, {c.brk});
+                    return;
+                }
+            }
+            if (!entering && loops.count(b)) {
+                const Loop& L = loops[b];
+                const int e = L.exits.empty() ? -1 : *L.exits.rbegin();
+                const Id l_head = m_.label(), l_body = m_.label(), l_cont = m_.label(), l_merge = m_.label();
+                m_.op(OpBranch, {l_head});
+                m_.place_label(l_head);
+                m_.op(OpLoopMerge, {l_merge, l_cont, 0});
+                m_.op(OpBranch, {l_body});
+                m_.place_label(l_body);
+                Ctx lc;
+                lc.loop = b, lc.brk = l_merge, lc.cont = l_cont, lc.exit = e;
+                walk(b, lc, true);
+                m_.place_label(l_cont);
+                m_.op(OpBranch, {l_head});
+                m_.place_label(l_merge);
+                if (e == -1) { m_.op(OpUnreachable, {}); return; }
+                b = e;
+                continue;
+            }
+            entering = false;
+            emit_block(b);
+            const Block& bl = B[size_t(b)];
+            if (bl.ret) { m_.op(OpReturn, {}); return; }
+            if (!bl.cond) { b = bl.taken >= 0 || bl.taken == -2 ? bl.taken : bl.next; continue; }
+            const size_t k = bl.end - 1;
+            const Inst& br = I[k];
+            if (br.op == Op::S_CBRANCH_EXECZ && exec_all_at[k]) { b = bl.next; continue; }  // never taken
+            if (br.op == Op::S_CBRANCH_EXECNZ && exec_all_at[k]) { b = bl.taken; continue; }  // always taken
+            if (bl.taken == bl.next) { b = bl.next; continue; }
+            const Id cond = branch_cond(br, k);
+            const int m = merge_of(b, c.loop);
+            const Id l_t = m_.label(), l_f = m_.label(), l_m = m_.label();
+            m_.op(OpSelectionMerge, {l_m, 0});
+            m_.op(OpBranchConditional, {cond, l_t, l_f});
+            Ctx ic = c;
+            ic.stop = m, ic.stop_label = l_m;
+            m_.place_label(l_t);
+            walk(bl.taken, ic, false);
+            m_.place_label(l_f);
+            walk(bl.next, ic, false);
+            m_.place_label(l_m);
+            if (m < 0) { m_.op(OpUnreachable, {}); return; }
+            b = m;
+        }
+    };
+    walk(0, Ctx{}, false);
 }
 
-Result translate(const ShaderDesc& d) {
+}  // namespace
+
+std::string recompiler_build_id() {
+    return D1_RECOMPILER_HASH;  // content hash of the translator sources (CMakeLists.txt)
+}
+
+Result recompile(const ShaderDesc& d) {
     Result r;
-    Translator t(d, r);
+    Recompiler t(d, r);
     t.run();
     return r;
 }
