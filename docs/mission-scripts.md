@@ -188,6 +188,20 @@ Breach's light-up, which their scripts leave out (on `pt_nux_ghost_light_up_star
 control, door and gating-light props created, 2 s, control and gating lights to position 1; the
 order is their reading of the 01.24 reference recording, the move their reading of a live capture).
 
+**A walked-into slice set's rows.** The client binds a slice set's rows when it has loaded the set,
+which on the bench is minutes after it reports loading it; rows it binds are pending until a full
+list names them, and while any is pending nothing in a list is applied (`0x2D1600`). The 20 s of
+full lists after the report had passed: with `D1_TRACE_PENDING` the Breach's 150 rows (slice set
+24) stayed pending for good and none of its triggers reported (D1 Reimagined's F38/F40 had the same
+symptom for another cause). The host now keeps sending full lists until the client senses a row of
+each new group that has sensed rows. Run (A Guardian Rises, `D1B_SCRIPTS=1`): pending cleared after
+four traces, the client then sensed FC0E45A3, and the Breach's triggers reported: the hall's 103
+and 105, the light-up 120-122. On 120 our `breach_lights.es` created the control, door and
+gating-light props and moved the control and the gating lights to 1; the scripts went on through
+Investigate the Wall and Find a Weapon to Go to the Graveyard, waking `sc_breach`, which placed the
+Breach's squads. Not seen yet (no frames taken): whether the barrier opened and whether Fallen
+appeared.
+
 **Incident envelope.** Message 18 both ways is `0x8080097D` in the wire schema: a 5-bit count of
 12-bit incident indices, a raw u32 list (`0x808046B4`, 1-bit count), and one body for all of them:
 a 9-bit **byte** count, then the bytes. (The 49-bit bodies above were 49 bytes: the earlier reading

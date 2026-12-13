@@ -31,7 +31,7 @@
 //! the client reporting a change. The B images are delta-encoded (0x2C9D20) and not decoded yet.
 
 use crate::invest::{self, BitReader, BitWriter, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 use tracing::info;
 
@@ -263,6 +263,10 @@ pub struct RowTable {
     rows: BTreeMap<RowKey, Row>,
     /// Declared by the world but not sent (no established A layout).
     held: Vec<RowKey>,
+    /// every group the client has sensed rows of
+    sensed_groups: BTreeSet<u32>,
+    /// groups of a declared slice set the client has not sensed yet (full lists until it does)
+    awaiting: BTreeSet<u32>,
     first_frame: Option<Instant>,
     last_frame: Option<Instant>,
     /// The client's first sense of this world arrived: deltas from now on.
@@ -317,6 +321,8 @@ impl RowTable {
             gen,
             rows,
             held,
+            sensed_groups: BTreeSet::new(),
+            awaiting: BTreeSet::new(),
             first_frame: None,
             last_frame: None,
             in_world: false,
@@ -349,6 +355,12 @@ impl RowTable {
         }
         if added > 0 && self.in_world {
             self.full_until = Some(now + DECLARE_WINDOW);
+            // A slice set's rows are bound when the client has loaded it, which can be long after
+            // it reports loading (minutes on the bench): until the client senses rows of each new
+            // group that has sensed (B) rows, the full list keeps going out. (In A Guardian Rises
+            // the Breach's 150 rows were still pending in the client minutes after the window.)
+            let fresh: Vec<u32> = more.iter().filter(|d| d.has_b).map(|d| d.key.group).filter(|g| !self.sensed_groups.contains(g)).collect();
+            self.awaiting.extend(fresh);
         }
         added
     }
@@ -458,7 +470,7 @@ impl RowTable {
             let keys: Vec<RowKey> = self.rows.keys().copied().collect();
             self.encode(stamp, true, &keys)
         } else if std::mem::take(&mut self.full_again)
-            || (self.full_until.is_some_and(|t| now < t) && !since.is_some_and(|d| d < FULL_LIST_RETRY))
+            || ((self.full_until.is_some_and(|t| now < t) || !self.awaiting.is_empty()) && !since.is_some_and(|d| d < FULL_LIST_RETRY))
         {
             let keys: Vec<RowKey> = self.rows.keys().copied().collect();
             self.encode(stamp, true, &keys)
@@ -525,6 +537,20 @@ impl RowTable {
         if s.gen != self.gen {
             info!("sensor: sense for gen {} (table gen {}) ignored", s.gen, self.gen);
             return false;
+        }
+        // which groups the client senses rows of (logged when that set changes)
+        if let Some(full) = parse_sense(data) {
+            let groups: BTreeSet<u32> = full.entries.iter().map(|(k, _)| k.group).collect();
+            for g in &groups {
+                if self.awaiting.remove(g) {
+                    info!("sensor: the client senses group {g:08X}: its rows are bound");
+                }
+            }
+            if !groups.is_subset(&self.sensed_groups) {
+                self.sensed_groups.extend(groups.iter().copied());
+                let named: Vec<String> = self.sensed_groups.iter().map(|g| format!("{g:08X}")).collect();
+                info!("sensor: the client senses rows of {} (this sense: {} entries)", named.join(", "), full.entries.len());
+            }
         }
         self.senses += 1;
         self.take_player_sense(data);

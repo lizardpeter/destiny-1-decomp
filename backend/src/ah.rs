@@ -679,6 +679,7 @@ pub struct Host {
     named_rows: std::collections::HashSet<crate::sensor::RowKey>,
     /// the last arming given a fired trigger
     arming: u16,
+    logged_squad_sense: bool,
     /// each sensed squad's live-member count
     squads: std::collections::HashMap<crate::sensor::RowKey, i64>,
     /// each sequence's last step
@@ -711,6 +712,7 @@ impl Default for Host {
             named_rows: Default::default(),
             arming: 0,
             squads: Default::default(),
+            logged_squad_sense: false,
             objects: Default::default(),
             sequence_steps: Default::default(),
             script: None,
@@ -1174,6 +1176,14 @@ impl Host {
                 .collect()
             }
             crate::sensor::CLIENT_SENSOR_SENSE_UPDATE => {
+                if !self.logged_squad_sense {
+                    if let Some(s) = crate::sensor::parse_sense(m.data) {
+                        if let Some((k, v)) = s.entries.iter().find(|(k, _)| k.kind == crate::sensor::kind::SQUAD) {
+                            self.logged_squad_sense = true;
+                            info!("activity host: first squad sense {:08X}/1/{}: {}", k.group, k.index, v.as_ref().map_or("no image".to_string(), crate::invest::show));
+                        }
+                    }
+                }
                 for (k, n) in crate::sensor::squad_counts(m.data) {
                     if self.squads.insert(k, n) != Some(n) {
                         info!("activity host: squad {:08X}/{}/{}: {n} alive", k.group, k.kind, k.index);
