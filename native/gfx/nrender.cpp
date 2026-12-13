@@ -853,6 +853,11 @@ struct Renderer {
         bool in_pass = false;
         bool since_barrier = true;  // (GPU work recorded since the last full barrier: a sync point with none adds nothing)
         bool outside_work = true;   // (work other than draws into attachments since the last full barrier)
+        // Attachments this command buffer has rendered to since its last full barrier that no engine
+        // flush has made readable yet; flushed attachments of the open pass (made readable at its end);
+        // an everything-flush (gpu_flush_wait) inside the open pass, done at its end.
+        std::vector<Image*> unflushed, flush_due;
+        bool full_due = false;
         uint64_t pass_key = 0;
         Image* pass_color[8] = {};
         Image* pass_depth = nullptr;
@@ -1494,8 +1499,15 @@ struct Renderer {
     void start_workers();
     VkCommandBuffer secondary(uint32_t worker);
     void end_pass();
-    void attachment_barrier();
-    std::atomic<uint64_t> syncs{0}, syncs_at_pass_end{0}, syncs_coalesced{0};  // (statistics: the engine's sync points recorded as barriers)
+    void attachment_barrier(bool everything, const std::vector<Image*>* readable = nullptr);
+    void flush_targets(const Draw& d);
+    Image* flushed_image(const uint32_t* regs, bool depth);
+    std::atomic<uint64_t> syncs{0}, syncs_at_pass_end{0}, syncs_coalesced{0};
+    // engine target flushes: calls, and per named target: no native image, already readable, readable at the
+    // open pass's end, given a barrier now (and how many of those ended the open pass); draws sampling
+    // a target no flush has made readable (a blocker: the engine always flushes before sampling)
+    std::atomic<uint64_t> target_flushes{0}, flush_no_image{0}, flush_clean{0}, flush_at_pass_end{0}, flush_now{0},
+        flush_split_pass{0}, unflushed_samples{0};  // (statistics: the engine's sync points recorded as barriers)
     bool target_current(uint64_t base);
     uint32_t first_missing_mip(const fmt::TSharp& ts, const fmt::FormatInfo& fi, const tiling::Surface& sf, bool is3d, const uint8_t* source=nullptr);
     void fill_missing_mips(uint32_t first, uint8_t* staging, const std::vector<uint64_t>& off, const std::vector<uint64_t>& sizes,
@@ -2611,6 +2623,7 @@ void Renderer::barrier() {
     vkCmdPipelineBarrier2(rc().cmd, &di);
     rc().pending_uploads.clear(); // the full dependency also covers transfer writes
     rc().since_barrier = rc().outside_work = false;
+    rc().unflushed.clear(), rc().flush_due.clear(), rc().full_due = false;
 }
 
 // Native image upload dependencies are batched by image. A steady-state
@@ -4513,26 +4526,108 @@ void Renderer::end_pass() {
         vkCmdEndRendering(rc().cmd);
     }
     rc().in_pass = false, rc().pass_secondary = false;
-    attachment_barrier();
+    if (rc().full_due) {  // (an everything-flush inside the pass, with only this command buffer's draws before it)
+        attachment_barrier(true);
+        rc().full_due = false, rc().unflushed.clear(), rc().flush_due.clear();
+        return;
+    }
+    attachment_barrier(false, &rc().flush_due);
+    for (Image* x : rc().flush_due) {
+        auto& u = rc().unflushed;
+        u.erase(std::remove(u.begin(), u.end(), x), u.end());
+    }
+    rc().flush_due.clear();
 }
 // A render-pass instance's end: its attachment writes and load/store operations ordered before the
-// next pass's, and visible to every later read of them (attachments, shader sampling, the renderer's
-// own copies). An engine sync point inside a pass with only draws before it relies on this (Draw::Sync).
-void Renderer::attachment_barrier() {
+// next pass's, and visible to the renderer's own copies (snapshots, target copies, present). Shader
+// reads of what a pass rendered wait for the engine's flush of that target (flush_targets): the
+// images in `readable` here, or, with `everything` (a gpu_flush_wait inside the pass), every
+// attachment write so far.
+void Renderer::attachment_barrier(bool everything, const std::vector<Image*>* readable) {
+    constexpr VkPipelineStageFlags2 att_stages = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                                 VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+                                                 VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+    constexpr VkAccessFlags2 att_writes = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    constexpr VkPipelineStageFlags2 read_stages = VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    constexpr VkAccessFlags2 reads = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
     VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
-    mb.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
-                      VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
-    mb.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-    mb.dstStageMask = mb.srcStageMask | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT | VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT |
-                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    mb.srcStageMask = att_stages;
+    mb.srcAccessMask = att_writes;
+    mb.dstStageMask = att_stages | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT | (everything ? read_stages : 0);
     mb.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
                        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
-                       VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT |
-                       VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+                       VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT | (everything ? reads : 0);
+    VkImageMemoryBarrier2 ib[16];
+    uint32_t n = 0;
     VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     di.memoryBarrierCount = 1;
     di.pMemoryBarriers = &mb;
-    vkCmdPipelineBarrier2(rc().cmd, &di);
+    auto flush = [&] {
+        di.imageMemoryBarrierCount = n;
+        di.pImageMemoryBarriers = ib;
+        vkCmdPipelineBarrier2(rc().cmd, &di);
+        di.memoryBarrierCount = 0, n = 0;
+    };
+    if (!everything && readable)
+        for (Image* x : *readable) {
+            VkImageMemoryBarrier2& b = ib[n++];
+            b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+            b.srcStageMask = att_stages, b.srcAccessMask = att_writes;
+            b.dstStageMask = read_stages | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+            b.dstAccessMask = reads | VK_ACCESS_2_TRANSFER_READ_BIT;
+            b.oldLayout = b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+            b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            b.image = x->image;
+            b.subresourceRange = {VkImageAspectFlags(x->depth ? (VK_IMAGE_ASPECT_DEPTH_BIT | (x->stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0))
+                                                               : VK_IMAGE_ASPECT_COLOR_BIT),
+                                  0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+            if (n == 16) flush();
+        }
+    if (di.memoryBarrierCount || n) flush();
+}
+
+// The image an engine flush names (its record's, or a display buffer's); none when nothing has
+// rendered it natively.
+Image* Renderer::flushed_image(const uint32_t* regs, bool depth) {
+    auto it = rec_targets.find(reg_key(regs, depth));
+    if (it != rec_targets.end()) return it->second;
+    if (depth) return nullptr;
+    Image** d = display_target(uint64_t(regs[0]) << 8);
+    return d ? *d : nullptr;
+}
+
+// flush_render_targets / resolve_depth: what the named targets' passes rendered becomes readable by
+// what follows. A target of the open pass becomes readable at that pass's end; one rendered by an
+// earlier pass of this command buffer gets its barrier now (the open pass ends first: Vulkan has no
+// barrier inside a render pass instance). One with nothing rendered since this command buffer's last
+// full barrier is readable already.
+void Renderer::flush_targets(const Draw& d) {
+    Image* imgs[5];
+    int n = 0;
+    for (int i = 0; i < 5; ++i) {
+        if (!(d.sync_mask >> i & 1)) continue;
+        Image* x = i < 4 ? flushed_image(d.color[i], false) : flushed_image(d.depth, true);
+        if (!x) { ++flush_no_image; continue; }
+        auto& u = rc().unflushed;
+        if (std::find(u.begin(), u.end(), x) == u.end()) { ++flush_clean; continue; }
+        bool attached = rc().in_pass && (x == rc().pass_depth || std::find(rc().pass_color, rc().pass_color + 8, x) != rc().pass_color + 8);
+        if (attached) {
+            if (std::find(rc().flush_due.begin(), rc().flush_due.end(), x) == rc().flush_due.end()) rc().flush_due.push_back(x);
+            ++flush_at_pass_end;
+            continue;
+        }
+        imgs[n++] = x;
+    }
+    if (!n) return;
+    if (rc().in_pass) ++flush_split_pass, end_pass();
+    std::vector<Image*> now(imgs, imgs + n);
+    // (the attachment barrier's memory part repeats what the last pass end did: harmless, and keeps one path)
+    attachment_barrier(false, &now);
+    for (Image* x : now) {
+        auto& u = rc().unflushed;
+        u.erase(std::remove(u.begin(), u.end(), x), u.end());
+    }
+    flush_now += n;
 }
 
 // ---------------------------------------------------------------------------- parallel recording
@@ -4860,6 +4955,12 @@ void Renderer::begin_pass(Image* const* colors, Image* depth, bool secondaries) 
     }
     vkCmdBeginRendering(rc().cmd, &ri);
     rc().in_pass = true;
+    {  // (what this pass renders to is unreadable until an engine flush: flush_targets)
+        auto& u = rc().unflushed;
+        auto add = [&u](Image* x) { if (x && std::find(u.begin(), u.end(), x) == u.end()) u.push_back(x); };
+        for (int i = 0; i < 8; ++i) add(colors[i]);
+        add(depth);
+    }
     if (!secondaries) q_begin();
     if (st.frames == passlog_frame) {
         PassLog pl{};
@@ -6681,6 +6782,7 @@ bool Renderer::recording_add(ListRecording& L, Draw* const* items, size_t count)
         case Draw::Clear: clear(*d); break;
         case Draw::CopyTarget: copy_target(*d); break;
         case Draw::Sync:  // (the engine's own sync point)
+            if (d->sync_mask) { flush_targets(*d); ++target_flushes; break; }
             ++syncs;
             // A sync point with no GPU work since the last full barrier orders nothing new: the engine
             // often waits again on what it has just waited for (a flush followed by a resolve's wait).
@@ -6690,7 +6792,7 @@ bool Renderer::recording_add(ListRecording& L, Draw* const* items, size_t count)
             // makes them visible to every later read (attachment_barrier), and a draw of this pass that
             // samples its own attachment reads a snapshot. Ending the pass here would store and load
             // its attachments and drain the GPU for nothing.
-            if (R.in_pass && !R.outside_work) { ++syncs_at_pass_end; break; }
+            if (R.in_pass && !R.outside_work) { R.full_due = true, ++syncs_at_pass_end; break; }
             end_pass();
             barrier();
             break;
@@ -6718,6 +6820,26 @@ bool Renderer::recording_add(ListRecording& L, Draw* const* items, size_t count)
                 i = j - 1;
                 break;
             }
+            // Every target a draw samples was made readable by an engine flush, unless it is one of the
+            // run's own attachments (a snapshot). One that was not is a blocker: logged and counted.
+            if (!R.unflushed.empty())
+                for (size_t k = i; k < j; ++k) {
+                    const Draw* x = items[k];
+                    if (!x->samples_target) continue;
+                    for (int s2 = 0; s2 < kStages; ++s2)
+                        for (uint32_t m = x->active_tex_mask[s2]; m; m &= m - 1) {
+                            const uintptr_t rt = x->tex_target[s2][__builtin_ctz(m)];
+                            Image* t = reinterpret_cast<Image*>(rt & ~uintptr_t(2));
+                            if (!t || t == depth || std::find(colors, colors + 8, t) != colors + 8) continue;
+                            if (std::find(R.unflushed.begin(), R.unflushed.end(), t) == R.unflushed.end()) continue;
+                            ++unflushed_samples;
+                            static std::atomic<int> told{0};
+                            if (told++ < 16)
+                                log("native renderer: BLOCKER: a draw (caller %llx) samples target %llx %ux%u, rendered in this "
+                                    "command buffer with no engine flush since", (unsigned long long)x->caller,
+                                    (unsigned long long)t->base, t->w, t->h);
+                        }
+                }
             // A run that samples no attached target needs no snapshot, and only this list's own pass
             // state changes: decided without the lock from this thread's target lookups.
             lk.unlock();
@@ -8192,6 +8314,12 @@ void print_stats() {
             "last barrier (no barrier recorded)",
             (unsigned long long)g->syncs.exchange(0), (unsigned long long)g->syncs_at_pass_end.exchange(0),
             (unsigned long long)g->syncs_coalesced.exchange(0));
+        log("native renderer: engine target flushes %llu: targets %llu readable at their pass's end, %llu given a barrier "
+            "(%llu ending a pass), %llu already readable, %llu with no image | draws sampling an unflushed target %llu",
+            (unsigned long long)g->target_flushes.exchange(0), (unsigned long long)g->flush_at_pass_end.exchange(0),
+            (unsigned long long)g->flush_now.exchange(0), (unsigned long long)g->flush_split_pass.exchange(0),
+            (unsigned long long)g->flush_clean.exchange(0), (unsigned long long)g->flush_no_image.exchange(0),
+            (unsigned long long)g->unflushed_samples.exchange(0));
         log("native renderer: feedback snapshot allocation failures %llu", (unsigned long long)g->snap_failed);
         g->snap_failed=0;
         if (const uint64_t expired = g->expired_gpu_results.exchange(0))

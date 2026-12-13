@@ -1156,6 +1156,9 @@ void Translator::emit_buffer_load(const Inst& in, size_t index) {
     } else if (in.op == Op::BUFFER_LOAD_DWORD) {
         n = 1;
     } else {
+        // (buffer stores land here and are not translated: the renderer's synchronisation relies on
+        // graphics shaders writing nothing but their attachments - nrender.cpp, Draw::Sync. Translating
+        // stores means giving them their own barriers at the engine's sync points first.)
         problem(std::string(op_name(in.op)) + " outside a fetch shader");
         return;
     }

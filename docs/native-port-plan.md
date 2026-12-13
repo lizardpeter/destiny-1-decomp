@@ -358,6 +358,30 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    Earth patrol (lavapipe): of 2,290 sync points per stats interval, 1,880 are now ordered by their
    pass's end, 250 had no work since the last barrier, and 160 (7%) are full barriers. The in-world
    frame is the same as before. Real-GPU frame rate: pending the owner's measurement.
+   Third part (P0035): each engine call orders what it names, from its own arguments.
+   - `gpu_flush_wait` (the console's end-of-pipe wait and full cache flush) stays the whole-memory
+     barrier above.
+   - `flush_render_targets(set)` flushes each enabled target's range from the colour caches on the
+     console. Natively each named target's image gets its own barrier, attachment write to shader
+     read.
+   - `resolve_depth(source, dest)` does the same for the source depth target.
+   - A render pass's end no longer makes anything readable by shaders. It only orders attachment
+     writes and load/store, and makes them visible to the renderer's own copies. Shader reads of a
+     target wait for the engine's flush of it, or for a `gpu_flush_wait`.
+   - Where the flush lands: a target of the open pass becomes readable at that pass's end. One
+     rendered by an earlier pass of the command buffer gets its barrier at once, and the open pass
+     ends first (Vulkan has no barrier inside a render pass instance).
+   - Check: each recording keeps the targets it has rendered since its last full barrier that no
+     flush has covered. A draw that samples one of them, other than its own attachment (a snapshot),
+     is logged as a blocker and counted ("draws sampling an unflushed target").
+   - The translator rejects memory stores in shaders (translate.cpp, emit_buffer_load), so draws
+     write only their attachments. Both the in-pass handling above and this check rely on that.
+   Earth patrol (lavapipe), in the world, per stats interval: 90 target flushes naming 130 targets.
+   120 became readable at their own pass's end, 10 were readable already, none needed a pass split,
+   none had no image. 0 draws sampled an unflushed target over the whole run. So the engine flushes
+   each target right after drawing it, while its pass is still open: the console's own pattern.
+   Lavapipe runs commands in order, so its frames cannot show a missing barrier. The counters above
+   and synchronisation validation are the evidence for this part.
    Deletes: hazard inference and feedback snapshots.
 
 5. **The rest of the address path.** Textures the CPU writes (the dynamic-texture slots, tracked today by
