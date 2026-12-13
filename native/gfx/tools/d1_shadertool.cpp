@@ -2,6 +2,9 @@
 //
 //   d1-shadertool decode <file>...     decode GCN programs, report problems and statistics
 //   d1-shadertool dis <file>           disassemble one program
+//   d1-shadertool survey <dir>          the shape of every program in a D1_PKG_SCAN_DUMP folder (k<kind>_*.code):
+//                                       control flow, exec-mask regions, constant reads, what does not decode;
+//                                       the facts the ahead-of-time recompiler is designed from
 //   d1-shadertool translate <obj>...    translate dumped shader objects (vs_*.obj / ps_*.obj with
 //                                       their .code / .fetch next to them) to <obj>.spv and
 //                                       report what was not translated exactly
@@ -10,6 +13,8 @@
 // D1_NATIVE_GFX=observe D1_NATIVE_GFX_DUMP=<dir>). Shader bytes are game data: keep dumps
 // outside the repository.
 #include <cstdio>
+#include <filesystem>
+#include <functional>
 #include <algorithm>
 #include <cstring>
 #include <map>
@@ -35,12 +40,161 @@ static std::vector<uint8_t> read_file(const char* path) {
     return d;
 }
 
+
+// ---------------------------------------------------------------------------- survey
+namespace {
+struct Shape {
+    bool decoded = false, branches = false, reducible = true, exec_writes = false, exec_balanced = true;
+    uint32_t wqm = 0, cmpx = 0, other_exec = 0, kill = 0;
+    uint32_t blocks = 1, loops = 0, exec_branches = 0, cb_imm = 0, cb_reg = 0, vbuf = 0, insts = 0, max_depth = 0;
+};
+bool writes_exec(const Inst& in) {
+    if (in.op == Op::S_AND_SAVEEXEC_B64) return true;
+    if ((in.enc == Enc::VOPC || (in.enc == Enc::VOP3 && in.opnum < 0x100)) && (in.opnum & 0x10)) return true;  // V_CMPX_* (0x10-0x1f of each 0x20)
+    return in.dst.code == 126 && (in.enc == Enc::SOP1 || in.enc == Enc::SOP2);
+}
+Shape shape_of(const std::vector<uint8_t>& code) {
+    Shape sh;
+    Program p = decode(code.data(), uint32_t(code.size()));
+    sh.decoded = p.problems.empty() && p.ended;
+    sh.insts = uint32_t(p.insts.size());
+    auto is_branch = [](Op o) {
+        return o == Op::S_BRANCH || o == Op::S_CBRANCH_SCC0 || o == Op::S_CBRANCH_SCC1 || o == Op::S_CBRANCH_VCCZ ||
+               o == Op::S_CBRANCH_VCCNZ || o == Op::S_CBRANCH_EXECZ || o == Op::S_CBRANCH_EXECNZ;
+    };
+    std::map<uint32_t, uint32_t> leader;  // pc -> block
+    leader[0] = 0;
+    for (const Inst& in : p.insts) {
+        if (is_branch(in.op)) {
+            sh.branches = true;
+            if (in.op == Op::S_CBRANCH_EXECZ || in.op == Op::S_CBRANCH_EXECNZ) ++sh.exec_branches;
+            leader[uint32_t(int64_t(in.pc) + 4 + int64_t(in.simm16) * 4)] = 0;
+            leader[in.pc + in.size] = 0;
+        }
+        if (in.op == Op::S_BUFFER_LOAD_DWORD || in.op == Op::S_BUFFER_LOAD_DWORDX2 || in.op == Op::S_BUFFER_LOAD_DWORDX4 ||
+            in.op == Op::S_BUFFER_LOAD_DWORDX8 || in.op == Op::S_BUFFER_LOAD_DWORDX16)
+            (in.smrd_imm ? sh.cb_imm : sh.cb_reg)++;
+        if (in.enc == Enc::MUBUF || in.enc == Enc::MTBUF) ++sh.vbuf;
+    }
+    // exec regions. A pixel shader's prologue copies exec and enters whole-quad mode (s_mov_b64 sX, exec;
+    // s_wqm_b64 exec, exec) and its epilogue restores the copy: whole-quad execution is what a Vulkan
+    // fragment shader's helper invocations already give, so that pair is no region. s_and_saveexec saves
+    // into an SGPR pair and opens an if region; s_andn2_b64 exec flips it to its else; a write of exec
+    // from a saved pair (s_mov_b64 / s_or_b64) closes the innermost one. V_CMPX masks lanes in place.
+    std::vector<uint16_t> stack;
+    std::vector<uint16_t> copies;  // SGPR pairs holding a copy of exec
+    for (const Inst& in : p.insts) {
+        if (in.op == Op::S_MOV_B64 && in.src[0].code == 126 && in.dst.code != 126) { copies.push_back(in.dst.code); continue; }
+        if (!writes_exec(in)) continue;
+        if (in.op == Op::S_WQM_B64) { ++sh.wqm; continue; }
+        if (in.enc == Enc::VOPC || in.enc == Enc::VOP3) { ++sh.cmpx; sh.exec_writes = true; continue; }
+        if (in.op == Op::S_MOV_B64 && std::find(copies.begin(), copies.end(), in.src[0].code) != copies.end() &&
+            stack.empty()) continue;  // (back to a copy: the epilogue, or the end of a loop over lanes)
+        if (in.op == Op::S_AND_B64 && (in.src[0].code == 126 || in.src[1].code == 126)) { ++sh.kill; sh.exec_writes = true; continue; }  // lanes discarded
+        sh.exec_writes = true;
+        if (in.op == Op::S_AND_SAVEEXEC_B64) {
+            stack.push_back(in.dst.code);
+            sh.max_depth = std::max<uint32_t>(sh.max_depth, uint32_t(stack.size()));
+        } else if (in.op == Op::S_ANDN2_B64) {
+            if (stack.empty()) sh.exec_balanced = false;
+        } else if (in.op == Op::S_MOV_B64 || in.op == Op::S_OR_B64) {
+            const uint16_t a = in.src[0].code, b = in.num_src > 1 ? in.src[1].code : 0xffff;
+            if (!stack.empty() && (a == stack.back() || b == stack.back())) stack.pop_back();
+            else sh.exec_balanced = false;
+        } else {
+            sh.exec_balanced = false;
+            ++sh.other_exec;
+        }
+    }
+    if (!stack.empty()) sh.exec_balanced = false;
+    // control-flow graph over the blocks; reducible when every retreating edge (DFS) targets a dominator
+    uint32_t nb = 0;
+    for (auto& [pc, b] : leader) b = nb++;
+    sh.blocks = nb;
+    std::vector<std::vector<uint32_t>> succ(nb);
+    auto block_at = [&](uint32_t pc) { auto it = leader.upper_bound(pc); --it; return it->second; };
+    for (size_t k = 0; k < p.insts.size(); ++k) {
+        const Inst& in = p.insts[k];
+        const uint32_t b = block_at(in.pc);
+        const bool last = k + 1 == p.insts.size() || leader.count(p.insts[k + 1].pc);
+        if (is_branch(in.op)) {
+            const uint32_t t = uint32_t(int64_t(in.pc) + 4 + int64_t(in.simm16) * 4);
+            if (leader.count(t)) succ[b].push_back(leader[t]);
+            if (in.op != Op::S_BRANCH && k + 1 < p.insts.size()) succ[b].push_back(block_at(p.insts[k + 1].pc));
+        } else if (last && in.op != Op::S_ENDPGM && in.op != Op::S_SETPC_B64 && k + 1 < p.insts.size()) {
+            succ[b].push_back(block_at(p.insts[k + 1].pc));
+        }
+    }
+    // dominators (iterative, blocks in order are a good enough order for these small graphs)
+    std::vector<std::vector<bool>> dom(nb, std::vector<bool>(nb, true));
+    dom[0].assign(nb, false), dom[0][0] = true;
+    std::vector<std::vector<uint32_t>> pred(nb);
+    for (uint32_t b = 0; b < nb; ++b)
+        for (uint32_t t : succ[b]) pred[t].push_back(b);
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (uint32_t b = 1; b < nb; ++b) {
+            std::vector<bool> d(nb, !pred[b].empty());
+            for (uint32_t q : pred[b])
+                for (uint32_t i = 0; i < nb; ++i) d[i] = d[i] && dom[q][i];
+            d[b] = true;
+            if (d != dom[b]) dom[b] = d, changed = true;
+        }
+    }
+    std::vector<uint8_t> state(nb, 0);  // 0 new, 1 on stack, 2 done
+    std::function<void(uint32_t)> dfs = [&](uint32_t b) {
+        state[b] = 1;
+        for (uint32_t t : succ[b]) {
+            if (state[t] == 1) { ++sh.loops; if (!dom[b][t]) sh.reducible = false; }
+            else if (state[t] == 0) dfs(t);
+        }
+        state[b] = 2;
+    };
+    dfs(0);
+    return sh;
+}
+int survey(const char* dir) {
+    std::map<uint32_t, std::vector<Shape>> by_kind;
+    for (const auto& e : std::filesystem::directory_iterator(dir)) {
+        const std::string n = e.path().filename().string();
+        if (n.size() < 7 || n[0] != 'k' || n.substr(n.size() - 5) != ".code") continue;
+        const uint32_t kind = uint32_t(std::atoi(n.c_str() + 1));
+        by_kind[kind].push_back(shape_of(read_file(e.path().string().c_str())));
+    }
+    for (auto& [kind, v] : by_kind) {
+        uint64_t dec = 0, br = 0, irr = 0, loops = 0, ex = 0, exbal = 0, exbr = 0, cbi = 0, cbr = 0, vb = 0, deep = 0, ins = 0;
+        uint64_t wqm = 0, cmpx = 0, other = 0, regions = 0, kill = 0;
+        uint32_t maxb = 0, maxd = 0;
+        for (const Shape& s : v) {
+            dec += s.decoded, br += s.branches, irr += !s.reducible, loops += s.loops > 0, ex += s.exec_writes;
+            exbal += s.exec_writes && s.exec_balanced, exbr += s.exec_branches > 0, cbi += s.cb_imm, cbr += s.cb_reg;
+            vb += s.vbuf > 0, deep += s.max_depth > 2, ins += s.insts;
+            wqm += s.wqm > 0, cmpx += s.cmpx > 0, other += s.other_exec > 0, regions += s.max_depth > 0, kill += s.kill > 0;
+            maxb = std::max(maxb, s.blocks), maxd = std::max(maxd, s.max_depth);
+        }
+        std::printf("kind %u: %zu programs (%.0f instructions on average), %llu decode cleanly\n", kind, v.size(),
+                    v.empty() ? 0.0 : double(ins) / double(v.size()), (unsigned long long)dec);
+        std::printf("  control flow: %llu branch (%llu with a loop, %llu irreducible; at most %u blocks), %llu skip on an empty exec\n",
+                    (unsigned long long)br, (unsigned long long)loops, (unsigned long long)irr, maxb, (unsigned long long)exbr);
+        std::printf("  exec masks: %llu whole-quad prologues; %llu change exec otherwise: %llu with if/else regions, %llu with V_CMPX, "
+                    "%llu discarding lanes (s_and_b64 exec, exec, ...), %llu with other exec writes; %llu only in nested if/else regions; "
+                    "%llu nest deeper than 2 (max %u)\n",
+                    (unsigned long long)wqm, (unsigned long long)ex, (unsigned long long)regions, (unsigned long long)cmpx,
+                    (unsigned long long)kill, (unsigned long long)other, (unsigned long long)exbal, (unsigned long long)deep, maxd);
+        std::printf("  constant reads: %llu at a fixed offset, %llu at a register offset | %llu programs read buffers per lane\n",
+                    (unsigned long long)cbi, (unsigned long long)cbr, (unsigned long long)vb);
+    }
+    return 0;
+}
+}  // namespace
+
 int main(int argc, char** argv) {
     if (argc < 3 && !(argc == 2 && std::string(argv[1]) == "vkinfo")) {
         std::fprintf(stderr, "usage: %s decode|dis <file>...\n", argv[0]);
         return 2;
     }
     const std::string cmd = argv[1];
+    if (cmd == "survey") return survey(argv[2]);
     if (cmd == "dis") {
         auto d = read_file(argv[2]);
         Program p = decode(d.data(), uint32_t(d.size()));

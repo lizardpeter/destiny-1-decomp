@@ -39,7 +39,8 @@ Where to pick up. Keep this list current, and remove a step when it's done.
      are uniform across a draw kept uniform, and constant buffers bound per draw with the engine's own
      layouts. Each is checked against the original and stored as a build artifact, as the CPU code is
      rebuilt into C++. The runtime translator (`native/gfx/translate.cpp`) is replaced, not improved.
-     Option B (hand-written replacement techniques) was not chosen.
+     Option B (hand-written replacement techniques) was not chosen. Design and the corpus survey:
+     [native-shaders.md](native-shaders.md).
    Speed: on the owner's RTX 5090 (tests 70-73, Earth patrol) the frame is GPU-bound, at about 2 us of
    GPU time per draw. Cutting the renderer's own barriers and copies (P0034-P0036) did not change the
    frame rate.
