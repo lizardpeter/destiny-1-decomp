@@ -1326,6 +1326,15 @@ impl Host {
                 if self.logged_bodies.insert((incidents.first().copied().unwrap_or(0), format!("{incidents:?}"))) {
                     info!("activity host: client incidents [{}]; {}-byte body {}", names.join(", "), envelope.body.len(), crate::pb::hex(&envelope.body));
                 }
+                // A kill the player made: one envelope whose chain names `kill` (1825) after
+                // `any_kill` (734), with qualifiers (D1 Reimagined's reading of a PvE capture: each
+                // console reports its own player's kills; a death is `player_died`, 2079). The body
+                // (selector 1, 0x80800AAB) names who; it is not decoded, so the combatant is 0.
+                if incidents.contains(&INCIDENT_KILL) && !incidents.contains(&INCIDENT_PLAYER_DIED) {
+                    let names: Vec<&str> = incidents.iter().map(|&t| incident_name(t)).collect();
+                    info!("activity host: the player killed something ({})", names.join(", "));
+                    crate::rewards::activity_event(crate::rewards::ActivityEvent::Kill { combatant: 0 });
+                }
                 for &t in &incidents {
                     if t == INCIDENT_PLAYER_SPAWNED_INITIAL || t == INCIDENT_PLAYER_SPAWNED {
                         // the scripts' all_players_are_ready: the player is in the world with a body
@@ -1642,6 +1651,8 @@ const INCIDENT_PLAYER_TRIGGER: u32 = 3403;
 // (the registry: 566 is player_spawned, 2014 player_spawned_initial)
 const INCIDENT_PLAYER_SPAWNED_INITIAL: u32 = 2014;
 const INCIDENT_PLAYER_SPAWNED: u32 = 566;
+const INCIDENT_KILL: u32 = 1825;
+const INCIDENT_PLAYER_DIED: u32 = 2079;
 const INCIDENT_CINEMATIC_FINISHED: u32 = 891;
 const INCIDENT_CINEMATIC_SKIP: u32 = 1726;
 

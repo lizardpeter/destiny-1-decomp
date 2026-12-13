@@ -211,6 +211,12 @@ own pulse rifle, so the starter rifle's drop is not needed to go on. Not seen: F
 reported members, no kills); the walk stuck at the corridor's north turn near (466, -807), where
 D1 Reimagined's route needed hand alignment too.
 
+**Kills.** An envelope whose chain names `kill` (1825; it follows `any_kill`, 734) and not
+`player_died` (2079) is the reporting player's kill, as D1 Reimagined read a PvE capture. The host
+calls `rewards::activity_event(Kill { combatant: 0 })` for it; the body that names the victim
+(selector 1, `0x80800AAB`) is not decoded, so the combatant is 0. Not seen in a run yet (no Fallen
+spawned).
+
 **Incident envelope.** Message 18 both ways is `0x8080097D` in the wire schema: a 5-bit count of
 12-bit incident indices, a raw u32 list (`0x808046B4`, 1-bit count), and one body for all of them:
 a 9-bit **byte** count, then the bytes. (The 49-bit bodies above were 49 bytes: the earlier reading
