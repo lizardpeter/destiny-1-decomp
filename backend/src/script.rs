@@ -645,6 +645,8 @@ pub enum Command {
     Object(RowKey, ObjectOp),
     /// a squad placed
     Place(RowKey),
+    /// a sequence started
+    Sequence(RowKey),
     /// the phase now running and the slice region the root gives it
     Phase(String, Option<String>),
     EndGame,
@@ -1169,6 +1171,11 @@ impl Run {
             ("cinematic", "start" | "play", Some(k)) => {
                 info!("script: {path}.start");
                 self.command(Command::Cinematic(k));
+                V::Nil
+            }
+            ("sequence", "start" | "play", Some(k)) => {
+                info!("script: {path}.start");
+                self.command(Command::Sequence(k));
                 V::Nil
             }
             ("squad", "place", Some(k)) => {

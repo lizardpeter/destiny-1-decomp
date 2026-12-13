@@ -681,6 +681,8 @@ pub struct Host {
     arming: u16,
     /// each sensed squad's live-member count
     squads: std::collections::HashMap<crate::sensor::RowKey, i64>,
+    /// each sequence's last step
+    sequence_steps: std::collections::HashMap<crate::sensor::RowKey, u8>,
     /// what the scripts have done to each object
     objects: std::collections::HashMap<crate::sensor::RowKey, crate::sensor::ObjectState>,
     /// the mission's scripts (D1B_SCRIPTS), and the cinematic a script started
@@ -710,6 +712,7 @@ impl Default for Host {
             arming: 0,
             squads: Default::default(),
             objects: Default::default(),
+            sequence_steps: Default::default(),
             script: None,
             script_cinematic: None,
         }
@@ -831,6 +834,16 @@ impl Host {
                     let o = *o;
                     let ok = self.rows.as_mut().is_some_and(|t| t.set_value(k, crate::sensor::object_value(&o)));
                     info!("activity host: object {:08X}/4/{}: {op:?} -> {o:?}{}", k.group, k.index, if ok { "" } else { " (not in the table)" });
+                }
+                Command::Sequence(k) => {
+                    let step = self.sequence_steps.entry(k).or_insert(0);
+                    *step = if *step >= 0xFE { 1 } else { *step + 1 };
+                    let step = *step;
+                    let ok = self.rows.as_mut().is_some_and(|t| {
+                        let stamp = t.stamp(std::time::Instant::now());
+                        t.set_value(k, crate::sensor::sequence_value(stamp, step))
+                    });
+                    info!("activity host: sequence {:08X}/5/{} plays (step {step}){}", k.group, k.index, if ok { "" } else { " (not in the table)" });
                 }
                 Command::Place(k) => {
                     // the live host's first placement was generation 1; BullShcript's place()

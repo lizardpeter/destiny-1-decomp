@@ -75,6 +75,8 @@ pub mod kind {
     /// The activity's player bundles (one per player slot; the mission's players[0] is sub 5).
     pub const PLAYER_BUNDLE: u8 = 12;
     pub const LIFETIME: u8 = 16;
+    /// A sequence (A 0x808029A1): dialogue and scripted beats.
+    pub const SEQUENCE: u8 = 5;
     /// An object (A 0x808007D9): a prop, a device, a pickup.
     pub const OBJECT: u8 = 4;
     /// A squad (A 0x8080071E; B 0x80800357, whose +0x0C is the live-member count).
@@ -96,6 +98,7 @@ pub fn a_tag(kind: u8) -> Option<&'static str> {
         kind::PLAYER_TRIGGER => Some("0x80800463"),
         kind::OBJECT => Some(OBJECT_TYPE),
         kind::SQUAD => Some(SQUAD_TYPE),
+        kind::SEQUENCE => Some(SEQUENCE_TYPE),
         _ => None,
     }
 }
@@ -105,6 +108,21 @@ pub const OBJECT_TYPE: &str = "0x808007d9";
 pub const DEVICE_COMMAND_TYPE: u32 = 0x8080_279A;
 
 pub const SQUAD_TYPE: &str = "0x8080071e";
+pub const SEQUENCE_TYPE: &str = "0x808029a1";
+
+/// A sequence's A value (`0x808029A1`, 32 bytes): `+0` the start in host frame stamps, `+4` the
+/// step (0xFF never played; a new value plays the sequence), `+8` an empty pair list, `+0x18` the
+/// target (none). D1 Reimagined's reading (their row encoder; dialogue sequences played from it,
+/// JOIN190).
+pub fn sequence_value(start: u32, step: u8) -> Value {
+    let mut b = vec![0u8; 32];
+    b[0..4].copy_from_slice(&(start & 0x7FFF_FFFF).to_le_bytes());
+    b[4] = step;
+    b[0x18..0x1C].copy_from_slice(&(NONE_HASH as u32).to_le_bytes());
+    b[0x1C] = 0xFF;
+    b[0x1E..0x20].copy_from_slice(&(-1i16).to_le_bytes());
+    invest::from_image(SEQUENCE_TYPE, &b)
+}
 
 /// A placed squad's A value (`0x8080071E`, 124 bytes; every member optional, all sent). From an
 /// image: the four row references (`+0`, `+8`, `+0x50`, `+0x58`) none, `+0x10` no temperaments,
@@ -420,6 +438,11 @@ impl RowTable {
         row.dirty = true;
         info!("sensor: cinematic {:#010x}/6/{} {} (counter {counter})", key.group, key.index, if playing { "plays" } else { "stops" });
         true
+    }
+
+    /// The frame stamp at `now` (host ticks since the first frame).
+    pub fn stamp(&self, now: Instant) -> u32 {
+        self.first_frame.map_or(0, |f| (now.duration_since(f).as_millis() / TICK.as_millis()) as u32)
     }
 
     /// The next frame to send, if one is due at `now`.
@@ -958,8 +981,8 @@ mod tests {
 
     #[test]
     fn full_list_then_deltas() {
-        // a sequence row: no layout here yet, so it goes out with the client's default
-        let cine = RowKey { group: 0x992bb471, kind: 5, index: 1 };
+        // an actor row: no layout here yet, so it goes out with the client's default
+        let cine = RowKey { group: 0x992bb471, kind: 2, index: 1 };
         let declared = [a_only(LIFE), a_only(cine)];
         let mut t = RowTable::new(0, &declared, LIFE.group);
         assert_eq!(t.held(), &[cine]);

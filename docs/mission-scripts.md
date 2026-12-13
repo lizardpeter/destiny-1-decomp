@@ -195,7 +195,12 @@ took the count for bits. The captured 3403 is 54 bytes, which only the byte coun
 backend decodes it with the schema and can encode one (`encode_envelope`) for incidents of its
 own; none is sent yet.
 
-Next: sequences; the starter rifle's world-loot drop (host incident 1851, body `0x80800CB6`) and
+**Sequences.** `start` sends the sequence's A value (`0x808029A1`): `+0` the start (the host's
+frame stamp), `+4` a new step (0xFF is never played; a change plays it), the pair list empty and the
+target none: D1 Reimagined's encoding, with which their host played the Ghost's dialogue lines
+(JOIN190). `is_done` is not known (a sequence has no B part), so the scripts' timeouts end the waits.
+
+Next: the starter rifle's world-loot drop (host incident 1851, body `0x80800CB6`) and
 its claim (service 601).
 
 ## Not yet done
