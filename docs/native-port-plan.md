@@ -105,10 +105,27 @@ and state):
   atomically through `000842f0` (callers `000ce9c0`, `000cf100`, `000d4e10`).
 - The stuck requests are kind 1 with `+0x6c` = 0. `0007cf20` sends those to `0007d370`, which has
   nothing for kind 1, or to `0007ce00`, so they are never issued.
-Next: what kind 1 and `+0x6c` mean (`0007e090`'s branches and `000842f0`'s callers), and why these
-87 never got their counter raised.
-The renderer change that makes this stall reproducible (3 of 3 launches) is kept outside the repo
-for tracing. It is the scoped barriers taken back in `84c11de`.
+
+**Resolved (B0208, P0037).** The "empty queues" above were the scheduler's own lists. The stuck reads
+are on the file async device's pending list (`01ac4be0` + 0x300): `00083e30` queues them there, and the
+`FILE ASYNC IO` thread serves that device once per pass (`00081cd0`, docs/file-async.md). The device
+reads through a ring of four slots. Each slot needs one of only two compressed read buffers to decompress
+and hash its block.
+- **What the stall looks like:** dumped in four stalled boots, at the title screen and at bootload. The
+  ring is full. Its head slot is in state 3 (decompress) holding no buffer, and the other three slots are
+  finished (state 5; a finished slot is only retired once it is the head). Both buffers are free in the
+  pool. No file operation is in flight, and the thread waits on `EV:FileAsyncWorkReady`.
+- **Confirmation:** one manual wake of the thread (calling `00082a70` from gdb) lets the boot continue.
+- **Cause:** the slot sweep (`00081d20`) visits the ring once from its head. The head slot found no
+  buffer free and was skipped. Slots behind it then finished in the same sweep and put their buffers
+  back, but nothing returns to the head. Releasing a buffer does not wake the thread either. With every
+  other slot finished, no event ever comes.
+- **Why it is common here:** it needs the head to finish reading last. Native FIOS completes host reads
+  in parallel, so completions arrive out of order: about 1 boot in 3. The console's disk completes in
+  order, which makes the bug rare there.
+- The `+0x6c` counter above only matters for requests the scheduler issues itself.
+- **Fix:** enhanced `00081cd0` (P0037) sweeps again while a slot waits for a buffer and one is free.
+  Measured in docs/file-async.md.
 
 On the owner's machine, when there's time to test: run with `$env:D1_NATIVE_FRAME_TRACE=1` and
 `$env:D1_NG_GPU_TIMING=1` for GPU timing and a frame trace.
