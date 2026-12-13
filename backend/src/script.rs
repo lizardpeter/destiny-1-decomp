@@ -643,6 +643,8 @@ pub enum Command {
     Cinematic(RowKey),
     /// an object created, destroyed or its device moved (create / destroy / set_device_position)
     Object(RowKey, ObjectOp),
+    /// a squad placed
+    Place(RowKey),
     /// the phase now running and the slice region the root gives it
     Phase(String, Option<String>),
     EndGame,
@@ -1167,6 +1169,11 @@ impl Run {
             ("cinematic", "start" | "play", Some(k)) => {
                 info!("script: {path}.start");
                 self.command(Command::Cinematic(k));
+                V::Nil
+            }
+            ("squad", "place", Some(k)) => {
+                info!("script: {path}.place");
+                self.command(Command::Place(k));
                 V::Nil
             }
             ("squad", "alive_count" | "is_alive" | "is_dead", Some(k)) => {

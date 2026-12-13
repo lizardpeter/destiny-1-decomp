@@ -832,6 +832,12 @@ impl Host {
                     let ok = self.rows.as_mut().is_some_and(|t| t.set_value(k, crate::sensor::object_value(&o)));
                     info!("activity host: object {:08X}/4/{}: {op:?} -> {o:?}{}", k.group, k.index, if ok { "" } else { " (not in the table)" });
                 }
+                Command::Place(k) => {
+                    // the live host's first placement was generation 1; BullShcript's place()
+                    // leaves the wave alone, so a squad placed again keeps it
+                    let ok = self.rows.as_mut().is_some_and(|t| t.set_value(k, crate::sensor::squad_value(1)));
+                    info!("activity host: squad {:08X}/1/{} placed{}", k.group, k.index, if ok { "" } else { " (not in the table)" });
+                }
                 Command::Phase(p, region) => info!("activity host: script phase {p} (region {region:?})"),
                 Command::EndGame => self.complete(),
             }

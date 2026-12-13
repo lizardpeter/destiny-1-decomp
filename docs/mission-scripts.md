@@ -162,8 +162,12 @@ The backend names incidents from it. 566 is `player_spawned` and 2014 `player_sp
 **Squads.** The client's sense of a squad (B `0x80800357`) carries its live-member count at member 3
 (`+0x0C`, 6 bits; the harness's `alive`, D1 Reimagined's in-game measurement). The host keeps the
 latest count per squad, and the scripts' `alive_count`, `is_alive` and `is_dead` answer from it once
-the client has sensed the squad (before that they are unknown and a wait holds). `place` still sends
-nothing: D1 Reimagined saw the Wall's squads spawn from the client's own defaults.
+the client has sensed the squad (before that they are unknown and a wait holds). `place` sends the squad's A
+value (`0x8080071E`): generation 1 (a new generation runs the squad; the live host's first
+placement was 1), no cells (the squad's authored member counts stand), no temperaments, the row
+references none and the tasks -1, as D1 Reimagined read the live host's placed squads (their F46).
+Squads the scripts never place stay value-less: the client's defaults (D1 Reimagined saw the Wall's
+spawn from them).
 
 **Woken scripts.** A `script` function used as a value (`sc_breach.wake()`) starts on its own
 thread; all of a mission's threads share its objects. Encounters' own `@startup` scripts are woken
@@ -191,8 +195,8 @@ took the count for bits. The captured 3403 is 54 bytes, which only the byte coun
 backend decodes it with the schema and can encode one (`encode_envelope`) for incidents of its
 own; none is sent yet.
 
-Next: squad placement (the A image, `0x8080071E`) (place, alive counts from their
-senses); objects; sequences.
+Next: sequences; the starter rifle's world-loot drop (host incident 1851, body `0x80800CB6`) and
+its claim (service 601).
 
 ## Not yet done
 

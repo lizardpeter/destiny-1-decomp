@@ -95,6 +95,7 @@ pub fn a_tag(kind: u8) -> Option<&'static str> {
         kind::CINEMATIC => Some("0x8080254d"),
         kind::PLAYER_TRIGGER => Some("0x80800463"),
         kind::OBJECT => Some(OBJECT_TYPE),
+        kind::SQUAD => Some(SQUAD_TYPE),
         _ => None,
     }
 }
@@ -102,6 +103,34 @@ pub fn a_tag(kind: u8) -> Option<&'static str> {
 /// An object's A type and the typed value of a device command in its command list.
 pub const OBJECT_TYPE: &str = "0x808007d9";
 pub const DEVICE_COMMAND_TYPE: u32 = 0x8080_279A;
+
+pub const SQUAD_TYPE: &str = "0x8080071e";
+
+/// A placed squad's A value (`0x8080071E`, 124 bytes; every member optional, all sent). From an
+/// image: the four row references (`+0`, `+8`, `+0x50`, `+0x58`) none, `+0x10` no temperaments,
+/// `+0x2C` no cells (the squad's authored member counts stand), `+0x44` the generation (a new one
+/// runs the squad), `+0x48`, `+0x4C` and `+0x78` the empty hash, `+0x68`/`+0x6C` the task's
+/// influencer and task -1 (none), `+0x74` -1. D1 Reimagined's reading of the live host's placed
+/// squads (A Guardian Rises' hangar, their F46); the live host's first placement was generation 1.
+pub fn squad_value(generation: i64) -> Value {
+    let mut b = vec![0u8; 124];
+    let none_ref = |b: &mut [u8], at: usize| {
+        b[at..at + 4].copy_from_slice(&(NONE_HASH as u32).to_le_bytes());
+        b[at + 4] = 0xFF;
+        b[at + 6..at + 8].copy_from_slice(&(-1i16).to_le_bytes());
+    };
+    for at in [0x00, 0x08, 0x50, 0x58] {
+        none_ref(&mut b, at);
+    }
+    for at in [0x48, 0x4C, 0x78] {
+        b[at..at + 4].copy_from_slice(&(NONE_HASH as u32).to_le_bytes());
+    }
+    b[0x44..0x48].copy_from_slice(&(generation as u32).to_le_bytes());
+    b[0x68..0x6C].copy_from_slice(&(-1i32).to_le_bytes());
+    b[0x6C..0x70].copy_from_slice(&(-1i32).to_le_bytes());
+    b[0x74] = 0xFF;
+    invest::from_image(SQUAD_TYPE, &b)
+}
 
 /// What the scripts have done to an object.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -1158,6 +1187,22 @@ mod tests {
         invest::encode(&mut w, OBJECT_TYPE, &v);
         let n = w.finish().len();
         assert!(n < bytes.len());
+    }
+
+    #[test]
+    fn a_placed_squad_names_its_generation() {
+        let v = squad_value(1);
+        let mut w = BitWriter::default();
+        invest::encode(&mut w, SQUAD_TYPE, &v);
+        let bytes = w.finish();
+        let mut r = invest::BitReader::new(&bytes);
+        let Value::Struct(f) = invest::decode(&mut r, SQUAD_TYPE) else { panic!() };
+        assert!(!r.overrun);
+        assert_eq!(f[5].as_ref().unwrap().int(), 1, "generation");
+        assert_eq!(f[12].as_ref().unwrap().int(), -1, "task influencer");
+        assert_eq!(f[13].as_ref().unwrap().int(), -1, "task");
+        let Some(Value::Struct(cells)) = &f[3] else { panic!("{:?}", f[3]) };
+        assert_eq!(cells[0].as_ref().unwrap().int(), 0, "no cells");
     }
 
     #[test]
