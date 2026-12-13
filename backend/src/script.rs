@@ -641,6 +641,8 @@ pub struct World {
     pub cinematics_done: HashSet<RowKey>,
     /// player trigger rows a client incident named (the player entered the volume)
     pub triggered: HashSet<RowKey>,
+    /// squads' live-member counts, as the client senses them
+    pub squad_alive: HashMap<RowKey, i64>,
     pub stop: bool,
     pub finished: bool,
 }
@@ -1060,6 +1062,14 @@ impl Run {
                 info!("script: {path}.start");
                 self.command(Command::Cinematic(k));
                 V::Nil
+            }
+            ("squad", "alive_count" | "is_alive" | "is_dead", Some(k)) => {
+                // known once the client has sensed the squad; until then a predicate holds
+                match self.world.lock().unwrap().squad_alive.get(&k) {
+                    Some(&n) if method == "alive_count" => V::Num(n as f64),
+                    Some(&n) => V::Bool((n > 0) == (method == "is_alive")),
+                    None => V::Unknown,
+                }
             }
             ("player_trigger", "is_triggered", Some(k)) => V::Bool(self.world.lock().unwrap().triggered.contains(&k)),
             ("cinematic", "is_done", Some(k)) => V::Bool(self.world.lock().unwrap().cinematics_done.contains(&k)),

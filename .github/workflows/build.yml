@@ -6,10 +6,10 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [native/**, backend/**, third_party/p3n1cillin__d1reimagined-source/ps4/fixtures/56578/worlds/**, src/**, include/**, enhanced/**, records/import_names.tsv, analysis/ps4-0133/investment/**, analysis/ps4-0133/activities/activities.tsv, analysis/ps4-0133/worlds/bundles.tsv, analysis/bungie-manifest/items.tsv,
+    paths: [native/**, backend/**, third_party/p3n1cillin__d1reimagined-source/ps4/fixtures/56578/worlds/**, src/**, include/**, enhanced/**, records/import_names.tsv, analysis/ps4-0133/investment/**, analysis/ps4-0133/activities/activities.tsv, analysis/ps4-0133/worlds/bundles.tsv, analysis/ps4-0133/incidents.tsv, analysis/bungie-manifest/items.tsv,
             analysis/research/bungie-accounts/d1-Dattowatto.tar.xz, .github/workflows/build.yml]
   pull_request:
-    paths: [native/**, backend/**, third_party/p3n1cillin__d1reimagined-source/ps4/fixtures/56578/worlds/**, src/**, include/**, enhanced/**, records/import_names.tsv, analysis/ps4-0133/investment/**, analysis/ps4-0133/activities/activities.tsv, analysis/ps4-0133/worlds/bundles.tsv, analysis/bungie-manifest/items.tsv,
+    paths: [native/**, backend/**, third_party/p3n1cillin__d1reimagined-source/ps4/fixtures/56578/worlds/**, src/**, include/**, enhanced/**, records/import_names.tsv, analysis/ps4-0133/investment/**, analysis/ps4-0133/activities/activities.tsv, analysis/ps4-0133/worlds/bundles.tsv, analysis/ps4-0133/incidents.tsv, analysis/bungie-manifest/items.tsv,
             analysis/research/bungie-accounts/d1-Dattowatto.tar.xz, .github/workflows/build.yml]
 
 concurrency:
@@ -67,6 +67,7 @@ jobs:
           cp build/win/d1-native.exe backend/target/x86_64-pc-windows-gnullvm/release/d1-backend.exe dist/
           mkdir -p dist/data/worlds
           cp third_party/p3n1cillin__d1reimagined-source/ps4/fixtures/56578/worlds/{activities,slice-sets,worlds}.tsv analysis/ps4-0133/worlds/bundles.tsv dist/data/worlds/
+          cp analysis/ps4-0133/incidents.tsv dist/data/
           # the saved Bungie.net account a player can choose with `account = Dattowatto`: what the
           # backend's import reads (summary, and each character's inventory, progressions, activities
           # and item pages)

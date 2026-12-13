@@ -679,6 +679,8 @@ pub struct Host {
     named_rows: std::collections::HashSet<crate::sensor::RowKey>,
     /// the last arming given a fired trigger
     arming: u16,
+    /// each sensed squad's live-member count
+    squads: std::collections::HashMap<crate::sensor::RowKey, i64>,
     /// the mission's scripts (D1B_SCRIPTS), and the cinematic a script started
     script: Option<crate::script::Shared>,
     script_cinematic: Option<crate::sensor::RowKey>,
@@ -704,6 +706,7 @@ impl Default for Host {
             logged_bodies: Default::default(),
             named_rows: Default::default(),
             arming: 0,
+            squads: Default::default(),
             script: None,
             script_cinematic: None,
         }
@@ -1131,6 +1134,14 @@ impl Host {
                 .collect()
             }
             crate::sensor::CLIENT_SENSOR_SENSE_UPDATE => {
+                for (k, n) in crate::sensor::squad_counts(m.data) {
+                    if self.squads.insert(k, n) != Some(n) {
+                        info!("activity host: squad {:08X}/{}/{}: {n} alive", k.group, k.kind, k.index);
+                        if let Some(w) = &self.script {
+                            w.lock().unwrap().squad_alive.insert(k, n);
+                        }
+                    }
+                }
                 if let Some(t) = self.rows.as_mut() {
                     if t.on_sense(m.data) {
                         // stand-in for the scripts' all_players_are_ready(): go live
@@ -1395,6 +1406,14 @@ mod tests {
     }
 
     #[test]
+    fn incident_names_from_the_registry() {
+        assert_eq!(incident_name(3403), "player_trigger");
+        assert_eq!(incident_name(566), "player_spawned");
+        assert_eq!(incident_name(734), "any_kill");
+        assert_eq!(incident_name(0), "unnamed");
+    }
+
+    #[test]
     fn finds_a_row_ref_at_any_bit() {
         // 13 bits of something, then {0x992BB471, kind 29 + 1 (7 bits), index 30 + 0x8000}, then more
         let mut bits = String::from("1011001110101");
@@ -1568,24 +1587,35 @@ fn complete_after() -> Option<std::time::Duration> {
 /// Client message 18: incidents the client reports.
 pub const CLIENT_INCIDENT: u32 = 18;
 const INCIDENT_PLAYER_TRIGGER: u32 = 3403;
-const INCIDENT_PLAYER_SPAWNED_INITIAL: u32 = 566;
-const INCIDENT_PLAYER_SPAWNED: u32 = 2014;
+// (the registry: 566 is player_spawned, 2014 player_spawned_initial)
+const INCIDENT_PLAYER_SPAWNED_INITIAL: u32 = 2014;
+const INCIDENT_PLAYER_SPAWNED: u32 = 566;
 const INCIDENT_CINEMATIC_FINISHED: u32 = 891;
 const INCIDENT_CINEMATIC_SKIP: u32 = 1726;
 
-/// Names of the incidents seen from the client (D1 Reimagined's catalogue of this build).
+/// The client's incident registry (index -> name, where the name is known):
+/// analysis/ps4-0133/incidents.tsv from tools/packages/incidents.py, or data/incidents.tsv beside
+/// the executable.
+fn incident_names() -> &'static std::collections::HashMap<u32, String> {
+    static NAMES: std::sync::OnceLock<std::collections::HashMap<u32, String>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| {
+        let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("data").join("incidents.tsv")));
+        let path = beside.filter(|p| p.is_file()).unwrap_or_else(|| {
+            std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../analysis/ps4-0133/incidents.tsv"))
+        });
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        text.lines()
+            .filter(|l| !l.starts_with('#') && !l.starts_with("index"))
+            .filter_map(|l| {
+                let f: Vec<&str> = l.split('\t').collect();
+                Some((f.first()?.parse().ok()?, f.get(2).filter(|n| !n.is_empty())?.to_string()))
+            })
+            .collect()
+    })
+}
+
 fn incident_name(t: u32) -> &'static str {
-    match t {
-        566 => "player spawned (initial)",
-        2014 => "player spawned",
-        2079 => "player died",
-        2681 => "cinematic started",
-        891 => "cinematic finished",
-        1726 => "cinematic skipped",
-        3403 => "player trigger",
-        3569 => "interaction",
-        _ => "unnamed",
-    }
+    incident_names().get(&t).map_or("unnamed", String::as_str)
 }
 
 /// Message 18's incidents: a 5-bit count, then per incident a 12-bit index, a list flag and a

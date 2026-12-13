@@ -149,7 +149,20 @@ cleared `obj_m0_phase00_m1`, ended the highway phase and began `cosmo_m0_phase01
 and /47. The first phase change driven by the mission's own scripts. (A first walk stuck on a ledge
 at (327.7, -820.2); the bench's jump when stuck had to last longer at 1 frame a second.)
 
-Next: squad rows (place, alive counts from their
+**Incident names.** `tools/packages/incidents.py` reads the client's incident registry (class
+0x80800659, 3,902 records: index -> FNV-1 name hash) into `analysis/ps4-0133/incidents.tsv`; a name
+is kept where exactly one candidate string hashes to it (candidates: the executable's strings, the
+mission scripts, D1 Reimagined's catalogue and the tiger test harness's incident names; 213 named).
+The backend names incidents from it. 566 is `player_spawned` and 2014 `player_spawned_initial`
+(the labels were the other way round before); 734 is `any_kill`.
+
+**Squads.** The client's sense of a squad (B `0x80800357`) carries its live-member count at member 3
+(`+0x0C`, 6 bits; the harness's `alive`, D1 Reimagined's in-game measurement). The host keeps the
+latest count per squad, and the scripts' `alive_count`, `is_alive` and `is_dead` answer from it once
+the client has sensed the squad (before that they are unknown and a wait holds). `place` still sends
+nothing: D1 Reimagined saw the Wall's squads spawn from the client's own defaults.
+
+Next: squad placement (the A image, `0x8080071E`) (place, alive counts from their
 senses); objects; sequences.
 
 ## Not yet done
