@@ -26,8 +26,38 @@ Where to pick up. Keep this list current, and remove a step when it's done.
      every frame (docs/frame-scheduler.md); to be confirmed on a real GPU
    - next (piece 4, the Call of Duty model): the world drawn between its last two ticks, the local
      player's movement every frame, shots checked against what was shown, then a higher world tick
-2. **Renderer**: the full list of what is left, in order, is "Renderer: remaining work" below.
-3. **Shaders ahead of time** (piece 3), with pipeline libraries.
+2. **Renderer: no translation layer.** Agreed with the project owner: nothing between the engine and
+   Vulkan translates at runtime. Three parts, done together:
+   - **Draws.** The engine's device-context calls record Vulkan directly on the engine's own contexts,
+     threads and command lists. No draw capture, no `ng::Draw` records, no replay, no decoding of
+     descriptors or register words. "Renderer: remaining work" item 2 below is this.
+   - **Resources.** Textures, buffers and render targets are Vulkan objects made at the engine calls that
+     create them, bound from the engine's own material and constant structures, not looked up per
+     access through a shared table.
+   - **Shaders (option A, chosen).** The game's shaders exist only as compiled GCN code. Each is
+     recompiled once, ahead of time, into a proper native shader: structured control flow, values that
+     are uniform across a draw kept uniform, and constant buffers bound per draw with the engine's own
+     layouts. Each is checked against the original and stored as a build artifact, as the CPU code is
+     rebuilt into C++. The runtime translator (`native/gfx/translate.cpp`) is replaced, not improved.
+     Option B (hand-written replacement techniques) was not chosen.
+   Speed: on the owner's RTX 5090 (tests 70-73, Earth patrol) the frame is GPU-bound, at about 2 us of
+   GPU time per draw. Cutting the renderer's own barriers and copies (P0034-P0036) did not change the
+   frame rate.
+   The translator's output is a suspect, not yet measured on that GPU:
+   - any GCN shader with a branch becomes a dispatch loop over a switch;
+   - every register is a private variable;
+   - vector writes are masked by a lane bit once a shader changes EXEC;
+   - every constant, texture and sampler is read through a lookup in one storage buffer.
+   Per-pass GPU timing (`D1_NG_GPU_TIMING=1`) splits the GPU time by kind of pass, and counts the draws
+   whose pixel shader has branches. It is the baseline the recompiled shaders are measured against.
+   First reading, on lavapipe (a CPU rasteriser, so only the shares mean anything), Earth patrol in the
+   world:
+   - the 1920x1080 two-target pass with depth (the G-buffer: 15 passes, 1,732 draws a frame) has 44% of
+     the pass time;
+   - the 1536x1536 depth-only passes (shadow maps: 5,119 draws) have 17%;
+   - the full-screen passes (a few draws each) have most of the rest;
+   - 7% of draws use a pixel shader with branches.
+   The RTX 5090's split is pending the owner's run.
 4. **Frame scheduler** (piece 4): frame rate decoupled from the tick (done: P0021), look and camera every
    frame with no interpolation, the world on its own fixed tick drawn between ticks (next). Shared with
    input step 1.
@@ -36,96 +66,9 @@ Where to pick up. Keep this list current, and remove a step when it's done.
    These go as the calling game code is reconstructed.
 6. **Game code** (piece 6): 0 of about 54,800 functions rebuilt in `src/` so far (STATUS.md).
 
-**Open: intermittent title-screen hang (headless, about one launch in five).** The UI stage waits for
-package `ui_bootflow_unpatchable` (stage bit 2). Its load request stays queued at 0x8027b8d08 because
-`00ac7490` completes a slot only when `008d9d60` (the request's sync object, through `00346c90`) reads 2;
-the file I/O workers sit idle. Ruled out: the order of a read's completion callback (`000802e0`) against
-its issuer (`0007eca0` / `0007ee40`). With a 3 ms stall after every callback-carrying `sceFiosFHPread`
-(more than 8,192 reads, so the completion ran first nearly every time) the launch still got past the
-title screen. A run that got past the title screen logs `sceNpTrophyCreateContext`; a hung one never does.
-At `ed79177` it did not recur in 9 further launches (6 plain, 2 with that stall, 1 under watchpoints).
-A lead: a scratch census that took a host mutex and inserted into a `std::map` inside
-`unbind_texture_everywhere` (about 400 calls per frame, render thread) stalled the boot flow in both
-launches tried. One stalled at `bootflow:bootload`, one at the loading spinner after the title screen.
-The committed build and a lock-free version of the same census both reached the character screen.
-In the stalled title-screen launch, the waited-on load's sync object (`02880001`, state 2/1) forwards to
-`02fa0001`, which sat in state 3 with +7 = 1, so `00346c90` reported 1, not 2. The engine's main
-thread waited on an event flag, and the job and async-job workers were idle on their semaphores.
-The hang looks timing-sensitive (a slower render thread exposes it); the job in state 3 is where to
-look next.
-Traced further: a watchpoint on that object's state bytes in a launch that got through shows each
-use of the slot going 0 → 3 (`00349cb0` makes it a queued load) → +7 = 1 (`0034a1d0`
-global_resource_load issues it) → +7 = 2 (`00346d30`, called from `0034b230` / `00347d10`, completes
-it). In the stall it stays issued and is never completed. For a state-3 object, `0034a1d0` only adds
-it to the resourcerer's queue (`+0x14080`). When the queue head has a lower priority and the global
-`02693c04` is 0, it posts message 9 to the resourcerer (`000cc750`) and sets `02693c04` to 2.
-`02693c04` (0 idle, 1 busy, 2 preempt requested) is a plain global written from several functions
-(`00346de0`, `003473a0`, `00347770`, `00347880`, `003488e0`, `00349500`, `0034a590`, `0034b100`,
-`0034b230`). A lost update there would strand a queued load: to be checked against that state in
-the next stalled launch.
-Checked in a stalled launch and in a traced healthy one:
-- **Stalled:** `02693c04` = 0 and the queue at `+0x14080` is empty. The in-flight request at `+0x14094` is
-  that object (`02fa0001`), and the streaming message queue at `0256c880` is empty.
-- **Healthy, traced with breakpoints:**
-  - Each request goes `00347880` → `00347d10` (it gets an operation id in `02693c00`, 0 here, or
-    0xffff for a failed start).
-  - Its completion arrives as `0034b230` with kind 0 and the request id.
-  - That happens on the same job thread (`job #0`), after the request is already in `+0x14094`.
-So there is no cross-thread race with the loader. In the stall, the completion for the issued
-request never arrives at all. `00347d10` starts its read through the streaming module at
-`000cc2d0`…`000cdeb0` (`000cc750` posts its message 9, `000ccb60` cancels), which delivers
-completions through `00bb4690`. The lost completion is somewhere between that module and its
-file reads; that is the next place to trace.
-Rate at `c0b61f0` (Linux, lavapipe): 1 stall in 9 launches of the committed build, after which
-8 in a row reached the character screen. Launches with extra work on the render thread stalled more
-often. The next stall gets the engine's in-flight read counter (`01ac4f34`). If it is above 0, a read
-never completed in the native file queue; if 0, the engine lost a completion it was given.
-The next stall (with a build that scopes the renderer's own barriers; same signature) showed:
-- **Counters:** `01ac4f34` = 0. The streaming module's own in-flight count (`0254c538`) is 87, and
-  its read ring (head `0254612c`, count `02546130` = 91 of 640) holds 22,362,544 bytes. That is over
-  its 20 MB gate (`0254edb4` < 0x1400000 in `000cff90` state 0x10), so it schedules nothing more. The
-  ring's sizes add up exactly to that counter: no drift.
-- **The stuck reads:** the head slot (556) and 86 others are issued (status 1) with engine I/O
-  request ids 0x2f8…0x3fd, and their callback (`000d3470`) never ran. All are for one file object
-  (`0180c00e`, `ps4_ui_bootflow_unp4_0.pkg`).
-- **Their request records** (pool at `01a23928`, stride 0xb8) all read: state `+0x5c` = 5, kind
-  `+0` = 1, `+0x68` = 0 (not in flight), result `+0x94` = -1.
-- **The I/O scheduler:** its queues are empty (heads `01a2393a`, `01a23938` = 0xffff, per-priority
-  counts 0), and the `FILE ASYNC IO` thread waits on its event in `00080960`.
-- **Why nothing issues them:** `0007d370` only issues a state-5 request of kind 2 (`0007ee40`) or 3
-  (`0007eca0`). A watchpoint on a healthy launch shows the allocator (`0007f970`) writes kind 1
-  with state 5, so kind-1 reads take another path, from `0007c450` / `0007cf20`.
-The lost reads are kind-1 requests left out of every scheduler queue. Next: trace how a kind-1
-read is issued, and where it can be dropped.
-Traced on a healthy launch (breakpoints on the I/O thread's handlers, counted by request kind
-and state):
-- Kind 2 and 3 reads go through `0007d370` → `0007ee40` / `0007eca0` (via `0007c730` / `0007c600`).
-- Kind-1 state-5 requests only ever reach `0007e090`: 49,322 calls, from `0007cf20`. `0007cf20` sends
-  a request there only when its `+0x6c` counter is not 0; streaming code raises that counter
-  atomically through `000842f0` (callers `000ce9c0`, `000cf100`, `000d4e10`).
-- The stuck requests are kind 1 with `+0x6c` = 0. `0007cf20` sends those to `0007d370`, which has
-  nothing for kind 1, or to `0007ce00`, so they are never issued.
-
-**Resolved (B0208, P0037).** The "empty queues" above were the scheduler's own lists. The stuck reads
-are on the file async device's pending list (`01ac4be0` + 0x300): `00083e30` queues them there, and the
-`FILE ASYNC IO` thread serves that device once per pass (`00081cd0`, docs/file-async.md). The device
-reads through a ring of four slots. Each slot needs one of only two compressed read buffers to decompress
-and hash its block.
-- **What the stall looks like:** dumped in four stalled boots, at the title screen and at bootload. The
-  ring is full. Its head slot is in state 3 (decompress) holding no buffer, and the other three slots are
-  finished (state 5; a finished slot is only retired once it is the head). Both buffers are free in the
-  pool. No file operation is in flight, and the thread waits on `EV:FileAsyncWorkReady`.
-- **Confirmation:** one manual wake of the thread (calling `00082a70` from gdb) lets the boot continue.
-- **Cause:** the slot sweep (`00081d20`) visits the ring once from its head. The head slot found no
-  buffer free and was skipped. Slots behind it then finished in the same sweep and put their buffers
-  back, but nothing returns to the head. Releasing a buffer does not wake the thread either. With every
-  other slot finished, no event ever comes.
-- **Why it is common here:** it needs the head to finish reading last. Native FIOS completes host reads
-  in parallel, so completions arrive out of order: about 1 boot in 3. The console's disk completes in
-  order, which makes the bug rare there.
-- The `+0x6c` counter above only matters for requests the scheduler issues itself.
-- **Fix:** enhanced `00081cd0` (P0037) sweeps again while a slot waits for a buffer and one is free.
-  Measured in docs/file-async.md.
+**Fixed: intermittent title-screen and bootload hang** (B0208, P0037). An engine bug in the file async
+device: a slot waiting for a read buffer was not retried when the same sweep freed one, and nothing woke
+the I/O thread again. Cause, evidence and the fix: docs/file-async.md.
 
 On the owner's machine, when there's time to test: run with `$env:D1_NATIVE_FRAME_TRACE=1` and
 `$env:D1_NG_GPU_TIMING=1` for GPU timing and a frame trace.

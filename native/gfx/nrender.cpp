@@ -591,6 +591,10 @@ struct Sub {
     // (and render pass boundaries); a dump's counter is the sum of the stretches before it
     VkQueryPool qpool = VK_NULL_HANDLE;
     VkQueryPool timepool = VK_NULL_HANDLE;
+    // D1_NG_GPU_TIMING: a timestamp before and after each render pass instance, and what the pass was
+    VkQueryPool passpool = VK_NULL_HANDLE;
+    struct PassMeta { uint32_t w = 0, h = 0, ncolor = 0, draws = 0, branchy = 0; VkFormat f0 = VK_FORMAT_UNDEFINED; bool depth = false, ended = false; };
+    std::vector<PassMeta> passes;
     uint32_t q_used = 0;
     struct ZRec { uint64_t dest; uint32_t boundary; uint64_t mapping; };
     std::vector<ZRec> zrecs;
@@ -728,6 +732,12 @@ struct Renderer {
     void free_bindless_view(uint16_t id, uint8_t dim, uint8_t kind);
     Stats st;
     uint32_t timestamp_bits = 0; // zero: timing disabled or unsupported
+    static constexpr uint32_t kPassTimings = 1024;  // render pass instances timed per submission
+    // GPU time by kind of render pass (size, first colour format, colour count, depth), per stats interval
+    struct PassTiming { double ns = 0; uint64_t passes = 0, draws = 0, branchy = 0; };
+    std::mutex pass_timing_m;
+    std::map<std::tuple<uint32_t, uint32_t, uint32_t, uint32_t, bool>, PassTiming> pass_timing;
+    double pass_timing_total_ns = 0;
 
     // per-submission recording state
 
@@ -862,6 +872,7 @@ struct Renderer {
         // with VK_ATTACHMENT_STORE_OP_NONE, so the instance writes nothing a sample could race with),
         // and those of the open instance.
         std::vector<Image*> ro_next, pass_ro;
+        int32_t pass_meta = -1;  // (D1_NG_GPU_TIMING: this pass's entry in its submission's passes)
         uint64_t pass_key = 0;
         Image* pass_color[8] = {};
         Image* pass_depth = nullptr;
@@ -1913,6 +1924,14 @@ void Renderer::begin_record() {
             vkCmdResetQueryPool(sb.cmd, sb.timepool, 0, 2);
             vkCmdWriteTimestamp2(sb.cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, sb.timepool, 0);
         }
+        if (!sb.passpool) {
+            VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+            qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+            qi.queryCount = 2 * kPassTimings;
+            if (vkCreateQueryPool(ctx.device, &qi, nullptr, &sb.passpool) != VK_SUCCESS) sb.passpool = VK_NULL_HANDLE;
+        }
+        sb.passes.clear();
+        if (sb.passpool) vkCmdResetQueryPool(sb.cmd, sb.passpool, 0, 2 * kPassTimings);
     }
     rc().dstate.valid = false;
     rc().dstate.stage_valid[0] = rc().dstate.stage_valid[1] = false;
@@ -2073,6 +2092,23 @@ void Renderer::retire_one(bool known_complete,bool reclaim) {
             st.gpu_span_max_ns = std::max(st.gpu_span_max_ns, ns);
             ++st.gpu_span_count;
         }
+    }
+    if (sb.passpool && !sb.passes.empty()) {
+        std::vector<uint64_t> t(2 * sb.passes.size());
+        if (vkGetQueryPoolResults(ctx.device, sb.passpool, 0, uint32_t(t.size()), t.size() * 8, t.data(), 8,
+                                  VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+            const uint64_t mask = timestamp_bits >= 64 ? UINT64_MAX : (uint64_t(1) << timestamp_bits) - 1;
+            std::lock_guard lk(pass_timing_m);
+            for (size_t k = 0; k < sb.passes.size(); ++k) {
+                const Sub::PassMeta& m = sb.passes[k];
+                if (!m.ended) continue;
+                const double ns = double((t[2 * k + 1] - t[2 * k]) & mask) * ctx.props.limits.timestampPeriod;
+                PassTiming& e = pass_timing[{m.w, m.h, uint32_t(m.f0), m.ncolor, m.depth}];
+                e.ns += ns, ++e.passes, e.draws += m.draws, e.branchy += m.branchy;
+                pass_timing_total_ns += ns;
+            }
+        }
+        sb.passes.clear();
     }
     write_results(i, sb.serial);
     for (auto& b : sb.staging) free_buffer(b);
@@ -4535,6 +4571,12 @@ void Renderer::end_pass() {
     }
     rc().in_pass = false, rc().pass_secondary = false;
     rc().pass_ro.clear();
+    if (rc().pass_meta >= 0) {
+        Sub& tsb = subs[rc().cur];
+        vkCmdWriteTimestamp2(rc().cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, tsb.passpool, uint32_t(2 * rc().pass_meta + 1));
+        tsb.passes[size_t(rc().pass_meta)].ended = true;
+        rc().pass_meta = -1;
+    }
     if (rc().full_due) {  // (an everything-flush inside the pass, with only this command buffer's draws before it)
         attachment_barrier(true);
         rc().full_due = false, rc().unflushed.clear(), rc().flush_due.clear();
@@ -4991,6 +5033,16 @@ void Renderer::begin_pass(Image* const* colors, Image* depth, bool secondaries) 
             vkCmdBeginQuery(rc().cmd, sb.qpool, sb.q_used, ctx.occlusion_precise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
             rc().q_active = int32_t(sb.q_used++);
         }
+    }
+    rc().pass_meta = -1;
+    if (Sub& tsb = subs[rc().cur]; tsb.passpool && tsb.passes.size() < kPassTimings) {
+        Sub::PassMeta m;
+        m.w = w, m.h = h, m.ncolor = n, m.depth = depth != nullptr;
+        for (uint32_t i = 0; i < 8; ++i)
+            if (colors[i]) { m.f0 = colors[i]->format; break; }
+        rc().pass_meta = int32_t(tsb.passes.size());
+        tsb.passes.push_back(m);
+        vkCmdWriteTimestamp2(rc().cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, tsb.passpool, uint32_t(2 * rc().pass_meta));
     }
     vkCmdBeginRendering(rc().cmd, &ri);
     rc().in_pass = true;
@@ -5914,6 +5966,11 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
     }
     if (predicated) vkCmdEndConditionalRenderingEXT(cmd);
     ++r.draws;
+    if (rc().pass_meta >= 0 && rc().cur != UINT32_MAX) {
+        Sub::PassMeta& m = subs[rc().cur].passes[size_t(rc().pass_meta)];
+        ++m.draws;
+        if (p->ps && p->ps->res.uses_branches) ++m.branchy;
+    }
     static const bool drawstats = std::getenv("D1_NG_DRAWSTATS") != nullptr;
     if (!r.parallel && drawstats && st.frames == passlog_frame) {
         auto& e = frame_draws[uint64_t(dr.ps) ^ uint64_t(dr.vs) << 20];
@@ -8248,6 +8305,29 @@ void print_stats() {
             s.gpu_span_max_ns / 1e6, (unsigned long long)s.gpu_span_count);
         s.gpu_span_ns = s.gpu_span_max_ns = 0;
         s.gpu_span_count = 0;
+        std::lock_guard lk(g->pass_timing_m);
+        if (!g->pass_timing.empty()) {
+            std::vector<std::pair<std::tuple<uint32_t, uint32_t, uint32_t, uint32_t, bool>, Renderer::PassTiming>> v(g->pass_timing.begin(),
+                                                                                                         g->pass_timing.end());
+            std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.second.ns > b.second.ns; });
+            double br_ns = 0, br_draws = 0, all_draws = 0;
+            for (auto& [k, e] : v) {
+                all_draws += double(e.draws), br_draws += double(e.branchy);
+                if (e.draws) br_ns += e.ns * double(e.branchy) / double(e.draws);
+            }
+            log("native renderer: GPU time in render passes %.2f ms per frame; %.0f%% of their draws use a pixel shader with "
+                "branches (the passes' time split by draws: %.2f ms per frame)",
+                g->pass_timing_total_ns / f / 1e6, all_draws ? 100.0 * br_draws / all_draws : 0.0, br_ns / f / 1e6);
+            for (size_t k = 0; k < v.size() && k < 12; ++k) {
+                auto& [key, e] = v[k];
+                log("native renderer:   pass %ux%u format %u x%u%s: %.2f ms per frame, %.1f passes, %.0f draws (%.0f with "
+                    "branches) per frame",
+                    std::get<0>(key), std::get<1>(key), std::get<2>(key), std::get<3>(key), std::get<4>(key) ? " +depth" : "",
+                    e.ns / f / 1e6, double(e.passes) / f, double(e.draws) / f, double(e.branchy) / f);
+            }
+            g->pass_timing.clear();
+            g->pass_timing_total_ns = 0;
+        }
     }
     if (const double n = double(s.draws - s.t_draws); n > 0)
         log("native renderer: per draw (%.0f draws per frame, %.0f%% recorded in parallel): pipeline %.0f ns, geometry %.0f ns, "
