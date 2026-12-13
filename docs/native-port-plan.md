@@ -51,8 +51,11 @@ Where to pick up. Keep this list current, and remove a step when it's done.
        found two errors the old translator also had, both now fixed: constants at literal offsets read
        from garbage (26% of the game's programs), and half overflow became infinity instead of the
        largest half.
-     - Next: constants and resources as declared bindings, bound from the engine's context state (with
-       "Draws" below); then the stored, checked artifacts, which end shader work at load time.
+     - Done: constant buffers are uniform buffers at the shaders' own slots, pushed per draw, and
+       texture and sampler indices come from push constants: the per-draw table in the ring and its
+       dependent loads are gone (native-shaders.md, "Binding model").
+     - Next: textures as descriptors of their own, from the engine's setters (with "Draws" below);
+       then the stored, checked artifacts, which end shader work at load time.
    Speed: on the owner's RTX 5090 (tests 70-73, Earth patrol) the frame is GPU-bound, at about 2 us of
    GPU time per draw. Cutting the renderer's own barriers and copies (P0034-P0036) did not change the
    frame rate.
@@ -60,8 +63,8 @@ Where to pick up. Keep this list current, and remove a step when it's done.
    register a module-global variable, vector writes masked by a lane bit once a shader changed EXEC.
    The recompiler removes all three (per pixel program, on average: 147.7 `OpSelect` down to 30.8,
    48 module-global variables down to 0, SPIR-V 29% smaller). Its effect on the 5090's frame rate is
-   pending the owner's measurement. Still the same as before: every constant, texture and sampler is
-   read through a lookup in one storage buffer (the bindings step above).
+   pending the owner's measurement. Constants were also read from system memory across PCIe on a
+   discrete GPU (now device-local copies), through a per-draw table lookup (now uniform buffers).
    Per-pass GPU timing (`D1_NG_GPU_TIMING=1`) splits the GPU time by kind of pass, and counts the draws
    whose pixel shader has branches. It is the baseline the recompiled shaders are measured against.
    First reading, on lavapipe (a CPU rasteriser, so only the shares mean anything), Earth patrol in the
@@ -539,16 +542,14 @@ state) is deleted.
    were written after their draw call and before the list closed (dynamic geometry: 0 of 170,391).
    On the console that's fine because the GPU reads the constant memory directly. Every bound
    constant buffer is in the command-buffer arena the device contexts allocate from (`s_alloc`; the first
-   million checked, none elsewhere), and peak use is 36 MiB. A draw binds each constant buffer by its
-   dword offset in the arena (256 MiB at `0xF80000000`; `kConstMemoryBit` marks it in the draw table).
-   Shaders read a copy of the arena in GPU memory (device-local, written by the CPU: Resizable BAR),
-   binding 13's second storage buffer, at the same offsets. Each recording copies the ranges its draws
-   bind into it just before it is submitted, after the engine's last write, so the GPU reads the
-   game's own writes as on the console (Earth patrol: 1.1 MiB in about 780 ranges per frame).
+   million checked, none elsewhere), and peak use is 36 MiB (256 MiB reserved at `0xF80000000`).
+   Each constant buffer a draw binds is a uniform buffer in the ring (device-local, written by the
+   CPU: Resizable BAR), a copy of the range the engine bound, filled just before the recording is
+   submitted, after the engine's last write, so the GPU reads the game's own writes as on the console
+   (Earth patrol: about 1 MiB in 9,000 buffers per frame).
    Until this, the arena was host memory imported into Vulkan (`VK_EXT_external_memory_host`, no longer
    required), so every constant read of every shader on a discrete GPU crossed PCIe: on the RTX 5090
-   that is memory type 2, system memory. The copy of every constant
-   buffer into the ring when a list was replayed is deleted. Arena chunks are reused once every
+   that is memory type 2, system memory. Arena chunks are reused once every
    recording made before their list was released has completed on the GPU (a recording-serial
    floor published by the renderer), instead of after three flips. A chunk that holds a binding
    still bound to a context or a view snapshot waits until it isn't.

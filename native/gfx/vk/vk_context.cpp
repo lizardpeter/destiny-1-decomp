@@ -157,15 +157,17 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
     else if (!f12.descriptorBindingSampledImageUpdateAfterBind) missing = "descriptorBindingSampledImageUpdateAfterBind";
     else if (!f12.descriptorBindingUpdateUnusedWhilePending) missing = "descriptorBindingUpdateUnusedWhilePending";
     else if (!f14.maintenance5) missing = "maintenance5";
+    else if (!f14.pushDescriptor) missing = "pushDescriptor";                       // constant buffers, per draw
+    else if (!f12.uniformBufferStandardLayout) missing = "uniformBufferStandardLayout";  // (their uint arrays)
     else if (!f.features.shaderImageGatherExtended) missing = "shaderImageGatherExtended";
     else if (!f.features.shaderSampledImageArrayDynamicIndexing) missing = "shaderSampledImageArrayDynamicIndexing";
-    else if (!f.features.shaderStorageBufferArrayDynamicIndexing) missing = "shaderStorageBufferArrayDynamicIndexing";
     if (missing) return fail("%s lacks the Vulkan feature %s", ctx.name, missing);
     ctx.host_image_copy = f14.hostImageCopy;
 
     // enable exactly what we use
     VkPhysicalDeviceVulkan14Features e14{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES};
     e14.maintenance5 = VK_TRUE;
+    e14.pushDescriptor = VK_TRUE;
     e14.maintenance6 = f14.maintenance6;
     e14.hostImageCopy = f14.hostImageCopy;
     e14.dynamicRenderingLocalRead = f14.dynamicRenderingLocalRead;
@@ -176,19 +178,18 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
     e13.maintenance4 = VK_TRUE;
     VkPhysicalDeviceVulkan12Features e12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &e13};
     e12.timelineSemaphore = VK_TRUE;
+    e12.uniformBufferStandardLayout = VK_TRUE;
     e12.scalarBlockLayout = f12.scalarBlockLayout;
     e12.descriptorIndexing = VK_TRUE;
     e12.shaderSampledImageArrayNonUniformIndexing = f12.shaderSampledImageArrayNonUniformIndexing;
     e12.runtimeDescriptorArray = f12.runtimeDescriptorArray;
     e12.descriptorBindingPartiallyBound = VK_TRUE;
     e12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
-    e12.descriptorBindingStorageBufferUpdateAfterBind = f12.descriptorBindingStorageBufferUpdateAfterBind;
     e12.descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
     VkPhysicalDeviceVulkan11Features e11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &e12};
     VkPhysicalDeviceFeatures2 ef{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &e11};
     ef.features.shaderImageGatherExtended = VK_TRUE;
     ef.features.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
-    ef.features.shaderStorageBufferArrayDynamicIndexing = VK_TRUE;  // (ring or constant memory, per draw)
     ef.features.independentBlend = f.features.independentBlend;
     ef.features.samplerAnisotropy = f.features.samplerAnisotropy;
     ef.features.depthClamp = f.features.depthClamp;

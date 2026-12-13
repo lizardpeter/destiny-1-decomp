@@ -169,14 +169,13 @@ private:
     // ---------------------------------------------------------------- resources
     void analyse_origins(const Program& p);
     ResRef resolve(uint32_t first_sgpr, size_t inst_index, uint8_t want_type);
-    Id ring_var();
-    Id ring_load(Id dword_idx);
-    Id cb_load(Id cb_word, Id dword_idx);
+    Id cb_read(uint8_t slot, Id dword_idx);  // a constant buffer's dword (its uniform buffer)
+    Id slot_word(uint8_t slot);              // a texture slot's view and sampler (push constants)
     Id tex_array_var(TexDim td, uint8_t tk);
     Id sampler_array_var();
     Id load_texture(uint8_t api);
     Id load_sampler(uint8_t api);
-    Id load_cb_base(uint8_t api);
+    void use_cb(uint8_t api);
 
     // ---------------------------------------------------------------- translation
     void prologue();
@@ -208,7 +207,8 @@ private:
     // origins of the SGPRs each memory instruction uses, by instruction index
     std::map<size_t, std::vector<Origin>> origins_;
     Id tex_array_vars_[kBindlessImageBindings] = {};
-    Id samp_array_var_ = 0, ring_var_ = 0, push_var_ = 0, table_off_ = 0;
+    Id samp_array_var_ = 0, push_var_ = 0;
+    Id cb_vars_[16] = {};
     std::map<uint32_t, Id> ps_inputs_, ps_flat_inputs_, outputs_, vs_outputs_;
     Id vs_output(uint32_t loc) {  // a vertex parameter output by location
         Id& var = vs_outputs_[loc];
@@ -297,38 +297,37 @@ ResRef Recompiler::resolve(uint32_t first_sgpr, size_t index, uint8_t want) {
     return {};
 }
 
-Id Recompiler::ring_var() {
-    if (!ring_var_) {
-        const Id arr = m_.t_runtime_array(tu_);
+// A constant-buffer read: the API slot's uniform buffer, bound per draw (set 1).
+Id Recompiler::cb_read(uint8_t slot, Id dword_idx) {
+    Id& v = cb_vars_[slot & 15];
+    if (!v) {
+        const Id arr = m_.t_array(tu_, kConstBufferBytes / 4);
         m_.decorate(arr, DecArrayStride, {4});
         const Id st = m_.t_struct({arr});
         m_.decorate(st, DecBlock);
         m_.member_decorate(st, 0, DecOffset, {0});
-        m_.member_decorate(st, 0, DecNonWritable);
-        const Id bufs = m_.t_array(st, kBindlessRingBuffers);
-        ring_var_ = global(m_.t_ptr(SCStorageBuffer, bufs), SCStorageBuffer);
-        m_.decorate(ring_var_, DecDescriptorSet, {0});
-        m_.decorate(ring_var_, DecBinding, {kBindlessRingBinding});
+        v = global(m_.t_ptr(SCUniform, st), SCUniform);
+        m_.decorate(v, DecDescriptorSet, {kConstBufferSet});
+        m_.decorate(v, DecBinding, {(d_.stage == Stage::Vertex ? 0u : 16u) + (slot & 15u)});
+        char b[16];
+        std::snprintf(b, sizeof b, "cb%u", slot & 15u);
+        m_.name(v, b);
     }
-    return ring_var_;
+    return ld(m_.op_r(OpAccessChain, m_.t_ptr(SCUniform, tu_), {v, m_.c_u32(0), dword_idx}), tu_);
 }
 
-Id Recompiler::ring_load(Id dword_idx) {
-    const Id pu = m_.t_ptr(SCStorageBuffer, tu_);
-    const Id p = m_.op_r(OpAccessChain, pu, {ring_var(), m_.c_u32(0), m_.c_u32(0), dword_idx});
-    return ld(p, tu_);
-}
-
-// A constant-buffer read: cb_word is the buffer's table entry (dword offset, kConstMemoryBit for the
-// game's constant memory), dword_idx the offset already added to it. The buffer index is the same
-// for every invocation of a draw.
-Id Recompiler::cb_load(Id cb_word, Id dword_idx) {
-    const Id pu = m_.t_ptr(SCStorageBuffer, tu_);
-    m_.capability(CapStorageBufferArrayDynamicIndexing);
-    const Id buf = m_.op_r(OpShiftRightLogical, tu_, {cb_word, m_.c_u32(31)});
-    const Id idx = m_.op_r(OpBitwiseAnd, tu_, {dword_idx, m_.c_u32(~kConstMemoryBit)});
-    const Id p = m_.op_r(OpAccessChain, pu, {ring_var(), buf, m_.c_u32(0), idx});
-    return ld(p, tu_);
+// A texture slot's (view & 0xFFFF) | (sampler << 16), from the push constants.
+Id Recompiler::slot_word(uint8_t slot) {
+    if (!push_var_) {
+        const Id arr = m_.t_array(tu_, kSlotWordsBytes / 4);
+        m_.decorate(arr, DecArrayStride, {4});
+        const Id pst = m_.t_struct({arr});
+        m_.decorate(pst, DecBlock);
+        m_.member_decorate(pst, 0, DecOffset, {0});
+        push_var_ = global(m_.t_ptr(SCPushConstant, pst), SCPushConstant);
+    }
+    const uint32_t i = (d_.stage == Stage::Vertex ? 0u : 16u) + (slot & 15u);
+    return ld(m_.op_r(OpAccessChain, m_.t_ptr(SCPushConstant, tu_), {push_var_, m_.c_u32(0), m_.c_u32(i)}), tu_);
 }
 
 Id Recompiler::tex_array_var(TexDim td, uint8_t tk) {
@@ -370,7 +369,7 @@ Id Recompiler::load_texture(uint8_t api) {
     const Id sty = tk == 0 ? tf_ : tk == 1 ? tu_ : ti_;
     const Id img_t = m_.t_image(sty, dim, false, td == TexDim::Tex2DArray, false, 1);
     const Id arr_var = tex_array_var(td, tk);
-    const Id ts = ring_load(m_.op_r(OpIAdd, tu_, {table_off_, m_.c_u32(16u + slot)}));
+    const Id ts = slot_word(slot);
     const Id view_id = m_.op_r(OpBitwiseAnd, tu_, {ts, m_.c_u32(kMaxBindlessViews - 1)});
     const Id p_img = m_.op_r(OpAccessChain, m_.t_ptr(SCUniformConstant, img_t), {arr_var, view_id});
     return ld(p_img, img_t);
@@ -382,34 +381,23 @@ Id Recompiler::load_sampler(uint8_t api) {
         r_.samp_mask |= uint16_t(1u << slot);
         r_.bindings.push_back({Binding::Sampler, slot, 16u + slot});
     }
-    const Id ts = ring_load(m_.op_r(OpIAdd, tu_, {table_off_, m_.c_u32(16u + slot)}));
+    const Id ts = slot_word(slot);
     const Id samp_id = m_.op_r(OpBitwiseAnd, tu_,
                                {m_.op_r(OpShiftRightLogical, tu_, {ts, m_.c_u32(16)}), m_.c_u32(kMaxBindlessSamplers - 1)});
     const Id p_smp = m_.op_r(OpAccessChain, m_.t_ptr(SCUniformConstant, m_.t_sampler()), {sampler_array_var(), samp_id});
     return ld(p_smp, m_.t_sampler());
 }
 
-Id Recompiler::load_cb_base(uint8_t api) {
+void Recompiler::use_cb(uint8_t api) {
     const uint8_t slot = api & 15;
     if (!(r_.cb_mask >> slot & 1)) {
         r_.cb_mask |= uint16_t(1u << slot);
         r_.bindings.push_back({Binding::ConstBuffer, slot, 32u + slot});
     }
-    return ring_load(m_.op_r(OpIAdd, tu_, {table_off_, m_.c_u32(slot)}));
 }
 
 // ---------------------------------------------------------------------------- prologue
 void Recompiler::prologue() {
-    {
-        const Id pst = m_.t_struct({tu_, tu_});
-        m_.decorate(pst, DecBlock);
-        m_.member_decorate(pst, 0, DecOffset, {0});
-        m_.member_decorate(pst, 1, DecOffset, {4});
-        push_var_ = global(m_.t_ptr(SCPushConstant, pst), SCPushConstant);
-        const Id p_off = m_.op_r(OpAccessChain, m_.t_ptr(SCPushConstant, tu_),
-                                 {push_var_, m_.c_u32(d_.stage == Stage::Vertex ? 0u : 1u)});
-        table_off_ = ld(p_off, tu_);
-    }
     if (d_.stage == Stage::Pixel) {
         // input VGPRs in SPI_PS_INPUT_ADDR order
         static const uint8_t counts[16] = {2, 2, 2, 3, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1};
@@ -612,18 +600,19 @@ void Recompiler::emit_smrd(const Inst& in, size_t index) {
         for (uint32_t i = 0; i < n; ++i) write_s(in.dst.code + i, m_.c_u32(0));
         return;
     }
-    const Id cb_base = load_cb_base(cb.api);
-    Id base;  // dword index
-    if (in.smrd_imm) base = m_.c_u32(in.smrd_offset);
-    else {
-        Operand o;
-        o.code = uint16_t(in.smrd_offset);
-        base = m_.op_r(OpShiftRightLogical, tu_, {in.smrd_offset == 255 ? m_.c_u32(in.literal) : read_u(o, in), m_.c_u32(2)});
-    }
-    const Id ring_base = m_.op_r(OpIAdd, tu_, {cb_base, base});
+    use_cb(cb.api);
+    // the dword index: a constant for an immediate or literal offset (most reads), so the driver sees a
+    // fixed offset into the uniform buffer
     for (uint32_t i = 0; i < n; ++i) {
-        const Id idx = i ? m_.op_r(OpIAdd, tu_, {ring_base, m_.c_u32(i)}) : ring_base;
-        write_s(in.dst.code + i, cb_load(cb_base, idx));
+        Id idx;
+        if (in.smrd_imm) idx = m_.c_u32(in.smrd_offset + i);
+        else if (in.smrd_offset == 255) idx = m_.c_u32(in.literal / 4 + i);
+        else {
+            Operand o;
+            o.code = uint16_t(in.smrd_offset);
+            idx = m_.op_r(OpIAdd, tu_, {m_.op_r(OpShiftRightLogical, tu_, {read_u(o, in), m_.c_u32(2)}), m_.c_u32(i)});
+        }
+        write_s(in.dst.code + i, cb_read(cb.api, idx));
     }
 }
 
@@ -1203,11 +1192,10 @@ void Recompiler::emit_buffer_load(const Inst& in, size_t index) {
     if (in.offen) addr = m_.op_r(OpIAdd, tu_, {addr, ld(vreg(va++), tu_)});
     addr = m_.op_r(OpIAdd, tu_, {addr, read_u(in.soffset, in)});
     const Id base = m_.op_r(OpShiftRightLogical, tu_, {addr, m_.c_u32(2)});
-    const Id cb_base = load_cb_base(cb.api);
-    const Id ring_base = m_.op_r(OpIAdd, tu_, {cb_base, base});
+    use_cb(cb.api);
     for (uint32_t i = 0; i < n; ++i) {
-        const Id idx = i ? m_.op_r(OpIAdd, tu_, {ring_base, m_.c_u32(i)}) : ring_base;
-        write_v(in.vdata + i, cb_load(cb_base, idx));
+        const Id idx = i ? m_.op_r(OpIAdd, tu_, {base, m_.c_u32(i)}) : base;
+        write_v(in.vdata + i, cb_read(cb.api, idx));
     }
 }
 

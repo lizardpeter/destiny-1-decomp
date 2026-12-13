@@ -18,11 +18,11 @@
 // (set 0) bound once per command buffer:
 //   bindings 0..11: bindless sampled image arrays (uint32_t(TexDim) * 3 + tex_kind)
 //   binding 12:     bindless sampler array
-//   binding 13:     upload ring storage buffer (constant buffers and per-stage slot tables)
-// Push constants carry two 32-bit dword offsets into the ring storage buffer (offset 0 =
-// vertex stage table, offset 4 = pixel stage table). Each stage table is 32 dwords:
-//   dwords 0..15:   constant buffer dword offset in the ring for API slot 0..15
-//   dwords 16..31:  (view_id & 0xFFFF) | (sampler_id << 16) for API slot 0..15
+// Set 1 (push descriptors, set per draw): the constant buffers, one uniform buffer per API slot the
+// shader reads: binding slot (vertex stage), 16 + slot (pixel stage); each a uint array (std430
+// layout, uniformBufferStandardLayout), at most 64 KiB.
+// Push constants (128 bytes): for each stage and texture/sampler API slot, (view_id & 0xFFFF) |
+// (sampler_id << 16): words 0..15 the vertex stage's slots, 16..31 the pixel stage's.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -33,12 +33,9 @@ namespace d1::gcn {
 
 constexpr uint32_t kBindlessImageBindings = 12;
 constexpr uint32_t kBindlessSamplerBinding = 12;
-constexpr uint32_t kBindlessRingBinding = 13;
-// Binding 13 holds two storage buffers: [0] the renderer's ring (draw tables, copied data) and
-// [1] the game's constant memory (its command-buffer arena, imported as Vulkan memory). A
-// constant buffer's table entry is a dword offset; this bit selects the game's memory.
-constexpr uint32_t kBindlessRingBuffers = 2;
-constexpr uint32_t kConstMemoryBit = 0x80000000u;
+constexpr uint32_t kConstBufferSet = 1;          // descriptor set of the constant buffers
+constexpr uint32_t kConstBufferBytes = 65536;    // the most a constant buffer binding covers
+constexpr uint32_t kSlotWordsBytes = 128;        // push constants: 2 stages x 16 slots
 constexpr uint32_t kMaxBindlessViews = 16384;
 constexpr uint32_t kMaxBindlessSamplers = 1024;
 

@@ -610,7 +610,8 @@ struct Sub {
     // the console's GPU reads them after it, so the engine may fill them until then.
     struct ReCopy { uint64_t src, off, size; uint8_t kind; };
     std::vector<ReCopy> recopy;
-    std::vector<std::pair<uint64_t, uint64_t>> cmem;  // constant ranges its draws bind (Renderer::copy_constants)
+    struct CbCopy { uint64_t src, off, bytes; };  // arena offset, ring offset
+    std::vector<CbCopy> cmem;  // the constants its draws bind (Renderer::copy_constants)
 };
 
 // Copies of guest vertex / index buffers kept on the GPU while the game does not write them.
@@ -661,14 +662,13 @@ struct Renderer {
     std::mutex m;
     VkCommandPool pool = VK_NULL_HANDLE;
     Buffer ring;
-    // The game's constant memory (the device contexts' command-buffer arena, where the engine writes
-    // constants) and its copy in GPU memory, which shaders read (see constant_memory): on the console
-    // the GPU reads this memory where it is; on a PC it is copied to VRAM, the ranges each recording's
-    // draws bind, when the recording is submitted (copy_constants).
-    Buffer cmem_gpu;
+    // The game's constant memory: the device contexts' command-buffer arena, where the engine writes
+    // constants. On the console the GPU reads it where it is; here a draw's constant buffers are uniform
+    // buffers in the ring (device-local, written by the CPU), each a copy of the range it binds, made when
+    // its recording is submitted (copy_constants).
     uint64_t cmem_base = 0, cmem_size = 0;
     uint64_t cmem_copied = 0, cmem_copies = 0, cmem_frames = 0;  // bytes and ranges copied, frames at the last report (stats)
-    std::atomic<uint64_t> cb_align[4] = {}, cb_over_64k{0};  // constant buffers bound: 256-, 64-, 16-byte aligned, other; over 64 KiB
+    std::atomic<uint64_t> cb_align_n[4] = {};  // constant buffers bound: 256-, 64-, 16-byte aligned, other
     uint64_t cmem_outside = 0;  // constant buffers bound outside it (draws skipped)
     std::atomic<uint64_t> records_floor{0};  // min_live_submit() when last computed
     uint64_t constant_memory(void* base, uint64_t size);
@@ -729,6 +729,8 @@ struct Renderer {
     VkSampler dummy_sampler = VK_NULL_HANDLE;
     VkDescriptorPool bindless_pool = VK_NULL_HANDLE;
     VkDescriptorSetLayout bindless_layout = VK_NULL_HANDLE;
+    VkDescriptorSetLayout cb_layout = VK_NULL_HANDLE;  // set 1: the constant buffers, pushed per draw
+    Buffer cb_zero;                                  // (what an unbound constant buffer reads)
     VkDescriptorSet bindless_set = VK_NULL_HANDLE;
     VkPipelineLayout pipe_layout = VK_NULL_HANDLE;
     std::mutex bindless_m;
@@ -855,8 +857,7 @@ struct Renderer {
         VkBuffer ib = VK_NULL_HANDLE;
         VkDeviceSize ioff = 0;
         VkIndexType itype = VK_INDEX_TYPE_UINT16;
-        uint32_t stage_table[2][32]{};
-        uint32_t stage_table_dword[2]{};
+        uint32_t slot_words[32]{};  // push constants: each stage's texture slots (recompile.h)
         bool stage_valid[2]{};
         uint16_t cb_valid_mask[2]{};
         Draw::Cb cb_bound[2][16]{};
@@ -895,7 +896,7 @@ struct Renderer {
         bool lr = false;
         std::vector<Sub::DynUse> dyn;  // (see Sub::dyn)
         std::vector<Sub::ReCopy> recopy;  // (see Sub::recopy)
-        std::vector<std::pair<uint64_t, uint64_t>> cmem;  // (see Sub::cmem)
+        std::vector<Sub::CbCopy> cmem;  // (see Sub::cmem)
         // D1_NG_VERIFY_LATE: what was copied while recording, compared again at submission
         struct Copy { uint8_t kind; uint64_t addr, size, hash; };
         std::vector<Copy> copies;
@@ -1554,7 +1555,8 @@ struct Renderer {
         bool target_signature_valid = false;
         uint64_t target_color_signature=0,target_depth_signature=0;
         uint64_t t_pipe = 0, t_geo = 0, t_desc = 0, t_cmd = 0, draws = 0, bytes_vtx = 0, bytes_idx = 0, bytes_cb = 0, predicated = 0, memo_tl = 0;
-        std::vector<std::pair<uint64_t, uint64_t>> cmem;  // constant ranges its draws bind (offset, bytes)
+        std::vector<Sub::CbCopy> cmem;                    // constants its draws bind, copied at submission
+        std::unordered_map<uint64_t, uint64_t> cb_copies; // (arena offset, bytes) -> ring offset of its copy
         // The previous draw's pipeline identity, by value: a draw recorded at its call is reused
         // for the next one, so no pointer to it may be kept.
         struct PipeIdent {
@@ -1630,6 +1632,7 @@ struct Renderer {
         ring_worker_reserved+=r.chunk_reserved;ring_worker_payload+=r.chunk_payload;
         if (rc().lr && !r.recopy.empty()) rc().recopy.insert(rc().recopy.end(), r.recopy.begin(), r.recopy.end());
         if (!r.cmem.empty()) rc().cmem.insert(rc().cmem.end(), r.cmem.begin(), r.cmem.end());
+        // (a recording's ring copies are per run: two runs bind the same range through their own copies)
     }
     void draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run_depth,
               Draw* const* followers=nullptr,size_t available=0,size_t* consumed=nullptr);
@@ -1735,6 +1738,7 @@ bool Renderer::init(const Options& o) {
     if (ctx.props.limits.maxStorageBufferRange >= (64ull << 20))
         ring_mb = std::min<uint64_t>(ring_mb, ctx.props.limits.maxStorageBufferRange >> 20);
     ring = make_buffer(ring_mb << 20, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                                          VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
                                           VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                           VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, std::getenv("D1_NG_RING_SYSMEM") == nullptr);
     if (!ring.map) {
@@ -1764,24 +1768,23 @@ bool Renderer::init(const Options& o) {
     submit_and_wait();
     VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     vkCreateSampler(ctx.device, &sci, nullptr, &dummy_sampler);
-    // global bindless descriptor table (set 0: bindings 0..11 sampled image arrays, 12 sampler array, 13 upload ring)
+    // global bindless descriptor table (set 0: bindings 0..11 sampled image arrays, 12 sampler array)
     {
         const VkDescriptorPoolSize sizes[] = {
             {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, gcn::kBindlessImageBindings * gcn::kMaxBindlessViews},
             {VK_DESCRIPTOR_TYPE_SAMPLER, gcn::kMaxBindlessSamplers},
-            {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4},
         };
         VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         dpci.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
         dpci.maxSets = 4;
-        dpci.poolSizeCount = 3;
+        dpci.poolSizeCount = 2;
         dpci.pPoolSizes = sizes;
         if (vkCreateDescriptorPool(ctx.device, &dpci, nullptr, &bindless_pool) != VK_SUCCESS) {
             log("native renderer: failed to create bindless descriptor pool");
             return false;
         }
-        VkDescriptorSetLayoutBinding bindings[14]{};
-        VkDescriptorBindingFlags bflags[14]{};
+        VkDescriptorSetLayoutBinding bindings[13]{};
+        VkDescriptorBindingFlags bflags[13]{};
         const VkDescriptorBindingFlags uab = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |
                                              VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT |
                                              VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT;
@@ -1793,25 +1796,35 @@ bool Renderer::init(const Options& o) {
         bindings[gcn::kBindlessSamplerBinding] = {gcn::kBindlessSamplerBinding, VK_DESCRIPTOR_TYPE_SAMPLER,
                                                   gcn::kMaxBindlessSamplers, stages, nullptr};
         bflags[gcn::kBindlessSamplerBinding] = uab;
-        bindings[gcn::kBindlessRingBinding] = {gcn::kBindlessRingBinding, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                                               gcn::kBindlessRingBuffers, stages, nullptr};
-        bflags[gcn::kBindlessRingBinding] = VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT;
 
         VkDescriptorSetLayoutBindingFlagsCreateInfo bfci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};
-        bfci.bindingCount = 14;
+        bfci.bindingCount = 13;
         bfci.pBindingFlags = bflags;
         VkDescriptorSetLayoutCreateInfo slci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, &bfci};
         slci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
-        slci.bindingCount = 14;
+        slci.bindingCount = 13;
         slci.pBindings = bindings;
         if (vkCreateDescriptorSetLayout(ctx.device, &slci, nullptr, &bindless_layout) != VK_SUCCESS) {
             log("native renderer: failed to create bindless descriptor set layout");
             return false;
         }
-        VkPushConstantRange pcr{stages, 0, 8};
+        // set 1: the draw's constant buffers, pushed with the draw (the vertex stage's API slots at bindings
+        // 0-15, the pixel stage's at 16-31: recompile.h)
+        VkDescriptorSetLayoutBinding cbb[32]{};
+        for (uint32_t b = 0; b < 32; ++b)
+            cbb[b] = {b, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, b < 16 ? VkShaderStageFlags(VK_SHADER_STAGE_VERTEX_BIT) : VkShaderStageFlags(VK_SHADER_STAGE_FRAGMENT_BIT), nullptr};
+        VkDescriptorSetLayoutCreateInfo cbl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        cbl.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT;
+        cbl.bindingCount = 32, cbl.pBindings = cbb;
+        if (vkCreateDescriptorSetLayout(ctx.device, &cbl, nullptr, &cb_layout) != VK_SUCCESS) {
+            log("native renderer: failed to create the constant-buffer descriptor set layout");
+            return false;
+        }
+        const VkDescriptorSetLayout set_layouts[2] = {bindless_layout, cb_layout};
+        VkPushConstantRange pcr{stages, 0, gcn::kSlotWordsBytes};
         VkPipelineLayoutCreateInfo plci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        plci.setLayoutCount = 1;
-        plci.pSetLayouts = &bindless_layout;
+        plci.setLayoutCount = 2;
+        plci.pSetLayouts = set_layouts;
         plci.pushConstantRangeCount = 1;
         plci.pPushConstantRanges = &pcr;
         if (vkCreatePipelineLayout(ctx.device, &plci, nullptr, &pipe_layout) != VK_SUCCESS) {
@@ -1826,8 +1839,8 @@ bool Renderer::init(const Options& o) {
             log("native renderer: failed to allocate bindless descriptor set");
             return false;
         }
-        // Populate all slots of every image array with its dummy view, all slots of sampler array with dummy_sampler, and binding 13 with the ring buffer
-        VkWriteDescriptorSet writes[14]{};
+        // Populate all slots of every image array with its dummy view, all slots of sampler array with dummy_sampler
+        VkWriteDescriptorSet writes[13]{};
         std::vector<VkDescriptorImageInfo> img_infos[12];
         for (uint32_t b = 0; b < gcn::kBindlessImageBindings; ++b) {
             img_infos[b].assign(gcn::kMaxBindlessViews, {VK_NULL_HANDLE, dummy_views[b], VK_IMAGE_LAYOUT_GENERAL});
@@ -1837,11 +1850,14 @@ bool Renderer::init(const Options& o) {
         std::vector<VkDescriptorImageInfo> smp_infos(gcn::kMaxBindlessSamplers, {dummy_sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL});
         writes[12] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, bindless_set, gcn::kBindlessSamplerBinding, 0, gcn::kMaxBindlessSamplers,
                       VK_DESCRIPTOR_TYPE_SAMPLER, smp_infos.data(), nullptr, nullptr};
-        // (element 1, the game's constant memory, is the ring until constant_memory)
-        VkDescriptorBufferInfo ring_info[2]{{ring.buf, 0, ring.size}, {ring.buf, 0, ring.size}};
-        writes[13] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, bindless_set, gcn::kBindlessRingBinding, 0,
-                      gcn::kBindlessRingBuffers, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, ring_info, nullptr};
-        vkUpdateDescriptorSets(ctx.device, 14, writes, 0, nullptr);
+        vkUpdateDescriptorSets(ctx.device, 13, writes, 0, nullptr);
+        // what an unbound constant buffer reads: zeros
+        cb_zero = make_buffer(gcn::kConstBufferBytes, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true, true);
+        if (!cb_zero.map) {
+            log("native renderer: no memory for the zero constant buffer");
+            return false;
+        }
+        std::memset(cb_zero.map, 0, gcn::kConstBufferBytes);
     }
     // pipeline cache from the last run (the driver checks it matches this GPU and driver)
     {
@@ -2182,45 +2198,23 @@ void Renderer::reap() {
 
 uint64_t Renderer::constant_memory(void* base, uint64_t size) {
     std::lock_guard lk(m);
-    if (cmem_gpu.buf) return 0;
-    size = std::min<uint64_t>(size, ctx.props.limits.maxStorageBufferRange) & ~uint64_t(0xFFFF);
-    // device-local and written by the CPU (Resizable BAR); host memory only where a device has no such type
-    cmem_gpu = make_buffer(size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, true);
-    if (!cmem_gpu.map) {
-        log("native renderer: no GPU memory for the %llu MiB of constant memory", (unsigned long long)(size >> 20));
-        return 0;
-    }
-    VkDescriptorBufferInfo info{cmem_gpu.buf, 0, size};
-    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, bindless_set, gcn::kBindlessRingBinding, 1, 1,
-                           VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &info, nullptr};
-    vkUpdateDescriptorSets(ctx.device, 1, &w, 0, nullptr);
+    if (cmem_size) return 0;
     cmem_base = uint64_t(base), cmem_size = size;
-    const VkMemoryPropertyFlags flags = ctx.memory.memoryTypes[cmem_gpu.type].propertyFlags;
-    log("native renderer: game constant memory at %p (%llu MiB): shaders read its copy in %s memory (type %u)", base,
-        (unsigned long long)(size >> 20), (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ? "device-local" : "HOST (no device-local, CPU-visible type: slow)",
-        cmem_gpu.type);
+    log("native renderer: game constant memory at %p (%llu MiB): draws bind copies of its ranges as uniform buffers",
+        base, (unsigned long long)(size >> 20));
     return size;
 }
 
-// Before a recording runs: the constants its draws bind, copied from the game's memory into the GPU's copy,
-// as they are now (the console's GPU reads them when it runs the list, so the engine may write them until
-// it submits). Host writes before vkQueueSubmit are visible to the submission (coherent memory).
+// Before a recording runs: the constants its draws bind, copied from the game's memory into their ring
+// slots as they are now (the console's GPU reads them when it runs the list, so the engine may write them
+// until it submits). Host writes before vkQueueSubmit are visible to the submission (coherent memory).
 void Renderer::copy_constants(Sub& sb) {
-    if (sb.cmem.empty()) return;
-    auto& v = sb.cmem;
-    std::sort(v.begin(), v.end());
-    uint64_t lo = v[0].first, hi = v[0].first + v[0].second;
-    auto flush = [&] {
-        std::memcpy(cmem_gpu.map + lo, reinterpret_cast<const void*>(cmem_base + lo), size_t(hi - lo));
-        cmem_copied += hi - lo, ++cmem_copies;
-    };
-    for (size_t i = 1; i < v.size(); ++i) {
-        if (v[i].first <= hi) { hi = std::max<uint64_t>(hi, v[i].first + v[i].second); continue; }
-        flush();
-        lo = v[i].first, hi = v[i].first + v[i].second;
+    for (const Sub::CbCopy& c : sb.cmem) {
+        std::memcpy(ring.map + c.off, reinterpret_cast<const void*>(cmem_base + c.src), size_t(c.bytes));
+        cmem_copied += c.bytes;
     }
-    flush();
-    v.clear();
+    cmem_copies += sb.cmem.size();
+    sb.cmem.clear();
 }
 
 void Renderer::retire_completed() {
@@ -5675,14 +5669,16 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
     }
     lap(r.t_geo);
 
-    // 3. Stage resource table diffing (dwords 0..15: constant buffer dword offsets in the ring;
-    // dwords 16..31: packed (view_id | sampler_id << 16)). Re-uploaded to the ring only when a
-    // stage's active slots changed since the previous draw.
+    // 3. The stages' resources. Constant buffers: uniform buffers pushed with the draw (set 1), each a
+    // copy in the ring of the range the draw binds, made when the recording is submitted (the engine may
+    // write it until then: copy_constants). Textures and samplers: their bindless indices, in the push
+    // constants. Only what changed since the previous draw of the command buffer is set again.
     DrawState& ds = *r.ds;
     bool push_dirty = !ds.valid;
-    // The CPU table may be partially changed before an allocation or an
-    // index check fails. A skipped draw must not leave it marked as the
-    // table currently bound in the Vulkan command buffer.
+    VkDescriptorBufferInfo cb_info[32];
+    VkWriteDescriptorSet cb_write[32];
+    uint32_t n_cb = 0;
+    // A skipped draw must not leave the state marked as bound in the command buffer.
     struct StageCommit {
         DrawState& state;
         bool committed=false;
@@ -5693,6 +5689,7 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
             }
         }
     } stage_commit{ds};
+    const uint64_t cb_align = std::max<uint64_t>(16, ctx.props.limits.minUniformBufferOffsetAlignment);
     for (int s = 0; s < 2; ++s) {
         const Shader* sh = s ? p->ps : p->vs;
         if (!sh) continue;
@@ -5700,79 +5697,60 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
         const uint32_t tex_m = sh->res.tex_mask;
         const uint32_t smp_m = sh->res.samp_mask;
         if (!(cb_m | tex_m | smp_m)) continue;
-
-        bool stage_dirty = !ds.stage_valid[s];
-        if(stage_dirty)ds.cb_valid_mask[s]=0;
-        // Constant buffers used by this shader stage
+        if (!ds.stage_valid[s]) ds.cb_valid_mask[s] = 0;
+        ds.stage_valid[s] = true;
         for (uint32_t m = cb_m; m; m &= m - 1) {
             const uint32_t slot = __builtin_ctz(m);
             const auto& c = dr.cb[s][slot];
             if ((ds.cb_valid_mask[s]&(1u<<slot)) && ds.cb_bound[s][slot].addr == c.addr && ds.cb_bound[s][slot].size == c.size)
                 continue;
-            uint64_t off;
-            uint32_t size = std::max(16u, (c.size + 15) & ~15u);
-            uint32_t dw_off;
+            const uint32_t size = std::min<uint32_t>(std::max(16u, (c.size + 15) & ~15u), gcn::kConstBufferBytes);
+            VkDescriptorBufferInfo& bi = cb_info[n_cb];
             if (c.addr >= 0x10000) {
-                // the game's constant memory, read by the GPU where the game wrote it
-                if (c.addr < cmem_base || c.addr - cmem_base + c.size > cmem_size) {
+                if (c.addr < cmem_base || c.addr - cmem_base + size > cmem_size) {
                     if (cmem_outside++ < 8)
                         log("native renderer: constant buffer %#llx (%u bytes) is outside the game's constant memory",
                             (unsigned long long)c.addr, c.size);
                     return skip("constants outside constant memory");
                 }
-                dw_off = uint32_t((c.addr - cmem_base) >> 2) | gcn::kConstMemoryBit;
-                // the GPU copy of this range is made at submission; the engine allocates constants in
-                // 256 KiB chunks, and nothing it bound lies past its chunk
-                const uint64_t o = c.addr - cmem_base, chunk_end = (o | (kConstChunk - 1)) + 1;
-                r.cmem.push_back({o, std::min<uint64_t>(o + size, chunk_end) - o});
-                ++cb_align[(c.addr & 255) == 0 ? 0 : (c.addr & 63) == 0 ? 1 : (c.addr & 15) == 0 ? 2 : 3];
-                if (c.size > 65536) ++cb_over_64k;
+                // one copy per range in the recording; the engine allocates constants in kConstChunk chunks,
+                // and nothing it bound lies past its chunk
+                const uint64_t src = c.addr - cmem_base, chunk_end = (src | (kConstChunk - 1)) + 1;
+                const uint64_t bytes = std::min<uint64_t>(size, chunk_end - src);
+                const uint64_t key = src | uint64_t(bytes) << 40;
+                uint64_t off;
+                if (auto it = r.cb_copies.find(key); it != r.cb_copies.end()) off = it->second;
+                else {
+                    off = rec_ring(r, bytes, cb_align);
+                    if (off == UINT64_MAX) return skip("ring full");
+                    r.cb_copies.emplace(key, off);
+                    r.cmem.push_back({src, off, bytes});
+                    r.bytes_cb += bytes;
+                }
+                bi = {ring.buf, off, bytes};
+                ++cb_align_n[(c.addr & 255) == 0 ? 0 : (c.addr & 63) == 0 ? 1 : (c.addr & 15) == 0 ? 2 : 3];
             } else {
-                // (no buffer bound: zeros)
-                off = rec_ring(r, size);
-                if (off == UINT64_MAX) return skip("ring full");
-                std::memset(ring.map + off, 0, size);
-                dw_off = uint32_t(off >> 2);
+                bi = {cb_zero.buf, 0, size};  // (no buffer bound: zeros)
             }
+            VkWriteDescriptorSet& w = cb_write[n_cb++];
+            w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            w.dstBinding = uint32_t(s) * 16 + slot, w.descriptorCount = 1;
+            w.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, w.pBufferInfo = &bi;
             ds.cb_bound[s][slot] = c;
-            ds.cb_valid_mask[s]|=uint16_t(1u<<slot);
-            if (ds.stage_table[s][slot] != dw_off) {
-                ds.stage_table[s][slot] = dw_off;
-                stage_dirty = true;
-            }
+            ds.cb_valid_mask[s] |= uint16_t(1u << slot);
         }
-
-        // Sampled image bindless IDs (low 16 bits of stage_table[s][16 + slot])
-        for (uint32_t m = tex_m; m; m &= m - 1) {
+        // texture and sampler indices: (view & 0xFFFF) | (sampler << 16)
+        for (uint32_t m = tex_m | smp_m; m; m &= m - 1) {
             const uint32_t slot = __builtin_ctz(m);
-            const uint16_t vid = dr.tex_view[s][slot];
-            const uint32_t prev = ds.stage_table[s][16 + slot];
-            if ((prev & 0xFFFFu) != vid) {
-                ds.stage_table[s][16 + slot] = (prev & 0xFFFF0000u) | vid;
-                stage_dirty = true;
+            uint32_t word = ds.slot_words[s * 16 + slot];
+            if (tex_m >> slot & 1) word = (word & 0xFFFF0000u) | dr.tex_view[s][slot];
+            if (smp_m >> slot & 1) {
+                const uint16_t used_tex = uint16_t(sh->res.sampler_textures[slot]) & dr.tex_mask[s];
+                const bool nearest = (used_tex & ~dr.tex_filter_mask[s]) != 0;
+                const uint16_t sid = nearest ? dr.smp_near[s][slot] : dr.smp_lin[s][slot];
+                word = (word & 0xFFFFu) | (uint32_t(sid) << 16);
             }
-        }
-
-        // Sampler bindless IDs (high 16 bits of stage_table[s][16 + slot])
-        for (uint32_t m = smp_m; m; m &= m - 1) {
-            const uint32_t slot = __builtin_ctz(m);
-            const uint16_t used_tex = uint16_t(sh->res.sampler_textures[slot]) & dr.tex_mask[s];
-            const bool nearest = (used_tex & ~dr.tex_filter_mask[s]) != 0;
-            const uint16_t sid = nearest ? dr.smp_near[s][slot] : dr.smp_lin[s][slot];
-            const uint32_t prev = ds.stage_table[s][16 + slot];
-            if ((prev >> 16) != sid) {
-                ds.stage_table[s][16 + slot] = (prev & 0xFFFFu) | (uint32_t(sid) << 16);
-                stage_dirty = true;
-            }
-        }
-
-        if (stage_dirty) {
-            const uint64_t off = rec_ring(r, 128, 16);
-            if (off == UINT64_MAX) return skip("ring full");
-            std::memcpy(ring.map + off, ds.stage_table[s], 128);
-            ds.stage_table_dword[s] = uint32_t(off >> 2);
-            ds.stage_valid[s] = true;
-            push_dirty = true;
+            if (word != ds.slot_words[s * 16 + slot]) ds.slot_words[s * 16 + slot] = word, push_dirty = true;
         }
     }
     lap(r.t_desc);
@@ -5839,7 +5817,8 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
     if (const VkPipeline pp = p->pipeline.load(std::memory_order_acquire); !ds.valid || ds.pipe != pp)
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pp), ds.pipe = pp;
     if (push_dirty)
-        vkCmdPushConstants(cmd, pipe_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 8, ds.stage_table_dword);
+        vkCmdPushConstants(cmd, pipe_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, gcn::kSlotWordsBytes, ds.slot_words);
+    if (n_cb) vkCmdPushDescriptorSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, gcn::kConstBufferSet, n_cb, cb_write);
     stage_commit.committed=true;
     if (!ds.valid) ds.vmask = 0;
     // Only visit used bindings. Most meshes consume far fewer than 16
@@ -8550,13 +8529,12 @@ void print_stats() {
             (unsigned long long)g->recopy_n[1], (unsigned long long)g->recopy_changed[2], (unsigned long long)g->recopy_n[2]);
         for (int k = 0; k < 3; ++k) g->recopy_n[k] = g->recopy_changed[k] = 0;
         const double cf = double(std::max<uint64_t>(1, s.frames - g->cmem_frames));  // frames since the last report
-        log("native renderer: constants copied to GPU memory at submission: %.2f MiB in %.0f ranges per frame",
+        log("native renderer: constants copied into the ring at submission: %.2f MiB in %.0f buffers per frame",
             double(g->cmem_copied) / cf / 1048576.0, double(g->cmem_copies) / cf);
         g->cmem_copied = g->cmem_copies = 0, g->cmem_frames = s.frames;
-        log("native renderer: constant buffers bound: %llu 256-byte aligned, %llu 64-byte, %llu 16-byte, %llu less; %llu over 64 KiB",
-            (unsigned long long)g->cb_align[0].exchange(0), (unsigned long long)g->cb_align[1].exchange(0),
-            (unsigned long long)g->cb_align[2].exchange(0), (unsigned long long)g->cb_align[3].exchange(0),
-            (unsigned long long)g->cb_over_64k.exchange(0));
+        log("native renderer: constant buffers bound: %llu 256-byte aligned, %llu 64-byte, %llu 16-byte, %llu less",
+            (unsigned long long)g->cb_align_n[0].exchange(0), (unsigned long long)g->cb_align_n[1].exchange(0),
+            (unsigned long long)g->cb_align_n[2].exchange(0), (unsigned long long)g->cb_align_n[3].exchange(0));
         s.unreg_tex.clear(), s.unreg_geo = s.unreg_geo_bytes = 0;
     }
     if (g->load_on) {

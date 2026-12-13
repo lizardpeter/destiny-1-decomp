@@ -8,8 +8,8 @@ against the original and stored as a build artifact. Nothing translates shaders 
 Status: the recompiler (`native/gfx/recompile.cpp`) has replaced the old translator, which emulated GCN
 instruction by instruction inside a dispatch loop. Every program in the game recompiles, passes the
 SPIR-V validator and, where the check can run it, matches the original (below). Still to do: declared
-bindings (step 3) and the stored artifacts (step 4). Until then the shaders are compiled on first launch
-through the renderer's existing binding interface (ring tables and bindless arrays).
+bindings (step 3: constant buffers done, textures next) and the stored artifacts (step 4). Until then
+the shaders are compiled on first launch.
 
 ## What the corpus looks like
 
@@ -132,23 +132,40 @@ the engine binds; both sides assume 2D).
 
 A shader that does not match is not shipped; it stays a listed blocker, not a fallback.
 
-## Binding model (with "Draws recorded at the call")
+## Binding model
 
 A recompiled shader declares exactly what it reads:
 
-- its constant-buffer slots, as uniform blocks;
-- its texture and sampler slots;
-- its vertex attributes, from the fetch shader.
+- **Constant buffers (done):** each API slot it reads is its own uniform buffer (set 1, binding slot for
+  the vertex stage, 16 + slot for the pixel stage; a `uint` array, std430 layout, at most 64 KiB). A
+  read at an immediate or literal offset (99.9% of scalar constant reads in the corpus) indexes it with a
+  constant, so the driver sees a fixed offset: on NVIDIA, an operand from the constant cache. The
+  renderer pushes them with the draw (`vkCmdPushDescriptorSet`); each is a copy, in the ring, of the
+  range the engine bound, made when the recording is submitted (the engine may write its constants
+  until then). The game's constant buffers are at most 64 KiB, but 74% are aligned to only 16 bytes,
+  below NVIDIA's 64-byte uniform-buffer offset alignment: hence the copy, not a binding into the
+  engine's memory.
+- **Texture and sampler slots (done in part):** their bindless indices come from the push constants
+  (128 bytes: 16 words per stage), set with the draw. Still to do: the bindless arrays go, and a draw's
+  textures become descriptors of their own, from the engine's texture setters.
+- **Vertex attributes:** from the fetch shader, as Vulkan vertex input (as before).
 
-The engine's own setters (`set_cbs`, the texture and sampler setters, the vertex declaration) bind those
-on the device context as Vulkan descriptors. This replaces the current per-draw table in the ring
-(`table_off_` in the push constants) and the bindless arrays indexed from it.
+The per-draw table in the ring (an offset in the push constants, then a dependent load per constant and
+per texture) is gone, and so is the shaders' storage-buffer view of the ring and of constant memory.
+Average pixel program: 7,122 SPIR-V words before, 6,580 after.
+
+Checked: all 18,285 pixel programs recompiled, validated and checked with the new interface (two sets of
+inputs each): 18,194 of 18,195 checked match; the other differs in one pixel of 512, at a float-to-integer
+conversion after a chain of approximate reciprocals and a square root (precision, not binding: a wrong
+constant binding changes every pixel).
 
 ## Order
 
 1. Done: the survey (this page).
 2. Done: the recompiler's structure (selections, loops, EXEC as per-lane `if`s) and the check against
    the original. The translator is gone.
-3. Constants and resources as declared bindings; the renderer binds them from the context's state.
+3. Constants and resources as declared bindings. Done: constant buffers as uniform buffers, texture and
+   sampler indices in push constants. Next: textures as descriptors of their own, bound from the
+   engine's setters, with "Draws recorded at the call".
 4. Every pixel and vertex program recompiled, checked and stored as a build artifact; first-launch
    compilation and the shader cache go.
