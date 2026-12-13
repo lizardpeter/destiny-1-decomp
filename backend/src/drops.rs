@@ -49,6 +49,24 @@ fn sources() -> &'static HashMap<u32, Vec<Source>> {
     })
 }
 
+/// The hash of an activity (its row in the activity table).
+pub fn activity_hash(activity: i32) -> Option<u32> {
+    static H: OnceLock<HashMap<i32, u32>> = OnceLock::new();
+    H.get_or_init(|| {
+        include_str!("../../analysis/ps4-0133/activities/activities.tsv")
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .skip(1)
+            .filter_map(|l| {
+                let f: Vec<&str> = l.split('\t').collect();
+                Some((f.first()?.parse().ok()?, u32::from_str_radix(f.get(1)?, 16).ok()?))
+            })
+            .collect()
+    })
+    .get(&activity)
+    .copied()
+}
+
 /// The level of an activity (its row in the activity table): the manifest's level for the row's
 /// hash.
 pub fn activity_level(activity: i32) -> Option<i32> {

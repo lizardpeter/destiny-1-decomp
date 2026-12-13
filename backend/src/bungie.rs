@@ -34,7 +34,7 @@ use std::path::Path;
 
 /// The client's flag index of an activity's completion flag (Bungie's manifest,
 /// analysis/bungie-manifest/activities.tsv `completion_flag`).
-fn completion_flag(activity: u32) -> Option<i64> {
+pub(crate) fn completion_flag(activity: u32) -> Option<i64> {
     static M: std::sync::OnceLock<std::collections::HashMap<u32, u32>> = std::sync::OnceLock::new();
     let m = M.get_or_init(|| {
         let text = include_str!("../../analysis/bungie-manifest/activities.tsv");
@@ -252,11 +252,7 @@ pub fn import(dir: &Path) -> Result<(Account, Vec<String>), String> {
             notes.push(format!("character {id}: level {level} from its record, Bungie.net says {}", c["characterLevel"]));
         }
         if level > 1 {
-            ch.flags.insert(crate::invest::NEW_CHARACTER_FLAG, 1);
-            account.flags.insert(crate::invest::PROLOGUE_DONE_FLAG, 2);
-            for &f in crate::invest::VETERAN_FLAGS {
-                account.flags.insert(f as i32, 2);
-            }
+            crate::rewards::past_the_prologue(&mut account.flags, &mut ch);
         } else {
             ch.flags.insert(crate::invest::NEW_CHARACTER_FLAG, 2);
         }

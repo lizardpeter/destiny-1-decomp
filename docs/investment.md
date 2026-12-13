@@ -365,7 +365,12 @@ policies give, with the costs 0, 900, 4100, 5000, …:
 The backend pays kills and completions through `rewards::activity_event`, called by the activity host (the
 player's own connection pushes the changed profile on its next 100 ms tick), with
 placeholder amounts that are ours, not Bungie's: 50 combat experience a kill and 2,500 a completion (a new
-character reaches level 2 on one completion). A completion also drops one piece of gear (`backend/src/drops.rs`).
+character reaches level 2 on one completion). A completion also drops one piece of gear (`backend/src/drops.rs`), and sets the activity's completion flag on
+the character (`rewards::complete_activity`: Bungie's manifest names it, the client's flag storage gives its
+index), the flag the Director's nodes test, so the next missions open as they did for an imported account.
+Completing A Guardian Rises (the prologue) also takes the character past the opening story, as the import does
+for a character past level 1: its 2838 false, the account's 836 and the veteran flags true. Those flags'
+effects are traced in the client; that the servers set exactly these on the prologue's completion is our reading.
 Real data: the activity's level (the manifest's row for the activity table's hash), the item's level, quality range
 and required level for its source nearest that level (`item_sources.tsv`), and its grid instance (grid instance
 init, above). Ours, a placeholder: one drop per completion, picked with equal weight among the Uncommon to

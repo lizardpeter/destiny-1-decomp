@@ -63,6 +63,10 @@ pub fn activity_event(e: ActivityEvent) -> Option<Granted> {
             Ok(None) => {}
             Err(err) => tracing::warn!("rewards: {e:?}: no drop: {err}"),
         }
+        match complete_activity(activity) {
+            Some(f) => tracing::info!("rewards: {e:?}: completion flag {f} set"),
+            None => tracing::info!("rewards: {e:?}: no completion flag"),
+        }
         let paid = pay_glimmer(PLACEHOLDER_COMPLETION_GLIMMER);
         tracing::info!("rewards: {e:?}: {paid} glimmer");
         crate::invest::mark_profile_dirty();
@@ -99,6 +103,43 @@ fn drop_active(activity: i32) -> Result<Option<i64>, String> {
             id
         }))
     })
+}
+
+/// A Guardian Rises, the prologue (Bungie's manifest hash).
+pub const PROLOGUE: u32 = 1846390409;
+
+/// What finishing the opening story sets (also what the import gives a character past level 1):
+/// the character's 2838 false (it no longer holds the character in the prologue), the account's
+/// 836 true (false gates the prologue) and the veteran flags (98 un-hides the story missions;
+/// invest::VETERAN_FLAGS). The flags' effects are traced in the client (invest.rs); that the
+/// servers set exactly these on the prologue's completion is our reading of them.
+pub(crate) fn past_the_prologue(account_flags: &mut std::collections::BTreeMap<i32, i64>, ch: &mut crate::account::Character) {
+    ch.flags.insert(crate::invest::NEW_CHARACTER_FLAG, 1);
+    account_flags.insert(crate::invest::PROLOGUE_DONE_FLAG, 2);
+    for &f in crate::invest::VETERAN_FLAGS {
+        account_flags.insert(f as i32, 2);
+    }
+}
+
+/// Mark activity `activity` (its row) completed for the active character: its completion flag
+/// (Bungie's manifest, by hash in the client's flag storage; always a character flag) true, which
+/// is what the Director's nodes test (docs/investment.md, "The Director's nodes"); the prologue
+/// also takes the character past the opening story. Returns the flag set, if any.
+pub fn complete_activity(activity: i32) -> Option<i64> {
+    let hash = crate::drops::activity_hash(activity)?;
+    let flag = crate::bungie::completion_flag(hash);
+    crate::account::with(|a| {
+        let active = a.active?;
+        let k = a.characters.iter().position(|c| c.id == active)?;
+        if let Some(f) = flag {
+            a.characters[k].flags.insert(f as i32, 2);
+        }
+        if hash == PROLOGUE {
+            past_the_prologue(&mut a.flags, &mut a.characters[k]);
+        }
+        Some(())
+    })?;
+    flag
 }
 
 /// Add Glimmer to the account's list (up to its stack's room). Returns what fitted.
@@ -298,5 +339,31 @@ mod tests {
         assert_eq!(combat_xp(ActivityEvent::Kill { combatant: 0 }), PLACEHOLDER_KILL_XP);
         assert_eq!(level(ActivityEvent::Kill { combatant: 0 }), 1);
         assert_eq!(level(ActivityEvent::Completed { activity: 0 }), 2);
+    }
+
+    #[test]
+    fn a_completion_sets_story_progress() {
+        let _store = crate::account::test_store();
+        let row = |hash: u32| (0..2000).find(|&r| crate::drops::activity_hash(r) == Some(hash)).expect("row");
+        let mut a: crate::account::Account = serde_json::from_value(serde_json::json!({"characters": [new_character(0)]})).unwrap();
+        a.characters[0].flags.insert(crate::invest::NEW_CHARACTER_FLAG, 2);
+        a.active = Some(7);
+        crate::account::replace(&crate::account::current(), a);
+        // the prologue: its completion flag, and the character past the opening story
+        let f = complete_activity(row(PROLOGUE)).expect("the prologue's completion flag");
+        assert_eq!(Some(f), crate::bungie::completion_flag(PROLOGUE));
+        crate::account::with(|a| {
+            assert_eq!(a.characters[0].flags.get(&(f as i32)), Some(&2));
+            assert_eq!(a.characters[0].flags.get(&crate::invest::NEW_CHARACTER_FLAG), Some(&1));
+            assert_eq!(a.flags.get(&crate::invest::PROLOGUE_DONE_FLAG), Some(&2));
+        });
+        // The Walls Come Down (8055542): its flag, and nothing about the prologue
+        crate::account::with(|a| a.flags.clear());
+        let g = complete_activity(row(8055542)).expect("a completion flag");
+        assert_ne!(f, g);
+        crate::account::with(|a| {
+            assert_eq!(a.characters[0].flags.get(&(g as i32)), Some(&2));
+            assert!(a.flags.is_empty());
+        });
     }
 }

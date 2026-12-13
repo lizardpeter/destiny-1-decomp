@@ -36,7 +36,8 @@ and what the backend pays"). `rewards::activity_event` is what the activity host
 something or an activity completes: it pays combat experience with **placeholder amounts** (50 a kill, 2,500 a
 completion; Bungie's amounts are server data neither the packages nor the manifest carry, and the owner chose
 substitutes for testing), and on a completion drops one piece of gear at the activity's level (`drops.rs`; the
-pick is a placeholder, the levels and quality ranges are Bungie's) and pays 250 Glimmer (placeholder). The
+pick is a placeholder, the levels and quality ranges are Bungie's) pays 250 Glimmer (placeholder) and sets the activity's completion flag (the prologue's also takes the character
+past the opening story), which opens the next missions on the Director. The
 activity host (`ah.rs`) calls it on a completion (`D1B_COMPLETE_AFTER`, research). `inventory.rs` lays out the
 character's and the account's inventory lists by the game's bucket table: each item in its bucket's section,
 currencies and materials as stacks, the vault's items in the vault sections the vault vendor's transfer rows give
