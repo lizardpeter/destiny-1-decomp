@@ -183,9 +183,10 @@ Id Module::begin_function(Id ret_type, Id fn_type) {
     fn_vars_.clear();
     return f;
 }
-Id Module::function_variable(Id ptr_type) {
+Id Module::function_variable(Id ptr_type, Id init) {
     const Id r = id();
-    put(fn_vars_, OpVariable, {ptr_type, r, SCFunction});
+    if (init) put(fn_vars_, OpVariable, {ptr_type, r, SCFunction, init});
+    else put(fn_vars_, OpVariable, {ptr_type, r, SCFunction});
     return r;
 }
 void Module::end_function() {

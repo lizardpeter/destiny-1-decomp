@@ -6,7 +6,7 @@
 #include <vector>
 
 #include "gcn.h"
-#include "translate.h"
+#include "recompile.h"
 
 using namespace d1::gcn;
 

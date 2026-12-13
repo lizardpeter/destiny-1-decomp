@@ -254,7 +254,7 @@ bool build_object(const ShaderEntry& e, BuiltShader& b) {
 }  // namespace d1::pkg
 
 #include "../gfx/nrender.h"
-#include "../gfx/translate.h"
+#include "../gfx/recompile.h"
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -266,7 +266,7 @@ namespace d1::pkg {
 
 void start_shader_precompile(const std::string& app0, const std::string& cache_dir) {
     const std::string marker = cache_dir + "/precompiled";
-    const std::string want = gcn::translator_build_id() + "|" + ng::gpu_name() + "\n";
+    const std::string want = gcn::recompiler_build_id() + "|" + ng::gpu_name() + "\n";
     if (FILE* f = std::fopen(marker.c_str(), "rb")) {
         char buf[512] = {};
         const size_t n = std::fread(buf, 1, sizeof buf - 1, f);

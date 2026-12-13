@@ -1,0 +1,154 @@
+# Native shaders (ahead-of-time recompilation)
+
+The project owner chose option A for shaders (docs/native-port-plan.md, Next steps 2). The game's
+shaders exist only as compiled GCN programs inside its packages. Each one is recompiled once, ahead of
+time, into a native shader: structured SPIR-V that reads like a shader written for Vulkan. It is checked
+against the original and stored as a build artifact. Nothing translates shaders at runtime.
+
+Status: the recompiler (`native/gfx/recompile.cpp`) has replaced the old translator, which emulated GCN
+instruction by instruction inside a dispatch loop. Every program in the game recompiles, passes the
+SPIR-V validator and, where the check can run it, matches the original (below). Still to do: declared
+bindings (step 3) and the stored artifacts (step 4). Until then the shaders are compiled on first launch
+through the renderer's existing binding interface (ring tables and bindless arrays).
+
+## What the corpus looks like
+
+`d1-shadertool survey <dir>` reads every distinct program from a `D1_PKG_SCAN_DUMP` folder. Shader bytes
+are game data, so the folder stays outside the repository. Patch 01.33, 408 packages:
+
+| | pixel (kind 8) | vertex (kind 9) |
+|---|---|---|
+| distinct programs | 18,285 | 8,078 |
+| mean length | 182 instructions | 191 instructions |
+| decode cleanly | all | all |
+| branch | 5,508 (238 with a loop) | 164 (no loops) |
+| irreducible control flow | none | none |
+| largest | 20 blocks | 21 blocks |
+| whole-quad prologue | 17,615 | none |
+| if/else exec regions | 4,022 (max depth 4) | 715 (max depth 4) |
+| lanes discarded (`s_and_b64 exec, exec, ...`) | 1,602 | none |
+| other exec writes | 212 | 1 |
+| constant reads at a fixed offset | 185,235 | 96,016 |
+| constant reads at a register offset | 3,172 | 14,927 |
+
+The other kinds the packages hold (2, 3, 11, 12, 18) are compute and other programs; they come later.
+
+What this means for the recompiler, and what it does:
+
+- **Every branch is uniform.** A GCN wave has one program counter, so `s_cbranch_scc*`, `vccz`/`vccnz`
+  and `execz`/`execnz` are decisions of the whole wave. They become SPIR-V selections and loops whose
+  conditions are subgroup-uniform: a scalar condition directly, a lane mask through
+  `OpGroupNonUniformAny`. Every graph is reducible and small, so the structure follows the graph: a
+  selection's merge is its immediate post-dominator (inside its loop), a loop is a natural loop with
+  one exit. No program needs a dispatch loop, a multi-exit loop or code that does not structure.
+- **Divergence is EXEC, and EXEC is data.** Lane masks (EXEC, VCC, compare results) are this lane's bit.
+  The vector instructions between two EXEC changes are one per-lane `if (exec)`. A dataflow pass over
+  the graph knows where EXEC is every lane, and there the `if` is not emitted. That covers the
+  whole-quad prologue (`s_mov_b64 sX, exec; s_wqm_b64 exec, exec`), whose WQM of an all-lanes EXEC is
+  folded, and every restore of a saved all-lanes copy. In the corpus that is most of every program.
+- **The compiler idioms fall out of that model.** `s_and_saveexec_b64` / `s_andn2_b64 exec` / restore
+  become `if (c) {...}` and `if (!c) {...}` runs. The `s_cbranch_execz` around them stays as a uniform
+  `if (any(exec))`, because scalar instructions inside it run only when some lane is active, as on the
+  hardware. Discarded lanes (`s_andn2_b64 live, live, kill` then `s_and_b64 exec, exec, live`) are lanes
+  whose EXEC bit is 0, and the last export demotes every lane outside EXEC.
+- **Cross-lane operations run in uniform control flow.** Implicit-derivative sampling, `image_get_lod`,
+  `ds_swizzle` and `v_readfirstlane` read other lanes of the quad or wave, active or not, as GCN does.
+  They are emitted outside the per-lane `if`s and write their vector results through a select on
+  EXEC. A scalar instruction that a run does not depend on moves ahead of the run's `if`, so a run is
+  not split by it.
+- **Registers are function-local variables.** Drivers turn them into SSA values, so a scalar register
+  holding a uniform value stays uniform. The old translator kept every register as a module-global
+  variable.
+- **Instruction semantics** are the hardware's, checked one by one (below): every program runs with
+  `FLOAT_MODE` 0xC0 (fp32 denormals flushed, as both lavapipe's default and the check's interpreter
+  do). `v_cvt_pkrtz_f16_f32` rounds toward zero, so a finite value past the half range becomes
+  +-65504; the recompiler clamps finite values to that and then packs to nearest, at most one half ulp
+  from the hardware in range. (Building the rounded-toward-zero half from the float's bits was exact,
+  and cost about 50 integer operations per export: not worth a difference no output can show.)
+  Declaring the denormal mode in the shader (`DenormFlushToZero`) is still to do, where a device
+  offers it; lavapipe does not.
+
+Per pixel program, averaged over all 18,285 (old translator, then recompiler): SPIR-V 9,972 words, then
+7,122; `OpSelect` 147.7, then 30.8 (what is left is the instructions' own selects: legacy multiplies,
+`v_cndmask`, the half clamp below); module-global variables 48, then 0. In branching programs: 0.33 loops
+(the dispatch loop), then 0.05 (the game's own loops).
+
+Still to come in the structure: an `execz` skip around a region with no scalar work can go (it only
+skips work, which drivers do themselves), and the discard idiom can demote at the kill instead of at
+the export.
+
+## Checked against the original
+
+`d1-shadertool check <corpus> [branchy|all] [n]` compares every pixel program with its recompiled shader
+(`native/gfx/tools/shader_check.cpp`):
+
+- **The original** runs in a GCN interpreter (`native/gfx/tools/gcn_interp.cpp`), written from AMD's Sea
+  Islands ISA and sharing no code with the recompiler's lowering: 64 lanes, one program counter, real
+  EXEC/VCC masks, compares writing 0 for inactive lanes. Its descriptors are built in simulated memory
+  as the shader object's usage slots place them (T#, S#, V#, resource tables, extended user data) and
+  decoded by the interpreter.
+- **The recompiled shader** runs on the Vulkan device, bound as the renderer binds it (ring tables,
+  bindless arrays, push constants), drawing a 16 x 16 target: four 8 x 8 waves.
+- **The same inputs** go to both: random constants (floats, and small integers), RGBA32F textures with
+  one level sampled nearest with wrapping, interpolants that are dyadic linear functions of the pixel
+  (exact in float on both sides), front-facing on one set of inputs and back-facing on the next. Every
+  pixel's outputs and whether it was discarded must agree.
+- **What the hardware leaves open is not compared.** Before comparing, the interpreter runs twice more
+  with every transcendental result (`v_exp`, `v_log`, `v_rcp`, `v_rsq`, `v_sqrt`, `v_sin`, `v_cos`)
+  moved by the error Vulkan allows a driver. A pixel whose result moves is precision-limited (a noise
+  hash of a `log2`, an alpha test right at its threshold) and is counted, not compared. The level of
+  detail of `image_get_lod` is the spec's isotropic formula on both sides (lavapipe with
+  `GALLIVM_PERF=no_rho_approx`).
+
+Results (lavapipe, three sets of inputs per program, all 18,285 pixel programs): **18,226 checked, all
+match**; 13,680,218 pixels compared, 306,854 (2.2%) not compared because they depend on transcendental
+precision. Not checked (59): 16 where every pixel depends on transcendental precision, 33 that read a
+constant past the end of its buffer with the random inputs (the hardware returns 0 there; the ring the
+shader reads has no bound), 2 whose loop does not end with random constants, and 8 the recompiler
+reports (LDS reads, `v_movrels`, a buffer store, an unresolved constant buffer).
+
+The check can fail: with every per-lane `if` made unconditional (vector work done in lanes EXEC has
+switched off), 106 of the first 298 branching programs differ.
+
+What the check found, all fixed:
+
+- **Constants at literal offsets were read from garbage.** `s_buffer_load` / `s_load` with an offset
+  past 1 KiB carry it as a literal. The decoder stored the literal over the "literal" marker, so the
+  lowering read a register numbered by the offset. 6,831 of the 26,363 programs (26%) have such a read.
+  The old translator had this error too.
+- **Half overflow became infinity.** `v_cvt_pkrtz_f16_f32` rounds toward zero, so a finite value
+  beyond the half range becomes +-65504; packing to nearest made it infinity, which an HDR target
+  turns into NaN artefacts. The old translator had this too.
+- In the game (Earth patrol on lavapipe), the structure alone gave the translator's frame, apart from
+  animation. With the two fixes the first world frame is darker and lower in contrast (mean 97
+  against 145): post-processing constants past 1 KiB are now read as the hardware reads them. To be
+  compared on a real GPU.
+- **The check's own setup** (fixed in the harness, not the recompiler): denormal constants where every
+  program flushes fp32 denormals; the triangle's facing; the level-of-detail approximation.
+
+Not covered yet: vertex programs (the harness draws pixel programs only), helper lanes at a primitive's
+edge (the target is fully covered), and texture types other than 2D (the stored programs do not say what
+the engine binds; both sides assume 2D).
+
+A shader that does not match is not shipped; it stays a listed blocker, not a fallback.
+
+## Binding model (with "Draws recorded at the call")
+
+A recompiled shader declares exactly what it reads:
+
+- its constant-buffer slots, as uniform blocks;
+- its texture and sampler slots;
+- its vertex attributes, from the fetch shader.
+
+The engine's own setters (`set_cbs`, the texture and sampler setters, the vertex declaration) bind those
+on the device context as Vulkan descriptors. This replaces the current per-draw table in the ring
+(`table_off_` in the push constants) and the bindless arrays indexed from it.
+
+## Order
+
+1. Done: the survey (this page).
+2. Done: the recompiler's structure (selections, loops, EXEC as per-lane `if`s) and the check against
+   the original. The translator is gone.
+3. Constants and resources as declared bindings; the renderer binds them from the context's state.
+4. Every pixel and vertex program recompiled, checked and stored as a build artifact; first-launch
+   compilation and the shader cache go.

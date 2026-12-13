@@ -674,7 +674,13 @@ pub struct Host {
     /// The start slice set's cinematics still to play, and the one playing (D1B_PHASE_START).
     cinematics: Vec<crate::sensor::RowKey>,
     playing: Option<crate::sensor::RowKey>,
-    logged_incidents: std::collections::HashSet<u32>,
+    logged_bodies: std::collections::HashSet<(u32, String)>,
+    /// rows a client incident has named (a trigger: its first report)
+    named_rows: std::collections::HashSet<crate::sensor::RowKey>,
+    /// the last arming given a fired trigger
+    arming: u16,
+    /// each sensed squad's live-member count
+    squads: std::collections::HashMap<crate::sensor::RowKey, i64>,
     /// the mission's scripts (D1B_SCRIPTS), and the cinematic a script started
     script: Option<crate::script::Shared>,
     script_cinematic: Option<crate::sensor::RowKey>,
@@ -697,7 +703,10 @@ impl Default for Host {
             completed: false,
             cinematics: Vec::new(),
             playing: None,
-            logged_incidents: Default::default(),
+            logged_bodies: Default::default(),
+            named_rows: Default::default(),
+            arming: 0,
+            squads: Default::default(),
             script: None,
             script_cinematic: None,
         }
@@ -1125,6 +1134,14 @@ impl Host {
                 .collect()
             }
             crate::sensor::CLIENT_SENSOR_SENSE_UPDATE => {
+                for (k, n) in crate::sensor::squad_counts(m.data) {
+                    if self.squads.insert(k, n) != Some(n) {
+                        info!("activity host: squad {:08X}/{}/{}: {n} alive", k.group, k.kind, k.index);
+                        if let Some(w) = &self.script {
+                            w.lock().unwrap().squad_alive.insert(k, n);
+                        }
+                    }
+                }
                 if let Some(t) = self.rows.as_mut() {
                     if t.on_sense(m.data) {
                         // stand-in for the scripts' all_players_are_ready(): go live
@@ -1252,10 +1269,12 @@ impl Host {
             }
             CLIENT_INCIDENT => {
                 let incidents = parse_incidents(m.data);
-                for &(t, bits) in &incidents {
-                    if self.logged_incidents.insert(t) || !matches!(t, INCIDENT_PLAYER_TRIGGER) {
-                        info!("activity host: client incident {t} ({}; {bits}-bit body)", incident_name(t));
+                for (t, bits, body) in parse_incident_bodies(m.data) {
+                    if self.logged_bodies.insert((t, body.clone())) {
+                        info!("activity host: client incident {t} ({}; {bits}-bit body {body})", incident_name(t));
                     }
+                }
+                for &(t, _) in &incidents {
                     if t == INCIDENT_PLAYER_SPAWNED_INITIAL || t == INCIDENT_PLAYER_SPAWNED {
                         // the scripts' all_players_are_ready: the player is in the world with a body
                         if let Some(w) = &self.script {
@@ -1270,6 +1289,34 @@ impl Host {
                             w.lock().unwrap().cinematics_done.insert(k);
                         } else {
                             self.cinematic_finished();
+                        }
+                    }
+                }
+                // Row references anywhere in the incidents, found by the groups the rows are
+                // named by (as a sensor client ref: u32 group, 6-bit kind + 1, 16-bit index + 0x8000).
+                if let Some(tb) = self.rows.as_mut() {
+                    let refs: Vec<_> = scan_refs(m.data, &tb.groups()).into_iter().filter(|k| tb.knows(k)).collect();
+                    for k in refs {
+                        if k.kind != crate::sensor::kind::PLAYER_TRIGGER {
+                            if self.named_rows.insert(k) {
+                                info!("activity host: client incident names row {:08X}/{}/{}", k.group, k.kind, k.index);
+                            }
+                            continue;
+                        }
+                        if !self.named_rows.insert(k) {
+                            continue;
+                        }
+                        // A trigger at arming 0 reports every second while the player is in its
+                        // volume. The live host answered the first report by re-sending the trigger
+                        // with a new arming (D1 Reimagined's capture: 0x0707); a trigger fires at most
+                        // once per arming, so that ends the reports.
+                        self.arming = self.arming.wrapping_add(0x0101).max(1);
+                        let armed = Value::Struct(vec![Some(Value::Bool(true)), Some(Value::Int(self.arming as i64))]);
+                        let sent = tb.set_value(k, armed);
+                        info!("activity host: player trigger {:08X}/{}/{} fired; re-armed at {:#06x} ({})",
+                              k.group, k.kind, k.index, self.arming, if sent { "sent" } else { "not a served row" });
+                        if let Some(w) = &self.script {
+                            w.lock().unwrap().triggered.insert(k);
                         }
                     }
                 }
@@ -1356,6 +1403,33 @@ mod tests {
         assert_eq!(ident[1], Some(Value::Int(0x4D31_4148_0000_0001)));
         assert_eq!(f[1], Some(Value::Int(0)));
         assert_eq!(&bytes[..4], &649274874u32.to_be_bytes());
+    }
+
+    #[test]
+    fn incident_names_from_the_registry() {
+        assert_eq!(incident_name(3403), "player_trigger");
+        assert_eq!(incident_name(566), "player_spawned");
+        assert_eq!(incident_name(734), "any_kill");
+        assert_eq!(incident_name(0), "unnamed");
+    }
+
+    #[test]
+    fn finds_a_row_ref_at_any_bit() {
+        // 13 bits of something, then {0x992BB471, kind 29 + 1 (7 bits), index 30 + 0x8000}, then more
+        let mut bits = String::from("1011001110101");
+        bits += &format!("{:032b}{:07b}{:016b}", 0x992B_B471u32, 30, 0x8000 + 30);
+        bits += "0110";
+        let mut data = vec![0u8; bits.len().div_ceil(8)];
+        for (i, c) in bits.chars().enumerate() {
+            if c == '1' {
+                data[i >> 3] |= 0x80 >> (i & 7);
+            }
+        }
+        let groups = [0x992B_B471u32].into_iter().collect();
+        let refs = scan_refs(&data, &groups);
+        assert_eq!(refs, vec![crate::sensor::RowKey { group: 0x992B_B471, kind: 29, index: 30 }]);
+        // another group is not a ref
+        assert!(scan_refs(&data, &[0x1234_5678u32].into_iter().collect()).is_empty());
     }
 }
 
@@ -1513,30 +1587,73 @@ fn complete_after() -> Option<std::time::Duration> {
 /// Client message 18: incidents the client reports.
 pub const CLIENT_INCIDENT: u32 = 18;
 const INCIDENT_PLAYER_TRIGGER: u32 = 3403;
-const INCIDENT_PLAYER_SPAWNED_INITIAL: u32 = 566;
-const INCIDENT_PLAYER_SPAWNED: u32 = 2014;
+// (the registry: 566 is player_spawned, 2014 player_spawned_initial)
+const INCIDENT_PLAYER_SPAWNED_INITIAL: u32 = 2014;
+const INCIDENT_PLAYER_SPAWNED: u32 = 566;
 const INCIDENT_CINEMATIC_FINISHED: u32 = 891;
 const INCIDENT_CINEMATIC_SKIP: u32 = 1726;
 
-/// Names of the incidents seen from the client (D1 Reimagined's catalogue of this build).
+/// The client's incident registry (index -> name, where the name is known):
+/// analysis/ps4-0133/incidents.tsv from tools/packages/incidents.py, or data/incidents.tsv beside
+/// the executable.
+fn incident_names() -> &'static std::collections::HashMap<u32, String> {
+    static NAMES: std::sync::OnceLock<std::collections::HashMap<u32, String>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| {
+        let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("data").join("incidents.tsv")));
+        let path = beside.filter(|p| p.is_file()).unwrap_or_else(|| {
+            std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../analysis/ps4-0133/incidents.tsv"))
+        });
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        text.lines()
+            .filter(|l| !l.starts_with('#') && !l.starts_with("index"))
+            .filter_map(|l| {
+                let f: Vec<&str> = l.split('\t').collect();
+                Some((f.first()?.parse().ok()?, f.get(2).filter(|n| !n.is_empty())?.to_string()))
+            })
+            .collect()
+    })
+}
+
 fn incident_name(t: u32) -> &'static str {
-    match t {
-        566 => "player spawned (initial)",
-        2014 => "player spawned",
-        2079 => "player died",
-        2681 => "cinematic started",
-        891 => "cinematic finished",
-        1726 => "cinematic skipped",
-        3403 => "player trigger",
-        3569 => "interaction",
-        _ => "unnamed",
-    }
+    incident_names().get(&t).map_or("unnamed", String::as_str)
 }
 
 /// Message 18's incidents: a 5-bit count, then per incident a 12-bit index, a list flag and a
 /// 9-bit body length in bits, then the body (D1 Reimagined's reading of the wire; MSB first).
 /// A list body's length is not read the same way yet: decoding stops after the first one.
 fn parse_incidents(data: &[u8]) -> Vec<(u32, usize)> {
+    parse_incident_bodies(data).into_iter().map(|(t, len, _)| (t, len)).collect()
+}
+
+/// Sensor client refs (type 0x808004B1: u32 group, the row kind plus 1 in 7 bits, the index plus
+/// 0x8000 in 16 bits; MSB first) in a message, at any bit offset, found by a group from `groups`.
+/// The layout of each incident's metadata is not decoded yet; the refs are found as the tiger test
+/// harness finds them. D1 Reimagined reads a player trigger incident's (3403) trigger at its body
+/// bit 303; a scan finds it there and in any other incident that names a row.
+fn scan_refs(data: &[u8], groups: &std::collections::BTreeSet<u32>) -> Vec<crate::sensor::RowKey> {
+    let bit = |at: usize| (data[at >> 3] >> (7 - (at & 7))) & 1;
+    let read = |at: usize, n: usize| (0..n).fold(0u64, |v, i| v << 1 | bit(at + i) as u64);
+    let total = data.len() * 8;
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at + 55 <= total {
+        let group = read(at, 32) as u32;
+        if groups.contains(&group) {
+            let kind = read(at + 32, 7) as i64 - 1;
+            let index = read(at + 39, 16) as i64 - 0x8000;
+            if (0..127).contains(&kind) && (0..0x8000).contains(&index) {
+                out.push(crate::sensor::RowKey { group, kind: kind as u8, index: index as u16 });
+                at += 55;
+                continue;
+            }
+        }
+        at += 1;
+    }
+    out
+}
+
+/// As parse_incidents, with each body's bits (MSB first, as a string of 0 and 1).
+fn parse_incident_bodies(data: &[u8]) -> Vec<(u32, usize, String)> {
     let mut r = crate::invest::BitReader::new(data);
     let n = r.bits(5);
     let mut out = Vec::new();
@@ -1547,12 +1664,10 @@ fn parse_incidents(data: &[u8]) -> Vec<(u32, usize)> {
         if r.overrun {
             break;
         }
-        out.push((t, len));
+        let body: String = if list { String::new() } else { (0..len).map(|_| if r.bit() { '1' } else { '0' }).collect() };
+        out.push((t, len, body));
         if list {
             break;
-        }
-        for _ in 0..len {
-            r.bit();
         }
     }
     out

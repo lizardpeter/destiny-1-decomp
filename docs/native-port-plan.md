@@ -26,8 +26,52 @@ Where to pick up. Keep this list current, and remove a step when it's done.
      every frame (docs/frame-scheduler.md); to be confirmed on a real GPU
    - next (piece 4, the Call of Duty model): the world drawn between its last two ticks, the local
      player's movement every frame, shots checked against what was shown, then a higher world tick
-2. **Renderer**: the full list of what is left, in order, is "Renderer: remaining work" below.
-3. **Shaders ahead of time** (piece 3), with pipeline libraries.
+2. **Renderer: no translation layer.** Agreed with the project owner: nothing between the engine and
+   Vulkan translates at runtime. Three parts, done together:
+   - **Draws.** The engine's device-context calls record Vulkan directly on the engine's own contexts,
+     threads and command lists. No draw capture, no `ng::Draw` records, no replay, no decoding of
+     descriptors or register words. "Renderer: remaining work" item 2 below is this.
+   - **Resources.** Textures, buffers and render targets are Vulkan objects made at the engine calls that
+     create them, bound from the engine's own material and constant structures, not looked up per
+     access through a shared table.
+   - **Shaders (option A, chosen).** The game's shaders exist only as compiled GCN code. Each is
+     recompiled once, ahead of time, into a proper native shader: structured control flow, values that
+     are uniform across a draw kept uniform, and constant buffers bound per draw with the engine's own
+     layouts. Each is checked against the original and stored as a build artifact, as the CPU code is
+     rebuilt into C++. Option B (hand-written replacement techniques) was not chosen. Design, survey,
+     and status: [native-shaders.md](native-shaders.md).
+     - Done: the recompiler (`native/gfx/recompile.cpp`) replaced the translator. GCN branches are
+       decisions of the whole wave, so they become structured selections and loops on uniform
+       conditions; per-lane divergence is EXEC, which becomes per-lane `if` blocks only where it is not
+       every lane; registers are function-local values. No dispatch loop, no blanket write masking.
+       Every one of the game's 26,363 pixel and vertex programs recompiles and passes the SPIR-V
+       validator.
+     - Done: the check against the original (`d1-shadertool check`). A GCN interpreter runs the
+       original program on the same inputs as the recompiled shader on Vulkan, pixel by pixel. It
+       found two errors the old translator also had, both now fixed: constants at literal offsets read
+       from garbage (26% of the game's programs), and half overflow became infinity instead of the
+       largest half.
+     - Next: constants and resources as declared bindings, bound from the engine's context state (with
+       "Draws" below); then the stored, checked artifacts, which end shader work at load time.
+   Speed: on the owner's RTX 5090 (tests 70-73, Earth patrol) the frame is GPU-bound, at about 2 us of
+   GPU time per draw. Cutting the renderer's own barriers and copies (P0034-P0036) did not change the
+   frame rate.
+   The translator's output was a suspect: branchy shaders as a dispatch loop over a switch, every
+   register a module-global variable, vector writes masked by a lane bit once a shader changed EXEC.
+   The recompiler removes all three (per pixel program, on average: 147.7 `OpSelect` down to 30.8,
+   48 module-global variables down to 0, SPIR-V 29% smaller). Its effect on the 5090's frame rate is
+   pending the owner's measurement. Still the same as before: every constant, texture and sampler is
+   read through a lookup in one storage buffer (the bindings step above).
+   Per-pass GPU timing (`D1_NG_GPU_TIMING=1`) splits the GPU time by kind of pass, and counts the draws
+   whose pixel shader has branches. It is the baseline the recompiled shaders are measured against.
+   First reading, on lavapipe (a CPU rasteriser, so only the shares mean anything), Earth patrol in the
+   world:
+   - the 1920x1080 two-target pass with depth (the G-buffer: 15 passes, 1,732 draws a frame) has 44% of
+     the pass time;
+   - the 1536x1536 depth-only passes (shadow maps: 5,119 draws) have 17%;
+   - the full-screen passes (a few draws each) have most of the rest;
+   - 7% of draws use a pixel shader with branches.
+   The RTX 5090's split is pending the owner's run.
 4. **Frame scheduler** (piece 4): frame rate decoupled from the tick (done: P0021), look and camera every
    frame with no interpolation, the world on its own fixed tick drawn between ticks (next). Shared with
    input step 1.
@@ -36,50 +80,9 @@ Where to pick up. Keep this list current, and remove a step when it's done.
    These go as the calling game code is reconstructed.
 6. **Game code** (piece 6): 0 of about 54,800 functions rebuilt in `src/` so far (STATUS.md).
 
-**Open: intermittent title-screen hang (headless, about one launch in five).** The UI stage waits for
-package `ui_bootflow_unpatchable` (stage bit 2). Its load request stays queued at 0x8027b8d08 because
-`00ac7490` completes a slot only when `008d9d60` (the request's sync object, through `00346c90`) reads 2;
-the file I/O workers sit idle. Ruled out: the order of a read's completion callback (`000802e0`) against
-its issuer (`0007eca0` / `0007ee40`). With a 3 ms stall after every callback-carrying `sceFiosFHPread`
-(more than 8,192 reads, so the completion ran first nearly every time) the launch still got past the
-title screen. A run that got past the title screen logs `sceNpTrophyCreateContext`; a hung one never does.
-At `ed79177` it did not recur in 9 further launches (6 plain, 2 with that stall, 1 under watchpoints).
-A lead: a scratch census that took a host mutex and inserted into a `std::map` inside
-`unbind_texture_everywhere` (about 400 calls per frame, render thread) stalled the boot flow in both
-launches tried. One stalled at `bootflow:bootload`, one at the loading spinner after the title screen.
-The committed build and a lock-free version of the same census both reached the character screen.
-In the stalled title-screen launch, the waited-on load's sync object (`02880001`, state 2/1) forwards to
-`02fa0001`, which sat in state 3 with +7 = 1, so `00346c90` reported 1, not 2. The engine's main
-thread waited on an event flag, and the job and async-job workers were idle on their semaphores.
-The hang looks timing-sensitive (a slower render thread exposes it); the job in state 3 is where to
-look next.
-Traced further: a watchpoint on that object's state bytes in a launch that got through shows each
-use of the slot going 0 → 3 (`00349cb0` makes it a queued load) → +7 = 1 (`0034a1d0`
-global_resource_load issues it) → +7 = 2 (`00346d30`, called from `0034b230` / `00347d10`, completes
-it). In the stall it stays issued and is never completed. For a state-3 object, `0034a1d0` only adds
-it to the resourcerer's queue (`+0x14080`). When the queue head has a lower priority and the global
-`02693c04` is 0, it posts message 9 to the resourcerer (`000cc750`) and sets `02693c04` to 2.
-`02693c04` (0 idle, 1 busy, 2 preempt requested) is a plain global written from several functions
-(`00346de0`, `003473a0`, `00347770`, `00347880`, `003488e0`, `00349500`, `0034a590`, `0034b100`,
-`0034b230`). A lost update there would strand a queued load: to be checked against that state in
-the next stalled launch.
-Checked in a stalled launch and in a traced healthy one:
-- **Stalled:** `02693c04` = 0 and the queue at `+0x14080` is empty. The in-flight request at `+0x14094` is
-  that object (`02fa0001`), and the streaming message queue at `0256c880` is empty.
-- **Healthy, traced with breakpoints:**
-  - Each request goes `00347880` → `00347d10` (it gets an operation id in `02693c00`, 0 here, or
-    0xffff for a failed start).
-  - Its completion arrives as `0034b230` with kind 0 and the request id.
-  - That happens on the same job thread (`job #0`), after the request is already in `+0x14094`.
-So there is no cross-thread race with the loader. In the stall, the completion for the issued
-request never arrives at all. `00347d10` starts its read through the streaming module at
-`000cc2d0`…`000cdeb0` (`000cc750` posts its message 9, `000ccb60` cancels), which delivers
-completions through `00bb4690`. The lost completion is somewhere between that module and its
-file reads; that is the next place to trace.
-Rate at `c0b61f0` (Linux, lavapipe): 1 stall in 9 launches of the committed build, after which
-8 in a row reached the character screen. Launches with extra work on the render thread stalled more
-often. The next stall gets the engine's in-flight read counter (`01ac4f34`). If it is above 0, a read
-never completed in the native file queue; if 0, the engine lost a completion it was given.
+**Fixed: intermittent title-screen and bootload hang** (B0208, P0037). An engine bug in the file async
+device: a slot waiting for a read buffer was not retried when the same sweep freed one, and nothing woke
+the I/O thread again. Cause, evidence and the fix: docs/file-async.md.
 
 On the owner's machine, when there's time to test: run with `$env:D1_NATIVE_FRAME_TRACE=1` and
 `$env:D1_NG_GPU_TIMING=1` for GPU timing and a frame trace.
@@ -312,6 +315,62 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    - the query/predicate ones;
    - the upload ones.
    Removing those, so that the engine's sync points carry the ordering, is the next part.
+   Second part (P0034): a sync point is a full barrier only where one is needed.
+   - A sync point with no GPU work since the last full barrier records nothing. The engine often
+     waits again on what it has just waited for.
+   - A sync point inside a render pass, with only draws since the last full barrier, is ordered by
+     that pass's end. Graphics shaders compile no memory stores, so the only writes to order are
+     the pass's attachment writes. The pass end now makes those visible to every later read,
+     including shader sampling. A draw of the same pass that samples its own attachment reads a
+     snapshot.
+   - Before, every sync point ended the pass, storing and reloading its attachments, and drained
+     the GPU with an all-commands barrier.
+   Owner's measurement before the change (test 70, RTX 5090, 2560x1440, standing still on Earth
+   patrol): 61-75 fps. Queue present averaged 10.7-11.4 ms while the CPU recorded and submitted in
+   under 2 ms, so the GPU was the limit. Earlier builds without the sync barriers held 120 fps in the
+   same place.
+   Earth patrol (lavapipe): of 2,290 sync points per stats interval, 1,880 are now ordered by their
+   pass's end, 250 had no work since the last barrier, and 160 (7%) are full barriers. The in-world
+   frame is the same as before. Real-GPU frame rate: pending the owner's measurement.
+   Third part (P0035): each engine call orders what it names, from its own arguments.
+   - `gpu_flush_wait` (the console's end-of-pipe wait and full cache flush) stays the whole-memory
+     barrier above.
+   - `flush_render_targets(set)` flushes each enabled target's range from the colour caches on the
+     console. Natively each named target's image gets its own barrier, attachment write to shader
+     read.
+   - `resolve_depth(source, dest)` does the same for the source depth target.
+   - A render pass's end no longer makes anything readable by shaders. It only orders attachment
+     writes and load/store, and makes them visible to the renderer's own copies. Shader reads of a
+     target wait for the engine's flush of it, or for a `gpu_flush_wait`.
+   - Where the flush lands: a target of the open pass becomes readable at that pass's end. One
+     rendered by an earlier pass of the command buffer gets its barrier at once, and the open pass
+     ends first (Vulkan has no barrier inside a render pass instance).
+   - Check: each recording keeps the targets it has rendered since its last full barrier that no
+     flush has covered. A draw that samples one of them, other than its own attachment (a snapshot),
+     is logged as a blocker and counted ("draws sampling an unflushed target").
+   - The recompiler rejects memory stores in shaders (recompile.cpp, emit_buffer_load), so draws
+     write only their attachments. Both the in-pass handling above and this check rely on that.
+   Earth patrol (lavapipe), in the world, per stats interval: 90 target flushes naming 130 targets.
+   120 became readable at their own pass's end, 10 were readable already, none needed a pass split,
+   none had no image. 0 draws sampled an unflushed target over the whole run. So the engine flushes
+   each target right after drawing it, while its pass is still open: the console's own pattern.
+   Lavapipe runs commands in order, so its frames cannot show a missing barrier. The counters above
+   and synchronisation validation are the evidence for this part.
+   Fourth part (P0036): attachments a draw only samples are read in place, without a copy.
+   - Such an attachment is now read in place. The render pass instance stores it with
+     `VK_ATTACHMENT_STORE_OP_NONE`, so nothing in the instance writes it and no store can race with
+     the samples. This is the case the spec describes as sampling from a read-only attachment.
+   - A run that does write the attachment ends that instance, as before (pass_live).
+   - Still copied:
+     - true feedback loops: a draw samples a colour target it also writes (GCN reads memory as it
+       was before the pass);
+     - a draw that samples the depth aspect while writing the stencil. Vulkan needs the sampled
+       aspect in a read-only layout, which means separate depth and stencil layouts.
+   - Earth patrol (lavapipe), per stats interval in the world: 970 runs sample an attachment in
+     place. 60 copies remain: 50 true feedback loops (a 1920x1080 RGBA8 target sampled by a run
+     writing MRT 0 and 1) and 10 depth-sampled, stencil-written. Before this change there were 110
+     copies per interval (about 11 per frame); now 60. The in-world frame is unchanged.
+   - Synchronisation validation: 0 hazards through loading and into the world.
    Deletes: hazard inference and feedback snapshots.
 
 5. **The rest of the address path.** Textures the CPU writes (the dynamic-texture slots, tracked today by
@@ -343,8 +402,9 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    be judged on the owner's machines. The latest package for that is test-61 (P0026); its result has
    not come back yet.
 
-Not in this list: shaders (piece 3) are done. They are translated from GCN to SPIR-V ahead of time
-on first launch (`native/gfx/translate.cpp`), never during play. Piece 4 (the world drawn between ticks,
+Not in this list: shaders (piece 3). They are recompiled from GCN to SPIR-V on first launch
+(`native/gfx/recompile.cpp`), never during play; storing them as checked build artifacts is part of
+"Renderer: no translation layer" above. Piece 4 (the world drawn between ticks,
 the camera every frame) is frame-scheduler work, tracked in step 4 of "Next steps".
 
 ## Order

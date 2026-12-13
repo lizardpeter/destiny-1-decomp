@@ -615,8 +615,8 @@ D1_GAME_ABI void copy_texture_enhanced(GfxDevice* device, const void*, const Ren
 }
 D1_ENHANCED(007e0040, copy_texture_enhanced);
 
-D1_GAME_ABI void resolve_depth_enhanced(GfxDevice* device, const DepthTargetRegs*, const DepthTargetRegs*) {
-    native_gpu_sync(uint64_t(device));  // (the depth made readable: a barrier, P0031)
+D1_GAME_ABI void resolve_depth_enhanced(GfxDevice* device, const DepthTargetRegs* source, const DepthTargetRegs*) {
+    native_gpu_flush_targets(uint64_t(device), nullptr, 0, source);  // (the source depth made readable, P0035)
     game_function<D1_GAME_ABI void(GfxDevice*, const void*)>(0x007e0240)(device, nullptr);
     game_function<D1_GAME_ABI void(GfxDevice*)>(0x007e0430)(device);
 }
@@ -640,8 +640,13 @@ D1_ENHANCED(007e0ae0, copy_depth_enhanced);
 D1_GAME_ABI void gpu_flush_wait_enhanced(GfxDevice* device) { native_gpu_sync(uint64_t(device)); }
 D1_ENHANCED(007e03a0, gpu_flush_wait_enhanced);
 
-// The targets' cache flush so they can be read as textures: the same barrier (P0031).
-D1_GAME_ABI void flush_render_targets_enhanced(GfxDevice* device, const RenderTargetSet*) { native_gpu_sync(uint64_t(device)); }
+// The targets' cache flush so they can be read as textures: a barrier on each enabled target's image (P0035).
+D1_GAME_ABI void flush_render_targets_enhanced(GfxDevice* device, const RenderTargetSet* set) {
+    const void* colour[4] = {};
+    for (uint32_t i = 0; i < 4; i++)
+        if (set->enabled[i] == 1) colour[i] = &set->targets[i];
+    native_gpu_flush_targets(uint64_t(device), colour, 4, nullptr);
+}
 D1_ENHANCED(007df6e0, flush_render_targets_enhanced);
 
 D1_GAME_ABI void unbind_texture_everywhere_enhanced(GfxDevice* device, const void* texture) {

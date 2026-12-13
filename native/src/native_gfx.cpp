@@ -2724,6 +2724,19 @@ void native_gpu_sync(uint64_t device) {
     if (c < 0) return;
     ng::Draw* d = nr::alloc_draw();
     d->kind = ng::Draw::Sync;
+    d->sync_mask = 0;  // (everything)
+    nd::add(c, d);
+}
+void native_gpu_flush_targets(uint64_t device, const void* const* colour, int n, const void* depth) {
+    const int c = nd::ctx_of_dev(device);
+    if (c < 0) return;
+    ng::Draw* d = nr::alloc_draw();
+    d->kind = ng::Draw::Sync;
+    d->sync_mask = 0;
+    for (int i = 0; i < n && i < 4; ++i)
+        if (colour[i]) std::memcpy(d->color[i], colour[i], 44), d->sync_mask |= uint8_t(1u << i);
+    if (depth) std::memcpy(d->depth, depth, 52), d->sync_mask |= 0x10;
+    if (!d->sync_mask) return nr::release_draw(d);
     nd::add(c, d);
 }
 void native_draw_fullscreen(uint64_t device, uint64_t caller) {

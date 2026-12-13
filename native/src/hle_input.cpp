@@ -85,9 +85,10 @@ static uint32_t scripted_buttons(uint64_t now_us) {
 // the game reaches their state. E.g. setup:orbit:h@5+1.5,j@7+0.8,x@9 moves the orbit cursor
 // down-left onto a button and presses Cross.
 float hooks_player_yaw();
+bool hooks_player_position(float out[3]);
 struct StickPush { int8_t x, y, rx = 0, ry = 0; };
 namespace {
-struct Press { char c; uint64_t at, hold; bool announced = false, reached = false; };
+struct Press { char c; uint64_t at, hold; bool announced = false, reached = false; float tx = 0, ty = 0; };
 struct StateScript { std::string state; std::vector<Press> presses; uint64_t since = 0; };
 }  // namespace
 static std::vector<StateScript> parse_state_scripts(const std::string& env) {
@@ -109,6 +110,12 @@ static std::vector<StateScript> parse_state_scripts(const std::string& env) {
                 const size_t plus = item.find('+');
                 const double hold = plus == std::string::npos ? 2.0 : atof(item.c_str() + plus + 1);
                 script.presses.push_back({item[0], uint64_t(atof(item.c_str() + 2) * 1e6), uint64_t(hold * 1e6)});
+                if (item[0] == 'W' && plus != std::string::npos) {  // W@<secs>+<x>/<y>: walk to a point
+                    const size_t slash = item.find('/', plus);
+                    script.presses.back().tx = float(atof(item.c_str() + plus + 1));
+                    script.presses.back().ty = slash == std::string::npos ? 0.0f : float(atof(item.c_str() + slash + 1));
+                    script.presses.back().hold = 0;
+                }
             }
             if (comma == std::string::npos) break;
             pos = comma + 1;
@@ -129,7 +136,39 @@ static uint32_t state_buttons(uint64_t now_us, StickPush& stick) {
             continue;
         }
         const uint64_t t = now_us - s.since;
+        bool walking = false;
         for (auto& p : s.presses) {
+            if (p.c == 'W') {  // face the point (turning with the right stick), walk while facing it
+                if (t < p.at || p.reached || walking) continue;
+                walking = true;  // one point at a time, in order
+                float pos[3];
+                if (!hooks_player_position(pos)) continue;
+                const float dx = p.tx - pos[0], dy = p.ty - pos[1];
+                if (dx * dx + dy * dy < 1.0f) {
+                    p.reached = true;
+                    log("input: %s: reached %.1f %.1f", s.state.c_str(), p.tx, p.ty);
+                    continue;
+                }
+                const float d = std::remainder(std::atan2(dy, dx) - hooks_player_yaw(), 6.2831853f);
+                if (std::fabs(d) > 0.15f) stick.rx = d > 0 ? -127 : 127;  // yaw grows turning left
+                if (std::fabs(d) < 0.6f) stick.y = -127;
+                // stuck against something: jump (Cross) for a moment
+                static uint64_t check = 0, hop_until = 0;
+                static float last_pos[2] = {0, 0};
+                if (now_us - check > 2000000) {
+                    const float mx = pos[0] - last_pos[0], my = pos[1] - last_pos[1];
+                    if (check && mx * mx + my * my < 1.0f && std::fabs(d) < 0.6f) hop_until = now_us + 1500000;  // long enough at 1 fps
+                    check = now_us, last_pos[0] = pos[0], last_pos[1] = pos[1];
+                }
+                if (now_us < hop_until) b |= 0x4000u;
+                static uint64_t last = 0;
+                if (!p.announced || now_us - last > 5000000) {
+                    p.announced = true, last = now_us;
+                    log("input: %s: walk to %.1f %.1f: at %.1f %.1f %.1f, yaw %.2f, off by %.2f", s.state.c_str(), p.tx, p.ty,
+                        pos[0], pos[1], pos[2], hooks_player_yaw(), d);
+                }
+                continue;
+            }
             if (p.c == 'Y') {  // turn until the player faces the yaw given in place of the hold
                 if (t < p.at || p.reached) continue;
                 const float d = std::remainder(hooks_player_yaw() - float(p.hold / 1e6), 6.2831853f);

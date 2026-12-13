@@ -250,8 +250,8 @@ Program decode(const uint8_t* code, uint32_t max_bytes) {
             }
             in.size = 8;
             switch (in.enc) {
-            case Enc::SMRD:
-                in.smrd_offset = w1;
+            case Enc::SMRD:  // the offset register field stays 255 (literal); the byte offset is the literal
+                in.literal = w1;
                 break;
             case Enc::VOP3: {
                 // VOP3b: v_add/sub/subrev/addc/subb/subbrev_i32 carry out, v_div_scale
@@ -373,8 +373,9 @@ std::string disassemble(const Inst& in) {
         std::snprintf(b, sizeof b, " s%u, %d", in.dst.code, in.simm16);
         return s + b;
     case Enc::SMRD:
-        std::snprintf(b, sizeof b, " s%u, s[%u:%u], %s0x%x", in.dst.code, in.sbase, in.sbase + 1, in.smrd_imm ? "" : "s",
-                      in.smrd_offset);
+        if (in.smrd_imm) std::snprintf(b, sizeof b, " s%u, s[%u:%u], 0x%x", in.dst.code, in.sbase, in.sbase + 1, in.smrd_offset);
+        else if (in.smrd_offset == 255) std::snprintf(b, sizeof b, " s%u, s[%u:%u], 0x%x bytes", in.dst.code, in.sbase, in.sbase + 1, in.literal);
+        else std::snprintf(b, sizeof b, " s%u, s[%u:%u], s%u", in.dst.code, in.sbase, in.sbase + 1, in.smrd_offset);
         return s + b;
     case Enc::VINTRP:
         std::snprintf(b, sizeof b, " v%u, v%u, attr%u.%c", in.dst.code - 256, in.src[0].code - 256, in.attr, "xyzw"[in.chan]);

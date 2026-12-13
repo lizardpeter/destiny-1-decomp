@@ -75,6 +75,8 @@ pub mod kind {
     /// The activity's player bundles (one per player slot; the mission's players[0] is sub 5).
     pub const PLAYER_BUNDLE: u8 = 12;
     pub const LIFETIME: u8 = 16;
+    /// A squad (A 0x8080071E; B 0x80800357, whose +0x0C is the live-member count).
+    pub const SQUAD: u8 = 1;
 }
 
 /// The group of the game's global sensor bundle (0x80B4600F and others in the tables): the
@@ -190,6 +192,16 @@ pub struct RowTable {
 }
 
 impl RowTable {
+    /// Every row key the table holds or holds back.
+    pub fn knows(&self, key: &RowKey) -> bool {
+        self.rows.contains_key(key) || self.held.contains(key)
+    }
+
+    /// The groups the table's rows are named by.
+    pub fn groups(&self) -> std::collections::BTreeSet<u32> {
+        self.rows.keys().chain(self.held.iter()).map(|k| k.group).collect()
+    }
+
     /// `declared`: every row the world's loaded bundles declare.
     pub fn new(gen: u8, declared: &[Declared], activity_group: u32) -> Self {
         let mut rows = BTreeMap::new();
@@ -646,6 +658,22 @@ pub struct Sense {
     pub entries: Vec<(RowKey, Option<Value>)>,
 }
 
+/// The squads a message 6 senses, with their live-member counts: the squad B image's member 3
+/// (`+0x0C`, 6 bits). The tiger test harness names it `alive`; D1 Reimagined measured it in game
+/// (a Divide squad went 1 -> 0 as it was killed).
+pub fn squad_counts(data: &[u8]) -> Vec<(RowKey, i64)> {
+    let Some(sense) = parse_sense(data) else { return Vec::new() };
+    sense
+        .entries
+        .into_iter()
+        .filter(|(k, _)| k.kind == kind::SQUAD)
+        .filter_map(|(k, v)| match v {
+            Some(Value::Struct(f)) => f.get(3).cloned().flatten().map(|n| (k, n.int())),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Message 6 (writer 0x2D0640): initial bit, u8 gen, a reserved bit, then entries {present bit,
 /// name 0x808004B1, B image (present bit + value, 0x2C9D20), u32 revision}.
 pub fn parse_sense(data: &[u8]) -> Option<Sense> {
@@ -1055,6 +1083,28 @@ mod tests {
         assert_eq!(s.entries.len(), 1);
         t.take_player_sense(&data);
         assert_eq!(team(&t), Some(0));
+    }
+
+    #[test]
+    fn squad_senses_give_live_counts() {
+        let squad = RowKey { group: 0xFC0E_45A3, kind: kind::SQUAD, index: 7 };
+        let mut fields: Vec<Option<Value>> = vec![None; 10];
+        fields[3] = Some(Value::Int(3));
+        fields[6] = Some(Value::Int(0));
+        fields[7] = Some(Value::Bool(false));
+        fields[8] = Some(Value::Bool(false));
+        let mut w = BitWriter::default();
+        w.bit(false);
+        w.bits(0, 8);
+        w.bit(false);
+        w.bit(true);
+        invest::encode(&mut w, TYPE_NAME, &name_value(squad));
+        w.bit(true);
+        invest::encode(&mut w, "0x80800357", &Value::Struct(fields));
+        w.bits(1, 32);
+        w.bit(false);
+        let data = w.finish();
+        assert_eq!(squad_counts(&data), vec![(squad, 3)]);
     }
 
     #[test]

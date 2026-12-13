@@ -212,6 +212,13 @@ float hooks_player_yaw() {
     const auto* pc = *reinterpret_cast<uint8_t* const*>(rt().modules[0].base + 0x273EB28);
     return pc ? *reinterpret_cast<const float*>(pc + 0x38) : 0.0f;
 }
+// The local player's position (player globals +0x90), for scripted walks (hle_input.cpp).
+bool hooks_player_position(float out[3]) {
+    const auto* pc = *reinterpret_cast<uint8_t* const*>(rt().modules[0].base + 0x273EB28);
+    if (!pc) return false;
+    std::memcpy(out, pc + 0x90, 12);
+    return true;
+}
 uint32_t hooks_injected_buttons() { return g_injected_buttons.load(std::memory_order_relaxed); }
 static void trace_gear_states();
 static void select_weapon() {
