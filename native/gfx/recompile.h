@@ -19,8 +19,8 @@
 //   bindings 0..11: bindless sampled image arrays (uint32_t(TexDim) * 3 + tex_kind)
 //   binding 12:     bindless sampler array
 // Set 1 (push descriptors, set per draw): the constant buffers, one uniform buffer per API slot the
-// shader reads: binding slot (vertex stage), 16 + slot (pixel stage); each a uint array (std430
-// layout, uniformBufferStandardLayout), at most 64 KiB.
+// shader reads: binding slot (vertex stage), 16 + slot (pixel stage); each an array of uvec4 (std140
+// layout: dword i is element i / 4, component i % 4), at most 64 KiB.
 // Push constants (128 bytes): for each stage and texture/sampler API slot, (view_id & 0xFFFF) |
 // (sampler_id << 16): words 0..15 the vertex stage's slots, 16..31 the pixel stage's.
 #pragma once

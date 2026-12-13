@@ -169,7 +169,8 @@ private:
     // ---------------------------------------------------------------- resources
     void analyse_origins(const Program& p);
     ResRef resolve(uint32_t first_sgpr, size_t inst_index, uint8_t want_type);
-    Id cb_read(uint8_t slot, Id dword_idx);  // a constant buffer's dword (its uniform buffer)
+    // a constant buffer's dword (its uniform buffer); `known`: the index when it is a constant
+    Id cb_read(uint8_t slot, Id dword_idx, int64_t known = -1);
     Id slot_word(uint8_t slot);              // a texture slot's view and sampler (push constants)
     Id tex_array_var(TexDim td, uint8_t tk);
     Id sampler_array_var();
@@ -299,12 +300,14 @@ ResRef Recompiler::resolve(uint32_t first_sgpr, size_t index, uint8_t want) {
 }
 
 // A constant-buffer read: the API slot's uniform buffer, bound per draw (set 1).
-Id Recompiler::cb_read(uint8_t slot, Id dword_idx) {
+Id Recompiler::cb_read(uint8_t slot, Id dword_idx, int64_t known) {
     Id& v = cb_vars_[slot & 15];
     if (!v) {
         if (!cb_block_) {
-            const Id arr = m_.t_array(tu_, kConstBufferBytes / 4);
-            m_.decorate(arr, DecArrayStride, {4});
+            // an array of uvec4 (16-byte stride): the layout every driver's constant-buffer path is built
+            // for (std140); a dword is element i / 4, component i % 4
+            const Id arr = m_.t_array(tv4u_, kConstBufferBytes / 16);
+            m_.decorate(arr, DecArrayStride, {16});
             cb_block_ = m_.t_struct({arr});
             m_.decorate(cb_block_, DecBlock);
             m_.member_decorate(cb_block_, 0, DecOffset, {0});
@@ -316,7 +319,15 @@ Id Recompiler::cb_read(uint8_t slot, Id dword_idx) {
         std::snprintf(b, sizeof b, "cb%u", slot & 15u);
         m_.name(v, b);
     }
-    return ld(m_.op_r(OpAccessChain, m_.t_ptr(SCUniform, tu_), {v, m_.c_u32(0), dword_idx}), tu_);
+    Id vec, comp;
+    if (known >= 0) {
+        const uint32_t k = uint32_t(known) & (kConstBufferBytes / 4 - 1);
+        vec = m_.c_u32(k >> 2), comp = m_.c_u32(k & 3);
+    } else {
+        vec = m_.op_r(OpShiftRightLogical, tu_, {dword_idx, m_.c_u32(2)});
+        comp = m_.op_r(OpBitwiseAnd, tu_, {dword_idx, m_.c_u32(3)});
+    }
+    return ld(m_.op_r(OpAccessChain, m_.t_ptr(SCUniform, tu_), {v, m_.c_u32(0), vec, comp}), tu_);
 }
 
 // A texture slot's (view & 0xFFFF) | (sampler << 16), from the push constants.
@@ -607,14 +618,14 @@ void Recompiler::emit_smrd(const Inst& in, size_t index) {
     // the dword index: a constant for an immediate or literal offset (most reads), so the driver sees a
     // fixed offset into the uniform buffer
     for (uint32_t i = 0; i < n; ++i) {
-        Id idx;
-        if (in.smrd_imm) idx = m_.c_u32(in.smrd_offset + i);
-        else if (in.smrd_offset == 255) idx = m_.c_u32(in.literal / 4 + i);
-        else {
-            Operand o;
-            o.code = uint16_t(in.smrd_offset);
-            idx = m_.op_r(OpIAdd, tu_, {m_.op_r(OpShiftRightLogical, tu_, {read_u(o, in), m_.c_u32(2)}), m_.c_u32(i)});
+        if (in.smrd_imm || in.smrd_offset == 255) {
+            const uint32_t k = (in.smrd_imm ? in.smrd_offset : in.literal / 4) + i;
+            write_s(in.dst.code + i, cb_read(cb.api, 0, k));
+            continue;
         }
+        Operand o;
+        o.code = uint16_t(in.smrd_offset);
+        const Id idx = m_.op_r(OpIAdd, tu_, {m_.op_r(OpShiftRightLogical, tu_, {read_u(o, in), m_.c_u32(2)}), m_.c_u32(i)});
         write_s(in.dst.code + i, cb_read(cb.api, idx));
     }
 }

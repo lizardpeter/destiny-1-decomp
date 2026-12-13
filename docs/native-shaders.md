@@ -137,7 +137,8 @@ A shader that does not match is not shipped; it stays a listed blocker, not a fa
 A recompiled shader declares exactly what it reads:
 
 - **Constant buffers (done):** each API slot it reads is its own uniform buffer (set 1, binding slot for
-  the vertex stage, 16 + slot for the pixel stage; a `uint` array, std430 layout, at most 64 KiB). A
+  the vertex stage, 16 + slot for the pixel stage; an array of `uvec4`, std140 layout, dword i
+  being element i / 4, component i % 4; at most 64 KiB). A
   read at an immediate or literal offset (99.9% of scalar constant reads in the corpus) indexes it with a
   constant, so the driver sees a fixed offset: on NVIDIA, an operand from the constant cache. The
   renderer pushes them with the draw (`vkCmdPushDescriptorSet`); each is a copy, in the ring, of the

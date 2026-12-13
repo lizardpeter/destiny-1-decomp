@@ -158,7 +158,6 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
     else if (!f12.descriptorBindingUpdateUnusedWhilePending) missing = "descriptorBindingUpdateUnusedWhilePending";
     else if (!f14.maintenance5) missing = "maintenance5";
     else if (!f14.pushDescriptor) missing = "pushDescriptor";                       // constant buffers, per draw
-    else if (!f12.uniformBufferStandardLayout) missing = "uniformBufferStandardLayout";  // (their uint arrays)
     else if (!f.features.shaderImageGatherExtended) missing = "shaderImageGatherExtended";
     else if (!f.features.shaderSampledImageArrayDynamicIndexing) missing = "shaderSampledImageArrayDynamicIndexing";
     if (missing) return fail("%s lacks the Vulkan feature %s", ctx.name, missing);
@@ -178,7 +177,6 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
     e13.maintenance4 = VK_TRUE;
     VkPhysicalDeviceVulkan12Features e12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &e13};
     e12.timelineSemaphore = VK_TRUE;
-    e12.uniformBufferStandardLayout = VK_TRUE;
     e12.scalarBlockLayout = f12.scalarBlockLayout;
     e12.descriptorIndexing = VK_TRUE;
     e12.shaderSampledImageArrayNonUniformIndexing = f12.shaderSampledImageArrayNonUniformIndexing;
