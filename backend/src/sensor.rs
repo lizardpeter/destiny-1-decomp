@@ -75,6 +75,8 @@ pub mod kind {
     /// The activity's player bundles (one per player slot; the mission's players[0] is sub 5).
     pub const PLAYER_BUNDLE: u8 = 12;
     pub const LIFETIME: u8 = 16;
+    /// An object (A 0x808007D9): a prop, a device, a pickup.
+    pub const OBJECT: u8 = 4;
     /// A squad (A 0x8080071E; B 0x80800357, whose +0x0C is the live-member count).
     pub const SQUAD: u8 = 1;
 }
@@ -92,8 +94,54 @@ pub fn a_tag(kind: u8) -> Option<&'static str> {
         kind::PLAYER_BUNDLE => Some("0x808022a5"),
         kind::CINEMATIC => Some("0x8080254d"),
         kind::PLAYER_TRIGGER => Some("0x80800463"),
+        kind::OBJECT => Some(OBJECT_TYPE),
         _ => None,
     }
+}
+
+/// An object's A type and the typed value of a device command in its command list.
+pub const OBJECT_TYPE: &str = "0x808007d9";
+pub const DEVICE_COMMAND_TYPE: u32 = 0x8080_279A;
+
+/// What the scripts have done to an object.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ObjectState {
+    /// counts creations (the client re-creates an object whose incarnation changes)
+    pub incarnation: i64,
+    pub present: bool,
+    /// set_device_position: (revision, position)
+    pub device: Option<(i64, f32)>,
+}
+
+/// An object's A value (`0x808007D9`): `+0` incarnation, `+4` device revision, `+8` present,
+/// `+0xC` a row reference (none), `+0x20` a command list (`0x80804117`: a count, up to three
+/// typed values). A device that has been moved carries one device command (`0x8080279A`: three
+/// (i32, i32, f32) channels), at rest but for channel 2 = (revision, 0, position). This is D1
+/// Reimagined's reading of a live capture (their F41/F52): the live host's
+/// `set_device_position(1)` on the Breach's control and gating lights changed only channel 2,
+/// and a command with every channel set makes the client snap the device instead of moving it.
+pub fn object_value(o: &ObjectState) -> Value {
+    let int = |v: i64| Some(Value::Int(v));
+    let none_ref = Value::Struct(vec![int(NONE_HASH), int(-1), int(-1)]);
+    let commands = match o.device {
+        Some((revision, position)) => {
+            let channels = vec![
+                int(0), int(0), Some(Value::Float(1.0)),
+                int(0), int(0), Some(Value::Float(0.0)),
+                int(revision), int(0), Some(Value::Float(position)),
+            ];
+            let typed = Value::Struct(vec![int(DEVICE_COMMAND_TYPE as i64), Some(Value::Struct(channels))]);
+            Value::Struct(vec![int(1), Some(Value::Array(vec![Some(typed)]))])
+        }
+        None => Value::Struct(vec![int(0), Some(Value::Array(Vec::new()))]),
+    };
+    Value::Struct(vec![
+        int(o.incarnation.max(1)),
+        int(o.device.map_or(0, |d| d.0)),
+        Some(Value::Bool(o.present)),
+        Some(none_ref),
+        Some(commands),
+    ])
 }
 
 /// The value a live mission host gave a row of `kind` that nothing had set yet, where it is
@@ -1083,6 +1131,33 @@ mod tests {
         assert_eq!(s.entries.len(), 1);
         t.take_player_sense(&data);
         assert_eq!(team(&t), Some(0));
+    }
+
+    #[test]
+    fn a_moved_device_carries_its_command() {
+        let v = object_value(&ObjectState { incarnation: 1, present: true, device: Some((1, 1.0)) });
+        let mut w = BitWriter::default();
+        invest::encode(&mut w, OBJECT_TYPE, &v);
+        let bytes = w.finish();
+        let mut r = invest::BitReader::new(&bytes);
+        let back = invest::decode(&mut r, OBJECT_TYPE);
+        let Value::Struct(f) = back else { panic!() };
+        assert_eq!(f[0].as_ref().unwrap().int(), 1);
+        assert_eq!(f[1].as_ref().unwrap().int(), 1);
+        assert_eq!(f[2].as_ref().unwrap().int(), 1);
+        // the command list: one typed value, decoded as its type's members
+        let Some(Value::Struct(list)) = &f[4] else { panic!("{:?}", f[4]) };
+        assert_eq!(list[0].as_ref().unwrap().int(), 1);
+        let Some(Value::Array(cmds)) = &list[1] else { panic!() };
+        let Some(Value::Struct(ch)) = &cmds[0] else { panic!("{:?}", cmds[0]) };
+        assert_eq!(ch[6].as_ref().unwrap().int(), 1);
+        assert!(matches!(ch[8], Some(Value::Float(p)) if p == 1.0));
+        // a created object with no device: an empty command list, and nothing left over
+        let v = object_value(&ObjectState { incarnation: 1, present: true, device: None });
+        let mut w = BitWriter::default();
+        invest::encode(&mut w, OBJECT_TYPE, &v);
+        let n = w.finish().len();
+        assert!(n < bytes.len());
     }
 
     #[test]
