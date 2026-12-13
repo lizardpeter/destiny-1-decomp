@@ -382,6 +382,21 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    each target right after drawing it, while its pass is still open: the console's own pattern.
    Lavapipe runs commands in order, so its frames cannot show a missing barrier. The counters above
    and synchronisation validation are the evidence for this part.
+   Fourth part (P0036): attachments a draw only samples are read in place, without a copy.
+   - Such an attachment is now read in place. The render pass instance stores it with
+     `VK_ATTACHMENT_STORE_OP_NONE`, so nothing in the instance writes it and no store can race with
+     the samples. This is the case the spec describes as sampling from a read-only attachment.
+   - A run that does write the attachment ends that instance, as before (pass_live).
+   - Still copied:
+     - true feedback loops: a draw samples a colour target it also writes (GCN reads memory as it
+       was before the pass);
+     - a draw that samples the depth aspect while writing the stencil. Vulkan needs the sampled
+       aspect in a read-only layout, which means separate depth and stencil layouts.
+   - Earth patrol (lavapipe), per stats interval in the world: 970 runs sample an attachment in
+     place. 60 copies remain: 50 true feedback loops (a 1920x1080 RGBA8 target sampled by a run
+     writing MRT 0 and 1) and 10 depth-sampled, stencil-written. Before this change there were 110
+     copies per interval (about 11 per frame); now 60. The in-world frame is unchanged.
+   - Synchronisation validation: 0 hazards through loading and into the world.
    Deletes: hazard inference and feedback snapshots.
 
 5. **The rest of the address path.** Textures the CPU writes (the dynamic-texture slots, tracked today by

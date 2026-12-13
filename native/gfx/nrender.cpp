@@ -858,6 +858,10 @@ struct Renderer {
         // an everything-flush (gpu_flush_wait) inside the open pass, done at its end.
         std::vector<Image*> unflushed, flush_due;
         bool full_due = false;
+        // Attachments the next render pass instance only reads (its draws sample them in place: stored
+        // with VK_ATTACHMENT_STORE_OP_NONE, so the instance writes nothing a sample could race with),
+        // and those of the open instance.
+        std::vector<Image*> ro_next, pass_ro;
         uint64_t pass_key = 0;
         Image* pass_color[8] = {};
         Image* pass_depth = nullptr;
@@ -944,6 +948,10 @@ struct Renderer {
         wrote_target(img,aspects);
     }
     uint64_t snap_reused = 0, snap_failed=0;
+    // snapshot copies by what the run does with the sampled attachment: writes the sampled aspect too (GCN's
+    // read of memory as it was), or only samples it (depth or colour)
+    uint64_t snap_written = 0, snap_ro_depth = 0, snap_ro_color = 0;
+    uint64_t sampled_in_place = 0;  // runs' samples of an attachment they do not write, read in place (no copy)
     ViewHandle target_view(Image* img, const Image* like, const uint32_t* t);
     static bool verify_late() { static const bool v = std::getenv("D1_NG_VERIFY_LATE") != nullptr; return v; }
     void note_copy(uint8_t kind, uint64_t addr, uint64_t size) {
@@ -4526,6 +4534,7 @@ void Renderer::end_pass() {
         vkCmdEndRendering(rc().cmd);
     }
     rc().in_pass = false, rc().pass_secondary = false;
+    rc().pass_ro.clear();
     if (rc().full_due) {  // (an everything-flush inside the pass, with only this command buffer's draws before it)
         attachment_barrier(true);
         rc().full_due = false, rc().unflushed.clear(), rc().flush_due.clear();
@@ -4771,9 +4780,19 @@ bool Renderer::feedback_snapshots(const Draw* const* run, size_t n, Image* const
     if (!same_pass) rc().pass_live.clear(), rc().pass_written.clear();
     // the open instance continues with this run: it must not write what was read in place, nor
     // read in place what it wrote
+    // An attachment the run samples but does not write (no aspect of it) is read in place, in an
+    // instance that writes nothing to it: stored with VK_ATTACHMENT_STORE_OP_NONE, so no store can
+    // race with the samples (the spec's "sampling from a read-only attachment"). The others - the run
+    // writes what it samples, GCN's read of memory as it was - are copied (snapshots).
+    std::vector<Image*> in_place;
+    for (auto it = need.begin(); it != need.end();)
+        if (!writes(it->img)) in_place.push_back(it->img), it = need.erase(it);
+        else ++it;
+    auto ro_now = [&](Image* img) { return std::find(rc().pass_ro.begin(), rc().pass_ro.end(), img) != rc().pass_ro.end(); };
     if (same_pass) {
         bool split = false;
         for (auto& [img, a] : rc().pass_live) split |= (writes(img) & a) != 0;
+        for (Image* img : in_place) split |= !ro_now(img) || (find(rc().pass_written, img) != 0);
         for (const Need& x : need)
             if (!(writes(x.img) & x.asp) && (find(rc().pass_written, x.img) & x.asp)) {
                 const bool snapped = rc().snap_key == key &&
@@ -4785,6 +4804,12 @@ bool Renderer::feedback_snapshots(const Draw* const* run, size_t n, Image* const
             rc().pass_live.clear();
             rc().pass_written.clear();
         }
+    }
+    for (Image* img : in_place) {
+        put(rc().pass_live, img, 3);
+        if (!rc().in_pass && std::find(rc().ro_next.begin(), rc().ro_next.end(), img) == rc().ro_next.end())
+            rc().ro_next.push_back(img);
+        ++sampled_in_place;
     }
     // A matching attachment set is not sufficient to reuse an old snapshot:
     // a new rendering instance can have newer writes to those same images.
@@ -4857,6 +4882,14 @@ bool Renderer::feedback_snapshots(const Draw* const* run, size_t n, Image* const
             }
             vkCmdCopyImage(rc().cmd, img->image, VK_IMAGE_LAYOUT_GENERAL, sn->image, VK_IMAGE_LAYOUT_GENERAL, nr, regions);
             snaps.push_back({img, sn.get()});
+            {
+                uint8_t asp = 0;
+                for (const Need& x : snap_need)
+                    if (x.img == img) asp = x.asp ? x.asp : 3;
+                if (writes(img) & asp) ++snap_written;
+                else if (img == depth) ++snap_ro_depth;  // (samples one aspect, writes the other)
+                else ++snap_ro_color;
+            }
             wrote_target(img);
             rc().fresh.push_back({img, sn.get(), 3});
             ++snap_copies;
@@ -4913,6 +4946,12 @@ void Renderer::begin_pass(Image* const* colors, Image* depth, bool secondaries) 
     if (key != rc().snap_key) rc().snaps.clear(), rc().snap_key = 0;
     end_pass();
     flush_uploads();
+    // (attachments this instance's draws only sample: see feedback_snapshots; not for secondaries,
+    // whose contents are recorded elsewhere)
+    rc().pass_ro.clear();
+    if (!secondaries) rc().pass_ro.swap(rc().ro_next);
+    rc().ro_next.clear();
+    auto read_only = [&](Image* x) { return std::find(rc().pass_ro.begin(), rc().pass_ro.end(), x) != rc().pass_ro.end(); };
     VkRenderingAttachmentInfo ca[8]{};
     uint32_t n = 0, w = UINT32_MAX, h = UINT32_MAX;
     for (uint32_t i = 0; i < 8; ++i) {
@@ -4922,7 +4961,7 @@ void Renderer::begin_pass(Image* const* colors, Image* depth, bool secondaries) 
             ca[i].imageView = attachment_view(colors[i]);
             ca[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
             ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-            ca[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            ca[i].storeOp = read_only(colors[i]) ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE;
             w = std::min(w, colors[i]->w), h = std::min(h, colors[i]->h);
         }
         rc().pass_color[i] = colors[i];
@@ -4932,7 +4971,7 @@ void Renderer::begin_pass(Image* const* colors, Image* depth, bool secondaries) 
         da.imageView = attachment_view(depth);
         da.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
         da.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-        da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        da.storeOp = read_only(depth) ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE;
         w = std::min(w, depth->w), h = std::min(h, depth->h);
     }
     if (w == UINT32_MAX) w = h = 1;
@@ -4957,7 +4996,7 @@ void Renderer::begin_pass(Image* const* colors, Image* depth, bool secondaries) 
     rc().in_pass = true;
     {  // (what this pass renders to is unreadable until an engine flush: flush_targets)
         auto& u = rc().unflushed;
-        auto add = [&u](Image* x) { if (x && std::find(u.begin(), u.end(), x) == u.end()) u.push_back(x); };
+        auto add = [&](Image* x) { if (x && !read_only(x) && std::find(u.begin(), u.end(), x) == u.end()) u.push_back(x); };
         for (int i = 0; i < 8; ++i) add(colors[i]);
         add(depth);
     }
@@ -8307,9 +8346,14 @@ void print_stats() {
                 (" | contents compared: " + std::to_string(g->dyn_verify_hits) + " unchanged, " + std::to_string(g->dyn_verify_missed) +
                  " changed without an event, " + std::to_string(g->dyn_late) + " changed after the list ended").c_str());
         g->dyn_events = g->dyn_bumps = g->dyn_verify_hits = g->dyn_verify_missed = g->dyn_target_bumps = g->dyn_late = 0;
-        log("native renderer: feedback loops: %llu target snapshots copied, %llu reused | texture copies made stale by copy commands %llu, by CPU writes %llu",
-            (unsigned long long)g->snap_copies, (unsigned long long)g->snap_reused, (unsigned long long)g->dma_stale,
-            (unsigned long long)g->cpu_stale);
+        log("native renderer: feedback loops: %llu runs sample an attachment they do not write (read in place) | %llu target "
+            "snapshots copied (%llu of an aspect the run also writes, %llu of a depth aspect while the run writes the other, %llu "
+            "other), "
+            "%llu reused | texture copies made stale by copy commands %llu, by CPU writes %llu",
+            (unsigned long long)g->sampled_in_place, (unsigned long long)g->snap_copies, (unsigned long long)g->snap_written,
+            (unsigned long long)g->snap_ro_depth, (unsigned long long)g->snap_ro_color, (unsigned long long)g->snap_reused,
+            (unsigned long long)g->dma_stale, (unsigned long long)g->cpu_stale);
+        g->snap_written = g->snap_ro_depth = g->snap_ro_color = g->sampled_in_place = 0;
         log("native renderer: engine sync points %llu: %llu ordered by their pass's end, %llu with no GPU work since the "
             "last barrier (no barrier recorded)",
             (unsigned long long)g->syncs.exchange(0), (unsigned long long)g->syncs_at_pass_end.exchange(0),
