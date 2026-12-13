@@ -341,6 +341,23 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    - the query/predicate ones;
    - the upload ones.
    Removing those, so that the engine's sync points carry the ordering, is the next part.
+   Second part (P0034): a sync point is a full barrier only where one is needed.
+   - A sync point with no GPU work since the last full barrier records nothing. The engine often
+     waits again on what it has just waited for.
+   - A sync point inside a render pass, with only draws since the last full barrier, is ordered by
+     that pass's end. Graphics shaders translate no memory stores, so the only writes to order are
+     the pass's attachment writes. The pass end now makes those visible to every later read,
+     including shader sampling. A draw of the same pass that samples its own attachment reads a
+     snapshot.
+   - Before, every sync point ended the pass, storing and reloading its attachments, and drained
+     the GPU with an all-commands barrier.
+   Owner's measurement before the change (test 70, RTX 5090, 2560x1440, standing still on Earth
+   patrol): 61-75 fps. Queue present averaged 10.7-11.4 ms while the CPU recorded and submitted in
+   under 2 ms, so the GPU was the limit. Earlier builds without the sync barriers held 120 fps in the
+   same place.
+   Earth patrol (lavapipe): of 2,290 sync points per stats interval, 1,880 are now ordered by their
+   pass's end, 250 had no work since the last barrier, and 160 (7%) are full barriers. The in-world
+   frame is the same as before. Real-GPU frame rate: pending the owner's measurement.
    Deletes: hazard inference and feedback snapshots.
 
 5. **The rest of the address path.** Textures the CPU writes (the dynamic-texture slots, tracked today by

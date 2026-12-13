@@ -851,6 +851,8 @@ struct Renderer {
         uint32_t cur = UINT32_MAX;              // its submission slot (subs)
         uint64_t submit_no = 0;                 // its submission number
         bool in_pass = false;
+        bool since_barrier = true;  // (GPU work recorded since the last full barrier: a sync point with none adds nothing)
+        bool outside_work = true;   // (work other than draws into attachments since the last full barrier)
         uint64_t pass_key = 0;
         Image* pass_color[8] = {};
         Image* pass_depth = nullptr;
@@ -1493,7 +1495,7 @@ struct Renderer {
     VkCommandBuffer secondary(uint32_t worker);
     void end_pass();
     void attachment_barrier();
-    std::atomic<uint64_t> syncs{0};  // (statistics: the engine's sync points recorded as barriers)
+    std::atomic<uint64_t> syncs{0}, syncs_at_pass_end{0}, syncs_coalesced{0};  // (statistics: the engine's sync points recorded as barriers)
     bool target_current(uint64_t base);
     uint32_t first_missing_mip(const fmt::TSharp& ts, const fmt::FormatInfo& fi, const tiling::Surface& sf, bool is3d, const uint8_t* source=nullptr);
     void fill_missing_mips(uint32_t first, uint8_t* staging, const std::vector<uint64_t>& off, const std::vector<uint64_t>& sizes,
@@ -2608,6 +2610,7 @@ void Renderer::barrier() {
     di.pMemoryBarriers = &mb;
     vkCmdPipelineBarrier2(rc().cmd, &di);
     rc().pending_uploads.clear(); // the full dependency also covers transfer writes
+    rc().since_barrier = rc().outside_work = false;
 }
 
 // Native image upload dependencies are batched by image. A steady-state
@@ -4512,18 +4515,20 @@ void Renderer::end_pass() {
     rc().in_pass = false, rc().pass_secondary = false;
     attachment_barrier();
 }
-// Between render-pass instances: their attachment writes and load/store operations in order, and
-// visible to the renderer's own copies that follow (snapshots, target copies). Reads by shaders wait
-// for the engine's own sync calls (Draw::Sync: barrier()).
+// A render-pass instance's end: its attachment writes and load/store operations ordered before the
+// next pass's, and visible to every later read of them (attachments, shader sampling, the renderer's
+// own copies). An engine sync point inside a pass with only draws before it relies on this (Draw::Sync).
 void Renderer::attachment_barrier() {
     VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
     mb.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
                       VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
     mb.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-    mb.dstStageMask = mb.srcStageMask | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    mb.dstStageMask = mb.srcStageMask | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT | VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT |
+                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
     mb.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
                        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
-                       VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+                       VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT |
+                       VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
     VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     di.memoryBarrierCount = 1;
     di.pMemoryBarriers = &mb;
@@ -6666,10 +6671,29 @@ bool Renderer::recording_add(ListRecording& L, Draw* const* items, size_t count)
     for (size_t i = 0; i < count; ++i) {
         Draw* d = items[i];
         if (d->kind != Draw::Indexed && d->kind != Draw::Auto) L.pass_open = false;
+        // Items with GPU work make the next sync point's barrier needed (the CPU-side items, applied at
+        // submission, and the predicate's end record none).
+        if (d->kind != Draw::Sync && d->kind != Draw::Dma && d->kind != Draw::Eop && d->kind != Draw::WriteData &&
+            d->kind != Draw::PredOff)
+            R.since_barrier = true;
+        if (d->kind == Draw::Clear || d->kind == Draw::CopyTarget || d->kind == Draw::PredOn) R.outside_work = true;
         switch (d->kind) {
         case Draw::Clear: clear(*d); break;
         case Draw::CopyTarget: copy_target(*d); break;
-        case Draw::Sync: end_pass(); barrier(); ++syncs; break;  // (the engine's own sync point)
+        case Draw::Sync:  // (the engine's own sync point)
+            ++syncs;
+            // A sync point with no GPU work since the last full barrier orders nothing new: the engine
+            // often waits again on what it has just waited for (a flush followed by a resolve's wait).
+            if (!R.since_barrier) { ++syncs_coalesced; break; }
+            // Inside a pass with only draws since the last full barrier, the writes to order are this
+            // pass's attachment writes (graphics shaders translate no memory stores): the pass's end
+            // makes them visible to every later read (attachment_barrier), and a draw of this pass that
+            // samples its own attachment reads a snapshot. Ending the pass here would store and load
+            // its attachments and drain the GPU for nothing.
+            if (R.in_pass && !R.outside_work) { ++syncs_at_pass_end; break; }
+            end_pass();
+            barrier();
+            break;
         case Draw::ZPass: if (R.q_on) zpass(d->index_addr); break;
         case Draw::PredOn: predicate(d->index_addr, d->count & 1); break;
         case Draw::PredOff: R.pred_cur = -1; break;
@@ -8164,7 +8188,10 @@ void print_stats() {
         log("native renderer: feedback loops: %llu target snapshots copied, %llu reused | texture copies made stale by copy commands %llu, by CPU writes %llu",
             (unsigned long long)g->snap_copies, (unsigned long long)g->snap_reused, (unsigned long long)g->dma_stale,
             (unsigned long long)g->cpu_stale);
-        log("native renderer: engine sync points recorded as barriers %llu", (unsigned long long)g->syncs.exchange(0));
+        log("native renderer: engine sync points %llu: %llu ordered by their pass's end, %llu with no GPU work since the "
+            "last barrier (no barrier recorded)",
+            (unsigned long long)g->syncs.exchange(0), (unsigned long long)g->syncs_at_pass_end.exchange(0),
+            (unsigned long long)g->syncs_coalesced.exchange(0));
         log("native renderer: feedback snapshot allocation failures %llu", (unsigned long long)g->snap_failed);
         g->snap_failed=0;
         if (const uint64_t expired = g->expired_gpu_results.exchange(0))
