@@ -371,12 +371,15 @@ index), the flag the Director's nodes test, so the next missions open as they di
 Completing A Guardian Rises (the prologue) also takes the character past the opening story, as the import does
 for a character past level 1: its 2838 false, the account's 836 and the veteran flags true. Those flags'
 effects are traced in the client; that the servers set exactly these on the prologue's completion is our reading.
+Seen in the game (headless, a copy of Dattowatto's account with flag 101 cleared on every character,
+`D1_WATCH_FLAGS=101`): the client read flag 101 as false at sign-in; when patrol 93 (Patrol the Cosmodrome)
+completed, the backend set it, and the client read it as true from the pushed profile while still in the patrol.
 Real data: the activity's level (the manifest's row for the activity table's hash), the item's level, quality range
 and required level for its source nearest that level (`item_sources.tsv`), and its grid instance (grid instance
 init, above). Ours, a placeholder: one drop per completion, picked with equal weight among the Uncommon to
 Legendary weapons and armour the character's class can use with a source within 2 levels of the activity's. A
-slot that already holds 10 items (the equipped one included) gets no drop: it would go to the postmaster, whose
-location value is not traced. Currencies and materials are not dropped: the backend keeps none, and where the
+drop for a slot that already holds 10 items (the equipped one included) goes to Lost Items while it has room,
+and is not made once Lost Items is full too (Lost Items, below). Currencies and materials are not dropped: the backend keeps none, and where the
 profile carries them is not traced. Seen in the game (headless, a copy of Dattowatto's account with a drop made
 for the highest-level activity, row 651, level 42, equipped as the primary weapon): the client computed the
 dropped weapon's attack (item row 5176, level 41, quality 16) as 225, the value the backend's own computation
