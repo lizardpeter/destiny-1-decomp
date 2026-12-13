@@ -142,11 +142,14 @@ highway with the bench's `W@<secs>+<x>/<y>` presses (`D1_STATE_PRESS`: face a po
 stick, walk to it, one point after another; waypoints from D1 Reimagined's recorded route
 `missions/routes/enter_the_wall.json`, given on the command line, not copied): the client reported
 ECF574B5/29/31 at the spawn (as D1 Reimagined saw), then 992BB471/29/42, /31, /32 and ECF574B5/29/32
-and /33 along the highway, each once after its re-arming. The walk stuck on a ledge at (327.7,
--820.2) short of the Wall, so `pt_first_obj` (992BB471/29/30, `obj_m0_phase00_m1._player_trigger`)
-and the phase change it starts are not yet seen.
+to /34 along the highway, each once after its re-arming. At the Wall the client reported
+992BB471/29/30 (`obj_m0_phase00_m1._player_trigger`, `pt_first_obj`); the scripts then completed and
+cleared `obj_m0_phase00_m1`, ended the highway phase and began `cosmo_m0_phase01_breach`, announcing
+`obj_investigate_wall` (incoming, active), and the client reported the breach's triggers 3C2F5ED5/29/46
+and /47. The first phase change driven by the mission's own scripts. (A first walk stuck on a ledge
+at (327.7, -820.2); the bench's jump when stuck had to last longer at 1 frame a second.)
 
-Next: the Wall (a walk that gets over the ledge); squad rows (place, alive counts from their
+Next: squad rows (place, alive counts from their
 senses); objects; sequences.
 
 ## Not yet done

@@ -2363,7 +2363,8 @@ scripts drive it.
 
 - Message 18's incidents name rows by sensor client refs (`0x808004B1`: u32 group, kind + 1 in 7 bits,
   index + 0x8000 in 16 bits). The backend scans for them by its rows' groups; the scripts'
-  `is_triggered` answers from the triggers the client reported. Details and the run:
+  `is_triggered` answers from the triggers the client reported. In A Guardian Rises, walking to the
+  Wall fired `pt_first_obj` (992BB471/29/30) and the scripts moved on to the Breach phase. Details and the run:
   [mission-scripts.md](mission-scripts.md).
 - A trigger served at arming 0 is reported about once a second while the player is in it; the host now
   re-arms a trigger on its first report, as the live host did.
