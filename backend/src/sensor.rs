@@ -163,20 +163,18 @@ pub struct ObjectState {
 /// An object's A value (`0x808007D9`): `+0` incarnation, `+4` device revision, `+8` present,
 /// `+0xC` a row reference (none), `+0x20` a command list (`0x80804117`: a count, up to three
 /// typed values). A device that has been moved carries one device command (`0x8080279A`: three
-/// (i32, i32, f32) channels), at rest but for channel 2 = (revision, 0, position). This is D1
-/// Reimagined's reading of a live capture (their F41/F52): the live host's
-/// `set_device_position(1)` on the Breach's control and gating lights changed only channel 2,
-/// and a command with every channel set makes the client snap the device instead of moving it.
+/// (i32, i32, f32) channels), each (revision, position, position as f32). That is the form D1
+/// Reimagined saw open the Breach's grey barrier (their F41, run agr19, from the 01.24 reference's
+/// activation); channel 2 alone, their later reading of a live capture (F52), left it closed here
+/// (a run stood at the barrier, (408.6, -788.2)). Their note: with every channel set the client
+/// snaps the device rather than moving it.
 pub fn object_value(o: &ObjectState) -> Value {
     let int = |v: i64| Some(Value::Int(v));
     let none_ref = Value::Struct(vec![int(NONE_HASH), int(-1), int(-1)]);
     let commands = match o.device {
         Some((revision, position)) => {
-            let channels = vec![
-                int(0), int(0), Some(Value::Float(1.0)),
-                int(0), int(0), Some(Value::Float(0.0)),
-                int(revision), int(0), Some(Value::Float(position)),
-            ];
+            let channel = [int(revision), int(position as i64), Some(Value::Float(position))];
+            let channels: Vec<Option<Value>> = channel.iter().cycle().take(9).cloned().collect();
             let typed = Value::Struct(vec![int(DEVICE_COMMAND_TYPE as i64), Some(Value::Struct(channels))]);
             Value::Struct(vec![int(1), Some(Value::Array(vec![Some(typed)]))])
         }
@@ -787,14 +785,16 @@ pub struct Sense {
 /// The squads a message 6 senses, with their live-member counts: the squad B image's member 3
 /// (`+0x0C`, 6 bits). The tiger test harness names it `alive`; D1 Reimagined measured it in game
 /// (a Divide squad went 1 -> 0 as it was killed).
-pub fn squad_counts(data: &[u8]) -> Vec<(RowKey, i64)> {
+/// The count is optional in the image: None where a squad's B image leaves it out (the first
+/// squad sense seen, an unplaced Wall squad, had none).
+pub fn squad_counts(data: &[u8]) -> Vec<(RowKey, Option<i64>)> {
     let Some(sense) = parse_sense(data) else { return Vec::new() };
     sense
         .entries
         .into_iter()
         .filter(|(k, _)| k.kind == kind::SQUAD)
         .filter_map(|(k, v)| match v {
-            Some(Value::Struct(f)) => f.get(3).cloned().flatten().map(|n| (k, n.int())),
+            Some(Value::Struct(f)) => Some((k, f.get(3).cloned().flatten().map(|n| n.int()))),
             _ => None,
         })
         .collect()
@@ -1228,8 +1228,11 @@ mod tests {
         assert_eq!(list[0].as_ref().unwrap().int(), 1);
         let Some(Value::Array(cmds)) = &list[1] else { panic!() };
         let Some(Value::Struct(ch)) = &cmds[0] else { panic!("{:?}", cmds[0]) };
-        assert_eq!(ch[6].as_ref().unwrap().int(), 1);
-        assert!(matches!(ch[8], Some(Value::Float(p)) if p == 1.0));
+        for c in 0..3 {
+            assert_eq!(ch[3 * c].as_ref().unwrap().int(), 1, "revision");
+            assert_eq!(ch[3 * c + 1].as_ref().unwrap().int(), 1, "position");
+            assert!(matches!(ch[3 * c + 2], Some(Value::Float(p)) if p == 1.0));
+        }
         // a created object with no device: an empty command list, and nothing left over
         let v = object_value(&ObjectState { incarnation: 1, present: true, device: None });
         let mut w = BitWriter::default();
@@ -1273,7 +1276,7 @@ mod tests {
         w.bits(1, 32);
         w.bit(false);
         let data = w.finish();
-        assert_eq!(squad_counts(&data), vec![(squad, 3)]);
+        assert_eq!(squad_counts(&data), vec![(squad, Some(3))]);
     }
 
     #[test]

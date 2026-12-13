@@ -199,8 +199,17 @@ four traces, the client then sensed FC0E45A3, and the Breach's triggers reported
 and 105, the light-up 120-122. On 120 our `breach_lights.es` created the control, door and
 gating-light props and moved the control and the gating lights to 1; the scripts went on through
 Investigate the Wall and Find a Weapon to Go to the Graveyard, waking `sc_breach`, which placed the
-Breach's squads. Not seen yet (no frames taken): whether the barrier opened and whether Fallen
-appeared.
+Breach's squads.
+
+**The grey barrier.** Two runs stood at the barrier, (408.6, -788.2): moving only the control and
+the gating lights, first with channel 2 alone (D1 Reimagined's F52 reading), then with every
+channel (stamp, position, position) as in their F41. The third moved the door lights too, as the
+01.24 reference's activation (JOIN210) and their activation step (`agr-b-activate-c.txt`) do: the
+barrier opened, the walk reached the rifle, its trigger 992BB471/29/35 reported, and the Breach's
+east triggers (108-110, 118) and 3C2F5ED5/29/48 followed. The player has the imported character's
+own pulse rifle, so the starter rifle's drop is not needed to go on. Not seen: Fallen (no squad
+reported members, no kills); the walk stuck at the corridor's north turn near (466, -807), where
+D1 Reimagined's route needed hand alignment too.
 
 **Incident envelope.** Message 18 both ways is `0x8080097D` in the wire schema: a 5-bit count of
 12-bit incident indices, a raw u32 list (`0x808046B4`, 1-bit count), and one body for all of them:

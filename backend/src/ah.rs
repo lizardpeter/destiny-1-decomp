@@ -1185,6 +1185,8 @@ impl Host {
                     }
                 }
                 for (k, n) in crate::sensor::squad_counts(m.data) {
+                    // a count left out of the image: unchanged, or not known yet
+                    let Some(n) = n else { continue };
                     if self.squads.insert(k, n) != Some(n) {
                         info!("activity host: squad {:08X}/{}/{}: {n} alive", k.group, k.kind, k.index);
                         if let Some(w) = &self.script {
