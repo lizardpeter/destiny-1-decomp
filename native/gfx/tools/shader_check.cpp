@@ -523,13 +523,18 @@ private:
 // d1-shadertool check <dir> [branchy|all] [seeds]
 int shader_check(const char* dir, const char* which, int seeds) {
     // lavapipe: the level of detail by the spec's formula, not its approximation (image_get_lod is compared)
+#ifdef _WIN32
+    _putenv_s("GALLIVM_PERF", "no_rho_approx,no_brilinear,no_quad_lod");
+#else
     setenv("GALLIVM_PERF", "no_rho_approx,no_brilinear,no_quad_lod", 1);
+#endif
     Checker ck;
     char err[256] = {};
     if (!ck.g.init(err, sizeof err)) {
         std::printf("Vulkan: %s\n", err);
         return 1;
     }
+    std::printf("device: %s (driver %u.%u)\n", ck.g.ctx.name, ck.g.ctx.props.driverVersion >> 14, ck.g.ctx.props.driverVersion & 0x3FFF);
     std::vector<std::string> names;
     for (const auto& e : std::filesystem::directory_iterator(dir)) {
         const std::string n = e.path().filename().string();

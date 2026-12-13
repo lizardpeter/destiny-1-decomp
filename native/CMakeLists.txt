@@ -145,10 +145,12 @@ else()
 endif()
 
 # Development tool for the native shader recompiler (decode, disassemble, survey, recompile, check).
-if(NOT WIN32)
-  add_executable(d1-shadertool gfx/tools/d1_shadertool.cpp gfx/tools/gcn_interp.cpp gfx/tools/shader_check.cpp)
-  target_link_libraries(d1-shadertool PRIVATE d1_gfx)
-  target_compile_options(d1-shadertool PRIVATE -ffp-contract=off)  # the GCN interpreter rounds every operation
+add_executable(d1-shadertool gfx/tools/d1_shadertool.cpp gfx/tools/gcn_interp.cpp gfx/tools/shader_check.cpp)
+target_link_libraries(d1-shadertool PRIVATE d1_gfx)
+target_compile_options(d1-shadertool PRIVATE -ffp-contract=off)  # the GCN interpreter rounds every operation
+if(WIN32)
+  target_link_libraries(d1-shadertool PRIVATE -static)  # (one self-contained .exe, as d1-native: check on the owner's GPU)
+else()
   add_executable(tiling-fast-test gfx/tests/tiling_fast_test.cpp)
   target_link_libraries(tiling-fast-test PRIVATE d1_gfx)
 endif()
