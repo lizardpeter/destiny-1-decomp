@@ -2088,10 +2088,10 @@ void list_close(uint64_t dev, uint64_t rec) {
 }
 
 // The command-buffer arena: the memory the device contexts allocate constants from (s_alloc). On
-// the console it is GPU-visible; here it is imported into the renderer as Vulkan memory
-// (ng::import_constant_memory), so draws bind constants by offset and the GPU reads the game's
-// own writes, including writes made after the draw call.
-constexpr uint64_t kArenaChunk = 256 << 10, kArenaReserve = 256ull << 20;  // (peak use measured 36 MiB; imported memory is pinned)
+// the console the GPU reads it in place; here the renderer keeps a copy in GPU memory at the same
+// offsets (ng::constant_memory), filled with what each recording binds when it is submitted, so the
+// GPU reads the game's own writes, including writes made after the draw call.
+constexpr uint64_t kArenaChunk = ng::kConstChunk, kArenaReserve = 256ull << 20;  // (peak use measured 36 MiB)
 uint64_t g_arena_size = 0;  // the part the GPU imported (chunks are handed out only from it)
 std::mutex g_arena_m;
 uint8_t* g_arena = nullptr;
@@ -2103,7 +2103,7 @@ bool arena_init() {
         if (p) os::release(p, kArenaReserve);
     }
     if (!g_arena) { log("nd: no command-buffer arena below 1 TiB"); return false; }
-    g_arena_size = ng::import_constant_memory(g_arena, kArenaReserve) / kArenaChunk * kArenaChunk;
+    g_arena_size = ng::constant_memory(g_arena, kArenaReserve) / kArenaChunk * kArenaChunk;
     if (!g_arena_size) { log("nd: the GPU cannot read the command-buffer arena"); return false; }
     register_native_host_region(uint64_t(g_arena), g_arena_size);
     for (uint32_t i = uint32_t(g_arena_size / kArenaChunk); i-- > 0;) g_arena_free.push_back(i);

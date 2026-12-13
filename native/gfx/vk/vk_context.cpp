@@ -246,12 +246,6 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
         e14.pNext = &ecr;
         ctx.conditional_rendering = true;
     }
-    // The game's constant memory is GPU-visible on the console: the command-buffer arena the game
-    // allocates constants from is imported as Vulkan memory, so the GPU reads the game's own writes.
-    if (!has_extension(exts, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME))
-        return fail("%s lacks the Vulkan extension VK_EXT_external_memory_host", ctx.name);
-    dev_exts.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
-    ctx.external_memory_host = true;
 
     // Pipelines are built in parts: each shader stage is compiled once into a library and the parts are
     // linked per state (fast), with the optimised pipeline built in the background.

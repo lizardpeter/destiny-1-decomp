@@ -539,10 +539,15 @@ state) is deleted.
    were written after their draw call and before the list closed (dynamic geometry: 0 of 170,391).
    On the console that's fine because the GPU reads the constant memory directly. Every bound
    constant buffer is in the command-buffer arena the device contexts allocate from (`s_alloc`; the first
-   million checked, none elsewhere), and peak use is 36 MiB. So the arena (256 MiB at `0xF80000000`) is
-   imported as Vulkan memory (`VK_EXT_external_memory_host`, now required) and is binding 13's second
-   storage buffer. A draw binds each constant buffer by its dword offset in it (`kConstMemoryBit`
-   marks it in the draw table), and the GPU reads the game's own writes. The copy of every constant
+   million checked, none elsewhere), and peak use is 36 MiB. A draw binds each constant buffer by its
+   dword offset in the arena (256 MiB at `0xF80000000`; `kConstMemoryBit` marks it in the draw table).
+   Shaders read a copy of the arena in GPU memory (device-local, written by the CPU: Resizable BAR),
+   binding 13's second storage buffer, at the same offsets. Each recording copies the ranges its draws
+   bind into it just before it is submitted, after the engine's last write, so the GPU reads the
+   game's own writes as on the console (Earth patrol: 1.1 MiB in about 780 ranges per frame).
+   Until this, the arena was host memory imported into Vulkan (`VK_EXT_external_memory_host`, no longer
+   required), so every constant read of every shader on a discrete GPU crossed PCIe: on the RTX 5090
+   that is memory type 2, system memory. The copy of every constant
    buffer into the ring when a list was replayed is deleted. Arena chunks are reused once every
    recording made before their list was released has completed on the GPU (a recording-serial
    floor published by the renderer), instead of after three flips. A chunk that holds a binding

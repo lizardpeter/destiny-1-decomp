@@ -154,11 +154,13 @@ struct Options {
 
 bool init(const Options& opt);
 bool active();
-// The game's constant memory (the command-buffer arena its device contexts allocate constants from)
-// becomes GPU-visible, as it is on the console: the range is imported as Vulkan memory and draws bind
-// their constants by offset into it, so the GPU reads the game's own writes. Returns the bytes
-// imported from base (at most size; limited by the GPU's storage-buffer range), 0 on failure.
-uint64_t import_constant_memory(void* base, uint64_t size);
+// The game's constant memory: the command-buffer arena its device contexts allocate constants from, in
+// kConstChunk chunks. On the console the GPU reads it where the engine writes it; here shaders read a copy
+// of the same size in GPU memory (device-local, written by the CPU), at the same offsets: the ranges each
+// recording's draws bind are copied there when it is submitted, after the engine's last write. Returns the
+// bytes covered from base (at most size; limited by the GPU's storage-buffer range), 0 on failure.
+constexpr uint64_t kConstChunk = 256 << 10;
+uint64_t constant_memory(void* base, uint64_t size);
 // Recording serials: memory a list used, dropped at record_serial(), may be reused once
 // records_done(that serial) — every recording made up to then has completed on the GPU.
 uint64_t record_serial();

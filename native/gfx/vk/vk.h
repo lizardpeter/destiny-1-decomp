@@ -21,7 +21,6 @@
     X(vkGetPhysicalDeviceSurfaceFormatsKHR) X(vkGetPhysicalDeviceSurfacePresentModesKHR)
 
 #define D1_VK_DEVICE_FUNCS(X) \
-    X(vkGetMemoryHostPointerPropertiesEXT) \
     X(vkDestroyDevice) X(vkGetDeviceQueue) X(vkDeviceWaitIdle) X(vkQueueSubmit2) X(vkQueueWaitIdle) \
     X(vkCreateCommandPool) X(vkDestroyCommandPool) X(vkResetCommandPool) X(vkAllocateCommandBuffers) \
     X(vkFreeCommandBuffers) X(vkBeginCommandBuffer) X(vkEndCommandBuffer) X(vkResetCommandBuffer) \
@@ -71,7 +70,6 @@ struct Context {
     VkPhysicalDeviceProperties props{};
     VkPhysicalDeviceMemoryProperties memory{};
     bool host_image_copy = false;     // VK 1.4 hostImageCopy feature
-    bool external_memory_host = false;
     bool conditional_rendering = false;  // VK_EXT_conditional_rendering
     std::string pipeline_caps;  // what this GPU offers for building pipelines (logged; decides the shader-compile design)
     bool multi_draw_indirect = false;

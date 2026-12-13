@@ -515,6 +515,7 @@ struct Buffer {
     VkDeviceMemory mem = VK_NULL_HANDLE;
     uint8_t* map = nullptr;
     uint64_t size = 0;
+    uint32_t type = UINT32_MAX;  // memory type
 };
 
 struct Stats {
@@ -609,6 +610,7 @@ struct Sub {
     // the console's GPU reads them after it, so the engine may fill them until then.
     struct ReCopy { uint64_t src, off, size; uint8_t kind; };
     std::vector<ReCopy> recopy;
+    std::vector<std::pair<uint64_t, uint64_t>> cmem;  // constant ranges its draws bind (Renderer::copy_constants)
 };
 
 // Copies of guest vertex / index buffers kept on the GPU while the game does not write them.
@@ -659,13 +661,18 @@ struct Renderer {
     std::mutex m;
     VkCommandPool pool = VK_NULL_HANDLE;
     Buffer ring;
-    // the game's constant memory, imported (see import_constant_memory)
-    VkDeviceMemory cmem_mem = VK_NULL_HANDLE;
-    VkBuffer cmem_buf = VK_NULL_HANDLE;
+    // The game's constant memory (the device contexts' command-buffer arena, where the engine writes
+    // constants) and its copy in GPU memory, which shaders read (see constant_memory): on the console
+    // the GPU reads this memory where it is; on a PC it is copied to VRAM, the ranges each recording's
+    // draws bind, when the recording is submitted (copy_constants).
+    Buffer cmem_gpu;
     uint64_t cmem_base = 0, cmem_size = 0;
+    uint64_t cmem_copied = 0, cmem_copies = 0, cmem_frames = 0;  // bytes and ranges copied, frames at the last report (stats)
+    std::atomic<uint64_t> cb_align[4] = {}, cb_over_64k{0};  // constant buffers bound: 256-, 64-, 16-byte aligned, other; over 64 KiB
     uint64_t cmem_outside = 0;  // constant buffers bound outside it (draws skipped)
     std::atomic<uint64_t> records_floor{0};  // min_live_submit() when last computed
-    uint64_t import_constant_memory(void* base, uint64_t size);
+    uint64_t constant_memory(void* base, uint64_t size);
+    void copy_constants(Sub& sb);
     void publish_records_floor();
     uint64_t ring_head = 0;                 // absolute position of the next ring allocation
     std::vector<Sub> subs;
@@ -745,7 +752,7 @@ struct Renderer {
     Buffer make_buffer(uint64_t size, VkBufferUsageFlags usage, bool host, bool prefer_device = false);
     void free_buffer(Buffer& b);
     VkDeviceMemory alloc(VkMemoryRequirements req, VkMemoryPropertyFlags required,
-                         VkMemoryPropertyFlags preferred, const void* next = nullptr);
+                         VkMemoryPropertyFlags preferred, const void* next = nullptr, uint32_t* type = nullptr);
     Buffer make_native_buffer(uint64_t size, VkBufferUsageFlags usage, VkMemoryPropertyFlags required,
                               VkMemoryPropertyFlags preferred, bool mapped);
     Alloc heap_alloc(VkMemoryRequirements req, VkImage image, bool requires_dedicated, bool prefers_dedicated);
@@ -888,6 +895,7 @@ struct Renderer {
         bool lr = false;
         std::vector<Sub::DynUse> dyn;  // (see Sub::dyn)
         std::vector<Sub::ReCopy> recopy;  // (see Sub::recopy)
+        std::vector<std::pair<uint64_t, uint64_t>> cmem;  // (see Sub::cmem)
         // D1_NG_VERIFY_LATE: what was copied while recording, compared again at submission
         struct Copy { uint8_t kind; uint64_t addr, size, hash; };
         std::vector<Copy> copies;
@@ -1546,6 +1554,7 @@ struct Renderer {
         bool target_signature_valid = false;
         uint64_t target_color_signature=0,target_depth_signature=0;
         uint64_t t_pipe = 0, t_geo = 0, t_desc = 0, t_cmd = 0, draws = 0, bytes_vtx = 0, bytes_idx = 0, bytes_cb = 0, predicated = 0, memo_tl = 0;
+        std::vector<std::pair<uint64_t, uint64_t>> cmem;  // constant ranges its draws bind (offset, bytes)
         // The previous draw's pipeline identity, by value: a draw recorded at its call is reused
         // for the next one, so no pointer to it may be kept.
         struct PipeIdent {
@@ -1620,6 +1629,7 @@ struct Renderer {
         native_geometry_bindings+=r.native_geometry_bindings;
         ring_worker_reserved+=r.chunk_reserved;ring_worker_payload+=r.chunk_payload;
         if (rc().lr && !r.recopy.empty()) rc().recopy.insert(rc().recopy.end(), r.recopy.begin(), r.recopy.end());
+        if (!r.cmem.empty()) rc().cmem.insert(rc().cmem.end(), r.cmem.begin(), r.cmem.end());
     }
     void draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run_depth,
               Draw* const* followers=nullptr,size_t available=0,size_t* consumed=nullptr);
@@ -1827,7 +1837,7 @@ bool Renderer::init(const Options& o) {
         std::vector<VkDescriptorImageInfo> smp_infos(gcn::kMaxBindlessSamplers, {dummy_sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL});
         writes[12] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, bindless_set, gcn::kBindlessSamplerBinding, 0, gcn::kMaxBindlessSamplers,
                       VK_DESCRIPTOR_TYPE_SAMPLER, smp_infos.data(), nullptr, nullptr};
-        // (element 1, the game's constant memory, is the ring until import_constant_memory)
+        // (element 1, the game's constant memory, is the ring until constant_memory)
         VkDescriptorBufferInfo ring_info[2]{{ring.buf, 0, ring.size}, {ring.buf, 0, ring.size}};
         writes[13] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, bindless_set, gcn::kBindlessRingBinding, 0,
                       gcn::kBindlessRingBuffers, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, ring_info, nullptr};
@@ -1862,8 +1872,11 @@ bool Renderer::init(const Options& o) {
 
     opt.frames_in_flight = std::clamp(opt.frames_in_flight, 1u, 4u);
     log("native renderer: %s", ctx.pipeline_caps.c_str());
-    log("native renderer: %s, Vulkan %u.%u, %llu MiB upload ring, %u frame%s in flight%s%s", ctx.name,
+    log("native renderer: %s, Vulkan %u.%u, %llu MiB upload ring (%s memory, type %u), %u frame%s in flight%s%s", ctx.name,
         VK_API_VERSION_MAJOR(ctx.api_version), VK_API_VERSION_MINOR(ctx.api_version), (unsigned long long)ring_mb,
+        ring.type < ctx.memory.memoryTypeCount && (ctx.memory.memoryTypes[ring.type].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+            ? "device-local" : "host",
+        ring.type,
         opt.frames_in_flight, opt.frames_in_flight == 1 ? "" : "s", sc.failed ? "" : ", presenting to the window",
         opt.frames_dir ? ", writing frames" : "");
     // D1_NG_RECORD_THREADS=<n>: worker threads recording runs of draws in parallel (default:
@@ -1950,6 +1963,8 @@ void Renderer::submit(const VkSemaphoreSubmitInfo* wait, const VkSemaphoreSubmit
     Sub& sb = subs[rc().cur];
     if (sb.timepool) vkCmdWriteTimestamp2(sb.cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, sb.timepool, 1);
     vkEndCommandBuffer(sb.cmd);
+    sb.cmem.insert(sb.cmem.end(), rc().cmem.begin(), rc().cmem.end());
+    rc().cmem.clear();
     submit_sub(rc().cur, wait, signal);
     rc().cur = UINT32_MAX;
     rc().cmd = VK_NULL_HANDLE;
@@ -1981,6 +1996,7 @@ void Renderer::submit_sub(uint32_t i, const VkSemaphoreSubmitInfo* wait, const V
         done_subs.push_back({serial_next, i});
         while (done_subs.size() > 4096) done_subs.pop_front();  // (no completion thread yet: only the newest matter)
     }
+    copy_constants(sb);
     const uint64_t ts0 = now_ns();
     const VkResult r = vkQueueSubmit2(ctx.queue, 1, &si, sb.fence);
     st.t_submit += now_ns() - ts0;
@@ -2035,6 +2051,7 @@ void Renderer::submit_recorded_group(const uint32_t* slots,size_t count){
         }
         while(done_subs.size()>4096)done_subs.pop_front();
     }
+    for(size_t j=0;j<count;++j)copy_constants(subs[slots[j]]);
     const uint64_t start=now_ns();
     const auto result=vkQueueSubmit2(ctx.queue,uint32_t(count),infos.data(),fence);
     st.t_submit+=now_ns()-start;
@@ -2163,68 +2180,47 @@ void Renderer::reap() {
     }
 }
 
-uint64_t Renderer::import_constant_memory(void* base, uint64_t size) {
+uint64_t Renderer::constant_memory(void* base, uint64_t size) {
     std::lock_guard lk(m);
-    if (cmem_buf) return 0;
-    VkPhysicalDeviceExternalMemoryHostPropertiesEXT hp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
-    VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &hp};
-    vkGetPhysicalDeviceProperties2(ctx.gpu, &p2);
-    const uint64_t align = std::max<uint64_t>(hp.minImportedHostPointerAlignment, 4096);
-    if (uint64_t(base) % align) {
-        log("native renderer: constant memory %p is not aligned to %llu", base, (unsigned long long)align);
+    if (cmem_gpu.buf) return 0;
+    size = std::min<uint64_t>(size, ctx.props.limits.maxStorageBufferRange) & ~uint64_t(0xFFFF);
+    // device-local and written by the CPU (Resizable BAR); host memory only where a device has no such type
+    cmem_gpu = make_buffer(size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, true);
+    if (!cmem_gpu.map) {
+        log("native renderer: no GPU memory for the %llu MiB of constant memory", (unsigned long long)(size >> 20));
         return 0;
     }
-    size = std::min<uint64_t>(size, ctx.props.limits.maxStorageBufferRange) & ~(align - 1);
-    const auto handle = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
-    VkMemoryHostPointerPropertiesEXT mp{VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
-    if (vkGetMemoryHostPointerPropertiesEXT(ctx.device, handle, base, &mp) != VK_SUCCESS || !mp.memoryTypeBits) {
-        log("native renderer: the GPU cannot import constant memory at %p", base);
-        return 0;
-    }
-    VkExternalMemoryBufferCreateInfo ebci{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
-    ebci.handleTypes = handle;
-    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &ebci};
-    bci.size = size;
-    bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-    bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    if (vkCreateBuffer(ctx.device, &bci, nullptr, &cmem_buf) != VK_SUCCESS) {
-        log("native renderer: constant-memory buffer creation failed");
-        cmem_buf = VK_NULL_HANDLE;
-        return 0;
-    }
-    VkMemoryRequirements req;
-    vkGetBufferMemoryRequirements(ctx.device, cmem_buf, &req);
-    const uint32_t bits = req.memoryTypeBits & mp.memoryTypeBits;
-    uint32_t type = find_memory_type(ctx, bits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (type == UINT32_MAX || req.size > size) {
-        log("native renderer: no coherent memory type for constant memory (bits %#x, needs %llu bytes)", bits,
-            (unsigned long long)req.size);
-        vkDestroyBuffer(ctx.device, cmem_buf, nullptr);
-        cmem_buf = VK_NULL_HANDLE;
-        return 0;
-    }
-    VkImportMemoryHostPointerInfoEXT imp{VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT};
-    imp.handleType = handle;
-    imp.pHostPointer = base;
-    VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &imp};
-    mai.allocationSize = size;
-    mai.memoryTypeIndex = type;
-    if (vkAllocateMemory(ctx.device, &mai, nullptr, &cmem_mem) != VK_SUCCESS ||
-        vkBindBufferMemory(ctx.device, cmem_buf, cmem_mem, 0) != VK_SUCCESS) {
-        log("native renderer: importing %llu MiB of constant memory failed", (unsigned long long)(size >> 20));
-        if (cmem_mem) vkFreeMemory(ctx.device, cmem_mem, nullptr);
-        vkDestroyBuffer(ctx.device, cmem_buf, nullptr);
-        cmem_mem = VK_NULL_HANDLE, cmem_buf = VK_NULL_HANDLE;
-        return 0;
-    }
-    VkDescriptorBufferInfo info{cmem_buf, 0, size};
+    VkDescriptorBufferInfo info{cmem_gpu.buf, 0, size};
     VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, bindless_set, gcn::kBindlessRingBinding, 1, 1,
                            VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &info, nullptr};
     vkUpdateDescriptorSets(ctx.device, 1, &w, 0, nullptr);
     cmem_base = uint64_t(base), cmem_size = size;
-    log("native renderer: game constant memory at %p (%llu MiB) is GPU-visible (memory type %u)", base,
-        (unsigned long long)(size >> 20), type);
+    const VkMemoryPropertyFlags flags = ctx.memory.memoryTypes[cmem_gpu.type].propertyFlags;
+    log("native renderer: game constant memory at %p (%llu MiB): shaders read its copy in %s memory (type %u)", base,
+        (unsigned long long)(size >> 20), (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ? "device-local" : "HOST (no device-local, CPU-visible type: slow)",
+        cmem_gpu.type);
     return size;
+}
+
+// Before a recording runs: the constants its draws bind, copied from the game's memory into the GPU's copy,
+// as they are now (the console's GPU reads them when it runs the list, so the engine may write them until
+// it submits). Host writes before vkQueueSubmit are visible to the submission (coherent memory).
+void Renderer::copy_constants(Sub& sb) {
+    if (sb.cmem.empty()) return;
+    auto& v = sb.cmem;
+    std::sort(v.begin(), v.end());
+    uint64_t lo = v[0].first, hi = v[0].first + v[0].second;
+    auto flush = [&] {
+        std::memcpy(cmem_gpu.map + lo, reinterpret_cast<const void*>(cmem_base + lo), size_t(hi - lo));
+        cmem_copied += hi - lo, ++cmem_copies;
+    };
+    for (size_t i = 1; i < v.size(); ++i) {
+        if (v[i].first <= hi) { hi = std::max<uint64_t>(hi, v[i].first + v[i].second); continue; }
+        flush();
+        lo = v[i].first, hi = v[i].first + v[i].second;
+    }
+    flush();
+    v.clear();
 }
 
 void Renderer::retire_completed() {
@@ -2257,7 +2253,7 @@ void Renderer::wait_serial(uint64_t serial) {
 }
 
 VkDeviceMemory Renderer::alloc(VkMemoryRequirements req, VkMemoryPropertyFlags required,
-                               VkMemoryPropertyFlags preferred, const void* next) {
+                               VkMemoryPropertyFlags preferred, const void* next, uint32_t* type) {
     const auto& props = ctx.memory;
     uint32_t flags[32]{};
     for (uint32_t i=0;i<props.memoryTypeCount;++i) flags[i]=props.memoryTypes[i].propertyFlags;
@@ -2268,7 +2264,10 @@ VkDeviceMemory Renderer::alloc(VkMemoryRequirements req, VkMemoryPropertyFlags r
         ai.allocationSize=req.size;
         ai.memoryTypeIndex=order.indices[i];
         VkDeviceMemory memory=VK_NULL_HANDLE;
-        if(vkAllocateMemory(ctx.device,&ai,nullptr,&memory)==VK_SUCCESS) return memory;
+        if(vkAllocateMemory(ctx.device,&ai,nullptr,&memory)==VK_SUCCESS) {
+            if(type) *type=order.indices[i];
+            return memory;
+        }
     }
     return VK_NULL_HANDLE;
 }
@@ -2292,7 +2291,7 @@ Buffer Renderer::make_native_buffer(uint64_t size, VkBufferUsageFlags usage, VkM
     // All these VkBuffers own their allocation, so dedicated allocation is
     // compatible with both required and preferred dedicated requirements.
     b.mem=alloc(req.memoryRequirements,required,preferred,
-                dedicated.requiresDedicatedAllocation||dedicated.prefersDedicatedAllocation ? &dai : nullptr);
+                dedicated.requiresDedicatedAllocation||dedicated.prefersDedicatedAllocation ? &dai : nullptr,&b.type);
     if(!b.mem||vkBindBufferMemory(ctx.device,b.buf,b.mem,0)!=VK_SUCCESS) {
         free_buffer(b);
         return {};
@@ -5722,6 +5721,12 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
                     return skip("constants outside constant memory");
                 }
                 dw_off = uint32_t((c.addr - cmem_base) >> 2) | gcn::kConstMemoryBit;
+                // the GPU copy of this range is made at submission; the engine allocates constants in
+                // 256 KiB chunks, and nothing it bound lies past its chunk
+                const uint64_t o = c.addr - cmem_base, chunk_end = (o | (kConstChunk - 1)) + 1;
+                r.cmem.push_back({o, std::min<uint64_t>(o + size, chunk_end) - o});
+                ++cb_align[(c.addr & 255) == 0 ? 0 : (c.addr & 63) == 0 ? 1 : (c.addr & 15) == 0 ? 2 : 3];
+                if (c.size > 65536) ++cb_over_64k;
             } else {
                 // (no buffer bound: zeros)
                 off = rec_ring(r, size);
@@ -6833,6 +6838,7 @@ bool Renderer::recording_add(ListRecording& L, Draw* const* items, size_t count)
         R.copies.clear();
         R.dyn.clear();
         R.recopy.clear();
+        R.cmem.clear();
         R.q_on = false;
         R.pred_cur = -1;
         L.run = Rec{};
@@ -7057,6 +7063,8 @@ bool Renderer::recording_end(ListRecording& L, uint32_t& handle) {
     R.dyn.clear();
     subs[R.cur].recopy = std::move(R.recopy);
     R.recopy.clear();
+    subs[R.cur].cmem = std::move(R.cmem);
+    R.cmem.clear();
     for (const auto& c : R.copies) subs[R.cur].copies.push_back({c.kind, c.addr, c.size, c.hash});
     handle = R.cur;
     R.cur = UINT32_MAX, R.cmd = VK_NULL_HANDLE;
@@ -7975,7 +7983,7 @@ bool init(const Options& opt) {
     return true;
 }
 bool active() { return g != nullptr; }
-uint64_t import_constant_memory(void* base, uint64_t size) { return g ? g->import_constant_memory(base, size) : 0; }
+uint64_t constant_memory(void* base, uint64_t size) { return g ? g->constant_memory(base, size) : 0; }
 uint64_t record_serial() { return g ? g->submit_seq.load() : 0; }
 bool records_done(uint64_t serial) {
     return !g || serial < g->records_floor.load(std::memory_order_acquire);
@@ -8541,6 +8549,14 @@ void print_stats() {
             (unsigned long long)g->recopy_changed[0], (unsigned long long)g->recopy_n[0], (unsigned long long)g->recopy_changed[1],
             (unsigned long long)g->recopy_n[1], (unsigned long long)g->recopy_changed[2], (unsigned long long)g->recopy_n[2]);
         for (int k = 0; k < 3; ++k) g->recopy_n[k] = g->recopy_changed[k] = 0;
+        const double cf = double(std::max<uint64_t>(1, s.frames - g->cmem_frames));  // frames since the last report
+        log("native renderer: constants copied to GPU memory at submission: %.2f MiB in %.0f ranges per frame",
+            double(g->cmem_copied) / cf / 1048576.0, double(g->cmem_copies) / cf);
+        g->cmem_copied = g->cmem_copies = 0, g->cmem_frames = s.frames;
+        log("native renderer: constant buffers bound: %llu 256-byte aligned, %llu 64-byte, %llu 16-byte, %llu less; %llu over 64 KiB",
+            (unsigned long long)g->cb_align[0].exchange(0), (unsigned long long)g->cb_align[1].exchange(0),
+            (unsigned long long)g->cb_align[2].exchange(0), (unsigned long long)g->cb_align[3].exchange(0),
+            (unsigned long long)g->cb_over_64k.exchange(0));
         s.unreg_tex.clear(), s.unreg_geo = s.unreg_geo_bytes = 0;
     }
     if (g->load_on) {

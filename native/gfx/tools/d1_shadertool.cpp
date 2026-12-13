@@ -322,10 +322,9 @@ int main(int argc, char** argv) {
             std::printf("Vulkan: %s\n", err);
             return 1;
         }
-        std::printf("Vulkan %u.%u.%u on %s (host image copy %s, external host memory %s)\n",
+        std::printf("Vulkan %u.%u.%u on %s (host image copy %s)\n",
                     VK_API_VERSION_MAJOR(ctx.api_version), VK_API_VERSION_MINOR(ctx.api_version),
-                    VK_API_VERSION_PATCH(ctx.api_version), ctx.name, ctx.host_image_copy ? "yes" : "no",
-                    ctx.external_memory_host ? "yes" : "no");
+                    VK_API_VERSION_PATCH(ctx.api_version), ctx.name, ctx.host_image_copy ? "yes" : "no");
         d1::vk::destroy_context(ctx);
         return 0;
     }

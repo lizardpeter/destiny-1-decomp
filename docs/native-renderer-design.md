@@ -419,7 +419,7 @@ for one pipeline that met a shader for the first time, and 20-30 ms for one that
 because every pipeline was a full compile of both shaders. test-58 logged the driver's support: graphics
 pipeline library with fast linking, extended dynamic state 3, driver 101.9175.
 
-- Graphics pipeline libraries are now **required** (like `VK_EXT_external_memory_host`); lavapipe, Intel,
+- Graphics pipeline libraries are now **required**; lavapipe, Intel,
   NVIDIA and AMD drivers have them.
 - A pipeline is four libraries, each keyed by only what it depends on and built once by whichever thread needs
   it first (`library`, others wait for that build):
