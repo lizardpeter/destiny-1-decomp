@@ -2096,10 +2096,11 @@ void list_close(uint64_t dev, uint64_t rec) {
     clear_current(dev, list);
 }
 
-// The command-buffer arena: the memory the device contexts allocate constants from (s_alloc). On
-// the console the GPU reads it in place; here the renderer keeps a copy in GPU memory at the same
-// offsets (ng::constant_memory), filled with what each recording binds when it is submitted, so the
-// GPU reads the game's own writes, including writes made after the draw call.
+// The command-buffer arena: the memory the device contexts allocate constants from (s_alloc). As on
+// the console, the GPU reads it in place: the renderer imports it (ng::constant_memory,
+// VK_EXT_external_memory_host) and every draw binds the range the engine bound, so the GPU sees the
+// game's own writes, including writes made after the draw call. Allocations are aligned to the GPU's
+// uniform-buffer offset alignment (ng::constant_alignment).
 constexpr uint64_t kArenaChunk = ng::kConstChunk, kArenaReserve = 256ull << 20;  // (peak use measured 36 MiB)
 uint64_t g_arena_size = 0;  // the part the GPU imported (chunks are handed out only from it)
 std::mutex g_arena_m;
@@ -2137,7 +2138,8 @@ void arena_free(uint8_t* p) {
 std::mutex g_global_alloc_m;
 std::vector<uint8_t*> g_global_alloc;
 void* ctx_alloc(uint64_t cb, uint32_t bytes, uint32_t align_log2) {
-    const uint64_t align = uint64_t(1) << std::min(align_log2, 12u);
+    // (at least the GPU's uniform-buffer alignment: the GPU binds the constants where the engine wrote them)
+    const uint64_t align = std::max<uint64_t>(uint64_t(1) << std::min(align_log2, 12u), ng::constant_alignment());
     const int c = ctx_of_cb(cb);
     List* l = list_of(c);
     const size_t need = size_t(bytes) + align;

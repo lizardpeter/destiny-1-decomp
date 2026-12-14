@@ -47,8 +47,10 @@
     X(vkCreateQueryPool) X(vkDestroyQueryPool) X(vkCmdBeginQuery) X(vkCmdEndQuery) X(vkCmdResetQueryPool) \
     X(vkGetQueryPoolResults) X(vkCmdCopyQueryPoolResults) X(vkCmdFillBuffer) X(vkCmdWriteTimestamp2)
 
-// optional (VK_EXT_conditional_rendering: GCN draw predication)
-#define D1_VK_OPTIONAL_DEVICE_FUNCS(X) X(vkCmdBeginConditionalRenderingEXT) X(vkCmdEndConditionalRenderingEXT)
+// optional (VK_EXT_conditional_rendering: GCN draw predication; VK_EXT_external_memory_host: the GPU reads
+// the game's constant memory in place)
+#define D1_VK_OPTIONAL_DEVICE_FUNCS(X) X(vkCmdBeginConditionalRenderingEXT) X(vkCmdEndConditionalRenderingEXT) \
+    X(vkGetMemoryHostPointerPropertiesEXT)
 
 namespace d1::vk {
 
@@ -71,6 +73,8 @@ struct Context {
     VkPhysicalDeviceMemoryProperties memory{};
     bool host_image_copy = false;     // VK 1.4 hostImageCopy feature
     bool conditional_rendering = false;  // VK_EXT_conditional_rendering
+    bool host_memory_import = false;     // VK_EXT_external_memory_host
+    uint64_t host_import_alignment = 0;  // minImportedHostPointerAlignment
     std::string pipeline_caps;  // what this GPU offers for building pipelines (logged; decides the shader-compile design)
     bool multi_draw_indirect = false;
     bool occlusion_precise = false;      // exact sample counts from occlusion queries

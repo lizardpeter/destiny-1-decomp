@@ -164,6 +164,9 @@ uint64_t constant_memory(void* base, uint64_t size);
 // Recording serials: memory a list used, dropped at record_serial(), may be reused once
 // records_done(that serial) — every recording made up to then has completed on the GPU.
 uint64_t record_serial();
+// The alignment a constant-buffer binding needs on this GPU (minUniformBufferOffsetAlignment, at least 16): the
+// device contexts align their constant allocations to it, so the GPU binds them where they are.
+uint32_t constant_alignment();
 bool records_done(uint64_t serial);
 
 constexpr uint8_t kEopLabel = 0xE0;  // Draw::prim of a WriteData that is an end-of-pipe label

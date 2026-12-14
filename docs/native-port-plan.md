@@ -586,15 +586,21 @@ state) is deleted.
    On the console that's fine because the GPU reads the constant memory directly. Every bound
    constant buffer is in the command-buffer arena the device contexts allocate from (`s_alloc`; the first
    million checked, none elsewhere), and peak use is 36 MiB (256 MiB reserved at `0xF80000000`).
-   Each constant buffer a draw binds is a uniform buffer in the ring (device-local, written by the
-   CPU: Resizable BAR), a copy of the range the engine bound, filled just before the recording is
-   submitted, after the engine's last write, so the GPU reads the game's own writes as on the console
-   (Earth patrol: about 1 MiB in 9,000 buffers per frame).
-   Until this, the arena was host memory imported into Vulkan (`VK_EXT_external_memory_host`, no longer
-   required), so every constant read of every shader on a discrete GPU crossed PCIe: on the RTX 5090
-   that is memory type 2, system memory. Arena chunks are reused once every
-   recording made before their list was released has completed on the GPU (a recording-serial
-   floor published by the renderer), instead of after three flips. A chunk that holds a binding
+   The GPU reads that memory in place, as on the console: the renderer imports the arena into Vulkan
+   (`VK_EXT_external_memory_host`, now required: without it the renderer logs a BLOCKER and the arena
+   is refused) as one uniform buffer, and each constant buffer a draw binds is that buffer at the
+   engine's own offset. Nothing is copied and nothing is filled at submission. `ctx_alloc` aligns every
+   allocation to the GPU's `minUniformBufferOffsetAlignment` (at least 16), so every binding is legal; a
+   misaligned one would be a BLOCKER and its draw skipped (measured 0). `D1_NG_CB_ALIGN=256` forces a
+   larger alignment to check, on a GPU with a small one, the alignment a GPU such as the RTX 5090 asks
+   for (Earth patrol on lavapipe with 256: every binding 256-byte aligned, 0 skipped, character select
+   and orbit render as before). This replaces the ring copy (about 1 MiB in 9,000 buffers per frame in
+   Earth patrol, copied by the CPU before each submit). On a discrete GPU the imported arena is system
+   memory, so constant reads cross PCIe (cached in the GPU's L2) instead of the CPU copying them across
+   first; the RTX 5090 timing run decides whether that costs GPU time. If it does, the native answer is
+   the arena in device-local, CPU-visible memory (Resizable BAR) below 1 TiB, not the copy back.
+   Arena chunks are reused once every recording made before their list was released has completed on
+   the GPU (a recording-serial floor published by the renderer), instead of after three flips. A chunk that holds a binding
    still bound to a context or a view snapshot waits until it isn't.
 2. **The context's command buffer.** Faithful sources first (src/evil/shared/engine/source/engine/gfx/
    device_context.cpp, tests/replay/verify_device_context.py): `cmdlist_begin` (`007dcce0`),

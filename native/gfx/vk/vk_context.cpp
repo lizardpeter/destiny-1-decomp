@@ -246,6 +246,16 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
         ctx.conditional_rendering = true;
     }
 
+    // The game's constant memory is read by the GPU in place (imported host memory).
+    if (has_extension(exts, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME)) {
+        dev_exts.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
+        VkPhysicalDeviceExternalMemoryHostPropertiesEXT hp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
+        VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &hp};
+        vkGetPhysicalDeviceProperties2(pick, &p2);
+        ctx.host_import_alignment = hp.minImportedHostPointerAlignment;
+        ctx.host_memory_import = true;
+    }
+
     // Pipelines are built in parts: each shader stage is compiled once into a library and the parts are
     // linked per state (fast), with the optimised pipeline built in the background.
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT gpl_q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT};
@@ -309,6 +319,7 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
     D1_VK_OPTIONAL_DEVICE_FUNCS(D1_VK_LOAD_OPT)
 #undef D1_VK_LOAD_OPT
     if (!vkCmdBeginConditionalRenderingEXT || !vkCmdEndConditionalRenderingEXT) ctx.conditional_rendering = false;
+    if (!vkGetMemoryHostPointerPropertiesEXT) ctx.host_memory_import = false;
     if (!missing_fns.empty()) return fail("%s: the driver lacks %s", ctx.name, missing_fns.c_str());
     vkGetDeviceQueue(ctx.device, ctx.queue_family, 0, &ctx.queue);
     return true;
