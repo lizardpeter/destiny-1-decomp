@@ -63,6 +63,7 @@ struct Draw {
     uint8_t clear_flags = 0;    // Clear: bits 2..5 color MRT 0..3, 0x40 depth, 0x80 stencil
     uint8_t sync_mask = 0;      // Sync: the targets named (see Kind)
     uint32_t count = 0, instances = 1;
+    uint32_t first_vertex = 0;  // Auto: the first vertex (draw_quads: its place in the engine's identity index list)
     uint64_t index_addr = 0;    // Indexed: first index
     uint64_t order = 0;         // DCB write position when recorded
     uint32_t seq = 0;

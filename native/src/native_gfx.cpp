@@ -458,7 +458,7 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
     ng::Draw* d = &L.d;
     // what each call sets
     d->kind = ng::Draw::Auto, d->index32 = 0, d->clear_flags = 0, d->pass = 0, d->seq = 0, d->frame = 0;
-    d->count = 0, d->instances = 1, d->index_addr = 0, d->ires = {};
+    d->count = 0, d->instances = 1, d->first_vertex = 0, d->index_addr = 0, d->ires = {};
     d->caller = caller ? caller - g_base : 0;
     d->prim = gcn_prim >= 0 ? uint8_t(gcn_prim) : uint8_t(eb<uint32_t>(0x15D13C0 + uint64_t(engine_prim) * 4));
     d->vs = reinterpret_cast<const uint8_t*>(field<uint64_t>(dev, kVsShader));
@@ -640,6 +640,7 @@ ng::Draw* alloc_draw() {
     std::memset(d->smp_near, 0, sizeof d->smp_near);
     d->clear_color[0] = d->clear_color[1] = d->clear_color[2] = d->clear_color[3] = 0;
     d->clear_depth = 1, d->clear_stencil = 0;
+    d->first_vertex = 0;
     d->inline_vertices.clear();
     return d;
 }
@@ -720,11 +721,23 @@ void r_draw_fullscreen(uint64_t dev, uint64_t caller) {
         nr::push(d);
     }
 }
+// draw_quads draws through the engine's shared index list, which gfx_device_init fills with the
+// identity (entry i is i): index first + k names vertex first + k. That is a draw of vertices
+// [first, first + count), so it is recorded as one, with no index buffer. The list ends at entry
+// 0xFFFF, the primitive-restart index draw_quads sets: a draw reaching it is not drawable as the
+// console draws it and is a BLOCKER (none measured).
 void r_draw_quads(uint64_t dev, uint32_t prim, uint64_t first, int32_t prims, uint64_t caller) {
     ng::Draw* d = nr::capture_live(dev, prim, caller);
-    d->kind = ng::Draw::Indexed;
-    d->index_addr = field<uint64_t>(field<uint64_t>(dev, 0), 0) + (first & 0xFFFFFFFF) * 2;
+    d->kind = ng::Draw::Auto;
+    d->first_vertex = uint32_t(first);
     d->count = nr::vertex_count(prim, uint32_t(prims));
+    if (uint64_t(d->first_vertex) + d->count > 0xFFFF) {
+        static std::atomic<uint32_t> n{0};
+        if (n++ < 8)
+            log("nd: BLOCKER: draw_quads from %u, %u vertices, reaches the end of the engine's index list (caller %#llx)",
+                d->first_vertex, d->count, (unsigned long long)d->caller);
+        return;
+    }
     nr::push(d);
 }
 void r_draw_inline(uint64_t dev, uint32_t prim, int32_t prims, const void* data, int32_t stride, uint64_t caller) {
@@ -2765,6 +2778,7 @@ void native_draw_fullscreen(uint64_t device, uint64_t caller) {
     DrawCallTimer t;
     r_draw_fullscreen(device, caller);
 }
+void native_index_buffer_created(uint32_t handle) { nr::resreg::event(6, handle, true); }
 void native_draw_quads(uint64_t device, uint32_t prim, uint32_t first, int32_t prims, uint64_t caller) {
     DrawCallTimer t;
     r_draw_quads(device, prim, first, prims, caller);

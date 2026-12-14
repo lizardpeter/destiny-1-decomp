@@ -5645,7 +5645,9 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
     VkBuffer vbufs[16];
     VkDeviceSize voffs[16], vsizes[16];
     uint32_t vmask = 0,whole_vmask=0;
-    uint32_t vfirst = 0, vlast = dr.count ? dr.count - 1 : 0;
+    // Auto draws read vertices [first_vertex, first_vertex + count): a stream copied from memory
+    // that is no engine resource is copied from vertex 0 so first_vertex addresses it unchanged.
+    uint32_t vfirst = 0, vlast = dr.count ? dr.first_vertex + dr.count - 1 : 0;
     bool ige = false, ige_whole = false;
     uint32_t first_index = 0;
     const bool dyn_copy = dynamic_copy;
@@ -5905,7 +5907,7 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
             uint32_t v[4];
             for (int k = 0; k < 4; ++k) {
                 const uint32_t i = q * 4 + k;
-                v[k] = !indexed ? i
+                v[k] = !indexed ? dr.first_vertex + i
                      : dr.index32 ? reinterpret_cast<const uint32_t*>(source)[i]
                                   : reinterpret_cast<const uint16_t*>(source)[i];
             }
@@ -6081,7 +6083,7 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
         }
         if(n>1){*consumed=n;r.batched_draws+=n-1;r.draws+=n-1;}
     } else {
-        vkCmdDraw(cmd, count, std::max(1u, dr.instances), 0, 0);
+        vkCmdDraw(cmd, count, std::max(1u, dr.instances), dr.first_vertex, 0);
     }
     if (predicated) vkCmdEndConditionalRenderingEXT(cmd);
     ++r.draws;

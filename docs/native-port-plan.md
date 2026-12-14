@@ -741,6 +741,24 @@ Measured, against main `ccae578`, lavapipe:
 The first-use case still exists: a draw whose buffer the loader has not reached yet uploads it into
 the submission it is in, ahead of its draws.
 
+Index memory that was no engine resource (about 90 index draws per frame in Earth patrol, 14 at the
+character screen, each copied from the game's memory and write-tracked) had two sources, both now native
+at the engine's own functions (P0044):
+
+- Index buffers the engine's code creates from data it holds (a cube, a few quads, a strip pattern; 19
+  in an Earth patrol run) go through one function, `index_buffer_create` (`007d4150`, faithful source in
+  src/evil/shared/engine/source/engine/gfx/index_buffer.cpp, tests/replay/verify_index_buffer.py). Its
+  enhanced override registers the finished buffer as a type-6 resource, so the renderer gives it its own
+  allocation filled once, like any resource's index buffer. The engine never writes them again: the lock
+  that is its only way to (`index_buffer_lock`, `007d2800`) is called only from that function, and hashing
+  each one at every bind in Earth patrol (8,192 checks) found 0 changes.
+- `draw_quads` (`007e1840`) draws through the engine's shared index list, which `gfx_device_init` fills
+  with the identity. A draw of indices [first, first + count) through it is a draw of those vertices, so
+  it is recorded as one (`Draw::first_vertex`, `vkCmdDraw` from that vertex) with no index buffer at all.
+  A draw reaching the list's last entry (0xFFFF, the restart index it sets) would be a BLOCKER (none).
+
+Index draws outside engine resources: 0 at the character screen and in Earth patrol.
+
 The address-based texture path that engine textures used before is deleted: the speculative
 texture loader jobs, the split low/high-mip stream bookkeeping and its history, retained old
 texture versions, owned source snapshots, and the engine-resource branches of `upload_texture` and
