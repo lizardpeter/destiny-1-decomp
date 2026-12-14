@@ -422,6 +422,15 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    Flip and video out (`native_gfx_flip`, the event queues in
    `native/src/hle_gpu.cpp`) go when the frame loop's present path (`present_prepare` `007e5590` is
    already overridden) presents directly.
+   Progress (P0040): the per-frame half of that path is native. `wait_for_flip` (`007e5450`) and
+   `frame_submit_done` (`007e56c0`) have faithful sources, replay tests and overrides. The flip wait
+   blocks on the presenter's own display events (`native_wait_display_event`: a finished submission or
+   a shown frame, each consumed once in order, as the console queue's end-of-pipe and flip events
+   were) and, while 3 or more flips are queued, on the next flip (`native_wait_next_flip`) instead of
+   sleeping a microsecond and polling the video-out status. The frame end drops the driver's
+   submit-done and the splash-screen call. Still on the console interfaces: the device init that opens
+   video out, registers the buffers and creates the queue (`007e40a0`), the shutdown (`007e5330`) and
+   the GPU exception thread (`008061a0`, `008062a0`).
 7. **Measure on real GPUs.** Every item above needs the acceptance runs: Windows and Linux builds, orbit,
    Earth patrol and the Tower against the baseline frames, and renderer CPU per frame, GPU time, frame
    pacing and memory. Headless runs use lavapipe (about 0.8 fps), so frame pacing and GPU cost can only

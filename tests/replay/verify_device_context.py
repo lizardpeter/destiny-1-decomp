@@ -42,6 +42,7 @@ FUNCTIONS = [("ps4-0133", "007dcce0", "cmdlist_begin"), ("ps4-0133", "007dcec0",
              ("ps4-0133", "007e12c0", "occlusion_begin"), ("ps4-0133", "007e1390", "occlusion_end"),
              ("ps4-0133", "007e14b0", "predicate_begin"), ("ps4-0133", "007e14d0", "predicate_end"),
              ("ps4-0133", "007dce80", "cmdlist_end_and_submit"),
+             ("ps4-0133", "007e5450", "wait_for_flip"), ("ps4-0133", "007e56c0", "frame_submit_done"),
              ("ps4-0133", "007e05c0", "compute_copy"), ("ps4-0133", "007df6e0", "flush_render_targets"),
              ("ps4-0133", "007dcaf0", "device_frame_reset"), ("ps4-0133", "007e1b60", "set_fast_clear_color"),
              ("ps4-0133", "007e1d10", "clear_by_compute"), ("ps4-0133", "007e1ea0", "fast_clear_target"),
@@ -60,6 +61,7 @@ TARGET_HOOKS = [0xf82b00, 0xf7d980, 0xf7d780, 0xf7e440, 0x7dfac0,  # (after SUBM
                 0xf811c0, 0xf81c70, 0xf81c80, 0xf804f0, 0x818ec0, 0x818240, 0x818250, 0x818300, 0x818e20,
                 0xf809f0, 0xf80a80, 0xf80d70]
 LATE_HOOKS = [0x7dcec0]  # (after TARGET_HOOKS in the probe's table; hooked only for cmdlist_end_and_submit)
+FLIP_HOOKS = [0x12abaf0, 0x12abb10, 0xf84810, 0x92bae0]  # (after LATE_HOOKS; wait_for_flip, frame_submit_done)
 HOOKS = [0x06ac60, 0x7ef890, 0x7dc270, 0x7ef9c0, 0x12aa980, 0xf7feb0, 0x7ef3a0, 0xf81220, 0x7db810,
          0x0f2c60, 0x0f2dc0, 0x12aba50, 0x0fb860, 0x12ab3b0, 0xf84740, 0xf84750, 0x068e80, 0x068ea0, 0x12aba60,
          0x7efc00, 0xf7d2f0, 0xf8ede0, 0xf84db0, 0xf7e5e0, 0xf80c90,
@@ -144,6 +146,10 @@ def main(eboot):
         lib.recon_vs_constant_block.argtypes = [C.c_void_p]
         lib.recon_predicate.argtypes = [C.c_void_p, C.c_uint32, C.c_void_p]
         lib.recon_end_and_submit.argtypes = [C.c_void_p]
+        lib.recon_wait_for_flip.argtypes = [C.c_void_p]
+        lib.recon_wait_for_flip.restype = None
+        lib.recon_frame_submit_done.argtypes = [C.c_void_p]
+        lib.recon_frame_submit_done.restype = C.c_bool
         lib.recon_viewport.argtypes = [C.c_void_p] + [C.c_uint32] * 4 + [C.c_float] * 2
         lib.recon_viewport_only.argtypes = [C.c_void_p] + [C.c_uint32] * 4 + [C.c_float] * 2
         lib.recon_dispatch.argtypes = [C.c_void_p, C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32, C.c_int32]
@@ -757,6 +763,30 @@ def main(eboot):
             for va in LATE_HOOKS:
                 unhook(mem, va)
             print(f"cmdlist_end_and_submit: {CASES} cases identical", flush=True)
+            base = len(HOOKS) + 1 + len(TARGET_HOOKS) + len(LATE_HOOKS)
+            for k, va in enumerate(FLIP_HOOKS):
+                hook(mem, va, lib.probe_hook(base + k))
+            o_wf = C.CFUNCTYPE(None, C.c_void_p)(mem.addr + 0x7e5450)
+            o_sd = C.CFUNCTYPE(C.c_bool, C.c_void_p)(mem.addr + 0x7e56c0)
+            waited = 0
+            for case in range(CASES):
+                seed, which = rng.getrandbits(64), case & 1
+                results = []
+                for side in ("orig", "recon"):
+                    lib.probe_case_flip(seed)
+                    if which == 0: r = (o_wf if side == "orig" else lib.recon_wait_for_flip)(lib.probe_device())
+                    else: r = bool((o_sd if side == "orig" else lib.recon_frame_submit_done)(lib.probe_device()))
+                    lib.probe_flip_done()
+                    k = lib.probe_log(out)
+                    results.append((r, list(out[:k]), bytes(probe)))
+                if which == 0 and 174 in results[0][1]: waited += 1
+                if results[0] != results[1]:
+                    (ra, la, ma), (rb, lb, mb) = results
+                    raise AssertionError(("flip", which, case, ra, rb, [hex(x) for x in la][:40], [hex(x) for x in lb][:40],
+                                          "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
+            for va in FLIP_HOOKS:
+                unhook(mem, va)
+            print(f"wait_for_flip, frame_submit_done: {CASES} cases identical ({waited} waited on the queue)", flush=True)
             unhook(mem, 0x7e0780) if 0x7e0780 in ORIGINAL else None
             I = C.c_int32
             o_cc = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, I, I, I, I, C.c_void_p, I, I)(mem.addr + 0x7e05c0)

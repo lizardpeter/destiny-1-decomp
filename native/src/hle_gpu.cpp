@@ -296,11 +296,41 @@ static int32_t vo_noop() { return SCE_OK; }
 HLE("sceVideoOutColorSettingsSetGamma_", vo_noop)
 HLE("sceVideoOutAdjustColor_", vo_noop)
 
+// The display events the engine's flip wait (wait_for_flip, 007e5450) blocks on, natively: an end-of-pipe
+// (a submission finished) and a flip. Each is pending until consumed, the oldest first.
+static struct DisplayEvents {
+    std::mutex m;
+    std::condition_variable cv;
+    uint64_t eop_seq = 0, flip_seq = 0, seq = 0;  // (0: not pending; else the order it was raised in)
+    uint64_t flip_tsc = 0;
+} g_display;
+static void display_event(bool flip, uint64_t tsc) {
+    {
+        std::lock_guard lk(g_display.m);
+        uint64_t& s = flip ? g_display.flip_seq : g_display.eop_seq;
+        if (!s) s = ++g_display.seq;
+        if (flip) g_display.flip_tsc = tsc;
+    }
+    g_display.cv.notify_all();
+}
+void native_wait_display_event() {
+    std::unique_lock lk(g_display.m);
+    g_display.cv.wait(lk, [] { return g_display.eop_seq || g_display.flip_seq; });
+    uint64_t& first = !g_display.flip_seq || (g_display.eop_seq && g_display.eop_seq < g_display.flip_seq) ? g_display.eop_seq
+                                                                                                             : g_display.flip_seq;
+    first = 0;
+}
+void native_wait_next_flip(uint64_t tsc) {
+    std::unique_lock lk(g_display.m);
+    g_display.cv.wait(lk, [tsc] { return g_display.flip_tsc != tsc; });
+}
+
 static std::atomic<uint64_t> g_frames{0};
 uint64_t gpu_flip_count() { return g_frames.load(); }
 static void gpu_stats(uint64_t frame);
 static void do_flip(int32_t index, int64_t arg) {
     std::vector<Equeue*> qs;
+    uint64_t tsc_now = 0;
     {
         std::lock_guard lk(g_vo.m);
         auto& s = g_vo.status;
@@ -308,7 +338,7 @@ static void do_flip(int32_t index, int64_t arg) {
         timespec t;
         clock_gettime(CLOCK_MONOTONIC, &t);
         s.process_time = uint64_t(t.tv_sec) * 1000000 + t.tv_nsec / 1000;
-        s.tsc = __rdtsc();
+        s.tsc = tsc_now = __rdtsc();
         s.flip_arg = arg;
         s.current_buffer = index;
         if (s.flip_pending_num > 0) --s.flip_pending_num;
@@ -318,6 +348,7 @@ static void do_flip(int32_t index, int64_t arg) {
         qs = g_vo.flip_eqs;
     }
     for (auto* q : qs) q->trigger(6, kFilterVideoOut, 6 | (uint64_t(arg) << 16), true);
+    display_event(true, tsc_now);
     uint64_t n = ++g_frames;
     if (n == 1 || n == 10 || n == 100 || n % 1000 == 0) log("flip #%llu (buffer %d, arg %lld)", n, index, arg);
     static const bool rate = getenv("D1_GPU_STATS") != nullptr;
@@ -361,6 +392,7 @@ static void signal_eop() {
     std::vector<Equeue*> qs;
     { std::lock_guard lk(g_gnm_mutex); qs = g_eop_eqs; }
     for (auto* q : qs) q->trigger(0x40, kFilterGraphics, 0x40);
+    display_event(false, 0);
 }
 
 bool native_device_active();

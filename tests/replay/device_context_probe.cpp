@@ -60,11 +60,20 @@ int32_t g_submit_result;  // what the submit recorders return
 int g_wait_spins;
 R void rf2c60(uint32_t id, uint32_t a) { log({10, id, a}); }
 R void rf2dc0(uint32_t id, uint32_t a) { log({11, id, a}); }
+int g_flip_polls = -1;  // wait_for_flip's cases: the polls left that still report 3 or more flips queued
 R int r12aba50(int32_t h, uint8_t* st) {
     log({12, uint32_t(h)});
     for (int i = 0; i < 0x40; ++i) st[i] = uint8_t(mix(200, i));
     int64_t arg = int64_t(mix(201) % 12) - 2;  // (sometimes negative, often one of the samples)
     std::memcpy(st + 0x18, &arg, 8);
+    if (g_flip_polls >= 0) {  // (a new status each poll; the queue drains after a few)
+        for (int i = 0; i < 0x40; ++i) st[i] = uint8_t(mix(206 + g_flip_polls, i));
+        arg = int64_t(mix(205, g_flip_polls) % 12) - 2;
+        std::memcpy(st + 0x18, &arg, 8);
+        const int32_t queued = g_flip_polls > 0 ? 3 + int32_t(mix(204, g_flip_polls) % 3) : int32_t(mix(204) % 3);
+        std::memcpy(st + 0x30, &queued, 4);
+        --g_flip_polls;
+    }
     return 0;
 }
 R bool rfb860() { log({13}); if (++g_wait_spins > 2) g_completed += 0x40000000; return mix(202, g_wait_spins) & 1; }
@@ -256,6 +265,16 @@ R void rf7f4a0(void* c, uint32_t x, uint32_t y, uint32_t z) { log({111, rel(c), 
 R void rf81090(void* c, uint32_t e, uint64_t* l, uint32_t k) { log({112, rel(c), e, *l, k}); }
 R void rf80e00(void* c, uint64_t* l, uint32_t m, uint32_t f, uint32_t k) { log({113, rel(c), *l, m, f, k}); }
 R void rf80f10(void* c, uint32_t e, uint32_t a, uint32_t k) { log({114, rel(c), e, a, k}); }
+// wait_for_flip / frame_submit_done's callees
+R int r12abaf0(void* q, void* ev, int32_t n, int32_t* out, uint32_t* timeout) {
+    log({174, rel(q), rel(ev) != 0, uint32_t(n), timeout == nullptr});
+    std::memset(ev, 0x5A, 32);
+    *out = 1;
+    return 0;
+}
+R int r12abb10() { log({175}); return 0; }
+R int rf84810() { log({176}); return 0; }
+R void r92bae0() { log({177}); }
 // predicate_begin / predicate_end / cmdlist_end_and_submit's callees
 R void rf809f0(void* c, uint64_t* a, uint32_t x, uint32_t y) { log({170, rel(c), rel(a), x, y}); }
 R void rf80a80(void* c) { log({171, rel(c)}); }
@@ -305,7 +324,8 @@ uint64_t probe_hook(int i) {
                        (const void*)&r2836d0, (const void*)&rf82ba0, (const void*)&rf7d710,
                        (const void*)&rf811c0, (const void*)&rf81c70, (const void*)&rf81c80, (const void*)&rf804f0, (const void*)&r818ec0,
                        (const void*)&r818240, (const void*)&r818250, (const void*)&r818300, (const void*)&r818e20,
-                       (const void*)&rf809f0, (const void*)&rf80a80, (const void*)&rf80d70, (const void*)&r7dcec0};
+                       (const void*)&rf809f0, (const void*)&rf80a80, (const void*)&rf80d70, (const void*)&r7dcec0,
+                       (const void*)&r12abaf0, (const void*)&r12abb10, (const void*)&rf84810, (const void*)&r92bae0};
     return uint64_t(f[i]);
 }
 uint64_t probe_mem() { return uint64_t(g_mem); }
@@ -853,6 +873,27 @@ void probe_case_submit(uint64_t seed) {
     const int32_t rate = int32_t(mix(317) & 1);
     std::memcpy(g + 0x13428, &rate, 4);
 }
+// wait_for_flip / frame_submit_done: the flag, the queue, the samples (some counts past 2^31), the buffers.
+void probe_case_flip(uint64_t seed) {
+    probe_case_submit(seed);
+    uint8_t* g = g_globals;
+    g_device[0x28E4] = uint8_t(mix(840) % 4 != 0);
+    const int32_t splash = mix(841) % 3 == 0 ? int32_t(mix(842) | 1) : 0;
+    std::memcpy(g_device + 0x2840, &splash, 4);
+    const uint64_t q = uint64_t(g_mem + 0x18FA0);
+    std::memcpy(g + 0xA0, &q, 8);
+    const int32_t vo = int32_t(mix(843) % 4);
+    std::memcpy(g + 0x80, &vo, 4);
+    const int32_t buf = int32_t(mix(844) % 4);  // (3: outside the three, as a stray value would be)
+    std::memcpy(g + 0xB0, &buf, 4);
+    const uint64_t kinds[] = {mix(845) % 100000, 0x80000000ull + mix(846) % 0x7FFFFFFF, 0x100000000ull + mix(847) % 1000};
+    const int64_t n = int64_t(kinds[mix(848) % 3]);
+    std::memcpy(g + 0x13410, &n, 8);
+    g_flip_polls = int(mix(849) % 4);
+}
+void probe_flip_done() { g_flip_polls = -1; }
+void recon_wait_for_flip(void* device) { d1::engine::gfx::wait_for_flip(static_cast<d1::engine::gfx::GfxDevice*>(device)); }
+bool recon_frame_submit_done(void* device) { return d1::engine::gfx::frame_submit_done(static_cast<d1::engine::gfx::GfxDevice*>(device)); }
 uint32_t probe_log(uint64_t* out) {
     std::memcpy(out, g_log, g_log_n * 8);
     return g_log_n;

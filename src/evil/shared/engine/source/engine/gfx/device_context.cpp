@@ -1927,6 +1927,64 @@ D1_GAME_ABI bool device_submit_queued(GfxDevice* device) {
 
 D1_FAITHFUL(007dd060, device_submit_queued);
 
+D1_GAME_ABI void wait_for_flip(GfxDevice* device) {
+    if (device->flips_started == 0) return;
+    uint8_t event[32];
+    int32_t got;
+    game_function<D1_GAME_ABI int32_t(void*, void*, int32_t, int32_t*, uint32_t*)>(0x012abaf0)(device->globals->flip_queue, event, 1,
+                                                                                          &got, nullptr);  // sceKernelWaitEqueue
+    for (;;) {
+        alignas(8) uint8_t status[0x40];  // (SceVideoOutFlipStatus)
+        game_function<D1_GAME_ABI int32_t(int32_t, void*)>(0x012aba50)(device->globals->video_out, status);
+        int64_t arg;
+        uint64_t tsc;
+        int32_t queued, pending;
+        std::memcpy(&tsc, status + 0x10, 8);
+        std::memcpy(&arg, status + 0x18, 8);
+        std::memcpy(&queued, status + 0x30, 4);
+        std::memcpy(&pending, status + 0x34, 4);
+        GfxGlobals* g = device->globals;
+        // (the start slot: the C remainder of the count's low 32 bits by 8, adjusted by the 64-bit sign)
+        const int32_t low = int32_t(g->sample_count);
+        const int32_t adjust = int32_t(uint32_t(uint64_t(g->sample_count >> 63)) >> 29);
+        const int start = low - int32_t((uint32_t(adjust) + uint32_t(low)) & 0xFFFFFFF8u);
+        if (arg >= 0) {
+            bool found = false;
+            int i = start;
+            do {
+                FlipSample& sm = g->samples[i];
+                if (arg == sm.arg && (found = true, sm.flip_tsc == 0)) {
+                    sm.flip_tsc = tsc;
+                    sm.gc_queue = queued;
+                    sm.flip_pending = pending;
+                }
+                const int next = i + 1;
+                i = next - int32_t((uint32_t(next) + (uint32_t(next >> 31) >> 29)) & 0xFFFFFFF8u);
+            } while (i != start && !found);
+        }
+        if (queued < 3) break;
+        game_function<D1_GAME_ABI int32_t(uint32_t)>(0x012ab3b0)(1);  // sceKernelUsleep
+    }
+}
+
+D1_FAITHFUL(007e5450, wait_for_flip);
+
+D1_GAME_ABI bool frame_submit_done(GfxDevice* device) {
+    const uint32_t next = uint32_t(device->globals->display_buffer) + 1;
+    device->globals->display_buffer = int32_t(next - (next / 3) * 3);
+    if (device->flips_started == 0 && device->globals->display_buffer == 0) device->flips_started = 1;
+    if (device->splash_pending != 0) {
+        game_function<D1_GAME_ABI int32_t()>(0x012abb10)();  // sceSystemServiceHideSplashScreen
+        device->splash_pending = 0;
+    }
+    device->globals->shown_buffer = device->globals->display_buffer;
+    game_function<D1_GAME_ABI int32_t()>(0x00f84810)();  // sceGnmSubmitDone
+    game_function<D1_GAME_ABI void()>(0x0092bae0)();
+    return true;
+}
+
+D1_FAITHFUL(007e56c0, frame_submit_done);
+
 D1_GAME_ABI bool device_frame_begin(GfxDevice* device) {
     FlipStatus fs;
     game_function<D1_GAME_ABI int(int32_t, FlipStatus*)>(0x012aba50)(device->globals->video_out, &fs);  // sceVideoOutGetFlipStatus

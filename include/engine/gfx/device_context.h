@@ -52,7 +52,11 @@ struct GfxGlobals {
     const uint16_t* quad_indices;  // +0x000 the shared 16-bit index list draw_quads draws through
     uint8_t unknown_008[0x78];
     int32_t video_out;        // +0x080 the video-out handle
-    uint8_t unknown_084[0x2C];
+    uint8_t unknown_084[0x10];
+    int32_t shown_buffer;     // +0x094 the display buffer of the last frame submitted (frame_submit_done)
+    uint8_t unknown_098[8];
+    void* flip_queue;         // +0x0a0 the "eq to wait flip" event queue: the GPU's end-of-pipe and flips
+    uint8_t unknown_0a8[8];
     int32_t display_buffer;   // +0x0b0 the display buffer the next flip shows
     uint32_t context_index;   // +0x0b4 which of the device's two GfxContexts records next
     uint32_t last_label;      // +0x0b8 the ordering label of the last list closed for a flip
@@ -82,6 +86,7 @@ struct GfxGlobals {
     uint64_t last_flip_tsc;   // +0x13430
 };
 static_assert(offsetof(GfxGlobals, context_index) == 0xB4 && offsetof(GfxGlobals, records) == 0x2E0);
+static_assert(offsetof(GfxGlobals, shown_buffer) == 0x94 && offsetof(GfxGlobals, flip_queue) == 0xA0 && offsetof(GfxGlobals, display_buffer) == 0xB0);
 static_assert(offsetof(GfxGlobals, buffer_state) == 0x132E0 && offsetof(GfxGlobals, fullscreen_cb) == 0x13300);
 static_assert(offsetof(GfxGlobals, ring) == 0xC8 && offsetof(GfxGlobals, ring_head) == 0x2C8 && offsetof(GfxGlobals, ring_count) == 0x2D0);
 static_assert(offsetof(GfxGlobals, threaded) == 0x2D8 && offsetof(GfxGlobals, samples) == 0x13310);
@@ -217,9 +222,12 @@ struct GfxDevice {
     uint8_t index_reset;          // +0x27c0 primitive restart on (set_index_reset)
     uint8_t unknown_27c1[3];
     uint32_t target_flags[4];     // +0x27c4
-    uint8_t unknown_27d4[0x2860 - 0x27D4];
+    uint8_t unknown_27d4[0x2840 - 0x27D4];
+    int32_t splash_pending;       // +0x2840 nonzero: hide the system splash screen after the next frame
+    uint8_t unknown_2844[0x2860 - 0x2844];
     RenderTargetRegs display_targets[3];  // +0x2860 one per display buffer
-    uint8_t unknown_28e4[0x14];
+    uint8_t flips_started;        // +0x28e4 set once the display buffers have gone round (frame_submit_done)
+    uint8_t unknown_28e5[0x13];
     uint32_t display_width;       // +0x28f8
     uint32_t display_height;      // +0x28fc
 };
@@ -236,6 +244,7 @@ static_assert(offsetof(GfxDevice, stencil_ref) == 0x25E8 && offsetof(GfxDevice, 
 static_assert(offsetof(GfxDevice, depth) == 0x26B0 && offsetof(GfxDevice, targets) == 0x26E4);
 static_assert(offsetof(GfxDevice, vs_constants_vsharp) == 0x25F4 && offsetof(GfxDevice, vs_constants) == 0x2610);
 static_assert(offsetof(GfxDevice, target_flags) == 0x27C4 && offsetof(GfxDevice, display_targets) == 0x2860);
+static_assert(offsetof(GfxDevice, splash_pending) == 0x2840 && offsetof(GfxDevice, flips_started) == 0x28E4);
 static_assert(offsetof(GfxDevice, display_width) == 0x28F8);
 
 // The targets a pass draws into, as set_render_targets takes them (name made up).
@@ -384,6 +393,14 @@ D1_GAME_ABI void draw_fullscreen(float u, float v, GfxDevice* device, int32_t w,
 // bind_vs_constant_block (007e2b50): copies the device's ten VS constants (+0x2610) into fresh constant
 // memory and binds it as VS constant buffer 0 through the V# at +0x25f4 (called from 007cad10).
 D1_GAME_ABI void bind_vs_constant_block(GfxDevice* device);
+// wait_for_flip (007e5450): once flips have started, waits for an event on the flip queue, then records
+// the presenter's flip status in the flip samples, polling until fewer than 3 flips are queued.
+// From 007e6420, 007ed5f0.
+D1_GAME_ABI void wait_for_flip(GfxDevice* device);
+// frame_submit_done (007e56c0): the next display buffer (of 3), flips started once it wraps to 0, the
+// splash screen hidden once, the shown buffer recorded, then the driver's submit-done and 0092bae0.
+// From 007e6420, 007eb440.
+D1_GAME_ABI bool frame_submit_done(GfxDevice* device);
 
 // A color in one SSE register (the clears take it in xmm0).
 typedef float Color4 __attribute__((vector_size(16)));

@@ -838,4 +838,50 @@ D1_GAME_ABI bool device_submit_queued_enhanced(GfxDevice* device) {
 }
 D1_ENHANCED(007dd060, device_submit_queued_enhanced);
 
+// The flip wait on the native presenter (P0040): the faithful wait for one event on the flip queue (the
+// GPU's end-of-pipe or a flip) and the flip-sample update from the presenter's status, without the
+// console's event queue; while 3 or more flips are queued it waits for the next flip instead of
+// sleeping a microsecond and polling again.
+D1_GAME_ABI void wait_for_flip_enhanced(GfxDevice* device) {
+    if (device->flips_started == 0) return;
+    native_wait_display_event();
+    for (;;) {
+        const NativeFlipCompletion fs = native_flip_completion();
+        GfxGlobals* g = device->globals;
+        const int32_t low = int32_t(g->sample_count);
+        const int32_t adjust = int32_t(uint32_t(uint64_t(g->sample_count >> 63)) >> 29);
+        const int start = low - int32_t((uint32_t(adjust) + uint32_t(low)) & 0xFFFFFFF8u);
+        if (fs.arg >= 0) {
+            bool found = false;
+            int i = start;
+            do {
+                FlipSample& sm = g->samples[i];
+                if (fs.arg == sm.arg && (found = true, sm.flip_tsc == 0)) {
+                    sm.flip_tsc = fs.tsc;
+                    sm.gc_queue = fs.queue_count;
+                    sm.flip_pending = fs.pending_count;
+                }
+                const int next = i + 1;
+                i = next - int32_t((uint32_t(next) + (uint32_t(next >> 31) >> 29)) & 0xFFFFFFF8u);
+            } while (i != start && !found);
+        }
+        if (fs.queue_count < 3) break;
+        native_wait_next_flip(fs.tsc);
+    }
+}
+D1_ENHANCED(007e5450, wait_for_flip_enhanced);
+
+// The frame's end (P0040): the faithful buffer rotation and flags; the driver's submit-done and the
+// system splash screen have nothing to do natively (the presenter's window has no splash).
+D1_GAME_ABI bool frame_submit_done_enhanced(GfxDevice* device) {
+    const uint32_t next = uint32_t(device->globals->display_buffer) + 1;
+    device->globals->display_buffer = int32_t(next - (next / 3) * 3);
+    if (device->flips_started == 0 && device->globals->display_buffer == 0) device->flips_started = 1;
+    device->splash_pending = 0;
+    device->globals->shown_buffer = device->globals->display_buffer;
+    game_function<D1_GAME_ABI void()>(0x0092bae0)();
+    return true;
+}
+D1_ENHANCED(007e56c0, frame_submit_done_enhanced);
+
 }  // namespace d1::engine::gfx
