@@ -525,7 +525,7 @@ struct Stats {
     uint64_t bytes_geo = 0, geo_hits = 0, tex_reloads = 0, tex_torn = 0, geo_torn = 0, target_writes = 0, mips_filled = 0, tex_inplace = 0;                 // geometry cache uploads
     // CPU time per phase (ns): targets+textures pre-pass, then per draw: targets+pipeline,
     // geometry, descriptors, commands; frames counted for averages
-    uint64_t geo_stale = 0, predicated = 0, zpass_dumps = 0, t_bind = 0, t_view = 0, t_vkimg = 0, t_heap = 0, heap_scans = 0, heap_blocks_new = 0, t_detile = 0, t_fill = 0, t_watch = 0, t_mkimg = 0, t_tgt = 0, t_tex_hit = 0, t_tex_load = 0, tex_checks = 0, tex_unwatched = 0, t_pre = 0, t_pipe = 0, t_geo = 0, t_desc = 0, t_cmd = 0, t_frames = 0, t_draws = 0, memo_hits = 0, memo_misses = 0, memo_gen = 0;
+    uint64_t geo_stale = 0, predicated = 0, zpass_dumps = 0, t_bind = 0, t_view = 0, t_vkimg = 0, t_heap = 0, heap_scans = 0, heap_blocks_new = 0, t_detile = 0, t_fill = 0, t_watch = 0, t_mkimg = 0, t_tgt = 0, t_tex_hit = 0, t_tex_load = 0, tex_checks = 0, tex_unwatched = 0, t_pre = 0, t_pipe = 0, t_geo = 0, t_desc = 0, t_cmd = 0, t_idx = 0, t_pbeg = 0, t_vbind = 0, t_state = 0, t_frames = 0, t_draws = 0, memo_hits = 0, memo_misses = 0, memo_gen = 0;
     uint64_t t_wait = 0, t_submit = 0;  // waiting for the GPU (fences), vkQueueSubmit2
     // CPU time (ns) spent translating shaders and building pipelines, on whatever thread did it
     std::atomic<uint64_t> t_translate{0}, t_pipeline_build{0};
@@ -1560,7 +1560,7 @@ struct Renderer {
         bool fixed_inline_pass = false, inline_pass_started = false;
         bool target_signature_valid = false;
         uint64_t target_color_signature=0,target_depth_signature=0;
-        uint64_t t_pipe = 0, t_geo = 0, t_desc = 0, t_cmd = 0, draws = 0, bytes_vtx = 0, bytes_idx = 0, bytes_cb = 0, predicated = 0, memo_tl = 0;
+        uint64_t t_pipe = 0, t_geo = 0, t_desc = 0, t_cmd = 0, t_idx = 0, t_pbeg = 0, t_vbind = 0, t_state = 0, draws = 0, bytes_vtx = 0, bytes_idx = 0, bytes_cb = 0, predicated = 0, memo_tl = 0;
         std::vector<Sub::CbCopy> cmem;                    // constants its draws bind, copied at submission
         std::unordered_map<uint64_t, uint64_t> cb_copies; // (arena offset, bytes) -> ring offset of its copy
         // The previous draw's pipeline identity, by value: a draw recorded at its call is reused
@@ -1631,6 +1631,7 @@ struct Renderer {
     };
     void merge(const Rec& r) {
         st.t_pipe += r.t_pipe, st.t_geo += r.t_geo, st.t_desc += r.t_desc, st.t_cmd += r.t_cmd, st.draws += r.draws;
+        st.t_idx += r.t_idx, st.t_pbeg += r.t_pbeg, st.t_vbind += r.t_vbind, st.t_state += r.t_state;
         st.bytes_vtx += r.bytes_vtx, st.bytes_idx += r.bytes_idx, st.bytes_cb += r.bytes_cb, st.predicated += r.predicated;
         st.memo_hits += r.memo_tl;
         batched_draws+=r.batched_draws;indirect_batches+=r.indirect_batches;
@@ -5863,11 +5864,13 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
         vertex_offset = ige_whole ? 0 : -int32_t(vfirst);
     }
     if (!count) return;
+    lap(r.t_idx);
 
     if(!r.parallel&&(!r.fixed_inline_pass||!r.inline_pass_started||!rc().in_pass)){
         begin_pass(colors,depth);
         r.inline_pass_started=true;
     }
+    lap(r.t_pbeg);
     if (!r.parallel && st.frames == passlog_frame && !passlog.empty()) {
         auto& pl = passlog.back();
         if (!pl.draws++) {
@@ -5901,6 +5904,7 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
         const uint32_t bound=((1u<<end)-1)&~((1u<<slot)-1);
         ds.vmask|=bound;changed&=~bound;
     }
+    lap(r.t_vbind);
 
     // Viewport/scissor arithmetic depends on raw engine state and pass
     // extent only. Avoid recomputing floats and comparing Vulkan structs
@@ -5955,6 +5959,7 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
         vkCmdSetDepthBias(cmd, dr.poly_offset, 0.0f, dr.poly_scale), ds.bias[0] = dr.poly_offset, ds.bias[1] = dr.poly_scale;
     if (!ds.valid) ds.ib = VK_NULL_HANDLE;
     ds.valid = true;
+    lap(r.t_state);
     const bool predicated = rc().pred_cur >= 0 && ctx.conditional_rendering && pred_buf.buf;
     if (predicated) {
         VkConditionalRenderingBeginInfoEXT cr{VK_STRUCTURE_TYPE_CONDITIONAL_RENDERING_BEGIN_INFO_EXT};
@@ -8341,7 +8346,7 @@ void print_stats() {
     if (const double f = double(s.frames - s.t_frames); f > 0)
         log("native renderer: CPU per frame: pre-pass %.2f ms, pipelines %.2f ms, geometry %.2f ms, descriptors %.2f ms, "
             "commands %.2f ms, submit %.2f ms, waiting for the GPU %.2f ms", double(s.t_pre) / f / 1e6,
-            double(s.t_pipe) / f / 1e6, double(s.t_geo) / f / 1e6, double(s.t_desc) / f / 1e6, double(s.t_cmd) / f / 1e6,
+            double(s.t_pipe) / f / 1e6, double(s.t_geo) / f / 1e6, double(s.t_desc) / f / 1e6, double(s.t_idx + s.t_pbeg + s.t_vbind + s.t_state + s.t_cmd) / f / 1e6,
             double(s.t_submit) / f / 1e6, double(s.t_wait) / f / 1e6);
     if (const double f = double(s.frames - s.t_frames); f > 0)
         log("native renderer: presentation ms avg/max: acquire %.2f/%.2f, queue present %.2f/%.2f, frame end %.2f/%.2f (cache save %.2f/%.2f)",
@@ -8382,9 +8387,12 @@ void print_stats() {
     }
     if (const double n = double(s.draws - s.t_draws); n > 0)
         log("native renderer: per draw (%.0f draws per frame, %.0f%% recorded in parallel): pipeline %.0f ns, geometry %.0f ns, "
-            "descriptors %.0f ns, commands %.0f ns (summed over threads) | pipeline memo %llu hits, %llu misses (%llu by target changes)",
+            "descriptors %.0f ns, commands %.0f ns (index preparation %.0f, pass begin %.0f, pipeline, constants and vertex buffers %.0f, "
+            "fixed-function state %.0f, the draw %.0f) "
+            "(summed over threads) | pipeline memo %llu hits, %llu misses (%llu by target changes)",
             n / std::max(1.0, double(s.frames - s.t_frames)), 100.0 * double(g->par_draws) / n, double(s.t_pipe) / n, double(s.t_geo) / n,
-            double(s.t_desc) / n, double(s.t_cmd) / n, (unsigned long long)s.memo_hits, (unsigned long long)s.memo_misses,
+            double(s.t_desc) / n, double(s.t_idx + s.t_pbeg + s.t_vbind + s.t_state + s.t_cmd) / n, double(s.t_idx) / n,
+            double(s.t_pbeg) / n, double(s.t_vbind) / n, double(s.t_state) / n, double(s.t_cmd) / n, (unsigned long long)s.memo_hits, (unsigned long long)s.memo_misses,
             (unsigned long long)s.memo_gen);
     if (std::getenv("D1_NG_LOG_GEN"))
         log("native renderer: target generation bumps: new/changed binding %llu, same-size alias %llu, new color %llu, new depth %llu, CPU rewrite %llu",
@@ -8624,7 +8632,7 @@ void print_stats() {
     s.t_tgt = s.t_tex_hit = s.t_tex_load = s.tex_checks = s.tex_unwatched = 0;
     s.t_acquire = s.t_present_call = s.t_frame_end = s.t_cache_save = 0;
     s.max_acquire = s.max_present_call = s.max_frame_end = s.max_cache_save = 0;
-    s.t_pre = s.t_pipe = s.t_geo = s.t_desc = s.t_cmd = s.t_submit = s.t_wait = 0, s.t_frames = s.frames, s.t_draws = s.draws;
+    s.t_pre = s.t_pipe = s.t_geo = s.t_desc = s.t_cmd = s.t_idx = s.t_pbeg = s.t_vbind = s.t_state = s.t_submit = s.t_wait = 0, s.t_frames = s.frames, s.t_draws = s.draws;
     std::string why;
     for (auto& [k, v] : s.skip) why += " " + k + "=" + std::to_string(v);
     if (!why.empty()) log("native renderer: skipped:%s", why.c_str());
