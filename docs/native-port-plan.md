@@ -342,9 +342,14 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
      console. Natively each named target's image gets its own barrier, attachment write to shader
      read.
    - `resolve_depth(source, dest)` does the same for the source depth target.
-   - A render pass's end no longer makes anything readable by shaders. It only orders attachment
-     writes and load/store, and makes them visible to the renderer's own copies. Shader reads of a
-     target wait for the engine's flush of it, or for a `gpu_flush_wait`.
+   - A render pass's end no longer makes anything readable by shaders, and records no barrier of
+     its own. Its attachments join the command buffer's list of unordered attachment writes
+     (`att_written`); the next pass that attaches one of them, or a copy or upload that reads or
+     writes one, orders that image first (`order_attachments`, one image barrier each). Passes that
+     share no attachment are not ordered against each other and may overlap on the GPU (until test
+     79 every pass end was a global attachment-to-attachment barrier: the GPU drained between
+     every two passes). A command buffer starts with a full barrier, so the list is per command
+     buffer. Shader reads of a target wait for the engine's flush of it, or for a `gpu_flush_wait`.
    - Where the flush lands: a target of the open pass becomes readable at that pass's end. One
      rendered by an earlier pass of the command buffer gets its barrier at once, and the open pass
      ends first (Vulkan has no barrier inside a render pass instance).

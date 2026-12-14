@@ -875,6 +875,10 @@ struct Renderer {
         // flush has made readable yet; flushed attachments of the open pass (made readable at its end);
         // an everything-flush (gpu_flush_wait) inside the open pass, done at its end.
         std::vector<Image*> unflushed, flush_due;
+        // Attachments ended passes of this command buffer wrote since its last full barrier, not yet
+        // ordered before anything else: the next pass that attaches one, or a copy that reads or writes
+        // it, orders it first (order_attachments); independent passes are not ordered at all.
+        std::vector<Image*> att_written;
         bool full_due = false;
         // Attachments the next render pass instance only reads (its draws sample them in place: stored
         // with VK_ATTACHMENT_STORE_OP_NONE, so the instance writes nothing a sample could race with),
@@ -1528,6 +1532,7 @@ struct Renderer {
     VkCommandBuffer secondary(uint32_t worker);
     void end_pass();
     void attachment_barrier(bool everything, const std::vector<Image*>* readable = nullptr);
+    void order_attachments(Image* const* imgs, size_t n);
     void flush_targets(const Draw& d);
     Image* flushed_image(const uint32_t* regs, bool depth);
     std::atomic<uint64_t> syncs{0}, syncs_at_pass_end{0}, syncs_coalesced{0};
@@ -1536,6 +1541,7 @@ struct Renderer {
     // a target no flush has made readable (a blocker: the engine always flushes before sampling)
     std::atomic<uint64_t> target_flushes{0}, flush_no_image{0}, flush_clean{0}, flush_at_pass_end{0}, flush_now{0},
         flush_split_pass{0}, unflushed_samples{0};  // (statistics: the engine's sync points recorded as barriers)
+    std::atomic<uint64_t> pass_ends{0}, attach_orders{0};  // (statistics: passes ended, attachments ordered after one)
     bool target_current(uint64_t base);
     uint32_t first_missing_mip(const fmt::TSharp& ts, const fmt::FormatInfo& fi, const tiling::Surface& sf, bool is3d, const uint8_t* source=nullptr);
     void fill_missing_mips(uint32_t first, uint8_t* staging, const std::vector<uint64_t>& off, const std::vector<uint64_t>& sizes,
@@ -2661,6 +2667,7 @@ void Renderer::barrier() {
     rc().pending_uploads.clear(); // the full dependency also covers transfer writes
     rc().since_barrier = rc().outside_work = false;
     rc().unflushed.clear(), rc().flush_due.clear(), rc().full_due = false;
+    rc().att_written.clear();
 }
 
 // Native image upload dependencies are batched by image. A steady-state
@@ -2668,6 +2675,7 @@ void Renderer::barrier() {
 // broader pass/submission barriers until the remaining shader and readback
 // hazards have been reconstructed.
 void Renderer::before_upload(Image* img) {
+    order_attachments(&img, 1);  // (an image a pass of this command buffer rendered: that first)
     auto& pending = rc().pending_uploads;
     if (std::find(pending.begin(), pending.end(), img) != pending.end())
         flush_uploads(); // same image written again: order the two transfers
@@ -4563,6 +4571,11 @@ void Renderer::end_pass() {
         vkCmdEndRendering(rc().cmd);
     }
     rc().in_pass = false, rc().pass_secondary = false;
+    ++pass_ends;
+    for (Image* x : rc().pass_color)
+        if (x && std::find(rc().att_written.begin(), rc().att_written.end(), x) == rc().att_written.end()) rc().att_written.push_back(x);
+    if (Image* x = rc().pass_depth; x && std::find(rc().att_written.begin(), rc().att_written.end(), x) == rc().att_written.end())
+        rc().att_written.push_back(x);
     rc().pass_ro.clear();
     if (rc().pass_meta >= 0) {
         Sub& tsb = subs[rc().cur];
@@ -4604,7 +4617,7 @@ void Renderer::attachment_barrier(bool everything, const std::vector<Image*>* re
     VkImageMemoryBarrier2 ib[16];
     uint32_t n = 0;
     VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    di.memoryBarrierCount = 1;
+    di.memoryBarrierCount = everything ? 1 : 0;
     di.pMemoryBarriers = &mb;
     auto flush = [&] {
         di.imageMemoryBarrierCount = n;
@@ -4617,8 +4630,10 @@ void Renderer::attachment_barrier(bool everything, const std::vector<Image*>* re
             VkImageMemoryBarrier2& b = ib[n++];
             b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
             b.srcStageMask = att_stages, b.srcAccessMask = att_writes;
-            b.dstStageMask = read_stages | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
-            b.dstAccessMask = reads | VK_ACCESS_2_TRANSFER_READ_BIT;
+            b.dstStageMask = read_stages | att_stages | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+            b.dstAccessMask = reads | mb.dstAccessMask;  // (shader reads, and whatever order_attachments orders)
+            auto& aw = rc().att_written;
+            aw.erase(std::remove(aw.begin(), aw.end(), x), aw.end());
             b.oldLayout = b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
             b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             b.image = x->image;
@@ -4628,6 +4643,46 @@ void Renderer::attachment_barrier(bool everything, const std::vector<Image*>* re
             if (n == 16) flush();
         }
     if (di.memoryBarrierCount || n) flush();
+    if (everything) rc().att_written.clear();
+}
+
+// What ended passes wrote to these images, ordered before what comes next: a pass attaching one (its
+// loads, writes and the tests), a copy reading or writing it. Passes without a shared attachment
+// are not ordered against each other: they may overlap on the GPU.
+void Renderer::order_attachments(Image* const* imgs, size_t count) {
+    auto& aw = rc().att_written;
+    if (aw.empty()) return;
+    VkImageMemoryBarrier2 ib[9];
+    uint32_t n = 0;
+    for (size_t i = 0; i < count; ++i) {
+        Image* x = imgs[i];
+        if (!x) continue;
+        auto it = std::find(aw.begin(), aw.end(), x);
+        if (it == aw.end()) continue;
+        aw.erase(it);
+        VkImageMemoryBarrier2& b = ib[n++];
+        b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+        b.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+                         VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+        b.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        b.dstStageMask = b.srcStageMask | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+        b.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
+                          VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                          VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        b.oldLayout = b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = x->image;
+        b.subresourceRange = {VkImageAspectFlags(x->depth ? (VK_IMAGE_ASPECT_DEPTH_BIT | (x->stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0))
+                                                           : VK_IMAGE_ASPECT_COLOR_BIT),
+                              0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+        if (n == 9) break;
+    }
+    if (!n) return;
+    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    di.imageMemoryBarrierCount = n;
+    di.pImageMemoryBarriers = ib;
+    vkCmdPipelineBarrier2(rc().cmd, &di);
+    attach_orders += n;
 }
 
 // The image an engine flush names (its record's, or a display buffer's); none when nothing has
@@ -4892,6 +4947,7 @@ bool Renderer::feedback_snapshots(const Draw* const* run, size_t n, Image* const
     if (!copy.empty()) {
         end_pass();  // (copies run outside render passes; the next draw begins the pass again)
         flush_uploads();
+        for (size_t i = 0; i < copy.size(); i += 9) order_attachments(copy.data() + i, std::min<size_t>(9, copy.size() - i));
         for (Image* img : copy) {
             auto& sn = snap_img[img];
             if (!sn || sn->w != img->w || sn->h != img->h || sn->format != img->format) {
@@ -4981,6 +5037,12 @@ void Renderer::begin_pass(Image* const* colors, Image* depth, bool secondaries) 
     if (key != rc().snap_key) rc().snaps.clear(), rc().snap_key = 0;
     end_pass();
     flush_uploads();
+    {
+        Image* att[9];
+        std::copy(colors, colors + 8, att);
+        att[8] = depth;
+        order_attachments(att, 9);
+    }
     // (attachments this instance's draws only sample: see feedback_snapshots; not for secondaries,
     // whose contents are recorded elsewhere)
     rc().pass_ro.clear();
@@ -7618,6 +7680,8 @@ void Renderer::present(uint64_t addr) {
         return;
     }
     sc.slot = (slot + 1) % uint32_t(sc.acquired.size());
+    end_pass();
+    order_attachments(&src, 1);  // (what rendered it, before the copy or blit reads it)
     // sRGB-format sources: copy the bytes into a UNORM image first (a blit would decode them)
     Image* from = src;
     if (const VkFormat uf = unorm_of(src->format); uf != VK_FORMAT_UNDEFINED) {
@@ -8431,6 +8495,8 @@ void print_stats() {
             (unsigned long long)g->flush_now.exchange(0), (unsigned long long)g->flush_split_pass.exchange(0),
             (unsigned long long)g->flush_clean.exchange(0), (unsigned long long)g->flush_no_image.exchange(0),
             (unsigned long long)g->unflushed_samples.exchange(0));
+        log("native renderer: passes ended %llu, attachments ordered before a later pass or copy %llu (other passes overlap)",
+            (unsigned long long)g->pass_ends.exchange(0), (unsigned long long)g->attach_orders.exchange(0));
         log("native renderer: feedback snapshot allocation failures %llu", (unsigned long long)g->snap_failed);
         g->snap_failed=0;
         if (const uint64_t expired = g->expired_gpu_results.exchange(0))
