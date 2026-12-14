@@ -428,9 +428,15 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    a shown frame, each consumed once in order, as the console queue's end-of-pipe and flip events
    were) and, while 3 or more flips are queued, on the next flip (`native_wait_next_flip`) instead of
    sleeping a microsecond and polling the video-out status. The frame end drops the driver's
-   submit-done and the splash-screen call. Still on the console interfaces: the device init that opens
-   video out, registers the buffers and creates the queue (`007e40a0`), the shutdown (`007e5330`) and
-   the GPU exception thread (`008061a0`, `008062a0`).
+   submit-done and the splash-screen call.
+   Progress (P0041): the shutdown (`gfx_shutdown`, `007e5330`) waits on the presenter until every frame
+   submitted for flipping is shown (`native_wait_flips_done`) and closes no video-out port. The GPU
+   exception watchdog (`gpu_watchdog_start`, `008061a0`) is not started: on the console it polls a
+   kernel event queue for the driver's GPU exception events every 500 ms; natively nothing raises
+   them, and the renderer reports a lost or failed GPU where its Vulkan calls fail. Both have faithful
+   sources and replay tests. Still on the console interfaces: the device init (`007e40a0`, 3,885 bytes),
+   which opens video out, creates the flip queue with its end-of-pipe and flip events, sets the buffer
+   attributes and flip rate and registers the display buffers, among the rest of the device setup.
 7. **Measure on real GPUs.** Every item above needs the acceptance runs: Windows and Linux builds, orbit,
    Earth patrol and the Tower against the baseline frames, and renderer CPU per frame, GPU time, frame
    pacing and memory. Headless runs use lavapipe (about 0.8 fps), so frame pacing and GPU cost can only

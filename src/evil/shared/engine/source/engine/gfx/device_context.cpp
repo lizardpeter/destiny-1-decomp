@@ -1985,6 +1985,25 @@ D1_GAME_ABI bool frame_submit_done(GfxDevice* device) {
 
 D1_FAITHFUL(007e56c0, frame_submit_done);
 
+D1_GAME_ABI bool gfx_shutdown(GfxDevice* device) {
+    if (device->globals->video_out >= 0) {
+        auto pending = game_function<D1_GAME_ABI int32_t(int32_t)>(0x012abae0);  // sceVideoOutIsFlipPending
+        while (pending(device->globals->video_out) != 0) {
+            uint8_t event[32];
+            int32_t got;
+            game_function<D1_GAME_ABI int32_t(void*, void*, int32_t, int32_t*, uint32_t*)>(0x012abaf0)(device->globals->flip_queue,
+                                                                                                  event, 1, &got, nullptr);
+        }
+        game_function<D1_GAME_ABI int32_t(int32_t)>(0x012abb00)(device->globals->video_out);  // sceVideoOutClose
+    }
+    game_function<D1_GAME_ABI void(uint16_t)>(0x000b0850)(device->display_handle);
+    __atomic_exchange_n(&device->running, 0u, __ATOMIC_SEQ_CST);
+    __atomic_exchange_n(&device->shut_down, 1u, __ATOMIC_SEQ_CST);
+    return true;
+}
+
+D1_FAITHFUL(007e5330, gfx_shutdown);
+
 D1_GAME_ABI bool device_frame_begin(GfxDevice* device) {
     FlipStatus fs;
     game_function<D1_GAME_ABI int(int32_t, FlipStatus*)>(0x012aba50)(device->globals->video_out, &fs);  // sceVideoOutGetFlipStatus

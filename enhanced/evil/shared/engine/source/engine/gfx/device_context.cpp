@@ -884,4 +884,16 @@ D1_GAME_ABI bool frame_submit_done_enhanced(GfxDevice* device) {
 }
 D1_ENHANCED(007e56c0, frame_submit_done_enhanced);
 
+// The device's shutdown on the native presenter (P0041): it waits until every frame submitted for flipping
+// has been shown, as the faithful wait on the flip queue does, and closes no video-out port (the presenter
+// owns the window and its swapchain); then the faithful release and flags.
+D1_GAME_ABI bool gfx_shutdown_enhanced(GfxDevice* device) {
+    native_wait_flips_done();
+    game_function<D1_GAME_ABI void(uint16_t)>(0x000b0850)(device->display_handle);
+    __atomic_exchange_n(&device->running, 0u, __ATOMIC_SEQ_CST);
+    __atomic_exchange_n(&device->shut_down, 1u, __ATOMIC_SEQ_CST);
+    return true;
+}
+D1_ENHANCED(007e5330, gfx_shutdown_enhanced);
+
 }  // namespace d1::engine::gfx

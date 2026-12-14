@@ -325,6 +325,14 @@ void native_wait_next_flip(uint64_t tsc) {
     g_display.cv.wait(lk, [tsc] { return g_display.flip_tsc != tsc; });
 }
 
+void native_wait_flips_done() {
+    for (;;) {
+        const NativeFlipCompletion fs = native_flip_completion();
+        if (fs.pending_count <= 0) return;
+        native_wait_next_flip(fs.tsc);
+    }
+}
+
 static std::atomic<uint64_t> g_frames{0};
 uint64_t gpu_flip_count() { return g_frames.load(); }
 static void gpu_stats(uint64_t frame);

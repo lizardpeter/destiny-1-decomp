@@ -273,6 +273,10 @@ R int r12abaf0(void* q, void* ev, int32_t n, int32_t* out, uint32_t* timeout) {
     return 0;
 }
 R int r12abb10() { log({175}); return 0; }
+int g_pending_polls;  // gfx_shutdown's cases: the polls that still report a flip pending
+R int r12abae0(int32_t h) { log({178, uint32_t(h)}); return g_pending_polls-- > 0 ? int(mix(207, g_pending_polls) % 3 + 1) : 0; }
+R int r12abb00(int32_t h) { log({179, uint32_t(h)}); return 0; }
+R void r0b0850(uint16_t h) { log({180, h}); }
 R int rf84810() { log({176}); return 0; }
 R void r92bae0() { log({177}); }
 // predicate_begin / predicate_end / cmdlist_end_and_submit's callees
@@ -325,7 +329,8 @@ uint64_t probe_hook(int i) {
                        (const void*)&rf811c0, (const void*)&rf81c70, (const void*)&rf81c80, (const void*)&rf804f0, (const void*)&r818ec0,
                        (const void*)&r818240, (const void*)&r818250, (const void*)&r818300, (const void*)&r818e20,
                        (const void*)&rf809f0, (const void*)&rf80a80, (const void*)&rf80d70, (const void*)&r7dcec0,
-                       (const void*)&r12abaf0, (const void*)&r12abb10, (const void*)&rf84810, (const void*)&r92bae0};
+                       (const void*)&r12abaf0, (const void*)&r12abb10, (const void*)&rf84810, (const void*)&r92bae0,
+                       (const void*)&r12abae0, (const void*)&r12abb00, (const void*)&r0b0850};
     return uint64_t(f[i]);
 }
 uint64_t probe_mem() { return uint64_t(g_mem); }
@@ -892,6 +897,16 @@ void probe_case_flip(uint64_t seed) {
     g_flip_polls = int(mix(849) % 4);
 }
 void probe_flip_done() { g_flip_polls = -1; }
+void probe_case_shutdown(uint64_t seed) {
+    probe_case_flip(seed);
+    const int32_t vo = mix(850) % 4 == 0 ? -int32_t(mix(851) % 5 + 1) : int32_t(mix(852) % 4);
+    std::memcpy(g_globals + 0x80, &vo, 4);
+    const uint16_t h = uint16_t(mix(853));
+    std::memcpy(g_device + 0x28E6, &h, 2);
+    for (int off : {0x10, 0x14}) { const uint32_t v = uint32_t(mix(854, off)); std::memcpy(g_device + off, &v, 4); }
+    g_pending_polls = int(mix(855) % 4);
+}
+bool recon_gfx_shutdown(void* device) { return d1::engine::gfx::gfx_shutdown(static_cast<d1::engine::gfx::GfxDevice*>(device)); }
 void recon_wait_for_flip(void* device) { d1::engine::gfx::wait_for_flip(static_cast<d1::engine::gfx::GfxDevice*>(device)); }
 bool recon_frame_submit_done(void* device) { return d1::engine::gfx::frame_submit_done(static_cast<d1::engine::gfx::GfxDevice*>(device)); }
 uint32_t probe_log(uint64_t* out) {

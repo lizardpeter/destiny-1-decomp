@@ -16,6 +16,8 @@ void native_flip_rate_hint(uint32_t rate);
 void native_wait_display_event();
 // Blocks until the presenter shows another frame than the one whose flip status reported tsc.
 void native_wait_next_flip(uint64_t tsc);
+// Blocks until the presenter has shown every frame submitted for flipping.
+void native_wait_flips_done();
 NativeSubmission* native_device_capture_record(uint64_t record);
 void native_queue_submit(NativeSubmission* batch,bool flip,int32_t buffer,int64_t arg);
 } // namespace d1
