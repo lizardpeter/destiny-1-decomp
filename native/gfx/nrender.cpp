@@ -1240,7 +1240,7 @@ struct Renderer {
     void publish_desc(const uint32_t* t, uintptr_t img);
     uintptr_t find_desc(const uint32_t* t) const;
     uint64_t rec_fills = 0, rec_made = 0, rec_releases = 0;
-    std::atomic<uint64_t> rec_samples{0}, cpu_texture_samples{0};  // (statistics)
+    std::atomic<uint64_t> rec_samples{0}, cpu_texture_samples{0}, cpu_texture_late_copies{0};  // (statistics)
     void record_filled(const uint32_t* rec);
     void record_released(const uint32_t* rec);
     void record_tsharp_only(const uint32_t* rec);
@@ -3465,10 +3465,31 @@ ViewHandle Renderer::texture_view(const uint32_t* t, gcn::TexDim dim) {
     const auto it = textures.find(tex_key(t, 0));
     Image* img = it != textures.end() ? it->second.get() : nullptr;
     const uint8_t fallback_kind = ts.nfmt == 4 ? 1u : ts.nfmt == 5 ? 2u : 0u;
-    if (!img || img->stale) return {dummy_views[int(dim) * 3 + fallback_kind], 0, uint8_t(dim), fallback_kind, fallback_kind == 0};
+    // A CPU-written texture the CPU wrote again since its copy (marked stale: the glyph cache, for one,
+    // writes new glyphs from another thread at any time) or not copied yet: copied now, in the upload
+    // slot that goes before this list. (It used to get the placeholder instead, black with alpha 0,
+    // and keep it: with the text's glyph table that draws every glyph as its cell's box.)
+    if (!img || img->stale) {
+        Image* got = nullptr;
+        {
+            auto slot = to_upload_slot();
+            got = upload_texture(t);
+            flush_uploads();
+        }
+        img = got && !got->stale ? got : nullptr;
+        if (img) ++cpu_texture_late_copies;
+    }
+    if (!img) return {dummy_views[int(dim) * 3 + fallback_kind], 0, uint8_t(dim), fallback_kind, fallback_kind == 0};
     img->last_used = rc().submit_no;
     img->last_frame = st.frames;
     tv_texture = img;
+    // (compared again when the list is submitted: written since -> copied again, ahead of it; Sub::dyn)
+    if (rc().lr && dynamic_copy && img->src_size) {
+        Sub::DynUse u;
+        std::memcpy(u.t, t, sizeof u.t);
+        u.hash = img->content;
+        rc().dyn.push_back(u);
+    }
     const uint32_t first = std::min(std::max(ts.base_level, (ts.min_lod + 255) >> 8), img->levels ? img->levels - 1 : 0);
     return view(img, vt, comp, first, false);
 }
@@ -5435,6 +5456,7 @@ void Renderer::resolve_draw_resources(Draw* const* draws, size_t count, std::uni
                     vh = texture_view(T, dim);
                     e = {key, gen, dependency, 0, vh, tv_texture, tres, {}, false, false};
                     std::memcpy(e.words,T,32);
+                    if (!tv_texture) e.key = ~key;  // (a placeholder is never reused: the next draw tries again)
                 }
                 // Snapshots are pass-local, not part of the persistent cache.
                 // Resolve by the actual target object, including stencil/read aliases.
@@ -6272,6 +6294,9 @@ void Renderer::pre_pass(Draw* const* draws, size_t count, std::unique_lock<std::
             const bool is_target=possible_target&&(target_by_base.count(b)||stencil_by_base.count(b));
             if(!is_target||!target_current(b))upload_texture(t);
         }
+        if (std::getenv("D1_PROBE_STALE"))  // (probe: the CPU writes every such texture again right after its copy)
+            for (const uint32_t* t : later)
+                if (auto it2 = textures.find(tex_key(t, 0)); it2 != textures.end() && it2->second) it2->second->stale = true;
         // An engine buffer the loader has not uploaded yet when the draw was captured: upload it
         // now, from the bytes the engine handed over at bind, ahead of this list.
         for (size_t di = 0; di < count; ++di) {
@@ -8564,10 +8589,10 @@ void print_stats() {
             g->pass_lists.clear(), g->pass_draws = 0;
         }
         log("native renderer: render-target records: %llu filled (%llu new images), %llu released; target bindings: %llu by record, %llu display buffers, %llu with no owner (blocker); "
-            "sampled targets: %llu resolutions of a T# a record's fill made; CPU-written texture views %llu; T#-only records %llu",
+            "sampled targets: %llu resolutions of a T# a record's fill made; CPU-written texture views %llu (%llu copied at the draw: written since); T#-only records %llu",
             (unsigned long long)g->rec_fills, (unsigned long long)g->rec_made, (unsigned long long)g->rec_releases,
             (unsigned long long)g->binds_by_record, (unsigned long long)g->binds_display, (unsigned long long)g->binds_unrecorded, (unsigned long long)g->rec_samples.exchange(0),
-            (unsigned long long)g->cpu_texture_samples.exchange(0),
+            (unsigned long long)g->cpu_texture_samples.exchange(0), (unsigned long long)g->cpu_texture_late_copies.exchange(0),
             (unsigned long long)std::exchange(g->rec_tsharp_only, 0));
         g->rec_fills = g->rec_made = g->rec_releases = g->binds_by_record = g->binds_display = g->binds_unrecorded = 0;
         log("native renderer: render-target placement: %llu in the engine's region, %llu outside; Vulkan needs more than the engine's bytes for %llu (at most %.2fx)",

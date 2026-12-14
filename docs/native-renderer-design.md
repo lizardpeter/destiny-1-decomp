@@ -492,3 +492,24 @@ at the title screen (slower when the game is playing on the same 2 cores). Then 
 packages do not contain), against 3,728 translated with no cache. Lavapipe keeps no pipeline cache, so
 the effect on the driver's compile time has to be measured on a real driver.
 
+
+## Status 2026-12-14: the corrupted UI text again (test-84 on the Intel Arc)
+
+The test-31 fix had been lost in a later rework: `Sub::dyn` (a list's CPU-written textures, compared
+again at submission) was still declared and checked at submission, but nothing filled it any more. And a
+CPU-written texture the CPU had written again since its copy (marked stale: the glyph cache writes new
+glyphs into its atlas and table from another thread, `h_glyph_upload`) got the placeholder view (black,
+alpha 0) from `texture_view`, which the per-thread view cache then kept: with the glyph table as the
+placeholder every glyph samples the atlas at texel 0 and draws as its cell's box; with the atlas, the text
+disappears. A fast machine hits the window between the pre-pass copy and the draw's resolution often (the
+Arc's log: about 500 CPU-written texture resolutions per report, against 0-4 on lavapipe).
+
+- A stale or missing CPU-written texture is copied at the draw, in the upload slot that goes before the
+  list (`texture_view`; counted as "copied at the draw").
+- Each list records the CPU-written textures it samples (`rc().dyn`) again; at submission one written
+  since is copied again ahead of it.
+- A placeholder view is never kept in the view cache.
+
+Checked on lavapipe with a probe that marks every CPU-written texture stale right after the pre-pass copy:
+the previous code drew the character screen with no text at all; with the fix the text is complete
+(2,250 of 2,250 resolutions copied at the draw).
