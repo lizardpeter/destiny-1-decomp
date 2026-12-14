@@ -725,6 +725,7 @@ void Recompiler::emit_vop(const Inst& in) {
     switch (in.op) {
     case Op::V_MOV_B32: wu(u(0)); return;
     case Op::V_READFIRSTLANE_B32: {  // the value of the first active lane (uniform control flow: Pred::Select)
+        if (d_.stage != Stage::Pixel) { write_s(in.dst.code - 256, u(0)); return; }  // (a wave of one lane: see one_lane)
         m_.capability(CapGroupNonUniform);
         m_.capability(CapGroupNonUniformBallot);
         m_.capability(CapGroupNonUniformShuffle);
@@ -1230,6 +1231,12 @@ void Recompiler::emit(const Inst& in, size_t index) {
             const uint32_t off = uint32_t(in.ds_offset1) << 8 | in.ds_offset0;
             const uint32_t sel = off & 3;
             const bool uniform = ((off >> 2) & 3) == sel && ((off >> 4) & 3) == sel && ((off >> 6) & 3) == sel;
+            if ((off & 0x8000) && uniform && d_.stage != Stage::Pixel) {
+                // a wave of one lane (see one_lane): lane 0 of its quad; another lane's register is undefined
+                if (sel != 0) { problem("ds_swizzle from another lane outside a pixel shader"); return; }
+                write_v(uint32_t(in.dst.vgpr()), ld(vreg(uint32_t(in.src[0].vgpr())), tu_));
+                return;
+            }
             if ((off & 0x8000) && uniform) {
                 m_.capability(CapGroupNonUniform);
                 m_.capability(CapGroupNonUniformQuad);
@@ -1256,6 +1263,13 @@ void Recompiler::emit(const Inst& in, size_t index) {
 // OpGroupNonUniformAny). Divergence between lanes lives only in EXEC: the vector instructions between
 // two EXEC changes are one per-lane `if (exec)` (a run), and where EXEC is known to be all lanes - most
 // of every program, after the whole-quad prologue - there is no `if` at all.
+//
+// one_lane: outside the pixel stage each invocation is a wave of one lane. The hardware groups
+// vertices into waves as it likes, down to a single live lane (the end of a draw), so a correct
+// program gives every vertex the same result in any grouping, a one-lane wave included: a branch's
+// "any lane" is the lane's own bit, readfirstlane its own value. Subgroup operations are then needed
+// only where the stage has them by definition (pixel quads), as Vulkan permits them only in the
+// stages a device lists (subgroupSupportedStages: lavapipe's has no vertex stage).
 namespace {
 
 bool is_branch(Op o) {
@@ -1640,6 +1654,7 @@ void Recompiler::build() {
     };
     // the condition of a block's branch, uniform across the subgroup
     auto any = [&](Id lane) {
+        if (d_.stage != Stage::Pixel) return lane;  // (a wave of one lane: see one_lane)
         m_.capability(CapGroupNonUniform);
         m_.capability(CapGroupNonUniformVote);
         return m_.op_r(OpGroupNonUniformAny, tbool_, {m_.c_u32(3 /*Subgroup*/), lane});
