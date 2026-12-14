@@ -48,6 +48,8 @@ void native_occlusion_counters(uint64_t device, bool end, uint64_t* counters);
 // Predication: the draws until native_predicate_end run only if the query's samples passed (visible).
 void native_predicate_begin(uint64_t device, const uint64_t* counters, bool visible);
 void native_predicate_end(uint64_t device);
+// The engine wrote a texture's memory (named by its T#): the native texture is updated at that write.
+void native_texture_written(const uint32_t* tsharp);
 // A constant buffer bound for a stage's slot (the engine's Gnm stage number), addr null: none.
 void native_bind_constants(uint64_t device, uint32_t stage, uint32_t slot, const void* addr, uint32_t bytes);
 void native_set_vertex_stream(uint64_t device, uint32_t handle, uint32_t stream, uint32_t offset, int32_t vertices);

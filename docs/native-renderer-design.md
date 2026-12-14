@@ -513,3 +513,11 @@ Arc's log: about 500 CPU-written texture resolutions per report, against 0-4 on 
 Checked on lavapipe with a probe that marks every CPU-written texture stale right after the pre-pass copy:
 the previous code drew the character screen with no text at all; with the fix the text is complete
 (2,250 of 2,250 resolutions copied at the draw).
+
+Then made native (P0043): the glyph cache's upload (`glyph_cache_upload`, `008be050`, faithful source and
+replay test) updates the atlas's and the glyph table's GPU images itself, at the write
+(`native_texture_written`: copied in the upload slot that goes before every later list). Those images are
+"written at their source": no memory watching, comparing or copying at a later draw or at submission. The
+hook that only announced the write for a later check is gone. The other CPU-written textures (the tiled
+surfaces `h_tile` announces, and the rest the census counts as "dynamic textures") still go through the
+check and copy, and get the same treatment at their writers next; then the mechanism goes.

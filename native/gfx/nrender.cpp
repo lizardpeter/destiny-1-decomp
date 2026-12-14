@@ -479,6 +479,9 @@ struct Image {
         return src_size && a < src_addr + src_size && e > src_addr;
     }
     std::atomic<bool> stale{false};  // (contents rewritten since the copy; set under the lock, read by recording threads)
+    // Copied by the engine function that writes it, at the write (texture_written): current without
+    // watching or comparing its memory.
+    bool written_at_source = false;
 };
 
 struct Shader {
@@ -1392,6 +1395,8 @@ struct Renderer {
     const ViewHandle* existing_view(Image* img, VkImageViewType type, VkComponentMapping comp, uint32_t base_level);
     // Prepared linear bytes are optional and only valid for the full, non-streamed surface.
     Image* upload_texture(const uint32_t* t);
+    void texture_written(const uint32_t* t);
+    std::atomic<uint64_t> source_writes{0};  // (statistics: texture_written calls)
     // lk: the renderer lock, which may be released on entry; taken only for what needs it
     void resolve_draw_resources(Draw* const* draws, size_t count, std::unique_lock<std::mutex>* lk = nullptr,
                                 bool* refused = nullptr);
@@ -2926,6 +2931,24 @@ Image* Renderer::bind_depth(const uint32_t* d, Image* img, bool bind) {
 // font pages) or a render target sampled through a T# whose surface the renderer has no image
 // for. Engine textures never come here; they are owned by their engine object (native_texture_*).
 // The image is keyed by its descriptor and reloaded when its memory changes.
+// An engine function wrote the texture's memory (the glyph cache's upload): its image is copied now, at the
+// write, in the upload slot that goes before every list submitted from here on. The engine buffers these
+// textures per frame itself (as for the console's GPU, which reads the memory when it runs the list).
+void Renderer::texture_written(const uint32_t* t) {
+    std::lock_guard lk(m);
+    Recorder* const prev = tr;
+    tr = &up_rec;
+    up_rec.lr = true;
+    if (up_rec.cur == UINT32_MAX) up_rec.submit_no = submit_seq.load(), begin_record();
+    if (up_rec.cur != UINT32_MAX) {
+        if (auto it = textures.find(tex_key(t, 0)); it != textures.end() && it->second) it->second->stale = true;
+        if (Image* img = upload_texture(t)) img->written_at_source = true;
+        flush_uploads();
+    }
+    tr = prev;
+    ++source_writes;
+}
+
 Image* Renderer::upload_texture(const uint32_t* t) {
     const uint64_t t_in = now_ns();
     struct LoadTimer {
@@ -2972,7 +2995,7 @@ Image* Renderer::upload_texture(const uint32_t* t) {
         img->last_used = rc().submit_no;
         img->last_frame = st.frames;
         if (st.unreg_tex.size() < 100000) st.unreg_tex[TextureKeyHash{}(key)] = uint64_t(img->w) * img->h * std::max(1u, img->bpp / 8);
-        if (img->checked == rc().submit_no || !img->src_size || (!opt.version && !dynamic_copy)) {
+        if (img->written_at_source || img->checked == rc().submit_no || !img->src_size || (!opt.version && !dynamic_copy)) {
             st.t_tex_hit += now_ns() - t_in;
             return img;
         }
@@ -3483,8 +3506,9 @@ ViewHandle Renderer::texture_view(const uint32_t* t, gcn::TexDim dim) {
     img->last_used = rc().submit_no;
     img->last_frame = st.frames;
     tv_texture = img;
-    // (compared again when the list is submitted: written since -> copied again, ahead of it; Sub::dyn)
-    if (rc().lr && dynamic_copy && img->src_size) {
+    // (compared again when the list is submitted: written since -> copied again, ahead of it; Sub::dyn.
+    // Not a texture its writer copies at the write.)
+    if (rc().lr && dynamic_copy && img->src_size && !img->written_at_source) {
         Sub::DynUse u;
         std::memcpy(u.t, t, sizeof u.t);
         u.hash = img->content;
@@ -8163,6 +8187,10 @@ void target_record_released(const uint32_t* rec) {
 }
 uintptr_t record_target(const uint32_t* t) { return g ? g->find_desc(t) : 0; }
 uint64_t record_target_generation() { return g ? g->desc_gen.load(std::memory_order_acquire) : 0; }
+void texture_written(const uint32_t* tsharp) {
+    if (g && tsharp) g->texture_written(tsharp);
+}
+uint64_t texture_source_writes() { return g ? g->source_writes.exchange(0) : 0; }
 void cpu_wrote(uint64_t addr, uint64_t size) {
     if (!g || !g->dynamic_copy || addr < 0x10000) return;
     std::lock_guard lk(g->dyn_m);

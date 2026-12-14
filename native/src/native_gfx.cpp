@@ -1650,21 +1650,7 @@ D1_SYSV void h_unlock(uint64_t idx) {
     *reinterpret_cast<uint8_t*>(e + 2) &= 0xFB;
     ng::cpu_wrote(ptr, 0);
 }
-using GlyphFn = D1_SYSV void (*)(uint64_t);
-GlyphFn o_glyph_upload;
-std::atomic<uint64_t> g_glyph_uploads{0}, g_tiled{0};
-D1_SYSV void h_glyph_upload(uint64_t self) {
-    o_glyph_upload(self);
-    const uint64_t c = field<uint64_t>(self, 0);
-    if (c < 0x10000) return;
-    const int32_t idx = field<int32_t>(c, 0x34);
-    if (idx < 0 || idx > 8) return;
-    for (int k = 0; k < 2; ++k) {
-        const uint64_t t = field<uint64_t>(c, 0x20 + (uint64_t(idx) + k) * 8);
-        if (t >= 0x10000) ng::cpu_wrote(tex_base(reinterpret_cast<const uint32_t*>(t)), 0);
-    }
-    ++g_glyph_uploads;
-}
+std::atomic<uint64_t> g_tiled{0};  // (the glyph cache's upload updates its textures itself: P0043)
 using TileFn = D1_SYSV uint64_t (*)(uint64_t, uint64_t, uint64_t);
 TileFn o_tile;
 D1_SYSV uint64_t h_tile(uint64_t out, uint64_t in, uint64_t tp) {
@@ -1733,7 +1719,6 @@ bool install() {
     ok &= hook(0x82B490, &h_tech_a, o_tech_a, "tfx_technique_apply_a");
     ok &= hook(0x82B5C0, &h_tech_b, o_tech_b, "tfx_technique_apply_b");
     ok &= hook(0x82B730, &h_tech_c, o_tech_c, "tfx_technique_apply_c");
-    ok &= hook(0x8BE050, &h_glyph_upload, o_glyph_upload, "glyph_cache_upload");
     ok &= hook(0xF8A330, &h_tile, o_tile, "tile_surface");
     log("nd: engine resource events %s", ok ? "hooked" : "NOT HOOKED");
     if (!ok) nr::resreg::g_on = false;
@@ -2798,6 +2783,7 @@ void native_predicate_begin(uint64_t device, const uint64_t* counters, bool visi
     nd::ctx_pred_on(field<uint64_t>(device, 0x50), uint64_t(counters), visible ? 1 : 0);
 }
 void native_predicate_end(uint64_t device) { nd::ctx_pred_off(field<uint64_t>(device, 0x50)); }
+void native_texture_written(const uint32_t* tsharp) { ng::texture_written(tsharp); }
 void native_bind_constants(uint64_t device, uint32_t stage, uint32_t slot, const void* addr, uint32_t bytes) {
     nd::bind_constants(field<uint64_t>(device, 0x50), stage, slot, uint64_t(addr), bytes);
 }
@@ -3009,8 +2995,8 @@ void native_gfx_flip(void* addr, uint32_t width, uint32_t height) {
                             100.0 * double(nr::g_live_textures.exchange(0)) / double(calls), 100.0 * double(nr::g_live_slots.exchange(0)) / double(calls),
                             100.0 * double(nr::g_live_shaders.exchange(0)) / double(calls), 100.0 * double(nr::g_live_unready.exchange(0)) / double(calls));
                 }
-                log("nd: texture updates announced at their source: %llu glyph cache uploads, %llu tiled surfaces",
-                    (unsigned long long)resev::g_glyph_uploads.exchange(0), (unsigned long long)resev::g_tiled.exchange(0));
+                log("nd: texture updates at their source: %llu textures written by their engine function, %llu tiled surfaces announced",
+                    (unsigned long long)ng::texture_source_writes(), (unsigned long long)resev::g_tiled.exchange(0));
             }
             t0 = now, n0 = n;
             nr::g_exec_ns = nr::g_flip_ns = 0;

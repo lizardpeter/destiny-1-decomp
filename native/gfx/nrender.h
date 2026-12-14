@@ -209,6 +209,9 @@ void prefetch_shader_pair(const uint8_t* vs_obj, const uint8_t* ps_obj);
 // valid for the call) and compile its pipeline library. Thread-safe.
 void precompile_shader(const uint8_t* obj, bool vs);
 void cpu_wrote(uint64_t addr, uint64_t size);
+// An engine function wrote a texture's memory (T#): its image is copied at that write.
+void texture_written(const uint32_t* tsharp);
+uint64_t texture_source_writes();  // (statistics, since the last call)
 // The engine filled a render-target record (its render target or its T#) / is releasing it:
 // the renderer owns the record's image from the fill (made before any draw uses it).
 void target_record_filled(const uint32_t* record);
