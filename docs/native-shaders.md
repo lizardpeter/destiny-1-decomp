@@ -80,10 +80,10 @@ the export.
 ## Checked against the original
 
 `d1-shadertool check <corpus> [pixel|vertex|all|branchy] [n]` compares every program with its recompiled
-shader (`native/gfx/tools/shader_check.cpp`). The tool also builds for Windows (one self-contained exe), so
+shader (`native/gfx/check/shader_check.cpp`). The tool also builds for Windows (one self-contained exe), so
 the same check runs on any GPU:
 
-- **The original** runs in a GCN interpreter (`native/gfx/tools/gcn_interp.cpp`), written from AMD's Sea
+- **The original** runs in a GCN interpreter (`native/gfx/check/gcn_interp.cpp`), written from AMD's Sea
   Islands ISA and sharing no code with the recompiler's lowering: 64 lanes, one program counter, real
   EXEC/VCC masks, compares writing 0 for inactive lanes. Its descriptors are built in simulated memory
   as the shader object's usage slots place them (T#, S#, V#, resource tables, extended user data) and
@@ -165,6 +165,23 @@ than 2D (the stored programs do not say what the engine binds; both sides assume
 with more than 16 attributes.
 
 A shader that does not match is not shipped; it stays a listed blocker, not a fallback.
+
+### Checked on the player's GPU
+
+The check is part of d1-native (`native/gfx/check/`, in the `d1_gfx` library). After the first-launch
+precompile, a background thread reads every program from the packages again and checks it on a Vulkan
+device of its own (one set of inputs each), once per recompiler build and GPU driver (marker `checked`
+in the shader cache folder). The log gets a progress line every 2,000 programs, each program that differs
+(the first 20) and a summary; `shader-check.txt` in the shader cache folder lists every difference and
+why programs were not checked. So a driver that runs a recompiled shader differently from the original
+shows up on the first launch on that machine, named, without a separate tool. `D1_NG_SHADER_CHECK=0`
+skips it (test switch). The same check runs standalone as `d1-shadertool check`.
+
+Measured in the game on lavapipe (character screen, one set of inputs per program): every one of the
+26,765 programs in the packages read, 25,497 checked, all match (vertex 7,554, pixel 17,943), 1,268
+not checked (1,200 where every output depends on precision, 36 constant reads past a buffer with the
+random inputs, 27 the recompiler reports, 3 loops that do not end with random constants); 1,350 s
+alongside the game on two cores.
 
 ## Binding model
 

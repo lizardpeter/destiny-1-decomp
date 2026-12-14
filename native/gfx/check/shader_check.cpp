@@ -33,6 +33,7 @@
 #include "../spirv.h"
 #include "../vk/vk.h"
 #include "gcn_interp.h"
+#include "shader_check.h"
 
 using namespace d1::gcn;
 using namespace d1::vk;
@@ -809,7 +810,59 @@ private:
 
 }  // namespace
 
-// d1-shadertool check <dir> [branchy|all] [seeds]
+namespace d1::gcn::check {
+
+struct Session::Impl {
+    Checker ck;
+};
+Session::Session() : impl_(std::make_unique<Impl>()) {}
+Session::~Session() = default;
+bool Session::init(char* err, size_t n) { return impl_->ck.g.init(err, n); }
+std::string Session::device() const {
+    char b[320];
+    const auto& c = impl_->ck.g.ctx;
+    std::snprintf(b, sizeof b, "%s (driver %u.%u)", c.name, c.props.driverVersion >> 14, c.props.driverVersion & 0x3FFF);
+    return b;
+}
+
+Outcome Session::run(const std::vector<uint8_t>& code, const std::vector<uint8_t>& hdr, bool vs, uint32_t seed, int seeds,
+                     bool branchy_only) {
+    Outcome o;
+    ShaderDesc d;
+    if (!desc_of(hdr, vs, d)) { o.why = "shader object too short"; return o; }
+    d.id = 1;  // (D1_NG_PROBE=1:...)
+    uint32_t prog_size = uint32_t(code.size());
+    if (vs) {  // the fetch shader is stored after the program
+        uint32_t fetch_off = 0;
+        std::memcpy(&fetch_off, hdr.data() + 4, 4);
+        if (fetch_off < code.size()) d.fetch = code.data() + fetch_off, d.fetch_size = uint32_t(code.size() - fetch_off), prog_size = fetch_off;
+    }
+    d.code = code.data(), d.code_size = uint32_t(code.size());
+    const Result r = recompile(d);
+    if (branchy_only && !r.uses_branches) { o.why = "no branches"; o.skip = true; return o; }
+    if (!r.problems.empty()) { o.why = "recompiler: " + r.problems[0]; return o; }
+    if (!vs && !r.color_outputs) { o.why = "no colour output"; return o; }
+    const Program prog = decode(code.data(), prog_size);
+    std::mt19937 rng(seed);
+    bool ok = true, ran = false;
+    std::string why;
+    for (int s = 0; s < seeds; ++s) {
+        const Verdict v = impl_->ck.check(prog, d, r, rng, s % 2 == 0);  // front-facing, then back-facing
+        if (!v.ran) { why = v.why; break; }
+        ran = true;
+        o.compared += v.compared, o.sensitive += v.sensitive;
+        if (!v.ok) { ok = false, why = v.why + " (" + std::to_string(v.bad_pixels) + (vs ? " vertices" : " pixels") + ", inputs " + std::to_string(s) + ")"; break; }
+    }
+    if (!ran) { o.why = why; return o; }
+    if (!o.compared && ok) { o.why = vs ? "every vertex depends on transcendental precision" : "every pixel depends on transcendental precision"; return o; }
+    o.kind = ok ? Outcome::Match : Outcome::Differ;
+    o.why = why;
+    return o;
+}
+
+}  // namespace d1::gcn::check
+
+// d1-shadertool check <dir> [pixel|vertex|all|branchy] [seeds]
 int shader_check(const char* dir, const char* which, int seeds) {
     // lavapipe: the level of detail by the spec's formula, not its approximation (image_get_lod is compared)
 #ifdef _WIN32
@@ -817,13 +870,13 @@ int shader_check(const char* dir, const char* which, int seeds) {
 #else
     setenv("GALLIVM_PERF", "no_rho_approx,no_brilinear,no_quad_lod", 1);
 #endif
-    Checker ck;
+    d1::gcn::check::Session ck;
     char err[256] = {};
-    if (!ck.g.init(err, sizeof err)) {
+    if (!ck.init(err, sizeof err)) {
         std::printf("Vulkan: %s\n", err);
         return 1;
     }
-    std::printf("device: %s (driver %u.%u)\n", ck.g.ctx.name, ck.g.ctx.props.driverVersion >> 14, ck.g.ctx.props.driverVersion & 0x3FFF);
+    std::printf("device: %s\n", ck.device().c_str());
     std::vector<std::string> names;
     for (const auto& e : std::filesystem::directory_iterator(dir)) {
         const std::string n = e.path().filename().string();
@@ -843,44 +896,20 @@ int shader_check(const char* dir, const char* which, int seeds) {
         if (checked + skipped >= limit) break;
         const auto code = slurp(std::string(dir) + "/" + n + ".code");
         const auto hdr = slurp(std::string(dir) + "/" + n + ".hdr");
-        ShaderDesc d;
         const bool vs = n[1] == '9';
-        if (!desc_of(hdr, vs, d)) continue;
-        d.id = 1;  // (D1_NG_PROBE=1:...)
-        uint32_t prog_size = uint32_t(code.size());
-        if (vs) {  // the fetch shader is stored after the program
-            uint32_t fetch_off = 0;
-            std::memcpy(&fetch_off, hdr.data() + 4, 4);
-            if (fetch_off < code.size()) d.fetch = code.data() + fetch_off, d.fetch_size = uint32_t(code.size() - fetch_off), prog_size = fetch_off;
-        }
-        d.code = code.data(), d.code_size = uint32_t(code.size());
-        const Result r = recompile(d);
-        if (std::string(which) == "branchy" && !r.uses_branches) continue;
-        if (!r.problems.empty()) { ++skipped, ++skip_why["recompiler: " + r.problems[0]]; continue; }
-        if (!vs && !r.color_outputs) { ++skipped, ++skip_why["no colour output"]; continue; }
-        const Program prog = decode(code.data(), prog_size);
-        std::mt19937 rng(uint32_t(std::hash<std::string>{}(n)));
-        bool ok = true, ran = false;
-        std::string why;
-        uint32_t compared = 0;
-        for (int s = 0; s < seeds; ++s) {
-            const Verdict v = ck.check(prog, d, r, rng, s % 2 == 0);  // front-facing, then back-facing
-            if (!v.ran) { why = v.why; break; }
-            ran = true;
-            compared += v.compared, sens_pixels += v.sensitive, cmp_pixels += v.compared;
-            if (!v.ok) { ok = false, why = v.why + " (" + std::to_string(v.bad_pixels) + (vs ? " vertices" : " pixels") + ", inputs " + std::to_string(s) + ")"; break; }
-        }
-        if (!ran) { ++skipped, ++skip_why[why]; if (std::getenv("D1_CHECK_VERBOSE")) std::printf("not checked %s: %s\n", n.c_str(), why.c_str()); continue; }
-        if (!compared && ok) {
-            ++skipped, ++skip_why[vs ? "every vertex depends on transcendental precision" : "every pixel depends on transcendental precision"];
-            if (std::getenv("D1_CHECK_VERBOSE")) std::printf("not checked %s: every output depends on precision\n", n.c_str());
+        const auto o = ck.run(code, hdr, vs, uint32_t(std::hash<std::string>{}(n)), seeds, std::string(which) == "branchy");
+        if (o.skip) continue;
+        sens_pixels += o.sensitive, cmp_pixels += o.compared;
+        if (o.kind == d1::gcn::check::Outcome::NotChecked) {
+            ++skipped, ++skip_why[o.why];
+            if (std::getenv("D1_CHECK_VERBOSE")) std::printf("not checked %s: %s\n", n.c_str(), o.why.c_str());
             continue;
         }
         ++checked, vs_checked += vs;
-        if (ok) ++passed, vs_passed += vs;
+        if (o.kind == d1::gcn::check::Outcome::Match) ++passed, vs_passed += vs;
         else {
             ++failed;
-            std::printf("MISMATCH %s: %s\n", n.c_str(), why.c_str());
+            std::printf("MISMATCH %s: %s\n", n.c_str(), o.why.c_str());
         }
         if (checked % 200 == 0) {
             std::printf("... %llu checked, %llu match (%.0f s)\n", (unsigned long long)checked, (unsigned long long)passed,

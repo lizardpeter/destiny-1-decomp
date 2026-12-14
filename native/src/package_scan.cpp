@@ -253,6 +253,7 @@ bool build_object(const ShaderEntry& e, BuiltShader& b) {
 
 }  // namespace d1::pkg
 
+#include "../gfx/check/shader_check.h"
 #include "../gfx/nrender.h"
 #include "../gfx/recompile.h"
 #include <atomic>
@@ -264,6 +265,74 @@ bool build_object(const ShaderEntry& e, BuiltShader& b) {
 
 namespace d1::pkg {
 
+namespace {
+// Every program, recompiled, run against the original (the GCN interpreter) on this GPU: once per
+// recompiler build and GPU driver, after the precompile, in the background on a Vulkan device of its own
+// (docs/native-shaders.md, "Checked on the player's GPU"). The result: the log's summary and
+// shader-check.txt in the cache folder, every program that differs named.
+void check_shaders(const std::string& app0, const std::string& cache_dir) {
+    if (const char* e = std::getenv("D1_NG_SHADER_CHECK"); e && *e == '0') return;  // (test switch: skip it)
+    gcn::check::Session ck;
+    char err[256] = {};
+    if (!ck.init(err, sizeof err)) {
+        log("shader check: no Vulkan device for it (%s)", err);
+        return;
+    }
+    const std::string marker = cache_dir + "/checked";
+    const std::string want = gcn::recompiler_build_id() + "|" + ck.device() + "\n";
+    if (FILE* f = std::fopen(marker.c_str(), "rb")) {
+        char buf[512] = {};
+        const size_t n = std::fread(buf, 1, sizeof buf - 1, f);
+        std::fclose(f);
+        if (std::string(buf, n) == want) {
+            log("shader check: done on an earlier launch (this build, this GPU and driver): %s/shader-check.txt", cache_dir.c_str());
+            return;
+        }
+    }
+    log("shader check: every shader against the original on %s, in the background", ck.device().c_str());
+    const auto t0 = std::chrono::steady_clock::now();
+    uint64_t n[3] = {}, by_stage[2][3] = {};
+    std::map<std::string, uint64_t> why_not;
+    std::vector<std::string> differ;
+    std::unordered_set<uint64_t> seen;
+    scan_shaders(app0, [&](const ShaderEntry& e) {
+        uint64_t h = 1469598103934665603ull ^ e.kind;
+        for (uint8_t c : e.code) h = (h ^ c) * 1099511628211ull;
+        for (uint8_t c : e.header) h = (h ^ c) * 1099511628211ull;
+        if (!seen.insert(h).second) return;
+        const bool vs = e.kind == 9;
+        const auto o = ck.run(e.code, e.header, vs, uint32_t(h), 1);
+        ++n[o.kind], ++by_stage[vs][o.kind];
+        char name[64];
+        std::snprintf(name, sizeof name, "k%u_%016llx", e.kind, (unsigned long long)h);
+        if (o.kind == gcn::check::Outcome::Differ) {
+            differ.push_back(std::string(name) + " (package " + std::to_string(e.package) + ", entry " + std::to_string(e.index) + "): " + o.why);
+            if (differ.size() <= 20) log("shader check: DIFFERS %s", differ.back().c_str());
+        } else if (o.kind == gcn::check::Outcome::NotChecked) ++why_not[o.why];
+        if ((n[0] + n[1] + n[2]) % 2000 == 0)
+            log("shader check: %llu programs, %llu differ (%.0f s)", (unsigned long long)(n[0] + n[1] + n[2]), (unsigned long long)n[1],
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    }, [](uint32_t kind) { return kind == 8 || kind == 9; });
+    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    log("shader check on %s: %llu programs checked, %llu match, %llu differ (vertex %llu/%llu, pixel %llu/%llu match); "
+        "%llu not checked; %.0f s",
+        ck.device().c_str(), (unsigned long long)(n[0] + n[1]), (unsigned long long)n[0], (unsigned long long)n[1],
+        (unsigned long long)by_stage[1][0], (unsigned long long)(by_stage[1][0] + by_stage[1][1]), (unsigned long long)by_stage[0][0],
+        (unsigned long long)(by_stage[0][0] + by_stage[0][1]), (unsigned long long)n[2], secs);
+    if (FILE* f = std::fopen((cache_dir + "/shader-check.txt").c_str(), "wb")) {
+        std::fprintf(f, "%s%llu checked, %llu match, %llu differ, %llu not checked\n", want.c_str(), (unsigned long long)(n[0] + n[1]),
+                     (unsigned long long)n[0], (unsigned long long)n[1], (unsigned long long)n[2]);
+        for (const auto& d : differ) std::fprintf(f, "DIFFERS %s\n", d.c_str());
+        for (const auto& [w, c] : why_not) std::fprintf(f, "%8llu not checked: %s\n", (unsigned long long)c, w.c_str());
+        std::fclose(f);
+    }
+    if (FILE* f = std::fopen(marker.c_str(), "wb")) {
+        std::fwrite(want.data(), 1, want.size(), f);
+        std::fclose(f);
+    }
+}
+}  // namespace
+
 void start_shader_precompile(const std::string& app0, const std::string& cache_dir) {
     const std::string marker = cache_dir + "/precompiled";
     const std::string want = gcn::recompiler_build_id() + "|" + ng::gpu_name() + "\n";
@@ -273,10 +342,11 @@ void start_shader_precompile(const std::string& app0, const std::string& cache_d
         std::fclose(f);
         if (std::string(buf, n) == want) {
             log("shader precompile: done on an earlier launch (this build, this GPU)");
+            std::thread([app0, cache_dir] { check_shaders(app0, cache_dir); }).detach();
             return;
         }
     }
-    std::thread([app0, marker, want] {
+    std::thread([app0, cache_dir, marker, want] {
         const auto t0 = std::chrono::steady_clock::now();
         std::mutex m;
         std::condition_variable cv;
@@ -334,6 +404,7 @@ void start_shader_precompile(const std::string& app0, const std::string& cache_d
             std::fwrite(want.data(), 1, want.size(), f);
             std::fclose(f);
         }
+        check_shaders(app0, cache_dir);
     }).detach();
 }
 

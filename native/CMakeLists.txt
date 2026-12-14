@@ -57,7 +57,12 @@ add_library(d1_gfx STATIC
   gfx/tiling.cpp
   gfx/formats.cpp
   gfx/nrender.cpp
+  gfx/check/gcn_interp.cpp
+  gfx/check/shader_check.cpp
   gfx/vk/vk_context.cpp)
+# The shader check (a GCN interpreter against the recompiled shader on the device) rounds every operation
+# as the hardware does.
+set_source_files_properties(gfx/check/gcn_interp.cpp gfx/check/shader_check.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 # The shader translator's identity is the content of its sources (and the compiler that builds them),
 # not the time it was built: the shader cache and the precompile marker stay valid across builds that
 # don't change the translator. A change to one of these files re-runs this hash (configure dependency).
@@ -145,9 +150,8 @@ else()
 endif()
 
 # Development tool for the native shader recompiler (decode, disassemble, survey, recompile, check).
-add_executable(d1-shadertool gfx/tools/d1_shadertool.cpp gfx/tools/gcn_interp.cpp gfx/tools/shader_check.cpp)
+add_executable(d1-shadertool gfx/tools/d1_shadertool.cpp)
 target_link_libraries(d1-shadertool PRIVATE d1_gfx)
-target_compile_options(d1-shadertool PRIVATE -ffp-contract=off)  # the GCN interpreter rounds every operation
 if(WIN32)
   target_link_libraries(d1-shadertool PRIVATE -static)  # (one self-contained .exe, as d1-native: check on the owner's GPU)
 else()
