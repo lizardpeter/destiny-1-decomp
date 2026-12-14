@@ -26,7 +26,6 @@ float f32(uint32_t u) { return std::bit_cast<float>(u); }
 uint32_t u32(float f) { return std::bit_cast<uint32_t>(f); }
 // Every program the game ships runs with FLOAT_MODE 0xC0 (RSRC1): fp32 denormals are flushed to zero, as
 // operands and as results of float arithmetic. (Moves and integer operations keep the bits.)
-float ftz(float f) { return std::fpclassify(f) == FP_SUBNORMAL ? std::copysign(0.0f, f) : f; }
 
 // float -> half, round toward zero (v_cvt_pkrtz_f16_f32)
 uint16_t half_rtz(float f) {
@@ -92,11 +91,12 @@ public:
         return 0;
     }
     uint32_t lane_u(const Operand& o, const Inst& in, uint32_t l) {
+        cur_lane_ = l;
         if (o.code >= 256) return w.v[o.code - 256][l];
         return scalar(o, in);
     }
     float lane_f(const Operand& o, const Inst& in, uint32_t l) {
-        float f = ftz(f32(lane_u(o, in, l)));
+        float f = denorm(f32(lane_u(o, in, l)));
         if (in.enc == Enc::VOP3) {
             if (o.abs) f = std::fabs(f);
             if (o.neg) f = -f;
@@ -162,6 +162,13 @@ public:
         case Op::S_CMP_GE_U32: w.scc = a() >= b(); return;
         case Op::S_CMP_LT_U32: w.scc = a() < b(); return;
         case Op::S_CMP_LE_U32: w.scc = a() <= b(); return;
+        case Op::S_SWAPPC_B64: {  // the fetch shader: its results, as the harness gives them (Env::fetched)
+            if (!vertex_) { problem("s_swappc outside a vertex program"); return; }
+            for (const auto& [vg, vals] : env_.fetched)
+                for (uint32_t l = 0; l < 64; ++l)
+                    if (w.exec() >> l & 1) w.v[vg][l] = vals[l];
+            return;
+        }
         default: problem(std::string("scalar ") + op_name(in.op));
         }
     }
@@ -184,7 +191,8 @@ public:
         if (in.opnum < 8) base = w.pair(in.sbase) & 0xFFFFFFFFFFFFull;
         else {
             base = (uint64_t(w.s[in.sbase]) | uint64_t(w.s[in.sbase + 1] & 0xFFFF) << 32);  // V# base
-            if (off >= w.s[in.sbase + 2]) {  // past the V#'s size: the hardware returns 0 (the harness cannot compare that)
+            const uint32_t stride = (w.s[in.sbase + 1] >> 16) & 0x3FFF;  // (num_records counts elements when there is a stride)
+            if (off >= (stride ? uint64_t(w.s[in.sbase + 2]) * stride : w.s[in.sbase + 2])) {  // past the V#'s size: the hardware returns 0 (the harness cannot compare that)
                 problem("constant read outside its buffer");
                 for (uint32_t i = 0; i < n; ++i)
                     if (in.dst.code + i < 104) w.s[in.dst.code + i] = 0;
@@ -198,14 +206,20 @@ public:
 
     // ---------------------------------------------------------------- vector ALU
     void write_v(uint32_t vgpr, uint32_t l, uint32_t x) { w.v[vgpr][l] = x; }
+    // A denormal flushed, as FLOAT_MODE says (or kept: Env::keep_denormals).
+    uint32_t cur_lane_ = 0;
+    float denorm(float f) {
+        if (env_.keep_denormals || std::fpclassify(f) != FP_SUBNORMAL) return f;
+        return std::copysign(0.0f, f);
+    }
     float out_mod(const Inst& in, float f) {
-        f = ftz(f);
+        f = denorm(f);
         if (in.enc != Enc::VOP3) return f;
         if (in.omod == 1) f *= 2.0f;
         else if (in.omod == 2) f *= 4.0f;
         else if (in.omod == 3) f *= 0.5f;
         if (in.clamp) f = std::isnan(f) ? 0.0f : std::clamp(f, 0.0f, 1.0f);
-        return ftz(f);
+        return denorm(f);
     }
     static float legacy_mul(float a, float b) { return (a == 0.0f || b == 0.0f) ? 0.0f : a * b; }
     static float ieee_min(float a, float b) { return std::isnan(a) ? b : std::isnan(b) ? a : (a < b ? a : b); }
@@ -470,8 +484,19 @@ public:
             } else {
                 for (int k = 0; k < 4; ++k) c[k] = (in.exp_en >> k & 1) ? f32(w.v[in.exp_src[k]][l]) : 0.0f;
             }
+            if (vertex_) {
+                if (t == 12) std::memcpy(out_.pos[l], c, sizeof c);
+                else if (t >= 32 && t < 64) std::memcpy(out_.param[t - 32][l], c, sizeof c);
+                continue;
+            }
             if (t < 8) std::memcpy(out_.mrt[t][l], c, sizeof c);
             else if (t == 8) out_.depth[l] = c[0];
+        }
+        if (vertex_) {
+            if (t == 12) out_.pos_written = true;
+            else if (t >= 32 && t < 64) out_.params_written |= 1u << (t - 32);
+            if (in.exp_done) out_.alive = exec, done_ = true, out_.vgprs_at_done.assign(&w.v[0][0], &w.v[0][0] + 256 * 64);
+            return;
         }
         if (t < 8) out_.mrt_written |= uint8_t(1u << t), out_.mrt_compressed[t] = in.exp_compr;
         if (in.exp_done) {
@@ -599,7 +624,13 @@ public:
             uint64_t addr = base + in.mem_offset + scalar(in.soffset, in);
             if (in.idxen) addr += uint64_t(w.v[va++][l]) * stride;
             if (in.offen) addr += w.v[va++][l];
-            for (uint32_t i = 0; i < n; ++i) w.v[in.vdata + i][l] = load(addr + 4 * i);
+            const uint64_t range = stride ? uint64_t(w.s[in.srsrc + 2]) * stride : w.s[in.srsrc + 2];
+            for (uint32_t i = 0; i < n; ++i) {
+                // past the V#'s range the hardware returns 0; a Vulkan buffer read there is only bounded
+                // (robustBufferAccess), so the lane's results are not compared
+                if (addr + 4 * i - base >= range) { w.v[in.vdata + i][l] = 0, out_.oob_lanes |= 1ull << l; continue; }
+                w.v[in.vdata + i][l] = load(addr + 4 * i);
+            }
         }
     }
 
@@ -642,7 +673,7 @@ public:
             k = next;
         }
     }
-    bool done_ = false;
+    bool done_ = false, vertex_ = false;
     uint64_t unmapped_ = 0, first_unmapped_ = 0;
 
 private:
@@ -676,6 +707,19 @@ Output run_pixel(const Program& p, const Env& env, uint32_t ps_input_addr, uint6
         std::snprintf(b, sizeof b, "reads unmapped memory (first at %#llx)", (unsigned long long)it.first_unmapped_);
         out.problems.push_back(std::getenv("D1_CHECK_VERBOSE") ? b : "reads unmapped memory");
     }
+    return out;
+}
+
+Output run_vertex(const Program& p, const Env& env) {
+    Output out;
+    Interp it(env, out);
+    it.vertex_ = true;
+    for (uint32_t i = 0; i < 16; ++i) it.w.s[i] = env.user_sgpr[i];
+    it.w.set_pair(126, ~0ull);
+    for (uint32_t l = 0; l < 64; ++l) it.w.v[0][l] = l, it.w.v[3][l] = 0;  // vertex index, instance index
+    it.run(p);
+    if (!it.done_) out.alive = 0;
+    if (it.unmapped_) out.problems.push_back("reads unmapped memory");
     return out;
 }
 

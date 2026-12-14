@@ -1,7 +1,11 @@
-// d1-shadertool check: every recompiled pixel shader against its original GCN program
+// d1-shadertool check: every recompiled shader against its original GCN program
 // (docs/native-shaders.md, "Checked against the original").
 //
-// For each program and several random inputs, the same constants, textures and interpolants go to
+// Vertex programs: 64 vertices (one GCN wave) with random attributes go to the interpreter, whose fetch
+// shader call yields them, and to the recompiled shader as Vulkan vertex inputs; a geometry shader writes
+// each vertex's position and parameters to a buffer. Every vertex's outputs must agree.
+//
+// For each pixel program and several random inputs, the same constants, textures and interpolants go to
 //  - the GCN interpreter (gcn_interp.h), through the descriptors the engine's shader object says it
 //    reads (usage slots: T#, S#, V#, tables, extended user data), built in simulated memory;
 //  - the recompiled shader on the Vulkan device, bound as the renderer binds it (constant buffers as
@@ -50,17 +54,19 @@ std::vector<uint8_t> slurp(const std::string& path) {
     return d;
 }
 
-bool desc_of(const std::vector<uint8_t>& obj, ShaderDesc& d) {
-    const size_t regs = 0x30;
-    if (obj.size() < 8 + regs + 4) return false;
+// the engine's shader object (as d1_shadertool.cpp's desc_from_object reads it)
+bool desc_of(const std::vector<uint8_t>& obj, bool vs, ShaderDesc& d) {
+    const size_t g = vs ? 0x14 : 0;
+    const size_t regs = vs ? 0x1C : 0x30;
+    if (obj.size() < g + 8 + regs + 4) return false;
     auto u32 = [&](size_t off) { uint32_t v; std::memcpy(&v, obj.data() + off, 4); return v; };
-    d.stage = Stage::Pixel;
-    const uint32_t nslots = u32(0) >> 24;
-    if (obj.size() < 8 + regs + 4 + 4 * nslots) return false;
-    d.user_sgprs = (u32(8 + 12) >> 1) & 0x1F;
-    d.ps_input_addr = u32(8 + 0x1C);
+    d.stage = vs ? Stage::Vertex : Stage::Pixel;
+    const uint32_t nslots = u32(g) >> 24;
+    if (obj.size() < g + 8 + regs + 4 + 4 * nslots) return false;
+    d.user_sgprs = (u32(g + 8 + 12) >> 1) & 0x1F;
+    if (!vs) d.ps_input_addr = u32(g + 8 + 0x1C);
     for (uint32_t k = 0; k < nslots; ++k) {
-        const uint8_t* b = obj.data() + 8 + regs + 4 + 4 * k;
+        const uint8_t* b = obj.data() + g + 8 + regs + 4 + 4 * k;
         d.slots.push_back({b[0], b[1], b[2], b[3]});
     }
     return true;
@@ -93,7 +99,14 @@ struct Gpu {
     VkFence fence = VK_NULL_HANDLE;
     VkSampler sampler = VK_NULL_HANDLE;
     struct Buf { VkBuffer b = VK_NULL_HANDLE; VkDeviceMemory m = VK_NULL_HANDLE; void* map = nullptr; };
-    Buf ring, staging;
+    Buf ring, staging, verts, capture;
+    // vertex programs: the capture buffer (set 2), written by the geometry shader
+    VkDescriptorSetLayout capl = VK_NULL_HANDLE;
+    VkPipelineLayout vlayout = VK_NULL_HANDLE;
+    VkDescriptorPool cpool2 = VK_NULL_HANDLE;
+    VkDescriptorSet capset = VK_NULL_HANDLE;
+    bool vertex_capture = false;
+    static constexpr uint32_t kVerts = 64, kVec4PerVert = 33, kMaxAttribs = 16;
     VkImage tex[16] = {}, att[8] = {};
     VkImageView tex_view[16] = {}, att_view[8] = {};
     VkDeviceMemory tex_mem[16] = {}, att_mem[8] = {};
@@ -189,6 +202,33 @@ struct Gpu {
         wr[0].dstSet = set, wr[0].dstBinding = 0, wr[0].descriptorCount = 16, wr[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, wr[0].pImageInfo = ii.data();
         wr[1].dstSet = set, wr[1].dstBinding = kBindlessSamplerBinding, wr[1].descriptorCount = 16, wr[1].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER, wr[1].pImageInfo = si2.data();
         vkUpdateDescriptorSets(ctx.device, 2, wr, 0, nullptr);
+        // vertex programs: needs geometry shaders that store
+        VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        vkGetPhysicalDeviceFeatures2(ctx.gpu, &f2);
+        vertex_capture = f2.features.geometryShader && f2.features.vertexPipelineStoresAndAtomics;
+        if (vertex_capture) {
+            verts = buffer(kMaxAttribs * kVerts * 16, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+            capture = buffer(kVerts * kVec4PerVert * 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+            VkDescriptorSetLayoutBinding cb1{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_GEOMETRY_BIT, nullptr};
+            VkDescriptorSetLayoutCreateInfo cl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+            cl.bindingCount = 1, cl.pBindings = &cb1;
+            vkCreateDescriptorSetLayout(ctx.device, &cl, nullptr, &capl);
+            const VkDescriptorSetLayout vsets[3] = {dsl, cbl, capl};
+            VkPipelineLayoutCreateInfo vli = pli;
+            vli.setLayoutCount = 3, vli.pSetLayouts = vsets;
+            vkCreatePipelineLayout(ctx.device, &vli, nullptr, &vlayout);
+            const VkDescriptorPoolSize cps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1};
+            VkDescriptorPoolCreateInfo cpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+            cpi.maxSets = 1, cpi.poolSizeCount = 1, cpi.pPoolSizes = &cps;
+            vkCreateDescriptorPool(ctx.device, &cpi, nullptr, &cpool2);
+            VkDescriptorSetAllocateInfo cai2{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+            cai2.descriptorPool = cpool2, cai2.descriptorSetCount = 1, cai2.pSetLayouts = &capl;
+            vkAllocateDescriptorSets(ctx.device, &cai2, &capset);
+            VkDescriptorBufferInfo cbi{capture.b, 0, VK_WHOLE_SIZE};
+            VkWriteDescriptorSet cw{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            cw.dstSet = capset, cw.dstBinding = 0, cw.descriptorCount = 1, cw.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, cw.pBufferInfo = &cbi;
+            vkUpdateDescriptorSets(ctx.device, 1, &cw, 0, nullptr);
+        }
         return true;
     }
     void barrier(VkImage img, VkImageLayout from, VkImageLayout to) {
@@ -241,6 +281,57 @@ std::vector<uint32_t> harness_vs(uint32_t locations, const Linear* attr) {
     return m.binary();
 }
 
+// A geometry shader taking points: writes each vertex's position and parameter outputs (the locations in
+// `params`) to the capture buffer, at vertex (primitive) index * 33 vec4s: position, then parameter L at 1 + L.
+std::vector<uint32_t> capture_gs(uint32_t params) {
+    using namespace d1::spv;
+    Module m;
+    m.capability(CapShader);
+    m.capability(Capability(2));  // Geometry
+    const Id tvoid = m.t_void(), tf = m.t_f32(), ti = m.t_i32(), tu = m.t_u32(), tv4 = m.t_vec(tf, 4);
+    const Id arr1 = m.t_array(tv4, 1);
+    const Id p_in = m.t_ptr(SCInput, arr1), p_in_v = m.t_ptr(SCInput, tv4);
+    std::vector<Id> iface;
+    std::vector<std::pair<uint32_t, Id>> ins;  // (slot in the record, variable)
+    const Id pos = m.variable(p_in, SCInput);
+    m.decorate(pos, DecBuiltIn, {BuiltInPosition});
+    ins.push_back({0, pos});
+    for (uint32_t l = 0; l < 32; ++l)
+        if (params >> l & 1) {
+            const Id v = m.variable(p_in, SCInput);
+            m.decorate(v, DecLocation, {l});
+            ins.push_back({1 + l, v});
+        }
+    const Id prim = m.variable(m.t_ptr(SCInput, ti), SCInput);
+    m.decorate(prim, DecBuiltIn, {7});  // PrimitiveId
+    const Id rarr = m.t_runtime_array(tv4);
+    m.decorate(rarr, DecArrayStride, {16});
+    const Id blk = m.t_struct({rarr});
+    m.decorate(blk, DecBlock);
+    m.member_decorate(blk, 0, DecOffset, {0});
+    const Id buf = m.variable(m.t_ptr(SCStorageBuffer, blk), SCStorageBuffer);
+    m.decorate(buf, DecDescriptorSet, {2u});
+    m.decorate(buf, DecBinding, {0u});
+    for (auto& [k, v] : ins) iface.push_back(v);
+    iface.push_back(prim), iface.push_back(buf);
+    const Id fn = m.begin_function(tvoid, m.t_func(tvoid));
+    const Id base = m.op_r(OpIMul, tu, {m.op_r(OpBitcast, tu, {m.op_r(OpLoad, ti, {prim})}), m.c_u32(Gpu::kVec4PerVert)});
+    const Id p_buf_v = m.t_ptr(SCStorageBuffer, tv4);
+    for (auto& [k, v] : ins) {
+        const Id val = m.op_r(OpLoad, tv4, {m.op_r(OpAccessChain, p_in_v, {v, m.c_u32(0)})});
+        const Id at = m.op_r(OpAccessChain, p_buf_v, {buf, m.c_u32(0), m.op_r(OpIAdd, tu, {base, m.c_u32(k)})});
+        m.op(OpStore, {at, val});
+    }
+    m.op(OpReturn, {});
+    m.end_function();
+    m.entry_point(ExecutionModel(3), fn, "main", iface);  // Geometry
+    m.execution_mode(fn, ExecutionMode(19));               // InputPoints
+    m.execution_mode(fn, ExecutionMode(27));               // OutputPoints
+    m.execution_mode(fn, ExecutionMode(26), {1});          // OutputVertices
+    m.execution_mode(fn, ExecutionMode(0), {1});           // Invocations
+    return m.binary();
+}
+
 struct Verdict { bool ran = false, ok = true; uint32_t bad_pixels = 0, sensitive = 0, compared = 0; std::string why; };
 
 class Checker {
@@ -280,7 +371,7 @@ public:
         };
         auto vsharp = [&](uint32_t api, uint32_t* o) {
             const uint64_t a = cb_addr[api & 15];
-            o[0] = uint32_t(a), o[1] = uint32_t(a >> 32) & 0xFFFF, o[2] = kCbDwords * 4, o[3] = 0;
+            o[0] = uint32_t(a), o[1] = (uint32_t(a >> 32) & 0xFFFF) | 16u << 16, o[2] = kCbDwords / 4, o[3] = 0;  // (stride 16 and num_records in elements, as the engine's constant buffers)
         };
         uint32_t ud[80] = {};
         int ext_reg = -1;
@@ -294,6 +385,7 @@ public:
             case kUsageImmSampler: break;  // (an S# of zeros: the harness's filtering)
             case kUsageImmConstBuffer: vsharp(s.api_slot, at); break;
             case kUsagePtrExtendedUserData: ext_reg = s.start_reg; break;
+            case kUsageSubPtrFetchShader: case kUsagePtrVertexBufferTable: break;  // (the fetch is the harness's)
             case kUsagePtrResourceTable: case kUsagePtrSamplerTable: case kUsagePtrConstBufferTable: {
                 std::vector<uint32_t> tab(16 * 8);
                 for (uint32_t i = 0; i < 16; ++i) {
@@ -312,6 +404,7 @@ public:
             ud[ext_reg] = uint32_t(a), ud[ext_reg + 1] = uint32_t(a >> 32);
         }
         std::memcpy(env.user_sgpr, ud, 64);
+        if (d.stage == Stage::Vertex) return check_vertex(prog, r, rng, in, env);
         uint32_t wave = 0;
         env.attribute = [&](uint32_t l, uint32_t attr, uint32_t chan) {
             uint32_t x, y;
@@ -320,7 +413,7 @@ public:
             return a.a[chan] + a.bx[chan] * (float(x) + 0.5f) + a.by[chan] * (float(y) + 0.5f);
         };
         env.flat = [&](uint32_t, uint32_t attr, uint32_t chan) { return in.attr[attr & 31].a[chan]; };
-        interp::Output ref[4], up[4], down[4];
+        interp::Output ref[4], up[4], down[4], keep[4];
         for (wave = 0; wave < 4; ++wave) {
             for (uint32_t l = 0; l < 64; ++l) {
                 uint32_t x, y;
@@ -335,6 +428,9 @@ public:
             up[wave] = interp::run_pixel(prog, env, d.ps_input_addr, ~0ull);
             env.ulp_nudge = -1;
             down[wave] = interp::run_pixel(prog, env, d.ps_input_addr, ~0ull);
+            env.ulp_nudge = 0, env.keep_denormals = true;
+            keep[wave] = interp::run_pixel(prog, env, d.ps_input_addr, ~0ull);
+            env.keep_denormals = false;
         }
         // ---- the recompiled shader on the device
         auto* ring = static_cast<uint32_t*>(g.ring.map);
@@ -436,11 +532,12 @@ public:
                 lane_pixel(wv, l, x, y);
                 const bool alive = ref[wv].alive >> l & 1;
                 // a pixel whose result moves with the transcendentals' last bit is not compared
-                bool sensitive = (up[wv].alive >> l & 1) != alive || (down[wv].alive >> l & 1) != alive;
+                bool sensitive = (up[wv].alive >> l & 1) != alive || (down[wv].alive >> l & 1) != alive || (keep[wv].alive >> l & 1) != alive;
                 for (uint32_t a = 0; a < 8 && !sensitive; ++a)
                     for (int c = 0; c < 4 && alive && (r.color_outputs >> a & 1); ++c)
                         if (!close(ref[wv].mrt[a][l][c], up[wv].mrt[a][l][c], ref[wv].mrt_compressed[a]) ||
-                            !close(ref[wv].mrt[a][l][c], down[wv].mrt[a][l][c], ref[wv].mrt_compressed[a]))
+                            !close(ref[wv].mrt[a][l][c], down[wv].mrt[a][l][c], ref[wv].mrt_compressed[a]) ||
+                            !close(ref[wv].mrt[a][l][c], keep[wv].mrt[a][l][c], ref[wv].mrt_compressed[a]))
                             sensitive = true;
                 if (sensitive) { ++v.sensitive; continue; }
                 ++v.compared;
@@ -468,6 +565,198 @@ public:
     }
 
 private:
+    Verdict check_vertex(const Program& prog, const Result& r, std::mt19937& rng, const Inputs& in, interp::Env& env) {
+        Verdict v;
+        if (!g.vertex_capture) { v.why = "device without geometry-shader stores"; return v; }
+        if (r.attribs.size() > Gpu::kMaxAttribs) { v.why = "more than 16 vertex attributes"; return v; }
+        // attributes: dyadic floats, small integers for integer inputs (as the recompiler types them)
+        std::uniform_int_distribution<int> steps(-64, 64), small(0, 255);
+        auto* vb = static_cast<uint32_t*>(g.verts.map);
+        std::vector<uint8_t> kind(r.attribs.size());  // 0 float, 1 uint, 2 sint
+        std::uniform_int_distribution<int> coin(0, 1);
+        for (size_t i = 0; i < r.attribs.size(); ++i) {
+            const VertexAttrib& a = r.attribs[i];
+            kind[i] = a.nfmt == 5 ? 2 : a.nfmt == 4 ? 1 : 0;
+            // an attribute whose format the V# gives at draw time (MUBUF) is declared float here (the stored
+            // program does not say); programs that use it as integers (bone indices) get small integers' bits
+            // on half the sets of inputs
+            const bool int_bits = kind[i] || (a.dfmt == 0xFF && coin(rng));
+            for (uint32_t vx = 0; vx < Gpu::kVerts; ++vx)
+                for (uint32_t c = 0; c < 4; ++c)
+                    vb[(i * Gpu::kVerts + vx) * 4 + c] = int_bits ? uint32_t(small(rng)) : std::bit_cast<uint32_t>(float(steps(rng)) / 16.0f);
+            for (uint32_t c = 0; c < a.components; ++c) {
+                std::array<uint32_t, 64> vals{};
+                for (uint32_t vx = 0; vx < 64; ++vx) vals[vx] = vb[(i * Gpu::kVerts + vx) * 4 + c];
+                env.fetched.push_back({uint32_t(a.vgpr) + c, vals});
+            }
+        }
+        env.ulp_nudge = 0;
+        const interp::Output ref = interp::run_vertex(prog, env);
+        if (!ref.problems.empty()) { v.why = "interpreter: " + ref.problems[0]; return v; }
+        if (!ref.pos_written) { v.why = "no position export"; return v; }
+        env.ulp_nudge = 1;
+        const interp::Output up = interp::run_vertex(prog, env);
+        env.ulp_nudge = -1;
+        const interp::Output down = interp::run_vertex(prog, env);
+        env.ulp_nudge = 0, env.keep_denormals = true;
+        const interp::Output keep = interp::run_vertex(prog, env);
+        env.keep_denormals = false;
+        // ---- the device
+        auto* ring = static_cast<uint32_t*>(g.ring.map);
+        for (uint32_t c = 0; c < 16; ++c) std::memcpy(ring + c * kCbDwords, in.cb[c].data(), kCbDwords * 4);
+        auto* stg = static_cast<float*>(g.staging.map);
+        for (uint32_t t = 0; t < 16; ++t) std::memcpy(stg + t * Gpu::kTex * Gpu::kTex * 4, in.tex[t].rgba.data(), Gpu::kTex * Gpu::kTex * 16);
+        float* cap = static_cast<float*>(g.capture.map);
+        for (uint32_t i = 0; i < Gpu::kVerts * Gpu::kVec4PerVert * 4; ++i) cap[i] = kSentinel;
+        VkPipeline pipe = pipeline_vertex(r, kind);
+        if (!pipe) { v.why = "pipeline not created"; return v; }
+        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        vkResetCommandBuffer(g.cb, 0);
+        vkBeginCommandBuffer(g.cb, &bi);
+        for (uint32_t t = 0; t < 16; ++t) {
+            g.barrier(g.tex[t], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            VkBufferImageCopy c{};
+            c.bufferOffset = VkDeviceSize(t) * Gpu::kTex * Gpu::kTex * 16;
+            c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, c.imageExtent = {Gpu::kTex, Gpu::kTex, 1};
+            vkCmdCopyBufferToImage(g.cb, g.staging.b, g.tex[t], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+            g.barrier(g.tex[t], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
+        VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        ri.renderArea = {{0, 0}, {1, 1}}, ri.layerCount = 1;
+        vkCmdBeginRendering(g.cb, &ri);
+        vkCmdBindPipeline(g.cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        vkCmdBindDescriptorSets(g.cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g.vlayout, 0, 1, &g.set, 0, nullptr);
+        vkCmdBindDescriptorSets(g.cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g.vlayout, 2, 1, &g.capset, 0, nullptr);
+        uint32_t pc[32] = {};  // the vertex stage's slots (0..15): view and sampler = API slot
+        for (uint32_t c = 0; c < 16; ++c) pc[c] = c | c << 16;
+        vkCmdPushConstants(g.cb, g.vlayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, kSlotWordsBytes, pc);
+        VkDescriptorBufferInfo cbd[16];
+        VkWriteDescriptorSet cbw[16];
+        uint32_t ncb = 0;
+        for (uint32_t c = 0; c < 16; ++c) {  // the vertex stage's constant buffers: bindings 0 + slot
+            if (!(r.cb_mask >> c & 1)) continue;
+            cbd[ncb] = {g.ring.b, VkDeviceSize(c) * kCbDwords * 4, kConstBufferBytes};
+            cbw[ncb] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            cbw[ncb].dstBinding = c, cbw[ncb].descriptorCount = 1, cbw[ncb].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            cbw[ncb].pBufferInfo = &cbd[ncb];
+            ++ncb;
+        }
+        if (ncb) vkCmdPushDescriptorSet(g.cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g.vlayout, kConstBufferSet, ncb, cbw);
+        for (size_t i = 0; i < r.attribs.size(); ++i) {
+            const VkDeviceSize off = VkDeviceSize(i) * Gpu::kVerts * 16;
+            vkCmdBindVertexBuffers(g.cb, uint32_t(i), 1, &g.verts.b, &off);
+        }
+        vkCmdDraw(g.cb, Gpu::kVerts, 1, 0, 0);
+        vkCmdEndRendering(g.cb);
+        vkEndCommandBuffer(g.cb);
+        VkCommandBufferSubmitInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+        cbi.commandBuffer = g.cb;
+        VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+        si.commandBufferInfoCount = 1, si.pCommandBufferInfos = &cbi;
+        vkResetFences(g.ctx.device, 1, &g.fence);
+        vkQueueSubmit2(g.ctx.queue, 1, &si, g.fence);
+        if (vkWaitForFences(g.ctx.device, 1, &g.fence, VK_TRUE, 20'000'000'000ull) != VK_SUCCESS) {
+            std::printf("FATAL: GPU timeout\n");
+            std::fflush(stdout);
+            std::_Exit(3);
+        }
+        vkDestroyPipeline(g.ctx.device, pipe, nullptr);
+        // ---- compare: the position, and every parameter the program exports
+        v.ran = true;
+        if (ref.params_written != r.param_exports) {
+            v.ok = false, v.why = "parameter exports differ from the interpreter's";
+            return v;
+        }
+        auto close = [](float e, float o) {
+            if (std::isnan(e) && std::isnan(o)) return true;
+            return std::fabs(e - o) <= 2e-5f * std::max(1.0f, std::fabs(e));
+        };
+        if (std::getenv("D1_CHECK_DUMP")) {  // (debugging: one vertex's outputs, D1_CHECK_VERTEX, default 0)
+            const uint32_t x = std::getenv("D1_CHECK_VERTEX") ? uint32_t(std::atoi(std::getenv("D1_CHECK_VERTEX"))) & 63 : 0;
+            const float* gx = cap + x * Gpu::kVec4PerVert * 4;
+            for (uint32_t k = 0; k < 33; ++k)
+                if (k == 0 || (r.param_exports >> (k - 1) & 1))
+                    std::printf("vertex %u %s%u: interpreter %.9g %.9g %.9g %.9g, device %.9g %.9g %.9g %.9g\n", x, k ? "param" : "pos", k ? k - 1 : 0,
+                                k ? ref.param[k - 1][x][0] : ref.pos[x][0], k ? ref.param[k - 1][x][1] : ref.pos[x][1],
+                                k ? ref.param[k - 1][x][2] : ref.pos[x][2], k ? ref.param[k - 1][x][3] : ref.pos[x][3],
+                                gx[k * 4], gx[k * 4 + 1], gx[k * 4 + 2], gx[k * 4 + 3]);
+        }
+        if (const char* dv = std::getenv("D1_CHECK_DUMP"); dv && *dv != '1')
+            for (const char* p = dv; *p;) {
+                const int reg = std::atoi(p);
+                std::printf("vertex 0 v%d at the end: %g (%#x)\n", reg, std::bit_cast<float>(ref.vgprs_at_done[reg * 64]), ref.vgprs_at_done[reg * 64]);  // (interpreter)
+                while (*p && *p != ',') ++p;
+                if (*p) ++p;
+            }
+        for (uint32_t l = 0; l < 64; ++l) {
+            const float* gv = cap + l * Gpu::kVec4PerVert * 4;
+            auto want = [&](const interp::Output& o, uint32_t k, int c) { return k == 0 ? o.pos[l][c] : o.param[k - 1][l][c]; };
+            if (ref.oob_lanes >> l & 1) { ++v.sensitive; continue; }
+            bool bad = false;
+            uint32_t compared = 0;
+            for (uint32_t k = 0; k < 33; ++k) {
+                if (k > 0 && !(r.param_exports >> (k - 1) & 1)) continue;
+                for (int c = 0; c < 4; ++c) {
+                    const float e = want(ref, k, c);
+                    // an output that moves with the transcendentals' last bit is not compared
+                    if (!close(e, want(up, k, c)) || !close(e, want(down, k, c)) || !close(e, want(keep, k, c))) continue;
+                    ++compared;
+                    if (!close(e, gv[k * 4 + c]) && !bad) {
+                        bad = true;
+                        if (v.why.empty()) {
+                            char b[160];
+                            std::snprintf(b, sizeof b, "vertex %u %s%u.%c: expected %g, got %g", l, k ? "param" : "position", k ? k - 1 : 0,
+                                          "xyzw"[c], e, gv[k * 4 + c]);
+                            v.why = b;
+                        }
+                    }
+                }
+            }
+            if (bad) ++v.bad_pixels, v.ok = false;
+            else if (!compared) ++v.sensitive;
+            else ++v.compared;
+        }
+        return v;
+    }
+    VkPipeline pipeline_vertex(const Result& r, const std::vector<uint8_t>& kind) {
+        const std::vector<uint32_t> gs = capture_gs(r.param_exports);
+        VkShaderModule mods[2] = {};
+        VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        mi.codeSize = r.spirv.size() * 4, mi.pCode = r.spirv.data();
+        if (vkCreateShaderModule(g.ctx.device, &mi, nullptr, &mods[0]) != VK_SUCCESS) return VK_NULL_HANDLE;
+        mi.codeSize = gs.size() * 4, mi.pCode = gs.data();
+        if (vkCreateShaderModule(g.ctx.device, &mi, nullptr, &mods[1]) != VK_SUCCESS) return VK_NULL_HANDLE;
+        VkPipelineShaderStageCreateInfo st[2]{{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}, {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
+        st[0].stage = VK_SHADER_STAGE_VERTEX_BIT, st[0].module = mods[0], st[0].pName = "main";
+        st[1].stage = VK_SHADER_STAGE_GEOMETRY_BIT, st[1].module = mods[1], st[1].pName = "main";
+        std::vector<VkVertexInputBindingDescription> vbd;
+        std::vector<VkVertexInputAttributeDescription> vad;
+        for (size_t i = 0; i < r.attribs.size(); ++i) {
+            vbd.push_back({uint32_t(i), 16, VK_VERTEX_INPUT_RATE_VERTEX});
+            const VkFormat f = kind[i] == 2 ? VK_FORMAT_R32G32B32A32_SINT : kind[i] == 1 ? VK_FORMAT_R32G32B32A32_UINT : VK_FORMAT_R32G32B32A32_SFLOAT;
+            vad.push_back({r.attribs[i].location, uint32_t(i), f, 0});
+        }
+        VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        vi.vertexBindingDescriptionCount = uint32_t(vbd.size()), vi.pVertexBindingDescriptions = vbd.data();
+        vi.vertexAttributeDescriptionCount = uint32_t(vad.size()), vi.pVertexAttributeDescriptions = vad.data();
+        VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+        ia.topology = VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
+        VkViewport vp{0, 0, 1, 1, 0, 1};
+        VkRect2D sc{{0, 0}, {1, 1}};
+        VkPipelineViewportStateCreateInfo vps{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+        vps.viewportCount = 1, vps.pViewports = &vp, vps.scissorCount = 1, vps.pScissors = &sc;
+        VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+        rs.rasterizerDiscardEnable = VK_TRUE, rs.polygonMode = VK_POLYGON_MODE_FILL, rs.lineWidth = 1.0f;
+        VkPipelineRenderingCreateInfo rci{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+        VkGraphicsPipelineCreateInfo gi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &rci};
+        gi.stageCount = 2, gi.pStages = st, gi.pVertexInputState = &vi, gi.pInputAssemblyState = &ia;
+        gi.pViewportState = &vps, gi.pRasterizationState = &rs, gi.layout = g.vlayout;
+        VkPipeline p = VK_NULL_HANDLE;
+        vkCreateGraphicsPipelines(g.ctx.device, VK_NULL_HANDLE, 1, &gi, nullptr, &p);
+        vkDestroyShaderModule(g.ctx.device, mods[0], nullptr);
+        vkDestroyShaderModule(g.ctx.device, mods[1], nullptr);
+        return p;
+    }
     VkPipeline pipeline(const Result& r, const Inputs& in, bool front) {
         const std::vector<uint32_t> vs = harness_vs(r.ps_inputs | r.ps_flat_inputs, in.attr);
         VkShaderModule mods[2] = {};
@@ -538,12 +827,15 @@ int shader_check(const char* dir, const char* which, int seeds) {
     std::vector<std::string> names;
     for (const auto& e : std::filesystem::directory_iterator(dir)) {
         const std::string n = e.path().filename().string();
-        if (n.rfind("k8_", 0) == 0 && n.size() > 5 && n.substr(n.size() - 5) == ".code") names.push_back(n.substr(0, n.size() - 5));
+        const bool px = n.rfind("k8_", 0) == 0, vx = n.rfind("k9_", 0) == 0;
+        const std::string w = which;
+        const bool want = (px && w != "vertex") || (vx && (w == "vertex" || w == "all" || w == "branchy"));
+        if (want && n.size() > 5 && n.substr(n.size() - 5) == ".code") names.push_back(n.substr(0, n.size() - 5));
     }
     std::sort(names.begin(), names.end());
     const char* only = std::getenv("D1_CHECK_ONLY");
     const size_t limit = std::getenv("D1_CHECK_LIMIT") ? size_t(std::atoi(std::getenv("D1_CHECK_LIMIT"))) : SIZE_MAX;
-    uint64_t checked = 0, passed = 0, failed = 0, skipped = 0, sens_pixels = 0, cmp_pixels = 0;
+    uint64_t checked = 0, passed = 0, failed = 0, skipped = 0, sens_pixels = 0, cmp_pixels = 0, vs_checked = 0, vs_passed = 0;
     std::map<std::string, uint64_t> skip_why;
     const auto t0 = std::chrono::steady_clock::now();
     for (const std::string& n : names) {
@@ -552,14 +844,21 @@ int shader_check(const char* dir, const char* which, int seeds) {
         const auto code = slurp(std::string(dir) + "/" + n + ".code");
         const auto hdr = slurp(std::string(dir) + "/" + n + ".hdr");
         ShaderDesc d;
-        if (!desc_of(hdr, d)) continue;
+        const bool vs = n[1] == '9';
+        if (!desc_of(hdr, vs, d)) continue;
         d.id = 1;  // (D1_NG_PROBE=1:...)
+        uint32_t prog_size = uint32_t(code.size());
+        if (vs) {  // the fetch shader is stored after the program
+            uint32_t fetch_off = 0;
+            std::memcpy(&fetch_off, hdr.data() + 4, 4);
+            if (fetch_off < code.size()) d.fetch = code.data() + fetch_off, d.fetch_size = uint32_t(code.size() - fetch_off), prog_size = fetch_off;
+        }
         d.code = code.data(), d.code_size = uint32_t(code.size());
         const Result r = recompile(d);
         if (std::string(which) == "branchy" && !r.uses_branches) continue;
         if (!r.problems.empty()) { ++skipped, ++skip_why["recompiler: " + r.problems[0]]; continue; }
-        if (!r.color_outputs) { ++skipped, ++skip_why["no colour output"]; continue; }
-        const Program prog = decode(code.data(), uint32_t(code.size()));
+        if (!vs && !r.color_outputs) { ++skipped, ++skip_why["no colour output"]; continue; }
+        const Program prog = decode(code.data(), prog_size);
         std::mt19937 rng(uint32_t(std::hash<std::string>{}(n)));
         bool ok = true, ran = false;
         std::string why;
@@ -569,12 +868,16 @@ int shader_check(const char* dir, const char* which, int seeds) {
             if (!v.ran) { why = v.why; break; }
             ran = true;
             compared += v.compared, sens_pixels += v.sensitive, cmp_pixels += v.compared;
-            if (!v.ok) { ok = false, why = v.why + " (" + std::to_string(v.bad_pixels) + " pixels, inputs " + std::to_string(s) + ")"; break; }
+            if (!v.ok) { ok = false, why = v.why + " (" + std::to_string(v.bad_pixels) + (vs ? " vertices" : " pixels") + ", inputs " + std::to_string(s) + ")"; break; }
         }
         if (!ran) { ++skipped, ++skip_why[why]; if (std::getenv("D1_CHECK_VERBOSE")) std::printf("not checked %s: %s\n", n.c_str(), why.c_str()); continue; }
-        if (!compared && ok) { ++skipped, ++skip_why["every pixel depends on transcendental precision"]; continue; }
-        ++checked;
-        if (ok) ++passed;
+        if (!compared && ok) {
+            ++skipped, ++skip_why[vs ? "every vertex depends on transcendental precision" : "every pixel depends on transcendental precision"];
+            if (std::getenv("D1_CHECK_VERBOSE")) std::printf("not checked %s: every output depends on precision\n", n.c_str());
+            continue;
+        }
+        ++checked, vs_checked += vs;
+        if (ok) ++passed, vs_passed += vs;
         else {
             ++failed;
             std::printf("MISMATCH %s: %s\n", n.c_str(), why.c_str());
@@ -587,7 +890,8 @@ int shader_check(const char* dir, const char* which, int seeds) {
     }
     std::printf("%llu programs checked with %d sets of inputs each: %llu match, %llu differ; %llu not checked\n",
                 (unsigned long long)checked, seeds, (unsigned long long)passed, (unsigned long long)failed, (unsigned long long)skipped);
-    std::printf("pixels compared: %llu; not compared (depend on transcendental precision): %llu\n",
+    std::printf("of them vertex programs: %llu checked, %llu match\n", (unsigned long long)vs_checked, (unsigned long long)vs_passed);
+    std::printf("pixels and vertices compared: %llu; not compared (depend on transcendental precision): %llu\n",
                 (unsigned long long)cmp_pixels, (unsigned long long)sens_pixels);
     for (auto& [w, c] : skip_why) std::printf("%8llu  not checked: %s\n", (unsigned long long)c, w.c_str());
     return failed ? 1 : 0;

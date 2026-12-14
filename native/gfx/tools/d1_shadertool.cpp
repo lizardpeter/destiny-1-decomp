@@ -9,7 +9,7 @@
 //                                       (k8_* / k9_*: the engine's shader object .hdr and its program .code),
 //                                       report what was not recompiled exactly and the shape of the result;
 //                                       with D1_VK_VALIDATION=1 every module also passes the validation layer
-//   d1-shadertool check <dir> [branchy|all] [n] every recompiled pixel shader against its GCN program (gcn_interp.h)
+//   d1-shadertool check <dir> [pixel|vertex|all|branchy] [n] every recompiled shader against its GCN program (gcn_interp.h)
 //                                       on n sets of random inputs (shader_check.cpp); D1_CHECK_ONLY=<name>
 //   d1-shadertool translate <obj>...    translate dumped shader objects (vs_*.obj / ps_*.obj with
 //                                       their .code / .fetch next to them) to <obj>.spv and

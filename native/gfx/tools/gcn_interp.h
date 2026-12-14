@@ -7,6 +7,7 @@
 // interpolated value, as the rasteriser hands it to a Vulkan fragment shader) and texture filtering
 // (nearest, one mip level, wrapped coordinates, the same sampler state the harness gives Vulkan).
 #pragma once
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -48,6 +49,13 @@ struct Env {
     // An output that changes when they move depends on their precision, not on the program's structure
     // (a hash like fract(x * 251) of a log2).
     int ulp_nudge = 0;
+    // fp32 denormals kept instead of flushed (FLOAT_MODE flushes them; Vulkan leaves it to the device unless
+    // a shader asks, and not every device can): a result that changes is not compared
+    bool keep_denormals = false;
+    // vertex: what the fetch shader call (s_swappc) leaves in the VGPRs, per lane: the attributes, as the
+    // harness hands them to Vulkan's vertex input (the fetch shader's loads are the harness's, as
+    // interpolation is for a pixel program)
+    std::vector<std::pair<uint32_t, std::array<uint32_t, 64>>> fetched;
 };
 
 struct Output {
@@ -59,10 +67,19 @@ struct Output {
     std::vector<std::string> problems;
     uint64_t steps = 0;
     std::vector<uint32_t> vgprs_at_done;  // every VGPR at the done export ([vgpr * 64 + lane]; debugging)
+    // vertex: the position (POS0) and parameter exports
+    float pos[64][4] = {};
+    float param[32][64][4] = {};
+    uint32_t params_written = 0;
+    uint64_t oob_lanes = 0;  // lanes that read a buffer past its range (0 here; only bounded on Vulkan)
+    bool pos_written = false;
 };
 
 // Run a pixel program for one wave. live: the lanes covered (the rest are helper lanes, as in a 2x2 quad
 // at a primitive's edge); ps_input_addr: SPI_PS_INPUT_ADDR.
 Output run_pixel(const Program& p, const Env& env, uint32_t ps_input_addr, uint64_t live);
+
+// Run a vertex program for one wave of 64 vertices: lane l is vertex l (v0), instance 0 (v3).
+Output run_vertex(const Program& p, const Env& env);
 
 }  // namespace d1::gcn::interp

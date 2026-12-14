@@ -79,24 +79,39 @@ the export.
 
 ## Checked against the original
 
-`d1-shadertool check <corpus> [branchy|all] [n]` compares every pixel program with its recompiled shader
-(`native/gfx/tools/shader_check.cpp`):
+`d1-shadertool check <corpus> [pixel|vertex|all|branchy] [n]` compares every program with its recompiled
+shader (`native/gfx/tools/shader_check.cpp`). The tool also builds for Windows (one self-contained exe), so
+the same check runs on any GPU:
 
 - **The original** runs in a GCN interpreter (`native/gfx/tools/gcn_interp.cpp`), written from AMD's Sea
   Islands ISA and sharing no code with the recompiler's lowering: 64 lanes, one program counter, real
   EXEC/VCC masks, compares writing 0 for inactive lanes. Its descriptors are built in simulated memory
   as the shader object's usage slots place them (T#, S#, V#, resource tables, extended user data) and
   decoded by the interpreter.
-- **The recompiled shader** runs on the Vulkan device, bound as the renderer binds it (ring tables,
-  bindless arrays, push constants), drawing a 16 x 16 target: four 8 x 8 waves.
+- **The recompiled shader** runs on the Vulkan device, bound as the renderer binds it (constant buffers
+  as pushed uniform buffers, bindless arrays, push constants), drawing a 16 x 16 target: four 8 x 8
+  waves.
+- **Vertex programs**: one wave of 64 vertices. Each attribute the fetch shader loads gets random values
+  (dyadic floats, small integers for integer formats): the interpreter's fetch call (`s_swappc`) puts them
+  in the VGPRs the fetch shader would, and the device reads them as Vulkan vertex inputs (one 32-bit
+  RGBA binding per attribute). A geometry shader taking points writes each vertex's position and
+  parameters to a buffer. Every vertex's position and exported parameters must agree, and the device
+  must export the same parameters. The interpreter runs the wave with 64 lanes; the recompiled vertex
+  shader runs each vertex as a wave of one lane (recompile.cpp, "one_lane"): the check is also the
+  evidence for that.
 - **The same inputs** go to both: random constants (floats, and small integers), RGBA32F textures with
   one level sampled nearest with wrapping, interpolants that are dyadic linear functions of the pixel
   (exact in float on both sides), front-facing on one set of inputs and back-facing on the next. Every
   pixel's outputs and whether it was discarded must agree.
 - **What the hardware leaves open is not compared.** Before comparing, the interpreter runs twice more
   with every transcendental result (`v_exp`, `v_log`, `v_rcp`, `v_rsq`, `v_sqrt`, `v_sin`, `v_cos`)
-  moved by the error Vulkan allows a driver. A pixel whose result moves is precision-limited (a noise
-  hash of a `log2`, an alpha test right at its threshold) and is counted, not compared. The level of
+  moved by the error Vulkan allows a driver, and once with fp32 denormals kept instead of flushed (the
+  game's programs flush them; Vulkan leaves it to the device unless a shader asks, and not every device
+  can). A pixel or vertex output whose result moves is precision-limited (a noise hash of a `log2`, an
+  alpha test right at its threshold) and is counted, not compared. A vertex that reads a buffer past its
+  range (an index computed from random data) is not compared either: the hardware returns 0, a Vulkan
+  read there is only bounded. Constant buffers are V#s with stride 16 and the size in elements, as the
+  engine's. The level of
   detail of `image_get_lod` is the spec's isotropic formula on both sides (lavapipe with
   `GALLIVM_PERF=no_rho_approx`).
 
@@ -126,9 +141,28 @@ What the check found, all fixed:
 - **The check's own setup** (fixed in the harness, not the recompiler): denormal constants where every
   program flushes fp32 denormals; the triangle's facing; the level-of-detail approximation.
 
-Not covered yet: vertex programs (the harness draws pixel programs only), helper lanes at a primitive's
-edge (the target is fully covered), and texture types other than 2D (the stored programs do not say what
-the engine binds; both sides assume 2D).
+Vertex programs (lavapipe, two sets of inputs each, all 8,078): **7,807 checked, all match**; 943,150
+vertices compared, 88,274 not compared (precision, or a read past a buffer). Not checked (271): 251 where
+every vertex depends on precision, 20 the recompiler reports (LDS reads). The check can fail: with
+`v_mac_f32` computing `a * a + d` instead of `a * b + d`, 174 of the first 177 differ.
+
+Pixel programs with the current rules (two sets of inputs, denormal-kept runs added): 18,097 checked,
+18,096 match; the one difference is a single pixel of `k8_abe46527d8c0751d`, 2.8125 against 2.81826, at a
+`v_cvt_i32` after an `rcp`/`sqrt` chain (a precision edge the nudged runs do not reach).
+
+What the vertex check found, fixed in the recompiler:
+
+- **`v_fract_f32` turned NaN into 0.99999994.** It was `min(fract(x), 0x3F7FFFFF)` with the NaN-ignoring
+  minimum; the hardware returns NaN for NaN (and for an infinity). Now `x - floor(x)`, clamped below 1.0
+  only when it is a number.
+- **`v_rsq_clamp_f32` turned NaN into -FLT_MAX.** The clamp only replaces an infinity (by the largest
+  float of its sign); NaN stays NaN.
+- A random index read past a buffer was a "problem" of the interpreter; it now returns 0 there, as the
+  hardware does, and the vertex is not compared.
+
+Not covered yet: helper lanes at a primitive's edge (the target is fully covered), texture types other
+than 2D (the stored programs do not say what the engine binds; both sides assume 2D), and vertex programs
+with more than 16 attributes.
 
 A shader that does not match is not shipped; it stays a listed blocker, not a fallback.
 

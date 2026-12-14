@@ -761,9 +761,12 @@ void Recompiler::emit_vop(const Inst& in) {
     }
     case Op::V_MIN_I32: wu(i2u(m_.ext(ti_, GlslSMin, {si(0), si(1)}))); return;
     case Op::V_MAX_I32: wu(i2u(m_.ext(ti_, GlslSMax, {si(0), si(1)}))); return;
-    case Op::V_FRACT_F32:
-        wf(m_.ext(tf_, GlslNMin, {m_.ext(tf_, GlslFract, {f(0)}), u2f(m_.c_u32(0x3F7FFFFF))}));
+    case Op::V_FRACT_F32: {  // x - floor(x), below 1.0; NaN (also from an infinity) stays NaN, as on the hardware
+        const Id x = f(0);
+        const Id fr = m_.op_r(OpFSub, tf_, {x, m_.ext(tf_, GlslFloor, {x})});
+        wf(m_.op_r(OpSelect, tf_, {m_.op_r(OpIsNan, tbool_, {fr}), fr, m_.ext(tf_, GlslNMin, {fr, u2f(m_.c_u32(0x3F7FFFFF))})}));
         return;
+    }
     case Op::V_TRUNC_F32: wf(m_.ext(tf_, GlslTrunc, {f(0)})); return;
     case Op::V_CEIL_F32: wf(m_.ext(tf_, GlslCeil, {f(0)})); return;
     case Op::V_RNDNE_F32: wf(m_.ext(tf_, GlslRoundEven, {f(0)})); return;
@@ -772,9 +775,12 @@ void Recompiler::emit_vop(const Inst& in) {
     case Op::V_LOG_F32: wf(m_.ext(tf_, GlslLog2, {f(0)})); return;
     case Op::V_RCP_F32: wf(m_.op_r(OpFDiv, tf_, {m_.c_f32(1.0f), f(0)})); return;
     case Op::V_RSQ_F32: wf(m_.ext(tf_, GlslInverseSqrt, {f(0)})); return;
-    case Op::V_RSQ_CLAMP_F32:
-        wf(m_.ext(tf_, GlslNClamp, {m_.ext(tf_, GlslInverseSqrt, {f(0)}), m_.c_f32(-3.40282347e38f), m_.c_f32(3.40282347e38f)}));
+    case Op::V_RSQ_CLAMP_F32: {  // an infinite result becomes the largest float of its sign; NaN stays NaN
+        const Id r = m_.ext(tf_, GlslInverseSqrt, {f(0)});
+        const Id big = m_.op_r(OpSelect, tf_, {m_.op_r(OpFOrdGreaterThan, tbool_, {r, m_.c_f32(0.0f)}), m_.c_f32(3.40282347e38f), m_.c_f32(-3.40282347e38f)});
+        wf(m_.op_r(OpSelect, tf_, {m_.op_r(OpIsInf, tbool_, {r}), big, r}));
         return;
+    }
     case Op::V_SQRT_F32: wf(m_.ext(tf_, GlslSqrt, {f(0)})); return;
     case Op::V_SIN_F32: wf(m_.ext(tf_, GlslSin, {m_.op_r(OpFMul, tf_, {f(0), m_.c_f32(6.28318530718f)})})); return;
     case Op::V_COS_F32: wf(m_.ext(tf_, GlslCos, {m_.op_r(OpFMul, tf_, {f(0), m_.c_f32(6.28318530718f)})})); return;

@@ -50,7 +50,10 @@ Where to pick up. Keep this list current, and remove a step when it's done.
        original program on the same inputs as the recompiled shader on Vulkan, pixel by pixel. It
        found two errors the old translator also had, both now fixed: constants at literal offsets read
        from garbage (26% of the game's programs), and half overflow became infinity instead of the
-       largest half.
+       largest half. Vertex programs too (7,807 checked, all match; the vertex check found NaN handling
+       in `v_fract` and `v_rsq_clamp`, fixed), and vertex shaders use no subgroup operations (each
+       vertex is a wave of one lane), which Vulkan allows only in the stages a device lists. The tool
+       also builds for Windows, so the check runs on the owner's GPUs.
      - Done: constant buffers are uniform buffers at the shaders' own slots, pushed per draw, and
        texture and sampler indices come from push constants: the per-draw table in the ring and its
        dependent loads are gone (native-shaders.md, "Binding model").
