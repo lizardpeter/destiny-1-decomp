@@ -434,9 +434,14 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    exception watchdog (`gpu_watchdog_start`, `008061a0`) is not started: on the console it polls a
    kernel event queue for the driver's GPU exception events every 500 ms; natively nothing raises
    them, and the renderer reports a lost or failed GPU where its Vulkan calls fail. Both have faithful
-   sources and replay tests. Still on the console interfaces: the device init (`007e40a0`, 3,885 bytes),
-   which opens video out, creates the flip queue with its end-of-pipe and flip events, sets the buffer
-   attributes and flip rate and registers the display buffers, among the rest of the device setup.
+   sources and replay tests.
+   Done (P0042): the device setup (`gfx_device_init`, `007e40a0`, 3,885 bytes) has a faithful source and
+   replay test (`tests/replay/verify_gfx_init.py`) and an override that uses the presenter as the
+   display: no video-out port, no flip queue, the display buffers registered with the presenter
+   (`native_display_register_buffers`), and the display size taken from the render resolution setting
+   (the byte patch of its 1920x1080 immediates in `hooks.cpp` is gone). No engine function reaches the
+   console's video-out or kernel event-queue entry points any more; their emulation in
+   `native/src/hle_gpu.cpp` is now reached only from the presenter's own code, and goes next.
 7. **Measure on real GPUs.** Every item above needs the acceptance runs: Windows and Linux builds, orbit,
    Earth patrol and the Tower against the baseline frames, and renderer CPU per frame, GPU time, frame
    pacing and memory. Headless runs use lavapipe (about 0.8 fps), so frame pacing and GPU cost can only

@@ -221,6 +221,23 @@ static int32_t sceVideoOutRegisterBuffers(int32_t, int32_t start, void* const* a
     return 0;
 }
 HLE("sceVideoOutRegisterBuffers", sceVideoOutRegisterBuffers)
+int32_t native_display_open() { return kVoHandle; }
+void native_display_size(uint32_t& width, uint32_t& height) {
+    width = uint32_t(settings().render_width);
+    height = uint32_t(settings().render_height);
+}
+void native_display_register_buffers(const uint64_t* addresses, int count, uint32_t width, uint32_t height, uint32_t pitch) {
+    void* addrs[16] = {};
+    for (int i = 0; i < count && i < 16; ++i) addrs[i] = reinterpret_cast<void*>(addresses[i]);
+    {
+        std::lock_guard lk(g_vo.m);
+        for (int i = 0; i < count && i < 16; ++i) g_vo.buffers[i] = addrs[i];
+        g_vo.attr = {0x80000000u, 0, 0, width, height, pitch, 0, 0, 0};
+        g_vo.registered = std::max(g_vo.registered, count);
+    }
+    native_gfx_display_buffers(0, addrs, count);
+    log("display: %d buffers registered with the presenter, %ux%u pitch %u", count, width, height, pitch);
+}
 static int32_t sceVideoOutSetFlipRate(int32_t, int32_t rate) {
     static int last = -1;
     if (rate != last) { log("video out: flip rate %d (%s)", rate, rate == 0 ? "60 Hz" : rate == 1 ? "30 Hz" : "20 Hz"); last = rate; }

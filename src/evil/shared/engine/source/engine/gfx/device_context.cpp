@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <initializer_list>
 
 namespace d1::engine::gfx {
 
@@ -1997,12 +1998,158 @@ D1_GAME_ABI bool gfx_shutdown(GfxDevice* device) {
         game_function<D1_GAME_ABI int32_t(int32_t)>(0x012abb00)(device->globals->video_out);  // sceVideoOutClose
     }
     game_function<D1_GAME_ABI void(uint16_t)>(0x000b0850)(device->display_handle);
-    __atomic_exchange_n(&device->running, 0u, __ATOMIC_SEQ_CST);
-    __atomic_exchange_n(&device->shut_down, 1u, __ATOMIC_SEQ_CST);
+    __atomic_exchange_n(&device->state_14, 0u, __ATOMIC_SEQ_CST);
+    __atomic_exchange_n(&device->state_10, 1u, __ATOMIC_SEQ_CST);
     return true;
 }
 
 D1_FAITHFUL(007e5330, gfx_shutdown);
+
+namespace {
+template <class T>
+void put(void* base, uint32_t off, T v) { std::memcpy(static_cast<uint8_t*>(base) + off, &v, sizeof v); }
+template <class T>
+T get(const void* base, uint32_t off) { T v; std::memcpy(&v, static_cast<const uint8_t*>(base) + off, sizeof v); return v; }
+// A built-in shader (00f8e910 parses the embedded blob): its header and code copied into memory of their own
+// (000b49b0 / 000b4a60), the header pointing at the code. None when either allocation fails.
+void* load_builtin_shader(uint64_t blob) {
+    struct Parsed { const uint32_t* header; const void* code; uint32_t code_bytes; } p;
+    game_function<D1_GAME_ABI void(Parsed*, const void*)>(0x00f8e910)(&p, &image_global<uint8_t>(blob));
+    const uint32_t header_bytes = (uint32_t(reinterpret_cast<const uint8_t*>(p.header)[0x38]) * 2 + (p.header[0] >> 24) * 4 + 0x3F) & ~3u;
+    auto* header = game_function<D1_GAME_ABI uint8_t*(uint64_t, uint32_t)>(0x000b49b0)(header_bytes, 0xE);
+    if (header == nullptr) return nullptr;
+    const uint32_t code_bytes = p.code_bytes;
+    auto* code = game_function<D1_GAME_ABI uint8_t*(uint64_t, uint32_t)>(0x000b4a60)(code_bytes, 0xE);
+    if (code == nullptr) return nullptr;
+    std::memset(header, 0, header_bytes);
+    std::memcpy(header, p.header, header_bytes);
+    std::memset(code, 0, code_bytes);
+    std::memcpy(code, p.code, p.code_bytes);
+    put<uint32_t>(header, 8, uint32_t(uint64_t(code) >> 8));
+    put<uint32_t>(header, 0xC, uint32_t(uint64_t(code) >> 40));
+    return header;
+}
+}  // namespace
+
+D1_GAME_ABI bool gfx_device_init(GfxDevice* device, GfxGlobals* globals) {
+    image_global<GfxDevice*>(0x026e2e88) = device;
+    device->display_width = 1920;
+    device->display_height = 1080;
+    device->globals = globals;
+    put<uint32_t>(device, 0x28, 0);
+    if (__atomic_load_n(&image_global<uint32_t>(0x026e2cdc), __ATOMIC_SEQ_CST) == 0) {  // (the ordering system, once)
+        std::memset(&image_global<uint8_t>(0x026e2c08), 0, 0xD8);
+        image_global<uint32_t>(0x026e2cb8) = 10;
+        __atomic_exchange_n(&image_global<uint64_t>(0x026e2c08), 0ull, __ATOMIC_SEQ_CST);
+        __atomic_exchange_n(&image_global<uint64_t>(0x026e2c10), 0ull, __ATOMIC_SEQ_CST);
+        __atomic_exchange_n(&image_global<uint64_t>(0x026e2c18), 0ull, __ATOMIC_SEQ_CST);
+        for (uint64_t a : {0x026e2c20ull, 0x026e2cd0ull, 0x026e2cd4ull, 0x026e2cd8ull})
+            __atomic_exchange_n(&image_global<uint32_t>(a), 0u, __ATOMIC_SEQ_CST);
+        __atomic_exchange_n(&image_global<uint32_t>(0x026e2cdc), 1u, __ATOMIC_SEQ_CST);
+    }
+    put<uint64_t>(device, 0x25AC, 0x100000003ull);
+    const uint32_t depth_format = game_function<D1_GAME_ABI uint32_t(uint32_t)>(0x00f7d5a0)(3);
+    const uint32_t ctx_kind = game_function<D1_GAME_ABI uint32_t()>(0x00f8a990)();
+    void* ctx0_dcb = game_function<D1_GAME_ABI void*(uint64_t, uint32_t)>(0x000b48f0)(ctx_kind, 0xE);
+    void* ctx1_dcb = game_function<D1_GAME_ABI void*(uint64_t, uint32_t)>(0x000b48f0)(ctx_kind, 0xE);
+    GfxGlobals* g = device->globals;
+    g->buffer_state[0] = g->buffer_state[1] = g->buffer_state[2] = 0;
+    g->last_label = 0;
+    g->prev_label = 0;
+    GfxGlobals* locked = device->globals;
+    locked->lock = game_function<D1_GAME_ABI uint32_t(const void*)>(0x000f2bb0)(&image_global<uint8_t>(0x01947f08));
+    device->globals->ring_tail = 0;
+    device->globals->ring_head = 0;
+    device->globals->ring_count = 0;
+    std::memset(device->globals->ring, 0, sizeof device->globals->ring);
+    game_function<D1_GAME_ABI void()>(0x000f6550)();
+    auto context_init = game_function<D1_GAME_ABI void(GfxContext*, void*, void*, uint32_t, uint64_t, uint64_t, uint64_t, uint32_t)>(0x00f8eba0);
+    context_init(&device->contexts[0], ctx0_dcb, get<void*>(globals, 0x08), get<uint32_t>(globals, 0x18), 0, 0, 0, 0);
+    context_init(&device->contexts[1], ctx1_dcb, get<void*>(globals, 0x10), get<uint32_t>(globals, 0x18), 0, 0, 0, 0);
+    uint32_t color_format, depth_target_format;
+    auto format = game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t, uint32_t)>(0x00f859b0);
+    format(&color_format, 1, 0xF2E00A, 1);
+    format(&depth_target_format, 4, depth_format, 1);
+    const uint64_t height = device->display_height & 0xFFFF;
+    const uint32_t width = device->display_width;
+    alignas(8) uint8_t mode[8] = {};
+    game_function<D1_GAME_ABI void(void*)>(0x007ed1c0)(mode);
+    const uint64_t size = uint64_t(uint16_t(width)) | height << 16;
+    game_function<D1_GAME_ABI void(GfxDevice*, uint64_t, uint64_t, uint64_t)>(0x008180f0)(
+        device, uint64_t(get<uint32_t>(mode, 0)) | uint64_t(get<uint16_t>(mode, 4)) << 32, size, size);
+    uint64_t buffers[3];
+    for (int k = 0; k < 3; ++k) {  // (the display buffers' render targets and memory)
+        RenderTargetRegs* rt = &device->display_targets[k];
+        const uint32_t bytes = game_function<D1_GAME_ABI uint32_t(RenderTargetRegs*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
+                                                                  uint32_t, uint32_t, uint64_t, uint64_t)>(0x00f81f80)(
+            rt, device->display_width, device->display_height, 1, 0xF2E00A, color_format, 0, 0, 0, 0);
+        auto* memory = game_function<D1_GAME_ABI uint8_t*(uint64_t, uint32_t)>(0x000b4a60)(bytes, 0xE);
+        buffers[k] = uint64_t(memory);
+        std::memset(memory, 0xFF, bytes);
+        game_function<D1_GAME_ABI void(RenderTargetRegs*, uint32_t)>(0x00c2e290)(rt, uint32_t(uint64_t(memory) >> 8));
+        game_function<D1_GAME_ABI void(RenderTargetRegs*, uint32_t)>(0x00f82aa0)(rt, 0);
+        game_function<D1_GAME_ABI void(RenderTargetRegs*, uint32_t)>(0x00417af0)(rt, 0);
+    }
+    device->globals->display_buffer = 0;
+    device->flips_started = 0;
+    device->globals->video_out = game_function<D1_GAME_ABI int32_t(int32_t, int32_t, int32_t, const void*)>(0x012aba90)(0xFF, 0, 0, nullptr);
+    if (const int32_t vo = device->globals->video_out; vo < 0) {  // (sceVideoOutOpen failed)
+        const char* message = &image_global<const char>(0x0165ff1a);
+        if (auto report = image_global<void (*)(int, const char*, ...)>(0x01a231f0)) {
+            report(0, message, vo);
+        } else {
+            game_function<D1_GAME_ABI void(const char*, ...)>(0x0005c750)(message, vo);
+            *reinterpret_cast<volatile uint32_t*>(uintptr_t(1)) = 0x2A;  // (the console build's deliberate crash)
+        }
+    }
+    game_function<D1_GAME_ABI int32_t(void**, const char*)>(0x012abaa0)(&device->globals->flip_queue, &image_global<const char>(0x0165ff59));
+    game_function<D1_GAME_ABI int32_t(void*, uint64_t, void*)>(0x00f84780)(device->globals->flip_queue, 0x40, nullptr);
+    game_function<D1_GAME_ABI int32_t(void*, int32_t, void*)>(0x012abab0)(device->globals->flip_queue, device->globals->video_out, nullptr);
+    device->globals->shown_buffer = 0;
+    put<uint32_t>(device->globals, 0x98, 3);
+    put<uint32_t>(device->globals, 0xA8, 1);
+    auto attribute = game_function<D1_GAME_ABI void(void*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t)>(0x012abac0);
+    alignas(8) uint8_t first_attribute[40];  // (the original's, overwritten before anything reads it)
+    attribute(first_attribute, 0x80000000u, 0, 0, device->display_width, device->display_height, device->display_width);
+    game_function<D1_GAME_ABI int32_t(int32_t, int32_t)>(0x012aba60)(device->globals->video_out, 1);
+    RenderTargetRegs* first = &device->display_targets[0];
+    const uint32_t buffer_width = game_function<D1_GAME_ABI uint32_t(RenderTargetRegs*)>(0x00263ef0)(first);
+    const uint32_t buffer_height = game_function<D1_GAME_ABI uint32_t(RenderTargetRegs*)>(0x00f82690)(first);
+    const int32_t pitch_tiles = game_function<D1_GAME_ABI int32_t(RenderTargetRegs*)>(0x00f82ad0)(first);
+    alignas(8) uint8_t buffer_attribute[40];
+    attribute(buffer_attribute, 0x80000000u, 0, 0, buffer_width, buffer_height, uint32_t(pitch_tiles * 8 + 8));
+    game_function<D1_GAME_ABI int32_t(int32_t, int32_t, const uint64_t*, int32_t, const void*)>(0x012abad0)(
+        device->globals->video_out, 0, buffers, 3, buffer_attribute);
+    auto* indices = game_function<D1_GAME_ABI uint16_t*(uint64_t, uint32_t)>(0x000b4a60)(0x20000, 0xE);
+    device->globals->quad_indices = indices;
+    for (uint32_t i = 0; i < 0x10000; ++i) const_cast<uint16_t*>(device->globals->quad_indices)[i] = uint16_t(i);
+    device->display_handle = game_function<D1_GAME_ABI uint16_t(uint32_t, uint32_t, uint32_t, uint32_t, const char*)>(0x000b0730)(
+        1, 0x94, 0xA0, 0xE, &image_global<const char>(0x0165ff69));
+    for (float& c : device->clear_color) c = 0.0f;
+    device->clear_depth = 1.0f;
+    device->flag_24 = 1;
+    device->clear_stencil = 0;
+    put<uint64_t>(device, 0x2C, ~0ull);
+    auto vs_wrapper = game_function<D1_GAME_ABI void*(const void*)>(0x007e4fd0);
+    put<void*>(device->globals, 0x20, vs_wrapper(&image_global<uint8_t>(0x018e0fb8)));
+    put<void*>(device->globals, 0x28, load_builtin_shader(0x018e10c4));
+    put<void*>(device->globals, 0x30, load_builtin_shader(0x018e1248));
+    put<void*>(device->globals, 0x38, load_builtin_shader(0x018e1410));
+    put<void*>(device->globals, 0x40, load_builtin_shader(0x018e1614));
+    put<void*>(device->globals, 0x48, vs_wrapper(&image_global<uint8_t>(0x018e185c)));
+    put<void*>(device->globals, 0x50, load_builtin_shader(0x018e1968));
+    put<void*>(device->globals, 0x60, load_builtin_shader(0x018e1aa4));
+    put<void*>(device->globals, 0x58, load_builtin_shader(0x018e1be0));
+    put<void*>(device->globals, 0x68, load_builtin_shader(0x018e1d1c));
+    put<void*>(device->globals, 0x78, load_builtin_shader(0x018e21fc));
+    put<void*>(device->globals, 0x70, load_builtin_shader(0x018e1fcc));
+    game_function<D1_GAME_ABI void(GfxDevice*)>(0x007e5220)(device);
+    __atomic_exchange_n(&device->state_10, 1u, __ATOMIC_SEQ_CST);
+    game_function<D1_GAME_ABI void(GfxDevice*)>(0x007dc7b0)(device);
+    return true;
+}
+
+D1_FAITHFUL(007e40a0, gfx_device_init);
 
 D1_GAME_ABI bool device_frame_begin(GfxDevice* device) {
     FlipStatus fs;

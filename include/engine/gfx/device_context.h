@@ -168,8 +168,8 @@ struct DepthTargetRegs { uint32_t w[13]; };
 struct GfxDevice {
     GfxGlobals* globals;      // +0x00
     uint8_t unknown_08[8];
-    uint32_t shut_down;       // +0x10 set to 1 by gfx_shutdown
-    uint32_t running;         // +0x14 set to 0 by gfx_shutdown
+    uint32_t state_10;        // +0x10 set to 1 by gfx_device_init and gfx_shutdown
+    uint32_t state_14;        // +0x14 set to 0 by gfx_shutdown
     uint8_t unknown_18[8];
     float clear_depth;        // +0x20 the depth clear() clears to
     uint8_t flag_24;          // +0x24 (from a saved state's +0x48; 0: depth reversed, clear() clears to 1 - depth)
@@ -250,7 +250,7 @@ static_assert(offsetof(GfxDevice, depth) == 0x26B0 && offsetof(GfxDevice, target
 static_assert(offsetof(GfxDevice, vs_constants_vsharp) == 0x25F4 && offsetof(GfxDevice, vs_constants) == 0x2610);
 static_assert(offsetof(GfxDevice, target_flags) == 0x27C4 && offsetof(GfxDevice, display_targets) == 0x2860);
 static_assert(offsetof(GfxDevice, splash_pending) == 0x2840 && offsetof(GfxDevice, flips_started) == 0x28E4);
-static_assert(offsetof(GfxDevice, shut_down) == 0x10 && offsetof(GfxDevice, running) == 0x14 && offsetof(GfxDevice, display_handle) == 0x28E6);
+static_assert(offsetof(GfxDevice, state_10) == 0x10 && offsetof(GfxDevice, state_14) == 0x14 && offsetof(GfxDevice, display_handle) == 0x28E6);
 static_assert(offsetof(GfxDevice, display_width) == 0x28F8);
 
 // The targets a pass draws into, as set_render_targets takes them (name made up).
@@ -411,6 +411,14 @@ D1_GAME_ABI bool frame_submit_done(GfxDevice* device);
 // it; then releases the display handle (000b0850) and marks the device not running and shut down.
 // From 007e3860.
 D1_GAME_ABI bool gfx_shutdown(GfxDevice* device);
+// gfx_device_init (007e40a0): the device's setup, on globals its creator (007e3740) filled with the two
+// contexts' command memories (+0x08, +0x10) and their size (+0x18). The 1920x1080 display size, the ordering system's
+// state (once), the submit ring and its lock, the two contexts (00f8eba0), the display render-target
+// formats and the three display buffers (00f81f80, memory filled with 0xff), video out (opened, the flip
+// queue with its end-of-pipe and flip events, buffer attributes, flip rate 1, the buffers registered),
+// the shared 16-bit index list, the vertex-layout pool, the clear defaults, the built-in shaders
+// (globals +0x20..+0x78), then 007e5220, the device's +0x10 set and 007dc7b0. From 007e3740.
+D1_GAME_ABI bool gfx_device_init(GfxDevice* device, GfxGlobals* globals);
 
 // A color in one SSE register (the clears take it in xmm0).
 typedef float Color4 __attribute__((vector_size(16)));

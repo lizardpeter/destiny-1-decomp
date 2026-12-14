@@ -3073,21 +3073,10 @@ void install_game_hooks() {
         replace_function(exe.base + 0x2EBD40, reinterpret_cast<const void*>(&transport_failed));
         log("hooks: DemonWare transport reported as started");
     }
-    // Internal render resolution: the GPU device init (0x7E40A0) stores the display size as
-    // immediates (`mov [r13+0x28F8], 1920` / `mov [r13+0x28FC], 1080`) and sizes the display
-    // buffers and render targets from them.
+    // Internal render resolution: the GPU device init (gfx_device_init, 0x7E40A0, enhanced: P0042) takes
+    // the display size from the setting and sizes the display buffers and render targets from it.
     if (settings().render_width != 1920 || settings().render_height != 1080) {
-        auto* w = reinterpret_cast<uint8_t*>(exe.base + 0x7E40D6);
-        auto* h = reinterpret_cast<uint8_t*>(exe.base + 0x7E40E1);
-        uint32_t ow, oh;
-        std::memcpy(&ow, w, 4), std::memcpy(&oh, h, 4);
-        if (ow == 1920 && oh == 1080) {
-            const uint32_t nw = uint32_t(settings().render_width), nh = uint32_t(settings().render_height);
-            std::memcpy(w, &nw, 4), std::memcpy(h, &nh, 4);
-            log("hooks: internal render resolution %ux%u", nw, nh);
-        } else {
-            log("hooks: render resolution patch FAILED (unexpected bytes)");
-        }
+        log("hooks: internal render resolution %ux%u", settings().render_width, settings().render_height);
         // The 3D scene has its own size: 0x7ED1C0 returns the globals 0x18DCC58 / 0x18DCC5C
         // (u16 1920, 1080) clamped to 320..1920 x 240..1080, and the scene's render targets
         // are sized from it. Without this the world stays 1920x1080 and is scaled to the

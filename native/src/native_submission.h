@@ -18,6 +18,12 @@ void native_wait_display_event();
 void native_wait_next_flip(uint64_t tsc);
 // Blocks until the presenter has shown every frame submitted for flipping.
 void native_wait_flips_done();
+// The presenter as the engine's display (gfx_device_init): its port handle, and the display buffers the
+// engine renders its frames into (their memory, size and pitch in pixels).
+int32_t native_display_open();
+// The display size the engine sets its device up for: the render resolution setting (1920x1080 by default).
+void native_display_size(uint32_t& width, uint32_t& height);
+void native_display_register_buffers(const uint64_t* addresses, int count, uint32_t width, uint32_t height, uint32_t pitch);
 NativeSubmission* native_device_capture_record(uint64_t record);
 void native_queue_submit(NativeSubmission* batch,bool flip,int32_t buffer,int64_t arg);
 } // namespace d1
