@@ -108,8 +108,7 @@ D1_GAME_ABI void cmdlist_begin_inherit_enhanced(GfxDevice* device, CmdListRecord
             device->depth_bounds[1] = saved->depth_bounds[1];
         }
         // The constant buffers the faithful function clears (VS slot 0) through the native binding.
-        game_function<D1_GAME_ABI void(uintptr_t, uint32_t, uint32_t, uint32_t, const void*)>(0x00f8b500)(
-            reinterpret_cast<uintptr_t>(device->context) + 0xC0, 2, 0, 1, nullptr);
+        native_bind_constants(uint64_t(device), 2, 0, nullptr, 0);
         device->ps = saved->ps;
         device->vs = saved->vs;
         device->state_25f0 = saved->cue_mode;
@@ -129,12 +128,10 @@ D1_GAME_ABI void cmdlist_begin_inherit_enhanced(GfxDevice* device, CmdListRecord
 D1_ENHANCED(007dd6a0, cmdlist_begin_inherit_enhanced);
 
 D1_GAME_ABI void cmdlist_end_enhanced(GfxDevice* device, uint64_t, int32_t kind) {
-    const uint32_t need = kind == 1 ? 0x118 : 0x18;
+    // (The faithful function makes room for its end packets in the console command buffer; nothing is
+    // written there natively.)
+    const uint32_t need = kind == 1 ? 0x118 : 0x18;  // (still the segment size 007db810 records)
     GfxContext* c = device->context;
-    if (c->dcb_end - c->dcb_cursor < need) {
-        game_function<D1_GAME_ABI void(GfxContext*, uint32_t, int32_t)>(0x00f7feb0)(c, need, 2);
-        c = device->context;
-    }
     const bool flush_label = image_global<uint8_t>(0x026df291) == 0 || kind == 1;
     game_function<D1_GAME_ABI void(void*, bool, int32_t, CmdListRecord*, GfxContext*)>(0x007ef3a0)(
         &image_global<uint8_t>(kOrdering), flush_label, device->record->order_slot, device->record, c);
@@ -168,14 +165,18 @@ D1_GAME_ABI void cmdlist_end_enhanced(GfxDevice* device, uint64_t, int32_t kind)
 }
 D1_ENHANCED(007dcec0, cmdlist_end_enhanced);
 
+// The context's end-of-pipe interrupt, natively (P0039), then the faithful end and submit.
+D1_GAME_ABI void cmdlist_end_and_submit_enhanced(GfxDevice* device) {
+    native_end_of_pipe_interrupt(uint64_t(device));
+    game_function<D1_GAME_ABI void(GfxDevice*, uint64_t, int32_t)>(0x007dcec0)(device, 0, 1);
+    game_function<D1_GAME_ABI bool(GfxDevice*)>(0x007dd060)(device);
+}
+D1_ENHANCED(007dce80, cmdlist_end_and_submit_enhanced);
+
 D1_GAME_ABI void cmdlist_end_worker_enhanced(GfxDevice* device) {
     // P0023: no "nothing recorded" test on the console command buffers (the work is the native list): every
     // worker list gets its end label, as a list that recorded draws did on the console.
-    GfxContext* c = device->context;
-    if (c->dcb_end - c->dcb_cursor < 0x18) {
-        game_function<D1_GAME_ABI void(GfxContext*, uint32_t, int32_t)>(0x00f7feb0)(c, 0x18, 2);
-        c = device->context;
-    }
+    GfxContext* c = device->context;  // (no room made for end packets in the console command buffer)
     const uint32_t flush = image_global<uint8_t>(0x026df291) ^ 1u;
     game_function<D1_GAME_ABI void(void*, uint32_t, int32_t, CmdListRecord*, GfxContext*)>(0x007ef3a0)(
         &image_global<uint8_t>(kOrdering), flush, device->record->order_slot, device->record, c);
@@ -309,12 +310,9 @@ auto reg1() { return game_function<D1_GAME_ABI void(uint32_t*, uint32_t)>; }
 const void* dummy_pointer() { return image_global<const void*>(0x01a1f4b8); }
 bool texture_valid(const void* t) { return game_function<D1_GAME_ABI bool(const void*)>(0x00f84710)(t); }
 uintptr_t cue_of(GfxDevice* device) { return reinterpret_cast<uintptr_t>(device->context) + 0xC0; }
-void set_cbs(GfxDevice* device, uint32_t stage, uint32_t slot, const void* v) {  // (the native binding)
-    game_function<D1_GAME_ABI void(uintptr_t, uint32_t, uint32_t, uint32_t, const void*)>(0x00f8b500)(cue_of(device), stage,
-                                                                                                    slot, 1, v);
-}
+void unbind_cbs(GfxDevice* device, uint32_t stage, uint32_t slot) { native_bind_constants(uint64_t(device), stage, slot, nullptr, 0); }
 void* alloc(GfxDevice* device, uint32_t bytes, int32_t align) {  // (the native constant allocation)
-    return game_function<D1_GAME_ABI void*(GfxContext*, uint32_t, int32_t)>(0x00f7feb0)(device->context, bytes, align);
+    return native_alloc_constants_raw(uint64_t(device), bytes, uint32_t(align));
 }
 }  // namespace
 
@@ -541,7 +539,7 @@ D1_GAME_ABI void reset_device_state_enhanced(GfxDevice* device, uint8_t full) {
         device->stencil_ref = 0xFFFFFFFF;
     }
     device->index_reset = 0;
-    if (device->context != nullptr) set_cbs(device, 2, 0, nullptr);  // (VS constants slot 0, natively)
+    if (device->context != nullptr) unbind_cbs(device, 2, 0);  // (VS constants slot 0, natively)
 }
 D1_ENHANCED(007dc270, reset_device_state_enhanced);
 
@@ -561,10 +559,9 @@ D1_GAME_ABI void draw_fullscreen_enhanced(float u, float v, GfxDevice* device, i
         cb[1] = one / float(h);
         cb[2] = u;
         cb[3] = v;
-        uint8_t* buffer = device->globals->fullscreen_cb;
-        game_function<D1_GAME_ABI void(void*, void*, uint32_t)>(0x00f7d180)(buffer, cb, 0xA0);
-        game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f7d010)(buffer, 0x10);
-        set_cbs(device, 2, 0, buffer);
+        // (The faithful function binds them through a V# kept in the globals, +0x13300, covering 0xA0 bytes
+        // from the 0x10 it allocates; nothing else reads that V#. The same range, bound natively.)
+        native_bind_constants(uint64_t(device), 2, 0, cb, 0xA0);
     }
     game_function<D1_GAME_ABI void(GfxDevice*, uint32_t)>(0x007de4a0)(device, 1);
     if (device->depth_preset != 1) {
@@ -578,10 +575,19 @@ D1_GAME_ABI void draw_fullscreen_enhanced(float u, float v, GfxDevice* device, i
 }
 D1_ENHANCED(007e2cb0, draw_fullscreen_enhanced);
 
+// The device's VS constant block bound natively: the same 0xA0 bytes, no V# (nothing else reads +0x25f4).
+D1_GAME_ABI void bind_vs_constant_block_enhanced(GfxDevice* device) {
+    auto* cb = static_cast<uint8_t*>(alloc(device, 0xA0, 4));
+    if (cb == nullptr) return;
+    std::memcpy(cb, device->vs_constants, 0xA0);
+    native_bind_constants(uint64_t(device), 2, 0, cb, 0xA0);
+}
+D1_ENHANCED(007e2b50, bind_vs_constant_block_enhanced);
+
 D1_GAME_ABI void clear_color_targets_enhanced(Color4, GfxDevice* device, uint32_t mask) {
     if (game_function<D1_GAME_ABI uint32_t(GfxDevice*, uint32_t)>(0x007e2200)(device, mask & 0x3C) == 0) return;
     game_function<D1_GAME_ABI void(GfxDevice*)>(0x007e0430)(device);  // restore_viewport_and_targets
-    set_cbs(device, 1, 0, nullptr);
+    unbind_cbs(device, 1, 0);
 }
 D1_ENHANCED(007e2480, clear_color_targets_enhanced);
 
@@ -661,23 +667,36 @@ D1_GAME_ABI void occlusion_begin_enhanced(GfxDevice* device, OcclusionQuery* con
     OcclusionQuery* q = *query;
     if (q->busy != 0 || device->context == nullptr) return;
     for (int i = 0; i < 16; i++) q->counters[i] = 0;
-    game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint64_t*)>(0x00f80ae0)(device->context, 0, q->counters);  // (native)
+    native_occlusion_counters(uint64_t(device), false, q->counters);
 }
 D1_ENHANCED(007e12c0, occlusion_begin_enhanced);
 
 D1_GAME_ABI void occlusion_end_enhanced(GfxDevice* device, OcclusionQuery* const* query) {
     OcclusionQuery* q = *query;
     if (q->busy != 0 || device->context == nullptr) return;
-    game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint64_t*)>(0x00f80ae0)(device->context, 1, q->counters);  // (native)
+    native_occlusion_counters(uint64_t(device), true, q->counters);
 }
 D1_ENHANCED(007e1390, occlusion_end_enhanced);
+
+// Predication (P0039): the query's result decides whether the draws between run, natively.
+D1_GAME_ABI void predicate_begin_enhanced(GfxDevice* device, OcclusionQuery* const* query) {
+    OcclusionQuery* q = *query;
+    if (q->busy != 0) return;
+    native_predicate_begin(uint64_t(device), q->counters, true);
+}
+D1_ENHANCED(007e14b0, predicate_begin_enhanced);
+D1_GAME_ABI void predicate_end_enhanced(GfxDevice* device, OcclusionQuery* const* query) {
+    if ((*query)->busy != 0) return;
+    native_predicate_end(uint64_t(device));
+}
+D1_ENHANCED(007e14d0, predicate_end_enhanced);
 
 D1_GAME_ABI void set_fast_clear_color_enhanced(Color4, GfxDevice*, uint32_t, uint32_t) {}  // (console only)
 D1_ENHANCED(007e1b60, set_fast_clear_color_enhanced);
 
 D1_GAME_ABI void clear_by_compute_enhanced(GfxDevice* device, void*, uint32_t, const void*, uint32_t) {
     device->cache_1d48 = 0;  // (as its dispatch leaves it)
-    set_cbs(device, 0, 0, nullptr);
+    unbind_cbs(device, 0, 0);
 }
 D1_ENHANCED(007e1d10, clear_by_compute_enhanced);
 

@@ -209,7 +209,9 @@ struct GfxDevice {
     uint8_t stencil_write_mask;   // +0x25ec (clear_depth_stencil's stencil write mask)
     uint8_t unknown_25ed[3];
     uint32_t state_25f0;          // +0x25f0 (the constant engine's mode)
-    uint8_t unknown_25f4[0xBC];
+    uint32_t vs_constants_vsharp[4];  // +0x25f4 the V# bind_vs_constant_block (007e2b50) builds
+    uint8_t unknown_2604[0xC];
+    alignas(4) uint8_t vs_constants[0xA0];  // +0x2610 ten vec4 the device keeps for VS slot 0 (007e2b50)
     DepthTargetRegs depth;        // +0x26b0
     RenderTargetRegs targets[5];  // +0x26e4 (the fifth only restore_viewport_and_targets binds)
     uint8_t index_reset;          // +0x27c0 primitive restart on (set_index_reset)
@@ -232,6 +234,7 @@ static_assert(offsetof(GfxDevice, scissor) == 0x2590 && offsetof(GfxDevice, stat
 static_assert(offsetof(GfxDevice, depth_bounds_on) == 0x25C4 && offsetof(GfxDevice, state_25d0) == 0x25D0);
 static_assert(offsetof(GfxDevice, stencil_ref) == 0x25E8 && offsetof(GfxDevice, state_25f0) == 0x25F0);
 static_assert(offsetof(GfxDevice, depth) == 0x26B0 && offsetof(GfxDevice, targets) == 0x26E4);
+static_assert(offsetof(GfxDevice, vs_constants_vsharp) == 0x25F4 && offsetof(GfxDevice, vs_constants) == 0x2610);
 static_assert(offsetof(GfxDevice, target_flags) == 0x27C4 && offsetof(GfxDevice, display_targets) == 0x2860);
 static_assert(offsetof(GfxDevice, display_width) == 0x28F8);
 
@@ -378,6 +381,9 @@ D1_GAME_ABI void set_viewport(GfxDevice* device, uint32_t x, uint32_t y, uint32_
 // draw_fullscreen (007e2cb0): the built-in full-target draw (a 3-vertex rect list, blend preset 1, depth
 // preset 1), its vertex constants 1/w, 1/h, u, v.
 D1_GAME_ABI void draw_fullscreen(float u, float v, GfxDevice* device, int32_t w, int32_t h);
+// bind_vs_constant_block (007e2b50): copies the device's ten VS constants (+0x2610) into fresh constant
+// memory and binds it as VS constant buffer 0 through the V# at +0x25f4 (called from 007cad10).
+D1_GAME_ABI void bind_vs_constant_block(GfxDevice* device);
 
 // A color in one SSE register (the clears take it in xmm0).
 typedef float Color4 __attribute__((vector_size(16)));
@@ -427,6 +433,13 @@ static_assert(offsetof(OcclusionQuery, counters) == 8);
 // occlusion_begin (007e12c0), occlusion_end (007e1390): count the samples the draws between them pass.
 D1_GAME_ABI void occlusion_begin(GfxDevice* device, OcclusionQuery* const* query);
 D1_GAME_ABI void occlusion_end(GfxDevice* device, OcclusionQuery* const* query);
+// predicate_begin (007e14b0), predicate_end (007e14d0): the draws between them run only when the query's
+// samples passed (begin: the query's counters, visible on; nothing while the query is busy). From 007fc800.
+D1_GAME_ABI void predicate_begin(GfxDevice* device, OcclusionQuery* const* query);
+D1_GAME_ABI void predicate_end(GfxDevice* device, OcclusionQuery* const* query);
+// cmdlist_end_and_submit (007dce80): an end-of-pipe interrupt on the context, then cmdlist_end (kind 1)
+// and device_submit_queued. From 007e6420, 007eb440.
+D1_GAME_ABI void cmdlist_end_and_submit(GfxDevice* device);
 
 // compute_copy (007e05c0): copy a w by h rectangle from source (sx, sy) to dest (dx, dy) with the built-in
 // compute shader, and wait for it.

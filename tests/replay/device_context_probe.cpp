@@ -256,6 +256,11 @@ R void rf7f4a0(void* c, uint32_t x, uint32_t y, uint32_t z) { log({111, rel(c), 
 R void rf81090(void* c, uint32_t e, uint64_t* l, uint32_t k) { log({112, rel(c), e, *l, k}); }
 R void rf80e00(void* c, uint64_t* l, uint32_t m, uint32_t f, uint32_t k) { log({113, rel(c), *l, m, f, k}); }
 R void rf80f10(void* c, uint32_t e, uint32_t a, uint32_t k) { log({114, rel(c), e, a, k}); }
+// predicate_begin / predicate_end / cmdlist_end_and_submit's callees
+R void rf809f0(void* c, uint64_t* a, uint32_t x, uint32_t y) { log({170, rel(c), rel(a), x, y}); }
+R void rf80a80(void* c) { log({171, rel(c)}); }
+R void rf80d70(void* c, uint32_t a, uint32_t b) { log({172, rel(c), a, b}); }
+R void r7dcec0(void* d, uint64_t, int32_t k) { log({173, rel(d), uint32_t(k)}); }
 // memcpy (import thunk 012aa7c0): done, not logged
 R void* r12aa7c0(void* d, const void* src, size_t n) { return std::memcpy(d, src, n); }
 // memset (import thunk 012aa980; imports are not bound here): done, not logged (the memory is compared)
@@ -299,7 +304,8 @@ uint64_t probe_hook(int i) {
                        (const void*)&rf8b2e0, (const void*)&rf8b0c0,
                        (const void*)&r2836d0, (const void*)&rf82ba0, (const void*)&rf7d710,
                        (const void*)&rf811c0, (const void*)&rf81c70, (const void*)&rf81c80, (const void*)&rf804f0, (const void*)&r818ec0,
-                       (const void*)&r818240, (const void*)&r818250, (const void*)&r818300, (const void*)&r818e20};
+                       (const void*)&r818240, (const void*)&r818250, (const void*)&r818300, (const void*)&r818e20,
+                       (const void*)&rf809f0, (const void*)&rf80a80, (const void*)&rf80d70, (const void*)&r7dcec0};
     return uint64_t(f[i]);
 }
 uint64_t probe_mem() { return uint64_t(g_mem); }
@@ -796,6 +802,16 @@ void probe_ring(uint64_t seed) {  // (the context's constant-engine ring pointer
 void recon_fullscreen(float u, float v, void* device, int32_t w, int32_t h) {
     d1::engine::gfx::draw_fullscreen(u, v, static_cast<d1::engine::gfx::GfxDevice*>(device), w, h);
 }
+void recon_vs_constant_block(void* device) {
+    d1::engine::gfx::bind_vs_constant_block(static_cast<d1::engine::gfx::GfxDevice*>(device));
+}
+void recon_predicate(void* device, uint32_t end, void* q) {
+    auto* d = static_cast<d1::engine::gfx::GfxDevice*>(device);
+    auto* p = static_cast<d1::engine::gfx::OcclusionQuery* const*>(q);
+    if (end) d1::engine::gfx::predicate_end(d, p);
+    else d1::engine::gfx::predicate_begin(d, p);
+}
+void recon_end_and_submit(void* device) { d1::engine::gfx::cmdlist_end_and_submit(static_cast<d1::engine::gfx::GfxDevice*>(device)); }
 uint32_t probe_calls(uint32_t code) { return g_calls[code]; }
 uint64_t probe_labels() { return uint64_t(g_labels); }
 uint64_t probe_completed() { return uint64_t(&g_completed); }

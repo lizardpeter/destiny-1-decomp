@@ -39,6 +39,17 @@ void native_draw_quads(uint64_t device, uint32_t prim, uint32_t first, int32_t p
 void native_draw_inline(uint64_t device, uint32_t prim, int32_t prims, const void* data, int32_t stride, uint64_t caller);
 void native_clear(uint64_t device, uint32_t mask);
 uint64_t native_alloc_constants(uint64_t device, uint32_t stage, uint32_t slot, uint32_t bytes);
+// Constant memory on the device's context (the list's arena; align_log2 as the engine passes it).
+void* native_alloc_constants_raw(uint64_t device, uint32_t bytes, uint32_t align_log2);
+// The device context's end-of-pipe interrupt (the list signals its completion when the GPU finishes it).
+void native_end_of_pipe_interrupt(uint64_t device);
+// Occlusion: the samples the draws pass from here (end false) to here (end true), written to counters.
+void native_occlusion_counters(uint64_t device, bool end, uint64_t* counters);
+// Predication: the draws until native_predicate_end run only if the query's samples passed (visible).
+void native_predicate_begin(uint64_t device, const uint64_t* counters, bool visible);
+void native_predicate_end(uint64_t device);
+// A constant buffer bound for a stage's slot (the engine's Gnm stage number), addr null: none.
+void native_bind_constants(uint64_t device, uint32_t stage, uint32_t slot, const void* addr, uint32_t bytes);
 void native_set_vertex_stream(uint64_t device, uint32_t handle, uint32_t stream, uint32_t offset, int32_t vertices);
 void native_set_index_buffer(uint64_t device, uint32_t handle);
 void native_compute_copy(uint64_t device, const void* src, int32_t sx, int32_t sy, int32_t w, int32_t h, const void* dst,

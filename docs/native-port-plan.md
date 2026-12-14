@@ -404,7 +404,22 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    - texture construction: `00f83530`, `00f83ab0`, `00f89bd0`;
    - surface tiling: `00f8a330`.
    Each engine caller gets a faithful source and replay test, then an override that works with native
-   objects, and the replacement is deleted. Flip and video out (`native_gfx_flip`, the event queues in
+   objects, and the replacement is deleted.
+   Done (P0038, P0039): the device layer no longer reaches the console library's context functions.
+   Every engine caller of the constant binding (`00f8b500`), the V#/C# builders (`00f7cf90`,
+   `00f7d180`, `00f7d010`), constant memory (`00f7feb0`), the end-of-pipe label and interrupt
+   (`00f80c90`, `00f80d70`), the occlusion counters (`00f80ae0`), predication (`00f809f0`,
+   `00f80a80`) and DMA (`00f8f3a0`) is overridden and calls the native device (`native_bind_constants`,
+   `native_alloc_constants_raw`, `native_occlusion_counters`, `native_predicate_begin` / `_end`,
+   `native_end_of_pipe_interrupt`; the blitter and command-buffer manager replacements call the native
+   label and copy directly). The four callers that had no override yet got faithful sources, replay tests
+   and overrides: `bind_vs_constant_block` (`007e2b50`), `predicate_begin` (`007e14b0`), `predicate_end`
+   (`007e14d0`) and `cmdlist_end_and_submit` (`007dce80`). The library entries themselves are no longer
+   native implementations: each is a logged blocker (`nd: BLOCKER: the console library's ...`), never
+   reached from boot into Earth patrol. Constant buffers are bound by address and size; no V# is built
+   for them. Still replaced at the library: texture construction and surface tiling (above), whose
+   callers (ten engine functions, most outside the device layer) build the T#s the engine keeps.
+   Flip and video out (`native_gfx_flip`, the event queues in
    `native/src/hle_gpu.cpp`) go when the frame loop's present path (`present_prepare` `007e5590` is
    already overridden) presents directly.
 7. **Measure on real GPUs.** Every item above needs the acceptance runs: Windows and Linux builds, orbit,

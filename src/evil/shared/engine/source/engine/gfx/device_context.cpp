@@ -1143,6 +1143,22 @@ D1_GAME_ABI void draw_fullscreen(float u, float v, GfxDevice* device, int32_t w,
 
 D1_FAITHFUL(007e2cb0, draw_fullscreen);
 
+D1_GAME_ABI void bind_vs_constant_block(GfxDevice* device) {
+    auto* cb = game_function<D1_GAME_ABI uint8_t*(GfxContext*, uint32_t, int32_t)>(0x00f7feb0)(device->context, 0xA0, 4);
+    if (cb == nullptr) return;
+    for (uint32_t i = 0; i < 0xA0; i += 8) {
+        uint64_t q;
+        std::memcpy(&q, device->vs_constants + i, 8);
+        std::memcpy(cb + i, &q, 8);
+    }
+    uint32_t* vsharp = device->vs_constants_vsharp;
+    game_function<D1_GAME_ABI void(void*, void*, uint32_t)>(0x00f7d180)(vsharp, cb, 0xA0);
+    game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f7d010)(vsharp, 0x10);
+    game_function<D1_GAME_ABI void(uintptr_t, uint32_t, uint32_t, uint32_t, const void*)>(0x00f8b500)(cue_of(device), 2, 0, 1,
+                                                                                                    vsharp);
+}
+D1_FAITHFUL(007e2b50, bind_vs_constant_block);
+
 D1_GAME_ABI void clear_color_targets(Color4 color, GfxDevice* device, uint32_t mask) {
     // The targets a fast clear (007e2200) did not take; none left, nothing to draw.
     const uint32_t left = game_function<D1_GAME_ABI uint32_t(GfxDevice*, uint32_t)>(0x007e2200)(device, mask & 0x3C);
@@ -1575,6 +1591,30 @@ D1_GAME_ABI void occlusion_end(GfxDevice* device, OcclusionQuery* const* query) 
 }
 
 D1_FAITHFUL(007e1390, occlusion_end);
+
+D1_GAME_ABI void predicate_begin(GfxDevice* device, OcclusionQuery* const* query) {
+    OcclusionQuery* q = *query;
+    if (q->busy != 0) return;
+    game_function<D1_GAME_ABI void(GfxContext*, uint64_t*, uint32_t, uint32_t)>(0x00f809f0)(device->context, q->counters, 1, 1);
+}
+
+D1_FAITHFUL(007e14b0, predicate_begin);
+
+D1_GAME_ABI void predicate_end(GfxDevice* device, OcclusionQuery* const* query) {
+    if ((*query)->busy != 0) return;
+    game_function<D1_GAME_ABI void(GfxContext*)>(0x00f80a80)(device->context);
+}
+
+D1_FAITHFUL(007e14d0, predicate_end);
+
+D1_GAME_ABI void cmdlist_end_and_submit(GfxDevice* device) {
+    game_function<D1_GAME_ABI void(GfxContext*, uint32_t, uint32_t)>(0x00f80d70)(device->context, 4, 0);
+    // (the original leaves rsi as the interrupt call left it: cmdlist_end ignores that argument)
+    game_function<D1_GAME_ABI void(GfxDevice*, uint64_t, int32_t)>(0x007dcec0)(device, 0, 1);
+    game_function<D1_GAME_ABI bool(GfxDevice*)>(0x007dd060)(device);
+}
+
+D1_FAITHFUL(007dce80, cmdlist_end_and_submit);
 
 D1_GAME_ABI void compute_copy(GfxDevice* device, const void* source, int32_t sx, int32_t sy, int32_t w, int32_t h,
                               const void* dest, int32_t dx, int32_t dy) {

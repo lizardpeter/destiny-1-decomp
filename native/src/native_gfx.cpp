@@ -91,8 +91,10 @@ uint64_t mix(uint64_t h, uint64_t v) {
 
 // ---- hooked device API (System V signatures as decompiled)
 namespace nd {
-D1_SYSV void* s_alloc(uint64_t cb,uint32_t bytes,uint32_t align_log2);
-D1_SYSV void s_set_cbs(uint64_t cue,uint32_t stage,uint32_t first,uint32_t count,const uint32_t* vs);
+void* ctx_alloc(uint64_t ctx, uint32_t bytes, uint32_t align_log2);
+void ctx_eop_label(uint64_t ctx, uint64_t addr, uint32_t data_sel, uint64_t data, bool interrupt);
+void ctx_dma(uint64_t ctx, uint64_t dst, uint64_t src, uint32_t bytes);
+void bind_constants(uint64_t ctx, uint32_t stage, uint32_t slot, uint64_t addr, uint32_t bytes);
 }
 
 bool nd_push(uint64_t dev, ng::Draw* d);
@@ -108,14 +110,22 @@ T eb(uint64_t off) {
     return v;
 }
 
-D1_SYSV void build_vsharp(uint32_t* out,uint64_t address,uint32_t format,uint32_t stride,uint32_t count){
-    ng::vertex_words(out,address,format,stride,count);
+// The console library's buffer-descriptor builders (V# 00f7cf90, constant V# 00f7d180, memory type
+// 00f7d010). Their engine callers are all overridden and bind natively, and the library functions that
+// call them (the Gnm stage setters 00f8b790.. from the context reset 00f8ede0) are reached only from
+// overridden functions too. Reaching one is a missed caller: a logged blocker, not a path.
+[[noreturn]] void library_blocker(const char* what, const void* from) {
+    log("nd: BLOCKER: the console library's %s was called from %p", what, from);
+    std::abort();
 }
-D1_SYSV void build_csharp(uint32_t* out,uint64_t address,uint32_t bytes){
-    ng::constant_words(out,address,bytes);
+D1_SYSV void build_vsharp_blocked(uint32_t*, uint64_t, uint32_t, uint32_t, uint32_t) {
+    library_blocker("vertex buffer descriptor builder (00f7cf90)", __builtin_return_address(0));
 }
-D1_SYSV void set_buffer_memory_type(uint32_t* out,uint32_t type){
-    ng::buffer_memory_type(out,type);
+D1_SYSV void build_csharp_blocked(uint32_t*, uint64_t, uint32_t) {
+    library_blocker("constant buffer descriptor builder (00f7d180)", __builtin_return_address(0));
+}
+D1_SYSV void buffer_memory_type_blocked(uint32_t*, uint32_t) {
+    library_blocker("buffer memory type setter (00f7d010)", __builtin_return_address(0));
 }
 
 struct DevState {
@@ -340,7 +350,7 @@ uint32_t capture_vertex_streams(uint64_t dev, DevState* ds, ng::Draw* d, uint64_
             }
         }
         if(!binding.valid)continue;
-        build_vsharp(d->vb[i],binding.base+off,fmt,stride,binding.count);
+        ng::vertex_words(d->vb[i],binding.base+off,fmt,stride,binding.count);
         vbsig = mix(vbsig, uint64_t(i) << 48 | uint64_t(d->vb[i][1] >> 16) | uint64_t(d->vb[i][3]) << 32);
         if(resreg::g_on){
             d->vres[i]={binding.identity,binding.resource_base,binding.resource_size,binding.object};
@@ -733,7 +743,7 @@ void r_draw_inline(uint64_t dev, uint32_t prim, int32_t prims, const void* data,
         d->num_vb = n;
         uint64_t vbsig = 0;
         for (uint32_t i = 0; i < n; ++i) {
-            nr::build_vsharp(d->vb[i], field<uint8_t>(decl, 0x18 + 8 * i),
+            ng::vertex_words(d->vb[i], field<uint8_t>(decl, 0x18 + 8 * i),
                              field<uint32_t>(decl, 0x14 + 8 * i), uint32_t(stride), d->count);
             vbsig = mix(vbsig, uint64_t(i) << 48 | uint64_t(d->vb[i][1] >> 16) | uint64_t(d->vb[i][3]) << 32);
         }
@@ -760,12 +770,10 @@ uint64_t r_alloc_constants(uint64_t dev, uint32_t stage, uint32_t slot, uint32_t
     // The original body only allocates aligned storage, constructs a
     // constant descriptor and calls the already-native binding entry.
     const uint64_t ctx=field<uint64_t>(dev,0x50);
-    const uint64_t p=uint64_t(nd::s_alloc(ctx,bytes,4));
+    const uint64_t p=uint64_t(nd::ctx_alloc(ctx,bytes,4));
     if(!p){log("nd: native constant allocation failed (%u bytes)",bytes);std::abort();}
-    uint32_t words[4];
-    ng::constant_words(words,p,bytes);
-    ng::buffer_memory_type(words,0x10);
-    nd::s_set_cbs(ctx+0xc0,stage,slot,1,words);
+    // (the original builds a V#: stride 16, (bytes + 15) / 16 records)
+    nd::bind_constants(ctx, stage, slot, p, (bytes + 15) & ~15u);
     const int s = nr::gnm_stage_index(stage);
     if (s >= 0 && slot < 16) nr::dev_state(dev)->cb[s][slot] = {p, bytes};
     return p;
@@ -1149,10 +1157,8 @@ D1_SYSV void h_blit_issue(void* batch,void* record) {
         }
         const uint64_t cb=field<uint64_t>(dev,0x50);
         if(!cb){log("nd: blitter has no active native list");std::abort();}
-        // 0xF8F3A0 is already replaced by the native device's ordered DMA
-        // capture. A host memmove handles both overlap directions correctly.
-        using CopyFn=D1_SYSV void(*)(uint64_t,uint64_t,uint64_t,uint32_t,uint32_t);
-        reinterpret_cast<CopyFn>(nr::g_base+0xF8F3A0)(cb,load<uint64_t>(record,8),load<uint64_t>(record,0x10),uint32_t(size),1);
+        // (the native device's ordered copy; a host memmove handles both overlap directions)
+        nd::ctx_dma(cb,load<uint64_t>(record,8),load<uint64_t>(record,0x10),uint32_t(size));
         const uint32_t count=load<uint32_t>(batch,4);
         store(batch,4,count+1);
         if(count>=4000)store(batch,13,uint8_t(1));
@@ -1171,10 +1177,9 @@ D1_SYSV void h_blit_batch_end(void* batch) {
     const auto dev=blit_device();
     const uint64_t cb=field<uint64_t>(dev,0x50);
     if(!cb){log("nd: blitter completion has no active list");std::abort();}
-    using LabelFn=D1_SYSV void(*)(uint64_t,uint32_t,uint32_t,uint64_t,uint32_t,uint64_t,uint32_t,uint32_t);
     const uint64_t label=nr::eb<uint64_t>(0x26DF288);
     const uint64_t sequence=uint64_t(int64_t(load<int32_t>(batch,0)));
-    reinterpret_cast<LabelFn>(nr::g_base+0xF80C90)(cb,4,0,label,1,sequence,0,0);
+    nd::ctx_eop_label(cb,label,1,sequence,false);
     if(!load<uint32_t>(batch,8)){
         blit_close_device(dev);
         using ResetFn=D1_SYSV void(*)(uint64_t);
@@ -2043,8 +2048,7 @@ D1_SYSV void h_cbm_close(uint64_t cbm,uint32_t emit,uint32_t index,uint64_t rec,
     })){log("nd: native CBM close without reservation");std::abort();}
     if(!rec||field<uint32_t>(rec,0x1c)!=index){log("nd: native CBM record/slot mismatch");std::abort();}
     if(emit==1){
-        using LabelFn=D1_SYSV void(*)(uint64_t,uint32_t,uint32_t,uint64_t,uint32_t,uint64_t,uint32_t,uint32_t);
-        reinterpret_cast<LabelFn>(nr::g_base+0xF80C90)(gfx,4,0,field<uint64_t>(cbm,0x20),1,sequence,0,0);
+        nd::ctx_eop_label(gfx,field<uint64_t>(cbm,0x20),1,sequence,false);
     }
 }
 D1_SYSV void h_cbm_tick(uint64_t cbm){
@@ -2147,7 +2151,7 @@ void arena_free(uint8_t* p) {
 }
 std::mutex g_global_alloc_m;
 std::vector<uint8_t*> g_global_alloc;
-D1_SYSV void* s_alloc(uint64_t cb, uint32_t bytes, uint32_t align_log2) {
+void* ctx_alloc(uint64_t cb, uint32_t bytes, uint32_t align_log2) {
     const uint64_t align = uint64_t(1) << std::min(align_log2, 12u);
     const int c = ctx_of_cb(cb);
     List* l = list_of(c);
@@ -2177,8 +2181,7 @@ D1_SYSV void* s_alloc(uint64_t cb, uint32_t bytes, uint32_t align_log2) {
     l->used = size_t(p - base) + bytes;
     return reinterpret_cast<void*>(p);
 }
-D1_SYSV void s_eop_label(uint64_t cb, uint32_t, uint32_t, uint64_t addr, uint32_t data_sel, uint64_t data, uint32_t,
-                         uint32_t int_sel) {
+void ctx_eop_label(uint64_t cb, uint64_t addr, uint32_t data_sel, uint64_t data, bool int_sel) {
     List* l = list_of(ctx_of_cb(cb));
     if (!l) return;
     if (addr >= 0x10000 && (data_sel == 1 || data_sel == 2 || data_sel == 3)) {
@@ -2193,10 +2196,10 @@ D1_SYSV void s_eop_label(uint64_t cb, uint32_t, uint32_t, uint64_t addr, uint32_
     }
     if (int_sel) l->eop = true;
 }
-D1_SYSV void s_eop_interrupt(uint64_t cb) {
+void ctx_eop_interrupt(uint64_t cb) {
     if (List* l = list_of(ctx_of_cb(cb))) l->eop = true;
 }
-D1_SYSV void s_zpass(uint64_t cb, uint32_t end, uint64_t results) {
+void ctx_zpass(uint64_t cb, uint32_t end, uint64_t results) {
     const int c = ctx_of_cb(cb);
     if (c < 0 || results < 0x10000) return;
     ng::Draw* d = nr::alloc_draw();
@@ -2204,7 +2207,7 @@ D1_SYSV void s_zpass(uint64_t cb, uint32_t end, uint64_t results) {
     d->index_addr = end == 1 ? results + 8 : results;
     add(c, d);
 }
-D1_SYSV void s_pred_on(uint64_t cb, uint64_t addr, uint32_t, uint32_t visible) {
+void ctx_pred_on(uint64_t cb, uint64_t addr, uint32_t visible) {
     *reinterpret_cast<uint8_t*>(cb + 0x28) |= 1;
     const int c = ctx_of_cb(cb);
     if (c < 0) return;
@@ -2213,7 +2216,7 @@ D1_SYSV void s_pred_on(uint64_t cb, uint64_t addr, uint32_t, uint32_t visible) {
     d->index_addr = addr & ~15ull, d->count = visible & 1;
     add(c, d);
 }
-D1_SYSV void s_pred_off(uint64_t cb) {
+void ctx_pred_off(uint64_t cb) {
     *reinterpret_cast<uint8_t*>(cb + 0x28) &= ~1;
     const int c = ctx_of_cb(cb);
     if (c < 0) return;
@@ -2221,7 +2224,7 @@ D1_SYSV void s_pred_off(uint64_t cb) {
     d->kind = ng::Draw::PredOff;
     add(c, d);
 }
-D1_SYSV void s_dma(uint64_t cb, uint64_t dst, uint64_t src, uint32_t bytes) {
+void ctx_dma(uint64_t cb, uint64_t dst, uint64_t src, uint32_t bytes) {
     const int c = ctx_of_cb(cb);
     if (c < 0 || !bytes) return;
     ng::Draw* d = nr::alloc_draw();
@@ -2231,25 +2234,37 @@ D1_SYSV void s_dma(uint64_t cb, uint64_t dst, uint64_t src, uint32_t bytes) {
     guest_capture_move_spans(dst,src,bytes,d->dma_dst_spans,d->dma_src_spans);
     add(c, d);
 }
-D1_SYSV void s_set_cbs(uint64_t cue, uint32_t stage, uint32_t first, uint32_t count, const uint32_t* vs) {
+// A constant buffer bound on a context (the engine's own calls: native_bind_constants). addr 0: unbound.
+void bind_constants(uint64_t ctx, uint32_t stage, uint32_t slot, uint64_t addr, uint32_t bytes) {
     const int s = nr::gnm_stage_index(stage);
-    if (s < 0) return;
-    nr::CueState* cst = nr::cue_state(cue, true);
-    List* l = list_of(ctx_of_cb(cue - 0xC0));
-    for (uint32_t k = 0; k < count && first + k < 16; ++k) {
-        ng::Draw::Cb& cbv = cst->cb[s][first + k];
-        if (!vs) {
-            cbv = {};
-        } else {
-            const uint32_t* v = vs + 4 * k;
-            const uint64_t base = uint64_t(v[0]) | uint64_t(v[1] & 0xFFF) << 32;
-            const uint32_t stride = v[1] >> 16 & 0x3FFF, records = v[2];
-            const uint64_t bytes = stride ? uint64_t(stride) * records : records;
-            cbv = {base, uint32_t(std::min<uint64_t>(bytes, 1u << 20))};
-        }
-        if (l) bind_cb(l, s, first + k, cbv);
-        if (const int cc = ctx_of_cb(cue - 0xC0); cc >= 0) g_ctx_cb[cc][s][first + k] = cbv;
-    }
+    if (s < 0 || slot >= 16 || !ctx) return;
+    nr::CueState* cst = nr::cue_state(ctx + 0xC0, true);
+    ng::Draw::Cb& cbv = cst->cb[s][slot];
+    cbv = addr ? ng::Draw::Cb{addr, std::min<uint32_t>(bytes, 1u << 20)} : ng::Draw::Cb{};
+    const int cc = ctx_of_cb(ctx);
+    if (List* l = list_of(cc)) bind_cb(l, s, slot, cbv);
+    if (cc >= 0) g_ctx_cb[cc][s][slot] = cbv;
+}
+// The console library's context functions the device layer used to reach (constant memory 00f7feb0,
+// end-of-pipe label 00f80c90 and interrupt 00f80d70, occlusion counters 00f80ae0, predication 00f809f0 /
+// 00f80a80, DMA 00f8f3a0, constant-buffer binding 00f8b500). Every engine caller of each is overridden
+// (enhanced device layer, or replaced here: the blitter and the command-buffer manager) and calls the
+// native device directly, so reaching one means a caller was missed: a logged blocker, not a path.
+[[noreturn]] void context_library_blocker(const char* what, const void* from) {
+    log("nd: BLOCKER: the console library's %s was called from %p", what, from);
+    std::abort();
+}
+D1_SYSV void* lib_alloc_blocked(uint64_t, uint32_t, uint32_t) { context_library_blocker("constant memory allocation (00f7feb0)", __builtin_return_address(0)); }
+D1_SYSV void lib_eop_label_blocked(uint64_t, uint32_t, uint32_t, uint64_t, uint32_t, uint64_t, uint32_t, uint32_t) {
+    context_library_blocker("end-of-pipe label (00f80c90)", __builtin_return_address(0));
+}
+D1_SYSV void lib_eop_interrupt_blocked(uint64_t, uint32_t, uint32_t) { context_library_blocker("end-of-pipe interrupt (00f80d70)", __builtin_return_address(0)); }
+D1_SYSV void lib_zpass_blocked(uint64_t, uint32_t, uint64_t) { context_library_blocker("occlusion counters (00f80ae0)", __builtin_return_address(0)); }
+D1_SYSV void lib_pred_on_blocked(uint64_t, uint64_t, uint32_t, uint32_t) { context_library_blocker("predication begin (00f809f0)", __builtin_return_address(0)); }
+D1_SYSV void lib_pred_off_blocked(uint64_t) { context_library_blocker("predication end (00f80a80)", __builtin_return_address(0)); }
+D1_SYSV void lib_dma_blocked(uint64_t, uint64_t, uint64_t, uint32_t) { context_library_blocker("DMA (00f8f3a0)", __builtin_return_address(0)); }
+D1_SYSV void lib_set_cbs_blocked(uint64_t, uint32_t, uint32_t, uint32_t, const uint32_t*) {
+    context_library_blocker("constant-buffer binding (00f8b500)", __builtin_return_address(0));
 }
 
 // A list's chunks are reused once the GPU has finished every recording made up to the list's
@@ -2307,14 +2322,14 @@ bool install() {
     auto rep = [&](uint64_t off, const void* fn) {
         if (!replace_eboot_function(off, fn)) ok = false, log("nd: replacing eboot+%#llx failed", (unsigned long long)off);
     };
-    rep(0xF7FEB0, reinterpret_cast<const void*>(&s_alloc));
-    rep(0xF80C90, reinterpret_cast<const void*>(&s_eop_label));
-    rep(0xF80D70, reinterpret_cast<const void*>(&s_eop_interrupt));
-    rep(0xF80AE0, reinterpret_cast<const void*>(&s_zpass));
-    rep(0xF809F0, reinterpret_cast<const void*>(&s_pred_on));
-    rep(0xF80A80, reinterpret_cast<const void*>(&s_pred_off));
-    rep(0xF8F3A0, reinterpret_cast<const void*>(&s_dma));
-    rep(0xF8B500, reinterpret_cast<const void*>(&s_set_cbs));
+    rep(0xF7FEB0, reinterpret_cast<const void*>(&lib_alloc_blocked));
+    rep(0xF80C90, reinterpret_cast<const void*>(&lib_eop_label_blocked));
+    rep(0xF80D70, reinterpret_cast<const void*>(&lib_eop_interrupt_blocked));
+    rep(0xF80AE0, reinterpret_cast<const void*>(&lib_zpass_blocked));
+    rep(0xF809F0, reinterpret_cast<const void*>(&lib_pred_on_blocked));
+    rep(0xF80A80, reinterpret_cast<const void*>(&lib_pred_off_blocked));
+    rep(0xF8F3A0, reinterpret_cast<const void*>(&lib_dma_blocked));
+    rep(0xF8B500, reinterpret_cast<const void*>(&lib_set_cbs_blocked));
     rep(0x7DB810,reinterpret_cast<const void*>(&h_record_segment));
     ok &= hook(0x7DB900, &h_save_state, o_save_state, "cmdlist_save_state");
     rep(0x7EF7D0,reinterpret_cast<const void*>(&h_cbm_init));
@@ -2682,9 +2697,9 @@ bool native_gfx_install() {
         return false;
     }
     bool ok = true;
-    ok &= replace_eboot_function(0xF7CF90,reinterpret_cast<const void*>(&nr::build_vsharp));
-    ok &= replace_eboot_function(0xF7D180,reinterpret_cast<const void*>(&nr::build_csharp));
-    ok &= replace_eboot_function(0xF7D010,reinterpret_cast<const void*>(&nr::set_buffer_memory_type));
+    ok &= replace_eboot_function(0xF7CF90,reinterpret_cast<const void*>(&nr::build_vsharp_blocked));
+    ok &= replace_eboot_function(0xF7D180,reinterpret_cast<const void*>(&nr::build_csharp_blocked));
+    ok &= replace_eboot_function(0xF7D010,reinterpret_cast<const void*>(&nr::buffer_memory_type_blocked));
     ok &= asset_backing::install();
     ok &= nd::install();
     log("native gfx: %s", ok ? "native device ready" : "required native device hooks failed");
@@ -2772,6 +2787,20 @@ void native_draw_inline(uint64_t device, uint32_t prim, int32_t prims, const voi
     r_draw_inline(device, prim, prims, data, stride, caller);
 }
 void native_clear(uint64_t device, uint32_t mask) { r_clear(device, mask); }
+void* native_alloc_constants_raw(uint64_t device, uint32_t bytes, uint32_t align_log2) {
+    return nd::ctx_alloc(field<uint64_t>(device, 0x50), bytes, align_log2);
+}
+void native_end_of_pipe_interrupt(uint64_t device) { nd::ctx_eop_interrupt(field<uint64_t>(device, 0x50)); }
+void native_occlusion_counters(uint64_t device, bool end, uint64_t* counters) {
+    nd::ctx_zpass(field<uint64_t>(device, 0x50), end ? 1 : 0, uint64_t(counters));
+}
+void native_predicate_begin(uint64_t device, const uint64_t* counters, bool visible) {
+    nd::ctx_pred_on(field<uint64_t>(device, 0x50), uint64_t(counters), visible ? 1 : 0);
+}
+void native_predicate_end(uint64_t device) { nd::ctx_pred_off(field<uint64_t>(device, 0x50)); }
+void native_bind_constants(uint64_t device, uint32_t stage, uint32_t slot, const void* addr, uint32_t bytes) {
+    nd::bind_constants(field<uint64_t>(device, 0x50), stage, slot, uint64_t(addr), bytes);
+}
 uint64_t native_alloc_constants(uint64_t device, uint32_t stage, uint32_t slot, uint32_t bytes) {
     return r_alloc_constants(device, stage, slot, bytes);
 }

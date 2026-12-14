@@ -33,12 +33,15 @@ FUNCTIONS = [("ps4-0133", "007dcce0", "cmdlist_begin"), ("ps4-0133", "007dcec0",
              ("ps4-0133", "007e0f70", "set_stencil"), ("ps4-0133", "007e0f90", "set_stencil_ref"),
              ("ps4-0133", "007e2a80", "set_index_reset"), ("ps4-0133", "007e0780", "dispatch"), ("ps4-0133", "007dc270", "reset_device_state"),
              ("ps4-0133", "007dfac0", "set_viewport_scissor"), ("ps4-0133", "007de370", "set_viewport"), ("ps4-0133", "007e2cb0", "draw_fullscreen"),
+             ("ps4-0133", "007e2b50", "bind_vs_constant_block"),
              ("ps4-0133", "007e2480", "clear_color_targets"), ("ps4-0133", "007e2760", "clear_depth_stencil"),
              ("ps4-0133", "007e2a00", "clear"), ("ps4-0133", "007df850", "clear_depth_by_draw"),
              ("ps4-0133", "007e2000", "decompress_target"), ("ps4-0133", "007e0040", "copy_texture"),
              ("ps4-0133", "007e08a0", "resolve_depth"), ("ps4-0133", "007e0ae0", "copy_depth"),
              ("ps4-0133", "007e03a0", "gpu_flush_wait"), ("ps4-0133", "007e1510", "unbind_texture_everywhere"),
              ("ps4-0133", "007e12c0", "occlusion_begin"), ("ps4-0133", "007e1390", "occlusion_end"),
+             ("ps4-0133", "007e14b0", "predicate_begin"), ("ps4-0133", "007e14d0", "predicate_end"),
+             ("ps4-0133", "007dce80", "cmdlist_end_and_submit"),
              ("ps4-0133", "007e05c0", "compute_copy"), ("ps4-0133", "007df6e0", "flush_render_targets"),
              ("ps4-0133", "007dcaf0", "device_frame_reset"), ("ps4-0133", "007e1b60", "set_fast_clear_color"),
              ("ps4-0133", "007e1d10", "clear_by_compute"), ("ps4-0133", "007e1ea0", "fast_clear_target"),
@@ -54,7 +57,9 @@ TARGET_HOOKS = [0xf82b00, 0xf7d980, 0xf7d780, 0xf7e440, 0x7dfac0,  # (after SUBM
                 0xf82b70, 0x057e60, 0xf7d730, 0xf82ae0, 0xf826c0, 0xf7fd40, 0xf83e80,
                 0xf7e540, 0xf7e2e0, 0xf83530, 0xf841b0, 0xf81f80, 0xc2e290, 0xf7e550, 0x066dc0, 0xf80ae0, 0xf805c0, 0xf839a0, 0xf8b1f0, 0xf7ed40, 0xf7d0a0, 0xf8b2e0, 0xf8b0c0,
                 0x2836d0, 0xf82ba0, 0xf7d710,
-                0xf811c0, 0xf81c70, 0xf81c80, 0xf804f0, 0x818ec0, 0x818240, 0x818250, 0x818300, 0x818e20]
+                0xf811c0, 0xf81c70, 0xf81c80, 0xf804f0, 0x818ec0, 0x818240, 0x818250, 0x818300, 0x818e20,
+                0xf809f0, 0xf80a80, 0xf80d70]
+LATE_HOOKS = [0x7dcec0]  # (after TARGET_HOOKS in the probe's table; hooked only for cmdlist_end_and_submit)
 HOOKS = [0x06ac60, 0x7ef890, 0x7dc270, 0x7ef9c0, 0x12aa980, 0xf7feb0, 0x7ef3a0, 0xf81220, 0x7db810,
          0x0f2c60, 0x0f2dc0, 0x12aba50, 0x0fb860, 0x12ab3b0, 0xf84740, 0xf84750, 0x068e80, 0x068ea0, 0x12aba60,
          0x7efc00, 0xf7d2f0, 0xf8ede0, 0xf84db0, 0xf7e5e0, 0xf80c90,
@@ -136,6 +141,9 @@ def main(eboot):
         for fn in (lib.recon_clear, lib.orig_clear):
             fn.argtypes = [C.c_float] * 4 + [C.c_void_p, C.c_uint32]
         lib.recon_fullscreen.argtypes = [C.c_float, C.c_float, C.c_void_p, C.c_int32, C.c_int32]
+        lib.recon_vs_constant_block.argtypes = [C.c_void_p]
+        lib.recon_predicate.argtypes = [C.c_void_p, C.c_uint32, C.c_void_p]
+        lib.recon_end_and_submit.argtypes = [C.c_void_p]
         lib.recon_viewport.argtypes = [C.c_void_p] + [C.c_uint32] * 4 + [C.c_float] * 2
         lib.recon_viewport_only.argtypes = [C.c_void_p] + [C.c_uint32] * 4 + [C.c_float] * 2
         lib.recon_dispatch.argtypes = [C.c_void_p, C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32, C.c_int32]
@@ -550,6 +558,20 @@ def main(eboot):
                     raise AssertionError(("fullscreen", case, "log", [hex(x) for x in la][:40], [hex(x) for x in lb][:40],
                                           "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
             print(f"draw_fullscreen: {CASES} cases identical", flush=True)
+            o_vcb = C.CFUNCTYPE(None, C.c_void_p)(mem.addr + 0x7e2b50)
+            for case in range(CASES):
+                seed = rng.getrandbits(64)
+                results = []
+                for side in (o_vcb, lib.recon_vs_constant_block):
+                    lib.probe_case_state(seed, 0)
+                    side(lib.probe_device())
+                    k = lib.probe_log(out)
+                    results.append((list(out[:k]), bytes(probe)))
+                if results[0] != results[1]:
+                    (la, ma), (lb, mb) = results
+                    raise AssertionError(("vs_constant_block", case, "log", [hex(x) for x in la][:40], [hex(x) for x in lb][:40],
+                                          "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
+            print(f"bind_vs_constant_block: {CASES} cases identical", flush=True)
             lib.probe_set_clear_entry(mem.addr + 0x7e2480)
             for case in range(CASES):
                 seed, mask = rng.getrandbits(64), rng.randrange(0, 256)
@@ -700,6 +722,41 @@ def main(eboot):
                     raise AssertionError(("occlusion", end, case, [hex(x) for x in la], [hex(x) for x in lb],
                                           "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
             print(f"occlusion_begin, occlusion_end: {CASES} cases identical", flush=True)
+            o_pb = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p)(mem.addr + 0x7e14b0)
+            o_pe = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p)(mem.addr + 0x7e14d0)
+            for case in range(CASES):
+                seed, end = rng.getrandbits(64), case & 1
+                results = []
+                for side in ("orig", "recon"):
+                    q = lib.probe_query(seed)
+                    if side == "orig": (o_pe if end else o_pb)(lib.probe_device(), q)
+                    else: lib.recon_predicate(lib.probe_device(), end, q)
+                    k = lib.probe_log(out)
+                    results.append((list(out[:k]), bytes(probe)))
+                if results[0] != results[1]:
+                    (la, ma), (lb, mb) = results
+                    raise AssertionError(("predicate", end, case, [hex(x) for x in la], [hex(x) for x in lb],
+                                          "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
+            print(f"predicate_begin, predicate_end: {CASES} cases identical", flush=True)
+            base = len(HOOKS) + 1 + len(TARGET_HOOKS)
+            for k, va in enumerate(LATE_HOOKS):
+                hook(mem, va, lib.probe_hook(base + k))
+            o_es = C.CFUNCTYPE(None, C.c_void_p)(mem.addr + 0x7dce80)
+            for case in range(CASES):
+                seed = rng.getrandbits(64)
+                results = []
+                for side in (o_es, lib.recon_end_and_submit):
+                    lib.probe_case_state(seed, 0)
+                    side(lib.probe_device())
+                    k = lib.probe_log(out)
+                    results.append((list(out[:k]), bytes(probe)))
+                if results[0] != results[1]:
+                    (la, ma), (lb, mb) = results
+                    raise AssertionError(("end_and_submit", case, [hex(x) for x in la], [hex(x) for x in lb],
+                                          "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
+            for va in LATE_HOOKS:
+                unhook(mem, va)
+            print(f"cmdlist_end_and_submit: {CASES} cases identical", flush=True)
             unhook(mem, 0x7e0780) if 0x7e0780 in ORIGINAL else None
             I = C.c_int32
             o_cc = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, I, I, I, I, C.c_void_p, I, I)(mem.addr + 0x7e05c0)
