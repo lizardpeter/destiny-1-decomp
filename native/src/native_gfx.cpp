@@ -573,9 +573,17 @@ void resolve_live(ng::Draw* d) {
     LiveDraw& L = *dev_state(t_capture_dev)->live;  // (the device the draw was captured from)
     unsigned parts = L.dirty;
     if (parts & ng::kMaterialVertices) ++g_live_vertices;
-    if (!(parts & ng::kMaterialTextures) &&
-        (!d->material_ready || d->native_tex_ready[0] != d->active_tex_mask[0] || d->native_tex_ready[1] != d->active_tex_mask[1]))
-        parts |= ng::kMaterialTextures, ++g_live_unready;
+    // Textures are resolved again only for a registered texture not resident at the last resolution: a
+    // slot with no registered texture (a render target's T#, a CPU-written one) is never resolved at
+    // capture (the recording pass settles it), so resolving again would give the same result.
+    auto registered_unready = [&] {
+        if (!d->material_ready) return true;
+        for (int s = 0; s < 2; ++s)
+            for (uint32_t m = d->active_tex_mask[s] & ~d->native_tex_ready[s]; m; m &= m - 1)
+                if (d->tex_res[s][__builtin_ctz(m)]) return true;
+        return false;
+    };
+    if (!(parts & ng::kMaterialTextures) && registered_unready()) parts |= ng::kMaterialTextures, ++g_live_unready;
     if (d->kind != L.kind || (d->kind == ng::Draw::Indexed && !same_res(d->ires, L.ires))) parts |= ng::kMaterialIndex;
     if (parts & ng::kMaterialTextures) ++g_live_textures;
     ng::resolve_material(d, parts);
@@ -2967,7 +2975,7 @@ void native_gfx_flip(void* addr, uint32_t width, uint32_t height) {
                         double(calls) / frames, double(ns) / 1e6 / frames, calls ? double(ns) / double(calls) : 0.0,
                         double(nd::g_segment_ns.exchange(0)) / 1e6 / frames, double(nd::g_close_ns.exchange(0)) / 1e6 / frames);
                     if (calls)
-                        log("nd: draws from the contexts' live state: %.1f%% after a resource change, %.1f%% with new vertex streams, %.1f%% resolving textures again (%.1f%% a slot changed, %.1f%% the shaders, %.1f%% a texture not native)",
+                        log("nd: draws from the contexts' live state: %.1f%% after a resource change, %.1f%% with new vertex streams, %.1f%% resolving textures again (%.1f%% a slot changed, %.1f%% the shaders, %.1f%% a registered texture not resident)",
                             100.0 * double(nr::g_live_fresh.exchange(0)) / double(calls), 100.0 * double(nr::g_live_vertices.exchange(0)) / double(calls),
                             100.0 * double(nr::g_live_textures.exchange(0)) / double(calls), 100.0 * double(nr::g_live_slots.exchange(0)) / double(calls),
                             100.0 * double(nr::g_live_shaders.exchange(0)) / double(calls), 100.0 * double(nr::g_live_unready.exchange(0)) / double(calls));
