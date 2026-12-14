@@ -214,6 +214,8 @@ void cpu_wrote(uint64_t addr, uint64_t size);
 void target_record_filled(const uint32_t* record);
 // The target a T# reads (see Draw::tex_target): the image its record's fill made it for; lock-free.
 uintptr_t record_target(const uint32_t* tsharp);
+// Changes whenever a render-target record's fill publishes a T# (what record_target returns may change).
+uint64_t record_target_generation();
 void target_record_released(const uint32_t* record);
 void discard_recorded(uint32_t handle);
 void after_gpu(std::function<void()> fn);

@@ -1236,6 +1236,7 @@ struct Renderer {
     };
     static constexpr size_t kDescEntries = 4096;
     std::unique_ptr<DescEntry[]> descs = std::make_unique<DescEntry[]>(kDescEntries);
+    std::atomic<uint64_t> desc_gen{0};  // changes with every publication (record_target_generation)
     void publish_desc(const uint32_t* t, uintptr_t img);
     uintptr_t find_desc(const uint32_t* t) const;
     uint64_t rec_fills = 0, rec_made = 0, rec_releases = 0;
@@ -6091,6 +6092,7 @@ void Renderer::publish_desc(const uint32_t* t, uintptr_t img) {
     std::memcpy(slot->words, t, 32);
     slot->img.store(img, std::memory_order_relaxed);
     slot->seq.fetch_add(1, std::memory_order_release);
+    desc_gen.fetch_add(1, std::memory_order_release);
 }
 uintptr_t Renderer::find_desc(const uint32_t* t) const {
     const uint64_t h = hash_bytes(t, 32);
@@ -8135,6 +8137,7 @@ void target_record_released(const uint32_t* rec) {
     g->record_released(rec);
 }
 uintptr_t record_target(const uint32_t* t) { return g ? g->find_desc(t) : 0; }
+uint64_t record_target_generation() { return g ? g->desc_gen.load(std::memory_order_acquire) : 0; }
 void cpu_wrote(uint64_t addr, uint64_t size) {
     if (!g || !g->dynamic_copy || addr < 0x10000) return;
     std::lock_guard lk(g->dyn_m);

@@ -428,6 +428,7 @@ struct LiveDraw {
     struct Stream { uint32_t handle, offset, count, cached_handle, cached_offset; int32_t raw; } stream[32] = {};
     // the textures' and samplers' sources, the shaders, the fixed-function state's inputs
     uint64_t tex_src[ng::kStages][16] = {}, smp_src[ng::kStages][16] = {};
+    uint64_t desc_gen = 0;  // record_target_generation() when the sampled targets were last looked up
     const uint8_t *vs = nullptr, *ps = nullptr;
     bool state = false;
     uint32_t state_in[6] = {};
@@ -490,15 +491,24 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
             L.vertices = true;
             L.dirty |= ng::kMaterialVertices;
         }
-        // textures and samplers
+        // textures and samplers. A slot is looked at again when the engine bound another object to it, or the
+        // registry changed (a registered texture's T# is rewritten in place only with a registry event:
+        // bind, re-point, move, mip change), or, for a T# that is no registered texture (a render target's,
+        // copied around by value), when its words changed. A sampled target's image is looked up again only
+        // then, or when a record's fill published T#s since.
+        const uint64_t dgen = ng::record_target_generation();
+        const bool targets_moved = dgen != L.desc_gen;
+        L.desc_gen = dgen;
         for (int s = 0; s < 2; ++s) {
             const uint32_t gnm = s ? 1 : 2;
             for (int i = 0; i < 16; ++i) {
                 const uint16_t bit = uint16_t(1u << i);
                 const uint64_t t = field<uint64_t>(dev, 0x1E78 + gnm * 0x80 + i * 8);
+                bool slot_changed = false;
                 if (t >= 0x10000) {
                     if (fresh || L.tex_src[s][i] != t || !(d->tex_mask[s] & bit) ||
-                        std::memcmp(d->tex[s][i], reinterpret_cast<const void*>(t), 32) != 0) {
+                        (!d->tex_res[s][i] && std::memcmp(d->tex[s][i], reinterpret_cast<const void*>(t), 32) != 0)) {
+                        slot_changed = true;
                         const auto before = resreg::g_on ? resreg::get(t) : 0;
                         std::memcpy(d->tex[s][i], reinterpret_cast<const void*>(t), 32);
                         const auto after = resreg::g_on ? resreg::get(t) : 0;
@@ -514,6 +524,7 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
                     d->tex_mask[s] &= uint16_t(~bit), d->tex_res[s][i] = 0, d->tex_obj[s][i] = 0;
                     L.tex_src[s][i] = t;
                     L.dirty |= ng::kMaterialTextures;
+                    slot_changed = true;
                 }
                 const uint64_t p = field<uint64_t>(dev, (s ? 0x2278 : 0x22F8) + i * 8);
                 if (p >= 0x10000) {
@@ -529,7 +540,8 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
                 }
                 d->cb[s][i] = cs ? cs->cb[s][i] : ds->cb[s][i];
                 // (a render target: the image its descriptor was made for, looked up at this call)
-                d->tex_target[s][i] = (d->tex_mask[s] & bit) && !d->tex_res[s][i] ? ng::record_target(d->tex[s][i]) : 0;
+                if (slot_changed || targets_moved || fresh)
+                    d->tex_target[s][i] = (d->tex_mask[s] & bit) && !d->tex_res[s][i] ? ng::record_target(d->tex[s][i]) : 0;
             }
         }
     }
