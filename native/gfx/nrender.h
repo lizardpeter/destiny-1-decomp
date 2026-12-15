@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <vector>
 #include "../src/native_mapping_contract.h"
+#include "native_buffer_binding.h"
 
 namespace d1::tiling { struct Surface; }
 namespace d1::ng {
@@ -76,7 +77,7 @@ struct Draw {
     const uint8_t* ps = nullptr;  // Gnm PsShader
     uint64_t shader_res[kStages] = {}; // resource epoch at native preparation (0: unregistered)
     uint32_t num_vb = 0;
-    uint32_t vb[16][4] = {};    // V# per vertex buffer API slot (vertex declaration element)
+    VertexStream vb[16];        // per vertex buffer API slot (vertex declaration element): address, stride, records, formats
     uint32_t tex[kStages][16][8] = {};
     uint32_t smp[kStages][16][4] = {};
     uint16_t tex_mask[kStages] = {}, smp_mask[kStages] = {};

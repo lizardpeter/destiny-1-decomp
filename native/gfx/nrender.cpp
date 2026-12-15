@@ -1364,13 +1364,14 @@ struct Renderer {
         uint64_t vs_hash = 0, ps_hash = 0;
         uint64_t tex_sig[2] = {};
         uint64_t vb_sig = 0;
-        uint32_t vb1[16] = {}, vb3[16] = {};
+        uint16_t vb_stride[16] = {};
+        uint8_t vb_format[16] = {};  // data format | number format << 4
         RenderState state{};
         uint16_t color_fmt[8] = {};
         uint16_t depth_fmt = 0;
         uint8_t depth_stencil = 0, tex_dk[2][16] = {}, pad[9] = {};
     };
-    static_assert(sizeof(DiskPipeSpec) == 264, "no implicit padding: specs are hashed and stored as bytes");
+    static_assert(sizeof(DiskPipeSpec) == 184, "no implicit padding: specs are hashed and stored as bytes");
     // Translated shaders on disk (<pipeline cache>.shaders): key -> where its Result is in shader_disk.
     // Written by this translator build only; new translations are appended when the caches are saved.
     // The file stays on disk: it is a run of zstd frames (each about 1 MiB of records); the index says which
@@ -3549,8 +3550,8 @@ void Renderer::warm_shader_specs(const uint8_t* obj, bool vs, uint64_t res) {
             for (int k = 0; k < 16; ++k) d.tex_dk[s][k] = sp.tex_dk[s][k];
         }
         for (int k = 0; k < 16; ++k) {
-            d.vb[k][1] = sp.vb1[k];
-            d.vb[k][3] = sp.vb3[k];
+            d.vb[k].stride = sp.vb_stride[k];
+            d.vb[k].dfmt = sp.vb_format[k] & 15, d.vb[k].nfmt = sp.vb_format[k] >> 4;
         }
         Image c_imgs[8]{}, d_img{};
         Image* c_ptrs[8]{};
@@ -3660,7 +3661,7 @@ const uint8_t* Renderer::shader_disk_frame(uint32_t fi) {  // (pipe_m held)
 
 void Renderer::load_pipeline_specs() {
     if (!opt.pipeline_cache) return;
-    const std::string path = std::string(opt.pipeline_cache) + ".specs.v3";
+    const std::string path = std::string(opt.pipeline_cache) + ".specs.v4";
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return;
     std::fseek(f, 0, SEEK_END);
@@ -3976,15 +3977,15 @@ Pipeline* Renderer::pipeline_resolve(const Draw& dr, Image* const* colors, Image
     uint32_t uin = 0, sin = 0;
     for (const auto& a : vs->res.attribs)
         if (a.dfmt == 0xFF && a.location < 32) {
-            const uint32_t nf = dr.vb[a.vb_slot & 15][3] >> 12 & 7;
+            const uint32_t nf = dr.vb[a.vb_slot & 15].nfmt;
             if (nf == 4) uin |= 1u << a.location;
             if (nf == 5) sin |= 1u << a.location;
         }
     uint32_t scl = 0;
     for (const auto& a : vs->res.attribs) {
         if (a.location >= 32) continue;
-        const uint32_t* v = dr.vb[a.vb_slot & 15];
-        const uint32_t df = a.dfmt == 0xFF ? (v[3] >> 15 & 0xF) : a.dfmt, nf = a.dfmt == 0xFF ? (v[3] >> 12 & 7) : a.nfmt;
+        const VertexStream& v = dr.vb[a.vb_slot & 15];
+        const uint32_t df = a.dfmt == 0xFF ? v.dfmt : a.dfmt, nf = a.dfmt == 0xFF ? v.nfmt : a.nfmt;
         bool su, ss;
         vertex_format_here(df, nf, su, ss);
         if (su) uin |= 1u << a.location, scl |= 1u << a.location;
@@ -4001,8 +4002,8 @@ Pipeline* Renderer::pipeline_resolve(const Draw& dr, Image* const* colors, Image
     // different geometry shader / index expansion contracts. Key the guest primitive.
     uint64_t key = mix(mix(uint64_t(vs), uint64_t(ps)), dr.prim);
     for (const auto& a : vs->res.attribs) {
-        const uint32_t* v = dr.vb[a.vb_slot & 15];
-        key = mix(key, (v[1] >> 16 & 0x3FFF) | uint64_t(v[3] >> 12 & 0x7F) << 16 | uint64_t(a.index_vgpr) << 24);
+        const VertexStream& v = dr.vb[a.vb_slot & 15];
+        key = mix(key, v.stride | uint64_t(v.nfmt | v.dfmt << 3) << 16 | uint64_t(a.index_vgpr) << 24);
     }
     key = mix(key, dr.state);
     for (int i = 0; i < 8; ++i) key = mix(key, colors[i] ? colors[i]->format : 0);
@@ -4044,10 +4045,10 @@ Pipeline* Renderer::pipeline_resolve(const Draw& dr, Image* const* colors, Image
     std::vector<VkVertexInputBindingDescription> vbind;
     std::vector<VkVertexInputAttributeDescription> vattr;
     for (const auto& a : vs->res.attribs) {
-        const uint32_t* v = dr.vb[a.vb_slot & 15];
-        const uint32_t stride = v[1] >> 16 & 0x3FFF;
+        const VertexStream& v = dr.vb[a.vb_slot & 15];
+        const uint32_t stride = v.stride;
         uint32_t dfmt = a.dfmt, nfmt = a.nfmt;
-        if (dfmt == 0xFF) dfmt = v[3] >> 15 & 0xF, nfmt = v[3] >> 12 & 7;
+        if (dfmt == 0xFF) dfmt = v.dfmt, nfmt = v.nfmt;
         bool su, ss;
         const VkFormat f = vertex_format_here(dfmt, nfmt, su, ss);
         if (std::none_of(vbind.begin(), vbind.end(), [&](auto& x) { return x.binding == a.vb_slot; }))
@@ -4142,8 +4143,8 @@ Pipeline* Renderer::pipeline_resolve(const Draw& dr, Image* const* colors, Image
     sp.tex_sig[1] = dr.ps ? (dr.tex_sig[1] & shader_tex_mask64(dr.ps, false, dr.shader_res[1])) : 0;
     sp.vb_sig = dr.vb_sig;
     for (int i = 0; i < 16; ++i) {
-        sp.vb1[i] = dr.vb[i][1];
-        sp.vb3[i] = dr.vb[i][3];
+        sp.vb_stride[i] = uint16_t(dr.vb[i].stride);
+        sp.vb_format[i] = uint8_t(dr.vb[i].dfmt | dr.vb[i].nfmt << 4);
     }
     sp.state = st8;
     for (int i = 0; i < 8; ++i) sp.color_fmt[i] = uint16_t(colors[i] ? colors[i]->format : 0);
@@ -5263,7 +5264,7 @@ void Renderer::resolve_draw_resources(Draw* const* draws, size_t count, std::uni
         if (!dr.vb_sig) {
             uint64_t vsig = 0;
             for (uint32_t i = 0; i < 16; ++i)
-                vsig = mix(vsig, uint64_t(dr.vb[i][1] >> 16) | uint64_t(dr.vb[i][3]) << 32);
+                vsig = mix(vsig, uint64_t(dr.vb[i].stride) | uint64_t(dr.vb[i].dfmt | dr.vb[i].nfmt << 4) << 32);
             dr.vb_sig = vsig | 1;
         }
         for (int s = 0; s < 2; ++s) {
@@ -5518,9 +5519,8 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
     if (!need_vrange && ige_whole) {
         for(uint32_t m=p->range_slots;m;m&=m-1){
             const uint32_t slot=__builtin_ctz(m);
-            const uint32_t* v = dr.vb[slot];
-            const uint64_t base = uint64_t(v[0]) | uint64_t(v[1] & 0xFFF) << 32;
-            const uint32_t stride = v[1] >> 16 & 0x3FFF;
+            const uint64_t base = dr.vb[slot].address;
+            const uint32_t stride = dr.vb[slot].stride;
             const Draw::Res& R = dr.vres[slot];
             if (!stride) continue;
             if (!(R.id && dr.inline_vertices.empty() && base >= R.base && base < R.base + R.size)) {
@@ -5547,10 +5547,9 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
 
     for(uint32_t m=p->vertex_slots;m;m&=m-1){
         const uint32_t slot=__builtin_ctz(m);
-        const uint32_t* v = dr.vb[slot];
-        const uint64_t base = uint64_t(v[0]) | uint64_t(v[1] & 0xFFF) << 32;
-        const uint32_t stride = v[1] >> 16 & 0x3FFF;
-        const uint32_t records = std::max(v[2], 1u);
+        const uint64_t base = dr.vb[slot].address;
+        const uint32_t stride = dr.vb[slot].stride;
+        const uint32_t records = std::max(dr.vb[slot].records, 1u);
         const bool per_instance = (p->instance_slots>>slot&1)!=0;
         const Draw::Res& R = dr.vres[slot];
 
@@ -7681,7 +7680,7 @@ void Renderer::save_pipeline_cache() {
             if (ok) std::remove(path.c_str()), std::rename(tmp.c_str(), path.c_str());
         }
         if (!specs->empty()) {
-            const std::string sp_path = path + ".specs.v3", sp_tmp = sp_path + ".tmp";
+            const std::string sp_path = path + ".specs.v4", sp_tmp = sp_path + ".tmp";
             if (FILE* sf = std::fopen(sp_tmp.c_str(), "wb")) {
                 const bool sok = std::fwrite(specs->data(), sizeof(DiskPipeSpec), specs->size(), sf) == specs->size();
                 std::fclose(sf);

@@ -195,6 +195,13 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    renderer's recording time 75 -> 57 ms, lock wait 14.6 -> 10.2 ms, frames the same. Left of the
    lock: targets made at record fills and first bindings, CPU-written textures (`apply_cpu_writes`,
    uploads in the pre-pass), feedback copies, and list ends.
+   Progress: vertex streams are no longer console descriptors. A draw's streams used to be packed into
+   V# words (the Gnm vertex-buffer leaf) from the engine's declaration and bound buffer, then decoded
+   again for the pipeline's vertex input, its key, the stream bindings and the persistent pipeline
+   specs. Each stream is now its address, stride, record count and the data and number formats the
+   engine's format word names (`ng::VertexStream`, `vertex_stream` in native/gfx/native_buffer_binding.h,
+   checked over all 65,536 format words by native-buffer-binding-test). The persistent pipeline specs
+   change with it (`.specs.v4`; the old file is not read, the specs fill again as the game is played).
    Deletes: `capture`, `ng::Draw` records, the remaining replay, `pre_pass`,
    `resolve_draw_resources`, the draw batch tables, pass tags, the per-thread and shared lookup caches,
    and the renderer lock on the draw path.

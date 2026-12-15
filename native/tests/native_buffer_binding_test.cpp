@@ -11,14 +11,11 @@ int main(){
     for(uint32_t f=0;f<65536;++f){
         const uint64_t addr=rng();
         const uint32_t stride=uint32_t(rng()),count=uint32_t(rng());
-        uint32_t w[4]{};
-        vertex_words(w,addr,f,stride,count);
-        check(w[0]==uint32_t(addr)&&w[2]==count);
-        check((w[1]&4095)==((addr>>32)&4095));
-        check((w[1]>>16)==(stride%16384));
-        const uint32_t expected=(f/4096)%4096+((f/256)%8)*4096+0x20000000u+
-            (((f%256)>0&&(f%256)<15&&((f/2048)%2)==0)?(f%16)*32768:0);
-        check(w[3]==expected);
+        const VertexStream v=vertex_stream(addr,f,stride,count);
+        check(v.address==addr&&v.records==count&&v.stride==stride%16384);
+        check(v.nfmt==(f/256)%8);
+        check(v.dfmt==(((f%256)>0&&(f%256)<15&&((f/2048)%2)==0)?f%16:0));
+        const uint32_t w[4]{uint32_t(rng()),uint32_t(rng()),uint32_t(rng()),uint32_t(rng())};
         for(uint32_t t=0;t<128;++t){
             uint32_t a[4]{w[0],w[1],w[2],w[3]};
             buffer_memory_type(a,t);

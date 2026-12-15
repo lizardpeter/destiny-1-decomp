@@ -350,8 +350,8 @@ uint32_t capture_vertex_streams(uint64_t dev, DevState* ds, ng::Draw* d, uint64_
             }
         }
         if(!binding.valid)continue;
-        ng::vertex_words(d->vb[i],binding.base+off,fmt,stride,binding.count);
-        vbsig = mix(vbsig, uint64_t(i) << 48 | uint64_t(d->vb[i][1] >> 16) | uint64_t(d->vb[i][3]) << 32);
+        d->vb[i] = ng::vertex_stream(binding.base + off, fmt, stride, binding.count);
+        vbsig = mix(vbsig, uint64_t(i) << 48 | uint64_t(d->vb[i].stride) | uint64_t(d->vb[i].dfmt | d->vb[i].nfmt << 4) << 32);
         if(resreg::g_on){
             d->vres[i]={binding.identity,binding.resource_base,binding.resource_size,binding.object};
         }
@@ -485,7 +485,7 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
                        st.cached_offset == ds->vb_offset[k] && st.raw == ds->vb_raw_count[k];
             }
         if (!same) {
-            std::memset(d->vb, 0, sizeof d->vb);
+            for (auto& v : d->vb) v = {};
             for (auto& r : d->vres) r = {};
             d->num_vb = 0, d->vb_sig = 0;
             L.decl = decl, L.streams = 0;
@@ -620,7 +620,7 @@ ng::Draw* alloc_draw() {
     d->vs = d->ps = nullptr, d->num_vb = 0;
     d->dma_src_spans.clear();d->dma_dst_spans.clear();d->dma_checked=false;
     d->shader_res[0] = d->shader_res[1] = 0;
-    std::memset(d->vb, 0, sizeof d->vb);
+    for (auto& v : d->vb) v = {};
     for (auto& r : d->vres) r = {};
     d->ires = {};
     d->native_geo_mask=0;
@@ -691,10 +691,9 @@ void capture_indexed(uint64_t dev,uint32_t prim,int32_t first,uint32_t count,uin
             d->ires={nr::resreg::get(ib),field<uint64_t>(ib,0x30),uint64_t(field<uint32_t>(ib,0x3c))*(isz?4:2),ib};
             bool cpu_required=d->prim==0x13;
             for(uint32_t i=0;i<d->num_vb&&!cpu_required;++i){
-                const auto* words=d->vb[i];
-                const uint64_t base=uint64_t(words[0])|(uint64_t(words[1]&0xfff)<<32);
+                const uint64_t base=d->vb[i].address;
                 const auto& r=d->vres[i];
-                if((words[1]>>16&0x3fff)&&(!r.id||base<r.base||base-r.base>=r.size))
+                if(d->vb[i].stride&&(!r.id||base<r.base||base-r.base>=r.size))
                     cpu_required=true;
             }
         }
@@ -748,7 +747,7 @@ void r_draw_inline(uint64_t dev, uint32_t prim, int32_t prims, const void* data,
         d->count = nr::vertex_count(prim, uint32_t(prims));
         d->inline_vertices.assign(static_cast<const uint8_t*>(data),
                                   static_cast<const uint8_t*>(data) + size_t(d->count) * uint32_t(stride));
-        std::memset(d->vb,0,sizeof d->vb);
+        for(auto& v:d->vb)v={};
         // Inline offsets refer to the draw-owned vector, not the static
         // resource captured from the previous declaration.
         for(auto& resource:d->vres)resource={};
@@ -756,9 +755,9 @@ void r_draw_inline(uint64_t dev, uint32_t prim, int32_t prims, const void* data,
         d->num_vb = n;
         uint64_t vbsig = 0;
         for (uint32_t i = 0; i < n; ++i) {
-            ng::vertex_words(d->vb[i], field<uint8_t>(decl, 0x18 + 8 * i),
-                             field<uint32_t>(decl, 0x14 + 8 * i), uint32_t(stride), d->count);
-            vbsig = mix(vbsig, uint64_t(i) << 48 | uint64_t(d->vb[i][1] >> 16) | uint64_t(d->vb[i][3]) << 32);
+            d->vb[i] = ng::vertex_stream(field<uint8_t>(decl, 0x18 + 8 * i),
+                                         field<uint32_t>(decl, 0x14 + 8 * i), uint32_t(stride), d->count);
+            vbsig = mix(vbsig, uint64_t(i) << 48 | uint64_t(d->vb[i].stride) | uint64_t(d->vb[i].dfmt | d->vb[i].nfmt << 4) << 32);
         }
         d->vb_sig = vbsig;
         nr::push(d);
