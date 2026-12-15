@@ -2359,280 +2359,7 @@ bool nd_push(uint64_t dev, ng::Draw* d) {
 
 }  // namespace
 
-// ---------------------------------------------------------------------------- write tracking
-namespace wt {
-constexpr uint64_t kPage = 4096, kChunkBits = 30, kPagesPerChunk = 1ull << (kChunkBits - 12), kChunks = 128;
-constexpr uint64_t kBlockPages = 16;
-constexpr uint64_t kCoarsePages = 256;
-enum : uint8_t { kOff = 0, kProtected = 1, kUnprotecting = 2 };
-struct Chunk {
-    std::atomic<uint32_t> gen[kPagesPerChunk];
-    std::atomic<uint32_t> coarse[kPagesPerChunk / kCoarsePages];
-    std::atomic<uint8_t> state[kPagesPerChunk];
-    std::atomic<uint8_t> watched[kPagesPerChunk];
-};
-std::atomic<Chunk*> g_chunks[kChunks];
-std::mutex g_alloc_m;
-std::atomic<uint64_t> g_faults{0};
-const bool g_log_faults = getenv("D1_NG_LOG_FAULTS") != nullptr || getenv("D1_NG_CENSUS") != nullptr;
-std::mutex g_census_m;
-std::unordered_map<uint64_t, uint64_t> g_census;
-void print_census() {
-    std::vector<std::pair<uint64_t, uint64_t>> v;
-    {
-        std::lock_guard lk(g_census_m);
-        v.assign(g_census.begin(), g_census.end());
-        g_census.clear();
-    }
-    std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.second > b.second; });
-    std::string out;
-    for (size_t i = 0; i < v.size() && i < 16; ++i) {
-        char b[48];
-        std::snprintf(b, sizeof b, " %llx:%llu", (unsigned long long)(v[i].first << 16), (unsigned long long)v[i].second);
-        out += b;
-    }
-    log("native gfx: write faults by 64 KiB region (%zu regions):%s", v.size(), out.c_str());
-}
-
-Chunk* chunk(uint64_t page, bool create) {
-    const uint64_t c = page >> (kChunkBits - 12);
-    if (c >= kChunks) return nullptr;
-    Chunk* ch = g_chunks[c].load(std::memory_order_acquire);
-    if (ch || !create) return ch;
-    std::lock_guard lk(g_alloc_m);
-    ch = g_chunks[c].load(std::memory_order_acquire);
-    if (!ch) {
-        ch = new Chunk();
-        g_chunks[c].store(ch, std::memory_order_release);
-    }
-    return ch;
-}
-
-uint64_t fine_version(uint64_t addr, uint64_t size) {
-    uint64_t v = 0;
-    for (uint64_t pg = addr / kPage, end = (addr + size + kPage - 1) / kPage; pg < end; ++pg) {
-        Chunk* ch = chunk(pg, false);
-        if (!ch) return ~0ull;
-        const uint64_t i = pg & (kPagesPerChunk - 1);
-        if (ch->state[i].load(std::memory_order_acquire) != kProtected) return ~0ull;
-        v += ch->gen[i].load(std::memory_order_relaxed);
-    }
-    return v;
-}
-
-uint64_t coarse_sum(uint64_t addr, uint64_t size) {
-    uint64_t v = 0;
-    const uint64_t first = addr / kPage, end = (addr + size + kPage - 1) / kPage;
-    for (uint64_t pg = first & ~(kCoarsePages - 1); pg < end; pg += kCoarsePages) {
-        Chunk* ch = chunk(pg, false);
-        if (!ch) return ~0ull;
-        v += ch->coarse[(pg & (kPagesPerChunk - 1)) / kCoarsePages].load(std::memory_order_acquire);
-    }
-    return v;
-}
-
-struct VCached { uint64_t addr, size, coarse, version; };
-thread_local std::unordered_map<uint64_t, VCached> g_vcache;
-uint64_t version(uint64_t addr, uint64_t size) {
-    const uint64_t c = coarse_sum(addr, size);
-    if (c == ~0ull) return ~0ull;
-    const uint64_t key = (addr * 0x9E3779B97F4A7C15ull) ^ size;
-    auto it = g_vcache.find(key);
-    if (it != g_vcache.end() && it->second.addr == addr && it->second.size == size && it->second.coarse == c)
-        return it->second.version;
-    const uint64_t v = fine_version(addr, size);
-    if (v == ~0ull) {
-        if (it != g_vcache.end()) g_vcache.erase(it);
-        return v;
-    }
-    if (g_vcache.size() > (1u << 20)) g_vcache.clear();
-    g_vcache[key] = {addr, size, c, v};
-    return v;
-}
-
-void describe(uint64_t addr, char* out, size_t n) {
-    const uint64_t pg = addr / kPage;
-    Chunk* ch = chunk(pg, false);
-    if (!ch) {
-        std::snprintf(out, n, "no chunk");
-        return;
-    }
-    const uint64_t i = pg & (kPagesPerChunk - 1);
-    std::snprintf(out, n, "state %u gen %llu watched %u", unsigned(ch->state[i].load()),
-                  (unsigned long long)ch->gen[i].load(), unsigned(ch->watched[i].load()));
-}
-
-uint64_t watch(uint64_t addr, uint64_t size) {
-    const uint64_t first = addr / kPage, end = (addr + size + kPage - 1) / kPage;
-    uint64_t run = 0, run_len = 0;
-    auto flush = [&] {
-        if (run_len) os::protect(reinterpret_cast<void*>(run * kPage), run_len * kPage, os::kRead);
-        run_len = 0;
-    };
-    for (uint64_t pg = first; pg < end; ++pg) {
-        Chunk* ch = chunk(pg, true);
-        if (!ch) return ~0ull;
-        const uint64_t i = pg & (kPagesPerChunk - 1);
-        uint8_t expect = kOff;
-        if (ch->state[i].compare_exchange_strong(expect, kProtected)) {
-            ch->watched[i].store(1, std::memory_order_relaxed);
-            if (run_len && run + run_len == pg) ++run_len;
-            else flush(), run = pg, run_len = 1;
-        } else if (expect == kUnprotecting) {
-            flush();
-            return ~0ull;
-        }
-    }
-    flush();
-    return version(addr, size);
-}
-
-void forget(uint64_t addr, uint64_t size) {
-    for (uint64_t pg = addr / kPage, end = (addr + size + kPage - 1) / kPage; pg < end; ++pg) {
-        Chunk* ch = chunk(pg, false);
-        if (!ch) {
-            pg |= kPagesPerChunk - 1;
-            continue;
-        }
-        const uint64_t i = pg & (kPagesPerChunk - 1);
-        ch->gen[i].fetch_add(1, std::memory_order_relaxed);
-        ch->coarse[i / kCoarsePages].fetch_add(1, std::memory_order_release);
-        ch->state[i].store(kOff, std::memory_order_release);
-    }
-}
-
-bool on_fault(uint64_t addr) {
-    const uint64_t pg = addr / kPage;
-    Chunk* ch = chunk(pg, false);
-    if (!ch) return false;
-    const uint64_t i = pg & (kPagesPerChunk - 1);
-    uint8_t expect = kProtected;
-    if (ch->state[i].compare_exchange_strong(expect, kUnprotecting)) {
-        const uint64_t blk = i & ~uint64_t(kBlockPages - 1);
-        uint32_t taken = 1u << (i - blk);
-        for (uint64_t k = 0; k < kBlockPages; ++k) {
-            if (blk + k == i) continue;
-            uint8_t e = kProtected;
-            if (ch->state[blk + k].compare_exchange_strong(e, kUnprotecting)) taken |= 1u << k;
-        }
-        for (uint64_t k = 0; k < kBlockPages; ++k)
-            if (taken >> k & 1) ch->gen[blk + k].fetch_add(1, std::memory_order_relaxed);
-        ch->coarse[blk / kCoarsePages].fetch_add(1, std::memory_order_release);
-        for (uint64_t k = 0; k < kBlockPages;) {
-            if (!(taken >> k & 1)) {
-                ++k;
-                continue;
-            }
-            uint64_t e = k;
-            while (e < kBlockPages && (taken >> e & 1)) ++e;
-            const uint64_t first = (pg & ~(kPagesPerChunk - 1)) + blk + k;
-            os::protect(reinterpret_cast<void*>(first * kPage), (e - k) * kPage, os::kRead | os::kWrite);
-            k = e;
-        }
-        for (uint64_t k = 0; k < kBlockPages; ++k)
-            if (taken >> k & 1) ch->state[blk + k].store(kOff, std::memory_order_release);
-        g_faults.fetch_add(1, std::memory_order_relaxed);
-        if (g_log_faults) {  // D1_NG_LOG_FAULTS: which 64 KiB regions keep faulting
-            std::lock_guard lk(g_census_m);
-            ++g_census[pg >> 4];
-        }
-        return true;
-    }
-    // another thread is unprotecting it (or just did): retry the access
-    if (expect == kUnprotecting) {
-        while (ch->state[i].load(std::memory_order_acquire) == kUnprotecting) {}
-        return true;
-    }
-    return ch->watched[i].load(std::memory_order_relaxed) != 0;
-}
-}  // namespace wt
-
-// D1_NG_LOG_FAULTS: per writing code address, the faults and a sample address (what the
-// renderer keeps there is named in the periodic census)
-namespace faultlog {
-std::mutex m;
-struct Site { uint64_t n = 0, sample = 0, lo = ~0ull, hi = 0; };
-struct Key {
-    uint64_t rip, c1, c2;
-    bool operator<(const Key& o) const { return std::tie(rip, c1, c2) < std::tie(o.rip, o.c1, o.c2); }
-};
-std::map<Key, Site> sites;
-// D1_NG_CENSUS=<file>: every writer since the start (not only the last interval's top 24), with
-// the two guest callers above it (frame pointers) and the range of addresses it wrote
-const char* const g_census = getenv("D1_NG_CENSUS");
-static uint64_t rel(uint64_t a) { return a >= nr::g_base && a < nr::g_base + 0x4000000 ? a - nr::g_base : a | 1ull << 63; }
-void note(void* uc, uint64_t addr) {
-    uint64_t rip = 0, c1 = 0, c2 = 0;
-#if defined(__linux__)
-    const auto& gr = static_cast<ucontext_t*>(uc)->uc_mcontext.gregs;
-    rip = uint64_t(gr[REG_RIP]);
-    if (g_census) {  // the guest's frame chain (the engine keeps frame pointers)
-        uint64_t bp = uint64_t(gr[REG_RBP]);
-        const uint64_t sp = uint64_t(gr[REG_RSP]);
-        uint64_t* out[2] = {&c1, &c2};
-        // (a frame pointer is trusted while it stays on this thread's stack, above the stack
-        // pointer; memcpy keeps none, so the first frame is its caller's)
-        for (int k = 0, got = 0; k < 24 && got < 2 && !(bp & 7) && bp >= sp && bp < sp + (4u << 20); ++k) {
-            const uint64_t ret = reinterpret_cast<const uint64_t*>(bp)[1];
-            const uint64_t next = reinterpret_cast<const uint64_t*>(bp)[0];
-            if (ret >= nr::g_base && ret < nr::g_base + 0x4000000) *out[got++] = ret - nr::g_base;
-            if (next <= bp) break;
-            bp = next;
-        }
-    }
-#else
-    (void)uc;
-#endif
-    std::lock_guard lk(m);
-    Site& s = sites[{rel(rip), c1, c2}];
-    if (!s.n++) s.sample = addr;
-    s.lo = std::min(s.lo, addr), s.hi = std::max(s.hi, addr);
-}
-void print() {
-    std::vector<std::pair<Key, Site>> v;
-    {
-        std::lock_guard lk(m);
-        v.assign(sites.begin(), sites.end());
-        if (!g_census) sites.clear();
-    }
-    std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.second.n > b.second.n; });
-    FILE* f = g_census ? std::fopen(g_census, "w") : nullptr;
-    for (size_t i = 0; i < v.size() && (f || i < 24); ++i) {
-        char owner[160] = "";
-        ng::describe_owner(v[i].second.sample, owner, sizeof owner);
-        char where[200] = "";
-        const uint64_t rip = v[i].first.rip;
-#if defined(__linux__)
-        if (rip >> 63) {
-            Dl_info di{};
-            const uint64_t a = rip & ~(1ull << 63);
-            if (dladdr(reinterpret_cast<void*>(a), &di) && di.dli_fname)
-                std::snprintf(where, sizeof where, " [%s+%#llx %s]", di.dli_fname, (unsigned long long)(a - uint64_t(di.dli_fbase)),
-                              di.dli_sname ? di.dli_sname : "");
-        }
-#endif
-        if (f)
-            std::fprintf(f, "%s%#llx%s <- %#llx <- %#llx | %llu faults | %#llx..%#llx | e.g. %#llx: %s\n", rip >> 63 ? "host " : "eboot+",
-                         (unsigned long long)(rip & ~(1ull << 63)), where, (unsigned long long)v[i].first.c1, (unsigned long long)v[i].first.c2,
-                         (unsigned long long)v[i].second.n, (unsigned long long)v[i].second.lo, (unsigned long long)v[i].second.hi,
-                         (unsigned long long)v[i].second.sample, owner);
-        else
-            log("native gfx: write faults from %s%#llx%s: %llu (e.g. %#llx: %s)", rip >> 63 ? "host " : "eboot+",
-                (unsigned long long)(rip & ~(1ull << 63)), where, (unsigned long long)v[i].second.n, (unsigned long long)v[i].second.sample, owner);
-    }
-    if (f) std::fclose(f);
-}
-}  // namespace faultlog
-bool native_gfx_on_fault(void* uc, void* addr) {
-    if (!nr::g_base || !ng::active() || !wt::on_fault(uint64_t(addr))) return false;
-    if (wt::g_log_faults) faultlog::note(uc, uint64_t(addr));
-    return true;
-}
 bool native_gfx_active() { return nr::g_base && ng::active(); }
-void native_gfx_on_unmap(uint64_t addr, uint64_t size) {
-    if (native_gfx_active()) wt::forget(addr, size);
-}
-bool native_gfx_research_fault(void*, void*) { return false; }
 
 bool native_gfx_install() {
     const char* mode = getenv("D1_NATIVE_GFX");
@@ -2659,10 +2386,7 @@ bool native_gfx_install() {
     }
     cache_file += "/native_pipelines.bin";
     opt.pipeline_cache = cache_file.c_str();
-    opt.watch = [](uint64_t a, uint64_t n) { return wt::watch(a, n); };
-    opt.version = [](uint64_t a, uint64_t n) { return wt::version(a, n); };
     opt.res_current = [](uint64_t obj) { return nr::resreg::get(obj); };
-    opt.describe = [](uint64_t a, char* out, size_t n) { wt::describe(a, out, n); };
     if (const char* v = getenv("D1_NG_FRAMES_IN_FLIGHT")) opt.frames_in_flight = uint32_t(std::max(1, std::atoi(v)));
 #ifdef D1_FRONTEND_SDL
     if (frontend::open(st.window_width, st.window_height, st.fullscreen)) {
@@ -2945,18 +2669,17 @@ void native_gfx_flip(void* addr, uint32_t width, uint32_t height) {
         nr::g_flip_ns += flip_ns;
         {
             static auto last = std::chrono::steady_clock::now();
-            static uint64_t exec0 = 0, faults0 = 0, lockw0 = 0, dma0 = 0;
+            static uint64_t exec0 = 0, lockw0 = 0, dma0 = 0;
             static ng::Counters c0 = ng::counters();
             const auto now = std::chrono::steady_clock::now();
             const double ms = std::chrono::duration<double, std::milli>(now - last).count();
             const ng::Counters c = ng::counters();
-            const uint64_t faults = wt::g_faults.load();
             static int told = 0;
             if (ms > 40.0 && told < 300) {
                 ++told;
                 const char* gs = game_state();
                 log("slow frame: %.1f ms | recording %.1f ms (lock wait %.1f ms, memory copies %.1f MiB), present %.1f ms | new pipelines %llu (%.1f ms), "
-                    "shaders %llu (%.1f ms), textures %llu (%.1f MiB, %.1f ms) | %llu draws, %llu write faults (%s)",
+                    "shaders %llu (%.1f ms), textures %llu (%.1f MiB, %.1f ms) | %llu draws (%s)",
                     ms, double(nr::g_exec_ns >= exec0 ? nr::g_exec_ns - exec0 : nr::g_exec_ns) / 1e6,
                     double(ng::g_queue_lock_wait_ns.load() - lockw0) / 1e6, double(ng::g_dma_bytes.load() - dma0) / 1048576.0,
                     double(flip_ns) / 1e6,
@@ -2964,9 +2687,9 @@ void native_gfx_flip(void* addr, uint32_t width, uint32_t height) {
                     (unsigned long long)(c.shaders - c0.shaders), double(c.translate_ns - c0.translate_ns) / 1e6,
                     (unsigned long long)(c.textures - c0.textures), double(c.tex_bytes - c0.tex_bytes) / 1048576.0,
                     double(c.texture_ns - c0.texture_ns) / 1e6,
-                    (unsigned long long)(c.draws - c0.draws), (unsigned long long)(faults - faults0), gs ? gs : "?");
+                    (unsigned long long)(c.draws - c0.draws), gs ? gs : "?");
             }
-            last = now, exec0 = nr::g_exec_ns, faults0 = faults, c0 = c, lockw0 = ng::g_queue_lock_wait_ns.load(), dma0 = ng::g_dma_bytes.load();
+            last = now, exec0 = nr::g_exec_ns, c0 = c, lockw0 = ng::g_queue_lock_wait_ns.load(), dma0 = ng::g_dma_bytes.load();
         }
         static auto t0 = std::chrono::steady_clock::now();
         static uint64_t n0 = 0;
@@ -2984,13 +2707,8 @@ void native_gfx_flip(void* addr, uint32_t width, uint32_t height) {
             static int report = 0;
             if (++report % (getenv("D1_NG_STATS") ? 5 : 15) == 1) {
                 const double frames = double(std::max<uint64_t>(1, n - n0));
-                static uint64_t faults0 = 0, fault_frames0 = 0;
-                const uint64_t faults = wt::g_faults.load();
-                const double fault_frames = double(std::max<uint64_t>(1, n - fault_frames0));
-                fault_frames0 = n;
-                log("native gfx: %.1f fps | per frame: record %.1f ms, present+wait %.1f ms, %.0f write faults",
-                    fps, double(nr::g_exec_ns) / 1e6 / frames, double(nr::g_flip_ns) / 1e6 / frames,
-                    double(faults - faults0) / fault_frames);
+                log("native gfx: %.1f fps | per frame: record %.1f ms, present+wait %.1f ms",
+                    fps, double(nr::g_exec_ns) / 1e6 / frames, double(nr::g_flip_ns) / 1e6 / frames);
                 auto& gp = render::perf();
                 static uint64_t gf0 = 0, gn0 = 0, gw0 = 0, qw0 = 0;
                 const uint64_t gf = gp.guest_frames, gn = gp.guest_ns, gw = gp.guest_wait_ns, qw = gpu_queue_wait_ns();
@@ -2998,9 +2716,7 @@ void native_gfx_flip(void* addr, uint32_t width, uint32_t height) {
                 log("native gfx: game frame %.1f ms (waiting for GPU events %.1f ms, for the GPU queue %.1f ms)",
                     double(gn - gn0) / 1e6 / gfr, double(gw - gw0) / 1e6 / gfr, double(qw - qw0) / 1e6 / gfr);
                 gf0 = gf, gn0 = gn, gw0 = gw, qw0 = qw;
-                faults0 = faults;
                 ng::print_stats();
-                if (wt::g_log_faults) wt::print_census(), faultlog::print();
                 {
                     const uint64_t calls = nd::g_draw_calls.exchange(0), ns = nd::g_draw_call_ns.exchange(0);
                     log("nd: engine draw calls %.0f per frame, %.2f ms per frame capturing them (%.0f ns each); segments recorded at target bindings %.2f ms per frame, lists ended %.2f ms per frame",

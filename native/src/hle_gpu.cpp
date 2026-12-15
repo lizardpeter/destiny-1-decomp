@@ -163,8 +163,6 @@ static int32_t sceKernelAddGpuExceptionEvent(Equeue* q, void* udata) {
 HLE("sceKernelAddGpuExceptionEvent", sceKernelAddGpuExceptionEvent)
 
 bool native_gfx_active();
-bool native_gfx_on_fault(void* uc, void* addr);
-void native_gfx_on_unmap(uint64_t addr, uint64_t size);
 bool gpu_active() { return native_gfx_active(); }
 
 void native_gfx_flip(void* addr, uint32_t width, uint32_t height);
@@ -587,19 +585,6 @@ static int32_t sceGnmInsertWaitFlipDone(uint32_t* cmd, uint32_t size, int32_t, u
     return SCE_OK;
 }
 HLE("sceGnmInsertWaitFlipDone", sceGnmInsertWaitFlipDone)
-
-void gpu_on_map(uint64_t addr, uint64_t size) {
-    native_gfx_on_unmap(addr, size);
-}
-void gpu_on_unmap(uint64_t addr, uint64_t size) {
-    native_gfx_on_unmap(addr, size);
-}
-bool native_gfx_research_fault(void* uc, void* addr);
-bool gpu_on_fault(void* uc, void* addr) {
-    if (native_gfx_research_fault(uc, addr)) return true;
-    if (native_gfx_on_fault(uc, addr)) return true;
-    return false;
-}
 
 void print_gpu_summary() {
     log("native GPU: %llu presented frames", (unsigned long long)g_frames.load());

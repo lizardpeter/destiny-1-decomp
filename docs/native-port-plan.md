@@ -790,6 +790,12 @@ the record's own T# (at +0xb4) and the base of the memory the lock handed out, i
 that announced the write as an address range. At the character screen four records are written about
 three times a frame; 0 writes are announced as ranges any more and 0 textures are copied at a draw.
 
+With every CPU write the renderer must know of now reported by the engine function that makes it,
+the page write-protection tracking is deleted: the `wt` tracker (protected pages, versions, fault
+handler, the unmap and map notifications from the kernel layer), the fault census
+(`D1_NG_LOG_FAULTS`, `D1_NG_CENSUS`) and the `D1_NG_DYNAMIC_COPY=0` switch that turned it back on.
+A write to game memory no longer faults on any path.
+
 The address-based texture path that engine textures used before is deleted: the speculative
 texture loader jobs, the split low/high-mip stream bookkeeping and its history, retained old
 texture versions, owned source snapshots, and the engine-resource branches of `upload_texture` and

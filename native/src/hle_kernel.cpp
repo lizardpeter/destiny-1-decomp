@@ -173,7 +173,6 @@ bool commit_native_asset_region(uint64_t base,uint64_t address,uint64_t size) {
     Region r{size,0x33,false,0,"native_asset",0};
     r.identity=g_regions_gen.fetch_add(1,std::memory_order_release)+1;
     g_regions.emplace(address,r);
-    gpu_on_map(address,size);
     log("native asset region: committed %#llx bytes at %#llx",
         (unsigned long long)size,(unsigned long long)address);
     return true;
@@ -217,7 +216,6 @@ static int32_t sceKernelMapDirectMemory(void** addr, uint64_t len, int prot, int
     Region r{len, prot, true, uint64_t(phys), {}};
     r.identity = g_regions_gen.fetch_add(1, std::memory_order_release) + 1;
     g_regions[reinterpret_cast<uint64_t>(p)] = r;
-    gpu_on_map(reinterpret_cast<uint64_t>(p), len);
     return SCE_OK;
 }
 HLE("sceKernelMapDirectMemory", sceKernelMapDirectMemory)
@@ -242,7 +240,6 @@ static int32_t sceKernelMapNamedFlexibleMemory(void** addr, uint64_t len, int pr
     if (name) std::strncpy(r.name, name, 31);
     r.identity = g_regions_gen.fetch_add(1, std::memory_order_release) + 1;
     g_regions[reinterpret_cast<uint64_t>(p)] = r;
-    gpu_on_map(reinterpret_cast<uint64_t>(p), len);
     return SCE_OK;
 }
 HLE("sceKernelMapNamedFlexibleMemory", sceKernelMapNamedFlexibleMemory)
@@ -275,7 +272,6 @@ static AssetUnmap native_asset_unmap_locked(void* addr,uint64_t len) {
        reservation->second!=len)return AssetUnmap::rejected;
     // Delayed copies use the same mapping mutex. Invalidate all committed
     // ranges, including growth chunks whose bases differ from the arena base.
-    gpu_on_unmap(base,len);
     const bool released=os::release(addr,len);
     auto first=g_regions.lower_bound(base);
     auto last=g_regions.lower_bound(base+len);
@@ -294,7 +290,6 @@ static int32_t sceKernelMunmap(void* addr, uint64_t len) {
     const auto native=native_asset_unmap_locked(addr,len);
     if(native!=AssetUnmap::unrelated)
         return native==AssetUnmap::released?SCE_OK:sce_err(22);
-    gpu_on_unmap(reinterpret_cast<uint64_t>(addr), len);
     g_regions.erase(reinterpret_cast<uint64_t>(addr));
     g_regions_gen.fetch_add(1, std::memory_order_release);
     return os::release(addr, len) ? SCE_OK : sce_err(22);

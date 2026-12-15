@@ -625,7 +625,6 @@ static LONG CALLBACK on_exception(EXCEPTION_POINTERS* ep) {
     const DWORD code = ep->ExceptionRecord->ExceptionCode;
     void* addr = code == EXCEPTION_ACCESS_VIOLATION
                      ? reinterpret_cast<void*>(ep->ExceptionRecord->ExceptionInformation[1]) : nullptr;
-    if (code == EXCEPTION_ACCESS_VIOLATION && gpu_on_fault(ep, addr)) return EXCEPTION_CONTINUE_EXECUTION;
     const char* what = exception_name(code);
     if (!what) return EXCEPTION_CONTINUE_SEARCH;
     const CONTEXT* c = ep->ContextRecord;
@@ -716,8 +715,6 @@ void install_crash_handler() {
 
 #else
 static void on_fault(int sig, siginfo_t* si, void* uc_) {
-    // Write to a page the renderer protects to track CPU changes: let it invalidate and retry.
-    if ((sig == SIGSEGV || sig == SIGBUS) && gpu_on_fault(uc_, si->si_addr)) return;
     auto* uc = static_cast<ucontext_t*>(uc_);
     uint64_t rip = uc->uc_mcontext.gregs[REG_RIP];
     uint64_t rbp = uc->uc_mcontext.gregs[REG_RBP];

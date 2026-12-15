@@ -125,9 +125,6 @@ Native renderer (`native/gfx`): the native asset loader and resource registry ar
 | Legacy frame skipping | Removed: all submitted frames execute on the native renderer; no fabricated occlusion results |
 | Native device | Required; startup fails if the native renderer or required device hooks cannot be installed. The retail submit boundary associates engine record addresses with native lists, not packet tokens |
 | Early recording | Retail device adapter now records only in actual submit order, including the original close-time completion labels. Parallel native secondary command recording remains enabled |
-| `D1_NG_DYNAMIC_COPY=0` | memory that is no engine resource (dynamic vertex / index buffers, dynamic textures, small render targets the CPU rewrites) is write-tracked again instead of following the engine's own write announcements (texture unlocks, copy-queue writes); default: nothing is write-protected, 0 write faults |
-| `D1_NG_VERIFY_DYN=1` / `D1_NG_LOG_FAULTS=1` / `D1_ND_LOG_UNLOCK=1` / `D1_ND_LOG_UNREG=1` | (testing) hash dynamic textures at every use and report changes without an event / write faults by writing code address / dynamic texture unlocks / vertex buffers that are no engine resource |
-| `D1_NG_CENSUS=<file>` | (research, with dynamic-copy instrumentation) every code address that writes GPU-read memory, with two callers and the range written (docs/gpu-memory-census.md) |
 | `D1_NG_FEEDBACK_COPY=0` | (testing) draws that sample a render target they also render into read it in place, as before test-29 (undefined in Vulkan: garbage on most real GPUs) |
 | `D1_NG_LOG_FEEDBACK=1` / `D1_NG_LOG_SNAPS=1` / `D1_NG_LOG_DMA_TEX=1` | (diagnostics) draws that sample their own render targets / the target copies made for them / copy-queue writes into texture memory |
 | `D1_ND_RES_EVENTS=1` / `D1_ND_RES_STATS=1` / `D1_ND_POOL_WATCH=1` | (research) resource event counts with content checks / which handle pools draws use / who writes the handle-pool table |
@@ -144,7 +141,6 @@ Native renderer (`native/gfx`): the native asset loader and resource registry ar
 | `D1_NATIVE_FRAME_TRACE=1` | optional scheduler instrumentation: observe published 0x591D40 frame records, including follow-up steps and aggregate timing channels; reports every 10 seconds. |
 | `D1_NG_READBACK=<pixels>` | largest never-sampled render target written back to guest memory for the CPU (default 4096, 0 off); `D1_NG_LOG_READBACK=1` lists the decisions |
 | `D1_NG_STATS=1` | renderer statistics every 5 s instead of 15 s |
-| `D1_NG_LOG_FAULTS=1` | the 64 KiB regions the game keeps rewriting (write-protection faults) |
 | `D1_NG_FRAMES=<dir>` + `D1_NG_DUMP_EVERY=<n>` / `D1_NG_TARGETS=1` / `D1_NG_TARGETS_MAXPIX=<n>` | write presented frames (and the render targets a frame used) as PPM |
 | `D1_NG_SNAP=<state prefix>:<s>` | `<s>` seconds after the game enters that state: draw every frame, log the next frame's passes and dump it; `D1_NG_SNAP_FRAMES=<n>` dumps n more frames, `D1_NG_SNAP_DEBUG=1` logs every draw (vertex buffers, constant buffers, textures with zero-block counts), `D1_NG_SNAP_RELOAD=1` copies every texture again first |
 | `D1_NG_PASSLOG=<frame>\|world` / `D1_NG_PASSLOG_N=<n>` / `D1_NG_DEBUG=<frame>` | pass list / draw log of an executed frame |

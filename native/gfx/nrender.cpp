@@ -1042,7 +1042,6 @@ struct Renderer {
         load_cv.notify_one();
     }
     bool list_rec = false;
-    bool dynamic_copy = false;  // engine resource events on: memory that is no resource is copied per draw, never write-tracked
     // Dynamic memory without write tracking: the CPU writes the engine announces (dynamic
     // texture unlocks, copy-queue writes) bump a generation per tracked range (dynamic textures,
     // small render targets the CPU may rewrite); a copy is current while its generation is.
@@ -1098,7 +1097,7 @@ struct Renderer {
         ranges = native_ranges::merged_writes(ranges);
         // Update watched generations directly: do not enqueue the same DMA
         // writes for a second full texture-cache invalidation in pre_pass.
-        if (dynamic_copy) {
+        {
             dyn_events += ranges.size();
             for(auto& [base,entry]:dyn_mem){
                 if(!native_ranges::overlaps(ranges,base,std::max<uint64_t>(entry.first,1)))continue;
@@ -1173,15 +1172,13 @@ struct Renderer {
         }
         (void)changed;  // (copied again in place by the next pre-pass: views stay valid)
     }
-    // write tracking, or (dynamic_copy) the generation of the range
+    // the generation of a range of memory that is no engine resource (bumped by the writes the engine announces)
     uint64_t mem_watch(uint64_t base, uint64_t size) {
-        if (!dynamic_copy) return opt.watch ? opt.watch(base, size) : ~0ull;
         auto& e = dyn_mem[base];
         e.first = std::max(e.first, size);
         return e.second + 1;
     }
     uint64_t mem_version(uint64_t base, uint64_t size) {
-        if (!dynamic_copy) return opt.version ? opt.version(base, size) : ~0ull;
         auto it = dyn_mem.find(base);
         return it == dyn_mem.end() ? ~0ull : it->second.second + 1;
     }
@@ -1880,10 +1877,6 @@ bool Renderer::init(const Options& o) {
     list_rec=true;
     log("native renderer: command lists recorded %s", list_rec ? "on the engine's threads as they end" : "at submission");
     start_loader();
-    {
-        const char* v = std::getenv("D1_NG_DYNAMIC_COPY");
-        dynamic_copy = opt.res_current && (!v || std::atoi(v) != 0);
-    }
     return true;
 }
 
@@ -2746,7 +2739,7 @@ Image* Renderer::color_target(const uint32_t* c, bool bind) {
     img->bpp = fmt::data_format(fmt::color_to_data_format(format)).bpp;
     const bool layered = img->d > 1;
     // rendered to (once a frame): remember the memory's version (see target_current)
-    if (bind && (opt.watch || dynamic_copy) && !layered && img->tv_frame != st.frames + 1 && uint64_t(w) * h <= 512 * 512 && img->bpp) {
+    if (bind && !layered && img->tv_frame != st.frames + 1 && uint64_t(w) * h <= 512 * 512 && img->bpp) {
         img->tv_frame = st.frames + 1;
         if (!img->tv_size) {
             tiling::Surface sf;
@@ -2755,7 +2748,7 @@ Image* Renderer::color_target(const uint32_t* c, bool bind) {
             img->tv_size = sf.total_size;
         }
         img->tv_version = guest_region_extent(base) >= img->tv_size ? mem_watch(base, img->tv_size) : ~0ull;
-        if (dynamic_copy) dyn_targets.insert(base);
+        dyn_targets.insert(base);
     }
     return img;
 }
@@ -2974,7 +2967,7 @@ Image* Renderer::upload_texture(const uint32_t* t) {
         img->last_used = rc().submit_no;
         img->last_frame = st.frames;
         if (st.unreg_tex.size() < 100000) st.unreg_tex[TextureKeyHash{}(key)] = uint64_t(img->w) * img->h * std::max(1u, img->bpp / 8);
-        if (img->written_at_source || img->checked == rc().submit_no || !img->src_size || (!opt.version && !dynamic_copy)) {
+        if (img->written_at_source || img->checked == rc().submit_no || !img->src_size) {
             st.t_tex_hit += now_ns() - t_in;
             return img;
         }
@@ -3063,10 +3056,10 @@ Image* Renderer::upload_texture(const uint32_t* t) {
             ok = true;
         }
     }
-    if (ok && (opt.watch || dynamic_copy)) {
+    if (ok) {
         const uint64_t tw = now_ns();
         img->version = mem_watch(ts.base, sf.total_size);
-        if (dynamic_copy) img->content = hash_bytes(source.data(), sf.total_size);
+        img->content = hash_bytes(source.data(), sf.total_size);
         st.t_watch += now_ns() - tw;
         if (img->version != ~0ull) img->src_addr = ts.base, img->src_size = sf.total_size, img->checked = rc().submit_no;
     }
@@ -3364,7 +3357,7 @@ ViewHandle Renderer::texture_view(const uint32_t* t, gcn::TexDim dim) {
     tv_texture = img;
     // (compared again when the list is submitted: written since -> copied again, ahead of it; Sub::dyn.
     // Not a texture its writer copies at the write.)
-    if (rc().lr && dynamic_copy && img->src_size && !img->written_at_source) {
+    if (rc().lr && img->src_size && !img->written_at_source) {
         Sub::DynUse u;
         std::memcpy(u.t, t, sizeof u.t);
         u.hash = img->content;
@@ -7101,7 +7094,7 @@ bool Renderer::target_current(uint64_t base) {
     auto it = target_by_base.find(base);
     if (it == target_by_base.end()) return true;
     Image* img = it->second;
-    if (img->depth || img->tv_version == ~0ull || (!opt.version && !dynamic_copy) || mem_version(base, img->tv_size) == img->tv_version)
+    if (img->depth || img->tv_version == ~0ull || mem_version(base, img->tv_size) == img->tv_version)
         return true;
     target_by_base.erase(it);
     ++target_views_gen;
@@ -8008,7 +8001,7 @@ void texture_written(const uint32_t* tsharp) {
 }
 uint64_t texture_source_writes() { return g ? g->source_writes.exchange(0) : 0; }
 void cpu_wrote(uint64_t addr, uint64_t size) {
-    if (!g || !g->dynamic_copy || addr < 0x10000) return;
+    if (!g || addr < 0x10000) return;
     std::lock_guard lk(g->dyn_m);
     g->dyn_q.push_back({addr, size});
 }
@@ -8168,24 +8161,6 @@ const char* debug_toggle_text() {
     if (v & 8) std::strcat(buf, " [F8 geometry cache off]");
     return buf;
 }
-void describe_owner(uint64_t a, char* out, size_t n) {
-    if (!g || !n) return;
-    out[0] = 0;
-    std::lock_guard lk(g->m);
-    for (auto& [k, img] : g->textures)
-        if (img && a >= img->src_addr && a < img->src_addr + img->src_size) {
-            std::snprintf(out, n, "texture %ux%u fmt %d levels %u at %#llx (+%#llx), %s", img->w, img->h, int(img->format), img->levels,
-                          (unsigned long long)img->src_addr, (unsigned long long)(a - img->src_addr),
-                          "write-tracked");
-            return;
-        }
-    for (auto& [k, up] : g->targets)
-        if (up && up->base && a >= up->base && a < up->base + std::max<uint64_t>(up->tv_size, uint64_t(up->w) * up->h * std::max(1u, up->bpp / 8))) {
-            std::snprintf(out, n, "render target %ux%u fmt %d at %#llx", up->w, up->h, int(up->format), (unsigned long long)up->base);
-            return;
-        }
-    std::snprintf(out, n, "nothing kept now");
-}
 void print_stats() {
     if (!g) return;
     std::lock_guard lk(g->m);
@@ -8340,7 +8315,6 @@ void print_stats() {
         log("native renderer: geometry outside the engine's buffers (BLOCKER, draws skipped): %llu draws | index ranges outside their buffer %.0f per frame",
             (unsigned long long)s.geo_unowned, double(s.why_ib_range) / f);
         s.why_ib_range = 0;
-        if (g->dynamic_copy)
             log("native renderer: dynamic memory (no write tracking): %llu CPU writes announced, %llu copies made stale (%llu render targets), %zu ranges tracked%s",
                 (unsigned long long)g->dyn_events, (unsigned long long)g->dyn_bumps, (unsigned long long)g->dyn_target_bumps, g->dyn_mem.size(),
                 (" | contents compared: " + std::to_string(g->dyn_verify_hits) + " unchanged, " + std::to_string(g->dyn_verify_missed) +

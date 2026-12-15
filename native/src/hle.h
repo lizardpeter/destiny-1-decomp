@@ -57,9 +57,6 @@ int to_ps4_errno(int linux_errno);
 
 // GPU hooks (hle_gpu.cpp): guest memory the GPU can see, and write faults on pages it caches.
 bool gpu_active();  // the real renderer is running
-void gpu_on_map(uint64_t addr, uint64_t size);
-void gpu_on_unmap(uint64_t addr, uint64_t size);
-bool gpu_on_fault(void* ucontext, void* addr);
 
 // Backend routing (hle_net.cpp): D1_BACKEND server, and whether a hostname belongs to the
 // services it replaces (then *addr_be is the server's IPv4 address).

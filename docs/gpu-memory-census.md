@@ -5,6 +5,8 @@ going through a resource event, so each can be handled at its source.
 
 ## Method
 
+- (History: the write tracking this census used, its switches and the fault census are deleted; the
+  renderer now learns of every write from the engine's own functions, docs/native-port-plan.md.)
 - Run with every GPU-read range write-protected: `D1_ND_RES=0 D1_NG_DYNAMIC_COPY=0`.
 - `D1_NG_CENSUS=<file>` (new) keeps every writer for the whole run: the writing code address,
   the two guest callers above it (frame pointers), the address range written and what the

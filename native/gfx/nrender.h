@@ -145,9 +145,6 @@ struct Options {
     const char* present_mode = "Immediate";  // "Fifo", "Mailbox" or "Immediate"
     uint32_t frames_in_flight = 2;           // frames the CPU may record ahead of the GPU
     const char* pipeline_cache = nullptr;    // file for the Vulkan pipeline cache (kept between runs)
-    uint64_t (*watch)(uint64_t addr, uint64_t size) = nullptr;
-    uint64_t (*version)(uint64_t addr, uint64_t size) = nullptr;
-    void (*describe)(uint64_t addr, char* out, size_t n) = nullptr;
     uint64_t (*res_current)(uint64_t obj) = nullptr;
     // Optional original-layout differential diagnostics; never supplies production layout.
     void (*compare_layout)(const uint32_t* descriptor,const tiling::Surface& native_layout) = nullptr;
@@ -233,7 +230,6 @@ void flip(uint64_t addr, uint32_t width, uint32_t height, uint64_t frame, bool d
 // The display buffers sceVideoOutRegisterBuffers declared (the targets a flip shows).
 void display_buffers(int start, const uint64_t* bases, int n);
 void print_stats();
-void describe_owner(uint64_t addr, char* out, size_t n);
 void request_passlog(uint32_t frames);
 uint64_t presented_frames();
 struct Counters {
