@@ -447,8 +447,25 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    display: no video-out port, no flip queue, the display buffers registered with the presenter
    (`native_display_register_buffers`), and the display size taken from the render resolution setting
    (the byte patch of its 1920x1080 immediates in `hooks.cpp` is gone). No engine function reaches the
-   console's video-out or kernel event-queue entry points any more; their emulation in
-   `native/src/hle_gpu.cpp` is now reached only from the presenter's own code, and goes next.
+   console's video-out or kernel event-queue entry points any more.
+   Done: their emulation is deleted. A census of every system function the game calls from boot into
+   Earth patrol found three graphics ones still called: `sceGnmIsUserPaEnabled`,
+   `sceVideoOutColorSettingsSetGamma_` and `sceVideoOutAdjustColor_` (at start; the presenter applies
+   no gamma ramp, so both answer success). The census named functions by their entry, and the two
+   colour calls shared one; the first run with the blockers stopped at `sceVideoOutAdjustColor_`,
+   which is how that was found. The rest
+   (video-out open, buffers, flip and vblank events, flip status and labels, resolution status, flip
+   submission, the Gnm end-of-pipe event, submit-done, default hardware state, shader setters, the
+   GPU exception event) are each a logged BLOCKER that stops the game if reached, with the vblank
+   thread, the event-queue triggers and the flip labels gone. The presenter keeps only what it uses:
+   the display buffers the engine registered, the flip status `native_flip_completion` reports, and
+   the display events the engine's flip wait blocks on. The kernel event queue stays as a platform
+   service for user events.
+   Measured, not covered by the census: the render-target placement the next step needs. Every target
+   record is in the engine's target region, but for about 11% of fills Vulkan needs more memory than
+   the engine's allocation (up to 4x on lavapipe: combined depth-stencil images, which the console
+   keeps as separate depth and stencil surfaces, and a 32x32 RGBA8 target padded to 128 KiB), so the
+   images cannot simply be placed at the engine's offsets in one allocation yet.
 7. **Measure on real GPUs.** Every item above needs the acceptance runs: Windows and Linux builds, orbit,
    Earth patrol and the Tower against the baseline frames, and renderer CPU per frame, GPU time, frame
    pacing and memory. Headless runs use lavapipe (about 0.8 fps), so frame pacing and GPU cost can only

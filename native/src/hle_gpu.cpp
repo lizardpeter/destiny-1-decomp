@@ -32,7 +32,7 @@ struct KEvent {
 };
 static_assert(sizeof(KEvent) == 32);
 
-constexpr int16_t kFilterUser = -11, kFilterVideoOut = -13, kFilterGraphics = -14;
+constexpr int16_t kFilterUser = -11;
 
 struct Equeue {
     std::mutex m;
@@ -156,12 +156,6 @@ static int32_t sceKernelTriggerUserEvent(Equeue* q, int id, void* udata) {
     return SCE_OK;
 }
 HLE("sceKernelTriggerUserEvent", sceKernelTriggerUserEvent)
-static int32_t sceKernelAddGpuExceptionEvent(Equeue* q, void* udata) {
-    q->add({0x8000, kFilterGraphics, 1, 0, 0, udata});
-    return SCE_OK;
-}
-HLE("sceKernelAddGpuExceptionEvent", sceKernelAddGpuExceptionEvent)
-
 bool native_gfx_active();
 bool gpu_active() { return native_gfx_active(); }
 
@@ -177,48 +171,16 @@ struct FlipStatus {
     uint32_t reserved1;
 };
 // Retail ABI layout; translated here, never exposed to the native frontend.
-struct BufferAttribute {
-    uint32_t pixel_format, tiling_mode;
-    int32_t aspect_ratio;
-    uint32_t width, height, pitch_in_pixel;
-    uint32_t option, reserved0;
-    uint64_t reserved1;
-};
-static_assert(sizeof(BufferAttribute) == 40);
+// The presenter's display: the buffers the engine registered and the flip status the engine's flip wait
+// and shutdown read (native_flip_completion).
 static struct VideoOutPort {
     std::mutex m;
     FlipStatus status{0, 0, 0, -1, 0, 0, 0, 0, -1, 0};
     void* buffers[16] = {};
-    BufferAttribute attr{};
-    int registered = 0;
-    alignas(64) uint64_t labels[16] = {};
-    std::vector<Equeue*> flip_eqs, vblank_eqs;
-    std::atomic<uint64_t> vblank_count{0};
-    int prev_index = -1;
+    uint32_t width = 0, height = 0;
 } g_vo;
 static constexpr int32_t kVoHandle = 1;
 
-static int32_t sceVideoOutOpen(int32_t, int32_t, int32_t, const void*) { return kVoHandle; }
-HLE("sceVideoOutOpen", sceVideoOutOpen)
-static int32_t sceVideoOutClose(int32_t) { return SCE_OK; }
-HLE("sceVideoOutClose", sceVideoOutClose)
-static void sceVideoOutSetBufferAttribute(BufferAttribute* a, uint32_t fmt, uint32_t tiling, uint32_t aspect,
-                                          uint32_t w, uint32_t h, uint32_t pitch) {
-    *a = {fmt, tiling, int32_t(aspect), w, h, pitch, 0, 0, 0};
-}
-HLE("sceVideoOutSetBufferAttribute", sceVideoOutSetBufferAttribute)
-static int32_t sceVideoOutRegisterBuffers(int32_t, int32_t start, void* const* addrs, int32_t num,
-                                          const BufferAttribute* attr) {
-    std::lock_guard lk(g_vo.m);
-    for (int i = 0; i < num && start + i < 16; ++i) g_vo.buffers[start + i] = addrs[i];
-    if (attr) g_vo.attr = *attr;
-    g_vo.registered = std::max(g_vo.registered, start + num);
-    native_gfx_display_buffers(start, addrs, num);
-    log("video out: %d buffers registered, %ux%u pitch %u format %#x tiling %u", num, g_vo.attr.width,
-        g_vo.attr.height, g_vo.attr.pitch_in_pixel, g_vo.attr.pixel_format, g_vo.attr.tiling_mode);
-    return 0;
-}
-HLE("sceVideoOutRegisterBuffers", sceVideoOutRegisterBuffers)
 int32_t native_display_open() { return kVoHandle; }
 void native_display_size(uint32_t& width, uint32_t& height) {
     width = uint32_t(settings().render_width);
@@ -230,86 +192,61 @@ void native_display_register_buffers(const uint64_t* addresses, int count, uint3
     {
         std::lock_guard lk(g_vo.m);
         for (int i = 0; i < count && i < 16; ++i) g_vo.buffers[i] = addrs[i];
-        g_vo.attr = {0x80000000u, 0, 0, width, height, pitch, 0, 0, 0};
-        g_vo.registered = std::max(g_vo.registered, count);
+        g_vo.width = width, g_vo.height = height;
     }
     native_gfx_display_buffers(0, addrs, count);
     log("display: %d buffers registered with the presenter, %ux%u pitch %u", count, width, height, pitch);
 }
-static int32_t sceVideoOutSetFlipRate(int32_t, int32_t rate) {
-    static int last = -1;
-    if (rate != last) { log("video out: flip rate %d (%s)", rate, rate == 0 ? "60 Hz" : rate == 1 ? "30 Hz" : "20 Hz"); last = rate; }
-    return SCE_OK;
-}
-HLE("sceVideoOutSetFlipRate", sceVideoOutSetFlipRate)
-static int32_t sceVideoOutGetFlipStatus(int32_t, FlipStatus* s) {
-    std::lock_guard lk(g_vo.m);
-    *s = g_vo.status;
-    return SCE_OK;
-}
-HLE("sceVideoOutGetFlipStatus", sceVideoOutGetFlipStatus)
 NativeFlipCompletion native_flip_completion() {
     std::lock_guard lk(g_vo.m);
     const auto& s=g_vo.status;
     return {s.flip_arg,s.tsc,s.gc_queue_num,s.flip_pending_num};
 }
 void native_flip_rate_hint(uint32_t rate) {
-    sceVideoOutSetFlipRate(kVoHandle,int32_t(rate));
+    static uint32_t last = ~0u;
+    if (rate != last) { log("display: flip rate %u (%s)", rate, rate == 0 ? "60 Hz" : rate == 1 ? "30 Hz" : "20 Hz"); last = rate; }
 }
-static int32_t sceVideoOutIsFlipPending(int32_t) {
-    std::lock_guard lk(g_vo.m);
-    return g_vo.status.flip_pending_num;
-}
-HLE("sceVideoOutIsFlipPending", sceVideoOutIsFlipPending)
-static int32_t sceVideoOutGetBufferLabelAddress(int32_t, uintptr_t* out) {
-    *out = reinterpret_cast<uintptr_t>(g_vo.labels);
-    return 16;
-}
-HLE("sceVideoOutGetBufferLabelAddress", sceVideoOutGetBufferLabelAddress)
-static int32_t sceVideoOutAddFlipEvent(Equeue* q, int32_t, void* udata) {
-    q->add({6, kFilterVideoOut, 1, 0, 0, udata});
-    std::lock_guard lk(g_vo.m);
-    g_vo.flip_eqs.push_back(q);
-    return SCE_OK;
-}
-HLE("sceVideoOutAddFlipEvent", sceVideoOutAddFlipEvent)
+// The engine builds the output colour settings (gamma) and applies them at start; the presenter shows the
+// frame as rendered (no gamma ramp), so both answer success.
+static int32_t vo_set_gamma() { return SCE_OK; }
+HLE("sceVideoOutColorSettingsSetGamma_", vo_set_gamma)
+static int32_t vo_adjust_color() { return SCE_OK; }
+HLE("sceVideoOutAdjustColor_", vo_adjust_color)
 
-static void vblank_thread() {
-    using namespace std::chrono;
-    auto next = steady_clock::now();
-    static const int hz = [] { const char* v = getenv("D1_VBLANK_HZ"); return v ? std::max(1, atoi(v)) : 60; }();
-    while (true) {
-        next += microseconds(1000000 / hz);
-        std::this_thread::sleep_until(next);
-        uint64_t c = ++g_vo.vblank_count;
-        std::vector<Equeue*> qs;
-        { std::lock_guard lk(g_vo.m); qs = g_vo.vblank_eqs; }
-        for (auto* q : qs) q->trigger(7, kFilterVideoOut, 7 | (c << 16), true);
-    }
-}
-static int32_t sceVideoOutAddVblankEvent(Equeue* q, int32_t, void* udata) {
-    q->add({7, kFilterVideoOut, 1, 0, 0, udata});
-    static std::once_flag once;
-    std::call_once(once, [] { std::thread(vblank_thread).detach(); });
-    std::lock_guard lk(g_vo.m);
-    g_vo.vblank_eqs.push_back(q);
-    return SCE_OK;
-}
-HLE("sceVideoOutAddVblankEvent", sceVideoOutAddVblankEvent)
-
-struct ResolutionStatus { int32_t full_w, full_h, pane_w, pane_h; uint64_t refresh; float screen_size; uint16_t flags; uint16_t reserved0; uint32_t reserved1[3]; };
-static int32_t sceVideoOutGetResolutionStatus(int32_t, ResolutionStatus* r) {
-    std::memset(r, 0, sizeof *r);
-    r->full_w = r->pane_w = settings().render_width;
-    r->full_h = r->pane_h = settings().render_height;
-    r->refresh = 3;  // 59.94 Hz
-    r->screen_size = 50.0f;
-    return SCE_OK;
-}
-HLE("sceVideoOutGetResolutionStatus", sceVideoOutGetResolutionStatus)
-static int32_t vo_noop() { return SCE_OK; }
-HLE("sceVideoOutColorSettingsSetGamma_", vo_noop)
-HLE("sceVideoOutAdjustColor_", vo_noop)
+// The console's video-out and Gnm entry points the engine no longer reaches: its device setup, flip wait,
+// frame end and shutdown are overridden (P0040-P0042) and go to the presenter. Reaching one is a BLOCKER.
+#define D1_GPU_BLOCKER(NAME)                                                                           \
+    static int32_t D1_CAT(blocked_, NAME)() {                                                            \
+        log("nd: BLOCKER: the console's " #NAME " was called; the engine reaches the presenter natively"); \
+        std::abort();                                                                                    \
+    }                                                                                                    \
+    HLE(#NAME, D1_CAT(blocked_, NAME))
+D1_GPU_BLOCKER(sceVideoOutOpen)
+D1_GPU_BLOCKER(sceVideoOutClose)
+D1_GPU_BLOCKER(sceVideoOutSetBufferAttribute)
+D1_GPU_BLOCKER(sceVideoOutRegisterBuffers)
+D1_GPU_BLOCKER(sceVideoOutSetFlipRate)
+D1_GPU_BLOCKER(sceVideoOutGetFlipStatus)
+D1_GPU_BLOCKER(sceVideoOutIsFlipPending)
+D1_GPU_BLOCKER(sceVideoOutGetBufferLabelAddress)
+D1_GPU_BLOCKER(sceVideoOutAddFlipEvent)
+D1_GPU_BLOCKER(sceVideoOutAddVblankEvent)
+D1_GPU_BLOCKER(sceVideoOutGetResolutionStatus)
+D1_GPU_BLOCKER(sceVideoOutSubmitFlip)
+D1_GPU_BLOCKER(sceKernelAddGpuExceptionEvent)
+D1_GPU_BLOCKER(sceGnmSubmitDone)
+D1_GPU_BLOCKER(sceGnmAddEqEvent)
+D1_GPU_BLOCKER(sceGnmDrawInitDefaultHardwareState)
+D1_GPU_BLOCKER(sceGnmDispatchInitDefaultHardwareState)
+D1_GPU_BLOCKER(sceGnmSetPsShader)
+D1_GPU_BLOCKER(sceGnmSetVsShader)
+D1_GPU_BLOCKER(sceGnmSetCsShader)
+D1_GPU_BLOCKER(sceGnmSetEsShader)
+D1_GPU_BLOCKER(sceGnmSetGsShader)
+D1_GPU_BLOCKER(sceGnmSetHsShader)
+D1_GPU_BLOCKER(sceGnmSetLsShader)
+D1_GPU_BLOCKER(sceGnmInsertWaitFlipDone)
+#undef D1_GPU_BLOCKER
 
 // The display events the engine's flip wait (wait_for_flip, 007e5450) blocks on, natively: an end-of-pipe
 // (a submission finished) and a flip. Each is pending until consumed, the oldest first.
@@ -352,7 +289,6 @@ static std::atomic<uint64_t> g_frames{0};
 uint64_t gpu_flip_count() { return g_frames.load(); }
 static void gpu_stats(uint64_t frame);
 static void do_flip(int32_t index, int64_t arg) {
-    std::vector<Equeue*> qs;
     uint64_t tsc_now = 0;
     {
         std::lock_guard lk(g_vo.m);
@@ -366,11 +302,7 @@ static void do_flip(int32_t index, int64_t arg) {
         s.current_buffer = index;
         if (s.flip_pending_num > 0) --s.flip_pending_num;
         if (s.gc_queue_num > 0) --s.gc_queue_num;
-        if (g_vo.prev_index >= 0) g_vo.labels[g_vo.prev_index] = 0;
-        g_vo.prev_index = index;
-        qs = g_vo.flip_eqs;
     }
-    for (auto* q : qs) q->trigger(6, kFilterVideoOut, 6 | (uint64_t(arg) << 16), true);
     display_event(true, tsc_now);
     uint64_t n = ++g_frames;
     if (n == 1 || n == 10 || n == 100 || n % 1000 == 0) log("flip #%llu (buffer %d, arg %lld)", n, index, arg);
@@ -386,35 +318,13 @@ static void do_flip(int32_t index, int64_t arg) {
     }
     gpu_stats(n);
 }
-namespace gpuq {
-bool enabled();
-void push_flip(int32_t buf, int64_t arg);
-}
-static int32_t sceVideoOutSubmitFlip(int32_t, int32_t index, int32_t, int64_t arg) {
-    note_guest_frame();
-    if (gpuq::enabled()) {
-        { std::lock_guard lk(g_vo.m); ++g_vo.status.flip_pending_num; }
-        gpuq::push_flip(index, arg);
-        return SCE_OK;
-    }
-    if (index >= 0 && index < 16) native_gfx_flip(g_vo.buffers[index], g_vo.attr.width, g_vo.attr.height);
-    do_flip(index, arg);
-    return SCE_OK;
-}
-HLE("sceVideoOutSubmitFlip", sceVideoOutSubmitFlip)
-
 // ------------------------------------------------------------------ null GPU command processor
-static std::mutex g_gnm_mutex;
-static std::vector<Equeue*> g_eop_eqs;
 void print_call_rates(uint64_t frames);
 static void gpu_stats(uint64_t frame) {
     if (getenv("D1_GPU_STATS") && frame % 300 == 0) print_call_rates(300);
 }
 
 static void signal_eop() {
-    std::vector<Equeue*> qs;
-    { std::lock_guard lk(g_gnm_mutex); qs = g_eop_eqs; }
-    for (auto* q : qs) q->trigger(0x40, kFilterGraphics, 0x40);
     display_event(false, 0);
 }
 
@@ -454,8 +364,8 @@ void run(Job& j) {
     {
         std::lock_guard lk(g_vo.m);
         if (j.buf >= 0 && j.buf < 16) addr = g_vo.buffers[j.buf];
-        width = g_vo.attr.width;
-        height = g_vo.attr.height;
+        width = g_vo.width;
+        height = g_vo.height;
     }
     if (addr) native_gfx_flip(addr, width, height);
     do_flip(j.buf, j.arg);
@@ -497,11 +407,6 @@ void push(Job&& j) {
     lk.unlock();
     cv.notify_one();
 }
-void push_flip(int32_t buf, int64_t arg) {
-    Job j;
-    j.flip = true, j.buf = buf, j.arg = arg;
-    push(std::move(j));
-}
 }  // namespace gpuq
 
 uint64_t gpu_queue_wait_ns() { return gpuq::wait_ns.load(); }
@@ -527,64 +432,8 @@ void native_queue_submit(NativeSubmission* batch,bool flip,int32_t buffer,int64_
     } else gpuq::run(j);
 }
 
-static int32_t sceGnmSubmitDone() {
-    return SCE_OK;
-}
-HLE("sceGnmSubmitDone", sceGnmSubmitDone)
-static int32_t sceGnmAddEqEvent(Equeue* q, uint64_t id, void* udata) {
-    q->add({id, kFilterGraphics, 1, 0, 0, udata});
-    if (id == 0x40) { std::lock_guard lk(g_gnm_mutex); g_eop_eqs.push_back(q); }
-    return SCE_OK;
-}
-HLE("sceGnmAddEqEvent", sceGnmAddEqEvent)
 static int32_t sceGnmIsUserPaEnabled() { return 0; }
 HLE("sceGnmIsUserPaEnabled", sceGnmIsUserPaEnabled)
-
-static void write_nop(uint32_t* p, uint32_t n) {
-    if (!n) return;
-    if (n == 1) { p[0] = 0x80000000u; return; }
-    p[0] = 0xC0001000u | ((n - 2) << 16);
-    std::memset(p + 1, 0, (n - 1) * 4);
-}
-static uint32_t sceGnmDrawInitDefaultHardwareState(uint32_t* cmd, uint32_t size) {
-    if (size < 0x100) return 0;
-    write_nop(cmd, 0x100);
-    return 0x100;
-}
-HLE("sceGnmDrawInitDefaultHardwareState", sceGnmDrawInitDefaultHardwareState)
-static uint32_t sceGnmDispatchInitDefaultHardwareState(uint32_t* cmd, uint32_t size) {
-    if (size < 0x100) return 0;
-    write_nop(cmd, 0x100);
-    return 0x100;
-}
-HLE("sceGnmDispatchInitDefaultHardwareState", sceGnmDispatchInitDefaultHardwareState)
-
-#define D1_SHADER_SETTER(NAME, ...)                                   \
-    static int32_t NAME(uint32_t* cmd, uint32_t size, const uint32_t* regs __VA_OPT__(, ) __VA_ARGS__) { \
-        if (!cmd) return -1;                                                \
-        write_nop(cmd, size);                                               \
-        return SCE_OK;                                                      \
-    }
-D1_SHADER_SETTER(sceGnmSetPsShader)
-D1_SHADER_SETTER(sceGnmSetCsShader)
-D1_SHADER_SETTER(sceGnmSetGsShader)
-D1_SHADER_SETTER(sceGnmSetVsShader, uint32_t mod)
-D1_SHADER_SETTER(sceGnmSetEsShader, uint32_t mod)
-D1_SHADER_SETTER(sceGnmSetLsShader, uint32_t mod)
-D1_SHADER_SETTER(sceGnmSetHsShader, uint32_t param)
-#undef D1_SHADER_SETTER
-HLE("sceGnmSetPsShader", sceGnmSetPsShader)
-HLE("sceGnmSetVsShader", sceGnmSetVsShader)
-HLE("sceGnmSetCsShader", sceGnmSetCsShader)
-HLE("sceGnmSetEsShader", sceGnmSetEsShader)
-HLE("sceGnmSetGsShader", sceGnmSetGsShader)
-HLE("sceGnmSetHsShader", sceGnmSetHsShader)
-HLE("sceGnmSetLsShader", sceGnmSetLsShader)
-static int32_t sceGnmInsertWaitFlipDone(uint32_t* cmd, uint32_t size, int32_t, uint32_t buf) {
-    write_nop(cmd, size);
-    return SCE_OK;
-}
-HLE("sceGnmInsertWaitFlipDone", sceGnmInsertWaitFlipDone)
 
 void print_gpu_summary() {
     log("native GPU: %llu presented frames", (unsigned long long)g_frames.load());
