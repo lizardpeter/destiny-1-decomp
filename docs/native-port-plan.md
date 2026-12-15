@@ -781,6 +781,15 @@ copies of vertex and index memory that is no engine resource, their second copy 
 A draw whose vertices or indices are in memory that is no engine resource is now a BLOCKER: it is
 logged with its caller and skipped ("geometry outside the engine's buffers" in the statistics).
 
+CPU-written textures: the engine writes them in two places, and both now update the texture's GPU
+image at the write. The glyph cache's upload (P0043) and the dynamic textures of the render-target
+table, which the CPU writes between `dynamic_texture_lock` and `dynamic_texture_unlock` (`00818fa0`,
+faithful source in src/evil/shared/engine/source/engine/gfx/dynamic_texture.cpp,
+tests/replay/verify_dynamic_texture.py). Its enhanced override (P0046) calls `native_texture_written` with
+the record's own T# (at +0xb4) and the base of the memory the lock handed out, in place of the old hook
+that announced the write as an address range. At the character screen four records are written about
+three times a frame; 0 writes are announced as ranges any more and 0 textures are copied at a draw.
+
 The address-based texture path that engine textures used before is deleted: the speculative
 texture loader jobs, the split low/high-mip stream bookkeeping and its history, retained old
 texture versions, owned source snapshots, and the engine-resource branches of `upload_texture` and

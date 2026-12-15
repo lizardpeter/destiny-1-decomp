@@ -31,9 +31,9 @@ Two engine helpers draw through the library directly instead of through the capt
 their draws are dropped with the no-op'd library calls: `007e2cb0` (a full-screen pass, called about ten
 times per frame from `007eaf00`, which works on the dynamic-texture slots, and from `007e6420`, a
 frame-level pass that also calls `007e5590` present-prepare) and `007e0040` (texture copy, from the
-dynamic-texture code at `00818ae0`/`00818ca0`). The renderer already reads CPU-written dynamic textures
-directly (`h_unlock` at `00818fa0`), which may make these copies redundant; whether anything visible is
-missing has not been established. To check.
+dynamic-texture code at `00818ae0`/`00818ca0`). CPU-written dynamic textures now update their GPU image
+where the engine ends the write (`dynamic_texture_unlock`, `00818fa0`, P0046), which may make these copies
+redundant; whether anything visible is missing has not been established. To check.
 
 The renderer then turns each captured `Draw` (GCN register encodings, T# and V# descriptors, GCN
 shader binaries) into Vulkan when the list is recorded: a serial pre-pass on the queue thread, then

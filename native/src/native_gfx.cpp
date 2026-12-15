@@ -1657,12 +1657,6 @@ D1_SYSV void h_tech_c(uint64_t ctx, uint64_t tech) {
     note_tfx_technique(tech);
     o_tech_c(ctx, tech);
 }
-D1_SYSV void h_unlock(uint64_t idx) {
-    const uint64_t e = nr::g_base + 0x26F23B0 + (idx & 0xFFFFFFFFull) * 0xE0;
-    const uint64_t ptr = field<uint64_t>(e, (field<uint32_t>(e, 0) & 8) ? 0x48 : 0x40);
-    *reinterpret_cast<uint8_t*>(e + 2) &= 0xFB;
-    ng::cpu_wrote(ptr, 0);
-}
 std::atomic<uint64_t> g_tiled{0};  // (the glyph cache's upload updates its textures itself: P0043)
 using TileFn = D1_SYSV uint64_t (*)(uint64_t, uint64_t, uint64_t);
 TileFn o_tile;
@@ -1703,7 +1697,6 @@ bool install() {
     };
     ok &= replace(0x6FBC0,reinterpret_cast<const void*>(&h_pool_free),"resource_pool_destroy");
     ok &= hook(0xCFCC0, &h_register, o_register, "resource_callbacks_register");
-    if (!replace_eboot_function(0x818FA0, reinterpret_cast<const void*>(&h_unlock))) ok = false, log("nd: replacing texture_unlock failed");
     patch_table();
     ok &= replace(0x7D3560,reinterpret_cast<const void*>(&h_copy),"resource_move_copy");
     ok &= replace(0x7D37B0,reinterpret_cast<const void*>(&h_swap),"resource_move_commit");
