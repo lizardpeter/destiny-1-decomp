@@ -54,8 +54,7 @@ Still to run: the Tower, the character and inventory screens, the director, a st
   again.
 - **Dynamic textures written after their list ended**: seen here too (2 and 6 per interval),
   handled by the compare at submission.
-- **Dynamic vertices, indices and constants read from guest memory**: a recorded list's copies
-  are compared with the source and copied again when the list is submitted (`Sub::recopy`),
-  because the console's GPU reads them only after submission. 0 changed in about 3,300 copies
-  per interval here; the log line "dynamic data filled after its list ended" shows the count
-  on a fast machine.
+- **Dynamic vertices, indices and constants read from guest memory** (history): a recorded
+  list's copies used to be copied again when the list was submitted (`Sub::recopy`). Gone:
+  constants are read in place from the game's memory, and vertices and indices come only from
+  the engine's buffers (docs/native-port-plan.md); geometry anywhere else is a BLOCKER.

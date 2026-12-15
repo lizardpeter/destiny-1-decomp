@@ -205,7 +205,10 @@ void resolve_material(Draw* d, unsigned parts = kMaterialAll);
 // Changes whenever a result resolve_material produced may have changed (a texture's image or
 // mips, a shader's published texture slots, a buffer's native allocation).
 uint64_t material_generation();
-void native_buffer_event(uint64_t obj, uint64_t res, uint64_t base, uint64_t size, bool index);
+// An engine buffer's bytes for its native allocation: at its bind (kept across moves, which do not change
+// them) or, written true, when the engine has written new contents (a new allocation with them; draws
+// recorded before keep the old one).
+void native_buffer_event(uint64_t obj, uint64_t res, uint64_t base, uint64_t size, bool index, bool written = false);
 // Exact native geometry source ownership, called under the resource capture gate.
 void prefetch_shader(const uint8_t* obj, bool is_vs, uint64_t res = 0, uint64_t tag = 0);
 void prefetch_shader_pair(const uint8_t* vs_obj, const uint8_t* ps_obj);

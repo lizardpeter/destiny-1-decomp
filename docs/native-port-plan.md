@@ -759,6 +759,28 @@ at the engine's own functions (P0044):
 
 Index draws outside engine resources: 0 at the character screen and in Earth patrol.
 
+Vertex buffers the engine's code creates (34 in an Earth patrol run: a cube, debug, UI, particle and
+trail geometry) go through `vertex_buffer_create` (`007d3fc0`), and the engine changes one only
+through its lock, ending the write with `vertex_buffer_unlock` (`007d6510`); faithful sources in
+src/evil/shared/engine/source/engine/gfx/vertex_buffer.cpp, tests/replay/verify_vertex_buffer.py.
+Their enhanced overrides (P0045) register the created buffer as a type-4 resource and, at each unlock,
+replace its native allocation with the new contents (draws recorded before keep the old one, freed
+when the GPU is done with it). Earth patrol: hashing every one at every bind (131,072 checks) found 0
+changes outside a lock; the engine writes about 4-5 of them per frame (about 1.4 MiB). A first
+measurement had missed these: the counter for vertex streams outside engine resources was never
+incremented, and deleting the copy path below showed them (56,478 draws skipped in one run). The
+next step for these few rewritten-every-frame buffers is the one a PC engine takes: the lock hands
+out memory the GPU reads directly, so the unlock has nothing to copy.
+
+With that, every vertex and index a draw reads comes from an engine buffer's native allocation
+or the draw's own inline data (draw_inline). Measured 0 draws with geometry anywhere else at the
+character screen and in Earth patrol, so the path that served it is deleted: the
+address-keyed geometry cache (`GeoEntry`, `geo_get`, its 64 shards and eviction), the per-draw
+copies of vertex and index memory that is no engine resource, their second copy at submission
+(`Sub::recopy`, `D1_NG_RECOPY`) and the late-write check that compared them (`D1_NG_VERIFY_LATE`).
+A draw whose vertices or indices are in memory that is no engine resource is now a BLOCKER: it is
+logged with its caller and skipped ("geometry outside the engine's buffers" in the statistics).
+
 The address-based texture path that engine textures used before is deleted: the speculative
 texture loader jobs, the split low/high-mip stream bookkeeping and its history, retained old
 texture versions, owned source snapshots, and the engine-resource branches of `upload_texture` and

@@ -542,8 +542,8 @@ struct Stats {
     uint64_t res_verify_ok = 0, res_verify_missed = 0;
     // (census) memory still write-tracked: textures by key -> bytes, geometry lookups
     std::unordered_map<uint64_t, uint64_t> unreg_tex;
-    uint64_t unreg_geo = 0, unreg_geo_bytes = 0;
-    uint64_t why_vb_noid = 0, why_vb_range = 0, why_ib_noid = 0, why_ib_range = 0, why_inline = 0;
+    uint64_t why_ib_range = 0;  // indexed draws whose range is outside their engine index buffer
+    uint64_t geo_unowned = 0;  // draws whose vertices or indices are in memory that is no engine resource (BLOCKER)
     std::unordered_map<std::string, uint64_t> skip;
 };
 
@@ -602,30 +602,13 @@ struct Sub {
     uint32_t q_used = 0;
     struct ZRec { uint64_t dest; uint32_t boundary; uint64_t mapping; };
     std::vector<ZRec> zrecs;
-    std::vector<std::array<uint64_t, 4>> copies;  // (D1_NG_VERIFY_LATE) kind, address, size, hash when recorded
     // dynamic textures (CPU-written memory, no resource) the list samples: their T# and the
     // hash of the memory when copied; checked again at submission (the CPU may still write
     // them between the list's end and its submission - the console reads them even later)
     struct DynUse { uint32_t t[8]; uint64_t hash; };
     std::vector<DynUse> dyn;
-    // what the list copied from memory the CPU fills itself (dynamic vertices and indices,
-    // constants read from guest memory): source, ring offset, size. Copied again at submission:
-    // the console's GPU reads them after it, so the engine may fill them until then.
-    struct ReCopy { uint64_t src, off, size; uint8_t kind; };
-    std::vector<ReCopy> recopy;
 };
 
-// Copies of guest vertex / index buffers kept on the GPU while the game does not write them.
-struct GeoEntry {
-    int block = -1;
-    uint64_t off = 0, size = 0;
-    uint64_t version = ~0ull, checked = 0, checked_frame = 0, last_used = 0, uploaded = 0, volatile_until = 0;
-    uint32_t misses = 0;
-    uint32_t vfirst = 0, vlast = 0;  // index buffers: the vertex range they reference
-    bool valid = false;
-    uint64_t hash = 0;  // of the guest bytes when copied (engine resources; D1_NG_GEO_VERIFY)
-    uint64_t res = 0;   // engine resource: id << 32 | epoch when copied
-};
 struct GeoBlock {
     Buffer buf;
     bool device_local = false; // unmapped GPU-owned geometry pool, written by transfer commands
@@ -695,32 +678,15 @@ struct Renderer {
     Swapchain sc;
     VkPipelineCache pcache = VK_NULL_HANDLE;
     std::vector<GeoBlock> geo_blocks;  // (reserved up front: never reallocated, read without a lock)
-    // the entries in 64 shards by address, each with its own lock (the recording threads look
-    // up every draw's buffers); blocks, their free lists and geo_bytes under geo_block_m
-    struct GeoShard {
-        std::mutex m;
-        std::unordered_map<GeometryKey, GeoEntry, GeometryKeyHash> map;
-    };
-    GeoShard geo_shards[64];
+    // geometry blocks (the engine buffers' native allocations), their free lists and geo_bytes under geo_block_m
     std::atomic<uint64_t> geometry_owned_range_reads{0},geometry_current_range_reads{0},geometry_range_rejects{0};
     std::mutex geo_block_m;
     uint64_t geo_bytes = 0;
-    struct GeoHit {
-        VkBuffer buf = VK_NULL_HANDLE;
-        uint64_t off = 0, size = 0;
-        uint32_t vfirst = 0, vlast = 0;
-    };
     bool geo_alloc(uint64_t size, int& block, uint64_t& off, bool device_local = false);
     Buffer* geometry_staging(uint64_t bytes, StagingSpan& span);
     void geo_free_now(int block, uint64_t off, uint64_t size);
     void geo_free_later(int block, uint64_t off, uint64_t size);
-    // Static geometry is resolved by the ordered native preparation pass.
-    // This cache is exclusively for unregistered dynamic native buffers.
-    bool geo_get(uint64_t addr,uint64_t size,int index_size,uint32_t index_count,GeoHit& hit);
-    GeoEntry* geo_lookup(uint64_t addr,uint64_t size,int index_size,uint32_t index_count);
-    static thread_local GeoHit geo_hit_out;
     bool read_geometry_range(const Draw::Res& res,uint64_t address,uint64_t size,void* out);
-    void evict_geo();
     uint64_t pcache_saved_pipelines = 0;
     std::atomic<bool> pcache_writing{false};
     uint64_t pcache_saved_precompiled = 0;
@@ -909,10 +875,6 @@ struct Renderer {
         // lock (m) instead of the finer locks the worker threads use while it is held
         bool lr = false;
         std::vector<Sub::DynUse> dyn;  // (see Sub::dyn)
-        std::vector<Sub::ReCopy> recopy;  // (see Sub::recopy)
-        // D1_NG_VERIFY_LATE: what was copied while recording, compared again at submission
-        struct Copy { uint8_t kind; uint64_t addr, size, hash; };
-        std::vector<Copy> copies;
         // attachments the current pass's draws sample: read from a copy made before the pass
         std::vector<std::pair<Image*, Image*>> snaps;  // (attachment, snapshot)
         // views of the snapshots for the T#s this list samples: (T# hash ^ snapshot set, view or none)
@@ -986,12 +948,6 @@ struct Renderer {
     uint64_t snap_written = 0, snap_ro_depth = 0, snap_ro_color = 0;
     uint64_t sampled_in_place = 0;  // runs' samples of an attachment they do not write, read in place (no copy)
     ViewHandle target_view(Image* img, const Image* like, const uint32_t* t);
-    static bool verify_late() { static const bool v = std::getenv("D1_NG_VERIFY_LATE") != nullptr; return v; }
-    void note_copy(uint8_t kind, uint64_t addr, uint64_t size) {
-        if (verify_late() && rc().lr && size && size <= (1u << 20)) rc().copies.push_back({kind, addr, size, hash_bytes(reinterpret_cast<const void*>(addr), size)});
-    }
-    uint64_t late_checked[3] = {}, late_changed[3] = {};
-    uint64_t recopy_n[3] = {}, recopy_changed[3] = {};  // constants, vertices, indices
     Recorder up_rec;  // uploads and target set-up for lists recorded on engine threads
     // the loader thread: engine shaders prepared when the engine binds them (textures and
     // buffers have their own native paths: native_texture_*, native_buffer_*)
@@ -1064,7 +1020,8 @@ struct Renderer {
     std::deque<std::pair<uint64_t, uint32_t>> nbuf_q;  // (object, id) to upload [ntex_qm]
     std::atomic<uint64_t> nbuf_events{0}, nbuf_moves{0}, nbuf_uploads{0}, nbuf_bytes{0}, nbuf_retired{0},
         nbuf_rejected{0}, nbuf_lookups{0}, nbuf_unready{0}, nbuf_unowned{0}, nbuf_first_use{0}, nbuf_ns{0};
-    void native_buffer_event(uint64_t obj, uint64_t res, uint64_t base, uint64_t size, bool index);
+    void native_buffer_event(uint64_t obj, uint64_t res, uint64_t base, uint64_t size, bool index, bool written);
+    std::atomic<uint64_t> nbuf_written{0};  // buffers whose contents the engine wrote (vertex_buffer_unlock): replaced
     bool native_buffer_upload(uint64_t obj, uint32_t id, bool into_current = false);  // [m]
     bool native_buffer(const Draw::Res& r, Draw::NativeGeometry& out);
     void native_buffer_sweep();
@@ -1586,7 +1543,6 @@ struct Renderer {
         uint64_t batched_draws=0,indirect_batches=0,native_geometry_bindings=0;
         uint64_t chunk_pos = 0, chunk_end = 0;  // (parallel) this worker's slice of the ring
         uint64_t chunk_reserved=0,chunk_payload=0;
-        std::vector<Sub::ReCopy> recopy;        // (see Sub::recopy)
     };
     std::mutex pipe_m, geo_m, tex_m, set_m, skip_m;
     // Pipeline compiles run on their own threads, never on a thread that records draws or holds pipe_m:
@@ -1647,7 +1603,6 @@ struct Renderer {
         batched_draws+=r.batched_draws;indirect_batches+=r.indirect_batches;
         native_geometry_bindings+=r.native_geometry_bindings;
         ring_worker_reserved+=r.chunk_reserved;ring_worker_payload+=r.chunk_payload;
-        if (rc().lr && !r.recopy.empty()) rc().recopy.insert(rc().recopy.end(), r.recopy.begin(), r.recopy.end());
     }
     void draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run_depth,
               Draw* const* followers=nullptr,size_t available=0,size_t* consumed=nullptr);
@@ -3306,7 +3261,7 @@ Buffer* Renderer::geometry_staging(uint64_t bytes, StagingSpan& span) {
 bool Renderer::read_geometry_range(const Draw::Res& res,uint64_t address,uint64_t size,void* out){
     if(!size)return true;
     const auto reject=[&]{++geometry_range_rejects;return false;};
-    if(address<0x10000||size>(64ull<<20))return reject();
+    if(address<0x10000||size>(64ull<<20)||!res.id)return reject();  // (only an engine buffer's bytes)
     if(res.id){
         if(address<res.base||address-res.base>res.size||size>res.size-(address-res.base))return reject();
         // An engine index buffer's bytes, from the copy its native buffer keeps (moves do not
@@ -3331,130 +3286,7 @@ bool Renderer::read_geometry_range(const Draw::Res& res,uint64_t address,uint64_
     if(res.id)++geometry_current_range_reads;
     return true;
 }
-bool Renderer::geo_get(uint64_t addr,uint64_t size,int index_size,uint32_t index_count,GeoHit& hit){
-    auto* entry=geo_lookup(addr,size,index_size,index_count);
-    return entry!=nullptr&&(hit=geo_hit_out,true);
-}
-GeoEntry* Renderer::geo_lookup(uint64_t addr,uint64_t size,int index_size,uint32_t index_count){
-    if(addr<0x10000||!size||size>=(64ull<<20)||(debug_toggles()&8))return nullptr;
-    if(index_size&&((index_size!=2&&index_size!=4)||index_count>size/uint64_t(index_size)))return nullptr;
-    if (!opt.watch || !opt.version || size >= (16ull << 20)) return nullptr;
-    __atomic_fetch_add(&st.unreg_geo, 1, __ATOMIC_RELAXED);
-    __atomic_fetch_add(&st.unreg_geo_bytes, size, __ATOMIC_RELAXED);
-    const GeometryKey key{0,addr,size,uint32_t(index_size),index_count};
-    GeoShard& sh = geo_shards[(uint64_t(GeometryKeyHash{}(key))*0x9E3779B97F4A7C15ull)>>58];
-    std::unique_lock shard_lock(sh.m);
-    GeoEntry& e = sh.map[key];
-    e.last_used = rc().submit_no;
-    if (e.volatile_until > rc().submit_no) return nullptr;
-    // D1_NG_GEO_VERIFY: (diagnostics) compare every cache hit with guest memory, log differences
-    static const bool verify = std::getenv("D1_NG_GEO_VERIFY") != nullptr;
-    auto verified = [&](const char* how) {
-        if (verify && std::memcmp(geo_blocks[size_t(e.block)].buf.map + e.off, reinterpret_cast<const void*>(addr), size) != 0) {
-            __atomic_fetch_add(&st.geo_stale, 1, __ATOMIC_RELAXED);
-            static int n = 0;
-            if (n++ < 200) {
-                const uint8_t* a = geo_blocks[size_t(e.block)].buf.map + e.off;
-                const uint8_t* b = reinterpret_cast<const uint8_t*>(addr);
-                uint64_t first = 0, diff = 0;
-                for (uint64_t i = 0; i < size; ++i)
-                    if (a[i] != b[i]) first = diff++ ? first : i;
-                const uint64_t hg = hash_bytes(b, size), hc = hash_bytes(a, size);
-                if (n < 6) {
-                    std::string ga, ca;
-                    for (uint64_t i = 0; i < std::min<uint64_t>(size, 32); ++i) {
-                        char t[4];
-                        std::snprintf(t, sizeof t, "%02x", b[i]);
-                        ga += t;
-                        std::snprintf(t, sizeof t, "%02x", a[i]);
-                        ca += t;
-                    }
-                    char ds[256] = "";
-                    if (opt.describe) opt.describe(addr, ds, sizeof ds);
-                    log("ng geo stale bytes: guest %s | copy %s | hashes guest %llx copy %llx stored %llx, block %d off %llx | page: %s",
-                        ga.c_str(), ca.c_str(), (unsigned long long)hg, (unsigned long long)hc, (unsigned long long)e.hash, e.block,
-                        (unsigned long long)e.off, ds);
-                }
-                log("ng geo stale (%s, %s): %llx +%llu, %llu bytes differ from +%llu; version now %llx, cached %llx, uploaded at submission %llu, now %llu",
-                    how, hg == e.hash ? "OUR COPY CHANGED" : hc == e.hash ? "guest changed" : "both changed", (unsigned long long)addr, (unsigned long long)size, (unsigned long long)diff, (unsigned long long)first,
-                    (unsigned long long)opt.version(addr, size), (unsigned long long)e.version, (unsigned long long)e.uploaded,
-                    (unsigned long long)rc().submit_no);
-            }
-        }
-        __atomic_fetch_add(&st.geo_hits, 1, __ATOMIC_RELAXED);
-        geo_hit_out = {geo_blocks[size_t(e.block)].buf.buf, e.off, e.size, e.vfirst, e.vlast};
-        return &e;
-    };
-    if (e.valid) {
-        // buffers that never changed are checked once per frame, the others every submission
-        if (e.checked == rc().submit_no) return verified("checked this submission");
-        if (e.misses == 0 && e.checked_frame == st.frames + 1) return verified("checked this frame");
-        if (opt.version(addr, size) == e.version) {
-            e.checked = rc().submit_no, e.checked_frame = st.frames + 1;
-            return verified("same version");
-        }
-        // written since the copy: drop it; rewritten soon after every upload = dynamic data
-        geo_free_later(e.block, e.off, e.size);
-        e.valid = false;
-        e.misses = rc().submit_no - e.uploaded < 400 ? e.misses + 1 : 0;
-        if (e.misses >= 3) {
-            e.volatile_until = rc().submit_no + 4000, e.misses = 0;
-            return nullptr;
-        }
-    }
-    const uint64_t ext = guest_region_extent(addr);
-    if (!ext || ext < size) return nullptr;
-    const uint64_t ver = opt.watch(addr, size);
-    if (ver == ~0ull) return nullptr;
-    if (!geo_alloc(size, e.block, e.off)) return nullptr;
-    e.size = size;
-    uint8_t* dst = geo_blocks[size_t(e.block)].buf.map + e.off;
-    std::memcpy(dst, reinterpret_cast<const void*>(addr), size);
-    __atomic_fetch_add(&st.bytes_geo, size, __ATOMIC_RELAXED);
-    if (opt.version(addr, size) != ver) {  // written while copying: use the ring this time
-        __atomic_fetch_add(&st.geo_torn, 1, __ATOMIC_RELAXED);
-        geo_free_later(e.block, e.off, size);
-        e.valid = false, ++e.misses, e.uploaded = rc().submit_no;
-        return nullptr;
-    }
-    if (index_size) {  // the vertex range the indices reference
-        uint32_t lo = UINT32_MAX, hi = 0;
-        if (index_size == 4) {
-            const uint32_t* ix = reinterpret_cast<const uint32_t*>(dst);
-            for (uint32_t i = 0; i < index_count; ++i)
-                if (ix[i] != 0xFFFFFFFFu) lo = std::min(lo, ix[i]), hi = std::max(hi, ix[i]);
-        } else {
-            const uint16_t* ix = reinterpret_cast<const uint16_t*>(dst);
-            for (uint32_t i = 0; i < index_count; ++i)
-                if (ix[i] != 0xFFFF) lo = std::min<uint32_t>(lo, ix[i]), hi = std::max<uint32_t>(hi, ix[i]);
-        }
-        if (lo > hi) lo = hi = 0;
-        e.vfirst = lo, e.vlast = hi;
-    }
-    if (verify) e.hash = hash_bytes(dst, size);
-    e.version = ver, e.checked = rc().submit_no, e.checked_frame = st.frames + 1, e.uploaded = rc().submit_no, e.valid = true;
-    geo_hit_out = {geo_blocks[size_t(e.block)].buf.buf, e.off, e.size, e.vfirst, e.vlast};
-    return &e;
-}
-
-thread_local Renderer::GeoHit Renderer::geo_hit_out;
 thread_local Renderer::Recorder* Renderer::tr = nullptr;
-
-void Renderer::evict_geo() {
-    const uint64_t horizon = 3000, now = submit_seq.load();
-    if (now < horizon) return;
-    for (GeoShard& sh : geo_shards) {
-        std::lock_guard lk(sh.m);
-        for (auto it = sh.map.begin(); it != sh.map.end();) {
-            if (it->second.last_used + horizon < now) {
-                if (it->second.valid) geo_free_later(it->second.block, it->second.off, it->second.size);
-                it = sh.map.erase(it);
-            } else {
-                ++it;
-            }
-        }
-    }
-}
 
 void Renderer::evict_textures() {
     // Non-engine textures (CPU-written memory) not drawn for a while (frames, not submissions).
@@ -5640,7 +5472,6 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
 
     // 2. Geometry: native allocations were selected in the ordered
     // preparation pass. Only genuinely dynamic data needs upload here.
-    const bool no_geo_cache=(debug_toggles()&8)!=0;
 
     VkBuffer vbufs[16];
     VkDeviceSize voffs[16], vsizes[16];
@@ -5650,7 +5481,6 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
     uint32_t vfirst = 0, vlast = dr.count ? dr.first_vertex + dr.count - 1 : 0;
     bool ige = false, ige_whole = false;
     uint32_t first_index = 0;
-    const bool dyn_copy = dynamic_copy;
     VkBuffer ige_buf = VK_NULL_HANDLE;
     uint64_t ige_off = 0;
     const uint32_t istride = dr.index32 ? 4u : 2u;
@@ -5672,18 +5502,21 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
         const bool ires = dr.ires.id && dr.index_addr >= dr.ires.base &&
                           dr.index_addr + ibytes <= dr.ires.base + dr.ires.size &&
                           ((dr.index_addr - dr.ires.base) % istride == 0);
-        if (!dr.ires.id) __atomic_fetch_add(&st.why_ib_noid, 1, __ATOMIC_RELAXED);
-        else if (!ires) __atomic_fetch_add(&st.why_ib_range, 1, __ATOMIC_RELAXED);
+        if (dr.ires.id && !ires) __atomic_fetch_add(&st.why_ib_range, 1, __ATOMIC_RELAXED);
         if(ires&&(dr.native_geo_mask&(1u<<16))){
             ige=ige_whole=true;
             ige_buf=(VkBuffer)dr.native_geo[16].buffer;
             ige_off=dr.native_geo[16].offset;
             first_index=uint32_t((dr.index_addr-dr.ires.base)/istride);
             ++r.native_geometry_bindings;
-        }else if(!dr.ires.id&&!dyn_copy&&!no_geo_cache){
-            GeoHit h;
-            if(geo_get(dr.index_addr,ibytes,int(istride),dr.count,h))
-                ige=true,ige_buf=h.buf,ige_off=h.off,vfirst=h.vfirst,vlast=h.vlast;
+        }else if(!dr.ires.id){
+            // Indices come from engine index buffers (resources and the ones the engine creates,
+            // index_buffer_create); draw_quads draws no index buffer. Index memory that is no engine
+            // resource has no native owner: a BLOCKER (none in the character screen, orbit or Earth patrol).
+            if (__atomic_fetch_add(&st.geo_unowned, 1, __ATOMIC_RELAXED) < 8)
+                log("native renderer: BLOCKER: indices at %#llx are in memory that is no engine resource (caller %#llx)",
+                    (unsigned long long)dr.index_addr, (unsigned long long)dr.caller);
+            return skip("indices in memory that is no engine resource");
         }
     }
 
@@ -5766,20 +5599,21 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
         }
         uint64_t size = stride ? uint64_t(last - first + 1) * stride : 16;
         uint64_t src = base + uint64_t(first) * stride;
-        if (!R.id && dr.inline_vertices.empty() && stride && base >= 0x10000 && !dyn_copy && !no_geo_cache) {
-            GeoHit h;
-            if (geo_get(base, uint64_t(records) * stride, 0, 0, h)) {
-                vbufs[slot] = h.buf, voffs[slot] = h.off + uint64_t(first) * stride;
-                vsizes[slot] = std::min<uint64_t>(size, h.size - uint64_t(first) * stride);
-                vmask |= 1u << slot;
-                continue;
-            }
-        }
         if (!dr.inline_vertices.empty()) {
             if (src >= dr.inline_vertices.size()) return skip("inline vertex offset");
             size = std::min<uint64_t>(size, dr.inline_vertices.size() - src);
             src += uint64_t(dr.inline_vertices.data());
-        } else if (!R.id&&(base < 0x10000 || !guest_readable_range(src,size))) {
+        } else if (!R.id) {
+            // Vertices come from engine vertex buffers (resources and the ones the engine creates) or the
+            // draw's own inline data. A stream in memory that is no engine resource has no native
+            // owner: a BLOCKER (none in the character screen, orbit or Earth patrol). A null stream
+            // reads zeros, as the console's does.
+            if (base >= 0x10000) {
+                if (__atomic_fetch_add(&st.geo_unowned, 1, __ATOMIC_RELAXED) < 8)
+                    log("native renderer: BLOCKER: vertex stream %u at %#llx is in memory that is no engine resource (caller %#llx)",
+                        slot, (unsigned long long)base, (unsigned long long)dr.caller);
+                return skip("vertices in memory that is no engine resource");
+            }
             const uint64_t zsz = std::max<uint64_t>(stride ? stride : 16, 16);
             const uint64_t off = rec_ring(r, zsz, 16);
             if (off == UINT64_MAX) return skip("ring full");
@@ -5797,7 +5631,6 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
             if(!read_geometry_range(R,src,size,ring.map+off))
                 return skip("unavailable vertex source epoch");
         }else std::memcpy(ring.map+off,reinterpret_cast<const void*>(src),size);
-        if (dr.inline_vertices.empty()&&rc().lr) note_copy(1, src, size), r.recopy.push_back({src, off, size, 1});
         r.bytes_vtx += size;
         if (size < 16) std::memset(ring.map + off + size, 0, 16 - size);
         vbufs[slot] = ring.buf, voffs[slot] = off, vsizes[slot] = std::max<uint64_t>(size, 16);
@@ -5926,10 +5759,8 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
         const auto* source=indices();
         if(!source)return skip("unavailable index source epoch");
         ioff=rec_copy(r,source,ibytes);
-        note_copy(2, dr.index_addr, ibytes);
         r.bytes_idx += ibytes;
         if (ioff == UINT64_MAX) return skip("ring full");
-        if(rc().lr)r.recopy.push_back({dr.index_addr, ioff, ibytes, 2});
         first_index = 0;
         vertex_offset = ige_whole ? 0 : -int32_t(vfirst);
     }
@@ -6771,11 +6602,11 @@ void Renderer::resolve_material(Draw* d, unsigned parts) {
 // An engine buffer was bound or moved. A bind of a new resource copies the bytes it describes
 // (the engine has finished loading them) and queues the upload; a move of a buffer the renderer
 // already owns changes nothing.
-void Renderer::native_buffer_event(uint64_t obj, uint64_t res, uint64_t base, uint64_t size, bool index) {
+void Renderer::native_buffer_event(uint64_t obj, uint64_t res, uint64_t base, uint64_t size, bool index, bool written) {
     if (!ntex_on || obj < 0x10000 || !res || base < 0x10000 || !size || size >= (64ull << 20)) return;
     ++nbuf_events;
     const uint32_t id = uint32_t(res >> 32);
-    {
+    if (!written) {
         std::shared_lock r(nbuf_mu);
         const auto it = nbuf.find(obj);
         if (it != nbuf.end() && it->second.id == id && it->second.size == size) { ++nbuf_moves; return; }
@@ -6789,7 +6620,8 @@ void Renderer::native_buffer_event(uint64_t obj, uint64_t res, uint64_t base, ui
     {
         std::unique_lock w(nbuf_mu);
         NativeBuffer& e = nbuf[obj];
-        if (e.id == id && e.size == size) return;  // (another thread got there first)
+        if (!written && e.id == id && e.size == size) return;  // (another thread got there first)
+        if (written) ++nbuf_written;
         if (e.block >= 0) geo_free_later(e.block, e.off, e.size), ++nbuf_retired;
         e = NativeBuffer{id, size, -1, 0, bytes, index ? bytes : nullptr};
         nbuf_gen.fetch_add(1, std::memory_order_release);
@@ -6955,9 +6787,7 @@ bool Renderer::recording_add(ListRecording& L, Draw* const* items, size_t count)
             retire_completed();
             begin_record();
         }
-        R.copies.clear();
         R.dyn.clear();
-        R.recopy.clear();
         R.q_on = false;
         R.pred_cur = -1;
         L.run = Rec{};
@@ -7177,12 +7007,8 @@ bool Renderer::recording_end(ListRecording& L, uint32_t& handle) {
         vkCmdWriteTimestamp2(R.cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, subs[R.cur].timepool, 1);
     vkEndCommandBuffer(R.cmd);
     subs[R.cur].state = Sub::Recorded;
-    subs[R.cur].copies.clear();
     subs[R.cur].dyn = std::move(R.dyn);
     R.dyn.clear();
-    subs[R.cur].recopy = std::move(R.recopy);
-    R.recopy.clear();
-    for (const auto& c : R.copies) subs[R.cur].copies.push_back({c.kind, c.addr, c.size, c.hash});
     handle = R.cur;
     R.cur = UINT32_MAX, R.cmd = VK_NULL_HANDLE;
     const uint64_t t = now_ns() - t_start;
@@ -7234,39 +7060,6 @@ void Renderer::submit_recorded(const std::vector<uint32_t>& handles) {
         tr = &up_rec;
         submit();
         tr = prev_tr;
-    }
-    // dynamic data as it is now (see Sub::recopy)
-    static const bool recopy_on = [] { const char* e = std::getenv("D1_NG_RECOPY"); return !e || std::atoi(e) != 0; }();
-    for (uint32_t h : handles) {
-        if (h >= subs.size() || subs[h].state != Sub::Recorded) continue;
-        for (const auto& c : subs[h].recopy) {
-            if (!recopy_on || guest_region_extent(c.src) < c.size || c.off > ring.size || c.size > ring.size - c.off) continue;
-            ++recopy_n[c.kind];
-            // The mapping may be write-combined device-local VRAM (ReBAR).
-            // Reading it to avoid a write is far more expensive than a write.
-            // Preserve late-write semantics; refresh unconditionally until a CPU
-            // snapshot/fingerprint can be tracked without racing the source copy.
-            ++recopy_changed[c.kind];
-            std::memcpy(ring.map + c.off, reinterpret_cast<const void*>(c.src), c.size);
-        }
-        subs[h].recopy.clear();
-    }
-    if (verify_late()) {
-        static int told = 0;
-        for (uint32_t h : handles)
-            if (h < subs.size())
-                for (const auto& c : subs[h].copies) {
-                    const bool same = hash_bytes(reinterpret_cast<const void*>(c[1]), c[2]) == c[3];
-                    ++late_checked[c[0]], late_changed[c[0]] += !same;
-                    if (!same && told++ < 40)
-                        log("native renderer: %s at %#llx (%llu bytes) changed between the list's end and its submission",
-                            c[0] == 0 ? "constants" : c[0] == 1 ? "vertices" : "indices", (unsigned long long)c[1], (unsigned long long)c[2]);
-                }
-        static uint64_t n = 0;
-        if (++n % 600 == 0)
-            log("native renderer: copies changed between list end and submission: constants %llu of %llu, vertices %llu of %llu, indices %llu of %llu",
-                (unsigned long long)late_changed[0], (unsigned long long)late_checked[0], (unsigned long long)late_changed[1],
-                (unsigned long long)late_checked[1], (unsigned long long)late_changed[2], (unsigned long long)late_checked[2]);
     }
     // Preserve logical per-list serials and completion results while
     // avoiding one host/driver crossing for each already-recorded list.
@@ -7925,7 +7718,7 @@ void Renderer::end_frame() {
         frame_ends.pop_front();
     }
     retire_completed();
-    if (st.frames % 120 == 0) evict_textures(), evict_geo();
+    if (st.frames % 120 == 0) evict_textures();
     // Use elapsed wall time, not frame count: a 30-frame interval was only 250 ms
     // at 120 FPS. Never serialize concurrently with loader pipeline construction.
     const uint64_t now = now_ns();
@@ -8189,8 +7982,8 @@ void prefetch_shader_pair(const uint8_t* vs_obj, const uint8_t* ps_obj) {
         if (res) g->prefetch({3, {}, uint64_t(ps_obj), 0, res, uint64_t(ps_obj)});
     }
 }
-void native_buffer_event(uint64_t obj, uint64_t res, uint64_t base, uint64_t size, bool index) {
-    if (g) g->native_buffer_event(obj, res, base, size, index);
+void native_buffer_event(uint64_t obj, uint64_t res, uint64_t base, uint64_t size, bool index, bool written) {
+    if (g) g->native_buffer_event(obj, res, base, size, index, written);
 }
 void prefetch_shader(const uint8_t* shader, bool vs, uint64_t res, uint64_t obj) {
     if (!g || !res || !shader) return;
@@ -8391,15 +8184,6 @@ void describe_owner(uint64_t a, char* out, size_t n) {
             std::snprintf(out, n, "render target %ux%u fmt %d at %#llx", up->w, up->h, int(up->format), (unsigned long long)up->base);
             return;
         }
-    for (auto& sh : g->geo_shards) {
-        std::lock_guard sl(sh.m);
-        for (auto& [k, e] : sh.map)
-            if (!k.resource && e.valid && a >= k.offset && a-k.offset < e.size) {
-                std::snprintf(out, n, "geometry %#llx +%llu (%s)", (unsigned long long)k.offset, (unsigned long long)e.size,
-                              e.misses ? "rewritten before" : "first write");
-                return;
-            }
-    }
     std::snprintf(out, n, "nothing kept now");
 }
 void print_stats() {
@@ -8551,13 +8335,11 @@ void print_stats() {
     if (const double f = double(s.frames - s.t_frames); f > 0) {
         uint64_t texels = 0, big = 0;
         for (auto& [k, v] : s.unreg_tex) texels += v, big += v > 65536;
-        log("native renderer: memory that is no engine resource: %zu dynamic textures (%.1f KiB, %llu over 64K) | %.0f write-tracked geometry lookups per frame (%.2f MiB per frame)",
-            s.unreg_tex.size(), double(texels) / 1024.0, (unsigned long long)big, double(s.unreg_geo) / f,
-            double(s.unreg_geo_bytes) / f / 1048576.0);
-        log("native renderer: write-tracked geometry because: vertex buffer not an engine resource %.0f, outside its buffer %.0f, inline %.0f | "
-            "index buffer not an engine resource %.0f, outside its buffer %.0f (per frame)", double(s.why_vb_noid) / f, double(s.why_vb_range) / f,
-            double(s.why_inline) / f, double(s.why_ib_noid) / f, double(s.why_ib_range) / f);
-        s.why_vb_noid = s.why_vb_range = s.why_ib_noid = s.why_ib_range = s.why_inline = 0;
+        log("native renderer: memory that is no engine resource: %zu dynamic textures (%.1f KiB, %llu over 64K)",
+            s.unreg_tex.size(), double(texels) / 1024.0, (unsigned long long)big);
+        log("native renderer: geometry outside the engine's buffers (BLOCKER, draws skipped): %llu draws | index ranges outside their buffer %.0f per frame",
+            (unsigned long long)s.geo_unowned, double(s.why_ib_range) / f);
+        s.why_ib_range = 0;
         if (g->dynamic_copy)
             log("native renderer: dynamic memory (no write tracking): %llu CPU writes announced, %llu copies made stale (%llu render targets), %zu ranges tracked%s",
                 (unsigned long long)g->dyn_events, (unsigned long long)g->dyn_bumps, (unsigned long long)g->dyn_target_bumps, g->dyn_mem.size(),
@@ -8612,11 +8394,11 @@ void print_stats() {
                 blive = g->nbuf.size();
                 for (const auto& [o, e] : g->nbuf) bready += e.block >= 0;
             }
-            log("native renderer: native buffers: %zu live (%zu uploaded), %llu events (%llu moves kept), %llu uploads "
+            log("native renderer: native buffers: %zu live (%zu uploaded), %llu events (%llu moves kept, %llu written by the engine), %llu uploads "
                 "(%.1f MiB, %.1f ms), %llu at first use, %llu retired, %llu rejected | %llu lookups: %llu not uploaded yet, "
                 "%llu not engine buffers",
                 blive, bready, (unsigned long long)g->nbuf_events.exchange(0), (unsigned long long)g->nbuf_moves.exchange(0),
-                (unsigned long long)g->nbuf_uploads.exchange(0), double(g->nbuf_bytes.exchange(0)) / 1048576.0,
+                (unsigned long long)g->nbuf_written.exchange(0), (unsigned long long)g->nbuf_uploads.exchange(0), double(g->nbuf_bytes.exchange(0)) / 1048576.0,
                 double(g->nbuf_ns.exchange(0)) / 1e6, (unsigned long long)g->nbuf_first_use.exchange(0),
                 (unsigned long long)g->nbuf_retired.exchange(0), (unsigned long long)g->nbuf_rejected.exchange(0),
                 (unsigned long long)g->nbuf_lookups.exchange(0), (unsigned long long)g->nbuf_unready.exchange(0),
@@ -8677,14 +8459,10 @@ void print_stats() {
                 (unsigned long long)g->sampler_exhausted,(unsigned long long)g->sampler_create_failed);
         }
         g->snap_copies = g->snap_reused = g->dma_stale = g->cpu_stale = 0;
-        log("native renderer: dynamic data refreshed at submission (no mapped VRAM reads): constants %llu of %llu, vertices %llu of %llu, indices %llu of %llu",
-            (unsigned long long)g->recopy_changed[0], (unsigned long long)g->recopy_n[0], (unsigned long long)g->recopy_changed[1],
-            (unsigned long long)g->recopy_n[1], (unsigned long long)g->recopy_changed[2], (unsigned long long)g->recopy_n[2]);
-        for (int k = 0; k < 3; ++k) g->recopy_n[k] = g->recopy_changed[k] = 0;
         log("native renderer: constant buffers read in place from the game's memory: %llu 256-byte aligned, %llu 64-byte, %llu 16-byte, %llu less",
             (unsigned long long)g->cb_align_n[0].exchange(0), (unsigned long long)g->cb_align_n[1].exchange(0),
             (unsigned long long)g->cb_align_n[2].exchange(0), (unsigned long long)g->cb_align_n[3].exchange(0));
-        s.unreg_tex.clear(), s.unreg_geo = s.unreg_geo_bytes = 0;
+        s.unreg_tex.clear();
     }
     if (g->load_on) {
         size_t q;
