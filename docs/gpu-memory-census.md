@@ -51,9 +51,9 @@ Still to run: the Tower, the character and inventory screens, the director, a st
   per-submission content compare reports 0 "changed without an event" (it reported 6 per
   interval before the hook).
 - **Tiler `0xF8A330(out, in, tiling parameters)`**, called by the resource builder `0x7D4E20`
-  (callback table entry `0x254EE60`): hooked. The destination is announced as written, so a
-  texture copy made before the tiling finished (the loader thread uploads at bind) is made
-  again.
+  (callback table entry `0x254EE60`): was hooked to announce the destination as written. Now
+  the builder itself (`texture_build`, faithful source and P0047) has the texture's native image
+  prepared again when it ends the build; the hook is gone.
 - **Dynamic textures written after their list ended**: seen here too (2 and 6 per interval),
   handled by the compare at submission.
 - **Dynamic vertices, indices and constants read from guest memory** (history): a recorded

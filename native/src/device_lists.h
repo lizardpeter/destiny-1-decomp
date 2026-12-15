@@ -57,6 +57,8 @@ void native_index_buffer_created(uint32_t handle);
 // engine ends a write through its lock (vertex_buffer_unlock).
 void native_vertex_buffer_created(uint32_t handle);
 void native_vertex_buffer_written(const void* vb);
+// The engine wrote an engine texture's memory (texture_build): its native image is prepared again from it.
+void native_engine_texture_written(uint32_t handle);
 // A constant buffer bound for a stage's slot (the engine's Gnm stage number), addr null: none.
 void native_bind_constants(uint64_t device, uint32_t stage, uint32_t slot, const void* addr, uint32_t bytes);
 void native_set_vertex_stream(uint64_t device, uint32_t handle, uint32_t stream, uint32_t offset, int32_t vertices);

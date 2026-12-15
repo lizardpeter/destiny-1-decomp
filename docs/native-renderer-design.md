@@ -518,6 +518,7 @@ Then made native (P0043): the glyph cache's upload (`glyph_cache_upload`, `008be
 replay test) updates the atlas's and the glyph table's GPU images itself, at the write
 (`native_texture_written`: copied in the upload slot that goes before every later list). Those images are
 "written at their source": no memory watching, comparing or copying at a later draw or at submission. The
-hook that only announced the write for a later check is gone. The other CPU-written textures (the tiled
-surfaces `h_tile` announces, and the rest the census counts as "dynamic textures") still go through the
-check and copy, and get the same treatment at their writers next; then the mechanism goes.
+hook that only announced the write for a later check is gone. The other CPU-written textures got the
+same treatment at their writers: the dynamic textures at `dynamic_texture_unlock` (P0046) and textures the
+engine builds from blocks of others at the end of `texture_build` (P0047, replacing the `h_tile` hook on the
+console library's tiler).

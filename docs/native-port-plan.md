@@ -796,6 +796,14 @@ handler, the unmap and map notifications from the kernel layer), the fault censu
 (`D1_NG_LOG_FAULTS`, `D1_NG_CENSUS`) and the `D1_NG_DYNAMIC_COPY=0` switch that turned it back on.
 A write to game memory no longer faults on any path.
 
+Textures the engine builds from 4x4-block regions of other textures (`texture_build`, `007d4e20`, called
+through the resource callback table; faithful source in
+src/evil/shared/engine/source/engine/gfx/texture_builder.cpp, tests/replay/verify_texture_builder.py)
+compose the blocks in a staging copy and tile each mip into the texture's memory with the console
+library's tiler. Its enhanced override (P0047) has the texture's native image prepared again from what
+the build wrote when the build ends, in place of the hook on the tiler that announced each tiled mip as
+an address range.
+
 The address-based texture path that engine textures used before is deleted: the speculative
 texture loader jobs, the split low/high-mip stream bookkeeping and its history, retained old
 texture versions, owned source snapshots, and the engine-resource branches of `upload_texture` and

@@ -1657,15 +1657,7 @@ D1_SYSV void h_tech_c(uint64_t ctx, uint64_t tech) {
     note_tfx_technique(tech);
     o_tech_c(ctx, tech);
 }
-std::atomic<uint64_t> g_tiled{0};  // (the glyph cache's upload updates its textures itself: P0043)
-using TileFn = D1_SYSV uint64_t (*)(uint64_t, uint64_t, uint64_t);
-TileFn o_tile;
-D1_SYSV uint64_t h_tile(uint64_t out, uint64_t in, uint64_t tp) {
-    const uint64_t r = o_tile(out, in, tp);
-    if (out >= 0x10000) ng::cpu_wrote(out, 1);
-    ++g_tiled;
-    return r;
-}
+std::atomic<uint64_t> g_built{0}, g_rebuilt{0};  // textures built by texture_build; of them bound already, prepared again (P0047)
 
 using RegFn = D1_SYSV void (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
                                uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -1725,7 +1717,6 @@ bool install() {
     ok &= hook(0x82B490, &h_tech_a, o_tech_a, "tfx_technique_apply_a");
     ok &= hook(0x82B5C0, &h_tech_b, o_tech_b, "tfx_technique_apply_b");
     ok &= hook(0x82B730, &h_tech_c, o_tech_c, "tfx_technique_apply_c");
-    ok &= hook(0xF8A330, &h_tile, o_tile, "tile_surface");
     log("nd: engine resource events %s", ok ? "hooked" : "NOT HOOKED");
     if (!ok) nr::resreg::g_on = false;
     return ok;
@@ -2497,6 +2488,13 @@ void native_draw_fullscreen(uint64_t device, uint64_t caller) {
 }
 void native_index_buffer_created(uint32_t handle) { nr::resreg::event(6, handle, true); }
 void native_vertex_buffer_created(uint32_t handle) { nr::resreg::event(4, handle, true); }
+void native_engine_texture_written(uint32_t handle) {
+    const uint64_t o = nr::resreg::object_of(1, handle);
+    const uint64_t res = o ? nr::resreg::get(o) : 0;
+    ++resev::g_built;
+    // (a texture not bound yet is prepared from these bytes at its bind, as any engine texture)
+    if (res) ng::native_texture_event(o, res, false), ++resev::g_rebuilt;
+}
 void native_vertex_buffer_written(const void* vb) {
     const uint64_t o = uint64_t(vb);
     const uint64_t res = nr::resreg::get(o);
@@ -2728,8 +2726,8 @@ void native_gfx_flip(void* addr, uint32_t width, uint32_t height) {
                             100.0 * double(nr::g_live_textures.exchange(0)) / double(calls), 100.0 * double(nr::g_live_slots.exchange(0)) / double(calls),
                             100.0 * double(nr::g_live_shaders.exchange(0)) / double(calls), 100.0 * double(nr::g_live_unready.exchange(0)) / double(calls));
                 }
-                log("nd: texture updates at their source: %llu textures written by their engine function, %llu tiled surfaces announced",
-                    (unsigned long long)ng::texture_source_writes(), (unsigned long long)resev::g_tiled.exchange(0));
+                log("nd: texture updates at their source: %llu textures written by their engine function, %llu engine textures built (%llu bound already, prepared again)",
+                    (unsigned long long)ng::texture_source_writes(), (unsigned long long)resev::g_built.exchange(0), (unsigned long long)resev::g_rebuilt.exchange(0));
             }
             t0 = now, n0 = n;
             nr::g_exec_ns = nr::g_flip_ns = 0;
