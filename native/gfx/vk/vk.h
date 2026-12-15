@@ -74,6 +74,7 @@ struct Context {
     bool host_image_copy = false;     // VK 1.4 hostImageCopy feature
     bool conditional_rendering = false;  // VK_EXT_conditional_rendering
     bool host_memory_import = false;     // VK_EXT_external_memory_host
+    uint64_t robust_uniform_alignment = 0;  // VK_EXT_robustness2: the size reads past a uniform range return 0 beyond
     uint64_t host_import_alignment = 0;  // minImportedHostPointerAlignment
     std::string pipeline_caps;  // what this GPU offers for building pipelines (logged; decides the shader-compile design)
     bool multi_draw_indirect = false;

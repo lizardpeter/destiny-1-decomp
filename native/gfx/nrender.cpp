@@ -586,6 +586,7 @@ struct Sub {
     std::vector<Buffer> staging;
     std::vector<Buffer> geo_staging;
     uint64_t geo_staging_used = 0, geo_staging_committed = 0;
+    std::vector<uint64_t> lt_refs;  // (D1_NG_CHECK_LIFETIME) geometry allocations its draws bind: block << 40 | offset
     std::vector<VkDescriptorPool> pools;            // descriptor sets of this submission's draws
     size_t pool = 0;                                // the pool being allocated from
     // secondary command buffers recorded by the worker threads (one pool per worker)
@@ -1293,6 +1294,13 @@ struct Renderer {
     struct Dead { uint64_t tag; std::unique_ptr<Image> img; std::array<uint64_t, 3> geo; };
     std::mutex grave_m;
     std::vector<Dead> grave;
+    // D1_NG_CHECK_LIFETIME (test switch): every geometry allocation a draw binds must be live when it is
+    // bound, and must not be freed while a recording that bound it is recording, recorded or in flight.
+    bool lt_on = std::getenv("D1_NG_CHECK_LIFETIME") != nullptr;
+    std::mutex lt_m;
+    std::vector<std::map<uint64_t, uint64_t>> lt_live;  // per geometry block: offset -> size
+    std::atomic<uint64_t> lt_refs_n{0}, lt_stale{0}, lt_early{0};
+    void lt_ref(VkBuffer b, uint64_t offset);
     void bury(std::unique_ptr<Image> img);
     void reap();
     void retire_one(bool known_complete=false,bool reclaim=true);
@@ -1853,6 +1861,8 @@ bool Renderer::init(const Options& o) {
 
     opt.frames_in_flight = std::clamp(opt.frames_in_flight, 1u, 4u);
     log("native renderer: %s", ctx.pipeline_caps.c_str());
+    log("native renderer: buffer reads past a binding return 0 (robustBufferAccess2; uniform ranges checked to %llu bytes)",
+        (unsigned long long)ctx.robust_uniform_alignment);
     log("native renderer: %s, Vulkan %u.%u, %llu MiB upload ring (%s memory, type %u), %u frame%s in flight%s%s", ctx.name,
         VK_API_VERSION_MAJOR(ctx.api_version), VK_API_VERSION_MINOR(ctx.api_version), (unsigned long long)ring_mb,
         ring.type < ctx.memory.memoryTypeCount && (ctx.memory.memoryTypes[ring.type].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
@@ -2108,6 +2118,7 @@ void Renderer::retire_one(bool known_complete,bool reclaim) {
     sb.geo_staging_used = sb.geo_staging_committed = 0;
     serial_done = std::max(serial_done, sb.serial);
     if (serial_done > serial_done_seen.load()) serial_done_seen.store(serial_done);
+    if (lt_on) { std::lock_guard l(lt_m); sb.lt_refs.clear(); }
     sb.state = Sub::Idle;
     idle_subs.push_back(i);
     if(reclaim)reap();
@@ -3173,6 +3184,11 @@ bool Renderer::geo_alloc(uint64_t size, int& block, uint64_t& off, bool device_l
                     geo_blocks[b].free.erase(it);
                     if (rest) geo_blocks[b].free[off + size] = rest;
                     geo_bytes += size;
+                    if (lt_on) {
+                        std::lock_guard l(lt_m);
+                        if (lt_live.size() <= b) lt_live.resize(b + 1);
+                        lt_live[b][off] = size;
+                    }
                     return true;
                 }
         static const size_t max_blocks = [] {
@@ -3200,7 +3216,38 @@ bool Renderer::geo_alloc(uint64_t size, int& block, uint64_t& off, bool device_l
     return false;
 }
 
+void Renderer::lt_ref(VkBuffer b, uint64_t offset) {
+    if (!lt_on || !b || rc().cur == UINT32_MAX) return;
+    int block = -1;
+    for (size_t i = 0; i < geo_blocks.size(); ++i)
+        if (geo_blocks[i].buf.buf == b) { block = int(i); break; }
+    if (block < 0) return;  // (not a geometry block: the ring, inline data)
+    std::lock_guard l(lt_m);
+    ++lt_refs_n;
+    const auto& live = lt_live.size() > size_t(block) ? lt_live[size_t(block)] : std::map<uint64_t, uint64_t>{};
+    auto it = live.upper_bound(offset);
+    if (it == live.begin() || (--it, offset >= it->first + it->second)) {
+        if (lt_stale++ < 20)
+            log("native renderer: LIFETIME: a draw binds geometry block %d offset %#llx, which is not allocated (freed or never)",
+                block, (unsigned long long)offset);
+        return;
+    }
+    subs[rc().cur].lt_refs.push_back(uint64_t(block) << 40 | it->first);
+}
+
 void Renderer::geo_free_now(int block, uint64_t off, uint64_t size) {
+    if (lt_on) {
+        std::lock_guard l(lt_m);
+        if (lt_live.size() > size_t(block)) lt_live[size_t(block)].erase(off);
+        const uint64_t key = uint64_t(block) << 40 | off;
+        for (size_t i = 0; i < subs.size(); ++i) {
+            const Sub& sb = subs[i];
+            if (sb.state == Sub::Idle) continue;
+            if (std::find(sb.lt_refs.begin(), sb.lt_refs.end(), key) != sb.lt_refs.end() && lt_early++ < 20)
+                log("native renderer: LIFETIME: geometry block %d offset %#llx freed while submission slot %zu (state %d, recording %llu) still uses it",
+                    block, (unsigned long long)off, i, int(sb.state), (unsigned long long)sb.submit_no);
+        }
+    }
     std::lock_guard lk(geo_block_m);
     size = (size + 255) & ~255ull;
     geo_bytes -= size;
@@ -5791,6 +5838,7 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
         uint32_t end=slot+1;
         while(end<16&&(changed&(1u<<end)))++end;
         vkCmdBindVertexBuffers2(cmd,slot,end-slot,&vbufs[slot],&voffs[slot],&vsizes[slot],nullptr);
+        if(lt_on)for(uint32_t k=slot;k<end;++k)lt_ref(vbufs[k],voffs[k]);
         for(uint32_t k=slot;k<end;++k){
             ds.vb[k]=vbufs[k];ds.voff[k]=voffs[k];ds.vsize[k]=vsizes[k];
         }
@@ -5865,6 +5913,7 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
     if (indexed) {
         if (ds.ib != index_buf || ds.ioff != ioff || ds.itype != itype)
             vkCmdBindIndexBuffer(cmd, index_buf, ioff, itype), ds.ib = index_buf, ds.ioff = ioff, ds.itype = itype;
+        if (lt_on) lt_ref(index_buf, ioff);
         // A native indexed run with identical immutable resources and state
         // needs no repeated pipeline, geometry or descriptor resolution.
         // Keep draw order; direct emission is the safe default. The optional
@@ -7080,6 +7129,7 @@ void Renderer::discard_recorded(uint32_t h) {
     for (auto& b : sb.geo_staging) free_buffer(b);
     sb.geo_staging.clear();
     sb.geo_staging_used = sb.geo_staging_committed = 0;
+    if (lt_on) { std::lock_guard l(lt_m); sb.lt_refs.clear(); }
     sb.state = Sub::Idle;
     idle_subs.push_back(h);
     reap();

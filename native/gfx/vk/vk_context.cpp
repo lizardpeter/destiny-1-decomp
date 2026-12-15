@@ -143,6 +143,8 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
     VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &f13};
     VkPhysicalDeviceVulkan11Features f11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &f12};
     VkPhysicalDeviceConditionalRenderingFeaturesEXT fcr{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT};
+    VkPhysicalDeviceRobustness2FeaturesEXT frb{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT};
+    fcr.pNext = &frb;
     f14.pNext = &fcr;
     VkPhysicalDeviceFeatures2 f{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f11};
     vkGetPhysicalDeviceFeatures2(pick, &f);
@@ -160,6 +162,12 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
     else if (!f14.pushDescriptor) missing = "pushDescriptor";                       // constant buffers, per draw
     else if (!f.features.shaderImageGatherExtended) missing = "shaderImageGatherExtended";
     else if (!f.features.shaderSampledImageArrayDynamicIndexing) missing = "shaderSampledImageArrayDynamicIndexing";
+    // GCN buffer reads are bounds-checked against the V#: past its end a load returns 0, and the game's
+    // shaders rely on it (constant reads past a constant buffer). robustBufferAccess alone lets such a
+    // read return any data in the buffer; the constant buffers are ranges of the game's constant memory,
+    // so a GPU that does that (most do; lavapipe returns 0) reads the neighbouring constants instead.
+    else if (!f.features.robustBufferAccess) missing = "robustBufferAccess";
+    else if (!frb.robustBufferAccess2) missing = "robustBufferAccess2 (VK_EXT_robustness2)";
     if (missing) return fail("%s lacks the Vulkan feature %s", ctx.name, missing);
     ctx.host_image_copy = f14.hostImageCopy;
 
@@ -238,6 +246,18 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
         ctx.pipeline_caps = b;
     }
     if (num_inst_exts && has_extension(exts, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) dev_exts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    // Out-of-bounds buffer reads return 0, as on GCN (see the check above).
+    VkPhysicalDeviceRobustness2FeaturesEXT erb{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT};
+    if (!has_extension(exts, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME)) return fail("%s lacks VK_EXT_robustness2", ctx.name);
+    dev_exts.push_back(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
+    erb.robustBufferAccess2 = VK_TRUE;
+    erb.robustImageAccess2 = frb.robustImageAccess2;  // (image loads past an image's edge return 0, as on GCN)
+    {
+        VkPhysicalDeviceRobustness2PropertiesEXT rp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_PROPERTIES_EXT};
+        VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &rp};
+        vkGetPhysicalDeviceProperties2(pick, &p2);
+        ctx.robust_uniform_alignment = rp.robustUniformBufferAccessSizeAlignment;
+    }
     VkPhysicalDeviceConditionalRenderingFeaturesEXT ecr{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT};
     if (fcr.conditionalRendering && has_extension(exts, VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME)) {
         dev_exts.push_back(VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME);
@@ -245,6 +265,8 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
         e14.pNext = &ecr;
         ctx.conditional_rendering = true;
     }
+    erb.pNext = e14.pNext;
+    e14.pNext = &erb;
 
     // The game's constant memory is read by the GPU in place (imported host memory).
     if (has_extension(exts, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME)) {

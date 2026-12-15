@@ -187,6 +187,14 @@ alongside the game on two cores.
 
 A recompiled shader declares exactly what it reads:
 
+- **Reads past a buffer return 0, as on GCN.** A GCN buffer load is bounds-checked against its V# and returns
+  0 past the end; some of the game's shaders read past a constant buffer (36 programs with the check's
+  random inputs). Vulkan's `robustBufferAccess` alone lets such a read return any data inside the
+  VkBuffer, and the constant buffers are ranges of one buffer over the game's constant memory, so a GPU
+  that does so (Intel and NVIDIA may; lavapipe returns 0) reads the neighbouring constants, which change
+  every frame. The renderer requires `VK_EXT_robustness2` and enables `robustBufferAccess2` (reads past
+  the bound range return 0; the log names the GPU's range alignment) and `robustImageAccess2` where
+  available.
 - **Constant buffers (done):** each API slot it reads is its own uniform buffer (set 1, binding slot for
   the vertex stage, 16 + slot for the pixel stage; an array of `uvec4`, std140 layout, dword i
   being element i / 4, component i % 4; at most 64 KiB). A
