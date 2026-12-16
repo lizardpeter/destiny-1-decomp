@@ -56,6 +56,12 @@ Progress:
   textures the engine creates itself still get their description from the console library's
   constructor (008bdc10), the dummy texture (026df2b4) and render targets' T#s are still words, and
   vertex/index buffers and shaders are still found through the resource registry.
+- Step 1, vertex and index buffers: draws name a native buffer by the engine's handle (the native table
+  is indexed by the handle's pool and element), not by object address and registry identity; a pool
+  release ends its buffers; an index buffer's bytes on the CPU come only from the native copy (no
+  reading of engine memory at the draw). Not yet native: engine-written vertex buffers are found by
+  the address of the memory the renderer gave them, and the registry still tracks buffer objects for
+  their sweep; shaders are still found through the registry.
 
 ## Next steps (start here)
 

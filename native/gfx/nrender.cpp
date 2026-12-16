@@ -919,11 +919,17 @@ struct Renderer {
     };
     std::shared_mutex nbuf_mu;  // the table; taken after m when both are needed
     std::atomic<uint64_t> nbuf_gen{1};  // bumped whenever a buffer's native allocation appears, changes or goes
-    std::unordered_map<uint64_t, NativeBuffer> nbuf;  // key: engine buffer object
-    std::deque<std::pair<uint64_t, uint32_t>> nbuf_q;  // (object, id) to upload [ntex_qm]
+    // key: the engine handle's slot (pool << 13 | element); NativeBuffer::id: the full handle that holds it
+    std::unordered_map<uint32_t, NativeBuffer> nbuf;
+    static uint32_t handle_slot(uint32_t h) {
+        const int32_t hi = int32_t(h) >> 13;
+        return ((uint32_t(hi) >> 18 | 0x3FF) & uint32_t(hi)) << 13 | (h & 0x1FFF);
+    }
+    std::deque<std::pair<uint32_t, uint32_t>> nbuf_q;  // (slot, handle) to upload [ntex_qm]
     std::atomic<uint64_t> nbuf_events{0}, nbuf_moves{0}, nbuf_uploads{0}, nbuf_bytes{0}, nbuf_retired{0},
         nbuf_rejected{0}, nbuf_lookups{0}, nbuf_unready{0}, nbuf_unowned{0}, nbuf_first_use{0}, nbuf_ns{0};
-    void native_buffer_event(uint64_t obj, uint64_t res, uint64_t base, uint64_t size, bool index);
+    void native_buffer_event(uint32_t handle, uint64_t obj, uint64_t res, uint64_t base, uint64_t size, bool index);
+    void engine_buffers_released(uint32_t pool);
     // The memory of the vertex buffers the engine writes through vertex_buffer_lock (kind 1): host-visible
     // geometry blocks (device-local too where the GPU offers it), mapped for good. The engine writes its
     // vertices straight into them and draws read them where they are: no copy, no upload. Each lock gets new
@@ -940,7 +946,7 @@ struct Renderer {
     std::atomic<uint64_t> dyn_allocs{0}, dyn_bytes{0}, dyn_failed{0}, nbuf_sweeps{0};
     void* dynamic_buffer_memory(uint64_t obj, uint64_t bytes);
     bool dynamic_at(uint64_t address, Draw::NativeGeometry& out) const;
-    bool native_buffer_upload(uint64_t obj, uint32_t id, bool into_current = false);  // [m]
+    bool native_buffer_upload(uint32_t slot, uint32_t handle, bool into_current = false);  // [m]
     bool native_buffer(const Draw::Res& r, Draw::NativeGeometry& out);
     void native_buffer_sweep();
     void resolve_material(Draw* d, unsigned parts = kMaterialAll);
@@ -3273,28 +3279,14 @@ bool Renderer::read_geometry_range(const Draw::Res& res,uint64_t address,uint64_
     if(!size)return true;
     const auto reject=[&]{++geometry_range_rejects;return false;};
     if(address<0x10000||size>(64ull<<20)||!res.id)return reject();  // (only an engine buffer's bytes)
-    if(res.id){
-        if(address<res.base||address-res.base>res.size||size>res.size-(address-res.base))return reject();
-        // An engine index buffer's bytes, from the copy its native buffer keeps (moves do not
-        // change them); otherwise where the engine keeps them now, while the same resource
-        // still owns that address.
-        {
-            std::shared_lock rd(nbuf_mu);
-            const auto it = res.object ? nbuf.find(res.object) : nbuf.end();
-            if (it != nbuf.end() && it->second.id == uint32_t(res.id >> 32) && it->second.cpu &&
-                it->second.cpu->size() >= res.size) {
-                std::memcpy(out, it->second.cpu->data() + (address - res.base), size);
-                ++geometry_owned_range_reads;
-                return true;
-            }
-        }
-        if(!opt.res_current||!res.object||opt.res_current(res.object)!=res.id)return reject();
-    }
-    MappingSpans spans;
-    if(!guest_capture_read_spans(address,size,spans)||
-       !guest_copy_current_spans(address,size,spans,out))return reject();
-    if(res.id&&opt.res_current(res.object)!=res.id)return reject();
-    if(res.id)++geometry_current_range_reads;
+    if(address<res.base||address-res.base>res.size||size>res.size-(address-res.base))return reject();
+    // an engine index buffer's bytes, from the copy its native buffer keeps (moves do not change them)
+    std::shared_lock rd(nbuf_mu);
+    const auto it = nbuf.find(handle_slot(uint32_t(res.id >> 32)));
+    if (it == nbuf.end() || it->second.id != uint32_t(res.id >> 32) || !it->second.cpu || it->second.cpu->size() < res.size)
+        return reject();
+    std::memcpy(out, it->second.cpu->data() + (address - res.base), size);
+    ++geometry_owned_range_reads;
     return true;
 }
 thread_local Renderer::Recorder* Renderer::tr = nullptr;
@@ -6333,7 +6325,7 @@ void Renderer::pre_pass(Draw* const* draws, size_t count, std::unique_lock<std::
             auto prepare = [&](unsigned slot, const Draw::Res& r) {
                 if ((d.native_geo_mask >> slot & 1) || !r.id || !r.size || !r.object) return;
                 Draw::NativeGeometry g{};
-                if (!native_buffer(r, g) && native_buffer_upload(r.object, uint32_t(r.id >> 32), true)) {
+                if (!native_buffer(r, g) && native_buffer_upload(handle_slot(uint32_t(r.id >> 32)), uint32_t(r.id >> 32), true)) {
                     ++nbuf_first_use;
                     native_buffer(r, g);
                 }
@@ -6472,19 +6464,19 @@ void Renderer::resolve_material(Draw* d, unsigned parts) {
 // An engine buffer was bound or moved. A bind of a new resource copies the bytes it describes
 // (the engine has finished loading them) and queues the upload; a move of a buffer the renderer
 // already owns changes nothing.
-void Renderer::native_buffer_event(uint64_t obj, uint64_t res, uint64_t base, uint64_t size, bool index) {
-    if (!ntex_on || obj < 0x10000 || !res || base < 0x10000 || !size || size >= (64ull << 20)) return;
+void Renderer::native_buffer_event(uint32_t handle, uint64_t obj, uint64_t res, uint64_t base, uint64_t size, bool index) {
+    if (!ntex_on || handle == UINT32_MAX || base < 0x10000 || !size || size >= (64ull << 20)) return;
     ++nbuf_events;
-    const uint32_t id = uint32_t(res >> 32);
     if (Draw::NativeGeometry g; !index && dynamic_at(base, g)) {
         // an engine-written buffer: the GPU reads it where the engine writes it; only its identity is new
         std::unique_lock w(nbuf_mu);
-        if (const auto it = dyn.find(obj); it != dyn.end()) it->second.id = id;
+        if (const auto it = dyn.find(obj); it != dyn.end()) it->second.id = uint32_t(res >> 32);
         return;
     }
+    const uint32_t slot = handle_slot(handle), id = handle;
     {
         std::shared_lock r(nbuf_mu);
-        const auto it = nbuf.find(obj);
+        const auto it = nbuf.find(slot);
         if (it != nbuf.end() && it->second.id == id && it->second.size == size) { ++nbuf_moves; return; }
     }
     auto bytes = std::make_shared<std::vector<uint8_t>>(size);
@@ -6495,7 +6487,7 @@ void Renderer::native_buffer_event(uint64_t obj, uint64_t res, uint64_t base, ui
     }
     {
         std::unique_lock w(nbuf_mu);
-        NativeBuffer& e = nbuf[obj];
+        NativeBuffer& e = nbuf[slot];
         if (e.id == id && e.size == size) return;  // (another thread got there first)
         if (e.block >= 0) geo_free_later(e.block, e.off, e.size), ++nbuf_retired;
         e = NativeBuffer{id, size, -1, 0, bytes, index ? bytes : nullptr};
@@ -6503,7 +6495,7 @@ void Renderer::native_buffer_event(uint64_t obj, uint64_t res, uint64_t base, ui
     }
     {
         std::lock_guard lk(ntex_qm);
-        nbuf_q.emplace_back(obj, id);
+        nbuf_q.emplace_back(slot, id);
     }
     ntex_cv.notify_one();
 }
@@ -6512,12 +6504,12 @@ void Renderer::native_buffer_event(uint64_t obj, uint64_t res, uint64_t base, ui
 // upload slot (submitted before any later list); the ordered pre-pass, when a draw needs a buffer
 // the loader has not reached yet, records it into the submission it is preparing (into_current),
 // ahead of that submission's draws.
-bool Renderer::native_buffer_upload(uint64_t obj, uint32_t id, bool into_current) {
+bool Renderer::native_buffer_upload(uint32_t slot, uint32_t id, bool into_current) {
     std::shared_ptr<const std::vector<uint8_t>> bytes;
     uint64_t size = 0;
     {
         std::shared_lock r(nbuf_mu);
-        const auto it = nbuf.find(obj);
+        const auto it = nbuf.find(slot);
         if (it == nbuf.end() || it->second.id != id) return false;  // released or replaced since
         if (it->second.block >= 0) return true;                      // already uploaded
         bytes = it->second.pending;
@@ -6555,7 +6547,7 @@ bool Renderer::native_buffer_upload(uint64_t obj, uint32_t id, bool into_current
     bool published = false;
     {
         std::unique_lock w(nbuf_mu);
-        const auto it = nbuf.find(obj);
+        const auto it = nbuf.find(slot);
         if (it != nbuf.end() && it->second.id == id && it->second.block < 0) {
             it->second.block = block, it->second.off = off, it->second.pending.reset();
             nbuf_gen.fetch_add(1, std::memory_order_release);
@@ -6569,13 +6561,25 @@ bool Renderer::native_buffer_upload(uint64_t obj, uint32_t id, bool into_current
     return published;
 }
 
+// The engine released a package's pool: its buffers' allocations end (the GPU's last reads first).
+void Renderer::engine_buffers_released(uint32_t pool) {
+    std::unique_lock w(nbuf_mu);
+    for (auto it = nbuf.begin(); it != nbuf.end();) {
+        if (it->first >> 13 != pool) { ++it; continue; }
+        if (it->second.block >= 0) geo_free_later(it->second.block, it->second.off, it->second.size);
+        ++nbuf_retired;
+        it = nbuf.erase(it);
+        nbuf_gen.fetch_add(1, std::memory_order_release);
+    }
+}
+
 // The native buffer a draw's captured resource names, if it is uploaded.
 bool Renderer::native_buffer(const Draw::Res& r, Draw::NativeGeometry& out) {
-    if (!r.object || !r.id) return false;
+    if (!r.id) return false;
     ++nbuf_lookups;
     if (dynamic_at(r.base, out)) return true;  // (engine-written: read in place)
     std::shared_lock rd(nbuf_mu);
-    const auto it = nbuf.find(r.object);
+    const auto it = nbuf.find(handle_slot(uint32_t(r.id >> 32)));
     if (it == nbuf.end()) { ++nbuf_unowned; return false; }
     if (it->second.id != uint32_t(r.id >> 32) || it->second.block < 0) { ++nbuf_unready; return false; }
     out = {uint64_t(geo_blocks[size_t(it->second.block)].buf.buf), it->second.off};
@@ -6587,14 +6591,6 @@ bool Renderer::native_buffer(const Draw::Res& r, Draw::NativeGeometry& out) {
 void Renderer::native_buffer_sweep() {
     if (!opt.res_current) return;
     std::unique_lock w(nbuf_mu);
-    for (auto it = nbuf.begin(); it != nbuf.end();) {
-        const uint64_t cur = opt.res_current(it->first);
-        if (cur && uint32_t(cur >> 32) == it->second.id) { ++it; continue; }
-        if (it->second.block >= 0) geo_free_later(it->second.block, it->second.off, it->second.size);
-        ++nbuf_retired;
-        it = nbuf.erase(it);
-        nbuf_gen.fetch_add(1, std::memory_order_release);
-    }
     // Engine-written buffers whose resource is gone; one never published (no id) only once it has been
     // unpublished for a whole sweep, so a buffer still being created keeps its memory.
     const uint64_t sweep = nbuf_sweeps.fetch_add(1, std::memory_order_relaxed);
@@ -7900,8 +7896,11 @@ void prefetch_shader_pair(const uint8_t* vs_obj, const uint8_t* ps_obj) {
         if (res) g->prefetch({3, {}, uint64_t(ps_obj), 0, res, uint64_t(ps_obj)});
     }
 }
-void native_buffer_event(uint64_t obj, uint64_t res, uint64_t base, uint64_t size, bool index) {
-    if (g) g->native_buffer_event(obj, res, base, size, index);
+void native_buffer_event(uint32_t handle, uint64_t obj, uint64_t res, uint64_t base, uint64_t size, bool index) {
+    if (g) g->native_buffer_event(handle, obj, res, base, size, index);
+}
+void engine_buffers_released(uint32_t pool) {
+    if (g) g->engine_buffers_released(pool);
 }
 void* dynamic_buffer_memory(uint64_t obj, uint64_t bytes) { return g ? g->dynamic_buffer_memory(obj, bytes) : nullptr; }
 void prefetch_shader(const uint8_t* shader, bool vs, uint64_t res, uint64_t obj) {

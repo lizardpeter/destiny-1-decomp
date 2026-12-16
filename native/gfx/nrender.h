@@ -235,7 +235,11 @@ uint64_t material_generation();
 // An engine buffer's bytes for its native allocation: at its bind (kept across moves, which do not change
 // them) or, written true, when the engine has written new contents (a new allocation with them; draws
 // recorded before keep the old one).
-void native_buffer_event(uint64_t obj, uint64_t res, uint64_t base, uint64_t size, bool index);
+// The engine bound a vertex or index buffer (handle) to memory holding its bytes: its native buffer, named
+// by the engine's handle.
+void native_buffer_event(uint32_t handle, uint64_t obj, uint64_t res, uint64_t base, uint64_t size, bool index);
+// a package's pool was released: its buffers end
+void engine_buffers_released(uint32_t pool);
 // Memory for an engine-written vertex buffer (vertex_buffer_lock's kind), mapped for good and read by the GPU in
 // place: new at the buffer's creation and at each lock, the previous allocation retiring once the GPU is done.
 // nullptr when none is left (a logged blocker) or there is no renderer.

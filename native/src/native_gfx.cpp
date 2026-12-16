@@ -144,6 +144,7 @@ struct DevState {
     uint32_t vb_offset[32] = {};
     int32_t vb_raw_count[32] = {};
     struct LiveDraw* live = nullptr;  // the draw its setters describe (capture_live)
+    uint32_t index_handle = UINT32_MAX;  // the index buffer set_index_buffer bound (its native buffer's name)
 };
 
 std::mutex g_m;
@@ -262,7 +263,7 @@ uint64_t object_of(uint32_t type, uint32_t handle) {
     return o >= 0x10000 ? o : 0;
 }
 // the renderer prepares the resource's GPU copy now (its loader thread)
-void prefetch(uint32_t type, uint64_t o) {
+void prefetch(uint32_t type, uint64_t o, uint32_t handle) {
     if (!o || !ng::active()) return;
     const uint64_t res = get(o);
     if (!res) return;
@@ -277,13 +278,13 @@ void prefetch(uint32_t type, uint64_t o) {
     if(type==4||type==6) {
         const auto b=type==4?ng::binding::vertex_source(reinterpret_cast<const void*>(o)):
                              ng::binding::index_source(reinterpret_cast<const void*>(o));
-        ng::native_buffer_event(o,res,b.base,b.size,type==6);
+        ng::native_buffer_event(handle,o,res,b.base,b.size,type==6);
     }
 }
 void event(uint32_t type, uint32_t handle, bool insert) {
     if (const uint64_t o = object_of(type, handle)) {
         touch(o, insert, handle);
-        if (insert) prefetch(type, o);
+        if (insert) prefetch(type, o, handle);
     }
 }
 void event_any(uint32_t handle) {
@@ -344,20 +345,17 @@ uint32_t capture_vertex_streams(uint64_t dev, DevState* ds, ng::Draw* d, uint64_
                 binding.resource_base=field<uint64_t>(obj,0x28);
                 binding.base=binding.resource_base+stream_off;
                 binding.count=vcnt;
-                if(resreg::g_on){
-                    binding.identity=resreg::get(obj);
-                    binding.resource_size=field<uint32_t>(obj,0);
-                    binding.object=obj;
-                }
+                // (the engine's handle names its native buffer)
+                binding.identity=uint64_t(h)<<32|1;
+                binding.resource_size=field<uint32_t>(obj,0);
+                binding.object=obj;
                 binding.valid=true;
             }
         }
         if(!binding.valid)continue;
         d->vb[i] = ng::vertex_stream(binding.base + off, fmt, stride, binding.count);
         vbsig = mix(vbsig, uint64_t(i) << 48 | uint64_t(d->vb[i].stride) | uint64_t(d->vb[i].dfmt | d->vb[i].nfmt << 4) << 32);
-        if(resreg::g_on){
-            d->vres[i]={binding.identity,binding.resource_base,binding.resource_size,binding.object};
-        }
+        d->vres[i]={binding.identity,binding.resource_base,binding.resource_size,binding.object};
     }
     d->vb_sig = vbsig;
     return prepared;
@@ -682,8 +680,9 @@ void capture_indexed(uint64_t dev,uint32_t prim,int32_t first,uint32_t count,uin
         const uint32_t isz = ib ? field<uint32_t>(ib, 0x38) : 0;
         d->index32 = isz != 0;
         d->index_addr = ib ? field<uint64_t>(ib, 0x30) + uint64_t(uint32_t((isz * 2 + 2) * first)) : 0;
-        if(ib&&nr::resreg::g_on){
-            d->ires={nr::resreg::get(ib),field<uint64_t>(ib,0x30),uint64_t(field<uint32_t>(ib,0x3c))*(isz?4:2),ib};
+        if(ib){
+            // (the engine's handle names its native buffer)
+            d->ires={uint64_t(nr::dev_state(dev)->index_handle)<<32|1,field<uint64_t>(ib,0x30),uint64_t(field<uint32_t>(ib,0x3c))*(isz?4:2),ib};
             bool cpu_required=d->prim==0x13;
             for(uint32_t i=0;i<d->num_vb&&!cpu_required;++i){
                 const uint64_t base=d->vb[i].address;
@@ -812,6 +811,7 @@ void r_set_index_buffer(uint64_t dev,uint32_t handle){
     const auto object=handle==UINT32_MAX?uint64_t(0):nr::resolve_handle_safe(handle);
     std::memcpy(reinterpret_cast<void*>(dev+0x1d68),&handle,4);
     std::memcpy(reinterpret_cast<void*>(dev+0x1d70),&object,8);
+    nr::dev_state(dev)->index_handle=handle;
 }
 
 template <class Fn>
@@ -996,7 +996,8 @@ D1_SYSV void h_pool_free(uint32_t value) {
     }
     {
         auto gate=ng::texture_leases().retire();
-        ng::engine_textures_released(pool);  // (the pool's textures end)
+        ng::engine_textures_released(pool);  // (the pool's textures and buffers end)
+        ng::engine_buffers_released(pool);
         if(retiring)registry->end_pool_retire(pool);
     }
 }
@@ -1030,15 +1031,8 @@ bool resource_bind(uint32_t type,uint32_t handle,uint64_t addr,bool repoint,bool
             const auto result=apply(type,repoint,reinterpret_cast<void*>(obj),addr,
                                     type==10&&obj?guest_region_extent(obj):0);
             if(result!=Result::bound)return false;
-            if(nr::resreg::tracked_type(type)&&obj) {
-                // Publish once from the already resolved object. Geometry
-                // creation takes a native byte range directly from this event.
-                if(paired&&texture_transaction.owns_lock())pending_mip_bind=std::move(texture_transaction);
-                else {
-                    nr::resreg::touch(obj,true,handle);
-                    nr::resreg::prefetch(type,obj);
-                }
-            }
+            // (geometry: the native buffer takes its bytes from this event; textures are handled above)
+            if(nr::resreg::tracked_type(type)&&obj)nr::resreg::touch(obj,true,handle),nr::resreg::prefetch(type,obj,handle);
             return true;
         }
     }
