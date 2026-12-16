@@ -289,6 +289,11 @@ and thread-count dependence found these (lavapipe forgives all of them):
 - **Smaller fixes:**
   - Float-to-int conversions saturate and NaN becomes 0, as on GCN; `v_fract` stays below 1.0.
   - Formats without linear filtering get a NEAREST sampler.
+  - Anisotropic filtering as the S# asks for it: an XY filter of 2 or 3 (anisotropic point or
+    bilinear) with a ratio above 1x (word 0 bits 9-11: 1x to 16x) gives `anisotropyEnable` at that
+    ratio, capped by the GPU's limit. Until this, every sampler filtered without anisotropy, and
+    filter mode 2 was taken as bilinear. On the character screen 2 of the 10 samplers are
+    anisotropic.
   - LOD bias is clamped to 15.99.
   - Dual-source blend factors fall back to the first output; blending is enabled only where the
     format supports it.

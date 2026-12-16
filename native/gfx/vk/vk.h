@@ -72,6 +72,7 @@ struct Context {
     VkPhysicalDeviceProperties props{};
     VkPhysicalDeviceMemoryProperties memory{};
     bool host_image_copy = false;     // VK 1.4 hostImageCopy feature
+    float max_anisotropy = 0;         // samplerAnisotropy's maxSamplerAnisotropy; 0 without the feature
     bool conditional_rendering = false;  // VK_EXT_conditional_rendering
     bool host_memory_import = false;     // VK_EXT_external_memory_host
     uint64_t robust_uniform_alignment = 0;  // VK_EXT_robustness2: the size reads past a uniform range return 0 beyond

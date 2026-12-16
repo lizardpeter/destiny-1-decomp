@@ -713,6 +713,7 @@ struct Renderer {
     std::mutex bindless_m;
     DescriptorSlots<gcn::kBindlessImageBindings,gcn::kMaxBindlessViews> view_slots;
     uint16_t next_sampler_id = 1;
+    uint32_t samplers_anisotropic = 0;  // [samplers_mu]
     uint64_t view_exhausted=0,sampler_exhausted=0,view_create_failed=0,sampler_create_failed=0;
     uint16_t alloc_bindless_view(VkImageView v, uint8_t dim, uint8_t kind);
     void free_bindless_view(uint16_t id, uint8_t dim, uint8_t kind);
@@ -3499,30 +3500,38 @@ uint16_t Renderer::sampler_id(const uint32_t* s, bool nearest) {
     int32_t bias = int32_t(s[2] & 0x3FFF);
     if (bias & 0x2000) bias -= 0x4000;
     sci.mipLodBias = std::clamp(float(bias) / 256.0f, -15.99f, 15.99f);
+    // XY filter modes: 0 point, 1 bilinear, 2 anisotropic point, 3 anisotropic bilinear. The anisotropy
+    // ratio (word 0 bits 9-11: 1, 2, 4, 8, 16) applies when either filter is anisotropic.
     const uint32_t mag = s[2] >> 20 & 3, min = s[2] >> 22 & 3, mip = s[2] >> 26 & 3;
-    sci.magFilter = mag == 0 ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
-    sci.minFilter = min == 0 ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+    sci.magFilter = (mag & 1) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    sci.minFilter = (min & 1) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
     sci.mipmapMode = mip == 2 ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    if ((mag >= 2 || min >= 2) && aniso && ctx.max_anisotropy > 1.0f) {
+        sci.anisotropyEnable = VK_TRUE;
+        sci.maxAnisotropy = std::min(float(1u << std::min(aniso, 4u)), ctx.max_anisotropy);
+    }
     if (nearest) {
         sci.magFilter = sci.minFilter = VK_FILTER_NEAREST;
         sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        sci.anisotropyEnable = VK_FALSE;
+        sci.maxAnisotropy = 0;
     }
     if (mip == 0) sci.maxLod = sci.minLod;
     if (sci.maxLod < sci.minLod) sci.maxLod = sci.minLod;
-    (void)cmp;
-    (void)aniso;
+    (void)cmp;  // (the recompiled shaders compare themselves)
     const uint32_t border = s[3] >> 30;
     sci.borderColor = border == 1 ? VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK
                     : border == 2 ? VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE
                                   : VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
     // Canonicalize precisely the effective Vulkan sampler state. Retail
-    // padding, ignored anisotropy/compare bits and equivalent filter encodings
+    // padding, ignored compare bits and equivalent filter encodings
     // must not each consume another permanent descriptor.
     const uint64_t key=uint64_t(sci.addressModeU)|(uint64_t(sci.addressModeV)<<3)|
         (uint64_t(sci.addressModeW)<<6)|(uint64_t(uint32_t(sci.minLod*256))<<9)|
         (uint64_t(uint32_t(sci.maxLod*256))<<21)|(uint64_t(s[2]&0x3fff)<<33)|
         (uint64_t(sci.magFilter)<<47)|(uint64_t(sci.minFilter)<<48)|
-        (uint64_t(sci.mipmapMode)<<49)|(uint64_t(sci.borderColor)<<50);
+        (uint64_t(sci.mipmapMode)<<49)|(uint64_t(sci.borderColor)<<50)|
+        (uint64_t(sci.anisotropyEnable ? uint32_t(sci.maxAnisotropy) : 0)<<53);
     {
         std::shared_lock rd(samplers_mu);
         auto it=samplers.find(key);
@@ -3551,6 +3560,7 @@ uint16_t Renderer::sampler_id(const uint32_t* s, bool nearest) {
         vkUpdateDescriptorSets(ctx.device, 1, &w, 0, nullptr);
     }
     samplers[key] = {smp, id};
+    if (sci.anisotropyEnable) ++samplers_anisotropic;
     return id;
 }
 
@@ -8558,8 +8568,13 @@ void print_stats() {
                 live+=g->view_slots.live(i);
                 if(g->view_slots.peak(i)>peak){peak=g->view_slots.peak(i);binding=i;}
             }
-            log("native renderer: descriptors %u live images, busiest binding %u peak %u/%u, %u samplers | failures: %llu view capacity, %llu view creation, %llu sampler capacity, %llu sampler creation",
-                live,binding,peak,gcn::kMaxBindlessViews-1,uint32_t(g->next_sampler_id-1),
+            uint32_t aniso = 0;
+            {
+                std::shared_lock sl(g->samplers_mu);
+                aniso = g->samplers_anisotropic;
+            }
+            log("native renderer: descriptors %u live images, busiest binding %u peak %u/%u, %u samplers (%u anisotropic, up to %.0fx) | failures: %llu view capacity, %llu view creation, %llu sampler capacity, %llu sampler creation",
+                live,binding,peak,gcn::kMaxBindlessViews-1,uint32_t(g->next_sampler_id-1),aniso,double(g->ctx.max_anisotropy),
                 (unsigned long long)g->view_exhausted,(unsigned long long)g->view_create_failed,
                 (unsigned long long)g->sampler_exhausted,(unsigned long long)g->sampler_create_failed);
         }

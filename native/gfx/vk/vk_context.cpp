@@ -170,6 +170,7 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
     else if (!frb.robustBufferAccess2) missing = "robustBufferAccess2 (VK_EXT_robustness2)";
     if (missing) return fail("%s lacks the Vulkan feature %s", ctx.name, missing);
     ctx.host_image_copy = f14.hostImageCopy;
+    ctx.max_anisotropy = f.features.samplerAnisotropy ? ctx.props.limits.maxSamplerAnisotropy : 0.0f;
 
     // enable exactly what we use
     VkPhysicalDeviceVulkan14Features e14{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES};
