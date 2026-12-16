@@ -21,6 +21,16 @@ Priority order:
 5. Ahead-of-time shader translation and pipeline preparation, persistent validated caches; no gameplay compilation in the steady state.
 6. Native file I/O, libc, allocation, threads, synchronization, timing and other platform services; remove remaining original PRX and console platform dependencies as complete contracts are recovered.
 
+**Gate before any renderer or platform task (answer it in writing, first, every time):** does this
+task delete code that reads console-format state (PS4 register words, T#/S#/V# descriptors, PM4,
+addresses matched to resources) and make an engine call produce Vulkan or native state directly? If
+the answer is no, do not start it: it is not native work, however much it measures as an improvement,
+and the owner has rejected that work repeatedly (2026-11-28, 2026-12-16) as a waste of time. Copies,
+locks, caches, faster lookups and smarter decoding inside the translation layer all fail this gate.
+The only conversion allowed is of game data (GCN shader binaries, tiled textures), once, ahead of
+time or at load, cached. When unsure, pick the next item of the native plan
+(docs/native-port-plan.md) that deletes translation, not the one that measures best.
+
 **Replace, never optimise the translation.** Before every change, answer in the commit message: does it
 remove a piece of the console-translation layer (capturing the engine's console-format device state into
 draw records, decoding descriptors or register words, replaying, guessing hazards, targets or aliasing
