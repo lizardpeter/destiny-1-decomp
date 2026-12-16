@@ -21,15 +21,62 @@ Priority order:
 5. Ahead-of-time shader translation and pipeline preparation, persistent validated caches; no gameplay compilation in the steady state.
 6. Native file I/O, libc, allocation, threads, synchronization, timing and other platform services; remove remaining original PRX and console platform dependencies as complete contracts are recovered.
 
-**Gate before any renderer or platform task (answer it in writing, first, every time):** does this
-task delete code that reads console-format state (PS4 register words, T#/S#/V# descriptors, PM4,
-addresses matched to resources) and make an engine call produce Vulkan or native state directly? If
-the answer is no, do not start it: it is not native work, however much it measures as an improvement,
-and the owner has rejected that work repeatedly (2026-11-28, 2026-12-16) as a waste of time. Copies,
-locks, caches, faster lookups and smarter decoding inside the translation layer all fail this gate.
-The only conversion allowed is of game data (GCN shader binaries, tiled textures), once, ahead of
-time or at load, cached. When unsure, pick the next item of the native plan
-(docs/native-port-plan.md) that deletes translation, not the one that measures best.
+## Native only: read this before any renderer or platform work
+
+**What went wrong, so it is never repeated.** The owner asked for a native PC game from the start.
+For weeks the renderer was instead built as a translator: the engine's setters write PS4 state (register
+words, T#/S#/V# descriptors) into its device struct, native code captures that struct into draw
+records, and a separate renderer replays them as Vulkan, working out hazards, render targets, feedback
+loops and resources afterwards, partly by matching addresses and descriptor words. Then the translator
+was optimised step after step (locks, caches, faster lookups, moving a decode from the draw to an
+event) and each step was reported as "native" because one PS4 read moved or disappeared. It never was:
+the PS4 representation still existed and the translator still ran. Even the gate written on 2026-12-16
+let one more such step through (texture bindings keyed by object address, made from the T#). The owner
+rejected this work on 2026-11-28 and 2026-12-16. Weeks of work and a large token cost went into it.
+
+**What native means here, and nothing else counts.** A proper PC engine's device layer *is* its
+graphics backend:
+- Creating a texture, buffer, shader or sampler makes the Vulkan object at that call and stores its
+  native handle in the engine's object. No PS4 descriptor is written, so none can be read.
+- Each engine draw context owns a Vulkan command buffer on the engine's own thread. A state setter
+  binds or sets Vulkan state on it; a draw call is `vkCmdDraw*` on it, at the call.
+- Setting render targets begins rendering. Render targets are Vulkan images placed in Vulkan memory at
+  the engine's own offsets. The engine's own flush, wait, decompress and unbind calls are the barriers.
+- Command lists are submitted in the engine's own order.
+- Game data that only exists in PS4 form (GCN shader binaries, tiled textures) is converted once, ahead
+  of time or at load, cached. That is the only conversion allowed.
+
+**Hard rules.**
+1. Do not change, extend, fix or optimise the capture-and-replay renderer (`native/gfx/nrender.*`,
+   `native/src/native_gfx.cpp`) or any other translation code, except to delete it, unless the owner
+   explicitly asks for that change as a named stopgap. Its size may only shrink.
+2. Never write native code that reads the engine's PS4 state: device-struct offsets, register words,
+   T#/S#/V# descriptors, PM4, or addresses and descriptor words matched to resources. Never keep a side
+   table keyed by engine object addresses: the engine object holds the native handle.
+3. Never leave the engine writing a PS4 representation that a native path then converts, whether at the
+   draw, at an event or at a setter. Moving a decode earlier is not native work.
+4. Never call a step "native" unless, at that engine call, the PS4 representation is gone (written
+   nowhere) and the Vulkan object or command is produced there. When reporting, say what still
+   translates.
+5. When unsure whether work is native, it is not. Pick the next step of the native backend
+   (docs/native-port-plan.md, "Native backend") instead.
+
+**Enforced by CI** (`tools/translation_ratchet.py`, workflow `check`): the markers of the translation
+layer in `records/translation_ratchet.tsv` (the translator's size; draw records; device-struct reads;
+T#/S# decodes; targets matched by words or address; resources looked up by address; PS4 descriptors
+written; Gnm helper calls; guest memory watched) may only go down. A commit that lowers one lowers its
+baseline in the same commit. A baseline is raised only on the owner's explicit request, and the commit
+says so on a line starting `Owner-approved translation exception:`. Every commit that changes code in
+`native/`, `enhanced/` or `include/` answers in its message:
+
+```
+Native check:
+Engine call: <the engine call that now produces the Vulkan object/command itself, or "none (bug fix)">
+Gone: <the PS4 representation that no longer exists at that call (not "read less"), or "none">
+Ratchet: <the markers that went down, and by how much>
+```
+
+A renderer or platform change whose honest answers are "none" is not done and is not progress.
 
 **Replace, never optimise the translation.** Before every change, answer in the commit message: does it
 remove a piece of the console-translation layer (capturing the engine's console-format device state into
@@ -83,6 +130,7 @@ records/             AUTHORED small facts
   functions.tsv        status of each reconstructed function
   bugs.tsv             everything worth fixing, for the enhanced build
   import_names.tsv     NID -> library and name, read by the runtime build and the Ghidra pipeline
+  translation_ratchet.tsv the console-translation markers and their baselines: counts may only go down (CI)
 include/             AUTHORED shared declarations: d1/image.h (image base, globals, calls to the original, the
                      registry of reconstructed functions) and engine structures with named fields
 src/                 AUTHORED faithful reconstruction, mirroring the original source tree (see docs/source-tree.md)
@@ -93,7 +141,7 @@ backend/             AUTHORED d1-backend: stands in for Bungie's servers
 tests/replay/        native replay tests: the original and the src/ reconstruction side by side in one process
                      (docs/verification.md); CI: .github/workflows/replay.yml
 docs/<topic>.md      method notes and findings. Topic names, never dates.
-tools/               pipeline scripts (ghidra/, model.py, status.py, fetch_originals.py; archive/: the Bungie.net downloader)
+tools/               pipeline scripts (ghidra/, model.py, status.py, fetch_originals.py, translation_ratchet.py; archive/: the Bungie.net downloader)
 ```
 
 Folder and file names describe *what*, never *when*. Dates belong in commit messages.

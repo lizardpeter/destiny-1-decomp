@@ -8,6 +8,44 @@ before the next starts. When nothing calls into the original executable any more
 The rules in [AGENTS.md](../AGENTS.md) apply: one production implementation per replaced subsystem, no
 fallback switches, and nothing counts as done until the full game is built, launched and measured.
 
+## Native backend (start here; decided 2026-12-16)
+
+The renderer built so far is a translator: the engine writes PS4 state into its device struct, native
+code captures it into draw records, and `native/gfx/nrender.cpp` replays them as Vulkan. Every
+renderer step below this section, up to and including the fixed-function state and texture bindings of
+2026-12-16, worked inside that translator. They removed PS4 reads at the draw, but the PS4
+representation and the translator remained, so none of it is native, and it is not to be continued.
+AGENTS.md ("Native only") says why and what is enforced; `tools/translation_ratchet.py` keeps the
+translator from growing.
+
+What carries over: the faithful decompilation of the device layer (`src/.../engine/gfx/`, with replay
+tests), GCN-to-SPIR-V shader conversion and its caches, texture detiling and format conversion (as
+asset conversion at load or ahead of time), the Vulkan device, memory and pipeline code, the platform
+services and the backend.
+
+The device layer becomes the Vulkan backend, in this order. Each step deletes the translator's part it
+replaces in the same change (no fallback), lowers the ratchet, and is built, launched and measured:
+
+1. **Resources hold native handles.** The engine's texture, vertex/index buffer and shader creation and
+   their bind/repoint/mip/release events create and update the Vulkan image, view, buffer or shader
+   module and keep its handle in the engine object (or an engine-owned table indexed by the engine's
+   own handle, never by address). No T#/V# is written. Deletes: the resource registry lookups by
+   address, `texture_binding`, `native_texture_view` from words, the T# decodes.
+2. **Samplers at load.** The engine's sampler data (effect constants, static samplers) becomes
+   VkSamplers when it loads; `set_samplers` takes their handles. Deletes: S# decode and its caches.
+3. **A command buffer per engine context.** `cmdlist_begin`/`cmdlist_end` begin and end a Vulkan
+   command buffer on the engine's thread; submission follows the engine's own ordering.
+4. **Setters and draws record directly.** Shaders, vertex streams, index buffer, constants, textures,
+   samplers, fixed-function state and viewport bind or set state on that command buffer; draw calls are
+   `vkCmdDraw*` at the call. Deletes: `capture_live`, the Draw record, the replay, the pre-pass and
+   resolve.
+5. **Render targets placed by the engine.** Render-target memory becomes Vulkan memory; targets are
+   images at the engine's own offsets (aliasing as the engine aliases); `set_render_targets` begins
+   rendering; the engine's flush/wait/decompress/unbind calls are the barriers. Deletes: targets
+   matched by words or address, feedback and hazard guessing, snapshots.
+6. **The translator is gone.** `nrender.cpp`'s capture/replay code and the Gnm helper calls are deleted;
+   the ratchet's markers reach 0.
+
 ## Next steps (start here)
 
 Where to pick up. Keep this list current, and remove a step when it's done.

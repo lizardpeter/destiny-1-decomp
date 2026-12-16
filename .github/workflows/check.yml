@@ -11,4 +11,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - run: python3 tools/status.py --check
+      # The translator may only shrink, and every code commit answers the native check (AGENTS.md)
+      - name: translation ratchet
+        run: |
+          before="${{ github.event.before }}"
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            python3 tools/translation_ratchet.py --commits "${{ github.event.pull_request.base.sha }}..${{ github.sha }}"
+          elif [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ]; then
+            python3 tools/translation_ratchet.py --commits "$before..${{ github.sha }}"
+          else
+            python3 tools/translation_ratchet.py
+          fi
