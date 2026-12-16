@@ -290,7 +290,7 @@ void event(uint32_t type, uint32_t handle, bool insert) {
 }
 void event_any(uint32_t handle) {
     if (handle == 0xFFFFFFFFu) return;
-    if (const uint64_t o = resolve_handle_safe(handle)) touch(o, false, handle);
+    if (const uint64_t o = resolve_handle_safe(handle)) touch(o, false, handle), ng::texture_binding_refresh(o, true);
 }
 void init() {
     if (g_registry) return;
@@ -387,7 +387,14 @@ ng::Draw* capture(uint64_t dev,uint32_t engine_prim,uint64_t caller=0,bool captu
     for (int s = 0; s < 2; ++s) {
         const uint32_t gnm = s ? 1 : 2;
         for (int i = 0; i < 16; ++i) {
+            d->tex_bind[s][i] = nullptr;
             if (const uint64_t t = field<uint64_t>(dev, 0x1E78 + gnm * 0x80 + i * 8); t >= 0x10000) {
+                if (const ng::TextureBinding* b = ng::texture_binding(t); b && (b->view.load(std::memory_order_acquire) >> 41 & 1)) {
+                    // (an engine texture: the view its own events made; its T# is not read)
+                    d->tex_mask[s] |= uint16_t(1u << i);
+                    d->tex_res[s][i] = b->res.load(std::memory_order_relaxed), d->tex_obj[s][i] = t, d->tex_bind[s][i] = b;
+                    d->tex_target[s][i] = 0;
+                } else {
                 const auto before=resreg::g_on?resreg::get(t):0;
                 std::memcpy(d->tex[s][i], reinterpret_cast<const void*>(t), 32);
                 const auto after=resreg::g_on?resreg::get(t):0;
@@ -398,6 +405,7 @@ ng::Draw* capture(uint64_t dev,uint32_t engine_prim,uint64_t caller=0,bool captu
                     d->tex_res[s][i]=after;
                     d->tex_obj[s][i]=t;
                     d->tex_target[s][i]=after?0:ng::record_target(d->tex[s][i]);
+                }
                 }
             }
             if (const uint64_t p = field<uint64_t>(dev, (s ? 0x2278 : 0x22F8) + i * 8); p >= 0x10000) {
@@ -518,8 +526,22 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
                 const uint16_t bit = uint16_t(1u << i);
                 const uint64_t t = field<uint64_t>(dev, 0x1E78 + gnm * 0x80 + i * 8);
                 bool slot_changed = false;
-                if (t >= 0x10000) {
-                    if (fresh || L.tex_src[s][i] != t || !(d->tex_mask[s] & bit) ||
+                const ng::TextureBinding* b = t >= 0x10000 && (fresh || L.tex_src[s][i] != t || !d->tex_bind[s][i])
+                                                  ? ng::texture_binding(t) : d->tex_bind[s][i];
+                if (b && (b->view.load(std::memory_order_acquire) >> 41 & 1)) {
+                    // an engine texture: the view its own resource events made (ng::TextureBinding); the T# is
+                    // not read here
+                    if (fresh || L.tex_src[s][i] != t || d->tex_bind[s][i] != b || !(d->tex_mask[s] & bit)) {
+                        slot_changed = true;
+                        d->tex_mask[s] |= bit, d->tex_bind[s][i] = b, d->tex_obj[s][i] = t;
+                        L.tex_src[s][i] = t;
+                        if (!(L.dirty & ng::kMaterialTextures)) ++g_live_slots;
+                        L.dirty |= ng::kMaterialTextures;
+                    }
+                    d->tex_res[s][i] = b->res.load(std::memory_order_relaxed);
+                } else if (t >= 0x10000) {
+                    if (d->tex_bind[s][i]) d->tex_bind[s][i] = nullptr, slot_changed = true;
+                    if (slot_changed || fresh || L.tex_src[s][i] != t || !(d->tex_mask[s] & bit) ||
                         (!d->tex_res[s][i] && std::memcmp(d->tex[s][i], reinterpret_cast<const void*>(t), 32) != 0)) {
                         slot_changed = true;
                         const auto before = resreg::g_on ? resreg::get(t) : 0;
@@ -534,7 +556,7 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
                         L.dirty |= ng::kMaterialTextures;
                     }
                 } else if (L.tex_src[s][i] != t || (d->tex_mask[s] & bit)) {
-                    d->tex_mask[s] &= uint16_t(~bit), d->tex_res[s][i] = 0, d->tex_obj[s][i] = 0;
+                    d->tex_mask[s] &= uint16_t(~bit), d->tex_res[s][i] = 0, d->tex_obj[s][i] = 0, d->tex_bind[s][i] = nullptr;
                     L.tex_src[s][i] = t;
                     L.dirty |= ng::kMaterialTextures;
                     slot_changed = true;
@@ -554,7 +576,7 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
                 d->cb[s][i] = cs ? cs->cb[s][i] : ds->cb[s][i];
                 // (a render target: the image its descriptor was made for, looked up at this call)
                 if (slot_changed || targets_moved || fresh)
-                    d->tex_target[s][i] = (d->tex_mask[s] & bit) && !d->tex_res[s][i] ? ng::record_target(d->tex[s][i]) : 0;
+                    d->tex_target[s][i] = (d->tex_mask[s] & bit) && !d->tex_res[s][i] && !d->tex_bind[s][i] ? ng::record_target(d->tex[s][i]) : 0;
             }
         }
     }

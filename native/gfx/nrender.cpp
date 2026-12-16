@@ -880,10 +880,18 @@ struct Renderer {
     std::deque<NativeTextureJob> ntex_q;
     bool ntex_on = false;
     std::atomic<uint64_t> ntex_gen{1};  // bumped whenever any texture's image or resident mips change
+    // Engine texture objects' bindings (TextureBinding): made at a slot's first use of the object, kept
+    // for the object's address (a later resource there is bound by its own events), never freed.
+    std::shared_mutex tbind_mu;
+    std::unordered_map<uint64_t, std::unique_ptr<TextureBinding>> tbind;
+    std::atomic<uint64_t> tbind_gen{0}, tbind_made{0}, tbind_refreshed{0}, tbind_slots{0}, tdesc_slots{0};  // (gen: bumped when a view changed)
+    TextureBinding* texture_binding(uint64_t obj);
+    void texture_binding_make(TextureBinding& b);
+    void texture_binding_refresh(uint64_t obj);
     std::atomic<uint64_t> ntex_events{0}, ntex_uploads{0}, ntex_drops{0}, ntex_created{0}, ntex_retired{0},
         ntex_rejected{0}, ntex_unready{0}, ntex_unowned{0}, ntex_unowned_draws{0}, ntex_lookups{0}, ntex_misses{0}, ntex_gens{0}, ntex_bytes{0}, ntex_ns{0}, ntex_snapshot_ns{0};
     void native_texture_event(uint64_t obj, uint64_t res, bool moved);
-    void native_texture_load(NativeTextureJob& j);
+    void native_texture_load(NativeTextureJob& j, std::unique_ptr<Image>& replaced);
     void native_texture_sweep();
     bool native_texture_view(uint64_t obj, uint64_t res, const uint32_t* t, gcn::TexDim dim, ViewHandle& out);
     // Native buffers: one device-local allocation per engine vertex or index buffer object
@@ -5346,6 +5354,8 @@ static bool same_tex_stage(const Draw& a,const Draw& b,unsigned stage,uint16_t m
     if(a.active_tex_mask[stage]!=mask||b.active_tex_mask[stage]!=mask)return false;
     for(uint32_t m=mask;m;m&=m-1){
         const auto i=__builtin_ctz(m);
+        if(a.tex_bind[stage][i]!=b.tex_bind[stage][i])return false;
+        if(a.tex_bind[stage][i])continue;
         if(a.tex_res[stage][i]!=b.tex_res[stage][i]||
            std::memcmp(a.tex[stage][i],b.tex[stage][i],32)!=0)return false;
     }
@@ -6412,8 +6422,14 @@ void Renderer::start_loader() {
             }
             if (j.obj) {
                 const uint64_t t0 = now_ns();
-                native_texture_load(j);
+                std::unique_ptr<Image> replaced;
+                native_texture_load(j, replaced);
                 ntex_ns += now_ns() - t0;
+                {  // (the object's image or mips are published: its slots' view is made again)
+                    auto gate = texture_leases().capture();
+                    texture_binding_refresh(j.obj);
+                }
+                if (replaced) { std::lock_guard lk(m); bury(std::move(replaced)); }
             }
             if (now_ns() - last_sweep > 2000000000ull) {
                 native_texture_sweep();
@@ -6508,7 +6524,9 @@ void Renderer::native_texture_event(uint64_t obj, uint64_t res, bool moved) {
 }
 
 // Native texture loader thread: detile, create the image the first time, upload.
-void Renderer::native_texture_load(NativeTextureJob& j) {
+// replaced: the image this upload took the place of, buried by the caller once the object's binding names
+// the new one (texture_binding_refresh), so no draw recorded in between can name a buried image.
+void Renderer::native_texture_load(NativeTextureJob& j, std::unique_ptr<Image>& replaced) {
     const uint32_t id = uint32_t(j.res >> 32);
     if (j.tiled.empty()) {
         std::lock_guard lk(m);
@@ -6624,7 +6642,7 @@ void Renderer::native_texture_load(NativeTextureJob& j) {
     vkCmdCopyBufferToImage(rc().cmd, sb.buf, target->image, VK_IMAGE_LAYOUT_GENERAL, n, regions.data());
     if (own) subs[rc().cur].staging.push_back(sb);
     flush_uploads();
-    std::unique_ptr<Image> old;
+    std::unique_ptr<Image>& old = replaced;
     {
         std::unique_lock w(ntex_mu);
         auto& e = ntex[j.obj];
@@ -6638,7 +6656,7 @@ void Renderer::native_texture_load(NativeTextureJob& j) {
         e.top = uint8_t(dst0);
         ++ntex_gen;
     }
-    if (old) { bury(std::move(old)); ++ntex_retired; }
+    if (old) ++ntex_retired;
     ++ntex_uploads;
     ntex_bytes += dtotal;
 }
@@ -6647,16 +6665,26 @@ void Renderer::native_texture_load(NativeTextureJob& j) {
 // holds another resource) no longer owns its image.
 void Renderer::native_texture_sweep() {
     if (!opt.res_current) return;
-    std::lock_guard lk(m);
-    std::unique_lock w(ntex_mu);
-    for (auto it = ntex.begin(); it != ntex.end();) {
-        const uint64_t cur = opt.res_current(it->first);
-        if (cur && uint32_t(cur >> 32) == it->second.id) { ++it; continue; }
-        bury(std::move(it->second.img));
-        ++ntex_retired;
-        it = ntex.erase(it);
-        ++ntex_gen;
+    std::vector<std::pair<uint64_t, std::unique_ptr<Image>>> gone;
+    {
+        std::lock_guard lk(m);
+        std::unique_lock w(ntex_mu);
+        for (auto it = ntex.begin(); it != ntex.end();) {
+            const uint64_t cur = opt.res_current(it->first);
+            if (cur && uint32_t(cur >> 32) == it->second.id) { ++it; continue; }
+            gone.emplace_back(it->first, std::move(it->second.img));
+            ++ntex_retired;
+            it = ntex.erase(it);
+            ++ntex_gen;
+        }
     }
+    if (gone.empty()) return;
+    {  // (the objects' slots stop naming the images before they are buried)
+        auto gate = texture_leases().capture();
+        for (auto& [obj, img] : gone) texture_binding_refresh(obj);
+    }
+    std::lock_guard lk(m);
+    for (auto& [obj, img] : gone) bury(std::move(img));
 }
 
 // The draw's descriptor is the one the engine had bound when the draw was captured: full
@@ -6715,6 +6743,60 @@ bool Renderer::native_texture_view(uint64_t obj, uint64_t res, const uint32_t* t
     return true;
 }
 
+// The view an engine texture's slots use, from the object's T# as the engine's last event left it
+// (conversion of the engine's resource description, once per event; the draws read the result).
+void Renderer::texture_binding_make(TextureBinding& b) {
+    std::lock_guard one(b.m);  // (one making at a time: the last event's view is the one kept)
+    const uint64_t obj = b.obj;
+    const uint64_t res = opt.res_current ? opt.res_current(obj) : 0;
+    uint64_t packed = 0;
+    if (res) {
+        const uint32_t* T = reinterpret_cast<const uint32_t*>(obj);
+        const gcn::TexDim dim = slot_dim(T);
+        ViewHandle vh;
+        if (!native_texture_view(obj, res, T, dim, vh)) {
+            // (an engine texture the native table does not own: never drawn from guest memory)
+            const auto ts = fmt::decode_tsharp(T);
+            const uint8_t kind = ts.nfmt == 4 ? 1u : ts.nfmt == 5 ? 2u : 0u;
+            vh = {dummy_views[int(dim) * 3 + kind], 0, uint8_t(dim), kind, kind == 0};
+        }
+        packed = uint64_t(vh.id) | uint64_t((vh.dim & 3) | ((vh.kind & 3) << 2)) << 32 |
+                 uint64_t(vh.filterable ? 1 : 0) << 40 | 1ull << 41;
+    }
+    packed |= 1ull << 42;  // (made at least once)
+    const bool changed = b.view.load(std::memory_order_relaxed) != packed || b.res.load(std::memory_order_relaxed) != res;
+    b.res.store(res, std::memory_order_relaxed);
+    b.view.store(packed, std::memory_order_release);
+    ++tbind_refreshed;
+    if (changed) tbind_gen.fetch_add(1, std::memory_order_release);
+}
+TextureBinding* Renderer::texture_binding(uint64_t obj) {
+    if (!ntex_on || obj < 0x10000) return nullptr;
+    {
+        std::shared_lock r(tbind_mu);
+        if (const auto it = tbind.find(obj); it != tbind.end()) return it->second.get();
+    }
+    TextureBinding* b;
+    bool made = false;
+    {
+        std::unique_lock w(tbind_mu);
+        auto& e = tbind[obj];
+        if (!e) e = std::make_unique<TextureBinding>(), e->obj = obj, made = true;
+        b = e.get();
+    }
+    if (made) texture_binding_make(*b), ++tbind_made;
+    else while (!(b->view.load(std::memory_order_acquire) >> 42 & 1)) std::this_thread::yield();  // (being made)
+    return b;
+}
+void Renderer::texture_binding_refresh(uint64_t obj) {
+    TextureBinding* b = nullptr;
+    {
+        std::shared_lock r(tbind_mu);
+        if (const auto it = tbind.find(obj); it != tbind.end()) b = it->second.get();
+    }
+    if (b) texture_binding_make(*b);
+}
+
 // Engine thread, at capture: everything about the draw's material that does not depend on render
 // targets bound later. Unregistered textures (render targets, CPU-written dynamic textures) are left
 // to the recording pass, which knows the targets.
@@ -6730,6 +6812,17 @@ void Renderer::resolve_material(Draw* d, unsigned parts) {
         for (int s = 0; s < 2; ++s)
             for (uint32_t m = d->active_tex_mask[s]; m; m &= m - 1) {
                 const uint32_t i = __builtin_ctz(m);
+                const uint16_t b1 = uint16_t(1u << i);
+                if (const TextureBinding* tb = d->tex_bind[s][i]) {  // (the view the engine's events made)
+                    const uint64_t v = tb->view.load(std::memory_order_acquire);
+                    ++tbind_slots;
+                    d->native_tex_ready[s] |= b1;
+                    d->tex_view[s][i] = uint32_t(v);
+                    d->tex_dk[s][i] = uint8_t(v >> 32);
+                    if (v >> 40 & 1) d->tex_filter_mask[s] |= b1;
+                    continue;
+                }
+                ++tdesc_slots;
                 if (!d->tex_res[s][i]) continue;
                 const uint32_t* t = d->tex[s][i];
                 ViewHandle vh;
@@ -8146,7 +8239,19 @@ void apply_memory_writes(Draw* const* items, size_t count) {
     g->run_copies(items, count, true);
 }
 void native_texture_event(uint64_t obj, uint64_t res, bool moved) {
-    if (g) g->native_texture_event(obj, res, moved);
+    if (!g) return;
+    g->native_texture_event(obj, res, moved);
+    g->texture_binding_refresh(obj);  // (inside the engine's event: its publication gate is held)
+}
+const TextureBinding* texture_binding(uint64_t obj) { return g ? g->texture_binding(obj) : nullptr; }
+void texture_binding_refresh(uint64_t obj, bool with_gate) {
+    if (!g) return;
+    if (with_gate) {
+        auto gate = texture_leases().capture();
+        g->texture_binding_refresh(obj);
+    } else {
+        g->texture_binding_refresh(obj);
+    }
 }
 void resolve_material(Draw* d, unsigned parts) {
     if (g && d) g->resolve_material(d, parts);
@@ -8154,7 +8259,7 @@ void resolve_material(Draw* d, unsigned parts) {
 uint64_t material_generation() {
     // (each counter only grows, so the sum changes whenever one of them does)
     return g ? g->ntex_gen.load(std::memory_order_acquire) + g->shader_mask_epoch.load(std::memory_order_acquire) +
-                   g->nbuf_gen.load(std::memory_order_acquire)
+                   g->nbuf_gen.load(std::memory_order_acquire) + g->tbind_gen.load(std::memory_order_acquire)
              : 0;
 }
 
@@ -8568,6 +8673,17 @@ void print_stats() {
                 (unsigned long long)g->ntex_lookups.exchange(0), (unsigned long long)g->ntex_misses.exchange(0),
                 (unsigned long long)(g->ntex_gen.load() - g->ntex_gens.exchange(g->ntex_gen.load())),
                 double(g->ntex_ns.exchange(0)) / 1e6, double(g->ntex_snapshot_ns.exchange(0)) / 1e6);
+            {
+                size_t nb = 0;
+                {
+                    std::shared_lock lk(g->tbind_mu);
+                    nb = g->tbind.size();
+                }
+                log("native renderer: texture bindings: %zu objects, %llu made, %llu views made at engine events | slots "
+                    "resolved: %llu from an engine texture's binding, %llu from T# words (render targets, CPU-written)",
+                    nb, (unsigned long long)g->tbind_made.exchange(0), (unsigned long long)g->tbind_refreshed.exchange(0),
+                    (unsigned long long)g->tbind_slots.exchange(0), (unsigned long long)g->tdesc_slots.exchange(0));
+            }
             size_t blive = 0, bready = 0;
             {
                 std::shared_lock lk(g->nbuf_mu);

@@ -195,6 +195,16 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    renderer's recording time 75 -> 57 ms, lock wait 14.6 -> 10.2 ms, frames the same. Left of the
    lock: targets made at record fills and first bindings, CPU-written textures (`apply_cpu_writes`,
    uploads in the pre-pass), feedback copies, and list ends.
+   Progress: engine textures are bound by their own events, not by their T#. An engine texture object
+   (resource types 1-3) gets a `TextureBinding` at the first slot that takes it; its view is made from
+   the object's T# only at the engine's own events (bind, mip change, copy and swap, the loader
+   publishing its image, the sweep that retires it), and a draw's slot reads the binding's view and
+   nothing else: no T# copy into the draw, no registry lookup, no T# decode or per-draw view lookup
+   (`native_texture_view` from words at capture, in the pre-pass and in the recording's resolve).
+   An image replaced by an upload or retired by the sweep is buried only after its bindings name the
+   new one. Still read from T# words: render targets' T#s (the engine passes them by value; next:
+   targets placed in the engine's render-target region) and CPU-written textures. Samplers are next.
+
    Progress: the fixed-function state is no longer register words. The engine's state setters
    (`set_blend_preset`, `set_depth_preset`, `set_poly_offset_preset`, `set_depth_bounds`,
    `set_stencil_preset`, `set_stencil_ref`, `reset_device_state`, `draw_fullscreen`, the depth-bounds
