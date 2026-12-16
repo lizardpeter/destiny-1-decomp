@@ -190,6 +190,15 @@ private:
     void emit_interp(const Inst& in);
     void emit_fetch_call();
     void emit_buffer_load(const Inst& in, size_t index);
+    bool own_pixel_read(const Inst& in, size_t index, Result::OwnPixel& out);
+    Id input_attachment(uint32_t j);
+    uint16_t own_seen_ = 0, own_bad_ = 0;  // texture slots with an image read at the own pixel / elsewhere
+    // (own_pixel_read's view of the program, made once: its branches, the lowest pc a backward branch
+    // reaches, and each VGPR's first write)
+    bool own_ready_ = false;
+    std::vector<std::pair<size_t, uint32_t>> own_branches_;
+    std::vector<size_t> own_first_write_;
+    Id input_vars_[kMaxLocalReadAttachments] = {};
 
     const ShaderDesc& d_;
     Result& r_;
@@ -1039,6 +1048,27 @@ void Recompiler::emit_mimg(const Inst& in, size_t index) {
         return;
     }
     if (sampling && smp.api < 16 && tex.api < 16) r_.sampler_textures[smp.api] |= uint16_t(1u << tex.api);
+    if (tex.api < 16) {
+        Result::OwnPixel op{};
+        const uint16_t bit = uint16_t(1u << tex.api);
+        if (own_pixel_read(in, index, op) && (!(own_seen_ & bit) || std::memcmp(&op, &r_.own_pixel[tex.api], sizeof op) == 0))
+            own_seen_ |= bit, r_.own_pixel[tex.api] = op;
+        else own_bad_ |= bit;
+    }
+    if (tex.api < 16 && d_.tex_kind[tex.api] >= 3) {  // the colour attachment, read in place at this fragment
+        const uint32_t j = d_.tex_kind[tex.api] - 3u;
+        if (j >= kMaxLocalReadAttachments || !(r_.own_pixel_mask | own_seen_) || (own_bad_ >> tex.api & 1)) {
+            problem("a local read of a slot not read at its own pixel");
+            return;
+        }
+        if (!(r_.tex_mask >> tex.api & 1)) r_.tex_mask |= uint16_t(1u << tex.api);
+        const Id v = m_.op_r(OpImageRead, tv4f_, {input_attachment(j), m_.op_r(OpCompositeConstruct, tv2i_, {m_.c_i32(0), m_.c_i32(0)})});
+        const uint32_t mask = in.dmask;
+        uint32_t outr = in.vdata;
+        for (uint32_t c = 0; c < 4; ++c)
+            if (mask >> c & 1) write_v(outr++, f2u(m_.op_r(OpCompositeExtract, tf_, {v, c})));
+        return;
+    }
     const TexDim td = tex.api < 16 ? d_.tex_dims[tex.api] : TexDim::Tex2D;
     const uint32_t ncoord = td == TexDim::Tex2D ? 2 : 3;  // 2D array / 3D / cube: 3 address VGPRs
     const Dim dim = td == TexDim::Tex3D ? Dim3D : td == TexDim::Cube ? DimCube : Dim2D;
@@ -1433,6 +1463,161 @@ struct Block {
 
 }  // namespace
 
+// The VGPRs an instruction may write, over-approximated (an encoding not listed writes any).
+static bool may_write_vgpr(const Inst& in, uint32_t v) {
+    auto in_range = [&](int first, uint32_t n) { return first >= 0 && v >= uint32_t(first) && v < uint32_t(first) + n; };
+    switch (in.enc) {
+    case Enc::SOP1: case Enc::SOP2: case Enc::SOPC: case Enc::SOPK: case Enc::SOPP: case Enc::SMRD: case Enc::EXP:
+        return false;
+    case Enc::VOPC: return false;
+    case Enc::VOP1: case Enc::VOP2: case Enc::VOP3: {
+        if (is_compare(in) || in.op == Op::V_READFIRSTLANE_B32 || in.op == Op::V_READLANE_B32) return false;
+        const char* name = op_name(in.op);  // (a 64-bit result: two VGPRs)
+        return in.dst.is_vgpr() ? in_range(in.dst.vgpr(), std::strstr(name, "64") ? 2 : 1) : false;
+    }
+    case Enc::VINTRP: return in.dst.is_vgpr() ? in_range(in.dst.vgpr(), 1) : true;
+    case Enc::MIMG: case Enc::MUBUF: case Enc::MTBUF: return in_range(in.vdata, 5);
+    default: return true;
+    }
+}
+
+// Whether an image read's coordinates are this fragment's own pixel (Result::own_pixel_mask): the
+// coordinate registers' last writes before it, with no branch target, branch or EXEC change in between,
+// are the position inputs themselves (integer reads, through a conversion) or the position times a
+// constant loaded from a constant buffer. Anything else, or anything not proven, is not.
+bool Recompiler::own_pixel_read(const Inst& use, size_t ui, Result::OwnPixel& out) {
+    if (d_.stage != Stage::Pixel) return false;
+    const bool load = use.op == Op::IMAGE_LOAD || use.op == Op::IMAGE_LOAD_MIP;
+    if (!load && use.op != Op::IMAGE_SAMPLE && use.op != Op::IMAGE_SAMPLE_LZ) return false;
+    // the position inputs' VGPRs (SPI_PS_INPUT_ADDR order, as the prologue lays them out)
+    static const uint8_t counts[16] = {2, 2, 2, 3, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+    int pos[2] = {-1, -1};
+    for (uint32_t bit = 0, v = 0; bit < 16; ++bit) {
+        if (!(d_.ps_input_addr >> bit & 1)) continue;
+        if (bit == 8) pos[0] = int(v);
+        if (bit == 9) pos[1] = int(v);
+        v += counts[bit];
+    }
+    if (pos[0] < 0 || pos[1] < 0) return false;
+    const auto& I = prog_.insts;
+    if (!own_ready_) {
+        own_ready_ = true;
+        own_first_write_.assign(256, SIZE_MAX);
+        for (size_t k = 0; k < I.size(); ++k) {
+            if (is_branch(I[k].op)) {
+                const uint32_t t = branch_target(I[k]);
+                own_branches_.push_back({k, t});
+            }
+            for (uint32_t v = 0; v < 256; ++v)
+                if (own_first_write_[v] == SIZE_MAX && may_write_vgpr(I[k], v)) own_first_write_[v] = k;
+            // (may_write_vgpr is cheap enough: this runs once per pixel shader that reads an image)
+        }
+    }
+    // a path into (from, to] that does not pass through from: a branch from outside landing inside, or a
+    // loop around the reading instruction (it may then read what a later instruction of the loop wrote;
+    // a loop inside the stretch writes nothing to the register, or that write would be the last one)
+    auto entered = [&](size_t from, size_t to) {
+        for (const auto& [k, t] : own_branches_) {
+            if (t > I[from].pc && t <= I[to].pc && !(k >= from && k < to)) return true;
+            if (t <= I[to].pc && I[k].pc >= I[to].pc) return true;
+        }
+        return false;
+    };
+    auto never_written = [&](uint32_t v, size_t at) { return v >= 256 || own_first_write_[v] >= at; };
+    auto def_v = [&](uint32_t v, size_t at) -> long {  // the last write of VGPR v before instruction at, EXEC unchanged since
+        for (size_t k = at; k-- > 0;) {
+            if (may_write_vgpr(I[k], v)) return entered(k, at) ? -1 : long(k);
+            if (classify(I[k], d_.stage) == Cls::Exec) return -1;
+        }
+        return -2;  // (never written: the input)
+    };
+    auto def_s = [&](uint32_t s, size_t at) -> long {
+        for (size_t k = at; k-- > 0;) {
+            Regs rd, wr;
+            sgpr_use(I[k], rd, wr);
+            if (s < 128 && wr[s]) return entered(k, at) ? -1 : long(k);
+        }
+        return -1;
+    };
+    auto plain = [](const Inst& in) {
+        if (in.enc == Enc::VOP3 && (in.clamp || in.omod)) return false;
+        for (uint32_t i = 0; i < in.num_src; ++i)
+            if (in.src[i].neg || in.src[i].abs) return false;
+        return true;
+    };
+    // a constant: the SGPR's last write is a constant-buffer load at a known dword
+    auto constant = [&](uint32_t s, size_t at, uint8_t& cb, uint16_t& dword) {
+        const long k = def_s(s, at);
+        if (k < 0) return false;
+        const Inst& L = I[size_t(k)];
+        if (L.enc != Enc::SMRD || !L.smrd_imm) return false;
+        if (L.op != Op::S_BUFFER_LOAD_DWORD && L.op != Op::S_BUFFER_LOAD_DWORDX2 && L.op != Op::S_BUFFER_LOAD_DWORDX4 &&
+            L.op != Op::S_BUFFER_LOAD_DWORDX8 && L.op != Op::S_BUFFER_LOAD_DWORDX16)
+            return false;
+        const ResRef r = resolve(L.sbase, size_t(k), kUsageImmConstBuffer);
+        if (!r.ok || s < L.dst.code) return false;
+        cb = r.api, dword = uint16_t(L.smrd_offset + (s - L.dst.code));
+        return true;
+    };
+    // p * constant, p the position input c: its constant
+    auto scaled = [&](const Inst& M, size_t mk, int c, uint8_t& cb, uint16_t& dword) {
+        if (M.op != Op::V_MUL_F32 || M.num_src < 2 || !plain(M)) return false;  // (VOP3 has a third, unused, source)
+        for (int a = 0; a < 2; ++a) {
+            const Operand& p = M.src[a], &k = M.src[1 - a];
+            if (p.is_vgpr() && p.vgpr() == pos[c] && k.is_sgpr() && never_written(uint32_t(pos[c]), mk))
+                return constant(k.code, mk, cb, dword);
+        }
+        return false;
+    };
+    Result::OwnPixel o{};
+    o.want = load ? 0 : 1;
+    for (int c = 0; c < 2; ++c) {
+        const long dk = def_v(uint32_t(use.vaddr + c), ui);
+        if (dk == -1) return false;
+        uint8_t cb = 0;
+        uint16_t dw = 0;
+        if (!load) {  // float coordinates: the position times 1/size
+            if (dk < 0 || !scaled(I[size_t(dk)], size_t(dk), c, cb, dw)) return false;
+        } else {      // integer coordinates: the position converted, or the position times 1.0 converted
+            if (dk < 0) return false;
+            const Inst& C = I[size_t(dk)];
+            if ((C.op != Op::V_CVT_I32_F32 && C.op != Op::V_CVT_U32_F32) || !plain(C) || !C.src[0].is_vgpr()) return false;
+            const uint32_t q = uint32_t(C.src[0].vgpr());
+            if (int(q) == pos[c] && never_written(q, size_t(dk))) {
+                if (o.want == 2) return false;
+                continue;
+            }
+            const long qk = def_v(q, size_t(dk));
+            if (qk < 0 || !scaled(I[size_t(qk)], size_t(qk), c, cb, dw)) return false;
+            if (c == 1 && o.want == 0) return false;
+            o.want = 2;
+        }
+        if (c == 1 && (cb != o.cb)) return false;
+        o.cb = cb, o.dword[c] = dw;
+    }
+    if (use.op == Op::IMAGE_LOAD_MIP) {  // the level: an inline 0
+        const long lk = def_v(uint32_t(use.vaddr + 2), ui);
+        if (lk < 0) return false;
+        const Inst& Z = I[size_t(lk)];
+        if (Z.op != Op::V_MOV_B32 || Z.src[0].code != 128) return false;
+    }
+    out = o;
+    return true;
+}
+
+Id Recompiler::input_attachment(uint32_t j) {
+    Id& v = input_vars_[j];
+    if (!v) {
+        m_.capability(CapInputAttachment);
+        const Id t = m_.t_image(tf_, DimSubpassData, false, false, false, 2);
+        v = global(m_.t_ptr(SCUniformConstant, t), SCUniformConstant);
+        m_.decorate(v, DecDescriptorSet, {kInputAttachmentSet});
+        m_.decorate(v, DecBinding, {j});
+        m_.decorate(v, DecInputAttachmentIndex, {j});
+    }
+    return ld(v, m_.t_image(tf_, DimSubpassData, false, false, false, 2));
+}
+
 void Recompiler::run() {
     types();
     prog_ = decode(d_.code, d_.code_size);
@@ -1447,6 +1632,7 @@ void Recompiler::run() {
         for (uint32_t m = d_.zero_outputs; m; m &= m - 1)
             st(vs_output(uint32_t(__builtin_ctz(m))), m_.op_r(OpCompositeConstruct, tv4f_, {m_.c_f32(0.0f), m_.c_f32(0.0f), m_.c_f32(0.0f), m_.c_f32(0.0f)}));
     build();
+    r_.own_pixel_mask = uint16_t(own_seen_ & ~own_bad_);
     m_.end_function();
     std::vector<Id> iface = interface_;
     if (d_.stage == Stage::Pixel) {
@@ -1875,7 +2061,8 @@ struct In {
     }
 };
 static_assert(std::is_trivially_copyable_v<Binding> && std::is_trivially_copyable_v<VertexAttrib>);
-constexpr uint32_t kResultFormat = 1;  // bump when Result changes
+static_assert(std::is_trivially_copyable_v<Result::OwnPixel>);
+constexpr uint32_t kResultFormat = 2;  // bump when Result changes
 }  // namespace
 
 std::vector<uint8_t> write_result(const Result& r) {
@@ -1886,6 +2073,7 @@ std::vector<uint8_t> write_result(const Result& r) {
     o.pod(r.ps_flat_inputs), o.pod(r.color_outputs);
     o.pod(uint8_t(r.writes_depth | r.discards << 1 | r.uses_branches << 2));
     o.pod(r.sampler_textures);
+    o.pod(r.own_pixel_mask), o.pod(r.own_pixel);
     o.pod(uint32_t(r.problems.size()));
     for (const auto& pr : r.problems) o.vec(std::vector<char>(pr.begin(), pr.end()));
     return std::move(o.b);
@@ -1903,6 +2091,7 @@ bool read_result(const uint8_t* p, size_t n, Result& r) {
     in.pod(flags);
     r.writes_depth = flags & 1, r.discards = flags & 2, r.uses_branches = flags & 4;
     in.pod(r.sampler_textures);
+    in.pod(r.own_pixel_mask), in.pod(r.own_pixel);
     uint32_t np = 0;
     in.pod(np);
     if (!in.ok || np > 1024) return false;

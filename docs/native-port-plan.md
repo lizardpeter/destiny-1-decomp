@@ -389,6 +389,20 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
      writing MRT 0 and 1) and 10 depth-sampled, stencil-written. Before this change there were 110
      copies per interval (about 11 per frame); now 60. The in-world frame is unchanged.
    - Synchronisation validation: 0 hazards through loading and into the world.
+   Fifth part: the two remaining copy cases read in place, the way a PC game does them.
+   - Depth sampled while the stencil is written: the depth aspect's attachment is stored with
+     `STORE_OP_NONE` and the stencil's as usual (dynamic rendering keeps them apart); the draws
+     sample the depth aspect in place.
+   - Decals sampling the G-buffer target they write, at their own pixel: Vulkan 1.4 local reads
+     (input attachments in the pass, a framebuffer-local barrier before each such draw). The
+     recompiler proves the read is at the fragment's own pixel; the renderer checks the
+     constants it depends on at the draw (docs/native-renderer-design.md, "Local reads").
+   - Earth patrol (lavapipe), per stats interval in the world: 450-480 decal draws read the
+     G-buffer in place and about 330 runs sample depth while writing stencil, in place. Target
+     copies went from about 150 to 60. The 60 left are one decal shader's runs (about 30 per
+     interval) that the recompiler cannot prove read their own pixel. The in-world frame matches
+     the previous build's at the same frame (only the weapon's sway, the trees' wind and the
+     clouds differ).
    Deletes: hazard inference and feedback snapshots.
 
 5. **The rest of the address path.** Textures the CPU writes (the dynamic-texture slots, tracked today by

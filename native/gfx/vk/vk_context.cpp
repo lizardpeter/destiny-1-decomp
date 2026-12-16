@@ -160,6 +160,7 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
     else if (!f12.descriptorBindingUpdateUnusedWhilePending) missing = "descriptorBindingUpdateUnusedWhilePending";
     else if (!f14.maintenance5) missing = "maintenance5";
     else if (!f14.pushDescriptor) missing = "pushDescriptor";                       // constant buffers, per draw
+    else if (!f14.dynamicRenderingLocalRead) missing = "dynamicRenderingLocalRead";  // attachments read in place (Vulkan 1.4 requires it)
     else if (!f.features.shaderImageGatherExtended) missing = "shaderImageGatherExtended";
     else if (!f.features.shaderSampledImageArrayDynamicIndexing) missing = "shaderSampledImageArrayDynamicIndexing";
     // GCN buffer reads are bounds-checked against the V#: past its end a load returns 0, and the game's

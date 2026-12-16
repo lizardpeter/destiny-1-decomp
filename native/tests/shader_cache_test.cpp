@@ -22,6 +22,7 @@ int main() {
     r.ps_flat_inputs = 0x10, r.color_outputs = 0x3;
     r.writes_depth = true, r.discards = false, r.uses_branches = true;
     r.sampler_textures[0] = 0x1, r.sampler_textures[15] = 0x8000;
+    r.own_pixel_mask = 0x0005, r.own_pixel[2] = {1, 3, {14, 15}};
     r.problems = {"first", "", "third problem"};
 
     const std::vector<uint8_t> b = write_result(r);
@@ -36,6 +37,7 @@ int main() {
     CHECK(o.color_outputs == r.color_outputs);
     CHECK(o.writes_depth && !o.discards && o.uses_branches);
     CHECK(std::memcmp(o.sampler_textures, r.sampler_textures, sizeof r.sampler_textures) == 0);
+    CHECK(o.own_pixel_mask == r.own_pixel_mask && std::memcmp(o.own_pixel, r.own_pixel, sizeof r.own_pixel) == 0);
     CHECK(o.problems == r.problems);
 
     // every shorter prefix is refused, and so is a trailing byte

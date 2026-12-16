@@ -23,6 +23,8 @@
 // layout: dword i is element i / 4, component i % 4), at most 64 KiB.
 // Push constants (128 bytes): for each stage and texture/sampler API slot, (view_id & 0xFFFF) |
 // (sampler_id << 16): words 0..15 the vertex stage's slots, 16..31 the pixel stage's.
+// Set 2 (bound per draw that reads an attachment in place): binding j, the input attachment of colour
+// attachment j (InputAttachmentIndex j), for a texture slot read in place (ShaderDesc::tex_kind 3 + j).
 #pragma once
 #include <cstdint>
 #include <string>
@@ -34,6 +36,8 @@ namespace d1::gcn {
 constexpr uint32_t kBindlessImageBindings = 12;
 constexpr uint32_t kBindlessSamplerBinding = 12;
 constexpr uint32_t kConstBufferSet = 1;          // descriptor set of the constant buffers
+constexpr uint32_t kInputAttachmentSet = 2;      // descriptor set of the attachments read in place
+constexpr uint32_t kMaxLocalReadAttachments = 4; // colour attachments 0..3 can be read in place
 constexpr uint32_t kConstBufferBytes = 65536;    // the most a constant buffer binding covers
 constexpr uint32_t kSlotWordsBytes = 128;        // push constants: 2 stages x 16 slots
 constexpr uint32_t kMaxBindlessViews = 16384;
@@ -64,7 +68,9 @@ struct ShaderDesc {
     const uint8_t* fetch = nullptr;  // vertex: fetch shader
     uint32_t fetch_size = 0;
     TexDim tex_dims[16] = {};        // per texture API slot (from the bound T#s)
-    uint8_t tex_kind[16] = {};       // per texture API slot: 0 float, 1 uint, 2 sint (T# number format)
+    uint8_t tex_kind[16] = {};       // per texture API slot: 0 float, 1 uint, 2 sint (T# number format);
+                                     // 3 + j: colour attachment j, read in place at this fragment (local read:
+                                     // only for a slot in Result::own_pixel_mask)
     // vertex: inputs whose format comes from the V# at draw time and is an integer format
     uint32_t uint_inputs = 0, sint_inputs = 0;  // bit per input location
     // inputs fetched as integers (uint_inputs / sint_inputs say which) and converted to float in
@@ -113,6 +119,16 @@ struct Result {
     uint32_t color_outputs = 0;         // pixel: MRT mask
     bool writes_depth = false, discards = false, uses_branches = false;
     uint16_t sampler_textures[16] = {};  // per sampler slot: the texture slots it samples (filter choice)
+    // Texture slots every read of which is at this fragment's own pixel, so that reading the attachment the
+    // slot names in place (a local read) gives the same value: integer coordinates that are the position
+    // input, or float coordinates that are the position times two constants which must then be
+    // 1/width and 1/height of the texture (own_pixel[slot]: checked at the draw, from the constant buffer).
+    uint16_t own_pixel_mask = 0;
+    struct OwnPixel {
+        uint8_t want = 0;       // 0: exact (no constants), 1: the constants are 1/width, 1/height, 2: both 1.0
+        uint8_t cb = 0;         // constant-buffer API slot of the constants
+        uint16_t dword[2] = {};  // their dwords in it (x, y)
+    } own_pixel[16];
     std::vector<std::string> problems;  // anything not translated exactly
 };
 

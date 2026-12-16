@@ -27,7 +27,7 @@ enum Opcode : uint16_t {
     OpLoad = 61, OpStore = 62, OpAccessChain = 65, OpDecorate = 71, OpMemberDecorate = 72,
     OpVectorShuffle = 79, OpCompositeConstruct = 80, OpCompositeExtract = 81, OpCompositeInsert = 82,
     OpSampledImage = 86, OpImageSampleImplicitLod = 87, OpImageSampleExplicitLod = 88,
-    OpImageSampleDrefImplicitLod = 89, OpImageSampleDrefExplicitLod = 90, OpImageFetch = 95, OpImageGather = 96,
+    OpImageSampleDrefImplicitLod = 89, OpImageSampleDrefExplicitLod = 90, OpImageFetch = 95, OpImageGather = 96, OpImageRead = 98,
     OpImage = 100, OpImageQuerySizeLod = 103, OpImageQueryLod = 105, OpImageQueryLevels = 106,
     OpConvertFToU = 109, OpConvertFToS = 110, OpConvertSToF = 111, OpConvertUToF = 112, OpBitcast = 124,
     OpSNegate = 126, OpFNegate = 127, OpIAdd = 128, OpFAdd = 129, OpISub = 130, OpFSub = 131, OpIMul = 132,
@@ -61,6 +61,7 @@ enum StorageClass : uint32_t {
 enum Decoration : uint32_t {
     DecBlock = 2, DecArrayStride = 6, DecBuiltIn = 11, DecInvariant = 18, DecNoContraction = 42, DecFlat = 14, DecNoPerspective = 13, DecNonWritable = 24,
     DecLocation = 30, DecComponent = 31, DecIndex = 32, DecBinding = 33, DecDescriptorSet = 34, DecOffset = 35,
+    DecInputAttachmentIndex = 43,
 };
 enum BuiltIn : uint32_t {
     BuiltInPosition = 0, BuiltInPointSize = 1, BuiltInFragCoord = 15, BuiltInFrontFacing = 17,
@@ -71,9 +72,9 @@ enum ExecutionMode : uint32_t { ModeOriginUpperLeft = 7, ModeDepthReplacing = 12
 enum Capability : uint32_t {
     CapShader = 1, CapImageGatherExtended = 25, CapSampledImageArrayDynamicIndexing = 29, CapStorageBufferArrayDynamicIndexing = 30, CapImageQuery = 50,
     CapDerivativeControl = 51, CapGroupNonUniform = 61, CapGroupNonUniformVote = 62, CapGroupNonUniformBallot = 64, CapGroupNonUniformShuffle = 65, CapGroupNonUniformQuad = 68,
-    CapDemoteToHelperInvocation = 5379,
+    CapInputAttachment = 40, CapDemoteToHelperInvocation = 5379,
 };
-enum Dim : uint32_t { Dim1D = 0, Dim2D = 1, Dim3D = 2, DimCube = 3, DimBuffer = 5 };
+enum Dim : uint32_t { Dim1D = 0, Dim2D = 1, Dim3D = 2, DimCube = 3, DimBuffer = 5, DimSubpassData = 6 };
 
 class Module {
 public:

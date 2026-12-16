@@ -862,6 +862,10 @@ struct Renderer {
         // with VK_ATTACHMENT_STORE_OP_NONE, so the instance writes nothing a sample could race with),
         // and those of the open instance.
         std::vector<Image*> ro_next, pass_ro;
+        // Depth targets whose depth aspect the next / the open instance's draws sample in place while
+        // they write its stencil: the depth aspect is stored with VK_ATTACHMENT_STORE_OP_NONE, the
+        // stencil stored as usual.
+        std::vector<Image*> ro_depth_next, pass_ro_depth;
         int32_t pass_meta = -1;  // (D1_NG_GPU_TIMING: this pass's entry in its submission's passes)
         uint64_t pass_key = 0;
         Image* pass_color[8] = {};
@@ -879,6 +883,12 @@ struct Renderer {
         std::vector<Sub::DynUse> dyn;  // (see Sub::dyn)
         // attachments the current pass's draws sample: read from a copy made before the pass
         std::vector<std::pair<Image*, Image*>> snaps;  // (attachment, snapshot)
+        // This run's texture slots that read one of the run's colour attachments in place at their own
+        // pixel (a local read: feedback_snapshots, read by resolve_draw_resources), and the open
+        // instance's input-attachment set (set 2) for them.
+        struct LocalRead { const Draw* dr; uint8_t slot, j; };
+        std::vector<LocalRead> local_reads;
+        VkDescriptorSet ia_set = VK_NULL_HANDLE;
         // views of the snapshots for the T#s this list samples: (T# hash ^ snapshot set, view or none)
         std::vector<std::pair<uint64_t, ViewHandle>> snap_views;
         // Transfer writes not yet made available to sampling/attachments.
@@ -904,6 +914,13 @@ struct Renderer {
     // (new_pass: the run gets a render pass instance of its own)
     bool feedback_snapshots(const Draw* const* run, size_t n, Image* const* colors, Image* depth, bool new_pass = false,
                             bool unlocked = false);
+    bool local_read_run(const Draw* const* run, size_t n, Image* const* colors, Image* img);
+    bool own_pixel_slot(const Draw& dr, uint32_t slot, Image* img);
+    VkDescriptorSet input_attachment_set(Image* const* colors);
+    VkDescriptorSetLayout ia_layout = VK_NULL_HANDLE;  // set 2: the colour attachments read in place
+    // local reads (feedback_snapshots): runs whose samples of an attachment they write are reads of
+    // their own pixel, and why the others are not
+    uint64_t local_read_runs = 0, local_read_draws = 0, local_read_no[6] = {};
     bool sampled_target(const uint32_t* t, uintptr_t rt, bool fill, Image*& target, Image*& stencil);
     // what these draws may write: bit i color target i, bit 8 depth, bit 9 stencil
     static uint32_t run_writes(const Draw* const* run, size_t n);
@@ -949,6 +966,7 @@ struct Renderer {
     // read of memory as it was), or only samples it (depth or colour)
     uint64_t snap_written = 0, snap_ro_depth = 0, snap_ro_color = 0;
     uint64_t sampled_in_place = 0;  // runs' samples of an attachment they do not write, read in place (no copy)
+    uint64_t sampled_depth_in_place = 0;  // runs' samples of a depth aspect while they write the stencil, read in place
     ViewHandle target_view(Image* img, const Image* like, const uint32_t* t);
     Recorder up_rec;  // uploads and target set-up for lists recorded on engine threads
     // the loader thread: engine shaders prepared when the engine binds them (textures and
@@ -1552,6 +1570,7 @@ struct Renderer {
         bool target_signature_valid = false;
         uint64_t target_color_signature=0,target_depth_signature=0;
         uint64_t t_pipe = 0, t_geo = 0, t_desc = 0, t_cmd = 0, t_idx = 0, t_pbeg = 0, t_vbind = 0, t_state = 0, draws = 0, bytes_vtx = 0, bytes_idx = 0, bytes_cb = 0, predicated = 0, memo_tl = 0;
+        uint64_t local_reads = 0;  // draws that read an attachment in place
         // The previous draw's pipeline identity, by value: a draw recorded at its call is reused
         // for the next one, so no pointer to it may be kept.
         struct PipeIdent {
@@ -1623,6 +1642,7 @@ struct Renderer {
         st.bytes_vtx += r.bytes_vtx, st.bytes_idx += r.bytes_idx, st.bytes_cb += r.bytes_cb, st.predicated += r.predicated;
         st.memo_hits += r.memo_tl;
         batched_draws+=r.batched_draws;indirect_batches+=r.indirect_batches;
+        local_read_draws+=r.local_reads;
         native_geometry_bindings+=r.native_geometry_bindings;
         ring_worker_reserved+=r.chunk_reserved;ring_worker_payload+=r.chunk_payload;
     }
@@ -1809,10 +1829,20 @@ bool Renderer::init(const Options& o) {
             log("native renderer: failed to create the constant-buffer descriptor set layout");
             return false;
         }
-        const VkDescriptorSetLayout set_layouts[2] = {bindless_layout, cb_layout};
+        // set 2: the colour attachments a draw reads in place (local reads), bound with the draw
+        VkDescriptorSetLayoutBinding iab[gcn::kMaxLocalReadAttachments]{};
+        for (uint32_t b = 0; b < gcn::kMaxLocalReadAttachments; ++b)
+            iab[b] = {b, VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+        VkDescriptorSetLayoutCreateInfo ial{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        ial.bindingCount = gcn::kMaxLocalReadAttachments, ial.pBindings = iab;
+        if (vkCreateDescriptorSetLayout(ctx.device, &ial, nullptr, &ia_layout) != VK_SUCCESS) {
+            log("native renderer: failed to create the input-attachment descriptor set layout");
+            return false;
+        }
+        const VkDescriptorSetLayout set_layouts[3] = {bindless_layout, cb_layout, ia_layout};
         VkPushConstantRange pcr{stages, 0, gcn::kSlotWordsBytes};
         VkPipelineLayoutCreateInfo plci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        plci.setLayoutCount = 2;
+        plci.setLayoutCount = 3;
         plci.pSetLayouts = set_layouts;
         plci.pushConstantRangeCount = 1;
         plci.pPushConstantRanges = &pcr;
@@ -2475,7 +2505,8 @@ std::unique_ptr<Image> Renderer::make_image(VkFormat f, uint32_t w, uint32_t h, 
     // then produce garbage)
     const VkFormatFeatureFlags ff = format_props(f).optimalTilingFeatures;
     if (depth) ici.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
-    else if (!bc && (ff & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) ici.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    else if (!bc && (ff & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT))
+        ici.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;  // (local reads)
     {
         static std::mutex lm;
         static std::unordered_set<int> told;
@@ -4080,6 +4111,7 @@ Pipeline* Renderer::pipeline_resolve(const Draw& dr, Image* const* colors, Image
             if (dr.tex_mask[s] >> i & 1) {
                 dims[s][i] = gcn::TexDim(dk & 3);
                 kinds[s][i] = (dk >> 2) & 3;
+                if (kinds[s][i] == 3) dims[s][i] = gcn::TexDim::Tex2D, kinds[s][i] = uint8_t(3 + (dk & 3));  // (a local read)
             } else {
                 dims[s][i] = gcn::TexDim::Tex2D;
                 kinds[s][i] = 0;
@@ -4586,6 +4618,7 @@ void Renderer::end_pass() {
     if (Image* x = rc().pass_depth; x && std::find(rc().att_written.begin(), rc().att_written.end(), x) == rc().att_written.end())
         rc().att_written.push_back(x);
     rc().pass_ro.clear();
+    rc().pass_ro_depth.clear();
     if (rc().pass_meta >= 0) {
         Sub& tsb = subs[rc().cur];
         vkCmdWriteTimestamp2(rc().cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, tsb.passpool, uint32_t(2 * rc().pass_meta + 1));
@@ -4819,6 +4852,102 @@ bool Renderer::sampled_target(const uint32_t* t, uintptr_t rt, bool fill, Image*
     return true;
 }
 
+// Whether a pixel shader's reads of texture slot `slot` (which samples the colour attachment img) are reads of
+// its own pixel: the shader proves it (gcn::Result::own_pixel_mask) and its constants are 1/width and 1/height
+// (or 1.0) of the image as the draw binds them, and the slot's view is the image as it is (2D, level 0, float,
+// no swizzle), so that the attachment read in place gives exactly what the sample would.
+bool Renderer::own_pixel_slot(const Draw& dr, uint32_t slot, Image* img) {
+    gcn::TexDim dims[16];
+    uint8_t kinds[16] = {};
+    for (auto& d : dims) d = gcn::TexDim::Tex2D;
+    Shader* sh = nullptr;
+    if (dr.ps) {
+        std::lock_guard pl(pipe_m);  // (shader() is called with pipe_m held; it lets it go while translating)
+        sh = shader(dr, false, dims, kinds);
+    }
+    if (!sh || !sh->ok) return ++local_read_no[0], false;
+    if (!(sh->res.own_pixel_mask >> slot & 1)) return ++local_read_no[1], false;
+    const auto& op = sh->res.own_pixel[slot];
+    if (op.want) {
+        const Draw::Cb& c = dr.cb[1][op.cb & 15];
+        if (c.addr < 0x10000 || uint64_t(std::max(op.dword[0], op.dword[1])) * 4 + 4 > c.size) return ++local_read_no[2], false;
+        float k[2];
+        for (int i = 0; i < 2; ++i) std::memcpy(&k[i], reinterpret_cast<const void*>(c.addr + uint64_t(op.dword[i]) * 4), 4);
+        const double size[2] = {double(img->w), double(img->h)};
+        for (int i = 0; i < 2; ++i) {
+            // 1/size: the sample lands within 1/512 of a texel of its centre at the far edge (the weights the
+            // console's filtering resolves), so it reads exactly the texel
+            const bool ok = op.want == 2 ? k[i] == 1.0f : std::fabs(double(k[i]) * size[i] - 1.0) * size[i] < 1.0 / 512;
+            if (!ok) return ++local_read_no[2], false;
+        }
+    }
+    const auto ts = fmt::decode_tsharp(dr.tex[1][slot]);
+    if (ts.type != 9 || ts.base_level != 0 || ts.nfmt == 4 || ts.nfmt == 5 || img->is3d || img->layers > 1)
+        return ++local_read_no[3], false;
+    VkComponentSwizzle comp[4] = {swz(ts.dst_sel & 7), swz(ts.dst_sel >> 3 & 7), swz(ts.dst_sel >> 6 & 7), swz(ts.dst_sel >> 9 & 7)};
+    if (img->swap == 1)
+        for (auto& c : comp) c = c == VK_COMPONENT_SWIZZLE_R ? VK_COMPONENT_SWIZZLE_B : c == VK_COMPONENT_SWIZZLE_B ? VK_COMPONENT_SWIZZLE_R : c;
+    const VkComponentSwizzle id[4] = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_A};
+    for (int i = 0; i < 4; ++i)
+        if (comp[i] != id[i] && comp[i] != VK_COMPONENT_SWIZZLE_IDENTITY) return ++local_read_no[4], false;
+    return true;
+}
+
+// A run's samples of the colour attachment img, all local reads? (feedback_snapshots; the lock held)
+bool Renderer::local_read_run(const Draw* const* run, size_t n, Image* const* colors, Image* img) {
+    uint32_t j = 0;
+    while (j < gcn::kMaxLocalReadAttachments && colors[j] != img) ++j;
+    if (j == gcn::kMaxLocalReadAttachments || img->depth) return ++local_read_no[5], false;
+    std::vector<Recorder::LocalRead> reads;
+    for (size_t k = 0; k < n; ++k) {
+        const Draw& dr = *run[k];
+        for (int st2 = 0; st2 < 2; ++st2)
+            for (uint32_t msk = dr.active_tex_mask[st2] & ~dr.native_tex_ready[st2]; msk; msk &= msk - 1) {
+                const uint32_t slot = __builtin_ctz(msk);
+                if (dr.tex_res[st2][slot] != 0) continue;
+                Image *ri = nullptr, *sti = nullptr;
+                if (!sampled_target(dr.tex[st2][slot], dr.tex_target[st2][slot], true, ri, sti) || ri != img) continue;
+                if (st2 == 0 || sti || !own_pixel_slot(dr, slot, img)) return false;
+                reads.push_back({&dr, uint8_t(slot), uint8_t(j)});
+            }
+    }
+    if (reads.empty()) return false;
+    rc().local_reads.insert(rc().local_reads.end(), reads.begin(), reads.end());
+    ++local_read_runs;
+    return true;
+}
+
+// The open render pass instance's set 2: its colour attachments 0-3 as input attachments.
+VkDescriptorSet Renderer::input_attachment_set(Image* const* colors) {
+    if (rc().ia_set) return rc().ia_set;
+    Sub& sb = subs[rc().cur];
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    while (!set) {
+        if (sb.pool == sb.pools.size()) {
+            VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 64 * gcn::kMaxLocalReadAttachments};
+            VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+            pci.maxSets = 64, pci.poolSizeCount = 1, pci.pPoolSizes = &ps;
+            VkDescriptorPool pool = VK_NULL_HANDLE;
+            if (vkCreateDescriptorPool(ctx.device, &pci, nullptr, &pool) != VK_SUCCESS) return VK_NULL_HANDLE;
+            sb.pools.push_back(pool);
+        }
+        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        ai.descriptorPool = sb.pools[sb.pool], ai.descriptorSetCount = 1, ai.pSetLayouts = &ia_layout;
+        if (vkAllocateDescriptorSets(ctx.device, &ai, &set) != VK_SUCCESS) set = VK_NULL_HANDLE, ++sb.pool;
+    }
+    VkDescriptorImageInfo ii[gcn::kMaxLocalReadAttachments]{};
+    VkWriteDescriptorSet w[gcn::kMaxLocalReadAttachments]{};
+    uint32_t nw = 0;
+    for (uint32_t j = 0; j < gcn::kMaxLocalReadAttachments; ++j) {
+        if (!colors[j]) continue;
+        ii[nw] = {VK_NULL_HANDLE, attachment_view(colors[j]), VK_IMAGE_LAYOUT_GENERAL};
+        w[nw] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, j, 0, 1, VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, &ii[nw], nullptr, nullptr};
+        ++nw;
+    }
+    vkUpdateDescriptorSets(ctx.device, nw, w, 0, nullptr);
+    return rc().ia_set = set;
+}
+
 // unlocked: called without the renderer lock; returns false, having changed nothing, if a lookup
 // misses this thread's cache or the run needs a snapshot (the caller then takes the lock and calls
 // again). Otherwise only this list's pass state changes.
@@ -4884,14 +5013,32 @@ bool Renderer::feedback_snapshots(const Draw* const* run, size_t n, Image* const
     // race with the samples (the spec's "sampling from a read-only attachment"). The others - the run
     // writes what it samples, GCN's read of memory as it was - are copied (snapshots).
     std::vector<Image*> in_place;
+    // A depth target whose depth aspect the run samples while it writes only the stencil: Vulkan keeps
+    // the two aspects' attachments apart, so the depth aspect is read in place in an instance that
+    // writes no depth (its depth attachment stored with VK_ATTACHMENT_STORE_OP_NONE) while the stencil
+    // is written as usual. No copy.
+    Image* depth_in_place = nullptr;
     for (auto it = need.begin(); it != need.end();)
         if (!writes(it->img)) in_place.push_back(it->img), it = need.erase(it);
+        else if (it->img == depth && depth->stencil && it->asp == 1 && writes(depth) == 2)
+            depth_in_place = depth, it = need.erase(it);
         else ++it;
+    // A colour attachment the run writes, sampled only by pixel shaders that read their own pixel of it:
+    // read in place as an input attachment (a Vulkan 1.4 local read), no copy and no break in the pass.
+    rc().local_reads.clear();
+    for (auto it = need.begin(); it != need.end();) {
+        if (it->img != depth && !unlocked && local_read_run(run, n, colors, it->img)) it = need.erase(it);
+        else ++it;
+    }
     auto ro_now = [&](Image* img) { return std::find(rc().pass_ro.begin(), rc().pass_ro.end(), img) != rc().pass_ro.end(); };
+    auto ro_depth_now = [&](Image* img) {
+        return std::find(rc().pass_ro_depth.begin(), rc().pass_ro_depth.end(), img) != rc().pass_ro_depth.end();
+    };
     if (same_pass) {
         bool split = false;
         for (auto& [img, a] : rc().pass_live) split |= (writes(img) & a) != 0;
         for (Image* img : in_place) split |= !ro_now(img) || (find(rc().pass_written, img) != 0);
+        if (depth_in_place) split |= !ro_depth_now(depth_in_place) || (find(rc().pass_written, depth_in_place) & 1);
         for (const Need& x : need)
             if (!(writes(x.img) & x.asp) && (find(rc().pass_written, x.img) & x.asp)) {
                 const bool snapped = rc().snap_key == key &&
@@ -4909,6 +5056,12 @@ bool Renderer::feedback_snapshots(const Draw* const* run, size_t n, Image* const
         if (!rc().in_pass && std::find(rc().ro_next.begin(), rc().ro_next.end(), img) == rc().ro_next.end())
             rc().ro_next.push_back(img);
         ++sampled_in_place;
+    }
+    if (depth_in_place) {
+        put(rc().pass_live, depth_in_place, 1);  // (a later run of the instance that writes depth splits it)
+        if (!rc().in_pass && std::find(rc().ro_depth_next.begin(), rc().ro_depth_next.end(), depth_in_place) == rc().ro_depth_next.end())
+            rc().ro_depth_next.push_back(depth_in_place);
+        ++sampled_depth_in_place;
     }
     // A matching attachment set is not sufficient to reuse an old snapshot:
     // a new rendering instance can have newer writes to those same images.
@@ -5055,9 +5208,13 @@ void Renderer::begin_pass(Image* const* colors, Image* depth, bool secondaries) 
     // (attachments this instance's draws only sample: see feedback_snapshots; not for secondaries,
     // whose contents are recorded elsewhere)
     rc().pass_ro.clear();
-    if (!secondaries) rc().pass_ro.swap(rc().ro_next);
+    rc().pass_ro_depth.clear();
+    if (!secondaries) rc().pass_ro.swap(rc().ro_next), rc().pass_ro_depth.swap(rc().ro_depth_next);
     rc().ro_next.clear();
+    rc().ro_depth_next.clear();
     auto read_only = [&](Image* x) { return std::find(rc().pass_ro.begin(), rc().pass_ro.end(), x) != rc().pass_ro.end(); };
+    const bool depth_read_only = depth && (read_only(depth) ||
+        std::find(rc().pass_ro_depth.begin(), rc().pass_ro_depth.end(), depth) != rc().pass_ro_depth.end());
     VkRenderingAttachmentInfo ca[8]{};
     uint32_t n = 0, w = UINT32_MAX, h = UINT32_MAX;
     for (uint32_t i = 0; i < 8; ++i) {
@@ -5073,11 +5230,14 @@ void Renderer::begin_pass(Image* const* colors, Image* depth, bool secondaries) 
         rc().pass_color[i] = colors[i];
     }
     VkRenderingAttachmentInfo da{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    VkRenderingAttachmentInfo sa{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};  // (the same view: its stencil aspect)
     if (depth) {
         da.imageView = attachment_view(depth);
         da.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
         da.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-        da.storeOp = read_only(depth) ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE;
+        sa = da;
+        da.storeOp = depth_read_only ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE;
+        sa.storeOp = read_only(depth) ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE;
         w = std::min(w, depth->w), h = std::min(h, depth->h);
     }
     if (w == UINT32_MAX) w = h = 1;
@@ -5087,7 +5247,7 @@ void Renderer::begin_pass(Image* const* colors, Image* depth, bool secondaries) 
     ri.colorAttachmentCount = n;
     ri.pColorAttachments = ca;
     ri.pDepthAttachment = depth ? &da : nullptr;
-    ri.pStencilAttachment = depth && depth->stencil ? &da : nullptr;
+    ri.pStencilAttachment = depth && depth->stencil ? &sa : nullptr;
     if (secondaries) {
         // (contents only through vkCmdExecuteCommands; an occlusion query spans the pass from
         // outside, begun before it)
@@ -5110,6 +5270,7 @@ void Renderer::begin_pass(Image* const* colors, Image* depth, bool secondaries) 
     }
     vkCmdBeginRendering(rc().cmd, &ri);
     rc().in_pass = true;
+    rc().ia_set = VK_NULL_HANDLE;
     {  // (what this pass renders to is unreadable until an engine flush: flush_targets)
         auto& u = rc().unflushed;
         auto add = [&](Image* x) { if (x && !read_only(x) && std::find(u.begin(), u.end(), x) == u.end()) u.push_back(x); };
@@ -5418,6 +5579,17 @@ void Renderer::resolve_draw_resources(Draw* const* draws, size_t count, std::uni
                     continue;
                 }
                 const uintptr_t rt = dr.tex_target[s][slot];
+                if (rt && s == 1 && !rc().local_reads.empty()) {  // (the attachment, read in place: no view)
+                    const auto lr = std::find_if(rc().local_reads.begin(), rc().local_reads.end(),
+                                                 [&](const Recorder::LocalRead& x) { return x.dr == &dr && x.slot == slot; });
+                    if (lr != rc().local_reads.end()) {
+                        const uint8_t dk = uint8_t((lr->j & 3) | (3u << 2));
+                        dr.tex_view[s][slot] = 0;
+                        dr.tex_dk[s][slot] = dk;
+                        tsig |= uint64_t(dk & 0xF) << (slot * 4);
+                        continue;
+                    }
+                }
                 const uint64_t key = (hash_bytes(T, 32) ^ tres * 0xC2B2AE3D27D4EB4Full ^ uint64_t(rt) * 0xD6E8FEB86659FD93ull) ^
                                      (uint64_t(dim) + 1) * 0x9E3779B97F4A7C15ull;
                 TvEntry& e = tvc[key & 4095];
@@ -5889,6 +6061,27 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
     if (push_dirty)
         vkCmdPushConstants(cmd, pipe_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, gcn::kSlotWordsBytes, ds.slot_words);
     if (n_cb) vkCmdPushDescriptorSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, gcn::kConstBufferSet, n_cb, cb_write);
+    {  // a local read: the pass's colour attachments as input attachments, and the earlier draws' writes made
+       // visible to this draw's reads of its own pixel (a framebuffer-local dependency inside the pass)
+        bool local = false;
+        for (uint32_t m = dr.active_tex_mask[1]; m && !local; m &= m - 1) local = (dr.tex_dk[1][__builtin_ctz(m)] >> 2 & 3) == 3;
+        if (local) {
+            // (a list's own primary command buffer: Rec::parallel only says it records on the engine's
+            // thread, beside others; a pass whose contents are secondaries cannot hold the barrier)
+            if (r.secondary || rc().pass_secondary) return skip("a local read in a pass of secondary command buffers");
+            const VkDescriptorSet set = input_attachment_set(colors);
+            if (!set) return skip("no input-attachment descriptor set");
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, gcn::kInputAttachmentSet, 1, &set, 0, nullptr);
+            VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, nullptr, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                                VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT};
+            VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+            di.dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
+            di.memoryBarrierCount = 1, di.pMemoryBarriers = &mb;
+            vkCmdPipelineBarrier2(cmd, &di);
+            ++r.local_reads;
+        }
+    }
     stage_commit.committed=true;
     if (!ds.valid) ds.vmask = 0;
     // Only visit used bindings. Most meshes consume far fewer than 16
@@ -8452,14 +8645,24 @@ void print_stats() {
                 (" | contents compared: " + std::to_string(g->dyn_verify_hits) + " unchanged, " + std::to_string(g->dyn_verify_missed) +
                  " changed without an event, " + std::to_string(g->dyn_late) + " changed after the list ended").c_str());
         g->dyn_events = g->dyn_bumps = g->dyn_verify_hits = g->dyn_verify_missed = g->dyn_target_bumps = g->dyn_late = 0;
-        log("native renderer: feedback loops: %llu runs sample an attachment they do not write (read in place) | %llu target "
+        log("native renderer: local reads: %llu runs (%llu draws) read the colour attachment they write at their own pixel, in place | "
+            "not: %llu shader not compiled, %llu not provably at the own pixel, %llu constants not 1/size, %llu view not the image, "
+            "%llu swizzled, %llu not colour attachment 0-3",
+            (unsigned long long)g->local_read_runs, (unsigned long long)g->local_read_draws, (unsigned long long)g->local_read_no[0],
+            (unsigned long long)g->local_read_no[1], (unsigned long long)g->local_read_no[2], (unsigned long long)g->local_read_no[3],
+            (unsigned long long)g->local_read_no[4], (unsigned long long)g->local_read_no[5]);
+        g->local_read_runs = g->local_read_draws = 0;
+        std::fill(std::begin(g->local_read_no), std::end(g->local_read_no), 0);
+        log("native renderer: feedback loops: %llu runs sample an attachment they do not write (read in place), %llu a depth aspect while they "
+            "write the stencil (read in place) | %llu target "
             "snapshots copied (%llu of an aspect the run also writes, %llu of a depth aspect while the run writes the other, %llu "
             "other), "
             "%llu reused | texture copies made stale by copy commands %llu, by CPU writes %llu",
-            (unsigned long long)g->sampled_in_place, (unsigned long long)g->snap_copies, (unsigned long long)g->snap_written,
+            (unsigned long long)g->sampled_in_place, (unsigned long long)g->sampled_depth_in_place,
+            (unsigned long long)g->snap_copies, (unsigned long long)g->snap_written,
             (unsigned long long)g->snap_ro_depth, (unsigned long long)g->snap_ro_color, (unsigned long long)g->snap_reused,
             (unsigned long long)g->dma_stale, (unsigned long long)g->cpu_stale);
-        g->snap_written = g->snap_ro_depth = g->snap_ro_color = g->sampled_in_place = 0;
+        g->snap_written = g->snap_ro_depth = g->snap_ro_color = g->sampled_in_place = g->sampled_depth_in_place = 0;
         log("native renderer: engine sync points %llu: %llu ordered by their pass's end, %llu with no GPU work since the "
             "last barrier (no barrier recorded)",
             (unsigned long long)g->syncs.exchange(0), (unsigned long long)g->syncs_at_pass_end.exchange(0),

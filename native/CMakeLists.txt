@@ -179,6 +179,10 @@ add_executable(shader-cache-test tests/shader_cache_test.cpp gfx/recompile.cpp g
 target_include_directories(shader-cache-test PRIVATE gfx)
 add_test(NAME shader-cache COMMAND shader-cache-test)
 
+add_executable(own-pixel-test tests/own_pixel_test.cpp gfx/recompile.cpp gfx/spirv.cpp gfx/gcn_decode.cpp)
+target_include_directories(own-pixel-test PRIVATE gfx)
+add_test(NAME own-pixel COMMAND own-pixel-test)
+
 add_executable(native-ranges-test tests/native_ranges_test.cpp)
 target_include_directories(native-ranges-test PRIVATE src)
 add_test(NAME native-ranges COMMAND native-ranges-test)

@@ -253,6 +253,36 @@ found in the code. Neither shows on lavapipe, which renders draws in order throu
     until something writes the attachment.
   - Patrol: about 13 copies per frame, mostly tiny (1x1, 16x12, 32x32); one 640x360 color
     target and a few depth copies. Orbit: one depth copy per frame.
+  - Later (P0036 and after) most of those copies went: an attachment a run only samples is read
+    in place (stored with `VK_ATTACHMENT_STORE_OP_NONE`), and since then two more cases are read
+    in place, as a PC game does:
+    - **Depth sampled while the stencil is written.** Vulkan keeps the two aspects' attachments
+      apart (`pDepthAttachment` / `pStencilAttachment`, one view), so the instance stores the
+      depth aspect with `STORE_OP_NONE` and the stencil as usual, and the draws sample the depth
+      aspect in place. A later run that writes depth splits the pass, as for any attachment read
+      in place. Earth patrol: about 330 such runs per stats interval in the world, none copied.
+    - **Local reads.** Decals (five pixel shaders) sample the G-buffer target they write, at the
+      fragment's own pixel: `uv = position * (1/width, 1/height)` from a constant buffer. That is
+      a Vulkan 1.4 local read (`dynamicRenderingLocalRead`, required by 1.4 and now by the
+      renderer): the slot becomes an input attachment (set 2, `InputAttachmentIndex` = the colour
+      attachment), read with `subpassLoad`, and a framebuffer-local barrier (`BY_REGION`, colour
+      attachment writes to input-attachment reads) inside the pass makes the earlier draws'
+      writes visible. No copy and no break in the pass.
+      - The recompiler proves the own-pixel read (`gcn::Result::own_pixel_mask`): the
+        coordinate registers' last writes before the read, with no branch landing between, no
+        loop around the read and no EXEC change, are the position input times a constant loaded
+        from a constant buffer (sampled), or the position input converted to integers (loads).
+        native/tests/own_pixel_test.cpp checks it on hand-encoded programs, including the cases it
+        must refuse.
+      - At the draw the renderer checks the constants against the image: 1/width and 1/height
+        within 1/512 of a texel at the far edge (the sample then lands on the texel's centre),
+        and that the slot's view is the image unchanged (2D, level 0, float, no swizzle). Only
+        then is the slot a local read (`local_read_run`, `own_pixel_slot`).
+      - Colour targets carry `VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT`.
+      Earth patrol: 450-480 such draws per stats interval in the world; copies 150 -> 60.
+    - A copy remains only for a run whose shader is not proven to read its own pixel (about 30
+      runs per interval, one decal shader) - where a PC engine would also copy, unless the proof
+      can be extended to it.
 - **Copy-queue writes into textures.** The engine streams mips and glyphs with DMA_DATA
   before the draws that use them. The renderer prepared a list's textures (`pre_pass`) before
   executing its copies, so draws saw the old contents. On the engine-resource path a copy into

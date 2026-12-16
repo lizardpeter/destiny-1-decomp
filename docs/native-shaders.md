@@ -212,6 +212,14 @@ A recompiled shader declares exactly what it reads:
   (128 bytes: 16 words per stage), set with the draw. Still to do: the bindless arrays go, and a draw's
   textures become descriptors of their own, from the engine's texture setters.
 - **Vertex attributes:** from the fetch shader, as Vulkan vertex input (as before).
+- **Attachments read at the own pixel (local reads):** a texture slot every read of which is at the
+  fragment's own pixel (`Result::own_pixel_mask`, proven from the coordinate registers' last writes:
+  the position input times two constants from a constant buffer, or the position input converted to
+  integers, with no branch landing between, no loop around the read and no EXEC change) can be
+  translated as an input attachment instead (`tex_kind` 3 + j: set 2, binding j, `InputAttachmentIndex`
+  j, read with `OpImageRead` of a subpass image). The renderer chooses it for a slot that samples the
+  colour attachment j the draw writes, after checking the constants (docs/native-renderer-design.md).
+  The proof is in the shader cache with the rest of the result (format 2).
 
 The per-draw table in the ring (an offset in the push constants, then a dependent load per constant and
 per texture) is gone, and so is the shaders' storage-buffer view of the ring and of constant memory.
