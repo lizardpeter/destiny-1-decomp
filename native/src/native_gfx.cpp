@@ -267,14 +267,7 @@ void prefetch(uint32_t type, uint64_t o, uint32_t handle) {
     if (!o || !ng::active()) return;
     const uint64_t res = get(o);
     if (!res) return;
-    // 0x7D4B90 (type 8) binds a texture with an 8-byte tag header,
-    // not a shader. Its descriptor layout is different from types 1-3.
-    // Do not parse it as shader bytecode or feed it to the type-1 mip path.
-    if (type == 8) return;
-    if (type == 9 || type == 12 || type == 13) {
-        ng::prefetch_shader(reinterpret_cast<const uint8_t*>(o), type == 9, res, o);
-        return;
-    }
+    if (type == 8 || type == 9 || type == 12 || type == 13) return;  // (shaders: taken at their bind, ng::engine_shader_bound)
     if(type==4||type==6) {
         const auto b=type==4?ng::binding::vertex_source(reinterpret_cast<const void*>(o)):
                              ng::binding::index_source(reinterpret_cast<const void*>(o));
@@ -998,6 +991,7 @@ D1_SYSV void h_pool_free(uint32_t value) {
         auto gate=ng::texture_leases().retire();
         ng::engine_textures_released(pool);  // (the pool's textures and buffers end)
         ng::engine_buffers_released(pool);
+        ng::engine_shaders_pool_released(pool);
         if(retiring)registry->end_pool_retire(pool);
     }
 }
@@ -1017,6 +1011,16 @@ bool resource_bind(uint32_t type,uint32_t handle,uint64_t addr,bool repoint,bool
         using namespace ng::binding;
         if(!supported(type,repoint))return false;
         if(type==16)return true;
+        if(type==8||type==9){
+            // An engine shader (8: pixel, 0x7D4B90; 9: vertex, 0x7D48C0) is a native shader: no program
+            // address is written into its header; the native shader takes the program from this memory now
+            // (re-point: the same bytes moved, unless the object carries none yet).
+            const uint64_t obj=handle==UINT32_MAX?0:nr::resolve_handle_safe(handle);
+            if(!obj||!addr)return false;
+            if(!repoint||!ng::engine_shader_carried(reinterpret_cast<const void*>(obj),type==9))
+                ng::engine_shader_bound(reinterpret_cast<void*>(obj),handle,addr,type==9);
+            return true;
+        }
         if(type>=1&&type<=3){
             // An engine texture is a native texture: no T# base is written; the memory the engine
             // loaded the asset into is handed to the native texture (re-point: the same bytes moved).
@@ -1607,36 +1611,6 @@ D1_SYSV void h_flags(uint32_t flags,uint32_t* a,uint32_t* b) {
     const uint32_t value=1^((flags>>1)&1);
     *a=value;*b=value;
 }
-using TechFn = D1_SYSV uint64_t (*)(uint64_t, uint64_t);
-using TechVoidFn = D1_SYSV void (*)(uint64_t, uint64_t);
-TechFn o_tech_a, o_tech_b;
-TechVoidFn o_tech_c;
-void note_tfx_technique(uint64_t tech) {
-    if (tech < 0x10000 || !ng::active()) return;
-    static thread_local uint64_t last_tech = 0;
-    if (tech == last_tech) return;
-    last_tech = tech;
-    const uint32_t vs_h = field<uint32_t>(tech, 0x28);
-    const uint32_t ps_h = field<uint32_t>(tech, 0x2A8);
-    const uint64_t vs_o = vs_h != 0xFFFFFFFFu ? nr::resolve_handle_safe(vs_h) : 0;
-    const uint64_t ps_o = ps_h != 0xFFFFFFFFu ? nr::resolve_handle_safe(ps_h) : 0;
-    if (vs_o >= 0x10000 || ps_o >= 0x10000) {
-        ng::prefetch_shader_pair(vs_o >= 0x10000 ? reinterpret_cast<const uint8_t*>(vs_o) : nullptr,
-                                 ps_o >= 0x10000 ? reinterpret_cast<const uint8_t*>(ps_o) : nullptr);
-    }
-}
-D1_SYSV uint64_t h_tech_a(uint64_t ctx, uint64_t tech) {
-    note_tfx_technique(tech);
-    return o_tech_a(ctx, tech);
-}
-D1_SYSV uint64_t h_tech_b(uint64_t ctx, uint64_t tech) {
-    note_tfx_technique(tech);
-    return o_tech_b(ctx, tech);
-}
-D1_SYSV void h_tech_c(uint64_t ctx, uint64_t tech) {
-    note_tfx_technique(tech);
-    o_tech_c(ctx, tech);
-}
 std::atomic<uint64_t> g_built{0}, g_rebuilt{0};  // textures built by texture_build; of them bound already, prepared again (P0047)
 
 using RegFn = D1_SYSV void (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
@@ -1694,9 +1668,6 @@ bool install() {
         ok &= replace_eboot_function(0x7DB340,reinterpret_cast<const void*>(&h_blit_issue));
         ok &= replace_eboot_function(0x7DB4B0,reinterpret_cast<const void*>(&h_blit_batch_end));
     }
-    ok &= hook(0x82B490, &h_tech_a, o_tech_a, "tfx_technique_apply_a");
-    ok &= hook(0x82B5C0, &h_tech_b, o_tech_b, "tfx_technique_apply_b");
-    ok &= hook(0x82B730, &h_tech_c, o_tech_c, "tfx_technique_apply_c");
     log("nd: engine resource events %s", ok ? "hooked" : "NOT HOOKED");
     if (!ok) nr::resreg::g_on = false;
     return ok;
@@ -2468,6 +2439,9 @@ void native_draw_fullscreen(uint64_t device, uint64_t caller) {
 }
 void native_index_buffer_created(uint32_t handle) { nr::resreg::event(6, handle, true); }
 void native_vertex_buffer_created(uint32_t handle) { nr::resreg::event(4, handle, true); }
+void native_shader_built(void* obj, bool vs, const void* code, uint32_t code_bytes, const void* fetch, uint32_t fetch_bytes) {
+    ng::engine_shader_built(obj, vs, code, code_bytes, fetch, fetch_bytes);
+}
 void native_texture_built(uint32_t handle, const uint8_t* blocks, uint32_t first_level, uint32_t levels) {
     const uint64_t o = nr::resreg::object_of(1, handle);
     if (!o) return;

@@ -62,6 +62,8 @@ void* native_vertex_buffer_memory(const void* vb, uint64_t bytes);
 // The engine wrote an engine texture's memory (texture_build): its native image is prepared again from it.
 // The engine's texture builder composed mips first_level.. of texture (a tag handle) in linear 4x4 blocks,
 // mip after mip, each ng::engine_texture_build_mip_bytes long: the native texture takes them as they are.
+// The engine built a shader from a binary embedded in the executable: its native shader (ng::engine_shader_built).
+void native_shader_built(void* obj, bool vs, const void* code, uint32_t code_bytes, const void* fetch, uint32_t fetch_bytes);
 void native_texture_built(uint32_t handle, const uint8_t* blocks, uint32_t first_level, uint32_t levels);
 // The size of the texture a build composes (its native texture's: made now if it has none); false: none.
 bool native_texture_build_size(uint32_t handle, uint32_t* width, uint32_t* height);

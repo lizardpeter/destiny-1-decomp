@@ -158,6 +158,8 @@ bool fixed_semantics(const GnmShader& g) {
     return true;
 }
 
+#include "engine_shaders.inc"
+
 // ---------------------------------------------------------------------------- formats
 VkFormat vertex_format(uint32_t d, uint32_t n) {
     struct F { VkFormat un, sn, us, ss, ui, si, fl; };
@@ -3478,7 +3480,7 @@ uint64_t Renderer::shader_code_hash(const uint8_t* obj, bool vs, uint64_t res) {
         if (res) hash_to_obj[mix(it->second, vs)] = {obj, res};
         return it->second;
     }
-    const GnmShader g = parse_shader(obj, vs);
+    const GnmShader& g = engine_shader_desc(obj, vs);
     if (!g.code || !g.code_size) return 0;
     uint64_t h = mix(hash_bytes(g.code, g.code_size), g.fetch && g.fetch_size ? hash_bytes(g.fetch, g.fetch_size) : 0);
     h = mix(h, uint64_t(g.user_sgprs) | (uint64_t(g.ps_input_addr) << 32));
@@ -3525,16 +3527,14 @@ void Renderer::warm_shader_specs(const uint8_t* obj, bool vs, uint64_t res) {
     std::vector<size_t> candidates;
     {
         std::lock_guard lk(pipe_m);
-        if (!opt.res_current || opt.res_current(uint64_t(obj)) != res) return;
+        if (engine_shader_key(obj, vs) != res) return;
         const uint64_t ch = shader_code_hash(obj, vs, res);
         if (!ch) return;
         auto it = warm_specs_by_shader.find(mix(ch, vs));
         if (it == warm_specs_by_shader.end()) return;
         candidates = it->second;
     }
-    auto live = [&](const ShaderRef& ref) {
-        return ref.obj && ref.res && opt.res_current && opt.res_current(uint64_t(ref.obj)) == ref.res;
-    };
+    auto live = [&](const ShaderRef& ref, bool v) { return ref.obj && ref.res && engine_shader_key(ref.obj, v) == ref.res; };
     for (size_t i : candidates) {
         // Do not monopolize the pipeline lock across an entire material's
         // warmup batch. Foreground misses can acquire it between builds.
@@ -3543,12 +3543,12 @@ void Renderer::warm_shader_specs(const uint8_t* obj, bool vs, uint64_t res) {
         if (spec_warmed[i]) continue;
         const DiskPipeSpec sp = pipe_specs[i];
         auto vit = hash_to_obj.find(mix(sp.vs_hash, true));
-        if (vit == hash_to_obj.end() || !live(vit->second)) continue;
+        if (vit == hash_to_obj.end() || !live(vit->second, true)) continue;
         const ShaderRef vref = vit->second;
         ShaderRef pref{};
         if (sp.ps_hash) {
             auto pit = hash_to_obj.find(mix(sp.ps_hash, false));
-            if (pit == hash_to_obj.end() || !live(pit->second)) continue;
+            if (pit == hash_to_obj.end() || !live(pit->second, false)) continue;
             pref = pit->second;
         }
         spec_warmed[i] = 1;
@@ -3735,8 +3735,8 @@ Shader* Renderer::shader(const Draw& dr, bool vs, const gcn::TexDim* dims, const
     if (scaled_in) key = mix(key, scaled_in);
     // parameter locations: fixed by semantic (no dependence on the other stage), or, for a shader outside the
     // game's semantics, the pixel shader follows its vertex shader's export indices
-    const GnmShader g = parse_shader(obj, vs);
-    const bool fixed = fixed_semantics(g) && (vs || !dr.vs || fixed_semantics(parse_shader(dr.vs, true)));
+    const GnmShader& g = engine_shader_desc(obj, vs);
+    const bool fixed = fixed_semantics(g) && (vs || !dr.vs || fixed_semantics(engine_shader_desc(dr.vs, true)));
     key = mix(key, fixed ? 0x5E3Aull : (vs ? 0 : link_id));
     auto it = shaders.find(key);
     if (it != shaders.end()) {
@@ -3765,7 +3765,7 @@ Shader* Renderer::shader(const Draw& dr, bool vs, const gcn::TexDim* dims, const
         std::memset(d.input_location, 0xFF, sizeof d.input_location);
         for (size_t i = 0; i < g.semantics.size() && i < 32; ++i) d.input_location[i] = uint8_t((g.semantics[i] & 0xFF) - kSemanticBase);
     } else if (!vs) {
-        const GnmShader v = parse_shader(dr.vs, true);
+        const GnmShader& v = engine_shader_desc(dr.vs, true);
         d.remap_inputs = true;
         std::memset(d.input_location, 0xFF, sizeof d.input_location);
         for (size_t i = 0; i < g.semantics.size() && i < 32; ++i)
@@ -4310,6 +4310,8 @@ void Renderer::precompile_shader(const uint8_t* obj, bool vs) {
         Draw d{};
         d.kind = Draw::Indexed;
         (vs ? d.vs : d.ps) = obj;  // (a pixel shader with no vertex shader: parameters by semantic)
+        t_ahead_obj = obj, t_ahead_desc = parse_shader(obj, vs);  // (the scanner's copy, read from the package file)
+        struct Done { ~Done() { t_ahead_obj = nullptr; } } done;
         gcn::TexDim dims[16];
         uint8_t kinds[16] = {};
         for (auto& x : dims) x = gcn::TexDim::Tex2D;
@@ -6242,8 +6244,8 @@ void Renderer::pre_pass(Draw* const* draws, size_t count, std::unique_lock<std::
         d->native_geo_mask=d->geo_captured;
         if(!d->material_ready){
             const uint64_t t_ident=now_ns();
-            d->shader_res[0]=d->vs&&opt.res_current?opt.res_current(uint64_t(d->vs)):0;
-            d->shader_res[1]=d->ps&&opt.res_current?opt.res_current(uint64_t(d->ps)):0;
+            d->shader_res[0]=engine_shader_key(d->vs,true);
+            d->shader_res[1]=engine_shader_key(d->ps,false);
             const uint64_t t_mask=now_ns();
             d->active_tex_mask[0]=d->tex_mask[0]&shader_slots(shader_tex_mask64(d->vs,true,d->shader_res[0]));
             d->active_tex_mask[1]=d->tex_mask[1]&shader_slots(shader_tex_mask64(d->ps,false,d->shader_res[1]));
@@ -6361,7 +6363,7 @@ void Renderer::start_loader() {
                 j=std::move(load_q.front());load_q.pop_front();
             }
             const uint64_t t0 = now_ns();
-            if (opt.res_current(j.obj) != j.res) ++ld_stale;
+            if (engine_shader_key(reinterpret_cast<const uint8_t*>(j.obj), j.kind == 2) != j.res) ++ld_stale;
             else load_shader(j);
             ld_ns += now_ns() - t0;
             {
@@ -6417,8 +6419,8 @@ void Renderer::start_loader() {
 void Renderer::resolve_material(Draw* d, unsigned parts) {
     if (d->kind != Draw::Indexed && d->kind != Draw::Auto) return;
     if (parts & kMaterialTextures) {
-        d->shader_res[0] = d->vs && opt.res_current ? opt.res_current(uint64_t(d->vs)) : 0;
-        d->shader_res[1] = d->ps && opt.res_current ? opt.res_current(uint64_t(d->ps)) : 0;
+        d->shader_res[0] = engine_shader_key(d->vs, true);
+        d->shader_res[1] = engine_shader_key(d->ps, false);
         d->active_tex_mask[0] = d->tex_mask[0] & shader_slots(shader_tex_mask64(d->vs, true, d->shader_res[0]));
         d->active_tex_mask[1] = d->tex_mask[1] & shader_slots(shader_tex_mask64(d->ps, false, d->shader_res[1]));
         d->native_tex_ready[0] = d->native_tex_ready[1] = 0;
@@ -6609,10 +6611,10 @@ void Renderer::load_shader(const LoadJob& j) {
     if (j.base < 0x10000) return;
     const bool vs = j.kind == 2;
     const uint8_t* obj = reinterpret_cast<const uint8_t*>(j.base);
-    if (!j.res || !opt.res_current || opt.res_current(j.obj) != j.res) { ++ld_stale; return; }
+    if (!j.res || engine_shader_key(obj, vs) != j.res) { ++ld_stale; return; }
     if (vs) {
         std::lock_guard lk(pipe_m);
-        if (opt.res_current(j.obj) != j.res) { ++ld_stale; return; }
+        if (engine_shader_key(obj, vs) != j.res) { ++ld_stale; return; }
         gcn::TexDim dims[16];
         uint8_t kinds[16] = {};
         for (int i = 0; i < 16; ++i) dims[i] = gcn::TexDim::Tex2D;
@@ -7885,17 +7887,21 @@ uint64_t material_generation() {
              : 0;
 }
 
-void prefetch_shader_pair(const uint8_t* vs_obj, const uint8_t* ps_obj) {
-    if (!g) return;
-    if (vs_obj) {
-        const uint64_t res = g->opt.res_current ? g->opt.res_current(uint64_t(vs_obj)) : 0;
-        if (res) g->prefetch({2, {}, uint64_t(vs_obj), 0, res, uint64_t(vs_obj)});
-    }
-    if (ps_obj) {
-        const uint64_t res = g->opt.res_current ? g->opt.res_current(uint64_t(ps_obj)) : 0;
-        if (res) g->prefetch({3, {}, uint64_t(ps_obj), 0, res, uint64_t(ps_obj)});
-    }
+void engine_shader_bound(void* obj, uint32_t handle, uint64_t address, bool vs) {
+    engine_shader_bind(static_cast<uint8_t*>(obj), handle, address, vs);
+    const auto* o = static_cast<const uint8_t*>(obj);
+    if (const uint64_t key = engine_shader_key(o, vs); key && g)
+        g->prefetch({uint8_t(vs ? 2 : 3), {}, uint64_t(o), 0, key, uint64_t(o)});
 }
+void engine_shaders_pool_released(uint32_t pool) { engine_shaders_released(pool); }
+void engine_shader_built(void* obj, bool vs, const void* code, uint32_t code_bytes, const void* fetch, uint32_t fetch_bytes) {
+    engine_shader_register(static_cast<uint8_t*>(obj), UINT32_MAX, vs, static_cast<const uint8_t*>(code), code_bytes,
+                           static_cast<const uint8_t*>(fetch), fetch_bytes);
+    const auto* o = static_cast<const uint8_t*>(obj);
+    if (const uint64_t key = engine_shader_key(o, vs); key && g)
+        g->prefetch({uint8_t(vs ? 2 : 3), {}, uint64_t(o), 0, key, uint64_t(o)});
+}
+bool engine_shader_carried(const void* obj, bool vs) { return engine_shader(static_cast<const uint8_t*>(obj), vs) != nullptr; }
 void native_buffer_event(uint32_t handle, uint64_t obj, uint64_t res, uint64_t base, uint64_t size, bool index) {
     if (g) g->native_buffer_event(handle, obj, res, base, size, index);
 }
@@ -7903,10 +7909,6 @@ void engine_buffers_released(uint32_t pool) {
     if (g) g->engine_buffers_released(pool);
 }
 void* dynamic_buffer_memory(uint64_t obj, uint64_t bytes) { return g ? g->dynamic_buffer_memory(obj, bytes) : nullptr; }
-void prefetch_shader(const uint8_t* shader, bool vs, uint64_t res, uint64_t obj) {
-    if (!g || !res || !shader) return;
-    g->prefetch({uint8_t(vs ? 2 : 3), {}, uint64_t(shader), 0, res, obj});
-}
 void display_buffers(int start, const uint64_t* bases, int n) { if (g) g->display_buffers(start, bases, n); }
 void target_record_filled(const uint32_t* rec) {
     if (!g) return;

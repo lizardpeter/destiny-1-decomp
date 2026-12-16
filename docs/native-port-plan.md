@@ -62,14 +62,15 @@ Progress:
   reading of engine memory at the draw). Not yet native: engine-written vertex buffers are found by
   the address of the memory the renderer gave them, and the registry still tracks buffer objects for
   their sweep; shaders are still found through the registry.
-- Step 1, shaders: not done. Measured (2026-12-16): vertex shaders (type 9) are bound through the
-  resource bind callback, but pixel shaders (types 12/13) never are, in the menus or the world: their
-  program address reaches the header some other way (most likely the package loader's pointer
-  relocation of the tag data, `ng::pool::set_datum`), and some pixel shader objects draws use live in
-  host heap memory. Making shaders native therefore starts at whatever creates the pixel shader
-  object and sets its program address: find it (the relocation path, or the code that builds those
-  objects), take the description and program there, once, and have the object carry the native
-  shader's id. Taking them at the bind callback alone would leave every pixel shader translated.
+- Step 1, shaders: done. Pixel shaders are resource type 8 (0x7D4B90; it was taken for a texture kind
+  before) and vertex shaders type 9 (0x7D48C0). At their bind the native shader takes the description
+  and program once and the object carries its id; the engine's built-in shaders (007e4fd0, 007e5120,
+  007e5220 and gfx_device_init's inlined pixel shaders) are built with no GPU memory, their programs
+  taken from the executable's embedded binaries and the vertex fetch programs from the reconstructed
+  fetch shader generator; the ahead-of-time scanner's package copies are described from the scanner's
+  own buffer. Draws and translation read native shaders by id: no object header or engine memory is
+  read after creation, and no registry identity is used for shaders. Not yet: an id's earlier
+  description is kept allocated when the id is reused (a pool release); that memory is not reclaimed.
 
 ## Next steps (start here)
 

@@ -240,13 +240,19 @@ uint64_t material_generation();
 void native_buffer_event(uint32_t handle, uint64_t obj, uint64_t res, uint64_t base, uint64_t size, bool index);
 // a package's pool was released: its buffers end
 void engine_buffers_released(uint32_t pool);
+// The engine bound a shader resource (type 9 vertex shader, type 8 pixel shader) to the memory its program
+// was loaded into: the native shader takes its description and program once, and the object carries its id.
+void engine_shader_bound(void* obj, uint32_t handle, uint64_t address, bool vs);
+void engine_shaders_pool_released(uint32_t pool);
+bool engine_shader_carried(const void* obj, bool vs);  // (the object carries a native shader)
+// The engine built a shader from a binary embedded in the executable (its header in obj; the program and a
+// vertex shader's fetch program where the engine has them): the native shader takes them, the object its id.
+void engine_shader_built(void* obj, bool vs, const void* code, uint32_t code_bytes, const void* fetch, uint32_t fetch_bytes);
 // Memory for an engine-written vertex buffer (vertex_buffer_lock's kind), mapped for good and read by the GPU in
 // place: new at the buffer's creation and at each lock, the previous allocation retiring once the GPU is done.
 // nullptr when none is left (a logged blocker) or there is no renderer.
 void* dynamic_buffer_memory(uint64_t obj, uint64_t bytes);
 // Exact native geometry source ownership, called under the resource capture gate.
-void prefetch_shader(const uint8_t* obj, bool is_vs, uint64_t res = 0, uint64_t tag = 0);
-void prefetch_shader_pair(const uint8_t* vs_obj, const uint8_t* ps_obj);
 // Ahead of time: translate a shader the caller read from the packages (an engine object in the caller's memory,
 // valid for the call) and compile its pipeline library. Thread-safe.
 void precompile_shader(const uint8_t* obj, bool vs);

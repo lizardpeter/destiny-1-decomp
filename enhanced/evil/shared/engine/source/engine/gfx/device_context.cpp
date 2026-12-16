@@ -14,6 +14,7 @@
 
 #include "device_lists.h"
 #include "native_fixed_state.h"
+#include "engine/gfx/builtin_shaders.h"
 #include "native_submission.h"
 
 namespace d1::engine::gfx {
@@ -877,25 +878,8 @@ template <class T>
 void put(void* base, uint32_t off, T v) { std::memcpy(static_cast<uint8_t*>(base) + off, &v, sizeof v); }
 template <class T>
 T get(const void* base, uint32_t off) { T v; std::memcpy(&v, static_cast<const uint8_t*>(base) + off, sizeof v); return v; }
-// A built-in shader (00f8e910 parses the embedded blob): its header and code copied into memory of their own
-// (000b49b0 / 000b4a60), the header pointing at the code. None when either allocation fails.
-void* load_builtin_shader(uint64_t blob) {
-    struct Parsed { const uint32_t* header; const void* code; uint32_t code_bytes; } p;
-    game_function<D1_GAME_ABI void(Parsed*, const void*)>(0x00f8e910)(&p, &image_global<uint8_t>(blob));
-    const uint32_t header_bytes = (uint32_t(reinterpret_cast<const uint8_t*>(p.header)[0x38]) * 2 + (p.header[0] >> 24) * 4 + 0x3F) & ~3u;
-    auto* header = game_function<D1_GAME_ABI uint8_t*(uint64_t, uint32_t)>(0x000b49b0)(header_bytes, 0xE);
-    if (header == nullptr) return nullptr;
-    const uint32_t code_bytes = p.code_bytes;
-    auto* code = game_function<D1_GAME_ABI uint8_t*(uint64_t, uint32_t)>(0x000b4a60)(code_bytes, 0xE);
-    if (code == nullptr) return nullptr;
-    std::memset(header, 0, header_bytes);
-    std::memcpy(header, p.header, header_bytes);
-    std::memset(code, 0, code_bytes);
-    std::memcpy(code, p.code, p.code_bytes);
-    put<uint32_t>(header, 8, uint32_t(uint64_t(code) >> 8));
-    put<uint32_t>(header, 0xC, uint32_t(uint64_t(code) >> 40));
-    return header;
-}
+// A built-in pixel shader (the faithful function inlines 007e5120's body): a native shader (P0051).
+void* load_builtin_shader(uint64_t blob) { return builtin_pixel_shader_enhanced(&image_global<uint8_t>(blob)); }
 }  // namespace
 
 D1_GAME_ABI bool gfx_device_init_enhanced(GfxDevice* device, GfxGlobals* globals) {

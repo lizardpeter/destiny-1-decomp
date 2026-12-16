@@ -142,7 +142,7 @@ scratch memory. The registry now stores the handle with each entry and rejects t
   - Type **4** -> `0x7D4C30` / `0x7D4720`: Vertex Buffer (`+0x0` u32 size, `+0x4` u32 stride, `+0x28` u64 base, `+0x30` u32 vertex count).
   - Type **6** -> `0x7D4CB0` / `0x7D47B0`: Index Buffer (`+0x8` u64 size, `+0x30` u64 base, `+0x38` u32 is_32bit, `+0x3C` u32 index count).
   - Type **7** -> `0x7D4DA0`: Generic `Gnm::Buffer` (`V#` at tag address).
-  - Type **8** -> `0x7D4B90`: Texture with 8-byte header (`Gnm::Texture` 32-byte `T#` at `tag + 0x08`, NOT a pixel shader).
+  - Type **8** -> `0x7D4B90`: pixel shader (the program address at `+0x08`/`+0x0c` of its Gnm header; measured 2026-12-16: about as many binds as vertex shaders, and the draws' pixel shader objects are these). An earlier note here took it for a texture kind.
   - Type **9** -> `0x7D48C0`: Vertex Shader (`VsWrapper` at tag address, `Gnm::VsShader` at `+0x14`, fetch shader at `+0x08`).
   - Type **10** -> `0x7D4AB0`: Geometry Shader; Types **11 & 14** -> `0x7D4970`: LS/ES Shader.
   - Types **12 & 13** -> `0x7D49F0`: Pixel Shader (`Gnm::PsShader` at tag `+0x00`, `spiShaderPgmLoPs/HiPs` at `+0x08/+0x0C`).
@@ -153,7 +153,7 @@ scratch memory. The registry now stores the handle with each entry and rejects t
 - **Multi-submesh vertex declaration switch (`0x845DE0` -> `0x7DEB70`)**:
   - In `0x845DE0`, when consecutive submeshes of the same mesh (`uVar24 == local_874`) use different vertex declarations (`uVar8 != local_894`), the engine calls `0x7DEB70` (`set_vertex_decl`), which resets `dev + 0x1D78[0..31] = 0xFFFFFFFF` (the device redundant-bind cache) without unbinding CUE stream 0/1 (`0xF8B600`), and skips re-calling `0x7DEC20` (`set_vertex_buffer`) for stream 0/1. `DevState::vb_handle[32]` preserves the bound stream handles across `0x7DEB70` so submeshes 1+ are not dropped as `"null vertex buffer"`.
 - **TFX technique state application (`0x82B3F0..0x82B830`)**:
-  - TFX techniques store 4 render-state indices at `technique + 0x20`, a VS handle at `technique + 0x28` (`0x82D070`), and a PS handle at `technique + 0x2A8` (`0x82D020`). Hooking `0x82B490`, `0x82B5C0`, and `0x82B730` alongside `resreg` types `9`, `12`, and `13` pre-translates shaders and warm-builds persisted `DiskPipeSpec` pipelines (`native_pipelines.bin.specs`) off the draw path.
+  - TFX techniques store 4 render-state indices at `technique + 0x20`, a VS handle at `technique + 0x28` (`0x82D070`), and a PS handle at `technique + 0x2A8` (`0x82D020`). Shaders are taken (and their translation and persisted `DiskPipeSpec` pipelines warmed) at their bind, types 8 and 9; the technique hooks that did this before are gone.
 - **First-person world camera vs. weapon viewmodel FOV (`0x526FE0`, `0x5270E0`, `0xBD3BF0`, `0x6BF320`, `0x8EFAB0`)**:
   - `0x526F80` resolves the camera globals tag (`*(float*)(g + 0x18) = 1.25663706 rad = 72.0 deg`). `0x526FE0` returns the default world camera horizontal FOV in radians, and `0x5270E0` returns the first-person base world horizontal FOV in radians to `0xBD3BF0(unit, zoom_slot)`, which divides `0x5270E0()` by the weapon ADS zoom magnification `0xBD3740()`.
   - `0x6BF320` stores weapon viewmodel FOV (`param_3[4] = 0x737C80`) separately from world camera FOV (`param_3[5] = 0xBD3BF0`). `0x8EFAB0` writes world FOV to `DAT_0273c3e0 + 0x4ac` (building the visibility culling frustum before culling and `"first-person environment view"` in `0x52CE20`) and weapon viewmodel FOV to `DAT_0273c3e0 + 0x554` (`"first-person player view"` / `"first-person iron sight view"` in `0x80F730`).
