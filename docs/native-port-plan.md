@@ -404,9 +404,14 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    - A list's end no longer takes the renderer lock for its own work: its pass end, upload
      barriers and `vkEndCommandBuffer` run on the engine's thread (the command buffer and its
      slot belong to the list); only the query predicates' shared slots, the statistics and the
-     slot's state change under the lock. Earth patrol in the world: the lists' engine-thread time
-     310 -> 70-100 ms per stats frame, the wait for the lock 77 -> 12-32 ms, the time a list end
-     holds the lock 103 -> 3-5 ms.
+     slot's state change under the lock. Measured over every in-world stats interval of Earth
+     patrol (lavapipe), the steady state did not change: list ends took 3-5 ms per stats frame
+     before and after, the lists' engine-thread time 63-90 ms and the wait for the lock 10-30 ms in
+     both; the 100+ ms intervals are spikes both builds show (the figures first given for this
+     change compared one such spike with a steady interval).
+   - A run that only reads attachments in place (and depth beside a written stencil) decides that
+     without the lock; only a local-read check or a copy takes it. Runs whose feedback check took
+     the lock: 28% -> 5%.
    Deletes: hazard inference and feedback snapshots.
 
 5. **The rest of the address path.** Textures the CPU writes (the dynamic-texture slots, tracked today by

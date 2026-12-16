@@ -965,8 +965,8 @@ struct Renderer {
     // snapshot copies by what the run does with the sampled attachment: writes the sampled aspect too (GCN's
     // read of memory as it was), or only samples it (depth or colour)
     uint64_t snap_written = 0, snap_ro_depth = 0, snap_ro_color = 0;
-    uint64_t sampled_in_place = 0;  // runs' samples of an attachment they do not write, read in place (no copy)
-    uint64_t sampled_depth_in_place = 0;  // runs' samples of a depth aspect while they write the stencil, read in place
+    std::atomic<uint64_t> sampled_in_place{0};  // runs' samples of an attachment they do not write, read in place (no copy)
+    std::atomic<uint64_t> sampled_depth_in_place{0};  // runs' samples of a depth aspect while they write the stencil, read in place
     ViewHandle target_view(Image* img, const Image* like, const uint32_t* t);
     Recorder up_rec;  // uploads and target set-up for lists recorded on engine threads
     // the loader thread: engine shaders prepared when the engine binds them (textures and
@@ -4954,6 +4954,7 @@ VkDescriptorSet Renderer::input_attachment_set(Image* const* colors) {
 // again). Otherwise only this list's pass state changes.
 bool Renderer::feedback_snapshots(const Draw* const* run, size_t n, Image* const* colors, Image* depth, bool new_pass,
                                   bool unlocked) {
+    rc().local_reads.clear();  // (this run's, decided below; a record is reused by later draws)
     static const bool off = [] { const char* v = std::getenv("D1_NG_FEEDBACK_COPY"); return v && std::atoi(v) == 0; }();
     if (off) return true;
     const uint32_t w = run_writes(run, n);
@@ -5000,15 +5001,6 @@ bool Renderer::feedback_snapshots(const Draw* const* run, size_t n, Image* const
                 if (attached) add(ri, 1);
             }
     }
-    if (unlocked && !need.empty()) return false;
-    const uint64_t key = pass_key_of(colors, depth);
-    if (rc().in_pass && (new_pass || rc().pass_key != key)) end_pass();  // (begin_pass would; the new instance's tracking starts here)
-    const bool same_pass = rc().in_pass;
-    // (cleared only here: an instance begun elsewhere - e.g. after an upload ended the pass -
-    // keeps what the last one tracked, which can only split more often)
-    if (!same_pass) rc().pass_live.clear(), rc().pass_written.clear();
-    // the open instance continues with this run: it must not write what was read in place, nor
-    // read in place what it wrote
     // An attachment the run samples but does not write (no aspect of it) is read in place, in an
     // instance that writes nothing to it: stored with VK_ATTACHMENT_STORE_OP_NONE, so no store can
     // race with the samples (the spec's "sampling from a read-only attachment"). The others - the run
@@ -5024,9 +5016,19 @@ bool Renderer::feedback_snapshots(const Draw* const* run, size_t n, Image* const
         else if (it->img == depth && depth->stencil && it->asp == 1 && writes(depth) == 2)
             depth_in_place = depth, it = need.erase(it);
         else ++it;
+    // What is left (a local read to check, or a copy) needs the lock; reading in place changes only this
+    // list's own pass state.
+    if (unlocked && !need.empty()) return false;
+    const uint64_t key = pass_key_of(colors, depth);
+    if (rc().in_pass && (new_pass || rc().pass_key != key)) end_pass();  // (begin_pass would; the new instance's tracking starts here)
+    const bool same_pass = rc().in_pass;
+    // (cleared only here: an instance begun elsewhere - e.g. after an upload ended the pass -
+    // keeps what the last one tracked, which can only split more often)
+    if (!same_pass) rc().pass_live.clear(), rc().pass_written.clear();
+    // the open instance continues with this run: it must not write what was read in place, nor
+    // read in place what it wrote
     // A colour attachment the run writes, sampled only by pixel shaders that read their own pixel of it:
     // read in place as an input attachment (a Vulkan 1.4 local read), no copy and no break in the pass.
-    rc().local_reads.clear();
     for (auto it = need.begin(); it != need.end();) {
         if (it->img != depth && !unlocked && local_read_run(run, n, colors, it->img)) it = need.erase(it);
         else ++it;
@@ -8607,8 +8609,8 @@ void print_stats() {
         const double pre_free = double(g->lr_pre_free.exchange(0)) / f / 1e6;
         p[0] -= pre_free;
         const double runs = double(g->lr_runs.exchange(0)), locked_runs = double(g->lr_resolve_locked.exchange(0));
-        log("native renderer: engine-thread recording ms/frame: under the lock: pre-pass %.2f, targets %.2f, feedback %.2f (%.0f%% of runs), "
-            "pass begin %.2f, end %.2f | resolve %.2f (%.0f%% of runs needed the lock: new lookups %llu, feedback copies %llu) | without the lock: texture views %.2f, draws %.2f",
+        log("native renderer: engine-thread recording ms/frame: under the lock: pre-pass %.2f, targets %.2f, feedback %.2f (%.0f%% of runs "
+            "needed the lock), pass begin %.2f | list ends %.2f (the lock only for the statistics and the slot) | resolve %.2f (%.0f%% of runs needed the lock: new lookups %llu, feedback copies %llu) | without the lock: texture views %.2f, draws %.2f",
             p[0], p[1], p[2], runs > 0 ? 100.0 * double(g->lr_fb_locked.exchange(0)) / runs : 0.0, p[4], p[6], p[3], runs > 0 ? 100.0 * locked_runs / runs : 0.0,
             (unsigned long long)g->lr_lock_why[1].exchange(0),
             (unsigned long long)g->lr_lock_why[2].exchange(0), pre_free, p[5]);
