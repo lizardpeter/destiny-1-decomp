@@ -2,7 +2,9 @@
 // device layer (src/native_gfx.cpp captures them) with our own translated shaders, our own
 // images and our own pipelines. No PM4, no emulated GPU.
 #pragma once
+#include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <mutex>
 #include <functional>
 #include <cstdint>
@@ -87,10 +89,9 @@ struct Draw {
     struct Cb { uint64_t addr; uint32_t size; } cb[kStages][16] = {};
     // Engine resources: identity id << 32 | epoch, 0 when not a registered resource.
     uint64_t tex_res[kStages][16] = {};
-    uint64_t tex_obj[kStages][16] = {};
-    // An engine texture's view as its own resource events made it (texture_binding): set for the slots
-    // whose texture the native table owns; the T# words of such a slot are not captured.
-    const struct TextureBinding* tex_bind[kStages][16] = {};
+    // The engine texture a slot samples (engine_texture_id): its native texture's id, 0 for anything
+    // else. Such a slot's T# words are not captured; its view is the texture's current one.
+    uint32_t tex_native[kStages][16] = {};
     // The render target a slot samples, taken at the draw call (record_target): the image the engine
     // made the T# for (at its record's fill; the engine passes T#s on by value), bit 1 set when it
     // reads the depth target's stencil; 0 when no record's fill made this T#.
@@ -193,23 +194,35 @@ void apply_memory_writes(Draw* const* items, size_t count);
 void submit_recorded(const std::vector<uint32_t>& handles);
 // The engine bound a texture (resource types 1-3), moved its memory, or changed its resident
 // mips; its descriptor at `obj` is current. The renderer owns one image per texture object.
-void native_texture_event(uint64_t obj, uint64_t res, bool moved);
-// An engine texture object's current native view, made from its T# at the engine's own events (bind,
-// mip change, copy and swap, the loader publishing its image, the object losing its resource), never
-// at a draw: the slot of a draw that samples it reads `view` and nothing else.
-struct TextureBinding {
-    std::atomic<uint64_t> res{0};   // the object's resource identity when the view was made (0: none)
-    std::atomic<uint64_t> view{0};  // view id | (dim | kind << 2) << 32 | filterable << 40 | 1 << 41 (an engine
-                                    // texture: the slot uses this view) | 1 << 42 (made)
-    uint64_t obj = 0;
-    std::mutex m;  // (one making at a time)
-};
-// The object's binding, made (and its view with it) at the first slot that takes the object; null when
-// the renderer does not own engine textures. Called with the texture leases' capture gate held.
-const TextureBinding* texture_binding(uint64_t obj);
-// The engine changed the object's texture: its binding's view is made again (no-op without a binding).
-// with_gate: take the capture gate (callers not already inside a resource event).
-void texture_binding_refresh(uint64_t obj, bool with_gate);
+// Engine textures (resource types 1-3) are native textures; the engine object carries the id
+// (native/gfx/nrender.cpp, "Engine textures"). The engine's resource events, with its publication
+// gate held: bind (address: the memory the asset was loaded into), repoint (the bytes moved), the
+// resident mips (low chain at low, or every mip at high).
+void engine_texture_bind(void* obj, uint32_t handle, uint64_t address, bool repoint);
+void engine_texture_mips(void* obj, uint32_t handle, uint64_t low, uint64_t high);
+// the engine's residency query (0x7D5520): every mip bound
+bool engine_texture_resident(const void* obj);
+// a package's pool was released (with the publication gate held): its textures end
+void engine_textures_released(uint32_t pool);
+// The native texture an engine texture object carries, 0 for any other object (render targets'
+// T#s, the engine's static and dynamic textures).
+inline uint32_t engine_texture_id(const void* obj) {
+    uint32_t w[2];
+    std::memcpy(w, obj, 8);
+    return (w[1] & 0xFF) == 0xD1 ? w[0] : 0;
+}
+// The engine's texture builder (007d4e20) composed mips first_level..first_level+levels-1 of the texture
+// in linear 4x4 blocks, mip after mip, each engine_texture_build_mip_bytes long (rows of whole blocks,
+// the texture's width): they become the native texture's contents (with the publication gate held).
+void engine_texture_built(void* obj, uint32_t handle, const uint8_t* blocks, uint32_t first_level, uint32_t levels);
+inline uint64_t engine_texture_build_mip_bytes(uint32_t block_bytes, uint32_t width, uint32_t height, uint32_t level) {
+    const uint64_t bw = std::max(1u, ((width >> level) + 3) / 4), bh = std::max(1u, ((height >> level) + 3) / 4);
+    return bw * bh * block_bytes;
+}
+// The texture's size (its native texture made now if it has none, with the publication gate held).
+bool engine_texture_size(void* obj, uint32_t handle, uint32_t* width, uint32_t* height);
+// That texture's current view: id | (dim | kind << 2) << 32 | filterable << 40 | 1 << 41 (0: none)
+uint64_t engine_texture_view(uint32_t id);
 // Called on the engine thread that captured the draw: resolves the draw's shader identities, the texture
 // slots its shaders read and the native views of its engine textures, so recording does not repeat it.
 // `parts` limits it to what changed since the draw's last resolution (a context's live draw):

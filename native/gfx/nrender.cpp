@@ -21,6 +21,7 @@
 #include "native_mip_source.h"
 #include "native_image_lifetime.h"
 #include "native_texture_leases.h"
+#include "native_resource_binding.h"
 #include "native_epoch_cohort.h"
 #include "native_draw_batch.h"
 #include "native_shader_slots.h"
@@ -853,47 +854,56 @@ struct Renderer {
     std::atomic<uint64_t> ld_tex{0}, ld_moves{0}, ld_buf{0}, ld_stale{0}, ld_skipped{0}, ld_dropped{0}, ld_ns{0};
     void start_loader();
 
-    // Native textures (docs/native-port-plan.md, piece 1). One GPU image per engine texture
-    // object (resource types 1-3), owned for as long as the engine's resource identity lasts.
-    // The engine's own events drive it: a bind and every resident-mips change hand over the
-    // descriptor the engine just built. The image always has the authored full mip chain; a
-    // streamed texture's sharp top mip is uploaded into it when it arrives, and dropping it only
-    // moves the lowest viewed mip. Nothing is keyed by, or inferred from, a memory address.
+    // Engine textures (resource types 1-3) are native textures (docs/native-port-plan.md, "Native
+    // backend", step 1). The engine object carries its texture's id (engine_texture_id); no T# is
+    // written for it. The engine's own events drive it: bind and repoint hand over the memory the
+    // engine loaded the asset into, a resident-mips change says which mips are there, a CPU write
+    // says the contents changed, a pool release ends it. The asset's description (the words the
+    // package stores, game data) is converted once per event into the image's layout; the image has
+    // the authored full mip chain; a streamed top mip is uploaded into it when it arrives, and
+    // dropping it moves the lowest viewed mip. A draw's slot reads the texture's current view.
     struct NativeTexture {
         std::unique_ptr<Image> img;
-        uint32_t id = 0;        // engine resource id (identity >> 32)
-        uint8_t top = 0xff;     // lowest mip with valid contents; 0xff before the first upload
-        bool streamed = false;  // authored with a separately streamed top mip
-    };
-    struct NativeTextureJob {
-        uint64_t obj = 0, res = 0;
-        uint32_t words[8]{};
+        uint32_t handle = UINT32_MAX;  // the engine's resource handle (0 entries: free)
+        uint32_t gen = 0;              // bumped when the id is given to another texture
+        fmt::TSharp desc{};            // the asset's description; base: the engine memory holding its bytes
+        gcn::TexDim dim = gcn::TexDim::Tex2D;
         uint16_t full_w = 0, full_h = 0, full_d = 1;
         uint8_t full_mips = 0;
-        bool streamed = false;
-        std::vector<uint8_t> tiled;  // empty: the top mip was dropped, nothing to upload
+        bool streamed = false;         // authored with a separately streamed top mip
+        bool hi_bound = false;         // the engine has every mip bound (its residency query)
+        bool built = false;            // composed by the engine's texture builder: its contents come only from builds
+        uint8_t top = 0xff;            // lowest mip with valid contents; 0xff before the first upload
+        std::atomic<uint64_t> view{0}; // the slot's view: id | (dim | kind << 2) << 32 | filterable << 40 | 1 << 41
     };
-    std::shared_mutex ntex_mu;  // the table; taken after m when both are needed
-    std::unordered_map<uint64_t, NativeTexture> ntex;  // key: engine texture object
+    struct NativeTextureJob {
+        uint32_t tex = 0, gen = 0;
+        fmt::TSharp ts{};            // what the engine's memory holds now (the low chain, or every mip)
+        std::vector<uint8_t> tiled;  // empty: the top mip was dropped, nothing to upload
+        // a build: mips first_level.. of the image, linear 4x4 blocks, one after another (no tiling)
+        std::vector<uint8_t> linear;
+        uint32_t first_level = 0, levels = 0;
+    };
+    static constexpr uint32_t kMaxEngineTextures = 1u << 17;
+    std::unique_ptr<std::atomic<NativeTexture*>[]> ntex = std::make_unique<std::atomic<NativeTexture*>[]>(kMaxEngineTextures);
+    uint32_t ntex_next = 1;              // (id 0: none)
+    std::vector<uint32_t> ntex_free;     // ids released with their pool
+    std::shared_mutex ntex_mu;           // the table's entries; taken after m when both are needed
     std::mutex ntex_qm;
     std::condition_variable ntex_cv;
     std::deque<NativeTextureJob> ntex_q;
     bool ntex_on = false;
-    std::atomic<uint64_t> ntex_gen{1};  // bumped whenever any texture's image or resident mips change
-    // Engine texture objects' bindings (TextureBinding): made at a slot's first use of the object, kept
-    // for the object's address (a later resource there is bound by its own events), never freed.
-    std::shared_mutex tbind_mu;
-    std::unordered_map<uint64_t, std::unique_ptr<TextureBinding>> tbind;
-    std::atomic<uint64_t> tbind_gen{0}, tbind_made{0}, tbind_refreshed{0}, tbind_slots{0}, tdesc_slots{0};  // (gen: bumped when a view changed)
-    TextureBinding* texture_binding(uint64_t obj);
-    void texture_binding_make(TextureBinding& b);
-    void texture_binding_refresh(uint64_t obj);
+    std::atomic<uint64_t> ntex_gen{1};  // bumped whenever a texture's view changes
     std::atomic<uint64_t> ntex_events{0}, ntex_uploads{0}, ntex_drops{0}, ntex_created{0}, ntex_retired{0},
-        ntex_rejected{0}, ntex_unready{0}, ntex_unowned{0}, ntex_unowned_draws{0}, ntex_lookups{0}, ntex_misses{0}, ntex_gens{0}, ntex_bytes{0}, ntex_ns{0}, ntex_snapshot_ns{0};
-    void native_texture_event(uint64_t obj, uint64_t res, bool moved);
+        ntex_rejected{0}, ntex_bytes{0}, ntex_ns{0}, ntex_snapshot_ns{0}, ntex_slots{0}, tdesc_slots{0};
+    enum class TexEvent { bind, repoint, mips };
+    void engine_texture_event(void* obj, uint32_t handle, TexEvent ev, uint64_t low, uint64_t high);
+    NativeTexture* engine_texture_entry(void* obj, uint32_t handle, bool make, uint32_t& id);  // (ntex_mu exclusively)
+    void engine_texture_built(void* obj, uint32_t handle, const uint8_t* blocks, uint32_t first_level, uint32_t levels);
+    void engine_textures_released(uint32_t pool);
+    bool engine_texture_resident(const void* obj);
     void native_texture_load(NativeTextureJob& j, std::unique_ptr<Image>& replaced);
-    void native_texture_sweep();
-    bool native_texture_view(uint64_t obj, uint64_t res, const uint32_t* t, gcn::TexDim dim, ViewHandle& out);
+    void native_texture_publish(NativeTexture& e);  // (with ntex_mu held exclusively)
     // Native buffers: one device-local allocation per engine vertex or index buffer object
     // (resource types 4 and 6), built from the bytes the engine hands over when it binds the
     // resource. Moves and re-points keep it: they change where the engine keeps the bytes, never
@@ -5354,8 +5364,8 @@ static bool same_tex_stage(const Draw& a,const Draw& b,unsigned stage,uint16_t m
     if(a.active_tex_mask[stage]!=mask||b.active_tex_mask[stage]!=mask)return false;
     for(uint32_t m=mask;m;m&=m-1){
         const auto i=__builtin_ctz(m);
-        if(a.tex_bind[stage][i]!=b.tex_bind[stage][i])return false;
-        if(a.tex_bind[stage][i])continue;
+        if(a.tex_native[stage][i]!=b.tex_native[stage][i])return false;
+        if(a.tex_native[stage][i])continue;
         if(a.tex_res[stage][i]!=b.tex_res[stage][i]||
            std::memcmp(a.tex[stage][i],b.tex[stage][i],32)!=0)return false;
     }
@@ -5434,25 +5444,6 @@ void Renderer::resolve_draw_resources(Draw* const* draws, size_t count, std::uni
                 const uint32_t* T = dr.tex[s][slot];
                 const gcn::TexDim dim = slot_dim(T);
                 const uint64_t tres = dr.tex_res[s][slot];
-                if (ViewHandle nv; native_texture_view(dr.tex_obj[s][slot], tres, T, dim, nv)) {
-                    const uint8_t dk = uint8_t((nv.dim & 3) | ((nv.kind & 3) << 2));
-                    dr.tex_view[s][slot] = nv.id;
-                    dr.tex_dk[s][slot] = dk;
-                    if (nv.filterable) fmask |= bit;
-                    tsig |= uint64_t(dk & 0xF) << (slot * 4);
-                    continue;
-                }
-                if (tres) {  // an engine texture the native table does not own: never drawn from guest memory
-                    const uint8_t kind = fmt::decode_tsharp(T).nfmt == 4 ? 1u : fmt::decode_tsharp(T).nfmt == 5 ? 2u : 0u;
-                    const ViewHandle nv{dummy_views[int(dim) * 3 + kind], 0, uint8_t(dim), kind, kind == 0};
-                    const uint8_t dk = uint8_t((nv.dim & 3) | ((nv.kind & 3) << 2));
-                    dr.tex_view[s][slot] = nv.id;
-                    dr.tex_dk[s][slot] = dk;
-                    if (nv.filterable) fmask |= bit;
-                    tsig |= uint64_t(dk & 0xF) << (slot * 4);
-                    ++ntex_unowned_draws;
-                    continue;
-                }
                 const uintptr_t rt = dr.tex_target[s][slot];
                 if (rt && s == 1 && !rc().local_reads.empty()) {  // (the attachment, read in place: no view)
                     const auto lr = std::find_if(rc().local_reads.begin(), rc().local_reads.end(),
@@ -6242,7 +6233,7 @@ void Renderer::pre_pass(Draw* const* draws, size_t count, std::unique_lock<std::
     uint64_t stage_reuse = 0, unused_slots = 0;
     const uint64_t t_views=now_ns();
     st.t_tgt+=t_views-t_tgt0;
-    struct Seen { uint64_t key, sub, res; const uint32_t* words; ViewHandle native; bool resolved=false; };
+    struct Seen { uint64_t key, sub, res; const uint32_t* words; };
     static thread_local std::vector<Seen> seen(1u << 13);
     // Persistent material-view cache across ordered segments. Registered
     // assets have no target dependencies. Each image owns a lifetime token
@@ -6268,16 +6259,6 @@ void Renderer::pre_pass(Draw* const* draws, size_t count, std::unique_lock<std::
             d->native_tex_ready[0]=d->native_tex_ready[1]=0;
             d->tex_filter_mask[0]=d->tex_filter_mask[1]=0;
         }
-        // A registered descriptor has one authoritative resolution per
-        // ordered segment, including a failed resolution. The recording path
-        // must not repeat thousands of lookups for the same missing image.
-        auto use_native=[&](int stage,uint32_t slot,const ViewHandle& vh){
-            const uint16_t bit=uint16_t(1u<<slot);
-            d->native_tex_ready[stage]|=bit;
-            d->tex_view[stage][slot]=vh.id;
-            d->tex_dk[stage][slot]=uint8_t((vh.dim&3)|((vh.kind&3)<<2));
-            if(vh.filterable)d->tex_filter_mask[stage]|=bit;
-        };
         unused_slots+=std::popcount(uint32_t(d->tex_mask[0]&~d->active_tex_mask[0]))+
                               std::popcount(uint32_t(d->tex_mask[1]&~d->active_tex_mask[1]));
         for (int s = 0; s < 2; ++s){
@@ -6296,6 +6277,14 @@ void Renderer::pre_pass(Draw* const* draws, size_t count, std::unique_lock<std::
             }
             for (uint32_t mask = d->active_tex_mask[s]&~d->native_tex_ready[s]; mask; mask &= mask - 1) {
                     const uint32_t i = __builtin_ctz(mask);
+                    if (const uint32_t id = d->tex_native[s][i]) {  // (an engine texture: its current view)
+                        const NativeTexture* e = id < kMaxEngineTextures ? ntex[id].load(std::memory_order_acquire) : nullptr;
+                        const uint64_t v = e ? e->view.load(std::memory_order_acquire) : 0;
+                        d->native_tex_ready[s] |= uint16_t(1u << i);
+                        d->tex_view[s][i] = uint32_t(v), d->tex_dk[s][i] = uint8_t(v >> 32);
+                        if (v >> 40 & 1) d->tex_filter_mask[s] |= uint16_t(1u << i);
+                        continue;
+                    }
                     const uint32_t* t = d->tex[s][i];
                     const uint64_t res=d->tex_res[s][i];
                     const uint64_t k=hash_bytes(t,32)^res;
@@ -6310,21 +6299,9 @@ void Renderer::pre_pass(Draw* const* draws, size_t count, std::unique_lock<std::
                         if(e.sub!=epoch){if(!vacant)vacant=&e;continue;}
                         if(e.key==k&&e.res==res&&std::memcmp(e.words,t,32)==0){already=&e;break;}
                     }
-                    if(already){if(already->resolved)use_native(s,i,already->native);continue;}
+                    if(already)continue;
                     if(!vacant)vacant=&seen[home];
-                    *vacant={k,epoch,res,t,{},false};
-                    // Engine textures: resolved once per descriptor per segment through the native table.
-                    if(ViewHandle vh;native_texture_view(d->tex_obj[s][i],res,t,slot_dim(t),vh)){
-                        vacant->native=vh;vacant->resolved=true;
-                        use_native(s,i,vh);
-                        continue;
-                    }
-                    // An engine texture is owned by its object (native_texture_view above); one
-                    // the native table does not own is not drawn from guest memory either.
-                    if(res){
-                        ++ntex_unowned_draws;
-                        continue;
-                    }
+                    *vacant={k,epoch,res,t};
                     if (d->tex_target[s][i]) continue;  // (a record's target, taken at the draw call)
                     later.push_back(t);  // (render targets and CPU-written textures: under the lock, below)
                 }
@@ -6420,25 +6397,20 @@ void Renderer::start_loader() {
                 std::lock_guard lk(m);
                 native_buffer_upload(buf.first, buf.second);
             }
-            if (j.obj) {
+            if (j.tex) {
                 const uint64_t t0 = now_ns();
                 std::unique_ptr<Image> replaced;
-                native_texture_load(j, replaced);
+                native_texture_load(j, replaced);  // (publishes the texture's new view)
                 ntex_ns += now_ns() - t0;
-                {  // (the object's image or mips are published: its slots' view is made again)
-                    auto gate = texture_leases().capture();
-                    texture_binding_refresh(j.obj);
-                }
                 if (replaced) { std::lock_guard lk(m); bury(std::move(replaced)); }
             }
             if (now_ns() - last_sweep > 2000000000ull) {
-                native_texture_sweep();
                 { std::lock_guard lk(m); native_buffer_sweep(); }
                 last_sweep = now_ns();
             }
         }
     }).detach();
-    log("native renderer: engine textures are owned by engine object, one image each, built from the engine's bind and mip events");
+    log("native renderer: engine textures are native textures: the engine object carries the id, built from the engine's bind and mip events");
 }
 
 
@@ -6459,63 +6431,116 @@ static bool native_texture_surface(const fmt::TSharp& ts, const fmt::FormatInfo&
     return sf.total_size != 0;
 }
 
-// Engine thread, inside the bind or resident-mips callback, right after the engine wrote the
-// texture's new descriptor: its source bytes are valid now. Copy exactly what the descriptor
-// describes and hand it to the native texture loader. A move keeps the contents, and dropping
-// the top mip keeps mips 1.. as they are, so neither copies anything.
-void Renderer::native_texture_event(uint64_t obj, uint64_t res, bool moved) {
-    if (!ntex_on || obj < 0x10000 || !res || guest_region_extent(obj) < 0x44) return;
+// The engine object carries its native texture's id where the console build kept the T#'s base
+// address: word 0 the id, word 1's base-high byte the mark (0 in every console T#: GPU addresses are
+// below 2^40). The asset's other words stay as the package stored them.
+constexpr uint8_t kEngineTextureMark = 0xD1;
+static uint32_t marked_texture(const void* obj) {
+    uint32_t w[2];
+    std::memcpy(w, obj, 8);
+    return (w[1] & 0xFF) == kEngineTextureMark ? w[0] : 0;
+}
+
+// Engine thread, inside the engine's resource event (its publication gate held). The asset's
+// description is converted once here; the bytes the engine's memory holds now are copied for the
+// loader, which detiles them into the native image.
+// The object's native texture; made (and the object marked) when make is set and it has none.
+Renderer::NativeTexture* Renderer::engine_texture_entry(void* obj, uint32_t handle, bool make, uint32_t& id) {
+    auto* tag = static_cast<uint8_t*>(obj);
+    id = marked_texture(obj);
+    NativeTexture* e = id && id < kMaxEngineTextures ? ntex[id].load(std::memory_order_acquire) : nullptr;
+    if (e && e->handle == handle) return e;
+    id = 0;  // (none, or the object holds another resource now)
+    if (!make) return nullptr;
+    if (!ntex_free.empty()) id = ntex_free.back(), ntex_free.pop_back();
+    else if (ntex_next < kMaxEngineTextures) id = ntex_next++;
+    else { ++ntex_rejected; return nullptr; }
+    e = ntex[id].load(std::memory_order_relaxed);
+    if (!e) e = new NativeTexture, ntex[id].store(e, std::memory_order_release);
+    ++e->gen;
+    e->handle = handle;
+    e->top = 0xff;
+    e->hi_bound = e->built = false;
+    // the asset's description (game data: the package's words, which the console build gave the GPU)
+    uint32_t words[8];
+    std::memcpy(words, tag, 32);
+    e->desc = fmt::decode_tsharp(words);
+    e->dim = tex_dim(e->desc.type);
+    std::memcpy(&e->full_w, tag + 0x28, 2);
+    std::memcpy(&e->full_h, tag + 0x2a, 2);
+    std::memcpy(&e->full_d, tag + 0x2c, 2);
+    e->full_mips = tag[0x31];
+    e->streamed = tag[0x34] != 0 && e->full_mips > 1;
+    if (!e->full_w || !e->full_h) {  // (a texture the engine made itself, not an asset: its description has the size)
+        e->full_w = uint16_t(e->desc.width), e->full_h = uint16_t(e->desc.height), e->full_d = uint16_t(std::max(1u, e->desc.depth));
+        e->full_mips = uint8_t(e->desc.last_level + 1), e->streamed = false;
+    }
+    const uint8_t kind = e->desc.nfmt == 4 ? 1u : e->desc.nfmt == 5 ? 2u : 0u;
+    e->view.store(uint64_t((int(e->dim) & 3) | kind << 2) << 32 | uint64_t(kind == 0) << 40 | 1ull << 41,
+                  std::memory_order_release);  // (the dummy view until the first upload)
+    ++ntex_gen;
+    uint32_t w1;
+    std::memcpy(&w1, tag + 4, 4);
+    w1 = (w1 & ~0xFFu) | kEngineTextureMark;
+    std::memcpy(tag, &id, 4);
+    std::memcpy(tag + 4, &w1, 4);
+    return e;
+}
+
+void Renderer::engine_texture_event(void* obj, uint32_t handle, TexEvent ev, uint64_t low, uint64_t high) {
+    if (!ntex_on || !obj) return;
     const uint64_t t0 = now_ns();
     ++ntex_events;
+    uint32_t id = 0;
+    NativeTexture* e;
+    {
+        std::unique_lock w(ntex_mu);
+        e = engine_texture_entry(obj, handle, ev == TexEvent::bind || ev == TexEvent::mips, id);
+    }
+    if (!e) return;
     NativeTextureJob j;
-    j.obj = obj; j.res = res;
-    std::memcpy(j.words, reinterpret_cast<const void*>(obj), 32);
-    const auto* tag = reinterpret_cast<const uint8_t*>(obj);
-    std::memcpy(&j.full_w, tag + 0x28, 2);
-    std::memcpy(&j.full_h, tag + 0x2a, 2);
-    std::memcpy(&j.full_d, tag + 0x2c, 2);
-    j.full_mips = tag[0x31];
-    j.streamed = tag[0x34] != 0 && j.full_mips > 1;
-    const auto ts = fmt::decode_tsharp(j.words);
-    const auto fi = fmt::data_format(ts.dfmt);
+    j.tex = id;
+    {
+        std::unique_lock w(ntex_mu);
+        j.gen = e->gen;
+        switch (ev) {
+        case TexEvent::bind:  // every mip the asset describes, at this memory
+            e->desc.base = low;
+            e->hi_bound = true;
+            break;
+        case TexEvent::repoint:  // the same bytes moved: nothing to upload
+            e->desc.base = low;
+            return;
+        case TexEvent::mips: {  // the resident chain: the low mips at low, or every mip at high
+            if (!low && !high) low = e->desc.base;  // (the top mip released: the low chain stays where it is)
+            const auto plan = binding::mip_plan(obj, low, high);
+            e->desc.base = plan.base;
+            e->desc.width = plan.width, e->desc.height = plan.height, e->desc.depth = std::max(1u, plan.depth);
+            e->desc.pitch = 0;  // (laid out for these dimensions, as the engine's constructor does)
+            e->desc.last_level = plan.levels ? plan.levels - 1 : 0;
+            e->desc.base_level = 0, e->desc.min_lod = 0;
+            e->hi_bound = high != 0;
+            if (!high && e->top != 0xff && e->top <= 1) {  // (the top mip dropped: mips 1.. stay as they are)
+                if (e->top == 0) e->top = 1, ++ntex_drops, native_texture_publish(*e);
+                return;
+            }
+            break;
+        }
+        }
+        if (e->built) return;  // (its contents come from its builds, not from the engine's memory)
+        j.ts = e->desc;
+    }
+    const auto fi = fmt::data_format(j.ts.dfmt);
     tiling::Surface sf;
-    if (!native_texture_surface(ts, fi, sf) || fmt::vk_format(ts.dfmt, ts.nfmt) == VK_FORMAT_UNDEFINED) {
+    if (!native_texture_surface(j.ts, fi, sf) || fmt::vk_format(j.ts.dfmt, j.ts.nfmt) == VK_FORMAT_UNDEFINED) {
         ++ntex_rejected;
         return;
     }
-    const bool full = !j.streamed || (ts.width == j.full_w && ts.height == j.full_h);
-    const uint32_t id = uint32_t(res >> 32);
-    bool copy = true, known = false;
-    {
-        std::shared_lock lk(ntex_mu);
-        const auto it = ntex.find(obj);
-        known = it != ntex.end();
-        if (it != ntex.end() && it->second.id == id && it->second.top != 0xff) {
-            if (moved) return;
-            if (!full && it->second.top <= 1) copy = false;
-        }
-    }
-    if (copy) {
-        MappingSpans spans;
-        if (sf.total_size > (256ull << 20) || !guest_capture_read_spans(ts.base, sf.total_size, spans)) {
-            ++ntex_rejected;
-            return;
-        }
-        j.tiled.resize(sf.total_size);
-        if (!guest_copy_current_spans(ts.base, sf.total_size, spans, j.tiled.data())) {
-            ++ntex_rejected;
-            return;
-        }
-    }
+    MappingSpans spans;
+    if (sf.total_size > (256ull << 20) || !guest_capture_read_spans(j.ts.base, sf.total_size, spans)) { ++ntex_rejected; return; }
+    j.tiled.resize(sf.total_size);
+    if (!guest_copy_current_spans(j.ts.base, sf.total_size, spans, j.tiled.data())) { ++ntex_rejected; return; }
     ntex_snapshot_ns += now_ns() - t0;
-    if (!known) {
-        // Announce the object now: from here on its draws resolve only through this table,
-        // even before the loader has uploaded anything.
-        std::unique_lock lk(ntex_mu);
-        auto& e = ntex[obj];
-        if (!e.img) e.id = id;
-        ++ntex_gen;
-    }
     {
         std::lock_guard lk(ntex_qm);
         ntex_q.push_back(std::move(j));
@@ -6523,36 +6548,112 @@ void Renderer::native_texture_event(uint64_t obj, uint64_t res, bool moved) {
     ntex_cv.notify_one();
 }
 
-// Native texture loader thread: detile, create the image the first time, upload.
-// replaced: the image this upload took the place of, buried by the caller once the object's binding names
-// the new one (texture_binding_refresh), so no draw recorded in between can name a buried image.
-void Renderer::native_texture_load(NativeTextureJob& j, std::unique_ptr<Image>& replaced) {
-    const uint32_t id = uint32_t(j.res >> 32);
-    if (j.tiled.empty()) {
-        std::lock_guard lk(m);
+// The engine's texture builder composed mips first_level.. of the texture (linear 4x4 blocks, each mip
+// after the other, as engine_texture_build_layout lays them out): they go into the native image as
+// they are. No tiling; from now on the texture's contents come only from its builds.
+void Renderer::engine_texture_built(void* obj, uint32_t handle, const uint8_t* blocks, uint32_t first_level, uint32_t levels) {
+    if (!ntex_on || !obj || !levels) return;
+    ++ntex_events;
+    uint32_t id = 0;
+    NativeTextureJob j;
+    {
         std::unique_lock w(ntex_mu);
-        const auto it = ntex.find(j.obj);
-        if (it != ntex.end() && it->second.id == id && it->second.top != 0xff) {
-            it->second.top = std::max<uint8_t>(it->second.top, 1);
-            ++ntex_drops;
-            ++ntex_gen;
-        }
-        return;
+        NativeTexture* e = engine_texture_entry(obj, handle, true, id);
+        if (!e) return;
+        e->built = true;
+        j.tex = id, j.gen = e->gen, j.ts = e->desc, j.first_level = first_level, j.levels = levels;
     }
-    const auto ts = fmt::decode_tsharp(j.words);
+    const auto fi = fmt::data_format(j.ts.dfmt);
+    if (!fi.block || !fi.bpp) { ++ntex_rejected; return; }
+    uint64_t bytes = 0;
+    for (uint32_t k = 0; k < levels; ++k)
+        bytes += engine_texture_build_mip_bytes(fi.bpp / 8, ntex[id].load()->full_w, ntex[id].load()->full_h, first_level + k);
+    j.linear.assign(blocks, blocks + bytes);
+    {
+        std::lock_guard lk(ntex_qm);
+        ntex_q.push_back(std::move(j));
+    }
+    ntex_cv.notify_one();
+}
+
+// The texture's view for draws, from its image and resident mips (ntex_mu held exclusively).
+void Renderer::native_texture_publish(NativeTexture& e) {
+    const uint8_t kind = e.desc.nfmt == 4 ? 1u : e.desc.nfmt == 5 ? 2u : 0u;
+    uint64_t packed = uint64_t((int(e.dim) & 3) | kind << 2) << 32 | uint64_t(kind == 0) << 40 | 1ull << 41;
+    if (e.img && e.top != 0xff) {
+        Image* img = e.img.get();
+        const VkComponentMapping comp{swz(e.desc.dst_sel & 7), swz(e.desc.dst_sel >> 3 & 7), swz(e.desc.dst_sel >> 6 & 7),
+                                      swz(e.desc.dst_sel >> 9 & 7)};
+        const uint32_t first = std::min<uint32_t>(e.top, img->levels - 1);
+        const ViewHandle vh = view(img, view_type(e.dim), comp, first, false);
+        packed = uint64_t(vh.id) | uint64_t((vh.dim & 3) | ((vh.kind & 3) << 2)) << 32 | uint64_t(vh.filterable ? 1 : 0) << 40 |
+                 1ull << 41;
+    }
+    if (e.view.exchange(packed, std::memory_order_acq_rel) != packed) ntex_gen.fetch_add(1, std::memory_order_release);
+}
+
+// The engine released a package's pool: its textures end. Their slots stop naming the images before
+// they are buried (the caller holds the publication gate).
+void Renderer::engine_textures_released(uint32_t pool) {
+    std::vector<std::unique_ptr<Image>> gone;
+    {
+        std::unique_lock w(ntex_mu);
+        for (uint32_t id = 1; id < ntex_next; ++id) {
+            NativeTexture* e = ntex[id].load(std::memory_order_relaxed);
+            if (!e || e->handle == UINT32_MAX) continue;
+            const int32_t hi = int32_t(e->handle) >> 13;
+            if (uint32_t((uint32_t(hi) >> 18 | 0x3FF) & uint32_t(hi)) != pool) continue;
+            e->view.store(0, std::memory_order_release);
+            if (e->img) gone.push_back(std::move(e->img)), ++ntex_retired;
+            e->handle = UINT32_MAX, ++e->gen, e->top = 0xff;
+            ntex_free.push_back(id);
+        }
+        if (!gone.empty()) ++ntex_gen;
+    }
+    if (gone.empty()) return;
+    std::lock_guard lk(m);
+    for (auto& img : gone) bury(std::move(img));
+}
+
+bool Renderer::engine_texture_resident(const void* obj) {
+    const uint32_t id = marked_texture(obj);
+    if (!id || id >= kMaxEngineTextures) return false;
+    std::shared_lock r(ntex_mu);
+    const NativeTexture* e = ntex[id].load(std::memory_order_acquire);
+    return e && e->hi_bound;
+}
+
+// Native texture loader thread: detile, create the image the first time, upload, publish the view.
+// replaced: the image this upload took the place of, buried by the caller after the new view is
+// published, so no draw recorded in between can name a buried image.
+void Renderer::native_texture_load(NativeTextureJob& j, std::unique_ptr<Image>& replaced) {
+    NativeTexture* e = ntex[j.tex].load(std::memory_order_acquire);
+    uint16_t full_w0, full_h0, full_d0;
+    uint8_t full_mips;
+    bool streamed;
+    {
+        std::shared_lock r(ntex_mu);
+        if (!e || e->gen != j.gen) return;  // (the id went to another texture)
+        full_w0 = e->full_w, full_h0 = e->full_h, full_d0 = e->full_d, full_mips = e->full_mips, streamed = e->streamed;
+    }
+    const bool built = j.levels != 0;  // (a build's mips, linear already; else what the engine's memory holds, tiled)
+    fmt::TSharp ts = j.ts;
     const auto fi = fmt::data_format(ts.dfmt);
     const VkFormat f = fmt::vk_format(ts.dfmt, ts.nfmt);
     tiling::Surface sf;
-    if (!native_texture_surface(ts, fi, sf) || j.tiled.size() != sf.total_size) { ++ntex_rejected; return; }
+    if (built) {
+        ts.width = std::max(1u, uint32_t(full_w0) >> j.first_level), ts.height = std::max(1u, uint32_t(full_h0) >> j.first_level);
+        ts.depth = 1, ts.type = 9, sf.levels = j.levels, sf.depth = sf.layers = 1, streamed = false;
+    } else if (!native_texture_surface(ts, fi, sf) || j.tiled.size() != sf.total_size) { ++ntex_rejected; return; }
     const bool is3d = ts.type == 10, cube = ts.type == 11;
-    const bool full = !j.streamed || (ts.width == j.full_w && ts.height == j.full_h);
-    const uint32_t dst0 = full ? 0 : 1;
-    const uint32_t full_w = j.streamed ? j.full_w : ts.width;
-    const uint32_t full_h = j.streamed ? j.full_h : ts.height;
-    const uint32_t full_d = is3d ? (j.streamed ? std::max<uint32_t>(1, j.full_d) : ts.depth) : 1;
-    const uint32_t levels = j.streamed ? j.full_mips : sf.levels;
+    const bool full = !streamed || (ts.width == full_w0 && ts.height == full_h0);
+    const uint32_t dst0 = built ? j.first_level : full ? 0 : 1;
+    const uint32_t full_w = streamed || built ? full_w0 : ts.width;
+    const uint32_t full_h = streamed || built ? full_h0 : ts.height;
+    const uint32_t full_d = is3d ? (streamed ? std::max<uint32_t>(1, full_d0) : ts.depth) : 1;
+    const uint32_t levels = streamed || built ? std::max<uint32_t>(1, full_mips) : sf.levels;
     if (!full_w || !full_h || !levels || levels > tiling::kMaxMips || dst0 >= levels) { ++ntex_rejected; return; }
-    const uint32_t n = std::min(sf.levels, levels - dst0);
+    const uint32_t n = std::min(sf.levels, levels - dst0);  // (the builder composes five mips; a texture may have fewer)
 
     // Every level the descriptor describes, linear, at the descriptor's own dimensions.
     const uint32_t bytes = fi.bpp / 8, block = fi.block ? 4 : 1;
@@ -6567,10 +6668,16 @@ void Renderer::native_texture_load(NativeTextureJob& j, std::unique_ptr<Image>& 
     }
     static thread_local std::vector<uint8_t> linear;
     linear.resize(stotal);
+    if (built) {
+        uint64_t from = 0;
+        for (uint32_t lv = 0; lv < sf.levels && from + ssize[lv] <= j.linear.size(); from += ssize[lv], ++lv)
+            std::memcpy(linear.data() + soff[lv], j.linear.data() + from, ssize[lv]);
+    } else {
     const uint32_t missing = first_missing_mip(ts, fi, sf, is3d, j.tiled.data());
     for (uint32_t lv = 0; lv < std::min(missing, sf.levels); ++lv)
         tiling::detile(sf, lv, j.tiled.data(), linear.data() + soff[lv]);
     if (missing < sf.levels) fill_missing_mips(missing, linear.data(), soff, ssize, ts, fi, sf, is3d);
+    }
 
     // Destination levels dst0..dst0+n-1 of the full image. A compressed low descriptor is
     // rounded up to whole blocks, so a source level can be wider than its destination.
@@ -6598,14 +6705,11 @@ void Renderer::native_texture_load(NativeTextureJob& j, std::unique_ptr<Image>& 
     Image* target = nullptr;
     {
         std::shared_lock r(ntex_mu);
-        const auto it = ntex.find(j.obj);
-        if (it != ntex.end()) {
-            const Image* cur = it->second.img.get();
-            if (cur && it->second.id == id && cur->format == f && cur->w == full_w && cur->h == full_h &&
-                cur->d == full_d && cur->layers == sf.layers && cur->levels == levels && cur->cube == cube &&
-                cur->is3d == is3d)
-                target = it->second.img.get();
-        }
+        if (e->gen != j.gen) return;
+        const Image* cur = e->img.get();
+        if (cur && cur->format == f && cur->w == full_w && cur->h == full_h && cur->d == full_d && cur->layers == sf.layers &&
+            cur->levels == levels && cur->cube == cube && cur->is3d == is3d)
+            target = e->img.get();
     }
     std::unique_ptr<Image> fresh;
     if (!target) {
@@ -6645,156 +6749,21 @@ void Renderer::native_texture_load(NativeTextureJob& j, std::unique_ptr<Image>& 
     std::unique_ptr<Image>& old = replaced;
     {
         std::unique_lock w(ntex_mu);
-        auto& e = ntex[j.obj];
+        if (e->gen != j.gen) {  // (released meanwhile: the new image goes with it)
+            old = std::move(fresh);
+            return;
+        }
         if (fresh) {
-            old = std::move(e.img);
-            e.img = std::move(fresh);
-            e.id = id;
-            e.streamed = j.streamed;
+            old = std::move(e->img);
+            e->img = std::move(fresh);
             ++ntex_created;
         }
-        e.top = uint8_t(dst0);
-        ++ntex_gen;
+        e->top = uint8_t(dst0);
+        native_texture_publish(*e);
     }
     if (old) ++ntex_retired;
     ++ntex_uploads;
     ntex_bytes += dtotal;
-}
-
-// An engine texture object whose identity is gone (its package was unloaded, or the object now
-// holds another resource) no longer owns its image.
-void Renderer::native_texture_sweep() {
-    if (!opt.res_current) return;
-    std::vector<std::pair<uint64_t, std::unique_ptr<Image>>> gone;
-    {
-        std::lock_guard lk(m);
-        std::unique_lock w(ntex_mu);
-        for (auto it = ntex.begin(); it != ntex.end();) {
-            const uint64_t cur = opt.res_current(it->first);
-            if (cur && uint32_t(cur >> 32) == it->second.id) { ++it; continue; }
-            gone.emplace_back(it->first, std::move(it->second.img));
-            ++ntex_retired;
-            it = ntex.erase(it);
-            ++ntex_gen;
-        }
-    }
-    if (gone.empty()) return;
-    {  // (the objects' slots stop naming the images before they are buried)
-        auto gate = texture_leases().capture();
-        for (auto& [obj, img] : gone) texture_binding_refresh(obj);
-    }
-    std::lock_guard lk(m);
-    for (auto& [obj, img] : gone) bury(std::move(img));
-}
-
-// The draw's descriptor is the one the engine had bound when the draw was captured: full
-// size (the top mip is wanted) or the half-size low chain. A top mip that has not arrived yet
-// is shown from mip 1, as the engine itself would before the sharp mip streams in.
-bool Renderer::native_texture_view(uint64_t obj, uint64_t res, const uint32_t* t, gcn::TexDim dim, ViewHandle& out) {
-    if (!ntex_on || !obj || !res) return false;
-    const auto ts = fmt::decode_tsharp(t);
-    VkComponentMapping comp{swz(ts.dst_sel & 7), swz(ts.dst_sel >> 3 & 7), swz(ts.dst_sel >> 6 & 7),
-                            swz(ts.dst_sel >> 9 & 7)};
-    // A per-thread cache of resolved views: valid until any texture's image or mips change.
-    struct CacheEntry { const Renderer* owner; uint64_t obj, res, gen; uint32_t words[8]; uint8_t dim; ViewHandle vh; bool owned; };
-    static thread_local std::vector<CacheEntry> cache(1u << 14);
-    ++ntex_lookups;
-    const uint64_t gen = ntex_gen.load(std::memory_order_acquire);
-    auto& ce = cache[(mix(obj, res) ^ hash_bytes(t, 32) ^ uint64_t(dim)) & (cache.size() - 1)];
-    if (ce.owner == this && ce.gen == gen && ce.obj == obj && ce.res == res && ce.dim == uint8_t(dim) &&
-        std::memcmp(ce.words, t, 32) == 0) {
-        if (!ce.owned) return false;
-        out = ce.vh;
-        return true;
-    }
-    ++ntex_misses;
-    auto remember = [&](bool owned, const ViewHandle& vh) {
-        ce.owner = this; ce.obj = obj; ce.res = res; ce.gen = gen; ce.dim = uint8_t(dim); ce.owned = owned; ce.vh = vh;
-        std::memcpy(ce.words, t, 32);
-    };
-    Image* img = nullptr;
-    uint32_t first = 0;
-    {
-        std::shared_lock r(ntex_mu);
-        const auto it = ntex.find(obj);
-        if (it == ntex.end()) { ++ntex_unowned; remember(false, {}); return false; }  // not an engine texture
-        if (!it->second.img || it->second.top == 0xff || it->second.id != uint32_t(res >> 32)) {
-            const uint8_t kind = ts.nfmt == 4 ? 1u : ts.nfmt == 5 ? 2u : 0u;
-            out = {dummy_views[int(dim) * 3 + kind], 0, uint8_t(dim), kind, kind == 0};
-            ++ntex_unready;
-            return true;
-        }
-        img = it->second.img.get();
-        const bool low = it->second.streamed && !(ts.width == img->w && ts.height == img->h);
-        first = (low ? 1u : 0u) + std::max(ts.base_level, (ts.min_lod + 255) >> 8);
-        first = std::min(std::max<uint32_t>(first, it->second.top), img->levels - 1);
-        // Existing views are only read here; they are created under the exclusive lock.
-        if (const ViewHandle* vh = existing_view(img, view_type(dim), comp, first)) { out = *vh; remember(true, out); return true; }
-    }
-    std::unique_lock w(ntex_mu);
-    const auto it = ntex.find(obj);
-    if (it == ntex.end() || it->second.img.get() != img) {
-        const uint8_t kind = ts.nfmt == 4 ? 1u : ts.nfmt == 5 ? 2u : 0u;
-        out = {dummy_views[int(dim) * 3 + kind], 0, uint8_t(dim), kind, kind == 0};
-        return true;
-    }
-    out = view(img, view_type(dim), comp, first, false);
-    remember(true, out);
-    return true;
-}
-
-// The view an engine texture's slots use, from the object's T# as the engine's last event left it
-// (conversion of the engine's resource description, once per event; the draws read the result).
-void Renderer::texture_binding_make(TextureBinding& b) {
-    std::lock_guard one(b.m);  // (one making at a time: the last event's view is the one kept)
-    const uint64_t obj = b.obj;
-    const uint64_t res = opt.res_current ? opt.res_current(obj) : 0;
-    uint64_t packed = 0;
-    if (res) {
-        const uint32_t* T = reinterpret_cast<const uint32_t*>(obj);
-        const gcn::TexDim dim = slot_dim(T);
-        ViewHandle vh;
-        if (!native_texture_view(obj, res, T, dim, vh)) {
-            // (an engine texture the native table does not own: never drawn from guest memory)
-            const auto ts = fmt::decode_tsharp(T);
-            const uint8_t kind = ts.nfmt == 4 ? 1u : ts.nfmt == 5 ? 2u : 0u;
-            vh = {dummy_views[int(dim) * 3 + kind], 0, uint8_t(dim), kind, kind == 0};
-        }
-        packed = uint64_t(vh.id) | uint64_t((vh.dim & 3) | ((vh.kind & 3) << 2)) << 32 |
-                 uint64_t(vh.filterable ? 1 : 0) << 40 | 1ull << 41;
-    }
-    packed |= 1ull << 42;  // (made at least once)
-    const bool changed = b.view.load(std::memory_order_relaxed) != packed || b.res.load(std::memory_order_relaxed) != res;
-    b.res.store(res, std::memory_order_relaxed);
-    b.view.store(packed, std::memory_order_release);
-    ++tbind_refreshed;
-    if (changed) tbind_gen.fetch_add(1, std::memory_order_release);
-}
-TextureBinding* Renderer::texture_binding(uint64_t obj) {
-    if (!ntex_on || obj < 0x10000) return nullptr;
-    {
-        std::shared_lock r(tbind_mu);
-        if (const auto it = tbind.find(obj); it != tbind.end()) return it->second.get();
-    }
-    TextureBinding* b;
-    bool made = false;
-    {
-        std::unique_lock w(tbind_mu);
-        auto& e = tbind[obj];
-        if (!e) e = std::make_unique<TextureBinding>(), e->obj = obj, made = true;
-        b = e.get();
-    }
-    if (made) texture_binding_make(*b), ++tbind_made;
-    else while (!(b->view.load(std::memory_order_acquire) >> 42 & 1)) std::this_thread::yield();  // (being made)
-    return b;
-}
-void Renderer::texture_binding_refresh(uint64_t obj) {
-    TextureBinding* b = nullptr;
-    {
-        std::shared_lock r(tbind_mu);
-        if (const auto it = tbind.find(obj); it != tbind.end()) b = it->second.get();
-    }
-    if (b) texture_binding_make(*b);
 }
 
 // Engine thread, at capture: everything about the draw's material that does not depend on render
@@ -6813,9 +6782,10 @@ void Renderer::resolve_material(Draw* d, unsigned parts) {
             for (uint32_t m = d->active_tex_mask[s]; m; m &= m - 1) {
                 const uint32_t i = __builtin_ctz(m);
                 const uint16_t b1 = uint16_t(1u << i);
-                if (const TextureBinding* tb = d->tex_bind[s][i]) {  // (the view the engine's events made)
-                    const uint64_t v = tb->view.load(std::memory_order_acquire);
-                    ++tbind_slots;
+                if (const uint32_t id = d->tex_native[s][i]) {  // (an engine texture: its current view)
+                    const NativeTexture* e = id < kMaxEngineTextures ? ntex[id].load(std::memory_order_acquire) : nullptr;
+                    const uint64_t v = e ? e->view.load(std::memory_order_acquire) : 0;
+                    ++ntex_slots;
                     d->native_tex_ready[s] |= b1;
                     d->tex_view[s][i] = uint32_t(v);
                     d->tex_dk[s][i] = uint8_t(v >> 32);
@@ -6823,15 +6793,6 @@ void Renderer::resolve_material(Draw* d, unsigned parts) {
                     continue;
                 }
                 ++tdesc_slots;
-                if (!d->tex_res[s][i]) continue;
-                const uint32_t* t = d->tex[s][i];
-                ViewHandle vh;
-                if (!native_texture_view(d->tex_obj[s][i], d->tex_res[s][i], t, slot_dim(t), vh)) continue;
-                const uint16_t bit = uint16_t(1u << i);
-                d->native_tex_ready[s] |= bit;
-                d->tex_view[s][i] = vh.id;
-                d->tex_dk[s][i] = uint8_t((vh.dim & 3) | ((vh.kind & 3) << 2));
-                if (vh.filterable) d->tex_filter_mask[s] |= bit;
             }
         d->material_ready = true;
     }
@@ -8238,20 +8199,32 @@ void apply_memory_writes(Draw* const* items, size_t count) {
     auto lk = queue_lock();
     g->run_copies(items, count, true);
 }
-void native_texture_event(uint64_t obj, uint64_t res, bool moved) {
-    if (!g) return;
-    g->native_texture_event(obj, res, moved);
-    g->texture_binding_refresh(obj);  // (inside the engine's event: its publication gate is held)
+void engine_texture_bind(void* obj, uint32_t handle, uint64_t address, bool repoint) {
+    if (g) g->engine_texture_event(obj, handle, repoint ? Renderer::TexEvent::repoint : Renderer::TexEvent::bind, address, 0);
 }
-const TextureBinding* texture_binding(uint64_t obj) { return g ? g->texture_binding(obj) : nullptr; }
-void texture_binding_refresh(uint64_t obj, bool with_gate) {
-    if (!g) return;
-    if (with_gate) {
-        auto gate = texture_leases().capture();
-        g->texture_binding_refresh(obj);
-    } else {
-        g->texture_binding_refresh(obj);
-    }
+void engine_texture_mips(void* obj, uint32_t handle, uint64_t low, uint64_t high) {
+    if (g) g->engine_texture_event(obj, handle, Renderer::TexEvent::mips, low, high);
+}
+bool engine_texture_resident(const void* obj) { return g && g->engine_texture_resident(obj); }
+void engine_textures_released(uint32_t pool) {
+    if (g) g->engine_textures_released(pool);
+}
+void engine_texture_built(void* obj, uint32_t handle, const uint8_t* blocks, uint32_t first_level, uint32_t levels) {
+    if (g) g->engine_texture_built(obj, handle, blocks, first_level, levels);
+}
+bool engine_texture_size(void* obj, uint32_t handle, uint32_t* width, uint32_t* height) {
+    if (!g || !g->ntex_on) return false;
+    std::unique_lock w(g->ntex_mu);
+    uint32_t id;
+    const auto* e = g->engine_texture_entry(obj, handle, true, id);
+    if (!e) return false;
+    *width = e->full_w, *height = e->full_h;
+    return true;
+}
+uint64_t engine_texture_view(uint32_t id) {
+    if (!g || !id || id >= Renderer::kMaxEngineTextures) return 0;
+    const auto* e = g->ntex[id].load(std::memory_order_acquire);
+    return e ? e->view.load(std::memory_order_acquire) : 0;
 }
 void resolve_material(Draw* d, unsigned parts) {
     if (g && d) g->resolve_material(d, parts);
@@ -8259,7 +8232,7 @@ void resolve_material(Draw* d, unsigned parts) {
 uint64_t material_generation() {
     // (each counter only grows, so the sum changes whenever one of them does)
     return g ? g->ntex_gen.load(std::memory_order_acquire) + g->shader_mask_epoch.load(std::memory_order_acquire) +
-                   g->nbuf_gen.load(std::memory_order_acquire) + g->tbind_gen.load(std::memory_order_acquire)
+                   g->nbuf_gen.load(std::memory_order_acquire)
              : 0;
 }
 
@@ -8659,31 +8632,18 @@ void print_stats() {
             size_t live = 0;
             {
                 std::shared_lock lk(g->ntex_mu);
-                for (const auto& [o, e] : g->ntex) live += e.img != nullptr;
+                for (uint32_t id = 1; id < g->ntex_next; ++id)
+                    if (const auto* e = g->ntex[id].load(std::memory_order_relaxed)) live += e->img != nullptr;
             }
-            log("native renderer: native textures: %zu live, %llu events, %llu uploads (%.1f MiB), %llu top mips dropped, "
-                "%llu images created, %llu retired, %llu rejected, %llu draws before first upload, %llu registered textures not owned, "
-                "%llu view lookups (%llu resolved, %llu table changes) | loader %.1f ms, "
-                "engine-thread copies %.1f ms",
+            log("native renderer: engine textures: %zu live, %llu events, %llu uploads (%.1f MiB), %llu top mips dropped, "
+                "%llu images created, %llu retired, %llu rejected | slots: %llu engine textures (their view), %llu from "
+                "T# words (render targets, the engine's own textures) | loader %.1f ms, engine-thread copies %.1f ms",
                 live, (unsigned long long)g->ntex_events.exchange(0), (unsigned long long)g->ntex_uploads.exchange(0),
                 double(g->ntex_bytes.exchange(0)) / 1048576.0, (unsigned long long)g->ntex_drops.exchange(0),
                 (unsigned long long)g->ntex_created.exchange(0), (unsigned long long)g->ntex_retired.exchange(0),
-                (unsigned long long)g->ntex_rejected.exchange(0), (unsigned long long)g->ntex_unready.exchange(0),
-                (unsigned long long)g->ntex_unowned.exchange(0),
-                (unsigned long long)g->ntex_lookups.exchange(0), (unsigned long long)g->ntex_misses.exchange(0),
-                (unsigned long long)(g->ntex_gen.load() - g->ntex_gens.exchange(g->ntex_gen.load())),
-                double(g->ntex_ns.exchange(0)) / 1e6, double(g->ntex_snapshot_ns.exchange(0)) / 1e6);
-            {
-                size_t nb = 0;
-                {
-                    std::shared_lock lk(g->tbind_mu);
-                    nb = g->tbind.size();
-                }
-                log("native renderer: texture bindings: %zu objects, %llu made, %llu views made at engine events | slots "
-                    "resolved: %llu from an engine texture's binding, %llu from T# words (render targets, CPU-written)",
-                    nb, (unsigned long long)g->tbind_made.exchange(0), (unsigned long long)g->tbind_refreshed.exchange(0),
-                    (unsigned long long)g->tbind_slots.exchange(0), (unsigned long long)g->tdesc_slots.exchange(0));
-            }
+                (unsigned long long)g->ntex_rejected.exchange(0), (unsigned long long)g->ntex_slots.exchange(0),
+                (unsigned long long)g->tdesc_slots.exchange(0), double(g->ntex_ns.exchange(0)) / 1e6,
+                double(g->ntex_snapshot_ns.exchange(0)) / 1e6);
             size_t blive = 0, bready = 0;
             {
                 std::shared_lock lk(g->nbuf_mu);

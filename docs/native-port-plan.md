@@ -46,6 +46,17 @@ replaces in the same change (no fallback), lowers the ratchet, and is built, lau
 6. **The translator is gone.** `nrender.cpp`'s capture/replay code and the Gnm helper calls are deleted;
    the ratchet's markers reach 0.
 
+Progress:
+- Step 1, engine textures (resource types 1-3): done. The engine object carries its native texture's
+  id (word 0, marked in word 1's base-high byte, which is 0 in every console T#). Bind and re-point hand
+  the asset's memory to the native texture, the resident-mips callback says which mips are there (the
+  console library's constructors no longer rebuild a T#), residency is answered natively, a pool
+  release ends its textures. The texture builder composes linear mips and hands them over as they are
+  (no tiling into engine memory). A draw slot reads the texture's current view by id. Not yet native:
+  textures the engine creates itself still get their description from the console library's
+  constructor (008bdc10), the dummy texture (026df2b4) and render targets' T#s are still words, and
+  vertex/index buffers and shaders are still found through the resource registry.
+
 ## Next steps (start here)
 
 Where to pick up. Keep this list current, and remove a step when it's done.
@@ -233,16 +244,6 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    renderer's recording time 75 -> 57 ms, lock wait 14.6 -> 10.2 ms, frames the same. Left of the
    lock: targets made at record fills and first bindings, CPU-written textures (`apply_cpu_writes`,
    uploads in the pre-pass), feedback copies, and list ends.
-   Progress: engine textures are bound by their own events, not by their T#. An engine texture object
-   (resource types 1-3) gets a `TextureBinding` at the first slot that takes it; its view is made from
-   the object's T# only at the engine's own events (bind, mip change, copy and swap, the loader
-   publishing its image, the sweep that retires it), and a draw's slot reads the binding's view and
-   nothing else: no T# copy into the draw, no registry lookup, no T# decode or per-draw view lookup
-   (`native_texture_view` from words at capture, in the pre-pass and in the recording's resolve).
-   An image replaced by an upload or retired by the sweep is buried only after its bindings name the
-   new one. Still read from T# words: render targets' T#s (the engine passes them by value; next:
-   targets placed in the engine's render-target region) and CPU-written textures. Samplers are next.
-
    Progress: the fixed-function state is no longer register words. The engine's state setters
    (`set_blend_preset`, `set_depth_preset`, `set_poly_offset_preset`, `set_depth_bounds`,
    `set_stencil_preset`, `set_stencil_ref`, `reset_device_state`, `draw_fullscreen`, the depth-bounds

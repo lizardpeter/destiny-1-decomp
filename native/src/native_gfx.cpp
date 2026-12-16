@@ -274,9 +274,7 @@ void prefetch(uint32_t type, uint64_t o) {
         ng::prefetch_shader(reinterpret_cast<const uint8_t*>(o), type == 9, res, o);
         return;
     }
-    if (type >= 1 && type <= 3) {
-        ng::native_texture_event(o, res, false);
-    } else if(type==4||type==6) {
+    if(type==4||type==6) {
         const auto b=type==4?ng::binding::vertex_source(reinterpret_cast<const void*>(o)):
                              ng::binding::index_source(reinterpret_cast<const void*>(o));
         ng::native_buffer_event(o,res,b.base,b.size,type==6);
@@ -290,7 +288,7 @@ void event(uint32_t type, uint32_t handle, bool insert) {
 }
 void event_any(uint32_t handle) {
     if (handle == 0xFFFFFFFFu) return;
-    if (const uint64_t o = resolve_handle_safe(handle)) touch(o, false, handle), ng::texture_binding_refresh(o, true);
+    if (const uint64_t o = resolve_handle_safe(handle)) touch(o, false, handle);
 }
 void init() {
     if (g_registry) return;
@@ -387,25 +385,16 @@ ng::Draw* capture(uint64_t dev,uint32_t engine_prim,uint64_t caller=0,bool captu
     for (int s = 0; s < 2; ++s) {
         const uint32_t gnm = s ? 1 : 2;
         for (int i = 0; i < 16; ++i) {
-            d->tex_bind[s][i] = nullptr;
+            d->tex_native[s][i] = 0;
             if (const uint64_t t = field<uint64_t>(dev, 0x1E78 + gnm * 0x80 + i * 8); t >= 0x10000) {
-                if (const ng::TextureBinding* b = ng::texture_binding(t); b && (b->view.load(std::memory_order_acquire) >> 41 & 1)) {
-                    // (an engine texture: the view its own events made; its T# is not read)
-                    d->tex_mask[s] |= uint16_t(1u << i);
-                    d->tex_res[s][i] = b->res.load(std::memory_order_relaxed), d->tex_obj[s][i] = t, d->tex_bind[s][i] = b;
-                    d->tex_target[s][i] = 0;
+                d->tex_mask[s] |= uint16_t(1u << i);
+                if (const uint32_t id = ng::engine_texture_id(reinterpret_cast<const void*>(t))) {
+                    // (an engine texture: the id its object carries)
+                    d->tex_native[s][i] = id, d->tex_res[s][i] = uint64_t(id) | 1ull << 63, d->tex_target[s][i] = 0;
                 } else {
-                const auto before=resreg::g_on?resreg::get(t):0;
-                std::memcpy(d->tex[s][i], reinterpret_cast<const void*>(t), 32);
-                const auto after=resreg::g_on?resreg::get(t):0;
-                // Do not relabel captured words with a different generation.
-                // A concurrent transition must not turn into an unregistered read.
-                if(before==after){
-                    d->tex_mask[s] |= uint16_t(1u << i);
-                    d->tex_res[s][i]=after;
-                    d->tex_obj[s][i]=t;
-                    d->tex_target[s][i]=after?0:ng::record_target(d->tex[s][i]);
-                }
+                    std::memcpy(d->tex[s][i], reinterpret_cast<const void*>(t), 32);
+                    d->tex_res[s][i] = 0;
+                    d->tex_target[s][i] = ng::record_target(d->tex[s][i]);
                 }
             }
             if (const uint64_t p = field<uint64_t>(dev, (s ? 0x2278 : 0x22F8) + i * 8); p >= 0x10000) {
@@ -526,37 +515,30 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
                 const uint16_t bit = uint16_t(1u << i);
                 const uint64_t t = field<uint64_t>(dev, 0x1E78 + gnm * 0x80 + i * 8);
                 bool slot_changed = false;
-                const ng::TextureBinding* b = t >= 0x10000 && (fresh || L.tex_src[s][i] != t || !d->tex_bind[s][i])
-                                                  ? ng::texture_binding(t) : d->tex_bind[s][i];
-                if (b && (b->view.load(std::memory_order_acquire) >> 41 & 1)) {
-                    // an engine texture: the view its own resource events made (ng::TextureBinding); the T# is
-                    // not read here
-                    if (fresh || L.tex_src[s][i] != t || d->tex_bind[s][i] != b || !(d->tex_mask[s] & bit)) {
+                const uint32_t id = t >= 0x10000 ? ng::engine_texture_id(reinterpret_cast<const void*>(t)) : 0;
+                if (id) {
+                    // an engine texture: the id its object carries; its view is the texture's current one
+                    if (fresh || L.tex_src[s][i] != t || d->tex_native[s][i] != id || !(d->tex_mask[s] & bit)) {
                         slot_changed = true;
-                        d->tex_mask[s] |= bit, d->tex_bind[s][i] = b, d->tex_obj[s][i] = t;
+                        d->tex_mask[s] |= bit, d->tex_native[s][i] = id;
+                        d->tex_res[s][i] = uint64_t(id) | 1ull << 63;
                         L.tex_src[s][i] = t;
                         if (!(L.dirty & ng::kMaterialTextures)) ++g_live_slots;
                         L.dirty |= ng::kMaterialTextures;
                     }
-                    d->tex_res[s][i] = b->res.load(std::memory_order_relaxed);
                 } else if (t >= 0x10000) {
-                    if (d->tex_bind[s][i]) d->tex_bind[s][i] = nullptr, slot_changed = true;
+                    if (d->tex_native[s][i]) d->tex_native[s][i] = 0, slot_changed = true;
                     if (slot_changed || fresh || L.tex_src[s][i] != t || !(d->tex_mask[s] & bit) ||
-                        (!d->tex_res[s][i] && std::memcmp(d->tex[s][i], reinterpret_cast<const void*>(t), 32) != 0)) {
+                        std::memcmp(d->tex[s][i], reinterpret_cast<const void*>(t), 32) != 0) {
                         slot_changed = true;
-                        const auto before = resreg::g_on ? resreg::get(t) : 0;
                         std::memcpy(d->tex[s][i], reinterpret_cast<const void*>(t), 32);
-                        const auto after = resreg::g_on ? resreg::get(t) : 0;
-                        // Do not relabel captured words with a different generation.
-                        // A concurrent transition must not turn into an unregistered read.
-                        if (before == after) d->tex_mask[s] |= bit, d->tex_res[s][i] = after, d->tex_obj[s][i] = t;
-                        else d->tex_mask[s] &= uint16_t(~bit), d->tex_res[s][i] = 0, d->tex_obj[s][i] = 0;
+                        d->tex_mask[s] |= bit, d->tex_res[s][i] = 0;
                         L.tex_src[s][i] = t;
                         if (!(L.dirty & ng::kMaterialTextures)) ++g_live_slots;
                         L.dirty |= ng::kMaterialTextures;
                     }
                 } else if (L.tex_src[s][i] != t || (d->tex_mask[s] & bit)) {
-                    d->tex_mask[s] &= uint16_t(~bit), d->tex_res[s][i] = 0, d->tex_obj[s][i] = 0, d->tex_bind[s][i] = nullptr;
+                    d->tex_mask[s] &= uint16_t(~bit), d->tex_res[s][i] = 0, d->tex_native[s][i] = 0;
                     L.tex_src[s][i] = t;
                     L.dirty |= ng::kMaterialTextures;
                     slot_changed = true;
@@ -576,7 +558,7 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
                 d->cb[s][i] = cs ? cs->cb[s][i] : ds->cb[s][i];
                 // (a render target: the image its descriptor was made for, looked up at this call)
                 if (slot_changed || targets_moved || fresh)
-                    d->tex_target[s][i] = (d->tex_mask[s] & bit) && !d->tex_res[s][i] && !d->tex_bind[s][i] ? ng::record_target(d->tex[s][i]) : 0;
+                    d->tex_target[s][i] = (d->tex_mask[s] & bit) && !d->tex_native[s][i] ? ng::record_target(d->tex[s][i]) : 0;
             }
         }
     }
@@ -605,17 +587,8 @@ void resolve_live(ng::Draw* d) {
     LiveDraw& L = *dev_state(t_capture_dev)->live;  // (the device the draw was captured from)
     unsigned parts = L.dirty;
     if (parts & ng::kMaterialVertices) ++g_live_vertices;
-    // Textures are resolved again only for a registered texture not resident at the last resolution: a
-    // slot with no registered texture (a render target's T#, a CPU-written one) is never resolved at
-    // capture (the recording pass settles it), so resolving again would give the same result.
-    auto registered_unready = [&] {
-        if (!d->material_ready) return true;
-        for (int s = 0; s < 2; ++s)
-            for (uint32_t m = d->active_tex_mask[s] & ~d->native_tex_ready[s]; m; m &= m - 1)
-                if (d->tex_res[s][__builtin_ctz(m)]) return true;
-        return false;
-    };
-    if (!(parts & ng::kMaterialTextures) && registered_unready()) parts |= ng::kMaterialTextures, ++g_live_unready;
+    // (engine textures take their current view at every resolution; other slots are settled by the recording pass)
+    if (!(parts & ng::kMaterialTextures) && !d->material_ready) parts |= ng::kMaterialTextures, ++g_live_unready;
     if (d->kind != L.kind || (d->kind == ng::Draw::Indexed && !same_res(d->ires, L.ires))) parts |= ng::kMaterialIndex;
     if (parts & ng::kMaterialTextures) ++g_live_textures;
     ng::resolve_material(d, parts);
@@ -654,7 +627,7 @@ ng::Draw* alloc_draw() {
     d->tex_sig[0] = d->tex_sig[1] = d->vb_sig = d->pipe_base_key = 0;
     d->samples_target = false;
     std::memset(d->tex_res, 0, sizeof d->tex_res);
-    std::memset(d->tex_obj, 0, sizeof d->tex_obj);
+    std::memset(d->tex_native, 0, sizeof d->tex_native);
     std::memset(d->tex_target, 0, sizeof d->tex_target);
     std::memset(d->tex_view, 0, sizeof d->tex_view);
     std::memset(d->tex_dk, 0, sizeof d->tex_dk);
@@ -1021,9 +994,10 @@ D1_SYSV void h_pool_free(uint32_t value) {
               reinterpret_cast<ReleaseTag>(nr::g_base+0xaf8f0)(tag);
           });
     }
-    if(retiring){
+    {
         auto gate=ng::texture_leases().retire();
-        registry->end_pool_retire(pool);
+        ng::engine_textures_released(pool);  // (the pool's textures end)
+        if(retiring)registry->end_pool_retire(pool);
     }
 }
 uint64_t tex_base(const uint32_t* t) { return (uint64_t(t[0]) | uint64_t(t[1] & 0xFF) << 32) << 8; }
@@ -1042,6 +1016,15 @@ bool resource_bind(uint32_t type,uint32_t handle,uint64_t addr,bool repoint,bool
         using namespace ng::binding;
         if(!supported(type,repoint))return false;
         if(type==16)return true;
+        if(type>=1&&type<=3){
+            // An engine texture is a native texture: no T# base is written; the memory the engine
+            // loaded the asset into is handed to the native texture (re-point: the same bytes moved).
+            const uint64_t obj=handle==UINT32_MAX?0:nr::resolve_handle_safe(handle);
+            if(!obj||(!addr&&repoint))return false;  // (0x7D4840's null-address guard; 0x7D4D40 has none)
+            if(paired&&texture_transaction.owns_lock())pending_mip_bind=std::move(texture_transaction);
+            else ng::engine_texture_bind(reinterpret_cast<void*>(obj),handle,addr,repoint);
+            return true;
+        }
         {
             const uint64_t obj=handle==UINT32_MAX?0:nr::resolve_handle_safe(handle);
             const auto result=apply(type,repoint,reinterpret_cast<void*>(obj),addr,
@@ -1053,8 +1036,7 @@ bool resource_bind(uint32_t type,uint32_t handle,uint64_t addr,bool repoint,bool
                 if(paired&&texture_transaction.owns_lock())pending_mip_bind=std::move(texture_transaction);
                 else {
                     nr::resreg::touch(obj,true,handle);
-                    if(type>=1&&type<=3)ng::native_texture_event(obj,nr::resreg::get(obj),repoint);
-                    else nr::resreg::prefetch(type,obj);
+                    nr::resreg::prefetch(type,obj);
                 }
             }
             return true;
@@ -1076,10 +1058,10 @@ D1_SYSV void h_release(uint32_t type, uint32_t handle) {
         // a resource identity or bump its epoch for a no-op release.
         if(handle==UINT32_MAX||type<1||type>3)return;
         const uint64_t obj=nr::resreg::object_of(type,handle);
-        if(obj&&ng::binding::release_top_mip(reinterpret_cast<const void*>(obj))) {
-            using Mips=D1_SYSV void(*)(uint32_t,uint64_t,uint64_t);
-            const auto base=uint64_t(field<uint32_t>(obj,0))<<8;
-            reinterpret_cast<Mips>(nr::g_base+0x7D4480)(handle,base,0);
+        // (a streamed texture with every mip bound drops its top mip: the low chain stays where it is)
+        if(obj&&field<uint8_t>(obj,0x34)!=0&&ng::engine_texture_resident(reinterpret_cast<const void*>(obj))) {
+            auto transaction=ng::texture_leases().retire();
+            ng::engine_texture_mips(reinterpret_cast<void*>(obj),handle,0,0);
         }
         return;
     }
@@ -1614,35 +1596,18 @@ D1_SYSV void h_mip_relocation(uint64_t tag,uint32_t low,uint32_t high){
         });
 }
 D1_SYSV void h_mips(uint32_t handle, uint64_t low_base, uint64_t hi_base) {
-    // A descriptor and its two source allocations belong to one published
-    // generation. Draw capture cannot observe the constructor's partial writes.
+    // 0x7D4480: the engine's resident mips changed (the low chain at low_base, or every mip at
+    // hi_base). The native texture takes them; no T# is rebuilt. Draw capture cannot observe a
+    // half-made change (the publication gate).
     auto transaction=pending_mip_bind.owns_lock()?std::move(pending_mip_bind):ng::texture_leases().retire();
-    {
-        const uint64_t obj=nr::resreg::object_of(1,handle);
-        if(!obj)return;
-        using namespace ng::binding;
-        auto* p=reinterpret_cast<void*>(obj);
-        const auto plan=mip_plan(p,low_base,hi_base);
-        // Native constructor bodies retain the original layout/footprint
-        // leaves until the full tile-layout contract is reconstructed.
-        using Construct2D=D1_SYSV uint64_t(*)(void*,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);
-        using Construct3D=D1_SYSV uint64_t(*)(void*,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);
-        if(plan.volume)
-            reinterpret_cast<Construct3D>(nr::g_base+0xF83AB0)(p,plan.width,plan.height,plan.depth,plan.levels,plan.format,plan.tile);
-        else
-            reinterpret_cast<Construct2D>(nr::g_base+0xF83530)(p,plan.width,plan.height,1,plan.levels,plan.format,plan.tile,plan.fragments,uint32_t(plan.cube));
-        mip_base(p,plan.base);
-    }
-    if (const uint64_t o = nr::resreg::object_of(1, handle)) {
-        // Do not associate this callback's addresses with a newer epoch
-        // published by another resource event between touch and lookup.
-        const uint64_t res=nr::resreg::touch(o,true,handle);
-        if (res && ng::active() && nr::resreg::get(o)==res) ng::native_texture_event(o,res,false);
+    if (const uint64_t obj=nr::resreg::object_of(1,handle)) {
+        ng::engine_texture_mips(reinterpret_cast<void*>(obj),handle,low_base,hi_base);
     }
 }
 D1_SYSV bool h_resident(uint32_t handle) {
+    // 0x7D5520: is every mip bound
     const auto obj=nr::resreg::object_of(1,handle);
-    return obj&&ng::binding::fully_resident(reinterpret_cast<const void*>(obj));
+    return obj&&ng::engine_texture_resident(reinterpret_cast<const void*>(obj));
 }
 D1_SYSV void h_flags(uint32_t flags,uint32_t* a,uint32_t* b) {
     const uint32_t value=1^((flags>>1)&1);
@@ -2509,12 +2474,20 @@ void native_draw_fullscreen(uint64_t device, uint64_t caller) {
 }
 void native_index_buffer_created(uint32_t handle) { nr::resreg::event(6, handle, true); }
 void native_vertex_buffer_created(uint32_t handle) { nr::resreg::event(4, handle, true); }
-void native_engine_texture_written(uint32_t handle) {
+void native_texture_built(uint32_t handle, const uint8_t* blocks, uint32_t first_level, uint32_t levels) {
     const uint64_t o = nr::resreg::object_of(1, handle);
-    const uint64_t res = o ? nr::resreg::get(o) : 0;
-    ++resev::g_built;
-    // (a texture not bound yet is prepared from these bytes at its bind, as any engine texture)
-    if (res) ng::native_texture_event(o, res, false), ++resev::g_rebuilt;
+    if (!o) return;
+    auto transaction = ng::texture_leases().retire();
+    ng::engine_texture_built(reinterpret_cast<void*>(o), handle, blocks, first_level, levels);
+}
+bool native_texture_build_size(uint32_t handle, uint32_t* width, uint32_t* height) {
+    const uint64_t o = nr::resreg::object_of(1, handle);
+    if (!o) return false;
+    auto transaction = ng::texture_leases().retire();
+    return ng::engine_texture_size(reinterpret_cast<void*>(o), handle, width, height);
+}
+uint64_t native_texture_build_mip_bytes(uint32_t block_bytes, uint32_t width, uint32_t height, uint32_t level) {
+    return ng::engine_texture_build_mip_bytes(block_bytes, width, height, level);
 }
 void* native_vertex_buffer_memory(const void* vb, uint64_t bytes) {
     return ng::active() ? ng::dynamic_buffer_memory(uint64_t(vb), bytes) : nullptr;
