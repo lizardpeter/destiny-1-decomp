@@ -55,6 +55,14 @@ Order from here (decided 2026-12-16, after steps 1's textures, buffers and shade
    `stencil_by_base` and the T#-word path for render targets. First: list every engine reader of a
    record's register block and T# words (00f841f0 from 0081c460, the decompress and resolve paths,
    restore_viewport_and_targets) and keep what they read.
+   Found so far: outside the device layer (007d/007e, all enhanced), the console library's render
+   target functions are called only from the record code (render_target_fill 00819f20 and its helpers
+   00819d20, 0081a0e0, 0081a2a0, 0081b500) and 007ca770 (depth-target setters). They use the format
+   (00f82b00: CB_COLOR_INFO), pitch (00f82ad0), height (00f82690: word 6), slice view (00f82410) and
+   other setters; no library getter returns the base address word, so the base is read inline where it
+   is read at all. Next: find those inline reads (word 0 of a colour block, word 3 of a depth block, the
+   T#'s word 0) and where the engine copies blocks (the device's target cache, T# copies at +0x65CC),
+   then choose where the id and mark go.
 2. Samplers at load: find what fills the effect interpreter's pointer tables (`+0x1008`, op 0x3f) and
    make the samplers there.
 3. The setters push the context's state (shaders, layout, streams, textures, samplers, constants,
