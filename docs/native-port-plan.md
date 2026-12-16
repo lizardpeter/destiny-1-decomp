@@ -399,10 +399,14 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
      constants it depends on at the draw (docs/native-renderer-design.md, "Local reads").
    - Earth patrol (lavapipe), per stats interval in the world: 450-480 decal draws read the
      G-buffer in place and about 330 runs sample depth while writing stencil, in place. Target
-     copies went from about 150 to 60. The 60 left are one decal shader's runs (about 30 per
-     interval) that the recompiler cannot prove read their own pixel. The in-world frame matches
-     the previous build's at the same frame (only the weapon's sway, the trees' wind and the
-     clouds differ).
+     copies went from about 150 to 30. The in-world frame matches the previous build's at the
+     same frame (only the weapon's sway, the trees' wind and the clouds differ).
+   - A list's end no longer takes the renderer lock for its own work: its pass end, upload
+     barriers and `vkEndCommandBuffer` run on the engine's thread (the command buffer and its
+     slot belong to the list); only the query predicates' shared slots, the statistics and the
+     slot's state change under the lock. Earth patrol in the world: the lists' engine-thread time
+     310 -> 70-100 ms per stats frame, the wait for the lock 77 -> 12-32 ms, the time a list end
+     holds the lock 103 -> 3-5 ms.
    Deletes: hazard inference and feedback snapshots.
 
 5. **The rest of the address path.** Textures the CPU writes (the dynamic-texture slots, tracked today by

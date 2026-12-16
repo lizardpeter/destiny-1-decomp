@@ -1476,7 +1476,14 @@ static bool may_write_vgpr(const Inst& in, uint32_t v) {
         return in.dst.is_vgpr() ? in_range(in.dst.vgpr(), std::strstr(name, "64") ? 2 : 1) : false;
     }
     case Enc::VINTRP: return in.dst.is_vgpr() ? in_range(in.dst.vgpr(), 1) : true;
-    case Enc::MIMG: case Enc::MUBUF: case Enc::MTBUF: return in_range(in.vdata, 5);
+    case Enc::MIMG: {  // one VGPR per dmask component (a gather writes four), one more with tfe
+        const bool gather = in.op == Op::IMAGE_GATHER4_LZ || in.op == Op::IMAGE_GATHER4_LZ_O;
+        return in_range(in.vdata, (gather ? 4u : uint32_t(__builtin_popcount(in.dmask))) + (in.tfe ? 1u : 0u));
+    }
+    case Enc::MUBUF: case Enc::MTBUF: return in_range(in.vdata, 5);
+    case Enc::DS:  // (stores write no VGPR; a read2 writes two)
+        if (in.op == Op::DS_WRITE_B32 || in.op == Op::DS_WRITE2_B32) return false;
+        return in.dst.is_vgpr() ? in_range(in.dst.vgpr(), in.op == Op::DS_READ2_B32 ? 2 : 1) : true;
     default: return true;
     }
 }

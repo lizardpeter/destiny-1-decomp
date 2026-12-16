@@ -920,7 +920,7 @@ struct Renderer {
     VkDescriptorSetLayout ia_layout = VK_NULL_HANDLE;  // set 2: the colour attachments read in place
     // local reads (feedback_snapshots): runs whose samples of an attachment they write are reads of
     // their own pixel, and why the others are not
-    uint64_t local_read_runs = 0, local_read_draws = 0, local_read_no[6] = {};
+    uint64_t local_read_runs = 0, local_read_draws = 0, local_read_no[8] = {};
     bool sampled_target(const uint32_t* t, uintptr_t rt, bool fill, Image*& target, Image*& stencil);
     // what these draws may write: bit i color target i, bit 8 depth, bit 9 stencil
     static uint32_t run_writes(const Draw* const* run, size_t n);
@@ -4907,11 +4907,12 @@ bool Renderer::local_read_run(const Draw* const* run, size_t n, Image* const* co
                 if (dr.tex_res[st2][slot] != 0) continue;
                 Image *ri = nullptr, *sti = nullptr;
                 if (!sampled_target(dr.tex[st2][slot], dr.tex_target[st2][slot], true, ri, sti) || ri != img) continue;
-                if (st2 == 0 || sti || !own_pixel_slot(dr, slot, img)) return false;
+                if (st2 == 0 || sti) return ++local_read_no[6], false;  // (a vertex shader's read, or the stencil)
+                if (!own_pixel_slot(dr, slot, img)) return false;
                 reads.push_back({&dr, uint8_t(slot), uint8_t(j)});
             }
     }
-    if (reads.empty()) return false;
+    if (reads.empty()) return ++local_read_no[7], false;
     rc().local_reads.insert(rc().local_reads.end(), reads.begin(), reads.end());
     ++local_read_runs;
     return true;
@@ -7305,6 +7306,20 @@ bool Renderer::recording_end(ListRecording& L, uint32_t& handle) {
     tr = &R;
     struct Restore { Recorder* p; ~Restore() { tr = p; } } restore{prev_tr};
     const uint64_t t_start = now_ns();
+    // The command buffer and its submission slot belong to this list (subs never moves): it is finished
+    // here, on the engine's thread, without the renderer lock. Only the query predicates (shared slots)
+    // and the statistics and the slot's state, which the submitting thread reads, take it.
+    end_pass();
+    R.pred_cur = -1;
+    if (R.q_on) {
+        std::lock_guard lk(m);
+        store_query_predicates();
+    }
+    R.q_on = false;
+    flush_uploads();
+    if (subs[R.cur].timepool)
+        vkCmdWriteTimestamp2(R.cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, subs[R.cur].timepool, 1);
+    vkEndCommandBuffer(R.cmd);
     std::lock_guard lk(m);
     if (!L.passes.empty()) {
         std::lock_guard pl(pass_stats_m);
@@ -7314,14 +7329,6 @@ bool Renderer::recording_end(ListRecording& L, uint32_t& handle) {
     par_draws += L.run.draws;
     ++par_runs;
     merge(L.run);
-    end_pass();
-    R.pred_cur = -1;
-    if (R.q_on) store_query_predicates();
-    R.q_on = false;
-    flush_uploads();
-    if (subs[R.cur].timepool)
-        vkCmdWriteTimestamp2(R.cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, subs[R.cur].timepool, 1);
-    vkEndCommandBuffer(R.cmd);
     subs[R.cur].state = Sub::Recorded;
     subs[R.cur].dyn = std::move(R.dyn);
     R.dyn.clear();
@@ -8647,10 +8654,11 @@ void print_stats() {
         g->dyn_events = g->dyn_bumps = g->dyn_verify_hits = g->dyn_verify_missed = g->dyn_target_bumps = g->dyn_late = 0;
         log("native renderer: local reads: %llu runs (%llu draws) read the colour attachment they write at their own pixel, in place | "
             "not: %llu shader not compiled, %llu not provably at the own pixel, %llu constants not 1/size, %llu view not the image, "
-            "%llu swizzled, %llu not colour attachment 0-3",
+            "%llu swizzled, %llu not colour attachment 0-3, %llu read by a vertex shader or as stencil, %llu no read found",
             (unsigned long long)g->local_read_runs, (unsigned long long)g->local_read_draws, (unsigned long long)g->local_read_no[0],
             (unsigned long long)g->local_read_no[1], (unsigned long long)g->local_read_no[2], (unsigned long long)g->local_read_no[3],
-            (unsigned long long)g->local_read_no[4], (unsigned long long)g->local_read_no[5]);
+            (unsigned long long)g->local_read_no[4], (unsigned long long)g->local_read_no[5], (unsigned long long)g->local_read_no[6],
+            (unsigned long long)g->local_read_no[7]);
         g->local_read_runs = g->local_read_draws = 0;
         std::fill(std::begin(g->local_read_no), std::end(g->local_read_no), 0);
         log("native renderer: feedback loops: %llu runs sample an attachment they do not write (read in place), %llu a depth aspect while they "

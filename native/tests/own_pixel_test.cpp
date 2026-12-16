@@ -28,9 +28,9 @@ uint32_t vop1(uint32_t op, uint32_t vdst, uint32_t src0) { return 0x3Fu << 25 | 
 uint32_t s_mov_b64(uint32_t sdst, uint32_t src) { return 0x17Du << 23 | sdst << 16 | 4u << 8 | src; }
 constexpr uint32_t V = 256;  // VGPR operand codes
 constexpr uint32_t kMulF32 = 8, kCvtI32F32 = 8, kMovB32 = 1;
-void mimg(std::vector<uint32_t>& c, uint32_t op, uint32_t vdata, uint32_t vaddr, uint32_t dmask) {
+void mimg(std::vector<uint32_t>& c, uint32_t op, uint32_t vdata, uint32_t vaddr, uint32_t dmask, uint32_t tsharp = 8) {
     c.push_back(0x3Cu << 26 | op << 18 | dmask << 8);
-    c.push_back(vaddr | vdata << 8 | (8u / 4) << 16 | (0u / 4) << 21);  // T# s[8:15], S# s[0:3]
+    c.push_back(vaddr | vdata << 8 | (tsharp / 4) << 16 | (0u / 4) << 21);  // T# s[8:15] (slot 0) or s[20:27] (slot 1), S# s[0:3]
 }
 void exp_done(std::vector<uint32_t>& c, uint32_t v) {
     c.push_back(0x3Eu << 26 | 0xF | 1u << 11 | 1u << 12);
@@ -42,8 +42,9 @@ Result translate(const std::vector<uint32_t>& code, uint8_t kind0 = 0) {
     d.stage = Stage::Pixel;
     d.code = reinterpret_cast<const uint8_t*>(code.data());
     d.code_size = uint32_t(code.size() * 4);
-    d.slots = {{kUsageImmSampler, 0, 0, 0}, {kUsageImmConstBuffer, 0, 4, 0}, {kUsageImmResource, 0, 8, 0}};
-    d.user_sgprs = 16;
+    d.slots = {{kUsageImmSampler, 0, 0, 0}, {kUsageImmConstBuffer, 0, 4, 0}, {kUsageImmResource, 0, 8, 0},
+               {kUsageImmResource, 1, 20, 0}};
+    d.user_sgprs = 28;
     d.ps_input_addr = 1u << 1 | 1u << 8 | 1u << 9;  // v0-1 perspective centre, v2 position x, v3 position y
     d.tex_kind[0] = kind0;
     return recompile(d);
@@ -93,7 +94,34 @@ std::vector<uint32_t> loop_before() {
     return c;
 }
 
+// an image read into v1 (one component) before the coordinates are computed in v2, v3: it writes v1 only
+std::vector<uint32_t> load_into_v1() {
+    std::vector<uint32_t> c{smrd_buffer_x4(16, 4, 12), waitcnt0()};
+    mimg(c, 32, 1, 0, 0x1, 20);  // image_sample v1, v[0:1] dmask x, from slot 1
+    c.push_back(vop2(kMulF32, 2, 18, 2));
+    c.push_back(vop2(kMulF32, 3, 19, 3));
+    mimg(c, 32, 6, 2, 0xF);
+    exp_done(c, 6);
+    c.push_back(endpgm());
+    return c;
+}
+
+// a ds_swizzle into v9 (one VGPR) before the coordinates: it writes v9 only
+std::vector<uint32_t> swizzle_before() {
+    std::vector<uint32_t> c{smrd_buffer_x4(16, 4, 12), waitcnt0()};
+    c.push_back(0x36u << 26 | 0x35u << 18 | 0x1Fu);  // ds_swizzle_b32 v9, v8 offset 0x1f
+    c.push_back(8u | 9u << 24);
+    c.push_back(vop2(kMulF32, 2, 18, 2));
+    c.push_back(vop2(kMulF32, 3, 19, 3));
+    mimg(c, 32, 6, 2, 0xF);
+    exp_done(c, 6);
+    c.push_back(endpgm());
+    return c;
+}
+
 int main() {
+    CHECK(translate(swizzle_before()).own_pixel_mask == 1);
+    CHECK(translate(load_into_v1()).own_pixel_mask == 1);  // (slot 0 at its own pixel; slot 1 is not)
     CHECK(translate(in_loop()).own_pixel_mask == 0);
     CHECK(translate(loop_before()).own_pixel_mask == 1);
     {
@@ -130,6 +158,6 @@ int main() {
         CHECK(translate(m).own_pixel_mask == 0);
     }
     if (failures) return 1;
-    std::printf("own-pixel proof: 10 programs as expected\n");
+    std::printf("own-pixel proof: 12 programs as expected\n");
     return 0;
 }

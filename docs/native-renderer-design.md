@@ -279,10 +279,12 @@ found in the code. Neither shows on lavapipe, which renders draws in order throu
         and that the slot's view is the image unchanged (2D, level 0, float, no swizzle). Only
         then is the slot a local read (`local_read_run`, `own_pixel_slot`).
       - Colour targets carry `VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT`.
-      Earth patrol: 450-480 such draws per stats interval in the world; copies 150 -> 60.
-    - A copy remains only for a run whose shader is not proven to read its own pixel (about 30
-      runs per interval, one decal shader) - where a PC engine would also copy, unless the proof
-      can be extended to it.
+      Earth patrol: 450-480 such draws per stats interval in the world; copies 150 -> 30.
+      (Two over-approximations had kept one decal shader out: an image read writing five VGPRs
+      whatever its component mask, and a `ds_swizzle` taken to write any VGPR.)
+    - About 30 copies per interval remain, from runs the local-read check does not take
+      (counted in the statistics by reason); a read of another pixel of the target being written
+      is a copy on a PC too.
 - **Copy-queue writes into textures.** The engine streams mips and glyphs with DMA_DATA
   before the draws that use them. The renderer prepared a list's textures (`pre_pass`) before
   executing its copies, so draws saw the old contents. On the engine-resource path a copy into
