@@ -13,6 +13,7 @@
 #include <initializer_list>
 
 #include "device_lists.h"
+#include "native_fixed_state.h"
 #include "native_submission.h"
 
 namespace d1::engine::gfx {
@@ -103,7 +104,7 @@ D1_GAME_ABI void cmdlist_begin_inherit_enhanced(GfxDevice* device, CmdListRecord
         const uint8_t on = saved->depth_bounds_on;  // (B0010 kept: the enable changes only with the bounds)
         if (device->depth_bounds_on != on &&
             !(device->depth_bounds[0] == saved->depth_bounds[0] && device->depth_bounds[1] == saved->depth_bounds[1])) {
-            game_function<D1_GAME_ABI void(uint32_t*, uint32_t)>(0x00f81dd0)(&device->state_25d0[3], on);
+            fixed::depth_bounds(fixed_state(device->state_25d0), on);
             device->depth_bounds_on = on;
             device->depth_bounds[0] = saved->depth_bounds[0];
             device->depth_bounds[1] = saved->depth_bounds[1];
@@ -385,27 +386,19 @@ D1_ENHANCED(007df5c0, set_samplers_gs_enhanced);
 
 D1_GAME_ABI void set_blend_preset_enhanced(GfxDevice* device, uint32_t preset) {
     if (device->blend_preset == preset) return;
-    const uint8_t* row = &image_global<uint8_t>(0x015d16c0) + uint64_t(preset) * 0x24;
-    auto u32 = [&](int o) { uint32_t v; std::memcpy(&v, row + o, 4); return v; };
-    uint32_t* blend = &device->state_25d0[2];
-    reg1()(0x00f819f0)(blend, row[4]);
-    game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t, uint32_t)>(0x00f81a10)(blend, u32(8), u32(0x10), u32(0xC));
-    game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t, uint32_t)>(0x00f81a30)(blend, u32(0x14), u32(0x1C), u32(0x18));
-    reg1()(0x00f7e410)(blend, 1);
+    // (the faithful function packs the preset into CB_BLEND0_CONTROL; the PC keeps it as Vulkan state)
+    fixed::blend(fixed_state(device->state_25d0), &image_global<uint8_t>(0x015d16c0) + uint64_t(preset) * 0x24);
     device->blend_preset = preset;
 }
 D1_ENHANCED(007de4a0, set_blend_preset_enhanced);
 
 D1_GAME_ABI void set_depth_preset_enhanced(GfxDevice* device, uint32_t preset) {
     if (device->depth_preset == preset) return;
-    const uint8_t* row = &image_global<uint8_t>(0x015d2390) + uint64_t(preset) * 0x10;
-    uint32_t func, op;
-    std::memcpy(&func, row + 4, 4);
-    std::memcpy(&op, row + 8, 4);
-    game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t)>(0x00f81a90)(&device->state_25d0[1], func, func);
-    reg1()(0x00f7e100)(&device->state_25d0[1], op);
-    const uint32_t no_clear = row[0xC] ^ 1u;
-    game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t)>(0x00f81c50)(&device->state_25d0[0], no_clear, no_clear);
+    // (the faithful function packs the polygon mode and cull mode into PA_SU_SC_MODE_CNTL and the clear
+    // disables into DB_RENDER_CONTROL; the PC keeps the cull mode as Vulkan state. The PC's draws are
+    // filled and its clears are explicit calls, so neither the polygon mode nor the clear disables has
+    // anything to drive.)
+    fixed::raster(fixed_state(device->state_25d0), &image_global<uint8_t>(0x015d2390) + uint64_t(preset) * 0x10);
     device->depth_preset = preset;
 }
 D1_ENHANCED(007de590, set_depth_preset_enhanced);
@@ -415,8 +408,7 @@ D1_GAME_ABI void set_poly_offset_preset_enhanced(GfxDevice* device, uint32_t pre
     const uint8_t* row = &image_global<uint8_t>(0x015d2420) + uint64_t(preset) * 0xC;
     float units;
     std::memcpy(&units, row + 4, 4);
-    const uint32_t on = (units + units) != 0.0f;
-    game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t)>(0x00f81ad0)(&device->state_25d0[1], on, on);
+    fixed::poly_offset(fixed_state(device->state_25d0), (units + units) != 0.0f);
     device->poly_offset_preset = preset;
 }
 D1_ENHANCED(007de640, set_poly_offset_preset_enhanced);
@@ -424,7 +416,7 @@ D1_ENHANCED(007de640, set_poly_offset_preset_enhanced);
 D1_GAME_ABI void set_depth_bounds_enhanced(GfxDevice* device, uint8_t on, float lo, float hi) {
     if (device->depth_bounds_on == on) return;
     if (device->depth_bounds[0] == lo && device->depth_bounds[1] == hi) return;  // (B0010 kept)
-    reg1()(0x00f81dd0)(&device->state_25d0[3], on);
+    fixed::depth_bounds(fixed_state(device->state_25d0), on);
     device->depth_bounds_on = on;
     device->depth_bounds[0] = lo;
     device->depth_bounds[1] = hi;
@@ -444,22 +436,9 @@ const uint8_t* stencil_state(GfxDevice* device, uint32_t preset) {
     return &image_global<uint8_t>(0x015d1e38);
 }
 void apply_stencil(GfxDevice* device, const uint8_t* st, bool ref_from_state, uint8_t ref) {
-    auto u32 = [&](int o) { uint32_t v; std::memcpy(&v, st + o, 4); return v; };
-    uint32_t* dsc = &device->state_25d0[3];
-    reg1()(0x00f81b30)(dsc, st[4]);
-    reg1()(0x00f81b80)(dsc, st[4]);
-    reg1()(0x00f81ec0)(dsc, u32(8));
-    reg1()(0x00f81d90)(dsc, u32(0x18));
-    auto ops = game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t, uint32_t)>;
-    ops(0x00f81e50)(&device->state_25d0[4], u32(0x10), u32(0xC), u32(0x14));
-    ops(0x00f81e70)(&device->state_25d0[4], u32(0x20), u32(0x1C), u32(0x24));
-    auto* refs = reinterpret_cast<uint8_t*>(&device->state_25d0[5]);
-    device->state_25d0[5] = 0;
-    refs[1] = st[5];
-    refs[2] = st[6];
-    const uint8_t r = ref_from_state && st[4] == 0 ? 0 : ref;
-    refs[0] = r;
-    refs[3] = r;
+    // (the faithful function packs the row into DB_DEPTH_CONTROL, DB_STENCIL_CONTROL and DB_STENCILREFMASK;
+    // the PC keeps Vulkan stencil state and the reference and masks a draw sets)
+    fixed::stencil(fixed_state(device->state_25d0), st, ref_from_state, ref);
 }
 }  // namespace
 
@@ -468,10 +447,7 @@ D1_GAME_ABI void set_stencil_preset_enhanced(GfxDevice* device, uint32_t preset,
     std::memcpy(&row_index, &image_global<uint8_t>(0x018dec70) + uint64_t(preset) * 4, 4);
     const uint8_t* row = &image_global<uint8_t>(device->flag_24 != 0 ? 0x015d1cd0 : 0x015d1d70) + uint64_t(row_index) * 0xC;
     const uint8_t* st = stencil_state(device, preset);
-    uint32_t sel;
-    std::memcpy(&sel, row + 8, 4);
-    reg1()(0x00f81b40)(&device->state_25d0[3], row[4]);
-    game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t)>(0x00f81d60)(&device->state_25d0[3], row[5], sel);
+    fixed::depth(fixed_state(device->state_25d0), row);
     apply_stencil(device, st, true, ref);
     device->stencil_preset = preset;
 }
@@ -529,17 +505,14 @@ D1_GAME_ABI void reset_device_state_enhanced(GfxDevice* device, uint8_t full) {
     device->depth_bounds[1] = 1.0f;
     device->state_25f0 = 0;
     if (full != 0) {
-        auto init_reg = game_function<D1_GAME_ABI void(uint32_t*)>(0x00992780);
-        init_reg(&device->state_25d0[0]);
-        game_function<D1_GAME_ABI void(uint32_t*)>(0x00f81a70)(&device->state_25d0[1]);
-        init_reg(&device->state_25d0[2]);
-        init_reg(&device->state_25d0[3]);
-        init_reg(&device->state_25d0[4]);
-        device->state_25d0[5] = 0;
+        fixed::reset(fixed_state(device->state_25d0));  // (the faithful register words' reset values)
         device->stencil_preset = 0;
         device->stencil_ref = 0xFFFFFFFF;
     }
     device->index_reset = 0;
+    // (blend_preset is 0 again: the colour write mask is preset 0's, as the console's draws read it from
+    // the preset table at the draw)
+    fixed_state(device->state_25d0).write_mask = fixed::u32(&image_global<uint8_t>(0x015d16c0), 0x20);
     if (device->context != nullptr) unbind_cbs(device, 2, 0);  // (VS constants slot 0, natively)
 }
 D1_ENHANCED(007dc270, reset_device_state_enhanced);
@@ -566,9 +539,8 @@ D1_GAME_ABI void draw_fullscreen_enhanced(float u, float v, GfxDevice* device, i
     }
     game_function<D1_GAME_ABI void(GfxDevice*, uint32_t)>(0x007de4a0)(device, 1);
     if (device->depth_preset != 1) {
-        game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t)>(0x00f81a90)(&device->state_25d0[1], 2, 2);
-        reg1()(0x00f7e100)(&device->state_25d0[1], 0);
-        game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t)>(0x00f81c50)(&device->state_25d0[0], 0, 0);
+        auto& fs = fixed_state(device->state_25d0);  // (fill, no culling, clears allowed)
+        fs.set(NativeFixedState::CullFront, false), fs.set(NativeFixedState::CullBack, false);
         device->depth_preset = 1;
     }
     if (device->flag_26 == 0) return;

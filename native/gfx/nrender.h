@@ -16,9 +16,9 @@ extern std::atomic<uint64_t> g_queue_lock_wait_ns, g_dma_bytes;  // (statistics:
 constexpr int kStages = 2;  // 0 = vertex, 1 = pixel
 constexpr uint8_t kTexIsTarget = 1u << 5;
 
-// A draw's fixed-function state in Vulkan form, built once per distinct engine state (the blend,
-// depth, stencil, polygon-offset presets and primitive setup the setters stored in the device
-// context) and shared by every draw that uses it: render_state() interns it, Draw::state names it.
+// A draw's fixed-function state in Vulkan form, as the engine's state setters keep it in the device
+// context (native_fixed_state.h), shared by every draw that uses it: render_state() interns it,
+// Draw::state names it.
 // Values that change per draw without changing the pipeline (stencil reference and masks, depth
 // bias amounts, viewport) stay on the draw.
 struct RenderState {
@@ -27,18 +27,14 @@ struct RenderState {
     uint8_t depth_bias = 0;
     uint8_t depth_test = 0, depth_write = 0, depth_compare = 0, stencil_test = 0;
     struct Face { uint8_t fail = 0, pass = 0, depth_fail = 0, compare = 0; } front, back;  // VkStencilOp / VkCompareOp
-    uint8_t stencil_op = 0;                  // the op that writes (z-pass, else z-fail, else fail): its value and mask
-    uint8_t stencil_ref_from_op = 0;         // the reference is the op's value (no test compares it)
     uint8_t stencil_writes = 0;              // some op changes the stencil
     uint8_t blend = 0;                       // blending requested (targets 0-3, where the format allows)
     uint8_t color_src = 0, color_dst = 0, color_op = 0, alpha_src = 0, alpha_dst = 0, alpha_op = 0;  // VkBlendFactor / VkBlendOp
-    uint8_t pad[3] = {};
+    uint8_t pad[5] = {};
     uint32_t write_mask = 0;                 // 4 bits per colour target
 };
 static_assert(sizeof(RenderState) == 36, "RenderState is stored in the pipeline spec file");
-// The id of the state these engine words describe (thread-safe; ids are stable for the process).
-uint32_t render_state(uint8_t prim, uint32_t su_sc_mode, uint32_t blend, uint32_t target_mask, uint32_t depth_ctl,
-                      uint32_t stencil_ctl);
+// The id of a state (thread-safe; ids are stable for the process).
 uint32_t render_state(const RenderState& s);
 const RenderState& render_state_of(uint32_t id);
 
@@ -115,7 +111,7 @@ struct Draw {
     // registers
     uint32_t state = 0;         // RenderState id (render_state)
     uint64_t pass = 0;          // the engine pass it belongs to (one target binding, or one inherited snapshot)
-    uint32_t stencil_ref = 0;   // DB_STENCILREFMASK: test value, test mask, write mask, op value
+    uint32_t stencil_ref = 0;   // the stencil reference, compare mask << 8, write mask << 16 (as the setters worked them out)
     float poly_offset = 0, poly_scale = 0;
     int32_t vp[4] = {};         // x, y, w, h
     float znear = 0, zfar = 1, zk = 1;

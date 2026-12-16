@@ -183,6 +183,10 @@ add_executable(own-pixel-test tests/own_pixel_test.cpp gfx/recompile.cpp gfx/spi
 target_include_directories(own-pixel-test PRIVATE gfx)
 add_test(NAME own-pixel COMMAND own-pixel-test)
 
+add_executable(fixed-state-test tests/fixed_state_test.cpp)
+target_include_directories(fixed-state-test PRIVATE src gfx ${vulkan_headers_SOURCE_DIR}/include)
+add_test(NAME fixed-state COMMAND fixed-state-test)
+
 add_executable(native-ranges-test tests/native_ranges_test.cpp)
 target_include_directories(native-ranges-test PRIVATE src)
 add_test(NAME native-ranges COMMAND native-ranges-test)

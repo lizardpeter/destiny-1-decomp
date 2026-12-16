@@ -22,11 +22,7 @@ shadPS4 code runs. Every 60th frame was drawn on lavapipe; in-world frames are c
 | `+0x1D78[s]` / `+0x1DF8[s]` | stream handle / offset; V#s are built with the engine's own `0xF7CF90` |
 | `+0x1E78 + stage*0x80` | T# pointers (Gnm stage 1 = PS, 2 = VS). **Copied at record time**: the engine builds some T#s in temporary memory |
 | `+0x2278` / `+0x22F8` | S# pointers, PS / VS (copied too) |
-| `+0x25D0` | PA_CL_CLIP_CNTL |
-| `+0x25D4` | PA_SU_SC_MODE_CNTL (cull, face, polygon offset enables) |
-| `+0x25D8` | CB_BLEND0_CONTROL (all MRTs) |
-| `+0x25DC` / `+0x25E0` / `+0x25E4` | DB_DEPTH_CONTROL / DB_STENCIL_CONTROL / DB_STENCILREFMASK |
-| `+0x25B4` | blend index: CB_TARGET_MASK = `*(0x15D16E0 + i*0x24)` |
+| `+0x25D0` (24 bytes) | the fixed-function state in Vulkan form (`NativeFixedState`, `native/src/native_fixed_state.h`): cull, depth bias, depth test/write/compare, stencil faces and the reference and masks a draw sets, blend factors and ops, the colour write mask. The console build kept six register words here (PA_CL_CLIP_CNTL, PA_SU_SC_MODE_CNTL, CB_BLEND0_CONTROL, DB_DEPTH_CONTROL, DB_STENCIL_CONTROL, DB_STENCILREFMASK); the enhanced setters write native state instead, and the engine itself only copies the bytes as a block |
 | `+0x25BC` | raster index: polygon offset = table `0x15D2424` (`+0`×2 offset, `+4`×32 slope) |
 | `+0x2578..+0x258C` | viewport x, y, w, h, znear, zfar |
 | `+0x26B0` / `+0x26E4 + i*0x2C` | Gnm DepthRenderTarget / RenderTarget[5] |

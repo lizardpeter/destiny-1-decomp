@@ -195,6 +195,17 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    renderer's recording time 75 -> 57 ms, lock wait 14.6 -> 10.2 ms, frames the same. Left of the
    lock: targets made at record fills and first bindings, CPU-written textures (`apply_cpu_writes`,
    uploads in the pre-pass), feedback copies, and list ends.
+   Progress: the fixed-function state is no longer register words. The engine's state setters
+   (`set_blend_preset`, `set_depth_preset`, `set_poly_offset_preset`, `set_depth_bounds`,
+   `set_stencil_preset`, `set_stencil_ref`, `reset_device_state`, `draw_fullscreen`, the depth-bounds
+   restore in `cmdlist_begin_inherit`) used to pack the engine's preset rows into the six GPU register
+   words the console build keeps at `+0x25D0`, through the Gnm bit-packing helpers, and every draw
+   decoded them again (`convert_state`, `stencil_dynamic`). The setters now convert each preset row to
+   Vulkan values once, when it is set, into the same 24 bytes (`NativeFixedState`), including the
+   stencil reference and masks Vulkan needs (the console's AND/OR/XOR ops worked out at the setter);
+   the draw copies those fields into its pipeline state. Deleted: the Gnm helper calls, `convert_state`,
+   `stencil_dynamic`, the interning by register words, the blend-table read per draw. Checked by
+   `fixed-state-test` (random setter sequences against the register-word path).
    Progress: vertex streams are no longer console descriptors. A draw's streams used to be packed into
    V# words (the Gnm vertex-buffer leaf) from the engine's declaration and bound buffer, then decoded
    again for the pipeline's vertex input, its key, the stream bindings and the persistent pipeline

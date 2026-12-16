@@ -248,76 +248,6 @@ VkImageViewType view_type(gcn::TexDim d) {
     }
 }
 
-VkBlendFactor blend_factor(uint32_t f) {
-    switch (f) {
-    case 0: return VK_BLEND_FACTOR_ZERO;
-    case 1: return VK_BLEND_FACTOR_ONE;
-    case 2: return VK_BLEND_FACTOR_SRC_COLOR;
-    case 3: return VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
-    case 4: return VK_BLEND_FACTOR_SRC_ALPHA;
-    case 5: return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-    case 6: return VK_BLEND_FACTOR_DST_ALPHA;
-    case 7: return VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
-    case 8: return VK_BLEND_FACTOR_DST_COLOR;
-    case 9: return VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
-    case 10: return VK_BLEND_FACTOR_SRC_ALPHA_SATURATE;
-    case 13: return VK_BLEND_FACTOR_CONSTANT_COLOR;
-    case 14: return VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
-    // dual-source factors: the translated shaders have no second output (and the device may not
-    // enable dualSrcBlend): undefined in Vulkan, so the first output stands in
-    case 15: return VK_BLEND_FACTOR_SRC_COLOR;
-    case 16: return VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
-    case 17: return VK_BLEND_FACTOR_SRC_ALPHA;
-    case 18: return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-    case 19: return VK_BLEND_FACTOR_CONSTANT_ALPHA;
-    case 20: return VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
-    default: return VK_BLEND_FACTOR_ONE;
-    }
-}
-VkBlendOp blend_op(uint32_t f) {
-    switch (f) {
-    case 1: return VK_BLEND_OP_SUBTRACT;
-    case 2: return VK_BLEND_OP_MIN;
-    case 3: return VK_BLEND_OP_MAX;
-    case 4: return VK_BLEND_OP_REVERSE_SUBTRACT;
-    default: return VK_BLEND_OP_ADD;
-    }
-}
-VkStencilOp stencil_op(uint32_t o) {
-    switch (o) {
-    case 1: return VK_STENCIL_OP_ZERO;
-    // 2 ONES, 3 REPLACE_TEST, 4 REPLACE_OP: a replace with the value set per draw (stencil_dynamic)
-    case 2: case 3: case 4: return VK_STENCIL_OP_REPLACE;
-    case 5: return VK_STENCIL_OP_INCREMENT_AND_CLAMP;
-    case 6: return VK_STENCIL_OP_DECREMENT_AND_CLAMP;
-    case 7: return VK_STENCIL_OP_INVERT;
-    case 8: return VK_STENCIL_OP_INCREMENT_AND_WRAP;
-    case 9: return VK_STENCIL_OP_DECREMENT_AND_WRAP;
-    // AND / OR with STENCILOPVAL: replace with 0 / 0xFF through a write mask of the bits
-    // concerned; XOR: invert those bits (stencil_dynamic)
-    case 10: case 11: return VK_STENCIL_OP_REPLACE;
-    case 12: return VK_STENCIL_OP_INVERT;
-    default: return VK_STENCIL_OP_KEEP;
-    }
-}
-// Reference and write mask for a draw's stencil ops (DB_STENCILREFMASK: test value, test mask,
-// write mask, op value). Vulkan has one reference for the test and REPLACE, and no
-// AND/OR/XOR: the op that writes (z-pass, else z-fail, else fail) picks the value and mask.
-void stencil_dynamic(const RenderState& rs, uint32_t refmask, uint32_t& ref, uint32_t& write_mask) {
-    ref = refmask & 0xFF, write_mask = refmask >> 16 & 0xFF;
-    const uint32_t opval = refmask >> 24 & 0xFF;
-    int value = -1;
-    switch (rs.stencil_op) {
-    case 2: value = 0xFF; break;
-    case 4: value = int(opval); break;
-    case 10: value = 0, write_mask &= ~opval & 0xFF; break;
-    case 11: value = 0xFF, write_mask &= opval; break;
-    case 12: write_mask &= opval; break;
-    default: break;
-    }
-    if (value >= 0 && rs.stencil_ref_from_op) ref = uint32_t(value);
-}
-
 }  // namespace
 
 // ---------------------------------------------------------------------------- render states
@@ -329,50 +259,8 @@ RenderState* const g_states = new RenderState[kMaxRenderStates];  // (heap: not 
 std::atomic<uint32_t> g_state_count{0};
 std::shared_mutex g_states_m;
 std::unordered_map<uint64_t, uint32_t> g_state_by_value;  // (hash of the RenderState)
-std::unordered_map<uint64_t, uint32_t> g_state_by_words;  // (hash of the engine words)
 
-RenderState convert_state(uint8_t prim, uint32_t su_sc_mode, uint32_t blend, uint32_t target_mask, uint32_t depth_ctl,
-                          uint32_t stencil_ctl) {
-    RenderState r{};
-    r.prim = prim;
-    r.cull = uint8_t((su_sc_mode & 1 ? VK_CULL_MODE_FRONT_BIT : 0) | (su_sc_mode & 2 ? VK_CULL_MODE_BACK_BIT : 0));
-    r.front_face = uint8_t((su_sc_mode & 4) ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);
-    r.depth_bias = (su_sc_mode >> 11 & 3) != 0;
-    r.depth_test = depth_ctl >> 1 & 1;
-    r.depth_write = depth_ctl >> 2 & 1;
-    r.depth_compare = uint8_t(depth_ctl >> 4 & 7);
-    r.stencil_test = depth_ctl & 1;
-    auto face = [](uint32_t func, uint32_t ops) {
-        return RenderState::Face{uint8_t(stencil_op(ops & 0xF)), uint8_t(stencil_op(ops >> 4 & 0xF)),
-                                 uint8_t(stencil_op(ops >> 8 & 0xF)), uint8_t(func & 7)};
-    };
-    r.front = face(depth_ctl >> 8, stencil_ctl);
-    r.back = (depth_ctl >> 7 & 1) ? face(depth_ctl >> 20, stencil_ctl >> 12) : r.front;
-    uint32_t op = stencil_ctl >> 4 & 0xF;
-    if (!op) op = stencil_ctl >> 8 & 0xF;
-    if (!op) op = stencil_ctl & 0xF;
-    r.stencil_op = uint8_t(op);
-    const uint32_t func = depth_ctl >> 8 & 7;
-    r.stencil_ref_from_op = func == 0 || func == 7 || !(depth_ctl & 1);
-    r.stencil_writes = (stencil_ctl & 0xFFFFFF) != 0;
-    if (blend >> 30 & 1) {
-        r.blend = 1;
-        r.color_src = uint8_t(blend_factor(blend & 0x1F));
-        r.color_op = uint8_t(blend_op(blend >> 5 & 7));
-        r.color_dst = uint8_t(blend_factor(blend >> 8 & 0x1F));
-        if (blend >> 29 & 1) {
-            r.alpha_src = uint8_t(blend_factor(blend >> 16 & 0x1F));
-            r.alpha_op = uint8_t(blend_op(blend >> 21 & 7));
-            r.alpha_dst = uint8_t(blend_factor(blend >> 24 & 0x1F));
-        } else {
-            r.alpha_src = r.color_src, r.alpha_op = r.color_op, r.alpha_dst = r.color_dst;
-        }
-    }
-    r.write_mask = target_mask;
-    return r;
-}
-
-uint32_t intern_state(const RenderState& r, uint64_t words_key, bool by_words) {
+uint32_t intern_state(const RenderState& r) {
     const uint64_t vk = hash_bytes(&r, sizeof r);
     std::unique_lock lk(g_states_m);
     uint32_t id;
@@ -386,32 +274,9 @@ uint32_t intern_state(const RenderState& r, uint64_t words_key, bool by_words) {
         g_state_count.store(id + 1, std::memory_order_release);
         g_state_by_value[vk] = id;
     }
-    if (by_words) g_state_by_words[words_key] = id;
     return id;
 }
 }  // namespace
-
-uint32_t render_state(uint8_t prim, uint32_t su_sc_mode, uint32_t blend, uint32_t target_mask, uint32_t depth_ctl,
-                      uint32_t stencil_ctl) {
-    const uint64_t words[3] = {uint64_t(prim) << 32 | su_sc_mode, uint64_t(blend) << 32 | target_mask,
-                               uint64_t(depth_ctl) << 32 | stencil_ctl};
-    struct Last { uint64_t w[3]; uint32_t id; bool valid; };
-    static thread_local Last last[16]{};
-    const uint64_t key = hash_bytes(words, sizeof words);
-    Last& l = last[key & 15];
-    if (l.valid && std::memcmp(l.w, words, sizeof words) == 0) return l.id;
-    uint32_t id;
-    bool found = false;
-    {
-        std::shared_lock lk(g_states_m);
-        if (auto it = g_state_by_words.find(key); it != g_state_by_words.end()) id = it->second, found = true;
-    }
-    // (a words hash collision would only cost a wrong cached id; the value check below decides)
-    const RenderState r = convert_state(prim, su_sc_mode, blend, target_mask, depth_ctl, stencil_ctl);
-    if (!found || std::memcmp(&g_states[id], &r, sizeof r) != 0) id = intern_state(r, key, true);
-    std::memcpy(l.w, words, sizeof words), l.id = id, l.valid = true;
-    return id;
-}
 
 uint32_t render_state(const RenderState& s) {
     {
@@ -420,7 +285,7 @@ uint32_t render_state(const RenderState& s) {
         if (auto it = g_state_by_value.find(vk); it != g_state_by_value.end() && std::memcmp(&g_states[it->second], &s, sizeof s) == 0)
             return it->second;
     }
-    return intern_state(s, 0, false);
+    return intern_state(s);
 }
 
 const RenderState& render_state_of(uint32_t id) { return g_states[id < g_state_count.load(std::memory_order_acquire) ? id : 0]; }
@@ -3804,7 +3669,7 @@ const uint8_t* Renderer::shader_disk_frame(uint32_t fi) {  // (pipe_m held)
 
 void Renderer::load_pipeline_specs() {
     if (!opt.pipeline_cache) return;
-    const std::string path = std::string(opt.pipeline_cache) + ".specs.v4";
+    const std::string path = std::string(opt.pipeline_cache) + ".specs.v5";
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return;
     std::fseek(f, 0, SEEK_END);
@@ -5170,11 +5035,8 @@ uint32_t Renderer::run_writes(const Draw* const* run, size_t n) {
         for (int i = 0; i < 8; ++i)
             if (rs.write_mask >> (4 * i) & 0xF) w |= 1u << i;
         if (rs.depth_write) w |= 1u << 8;  // (z write; conservatively even without the z test)
-        if (rs.stencil_test && rs.stencil_writes) {  // stencil test: written unless every op keeps or nothing is writable
-            uint32_t ref, wm;
-            stencil_dynamic(rs, dr.stencil_ref, ref, wm);
-            if (wm) w |= 1u << 9;
-        }
+        if (rs.stencil_test && rs.stencil_writes && (dr.stencil_ref >> 16 & 0xFF))  // written unless every op keeps or nothing is writable
+            w |= 1u << 9;
         if (dr.kind == Draw::Clear || dr.clear_flags) w = 0x3FF;
         if(w==0x3ff)break;
     }
@@ -6149,8 +6011,7 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
         ds.dyn_key = dkey;
     }
     if(!ds.valid||ds.raw_state!=dr.state||ds.raw_stencil_ref!=dr.stencil_ref){
-        uint32_t sref, swm;
-        stencil_dynamic(render_state_of(dr.state), dr.stencil_ref, sref, swm);
+        const uint32_t sref = dr.stencil_ref & 0xFF, swm = dr.stencil_ref >> 16 & 0xFF;
         const uint32_t cmask = dr.stencil_ref >> 8 & 0xFF;
         if (!ds.valid || ds.sref != sref) vkCmdSetStencilReference(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, sref), ds.sref = sref;
         if (!ds.valid || ds.cmask != cmask) vkCmdSetStencilCompareMask(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, cmask), ds.cmask = cmask;
@@ -8014,7 +7875,7 @@ void Renderer::save_pipeline_cache() {
             if (ok) std::remove(path.c_str()), std::rename(tmp.c_str(), path.c_str());
         }
         if (!specs->empty()) {
-            const std::string sp_path = path + ".specs.v4", sp_tmp = sp_path + ".tmp";
+            const std::string sp_path = path + ".specs.v5", sp_tmp = sp_path + ".tmp";
             if (FILE* sf = std::fopen(sp_tmp.c_str(), "wb")) {
                 const bool sok = std::fwrite(specs->data(), sizeof(DiskPipeSpec), specs->size(), sf) == specs->size();
                 std::fclose(sf);

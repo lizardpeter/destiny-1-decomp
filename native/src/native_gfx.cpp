@@ -47,6 +47,7 @@
 #include "../gfx/native_cbm_pool.h"
 #include "native_submission.h"
 #include "device_lists.h"
+#include "native_fixed_render_state.h"
 #include "../gfx/native_close_contract.h"
 #include "../gfx/native_resource_identity.h"
 #include "../gfx/native_texture_leases.h"
@@ -74,7 +75,11 @@ namespace {
 
 // ---- device object fields (eboot 01.33)
 constexpr uint64_t kVsShader = 0x1D28, kPsShader = 0x1D30, kVertexDecl = 0x1D60;
-constexpr uint64_t kBlendIndex = 0x25B4, kRasterIndex = 0x25BC;
+constexpr uint64_t kRasterIndex = 0x25BC;
+constexpr uint64_t kFixedState = 0x25D0;  // GfxDevice::state_25d0: the setters' native state (native_fixed_state.h)
+
+uint32_t fixed_render_state(uint8_t prim, const d1::NativeFixedState& f) { return ng::render_state(d1::to_render_state(prim, f)); }
+uint32_t fixed_stencil(const d1::NativeFixedState& f) { return d1::to_stencil_values(f); }
 constexpr uint64_t kColorTarget0 = 0x26E4;
 
 template <class T>
@@ -404,13 +409,10 @@ ng::Draw* capture(uint64_t dev,uint32_t engine_prim,uint64_t caller=0,bool captu
     }
     }
     }
-    // The fixed-function state the preset setters left in the context (primitive setup, depth and
-    // polygon-offset presets in 0x25D4, blend 0x25D8, depth 0x25DC, stencil 0x25E0, the blend
-    // preset's target mask), as a native state built once per distinct combination.
-    d->state = ng::render_state(d->prim, field<uint32_t>(dev, 0x25D4), field<uint32_t>(dev, 0x25D8),
-                                eb<uint32_t>(0x15D16E0 + uint64_t(field<uint32_t>(dev, kBlendIndex)) * 0x24),
-                                field<uint32_t>(dev, 0x25DC), field<uint32_t>(dev, 0x25E0));
-    d->stencil_ref = field<uint32_t>(dev, 0x25E4);
+    // The fixed-function state the setters keep natively in the context
+    const auto& fs = *reinterpret_cast<const d1::NativeFixedState*>(dev + kFixedState);
+    d->state = fixed_render_state(d->prim, fs);
+    d->stencil_ref = fixed_stencil(fs);
     const uint64_t rast = 0x15D2424 + uint64_t(field<uint32_t>(dev, kRasterIndex)) * 0xC;
     d->poly_offset = eb<float>(rast) * 2.0f;
     d->poly_scale = eb<float>(rast + 4) * eb<float>(0x165FE78);
@@ -441,7 +443,8 @@ struct LiveDraw {
     uint64_t desc_gen = 0;  // record_target_generation() when the sampled targets were last looked up
     const uint8_t *vs = nullptr, *ps = nullptr;
     bool state = false;
-    uint32_t state_in[6] = {};
+    uint8_t state_prim = 0;
+    d1::NativeFixedState state_in{};
     ng::Draw::Kind kind = ng::Draw::Auto;
     ng::Draw::Res ires{};
 };
@@ -560,15 +563,12 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
         L.vs = d->vs, L.ps = d->ps, L.dirty |= ng::kMaterialTextures;
     }
     // the fixed-function state (see capture)
-    const uint32_t in[6] = {d->prim, field<uint32_t>(dev, 0x25D4), field<uint32_t>(dev, 0x25D8),
-                            eb<uint32_t>(0x15D16E0 + uint64_t(field<uint32_t>(dev, kBlendIndex)) * 0x24),
-                            field<uint32_t>(dev, 0x25DC), field<uint32_t>(dev, 0x25E0)};
-    if (!L.state || std::memcmp(in, L.state_in, sizeof in) != 0) {
-        d->state = ng::render_state(uint8_t(in[0]), in[1], in[2], in[3], in[4], in[5]);
-        std::memcpy(L.state_in, in, sizeof in);
-        L.state = true;
+    const auto& fs = *reinterpret_cast<const d1::NativeFixedState*>(dev + kFixedState);
+    if (!L.state || L.state_prim != d->prim || std::memcmp(&fs, &L.state_in, sizeof fs) != 0) {
+        d->state = fixed_render_state(d->prim, fs);
+        L.state_in = fs, L.state_prim = d->prim, L.state = true;
     }
-    d->stencil_ref = field<uint32_t>(dev, 0x25E4);
+    d->stencil_ref = fixed_stencil(fs);
     const uint64_t rast = 0x15D2424 + uint64_t(field<uint32_t>(dev, kRasterIndex)) * 0xC;
     d->poly_offset = eb<float>(rast) * 2.0f;
     d->poly_scale = eb<float>(rast + 4) * eb<float>(0x165FE78);
