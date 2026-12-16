@@ -24,7 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TABLE = ROOT / "records" / "translation_ratchet.tsv"
 CODE_DIRS = ("native", "enhanced", "include")
-CODE_EXT = {".cpp", ".h", ".hpp", ".c", ".cc"}
+CODE_EXT = {".cpp", ".h", ".hpp", ".c", ".cc", ".inc"}
 NATIVE_CHECK = ("Native check:", "Engine call:", "Gone:", "Ratchet:")
 EXCEPTION = "Owner-approved translation exception:"
 
