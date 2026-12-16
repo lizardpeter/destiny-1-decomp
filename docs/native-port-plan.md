@@ -55,6 +55,17 @@ Order from here (decided 2026-12-16, after steps 1's textures, buffers and shade
    `stencil_by_base` and the T#-word path for render targets. First: list every engine reader of a
    record's register block and T# words (00f841f0 from 0081c460, the decompress and resolve paths,
    restore_viewport_and_targets) and keep what they read.
+   Done in part: each fill of a record writes the fill's number and the record's id into the T#'s
+   last word (`0xD2 << 24 | fill << 8 | id`; no console T# uses that word, the engine's own code keeps
+   reading the address words it wrote), and the fill names its image (`rec_image[id][fill]`). Every
+   copy the engine passes on by value carries the mark; the draw call reads the image from it.
+   `find_desc` / `publish_desc` (the T#-word table) are gone. The record id alone was not enough:
+   copies outlive a record's release and the id's reuse for another target (about 3,000 releases per
+   stats interval in Earth patrol), and resolving those to the id's new image washed the frame out;
+   the fill number keeps each copy on the image it was made for. Still translating: the fill makes the
+   image from the record's register words (`color_target` / `depth_target`, `rec_targets` by
+   `reg_key`), the mark is read out of T# words (rule 2), T#-only records go by address
+   (`target_for`, `stencil_by_base`), and the engine still writes the PS4 blocks (rule 3).
    Found so far: outside the device layer (007d/007e, all enhanced), the console library's render
    target functions are called only from the record code (render_target_fill 00819f20 and its helpers
    00819d20, 0081a0e0, 0081a2a0, 0081b500) and 007ca770 (depth-target setters). They use the format

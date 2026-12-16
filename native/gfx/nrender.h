@@ -264,8 +264,9 @@ uint64_t texture_source_writes();  // (statistics, since the last call)
 // the renderer owns the record's image from the fill (made before any draw uses it).
 void target_record_filled(const uint32_t* record);
 // The target a T# reads (see Draw::tex_target): the image its record's fill made it for; lock-free.
+// The image a render-target record's T# (or a copy of it) reads: the T# carries the record's id.
 uintptr_t record_target(const uint32_t* tsharp);
-// Changes whenever a render-target record's fill publishes a T# (what record_target returns may change).
+// Changes whenever a record's image changes (what record_target returns may change).
 uint64_t record_target_generation();
 void target_record_released(const uint32_t* record);
 void discard_recorded(uint32_t handle);
