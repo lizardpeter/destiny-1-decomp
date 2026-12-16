@@ -2494,12 +2494,8 @@ void native_engine_texture_written(uint32_t handle) {
     // (a texture not bound yet is prepared from these bytes at its bind, as any engine texture)
     if (res) ng::native_texture_event(o, res, false), ++resev::g_rebuilt;
 }
-void native_vertex_buffer_written(const void* vb) {
-    const uint64_t o = uint64_t(vb);
-    const uint64_t res = nr::resreg::get(o);
-    if (!res || !ng::active()) return;  // (not an engine resource: nothing native to update)
-    const auto b = ng::binding::vertex_source(vb);
-    ng::native_buffer_event(o, res, b.base, b.size, false, true);
+void* native_vertex_buffer_memory(const void* vb, uint64_t bytes) {
+    return ng::active() ? ng::dynamic_buffer_memory(uint64_t(vb), bytes) : nullptr;
 }
 void native_draw_quads(uint64_t device, uint32_t prim, uint32_t first, int32_t prims, uint64_t caller) {
     DrawCallTimer t;

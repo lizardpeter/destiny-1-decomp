@@ -2,6 +2,8 @@
 // (docs/source-tree.md); the names are made up (records/names.tsv).
 #include "engine/gfx/vertex_buffer.h"
 
+#include "engine/gfx/device_context.h"
+
 #include <cstring>
 
 namespace d1::engine::gfx {
@@ -40,11 +42,34 @@ D1_GAME_ABI uint32_t vertex_buffer_create(int32_t kind, int32_t stride, int32_t 
 }
 D1_FAITHFUL(007d3fc0, vertex_buffer_create);
 
+D1_GAME_ABI bool vertex_buffer_memory(int32_t, int32_t, int32_t, const void* data, void* vb) {
+    auto* v = static_cast<VertexBufferData*>(vb);
+    void* mem = game_function<D1_GAME_ABI void*(uint64_t, uint32_t)>(0x000b4a60)(v->bytes, 0xe);
+    v->address = uint64_t(mem);
+    if (mem && data && v->bytes)  // (the original reads the size again)
+        game_function<D1_GAME_ABI void*(void*, const void*, uint64_t)>(0x012aa7c0)(mem, data, v->bytes);
+    return true;
+}
+D1_FAITHFUL(007e5750, vertex_buffer_memory);
+
+D1_GAME_ABI void* vertex_buffer_lock(void* vb) {
+    auto* v = static_cast<VertexBufferData*>(vb);
+    uint64_t mem = v->address;
+    if (__atomic_load_n(&v->lock, __ATOMIC_SEQ_CST) == 0 &&
+        game_function<D1_GAME_ABI bool(const int32_t*)>(0x007d2a50)(&v->kind)) {
+        v->locked = 1;
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        __atomic_exchange_n(&v->lock, 1, __ATOMIC_SEQ_CST);  // (the original's compare-exchange loop stores 1 whatever was there)
+        mem = v->address;
+    }
+    return reinterpret_cast<void*>(mem);
+}
+D1_FAITHFUL(007d64b0, vertex_buffer_lock);
+
 D1_GAME_ABI void vertex_buffer_unlock(void* vb) {
-    uint8_t* p = static_cast<uint8_t*>(vb);
-    p[0x1c] = 0;
-    int32_t* lock = reinterpret_cast<int32_t*>(p + 0x34);
-    if (__atomic_load_n(lock, __ATOMIC_SEQ_CST) == 1) __atomic_store_n(lock, 0, __ATOMIC_SEQ_CST);
+    auto* v = static_cast<VertexBufferData*>(vb);
+    v->locked = 0;
+    if (__atomic_load_n(&v->lock, __ATOMIC_SEQ_CST) == 1) __atomic_store_n(&v->lock, 0, __ATOMIC_SEQ_CST);
 }
 D1_FAITHFUL(007d6510, vertex_buffer_unlock);
 

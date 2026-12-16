@@ -787,14 +787,42 @@ Vertex buffers the engine's code creates (34 in an Earth patrol run: a cube, deb
 trail geometry) go through `vertex_buffer_create` (`007d3fc0`), and the engine changes one only
 through its lock, ending the write with `vertex_buffer_unlock` (`007d6510`); faithful sources in
 src/evil/shared/engine/source/engine/gfx/vertex_buffer.cpp, tests/replay/verify_vertex_buffer.py.
-Their enhanced overrides (P0045) register the created buffer as a type-4 resource and, at each unlock,
-replace its native allocation with the new contents (draws recorded before keep the old one, freed
-when the GPU is done with it). Earth patrol: hashing every one at every bind (131,072 checks) found 0
-changes outside a lock; the engine writes about 4-5 of them per frame (about 1.4 MiB). A first
-measurement had missed these: the counter for vertex streams outside engine resources was never
-incremented, and deleting the copy path below showed them (56,478 draws skipped in one run). The
-next step for these few rewritten-every-frame buffers is the one a PC engine takes: the lock hands
-out memory the GPU reads directly, so the unlock has nothing to copy.
+Their enhanced overrides (P0045) register the created buffer as a type-4 resource. Earth patrol: hashing
+every one at every bind (131,072 checks) found 0 changes outside a lock. A first measurement had missed
+these: the counter for vertex streams outside engine resources was never incremented, and deleting the
+copy path below showed them (56,478 draws skipped in one run).
+
+### Engine-written vertex buffers
+
+The engine writes a vertex buffer only through its lock, and only the kind it creates for it (kind 1,
+`vertex_buffer_create` through `007d4100`). Every such buffer is made in twos or threes (speedtree and
+decorator chunks, particles, trails, debug lines: `007f0000`, `00830000`, `00850000`, `00870000`,
+`008a0000`, `01060000`) and its writer cycles through them, one lock a frame each, as an engine does with
+buffers the GPU reads in place. Each of the seven callers of `vertex_buffer_lock` (`007d64b0`) then
+writes what it draws from the start: a full `memcpy`, or appends from a cursor it resets at the lock
+(`008490d0`, `008a97b0`). None reads back or relies on what a buffer held before the lock.
+
+P0045 copied the buffer at each unlock into a new device-local allocation: the whole buffer (up to
+960,000 bytes) to a CPU copy, a staging buffer and a GPU copy, about 145 of them and 48 MiB per stats
+interval in Earth patrol. P0048 does what a PC game's dynamic vertex buffer does instead. A kind-1
+buffer's memory comes from the renderer at its creation (`vertex_buffer_memory`, `007e5750`, the
+engine-heap allocation it replaces): host-visible geometry blocks, device-local too where the GPU
+offers it, mapped for good. The engine writes its vertices straight into them and the GPU reads them
+there. Each lock that starts a write (`vertex_buffer_lock`) hands the buffer new memory and the old
+allocation retires once the GPU is done with it, as a driver renames a buffer mapped for a discarding
+write, so a frame the GPU has not drawn yet keeps what it was recorded with whatever the engine's own
+buffer count and the frames in flight. The unlock is the original's again; nothing copies or uploads.
+Faithful sources for both in src/evil/shared/engine/source/engine/gfx/vertex_buffer.cpp
+(tests/replay/verify_vertex_buffer.py). A kind-1 buffer created before the renderer exists, or that gets
+no memory from it (a logged BLOCKER), keeps the engine heap's memory and is uploaded once, like kind 0.
+
+Measured in Earth patrol (lavapipe, runs to in_world): before, 145-155 buffer copies per stats
+interval (48-51 MiB, 30-43 ms of loader time); now 0, with 140-151 locks per interval each handed new
+memory and none refused. With `D1_NG_CHECK_LIFETIME=1` (which now reports its count in the
+statistics) 5,288,209 geometry bindings were checked: none read memory already freed or freed while
+a draw could still read it. 0 draws skipped; the world frames are correct (the speedtree chunks, the
+HUD). Not measured yet: a discrete GPU, where these reads cross PCIe unless the memory is device-local
+and mapped (resizable BAR), as a PC game's dynamic buffers do.
 
 With that, every vertex and index a draw reads comes from an engine buffer's native allocation
 or the draw's own inline data (draw_inline). Measured 0 draws with geometry anywhere else at the

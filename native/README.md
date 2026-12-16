@@ -135,7 +135,7 @@ Native renderer (`native/gfx`): the native asset loader and resource registry ar
 | `D1_NG_RING_SYSMEM=1` | keep the upload ring in system memory (default: device-local host-visible memory when the GPU offers it) |
 | `D1_NG_PENDING_STATS=1` | log the pending draw / constant event lookups per submission |
 | `D1_NG_FRAMES_IN_FLIGHT=<n>` | frames the CPU may record ahead of the GPU (default 2) |
-| `D1_NG_CHECK_LIFETIME=1` | test switch: checks that every geometry allocation a draw binds is allocated, and is not freed while a recording that bound it is recording, recorded or in flight; violations logged as `LIFETIME` |
+| `D1_NG_CHECK_LIFETIME=1` | test switch: checks that every geometry allocation a draw binds is allocated, and is not freed while a recording that bound it is recording, recorded or in flight; violations logged as `LIFETIME`, the number checked in the statistics ("lifetime check") |
 | `D1_NG_GPU_TIMING=1` | optional GPU submission timestamp spans, collected after fences complete; logs summed/mean/max spans (not utilization, spans can overlap). |
 | `D1_PC_PTHREAD_KEYS=1` | experimental native guest key registry with a single host exit-notification key; guest destructor/cancellation behavior still needs live validation |
 | `D1_FIOS_TRACE=1` | Bounded first 32 calls per native FIOS import argument trace |

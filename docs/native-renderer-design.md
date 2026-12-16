@@ -223,8 +223,10 @@ object gets an id and an epoch.
   uploads at load.
   - Textures are detiled without the renderer lock and committed into the shared upload slot.
   - Work for a resource that changed again meanwhile is dropped.
-- **Dynamic memory** keeps write tracking: the engine's own CPU-written textures and inline
-  vertices.
+- **Dynamic memory** (historical: this was the state then) kept write tracking: the engine's own
+  CPU-written textures and inline vertices. Write tracking is gone since; the engine's writers report
+  their writes (below), and the vertex buffers the engine writes live in memory the GPU reads in place
+  (P0048, docs/native-port-plan.md "Engine-written vertex buffers").
 - **Measured** (patrol, lavapipe): per frame, write faults 50 -> 5, geometry uploads 8.4 -> 0.9
   MiB, texture copies 11.3 -> 4.8 MiB; geometry memory 271 -> 48 MiB.
 - Orbit loading: 2,061 textures and 5,310 buffers were uploaded ahead of use and 10,380 moves

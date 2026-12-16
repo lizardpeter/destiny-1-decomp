@@ -147,10 +147,21 @@ struct VertexLayout {
 static_assert(offsetof(VertexLayout, elements) == 0x14 && sizeof(VertexLayout::Element) == 8);
 
 // A vertex or index buffer as its tag handle resolves (names made up).
+// The fields from +0x00 to +0x1c and +0x34 are those vertex_buffer_create sets up (007d6410) and the lock and
+// unlock change (include/engine/gfx/vertex_buffer.h).
 struct VertexBufferData {
-    uint8_t unknown_00[0x28];
+    uint32_t bytes;               // +0x00 stride * vertices
+    int32_t stride;               // +0x04
+    uint32_t marker;              // +0x08 0xDDDD0000
+    int32_t kind;                 // +0x0c 1: written through vertex_buffer_lock, 0: filled once at creation
+    uint32_t type;                // +0x10 4
+    uint32_t flags;               // +0x14
+    uint32_t writable;            // +0x18 kind == 1
+    uint8_t locked;               // +0x1c set by vertex_buffer_lock, cleared by vertex_buffer_unlock
+    uint8_t unknown_1d[0x0b];
     uint64_t address;             // +0x28
     int32_t vertices;             // +0x30
+    int32_t lock;                 // +0x34 1 while locked
 };
 struct IndexBufferData {
     uint8_t unknown_00[0x30];
@@ -158,7 +169,8 @@ struct IndexBufferData {
     uint32_t wide;                // +0x38 1: 32-bit indices, 0: 16-bit
     uint32_t count;               // +0x3c
 };
-static_assert(offsetof(VertexBufferData, vertices) == 0x30 && offsetof(IndexBufferData, count) == 0x3C);
+static_assert(offsetof(VertexBufferData, kind) == 0x0C && offsetof(VertexBufferData, locked) == 0x1C &&
+              offsetof(VertexBufferData, vertices) == 0x30 && offsetof(VertexBufferData, lock) == 0x34 && offsetof(IndexBufferData, count) == 0x3C);
 
 // A Gnm render target (11 dwords) and depth render target (13 dwords) as the device caches them.
 struct RenderTargetRegs { uint32_t w[11]; };

@@ -206,7 +206,11 @@ uint64_t material_generation();
 // An engine buffer's bytes for its native allocation: at its bind (kept across moves, which do not change
 // them) or, written true, when the engine has written new contents (a new allocation with them; draws
 // recorded before keep the old one).
-void native_buffer_event(uint64_t obj, uint64_t res, uint64_t base, uint64_t size, bool index, bool written = false);
+void native_buffer_event(uint64_t obj, uint64_t res, uint64_t base, uint64_t size, bool index);
+// Memory for an engine-written vertex buffer (vertex_buffer_lock's kind), mapped for good and read by the GPU in
+// place: new at the buffer's creation and at each lock, the previous allocation retiring once the GPU is done.
+// nullptr when none is left (a logged blocker) or there is no renderer.
+void* dynamic_buffer_memory(uint64_t obj, uint64_t bytes);
 // Exact native geometry source ownership, called under the resource capture gate.
 void prefetch_shader(const uint8_t* obj, bool is_vs, uint64_t res = 0, uint64_t tag = 0);
 void prefetch_shader_pair(const uint8_t* vs_obj, const uint8_t* ps_obj);

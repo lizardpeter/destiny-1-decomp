@@ -53,10 +53,12 @@ void native_texture_written(const uint32_t* tsharp);
 // The engine created an index buffer from its own data (index_buffer_create): the buffer is an engine
 // resource from here, its native allocation filled once with the bytes it was created with.
 void native_index_buffer_created(uint32_t handle);
-// The same for a vertex buffer the engine creates (vertex_buffer_create), and its contents replaced when the
-// engine ends a write through its lock (vertex_buffer_unlock).
+// The same for a vertex buffer the engine creates (vertex_buffer_create).
 void native_vertex_buffer_created(uint32_t handle);
-void native_vertex_buffer_written(const void* vb);
+// Memory the GPU reads in place for a vertex buffer the engine writes (the kind vertex_buffer_lock locks),
+// bytes long: at its creation and at each lock. nullptr without a renderer, or when none is left (a logged
+// blocker).
+void* native_vertex_buffer_memory(const void* vb, uint64_t bytes);
 // The engine wrote an engine texture's memory (texture_build): its native image is prepared again from it.
 void native_engine_texture_written(uint32_t handle);
 // A constant buffer bound for a stage's slot (the engine's Gnm stage number), addr null: none.

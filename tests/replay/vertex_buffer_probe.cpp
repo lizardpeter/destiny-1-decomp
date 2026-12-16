@@ -1,7 +1,7 @@
 // The probe for verify_vertex_buffer.py: the reconstruction (engine/gfx/vertex_buffer.cpp), a tag table in probe
 // memory and recorders for the tag allocator (000cdf40), the tag's publish (000ce4b0) and release (000ce550),
 // the GPU memory allocator (000b4a60) and memcpy. The object setup (007d6410) and memory setup (007e5750) run as the
-// original's.
+// original's in vertex_buffer_create; vertex_buffer_lock and vertex_buffer_memory are also called on objects of their own.
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
@@ -86,6 +86,14 @@ void probe_case(uint64_t seed, int64_t* args) {
     g_mem[0x10000 + 0x1c] = uint8_t(mix(seed, 11));
     const int32_t lock = int32_t(mix(seed, 12) % 3 == 2 ? mix(seed, 13) : mix(seed, 12) % 3);
     std::memcpy(g_mem + 0x10000 + 0x34, &lock, 4);
+    // an object for the lock (kind 1, 0 or other, lock word 0, 1 or other, a memory address) and one for the memory
+    // setup (its size, sometimes 0, and kind)
+    const int32_t kind = int32_t(mix(seed, 14) % 3 == 2 ? mix(seed, 15) : mix(seed, 14) % 3);
+    std::memcpy(g_mem + 0x10100 + 0x0c, &kind, 4);
+    const int32_t lock2 = int32_t(mix(seed, 16) % 4 == 3 ? mix(seed, 17) : mix(seed, 16) % 4 == 0 ? 1 : 0);
+    std::memcpy(g_mem + 0x10100 + 0x34, &lock2, 4);
+    const uint32_t size = mix(seed, 18) % 6 == 0 ? 0 : uint32_t(mix(seed, 19) % 0x200 + 1);
+    std::memcpy(g_mem + 0x10200, &size, 4);
 }
 uint32_t probe_log(uint64_t* out) {
     std::memcpy(out, g_log, g_log_n * 8);
@@ -97,4 +105,11 @@ uint32_t recon_create(const int64_t* a) {
 }
 uint64_t probe_unlock_object() { return uint64_t(g_mem + 0x10000); }
 void recon_unlock() { d1::engine::gfx::vertex_buffer_unlock(g_mem + 0x10000); }
+uint64_t probe_lock_object() { return uint64_t(g_mem + 0x10100); }
+uint64_t probe_memory_object() { return uint64_t(g_mem + 0x10200); }
+uint64_t recon_lock() { return uint64_t(d1::engine::gfx::vertex_buffer_lock(g_mem + 0x10100)); }
+uint32_t recon_memory(const int64_t* a) {
+    return d1::engine::gfx::vertex_buffer_memory(int32_t(a[0]), int32_t(a[1]), int32_t(a[2]),
+                                                 reinterpret_cast<const void*>(a[3]), g_mem + 0x10200);
+}
 }
