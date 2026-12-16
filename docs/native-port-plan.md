@@ -46,6 +46,23 @@ replaces in the same change (no fallback), lowers the ratchet, and is built, lau
 6. **The translator is gone.** `nrender.cpp`'s capture/replay code and the Gnm helper calls are deleted;
    the ratchet's markers reach 0.
 
+Order from here (decided 2026-12-16, after steps 1's textures, buffers and shaders):
+1. Render targets carry their native image (step 5 first): the engine's record fill
+   (`render_target_fill` / `_tsharp`, `native_render_target_filled`) makes the image and writes its id
+   into the record's register block and T# (where the console build kept the address, with a mark), so
+   the copies the engine passes on by value (`render_target_copy_tsharp`, the device's target block)
+   name the image themselves. Deletes `record_target` / `find_desc` / `publish_desc` / `target_for` /
+   `stencil_by_base` and the T#-word path for render targets. First: list every engine reader of a
+   record's register block and T# words (00f841f0 from 0081c460, the decompress and resolve paths,
+   restore_viewport_and_targets) and keep what they read.
+2. Samplers at load: find what fills the effect interpreter's pointer tables (`+0x1008`, op 0x3f) and
+   make the samplers there.
+3. The setters push the context's state (shaders, layout, streams, textures, samplers, constants,
+   viewport, targets) into the native context instead of the draw reading the device struct: deletes the
+   device-struct reads.
+4. The draw record goes: the context's state is what a draw records from, at the call, on the context's
+   command buffer; then the capture side of nrender.cpp is deleted.
+
 Progress:
 - Step 1, engine textures (resource types 1-3): done. The engine object carries its native texture's
   id (word 0, marked in word 1's base-high byte, which is 0 in every console T#). Bind and re-point hand
