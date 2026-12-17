@@ -361,7 +361,7 @@ ng::Draw* capture(uint64_t dev,uint32_t engine_prim,uint64_t caller=0,bool captu
     d->prim = uint8_t(eb<uint32_t>(0x15D13C0 + uint64_t(engine_prim) * 4));
     const nb::ContextState& cx = nb::context(dev);
     d->vs = cx.vs, d->ps = cx.ps;
-    const uint64_t ctx = field<uint64_t>(dev, 0x50);
+    const uint64_t ctx = nb::context(dev).engine_context;
     d->order = ctx ? field<uint64_t>(ctx, 0x10) : 0;
     if(capture_material){
     DevState* ds = dev_state(dev);
@@ -457,7 +457,7 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
     d->prim = gcn_prim >= 0 ? uint8_t(gcn_prim) : uint8_t(eb<uint32_t>(0x15D13C0 + uint64_t(engine_prim) * 4));
     const nb::ContextState& cx = nb::context(dev);
     d->vs = cx.vs, d->ps = cx.ps;
-    const uint64_t ctx = field<uint64_t>(dev, 0x50);
+    const uint64_t ctx = nb::context(dev).engine_context;
     d->order = ctx ? field<uint64_t>(ctx, 0x10) : 0;
     CueState* cs = ctx ? cue_state(ctx + 0xC0, false) : nullptr;
     const uint64_t gen = (resreg::g_registry ? resreg::g_registry->generation() : 0) + ng::material_generation();
@@ -753,25 +753,24 @@ void r_draw_inline(uint64_t dev, uint32_t prim, int32_t prims, const void* data,
         nr::push(d);
     }
 }
-void r_clear(uint64_t dev, uint32_t flags) {
+void r_clear(uint64_t dev, uint32_t flags, const NativeClearValues& v) {
     if (flags & 0xFC) {
         // Native Vulkan attachment clears do not consume a material or
         // vertex allocation. Do not resolve or pin any of those resources.
         ng::Draw* d = nr::capture(dev,0,0,false,false);
         d->kind = ng::Draw::Clear;
         d->clear_flags = uint8_t(flags);
-        std::memcpy(d->clear_color, reinterpret_cast<const void*>(dev + 0x40), 16);
-        const float z = field<float>(dev, 0x20);
-        d->clear_depth = field<uint8_t>(dev, 0x24) ? z : nr::eb<float>(0x165FEB4) - z;
-        d->clear_stencil = field<uint8_t>(dev, 0x25);
-        d->stencil_ref = (d->stencil_ref & 0xFF00FFFFu) | uint32_t(field<uint8_t>(dev, 0x25EC)) << 16;
+        std::memcpy(d->clear_color, v.color, 16);
+        d->clear_depth = v.depth;
+        d->clear_stencil = v.stencil;
+        d->stencil_ref = (d->stencil_ref & 0xFF00FFFFu) | uint32_t(v.stencil_write_mask) << 16;
         nr::push(d);
     }
 }
 uint64_t r_alloc_constants(uint64_t dev, uint32_t stage, uint32_t slot, uint32_t bytes) {
     // The original body only allocates aligned storage, constructs a
     // constant descriptor and calls the already-native binding entry.
-    const uint64_t ctx=field<uint64_t>(dev,0x50);
+    const uint64_t ctx=nb::context(dev).engine_context;
     const uint64_t p=uint64_t(nd::ctx_alloc(ctx,bytes,4));
     if(!p){log("nd: native constant allocation failed (%u bytes)",bytes);std::abort();}
     // (the original builds a V#: stride 16, (bytes + 15) / 16 records)
@@ -1175,7 +1174,7 @@ D1_SYSV void h_blit_issue(void* batch,void* record) {
             blit_begin_device(dev);
             store(batch,12,uint16_t(0));store(batch,14,uint8_t(1));
         }
-        const uint64_t cb=field<uint64_t>(dev,0x50);
+        const uint64_t cb=nb::context(dev).engine_context;
         if(!cb){log("nd: blitter has no active native list");std::abort();}
         // (the native device's ordered copy; a host memmove handles both overlap directions)
         nd::ctx_dma(cb,load<uint64_t>(record,8),load<uint64_t>(record,0x10),uint32_t(size));
@@ -1195,7 +1194,7 @@ D1_SYSV void h_blit_issue(void* batch,void* record) {
 D1_SYSV void h_blit_batch_end(void* batch) {
     using namespace ng::binding;
     const auto dev=blit_device();
-    const uint64_t cb=field<uint64_t>(dev,0x50);
+    const uint64_t cb=nb::context(dev).engine_context;
     if(!cb){log("nd: blitter completion has no active list");std::abort();}
     const uint64_t label=nr::eb<uint64_t>(0x26DF288);
     const uint64_t sequence=uint64_t(int64_t(load<int32_t>(batch,0)));
@@ -1866,7 +1865,7 @@ std::mutex g_snap_cb_m;
 std::unordered_map<uint64_t, std::array<ng::Draw::Cb, ng::kStages * 16>> g_snap_cb;
 D1_SYSV void h_save_state(uint64_t out, uint64_t dev, uint32_t kind) {
     o_save_state(out, dev, kind);
-    const uint64_t ctx = field<uint64_t>(dev, 0x50);
+    const uint64_t ctx = nb::context(dev).engine_context;
     nr::CueState* cs = ctx ? nr::cue_state(ctx + 0xC0, false) : nullptr;
     std::array<ng::Draw::Cb, ng::kStages * 16> a{};
     if (cs) std::memcpy(a.data(), cs->cb, sizeof cs->cb);
@@ -2483,7 +2482,7 @@ void native_draw_inline(uint64_t device, uint32_t prim, int32_t prims, const voi
     DrawCallTimer t;
     r_draw_inline(device, prim, prims, data, stride, caller);
 }
-void native_clear(uint64_t device, uint32_t mask) { r_clear(device, mask); }
+void native_clear(uint64_t device, uint32_t mask, const NativeClearValues& v) { r_clear(device, mask, v); }
 void* native_alloc_constants_raw(uint64_t device, uint32_t bytes, uint32_t align_log2) {
     return nd::ctx_alloc(field<uint64_t>(device, 0x50), bytes, align_log2);
 }

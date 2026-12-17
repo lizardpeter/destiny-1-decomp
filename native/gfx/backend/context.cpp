@@ -53,6 +53,7 @@ void native_ctx_viewport(uint64_t device, const uint32_t* xywh, float zmin, floa
 }
 void native_ctx_raster(uint64_t device, uint32_t preset) { context(device).raster = preset; }
 void native_ctx_draws_on(uint64_t device, uint8_t on) { context(device).draws_on = on; }
+void native_ctx_context(uint64_t device, const void* c) { context(device).engine_context = uint64_t(c); }
 void native_ctx_streams(uint64_t device, const uint32_t* handles, const uint32_t* offsets) {
     auto& ds = context(device);
     std::memcpy(ds.stream_handle, handles, sizeof ds.stream_handle), std::memcpy(ds.stream_offset, offsets, sizeof ds.stream_offset);

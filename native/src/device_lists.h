@@ -33,6 +33,8 @@ void native_ctx_textures_clear(uint64_t device);  // (every texture and sampler:
 void native_ctx_viewport(uint64_t device, const uint32_t* xywh, float zmin, float zmax);
 void native_ctx_raster(uint64_t device, uint32_t preset);
 void native_ctx_draws_on(uint64_t device, uint8_t on);
+// The engine context the device records on now (device->context; 0: none): set where the device sets it.
+void native_ctx_context(uint64_t device, const void* context);
 void native_ctx_targets(uint64_t device, const void* colour /*5 x 11 words*/, const void* depth /*13 words*/);
 void native_ctx_streams(uint64_t device, const uint32_t* handles /*32*/, const uint32_t* offsets /*32*/);
 void native_ctx_resources(uint64_t device, const void* textures /*7 x 16 pointers*/, const void* samplers /*7 x 16*/);
@@ -59,7 +61,10 @@ void native_gpu_flush_targets(uint64_t device, const void* const* colour, const 
 void native_draw_indexed(uint64_t device, uint32_t prim, int32_t first, uint32_t count, uint32_t instances, uint64_t caller);
 void native_draw_quads(uint64_t device, uint32_t prim, uint32_t first, int32_t prims, uint64_t caller);
 void native_draw_inline(uint64_t device, uint32_t prim, int32_t prims, const void* data, int32_t stride, uint64_t caller);
-void native_clear(uint64_t device, uint32_t mask);
+// clear(): the masked targets of the device's current list to the values the engine clears to (the
+// colour; the depth as written, after the device's depth direction; the stencil, and its write mask).
+struct NativeClearValues { float color[4]; float depth; uint8_t stencil, stencil_write_mask; };
+void native_clear(uint64_t device, uint32_t mask, const NativeClearValues& values);
 uint64_t native_alloc_constants(uint64_t device, uint32_t stage, uint32_t slot, uint32_t bytes);
 // Constant memory on the device's context (the list's arena; align_log2 as the engine passes it).
 void* native_alloc_constants_raw(uint64_t device, uint32_t bytes, uint32_t align_log2);

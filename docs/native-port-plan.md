@@ -158,6 +158,14 @@ Order from here (decided 2026-12-16, after steps 1's textures, buffers and shade
    Checked: the setter's pair against the descriptor's content converted again at the draw, 3.1 million
    draws in Earth patrol, no difference. Still translates: the S# itself is still decoded (once per
    descriptor, at its setter, not at its load: step 2 makes them at load).
+   The device's recording context and clear values (P0054): cmdlist_begin, cmdlist_begin_inherit,
+   cmdlist_end and the worker's end hand the context they set to the native context
+   (`native_ctx_context`; every writer of device+0x50 is one of these: 007ef9c0, which inherit passes
+   `&device->context`, only reads it); clear() hands its values to `native_clear` (colour, depth after the
+   device's direction, stencil and its write mask). Checked: the native context's pointer against the
+   device's at every read, 4.2 million reads in Earth patrol, no difference. Device-struct reads by
+   native code: 10 -> 0. Still translates: the context is the engine's GfxContext (its ordering, cue
+   state and constant allocator are read through it), not a native command buffer.
 4. The draw record goes: the context's state is what a draw records from, at the call, on the context's
    command buffer; then the capture side of nrender.cpp is deleted.
 

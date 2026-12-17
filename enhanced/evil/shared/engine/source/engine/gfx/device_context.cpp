@@ -43,6 +43,7 @@ void push_ctx(GfxDevice* d) {
     native_ctx_raster(dev, d->poly_offset_preset);
     native_ctx_draws_on(dev, d->flag_26);
     native_ctx_targets(dev, d->targets, &d->depth);
+    native_ctx_context(dev, d->context);
 }
 }  // namespace
 D1_GAME_ABI CmdListRecord* cmdlist_begin_enhanced(GfxDevice* device) {
@@ -67,6 +68,7 @@ D1_GAME_ABI CmdListRecord* cmdlist_begin_enhanced(GfxDevice* device) {
     const uint32_t ci = g->context_index;
     GfxContext* c = &device->contexts[ci];
     device->context = c;
+    native_ctx_context(uint64_t(device), device->context);
     c->cached_1cb = 0xFF;
     c->cached_1c9 = 0xFFFF;
     c->cached_1c5 = 0xFFFFFFFF;
@@ -92,11 +94,13 @@ D1_GAME_ABI void cmdlist_begin_inherit_enhanced(GfxDevice* device, CmdListRecord
     if (saved == nullptr) {
         reset(device, 0);
         device->context = &device->contexts[device->globals->context_index];
+        native_ctx_context(uint64_t(device), device->context);
         record->context_index = device->globals->context_index;
         game_function<D1_GAME_ABI void(void*, GfxContext**)>(0x007ef9c0)(ordering, &device->context);
     } else {
         reset(device, 1);
         device->context = &device->contexts[saved->context_index];
+        native_ctx_context(uint64_t(device), device->context);
         record->context_index = saved->context_index;
         game_function<D1_GAME_ABI void(void*, GfxContext**)>(0x007ef9c0)(ordering, &device->context);
         for (uint32_t i = 0; i < 4; i++) {
@@ -183,6 +187,7 @@ D1_GAME_ABI void cmdlist_end_enhanced(GfxDevice* device, uint64_t, int32_t kind)
     g->context_index ^= 1;
     device->record = nullptr;
     device->context = nullptr;
+    native_ctx_context(uint64_t(device), device->context);
 }
 D1_ENHANCED(007dcec0, cmdlist_end_enhanced);
 
@@ -212,6 +217,7 @@ D1_GAME_ABI void cmdlist_end_worker_enhanced(GfxDevice* device) {
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     mark_ready(device->record);
     device->context = nullptr;
+    native_ctx_context(uint64_t(device), device->context);
     device->record = nullptr;
     if (image_global<uint8_t>(0x018dcc30) != 0 && !behind) game_function<D1_GAME_ABI bool(GfxDevice*)>(0x007dd060)(device);
 }
@@ -299,7 +305,10 @@ D1_ENHANCED(007e1960, draw_inline_enhanced);
 D1_GAME_ABI void clear_enhanced(GfxDevice* device, uint32_t mask) {
     // The native clear of the targets, then the faithful clear for the device state it leaves (its built-in
     // passes restore the targets and forget the bound shaders; their console writes are no-ops).
-    native_clear(uint64_t(device), mask);
+    NativeClearValues v{{device->clear_color[0], device->clear_color[1], device->clear_color[2], device->clear_color[3]},
+                        device->flag_24 ? device->clear_depth : image_global<float>(0x0165feb4) - device->clear_depth,
+                        device->clear_stencil, device->stencil_write_mask};
+    native_clear(uint64_t(device), mask, v);
     clear(device, mask);
     push_ctx(device);
 }
