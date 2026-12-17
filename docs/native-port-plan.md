@@ -84,6 +84,20 @@ Order from here (decided 2026-12-16, after steps 1's textures, buffers and shade
    is read at all. Next: find those inline reads (word 0 of a colour block, word 3 of a depth block, the
    T#'s word 0) and where the engine copies blocks (the device's target cache, T# copies at +0x65CC),
    then choose where the id and mark go.
+   Who reads a record's register blocks and T# (measured: the record pages made inaccessible and
+   every access to +0x54..+0xD4 noted, Earth patrol load to physics_join): the target fill and its
+   console-library calls (00f7/00f8, 00057e60, 00066dc0, 00079280, 0005b0d0, 000bd400, 00263ef0,
+   00c2e290), the record code (0081a2b0 release, 0081a5a0, 0081b500, 0081c4b0 the T# copies),
+   `0081b130` (via `00818a50`), and the renderer itself. `0081b130` builds a `RenderTargetSet` from up
+   to four colour record ids and a depth record id: it copies each record's colour block (+0x88),
+   depth block (+0x54) and T# (+0xB4) by value into the set, and the ids themselves into the set's
+   +0x00..+0x0C (colour) and +0xD0 (depth), with the size from +0x04. So the set the engine passes to
+   `set_render_targets` already names its records by id: the next step reads the ids there (an
+   enhanced `0081b130`, decompiled first), not any copied words. The remaining readers of copied
+   words are then `bind_single_rt` (007e0240) and the flush/resolve calls given a block pointer
+   (from 0081 code: 007e05c0, 007e0040), which can take the record from the pointer's place in the
+   table, and the device's saved state (restore_viewport_and_targets), which can save ids.
+   Only after those does the fill stop writing PS4 blocks.
 2. Samplers at load: find what fills the effect interpreter's pointer tables (`+0x1008`, op 0x3f) and
    make the samplers there.
 3. The setters push the context's state (shaders, layout, streams, textures, samplers, constants,
