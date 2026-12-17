@@ -658,13 +658,12 @@ struct Renderer {
             // A new address changes what T#s resolve to; switching the current target at an address
             // only changes the order-dependent answers (target_for's fallback, stencil reads).
             if (added) ++target_views_gen;
-            it->second = img, bump_rebind(base);
+            it->second = img;
         } else if (auto ib = images_by_base.find(base); ib != images_by_base.end() && ib->second.size() > 1) {
             // (target_for picks among same-size images at one address by format)
-            bool same_size = false, other_attrs = false;
+            bool other_attrs = false;
             for (Image* c : ib->second)
-                if (c != img && c->w == img->w && c->h == img->h) same_size = true, other_attrs |= target_attrs(c) != target_attrs(img);
-            if (same_size) bump_rebind(base);
+                if (c != img && c->w == img->w && c->h == img->h) other_attrs |= target_attrs(c) != target_attrs(img);
             // an address whose sampled image alternates between kinds: pipeline() keys draws
             // that sample it by what it resolves to (instead of invalidating every pipeline)
             if (other_attrs && !std::binary_search(ambiguous_bases.begin(), ambiguous_bases.end(), base)) {
@@ -678,11 +677,6 @@ struct Renderer {
     // unregistered descriptors can depend on attachment-address mappings.
     std::atomic<uint64_t> views_gen{1};
     std::atomic<uint64_t> target_views_gen{1};
-    // Which target is current at an address (target_for's fallback, a stencil read) changes on many
-    // binds; per address (hashed), so a rebind elsewhere keeps other addresses' cached answers.
-    std::atomic<uint32_t> rebind_slots[4096]{};
-    static size_t rebind_slot(uint64_t base) { return size_t((base >> 8) ^ (base >> 20)) & 4095; }
-    void bump_rebind(uint64_t base) { rebind_slots[rebind_slot(base)].fetch_add(1, std::memory_order_release); }
     // what draw() last set in the current command buffer (invalid: set everything)
     struct DrawState {
         bool valid = false;
@@ -1057,7 +1051,7 @@ struct Renderer {
                         "dynamic");
             }
     }
-    uint64_t dma_tex_hits = 0, feedback_draws = 0, cpu_stale = 0;
+    uint64_t dma_tex_hits = 0, cpu_stale = 0;
     uint64_t texture_range_rejects=0, split_partial_kept=0, split_descriptor_rejects=0, texture_upload_failures=0;
     uint64_t resident_descriptor_hits=0,split_layout_guesses=0,expired_texture_epochs=0;
     uint64_t texture_cohort_splits=0,texture_draw_epoch_conflicts=0,unused_texture_slots=0;
@@ -1120,6 +1114,8 @@ struct Renderer {
     static constexpr uint32_t kFills = 0x1000;  // (fills remembered per record)
     std::unique_ptr<std::atomic<uintptr_t>[]> rec_image = std::make_unique<std::atomic<uintptr_t>[]>(kRecords * kFills);  // [id][fill]: the image (bit 1: its stencil)
     uint32_t rec_fill_no[kRecords] = {};  // (under the lock)
+    uint32_t rec_format[kRecords] = {};   // the format code each record's target fill took (under the lock)
+
     std::atomic<uint64_t> rec_gen{0};                 // bumped whenever a record's image changes
     void record_carry(const uint32_t* rec, uint32_t id, Image* img, bool stencil);
     uint64_t rec_fills = 0, rec_made = 0, rec_releases = 0;
@@ -1133,8 +1129,6 @@ struct Renderer {
     // how a target's Vulkan memory need compares with the bytes the engine gives it there.
     uint64_t rec_region = 0, rec_over = 0, rec_out = 0;
     double rec_ratio_max = 0;
-    uint64_t rec_align_max = 0;
-    bool from_record = false;  // (color_target / depth_target called for a record fill)
     // Each target a record's fill made, by the register words of the fill (record +0x88 colour,
     // +0x54 depth). The engine binds a target by passing those words on by value, so a binding names
     // its record's image by them; the view word (slice range) is left out, as a binding of one slice
@@ -1143,15 +1137,16 @@ struct Renderer {
     void mark_target_fill(uint32_t* regs, bool depth, uint32_t fill);
     Image* target_of(const uint32_t* regs, bool depth);  // the image the block's fill named (none: unmarked)
     uint64_t binds_by_record = 0, binds_display = 0, binds_unrecorded = 0;
-    Image* make_color_target(const uint32_t* c, uint64_t base, VkFormat f, uint32_t w, uint32_t h, uint32_t swap);
+    Image* make_color_target(uint32_t slice_max, uint64_t base, VkFormat f, uint32_t w, uint32_t h, uint32_t swap);
+    Image* record_image(const uint32_t* rec, bool depth);  // a record's target, from its own fields
     Image* bind_depth(const uint32_t* d, Image* img, bool bind);
+    Image* make_depth_target(uint64_t base, VkFormat f, uint32_t w, uint32_t h, bool stencil);
     // The display buffers the video-out registration declared, and the image each one renders to.
     struct Display { uint64_t base = 0; Image* img = nullptr; };
     Display displays[16];
     std::mutex display_m;
     Image** display_target(uint64_t base);
     void display_buffers(int start, const uint64_t* bases, int n);
-    Image* record_bound(const uint32_t* regs, bool depth);
     uint64_t rec_region_base = 0;  // (address of the engine's region base: table +0x155D0)
     std::mutex pass_stats_m;
     std::unordered_map<uint64_t, uint32_t> pass_lists;  // engine pass -> lists that drew in it (this interval)
@@ -1221,8 +1216,6 @@ struct Renderer {
     }
     // push descriptors (Vulkan 1.4 core): the pixel shader's bindings are written straight into
     // the command buffer instead of allocating and updating a descriptor set per draw
-    PFN_vkCmdPushDescriptorSetKHR push_fn = nullptr;
-    uint32_t max_push = 0;
     void barrier();
     void before_upload(Image* img);
     void flush_uploads();
@@ -1458,7 +1451,7 @@ struct Renderer {
         uint64_t chunk_pos = 0, chunk_end = 0;  // (parallel) this worker's slice of the ring
         uint64_t chunk_reserved=0,chunk_payload=0;
     };
-    std::mutex pipe_m, geo_m, tex_m, set_m, skip_m;
+    std::mutex pipe_m, tex_m, skip_m;
     // Pipeline compiles run on their own threads, never on a thread that records draws or holds pipe_m:
     // a draw whose pipeline is not built yet builds it itself (st.waiting_pipeline), never skips.
     struct PipelineJob;
@@ -2622,15 +2615,10 @@ Image* Renderer::color_target(const uint32_t* c, bool bind) {
     if (f == VK_FORMAT_UNDEFINED) return nullptr;
     const uint32_t slice = c[3] & 0x7FF, slice_max = (c[3] >> 13) & 0x7FF;
     Image* img = nullptr;
-    if (from_record) img = make_color_target(c, base, f, w, h, swap);
-    else {
+    {
         if ((img = target_of(c, false))) ++binds_by_record;
         else if (Image** d = display_target(base)) {
-            if (!*d) {
-                from_record = true;
-                *d = make_color_target(c, base, f, w, h, swap);
-                from_record = false;
-            }
+            if (!*d) *d = make_color_target(slice_max, base, f, w, h, swap);
             img = *d, ++binds_display;
         }
         if (!img || slice_max >= img->d) {
@@ -2683,8 +2671,7 @@ void Renderer::display_buffers(int start, const uint64_t* bases, int n) {
 
 // A colour target's image, made at the engine's record fill (or a display buffer's first binding):
 // one image per surface (address, format, size), layered when the record renders slices.
-Image* Renderer::make_color_target(const uint32_t* c, uint64_t base, VkFormat f, uint32_t w, uint32_t h, uint32_t swap) {
-    const uint32_t slice_max = (c[3] >> 13) & 0x7FF;
+Image* Renderer::make_color_target(uint32_t slice_max, uint64_t base, VkFormat f, uint32_t w, uint32_t h, uint32_t swap) {
     // A binding of slice 0 alone (SLICE_MAX 0) of a surface that is layered is that slice of the
     // layered image: the memory is the same, and the engine's record makes it layered up front.
     const bool layered = slice_max > 0 || targets.count(mix(mix(mix(mix(base, f), w), h), true)) != 0;
@@ -2749,32 +2736,25 @@ VkImageView Renderer::attachment_view(Image* img) {
 // STENCIL_WRITE_BASE, DEPTH_SIZE, DEPTH_SLICE, DEPTH_VIEW, HTILE_DATA_BASE, HTILE_SURFACE,
 // DEPTH_INFO, packed size
 Image* Renderer::depth_target(const uint32_t* d, bool bind) {
-    const uint32_t zfmt = d[0] & 3, sfmt = d[1] & 1;
-    const uint64_t base = uint64_t(d[4]) << 8;
-    if (!zfmt || !base) return nullptr;
-    const uint32_t w = d[12] & 0xFFFF, h = d[12] >> 16;
-    if (!w || !h) return nullptr;
-    const VkFormat f = sfmt ? VK_FORMAT_D32_SFLOAT_S8_UINT : zfmt == 1 ? VK_FORMAT_D16_UNORM : VK_FORMAT_D32_SFLOAT;
-    if (!from_record) {
-        Image* const rimg = target_of(d, true);
-        if (!rimg) {
-            ++binds_unrecorded;
-            static int told = 0;
-            if (told++ < 16)
-                log("native renderer: BLOCKER: depth target %llx %ux%u has no record image (no record filled these words)",
-                    (unsigned long long)base, w, h);
-            return nullptr;
-        }
-        ++binds_by_record;
-        return bind_depth(d, rimg, bind);
+    if (!(d[0] & 3) || !d[4]) return nullptr;  // (no depth target: Z_INFO's format or the address is 0)
+    Image* const rimg = target_of(d, true);
+    if (!rimg) {
+        ++binds_unrecorded;
+        static int told = 0;
+        if (told++ < 16) log("native renderer: BLOCKER: depth target %llx has no record image (no record's fill marked it)", (unsigned long long)(uint64_t(d[4]) << 8));
+        return nullptr;
     }
+    ++binds_by_record;
+    return bind_depth(d, rimg, bind);
+}
+Image* Renderer::make_depth_target(uint64_t base, VkFormat f, uint32_t w, uint32_t h, bool sfmt) {
     const uint64_t key = mix(mix(mix(base, f), w), h);
     auto it = targets.find(key);
     Image* img;
     if (it != targets.end()) img = it->second.get();
     else {
         const UpSlot up = to_upload_slot();
-        auto n = make_image(f, w, h, 1, 1, 1, false, false, true, sfmt != 0);
+        auto n = make_image(f, w, h, 1, 1, 1, false, false, true, sfmt);
         if (!n) return nullptr;
         {
             VkClearDepthStencilValue z{0.0f, 0};
@@ -2790,7 +2770,23 @@ Image* Renderer::depth_target(const uint32_t* d, bool bind) {
         targets[key] = std::move(n);
         ++st.targets;
     }
-    return bind_depth(d, img, bind);
+    return img;
+}
+// A record's target, made from the record itself at the engine's fill (00819f20): its size, slices and
+// memory (+0x04, +0x08, +0x40) and the format code the fill took (a Gnm DataFormat: surface format
+// bits 0-7, channel type 8-11, channel selects 12-23), converted once here. Depth records always
+// carry a stencil (00819f80 makes both planes).
+Image* Renderer::record_image(const uint32_t* rec, bool depth) {
+    const uint32_t id = rec[5], code = rec_format[id];
+    const uint32_t w = rec[1] & 0xFFFF, h = rec[1] >> 16, slices = rec[2] & 0xFFFF;
+    const uint64_t addr = *reinterpret_cast<const uint64_t*>(rec + 0x10);
+    if (!w || !h || !addr) return nullptr;
+    if (depth) return make_depth_target(addr, VK_FORMAT_D32_SFLOAT_S8_UINT, w, h, true);
+    const VkFormat f = fmt::vk_format(code & 0xFF, code >> 8 & 0xF);
+    if (f == VK_FORMAT_UNDEFINED) return nullptr;
+    const uint32_t sel = code >> 12 & 0xFFF;  // (X Y Z W selects, 4..7 the channels)
+    const uint32_t swap = sel == 0xF2E ? 1u : sel == 0x977 ? 2u : sel == 0x9F5 ? 3u : 0u;  // (X at bits 0-2: alt ZYXW, std_rev WZYX, alt_rev YZWX)
+    return make_color_target(slices >= 2 ? slices - 1 : 0, addr, f, w, h, swap);
 }
 
 // The per-binding state of a depth target (its read address, the stencil plane's addresses).
@@ -6064,9 +6060,8 @@ void Renderer::record_filled(const uint32_t* rec) {
     if (up_rec.cur == UINT32_MAX) up_rec.submit_no = submit_seq.load(), begin_record();
     ++rec_fills;
     const uint64_t before = st.targets;
-    from_record = true;
-    Image* img = up_rec.cur == UINT32_MAX ? nullptr : depth ? depth_target(rt, false) : color_target(rt, false);
-    from_record = false;
+    Image* img = up_rec.cur == UINT32_MAX ? nullptr : record_image(rec, depth);
+    if (img && depth) bind_depth(rt, img, false);  // (its addresses: target_bases, the stencil plane's)
     tr = prev;
     if (st.targets != before) ++rec_made;
     if (!img) return;
@@ -7881,9 +7876,10 @@ void engine_buffers_released(uint32_t pool) {
 }
 void* dynamic_buffer_memory(uint64_t obj, uint64_t bytes) { return g ? g->dynamic_buffer_memory(obj, bytes) : nullptr; }
 void display_buffers(int start, const uint64_t* bases, int n) { if (g) g->display_buffers(start, bases, n); }
-void target_record_filled(const uint32_t* rec) {
+void target_record_filled(const uint32_t* rec, uint32_t format) {
     if (!g) return;
     std::lock_guard lk(g->m);
+    if (format != ~0u && rec[5] < Renderer::kRecords) g->rec_format[rec[5]] = format;
     if (rec[0] & 0x10000) g->record_filled(rec);
     else if (rec[0] & 0x20000) g->record_tsharp_only(rec);
 }

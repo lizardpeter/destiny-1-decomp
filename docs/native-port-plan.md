@@ -68,8 +68,13 @@ Order from here (decided 2026-12-16, after steps 1's textures, buffers and shade
    the fill, below TILE_SPLIT 13-15: a first try at bits 4-15 overlapped it and broke the frame), so
    set_render_targets' by-value copies and flushes name the image; `rec_targets` / `reg_key` are gone.
    Earth patrol: about 39,000 bindings per stats interval by mark, 0 blockers, frames the same.
-   Still translating: the fill makes the image from the record's register words (`color_target` /
-   `depth_target`), the marks are read out of PS4 words (rule 2), T#-only records go by address
+   The image is made from the record itself: its size, slices and memory (+0x04, +0x08, +0x40) and
+   the format code the engine's fill took (a Gnm DataFormat the enhanced fill hands over), converted
+   once at the fill (`record_image`). Checked against the register-word path over about 100,000
+   fills in Earth patrol before that path was deleted: the same image every time. Depth records
+   always have a stencil (00819f80 makes both planes).
+   Still translating: the marks are read out of PS4 words (rule 2), a depth record's stencil-plane
+   address still comes from its register words (`bind_depth`, for T#-only records), T#-only records go by address
    (`target_for`, `stencil_by_base`), and the engine still writes the PS4 blocks (rule 3).
    Found so far: outside the device layer (007d/007e, all enhanced), the console library's render
    target functions are called only from the record code (render_target_fill 00819f20 and its helpers

@@ -24,7 +24,8 @@ void device_list_new_pass(uint64_t device);
 void native_draw(uint64_t device, uint32_t prim, uint32_t count, uint32_t instances, uint64_t caller);
 // A render-target record (engine/gfx/render_target_records.h) filled (its target or its T#) or about to
 // be released: the renderer owns the record's image from its fill to its release.
-void native_render_target_filled(const void* record);
+// format: the engine's format code the target fill took (the T# fill: ~0u).
+void native_render_target_filled(const void* record, uint32_t format);
 void native_render_target_released(const void* record);
 // draw_fullscreen's draw (007e2cb0): a three-vertex rect list with the shaders it bound.
 void native_draw_fullscreen(uint64_t device, uint64_t caller);

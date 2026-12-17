@@ -8,13 +8,13 @@ namespace d1::engine::gfx {
 
 D1_GAME_ABI void render_target_fill_enhanced(RenderTargetRecord* rec, const RenderTargetFormat* format) {
     render_target_fill(rec, format);
-    native_render_target_filled(rec);
+    native_render_target_filled(rec, format->code);
 }
 D1_ENHANCED(00819f20, render_target_fill_enhanced);
 
 D1_GAME_ABI void render_target_fill_tsharp_enhanced(RenderTargetRecord* rec, const RenderTargetFormat* format) {
     render_target_fill_tsharp(rec, format);
-    native_render_target_filled(rec);
+    native_render_target_filled(rec, ~0u);
 }
 D1_ENHANCED(0081a330, render_target_fill_tsharp_enhanced);
 
