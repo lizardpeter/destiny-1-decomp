@@ -104,6 +104,16 @@ Order from here (decided 2026-12-16, after steps 1's textures, buffers and shade
    buffers. So `set_render_targets` / `cmdlist_begin_inherit` (which restores them from the saved
    state) can hand the renderer record ids directly. The depth record's id is in the set (+0xD0) but
    the device and the saved state keep no copy: it has to be carried by the setter.
+   Tried: the setters handing over the device's ids and the binding taking each record's current
+   fill. Not equivalent, and it crashed lavapipe (LLVM, a few minutes into the boot) in every run:
+   - display buffers are bound with an id too (1), so a display buffer has to be recognised first;
+   - the engine builds the target set (`0081b130`) from a record, then refills that record (a new
+     image: another format at the same memory) before it binds the set. The set's copy still names
+     the old fill, as the console's GPU would render to it; the record's id at the setter names the
+     new one. Measured on Earth patrol: about 13,500 of 65,500 bindings differ, all such pairs
+     (fill N in the copy, N + 1 at the setter, different images).
+   So the fill has to be taken where the engine copies the record, in `0081b130` (decompiled first,
+   then an enhanced version that hands the renderer the fills it copied), not at the setter.
 2. Samplers at load: find what fills the effect interpreter's pointer tables (`+0x1008`, op 0x3f) and
    make the samplers there.
 3. The setters push the context's state (shaders, layout, streams, textures, samplers, constants,
