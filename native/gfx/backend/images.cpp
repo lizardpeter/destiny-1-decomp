@@ -6,16 +6,47 @@
 #include <cstdarg>
 #include <unordered_set>
 
+#include "gcn.h"
+
 namespace d1 { void log(const char* fmt, ...); }
 
 namespace d1::nb {
 using namespace d1::vk;
 using d1::log;
 namespace {
+uint64_t mix(uint64_t h, uint64_t v) {
+    h = (h * 0xC2B2AE3D27D4EB4Full + v) * 0x9E3779B97F4A7C15ull;
+    return h ^ (h >> 31);
+}
 uint64_t now_ns() {
     return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 }  // namespace
+
+bool is_sint_format(VkFormat f) {
+    switch (f) {
+    case VK_FORMAT_R8_SINT: case VK_FORMAT_R16_SINT: case VK_FORMAT_R32_SINT: case VK_FORMAT_R8G8_SINT:
+    case VK_FORMAT_R16G16_SINT: case VK_FORMAT_R32G32_SINT: case VK_FORMAT_R8G8B8A8_SINT:
+    case VK_FORMAT_R16G16B16A16_SINT: case VK_FORMAT_R32G32B32A32_SINT: case VK_FORMAT_A2B10G10R10_SINT_PACK32:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool is_int_format(VkFormat f) {
+    switch (f) {
+    case VK_FORMAT_R8_UINT: case VK_FORMAT_R8_SINT: case VK_FORMAT_R16_UINT: case VK_FORMAT_R16_SINT:
+    case VK_FORMAT_R32_UINT: case VK_FORMAT_R32_SINT: case VK_FORMAT_R8G8_UINT: case VK_FORMAT_R8G8_SINT:
+    case VK_FORMAT_R16G16_UINT: case VK_FORMAT_R16G16_SINT: case VK_FORMAT_R32G32_UINT: case VK_FORMAT_R32G32_SINT:
+    case VK_FORMAT_R8G8B8A8_UINT: case VK_FORMAT_R8G8B8A8_SINT: case VK_FORMAT_R16G16B16A16_UINT:
+    case VK_FORMAT_R16G16B16A16_SINT: case VK_FORMAT_R32G32B32A32_UINT: case VK_FORMAT_R32G32B32A32_SINT:
+    case VK_FORMAT_A2B10G10R10_UINT_PACK32:
+        return true;
+    default:
+        return false;
+    }
+}
 
 VkFormatProperties Images::format_props(VkFormat f) {
     std::lock_guard lk(fmt_m_);
@@ -119,6 +150,11 @@ bool Images::create(Image& img_, const ImageDesc& desc, VkCommandBuffer cmd, Ima
 }
 
 void Images::destroy(Image& img) {
+    for (auto& [k, v] : img.views) {
+        if (v.id) bindless_->remove_view(v.id, v.dim, v.kind);
+        if (v.view) vkDestroyImageView(ctx_->device, v.view, nullptr);
+    }
+    img.views.clear();
     for (auto& [k, v] : img.slice_attachments)
         if (v) vkDestroyImageView(ctx_->device, v, nullptr);
     img.slice_attachments.clear();
@@ -127,6 +163,58 @@ void Images::destroy(Image& img) {
     if (img.image) vkDestroyImage(ctx_->device, img.image, nullptr);
     img.image = VK_NULL_HANDLE;
     memory_->free(img.mem);
+}
+
+ViewHandle Images::sampled_view(Image& img_, VkImageViewType type, VkComponentMapping comp, uint32_t base_level,
+                                bool depth_aspect, bool stencil_aspect) {
+    Image* const img = &img_;
+    if (img->is3d) type = VK_IMAGE_VIEW_TYPE_3D;
+    if (type == VK_IMAGE_VIEW_TYPE_CUBE && (!img->cube || img->layers < 6)) type = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+    if (type == VK_IMAGE_VIEW_TYPE_3D && !img->is3d) type = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+    const uint64_t key = mix(mix(mix(type, uint64_t(comp.r) | uint64_t(comp.g) << 8 | uint64_t(comp.b) << 16 |
+                                               uint64_t(comp.a) << 24),
+                                 base_level),
+                             uint64_t(depth_aspect) | uint64_t(stencil_aspect) << 1);
+    auto it = img->views.find(key);
+    if (it != img->views.end()) return it->second;
+    VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vci.image = img->image;
+    vci.viewType = type;
+    vci.format = img->format;
+    vci.components = img->depth ? VkComponentMapping{} : comp;
+    const uint32_t lvl = std::min(base_level, img->levels - 1);
+    vci.subresourceRange = {stencil_aspect ? VkImageAspectFlags(VK_IMAGE_ASPECT_STENCIL_BIT)
+                            : img->depth   ? VkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT)
+                                           : VkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT),
+                            lvl, img->levels - lvl, 0,
+                            type == VK_IMAGE_VIEW_TYPE_CUBE ? 6u
+                            : type == VK_IMAGE_VIEW_TYPE_2D || type == VK_IMAGE_VIEW_TYPE_3D ? 1u
+                                                                                            : img->layers};
+    VkImageView v = VK_NULL_HANDLE;
+    const VkResult view_result = vkCreateImageView(ctx_->device, &vci, nullptr, &v);
+    const uint8_t dim = type == VK_IMAGE_VIEW_TYPE_2D       ? uint8_t(gcn::TexDim::Tex2D)
+                      : type == VK_IMAGE_VIEW_TYPE_2D_ARRAY ? uint8_t(gcn::TexDim::Tex2DArray)
+                      : type == VK_IMAGE_VIEW_TYPE_3D       ? uint8_t(gcn::TexDim::Tex3D)
+                                                            : uint8_t(gcn::TexDim::Cube);
+    const uint8_t kind = stencil_aspect ? 1u
+                       : img->depth     ? 0u
+                       : is_int_format(img->format) ? (is_sint_format(img->format) ? 2u : 1u)
+                                                    : 0u;
+    const bool filterable = !stencil_aspect && (format_props(img->format).optimalTilingFeatures &
+                                                VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0;
+    if (view_result != VK_SUCCESS || !v) {
+        if (++view_create_failed <= 32) log("native renderer: sampled view creation failed (%d), format %d, type %d, mip %u",
+            int(view_result), int(img->format), int(type), base_level);
+        return {bindless_->placeholder(uint32_t(dim) * 3 + kind), 0, dim, kind, kind == 0};
+    }
+    const uint16_t id = bindless_->add_view(v, dim, kind);
+    if (!id) {
+        vkDestroyImageView(ctx_->device, v, nullptr);
+        return {bindless_->placeholder(uint32_t(dim) * 3 + kind), 0, dim, kind, kind == 0};
+    }
+    ViewHandle vh{v, id, dim, kind, filterable};
+    img->views[key] = vh;
+    return vh;
 }
 
 }  // namespace d1::nb

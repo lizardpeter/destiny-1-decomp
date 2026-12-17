@@ -15,6 +15,7 @@
 #include "backend/render_targets.h"
 #include "backend/engine_shaders.h"
 #include "backend/gpu_memory.h"
+#include "backend/descriptors.h"
 #include "backend/images.h"
 #include "gcn.h"
 #include "native_memory_policy.h"
@@ -140,31 +141,6 @@ VkFormat vertex_format(uint32_t d, uint32_t n) {
     }
 }
 
-bool is_sint_format(VkFormat f) {
-    switch (f) {
-    case VK_FORMAT_R8_SINT: case VK_FORMAT_R16_SINT: case VK_FORMAT_R32_SINT: case VK_FORMAT_R8G8_SINT:
-    case VK_FORMAT_R16G16_SINT: case VK_FORMAT_R32G32_SINT: case VK_FORMAT_R8G8B8A8_SINT:
-    case VK_FORMAT_R16G16B16A16_SINT: case VK_FORMAT_R32G32B32A32_SINT: case VK_FORMAT_A2B10G10R10_SINT_PACK32:
-        return true;
-    default:
-        return false;
-    }
-}
-
-bool is_int_format(VkFormat f) {
-    switch (f) {
-    case VK_FORMAT_R8_UINT: case VK_FORMAT_R8_SINT: case VK_FORMAT_R16_UINT: case VK_FORMAT_R16_SINT:
-    case VK_FORMAT_R32_UINT: case VK_FORMAT_R32_SINT: case VK_FORMAT_R8G8_UINT: case VK_FORMAT_R8G8_SINT:
-    case VK_FORMAT_R16G16_UINT: case VK_FORMAT_R16G16_SINT: case VK_FORMAT_R32G32_UINT: case VK_FORMAT_R32G32_SINT:
-    case VK_FORMAT_R8G8B8A8_UINT: case VK_FORMAT_R8G8B8A8_SINT: case VK_FORMAT_R16G16B16A16_UINT:
-    case VK_FORMAT_R16G16B16A16_SINT: case VK_FORMAT_R32G32B32A32_UINT: case VK_FORMAT_R32G32B32A32_SINT:
-    case VK_FORMAT_A2B10G10R10_UINT_PACK32:
-        return true;
-    default:
-        return false;
-    }
-}
-
 // CB_COLOR_INFO NUMBER_TYPE -> image NUM_FORMAT numbering
 uint32_t cb_number_to_nfmt(uint32_t n) { return n == 6 ? 9u : n; }
 
@@ -254,20 +230,13 @@ VkSamplerAddressMode address_mode(uint32_t c) {
 // ---------------------------------------------------------------------------- resources
 using nb::Alloc;  // (device memory suballocation: backend/gpu_memory.h)
 
-struct ViewHandle {
-    VkImageView view = VK_NULL_HANDLE;
-    uint16_t id = 0;
-    uint8_t dim = 0;        // gcn::TexDim (0..3)
-    uint8_t kind = 0;       // 0 = float, 1 = uint, 2 = sint
-    bool filterable = true;
-};
+using nb::ViewHandle; using nb::is_int_format; using nb::is_sint_format;
 
 // A native image (backend/images.h) and what the renderer keeps about it.
 struct Image : nb::Image {
     ImageLifetime<Image> lifetime;
     uint32_t swap = 0;  // render target COMP_SWAP
     uint64_t base = 0;
-    std::unordered_map<uint64_t, ViewHandle> views;
     bool bound = false;  // (a pass has rendered to it: a target made ahead for an engine record is not, at first)
     std::atomic<uint64_t> last_used{0};  // (latest submission that used it; recording threads raise it: touch_image)
     uint32_t bind_slice = 0;  // layered target: the slice the current pass renders
@@ -453,6 +422,7 @@ struct Renderer {
     std::atomic<uint64_t> serial_done_seen{0};  // serial_done, readable without the lock
     std::deque<uint64_t> frame_ends;        // last submission serial of each recent frame
     nb::GpuMemory heap;  // (the backend's: image and buffer device memory)
+    nb::Bindless bindless;  // (the backend's: set 0)
     nb::Images images;   // (the backend's)
     Swapchain sc;
     VkPipelineCache pcache = VK_NULL_HANDLE;
@@ -482,19 +452,11 @@ struct Renderer {
     std::unique_ptr<Image> dummy[4][3];  // per (TexDim, tex_kind)
     VkImageView dummy_views[gcn::kBindlessImageBindings] = {};
     VkSampler dummy_sampler = VK_NULL_HANDLE;
-    VkDescriptorPool bindless_pool = VK_NULL_HANDLE;
-    VkDescriptorSetLayout bindless_layout = VK_NULL_HANDLE;
     VkDescriptorSetLayout cb_layout = VK_NULL_HANDLE;  // set 1: the constant buffers, pushed per draw
     Buffer cb_zero;                                  // (what an unbound constant buffer reads)
-    VkDescriptorSet bindless_set = VK_NULL_HANDLE;
     VkPipelineLayout pipe_layout = VK_NULL_HANDLE;
-    std::mutex bindless_m;
-    DescriptorSlots<gcn::kBindlessImageBindings,gcn::kMaxBindlessViews> view_slots;
-    uint16_t next_sampler_id = 1;
     uint32_t samplers_anisotropic = 0;  // [samplers_mu]
-    uint64_t view_exhausted=0,sampler_exhausted=0,view_create_failed=0,sampler_create_failed=0;
-    uint16_t alloc_bindless_view(VkImageView v, uint8_t dim, uint8_t kind);
-    void free_bindless_view(uint16_t id, uint8_t dim, uint8_t kind);
+    uint64_t sampler_create_failed=0;
     Stats st;
     uint32_t timestamp_bits = 0; // zero: timing disabled or unsupported
     static constexpr uint32_t kPassTimings = 1024;  // render pass instances timed per submission
@@ -1462,7 +1424,7 @@ bool Renderer::init(const Options& o) {
         sc.failed = true;
     }
     heap.init(ctx);
-    images.init(ctx, heap);
+    images.init(ctx, heap, bindless);
     if (!create_context(ctx, gpu, inst_exts, n_inst, err, sizeof err)) {
         log("native renderer: %s", err);
         return false;
@@ -1536,46 +1498,10 @@ bool Renderer::init(const Options& o) {
     submit_and_wait();
     VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     vkCreateSampler(ctx.device, &sci, nullptr, &dummy_sampler);
-    // global bindless descriptor table (set 0: bindings 0..11 sampled image arrays, 12 sampler array)
+    // the bindless descriptor table (set 0: the backend's)
+    if (!bindless.init(ctx, dummy_views, dummy_sampler)) return false;
     {
-        const VkDescriptorPoolSize sizes[] = {
-            {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, gcn::kBindlessImageBindings * gcn::kMaxBindlessViews},
-            {VK_DESCRIPTOR_TYPE_SAMPLER, gcn::kMaxBindlessSamplers},
-        };
-        VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        dpci.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
-        dpci.maxSets = 4;
-        dpci.poolSizeCount = 2;
-        dpci.pPoolSizes = sizes;
-        if (vkCreateDescriptorPool(ctx.device, &dpci, nullptr, &bindless_pool) != VK_SUCCESS) {
-            log("native renderer: failed to create bindless descriptor pool");
-            return false;
-        }
-        VkDescriptorSetLayoutBinding bindings[13]{};
-        VkDescriptorBindingFlags bflags[13]{};
-        const VkDescriptorBindingFlags uab = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |
-                                             VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT |
-                                             VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT;
         const VkShaderStageFlags stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-        for (uint32_t b = 0; b < gcn::kBindlessImageBindings; ++b) {
-            bindings[b] = {b, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, gcn::kMaxBindlessViews, stages, nullptr};
-            bflags[b] = uab;
-        }
-        bindings[gcn::kBindlessSamplerBinding] = {gcn::kBindlessSamplerBinding, VK_DESCRIPTOR_TYPE_SAMPLER,
-                                                  gcn::kMaxBindlessSamplers, stages, nullptr};
-        bflags[gcn::kBindlessSamplerBinding] = uab;
-
-        VkDescriptorSetLayoutBindingFlagsCreateInfo bfci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};
-        bfci.bindingCount = 13;
-        bfci.pBindingFlags = bflags;
-        VkDescriptorSetLayoutCreateInfo slci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, &bfci};
-        slci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
-        slci.bindingCount = 13;
-        slci.pBindings = bindings;
-        if (vkCreateDescriptorSetLayout(ctx.device, &slci, nullptr, &bindless_layout) != VK_SUCCESS) {
-            log("native renderer: failed to create bindless descriptor set layout");
-            return false;
-        }
         // set 1: the draw's constant buffers, pushed with the draw (the vertex stage's API slots at bindings
         // 0-15, the pixel stage's at 16-31: recompile.h)
         VkDescriptorSetLayoutBinding cbb[32]{};
@@ -1598,7 +1524,7 @@ bool Renderer::init(const Options& o) {
             log("native renderer: failed to create the input-attachment descriptor set layout");
             return false;
         }
-        const VkDescriptorSetLayout set_layouts[3] = {bindless_layout, cb_layout, ia_layout};
+        const VkDescriptorSetLayout set_layouts[3] = {bindless.layout(), cb_layout, ia_layout};
         VkPushConstantRange pcr{stages, 0, gcn::kSlotWordsBytes};
         VkPipelineLayoutCreateInfo plci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         plci.setLayoutCount = 3;
@@ -1609,26 +1535,6 @@ bool Renderer::init(const Options& o) {
             log("native renderer: failed to create bindless pipeline layout");
             return false;
         }
-        VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        dsai.descriptorPool = bindless_pool;
-        dsai.descriptorSetCount = 1;
-        dsai.pSetLayouts = &bindless_layout;
-        if (vkAllocateDescriptorSets(ctx.device, &dsai, &bindless_set) != VK_SUCCESS) {
-            log("native renderer: failed to allocate bindless descriptor set");
-            return false;
-        }
-        // Populate all slots of every image array with its dummy view, all slots of sampler array with dummy_sampler
-        VkWriteDescriptorSet writes[13]{};
-        std::vector<VkDescriptorImageInfo> img_infos[12];
-        for (uint32_t b = 0; b < gcn::kBindlessImageBindings; ++b) {
-            img_infos[b].assign(gcn::kMaxBindlessViews, {VK_NULL_HANDLE, dummy_views[b], VK_IMAGE_LAYOUT_GENERAL});
-            writes[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, bindless_set, b, 0, gcn::kMaxBindlessViews,
-                         VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, img_infos[b].data(), nullptr, nullptr};
-        }
-        std::vector<VkDescriptorImageInfo> smp_infos(gcn::kMaxBindlessSamplers, {dummy_sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL});
-        writes[12] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, bindless_set, gcn::kBindlessSamplerBinding, 0, gcn::kMaxBindlessSamplers,
-                      VK_DESCRIPTOR_TYPE_SAMPLER, smp_infos.data(), nullptr, nullptr};
-        vkUpdateDescriptorSets(ctx.device, 13, writes, 0, nullptr);
         // what an unbound constant buffer reads: zeros
         cb_zero = make_buffer(gcn::kConstBufferBytes, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true, true);
         if (!cb_zero.map) {
@@ -1741,8 +1647,8 @@ void Renderer::begin_record() {
     rc().dstate.valid = false;
     rc().dstate.stage_valid[0] = rc().dstate.stage_valid[1] = false;
     rc().cmd = sb.cmd;
-    if (bindless_set && pipe_layout)
-        vkCmdBindDescriptorSets(sb.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, 0, 1, &bindless_set, 0, nullptr);
+    if (const VkDescriptorSet bs = bindless.set(); bs && pipe_layout)
+        vkCmdBindDescriptorSets(sb.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, 0, 1, &bs, 0, nullptr);
     rc().snaps.clear(), rc().snap_key = 0, rc().fresh.clear(), rc().pass_live.clear(), rc().pass_written.clear();
     rc().snap_views.clear();
     rc().pending_uploads.clear();
@@ -2086,41 +1992,9 @@ Buffer Renderer::make_buffer(uint64_t size,VkBufferUsageFlags usage,bool host,bo
                               (!host||prefer_device)?VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT:0,host);
 }
 
-uint16_t Renderer::alloc_bindless_view(VkImageView v, uint8_t dim, uint8_t kind) {
-    if (!v || !bindless_set) return 0;
-    std::lock_guard lk(bindless_m);
-    const uint32_t binding = uint32_t(dim) * 3 + uint32_t(kind);
-    const uint16_t id=view_slots.acquire(binding);
-    if(!id){
-        if(++view_exhausted<=8)log("native renderer: sampled descriptor binding %u exhausted (%u live)",binding,view_slots.live(binding));
-        return 0;
-    }
-    VkDescriptorImageInfo ii{VK_NULL_HANDLE, v, VK_IMAGE_LAYOUT_GENERAL};
-    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, bindless_set, binding, id, 1,
-                           VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &ii, nullptr, nullptr};
-    vkUpdateDescriptorSets(ctx.device, 1, &w, 0, nullptr);
-    return id;
-}
-
-void Renderer::free_bindless_view(uint16_t id, uint8_t dim, uint8_t kind) {
-    if (!id || !bindless_set) return;
-    std::lock_guard lk(bindless_m);
-    const uint32_t binding = uint32_t(dim) * 3 + uint32_t(kind);
-    VkDescriptorImageInfo ii{VK_NULL_HANDLE, dummy_views[binding], VK_IMAGE_LAYOUT_GENERAL};
-    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, bindless_set, binding, id, 1,
-                           VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &ii, nullptr, nullptr};
-    vkUpdateDescriptorSets(ctx.device, 1, &w, 0, nullptr);
-    view_slots.release(binding,id);
-}
-
 void Renderer::destroy_image(Image* img) {
     if (!img) return;
     img->lifetime.retire();
-    for (auto& [k, v] : img->views) {  // (sampled views: bindless slots)
-        if (v.id) free_bindless_view(v.id, v.dim, v.kind);
-        if (v.view) vkDestroyImageView(ctx.device, v.view, nullptr);
-    }
-    img->views.clear();
     images.destroy(*img);
 }
 
@@ -2142,53 +2016,7 @@ std::unique_ptr<Image> Renderer::make_image(VkFormat f, uint32_t w, uint32_t h, 
 
 ViewHandle Renderer::view(Image* img, VkImageViewType type, VkComponentMapping comp, uint32_t base_level,
                           bool depth_aspect, bool stencil_aspect) {
-    if (img->is3d) type = VK_IMAGE_VIEW_TYPE_3D;
-    if (type == VK_IMAGE_VIEW_TYPE_CUBE && (!img->cube || img->layers < 6)) type = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
-    if (type == VK_IMAGE_VIEW_TYPE_3D && !img->is3d) type = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
-    const uint64_t key = mix(mix(mix(type, uint64_t(comp.r) | uint64_t(comp.g) << 8 | uint64_t(comp.b) << 16 |
-                                               uint64_t(comp.a) << 24),
-                                 base_level),
-                             uint64_t(depth_aspect) | uint64_t(stencil_aspect) << 1);
-    auto it = img->views.find(key);
-    if (it != img->views.end()) return it->second;
-    VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    vci.image = img->image;
-    vci.viewType = type;
-    vci.format = img->format;
-    vci.components = img->depth ? VkComponentMapping{} : comp;
-    const uint32_t lvl = std::min(base_level, img->levels - 1);
-    vci.subresourceRange = {stencil_aspect ? VkImageAspectFlags(VK_IMAGE_ASPECT_STENCIL_BIT)
-                            : img->depth   ? VkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT)
-                                           : VkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT),
-                            lvl, img->levels - lvl, 0,
-                            type == VK_IMAGE_VIEW_TYPE_CUBE ? 6u
-                            : type == VK_IMAGE_VIEW_TYPE_2D || type == VK_IMAGE_VIEW_TYPE_3D ? 1u
-                                                                                            : img->layers};
-    VkImageView v = VK_NULL_HANDLE;
-    const VkResult view_result = vkCreateImageView(ctx.device, &vci, nullptr, &v);
-    const uint8_t dim = type == VK_IMAGE_VIEW_TYPE_2D       ? uint8_t(gcn::TexDim::Tex2D)
-                      : type == VK_IMAGE_VIEW_TYPE_2D_ARRAY ? uint8_t(gcn::TexDim::Tex2DArray)
-                      : type == VK_IMAGE_VIEW_TYPE_3D       ? uint8_t(gcn::TexDim::Tex3D)
-                                                            : uint8_t(gcn::TexDim::Cube);
-    const uint8_t kind = stencil_aspect ? 1u
-                       : img->depth     ? 0u
-                       : is_int_format(img->format) ? (is_sint_format(img->format) ? 2u : 1u)
-                                                    : 0u;
-    const bool filterable = !stencil_aspect && (format_props(img->format).optimalTilingFeatures &
-                                                VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0;
-    if (view_result != VK_SUCCESS || !v) {
-        if (++view_create_failed <= 32) log("native renderer: sampled view creation failed (%d), format %d, type %d, mip %u",
-            int(view_result), int(img->format), int(type), base_level);
-        return {dummy_views[uint32_t(dim) * 3 + kind], 0, dim, kind, kind == 0};
-    }
-    const uint16_t id = alloc_bindless_view(v, dim, kind);
-    if (!id) {
-        vkDestroyImageView(ctx.device, v, nullptr);
-        return {dummy_views[uint32_t(dim) * 3 + kind], 0, dim, kind, kind == 0};
-    }
-    ViewHandle vh{v, id, dim, kind, filterable};
-    img->views[key] = vh;
-    return vh;
+    return images.sampled_view(*img, type, comp, base_level, depth_aspect, stencil_aspect);
 }
 
 // The ring is circular in absolute positions: an allocation may reuse space once every
@@ -3117,26 +2945,12 @@ uint16_t Renderer::sampler_id(const uint32_t* s, bool nearest) {
     }
     std::unique_lock wr(samplers_mu);
     if(auto it=samplers.find(key);it!=samplers.end())return it->second.id;
-    if(!bindless_set||next_sampler_id>=gcn::kMaxBindlessSamplers){
-        if(++sampler_exhausted<=8)log("native renderer: sampler descriptors exhausted");
-        return 0;
-    }
     VkSampler smp = VK_NULL_HANDLE;
     if(vkCreateSampler(ctx.device,&sci,nullptr,&smp)!=VK_SUCCESS||!smp){
         ++sampler_create_failed;return 0;
     }
-    uint16_t id = 0;
-    {
-        std::lock_guard lk(bindless_m);
-        if (next_sampler_id < gcn::kMaxBindlessSamplers) id = next_sampler_id++;
-    }
-    if(!id){vkDestroySampler(ctx.device,smp,nullptr);++sampler_exhausted;return 0;}
-    if (id && bindless_set) {
-        VkDescriptorImageInfo ii{smp, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL};
-        VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, bindless_set, gcn::kBindlessSamplerBinding,
-                               id, 1, VK_DESCRIPTOR_TYPE_SAMPLER, &ii, nullptr, nullptr};
-        vkUpdateDescriptorSets(ctx.device, 1, &w, 0, nullptr);
-    }
+    const uint16_t id = bindless.add_sampler(smp);
+    if(!id){vkDestroySampler(ctx.device,smp,nullptr);return 0;}
     samplers[key] = {smp, id};
     if (sci.anisotropyEnable) ++samplers_anisotropic;
     return id;
@@ -8020,21 +7834,16 @@ void print_stats() {
         log("native renderer: unused bound texture slots avoided %llu",(unsigned long long)g->unused_texture_slots);
         g->unused_texture_slots=0;
         {
-            std::lock_guard dl(g->bindless_m);
-            uint32_t live=0,peak=0,binding=0;
-            for(uint32_t i=0;i<gcn::kBindlessImageBindings;++i){
-                live+=g->view_slots.live(i);
-                if(g->view_slots.peak(i)>peak){peak=g->view_slots.peak(i);binding=i;}
-            }
+            const nb::Bindless::Usage u = g->bindless.usage();
             uint32_t aniso = 0;
             {
                 std::shared_lock sl(g->samplers_mu);
                 aniso = g->samplers_anisotropic;
             }
             log("native renderer: descriptors %u live images, busiest binding %u peak %u/%u, %u samplers (%u anisotropic, up to %.0fx) | failures: %llu view capacity, %llu view creation, %llu sampler capacity, %llu sampler creation",
-                live,binding,peak,gcn::kMaxBindlessViews-1,uint32_t(g->next_sampler_id-1),aniso,double(g->ctx.max_anisotropy),
-                (unsigned long long)g->view_exhausted,(unsigned long long)g->view_create_failed,
-                (unsigned long long)g->sampler_exhausted,(unsigned long long)g->sampler_create_failed);
+                u.live,u.busiest,u.peak,gcn::kMaxBindlessViews-1,u.samplers,aniso,double(g->ctx.max_anisotropy),
+                (unsigned long long)g->bindless.view_exhausted,(unsigned long long)g->images.view_create_failed,
+                (unsigned long long)g->bindless.sampler_exhausted,(unsigned long long)g->sampler_create_failed);
         }
         g->snap_copies = g->snap_reused = g->dma_stale = g->cpu_stale = 0;
         log("native renderer: constant buffers read in place from the game's memory: %llu 256-byte aligned, %llu 64-byte, %llu 16-byte, %llu less",
