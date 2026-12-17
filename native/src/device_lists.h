@@ -22,6 +22,21 @@ void device_list_new_pass(uint64_t device);
 // fill (fill << 8 | id, written into the set's record ids where 0081b130 copied the record; a plain id:
 // none named, a display buffer). Called by the target setters.
 void device_list_targets(uint64_t device, const uint32_t* colour, uint32_t depth);
+// The device's draw state as its setters set it (the native context's: draws read it here, not from
+// the engine's device struct). Each setter that changes one of these calls its push.
+void native_ctx_shaders(uint64_t device, const void* vs, const void* ps);
+void native_ctx_layout(uint64_t device, const void* layout);
+void native_ctx_streams_reset(uint64_t device, uint32_t offset);  // (every stream's binding cache: none, offset)
+void native_ctx_texture(uint64_t device, uint32_t stage, uint32_t slot, const void* texture);
+void native_ctx_sampler(uint64_t device, uint32_t stage, uint32_t slot, const void* sampler);
+void native_ctx_textures_clear(uint64_t device);  // (every texture and sampler: none)
+void native_ctx_viewport(uint64_t device, const uint32_t* xywh, float zmin, float zmax);
+void native_ctx_raster(uint64_t device, uint32_t preset);
+void native_ctx_draws_on(uint64_t device, uint8_t on);
+void native_ctx_targets(uint64_t device, const void* colour /*5 x 11 words*/, const void* depth /*13 words*/);
+void native_ctx_streams(uint64_t device, const uint32_t* handles /*32*/, const uint32_t* offsets /*32*/);
+void native_ctx_resources(uint64_t device, const void* textures /*7 x 16 pointers*/, const void* samplers /*7 x 16*/);
+void native_ctx_index(uint64_t device, uint32_t handle, const void* object);
 // The record fill a record can be named by now (fill << 8 | id); the enhanced 0081b130 writes it.
 uint32_t native_render_target_fill(uint32_t id);
 // The draws, clears and resource setters the engine's device layer makes (enhanced/.../device_context.cpp):

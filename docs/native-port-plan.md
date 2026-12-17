@@ -137,6 +137,18 @@ Order from here (decided 2026-12-16, after steps 1's textures, buffers and shade
 3. The setters push the context's state (shaders, layout, streams, textures, samplers, constants,
    viewport, targets) into the native context instead of the draw reading the device struct: deletes the
    device-struct reads.
+   Done for the draw state (P0052): every enhanced setter that changes the shaders, vertex layout and
+   streams, index buffer, textures, samplers, viewport, polygon-offset preset, draws-on flag or target
+   blocks hands the value to the native context (`native_ctx_*`, backend/context: `nb::ContextState`
+   per device); the setters that change several (reset, inherit, clear, built-in passes) hand over the
+   whole state; set_vertex_layout gained an enhanced version for it. Draws read the native context.
+   Checked before the device-struct reads were deleted: the native context against the device struct
+   at every draw, 2.6 million draws in Earth patrol, no difference in any part. Device-struct reads by
+   native code: 43 -> 10. Left: the device's current context pointer (+0x50: ordering, cue state,
+   constant allocation; set by cmdlist_begin/_inherit) and the clear values (+0x20..+0x25, +0x40,
+   +0x25EC: written only by gfx_device_init in the device layer; the engine's other writers not yet
+   known). The state is still the engine's own representation (object pointers, S#s, register blocks);
+   the native handles replace it group by group next (textures and samplers first).
 4. The draw record goes: the context's state is what a draw records from, at the call, on the context's
    command buffer; then the capture side of nrender.cpp is deleted.
 

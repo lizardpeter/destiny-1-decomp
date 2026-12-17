@@ -1,0 +1,70 @@
+// The native backend's per-device draw state (context.h), and the setters' pushes (device_lists.h).
+#include "context.h"
+#include "../../src/device_lists.h"
+
+#include <cstring>
+#include <mutex>
+#include <unordered_map>
+
+namespace d1::nb {
+ContextState& context(uint64_t device) {
+    thread_local uint64_t last_dev = 0;
+    thread_local ContextState* last = nullptr;
+    if (device == last_dev && last) return *last;
+    static std::mutex m;
+    static std::unordered_map<uint64_t, ContextState*> all;
+    std::lock_guard lk(m);
+    auto& c = all[device];
+    if (!c) c = new ContextState;
+    last_dev = device, last = c;
+    return *c;
+}
+}  // namespace d1::nb
+
+namespace d1 {
+using nb::context;
+void native_ctx_shaders(uint64_t device, const void* vs, const void* ps) {
+    auto& ds = context(device);
+    ds.vs = static_cast<const uint8_t*>(vs), ds.ps = static_cast<const uint8_t*>(ps);
+}
+void native_ctx_layout(uint64_t device, const void* layout) { context(device).layout = uint64_t(layout); }
+void native_ctx_streams_reset(uint64_t device, uint32_t offset) {
+    auto& ds = context(device);
+    for (int i = 0; i < 32; ++i) ds.stream_handle[i] = 0xFFFFFFFFu, ds.stream_offset[i] = offset;
+}
+void native_ctx_texture(uint64_t device, uint32_t stage, uint32_t slot, const void* texture) {
+    if (stage < 7 && slot < 16) context(device).tex[stage][slot] = uint64_t(texture);
+}
+void native_ctx_sampler(uint64_t device, uint32_t stage, uint32_t slot, const void* sampler) {
+    if (stage < 7 && slot < 16) context(device).smp[stage][slot] = uint64_t(sampler);
+}
+void native_ctx_textures_clear(uint64_t device) {
+    auto& ds = context(device);
+    std::memset(ds.tex, 0, sizeof ds.tex), std::memset(ds.smp, 0, sizeof ds.smp);
+}
+void native_ctx_viewport(uint64_t device, const uint32_t* xywh, float zmin, float zmax) {
+    auto& ds = context(device);
+    for (int i = 0; i < 4; ++i) ds.vp[i] = int32_t(xywh[i]);
+    ds.vz[0] = zmin, ds.vz[1] = zmax;
+}
+void native_ctx_raster(uint64_t device, uint32_t preset) { context(device).raster = preset; }
+void native_ctx_draws_on(uint64_t device, uint8_t on) { context(device).draws_on = on; }
+void native_ctx_streams(uint64_t device, const uint32_t* handles, const uint32_t* offsets) {
+    auto& ds = context(device);
+    std::memcpy(ds.stream_handle, handles, sizeof ds.stream_handle), std::memcpy(ds.stream_offset, offsets, sizeof ds.stream_offset);
+}
+void native_ctx_resources(uint64_t device, const void* textures, const void* samplers) {
+    auto& ds = context(device);
+    std::memcpy(ds.tex, textures, sizeof ds.tex), std::memcpy(ds.smp, samplers, sizeof ds.smp);
+}
+void native_ctx_index(uint64_t device, uint32_t handle, const void* object) {
+    auto& ds = context(device);
+    ds.index_handle = handle, ds.index_object = uint64_t(object);
+}
+void native_ctx_targets(uint64_t device, const void* colour, const void* depth) {
+    auto& ds = context(device);
+    std::memcpy(ds.color_block, colour, sizeof ds.color_block);
+    std::memcpy(ds.depth_block, depth, sizeof ds.depth_block);
+}
+
+}  // namespace d1

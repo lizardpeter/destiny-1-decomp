@@ -29,6 +29,22 @@ void mark_ready(CmdListRecord* r) {
 }
 }  // namespace
 
+namespace {
+// The device's whole draw state handed to the native context (the setters that change several parts,
+// or call the engine's functions that do).
+void push_ctx(GfxDevice* d) {
+    const uint64_t dev = uint64_t(d);
+    native_ctx_shaders(dev, d->vs, d->ps);
+    native_ctx_layout(dev, d->layout);
+    native_ctx_streams(dev, d->stream_handle, d->stream_offset);
+    native_ctx_index(dev, d->index_handle, d->index_buffer);
+    native_ctx_resources(dev, d->textures, d->samplers);
+    native_ctx_viewport(dev, d->viewport_xywh, d->viewport_z[0], d->viewport_z[1]);
+    native_ctx_raster(dev, d->poly_offset_preset);
+    native_ctx_draws_on(dev, d->flag_26);
+    native_ctx_targets(dev, d->targets, &d->depth);
+}
+}  // namespace
 D1_GAME_ABI CmdListRecord* cmdlist_begin_enhanced(GfxDevice* device) {
     GfxGlobals* g = device->globals;
     const uint32_t index = g->next_record++;
@@ -125,6 +141,7 @@ D1_GAME_ABI void cmdlist_begin_inherit_enhanced(GfxDevice* device, CmdListRecord
                     device->textures[st][sl] = game_function<D1_GAME_ABI bool(const void*)>(0x00f84710)(t) ? t : dummy;
             }
     }
+    push_ctx(device);
     // P0023: the worker's native list starts with the render view's constant buffers and pass
     device_list_begin(uint64_t(device));
     device_list_inherit(uint64_t(device), uint64_t(saved));
@@ -222,6 +239,7 @@ D1_GAME_ABI void set_render_targets_enhanced(GfxDevice* device, const RenderTarg
     if (set->width != 0 && set->height != 0)
         game_function<D1_GAME_ABI void(GfxDevice*, uint32_t, uint32_t, uint32_t, uint32_t, float, float)>(0x007dfac0)(
             device, 0, 0, set->width, set->height, 0.0f, image_global<float>(0x0165fe98));  // set_viewport_scissor
+    native_ctx_targets(uint64_t(device), device->targets, &device->depth);
     device_list_targets(uint64_t(device), device->target_flags, depth ? set->depth_record : 0);
     device_list_new_pass(uint64_t(device));
 }
@@ -236,6 +254,7 @@ D1_ENHANCED(007e0240, bind_single_rt_enhanced);
 D1_GAME_ABI void restore_viewport_and_targets_enhanced(GfxDevice* device) {
     device->vs = reinterpret_cast<const VsWrapper*>(uintptr_t(1));
     device->ps = reinterpret_cast<const void*>(uintptr_t(1));
+    native_ctx_shaders(uint64_t(device), device->vs, device->ps);
     device_list_new_pass(uint64_t(device));
 }
 D1_ENHANCED(007e0430, restore_viewport_and_targets_enhanced);
@@ -282,6 +301,7 @@ D1_GAME_ABI void clear_enhanced(GfxDevice* device, uint32_t mask) {
     // passes restore the targets and forget the bound shaders; their console writes are no-ops).
     native_clear(uint64_t(device), mask);
     clear(device, mask);
+    push_ctx(device);
 }
 D1_ENHANCED(007e2a00, clear_enhanced);
 
@@ -321,9 +341,9 @@ void* alloc(GfxDevice* device, uint32_t bytes, int32_t align) {  // (the native 
 }
 }  // namespace
 
-D1_GAME_ABI void set_ps_enhanced(GfxDevice* device, const void* ps) { device->ps = ps; }
+D1_GAME_ABI void set_ps_enhanced(GfxDevice* device, const void* ps) { device->ps = ps, native_ctx_shaders(uint64_t(device), device->vs, ps); }
 D1_ENHANCED(007de7b0, set_ps_enhanced);
-D1_GAME_ABI void set_vs_enhanced(GfxDevice* device, const VsWrapper* vs) { device->vs = vs; }
+D1_GAME_ABI void set_vs_enhanced(GfxDevice* device, const VsWrapper* vs) { device->vs = vs, native_ctx_shaders(uint64_t(device), vs, device->ps); }
 D1_ENHANCED(007de800, set_vs_enhanced);
 
 D1_GAME_ABI void set_texture_enhanced(GfxDevice* device, int32_t api_stage, uint32_t slot, const void* t) {
@@ -333,6 +353,7 @@ D1_GAME_ABI void set_texture_enhanced(GfxDevice* device, int32_t api_stage, uint
     if (t == nullptr) t = dummy_pointer();
     if (t == device->textures[stage][slot]) return;
     device->textures[stage][slot] = texture_valid(t) ? t : dummy_pointer();
+    native_ctx_texture(uint64_t(device), uint32_t(stage), slot, device->textures[stage][slot]);
 }
 D1_ENHANCED(007def20, set_texture_enhanced);
 
@@ -340,6 +361,7 @@ D1_GAME_ABI void set_texture_gnm_stage_enhanced(GfxDevice* device, uint32_t stag
     if (t == nullptr) t = dummy_pointer();
     if (t == device->textures[stage][slot]) return;
     device->textures[stage][slot] = texture_valid(t) ? t : dummy_pointer();
+    native_ctx_texture(uint64_t(device), stage, slot, device->textures[stage][slot]);
 }
 D1_ENHANCED(007de8c0, set_texture_gnm_stage_enhanced);
 
@@ -369,13 +391,17 @@ D1_ENHANCED(007df250, set_ps_texture_from_tag_enhanced);
 D1_GAME_ABI void set_ps_texture_null_enhanced(GfxDevice* device, uint32_t slot) {
     if (device->textures[1][slot] == dummy_pointer()) return;  // (B0014 kept)
     device->textures[1][slot] = &image_global<uint8_t>(0x026df2b4);
+    native_ctx_texture(uint64_t(device), 1, slot, device->textures[1][slot]);
 }
 D1_ENHANCED(007e1110, set_ps_texture_null_enhanced);
 
 namespace {
 void samplers_enhanced(GfxDevice* device, uint32_t stage, uint16_t first, uint32_t count, const uint8_t* p) {
     uint16_t slot = first;
-    for (uint16_t n = uint16_t(count); n != 0; --n, ++p, ++slot) device->samplers[stage][slot] = p;  // (B0013 kept)
+    for (uint16_t n = uint16_t(count); n != 0; --n, ++p, ++slot) {
+        device->samplers[stage][slot] = p;  // (B0013 kept)
+        native_ctx_sampler(uint64_t(device), stage, slot, p);
+    }
 }
 }  // namespace
 D1_GAME_ABI void set_samplers_ps_enhanced(GfxDevice* d, uint16_t f, uint32_t n, const void* s) { samplers_enhanced(d, 1, f, n, static_cast<const uint8_t*>(s)); }
@@ -413,6 +439,7 @@ D1_GAME_ABI void set_poly_offset_preset_enhanced(GfxDevice* device, uint32_t pre
     std::memcpy(&units, row + 4, 4);
     fixed::poly_offset(fixed_state(device->state_25d0), (units + units) != 0.0f);
     device->poly_offset_preset = preset;
+    native_ctx_raster(uint64_t(device), preset);
 }
 D1_ENHANCED(007de640, set_poly_offset_preset_enhanced);
 
@@ -479,12 +506,14 @@ D1_GAME_ABI void set_viewport_scissor_enhanced(GfxDevice* device, uint32_t x, ui
     device->viewport_xywh[0] = x, device->viewport_xywh[1] = y, device->viewport_xywh[2] = w, device->viewport_xywh[3] = h;
     device->viewport_z[0] = zmin, device->viewport_z[1] = zmax;
     device->scissor[0] = x, device->scissor[1] = y, device->scissor[2] = w, device->scissor[3] = h;
+    native_ctx_viewport(uint64_t(device), device->viewport_xywh, zmin, zmax);
 }
 D1_ENHANCED(007dfac0, set_viewport_scissor_enhanced);
 
 D1_GAME_ABI void set_viewport_enhanced(GfxDevice* device, uint32_t x, uint32_t y, uint32_t w, uint32_t h, float zmin, float zmax) {
     device->viewport_xywh[0] = x, device->viewport_xywh[1] = y, device->viewport_xywh[2] = w, device->viewport_xywh[3] = h;
     device->viewport_z[0] = zmin, device->viewport_z[1] = zmax;
+    native_ctx_viewport(uint64_t(device), device->viewport_xywh, zmin, zmax);
 }
 D1_ENHANCED(007de370, set_viewport_enhanced);
 
@@ -517,6 +546,7 @@ D1_GAME_ABI void reset_device_state_enhanced(GfxDevice* device, uint8_t full) {
     // the preset table at the draw)
     fixed_state(device->state_25d0).write_mask = fixed::u32(&image_global<uint8_t>(0x015d16c0), 0x20);
     if (device->context != nullptr) unbind_cbs(device, 2, 0);  // (VS constants slot 0, natively)
+    push_ctx(device);
 }
 D1_ENHANCED(007dc270, reset_device_state_enhanced);
 
@@ -530,6 +560,7 @@ D1_GAME_ABI void draw_fullscreen_enhanced(float u, float v, GfxDevice* device, i
     // natively; the console context calls around it (prim type, pre/post draw) are not needed.
     device->vs = device->globals->fullscreen_vs;
     device->ps = device->globals->fullscreen_ps;
+    native_ctx_shaders(uint64_t(device), device->vs, device->ps);
     if (auto* cb = static_cast<float*>(alloc(device, 0x10, 4))) {
         const float one = image_global<float>(0x0165feb8);
         cb[0] = one / float(w);
@@ -564,12 +595,14 @@ D1_GAME_ABI void clear_color_targets_enhanced(Color4, GfxDevice* device, uint32_
     if (game_function<D1_GAME_ABI uint32_t(GfxDevice*, uint32_t)>(0x007e2200)(device, mask & 0x3C) == 0) return;
     game_function<D1_GAME_ABI void(GfxDevice*)>(0x007e0430)(device);  // restore_viewport_and_targets
     unbind_cbs(device, 1, 0);
+    push_ctx(device);
 }
 D1_ENHANCED(007e2480, clear_color_targets_enhanced);
 
 D1_GAME_ABI void clear_depth_stencil_enhanced(float, GfxDevice* device, uint32_t, uint8_t) {
     device->vs = reinterpret_cast<const VsWrapper*>(uintptr_t(1));
     device->ps = reinterpret_cast<const void*>(uintptr_t(1));
+    native_ctx_shaders(uint64_t(device), device->vs, device->ps);
 }
 D1_ENHANCED(007e2760, clear_depth_stencil_enhanced);
 
@@ -580,6 +613,7 @@ D1_GAME_ABI void clear_depth_by_draw_enhanced(GfxDevice* device, const DepthTarg
         device->viewport_z[0], device->viewport_z[1]);
     device->vs = reinterpret_cast<const VsWrapper*>(uintptr_t(1));
     device->ps = reinterpret_cast<const void*>(uintptr_t(1));
+    native_ctx_shaders(uint64_t(device), device->vs, device->ps);
 }
 D1_ENHANCED(007df850, clear_depth_by_draw_enhanced);
 
@@ -615,6 +649,7 @@ D1_GAME_ABI void copy_depth_enhanced(GfxDevice* device, const DepthTargetRegs* s
     clear_by_draw(device, dest);
     device->vs = reinterpret_cast<const VsWrapper*>(uintptr_t(1));
     device->ps = reinterpret_cast<const void*>(uintptr_t(1));
+    native_ctx_shaders(uint64_t(device), device->vs, device->ps);
 }
 D1_ENHANCED(007e0ae0, copy_depth_enhanced);
 
@@ -636,6 +671,7 @@ D1_GAME_ABI void unbind_texture_everywhere_enhanced(GfxDevice* device, const voi
     for (auto& stage : device->textures)
         for (auto& t : stage)
             if (t == texture && t != dummy) t = dummy;
+    native_ctx_resources(uint64_t(device), device->textures, device->samplers);
 }
 D1_ENHANCED(007e1510, unbind_texture_everywhere_enhanced);
 
@@ -969,7 +1005,7 @@ D1_GAME_ABI bool gfx_device_init_enhanced(GfxDevice* device, GfxGlobals* globals
     device->clear_depth = 1.0f;
     device->flag_24 = 1;
     device->clear_stencil = 0;
-    put<uint64_t>(device, 0x2C, ~0ull);
+    put<uint64_t>(device, 0x2C, ~0ull);  // (+0x2c..+0x33; flag_26 is +0x26: not this)
     auto vs_wrapper = game_function<D1_GAME_ABI void*(const void*)>(0x007e4fd0);
     put<void*>(device->globals, 0x20, vs_wrapper(&image_global<uint8_t>(0x018e0fb8)));
     put<void*>(device->globals, 0x28, load_builtin_shader(0x018e10c4));
@@ -986,9 +1022,23 @@ D1_GAME_ABI bool gfx_device_init_enhanced(GfxDevice* device, GfxGlobals* globals
     game_function<D1_GAME_ABI void(GfxDevice*)>(0x007e5220)(device);
     __atomic_exchange_n(&device->state_10, 1u, __ATOMIC_SEQ_CST);
     game_function<D1_GAME_ABI void(GfxDevice*)>(0x007dc7b0)(device);
+    push_ctx(device);
     return true;
 }
 
 D1_ENHANCED(007e40a0, gfx_device_init_enhanced);
+
+// P0052: set_vertex_layout as the faithful function, and the layout handed to the native context.
+D1_GAME_ABI void set_vertex_layout_enhanced(GfxDevice* device, const VertexLayout* layout) {
+    if (layout == nullptr || device->layout == layout) return;
+    device->layout = layout;
+    for (int i = 0; i < 32; i++) {
+        device->stream_handle[i] = 0xFFFFFFFF;
+        device->stream_offset[i] = 0xFFFFFFFF;
+    }
+    native_ctx_layout(uint64_t(device), layout);
+    native_ctx_streams_reset(uint64_t(device), 0xFFFFFFFF);
+}
+D1_ENHANCED(007deb70, set_vertex_layout_enhanced);
 
 }  // namespace d1::engine::gfx

@@ -28,6 +28,7 @@
 #include "formats.h"
 #include "nrender.h"
 #include "backend/render_targets.h"
+#include "backend/context.h"
 #include "settings.h"
 #ifdef D1_FRONTEND_SDL
 #include "frontend.h"
@@ -75,13 +76,10 @@ uint64_t gpu_queue_wait_ns();                               // hle_gpu.cpp
 namespace {
 
 // ---- device object fields (eboot 01.33)
-constexpr uint64_t kVsShader = 0x1D28, kPsShader = 0x1D30, kVertexDecl = 0x1D60;
-constexpr uint64_t kRasterIndex = 0x25BC;
 constexpr uint64_t kFixedState = 0x25D0;  // GfxDevice::state_25d0: the setters' native state (native_fixed_state.h)
 
 uint32_t fixed_render_state(uint8_t prim, const d1::NativeFixedState& f) { return ng::render_state(d1::to_render_state(prim, f)); }
 uint32_t fixed_stencil(const d1::NativeFixedState& f) { return d1::to_stencil_values(f); }
-constexpr uint64_t kColorTarget0 = 0x26E4;
 
 template <class T>
 T field(uint64_t dev, uint64_t off) {
@@ -146,7 +144,6 @@ struct DevState {
     uint32_t vb_offset[32] = {};
     int32_t vb_raw_count[32] = {};
     struct LiveDraw* live = nullptr;  // the draw its setters describe (capture_live)
-    uint32_t index_handle = UINT32_MAX;  // the index buffer set_index_buffer bound (its native buffer's name)
 };
 
 std::mutex g_m;
@@ -321,8 +318,8 @@ uint32_t capture_vertex_streams(uint64_t dev, DevState* ds, ng::Draw* d, uint64_
         if (!(prepared&bit)) {
             prepared|=bit;
             binding={};
-            uint32_t h=field<uint32_t>(dev,0x1D78+4*stream);
-            uint32_t stream_off=field<uint32_t>(dev,0x1DF8+4*stream);
+            uint32_t h=nb::context(dev).stream_handle[stream];
+            uint32_t stream_off=nb::context(dev).stream_offset[stream];
             uint32_t vcnt=ds->vb_count[stream];
             uint64_t obj=0;
             // A declaration change clears the device's cached handles,
@@ -362,8 +359,8 @@ ng::Draw* capture(uint64_t dev,uint32_t engine_prim,uint64_t caller=0,bool captu
     auto* d = alloc_draw();
     d->caller = caller ? caller - g_base : 0;
     d->prim = uint8_t(eb<uint32_t>(0x15D13C0 + uint64_t(engine_prim) * 4));
-    d->vs = reinterpret_cast<const uint8_t*>(field<uint64_t>(dev, kVsShader));
-    d->ps = reinterpret_cast<const uint8_t*>(field<uint64_t>(dev, kPsShader));
+    const nb::ContextState& cx = nb::context(dev);
+    d->vs = cx.vs, d->ps = cx.ps;
     const uint64_t ctx = field<uint64_t>(dev, 0x50);
     d->order = ctx ? field<uint64_t>(ctx, 0x10) : 0;
     if(capture_material){
@@ -374,12 +371,12 @@ ng::Draw* capture(uint64_t dev,uint32_t engine_prim,uint64_t caller=0,bool captu
     // capture; capture cannot publish a lease after its epoch is retired.
     auto gate=ng::texture_leases().capture();
     if (capture_vertices)
-        if (const uint64_t decl = field<uint64_t>(dev, kVertexDecl)) capture_vertex_streams(dev, ds, d, decl);
+        if (const uint64_t decl = cx.layout) capture_vertex_streams(dev, ds, d, decl);
     for (int s = 0; s < 2; ++s) {
         const uint32_t gnm = s ? 1 : 2;
         for (int i = 0; i < 16; ++i) {
             d->tex_native[s][i] = 0;
-            if (const uint64_t t = field<uint64_t>(dev, 0x1E78 + gnm * 0x80 + i * 8); t >= 0x10000) {
+            if (const uint64_t t = cx.tex[gnm][i]; t >= 0x10000) {
                 d->tex_mask[s] |= uint16_t(1u << i);
                 if (const uint32_t id = ng::engine_texture_id(reinterpret_cast<const void*>(t))) {
                     // (an engine texture: the id its object carries)
@@ -390,7 +387,7 @@ ng::Draw* capture(uint64_t dev,uint32_t engine_prim,uint64_t caller=0,bool captu
                     d->tex_target[s][i] = ng::record_target(d->tex[s][i]);
                 }
             }
-            if (const uint64_t p = field<uint64_t>(dev, (s ? 0x2278 : 0x22F8) + i * 8); p >= 0x10000) {
+            if (const uint64_t p = cx.smp[gnm][i]; p >= 0x10000) {
                 std::memcpy(d->smp[s][i], reinterpret_cast<const void*>(p), 16);
                 d->smp_mask[s] |= uint16_t(1u << i);
             }
@@ -403,13 +400,13 @@ ng::Draw* capture(uint64_t dev,uint32_t engine_prim,uint64_t caller=0,bool captu
     const auto& fs = *reinterpret_cast<const d1::NativeFixedState*>(dev + kFixedState);
     d->state = fixed_render_state(d->prim, fs);
     d->stencil_ref = fixed_stencil(fs);
-    const uint64_t rast = 0x15D2424 + uint64_t(field<uint32_t>(dev, kRasterIndex)) * 0xC;
+    const uint64_t rast = 0x15D2424 + uint64_t(cx.raster) * 0xC;
     d->poly_offset = eb<float>(rast) * 2.0f;
     d->poly_scale = eb<float>(rast + 4) * eb<float>(0x165FE78);
-    for (int i = 0; i < 4; ++i) d->vp[i] = field<int32_t>(dev, 0x2578 + 4 * i);
-    d->znear = field<float>(dev, 0x2588), d->zfar = field<float>(dev, 0x258C), d->zk = eb<float>(0x165FEA0);
-    for (int i = 0; i < 5; ++i) std::memcpy(d->color[i], reinterpret_cast<const void*>(dev + kColorTarget0 + 0x2C * i), 44);
-    std::memcpy(d->depth, reinterpret_cast<const void*>(dev + 0x26B0), 52);
+    for (int i = 0; i < 4; ++i) d->vp[i] = cx.vp[i];
+    d->znear = cx.vz[0], d->zfar = cx.vz[1], d->zk = eb<float>(0x165FEA0);
+    std::memcpy(d->color, cx.color_block, sizeof cx.color_block);
+    std::memcpy(d->depth, cx.depth_block, sizeof cx.depth_block);
     const int di = device_index(dev);
     for (int i = 0; i < 4; ++i) d->color_ref[i] = nb::device_colour(di, i);
     d->depth_ref = nb::device_depth(di);
@@ -458,8 +455,8 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
     d->count = 0, d->instances = 1, d->first_vertex = 0, d->index_addr = 0, d->ires = {};
     d->caller = caller ? caller - g_base : 0;
     d->prim = gcn_prim >= 0 ? uint8_t(gcn_prim) : uint8_t(eb<uint32_t>(0x15D13C0 + uint64_t(engine_prim) * 4));
-    d->vs = reinterpret_cast<const uint8_t*>(field<uint64_t>(dev, kVsShader));
-    d->ps = reinterpret_cast<const uint8_t*>(field<uint64_t>(dev, kPsShader));
+    const nb::ContextState& cx = nb::context(dev);
+    d->vs = cx.vs, d->ps = cx.ps;
     const uint64_t ctx = field<uint64_t>(dev, 0x50);
     d->order = ctx ? field<uint64_t>(ctx, 0x10) : 0;
     CueState* cs = ctx ? cue_state(ctx + 0xC0, false) : nullptr;
@@ -470,14 +467,14 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
     {
         auto gate = ng::texture_leases().capture();
         // vertex streams
-        const uint64_t decl = field<uint64_t>(dev, kVertexDecl);
+        const uint64_t decl = cx.layout;
         bool same = !fresh && L.vertices && decl == L.decl;
         if (same && decl) same = std::memcmp(L.decl_words, reinterpret_cast<const void*>(decl), sizeof L.decl_words) == 0;
         if (same)
             for (uint32_t m = L.streams; m && same; m &= m - 1) {
                 const uint32_t k = __builtin_ctz(m);
                 const LiveDraw::Stream& st = L.stream[k];
-                same = st.handle == field<uint32_t>(dev, 0x1D78 + 4 * k) && st.offset == field<uint32_t>(dev, 0x1DF8 + 4 * k) &&
+                same = st.handle == cx.stream_handle[k] && st.offset == cx.stream_offset[k] &&
                        st.count == ds->vb_count[k] && st.cached_handle == ds->vb_handle[k] &&
                        st.cached_offset == ds->vb_offset[k] && st.raw == ds->vb_raw_count[k];
             }
@@ -491,7 +488,7 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
                 L.streams = capture_vertex_streams(dev, ds, d, decl);
                 for (uint32_t m = L.streams; m; m &= m - 1) {
                     const uint32_t k = __builtin_ctz(m);
-                    L.stream[k] = {field<uint32_t>(dev, 0x1D78 + 4 * k), field<uint32_t>(dev, 0x1DF8 + 4 * k), ds->vb_count[k],
+                    L.stream[k] = {cx.stream_handle[k], cx.stream_offset[k], ds->vb_count[k],
                                    ds->vb_handle[k], ds->vb_offset[k], ds->vb_raw_count[k]};
                 }
             }
@@ -510,7 +507,7 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
             const uint32_t gnm = s ? 1 : 2;
             for (int i = 0; i < 16; ++i) {
                 const uint16_t bit = uint16_t(1u << i);
-                const uint64_t t = field<uint64_t>(dev, 0x1E78 + gnm * 0x80 + i * 8);
+                const uint64_t t = cx.tex[gnm][i];
                 bool slot_changed = false;
                 const uint32_t id = t >= 0x10000 ? ng::engine_texture_id(reinterpret_cast<const void*>(t)) : 0;
                 if (id) {
@@ -540,7 +537,7 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
                     L.dirty |= ng::kMaterialTextures;
                     slot_changed = true;
                 }
-                const uint64_t p = field<uint64_t>(dev, (s ? 0x2278 : 0x22F8) + i * 8);
+                const uint64_t p = cx.smp[gnm][i];
                 if (p >= 0x10000) {
                     if (L.smp_src[s][i] != p || !(d->smp_mask[s] & bit) ||
                         std::memcmp(d->smp[s][i], reinterpret_cast<const void*>(p), 16) != 0) {
@@ -570,13 +567,13 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
         L.state_in = fs, L.state_prim = d->prim, L.state = true;
     }
     d->stencil_ref = fixed_stencil(fs);
-    const uint64_t rast = 0x15D2424 + uint64_t(field<uint32_t>(dev, kRasterIndex)) * 0xC;
+    const uint64_t rast = 0x15D2424 + uint64_t(cx.raster) * 0xC;
     d->poly_offset = eb<float>(rast) * 2.0f;
     d->poly_scale = eb<float>(rast + 4) * eb<float>(0x165FE78);
-    for (int i = 0; i < 4; ++i) d->vp[i] = field<int32_t>(dev, 0x2578 + 4 * i);
-    d->znear = field<float>(dev, 0x2588), d->zfar = field<float>(dev, 0x258C), d->zk = eb<float>(0x165FEA0);
-    for (int i = 0; i < 5; ++i) std::memcpy(d->color[i], reinterpret_cast<const void*>(dev + kColorTarget0 + 0x2C * i), 44);
-    std::memcpy(d->depth, reinterpret_cast<const void*>(dev + 0x26B0), 52);
+    for (int i = 0; i < 4; ++i) d->vp[i] = cx.vp[i];
+    d->znear = cx.vz[0], d->zfar = cx.vz[1], d->zk = eb<float>(0x165FEA0);
+    std::memcpy(d->color, cx.color_block, sizeof cx.color_block);
+    std::memcpy(d->depth, cx.depth_block, sizeof cx.depth_block);
     const int di = device_index(dev);
     for (int i = 0; i < 4; ++i) d->color_ref[i] = nb::device_colour(di, i);
     d->depth_ref = nb::device_depth(di);
@@ -677,17 +674,17 @@ void push(ng::Draw* d) {
 // Both original paths now generate the same native record directly,
 // without a console draw trampoline or thread-local instance override.
 void capture_indexed(uint64_t dev,uint32_t prim,int32_t first,uint32_t count,uint32_t instances,uint64_t caller){
-    if (field<uint8_t>(dev, 0x26)) {
+    if (nb::context(dev).draws_on) {
         ng::Draw* d = nr::capture_live(dev,prim,caller);
         d->kind = ng::Draw::Indexed;
         {
-        const uint64_t ib = field<uint64_t>(dev, 0x1D70);
+        const uint64_t ib = nb::context(dev).index_object;
         const uint32_t isz = ib ? field<uint32_t>(ib, 0x38) : 0;
         d->index32 = isz != 0;
         d->index_addr = ib ? field<uint64_t>(ib, 0x30) + uint64_t(uint32_t((isz * 2 + 2) * first)) : 0;
         if(ib){
             // (the engine's handle names its native buffer)
-            d->ires={uint64_t(nr::dev_state(dev)->index_handle)<<32|1,field<uint64_t>(ib,0x30),uint64_t(field<uint32_t>(ib,0x3c))*(isz?4:2),ib};
+            d->ires={uint64_t(nb::context(dev).index_handle)<<32|1,field<uint64_t>(ib,0x30),uint64_t(field<uint32_t>(ib,0x3c))*(isz?4:2),ib};
             bool cpu_required=d->prim==0x13;
             for(uint32_t i=0;i<d->num_vb&&!cpu_required;++i){
                 const uint64_t base=d->vb[i].address;
@@ -703,7 +700,7 @@ void capture_indexed(uint64_t dev,uint32_t prim,int32_t first,uint32_t count,uin
     }
 }
 void r_draw(uint64_t dev, uint32_t prim, uint32_t count, uint32_t instances, uint64_t caller) {
-    if (field<uint8_t>(dev, 0x26)) {
+    if (nb::context(dev).draws_on) {
         ng::Draw* d = nr::capture_live(dev, prim, caller);
         d->kind = ng::Draw::Auto;
         d->count = count, d->instances = instances;
@@ -712,7 +709,7 @@ void r_draw(uint64_t dev, uint32_t prim, uint32_t count, uint32_t instances, uin
 }
 // draw_fullscreen's draw: three vertices of a rect list, with the built-in shaders it bound.
 void r_draw_fullscreen(uint64_t dev, uint64_t caller) {
-    if (field<uint8_t>(dev, 0x26)) {
+    if (nb::context(dev).draws_on) {
         ng::Draw* d = nr::capture_live(dev, 0, caller, 0x11);
         d->kind = ng::Draw::Auto;
         d->count = 3, d->instances = 1;
@@ -739,7 +736,7 @@ void r_draw_quads(uint64_t dev, uint32_t prim, uint64_t first, int32_t prims, ui
     nr::push(d);
 }
 void r_draw_inline(uint64_t dev, uint32_t prim, int32_t prims, const void* data, int32_t stride, uint64_t caller) {
-    const uint64_t decl = field<uint64_t>(dev, kVertexDecl);
+    const uint64_t decl = nb::context(dev).layout;
     if (decl && data) {
         ng::Draw* d = nr::capture(dev,prim,caller,false);
         d->kind = ng::Draw::Auto;
@@ -798,25 +795,28 @@ void r_set_vertex_buffer(uint64_t dev,uint32_t handle,uint32_t stream,uint32_t o
     ds->vb_handle[s]=handle;
     ds->vb_offset[s]=offset;
     ds->vb_raw_count[s]=count;
-    const auto decl=field<uint64_t>(dev,kVertexDecl);
+    const auto decl=nb::context(dev).layout;
     if(!decl)return;
     const auto stride=field<uint32_t>(decl,4+4*s);
     if(!stride)return;
     const auto obj=nr::resolve_handle_safe(handle);
     if(obj<0x10000)return;
     ds->vb_count[s]=ng::vertex_records(field<uint32_t>(obj,0x30),offset,stride,count);
-    if(!ng::vertex_bind_changed(field<uint32_t>(dev,0x1d78+4*s),field<uint32_t>(dev,0x1df8+4*s),handle,offset))return;
-    std::memcpy(reinterpret_cast<void*>(dev+0x1d78+4*s),&handle,4);
+    auto& cx=nb::context(dev);
+    if(!ng::vertex_bind_changed(cx.stream_handle[s],cx.stream_offset[s],handle,offset))return;
+    cx.stream_handle[s]=handle,cx.stream_offset[s]=offset;
+    std::memcpy(reinterpret_cast<void*>(dev+0x1d78+4*s),&handle,4);  // (the engine's own cache, as the console's setter keeps it)
     std::memcpy(reinterpret_cast<void*>(dev+0x1df8+4*s),&offset,4);
 }
 // 0x7DEE30: the original packet setters are all replaced. Preserve
 // the handle and resolved index object used by direct native draws.
 void r_set_index_buffer(uint64_t dev,uint32_t handle){
-    if(field<uint32_t>(dev,0x1d68)==handle)return;
+    auto& cx=nb::context(dev);
+    if(cx.index_handle==handle)return;
     const auto object=handle==UINT32_MAX?uint64_t(0):nr::resolve_handle_safe(handle);
-    std::memcpy(reinterpret_cast<void*>(dev+0x1d68),&handle,4);
+    std::memcpy(reinterpret_cast<void*>(dev+0x1d68),&handle,4);  // (the engine's own fields, as the console's setter keeps them)
     std::memcpy(reinterpret_cast<void*>(dev+0x1d70),&object,8);
-    nr::dev_state(dev)->index_handle=handle;
+    cx.index_handle=handle,cx.index_object=object;
 }
 
 template <class Fn>
