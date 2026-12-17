@@ -98,6 +98,12 @@ Order from here (decided 2026-12-16, after steps 1's textures, buffers and shade
    (from 0081 code: 007e05c0, 007e0040), which can take the record from the pointer's place in the
    table, and the device's saved state (restore_viewport_and_targets), which can save ids.
    Only after those does the fill stop writing PS4 blocks.
+   Confirmed: the device's `target_flags` (+0x27C4, named for what the faithful code does with them)
+   are those record ids. Earth patrol, every colour binding at the draw call: 159,829 named the same
+   record by the device's id as by the block's mark, none differed; the 19,230 unmarked were display
+   buffers. So `set_render_targets` / `cmdlist_begin_inherit` (which restores them from the saved
+   state) can hand the renderer record ids directly. The depth record's id is in the set (+0xD0) but
+   the device and the saved state keep no copy: it has to be carried by the setter.
 2. Samplers at load: find what fills the effect interpreter's pointer tables (`+0x1008`, op 0x3f) and
    make the samplers there.
 3. The setters push the context's state (shaders, layout, streams, textures, samplers, constants,
