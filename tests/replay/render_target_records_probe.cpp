@@ -70,6 +70,7 @@ R void r81bfe0(void* table, uint32_t id) { log({20, rel(table), id}); }
 R void r819f20(void* rec, const void* fmt) { log({21, rel(rec), uint64_t(fmt)}); }
 R void r81a330(void* rec, const void* fmt) { log({22, rel(rec), uint64_t(fmt)}); }
 R void r818890(uint32_t id) { log({23, id}); }
+R void r8199c0(void* set) { log({24, rel(set)}); static_cast<uint32_t*>(set)[1] ^= uint32_t(mix(24)); }
 #undef R
 }  // namespace
 
@@ -80,7 +81,7 @@ uint64_t probe_hook(int i) {
                          (const void*)&rf83e80, (const void*)&rf839e0, (const void*)&r81a480, (const void*)&r81c5a0,
                          (const void*)&r81a2b0, (const void*)&r7e1510, (const void*)&r81a5a0, (const void*)&r81b830,
                          (const void*)&r81bba0, (const void*)&r81be00, (const void*)&r81b920, (const void*)&r81bfe0,
-                         (const void*)&r819f20, (const void*)&r81a330, (const void*)&r818890};
+                         (const void*)&r819f20, (const void*)&r81a330, (const void*)&r818890, (const void*)&r8199c0};
     return uint64_t(fns[i]);
 }
 void probe_case(uint64_t seed, uint64_t image) {
@@ -103,6 +104,9 @@ uint64_t recon_release_b(uint32_t id) { return d1::engine::gfx::render_target_re
 void recon_release_c(uint32_t id) { d1::engine::gfx::render_target_release_c(id); }
 uint64_t recon_copy(uint32_t id) { return uint64_t(d1::engine::gfx::render_target_copy_tsharp(id)); }
 uint64_t recon_copy_in(void* table, uint32_t id) { return uint64_t(d1::engine::gfx::render_target_copy_tsharp_in(static_cast<uint8_t*>(table), id)); }
+void recon_set(void* table, void* set, uint32_t d, uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3) {
+    d1::engine::gfx::render_target_set_from_records(static_cast<uint8_t*>(table), static_cast<d1::engine::gfx::RenderTargetSet*>(set), d, c0, c1, c2, c3);
+}
 uint32_t recon_allocate(uint32_t key, const void* desc) {
     return d1::engine::gfx::render_target_allocate(key, static_cast<const d1::engine::gfx::RenderTargetDescriptor*>(desc));
 }

@@ -267,13 +267,14 @@ static_assert(offsetof(GfxDevice, display_width) == 0x28F8);
 
 // The targets a pass draws into, as set_render_targets takes them (name made up).
 struct RenderTargetSet {
-    uint32_t target_flags[4];     // +0x000 (become the device's target_flags)
+    uint32_t target_flags[4];     // +0x000 the colour targets' record ids (0081b130; become the device's target_flags)
     RenderTargetRegs targets[4];  // +0x010
     int32_t enabled[4];           // +0x0c0 1: target i is bound
-    uint8_t unknown_0d0[4];
+    uint32_t depth_record;        // +0x0d0 the depth target's record id (0081b130)
     DepthTargetRegs depth;        // +0x0d4
     int32_t depth_enabled;        // +0x108 1: the depth target is bound
-    uint8_t unknown_10c[0xA4];
+    uint32_t tsharps[5][8];       // +0x10c the records' T#s (colour 0-3, depth), as 0081b130 copies them
+    uint8_t unknown_1ac[4];
     uint16_t width, height;       // +0x1b0 the full-target viewport (none when either is 0)
 };
 static_assert(offsetof(RenderTargetSet, targets) == 0x10 && offsetof(RenderTargetSet, enabled) == 0xC0);

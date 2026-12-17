@@ -4,6 +4,7 @@
 // its users sample (they bind the record's own T#, record +0xB4). Names made up (records/names.tsv);
 // fields not yet understood are padding.
 #pragma once
+#include "engine/gfx/device_context.h"
 #include <cstddef>
 #include <cstdint>
 
@@ -73,6 +74,10 @@ constexpr uint64_t kRenderTargetTsharpCopies = kRenderTargetTable + 0x65CC;
 D1_GAME_ABI uint32_t* render_target_copy_tsharp_in(uint8_t* table, uint32_t id);
 D1_GAME_ABI uint32_t* render_target_copy_tsharp(uint32_t id);
 D1_GAME_ABI uint32_t render_target_allocate(uint32_t key, const RenderTargetDescriptor* desc);
+// 0081b130 (through 00818a50): the target set for a depth record and up to four colour records (id 0:
+// none): each record's block, T# and id, and the size of the last one given (none: 008199c0 clears it).
+D1_GAME_ABI void render_target_set_from_records(uint8_t* table, RenderTargetSet* set, uint32_t depth, uint32_t c0,
+                                                uint32_t c1, uint32_t c2, uint32_t c3);
 D1_GAME_ABI uint32_t render_target_allocate_b(uint32_t a, uint32_t b, const RenderTargetDescriptor* desc);
 
 }  // namespace d1::engine::gfx

@@ -17,9 +17,11 @@ FUNCTIONS = [("ps4-0133", "00819f20", "render_target_fill"), ("ps4-0133", "0081a
              ("ps4-0133", "008183e0", "render_target_release"), ("ps4-0133", "00818620", "render_target_release_b"),
              ("ps4-0133", "00818890", "render_target_release_c"), ("ps4-0133", "008187e0", "render_target_allocate"),
              ("ps4-0133", "00818930", "render_target_allocate_b"),
-             ("ps4-0133", "0081c4b0", "render_target_copy_tsharp_in"), ("ps4-0133", "00818db0", "render_target_copy_tsharp")]
+             ("ps4-0133", "0081c4b0", "render_target_copy_tsharp_in"), ("ps4-0133", "00818db0", "render_target_copy_tsharp"),
+             ("ps4-0133", "0081b130", "render_target_set_from_records")]
 HOOKS = [0x81a0e0, 0x819f80, 0xf7e4b0, 0xf83530, 0x079280, 0xf841b0, 0xf84200, 0x263ef0, 0xf83e80, 0xf839e0,
          0x81a480, 0x81c5a0, 0x81a2b0, 0x7e1510, 0x81a5a0, 0x81b830, 0x81bba0, 0x81be00, 0x81b920, 0x81bfe0]
+SET_CLEAR = 0x8199c0  # (hooked for the target-set phase: index len(HOOKS) + len(CALLED))
 # Hooked only for the allocations (phase 2): the fills and the release they call.
 CALLED = [0x819f20, 0x81a330, 0x818890]
 TABLE, RECORDS, RECORD = 0x026f2398, 0x026f23b0, 0xE0
@@ -44,6 +46,7 @@ def main(eboot):
         lib.recon_copy_in.restype = C.c_uint64
         lib.recon_copy.argtypes = [C.c_uint32]
         lib.recon_copy.restype = C.c_uint64
+        lib.recon_set.argtypes = [C.c_void_p, C.c_void_p] + [C.c_uint32] * 5
         lib.recon_allocate.argtypes = [C.c_uint32, C.c_void_p]
         lib.recon_allocate_b.argtypes = [C.c_uint32, C.c_uint32, C.c_void_p]
         lib.recon_allocate.restype = lib.recon_allocate_b.restype = C.c_uint32
@@ -153,6 +156,31 @@ def main(eboot):
                 if results[0] != results[1]:
                     raise AssertionError(("copy", case, results))
                 counts["copy"] = counts.get("copy", 0) + 1
+            # The target set: any of the five record ids given (0: none), the set's prior bytes random,
+            # the records random; the set's bytes and the calls must match.
+            hook(mem, SET_CLEAR, lib.probe_hook(len(HOOKS) + len(CALLED)))
+            setf = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, *([C.c_uint32] * 5))(mem.addr + 0x81b130)
+            SET_BYTES = 0x1C0
+            setbuf = (C.c_uint8 * SET_BYTES)()
+            for case in range(CASES):
+                ids = [rng.choice((0, 0, rng.randrange(1, 96))) for _ in range(5)]
+                bodies = {i: bytes(rng.getrandbits(8) for _ in range(RECORD)) for i in set(ids) if i}
+                prior = bytes(rng.getrandbits(8) for _ in range(SET_BYTES))
+                seed = rng.getrandbits(64)
+                results = []
+                for side in (setf, lib.recon_set):
+                    for i, b in bodies.items():
+                        mem[RECORDS + i * RECORD:RECORDS + (i + 1) * RECORD] = b
+                    C.memmove(setbuf, prior, SET_BYTES)
+                    lib.probe_case(seed, mem.addr)
+                    side(mem.addr + TABLE, C.addressof(setbuf), *ids)
+                    n = lib.probe_log(log)
+                    entries = [x - (C.addressof(setbuf) - mem.addr) if 0 <= x - (C.addressof(setbuf) - mem.addr) < SET_BYTES else x for x in log[:n]]
+                    results.append((entries, bytes(setbuf)))
+                if results[0] != results[1]:
+                    a, b = results[0][1], results[1][1]
+                    raise AssertionError(("set", case, ids, results[0][0], results[1][0], [hex(i) for i in range(SET_BYTES) if a[i] != b[i]][:8]))
+                counts["set"] = counts.get("set", 0) + 1
             print("render target records: " + ", ".join(f"{k} {v}" for k, v in counts.items()) + " cases identical", flush=True)
 
 

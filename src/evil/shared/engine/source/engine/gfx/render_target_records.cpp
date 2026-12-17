@@ -3,6 +3,8 @@
 // (docs/source-tree.md); the names are made up (records/names.tsv).
 #include "engine/gfx/render_target_records.h"
 
+#include <cstring>
+
 namespace d1::engine::gfx {
 
 // 00819f20: the record's colour (or depth) target, built by the Gnm initialiser for its kind.
@@ -115,6 +117,42 @@ D1_GAME_ABI uint32_t render_target_allocate(uint32_t key, const RenderTargetDesc
     return 0;
 }
 D1_FAITHFUL(008187e0, render_target_allocate);
+
+// 0081b130: the target set for the records given. A colour record fills its slot's block, T#, id and
+// enabled word; the depth record the depth block, its T#, id and enabled word; slots not given are left
+// as they are. The set takes its size from the last record given (the depth record when there is one).
+D1_GAME_ABI void render_target_set_from_records(uint8_t* table, RenderTargetSet* set, uint32_t depth, uint32_t c0,
+                                                uint32_t c1, uint32_t c2, uint32_t c3) {
+    auto rec = [&](uint32_t id) { return reinterpret_cast<const RenderTargetRecord*>(table + 0x18 + uint64_t(id) * sizeof(RenderTargetRecord)); };
+    const uint32_t colour[4] = {c0, c1, c2, c3};
+    uint32_t last = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (colour[i] == 0) continue;
+        const RenderTargetRecord* r = rec(colour[i]);
+        std::memcpy(&set->targets[i], r->color_target, sizeof set->targets[i]);
+        set->enabled[i] = 1;
+        set->target_flags[i] = colour[i];
+        std::memcpy(set->tsharps[i], r->tsharp, sizeof set->tsharps[i]);
+        last = colour[i];
+    }
+    if (depth != 0) {
+        const RenderTargetRecord* r = rec(depth);
+        std::memcpy(&set->depth, r->depth_target, 12 * 4);
+        std::memcpy(reinterpret_cast<uint8_t*>(&set->depth) + 12 * 4, reinterpret_cast<const uint8_t*>(r) + 0x84, 4);
+        set->depth_enabled = 1;
+        set->depth_record = depth;
+        std::memcpy(set->tsharps[4], r->tsharp, sizeof set->tsharps[4]);
+        last = depth;
+    }
+    if (last != 0) {
+        set->width = rec(last)->width;
+        set->height = rec(last)->height;
+        return;
+    }
+    *reinterpret_cast<uint32_t*>(&set->width) = 0;
+    game_function<D1_GAME_ABI void(RenderTargetSet*)>(0x008199c0)(set);
+}
+D1_FAITHFUL(0081b130, render_target_set_from_records);
 
 // 00818930: allocates a record through 0081b920 and fills its target and its T#.
 D1_GAME_ABI uint32_t render_target_allocate_b(uint32_t a, uint32_t b, const RenderTargetDescriptor* desc) {
