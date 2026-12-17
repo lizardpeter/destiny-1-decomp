@@ -14,6 +14,7 @@
 #include "nrender.h"
 #include "backend/render_targets.h"
 #include "backend/engine_shaders.h"
+#include "backend/gpu_memory.h"
 #include "gcn.h"
 #include "native_memory_policy.h"
 #include "native_staging_pages.h"
@@ -250,12 +251,7 @@ VkSamplerAddressMode address_mode(uint32_t c) {
 }
 
 // ---------------------------------------------------------------------------- resources
-// device memory suballocation (see Heap)
-struct Alloc {
-    VkDeviceMemory mem = VK_NULL_HANDLE;
-    uint64_t offset = 0, size = 0;
-    int block = -1;  // -1: dedicated allocation
-};
+using nb::Alloc;  // (device memory suballocation: backend/gpu_memory.h)
 
 struct ViewHandle {
     VkImageView view = VK_NULL_HANDLE;
@@ -340,7 +336,7 @@ struct Stats {
     uint64_t bytes_geo = 0, geo_hits = 0, tex_reloads = 0, tex_torn = 0, geo_torn = 0, target_writes = 0, mips_filled = 0, tex_inplace = 0;                 // geometry cache uploads
     // CPU time per phase (ns): targets+textures pre-pass, then per draw: targets+pipeline,
     // geometry, descriptors, commands; frames counted for averages
-    uint64_t geo_stale = 0, predicated = 0, zpass_dumps = 0, t_bind = 0, t_view = 0, t_vkimg = 0, t_heap = 0, heap_scans = 0, heap_blocks_new = 0, t_detile = 0, t_fill = 0, t_watch = 0, t_mkimg = 0, t_tgt = 0, t_tex_hit = 0, t_tex_load = 0, tex_checks = 0, tex_unwatched = 0, t_pre = 0, t_pipe = 0, t_geo = 0, t_desc = 0, t_cmd = 0, t_idx = 0, t_pbeg = 0, t_vbind = 0, t_state = 0, t_frames = 0, t_draws = 0, memo_hits = 0, memo_misses = 0, memo_gen = 0;
+    uint64_t geo_stale = 0, predicated = 0, zpass_dumps = 0, t_bind = 0, t_view = 0, t_vkimg = 0, t_heap = 0, t_detile = 0, t_fill = 0, t_watch = 0, t_mkimg = 0, t_tgt = 0, t_tex_hit = 0, t_tex_load = 0, tex_checks = 0, tex_unwatched = 0, t_pre = 0, t_pipe = 0, t_geo = 0, t_desc = 0, t_cmd = 0, t_idx = 0, t_pbeg = 0, t_vbind = 0, t_state = 0, t_frames = 0, t_draws = 0, memo_hits = 0, memo_misses = 0, memo_gen = 0;
     uint64_t t_wait = 0, t_submit = 0;  // waiting for the GPU (fences), vkQueueSubmit2
     // CPU time (ns) spent translating shaders and building pipelines, on whatever thread did it
     std::atomic<uint64_t> t_translate{0}, t_pipeline_build{0};
@@ -359,31 +355,6 @@ struct Stats {
     std::unordered_map<std::string, uint64_t> skip;
 };
 
-// Device-local memory for images: 256 MiB blocks per memory type, first fit with a free
-// list per block (drivers limit the number of allocations; Windows drivers often to 4096).
-struct Heap {
-    struct Block {
-        VkDeviceMemory mem = VK_NULL_HANDLE;
-        uint32_t type = 0;
-        uint64_t size = 0;
-        std::map<uint64_t, uint64_t> free;           // offset -> size
-        std::multimap<uint64_t, uint64_t> by_size;  // size -> offset (the same ranges, for best fit)
-        void add(uint64_t off, uint64_t size) {
-            free[off] = size;
-            by_size.emplace(size, off);
-        }
-        void remove(uint64_t off, uint64_t size) {
-            free.erase(off);
-            for (auto [i, e] = by_size.equal_range(size); i != e; ++i)
-                if (i->second == off) {
-                    by_size.erase(i);
-                    break;
-                }
-        }
-    };
-    std::vector<Block> blocks;
-    uint64_t used = 0, reserved = 0;
-};
 
 // One submitted (or recording) command buffer and what must outlive it.
 struct Sub {
@@ -487,7 +458,7 @@ struct Renderer {
     uint64_t serial_next = 1, serial_done = 0;
     std::atomic<uint64_t> serial_done_seen{0};  // serial_done, readable without the lock
     std::deque<uint64_t> frame_ends;        // last submission serial of each recent frame
-    Heap heap;
+    nb::GpuMemory heap;  // (the backend's: image and buffer device memory)
     Swapchain sc;
     VkPipelineCache pcache = VK_NULL_HANDLE;
     std::vector<GeoBlock> geo_blocks;  // (reserved up front: never reallocated, read without a lock)
@@ -543,12 +514,8 @@ struct Renderer {
     bool init(const Options& o);
     Buffer make_buffer(uint64_t size, VkBufferUsageFlags usage, bool host, bool prefer_device = false);
     void free_buffer(Buffer& b);
-    VkDeviceMemory alloc(VkMemoryRequirements req, VkMemoryPropertyFlags required,
-                         VkMemoryPropertyFlags preferred, const void* next = nullptr, uint32_t* type = nullptr);
     Buffer make_native_buffer(uint64_t size, VkBufferUsageFlags usage, VkMemoryPropertyFlags required,
                               VkMemoryPropertyFlags preferred, bool mapped);
-    Alloc heap_alloc(VkMemoryRequirements req, VkImage image, bool requires_dedicated, bool prefers_dedicated);
-    void heap_free(Alloc& a);
     std::unique_ptr<Image> make_image(VkFormat f, uint32_t w, uint32_t h, uint32_t d, uint32_t layers, uint32_t levels,
                                       bool cube, bool is3d, bool depth, bool stencil);
     void destroy_image(Image* img);
@@ -1509,6 +1476,7 @@ bool Renderer::init(const Options& o) {
         log("native renderer: the Vulkan loader has no window surface support; not presenting");
         sc.failed = true;
     }
+    heap.init(ctx);
     if (!create_context(ctx, gpu, inst_exts, n_inst, err, sizeof err)) {
         log("native renderer: %s", err);
         return false;
@@ -2091,26 +2059,6 @@ void Renderer::wait_serial(uint64_t serial) {
     while (serial_done < serial && !inflight.empty()) retire_one();
 }
 
-VkDeviceMemory Renderer::alloc(VkMemoryRequirements req, VkMemoryPropertyFlags required,
-                               VkMemoryPropertyFlags preferred, const void* next, uint32_t* type) {
-    const auto& props = ctx.memory;
-    uint32_t flags[32]{};
-    for (uint32_t i=0;i<props.memoryTypeCount;++i) flags[i]=props.memoryTypes[i].propertyFlags;
-    const auto order=memory_type_order(req.memoryTypeBits,flags,props.memoryTypeCount,required,preferred);
-    for(size_t i=0;i<order.count;++i) {
-        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        ai.pNext=next;
-        ai.allocationSize=req.size;
-        ai.memoryTypeIndex=order.indices[i];
-        VkDeviceMemory memory=VK_NULL_HANDLE;
-        if(vkAllocateMemory(ctx.device,&ai,nullptr,&memory)==VK_SUCCESS) {
-            if(type) *type=order.indices[i];
-            return memory;
-        }
-    }
-    return VK_NULL_HANDLE;
-}
-
 Buffer Renderer::make_native_buffer(uint64_t size, VkBufferUsageFlags usage, VkMemoryPropertyFlags required,
                                    VkMemoryPropertyFlags preferred, bool mapped) {
     if (!size) return {};
@@ -2129,7 +2077,7 @@ Buffer Renderer::make_native_buffer(uint64_t size, VkBufferUsageFlags usage, VkM
     dai.buffer=b.buf;
     // All these VkBuffers own their allocation, so dedicated allocation is
     // compatible with both required and preferred dedicated requirements.
-    b.mem=alloc(req.memoryRequirements,required,preferred,
+    b.mem=heap.allocate(req.memoryRequirements,required,preferred,
                 dedicated.requiresDedicatedAllocation||dedicated.prefersDedicatedAllocation ? &dai : nullptr,&b.type);
     if(!b.mem||vkBindBufferMemory(ctx.device,b.buf,b.mem,0)!=VK_SUCCESS) {
         free_buffer(b);
@@ -2150,91 +2098,6 @@ Buffer Renderer::make_buffer(uint64_t size,VkBufferUsageFlags usage,bool host,bo
     const VkMemoryPropertyFlags hv=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     return make_native_buffer(size,usage,host?hv:0,
                               (!host||prefer_device)?VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT:0,host);
-}
-
-Alloc Renderer::heap_alloc(VkMemoryRequirements req, VkImage image, bool requires_dedicated, bool prefers_dedicated) {
-    Alloc a;
-    uint32_t type = find_memory_type(ctx, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (type == UINT32_MAX) type = find_memory_type(ctx, req.memoryTypeBits, 0);
-    if (type == UINT32_MAX) return a;
-    const uint64_t align = std::max<uint64_t>({req.alignment, ctx.props.limits.bufferImageGranularity, 256});
-    auto dedicated = [&] {
-        VkMemoryDedicatedAllocateInfo dai{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
-        dai.image = image;
-        a.mem = alloc(req, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &dai);
-        a.size = req.size, a.offset = 0, a.block = -1;
-        if (a.mem) heap.used += req.size;
-        return a;
-    };
-    if (requires_dedicated || prefers_dedicated || req.size >= (64ull << 20)) return dedicated();
-    for (int pass = 0; pass < 2; ++pass) {
-        for (size_t bi = 0; bi < heap.blocks.size(); ++bi) {
-            auto& b = heap.blocks[bi];
-            if (b.type != type) continue;
-            // best fit: the smallest free ranges that can hold the size, until one does once aligned
-            for (auto it = b.by_size.lower_bound(req.size); it != b.by_size.end(); ++it) {
-                ++st.heap_scans;
-                const uint64_t fo = it->second, fs = it->first;
-                const uint64_t start = (fo + align - 1) & ~(align - 1);
-                if (start + req.size > fo + fs) continue;
-                b.remove(fo, fs);
-                if (start > fo) b.add(fo, start - fo);
-                if (start + req.size < fo + fs) b.add(start + req.size, fo + fs - (start + req.size));
-                a.mem = b.mem, a.offset = start, a.size = req.size, a.block = int(bi);
-                heap.used += req.size;
-                return a;
-            }
-        }
-        if (pass) break;
-        // a new block
-        Heap::Block nb;
-        nb.type = type;
-        for (uint64_t sz : {256ull << 20, 64ull << 20}) {
-            VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-            ai.allocationSize = sz;
-            ai.memoryTypeIndex = type;
-            if (vkAllocateMemory(ctx.device, &ai, nullptr, &nb.mem) == VK_SUCCESS) {
-                nb.size = sz;
-                break;
-            }
-            nb.mem = VK_NULL_HANDLE;
-        }
-        if (!nb.mem) break;
-        ++st.heap_blocks_new;
-        nb.add(0, nb.size);
-        heap.reserved += nb.size;
-        heap.blocks.push_back(std::move(nb));
-    }
-    return dedicated();
-}
-
-void Renderer::heap_free(Alloc& a) {
-    if (!a.mem) return;
-    heap.used -= a.size;
-    if (a.block < 0) {
-        vkFreeMemory(ctx.device, a.mem, nullptr);
-    } else {
-        auto& blk = heap.blocks[size_t(a.block)];
-        auto& fr = blk.free;
-        uint64_t off = a.offset, size = a.size;
-        auto next = fr.lower_bound(off);
-        if (next != fr.end() && next->first == off + size) {  // merge with the following range
-            const uint64_t no = next->first, ns = next->second;
-            size += ns;
-            blk.remove(no, ns);
-        }
-        next = fr.lower_bound(off);
-        if (next != fr.begin()) {  // and the preceding one
-            auto prev = std::prev(next);
-            if (prev->first + prev->second == off) {
-                const uint64_t po = prev->first, ps = prev->second;
-                off = po, size += ps;
-                blk.remove(po, ps);
-            }
-        }
-        blk.add(off, size);
-    }
-    a = Alloc{};
 }
 
 uint16_t Renderer::alloc_bindless_view(VkImageView v, uint8_t dim, uint8_t kind) {
@@ -2279,7 +2142,7 @@ void Renderer::destroy_image(Image* img) {
     img->attachment = VK_NULL_HANDLE;
     if (img->image) vkDestroyImage(ctx.device, img->image, nullptr);
     img->image = VK_NULL_HANDLE;
-    heap_free(img->mem);
+    heap.free(img->mem);
 }
 
 void Renderer::free_buffer(Buffer& b) {
@@ -2338,12 +2201,12 @@ std::unique_ptr<Image> Renderer::make_image(VkFormat f, uint32_t w, uint32_t h, 
     vkGetImageMemoryRequirements2(ctx.device, &info, &req);
     const uint64_t t1 = now_ns();
     st.t_vkimg += t1 - t0;
-    img->mem = heap_alloc(req.memoryRequirements, img->image, dedicated.requiresDedicatedAllocation, dedicated.prefersDedicatedAllocation);
+    img->mem = heap.image_memory(req.memoryRequirements, img->image, dedicated.requiresDedicatedAllocation, dedicated.prefersDedicatedAllocation);
     st.t_heap += now_ns() - t1;
     if (!img->mem.mem) {
         static int logged = 0;
         if (logged++ < 5) log("native renderer: out of GPU memory for a %ux%u image (%.0f MiB in use)", w, h,
-                              double(heap.used) / 1048576.0);
+                              double(heap.used()) / 1048576.0);
         vkDestroyImage(ctx.device, img->image, nullptr);
         return nullptr;
     }
@@ -7990,7 +7853,7 @@ void print_stats() {
         (unsigned long long)s.clears, (unsigned long long)s.skipped, g_state_count.load(), (unsigned long long)s.pipelines,
         (unsigned long long)s.shaders, (unsigned long long)s.bad_shaders, (unsigned long long)s.textures,
         (unsigned long long)s.evicted, (unsigned long long)s.targets, double(s.ring_peak) / 1048576.0,
-        double(g->heap.used) / 1048576.0, g->heap.blocks.size());
+        double(g->heap.used()) / 1048576.0, g->heap.blocks());
     const double fr = double(std::max<uint64_t>(1, s.frames));
     log("native renderer: copied per frame (average): vertices %.1f MiB, indices %.1f MiB, constants %.1f MiB, "
         "textures %.1f MiB | geometry cache: %.1f MiB uploaded per frame, %.0f hits per frame, %.0f MiB held | "
@@ -8113,7 +7976,7 @@ void print_stats() {
             double(s.t_watch) / f / 1e6, double(s.t_mkimg) / f / 1e6);
     if (const double f = double(s.frames - s.t_frames); f > 0)
         log("native renderer: new images per frame: vkCreateImage %.2f ms, memory %.2f ms (%.0f free ranges scanned, %llu new blocks), bind %.2f ms, view %.2f ms",
-            double(s.t_vkimg) / f / 1e6, double(s.t_heap) / f / 1e6, double(s.heap_scans) / f, (unsigned long long)s.heap_blocks_new, double(s.t_bind) / f / 1e6, double(s.t_view) / f / 1e6);
+            double(s.t_vkimg) / f / 1e6, double(s.t_heap) / f / 1e6, double(g->heap.scans) / f, (unsigned long long)g->heap.blocks_made, double(s.t_bind) / f / 1e6, double(s.t_view) / f / 1e6);
     s.t_bind = s.t_view = 0;
     if (s.res_hits || s.geo_res_hits || s.res_moves || s.geo_res_moves)
         log("native renderer: engine resources (no write tracking): textures %llu kept, %llu moved with the same contents, %llu changed | "
@@ -8295,7 +8158,8 @@ void print_stats() {
         log("native renderer: occlusion: %llu counter dumps, %llu predicated draws%s", (unsigned long long)s.zpass_dumps,
             (unsigned long long)s.predicated, g->ctx.conditional_rendering ? "" : " (no conditional rendering: drawn)");
     s.zpass_dumps = s.predicated = 0;
-    s.t_vkimg = s.t_heap = s.heap_scans = s.heap_blocks_new = 0;
+    s.t_vkimg = s.t_heap = 0;
+    g->heap.scans = g->heap.blocks_made = 0;
     s.t_detile = s.t_fill = s.t_watch = s.t_mkimg = 0;
     s.t_tgt = s.t_tex_hit = s.t_tex_load = s.tex_checks = s.tex_unwatched = 0;
     s.t_acquire = s.t_present_call = s.t_frame_end = s.t_cache_save = 0;

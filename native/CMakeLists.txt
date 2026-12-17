@@ -59,6 +59,7 @@ add_library(d1_gfx STATIC
   gfx/nrender.cpp
   gfx/backend/render_targets.cpp
   gfx/backend/engine_shaders.cpp
+  gfx/backend/gpu_memory.cpp
   gfx/check/gcn_interp.cpp
   gfx/check/shader_check.cpp
   gfx/vk/vk_context.cpp)
