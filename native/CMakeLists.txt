@@ -57,6 +57,7 @@ add_library(d1_gfx STATIC
   gfx/tiling.cpp
   gfx/formats.cpp
   gfx/nrender.cpp
+  gfx/backend/render_targets.cpp
   gfx/check/gcn_interp.cpp
   gfx/check/shader_check.cpp
   gfx/vk/vk_context.cpp)
@@ -182,6 +183,10 @@ add_test(NAME shader-cache COMMAND shader-cache-test)
 add_executable(own-pixel-test tests/own_pixel_test.cpp gfx/recompile.cpp gfx/spirv.cpp gfx/gcn_decode.cpp)
 target_include_directories(own-pixel-test PRIVATE gfx)
 add_test(NAME own-pixel COMMAND own-pixel-test)
+
+add_executable(render-targets-test tests/render_targets_test.cpp gfx/backend/render_targets.cpp)
+target_include_directories(render-targets-test PRIVATE gfx)
+add_test(NAME render-targets COMMAND render-targets-test)
 
 add_executable(fixed-state-test tests/fixed_state_test.cpp)
 target_include_directories(fixed-state-test PRIVATE src gfx ${vulkan_headers_SOURCE_DIR}/include)

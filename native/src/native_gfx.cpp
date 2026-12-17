@@ -27,6 +27,7 @@
 
 #include "formats.h"
 #include "nrender.h"
+#include "backend/render_targets.h"
 #include "settings.h"
 #ifdef D1_FRONTEND_SDL
 #include "frontend.h"
@@ -106,11 +107,7 @@ bool nd_push(uint64_t dev, ng::Draw* d);
 ng::TextureLeaseSet* nd_texture_leases(uint64_t dev);
 
 namespace nr {
-// The colour targets each device renders to, as its setters named them (device_list_targets): record
-// fill references, indexed like the devices (nd::ctx_of_dev).
-std::atomic<uint32_t> g_target_refs[16][4];
-std::atomic<uint32_t> g_depth_refs[16];  // (the depth target's; ~0u: none named, the block's mark decides)
-int device_index(uint64_t dev);
+int device_index(uint64_t dev);  // (the targets its setters named: nb::device_colour, nb::device_depth)
 
 uint64_t g_base = 0;  // eboot base
 template <class T>
@@ -413,10 +410,9 @@ ng::Draw* capture(uint64_t dev,uint32_t engine_prim,uint64_t caller=0,bool captu
     d->znear = field<float>(dev, 0x2588), d->zfar = field<float>(dev, 0x258C), d->zk = eb<float>(0x165FEA0);
     for (int i = 0; i < 5; ++i) std::memcpy(d->color[i], reinterpret_cast<const void*>(dev + kColorTarget0 + 0x2C * i), 44);
     std::memcpy(d->depth, reinterpret_cast<const void*>(dev + 0x26B0), 52);
-    if (const int di = device_index(dev); di >= 0) {
-        for (int i = 0; i < 4; ++i) d->color_ref[i] = g_target_refs[di][i].load(std::memory_order_relaxed);
-        d->depth_ref = g_depth_refs[di].load(std::memory_order_relaxed);
-    }
+    const int di = device_index(dev);
+    for (int i = 0; i < 4; ++i) d->color_ref[i] = nb::device_colour(di, i);
+    d->depth_ref = nb::device_depth(di);
     d->color_ref[4] = ~0u;
     return d;
 }
@@ -438,7 +434,7 @@ struct LiveDraw {
     struct Stream { uint32_t handle, offset, count, cached_handle, cached_offset; int32_t raw; } stream[32] = {};
     // the textures' and samplers' sources, the shaders, the fixed-function state's inputs
     uint64_t tex_src[ng::kStages][16] = {}, smp_src[ng::kStages][16] = {};
-    uint64_t desc_gen = 0;  // record_target_generation() when the sampled targets were last looked up
+    uint64_t desc_gen = 0;  // nb::generation() when the sampled targets were last looked up
     const uint8_t *vs = nullptr, *ps = nullptr;
     bool state = false;
     uint8_t state_prim = 0;
@@ -507,7 +503,7 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
         // bind, re-point, move, mip change), or, for a T# that is no registered texture (a render target's,
         // copied around by value), when its words changed. A sampled target's image is looked up again only
         // then, or when a record's fill published T#s since.
-        const uint64_t dgen = ng::record_target_generation();
+        const uint64_t dgen = nb::generation();
         const bool targets_moved = dgen != L.desc_gen;
         L.desc_gen = dgen;
         for (int s = 0; s < 2; ++s) {
@@ -581,10 +577,9 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
     d->znear = field<float>(dev, 0x2588), d->zfar = field<float>(dev, 0x258C), d->zk = eb<float>(0x165FEA0);
     for (int i = 0; i < 5; ++i) std::memcpy(d->color[i], reinterpret_cast<const void*>(dev + kColorTarget0 + 0x2C * i), 44);
     std::memcpy(d->depth, reinterpret_cast<const void*>(dev + 0x26B0), 52);
-    if (const int di = device_index(dev); di >= 0) {
-        for (int i = 0; i < 4; ++i) d->color_ref[i] = g_target_refs[di][i].load(std::memory_order_relaxed);
-        d->depth_ref = g_depth_refs[di].load(std::memory_order_relaxed);
-    }
+    const int di = device_index(dev);
+    for (int i = 0; i < 4; ++i) d->color_ref[i] = nb::device_colour(di, i);
+    d->depth_ref = nb::device_depth(di);
     d->color_ref[4] = ~0u;
     return d;
 }
@@ -1738,7 +1733,7 @@ std::atomic<uint64_t> g_lists_made{0}, g_lists_run{0}, g_orphans{0};
 uint64_t dev_addr(int i) { return g_devs[i].load(std::memory_order_acquire); }
 int ctx_of_dev(uint64_t dev);
 }  // namespace nd
-namespace nr { int device_index(uint64_t dev) { const int c = nd::ctx_of_dev(dev); return c < 16 ? c : -1; } }
+namespace nr { int device_index(uint64_t dev) { return nd::ctx_of_dev(dev); } }
 namespace nd {
 int ctx_of_dev(uint64_t dev) {
     if (!dev) return -1;
@@ -1859,7 +1854,7 @@ D1_SYSV void r_compute_copy(uint64_t dev, const uint32_t* src, uint32_t sx, uint
     d->kind = ng::Draw::CopyTarget;
     std::memcpy(d->color[0], src, 44);
     std::memcpy(d->color[1], dst, 44);
-    d->color_ref[0] = ng::record_block_ref(src), d->color_ref[1] = ng::record_block_ref(dst);
+    d->color_ref[0] = nb::block_fill_ref(src), d->color_ref[1] = nb::block_fill_ref(dst);
     const uint32_t r[6] = {sx, sy, w, h, dx, dy};
     std::memcpy(d->copy_rect, r, sizeof r);
     add(c, d);
@@ -2419,12 +2414,9 @@ void device_list_begin(uint64_t device) { nd::begin_list(device); }
 void device_list_inherit(uint64_t device, uint64_t saved) { nd::list_inherit(device, saved); }
 void device_list_close(uint64_t device, uint64_t record) { nd::list_close(device, record); }
 void device_list_new_pass(uint64_t device) { nd::new_pass(device); }
-uint32_t native_render_target_fill(uint32_t id) { return ng::record_fill_ref(id); }
+uint32_t native_render_target_fill(uint32_t id) { return nb::fill_ref(id); }
 void device_list_targets(uint64_t device, const uint32_t* records, uint32_t depth) {
-    const int c = nd::ctx_of_dev(device);
-    if (c < 0 || c >= 16) return;
-    for (int i = 0; i < 4; ++i) nr::g_target_refs[c][i].store(ng::record_fill_of(records[i]), std::memory_order_relaxed);
-    nr::g_depth_refs[c].store(ng::record_fill_of(depth), std::memory_order_relaxed);
+    nb::set_device_targets(nd::ctx_of_dev(device), records, depth);
 }
 // Engine-thread time spent in the draw calls (capturing each draw into its record) and in recording
 // segments at target bindings: what recording at the call replaces (statistics).
@@ -2457,7 +2449,7 @@ void native_gpu_flush_targets(uint64_t device, const void* const* colour, const 
     d->kind = ng::Draw::Sync;
     d->sync_mask = 0;
     for (int i = 0; i < n && i < 4; ++i)
-        if (colour[i]) std::memcpy(d->color[i], colour[i], 44), d->color_ref[i] = records ? ng::record_fill_of(records[i]) : ~0u, d->sync_mask |= uint8_t(1u << i);
+        if (colour[i]) std::memcpy(d->color[i], colour[i], 44), d->color_ref[i] = records ? nb::fill_ref_of(records[i]) : ~0u, d->sync_mask |= uint8_t(1u << i);
     if (depth) std::memcpy(d->depth, depth, 52), d->sync_mask |= 0x10;
     if (!d->sync_mask) return nr::release_draw(d);
     nd::add(c, d);
