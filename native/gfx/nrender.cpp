@@ -15,6 +15,7 @@
 #include "backend/render_targets.h"
 #include "backend/engine_shaders.h"
 #include "backend/gpu_memory.h"
+#include "backend/images.h"
 #include "gcn.h"
 #include "native_memory_policy.h"
 #include "native_staging_pages.h"
@@ -261,19 +262,12 @@ struct ViewHandle {
     bool filterable = true;
 };
 
-struct Image {
+// A native image (backend/images.h) and what the renderer keeps about it.
+struct Image : nb::Image {
     ImageLifetime<Image> lifetime;
-    VkImage image = VK_NULL_HANDLE;
-    Alloc mem;
-    VkFormat format = VK_FORMAT_UNDEFINED;
-    uint32_t w = 1, h = 1, d = 1, layers = 1, levels = 1;
-    bool depth = false, stencil = false, cube = false, is3d = false;
     uint32_t swap = 0;  // render target COMP_SWAP
     uint64_t base = 0;
-    VkImageView attachment = VK_NULL_HANDLE;
-    VkImageAspectFlags att_aspect = 0;  // attachment view made when first rendered to (0: none)
     std::unordered_map<uint64_t, ViewHandle> views;
-    std::unordered_map<uint64_t, VkImageView> slice_attachments;
     bool bound = false;  // (a pass has rendered to it: a target made ahead for an engine record is not, at first)
     std::atomic<uint64_t> last_used{0};  // (latest submission that used it; recording threads raise it: touch_image)
     uint32_t bind_slice = 0;  // layered target: the slice the current pass renders
@@ -459,6 +453,7 @@ struct Renderer {
     std::atomic<uint64_t> serial_done_seen{0};  // serial_done, readable without the lock
     std::deque<uint64_t> frame_ends;        // last submission serial of each recent frame
     nb::GpuMemory heap;  // (the backend's: image and buffer device memory)
+    nb::Images images;   // (the backend's)
     Swapchain sc;
     VkPipelineCache pcache = VK_NULL_HANDLE;
     std::vector<GeoBlock> geo_blocks;  // (reserved up front: never reallocated, read without a lock)
@@ -1239,17 +1234,7 @@ struct Renderer {
     Shader* shader(const Draw& dr, bool vs, const gcn::TexDim* dims, const uint8_t* kinds, uint32_t uint_in = 0,
                    uint32_t sint_in = 0, uint32_t scaled_in = 0, std::unique_ptr<Shader>* detach = nullptr);
     // what this GPU supports per format (cached): vertex buffers, sampling, rendering
-    std::mutex fmt_m;
-    std::unordered_map<uint32_t, VkFormatProperties> fmt_props;
-    VkFormatProperties format_props(VkFormat f) {
-        std::lock_guard lk(fmt_m);
-        auto it = fmt_props.find(uint32_t(f));
-        if (it != fmt_props.end()) return it->second;
-        VkFormatProperties p{};
-        vkGetPhysicalDeviceFormatProperties(ctx.gpu, f, &p);
-        fmt_props[uint32_t(f)] = p;
-        return p;
-    }
+    VkFormatProperties format_props(VkFormat f) { return images.format_props(f); }
     bool vertex_ok(VkFormat f) {
         // D1_NG_NO_SCALED=1: (testing) as on a GPU without SCALED vertex formats
         static const bool no_scaled = std::getenv("D1_NG_NO_SCALED") != nullptr;
@@ -1477,6 +1462,7 @@ bool Renderer::init(const Options& o) {
         sc.failed = true;
     }
     heap.init(ctx);
+    images.init(ctx, heap);
     if (!create_context(ctx, gpu, inst_exts, n_inst, err, sizeof err)) {
         log("native renderer: %s", err);
         return false;
@@ -2130,19 +2116,12 @@ void Renderer::free_bindless_view(uint16_t id, uint8_t dim, uint8_t kind) {
 void Renderer::destroy_image(Image* img) {
     if (!img) return;
     img->lifetime.retire();
-    for (auto& [k, v] : img->views) {
+    for (auto& [k, v] : img->views) {  // (sampled views: bindless slots)
         if (v.id) free_bindless_view(v.id, v.dim, v.kind);
         if (v.view) vkDestroyImageView(ctx.device, v.view, nullptr);
     }
     img->views.clear();
-    for (auto& [k, v] : img->slice_attachments)
-        if (v) vkDestroyImageView(ctx.device, v, nullptr);
-    img->slice_attachments.clear();
-    if (img->attachment) vkDestroyImageView(ctx.device, img->attachment, nullptr);
-    img->attachment = VK_NULL_HANDLE;
-    if (img->image) vkDestroyImage(ctx.device, img->image, nullptr);
-    img->image = VK_NULL_HANDLE;
-    heap.free(img->mem);
+    images.destroy(*img);
 }
 
 void Renderer::free_buffer(Buffer& b) {
@@ -2155,89 +2134,10 @@ void Renderer::free_buffer(Buffer& b) {
 std::unique_ptr<Image> Renderer::make_image(VkFormat f, uint32_t w, uint32_t h, uint32_t d, uint32_t layers,
                                             uint32_t levels, bool cube, bool is3d, bool depth, bool stencil) {
     auto img = std::make_unique<Image>();
-    img->format = f, img->w = w, img->h = h, img->d = d, img->layers = layers, img->levels = levels;
-    img->cube = cube, img->is3d = is3d, img->depth = depth, img->stencil = stencil;
-    VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-    ici.flags = (cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0) | VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT |
-                (is3d ? VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT : 0);
-    ici.imageType = is3d ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
-    ici.format = f;
-    ici.extent = {w, h, is3d ? d : 1};
-    ici.mipLevels = levels;
-    ici.arrayLayers = is3d ? 1 : layers;
-    ici.samples = VK_SAMPLE_COUNT_1_BIT;
-    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-    const bool bc = f >= VK_FORMAT_BC1_RGB_UNORM_BLOCK && f <= VK_FORMAT_BC7_SRGB_BLOCK;
-    // only what this GPU supports for the format (asking for more is invalid: drivers may
-    // then produce garbage)
-    const VkFormatFeatureFlags ff = format_props(f).optimalTilingFeatures;
-    if (depth) ici.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
-    else if (!bc && (ff & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT))
-        ici.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;  // (local reads)
-    {
-        static std::mutex lm;
-        static std::unordered_set<int> told;
-        const char* why = !(ff & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) ? "cannot be sampled"
-                        : depth && !(ff & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) ? "cannot be a depth target"
-                        : !(ff & VK_FORMAT_FEATURE_TRANSFER_DST_BIT) ? "cannot be copied to"
-                        : nullptr;
-        std::lock_guard lk(lm);
-        if (why && told.insert(int(f)).second) log("native renderer: image format %d %s on this GPU", int(f), why);
-        if (!depth && !bc && !(ff & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) && told.insert(int(f) | 1 << 30).second)
-            log("native renderer: image format %d cannot be rendered to on this GPU (textures only)", int(f));
-    }
-    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    const uint64_t t0 = now_ns();
-    if (const VkResult r = vkCreateImage(ctx.device, &ici, nullptr, &img->image); r != VK_SUCCESS) {
-        static std::atomic<int> told{0};
-        if (told++ < 20) log("native renderer: vkCreateImage failed (%d): format %d %ux%ux%u, %u levels, %u layers", int(r), int(f), w, h, d, levels, layers);
-        return nullptr;
-    }
-    VkMemoryDedicatedRequirements dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
-    VkMemoryRequirements2 req{VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, &dedicated};
-    VkImageMemoryRequirementsInfo2 info{VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2};
-    info.image = img->image;
-    vkGetImageMemoryRequirements2(ctx.device, &info, &req);
-    const uint64_t t1 = now_ns();
-    st.t_vkimg += t1 - t0;
-    img->mem = heap.image_memory(req.memoryRequirements, img->image, dedicated.requiresDedicatedAllocation, dedicated.prefersDedicatedAllocation);
-    st.t_heap += now_ns() - t1;
-    if (!img->mem.mem) {
-        static int logged = 0;
-        if (logged++ < 5) log("native renderer: out of GPU memory for a %ux%u image (%.0f MiB in use)", w, h,
-                              double(heap.used()) / 1048576.0);
-        vkDestroyImage(ctx.device, img->image, nullptr);
-        return nullptr;
-    }
-    const uint64_t tb = now_ns();
-    const VkResult bound = vkBindImageMemory(ctx.device, img->image, img->mem.mem, img->mem.offset);
-    st.t_bind += now_ns() - tb;
-    if (bound != VK_SUCCESS) {
-        log("native renderer: vkBindImageMemory failed (%d)", int(bound));
-        destroy_image(img.get());
-        return nullptr;
-    }
-    // straight to GENERAL, where every image lives
-    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-    b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    b.image = img->image;
-    b.subresourceRange = {depth ? VkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT | (stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0))
-                                : VkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT),
-                          0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
-    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    di.imageMemoryBarrierCount = 1;
-    di.pImageMemoryBarriers = &b;
-    vkCmdPipelineBarrier2(rc().cmd, &di);
-    // the attachment view waits until the image is rendered to: most images are textures, and
-    // making views is slow on some drivers
-    if (!bc && !is3d) img->att_aspect = b.subresourceRange.aspectMask;
-    return img;
+    nb::ImageTimes t;
+    const bool ok = images.create(*img, {f, w, h, d, layers, levels, cube, is3d, depth, stencil}, rc().cmd, t);
+    st.t_vkimg += t.create, st.t_heap += t.memory, st.t_bind += t.bind;
+    return ok ? std::move(img) : nullptr;
 }
 
 ViewHandle Renderer::view(Image* img, VkImageViewType type, VkComponentMapping comp, uint32_t base_level,

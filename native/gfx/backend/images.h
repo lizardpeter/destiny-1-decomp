@@ -1,0 +1,50 @@
+// The native backend's images: Vulkan images in device memory (gpu_memory.h), created straight into
+// the GENERAL layout every image lives in, and destroyed with their views. The renderer's images extend
+// nb::Image with what the translator still keeps about them.
+#pragma once
+#include <cstdint>
+#include <mutex>
+#include <unordered_map>
+
+#include "gpu_memory.h"
+
+namespace d1::nb {
+
+struct Image {
+    VkImage image = VK_NULL_HANDLE;
+    Alloc mem;
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    uint32_t w = 1, h = 1, d = 1, layers = 1, levels = 1;
+    bool depth = false, stencil = false, cube = false, is3d = false;
+    VkImageView attachment = VK_NULL_HANDLE;
+    VkImageAspectFlags att_aspect = 0;  // attachment view made when first rendered to (0: none)
+    std::unordered_map<uint64_t, VkImageView> slice_attachments;
+};
+
+struct ImageDesc {
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    uint32_t w = 1, h = 1, d = 1, layers = 1, levels = 1;
+    bool cube = false, is3d = false, depth = false, stencil = false;
+};
+
+// Time spent in the driver (ns), for the renderer's statistics.
+struct ImageTimes { uint64_t create = 0, memory = 0, bind = 0; };
+
+class Images {
+public:
+    void init(const vk::Context& ctx, GpuMemory& memory) { ctx_ = &ctx, memory_ = &memory; }
+    VkFormatProperties format_props(VkFormat f);
+    // Makes img (an empty one) the image desc describes; the layout change to GENERAL is recorded into
+    // cmd. False when the driver or the memory refused it (img left empty). Under the caller's lock.
+    bool create(Image& img, const ImageDesc& desc, VkCommandBuffer cmd, ImageTimes& times);
+    // Destroys its attachment views, image and memory (sampled views are the caller's: destroyed before).
+    void destroy(Image& img);
+
+private:
+    const vk::Context* ctx_ = nullptr;
+    GpuMemory* memory_ = nullptr;
+    std::mutex fmt_m_;
+    std::unordered_map<uint32_t, VkFormatProperties> fmt_props_;
+};
+
+}  // namespace d1::nb
