@@ -128,8 +128,10 @@ Order from here (decided 2026-12-16, after steps 1's textures, buffers and shade
    (render_targets.h/.cpp, its own compilation unit, unit-tested by render-targets-test): which image
    each fill made, fill references, the targets each device's setters named. The renderer calls it;
    nothing in it reads PS4 state. The texture and shader `.inc` files are included into nrender.cpp
-   and use the renderer's members, so moving them out only took lines off the count: they move into
-   backend/ the same way next, as their own units.
+   and use the renderer's members, so moving them out only took lines off the count. Engine shaders
+   are now `backend/engine_shaders.{h,cpp}` (with the Gnm shader header parser, game data read once at
+   the bind); the renderer uses them through the header. Engine textures are next: their image loading
+   still needs the renderer's Image and upload code, which move with them.
 2. Samplers at load: find what fills the effect interpreter's pointer tables (`+0x1008`, op 0x3f) and
    make the samplers there.
 3. The setters push the context's state (shaders, layout, streams, textures, samplers, constants,

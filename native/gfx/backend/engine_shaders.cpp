@@ -1,7 +1,6 @@
-// Engine shaders (resource type 9: vertex shader, 0x7D48C0; type 8: pixel shader, 0x7D4B90) as native
+// The native backend's engine shaders (resource type 9: vertex shader, 0x7D48C0; type 8: pixel shader, 0x7D4B90) as native
 // shaders: the part of the Vulkan backend that the engine's shader resource callbacks drive
-// (docs/native-port-plan.md, "Native backend", step 1). Compiled in nrender.cpp's translation unit
-// (#include), after the GCN shader header's parser.
+// (docs/native-port-plan.md, "Native backend", step 1). Its own compilation unit.
 //
 // At the engine's bind of a shader resource, the shader's description (its header, game data as the
 // package stores it) and its program bytes (and a vertex shader's fetch program) are taken once and kept
@@ -10,13 +9,67 @@
 // the high word holds address bits 40 and up, which are 0). Draws name the shader by that id; nothing
 // reads the object's header or the engine's memory after the bind.
 
+#include "engine_shaders.h"
+
+#include <atomic>
+#include <cstring>
+#include <memory>
+#include <mutex>
+
+namespace d1::nb {
+
+uint32_t rd32(const uint8_t* p) {
+    uint32_t v;
+    std::memcpy(&v, p, 4);
+    return v;
+}
+
+// vs: engine vertex shader object (fetch shader size, fetch address, Gnm VsShader at +0x14)
+GnmShader parse_shader(const uint8_t* obj, bool vs) {
+    GnmShader s;
+    const uint8_t* g = obj + (vs ? 0x14 : 0);
+    const uint32_t common = rd32(g), nslots = common >> 24;
+    const uint32_t regs = vs ? 0x1C : 0x30;
+    s.code_size = common & 0x7FFFFF;
+    s.code = reinterpret_cast<const uint8_t*>((uint64_t(rd32(g + 8)) << 8) | (uint64_t(rd32(g + 12)) << 40));
+    s.user_sgprs = (rd32(g + 8 + 12) >> 1) & 0x1F;
+    if (!vs) s.ps_input_addr = rd32(g + 8 + 0x1C);
+    const uint8_t* counts = g + 8 + regs;
+    const uint8_t* p = counts + 4;
+    for (uint32_t k = 0; k < nslots; ++k, p += 4) s.slots.push_back({p[0], p[1], p[2], p[3]});
+    if (vs) {
+        p += 4u * counts[0];  // input semantics
+        for (uint32_t k = 0; k < counts[1]; ++k, p += 2) s.semantics.push_back(uint16_t(p[0] | p[1] << 8));
+        s.fetch_size = rd32(obj) & 0x7FFFFF;
+        uint64_t f;
+        std::memcpy(&f, obj + 8, 8);
+        s.fetch = reinterpret_cast<const uint8_t*>(f);
+        if (!s.fetch_size) s.fetch = nullptr;
+        // The size field counts whole allocation units: past the fetch shader's last instruction
+        // (s_setpc_b64 back to the vertex shader) is padding the engine never wrote, which differs
+        // from run to run. The fetch shader is its instructions only (also what the shader cache hashes).
+        if (s.fetch) {
+            const gcn::Program fp = gcn::decode(s.fetch, s.fetch_size);
+            if (fp.ended && !fp.insts.empty()) s.fetch_size = fp.insts.back().pc + fp.insts.back().size;
+        }
+    } else {
+        for (uint32_t k = 0; k < counts[0]; ++k, p += 2) s.semantics.push_back(uint16_t(p[0] | p[1] << 8));
+    }
+    return s;
+}
+
+bool fixed_semantics(const GnmShader& g) {
+    for (uint16_t e : g.semantics)
+        if ((e & 0xFF) < kSemanticBase || (e & 0xFF) >= kSemanticBase + kSemanticCount) return false;
+    return true;
+}
+
 struct NativeShader {
     uint32_t handle = UINT32_MAX;  // the engine's resource handle
     uint32_t gen = 0;              // bumped when the id goes to another shader
     GnmShader g;                   // its description; code and fetch point into the copies below
     std::vector<uint8_t> code, fetch;
 };
-constexpr uint32_t kEngineShaderMark = 0xD15A0000u;
 constexpr uint32_t kMaxEngineShaders = 1u << 17;
 std::unique_ptr<std::atomic<NativeShader*>[]> g_shaders = std::make_unique<std::atomic<NativeShader*>[]>(kMaxEngineShaders);
 std::mutex g_shaders_m;
@@ -43,7 +96,7 @@ uint64_t engine_shader_key(const uint8_t* obj, bool vs) {
 }
 // Ahead of time (package_scan): a shader read from a package file, described by the scanner's own copy of its
 // header and program, translated before the engine loads it (game data converted ahead of time).
-thread_local const uint8_t* t_ahead_obj = nullptr;
+thread_local const uint8_t* t_ahead_obj = nullptr;  // (declared in the header)
 thread_local GnmShader t_ahead_desc;
 // Its description (empty for an object that is no engine shader).
 const GnmShader& engine_shader_desc(const uint8_t* obj, bool vs) {
@@ -115,3 +168,5 @@ void engine_shaders_released(uint32_t pool) {
         g_shaders_free.push_back(id);
     }
 }
+
+}  // namespace d1::nb

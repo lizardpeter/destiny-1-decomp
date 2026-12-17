@@ -13,6 +13,7 @@
 #include <zstd.h>
 #include "nrender.h"
 #include "backend/render_targets.h"
+#include "backend/engine_shaders.h"
 #include "gcn.h"
 #include "native_memory_policy.h"
 #include "native_staging_pages.h"
@@ -97,69 +98,11 @@ inline uint64_t now_ns() {
 }
 
 // ---------------------------------------------------------------------------- Gnm shaders
-struct GnmShader {
-    const uint8_t* code = nullptr;
-    uint32_t code_size = 0;
-    std::vector<gcn::UsageSlot> slots;
-    uint32_t user_sgprs = 0, ps_input_addr = 0;
-    const uint8_t* fetch = nullptr;
-    uint32_t fetch_size = 0;
-    std::vector<uint16_t> semantics;  // VS: export semantics; PS: input semantics
-};
-
-uint32_t rd32(const uint8_t* p) {
-    uint32_t v;
-    std::memcpy(&v, p, 4);
-    return v;
-}
-
-// The game's parameter semantics are 15..22 (every vertex and pixel shader in the packages, measured):
-// a shader whose semantics are all among them passes parameters at location semantic - 15, so a pixel
-// shader is translated without knowing its vertex shader (see translate.h export_location).
-constexpr uint32_t kSemanticBase = 15, kSemanticCount = 8;
-bool fixed_semantics(const GnmShader& g);
-
-// vs: engine vertex shader object (fetch shader size, fetch address, Gnm VsShader at +0x14)
-GnmShader parse_shader(const uint8_t* obj, bool vs) {
-    GnmShader s;
-    const uint8_t* g = obj + (vs ? 0x14 : 0);
-    const uint32_t common = rd32(g), nslots = common >> 24;
-    const uint32_t regs = vs ? 0x1C : 0x30;
-    s.code_size = common & 0x7FFFFF;
-    s.code = reinterpret_cast<const uint8_t*>((uint64_t(rd32(g + 8)) << 8) | (uint64_t(rd32(g + 12)) << 40));
-    s.user_sgprs = (rd32(g + 8 + 12) >> 1) & 0x1F;
-    if (!vs) s.ps_input_addr = rd32(g + 8 + 0x1C);
-    const uint8_t* counts = g + 8 + regs;
-    const uint8_t* p = counts + 4;
-    for (uint32_t k = 0; k < nslots; ++k, p += 4) s.slots.push_back({p[0], p[1], p[2], p[3]});
-    if (vs) {
-        p += 4u * counts[0];  // input semantics
-        for (uint32_t k = 0; k < counts[1]; ++k, p += 2) s.semantics.push_back(uint16_t(p[0] | p[1] << 8));
-        s.fetch_size = rd32(obj) & 0x7FFFFF;
-        uint64_t f;
-        std::memcpy(&f, obj + 8, 8);
-        s.fetch = reinterpret_cast<const uint8_t*>(f);
-        if (!s.fetch_size) s.fetch = nullptr;
-        // The size field counts whole allocation units: past the fetch shader's last instruction
-        // (s_setpc_b64 back to the vertex shader) is padding the engine never wrote, which differs
-        // from run to run. The fetch shader is its instructions only (also what the shader cache hashes).
-        if (s.fetch) {
-            const gcn::Program fp = gcn::decode(s.fetch, s.fetch_size);
-            if (fp.ended && !fp.insts.empty()) s.fetch_size = fp.insts.back().pc + fp.insts.back().size;
-        }
-    } else {
-        for (uint32_t k = 0; k < counts[0]; ++k, p += 2) s.semantics.push_back(uint16_t(p[0] | p[1] << 8));
-    }
-    return s;
-}
-
-bool fixed_semantics(const GnmShader& g) {
-    for (uint16_t e : g.semantics)
-        if ((e & 0xFF) < kSemanticBase || (e & 0xFF) >= kSemanticBase + kSemanticCount) return false;
-    return true;
-}
-
-#include "engine_shaders.inc"
+// (engine shaders are the native backend's: backend/engine_shaders.h)
+using nb::GnmShader; using nb::rd32; using nb::parse_shader; using nb::fixed_semantics;
+using nb::kSemanticBase; using nb::kSemanticCount; using nb::engine_shader; using nb::engine_shader_key;
+using nb::engine_shader_desc; using nb::engine_shader_register; using nb::engine_shader_bind;
+using nb::engine_shaders_released; using nb::t_ahead_obj; using nb::t_ahead_desc;
 
 // ---------------------------------------------------------------------------- formats
 VkFormat vertex_format(uint32_t d, uint32_t n) {
