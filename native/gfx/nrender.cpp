@@ -682,7 +682,6 @@ struct Renderer {
     // binds; per address (hashed), so a rebind elsewhere keeps other addresses' cached answers.
     std::atomic<uint32_t> rebind_slots[4096]{};
     static size_t rebind_slot(uint64_t base) { return size_t((base >> 8) ^ (base >> 20)) & 4095; }
-    uint32_t rebind_of(uint64_t base) const { return rebind_slots[rebind_slot(base)].load(std::memory_order_acquire); }
     void bump_rebind(uint64_t base) { rebind_slots[rebind_slot(base)].fetch_add(1, std::memory_order_release); }
     // what draw() last set in the current command buffer (invalid: set everything)
     struct DrawState {
@@ -1140,20 +1139,9 @@ struct Renderer {
     // +0x54 depth). The engine binds a target by passing those words on by value, so a binding names
     // its record's image by them; the view word (slice range) is left out, as a binding of one slice
     // of a layered target names the same record. Under the lock.
-    struct RegKey {
-        uint32_t n = 0;
-        uint32_t w[13] = {};
-        bool operator==(const RegKey& o) const { return n == o.n && std::memcmp(w, o.w, n * 4) == 0; }
-    };
-    struct RegKeyHash { size_t operator()(const RegKey& k) const { return size_t(hash_bytes(k.w, k.n * 4)) ^ k.n; } };
-    static RegKey reg_key(const uint32_t* regs, bool depth) {
-        RegKey k;
-        k.n = depth ? 13 : 11;
-        std::memcpy(k.w, regs, k.n * 4);
-        k.w[depth ? 8 : 3] = 0;  // (CB_COLOR_VIEW / DEPTH_VIEW: the slices this binding renders)
-        return k;
-    }
-    std::unordered_map<RegKey, Image*, RegKeyHash> rec_targets;
+    static uint32_t target_fill_of(const uint32_t* regs, bool depth);
+    void mark_target_fill(uint32_t* regs, bool depth, uint32_t fill);
+    Image* target_of(const uint32_t* regs, bool depth);  // the image the block's fill named (none: unmarked)
     uint64_t binds_by_record = 0, binds_display = 0, binds_unrecorded = 0;
     Image* make_color_target(const uint32_t* c, uint64_t base, VkFormat f, uint32_t w, uint32_t h, uint32_t swap);
     Image* bind_depth(const uint32_t* d, Image* img, bool bind);
@@ -1280,7 +1268,6 @@ struct Renderer {
     std::unordered_map<uint64_t, std::vector<Image*>> images_by_base;  // every render target image per address
     Image* target_for(const fmt::TSharp& ts);
     ViewHandle texture_view(const uint32_t* t, gcn::TexDim dim);
-    const ViewHandle* existing_view(Image* img, VkImageViewType type, VkComponentMapping comp, uint32_t base_level);
     // Prepared linear bytes are optional and only valid for the full, non-streamed surface.
     Image* upload_texture(const uint32_t* t);
     void texture_written(const uint32_t* t);
@@ -2458,19 +2445,6 @@ std::unique_ptr<Image> Renderer::make_image(VkFormat f, uint32_t w, uint32_t h, 
     return img;
 }
 
-// The view view() would return, if it already exists; never creates one.
-const ViewHandle* Renderer::existing_view(Image* img, VkImageViewType type, VkComponentMapping comp, uint32_t base_level) {
-    if (img->is3d) type = VK_IMAGE_VIEW_TYPE_3D;
-    if (type == VK_IMAGE_VIEW_TYPE_CUBE && (!img->cube || img->layers < 6)) type = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
-    if (type == VK_IMAGE_VIEW_TYPE_3D && !img->is3d) type = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
-    const uint64_t key = mix(mix(mix(type, uint64_t(comp.r) | uint64_t(comp.g) << 8 | uint64_t(comp.b) << 16 |
-                                               uint64_t(comp.a) << 24),
-                                 base_level),
-                             uint64_t(false) | uint64_t(false) << 1);
-    const auto it = img->views.find(key);
-    return it != img->views.end() ? &it->second : nullptr;
-}
-
 ViewHandle Renderer::view(Image* img, VkImageViewType type, VkComponentMapping comp, uint32_t base_level,
                           bool depth_aspect, bool stencil_aspect) {
     if (img->is3d) type = VK_IMAGE_VIEW_TYPE_3D;
@@ -2650,8 +2624,7 @@ Image* Renderer::color_target(const uint32_t* c, bool bind) {
     Image* img = nullptr;
     if (from_record) img = make_color_target(c, base, f, w, h, swap);
     else {
-        auto it = rec_targets.find(reg_key(c, false));
-        if (it != rec_targets.end()) img = it->second, ++binds_by_record;
+        if ((img = target_of(c, false))) ++binds_by_record;
         else if (Image** d = display_target(base)) {
             if (!*d) {
                 from_record = true;
@@ -2783,8 +2756,8 @@ Image* Renderer::depth_target(const uint32_t* d, bool bind) {
     if (!w || !h) return nullptr;
     const VkFormat f = sfmt ? VK_FORMAT_D32_SFLOAT_S8_UINT : zfmt == 1 ? VK_FORMAT_D16_UNORM : VK_FORMAT_D32_SFLOAT;
     if (!from_record) {
-        auto rit = rec_targets.find(reg_key(d, true));
-        if (rit == rec_targets.end()) {
+        Image* const rimg = target_of(d, true);
+        if (!rimg) {
             ++binds_unrecorded;
             static int told = 0;
             if (told++ < 16)
@@ -2793,7 +2766,7 @@ Image* Renderer::depth_target(const uint32_t* d, bool bind) {
             return nullptr;
         }
         ++binds_by_record;
-        return bind_depth(d, rit->second, bind);
+        return bind_depth(d, rimg, bind);
     }
     const uint64_t key = mix(mix(mix(base, f), w), h);
     auto it = targets.find(key);
@@ -4606,8 +4579,7 @@ void Renderer::order_attachments(Image* const* imgs, size_t count) {
 // The image an engine flush names (its record's, or a display buffer's); none when nothing has
 // rendered it natively.
 Image* Renderer::flushed_image(const uint32_t* regs, bool depth) {
-    auto it = rec_targets.find(reg_key(regs, depth));
-    if (it != rec_targets.end()) return it->second;
+    if (Image* img = target_of(regs, depth)) return img;
     if (depth) return nullptr;
     Image** d = display_target(uint64_t(regs[0]) << 8);
     return d ? *d : nullptr;
@@ -4701,30 +4673,11 @@ VkCommandBuffer Renderer::secondary(uint32_t w) {
 // that no command of the render pass instance writes; the pass is split when a later run
 // writes it, or when an earlier one did). One the run writes too is copied first, and the
 // draws read the copy.
-// Which render target a non-engine T# samples, and the stencil target at its address, from this
-// thread's cache: valid while the target tables have not changed (target_views_gen) and, when the
-// answer depended on which aliased target is current (target_for's fallback, stencil), until a
-// rebind at that address (rebind_of). fill: look it up in the tables (renderer lock held); otherwise
-// false on a miss.
-bool Renderer::sampled_target(const uint32_t* t, uintptr_t rt, bool fill, Image*& target, Image*& stencil) {
-    if (rt) {  // (the record's target, taken at the draw call)
-        target = reinterpret_cast<Image*>(rt & ~uintptr_t(2));
-        stencil = rt & 2 ? target : nullptr;
-        return true;
-    }
-    struct Entry { uint64_t key = 0, tg = 0; uint32_t rg = 0; uint32_t words[8]{}; Image* target = nullptr; Image* stencil = nullptr; bool order = false; const Renderer* owner = nullptr; };
-    static thread_local std::unique_ptr<Entry[]> cache_ptr;
-    if (!cache_ptr) cache_ptr = std::make_unique<Entry[]>(1024);
-    const uint64_t key = hash_bytes(t, 32) | 1;
-    Entry& e = cache_ptr[key & 1023];
-    const uint64_t tg = target_views_gen.load(std::memory_order_acquire);
-    const uint32_t rg = rebind_of((uint64_t(t[0]) | uint64_t(t[1] & 0xFF) << 32) << 8);
-    if (e.owner == this && e.key == key && e.tg == tg && (!e.order || e.rg == rg) && std::memcmp(e.words, t, 32) == 0) {
-        target = e.target, stencil = e.stencil;
-        return true;
-    }
-    (void)fill;
-    target = stencil = nullptr;  // (no render target: a texture the CPU writes)
+// Which render target a slot samples: the image its T#'s record fill named, taken at the draw call.
+bool Renderer::sampled_target(const uint32_t*, uintptr_t rt, bool, Image*& target, Image*& stencil) {
+    // (the record's target, taken at the draw call; none: a texture the CPU writes)
+    target = reinterpret_cast<Image*>(rt & ~uintptr_t(2));
+    stencil = rt & 2 ? target : nullptr;
     return true;
 }
 
@@ -5393,7 +5346,6 @@ void Renderer::resolve_draw_resources(Draw* const* draws, size_t count, std::uni
     };
     // target: resolved to a render target or a depth target's stencil, which only the target tables
     // (target_views_gen) decide; CPU-written textures also depend on the texture table (views_gen).
-    // order: also depends on which target is current at the address (fallback, stencil): rebind_of.
     struct TvEntry { uint64_t key = 0, gen = 0, target_gen = 0; uint32_t rebind_gen = 0; ViewHandle vh{}; Image* tex = nullptr; uint64_t res=0; uint32_t words[8]{}; bool target=false, order=false; };
     static thread_local std::unique_ptr<TvEntry[]> tvc_ptr;
     if (!tvc_ptr) tvc_ptr = std::make_unique<TvEntry[]>(4096);
@@ -6118,16 +6070,29 @@ void Renderer::record_filled(const uint32_t* rec) {
     tr = prev;
     if (st.targets != before) ++rec_made;
     if (!img) return;
-    rec_targets[reg_key(rt, depth)] = img;
-    // A depth record's T# reads the stencil when 0081a330 built it from the stencil plane. (A T# that
-    // already carries the record's id was settled at the fill that marked it: the target's own fill,
-    // 00819f20, comes before 0081a330 rewrites the T#, and a refill of the target alone keeps it.)
-    const uint32_t mark = rec[0x2D + 7];
-    const bool marked = id < kRecords && (mark >> 24) == 0xD2 && (mark & 0xFF) == id;
-    const bool stencil = marked ? (rec_image[id * kFills + (mark >> 8 & (kFills - 1))].load(std::memory_order_relaxed) & 2) != 0
-                                : depth && img->stencil && (rec[0] & 0x20000) && (rec[0x21] & 0xFFFF) != 0 &&
-                                      fmt::decode_tsharp(rec + 0x2D).base != img->base;
-    if (rec[0] & 0x20000) record_carry(rec, id, img, stencil);
+    // The fill this is: the one the record's register block already names when it still names this
+    // image (0081a330 after 00819f20, a refill that makes no new image), else a new one.
+    auto* blk = const_cast<uint32_t*>(rec + (depth ? 0x15 : 0x22));
+    const uint32_t named = target_fill_of(blk, depth);
+    uint32_t fill = named != UINT32_MAX && (named & 0xFF) == id &&
+                            (rec_image[id * kFills + (named >> 8)].load(std::memory_order_relaxed) & ~uintptr_t(3)) == reinterpret_cast<uintptr_t>(img)
+                        ? named >> 8
+                        : UINT32_MAX;
+    // A depth record's T# reads the stencil when 0081a330 built it from the stencil plane (the T#'s
+    // own address words, as the engine wrote them; a T# that already names this fill was settled then).
+    const uint32_t tmark = rec[0x2D + 7];
+    const bool t_named = fill != UINT32_MAX && tmark == (0xD2000000u | fill << 8 | id);
+    const bool stencil = t_named ? (rec_image[id * kFills + fill].load(std::memory_order_relaxed) & 2) != 0
+                                 : depth && img->stencil && (rec[0] & 0x20000) && (rec[0x21] & 0xFFFF) != 0 &&
+                                       fmt::decode_tsharp(rec + 0x2D).base != img->base;
+    if (fill == UINT32_MAX) fill = rec_fill_no[id] = (rec_fill_no[id] + 1) & (kFills - 1);
+    rec_image[id * kFills + fill].store(reinterpret_cast<uintptr_t>(img) | (stencil ? 2 : 0), std::memory_order_release);
+    mark_target_fill(blk, depth, fill << 8 | id);
+    if (rec[0] & 0x20000) {
+        if (rec[0x2D + 7] && (rec[0x2D + 7] >> 24) != 0xD2) ++rec_word7_used;
+        const_cast<uint32_t*>(rec)[0x2D + 7] = 0xD2000000u | fill << 8 | id;
+    }
+    rec_gen.fetch_add(1, std::memory_order_release);
     const uint32_t bytes = rec[0x14];
     const uint64_t addr = *reinterpret_cast<const uint64_t*>(rec + 0x10);
     if (bytes) {
@@ -6138,18 +6103,44 @@ void Renderer::record_filled(const uint32_t* rec) {
         rec_ratio_max = std::max(rec_ratio_max, ratio);
     }
 }
-// The record's T# carries its id; the record names the image (see rec_image).
+// A T#-only record's own fill: its T# names it (see rec_image).
 void Renderer::record_carry(const uint32_t* rec, uint32_t id, Image* img, bool stencil) {
     if (id >= kRecords) return;
     auto* t = const_cast<uint32_t*>(rec + 0x2D);
     const uintptr_t v = reinterpret_cast<uintptr_t>(img) | (stencil ? 2 : 0);
-    // (the same fill again, the T# unchanged: its mark stands)
     if ((t[7] >> 24) == 0xD2 && (t[7] & 0xFF) == id && rec_image[id * kFills + (t[7] >> 8 & (kFills - 1))].load(std::memory_order_relaxed) == v) return;
     if (t[7] && (t[7] >> 24) != 0xD2) ++rec_word7_used;
     const uint32_t fill = rec_fill_no[id] = (rec_fill_no[id] + 1) & (kFills - 1);
     rec_image[id * kFills + fill].store(v, std::memory_order_release);
     t[7] = 0xD2000000u | fill << 8 | id;
     rec_gen.fetch_add(1, std::memory_order_release);
+}
+// Where a record's register block carries its fill (fill << 8 | id), in bits no console register
+// uses and nothing reads: a colour block's word 10 (0 in every block the engine fills: 0xD3 << 24 |
+// fill << 8 | id), a depth block's DB_Z_INFO bits 4-11 (record id + 1, 0: none) and
+// DB_STENCIL_INFO bits 1-12 (the fill), below both registers' TILE_SPLIT (13-15). Every copy the engine passes on by value carries it.
+uint32_t Renderer::target_fill_of(const uint32_t* regs, bool depth) {
+    if (!depth) {
+        const uint32_t m = regs[10];
+        return (m >> 24) == 0xD3 && (m & 0xFF) < kRecords ? m & 0xFFFFFF & ((kFills - 1) << 8 | 0xFF) : UINT32_MAX;
+    }
+    const uint32_t id1 = regs[0] >> 4 & 0xFF;
+    if (!id1 || id1 > kRecords) return UINT32_MAX;
+    return (regs[1] >> 1 & (kFills - 1)) << 8 | (id1 - 1);
+}
+void Renderer::mark_target_fill(uint32_t* regs, bool depth, uint32_t f) {
+    if (!depth) {
+        if (regs[10] && (regs[10] >> 24) != 0xD3) ++rec_word7_used;
+        regs[10] = 0xD3000000u | f;
+        return;
+    }
+    regs[0] = (regs[0] & ~0x00000FF0u) | ((f & 0xFF) + 1) << 4;
+    regs[1] = (regs[1] & ~0x00001FFEu) | (f >> 8 & (kFills - 1)) << 1;
+}
+Image* Renderer::target_of(const uint32_t* regs, bool depth) {
+    const uint32_t f = target_fill_of(regs, depth);
+    if (f == UINT32_MAX) return nullptr;
+    return reinterpret_cast<Image*>(rec_image[(f & 0xFF) * kFills + (f >> 8)].load(std::memory_order_acquire) & ~uintptr_t(3));
 }
 // A T#-only record (no target of its own; 008187e0 with the descriptor's flag 0x10): it reads memory
 // another record's target renders, in its own format. Which target is settled here, at its fill.

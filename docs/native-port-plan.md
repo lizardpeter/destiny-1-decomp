@@ -62,9 +62,14 @@ Order from here (decided 2026-12-16, after steps 1's textures, buffers and shade
    `find_desc` / `publish_desc` (the T#-word table) are gone. The record id alone was not enough:
    copies outlive a record's release and the id's reuse for another target (about 3,000 releases per
    stats interval in Earth patrol), and resolving those to the id's new image washed the frame out;
-   the fill number keeps each copy on the image it was made for. Still translating: the fill makes the
-   image from the record's register words (`color_target` / `depth_target`, `rec_targets` by
-   `reg_key`), the mark is read out of T# words (rule 2), T#-only records go by address
+   the fill number keeps each copy on the image it was made for.
+   Bindings the same way: the fill also marks the record's register block (colour: word 10,
+   `0xD3 << 24 | fill << 8 | id`; depth: DB_Z_INFO bits 4-11 = id + 1, DB_STENCIL_INFO bits 1-12 =
+   the fill, below TILE_SPLIT 13-15: a first try at bits 4-15 overlapped it and broke the frame), so
+   set_render_targets' by-value copies and flushes name the image; `rec_targets` / `reg_key` are gone.
+   Earth patrol: about 39,000 bindings per stats interval by mark, 0 blockers, frames the same.
+   Still translating: the fill makes the image from the record's register words (`color_target` /
+   `depth_target`), the marks are read out of PS4 words (rule 2), T#-only records go by address
    (`target_for`, `stencil_by_base`), and the engine still writes the PS4 blocks (rule 3).
    Found so far: outside the device layer (007d/007e, all enhanced), the console library's render
    target functions are called only from the record code (render_target_fill 00819f20 and its helpers
