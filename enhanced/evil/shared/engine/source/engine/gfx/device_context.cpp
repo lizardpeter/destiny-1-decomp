@@ -87,6 +87,7 @@ D1_GAME_ABI void cmdlist_begin_inherit_enhanced(GfxDevice* device, CmdListRecord
             device->targets[i] = saved->targets[i];
             device->target_flags[i] = saved->target_flags[i];
         }
+        device_list_targets(uint64_t(device), device->target_flags, 0);  // (the depth target: by its block)
         device->depth = saved->depth;
         device->state_25ac = saved->state_180;
         device->state_25b0 = saved->state_184;
@@ -221,6 +222,7 @@ D1_GAME_ABI void set_render_targets_enhanced(GfxDevice* device, const RenderTarg
     if (set->width != 0 && set->height != 0)
         game_function<D1_GAME_ABI void(GfxDevice*, uint32_t, uint32_t, uint32_t, uint32_t, float, float)>(0x007dfac0)(
             device, 0, 0, set->width, set->height, 0.0f, image_global<float>(0x0165fe98));  // set_viewport_scissor
+    device_list_targets(uint64_t(device), device->target_flags, depth ? set->depth_record : 0);
     device_list_new_pass(uint64_t(device));
 }
 D1_ENHANCED(007dfd10, set_render_targets_enhanced);
@@ -596,7 +598,7 @@ D1_GAME_ABI void copy_texture_enhanced(GfxDevice* device, const void*, const Ren
 D1_ENHANCED(007e0040, copy_texture_enhanced);
 
 D1_GAME_ABI void resolve_depth_enhanced(GfxDevice* device, const DepthTargetRegs* source, const DepthTargetRegs*) {
-    native_gpu_flush_targets(uint64_t(device), nullptr, 0, source);  // (the source depth made readable, P0035)
+    native_gpu_flush_targets(uint64_t(device), nullptr, nullptr, 0, source);  // (the source depth made readable, P0035)
     game_function<D1_GAME_ABI void(GfxDevice*, const void*)>(0x007e0240)(device, nullptr);
     game_function<D1_GAME_ABI void(GfxDevice*)>(0x007e0430)(device);
 }
@@ -625,7 +627,7 @@ D1_GAME_ABI void flush_render_targets_enhanced(GfxDevice* device, const RenderTa
     const void* colour[4] = {};
     for (uint32_t i = 0; i < 4; i++)
         if (set->enabled[i] == 1) colour[i] = &set->targets[i];
-    native_gpu_flush_targets(uint64_t(device), colour, 4, nullptr);
+    native_gpu_flush_targets(uint64_t(device), colour, set->target_flags, 4, nullptr);  // (the targets' record ids)
 }
 D1_ENHANCED(007df6e0, flush_render_targets_enhanced);
 

@@ -121,6 +121,8 @@ struct Draw {
     int32_t vp[4] = {};         // x, y, w, h
     float znear = 0, zfar = 1, zk = 1;
     uint32_t color[5][11] = {}; // Gnm RenderTarget (CB_COLOR_* registers + packed size)
+    uint32_t color_ref[5] = {~0u, ~0u, ~0u, ~0u, ~0u};
+    uint32_t depth_ref = ~0u;  // the record fill each colour target is (fill << 8 | id; ~0u: none, a display buffer)
     uint32_t depth[13] = {};    // Gnm DepthRenderTarget
     float clear_color[4] = {};
     float clear_depth = 1;
@@ -266,6 +268,12 @@ void target_record_filled(const uint32_t* record, uint32_t format);
 // The target a T# reads (see Draw::tex_target): the image its record's fill made it for; lock-free.
 // The image a render-target record's T# (or a copy of it) reads: the T# carries the record's id.
 uintptr_t record_target(const uint32_t* tsharp);
+// The current fill of render-target record id (fill << 8 | id), ~0u for none; and of the record a
+// colour block pointer is inside the record table at (the engine passes its records' blocks by pointer).
+uint32_t record_fill_ref(uint32_t id);
+// A record fill as the engine's fields carry it (fill << 8 | id); a plain id or 0: ~0u.
+inline uint32_t record_fill_of(uint32_t v) { return v >= 0x100 && (v & 0xFF) < 0x60 ? v : ~0u; }
+uint32_t record_block_ref(const void* block);
 // Changes whenever a record's image changes (what record_target returns may change).
 uint64_t record_target_generation();
 void target_record_released(const uint32_t* record);
