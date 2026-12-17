@@ -121,6 +121,8 @@ struct Draw {
     int32_t vp[4] = {};         // x, y, w, h
     float znear = 0, zfar = 1, zk = 1;
     uint32_t color[5][11] = {}; // Gnm RenderTarget (CB_COLOR_* registers + packed size)
+    uint32_t color_ref[5] = {~0u, ~0u, ~0u, ~0u, ~0u};
+    uint32_t depth_ref = ~0u;  // the record fill each colour target is (fill << 8 | id; ~0u: none, a display buffer)
     uint32_t depth[13] = {};    // Gnm DepthRenderTarget
     float clear_color[4] = {};
     float clear_depth = 1;
@@ -266,8 +268,7 @@ void target_record_filled(const uint32_t* record, uint32_t format);
 // The target a T# reads (see Draw::tex_target): the image its record's fill made it for; lock-free.
 // The image a render-target record's T# (or a copy of it) reads: the T# carries the record's id.
 uintptr_t record_target(const uint32_t* tsharp);
-// Changes whenever a record's image changes (what record_target returns may change).
-uint64_t record_target_generation();
+
 void target_record_released(const uint32_t* record);
 void discard_recorded(uint32_t handle);
 void after_gpu(std::function<void()> fn);

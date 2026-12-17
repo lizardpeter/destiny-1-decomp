@@ -114,6 +114,22 @@ Order from here (decided 2026-12-16, after steps 1's textures, buffers and shade
      (fill N in the copy, N + 1 at the setter, different images).
    So the fill has to be taken where the engine copies the record, in `0081b130` (decompiled first,
    then an enhanced version that hands the renderer the fills it copied), not at the setter.
+   Done: `0081b130` decompiled (replay test, 3,000 cases); the
+   enhanced one writes each copied record's fill (fill << 8 | id) into the set's record-id fields,
+   which the device and the saved state carry on as they are; `set_render_targets` and the restore
+   hand them to the renderer, and the colour bindings, flushes and copies name images by fill. The
+   colour block marks are gone; display buffers are recognised first (their id is 1). A fill is now
+   each target fill (00819f20), completed by the T# fill after it: reusing a fill whose image had not
+   changed washed the frame out (stale T# copies took the new fill's stencil choice). Earth patrol:
+   about 41,000 bindings per stats interval by fill, 0 blockers, frame 7.8% from the reference.
+   Still by a mark: the depth target after a restore (the saved state keeps no depth id; needs an
+   enhanced 007db900, decompiled first), and the T#s.
+   The fill bookkeeping is the first piece of the native backend proper: `native/gfx/backend/`
+   (render_targets.h/.cpp, its own compilation unit, unit-tested by render-targets-test): which image
+   each fill made, fill references, the targets each device's setters named. The renderer calls it;
+   nothing in it reads PS4 state. The texture and shader `.inc` files are included into nrender.cpp
+   and use the renderer's members, so moving them out only took lines off the count: they move into
+   backend/ the same way next, as their own units.
 2. Samplers at load: find what fills the effect interpreter's pointer tables (`+0x1008`, op 0x3f) and
    make the samplers there.
 3. The setters push the context's state (shaders, layout, streams, textures, samplers, constants,
