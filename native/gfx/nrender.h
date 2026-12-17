@@ -78,14 +78,12 @@ struct Draw {
     uint32_t num_vb = 0;
     VertexStream vb[16];        // per vertex buffer API slot (vertex declaration element): address, stride, records, formats
     uint32_t tex[kStages][16][8] = {};
-    uint32_t smp[kStages][16][4] = {};
     uint16_t tex_mask[kStages] = {}, smp_mask[kStages] = {};
     uint16_t active_tex_mask[kStages] = {}; // published translator mask, intersected with captured bindings
     uint16_t native_tex_ready[kStages] = {}; // registered resident views resolved during resource preparation
     uint32_t geo_captured = 0;             // native_geo slots (bit 16: index buffer) resolved at capture
     bool material_ready = false;           // shader identity, slot masks and engine texture views resolved at capture
     const uint32_t* T(int s, uint32_t i) const { return (tex_mask[s] >> (i & 15) & 1) ? tex[s][i & 15] : nullptr; }
-    const uint32_t* S(int s, uint32_t i) const { return (smp_mask[s] >> (i & 15) & 1) ? smp[s][i & 15] : nullptr; }
     struct Cb { uint64_t addr; uint32_t size; } cb[kStages][16] = {};
     // Engine resources: identity id << 32 | epoch, 0 when not a registered resource.
     uint64_t tex_res[kStages][16] = {};
@@ -268,6 +266,8 @@ void target_record_filled(const uint32_t* record, uint32_t format);
 // The target a T# reads (see Draw::tex_target): the image its record's fill made it for; lock-free.
 // The image a render-target record's T# (or a copy of it) reads: the T# carries the record's id.
 uintptr_t record_target(const uint32_t* tsharp);
+// The native samplers an engine sampler descriptor is (backend/samplers.h): lin | near << 16; 0: none.
+uint32_t engine_sampler(uint32_t* ssharp);
 
 void target_record_released(const uint32_t* record);
 void discard_recorded(uint32_t handle);

@@ -1,6 +1,7 @@
 // The native backend's per-device draw state (context.h), and the setters' pushes (device_lists.h).
 #include "context.h"
 #include "../../src/device_lists.h"
+#include "../nrender.h"
 
 #include <cstring>
 #include <mutex>
@@ -36,11 +37,14 @@ void native_ctx_texture(uint64_t device, uint32_t stage, uint32_t slot, const vo
     if (stage < 7 && slot < 16) context(device).tex[stage][slot] = uint64_t(texture);
 }
 void native_ctx_sampler(uint64_t device, uint32_t stage, uint32_t slot, const void* sampler) {
-    if (stage < 7 && slot < 16) context(device).smp[stage][slot] = uint64_t(sampler);
+    if (stage >= 7 || slot >= 16) return;
+    auto& c = context(device);
+    c.smp[stage][slot] = uint64_t(sampler);
+    c.smp_pair[stage][slot] = uint64_t(sampler) >= 0x10000 ? ng::engine_sampler(static_cast<uint32_t*>(const_cast<void*>(sampler))) : 0;
 }
 void native_ctx_textures_clear(uint64_t device) {
     auto& ds = context(device);
-    std::memset(ds.tex, 0, sizeof ds.tex), std::memset(ds.smp, 0, sizeof ds.smp);
+    std::memset(ds.tex, 0, sizeof ds.tex), std::memset(ds.smp, 0, sizeof ds.smp), std::memset(ds.smp_pair, 0, sizeof ds.smp_pair);
 }
 void native_ctx_viewport(uint64_t device, const uint32_t* xywh, float zmin, float zmax) {
     auto& ds = context(device);
@@ -56,6 +60,9 @@ void native_ctx_streams(uint64_t device, const uint32_t* handles, const uint32_t
 void native_ctx_resources(uint64_t device, const void* textures, const void* samplers) {
     auto& ds = context(device);
     std::memcpy(ds.tex, textures, sizeof ds.tex), std::memcpy(ds.smp, samplers, sizeof ds.smp);
+    for (int st = 0; st < 7; ++st)
+        for (int i = 0; i < 16; ++i)
+            ds.smp_pair[st][i] = ds.smp[st][i] >= 0x10000 ? ng::engine_sampler(reinterpret_cast<uint32_t*>(ds.smp[st][i])) : 0;
 }
 void native_ctx_index(uint64_t device, uint32_t handle, const void* object) {
     auto& ds = context(device);

@@ -16,6 +16,7 @@
 #include "backend/engine_shaders.h"
 #include "backend/gpu_memory.h"
 #include "backend/descriptors.h"
+#include "backend/samplers.h"
 #include "backend/images.h"
 #include "gcn.h"
 #include "native_memory_policy.h"
@@ -217,16 +218,6 @@ const RenderState& render_state_of(uint32_t id) { return g_states[id < g_state_c
 
 namespace {
 
-VkSamplerAddressMode address_mode(uint32_t c) {
-    switch (c) {
-    case 0: return VK_SAMPLER_ADDRESS_MODE_REPEAT;
-    case 1: return VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
-    case 2: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    case 3: case 5: case 7: return VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE;
-    default: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
-    }
-}
-
 // ---------------------------------------------------------------------------- resources
 using nb::Alloc;  // (device memory suballocation: backend/gpu_memory.h)
 
@@ -277,11 +268,6 @@ struct Pipeline {
     Shader* vs = nullptr;
     Shader* ps = nullptr;
     uint16_t vertex_slots=0,instance_slots=0,range_slots=0;
-};
-
-struct SamplerEntry {
-    VkSampler smp = VK_NULL_HANDLE;
-    uint16_t id = 0;
 };
 
 struct Buffer {
@@ -423,6 +409,7 @@ struct Renderer {
     std::deque<uint64_t> frame_ends;        // last submission serial of each recent frame
     nb::GpuMemory heap;  // (the backend's: image and buffer device memory)
     nb::Bindless bindless;  // (the backend's: set 0)
+    nb::Samplers samplers;  // (the backend's: engine sampler descriptors, converted once)
     nb::Images images;   // (the backend's)
     Swapchain sc;
     VkPipelineCache pcache = VK_NULL_HANDLE;
@@ -445,8 +432,6 @@ struct Renderer {
     std::unordered_map<uint64_t, Image*> target_by_base;            // newest target at an address
     std::vector<std::unique_ptr<Image>> retired;                    // replaced targets (still referenced)
     std::unordered_map<TextureKey, std::unique_ptr<Image>, TextureKeyHash> textures;
-    std::unordered_map<uint64_t, SamplerEntry> samplers;
-    std::shared_mutex samplers_mu;  // (read by every recording thread; written when a new sampler is made)
     std::unordered_map<uint64_t, std::unique_ptr<Shader>> shaders;
     std::unordered_map<uint64_t, std::unique_ptr<Pipeline>> pipelines;
     std::unique_ptr<Image> dummy[4][3];  // per (TexDim, tex_kind)
@@ -455,8 +440,6 @@ struct Renderer {
     VkDescriptorSetLayout cb_layout = VK_NULL_HANDLE;  // set 1: the constant buffers, pushed per draw
     Buffer cb_zero;                                  // (what an unbound constant buffer reads)
     VkPipelineLayout pipe_layout = VK_NULL_HANDLE;
-    uint32_t samplers_anisotropic = 0;  // [samplers_mu]
-    uint64_t sampler_create_failed=0;
     Stats st;
     uint32_t timestamp_bits = 0; // zero: timing disabled or unsupported
     static constexpr uint32_t kPassTimings = 1024;  // render pass instances timed per submission
@@ -1190,7 +1173,6 @@ struct Renderer {
         return texture_key(t,res);
     }
     void evict_textures();
-    uint16_t sampler_id(const uint32_t* s, bool nearest = false);
     // (called with pipe_m held; it is released while a shader translates)
     // detach: the precompile's own copy, kept out of `shaders` (null result: a draw already has it)
     Shader* shader(const Draw& dr, bool vs, const gcn::TexDim* dims, const uint8_t* kinds, uint32_t uint_in = 0,
@@ -1500,6 +1482,7 @@ bool Renderer::init(const Options& o) {
     vkCreateSampler(ctx.device, &sci, nullptr, &dummy_sampler);
     // the bindless descriptor table (set 0: the backend's)
     if (!bindless.init(ctx, dummy_views, dummy_sampler)) return false;
+    samplers.init(ctx, bindless);
     {
         const VkShaderStageFlags stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
         // set 1: the draw's constant buffers, pushed with the draw (the vertex stage's API slots at bindings
@@ -2891,69 +2874,6 @@ ViewHandle Renderer::record_view(Image* img, bool stencil, const uint32_t* t) {
         comp = {back(comp.r), back(comp.g), back(comp.b), back(comp.a)};
     }
     return view(img, img->is3d ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D, comp, 0, false);
-}
-
-uint16_t Renderer::sampler_id(const uint32_t* s, bool nearest) {
-    if (!s) return 0;
-    VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-    sci.addressModeU = address_mode(s[0] & 7);
-    sci.addressModeV = address_mode(s[0] >> 3 & 7);
-    sci.addressModeW = address_mode(s[0] >> 6 & 7);
-    const uint32_t aniso = s[0] >> 9 & 7, cmp = s[0] >> 12 & 7;
-    sci.unnormalizedCoordinates = VK_FALSE;
-    sci.minLod = float(s[1] & 0xFFF) / 256.0f;
-    sci.maxLod = float(s[1] >> 12 & 0xFFF) / 256.0f;
-    int32_t bias = int32_t(s[2] & 0x3FFF);
-    if (bias & 0x2000) bias -= 0x4000;
-    sci.mipLodBias = std::clamp(float(bias) / 256.0f, -15.99f, 15.99f);
-    // XY filter modes: 0 point, 1 bilinear, 2 anisotropic point, 3 anisotropic bilinear. The anisotropy
-    // ratio (word 0 bits 9-11: 1, 2, 4, 8, 16) applies when either filter is anisotropic.
-    const uint32_t mag = s[2] >> 20 & 3, min = s[2] >> 22 & 3, mip = s[2] >> 26 & 3;
-    sci.magFilter = (mag & 1) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
-    sci.minFilter = (min & 1) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
-    sci.mipmapMode = mip == 2 ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
-    if ((mag >= 2 || min >= 2) && aniso && ctx.max_anisotropy > 1.0f) {
-        sci.anisotropyEnable = VK_TRUE;
-        sci.maxAnisotropy = std::min(float(1u << std::min(aniso, 4u)), ctx.max_anisotropy);
-    }
-    if (nearest) {
-        sci.magFilter = sci.minFilter = VK_FILTER_NEAREST;
-        sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-        sci.anisotropyEnable = VK_FALSE;
-        sci.maxAnisotropy = 0;
-    }
-    if (mip == 0) sci.maxLod = sci.minLod;
-    if (sci.maxLod < sci.minLod) sci.maxLod = sci.minLod;
-    (void)cmp;  // (the recompiled shaders compare themselves)
-    const uint32_t border = s[3] >> 30;
-    sci.borderColor = border == 1 ? VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK
-                    : border == 2 ? VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE
-                                  : VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
-    // Canonicalize precisely the effective Vulkan sampler state. Retail
-    // padding, ignored compare bits and equivalent filter encodings
-    // must not each consume another permanent descriptor.
-    const uint64_t key=uint64_t(sci.addressModeU)|(uint64_t(sci.addressModeV)<<3)|
-        (uint64_t(sci.addressModeW)<<6)|(uint64_t(uint32_t(sci.minLod*256))<<9)|
-        (uint64_t(uint32_t(sci.maxLod*256))<<21)|(uint64_t(s[2]&0x3fff)<<33)|
-        (uint64_t(sci.magFilter)<<47)|(uint64_t(sci.minFilter)<<48)|
-        (uint64_t(sci.mipmapMode)<<49)|(uint64_t(sci.borderColor)<<50)|
-        (uint64_t(sci.anisotropyEnable ? uint32_t(sci.maxAnisotropy) : 0)<<53);
-    {
-        std::shared_lock rd(samplers_mu);
-        auto it=samplers.find(key);
-        if(it!=samplers.end())return it->second.id;
-    }
-    std::unique_lock wr(samplers_mu);
-    if(auto it=samplers.find(key);it!=samplers.end())return it->second.id;
-    VkSampler smp = VK_NULL_HANDLE;
-    if(vkCreateSampler(ctx.device,&sci,nullptr,&smp)!=VK_SUCCESS||!smp){
-        ++sampler_create_failed;return 0;
-    }
-    const uint16_t id = bindless.add_sampler(smp);
-    if(!id){vkDestroySampler(ctx.device,smp,nullptr);return 0;}
-    samplers[key] = {smp, id};
-    if (sci.anisotropyEnable) ++samplers_anisotropic;
-    return id;
 }
 
 uint64_t Renderer::shader_code_hash(const uint8_t* obj, bool vs, uint64_t res) {
@@ -4829,15 +4749,6 @@ static bool same_tex_stage(const Draw& a,const Draw& b,unsigned stage,uint16_t m
     }
     return true;
 }
-static bool same_sampler_stage(const Draw& a,const Draw& b,unsigned stage){
-    const auto mask=a.smp_mask[stage];
-    if(mask!=b.smp_mask[stage])return false;
-    for(uint32_t m=mask;m;m&=m-1){
-        const auto i=__builtin_ctz(m);
-        if(std::memcmp(a.smp[stage][i],b.smp[stage][i],16)!=0)return false;
-    }
-    return true;
-}
 // Runs on the recording thread without the renderer lock for everything that does not need it:
 // native texture views (their own table), the thread's caches and samplers (their own table). The
 // lock is taken, and kept to the end, only when a draw samples a render target or a CPU-written
@@ -4862,10 +4773,6 @@ void Renderer::resolve_draw_resources(Draw* const* draws, size_t count, std::uni
     static thread_local std::unique_ptr<TvEntry[]> tvc_ptr;
     if (!tvc_ptr) tvc_ptr = std::make_unique<TvEntry[]>(4096);
     TvEntry* const tvc = tvc_ptr.get();
-    struct SmpPair { uint64_t key = 0; uint16_t lin = 0, near = 0; uint32_t words[4]{}; };
-    static thread_local std::unique_ptr<SmpPair[]> smc_ptr;
-    if (!smc_ptr) smc_ptr = std::make_unique<SmpPair[]>(1024);
-    SmpPair* const smc = smc_ptr.get();
 
     const uint64_t gen = views_gen.load(std::memory_order_acquire);
     const uint64_t tg = target_views_gen.load(std::memory_order_acquire);
@@ -4984,23 +4891,6 @@ void Renderer::resolve_draw_resources(Draw* const* draws, size_t count, std::uni
             dr.tex_filter_mask[s] = fmask;
             dr.tex_sig[s] = tsig;
 
-            if(prior&&same_sampler_stage(dr,*prior,s)){
-                std::memcpy(dr.smp_lin[s],prior->smp_lin[s],sizeof dr.smp_lin[s]);
-                std::memcpy(dr.smp_near[s],prior->smp_near[s],sizeof dr.smp_near[s]);
-            }else for (uint32_t msk = dr.smp_mask[s]; msk; msk &= msk - 1) {
-                const uint32_t slot = __builtin_ctz(msk);
-                const uint32_t* S = dr.smp[s][slot];
-                const uint64_t key = hash_bytes(S, 16) | 1;
-                SmpPair& se = smc[key & 1023];
-                if (se.key != key || !se.lin || !se.near||std::memcmp(se.words,S,16)!=0) {
-                    const uint16_t lin = sampler_id(S, false);
-                    const uint16_t near = sampler_id(S, true);
-                    se = {key, lin, near,{}};
-                    std::memcpy(se.words,S,16);
-                }
-                dr.smp_lin[s][slot] = se.lin;
-                dr.smp_near[s][slot] = se.near;
-            }
         }
         prior=&dr;
     }
@@ -7386,6 +7276,8 @@ void target_record_released(const uint32_t* rec) {
     std::lock_guard lk(g->m);
     g->record_released(rec);
 }
+uint32_t engine_sampler(uint32_t* S) { return g ? g->samplers.engine(S) : 0; }
+
 uintptr_t record_target(const uint32_t* t) {
     // (a T# a render-target record's fill made, or a copy of it: it carries the record's id)
     if ((t[7] >> 24) != 0xD2 || (t[7] & 0xFF) >= nb::kRecords) return 0;
@@ -7837,13 +7729,12 @@ void print_stats() {
             const nb::Bindless::Usage u = g->bindless.usage();
             uint32_t aniso = 0;
             {
-                std::shared_lock sl(g->samplers_mu);
-                aniso = g->samplers_anisotropic;
+                aniso = g->samplers.anisotropic();
             }
             log("native renderer: descriptors %u live images, busiest binding %u peak %u/%u, %u samplers (%u anisotropic, up to %.0fx) | failures: %llu view capacity, %llu view creation, %llu sampler capacity, %llu sampler creation",
                 u.live,u.busiest,u.peak,gcn::kMaxBindlessViews-1,u.samplers,aniso,double(g->ctx.max_anisotropy),
                 (unsigned long long)g->bindless.view_exhausted,(unsigned long long)g->images.view_create_failed,
-                (unsigned long long)g->bindless.sampler_exhausted,(unsigned long long)g->sampler_create_failed);
+                (unsigned long long)g->bindless.sampler_exhausted,(unsigned long long)g->samplers.create_failed);
         }
         g->snap_copies = g->snap_reused = g->dma_stale = g->cpu_stale = 0;
         log("native renderer: constant buffers read in place from the game's memory: %llu 256-byte aligned, %llu 64-byte, %llu 16-byte, %llu less",

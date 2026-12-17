@@ -387,9 +387,9 @@ ng::Draw* capture(uint64_t dev,uint32_t engine_prim,uint64_t caller=0,bool captu
                     d->tex_target[s][i] = ng::record_target(d->tex[s][i]);
                 }
             }
-            if (const uint64_t p = cx.smp[gnm][i]; p >= 0x10000) {
-                std::memcpy(d->smp[s][i], reinterpret_cast<const void*>(p), 16);
+            if (const uint32_t pair = cx.smp_pair[gnm][i]) {
                 d->smp_mask[s] |= uint16_t(1u << i);
+                d->smp_lin[s][i] = uint16_t(pair), d->smp_near[s][i] = uint16_t(pair >> 16);
             }
             d->cb[s][i] = cs ? cs->cb[s][i] : ds->cb[s][i];
         }
@@ -537,17 +537,11 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
                     L.dirty |= ng::kMaterialTextures;
                     slot_changed = true;
                 }
-                const uint64_t p = cx.smp[gnm][i];
-                if (p >= 0x10000) {
-                    if (L.smp_src[s][i] != p || !(d->smp_mask[s] & bit) ||
-                        std::memcmp(d->smp[s][i], reinterpret_cast<const void*>(p), 16) != 0) {
-                        std::memcpy(d->smp[s][i], reinterpret_cast<const void*>(p), 16);
-                        d->smp_mask[s] |= bit;
-                        L.smp_src[s][i] = p;
-                    }
+                if (const uint32_t pair = cx.smp_pair[gnm][i]) {
+                    d->smp_mask[s] |= bit;
+                    d->smp_lin[s][i] = uint16_t(pair), d->smp_near[s][i] = uint16_t(pair >> 16);
                 } else {
                     d->smp_mask[s] &= uint16_t(~bit);
-                    L.smp_src[s][i] = p;
                 }
                 d->cb[s][i] = cs ? cs->cb[s][i] : ds->cb[s][i];
                 // (a render target: the image its descriptor was made for, looked up at this call)

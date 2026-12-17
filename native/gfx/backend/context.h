@@ -12,6 +12,7 @@ struct ContextState {
     uint32_t stream_handle[32];         // per stream: the vertex buffer's handle (~0: none) and byte offset,
     uint32_t stream_offset[32] = {};    //   as the engine's binding cache keeps them
     uint64_t tex[7][16] = {}, smp[7][16] = {};  // per stage and slot: the texture object or T#, the S#
+    uint32_t smp_pair[7][16] = {};               // per stage and slot: the native samplers (lin | near << 16; 0: none)
     int32_t vp[4] = {};
     float vz[2] = {0.0f, 1.0f};
     uint32_t raster = 0;                // the polygon-offset preset

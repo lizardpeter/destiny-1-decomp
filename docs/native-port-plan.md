@@ -149,6 +149,15 @@ Order from here (decided 2026-12-16, after steps 1's textures, buffers and shade
    +0x25EC: written only by gfx_device_init in the device layer; the engine's other writers not yet
    known). The state is still the engine's own representation (object pointers, S#s, register blocks);
    the native handles replace it group by group next (textures and samplers first).
+   Samplers (P0053): the sampler setters convert each engine sampler descriptor once, at the first
+   setter that names it, into the Vulkan sampler pair it is (backend/samplers: linear, and forced
+   nearest for textures that cannot be filtered), and mark the descriptor with the pair's index (word 3
+   bits 12-27, which no console S# uses and which are 0 in every one the game data holds); later setters
+   read the pair from the mark. The native context holds the pair; draws carry the ids. Gone from the
+   draw path: copying, hashing, comparing and decoding the S# words (and the per-thread S# cache).
+   Checked: the setter's pair against the descriptor's content converted again at the draw, 3.1 million
+   draws in Earth patrol, no difference. Still translates: the S# itself is still decoded (once per
+   descriptor, at its setter, not at its load: step 2 makes them at load).
 4. The draw record goes: the context's state is what a draw records from, at the call, on the context's
    command buffer; then the capture side of nrender.cpp is deleted.
 
