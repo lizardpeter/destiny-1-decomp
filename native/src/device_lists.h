@@ -35,6 +35,9 @@ void native_ctx_raster(uint64_t device, uint32_t preset);
 void native_ctx_draws_on(uint64_t device, uint8_t on);
 // The engine context the device records on now (device->context; 0: none): set where the device sets it.
 void native_ctx_context(uint64_t device, const void* context);
+// A texture the engine made itself (its object a description alone): a native texture from now on, its
+// object marked with the id (ng::engine_texture_made). handle: a name the engine has none for, unique per object.
+void native_engine_texture_made(void* object, uint32_t handle);
 void native_ctx_targets(uint64_t device, const void* colour /*5 x 11 words*/, const void* depth /*13 words*/);
 void native_ctx_streams(uint64_t device, const uint32_t* handles /*32*/, const uint32_t* offsets /*32*/);
 void native_ctx_resources(uint64_t device, const void* textures /*7 x 16 pointers*/, const void* samplers /*7 x 16*/);

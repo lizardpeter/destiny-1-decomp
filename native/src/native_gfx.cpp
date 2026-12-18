@@ -378,7 +378,7 @@ ng::Draw* capture(uint64_t dev,uint32_t engine_prim,uint64_t caller=0,bool captu
             d->tex_native[s][i] = 0;
             if (const uint64_t t = cx.tex[gnm][i]; t >= 0x10000) {
                 d->tex_mask[s] |= uint16_t(1u << i);
-                if (const uint32_t id = ng::engine_texture_id(reinterpret_cast<const void*>(t))) {
+                if (const uint32_t id = cx.tex_id[gnm][i]) {
                     // (an engine texture: the id its object carries)
                     d->tex_native[s][i] = id, d->tex_res[s][i] = uint64_t(id) | 1ull << 63, d->tex_target[s][i] = 0;
                 } else {
@@ -509,7 +509,7 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
                 const uint16_t bit = uint16_t(1u << i);
                 const uint64_t t = cx.tex[gnm][i];
                 bool slot_changed = false;
-                const uint32_t id = t >= 0x10000 ? ng::engine_texture_id(reinterpret_cast<const void*>(t)) : 0;
+                const uint32_t id = cx.tex_id[gnm][i];
                 if (id) {
                     // an engine texture: the id its object carries; its view is the texture's current one
                     if (fresh || L.tex_src[s][i] != t || d->tex_native[s][i] != id || !(d->tex_mask[s] & bit)) {

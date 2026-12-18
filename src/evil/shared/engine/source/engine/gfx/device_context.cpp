@@ -7,12 +7,44 @@
 #include <cmath>
 #include <cstring>
 #include <initializer_list>
+#include <utility>
 
 namespace d1::engine::gfx {
 
 namespace {
 constexpr uint64_t kOrdering = 0x026e4840;  // the ordering system the records and contexts register with
 }  // namespace
+
+// device_default_resources (007dc7b0): the device's default textures and sampler, made at the end of
+// gfx_device_init. A 256x256 8_8_8_8 texture filled with 0xFF (white, at 026df294) and one filled with 0
+// (black, at 026df2b4: what unbinding a slot binds), each in GPU memory of its own; the default sampler (at
+// 026df2d4); and the device's words +0x27c4..+0x27ec and +0x27f0..+0x2840 zeroed (target_flags and what follows).
+D1_GAME_ABI void device_default_resources(GfxDevice* device) {
+    image_global<uint8_t>(0x026df292) = game_function<D1_GAME_ABI uint8_t()>(0x00f848f0)();
+    for (const auto [texture, fill] : {std::pair{0x026df294u, 0xFF}, std::pair{0x026df2b4u, 0x00}}) {
+        void* t = &image_global<uint8_t>(texture);
+        const uint32_t bytes = game_function<D1_GAME_ABI uint32_t(void*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
+                                                                   uint32_t, uint32_t)>(0x00f83530)(t, 0x100, 0x100, 1, 1, 0xFAC00A, 8, 0, 0);
+        uint8_t* memory = game_function<D1_GAME_ABI uint8_t*(uint64_t, uint32_t)>(0x000b4a60)(bytes, 0xE);
+        game_function<D1_GAME_ABI void*(void*, int, size_t)>(0x012aa980)(memory, fill, bytes);
+        game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f841b0)(t, uint32_t(uint64_t(memory) >> 8));
+        game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f839a0)(t, 0x10);
+    }
+    void* s = &image_global<uint8_t>(0x026df2d4);
+    game_function<D1_GAME_ABI void(void*)>(0x00f82bd0)(s);
+    game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f82c00)(s, 2);
+    game_function<D1_GAME_ABI void(void*, uint32_t, uint32_t)>(0x00f82d00)(s, 1, 1);
+    game_function<D1_GAME_ABI void(void*, uint32_t, uint32_t, uint32_t)>(0x00f82cb0)(s, 6, 6, 6);
+    game_function<D1_GAME_ABI void(void*, uint32_t, uint32_t)>(0x00f82da0)(s, 0, 0);
+    game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f82d20)(s, 4);
+    game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f81ee0)(s, 0);
+    game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f82d40)(s, 0);
+    game_function<D1_GAME_ABI void(void*, uint32_t, uint32_t)>(0x00f82c20)(s, 0, 0x7FFFFFFF);
+    std::memset(reinterpret_cast<uint8_t*>(device) + 0x27C4, 0, 0x27EC - 0x27C4);  // (+0x27ec..+0x27f0 kept)
+    std::memset(reinterpret_cast<uint8_t*>(device) + 0x27F0, 0, 0x2840 - 0x27F0);
+}
+
+D1_FAITHFUL(007dc7b0, device_default_resources);
 
 D1_GAME_ABI CmdListRecord* cmdlist_begin(GfxDevice* device) {
     GfxGlobals* g = device->globals;

@@ -32,7 +32,7 @@ static uint32_t marked_texture(const void* obj) {
 // description is converted once here; the bytes the engine's memory holds now are copied for the
 // loader, which detiles them into the native image.
 // The object's native texture; made (and the object marked) when make is set and it has none.
-Renderer::NativeTexture* Renderer::engine_texture_entry(void* obj, uint32_t handle, bool make, uint32_t& id) {
+Renderer::NativeTexture* Renderer::engine_texture_entry(void* obj, uint32_t handle, bool make, uint32_t& id, bool described) {
     auto* tag = static_cast<uint8_t*>(obj);
     id = marked_texture(obj);
     NativeTexture* e = id && id < kMaxEngineTextures ? ntex[id].load(std::memory_order_acquire) : nullptr;
@@ -53,11 +53,14 @@ Renderer::NativeTexture* Renderer::engine_texture_entry(void* obj, uint32_t hand
     std::memcpy(words, tag, 32);
     e->desc = fmt::decode_tsharp(words);
     e->dim = tex_dim(e->desc.type);
-    std::memcpy(&e->full_w, tag + 0x28, 2);
-    std::memcpy(&e->full_h, tag + 0x2a, 2);
-    std::memcpy(&e->full_d, tag + 0x2c, 2);
-    e->full_mips = tag[0x31];
-    e->streamed = tag[0x34] != 0 && e->full_mips > 1;
+    e->full_w = e->full_h = 0, e->streamed = false;
+    if (!described) {  // (an asset: its object goes on past the description)
+        std::memcpy(&e->full_w, tag + 0x28, 2);
+        std::memcpy(&e->full_h, tag + 0x2a, 2);
+        std::memcpy(&e->full_d, tag + 0x2c, 2);
+        e->full_mips = tag[0x31];
+        e->streamed = tag[0x34] != 0 && e->full_mips > 1;
+    }
     if (!e->full_w || !e->full_h) {  // (a texture the engine made itself, not an asset: its description has the size)
         e->full_w = uint16_t(e->desc.width), e->full_h = uint16_t(e->desc.height), e->full_d = uint16_t(std::max(1u, e->desc.depth));
         e->full_mips = uint8_t(e->desc.last_level + 1), e->streamed = false;
@@ -82,7 +85,7 @@ void Renderer::engine_texture_event(void* obj, uint32_t handle, TexEvent ev, uin
     NativeTexture* e;
     {
         std::unique_lock w(ntex_mu);
-        e = engine_texture_entry(obj, handle, ev == TexEvent::bind || ev == TexEvent::mips, id);
+        e = engine_texture_entry(obj, handle, ev == TexEvent::bind || ev == TexEvent::mips || ev == TexEvent::made, id, ev == TexEvent::made);
     }
     if (!e) return;
     NativeTextureJob j;
@@ -93,6 +96,9 @@ void Renderer::engine_texture_event(void* obj, uint32_t handle, TexEvent ev, uin
         switch (ev) {
         case TexEvent::bind:  // every mip the asset describes, at this memory
             e->desc.base = low;
+            e->hi_bound = true;
+            break;
+        case TexEvent::made:  // every mip its description names, where it names (the engine wrote them)
             e->hi_bound = true;
             break;
         case TexEvent::repoint:  // the same bytes moved: nothing to upload

@@ -1037,6 +1037,16 @@ D1_GAME_ABI bool gfx_device_init_enhanced(GfxDevice* device, GfxGlobals* globals
 
 D1_ENHANCED(007e40a0, gfx_device_init_enhanced);
 
+// P0055: the device's default textures (white 026df294, black 026df2b4) made as the faithful function makes
+// them, then made native from what it wrote: their objects carry native ids from here on, as assets' do,
+// and so does every copy the engine makes of them (materials copy the black one by value).
+D1_GAME_ABI void device_default_resources_enhanced(GfxDevice* device) {
+    device_default_resources(device);
+    native_engine_texture_made(&image_global<uint8_t>(0x026df294), 0xD1DE0001u);
+    native_engine_texture_made(&image_global<uint8_t>(0x026df2b4), 0xD1DE0002u);
+}
+D1_ENHANCED(007dc7b0, device_default_resources_enhanced);
+
 // P0052: set_vertex_layout as the faithful function, and the layout handed to the native context.
 D1_GAME_ABI void set_vertex_layout_enhanced(GfxDevice* device, const VertexLayout* layout) {
     if (layout == nullptr || device->layout == layout) return;

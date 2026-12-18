@@ -166,6 +166,16 @@ Order from here (decided 2026-12-16, after steps 1's textures, buffers and shade
    device's at every read, 4.2 million reads in Earth patrol, no difference. Device-struct reads by
    native code: 10 -> 0. Still translates: the context is the engine's GfxContext (its ordering, cue
    state and constant allocator are read through it), not a native command buffer.
+   Textures (P0055, P0056): the device's default textures (white and black, 007dc7b0, now decompiled) are
+   made native where they are made: the faithful function makes them, then the backend converts each once
+   from what it wrote and marks its object with the native id, as assets are (`native_engine_texture_made`).
+   The black one is what unbinding binds and materials copy by value; it was 28% of the texture slots that
+   went by T# words in Earth patrol. After it, every texture slot in Earth patrol that is not an engine
+   texture is a render target's T# (1.38 million slots checked, 0 others). The texture setters resolve the
+   engine texture's id at the setter (`ContextState::tex_id`); draws use it. Checked: the setter's id
+   against the object's at the draw, 16.8 million slots, no difference. Still translates: render targets
+   are sampled through their T# (record mark, swizzle and format decoded at the draw); CPU-written textures
+   outside Earth patrol (the glyph caches, menu textures) go by T# words and their address.
 4. The draw record goes: the context's state is what a draw records from, at the call, on the context's
    command buffer; then the capture side of nrender.cpp is deleted.
 

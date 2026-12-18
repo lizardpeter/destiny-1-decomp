@@ -87,7 +87,7 @@ struct Draw {
     struct Cb { uint64_t addr; uint32_t size; } cb[kStages][16] = {};
     // Engine resources: identity id << 32 | epoch, 0 when not a registered resource.
     uint64_t tex_res[kStages][16] = {};
-    // The engine texture a slot samples (engine_texture_id): its native texture's id, 0 for anything
+    // The engine texture a slot samples (nb::ContextState::tex_id): its native texture's id, 0 for anything
     // else. Such a slot's T# words are not captured; its view is the texture's current one.
     uint32_t tex_native[kStages][16] = {};
     // The render target a slot samples, taken at the draw call (record_target): the image the engine
@@ -204,13 +204,6 @@ void engine_texture_mips(void* obj, uint32_t handle, uint64_t low, uint64_t high
 bool engine_texture_resident(const void* obj);
 // a package's pool was released (with the publication gate held): its textures end
 void engine_textures_released(uint32_t pool);
-// The native texture an engine texture object carries, 0 for any other object (render targets'
-// T#s, the engine's static and dynamic textures).
-inline uint32_t engine_texture_id(const void* obj) {
-    uint32_t w[2];
-    std::memcpy(w, obj, 8);
-    return (w[1] & 0xFF) == 0xD1 ? w[0] : 0;
-}
 // The engine's texture builder (007d4e20) composed mips first_level..first_level+levels-1 of the texture
 // in linear 4x4 blocks, mip after mip, each engine_texture_build_mip_bytes long (rows of whole blocks,
 // the texture's width): they become the native texture's contents (with the publication gate held).

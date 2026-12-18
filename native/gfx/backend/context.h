@@ -13,6 +13,7 @@ struct ContextState {
     uint32_t stream_offset[32] = {};    //   as the engine's binding cache keeps them
     uint64_t engine_context = 0;                 // the engine context recording now (the device's; 0: none)
     uint64_t tex[7][16] = {}, smp[7][16] = {};  // per stage and slot: the texture object or T#, the S#
+    uint32_t tex_id[7][16] = {};                 // per stage and slot: the engine texture's native id (0: none)
     uint32_t smp_pair[7][16] = {};               // per stage and slot: the native samplers (lin | near << 16; 0: none)
     int32_t vp[4] = {};
     float vz[2] = {0.0f, 1.0f};

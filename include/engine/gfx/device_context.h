@@ -431,6 +431,8 @@ D1_GAME_ABI bool gfx_shutdown(GfxDevice* device);
 // queue with its end-of-pipe and flip events, buffer attributes, flip rate 1, the buffers registered),
 // the shared 16-bit index list, the vertex-layout pool, the clear defaults, the built-in shaders
 // (globals +0x20..+0x78), then 007e5220, the device's +0x10 set and 007dc7b0. From 007e3740.
+// 007dc7b0: the device's default textures (white 026df294, black 026df2b4) and sampler (026df2d4).
+D1_GAME_ABI void device_default_resources(GfxDevice* device);
 D1_GAME_ABI bool gfx_device_init(GfxDevice* device, GfxGlobals* globals);
 
 // A color in one SSE register (the clears take it in xmm0).
