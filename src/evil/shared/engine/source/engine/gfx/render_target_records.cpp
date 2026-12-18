@@ -56,6 +56,11 @@ D1_GAME_ABI void render_target_fill_tsharp(RenderTargetRecord* rec, const Render
 }
 D1_FAITHFUL(0081a330, render_target_fill_tsharp);
 
+D1_GAME_ABI void render_target_select_slice(RenderTargetRecord* rec, uint32_t slice) {
+    game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t)>(0x00f82410)(rec->color_target, slice, slice);
+}
+D1_FAITHFUL(0081a2a0, render_target_select_slice);
+
 namespace {
 // 008183e0 and 00818620 differ only in how the table takes the id back (0081b830 / 0081bba0).
 inline void release_record(uint32_t id) {

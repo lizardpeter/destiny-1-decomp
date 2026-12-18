@@ -2424,6 +2424,11 @@ void device_list_inherit(uint64_t device, uint64_t saved) { nd::list_inherit(dev
 void device_list_close(uint64_t device, uint64_t record) { nd::list_close(device, record); }
 void device_list_new_pass(uint64_t device) { nd::new_pass(device); }
 uint32_t native_render_target_fill(uint32_t id) { return nb::fill_ref(id); }
+uint32_t native_render_target_binding(uint32_t id) {
+    const uint32_t f = nb::fill_ref(id);
+    return f == nb::kNoFill ? f : f | nb::slice(id) << nb::kSliceShift;
+}
+void native_render_target_slice(uint32_t id, uint32_t slice) { nb::set_slice(id, (slice & 0x7FF) + 1); }
 void device_list_targets(uint64_t device, const uint32_t* records, uint32_t depth) {
     nb::set_device_targets(nd::ctx_of_dev(device), records, depth);
 }

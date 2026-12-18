@@ -193,6 +193,14 @@ Order from here (decided 2026-12-16, after steps 1's textures, buffers and shade
    render target's fill is a counted, logged blocker with the placeholder. (P0059 is also a fix: since
    render targets are named by fill, a dynamic texture's CPU data had gone into a copy nothing sampled.)
    Still translates: the dynamic texture's memory is converted from its T#'s layout at the unlock.
+   Colour bindings by fill and slice (P0060): the slice a record's colour target renders is the
+   engine's own call (`render_target_select_slice`, 0081a2a0, now decompiled; every target fill sets
+   every slice again), kept per record by the backend and carried with the fill in the reference
+   0081b130 hands the device (bits 20-31: 0 every slice, else slice + 1). The record's image carries its
+   channel order from the fill's format code. A record binding reads nothing of its register block
+   (only whether the slot is empty); a video-out display buffer is still recognised by its block's
+   address. The render-target memory watching (target_current, memory versions) is deleted: nothing
+   asked for it once CPU-written textures went.
 4. The draw record goes: the context's state is what a draw records from, at the call, on the context's
    command buffer; then the capture side of nrender.cpp is deleted.
 

@@ -2001,41 +2001,32 @@ void Renderer::flush_uploads() {
 // record fill made (record_filled): the record's image. The display buffers the video-out
 // registration declared (sceVideoOutRegisterBuffers) are the other targets the engine binds; they get
 // their image at their first binding. Anything else has no owner: a blocker, logged, not rendered.
+// A colour binding: a record's target by its fill (the reference 0081b130 handed the device, with the slice the
+// record renders), or a video-out display buffer (by the address its own block names).
 Image* Renderer::color_target(const uint32_t* c, uint32_t ref, bool bind) {
     const uint64_t base = uint64_t(c[0]) << 8;
-    const uint32_t format = (c[4] >> 2) & 0x1F, number = (c[4] >> 8) & 7, swap = (c[4] >> 11) & 3;
-    if (!base || !format) return nullptr;
-    const uint32_t w = c[6] & 0xFFFF, h = c[6] >> 16;
-    if (!w || !h) return nullptr;
-    VkFormat f = fmt::vk_format(fmt::color_to_data_format(format), cb_number_to_nfmt(number));
-    if (f == VK_FORMAT_UNDEFINED) return nullptr;
-    const uint32_t slice = c[3] & 0x7FF, slice_max = (c[3] >> 13) & 0x7FF;
-    Image* img = nullptr;
-    {
-        // (a display buffer first: the device's record id for it is whatever was bound there last)
-        if (Image** d = display_target(base)) {
-            if (!*d) *d = make_color_target(slice_max, base, f, w, h, swap);
-            img = *d, ++binds_display;
-        } else if ((img = image_of_ref(ref))) ++binds_by_record;
-        if (!img || slice_max >= img->d) {
-            ++binds_unrecorded;
-            static int told = 0;
-            if (told++ < 16)
-                log("native renderer: BLOCKER: colour target %llx %ux%u format %d slices %u..%u (record fill %x) has no record image (%s)",
-                    (unsigned long long)base, w, h, int(f), slice, slice_max, ref, img ? "slice beyond the record's" : "no image for that fill");
-            return nullptr;
-        }
+    if (!base || !(c[4] >> 2 & 0x1F)) return nullptr;  // (no target in this slot: the block's address or format is 0)
+    Image* img = image_of_ref(ref);
+    const uint32_t code = nb::binding_slice(ref);
+    uint32_t slice = code ? code - 1 : 0;
+    if (Image** d = display_target(base)) {
+        slice = 0;  // (the reference is whatever record the device had there last)
+        const uint32_t format = (c[4] >> 2) & 0x1F, number = (c[4] >> 8) & 7, swap = (c[4] >> 11) & 3, w = c[6] & 0xFFFF, h = c[6] >> 16;
+        const VkFormat f = fmt::vk_format(fmt::color_to_data_format(format), cb_number_to_nfmt(number));
+        if (!*d && w && h && f != VK_FORMAT_UNDEFINED) *d = make_color_target(0, base, f, w, h, swap);
+        if ((img = *d) && bind && img->swap != swap) img->swap = swap, ++target_views_gen;
+        binds_display += img != nullptr;
+    } else if (img && slice < img->d) ++binds_by_record;
+    else {
+        static int told = 0;
+        if (++binds_unrecorded, told++ < 16) log("native renderer: BLOCKER: colour binding (record fill %x, slice %u) has no record image", ref, slice);
+        return nullptr;
     }
-    if (!img) return nullptr;
-    if(bind){
-        if(img->swap!=swap){img->swap=swap;++target_views_gen;}
-        if(!img->bound){
-            img->bound=true,++target_views_gen;
-        }
-        set_base(target_by_base,base,img);
-        img->last_used=rc().submit_no;
+    if (img && bind) {
+        if (!img->bound) img->bound = true, ++target_views_gen;
+        set_base(target_by_base, img->base, img);
+        img->last_used = rc().submit_no, img->bind_slice = slice;  // (the slice this binding renders)
     }
-    if (bind) img->bind_slice = std::min(slice, img->d - 1);  // (the slice this binding renders)
     return img;
 }
 Image** Renderer::display_target(uint64_t base) {
@@ -2165,7 +2156,8 @@ Image* Renderer::record_image(const uint32_t* rec, bool depth) {
     const VkFormat f = fmt::vk_format(code & 0xFF, code >> 8 & 0xF);
     if (f == VK_FORMAT_UNDEFINED) return nullptr;
     const uint32_t sel = code >> 12 & 0xFFF;  // (X Y Z W selects, 4..7 the channels)
-    const uint32_t swap = sel == 0xF2E ? 1u : sel == 0x977 ? 2u : sel == 0x9F5 ? 3u : 0u;  // (X at bits 0-2: alt ZYXW, std_rev WZYX, alt_rev YZWX)
+    // (X at bits 0-2: alt ZYXW, std_rev WZYX, alt_rev YZWX; a single channel kept in W, 0x800 (A8): alt_rev)
+    const uint32_t swap = sel == 0xF2E ? 1u : sel == 0x977 ? 2u : sel == 0x9F5 || sel == 0x800 ? 3u : 0u;
     return make_color_target(slices >= 2 ? slices - 1 : 0, addr, f, w, h, swap);
 }
 

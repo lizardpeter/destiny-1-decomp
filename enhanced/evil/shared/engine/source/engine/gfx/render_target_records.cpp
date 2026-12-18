@@ -18,6 +18,14 @@ D1_GAME_ABI void render_target_fill_tsharp_enhanced(RenderTargetRecord* rec, con
 }
 D1_ENHANCED(0081a330, render_target_fill_tsharp_enhanced);
 
+// The slice selection (P0060): as the faithful function writes the record's view word, and the native
+// backend keeps which slice the record renders, which the set's bindings carry from 0081b130.
+D1_GAME_ABI void render_target_select_slice_enhanced(RenderTargetRecord* rec, uint32_t slice) {
+    render_target_select_slice(rec, slice);
+    native_render_target_slice(*reinterpret_cast<const uint32_t*>(reinterpret_cast<const uint8_t*>(rec) + 0x14), slice);
+}
+D1_ENHANCED(0081a2a0, render_target_select_slice_enhanced);
+
 // The target set (P0028): as the faithful function builds it, and each record id it copies names the
 // record's fill at this copy (fill << 8 | id), so the set's bindings and flushes name the image the
 // copied blocks describe, also when the engine refills the record before it binds the set.
@@ -27,7 +35,7 @@ D1_GAME_ABI void render_target_set_from_records_enhanced(uint8_t* table, RenderT
     const uint32_t colour[4] = {c0, c1, c2, c3};
     for (int i = 0; i < 4; ++i)
         if (colour[i] != 0)
-            if (const uint32_t f = native_render_target_fill(colour[i]); f != ~0u) set->target_flags[i] = f;
+            if (const uint32_t f = native_render_target_binding(colour[i]); f != ~0u) set->target_flags[i] = f;
     if (depth != 0)
         if (const uint32_t f = native_render_target_fill(depth); f != ~0u) set->depth_record = f;
 }

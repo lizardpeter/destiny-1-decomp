@@ -47,6 +47,10 @@ void native_ctx_resources(uint64_t device, const void* textures /*7 x 16 pointer
 void native_ctx_index(uint64_t device, uint32_t handle, const void* object);
 // The record fill a record can be named by now (fill << 8 | id); the enhanced 0081b130 writes it.
 uint32_t native_render_target_fill(uint32_t id);
+// A colour binding of record id: its fill reference and the slice it renders (nb::kSliceShift).
+uint32_t native_render_target_binding(uint32_t id);
+// render_target_select_slice (0081a2a0): record id's colour target renders slice `slice` alone.
+void native_render_target_slice(uint32_t id, uint32_t slice);
 // The draws, clears and resource setters the engine's device layer makes (enhanced/.../device_context.cpp):
 // a draw on the context's list (caller: the engine call site, for diagnostics), a clear of the targets mask
 // names, constants allocated and bound, a vertex stream or index buffer bound, a compute copy.

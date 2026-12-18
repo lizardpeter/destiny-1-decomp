@@ -40,6 +40,13 @@ inline uint32_t view_nfmt(uint32_t v) { return v >> 20 & 0xF; }
 // record's colour block (by its place in the table) names now, a value from an engine field (a
 // plain id, 0 or a display buffer's 1: kNoFill), and the image one names (0: none).
 uint32_t fill_ref(uint32_t id);
+// The slice a record's colour target renders now (kept by the engine's own calls): 0 every slice (each
+// target fill), else slice + 1 (render_target_select_slice, 0081a2a0). A colour binding's reference
+// carries it in bits kSliceShift.. (0081b130 hands the device fill << 8 | id | slice << kSliceShift).
+constexpr uint32_t kSliceShift = 20;
+void set_slice(uint32_t id, uint32_t code);
+uint32_t slice(uint32_t id);
+inline uint32_t binding_slice(uint32_t ref) { return ref >> kSliceShift; }
 uint32_t block_fill_ref(const void* colour_block);
 inline uint32_t fill_ref_of(uint32_t v) { return v >= 0x100 && (v & 0xFF) < kRecords ? v : kNoFill; }
 uintptr_t image_of(uint32_t ref);

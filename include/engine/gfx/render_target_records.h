@@ -66,6 +66,10 @@ inline RenderTargetRecord* render_target_record(uint32_t id) {
 
 D1_GAME_ABI void render_target_fill(RenderTargetRecord* rec, const RenderTargetFormat* format);
 D1_GAME_ABI void render_target_fill_tsharp(RenderTargetRecord* rec, const RenderTargetFormat* format);
+// render_target_select_slice (0081a2a0): the record's colour target renders slice `slice` alone (its
+// register block's view word: first and last slice both `slice`, 00f82410), until its next fill sets
+// every slice again. 00818a10 calls it by record id.
+D1_GAME_ABI void render_target_select_slice(RenderTargetRecord* rec, uint32_t slice);
 D1_GAME_ABI uint64_t render_target_release(uint32_t id);
 D1_GAME_ABI uint64_t render_target_release_b(uint32_t id);
 D1_GAME_ABI void render_target_release_c(uint32_t id);
