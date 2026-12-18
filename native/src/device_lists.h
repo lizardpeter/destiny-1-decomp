@@ -38,6 +38,9 @@ void native_ctx_context(uint64_t device, const void* context);
 // A texture the engine made itself (its object a description alone): a native texture from now on, its
 // object marked with the id (ng::engine_texture_made). handle: a name the engine has none for, unique per object.
 void native_engine_texture_made(void* object, uint32_t handle);
+// The engine wrote rows of a texture made so (rows of row_bytes, stride apart, from level 0's top-left
+// texel): the native image takes them as they are.
+void native_engine_texture_write(const void* object, const uint8_t* src, uint32_t stride, uint32_t row_bytes, uint32_t rows);
 void native_ctx_targets(uint64_t device, const void* colour /*5 x 11 words*/, const void* depth /*13 words*/);
 void native_ctx_streams(uint64_t device, const uint32_t* handles /*32*/, const uint32_t* offsets /*32*/);
 void native_ctx_resources(uint64_t device, const void* textures /*7 x 16 pointers*/, const void* samplers /*7 x 16*/);

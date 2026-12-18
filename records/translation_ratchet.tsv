@@ -2,13 +2,13 @@
 # tools/translation_ratchet.py (CI). A count may only go down; lower the baseline in the commit that lowers it.
 # Raising one needs the project owner's explicit request (AGENTS.md, "Native only").
 name	kind	pattern	paths	baseline	replacement
-capture-replay renderer size	lines	-	native/gfx/nrender.cpp,native/gfx/nrender.h,native/src/native_gfx.cpp	10772	the Vulkan backend in the engine's device layer (docs/native-port-plan.md, Native backend)
+capture-replay renderer size	lines	-	native/gfx/nrender.cpp,native/gfx/nrender.h,native/src/native_gfx.cpp	10418	the Vulkan backend in the engine's device layer (docs/native-port-plan.md, Native backend)
 draw records	regex	capture_live\(|alloc_draw\(|Draw::Sync|Draw::Indexed|Draw::Auto	native/src,native/gfx,enhanced	65	engine draw calls record vkCmdDraw on the context's command buffer
 device struct read by native code	regex	field<[A-Za-z0-9_:]+>\(dev,	native/src,native/gfx,enhanced	0	the setter makes the Vulkan call or native state itself
-T# decode	regex	decode_tsharp\(	native/src,native/gfx,enhanced	11	textures are Vulkan images and views from creation; T#s are not written
+T# decode	regex	decode_tsharp\(	native/src,native/gfx,enhanced	8	textures are Vulkan images and views from creation; T#s are not written
 S# decode	regex	decode_ssharp\(|sampler_id\(	native/src,native/gfx,enhanced	4	samplers are VkSamplers made when their data loads
-targets matched by descriptor words or address	regex	record_target\(|find_desc\(|publish_desc\(|stencil_by_base|target_for\(	native/src,native/gfx,enhanced	8	render targets are images placed at the engine's own offsets; set_render_targets begins rendering
+targets matched by descriptor words or address	regex	record_target\(|find_desc\(|publish_desc\(|stencil_by_base|target_for\(	native/src,native/gfx,enhanced	7	render targets are images placed at the engine's own offsets; set_render_targets begins rendering
 resources looked up by address	regex	resreg::get\(|texture_binding\(|opt\.res_current\(	native/src,native/gfx,enhanced	2	engine resource objects hold their native handle
 console descriptors written	regex	binding::(apply|store)\(	native/src,native/gfx,enhanced	9	resource creation makes the Vulkan object, not a descriptor
 Gnm helper calls	regex	game_function<[^;]*>+\(0x00f[78][0-9a-f]{4}\)	enhanced	16	the native call itself
-guest memory watched or snapshotted	regex	guest_(capture_read|copy_current)_spans\(|mem_watch\(|dyn_mem\b|cpu_wrote	native/src,native/gfx,enhanced	22	the engine's own write/unlock calls hand native memory out
+guest memory watched or snapshotted	regex	guest_(capture_read|copy_current)_spans\(|mem_watch\(|dyn_mem\b|cpu_wrote	native/src,native/gfx,enhanced	18	the engine's own write/unlock calls hand native memory out

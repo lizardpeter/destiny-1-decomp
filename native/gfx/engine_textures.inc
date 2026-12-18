@@ -169,6 +169,35 @@ void Renderer::engine_texture_built(void* obj, uint32_t handle, const uint8_t* b
     ntex_cv.notify_one();
 }
 
+// The engine wrote rows of a texture it made (rows of row_bytes, stride apart, from the top-left texel of
+// level 0): they go into the native image as they are, over what it held. No tiling and no engine memory;
+// from now on the texture's contents come only from these writes.
+void Renderer::engine_texture_write(const void* obj, const uint8_t* src, uint32_t stride, uint32_t row_bytes, uint32_t rows) {
+    if (!ntex_on || !obj) return;
+    const uint32_t id = marked_texture(obj);
+    if (!id || id >= kMaxEngineTextures) { ++ntex_rejected; return; }
+    ++ntex_events;
+    NativeTextureJob j;
+    {
+        std::unique_lock w(ntex_mu);
+        NativeTexture* e = ntex[id].load(std::memory_order_acquire);
+        if (!e) return;
+        const auto fi = fmt::data_format(e->desc.dfmt);
+        if (fi.block || !fi.bpp) { ++ntex_rejected; return; }
+        const uint64_t pitch = uint64_t(e->full_w) * (fi.bpp / 8);
+        e->written.resize(pitch * e->full_h);
+        for (uint32_t y = 0; y < rows && y < e->full_h; ++y)
+            std::memcpy(e->written.data() + y * pitch, src + uint64_t(y) * stride, std::min<uint64_t>(row_bytes, pitch));
+        e->built = true;
+        j.tex = id, j.gen = e->gen, j.ts = e->desc, j.first_level = 0, j.levels = 1, j.linear = e->written;
+    }
+    {
+        std::lock_guard lk(ntex_qm);
+        ntex_q.push_back(std::move(j));
+    }
+    ntex_cv.notify_one();
+}
+
 // The texture's view for draws, from its image and resident mips (ntex_mu held exclusively).
 void Renderer::native_texture_publish(NativeTexture& e) {
     const uint8_t kind = e.desc.nfmt == 4 ? 1u : e.desc.nfmt == 5 ? 2u : 0u;

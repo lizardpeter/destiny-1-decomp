@@ -184,6 +184,15 @@ Order from here (decided 2026-12-16, after steps 1's textures, buffers and shade
    fill's view at the draw, and the setter's fill against the T#'s at the draw, 2.1 million samples each
    in Earth patrol, no difference. Still translates: the fill is named by the mark the backend writes
    into the record's T# (word 7), which the engine copies by value.
+   Textures the engine's CPU writes (P0058, P0059): the glyph cache's two textures are native textures
+   from glyph_cache_create (008bdc10, now decompiled), and its upload hands the new rows to the native
+   image (`native_engine_texture_write`); a dynamic texture's unlock writes into the image of its record's
+   current fill, the one draws sample. With them, no slot is sampled from T# words: the CPU-texture
+   copy cache (copies keyed by T#, their memory watching, the comparison at submission, eviction, the
+   copy-queue and CPU-write staleness) is deleted. A slot that names neither an engine texture nor a
+   render target's fill is a counted, logged blocker with the placeholder. (P0059 is also a fix: since
+   render targets are named by fill, a dynamic texture's CPU data had gone into a copy nothing sampled.)
+   Still translates: the dynamic texture's memory is converted from its T#'s layout at the unlock.
 4. The draw record goes: the context's state is what a draw records from, at the call, on the context's
    command buffer; then the capture side of nrender.cpp is deleted.
 

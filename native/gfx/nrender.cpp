@@ -231,19 +231,10 @@ struct Image : nb::Image {
     bool bound = false;  // (a pass has rendered to it: a target made ahead for an engine record is not, at first)
     std::atomic<uint64_t> last_used{0};  // (latest submission that used it; recording threads raise it: touch_image)
     uint32_t bind_slice = 0;  // layered target: the slice the current pass renders
-    uint64_t src_addr = 0, src_size = 0, version = ~0ull, checked = 0;
     uint32_t torn = 0;
     uint32_t tile_mode = 0, pitch = 0, bpp = 0;
     uint64_t tv_version = ~0ull, tv_size = 0, tv_frame = 0;
     std::atomic<uint64_t> last_frame{0};  // st.frames when last used (frame-based eviction horizon)
-    uint64_t content = 0;
-    bool overlaps_source(uint64_t a, uint64_t e) const {
-        return src_size && a < src_addr + src_size && e > src_addr;
-    }
-    std::atomic<bool> stale{false};  // (contents rewritten since the copy; set under the lock, read by recording threads)
-    // Copied by the engine function that writes it, at the write (texture_written): current without
-    // watching or comparing its memory.
-    bool written_at_source = false;
 };
 
 struct Shader {
@@ -298,7 +289,6 @@ struct Stats {
     uint64_t res_hits = 0, res_moves = 0, res_changed = 0, geo_res_hits = 0, geo_res_moves = 0, geo_res_changed = 0;
     uint64_t res_verify_ok = 0, res_verify_missed = 0;
     // (census) memory still write-tracked: textures by key -> bytes, geometry lookups
-    std::unordered_map<uint64_t, uint64_t> unreg_tex;
     uint64_t why_ib_range = 0;  // indexed draws whose range is outside their engine index buffer
     uint64_t geo_unowned = 0;  // draws whose vertices or indices are in memory that is no engine resource (BLOCKER)
     std::unordered_map<std::string, uint64_t> skip;
@@ -338,8 +328,6 @@ struct Sub {
     // dynamic textures (CPU-written memory, no resource) the list samples: their T# and the
     // hash of the memory when copied; checked again at submission (the CPU may still write
     // them between the list's end and its submission - the console reads them even later)
-    struct DynUse { uint32_t t[8]; uint64_t hash; };
-    std::vector<DynUse> dyn;
 };
 
 struct GeoBlock {
@@ -431,7 +419,6 @@ struct Renderer {
     std::unordered_map<uint64_t, std::unique_ptr<Image>> targets;   // (base, format, size)
     std::unordered_map<uint64_t, Image*> target_by_base;            // newest target at an address
     std::vector<std::unique_ptr<Image>> retired;                    // replaced targets (still referenced)
-    std::unordered_map<TextureKey, std::unique_ptr<Image>, TextureKeyHash> textures;
     std::unordered_map<uint64_t, std::unique_ptr<Shader>> shaders;
     std::unordered_map<uint64_t, std::unique_ptr<Pipeline>> pipelines;
     std::unique_ptr<Image> dummy[4][3];  // per (TexDim, tex_kind)
@@ -592,7 +579,6 @@ struct Renderer {
         // recording a list on an engine thread: shared state is taken under the renderer's
         // lock (m) instead of the finer locks the worker threads use while it is held
         bool lr = false;
-        std::vector<Sub::DynUse> dyn;  // (see Sub::dyn)
         // attachments the current pass's draws sample: read from a copy made before the pass
         std::vector<std::pair<Image*, Image*>> snaps;  // (attachment, snapshot)
         // This run's texture slots that read one of the run's colour attachments in place at their own
@@ -718,6 +704,7 @@ struct Renderer {
         bool streamed = false;         // authored with a separately streamed top mip
         bool hi_bound = false;         // the engine has every mip bound (its residency query)
         bool built = false;            // composed by the engine's texture builder: its contents come only from builds
+        std::vector<uint8_t> written;  // a texture the engine writes (engine_texture_write): level 0, rows tight
         uint8_t top = 0xff;            // lowest mip with valid contents; 0xff before the first upload
         std::atomic<uint64_t> view{0}; // the slot's view: id | (dim | kind << 2) << 32 | filterable << 40 | 1 << 41
     };
@@ -745,6 +732,7 @@ struct Renderer {
     void engine_texture_event(void* obj, uint32_t handle, TexEvent ev, uint64_t low, uint64_t high);
     NativeTexture* engine_texture_entry(void* obj, uint32_t handle, bool make, uint32_t& id, bool described = false);  // (ntex_mu exclusively)
     void engine_texture_built(void* obj, uint32_t handle, const uint8_t* blocks, uint32_t first_level, uint32_t levels);
+    void engine_texture_write(const void* obj, const uint8_t* src, uint32_t stride, uint32_t row_bytes, uint32_t rows);
     void engine_textures_released(uint32_t pool);
     bool engine_texture_resident(const void* obj);
     void native_texture_load(NativeTextureJob& j, std::unique_ptr<Image>& replaced);
@@ -814,16 +802,12 @@ struct Renderer {
     // Dynamic memory without write tracking: the CPU writes the engine announces (dynamic
     // texture unlocks, copy-queue writes) bump a generation per tracked range (dynamic textures,
     // small render targets the CPU may rewrite); a copy is current while its generation is.
-    std::mutex dyn_m;
-    std::vector<std::pair<uint64_t, uint64_t>> dyn_q;              // (address, size) written, not applied yet
     std::map<uint64_t, std::pair<uint64_t, uint64_t>> dyn_mem;     // base -> (size, generation)   [under m]
     std::unordered_set<uint64_t> dyn_targets;                       // (bases of render targets among them)
     uint64_t dyn_target_bumps = 0;
-    uint64_t dyn_events = 0, dyn_bumps = 0, dyn_verify_hits = 0, dyn_verify_missed = 0, dyn_late = 0;
+    uint64_t dyn_events = 0, dyn_bumps = 0, dyn_verify_hits = 0, dyn_verify_missed = 0;
     // The list's copy commands (DMA_DATA), done before its textures are prepared (the engine
-    // copies first, e.g. streamed mips or new glyphs, then draws with the result); the textures
-    // whose memory they write are marked stale.
-    uint64_t dma_stale = 0;
+    // copies first, e.g. streamed mips or new glyphs, then draws with the result).
     void run_copies(Draw* const* items, size_t count, bool include_writes = false) {
         std::vector<std::pair<uint64_t, uint64_t>> ranges;
         for (size_t i = 0; i < count; ++i) {
@@ -833,7 +817,6 @@ struct Renderer {
                 if (n && d->caller >= 0x10000 && guest_region_extent(d->caller) >= n) {
                     std::memcpy(reinterpret_cast<void*>(d->caller), d->inline_vertices.data(), n);
                     ranges.emplace_back(d->caller, n);
-                    dma_texture_check(d->caller, n);
                 }
                 continue;
             }
@@ -855,7 +838,6 @@ struct Renderer {
             if (!d->count) continue;
             g_dma_bytes += d->count;
             ranges.emplace_back(d->caller, d->count);
-            dma_texture_check(d->caller, d->count);
         }
         if (ranges.empty()) return;
         // A later draw may bind the same constant address after its contents
@@ -875,72 +857,12 @@ struct Renderer {
                 if(dyn_targets.count(base))++dyn_target_bumps;
             }
         }
-        auto overlaps = [&](uint64_t a, uint64_t n) { return native_ranges::overlaps(ranges, a, n); };
-        bool changed = false;
-        for (auto& [key, img] : textures) {
-            if (!img || img->stale) continue;
-            if (overlaps(img->src_addr, img->src_size)) {
-                img->stale = true;
-                ++dma_stale;
-                changed = true;
-            }
-        }
-        (void)changed;  // (stale textures are copied again in place by the next pre-pass: views stay valid)
     }
-    // D1_NG_LOG_DMA_TEX: (diagnostics) copy-queue writes into memory a texture copy was made from
-    void dma_texture_check(uint64_t dst, uint64_t n) {
-        static const bool on = std::getenv("D1_NG_LOG_DMA_TEX") != nullptr;
-        if (!on) return;
-        static int told = 0;
-        for (auto& [k, img] : textures)
-            if (img && img->overlaps_source(dst, dst + n)) {
-                ++dma_tex_hits;
-                if (told++ < 40)
-                    log("native renderer: copy-queue write %#llx +%llu into texture %#llx %ux%u fmt %d (%s)", (unsigned long long)dst,
-                        (unsigned long long)n, (unsigned long long)img->src_addr, img->w, img->h, int(img->format),
-                        "dynamic");
-            }
-    }
-    uint64_t dma_tex_hits = 0, cpu_stale = 0;
     uint64_t texture_range_rejects=0, split_partial_kept=0, split_descriptor_rejects=0, texture_upload_failures=0;
     uint64_t resident_descriptor_hits=0,split_layout_guesses=0,expired_texture_epochs=0;
     uint64_t texture_cohort_splits=0,texture_draw_epoch_conflicts=0,unused_texture_slots=0;
     uint64_t top_only_uploads=0,texture_view_mismatches=0,contiguous_high_uploads=0;
     std::atomic<uint64_t> expired_gpu_results{0};  // query results whose guest mapping expired before they landed
-    void apply_cpu_writes() {
-        std::vector<std::pair<uint64_t, uint64_t>> q;
-        {
-            std::lock_guard lk(dyn_m);
-            q.swap(dyn_q);
-        }
-        if (q.empty()) return;
-        dyn_events += q.size();
-        const auto ranges = native_ranges::merged_writes(q);
-        auto overlaps = [&](uint64_t base, uint64_t size) { return native_ranges::overlaps(ranges, base, size); };
-        // A notification can overlap multiple nested watched allocations.
-        // A predecessor lookup at the write address misses earlier, wider
-        // intervals. Visit each watched range once against the merged writes.
-        for (auto& [base, entry] : dyn_mem) {
-            if (!overlaps(base, std::max<uint64_t>(entry.first, 1))) continue;
-            ++entry.second;
-            ++dyn_bumps;
-            if (dyn_targets.count(base)) ++dyn_target_bumps;
-        }
-        bool changed = false;
-        for (auto& [key, img] : textures) {
-            if (!img || img->stale) continue;
-            if (!overlaps(img->src_addr, img->src_size)) continue;
-            img->stale = true;
-            ++cpu_stale;
-            changed = true;
-            static int told = 0;
-            if (std::getenv("D1_NG_LOG_DYN") && told++ < 30)
-                log("native renderer: CPU write into texture %#llx %ux%u fmt %d (%s): copied again",
-                    (unsigned long long)img->src_addr, img->w, img->h, int(img->format),
-                    "dynamic");
-        }
-        (void)changed;  // (copied again in place by the next pre-pass: views stay valid)
-    }
     // the generation of a range of memory that is no engine resource (bumped by the writes the engine announces)
     uint64_t mem_watch(uint64_t base, uint64_t size) {
         auto& e = dyn_mem[base];
@@ -962,7 +884,7 @@ struct Renderer {
 
     void record_carry(const uint32_t* rec, uint32_t id, Image* img, bool stencil);
     uint64_t rec_fills = 0, rec_made = 0, rec_releases = 0;
-    std::atomic<uint64_t> rec_samples{0}, rec_unready{0}, cpu_texture_samples{0}, cpu_texture_late_copies{0};  // (statistics)
+    std::atomic<uint64_t> rec_samples{0}, rec_unready{0}, unnamed_samples{0};  // (statistics)
     void record_filled(const uint32_t* rec, bool target_fill);  // target_fill: 00819f20's (else 0081a330's)
     void record_released(const uint32_t* rec);
     void record_tsharp_only(const uint32_t* rec);
@@ -1070,7 +992,6 @@ struct Renderer {
     VkImageView attachment_view(Image* img);
     Image* depth_target(const uint32_t* d, uint32_t ref, bool bind = true);  // ref: the record fill (~0u: by the block's mark)
     std::unordered_set<uint64_t> target_bases;  // every address ever rendered to
-    bool reload_all = false;
     // stencil clears that keep some bits (the engine clears stencil with a draw that honours the
     // write mask; vkCmdClearAttachments cannot)
     VkShaderModule fullscreen_vs = VK_NULL_HANDLE;
@@ -1104,9 +1025,8 @@ struct Renderer {
     std::unordered_map<uint64_t, Image*> stencil_by_base;  // separate stencil planes of depth targets (DB_STENCIL_*_BASE)
     std::unordered_map<uint64_t, std::vector<Image*>> images_by_base;  // every render target image per address
     Image* target_for(const fmt::TSharp& ts);
-    ViewHandle texture_view(const uint32_t* t, gcn::TexDim dim);
+    ViewHandle texture_view(gcn::TexDim dim);
     // Prepared linear bytes are optional and only valid for the full, non-streamed surface.
-    Image* upload_texture(const uint32_t* t);
     void texture_written(const uint32_t* t);
     std::atomic<uint64_t> source_writes{0};  // (statistics: texture_written calls)
     // lk: the renderer lock, which may be released on entry; taken only for what needs it
@@ -1166,12 +1086,6 @@ struct Renderer {
     void publish_shader_mask(uint64_t key, uint16_t mask);
     void warm_shader_specs(const uint8_t* obj, bool vs, uint64_t res);
     void load_pipeline_specs();
-    // Native resource identity plus canonical image interpretation. The
-    // original T# is retained only for dynamic, unregistered allocations.
-    static TextureKey tex_key(const uint32_t* t, uint64_t res) {
-        return texture_key(t,res);
-    }
-    void evict_textures();
     // (called with pipe_m held; it is released while a shader translates)
     // detach: the precompile's own copy, kept out of `shaders` (null result: a draw already has it)
     Shader* shader(const Draw& dr, bool vs, const gcn::TexDim* dims, const uint8_t* kinds, uint32_t uint_in = 0,
@@ -2331,180 +2245,59 @@ Image* Renderer::bind_depth(const uint32_t* d, Image* img, bool bind) {
 // An engine function wrote the texture's memory (the glyph cache's upload): its image is copied now, at the
 // write, in the upload slot that goes before every list submitted from here on. The engine buffers these
 // textures per frame itself (as for the console's GPU, which reads the memory when it runs the list).
+// The engine's CPU wrote a render-target record's texture (a dynamic texture, 00818fa0): t is the record's
+// T#, its base the memory written. Its rows go into the image the record's current fill made, the one draws
+// sample by fill, at this write: converted from the T#'s layout once, here.
 void Renderer::texture_written(const uint32_t* t) {
+    const uint32_t ref = (t[7] >> 24) == 0xD2 ? t[7] & 0xFFFFF : nb::kNoFill;
+    Image* const img = reinterpret_cast<Image*>(nb::image_of(ref) & ~uintptr_t(3));
+    const auto ts = fmt::decode_tsharp(t);
+    const auto fi = fmt::data_format(ts.dfmt);
+    if (!img || img->depth || img->swap || img->format != fmt::vk_format(ts.dfmt, ts.nfmt) || img->w != ts.width ||
+        img->h != ts.height || !fi.bpp || fi.bpp % 8 || fi.block || ts.type == 10 || ts.type == 11) {
+        static std::atomic<int> told{0};
+        if (told++ < 8) log("native renderer: BLOCKER: a CPU-written texture (%08x %08x %08x %08x .. %08x) has no image of its fill to write", t[0], t[1], t[2], t[3], t[7]);
+        ++texture_upload_failures;
+        return;
+    }
+    tiling::Surface sf;
+    sf.tile_mode = ts.tiling, sf.bpp = fi.bpp, sf.block = false, sf.pow2 = ts.pow2;
+    sf.width = ts.width, sf.height = ts.height, sf.pitch = ts.pitch, sf.depth = sf.layers = sf.stored_layers = 1, sf.levels = 1;
+    tiling::layout(sf);
+    MappingSpans spans;
+    static thread_local std::vector<uint8_t> source;
+    source.resize(sf.total_size);
+    if (!guest_capture_read_spans(ts.base, sf.total_size, spans) || !guest_copy_current_spans(ts.base, sf.total_size, spans, source.data())) {
+        ++texture_range_rejects;
+        return;
+    }
     std::lock_guard lk(m);
     Recorder* const prev = tr;
+    struct Restore { Recorder* p; ~Restore() { tr = p; } } restore{prev};
     tr = &up_rec;
     up_rec.lr = true;
     if (up_rec.cur == UINT32_MAX) up_rec.submit_no = submit_seq.load(), begin_record();
-    if (up_rec.cur != UINT32_MAX) {
-        if (auto it = textures.find(tex_key(t, 0)); it != textures.end() && it->second) it->second->stale = true;
-        if (Image* img = upload_texture(t)) img->written_at_source = true;
-        flush_uploads();
-    }
-    tr = prev;
+    if (up_rec.cur == UINT32_MAX) return;
+    const uint64_t bytes = uint64_t(ts.width) * ts.height * (fi.bpp / 8);
+    Buffer sb;
+    uint64_t off = (ring_head - ring_oldest) + bytes > ring.size / 2 ? UINT64_MAX : ring_alloc(std::max<uint64_t>(bytes, 16), 256);
+    const bool own = off == UINT64_MAX;
+    if (!own) sb = ring, sb.map = ring.map + off;
+    else sb = make_buffer(std::max<uint64_t>(bytes, 16), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true), off = 0;
+    if (!sb.map) return;
+    tiling::detile(sf, 0, source.data(), sb.map);
+    VkBufferImageCopy r{};
+    r.bufferOffset = off;
+    r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    r.imageExtent = {ts.width, ts.height, 1};
+    before_upload(img);
+    vkCmdCopyBufferToImage(rc().cmd, sb.buf, img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
+    if (own) subs[rc().cur].staging.push_back(sb);
+    st.bytes_tex += bytes;
+    flush_uploads();
     ++source_writes;
 }
 
-Image* Renderer::upload_texture(const uint32_t* t) {
-    const uint64_t t_in = now_ns();
-    struct LoadTimer {
-        Renderer* r;
-        uint64_t t0;
-        ~LoadTimer() { r->st.t_tex_load += now_ns() - t0; }
-    };
-    const auto key = tex_key(t, 0);
-    ++st.tex_checks;
-    const auto ts = fmt::decode_tsharp(t);
-    const auto fi = fmt::data_format(ts.dfmt);
-    const VkFormat f = fmt::vk_format(ts.dfmt, ts.nfmt);
-    if (f == VK_FORMAT_UNDEFINED || !fi.bpp || fi.bpp == 96 || !ts.base || ts.width > 16384 || ts.height > 16384) return nullptr;
-    const bool is3d = ts.type == 10, cube = ts.type == 11;
-    uint32_t layers = (ts.type == 13 || ts.type == 12 || cube) ? ts.last_array + 1 : 1;
-    if (cube) layers = std::max(6u, layers - layers % 6);
-    tiling::Surface sf;
-    sf.tile_mode=ts.tiling;sf.bpp=fi.bpp;sf.block=fi.block;sf.pow2=ts.pow2;
-    sf.width=ts.width;sf.height=ts.height;sf.pitch=ts.pitch;
-    sf.depth=is3d?ts.depth:1;sf.layers=layers;
-    sf.stored_layers=cube?ts.depth*6u:(ts.type==12||ts.type==13)?ts.depth:1u;
-    sf.levels=std::min(ts.last_level+1,tiling::kMaxMips);
-    tiling::layout(sf);
-    if(opt.compare_layout&&!rc().lr)opt.compare_layout(t,sf);
-    const uint32_t full_w=ts.width, full_h=ts.height, full_d=is3d?ts.depth:1, full_levels=sf.levels;
-    const uint64_t cur_bytes=sf.total_size;
-    if(!guest_readable_range(ts.base,cur_bytes)){
-        ++texture_range_rejects;
-        return nullptr;
-    }
-
-    std::unique_ptr<Image> prev;
-    auto it = textures.find(key);
-    bool found = it != textures.end();
-    if (found && !it->second) { textures.erase(it); found = false; }
-    if (found && it->second->stale) {
-        prev = std::move(it->second);
-        prev->stale = false;
-        textures.erase(it), found = false;
-        ++st.tex_reloads;
-    }
-    if (found) {
-        Image* img = it->second.get();
-        img->last_used = rc().submit_no;
-        img->last_frame = st.frames;
-        if (st.unreg_tex.size() < 100000) st.unreg_tex[TextureKeyHash{}(key)] = uint64_t(img->w) * img->h * std::max(1u, img->bpp / 8);
-        if (img->written_at_source || img->checked == rc().submit_no || !img->src_size) {
-            st.t_tex_hit += now_ns() - t_in;
-            return img;
-        }
-        uint64_t v = mem_version(img->src_addr, img->src_size);
-        if (v == img->version) {
-            img->checked = rc().submit_no;
-            st.t_tex_hit += now_ns() - t_in;
-            return img;
-        }
-        if (v == ~0ull) ++st.tex_unwatched;
-        prev = std::move(it->second);
-        textures.erase(it);
-        ++st.tex_reloads;
-    }
-
-    LoadTimer load_timer{this, t_in};
-    if (st.unreg_tex.size() < 100000) st.unreg_tex[TextureKeyHash{}(key)] = uint64_t(ts.width) * ts.height;
-
-    // The tiled source is copied first: the memory can be rewritten while it is detiled.
-    static thread_local std::vector<uint8_t> source;
-    MappingSpans spans;
-    if (cur_bytes > (512ull << 20) || !guest_capture_read_spans(ts.base, cur_bytes, spans)) { ++texture_range_rejects; return nullptr; }
-    source.resize(cur_bytes);
-    if (!guest_copy_current_spans(ts.base, cur_bytes, spans, source.data())) { ++texture_range_rejects; return nullptr; }
-
-    std::unique_ptr<Image> img;
-    bool in_place = false;  // (the same image and views: per-thread view caches stay valid)
-    if (prev && prev->format == f && prev->w == full_w && prev->h == full_h && prev->d == full_d &&
-        prev->layers == layers && prev->levels == full_levels && prev->cube == cube && prev->is3d == is3d) {
-        img = std::move(prev);
-        img->lifetime.retire(); // reused storage no longer proves prior contents
-        img->torn = 0;
-        in_place = true;
-        ++st.tex_inplace;
-    } else {
-        const uint64_t tm = now_ns();
-        img = make_image(f, full_w, full_h, full_d, layers, full_levels, cube, is3d, false, false);
-        st.t_mkimg += now_ns() - tm;
-    }
-    if (!img) {
-        if (prev) bury(std::move(prev));
-        return nullptr;
-    }
-
-    bool ok = false;
-    {
-        uint64_t total = 0;
-        std::vector<uint64_t> sizes(full_levels), level_off(full_levels);
-        for (uint32_t k = 0; k < full_levels; ++k) {
-            const uint32_t mw = std::max(1u, full_w >> k), mh = std::max(1u, full_h >> k);
-            const uint32_t ew = fi.block ? (mw + 3) / 4 : mw, eh = fi.block ? (mh + 3) / 4 : mh;
-            sizes[k] = uint64_t(ew) * eh * (fi.bpp / 8) * std::max(1u, is3d ? std::max(1u, full_d >> k) : layers);
-            level_off[k] = total;
-            total += (sizes[k] + 15) & ~15ull;
-        }
-        Buffer sb;
-        const bool prefer_own = (ring_head - ring_oldest) + total > (ring.size / 2);
-        uint64_t base_off = prefer_own ? UINT64_MAX : ring_alloc(std::max<uint64_t>(total, 16), 256);
-        const bool own = base_off == UINT64_MAX;
-        if (!own) sb = ring, sb.map = ring.map + base_off;
-        else sb = make_buffer(std::max<uint64_t>(total, 16), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true), base_off = 0;
-        if (sb.map) {
-            const uint64_t td = now_ns();
-            const uint32_t missing = full_levels > 1 ? first_missing_mip(ts, fi, sf, is3d, source.data()) : full_levels;
-            if (missing < full_levels) {
-                static thread_local std::vector<uint8_t> scratch;
-                scratch.resize(total);
-                for (uint32_t k = 0; k < missing; ++k) tiling::detile(sf, k, source.data(), scratch.data() + level_off[k]);
-                fill_missing_mips(missing, scratch.data(), level_off, sizes, ts, fi, sf, is3d);
-                std::memcpy(sb.map, scratch.data(), total);
-            } else {
-                for (uint32_t k = 0; k < full_levels; ++k) tiling::detile(sf, k, source.data(), sb.map + level_off[k]);
-            }
-            st.t_detile += now_ns() - td;
-            std::vector<VkBufferImageCopy> regions(full_levels);
-            for (uint32_t k = 0; k < full_levels; ++k) {
-                VkBufferImageCopy& r = regions[k];
-                r.bufferOffset = base_off + level_off[k];
-                r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, k, 0, is3d ? 1u : layers};
-                r.imageExtent = {std::max(1u, full_w >> k), std::max(1u, full_h >> k), is3d ? std::max(1u, full_d >> k) : 1u};
-            }
-            before_upload(img.get());
-            vkCmdCopyBufferToImage(rc().cmd, sb.buf, img->image, VK_IMAGE_LAYOUT_GENERAL, full_levels, regions.data());
-            if (own) subs[rc().cur].staging.push_back(sb);
-            st.bytes_tex += total;
-            ok = true;
-        }
-    }
-    if (ok) {
-        const uint64_t tw = now_ns();
-        img->version = mem_watch(ts.base, sf.total_size);
-        img->content = hash_bytes(source.data(), sf.total_size);
-        st.t_watch += now_ns() - tw;
-        if (img->version != ~0ull) img->src_addr = ts.base, img->src_size = sf.total_size, img->checked = rc().submit_no;
-    }
-
-    if (prev) bury(std::move(prev));
-    if (!ok) {
-        ++texture_upload_failures;
-        bury(std::move(img));
-        textures.erase(key);
-        ++views_gen;
-        return nullptr;
-    }
-    Image* out = img.get();
-    out->last_used = rc().submit_no;
-    out->last_frame = st.frames;
-    ++st.textures;
-    textures[key] = std::move(img);
-    if (!in_place) ++views_gen;
-    return out;
-}
 
 // Mip levels the game never wrote (all zero) while level 0 has data: the console fills them on
 // the GPU (the 256x256 environment cube maps have only level 0 in memory), so sampling a
@@ -2768,20 +2561,6 @@ bool Renderer::read_geometry_range(const Draw::Res& res,uint64_t address,uint64_
 }
 thread_local Renderer::Recorder* Renderer::tr = nullptr;
 
-void Renderer::evict_textures() {
-    // Non-engine textures (CPU-written memory) not drawn for a while (frames, not submissions).
-    const uint64_t horizon = 1800, now = st.frames;
-    if (now < horizon) return;
-    std::vector<TextureKey> drop;
-    for (auto& [k, img] : textures)
-        if (img && img->last_frame + horizon < now) drop.push_back(k);
-    for (const auto& k : drop) {
-        auto it = textures.find(k);
-        bury(std::move(it->second));  // (freed once every recording that may use it has completed)
-        textures.erase(it); ++views_gen;
-    }
-    if (!drop.empty()) st.evicted += drop.size();
-}
 
 // The render target a T# reads is the one whose surface it describes: the image at that address
 // with the T#'s size and format. The game reuses memory for several targets within a frame
@@ -2808,49 +2587,12 @@ Image* Renderer::target_for(const fmt::TSharp& ts) {
     return exact ? exact : depth ? depth : sized ? sized : rt->second;
 }
 
-thread_local Image* tv_texture = nullptr;  // (texture_view: the uploaded texture it returned a view of, if any)
-// The view of a texture that is no engine resource: a depth target's stencil plane, a render
-// target (by the surface the T# describes), or CPU-written memory (upload_texture).
-ViewHandle Renderer::texture_view(const uint32_t* t, gcn::TexDim dim) {
-    tv_texture = nullptr;
-    const auto vt = view_type(dim);
-    if (!t) return {dummy_views[int(dim) * 3], 0, uint8_t(dim), 0, true};
-    const auto ts = fmt::decode_tsharp(t);
-    VkComponentMapping comp{swz(ts.dst_sel & 7), swz(ts.dst_sel >> 3 & 7), swz(ts.dst_sel >> 6 & 7),
-                            swz(ts.dst_sel >> 9 & 7)};
-    // (render targets are named by their fill, at the setter: record_view. What is left is a texture the CPU writes.)
-    ++cpu_texture_samples;
-    const auto it = textures.find(tex_key(t, 0));
-    Image* img = it != textures.end() ? it->second.get() : nullptr;
-    const uint8_t fallback_kind = ts.nfmt == 4 ? 1u : ts.nfmt == 5 ? 2u : 0u;
-    // A CPU-written texture the CPU wrote again since its copy (marked stale: the glyph cache, for one,
-    // writes new glyphs from another thread at any time) or not copied yet: copied now, in the upload
-    // slot that goes before this list. (It used to get the placeholder instead, black with alpha 0,
-    // and keep it: with the text's glyph table that draws every glyph as its cell's box.)
-    if (!img || img->stale) {
-        Image* got = nullptr;
-        {
-            auto slot = to_upload_slot();
-            got = upload_texture(t);
-            flush_uploads();
-        }
-        img = got && !got->stale ? got : nullptr;
-        if (img) ++cpu_texture_late_copies;
-    }
-    if (!img) return {dummy_views[int(dim) * 3 + fallback_kind], 0, uint8_t(dim), fallback_kind, fallback_kind == 0};
-    img->last_used = rc().submit_no;
-    img->last_frame = st.frames;
-    tv_texture = img;
-    // (compared again when the list is submitted: written since -> copied again, ahead of it; Sub::dyn.
-    // Not a texture its writer copies at the write.)
-    if (rc().lr && img->src_size && !img->written_at_source) {
-        Sub::DynUse u;
-        std::memcpy(u.t, t, sizeof u.t);
-        u.hash = img->content;
-        rc().dyn.push_back(u);
-    }
-    const uint32_t first = std::min(std::max(ts.base_level, (ts.min_lod + 255) >> 8), img->levels ? img->levels - 1 : 0);
-    return view(img, vt, comp, first, false);
+// A slot that samples neither an engine texture nor a render target's fill: nothing native names what it reads.
+ViewHandle Renderer::texture_view(gcn::TexDim dim) {
+    ++unnamed_samples;
+    static std::atomic<int> told{0};
+    if (told++ < 8) log("native renderer: BLOCKER: a texture slot names neither an engine texture nor a render target's fill: the placeholder");
+    return {dummy_views[int(dim) * 3], 0, uint8_t(dim), 0, true};
 }
 
 // The view a T# reads a render target through: its stencil, its depth, or its colour with the T#'s
@@ -4764,8 +4506,8 @@ void Renderer::resolve_draw_resources(Draw* const* draws, size_t count, std::uni
         return true;
     };
     // target: resolved to a render target or a depth target's stencil, which only the target tables
-    // (target_views_gen) decide; CPU-written textures also depend on the texture table (views_gen).
-    struct TvEntry { uint64_t key = 0, gen = 0, target_gen = 0; uint32_t rebind_gen = 0; ViewHandle vh{}; Image* tex = nullptr; uint64_t res=0; uint32_t words[8]{}; bool target=false, order=false; };
+    // (target_views_gen) decide.
+    struct TvEntry { uint64_t key = 0, gen = 0, target_gen = 0; ViewHandle vh{}; bool target = false; };
     static thread_local std::unique_ptr<TvEntry[]> tvc_ptr;
     if (!tvc_ptr) tvc_ptr = std::make_unique<TvEntry[]>(4096);
     TvEntry* const tvc = tvc_ptr.get();
@@ -4801,7 +4543,7 @@ void Renderer::resolve_draw_resources(Draw* const* draws, size_t count, std::uni
                     fmask|=dr.tex_filter_mask[s]&bit;
                     continue;
                 }
-                const uint32_t* T = dr.tex[s][slot];  // (a CPU-written texture's T#; unused for a render target)
+                const uint32_t* T = dr.tex[s][slot];  // (a slot naming nothing native: its T#, for the placeholder's dimension)
                 const uint32_t ref = dr.tex_ref[s][slot], rv = dr.tex_rtv[s][slot];
                 const gcn::TexDim dim = ref != nb::kNoFill ? tex_dim(nb::view_type(rv)) : slot_dim(T);
                 const uint64_t tres = dr.tex_res[s][slot];
@@ -4817,8 +4559,8 @@ void Renderer::resolve_draw_resources(Draw* const* draws, size_t count, std::uni
                         continue;
                     }
                 }
-                const uint64_t key = ((ref != nb::kNoFill ? mix(ref, rv) : hash_bytes(T, 32)) ^ tres * 0xC2B2AE3D27D4EB4Full ^
-                                      uint64_t(rt) * 0xD6E8FEB86659FD93ull) ^ (uint64_t(dim) + 1) * 0x9E3779B97F4A7C15ull;
+                const uint64_t key = (mix(ref, rv) ^ tres * 0xC2B2AE3D27D4EB4Full ^ uint64_t(rt) * 0xD6E8FEB86659FD93ull) ^
+                                     (uint64_t(dim) + 1) * 0x9E3779B97F4A7C15ull;
                 TvEntry& e = tvc[key & 4095];
                 ViewHandle vh;
                 const uint64_t dependency = tres ? 0 : tg;
@@ -4833,19 +4575,10 @@ void Renderer::resolve_draw_resources(Draw* const* draws, size_t count, std::uni
                     else {
                         if (!locked(1)) return;
                         vh = record_view(reinterpret_cast<Image*>(rt & ~uintptr_t(2)), rt & 2, rv);
-                        e = {key, gen, dependency, 0, vh, nullptr, tres, {}, true, false};
+                        e = {key, gen, dependency, vh, true};
                     }
-                } else if (e.key == key && (e.target || e.gen == gen) && e.target_gen == dependency &&
-                    e.vh.id &&
-                    e.res==tres&&std::memcmp(e.words,T,32)==0 && !(e.tex && e.tex->stale.load(std::memory_order_relaxed))) {
-                    vh = e.vh;
-                    if (e.tex) touch_image(e.tex, sub_no, __atomic_load_n(&st.frames, __ATOMIC_RELAXED));
                 } else {
-                    if (!locked(1)) return;
-                    vh = texture_view(T, dim);
-                    e = {key, gen, dependency, 0, vh, tv_texture, tres, {}, false, false};
-                    std::memcpy(e.words,T,32);
-                    if (!tv_texture) e.key = ~key;  // (a placeholder is never reused: the next draw tries again)
+                    vh = texture_view(dim);
                 }
                 // Snapshots are pass-local, not part of the persistent cache.
                 // Resolve by the actual target object, including stencil/read aliases.
@@ -5527,14 +5260,6 @@ void Renderer::record_released(const uint32_t* rec) {
 void Renderer::pre_pass(Draw* const* draws, size_t count, std::unique_lock<std::mutex>& lk,
                         const std::function<void()>& relock) {
     const uint64_t tp = now_ns();
-    apply_cpu_writes();
-    if (reload_all) {
-        reload_all = false;
-        for (auto& [k, img] : textures)
-            bury(std::move(img));
-        textures.clear();++views_gen;
-        log("native renderer: dropped every texture (D1_NG_SNAP_RELOAD)");
-    }
     // resources first (copies cannot run inside a render pass): targets, then textures
     // (each distinct target set and T# once per submission: thousands of draws share a few)
     const uint64_t t_tgt0 = now_ns();
@@ -5554,21 +5279,9 @@ void Renderer::pre_pass(Draw* const* draws, size_t count, std::unique_lock<std::
     }
     lk.unlock();
     const uint64_t t_free = now_ns();
-    static thread_local std::vector<const uint32_t*> later;
-    later.clear();
     uint64_t stage_reuse = 0, unused_slots = 0;
     const uint64_t t_views=now_ns();
     st.t_tgt+=t_views-t_tgt0;
-    struct Seen { uint64_t key, sub, res; const uint32_t* words; };
-    static thread_local std::vector<Seen> seen(1u << 13);
-    // Persistent material-view cache across ordered segments. Registered
-    // assets have no target dependencies. Each image owns a lifetime token
-    // invalidated before retirement; unrelated uploads do not flush the cache.
-    // Source epoch and every view word must still match.
-    // A submission can contain several resource-write boundaries. A descriptor
-    // seen before one of them must be checked again in the next segment.
-    static thread_local uint64_t preparation_epoch = 0;
-    const uint64_t epoch = ++preparation_epoch;
     const Draw* prior=nullptr;
     for (size_t di = 0; di < count; ++di) {
         Draw* d = draws[di];
@@ -5611,25 +5324,7 @@ void Renderer::pre_pass(Draw* const* draws, size_t count, std::unique_lock<std::
                         if (v >> 40 & 1) d->tex_filter_mask[s] |= uint16_t(1u << i);
                         continue;
                     }
-                    if (d->tex_ref[s][i] != nb::kNoFill) continue;  // (a render target: by its fill, at the resolve)
-                    const uint32_t* t = d->tex[s][i];
-                    const uint64_t res=d->tex_res[s][i];
-                    const uint64_t k=hash_bytes(t,32)^res;
-                    const size_t home=k&(seen.size()-1);
-                    Seen* vacant=nullptr;
-                    Seen* already=nullptr;
-                    // Probe nearby entries instead of repeatedly evicting an
-                    // unrelated descriptor that happens to hash to this slot.
-                    // Draws own these immutable words for this entire segment.
-                    for(size_t p=0;p<4;++p){
-                        auto& e=seen[(home+p)&(seen.size()-1)];
-                        if(e.sub!=epoch){if(!vacant)vacant=&e;continue;}
-                        if(e.key==k&&e.res==res&&std::memcmp(e.words,t,32)==0){already=&e;break;}
-                    }
-                    if(already)continue;
-                    if(!vacant)vacant=&seen[home];
-                    *vacant={k,epoch,res,t};
-                    later.push_back(t);  // (render targets and CPU-written textures: under the lock, below)
+                    // (a render target: by its fill, at the resolve)
                 }
         }
         prior=d;
@@ -5640,17 +5335,6 @@ void Renderer::pre_pass(Draw* const* draws, size_t count, std::unique_lock<std::
     tr = &up_rec;
     if (up_rec.cur == UINT32_MAX) begin_record();
     if (up_rec.cur != UINT32_MAX) {
-        for (const uint32_t* t : later) {
-            const uint64_t b = fmt::decode_tsharp(t).base;
-            const bool possible_target=target_bases.count(b)!=0;
-            // Preparing a later attachment must not publish it as
-            // the owner of memory sampled by an earlier draw.
-            const bool is_target=possible_target&&(target_by_base.count(b)||stencil_by_base.count(b));
-            if(!is_target||!target_current(b))upload_texture(t);
-        }
-        if (std::getenv("D1_PROBE_STALE"))  // (probe: the CPU writes every such texture again right after its copy)
-            for (const uint32_t* t : later)
-                if (auto it2 = textures.find(tex_key(t, 0)); it2 != textures.end() && it2->second) it2->second->stale = true;
         // An engine buffer the loader has not uploaded yet when the draw was captured: upload it
         // now, from the bytes the engine handed over at bind, ahead of this list.
         for (size_t di = 0; di < count; ++di) {
@@ -6004,7 +5688,6 @@ bool Renderer::recording_add(ListRecording& L, Draw* const* items, size_t count)
             retire_completed();
             begin_record();
         }
-        R.dyn.clear();
         R.q_on = false;
         R.pred_cur = -1;
         L.run = Rec{};
@@ -6233,8 +5916,6 @@ bool Renderer::recording_end(ListRecording& L, uint32_t& handle) {
     ++par_runs;
     merge(L.run);
     subs[R.cur].state = Sub::Recorded;
-    subs[R.cur].dyn = std::move(R.dyn);
-    R.dyn.clear();
     handle = R.cur;
     R.cur = UINT32_MAX, R.cmd = VK_NULL_HANDLE;
     const uint64_t t = now_ns() - t_start;
@@ -6256,31 +5937,6 @@ void Renderer::recording_abort(ListRecording& L) {
 void Renderer::submit_recorded(const std::vector<uint32_t>& handles) {
     const uint64_t t0 = now_ns();
     struct Account { Renderer* g; uint64_t t0; ~Account() { g->lr_sub_ns += now_ns() - t0; } } account{this, t0};
-    // CPU-written textures the lists sample, as they are now (the console's GPU reads them when
-    // it runs the list, after this): rewritten since the list ended -> copied again, in place,
-    // in the upload slot that goes first
-    for (uint32_t h : handles) {
-        if (h >= subs.size()) continue;
-        for (const auto& u : subs[h].dyn) {
-            const auto ts = fmt::decode_tsharp(u.t);
-            auto it = textures.find(tex_key(u.t, 0));
-            if (it == textures.end() || !it->second || !it->second->src_size || guest_region_extent(ts.base) < it->second->src_size) continue;
-            Image* img = it->second.get();
-            if (img->content != u.hash) continue;  // (copied again since: done)
-            if (hash_bytes(reinterpret_cast<const void*>(ts.base), img->src_size) == u.hash) continue;
-            ++dyn_late;
-            Recorder* const prev_tr = tr;
-            tr = &up_rec;
-            up_rec.lr = true;
-            if (up_rec.cur == UINT32_MAX) up_rec.submit_no = submit_seq.load(), begin_record();
-            if (up_rec.cur != UINT32_MAX) {
-                img->stale = true;
-                upload_texture(u.t);
-            }
-            tr = prev_tr;
-        }
-        subs[h].dyn.clear();
-    }
     if (up_rec.cur != UINT32_MAX) {
         Recorder* const prev_tr = tr;
         tr = &up_rec;
@@ -6945,7 +6601,6 @@ void Renderer::end_frame() {
         frame_ends.pop_front();
     }
     retire_completed();
-    if (st.frames % 120 == 0) evict_textures();
     // Use elapsed wall time, not frame count: a 30-frame interval was only 250 ms
     // at 120 FPS. Never serialize concurrently with loader pipeline construction.
     const uint64_t now = now_ns();
@@ -7188,6 +6843,9 @@ void apply_memory_writes(Draw* const* items, size_t count) {
 void engine_texture_bind(void* obj, uint32_t handle, uint64_t address, bool repoint) {
     if (g) g->engine_texture_event(obj, handle, repoint ? Renderer::TexEvent::repoint : Renderer::TexEvent::bind, address, 0);
 }
+void engine_texture_write(const void* obj, const uint8_t* src, uint32_t stride, uint32_t row_bytes, uint32_t rows) {
+    if (g) g->engine_texture_write(obj, src, stride, row_bytes, rows);
+}
 void engine_texture_made(void* obj, uint32_t handle) {
     if (g) g->engine_texture_event(obj, handle, Renderer::TexEvent::made, 0, 0);
 }
@@ -7266,11 +6924,6 @@ void texture_written(const uint32_t* tsharp) {
     if (g && tsharp) g->texture_written(tsharp);
 }
 uint64_t texture_source_writes() { return g ? g->source_writes.exchange(0) : 0; }
-void cpu_wrote(uint64_t addr, uint64_t size) {
-    if (!g || addr < 0x10000) return;
-    std::lock_guard lk(g->dyn_m);
-    g->dyn_q.push_back({addr, size});
-}
 void after_gpu(std::function<void()> fn) {
     if (!g) return fn();
     uint64_t serial;
@@ -7396,7 +7049,6 @@ void request_passlog(uint32_t frames) {
     g->passlog_frame = g->st.frames + 1;
     g->passlog_count = frames;
     if (std::getenv("D1_NG_SNAP_DEBUG")) g->debug = true, g->debug_from = g->passlog_frame, g->debug_lines = 0;
-    if (std::getenv("D1_NG_SNAP_RELOAD")) g->reload_all = true;  // (testing) copy every texture again
 }
 void precompile_shader(const uint8_t* obj, bool vs) {
     if (g) g->precompile_shader(obj, vs);
@@ -7574,18 +7226,14 @@ void print_stats() {
     s.res_verify_ok = s.res_verify_missed = 0;
     s.res_hits = s.res_moves = s.res_changed = s.geo_res_hits = s.geo_res_moves = s.geo_res_changed = 0;
     if (const double f = double(s.frames - s.t_frames); f > 0) {
-        uint64_t texels = 0, big = 0;
-        for (auto& [k, v] : s.unreg_tex) texels += v, big += v > 65536;
-        log("native renderer: memory that is no engine resource: %zu dynamic textures (%.1f KiB, %llu over 64K)",
-            s.unreg_tex.size(), double(texels) / 1024.0, (unsigned long long)big);
         log("native renderer: geometry outside the engine's buffers (BLOCKER, draws skipped): %llu draws | index ranges outside their buffer %.0f per frame",
             (unsigned long long)s.geo_unowned, double(s.why_ib_range) / f);
         s.why_ib_range = 0;
             log("native renderer: dynamic memory (no write tracking): %llu CPU writes announced, %llu copies made stale (%llu render targets), %zu ranges tracked%s",
                 (unsigned long long)g->dyn_events, (unsigned long long)g->dyn_bumps, (unsigned long long)g->dyn_target_bumps, g->dyn_mem.size(),
                 (" | contents compared: " + std::to_string(g->dyn_verify_hits) + " unchanged, " + std::to_string(g->dyn_verify_missed) +
-                 " changed without an event, " + std::to_string(g->dyn_late) + " changed after the list ended").c_str());
-        g->dyn_events = g->dyn_bumps = g->dyn_verify_hits = g->dyn_verify_missed = g->dyn_target_bumps = g->dyn_late = 0;
+                 " changed without an event").c_str());
+        g->dyn_events = g->dyn_bumps = g->dyn_verify_hits = g->dyn_verify_missed = g->dyn_target_bumps = 0;
         log("native renderer: local reads: %llu runs (%llu draws) read the colour attachment they write at their own pixel, in place | "
             "not: %llu shader not compiled, %llu not provably at the own pixel, %llu constants not 1/size, %llu view not the image, "
             "%llu swizzled, %llu not colour attachment 0-3, %llu read by a vertex shader or as stencil, %llu no read found",
@@ -7599,11 +7247,10 @@ void print_stats() {
             "write the stencil (read in place) | %llu target "
             "snapshots copied (%llu of an aspect the run also writes, %llu of a depth aspect while the run writes the other, %llu "
             "other), "
-            "%llu reused | texture copies made stale by copy commands %llu, by CPU writes %llu",
+            "%llu reused",
             (unsigned long long)g->sampled_in_place, (unsigned long long)g->sampled_depth_in_place,
             (unsigned long long)g->snap_copies, (unsigned long long)g->snap_written,
-            (unsigned long long)g->snap_ro_depth, (unsigned long long)g->snap_ro_color, (unsigned long long)g->snap_reused,
-            (unsigned long long)g->dma_stale, (unsigned long long)g->cpu_stale);
+            (unsigned long long)g->snap_ro_depth, (unsigned long long)g->snap_ro_color, (unsigned long long)g->snap_reused);
         g->snap_written = g->snap_ro_depth = g->snap_ro_color = g->sampled_in_place = g->sampled_depth_in_place = 0;
         log("native renderer: engine sync points %llu: %llu ordered by their pass's end, %llu with no GPU work since the "
             "last barrier (no barrier recorded)",
@@ -7680,10 +7327,10 @@ void print_stats() {
             g->pass_lists.clear(), g->pass_draws = 0;
         }
         log("native renderer: render-target records: %llu filled (%llu new images), %llu released; target bindings: %llu by record, %llu display buffers, %llu with no owner (blocker); "
-            "sampled targets: %llu resolutions of a T# a record's fill made, %llu records not filled yet; CPU-written texture views %llu (%llu copied at the draw: written since); T#-only records %llu",
+            "sampled targets: %llu resolutions of a fill, %llu records not filled yet; slots naming nothing native %llu (blocker); T#-only records %llu",
             (unsigned long long)g->rec_fills, (unsigned long long)g->rec_made, (unsigned long long)g->rec_releases,
             (unsigned long long)g->binds_by_record, (unsigned long long)g->binds_display, (unsigned long long)g->binds_unrecorded, (unsigned long long)g->rec_samples.exchange(0),
-            (unsigned long long)g->rec_unready.exchange(0), (unsigned long long)g->cpu_texture_samples.exchange(0), (unsigned long long)g->cpu_texture_late_copies.exchange(0),
+            (unsigned long long)g->rec_unready.exchange(0), (unsigned long long)g->unnamed_samples.exchange(0),
             (unsigned long long)std::exchange(g->rec_tsharp_only, 0));
         g->rec_fills = g->rec_made = g->rec_releases = g->binds_by_record = g->binds_display = g->binds_unrecorded = 0;
         log("native renderer: render-target placement: %llu in the engine's region, %llu outside; Vulkan needs more than the engine's bytes for %llu (at most %.2fx)",
@@ -7715,11 +7362,10 @@ void print_stats() {
                 (unsigned long long)g->bindless.view_exhausted,(unsigned long long)g->images.view_create_failed,
                 (unsigned long long)g->bindless.sampler_exhausted,(unsigned long long)g->samplers.create_failed);
         }
-        g->snap_copies = g->snap_reused = g->dma_stale = g->cpu_stale = 0;
+        g->snap_copies = g->snap_reused = 0;
         log("native renderer: constant buffers read in place from the game's memory: %llu 256-byte aligned, %llu 64-byte, %llu 16-byte, %llu less",
             (unsigned long long)g->cb_align_n[0].exchange(0), (unsigned long long)g->cb_align_n[1].exchange(0),
             (unsigned long long)g->cb_align_n[2].exchange(0), (unsigned long long)g->cb_align_n[3].exchange(0));
-        s.unreg_tex.clear();
     }
     if (g->load_on) {
         size_t q;
