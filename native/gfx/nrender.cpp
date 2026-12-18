@@ -232,8 +232,6 @@ struct Image : nb::Image {
     std::atomic<uint64_t> last_used{0};  // (latest submission that used it; recording threads raise it: touch_image)
     uint32_t bind_slice = 0;  // layered target: the slice the current pass renders
     uint32_t torn = 0;
-    uint32_t tile_mode = 0, pitch = 0, bpp = 0;
-    uint64_t tv_version = ~0ull, tv_size = 0, tv_frame = 0;
     std::atomic<uint64_t> last_frame{0};  // st.frames when last used (frame-based eviction horizon)
 };
 
@@ -802,10 +800,6 @@ struct Renderer {
     // Dynamic memory without write tracking: the CPU writes the engine announces (dynamic
     // texture unlocks, copy-queue writes) bump a generation per tracked range (dynamic textures,
     // small render targets the CPU may rewrite); a copy is current while its generation is.
-    std::map<uint64_t, std::pair<uint64_t, uint64_t>> dyn_mem;     // base -> (size, generation)   [under m]
-    std::unordered_set<uint64_t> dyn_targets;                       // (bases of render targets among them)
-    uint64_t dyn_target_bumps = 0;
-    uint64_t dyn_events = 0, dyn_bumps = 0, dyn_verify_hits = 0, dyn_verify_missed = 0;
     // The list's copy commands (DMA_DATA), done before its textures are prepared (the engine
     // copies first, e.g. streamed mips or new glyphs, then draws with the result).
     void run_copies(Draw* const* items, size_t count, bool include_writes = false) {
@@ -846,33 +840,12 @@ struct Renderer {
         // Preserve actual copy order above. Only the subsequent notification
         // ranges are merged; visit the native image table once per list.
         ranges = native_ranges::merged_writes(ranges);
-        // Update watched generations directly: do not enqueue the same DMA
-        // writes for a second full texture-cache invalidation in pre_pass.
-        {
-            dyn_events += ranges.size();
-            for(auto& [base,entry]:dyn_mem){
-                if(!native_ranges::overlaps(ranges,base,std::max<uint64_t>(entry.first,1)))continue;
-                ++entry.second;
-                ++dyn_bumps;
-                if(dyn_targets.count(base))++dyn_target_bumps;
-            }
-        }
     }
     uint64_t texture_range_rejects=0, split_partial_kept=0, split_descriptor_rejects=0, texture_upload_failures=0;
     uint64_t resident_descriptor_hits=0,split_layout_guesses=0,expired_texture_epochs=0;
     uint64_t texture_cohort_splits=0,texture_draw_epoch_conflicts=0,unused_texture_slots=0;
     uint64_t top_only_uploads=0,texture_view_mismatches=0,contiguous_high_uploads=0;
     std::atomic<uint64_t> expired_gpu_results{0};  // query results whose guest mapping expired before they landed
-    // the generation of a range of memory that is no engine resource (bumped by the writes the engine announces)
-    uint64_t mem_watch(uint64_t base, uint64_t size) {
-        auto& e = dyn_mem[base];
-        e.first = std::max(e.first, size);
-        return e.second + 1;
-    }
-    uint64_t mem_version(uint64_t base, uint64_t size) {
-        auto it = dyn_mem.find(base);
-        return it == dyn_mem.end() ? ~0ull : it->second.second + 1;
-    }
     std::atomic<uint64_t> lr_lists{0}, lr_ns{0}, lr_wait_ns{0}, lr_sub_ns{0}, lr_runs{0}, lr_resolve_locked{0}, lr_lock_why[3]{};  // (statistics)
     // The engine's render-target records (engine/gfx/render_target_records.h): each record's image is
     // made at the engine's own fill (record_filled, under the lock); which fill made which image is the
@@ -991,7 +964,6 @@ struct Renderer {
     Image* color_target(const uint32_t* c, uint32_t ref, bool bind = true);  // ref: the record fill it is (~0u: a display buffer)
     VkImageView attachment_view(Image* img);
     Image* depth_target(const uint32_t* d, uint32_t ref, bool bind = true);  // ref: the record fill (~0u: by the block's mark)
-    std::unordered_set<uint64_t> target_bases;  // every address ever rendered to
     // stencil clears that keep some bits (the engine clears stencil with a draw that honours the
     // write mask; vkCmdClearAttachments cannot)
     VkShaderModule fullscreen_vs = VK_NULL_HANDLE;
@@ -1164,7 +1136,6 @@ struct Renderer {
     std::atomic<uint64_t> target_flushes{0}, flush_no_image{0}, flush_clean{0}, flush_at_pass_end{0}, flush_now{0},
         flush_split_pass{0}, unflushed_samples{0};  // (statistics: the engine's sync points recorded as barriers)
     std::atomic<uint64_t> pass_ends{0}, attach_orders{0};  // (statistics: passes ended, attachments ordered after one)
-    bool target_current(uint64_t base);
     uint32_t first_missing_mip(const fmt::TSharp& ts, const fmt::FormatInfo& fi, const tiling::Surface& sf, bool is3d, const uint8_t* source=nullptr);
     void fill_missing_mips(uint32_t first, uint8_t* staging, const std::vector<uint64_t>& off, const std::vector<uint64_t>& sizes,
                            const fmt::TSharp& ts, const fmt::FormatInfo& fi, const tiling::Surface& sf, bool is3d);
@@ -2056,7 +2027,6 @@ Image* Renderer::color_target(const uint32_t* c, uint32_t ref, bool bind) {
         }
     }
     if (!img) return nullptr;
-    target_bases.insert(base);
     if(bind){
         if(img->swap!=swap){img->swap=swap;++target_views_gen;}
         if(!img->bound){
@@ -2066,21 +2036,6 @@ Image* Renderer::color_target(const uint32_t* c, uint32_t ref, bool bind) {
         img->last_used=rc().submit_no;
     }
     if (bind) img->bind_slice = std::min(slice, img->d - 1);  // (the slice this binding renders)
-    img->tile_mode = c[5] & 0x1F, img->pitch = ((c[1] & 0x7FF) + 1) * 8;
-    img->bpp = fmt::data_format(fmt::color_to_data_format(format)).bpp;
-    const bool layered = img->d > 1;
-    // rendered to (once a frame): remember the memory's version (see target_current)
-    if (bind && !layered && img->tv_frame != st.frames + 1 && uint64_t(w) * h <= 512 * 512 && img->bpp) {
-        img->tv_frame = st.frames + 1;
-        if (!img->tv_size) {
-            tiling::Surface sf;
-            sf.tile_mode = img->tile_mode, sf.bpp = img->bpp, sf.width = w, sf.height = h, sf.pitch = img->pitch;
-            tiling::layout(sf);
-            img->tv_size = sf.total_size;
-        }
-        img->tv_version = guest_region_extent(base) >= img->tv_size ? mem_watch(base, img->tv_size) : ~0ull;
-        dyn_targets.insert(base);
-    }
     return img;
 }
 Image** Renderer::display_target(uint64_t base) {
@@ -2219,14 +2174,12 @@ Image* Renderer::bind_depth(const uint32_t* d, Image* img, bool bind) {
     const uint64_t base = uint64_t(d[4]) << 8;
     const uint32_t w = d[12] & 0xFFFF, h = d[12] >> 16, sfmt = d[1] & 1;
     const uint64_t read_base = uint64_t(d[2]) << 8;  // Z_READ_BASE
-    target_bases.insert(base), target_bases.insert(read_base);
     if(bind&&!img->bound)img->bound=true,++target_views_gen;
     if(bind)set_base(target_by_base,base,img);
     if(bind&&read_base)set_base(target_by_base,read_base,img);
     if (sfmt)  // the stencil plane lives at its own address; shaders read it as an 8-bit texture
         for (const uint64_t sb : {uint64_t(d[3]) << 8, uint64_t(d[5]) << 8})
             if (sb && sb != base) {
-                target_bases.insert(sb);
                 if(bind)set_base(stencil_by_base,sb,img);
                 static std::unordered_set<uint64_t> told;
                 if (told.size() < 32 && told.insert(sb).second)
@@ -5182,7 +5135,7 @@ void Renderer::record_filled(const uint32_t* rec, bool target_fill) {
     ++rec_fills;
     const uint64_t before = st.targets;
     Image* img = up_rec.cur == UINT32_MAX ? nullptr : record_image(rec, depth);
-    if (img && depth) bind_depth(rt, img, false);  // (its addresses: target_bases, the stencil plane's)
+    if (img && depth) bind_depth(rt, img, false);  // (its addresses: the stencil plane's)
     tr = prev;
     if (st.targets != before) ++rec_made;
     if (!img) return;
@@ -5976,24 +5929,6 @@ void Renderer::discard_recorded(uint32_t h) {
     reap();
 }
 
-// False when the CPU has written a small render target's memory since the GPU rendered it:
-// the game reuses the memory for data it writes itself (the 32x32 light tables at
-// 0x579214000.. are rendered to some frames and written by the CPU in others), so the T# must
-// read the memory again. The address stops counting as a render target until it is rendered.
-bool Renderer::target_current(uint64_t base) {
-    auto it = target_by_base.find(base);
-    if (it == target_by_base.end()) return true;
-    Image* img = it->second;
-    if (img->depth || img->tv_version == ~0ull || mem_version(base, img->tv_size) == img->tv_version)
-        return true;
-    target_by_base.erase(it);
-    ++target_views_gen;
-    (++targets_gen, ++gen_why[4]);
-    target_bases.erase(base);
-    img->tv_version = ~0ull, img->tv_frame = 0;
-    ++st.target_writes;
-    return false;
-}
 
 // ---------------------------------------------------------------------------- occlusion
 // The game counts samples that pass the depth test with ZPASS_DONE dumps (8 DB counters,
@@ -7229,11 +7164,6 @@ void print_stats() {
         log("native renderer: geometry outside the engine's buffers (BLOCKER, draws skipped): %llu draws | index ranges outside their buffer %.0f per frame",
             (unsigned long long)s.geo_unowned, double(s.why_ib_range) / f);
         s.why_ib_range = 0;
-            log("native renderer: dynamic memory (no write tracking): %llu CPU writes announced, %llu copies made stale (%llu render targets), %zu ranges tracked%s",
-                (unsigned long long)g->dyn_events, (unsigned long long)g->dyn_bumps, (unsigned long long)g->dyn_target_bumps, g->dyn_mem.size(),
-                (" | contents compared: " + std::to_string(g->dyn_verify_hits) + " unchanged, " + std::to_string(g->dyn_verify_missed) +
-                 " changed without an event").c_str());
-        g->dyn_events = g->dyn_bumps = g->dyn_verify_hits = g->dyn_verify_missed = g->dyn_target_bumps = 0;
         log("native renderer: local reads: %llu runs (%llu draws) read the colour attachment they write at their own pixel, in place | "
             "not: %llu shader not compiled, %llu not provably at the own pixel, %llu constants not 1/size, %llu view not the image, "
             "%llu swizzled, %llu not colour attachment 0-3, %llu read by a vertex shader or as stencil, %llu no read found",
