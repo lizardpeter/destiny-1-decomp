@@ -176,6 +176,14 @@ Order from here (decided 2026-12-16, after steps 1's textures, buffers and shade
    against the object's at the draw, 16.8 million slots, no difference. Still translates: render targets
    are sampled through their T# (record mark, swizzle and format decoded at the draw); CPU-written textures
    outside Earth patrol (the glyph caches, menu textures) go by T# words and their address.
+   Render targets sampled (P0057): each fill converts its T# once into how it reads the image (channel
+   selection, base level, dimension type, number format: `nb::view`, at 0081a330's fill and a T#-only
+   record's); the texture setters name the fill a slot's T# carries (`ContextState::tex_ref`, word 7's
+   mark); draws carry the fill and that view, and their image is looked up by fill. The draw path no
+   longer copies, hashes, compares or decodes a render target's T#. Checked: the slot's T# against its
+   fill's view at the draw, and the setter's fill against the T#'s at the draw, 2.1 million samples each
+   in Earth patrol, no difference. Still translates: the fill is named by the mark the backend writes
+   into the record's T# (word 7), which the engine copies by value.
 4. The draw record goes: the context's state is what a draw records from, at the call, on the context's
    command buffer; then the capture side of nrender.cpp is deleted.
 

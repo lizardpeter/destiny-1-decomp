@@ -14,6 +14,7 @@ struct ContextState {
     uint64_t engine_context = 0;                 // the engine context recording now (the device's; 0: none)
     uint64_t tex[7][16] = {}, smp[7][16] = {};  // per stage and slot: the texture object or T#, the S#
     uint32_t tex_id[7][16] = {};                 // per stage and slot: the engine texture's native id (0: none)
+    uint32_t tex_ref[7][16] = {};                // per stage and slot: the render-target fill a record's T# names (fill << 8 | id; ~0: none)
     uint32_t smp_pair[7][16] = {};               // per stage and slot: the native samplers (lin | near << 16; 0: none)
     int32_t vp[4] = {};
     float vz[2] = {0.0f, 1.0f};
@@ -22,7 +23,10 @@ struct ContextState {
     uint32_t index_handle = 0xFFFFFFFFu;
     uint64_t index_object = 0;
     uint32_t color_block[5][11] = {}, depth_block[13] = {};
-    ContextState() { for (auto& h : stream_handle) h = 0xFFFFFFFFu; }
+    ContextState() {
+        for (auto& h : stream_handle) h = 0xFFFFFFFFu;
+        for (auto& r : tex_ref) for (auto& x : r) x = ~0u;
+    }
 };
 
 // The state of the engine device at this address (made on first use; never freed: five devices).

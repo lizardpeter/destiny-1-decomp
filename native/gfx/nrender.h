@@ -90,9 +90,11 @@ struct Draw {
     // The engine texture a slot samples (nb::ContextState::tex_id): its native texture's id, 0 for anything
     // else. Such a slot's T# words are not captured; its view is the texture's current one.
     uint32_t tex_native[kStages][16] = {};
-    // The render target a slot samples, taken at the draw call (record_target): the image the engine
-    // made the T# for (at its record's fill; the engine passes T#s on by value), bit 1 set when it
-    // reads the depth target's stencil; 0 when no record's fill made this T#.
+    // The render target a slot samples: the fill its setter named (nb::ContextState::tex_ref; kNoFill:
+    // none), how that fill's T# reads it (nb::view), and the image the fill made, taken at the draw
+    // call (bit 1 set when it reads the depth target's stencil; 0: none, or not made yet). Such a slot's
+    // T# words are not captured.
+    uint32_t tex_ref[kStages][16], tex_rtv[kStages][16] = {};
     uintptr_t tex_target[kStages][16] = {};
     struct Res { uint64_t id = 0, base = 0, size = 0, object = 0; } vres[16], ires;
     // Native geometry references are produced by the ordered preparation
@@ -256,9 +258,6 @@ uint64_t texture_source_writes();  // (statistics, since the last call)
 // The engine filled a render-target record (its render target or its T#) / is releasing it:
 // the renderer owns the record's image from the fill (made before any draw uses it).
 void target_record_filled(const uint32_t* record, uint32_t format);
-// The target a T# reads (see Draw::tex_target): the image its record's fill made it for; lock-free.
-// The image a render-target record's T# (or a copy of it) reads: the T# carries the record's id.
-uintptr_t record_target(const uint32_t* tsharp);
 // The native samplers an engine sampler descriptor is (backend/samplers.h): lin | near << 16; 0: none.
 uint32_t engine_sampler(uint32_t* ssharp);
 

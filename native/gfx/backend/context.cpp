@@ -1,5 +1,6 @@
 // The native backend's per-device draw state (context.h), and the setters' pushes (device_lists.h).
 #include "context.h"
+#include "render_targets.h"
 #include "../../src/device_lists.h"
 #include "../nrender.h"
 
@@ -21,6 +22,13 @@ uint32_t engine_texture_id(const void* obj) {
     uint32_t w[2];
     std::memcpy(w, obj, 8);
     return (w[1] & 0xFF) == 0xD1 ? w[0] : 0;
+}
+// The render-target fill a record's T# (or a copy of it) names: word 7, 0xD2 << 24 | fill << 8 | id
+// (render_targets.h); kNoFill for any other T#.
+uint32_t record_ref(const void* tsharp) {
+    uint32_t w7;
+    std::memcpy(&w7, static_cast<const uint8_t*>(tsharp) + 28, 4);
+    return (w7 >> 24) == 0xD2 && (w7 & 0xFF) < kRecords ? w7 & 0xFFFFF : kNoFill;
 }
 }  // namespace
 ContextState& context(uint64_t device) {
@@ -53,6 +61,7 @@ void native_ctx_texture(uint64_t device, uint32_t stage, uint32_t slot, const vo
     auto& c = context(device);
     c.tex[stage][slot] = uint64_t(texture);
     c.tex_id[stage][slot] = uint64_t(texture) >= 0x10000 ? nb::engine_texture_id(texture) : 0;
+    c.tex_ref[stage][slot] = c.tex_id[stage][slot] || uint64_t(texture) < 0x10000 ? nb::kNoFill : nb::record_ref(texture);
 }
 void native_ctx_sampler(uint64_t device, uint32_t stage, uint32_t slot, const void* sampler) {
     if (stage >= 7 || slot >= 16) return;
@@ -63,7 +72,7 @@ void native_ctx_sampler(uint64_t device, uint32_t stage, uint32_t slot, const vo
 void native_ctx_textures_clear(uint64_t device) {
     auto& ds = context(device);
     std::memset(ds.tex, 0, sizeof ds.tex), std::memset(ds.smp, 0, sizeof ds.smp), std::memset(ds.smp_pair, 0, sizeof ds.smp_pair);
-    std::memset(ds.tex_id, 0, sizeof ds.tex_id);
+    std::memset(ds.tex_id, 0, sizeof ds.tex_id), std::memset(ds.tex_ref, 0xFF, sizeof ds.tex_ref);
 }
 void native_ctx_viewport(uint64_t device, const uint32_t* xywh, float zmin, float zmax) {
     auto& ds = context(device);
@@ -83,7 +92,8 @@ void native_ctx_resources(uint64_t device, const void* textures, const void* sam
     std::memcpy(ds.tex, textures, sizeof ds.tex), std::memcpy(ds.smp, samplers, sizeof ds.smp);
     for (int st = 0; st < 7; ++st)
         for (int i = 0; i < 16; ++i)
-            ds.tex_id[st][i] = ds.tex[st][i] >= 0x10000 ? nb::engine_texture_id(reinterpret_cast<const void*>(ds.tex[st][i])) : 0;
+            ds.tex_id[st][i] = ds.tex[st][i] >= 0x10000 ? nb::engine_texture_id(reinterpret_cast<const void*>(ds.tex[st][i])) : 0,
+            ds.tex_ref[st][i] = ds.tex_id[st][i] || ds.tex[st][i] < 0x10000 ? nb::kNoFill : nb::record_ref(reinterpret_cast<const void*>(ds.tex[st][i]));
     for (int st = 0; st < 7; ++st)
         for (int i = 0; i < 16; ++i)
             ds.smp_pair[st][i] = ds.smp[st][i] >= 0x10000 ? ng::engine_sampler(reinterpret_cast<uint32_t*>(ds.smp[st][i])) : 0;

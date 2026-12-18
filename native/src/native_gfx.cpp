@@ -375,16 +375,19 @@ ng::Draw* capture(uint64_t dev,uint32_t engine_prim,uint64_t caller=0,bool captu
     for (int s = 0; s < 2; ++s) {
         const uint32_t gnm = s ? 1 : 2;
         for (int i = 0; i < 16; ++i) {
-            d->tex_native[s][i] = 0;
+            d->tex_native[s][i] = 0, d->tex_ref[s][i] = nb::kNoFill, d->tex_target[s][i] = 0;
             if (const uint64_t t = cx.tex[gnm][i]; t >= 0x10000) {
                 d->tex_mask[s] |= uint16_t(1u << i);
+                d->tex_res[s][i] = 0;
                 if (const uint32_t id = cx.tex_id[gnm][i]) {
                     // (an engine texture: the id its object carries)
-                    d->tex_native[s][i] = id, d->tex_res[s][i] = uint64_t(id) | 1ull << 63, d->tex_target[s][i] = 0;
+                    d->tex_native[s][i] = id, d->tex_res[s][i] = uint64_t(id) | 1ull << 63;
+                } else if (const uint32_t ref = cx.tex_ref[gnm][i]; ref != nb::kNoFill) {
+                    // (a render target: the fill its T# names, the view that fill reads with, its image)
+                    d->tex_ref[s][i] = ref, d->tex_rtv[s][i] = nb::view(ref & 0xFF, ref >> 8);
+                    d->tex_target[s][i] = nb::image_of(ref);
                 } else {
                     std::memcpy(d->tex[s][i], reinterpret_cast<const void*>(t), 32);
-                    d->tex_res[s][i] = 0;
-                    d->tex_target[s][i] = ng::record_target(d->tex[s][i]);
                 }
             }
             if (const uint32_t pair = cx.smp_pair[gnm][i]) {
@@ -510,12 +513,25 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
                 const uint64_t t = cx.tex[gnm][i];
                 bool slot_changed = false;
                 const uint32_t id = cx.tex_id[gnm][i];
+                const uint32_t ref = id ? nb::kNoFill : cx.tex_ref[gnm][i];
+                if (d->tex_ref[s][i] != ref) d->tex_ref[s][i] = ref, slot_changed = true;
                 if (id) {
                     // an engine texture: the id its object carries; its view is the texture's current one
                     if (fresh || L.tex_src[s][i] != t || d->tex_native[s][i] != id || !(d->tex_mask[s] & bit)) {
                         slot_changed = true;
                         d->tex_mask[s] |= bit, d->tex_native[s][i] = id;
                         d->tex_res[s][i] = uint64_t(id) | 1ull << 63;
+                        L.tex_src[s][i] = t;
+                        if (!(L.dirty & ng::kMaterialTextures)) ++g_live_slots;
+                        L.dirty |= ng::kMaterialTextures;
+                    }
+                } else if (ref != nb::kNoFill) {
+                    // a render target: the fill its T# names (the setter's), read as that fill's T# reads it
+                    if (d->tex_native[s][i]) d->tex_native[s][i] = 0, slot_changed = true;
+                    if (slot_changed || fresh || L.tex_src[s][i] != t || !(d->tex_mask[s] & bit)) {
+                        slot_changed = true;
+                        d->tex_rtv[s][i] = nb::view(ref & 0xFF, ref >> 8);
+                        d->tex_mask[s] |= bit, d->tex_res[s][i] = 0;
                         L.tex_src[s][i] = t;
                         if (!(L.dirty & ng::kMaterialTextures)) ++g_live_slots;
                         L.dirty |= ng::kMaterialTextures;
@@ -546,7 +562,7 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
                 d->cb[s][i] = cs ? cs->cb[s][i] : ds->cb[s][i];
                 // (a render target: the image its descriptor was made for, looked up at this call)
                 if (slot_changed || targets_moved || fresh)
-                    d->tex_target[s][i] = (d->tex_mask[s] & bit) && !d->tex_native[s][i] ? ng::record_target(d->tex[s][i]) : 0;
+                    d->tex_target[s][i] = (d->tex_mask[s] & bit) && ref != nb::kNoFill ? nb::image_of(ref) : 0;
             }
         }
     }
@@ -620,7 +636,7 @@ ng::Draw* alloc_draw() {
     d->samples_target = false;
     std::memset(d->tex_res, 0, sizeof d->tex_res);
     std::memset(d->tex_native, 0, sizeof d->tex_native);
-    std::memset(d->tex_target, 0, sizeof d->tex_target);
+    std::memset(d->tex_target, 0, sizeof d->tex_target), std::memset(d->tex_ref, 0xFF, sizeof d->tex_ref);
     std::memset(d->tex_view, 0, sizeof d->tex_view);
     std::memset(d->tex_dk, 0, sizeof d->tex_dk);
     std::memset(d->smp_lin, 0, sizeof d->smp_lin);

@@ -26,6 +26,15 @@ uint32_t begin_fill(uint32_t id);
 uint32_t current_fill(uint32_t id);  // (fill number)
 void set_image(uint32_t id, uint32_t fill, uintptr_t image);
 uintptr_t image(uint32_t id, uint32_t fill);
+// How a fill's T# reads its image, converted once at the fill (render_target_view_of): the channel
+// selection (bits 0-11), base level (12-15), dimension type (16-19) and number format (20-23).
+uint32_t view_of_tsharp(const uint32_t* tsharp);
+void set_view(uint32_t id, uint32_t fill, uint32_t view);
+uint32_t view(uint32_t id, uint32_t fill);
+inline uint32_t view_select(uint32_t v) { return v & 0xFFF; }
+inline uint32_t view_base_level(uint32_t v) { return v >> 12 & 0xF; }
+inline uint32_t view_type(uint32_t v) { return v >> 16 & 0xF; }
+inline uint32_t view_nfmt(uint32_t v) { return v >> 20 & 0xF; }
 
 // Fill references: the current one of record id (kNoFill for id 0 or out of range), the one a
 // record's colour block (by its place in the table) names now, a value from an engine field (a

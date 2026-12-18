@@ -12,6 +12,7 @@ std::atomic<uint32_t> g_format[kRecords];
 std::atomic<uint32_t> g_device_colour[kDevices][4], g_device_depth[kDevices];
 std::atomic<uint64_t> g_generation{0};
 const std::unique_ptr<std::atomic<uintptr_t>[]> g_image = std::make_unique<std::atomic<uintptr_t>[]>(uint64_t(kRecords) * kFills);
+const std::unique_ptr<std::atomic<uint32_t>[]> g_view = std::make_unique<std::atomic<uint32_t>[]>(uint64_t(kRecords) * kFills);
 }  // namespace
 
 void place_records(uint64_t record0) { g_record0.store(record0, std::memory_order_release); }
@@ -33,6 +34,16 @@ void set_image(uint32_t id, uint32_t fill, uintptr_t image) {
     if (id >= kRecords) return;
     g_image[uint64_t(id) * kFills + (fill & (kFills - 1))].store(image, std::memory_order_release);
     g_generation.fetch_add(1, std::memory_order_release);
+}
+uint32_t view_of_tsharp(const uint32_t* t) {
+    // (word 3: dst_sel 0-11, base level 12-15, type 28-31; word 1: number format 26-29)
+    return (t[3] & 0xFFFF) | (t[3] >> 28 & 0xF) << 16 | (t[1] >> 26 & 0xF) << 20;
+}
+void set_view(uint32_t id, uint32_t fill, uint32_t v) {
+    if (id < kRecords) g_view[uint64_t(id) * kFills + (fill & (kFills - 1))].store(v, std::memory_order_release);
+}
+uint32_t view(uint32_t id, uint32_t fill) {
+    return id < kRecords ? g_view[uint64_t(id) * kFills + (fill & (kFills - 1))].load(std::memory_order_acquire) : 0;
 }
 uint64_t generation() { return g_generation.load(std::memory_order_acquire); }
 
