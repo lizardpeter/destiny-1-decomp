@@ -77,7 +77,8 @@ struct Draw {
     // T# words are not captured.
     uint32_t tex_ref[kStages][16], tex_rtv[kStages][16] = {};
     uintptr_t tex_target[kStages][16] = {};
-    struct Res { uint64_t id = 0, base = 0, size = 0, object = 0; } vres[16], ires;
+    // (dynamic: an engine-written buffer, by the id its object holds; its memory is the native buffer itself)
+    struct Res { uint64_t id = 0, base = 0, size = 0, object = 0; uint32_t dynamic = 0; } vres[16], ires;
     // Native geometry references are produced by the ordered preparation
     // segment, not derived from guest memory during command recording.
     // Slot 16 is the index allocation; invalid slots need not be cleared.
@@ -127,7 +128,6 @@ struct Options {
     const char* present_mode = "Immediate";  // "Fifo", "Mailbox" or "Immediate"
     uint32_t frames_in_flight = 2;           // frames the CPU may record ahead of the GPU
     const char* pipeline_cache = nullptr;    // file for the Vulkan pipeline cache (kept between runs)
-    uint64_t (*res_current)(uint64_t obj) = nullptr;
     // Optional original-layout differential diagnostics; never supplies production layout.
     void (*compare_layout)(const uint32_t* descriptor,const tiling::Surface& native_layout) = nullptr;
 };
@@ -222,7 +222,8 @@ void engine_shader_built(void* obj, bool vs, const void* code, uint32_t code_byt
 // Memory for an engine-written vertex buffer (vertex_buffer_lock's kind), mapped for good and read by the GPU in
 // place: new at the buffer's creation and at each lock, the previous allocation retiring once the GPU is done.
 // nullptr when none is left (a logged blocker) or there is no renderer.
-void* dynamic_buffer_memory(uint64_t obj, uint64_t bytes);
+void* dynamic_buffer_memory(uint32_t& id, uint64_t bytes);
+void dynamic_buffer_free(uint32_t id);
 // Exact native geometry source ownership, called under the resource capture gate.
 // Ahead of time: translate a shader the caller read from the packages (an engine object in the caller's memory,
 // valid for the call) and compile its pipeline library. Thread-safe.

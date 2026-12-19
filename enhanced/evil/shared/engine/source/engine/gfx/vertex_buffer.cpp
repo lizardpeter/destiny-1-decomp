@@ -4,7 +4,7 @@
 // with the bytes it was created with (native_vertex_buffer_created). A buffer the engine writes (kind 1, the
 // only kind vertex_buffer_lock locks) lives in memory the GPU reads where the engine writes it, as a PC game's
 // dynamic vertex buffer does: its memory comes from the renderer at its creation instead of the engine heap,
-// and each lock that starts a write hands it new memory (the old allocation retires once the GPU has read it),
+// and each lock that starts a write hands it new memory (the object keeps its native buffer's id, P0065) (the old allocation retires once the GPU has read it),
 // as a PC driver renames a buffer mapped for a discarding write. Every engine writer rewrites from the start
 // what it draws after a lock (docs/native-port-plan.md, "Engine-written vertex buffers"). Nothing copies or
 // uploads their contents, and the unlock is the original's.
@@ -28,9 +28,10 @@ D1_ENHANCED(007d3fc0, vertex_buffer_create_enhanced);
 // (called from vertex_buffer_create, after the object's setup: kind is the object's kind)
 D1_GAME_ABI bool vertex_buffer_memory_enhanced(int32_t kind, int32_t stride, int32_t count, const void* data, void* vb) {
     auto* v = static_cast<VertexBufferData*>(vb);
-    void* mem = v->kind == 1 ? native_vertex_buffer_memory(vb, v->bytes) : nullptr;
+    v->native_buffer = 0, v->native_mark = 0;  // (the object's storage may have held another object)
+    void* mem = v->kind == 1 ? native_vertex_buffer_memory(&v->native_buffer, v->bytes) : nullptr;
     if (!mem) return vertex_buffer_memory(kind, stride, count, data, vb);
-    v->address = uint64_t(mem);
+    v->address = uint64_t(mem), v->native_mark = kNativeBufferMark;
     if (data) std::memcpy(mem, data, v->bytes);
     return true;
 }
@@ -39,8 +40,8 @@ D1_ENHANCED(007e5750, vertex_buffer_memory_enhanced);
 D1_GAME_ABI void* vertex_buffer_lock_enhanced(void* vb) {
     auto* v = static_cast<VertexBufferData*>(vb);
     // (the condition under which the original starts a write; 007d2a50 is kind == 1)
-    if (__atomic_load_n(&v->lock, __ATOMIC_SEQ_CST) == 0 && v->kind == 1)
-        if (void* mem = native_vertex_buffer_memory(vb, v->bytes)) v->address = uint64_t(mem);
+    if (__atomic_load_n(&v->lock, __ATOMIC_SEQ_CST) == 0 && v->kind == 1 && v->native_mark == kNativeBufferMark)
+        if (void* mem = native_vertex_buffer_memory(&v->native_buffer, v->bytes)) v->address = uint64_t(mem);
     return vertex_buffer_lock(vb);
 }
 D1_ENHANCED(007d64b0, vertex_buffer_lock_enhanced);

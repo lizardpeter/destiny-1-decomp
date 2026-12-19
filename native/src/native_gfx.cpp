@@ -31,6 +31,7 @@
 #include "backend/displays.h"
 #include "backend/context.h"
 #include "backend/vertex_layouts.h"
+#include "engine/gfx/device_context.h"
 #include "settings.h"
 #ifdef D1_FRONTEND_SDL
 #include "frontend.h"
@@ -204,6 +205,11 @@ uint32_t vertex_count(uint32_t prim, uint32_t n) {
 // every bind / re-point / release / move / mip change of a texture (types 1-3: the object is
 // the T#), vertex buffer (4), index buffer (6), pixel shader (8) or vertex shader (9) bumps
 // the object's epoch and triggers background GPU preparation.
+// The native buffer an engine-written vertex buffer's object holds (P0065; 0: none).
+uint32_t native_dynamic(uint64_t obj) {
+    const auto* v = reinterpret_cast<const engine::gfx::VertexBufferData*>(obj);
+    return v->native_mark == engine::gfx::kNativeBufferMark ? v->native_buffer : 0;
+}
 namespace resreg {
 ng::ResourceRegistry<>* g_registry = nullptr;
 std::atomic<uint64_t> g_events{0};
@@ -242,6 +248,7 @@ void prefetch(uint32_t type, uint64_t o, uint32_t handle) {
     const uint64_t res = get(o);
     if (!res) return;
     if (type == 8 || type == 9 || type == 12 || type == 13) return;  // (shaders: taken at their bind, ng::engine_shader_bound)
+    if(type==4&&native_dynamic(o))return;  // (written by the engine in its native buffer: nothing to copy)
     if(type==4||type==6) {
         const auto b=type==4?ng::binding::vertex_source(reinterpret_cast<const void*>(o)):
                              ng::binding::index_source(reinterpret_cast<const void*>(o));
@@ -288,7 +295,7 @@ void capture_vertex_streams(uint64_t dev, DevState* ds, ng::Draw* d, uint64_t la
     // consume the same native allocation identity, offset and vertex count.
     struct StreamBinding {
         uint64_t base,resource_base,resource_size,identity,object;
-        uint32_t count;
+        uint32_t count,dynamic;
         bool valid;
     };
     StreamBinding streams[32];
@@ -325,12 +332,13 @@ void capture_vertex_streams(uint64_t dev, DevState* ds, ng::Draw* d, uint64_t la
                 binding.identity=uint64_t(h)<<32|1;
                 binding.resource_size=field<uint32_t>(obj,0);
                 binding.object=obj;
+                binding.dynamic=native_dynamic(obj);
                 binding.valid=true;
             }
         }
         if(!binding.valid)continue;
         d->vb[i] = {binding.base + a.offset, stride, binding.count, a.dfmt, a.nfmt};
-        d->vres[i]={binding.identity,binding.resource_base,binding.resource_size,binding.object};
+        d->vres[i]={binding.identity,binding.resource_base,binding.resource_size,binding.object,binding.dynamic};
     }
     d->vb_sig = 0;  // (resolve_draw_resources signs the streams)
 }
@@ -353,7 +361,7 @@ struct LiveDraw {
     ng::Draw::Res ires{};
 };
 inline bool same_res(const ng::Draw::Res& a, const ng::Draw::Res& b) {
-    return a.id == b.id && a.base == b.base && a.size == b.size && a.object == b.object;
+    return a.id == b.id && a.base == b.base && a.size == b.size && a.object == b.object && a.dynamic == b.dynamic;
 }
 // gcn_prim: the GCN primitive type itself, for a draw the engine makes without its primitive table
 // (draw_fullscreen's rect list).
@@ -1883,7 +1891,6 @@ bool native_gfx_install() {
     }
     cache_file += "/native_pipelines.bin";
     opt.pipeline_cache = cache_file.c_str();
-    opt.res_current = [](uint64_t obj) { return nr::resreg::get(obj); };
     if (const char* v = getenv("D1_NG_FRAMES_IN_FLIGHT")) opt.frames_in_flight = uint32_t(std::max(1, std::atoi(v)));
 #ifdef D1_FRONTEND_SDL
     if (frontend::open(st.window_width, st.window_height, st.fullscreen)) {
@@ -2013,9 +2020,10 @@ bool native_texture_build_size(uint32_t handle, uint32_t* width, uint32_t* heigh
 uint64_t native_texture_build_mip_bytes(uint32_t block_bytes, uint32_t width, uint32_t height, uint32_t level) {
     return ng::engine_texture_build_mip_bytes(block_bytes, width, height, level);
 }
-void* native_vertex_buffer_memory(const void* vb, uint64_t bytes) {
-    return ng::active() ? ng::dynamic_buffer_memory(uint64_t(vb), bytes) : nullptr;
+void* native_vertex_buffer_memory(uint32_t* buffer, uint64_t bytes) {
+    return ng::active() ? ng::dynamic_buffer_memory(*buffer, bytes) : nullptr;
 }
+void native_vertex_buffer_free(uint32_t buffer) { ng::dynamic_buffer_free(buffer); }
 void native_draw_quads(uint64_t device, uint32_t prim, uint32_t first, int32_t prims, uint64_t caller) {
     DrawCallTimer t;
     r_draw_quads(device, prim, first, prims, caller);

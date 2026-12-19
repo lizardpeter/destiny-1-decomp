@@ -158,11 +158,17 @@ struct VertexBufferData {
     uint32_t flags;               // +0x14
     uint32_t writable;            // +0x18 kind == 1
     uint8_t locked;               // +0x1c set by vertex_buffer_lock, cleared by vertex_buffer_unlock
-    uint8_t unknown_1d[0x0b];
+    uint8_t unknown_1d[3];
+    // (+0x20..+0x27: padding the original never writes, 007d6410 sets up +0x00..+0x1c and +0x34) the enhanced
+    // build's native buffer for a buffer the engine writes (P0065): its id, and kNativeBufferMark while it is one
+    uint32_t native_buffer;       // +0x20
+    uint32_t native_mark;         // +0x24
     uint64_t address;             // +0x28
     int32_t vertices;             // +0x30
     int32_t lock;                 // +0x34 1 while locked
 };
+static_assert(offsetof(VertexBufferData, native_buffer) == 0x20 && offsetof(VertexBufferData, address) == 0x28);
+constexpr uint32_t kNativeBufferMark = 0xD1B0F000u;
 struct IndexBufferData {
     uint8_t unknown_00[0x30];
     uint64_t address;             // +0x30
