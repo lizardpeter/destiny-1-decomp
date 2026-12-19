@@ -206,6 +206,13 @@ Order from here (decided 2026-12-16, after steps 1's textures, buffers and shade
    the backend, which makes it a new fill of record 1 whose image is that buffer's. Display bindings are
    then record bindings by fill, with nothing read from their blocks; the display buffers and their
    images live in backend/displays (flips still name a buffer by the memory the engine registered).
+   Depth bindings still named by the block's mark: measured in Earth patrol, 29% of depth bindings
+   (4,729 of 16,384) have no device reference and are named only by the fill mark in their block; the
+   mark and the reference never disagreed where both existed. They are the lists that begin from a saved
+   state (cmdlist_begin_inherit restores the depth block saved by 007db900, which carries no record).
+   Next: decompile 007db900 (it copies the device's colour record ids from +0x27c4 into +0x128..+0x134;
+   +0x138, between them and the depth block, looks unwritten) and have the enhanced save carry the depth
+   reference there, so the inherit names the depth by fill and the depth mark can go.
 4. The draw record goes: the context's state is what a draw records from, at the call, on the context's
    command buffer; then the capture side of nrender.cpp is deleted.
 
