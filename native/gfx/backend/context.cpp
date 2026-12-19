@@ -106,10 +106,5 @@ void native_ctx_index(uint64_t device, uint32_t handle, const void* object) {
     auto& ds = context(device);
     ds.index_handle = handle, ds.index_object = uint64_t(object);
 }
-void native_ctx_targets(uint64_t device, const void* colour, const void* depth) {
-    auto& ds = context(device);
-    std::memcpy(ds.color_block, colour, sizeof ds.color_block);
-    std::memcpy(ds.depth_block, depth, sizeof ds.depth_block);
-}
 
 }  // namespace d1

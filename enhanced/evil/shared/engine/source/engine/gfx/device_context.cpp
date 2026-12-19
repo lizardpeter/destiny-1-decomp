@@ -8,6 +8,7 @@
 // flip rate, the wait for the GPU to be no more than two frames behind. Changes from the faithful code
 // are marked P0023.
 #include "engine/gfx/device_context.h"
+#include "engine/gfx/render_target_records.h"
 
 #include <cstring>
 #include <initializer_list>
@@ -42,7 +43,6 @@ void push_ctx(GfxDevice* d) {
     native_ctx_viewport(dev, d->viewport_xywh, d->viewport_z[0], d->viewport_z[1]);
     native_ctx_raster(dev, d->poly_offset_preset);
     native_ctx_draws_on(dev, d->flag_26);
-    native_ctx_targets(dev, d->targets, &d->depth);
     native_ctx_context(dev, d->context);
 }
 }  // namespace
@@ -107,7 +107,7 @@ D1_GAME_ABI void cmdlist_begin_inherit_enhanced(GfxDevice* device, CmdListRecord
             device->targets[i] = saved->targets[i];
             device->target_flags[i] = saved->target_flags[i];
         }
-        device_list_targets(uint64_t(device), device->target_flags, 0);  // (the depth target: by its block)
+        device_list_targets(uint64_t(device), device->target_flags, saved->depth_record);  // (P0062: the saved depth fill)
         device->depth = saved->depth;
         device->state_25ac = saved->state_180;
         device->state_25b0 = saved->state_184;
@@ -245,7 +245,6 @@ D1_GAME_ABI void set_render_targets_enhanced(GfxDevice* device, const RenderTarg
     if (set->width != 0 && set->height != 0)
         game_function<D1_GAME_ABI void(GfxDevice*, uint32_t, uint32_t, uint32_t, uint32_t, float, float)>(0x007dfac0)(
             device, 0, 0, set->width, set->height, 0.0f, image_global<float>(0x0165fe98));  // set_viewport_scissor
-    native_ctx_targets(uint64_t(device), device->targets, &device->depth);
     device_list_targets(uint64_t(device), device->target_flags, depth ? set->depth_record : 0);
     device_list_new_pass(uint64_t(device));
 }
@@ -641,7 +640,10 @@ D1_GAME_ABI void copy_texture_enhanced(GfxDevice* device, const void*, const Ren
 D1_ENHANCED(007e0040, copy_texture_enhanced);
 
 D1_GAME_ABI void resolve_depth_enhanced(GfxDevice* device, const DepthTargetRegs* source, const DepthTargetRegs*) {
-    native_gpu_flush_targets(uint64_t(device), nullptr, nullptr, 0, source);  // (the source depth made readable, P0035)
+    // (the source depth made readable, P0035; named by its record's fill: copy_depth's callers 00818ae0
+    // and 00818ca0 pass a record's own depth block, P0062)
+    const auto* rec = reinterpret_cast<const RenderTargetRecord*>(reinterpret_cast<const uint8_t*>(source) - offsetof(RenderTargetRecord, depth_target));
+    native_gpu_flush_targets(uint64_t(device), nullptr, nullptr, 0, native_render_target_fill(*reinterpret_cast<const uint32_t*>(reinterpret_cast<const uint8_t*>(rec) + 0x14)));
     game_function<D1_GAME_ABI void(GfxDevice*, const void*)>(0x007e0240)(device, nullptr);
     game_function<D1_GAME_ABI void(GfxDevice*)>(0x007e0430)(device);
 }
@@ -671,7 +673,7 @@ D1_GAME_ABI void flush_render_targets_enhanced(GfxDevice* device, const RenderTa
     const void* colour[4] = {};
     for (uint32_t i = 0; i < 4; i++)
         if (set->enabled[i] == 1) colour[i] = &set->targets[i];
-    native_gpu_flush_targets(uint64_t(device), colour, set->target_flags, 4, nullptr);  // (the targets' record ids)
+    native_gpu_flush_targets(uint64_t(device), colour, set->target_flags, 4, ~0u);  // (the targets' fills)
 }
 D1_ENHANCED(007df6e0, flush_render_targets_enhanced);
 
@@ -1037,6 +1039,14 @@ D1_GAME_ABI bool gfx_device_init_enhanced(GfxDevice* device, GfxGlobals* globals
 }
 
 D1_ENHANCED(007e40a0, gfx_device_init_enhanced);
+
+// P0062: the saved state also carries the depth target's fill reference (in the 4 bytes the original
+// save leaves unwritten), so a list inheriting it names its depth target by fill, as a set binding does.
+D1_GAME_ABI void device_save_state_enhanced(SavedDeviceState* saved, GfxDevice* device) {
+    device_save_state(saved, device);
+    saved->depth_record = device_list_depth(uint64_t(device));
+}
+D1_ENHANCED(007db900, device_save_state_enhanced);
 
 // P0055: the device's default textures (white 026df294, black 026df2b4) made as the faithful function makes
 // them, then made native from what it wrote: their objects carry native ids from here on, as assets' do,

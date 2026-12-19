@@ -879,14 +879,11 @@ struct Renderer {
     // +0x54 depth). The engine binds a target by passing those words on by value, so a binding names
     // its record's image by them; the view word (slice range) is left out, as a binding of one slice
     // of a layered target names the same record. Under the lock.
-    static uint32_t target_fill_of(const uint32_t* depth_regs);
-    void mark_target_fill(uint32_t* depth_regs, uint32_t fill);
-    Image* target_of(const uint32_t* depth_regs);  // the image a depth block's fill named (none: unmarked)
     static Image* image_of_ref(uint32_t ref) { return reinterpret_cast<Image*>(nb::image_of(ref) & ~uintptr_t(3)); }
     uint64_t binds_by_record = 0, binds_unrecorded = 0;
     Image* make_color_target(uint32_t slice_max, uint64_t base, VkFormat f, uint32_t w, uint32_t h, uint32_t swap);
     Image* record_image(const uint32_t* rec, bool depth);  // a record's target, from its own fields
-    Image* bind_depth(const uint32_t* d, Image* img, bool bind);
+    void depth_addresses(const uint32_t* d, Image* img);
     Image* make_depth_target(uint64_t base, VkFormat f, uint32_t w, uint32_t h, bool stencil);
     void display_record(uint32_t index, uint32_t w, uint32_t h);  // (under m)
     uint64_t rec_region_base = 0;  // (address of the engine's region base: table +0x155D0)
@@ -964,9 +961,9 @@ struct Renderer {
     // bind = false (the pre-pass): create the image, but leave which image an address names
     // to the draws themselves, in order (a draw that reads last frame's contents of an
     // address must not see an image a later draw in this submission renders to)
-    Image* color_target(const uint32_t* c, uint32_t ref, bool bind = true);  // ref: the record fill it is (~0u: a display buffer)
+    Image* color_target(uint32_t ref, bool bind = true);  // ref: the record fill it is (kNoFill: none)
     VkImageView attachment_view(Image* img);
-    Image* depth_target(const uint32_t* d, uint32_t ref, bool bind = true);  // ref: the record fill (~0u: by the block's mark)
+    Image* depth_target(uint32_t ref, bool bind = true);  // ref: the record fill (kNoFill: none)
     // stencil clears that keep some bits (the engine clears stencil with a draw that honours the
     // write mask; vkCmdClearAttachments cannot)
     VkShaderModule fullscreen_vs = VK_NULL_HANDLE;
@@ -1131,7 +1128,6 @@ struct Renderer {
     void attachment_barrier(bool everything, const std::vector<Image*>* readable = nullptr);
     void order_attachments(Image* const* imgs, size_t n);
     void flush_targets(const Draw& d);
-    Image* flushed_image(const uint32_t* regs, uint32_t ref, bool depth);
     std::atomic<uint64_t> syncs{0}, syncs_at_pass_end{0}, syncs_coalesced{0};
     // engine target flushes: calls, and per named target: no native image, already readable, readable at the
     // open pass's end, given a barrier now (and how many of those ended the open pass); draws sampling
@@ -1220,9 +1216,7 @@ struct Renderer {
         uint64_t pass_key = 0;
         Image* colors[8] = {};
         Image* depth = nullptr;
-        uint32_t color_regs[5][11] = {};
-        uint32_t color_refs[5] = {}, depth_ref = 0;  // (the record fills they are: one surface's words can name different fills' images)
-        uint32_t depth_regs[13] = {};
+        uint32_t color_refs[5] = {}, depth_ref = 0;  // (the record fills they are)
     };
     void merge(const Rec& r) {
         st.t_pipe += r.t_pipe, st.t_geo += r.t_geo, st.t_desc += r.t_desc, st.t_cmd += r.t_cmd, st.draws += r.draws;
@@ -1238,8 +1232,8 @@ struct Renderer {
               Draw* const* followers=nullptr,size_t available=0,size_t* consumed=nullptr);
     void draw(Draw& dr) {
         Image* colors[8] = {};
-        for (int i = 0; i < 5; ++i) colors[i] = color_target(dr.color[i], dr.color_ref[i]);
-        Image* depth = depth_target(dr.depth, dr.depth_ref);
+        for (int i = 0; i < 5; ++i) colors[i] = color_target(dr.color_ref[i]);
+        Image* depth = depth_target(dr.depth_ref);
         Draw* one = &dr;
         feedback_snapshots(&one, 1, colors, depth);
         resolve_draw_resources(&one, 1);
@@ -2005,9 +1999,9 @@ void Renderer::flush_uploads() {
 // registration declared (sceVideoOutRegisterBuffers) are the other targets the engine binds; they get
 // their image at their first binding. Anything else has no owner: a blocker, logged, not rendered.
 // A colour binding: a record's target by its fill (the reference 0081b130 handed the device, with the slice the
-// record renders). A display buffer is record 1's fill (display_record).
-Image* Renderer::color_target(const uint32_t* c, uint32_t ref, bool bind) {
-    if (!c[0] || !(c[4] >> 2 & 0x1F)) return nullptr;  // (no target in this slot: the block's address or format is 0)
+// record renders; a display buffer is record 1's fill, display_record). kNoFill: no target in the slot.
+Image* Renderer::color_target(uint32_t ref, bool bind) {
+    if (ref == nb::kNoFill) return nullptr;
     Image* img = image_of_ref(ref);
     const uint32_t code = nb::binding_slice(ref), slice = code ? code - 1 : 0;
     if (!img || slice >= img->d) {
@@ -2108,17 +2102,21 @@ VkImageView Renderer::attachment_view(Image* img) {
 // Gnm DepthRenderTarget: Z_INFO, STENCIL_INFO, Z_READ_BASE, STENCIL_READ_BASE, Z_WRITE_BASE,
 // STENCIL_WRITE_BASE, DEPTH_SIZE, DEPTH_SLICE, DEPTH_VIEW, HTILE_DATA_BASE, HTILE_SURFACE,
 // DEPTH_INFO, packed size
-Image* Renderer::depth_target(const uint32_t* d, uint32_t ref, bool bind) {
-    if (!(d[0] & 3) || !d[4]) return nullptr;  // (no depth target: Z_INFO's format or the address is 0)
-    Image* const rimg = ref != ~0u ? image_of_ref(ref) : target_of(d);
+Image* Renderer::depth_target(uint32_t ref, bool bind) {
+    if (ref == nb::kNoFill) return nullptr;  // (no depth target)
+    Image* const rimg = image_of_ref(ref);  // (the device's depth reference: a set's, or a saved state's, P0062)
     if (!rimg) {
         ++binds_unrecorded;
         static int told = 0;
-        if (told++ < 16) log("native renderer: BLOCKER: depth target %llx has no record image (no record's fill marked it)", (unsigned long long)(uint64_t(d[4]) << 8));
+        if (told++ < 16) log("native renderer: BLOCKER: a depth binding (record fill %x) has no record image", ref);
         return nullptr;
     }
     ++binds_by_record;
-    return bind_depth(d, rimg, bind);
+    if (bind) {
+        if (!rimg->bound) rimg->bound = true, ++target_views_gen;
+        rimg->last_used = rc().submit_no;
+    }
+    return rimg;
 }
 Image* Renderer::make_depth_target(uint64_t base, VkFormat f, uint32_t w, uint32_t h, bool sfmt) {
     const uint64_t key = mix(mix(mix(base, f), w), h);
@@ -2164,24 +2162,15 @@ Image* Renderer::record_image(const uint32_t* rec, bool depth) {
 }
 
 // The per-binding state of a depth target (its read address, the stencil plane's addresses).
-Image* Renderer::bind_depth(const uint32_t* d, Image* img, bool bind) {
-    const uint64_t base = uint64_t(d[4]) << 8;
-    const uint32_t w = d[12] & 0xFFFF, h = d[12] >> 16, sfmt = d[1] & 1;
-    const uint64_t read_base = uint64_t(d[2]) << 8;  // Z_READ_BASE
-    if(bind&&!img->bound)img->bound=true,++target_views_gen;
-    if(bind)set_base(target_by_base,base,img);
-    if(bind&&read_base)set_base(target_by_base,read_base,img);
-    if (sfmt)  // the stencil plane lives at its own address; shaders read it as an 8-bit texture
+// A depth record's addresses, from its own block at its fill: where T#-only records find it (the target, its
+// read base, and the stencil plane, which shaders read as an 8-bit texture at its own address).
+void Renderer::depth_addresses(const uint32_t* d, Image* img) {
+    const uint64_t base = uint64_t(d[4]) << 8, read_base = uint64_t(d[2]) << 8;
+    set_base(target_by_base, base, img);
+    if (read_base) set_base(target_by_base, read_base, img);
+    if (d[1] & 1)
         for (const uint64_t sb : {uint64_t(d[3]) << 8, uint64_t(d[5]) << 8})
-            if (sb && sb != base) {
-                if(bind)set_base(stencil_by_base,sb,img);
-                static std::unordered_set<uint64_t> told;
-                if (told.size() < 32 && told.insert(sb).second)
-                    log("native renderer: depth target %llx %ux%u has its stencil at %llx", (unsigned long long)base, w, h,
-                        (unsigned long long)sb);
-            }
-    if(bind)img->last_used=rc().submit_no;
-    return img;
+            if (sb && sb != base) set_base(stencil_by_base, sb, img);
 }
 
 
@@ -3686,11 +3675,6 @@ void Renderer::order_attachments(Image* const* imgs, size_t count) {
     attach_orders += n;
 }
 
-// The image an engine flush names (its record's, or a display buffer's); none when nothing has
-// rendered it natively.
-Image* Renderer::flushed_image(const uint32_t* regs, uint32_t ref, bool depth) {
-    return depth ? target_of(regs) : image_of_ref(ref);
-}
 
 // flush_render_targets / resolve_depth: what the named targets' passes rendered becomes readable by
 // what follows. A target of the open pass becomes readable at that pass's end; one rendered by an
@@ -3702,7 +3686,7 @@ void Renderer::flush_targets(const Draw& d) {
     int n = 0;
     for (int i = 0; i < 5; ++i) {
         if (!(d.sync_mask >> i & 1)) continue;
-        Image* x = i < 4 ? flushed_image(d.color[i], d.color_ref[i], false) : flushed_image(d.depth, ~0u, true);
+        Image* x = image_of_ref(i < 4 ? d.color_ref[i] : d.depth_ref);  // (the flush names each target by fill)
         if (!x) { ++flush_no_image; continue; }
         auto& u = rc().unflushed;
         if (std::find(u.begin(), u.end(), x) == u.end()) { ++flush_clean; continue; }
@@ -4228,8 +4212,8 @@ void Renderer::begin_pass(Image* const* colors, Image* depth, bool secondaries) 
 // blit between the two targets' own images (the engine's copy shader converts between formats and
 // does no filtering), recorded in order with the context's draws.
 void Renderer::copy_target(const Draw& dr) {
-    Image* src = color_target(dr.color[0], dr.color_ref[0], false);
-    Image* dst = color_target(dr.color[1], dr.color_ref[1], true);
+    Image* src = color_target(dr.color_ref[0], false);
+    Image* dst = color_target(dr.color_ref[1], true);
     if (!src || !dst || src == dst || src->depth || dst->depth) return;
     const uint32_t* r = dr.copy_rect;
     uint32_t sx = r[0], sy = r[1], w = r[2], h = r[3], dx = r[4], dy = r[5];
@@ -4268,7 +4252,7 @@ void Renderer::clear(const Draw& dr) {
         ++debug_lines;
         log("ng clear flags %#x color %g %g %g %g depth %g stencil %u | c0 %llx d %llx", dr.clear_flags,
             dr.clear_color[0], dr.clear_color[1], dr.clear_color[2], dr.clear_color[3], dr.clear_depth,
-            dr.clear_stencil, (unsigned long long)dr.color[0][0] << 8, (unsigned long long)dr.depth[4] << 8);
+            dr.clear_stencil, (unsigned long long)dr.color_ref[0], (unsigned long long)dr.depth_ref);
     }
     static const std::vector<uint64_t> skip_ps = [] {  // D1_NG_SKIP_PS=<hex>,..: (testing) leave these out
         std::vector<uint64_t> v;
@@ -4282,8 +4266,8 @@ void Renderer::clear(const Draw& dr) {
     }();
     if (!skip_ps.empty() && std::find(skip_ps.begin(), skip_ps.end(), uint64_t(dr.ps)) != skip_ps.end()) return;
     Image* colors[8] = {};
-    for (int i = 0; i < 5; ++i) colors[i] = color_target(dr.color[i], dr.color_ref[i]);
-    Image* depth = depth_target(dr.depth, dr.depth_ref);
+    for (int i = 0; i < 5; ++i) colors[i] = color_target(dr.color_ref[i]);
+    Image* depth = depth_target(dr.depth_ref);
     if (rc().in_pass && rc().pass_key == pass_key_of(colors, depth) && !rc().pass_live.empty()) end_pass();  // (it writes what the pass reads in place)
     begin_pass(colors, depth);
     VkClearAttachment att[6];
@@ -5119,7 +5103,7 @@ void Renderer::record_filled(const uint32_t* rec, bool target_fill) {
     ++rec_fills;
     const uint64_t before = st.targets;
     Image* img = up_rec.cur == UINT32_MAX ? nullptr : record_image(rec, depth);
-    if (img && depth) bind_depth(rt, img, false);  // (its addresses: the stencil plane's)
+    if (img && depth) depth_addresses(rt, img);  // (its addresses, for T#-only records: the stencil plane's)
     tr = prev;
     if (st.targets != before) ++rec_made;
     if (!img) return;
@@ -5134,7 +5118,6 @@ void Renderer::record_filled(const uint32_t* rec, bool target_fill) {
                                  : depth && img->stencil && (rec[0] & 0x20000) && (rec[0x21] & 0xFFFF) != 0 &&
                                        fmt::decode_tsharp(rec + 0x2D).base != img->base;
     nb::set_image(id, fill, reinterpret_cast<uintptr_t>(img) | (stencil ? 2 : 0));
-    if (depth) mark_target_fill(const_cast<uint32_t*>(rec + 0x15), fill << 8 | id);
     if (rec[0] & 0x20000) const_cast<uint32_t*>(rec)[0x2D + 7] = 0xD2000000u | fill << 8 | id, nb::set_view(id, fill, nb::view_of_tsharp(rec + 0x2D));
     const uint32_t bytes = rec[0x14];
     const uint64_t addr = *reinterpret_cast<const uint64_t*>(rec + 0x10);
@@ -5155,23 +5138,6 @@ void Renderer::record_carry(const uint32_t* rec, uint32_t id, Image* img, bool s
     const uint32_t fill = nb::begin_fill(id);
     nb::set_image(id, fill, v);
     t[7] = 0xD2000000u | fill << 8 | id, nb::set_view(id, fill, nb::view_of_tsharp(t));
-}
-// Where a depth record's register block carries its fill (fill << 8 | id), in bits no console
-// register uses and nothing reads: DB_Z_INFO bits 4-11 (record id + 1, 0: none) and DB_STENCIL_INFO
-// bits 1-12 (the fill), below both registers' TILE_SPLIT (13-15); every copy carries it. (Colour
-// targets need none: the engine names them by record id, the device's target_flags.)
-uint32_t Renderer::target_fill_of(const uint32_t* regs) {
-    const uint32_t id1 = regs[0] >> 4 & 0xFF;
-    if (!id1 || id1 > kRecords) return UINT32_MAX;
-    return (regs[1] >> 1 & (nb::kFills - 1)) << 8 | (id1 - 1);
-}
-void Renderer::mark_target_fill(uint32_t* regs, uint32_t f) {
-    regs[0] = (regs[0] & ~0x00000FF0u) | ((f & 0xFF) + 1) << 4;
-    regs[1] = (regs[1] & ~0x00001FFEu) | (f >> 8 & (nb::kFills - 1)) << 1;
-}
-Image* Renderer::target_of(const uint32_t* regs) {
-    const uint32_t f = target_fill_of(regs);
-    return f == UINT32_MAX ? nullptr : image_of_ref(f);
 }
 // A T#-only record (no target of its own; 008187e0 with the descriptor's flag 0x10): it reads memory
 // another record's target renders, in its own format. Which target is settled here, at its fill.
@@ -5206,12 +5172,11 @@ void Renderer::pre_pass(Draw* const* draws, size_t count, std::unique_lock<std::
         for (size_t i = 0; i < count; ++i) {
             Draw* d = draws[i];
             if (d->kind != Draw::Indexed && d->kind != Draw::Auto && d->kind != Draw::Clear) continue;
-            if (prev_d && std::memcmp(prev_d->color, d->color, sizeof d->color) == 0 && std::memcmp(prev_d->color_ref, d->color_ref, sizeof d->color_ref) == 0 &&
-                std::memcmp(prev_d->depth, d->depth, sizeof d->depth) == 0 && prev_d->depth_ref == d->depth_ref)
+            if (prev_d && std::memcmp(prev_d->color_ref, d->color_ref, sizeof d->color_ref) == 0 && prev_d->depth_ref == d->depth_ref)
                 continue;
             prev_d = d;
-            for (int i = 0; i < 5; ++i) color_target(d->color[i], d->color_ref[i], false);
-            depth_target(d->depth, d->depth_ref, false);
+            for (int i = 0; i < 5; ++i) color_target(d->color_ref[i], false);
+            depth_target(d->depth_ref, false);
         }
     }
     lk.unlock();
@@ -5694,15 +5659,14 @@ bool Renderer::recording_add(ListRecording& L, Draw* const* items, size_t count)
             // a run of plain draws into the same targets: recorded without the lock
             size_t j = i + 1;
             auto plain = [&](const Draw* x) {
-                return (x->kind == Draw::Indexed || x->kind == Draw::Auto) && std::memcmp(x->color, d->color, sizeof d->color) == 0 &&
-                       std::memcmp(x->color_ref, d->color_ref, sizeof d->color_ref) == 0 &&
-                       std::memcmp(x->depth, d->depth, sizeof d->depth) == 0 && x->depth_ref == d->depth_ref;
+                return (x->kind == Draw::Indexed || x->kind == Draw::Auto) &&
+                       std::memcmp(x->color_ref, d->color_ref, sizeof d->color_ref) == 0 && x->depth_ref == d->depth_ref;
             };
             while (j < count && plain(items[j])) ++j;
             uint64_t lap = now_ns();
             Image* colors[8] = {};
-            for (int k = 0; k < 5; ++k) colors[k] = color_target(d->color[k], d->color_ref[k]);
-            Image* depth = depth_target(d->depth, d->depth_ref);
+            for (int k = 0; k < 5; ++k) colors[k] = color_target(d->color_ref[k]);
+            Image* depth = depth_target(d->depth_ref);
             lr_phase[1] += now_ns() - lap, lap = now_ns();
             if (!depth && std::none_of(colors, colors + 8, [](Image* x) { return x != nullptr; })) {
                 for (size_t k = i; k < j; ++k) skip("no target");
@@ -5751,10 +5715,8 @@ bool Renderer::recording_add(ListRecording& L, Draw* const* items, size_t count)
             run_rec.target_signature_valid=false;
             L.pass_open = true, L.pass_key = R.pass_key, L.depth = depth;
             std::memcpy(L.colors, colors, sizeof L.colors);
-            std::memcpy(L.color_regs, d->color, sizeof L.color_regs);
             std::memcpy(L.color_refs, d->color_ref, sizeof L.color_refs);
             L.depth_ref = d->depth_ref;
-            std::memcpy(L.depth_regs, d->depth, sizeof L.depth_regs);
             lk.unlock();
             lap = now_ns();
             for (size_t k = i; k < j; ++k) draw(*items[k], run_rec, colors, depth);
@@ -5779,8 +5741,7 @@ bool Renderer::recording_draw(ListRecording& L, Draw* d, bool self_contained) {
     // (pass_live: something in the open pass reads an attachment in place; a later write to it must
     // split the pass, which the run loop decides)
     const bool open = L.pass_open && R.cur != UINT32_MAX && R.in_pass && R.pass_key == L.pass_key && R.pass_live.empty() &&
-                      std::memcmp(d->color, L.color_regs, sizeof L.color_regs) == 0 && std::memcmp(d->color_ref, L.color_refs, sizeof L.color_refs) == 0 &&
-                      std::memcmp(d->depth, L.depth_regs, sizeof L.depth_regs) == 0 && d->depth_ref == L.depth_ref;
+                      std::memcmp(d->color_ref, L.color_refs, sizeof L.color_refs) == 0 && d->depth_ref == L.depth_ref;
     if (!open) {
         if (!self_contained) return false;
         recording_add(L, &d, 1);

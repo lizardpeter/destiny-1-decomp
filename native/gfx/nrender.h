@@ -120,10 +120,10 @@ struct Draw {
     float poly_offset = 0, poly_scale = 0;
     int32_t vp[4] = {};         // x, y, w, h
     float znear = 0, zfar = 1, zk = 1;
-    uint32_t color[5][11] = {}; // Gnm RenderTarget (CB_COLOR_* registers + packed size)
+    // The targets: the record fill each colour target and the depth target is (fill << 8 | id, with the
+    // colour slice in bits nb::kSliceShift..; kNoFill: none), as the device's setters named them.
     uint32_t color_ref[5] = {~0u, ~0u, ~0u, ~0u, ~0u};
-    uint32_t depth_ref = ~0u;  // the record fill each colour target is (fill << 8 | id; ~0u: none, a display buffer)
-    uint32_t depth[13] = {};    // Gnm DepthRenderTarget
+    uint32_t depth_ref = ~0u;
     float clear_color[4] = {};
     float clear_depth = 1;
     uint8_t clear_stencil = 0;

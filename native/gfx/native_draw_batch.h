@@ -14,8 +14,8 @@ inline bool same_native_draw_state(const Draw& a,const Draw& b){
        a.poly_offset!=b.poly_offset||a.poly_scale!=b.poly_scale||
        a.znear!=b.znear||a.zfar!=b.zfar||a.zk!=b.zk||
        a.clear_flags||b.clear_flags||!a.inline_vertices.empty()||!b.inline_vertices.empty()||
-       std::memcmp(a.vp,b.vp,sizeof a.vp)||std::memcmp(a.color,b.color,sizeof a.color)||
-       std::memcmp(a.depth,b.depth,sizeof a.depth)||
+       std::memcmp(a.vp,b.vp,sizeof a.vp)||std::memcmp(a.color_ref,b.color_ref,sizeof a.color_ref)||
+       a.depth_ref!=b.depth_ref||
        std::memcmp(a.vb,b.vb,sizeof a.vb)||std::memcmp(a.vres,b.vres,sizeof a.vres)||
        std::memcmp(&a.ires,&b.ires,sizeof a.ires))return false;
     for(unsigned s=0;s<2;++s){

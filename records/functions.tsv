@@ -145,3 +145,4 @@ ps4-0133	007e5220	matches	src/evil/shared/engine/source/engine/gfx/builtin_shade
 ps4-0133	007dc7b0	matches	src/evil/shared/engine/source/engine/gfx/device_context.cpp	device_default_resources; tests/replay/verify_device_defaults.py (3,000 cases, mutation-checked)
 ps4-0133	008bdc10	matches	src/evil/shared/engine/source/engine/gfx/glyph_cache.cpp	glyph_cache_create; tests/replay/verify_glyph_cache_create.py (5,000 cases: sizes including 0, failed allocations and descriptor inits, mutation-checked)
 ps4-0133	0081a2a0	matches	src/evil/shared/engine/source/engine/gfx/render_target_records.cpp	render_target_select_slice; tests/replay/verify_render_target_slice.py (20,000 cases, mutation-checked)
+ps4-0133	007db900	matches	src/evil/shared/engine/source/engine/gfx/device_context.cpp	device_save_state; tests/replay/verify_device_save.py (400 cases, the whole saved state byte for byte; mutation-checked)

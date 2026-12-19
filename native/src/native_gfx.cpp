@@ -409,8 +409,6 @@ ng::Draw* capture(uint64_t dev,uint32_t engine_prim,uint64_t caller=0,bool captu
     d->poly_scale = eb<float>(rast + 4) * eb<float>(0x165FE78);
     for (int i = 0; i < 4; ++i) d->vp[i] = cx.vp[i];
     d->znear = cx.vz[0], d->zfar = cx.vz[1], d->zk = eb<float>(0x165FEA0);
-    std::memcpy(d->color, cx.color_block, sizeof cx.color_block);
-    std::memcpy(d->depth, cx.depth_block, sizeof cx.depth_block);
     const int di = device_index(dev);
     for (int i = 0; i < 4; ++i) d->color_ref[i] = nb::device_colour(di, i);
     d->depth_ref = nb::device_depth(di);
@@ -583,8 +581,6 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
     d->poly_scale = eb<float>(rast + 4) * eb<float>(0x165FE78);
     for (int i = 0; i < 4; ++i) d->vp[i] = cx.vp[i];
     d->znear = cx.vz[0], d->zfar = cx.vz[1], d->zk = eb<float>(0x165FEA0);
-    std::memcpy(d->color, cx.color_block, sizeof cx.color_block);
-    std::memcpy(d->depth, cx.depth_block, sizeof cx.depth_block);
     const int di = device_index(dev);
     for (int i = 0; i < 4; ++i) d->color_ref[i] = nb::device_colour(di, i);
     d->depth_ref = nb::device_depth(di);
@@ -1862,8 +1858,6 @@ D1_SYSV void r_compute_copy(uint64_t dev, const uint32_t* src, uint32_t sx, uint
     if (c < 0 || !src || !dst || !w || !h) return;
     ng::Draw* d = nr::alloc_draw();
     d->kind = ng::Draw::CopyTarget;
-    std::memcpy(d->color[0], src, 44);
-    std::memcpy(d->color[1], dst, 44);
     d->color_ref[0] = nb::block_fill_ref(src), d->color_ref[1] = nb::block_fill_ref(dst);
     const uint32_t r[6] = {sx, sy, w, h, dx, dy};
     std::memcpy(d->copy_rect, r, sizeof r);
@@ -2434,6 +2428,7 @@ void native_render_target_slice(uint32_t id, uint32_t slice) { nb::set_slice(id,
 void device_list_targets(uint64_t device, const uint32_t* records, uint32_t depth) {
     nb::set_device_targets(nd::ctx_of_dev(device), records, depth);
 }
+uint32_t device_list_depth(uint64_t device) { return nb::device_depth(nd::ctx_of_dev(device)); }
 // Engine-thread time spent in the draw calls (capturing each draw into its record) and in recording
 // segments at target bindings: what recording at the call replaces (statistics).
 struct DrawCallTimer {
@@ -2458,15 +2453,15 @@ void native_gpu_sync(uint64_t device) {
     d->sync_mask = 0;  // (everything)
     nd::add(c, d);
 }
-void native_gpu_flush_targets(uint64_t device, const void* const* colour, const uint32_t* records, int n, const void* depth) {
+void native_gpu_flush_targets(uint64_t device, const void* const* colour, const uint32_t* records, int n, uint32_t depth) {
     const int c = nd::ctx_of_dev(device);
     if (c < 0) return;
     ng::Draw* d = nr::alloc_draw();
     d->kind = ng::Draw::Sync;
     d->sync_mask = 0;
     for (int i = 0; i < n && i < 4; ++i)
-        if (colour[i]) std::memcpy(d->color[i], colour[i], 44), d->color_ref[i] = records ? nb::fill_ref_of(records[i]) : ~0u, d->sync_mask |= uint8_t(1u << i);
-    if (depth) std::memcpy(d->depth, depth, 52), d->sync_mask |= 0x10;
+        if (colour[i]) d->color_ref[i] = records ? nb::fill_ref_of(records[i]) : ~0u, d->sync_mask |= uint8_t(1u << i);
+    if ((d->depth_ref = nb::fill_ref_of(depth)) != nb::kNoFill) d->sync_mask |= 0x10;
     if (!d->sync_mask) return nr::release_draw(d);
     nd::add(c, d);
 }

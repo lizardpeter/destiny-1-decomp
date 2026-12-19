@@ -22,6 +22,8 @@ void device_list_new_pass(uint64_t device);
 // fill (fill << 8 | id, written into the set's record ids where 0081b130 copied the record; a plain id:
 // none named, a display buffer). Called by the target setters.
 void device_list_targets(uint64_t device, const uint32_t* colour, uint32_t depth);
+// The depth target's fill reference the device's setters named last (device_list_targets).
+uint32_t device_list_depth(uint64_t device);
 // The device's draw state as its setters set it (the native context's: draws read it here, not from
 // the engine's device struct). Each setter that changes one of these calls its push.
 void native_ctx_shaders(uint64_t device, const void* vs, const void* ps);
@@ -41,7 +43,6 @@ void native_engine_texture_made(void* object, uint32_t handle);
 // The engine wrote rows of a texture made so (rows of row_bytes, stride apart, from level 0's top-left
 // texel): the native image takes them as they are.
 void native_engine_texture_write(const void* object, const uint8_t* src, uint32_t stride, uint32_t row_bytes, uint32_t rows);
-void native_ctx_targets(uint64_t device, const void* colour /*5 x 11 words*/, const void* depth /*13 words*/);
 void native_ctx_streams(uint64_t device, const uint32_t* handles /*32*/, const uint32_t* offsets /*32*/);
 void native_ctx_resources(uint64_t device, const void* textures /*7 x 16 pointers*/, const void* samplers /*7 x 16*/);
 void native_ctx_index(uint64_t device, uint32_t handle, const void* object);
@@ -69,7 +70,7 @@ void native_draw_fullscreen(uint64_t device, uint64_t caller);
 void native_gpu_sync(uint64_t device);
 // flush_render_targets / resolve_depth: the named targets made readable (register words: colour
 // RenderTargetRegs, 11 words each; depth DepthTargetRegs, 13 words; either may be absent).
-void native_gpu_flush_targets(uint64_t device, const void* const* colour, const uint32_t* records, int n, const void* depth);
+void native_gpu_flush_targets(uint64_t device, const void* const* colour, const uint32_t* records, int n, uint32_t depth /*fill reference*/);
 void native_draw_indexed(uint64_t device, uint32_t prim, int32_t first, uint32_t count, uint32_t instances, uint64_t caller);
 void native_draw_quads(uint64_t device, uint32_t prim, uint32_t first, int32_t prims, uint64_t caller);
 void native_draw_inline(uint64_t device, uint32_t prim, int32_t prims, const void* data, int32_t stride, uint64_t caller);

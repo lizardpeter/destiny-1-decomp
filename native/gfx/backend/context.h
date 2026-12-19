@@ -22,7 +22,6 @@ struct ContextState {
     uint8_t draws_on = 0;
     uint32_t index_handle = 0xFFFFFFFFu;
     uint64_t index_object = 0;
-    uint32_t color_block[5][11] = {}, depth_block[13] = {};
     ContextState() {
         for (auto& h : stream_handle) h = 0xFFFFFFFFu;
         for (auto& r : tex_ref) for (auto& x : r) x = ~0u;

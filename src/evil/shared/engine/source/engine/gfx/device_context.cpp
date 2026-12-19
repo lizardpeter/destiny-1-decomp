@@ -15,6 +15,49 @@ namespace {
 constexpr uint64_t kOrdering = 0x026e4840;  // the ordering system the records and contexts register with
 }  // namespace
 
+// device_save_state (007db900): a render view's saved device state, for a list that inherits it
+// (cmdlist_begin_inherit). Scalar state and the four colour targets' and the depth target's blocks and
+// record ids are copied field by field (the table below, from the original's stores); each stage's 16
+// samplers (16 bytes) and textures (32 bytes) are copied from the objects the device's slots point to,
+// with a byte per slot saying whether one was bound; then the context's cached state (+0xc0, 0xbb0 bytes)
+// and its 48 KiB block (at the pointer at +0xc8); and +0x1784 the globals' +0xb4 with bit 0 flipped.
+D1_GAME_ABI void device_save_state(SavedDeviceState* saved, GfxDevice* device) {
+    auto* out = reinterpret_cast<uint8_t*>(saved);
+    const auto* dev = reinterpret_cast<const uint8_t*>(device);
+    static constexpr struct { uint16_t to, from, bytes; } kFields[] = {
+        {0x000, 0x2578, 40}, {0x028, 0x25b4, 17}, {0x03c, 0x25c8, 8},  {0x044, 0x25e8, 4},  {0x048, 0x0024, 1},
+        {0x049, 0x0026, 1},  {0x04c, 0x26e4, 176}, {0x128, 0x27c4, 16}, {0x13c, 0x26b0, 52}, {0x170, 0x1d28, 16},
+        {0x180, 0x25ac, 8},  {0x188, 0x25d0, 24}, {0x1a0, 0x25f0, 4}};
+    for (const auto& f : kFields) std::memcpy(out + f.to, dev + f.from, f.bytes);
+    for (int s = 0; s < 7; ++s)
+        for (int i = 0; i < 16; ++i) {
+            const void* p;
+            std::memcpy(&p, dev + 0x21F8 + (s * 16 + i) * 8, 8);
+            out[0x8A4 + s * 16 + i] = p != nullptr;
+            if (p) std::memcpy(out + 0x1A4 + s * 0x100 + i * 16, p, 16);
+        }
+    for (int s = 0; s < 7; ++s)
+        for (int i = 0; i < 16; ++i) {
+            const void* p;
+            std::memcpy(&p, dev + 0x1E78 + (s * 16 + i) * 8, 8);
+            out[0x1714 + s * 16 + i] = p != nullptr;
+            if (p) std::memcpy(out + 0x914 + s * 0x200 + i * 32, p, 32);
+        }
+    const uint8_t* context;
+    std::memcpy(&context, dev + 0x50, 8);
+    std::memcpy(out + 0x1788, context + 0xC0, 0xBB0);
+    const void* block;
+    std::memcpy(&block, context + 0xC8, 8);
+    std::memcpy(out + 0x2338, block, 0xC000);
+    const uint8_t* globals;
+    std::memcpy(&globals, dev, 8);
+    uint32_t v;
+    std::memcpy(&v, globals + 0xB4, 4);
+    v ^= 1;
+    std::memcpy(out + 0x1784, &v, 4);
+}
+D1_FAITHFUL(007db900, device_save_state);
+
 // device_default_resources (007dc7b0): the device's default textures and sampler, made at the end of
 // gfx_device_init. A 256x256 8_8_8_8 texture filled with 0xFF (white, at 026df294) and one filled with 0
 // (black, at 026df2b4: what unbinding a slot binds), each in GPU memory of its own; the default sampler (at
