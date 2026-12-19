@@ -50,6 +50,18 @@ FetchContent_Declare(zstd
   GIT_SHALLOW TRUE
   SOURCE_SUBDIR build/cmake)
 FetchContent_MakeAvailable(zstd)
+# mimalloc (MIT): the PC heap behind the game's malloc family (src/host_heap.cpp). Not an override of the
+# host C runtime's allocator: native code keeps that one.
+set(MI_OVERRIDE OFF CACHE BOOL "" FORCE)
+set(MI_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+set(MI_BUILD_OBJECT OFF CACHE BOOL "" FORCE)
+set(MI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(MI_INSTALL_TOPLEVEL OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(mimalloc
+  GIT_REPOSITORY https://github.com/microsoft/mimalloc.git
+  GIT_TAG v2.1.7
+  GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(mimalloc)
 add_library(d1_gfx STATIC
   gfx/gcn_decode.cpp
   gfx/spirv.cpp
@@ -96,6 +108,7 @@ add_executable(d1-native
   src/loader.cpp
   src/runtime.cpp
   src/pc_libc_imports.cpp
+  src/host_heap.cpp
   src/fios_imports.cpp
   src/hle_kernel.cpp
   src/hle_pthread.cpp
@@ -136,7 +149,7 @@ endif()
 # (the reconstruction is built with the same flags as the native replay tests: tests/replay/replay.py)
 set_source_files_properties(${D1_FAITHFUL_SOURCES} ${D1_ENHANCED_SOURCES} PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 target_include_directories(d1-native PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../include ${CMAKE_CURRENT_SOURCE_DIR}/../src)
-target_link_libraries(d1-native PRIVATE Threads::Threads d1_gfx)
+target_link_libraries(d1-native PRIVATE Threads::Threads d1_gfx mimalloc-static)
 target_compile_options(d1-native PRIVATE -Wall -Wno-unused-function -fno-omit-frame-pointer)
 if(NOT WIN32)
   # Logs print 64-bit values with %llx (correct on both systems; uint64_t is unsigned long here).

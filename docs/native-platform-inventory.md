@@ -1,4 +1,4 @@
-# Native platform inventory: memory, IO, threads, libc (measured 2026-12-19)
+# Native platform inventory: memory, IO, threads, libc
 
 The renderer is one boundary. The other is the console platform the engine calls: Sony's libc, the
 kernel (memory, threads, time, files) and the system services. Today the runtime loads the retail
@@ -12,11 +12,15 @@ Sony handle tables) is an emulation layer, however thin, and is counted as such.
 
 | | relocations | what it is |
 |---|---|---|
-| Sony `libc.prx`, loaded and executed | 3,223 | the C and C++ runtime: allocators (through the SDK's malloc replacement into Sony's mspace), stdio, math, Dinkumware STL internals, C++ ABI (RTTI vtables 2,633 of the rows, exceptions, guards) |
-| native libc leaves | 39 | memcpy, strlen, ... (host functions behind the import) |
+| Sony `libc.prx`, loaded and executed | 3,204 | the C and C++ runtime: stdio, the C library's other functions, Dinkumware STL internals, C++ ABI (RTTI vtables 2,633 of the rows, exceptions, guards) |
+| native libc leaves | 39 | memcpy, strlen, math, ... (host functions behind the import) |
+| native heap | 7 | malloc, free, memalign, new, new[], delete, delete[] (the PC heap, host_heap.h) |
+| retired | 12 | the sceLibcMspace* API: its only callers (the user-malloc hooks) are replaced; bound to entries that stop the game with the import's name |
 | HLE (Sony APIs reimplemented) | 400 | libkernel (95 names: memory, pthreads, semaphores, event flags, equeues, files, time), Gnm driver, video out, audio, pad, net, http, NP, dialogs, ... |
 | logging stubs | 171 | trophies, dialogs, voice, exception and coredump handlers, ... |
 | FIOS (file IO) | 30 | a native host provider (no Sony module), still behind the 22 FIOS imports |
+
+Before the allocator step (P0066): 3,223 into libc.prx, no native heap or retired rows.
 
 ## Memory
 
@@ -24,7 +28,7 @@ The engine's memory is the console's model, emulated:
 
 | engine function | what it does | now |
 |---|---|---|
-| `00002450` user_malloc_init (and 2510 / 2550-2650: free, malloc, calloc, realloc, memalign, posix_memalign, reallocalign, stats) | the SDK's malloc replacement: 64 MB of direct memory mapped, handed to Sony's `sceLibcMspaceCreate`; Sony's libc routes `malloc` / `new` here | fake physical memory (HLE `sceKernelAllocateDirectMemory`, a bump counter in a 4.5 GB pretend pool), Sony's mspace code executing |
+| `00002450` user_malloc_init (and 2510 / 2550-2670: finalize, malloc, free, calloc, realloc, memalign, posix_memalign, reallocalign, stats, usable size) | the SDK's malloc replacement: 64 MB of direct memory mapped, handed to Sony's `sceLibcMspaceCreate`; Sony's libc copies these into its allocator table, so every `malloc` / `new` inside libc.prx lands here | **native** (P0066): decompiled (src/.../memory/user_malloc.cpp), overridden to the PC heap (mimalloc, host_heap.h); the executable's own malloc / free / memalign / new / delete imports go to the same heap; no direct memory or mspace |
 | `000b4780` region_reserve / `000b4630` region_commit (and `000b2bd0` / `000b2f40` suballocate / release) | the engine's named virtual-range arenas, committed in chunks; type 1 is the console's GPU-visible memory | type 1: native host backing through hooks in native_gfx.cpp (not decompiled); every other type: HLE direct memory |
 | `01279200` / `01279290` | page allocator and its release (by virtual query) | HLE direct memory |
 | `00058490` | virtual queries | HLE |
@@ -45,8 +49,10 @@ Dinkumware headers, so its inline STL calls Dinkumware internals (`_Xlength_erro
 are the host's; the Dinkumware internals the headers call are small native functions (decompiled from
 `libc.prx`, which is game code shipped with the game); RTTI vtables and the exception ABI come from the
 host's libc++abi with the eboot's unwind tables registered (`__register_frame`). The allocator family
-(malloc, free, calloc, realloc, memalign, posix_memalign, new, delete and the user malloc hooks) moves
-in one step, because a pointer from one allocator must never reach the other's free.
+(malloc, free, calloc, realloc, memalign, posix_memalign, new, delete and the user malloc hooks) moved
+in one step (P0066), because a pointer from one allocator must never reach the other's free: the hooks
+are the engine's own functions, so libc.prx's internal allocations (stdio buffers, exceptions, locale
+data) already land on the PC heap while the rest of libc.prx still runs.
 
 ## Threads, synchronisation, time
 
@@ -78,8 +84,8 @@ project's own backend; dialogs and trophies: none, or PC equivalents).
 1. Memory arenas and the page allocator (`000b4780`, `000b4630`, `000b2bd0`, `000b2f40`, `01279200`,
    `01279290`): decompiled, overridden to host reservations; the hook version in native_gfx.cpp and
    the direct-memory emulation for those callers deleted.
-2. libc.prx removed: allocator family, then stdio/math/strings, then the Dinkumware internals and the
-   C++ ABI; the user malloc hooks and `sceLibcMspace*` deleted with it.
+2. libc.prx removed: allocator family (done, P0066), then stdio/math/strings, then the Dinkumware
+   internals and the C++ ABI.
 3. Threads, locks, events and clocks at the engine's wrappers; TLS emulation deleted.
 4. Files: the FIOS wrappers and kernel-file call sites to the native file service; FIOS imports deleted.
 5. Services, one at a time.
