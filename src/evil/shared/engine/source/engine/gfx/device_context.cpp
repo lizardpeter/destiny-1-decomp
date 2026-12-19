@@ -603,6 +603,31 @@ D1_GAME_ABI void set_vertex_layout(GfxDevice* device, const VertexLayout* layout
 
 D1_FAITHFUL(007deb70, set_vertex_layout);
 
+namespace {
+// The container vertex layouts are allocated from: the table at 01ad5000 (its entries at its own +0, each
+// +0x10 bytes), the entry the engine globals name at +0x28e6.
+uint64_t layout_container() {
+    const uint64_t table = kImageBase + 0x01ad5000;
+    const uint16_t entry = *reinterpret_cast<const uint16_t*>(image_global<uint64_t>(0x026e2e88) + 0x28e6);
+    return table + *reinterpret_cast<const uint64_t*>(table) + uint64_t(entry) * *reinterpret_cast<const uint64_t*>(table + 0x10);
+}
+}  // namespace
+
+D1_GAME_ABI VertexLayout* vertex_layout_create(const VertexLayout::Element* elements, int32_t count, const uint32_t* strides) {
+    auto* l = static_cast<VertexLayout*>(game_function<D1_GAME_ABI void*(uint64_t)>(0x000b0550)(layout_container()));
+    if (l == nullptr) return nullptr;
+    game_function<D1_GAME_ABI void*(void*, const void*, size_t)>(0x012aa7c0)(l->elements, elements, size_t(int64_t(count) * 8));  // memcpy
+    l->count = uint32_t(count);
+    for (int i = 0; i < 4; i++) l->stride[i] = strides[i];
+    return l;
+}
+D1_FAITHFUL(007e5860, vertex_layout_create);
+
+D1_GAME_ABI void vertex_layout_destroy(VertexLayout* layout) {
+    if (layout != nullptr) game_function<D1_GAME_ABI void(uint64_t, void*)>(0x000b0620)(layout_container(), layout);
+}
+D1_FAITHFUL(007e58f0, vertex_layout_destroy);
+
 D1_GAME_ABI void set_vertex_stream(GfxDevice* device, uint32_t handle, uint16_t stream, uint32_t offset, int32_t vertices) {
     if (handle == 0xFFFFFFFF) return;
     if (device->stream_handle[stream] == handle && device->stream_offset[stream] == offset) return;

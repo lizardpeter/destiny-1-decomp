@@ -1,6 +1,7 @@
 // The native backend's per-device draw state (context.h), and the setters' pushes (device_lists.h).
 #include "context.h"
 #include "render_targets.h"
+#include "vertex_layouts.h"
 #include "../../src/device_lists.h"
 #include "../nrender.h"
 
@@ -54,6 +55,10 @@ void native_ctx_shaders(uint64_t device, const void* vs, const void* ps) {
     if (d.vs != vs || d.ps != ps) c.material_dirty |= ng::kMaterialTextures;  // (the slots the shaders read)
     d.vs = static_cast<const uint8_t*>(vs), d.ps = static_cast<const uint8_t*>(ps);
 }
+void* native_vertex_layout_create(const void* elements, int32_t count, const uint32_t* strides) {
+    return nb::make_vertex_layout(elements, count, strides);
+}
+void native_vertex_layout_destroy(void* layout) { nb::free_vertex_layout(static_cast<nb::VertexLayout*>(layout)); }
 void native_ctx_layout(uint64_t device, const void* layout) {
     auto& c = context(device);
     c.layout = uint64_t(layout), c.streams_dirty = true;

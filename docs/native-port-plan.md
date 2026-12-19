@@ -466,9 +466,13 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    textures, samplers, shaders, viewport and constant buffers at their calls, so a draw call no longer
    copies or merges them. A render-target fill's sampled view is made when the fill gets its view
    (`publish_view`) and named by fill (`nb::sampled`); the per-draw view lookup and its cache are gone.
-   Next: vertex layouts made native where the engine makes them (the device's layout pool, built once
-   by 0082dde0 through 0106f490 / 0082e930, and the layouts geometry objects carry at +0x38), so the
-   streams stop being read from the engine's layout objects.
+   Vertex layouts are native objects made where the engine makes them (P0064: vertex_layout_create
+   007e5860, the only constructor, and vertex_layout_destroy 007e58f0): the engine's header, then each
+   element's vertex format converted once. Streams take their formats from the layout; the engine's
+   format words are not decoded on the draw path. Next: vertex and index buffers native where the
+   engine's resources come in (the registry's tag loads and vertex_buffer_create), so stream capture
+   stops resolving handles to the engine's buffer objects and engine-written buffers stop being
+   recognised by address (`dynamic_at`).
    Deletes still to come: `ng::Draw` records, `pre_pass`, `resolve_draw_resources`, pass tags, the
    per-thread and shared lookup caches, and the renderer lock on the draw path.
 3. **Render targets in the engine's region** (step 1). All render-target memory is one engine region

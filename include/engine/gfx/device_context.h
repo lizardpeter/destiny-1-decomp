@@ -358,6 +358,10 @@ D1_GAME_ABI void restore_viewport_and_targets(GfxDevice* device);
 
 // set_vertex_layout (007deb70): bind a layout (null: keep the bound one); forgets every stream's buffer.
 D1_GAME_ABI void set_vertex_layout(GfxDevice* device, const VertexLayout* layout);
+// vertex_layout_create (007e5860): a layout from `count` elements and four streams' strides, allocated
+// from the device layer's layout container (null: none). vertex_layout_destroy (007e58f0): back into it.
+D1_GAME_ABI VertexLayout* vertex_layout_create(const VertexLayout::Element* elements, int32_t count, const uint32_t* strides);
+D1_GAME_ABI void vertex_layout_destroy(VertexLayout* layout);
 // set_vertex_stream (007dec20): bind the vertex buffer a tag handle names (-1: none) to one stream, from a
 // byte offset (vertices: how many from there; 0, the rest of the buffer).
 D1_GAME_ABI void set_vertex_stream(GfxDevice* device, uint32_t handle, uint16_t stream, uint32_t offset, int32_t vertices);

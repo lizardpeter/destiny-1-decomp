@@ -142,9 +142,6 @@ VkFormat vertex_format(uint32_t d, uint32_t n) {
     }
 }
 
-// CB_COLOR_INFO NUMBER_TYPE -> image NUM_FORMAT numbering
-uint32_t cb_number_to_nfmt(uint32_t n) { return n == 6 ? 9u : n; }
-
 VkComponentSwizzle swz(uint32_t sel) {
     switch (sel) {
     case 0: return VK_COMPONENT_SWIZZLE_ZERO;
@@ -1123,11 +1120,6 @@ struct Renderer {
     void start_compile_threads();
     void compile_thread();
     uint64_t rec_ring(Rec& r, uint64_t size, uint64_t align = 256);
-    uint64_t rec_copy(Rec& r, const void* src, uint64_t size) {
-        const uint64_t p = rec_ring(r, std::max<uint64_t>(size, 16));
-        if (p != UINT64_MAX) std::memcpy(ring.map + p, src, size);
-        return p;
-    }
     struct ListRecording {
         Recorder R;
         Rec run;
@@ -2644,7 +2636,7 @@ const uint8_t* Renderer::shader_disk_frame(uint32_t fi) {  // (pipe_m held)
 
 void Renderer::load_pipeline_specs() {
     if (!opt.pipeline_cache) return;
-    const std::string path = std::string(opt.pipeline_cache) + ".specs.v5";
+    const std::string path = std::string(opt.pipeline_cache) + ".specs.v6";
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return;
     std::fseek(f, 0, SEEK_END);
@@ -5990,7 +5982,7 @@ void Renderer::save_pipeline_cache() {
             if (ok) std::remove(path.c_str()), std::rename(tmp.c_str(), path.c_str());
         }
         if (!specs->empty()) {
-            const std::string sp_path = path + ".specs.v5", sp_tmp = sp_path + ".tmp";
+            const std::string sp_path = path + ".specs.v6", sp_tmp = sp_path + ".tmp";
             if (FILE* sf = std::fopen(sp_tmp.c_str(), "wb")) {
                 const bool sok = std::fwrite(specs->data(), sizeof(DiskPipeSpec), specs->size(), sf) == specs->size();
                 std::fclose(sf);

@@ -65,6 +65,7 @@ add_library(d1_gfx STATIC
   gfx/backend/samplers.cpp
   gfx/backend/displays.cpp
   gfx/backend/context.cpp
+  gfx/backend/vertex_layouts.cpp
   gfx/check/gcn_interp.cpp
   gfx/check/shader_check.cpp
   gfx/vk/vk_context.cpp)
@@ -338,6 +339,9 @@ target_include_directories(native-cbm-pool-test PRIVATE gfx)
 target_link_libraries(native-cbm-pool-test PRIVATE Threads::Threads)
 add_test(NAME native-cbm-pool COMMAND native-cbm-pool-test)
 set_tests_properties(native-cbm-pool PROPERTIES TIMEOUT 60)
+
+add_executable(vertex-layouts-test tests/vertex_layouts_test.cpp gfx/backend/vertex_layouts.cpp)
+add_test(NAME vertex-layouts COMMAND vertex-layouts-test)
 
 add_executable(native-resource-move-test tests/native_resource_move_test.cpp)
 target_include_directories(native-resource-move-test PRIVATE gfx)

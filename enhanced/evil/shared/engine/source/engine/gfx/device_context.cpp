@@ -1071,4 +1071,13 @@ D1_GAME_ABI void set_vertex_layout_enhanced(GfxDevice* device, const VertexLayou
 }
 D1_ENHANCED(007deb70, set_vertex_layout_enhanced);
 
+// P0064: a vertex layout is the native backend's (backend/vertex_layouts: the engine's header, then each
+// element's vertex format converted once), made and freed here; the layout container is not used.
+D1_GAME_ABI VertexLayout* vertex_layout_create_enhanced(const VertexLayout::Element* elements, int32_t count, const uint32_t* strides) {
+    return static_cast<VertexLayout*>(native_vertex_layout_create(elements, count, strides));
+}
+D1_ENHANCED(007e5860, vertex_layout_create_enhanced);
+D1_GAME_ABI void vertex_layout_destroy_enhanced(VertexLayout* layout) { native_vertex_layout_destroy(layout); }
+D1_ENHANCED(007e58f0, vertex_layout_destroy_enhanced);
+
 }  // namespace d1::engine::gfx

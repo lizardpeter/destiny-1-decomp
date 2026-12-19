@@ -151,3 +151,5 @@ ps4-0133	000b4750	matches	src/evil/shared/engine/source/engine/memory/virtual_re
 ps4-0133	000b4780	matches	src/evil/shared/engine/source/engine/memory/virtual_region.cpp	region_reserve; tests/replay/verify_virtual_region.py (4,000 cases against a seeded stand-in kernel, every call logged; mutation-checked)
 ps4-0133	01279200	matches	src/evil/shared/engine/source/engine/memory/virtual_region.cpp	page_alloc; tests/replay/verify_virtual_region.py (4,000 cases against a seeded stand-in kernel, every call logged; mutation-checked)
 ps4-0133	01279290	matches	src/evil/shared/engine/source/engine/memory/virtual_region.cpp	page_free; tests/replay/verify_virtual_region.py (4,000 cases against a seeded stand-in kernel, every call logged; mutation-checked)
+ps4-0133	007e5860	matches	src/evil/shared/engine/source/engine/gfx/device_context.cpp	vertex_layout_create; tests/replay/verify_vertex_layout.py (3,000 cases, the container calls logged; mutation-checked)
+ps4-0133	007e58f0	matches	src/evil/shared/engine/source/engine/gfx/device_context.cpp	vertex_layout_destroy; tests/replay/verify_vertex_layout.py (3,000 cases, the container calls logged; mutation-checked)

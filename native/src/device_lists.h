@@ -28,6 +28,10 @@ uint32_t device_list_depth(uint64_t device);
 // the engine's device struct). Each setter that changes one of these calls its push.
 void native_ctx_shaders(uint64_t device, const void* vs, const void* ps);
 void native_ctx_layout(uint64_t device, const void* layout);
+// A vertex layout made and destroyed (vertex_layout_create / destroy): the native backend's layout object,
+// whose start is the engine's layout (backend/vertex_layouts.h).
+void* native_vertex_layout_create(const void* elements, int32_t count, const uint32_t* strides);
+void native_vertex_layout_destroy(void* layout);
 void native_ctx_streams_reset(uint64_t device, uint32_t offset);  // (every stream's binding cache: none, offset)
 void native_ctx_texture(uint64_t device, uint32_t stage, uint32_t slot, const void* texture);
 void native_ctx_sampler(uint64_t device, uint32_t stage, uint32_t slot, const void* sampler);

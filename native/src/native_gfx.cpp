@@ -30,6 +30,7 @@
 #include "backend/render_targets.h"
 #include "backend/displays.h"
 #include "backend/context.h"
+#include "backend/vertex_layouts.h"
 #include "settings.h"
 #ifdef D1_FRONTEND_SDL
 #include "frontend.h"
@@ -170,15 +171,6 @@ DevState* dev_state(uint64_t dev) {
 }
 
 // engine resource handle -> buffer object (pool table at *0x1A238A0)
-uint64_t resolve_handle(uint32_t h) {
-    const uint64_t tbl = *reinterpret_cast<const uint64_t*>(eb<uint64_t>(0x1A238A0));
-    const int32_t hs = int32_t(h) >> 13;
-    const uint64_t pool = tbl + uint64_t(((uint32_t(hs) >> 18) | 0x3FF) & uint32_t(hs)) * 0x40;
-    const uint64_t pbase = field<uint64_t>(pool, 0x10);
-    const uint64_t off = uint64_t(h & 0x1FFF) * field<uint32_t>(pool, 0x30);
-    const uint64_t mask = uint64_t(int64_t(field<int32_t>(pool, 0x34)));
-    return (pbase + off) - (mask & field<uint64_t>(pbase + off, 8));
-}
 uint64_t resolve_handle_safe(uint32_t h) {
     const uint64_t tbl = *reinterpret_cast<const uint64_t*>(eb<uint64_t>(0x1A238A0));
     const int32_t hs = int32_t(h) >> 13;
@@ -276,9 +268,20 @@ void init() {
 
 // The vertex streams the device's declaration describes, as V#s and native buffer resources.
 // Returns the declaration's stream mask (the streams it reads).
-void capture_vertex_streams(uint64_t dev, DevState* ds, ng::Draw* d, uint64_t decl) {
-    uint64_t vbsig = 0;
-    const uint32_t n = std::min(field<uint32_t>(decl, 0), 16u);
+// The layout a context binds is a native layout (vertex_layout_create, backend/vertex_layouts); one that
+// is not has no native form: a BLOCKER (its streams are not drawn).
+const nb::VertexLayout* native_layout(uint64_t layout) {
+    const nb::VertexLayout* l = nb::vertex_layout(layout);
+    if (!l && layout) {
+        static std::atomic<int> told{0};
+        if (told++ < 8) log("nd: BLOCKER: vertex layout %#llx was not made by vertex_layout_create", (unsigned long long)layout);
+    }
+    return l;
+}
+void capture_vertex_streams(uint64_t dev, DevState* ds, ng::Draw* d, uint64_t layout) {
+    const nb::VertexLayout* l = native_layout(layout);
+    if (!l) return;
+    const uint32_t n = std::min(l->count, 16u);
     d->num_vb = n;
     // A vertex declaration describes attributes, not independent resources.
     // Resolve each bound stream exactly once; all attributes in that stream
@@ -291,9 +294,8 @@ void capture_vertex_streams(uint64_t dev, DevState* ds, ng::Draw* d, uint64_t de
     StreamBinding streams[32];
     uint32_t prepared=0;
     for (uint32_t i = 0; i < n; ++i) {
-        const uint32_t fmt = field<uint32_t>(decl, 0x14 + 8 * i);
-        const uint32_t off = field<uint8_t>(decl, 0x18 + 8 * i), stream = field<uint8_t>(decl, 0x19 + 8 * i) & 31;
-        const uint32_t stride = field<uint32_t>(decl, 4 + 4 * stream);
+        const nb::VertexLayout::Attribute a = l->attribute[i];
+        const uint32_t stream = a.stream, stride = stream < 4 ? l->stride[stream] & 0x3FFF : 0;
         if (!stride) continue;
         auto& binding=streams[stream];
         const uint32_t bit=1u<<stream;
@@ -327,11 +329,10 @@ void capture_vertex_streams(uint64_t dev, DevState* ds, ng::Draw* d, uint64_t de
             }
         }
         if(!binding.valid)continue;
-        d->vb[i] = ng::vertex_stream(binding.base + off, fmt, stride, binding.count);
-        vbsig = mix(vbsig, uint64_t(i) << 48 | uint64_t(d->vb[i].stride) | uint64_t(d->vb[i].dfmt | d->vb[i].nfmt << 4) << 32);
+        d->vb[i] = {binding.base + a.offset, stride, binding.count, a.dfmt, a.nfmt};
         d->vres[i]={binding.identity,binding.resource_base,binding.resource_size,binding.object};
     }
-    d->vb_sig = vbsig;
+    d->vb_sig = 0;  // (resolve_draw_resources signs the streams)
 }
 
 thread_local uint64_t t_capture_dev = 0;
@@ -481,8 +482,8 @@ void r_draw_quads(uint64_t dev, uint32_t prim, uint64_t first, int32_t prims, ui
     nr::push(d);
 }
 void r_draw_inline(uint64_t dev, uint32_t prim, int32_t prims, const void* data, int32_t stride, uint64_t caller) {
-    const uint64_t decl = nb::context(dev).layout;
-    if (decl && data) {
+    const nb::VertexLayout* l = nr::native_layout(nb::context(dev).layout);
+    if (l && data) {
         ng::Draw* d = nr::capture_live(dev, prim, caller);  // (its own vertices, in the context's draw for this call)
         d->kind = ng::Draw::Auto;
         d->count = nr::vertex_count(prim, uint32_t(prims));
@@ -492,15 +493,13 @@ void r_draw_inline(uint64_t dev, uint32_t prim, int32_t prims, const void* data,
         // Inline offsets refer to the draw-owned vector, not the static
         // resource captured from the previous declaration.
         for(auto& resource:d->vres)resource={};
-        const uint32_t n = std::min(field<uint32_t>(decl, 0), 16u);
+        const uint32_t n = std::min(l->count, 16u);
         d->num_vb = n;
-        uint64_t vbsig = 0;
         for (uint32_t i = 0; i < n; ++i) {
-            d->vb[i] = ng::vertex_stream(field<uint8_t>(decl, 0x18 + 8 * i),
-                                         field<uint32_t>(decl, 0x14 + 8 * i), uint32_t(stride), d->count);
-            vbsig = mix(vbsig, uint64_t(i) << 48 | uint64_t(d->vb[i].stride) | uint64_t(d->vb[i].dfmt | d->vb[i].nfmt << 4) << 32);
+            const nb::VertexLayout::Attribute a = l->attribute[i];
+            d->vb[i] = {a.offset, uint32_t(stride) & 0x3FFF, d->count, a.dfmt, a.nfmt};
         }
-        d->vb_sig = vbsig;
+        d->vb_sig = 0;
         nr::push(d);
         nb::context(dev).streams_dirty = true;  // (the next draw takes the context's streams again)
     }
@@ -541,9 +540,8 @@ void r_set_vertex_buffer(uint64_t dev,uint32_t handle,uint32_t stream,uint32_t o
     ds->vb_offset[s]=offset;
     ds->vb_raw_count[s]=count;
     nb::context(dev).streams_dirty=true;
-    const auto decl=nb::context(dev).layout;
-    if(!decl)return;
-    const auto stride=field<uint32_t>(decl,4+4*s);
+    const nb::VertexLayout* l=nb::vertex_layout(nb::context(dev).layout);
+    const uint32_t stride=l&&s<4?l->stride[s]:0;
     if(!stride)return;
     const auto obj=nr::resolve_handle_safe(handle);
     if(obj<0x10000)return;
@@ -616,7 +614,6 @@ D1_SYSV void h_pool_free(uint32_t value) {
         if(retiring)registry->end_pool_retire(pool);
     }
 }
-uint64_t tex_base(const uint32_t* t) { return (uint64_t(t[0]) | uint64_t(t[1] & 0xFF) << 32) << 8; }
 // Both switch dispatchers and their leaves define AL, not full RAX.
 // The retail high-mip bind at CBAA4 is followed immediately by E01E0.
 // Keep the publication gate across that pair, not across unrelated calls.
