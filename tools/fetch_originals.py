@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Download one build's originals (the executable) from R2 and verify their sha256.
+"""Download one build's originals (the executable, and Sony's libc.prx where listed) from R2 and verify their sha256.
 
     python3 tools/fetch_originals.py <build-id> <dest-dir>
 """
@@ -18,7 +18,9 @@ def main():
     cfg = tomllib.loads((ROOT / "target.toml").read_text())
     build = next(b for b in cfg["build"] if b["id"] == build_id)
     dest.mkdir(parents=True, exist_ok=True)
-    for role, ext in (("exe", "elf"),):
+    for role, ext in (("exe", "elf"), ("libc", "libc.prx")):
+        if role not in build:
+            continue
         spec = build[role]
         out = dest / f"{build_id}.{ext}"
         url = cfg["r2_public"] + urllib.parse.quote(spec["key"])

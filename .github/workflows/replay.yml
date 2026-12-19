@@ -7,10 +7,10 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [src/**, include/**, enhanced/**, tests/replay/**, records/functions.tsv, target.toml, .github/workflows/replay.yml,
+    paths: [src/**, include/**, enhanced/**, tests/replay/**, native/src/**, records/functions.tsv, target.toml, .github/workflows/replay.yml,
             backend/**, analysis/ps4-0133/investment/**]
   pull_request:
-    paths: [src/**, include/**, enhanced/**, tests/replay/**, records/functions.tsv, target.toml, .github/workflows/replay.yml,
+    paths: [src/**, include/**, enhanced/**, tests/replay/**, native/src/**, records/functions.tsv, target.toml, .github/workflows/replay.yml,
             backend/**, analysis/ps4-0133/investment/**]
 
 concurrency:

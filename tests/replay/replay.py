@@ -81,6 +81,62 @@ def map_image(path, sha256=EBOOT_SHA256):
     return mem
 
 
+LIBC_SHA256 = "c464526471be636de799780112d7f2f91e57164e75a8d53d1117d480d6203937"  # ps4-0133 libc.prx (target.toml)
+LIBC_BASE = 0x910000000  # where d1-native loads it
+
+
+def libc_path(eboot):
+    """Sony's libc.prx next to the eboot: <eboot stem>.libc.prx (tools/fetch_originals.py), or sce_module/libc.prx
+    in an installed game folder."""
+    eboot = pathlib.Path(eboot)
+    for p in (eboot.with_suffix(".libc.prx"), eboot.parent / "sce_module" / "libc.prx"):
+        if p.exists():
+            return p
+    raise FileNotFoundError(f"libc.prx not found next to {eboot}")
+
+
+def map_libc(eboot, guard_slot=0xb4498):
+    """libc.prx's loadable segments at LIBC_BASE, for tests that run its own code (its C library functions call
+    each other by relative address). No relocations are applied: its stack-guard slot (an import) is pointed at
+    a guard of the test's own; anything else it imports must not be reached. Indexed by module-relative address."""
+    data = libc_path(eboot).read_bytes()
+    if hashlib.sha256(data).hexdigest() != LIBC_SHA256:
+        raise ValueError("not the pinned libc.prx")
+    phoff, = struct.unpack_from("<Q", data, 0x20)
+    count, = struct.unpack_from("<H", data, 0x38)
+    loads = []
+    for i in range(count):
+        ptype, _, off, va, _, filesz, memsz, _ = struct.unpack_from("<IIQQQQQQ", data, phoff + 56 * i)
+        if ptype == 1:
+            loads.append((off, va, filesz, memsz))
+    size = (max(va + memsz for _, va, _, memsz in loads) + 0xFFFF) & ~0xFFFF
+    addr = _libc.mmap(LIBC_BASE, size, PROT_RWX, MAP_PRIVATE_ANON | MAP_FIXED_NOREPLACE, -1, 0)
+    if addr != LIBC_BASE:
+        raise OSError(f"can't map libc.prx at {LIBC_BASE:#x}: errno {ctypes.get_errno()}")
+    mem = Image(addr, size)
+    for off, va, filesz, _ in loads:
+        mem[va:va + filesz] = data[off:off + filesz]
+    # its relative relocations (pointers into itself: the locale's strings, tables), from the SCE dynamic data
+    dyn = dlib = None
+    for i in range(count):
+        ptype, _, off, _, _, filesz, _, _ = struct.unpack_from("<IIQQQQQQ", data, phoff + 56 * i)
+        if ptype == 2: dyn = (off, filesz)
+        elif ptype == 0x61000000: dlib = off
+    tags = {}
+    for o in range(dyn[0], dyn[0] + dyn[1], 16):
+        tag, val = struct.unpack_from("<qQ", data, o)
+        if tag == 0: break
+        tags.setdefault(tag, val)
+    rela, relasz = dlib + tags[0x6100002f], tags[0x61000031]  # DT_SCE_RELA, DT_SCE_RELASZ
+    for o in range(rela, rela + relasz, 24):
+        where, info, addend = struct.unpack_from("<QQq", data, o)
+        if info & 0xffffffff == 8:  # R_X86_64_RELATIVE
+            struct.pack_into("<Q", mem.view, where, LIBC_BASE + addend)
+    mem.guard = ctypes.c_uint64(0x5151)
+    struct.pack_into("<Q", mem.view, guard_slot, ctypes.addressof(mem.guard))
+    return mem
+
+
 def build(probe, out_dir, sources=()):
     """Compile tests/replay/<probe> and the src/ files it tests (paths relative to src/) into one shared library,
     with the flags d1-native uses for them (no contraction of multiplies and adds)."""

@@ -3,6 +3,7 @@
 #include "pc_libc_leaf.h"
 #include "pc_libc_wide.h"
 #include "pc_libc_math.h"
+#include "pc_libc_stdlib.h"
 #include "hle.h"
 #include "nid.h"
 #include <string>
@@ -31,7 +32,18 @@ void* native_libc_leaf(const std::string& nid, bool include_math) {
         {nid_of("strspn"), guest_entry<&span>()},
         {nid_of("strcspn"), guest_entry<&reject_span>()},
         {nid_of("strpbrk"), guest_entry<&find_any>()},
-        {nid_of("strlcpy"), guest_entry<&copy_bounded>()}
+        {nid_of("strlcpy"), guest_entry<&copy_bounded>()},
+        // libc.prx's own behaviour, checked against its code (pc_libc_stdlib.h, tests/replay/verify_libc_stdlib.py)
+        {nid_of("rand"), guest_entry<&rand_next>()},
+        {nid_of("srand"), guest_entry<&rand_seed>()},
+        {nid_of("strcasecmp"), guest_entry<&compare_folded>()},
+        {nid_of("_Getptolower"), guest_entry<&lower_table>()},
+        {nid_of("_Getptoupper"), guest_entry<&upper_table>()},
+        {nid_of("strtol"), guest_entry<&to_long>()},
+        {nid_of("_Stoll"), guest_entry<&to_long>()},
+        {nid_of("_Stoul"), guest_entry<&to_unsigned_long>()},
+        {nid_of("_Stoull"), guest_entry<&to_unsigned_long>()},
+        {nid_of("qsort"), guest_entry<&sort_array>()}
     };
     const auto it = entries.find(nid);
     if (it != entries.end()) return it->second;
