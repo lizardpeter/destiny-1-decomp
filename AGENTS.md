@@ -34,6 +34,22 @@ the PS4 representation still existed and the translator still ran. Even the gate
 let one more such step through (texture bindings keyed by object address, made from the T#). The owner
 rejected this work on 2026-11-28 and 2026-12-16. Weeks of work and a large token cost went into it.
 
+**The second mistake (2026-12-18): chipping at the edges.** After the rules below were in force, a
+long run of sessions moved inputs of the draw path to the engine boundary one at a time (sampler and
+texture ids at the setters, render targets named by fill, CPU-written textures at their writers, slices,
+display buffers). Each step was real and checked, but none touched the capture-and-replay core, so after
+many sessions the translator had shrunk only about 5% and the owner had to ask why the goal was still so
+far. Edge work is not a substitute for replacing the core. From now on:
+- The core is replaced first: draws, clears and copies are recorded on Vulkan command buffers at the
+  engine's call (docs/native-port-plan.md, "Recording at the call"). Edge work is done only when the
+  core step in hand needs it, in the same change.
+- Progress is the translator's size. A session that does not shrink it materially (hundreds of lines,
+  not single digits) has not made progress, whatever else it did; say so plainly when reporting.
+- Probes that compare a new path against the translator are fine, but they do not make the translator
+  smaller; do not spend sessions on them.
+- When a step will leave the game broken until the next one lands, that is acceptable; a slow,
+  always-green route that never reaches the goal is not.
+
 **What native means here, and nothing else counts.** A proper PC engine's device layer *is* its
 graphics backend:
 - Creating a texture, buffer, shader or sampler makes the Vulkan object at that call and stores its
