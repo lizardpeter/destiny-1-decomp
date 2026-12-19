@@ -407,6 +407,7 @@ static size_t patch_fs_tcb(Module& m) {
 
 // ------------------------------------------------------------------ linker
 void* native_libc_leaf(const std::string& nid, bool include_math); // pc_libc_imports.cpp
+void* native_cxxabi_import(const std::string& nid);                // pc_cxxabi.cpp
 
 // The user-malloc hooks (00002450..00002670) are on the PC's heap when their enhanced override is linked
 // (P0066): then the executable's own allocator imports go to the same heap, and the console mspace API the
@@ -471,7 +472,7 @@ void link_all() {
     for (auto& [nid, name] : kImportNames) names[nid] = name;
 
     std::map<std::string, void*> thunk_cache;  // key importer|nid|lib
-    size_t n_game = 0, n_hle = 0, n_unimpl = 0, n_obj = 0, n_native_libc = 0, n_native_heap = 0, n_retired = 0;
+    size_t n_game = 0, n_hle = 0, n_unimpl = 0, n_obj = 0, n_native_libc = 0, n_native_heap = 0, n_retired = 0, n_native_cxxabi = 0;
     const bool native_heap = heap_is_native();
     const bool trace_fios = getenv("D1_FIOS_TRACE") != nullptr;
     std::set<std::string> fios_nids;
@@ -511,6 +512,7 @@ void link_all() {
                 void* leaf = lib == "libc" && !is_object ? native_libc_leaf(nid, true) : nullptr;
                 void* heap = native_heap && lib == "libc" && !is_object ? native_heap_import(nid.c_str()) : nullptr;
                 void* retired = native_heap && lib == "libc" && !is_object ? retired_import_entry(nid) : nullptr;
+                void* cxxabi = lib == "libc" && !is_object ? native_cxxabi_import(nid) : nullptr;
                 if (lib == "libSceFios2") {
                     auto* target = is_object ? nullptr : native_fios_import(nid);
                     if (!target) throw std::runtime_error(m.name + ": uncovered native FIOS import " + nid);
@@ -530,16 +532,17 @@ void link_all() {
                     }
                     fios_nids.insert(nid);
                     ++n_native_fios;
-                } else if (heap || retired) {
+                } else if (heap || retired || cxxabi) {
+                    void* target = heap ? heap : retired ? retired : cxxabi;
                     auto& t = thunk_cache[key];
                     if (!t) {
                         auto nm = names.find(nid);
-                        auto* ii = new ImportInfo{nm != names.end() ? nm->second : nid, lib, m.name, heap ? heap : retired};
+                        auto* ii = new ImportInfo{nm != names.end() ? nm->second : nid, lib, m.name, target};
                         g_imports.push_back(ii);
-                        t = make_thunk(g_imports.size() - 1, heap ? heap : retired);
+                        t = make_thunk(g_imports.size() - 1, target);
                     }
                     value = reinterpret_cast<uint64_t>(t);
-                    ++(heap ? n_native_heap : n_retired);
+                    ++(heap ? n_native_heap : retired ? n_retired : n_native_cxxabi);
                 } else if (leaf) {
                     auto& t = thunk_cache[key];
                     if (!t) {
@@ -601,9 +604,9 @@ void link_all() {
         if (fios_nids.size() != 25) throw std::runtime_error("native FIOS: unexpected import closure size (expected 25 distinct NIDs)");
         log("native FIOS: linked %zu distinct NIDs, %zu relocations without original PRX", fios_nids.size(), n_native_fios);
     }
-    log("imports: %zu game-module, %zu native libc leaf relocations, %zu native heap, %zu retired (callers replaced), %zu HLE, "
-        "%zu unimplemented (logging stubs), %zu data placeholders",
-        n_game, n_native_libc, n_native_heap, n_retired, n_hle, n_unimpl, n_obj);
+    log("imports: %zu game-module, %zu native libc leaf relocations, %zu native heap, %zu native C++ ABI, %zu retired "
+        "(callers replaced), %zu HLE, %zu unimplemented (logging stubs), %zu data placeholders",
+        n_game, n_native_libc, n_native_heap, n_native_cxxabi, n_retired, n_hle, n_unimpl, n_obj);
 }
 
 // ------------------------------------------------------------------ crash reporting

@@ -109,6 +109,7 @@ add_executable(d1-native
   src/runtime.cpp
   src/pc_libc_imports.cpp
   src/host_heap.cpp
+  src/pc_cxxabi.cpp
   src/fios_imports.cpp
   src/hle_kernel.cpp
   src/hle_pthread.cpp
@@ -286,11 +287,11 @@ if(NOT WIN32)
 endif()
 
 # Independent bounded mspace model; not an imported retail allocator yet.
-add_executable(pc-mspace-test tests/pc_mspace_test.cpp)
-target_include_directories(pc-mspace-test PRIVATE src)
-target_link_libraries(pc-mspace-test PRIVATE Threads::Threads)
-add_test(NAME pc-mspace COMMAND pc-mspace-test)
-set_tests_properties(pc-mspace PROPERTIES TIMEOUT 60)
+add_executable(pc-cxxabi-test tests/pc_cxxabi_test.cpp src/pc_cxxabi.cpp)
+target_include_directories(pc-cxxabi-test PRIVATE src)
+target_link_libraries(pc-cxxabi-test PRIVATE Threads::Threads)
+add_test(NAME pc-cxxabi COMMAND pc-cxxabi-test)
+set_tests_properties(pc-cxxabi PROPERTIES TIMEOUT 60)
 
 add_executable(pc-libc-wide-test tests/pc_libc_wide_test.cpp)
 target_include_directories(pc-libc-wide-test PRIVATE src)

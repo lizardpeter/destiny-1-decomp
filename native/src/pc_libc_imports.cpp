@@ -56,7 +56,13 @@ void* native_libc_leaf(const std::string& nid, bool include_math) {
         {nid_of("pow"), guest_entry<&pow_d>()},
         {nid_of("exp2"), guest_entry<&exp2_d>()},
         {nid_of("tan"), guest_entry<&tan_d>()},
-        {nid_of("difftime"), guest_entry<&diff_time>()}
+        {nid_of("difftime"), guest_entry<&diff_time>()},
+        {nid_of("time"), guest_entry<&time_now>()},
+        {nid_of("_FSin"), guest_entry<&dinkum_fsin>()},
+        {nid_of("_Sin"), guest_entry<&dinkum_sin>()},
+        {nid_of("_FLog"), guest_entry<&dinkum_flog>()},
+        {nid_of("_Log"), guest_entry<&dinkum_log>()},
+        {nid_of("_FDtest"), guest_entry<&dinkum_fdtest>()}
     };
     const auto mi = math.find(nid);
     return mi == math.end() ? nullptr : mi->second;

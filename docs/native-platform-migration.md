@@ -120,9 +120,10 @@ Original executable disassembly and pseudocode at 0x2450–0x2670 establish a de
 
 The decompiler labels nine of these forwarding wrappers void, but the tail jumps preserve the imported function's return register. Do not infer that Malloc or Realloc return void from that output. Neither the exact imported stats layout nor all imported argument/return types have yet been verified against libc.prx machine code.
 
-pc_mspace.h introduces an independent bounded arena model over caller-owned backing storage: aligned allocation, zeroed allocation, coalescing free, in-place shrink/grow, move-on-reallocation, ownership checks and size/aggregate statistics. It uses host-owned map metadata and a mutex, not an emulation of retail heap metadata. No global malloc/free or C++ operators are redirected, and it is not registered as an import provider. Its first-fit behavior, zero-size semantics, 16-byte minimum and stats representation are model choices, not recovered retail contracts. A freed address can be reused and cannot by itself identify an allocation generation. The model is not yet benchmarked for hot-path use.
-
-The exact model and test were compiled on Linux with g++ C++20 -O2 -Wall -Wextra -Werror and Clang ASan/UBSan. Four workers performed 100000 randomized allocation/reallocation/free iterations with content checks, alignment checks, capacity accounting and final full coalescence. Boundary tests exercised overflow, invalid/interior free, zeroing, exhaustion and failed-realloc preservation. Not a retail binary differential test. The test is registered in CTest; Linux CI now executes the registered native suites instead of only the tiling executable. Windows cross-compilation is not Windows runtime testing.
+The user-malloc hooks are now decompiled (src/.../memory/user_malloc.cpp) and their enhanced overrides use
+the PC heap (P0066, native/src/host_heap.h: mimalloc), together with the executable's own allocator imports;
+the earlier standalone arena model (pc_mspace.h), which nothing used, is deleted
+(docs/native-platform-inventory.md).
 
 Next integration gate: recover all 12 mspace imports from the original libc, exact stats and error semantics, handle lifetime, allocator cross-calls and every external consumer of the arena. Keep allocator ownership coherent and preserve guest mapping identity before redirecting any member of the cohort.
 
