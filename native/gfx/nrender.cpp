@@ -486,9 +486,6 @@ struct Renderer {
                 publish_ambiguous(base);
                 (++targets_gen, ++gen_why[0]);
             }
-            // A new address changes what T#s resolve to; switching the current target at an address
-            // only changes the order-dependent answers (target_for's fallback, stencil reads).
-            if (added) ++target_views_gen;
             it->second = img;
         } else if (auto ib = images_by_base.find(base); ib != images_by_base.end() && ib->second.size() > 1) {
             // (target_for picks among same-size images at one address by format)
@@ -506,8 +503,6 @@ struct Renderer {
     }
     // Asset residency and attachment aliases are separate namespaces. Only
     // unregistered descriptors can depend on attachment-address mappings.
-    std::atomic<uint64_t> views_gen{1};
-    std::atomic<uint64_t> target_views_gen{1};
     // what draw() last set in the current command buffer (invalid: set everything)
     struct DrawState {
         bool valid = false;
@@ -816,6 +811,7 @@ struct Renderer {
     void record_tsharp_only(const uint32_t* rec);
     uint64_t rec_tsharp_only = 0;
     ViewHandle record_view(Image* img, bool stencil, uint32_t view);  // (view: nb::view of the fill)
+    void publish_view(uint32_t id, uint32_t fill);
     // Native placement in the engine's render-target region (0x81A8F0: 0x1C200000 bytes, class 0xE):
     // how a target's Vulkan memory need compares with the bytes the engine gives it there.
     uint64_t rec_region = 0, rec_over = 0, rec_out = 0;
@@ -1919,7 +1915,7 @@ Image* Renderer::color_target(uint32_t ref, bool bind) {
     }
     ++binds_by_record;
     if (bind) {
-        if (!img->bound) img->bound = true, ++target_views_gen;
+        img->bound = true;
         set_base(target_by_base, img->base, img);
         img->last_used = rc().submit_no, img->bind_slice = slice;  // (the slice this binding renders)
     }
@@ -1940,7 +1936,7 @@ void Renderer::display_record(uint32_t index, uint32_t w, uint32_t h) {
     nb::set_image(1, fill, reinterpret_cast<uintptr_t>(img));
     if (const uint64_t r0 = nb::records()) {
         auto* t = reinterpret_cast<uint32_t*>(r0 + 0xE0 + 0xB4);  // (record 1's T#)
-        t[7] = 0xD2000000u | fill << 8 | 1, nb::set_view(1, fill, nb::view_of_tsharp(t));
+        t[7] = 0xD2000000u | fill << 8 | 1, nb::set_view(1, fill, nb::view_of_tsharp(t)), publish_view(1, fill);
     }
 }
 
@@ -1972,7 +1968,6 @@ Image* Renderer::make_color_target(uint32_t slice_max, uint64_t base, VkFormat f
             retired.push_back(std::move(old->second));
         }
         images_by_base[base].push_back(n.get());
-        ++target_views_gen;
         (++targets_gen, ++gen_why[2]);
         targets[key] = std::move(n);
         ++st.targets;
@@ -2021,7 +2016,7 @@ Image* Renderer::depth_target(uint32_t ref, bool bind) {
     }
     ++binds_by_record;
     if (bind) {
-        if (!rimg->bound) rimg->bound = true, ++target_views_gen;
+        rimg->bound = true;
         rimg->last_used = rc().submit_no;
     }
     return rimg;
@@ -2044,7 +2039,6 @@ Image* Renderer::make_depth_target(uint64_t base, VkFormat f, uint32_t w, uint32
         n->base = base;
         img = n.get();
         images_by_base[base].push_back(img);
-        ++target_views_gen;
         (++targets_gen, ++gen_why[3]);
         targets[key] = std::move(n);
         ++st.targets;
@@ -2421,6 +2415,14 @@ ViewHandle Renderer::texture_view(gcn::TexDim dim) {
 
 // The view a T# reads a render target through: its stencil, its depth, or its colour with the T#'s
 // swizzle (a target the engine binds with swapped red and blue is read back in the T#'s order).
+// A fill's sampled view, made when the fill gets its view (its T#'s, converted once): a draw sampling
+// the fill names it (nb::sampled).
+void Renderer::publish_view(uint32_t id, uint32_t fill) {
+    const uintptr_t im = nb::image(id, fill);
+    if (!im) return;
+    const ViewHandle vh = record_view(reinterpret_cast<Image*>(im & ~uintptr_t(3)), im & 2, nb::view(id, fill));
+    if (vh.id) nb::set_sampled(id, fill, vh.id | uint32_t(vh.dim & 3) << 16 | uint32_t(vh.kind & 3) << 18 | uint32_t(vh.filterable) << 20);
+}
 ViewHandle Renderer::record_view(Image* img, bool stencil, uint32_t v) {
     const uint32_t sel = nb::view_select(v);
     if (stencil) return view(img, VK_IMAGE_VIEW_TYPE_2D, {}, 0, true, true);
@@ -4236,16 +4238,6 @@ void Renderer::resolve_draw_resources(Draw& dr, std::unique_lock<std::mutex>* lk
         }
         return true;
     };
-    // target: resolved to a render target or a depth target's stencil, which only the target tables
-    // (target_views_gen) decide.
-    struct TvEntry { uint64_t key = 0, gen = 0, target_gen = 0; ViewHandle vh{}; bool target = false; };
-    static thread_local std::unique_ptr<TvEntry[]> tvc_ptr;
-    if (!tvc_ptr) tvc_ptr = std::make_unique<TvEntry[]>(4096);
-    TvEntry* const tvc = tvc_ptr.get();
-
-    const uint64_t gen = views_gen.load(std::memory_order_acquire);
-    const uint64_t tg = target_views_gen.load(std::memory_order_acquire);
-    const uint64_t sub_no = rc().submit_no;
     if (dr.kind != Draw::Indexed && dr.kind != Draw::Auto) return;
     // The shader identity and sampled-slot set were selected in
     // pre_pass. Keep the same selection for feedback and resolution.
@@ -4281,23 +4273,16 @@ void Renderer::resolve_draw_resources(Draw& dr, std::unique_lock<std::mutex>* lk
                     continue;
                 }
             }
-            const uint64_t key = (mix(ref, rv) ^ tres * 0xC2B2AE3D27D4EB4Full ^ uint64_t(rt) * 0xD6E8FEB86659FD93ull) ^
-                                 (uint64_t(dim) + 1) * 0x9E3779B97F4A7C15ull;
-            TvEntry& e = tvc[key & 4095];
             ViewHandle vh;
-            const uint64_t dependency = tres ? 0 : tg;
             if (ref != nb::kNoFill) {
-                // (a render target: the view its fill's T# was made with, by fill)
+                // (a render target: the view its fill was made with; none yet: nothing to read)
                 ++rec_samples;
-                if (!rt) {  // (the record has no image for this fill yet: nothing to read)
+                if (const uint32_t sv = rt ? nb::sampled(ref & 0xFF, ref >> 8 & 0xFFF) : 0)
+                    vh = {VK_NULL_HANDLE, uint16_t(sv), uint8_t(sv >> 16 & 3), uint8_t(sv >> 18 & 3), (sv >> 20 & 1) != 0};
+                else {
                     ++rec_unready;
                     const uint32_t nf = nb::view_nfmt(rv);
                     vh = {dummy_views[int(dim) * 3 + (nf == 4 ? 1 : nf == 5 ? 2 : 0)], 0, uint8_t(dim), 0, true};
-                } else if (e.key == key && e.target && e.target_gen == dependency && e.vh.id) vh = e.vh;
-                else {
-                    if (!locked(1)) return;
-                    vh = record_view(reinterpret_cast<Image*>(rt & ~uintptr_t(2)), rt & 2, rv);
-                    e = {key, gen, dependency, vh, true};
                 }
             } else {
                 vh = texture_view(dim);
@@ -4719,7 +4704,7 @@ void Renderer::record_filled(const uint32_t* rec, bool target_fill) {
                                  : depth && img->stencil && (rec[0] & 0x20000) && (rec[0x21] & 0xFFFF) != 0 &&
                                        fmt::decode_tsharp(rec + 0x2D).base != img->base;
     nb::set_image(id, fill, reinterpret_cast<uintptr_t>(img) | (stencil ? 2 : 0));
-    if (rec[0] & 0x20000) const_cast<uint32_t*>(rec)[0x2D + 7] = 0xD2000000u | fill << 8 | id, nb::set_view(id, fill, nb::view_of_tsharp(rec + 0x2D));
+    if (rec[0] & 0x20000) const_cast<uint32_t*>(rec)[0x2D + 7] = 0xD2000000u | fill << 8 | id, nb::set_view(id, fill, nb::view_of_tsharp(rec + 0x2D)), publish_view(id, fill);
     const uint32_t bytes = rec[0x14];
     const uint64_t addr = *reinterpret_cast<const uint64_t*>(rec + 0x10);
     if (bytes) {
@@ -4738,7 +4723,7 @@ void Renderer::record_carry(const uint32_t* rec, uint32_t id, Image* img, bool s
     if ((t[7] >> 24) == 0xD2 && (t[7] & 0xFF) == id && nb::image(id, t[7] >> 8) == v) return;
     const uint32_t fill = nb::begin_fill(id);
     nb::set_image(id, fill, v);
-    t[7] = 0xD2000000u | fill << 8 | id, nb::set_view(id, fill, nb::view_of_tsharp(t));
+    t[7] = 0xD2000000u | fill << 8 | id, nb::set_view(id, fill, nb::view_of_tsharp(t)), publish_view(id, fill);
 }
 // A T#-only record (no target of its own; 008187e0 with the descriptor's flag 0x10): it reads memory
 // another record's target renders, in its own format. Which target is settled here, at its fill.

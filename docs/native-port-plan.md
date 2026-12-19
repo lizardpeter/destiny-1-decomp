@@ -462,6 +462,13 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    (`ContextState::tex_dirty`, `streams_dirty`), so the engine's layout memory is no longer compared.
    Still translates: `capture_live` (per call fields), `resolve_material`, `pre_pass` (target images
    and geometry uploads), `resolve_draw_resources`, `feedback_snapshots`, the `ng::Draw` record itself.
+   Progress (2026-12-19, later): the setters write the context's draw (`nb::ContextState::draw`):
+   textures, samplers, shaders, viewport and constant buffers at their calls, so a draw call no longer
+   copies or merges them. A render-target fill's sampled view is made when the fill gets its view
+   (`publish_view`) and named by fill (`nb::sampled`); the per-draw view lookup and its cache are gone.
+   Next: vertex layouts made native where the engine makes them (the device's layout pool, built once
+   by 0082dde0 through 0106f490 / 0082e930, and the layouts geometry objects carry at +0x38), so the
+   streams stop being read from the engine's layout objects.
    Deletes still to come: `ng::Draw` records, `pre_pass`, `resolve_draw_resources`, pass tags, the
    per-thread and shared lookup caches, and the renderer lock on the draw path.
 3. **Render targets in the engine's region** (step 1). All render-target memory is one engine region

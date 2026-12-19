@@ -135,7 +135,6 @@ D1_SYSV void buffer_memory_type_blocked(uint32_t*, uint32_t) {
 }
 
 struct DevState {
-    ng::Draw::Cb cb[ng::kStages][16] = {};
     uint32_t vb_count[32] = {};
     uint32_t vb_handle[32] = {
         0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
@@ -160,21 +159,6 @@ struct CbEvent {
     uint8_t stage, slot;
     ng::Draw::Cb cb;
 };
-struct CueState {
-    ng::Draw::Cb cb[ng::kStages][16] = {};
-};
-std::unordered_map<uint64_t, CueState*> g_cues;
-CueState* cue_state(uint64_t cue, bool create) {
-    thread_local uint64_t last_cue = 0;
-    thread_local CueState* last = nullptr;
-    if (cue == last_cue && last) return last;
-    std::lock_guard lk(g_m);
-    auto it = g_cues.find(cue);
-    CueState* c = it != g_cues.end() ? it->second : nullptr;
-    if (!c && create) g_cues[cue] = c = new CueState;
-    if (c) last_cue = cue, last = c;
-    return c;
-}
 
 DevState* dev_state(uint64_t dev) {
     thread_local uint64_t last_dev = 0;
@@ -354,18 +338,15 @@ void capture_vertex_streams(uint64_t dev, DevState* ds, ng::Draw* d, uint64_t de
 
 thread_local uint64_t t_capture_dev = 0;
 
-// The draw a device context's setters describe, kept per context and updated in place by each draw
-// call: only what changed since the context's last draw is captured and resolved again (renderer
-// step 2, draws recorded from the context's state). A result that came from the resource registry or
-// the renderer's native tables is reused only while neither has changed (`gen`).
-std::atomic<uint64_t> g_live_fresh{0}, g_live_vertices{0}, g_live_textures{0}, g_live_slots{0}, g_live_shaders{0};  // (statistics)
+// A draw call on a device context: the context's draw (nb::ContextState::draw), which its setters keep,
+// with what is the call's own (kind, counts, primitive), the vertex streams when a setter changed them,
+// and the fixed-function state. Only what changed since the context's last draw is resolved again; a
+// result that came from the resource registry or the renderer's native tables is reused only while
+// neither has changed (`gen`).
+std::atomic<uint64_t> g_live_fresh{0}, g_live_vertices{0}, g_live_textures{0};  // (statistics)
 struct LiveDraw {
-    ng::Draw d;
     uint64_t gen = 0;
-    unsigned dirty = ng::kMaterialAll;  // the parts resolve_material has to redo at the push
-    // the shaders and the fixed-function state's inputs
     uint64_t desc_gen = 0;  // nb::generation() when the sampled targets were last looked up
-    const uint8_t *vs = nullptr, *ps = nullptr;
     bool state = false;
     uint8_t state_prim = 0;
     d1::NativeFixedState state_in{};
@@ -382,75 +363,40 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
     DevState* ds = dev_state(dev);
     if (!ds->live) ds->live = new LiveDraw;
     LiveDraw& L = *ds->live;
-    ng::Draw* d = &L.d;
+    nb::ContextState& cx = nb::context(dev);
+    ng::Draw* d = &cx.draw;
     // what each call sets
     d->kind = ng::Draw::Auto, d->index32 = 0, d->clear_flags = 0, d->pass = 0, d->seq = 0, d->frame = 0;
     d->count = 0, d->instances = 1, d->first_vertex = 0, d->index_addr = 0, d->ires = {}, d->inline_vertices.clear();
     d->caller = caller ? caller - g_base : 0;
     d->prim = gcn_prim >= 0 ? uint8_t(gcn_prim) : uint8_t(eb<uint32_t>(0x15D13C0 + uint64_t(engine_prim) * 4));
-    nb::ContextState& cx = nb::context(dev);
-    d->vs = cx.vs, d->ps = cx.ps;
-    const uint64_t ctx = nb::context(dev).engine_context;
+    const uint64_t ctx = cx.engine_context;
     d->order = ctx ? field<uint64_t>(ctx, 0x10) : 0;
-    CueState* cs = ctx ? cue_state(ctx + 0xC0, false) : nullptr;
     const uint64_t gen = (resreg::g_registry ? resreg::g_registry->generation() : 0) + ng::material_generation();
     const bool fresh = gen != L.gen;
     L.gen = gen;
-    if (fresh) L.dirty = ng::kMaterialAll, ++g_live_fresh;
-    {
+    if (fresh) cx.material_dirty = ng::kMaterialAll, ++g_live_fresh;
+    // vertex streams: taken again when a setter changed the layout or a stream (ContextState::streams_dirty)
+    if (fresh || cx.streams_dirty) {
         auto gate = ng::texture_leases().capture();
-        // vertex streams: taken again when a setter changed the layout or a stream (ContextState::streams_dirty)
-        if (fresh || cx.streams_dirty) {
-            cx.streams_dirty = false;
-            for (auto& v : d->vb) v = {};
-            for (auto& r : d->vres) r = {};
-            d->num_vb = 0, d->vb_sig = 0;
-            if (cx.layout) capture_vertex_streams(dev, ds, d, cx.layout);
-            L.dirty |= ng::kMaterialVertices;
-        }
-        // textures and samplers: a slot is taken again when its setter ran (ContextState::tex_dirty) or the
-        // registry changed (a registered texture's view is replaced only with a registry event). A sampled
-        // target's image and view are looked up again then, or when a record's fill published T#s since.
-        const uint64_t dgen = nb::generation();
-        const bool targets_moved = dgen != L.desc_gen;
+        cx.streams_dirty = false;
+        for (auto& v : d->vb) v = {};
+        for (auto& r : d->vres) r = {};
+        d->num_vb = 0, d->vb_sig = 0;
+        if (cx.layout) capture_vertex_streams(dev, ds, d, cx.layout);
+        cx.material_dirty |= ng::kMaterialVertices;
+    }
+    // A sampled target's image and view are looked up again when a record's fill published since.
+    if (const uint64_t dgen = nb::generation(); dgen != L.desc_gen) {
         L.desc_gen = dgen;
-        for (int s = 0; s < 2; ++s) {
-            const uint32_t gnm = s ? 1 : 2;
-            const uint16_t changed = fresh ? 0xFFFF : cx.tex_dirty[gnm];
-            cx.tex_dirty[gnm] = 0;
-            if (changed) L.dirty |= ng::kMaterialTextures, ++g_live_slots;
-            for (int i = 0; i < 16; ++i) {
-                const uint16_t bit = uint16_t(1u << i);
-                const uint32_t id = cx.tex_id[gnm][i];
-                const uint32_t ref = id ? nb::kNoFill : cx.tex_ref[gnm][i];
-                if (changed & bit) {
-                    // an engine texture: the id its object carries; a render target: the fill its T# names;
-                    // an object naming nothing native: bound, read as the placeholder (a blocker at the resolve)
-                    const bool bound = id || ref != nb::kNoFill || cx.tex[gnm][i] >= 0x10000;
-                    d->tex_ref[s][i] = ref, d->tex_native[s][i] = id;
-                    d->tex_res[s][i] = id ? uint64_t(id) | 1ull << 63 : 0;
-                    d->tex_mask[s] = bound ? d->tex_mask[s] | bit : d->tex_mask[s] & uint16_t(~bit);
-                }
-                if ((changed & bit) || targets_moved) {
-                    const bool target = (d->tex_mask[s] & bit) && ref != nb::kNoFill;
-                    if (target) d->tex_rtv[s][i] = nb::view(ref & 0xFF, ref >> 8);
-                    d->tex_target[s][i] = target ? nb::image_of(ref) : 0;
-                }
-                if (const uint32_t pair = cx.smp_pair[gnm][i]) {
-                    d->smp_mask[s] |= bit;
-                    d->smp_lin[s][i] = uint16_t(pair), d->smp_near[s][i] = uint16_t(pair >> 16);
-                } else {
-                    d->smp_mask[s] &= uint16_t(~bit);
-                }
-                d->cb[s][i] = cs ? cs->cb[s][i] : ds->cb[s][i];
+        for (int s = 0; s < 2; ++s)
+            for (uint32_t m = d->tex_mask[s]; m; m &= m - 1) {
+                const uint32_t i = __builtin_ctz(m), ref = d->tex_ref[s][i];
+                if (ref == nb::kNoFill) continue;
+                d->tex_rtv[s][i] = nb::view(ref & 0xFF, ref >> 8), d->tex_target[s][i] = nb::image_of(ref);
             }
-        }
     }
-    if (d->vs != L.vs || d->ps != L.ps) {
-        if (!(L.dirty & ng::kMaterialTextures)) ++g_live_shaders;
-        L.vs = d->vs, L.ps = d->ps, L.dirty |= ng::kMaterialTextures;
-    }
-    // the fixed-function state (see capture)
+    // the fixed-function state (the setters' native state, NativeFixedState)
     const auto& fs = *reinterpret_cast<const d1::NativeFixedState*>(dev + kFixedState);
     if (!L.state || L.state_prim != d->prim || std::memcmp(&fs, &L.state_in, sizeof fs) != 0) {
         d->state = fixed_render_state(d->prim, fs);
@@ -460,8 +406,7 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
     const uint64_t rast = 0x15D2424 + uint64_t(cx.raster) * 0xC;
     d->poly_offset = eb<float>(rast) * 2.0f;
     d->poly_scale = eb<float>(rast + 4) * eb<float>(0x165FE78);
-    for (int i = 0; i < 4; ++i) d->vp[i] = cx.vp[i];
-    d->znear = cx.vz[0], d->zfar = cx.vz[1], d->zk = eb<float>(0x165FEA0);
+    d->zk = eb<float>(0x165FEA0);
     const int di = device_index(dev);
     for (int i = 0; i < 4; ++i) d->color_ref[i] = nb::device_colour(di, i);
     d->depth_ref = nb::device_depth(di);
@@ -471,12 +416,13 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
 // The material of a live draw: only the parts whose inputs changed since its last push.
 void resolve_live(ng::Draw* d) {
     LiveDraw& L = *dev_state(t_capture_dev)->live;  // (the device the draw was captured from)
-    unsigned parts = L.dirty;
+    unsigned& dirty = nb::context(t_capture_dev).material_dirty;
+    unsigned parts = dirty;
     if (parts & ng::kMaterialVertices) ++g_live_vertices;
     if (d->kind != L.kind || (d->kind == ng::Draw::Indexed && !same_res(d->ires, L.ires))) parts |= ng::kMaterialIndex;
     if (parts & ng::kMaterialTextures) ++g_live_textures;
     ng::resolve_material(d, parts);
-    L.dirty = 0, L.kind = d->kind, L.ires = d->ires;
+    dirty = 0, L.kind = d->kind, L.ires = d->ires;
 }
 
 // A draw or clear the context's setters describe, recorded at the engine's call.
@@ -584,7 +530,7 @@ uint64_t r_alloc_constants(uint64_t dev, uint32_t stage, uint32_t slot, uint32_t
     // (the original builds a V#: stride 16, (bytes + 15) / 16 records)
     nd::bind_constants(ctx, stage, slot, p, (bytes + 15) & ~15u);
     const int s = nr::gnm_stage_index(stage);
-    if (s >= 0 && slot < 16) nr::dev_state(dev)->cb[s][slot] = {p, bytes};
+    if (!ctx && s >= 0 && slot < 16) nb::context(dev).draw.cb[s][slot] = {p, bytes};  // (bind_constants binds it on a context)
     return p;
 }
 // 0x7DEC20: Gnm V# writes were already no-ops. Publish the actual
@@ -1519,9 +1465,6 @@ struct List {
     // anything else under it). `items` keeps only what the list's submission does (memory copies, data
     // writes, end-of-pipe labels).
     ng::ListRecording* rec = nullptr;
-    // The constant buffers the list has bound so far: a draw reads them on top of what it captured.
-    ng::Draw::Cb local[ng::kStages][16] = {};
-    bool bound[ng::kStages][16] = {};
 };
 // 0x7DD060 submits record+0x30 directly. The registry transfers the native
 // list once for each record use.
@@ -1566,9 +1509,6 @@ int ctx_of_cb(uint64_t cb) {
     }
     return -1;
 }
-void bind_cb(List* l, int stage, int slot, const ng::Draw::Cb& cb) {
-    l->local[stage][slot] = cb, l->bound[stage][slot] = true;
-}
 List* list_of(int c) {
     if (c < 0) return nullptr;
     List* l = g_ctx[c].cur.load(std::memory_order_relaxed);
@@ -1585,9 +1525,7 @@ void begin_list(uint64_t dev) {
     if (List* old = g_ctx[c].cur.exchange(nullptr)) g_records.abandon(old);
     auto* l = new List;
     l->dev = dev, l->made = gpu_flip_count();
-    for (int st = 0; st < ng::kStages; ++st)
-        for (int sl = 0; sl < 16; ++sl)
-            if (const ng::Draw::Cb& cb = g_ctx_cb[c][st][sl]; cb.addr) bind_cb(l, st, sl, cb);
+    std::memcpy(nb::context(dev).draw.cb, g_ctx_cb[c], sizeof g_ctx_cb[c]);  // (the context's bindings)
     g_ctx[c].cur.store(l, std::memory_order_relaxed);
     ++g_lists_made;
 }
@@ -1616,9 +1554,6 @@ void add(int c, ng::Draw* d) {
     if (c >= 0) d->pass = g_ctx[c].pass.load(std::memory_order_relaxed);
     List* l = list_of(c);
     if (!l) return;
-    for (int st = 0; st < ng::kStages; ++st)
-        for (int sl = 0; sl < 16; ++sl)
-            if (l->bound[st][sl]) d->cb[st][sl] = l->local[st][sl];
     l->rec = recording(c);
     const uint64_t t0 = mono_ns();
     // At its call: into the open pass without the lock when it needs nothing shared, else under it.
@@ -1648,10 +1583,8 @@ std::mutex g_snap_cb_m;
 std::unordered_map<uint64_t, std::array<ng::Draw::Cb, ng::kStages * 16>> g_snap_cb;
 D1_SYSV void h_save_state(uint64_t out, uint64_t dev, uint32_t kind) {
     o_save_state(out, dev, kind);
-    const uint64_t ctx = nb::context(dev).engine_context;
-    nr::CueState* cs = ctx ? nr::cue_state(ctx + 0xC0, false) : nullptr;
     std::array<ng::Draw::Cb, ng::kStages * 16> a{};
-    if (cs) std::memcpy(a.data(), cs->cb, sizeof cs->cb);
+    std::memcpy(a.data(), nb::context(dev).draw.cb, sizeof a);  // (the bindings the context's draws read now)
     std::lock_guard lk(g_snap_cb_m);
     g_snap_cb[out] = a;
 }
@@ -1660,12 +1593,12 @@ std::unordered_map<uint64_t, uint64_t> g_inherit_pass;  // (snapshot, frame) -> 
 uint64_t g_inherit_frame = 0;
 void list_inherit(uint64_t dev, uint64_t saved) {
     if (const int c = ctx_of_dev(dev); c >= 0)
-        if (List* l = g_ctx[c].cur.load()) {
+        if (g_ctx[c].cur.load()) {
             std::lock_guard lk(g_snap_cb_m);
             if (auto it = g_snap_cb.find(saved); it != g_snap_cb.end())
                 for (int st = 0; st < ng::kStages; ++st)
                     for (int sl = 0; sl < 16; ++sl)
-                        if (const ng::Draw::Cb& cb = it->second[st * 16 + sl]; cb.addr) bind_cb(l, st, sl, cb);
+                        if (const ng::Draw::Cb& cb = it->second[st * 16 + sl]; cb.addr) nb::context(dev).draw.cb[st][sl] = cb;
         }
     if (const int c = ctx_of_dev(dev); c >= 0) {
         const uint64_t frame = gpu_flip_count();
@@ -1824,6 +1757,7 @@ void list_close(uint64_t dev, uint64_t rec) {
         std::abort();
     }
     clear_current(dev, list);
+    std::memcpy(nb::context(dev).draw.cb, g_ctx_cb[c], sizeof g_ctx_cb[c]);  // (an inherited view's bindings end with its list)
 }
 
 // The command-buffer arena: the memory the device contexts allocate constants from (s_alloc). As on
@@ -1944,12 +1878,9 @@ void ctx_dma(uint64_t cb, uint64_t dst, uint64_t src, uint32_t bytes) {
 void bind_constants(uint64_t ctx, uint32_t stage, uint32_t slot, uint64_t addr, uint32_t bytes) {
     const int s = nr::gnm_stage_index(stage);
     if (s < 0 || slot >= 16 || !ctx) return;
-    nr::CueState* cst = nr::cue_state(ctx + 0xC0, true);
-    ng::Draw::Cb& cbv = cst->cb[s][slot];
-    cbv = addr ? ng::Draw::Cb{addr, std::min<uint32_t>(bytes, 1u << 20)} : ng::Draw::Cb{};
-    const int cc = ctx_of_cb(ctx);
-    if (List* l = list_of(cc)) bind_cb(l, s, slot, cbv);
-    if (cc >= 0) g_ctx_cb[cc][s][slot] = cbv;
+    const ng::Draw::Cb cbv = addr ? ng::Draw::Cb{addr, std::min<uint32_t>(bytes, 1u << 20)} : ng::Draw::Cb{};
+    // (the device context's draw reads it from now on)
+    if (const int cc = ctx_of_cb(ctx); cc >= 0) g_ctx_cb[cc][s][slot] = cbv, nb::context(dev_addr(cc)).draw.cb[s][slot] = cbv;
 }
 // The console library's context functions the device layer used to reach (constant memory 00f7feb0,
 // end-of-pipe label 00f80c90 and interrupt 00f80d70, occlusion counters 00f80ae0, predication 00f809f0 /
@@ -2446,10 +2377,9 @@ void native_gfx_flip(void* addr, uint32_t width, uint32_t height) {
                         double(calls) / frames, double(ns) / 1e6 / frames, calls ? double(ns) / double(calls) : 0.0,
                         double(nd::g_segment_ns.exchange(0)) / 1e6 / frames, double(nd::g_close_ns.exchange(0)) / 1e6 / frames);
                     if (calls)
-                        log("nd: draws from the contexts' live state: %.1f%% after a resource change, %.1f%% with new vertex streams, %.1f%% resolving textures again (%.1f%% a slot changed, %.1f%% the shaders)",
+                        log("nd: draws from the contexts' live state: %.1f%% after a resource change, %.1f%% with new vertex streams, %.1f%% resolving textures again",
                             100.0 * double(nr::g_live_fresh.exchange(0)) / double(calls), 100.0 * double(nr::g_live_vertices.exchange(0)) / double(calls),
-                            100.0 * double(nr::g_live_textures.exchange(0)) / double(calls), 100.0 * double(nr::g_live_slots.exchange(0)) / double(calls),
-                            100.0 * double(nr::g_live_shaders.exchange(0)) / double(calls));
+                            100.0 * double(nr::g_live_textures.exchange(0)) / double(calls));
                 }
                 log("nd: texture updates at their source: %llu textures written by their engine function, %llu engine textures built (%llu bound already, prepared again)",
                     (unsigned long long)ng::texture_source_writes(), (unsigned long long)resev::g_built.exchange(0), (unsigned long long)resev::g_rebuilt.exchange(0));

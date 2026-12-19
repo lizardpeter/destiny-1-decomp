@@ -49,8 +49,10 @@ ContextState& context(uint64_t device) {
 namespace d1 {
 using nb::context;
 void native_ctx_shaders(uint64_t device, const void* vs, const void* ps) {
-    auto& ds = context(device);
-    ds.vs = static_cast<const uint8_t*>(vs), ds.ps = static_cast<const uint8_t*>(ps);
+    auto& c = context(device);
+    auto& d = c.draw;
+    if (d.vs != vs || d.ps != ps) c.material_dirty |= ng::kMaterialTextures;  // (the slots the shaders read)
+    d.vs = static_cast<const uint8_t*>(vs), d.ps = static_cast<const uint8_t*>(ps);
 }
 void native_ctx_layout(uint64_t device, const void* layout) {
     auto& c = context(device);
@@ -61,30 +63,56 @@ void native_ctx_streams_reset(uint64_t device, uint32_t offset) {
     for (int i = 0; i < 32; ++i) ds.stream_handle[i] = 0xFFFFFFFFu, ds.stream_offset[i] = offset;
     ds.streams_dirty = true;
 }
+}  // namespace d1
+namespace d1::nb {
+namespace {
+// The draw's stage for an engine stage (GNM 2: vertex, 1: pixel; -1: one no draw reads).
+int draw_stage(uint32_t stage) { return stage == 2 ? 0 : stage == 1 ? 1 : -1; }
+// A texture slot as the engine bound it: an engine texture (the native texture's id its object carries),
+// a render-target fill (the fill its T# names, read through the view the fill was made with), an object
+// naming nothing native (bound, read as the placeholder: a blocker at the resolve), or nothing.
+void set_texture(ContextState& c, uint32_t stage, uint32_t slot, uint64_t obj) {
+    const int s = draw_stage(stage);
+    if (s < 0) return;
+    auto& d = c.draw;
+    const uint16_t bit = uint16_t(1u << slot);
+    const uint32_t id = obj >= 0x10000 ? engine_texture_id(reinterpret_cast<const void*>(obj)) : 0;
+    const uint32_t ref = id || obj < 0x10000 ? kNoFill : record_ref(reinterpret_cast<const void*>(obj));
+    d.tex_native[s][slot] = id, d.tex_ref[s][slot] = ref;
+    d.tex_res[s][slot] = id ? uint64_t(id) | 1ull << 63 : 0;
+    d.tex_mask[s] = obj >= 0x10000 ? d.tex_mask[s] | bit : d.tex_mask[s] & uint16_t(~bit);
+    d.tex_rtv[s][slot] = ref != kNoFill ? view(ref & 0xFF, ref >> 8) : 0;
+    d.tex_target[s][slot] = ref != kNoFill ? image_of(ref) : 0;
+    c.material_dirty |= ng::kMaterialTextures;
+}
+void set_sampler(ContextState& c, uint32_t stage, uint32_t slot, uint64_t obj) {
+    const int s = draw_stage(stage);
+    if (s < 0) return;
+    auto& d = c.draw;
+    const uint16_t bit = uint16_t(1u << slot);
+    const uint32_t pair = obj >= 0x10000 ? ng::engine_sampler(reinterpret_cast<uint32_t*>(obj)) : 0;
+    d.smp_mask[s] = pair ? d.smp_mask[s] | bit : d.smp_mask[s] & uint16_t(~bit);
+    d.smp_lin[s][slot] = uint16_t(pair), d.smp_near[s][slot] = uint16_t(pair >> 16);
+}
+}  // namespace
+}  // namespace d1::nb
+namespace d1 {
+using nb::context;
 void native_ctx_texture(uint64_t device, uint32_t stage, uint32_t slot, const void* texture) {
-    if (stage >= 7 || slot >= 16) return;
-    auto& c = context(device);
-    c.tex[stage][slot] = uint64_t(texture);
-    c.tex_id[stage][slot] = uint64_t(texture) >= 0x10000 ? nb::engine_texture_id(texture) : 0;
-    c.tex_ref[stage][slot] = c.tex_id[stage][slot] || uint64_t(texture) < 0x10000 ? nb::kNoFill : nb::record_ref(texture);
-    c.tex_dirty[stage] |= uint16_t(1u << slot);
+    if (stage < 7 && slot < 16) nb::set_texture(context(device), stage, slot, uint64_t(texture));
 }
 void native_ctx_sampler(uint64_t device, uint32_t stage, uint32_t slot, const void* sampler) {
-    if (stage >= 7 || slot >= 16) return;
-    auto& c = context(device);
-    c.smp[stage][slot] = uint64_t(sampler);
-    c.smp_pair[stage][slot] = uint64_t(sampler) >= 0x10000 ? ng::engine_sampler(static_cast<uint32_t*>(const_cast<void*>(sampler))) : 0;
+    if (stage < 7 && slot < 16) nb::set_sampler(context(device), stage, slot, uint64_t(sampler));
 }
 void native_ctx_textures_clear(uint64_t device) {
-    auto& ds = context(device);
-    std::memset(ds.tex, 0, sizeof ds.tex), std::memset(ds.smp, 0, sizeof ds.smp), std::memset(ds.smp_pair, 0, sizeof ds.smp_pair);
-    std::memset(ds.tex_id, 0, sizeof ds.tex_id), std::memset(ds.tex_ref, 0xFF, sizeof ds.tex_ref);
-    std::memset(ds.tex_dirty, 0xFF, sizeof ds.tex_dirty);
+    auto& c = context(device);
+    for (uint32_t st : {1u, 2u})
+        for (uint32_t i = 0; i < 16; ++i) nb::set_texture(c, st, i, 0), nb::set_sampler(c, st, i, 0);
 }
 void native_ctx_viewport(uint64_t device, const uint32_t* xywh, float zmin, float zmax) {
-    auto& ds = context(device);
-    for (int i = 0; i < 4; ++i) ds.vp[i] = int32_t(xywh[i]);
-    ds.vz[0] = zmin, ds.vz[1] = zmax;
+    auto& d = context(device).draw;
+    for (int i = 0; i < 4; ++i) d.vp[i] = int32_t(xywh[i]);
+    d.znear = zmin, d.zfar = zmax;
 }
 void native_ctx_raster(uint64_t device, uint32_t preset) { context(device).raster = preset; }
 void native_ctx_draws_on(uint64_t device, uint8_t on) { context(device).draws_on = on; }
@@ -99,16 +127,11 @@ void native_ctx_streams(uint64_t device, const uint32_t* handles, const uint32_t
     ds.streams_dirty = true;
 }
 void native_ctx_resources(uint64_t device, const void* textures, const void* samplers) {
-    auto& ds = context(device);
-    std::memcpy(ds.tex, textures, sizeof ds.tex), std::memcpy(ds.smp, samplers, sizeof ds.smp);
-    std::memset(ds.tex_dirty, 0xFF, sizeof ds.tex_dirty);
-    for (int st = 0; st < 7; ++st)
-        for (int i = 0; i < 16; ++i)
-            ds.tex_id[st][i] = ds.tex[st][i] >= 0x10000 ? nb::engine_texture_id(reinterpret_cast<const void*>(ds.tex[st][i])) : 0,
-            ds.tex_ref[st][i] = ds.tex_id[st][i] || ds.tex[st][i] < 0x10000 ? nb::kNoFill : nb::record_ref(reinterpret_cast<const void*>(ds.tex[st][i]));
-    for (int st = 0; st < 7; ++st)
-        for (int i = 0; i < 16; ++i)
-            ds.smp_pair[st][i] = ds.smp[st][i] >= 0x10000 ? ng::engine_sampler(reinterpret_cast<uint32_t*>(ds.smp[st][i])) : 0;
+    auto& c = context(device);
+    const auto* t = static_cast<const uint64_t*>(textures);
+    const auto* sm = static_cast<const uint64_t*>(samplers);
+    for (uint32_t st = 0; st < 7; ++st)
+        for (uint32_t i = 0; i < 16; ++i) nb::set_texture(c, st, i, t[st * 16 + i]), nb::set_sampler(c, st, i, sm[st * 16 + i]);
 }
 void native_ctx_index(uint64_t device, uint32_t handle, const void* object) {
     auto& ds = context(device);

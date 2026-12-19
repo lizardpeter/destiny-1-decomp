@@ -31,6 +31,10 @@ uintptr_t image(uint32_t id, uint32_t fill);
 uint32_t view_of_tsharp(const uint32_t* tsharp);
 void set_view(uint32_t id, uint32_t fill, uint32_t view);
 uint32_t view(uint32_t id, uint32_t fill);
+// The bindless view a fill is sampled through, made when the fill got its view (0: none yet): the
+// view id (bits 0-15), gcn::TexDim (16-17), kind (18-19: float, uint, sint), filterable (20).
+void set_sampled(uint32_t id, uint32_t fill, uint32_t sampled);
+uint32_t sampled(uint32_t id, uint32_t fill);
 inline uint32_t view_select(uint32_t v) { return v & 0xFFF; }
 inline uint32_t view_base_level(uint32_t v) { return v >> 12 & 0xF; }
 inline uint32_t view_type(uint32_t v) { return v >> 16 & 0xF; }
