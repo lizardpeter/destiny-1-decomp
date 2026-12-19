@@ -266,7 +266,8 @@ void discard_recorded(uint32_t handle);
 void after_gpu(std::function<void()> fn);
 void flip(uint64_t addr, uint32_t width, uint32_t height, uint64_t frame, bool dump);
 // The display buffers sceVideoOutRegisterBuffers declared (the targets a flip shows).
-void display_buffers(int start, const uint64_t* bases, int n);
+// The engine put display buffer `index` (w x h) in record 1: a fill of record 1 with that buffer's image.
+void display_record(uint32_t index, uint32_t w, uint32_t h);
 void print_stats();
 void request_passlog(uint32_t frames);
 uint64_t presented_frames();

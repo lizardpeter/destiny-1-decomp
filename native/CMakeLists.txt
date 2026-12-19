@@ -63,6 +63,7 @@ add_library(d1_gfx STATIC
   gfx/backend/images.cpp
   gfx/backend/descriptors.cpp
   gfx/backend/samplers.cpp
+  gfx/backend/displays.cpp
   gfx/backend/context.cpp
   gfx/check/gcn_interp.cpp
   gfx/check/shader_check.cpp

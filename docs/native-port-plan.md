@@ -201,6 +201,11 @@ Order from here (decided 2026-12-16, after steps 1's textures, buffers and shade
    (only whether the slot is empty); a video-out display buffer is still recognised by its block's
    address. The render-target memory watching (target_current, memory versions) is deleted: nothing
    asked for it once CPU-written textures went.
+   Display buffers (P0061): the engine renders a frame into record 1, which present_prepare points at
+   that frame's display buffer (00818e20 -> 0081b500, the only caller); the enhanced present_prepare tells
+   the backend, which makes it a new fill of record 1 whose image is that buffer's. Display bindings are
+   then record bindings by fill, with nothing read from their blocks; the display buffers and their
+   images live in backend/displays (flips still name a buffer by the memory the engine registered).
 4. The draw record goes: the context's state is what a draw records from, at the call, on the context's
    command buffer; then the capture side of nrender.cpp is deleted.
 

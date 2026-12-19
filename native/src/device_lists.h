@@ -47,6 +47,8 @@ void native_ctx_resources(uint64_t device, const void* textures /*7 x 16 pointer
 void native_ctx_index(uint64_t device, uint32_t handle, const void* object);
 // The record fill a record can be named by now (fill << 8 | id); the enhanced 0081b130 writes it.
 uint32_t native_render_target_fill(uint32_t id);
+// present_prepare put display buffer `index` (w x h) in record 1 (00818e20): record 1's fill is that buffer.
+void native_display_record(uint32_t index, uint32_t w, uint32_t h);
 // A colour binding of record id: its fill reference and the slice it renders (nb::kSliceShift).
 uint32_t native_render_target_binding(uint32_t id);
 // render_target_select_slice (0081a2a0): record id's colour target renders slice `slice` alone.

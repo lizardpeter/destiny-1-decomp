@@ -28,6 +28,7 @@
 #include "formats.h"
 #include "nrender.h"
 #include "backend/render_targets.h"
+#include "backend/displays.h"
 #include "backend/context.h"
 #include "settings.h"
 #ifdef D1_FRONTEND_SDL
@@ -2424,6 +2425,7 @@ void device_list_inherit(uint64_t device, uint64_t saved) { nd::list_inherit(dev
 void device_list_close(uint64_t device, uint64_t record) { nd::list_close(device, record); }
 void device_list_new_pass(uint64_t device) { nd::new_pass(device); }
 uint32_t native_render_target_fill(uint32_t id) { return nb::fill_ref(id); }
+void native_display_record(uint32_t index, uint32_t w, uint32_t h) { ng::display_record(index, w, h); }
 uint32_t native_render_target_binding(uint32_t id) {
     const uint32_t f = nb::fill_ref(id);
     return f == nb::kNoFill ? f : f | nb::slice(id) << nb::kSliceShift;
@@ -2622,11 +2624,11 @@ void native_device_execute_submit(NativeSubmission* batch) {
 }
 
 // The video-out registration's display buffers: the targets the engine renders its frames into and
-// flips (their images are made at their first binding; nrender.cpp color_target).
+// flips (their images are made when present_prepare first puts them in record 1: display_record).
 void native_gfx_display_buffers(int start, void* const* addrs, int n) {
     uint64_t b[16] = {};
     for (int i = 0; i < n && i < 16; ++i) b[i] = uint64_t(reinterpret_cast<uintptr_t>(addrs[i]));
-    ng::display_buffers(start, b, std::min(n, 16));
+    nb::set_display_buffers(start, b, std::min(n, 16));
 }
 void native_gfx_flip(void* addr, uint32_t width, uint32_t height) {
     if (!nr::g_base || !ng::active()) return;

@@ -17,6 +17,7 @@
 #include "backend/gpu_memory.h"
 #include "backend/descriptors.h"
 #include "backend/samplers.h"
+#include "backend/displays.h"
 #include "backend/images.h"
 #include "gcn.h"
 #include "native_memory_policy.h"
@@ -629,6 +630,13 @@ struct Renderer {
         bool on;
         ~UpSlot() { if (on) tr = prev; }
     };
+    // Records on the upload list (submitted ahead of every list) from here: the recorder to go back to.
+    Recorder* upload_list() {
+        Recorder* const prev = tr;
+        tr = &up_rec, up_rec.lr = true;
+        if (up_rec.cur == UINT32_MAX) up_rec.submit_no = submit_seq.load(), begin_record();
+        return prev;
+    }
     UpSlot to_upload_slot() {
         if (!rc().lr || tr == &up_rec) {
             if (rc().in_pass) end_pass();
@@ -875,17 +883,12 @@ struct Renderer {
     void mark_target_fill(uint32_t* depth_regs, uint32_t fill);
     Image* target_of(const uint32_t* depth_regs);  // the image a depth block's fill named (none: unmarked)
     static Image* image_of_ref(uint32_t ref) { return reinterpret_cast<Image*>(nb::image_of(ref) & ~uintptr_t(3)); }
-    uint64_t binds_by_record = 0, binds_display = 0, binds_unrecorded = 0;
+    uint64_t binds_by_record = 0, binds_unrecorded = 0;
     Image* make_color_target(uint32_t slice_max, uint64_t base, VkFormat f, uint32_t w, uint32_t h, uint32_t swap);
     Image* record_image(const uint32_t* rec, bool depth);  // a record's target, from its own fields
     Image* bind_depth(const uint32_t* d, Image* img, bool bind);
     Image* make_depth_target(uint64_t base, VkFormat f, uint32_t w, uint32_t h, bool stencil);
-    // The display buffers the video-out registration declared, and the image each one renders to.
-    struct Display { uint64_t base = 0; Image* img = nullptr; };
-    Display displays[16];
-    std::mutex display_m;
-    Image** display_target(uint64_t base);
-    void display_buffers(int start, const uint64_t* bases, int n);
+    void display_record(uint32_t index, uint32_t w, uint32_t h);  // (under m)
     uint64_t rec_region_base = 0;  // (address of the engine's region base: table +0x155D0)
     std::mutex pass_stats_m;
     std::unordered_map<uint64_t, uint32_t> pass_lists;  // engine pass -> lists that drew in it (this interval)
@@ -2002,42 +2005,41 @@ void Renderer::flush_uploads() {
 // registration declared (sceVideoOutRegisterBuffers) are the other targets the engine binds; they get
 // their image at their first binding. Anything else has no owner: a blocker, logged, not rendered.
 // A colour binding: a record's target by its fill (the reference 0081b130 handed the device, with the slice the
-// record renders), or a video-out display buffer (by the address its own block names).
+// record renders). A display buffer is record 1's fill (display_record).
 Image* Renderer::color_target(const uint32_t* c, uint32_t ref, bool bind) {
-    const uint64_t base = uint64_t(c[0]) << 8;
-    if (!base || !(c[4] >> 2 & 0x1F)) return nullptr;  // (no target in this slot: the block's address or format is 0)
+    if (!c[0] || !(c[4] >> 2 & 0x1F)) return nullptr;  // (no target in this slot: the block's address or format is 0)
     Image* img = image_of_ref(ref);
-    const uint32_t code = nb::binding_slice(ref);
-    uint32_t slice = code ? code - 1 : 0;
-    if (Image** d = display_target(base)) {
-        slice = 0;  // (the reference is whatever record the device had there last)
-        const uint32_t format = (c[4] >> 2) & 0x1F, number = (c[4] >> 8) & 7, swap = (c[4] >> 11) & 3, w = c[6] & 0xFFFF, h = c[6] >> 16;
-        const VkFormat f = fmt::vk_format(fmt::color_to_data_format(format), cb_number_to_nfmt(number));
-        if (!*d && w && h && f != VK_FORMAT_UNDEFINED) *d = make_color_target(0, base, f, w, h, swap);
-        if ((img = *d) && bind && img->swap != swap) img->swap = swap, ++target_views_gen;
-        binds_display += img != nullptr;
-    } else if (img && slice < img->d) ++binds_by_record;
-    else {
+    const uint32_t code = nb::binding_slice(ref), slice = code ? code - 1 : 0;
+    if (!img || slice >= img->d) {
         static int told = 0;
         if (++binds_unrecorded, told++ < 16) log("native renderer: BLOCKER: colour binding (record fill %x, slice %u) has no record image", ref, slice);
         return nullptr;
     }
-    if (img && bind) {
+    ++binds_by_record;
+    if (bind) {
         if (!img->bound) img->bound = true, ++target_views_gen;
         set_base(target_by_base, img->base, img);
         img->last_used = rc().submit_no, img->bind_slice = slice;  // (the slice this binding renders)
     }
     return img;
 }
-Image** Renderer::display_target(uint64_t base) {
-    std::lock_guard dl(display_m);
-    for (auto& d : displays) if (d.base && d.base == base) return &d.img;
-    return nullptr;
-}
-void Renderer::display_buffers(int start, const uint64_t* bases, int n) {
-    std::lock_guard dl(display_m);
-    for (int i = 0; i < n && start + i < int(std::size(displays)); ++i)
-        if (displays[start + i].base != bases[i]) displays[start + i] = {bases[i], nullptr};
+// The engine put display buffer `index` in record 1 (00818e20, from present_prepare): a fill of record 1
+// whose image is that buffer's (made here at its first use: 8_8_8_8 unorm, alt channel order, as the
+// engine's display format 0xF2E00A); the record's T# is marked with the fill, as a target fill's is.
+void Renderer::display_record(uint32_t index, uint32_t w, uint32_t h) {
+    auto* img = reinterpret_cast<Image*>(nb::display_image(index));
+    if (const uint64_t base = nb::display_base(index); !img && base) {  // (on the upload list: the present thread records nothing)
+        Recorder* const prev = upload_list();
+        if (up_rec.cur != UINT32_MAX) img = make_color_target(0, base, fmt::vk_format(10, 0), w, h, 1), flush_uploads();
+        tr = prev, nb::set_display_image(index, reinterpret_cast<uintptr_t>(img));
+    }
+    if (!img) return;
+    const uint32_t fill = nb::begin_fill(1);
+    nb::set_image(1, fill, reinterpret_cast<uintptr_t>(img));
+    if (const uint64_t r0 = nb::records()) {
+        auto* t = reinterpret_cast<uint32_t*>(r0 + 0xE0 + 0xB4);  // (record 1's T#)
+        t[7] = 0xD2000000u | fill << 8 | 1, nb::set_view(1, fill, nb::view_of_tsharp(t));
+    }
 }
 
 // A colour target's image, made at the engine's record fill (or a display buffer's first binding):
@@ -2217,11 +2219,7 @@ void Renderer::texture_written(const uint32_t* t) {
         return;
     }
     std::lock_guard lk(m);
-    Recorder* const prev = tr;
-    struct Restore { Recorder* p; ~Restore() { tr = p; } } restore{prev};
-    tr = &up_rec;
-    up_rec.lr = true;
-    if (up_rec.cur == UINT32_MAX) up_rec.submit_no = submit_seq.load(), begin_record();
+    struct Restore { Recorder* p; ~Restore() { tr = p; } } restore{upload_list()};
     if (up_rec.cur == UINT32_MAX) return;
     const uint64_t bytes = uint64_t(ts.width) * ts.height * (fi.bpp / 8);
     Buffer sb;
@@ -3691,10 +3689,7 @@ void Renderer::order_attachments(Image* const* imgs, size_t count) {
 // The image an engine flush names (its record's, or a display buffer's); none when nothing has
 // rendered it natively.
 Image* Renderer::flushed_image(const uint32_t* regs, uint32_t ref, bool depth) {
-    if (Image* img = depth ? target_of(regs) : image_of_ref(ref)) return img;
-    if (depth) return nullptr;
-    Image** d = display_target(uint64_t(regs[0]) << 8);
-    return d ? *d : nullptr;
+    return depth ? target_of(regs) : image_of_ref(ref);
 }
 
 // flush_render_targets / resolve_depth: what the named targets' passes rendered becomes readable by
@@ -5120,10 +5115,7 @@ void Renderer::record_filled(const uint32_t* rec, bool target_fill) {
     uint32_t rt[13];
     if (depth) std::memcpy(rt, rec + 0x15, 52);
     else std::memcpy(rt, rec + 0x22, 44);
-    Recorder* const prev = tr;
-    tr = &up_rec;
-    up_rec.lr = true;
-    if (up_rec.cur == UINT32_MAX) up_rec.submit_no = submit_seq.load(), begin_record();
+    Recorder* const prev = upload_list();
     ++rec_fills;
     const uint64_t before = st.targets;
     Image* img = up_rec.cur == UINT32_MAX ? nullptr : record_image(rec, depth);
@@ -6319,9 +6311,8 @@ VkFormat unorm_of(VkFormat f) {
 // Blit the flipped video-out image into the window, letterboxed to keep its aspect ratio.
 void Renderer::present(uint64_t addr) {
     if (sc.failed || !opt.window_size) return;
-    Image** disp = display_target(addr);
-    if (!disp || !*disp) return;
-    Image* src = *disp;
+    Image* const src = reinterpret_cast<Image*>(nb::display_image_of(addr));
+    if (!src) return;
     uint32_t ww = 0, wh = 0;
     opt.window_size(ww, wh);
     if (!ww || !wh) return;  // minimised
@@ -6662,9 +6653,9 @@ bool Renderer::save_image(Image* img, const char* path) {
 void Renderer::dump(uint64_t addr, uint32_t, uint32_t, uint64_t frame) {
     if (!opt.frames_dir) return;
     char path[512];
-    if (Image** disp = display_target(addr); disp && *disp) {
+    if (Image* disp = reinterpret_cast<Image*>(nb::display_image_of(addr))) {
         std::snprintf(path, sizeof path, "%s/f%06llu.ppm", opt.frames_dir, (unsigned long long)frame);
-        save_image(*disp, path);
+        save_image(disp, path);
     }
     // D1_NG_TARGETS: every render target this frame used, in creation order
     if (opt.dump_targets) {
@@ -6832,7 +6823,11 @@ void engine_buffers_released(uint32_t pool) {
     if (g) g->engine_buffers_released(pool);
 }
 void* dynamic_buffer_memory(uint64_t obj, uint64_t bytes) { return g ? g->dynamic_buffer_memory(obj, bytes) : nullptr; }
-void display_buffers(int start, const uint64_t* bases, int n) { if (g) g->display_buffers(start, bases, n); }
+void display_record(uint32_t index, uint32_t w, uint32_t h) {
+    if (!g) return;
+    std::lock_guard lk(g->m);
+    g->display_record(index, w, h);
+}
 void target_record_filled(const uint32_t* rec, uint32_t format) {
     if (!g) return;
     std::lock_guard lk(g->m);
@@ -7248,13 +7243,13 @@ void print_stats() {
                 double(g->pass_lists.size()) / fr2, g->pass_lists.empty() ? 0.0 : 100.0 * double(multi) / double(g->pass_lists.size()), most);
             g->pass_lists.clear(), g->pass_draws = 0;
         }
-        log("native renderer: render-target records: %llu filled (%llu new images), %llu released; target bindings: %llu by record, %llu display buffers, %llu with no owner (blocker); "
+        log("native renderer: render-target records: %llu filled (%llu new images), %llu released; target bindings: %llu by record, %llu with no owner (blocker); "
             "sampled targets: %llu resolutions of a fill, %llu records not filled yet; slots naming nothing native %llu (blocker); T#-only records %llu",
             (unsigned long long)g->rec_fills, (unsigned long long)g->rec_made, (unsigned long long)g->rec_releases,
-            (unsigned long long)g->binds_by_record, (unsigned long long)g->binds_display, (unsigned long long)g->binds_unrecorded, (unsigned long long)g->rec_samples.exchange(0),
+            (unsigned long long)g->binds_by_record, (unsigned long long)g->binds_unrecorded, (unsigned long long)g->rec_samples.exchange(0),
             (unsigned long long)g->rec_unready.exchange(0), (unsigned long long)g->unnamed_samples.exchange(0),
             (unsigned long long)std::exchange(g->rec_tsharp_only, 0));
-        g->rec_fills = g->rec_made = g->rec_releases = g->binds_by_record = g->binds_display = g->binds_unrecorded = 0;
+        g->rec_fills = g->rec_made = g->rec_releases = g->binds_by_record = g->binds_unrecorded = 0;
         log("native renderer: render-target placement: %llu in the engine's region, %llu outside; Vulkan needs more than the engine's bytes for %llu (at most %.2fx)",
             (unsigned long long)g->rec_region, (unsigned long long)g->rec_out, (unsigned long long)g->rec_over, g->rec_ratio_max);
         g->rec_region = g->rec_out = g->rec_over = 0, g->rec_ratio_max = 0;

@@ -780,6 +780,7 @@ D1_GAME_ABI bool present_prepare_enhanced(GfxDevice* device, const uint16_t* res
         game_function<D1_GAME_ABI void()>(0x00818300)();
     }
     game_function<D1_GAME_ABI void(const RenderTargetRegs*)>(0x00818e20)(&device->display_targets[device->globals->display_buffer]);
+    native_display_record(device->globals->display_buffer, device->display_width, device->display_height);  // (P0061)
     return true;
 }
 D1_ENHANCED(007e5590, present_prepare_enhanced);
