@@ -77,13 +77,11 @@ struct Draw {
     uint64_t shader_res[kStages] = {}; // resource epoch at native preparation (0: unregistered)
     uint32_t num_vb = 0;
     VertexStream vb[16];        // per vertex buffer API slot (vertex declaration element): address, stride, records, formats
-    uint32_t tex[kStages][16][8] = {};
     uint16_t tex_mask[kStages] = {}, smp_mask[kStages] = {};
     uint16_t active_tex_mask[kStages] = {}; // published translator mask, intersected with captured bindings
     uint16_t native_tex_ready[kStages] = {}; // registered resident views resolved during resource preparation
     uint32_t geo_captured = 0;             // native_geo slots (bit 16: index buffer) resolved at capture
     bool material_ready = false;           // shader identity, slot masks and engine texture views resolved at capture
-    const uint32_t* T(int s, uint32_t i) const { return (tex_mask[s] >> (i & 15) & 1) ? tex[s][i & 15] : nullptr; }
     struct Cb { uint64_t addr; uint32_t size; } cb[kStages][16] = {};
     // Engine resources: identity id << 32 | epoch, 0 when not a registered resource.
     uint64_t tex_res[kStages][16] = {};

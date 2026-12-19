@@ -2953,9 +2953,6 @@ uint32_t topology_of(uint32_t prim, VkPrimitiveTopology& t) {
     }
 }
 
-gcn::TexDim slot_dim(const uint32_t* t) {
-    return t ? tex_dim(fmt::decode_tsharp(t).type) : gcn::TexDim::Tex2D;
-}
 
 // Memoized: a draw's pipeline depends only on its shaders, primitive, render state, vertex
 // formats (dr.vb_sig), target formats and its pre-resolved 4-bit per-slot (TexDim, tex_kind)
@@ -4405,9 +4402,7 @@ static bool same_tex_stage(const Draw& a,const Draw& b,unsigned stage,uint16_t m
         if(a.tex_native[stage][i]!=b.tex_native[stage][i])return false;
         if(a.tex_native[stage][i])continue;
         if(a.tex_ref[stage][i]!=b.tex_ref[stage][i]||a.tex_rtv[stage][i]!=b.tex_rtv[stage][i])return false;
-        if(a.tex_ref[stage][i]!=nb::kNoFill)continue;
-        if(a.tex_res[stage][i]!=b.tex_res[stage][i]||
-           std::memcmp(a.tex[stage][i],b.tex[stage][i],32)!=0)return false;
+        if(a.tex_res[stage][i]!=b.tex_res[stage][i])return false;
     }
     return true;
 }
@@ -4467,9 +4462,8 @@ void Renderer::resolve_draw_resources(Draw* const* draws, size_t count, std::uni
                     fmask|=dr.tex_filter_mask[s]&bit;
                     continue;
                 }
-                const uint32_t* T = dr.tex[s][slot];  // (a slot naming nothing native: its T#, for the placeholder's dimension)
                 const uint32_t ref = dr.tex_ref[s][slot], rv = dr.tex_rtv[s][slot];
-                const gcn::TexDim dim = ref != nb::kNoFill ? tex_dim(nb::view_type(rv)) : slot_dim(T);
+                const gcn::TexDim dim = ref != nb::kNoFill ? tex_dim(nb::view_type(rv)) : gcn::TexDim::Tex2D;  // (else: a blocker's placeholder)
                 const uint64_t tres = dr.tex_res[s][slot];
                 const uintptr_t rt = dr.tex_target[s][slot];
                 if (rt && s == 1 && !rc().local_reads.empty()) {  // (the attachment, read in place: no view)
