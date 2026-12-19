@@ -1,0 +1,88 @@
+# Native platform inventory: memory, IO, threads, libc (measured 2026-12-19)
+
+The renderer is one boundary. The other is the console platform the engine calls: Sony's libc, the
+kernel (memory, threads, time, files) and the system services. Today the runtime loads the retail
+eboot and Sony's `libc.prx`, and answers the eboot's Sony imports. "Native" has the same meaning here
+as in AGENTS.md ("Native only"): the engine's own call sites call PC APIs directly (faithful function
+in `src/`, an `enhanced/` override calling the PC API); nothing pretends to be the console underneath.
+An import that is reimplemented with the console's semantics (fake physical memory, Sony error codes,
+Sony handle tables) is an emulation layer, however thin, and is counted as such.
+
+## Where each import goes now (Earth patrol run, `imports:` log line)
+
+| | relocations | what it is |
+|---|---|---|
+| Sony `libc.prx`, loaded and executed | 3,223 | the C and C++ runtime: allocators (through the SDK's malloc replacement into Sony's mspace), stdio, math, Dinkumware STL internals, C++ ABI (RTTI vtables 2,633 of the rows, exceptions, guards) |
+| native libc leaves | 39 | memcpy, strlen, ... (host functions behind the import) |
+| HLE (Sony APIs reimplemented) | 400 | libkernel (95 names: memory, pthreads, semaphores, event flags, equeues, files, time), Gnm driver, video out, audio, pad, net, http, NP, dialogs, ... |
+| logging stubs | 171 | trophies, dialogs, voice, exception and coredump handlers, ... |
+| FIOS (file IO) | 30 | a native host provider (no Sony module), still behind the 22 FIOS imports |
+
+## Memory
+
+The engine's memory is the console's model, emulated:
+
+| engine function | what it does | now |
+|---|---|---|
+| `00002450` user_malloc_init (and 2510 / 2550-2650: free, malloc, calloc, realloc, memalign, posix_memalign, reallocalign, stats) | the SDK's malloc replacement: 64 MB of direct memory mapped, handed to Sony's `sceLibcMspaceCreate`; Sony's libc routes `malloc` / `new` here | fake physical memory (HLE `sceKernelAllocateDirectMemory`, a bump counter in a 4.5 GB pretend pool), Sony's mspace code executing |
+| `000b4780` region_reserve / `000b4630` region_commit (and `000b2bd0` / `000b2f40` suballocate / release) | the engine's named virtual-range arenas, committed in chunks; type 1 is the console's GPU-visible memory | type 1: native host backing through hooks in native_gfx.cpp (not decompiled); every other type: HLE direct memory |
+| `01279200` / `01279290` | page allocator and its release (by virtual query) | HLE direct memory |
+| `00058490` | virtual queries | HLE |
+
+Native form: the arenas are host reservations committed with the host's commit call; the "physical"
+pool, the allocation counter and the `Region` table's direct-memory bookkeeping disappear. GPU-class
+memory is CPU memory that the renderer uploads from at the engine's load and bind calls (it already
+does: textures and buffers are Vulkan objects); with the asset loads reaching Vulkan directly (next
+row of the renderer plan) the GPU arenas shrink to staging. The user heap is the host's allocator, which
+only works once every allocator entry point is the host's together (see libc).
+
+## libc and the C++ runtime
+
+Sony's libc is the Dinkumware C/C++ library plus the Itanium C++ ABI, the same ABI the host's
+libc++abi uses on Linux and with llvm-mingw on Windows. The game's code was compiled against
+Dinkumware headers, so its inline STL calls Dinkumware internals (`_Xlength_error`, `_Stoll`,
+`_Getptolower`, `std::_Winit`, ...). Native form: `libc.prx` is not loaded; the standard C functions
+are the host's; the Dinkumware internals the headers call are small native functions (decompiled from
+`libc.prx`, which is game code shipped with the game); RTTI vtables and the exception ABI come from the
+host's libc++abi with the eboot's unwind tables registered (`__register_frame`). The allocator family
+(malloc, free, calloc, realloc, memalign, posix_memalign, new, delete and the user malloc hooks) moves
+in one step, because a pointer from one allocator must never reach the other's free.
+
+## Threads, synchronisation, time
+
+95 libkernel names, mostly `scePthread*` (304 mutex-lock call sites in 19 files: the engine's lock
+wrappers, inlined), semaphores, event flags, equeues, `sceKernelReadTsc` / clock calls. They are host
+primitives behind Sony signatures and error codes. Native form: the engine's thread, lock, event and
+clock wrappers (a handful of functions each) decompiled and overridden to call the host's; the TLS
+emulation (`pc_guest_tls.h`, the patched `fs:[0]` accesses) goes with the last Sony thread API.
+
+## Files and IO
+
+File IO has two engine paths: the FIOS wrappers (`00080xxx`: open, positional async reads with
+completion callbacks, stat, directories) and direct `sceKernelOpen` / `Read` / `Pread` (17 call sites).
+FIOS is served by a native host provider (`pc_file_queue.h`, `pc_paths.h`, mount mapping), so the IO
+itself is host IO, but through the Sony API shape. Native form: the engine's FIOS wrappers and its
+kernel-file call sites overridden to the native file service directly (same queue, no FIOS
+operation/handle emulation), PlayGo (10 imports) replaced by "everything installed".
+
+## Services
+
+Audio out, pad, video out, user service, system service, NP (PSN), dialogs, trophies, voice, net,
+http and SSL. Input and video out are already native at the engine's level (native_input, the Vulkan
+presentation); the rest are HLE or stubs. Native form, per service: the engine's caller decompiled and
+given its PC meaning (audio: the engine's mixer output to the host audio device; NP and http: the
+project's own backend; dialogs and trophies: none, or PC equivalents).
+
+## Order
+
+1. Memory arenas and the page allocator (`000b4780`, `000b4630`, `000b2bd0`, `000b2f40`, `01279200`,
+   `01279290`): decompiled, overridden to host reservations; the hook version in native_gfx.cpp and
+   the direct-memory emulation for those callers deleted.
+2. libc.prx removed: allocator family, then stdio/math/strings, then the Dinkumware internals and the
+   C++ ABI; the user malloc hooks and `sceLibcMspace*` deleted with it.
+3. Threads, locks, events and clocks at the engine's wrappers; TLS emulation deleted.
+4. Files: the FIOS wrappers and kernel-file call sites to the native file service; FIOS imports deleted.
+5. Services, one at a time.
+
+Each step is measured by the `imports:` line (relocations to libc.prx, HLE, stubs) and the number of
+retail modules loaded, the platform's equivalent of the renderer's translation ratchet.

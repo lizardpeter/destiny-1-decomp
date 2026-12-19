@@ -97,7 +97,8 @@ struct Region { uint64_t size; int prot; bool direct; uint64_t phys; char name[3
 static std::map<uint64_t, Region> g_regions;  // start -> region
 static std::atomic<uint64_t> g_regions_gen{1};
 static uint64_t g_va_next = 0x400000000ull;
-// Only reservations created by the native asset hook may be committed by it.
+// The PC's own reservations (native_memory_reserve): only these are committed by native_memory_commit,
+// and nothing else may be mapped over them.
 static std::map<uint64_t,uint64_t> g_native_asset_reservations;
 
 static int host_prot(int p) {
@@ -141,41 +142,57 @@ static void* do_map(uint64_t want, uint64_t len, int prot, bool fixed, bool dire
     return direct ? os::phys_map(va, len, off, host_prot(prot), fixed) : os::alloc(va, len, host_prot(prot), fixed);
 }
 
-uint64_t reserve_native_asset_region(uint64_t size) {
-    if(!size||(size&(asset_region::alignment-1)))return 0;
+// The PC's own memory, for the engine's memory functions (enhanced/.../engine/memory): a reservation,
+// commits inside one, and allocations of their own; each committed range is in the mapping table.
+static void track(uint64_t address, uint64_t size, const char* name) {
+    Region r{size, 0x33, false, 0, {}};
+    std::strncpy(r.name, name ? name : "native", sizeof r.name - 1);
+    r.identity = g_regions_gen.fetch_add(1, std::memory_order_release) + 1;
+    g_regions.emplace(address, r);
+}
+uint64_t native_memory_reserve(uint64_t size, uint64_t align) {
+    if (!size || size >= asset_region::address_limit) return 0;
     std::lock_guard lk(g_mem_mutex);
-    const uint64_t va=pick_va(0,size,asset_region::alignment);
-    if(!va||va>=asset_region::address_limit||size>asset_region::address_limit-va)return 0;
-    void* p=os::reserve(va,size,false);
-    if(!p)return 0;
-    if(uint64_t(p)!=va){os::release(p,size);return 0;}
-    g_native_asset_reservations.emplace(va,size);
-    log("native asset region: reserved %#llx bytes at %#llx",
-        (unsigned long long)size,(unsigned long long)va);
+    const uint64_t va = pick_va(0, size, std::max<uint64_t>(align, asset_region::alignment));
+    if (!va || va >= asset_region::address_limit || size > asset_region::address_limit - va) return 0;
+    void* p = os::reserve(va, size, false);
+    if (!p) return 0;
+    if (uint64_t(p) != va) { os::release(p, size); return 0; }
+    g_native_asset_reservations.emplace(va, size);
     return va;
 }
-
-bool commit_native_asset_region(uint64_t base,uint64_t address,uint64_t size) {
-    if(!size||((address|size)&(asset_region::alignment-1)))return false;
+bool native_memory_commit(uint64_t address, uint64_t size, const char* name) {
+    if (!size || ((address | size) & (os::granularity() - 1))) return false;  // (whole host allocation units)
     std::lock_guard lk(g_mem_mutex);
-    const auto reservation=g_native_asset_reservations.find(base);
-    if(reservation==g_native_asset_reservations.end()||
-       !mapping_contains(base,reservation->second,address,size))return false;
-    // Never replace an existing mapped allocation, even inside our reservation.
-    auto next=g_regions.lower_bound(address);
-    if(next!=g_regions.end()&&asset_region::overlaps(address,size,next->first,next->second.size))return false;
-    if(next!=g_regions.begin()){
-        const auto prev=std::prev(next);
-        if(asset_region::overlaps(address,size,prev->first,prev->second.size))return false;
-    }
-    void* p=os::alloc(address,size,os::kRead|os::kWrite,true);
-    if(uint64_t(p)!=address)return false;
-    Region r{size,0x33,false,0,"native_asset",0};
-    r.identity=g_regions_gen.fetch_add(1,std::memory_order_release)+1;
-    g_regions.emplace(address,r);
-    log("native asset region: committed %#llx bytes at %#llx",
-        (unsigned long long)size,(unsigned long long)address);
+    auto res = g_native_asset_reservations.upper_bound(address);
+    if (res == g_native_asset_reservations.begin()) return false;
+    --res;
+    if (!mapping_contains(res->first, res->second, address, size)) return false;
+    // never over a committed range
+    auto next = g_regions.lower_bound(address);
+    if (next != g_regions.end() && asset_region::overlaps(address, size, next->first, next->second.size)) return false;
+    if (next != g_regions.begin() && asset_region::overlaps(address, size, std::prev(next)->first, std::prev(next)->second.size)) return false;
+    if (uint64_t(os::alloc(address, size, os::kRead | os::kWrite, true)) != address) return false;
+    track(address, size, name);
     return true;
+}
+void* native_memory_alloc(uint64_t size, uint64_t align, const char* name) {
+    if (!size) return nullptr;
+    std::lock_guard lk(g_mem_mutex);
+    const uint64_t va = pick_va(0, size, align);
+    void* p = os::alloc(va, size, os::kRead | os::kWrite, true);
+    if (uint64_t(p) != va) { if (p) os::release(p, size); return nullptr; }
+    track(va, size, name);
+    return p;
+}
+bool native_memory_free(void* p) {
+    std::lock_guard lk(g_mem_mutex);
+    const auto it = g_regions.find(uint64_t(p));
+    if (!p || it == g_regions.end()) return false;
+    const uint64_t size = it->second.size;
+    g_regions.erase(it);
+    g_regions_gen.fetch_add(1, std::memory_order_release);
+    return os::release(p, size);
 }
 
 static uint64_t sceKernelGetDirectMemorySize() { return kDirectMemSize; }

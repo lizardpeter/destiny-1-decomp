@@ -38,8 +38,6 @@
 #include "os.h"
 #include "frame_telemetry.h"
 #include "host_memory.h"
-#include "native_asset_region.h"
-#include "native_asset_suballocation.h"
 #include "../gfx/native_resource_move.h"
 #include "../gfx/native_buffer_binding.h"
 #include "../gfx/native_pool_contract.h"
@@ -578,143 +576,6 @@ bool hook(uint64_t off, Fn host, Fn& orig, const char* name) {
     return true;
 }
 
-// Engine GPU-class backing (0xB4780 reserve / 0xB4630 commit).
-// Keep the 0x30-byte retail descriptor and higher-level suballocation intact.
-namespace asset_backing {
-using ReserveFn=D1_SYSV uint64_t(*)(uint32_t,uint64_t,uint64_t,uint64_t);
-using CommitFn=D1_SYSV uint64_t(*)(uint64_t,uint64_t,uint8_t);
-ReserveFn original_reserve;
-CommitFn original_commit;
-template<class T> void store(uint64_t region,uint64_t off,T value){
-    std::memcpy(reinterpret_cast<void*>(region+off),&value,sizeof value);
-}
-D1_SYSV uint64_t reserve(uint32_t type,uint64_t bytes,uint64_t name,uint64_t region){
-    if(type!=1)return original_reserve(type,bytes,name,region);
-    const uint64_t rounded=asset_region::reserve_size(bytes);
-    const uint64_t base=rounded?reserve_native_asset_region(rounded):0;
-    store(region,0,uint64_t(0));store(region,8,uint64_t(0));
-    store(region,0x10,bytes);store(region,0x18,base);
-    store(region,0x20,name);store(region,0x28,type);
-    store(region,0x2c,uint8_t(0));
-    return base;
-}
-D1_SYSV uint64_t commit(uint64_t region,uint64_t bytes,uint8_t top){
-    if(field<uint32_t>(region,0x28)!=1)return original_commit(region,bytes,top);
-    const uint64_t base=field<uint64_t>(region,0x18);
-    const auto p=asset_region::plan(base,field<uint64_t>(region,0x10),
-        field<uint64_t>(region,0),field<uint64_t>(region,8),bytes,
-        top!=0,field<uint8_t>(region,0x2c)!=0);
-    if(!p.address||!commit_native_asset_region(base,p.address,bytes))return 0;
-    store(region,top?8:0,p.next_cursor);
-    return p.address;
-}
-// The original global GPU region is index 2. Its outer callers still own
-// the cortex allocator lock and container list. Mirror the existing fields
-// rather than inventing a competing handle or independent free-list domain.
-using AllocFn=D1_SYSV uint64_t(*)(uint64_t,uint32_t,uint8_t,int32_t);
-using FreeFn=D1_SYSV bool(*)(uint64_t,uint64_t,uint32_t,uint8_t,int32_t);
-AllocFn original_alloc;
-FreeFn original_free;
-uint64_t gpu_region(){return nr::g_base+0x1AF9D68+2*0x70;}
-asset_suballocation::State state(uint64_t r){
-    return {field<uint64_t>(r,0),field<uint64_t>(r,8),field<uint64_t>(r,0x10),
-        field<uint64_t>(r,0x18),field<uint64_t>(r,0x38),
-        field<uint64_t>(r,0x40),field<uint64_t>(r,0x48)};
-}
-void account(uint32_t tag,uint64_t bytes,bool add){
-    const uint64_t counter=nr::g_base+0x1AF9FA0+uint64_t(tag)*8;
-    const uint64_t old=field<uint64_t>(counter,0);
-    store(counter,0,add?old+bytes:old-bytes);
-}
-D1_SYSV uint64_t allocate(uint64_t bytes,uint32_t tag,uint8_t top,int32_t index){
-    if(index!=2)return original_alloc(bytes,tag,top,index);
-    const uint64_t r=gpu_region();
-    const auto s=state(r);
-    const bool growable=nr::eb<uint8_t>(0x1AF9CE8)!=0;
-    const auto a=asset_suballocation::allocate(s,bytes,top!=0,growable);
-    if(a.path==asset_suballocation::Path::fallback)return original_alloc(bytes,tag,top,index);
-    if(a.path==asset_suballocation::Path::redistribute_high){
-        store(r,0x50,field<uint64_t>(r,0x50)+a.padding);
-    } else if(a.path==asset_suballocation::Path::grow_high){
-        // Preserve the original padding and used-side mutation even if
-        // the following physical/host commit fails.
-        store(r,0x50,field<uint64_t>(r,0x50)+a.padding);
-        store(r,0x48,s.high_backed);
-        if(!commit(r+8,a.growth,1))return 0;
-        store(r,0x38,s.committed+a.growth);
-    } else if(a.path==asset_suballocation::Path::grow_low){
-        if(!commit(r+8,a.growth,0))return 0;
-        store(r,0x38,s.committed+a.growth);
-    }
-    store(r,8,a.low_backed);store(r,0x10,a.high_backed);
-    store(r,top?0x48:0x40,a.used);
-    if(top)store(r,0x58,uint8_t(1));
-    account(tag,bytes,true);
-    return a.address;
-}
-asset_suballocation::ContainerHead container_head(uint64_t r,uint64_t address){
-    using Head=asset_suballocation::ContainerHead;
-    const uint16_t first=field<uint16_t>(r,0x64);
-    if(first==0xffff)return Head{true};
-    // 0xB2FF6: both table offsets are relative to their own fields.
-    const uint64_t table=nr::g_base+0x1AD5000;
-    const uint64_t stride=field<uint64_t>(table,0x10);
-    const uint64_t entries=table+field<uint64_t>(table,0);
-    const uint64_t links=table+8+field<uint64_t>(table,8);
-    // 0xB3820 initializes 0x1D1 entries with 0x140-byte stride.
-    if(stride!=0x140||first>=0x1d1)return {};
-    const uint64_t addr=field<uint64_t>(entries+stride*first,0x30);
-    if(addr!=address)return Head{true,true,false,addr,0};
-    const uint16_t next=field<uint16_t>(links+uint64_t(first)*4,0);
-    if(next==0xffff)return Head{true,true,false,addr,0};
-    if(next>=0x1d1||next==first)return {};
-    return Head{true,true,true,addr,field<uint64_t>(entries+stride*next,0x30)};
-}
-D1_SYSV bool release(uint64_t address,uint64_t bytes,uint32_t tag,uint8_t top,int32_t index){
-    if(index!=2)return original_free(address,bytes,tag,top,index);
-    const uint64_t r=gpu_region();
-    const auto s=state(r);
-    const bool growable=nr::eb<uint8_t>(0x1AF9CE8)!=0;
-    const bool active=field<uint8_t>(r,0x58)!=0;
-    asset_suballocation::ContainerHead head;
-    if(top&&!active&&asset_suballocation::valid(s)&&
-       address==s.base+(growable?s.capacity:s.committed)-s.high_used)
-        head=container_head(r,address);
-    const auto a=asset_suballocation::release(s,address,bytes,top!=0,
-        growable,nr::eb<uint8_t>(0x1AFA150)==1,active,head);
-    if(!a.handled)return original_free(address,bytes,tag,top,index);
-    if(!a.success)return false;
-    if(a.dirty)store(r,0x59,uint8_t(1));
-    else store(r,top?0x48:0x40,a.used);
-    account(tag,bytes,false);
-    return true;
-}
-// The outer callers (including AF8F0) already hold the allocator lock.
-// B34F0 is the common container-release boundary, not a GPU-only hook.
-D1_SYSV bool release_container(uint32_t id){
-    const uint64_t table=nr::g_base+0x1ad5000;
-    // The recovered fixed table has 465 entries of 320 bytes. Reject
-    // invalid IDs instead of indexing outside the native contract.
-    if(id>=0x1d1||field<uint64_t>(table,0x10)!=0x140)return false;
-    return ng::pool::release_container(table,nr::g_base+0x1af9d68,
-        nr::g_base+0x1af9cc0,uint16_t(id),
-        [](uint32_t k){return nr::eb<int32_t>(0x15b5b60+uint64_t(k)*4);},
-        [](uint64_t addr,uint64_t bytes,uint32_t kind,uint8_t top,int32_t region){
-            return reinterpret_cast<FreeFn>(nr::g_base+0xb2f40)(addr,bytes,kind,top,region);
-        });
-}
-bool install(){
-    // Required native production cohorts. The individual allocator
-    // functions still explicitly identify unreconstructed cases.
-    bool ok=hook(0xB4780,&reserve,original_reserve,"asset_region_reserve");
-    ok&=hook(0xB4630,&commit,original_commit,"asset_region_commit");
-    ok&=hook(0xB2BD0,&allocate,original_alloc,"asset_region_suballocate");
-    ok&=hook(0xB2F40,&release,original_free,"asset_region_release");
-    ok&=replace_eboot_function(0xB34F0,reinterpret_cast<const void*>(&release_container));
-    if(!ok)log("nd: required native asset backing/release installation failed");
-    return ok;
-}
-} // namespace asset_backing
 
 // ---------------------------------------------------------------------------- engine resource events
 namespace resev {
@@ -2056,7 +1917,6 @@ bool native_gfx_install() {
     ok &= replace_eboot_function(0xF7CF90,reinterpret_cast<const void*>(&nr::build_vsharp_blocked));
     ok &= replace_eboot_function(0xF7D180,reinterpret_cast<const void*>(&nr::build_csharp_blocked));
     ok &= replace_eboot_function(0xF7D010,reinterpret_cast<const void*>(&nr::buffer_memory_type_blocked));
-    ok &= asset_backing::install();
     ok &= nd::install();
     log("native gfx: %s", ok ? "native device ready" : "required native device hooks failed");
     return ok;

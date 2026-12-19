@@ -24,8 +24,11 @@ bool guest_matches_current_spans(uint64_t addr,uint64_t size,const MappingSpans&
 bool guest_capture_write_spans(uint64_t addr,uint64_t size,MappingSpans& spans);
 bool guest_write_current_spans(uint64_t addr,uint64_t size,const MappingSpans& spans,const void* source);
 void register_native_host_region(uint64_t base, uint64_t size);
-// Private host backing for engine GPU-class regions. Reserve/commit are
-// separate so the original two-ended allocator can retain stable addresses.
-uint64_t reserve_native_asset_region(uint64_t size);
-bool commit_native_asset_region(uint64_t base,uint64_t address,uint64_t size);
+// The PC's own memory for the engine's memory functions (enhanced/.../engine/memory/virtual_region.cpp):
+// a reservation (0: none), host memory committed inside one (at its place, for the engine's two-ended
+// regions), and allocations of their own, freed by address. Committed memory is in the mapping table.
+uint64_t native_memory_reserve(uint64_t size, uint64_t align);
+bool native_memory_commit(uint64_t address, uint64_t size, const char* name);
+void* native_memory_alloc(uint64_t size, uint64_t align, const char* name);
+bool native_memory_free(void* p);
 } // namespace d1
