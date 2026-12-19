@@ -42,26 +42,13 @@ uint32_t render_state(const RenderState& s);
 const RenderState& render_state_of(uint32_t id);
 
 struct Draw {
-    // ZPass / PredOn / PredOff: command-buffer events at their place among the draws (not draws):
-    // an occlusion counter dump to index_addr (ZPASS_DONE), draw predication on the query results
-    // at index_addr (count bit 0: draw if visible) and its end (SET_PREDICATION)
-    // Dma / WriteData: CP memory writes (DMA_DATA: src index_addr -> dst caller, count bytes,
-    // prim = src_sel, index32 = dst_sel, instances = fill value; WRITE_DATA: inline_vertices -> caller),
-    // done in order so draws after them read the new data
-    // CopyTarget: the engine's target-to-target copy (compute_copy 0x7E05C0): color[0] is the
-    // source render target, color[1] the destination, copy_rect the region.
-    // Sync: one of the engine's own synchronisation calls. gpu_flush_wait (007e03a0, the console's
-    // end-of-pipe wait and cache flush): everything before it visible to what follows (sync_mask 0).
-    // flush_render_targets (007df6e0, a colour-cache flush of each enabled target's range) and
-    // resolve_depth (007e08a0, the source depth made readable): the named targets only, color[i]
-    // for sync_mask bit i, depth for bit 4.
-    enum Kind : uint8_t { Indexed, Auto, Clear, ZPass, PredOn, PredOff, Dma, WriteData, Eop, CopyTarget, Sync };
+    // A context's draw (Indexed, Auto) or clear: the state its setters left, updated in place by each
+    // draw call and recorded at the call (one per device context; never queued).
+    enum Kind : uint8_t { Indexed, Auto, Clear };
     Kind kind = Auto;
     uint8_t prim = 4;           // VGT_DI_PRIM_TYPE
     uint8_t index32 = 0;
-    uint32_t copy_rect[6] = {};  // CopyTarget: source x, y, width, height, destination x, y
     uint8_t clear_flags = 0;    // Clear: bits 2..5 color MRT 0..3, 0x40 depth, 0x80 stencil
-    uint8_t sync_mask = 0;      // Sync: the targets named (see Kind)
     uint32_t count = 0, instances = 1;
     uint32_t first_vertex = 0;  // Auto: the first vertex (draw_quads: its place in the engine's identity index list)
     uint64_t index_addr = 0;    // Indexed: first index
@@ -69,9 +56,6 @@ struct Draw {
     uint32_t seq = 0;
     uint32_t frame = 0;         // video-out flip count when recorded
     uint64_t caller = 0;        // engine call site (diagnostics)
-    // Ordered native copies optionally capture the actual host mapping lifetimes.
-    MappingSpans dma_src_spans, dma_dst_spans;
-    bool dma_checked = false;
     const uint8_t* vs = nullptr;  // engine vertex shader object (fetch shader size/address, Gnm VsShader at +0x14)
     const uint8_t* ps = nullptr;  // Gnm PsShader
     uint64_t shader_res[kStages] = {}; // resource epoch at native preparation (0: unregistered)
@@ -81,7 +65,6 @@ struct Draw {
     uint16_t active_tex_mask[kStages] = {}; // published translator mask, intersected with captured bindings
     uint16_t native_tex_ready[kStages] = {}; // registered resident views resolved during resource preparation
     uint32_t geo_captured = 0;             // native_geo slots (bit 16: index buffer) resolved at capture
-    bool material_ready = false;           // shader identity, slot masks and engine texture views resolved at capture
     struct Cb { uint64_t addr; uint32_t size; } cb[kStages][16] = {};
     // Engine resources: identity id << 32 | epoch, 0 when not a registered resource.
     uint64_t tex_res[kStages][16] = {};
@@ -126,9 +109,6 @@ struct Draw {
     float clear_depth = 1;
     uint8_t clear_stencil = 0;
     std::vector<uint8_t> inline_vertices;  // draw from an inline vertex buffer: V# bases are offsets into it
-    // A context's live draw: the state its setters left, updated in place by each draw call and
-    // recorded at the call; never queued or released (a queued draw is a copy).
-    bool live = false;
 };
 
 // A window to present to (native handles; see vk::create_surface).
@@ -169,28 +149,26 @@ uint64_t record_serial();
 uint32_t constant_alignment();
 bool records_done(uint64_t serial);
 
-constexpr uint8_t kEopLabel = 0xE0;  // Draw::prim of a WriteData that is an end-of-pipe label
 // A list recorded as the engine builds it (renderer step 2): recording_add records items into the list's
 // own command buffer (called at each target binding and at the list's end), recording_end ends it and
 // returns its submission handle (false: nothing recorded), recording_abort drops it unsubmitted.
 struct ListRecording;
 ListRecording* recording_new();
-bool recording_add(ListRecording* list, Draw* const* items, size_t count);
-// A draw that needs nothing shared to be recorded: its material resolved, every texture it samples
-// an engine texture with a native view, every buffer it reads a native buffer already.
-bool draw_self_contained(const Draw* draw);
-// A draw whose only reads that are not native objects are textures that are not engine resources
-// (the game's render targets, mostly): recorded at its call when this thread already knows them.
-bool draw_samples_targets_only(const Draw* draw);
-// One draw recorded at its call (the caller keeps no record of it afterwards): into the list's open
-// render pass when its targets match and it needs no lock; a self-contained draw otherwise as
-// recording_add does. Returns false (nothing recorded) for a draw that is not self-contained and
-// cannot be recorded that way: it waits for the list's next run.
-bool recording_draw(ListRecording* list, Draw* draw, bool self_contained);
+bool recording_add(ListRecording* list, Draw* item);
+// The list's items that are not draws, recorded at their call (Renderer::recording_sync and the others)
+void recording_open(ListRecording* list);  // (a list of memory writes only: its submission slot)
+void recording_sync(ListRecording* list, const uint32_t* refs, uint8_t mask);
+void recording_copy(ListRecording* list, uint32_t src, uint32_t dst, const uint32_t* rect);
+void recording_zpass(ListRecording* list, uint64_t dest);
+void recording_predicate(ListRecording* list, uint64_t base, bool visible);  // (base 0: the predicate's end)
+// One draw recorded at its call into the list's open render pass, without the lock, when its targets
+// are the pass's and everything it reads is a native object this thread can name (engine textures
+// and buffers, render targets already resolved, none an attachment of the pass). False: nothing
+// recorded; recording_add records it.
+bool recording_draw(ListRecording* list, Draw* draw);
 bool recording_end(ListRecording* list, uint32_t& handle);
 void recording_abort(ListRecording* list);
 // GPU memory copies and data writes of a recorded list, applied at its submission, in its order.
-void apply_memory_writes(Draw* const* items, size_t count);
 void submit_recorded(const std::vector<uint32_t>& handles);
 // The engine bound a texture (resource types 1-3), moved its memory, or changed its resident
 // mips; its descriptor at `obj` is current. The renderer owns one image per texture object.

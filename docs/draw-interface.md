@@ -177,7 +177,7 @@ Measured on the owner's Intel Arc, Earth patrol, `fps = 120`, 2560x1440 (test-42
 Lists with GPU memory copies are recorded too. They are not separate copy lists: the engine's copy
 queue writes into ordinary draw lists (measured: 390 of 400 lists that still ran at submission had
 both, about 190 copies and 73 draws each). Their copies are applied on the CPU when the queue thread
-reaches the list in submission order (`apply_memory_writes`), before the GPU runs it, as the
+reaches the list in submission order (the list's `nd::Item`s, in `native_device_execute_submit`), before the GPU runs it, as the
 console's GPU does them; no draw reads guest memory a copy writes (native textures and buffers own
 their data, and no constant or index range overlapped a copy destination). With that the queue
 thread translates nothing: 0.00 ms per frame in Earth patrol on lavapipe.

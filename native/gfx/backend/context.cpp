@@ -52,10 +52,14 @@ void native_ctx_shaders(uint64_t device, const void* vs, const void* ps) {
     auto& ds = context(device);
     ds.vs = static_cast<const uint8_t*>(vs), ds.ps = static_cast<const uint8_t*>(ps);
 }
-void native_ctx_layout(uint64_t device, const void* layout) { context(device).layout = uint64_t(layout); }
+void native_ctx_layout(uint64_t device, const void* layout) {
+    auto& c = context(device);
+    c.layout = uint64_t(layout), c.streams_dirty = true;
+}
 void native_ctx_streams_reset(uint64_t device, uint32_t offset) {
     auto& ds = context(device);
     for (int i = 0; i < 32; ++i) ds.stream_handle[i] = 0xFFFFFFFFu, ds.stream_offset[i] = offset;
+    ds.streams_dirty = true;
 }
 void native_ctx_texture(uint64_t device, uint32_t stage, uint32_t slot, const void* texture) {
     if (stage >= 7 || slot >= 16) return;
@@ -63,6 +67,7 @@ void native_ctx_texture(uint64_t device, uint32_t stage, uint32_t slot, const vo
     c.tex[stage][slot] = uint64_t(texture);
     c.tex_id[stage][slot] = uint64_t(texture) >= 0x10000 ? nb::engine_texture_id(texture) : 0;
     c.tex_ref[stage][slot] = c.tex_id[stage][slot] || uint64_t(texture) < 0x10000 ? nb::kNoFill : nb::record_ref(texture);
+    c.tex_dirty[stage] |= uint16_t(1u << slot);
 }
 void native_ctx_sampler(uint64_t device, uint32_t stage, uint32_t slot, const void* sampler) {
     if (stage >= 7 || slot >= 16) return;
@@ -74,6 +79,7 @@ void native_ctx_textures_clear(uint64_t device) {
     auto& ds = context(device);
     std::memset(ds.tex, 0, sizeof ds.tex), std::memset(ds.smp, 0, sizeof ds.smp), std::memset(ds.smp_pair, 0, sizeof ds.smp_pair);
     std::memset(ds.tex_id, 0, sizeof ds.tex_id), std::memset(ds.tex_ref, 0xFF, sizeof ds.tex_ref);
+    std::memset(ds.tex_dirty, 0xFF, sizeof ds.tex_dirty);
 }
 void native_ctx_viewport(uint64_t device, const uint32_t* xywh, float zmin, float zmax) {
     auto& ds = context(device);
@@ -90,10 +96,12 @@ void native_engine_texture_write(const void* object, const uint8_t* src, uint32_
 void native_ctx_streams(uint64_t device, const uint32_t* handles, const uint32_t* offsets) {
     auto& ds = context(device);
     std::memcpy(ds.stream_handle, handles, sizeof ds.stream_handle), std::memcpy(ds.stream_offset, offsets, sizeof ds.stream_offset);
+    ds.streams_dirty = true;
 }
 void native_ctx_resources(uint64_t device, const void* textures, const void* samplers) {
     auto& ds = context(device);
     std::memcpy(ds.tex, textures, sizeof ds.tex), std::memcpy(ds.smp, samplers, sizeof ds.smp);
+    std::memset(ds.tex_dirty, 0xFF, sizeof ds.tex_dirty);
     for (int st = 0; st < 7; ++st)
         for (int i = 0; i < 16; ++i)
             ds.tex_id[st][i] = ds.tex[st][i] >= 0x10000 ? nb::engine_texture_id(reinterpret_cast<const void*>(ds.tex[st][i])) : 0,

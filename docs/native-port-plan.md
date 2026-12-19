@@ -447,9 +447,23 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    engine's format word names (`ng::VertexStream`, `vertex_stream` in native/gfx/native_buffer_binding.h,
    checked over all 65,536 format words by native-buffer-binding-test). The persistent pipeline specs
    change with it (`.specs.v4`; the old file is not read, the specs fill again as the game is played).
-   Deletes: `capture`, `ng::Draw` records, the remaining replay, `pre_pass`,
-   `resolve_draw_resources`, the draw batch tables, pass tags, the per-thread and shared lookup caches,
-   and the renderer lock on the draw path.
+   Progress (2026-12-19): the list path holds no records. A draw or clear is the context's live draw,
+   recorded at its call either into the open pass (`recording_draw`) or under the lock
+   (`recording_add`, one item, no arrays); nothing else is a `Draw` any more. Sync points, target
+   copies, occlusion dumps and predication are recorded at their calls (`recording_sync`,
+   `recording_copy`, `recording_zpass`, `recording_predicate`, sharing `Renderer::ListScope`), and a
+   list's memory writes are its own items (`nd::Item`: a DMA copy or an end-of-pipe label) done at its
+   submission. Deleted with it: the draw pool and its free lists, `apply_memory_writes`/`run_copies`,
+   indexed-draw batching across followers, the never-used recording workers and secondary command
+   buffers, the non-list draw path, the CPU geometry fallbacks in `draw()` (index scans for vertex
+   ranges, engine memory copied into the ring, CPU quad expansion; measured 0 bytes per frame in Earth
+   patrol: geometry is native buffers or a BLOCKER, quad lists use a fixed quad index buffer), and
+   `capture_live`'s per-draw slot and stream comparisons: the setters mark what changed
+   (`ContextState::tex_dirty`, `streams_dirty`), so the engine's layout memory is no longer compared.
+   Still translates: `capture_live` (per call fields), `resolve_material`, `pre_pass` (target images
+   and geometry uploads), `resolve_draw_resources`, `feedback_snapshots`, the `ng::Draw` record itself.
+   Deletes still to come: `ng::Draw` records, `pre_pass`, `resolve_draw_resources`, pass tags, the
+   per-thread and shared lookup caches, and the renderer lock on the draw path.
 3. **Render targets in the engine's region** (step 1). All render-target memory is one engine region
    (`0081a8f0`: `0x1C200000` bytes, fixed records, 20 surface slots and a LIFO heap; findings in "The
    renderer from here" below). The region becomes Vulkan memory and each record's image is placed at the

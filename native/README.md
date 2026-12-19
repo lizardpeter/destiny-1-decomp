@@ -127,13 +127,8 @@ Native renderer (`native/gfx`): the native asset loader and resource registry ar
 | Early recording | Retail device adapter now records only in actual submit order, including the original close-time completion labels. Parallel native secondary command recording remains enabled |
 | `D1_NG_FEEDBACK_COPY=0` | (testing) draws that sample a render target they also render into read it in place, as before test-29 (undefined in Vulkan: garbage on most real GPUs) |
 | `D1_NG_LOG_FEEDBACK=1` / `D1_NG_LOG_SNAPS=1` / `D1_NG_LOG_DMA_TEX=1` | (diagnostics) draws that sample their own render targets / the target copies made for them / copy-queue writes into texture memory |
-| `D1_ND_RES_EVENTS=1` / `D1_ND_RES_STATS=1` / `D1_ND_POOL_WATCH=1` | (research) resource event counts with content checks / which handle pools draws use / who writes the handle-pool table |
-| `D1_ND_LIST_STATS=1` | (diagnostics) draws and lists per device context per frame |
-| `D1_ND_CB_CHECK=1` | (diagnostics) how many draws take constant buffers from bindings made in earlier lists |
-| `D1_NG_RECORD_THREADS=<n>` | threads recording runs of draws in one render pass in parallel (secondary command buffers); default up to 6 (hardware threads - 4), 0 = one thread. `D1_NG_RECORD_RUN=<n>`: fewest draws split (default 64) |
 | `D1_NG_ASYNC=0` | record and submit on the game's submitting thread (default: a separate GPU queue thread, at most 2 flips ahead) |
 | `D1_NG_RING_SYSMEM=1` | keep the upload ring in system memory (default: device-local host-visible memory when the GPU offers it) |
-| `D1_NG_PENDING_STATS=1` | log the pending draw / constant event lookups per submission |
 | `D1_NG_FRAMES_IN_FLIGHT=<n>` | frames the CPU may record ahead of the GPU (default 2) |
 | `D1_NG_CHECK_LIFETIME=1` | test switch: checks that every geometry allocation a draw binds is allocated, and is not freed while a recording that bound it is recording, recorded or in flight; violations logged as `LIFETIME`, the number checked in the statistics ("lifetime check") |
 | `D1_NG_GPU_TIMING=1` | optional GPU submission timestamp spans, collected after fences complete; logs summed/mean/max spans (not utilization, spans can overlap). |
@@ -150,7 +145,6 @@ Native renderer (`native/gfx`): the native asset loader and resource registry ar
 | `D1_NG_PROBE=<ps>:<v>,<v>,<v>,<v>` | that pixel shader's MRT0 gets those VGPRs as they are at the final export |
 | `D1_NG_SKIP_PS=<ps>,..` / `D1_NG_GETLOD0=1` / `D1_NG_LANE_BRANCH=1` | experiments: leave pixel shaders out, IMAGE_GET_LOD returns 0, per-lane SCC/VCC branches |
 | `D1_NG_DUMP_GCN=<dir>` / `D1_NG_DUMP_SPV=<dir>` / `D1_NG_DUMP_TEX=<dir>` | shader code for `d1-shadertool dis`, translated SPIR-V, texture memory (with its T#) |
-| `D1_NG_LOG_DISPATCH=1` / `D1_NG_LOG_RELOADS=1` / `D1_NG_LOG_WAITS=1` | compute dispatches with their user data, small texture reloads, memory waits unsatisfied after a submit |
 | `D1_VK_VALIDATION=1` | Khronos validation layer |
 
 ## How it works

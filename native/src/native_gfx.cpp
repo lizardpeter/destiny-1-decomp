@@ -291,11 +291,10 @@ void init() {
 }
 }  // namespace resreg
 
-ng::Draw* alloc_draw();
 
 // The vertex streams the device's declaration describes, as V#s and native buffer resources.
 // Returns the declaration's stream mask (the streams it reads).
-uint32_t capture_vertex_streams(uint64_t dev, DevState* ds, ng::Draw* d, uint64_t decl) {
+void capture_vertex_streams(uint64_t dev, DevState* ds, ng::Draw* d, uint64_t decl) {
     uint64_t vbsig = 0;
     const uint32_t n = std::min(field<uint32_t>(decl, 0), 16u);
     d->num_vb = n;
@@ -351,7 +350,6 @@ uint32_t capture_vertex_streams(uint64_t dev, DevState* ds, ng::Draw* d, uint64_
         d->vres[i]={binding.identity,binding.resource_base,binding.resource_size,binding.object};
     }
     d->vb_sig = vbsig;
-    return prepared;
 }
 
 thread_local uint64_t t_capture_dev = 0;
@@ -360,19 +358,12 @@ thread_local uint64_t t_capture_dev = 0;
 // call: only what changed since the context's last draw is captured and resolved again (renderer
 // step 2, draws recorded from the context's state). A result that came from the resource registry or
 // the renderer's native tables is reused only while neither has changed (`gen`).
-std::atomic<uint64_t> g_live_fresh{0}, g_live_vertices{0}, g_live_textures{0}, g_live_slots{0}, g_live_shaders{0}, g_live_unready{0};  // (statistics)
+std::atomic<uint64_t> g_live_fresh{0}, g_live_vertices{0}, g_live_textures{0}, g_live_slots{0}, g_live_shaders{0};  // (statistics)
 struct LiveDraw {
     ng::Draw d;
     uint64_t gen = 0;
     unsigned dirty = ng::kMaterialAll;  // the parts resolve_material has to redo at the push
-    // the vertex streams' inputs: the declaration (its words) and each stream it reads
-    bool vertices = false;
-    uint64_t decl = 0;
-    uint32_t decl_words[(0x14 + 8 * 16) / 4] = {};
-    uint32_t streams = 0;
-    struct Stream { uint32_t handle, offset, count, cached_handle, cached_offset; int32_t raw; } stream[32] = {};
-    // the textures' and samplers' sources, the shaders, the fixed-function state's inputs
-    uint64_t tex_src[ng::kStages][16] = {}, smp_src[ng::kStages][16] = {};
+    // the shaders and the fixed-function state's inputs
     uint64_t desc_gen = 0;  // nb::generation() when the sampled targets were last looked up
     const uint8_t *vs = nullptr, *ps = nullptr;
     bool state = false;
@@ -389,7 +380,7 @@ inline bool same_res(const ng::Draw::Res& a, const ng::Draw::Res& b) {
 ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int gcn_prim = -1) {
     t_capture_dev = dev;
     DevState* ds = dev_state(dev);
-    if (!ds->live) ds->live = new LiveDraw, ds->live->d.live = true;
+    if (!ds->live) ds->live = new LiveDraw;
     LiveDraw& L = *ds->live;
     ng::Draw* d = &L.d;
     // what each call sets
@@ -397,7 +388,7 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
     d->count = 0, d->instances = 1, d->first_vertex = 0, d->index_addr = 0, d->ires = {}, d->inline_vertices.clear();
     d->caller = caller ? caller - g_base : 0;
     d->prim = gcn_prim >= 0 ? uint8_t(gcn_prim) : uint8_t(eb<uint32_t>(0x15D13C0 + uint64_t(engine_prim) * 4));
-    const nb::ContextState& cx = nb::context(dev);
+    nb::ContextState& cx = nb::context(dev);
     d->vs = cx.vs, d->ps = cx.ps;
     const uint64_t ctx = nb::context(dev).engine_context;
     d->order = ctx ? field<uint64_t>(ctx, 0x10) : 0;
@@ -408,88 +399,42 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
     if (fresh) L.dirty = ng::kMaterialAll, ++g_live_fresh;
     {
         auto gate = ng::texture_leases().capture();
-        // vertex streams
-        const uint64_t decl = cx.layout;
-        bool same = !fresh && L.vertices && decl == L.decl;
-        if (same && decl) same = std::memcmp(L.decl_words, reinterpret_cast<const void*>(decl), sizeof L.decl_words) == 0;
-        if (same)
-            for (uint32_t m = L.streams; m && same; m &= m - 1) {
-                const uint32_t k = __builtin_ctz(m);
-                const LiveDraw::Stream& st = L.stream[k];
-                same = st.handle == cx.stream_handle[k] && st.offset == cx.stream_offset[k] &&
-                       st.count == ds->vb_count[k] && st.cached_handle == ds->vb_handle[k] &&
-                       st.cached_offset == ds->vb_offset[k] && st.raw == ds->vb_raw_count[k];
-            }
-        if (!same) {
+        // vertex streams: taken again when a setter changed the layout or a stream (ContextState::streams_dirty)
+        if (fresh || cx.streams_dirty) {
+            cx.streams_dirty = false;
             for (auto& v : d->vb) v = {};
             for (auto& r : d->vres) r = {};
             d->num_vb = 0, d->vb_sig = 0;
-            L.decl = decl, L.streams = 0;
-            if (decl) {
-                std::memcpy(L.decl_words, reinterpret_cast<const void*>(decl), sizeof L.decl_words);
-                L.streams = capture_vertex_streams(dev, ds, d, decl);
-                for (uint32_t m = L.streams; m; m &= m - 1) {
-                    const uint32_t k = __builtin_ctz(m);
-                    L.stream[k] = {cx.stream_handle[k], cx.stream_offset[k], ds->vb_count[k],
-                                   ds->vb_handle[k], ds->vb_offset[k], ds->vb_raw_count[k]};
-                }
-            }
-            L.vertices = true;
+            if (cx.layout) capture_vertex_streams(dev, ds, d, cx.layout);
             L.dirty |= ng::kMaterialVertices;
         }
-        // textures and samplers. A slot is looked at again when the engine bound another object to it, or the
-        // registry changed (a registered texture's T# is rewritten in place only with a registry event:
-        // bind, re-point, move, mip change), or, for a T# that is no registered texture (a render target's,
-        // copied around by value), when its words changed. A sampled target's image is looked up again only
-        // then, or when a record's fill published T#s since.
+        // textures and samplers: a slot is taken again when its setter ran (ContextState::tex_dirty) or the
+        // registry changed (a registered texture's view is replaced only with a registry event). A sampled
+        // target's image and view are looked up again then, or when a record's fill published T#s since.
         const uint64_t dgen = nb::generation();
         const bool targets_moved = dgen != L.desc_gen;
         L.desc_gen = dgen;
         for (int s = 0; s < 2; ++s) {
             const uint32_t gnm = s ? 1 : 2;
+            const uint16_t changed = fresh ? 0xFFFF : cx.tex_dirty[gnm];
+            cx.tex_dirty[gnm] = 0;
+            if (changed) L.dirty |= ng::kMaterialTextures, ++g_live_slots;
             for (int i = 0; i < 16; ++i) {
                 const uint16_t bit = uint16_t(1u << i);
-                const uint64_t t = cx.tex[gnm][i];
-                bool slot_changed = false;
                 const uint32_t id = cx.tex_id[gnm][i];
                 const uint32_t ref = id ? nb::kNoFill : cx.tex_ref[gnm][i];
-                if (d->tex_ref[s][i] != ref) d->tex_ref[s][i] = ref, slot_changed = true;
-                if (id) {
-                    // an engine texture: the id its object carries; its view is the texture's current one
-                    if (fresh || L.tex_src[s][i] != t || d->tex_native[s][i] != id || !(d->tex_mask[s] & bit)) {
-                        slot_changed = true;
-                        d->tex_mask[s] |= bit, d->tex_native[s][i] = id;
-                        d->tex_res[s][i] = uint64_t(id) | 1ull << 63;
-                        L.tex_src[s][i] = t;
-                        if (!(L.dirty & ng::kMaterialTextures)) ++g_live_slots;
-                        L.dirty |= ng::kMaterialTextures;
-                    }
-                } else if (ref != nb::kNoFill) {
-                    // a render target: the fill its T# names (the setter's), read as that fill's T# reads it
-                    if (d->tex_native[s][i]) d->tex_native[s][i] = 0, slot_changed = true;
-                    if (slot_changed || fresh || L.tex_src[s][i] != t || !(d->tex_mask[s] & bit)) {
-                        slot_changed = true;
-                        d->tex_rtv[s][i] = nb::view(ref & 0xFF, ref >> 8);
-                        d->tex_mask[s] |= bit, d->tex_res[s][i] = 0;
-                        L.tex_src[s][i] = t;
-                        if (!(L.dirty & ng::kMaterialTextures)) ++g_live_slots;
-                        L.dirty |= ng::kMaterialTextures;
-                    }
-                } else if (t >= 0x10000) {
+                if (changed & bit) {
+                    // an engine texture: the id its object carries; a render target: the fill its T# names;
                     // an object naming nothing native: bound, read as the placeholder (a blocker at the resolve)
-                    if (d->tex_native[s][i]) d->tex_native[s][i] = 0, slot_changed = true;
-                    if (slot_changed || fresh || L.tex_src[s][i] != t || !(d->tex_mask[s] & bit)) {
-                        slot_changed = true;
-                        d->tex_mask[s] |= bit, d->tex_res[s][i] = 0;
-                        L.tex_src[s][i] = t;
-                        if (!(L.dirty & ng::kMaterialTextures)) ++g_live_slots;
-                        L.dirty |= ng::kMaterialTextures;
-                    }
-                } else if (L.tex_src[s][i] != t || (d->tex_mask[s] & bit)) {
-                    d->tex_mask[s] &= uint16_t(~bit), d->tex_res[s][i] = 0, d->tex_native[s][i] = 0;
-                    L.tex_src[s][i] = t;
-                    L.dirty |= ng::kMaterialTextures;
-                    slot_changed = true;
+                    const bool bound = id || ref != nb::kNoFill || cx.tex[gnm][i] >= 0x10000;
+                    d->tex_ref[s][i] = ref, d->tex_native[s][i] = id;
+                    d->tex_res[s][i] = id ? uint64_t(id) | 1ull << 63 : 0;
+                    d->tex_mask[s] = bound ? d->tex_mask[s] | bit : d->tex_mask[s] & uint16_t(~bit);
+                }
+                if ((changed & bit) || targets_moved) {
+                    const bool target = (d->tex_mask[s] & bit) && ref != nb::kNoFill;
+                    if (target) d->tex_rtv[s][i] = nb::view(ref & 0xFF, ref >> 8);
+                    d->tex_target[s][i] = target ? nb::image_of(ref) : 0;
                 }
                 if (const uint32_t pair = cx.smp_pair[gnm][i]) {
                     d->smp_mask[s] |= bit;
@@ -498,9 +443,6 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
                     d->smp_mask[s] &= uint16_t(~bit);
                 }
                 d->cb[s][i] = cs ? cs->cb[s][i] : ds->cb[s][i];
-                // (a render target: the image its descriptor was made for, looked up at this call)
-                if (slot_changed || targets_moved || fresh)
-                    d->tex_target[s][i] = (d->tex_mask[s] & bit) && ref != nb::kNoFill ? nb::image_of(ref) : 0;
             }
         }
     }
@@ -531,86 +473,16 @@ void resolve_live(ng::Draw* d) {
     LiveDraw& L = *dev_state(t_capture_dev)->live;  // (the device the draw was captured from)
     unsigned parts = L.dirty;
     if (parts & ng::kMaterialVertices) ++g_live_vertices;
-    // (engine textures take their current view at every resolution; other slots are settled by the recording pass)
-    if (!(parts & ng::kMaterialTextures) && !d->material_ready) parts |= ng::kMaterialTextures, ++g_live_unready;
     if (d->kind != L.kind || (d->kind == ng::Draw::Indexed && !same_res(d->ires, L.ires))) parts |= ng::kMaterialIndex;
     if (parts & ng::kMaterialTextures) ++g_live_textures;
     ng::resolve_material(d, parts);
     L.dirty = 0, L.kind = d->kind, L.ires = d->ires;
 }
 
-std::mutex g_free_m;
-std::vector<ng::Draw*> g_free;
-// Each engine thread's draws: a draw recorded at its call goes straight back here for its next one.
-thread_local std::vector<ng::Draw*> t_draw_cache;
-ng::Draw* alloc_draw() {
-    std::vector<ng::Draw*>& cache = t_draw_cache;
-    if (cache.empty()) {
-        std::lock_guard lk(g_free_m);
-        const size_t n = std::min<size_t>(g_free.size(), 128);
-        cache.assign(g_free.end() - n, g_free.end());
-        g_free.resize(g_free.size() - n);
-    }
-    if (cache.empty()) return new ng::Draw;
-    ng::Draw* d = cache.back();
-    cache.pop_back();
-    d->kind = ng::Draw::Auto, d->prim = 4, d->index32 = 0, d->clear_flags = 0, d->state = 0, d->pass = 0;
-    d->count = 0, d->instances = 1, d->index_addr = 0, d->order = 0, d->seq = 0, d->frame = 0, d->caller = 0;
-    d->vs = d->ps = nullptr, d->num_vb = 0;
-    d->dma_src_spans.clear();d->dma_dst_spans.clear();d->dma_checked=false;
-    d->shader_res[0] = d->shader_res[1] = 0;
-    for (auto& v : d->vb) v = {};
-    for (auto& r : d->vres) r = {};
-    d->ires = {};
-    d->native_geo_mask=0;
-    d->tex_mask[0] = d->tex_mask[1] = d->smp_mask[0] = d->smp_mask[1] = 0;
-    d->tex_filter_mask[0] = d->tex_filter_mask[1] = 0;
-    d->native_tex_ready[0]=d->native_tex_ready[1]=0;
-    d->material_ready=false;
-    d->geo_captured=0;
-    d->tex_sig[0] = d->tex_sig[1] = d->vb_sig = d->pipe_base_key = 0;
-    d->samples_target = false;
-    std::memset(d->tex_res, 0, sizeof d->tex_res);
-    std::memset(d->tex_native, 0, sizeof d->tex_native);
-    std::memset(d->tex_target, 0, sizeof d->tex_target), std::memset(d->tex_ref, 0xFF, sizeof d->tex_ref);
-    std::memset(d->tex_view, 0, sizeof d->tex_view);
-    std::memset(d->tex_dk, 0, sizeof d->tex_dk);
-    std::memset(d->smp_lin, 0, sizeof d->smp_lin);
-    std::memset(d->smp_near, 0, sizeof d->smp_near);
-    d->clear_color[0] = d->clear_color[1] = d->clear_color[2] = d->clear_color[3] = 0;
-    d->clear_depth = 1, d->clear_stencil = 0;
-    for (auto& r : d->color_ref) r = ~0u;
-    d->depth_ref = ~0u;
-    d->first_vertex = 0;
-    d->inline_vertices.clear();
-    return d;
-}
-void release_draws(std::vector<ng::Draw*>& ds) {
-    std::lock_guard lk(g_free_m);
-    for (ng::Draw* d : ds) {
-        if (g_free.size() >= 65536) delete d;
-        else {
-            if (d->inline_vertices.capacity() > 65536) d->inline_vertices = {};
-            g_free.push_back(d);
-        }
-    }
-    ds.clear();
-}
-void release_draw(ng::Draw* d) {
-    if (d->live) return;  // (a context's own)
-    if (t_draw_cache.size() < 256 && d->inline_vertices.capacity() <= 65536) {
-        t_draw_cache.push_back(d);
-        return;
-    }
-    std::vector<ng::Draw*> v{d};
-    release_draws(v);
-}
-
+// A draw or clear the context's setters describe, recorded at the engine's call.
 void push(ng::Draw* d) {
-    if (d->live) resolve_live(d);
-    else ng::resolve_material(d);
-    if (nd_push(t_capture_dev, d)) return;
-    release_draw(d);
+    resolve_live(d);
+    nd_push(t_capture_dev, d);
 }
 
 }  // namespace nr
@@ -623,23 +495,12 @@ void capture_indexed(uint64_t dev,uint32_t prim,int32_t first,uint32_t count,uin
     if (nb::context(dev).draws_on) {
         ng::Draw* d = nr::capture_live(dev,prim,caller);
         d->kind = ng::Draw::Indexed;
-        {
         const uint64_t ib = nb::context(dev).index_object;
         const uint32_t isz = ib ? field<uint32_t>(ib, 0x38) : 0;
         d->index32 = isz != 0;
         d->index_addr = ib ? field<uint64_t>(ib, 0x30) + uint64_t(uint32_t((isz * 2 + 2) * first)) : 0;
-        if(ib){
-            // (the engine's handle names its native buffer)
-            d->ires={uint64_t(nb::context(dev).index_handle)<<32|1,field<uint64_t>(ib,0x30),uint64_t(field<uint32_t>(ib,0x3c))*(isz?4:2),ib};
-            bool cpu_required=d->prim==0x13;
-            for(uint32_t i=0;i<d->num_vb&&!cpu_required;++i){
-                const uint64_t base=d->vb[i].address;
-                const auto& r=d->vres[i];
-                if(d->vb[i].stride&&(!r.id||base<r.base||base-r.base>=r.size))
-                    cpu_required=true;
-            }
-        }
-        }
+        // (the engine's handle names its native buffer)
+        if (ib) d->ires = {uint64_t(nb::context(dev).index_handle) << 32 | 1, field<uint64_t>(ib, 0x30), uint64_t(field<uint32_t>(ib, 0x3c)) * (isz ? 4 : 2), ib};
         d->count = count;
         d->instances=instances;
         nr::push(d);
@@ -697,7 +558,7 @@ void r_draw_inline(uint64_t dev, uint32_t prim, int32_t prims, const void* data,
         }
         d->vb_sig = vbsig;
         nr::push(d);
-        nr::dev_state(dev)->live->vertices = false;  // (the next draw takes the context's streams again)
+        nb::context(dev).streams_dirty = true;  // (the next draw takes the context's streams again)
     }
 }
 void r_clear(uint64_t dev, uint32_t flags, const NativeClearValues& v) {
@@ -735,6 +596,7 @@ void r_set_vertex_buffer(uint64_t dev,uint32_t handle,uint32_t stream,uint32_t o
     ds->vb_handle[s]=handle;
     ds->vb_offset[s]=offset;
     ds->vb_raw_count[s]=count;
+    nb::context(dev).streams_dirty=true;
     const auto decl=nb::context(dev).layout;
     if(!decl)return;
     const auto stride=field<uint32_t>(decl,4+4*s);
@@ -1629,8 +1491,15 @@ bool install() {
 // ---------------------------------------------------------------------------- native device layer
 namespace nd {
 bool g_on = false;
+// A memory write of the list, done in its order at the list's submission, as the console's GPU does
+// them when it reaches them: a DMA_DATA copy (src -> dst, bytes, the mappings it was issued against)
+// or an end-of-pipe label (data -> dst, written when the GPU completes the submission).
 struct Item {
-    ng::Draw* d = nullptr;  // a memory copy, data write or end-of-pipe label (done at submission)
+    bool label = false, timestamp = false;
+    uint64_t dst = 0, src = 0, mapping = 0;
+    uint32_t bytes = 0;
+    std::vector<uint8_t> data;
+    MappingSpans src_spans, dst_spans;
 };
 // Constant buffers bound on each device context: they stay bound across its command lists (the
 // console keeps them in constant-engine RAM between command buffers), so a list starts with them.
@@ -1736,30 +1605,24 @@ void new_pass(uint64_t dev) {
     const int c = ctx_of_dev(dev);
     if (c >= 0) g_ctx[c].pass.store(++g_pass_serial, std::memory_order_relaxed);
 }
+// The recording of context c's open list (null: none open), begun at its first item.
+ng::ListRecording* recording(int c) {
+    List* l = list_of(c);
+    if (!l) return nullptr;
+    if (!l->rec) l->rec = ng::recording_new();
+    return l->rec;
+}
 void add(int c, ng::Draw* d) {
     if (c >= 0) d->pass = g_ctx[c].pass.load(std::memory_order_relaxed);
     List* l = list_of(c);
-    if (!l) return nr::release_draw(d);
-    switch (d->kind) {
-    case ng::Draw::Dma:
-    case ng::Draw::WriteData:
-    case ng::Draw::Eop: l->items.push_back({d}); return;  // (done at the list's submission)
-    case ng::Draw::Indexed:
-    case ng::Draw::Auto:
-    case ng::Draw::Clear:
-        for (int st = 0; st < ng::kStages; ++st)
-            for (int sl = 0; sl < 16; ++sl)
-                if (l->bound[st][sl]) d->cb[st][sl] = l->local[st][sl];
-        break;
-    default: break;
-    }
-    if (!l->rec) l->rec = ng::recording_new();
+    if (!l) return;
+    for (int st = 0; st < ng::kStages; ++st)
+        for (int sl = 0; sl < 16; ++sl)
+            if (l->bound[st][sl]) d->cb[st][sl] = l->local[st][sl];
+    l->rec = recording(c);
     const uint64_t t0 = mono_ns();
     // At its call: into the open pass without the lock when it needs nothing shared, else under it.
-    const bool self = ng::draw_self_contained(d);
-    if (!((self || ng::draw_samples_targets_only(d)) && ng::recording_draw(l->rec, d, self))) ng::recording_add(l->rec, &d, 1);
-    if (!self) g_segment_ns += mono_ns() - t0;
-    nr::release_draw(d);
+    if (!ng::recording_draw(l->rec, d)) ng::recording_add(l->rec, d), g_segment_ns += mono_ns() - t0;
 }
 // 0x7E05C0 compute_copy(D, source RT, sx, sy, w, h, destination RT, dx, dy): the engine's copy of
 // a region of one render target into another (constant buffer {dx, dy, sx, sy, w, h} for the copy
@@ -1769,12 +1632,8 @@ D1_SYSV void r_compute_copy(uint64_t dev, const uint32_t* src, uint32_t sx, uint
                             const uint32_t* dst, uint32_t dx, uint32_t dy) {
     const int c = ctx_of_dev(dev);
     if (c < 0 || !src || !dst || !w || !h) return;
-    ng::Draw* d = nr::alloc_draw();
-    d->kind = ng::Draw::CopyTarget;
-    d->color_ref[0] = nb::block_fill_ref(src), d->color_ref[1] = nb::block_fill_ref(dst);
     const uint32_t r[6] = {sx, sy, w, h, dx, dy};
-    std::memcpy(d->copy_rect, r, sizeof r);
-    add(c, d);
+    ng::recording_copy(recording(c), nb::block_fill_ref(src), nb::block_fill_ref(dst), r);
 }
 
 // A render view's state snapshot (0x7DB900 saves the main context's state into the view at +0xC18
@@ -1940,12 +1799,9 @@ D1_SYSV void h_record_segment(uint64_t record,uint64_t context,uint32_t kind,uin
 }
 void finish(List* l) {
     if (!l->rec && !l->items.empty()) {
-        // A list of memory copies and data writes only: it still needs its submission slot.
-        static thread_local std::vector<ng::Draw*> v;
-        v.clear();
-        for (const Item& it : l->items) v.push_back(it.d);
+        // A list of memory writes only: it still needs its submission slot.
         l->rec = ng::recording_new();
-        ng::recording_add(l->rec, v.data(), v.size());
+        ng::recording_open(l->rec);
     }
     if (!l->rec) return;
     l->recorded = ng::recording_end(l->rec, l->handle);
@@ -2046,14 +1902,11 @@ void ctx_eop_label(uint64_t cb, uint64_t addr, uint32_t data_sel, uint64_t data,
     List* l = list_of(ctx_of_cb(cb));
     if (!l) return;
     if (addr >= 0x10000 && (data_sel == 1 || data_sel == 2 || data_sel == 3)) {
-        ng::Draw* d = nr::alloc_draw();
-        d->kind = ng::Draw::WriteData;
-        d->prim = ng::kEopLabel;
-        d->caller = addr;
-        d->inline_vertices.resize(data_sel == 1 ? 4 : 8);
-        d->count = data_sel == 3;
-        std::memcpy(d->inline_vertices.data(), &data, d->inline_vertices.size());
-        l->items.push_back({d});
+        Item it;
+        it.label = true, it.dst = addr, it.timestamp = data_sel == 3;
+        it.data.resize(data_sel == 1 ? 4 : 8);
+        std::memcpy(it.data.data(), &data, it.data.size());
+        l->items.push_back(std::move(it));
     }
     if (int_sel) l->eop = true;
 }
@@ -2063,37 +1916,29 @@ void ctx_eop_interrupt(uint64_t cb) {
 void ctx_zpass(uint64_t cb, uint32_t end, uint64_t results) {
     const int c = ctx_of_cb(cb);
     if (c < 0 || results < 0x10000) return;
-    ng::Draw* d = nr::alloc_draw();
-    d->kind = ng::Draw::ZPass;
-    d->index_addr = end == 1 ? results + 8 : results;
-    add(c, d);
+    ng::recording_zpass(recording(c), end == 1 ? results + 8 : results);
 }
 void ctx_pred_on(uint64_t cb, uint64_t addr, uint32_t visible) {
     *reinterpret_cast<uint8_t*>(cb + 0x28) |= 1;
     const int c = ctx_of_cb(cb);
     if (c < 0) return;
-    ng::Draw* d = nr::alloc_draw();
-    d->kind = ng::Draw::PredOn;
-    d->index_addr = addr & ~15ull, d->count = visible & 1;
-    add(c, d);
+    ng::recording_predicate(recording(c), addr & ~15ull, visible & 1);
 }
 void ctx_pred_off(uint64_t cb) {
     *reinterpret_cast<uint8_t*>(cb + 0x28) &= ~1;
     const int c = ctx_of_cb(cb);
     if (c < 0) return;
-    ng::Draw* d = nr::alloc_draw();
-    d->kind = ng::Draw::PredOff;
-    add(c, d);
+    ng::recording_predicate(recording(c), 0, false);
 }
 void ctx_dma(uint64_t cb, uint64_t dst, uint64_t src, uint32_t bytes) {
     const int c = ctx_of_cb(cb);
     if (c < 0 || !bytes) return;
-    ng::Draw* d = nr::alloc_draw();
-    d->kind = ng::Draw::Dma;
-    d->index_addr = src, d->caller = dst, d->count = bytes, d->prim = 0, d->index32 = 0;
-    d->dma_checked=true;
-    guest_capture_move_spans(dst,src,bytes,d->dma_dst_spans,d->dma_src_spans);
-    add(c, d);
+    List* l = list_of(c);
+    if (!l) return;
+    Item it;
+    it.dst = dst, it.src = src, it.bytes = bytes;
+    guest_capture_move_spans(dst, src, bytes, it.dst_spans, it.src_spans);
+    l->items.push_back(std::move(it));
 }
 // A constant buffer bound on a context (the engine's own calls: native_bind_constants). addr 0: unbound.
 void bind_constants(uint64_t ctx, uint32_t stage, uint32_t slot, uint64_t addr, uint32_t bytes) {
@@ -2169,10 +2014,6 @@ void retire_chunks(std::vector<uint8_t*>&& cs) {
 void free_list(List* l) {
     if (l->rec) ng::recording_abort(l->rec), l->rec = nullptr;
     retire_chunks(std::move(l->chunks));
-    std::vector<ng::Draw*> ds;
-    for (Item& it : l->items)
-        if (it.d) ds.push_back(it.d);
-    nr::release_draws(ds);
     delete l;
 }
 
@@ -2296,7 +2137,6 @@ void gnm_signal_eop();  // hle_gpu.cpp
 // reusable console-shaped command buffers. The retail record address is the boundary key.
 struct NativeSubmission {
     std::vector<nd::List*> lists;
-    std::unordered_map<const ng::Draw*, uint64_t> completion_mappings;
 };
 static NativeSubmission* capture_native_list(nd::List* submitted) {
     if(!submitted) {
@@ -2308,11 +2148,9 @@ static NativeSubmission* capture_native_list(nd::List* submitted) {
     batch->lists.push_back(submitted);
     // These labels outlive the submission API. Capture the destination's
     // identity here, before the GPU queue is allowed to delay the operation.
-    for (const nd::List* list : batch->lists)
-        for (const nd::Item& item : list->items)
-            if (item.d && item.d->kind == ng::Draw::WriteData && item.d->prim == ng::kEopLabel)
-                batch->completion_mappings.emplace(item.d,
-                    guest_mapping_identity(item.d->caller, item.d->inline_vertices.size()));
+    for (nd::List* list : batch->lists)
+        for (nd::Item& item : list->items)
+            if (item.label) item.mapping = guest_mapping_identity(item.dst, item.data.size());
     return batch.release();
 }
 NativeSubmission* native_device_capture_record(uint64_t record) {
@@ -2352,22 +2190,16 @@ void native_render_target_released(const void* record) { ng::target_record_relea
 void native_gpu_sync(uint64_t device) {
     const int c = nd::ctx_of_dev(device);
     if (c < 0) return;
-    ng::Draw* d = nr::alloc_draw();
-    d->kind = ng::Draw::Sync;
-    d->sync_mask = 0;  // (everything)
-    nd::add(c, d);
+    ng::recording_sync(nd::recording(c), nullptr, 0);  // (everything)
 }
 void native_gpu_flush_targets(uint64_t device, const void* const* colour, const uint32_t* records, int n, uint32_t depth) {
     const int c = nd::ctx_of_dev(device);
     if (c < 0) return;
-    ng::Draw* d = nr::alloc_draw();
-    d->kind = ng::Draw::Sync;
-    d->sync_mask = 0;
+    uint32_t refs[5] = {~0u, ~0u, ~0u, ~0u, nb::fill_ref_of(depth)};
+    uint8_t mask = refs[4] != nb::kNoFill ? 0x10 : 0;
     for (int i = 0; i < n && i < 4; ++i)
-        if (colour[i]) d->color_ref[i] = records ? nb::fill_ref_of(records[i]) : ~0u, d->sync_mask |= uint8_t(1u << i);
-    if ((d->depth_ref = nb::fill_ref_of(depth)) != nb::kNoFill) d->sync_mask |= 0x10;
-    if (!d->sync_mask) return nr::release_draw(d);
-    nd::add(c, d);
+        if (colour[i]) refs[i] = records ? nb::fill_ref_of(records[i]) : ~0u, mask |= uint8_t(1u << i);
+    if (mask) ng::recording_sync(nd::recording(c), refs, mask);
 }
 void native_draw_fullscreen(uint64_t device, uint64_t caller) {
     DrawCallTimer t;
@@ -2500,20 +2332,19 @@ void native_device_execute_submit(NativeSubmission* batch) {
             // The list's GPU memory copies and data writes, in its order, before the GPU runs it
             // (as the console's GPU does them when it reaches them). No draw reads guest memory
             // they write: textures and buffers are owned natively.
-            {
-                static thread_local std::vector<ng::Draw*> copies;
-                copies.clear();
-                for (nd::Item& it : l->items)
-                    if (it.d && (it.d->kind == ng::Draw::Dma || (it.d->kind == ng::Draw::WriteData && it.d->prim != ng::kEopLabel)))
-                        copies.push_back(it.d);
-                if (!copies.empty()) ng::apply_memory_writes(copies.data(), copies.size());
+            for (nd::Item& it : l->items) {
+                if (it.label) {
+                    labels.push_back({it.dst, it.mapping, it.timestamp, std::move(it.data)});
+                    continue;
+                }
+                if (!guest_move_current_spans(it.dst, it.src, it.bytes, it.dst_spans, it.src_spans)) {
+                    log("native GPU: rejected an expired or invalid ordered copy %#llx -> %#llx (%u bytes)",
+                        (unsigned long long)it.src, (unsigned long long)it.dst, it.bytes);
+                    std::abort();  // (completion callbacks must not claim a copy succeeded)
+                }
+                ng::g_dma_bytes += it.bytes;
             }
             recorded.push_back(l->handle);
-            for (nd::Item& it : l->items) {
-                if (!it.d) continue;
-                if (it.d->kind == ng::Draw::WriteData && it.d->prim == ng::kEopLabel)
-                    labels.push_back({it.d->caller, owned->completion_mappings.count(it.d) ? owned->completion_mappings[it.d] : 0, it.d->count != 0, it.d->inline_vertices});
-            }
         }
         if (l->eop) complete(true);
     }
@@ -2615,10 +2446,10 @@ void native_gfx_flip(void* addr, uint32_t width, uint32_t height) {
                         double(calls) / frames, double(ns) / 1e6 / frames, calls ? double(ns) / double(calls) : 0.0,
                         double(nd::g_segment_ns.exchange(0)) / 1e6 / frames, double(nd::g_close_ns.exchange(0)) / 1e6 / frames);
                     if (calls)
-                        log("nd: draws from the contexts' live state: %.1f%% after a resource change, %.1f%% with new vertex streams, %.1f%% resolving textures again (%.1f%% a slot changed, %.1f%% the shaders, %.1f%% a registered texture not resident)",
+                        log("nd: draws from the contexts' live state: %.1f%% after a resource change, %.1f%% with new vertex streams, %.1f%% resolving textures again (%.1f%% a slot changed, %.1f%% the shaders)",
                             100.0 * double(nr::g_live_fresh.exchange(0)) / double(calls), 100.0 * double(nr::g_live_vertices.exchange(0)) / double(calls),
                             100.0 * double(nr::g_live_textures.exchange(0)) / double(calls), 100.0 * double(nr::g_live_slots.exchange(0)) / double(calls),
-                            100.0 * double(nr::g_live_shaders.exchange(0)) / double(calls), 100.0 * double(nr::g_live_unready.exchange(0)) / double(calls));
+                            100.0 * double(nr::g_live_shaders.exchange(0)) / double(calls));
                 }
                 log("nd: texture updates at their source: %llu textures written by their engine function, %llu engine textures built (%llu bound already, prepared again)",
                     (unsigned long long)ng::texture_source_writes(), (unsigned long long)resev::g_built.exchange(0), (unsigned long long)resev::g_rebuilt.exchange(0));

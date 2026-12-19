@@ -21,6 +21,9 @@ struct ContextState {
     uint32_t raster = 0;                // the polygon-offset preset
     uint8_t draws_on = 0;
     uint32_t index_handle = 0xFFFFFFFFu;
+    // what the setters changed since the context's last draw took it (capture_live)
+    uint16_t tex_dirty[7] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
+    bool streams_dirty = true;
     uint64_t index_object = 0;
     ContextState() {
         for (auto& h : stream_handle) h = 0xFFFFFFFFu;
