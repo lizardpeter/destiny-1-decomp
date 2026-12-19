@@ -5656,13 +5656,9 @@ bool Renderer::recording_add(ListRecording& L, Draw* const* items, size_t count)
         case Draw::Eop:
         case Draw::WriteData: break;  // (CPU-visible: done at submission)
         default: {
-            // a run of plain draws into the same targets: recorded without the lock
-            size_t j = i + 1;
-            auto plain = [&](const Draw* x) {
-                return (x->kind == Draw::Indexed || x->kind == Draw::Auto) &&
-                       std::memcmp(x->color_ref, d->color_ref, sizeof d->color_ref) == 0 && x->depth_ref == d->depth_ref;
-            };
-            while (j < count && plain(items[j])) ++j;
+            // a draw that needs the lock (a target it samples not resolved on this thread yet, a feedback
+            // copy, a pass to open): recorded here, at its call
+            const size_t j = i + 1;
             uint64_t lap = now_ns();
             Image* colors[8] = {};
             for (int k = 0; k < 5; ++k) colors[k] = color_target(d->color_ref[k]);

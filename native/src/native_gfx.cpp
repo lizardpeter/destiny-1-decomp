@@ -1711,12 +1711,11 @@ struct List {
     uint64_t made = 0;
     bool recorded = false;
     uint32_t handle = 0;
-    // Recorded as the engine builds it (renderer step 2): a self-contained draw is recorded at its
-    // call and its record reused at once; anything else waits in `pending` (in order) and is
-    // recorded before the next self-contained draw or at the next target binding. `items` keeps only
-    // what the list's submission does (memory copies, data writes, end-of-pipe labels).
+    // Recorded as the engine builds it: every draw, clear, copy, sync point and query is recorded on
+    // the list's command buffer at its call (a self-contained draw into the open pass without the lock,
+    // anything else under it). `items` keeps only what the list's submission does (memory copies, data
+    // writes, end-of-pipe labels).
     ng::ListRecording* rec = nullptr;
-    std::vector<ng::Draw*> pending;
     // The constant buffers the list has bound so far: a draw reads them on top of what it captured.
     ng::Draw::Cb local[ng::kStages][16] = {};
     bool bound[ng::kStages][16] = {};
@@ -1799,17 +1798,9 @@ std::atomic<uint64_t> g_draw_call_ns{0}, g_draw_calls{0}, g_segment_ns{0}, g_clo
 inline uint64_t mono_ns() {
     return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
-void flush(List* l);
 void new_pass(uint64_t dev) {
     const int c = ctx_of_dev(dev);
-    if (c < 0) return;
-    // The draws made into the previous targets are recorded now, on this engine thread.
-    if (List* l = g_ctx[c].cur.load(std::memory_order_relaxed)) {
-        const uint64_t t0 = mono_ns();
-        flush(l);
-        g_segment_ns += mono_ns() - t0;
-    }
-    g_ctx[c].pass.store(++g_pass_serial, std::memory_order_relaxed);
+    if (c >= 0) g_ctx[c].pass.store(++g_pass_serial, std::memory_order_relaxed);
 }
 void add(int c, ng::Draw* d) {
     if (c >= 0) d->pass = g_ctx[c].pass.load(std::memory_order_relaxed);
@@ -1828,25 +1819,13 @@ void add(int c, ng::Draw* d) {
         break;
     default: break;
     }
-    if (ng::draw_self_contained(d)) {
-        flush(l);
-        if (!l->rec) l->rec = ng::recording_new();
-        ng::recording_draw(l->rec, d, true);
-        nr::release_draw(d);
-        return;
-    }
-    if (ng::draw_samples_targets_only(d)) {
-        flush(l);
-        if (!l->rec) l->rec = ng::recording_new();
-        if (ng::recording_draw(l->rec, d, false)) return nr::release_draw(d);
-    }
-    if (d->live) {  // (waits for recording: a copy, the context's draw changes with its next call)
-        ng::Draw* c = nr::alloc_draw();
-        *c = *d;
-        c->live = false;
-        d = c;
-    }
-    l->pending.push_back(d);
+    if (!l->rec) l->rec = ng::recording_new();
+    const uint64_t t0 = mono_ns();
+    // At its call: into the open pass without the lock when it needs nothing shared, else under it.
+    const bool self = ng::draw_self_contained(d);
+    if (!((self || ng::draw_samples_targets_only(d)) && ng::recording_draw(l->rec, d, self))) ng::recording_add(l->rec, &d, 1);
+    if (!self) g_segment_ns += mono_ns() - t0;
+    nr::release_draw(d);
 }
 // 0x7E05C0 compute_copy(D, source RT, sx, sy, w, h, destination RT, dx, dy): the engine's copy of
 // a region of one render target into another (constant buffer {dx, dy, sx, sy, w, h} for the copy
@@ -2025,15 +2004,7 @@ D1_SYSV void h_record_segment(uint64_t record,uint64_t context,uint32_t kind,uin
         log("nd: native command segment ledger exhausted");std::abort();
     }
 }
-// Records the list's pending items (those that were not self-contained), in order, and reuses them.
-void flush(List* l) {
-    if (l->pending.empty()) return;
-    if (!l->rec) l->rec = ng::recording_new();
-    ng::recording_add(l->rec, l->pending.data(), l->pending.size());
-    nr::release_draws(l->pending);
-}
 void finish(List* l) {
-    flush(l);
     if (!l->rec && !l->items.empty()) {
         // A list of memory copies and data writes only: it still needs its submission slot.
         static thread_local std::vector<ng::Draw*> v;
@@ -2263,7 +2234,6 @@ void retire_chunks(std::vector<uint8_t*>&& cs) {
 }
 void free_list(List* l) {
     if (l->rec) ng::recording_abort(l->rec), l->rec = nullptr;
-    nr::release_draws(l->pending);
     retire_chunks(std::move(l->chunks));
     std::vector<ng::Draw*> ds;
     for (Item& it : l->items)
