@@ -114,6 +114,7 @@ add_executable(d1-native
   src/host_heap.cpp
   src/pc_cxxabi.cpp
   src/fios_imports.cpp
+  src/file_device.cpp
   src/hle_kernel.cpp
   src/hle_pthread.cpp
   src/hle_services.cpp
@@ -282,7 +283,7 @@ set_tests_properties(fios-native-core PROPERTIES TIMEOUT 30)
 # Uses the real production adapter and callback assembly, with simulated retail
 # runtime/TLS/mapping hooks. Does not load game modules or require a GPU.
 if(NOT WIN32)
-  add_executable(fios-imports-test tests/fios_imports_test.cpp src/fios_imports.cpp)
+  add_executable(fios-imports-test tests/fios_imports_test.cpp src/fios_imports.cpp src/file_device.cpp)
   target_include_directories(fios-imports-test PRIVATE src)
   target_link_libraries(fios-imports-test PRIVATE Threads::Threads)
   add_test(NAME fios-imports COMMAND fios-imports-test "${CMAKE_CURRENT_BINARY_DIR}/fios-imports-test-dir")

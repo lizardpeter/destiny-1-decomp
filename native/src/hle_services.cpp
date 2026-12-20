@@ -232,17 +232,7 @@ static int32_t sceAppContentDownloadDataGetAvailableSpaceKb(const char*, uint64_
     return SCE_OK;
 }
 HLE("sceAppContentDownloadDataGetAvailableSpaceKb", sceAppContentDownloadDataGetAvailableSpaceKb)
-HLE("sceAppContentTemporaryDataGetAvailableSpaceKb", sceAppContentDownloadDataGetAvailableSpaceKb)
-// The temporary-data mount is the /temp0 tree in the data folder (SceAppContentMountPoint: 16 chars).
-static int32_t sceAppContentTemporaryDataMount(char* mount_point) {
-    if (mount_point) std::strcpy(mount_point, "/temp0");
-    return SCE_OK;
-}
-HLE("sceAppContentTemporaryDataMount", sceAppContentTemporaryDataMount)
-static int32_t sceAppContentTemporaryDataMount2(uint32_t, char* mount_point) { return sceAppContentTemporaryDataMount(mount_point); }
-HLE("sceAppContentTemporaryDataMount2", sceAppContentTemporaryDataMount2)
-static int32_t sceAppContentTemporaryDataUnmount(const char*) { return SCE_OK; }
-HLE("sceAppContentTemporaryDataUnmount", sceAppContentTemporaryDataUnmount)
+// (Temporary storage is the engine's own on the PC: temp_storage_mount, P0077.)
 
 // PlayGo (streaming install): everything is installed, nothing left to do.
 static int32_t scePlayGoInitialize(const void*) { return SCE_OK; }

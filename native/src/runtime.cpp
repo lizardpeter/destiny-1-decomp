@@ -455,6 +455,20 @@ static constexpr RetiredImport kRetired[] = {
     {"libkernel", "sceKernelReadTsc", "P0076", {0x68e80}},
     {"libkernel", "sceKernelClockGettime", "P0076", {0x89bf0}},
     {"libkernel", "scePthreadRename", "P0075", {0xf7e40}},
+    // the engine's platform file layer (P0077): file_operation_done, file_platform_init / shutdown,
+    // file_delete, file_read, file_write, directory_delete, file_size; temp_storage_mount
+    {"libSceFios2", "sceFiosOpGetActualCount", "P0077", {0x802e0}},
+    {"libSceFios2", "sceFiosOpDelete", "P0077", {0x802e0}},
+    {"libSceFios2", "sceFiosInitialize", "P0077", {0x803a0}},
+    {"libSceFios2", "sceFiosTerminate", "P0077", {0x804c0}},
+    {"libSceFios2", "sceFiosDeleteSync", "P0077", {0x80640, 0x8a1a0}},
+    {"libSceFios2", "sceFiosFHPread", "P0077", {0x80670}},
+    {"libSceFios2", "sceFiosFHPwrite", "P0077", {0x80740}},
+    {"libSceFios2", "sceFiosDirectoryDeleteSync", "P0077", {0x807f0}},
+    {"libSceFios2", "sceFiosFHGetSize", "P0077", {0x809f0}},
+    {"libSceAppContent", "sceAppContentTemporaryDataMount2", "P0077", {0x8a1a0}},
+    {"libSceAppContent", "sceAppContentTemporaryDataUnmount", "P0077", {0x8a1a0}},
+    {"libSceAppContent", "sceAppContentTemporaryDataGetAvailableSpaceKb", "P0077", {0x8a1a0}},
 };
 static bool overridden(uint64_t va) {
     for (auto* f = reconstructed_functions(); f; f = f->next)
@@ -557,7 +571,7 @@ void link_all() {
                 // (the executable's own imports only: another module's callers are not the executable's)
                 void* retired = &m == &mods.front() && !is_object ? retired_import_entry(lib, nid) : nullptr;
                 void* cxxabi = lib == "libc" && !is_object ? native_cxxabi_import(nid) : nullptr;
-                if (lib == "libSceFios2") {
+                if (lib == "libSceFios2" && !retired) {  // (a retired one: the engine's own, P0077)
                     auto* target = is_object ? nullptr : native_fios_import(nid);
                     if (!target) throw std::runtime_error(m.name + ": uncovered native FIOS import " + nid);
                     // The original PRX is absent in this mode. Do not silently
@@ -645,7 +659,8 @@ void link_all() {
             m.init ? describe_addr(m.init).c_str() : "-", m.tls_modid, m.tls_memsz, p);
     }
     {
-        if (fios_nids.size() != 25) throw std::runtime_error("native FIOS: unexpected import closure size (expected 25 distinct NIDs)");
+        // the middleware's and libc.prx's: the engine's own platform file layer is on the PC file device (P0077)
+        if (fios_nids.size() != 17) throw std::runtime_error("native FIOS: unexpected import closure size (expected 17 distinct NIDs)");
         log("native FIOS: linked %zu distinct NIDs, %zu relocations without original PRX", fios_nids.size(), n_native_fios);
     }
     log("imports: %zu game-module, %zu native libc leaf relocations, %zu native heap, %zu native C++ ABI, %zu retired "

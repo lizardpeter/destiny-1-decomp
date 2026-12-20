@@ -1,0 +1,118 @@
+// The PC file device (file_device.h).
+#include "file_device.h"
+
+#include "host_sync.h"
+#include "os.h"
+#include "runtime.h"
+
+#include <memory>
+
+namespace d1 {
+void register_guest_thread(const char* name);
+}
+
+namespace d1::file_device {
+namespace {
+std::unique_ptr<pc_io::Service> g_service;
+std::filesystem::path g_data;
+thread_local bool g_engine_thread = false;
+}  // namespace
+
+void prepare(const std::filesystem::path& assets, const std::filesystem::path& data) {
+    g_data = data;
+    if (!g_service) g_service = std::make_unique<pc_io::Service>(assets, data, 2, 1024, 256ull << 20);
+}
+pc_io::Service& service() { return *g_service; }
+
+std::optional<pc_io::RetailPath> resolve(const char* name, bool writing, std::error_code& ec) {
+    auto p = pc_io::decode_retail_path(name, ec);
+    if (!p) return {};
+    if (service().paths().resolve(p->root, p->relative, writing, ec).empty() || ec) return {};
+    if (writing && !p->mount.empty()) {
+        service().paths().create_directory(p->mount, ec);
+        if (ec) return {};
+    }
+    return p;
+}
+
+uint32_t open(const char* name, pc_io::OpenOptions options, std::error_code& ec) {
+    const bool writing = options.access != pc_io::Access::read || options.create || options.truncate || options.append;
+    auto p = resolve(name, writing, ec);
+    if (!p) return 0;
+    return service().open(p->root, p->relative, options, ec);
+}
+bool close(uint32_t file) { return service().close(file); }
+int64_t size(uint32_t file, std::error_code& ec) {
+    ec.clear();
+    auto f = service().file(file);
+    if (!f) { ec = pc_io::error(std::errc::bad_file_descriptor); return -1; }
+    const auto r = f->size();
+    if (r.error) { ec = r.error; return -1; }
+    return int64_t(r.bytes);
+}
+std::error_code remove(const char* name, bool directory_only) {
+    std::error_code ec;
+    auto p = resolve(name, true, ec);
+    if (!p) return ec;
+    bool directory = directory_only;
+    if (!directory) {
+        auto info = service().paths().stat(p->root, p->relative, ec);
+        if (!info) return ec ? ec : pc_io::error(std::errc::no_such_file_or_directory);
+        directory = info->type == std::filesystem::file_type::directory;
+    }
+    const bool ok = directory ? service().paths().remove_directory(p->relative, ec)
+                              : service().paths().remove_file(p->relative, ec);
+    if (!ok && !ec) ec = pc_io::error(std::errc::no_such_file_or_directory);
+    return ec;
+}
+uint64_t write(uint32_t file, const void* data, uint64_t count, std::error_code& ec) {
+    ec.clear();
+    auto f = service().file(file);
+    if (!f) { ec = pc_io::error(std::errc::bad_file_descriptor); return 0; }
+    const auto r = f->write(data, count);
+    ec = r.error;
+    return r.bytes;
+}
+uint32_t read_at(uint32_t file, uint64_t offset, void* dst, uint64_t count, pc_io::Queue::Callback done,
+                 std::error_code& ec) {
+    return service().read_at(file, offset, dst, count, std::move(done), ec);
+}
+uint32_t write_at(uint32_t file, uint64_t offset, const void* src, uint64_t count, pc_io::Queue::Callback done,
+                  std::error_code& ec) {
+    return service().write_at(file, offset, src, count, std::move(done), ec);
+}
+uint64_t operation_bytes(uint32_t operation) {
+    pc_io::Result r;
+    return service().poll(operation, r) ? r.bytes : 0;
+}
+bool retire(uint32_t operation) { return service().delete_operation(operation); }
+void drain() { service().drain(); }
+std::error_code make_directory(const char* name, bool empty) {
+    std::error_code ec;
+    auto p = resolve(name, true, ec);
+    if (!p) return ec;
+    const auto full = service().paths().resolve(p->root, p->relative, true, ec);
+    if (ec) return ec;
+    if (empty) {
+        std::filesystem::remove_all(full, ec);
+        if (ec) return ec;
+    }
+    std::filesystem::create_directories(full, ec);
+    return ec;
+}
+uint64_t free_kib() {
+    std::error_code ec;
+    const auto s = std::filesystem::space(g_data, ec);
+    return ec ? 0 : uint64_t(s.available) / 1024;
+}
+
+void enter_engine_thread(const char* name) {
+    if (g_engine_thread) return;
+    tls_set_current(tls_create_thread_block());
+    host_thread_self_named(name);
+    register_guest_thread(name);
+    os::set_thread_name(name);
+    g_engine_thread = true;
+}
+
+}  // namespace d1::file_device

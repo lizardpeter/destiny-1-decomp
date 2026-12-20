@@ -1,4 +1,5 @@
 #pragma once
+#include <memory>
 #include "fios_binary_contract.h"
 #include "pc_file_service.h"
 #include "pc_mount_adapter.h"
@@ -53,7 +54,8 @@ inline int64_t sync_count(Result r) {
 class Core {
     std::mutex directory_mutex_;
     std::unordered_map<uint32_t, std::string> directory_paths_;
-    pc_io::Service service_;
+    std::unique_ptr<pc_io::Service> owned_;
+    pc_io::Service& service_;
     static constexpr uint32_t kMask = 0x0fffffffu;
     static constexpr uint32_t kFile = 0x10000000u, kDirectory = 0x20000000u, kOperation = 0x30000000u;
     static uint32_t encode(uint32_t kind, uint32_t id) { return id && id <= kMask ? kind | id : 0; }
@@ -77,7 +79,9 @@ class Core {
 public:
     Core(const std::filesystem::path& assets, const std::filesystem::path& data,
          unsigned workers = 2, size_t max_ops = 1024, uint64_t bytes = 256ull << 20)
-        : service_(assets, data, workers, max_ops, bytes) {}
+        : owned_(std::make_unique<pc_io::Service>(assets, data, workers, max_ops, bytes)), service_(*owned_) {}
+    // On a service shared with the engine's own file device (file_device.h).
+    explicit Core(pc_io::Service& shared) : service_(shared) {}
     ~Core() { service_.drain(); }
     uint32_t open(const char* name, uint16_t flags, int32_t mode, uint32_t& handle) {
         handle = 0;

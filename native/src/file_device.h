@@ -1,0 +1,51 @@
+#pragma once
+// The PC file device: the one host file service under the engine's platform file layer (P0077, enhanced/.../
+// engine/io/file_platform.cpp) and under the FIOS imports still called by middleware (fios_imports.cpp).
+// Files are host files (pc_file.h) behind the bounded worker queue (pc_file_queue.h); paths are the engine's
+// own vocabulary ("/app0/...", "/temp0/...", "/data/..."), resolved under the game folder (read only) and the
+// data folder by pc_mount_adapter.h with containment checks (pc_paths.h).
+#include "pc_file_service.h"
+#include "pc_mount_adapter.h"
+
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <system_error>
+
+namespace d1::file_device {
+
+// Created once at startup, before game code runs.
+void prepare(const std::filesystem::path& assets, const std::filesystem::path& data);
+pc_io::Service& service();
+
+// The engine path's root and relative path. For writing, the mount's directory (temp0, data, ...) is created.
+std::optional<pc_io::RetailPath> resolve(const char* name, bool writing, std::error_code& ec);
+
+// The engine's file calls, on the service. Ids are the service's (nonzero, never reused); 0 is failure, with
+// ec set.
+uint32_t open(const char* name, pc_io::OpenOptions options, std::error_code& ec);
+bool close(uint32_t file);
+int64_t size(uint32_t file, std::error_code& ec);
+// Removes a file or an empty directory (any), or only a directory.
+std::error_code remove(const char* name, bool directory_only);
+uint64_t write(uint32_t file, const void* data, uint64_t count, std::error_code& ec);  // at the file's cursor
+// Positional, asynchronous: the callback runs on the device's callback thread once the transfer is done.
+// The caller keeps the buffer alive until then.
+uint32_t read_at(uint32_t file, uint64_t offset, void* dst, uint64_t count, pc_io::Queue::Callback done,
+                 std::error_code& ec);
+uint32_t write_at(uint32_t file, uint64_t offset, const void* src, uint64_t count, pc_io::Queue::Callback done,
+                  std::error_code& ec);
+// The bytes an operation moved, and its retirement (its id is not reused).
+uint64_t operation_bytes(uint32_t operation);
+bool retire(uint32_t operation);
+// Outstanding work finished, callbacks included.
+void drain();
+// A directory made if missing; with empty, everything in it removed first.
+std::error_code make_directory(const char* name, bool empty);
+// The free space under the data folder, in KiB.
+uint64_t free_kib();
+
+// Called first on a host thread that runs engine code from a device callback: its engine thread block.
+void enter_engine_thread(const char* name);
+
+}  // namespace d1::file_device

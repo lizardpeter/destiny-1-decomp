@@ -15,7 +15,8 @@ The engine reads package data through a device at `01ac4be0` (names made up; the
   requests (4), and finishes (5). A finished slot is retired only when it is the ring's head. There are
   two read buffers for the four slots.
 - The thread wakes on its event: file operation completions (`000802e0`), job completions, and new
-  requests from some callers. Releasing a read buffer does not wake it.
+  requests from some callers. The reads and their completions are the engine's platform file layer, which
+  on the PC calls the PC file device directly (P0077, [native-platform-inventory.md](native-platform-inventory.md#files-and-io)). Releasing a read buffer does not wake it.
 
 ## B0208: a slot left waiting for a free buffer
 

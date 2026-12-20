@@ -16,10 +16,10 @@ Sony handle tables) is an emulation layer, however thin, and is counted as such.
 | native libc leaves | 60 | memcpy, strlen, ..., math, time, Dinkumware's math internals `_FSin`, `_Sin`, `_FLog`, `_Log`, `_FDtest`; and with libc.prx's own behaviour, checked against its code (pc_libc_stdlib.h, tests/replay/verify_libc_stdlib.py): rand / srand, qsort, strcasecmp, the case tables `_Getptolower` / `_Getptoupper`, strtol / `_Stoll` / `_Stoul` / `_Stoull`; snprintf / sprintf / vsnprintf, Dinkumware's formatter ported whole (pc_libc_printf.cpp, tests/replay/verify_libc_printf.py); strtod / `_Stod`, `_Stodx` ported whole (pc_libc_strtod.cpp, tests/replay/verify_libc_strtod.py) |
 | native heap | 7 | malloc, free, memalign, new, new[], delete, delete[] (the PC heap, host_heap.h) |
 | native C++ ABI | 491 | `__cxa_pure_virtual` (487 vtable slots), the static-initialisation guards (libc.prx's guard layout), `std::terminate`, `__udivti3` (pc_cxxabi.cpp) |
-| retired | 23 | imports whose only callers are replaced, bound to entries that stop the game with the import's name: the sceLibcMspace* API (P0066), the kernel's direct-memory, virtual-range and memory-query calls (P0063, P0066, P0072) |
-| HLE (Sony APIs reimplemented) | 392 | libkernel (memory: flexible memory, mprotect, mmap for libc.prx; pthreads, semaphores, event flags, equeues, files, time), Gnm driver, video out, audio, pad, net, http, NP, dialogs, ... |
+| retired | 35 | imports whose only callers are replaced, bound to entries that stop the game with the import's name: the sceLibcMspace* API (P0066), the kernel's direct-memory, virtual-range and memory-query calls (P0063, P0066, P0072), its clock and thread-naming calls (P0075, P0076), nine FIOS and three temporary-storage imports of the engine's platform file layer (P0077) |
+| HLE (Sony APIs reimplemented) | 386 | libkernel (memory: flexible memory, mprotect, mmap for libc.prx; pthreads, semaphores, event flags, equeues, files, time), Gnm driver, video out, audio, pad, net, http, NP, dialogs, ... |
 | logging stubs | 171 | trophies, dialogs, voice, exception and coredump handlers, ... |
-| FIOS (file IO) | 30 | a native host provider (no Sony module), still behind the 22 FIOS imports |
+| FIOS (file IO) | 21 | the middleware's and libc.prx's FIOS calls (17 imports), on the PC file device (`file_device.h`); the engine's own file layer calls the device directly (P0077) |
 
 Before the allocator step (P0066): 3,223 into libc.prx; after it, 3,204; after the C++ ABI and math entries, 2,707; after rand, qsort and the conversions, 2,697; after the string formatters, 2,694; after strtod and `_Stod`, 2,692.
 
@@ -122,12 +122,42 @@ and the TLS emulation (`pc_guest_tls.h`, the patched `fs:[0]` accesses), which g
 
 ## Files and IO
 
-File IO has two engine paths: the FIOS wrappers (`00080xxx`: open, positional async reads with
-completion callbacks, stat, directories) and direct `sceKernelOpen` / `Read` / `Pread` (17 call sites).
-FIOS is served by a native host provider (`pc_file_queue.h`, `pc_paths.h`, mount mapping), so the IO
-itself is host IO, but through the Sony API shape. Native form: the engine's FIOS wrappers and its
-kernel-file call sites overridden to the native file service directly (same queue, no FIOS
-operation/handle emulation), PlayGo (10 imports) replaced by "everything installed".
+The engine reads and writes files through two layers. Its generic file layer (`0007c4xx`..`0007f6xx`, the
+"FILE ASYNC IO" device's requests, [file-async.md](file-async.md)) keeps requests in a pool and drives a
+platform layer (`000802e0`..`00080a30`): open, close, delete, asynchronous positional reads and writes with
+a completion, size, and the platform's status turned into the engine's error enum.
+
+That platform layer is on the PC's own (P0077, `enhanced/.../engine/io/file_platform.cpp`):
+- Its calls go to the PC file device (`native/src/file_device.h`): host files behind the bounded worker
+  queue, with paths in the engine's own vocabulary (`/app0`, `/temp0`, `/data`) resolved under the game
+  folder (read only) and the data folder.
+- A file handle is the device's file id, an operation its operation id, and an open mode the host's
+  read / write / create / truncate.
+- The status a request keeps is the host's: 0, a negated POSIX errno, end of file for a short read, or
+  operation-not-taken. `file_error` gives each the engine error the console's chain gave for the same host
+  condition.
+- The generic layer's read, write and delete (`0007ee40`, `0007f280`, `0007f3e0`) make up FIOS's bad-handle
+  status themselves, so they are replaced too. Two more generic functions (`0007c600`, `0007c730`) compare a
+  status with FIOS's end-of-file code, but only after `file_read_short` returned false, which a PC
+  end-of-file status never allows: they run unchanged.
+- Reads go straight into the engine's read buffer, which the engine keeps until the completion: no staging
+  copy, no guest mapping checks.
+- The temporary-storage mount (`0008a1a0`) is `/temp0` in the data folder; formatting empties it.
+
+Retired with it: nine FIOS imports of the executable (OpGetActualCount, OpDelete, Initialize, Terminate,
+DeleteSync, FHPread, FHPwrite, DirectoryDeleteSync, FHGetSize) and three app-content imports (the
+temporary-data mount, unmount and free space). The FIOS shim's read, write, operation, size and
+initialization entries and the temporary-data HLE are deleted.
+
+Still on the console's API:
+- **FIOS, 17 imports** (`fios_imports.cpp`, on the same device): the middleware's file layer at
+  `00c375d0`..`00c3ebc0` (open, read, write, seek, tell, sync, stat, directories) and libc.prx's stdio
+  (8 FIOS imports).
+- **The kernel's file calls** (`sceKernelOpen` / `Read` / `Write` / `Lseek` / `Stat` / `Getdents` and the
+  rest, HLE): the engine's own blocks at `000870a0`..`000877d0` and `0008c900`..`0008d710`, the add-on
+  content at `000bbd50` / `000bc4d0`, NP Toolkit at `00fc69f0` / `00fcb5c0`, and a middleware file layer at
+  `01274dd0`..`01275680`.
+- **PlayGo** (10 imports, `000bacc0`..`001e5af0`).
 
 ## Services
 
@@ -146,7 +176,8 @@ project's own backend; dialogs and trophies: none, or PC equivalents).
    the integer conversions (done, from libc.prx's code); the string formatters (done, `_Printf` ported);
    strtod (done, `_Stodx` ported); then stdio streams, sscanf, the wide formatters, struct tm, setjmp, atexit, and the C++ exception ABI and RTTI.
 3. Threads, locks, events and clocks at the engine's wrappers; TLS emulation deleted.
-4. Files: the FIOS wrappers and kernel-file call sites to the native file service; FIOS imports deleted.
+4. Files: the engine's platform file layer on the PC file device (done, P0077); then its kernel-file blocks
+   (`000870a0`.., `0008c900`..), PlayGo, and the middleware's FIOS and kernel calls with their libraries.
 5. Services, one at a time.
 
 Each step is measured by the `imports:` line (relocations to libc.prx, HLE, stubs) and the number of

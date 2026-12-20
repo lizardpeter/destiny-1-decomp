@@ -4,6 +4,7 @@
 #include "fios_imports.h"
 #include "fios_contract.h"
 #include "fios_native_core.h"
+#include "file_device.h"
 #include "hle.h"
 #include "host_memory.h"
 #include "nid.h"
@@ -29,7 +30,6 @@ using pc_io::error;
 // against guest threads. Termination drains outstanding I/O and callbacks.
 Core* core = nullptr;
 thread_local bool in_callback = false;
-thread_local bool callback_thread_ready = false;
 constexpr uint32_t kUnsupported = 0x80820006;
 constexpr uint32_t kInvalid = 0x80820008;
 constexpr uint32_t kFailure = 0x80820001;
@@ -66,13 +66,7 @@ bool callback_for(const OperationAttributes* attr, uint64_t requested, bool is_r
     }
     // Copy stack-owned attributes before returning to the original caller.
     out = [callback, context, requested, is_read](Queue::Id op, Result r) {
-        if (!callback_thread_ready) {
-            tls_set_current(tls_create_thread_block());
-            host_thread_self_named("NativeFiosCallback");
-            register_guest_thread("NativeFiosCallback");
-            os::set_thread_name("NativeFiosCallback");
-            callback_thread_ready = true;
-        }
+        file_device::enter_engine_thread("FileDeviceCallback");
         uint32_t result = fios_native::status(r.error);
         // 0x5690 treats EOF as a successful short synchronous count; the
         // engine's asynchronous caller recognizes the same status.
@@ -84,23 +78,6 @@ bool callback_for(const OperationAttributes* attr, uint64_t requested, bool is_r
     return true;
 }
 
-uint32_t initialize(const void* params) {
-    if (!core || !params) return kInvalid;
-    uint32_t version;
-    std::memcpy(&version, params, sizeof version);
-    // Retail 0xFA0 extracts bits 1..15 and checks structure size 0x98.
-    if (((version >> 1) & 0x7fff) != 0x98) return kInvalid;
-    log("native FIOS: initialized (experimental native import cohort)");
-    return 0;
-}
-void terminate() {
-    if (!core) return;
-    if (in_callback) {
-        log("native FIOS: termination from its own callback unsupported");
-        return;
-    }
-    boundary<uint32_t>(kFailure, [] { core->drain(); return uint32_t(0); });
-}
 uint32_t open_mode(const OperationAttributes* attr, uint32_t* out, const char* name,
                    const OpenAttributes* options, int32_t mode) {
     if (!out) return kInvalid;
@@ -127,52 +104,6 @@ int64_t write_sync(const OperationAttributes* attr, uint32_t handle, const void*
     if (count < 0 || (count && !data)) return int32_t(kInvalid);
     return boundary<int64_t>(int32_t(kFailure), [&] { return core->write(handle, data, uint64_t(count)); });
 }
-uint32_t read_at(const OperationAttributes* attr, uint32_t handle, void* dst, int64_t count, int64_t offset) {
-    if (count < 0 || offset < 0 || (count && !dst)) return 0;
-    return boundary<uint32_t>(0, [&] {
-        Queue::Callback callback;
-        if (!callback_for(attr, uint64_t(count), true, callback)) return uint32_t(0);
-        const uint64_t addr = reinterpret_cast<uint64_t>(dst);
-        MappingSpans spans;
-        if(count&&!guest_capture_write_spans(addr,uint64_t(count),spans)){
-            static std::atomic<unsigned> failures{0};
-            if(failures.fetch_add(1)<32)
-                log("native FIOS: read rejected handle=%#x dst=%p count=%#llx offset=%#llx",
-                    handle,dst,(unsigned long long)count,(unsigned long long)offset);
-            return uint32_t(0);
-        }
-        auto deliver = [addr, spans=std::move(spans)](std::span<const unsigned char> bytes, Result r) {
-            if(bytes.empty())return r;
-            if(!guest_write_current_spans(addr,bytes.size(),spans,bytes.data())){
-                log("native FIOS: read delivery mapping changed addr=%#llx bytes=%zu",
-                    (unsigned long long)addr,bytes.size());
-                return Result{0,error(std::errc::operation_canceled)};
-            }
-            return r;
-        };
-        std::error_code ec;
-        return core->read_at(handle, uint64_t(offset), uint64_t(count), std::move(deliver), std::move(callback), ec);
-    });
-}
-uint32_t write_at(const OperationAttributes* attr, uint32_t handle, const void* src, int64_t count, int64_t offset) {
-    if (count < 0 || offset < 0 || (count && !src)) return 0;
-    return boundary<uint32_t>(0, [&] {
-        Queue::Callback callback;
-        if (!callback_for(attr, uint64_t(count), false, callback)) return uint32_t(0);
-        std::error_code ec;
-        return core->write_at(handle, uint64_t(offset), src, uint64_t(count), std::move(callback), ec);
-    });
-}
-uint64_t actual_count(uint32_t op) {
-    return boundary<uint64_t>(0, [&] { Result r; return core->poll(op, r) ? r.bytes : uint64_t(0); });
-}
-void delete_op(uint32_t op) {
-    boundary<uint32_t>(kFailure, [&] {
-        if (!core->delete_operation(op)) log("native FIOS: delete of unknown operation %#x", op);
-        return uint32_t(0);
-    });
-}
-int64_t size(uint32_t handle) { return boundary<int64_t>(-1, [&] { return core->size(handle); }); }
 int64_t tell(uint32_t handle) { return boundary<int64_t>(-1, [&] { return core->tell(handle); }); }
 int64_t seek(uint32_t handle, int64_t offset, uint32_t origin) {
     return boundary<int64_t>(-1, [&] { return core->seek(handle, offset, origin); });
@@ -226,23 +157,18 @@ uint32_t rename(const OperationAttributes* attr, const char* from, const char* t
 
 void native_fios_prepare() {
     if (core) return;
-    core = new Core(rt().app0, rt().data_root);
+    file_device::prepare(rt().app0, rt().data_root);
+    core = new Core(file_device::service());
 }
 void* native_fios_import(const std::string& nid) {
-    // Complete observed import closure of eboot and libc (25 distinct NIDs).
+    // The FIOS imports still called: by the executable's middleware (00c375d0..00c3ebc0) and by libc.prx
+    // (17 distinct NIDs). The engine's own file layer is on the PC file device (P0077).
     static const std::unordered_map<std::string, void*> table{
-        {nid_of("sceFiosInitialize"), guest_entry<&initialize>()},
-        {nid_of("sceFiosTerminate"), guest_entry<&terminate>()},
         {nid_of("sceFiosFHOpenSync"), guest_entry<&open>()},
         {nid_of("sceFiosFHOpenWithModeSync"), guest_entry<&open_mode>()},
         {nid_of("sceFiosFHCloseSync"), guest_entry<&close>()},
         {nid_of("sceFiosFHReadSync"), guest_entry<&read_sync>()},
         {nid_of("sceFiosFHWriteSync"), guest_entry<&write_sync>()},
-        {nid_of("sceFiosFHPread"), guest_entry<&read_at>()},
-        {nid_of("sceFiosFHPwrite"), guest_entry<&write_at>()},
-        {nid_of("sceFiosOpGetActualCount"), guest_entry<&actual_count>()},
-        {nid_of("sceFiosOpDelete"), guest_entry<&delete_op>()},
-        {nid_of("sceFiosFHGetSize"), guest_entry<&size>()},
         {nid_of("sceFiosFHTell"), guest_entry<&tell>()},
         {nid_of("sceFiosFHSeek"), guest_entry<&seek>()},
         {nid_of("sceFiosFHSyncSync"), guest_entry<&sync>()},
@@ -254,7 +180,6 @@ void* native_fios_import(const std::string& nid) {
         {nid_of("sceFiosDirectoryCreate"), guest_entry<&directory_create>()},
         {nid_of("sceFiosDeleteSync"), guest_entry<&remove<Core::DeleteKind::any>>()},
         {nid_of("sceFiosFileDeleteSync"), guest_entry<&remove<Core::DeleteKind::file>>()},
-        {nid_of("sceFiosDirectoryDeleteSync"), guest_entry<&remove<Core::DeleteKind::directory>>()},
         {nid_of("sceFiosRenameSync"), guest_entry<&rename>()}
     };
     const auto it = table.find(nid);
