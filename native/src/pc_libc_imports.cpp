@@ -5,6 +5,7 @@
 #include "pc_libc_math.h"
 #include "pc_libc_stdlib.h"
 #include "pc_libc_printf.h"
+#include "pc_libc_strtod.h"
 #include "os.h"
 #include "hle.h"
 #include "nid.h"
@@ -84,7 +85,9 @@ void* native_libc_leaf(const std::string& nid, bool include_math) {
         {nid_of("qsort"), guest_entry<&sort_array>()},
         {nid_of("snprintf"), reinterpret_cast<void*>(&print_bounded)},
         {nid_of("sprintf"), reinterpret_cast<void*>(&print_unbounded)},
-        {nid_of("vsnprintf"), guest_entry<&print_bounded_list>()}
+        {nid_of("vsnprintf"), guest_entry<&print_bounded_list>()},
+        {nid_of("strtod"), guest_entry<&read_double>()},
+        {nid_of("_Stod"), guest_entry<&read_double_scaled>()}
     };
     const auto it = entries.find(nid);
     if (it != entries.end()) return it->second;

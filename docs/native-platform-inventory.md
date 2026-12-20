@@ -12,8 +12,8 @@ Sony handle tables) is an emulation layer, however thin, and is counted as such.
 
 | | relocations | what it is |
 |---|---|---|
-| Sony `libc.prx`, loaded and executed | 2,694 | the C and C++ runtime: stdio, the C library's other functions, Dinkumware STL internals, the C++ exception ABI and RTTI (the type_info vtables: 2,633 of the rows) |
-| native libc leaves | 58 | memcpy, strlen, ..., math, time, Dinkumware's math internals `_FSin`, `_Sin`, `_FLog`, `_Log`, `_FDtest`; and with libc.prx's own behaviour, checked against its code (pc_libc_stdlib.h, tests/replay/verify_libc_stdlib.py): rand / srand, qsort, strcasecmp, the case tables `_Getptolower` / `_Getptoupper`, strtol / `_Stoll` / `_Stoul` / `_Stoull`; snprintf / sprintf / vsnprintf, Dinkumware's formatter ported whole (pc_libc_printf.cpp, tests/replay/verify_libc_printf.py) |
+| Sony `libc.prx`, loaded and executed | 2,692 | the C and C++ runtime: stdio, the C library's other functions, Dinkumware STL internals, the C++ exception ABI and RTTI (the type_info vtables: 2,633 of the rows) |
+| native libc leaves | 60 | memcpy, strlen, ..., math, time, Dinkumware's math internals `_FSin`, `_Sin`, `_FLog`, `_Log`, `_FDtest`; and with libc.prx's own behaviour, checked against its code (pc_libc_stdlib.h, tests/replay/verify_libc_stdlib.py): rand / srand, qsort, strcasecmp, the case tables `_Getptolower` / `_Getptoupper`, strtol / `_Stoll` / `_Stoul` / `_Stoull`; snprintf / sprintf / vsnprintf, Dinkumware's formatter ported whole (pc_libc_printf.cpp, tests/replay/verify_libc_printf.py); strtod / `_Stod`, `_Stodx` ported whole (pc_libc_strtod.cpp, tests/replay/verify_libc_strtod.py) |
 | native heap | 7 | malloc, free, memalign, new, new[], delete, delete[] (the PC heap, host_heap.h) |
 | native C++ ABI | 491 | `__cxa_pure_virtual` (487 vtable slots), the static-initialisation guards (libc.prx's guard layout), `std::terminate`, `__udivti3` (pc_cxxabi.cpp) |
 | retired | 12 | the sceLibcMspace* API: its only callers (the user-malloc hooks) are replaced; bound to entries that stop the game with the import's name |
@@ -21,7 +21,7 @@ Sony handle tables) is an emulation layer, however thin, and is counted as such.
 | logging stubs | 171 | trophies, dialogs, voice, exception and coredump handlers, ... |
 | FIOS (file IO) | 30 | a native host provider (no Sony module), still behind the 22 FIOS imports |
 
-Before the allocator step (P0066): 3,223 into libc.prx; after it, 3,204; after the C++ ABI and math entries, 2,707; after rand, qsort and the conversions, 2,697; after the string formatters, 2,694.
+Before the allocator step (P0066): 3,223 into libc.prx; after it, 3,204; after the C++ ABI and math entries, 2,707; after rand, qsort and the conversions, 2,697; after the string formatters, 2,694; after strtod and `_Stod`, 2,692.
 
 ## Memory
 
@@ -58,7 +58,7 @@ data) already land on the PC heap while the rest of libc.prx still runs.
 What is still libc.prx's, by the executable's imports (callers in the executable): stdio (printf 82,
 perror 80, fprintf / vfprintf / vprintf / puts / fputs, fopen / fclose / fread / fwrite / fseek / ftell / fflush, the
 `_Stdin` / `_Stdout` / `_Stderr` objects, `std::cout` / `std::cerr` and `ios_base::Init` 82), sscanf,
-sprintf, swprintf / vswprintf (the console's 16-bit wchar_t), strtod and `_Stod`, localtime / gmtime /
+swprintf / vswprintf (the console's 16-bit wchar_t), localtime / gmtime /
 ctime / asctime (the console's struct tm), setjmp / longjmp, `__cxa_atexit` 358 / atexit / exit and the
 start-up entries (`_init_env`, `catchReturnFromMain`), and the C++ exception ABI and RTTI (`__cxa_throw` 23,
 `__cxa_allocate_exception` 23, Dinkumware's throw helpers `_Xlength_error` 38 / `_Xbad_alloc` 24 /
@@ -69,10 +69,14 @@ swprintf / vswprintf (`_WPrintf`, 16-bit wchar_t) are separate engines, ported o
 The functions that are the library's own behaviour rather than C's (the generator rand draws from, the order
 qsort leaves equal elements in, strcasecmp's -1 / 0 / 1, the integer conversions' quirks, B0213) are ported
 from libc.prx's code and checked against it, not taken from the host: hosts differ from it and from each
-other (glibc's strtol takes a 0b prefix, libc.prx's does not). strtod and `_Stod` stay until Dinkumware's
-`_Stodx` is ported: it is not correctly rounded, so a host strtod differs from it (measured on 80,000
-generated numerals: 72 differ by an ulp in the normal range, all long numerals, and subnormal results differ
-in rounding and in whether ERANGE is set).
+other (glibc's strtol takes a 0b prefix, libc.prx's does not). strtod and `_Stod` are libc.prx's `_Stodx` ported whole
+(pc_libc_strtod.cpp: `_Stopfx`, `_Stoflt`, `_Stoxflt`, `_Dtento`, the double helpers and the double-based
+`_Xp_*`), because it is not correctly rounded and a host strtod differs from it (B0219: 61 of 100,000
+shortest forms of random doubles read back differently, about half of the halfway values round the other
+way). tests/replay/verify_libc_strtod.py runs libc.prx's strtod and `_Stod` beside it on 800,000 generated
+numerals and its `_Xp_*` and `_Dscale` on 400,000 cases each (mutation-checked). Kept: B0216 (`_Xp_getw`
+reads a fourth place nothing writes, stale stack on the console, zero here), B0217 ("-nan" reads as +NaN),
+B0218 (hex overflow sets no ERANGE).
 
 The string formatters (snprintf 25 callers, vsnprintf 11, sprintf) are libc.prx's `_Printf` engine ported
 whole (pc_libc_printf.cpp: `_Printf`, `_Putfld`, `_Puttxt`, `_Litob`, `_Ldtob`, `_Genld`, the 80-bit helpers,
@@ -118,7 +122,7 @@ project's own backend; dialogs and trophies: none, or PC equivalents).
 2. libc.prx removed: allocator family (done, P0066); the C++ ABI entries that need no runtime (guards,
    pure virtual, terminate) and the math internals (done); rand, qsort, strcasecmp, the case tables and
    the integer conversions (done, from libc.prx's code); the string formatters (done, `_Printf` ported);
-   then strtod (Dinkumware's `_Stodx`), stdio streams, sscanf, the wide formatters, struct tm, setjmp, atexit, and the C++ exception ABI and RTTI.
+   strtod (done, `_Stodx` ported); then stdio streams, sscanf, the wide formatters, struct tm, setjmp, atexit, and the C++ exception ABI and RTTI.
 3. Threads, locks, events and clocks at the engine's wrappers; TLS emulation deleted.
 4. Files: the FIOS wrappers and kernel-file call sites to the native file service; FIOS imports deleted.
 5. Services, one at a time.
