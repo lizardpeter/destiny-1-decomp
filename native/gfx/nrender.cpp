@@ -67,7 +67,7 @@ void log(const char* fmt, ...);
 }
 
 namespace d1::ng {
-std::atomic<uint64_t> g_queue_lock_wait_ns{0}, g_dma_bytes{0};  // (statistics: slow-frame report)
+std::atomic<uint64_t> g_queue_lock_wait_ns{0};  // (statistics: slow-frame report)
 using namespace d1::vk;
 
 namespace {

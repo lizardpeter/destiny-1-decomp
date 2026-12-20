@@ -14,7 +14,7 @@
 
 namespace d1::tiling { struct Surface; }
 namespace d1::ng {
-extern std::atomic<uint64_t> g_queue_lock_wait_ns, g_dma_bytes;  // (statistics: slow-frame report)
+extern std::atomic<uint64_t> g_queue_lock_wait_ns;  // (statistics: slow-frame report)
 
 constexpr int kStages = 2;  // 0 = vertex, 1 = pixel
 constexpr uint8_t kTexIsTarget = 1u << 5;

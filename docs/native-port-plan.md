@@ -279,9 +279,12 @@ Where to pick up. Keep this list current, and remove a step when it's done.
      residency test produce or update the native object at the call (no T# base, T# rebuild or shader
      program words written); the mip handles' apply and memory-link walk (000e01e0, 000e00d0) are faithful.
      The native callback table, the leaves' native rewrite (`ng::binding::apply`) and the native mip
-     replacements are deleted. Next: the texture constructor replacements (00f83530 / 00f83ab0 / 00f89bd0,
-     `texture_constructor`), resource moves (007d3560 / 007d37b0, `relocation`) and the blit queue
-     (007da8b0 ...) get the same treatment.
+     replacements are deleted. Resource moves (007d3560 / 007d37b0) are the engine's own code. The engine's
+     memory copy queue is the engine's own CPU queue, as a PC engine's would be (P0074): a copy is a
+     memmove of host memory at the enqueue (the GPU only reads its own Vulkan copies of that memory), the
+     completion runs from the engine's own completion pass, and the label is a host variable; no command
+     list, DMA packet or GPU label is made. Next: the texture constructor (00f83530 / 00f83ab0 / 00f89bd0,
+     `texture_constructor`) through its engine callers.
    - **Shaders (option A, chosen).** The game's shaders exist only as compiled GCN code. Each is
      recompiled once, ahead of time, into a proper native shader: structured control flow, values that
      are uniform across a draw kept uniform, and constant buffers bound per draw with the engine's own

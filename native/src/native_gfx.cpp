@@ -52,7 +52,6 @@
 #include "../gfx/native_close_contract.h"
 #include "../gfx/native_texture_leases.h"
 #include "../gfx/native_resource_binding.h"
-#include "../gfx/native_blit_queue.h"
 #include "runtime.h"
 #include "package_scan.h"
 #include "tiling.h"
@@ -95,7 +94,6 @@ uint64_t mix(uint64_t h, uint64_t v) {
 namespace nd {
 void* ctx_alloc(uint64_t ctx, uint32_t bytes, uint32_t align_log2);
 void ctx_eop_label(uint64_t ctx, uint64_t addr, uint32_t data_sel, uint64_t data, bool interrupt);
-void ctx_dma(uint64_t ctx, uint64_t dst, uint64_t src, uint32_t bytes);
 void bind_constants(uint64_t ctx, uint32_t stage, uint32_t slot, uint64_t addr, uint32_t bytes);
 }
 
@@ -480,209 +478,6 @@ void bind_buffer(uint32_t type,uint32_t handle,uint64_t obj,bool repoint) {
 }
 // The publication gate held across a buffer leaf's field writes and its native buffer (P0073).
 thread_local decltype(ng::texture_leases().retire()) t_publish;
-// 0x7DAA60 and 0x7DB230: process-lifetime native queue storage and
-// completion label. No package allocator, GPU direct-memory allocation or
-// retail allocation handle is necessary for these CPU-only records.
-std::mutex g_blit_storage_m;
-uint8_t* g_blit_storage=nullptr;
-D1_SYSV void h_blit_init(){
-    using namespace ng::blit;
-    std::lock_guard lock(g_blit_storage_m);
-    const uint64_t original=nr::eb<uint64_t>(0x26DF268);
-    if(original&&original!=uint64_t(g_blit_storage)){
-        log("nd: cannot replace a previously initialized retail blitter allocation");
-        std::abort();
-    }
-    if(!g_blit_storage){
-        const uint64_t gran=os::granularity();
-        const uint64_t bytes=(storage_bytes+gran-1)&~(gran-1);
-        // Non-replacing hints; do not overwrite a preexisting guest mapping.
-        for(uint64_t hint:{0xC80000000ull,0xC00000000ull,0xB80000000ull,0xB00000000ull}){
-            void* p=os::alloc(hint,bytes,os::kRead|os::kWrite,false);
-            if(p&&uint64_t(p)<(1ull<<40)-bytes){
-                g_blit_storage=static_cast<uint8_t*>(p);
-                register_native_host_region(uint64_t(p),bytes);
-                break;
-            }
-            if(p)os::release(p,bytes);
-        }
-        if(!g_blit_storage){log("nd: native blitter storage allocation failed");std::abort();}
-    } else {
-        const uint64_t cursor=__atomic_load_n(reinterpret_cast<uint64_t*>(g_blit_storage+cursor_offset),__ATOMIC_ACQUIRE);
-        if(!valid(cursor)||used(cursor)){log("nd: cannot reset active native blitter");std::abort();}
-    }
-    initialize_storage(g_blit_storage,nr::eb<uint32_t>(0x26DF280));
-    auto* root=reinterpret_cast<void*>(nr::g_base+0x26DF268);
-    ng::binding::store(root,0,uint64_t(g_blit_storage));
-    ng::binding::store(root,8,uint16_t(0xffff)); // no retail allocation handle
-    ng::binding::store(root,12,uint32_t(0));
-    ng::binding::store(root,0x20,uint64_t(g_blit_storage)+label_offset);
-    log("nd: GPU blitter ring and label owned by native host memory at %p",static_cast<void*>(g_blit_storage));
-}
-// 0x7DA8B0/0x7DA910/0x7DA960: source-defined reservation and
-// enqueue using the retail consumer's exact shared cursor and record ABI.
-D1_SYSV uint64_t h_blit_reserve() {
-    const uint64_t base=nr::eb<uint64_t>(0x26DF268);
-    if(!base)return 0;
-    auto* cursor=reinterpret_cast<uint64_t*>(base+0x28000);
-    uint64_t old=__atomic_load_n(cursor,__ATOMIC_ACQUIRE),updated;
-    uint32_t slot;
-    for(;;){
-        if(!ng::blit::reserve(old,updated,slot))return 0;
-        if(__atomic_compare_exchange_n(cursor,&old,updated,false,__ATOMIC_SEQ_CST,__ATOMIC_ACQUIRE))
-            return base+uint64_t(slot)*0x40;
-    }
-}
-D1_SYSV bool h_blit_can_request(uint32_t count) {
-    const uint64_t base=nr::eb<uint64_t>(0x26DF268);
-    return base&&ng::blit::can_request(__atomic_load_n(reinterpret_cast<uint64_t*>(base+0x28000),__ATOMIC_ACQUIRE),count);
-}
-D1_SYSV bool h_blit_enqueue(uint64_t dst,uint64_t src,uint32_t size,uint64_t callback,
-                            const uint64_t* a,const uint64_t* b,uint64_t record) {
-    if(!a||!b)return false;
-    if(!record)record=h_blit_reserve();
-    if(!record)return false;
-    // Stack arguments are copied by value before publishing the ready bit.
-    ng::blit::initialize(reinterpret_cast<void*>(record),{dst,src,size,callback,*a,*b});
-    __atomic_exchange_n(reinterpret_cast<uint32_t*>(record),1u,__ATOMIC_SEQ_CST);
-    return true;
-}
-// Batch operations retain the engine's device selection, reset and label
-// ABI, but issue one ordered native copy instead of console DMA fragments.
-uint64_t blit_device(){
-    using DeviceFn=D1_SYSV uint64_t(*)(uint64_t);
-    return reinterpret_cast<DeviceFn>(nr::g_base+0x7E3A00)(nr::eb<uint64_t>(0x26E2BE8));
-}
-void blit_begin_device(uint64_t dev) {
-    using VoidFn=D1_SYSV void(*)(uint64_t);
-    using BeginFn=D1_SYSV uint64_t(*)(uint64_t);
-    reinterpret_cast<VoidFn>(nr::g_base+0x7DCAA0)(dev);
-    reinterpret_cast<BeginFn>(nr::g_base+0x7DCCE0)(dev);
-    reinterpret_cast<VoidFn>(nr::g_base+0x7DCAF0)(dev);
-}
-void blit_close_device(uint64_t dev) {
-    using CloseFn=D1_SYSV void(*)(uint64_t,uint64_t,uint64_t);
-    using DrainFn=D1_SYSV bool(*)(uint64_t);
-    reinterpret_cast<CloseFn>(nr::g_base+0x7DCEC0)(dev,0,0);
-    reinterpret_cast<DrainFn>(nr::g_base+0x7DD060)(dev);
-}
-D1_SYSV void h_blit_batch_begin(void* batch) {
-    using namespace ng::binding;
-    store(batch,0,__atomic_fetch_add(reinterpret_cast<uint32_t*>(nr::g_base+0x26DF280),1u,__ATOMIC_SEQ_CST));
-    store(batch,4,uint32_t(0));
-    if(!load<uint32_t>(batch,8)){
-        blit_begin_device(blit_device());
-        store(batch,12,uint16_t(0));store(batch,14,uint8_t(1));
-    }
-}
-D1_SYSV void h_blit_issue(void* batch,void* record) {
-    using namespace ng::binding;
-    const int32_t size=load<int32_t>(record,0x18);
-    if(size>0){
-        const auto dev=blit_device();
-        const bool owns_list=load<uint32_t>(batch,8)==0;
-        if(owns_list&&load<uint8_t>(batch,12)){
-            blit_begin_device(dev);
-            store(batch,12,uint16_t(0));store(batch,14,uint8_t(1));
-        }
-        const uint64_t cb=nb::context(dev).engine_context;
-        if(!cb){log("nd: blitter has no active native list");std::abort();}
-        // (the native device's ordered copy; a host memmove handles both overlap directions)
-        nd::ctx_dma(cb,load<uint64_t>(record,8),load<uint64_t>(record,0x10),uint32_t(size));
-        const uint32_t count=load<uint32_t>(batch,4);
-        store(batch,4,count+1);
-        if(count>=4000)store(batch,13,uint8_t(1));
-        if(owns_list&&load<uint8_t>(batch,13)){
-            blit_close_device(dev);
-            store(batch,13,uint8_t(0));store(batch,4,uint32_t(0));
-            blit_begin_device(dev);
-            store(batch,12,uint8_t(0));store(batch,14,uint8_t(1));
-        }
-    }
-    store(record,0x3c,uint8_t(1));
-    store(record,0x38,load<uint32_t>(batch,0));
-}
-D1_SYSV void h_blit_batch_end(void* batch) {
-    using namespace ng::binding;
-    const auto dev=blit_device();
-    const uint64_t cb=nb::context(dev).engine_context;
-    if(!cb){log("nd: blitter completion has no active list");std::abort();}
-    const uint64_t label=nr::eb<uint64_t>(0x26DF288);
-    const uint64_t sequence=uint64_t(int64_t(load<int32_t>(batch,0)));
-    nd::ctx_eop_label(cb,label,1,sequence,false);
-    if(!load<uint32_t>(batch,8)){
-        blit_close_device(dev);
-        using ResetFn=D1_SYSV void(*)(uint64_t);
-        reinterpret_cast<ResetFn>(nr::g_base+0x7DCAA0)(dev);
-        store(batch,12,uint8_t(1));store(batch,14,uint8_t(0));store(batch,13,uint8_t(0));store(batch,4,uint32_t(0));
-    }
-}
-// The original blitter has a single consumer, which first issues a
-// ready prefix and later retires the completed prefix. Keep that contract
-// and the original batch device/label operations until they are migrated.
-D1_SYSV bool h_blit_submit(uint32_t mode) {
-    using namespace ng::blit;
-    const uint64_t base=nr::eb<uint64_t>(0x26DF268);
-    if(!base)return true;
-    auto* cursor=reinterpret_cast<uint64_t*>(base+0x28000);
-    auto state=__atomic_load_n(cursor,__ATOMIC_ACQUIRE);
-    if(!valid(state))std::abort();
-    uint32_t slot=head(state);
-    alignas(8) uint8_t batch[16]{};
-    ng::binding::store(batch,8,mode);
-    using BatchFn=D1_SYSV void(*)(void*);
-    using IssueFn=D1_SYSV void(*)(void*,void*);
-    bool issued=false;
-    while(contains(state,slot)){
-        const uint64_t record=base+uint64_t(slot)*0x40;
-        if(__atomic_load_n(reinterpret_cast<uint32_t*>(record),__ATOMIC_ACQUIRE)!=1)break;
-        if(field<uint8_t>(record,0x3c)==0){
-            if(!issued){
-                reinterpret_cast<BatchFn>(nr::g_base+0x7DB2D0)(batch);
-                issued=true;
-            }
-            reinterpret_cast<IssueFn>(nr::g_base+0x7DB340)(batch,reinterpret_cast<void*>(record));
-        }
-        slot=next(slot);
-        state=__atomic_load_n(cursor,__ATOMIC_ACQUIRE);
-        if(!valid(state))std::abort();
-    }
-    if(issued)reinterpret_cast<BatchFn>(nr::g_base+0x7DB4B0)(batch);
-    return !issued;
-}
-D1_SYSV bool h_blit_complete() {
-    using namespace ng::blit;
-    const uint64_t base=nr::eb<uint64_t>(0x26DF268),label=nr::eb<uint64_t>(0x26DF288);
-    if(!base||!label)return true;
-    // Sample the completed label once, as 0x7DB290 does. Never retire
-    // a later batch merely because it completed during this invocation.
-    const uint32_t sample=__atomic_load_n(reinterpret_cast<uint32_t*>(label),__ATOMIC_ACQUIRE);
-    auto* cursor=reinterpret_cast<uint64_t*>(base+0x28000);
-    for(;;){
-        uint64_t state=__atomic_load_n(cursor,__ATOMIC_ACQUIRE);
-        if(!valid(state))std::abort();
-        const uint32_t slot=head(state);
-        if(!contains(state,slot))return true;
-        const uint64_t record=base+uint64_t(slot)*0x40;
-        if(__atomic_load_n(reinterpret_cast<uint32_t*>(record),__ATOMIC_ACQUIRE)!=1)return true;
-        if(field<uint8_t>(record,0x3c)!=1||!completed(sample,field<uint32_t>(record,0x38)))return false;
-        const uint64_t cb=field<uint64_t>(record,0x20);
-        if(cb){
-            using Callback=D1_SYSV void(*)(uint64_t*,uint64_t*,uint64_t,uint64_t);
-            uint64_t a=field<uint64_t>(record,0x28),b=field<uint64_t>(record,0x30);
-            reinterpret_cast<Callback>(cb)(&a,&b,field<uint64_t>(record,8),field<uint64_t>(record,0x10));
-        }
-        ng::binding::store(reinterpret_cast<void*>(record),0x3c,uint8_t(2));
-        __atomic_exchange_n(reinterpret_cast<uint32_t*>(record),0u,__ATOMIC_SEQ_CST);
-        // Other producers may advance tail. Only this consumer advances
-        // head, so preserve the latest tail across failed CAS attempts.
-        state=__atomic_load_n(cursor,__ATOMIC_ACQUIRE);
-        do {
-            if(head(state)!=slot||!valid(state))std::abort();
-        } while(!__atomic_compare_exchange_n(cursor,&state,pack(next(slot),tail(state)),false,
-                                             __ATOMIC_SEQ_CST,__ATOMIC_ACQUIRE));
-    }
-}
 namespace texture_constructor {
 using namespace ng::texture_ctor;
 using LayoutFn=D1_SYSV uint32_t(*)(LayoutOutput*,const LayoutInput*);
@@ -806,15 +601,6 @@ bool install() {
         ok &= hook(0xF89BD0,&texture_constructor::calculate_footprint,texture_constructor::original_footprint,"texture_footprint");
         ok &= replace_eboot_function(0xF83530,reinterpret_cast<const void*>(&texture_constructor::build_2d));
         ok &= replace_eboot_function(0xF83AB0,reinterpret_cast<const void*>(&texture_constructor::build_3d));
-        ok &= replace_eboot_function(0x7DAA60,reinterpret_cast<const void*>(&h_blit_init));
-        ok &= replace_eboot_function(0x7DA8B0,reinterpret_cast<const void*>(&h_blit_reserve));
-        ok &= replace_eboot_function(0x7DA910,reinterpret_cast<const void*>(&h_blit_can_request));
-        ok &= replace_eboot_function(0x7DA960,reinterpret_cast<const void*>(&h_blit_enqueue));
-        ok &= replace_eboot_function(0x7DACF0,reinterpret_cast<const void*>(&h_blit_submit));
-        ok &= replace_eboot_function(0x7DAB10,reinterpret_cast<const void*>(&h_blit_complete));
-        ok &= replace_eboot_function(0x7DB2D0,reinterpret_cast<const void*>(&h_blit_batch_begin));
-        ok &= replace_eboot_function(0x7DB340,reinterpret_cast<const void*>(&h_blit_issue));
-        ok &= replace_eboot_function(0x7DB4B0,reinterpret_cast<const void*>(&h_blit_batch_end));
     }
     log("nd: engine resource events %s", ok ? "hooked" : "NOT HOOKED");
     return ok;
@@ -824,15 +610,11 @@ bool install() {
 // ---------------------------------------------------------------------------- native device layer
 namespace nd {
 bool g_on = false;
-// A memory write of the list, done in its order at the list's submission, as the console's GPU does
-// them when it reaches them: a DMA_DATA copy (src -> dst, bytes, the mappings it was issued against)
-// or an end-of-pipe label (data -> dst, written when the GPU completes the submission).
+// An end-of-pipe label of the list (data -> dst, written when the GPU completes the submission).
 struct Item {
-    bool label = false, timestamp = false;
-    uint64_t dst = 0, src = 0, mapping = 0;
-    uint32_t bytes = 0;
+    bool timestamp = false;
+    uint64_t dst = 0, mapping = 0;
     std::vector<uint8_t> data;
-    MappingSpans src_spans, dst_spans;
 };
 // Constant buffers bound on each device context: they stay bound across its command lists (the
 // console keeps them in constant-engine RAM between command buffers), so a list starts with them.
@@ -1224,7 +1006,7 @@ void ctx_eop_label(uint64_t cb, uint64_t addr, uint32_t data_sel, uint64_t data,
     if (!l) return;
     if (addr >= 0x10000 && (data_sel == 1 || data_sel == 2 || data_sel == 3)) {
         Item it;
-        it.label = true, it.dst = addr, it.timestamp = data_sel == 3;
+        it.dst = addr, it.timestamp = data_sel == 3;
         it.data.resize(data_sel == 1 ? 4 : 8);
         std::memcpy(it.data.data(), &data, it.data.size());
         l->items.push_back(std::move(it));
@@ -1250,16 +1032,6 @@ void ctx_pred_off(uint64_t cb) {
     const int c = ctx_of_cb(cb);
     if (c < 0) return;
     ng::recording_predicate(recording(c), 0, false);
-}
-void ctx_dma(uint64_t cb, uint64_t dst, uint64_t src, uint32_t bytes) {
-    const int c = ctx_of_cb(cb);
-    if (c < 0 || !bytes) return;
-    List* l = list_of(c);
-    if (!l) return;
-    Item it;
-    it.dst = dst, it.src = src, it.bytes = bytes;
-    guest_capture_move_spans(dst, src, bytes, it.dst_spans, it.src_spans);
-    l->items.push_back(std::move(it));
 }
 // A constant buffer bound on a context (the engine's own calls: native_bind_constants). addr 0: unbound.
 void bind_constants(uint64_t ctx, uint32_t stage, uint32_t slot, uint64_t addr, uint32_t bytes) {
@@ -1466,7 +1238,7 @@ static NativeSubmission* capture_native_list(nd::List* submitted) {
     // identity here, before the GPU queue is allowed to delay the operation.
     for (nd::List* list : batch->lists)
         for (nd::Item& item : list->items)
-            if (item.label) item.mapping = guest_mapping_identity(item.dst, item.data.size());
+            item.mapping = guest_mapping_identity(item.dst, item.data.size());
     return batch.release();
 }
 NativeSubmission* native_device_capture_record(uint64_t record) {
@@ -1696,21 +1468,8 @@ void native_device_execute_submit(NativeSubmission* batch) {
     for (nd::List* l : lists) {
         // Every list with items was recorded when it was closed (record); an empty one only ends.
         if (l->recorded) {
-            // The list's GPU memory copies and data writes, in its order, before the GPU runs it
-            // (as the console's GPU does them when it reaches them). No draw reads guest memory
-            // they write: textures and buffers are owned natively.
-            for (nd::Item& it : l->items) {
-                if (it.label) {
-                    labels.push_back({it.dst, it.mapping, it.timestamp, std::move(it.data)});
-                    continue;
-                }
-                if (!guest_move_current_spans(it.dst, it.src, it.bytes, it.dst_spans, it.src_spans)) {
-                    log("native GPU: rejected an expired or invalid ordered copy %#llx -> %#llx (%u bytes)",
-                        (unsigned long long)it.src, (unsigned long long)it.dst, it.bytes);
-                    std::abort();  // (completion callbacks must not claim a copy succeeded)
-                }
-                ng::g_dma_bytes += it.bytes;
-            }
+            // The list's labels, written when the GPU completes it.
+            for (nd::Item& it : l->items) labels.push_back({it.dst, it.mapping, it.timestamp, std::move(it.data)});
             recorded.push_back(l->handle);
         }
         if (l->eop) complete(true);
@@ -1759,7 +1518,7 @@ void native_gfx_flip(void* addr, uint32_t width, uint32_t height) {
         nr::g_flip_ns += flip_ns;
         {
             static auto last = std::chrono::steady_clock::now();
-            static uint64_t exec0 = 0, lockw0 = 0, dma0 = 0;
+            static uint64_t exec0 = 0, lockw0 = 0;
             static ng::Counters c0 = ng::counters();
             const auto now = std::chrono::steady_clock::now();
             const double ms = std::chrono::duration<double, std::milli>(now - last).count();
@@ -1768,10 +1527,10 @@ void native_gfx_flip(void* addr, uint32_t width, uint32_t height) {
             if (ms > 40.0 && told < 300) {
                 ++told;
                 const char* gs = game_state();
-                log("slow frame: %.1f ms | recording %.1f ms (lock wait %.1f ms, memory copies %.1f MiB), present %.1f ms | new pipelines %llu (%.1f ms), "
+                log("slow frame: %.1f ms | recording %.1f ms (lock wait %.1f ms), present %.1f ms | new pipelines %llu (%.1f ms), "
                     "shaders %llu (%.1f ms), textures %llu (%.1f MiB, %.1f ms) | %llu draws (%s)",
                     ms, double(nr::g_exec_ns >= exec0 ? nr::g_exec_ns - exec0 : nr::g_exec_ns) / 1e6,
-                    double(ng::g_queue_lock_wait_ns.load() - lockw0) / 1e6, double(ng::g_dma_bytes.load() - dma0) / 1048576.0,
+                    double(ng::g_queue_lock_wait_ns.load() - lockw0) / 1e6,
                     double(flip_ns) / 1e6,
                     (unsigned long long)(c.pipelines - c0.pipelines), double(c.pipeline_ns - c0.pipeline_ns) / 1e6,
                     (unsigned long long)(c.shaders - c0.shaders), double(c.translate_ns - c0.translate_ns) / 1e6,
@@ -1779,7 +1538,7 @@ void native_gfx_flip(void* addr, uint32_t width, uint32_t height) {
                     double(c.texture_ns - c0.texture_ns) / 1e6,
                     (unsigned long long)(c.draws - c0.draws), gs ? gs : "?");
             }
-            last = now, exec0 = nr::g_exec_ns, c0 = c, lockw0 = ng::g_queue_lock_wait_ns.load(), dma0 = ng::g_dma_bytes.load();
+            last = now, exec0 = nr::g_exec_ns, c0 = c, lockw0 = ng::g_queue_lock_wait_ns.load();
         }
         static auto t0 = std::chrono::steady_clock::now();
         static uint64_t n0 = 0;
