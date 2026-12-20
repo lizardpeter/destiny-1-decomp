@@ -14,8 +14,12 @@ struct ContextState {
     ng::Draw draw;
     unsigned material_dirty = ng::kMaterialAll;  // the parts of the draw's material resolve_material redoes next
     uint64_t layout = 0;                // the vertex layout bound
-    uint32_t stream_handle[32];         // per stream: the vertex buffer's handle (~0: none) and byte offset,
-    uint32_t stream_offset[32] = {};    //   as the engine's binding cache keeps them
+    // per stream: the vertex buffer the engine's set_vertex_stream bound (the object, its handle, the byte
+    // offset and the vertices it gave the stream); kept across layout changes, as the bound buffers are
+    struct Stream {
+        const void* buffer = nullptr;
+        uint32_t handle = 0xFFFFFFFFu, offset = 0, vertices = 0;
+    } stream[32];
     bool streams_dirty = true;          // the layout or a stream changed since the last draw took them
     uint64_t engine_context = 0;        // the engine context recording now (the device's; 0: none)
     uint32_t raster = 0;                // the polygon-offset preset
@@ -23,7 +27,6 @@ struct ContextState {
     uint32_t index_handle = 0xFFFFFFFFu;
     uint64_t index_object = 0;
     ContextState() {
-        for (auto& h : stream_handle) h = 0xFFFFFFFFu;
         for (auto& r : draw.tex_ref) for (auto& x : r) x = ~0u;
     }
 };

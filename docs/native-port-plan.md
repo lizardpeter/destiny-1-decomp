@@ -268,6 +268,16 @@ Where to pick up. Keep this list current, and remove a step when it's done.
    - **Resources.** Textures, buffers and render targets are Vulkan objects made at the engine calls that
      create them, bound from the engine's own material and constant structures, not looked up per
      access through a shared table.
+     Progress: vertex and index buffers are native buffers held by their objects (P0067); the address-keyed
+     resource registry is deleted (P0068); a package pool's resources end at the engine's own pool destroy
+     (P0068); the stream and index setters are the engine's own, handing the native context the buffer they
+     resolved (P0069); the tag system's resource callbacks are reconstructed (`gfx_resource_bind` /
+     `gfx_resource_rebind` and their 13 leaves, `tag_resource_event`, `src/.../gfx/resource_callbacks.cpp`,
+     `src/.../tag/tag_resource_event.cpp`) and the high-mip bind / mip apply pair is declared to the renderer
+     by the engine's own function (P0071) instead of a return-address check. Next: the leaves' enhanced
+     overrides (texture, buffer and shader binds produce the native object; the other kinds stay faithful),
+     the release (007d2fe0) and mip callbacks (007d4480, 000e01e0, 000e00d0, 007d5520) reconstructed, and the
+     native callback table (`patch_table`, `resource_bind`, `ng::binding::apply`) deleted.
    - **Shaders (option A, chosen).** The game's shaders exist only as compiled GCN code. Each is
      recompiled once, ahead of time, into a proper native shader: structured control flow, values that
      are uniform across a draw kept uniform, and constant buffers bound per draw with the engine's own

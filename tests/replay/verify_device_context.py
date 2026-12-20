@@ -90,7 +90,9 @@ def unhook(mem, va):
 
 def main(eboot):
     with replay.tempdir() as tmp:
-        lib = replay.build("device_context_probe.cpp", tmp, ["evil/shared/engine/source/engine/gfx/device_context.cpp"])
+        lib = replay.build("device_context_probe.cpp", tmp, ["evil/shared/engine/source/engine/gfx/device_context.cpp",
+                                                             "../enhanced/evil/shared/engine/source/engine/gfx/device_context.cpp"],
+                           trap_native=True)
         lib.probe_case_worker.argtypes = [C.c_uint64]
         lib.probe_case_targets.argtypes = [C.c_uint64]
         lib.probe_case_targets.restype = C.c_uint64
@@ -420,6 +422,54 @@ def main(eboot):
                     raise AssertionError(("buffers", which, case, "log", [hex(x) for x in la][:40], [hex(x) for x in lb][:40],
                                           "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
             print(f"set_vertex_layout, set_vertex_stream, set_index_buffer: {CASES} cases identical (cases with calls: {seen})", flush=True)
+            # P0069: the enhanced set_vertex_stream / set_index_buffer leave the device as the faithful ones do and
+            # hand the native context the buffer, offset and vertex count the faithful ones build their V#s from.
+            lib.recon_buffers_enhanced.argtypes = [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32, C.c_uint32, C.c_int32]
+            fields = slice(0x1D68, 0x1E78)  # (index handle and buffer, the streams' handles and offsets)
+            handed = {1: 0, 2: 0}
+            for case in range(CASES):
+                seed, which = rng.getrandbits(64), 1 + case % 2
+                stream, n = rng.randrange(0, 4), rng.choice((0, rng.randrange(1, 500)))
+                off = rng.choice((0, rng.randrange(0, 4096)))
+                lib.probe_case_buffers(seed)
+                h = lib.probe_handle()
+                if which == 1 and case % 7 == 1: h = 0xFFFFFFFF
+                before = bytes(probe[fields])
+                lib.recon_buffers(lib.probe_device(), which, 0, h, stream, off, n)
+                k = lib.probe_log(out)
+                faithful, after = list(out[:k]), bytes(probe[fields])
+                lib.probe_case_buffers(seed)
+                lib.recon_buffers_enhanced(lib.probe_device(), which, h, stream, off, n)
+                k = lib.probe_log(out)
+                enhanced = list(out[:k])
+                if bytes(probe[fields]) != after:
+                    raise AssertionError(("enhanced buffers: device", which, case))
+                calls = [enhanced[i:i + (7 if enhanced[i] == 300 else 4)] for i in range(0, len(enhanced), 7 if enhanced and enhanced[0] == 300 else 4)]
+                bound = after != before  # (the faithful setter got past its early outs)
+                if len(calls) != int(bound) or any(c[0] != (300 if which == 1 else 301) for c in calls):
+                    raise AssertionError(("enhanced buffers: native calls", which, case, [hex(x) for x in enhanced]))
+                if not calls: continue
+                handed[which] += 1
+                c = calls[0]
+                buffer = c[4] if which == 1 else c[3]
+                if which == 2:
+                    if (c[2], buffer) != (h, struct.unpack_from("<Q", after, 0x1D70 - 0x1D68)[0] - pm + 0x1000000000):
+                        raise AssertionError(("enhanced index buffer", case, [hex(x) for x in c]))
+                    continue
+                if (c[2], c[3], c[5]) != (stream, h, off):
+                    raise AssertionError(("enhanced stream", case, [hex(x) for x in c]))
+                # the faithful setter's V#s, one per layout element of the stream: the buffer's address + the stream
+                # offset + the element's, and the vertex count the native context was handed
+                address = struct.unpack_from("<Q", probe, buffer - 0x1000000000 + 0x28)[0]
+                lay = struct.unpack_from("<Q", probe, 0x1D60)[0] - pm
+                count = struct.unpack_from("<I", probe, lay)[0]
+                expect = [(address + off + probe[lay + 0x18 + i * 8]) & 0xFFFFFFFFFFFFFFFF
+                          for i in range(min(count, 32)) if probe[lay + 0x19 + i * 8] == stream]
+                got = [(faithful[i + 1], faithful[i + 4]) for i in range(len(faithful) - 4) if faithful[i] == 80 and faithful[i + 1] in expect]
+                if [a for a, _ in got] != expect or any(v != c[6] for _, v in got):
+                    raise AssertionError(("enhanced stream: V#s", case, [hex(x) for x in expect], got, [hex(x) for x in c]))
+            print(f"set_vertex_stream, set_index_buffer (enhanced, P0069): {CASES} cases as the faithful ones "
+                  f"(buffers handed to the native context: {handed})", flush=True)
             mem.view[0x01a1f4b8:0x01a1f4c0] = (lib.probe_mem() + 0x18F00).to_bytes(8, "little")  # the dummy texture
             o_tex = C.CFUNCTYPE(None, C.c_void_p, C.c_int32, C.c_uint32, C.c_void_p)(mem.addr + 0x7def20)
             for case in range(CASES):

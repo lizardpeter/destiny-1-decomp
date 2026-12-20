@@ -29,13 +29,6 @@ int main(){
         }
     }
     for(unsigned i=0;i<100000;++i){
-        const uint32_t full=uint32_t(rng()),offset=uint32_t(rng()),stride=1+uint32_t(rng()%16383);
-        const int32_t explicit_count=int32_t(rng());
-        check(vertex_records(full,0,stride,explicit_count)==full);
-        check(vertex_records(full,offset,stride,0)==(offset?full-offset/stride:full));
-        check(vertex_records(full,offset,stride,explicit_count)==(!offset?full:explicit_count?uint32_t(explicit_count):full-offset/stride));
-        check(!vertex_bind_changed(7,8,7,8)&&vertex_bind_changed(7,8,7,9));
-        check(!vertex_bind_changed(7,8,UINT32_MAX,9));
         uint32_t w[4];const auto addr=rng();const uint32_t bytes=uint32_t(rng());
         constant_words(w,addr,bytes);
         check(w[0]==uint32_t(addr)&&w[1]==(0x100000u|((addr>>32)&4095)));

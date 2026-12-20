@@ -9,6 +9,7 @@
 // are marked P0023.
 #include "engine/gfx/device_context.h"
 #include "engine/gfx/render_target_records.h"
+#include "engine/tag/tag_handle.h"
 
 #include <cstring>
 #include <initializer_list>
@@ -37,7 +38,6 @@ void push_ctx(GfxDevice* d) {
     const uint64_t dev = uint64_t(d);
     native_ctx_shaders(dev, d->vs, d->ps);
     native_ctx_layout(dev, d->layout);
-    native_ctx_streams(dev, d->stream_handle, d->stream_offset);
     native_ctx_index(dev, d->index_handle, d->index_buffer);
     native_ctx_resources(dev, d->textures, d->samplers);
     native_ctx_viewport(dev, d->viewport_xywh, d->viewport_z[0], d->viewport_z[1]);
@@ -318,14 +318,35 @@ D1_GAME_ABI void* alloc_constant_buffer_enhanced(GfxDevice* device, uint32_t sta
 }
 D1_ENHANCED(007df630, alloc_constant_buffer_enhanced);
 
+// The faithful setter, with the buffer handed to the native context in place of the V#s it builds (P0069).
 D1_GAME_ABI void set_vertex_stream_enhanced(GfxDevice* device, uint32_t handle, uint16_t stream, uint32_t offset,
                                             int32_t vertices) {
-    native_set_vertex_stream(uint64_t(device), handle, stream, offset, vertices);
+    if (handle == 0xFFFFFFFF) return;
+    if (device->stream_handle[stream] == handle && device->stream_offset[stream] == offset) return;
+    const VertexLayout* layout = device->layout;
+    if (layout == nullptr) return;
+    const uint32_t stride = layout->stride[stream];
+    if (stride == 0) return;
+    const auto* vb = reinterpret_cast<const VertexBufferData*>(tag_data(int32_t(handle)));
+    int32_t n = vb->vertices;
+    if (offset != 0) {
+        n = vertices;
+        if (vertices == 0) n = vb->vertices - int32_t(offset / stride);
+    }
+    native_vertex_stream(uint64_t(device), stream, handle, vb, offset, uint32_t(n));  // P0069
+    device->stream_handle[stream] = handle;
+    device->stream_offset[stream] = offset;
 }
 D1_ENHANCED(007dec20, set_vertex_stream_enhanced);
 
+// The faithful setter, with the buffer handed to the native context in place of the index packets (P0069).
 D1_GAME_ABI void set_index_buffer_enhanced(GfxDevice* device, uint32_t handle) {
-    native_set_index_buffer(uint64_t(device), handle);
+    if (device->index_handle == handle) return;
+    device->index_handle = handle;
+    // (-1, none, names no buffer: the original resolves it anyway, to whatever the table's last block holds)
+    const auto* ib = handle == 0xFFFFFFFF ? nullptr : reinterpret_cast<const IndexBufferData*>(tag_data(int32_t(handle)));
+    device->index_buffer = ib;
+    native_index_buffer(uint64_t(device), handle, ib);  // P0069
 }
 D1_ENHANCED(007dee30, set_index_buffer_enhanced);
 
@@ -339,10 +360,8 @@ D1_ENHANCED(007e05c0, compute_copy_enhanced);
 // Each keeps the device state the faithful function leaves (the caches and register words the native
 // renderer reads) and makes none of its console context calls (the Gnm calls d1-native stubbed out).
 namespace {
-auto reg1() { return game_function<D1_GAME_ABI void(uint32_t*, uint32_t)>; }
 const void* dummy_pointer() { return image_global<const void*>(0x01a1f4b8); }
 bool texture_valid(const void* t) { return game_function<D1_GAME_ABI bool(const void*)>(0x00f84710)(t); }
-uintptr_t cue_of(GfxDevice* device) { return reinterpret_cast<uintptr_t>(device->context) + 0xC0; }
 void unbind_cbs(GfxDevice* device, uint32_t stage, uint32_t slot) { native_bind_constants(uint64_t(device), stage, slot, nullptr, 0); }
 void* alloc(GfxDevice* device, uint32_t bytes, int32_t align) {  // (the native constant allocation)
     return native_alloc_constants_raw(uint64_t(device), bytes, uint32_t(align));
@@ -1067,7 +1086,6 @@ D1_GAME_ABI void set_vertex_layout_enhanced(GfxDevice* device, const VertexLayou
         device->stream_offset[i] = 0xFFFFFFFF;
     }
     native_ctx_layout(uint64_t(device), layout);
-    native_ctx_streams_reset(uint64_t(device), 0xFFFFFFFF);
 }
 D1_ENHANCED(007deb70, set_vertex_layout_enhanced);
 

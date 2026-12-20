@@ -291,6 +291,19 @@ R void* r12aa980(void* d, int c, size_t n) { return std::memset(d, c, n); }
 #undef R
 }  // namespace
 
+namespace d1 {
+void native_vertex_stream(uint64_t device, uint32_t stream, uint32_t handle, const void* buffer, uint32_t offset, uint32_t vertices) {
+    log({300, rel(reinterpret_cast<const void*>(device)), stream, handle, rel(buffer), offset, vertices});
+}
+void native_index_buffer(uint64_t device, uint32_t handle, const void* buffer) {
+    log({301, rel(reinterpret_cast<const void*>(device)), handle, rel(buffer)});
+}
+namespace engine::gfx {
+D1_GAME_ABI void set_vertex_stream_enhanced(GfxDevice*, uint32_t, uint16_t, uint32_t, int32_t);
+D1_GAME_ABI void set_index_buffer_enhanced(GfxDevice*, uint32_t);
+}  // namespace engine::gfx
+}  // namespace d1
+
 extern "C" {
 uint64_t probe_hook(int i) {
     const void* f[] = {(const void*)&r6ac60, (const void*)&r7ef890, (const void*)&r7dc270, (const void*)&r7ef9c0, (const void*)&r12aa980, (const void*)&rf7feb0, (const void*)&r7ef3a0, (const void*)&rf81220, (const void*)&r7db810,
@@ -571,6 +584,13 @@ void recon_buffers(void* device, uint32_t which, uint64_t a, uint32_t h, uint32_
     if (which == 0) d1::engine::gfx::set_vertex_layout(d, reinterpret_cast<const d1::engine::gfx::VertexLayout*>(a));
     else if (which == 1) d1::engine::gfx::set_vertex_stream(d, h, uint16_t(stream), off, n);
     else d1::engine::gfx::set_index_buffer(d, h);
+}
+// The enhanced setters (P0069): the same device fields as the faithful ones, and the buffer handed to the
+// native context (logged: 300 stream, 301 index) in place of the V#s and index packets.
+void recon_buffers_enhanced(void* device, uint32_t which, uint32_t h, uint32_t stream, uint32_t off, int32_t n) {
+    auto* d = static_cast<d1::engine::gfx::GfxDevice*>(device);
+    if (which == 1) d1::engine::gfx::set_vertex_stream_enhanced(d, h, uint16_t(stream), off, n);
+    else d1::engine::gfx::set_index_buffer_enhanced(d, h);
 }
 // For set_texture: a stage (0..8), a slot, and a texture (null, the one cached, or one in probe memory).
 uint64_t probe_case_texture(uint64_t seed, uint32_t stage, uint32_t slot) {

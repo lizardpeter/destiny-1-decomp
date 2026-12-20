@@ -18,7 +18,8 @@ inline const uint8_t* tag_data(int32_t handle) {
     const uint64_t mask = uint64_t(int64_t(*reinterpret_cast<const int32_t*>(rec + 0x34)));
     const uint32_t off = uint32_t(handle & 0x1fff) * *reinterpret_cast<const uint32_t*>(rec + 0x30);
     const uint64_t header = *reinterpret_cast<const uint64_t*>(base + off + 8);
-    return base + off - (mask & header);
+    // (in integers: the result can be null, which pointer arithmetic would let the compiler assume away)
+    return reinterpret_cast<const uint8_t*>(uint64_t(base) + off - (mask & header));
 }
 
 }  // namespace d1

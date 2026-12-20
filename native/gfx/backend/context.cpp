@@ -63,11 +63,6 @@ void native_ctx_layout(uint64_t device, const void* layout) {
     auto& c = context(device);
     c.layout = uint64_t(layout), c.streams_dirty = true;
 }
-void native_ctx_streams_reset(uint64_t device, uint32_t offset) {
-    auto& ds = context(device);
-    for (int i = 0; i < 32; ++i) ds.stream_handle[i] = 0xFFFFFFFFu, ds.stream_offset[i] = offset;
-    ds.streams_dirty = true;
-}
 }  // namespace d1
 namespace d1::nb {
 namespace {
@@ -125,11 +120,6 @@ void native_ctx_context(uint64_t device, const void* c) { context(device).engine
 void native_engine_texture_made(void* object, uint32_t handle) { ng::engine_texture_made(object, handle); }
 void native_engine_texture_write(const void* object, const uint8_t* src, uint32_t stride, uint32_t row_bytes, uint32_t rows) {
     ng::engine_texture_write(object, src, stride, row_bytes, rows);
-}
-void native_ctx_streams(uint64_t device, const uint32_t* handles, const uint32_t* offsets) {
-    auto& ds = context(device);
-    std::memcpy(ds.stream_handle, handles, sizeof ds.stream_handle), std::memcpy(ds.stream_offset, offsets, sizeof ds.stream_offset);
-    ds.streams_dirty = true;
 }
 void native_ctx_resources(uint64_t device, const void* textures, const void* samplers) {
     auto& c = context(device);

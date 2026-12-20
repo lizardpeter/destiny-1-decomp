@@ -32,7 +32,6 @@ void native_ctx_layout(uint64_t device, const void* layout);
 // whose start is the engine's layout (backend/vertex_layouts.h).
 void* native_vertex_layout_create(const void* elements, int32_t count, const uint32_t* strides);
 void native_vertex_layout_destroy(void* layout);
-void native_ctx_streams_reset(uint64_t device, uint32_t offset);  // (every stream's binding cache: none, offset)
 void native_ctx_texture(uint64_t device, uint32_t stage, uint32_t slot, const void* texture);
 void native_ctx_sampler(uint64_t device, uint32_t stage, uint32_t slot, const void* sampler);
 void native_ctx_textures_clear(uint64_t device);  // (every texture and sampler: none)
@@ -47,7 +46,6 @@ void native_engine_texture_made(void* object, uint32_t handle);
 // The engine wrote rows of a texture made so (rows of row_bytes, stride apart, from level 0's top-left
 // texel): the native image takes them as they are.
 void native_engine_texture_write(const void* object, const uint8_t* src, uint32_t stride, uint32_t row_bytes, uint32_t rows);
-void native_ctx_streams(uint64_t device, const uint32_t* handles /*32*/, const uint32_t* offsets /*32*/);
 void native_ctx_resources(uint64_t device, const void* textures /*7 x 16 pointers*/, const void* samplers /*7 x 16*/);
 void native_ctx_index(uint64_t device, uint32_t handle, const void* object);
 // The record fill a record can be named by now (fill << 8 | id); the enhanced 0081b130 writes it.
@@ -122,8 +120,13 @@ bool native_texture_build_size(uint32_t handle, uint32_t* width, uint32_t* heigh
 uint64_t native_texture_build_mip_bytes(uint32_t block_bytes, uint32_t width, uint32_t height, uint32_t level);
 // A constant buffer bound for a stage's slot (the engine's Gnm stage number), addr null: none.
 void native_bind_constants(uint64_t device, uint32_t stage, uint32_t slot, const void* addr, uint32_t bytes);
-void native_set_vertex_stream(uint64_t device, uint32_t handle, uint32_t stream, uint32_t offset, int32_t vertices);
-void native_set_index_buffer(uint64_t device, uint32_t handle);
+// The engine's set_vertex_stream / set_index_buffer bound a buffer (the object its handle names).
+void native_vertex_stream(uint64_t device, uint32_t stream, uint32_t handle, const void* buffer, uint32_t offset, uint32_t vertices);
+void native_index_buffer(uint64_t device, uint32_t handle, const void* buffer);
+// The tag system binds a texture's high mips and then applies both mip handles (tag_resource_event, 000cb940,
+// P0071): one change to the native texture, made at the apply.
+void native_texture_mips_pair_begin();
+void native_texture_mips_pair_end();
 void native_compute_copy(uint64_t device, const void* src, int32_t sx, int32_t sy, int32_t w, int32_t h, const void* dst,
                          int32_t dx, int32_t dy);
 // The record's list, taken for submission (its work, labels and end-of-pipe events).

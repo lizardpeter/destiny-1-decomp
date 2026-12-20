@@ -134,14 +134,6 @@ D1_SYSV void buffer_memory_type_blocked(uint32_t*, uint32_t) {
 }
 
 struct DevState {
-    uint32_t vb_count[32] = {};
-    uint32_t vb_handle[32] = {
-        0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
-        0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
-        0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
-        0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
-    uint32_t vb_offset[32] = {};
-    int32_t vb_raw_count[32] = {};
     struct LiveDraw* live = nullptr;  // the draw its setters describe (capture_live)
 };
 
@@ -219,7 +211,7 @@ const nb::VertexLayout* native_layout(uint64_t layout) {
     }
     return l;
 }
-void capture_vertex_streams(uint64_t dev, DevState* ds, ng::Draw* d, uint64_t layout) {
+void capture_vertex_streams(uint64_t dev, ng::Draw* d, uint64_t layout) {
     const nb::VertexLayout* l = native_layout(layout);
     if (!l) return;
     const uint32_t n = std::min(l->count, 16u);
@@ -243,30 +235,17 @@ void capture_vertex_streams(uint64_t dev, DevState* ds, ng::Draw* d, uint64_t la
         if (!(prepared&bit)) {
             prepared|=bit;
             binding={};
-            uint32_t h=nb::context(dev).stream_handle[stream];
-            uint32_t stream_off=nb::context(dev).stream_offset[stream];
-            uint32_t vcnt=ds->vb_count[stream];
-            uint64_t obj=0;
-            // A declaration change clears the device's cached handles,
-            // but not the bound streams. Preserve the original fallback.
-            if(h==0xFFFFFFFFu&&ds->vb_handle[stream]!=0xFFFFFFFFu){
-                h=ds->vb_handle[stream];
-                stream_off=ds->vb_offset[stream];
-                obj=resolve_handle_safe(h);
-                if(obj>=0x10000){
-                    uint32_t tot=field<uint32_t>(obj,0x30);
-                    vcnt=ng::vertex_records(tot,stream_off,stride,ds->vb_raw_count[stream]);
-                }
-            }else if(h!=0xFFFFFFFFu) obj=resolve_handle_safe(h);
-            if(obj>=0x10000){
-                binding.resource_base=field<uint64_t>(obj,0x28);
-                binding.base=binding.resource_base+stream_off;
-                binding.count=vcnt;
+            // (the buffer the engine's set_vertex_stream bound to the stream, with the vertices it gave it)
+            const nb::ContextState::Stream& bound=nb::context(dev).stream[stream];
+            if(const auto* vb=static_cast<const engine::gfx::VertexBufferData*>(bound.buffer)){
+                binding.resource_base=vb->address;
+                binding.base=binding.resource_base+bound.offset;
+                binding.count=bound.vertices;
                 // (the engine's handle names its native buffer)
-                binding.identity=uint64_t(h)<<32|1;
-                binding.resource_size=field<uint32_t>(obj,0);
-                binding.object=obj;
-                binding.native=reinterpret_cast<const engine::gfx::VertexBufferData*>(obj)->native_buffer;
+                binding.identity=uint64_t(bound.handle)<<32|1;
+                binding.resource_size=vb->bytes;
+                binding.object=reinterpret_cast<uint64_t>(vb);
+                binding.native=vb->native_buffer;
                 binding.valid=true;
             }
         }
@@ -324,7 +303,7 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
         for (auto& v : d->vb) v = {};
         for (auto& r : d->vres) r = {};
         d->num_vb = 0, d->vb_sig = 0;
-        if (cx.layout) capture_vertex_streams(dev, ds, d, cx.layout);
+        if (cx.layout) capture_vertex_streams(dev, d, cx.layout);
         cx.material_dirty |= ng::kMaterialVertices;
     }
     // A sampled target's image and view are looked up again when a record's fill published since.
@@ -474,39 +453,6 @@ uint64_t r_alloc_constants(uint64_t dev, uint32_t stage, uint32_t slot, uint32_t
     if (!ctx && s >= 0 && slot < 16) nb::context(dev).draw.cb[s][slot] = {p, bytes};  // (bind_constants binds it on a context)
     return p;
 }
-// 0x7DEC20: Gnm V# writes were already no-ops. Publish the actual
-// native stream state and mirror only the engine's binding cache fields.
-void r_set_vertex_buffer(uint64_t dev,uint32_t handle,uint32_t stream,uint32_t offset,int32_t count){
-    const uint32_t s=uint16_t(stream);
-    if(handle==UINT32_MAX||s>=32)return;
-    auto* ds=nr::dev_state(dev);
-    ds->vb_handle[s]=handle;
-    ds->vb_offset[s]=offset;
-    ds->vb_raw_count[s]=count;
-    nb::context(dev).streams_dirty=true;
-    const nb::VertexLayout* l=nb::vertex_layout(nb::context(dev).layout);
-    const uint32_t stride=l&&s<4?l->stride[s]:0;
-    if(!stride)return;
-    const auto obj=nr::resolve_handle_safe(handle);
-    if(obj<0x10000)return;
-    ds->vb_count[s]=ng::vertex_records(field<uint32_t>(obj,0x30),offset,stride,count);
-    auto& cx=nb::context(dev);
-    if(!ng::vertex_bind_changed(cx.stream_handle[s],cx.stream_offset[s],handle,offset))return;
-    cx.stream_handle[s]=handle,cx.stream_offset[s]=offset;
-    std::memcpy(reinterpret_cast<void*>(dev+0x1d78+4*s),&handle,4);  // (the engine's own cache, as the console's setter keeps it)
-    std::memcpy(reinterpret_cast<void*>(dev+0x1df8+4*s),&offset,4);
-}
-// 0x7DEE30: the original packet setters are all replaced. Preserve
-// the handle and resolved index object used by direct native draws.
-void r_set_index_buffer(uint64_t dev,uint32_t handle){
-    auto& cx=nb::context(dev);
-    if(cx.index_handle==handle)return;
-    const auto object=handle==UINT32_MAX?uint64_t(0):nr::resolve_handle_safe(handle);
-    std::memcpy(reinterpret_cast<void*>(dev+0x1d68),&handle,4);  // (the engine's own fields, as the console's setter keeps them)
-    std::memcpy(reinterpret_cast<void*>(dev+0x1d70),&object,8);
-    cx.index_handle=handle,cx.index_object=object;
-}
-
 template <class Fn>
 bool hook(uint64_t off, Fn host, Fn& orig, const char* name) {
     void* t = hook_eboot_function(off, reinterpret_cast<const void*>(host));
@@ -525,7 +471,7 @@ namespace resev {
 // The retail high-mip bind at CBAA4 is followed immediately by E01E0.
 // Keep the publication gate across that pair, not across unrelated calls.
 thread_local decltype(ng::texture_leases().retire()) pending_mip_bind;
-bool mip_pair_hooked=false;
+thread_local bool t_mips_pair=false;  // inside tag_resource_event's high-mip bind and mip apply (P0071)
 // A vertex (4) or index (6) buffer the engine bound, re-pointed or created: its native buffer, which the
 // object holds (VertexBufferData / IndexBufferData::native_buffer).
 void bind_buffer(uint32_t type,uint32_t handle,uint64_t obj,bool repoint) {
@@ -576,8 +522,7 @@ bool resource_bind(uint32_t type,uint32_t handle,uint64_t addr,bool repoint,bool
     }
 }
 D1_SYSV bool h_bind(uint32_t type,uint32_t handle,uint64_t addr) {
-    const auto caller=uint64_t(__builtin_return_address(0));
-    return resource_bind(type,handle,addr,false,mip_pair_hooked&&caller==nr::g_base+0xCBAA7&&type>=1&&type<=3);
+    return resource_bind(type,handle,addr,false,resev::t_mips_pair&&type>=1&&type<=3);
 }
 D1_SYSV bool h_rebind(uint32_t type,uint32_t handle,uint64_t addr) {
     return resource_bind(type,handle,addr,true);
@@ -1176,14 +1121,9 @@ bool install() {
     patch_table();
     ok &= replace(0x7D3560,reinterpret_cast<const void*>(&h_copy),"resource_move_copy");
     ok &= replace(0x7D37B0,reinterpret_cast<const void*>(&h_swap),"resource_move_commit");
-    const bool mip_hook=replace(0x7D4480,reinterpret_cast<const void*>(&h_mips),"texture_mips");
-    const bool handle_hook=replace_eboot_function(0xE01E0,reinterpret_cast<const void*>(&h_mip_handles));
-    if(!handle_hook)log("nd: replacing native texture_mip_handle_bounds (eboot+0xe01e0) failed");
-    else log("nd: native texture_mip_handle_bounds replacement installed");
-    mip_pair_hooked=mip_hook&&handle_hook;ok &= mip_pair_hooked;
-    const bool relocation_hook=replace_eboot_function(0xE00D0,reinterpret_cast<const void*>(&h_mip_relocation));
-    if(!relocation_hook)log("nd: replacing native texture_mip_relocation_bounds (eboot+0xe00d0) failed");
-    ok &= relocation_hook;
+    ok &= replace(0x7D4480,reinterpret_cast<const void*>(&h_mips),"texture_mips");
+    ok &= replace(0xE01E0,reinterpret_cast<const void*>(&h_mip_handles),"texture_mip_handle_bounds");
+    ok &= replace(0xE00D0,reinterpret_cast<const void*>(&h_mip_relocation),"texture_mip_relocation_bounds");
     {
         ok &= hook(0xF89BD0,&texture_constructor::calculate_footprint,texture_constructor::original_footprint,"texture_footprint");
         ok &= replace_eboot_function(0xF83530,reinterpret_cast<const void*>(&texture_constructor::build_2d));
@@ -1970,10 +1910,21 @@ void native_bind_constants(uint64_t device, uint32_t stage, uint32_t slot, const
 uint64_t native_alloc_constants(uint64_t device, uint32_t stage, uint32_t slot, uint32_t bytes) {
     return r_alloc_constants(device, stage, slot, bytes);
 }
-void native_set_vertex_stream(uint64_t device, uint32_t handle, uint32_t stream, uint32_t offset, int32_t vertices) {
-    r_set_vertex_buffer(device, handle, stream, offset, vertices);
+// The engine bound a vertex buffer to a stream (set_vertex_stream, 007dec20) or an index buffer
+// (set_index_buffer, 007dee30): the object its handle names, as the engine's setter resolved it.
+void native_vertex_stream(uint64_t device, uint32_t stream, uint32_t handle, const void* buffer, uint32_t offset, uint32_t vertices) {
+    auto& cx = nb::context(device);
+    cx.stream[stream] = {buffer, handle, offset, vertices};
+    cx.streams_dirty = true;
 }
-void native_set_index_buffer(uint64_t device, uint32_t handle) { r_set_index_buffer(device, handle); }
+void native_texture_mips_pair_begin() { resev::t_mips_pair = true; }
+void native_texture_mips_pair_end() {  // (and a bind the apply did not complete never strands the gate)
+    if (resev::t_mips_pair = false; resev::pending_mip_bind.owns_lock()) resev::pending_mip_bind.unlock();
+}
+void native_index_buffer(uint64_t device, uint32_t handle, const void* buffer) {
+    auto& cx = nb::context(device);
+    cx.index_handle = handle, cx.index_object = reinterpret_cast<uint64_t>(buffer);
+}
 void native_compute_copy(uint64_t device, const void* src, int32_t sx, int32_t sy, int32_t w, int32_t h, const void* dst,
                          int32_t dx, int32_t dy) {
     nd::r_compute_copy(device, static_cast<const uint32_t*>(src), uint32_t(sx), uint32_t(sy), uint32_t(w), uint32_t(h),
