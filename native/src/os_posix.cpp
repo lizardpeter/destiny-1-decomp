@@ -1,5 +1,6 @@
 // Linux implementation of os.h.
 #include "os.h"
+#include "os_tsc.h"
 
 #include <fcntl.h>
 #include <limits.h>
@@ -97,6 +98,23 @@ bool write_backing(void* addr, const void* data, uint64_t size) {
 uint64_t granularity() { return 0x4000; }
 
 uint32_t thread_id() { return uint32_t(syscall(SYS_gettid)); }
+
+uint64_t clock_ticks() { return tsc::ticks(); }
+uint64_t clock_frequency() {
+    static const uint64_t f = tsc::measure(
+        [] {
+            timespec t;
+            clock_gettime(CLOCK_MONOTONIC_RAW, &t);
+            return uint64_t(t.tv_sec) * 1000000000u + uint64_t(t.tv_nsec);
+        },
+        [](int ms) { sleep_us(uint64_t(ms) * 1000); });
+    return f;
+}
+int64_t realtime_us() {
+    timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    return int64_t(t.tv_sec) * 1000000 + t.tv_nsec / 1000;
+}
 
 void sleep_us(uint64_t us) {
     timespec ts{time_t(us / 1000000), long((us % 1000000) * 1000)};

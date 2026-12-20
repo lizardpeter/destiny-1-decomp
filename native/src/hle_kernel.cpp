@@ -440,22 +440,13 @@ static int ps4_getpagesize() { return 0x4000; }
 HLE("getpagesize", ps4_getpagesize)
 
 // ------------------------------------------------------------------ time
-static uint64_t g_tsc_freq = 0;
-static uint64_t sceKernelGetTscFrequency() {
-    if (!g_tsc_freq) {
-        timespec a, b;
-        clock_gettime(CLOCK_MONOTONIC, &a);
-        uint64_t t0 = __rdtsc();
-        os::sleep_us(50000);
-        uint64_t t1 = __rdtsc();
-        clock_gettime(CLOCK_MONOTONIC, &b);
-        double s = (b.tv_sec - a.tv_sec) + (b.tv_nsec - a.tv_nsec) * 1e-9;
-        g_tsc_freq = uint64_t((t1 - t0) / s);
-    }
-    return g_tsc_freq;
-}
+// The time-stamp counter is the CPU's own, as the executable's inline RDTSC sites read it, with its frequency
+// from CPUID or a bracketed measurement (os_tsc.h): the engine's clock functions (enhanced/.../platform/
+// clock.cpp), video out's flip status, Oodle (inline RDTSC at 012899b0 over this frequency) and these share
+// it. (Before: the same counter with a frequency from one unbracketed 50 ms sleep.)
+static uint64_t sceKernelGetTscFrequency() { return os::clock_frequency(); }
 HLE("sceKernelGetTscFrequency", sceKernelGetTscFrequency)
-static uint64_t sceKernelReadTsc() { return __rdtsc(); }
+static uint64_t sceKernelReadTsc() { return os::clock_ticks(); }
 HLE("sceKernelReadTsc", sceKernelReadTsc)
 
 static clockid_t host_clock(int id) {

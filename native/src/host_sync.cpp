@@ -163,6 +163,46 @@ int host_event_poll(HostEventFlag* e, uint64_t want, uint32_t mode, uint64_t* re
     return 0;
 }
 
+// ------------------------------------------------------------------ mutexes
+struct HostMutex {
+    pthread_mutex_t m;
+    std::string name;
+};
+static std::mutex g_mutex_lazy;
+HostMutex* host_mutex_create(HostMutexKind kind, const char* name) {
+    auto* m = new HostMutex;
+    pthread_mutexattr_t a;
+    pthread_mutexattr_init(&a);
+    pthread_mutexattr_settype(&a, kind == kMutexRecursive ? PTHREAD_MUTEX_RECURSIVE
+                                  : kind == kMutexPlain   ? PTHREAD_MUTEX_NORMAL
+                                                          : PTHREAD_MUTEX_ERRORCHECK);
+    pthread_mutex_init(&m->m, &a);
+    pthread_mutexattr_destroy(&a);
+    if (name) m->name = name;
+    return m;
+}
+HostMutex* host_mutex_at(HostMutex** slot) {
+    if (reinterpret_cast<uintptr_t>(*slot) <= 3) {
+        std::lock_guard lk(g_mutex_lazy);
+        const uintptr_t v = reinterpret_cast<uintptr_t>(*slot);
+        // (FreeBSD's static initializers: 0 the default, error-checking; 1 adaptive, a plain one; 2 and 3
+        // recursive)
+        if (v <= 3) *slot = host_mutex_create(v == 0 ? kMutexChecked : v == 1 ? kMutexPlain : kMutexRecursive, nullptr);
+    }
+    return *slot;
+}
+void host_mutex_destroy(HostMutex** slot) {
+    if (reinterpret_cast<uintptr_t>(*slot) > 3) {
+        pthread_mutex_destroy(&(*slot)->m);
+        delete *slot;
+    }
+    *slot = nullptr;
+}
+int host_mutex_lock(HostMutex* m) { return pthread_mutex_lock(&m->m); }
+int host_mutex_trylock(HostMutex* m) { return pthread_mutex_trylock(&m->m); }
+int host_mutex_unlock(HostMutex* m) { return pthread_mutex_unlock(&m->m); }
+void* host_mutex_native(HostMutex* m) { return &m->m; }
+
 // ------------------------------------------------------------------ threads
 struct HostThread {
     pthread_t host{};

@@ -16,7 +16,7 @@ Sony handle tables) is an emulation layer, however thin, and is counted as such.
 | native libc leaves | 60 | memcpy, strlen, ..., math, time, Dinkumware's math internals `_FSin`, `_Sin`, `_FLog`, `_Log`, `_FDtest`; and with libc.prx's own behaviour, checked against its code (pc_libc_stdlib.h, tests/replay/verify_libc_stdlib.py): rand / srand, qsort, strcasecmp, the case tables `_Getptolower` / `_Getptoupper`, strtol / `_Stoll` / `_Stoul` / `_Stoull`; snprintf / sprintf / vsnprintf, Dinkumware's formatter ported whole (pc_libc_printf.cpp, tests/replay/verify_libc_printf.py); strtod / `_Stod`, `_Stodx` ported whole (pc_libc_strtod.cpp, tests/replay/verify_libc_strtod.py) |
 | native heap | 7 | malloc, free, memalign, new, new[], delete, delete[] (the PC heap, host_heap.h) |
 | native C++ ABI | 491 | `__cxa_pure_virtual` (487 vtable slots), the static-initialisation guards (libc.prx's guard layout), `std::terminate`, `__udivti3` (pc_cxxabi.cpp) |
-| retired | 20 | imports whose only callers are replaced, bound to entries that stop the game with the import's name: the sceLibcMspace* API (P0066), the kernel's direct-memory, virtual-range and memory-query calls (P0063, P0066, P0072) |
+| retired | 23 | imports whose only callers are replaced, bound to entries that stop the game with the import's name: the sceLibcMspace* API (P0066), the kernel's direct-memory, virtual-range and memory-query calls (P0063, P0066, P0072) |
 | HLE (Sony APIs reimplemented) | 392 | libkernel (memory: flexible memory, mprotect, mmap for libc.prx; pthreads, semaphores, event flags, equeues, files, time), Gnm driver, video out, audio, pad, net, http, NP, dialogs, ... |
 | logging stubs | 171 | trophies, dialogs, voice, exception and coredump handlers, ... |
 | FIOS (file IO) | 30 | a native host provider (no Sony module), still behind the 22 FIOS imports |
@@ -103,11 +103,22 @@ priority call or kernel result code. The console API the executable's other call
 same objects, so a handle passed between the two is the same thing. Destroyed semaphores and event flags are
 freed, refused while a thread waits (the console's EBUSY), instead of every one being kept alive.
 
-Still the console's API: the mutexes and condition variables (657 lock / unlock sites in 228 functions,
-mostly the engine's lock wrappers inlined; the wrapper families 000b2a50, 000f30a0, 00fd82d0, 01275f60 are
-the place to start), the middleware's threads and semaphores, sleeps outside the engine's sleep wrapper, the
-clocks (`sceKernelReadTsc`, `GetTscFrequency`, `ClockGettime`, `GetProcessTime`), the thread keys, and the
-TLS emulation (`pc_guest_tls.h`, the patched `fs:[0]` accesses), which goes with the last Sony thread API.
+The engine's clocks and mutex wrappers are on the PC's too (P0076): the time-stamp counter is the CPU's own,
+the counter the executable's hundreds of inline RDTSC / RDTSCP sites read (scope timers, Oodle's at 012899b0),
+with its frequency from CPUID leaf 0x15 or measured once against the OS's monotonic clock with bracketed samples
+(`os_tsc.h`). An OS clock with its own rate would disagree with every inline site. One middleware block
+(00c390c0 / 00c390d0) pairs its RDTSCP with the console's fixed 1.596 GHz instead; it runs at the host
+counter's rate and goes with that library (clock_ticks, clock_frequency, clock_ms with 528 callers,
+wall_clock_us), and its mutex slots hold HostMutex objects (000f3030..000f30d0, the global lock 000b2a50 /
+000b2a60). The console API's remaining callers are on the same clock and objects: sceKernelReadTsc /
+GetTscFrequency (Oodle), video out's flip status, the scePthreadMutex* shim.
+
+What still calls the console's thread API is middleware compiled into the executable, and it moves with its
+library: of the 657 inline mutex lock / unlock sites, 555 are at 00e00000..00ffffff (CRIWARE at 00e5xxxx,
+Wwise at 00efxxxx..00f2xxxx, Sony's NP Toolkit at 00f9xxxx..00fbxxxx with its own wrappers 00fd7ec0..00fd83b0)
+and 86 in DemonWare (012xxxxx); Oodle (01275xxx) has its own threads, semaphores and mutexes; the engine
+itself has 18. Also left: the thread keys, `sceKernelGetProcessTime`, sleeps outside the engine's wrapper,
+and the TLS emulation (`pc_guest_tls.h`, the patched `fs:[0]` accesses), which goes with the last of these.
 
 ## Files and IO
 

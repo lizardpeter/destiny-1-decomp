@@ -29,35 +29,13 @@ static std::mutex g_lazy;
 
 // ------------------------------------------------------------------ mutex
 struct MutexAttr { int type = 1; int protocol = 0; };
-struct Mutex { pthread_mutex_t m; std::string name; };
-
-static int host_mutex_type(int t) {
-    switch (t) {
-    case 2: return PTHREAD_MUTEX_RECURSIVE;
-    case 3: case 4: return PTHREAD_MUTEX_NORMAL;
-    default: return PTHREAD_MUTEX_ERRORCHECK;
-    }
-}
-
-static Mutex* make_mutex(int type, const char* name) {
-    auto* m = new Mutex;
-    pthread_mutexattr_t a;
-    pthread_mutexattr_init(&a);
-    pthread_mutexattr_settype(&a, host_mutex_type(type));
-    pthread_mutex_init(&m->m, &a);
-    pthread_mutexattr_destroy(&a);
-    if (name) m->name = name;
-    return m;
-}
-static Mutex* get_mutex(Mutex** p) {
-    // FreeBSD static initializers: NULL (default), 1 (adaptive), 2 (recursive? errorcheck)
-    if (reinterpret_cast<uintptr_t>(*p) <= 3) {
-        std::lock_guard lk(g_lazy);
-        uintptr_t v = reinterpret_cast<uintptr_t>(*p);
-        if (v <= 3) *p = make_mutex(v == 0 ? 1 : (v == 1 ? 4 : 2), nullptr);
-    }
-    return *p;
-}
+// A ScePthreadMutex is a HostMutex (host_sync.h): the console types 1 error-checking, 2 recursive, 3 plain,
+// 4 adaptive (plain).
+using Mutex = HostMutex;
+static HostMutexKind mutex_kind(int t) { return t == 2 ? kMutexRecursive : (t == 3 || t == 4) ? kMutexPlain : kMutexChecked; }
+static Mutex* make_mutex(int type, const char* name) { return host_mutex_create(mutex_kind(type), name); }
+static Mutex* get_mutex(Mutex** p) { return host_mutex_at(p); }
+static pthread_mutex_t* native_of(Mutex** p) { return static_cast<pthread_mutex_t*>(host_mutex_native(get_mutex(p))); }
 
 static int32_t scePthreadMutexattrInit(MutexAttr** a) { *a = new MutexAttr; return SCE_OK; }
 HLE("scePthreadMutexattrInit", scePthreadMutexattrInit)
@@ -74,16 +52,15 @@ static int32_t scePthreadMutexInit(Mutex** m, MutexAttr** a, const char* name) {
 }
 HLE("scePthreadMutexInit", scePthreadMutexInit)
 static int32_t scePthreadMutexDestroy(Mutex** m) {
-    if (reinterpret_cast<uintptr_t>(*m) > 3) { pthread_mutex_destroy(&(*m)->m); delete *m; }
-    *m = nullptr;
+    host_mutex_destroy(m);
     return SCE_OK;
 }
 HLE("scePthreadMutexDestroy", scePthreadMutexDestroy)
-static int32_t scePthreadMutexLock(Mutex** m) { return sce(pthread_mutex_lock(&get_mutex(m)->m)); }
+static int32_t scePthreadMutexLock(Mutex** m) { return sce(host_mutex_lock(get_mutex(m))); }
 HLE("scePthreadMutexLock", scePthreadMutexLock)
-static int32_t scePthreadMutexTrylock(Mutex** m) { return sce(pthread_mutex_trylock(&get_mutex(m)->m)); }
+static int32_t scePthreadMutexTrylock(Mutex** m) { return sce(host_mutex_trylock(get_mutex(m))); }
 HLE("scePthreadMutexTrylock", scePthreadMutexTrylock)
-static int32_t scePthreadMutexUnlock(Mutex** m) { return sce(pthread_mutex_unlock(&get_mutex(m)->m)); }
+static int32_t scePthreadMutexUnlock(Mutex** m) { return sce(host_mutex_unlock(get_mutex(m))); }
 HLE("scePthreadMutexUnlock", scePthreadMutexUnlock)
 
 // POSIX flavours return errno values
@@ -96,11 +73,11 @@ static int p_mutex_init(Mutex** m, MutexAttr** a) { *m = make_mutex(a && *a ? (*
 HLE("pthread_mutex_init", p_mutex_init)
 static int p_mutex_destroy(Mutex** m) { scePthreadMutexDestroy(m); return 0; }
 HLE("pthread_mutex_destroy", p_mutex_destroy)
-static int p_mutex_lock(Mutex** m) { return px(pthread_mutex_lock(&get_mutex(m)->m)); }
+static int p_mutex_lock(Mutex** m) { return px(host_mutex_lock(get_mutex(m))); }
 HLE("pthread_mutex_lock", p_mutex_lock)
-static int p_mutex_trylock(Mutex** m) { return px(pthread_mutex_trylock(&get_mutex(m)->m)); }
+static int p_mutex_trylock(Mutex** m) { return px(host_mutex_trylock(get_mutex(m))); }
 HLE("pthread_mutex_trylock", p_mutex_trylock)
-static int p_mutex_unlock(Mutex** m) { return px(pthread_mutex_unlock(&get_mutex(m)->m)); }
+static int p_mutex_unlock(Mutex** m) { return px(host_mutex_unlock(get_mutex(m))); }
 HLE("pthread_mutex_unlock", p_mutex_unlock)
 
 // ------------------------------------------------------------------ condition variables
@@ -138,7 +115,7 @@ static void note_leak(const char* what) {
 }
 static int32_t scePthreadCondDestroy(Cond** c) { if (*c) note_leak("cond"); *c = nullptr; return SCE_OK; }
 HLE("scePthreadCondDestroy", scePthreadCondDestroy)
-static int32_t scePthreadCondWait(Cond** c, Mutex** m) { return sce(pthread_cond_wait(&get_cond(c)->c, &get_mutex(m)->m)); }
+static int32_t scePthreadCondWait(Cond** c, Mutex** m) { return sce(pthread_cond_wait(&get_cond(c)->c, native_of(m))); }
 HLE("scePthreadCondWait", scePthreadCondWait)
 static int32_t scePthreadCondTimedwait(Cond** c, Mutex** m, uint32_t usec) {
     timespec ts;
@@ -150,7 +127,7 @@ static int32_t scePthreadCondTimedwait(Cond** c, Mutex** m, uint32_t usec) {
     uint64_t ns = uint64_t(ts.tv_nsec) + uint64_t(usec) * 1000;
     ts.tv_sec += ns / 1000000000;
     ts.tv_nsec = ns % 1000000000;
-    return sce(pthread_cond_timedwait(&get_cond(c)->c, &get_mutex(m)->m, &ts));
+    return sce(pthread_cond_timedwait(&get_cond(c)->c, native_of(m), &ts));
 }
 HLE("scePthreadCondTimedwait", scePthreadCondTimedwait)
 static int32_t scePthreadCondSignal(Cond** c) { return sce(pthread_cond_signal(&get_cond(c)->c)); }
@@ -164,7 +141,7 @@ static int p_cond_init(Cond** c, void**) { *c = nullptr; get_cond(c); return 0; 
 HLE("pthread_cond_init", p_cond_init)
 static int p_cond_destroy(Cond** c) { scePthreadCondDestroy(c); return 0; }
 HLE("pthread_cond_destroy", p_cond_destroy)
-static int p_cond_wait(Cond** c, Mutex** m) { return px(pthread_cond_wait(&get_cond(c)->c, &get_mutex(m)->m)); }
+static int p_cond_wait(Cond** c, Mutex** m) { return px(pthread_cond_wait(&get_cond(c)->c, native_of(m))); }
 HLE("pthread_cond_wait", p_cond_wait)
 static int p_cond_signal(Cond** c) { return px(pthread_cond_signal(&get_cond(c)->c)); }
 HLE("pthread_cond_signal", p_cond_signal)

@@ -451,6 +451,10 @@ static constexpr RetiredImport kRetired[] = {
     // the memory queries: memory_report_refresh, page_free; crc32_lanes_update_checked, hash_update_checked
     {"libkernel", "sceKernelVirtualQuery", "P0063, P0072", {0x58490, 0x1279290}},
     {"libkernel", "sceKernelQueryMemoryProtection", "P0072", {0x2aec30, 0x2aed70}},
+    // the engine's clocks and thread naming: clock_ticks, wall_clock_us (P0076); thread_set_name (P0075)
+    {"libkernel", "sceKernelReadTsc", "P0076", {0x68e80}},
+    {"libkernel", "sceKernelClockGettime", "P0076", {0x89bf0}},
+    {"libkernel", "scePthreadRename", "P0075", {0xf7e40}},
 };
 static bool overridden(uint64_t va) {
     for (auto* f = reconstructed_functions(); f; f = f->next)

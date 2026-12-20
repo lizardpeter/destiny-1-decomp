@@ -56,7 +56,7 @@ struct Equeue {
                     if (display) {
                         uint64_t counter = (x.ev.data >> 12) & 0xF;
                         if (counter != 0xF) ++counter;
-                        x.ev.data = (__rdtsc() & 0xFFF) | (counter << 12) | (data & 0xFFFFFFFFFFFF0000ull);
+                        x.ev.data = (os::clock_ticks() & 0xFFF) | (counter << 12) | (data & 0xFFFFFFFFFFFF0000ull);
                     } else {
                         x.ev.data = data;
                     }
@@ -297,7 +297,7 @@ static void do_flip(int32_t index, int64_t arg) {
         timespec t;
         clock_gettime(CLOCK_MONOTONIC, &t);
         s.process_time = uint64_t(t.tv_sec) * 1000000 + t.tv_nsec / 1000;
-        s.tsc = tsc_now = __rdtsc();
+        s.tsc = tsc_now = os::clock_ticks();  // (the game's timebase: sceKernelReadTsc's)
         s.flip_arg = arg;
         s.current_buffer = index;
         if (s.flip_pending_num > 0) --s.flip_pending_num;

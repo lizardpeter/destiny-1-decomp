@@ -34,6 +34,19 @@ void host_event_clear(HostEventFlag* e, uint64_t keep);  // bits &= keep
 int host_event_wait(HostEventFlag* e, uint64_t want, uint32_t mode, uint64_t* result, uint32_t* timeout_us);
 int host_event_poll(HostEventFlag* e, uint64_t want, uint32_t mode, uint64_t* result);  // kHostBusy: not set
 
+// ---- mutexes. Results are the host's POSIX codes (0, EBUSY, EDEADLK, EPERM, EINVAL).
+struct HostMutex;
+enum HostMutexKind : int { kMutexChecked, kMutexRecursive, kMutexPlain };
+HostMutex* host_mutex_create(HostMutexKind kind, const char* name);
+// The mutex a slot in the game's objects holds, made on first use when the slot holds a static initializer
+// (the console's: 0 the default kind, 1 adaptive, 2 and 3 others; all below 4). Made once under a lock.
+HostMutex* host_mutex_at(HostMutex** slot);
+void host_mutex_destroy(HostMutex** slot);  // (a static initializer: nothing to free) the slot cleared
+int host_mutex_lock(HostMutex* m);
+int host_mutex_trylock(HostMutex* m);
+int host_mutex_unlock(HostMutex* m);
+void* host_mutex_native(HostMutex* m);  // its pthread_mutex_t, for condition variables
+
 // ---- threads: host threads running the game's code (its thread pointer and static TLS set up)
 struct HostThread;
 using ThreadEntry = D1_SYSV void* (*)(void*);

@@ -36,6 +36,13 @@ bool write_backing(void* addr, const void* data, uint64_t size);
 uint64_t granularity();
 
 // ---- threads and time
+// The game's timebase: the CPU's time-stamp counter (the executable reads it inline too) and its
+// frequency, from CPUID or measured once against the OS's monotonic clock (os_tsc.h)
+// (Linux: CLOCK_MONOTONIC in nanoseconds; Windows: the performance counter).
+uint64_t clock_ticks();
+uint64_t clock_frequency();
+// Wall-clock time: microseconds since 1970.
+int64_t realtime_us();
 uint32_t thread_id();
 void sleep_us(uint64_t us);  // precise (sub-millisecond) on both systems
 void set_thread_name(const char* name);

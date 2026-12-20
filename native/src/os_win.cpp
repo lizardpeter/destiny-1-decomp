@@ -4,6 +4,7 @@
 // (VirtualAlloc2, Windows 10 1803+), so mappings can be placed at exact addresses inside it
 // and replaced later, the way mmap(MAP_FIXED) works on Linux.
 #include "os.h"
+#include "os_tsc.h"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -253,6 +254,29 @@ uint64_t granularity() { return 0x10000; }
 
 // ------------------------------------------------------------------ threads and time
 uint32_t thread_id() { return GetCurrentThreadId(); }
+
+uint64_t clock_ticks() { return tsc::ticks(); }
+uint64_t clock_frequency() {
+    static const uint64_t f = tsc::measure(
+        [] {
+            static const uint64_t qf = [] {
+                LARGE_INTEGER q;
+                QueryPerformanceFrequency(&q);
+                return uint64_t(q.QuadPart);
+            }();
+            LARGE_INTEGER t;
+            QueryPerformanceCounter(&t);
+            return uint64_t((unsigned __int128)uint64_t(t.QuadPart) * 1000000000u / qf);
+        },
+        [](int ms) { sleep_us(uint64_t(ms) * 1000); });
+    return f;
+}
+int64_t realtime_us() {
+    FILETIME ft;
+    GetSystemTimePreciseAsFileTime(&ft);
+    const uint64_t t = (uint64_t(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;  // 100 ns since 1601
+    return int64_t(t / 10) - 11644473600000000ll;
+}
 
 // A high-resolution waitable timer sleeps with ~0.5 ms accuracy instead of the 1-15.6 ms
 // of Sleep(); the remainder is spun.

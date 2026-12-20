@@ -1,9 +1,10 @@
-// os::readable and os::committed_bytes against memory this test maps, protects and releases.
+// os::readable and os::committed_bytes against memory this test maps, protects and releases; the clocks.
 #include "os.h"
 
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 
 namespace d1 {
 void log(const char* fmt, ...) {  // (os_*.cpp report through the runtime's log)
@@ -45,6 +46,15 @@ int main() {
     check(r && !os::readable(r, 1), "reserved address space is not readable");
     if (r) os::release(r, n);
     check(os::readable(&failures, sizeof failures), "the program's own data");
+    // the clocks: monotonic, the frequency matching real time, the wall clock matching time()
+    const uint64_t f = os::clock_frequency(), a = os::clock_ticks();
+    os::sleep_us(50000);
+    const uint64_t b = os::clock_ticks();
+    const double s = double(b - a) / double(f);
+    check(f > 0 && b > a, "the clock moves on");
+    check(s > 0.045 && s < 0.5, "50 ms of sleep is about 50 ms of ticks");
+    const int64_t us = os::realtime_us(), now = int64_t(std::time(nullptr));
+    check(us / 1000000 >= now - 2 && us / 1000000 <= now + 2, "the wall clock is time()'s");
     std::printf("os memory: %s\n", failures ? "FAILED" : "ok");
     return failures ? 1 : 0;
 }
