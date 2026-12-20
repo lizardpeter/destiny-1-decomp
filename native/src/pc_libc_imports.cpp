@@ -4,12 +4,50 @@
 #include "pc_libc_wide.h"
 #include "pc_libc_math.h"
 #include "pc_libc_stdlib.h"
+#include "pc_libc_printf.h"
+#include "os.h"
 #include "hle.h"
 #include "nid.h"
 #include <string>
 #include <unordered_map>
 
 namespace d1 {
+namespace {
+// The formatted-output imports (pc_libc_printf.cpp). The variadic ones are entered with the game's own System
+// V call: every argument register is a parameter, and they are read back as a va_list of that call (the
+// register save area in the order va_start lays it out, the overflow area just above the return address).
+using pc_libc::SysvVaList;
+struct RegSave {
+    uint64_t gp[6];
+    struct { double v; uint64_t pad; } fp[8];
+};
+static_assert(sizeof(RegSave) == 176);
+void save_fp(RegSave& r, double x0, double x1, double x2, double x3, double x4, double x5, double x6, double x7) {
+    const double x[8] = {x0, x1, x2, x3, x4, x5, x6, x7};
+    for (int i = 0; i < 8; ++i) r.fp[i] = {x[i], 0};
+}
+// snprintf (libc.prx 0x14690): (out, n, fmt, ...)
+D1_SYSV int32_t print_bounded(char* out, size_t n, const char* fmt, uint64_t a3, uint64_t a4, uint64_t a5,
+                              double x0, double x1, double x2, double x3, double x4, double x5, double x6, double x7) {
+    RegSave r{{reinterpret_cast<uint64_t>(out), n, reinterpret_cast<uint64_t>(fmt), a3, a4, a5}, {}};
+    save_fp(r, x0, x1, x2, x3, x4, x5, x6, x7);
+    const SysvVaList ap{24, 48, static_cast<uint8_t*>(__builtin_frame_address(0)) + 16, reinterpret_cast<uint8_t*>(&r)};
+    return pc_libc::format_bounded(out, n, fmt, &ap);
+}
+// sprintf (0x147b0): (out, fmt, ...)
+D1_SYSV int32_t print_unbounded(char* out, const char* fmt, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5,
+                                double x0, double x1, double x2, double x3, double x4, double x5, double x6, double x7) {
+    RegSave r{{reinterpret_cast<uint64_t>(out), reinterpret_cast<uint64_t>(fmt), a2, a3, a4, a5}, {}};
+    save_fp(r, x0, x1, x2, x3, x4, x5, x6, x7);
+    const SysvVaList ap{16, 48, static_cast<uint8_t*>(__builtin_frame_address(0)) + 16, reinterpret_cast<uint8_t*>(&r)};
+    return pc_libc::format_unbounded(out, fmt, &ap);
+}
+// vsnprintf (0x16740): the game's va_list is a pointer to its System V structure
+int32_t print_bounded_list(char* out, size_t n, const char* fmt, const SysvVaList* ap) {
+    return pc_libc::format_bounded(out, n, fmt, ap);
+}
+}  // namespace
+
 void* native_libc_leaf(const std::string& nid, bool include_math) {
     using namespace pc_libc;
     static const std::unordered_map<std::string, void*> entries{
@@ -43,7 +81,10 @@ void* native_libc_leaf(const std::string& nid, bool include_math) {
         {nid_of("_Stoll"), guest_entry<&to_long>()},
         {nid_of("_Stoul"), guest_entry<&to_unsigned_long>()},
         {nid_of("_Stoull"), guest_entry<&to_unsigned_long>()},
-        {nid_of("qsort"), guest_entry<&sort_array>()}
+        {nid_of("qsort"), guest_entry<&sort_array>()},
+        {nid_of("snprintf"), reinterpret_cast<void*>(&print_bounded)},
+        {nid_of("sprintf"), reinterpret_cast<void*>(&print_unbounded)},
+        {nid_of("vsnprintf"), guest_entry<&print_bounded_list>()}
     };
     const auto it = entries.find(nid);
     if (it != entries.end()) return it->second;

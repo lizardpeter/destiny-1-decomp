@@ -108,6 +108,7 @@ add_executable(d1-native
   src/loader.cpp
   src/runtime.cpp
   src/pc_libc_imports.cpp
+  src/pc_libc_printf.cpp
   src/host_heap.cpp
   src/pc_cxxabi.cpp
   src/fios_imports.cpp
