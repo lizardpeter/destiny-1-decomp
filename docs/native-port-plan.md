@@ -284,7 +284,14 @@ Where to pick up. Keep this list current, and remove a step when it's done.
      memmove of host memory at the enqueue (the GPU only reads its own Vulkan copies of that memory), the
      completion runs from the engine's own completion pass, and the label is a host variable; no command
      list, DMA packet or GPU label is made. Next: the texture constructor (00f83530 / 00f83ab0 / 00f89bd0,
-     `texture_constructor`) through its engine callers.
+     `texture_constructor`) through its engine callers. Measured (Earth patrol to the world, the callers of
+     the constructor by return address): 007d3ba0 / 007d3cb0 (the tag system's texture size and create
+     callbacks 0254ee58 / 0254ee50, 20 calls; not yet reconstructed), render_target_fill_tsharp (0081a330,
+     11, through its faithful body), 0081a480 (5; not reconstructed), glyph_cache_create (008bdc10, 2),
+     resolve_depth / copy_depth (007e08a0 / 007e0ae0, 2) and 007e5990 (1; not reconstructed); build_3d is
+     not called. Each is to hand the native texture its description (format, size, mips) at the call
+     instead of a T#; the render targets' T#s go with the render-target step (their views are still made
+     from T# words, `nb::view_of_tsharp`). Packages' stored T#s are game data, converted once at load.
    - **Shaders (option A, chosen).** The game's shaders exist only as compiled GCN code. Each is
      recompiled once, ahead of time, into a proper native shader: structured control flow, values that
      are uniform across a draw kept uniform, and constant buffers bound per draw with the engine's own
