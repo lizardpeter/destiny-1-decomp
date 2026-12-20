@@ -92,11 +92,22 @@ host's snprintf, never bound while libc.prx loads) is deleted.
 
 ## Threads, synchronisation, time
 
-95 libkernel names, mostly `scePthread*` (304 mutex-lock call sites in 19 files: the engine's lock
-wrappers, inlined), semaphores, event flags, equeues, `sceKernelReadTsc` / clock calls. They are host
-primitives behind Sony signatures and error codes. Native form: the engine's thread, lock, event and
-clock wrappers (a handful of functions each) decompiled and overridden to call the host's; the TLS
-emulation (`pc_guest_tls.h`, the patched `fs:[0]` accesses) goes with the last Sony thread API.
+One implementation of the PC's threads, semaphores and event flags (host_sync.cpp). The engine's own platform
+threading is on it (P0075): its semaphores (`000f51c0`..`000f5280`), events (`000f5a80`..`000f5c00`) and
+threads (`000f7680`..`000f7e70`: create, the start trampoline, resume, join, destroy, current thread and id,
+name, priority, core, yield, sleep) are decompiled (src/.../engine/platform/thread.cpp) and overridden: the
+engine's objects hold host handles, made and used at the engine's calls with no console attribute object,
+priority call or kernel result code. The console API the executable's other callers still import
+(`scePthread*`, `sceKernel*Sema`, `sceKernel*EventFlag`: the middleware's own wrappers at 00ffe5xx, 0121db90,
+01275xxx, 0123f4xx, 00f9xxxx, and code that calls them inline) is a thin shim in hle_pthread.cpp over the
+same objects, so a handle passed between the two is the same thing. Destroyed semaphores and event flags are
+freed, refused while a thread waits (the console's EBUSY), instead of every one being kept alive.
+
+Still the console's API: the mutexes and condition variables (657 lock / unlock sites in 228 functions,
+mostly the engine's lock wrappers inlined; the wrapper families 000b2a50, 000f30a0, 00fd82d0, 01275f60 are
+the place to start), the middleware's threads and semaphores, sleeps outside the engine's sleep wrapper, the
+clocks (`sceKernelReadTsc`, `GetTscFrequency`, `ClockGettime`, `GetProcessTime`), the thread keys, and the
+TLS emulation (`pc_guest_tls.h`, the patched `fs:[0]` accesses), which goes with the last Sony thread API.
 
 ## Files and IO
 

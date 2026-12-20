@@ -1,5 +1,6 @@
 // Transitional retail import boundary. All operations use one native provider;
 // never mix its file, directory or operation handles with the retail PRX.
+#include "host_sync.h"
 #include "fios_imports.h"
 #include "fios_contract.h"
 #include "fios_native_core.h"
@@ -14,8 +15,6 @@
 #include <unordered_map>
 
 namespace d1 {
-struct Thread;
-Thread* ensure_self(const char* name);
 void register_guest_thread(const char* name);
 
 namespace {
@@ -69,7 +68,7 @@ bool callback_for(const OperationAttributes* attr, uint64_t requested, bool is_r
     out = [callback, context, requested, is_read](Queue::Id op, Result r) {
         if (!callback_thread_ready) {
             tls_set_current(tls_create_thread_block());
-            ensure_self("NativeFiosCallback");
+            host_thread_self_named("NativeFiosCallback");
             register_guest_thread("NativeFiosCallback");
             os::set_thread_name("NativeFiosCallback");
             callback_thread_ready = true;

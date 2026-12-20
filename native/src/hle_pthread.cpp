@@ -18,6 +18,7 @@
 #include "hle.h"
 #include "runtime.h"
 #include "pc_thread_keys.h"
+#include "host_sync.h"
 #include <cstdlib>
 #include <new>
 
@@ -195,26 +196,17 @@ static int32_t scePthreadRwlockUnlock(RwLock** r) { return sce(pthread_rwlock_un
 HLE("scePthreadRwlockUnlock", scePthreadRwlockUnlock)
 
 // ------------------------------------------------------------------ threads
+// The console API over the PC's threads (host_sync.h), for the executable's callers not yet at the engine's
+// own thread functions (enhanced/.../engine/platform/thread.cpp calls host_sync.h directly). A ScePthread is a
+// HostThread.
 struct ThreadAttr { uint64_t stack = 1 << 20; int detach = 0; int prio = 700; int policy = 1; uint64_t affinity = 0x7F; };
-struct Thread {
-    pthread_t host{};
-    std::string name;
-    void* (*entry)(void*) = nullptr;
-    void* arg = nullptr;
-    void* tcb = nullptr;
-    int prio = 700;
-    uint64_t affinity = 0x7F;
-    void* ret = nullptr;
-};
-static thread_local Thread* t_self = nullptr;
-
-Thread* ensure_self(const char* name) {
-    if (!t_self) {
-        t_self = new Thread;
-        t_self->host = pthread_self();
-        if (name) t_self->name = name;
+static int32_t host_result(int r) {
+    switch (r) {
+    case 0: return SCE_OK;
+    case kHostTimedOut: return sce_err(60);
+    case kHostBusy: return sce_err(16);
+    default: return sce_err(22);
     }
-    return t_self;
 }
 
 static int32_t scePthreadAttrInit(ThreadAttr** a) { *a = new ThreadAttr; return SCE_OK; }
@@ -236,94 +228,58 @@ HLE("scePthreadAttrGetschedparam", scePthreadAttrGetschedparam)
 static int32_t scePthreadAttrSetaffinity(ThreadAttr** a, uint64_t m) { (*a)->affinity = m; return SCE_OK; }
 HLE("scePthreadAttrSetaffinity", scePthreadAttrSetaffinity)
 
-void register_guest_thread(const char* name);
-// scePthreadExit returns to the thread's start without unwinding the game's frames (they
-// have no host unwind information; Windows would crash walking them).
-static thread_local uint64_t t_exit_sp = 0;
-static void* thread_trampoline(void* p) {
-    auto* t = static_cast<Thread*>(p);
-    t_self = t;
-    register_guest_thread(t->name.c_str());
-    t->tcb = tls_create_thread_block();
-    tls_set_current(t->tcb);
-    if (!t->name.empty()) os::set_thread_name(t->name.c_str());
-    t->ret = reinterpret_cast<void*>(d1_call_guest_exitable(reinterpret_cast<const void*>(t->entry),
-                                                            reinterpret_cast<uint64_t>(t->arg), &t_exit_sp));
-    t_exit_sp = 0;
-    return t->ret;
-}
-
-static int32_t scePthreadCreate(Thread** out, ThreadAttr** attr, void* (*entry)(void*), void* arg, const char* name) {
-    auto* t = new Thread;
-    t->entry = entry;
-    t->arg = arg;
-    if (name) t->name = name;
+static int32_t scePthreadCreate(HostThread** out, ThreadAttr** attr, ThreadEntry entry, void* arg, const char* name) {
     ThreadAttr def;
     const ThreadAttr& a = (attr && *attr) ? **attr : def;
-    t->prio = a.prio;
-    t->affinity = a.affinity;
-    pthread_attr_t ha;
-    pthread_attr_init(&ha);
-    pthread_attr_setstacksize(&ha, std::max<uint64_t>(a.stack, 256 * 1024) + 64 * 1024);
-    if (a.detach) pthread_attr_setdetachstate(&ha, PTHREAD_CREATE_DETACHED);
-    if (out) *out = t;
-    int r = pthread_create(&t->host, &ha, thread_trampoline, t);
-    pthread_attr_destroy(&ha);
-    if (r) {
-        if (out) *out = nullptr;
-        delete t;
-        return sce(r);
-    }
-    log("thread created: %s (entry %s)", name ? name : "?", describe_addr(reinterpret_cast<uint64_t>(entry)).c_str());
-    return SCE_OK;
+    HostThread* slot = nullptr;
+    int error = 0;
+    HostThread* t = host_thread_create(entry, arg, a.stack, a.detach != 0, a.prio, a.affinity, name, out ? out : &slot, &error);
+    return t ? SCE_OK : sce(error);
 }
 HLE("scePthreadCreate", scePthreadCreate)
 
-static Thread* scePthreadSelf() { return ensure_self(nullptr); }
+static HostThread* scePthreadSelf() { return host_thread_self(); }
 HLE("scePthreadSelf", scePthreadSelf)
-static Thread* p_self() { return ensure_self(nullptr); }
+static HostThread* p_self() { return host_thread_self(); }
 HLE("pthread_self", p_self)
-static int32_t scePthreadJoin(Thread* t, void** ret) {
-    int r = pthread_join(t->host, ret);
-    return sce(r);
-}
+static int32_t scePthreadJoin(HostThread* t, void** ret) { return host_result(host_thread_join(t, ret)); }
 HLE("scePthreadJoin", scePthreadJoin)
-static int32_t scePthreadDetach(Thread* t) { return sce(pthread_detach(t->host)); }
+static int32_t scePthreadDetach(HostThread* t) { return host_result(host_thread_detach(t)); }
 HLE("scePthreadDetach", scePthreadDetach)
-[[noreturn]] static void scePthreadExit(void* v) {
-    if (t_exit_sp) d1_guest_exit(t_exit_sp, reinterpret_cast<uint64_t>(v));
-    pthread_exit(v);
-    __builtin_unreachable();
-}
+[[noreturn]] static void scePthreadExit(void* v) { host_thread_exit(v); }
 HLE("scePthreadExit", scePthreadExit)
-static int32_t scePthreadCancel(Thread* t) { return sce(pthread_cancel(t->host)); }
-HLE("scePthreadCancel", scePthreadCancel)
-static int scePthreadEqual(Thread* a, Thread* b) { return a == b; }
+static int scePthreadEqual(HostThread* a, HostThread* b) { return a == b; }
 HLE("scePthreadEqual", scePthreadEqual)
-static int32_t scePthreadYield() { sched_yield(); return SCE_OK; }
+static int32_t scePthreadYield() { host_thread_yield(); return SCE_OK; }
 HLE("scePthreadYield", scePthreadYield)
-static int ps4_sched_yield() { return sched_yield(); }
+static int ps4_sched_yield() { host_thread_yield(); return 0; }
 HLE("sched_yield", ps4_sched_yield)
-static int32_t scePthreadGetprio(Thread* t, int* p) { if (!t) t = ensure_self(nullptr); if (p) *p = t->prio; return SCE_OK; }
+static HostThread* or_self(HostThread* t) { return t ? t : host_thread_self(); }
+static int32_t scePthreadGetprio(HostThread* t, int* p) { if (p) *p = host_thread_priority(or_self(t)); return SCE_OK; }
 HLE("scePthreadGetprio", scePthreadGetprio)
-static int32_t scePthreadSetprio(Thread* t, int p) { if (!t) t = ensure_self(nullptr); t->prio = p; return SCE_OK; }
+static int32_t scePthreadSetprio(HostThread* t, int p) { host_thread_set_priority(or_self(t), p); return SCE_OK; }
 HLE("scePthreadSetprio", scePthreadSetprio)
-static int32_t scePthreadGetschedparam(Thread* t, int* pol, int* prio) { if (!t) t = ensure_self(nullptr); if (pol) *pol = 1; if (prio) *prio = t->prio; return SCE_OK; }
-HLE("scePthreadGetschedparam", scePthreadGetschedparam)
-static int32_t scePthreadSetschedparam(Thread* t, int, const int* prio) { if (!t) t = ensure_self(nullptr); if (prio) t->prio = *prio; return SCE_OK; }
-HLE("scePthreadSetschedparam", scePthreadSetschedparam)
-static int p_setschedparam(Thread*, int, const int*) { return 0; }
-HLE("pthread_setschedparam", p_setschedparam)
-static int32_t scePthreadGetaffinity(Thread* t, uint64_t* m) { if (!t) t = ensure_self(nullptr); if (m) *m = t->affinity; return SCE_OK; }
-HLE("scePthreadGetaffinity", scePthreadGetaffinity)
-static int32_t scePthreadSetaffinity(Thread* t, uint64_t m) { if (!t) t = ensure_self(nullptr); t->affinity = m; return SCE_OK; }
-HLE("scePthreadSetaffinity", scePthreadSetaffinity)
-static int32_t scePthreadRename(Thread* t, const char* n) {
-    if (!t) t = ensure_self(nullptr);
-    if (n) t->name = n;
+static int32_t scePthreadGetschedparam(HostThread* t, int* pol, int* prio) {
+    if (pol) *pol = 1;
+    if (prio) *prio = host_thread_priority(or_self(t));
     return SCE_OK;
 }
+HLE("scePthreadGetschedparam", scePthreadGetschedparam)
+static int32_t scePthreadSetschedparam(HostThread* t, int, const int* prio) {
+    if (prio) host_thread_set_priority(or_self(t), *prio);
+    return SCE_OK;
+}
+HLE("scePthreadSetschedparam", scePthreadSetschedparam)
+static int p_setschedparam(HostThread*, int, const int*) { return 0; }
+HLE("pthread_setschedparam", p_setschedparam)
+static int32_t scePthreadGetaffinity(HostThread* t, uint64_t* m) { if (m) *m = host_thread_affinity(or_self(t)); return SCE_OK; }
+HLE("scePthreadGetaffinity", scePthreadGetaffinity)
+static int32_t scePthreadSetaffinity(HostThread* t, uint64_t m) { host_thread_set_affinity(or_self(t), m); return SCE_OK; }
+HLE("scePthreadSetaffinity", scePthreadSetaffinity)
+static int32_t scePthreadRename(HostThread* t, const char* n) { host_thread_rename(or_self(t), n); return SCE_OK; }
 HLE("scePthreadRename", scePthreadRename)
+static int32_t scePthreadCancel(HostThread* t) { return host_result(host_thread_cancel(t)); }
+HLE("scePthreadCancel", scePthreadCancel)
 
 // ------------------------------------------------------------------ keys / once
 // Destructors are game functions (System V); the host calls them through one small host
@@ -450,135 +406,41 @@ static int32_t scePthreadOnce(Once* o, D1_SYSV void (*fn)()) {
 }
 HLE("scePthreadOnce", scePthreadOnce)
 
-// ------------------------------------------------------------------ semaphores
-// waiters / multi: threads blocked in a wait, and how many of them want more than one unit.
-// A signal wakes only as many single-unit waiters as units arrived (notify_one each): the
-// game's job system signals its workers' semaphores many times a frame, and waking every
-// waiter for each unit (notify_all) made most of the CPU time context switches.
-struct Sema { std::mutex m; std::condition_variable cv; int count, max; std::string name; int waiters = 0, multi = 0; };
-static int32_t sceKernelCreateSema(Sema** out, const char* name, uint32_t attr, int init, int max, void*) {
-    auto* s = new Sema;
-    s->count = init;
-    s->max = max;
-    if (name) s->name = name;
-    *out = s;
+// ------------------------------------------------------------------ semaphores, event flags
+// The console API over the PC's semaphores and event flags (host_sync.h): a SceKernelSema is a HostSemaphore,
+// a SceKernelEventFlag a HostEventFlag. PS4 semantics (libkernel): waiting for more than the maximum is
+// EINVAL; a timed wait writes the remaining time back (0 on timeout, ETIMEDOUT); signalling past the maximum
+// fails with EINVAL and leaves the count unchanged; a delete while a thread waits is EBUSY.
+static int32_t sceKernelCreateSema(HostSemaphore** out, const char* name, uint32_t, int init, int max, void*) {
+    *out = host_semaphore_create(init, max, name);
     return SCE_OK;
 }
 HLE("sceKernelCreateSema", sceKernelCreateSema)
-static int32_t sceKernelDeleteSema(Sema* s) { if (s) note_leak("semaphore"); return SCE_OK; }
+static int32_t sceKernelDeleteSema(HostSemaphore* s) { return host_result(host_semaphore_destroy(s)); }
 HLE("sceKernelDeleteSema", sceKernelDeleteSema)
-// PS4 semantics (libkernel): waiting for more than the maximum is EINVAL; a timed wait
-// writes the remaining time back (0 on timeout, ETIMEDOUT); signalling past the maximum
-// fails with EINVAL and leaves the count unchanged. The game's job system counts pending
-// wakeups by whether its signal succeeded (0xF4E40), so a signal that silently clamps
-// makes it lose track of sleeping workers.
-static int32_t sceKernelWaitSema(Sema* s, int need, uint32_t* timeout_us) {
-    if (!s || need < 1 || need > s->max) return sce_err(22);
-    std::unique_lock lk(s->m);
-    auto ready = [&] { return s->count >= need; };
-    if (ready()) {
-        s->count -= need;  // available now (a timed wait used none of its time)
-        return SCE_OK;
-    }
-    ++s->waiters;
-    if (need > 1) ++s->multi;
-    struct Leave {
-        Sema* s; int need;
-        ~Leave() { --s->waiters; if (need > 1) --s->multi; }
-    } leave{s, need};
-    if (timeout_us) {
-        const auto start = std::chrono::steady_clock::now();
-        if (!s->cv.wait_for(lk, std::chrono::microseconds(*timeout_us), ready)) {
-            *timeout_us = 0;
-            return sce_err(60);
-        }
-        const auto used = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
-        *timeout_us = used >= int64_t(*timeout_us) ? 0 : uint32_t(*timeout_us - used);
-    } else {
-        s->cv.wait(lk, ready);
-    }
-    s->count -= need;
-    return SCE_OK;
-}
+static int32_t sceKernelWaitSema(HostSemaphore* s, int need, uint32_t* timeout_us) { return host_result(host_semaphore_wait(s, need, timeout_us)); }
 HLE("sceKernelWaitSema", sceKernelWaitSema)
-static int32_t sceKernelSignalSema(Sema* s, int n) {
-    if (!s || n < 1) return sce_err(22);
-    bool wake_all = false;
-    int wake = 0;
-    {
-        std::lock_guard lk(s->m);
-        if (s->count + n > s->max) {
-            static std::atomic<int> logged{0};
-            if (logged.fetch_add(1) < 5)
-                log("sema '%s': signal %d past max %d (count %d) -> EINVAL", s->name.c_str(), n, s->max, s->count);
-            return sce_err(22);
-        }
-        s->count += n;
-        static const bool broadcast = getenv("D1_SEMA_BROADCAST") != nullptr;  // research: old behaviour
-        wake_all = broadcast || s->multi > 0;
-        wake = std::min(n, s->waiters);
-    }
-    if (wake_all) s->cv.notify_all();
-    else for (int i = 0; i < wake; ++i) s->cv.notify_one();
-    return SCE_OK;
-}
+static int32_t sceKernelSignalSema(HostSemaphore* s, int n) { return host_result(host_semaphore_signal(s, n)); }
 HLE("sceKernelSignalSema", sceKernelSignalSema)
 
-// ------------------------------------------------------------------ event flags
-struct EventFlag { std::mutex m; std::condition_variable cv; uint64_t bits; std::string name; };
-static int32_t sceKernelCreateEventFlag(EventFlag** out, const char* name, uint32_t, uint64_t init, void*) {
-    auto* e = new EventFlag;
-    e->bits = init;
-    if (name) e->name = name;
-    *out = e;
+static int32_t sceKernelCreateEventFlag(HostEventFlag** out, const char* name, uint32_t, uint64_t init, void*) {
+    *out = host_event_create(init, name);
     return SCE_OK;
 }
 HLE("sceKernelCreateEventFlag", sceKernelCreateEventFlag)
-static int32_t sceKernelDeleteEventFlag(EventFlag* e) { if (e) note_leak("event flag"); return SCE_OK; }
+static int32_t sceKernelDeleteEventFlag(HostEventFlag* e) { return host_result(host_event_destroy(e)); }
 HLE("sceKernelDeleteEventFlag", sceKernelDeleteEventFlag)
-static int32_t sceKernelSetEventFlag(EventFlag* e, uint64_t bits) {
-    { std::lock_guard lk(e->m); e->bits |= bits; }
-    e->cv.notify_all();
-    return SCE_OK;
-}
+static int32_t sceKernelSetEventFlag(HostEventFlag* e, uint64_t bits) { host_event_set(e, bits); return SCE_OK; }
 HLE("sceKernelSetEventFlag", sceKernelSetEventFlag)
-static int32_t sceKernelClearEventFlag(EventFlag* e, uint64_t bits) {
-    std::lock_guard lk(e->m);
-    e->bits &= bits;
-    return SCE_OK;
-}
+static int32_t sceKernelClearEventFlag(HostEventFlag* e, uint64_t bits) { host_event_clear(e, bits); return SCE_OK; }
 HLE("sceKernelClearEventFlag", sceKernelClearEventFlag)
-// mode: 0x01 AND, 0x02 OR, 0x10 clear all, 0x20 clear matched
-static bool ef_match(uint64_t have, uint64_t want, uint32_t mode) {
-    return (mode & 1) ? (have & want) == want : (have & want) != 0;
-}
-static void ef_clear(EventFlag* e, uint64_t want, uint32_t mode) {
-    if (mode & 0x10) e->bits = 0;
-    else if (mode & 0x20) e->bits &= ~want;
-}
-static int32_t sceKernelWaitEventFlag(EventFlag* e, uint64_t want, uint32_t mode, uint64_t* result, uint32_t* timeout_us) {
-    std::unique_lock lk(e->m);
-    auto ready = [&] { return ef_match(e->bits, want, mode); };
-    if (timeout_us) {
-        if (!e->cv.wait_for(lk, std::chrono::microseconds(*timeout_us), ready)) {
-            if (result) *result = e->bits;
-            *timeout_us = 0;
-            return sce_err(60);
-        }
-    } else {
-        e->cv.wait(lk, ready);
-    }
-    if (result) *result = e->bits;
-    ef_clear(e, want, mode);
-    return SCE_OK;
+// mode: 0x01 AND, 0x02 OR, 0x10 clear all, 0x20 clear matched (host_sync.h's values are the console's)
+static int32_t sceKernelWaitEventFlag(HostEventFlag* e, uint64_t want, uint32_t mode, uint64_t* result, uint32_t* timeout_us) {
+    return host_result(host_event_wait(e, want, mode, result, timeout_us));
 }
 HLE("sceKernelWaitEventFlag", sceKernelWaitEventFlag)
-static int32_t sceKernelPollEventFlag(EventFlag* e, uint64_t want, uint32_t mode, uint64_t* result) {
-    std::lock_guard lk(e->m);
-    if (result) *result = e->bits;
-    if (!ef_match(e->bits, want, mode)) return sce_err(16);
-    ef_clear(e, want, mode);
-    return SCE_OK;
+static int32_t sceKernelPollEventFlag(HostEventFlag* e, uint64_t want, uint32_t mode, uint64_t* result) {
+    return host_result(host_event_poll(e, want, mode, result));
 }
 HLE("sceKernelPollEventFlag", sceKernelPollEventFlag)
 

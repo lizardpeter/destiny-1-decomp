@@ -24,6 +24,7 @@
 #include <string>
 #include <thread>
 
+#include "host_sync.h"
 #include "net_compat.h"
 #include "os.h"
 
@@ -47,8 +48,6 @@ void print_gpu_summary();
 void install_game_hooks();
 bool native_gfx_install();
 void print_call_counts();
-struct Thread;
-Thread* ensure_self(const char* name);
 }  // namespace d1
 
 using namespace d1;
@@ -94,7 +93,7 @@ using ModuleStart = int (*)(uint64_t args, const void* argp, void* param);
 void* main_thread(void*) {
     void* tcb = tls_create_thread_block();
     tls_set_current(tcb);
-    ensure_self("main");
+    host_thread_self_named("main");
     register_guest_thread("main");
     auto& mods = rt().modules;
     // FIOS is a host service; only the remaining libc dependency starts here.

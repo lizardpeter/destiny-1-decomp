@@ -110,6 +110,7 @@ add_executable(d1-native
   src/pc_libc_imports.cpp
   src/pc_libc_printf.cpp
   src/pc_libc_strtod.cpp
+  src/host_sync.cpp
   src/host_heap.cpp
   src/pc_cxxabi.cpp
   src/fios_imports.cpp
@@ -297,6 +298,11 @@ else()
 endif()
 target_include_directories(os-memory-test PRIVATE src)
 add_test(NAME os-memory COMMAND os-memory-test)
+
+add_executable(host-sync-test tests/host_sync_test.cpp src/host_sync.cpp)
+target_include_directories(host-sync-test PRIVATE src)
+target_link_libraries(host-sync-test PRIVATE Threads::Threads)
+add_test(NAME host-sync COMMAND host-sync-test)
 
 add_executable(pc-cxxabi-test tests/pc_cxxabi_test.cpp src/pc_cxxabi.cpp)
 target_include_directories(pc-cxxabi-test PRIVATE src)

@@ -48,8 +48,8 @@ extern "C" D1_SYSV uint64_t terminal_callback(uint64_t context, uint64_t op, uin
 
 namespace d1 {
 Runtime& rt() { static Runtime r; return r; }
-struct Thread {};
-Thread* ensure_self(const char*) { static Thread t; return &t; }
+struct HostThread {};
+HostThread* host_thread_self_named(const char*) { static HostThread t; return &t; }
 void register_guest_thread(const char*) {}
 void* tls_create_thread_block() { ++tls_count; return nullptr; }
 void tls_set_current(void*) {}
