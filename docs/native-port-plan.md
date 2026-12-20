@@ -225,7 +225,7 @@ Progress:
   (no tiling into engine memory). A draw slot reads the texture's current view by id. Not yet native:
   textures the engine creates itself still get their description from the console library's
   constructor (008bdc10), the dummy texture (026df2b4) and render targets' T#s are still words, and
-  vertex/index buffers and shaders are still found through the resource registry.
+  vertex/index buffers are held by their objects (P0067); the resource registry is deleted.
 - Step 1, vertex and index buffers: draws name a native buffer by the engine's handle (the native table
   is indexed by the handle's pool and element), not by object address and registry identity; a pool
   release ends its buffers; an index buffer's bytes on the CPU come only from the native copy (no
@@ -406,9 +406,8 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    the state its setters left, updated in place by each draw call: vertex streams are rebuilt only when
    the declaration or a bound stream changed, a texture or sampler slot only when its descriptor did,
    the fixed-function state only when its inputs did, and the material (`resolve_material`, now in
-   parts) only for the parts whose inputs changed. Results that came from the resource registry or the
-   native tables are kept only while neither has changed (`ResourceRegistry::generation`,
-   `ng::material_generation`). No record is allocated or cleared for a draw any more; a draw that
+   parts) only for the parts whose inputs changed. Results that came from the native tables are kept only
+   while they have not changed (`ng::material_generation`). No record is allocated or cleared for a draw any more; a draw that
    waits is copied. In Earth patrol 0.1% of draws follow a resource change, 49% bring new vertex
    streams, 7% a changed texture slot and 4% new shaders. Engine-thread CPU time (draw calls,
    target bindings, list ends) 271 -> 211 ms per stats frame against the previous step, frames the

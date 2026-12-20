@@ -107,6 +107,10 @@ void* native_vertex_buffer_memory(void* object, uint32_t* buffer, uint64_t bytes
 // A vertex or index buffer's object freed (tag_object_free): the native buffer its reference names, if that
 // is the object's.
 void native_buffer_free(uint32_t buffer, uint64_t object);
+// A package resource pool destroyed (resource_pool_destroy, 0006fbc0): before its teardown (returns whether
+// the registry began retiring it) and after (its native textures, buffers and shaders end).
+bool native_resource_pool_destroying(uint32_t pool);
+void native_resource_pool_destroyed(uint32_t pool, bool retiring);
 // The engine wrote an engine texture's memory (texture_build): its native image is prepared again from it.
 // The engine's texture builder composed mips first_level.. of texture (a tag handle) in linear 4x4 blocks,
 // mip after mip, each ng::engine_texture_build_mip_bytes long: the native texture takes them as they are.

@@ -81,9 +81,10 @@ they are wrapped through the table entries instead.
 
 ## Native implementation
 
-`resreg` (`native_gfx.cpp`): a lock-free table from resource object to `id << 32 | epoch`,
-fed by the wrapped callbacks. Captured draws carry it per T# slot, vertex declaration element
-and index buffer.
+There is no address-keyed resource table. Each engine object holds its native resource: a vertex or
+index buffer its native buffer (`native_buffer` field, P0067), a texture or shader the native entry
+made at its creation. They end at the engine's own frees: `tag_object_free` (P0065) for one object,
+`resource_pool_destroy` (P0068) for a whole package pool.
 
 The renderer (`gfx/nrender.cpp`):
 - **Textures** are keyed by resource id plus the T# without its base address.
@@ -158,11 +159,12 @@ scratch memory. The registry now stores the handle with each entry and rejects t
   - `0x526F80` resolves the camera globals tag (`*(float*)(g + 0x18) = 1.25663706 rad = 72.0 deg`). `0x526FE0` returns the default world camera horizontal FOV in radians, and `0x5270E0` returns the first-person base world horizontal FOV in radians to `0xBD3BF0(unit, zoom_slot)`, which divides `0x5270E0()` by the weapon ADS zoom magnification `0xBD3740()`.
   - `0x6BF320` stores weapon viewmodel FOV (`param_3[4] = 0x737C80`) separately from world camera FOV (`param_3[5] = 0xBD3BF0`). `0x8EFAB0` writes world FOV to `DAT_0273c3e0 + 0x4ac` (building the visibility culling frustum before culling and `"first-person environment view"` in `0x52CE20`) and weapon viewmodel FOV to `DAT_0273c3e0 + 0x554` (`"first-person player view"` / `"first-person iron sight view"` in `0x80F730`).
 
-## Native identity and exact geometry keys
+## Removed: the resource registry
 
-The renderer resource registry now lives in a reusable native ResourceRegistry, independent of the retail handle resolver. The adapter resolves the original object and validates its handle; the registry owns the identity and version. Changing the handle at an existing object address allocates a new resource identity instead of continuing the old epoch. Non-inserting events cannot adopt a recycled address. A coherent atomic snapshot prevents observing a new handle paired with an old identity. A reader that cannot obtain a stable snapshot treats the resource as unregistered. True same-handle/same-address destruction and recycling still require the upstream pool lifetime contract; no slot removal is guessed from the original release callback (which may only discard a top mip).
-
-Geometry cache keys now retain the complete resource ID, offset, length, index width and count; for unregistered geometry they retain the full address, rather than packing it into 40 bits. Hash collisions no longer imply identical resources. Index interpretation is part of the key because cached index range metadata must not be shared between 16-bit, 32-bit and untyped data. Replacement invalidates the thread-local native buffer memo generation before deferring the old allocation for GPU retirement. This is a native ownership and cache identity correction, not a full removal of the original resource manager. Unit test added for 100000 resource generation changes with concurrent readers and deliberately colliding geometry hashes; CI pending.
+The address-keyed `ResourceRegistry` (`resreg`, `native_resource_identity.h`) is deleted. It was
+written by every bind, move and pool destroy but read only for a generation counter and the pool
+retire flag; the native tables' own generations (`ng::material_generation`) and the engine's pool
+destroy replace both.
 
 ## Package-pool destruction as a native lifetime boundary
 

@@ -52,7 +52,6 @@
 #include "device_lists.h"
 #include "native_fixed_render_state.h"
 #include "../gfx/native_close_contract.h"
-#include "../gfx/native_resource_identity.h"
 #include "../gfx/native_texture_leases.h"
 #include "../gfx/native_resource_binding.h"
 #include "../gfx/native_blit_queue.h"
@@ -200,58 +199,12 @@ uint32_t vertex_count(uint32_t prim, uint32_t n) {
     }
 }
 
-// ---------------------------------------------------------------------------- resource registry
-// The engine's GPU resources as the engine itself manages them (docs/gpu-resources.md):
-// every bind / re-point / release / move / mip change of a texture (types 1-3: the object is
-// the T#), vertex buffer (4), index buffer (6), pixel shader (8) or vertex shader (9) bumps
-// the object's epoch and triggers background GPU preparation.
-namespace resreg {
-ng::ResourceRegistry<>* g_registry = nullptr;
-std::atomic<uint64_t> g_events{0};
-bool g_on = false;
-inline uint64_t get(uint64_t key) {
-    if (!g_registry || key < 0x10000) return 0;
-    const auto snapshot = g_registry->get(key);
-    if (!snapshot.identity) return 0;
-    if (snapshot.handle != UINT32_MAX && resolve_handle_safe(snapshot.handle) != key) {
-        static std::atomic<uint64_t> n{0};
-        const uint64_t c = ++n;
-        if ((c & (c - 1)) == 0 && c <= (1u << 20))
-            log("nd: stale resource registry entries ignored: %llu (object %#llx, handle %#x)",
-                (unsigned long long)c, (unsigned long long)key, snapshot.handle);
-        return 0;
-    }
-    return g_registry->current(snapshot) ? snapshot.identity : 0;
-}
-uint64_t touch(uint64_t key, bool insert, uint32_t handle = UINT32_MAX) {
-    uint64_t published=0;
-    if (g_registry && key >= 0x10000 && g_registry->touch(key, insert, handle,&published)) ++g_events;
-    return published;
-}
-// the resource object a (type, handle) names, 0 for the types the renderer does not track
-bool tracked_type(uint32_t type) {
-    return (type>=1&&type<=3)||type==8||type==9||type==12||type==13;  // (buffers: their objects hold their native buffers)
-}
-uint64_t object_of(uint32_t type, uint32_t handle) {
-    if (handle == 0xFFFFFFFFu || !tracked_type(type)) return 0;
+// The object a texture's handle names (the engine's own handle table), 0 when none.
+uint64_t texture_object(uint32_t handle) {
+    if (handle == 0xFFFFFFFFu) return 0;
     const uint64_t o = resolve_handle_safe(handle);
     return o >= 0x10000 ? o : 0;
 }
-void event(uint32_t type, uint32_t handle, bool insert) {
-    if (const uint64_t o = object_of(type, handle)) {
-        touch(o, insert, handle);
-    }
-}
-void event_any(uint32_t handle) {
-    if (handle == 0xFFFFFFFFu) return;
-    if (const uint64_t o = resolve_handle_safe(handle)) touch(o, false, handle);
-}
-void init() {
-    if (g_registry) return;
-    g_registry = new ng::ResourceRegistry<>;
-    g_on = true;
-}
-}  // namespace resreg
 
 
 // The vertex streams the device's declaration describes, as V#s and native buffer resources.
@@ -360,7 +313,7 @@ ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int 
     d->prim = gcn_prim >= 0 ? uint8_t(gcn_prim) : uint8_t(eb<uint32_t>(0x15D13C0 + uint64_t(engine_prim) * 4));
     const uint64_t ctx = cx.engine_context;
     d->order = ctx ? field<uint64_t>(ctx, 0x10) : 0;
-    const uint64_t gen = (resreg::g_registry ? resreg::g_registry->generation() : 0) + ng::material_generation();
+    const uint64_t gen = ng::material_generation();
     const bool fresh = gen != L.gen;
     L.gen = gen;
     if (fresh) cx.material_dirty = ng::kMaterialAll, ++g_live_fresh;
@@ -568,43 +521,6 @@ bool hook(uint64_t off, Fn host, Fn& orig, const char* name) {
 
 // ---------------------------------------------------------------------------- engine resource events
 namespace resev {
-// 0x6FBC0 destroys a package datum pool, clears its occupancy bit and
-// zeroes the descriptor. This is a lifetime boundary, unlike mip release.
-D1_SYSV void h_pool_free(uint32_t value) {
-    const uint32_t pool=value&0x3FFFu;
-    auto* registry=nr::resreg::g_registry;
-    const auto root=[] {return nr::eb<uint64_t>(0x1a238b8);};
-    // No-op release is not a lifetime event.
-    if(!ng::pool::occupied(root(),pool))return;
-    bool retiring=false;
-    {
-        // Do not free a pool while a command-list capture is copying a
-        // source version. Release the gate before original callbacks,
-        // which can themselves publish texture changes.
-        auto gate=ng::texture_leases().retire();
-        retiring=registry&&registry->begin_pool_retire(pool);
-    }
-    {
-        using Notify=D1_SYSV void(*)(uint32_t,uint32_t);
-        using ReleaseTag=D1_SYSV bool(*)(uint32_t);
-        ng::pool::destroy(value,root,[](uint32_t i,uint16_t kind){
-            if(auto cb=nr::eb<uint64_t>(0x1a238f0))reinterpret_cast<Notify>(cb)(i,kind);
-            if(auto cb=nr::eb<uint64_t>(0x1a238f8))reinterpret_cast<Notify>(cb)(i,kind);
-        },[](uint64_t){/* 75860 is a single RET, not an allocator free. */},
-          [](uint16_t tag){
-              // AF8F0 supplies the existing lock domain around the
-              // now-replaced B34F0 body for every container release.
-              reinterpret_cast<ReleaseTag>(nr::g_base+0xaf8f0)(tag);
-          });
-    }
-    {
-        auto gate=ng::texture_leases().retire();
-        ng::engine_textures_released(pool);  // (the pool's textures and buffers end)
-        ng::engine_buffers_released(pool);
-        ng::engine_shaders_pool_released(pool);
-        if(retiring)registry->end_pool_retire(pool);
-    }
-}
 // Both switch dispatchers and their leaves define AL, not full RAX.
 // The retail high-mip bind at CBAA4 is followed immediately by E01E0.
 // Keep the publication gate across that pair, not across unrelated calls.
@@ -655,7 +571,6 @@ bool resource_bind(uint32_t type,uint32_t handle,uint64_t addr,bool repoint,bool
             // A vertex or index buffer is a native buffer from its bind: the bytes the engine loaded, held by
             // the object (VertexBufferData / IndexBufferData::native_buffer).
             if((type==4||type==6)&&obj)return bind_buffer(type,handle,obj,repoint),true;
-            if(nr::resreg::tracked_type(type)&&obj)nr::resreg::touch(obj,true,handle);
             return true;
         }
     }
@@ -674,7 +589,7 @@ D1_SYSV void h_release(uint32_t type, uint32_t handle) {
         // The mip callback owns the actual epoch publication. Do not retire
         // a resource identity or bump its epoch for a no-op release.
         if(handle==UINT32_MAX||type<1||type>3)return;
-        const uint64_t obj=nr::resreg::object_of(type,handle);
+        const uint64_t obj=nr::texture_object(handle);
         // (a streamed texture with every mip bound drops its top mip: the low chain stays where it is)
         if(obj&&field<uint8_t>(obj,0x34)!=0&&ng::engine_texture_resident(reinterpret_cast<const void*>(obj))) {
             auto transaction=ng::texture_leases().retire();
@@ -1019,11 +934,9 @@ void swap(uint32_t a,uint32_t b){
 } // namespace relocation
 D1_SYSV void h_copy(uint64_t a, uint64_t b) {
     relocation::copy(uint32_t(a),uint32_t(b));
-    nr::resreg::event_any(uint32_t(a)), nr::resreg::event_any(uint32_t(b));
 }
 D1_SYSV void h_swap(uint64_t a, uint64_t b) {
     relocation::swap(uint32_t(a),uint32_t(b));
-    nr::resreg::event_any(uint32_t(a)), nr::resreg::event_any(uint32_t(b));
 }
 namespace texture_constructor {
 using namespace ng::texture_ctor;
@@ -1217,13 +1130,13 @@ D1_SYSV void h_mips(uint32_t handle, uint64_t low_base, uint64_t hi_base) {
     // hi_base). The native texture takes them; no T# is rebuilt. Draw capture cannot observe a
     // half-made change (the publication gate).
     auto transaction=pending_mip_bind.owns_lock()?std::move(pending_mip_bind):ng::texture_leases().retire();
-    if (const uint64_t obj=nr::resreg::object_of(1,handle)) {
+    if (const uint64_t obj=nr::texture_object(handle)) {
         ng::engine_texture_mips(reinterpret_cast<void*>(obj),handle,low_base,hi_base);
     }
 }
 D1_SYSV bool h_resident(uint32_t handle) {
     // 0x7D5520: is every mip bound
-    const auto obj=nr::resreg::object_of(1,handle);
+    const auto obj=nr::texture_object(handle);
     return obj&&ng::engine_texture_resident(reinterpret_cast<const void*>(obj));
 }
 D1_SYSV void h_flags(uint32_t flags,uint32_t* a,uint32_t* b) {
@@ -1253,14 +1166,12 @@ D1_SYSV void h_register(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t
 }
 bool install() {
     bool ok = true;
-    nr::resreg::init();
     // Complete source-defined bodies have no retail trampoline.
     auto replace=[&](uint64_t address,const void* fn,const char* name){
         const bool installed=replace_eboot_function(address,fn);
         if(!installed)log("nd: required native replacement %s (eboot+%#llx) failed",name,(unsigned long long)address);
         return installed;
     };
-    ok &= replace(0x6FBC0,reinterpret_cast<const void*>(&h_pool_free),"resource_pool_destroy");
     ok &= hook(0xCFCC0, &h_register, o_register, "resource_callbacks_register");
     patch_table();
     ok &= replace(0x7D3560,reinterpret_cast<const void*>(&h_copy),"resource_move_copy");
@@ -1288,7 +1199,6 @@ bool install() {
         ok &= replace_eboot_function(0x7DB4B0,reinterpret_cast<const void*>(&h_blit_batch_end));
     }
     log("nd: engine resource events %s", ok ? "hooked" : "NOT HOOKED");
-    if (!ok) nr::resreg::g_on = false;
     return ok;
 }
 }  // namespace resev
@@ -1993,6 +1903,18 @@ void native_draw_fullscreen(uint64_t device, uint64_t caller) {
     DrawCallTimer t;
     r_draw_fullscreen(device, caller);
 }
+// A package pool is being destroyed (resource_pool_destroy, P0068): a capture copying from it finishes
+// first; when it is gone its native resources end.
+bool native_resource_pool_destroying(uint32_t) {
+    auto gate = ng::texture_leases().retire();
+    return true;
+}
+void native_resource_pool_destroyed(uint32_t pool, bool) {
+    auto gate = ng::texture_leases().retire();
+    ng::engine_textures_released(pool);
+    ng::engine_buffers_released(pool);
+    ng::engine_shaders_pool_released(pool);
+}
 void native_index_buffer_created(uint32_t handle) {
     if (const uint64_t obj = nr::resolve_handle_safe(handle); obj >= 0x10000) resev::bind_buffer(6, handle, obj, false);
 }
@@ -2003,13 +1925,13 @@ void native_shader_built(void* obj, bool vs, const void* code, uint32_t code_byt
     ng::engine_shader_built(obj, vs, code, code_bytes, fetch, fetch_bytes);
 }
 void native_texture_built(uint32_t handle, const uint8_t* blocks, uint32_t first_level, uint32_t levels) {
-    const uint64_t o = nr::resreg::object_of(1, handle);
+    const uint64_t o = nr::texture_object(handle);
     if (!o) return;
     auto transaction = ng::texture_leases().retire();
     ng::engine_texture_built(reinterpret_cast<void*>(o), handle, blocks, first_level, levels);
 }
 bool native_texture_build_size(uint32_t handle, uint32_t* width, uint32_t* height) {
-    const uint64_t o = nr::resreg::object_of(1, handle);
+    const uint64_t o = nr::texture_object(handle);
     if (!o) return false;
     auto transaction = ng::texture_leases().retire();
     return ng::engine_texture_size(reinterpret_cast<void*>(o), handle, width, height);

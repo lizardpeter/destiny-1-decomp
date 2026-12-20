@@ -5,7 +5,6 @@
 #include <unordered_map>
 #include <unordered_set>
 #include "native_texture_identity.h"
-#include "native_resource_identity.h"
 
 namespace d1::ng {
 // Native command-list ownership of captured texture versions. A lease ends

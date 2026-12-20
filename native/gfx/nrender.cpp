@@ -22,7 +22,6 @@
 #include "gcn.h"
 #include "native_memory_policy.h"
 #include "native_staging_pages.h"
-#include "native_resource_identity.h"
 #include "native_descriptor_slots.h"
 #include "native_texture_identity.h"
 #include "native_mip_source.h"

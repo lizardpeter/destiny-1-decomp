@@ -117,7 +117,7 @@ engine-side patch (not done yet).
 | `D1_NET_ID=<n>` | run as console 10.0.2.`<n>` (4..254): sockets bind to 127.0.0.`<n>`, so several instances on one PC reach each other (co-op testing) |
 | `D1_PEEK=off,*off` / `D1_POKE=secs:off+delta=value;…` | research aids: dump / write eboot-relative memory (`*` dereferences a pointer) |
 
-Native renderer (`native/gfx`): the native asset loader and resource registry are mandatory. Static geometry uses exact-epoch ownership and ordered device-local preparation; diagnostics cannot disable that lifetime contract.
+Native renderer (`native/gfx`): the native asset loader is mandatory; engine objects hold their native resources. Static geometry uses exact-epoch ownership and ordered device-local preparation; diagnostics cannot disable that lifetime contract.
 
 | env | effect |
 |---|---|
