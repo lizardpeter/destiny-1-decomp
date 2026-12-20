@@ -274,10 +274,14 @@ Where to pick up. Keep this list current, and remove a step when it's done.
      resolved (P0069); the tag system's resource callbacks are reconstructed (`gfx_resource_bind` /
      `gfx_resource_rebind` and their 13 leaves, `tag_resource_event`, `src/.../gfx/resource_callbacks.cpp`,
      `src/.../tag/tag_resource_event.cpp`) and the high-mip bind / mip apply pair is declared to the renderer
-     by the engine's own function (P0071) instead of a return-address check. Next: the leaves' enhanced
-     overrides (texture, buffer and shader binds produce the native object; the other kinds stay faithful),
-     the release (007d2fe0) and mip callbacks (007d4480, 000e01e0, 000e00d0, 007d5520) reconstructed, and the
-     native callback table (`patch_table`, `resource_bind`, `ng::binding::apply`) deleted.
+     by the engine's own function (P0071) instead of a return-address check. The callbacks are the engine's
+     own (P0073): texture, buffer and shader binds and re-points, the mip callback, the release and the
+     residency test produce or update the native object at the call (no T# base, T# rebuild or shader
+     program words written); the mip handles' apply and memory-link walk (000e01e0, 000e00d0) are faithful.
+     The native callback table, the leaves' native rewrite (`ng::binding::apply`) and the native mip
+     replacements are deleted. Next: the texture constructor replacements (00f83530 / 00f83ab0 / 00f89bd0,
+     `texture_constructor`), resource moves (007d3560 / 007d37b0, `relocation`) and the blit queue
+     (007da8b0 ...) get the same treatment.
    - **Shaders (option A, chosen).** The game's shaders exist only as compiled GCN code. Each is
      recompiled once, ahead of time, into a proper native shader: structured control flow, values that
      are uniform across a draw kept uniform, and constant buffers bound per draw with the engine's own

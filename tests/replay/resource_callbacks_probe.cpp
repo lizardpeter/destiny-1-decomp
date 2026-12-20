@@ -7,6 +7,21 @@
 
 #include "engine/gfx/resource_callbacks.h"
 
+namespace d1::engine::gfx {  // the enhanced overrides (P0073)
+D1_GAME_ABI bool gfx_resource_rebind_enhanced(uint32_t, uint32_t, uint64_t);
+D1_GAME_ABI bool texture_bind_enhanced(uint32_t, uint64_t);
+D1_GAME_ABI bool texture_rebind_enhanced(uint32_t, uint64_t);
+D1_GAME_ABI bool vertex_buffer_bind_enhanced(uint32_t, uint64_t);
+D1_GAME_ABI bool vertex_buffer_rebind_enhanced(uint32_t, uint64_t);
+D1_GAME_ABI bool index_buffer_bind_enhanced(uint32_t, uint64_t);
+D1_GAME_ABI bool index_buffer_rebind_enhanced(uint32_t, uint64_t);
+D1_GAME_ABI bool pixel_shader_bind_enhanced(uint32_t, uint64_t);
+D1_GAME_ABI bool vertex_shader_bind_enhanced(uint32_t, uint64_t);
+D1_GAME_ABI void gfx_texture_set_resident_mips_enhanced(uint32_t, uint64_t, uint64_t);
+D1_GAME_ABI void texture_release_enhanced(uint32_t);
+D1_GAME_ABI bool texture_resident_enhanced(uint32_t);
+}  // namespace d1::engine::gfx
+
 namespace {
 constexpr size_t kObject = 0x600, kElements = 8, kPools = 4;
 alignas(64) uint8_t g_mem[0x40 + kPools * 0x40 + kPools * kElements * kObject + 0x100];
@@ -43,8 +58,39 @@ R uint64_t rf7d050(uint8_t* b, uint64_t a) { log({7, rel(b), a}); b[0x38] ^= 0x6
 template <int I>
 R bool rleaf(uint32_t h, uint64_t a) { log({uint64_t(20 + I), h, a}); return mix(20 + I, g_calls++) & 1; }
 R uint64_t r73d50(uint8_t* o, uint64_t a) { log({40, rel(o), a}); return mix(40, g_calls++); }
+// the T# functions gfx_texture_set_resident_mips and texture_release call (logged 60-70)
+R void rf82e30(uint8_t* t) { log({60, rel(t)}); t[0x3c] ^= 1; }
+R void rf841f0(uint8_t* t) { log({61, rel(t)}); t[0x3d] ^= 2; }
+R void rf841d0(uint8_t* t) { log({62, rel(t)}); t[0x3e] ^= 4; }
+R uint32_t rf846b0(uint8_t* t) { log({63, rel(t)}); return uint32_t(mix(63, g_calls++)); }
+R uint32_t rf84620(uint8_t* t) { log({64, rel(t)}); return uint32_t(mix(64, g_calls++)); }
+R uint32_t rf84690(uint8_t* t) { log({65, rel(t)}); return uint32_t(mix(65, g_calls++)); }
+R void rf83530(uint8_t* t, uint32_t w, uint32_t h, uint32_t d, uint32_t l, uint32_t a, uint32_t b, uint32_t c, uint32_t f) {
+    log({66, rel(t), w, h, d, l, a, b, c, f});
+}
+R void rf83ab0(uint8_t* t, uint32_t w, uint32_t h, uint32_t d, uint32_t l, uint32_t a, uint32_t b) { log({67, rel(t), w, h, d, l, a, b}); }
+R void rf841b0(uint8_t* t, uint32_t base) { log({68, rel(t), base}); }
+// (the last mip: often the one the texture's bound count (+0x31) says is the last, so it is fully resident)
+R uint32_t rf84640(uint8_t* t) { log({69, rel(t)}); const uint64_t r = mix(69, g_calls++); return r % 2 ? uint32_t(t[0x31] - 1) | uint32_t(r & ~0xFFull) : uint32_t(r); }
+R uint32_t r57e60(uint8_t* t) { log({70, rel(t)}); return uint32_t(mix(70, g_calls++)); }
+R void r7d4480(uint32_t h, uint64_t low, uint64_t high) { log({71, h, low, high}); }
+R void r7d43e0(uint32_t h) { log({72, h}); }
 #undef R
 }  // namespace
+// The enhanced leaves' native calls (logged 50-54). The texture's makes the change the T# setter's recorder
+// makes, so the memory compares with the faithful leaf's.
+namespace d1 {
+void native_texture_bound(void* o, uint32_t h, uint64_t a, bool repoint) {
+    log({50, rel(o), h, a, repoint});
+    if (o) static_cast<uint8_t*>(o)[0x30] ^= 0x11;
+}
+void native_buffer_bound(void* o, uint32_t h, bool index, bool repoint) { log({51, rel(o), h, index, repoint}); }
+void native_shader_bound(void* o, uint32_t h, uint64_t a, bool vs, bool repoint) { log({52, rel(o), h, a, vs, repoint}); }
+void native_resource_publish_begin() { log({53}); }
+void native_texture_mips(void* o, uint32_t h, uint64_t low, uint64_t high) { log({55, rel(o), h, low, high}); }
+bool native_texture_resident(const void* o) { const bool r = mix(56, g_calls++) & 1; log({56, rel(o), r}); return r; }
+void native_resource_publish_end() { log({54}); }
+}  // namespace d1
 
 extern "C" {
 // 0: 007d59f0, 007d61a0, 007d64a0, 00162b80, 007d27d0, 000781e0, 00f7d050; 7..: the leaves (verify's LEAVES), then 00073d50
@@ -54,7 +100,12 @@ uint64_t probe_hook(int i) {
                        (const void*)&rleaf<0>, (const void*)&rleaf<1>, (const void*)&rleaf<2>, (const void*)&rleaf<3>,
                        (const void*)&rleaf<4>, (const void*)&rleaf<5>, (const void*)&rleaf<6>, (const void*)&rleaf<7>,
                        (const void*)&rleaf<8>, (const void*)&rleaf<9>, (const void*)&rleaf<10>, (const void*)&rleaf<11>,
-                       (const void*)&rleaf<12>, (const void*)&rleaf<13>, (const void*)&rleaf<14>, (const void*)&r73d50};
+                       (const void*)&rleaf<12>, (const void*)&rleaf<13>, (const void*)&rleaf<14>, (const void*)&r73d50,
+                       // 23..: verify's MIP_CALLEES, then 007d4480 and 007d43e0
+                       (const void*)&rf82e30, (const void*)&rf841f0, (const void*)&rf841d0, (const void*)&rf846b0,
+                       (const void*)&rf84620, (const void*)&rf84690, (const void*)&rf83530, (const void*)&rf83ab0,
+                       (const void*)&rf841b0, (const void*)&rf84640, (const void*)&r57e60, (const void*)&r7d4480,
+                       (const void*)&r7d43e0};
     return uint64_t(f[i]);
 }
 uint64_t probe_mem() { return uint64_t(g_mem); }
@@ -94,6 +145,13 @@ uint32_t probe_case(uint64_t seed, uint32_t type) {
         const int32_t kind = 2;
         std::memcpy(obj + 0x10, &kind, 4);
     }
+    if (type == 1) {  // (a texture: its kind 1-3 at +0x40, sometimes not streamed (+0x34), +0x35 either way)
+        const uint32_t kind = 1 + uint32_t(mix(17) % 3);
+        std::memcpy(obj + 0x40, &kind, 4);
+        if (mix(18) % 4 == 0) obj[0x34] = 0;
+        if (mix(19) % 3 == 0) { obj[0x28] = uint8_t(mix(20) % 6); obj[0x29] = 0; }  // (small widths: the low chain's minimum)
+        if (mix(21) % 3 == 0) { obj[0x2c] = uint8_t(mix(22) % 6); obj[0x2d] = 0; }  // (and small depths)
+    }
     const uint64_t pick = mix(15) % 10;
     // (-1 only for the leaves that check it first, a null object only for those that check the object: the
     // others resolve it regardless, as the original does)
@@ -110,6 +168,42 @@ bool recon_leaf(uint32_t i, uint32_t h, uint64_t a) {
         buffer_bind, pixel_shader_bind, vertex_shader_bind, geometry_shader_bind, geometry_shader_rebind, shader_bind_11,
         shader_bind_12};
     return f[i](h, a);
+}
+// the enhanced leaves: 0 texture_bind, 1 texture_rebind, 2..5 the buffers' (verify's order), 7 pixel, 8 vertex
+// shader; 100: the enhanced re-point callback
+bool recon_enhanced(uint32_t i, uint32_t type, uint32_t h, uint64_t a) {
+    using namespace d1::engine::gfx;
+    switch (i) {
+    case 0: return texture_bind_enhanced(h, a);
+    case 1: return texture_rebind_enhanced(h, a);
+    case 2: return vertex_buffer_bind_enhanced(h, a);
+    case 3: return vertex_buffer_rebind_enhanced(h, a);
+    case 4: return index_buffer_bind_enhanced(h, a);
+    case 5: return index_buffer_rebind_enhanced(h, a);
+    case 7: return pixel_shader_bind_enhanced(h, a);
+    case 8: return vertex_shader_bind_enhanced(h, a);
+    default: return gfx_resource_rebind_enhanced(type, h, a);
+    }
+}
+uint64_t recon_mips_enhanced(uint32_t i, uint32_t h, uint64_t low, uint64_t high) {
+    using namespace d1::engine::gfx;
+    if (i == 0) gfx_texture_set_resident_mips_enhanced(h, low, high);
+    else if (i == 1) texture_release_enhanced(h);
+    else return texture_resident_enhanced(h);
+    return 0;
+}
+// the release and mip callbacks: 0 gfx_texture_set_resident_mips, 1 texture_release, 2 texture_resident, 3 resource_flags,
+// 4 gfx_resource_release
+uint64_t recon_mips(uint32_t i, uint32_t type, uint32_t h, uint64_t low, uint64_t high) {
+    using namespace d1::engine::gfx;
+    uint32_t a = 0x5A5A5A5A, b = 0xA5A5A5A5;
+    switch (i) {
+    case 0: gfx_texture_set_resident_mips(h, low, high); return 0;
+    case 1: texture_release(h); return 0;
+    case 2: return texture_resident(h);
+    case 3: resource_flags(h, &a, &b); return uint64_t(a) << 32 | b;
+    default: gfx_resource_release(type, h); return 0;
+    }
 }
 bool recon_dispatch(uint32_t rebind, uint32_t type, uint32_t h, uint64_t a) {
     return rebind ? d1::engine::gfx::gfx_resource_rebind(type, h, a) : d1::engine::gfx::gfx_resource_bind(type, h, a);

@@ -84,7 +84,9 @@ they are wrapped through the table entries instead.
 There is no address-keyed resource table. Each engine object holds its native resource: a vertex or
 index buffer its native buffer (`native_buffer` field, P0067), a texture or shader the native entry
 made at its creation. They end at the engine's own frees: `tag_object_free` (P0065) for one object,
-`resource_pool_destroy` (P0068) for a whole package pool.
+`resource_pool_destroy` (P0068) for a whole package pool. The memory reaches them through the engine's own
+resource callbacks (`src/.../gfx/resource_callbacks.cpp`, enhanced P0073): the bind, re-point, mip and release
+leaves hand it to the native texture, buffer or shader.
 
 The renderer (`gfx/nrender.cpp`):
 - **Textures** are keyed by resource id plus the T# without its base address.

@@ -125,6 +125,14 @@ void native_vertex_stream(uint64_t device, uint32_t stream, uint32_t handle, con
 void native_index_buffer(uint64_t device, uint32_t handle, const void* buffer);
 // The tag system binds a texture's high mips and then applies both mip handles (tag_resource_event, 000cb940,
 // P0071): one change to the native texture, made at the apply.
+// The engine's resource bind and re-point callbacks' leaves (resource_callbacks.cpp, P0073).
+void native_texture_bound(void* object, uint32_t handle, uint64_t address, bool repoint);
+void native_buffer_bound(void* object, uint32_t handle, bool index, bool repoint);
+void native_shader_bound(void* object, uint32_t handle, uint64_t address, bool vs, bool repoint);
+void native_texture_mips(void* object, uint32_t handle, uint64_t low, uint64_t high);  // (the mip callback)
+bool native_texture_resident(const void* object);
+void native_resource_publish_begin();  // (the buffer leaves' field writes and native buffer, published together)
+void native_resource_publish_end();
 void native_texture_mips_pair_begin();
 void native_texture_mips_pair_end();
 void native_compute_copy(uint64_t device, const void* src, int32_t sx, int32_t sy, int32_t w, int32_t h, const void* dst,

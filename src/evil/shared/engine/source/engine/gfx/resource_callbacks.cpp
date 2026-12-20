@@ -198,4 +198,74 @@ D1_GAME_ABI bool shader_bind_12(uint32_t handle, uint64_t address) {
 }
 D1_FAITHFUL(007d49f0, shader_bind_12);
 
+D1_GAME_ABI void gfx_resource_release(uint32_t type, uint32_t handle) {
+    if (handle == 0xFFFFFFFF) return;
+    if (type >= 1 && type <= 3) game_function<D1_GAME_ABI void(uint32_t)>(0x007d43e0)(handle);
+    else if (type >= 4 && type <= 16) game_function<D1_GAME_ABI void(uint32_t)>(0x007d2a10)(handle);
+}
+D1_FAITHFUL(007d2fe0, gfx_resource_release);
+
+// A streamed texture (+0x34) with every mip bound drops to its low chain: the mips again from the T#'s current
+// base (00057e60, in 256-byte units).
+D1_GAME_ABI void texture_release(uint32_t handle) {
+    uint8_t* t = object_of(handle);
+    if (t[0x34] == 0) return;
+    const uint8_t bound = t[0x31];
+    if (bound != uint8_t(game_function<D1_GAME_ABI uint32_t(uint8_t*)>(0x00f84640)(t) + 1)) return;
+    const uint32_t base = game_function<D1_GAME_ABI uint32_t(uint8_t*)>(0x00057e60)(t);
+    game_function<D1_GAME_ABI void(uint32_t, uint64_t, uint64_t)>(0x007d4480)(handle, uint64_t(base) << 8, 0);
+}
+D1_FAITHFUL(007d43e0, texture_release);
+
+// The T# is built again (00f83530 for 2D and cubes, kind +0x40 2; 00f83ab0 for volumes, kind 3) from the
+// texture's size (+0x28 width, +0x2a height, +0x2c depth) and mips (+0x31): all of them at high, or the low
+// chain at low (one mip fewer, each side halved but at least 1, rounded up to 4 when +0x35 is set).
+D1_GAME_ABI void gfx_texture_set_resident_mips(uint32_t handle, uint64_t low, uint64_t high) {
+    uint8_t* t = object_of(handle);
+    if (t == nullptr) return;
+    using Get = D1_GAME_ABI uint32_t(uint8_t*);
+    game_function<D1_GAME_ABI void(uint8_t*)>(0x00f82e30)(t);
+    game_function<D1_GAME_ABI void(uint8_t*)>(0x00f841f0)(t);
+    game_function<D1_GAME_ABI void(uint8_t*)>(0x00f841d0)(t);
+    const uint32_t a = game_function<Get>(0x00f846b0)(t), b = game_function<Get>(0x00f84620)(t), c = game_function<Get>(0x00f84690)(t);
+    const uint32_t w = at<uint16_t>(t, 0x28), d = at<uint16_t>(t, 0x2c), h = at<uint16_t>(t, 0x2a), kind = at<uint32_t>(t, 0x40);
+    auto build_2d = game_function<D1_GAME_ABI void(uint8_t*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t)>(0x00f83530);
+    auto build_3d = game_function<D1_GAME_ABI void(uint8_t*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t)>(0x00f83ab0);
+    uint64_t base;
+    if (high != 0) {
+        const uint32_t levels = t[0x31];
+        if (kind == 2) build_2d(t, w, h, 1, levels, a, b, 0, 1);
+        else if (kind == 3) build_3d(t, w, h, d, levels, a, b);
+        else build_2d(t, w, h, 1, levels, a, b, c, 0);
+        base = high;
+    } else {
+        uint32_t h2 = h >> 1, w2 = w >> 1;
+        if (w <= 3) w2 = 1;
+        if (h2 <= 1) h2 = 1;
+        if (t[0x35] != 0) h2 = (h2 + 3) & 0xFFFC, w2 = (w2 + 3) & 0xFFFC;
+        const uint32_t levels = uint32_t(t[0x31]) - 1;
+        h2 &= 0xFFFF, w2 &= 0xFFFF;
+        if (kind == 2) build_2d(t, w2, h2, 1, levels, a, b, 0, 1);
+        else if (kind == 3) build_3d(t, w2, h2, d > 3 ? d >> 1 : 1, levels, a, b);
+        else build_2d(t, w2, h2, 1, levels, a, b, c, 0);
+        base = low;
+    }
+    game_function<D1_GAME_ABI void(uint8_t*, uint32_t)>(0x00f841b0)(t, uint32_t(base >> 8));
+}
+D1_FAITHFUL(007d4480, gfx_texture_set_resident_mips);
+
+D1_GAME_ABI bool texture_resident(uint32_t handle) {
+    uint8_t* t = object_of(handle);
+    const uint8_t bound = t[0x31];
+    return bound == uint8_t(game_function<D1_GAME_ABI uint32_t(uint8_t*)>(0x00f84640)(t) + 1);
+}
+D1_FAITHFUL(007d5520, texture_resident);
+
+D1_GAME_ABI void resource_flags(uint32_t flags, uint32_t* a, uint32_t* b) {
+    const uint32_t v = ((flags >> 1) & 1) ^ 1;
+    *a = v;
+    *b = v;
+}
+D1_FAITHFUL(007d55c0, resource_flags);
+
 }  // namespace d1::engine::gfx

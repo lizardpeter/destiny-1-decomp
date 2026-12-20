@@ -19,6 +19,18 @@ D1_GAME_ABI bool gfx_resource_bind(uint32_t type, uint32_t handle, uint64_t addr
 // The re-point callback (0254ee40): the resource's memory moved to address.
 D1_GAME_ABI bool gfx_resource_rebind(uint32_t type, uint32_t handle, uint64_t address);
 
+// The release callback (0254ee48): a texture (1-3) drops its high mips (texture_release); the other kinds have
+// nothing to do (007d2a10, empty).
+D1_GAME_ABI void gfx_resource_release(uint32_t type, uint32_t handle);  // 007d2fe0
+D1_GAME_ABI void texture_release(uint32_t handle);                       // 007d43e0
+// The mip callback (0254ee80): the texture's resident mips are the low chain at low (high 0) or every mip at
+// high; the T# is built again for them (00f83530 / 00f83ab0) and its base set (00f841b0).
+D1_GAME_ABI void gfx_texture_set_resident_mips(uint32_t handle, uint64_t low, uint64_t high);  // 007d4480
+// 0254ee88: every mip of the texture is bound (+0x31 is the T#'s last mip + 1, 00f84640).
+D1_GAME_ABI bool texture_resident(uint32_t handle);  // 007d5520
+// 0254eea0: both outputs are 1 unless flags bit 1 is set.
+D1_GAME_ABI void resource_flags(uint32_t flags, uint32_t* a, uint32_t* b);  // 007d55c0
+
 // The leaves, by type (bind / re-point where they differ). Each returns whether it bound the address.
 D1_GAME_ABI bool texture_bind(uint32_t handle, uint64_t address);                 // 007d4d40 (1-3)
 D1_GAME_ABI bool texture_rebind(uint32_t handle, uint64_t address);               // 007d4840 (1-3)

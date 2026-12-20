@@ -480,69 +480,8 @@ void bind_buffer(uint32_t type,uint32_t handle,uint64_t obj,bool repoint) {
     uint32_t& ref=type==4?reinterpret_cast<VertexBufferData*>(obj)->native_buffer:reinterpret_cast<IndexBufferData*>(obj)->native_buffer;
     ref=ng::engine_buffer_bind(ref,obj,handle,b.base,b.size,repoint);
 }
-bool resource_bind(uint32_t type,uint32_t handle,uint64_t addr,bool repoint,bool paired=false) {
-    // Publish descriptor writes and their native version as a single
-    // transaction relative to command-list capture. Other resource types
-    // have their own binding contracts.
-    decltype(ng::texture_leases().retire()) texture_transaction;
-    if((type>=1&&type<=4)||type==6)texture_transaction=ng::texture_leases().retire();
-    {
-        using namespace ng::binding;
-        if(!supported(type,repoint))return false;
-        if(type==16)return true;
-        if(type==8||type==9){
-            // An engine shader (8: pixel, 0x7D4B90; 9: vertex, 0x7D48C0) is a native shader: no program
-            // address is written into its header; the native shader takes the program from this memory now
-            // (re-point: the same bytes moved, unless the object carries none yet).
-            const uint64_t obj=handle==UINT32_MAX?0:nr::resolve_handle_safe(handle);
-            if(!obj||!addr)return false;
-            if(!repoint||!ng::engine_shader_carried(reinterpret_cast<const void*>(obj),type==9))
-                ng::engine_shader_bound(reinterpret_cast<void*>(obj),handle,addr,type==9);
-            return true;
-        }
-        if(type>=1&&type<=3){
-            // An engine texture is a native texture: no T# base is written; the memory the engine
-            // loaded the asset into is handed to the native texture (re-point: the same bytes moved).
-            const uint64_t obj=handle==UINT32_MAX?0:nr::resolve_handle_safe(handle);
-            if(!obj||(!addr&&repoint))return false;  // (0x7D4840's null-address guard; 0x7D4D40 has none)
-            if(paired&&texture_transaction.owns_lock())pending_mip_bind=std::move(texture_transaction);
-            else ng::engine_texture_bind(reinterpret_cast<void*>(obj),handle,addr,repoint);
-            return true;
-        }
-        {
-            const uint64_t obj=handle==UINT32_MAX?0:nr::resolve_handle_safe(handle);
-            const auto result=apply(type,repoint,reinterpret_cast<void*>(obj),addr,
-                                    type==10&&obj?guest_region_extent(obj):0);
-            if(result!=Result::bound)return false;
-            // A vertex or index buffer is a native buffer from its bind: the bytes the engine loaded, held by
-            // the object (VertexBufferData / IndexBufferData::native_buffer).
-            if((type==4||type==6)&&obj)return bind_buffer(type,handle,obj,repoint),true;
-            return true;
-        }
-    }
-}
-D1_SYSV bool h_bind(uint32_t type,uint32_t handle,uint64_t addr) {
-    return resource_bind(type,handle,addr,false,resev::t_mips_pair&&type>=1&&type<=3);
-}
-D1_SYSV bool h_rebind(uint32_t type,uint32_t handle,uint64_t addr) {
-    return resource_bind(type,handle,addr,true);
-}
-D1_SYSV void h_release(uint32_t type, uint32_t handle) {
-    {
-        // 0x7D2FE0: all non-texture cases are RET-only or unsupported.
-        // 0x7D43E0: release a high mip only when the full chain is resident.
-        // The mip callback owns the actual epoch publication. Do not retire
-        // a resource identity or bump its epoch for a no-op release.
-        if(handle==UINT32_MAX||type<1||type>3)return;
-        const uint64_t obj=nr::texture_object(handle);
-        // (a streamed texture with every mip bound drops its top mip: the low chain stays where it is)
-        if(obj&&field<uint8_t>(obj,0x34)!=0&&ng::engine_texture_resident(reinterpret_cast<const void*>(obj))) {
-            auto transaction=ng::texture_leases().retire();
-            ng::engine_texture_mips(reinterpret_cast<void*>(obj),handle,0,0);
-        }
-        return;
-    }
-}
+// The publication gate held across a buffer leaf's field writes and its native buffer (P0073).
+thread_local decltype(ng::texture_leases().retire()) t_publish;
 // 0x7DAA60 and 0x7DB230: process-lifetime native queue storage and
 // completion label. No package allocator, GPU direct-memory allocation or
 // retail allocation handle is necessary for these CPU-only records.
@@ -997,118 +936,8 @@ D1_SYSV uint64_t build_3d(void* p,uint32_t w,uint32_t h,uint32_t depth,uint32_t 
     return build(p,{w,h,depth,mips,format,tile,0,0,true});
 }
 } // namespace texture_constructor
-// 0xE01E0 resolves the low/high allocation handles, while 0xE00D0
-// resolves the same pair before iterating the linked texture tags. Preserve
-// the exact size from the original allocation-size query (0x6DBD0) in
-// this synchronous callback scope. Addresses alone cannot prove a full chain.
-struct MipBounds {uint64_t low=0,high=0,low_size=0,high_size=0;};
-thread_local MipBounds mip_bounds;
-uint64_t mip_allocation_size(uint32_t h,uint64_t base){
-    if(h==UINT32_MAX||base<0x10000)return 0;
-    using SizeFn=D1_SYSV uint64_t(*)(uint32_t*);
-    const uint64_t bytes=reinterpret_cast<SizeFn>(nr::g_base+0x6dbd0)(&h);
-    return bytes&&bytes<=(512ull<<20)&&guest_readable_range(base,bytes)?bytes:0;
-}
-struct MipBoundsScope {
-    MipBounds previous=mip_bounds;
-    MipBoundsScope(uint32_t low,uint32_t high){
-        mip_bounds={};
-        if(low!=UINT32_MAX)mip_bounds.low=nr::resolve_handle_safe(low);
-        if(high!=UINT32_MAX)mip_bounds.high=nr::resolve_handle_safe(high);
-        mip_bounds.low_size=mip_allocation_size(low,mip_bounds.low);
-        mip_bounds.high_size=mip_allocation_size(high,mip_bounds.high);
-    }
-    ~MipBoundsScope(){mip_bounds=previous;}
-};
-// Complete 0xE01E0 body (analysis/ps4-0133/pseudocode/000e0000.c):
-// resolve both memory handles (invalid sentinel -> zero), then dispatch
-// the registered mip callback at 0x254EE80(tag,low address,high address).
-// This leaf starts with non-prologue instructions, so a trampoline is
-// neither necessary nor supported. Preserve the live callback table;
-// do not call h_mips directly or assume which callback is registered.
-D1_SYSV void h_mip_handles(uint64_t tag,uint32_t low,uint32_t high){
-    MipBoundsScope bounds(low,high);
-    using Callback=D1_SYSV void(*)(uint64_t,uint64_t,uint64_t);
-    const auto callback=nr::eb<Callback>(0x254EE80);
-    if(callback)callback(tag,mip_bounds.low,mip_bounds.high);
-    // Malformed or unbound handle: never strand the publication gate.
-    if(pending_mip_bind.owns_lock())pending_mip_bind.unlock();
-}
-// 0xDE3B0: resolve the memory link container, optionally following
-// its indirect owner. The tag's flags determine which record owns links.
-uint64_t mip_link_container(uint32_t tag){
-    using namespace ng::move;
-    const auto slot=relocation::datum_slot(tag);
-    const auto id=field<uint32_t>(slot,0x10);
-    if(!memory_link_container(id))return 0;
-    auto container=relocation::entry(id);
-    if(container&&(field<uint16_t>(slot,4)&4))
-        container=relocation::entry(field<uint32_t>(container,0xc));
-    return container;
-}
-// Complete 0xE00D0 -> 0xDE860 -> 0xE01C0 notification path.
-// The original linked-resource table and callback ordering are retained;
-// no console code or trampoline is needed for this notification chain.
-D1_SYSV void h_mip_relocation(uint64_t tag,uint32_t low,uint32_t high){
-    MipBoundsScope bounds(low,high);
-    if(uint32_t(tag)==UINT32_MAX)return;
-    const auto container=mip_link_container(uint32_t(tag));
-    if(!container)return;
-    const uint32_t token=field<uint32_t>(container,0x10);
-    const uint64_t table=nr::eb<uint64_t>(0x2587A10);
-    using Callback=D1_SYSV void(*)(uint64_t,uint64_t,uint64_t);
-    ng::move::visit_memory_links(token,
-        [&](uint16_t i){
-            const auto base=table+field<uint64_t>(table,0);
-            return field<uint32_t>(base,uint64_t(i)*field<uint64_t>(table,0x10));
-        },
-        [&](uint16_t i){
-            return field<uint16_t>(table,field<uint64_t>(table,8)+8+uint64_t(i)*4);
-        },
-        [&](uint32_t resource){
-            const auto callback=nr::eb<Callback>(0x254EE80);
-            if(callback)callback(resource,mip_bounds.low,mip_bounds.high);
-        });
-}
-D1_SYSV void h_mips(uint32_t handle, uint64_t low_base, uint64_t hi_base) {
-    // 0x7D4480: the engine's resident mips changed (the low chain at low_base, or every mip at
-    // hi_base). The native texture takes them; no T# is rebuilt. Draw capture cannot observe a
-    // half-made change (the publication gate).
-    auto transaction=pending_mip_bind.owns_lock()?std::move(pending_mip_bind):ng::texture_leases().retire();
-    if (const uint64_t obj=nr::texture_object(handle)) {
-        ng::engine_texture_mips(reinterpret_cast<void*>(obj),handle,low_base,hi_base);
-    }
-}
-D1_SYSV bool h_resident(uint32_t handle) {
-    // 0x7D5520: is every mip bound
-    const auto obj=nr::texture_object(handle);
-    return obj&&ng::engine_texture_resident(reinterpret_cast<const void*>(obj));
-}
-D1_SYSV void h_flags(uint32_t flags,uint32_t* a,uint32_t* b) {
-    const uint32_t value=1^((flags>>1)&1);
-    *a=value;*b=value;
-}
 std::atomic<uint64_t> g_built{0}, g_rebuilt{0};  // textures built by texture_build; of them bound already, prepared again (P0047)
 
-using RegFn = D1_SYSV void (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
-                               uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
-RegFn o_register;
-void patch_table() {
-    auto slot = [](uint64_t off) { return reinterpret_cast<uint64_t*>(nr::g_base + off); };
-    if (*slot(0x254EE38)) *slot(0x254EE38) = uint64_t(&h_bind);
-    if (*slot(0x254EE40)) *slot(0x254EE40) = uint64_t(&h_rebind);
-    if (*slot(0x254EE48)) *slot(0x254EE48) = uint64_t(&h_release);
-    {
-        if(*slot(0x254EE88)==nr::g_base+0x7D5520)*slot(0x254EE88)=uint64_t(&h_resident);
-        if(*slot(0x254EEA0)==nr::g_base+0x7D55C0)*slot(0x254EEA0)=uint64_t(&h_flags);
-    }
-}
-D1_SYSV void h_register(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f, uint64_t g, uint64_t h, uint64_t i,
-                        uint64_t j, uint64_t k, uint64_t l, uint64_t mm, uint64_t n, uint64_t o, uint64_t p) {
-    o_register(a, b, c, d, e, f, g, h, i, j, k, l, mm, n, o, p);
-    patch_table();
-    log("nd: engine resource callbacks registered: bind / re-point / release wrapped");
-}
 bool install() {
     bool ok = true;
     // Complete source-defined bodies have no retail trampoline.
@@ -1117,13 +946,8 @@ bool install() {
         if(!installed)log("nd: required native replacement %s (eboot+%#llx) failed",name,(unsigned long long)address);
         return installed;
     };
-    ok &= hook(0xCFCC0, &h_register, o_register, "resource_callbacks_register");
-    patch_table();
     ok &= replace(0x7D3560,reinterpret_cast<const void*>(&h_copy),"resource_move_copy");
     ok &= replace(0x7D37B0,reinterpret_cast<const void*>(&h_swap),"resource_move_commit");
-    ok &= replace(0x7D4480,reinterpret_cast<const void*>(&h_mips),"texture_mips");
-    ok &= replace(0xE01E0,reinterpret_cast<const void*>(&h_mip_handles),"texture_mip_handle_bounds");
-    ok &= replace(0xE00D0,reinterpret_cast<const void*>(&h_mip_relocation),"texture_mip_relocation_bounds");
     {
         ok &= hook(0xF89BD0,&texture_constructor::calculate_footprint,texture_constructor::original_footprint,"texture_footprint");
         ok &= replace_eboot_function(0xF83530,reinterpret_cast<const void*>(&texture_constructor::build_2d));
@@ -1917,6 +1741,29 @@ void native_vertex_stream(uint64_t device, uint32_t stream, uint32_t handle, con
     cx.stream[stream] = {buffer, handle, offset, vertices};
     cx.streams_dirty = true;
 }
+// The engine's resource callbacks bound or re-pointed a texture, buffer or shader (resource_callbacks.cpp,
+// P0073): the native resource takes the memory. A texture's high mips bound inside tag_resource_event's pair
+// are taken at the mip apply that follows.
+void native_texture_bound(void* object, uint32_t handle, uint64_t address, bool repoint) {
+    auto transaction = ng::texture_leases().retire();
+    if (!object) return;
+    if (!repoint && resev::t_mips_pair) resev::pending_mip_bind = std::move(transaction);
+    else ng::engine_texture_bind(object, handle, address, repoint);
+}
+void native_buffer_bound(void* object, uint32_t handle, bool index, bool repoint) {
+    resev::bind_buffer(index ? 6 : 4, handle, reinterpret_cast<uint64_t>(object), repoint);
+}
+void native_shader_bound(void* object, uint32_t handle, uint64_t address, bool vs, bool repoint) {
+    if (!repoint || !ng::engine_shader_carried(object, vs)) ng::engine_shader_bound(object, handle, address, vs);
+}
+void native_texture_mips(void* object, uint32_t handle, uint64_t low, uint64_t high) {
+    // (a draw never sees the change half made: the publication gate, held since a paired bind if there was one)
+    auto transaction = resev::pending_mip_bind.owns_lock() ? std::move(resev::pending_mip_bind) : ng::texture_leases().retire();
+    ng::engine_texture_mips(object, handle, low, high);
+}
+bool native_texture_resident(const void* object) { return ng::engine_texture_resident(object); }
+void native_resource_publish_begin() { resev::t_publish = ng::texture_leases().retire(); }
+void native_resource_publish_end() { resev::t_publish.unlock(); }
 void native_texture_mips_pair_begin() { resev::t_mips_pair = true; }
 void native_texture_mips_pair_end() {  // (and a bind the apply did not complete never strands the gate)
     if (resev::t_mips_pair = false; resev::pending_mip_bind.owns_lock()) resev::pending_mip_bind.unlock();
