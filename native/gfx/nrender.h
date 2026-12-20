@@ -77,8 +77,8 @@ struct Draw {
     // T# words are not captured.
     uint32_t tex_ref[kStages][16], tex_rtv[kStages][16] = {};
     uintptr_t tex_target[kStages][16] = {};
-    // (dynamic: an engine-written buffer, by the id its object holds; its memory is the native buffer itself)
-    struct Res { uint64_t id = 0, base = 0, size = 0, object = 0; uint32_t dynamic = 0; } vres[16], ires;
+    // (native: the reference the engine object holds to its native buffer)
+    struct Res { uint64_t id = 0, base = 0, size = 0, object = 0; uint32_t native = 0; } vres[16], ires;
     // Native geometry references are produced by the ordered preparation
     // segment, not derived from guest memory during command recording.
     // Slot 16 is the index allocation; invalid slots need not be cleared.
@@ -208,7 +208,9 @@ uint64_t material_generation();
 // recorded before keep the old one).
 // The engine bound a vertex or index buffer (handle) to memory holding its bytes: its native buffer, named
 // by the engine's handle.
-void native_buffer_event(uint32_t handle, uint64_t obj, uint64_t res, uint64_t base, uint64_t size, bool index);
+// An engine vertex or index buffer bound (repoint: moved): its native buffer, whose reference the object
+// keeps (returned).
+uint32_t engine_buffer_bind(uint32_t ref, uint64_t object, uint32_t handle, uint64_t base, uint64_t size, bool repoint);
 // a package's pool was released: its buffers end
 void engine_buffers_released(uint32_t pool);
 // The engine bound a shader resource (type 9 vertex shader, type 8 pixel shader) to the memory its program
@@ -222,8 +224,8 @@ void engine_shader_built(void* obj, bool vs, const void* code, uint32_t code_byt
 // Memory for an engine-written vertex buffer (vertex_buffer_lock's kind), mapped for good and read by the GPU in
 // place: new at the buffer's creation and at each lock, the previous allocation retiring once the GPU is done.
 // nullptr when none is left (a logged blocker) or there is no renderer.
-void* dynamic_buffer_memory(uint32_t& id, uint64_t bytes);
-void dynamic_buffer_free(uint32_t id);
+void* dynamic_buffer_memory(uint64_t object, uint32_t& ref, uint64_t bytes);
+void buffer_free(uint32_t ref, uint64_t object);  // (the engine freed the object)
 // Exact native geometry source ownership, called under the resource capture gate.
 // Ahead of time: translate a shader the caller read from the packages (an engine object in the caller's memory,
 // valid for the call) and compile its pipeline library. Thread-safe.

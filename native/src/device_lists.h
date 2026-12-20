@@ -100,11 +100,13 @@ void native_index_buffer_created(uint32_t handle);
 // The same for a vertex buffer the engine creates (vertex_buffer_create).
 void native_vertex_buffer_created(uint32_t handle);
 // Memory the GPU reads in place for a vertex buffer the engine writes (the kind vertex_buffer_lock locks),
-// bytes long: at its creation (*buffer 0: a new native buffer, its id written there for the engine's object to
-// keep) and at each lock (the same buffer, new memory). nullptr without a renderer, or when none is left (a
-// logged blocker). native_vertex_buffer_free: the engine freed the object (tag_object_free).
-void* native_vertex_buffer_memory(uint32_t* buffer, uint64_t bytes);
-void native_vertex_buffer_free(uint32_t buffer);
+// bytes long: at its creation (*buffer 0: a new native buffer, its reference written there for the engine's
+// object to keep) and at each lock (the same buffer, new memory). nullptr without a renderer, or when none is
+// left (a logged blocker).
+void* native_vertex_buffer_memory(void* object, uint32_t* buffer, uint64_t bytes);
+// A vertex or index buffer's object freed (tag_object_free): the native buffer its reference names, if that
+// is the object's.
+void native_buffer_free(uint32_t buffer, uint64_t object);
 // The engine wrote an engine texture's memory (texture_build): its native image is prepared again from it.
 // The engine's texture builder composed mips first_level.. of texture (a tag handle) in linear 4x4 blocks,
 // mip after mip, each ng::engine_texture_build_mip_bytes long: the native texture takes them as they are.

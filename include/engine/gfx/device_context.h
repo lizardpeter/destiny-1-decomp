@@ -160,17 +160,19 @@ struct VertexBufferData {
     uint8_t locked;               // +0x1c set by vertex_buffer_lock, cleared by vertex_buffer_unlock
     uint8_t unknown_1d[3];
     // (+0x20..+0x27: padding the original never writes, 007d6410 sets up +0x00..+0x1c and +0x34) the enhanced
-    // build's native buffer for a buffer the engine writes (P0065): its id, and kNativeBufferMark while it is one
+    // build's reference to the object's native buffer (P0065, P0067; written by the renderer's calls)
     uint32_t native_buffer;       // +0x20
-    uint32_t native_mark;         // +0x24
+    uint8_t unknown_24[4];
     uint64_t address;             // +0x28
     int32_t vertices;             // +0x30
     int32_t lock;                 // +0x34 1 while locked
 };
 static_assert(offsetof(VertexBufferData, native_buffer) == 0x20 && offsetof(VertexBufferData, address) == 0x28);
-constexpr uint32_t kNativeBufferMark = 0xD1B0F000u;
 struct IndexBufferData {
-    uint8_t unknown_00[0x30];
+    uint8_t unknown_00[0x2c];
+    // (+0x29..+0x2f: padding the original never writes, 007d2730 sets up +0x00..+0x28 and +0x38..+0x40) the
+    // enhanced build's reference to the object's native buffer (P0067)
+    uint32_t native_buffer;       // +0x2c
     uint64_t address;             // +0x30
     uint32_t wide;                // +0x38 1: 32-bit indices, 0: 16-bit
     uint32_t count;               // +0x3c

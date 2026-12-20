@@ -28,10 +28,10 @@ D1_ENHANCED(007d3fc0, vertex_buffer_create_enhanced);
 // (called from vertex_buffer_create, after the object's setup: kind is the object's kind)
 D1_GAME_ABI bool vertex_buffer_memory_enhanced(int32_t kind, int32_t stride, int32_t count, const void* data, void* vb) {
     auto* v = static_cast<VertexBufferData*>(vb);
-    v->native_buffer = 0, v->native_mark = 0;  // (the object's storage may have held another object)
-    void* mem = v->kind == 1 ? native_vertex_buffer_memory(&v->native_buffer, v->bytes) : nullptr;
+    v->native_buffer = 0;  // (the object's storage may have held another object)
+    void* mem = v->kind == 1 ? native_vertex_buffer_memory(vb, &v->native_buffer, v->bytes) : nullptr;
     if (!mem) return vertex_buffer_memory(kind, stride, count, data, vb);
-    v->address = uint64_t(mem), v->native_mark = kNativeBufferMark;
+    v->address = uint64_t(mem);
     if (data) std::memcpy(mem, data, v->bytes);
     return true;
 }
@@ -40,8 +40,8 @@ D1_ENHANCED(007e5750, vertex_buffer_memory_enhanced);
 D1_GAME_ABI void* vertex_buffer_lock_enhanced(void* vb) {
     auto* v = static_cast<VertexBufferData*>(vb);
     // (the condition under which the original starts a write; 007d2a50 is kind == 1)
-    if (__atomic_load_n(&v->lock, __ATOMIC_SEQ_CST) == 0 && v->kind == 1 && v->native_mark == kNativeBufferMark)
-        if (void* mem = native_vertex_buffer_memory(&v->native_buffer, v->bytes)) v->address = uint64_t(mem);
+    if (__atomic_load_n(&v->lock, __ATOMIC_SEQ_CST) == 0 && v->kind == 1 && v->native_buffer)
+        if (void* mem = native_vertex_buffer_memory(vb, &v->native_buffer, v->bytes)) v->address = uint64_t(mem);
     return vertex_buffer_lock(vb);
 }
 D1_ENHANCED(007d64b0, vertex_buffer_lock_enhanced);
