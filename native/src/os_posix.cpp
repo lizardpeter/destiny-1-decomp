@@ -14,6 +14,8 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstdio>
+#include <string>
 #include <cstring>
 
 namespace d1::os {
@@ -41,19 +43,48 @@ void* reserve(uint64_t addr, uint64_t size, bool exact) {
 bool release(void* addr, uint64_t size) { return munmap(addr, size) == 0; }
 bool protect(void* addr, uint64_t size, int prot) { return mprotect(addr, size, host_prot(prot)) == 0; }
 
-static int g_phys_fd = -1;
-bool phys_create(uint64_t size) {
-    if (g_phys_fd >= 0) return true;
-    g_phys_fd = memfd_create("d1-direct-memory", 0);
-    return g_phys_fd >= 0 && ftruncate(g_phys_fd, off_t(size)) == 0;
+// The process's mappings, from /proc/self/maps: (start, end, readable, writable) for each.
+template <class F>
+static bool each_mapping(F&& f) {
+    const int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    std::string text;
+    char buf[65536];
+    for (ssize_t n; (n = read(fd, buf, sizeof buf)) > 0;) text.append(buf, size_t(n));
+    close(fd);
+    for (size_t at = 0; at < text.size();) {
+        size_t eol = text.find('\n', at);
+        if (eol == std::string::npos) eol = text.size();
+        unsigned long long lo = 0, hi = 0;
+        char perms[5] = {};
+        if (std::sscanf(text.c_str() + at, "%llx-%llx %4s", &lo, &hi, perms) == 3 && !f(uint64_t(lo), uint64_t(hi), perms[0] == 'r', perms[1] == 'w'))
+            break;
+        at = eol + 1;
+    }
+    return true;
 }
-
-void* phys_map(uint64_t addr, uint64_t size, uint64_t offset, int prot, bool exact) {
-    int fl = MAP_SHARED | (exact ? MAP_FIXED : addr ? MAP_FIXED_NOREPLACE : 0);
-    void* p = mmap(reinterpret_cast<void*>(addr), size, host_prot(prot), fl, g_phys_fd, off_t(offset));
-    if (p == MAP_FAILED && !exact && addr)
-        p = mmap(nullptr, size, host_prot(prot), MAP_SHARED, g_phys_fd, off_t(offset));
-    return p == MAP_FAILED ? nullptr : p;
+bool readable(const void* addr, uint64_t size) {
+    uint64_t at = uint64_t(addr);
+    const uint64_t end = size ? at + size : at + 1;
+    if (end < at) return false;
+    bool covered = false;
+    // (the maps are in address order: each readable mapping that contains the next byte moves it on)
+    each_mapping([&](uint64_t lo, uint64_t hi, bool r, bool) {
+        if (hi <= at) return true;
+        if (lo > at || !r) return false;
+        at = hi;
+        if (at >= end) covered = true;
+        return !covered;
+    });
+    return covered;
+}
+uint64_t committed_bytes() {
+    uint64_t n = 0;
+    each_mapping([&](uint64_t lo, uint64_t hi, bool r, bool w) {
+        if (r || w) n += hi - lo;
+        return true;
+    });
+    return n;
 }
 
 // /proc/self/mem ignores page protection.

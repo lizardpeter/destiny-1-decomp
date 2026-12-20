@@ -26,10 +26,10 @@ void* alloc(uint64_t addr, uint64_t size, int prot, bool exact);
 void* reserve(uint64_t addr, uint64_t size, bool exact);
 bool release(void* addr, uint64_t size);
 bool protect(void* addr, uint64_t size, int prot);
-// "Physical" memory: one backing store that can be mapped at several addresses at once,
-// like the console's direct memory (CPU and GPU views of the same pages).
-bool phys_create(uint64_t size);
-void* phys_map(uint64_t addr, uint64_t size, uint64_t offset, int prot, bool exact);
+// Every byte of [addr, addr + size) committed and readable (no size: the byte at addr).
+bool readable(const void* addr, uint64_t size);
+// Bytes of the process's committed memory that can be read or written.
+uint64_t committed_bytes();
 // Write into memory regardless of its page protection (GPU writes into tracked pages).
 bool write_backing(void* addr, const void* data, uint64_t size);
 // Allocation granularity for addresses the host picks (16 KiB on Linux, 64 KiB on Windows).

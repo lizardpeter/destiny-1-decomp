@@ -87,13 +87,11 @@ static std::string resolve_retail_path(const char* guest, bool write, std::error
 }
 
 // ------------------------------------------------------------------ memory
-// Direct memory is one "physical" backing store (os::phys_*) so that two mappings of the
-// same range alias, as on the console (CPU and GPU views of one buffer).
+// The console's direct memory does not exist here: the executable's callers of the direct-memory, virtual-range
+// and memory-query calls are replaced (P0063, P0066, P0072) and those imports retired (runtime.cpp). What is
+// left is the flexible memory and mmap libc.prx asks for, and the mapping table the renderer tracks.
 static std::mutex g_mem_mutex;
-static bool g_dmem = false;
-static constexpr uint64_t kDirectMemSize = 0x150000000ull;  // 5.25 GiB, retail game budget
-static uint64_t g_dmem_next = 0;
-struct Region { uint64_t size; int prot; bool direct; uint64_t phys; char name[32]; uint64_t identity = 0; };
+struct Region { uint64_t size; int prot; char name[32]; uint64_t identity = 0; };
 static std::map<uint64_t, Region> g_regions;  // start -> region
 static std::atomic<uint64_t> g_regions_gen{1};
 static uint64_t g_va_next = 0x400000000ull;
@@ -108,10 +106,6 @@ static int host_prot(int p) {
     if (p & 4) h |= os::kExec;
     if (p & 0x30) h |= os::kRead | os::kWrite;  // GPU read/write: CPU view must stay accessible
     return h;
-}
-
-static void dmem_init() {
-    if (!g_dmem) g_dmem = os::phys_create(kDirectMemSize);
 }
 
 static uint64_t pick_va(uint64_t want, uint64_t len, uint64_t align) {
@@ -136,16 +130,16 @@ static bool native_asset_overlap(uint64_t address,uint64_t size) {
     }
     return false;
 }
-static void* do_map(uint64_t want, uint64_t len, int prot, bool fixed, bool direct, uint64_t off, uint64_t align) {
+static void* do_map(uint64_t want, uint64_t len, int prot, bool fixed, uint64_t align) {
     uint64_t va = pick_va(want, len, align);
     if(native_asset_overlap(va,len))return nullptr;
-    return direct ? os::phys_map(va, len, off, host_prot(prot), fixed) : os::alloc(va, len, host_prot(prot), fixed);
+    return os::alloc(va, len, host_prot(prot), fixed);
 }
 
 // The PC's own memory, for the engine's memory functions (enhanced/.../engine/memory): a reservation,
 // commits inside one, and allocations of their own; each committed range is in the mapping table.
 static void track(uint64_t address, uint64_t size, const char* name) {
-    Region r{size, 0x33, false, 0, {}};
+    Region r{size, 0x33, {}};
     std::strncpy(r.name, name ? name : "native", sizeof r.name - 1);
     r.identity = g_regions_gen.fetch_add(1, std::memory_order_release) + 1;
     g_regions.emplace(address, r);
@@ -185,6 +179,14 @@ void* native_memory_alloc(uint64_t size, uint64_t align, const char* name) {
     track(va, size, name);
     return p;
 }
+bool native_readable(const void* p, uint64_t size) { return os::readable(p, size); }
+uint64_t native_committed_bytes() { return os::committed_bytes(); }
+uint64_t native_module_bytes() {
+    uint64_t n = 0;
+    const auto& mods = rt().modules;
+    for (size_t i = 1; i < mods.size(); ++i) n += mods[i].size;  // (the first is the executable)
+    return n;
+}
 bool native_memory_free(void* p) {
     std::lock_guard lk(g_mem_mutex);
     const auto it = g_regions.find(uint64_t(p));
@@ -195,87 +197,18 @@ bool native_memory_free(void* p) {
     return os::release(p, size);
 }
 
-static uint64_t sceKernelGetDirectMemorySize() { return kDirectMemSize; }
-HLE("sceKernelGetDirectMemorySize", sceKernelGetDirectMemorySize)
-
-static int32_t sceKernelAllocateDirectMemory(int64_t start, int64_t end, uint64_t len, uint64_t align, int type,
-                                             int64_t* phys) {
-    std::lock_guard lk(g_mem_mutex);
-    dmem_init();
-    align = std::max<uint64_t>(align, 0x10000);
-    uint64_t a = (std::max<uint64_t>(g_dmem_next, start) + align - 1) & ~(align - 1);
-    if (a + len > kDirectMemSize || (end && a + len > uint64_t(end))) return sce_err(12);
-    g_dmem_next = a + len;
-    *phys = int64_t(a);
-    return SCE_OK;
-}
-HLE("sceKernelAllocateDirectMemory", sceKernelAllocateDirectMemory)
-
-static int32_t sceKernelReleaseDirectMemory(int64_t, uint64_t) { return SCE_OK; }
-HLE("sceKernelReleaseDirectMemory", sceKernelReleaseDirectMemory)
-
-static int32_t sceKernelMapDirectMemory(void** addr, uint64_t len, int prot, int flags, int64_t phys, uint64_t align) {
-    std::lock_guard lk(g_mem_mutex);
-    dmem_init();
-    bool fixed = flags & 0x10;
-    void* p = do_map(reinterpret_cast<uint64_t>(*addr), len, prot, fixed, true, uint64_t(phys), align);
-    if (!p) return sce_err(12);
-    *addr = p;
-    // the same direct memory at two addresses: writes through one are not seen by write
-    // tracking on the other (diagnostics)
-    for (const auto& [va, reg] : g_regions)
-        if (reg.direct && uint64_t(phys) < reg.phys + reg.size && reg.phys < uint64_t(phys) + len) {
-            static int n = 0;
-            if (n++ < 50)
-                log("kernel: direct memory %#llx+%#llx mapped at %p is also mapped at %#llx (%s)", (unsigned long long)phys,
-                    (unsigned long long)len, p, (unsigned long long)va, reg.name);
-        }
-    Region r{len, prot, true, uint64_t(phys), {}};
-    r.identity = g_regions_gen.fetch_add(1, std::memory_order_release) + 1;
-    g_regions[reinterpret_cast<uint64_t>(p)] = r;
-    return SCE_OK;
-}
-HLE("sceKernelMapDirectMemory", sceKernelMapDirectMemory)
-
-static int32_t sceKernelMapNamedDirectMemory(void** addr, uint64_t len, int prot, int flags, int64_t phys,
-                                             uint64_t align, const char* name) {
-    int32_t r = sceKernelMapDirectMemory(addr, len, prot, flags, phys, align);
-    if (r == SCE_OK && name) {
-        std::lock_guard lk(g_mem_mutex);
-        std::strncpy(g_regions[reinterpret_cast<uint64_t>(*addr)].name, name, 31);
-    }
-    return r;
-}
-HLE("sceKernelMapNamedDirectMemory", sceKernelMapNamedDirectMemory)
-
 static int32_t sceKernelMapNamedFlexibleMemory(void** addr, uint64_t len, int prot, int flags, const char* name) {
     std::lock_guard lk(g_mem_mutex);
-    void* p = do_map(reinterpret_cast<uint64_t>(*addr), len, prot, flags & 0x10, false, 0, 0x4000);
+    void* p = do_map(reinterpret_cast<uint64_t>(*addr), len, prot, flags & 0x10, 0x4000);
     if (!p) return sce_err(12);
     *addr = p;
-    Region r{len, prot, false, 0, {}};
+    Region r{len, prot, {}};
     if (name) std::strncpy(r.name, name, 31);
     r.identity = g_regions_gen.fetch_add(1, std::memory_order_release) + 1;
     g_regions[reinterpret_cast<uint64_t>(p)] = r;
     return SCE_OK;
 }
 HLE("sceKernelMapNamedFlexibleMemory", sceKernelMapNamedFlexibleMemory)
-
-static int32_t sceKernelMapFlexibleMemory(void** addr, uint64_t len, int prot, int flags) {
-    return sceKernelMapNamedFlexibleMemory(addr, len, prot, flags, nullptr);
-}
-HLE("sceKernelMapFlexibleMemory", sceKernelMapFlexibleMemory)
-
-static int32_t sceKernelReserveVirtualRange(void** addr, uint64_t len, int flags, uint64_t align) {
-    std::lock_guard lk(g_mem_mutex);
-    uint64_t va = pick_va(reinterpret_cast<uint64_t>(*addr), len, align);
-    if(native_asset_overlap(va,len))return sce_err(22);
-    void* p = os::reserve(va, len, flags & 0x10);
-    if (!p) return sce_err(12);
-    *addr = p;
-    return SCE_OK;
-}
-HLE("sceKernelReserveVirtualRange", sceKernelReserveVirtualRange)
 
 // Native asset reservations are independent ownership units. Partial
 // release is not part of the recovered commit contract: reject it rather
@@ -321,9 +254,6 @@ HLE("sceKernelMprotect", sceKernelMprotect)
 static int32_t sceKernelMlock(const void*, uint64_t) { return SCE_OK; }
 HLE("sceKernelMlock", sceKernelMlock)
 
-static int32_t sceKernelSetVirtualRangeName(void*, uint64_t, const char*) { return SCE_OK; }
-HLE("sceKernelSetVirtualRangeName", sceKernelSetVirtualRangeName)
-
 static const std::pair<const uint64_t, Region>* region_of(uint64_t a) {
     auto it = g_regions.upper_bound(a);
     if (it == g_regions.begin()) return nullptr;
@@ -347,7 +277,7 @@ void register_native_host_region(uint64_t base, uint64_t size) {
     if (!base || !size || size > UINT64_MAX - base) return;
     std::lock_guard lk(g_mem_mutex);
     const uint64_t identity = g_regions_gen.fetch_add(1, std::memory_order_release) + 1;
-    g_regions[base] = Region{size, 3, false, 0, "native_arena", identity};
+    g_regions[base] = Region{size, 3, "native_arena", identity};
 }
 
 // A delayed GPU result belongs to the mapping that existed when it was
@@ -480,52 +410,6 @@ uint64_t guest_region_extent(uint64_t addr) {
     static thread_local RegionExtentCache cache;
     return cache.lookup(addr, g_regions_gen, g_mem_mutex, g_regions);
 }
-
-static int32_t sceKernelQueryMemoryProtection(void* addr, void** start, void** end, int* prot) {
-    std::lock_guard lk(g_mem_mutex);
-    uint64_t a = reinterpret_cast<uint64_t>(addr);
-    if (auto* r = region_of(a)) {
-        if (start) *start = reinterpret_cast<void*>(r->first);
-        if (end) *end = reinterpret_cast<void*>(r->first + r->second.size - 1);
-        if (prot) *prot = r->second.prot;
-        return SCE_OK;
-    }
-    for (auto& m : rt().modules)
-        if (m.contains(a)) {
-            if (start) *start = reinterpret_cast<void*>(m.base);
-            if (end) *end = reinterpret_cast<void*>(m.base + m.size - 1);
-            if (prot) *prot = 7;
-            return SCE_OK;
-        }
-    return sce_err(22);
-}
-HLE("sceKernelQueryMemoryProtection", sceKernelQueryMemoryProtection)
-
-struct VirtualQueryInfo {
-    uint64_t start, end, offset;
-    int32_t prot, memory_type;
-    uint8_t is_flexible : 1, is_direct : 1, is_stack : 1, is_pooled : 1, is_committed : 1;
-    char name[32];
-};
-static int32_t sceKernelVirtualQuery(const void* addr, int flags, VirtualQueryInfo* info, uint64_t infosz) {
-    std::lock_guard lk(g_mem_mutex);
-    uint64_t a = reinterpret_cast<uint64_t>(addr);
-    auto it = g_regions.upper_bound(a);
-    const std::pair<const uint64_t, Region>* r = region_of(a);
-    if (!r && (flags & 1) && it != g_regions.end()) r = &*it;  // "find next"
-    if (!r) return sce_err(13);
-    std::memset(info, 0, std::min<uint64_t>(infosz, sizeof *info));
-    info->start = r->first;
-    info->end = r->first + r->second.size;
-    info->offset = r->second.phys;
-    info->prot = r->second.prot;
-    info->is_direct = r->second.direct;
-    info->is_flexible = !r->second.direct;
-    info->is_committed = 1;
-    std::memcpy(info->name, r->second.name, 32);
-    return SCE_OK;
-}
-HLE("sceKernelVirtualQuery", sceKernelVirtualQuery)
 
 // FreeBSD mmap: anonymous memory, or a private copy of a file's contents.
 static int64_t ps4_pread_all(int fd, void* b, uint64_t n, int64_t off);

@@ -31,4 +31,10 @@ uint64_t native_memory_reserve(uint64_t size, uint64_t align);
 bool native_memory_commit(uint64_t address, uint64_t size, const char* name);
 void* native_memory_alloc(uint64_t size, uint64_t align, const char* name);
 bool native_memory_free(void* p);
+// The host's own answers for the engine's memory checks (enhanced/.../engine/memory/memory_check.cpp): every
+// byte of a range committed and readable (no size: the byte at the address), the bytes of the process's
+// readable or writable memory, and the bytes of the game-shipped modules loaded beside the executable.
+bool native_readable(const void* p, uint64_t size);
+uint64_t native_committed_bytes();
+uint64_t native_module_bytes();
 } // namespace d1

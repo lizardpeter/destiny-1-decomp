@@ -289,6 +289,15 @@ if(NOT WIN32)
 endif()
 
 # Independent bounded mspace model; not an imported retail allocator yet.
+if(WIN32)
+  add_executable(os-memory-test tests/os_memory_test.cpp src/os_win.cpp)
+  target_link_libraries(os-memory-test PRIVATE ws2_32 winmm)
+else()
+  add_executable(os-memory-test tests/os_memory_test.cpp src/os_posix.cpp)
+endif()
+target_include_directories(os-memory-test PRIVATE src)
+add_test(NAME os-memory COMMAND os-memory-test)
+
 add_executable(pc-cxxabi-test tests/pc_cxxabi_test.cpp src/pc_cxxabi.cpp)
 target_include_directories(pc-cxxabi-test PRIVATE src)
 target_link_libraries(pc-cxxabi-test PRIVATE Threads::Threads)

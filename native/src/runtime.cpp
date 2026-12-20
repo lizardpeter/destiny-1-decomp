@@ -417,16 +417,54 @@ static bool heap_is_native() {
         if (f->va == 0x2550 && f->enhanced) return true;
     return false;
 }
-// Imports whose only callers are replaced: bound to an entry that stops the game with the import's name
-// if anything ever reaches it, instead of to the console's code.
-static constexpr const char* kRetiredMspace[] = {
-    "sceLibcMspaceCreate", "sceLibcMspaceDestroy", "sceLibcMspaceMalloc", "sceLibcMspaceFree",
-    "sceLibcMspaceCalloc", "sceLibcMspaceRealloc", "sceLibcMspaceMemalign", "sceLibcMspacePosixMemalign",
-    "sceLibcMspaceReallocalign", "sceLibcMspaceMallocStats", "sceLibcMspaceMallocStatsFast",
-    "sceLibcMspaceMallocUsableSize"};
+// Imports whose only callers in the executable are replaced: bound to an entry that stops the game with the
+// import's name if anything ever reaches it, instead of to the console's code (libc.prx's or the HLE's). Each
+// is retired only when every one of its callers (every CALL of its stub; nothing takes the stub's address)
+// has an enhanced override linked; in a faithful build it stays bound as before.
+struct RetiredImport {
+    const char* lib;
+    const char* name;
+    const char* patch;
+    uint32_t callers[3];
+};
+static constexpr RetiredImport kRetired[] = {
+    {"libc", "sceLibcMspaceCreate", "P0066", {0x2450}},
+    {"libc", "sceLibcMspaceDestroy", "P0066", {0x2510}},
+    {"libc", "sceLibcMspaceMalloc", "P0066", {0x2550}},
+    {"libc", "sceLibcMspaceFree", "P0066", {0x2570}},
+    {"libc", "sceLibcMspaceCalloc", "P0066", {0x2590}},
+    {"libc", "sceLibcMspaceRealloc", "P0066", {0x25b0}},
+    {"libc", "sceLibcMspaceMemalign", "P0066", {0x25d0}},
+    {"libc", "sceLibcMspacePosixMemalign", "P0066", {0x25f0}},
+    {"libc", "sceLibcMspaceReallocalign", "P0066", {0x2610}},
+    {"libc", "sceLibcMspaceMallocStats", "P0066", {0x2630}},
+    {"libc", "sceLibcMspaceMallocStatsFast", "P0066", {0x2650}},
+    {"libc", "sceLibcMspaceMallocUsableSize", "P0066", {0x2670}},
+    // the console's direct memory and virtual ranges: user_malloc_init / finalize (P0066), region_commit,
+    // region_reserve, page_alloc, page_free (P0063)
+    {"libkernel", "sceKernelGetDirectMemorySize", "P0063, P0066", {0x2450, 0xb4630, 0x1279200}},
+    {"libkernel", "sceKernelAllocateDirectMemory", "P0063, P0066", {0x2450, 0xb4630, 0x1279200}},
+    {"libkernel", "sceKernelMapDirectMemory", "P0063, P0066", {0x2450, 0xb4630, 0x1279200}},
+    {"libkernel", "sceKernelReleaseDirectMemory", "P0063, P0066", {0x2510, 0x1279290}},
+    {"libkernel", "sceKernelReserveVirtualRange", "P0063", {0xb4780}},
+    {"libkernel", "sceKernelSetVirtualRangeName", "P0063", {0xb4630, 0xb4780}},
+    // the memory queries: memory_report_refresh, page_free; crc32_lanes_update_checked, hash_update_checked
+    {"libkernel", "sceKernelVirtualQuery", "P0063, P0072", {0x58490, 0x1279290}},
+    {"libkernel", "sceKernelQueryMemoryProtection", "P0072", {0x2aec30, 0x2aed70}},
+};
+static bool overridden(uint64_t va) {
+    for (auto* f = reconstructed_functions(); f; f = f->next)
+        if (f->va == va && f->enhanced) return true;
+    return false;
+}
+static bool retired_now(const RetiredImport& r) {
+    for (uint32_t va : r.callers)
+        if (va && !overridden(va)) return false;
+    return true;
+}
 template <size_t I>
 static D1_SYSV void retired_import() {
-    log("retired import %s called: its callers are replaced (P0066), nothing may reach it", kRetiredMspace[I]);
+    log("retired import %s called: its callers are replaced (%s), nothing may reach it", kRetired[I].name, kRetired[I].patch);
     std::abort();
 }
 template <size_t... I>
@@ -434,10 +472,11 @@ static void* retired_entry(size_t i, std::index_sequence<I...>) {
     static void* const entries[] = {reinterpret_cast<void*>(&retired_import<I>)...};
     return entries[i];
 }
-static void* retired_import_entry(const std::string& nid) {
-    constexpr size_t n = sizeof kRetiredMspace / sizeof *kRetiredMspace;
+static void* retired_import_entry(const std::string& lib, const std::string& nid) {
+    constexpr size_t n = sizeof kRetired / sizeof *kRetired;
     for (size_t i = 0; i < n; ++i)
-        if (nid_of(kRetiredMspace[i]) == nid) return retired_entry(i, std::make_index_sequence<n>{});
+        if (lib == kRetired[i].lib && nid_of(kRetired[i].name) == nid && retired_now(kRetired[i]))
+            return retired_entry(i, std::make_index_sequence<n>{});
     return nullptr;
 }
 
@@ -511,7 +550,8 @@ void link_all() {
                 std::string key = m.name + "|" + nid + "|" + lib;
                 void* leaf = lib == "libc" && !is_object ? native_libc_leaf(nid, true) : nullptr;
                 void* heap = native_heap && lib == "libc" && !is_object ? native_heap_import(nid.c_str()) : nullptr;
-                void* retired = native_heap && lib == "libc" && !is_object ? retired_import_entry(nid) : nullptr;
+                // (the executable's own imports only: another module's callers are not the executable's)
+                void* retired = &m == &mods.front() && !is_object ? retired_import_entry(lib, nid) : nullptr;
                 void* cxxabi = lib == "libc" && !is_object ? native_cxxabi_import(nid) : nullptr;
                 if (lib == "libSceFios2") {
                     auto* target = is_object ? nullptr : native_fios_import(nid);

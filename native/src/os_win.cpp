@@ -1,10 +1,8 @@
 // Windows implementation of os.h.
 //
 // Guest memory lives in one big address-space reservation made of "placeholders"
-// (VirtualAlloc2 / MapViewOfFile3, Windows 10 1803+), so mappings can be placed at exact
-// addresses inside it and replaced later, the way mmap(MAP_FIXED) works on Linux. Direct
-// memory is a pagefile-backed section mapped as views, so two views of the same offset
-// alias like the console's CPU and GPU mappings.
+// (VirtualAlloc2, Windows 10 1803+), so mappings can be placed at exact addresses inside it
+// and replaced later, the way mmap(MAP_FIXED) works on Linux.
 #include "os.h"
 
 #define WIN32_LEAN_AND_MEAN
@@ -26,11 +24,7 @@ namespace d1::os {
 // ------------------------------------------------------------------ placeholder API
 // Resolved at run time: older SDK import libraries do not have them.
 using VirtualAlloc2Fn = PVOID(WINAPI*)(HANDLE, PVOID, SIZE_T, ULONG, ULONG, MEM_EXTENDED_PARAMETER*, ULONG);
-using MapViewOfFile3Fn = PVOID(WINAPI*)(HANDLE, HANDLE, PVOID, ULONG64, SIZE_T, ULONG, ULONG, MEM_EXTENDED_PARAMETER*, ULONG);
-using UnmapViewOfFile2Fn = BOOL(WINAPI*)(HANDLE, PVOID, ULONG);
 static VirtualAlloc2Fn pVirtualAlloc2;
-static MapViewOfFile3Fn pMapViewOfFile3;
-static UnmapViewOfFile2Fn pUnmapViewOfFile2;
 
 #ifndef MEM_RESERVE_PLACEHOLDER
 #define MEM_RESERVE_PLACEHOLDER 0x00040000
@@ -44,11 +38,10 @@ static UnmapViewOfFile2Fn pUnmapViewOfFile2;
 static constexpr uint64_t kPoolBase = 0x200000000ull;
 static constexpr uint64_t kPoolEnd = 0x1000000000ull;
 
-enum class Kind { Free, Reserved, Anon, View };
+enum class Kind { Free, Reserved, Anon };
 struct Seg { uint64_t size; Kind kind; };
 static std::map<uint64_t, Seg> g_segs;  // start -> segment, covers the pool exactly
 static std::recursive_mutex g_mem;
-static HANDLE g_section = nullptr;
 static bool g_pool = false;
 
 static DWORD win_prot(int p) {
@@ -61,9 +54,7 @@ static DWORD win_prot(int p) {
 static void pool_init() {
     HMODULE kb = GetModuleHandleW(L"kernelbase.dll");
     pVirtualAlloc2 = reinterpret_cast<VirtualAlloc2Fn>(GetProcAddress(kb, "VirtualAlloc2"));
-    pMapViewOfFile3 = reinterpret_cast<MapViewOfFile3Fn>(GetProcAddress(kb, "MapViewOfFile3"));
-    pUnmapViewOfFile2 = reinterpret_cast<UnmapViewOfFile2Fn>(GetProcAddress(kb, "UnmapViewOfFile2"));
-    if (!pVirtualAlloc2 || !pMapViewOfFile3 || !pUnmapViewOfFile2) {
+    if (!pVirtualAlloc2) {
         log("memory: Windows 10 version 1803 or newer is required (VirtualAlloc2 missing)");
         return;
     }
@@ -85,11 +76,10 @@ static std::map<uint64_t, Seg>::iterator seg_at(uint64_t a) {
     return --it;  // the pool is covered exactly, so a segment always contains a
 }
 
-// Turn an allocation or view back into a free placeholder.
+// Turn an allocation back into a free placeholder.
 static void to_placeholder(std::map<uint64_t, Seg>::iterator it) {
     void* p = reinterpret_cast<void*>(it->first);
     if (it->second.kind == Kind::Anon) VirtualFree(p, 0, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER);
-    else if (it->second.kind == Kind::View) pUnmapViewOfFile2(GetCurrentProcess(), p, MEM_PRESERVE_PLACEHOLDER);
     it->second.kind = Kind::Free;
 }
 
@@ -121,7 +111,7 @@ static void coalesce(std::map<uint64_t, Seg>::iterator it) {
 static bool carve(uint64_t a, uint64_t n, bool replace) {
     for (auto it = seg_at(a); it != g_segs.end() && it->first < a + n;) {
         Kind k = it->second.kind;
-        if (k == Kind::Anon || k == Kind::View) {
+        if (k == Kind::Anon) {
             if (!replace || it->first < a || it->first + it->second.size > a + n) return false;
             to_placeholder(it);
         }
@@ -192,8 +182,6 @@ bool release(void* p, uint64_t size) {
             uint64_t lo = std::max(a, it->first), hi = std::min(a + size, it->first + it->second.size);
             VirtualFree(reinterpret_cast<void*>(lo), hi - lo, MEM_DECOMMIT);
             VirtualAlloc(reinterpret_cast<void*>(lo), hi - lo, MEM_COMMIT, PAGE_NOACCESS);
-        } else if (it->second.kind == Kind::View) {
-            ok = false;  // part of a view cannot be unmapped on Windows; leave it
         }
         ++it;
     }
@@ -222,43 +210,38 @@ bool protect(void* p, uint64_t size, int prot) {
     std::lock_guard lk(g_mem);
     bool ok = true;
     for (auto it = seg_at(a); it != g_segs.end() && it->first < a + size; ++it) {
-        if (it->second.kind != Kind::Anon && it->second.kind != Kind::View) continue;
+        if (it->second.kind != Kind::Anon) continue;
         uint64_t lo = std::max(a, it->first), hi = std::min(a + size, it->first + it->second.size);
         ok &= VirtualProtect(reinterpret_cast<void*>(lo), hi - lo, win_prot(prot), &old) != 0;
     }
     return ok;
 }
 
-bool phys_create(uint64_t size) {
-    if (g_section) return true;
-    g_section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE, DWORD(size >> 32),
-                                   DWORD(size), nullptr);
-    if (!g_section) log("memory: cannot create %llu MiB of direct memory (error %lu); is the page file too small?",
-                        size >> 20, GetLastError());
-    return g_section != nullptr;
+static bool page_readable(DWORD prot) {
+    if (prot & (PAGE_GUARD | PAGE_NOACCESS)) return false;
+    return prot & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE |
+                   PAGE_EXECUTE_WRITECOPY);
 }
-
-void* phys_map(uint64_t addr, uint64_t size, uint64_t offset, int prot, bool exact) {
-    std::lock_guard lk(g_mem);
-    const DWORD wp = win_prot(prot | kRead);
-    if (!addr && g_pool) {
-        log("memory: direct memory mapping without an address");
-        return nullptr;
+bool readable(const void* addr, uint64_t size) {
+    uint64_t at = uint64_t(addr);
+    const uint64_t end = size ? at + size : at + 1;
+    if (end < at) return false;
+    while (at < end) {
+        MEMORY_BASIC_INFORMATION m;
+        if (!VirtualQuery(reinterpret_cast<void*>(at), &m, sizeof m) || m.State != MEM_COMMIT || !page_readable(m.Protect))
+            return false;
+        at = uint64_t(m.BaseAddress) + m.RegionSize;
     }
-    if (in_pool(addr, size) && (addr & 0xFFFF) == 0 && carve(addr, round_up(size), exact)) {
-        void* p = pMapViewOfFile3(g_section, GetCurrentProcess(), reinterpret_cast<void*>(addr), offset,
-                                  round_up(size), MEM_REPLACE_PLACEHOLDER, wp, nullptr, 0);
-        if (p) {
-            g_segs[addr].kind = Kind::View;
-            return p;
-        }
-        log("memory: MapViewOfFile3 at %#llx (+%#llx, offset %#llx) failed: %lu", addr, size, offset, GetLastError());
-        coalesce(g_segs.find(addr));
-        return nullptr;
+    return true;
+}
+uint64_t committed_bytes() {
+    uint64_t n = 0;
+    MEMORY_BASIC_INFORMATION m;
+    for (uint64_t at = 0; VirtualQuery(reinterpret_cast<void*>(at), &m, sizeof m); at = uint64_t(m.BaseAddress) + m.RegionSize) {
+        if (m.State == MEM_COMMIT && !(m.Protect & (PAGE_GUARD | PAGE_NOACCESS))) n += m.RegionSize;
+        if (uint64_t(m.BaseAddress) + m.RegionSize <= at) break;
     }
-    if (exact) return nullptr;
-    return MapViewOfFileEx(g_section, FILE_MAP_ALL_ACCESS | FILE_MAP_EXECUTE, DWORD(offset >> 32), DWORD(offset),
-                           size, nullptr);
+    return n;
 }
 
 bool write_backing(void* addr, const void* data, uint64_t size) {

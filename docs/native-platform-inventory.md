@@ -16,8 +16,8 @@ Sony handle tables) is an emulation layer, however thin, and is counted as such.
 | native libc leaves | 60 | memcpy, strlen, ..., math, time, Dinkumware's math internals `_FSin`, `_Sin`, `_FLog`, `_Log`, `_FDtest`; and with libc.prx's own behaviour, checked against its code (pc_libc_stdlib.h, tests/replay/verify_libc_stdlib.py): rand / srand, qsort, strcasecmp, the case tables `_Getptolower` / `_Getptoupper`, strtol / `_Stoll` / `_Stoul` / `_Stoull`; snprintf / sprintf / vsnprintf, Dinkumware's formatter ported whole (pc_libc_printf.cpp, tests/replay/verify_libc_printf.py); strtod / `_Stod`, `_Stodx` ported whole (pc_libc_strtod.cpp, tests/replay/verify_libc_strtod.py) |
 | native heap | 7 | malloc, free, memalign, new, new[], delete, delete[] (the PC heap, host_heap.h) |
 | native C++ ABI | 491 | `__cxa_pure_virtual` (487 vtable slots), the static-initialisation guards (libc.prx's guard layout), `std::terminate`, `__udivti3` (pc_cxxabi.cpp) |
-| retired | 12 | the sceLibcMspace* API: its only callers (the user-malloc hooks) are replaced; bound to entries that stop the game with the import's name |
-| HLE (Sony APIs reimplemented) | 400 | libkernel (95 names: memory, pthreads, semaphores, event flags, equeues, files, time), Gnm driver, video out, audio, pad, net, http, NP, dialogs, ... |
+| retired | 20 | imports whose only callers are replaced, bound to entries that stop the game with the import's name: the sceLibcMspace* API (P0066), the kernel's direct-memory, virtual-range and memory-query calls (P0063, P0066, P0072) |
+| HLE (Sony APIs reimplemented) | 392 | libkernel (memory: flexible memory, mprotect, mmap for libc.prx; pthreads, semaphores, event flags, equeues, files, time), Gnm driver, video out, audio, pad, net, http, NP, dialogs, ... |
 | logging stubs | 171 | trophies, dialogs, voice, exception and coredump handlers, ... |
 | FIOS (file IO) | 30 | a native host provider (no Sony module), still behind the 22 FIOS imports |
 
@@ -25,21 +25,22 @@ Before the allocator step (P0066): 3,223 into libc.prx; after it, 3,204; after t
 
 ## Memory
 
-The engine's memory is the console's model, emulated:
+The engine's memory is the PC's own: no console direct memory, physical offsets or virtual queries remain.
 
 | engine function | what it does | now |
 |---|---|---|
 | `00002450` user_malloc_init (and 2510 / 2550-2670: finalize, malloc, free, calloc, realloc, memalign, posix_memalign, reallocalign, stats, usable size) | the SDK's malloc replacement: 64 MB of direct memory mapped, handed to Sony's `sceLibcMspaceCreate`; Sony's libc copies these into its allocator table, so every `malloc` / `new` inside libc.prx lands here | **native** (P0066): decompiled (src/.../memory/user_malloc.cpp), overridden to the PC heap (mimalloc, host_heap.h); the executable's own malloc / free / memalign / new / delete imports go to the same heap; no direct memory or mspace |
-| `000b4780` region_reserve / `000b4630` region_commit (and `000b2bd0` / `000b2f40` suballocate / release) | the engine's named virtual-range arenas, committed in chunks; type 1 is the console's GPU-visible memory | type 1: native host backing through hooks in native_gfx.cpp (not decompiled); every other type: HLE direct memory |
-| `01279200` / `01279290` | page allocator and its release (by virtual query) | HLE direct memory |
-| `00058490` | virtual queries | HLE |
+| `000b4780` region_reserve / `000b4630` region_commit, `01279200` page_alloc / `01279290` page_free | the engine's named virtual-range arenas, committed in chunks, and its page allocator | **native** (P0063): host reservations committed with the host's commit call; pages host allocations |
+| `00058490` memory_report_refresh, `002aec30` crc32_lanes_update_checked, `002aed70` hash_update_checked | the sign-on report's memory figures (segment sizes, mapped bytes), and the readable-range checks before content is hashed | **native** (P0072): the host's readable query (VirtualQuery on Windows, the process's mappings on Linux) and its committed bytes |
 
-Native form: the arenas are host reservations committed with the host's commit call; the "physical"
-pool, the allocation counter and the `Region` table's direct-memory bookkeeping disappear. GPU-class
-memory is CPU memory that the renderer uploads from at the engine's load and bind calls (it already
-does: textures and buffers are Vulkan objects); with the asset loads reaching Vulkan directly (next
-row of the renderer plan) the GPU arenas shrink to staging. The user heap is the host's allocator, which
-only works once every allocator entry point is the host's together (see libc).
+With these, nothing in the executable calls the console's direct-memory, virtual-range or memory-query
+imports: the 8 of them (`sceKernelGetDirectMemorySize`, `AllocateDirectMemory`, `MapDirectMemory`,
+`ReleaseDirectMemory`, `ReserveVirtualRange`, `SetVirtualRangeName`, `VirtualQuery`,
+`QueryMemoryProtection`) are retired (bound to an entry that stops with the import's name; runtime.cpp
+retires an import only when every caller has an override) and their emulation is deleted, with the
+"physical" backing store and its mapping views in os_*.cpp. Still emulated: `sceKernelMprotect` (the render
+setup's two read-only guard buffers, 007ebc40 / 007eced0) and the flexible memory, `mmap` and `munmap`
+libc.prx asks for; and the mapping table the renderer's translator tracks.
 
 ## libc and the C++ runtime
 
@@ -116,9 +117,8 @@ project's own backend; dialogs and trophies: none, or PC equivalents).
 
 ## Order
 
-1. Memory arenas and the page allocator (`000b4780`, `000b4630`, `000b2bd0`, `000b2f40`, `01279200`,
-   `01279290`): decompiled, overridden to host reservations; the hook version in native_gfx.cpp and
-   the direct-memory emulation for those callers deleted.
+1. Memory (done): the arenas and page allocator (P0063), the user heap (P0066), the memory checks (P0072);
+   the direct-memory and memory-query emulation deleted.
 2. libc.prx removed: allocator family (done, P0066); the C++ ABI entries that need no runtime (guards,
    pure virtual, terminate) and the math internals (done); rand, qsort, strcasecmp, the case tables and
    the integer conversions (done, from libc.prx's code); the string formatters (done, `_Printf` ported);
