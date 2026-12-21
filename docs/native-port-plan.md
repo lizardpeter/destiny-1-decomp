@@ -33,6 +33,14 @@ replaces in the same change (no fallback), lowers the ratchet, and is built, lau
    address, `texture_binding`, `native_texture_view` from words, the T# decodes.
 2. **Samplers at load.** The engine's sampler data (effect constants, static samplers) becomes
    VkSamplers when it loads; `set_samplers` takes their handles. Deletes: S# decode and its caches.
+   Found: every sampler set comes from the effect VM (`tfx_vm_execute` 00829300, opcode 0x47 calling
+   set_samplers_ps / _vs / _gs / _es 007df420 / 007df4b0 / 007df5c0 / 007df540, their only callers),
+   with the pointer opcode 0x49 pushes: a tag's object + 8, the S# stored in a sampler tag. The tag
+   system's graphics callbacks (gfx_resource_bind / rebind, types 1-18) have no sampler case, so no
+   graphics code runs when a sampler tag loads. Today `nb::Samplers::engine` decodes the S# at the
+   setter and writes a mark into its word 3 (rule 3). Doing this at load needs the tag system's load of
+   that tag type (its package becoming resident) found and reconstructed first; the VkSampler then
+   lives in the tag's own object, and opcode 0x47 hands the setter its handle.
 3. **A command buffer per engine context.** `cmdlist_begin`/`cmdlist_end` begin and end a Vulkan
    command buffer on the engine's thread; submission follows the engine's own ordering.
 4. **Setters and draws record directly.** Shaders, vertex streams, index buffer, constants, textures,
