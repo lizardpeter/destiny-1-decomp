@@ -280,6 +280,15 @@ target_link_libraries(fios-native-core-test PRIVATE Threads::Threads)
 add_test(NAME fios-native-core COMMAND fios-native-core-test "${CMAKE_CURRENT_BINARY_DIR}/fios-native-core-test-dir")
 set_tests_properties(fios-native-core PROPERTIES TIMEOUT 30)
 
+# The PC file device's descriptor and path calls on a real folder (P0078).
+if(NOT WIN32)
+  add_executable(file-device-test tests/file_device_test.cpp src/file_device.cpp)
+  target_include_directories(file-device-test PRIVATE src)
+  target_link_libraries(file-device-test PRIVATE Threads::Threads)
+  add_test(NAME file-device COMMAND file-device-test "${CMAKE_CURRENT_BINARY_DIR}/file-device-test-dir")
+  set_tests_properties(file-device PROPERTIES TIMEOUT 30)
+endif()
+
 # Uses the real production adapter and callback assembly, with simulated retail
 # runtime/TLS/mapping hooks. Does not load game modules or require a GPU.
 if(NOT WIN32)

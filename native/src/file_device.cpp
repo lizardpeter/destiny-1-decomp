@@ -2,9 +2,11 @@
 #include "file_device.h"
 
 #include "host_sync.h"
+#include "pc_errno.h"
 #include "os.h"
 #include "runtime.h"
 
+#include <chrono>
 #include <memory>
 
 namespace d1 {
@@ -73,6 +75,81 @@ uint64_t write(uint32_t file, const void* data, uint64_t count, std::error_code&
     ec = r.error;
     return r.bytes;
 }
+uint64_t read(uint32_t file, void* dst, uint64_t count, std::error_code& ec) {
+    ec.clear();
+    auto f = service().file(file);
+    if (!f) { ec = pc_io::error(std::errc::bad_file_descriptor); return 0; }
+    const auto r = f->read(dst, count);
+    ec = r.error;
+    return r.bytes;
+}
+int64_t seek(uint32_t file, int64_t offset, int origin, std::error_code& ec) {
+    ec.clear();
+    auto f = service().file(file);
+    if (!f) { ec = pc_io::error(std::errc::bad_file_descriptor); return -1; }
+    if (origin < 0 || origin > 2) { ec = pc_io::error(std::errc::invalid_argument); return -1; }
+    const auto r = f->seek(offset, origin == 0 ? pc_io::File::Origin::begin
+                                   : origin == 1 ? pc_io::File::Origin::current
+                                                 : pc_io::File::Origin::end);
+    if (r.error) { ec = r.error; return -1; }
+    return int64_t(r.bytes);
+}
+std::error_code sync(uint32_t file) {
+    auto f = service().file(file);
+    return f ? f->sync() : pc_io::error(std::errc::bad_file_descriptor);
+}
+std::optional<Stat> stat(const char* name, std::error_code& ec) {
+    auto p = resolve(name, false, ec);
+    if (!p) return {};
+    auto info = service().paths().stat(p->root, p->relative, ec);
+    if (!info) { if (!ec) ec = pc_io::error(std::errc::no_such_file_or_directory); return {}; }
+    Stat s;
+    s.size = info->size;
+    s.directory = info->type == std::filesystem::file_type::directory;
+    const auto t = std::chrono::file_clock::to_sys(info->modified);
+    s.modified_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count();
+    return s;
+}
+std::error_code unlink(const char* name) {
+    std::error_code ec;
+    auto p = resolve(name, true, ec);
+    if (!p) return ec;
+    if (!service().paths().remove_file(p->relative, ec) && !ec) ec = pc_io::error(std::errc::no_such_file_or_directory);
+    return ec;
+}
+std::error_code truncate(const char* name) {
+    std::error_code ec;
+    auto p = resolve(name, true, ec);
+    if (!p) return ec;
+    const auto full = service().paths().resolve(p->root, p->relative, true, ec);
+    if (ec) return ec;
+    std::filesystem::resize_file(full, 0, ec);
+    return ec;
+}
+std::error_code rename(const char* from, const char* to) {
+    std::error_code ec;
+    auto a = resolve(from, true, ec);
+    if (!a) return ec;
+    auto b = resolve(to, true, ec);
+    if (!b) return ec;
+    const auto src = service().paths().resolve(a->root, a->relative, true, ec);
+    if (ec) return ec;
+    const auto dst = service().paths().resolve(b->root, b->relative, true, ec);
+    if (ec) return ec;
+    std::filesystem::rename(src, dst, ec);
+    return ec;
+}
+std::error_code mkdir(const char* name) {
+    std::error_code ec;
+    auto p = resolve(name, true, ec);
+    if (!p) return ec;
+    if (!service().paths().create_directory(p->relative, ec) && !ec) ec = pc_io::error(std::errc::file_exists);
+    return ec;
+}
+std::error_code rmdir(const char* name) { return remove(name, true); }
+
+int32_t game_errno(const std::error_code& ec) { return pc_io::freebsd_errno(ec); }
+
 uint32_t read_at(uint32_t file, uint64_t offset, void* dst, uint64_t count, pc_io::Queue::Callback done,
                  std::error_code& ec) {
     return service().read_at(file, offset, dst, count, std::move(done), ec);

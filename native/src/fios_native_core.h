@@ -1,4 +1,5 @@
 #pragma once
+#include "pc_errno.h"
 #include <memory>
 #include "fios_binary_contract.h"
 #include "pc_file_service.h"
@@ -16,32 +17,7 @@ using pc_io::error;
 // failures rather than being mistaken for successful operations.
 inline uint32_t status(const std::error_code& ec) {
     if (!ec) return 0;
-    using E = std::errc;
-    uint32_t n = 5;
-    if (ec == E::operation_not_permitted) n = 1;
-    else if (ec == E::no_such_file_or_directory) n = 2;
-    else if (ec == E::bad_file_descriptor) n = 9;
-    else if (ec == E::permission_denied) n = 13;
-    else if (ec == E::bad_address) n = 14;
-    else if (ec == E::device_or_resource_busy) n = 16;
-    else if (ec == E::file_exists) n = 17;
-    else if (ec == E::no_such_device) n = 19;
-    else if (ec == E::not_a_directory) n = 20;
-    else if (ec == E::is_a_directory) n = 21;
-    else if (ec == E::invalid_argument) n = 22;
-    else if (ec == E::too_many_files_open) n = 24;
-    else if (ec == E::file_too_large) n = 27;
-    else if (ec == E::no_space_on_device) n = 28;
-    else if (ec == E::read_only_file_system) n = 30;
-    else if (ec == E::result_out_of_range) n = 34;
-    else if (ec == E::operation_not_supported) n = 45;
-    else if (ec == E::timed_out) n = 60;
-    else if (ec == E::filename_too_long) n = 63;
-    else if (ec == E::directory_not_empty) n = 66;
-    else if (ec == E::not_enough_memory) n = 12;
-    else if (ec == E::resource_unavailable_try_again) n = 35;
-    else if (ec == E::operation_canceled) n = 85;
-    return fios_contract::from_encoded_kernel_status(0x80020000u | n);
+    return fios_contract::from_encoded_kernel_status(0x80020000u | uint32_t(pc_io::freebsd_errno(ec)));
 }
 inline int64_t sync_count(Result r) {
     if (!r.error) return int64_t(r.bytes);

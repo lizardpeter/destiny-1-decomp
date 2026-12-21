@@ -40,6 +40,28 @@ uint64_t operation_bytes(uint32_t operation);
 bool retire(uint32_t operation);
 // Outstanding work finished, callbacks included.
 void drain();
+// At the file's cursor: what was read (0 at the end), and the cursor moved (origin 0 set, 1 current, 2 end).
+uint64_t read(uint32_t file, void* dst, uint64_t count, std::error_code& ec);
+int64_t seek(uint32_t file, int64_t offset, int origin, std::error_code& ec);
+std::error_code sync(uint32_t file);
+
+// Paths. A stat: the size, the modification time in nanoseconds since 1970, and whether it is a directory.
+struct Stat {
+    uint64_t size = 0;
+    int64_t modified_ns = 0;
+    bool directory = false;
+};
+std::optional<Stat> stat(const char* name, std::error_code& ec);
+std::error_code unlink(const char* name);              // a file
+std::error_code truncate(const char* name);            // an existing file to 0 bytes
+std::error_code rename(const char* from, const char* to);
+std::error_code mkdir(const char* name);               // one directory; one that exists: file_exists
+std::error_code rmdir(const char* name);               // an empty directory
+
+// The game's C library numbers errno as FreeBSD does: a host condition's number there (EIO for one it has no
+// number for).
+int32_t game_errno(const std::error_code& ec);
+
 // A directory made if missing; with empty, everything in it removed first.
 std::error_code make_directory(const char* name, bool empty);
 // The free space under the data folder, in KiB.
