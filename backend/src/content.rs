@@ -76,9 +76,40 @@ pub fn load_packages(list: &str, dir: &std::path::Path) -> Vec<Package> {
         .collect()
 }
 
+/// Where the patchable packages come from: a list of file names (or the folder's own listing) in a folder.
+#[derive(Clone, Default)]
+pub struct PackageSource {
+    pub list: Option<std::path::PathBuf>,
+    pub dir: Option<std::path::PathBuf>,
+}
+
+fn read_packages(src: &PackageSource) -> Vec<Package> {
+    let Some(dir) = &src.dir else { return Vec::new() };
+    let list = match &src.list {
+        Some(list) => std::fs::read_to_string(list).expect("read packages list"),
+        None => std::fs::read_dir(dir)
+            .expect("read packages dir")
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .collect::<Vec<String>>()
+            .join("\n"),
+    };
+    load_packages(&list, dir)
+}
+
+/// The packages, read once (on a blocking thread); callers before the read is done wait for it.
+pub async fn packages(st: &crate::Config) -> &Vec<Package> {
+    st.packages
+        .get_or_init(|| async {
+            let src = st.package_source.clone();
+            tokio::task::spawn_blocking(move || read_packages(&src)).await.expect("read packages")
+        })
+        .await
+}
+
 pub async fn manifest(State(st): State<Shared>) -> Vec<u8> {
     let mut m = pb::Msg::new();
-    for (i, p) in st.packages.iter().enumerate().take(1500) {
+    let packages = packages(&st).await;
+    for (i, p) in packages.iter().enumerate().take(1500) {
         let entry = pb::Msg::new()
             .uint(1, (i + 1) as u64)
             .str(2, &p.file)
@@ -86,9 +117,9 @@ pub async fn manifest(State(st): State<Shared>) -> Vec<u8> {
             .uint(4, p.key);
         m = m.msg(3, entry);
     }
-    if st.packages.len() > 1500 {
-        tracing::warn!("content: {} package files, the client takes 1500", st.packages.len());
+    if packages.len() > 1500 {
+        tracing::warn!("content: {} package files, the client takes 1500", packages.len());
     }
-    info!("content: manifest requested ({} package files)", st.packages.len());
+    info!("content: manifest requested ({} package files)", packages.len());
     m.str(5, MANIFEST_GUID).into_bytes()
 }

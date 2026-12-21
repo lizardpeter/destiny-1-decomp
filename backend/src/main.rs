@@ -143,7 +143,11 @@ pub struct Config {
     pub content_version: String,
     /// Content manifest URL handed out in the client config (must be a routed hostname).
     pub manifest_url: String,
-    pub packages: Vec<content::Package>,
+    /// The patchable packages, read once in the background after the listeners are up: reading 1,392 package
+    /// headers from a cold disk takes minutes, and the client gives up on a server that is not listening
+    /// after 30 s. Only the content manifest needs them; it waits for the read.
+    pub packages: tokio::sync::OnceCell<Vec<content::Package>>,
+    pub package_source: content::PackageSource,
 }
 pub type Shared = Arc<Config>;
 
@@ -186,19 +190,9 @@ async fn main() {
         bap_port: args.bap_port,
         content_version: "56578-1-3407992".into(),
         manifest_url: "http://cdn.signon.deadorbit.net/content/manifest".into(),
-        packages: match (&args.packages, &args.packages_dir) {
-            (_, None) => Vec::new(),
-            (Some(list), Some(dir)) => content::load_packages(&std::fs::read_to_string(list).expect("read packages list"), dir),
-            (None, Some(dir)) => {
-                let names: Vec<String> = std::fs::read_dir(dir)
-                    .expect("read packages dir")
-                    .filter_map(|e| e.ok()?.file_name().into_string().ok())
-                    .collect();
-                content::load_packages(&names.join("\n"), dir)
-            }
-        },
+        packages: tokio::sync::OnceCell::new(),
+        package_source: content::PackageSource { list: args.packages.clone(), dir: args.packages_dir.clone() },
     });
-    info!("{} patchable packages in the content manifest", st.packages.len());
     let bap = tokio::net::TcpListener::bind(format!("{}:{}", args.bind, args.bap_port)).await.expect("bind bap");
     info!("d1-backend BAP (stub) on {}:{} tcp+udp", args.bind, args.bap_port);
     tokio::spawn(bap::serve(bap));
@@ -216,11 +210,16 @@ async fn main() {
         .route("/content/manifest", any(content::manifest))
         .route("/npwebapi/:group/*path", any(npwebapi::request))
         .fallback(any(unhandled))
-        .with_state(st);
+        .with_state(st.clone());
 
     let addr: SocketAddr = format!("{}:{}", args.bind, args.http_port).parse().expect("bind address");
-    info!("d1-backend HTTP on {addr}");
     let listener = tokio::net::TcpListener::bind(addr).await.expect("bind");
+    info!("d1-backend HTTP on {addr}");
+    let loading = st.clone();
+    tokio::spawn(async move {
+        let n = content::packages(&loading).await.len();
+        info!("{n} patchable packages in the content manifest");
+    });
     axum::serve(listener, app).await.expect("serve");
 }
 
