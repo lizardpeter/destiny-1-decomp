@@ -40,9 +40,16 @@ void native_ctx_raster(uint64_t device, uint32_t preset);
 void native_ctx_draws_on(uint64_t device, uint8_t on);
 // The engine context the device records on now (device->context; 0: none): set where the device sets it.
 void native_ctx_context(uint64_t device, const void* context);
-// A texture the engine made itself (its object a description alone): a native texture from now on, its
-// object marked with the id (ng::engine_texture_made). handle: a name the engine has none for, unique per object.
-void native_engine_texture_made(void* object, uint32_t handle);
+// A texture the engine makes itself, described at the call (no T# exists for it): format is the engine's
+// data format (surface format | channel type << 8 | channel selects << 12), the size and the mips; its
+// contents come from the engine's writes (native_engine_texture_write). False when the native renderer
+// cannot make it (the engine treats that as its constructor failing).
+// True when the engine texture object carries its native texture (the mark native_engine_texture_create
+// and the native texture entry leave in it): the native answer to "is this a texture", asked by the
+// texture setters instead of the T# type field the PS4 checked (00f84710).
+bool native_engine_texture_described(const void* object);
+bool native_engine_texture_create(void* object, uint32_t handle, uint32_t format, uint32_t width, uint32_t height,
+                                  uint32_t mips);
 // The engine wrote rows of a texture made so (rows of row_bytes, stride apart, from level 0's top-left
 // texel): the native image takes them as they are.
 void native_engine_texture_write(const void* object, const uint8_t* src, uint32_t stride, uint32_t row_bytes, uint32_t rows);

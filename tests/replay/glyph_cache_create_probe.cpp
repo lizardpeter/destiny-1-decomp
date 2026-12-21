@@ -8,6 +8,10 @@
 
 #include "engine/gfx/glyph_cache.h"
 
+namespace d1::engine::gfx {
+D1_GAME_ABI bool glyph_cache_create_enhanced(int32_t width, int32_t height, uint32_t entries, GlyphCache* cache);
+}
+
 namespace {
 uint64_t g_log[512];
 uint32_t g_log_n;
@@ -70,6 +74,14 @@ R void r8bdfb0(const uint8_t* c) {
 }
 #undef R
 }  // namespace
+// The enhanced function's native call (P0078), logged 9: the object, format, size and mips; refused sometimes.
+namespace d1 {
+bool native_engine_texture_create(void* o, uint32_t handle, uint32_t f, uint32_t w, uint32_t h, uint32_t m) {
+    const bool ok = mix(900 + g_calls++) % 6 != 0;
+    log({9, rel(o), handle >> 20, f, w, h, m, ok});
+    return ok;
+}
+}  // namespace d1
 
 extern "C" {
 uint64_t probe_hook(int i) {
@@ -90,5 +102,8 @@ uint32_t probe_log(uint64_t* out) {
 }
 bool recon_create(int32_t w, int32_t h, uint32_t n) {
     return d1::engine::gfx::glyph_cache_create(w, h, n, reinterpret_cast<d1::engine::gfx::GlyphCache*>(g_mem));
+}
+bool recon_create_enhanced(int32_t w, int32_t h, uint32_t n) {
+    return d1::engine::gfx::glyph_cache_create_enhanced(w, h, n, reinterpret_cast<d1::engine::gfx::GlyphCache*>(g_mem));
 }
 }

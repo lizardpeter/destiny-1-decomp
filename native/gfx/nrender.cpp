@@ -718,9 +718,10 @@ struct Renderer {
     std::atomic<uint64_t> ntex_gen{1};  // bumped whenever a texture's view changes
     std::atomic<uint64_t> ntex_events{0}, ntex_uploads{0}, ntex_drops{0}, ntex_created{0}, ntex_retired{0},
         ntex_rejected{0}, ntex_bytes{0}, ntex_ns{0}, ntex_snapshot_ns{0}, ntex_slots{0}, tdesc_slots{0};
-    enum class TexEvent { bind, repoint, mips, made };  // (made: a texture the engine made, described by its object alone)
+    enum class TexEvent { bind, repoint, mips };
     void engine_texture_event(void* obj, uint32_t handle, TexEvent ev, uint64_t low, uint64_t high);
-    NativeTexture* engine_texture_entry(void* obj, uint32_t handle, bool make, uint32_t& id, bool described = false);  // (ntex_mu exclusively)
+    NativeTexture* engine_texture_entry(void* obj, uint32_t handle, bool make, uint32_t& id, const fmt::TSharp* given = nullptr);
+    bool engine_texture_create(void* obj, uint32_t handle, uint32_t format, uint32_t width, uint32_t height, uint32_t mips);
     void engine_texture_built(void* obj, uint32_t handle, const uint8_t* blocks, uint32_t first_level, uint32_t levels);
     void engine_texture_write(const void* obj, const uint8_t* src, uint32_t stride, uint32_t row_bytes, uint32_t rows);
     void engine_textures_released(uint32_t pool);
@@ -6215,9 +6216,7 @@ void engine_texture_bind(void* obj, uint32_t handle, uint64_t address, bool repo
 void engine_texture_write(const void* obj, const uint8_t* src, uint32_t stride, uint32_t row_bytes, uint32_t rows) {
     if (g) g->engine_texture_write(obj, src, stride, row_bytes, rows);
 }
-void engine_texture_made(void* obj, uint32_t handle) {
-    if (g) g->engine_texture_event(obj, handle, Renderer::TexEvent::made, 0, 0);
-}
+bool engine_texture_create(void* o, uint32_t h, uint32_t f, uint32_t w, uint32_t ht, uint32_t m) { return g && g->engine_texture_create(o, h, f, w, ht, m); }
 void engine_texture_mips(void* obj, uint32_t handle, uint64_t low, uint64_t high) {
     if (g) g->engine_texture_event(obj, handle, Renderer::TexEvent::mips, low, high);
 }

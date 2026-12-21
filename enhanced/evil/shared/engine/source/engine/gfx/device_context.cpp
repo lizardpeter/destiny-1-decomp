@@ -13,6 +13,7 @@
 
 #include <cstring>
 #include <initializer_list>
+#include <utility>
 
 #include "device_lists.h"
 #include "native_fixed_state.h"
@@ -361,7 +362,11 @@ D1_ENHANCED(007e05c0, compute_copy_enhanced);
 // renderer reads) and makes none of its console context calls (the Gnm calls d1-native stubbed out).
 namespace {
 const void* dummy_pointer() { return image_global<const void*>(0x01a1f4b8); }
-bool texture_valid(const void* t) { return game_function<D1_GAME_ABI bool(const void*)>(0x00f84710)(t); }
+// An engine texture is valid when it carries its native texture; only one still described by a T#
+// (packaged assets' converted T#s, render-target T#s) is asked the PS4 question, the T# type field.
+bool texture_valid(const void* t) {
+    return native_engine_texture_described(t) || game_function<D1_GAME_ABI bool(const void*)>(0x00f84710)(t);
+}
 void unbind_cbs(GfxDevice* device, uint32_t stage, uint32_t slot) { native_bind_constants(uint64_t(device), stage, slot, nullptr, 0); }
 void* alloc(GfxDevice* device, uint32_t bytes, int32_t align) {  // (the native constant allocation)
     return native_alloc_constants_raw(uint64_t(device), bytes, uint32_t(align));
@@ -1070,10 +1075,23 @@ D1_ENHANCED(007db900, device_save_state_enhanced);
 // P0055: the device's default textures (white 026df294, black 026df2b4) made as the faithful function makes
 // them, then made native from what it wrote: their objects carry native ids from here on, as assets' do,
 // and so does every copy the engine makes of them (materials copy the black one by value).
+// As the faithful function, but the white and black 256 x 256 textures are described to the native renderer and
+// their texels written to the native images (P0078): no T# is built (00f83530, 00f839a0), no texture memory is
+// allocated, filled or bound (000b4a60, memset, 00f841b0). The default sampler is still the faithful S#.
 D1_GAME_ABI void device_default_resources_enhanced(GfxDevice* device) {
-    device_default_resources(device);
-    native_engine_texture_made(&image_global<uint8_t>(0x026df294), 0xD1DE0001u);
-    native_engine_texture_made(&image_global<uint8_t>(0x026df2b4), 0xD1DE0002u);
+    image_global<uint8_t>(0x026df292) = 0;  // (00f848f0: sceGnmIsUserPaEnabled, a console debugging feature; none on the PC)
+    uint32_t handle = 0xD1DE0001u;
+    for (const auto& [texture, fill] : {std::pair{0x026df294u, 0xFF}, std::pair{0x026df2b4u, 0x00}}) {
+        void* t = &image_global<uint8_t>(texture);
+        std::memset(t, 0, 0x20);
+        uint8_t row[0x100 * 4];
+        std::memset(row, fill, sizeof row);
+        if (native_engine_texture_create(t, handle++, 0xFAC00A, 0x100, 0x100, 1))
+            native_engine_texture_write(t, row, 0, sizeof row, 0x100);  // (every row the same)
+    }
+    default_sampler_init();
+    std::memset(reinterpret_cast<uint8_t*>(device) + 0x27C4, 0, 0x27EC - 0x27C4);
+    std::memset(reinterpret_cast<uint8_t*>(device) + 0x27F0, 0, 0x2840 - 0x27F0);
 }
 D1_ENHANCED(007dc7b0, device_default_resources_enhanced);
 

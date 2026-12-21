@@ -12,8 +12,8 @@
 namespace d1::ng {
 // A texture the engine made itself (its object a description alone, its bytes written where it names): made
 // native now, from the bytes there, and the object marked with its id as an asset's is (engine_textures.inc).
-void engine_texture_made(void* obj, uint32_t handle);
 void engine_texture_write(const void* obj, const uint8_t* src, uint32_t stride, uint32_t row_bytes, uint32_t rows);
+bool engine_texture_create(void* obj, uint32_t handle, uint32_t format, uint32_t width, uint32_t height, uint32_t mips);
 }  // namespace d1::ng
 
 namespace d1::nb {
@@ -117,7 +117,11 @@ void native_ctx_viewport(uint64_t device, const uint32_t* xywh, float zmin, floa
 void native_ctx_raster(uint64_t device, uint32_t preset) { context(device).raster = preset; }
 void native_ctx_draws_on(uint64_t device, uint8_t on) { context(device).draws_on = on; }
 void native_ctx_context(uint64_t device, const void* c) { context(device).engine_context = uint64_t(c); }
-void native_engine_texture_made(void* object, uint32_t handle) { ng::engine_texture_made(object, handle); }
+bool native_engine_texture_described(const void* object) { return nb::engine_texture_id(object) != 0; }
+bool native_engine_texture_create(void* object, uint32_t handle, uint32_t format, uint32_t width, uint32_t height,
+                                  uint32_t mips) {
+    return ng::engine_texture_create(object, handle, format, width, height, mips);
+}
 void native_engine_texture_write(const void* object, const uint8_t* src, uint32_t stride, uint32_t row_bytes, uint32_t rows) {
     ng::engine_texture_write(object, src, stride, row_bytes, rows);
 }

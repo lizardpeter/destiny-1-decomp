@@ -61,6 +61,21 @@ R void rf82c20(uint32_t* s, uint32_t a, uint32_t b) { log({16, rel(s), a, b}); s
 #undef R
 }  // namespace
 
+namespace d1 {  // the enhanced function's native calls (P0078): 30 a texture described, 31 its rows written
+bool native_engine_texture_create(void* o, uint32_t h, uint32_t f, uint32_t w, uint32_t ht, uint32_t m) {
+    log({30, rel(o), h, f, w, ht, m});
+    return true;
+}
+void native_engine_texture_write(const void* o, const uint8_t* src, uint32_t stride, uint32_t row_bytes, uint32_t rows) {
+    bool same = true;
+    for (uint32_t k = 0; k < row_bytes; ++k) same = same && src[k] == src[0];
+    log({31, rel(o), stride, row_bytes, rows, same ? src[0] : 0x1FFu});
+}
+namespace engine::gfx {
+D1_GAME_ABI void device_default_resources_enhanced(GfxDevice*);
+}
+}  // namespace d1
+
 extern "C" {
 uint64_t probe_hook(int i) {
     const void* f[] = {(const void*)&rf848f0, (const void*)&rf83530, (const void*)&rb4a60, (const void*)&r12aa980,
@@ -81,4 +96,7 @@ uint32_t probe_log(uint64_t* out) {
     return g_log_n;
 }
 void recon_defaults() { d1::engine::gfx::device_default_resources(reinterpret_cast<d1::engine::gfx::GfxDevice*>(g_device)); }
+void recon_defaults_enhanced() {
+    d1::engine::gfx::device_default_resources_enhanced(reinterpret_cast<d1::engine::gfx::GfxDevice*>(g_device));
+}
 }

@@ -27,7 +27,9 @@ def hook(mem, va, target):
 
 def main(eboot):
     with replay.tempdir() as tmp:
-        lib = replay.build("device_defaults_probe.cpp", tmp, ["evil/shared/engine/source/engine/gfx/device_context.cpp"])
+        lib = replay.build("device_defaults_probe.cpp", tmp, ["evil/shared/engine/source/engine/gfx/device_context.cpp",
+                                                               "../enhanced/evil/shared/engine/source/engine/gfx/device_context.cpp"],
+                           trap_native=True)
         for f in ("probe_hook", "probe_mem", "probe_mem_size", "probe_device"):
             getattr(lib, f).restype = C.c_uint64
         lib.probe_hook.argtypes = [C.c_int]
@@ -57,6 +59,33 @@ def main(eboot):
                                           "memory", [hex(i) for i in range(len(ma)) if ma[i] != mb[i]][:8],
                                           "globals", [hex(GLOBALS[0] + i) for i in range(len(ga)) if ga[i] != gb[i]][:8]))
             print(f"device_default_resources: {CASES} cases identical", flush=True)
+            # P0078: the enhanced one describes the two textures and writes their texels natively (no T#, texture
+            # memory, fill or base calls: 1, 2, 4, 5, 6, 7), user PA off, the sampler and the device as the faithful
+            for case in range(CASES):
+                seed = rng.getrandbits(64)
+                globals_ = bytes(rng.getrandbits(8) for _ in range(GLOBALS[1]))
+                mem[GLOBALS[0]:GLOBALS[0] + GLOBALS[1]] = globals_
+                lib.probe_case(seed, mem.addr)
+                orig(lib.probe_device())
+                faithful = list(log[:lib.probe_log(log)])
+                device = bytes(probe)
+                mem[GLOBALS[0]:GLOBALS[0] + GLOBALS[1]] = globals_
+                lib.probe_case(seed, mem.addr)
+                lib.recon_defaults_enhanced()
+                got = list(log[:lib.probe_log(log)])
+                t1, t2 = 0x026df294, 0x026df2b4  # (as the probe logs image addresses)
+                want = [30, t1, 0xD1DE0001, 0xFAC00A, 256, 256, 1, 31, t1, 0, 1024, 256, 0xFF,
+                        30, t2, 0xD1DE0002, 0xFAC00A, 256, 256, 1, 31, t2, 0, 1024, 256, 0x00]
+                sampler = faithful[next(k for k in range(len(faithful) - 1) if faithful[k:k + 2] == [8, 0x026df2d4]):]
+                if got != want + sampler:
+                    raise AssertionError(("enhanced calls", case, [hex(x) for x in got][:40], [hex(x) for x in want + sampler][:40]))
+                g = bytes(mem[GLOBALS[0]:GLOBALS[0] + GLOBALS[1]])
+                if g[0x12] != 0 or g[0x14:0x54] != bytes(0x40):  # (user PA off; both texture objects zeroed)
+                    raise AssertionError(("enhanced globals", case))
+                # (the device: as the faithful; probe memory beyond it held the texture memory the PC has none of)
+                if bytes(probe)[:0x2840] != device[:0x2840]:
+                    raise AssertionError(("enhanced device", case))
+            print(f"device_default_resources (enhanced): {CASES} cases: native textures, the faithful sampler", flush=True)
 
 
 if __name__ == "__main__":

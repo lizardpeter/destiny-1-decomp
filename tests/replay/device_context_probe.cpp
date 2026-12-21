@@ -298,7 +298,19 @@ void native_vertex_stream(uint64_t device, uint32_t stream, uint32_t handle, con
 void native_index_buffer(uint64_t device, uint32_t handle, const void* buffer) {
     log({301, rel(reinterpret_cast<const void*>(device)), handle, rel(buffer)});
 }
+// The enhanced texture setters (P0078): an object is described natively (logged 302) in mode 1 for a third
+// of the probe's textures, never in mode 0; the texture bound is handed to the native context (303).
+int g_described_mode;
+bool native_engine_texture_described(const void* object) {
+    const bool yes = g_described_mode == 1 && mix(410, uint64_t(object)) % 3 == 0;
+    log({302, rel(object), uint64_t(yes)});
+    return yes;
+}
+void native_ctx_texture(uint64_t device, uint32_t stage, uint32_t slot, const void* texture) {
+    log({303, rel(reinterpret_cast<const void*>(device)), stage, slot, rel(texture)});
+}
 namespace engine::gfx {
+D1_GAME_ABI void set_texture_enhanced(GfxDevice*, int32_t, uint32_t, const void*);
 D1_GAME_ABI void set_vertex_stream_enhanced(GfxDevice*, uint32_t, uint16_t, uint32_t, int32_t);
 D1_GAME_ABI void set_index_buffer_enhanced(GfxDevice*, uint32_t);
 }  // namespace engine::gfx
@@ -601,6 +613,11 @@ uint64_t probe_case_texture(uint64_t seed, uint32_t stage, uint32_t slot) {
         std::memcpy(g_device + 0x1E78 + (gnm[stage] * 16 + slot) * 8, &t, 8);
     return t;
 }
+void recon_texture_enhanced(void* device, int32_t stage, uint32_t slot, void* t, int mode) {
+    d1::g_described_mode = mode;
+    d1::engine::gfx::set_texture_enhanced(static_cast<d1::engine::gfx::GfxDevice*>(device), stage, slot, t);
+}
+uint64_t probe_described(uint64_t object) { return mix(410, object) % 3 == 0; }
 void recon_texture(void* device, int32_t stage, uint32_t slot, void* t) {
     d1::engine::gfx::set_texture(static_cast<d1::engine::gfx::GfxDevice*>(device), stage, slot, t);
 }

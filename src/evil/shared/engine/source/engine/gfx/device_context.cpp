@@ -62,6 +62,20 @@ D1_FAITHFUL(007db900, device_save_state);
 // gfx_device_init. A 256x256 8_8_8_8 texture filled with 0xFF (white, at 026df294) and one filled with 0
 // (black, at 026df2b4: what unbinding a slot binds), each in GPU memory of its own; the default sampler (at
 // 026df2d4); and the device's words +0x27c4..+0x27ec and +0x27f0..+0x2840 zeroed (target_flags and what follows).
+// device_default_resources's sampler block (inline in the original): the default S# at 026df2d4.
+void default_sampler_init() {
+    void* s = &image_global<uint8_t>(0x026df2d4);
+    game_function<D1_GAME_ABI void(void*)>(0x00f82bd0)(s);
+    game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f82c00)(s, 2);
+    game_function<D1_GAME_ABI void(void*, uint32_t, uint32_t)>(0x00f82d00)(s, 1, 1);
+    game_function<D1_GAME_ABI void(void*, uint32_t, uint32_t, uint32_t)>(0x00f82cb0)(s, 6, 6, 6);
+    game_function<D1_GAME_ABI void(void*, uint32_t, uint32_t)>(0x00f82da0)(s, 0, 0);
+    game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f82d20)(s, 4);
+    game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f81ee0)(s, 0);
+    game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f82d40)(s, 0);
+    game_function<D1_GAME_ABI void(void*, uint32_t, uint32_t)>(0x00f82c20)(s, 0, 0x7FFFFFFF);
+}
+
 D1_GAME_ABI void device_default_resources(GfxDevice* device) {
     image_global<uint8_t>(0x026df292) = game_function<D1_GAME_ABI uint8_t()>(0x00f848f0)();
     for (const auto [texture, fill] : {std::pair{0x026df294u, 0xFF}, std::pair{0x026df2b4u, 0x00}}) {
@@ -73,16 +87,7 @@ D1_GAME_ABI void device_default_resources(GfxDevice* device) {
         game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f841b0)(t, uint32_t(uint64_t(memory) >> 8));
         game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f839a0)(t, 0x10);
     }
-    void* s = &image_global<uint8_t>(0x026df2d4);
-    game_function<D1_GAME_ABI void(void*)>(0x00f82bd0)(s);
-    game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f82c00)(s, 2);
-    game_function<D1_GAME_ABI void(void*, uint32_t, uint32_t)>(0x00f82d00)(s, 1, 1);
-    game_function<D1_GAME_ABI void(void*, uint32_t, uint32_t, uint32_t)>(0x00f82cb0)(s, 6, 6, 6);
-    game_function<D1_GAME_ABI void(void*, uint32_t, uint32_t)>(0x00f82da0)(s, 0, 0);
-    game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f82d20)(s, 4);
-    game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f81ee0)(s, 0);
-    game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f82d40)(s, 0);
-    game_function<D1_GAME_ABI void(void*, uint32_t, uint32_t)>(0x00f82c20)(s, 0, 0x7FFFFFFF);
+    default_sampler_init();
     std::memset(reinterpret_cast<uint8_t*>(device) + 0x27C4, 0, 0x27EC - 0x27C4);  // (+0x27ec..+0x27f0 kept)
     std::memset(reinterpret_cast<uint8_t*>(device) + 0x27F0, 0, 0x2840 - 0x27F0);
 }
