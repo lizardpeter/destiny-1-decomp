@@ -151,7 +151,7 @@ initialization entries and the temporary-data HLE are deleted.
 
 The engine's descriptor file API (`0008c900`..`0008d140`: open, read, write, gets, puts, seek, tell,
 sync, stat-based size / time / exists, unlink, truncate, rename, mkdir, rmdir, copy), used by its storage
-layer (`0008a`..`0008b`), is on the PC file device too (P0078): descriptors are the device's file ids (they
+layer (`0008a`..`0008b`), is on the PC file device too (P0079): descriptors are the device's file ids (they
 stay inside this API), opens are host options, stats the device's instead of FreeBSD's layout, and errno gets
 the number the game's C library uses for the host condition (the console stored a kernel status there,
 B0226). Retired with it: sceKernelWrite, Lseek, Truncate, Rmdir (the executable's; libc.prx imports its own).
@@ -183,7 +183,7 @@ project's own backend; dialogs and trophies: none, or PC equivalents).
    the integer conversions (done, from libc.prx's code); the string formatters (done, `_Printf` ported);
    strtod (done, `_Stodx` ported); then stdio streams, sscanf, the wide formatters, struct tm, setjmp, atexit, and the C++ exception ABI and RTTI.
 3. Threads, locks, events and clocks at the engine's wrappers; TLS emulation deleted.
-4. Files: the engine's platform file layer (done, P0077) and descriptor file API (done, P0078) on the PC
+4. Files: the engine's platform file layer (done, P0077) and descriptor file API (done, P0079) on the PC
    file device; then its directory walker and `000870a0` block, PlayGo, and the middleware's FIOS and
    kernel calls with their libraries.
 5. Services, one at a time.

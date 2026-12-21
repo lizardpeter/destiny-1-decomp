@@ -469,12 +469,12 @@ static constexpr RetiredImport kRetired[] = {
     {"libSceAppContent", "sceAppContentTemporaryDataMount2", "P0077", {0x8a1a0}},
     {"libSceAppContent", "sceAppContentTemporaryDataUnmount", "P0077", {0x8a1a0}},
     {"libSceAppContent", "sceAppContentTemporaryDataGetAvailableSpaceKb", "P0077", {0x8a1a0}},
-    // the engine's descriptor file API (P0078): fs_write, fs_puts, fs_copy; fs_gets, fs_at_end, fs_seek,
+    // the engine's descriptor file API (P0079): fs_write, fs_puts, fs_copy; fs_gets, fs_at_end, fs_seek,
     // fs_tell; fs_truncate; fs_rmdir (libc.prx's own imports of them stay)
-    {"libkernel", "sceKernelWrite", "P0078", {0x8cab0, 0x8cc40, 0x8d140}},
-    {"libkernel", "sceKernelLseek", "P0078", {0x8caf0, 0x8cdf0, 0x8ce80, 0x8cea0}},
-    {"libkernel", "sceKernelTruncate", "P0078", {0x8ccf0}},
-    {"libkernel", "sceKernelRmdir", "P0078", {0x8cf90}},
+    {"libkernel", "sceKernelWrite", "P0079", {0x8cab0, 0x8cc40, 0x8d140}},
+    {"libkernel", "sceKernelLseek", "P0079", {0x8caf0, 0x8cdf0, 0x8ce80, 0x8cea0}},
+    {"libkernel", "sceKernelTruncate", "P0079", {0x8ccf0}},
+    {"libkernel", "sceKernelRmdir", "P0079", {0x8cf90}},
 };
 static bool overridden(uint64_t va) {
     for (auto* f = reconstructed_functions(); f; f = f->next)

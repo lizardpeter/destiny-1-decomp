@@ -280,7 +280,7 @@ target_link_libraries(fios-native-core-test PRIVATE Threads::Threads)
 add_test(NAME fios-native-core COMMAND fios-native-core-test "${CMAKE_CURRENT_BINARY_DIR}/fios-native-core-test-dir")
 set_tests_properties(fios-native-core PROPERTIES TIMEOUT 30)
 
-# The PC file device's descriptor and path calls on a real folder (P0078).
+# The PC file device's descriptor and path calls on a real folder (P0079).
 if(NOT WIN32)
   add_executable(file-device-test tests/file_device_test.cpp src/file_device.cpp)
   target_include_directories(file-device-test PRIVATE src)

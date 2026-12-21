@@ -5,7 +5,7 @@ The kernel's file-call stubs, errno (libc's __error stub) and the engine helpers
 translation, logging, strlen) are patched to the probe's stand-ins, which act on a file system modelled in the
 probe, failing at random from the case's seed. The original and the reconstruction must make the same calls
 with the same arguments and leave the same files, descriptors, buffers, errno and result. The enhanced
-overrides (P0078) are checked against the original by meaning: the same file system, buffers and results, the
+overrides (P0079) are checked against the original by meaning: the same file system, buffers and results, the
 same file operations on the PC file device, errno the FreeBSD number of the kernel status the console stored.
 """
 import ctypes as C

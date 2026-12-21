@@ -2,7 +2,7 @@
 // its storage layer (0008a..0008b: save data, config, caches) and a few others (000ac8xx). A path goes
 // through the engine's path translation (000886e0) first, except for fs_open_native. On the console these
 // are the kernel's file calls (descriptors, FreeBSD stat, Sony status codes, which the engine also stores
-// in errno, B0226); on the PC (P0078) the PC file device's (native/src/file_device.h).
+// in errno, B0226); on the PC (P0079) the PC file device's (native/src/file_device.h).
 // Names and the file path are made up (records/names.tsv).
 #pragma once
 #include <cstdint>

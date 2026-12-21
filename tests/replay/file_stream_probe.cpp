@@ -1,5 +1,5 @@
 // The probe for verify_file_stream.py: engine/io/file_stream.cpp (the engine's descriptor file API,
-// 0008c900..0008d140) and its enhanced overrides (P0078), against the original.
+// 0008c900..0008d140) and its enhanced overrides (P0079), against the original.
 //
 // A small file system modelled in the probe (files with their bytes and times, directories, descriptors with
 // their cursor and mode). The console's kernel calls (through their stubs) and the PC file device's calls

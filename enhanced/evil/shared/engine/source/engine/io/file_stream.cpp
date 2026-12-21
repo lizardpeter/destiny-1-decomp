@@ -1,4 +1,4 @@
-// P0078: the engine's descriptor file API on the PC's own. Its calls are the PC file device's
+// P0079: the engine's descriptor file API on the PC's own. Its calls are the PC file device's
 // (native/src/file_device.h): a descriptor is the device's file id (the descriptors stay inside this API: its
 // callers only pass them back), an open mode the host's options, a stat the device's (size, modification
 // time). errno gets the number the game's C library uses for the host condition (FreeBSD's), where the

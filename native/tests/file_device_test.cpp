@@ -1,5 +1,5 @@
 // The PC file device's descriptor and path calls (file_device.h) on a real folder: what the engine's
-// descriptor file API (P0078) relies on.
+// descriptor file API (P0079) relies on.
 #include "file_device.h"
 #include "runtime.h"
 
