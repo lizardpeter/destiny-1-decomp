@@ -825,7 +825,7 @@ struct Renderer {
     std::unordered_map<uint64_t, uint32_t> pass_lists;  // engine pass -> lists that drew in it (this interval)
     uint64_t pass_draws = 0;
     std::atomic<uint64_t> lr_pre_free{0}, lr_fb_locked{0};  // (runs whose feedback check needed the lock)  // (the pre-pass's texture views, resolved without the lock)
-    std::atomic<uint64_t> lr_fast_draws{0}, lr_slow_draws{0}, lr_target_draws{0}, lr_refused_draws{0};  // (draws recorded at the call into the open pass / through recording_add)
+    std::atomic<uint64_t> lr_fast_draws{0}, lr_slow_draws{0}, lr_target_draws{0}, lr_refused_draws{0}, lr_clears_at_call{0};  // (draws recorded at the call into the open pass / through recording_add)
     std::atomic<uint64_t> lr_phase[7]{};  // locked: pre-pass, targets, feedback, resolve, pass begin; unlocked: draws; locked: end
     // A list recorded as the engine builds it: each segment (the items since the last target binding)
     // is recorded into the list's own command buffer when the context binds new targets, not replayed
@@ -835,6 +835,8 @@ struct Renderer {
     bool recording_add(ListRecording& L, Draw& item);
     void recording_open(ListRecording& L);
     void recording_sync(ListRecording& L, const uint32_t* refs, uint8_t mask);
+    void recording_targets(ListRecording& L, const uint32_t* color_refs, uint32_t depth_ref);
+    void recording_clear(ListRecording& L, const Draw& d);
     void recording_copy(ListRecording& L, uint32_t src, uint32_t dst, const uint32_t* rect);
     void recording_zpass(ListRecording& L, uint64_t dest);
     void recording_predicate(ListRecording& L, uint64_t base, bool visible);
@@ -1141,7 +1143,7 @@ struct Renderer {
         ring_worker_reserved+=r.chunk_reserved;ring_worker_payload+=r.chunk_payload;
     }
     void draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run_depth);
-    void clear(const Draw& dr);
+    void clear_into(const Draw& dr, Image* const* colors, Image* depth);
     void copy_target(uint32_t src_ref, uint32_t dst_ref, const uint32_t* rect);
     uint64_t target_copies = 0;
     // presentation
@@ -4066,29 +4068,8 @@ void Renderer::copy_target(uint32_t src_ref, uint32_t dst_ref, const uint32_t* r
     rc().snaps.clear(), rc().snap_key = 0;  // (the copy changes a target the pass may have snapshotted)
 }
 
-void Renderer::clear(const Draw& dr) {
-    if (debug && st.frames >= debug_from && debug_lines < 600) {
-        ++debug_lines;
-        log("ng clear flags %#x color %g %g %g %g depth %g stencil %u | c0 %llx d %llx", dr.clear_flags,
-            dr.clear_color[0], dr.clear_color[1], dr.clear_color[2], dr.clear_color[3], dr.clear_depth,
-            dr.clear_stencil, (unsigned long long)dr.color_ref[0], (unsigned long long)dr.depth_ref);
-    }
-    static const std::vector<uint64_t> skip_ps = [] {  // D1_NG_SKIP_PS=<hex>,..: (testing) leave these out
-        std::vector<uint64_t> v;
-        if (const char* e = std::getenv("D1_NG_SKIP_PS"))
-            for (const char* p = e; *p;) {
-                char* end;
-                v.push_back(std::strtoull(p, &end, 16));
-                p = *end ? end + 1 : end;
-            }
-        return v;
-    }();
-    if (!skip_ps.empty() && std::find(skip_ps.begin(), skip_ps.end(), uint64_t(dr.ps)) != skip_ps.end()) return;
-    Image* colors[8] = {};
-    for (int i = 0; i < 5; ++i) colors[i] = color_target(dr.color_ref[i]);
-    Image* depth = depth_target(dr.depth_ref);
-    if (rc().in_pass && rc().pass_key == pass_key_of(colors, depth) && !rc().pass_live.empty()) end_pass();  // (it writes what the pass reads in place)
-    begin_pass(colors, depth);
+// The clear itself, inside the pass of its targets.
+void Renderer::clear_into(const Draw& dr, Image* const* colors, Image* depth) {
     VkClearAttachment att[6];
     uint32_t n = 0;
     for (uint32_t i = 0; i < 4; ++i)
@@ -4745,14 +4726,13 @@ void Renderer::record_released(const uint32_t* rec) {
 // (render targets, CPU-written) are prepared under it afterwards, in the shared upload slot.
 void Renderer::pre_pass(Draw& dr) {
     const uint64_t tp = now_ns();
-    if (dr.kind != Draw::Indexed && dr.kind != Draw::Auto && dr.kind != Draw::Clear) return;
+    if (dr.kind != Draw::Indexed && dr.kind != Draw::Auto) return;
     // resources first (copies cannot run inside a render pass): the targets, then textures
     if (up_rec.cur != UINT32_MAX) {  // (otherwise the run loop creates them in the list itself)
         for (int i = 0; i < 5; ++i) color_target(dr.color_ref[i], false);
         depth_target(dr.depth_ref, false);
     }
     st.t_tgt += now_ns() - tp;
-    if (dr.kind == Draw::Clear) return;
     dr.native_geo_mask = dr.geo_captured;
     tr = &up_rec;
     if (up_rec.cur == UINT32_MAX) begin_record();
@@ -5097,6 +5077,52 @@ struct Renderer::ListScope {
 
 void Renderer::recording_open(ListRecording& L) { ListScope sc(*this, L); }
 
+// The engine's target binding (set_render_targets, bind_single_rt, restore_viewport_and_targets) begins
+// the list's render pass on the targets' own images, at its call: the draws and clears that follow are
+// recorded into it at theirs.
+void Renderer::recording_targets(ListRecording& L, const uint32_t* color_refs, uint32_t depth_ref) {
+    ListScope sc(*this, L);
+    Recorder& R = L.R;
+    tr = &up_rec;  // (new targets are made in the shared slot, ahead of the list)
+    if (up_rec.cur != UINT32_MAX) {
+        for (int i = 0; i < 5; ++i) color_target(color_refs[i], false);
+        depth_target(depth_ref, false);
+    }
+    tr = &R;
+    Image* colors[8] = {};
+    for (int k = 0; k < 5; ++k) colors[k] = color_target(color_refs[k]);
+    Image* depth = depth_target(depth_ref);
+    L.pass_open = false;
+    if (!depth && std::none_of(colors, colors + 8, [](Image* x) { return x != nullptr; })) return;
+    R.ro_next.clear(), R.ro_depth_next.clear();  // (read-only hints are a draw's; at a binding every attachment is kept)
+    begin_pass(colors, depth);
+    L.run.last_pipeline_draw = false, L.run.last_pipeline = nullptr, L.run.target_signature_valid = false;
+    L.pass_open = true, L.pass_key = R.pass_key, L.depth = depth;
+    std::memcpy(L.colors, colors, sizeof L.colors);
+    std::memcpy(L.color_refs, color_refs, sizeof L.color_refs);
+    L.depth_ref = depth_ref;
+}
+// A clear, at its call, into the pass its target binding began (no lock: the list's own images). When an
+// item since closed that pass, or the pass reads in place what the clear writes, the pass is begun again.
+void Renderer::recording_clear(ListRecording& L, const Draw& d) {
+    Recorder& R = L.R;
+    if (!L.pass_open || R.cur == UINT32_MAX || !R.in_pass || R.pass_key != L.pass_key || !R.pass_live.empty() ||
+        std::memcmp(d.color_ref, L.color_refs, sizeof L.color_refs) != 0 || d.depth_ref != L.depth_ref) {
+        {
+            ListScope sc(*this, L);
+            if (R.in_pass && !R.pass_live.empty()) end_pass();
+        }
+        recording_targets(L, d.color_ref, d.depth_ref);
+        if (!L.pass_open) return;  // (no targets: nothing to clear)
+    }
+    Recorder* const prev_tr = tr;
+    tr = &R;
+    R.since_barrier = true, R.outside_work = true;
+    clear_into(d, L.colors, L.depth);
+    tr = prev_tr;
+    ++lr_clears_at_call;
+}
+
 // The engine's own sync points. gpu_flush_wait (007e03a0, the console's end-of-pipe wait and cache
 // flush): everything before it visible to what follows (mask 0). flush_render_targets (007df6e0, a
 // colour-cache flush of each enabled target's range) and resolve_depth (007e08a0, the source depth
@@ -5175,11 +5201,6 @@ bool Renderer::recording_add(ListRecording& L, Draw& item) {
     tr = &R;
     Rec& run_rec = L.run;
     R.since_barrier = true;
-    if (d->kind == Draw::Clear) {
-        sc.event(true, true);
-        clear(*d);
-        return true;
-    }
     {
         uint64_t lap = now_ns();
         Image* colors[8] = {};
@@ -6190,6 +6211,8 @@ bool recording_add(ListRecording* l, Draw* item) {
 #define D1_LIST(l) (*reinterpret_cast<Renderer::ListRecording*>(l))
 void recording_open(ListRecording* l) { if (g && l) g->recording_open(D1_LIST(l)); }
 void recording_sync(ListRecording* l, const uint32_t* refs, uint8_t mask) { if (g && l) g->recording_sync(D1_LIST(l), refs, mask); }
+void recording_targets(ListRecording* l, const uint32_t* c, uint32_t d) { if (g && l) g->recording_targets(D1_LIST(l), c, d); }
+void recording_clear(ListRecording* l, const Draw* d) { if (g && l) g->recording_clear(D1_LIST(l), *d); }
 void recording_copy(ListRecording* l, uint32_t src, uint32_t dst, const uint32_t* rect) { if (g && l) g->recording_copy(D1_LIST(l), src, dst, rect); }
 void recording_zpass(ListRecording* l, uint64_t dest) { if (g && l) g->recording_zpass(D1_LIST(l), dest); }
 void recording_predicate(ListRecording* l, uint64_t base, bool visible) { if (g && l) g->recording_predicate(D1_LIST(l), base, visible); }
@@ -6535,8 +6558,8 @@ void print_stats() {
         const double tgt = double(g->lr_target_draws.exchange(0)), refused = double(g->lr_refused_draws.exchange(0));
         if (fast + slow + tgt > 0)
             log("native renderer: draws recorded at the call: %.0f per frame into the open pass (%.0f of them sampling targets), "
-                "%.0f per frame through a run; %.0f per frame refused at resolution",
-                (fast + tgt) / f, tgt / f, slow / f, refused / f);
+                "%.0f per frame through a run; %.0f per frame refused at resolution; clears at the call %.0f per frame",
+                (fast + tgt) / f, tgt / f, slow / f, refused / f, double(g->lr_clears_at_call.exchange(0)) / f);
     }
     if (const double f = double(s.frames - s.t_frames); f > 0)
         log("native renderer: pre-pass per frame: targets %.2f ms, texture loads %.2f ms", double(s.t_tgt) / f / 1e6,

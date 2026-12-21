@@ -158,6 +158,8 @@ bool recording_add(ListRecording* list, Draw* item);
 // The list's items that are not draws, recorded at their call (Renderer::recording_sync and the others)
 void recording_open(ListRecording* list);  // (a list of memory writes only: its submission slot)
 void recording_sync(ListRecording* list, const uint32_t* refs, uint8_t mask);
+void recording_targets(ListRecording* list, const uint32_t* color_refs, uint32_t depth_ref);  // (the pass begins)
+void recording_clear(ListRecording* list, const Draw* clear);  // (into that pass, at its call)
 void recording_copy(ListRecording* list, uint32_t src, uint32_t dst, const uint32_t* rect);
 void recording_zpass(ListRecording* list, uint64_t dest);
 void recording_predicate(ListRecording* list, uint64_t base, bool visible);  // (base 0: the predicate's end)

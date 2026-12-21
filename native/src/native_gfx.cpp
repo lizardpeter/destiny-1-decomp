@@ -707,9 +707,18 @@ std::atomic<uint64_t> g_draw_call_ns{0}, g_draw_calls{0}, g_segment_ns{0}, g_clo
 inline uint64_t mono_ns() {
     return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
+ng::ListRecording* recording(int c);
+// A target binding: a new engine pass, and the list's render pass begun on its targets at the call.
 void new_pass(uint64_t dev) {
     const int c = ctx_of_dev(dev);
-    if (c >= 0) g_ctx[c].pass.store(++g_pass_serial, std::memory_order_relaxed);
+    if (c < 0) return;
+    g_ctx[c].pass.store(++g_pass_serial, std::memory_order_relaxed);
+    if (ng::ListRecording* r = recording(c)) {
+        uint32_t refs[5];
+        for (int i = 0; i < 4; ++i) refs[i] = nb::device_colour(c, i);
+        refs[4] = ~0u;
+        ng::recording_targets(r, refs, nb::device_depth(c));
+    }
 }
 // The recording of context c's open list (null: none open), begun at its first item.
 ng::ListRecording* recording(int c) {
@@ -725,7 +734,8 @@ void add(int c, ng::Draw* d) {
     l->rec = recording(c);
     const uint64_t t0 = mono_ns();
     // At its call: into the open pass without the lock when it needs nothing shared, else under it.
-    if (!ng::recording_draw(l->rec, d)) ng::recording_add(l->rec, d), g_segment_ns += mono_ns() - t0;
+    if (d->kind == ng::Draw::Clear) ng::recording_clear(l->rec, d);
+    else if (!ng::recording_draw(l->rec, d)) ng::recording_add(l->rec, d), g_segment_ns += mono_ns() - t0;
 }
 // 0x7E05C0 compute_copy(D, source RT, sx, sy, w, h, destination RT, dx, dy): the engine's copy of
 // a region of one render target into another (constant buffer {dx, dy, sx, sy, w, h} for the copy
