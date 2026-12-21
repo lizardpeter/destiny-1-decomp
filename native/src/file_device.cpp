@@ -8,6 +8,8 @@
 
 #include <chrono>
 #include <memory>
+#include <mutex>
+#include <unordered_map>
 
 namespace d1 {
 void register_guest_thread(const char* name);
@@ -147,6 +149,49 @@ std::error_code mkdir(const char* name) {
     return ec;
 }
 std::error_code rmdir(const char* name) { return remove(name, true); }
+
+namespace {
+struct Listing {
+    std::filesystem::directory_iterator it;
+    bool started = false;
+};
+std::mutex g_listings_lock;
+std::unordered_map<uint32_t, Listing> g_listings;
+uint32_t g_next_listing = 0;
+}  // namespace
+
+uint32_t open_directory(const char* name, std::error_code& ec) {
+    auto p = resolve(name, false, ec);
+    if (!p) return 0;
+    const auto full = service().paths().resolve(p->root, p->relative, false, ec);
+    if (ec) return 0;
+    std::filesystem::directory_iterator it(full, ec);
+    if (ec) return 0;
+    std::lock_guard lock(g_listings_lock);
+    const uint32_t id = ++g_next_listing;
+    g_listings.emplace(id, Listing{std::move(it)});
+    return id;
+}
+bool next_entry(uint32_t directory, Entry& e) {
+    std::lock_guard lock(g_listings_lock);
+    auto l = g_listings.find(directory);
+    if (l == g_listings.end()) return false;
+    auto& it = l->second.it;
+    std::error_code ec;
+    if (l->second.started && it != std::filesystem::directory_iterator()) it.increment(ec);
+    l->second.started = true;
+    if (ec || it == std::filesystem::directory_iterator()) return false;
+    e.name = it->path().filename().string();
+    const auto type = it->symlink_status(ec).type();
+    e.kind = type == std::filesystem::file_type::regular     ? Entry::Kind::file
+             : type == std::filesystem::file_type::directory ? Entry::Kind::directory
+                                                             : Entry::Kind::other;
+    return true;
+}
+bool close_directory(uint32_t directory) {
+    std::lock_guard lock(g_listings_lock);
+    return g_listings.erase(directory) != 0;
+}
 
 int32_t game_errno(const std::error_code& ec) { return pc_io::freebsd_errno(ec); }
 

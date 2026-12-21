@@ -58,6 +58,23 @@ int main(int argc, char** argv) {
     check(!fd::mkdir("/data/d") && fd::mkdir("/data/d") == std::errc::file_exists, "mkdir once");
     check(fd::stat("/data/d", ec)->directory, "stat a directory");
     check(!fd::rename("/data/a.txt", "/data/d/b.txt"), "rename into a directory");
+    {
+        // a directory's entries, one at a time: no "." or "..", files and directories told apart
+        check(!fd::mkdir("/data/d/sub"), "mkdir a subdirectory");
+        const uint32_t dir = fd::open_directory("/data/d", ec);
+        check(dir && !ec, "open a directory");
+        fd::Entry e;
+        int files = 0, dirs = 0;
+        while (fd::next_entry(dir, e)) {
+            check(e.name != "." && e.name != "..", "no dot entries");
+            if (e.name == "b.txt") files += e.kind == fd::Entry::Kind::file;
+            if (e.name == "sub") dirs += e.kind == fd::Entry::Kind::directory;
+        }
+        check(files == 1 && dirs == 1 && !fd::next_entry(dir, e), "the listing, then its end");
+        check(fd::close_directory(dir) && !fd::close_directory(dir) && !fd::next_entry(dir, e), "close once");
+        check(!fd::open_directory("/data/none", ec) && ec, "open a missing directory");
+        check(!fd::rmdir("/data/d/sub"), "rmdir the subdirectory");
+    }
     check(fd::rmdir("/data/d") == std::errc::directory_not_empty, "rmdir a full directory");
     check(!fd::truncate("/data/d/b.txt") && fd::stat("/data/d/b.txt", ec)->size == 0, "truncate");
     check(!fd::unlink("/data/d/b.txt") && fd::unlink("/data/d/b.txt") == std::errc::no_such_file_or_directory, "unlink once");
@@ -67,5 +84,5 @@ int main(int argc, char** argv) {
           "FreeBSD errno numbers");
     fd::drain();
     fs::remove_all(root);
-    std::puts("file device: descriptors, cursor, seek, sync, stat, mkdir / rmdir, rename, truncate, unlink passed");
+    std::puts("file device: descriptors, cursor, seek, sync, stat, directory listing, mkdir / rmdir, rename, truncate, unlink passed");
 }
