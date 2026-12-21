@@ -592,7 +592,6 @@ D1_SYSV uint64_t build_3d(void* p,uint32_t w,uint32_t h,uint32_t depth,uint32_t 
     return build(p,{w,h,depth,mips,format,tile,0,0,true});
 }
 } // namespace texture_constructor
-std::atomic<uint64_t> g_built{0}, g_rebuilt{0};  // textures built by texture_build; of them bound already, prepared again (P0047)
 
 bool install() {
     bool ok = true;
@@ -1576,8 +1575,8 @@ void native_gfx_flip(void* addr, uint32_t width, uint32_t height) {
                             100.0 * double(nr::g_live_fresh.exchange(0)) / double(calls), 100.0 * double(nr::g_live_vertices.exchange(0)) / double(calls),
                             100.0 * double(nr::g_live_textures.exchange(0)) / double(calls));
                 }
-                log("nd: texture updates at their source: %llu textures written by their engine function, %llu engine textures built (%llu bound already, prepared again)",
-                    (unsigned long long)ng::texture_source_writes(), (unsigned long long)resev::g_built.exchange(0), (unsigned long long)resev::g_rebuilt.exchange(0));
+                log("nd: texture updates at their source: %llu textures written by their engine function",
+                    (unsigned long long)ng::texture_source_writes());
             }
             t0 = now, n0 = n;
             nr::g_exec_ns = nr::g_flip_ns = 0;

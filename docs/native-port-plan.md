@@ -286,7 +286,17 @@ Where to pick up. Keep this list current, and remove a step when it's done.
      list, DMA packet or GPU label is made. Next: the texture constructor (00f83530 / 00f83ab0 / 00f89bd0,
      `texture_constructor`) through its engine callers. Measured (Earth patrol to the world, the callers of
      the constructor by return address): 007d3ba0 / 007d3cb0 (the tag system's texture size and create
-     callbacks 0254ee58 / 0254ee50, 20 calls; not yet reconstructed), render_target_fill_tsharp (0081a330,
+     callbacks 0254ee58 / 0254ee50: the texture pages texture_build composes into, the runtime gear atlases
+     (BC1 unorm, BC5 and BC1 sRGB, 512 to 2048 square, 5 mips; 69 made in the first minutes of Earth patrol,
+     all by 000e3870). Reconstructed faithfully (src/.../gfx/texture_pages.cpp, 007d3ba0 / 007d3cb0 /
+     007d3350 / 007d32b0). Describing the pages natively at creation was tried and held back: the pages'
+     descriptions, contents (every texture_build part found its source) and size answers (the console's
+     footprint is the native image's bytes plus 256) all matched the console path, yet the first-person
+     weapon's dyed panels rendered dark (A/B against the same tree without the override, Earth patrol frame
+     3249). Something still reads a page's T# words beyond the setters, residency and builder; it is to be
+     found before the T# can go. Also found: the tag system's page pipeline (the 000d0xxx state machine,
+     000e3f40 / 000e3f60) locks and flags a page through its memory record, so a page cannot be made without
+     a memory container until that pipeline is reconstructed), render_target_fill_tsharp (0081a330,
      11, through its faithful body), 0081a480 (5; not reconstructed), glyph_cache_create (008bdc10, 2),
      resolve_depth / copy_depth (007e08a0 / 007e0ae0, 2) and 007e5990 (1; not reconstructed); build_3d is
      not called. Each is to hand the native texture its description (format, size, mips) at the call
