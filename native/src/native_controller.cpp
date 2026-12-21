@@ -1,12 +1,14 @@
-// libScePad: one always-connected DualShock 4. Input comes from a real game controller on the window
-// (SDL's game-controller mapping), plus D1_AUTOPRESS / D1_STATE_PRESS for headless tests. The keyboard
-// and mouse are never pad input: they reach the game's abstract buttons through the bindings
-// (native_input.h, enhanced input_abstraction_update).
-#include <cmath>
-#include <time.h>
+// The PC controller device (pc_controller.h): slot 0 is the player's controller. Each read takes the window's
+// game controller (pc_frontend.h read_controller) and adds the test scripts' presses: D1_AUTOPRESS and
+// D1_STATE_PRESS (headless and windowed test runs). Rumble and light go to the window's controller.
+#include "pc_controller.h"
 
+#include <algorithm>
+#include <atomic>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <string>
 #include <vector>
 
@@ -14,45 +16,37 @@
 #include "pc_frontend.h"
 
 namespace d1 {
+float hooks_player_yaw();
+bool hooks_player_position(float out[3]);
+}  // namespace d1
 
-
-struct PadTouch { uint16_t x, y; uint8_t id, reserve[3]; };
-struct PadData {
-    uint32_t buttons;
-    uint8_t lx, ly, rx, ry;
-    uint8_t l2, r2, pad_[2];
-    float orientation[4];
-    float acceleration[3];
-    float angular_velocity[3];
-    struct { uint8_t num, reserve[3]; uint32_t held_time; PadTouch touch[2]; } touch;
-    bool connected;
-    uint64_t timestamp;
-    struct { uint32_t id; uint8_t reserve, len, data[10]; } ext;
-    uint8_t connected_count;
-    uint8_t reserve[2];
-    uint8_t unique_len;
-    uint8_t unique[12];
-};
-static_assert(sizeof(PadData) == 0x78, "ScePadData layout");
-
-struct PadInfo {
-    float pixel_density;
-    uint16_t res_x, res_y;
-    uint8_t dead_left, dead_right;
-    uint8_t connection_type, connected_count;
-    bool connected;
-    int32_t device_class;
-    uint8_t reserve[8];
-};
-
-static constexpr int32_t kPadHandle = 1;
+namespace d1::controller {
+namespace {
+// The scripts' button letters.
+uint32_t letter_button(char c) {
+    switch (c) {
+    case 'o': return kEast;
+    case 't': return kNorth;
+    case 's': return kWest;
+    case 'p': return kTouchpad;  // (the director)
+    case 'm': return kStart;
+    case 'u': return kDpadUp;
+    case 'd': return kDpadDown;
+    case 'q': return kLeftShoulder;
+    case 'e': return kRightShoulder;
+    default: return kSouth;
+    }
+}
+using d1::game_state;
+using d1::hooks_player_position;
+using d1::hooks_player_yaw;
+using d1::log;
 
 // D1_AUTOPRESS=<seconds>[:<buttons>]: hold a button for a third of every N-second period
 // (headless testing; long enough to be seen at the low frame rates of software rendering).
-// Buttons cycle through the letters given (x Cross, o Circle, t Triangle, s Square, p touch
-// pad); the
-// default is Cross only.
-static uint32_t scripted_buttons(uint64_t now_us) {
+// Buttons cycle through the letters given (x South / Cross, o East / Circle, t North / Triangle, s West /
+// Square, p the touch pad); the default is South only.
+uint32_t scripted_buttons(uint64_t now_us) {
     static const char* env = getenv("D1_AUTOPRESS");
     if (!env) return 0;
     // D1_AUTOPRESS_UNTIL=<state prefix>: stop pressing once the game reaches that state
@@ -66,27 +60,19 @@ static uint32_t scripted_buttons(uint64_t now_us) {
     const char* seq = strchr(env, ':');
     seq = seq && seq[1] ? seq + 1 : "x";
     const char c = seq[(now_us / period) % strlen(seq)];
-    switch (c) {
-        case 'o': return 0x2000u;
-        case 't': return 0x1000u;
-        case 's': return 0x8000u;
-        case 'p': return 0x100000u;  // touch pad (the director)
-        default: return 0x4000u;
-    }
+    return letter_button(c);
 }
 
 // D1_STATE_PRESS=<state>:<letter>@<secs>[+<hold secs>],...[;<state>:...] (headless testing):
 // once the game reaches that state (exact name), press each button (letters as for
 // D1_AUTOPRESS) at the given time after it, once, for two seconds (several frames even with
-// software rendering) or the given hold (m Options, u / d D-pad up / down, q / e L1 / R1, f R2
-// fire, a L2 aim). h j k l push the left stick left / down / up / right (moves the cursor);
+// software rendering) or the given hold (m Start / Options, u / d D-pad up / down, q / e left / right
+// shoulder, f the right trigger (fire), a the left (aim)). h j k l push the left stick left / down / up / right (moves the cursor);
 // y / g push the right stick right / up; Y@<secs>+<yaw> pushes it right until the player faces
 // that yaw (radians, 0 to 6.28). Several scripts, separated by ';', each start the first time
 // the game reaches their state. E.g. setup:orbit:h@5+1.5,j@7+0.8,x@9 moves the orbit cursor
 // down-left onto a button and presses Cross.
-float hooks_player_yaw();
-bool hooks_player_position(float out[3]);
-struct StickPush { int8_t x, y, rx = 0, ry = 0; };
+struct StickPush { int8_t x = 0, y = 0, rx = 0, ry = 0; bool fire = false, aim = false; };
 namespace {
 struct Press { char c; uint64_t at, hold; bool announced = false, reached = false; float tx = 0, ty = 0; };
 struct StateScript { std::string state; std::vector<Press> presses; uint64_t since = 0; };
@@ -124,7 +110,7 @@ static std::vector<StateScript> parse_state_scripts(const std::string& env) {
     }
     return scripts;
 }
-static uint32_t state_buttons(uint64_t now_us, StickPush& stick) {
+uint32_t state_buttons(uint64_t now_us, StickPush& stick) {
     static const char* env = getenv("D1_STATE_PRESS");
     if (!env) return 0;
     static std::vector<StateScript> scripts = parse_state_scripts(env);
@@ -160,7 +146,7 @@ static uint32_t state_buttons(uint64_t now_us, StickPush& stick) {
                     if (check && mx * mx + my * my < 1.0f && std::fabs(d) < 0.6f) hop_until = now_us + 1500000;  // long enough at 1 fps
                     check = now_us, last_pos[0] = pos[0], last_pos[1] = pos[1];
                 }
-                if (now_us < hop_until) b |= 0x4000u;
+                if (now_us < hop_until) b |= kSouth;
                 static uint64_t last = 0;
                 if (!p.announced || now_us - last > 5000000) {
                     p.announced = true, last = now_us;
@@ -185,11 +171,9 @@ static uint32_t state_buttons(uint64_t now_us, StickPush& stick) {
                 case 'j': stick.y = 127; break;
                 case 'y': stick.rx = 127; break;  // right stick right (turn)
                 case 'g': stick.ry = -127; break;  // right stick up (look up)
-                default:
-                    b |= p.c == 'o' ? 0x2000u : p.c == 't' ? 0x1000u : p.c == 's' ? 0x8000u : p.c == 'p' ? 0x100000u
-                       : p.c == 'm' ? 0x8u /* Options */ : p.c == 'u' ? 0x10u : p.c == 'd' ? 0x40u : p.c == 'q' ? 0x400u
-                       : p.c == 'e' ? 0x800u : p.c == 'f' ? 0x200u /* R2 fire */ : p.c == 'a' ? 0x100u /* L2 aim */
-                       : 0x4000u;
+                case 'f': stick.fire = true; break;  // right trigger (fire)
+                case 'a': stick.aim = true; break;   // left trigger (aim)
+                default: b |= letter_button(p.c);
             }
             if (!p.announced) p.announced = true, log("input: %s: press '%c' at %.1f s", s.state.c_str(), p.c, p.at / 1e6);
         }
@@ -197,58 +181,46 @@ static uint32_t state_buttons(uint64_t now_us, StickPush& stick) {
     return b;
 }
 
-static void fill(PadData* d) {
-    std::memset(d, 0, sizeof *d);
-    d->lx = d->ly = d->rx = d->ry = 0x80;
-    d->orientation[3] = 1.0f;
-    d->connected = true;
-    d->connected_count = 1;
+uint64_t now_us() {
     timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    d->timestamp = uint64_t(ts.tv_sec) * 1000000 + ts.tv_nsec / 1000;
-    StickPush stick{0, 0};
-    d->buttons = scripted_buttons(d->timestamp) | state_buttons(d->timestamp, stick);
-    d->lx = uint8_t(0x80 + stick.x), d->ly = uint8_t(0x80 + stick.y);
-    d->rx = uint8_t(0x80 + stick.rx), d->ry = uint8_t(0x80 + stick.ry);
-    if (d->buttons & 0x200u) d->r2 = 0xFF;  // triggers are analog too
-    if (d->buttons & 0x100u) d->l2 = 0xFF;
-    render::PadState p;
-    if (render::read_pad(p)) {  // window input (renderer build)
-        d->buttons |= p.buttons;
-        if (!stick.x && !stick.y) d->lx = p.lx, d->ly = p.ly;
-        if (!stick.rx && !stick.ry) d->rx = p.rx, d->ry = p.ry;
-        d->l2 = p.l2, d->r2 = p.r2;
-    }
+    return uint64_t(ts.tv_sec) * 1000000 + uint64_t(ts.tv_nsec) / 1000;
+}
+float push(int8_t v) { return float(v) / 127.0f; }
+struct Feedback {
+    std::atomic<float> large{0}, small{0}, r{0}, g{0}, b{0};
+} g_feedback;
+void send_feedback() {
+    render::controller_feedback(g_feedback.large, g_feedback.small, g_feedback.r, g_feedback.g, g_feedback.b);
+}
+}  // namespace
+
+bool read(int slot, State& out) {
+    if (slot != 0) return false;
+    out = State{};
+    if (render::read_controller(out)) out.fingers = std::min<uint32_t>(out.fingers, 2);
+    const uint64_t now = now_us();
+    StickPush stick;
+    out.buttons |= scripted_buttons(now) | state_buttons(now, stick);
+    if (stick.x || stick.y) out.left_x = push(stick.x), out.left_y = push(stick.y);
+    if (stick.rx || stick.ry) out.right_x = push(stick.rx), out.right_y = push(stick.ry);
+    if (stick.fire) out.right_trigger = 1.0f;
+    if (stick.aim) out.left_trigger = 1.0f;
+    return true;
 }
 
-static int32_t scePadInit() { return SCE_OK; }
-HLE("scePadInit", scePadInit)
-static int32_t scePadOpen(int32_t user, int32_t type, int32_t index, const void*) { return kPadHandle; }
-HLE("scePadOpen", scePadOpen)
-static int32_t scePadClose(int32_t) { return SCE_OK; }
-HLE("scePadClose", scePadClose)
-static int32_t scePadRead(int32_t, PadData* d, int32_t num) {
-    if (num < 1) return 0;
-    fill(d);
-    return 1;
+void rumble(int slot, float large, float small) {
+    if (slot != 0) return;
+    if (g_feedback.large == large && g_feedback.small == small) return;
+    g_feedback.large = large, g_feedback.small = small;
+    send_feedback();
 }
-HLE("scePadRead", scePadRead)
-static int32_t scePadReadState(int32_t, PadData* d) { fill(d); return SCE_OK; }
-HLE("scePadReadState", scePadReadState)
-static int32_t scePadGetControllerInformation(int32_t, PadInfo* i) {
-    std::memset(i, 0, sizeof *i);
-    i->pixel_density = 44.86f;
-    i->res_x = 1920;
-    i->res_y = 943;
-    i->dead_left = i->dead_right = 13;
-    i->connected_count = 1;
-    i->connected = true;
-    return SCE_OK;
-}
-HLE("scePadGetControllerInformation", scePadGetControllerInformation)
-static int32_t scePadSetVibration(int32_t, const void*) { return SCE_OK; }
-HLE("scePadSetVibration", scePadSetVibration)
-static int32_t scePadSetLightBar(int32_t, const void*) { return SCE_OK; }
-HLE("scePadSetLightBar", scePadSetLightBar)
 
-}  // namespace d1
+void light(int slot, float r, float g, float b) {
+    if (slot != 0) return;
+    if (g_feedback.r == r && g_feedback.g == g && g_feedback.b == b) return;
+    g_feedback.r = r, g_feedback.g = g, g_feedback.b = b;
+    send_feedback();
+}
+
+}  // namespace d1::controller

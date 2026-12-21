@@ -6,8 +6,11 @@ shooters. The game must never see an emulated controller for keyboard and mouse.
 
 ## Where it stands
 
-The game only knows the PS4 pad: its imports are `scePad*` and `sceImeDialog*`. What d1-native does
-today:
+The console game only knows the PS4 pad: its imports are `scePad*` and `sceImeDialog*`. What d1-native
+does today:
+
+- **Game controller:** the engine's gamepad module reads the PC controller device (P0081); no `scePad*`
+  import is called any more. See "Done: the controller on the PC controller device" below.
 
 - **Mouse look:** through the engine's own look path (P0020), every frame (P0021).
   - Raw counts (WM_INPUT on Windows, SDL relative mode elsewhere, no OS acceleration) are turned into
@@ -106,7 +109,8 @@ Reversed earlier (findings-log 2026-10-13 and 2026-10-14):
     motion).
 - `frontend_sdl.cpp`: `bound_input` evaluates the bindings once per game input frame. They target
   abstract buttons, not pad bits: hold, the game's short press (reload), move axes, aim toggle, and
-  weapon keys. The pad (`poll_input`, `hle_input.cpp`) carries only a real controller.
+  weapon keys. The controller (`poll_input`, now the PC controller device, P0081) carries only a real
+  controller.
 - `enhanced/evil/shared/engine/source/engine/input/input_abstraction.cpp`: the enhanced
   `input_abstraction_update`. Every section is the faithful one except the keyboard and mouse
   section, where the bindings set player 0's 21 buttons (held time in ms, down frames, analog) and
@@ -128,6 +132,36 @@ Reversed earlier (findings-log 2026-10-13 and 2026-10-14):
 - Next:
   - direct weapon selection without the Triangle press
   - frames between ticks confirmed on a real GPU (P0021 paces frames apart from the tick)
+
+## Done: the controller on the PC controller device (P0081)
+
+The engine's gamepad module (`include/engine/input/gamepad.h`): open `000ada40`, close `000adbd0`, the
+per-frame poll `000ae0c0` and state update `000adc00`, vibration `000ae260`, light bar `000ae390`, and the
+boot-time button check `0008a040`. All seven decompiled faithfully (`src/.../engine/input/gamepad.cpp`,
+`tests/replay/verify_gamepad.py`, mutation-checked); the PC versions are in `enhanced/`.
+
+- `native/src/pc_controller.h`: the PC controller device in PC terms. Buttons are by position (South, East,
+  West, North, shoulders, sticks, Start, Back, touch pad, d-pad). Sticks and triggers are floats. It also
+  carries the gyro in rad/s and up to two touch pad fingers (an id per touch, position as a fraction). Slot 0
+  is the player's and always present. With no game controller plugged in it reads as a controller at rest,
+  so the engine's pad never disconnects under keyboard and mouse play. Rumble and light take 0..1.
+- `native/src/native_controller.cpp`: slot 0's state is the window's controller (`read_controller` in
+  `pc_frontend.h`; SDL's game-controller mapping, gyro and touch pad) plus the test scripts' presses
+  (`D1_AUTOPRESS`, `D1_STATE_PRESS`; letters by position now: `x` South, `o` East, `t` North, `s` West, `p`
+  touch pad, `m` Start, `f`/`a` the right/left trigger). Rumble and light go to the window loop, which
+  applies them (rumble renewed every half second, lasting a second, so it stops if the game stops asking).
+- The enhanced poll reads the slot and the enhanced state update writes the engine gamepad state from the
+  PC state. The trigger thresholds, held counters and touch tracking are the engine's, as on the console.
+  Gone: ScePadData, the controller information, pad handles, the touch pad's resolution, the vibration and
+  light bar parameter bytes. The module still asks the user service for the player's user: the voice chat
+  reads it from the module (`000ad9f0`), and the voice code crashes on a user of 0. A rumble strength outside 0..1
+  saturates (B0229; the console's bytes wrapped).
+- The boot check skips the temporary storage's test when South + d-pad up are held (the console's Cross +
+  up, 0x4010).
+- Retired: `scePadInit`, `Open`, `Read`, `Close`, `ReadState`, `GetControllerInformation`, `SetVibration`,
+  `SetLightBar`; `hle_input.cpp` deleted. The app-content calls in the boot check still translate.
+- Not tested yet: a physical controller (rumble, light, gyro and touch pad), which this machine doesn't have.
+  The scripted presses go through the same device, and the Earth patrol drives the game with them.
 
 ## Done: player_control_update_player (0091b500)
 

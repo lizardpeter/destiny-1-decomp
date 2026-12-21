@@ -1,15 +1,11 @@
 #pragma once
 #include <cstdint>
 
+#include "pc_controller.h"
+
 namespace d1::render {
 // Native PC window, input and audio services. No firmware types or GPU
 // command builders cross this interface.
-// A game controller (SDL's game-controller mapping), in the pad's button bits. Only a real
-// controller: the keyboard and mouse never become pad input (bound_input).
-struct PadState {
-    uint32_t buttons;
-    uint8_t lx, ly, rx, ry, l2, r2;
-};
 
 // The keyboard and mouse through the bindings (bind_* in d1-native.cfg), for one game input frame:
 // the abstract buttons held (bit k for abstract button k, 0-20, as input_abstraction_update numbers
@@ -23,7 +19,12 @@ struct BoundInput {
 void bound_input(BoundInput& out);
 
 bool window_active();
-bool read_pad(PadState& out);  // false when there is no window: caller keeps its own input
+// The window's game controller (SDL's game-controller mapping) for the PC controller device
+// (native_controller.cpp): false, out untouched, when none is plugged in or there is no window. Only a
+// real controller: the keyboard and mouse never become controller input (bound_input).
+bool read_controller(controller::State& out);
+// Its rumble (large and small motors) and light, 0..1, kept until changed.
+void controller_feedback(float large, float small, float r, float g, float b);
 // Raw mouse motion (device counts, no OS acceleration) accumulated since the last call while
 // the window holds the cursor; the counts are consumed. False when the cursor is not captured.
 bool take_mouse_motion(int32_t& dx, int32_t& dy);

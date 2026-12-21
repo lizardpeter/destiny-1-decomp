@@ -8,6 +8,7 @@
 #include <SDL_syswm.h>
 
 #include <algorithm>
+#include <cmath>
 #include <atomic>
 #include <cstdlib>
 #include <mutex>
@@ -38,12 +39,6 @@ const char* game_state();
 namespace d1::render {
 
 namespace {
-enum : uint32_t {
-    kL3 = 0x2, kR3 = 0x4, kOptions = 0x8, kUp = 0x10, kRight = 0x20, kDown = 0x40, kLeft = 0x80,
-    kL2 = 0x100, kR2 = 0x200, kL1 = 0x400, kR1 = 0x800, kTriangle = 0x1000, kCircle = 0x2000,
-    kCross = 0x4000, kSquare = 0x8000, kTouchPad = 0x100000,
-};
-
 SDL_Window* g_window = nullptr;
 std::atomic<uint32_t> g_w{0}, g_h{0};
 std::mutex g_title_m;
@@ -51,7 +46,16 @@ std::string g_status;
 bool g_status_dirty = false;
 SDL_GameController* g_pad = nullptr;
 std::mutex g_pad_mutex;
-PadState g_state{0, 0x80, 0x80, 0x80, 0x80, 0, 0};
+d1::controller::State g_state{};
+bool g_state_valid = false;
+// The touch pad's fingers: each touch gets a new id while it stays down.
+struct TouchFinger { bool down = false; uint8_t id = 0; };
+TouchFinger g_fingers[2];
+uint8_t g_next_finger_id = 0;
+// Rumble and light asked by the game thread, applied by the window loop.
+struct Feedback { float large = 0, small = 0, r = 0, g = 0, b = 0; };
+Feedback g_feedback, g_feedback_applied{-1, -1, -1, -1, -1};
+uint32_t g_rumble_ms = 0;
 // Mouse: motion is accumulated by the event loop (1 ms cadence) and drained by the game's
 // aim hook, so a count reaches the game at most ~1 ms after SDL sees it.
 std::atomic<bool> g_captured{false};
@@ -145,8 +149,8 @@ void update_pointer() {
     }
 }
 
-uint8_t axis(int v) {  // SDL -32768..32767 -> 0..255
-    return uint8_t((v + 32768) >> 8);
+float axis(int v) {  // SDL -32768..32767 -> -1..1
+    return std::max(float(v) / 32767.0f, -1.0f);
 }
 
 void update_drawable_size() {
@@ -325,37 +329,61 @@ const char* glyph_action(uint32_t glyph) {
     return nullptr;
 }
 
-// The controller only: the keyboard and mouse never become pad input (bound_input).
+// The controller only: the keyboard and mouse never become controller input (bound_input).
 void poll_input() {
-    PadState s{0, 0x80, 0x80, 0x80, 0x80, 0, 0};
-
+    using namespace d1::controller;
+    State st{};
     if (g_pad) {
         struct { SDL_GameControllerButton b; uint32_t bit; } btns[] = {
-            {SDL_CONTROLLER_BUTTON_A, kCross},          {SDL_CONTROLLER_BUTTON_B, kCircle},
-            {SDL_CONTROLLER_BUTTON_X, kSquare},         {SDL_CONTROLLER_BUTTON_Y, kTriangle},
-            {SDL_CONTROLLER_BUTTON_LEFTSHOULDER, kL1},  {SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, kR1},
-            {SDL_CONTROLLER_BUTTON_LEFTSTICK, kL3},     {SDL_CONTROLLER_BUTTON_RIGHTSTICK, kR3},
-            {SDL_CONTROLLER_BUTTON_START, kOptions},    {SDL_CONTROLLER_BUTTON_TOUCHPAD, kTouchPad},
-            {SDL_CONTROLLER_BUTTON_BACK, kTouchPad},    {SDL_CONTROLLER_BUTTON_DPAD_UP, kUp},
-            {SDL_CONTROLLER_BUTTON_DPAD_DOWN, kDown},   {SDL_CONTROLLER_BUTTON_DPAD_LEFT, kLeft},
-            {SDL_CONTROLLER_BUTTON_DPAD_RIGHT, kRight},
+            {SDL_CONTROLLER_BUTTON_A, kSouth},                {SDL_CONTROLLER_BUTTON_B, kEast},
+            {SDL_CONTROLLER_BUTTON_X, kWest},                 {SDL_CONTROLLER_BUTTON_Y, kNorth},
+            {SDL_CONTROLLER_BUTTON_LEFTSHOULDER, kLeftShoulder}, {SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, kRightShoulder},
+            {SDL_CONTROLLER_BUTTON_LEFTSTICK, kLeftStick},    {SDL_CONTROLLER_BUTTON_RIGHTSTICK, kRightStick},
+            {SDL_CONTROLLER_BUTTON_START, kStart},            {SDL_CONTROLLER_BUTTON_BACK, kBack},
+            {SDL_CONTROLLER_BUTTON_TOUCHPAD, kTouchpad},      {SDL_CONTROLLER_BUTTON_DPAD_UP, kDpadUp},
+            {SDL_CONTROLLER_BUTTON_DPAD_DOWN, kDpadDown},     {SDL_CONTROLLER_BUTTON_DPAD_LEFT, kDpadLeft},
+            {SDL_CONTROLLER_BUTTON_DPAD_RIGHT, kDpadRight},
         };
         for (auto& [b, bit] : btns)
-            if (SDL_GameControllerGetButton(g_pad, b)) s.buttons |= bit;
-        auto merge = [](uint8_t key, uint8_t pad) { return key != 0x80 ? key : pad; };
-        s.lx = merge(s.lx, axis(SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_LEFTX)));
-        s.ly = merge(s.ly, axis(SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_LEFTY)));
-        s.rx = merge(s.rx, axis(SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_RIGHTX)));
-        s.ry = merge(s.ry, axis(SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_RIGHTY)));
-        const int l2 = SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT);
-        const int r2 = SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
-        if (l2 > 0) s.l2 = std::max<uint8_t>(s.l2, uint8_t(l2 >> 7));
-        if (r2 > 0) s.r2 = std::max<uint8_t>(s.r2, uint8_t(r2 >> 7));
-        if (s.l2 > 0x20) s.buttons |= kL2;
-        if (s.r2 > 0x20) s.buttons |= kR2;
+            if (SDL_GameControllerGetButton(g_pad, b)) st.buttons |= bit;
+        st.left_x = axis(SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_LEFTX));
+        st.left_y = axis(SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_LEFTY));
+        st.right_x = axis(SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_RIGHTX));
+        st.right_y = axis(SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_RIGHTY));
+        st.left_trigger = std::max(0.0f, axis(SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT)));
+        st.right_trigger = std::max(0.0f, axis(SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT)));
+        if (SDL_GameControllerIsSensorEnabled(g_pad, SDL_SENSOR_GYRO))
+            SDL_GameControllerGetSensorData(g_pad, SDL_SENSOR_GYRO, st.gyro, 3);
+        const int fingers = SDL_GameControllerGetNumTouchpads(g_pad) > 0 ? SDL_GameControllerGetNumTouchpadFingers(g_pad, 0) : 0;
+        for (int f = 0; f < 2; ++f) {
+            Uint8 down = 0;
+            float x = 0, y = 0, pressure = 0;
+            if (f < fingers) SDL_GameControllerGetTouchpadFinger(g_pad, 0, f, &down, &x, &y, &pressure);
+            TouchFinger& tf = g_fingers[f];
+            if (down && !tf.down) tf.id = g_next_finger_id++ & 0x7f;
+            tf.down = down;
+            if (down) st.finger[st.fingers++] = {tf.id, x, y};
+        }
     }
-    std::lock_guard lk(g_pad_mutex);
-    g_state = s;
+    Feedback want;
+    {
+        std::lock_guard lk(g_pad_mutex);
+        g_state = st;
+        g_state_valid = g_pad != nullptr;
+        want = g_feedback;
+    }
+    if (!g_pad) return;
+    // Rumble lasts a second past each refresh (renewed every half second), so a game that stops asking
+    // doesn't leave it on.
+    const uint32_t now = SDL_GetTicks();
+    if (want.large != g_feedback_applied.large || want.small != g_feedback_applied.small || now - g_rumble_ms > 500) {
+        SDL_GameControllerRumble(g_pad, Uint16(want.large * 0xffff), Uint16(want.small * 0xffff), 1000);
+        g_rumble_ms = now;
+    }
+    if (want.r != g_feedback_applied.r || want.g != g_feedback_applied.g || want.b != g_feedback_applied.b)
+        SDL_GameControllerSetLED(g_pad, Uint8(std::lround(want.r * 255)), Uint8(std::lround(want.g * 255)),
+                                 Uint8(std::lround(want.b * 255)));
+    g_feedback_applied = want;
 }
 
 // D1_KEY_TEST=<state>:<key>@<seconds>[+<hold>],... (test runs): presses keys by name from when the game
@@ -408,6 +436,10 @@ void open_first_controller() {
     for (int i = 0; i < SDL_NumJoysticks(); ++i)
         if (SDL_IsGameController(i) && (g_pad = SDL_GameControllerOpen(i))) {
             d1::log("input: controller \"%s\"", SDL_GameControllerName(g_pad));
+            if (SDL_GameControllerHasSensor(g_pad, SDL_SENSOR_GYRO))
+                SDL_GameControllerSetSensorEnabled(g_pad, SDL_SENSOR_GYRO, SDL_TRUE);
+            for (auto& f : g_fingers) f.down = false;
+            g_feedback_applied = {-1, -1, -1, -1, -1};
             return;
         }
 }
@@ -565,11 +597,17 @@ void audio_output(const float* frames8, uint32_t frames) {
     SDL_QueueAudio(g_audio, frames8, frames * 8 * sizeof(float));
 }
 
-bool read_pad(PadState& out) {
+bool read_controller(d1::controller::State& out) {
     if (!g_window) return false;
     std::lock_guard lk(g_pad_mutex);
+    if (!g_state_valid) return false;
     out = g_state;
     return true;
+}
+
+void controller_feedback(float large, float small, float r, float g, float b) {
+    std::lock_guard lk(g_pad_mutex);
+    g_feedback = {large, small, r, g, b};
 }
 
 void run_window_loop() {
