@@ -21,4 +21,10 @@ bool native_message_open();
 // The game's own stop: its message to the player, and its end (which doesn't return), with the reason for the log.
 void native_stop_message_show(const char* text);
 [[noreturn]] void native_stop(const char* reason);
+// A text box in a window of its own, one at a time. The poll tells how it stands: kAccepted (with the text, UTF-16) and
+// kClosed (by the player, by native_text_entry_close, or none was open) end it.
+enum class NativeTextEntry { kOpen, kAccepted, kClosed };
+void native_text_entry_open(const std::u16string& title, const std::u16string& hint, uint32_t max, bool password);
+NativeTextEntry native_text_entry_poll(std::u16string& text);
+void native_text_entry_close();
 }  // namespace d1

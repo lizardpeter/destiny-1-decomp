@@ -135,7 +135,7 @@ add_executable(d1-native
   src/package_scan.cpp
   ${IMPORT_NAMES})
 if(WIN32)
-  target_sources(d1-native PRIVATE src/os_win.cpp src/audio_wasapi.cpp win/d1-native.rc)
+  target_sources(d1-native PRIVATE src/os_win.cpp src/os_win_text.cpp src/audio_wasapi.cpp win/d1-native.rc)
   # One self-contained .exe: C/C++ runtime and winpthreads linked in statically.
   target_link_libraries(d1-native PRIVATE ws2_32 winmm dwmapi ole32 avrt ksuser ksguid -static)
   target_compile_definitions(d1-native PRIVATE _FILE_OFFSET_BITS=64 _WIN32_WINNT=0x0A00 WINVER=0x0A00)
@@ -322,6 +322,10 @@ endif()
 
 # Independent bounded mspace model; not an imported retail allocator yet.
 if(WIN32)
+  add_executable(text-box-test tests/text_box_test.cpp src/os_win.cpp src/os_win_text.cpp)
+  target_compile_features(text-box-test PRIVATE cxx_std_20)
+  target_link_libraries(text-box-test PRIVATE ws2_32 winmm -static)
+  add_test(NAME text-box COMMAND text-box-test)
   add_executable(os-memory-test tests/os_memory_test.cpp src/os_win.cpp)
   target_link_libraries(os-memory-test PRIVATE ws2_32 winmm)
 else()

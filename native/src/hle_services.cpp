@@ -110,7 +110,7 @@ static int32_t sceUserServiceGetUserName(int32_t, char* buf, size_t n) {
 HLE("sceUserServiceGetUserName", sceUserServiceGetUserName)
 
 // ------------------------------------------------------------------ libSceSystemService
-// (What the console's status reports never happens here; three screens of the engine still ask: 00295d80, 00296010, 0079f850.)
+// (What the console's status reports never happens here; the sign-in screen still asks: 0079f850.)
 struct SystemServiceStatus { int32_t event_num; bool system_ui, overlay, cpu_mode7, bg_media; uint8_t reserved[128]; };
 static int32_t sceSystemServiceGetStatus(SystemServiceStatus* s) {
     std::memset(s, 0, sizeof *s);

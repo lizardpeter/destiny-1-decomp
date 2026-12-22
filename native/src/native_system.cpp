@@ -1,12 +1,15 @@
 // The PC as the engine's system software (native_system.h).
 #include "native_system.h"
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "hle.h"
@@ -59,6 +62,40 @@ bool native_take_invitation(void* invitation, size_t size) {
     std::memcpy(invitation, g_invitation.data(), size);
     g_invitation.clear();
     return true;
+}
+
+// ------------------------------------------------------------------ text boxes
+// One window's; its thread keeps it until the window is gone, also after the engine has let go of it.
+struct TextWindow {
+    std::atomic<bool> close{false}, ended{false};
+    bool accepted = false;
+    std::u16string text;
+};
+static std::mutex g_text_lock;
+static std::shared_ptr<TextWindow> g_text_window;
+void native_text_entry_open(const std::u16string& title, const std::u16string& hint, uint32_t max, bool password) {
+    std::lock_guard l(g_text_lock);
+    if (g_text_window) g_text_window->close = true;
+    g_text_window = std::make_shared<TextWindow>();
+    log("text box: open (%u characters at most%s)", max, password ? ", a password" : "");
+    std::thread([w = g_text_window, box = os::TextBox{title, hint, max, password}] {
+        w->accepted = os::text_box(box, w->text, w->close);
+        w->ended = true;
+    }).detach();
+}
+NativeTextEntry native_text_entry_poll(std::u16string& text) {
+    std::lock_guard l(g_text_lock);
+    if (!g_text_window) return NativeTextEntry::kClosed;
+    if (!g_text_window->ended && !g_text_window->close) return NativeTextEntry::kOpen;
+    const auto w = std::exchange(g_text_window, nullptr);
+    if (w->close || !w->accepted) return log("text box: closed"), NativeTextEntry::kClosed;
+    log("text box: %zu characters", w->text.size());  // (not the text: it may be a password)
+    text = std::move(w->text);
+    return NativeTextEntry::kAccepted;
+}
+void native_text_entry_close() {
+    std::lock_guard l(g_text_lock);
+    if (g_text_window) g_text_window->close = true;
 }
 
 // ------------------------------------------------------------------ messages

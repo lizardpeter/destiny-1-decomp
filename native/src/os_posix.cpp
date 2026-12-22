@@ -151,6 +151,14 @@ void make_dirs(const std::string& path) {
 void error_box(const std::string&) {}  // the terminal shows the log
 void message_box(const std::string&, bool) {}
 
+bool text_box(const TextBox& box, std::u16string& text, const std::atomic<bool>&) {
+    const char* const test = getenv("D1_TEXT_TEST");  // (ASCII)
+    if (!test) return false;
+    text.assign(test, test + strlen(test));
+    if (text.size() > box.max) text.resize(box.max);
+    return true;
+}
+
 std::string user_language() {
     for (const char* name : {"LC_ALL", "LC_MESSAGES", "LANG"})
         if (const char* v = getenv(name); v && *v) return v;

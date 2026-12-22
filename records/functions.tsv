@@ -331,3 +331,6 @@ ps4-0133	00b40660	matches	src/evil/shared/engine/source/engine/platform/system_d
 ps4-0133	00b40770	matches	src/evil/shared/engine/source/engine/platform/system_dialog.cpp	stop_message_closed; tests/replay/verify_system_dialog.py (5,000 cases, every call logged; mutation-checked)
 ps4-0133	00b40790	matches	src/evil/shared/engine/source/engine/platform/system_dialog.cpp	stop_end; tests/replay/verify_system_dialog.py (5,000 cases, every call logged; mutation-checked)
 ps4-0133	0005b0e0	matches	src/evil/shared/engine/source/engine/platform/system_dialog.cpp	crash_progress; tests/replay/verify_system_dialog.py (5,000 cases, every call logged; mutation-checked)
+ps4-0133	00295d80	matches	src/evil/shared/engine/source/engine/platform/text_entry.cpp	text_entry_tick; tests/replay/verify_text_entry.py (8,000 cases, every call and the whole entry compared; mutation-checked)
+ps4-0133	00295f10	matches	src/evil/shared/engine/source/engine/platform/text_entry.cpp	text_entry_show; tests/replay/verify_text_entry.py (8,000 cases, every call and the whole entry compared; mutation-checked)
+ps4-0133	00296010	matches	src/evil/shared/engine/source/engine/platform/text_entry.cpp	text_entry_close; tests/replay/verify_text_entry.py (8,000 cases, every call and the whole entry compared; mutation-checked)

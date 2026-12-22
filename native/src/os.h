@@ -4,6 +4,7 @@
 // that is the native convention; on Windows every host function the game calls, and every
 // game function the host calls, is declared D1_SYSV so the compiler converts.
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <string>
 
@@ -55,6 +56,14 @@ void make_dirs(const std::string& path);
 // ---- user-facing errors: a message box on Windows (a console window may close at once)
 void error_box(const std::string& text);
 void message_box(const std::string& text, bool error);  // in front of the game; returns when it is closed
+// A window that asks for a text, in front of the game; returns when it is closed, by the player or because `close` was
+// set. True, with the text, if the player accepted it. (Linux, where only the tests run: D1_TEXT_TEST's text, or false.)
+struct TextBox {
+    std::u16string title, hint;
+    uint32_t max;  // characters (UTF-16)
+    bool password;
+};
+bool text_box(const TextBox& box, std::u16string& text, const std::atomic<bool>& close);
 // The language the user has the system in, as a tag ("fr-FR", on Linux "fr_FR.UTF-8"); empty: unknown.
 std::string user_language();
 
