@@ -25,6 +25,9 @@ static const char* kDefaultFile = R"(# d1-native settings. Environment variables
 # A path relative to this folder, or a full path such as D:/Games/CUSA00219.
 game_dir = game                # [D1_GAME_DIR]
 
+# Keys of the window: F2 lets go of the mouse (and takes it again), F3 the stats overlay, F11 or Alt+Enter
+# fullscreen or a window.
+
 # Your name in the game (PSN online id): 3-16 letters, digits, - or _.
 name = Guardian                # [D1_NAME]
 
