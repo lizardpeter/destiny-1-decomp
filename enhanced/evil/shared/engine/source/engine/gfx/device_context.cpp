@@ -147,7 +147,7 @@ D1_GAME_ABI void cmdlist_begin_inherit_enhanced(GfxDevice* device, CmdListRecord
                 if (saved->sampler_set[st][sl] != 0) device->samplers[st][sl] = saved->samplers[st][sl];
                 const void* t = saved->textures[st][sl];
                 if (saved->texture_set[st][sl] != 0 && t != device->textures[st][sl])
-                    device->textures[st][sl] = game_function<D1_GAME_ABI bool(const void*)>(0x00f84710)(t) ? t : dummy;
+                    device->textures[st][sl] = native_texture_named(t) ? t : dummy;
             }
     }
     push_ctx(device);
@@ -235,17 +235,13 @@ D1_GAME_ABI void set_render_targets_enhanced(GfxDevice* device, const RenderTarg
     for (uint32_t i = 0; i < 4; i++) {
         bool bind = false;
         if (set->enabled[i] == 1) {
-            uint32_t format = game_function<D1_GAME_ABI uint32_t(const RenderTargetRegs*)>(0x00f82b00)(&set->targets[i]);
-            const uint32_t f = format & 0xFF;
-            bind = f <= 0x16 && f != 0 && (f | 2) != 0xF &&
-                   game_function<D1_GAME_ABI bool(uint32_t*, uint32_t)>(0x00f7d980)(&format, 0) &&
-                   game_function<D1_GAME_ABI bool(uint32_t*, uint32_t)>(0x00f7d780)(&format, 0) && uint8_t(format) != 0;
+            bind = native_render_target_bound(set->target_flags[i]);
         }
         device->targets[i] = bind ? set->targets[i] : RenderTargetRegs{};
         device->target_flags[i] = bind ? set->target_flags[i] : 0;
     }
     const bool depth = set->depth_enabled == 1 &&
-                       game_function<D1_GAME_ABI int(const DepthTargetRegs*)>(0x00f7e440)(&set->depth) != 0;
+                       native_render_target_bound(set->depth_record);
     device->depth = depth ? set->depth : DepthTargetRegs{};
     if (set->width != 0 && set->height != 0)
         game_function<D1_GAME_ABI void(GfxDevice*, uint32_t, uint32_t, uint32_t, uint32_t, float, float)>(0x007dfac0)(
@@ -357,7 +353,7 @@ D1_ENHANCED(007dee30, set_index_buffer_enhanced);
 
 D1_GAME_ABI void compute_copy_enhanced(GfxDevice* device, const void* source, int32_t sx, int32_t sy, int32_t w, int32_t h,
                                        const void* dest, int32_t dx, int32_t dy) {
-    native_compute_copy(uint64_t(device), source, sx, sy, w, h, dest, dx, dy);
+    native_compute_copy(uint64_t(device), native_target_of(source), sx, sy, w, h, native_target_of(dest), dx, dy);
 }
 D1_ENHANCED(007e05c0, compute_copy_enhanced);
 
@@ -366,11 +362,8 @@ D1_ENHANCED(007e05c0, compute_copy_enhanced);
 // renderer reads) and makes none of its console context calls (the Gnm calls d1-native stubbed out).
 namespace {
 const void* dummy_pointer() { return image_global<const void*>(0x01a1f4b8); }
-// An engine texture is valid when it carries its native texture; only one still described by a T#
-// (packaged assets' converted T#s, render-target T#s) is asked the PS4 question, the T# type field.
-bool texture_valid(const void* t) {
-    return native_engine_texture_described(t) || game_function<D1_GAME_ABI bool(const void*)>(0x00f84710)(t);
-}
+// A texture is valid when it names something native: its own texture, or a render target's fill.
+bool texture_valid(const void* t) { return native_texture_named(t); }
 void unbind_cbs(GfxDevice* device, uint32_t stage, uint32_t slot) { native_bind_constants(uint64_t(device), stage, slot, nullptr, 0); }
 void* alloc(GfxDevice* device, uint32_t bytes, int32_t align) {  // (the native constant allocation)
     return native_alloc_constants_raw(uint64_t(device), bytes, uint32_t(align));
@@ -648,50 +641,37 @@ D1_GAME_ABI void clear_depth_stencil_enhanced(float, GfxDevice* device, uint32_t
 }
 D1_ENHANCED(007e2760, clear_depth_stencil_enhanced);
 
-D1_GAME_ABI void clear_depth_by_draw_enhanced(GfxDevice* device, const DepthTargetRegs* target) {
-    if (!game_function<D1_GAME_ABI bool(const DepthTargetRegs*)>(0x00f7e4c0)(target)) return;
-    game_function<D1_GAME_ABI void(GfxDevice*, uint32_t, uint32_t, uint32_t, uint32_t, float, float)>(0x007dfac0)(
-        device, device->viewport_xywh[0], device->viewport_xywh[1], device->viewport_xywh[2], device->viewport_xywh[3],
-        device->viewport_z[0], device->viewport_z[1]);
-    device->vs = reinterpret_cast<const VsWrapper*>(uintptr_t(1));
-    device->ps = reinterpret_cast<const void*>(uintptr_t(1));
-    native_ctx_shaders(uint64_t(device), device->vs, device->ps);
-}
+// Resolving a depth surface's hierarchical metadata (HTILE) so it can be sampled: a native image has none, which
+// is the faithful function's own answer for a surface without it.
+D1_GAME_ABI void clear_depth_by_draw_enhanced(GfxDevice*, const DepthTargetRegs*) {}
 D1_ENHANCED(007df850, clear_depth_by_draw_enhanced);
 
-D1_GAME_ABI bool decompress_target_enhanced(GfxDevice* device, const RenderTargetRegs* target, uint32_t) {
-    if (!game_function<D1_GAME_ABI bool(const RenderTargetRegs*)>(0x00f82b70)(target)) return false;
-    game_function<D1_GAME_ABI void(GfxDevice*, const RenderTargetRegs*)>(0x007e0240)(device, target);
-    game_function<D1_GAME_ABI void(GfxDevice*)>(0x007e0430)(device);
-    return true;
-}
+// Expanding a fast-cleared colour target (CMASK): a native clear leaves none, the faithful answer without it.
+D1_GAME_ABI bool decompress_target_enhanced(GfxDevice*, const RenderTargetRegs*, uint32_t) { return false; }
 D1_ENHANCED(007e2000, decompress_target_enhanced);
 
-D1_GAME_ABI void copy_texture_enhanced(GfxDevice* device, const void*, const RenderTargetRegs* target) {
+// A target copied into another of its size and format (the console draws it as a texture): an image copy (P0090).
+D1_GAME_ABI void copy_texture_enhanced(GfxDevice* device, const void* source, const RenderTargetRegs* target) {
+    native_render_target_copy(uint64_t(device), native_target_of(source), native_target_of(target));
     game_function<D1_GAME_ABI void(GfxDevice*, const RenderTargetRegs*)>(0x007e0240)(device, target);
     game_function<D1_GAME_ABI void(GfxDevice*)>(0x007e0430)(device);
 }
 D1_ENHANCED(007e0040, copy_texture_enhanced);
 
 D1_GAME_ABI void resolve_depth_enhanced(GfxDevice* device, const DepthTargetRegs* source, const DepthTargetRegs*) {
-    // (the source depth made readable, P0035; named by its record's fill: copy_depth's callers 00818ae0
-    // and 00818ca0 pass a record's own depth block, P0062)
-    const auto* rec = reinterpret_cast<const RenderTargetRecord*>(reinterpret_cast<const uint8_t*>(source) - offsetof(RenderTargetRecord, depth_target));
-    native_gpu_flush_targets(uint64_t(device), nullptr, nullptr, 0, native_render_target_fill(*reinterpret_cast<const uint32_t*>(reinterpret_cast<const uint8_t*>(rec) + 0x14)));
+    // (the stencil plane goes with copy_depth's image copy; the source made readable, P0035)
+    native_gpu_flush_targets(uint64_t(device), nullptr, nullptr, 0, native_target_of(source));
     game_function<D1_GAME_ABI void(GfxDevice*, const void*)>(0x007e0240)(device, nullptr);
     game_function<D1_GAME_ABI void(GfxDevice*)>(0x007e0430)(device);
 }
 D1_ENHANCED(007e08a0, resolve_depth_enhanced);
 
 D1_GAME_ABI void copy_depth_enhanced(GfxDevice* device, const DepthTargetRegs* source, const DepthTargetRegs* dest) {
-    auto clear_by_draw = game_function<D1_GAME_ABI void(GfxDevice*, const DepthTargetRegs*)>(0x007df850);
-    clear_by_draw(device, source);
+    // A depth target copied into another (P0090): the console draws depth, then stencil, through colour views of
+    // the two surfaces; natively one image copy of both planes.
+    native_render_target_copy(uint64_t(device), native_target_of(source), native_target_of(dest));
     game_function<D1_GAME_ABI void(GfxDevice*, const void*)>(0x007e0240)(device, nullptr);
     game_function<D1_GAME_ABI void(GfxDevice*)>(0x007e0430)(device);
-    auto stencil_addr = game_function<D1_GAME_ABI uint32_t(const DepthTargetRegs*)>(0x00079280);
-    if (stencil_addr(source) != 0 && stencil_addr(dest) != 0)
-        game_function<D1_GAME_ABI void(GfxDevice*, const DepthTargetRegs*, const DepthTargetRegs*)>(0x007e08a0)(device, source, dest);
-    clear_by_draw(device, dest);
     device->vs = reinterpret_cast<const VsWrapper*>(uintptr_t(1));
     device->ps = reinterpret_cast<const void*>(uintptr_t(1));
     native_ctx_shaders(uint64_t(device), device->vs, device->ps);
@@ -757,11 +737,8 @@ D1_GAME_ABI void clear_by_compute_enhanced(GfxDevice* device, void*, uint32_t, c
 }
 D1_ENHANCED(007e1d10, clear_by_compute_enhanced);
 
-D1_GAME_ABI bool fast_clear_target_enhanced(Color4, GfxDevice* device, const RenderTargetRegs* target, uint32_t) {
-    if (!game_function<D1_GAME_ABI bool(const RenderTargetRegs*)>(0x00f82b70)(target)) return false;
-    game_function<D1_GAME_ABI void(GfxDevice*, void*, uint32_t, const void*, uint32_t)>(0x007e1d10)(device, nullptr, 0, nullptr, 0);
-    return true;
-}
+// Clearing through a target's metadata (CMASK): a native target has none; the clear itself is native (clear_enhanced).
+D1_GAME_ABI bool fast_clear_target_enhanced(Color4, GfxDevice*, const RenderTargetRegs*, uint32_t) { return false; }
 D1_ENHANCED(007e1ea0, fast_clear_target_enhanced);
 
 D1_GAME_ABI void device_frame_reset_enhanced(GfxDevice* device) {
@@ -816,7 +793,6 @@ D1_GAME_ABI bool present_prepare_enhanced(GfxDevice* device, const uint16_t* res
         game_function<D1_GAME_ABI void()>(0x00818300)();
     }
     game_function<D1_GAME_ABI void(const RenderTargetRegs*)>(0x00818e20)(&device->display_targets[device->globals->display_buffer]);
-    native_display_record(device->globals->display_buffer, device->display_width, device->display_height);  // (P0061)
     return true;
 }
 D1_ENHANCED(007e5590, present_prepare_enhanced);
@@ -992,7 +968,6 @@ D1_GAME_ABI bool gfx_device_init_enhanced(GfxDevice* device, GfxGlobals* globals
         __atomic_exchange_n(&image_global<uint32_t>(0x026e2cdc), 1u, __ATOMIC_SEQ_CST);
     }
     put<uint64_t>(device, 0x25AC, 0x100000003ull);
-    const uint32_t depth_format = game_function<D1_GAME_ABI uint32_t(uint32_t)>(0x00f7d5a0)(3);
     const uint32_t ctx_kind = game_function<D1_GAME_ABI uint32_t()>(0x00f8a990)();
     void* ctx0_dcb = game_function<D1_GAME_ABI void*(uint64_t, uint32_t)>(0x000b48f0)(ctx_kind, 0xE);
     void* ctx1_dcb = game_function<D1_GAME_ABI void*(uint64_t, uint32_t)>(0x000b48f0)(ctx_kind, 0xE);
@@ -1010,10 +985,6 @@ D1_GAME_ABI bool gfx_device_init_enhanced(GfxDevice* device, GfxGlobals* globals
     auto context_init = game_function<D1_GAME_ABI void(GfxContext*, void*, void*, uint32_t, uint64_t, uint64_t, uint64_t, uint32_t)>(0x00f8eba0);
     context_init(&device->contexts[0], ctx0_dcb, get<void*>(globals, 0x08), get<uint32_t>(globals, 0x18), 0, 0, 0, 0);
     context_init(&device->contexts[1], ctx1_dcb, get<void*>(globals, 0x10), get<uint32_t>(globals, 0x18), 0, 0, 0, 0);
-    uint32_t color_format, depth_target_format;
-    auto format = game_function<D1_GAME_ABI void(uint32_t*, uint32_t, uint32_t, uint32_t)>(0x00f859b0);
-    format(&color_format, 1, 0xF2E00A, 1);
-    format(&depth_target_format, 4, depth_format, 1);
     const uint64_t height = device->display_height & 0xFFFF;
     const uint32_t width = device->display_width;
     alignas(8) uint8_t mode[8] = {};
@@ -1021,19 +992,10 @@ D1_GAME_ABI bool gfx_device_init_enhanced(GfxDevice* device, GfxGlobals* globals
     const uint64_t size = uint64_t(uint16_t(width)) | height << 16;
     game_function<D1_GAME_ABI void(GfxDevice*, uint64_t, uint64_t, uint64_t)>(0x008180f0)(
         device, uint64_t(get<uint32_t>(mode, 0)) | uint64_t(get<uint16_t>(mode, 4)) << 32, size, size);
-    uint64_t buffers[3];
-    for (int k = 0; k < 3; ++k) {  // (the display buffers' render targets and memory)
-        RenderTargetRegs* rt = &device->display_targets[k];
-        const uint32_t bytes = game_function<D1_GAME_ABI uint32_t(RenderTargetRegs*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
-                                                                  uint32_t, uint32_t, uint64_t, uint64_t)>(0x00f81f80)(
-            rt, device->display_width, device->display_height, 1, 0xF2E00A, color_format, 0, 0, 0, 0);
-        auto* memory = game_function<D1_GAME_ABI uint8_t*(uint64_t, uint32_t)>(0x000b4a60)(bytes, 0xE);
-        buffers[k] = uint64_t(memory);
-        std::memset(memory, 0xFF, bytes);
-        game_function<D1_GAME_ABI void(RenderTargetRegs*, uint32_t)>(0x00c2e290)(rt, uint32_t(uint64_t(memory) >> 8));
-        game_function<D1_GAME_ABI void(RenderTargetRegs*, uint32_t)>(0x00f82aa0)(rt, 0);
-        game_function<D1_GAME_ABI void(RenderTargetRegs*, uint32_t)>(0x00417af0)(rt, 0);
-    }
+    // The display buffers are the presenter's images, known by number (P0089): no console target or memory is made
+    // for them, and record 1 names the frame's by its fill (render_target_display).
+    std::memset(device->display_targets, 0, sizeof device->display_targets);
+    const uint64_t buffers[3] = {1, 2, 3};
     device->globals->display_buffer = 0;
     device->flips_started = 0;
     // (P0042) The presenter is the display: no video-out port, no flip queue (the flip wait and shutdown
@@ -1045,11 +1007,7 @@ D1_GAME_ABI bool gfx_device_init_enhanced(GfxDevice* device, GfxGlobals* globals
     put<uint32_t>(device->globals, 0x98, 3);
     put<uint32_t>(device->globals, 0xA8, 1);
     native_flip_rate_hint(1);
-    RenderTargetRegs* first = &device->display_targets[0];
-    const uint32_t buffer_width = game_function<D1_GAME_ABI uint32_t(RenderTargetRegs*)>(0x00263ef0)(first);
-    const uint32_t buffer_height = game_function<D1_GAME_ABI uint32_t(RenderTargetRegs*)>(0x00f82690)(first);
-    const int32_t pitch_tiles = game_function<D1_GAME_ABI int32_t(RenderTargetRegs*)>(0x00f82ad0)(first);
-    native_display_register_buffers(buffers, 3, buffer_width, buffer_height, uint32_t(pitch_tiles * 8 + 8));
+    native_display_register_buffers(buffers, 3, device->display_width, device->display_height, device->display_width);
     auto* indices = game_function<D1_GAME_ABI uint16_t*(uint64_t, uint32_t)>(0x000b4a60)(0x20000, 0xE);
     device->globals->quad_indices = indices;
     for (uint32_t i = 0; i < 0x10000; ++i) const_cast<uint16_t*>(device->globals->quad_indices)[i] = uint16_t(i);

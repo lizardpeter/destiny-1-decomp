@@ -554,6 +554,6 @@ replay test) updates the atlas's and the glyph table's GPU images itself, at the
 (`native_texture_written`: copied in the upload slot that goes before every later list). Those images are
 "written at their source": no memory watching, comparing or copying at a later draw or at submission. The
 hook that only announced the write for a later check is gone. The other CPU-written textures got the
-same treatment at their writers: the dynamic textures at `dynamic_texture_unlock` (P0046) and textures the
+same treatment at their writers: the dynamic textures at `dynamic_texture_unlock` (P0046; `native_render_target_written` since P0089) and textures the
 engine builds from blocks of others at the end of `texture_build` (P0047, replacing the `h_tile` hook on the
 console library's tiler).

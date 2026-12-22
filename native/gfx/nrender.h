@@ -7,6 +7,7 @@
 #include <cstring>
 #include <mutex>
 #include <functional>
+#include "../src/device_lists.h"
 #include <cstdint>
 #include <vector>
 #include "../src/native_mapping_contract.h"
@@ -160,7 +161,8 @@ enum : unsigned { kBindShaders = 1, kBindStreams = 2, kBindIndex = 4, kBindConst
 // slots: the part's slots the setter changed (streams: elements; constants: bit stage * 16 + slot).
 void recording_bind(ListRecording* list, unsigned what, uint32_t slots = ~0u);
 void recording_clear(ListRecording* list, const Draw* clear);  // (into that pass, at its call)
-void recording_copy(ListRecording* list, uint32_t src, uint32_t dst, const uint32_t* rect);
+void recording_copy(ListRecording* list, uint32_t src, uint32_t dst, const uint32_t* rect);  // (rect null: the whole target)
+void recording_read_back(ListRecording* list, uint32_t src, uint64_t memory, uint32_t pitch);
 void recording_zpass(ListRecording* list, uint64_t dest);
 void recording_predicate(ListRecording* list, uint64_t base, bool visible);  // (base 0: the predicate's end)
 // One draw recorded at its call into the list's open render pass, without the lock, when its targets
@@ -232,23 +234,22 @@ void buffer_free(uint32_t ref, uint64_t object);  // (the engine freed the objec
 // Ahead of time: translate a shader the caller read from the packages (an engine object in the caller's memory,
 // valid for the call) and compile its pipeline library. Thread-safe.
 void precompile_shader(const uint8_t* obj, bool vs);
-// The engine's CPU wrote a dynamic texture (a render-target record's T#, its base the memory written): the
-// image of the record's current fill takes it at that write.
-void texture_written(const uint32_t* tsharp);
+// The engine's CPU wrote a dynamic texture (a render-target record with no target): the image of the record's
+// fill takes the rows at that write.
+void target_written(uint32_t id, const uint8_t* rows, uint32_t pitch);
 uint64_t texture_source_writes();  // (statistics, since the last call)
-// The engine filled a render-target record (its render target or its T#) / is releasing it:
-// the renderer owns the record's image from the fill (made before any draw uses it).
-void target_record_filled(const uint32_t* record, uint32_t format);
+// The engine filled a render-target record's target / what its users sample (device_lists.h): the fill's reference.
+uint32_t target_filled(const NativeTargetFill& t);
+uint32_t target_view(const NativeTargetFill& t, NativeTargetSource source);
 // The native samplers an engine sampler descriptor is (backend/samplers.h): lin | near << 16; 0: none.
 uint32_t engine_sampler(uint32_t* ssharp);
 
-void target_record_released(const uint32_t* record);
 void discard_recorded(uint32_t handle);
 void after_gpu(std::function<void()> fn);
 void flip(uint64_t addr, uint32_t width, uint32_t height, uint64_t frame, bool dump);
 // The display buffers sceVideoOutRegisterBuffers declared (the targets a flip shows).
 // The engine put display buffer `index` (w x h) in record 1: a fill of record 1 with that buffer's image.
-void display_record(uint32_t index, uint32_t w, uint32_t h);
+uint32_t display_record(uint32_t index, uint32_t w, uint32_t h);
 void print_stats();
 // The exponent the presented frame's colours are raised to (1: as they are); from any thread.
 void set_display_gamma(float gamma);

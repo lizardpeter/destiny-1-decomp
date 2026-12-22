@@ -664,12 +664,11 @@ void add(int c, ng::Draw* d) {
 // a region of one render target into another (constant buffer {dx, dy, sx, sy, w, h} for the copy
 // shader at G+0x68, dispatched in 8x8 groups). Recorded natively as an image copy between the two
 // targets' own images, in order with the context's draws.
-D1_SYSV void r_compute_copy(uint64_t dev, const uint32_t* src, uint32_t sx, uint32_t sy, uint32_t w, uint32_t h,
-                            const uint32_t* dst, uint32_t dx, uint32_t dy) {
+void r_compute_copy(uint64_t dev, uint32_t src, uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, uint32_t dst, uint32_t dx, uint32_t dy) {
     const int c = ctx_of_dev(dev);
-    if (c < 0 || !src || !dst || !w || !h) return;
+    if (c < 0 || !w || !h) return;
     const uint32_t r[6] = {sx, sy, w, h, dx, dy};
-    ng::recording_copy(recording(c), nb::block_fill_ref(src), nb::block_fill_ref(dst), r);
+    ng::recording_copy(recording(c), src, dst, r);
 }
 
 // A render view's state snapshot (0x7DB900 saves the main context's state into the view at +0xC18
@@ -1190,7 +1189,7 @@ void device_list_inherit(uint64_t device, uint64_t saved) { nd::list_inherit(dev
 void device_list_close(uint64_t device, uint64_t record) { nd::list_close(device, record); }
 void device_list_new_pass(uint64_t device) { nd::new_pass(device); }
 uint32_t native_render_target_fill(uint32_t id) { return nb::fill_ref(id); }
-void native_display_record(uint32_t index, uint32_t w, uint32_t h) { ng::display_record(index, w, h); }
+uint32_t native_display_record(uint32_t index, uint32_t w, uint32_t h) { return ng::display_record(index, w, h); }
 uint32_t native_render_target_binding(uint32_t id) {
     const uint32_t f = nb::fill_ref(id);
     return f == nb::kNoFill ? f : f | nb::slice(id) << nb::kSliceShift;
@@ -1218,8 +1217,9 @@ void native_draw_indexed(uint64_t device, uint32_t prim, int32_t first, uint32_t
     DrawCallTimer t;
     capture_indexed(device, prim, first, count, instances, caller);
 }
-void native_render_target_filled(const void* record, uint32_t format) { ng::target_record_filled(static_cast<const uint32_t*>(record), format); }
-void native_render_target_released(const void* record) { ng::target_record_released(static_cast<const uint32_t*>(record)); }
+uint32_t native_render_target_filled(const NativeTargetFill& t) { return ng::target_filled(t); }
+uint32_t native_render_target_view(const NativeTargetFill& t, NativeTargetSource source) { return ng::target_view(t, source); }
+void native_render_target_written(uint32_t id, const void* rows, uint32_t pitch) { ng::target_written(id, static_cast<const uint8_t*>(rows), pitch); }
 void native_gpu_sync(uint64_t device) {
     const int c = nd::ctx_of_dev(device);
     if (c < 0) return;
@@ -1298,7 +1298,6 @@ void native_predicate_begin(uint64_t device, const uint64_t* counters, bool visi
     nd::ctx_pred_on(field<uint64_t>(device, 0x50), uint64_t(counters), visible ? 1 : 0);
 }
 void native_predicate_end(uint64_t device) { nd::ctx_pred_off(field<uint64_t>(device, 0x50)); }
-void native_texture_written(const uint32_t* tsharp) { ng::texture_written(tsharp); }
 void native_bind_constants(uint64_t device, uint32_t stage, uint32_t slot, const void* addr, uint32_t bytes) {
     nd::bind_constants(field<uint64_t>(device, 0x50), stage, slot, uint64_t(addr), bytes);
 }
@@ -1343,10 +1342,14 @@ void native_texture_mips_pair_end() {  // (and a bind the apply did not complete
 void native_index_buffer(uint64_t device, uint32_t handle, const void* buffer) {
     native_ctx_index(device, handle, buffer);
 }
-void native_compute_copy(uint64_t device, const void* src, int32_t sx, int32_t sy, int32_t w, int32_t h, const void* dst,
-                         int32_t dx, int32_t dy) {
-    nd::r_compute_copy(device, static_cast<const uint32_t*>(src), uint32_t(sx), uint32_t(sy), uint32_t(w), uint32_t(h),
-                       static_cast<const uint32_t*>(dst), uint32_t(dx), uint32_t(dy));
+void native_render_target_copy(uint64_t device, uint32_t src, uint32_t dst) {
+    if (const int c = nd::ctx_of_dev(device); c >= 0) ng::recording_copy(nd::recording(c), src, dst, nullptr);
+}
+void native_render_target_read_back(uint64_t device, uint32_t src, uint64_t memory, uint32_t pitch) {
+    if (const int c = nd::ctx_of_dev(device); c >= 0 && memory) ng::recording_read_back(nd::recording(c), src, memory, pitch);
+}
+void native_compute_copy(uint64_t device, uint32_t src, int32_t sx, int32_t sy, int32_t w, int32_t h, uint32_t dst, int32_t dx, int32_t dy) {
+    nd::r_compute_copy(device, src, uint32_t(sx), uint32_t(sy), uint32_t(w), uint32_t(h), dst, uint32_t(dx), uint32_t(dy));
 }
 void native_device_execute_submit(NativeSubmission* batch) {
     if (!batch) return;

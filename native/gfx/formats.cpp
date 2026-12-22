@@ -76,6 +76,13 @@ VkFormat vk_format(uint32_t d, uint32_t n) {
     }
 }
 
+uint32_t texel_bytes(VkFormat f) {
+    for (const uint32_t d : {1u, 2u, 3u, 4u, 5u, 6u, 9u, 10u, 11u, 12u, 14u, 16u, 17u, 18u, 19u})
+        for (uint32_t n = 0; n < 16; ++n)
+            if (f != VK_FORMAT_UNDEFINED && vk_format(d, n) == f) return data_format(d).bpp / 8;
+    return 0;
+}
+
 uint32_t color_to_data_format(uint32_t c) {
     // COLOR_* numbering matches IMG_DATA_FORMAT_* for the formats render targets use
     return c;

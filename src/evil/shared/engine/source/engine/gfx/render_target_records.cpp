@@ -172,6 +172,31 @@ D1_GAME_ABI uint32_t render_target_allocate_b(uint32_t a, uint32_t b, const Rend
 }
 D1_FAITHFUL(00818930, render_target_allocate_b);
 
+// 0081b500: display buffer `target` becomes record 1's target: its descriptor (the table's default one), size, block
+// and T#, and its memory.
+D1_GAME_ABI void render_target_display(uint8_t* table, const RenderTargetRegs* target) {
+    std::memcpy(table + 0x110, image_global<const uint8_t*>(0x02707c38), 0x18);
+    auto put = [&](uint32_t at, auto v) { std::memcpy(table + at, &v, sizeof v); };
+    put(0x104, uint32_t(2));
+    put(0xFC, game_function<D1_GAME_ABI uint16_t(const RenderTargetRegs*)>(0x00263ef0)(target));
+    put(0xFE, game_function<D1_GAME_ABI uint16_t(const RenderTargetRegs*)>(0x00f82690)(target));
+    put(0xF8, uint32_t(0x38000));
+    std::memcpy(table + 0x180, target, 0x2C);
+    game_function<D1_GAME_ABI void(uint8_t*, uint8_t*, uint32_t)>(0x00f83e80)(table + 0x1AC, table + 0x180, 0);
+    put(0x138, uint64_t(game_function<D1_GAME_ABI uint32_t(const RenderTargetRegs*)>(0x00057e60)(target)) << 8);
+}
+D1_FAITHFUL(0081b500, render_target_display);
+
+// 007dffc0: a colour target copied into the memory the CPU reads it from (record +0x48), as a draw into a target
+// that lies there.
+D1_GAME_ABI void render_target_read_back(GfxDevice* device, const RenderTargetRecord* rec) {
+    alignas(8) uint32_t memory_target[12];
+    game_function<D1_GAME_ABI void(uint32_t*, const uint32_t*, uint32_t)>(0x00f826f0)(memory_target, rec->tsharp, 0);
+    game_function<D1_GAME_ABI void(uint32_t*, uint64_t)>(0x00c2e290)(memory_target, rec->cpu_memory >> 8);
+    game_function<D1_GAME_ABI void(GfxDevice*, const uint32_t*, const uint32_t*)>(0x007e0040)(device, rec->color_target, memory_target);
+}
+D1_FAITHFUL(007dffc0, render_target_read_back);
+
 // 0081c4b0: a copy of record id's T#, taken into the table's T# copies (+0x65CC, 0x20 bytes each; the
 // count at +0x5418, reset only by the table's initialisation 0081a650). Its users bind the copy.
 D1_GAME_ABI uint32_t* render_target_copy_tsharp_in(uint8_t* table, uint32_t id) {

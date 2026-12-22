@@ -18,6 +18,7 @@ FormatInfo data_format(uint32_t dfmt);
 // Vulkan format for a sampled image / render target; VK_FORMAT_UNDEFINED when unsupported.
 // nfmt: IMG_NUM_FORMAT_* (0 UNORM, 1 SNORM, 2 USCALED, 3 SSCALED, 4 UINT, 5 SINT, 7 FLOAT, 9 SRGB)
 VkFormat vk_format(uint32_t dfmt, uint32_t nfmt);
+uint32_t texel_bytes(VkFormat f);  // (an uncompressed colour format the CPU writes; 0: any other)
 // CB_COLOR_INFO FORMAT (COLOR_*) / NUMBER_TYPE -> the same data-format numbering
 uint32_t color_to_data_format(uint32_t color_format);
 

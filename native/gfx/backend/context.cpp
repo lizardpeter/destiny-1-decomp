@@ -137,6 +137,8 @@ void native_ctx_fixed(uint64_t device, const NativeFixedState* state) {
 void native_ctx_draws_on(uint64_t device, uint8_t on) { context(device).draws_on = on; }
 void native_ctx_context(uint64_t device, const void* c) { context(device).engine_context = uint64_t(c); }
 bool native_engine_texture_described(const void* object) { return nb::engine_texture_id(object) != 0; }
+bool native_texture_named(const void* object) { return nb::engine_texture_id(object) != 0 || nb::record_ref(object) != nb::kNoFill; }
+bool native_render_target_bound(uint32_t reference) { return nb::image_of(nb::fill_ref_of(reference) & 0xFFFFF) != 0; }
 bool native_engine_texture_create(void* object, uint32_t handle, uint32_t format, uint32_t width, uint32_t height,
                                   uint32_t mips) {
     return ng::engine_texture_create(object, handle, format, width, height, mips);

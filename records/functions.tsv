@@ -308,3 +308,7 @@ ps4-0133	00f03af0	matches	src/external_libraries/wwise/audio_output.cpp	sink_clo
 ps4-0133	00f03550	matches	src/external_libraries/wwise/audio_output.cpp	audio_frame; tests/replay/verify_audio_output.py (3,000 cases, every call logged; mutation-checked)
 ps4-0133	007da6f0	matches	src/evil/shared/engine/source/engine/gfx/display_gamma.cpp	display_gamma; tests/replay/verify_display_gamma.py (4,000 cases, mutation-checked)
 ps4-0133	007e0d70	matches	src/evil/shared/engine/source/engine/gfx/display_gamma.cpp	display_gamma_apply; tests/replay/verify_display_gamma.py (4,000 cases, mutation-checked)
+ps4-0133	00818f80	matches	src/evil/shared/engine/source/engine/gfx/dynamic_texture.cpp	dynamic_texture_lock; tests/replay/verify_dynamic_texture.py (5,000 cases: memory chosen by flag, none, pitch, locked bit); installed by d1-native with its enhanced override (P0089)
+ps4-0133	0081a600	matches	src/evil/shared/engine/source/engine/gfx/dynamic_texture.cpp	dynamic_texture_record_lock; tests/replay/verify_dynamic_texture.py
+ps4-0133	0081b500	matches	src/evil/shared/engine/source/engine/gfx/render_target_records.cpp	render_target_display; tests/replay/verify_render_target_records.py (3,000 cases); installed by d1-native with its enhanced override (P0089)
+ps4-0133	007dffc0	matches	src/evil/shared/engine/source/engine/gfx/render_target_records.cpp	render_target_read_back; tests/replay/verify_render_target_records.py (3,000 cases); installed by d1-native with its enhanced override (P0090)

@@ -81,9 +81,15 @@ Order from here (decided 2026-12-16, after steps 1's textures, buffers and shade
    once at the fill (`record_image`). Checked against the register-word path over about 100,000
    fills in Earth patrol before that path was deleted: the same image every time. Depth records
    always have a stencil (00819f80 makes both planes).
-   Still translating: the marks are read out of PS4 words (rule 2), a depth record's stencil-plane
-   address still comes from its register words (`bind_depth`, for T#-only records), T#-only records go by address
-   (`target_for`, `stencil_by_base`), and the engine still writes the PS4 blocks (rule 3).
+   Then finished (P0089): the enhanced fills write no PS4 block and no T#. The target fill states what the
+   engine asks for (`NativeTargetFill`: id, size, slices, kind, format, memory) and the view fill what users
+   sample (`NativeTargetSource`: the target, its stencil plane, or the record's own CPU-written memory), as the
+   engine's own branches choose it. The record's colour block, depth block and T# hold the fill's name alone
+   (`native_target_mark`), which the engine's copies carry along. `target_for`, `stencil_by_base`, the images and
+   targets by address, the ambiguous-address list and the T# decode of render targets are gone.
+   Readers of the words were listed first over the whole executable (the callers of every render-target and
+   T# accessor of the console library): only the device layer, the record code and the debug capture `0081c460`,
+   which ignores what it reads. The memory each allocation takes is still sized by the library (`00819d20`).
    Found so far: outside the device layer (007d/007e, all enhanced), the console library's render
    target functions are called only from the record code (render_target_fill 00819f20 and its helpers
    00819d20, 0081a0e0, 0081a2a0, 0081b500) and 007ca770 (depth-target setters). They use the format
@@ -612,7 +618,9 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
      with base `0x5666e000` and different words 1 and 3 than it had at its fill (base `0x56680000`), so
      something re-points records (their address `+0x40` and T#) after `00819f20` / `0081a330`.
    - T#-only records (no target flag `0x10000`: 116, 117, 118, 640x360 and 1x1) are sampled at
-     addresses whose memory another record's target renders: aliases of a target in another format.
+     addresses whose memory another record's target renders. (Corrected with P0089: there are no aliases here.
+     The 20 fixed records, 1-20, get their T# before their target, `0081a980`; and the movie player's planes,
+     `0033e600`, have no target because the CPU writes them.)
    - Engine objects outside the table hold target T#s too (heap objects at `0x404122060` /
      `0x4041220b0`: 512x512 R8 and 512x1 RGBA16F in the target region).
    So the source of a sampled target's identity is: the re-pointing function, the alias records and
@@ -1235,9 +1243,11 @@ CPU-written textures: the engine writes them in two places, and both now update 
 image at the write. The glyph cache's upload (P0043) and the dynamic textures of the render-target
 table, which the CPU writes between `dynamic_texture_lock` and `dynamic_texture_unlock` (`00818fa0`,
 faithful source in src/evil/shared/engine/source/engine/gfx/dynamic_texture.cpp,
-tests/replay/verify_dynamic_texture.py). Its enhanced override (P0046) calls `native_texture_written` with
-the record's own T# (at +0xb4) and the base of the memory the lock handed out, in place of the old hook
-that announced the write as an address range. At the character screen four records are written about
+tests/replay/verify_dynamic_texture.py). Its enhanced override (P0046, P0089) hands the
+rows and pitch the lock gave its caller to the image of the record's fill (`native_render_target_written`), in
+place of the old hook that announced the write as an address range; no T#, no detiling, no memory snapshot.
+A lock says whether its caller writes (`dynamic_texture_lock`'s second argument, which the console ignores). A
+caller that only reads leaves the image alone: until P0089 its unlock copied the CPU's stale memory over it. At the character screen four records are written about
 three times a frame; 0 writes are announced as ranges any more and 0 textures are copied at a draw.
 
 With every CPU write the renderer must know of now reported by the engine function that makes it,
@@ -1306,3 +1316,17 @@ Current main (`259df30`) on Linux, lavapipe (software Vulkan), 640x360, Earth pa
 
 The same scene with the build before 26 November (`4818e99`): pre-pass 10.7 ms and 100% recorded in
 parallel.
+
+## Target copies and read-backs (P0090)
+
+The engine copies one render target into another through `00818ae0` / `00818ca0`, which choose by the two records:
+`compute_copy` (`007e05c0`: another size or place), `copy_texture` (`007e0040`: the same size and format, drawn as a
+texture) and `copy_depth` (`007e0ae0`: depth, then stencil, drawn through colour views). Only the first was native.
+The other two made no copy at all: the draws they make on the console go through library calls the native device
+layer leaves out, and nothing had replaced them. Now each is one image copy between the two fills, in order with
+the context's draws (`native_render_target_copy`).
+
+A target whose record has flag bit 3 is also copied to memory the CPU reads (`007dffc0`, record `+0x48`), a few
+frames before the engine locks it: the 40x1 exposure result (records 2-4, `008439e0`), records 13-14 (`008a3620`) and
+15-20 (`008cc630`). `native_render_target_read_back` records the copy where the engine asks for it, and the rows reach
+that memory when the GPU has finished the submission. Before, the CPU read memory nothing had written.

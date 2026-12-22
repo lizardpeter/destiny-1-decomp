@@ -226,7 +226,6 @@ struct Image : nb::Image {
     ImageLifetime<Image> lifetime;
     uint32_t swap = 0;  // render target COMP_SWAP
     uint64_t base = 0;
-    bool bound = false;  // (a pass has rendered to it: a target made ahead for an engine record is not, at first)
     std::atomic<uint64_t> last_used{0};  // (latest submission that used it; recording threads raise it: touch_image)
     uint32_t bind_slice = 0;  // layered target: the slice the current pass renders
     uint32_t torn = 0;
@@ -316,6 +315,9 @@ struct Sub {
     uint32_t q_used = 0;
     struct ZRec { uint64_t dest; uint32_t boundary; uint64_t mapping; };
     std::vector<ZRec> zrecs;
+    // targets copied for the CPU (recording_read_back): from the buffer to its memory when the submission is done
+    struct ReadBack { const uint8_t* from; uint64_t memory, mapping; uint32_t row, pitch, rows; };
+    std::vector<ReadBack> read_backs;
     // dynamic textures (CPU-written memory, no resource) the list samples: their T# and the
     // hash of the memory when copied; checked again at submission (the CPU may still write
     // them between the list's end and its submission - the console reads them even later)
@@ -406,7 +408,6 @@ struct Renderer {
     uint64_t pcache_last_attempt_ns = 0;
     void save_pipeline_cache();
     std::unordered_map<uint64_t, std::unique_ptr<Image>> targets;   // (base, format, size)
-    std::unordered_map<uint64_t, Image*> target_by_base;            // newest target at an address
     std::vector<std::unique_ptr<Image>> retired;                    // replaced targets (still referenced)
     std::unordered_map<uint64_t, std::unique_ptr<Shader>> shaders;
     std::unordered_map<uint64_t, std::unique_ptr<Pipeline>> pipelines;
@@ -439,22 +440,6 @@ struct Renderer {
     void destroy_image(Image* img);
     ViewHandle view(Image* img, VkImageViewType type, VkComponentMapping comp, uint32_t base_level, bool depth_aspect, bool stencil_aspect = false);
     uint64_t ring_alloc(uint64_t size, uint64_t align = 256);
-    // bumped whenever a render target appears or the image bound at an address changes: what
-    // T#s on render targets resolve to (pipeline memo below)
-    std::atomic<uint64_t> targets_gen{1};
-    uint64_t gen_why[8] = {};  // (diagnostics: which bump)
-    std::vector<uint64_t> ambiguous_bases;  // sorted
-    // the same, append-only, read without a lock by the recording threads' pipeline caches
-    static constexpr uint32_t kAmbMax = 1024;
-    uint64_t amb_arr[kAmbMax] = {};
-    std::atomic<uint32_t> amb_n{0};
-    void publish_ambiguous(uint64_t base) {
-        const uint32_t n = amb_n.load(std::memory_order_relaxed);
-        if (n < kAmbMax) amb_arr[n] = base;
-        amb_n.store(n + 1, std::memory_order_release);  // (past kAmbMax: every T# counts as ambiguous)
-    }
-    // pipeline() key without the parts that need the shared maps; ambiguous = a T# names an
-    // address whose sampled image changes kind (then only pipeline() under the lock decides)
     static uint64_t color_format_signature(Image* const* colors) {
         uint64_t sig=0;
         for(unsigned i=0;i<8;++i)
@@ -468,39 +453,6 @@ struct Renderer {
     uint64_t pipe_key(const Draw& dr,Image* const* colors,Image* depth) const {
         return pipe_key(dr,color_format_signature(colors),depth_format_signature(depth));
     }
-    // what a pipeline sees of a render target sampled as a texture: dimensionality and kind
-    static uint32_t target_attrs(const Image* i) {
-        if (!i) return 0;
-        return 1u | uint32_t(i->is3d) << 1 | uint32_t(i->depth) << 2 |
-               (i->depth ? 0u : is_int_format(i->format) ? (is_sint_format(i->format) ? 16u : 8u) : 0u);
-    }
-    template <class M> void set_base(M& m, uint64_t base, Image* img) {
-        auto [it, added] = m.try_emplace(base, img);
-        if (added || it->second != img) {
-            if (added) (++targets_gen, ++gen_why[0]);
-            else if (target_attrs(it->second) != target_attrs(img) &&
-                     !std::binary_search(ambiguous_bases.begin(), ambiguous_bases.end(), base)) {  // (see below)
-                ambiguous_bases.insert(std::upper_bound(ambiguous_bases.begin(), ambiguous_bases.end(), base), base);
-                publish_ambiguous(base);
-                (++targets_gen, ++gen_why[0]);
-            }
-            it->second = img;
-        } else if (auto ib = images_by_base.find(base); ib != images_by_base.end() && ib->second.size() > 1) {
-            // (target_for picks among same-size images at one address by format)
-            bool other_attrs = false;
-            for (Image* c : ib->second)
-                if (c != img && c->w == img->w && c->h == img->h) other_attrs |= target_attrs(c) != target_attrs(img);
-            // an address whose sampled image alternates between kinds: pipeline() keys draws
-            // that sample it by what it resolves to (instead of invalidating every pipeline)
-            if (other_attrs && !std::binary_search(ambiguous_bases.begin(), ambiguous_bases.end(), base)) {
-                ambiguous_bases.insert(std::upper_bound(ambiguous_bases.begin(), ambiguous_bases.end(), base), base);
-                publish_ambiguous(base);
-                (++targets_gen, ++gen_why[1]);
-            }
-        }
-    }
-    // Asset residency and attachment aliases are separate namespaces. Only
-    // unregistered descriptors can depend on attachment-address mappings.
     // What the command buffer has bound: the engine's setters bind their part at their call (emit), a draw
     // call binds only a pipeline whose inputs a setter changed. Invalid: nothing bound (a new command buffer,
     // or a clear bound its own pipeline): everything is bound again.
@@ -798,39 +750,21 @@ struct Renderer {
     uint64_t texture_range_rejects=0, texture_upload_failures=0;
     std::atomic<uint64_t> expired_gpu_results{0};  // query results whose guest mapping expired before they landed
     std::atomic<uint64_t> lr_lists{0}, lr_ns{0}, lr_wait_ns{0}, lr_sub_ns{0}, lr_runs{0}, lr_resolve_locked{0}, lr_lock_why[3]{};  // (statistics)
-    // The engine's render-target records (engine/gfx/render_target_records.h): each record's image is
-    // made at the engine's own fill (record_filled, under the lock); which fill made which image is the
-    // native backend's (backend/render_targets.h). The record's T# carries its fill in its last word
-    // (0xD2 << 24 | fill << 8 | id; 0 in every console T#), so every copy of it names that fill.
-    size_t rec_n = 0;
-    std::atomic<uint64_t> rec0{0};  // (address of record 0, once the first fill has placed the table)
-    static constexpr uint32_t kRecords = nb::kRecords;
-
-    void record_carry(const uint32_t* rec, uint32_t id, Image* img, bool stencil);
-    uint64_t rec_fills = 0, rec_made = 0, rec_releases = 0;
+    // The engine's render-target records (engine/gfx/render_target_records.h): each record's image is made at the
+    // engine's own fill, from what the engine asks for (target_filled), and so is the view its users sample it
+    // through (target_view). Which fill made which image is the native backend's (backend/render_targets.h).
+    uint32_t target_filled(const NativeTargetFill& t);
+    uint32_t target_view(const NativeTargetFill& t, NativeTargetSource source);
+    void target_written(uint32_t id, const uint8_t* rows, uint32_t pitch);
+    uint64_t rec_fills = 0, rec_made = 0, rec_memory = 0;
     std::atomic<uint64_t> rec_samples{0}, rec_unready{0}, unnamed_samples{0};  // (statistics)
-    void record_filled(const uint32_t* rec, bool target_fill);  // target_fill: 00819f20's (else 0081a330's)
-    void record_released(const uint32_t* rec);
-    void record_tsharp_only(const uint32_t* rec);
-    uint64_t rec_tsharp_only = 0;
     ViewHandle record_view(Image* img, bool stencil, uint32_t view);  // (view: nb::view of the fill)
     void publish_view(uint32_t id, uint32_t fill);
-    // Native placement in the engine's render-target region (0x81A8F0: 0x1C200000 bytes, class 0xE):
-    // how a target's Vulkan memory need compares with the bytes the engine gives it there.
-    uint64_t rec_region = 0, rec_over = 0, rec_out = 0;
-    double rec_ratio_max = 0;
-    // Each target a record's fill made, by the register words of the fill (record +0x88 colour,
-    // +0x54 depth). The engine binds a target by passing those words on by value, so a binding names
-    // its record's image by them; the view word (slice range) is left out, as a binding of one slice
-    // of a layered target names the same record. Under the lock.
     static Image* image_of_ref(uint32_t ref) { return reinterpret_cast<Image*>(nb::image_of(ref) & ~uintptr_t(3)); }
     uint64_t binds_by_record = 0, binds_unrecorded = 0;
     Image* make_color_target(uint32_t slice_max, uint64_t base, VkFormat f, uint32_t w, uint32_t h, uint32_t swap);
-    Image* record_image(const uint32_t* rec, bool depth);  // a record's target, from its own fields
-    void depth_addresses(const uint32_t* d, Image* img);
     Image* make_depth_target(uint64_t base, VkFormat f, uint32_t w, uint32_t h, bool stencil);
-    void display_record(uint32_t index, uint32_t w, uint32_t h);  // (under m)
-    uint64_t rec_region_base = 0;  // (address of the engine's region base: table +0x155D0)
+    uint32_t display_record(uint32_t index, uint32_t w, uint32_t h);  // (under m)
     std::mutex pass_stats_m;
     std::unordered_map<uint64_t, uint32_t> pass_lists;  // engine pass -> lists that drew in it (this interval)
     uint64_t pass_draws = 0;
@@ -851,6 +785,7 @@ struct Renderer {
     void pass_begun(ListRecording& L, Image* const* colors, Image* depth, const uint32_t* color_refs, uint32_t depth_ref);
     void recording_clear(ListRecording& L, const Draw& d);
     void recording_copy(ListRecording& L, uint32_t src, uint32_t dst, const uint32_t* rect);
+    void recording_read_back(ListRecording& L, uint32_t src, uint64_t memory, uint32_t pitch);
     void recording_zpass(ListRecording& L, uint64_t dest);
     void recording_predicate(ListRecording& L, uint64_t base, bool visible);
     bool recording_draw(ListRecording& L, Draw* d);
@@ -947,15 +882,11 @@ struct Renderer {
     void predicate(uint64_t base, bool draw_if_visible);
     void store_query_predicates();
     void write_zpass_results(Sub& sb);
+    void write_read_backs(Sub& sb);
     struct TraceRec { uint64_t ps, vs, caller, off; uint32_t bytes, w, blend, count; };
     std::vector<TraceRec> traces;  // D1_NG_TRACE
-    std::unordered_map<uint64_t, Image*> stencil_by_base;  // separate stencil planes of depth targets (DB_STENCIL_*_BASE)
-    std::unordered_map<uint64_t, std::vector<Image*>> images_by_base;  // every render target image per address
-    Image* target_for(const fmt::TSharp& ts);
     ViewHandle texture_view(gcn::TexDim dim);
-    // Prepared linear bytes are optional and only valid for the full, non-streamed surface.
-    void texture_written(const uint32_t* t);
-    std::atomic<uint64_t> source_writes{0};  // (statistics: texture_written calls)
+    std::atomic<uint64_t> source_writes{0};  // (statistics: target_written calls)
     // lk: the renderer lock, which may be released on entry; taken only for what needs it
     void resolve_draw_resources(Draw& dr, std::unique_lock<std::mutex>* lk);
     struct DiskPipeSpec {
@@ -1147,7 +1078,7 @@ struct Renderer {
     bool draw_call(ListRecording& L, Draw& d);
     void clear_into(const Draw& dr, Image* const* colors, Image* depth);
     void copy_target(uint32_t src_ref, uint32_t dst_ref, const uint32_t* rect);
-    uint64_t target_copies = 0;
+    uint64_t target_copies = 0, target_read_backs = 0;
     // presentation
     bool make_swapchain(uint32_t w, uint32_t h);
     void destroy_swapchain(bool keep_surface);
@@ -1531,6 +1462,7 @@ void Renderer::write_results(uint32_t i, uint64_t serial) {
     if (res_state[i].compare_exchange_strong(z, serial << 2 | 1, std::memory_order_acq_rel)) {
         Sub& sb = subs[i];
         write_zpass_results(sb);
+        write_read_backs(sb);
         res_state[i].store(serial << 2 | 2, std::memory_order_release);
         return;
     }
@@ -1888,11 +1820,6 @@ void Renderer::flush_uploads() {
     pending.clear();
 }
 
-// Gnm RenderTarget: CB_COLOR_BASE, PITCH, SLICE, VIEW, INFO, ATTRIB, packed size, CMASK...
-// Colour target for one binding. A binding names its target by the register words the engine's
-// record fill made (record_filled): the record's image. The display buffers the video-out
-// registration declared (sceVideoOutRegisterBuffers) are the other targets the engine binds; they get
-// their image at their first binding. Anything else has no owner: a blocker, logged, not rendered.
 // A colour binding: a record's target by its fill (the reference 0081b130 handed the device, with the slice the
 // record renders; a display buffer is record 1's fill, display_record). kNoFill: no target in the slot.
 Image* Renderer::color_target(uint32_t ref, bool bind) {
@@ -1906,29 +1833,25 @@ Image* Renderer::color_target(uint32_t ref, bool bind) {
     }
     ++binds_by_record;
     if (bind) {
-        img->bound = true;
-        set_base(target_by_base, img->base, img);
         img->last_used = rc().submit_no, img->bind_slice = slice;  // (the slice this binding renders)
     }
     return img;
 }
 // The engine put display buffer `index` in record 1 (00818e20, from present_prepare): a fill of record 1
 // whose image is that buffer's (made here at its first use: 8_8_8_8 unorm, alt channel order, as the
-// engine's display format 0xF2E00A); the record's T# is marked with the fill, as a target fill's is.
-void Renderer::display_record(uint32_t index, uint32_t w, uint32_t h) {
+// engine's display format 0xF2E00A). Its fill reference; kNoFill: no image.
+uint32_t Renderer::display_record(uint32_t index, uint32_t w, uint32_t h) {
     auto* img = reinterpret_cast<Image*>(nb::display_image(index));
     if (const uint64_t base = nb::display_base(index); !img && base) {  // (on the upload list: the present thread records nothing)
         Recorder* const prev = upload_list();
         if (up_rec.cur != UINT32_MAX) img = make_color_target(0, base, fmt::vk_format(10, 0), w, h, 1), flush_uploads();
         tr = prev, nb::set_display_image(index, reinterpret_cast<uintptr_t>(img));
     }
-    if (!img) return;
+    if (!img) return nb::kNoFill;
     const uint32_t fill = nb::begin_fill(1);
     nb::set_image(1, fill, reinterpret_cast<uintptr_t>(img));
-    if (const uint64_t r0 = nb::records()) {
-        auto* t = reinterpret_cast<uint32_t*>(r0 + 0xE0 + 0xB4);  // (record 1's T#)
-        t[7] = 0xD2000000u | fill << 8 | 1, nb::set_view(1, fill, nb::view_of_tsharp(t)), publish_view(1, fill);
-    }
+    nb::set_view(1, fill, nb::view_of(0xF2E, 0)), publish_view(1, fill);
+    return fill << 8 | 1;
 }
 
 // A colour target's image, made at the engine's record fill (or a display buffer's first binding):
@@ -1953,13 +1876,7 @@ Image* Renderer::make_color_target(uint32_t slice_max, uint64_t base, VkFormat f
         }
         n->base = base, n->swap = swap;
         img = n.get();
-        if (auto old = targets.find(key); old != targets.end()) {
-            auto& v = images_by_base[base];
-            v.erase(std::remove(v.begin(), v.end(), old->second.get()), v.end());
-            retired.push_back(std::move(old->second));
-        }
-        images_by_base[base].push_back(n.get());
-        (++targets_gen, ++gen_why[2]);
+        if (auto old = targets.find(key); old != targets.end()) retired.push_back(std::move(old->second));
         targets[key] = std::move(n);
         ++st.targets;
     }
@@ -2007,7 +1924,6 @@ Image* Renderer::depth_target(uint32_t ref, bool bind) {
     }
     ++binds_by_record;
     if (bind) {
-        rimg->bound = true;
         rimg->last_used = rc().submit_no;
     }
     return rimg;
@@ -2029,92 +1945,72 @@ Image* Renderer::make_depth_target(uint64_t base, VkFormat f, uint32_t w, uint32
         }
         n->base = base;
         img = n.get();
-        images_by_base[base].push_back(img);
-        (++targets_gen, ++gen_why[3]);
         targets[key] = std::move(n);
         ++st.targets;
     }
     return img;
 }
-// A record's target, made from the record itself at the engine's fill (00819f20): its size, slices and
-// memory (+0x04, +0x08, +0x40) and the format code the fill took (a Gnm DataFormat: surface format
-// bits 0-7, channel type 8-11, channel selects 12-23), converted once here. Depth records always
-// carry a stencil (00819f80 makes both planes).
-Image* Renderer::record_image(const uint32_t* rec, bool depth) {
-    const uint32_t id = rec[5], code = nb::format(id);
-    const uint32_t w = rec[1] & 0xFFFF, h = rec[1] >> 16, slices = rec[2] & 0xFFFF;
-    const uint64_t addr = *reinterpret_cast<const uint64_t*>(rec + 0x10);
-    if (!w || !h || !addr) return nullptr;
-    if (depth) return make_depth_target(addr, VK_FORMAT_D32_SFLOAT_S8_UINT, w, h, true);
-    const VkFormat f = fmt::vk_format(code & 0xFF, code >> 8 & 0xF);
-    if (f == VK_FORMAT_UNDEFINED) return nullptr;
-    const uint32_t sel = code >> 12 & 0xFFF;  // (X Y Z W selects, 4..7 the channels)
-    // (X at bits 0-2: alt ZYXW, std_rev WZYX, alt_rev YZWX; a single channel kept in W, 0x800 (A8): alt_rev)
-    const uint32_t swap = sel == 0xF2E ? 1u : sel == 0x977 ? 2u : sel == 0x9F5 || sel == 0x800 ? 3u : 0u;
-    return make_color_target(slices >= 2 ? slices - 1 : 0, addr, f, w, h, swap);
-}
-
-// The per-binding state of a depth target (its read address, the stencil plane's addresses).
-// A depth record's addresses, from its own block at its fill: where T#-only records find it (the target, its
-// read base, and the stencil plane, which shaders read as an 8-bit texture at its own address).
-void Renderer::depth_addresses(const uint32_t* d, Image* img) {
-    const uint64_t base = uint64_t(d[4]) << 8, read_base = uint64_t(d[2]) << 8;
-    set_base(target_by_base, base, img);
-    if (read_base) set_base(target_by_base, read_base, img);
-    if (d[1] & 1)
-        for (const uint64_t sb : {uint64_t(d[3]) << 8, uint64_t(d[5]) << 8})
-            if (sb && sb != base) set_base(stencil_by_base, sb, img);
-}
-
-
-// A texture that is no engine resource: memory the CPU writes (the dynamic-texture slots, UI and
-// font pages) or a render target sampled through a T# whose surface the renderer has no image
-// for. Engine textures never come here; they are owned by their engine object (native_texture_*).
-// The image is keyed by its descriptor and reloaded when its memory changes.
-// An engine function wrote the texture's memory (the glyph cache's upload): its image is copied now, at the
-// write, in the upload slot that goes before every list submitted from here on. The engine buffers these
-// textures per frame itself (as for the console's GPU, which reads the memory when it runs the list).
-// The engine's CPU wrote a render-target record's texture (a dynamic texture, 00818fa0): t is the record's
-// T#, its base the memory written. Its rows go into the image the record's current fill made, the one draws
-// sample by fill, at this write: converted from the T#'s layout once, here.
-void Renderer::texture_written(const uint32_t* t) {
-    const uint32_t ref = (t[7] >> 24) == 0xD2 ? t[7] & 0xFFFFF : nb::kNoFill;
-    Image* const img = reinterpret_cast<Image*>(nb::image_of(ref) & ~uintptr_t(3));
-    const auto ts = fmt::decode_tsharp(t);
-    const auto fi = fmt::data_format(ts.dfmt);
-    if (!img || img->depth || img->swap || img->format != fmt::vk_format(ts.dfmt, ts.nfmt) || img->w != ts.width ||
-        img->h != ts.height || !fi.bpp || fi.bpp % 8 || fi.block || ts.type == 10 || ts.type == 11) {
-        static std::atomic<int> told{0};
-        if (told++ < 8) log("native renderer: BLOCKER: a CPU-written texture (%08x %08x %08x %08x .. %08x) has no image of its fill to write", t[0], t[1], t[2], t[3], t[7]);
-        ++texture_upload_failures;
-        return;
+// The engine filled a record's target (00819f20): its image, made now in the shared upload slot ahead of every list
+// that renders to it or samples it, and named by a new fill (references taken before keep the fill they name).
+// The format is the engine's code (a surface format, bits 0-7; a number type, 8-11; channel selects, 12-23).
+// Depth targets always carry a stencil (00819f80 makes both planes).
+uint32_t Renderer::target_filled(const NativeTargetFill& t) {
+    ++rec_fills;
+    Image* img = nullptr;
+    if (const VkFormat f = fmt::vk_format(t.format & 0xFF, t.format >> 8 & 0xF); t.width && t.height && t.memory && (t.depth || f)) {
+        Recorder* const prev = upload_list();
+        const uint64_t before = st.targets;
+        // (the channel order: X in the select's first bits; a single channel kept in W, 0x800, is A8)
+        const uint32_t sel = t.format >> 12 & 0xFFF, swap = sel == 0xF2E ? 1u : sel == 0x977 ? 2u : sel == 0x9F5 || sel == 0x800 ? 3u : 0u;
+        if (up_rec.cur != UINT32_MAX)
+            img = t.depth ? make_depth_target(t.memory, VK_FORMAT_D32_SFLOAT_S8_UINT, t.width, t.height, true)
+                          : make_color_target(t.slices >= 2 ? t.slices - 1u : 0u, t.memory, f, t.width, t.height, swap);
+        rec_made += st.targets != before;
+        tr = prev;
     }
-    tiling::Surface sf;
-    sf.tile_mode = ts.tiling, sf.bpp = fi.bpp, sf.block = false, sf.pow2 = ts.pow2;
-    sf.width = ts.width, sf.height = ts.height, sf.pitch = ts.pitch, sf.depth = sf.layers = sf.stored_layers = 1, sf.levels = 1;
-    tiling::layout(sf);
-    MappingSpans spans;
-    static thread_local std::vector<uint8_t> source;
-    source.resize(sf.total_size);
-    if (!guest_capture_read_spans(ts.base, sf.total_size, spans) || !guest_copy_current_spans(ts.base, sf.total_size, spans, source.data())) {
-        ++texture_range_rejects;
-        return;
+    if (!img) {
+        if (static int told = 0; told++ < 8) log("native renderer: BLOCKER: render target %u (%ux%u, format %x) has no native image", t.id, t.width, t.height, t.format);
+        return nb::kNoFill;
     }
+    nb::set_image(t.id, nb::begin_fill(t.id), reinterpret_cast<uintptr_t>(img));
+    return nb::fill_ref(t.id);
+}
+// What a record's users sample (0081a330): its target, its depth target's stencil plane, or, for a record with no
+// target, its own memory, which the CPU writes (the movie player's planes: target_written). Completes the fill.
+uint32_t Renderer::target_view(const NativeTargetFill& t, NativeTargetSource source) {
+    if (source == NativeTargetSource::Memory && (++rec_memory, target_filled(t) == nb::kNoFill)) return nb::kNoFill;
+    const uint32_t fill = nb::current_fill(t.id);
+    const uintptr_t img = nb::image(t.id, fill);
+    if (!img) return nb::kNoFill;
+    if (source == NativeTargetSource::Stencil) nb::set_image(t.id, fill, img | 2);
+    nb::set_view(t.id, fill, t.depth && source == NativeTargetSource::Target ? nb::view_of(0x924, 7) : nb::view_of(t.format >> 12, t.format >> 8));
+    publish_view(t.id, fill);
+    return nb::fill_ref(t.id);
+}
+// The engine's CPU wrote a record's memory (dynamic_texture_unlock): its rows, pitch bytes apart, go into the image
+// of the record's fill now, in the upload slot that goes before every list submitted from here on.
+void Renderer::target_written(uint32_t id, const uint8_t* rows, uint32_t pitch) {
     std::lock_guard lk(m);
+    Image* const img = image_of_ref(nb::fill_ref(id));
+    const uint32_t row = img && !img->depth && !img->is3d ? img->w * fmt::texel_bytes(img->format) : 0;
+    if (!row || pitch < row) {
+        if (texture_upload_failures++ < 8) log("native renderer: BLOCKER: a CPU-written texture (record %u, rows of %u bytes) has no image to write", id, pitch);
+        return;
+    }
     struct Restore { Recorder* p; ~Restore() { tr = p; } } restore{upload_list()};
     if (up_rec.cur == UINT32_MAX) return;
-    const uint64_t bytes = uint64_t(ts.width) * ts.height * (fi.bpp / 8);
+    const uint64_t bytes = uint64_t(row) * img->h;
     Buffer sb;
-    uint64_t off = (ring_head - ring_oldest) + bytes > ring.size / 2 ? UINT64_MAX : ring_alloc(std::max<uint64_t>(bytes, 16), 256);
+    uint64_t off = (ring_head - ring_oldest) + bytes > ring.size / 2 ? UINT64_MAX : ring_alloc(bytes, 256);
     const bool own = off == UINT64_MAX;
     if (!own) sb = ring, sb.map = ring.map + off;
-    else sb = make_buffer(std::max<uint64_t>(bytes, 16), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true), off = 0;
+    else sb = make_buffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true), off = 0;
     if (!sb.map) return;
-    tiling::detile(sf, 0, source.data(), sb.map);
+    for (uint32_t y = 0; y < img->h; ++y) std::memcpy(sb.map + uint64_t(y) * row, rows + uint64_t(y) * pitch, row);
     VkBufferImageCopy r{};
     r.bufferOffset = off;
     r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    r.imageExtent = {ts.width, ts.height, 1};
+    r.imageExtent = {img->w, img->h, 1};
     before_upload(img);
     vkCmdCopyBufferToImage(rc().cmd, sb.buf, img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
     if (own) subs[rc().cur].staging.push_back(sb);
@@ -2122,8 +2018,6 @@ void Renderer::texture_written(const uint32_t* t) {
     flush_uploads();
     ++source_writes;
 }
-
-
 // Mip levels the game never wrote (all zero) while level 0 has data: the console fills them on
 // the GPU (the 256x256 environment cube maps have only level 0 in memory), so sampling a
 // coarser level here read black - the speckled snow, whose sparkle cube is blended by LOD.
@@ -2379,31 +2273,6 @@ Buffer* Renderer::geometry_staging(uint64_t bytes, StagingSpan& span) {
 
 thread_local Renderer::Recorder* Renderer::tr = nullptr;
 
-
-// The render target a T# reads is the one whose surface it describes: the image at that address
-// with the T#'s size and format. The game reuses memory for several targets within a frame
-// (different sizes or formats at one address); each has its own image, and a T# names one of them
-// by its descriptor. Which target was drawn last never decides it, so the answer does not depend
-// on the order in which command lists reach the renderer. Measured in Earth patrol: 99.7% of
-// sampled targets match exactly one image this way; depth is sampled through a colour format,
-// so it matches by size; a T# that matches no image of its size gets the address's current target.
-Image* Renderer::target_for(const fmt::TSharp& ts) {
-    auto rt = target_by_base.find(ts.base);
-    if (rt == target_by_base.end()) return nullptr;  // (not a target now: see target_current)
-    const auto all = images_by_base.find(ts.base);
-    if (all == images_by_base.end()) return rt->second;
-    const VkFormat f = fmt::vk_format(ts.dfmt, ts.nfmt);
-    Image *exact = nullptr, *depth = nullptr, *sized = nullptr;
-    for (Image* c : all->second) {  // (creation order: the newest of equals wins)
-        // (an image made for an engine record that no pass has rendered to yet holds nothing:
-        // the memory's contents are another alias's)
-        if (!c->bound || c->w != ts.width || c->h != ts.height) continue;
-        sized = c;
-        if (c->depth) depth = c;
-        else if (c->format == f) exact = c;
-    }
-    return exact ? exact : depth ? depth : sized ? sized : rt->second;
-}
 
 // A slot that samples neither an engine texture nor a render target's fill: nothing native names what it reads.
 ViewHandle Renderer::texture_view(gcn::TexDim dim) {
@@ -4028,7 +3897,10 @@ void Renderer::begin_pass(Image* const* colors, Image* depth) {
 void Renderer::copy_target(uint32_t src_ref, uint32_t dst_ref, const uint32_t* r) {
     Image* src = color_target(src_ref, false);
     Image* dst = color_target(dst_ref, true);
-    if (!src || !dst || src == dst || src->depth || dst->depth) return;
+    if (!src || !dst || src == dst || src->depth != dst->depth) return;
+    const uint32_t whole[6] = {0, 0, std::min(src->w, dst->w), std::min(src->h, dst->h), 0, 0};
+    if (!r) r = whole;
+    const VkImageAspectFlags aspect = src->depth ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
     uint32_t sx = r[0], sy = r[1], w = r[2], h = r[3], dx = r[4], dy = r[5];
     if (uint64_t(dx) + w > dst->w || uint64_t(dy) + h > dst->h) dx = dy = 0;  // (callers with six arguments leave dx, dy unset)
     w = std::min({w, src->w - std::min(sx, src->w), dst->w - std::min(dx, dst->w)});
@@ -4037,7 +3909,7 @@ void Renderer::copy_target(uint32_t src_ref, uint32_t dst_ref, const uint32_t* r
     if (rc().in_pass) end_pass();
     barrier();
     const VkFormatFeatureFlags fs = format_props(src->format).optimalTilingFeatures, fd = format_props(dst->format).optimalTilingFeatures;
-    if ((fs & VK_FORMAT_FEATURE_BLIT_SRC_BIT) && (fd & VK_FORMAT_FEATURE_BLIT_DST_BIT) &&
+    if (!src->depth && (fs & VK_FORMAT_FEATURE_BLIT_SRC_BIT) && (fd & VK_FORMAT_FEATURE_BLIT_DST_BIT) &&
         is_int_format(src->format) == is_int_format(dst->format)) {
         VkImageBlit b{};
         b.srcSubresource = b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -4046,7 +3918,7 @@ void Renderer::copy_target(uint32_t src_ref, uint32_t dst_ref, const uint32_t* r
         vkCmdBlitImage(rc().cmd, src->image, VK_IMAGE_LAYOUT_GENERAL, dst->image, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
     } else if (src->format == dst->format) {
         VkImageCopy c{};
-        c.srcSubresource = c.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        c.srcSubresource = c.dstSubresource = {aspect, 0, 0, 1};
         c.srcOffset = {int32_t(sx), int32_t(sy), 0}, c.dstOffset = {int32_t(dx), int32_t(dy), 0}, c.extent = {w, h, 1};
         vkCmdCopyImage(rc().cmd, src->image, VK_IMAGE_LAYOUT_GENERAL, dst->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     } else {
@@ -4518,80 +4390,6 @@ bool Renderer::draw_call(ListRecording& L, Draw& d) {
 
 // Resources first (copies cannot run inside a render pass): targets, then textures (each
 // distinct target set and T# once per recording: thousands of draws share a few).
-// A record the engine just filled (its target, then its T#): its image is made now, in the shared
-// upload slot ahead of every list that renders to it or samples it, and published for the draws.
-void Renderer::record_filled(const uint32_t* rec, bool target_fill) {
-    const uint32_t id = rec[5];
-    if (!rec0.load(std::memory_order_relaxed)) {
-        // (records follow a 0x18-byte header; the region base is at the table's +0x155D0)
-        const uint64_t r0 = reinterpret_cast<uint64_t>(rec) - uint64_t(id) * 0xE0;
-        rec_region_base = r0 - 0x18 + 0x155D0;
-        rec_n = 0x60;  // (0081a650 initialises 96 records)
-        rec0.store(r0, std::memory_order_release);
-        nb::place_records(r0);
-    }
-    if (id >= rec_n) return;
-    const bool depth = (rec[0] & 0x100000) != 0;
-    uint32_t rt[13];
-    if (depth) std::memcpy(rt, rec + 0x15, 52);
-    else std::memcpy(rt, rec + 0x22, 44);
-    Recorder* const prev = upload_list();
-    ++rec_fills;
-    const uint64_t before = st.targets;
-    Image* img = up_rec.cur == UINT32_MAX ? nullptr : record_image(rec, depth);
-    if (img && depth) depth_addresses(rt, img);  // (its addresses, for T#-only records: the stencil plane's)
-    tr = prev;
-    if (st.targets != before) ++rec_made;
-    if (!img) return;
-    // Each target fill (00819f20) is a new fill: copies of the record made before it keep naming the
-    // fill they were made from. The T# fill that follows it (0081a330) completes the same fill.
-    const uint32_t fill = nb::fill_for(id, reinterpret_cast<uintptr_t>(img), target_fill);
-    // A depth record's T# reads the stencil when 0081a330 built it from the stencil plane (the T#'s
-    // own address words, as the engine wrote them; a T# that already names this fill was settled then).
-    const uint32_t tmark = rec[0x2D + 7];
-    const bool t_named = tmark == (0xD2000000u | fill << 8 | id);
-    const bool stencil = t_named ? (nb::image(id, fill) & 2) != 0
-                                 : depth && img->stencil && (rec[0] & 0x20000) && (rec[0x21] & 0xFFFF) != 0 &&
-                                       fmt::decode_tsharp(rec + 0x2D).base != img->base;
-    nb::set_image(id, fill, reinterpret_cast<uintptr_t>(img) | (stencil ? 2 : 0));
-    if (rec[0] & 0x20000) const_cast<uint32_t*>(rec)[0x2D + 7] = 0xD2000000u | fill << 8 | id, nb::set_view(id, fill, nb::view_of_tsharp(rec + 0x2D)), publish_view(id, fill);
-    const uint32_t bytes = rec[0x14];
-    const uint64_t addr = *reinterpret_cast<const uint64_t*>(rec + 0x10);
-    if (bytes) {
-        const uint64_t region = *reinterpret_cast<const uint64_t*>(rec_region_base);
-        if (region && addr >= region && addr < region + 0x1C200000ull) ++rec_region; else ++rec_out;
-        const double ratio = double(img->mem.size) / double(bytes);
-        if (ratio > 1.0) ++rec_over;
-        rec_ratio_max = std::max(rec_ratio_max, ratio);
-    }
-}
-// A T#-only record's own fill: its T# names it.
-void Renderer::record_carry(const uint32_t* rec, uint32_t id, Image* img, bool stencil) {
-    if (id >= kRecords) return;
-    auto* t = const_cast<uint32_t*>(rec + 0x2D);
-    const uintptr_t v = reinterpret_cast<uintptr_t>(img) | (stencil ? 2 : 0);
-    if ((t[7] >> 24) == 0xD2 && (t[7] & 0xFF) == id && nb::image(id, t[7] >> 8) == v) return;
-    const uint32_t fill = nb::begin_fill(id);
-    nb::set_image(id, fill, v);
-    t[7] = 0xD2000000u | fill << 8 | id, nb::set_view(id, fill, nb::view_of_tsharp(t)), publish_view(id, fill);
-}
-// A T#-only record (no target of its own; 008187e0 with the descriptor's flag 0x10): it reads memory
-// another record's target renders, in its own format. Which target is settled here, at its fill.
-void Renderer::record_tsharp_only(const uint32_t* rec) {
-    Image* img = nullptr;
-    bool stencil = false;
-    const auto ts = fmt::decode_tsharp(rec + 0x2D);
-    if (auto sit = stencil_by_base.find(ts.base); sit != stencil_by_base.end() && sit->second->stencil) img = sit->second, stencil = true;
-    else img = target_for(ts);
-    ++rec_tsharp_only;
-    if (img) record_carry(rec, rec[5], img, stencil);
-}
-void Renderer::record_released(const uint32_t* rec) {
-    const uint32_t id = rec[5];
-    if (!rec0.load(std::memory_order_relaxed) || id >= rec_n) return;
-    ++rec_releases;
-}
-
 // The submission's resources before its lists record: targets, then each draw's texture views. The
 // views come from the native texture table and the per-thread caches, so that part runs without the
 // renderer lock (lk unlocked, relock() to take it again); textures that are not engine textures
@@ -5059,6 +4857,32 @@ void Renderer::recording_copy(ListRecording& L, uint32_t src, uint32_t dst, cons
     sc.event(true, true);
     copy_target(src, dst, rect);
 }
+// A target copied to memory the CPU reads (render_target_read_back): into a buffer here, in order with the draws, and
+// from it into that memory when the GPU has finished the submission (write_results).
+void Renderer::recording_read_back(ListRecording& L, uint32_t ref, uint64_t memory, uint32_t pitch) {
+    ListScope sc(*this, L);
+    sc.event(true, true);
+    Image* const img = color_target(ref, false);
+    const uint32_t row = img && !img->depth ? img->w * fmt::texel_bytes(img->format) : 0;
+    if (!row || pitch < row) {
+        static int told = 0;
+        if (told++ < 8) log("native renderer: BLOCKER: target %x read back (rows of %u bytes) is not a colour target of that size", ref, pitch);
+        return;
+    }
+    Buffer b = make_buffer(uint64_t(row) * img->h, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true);
+    if (!b.map) return;
+    if (rc().in_pass) end_pass();
+    barrier();
+    VkBufferImageCopy r{};
+    r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    r.imageExtent = {img->w, img->h, 1};
+    vkCmdCopyImageToBuffer(rc().cmd, img->image, VK_IMAGE_LAYOUT_GENERAL, b.buf, 1, &r);
+    barrier();
+    Sub& sb = subs[rc().cur];
+    sb.staging.push_back(b);
+    sb.read_backs.push_back({b.map, memory, guest_mapping_identity(memory, uint64_t(pitch) * img->h), row, pitch, img->h});
+    ++target_read_backs;
+}
 // ZPASS_DONE: the occlusion counters dumped to dest.
 void Renderer::recording_zpass(ListRecording& L, uint64_t dest) {
     ListScope sc(*this, L);
@@ -5512,6 +5336,17 @@ void Renderer::store_query_predicates() {
         if (!write_predicate(slot, j.first, j.end, batch)) pred_slots[j.base].mapping = 0;
     }
     if (batch) barrier();
+}
+
+// When the submission is done: the targets it copied for the CPU, into the memory the engine reads them from.
+void Renderer::write_read_backs(Sub& sb) {
+    for (const auto& b : sb.read_backs)
+        if (!guest_write_current_mapping(b.memory, uint64_t(b.pitch) * b.rows, b.mapping, [](void* dest, void* opaque) {
+                const auto& b = *static_cast<const Sub::ReadBack*>(opaque);
+                for (uint32_t y = 0; y < b.rows; ++y) std::memcpy(static_cast<uint8_t*>(dest) + uint64_t(y) * b.pitch, b.from + uint64_t(y) * b.row, b.row);
+            }, const_cast<Sub::ReadBack*>(&b)))
+            ++expired_gpu_results;
+    sb.read_backs.clear();
 }
 
 // When the submission is done: every dump's counter into guest memory (DB 0 carries the count,
@@ -6059,6 +5894,7 @@ void recording_sync(ListRecording* l, const uint32_t* refs, uint8_t mask) { if (
 void recording_targets(ListRecording* l, const uint32_t* c, uint32_t d) { if (g && l) g->recording_targets(D1_LIST(l), c, d); }
 void recording_bind(ListRecording* l, unsigned what, uint32_t slots) { if (l) Renderer::recording_bind(D1_LIST(l), what, slots); }
 void recording_clear(ListRecording* l, const Draw* d) { if (g && l) g->recording_clear(D1_LIST(l), *d); }
+void recording_read_back(ListRecording* l, uint32_t src, uint64_t memory, uint32_t pitch) { if (g && l) g->recording_read_back(D1_LIST(l), src, memory, pitch); }
 void recording_copy(ListRecording* l, uint32_t src, uint32_t dst, const uint32_t* rect) { if (g && l) g->recording_copy(D1_LIST(l), src, dst, rect); }
 void recording_zpass(ListRecording* l, uint64_t dest) { if (g && l) g->recording_zpass(D1_LIST(l), dest); }
 void recording_predicate(ListRecording* l, uint64_t base, bool visible) { if (g && l) g->recording_predicate(D1_LIST(l), base, visible); }
@@ -6141,28 +5977,24 @@ void buffer_free(uint32_t ref, uint64_t object) { if (g) g->buffer_free(ref, obj
 uint32_t engine_buffer_bind(uint32_t ref, uint64_t object, uint32_t handle, uint64_t base, uint64_t size, bool repoint) {
     return g ? g->engine_buffer_bind(ref, object, handle, base, size, repoint) : ref;
 }
-void display_record(uint32_t index, uint32_t w, uint32_t h) {
-    if (!g) return;
+uint32_t display_record(uint32_t index, uint32_t w, uint32_t h) {
+    if (!g) return nb::kNoFill;
     std::lock_guard lk(g->m);
-    g->display_record(index, w, h);
+    return g->display_record(index, w, h);
 }
-void target_record_filled(const uint32_t* rec, uint32_t format) {
-    if (!g) return;
+uint32_t target_filled(const NativeTargetFill& t) {
+    if (!g || t.id >= nb::kRecords) return nb::kNoFill;
     std::lock_guard lk(g->m);
-    if (format != ~0u) nb::set_format(rec[5], format);
-    if (rec[0] & 0x10000) g->record_filled(rec, format != ~0u);
-    else if (rec[0] & 0x20000) g->record_tsharp_only(rec);
+    return g->target_filled(t);
 }
-void target_record_released(const uint32_t* rec) {
-    if (!g || !(rec[0] & 0x10000)) return;
+uint32_t target_view(const NativeTargetFill& t, NativeTargetSource source) {
+    if (!g || t.id >= nb::kRecords) return nb::kNoFill;
     std::lock_guard lk(g->m);
-    g->record_released(rec);
+    return g->target_view(t, source);
 }
 uint32_t engine_sampler(uint32_t* S) { return g ? g->samplers.engine(S) : 0; }
 
-void texture_written(const uint32_t* tsharp) {
-    if (g && tsharp) g->texture_written(tsharp);
-}
+void target_written(uint32_t id, const uint8_t* rows, uint32_t pitch) { if (g && rows) g->target_written(id, rows, pitch); }
 uint64_t texture_source_writes() { return g ? g->source_writes.exchange(0) : 0; }
 void after_gpu(std::function<void()> fn) {
     if (!g) return fn();
@@ -6380,10 +6212,6 @@ void print_stats() {
             "%.1f state bindings per draw, %.0f ns each (summed over threads) | pipeline memo %llu hits, %llu misses",
             n / std::max(1.0, double(s.frames - s.t_frames)), 100.0 * double(g->par_draws) / n, double(s.t_pipe) / n, double(s.t_cmd) / n,
             double(s.binds) / n, s.binds ? double(s.t_set) / double(s.binds) : 0.0, (unsigned long long)s.memo_hits, (unsigned long long)s.memo_misses);
-    if (std::getenv("D1_NG_LOG_GEN"))
-        log("native renderer: target generation bumps: new/changed binding %llu, same-size alias %llu, new color %llu, new depth %llu, CPU rewrite %llu",
-            (unsigned long long)g->gen_why[0], (unsigned long long)g->gen_why[1], (unsigned long long)g->gen_why[2],
-            (unsigned long long)g->gen_why[3], (unsigned long long)g->gen_why[4]);
     log("native renderer: %llu prepared native geometry bindings consumed without recording-thread resource lookup",(unsigned long long)g->native_geometry_bindings);
     g->native_geometry_bindings=0;
     log("native renderer: grouped queue submissions %llu, driver calls avoided %llu",(unsigned long long)g->grouped_submissions,(unsigned long long)g->queue_calls_saved);
@@ -6506,18 +6334,14 @@ void print_stats() {
                 double(g->pass_lists.size()) / fr2, g->pass_lists.empty() ? 0.0 : 100.0 * double(multi) / double(g->pass_lists.size()), most);
             g->pass_lists.clear(), g->pass_draws = 0;
         }
-        log("native renderer: render-target records: %llu filled (%llu new images), %llu released; target bindings: %llu by record, %llu with no owner (blocker); "
-            "sampled targets: %llu resolutions of a fill, %llu records not filled yet; slots naming nothing native %llu (blocker); T#-only records %llu",
-            (unsigned long long)g->rec_fills, (unsigned long long)g->rec_made, (unsigned long long)g->rec_releases,
+        log("native renderer: render-target records: %llu filled (%llu new images), %llu of them CPU-written memory; target bindings: %llu by record, %llu with no owner (blocker); "
+            "sampled targets: %llu resolutions of a fill, %llu records not filled yet; slots naming nothing native %llu (blocker)",
+            (unsigned long long)g->rec_fills, (unsigned long long)g->rec_made, (unsigned long long)g->rec_memory,
             (unsigned long long)g->binds_by_record, (unsigned long long)g->binds_unrecorded, (unsigned long long)g->rec_samples.exchange(0),
-            (unsigned long long)g->rec_unready.exchange(0), (unsigned long long)g->unnamed_samples.exchange(0),
-            (unsigned long long)std::exchange(g->rec_tsharp_only, 0));
-        g->rec_fills = g->rec_made = g->rec_releases = g->binds_by_record = g->binds_unrecorded = 0;
-        log("native renderer: render-target placement: %llu in the engine's region, %llu outside; Vulkan needs more than the engine's bytes for %llu (at most %.2fx)",
-            (unsigned long long)g->rec_region, (unsigned long long)g->rec_out, (unsigned long long)g->rec_over, g->rec_ratio_max);
-        g->rec_region = g->rec_out = g->rec_over = 0, g->rec_ratio_max = 0;
-        log("native renderer: engine target copies %llu", (unsigned long long)g->target_copies);
-        g->target_copies = 0;
+            (unsigned long long)g->rec_unready.exchange(0), (unsigned long long)g->unnamed_samples.exchange(0));
+        g->rec_fills = g->rec_made = g->rec_memory = g->binds_by_record = g->binds_unrecorded = 0;
+        log("native renderer: engine target copies %llu, targets read back by the CPU %llu", (unsigned long long)g->target_copies, (unsigned long long)g->target_read_backs);
+        g->target_copies = g->target_read_backs = 0;
         {
             const nb::Bindless::Usage u = g->bindless.usage();
             uint32_t aniso = 0;

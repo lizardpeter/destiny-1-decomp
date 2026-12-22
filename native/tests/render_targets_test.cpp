@@ -12,12 +12,6 @@ static int failures = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++failures; } } while (0)
 
 int main() {
-    alignas(16) static unsigned char table[kRecords * kRecordBytes];
-    const uint64_t r0 = reinterpret_cast<uint64_t>(table);
-    CHECK(block_fill_ref(table + kColourBlock) == kNoFill);  // (no table placed yet)
-    place_records(r0);
-    CHECK(records() == r0);
-
     // a fill, its image, its reference
     const uint32_t f1 = begin_fill(7);
     CHECK(f1 != 0 && current_fill(7) == f1);
@@ -26,9 +20,6 @@ int main() {
     const uint32_t ref1 = fill_ref(7);
     CHECK(ref1 == (f1 << 8 | 7));
     CHECK(image_of(ref1) == 0x1000);
-    CHECK(block_fill_ref(table + 7 * kRecordBytes + kColourBlock) == ref1);
-    CHECK(block_fill_ref(table + 7 * kRecordBytes + kColourBlock + 4) == kNoFill);  // (not a block)
-    CHECK(block_fill_ref(table + kRecords * kRecordBytes + kColourBlock) == kNoFill);
 
     // the record filled again: the old reference keeps its image
     const uint32_t f2 = begin_fill(7);
@@ -49,8 +40,7 @@ int main() {
     CHECK(current_fill(7) == f2);
     CHECK(image(7, f2) == 0);
 
-    set_format(3, 0x00fac00a);
-    CHECK(format(3) == 0x00fac00a && format(kRecords) == 0);
+    CHECK(view_select(view_of(0xFAC, 0)) == 0xFAC && view_type(view_of(0xFAC, 7)) == 9 && view_nfmt(view_of(0xFAC, 7)) == 7);
 
     if (failures) return 1;
     std::printf("render targets: all checks passed\n");

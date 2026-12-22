@@ -485,9 +485,10 @@ def main(eboot):
                     raise AssertionError(("texture", stage, case, "log", [hex(x) for x in la], [hex(x) for x in lb],
                                           "memory", [hex(i) for i in range(size) if ma[i] != mb[i]][:8]))
             print(f"set_texture: {CASES} cases identical", flush=True)
-            # P0078: the enhanced set_texture leaves the device as the faithful one does when nothing is described
-            # natively (mode 0), and binds a natively described texture without asking its T# (mode 1); either
-            # way the texture bound is what the native context is handed (303), and only when the slot changes.
+            # P0078, P0089: the enhanced set_texture leaves the device as the faithful one does, but for what makes a
+            # texture valid: that it names something native (some do in mode 1, none in mode 0), never its T#. One that
+            # doesn't leaves the dummy in the slot. The texture bound is what the native context is handed (303), and
+            # only when the slot changes.
             lib.recon_texture_enhanced.argtypes = [C.c_void_p, C.c_int32, C.c_uint32, C.c_void_p, C.c_int]
             lib.probe_described.argtypes, lib.probe_described.restype = [C.c_uint64], C.c_uint64
             gnm, dev = [-1, 1, 2, 3, 5, 0, 6, 4], lib.probe_device() - lib.probe_mem()
@@ -506,8 +507,8 @@ def main(eboot):
                 at = dev + 0x1E78 + (gnm[stage] * 16 + slot) * 8 if 1 <= stage <= 7 else None
                 expect = bytearray(mf)
                 described = mode == 1 and t and lib.probe_described(t)
-                if at is not None and described and enhanced:
-                    expect[at:at + 8] = t.to_bytes(8, "little")
+                if at is not None and t and enhanced:
+                    expect[at:at + 8] = t.to_bytes(8, "little") if described else bytes(mem[0x01a1f4b8:0x01a1f4c0])
                 if me != bytes(expect):
                     raise AssertionError(("enhanced texture: memory", case, mode, [hex(i) for i in range(size) if me[i] != expect[i]][:8]))
                 handed = [enhanced[i:i + 5] for i in range(len(enhanced) - 4) if enhanced[i] == 303]
@@ -515,10 +516,10 @@ def main(eboot):
                 changed = at is not None and enhanced != []
                 if changed and handed != [[303, rel(lib.probe_device()), gnm[stage], slot, rel(slot_now)]]:
                     raise AssertionError(("enhanced texture: handed", case, mode, [hex(x) for x in enhanced]))
-                if described and changed and 53 in enhanced:
-                    raise AssertionError(("enhanced texture: T# asked of a described texture", case, [hex(x) for x in enhanced]))
+                if changed and 53 in enhanced:
+                    raise AssertionError(("enhanced texture: T# asked", case, [hex(x) for x in enhanced]))
                 bound += len(handed)
-            print(f"set_texture (enhanced, P0078): {CASES} cases as the faithful one, described textures bound "
+            print(f"set_texture (enhanced, P0078): {CASES} cases as the faithful one, native textures bound "
                   f"without their T# ({bound} hand-offs)", flush=True)
             mem.view[0x026df2b4:0x026df2b8] = b"\x07\x00\x00\x00"
             lib.probe_set_image.argtypes = [C.c_uint64]

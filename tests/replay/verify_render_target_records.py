@@ -5,6 +5,10 @@ recorder (the target and T# builders write to the record as the originals do). E
 (random id) with random bytes and chooses its flags (colour, depth, T#, a region allocation, a depth
 stencil, slices), the format (code; kind 1 or not) and the table word the releases pass on. Both sides must
 make the same calls with the same arguments, return the same value and leave the same record bytes.
+
+The enhanced fills, slice selection, display record and read-back (P0028, P0089, P0090) are checked against what
+they promise: the native calls state the record's own fields, the record keeps every byte the original leaves
+outside its blocks and T#, and those hold the fill's name alone.
 """
 import ctypes as C
 import random
@@ -18,11 +22,13 @@ FUNCTIONS = [("ps4-0133", "00819f20", "render_target_fill"), ("ps4-0133", "0081a
              ("ps4-0133", "00818890", "render_target_release_c"), ("ps4-0133", "008187e0", "render_target_allocate"),
              ("ps4-0133", "00818930", "render_target_allocate_b"),
              ("ps4-0133", "0081c4b0", "render_target_copy_tsharp_in"), ("ps4-0133", "00818db0", "render_target_copy_tsharp"),
-             ("ps4-0133", "0081b130", "render_target_set_from_records")]
+             ("ps4-0133", "0081b130", "render_target_set_from_records"),
+             ("ps4-0133", "0081b500", "render_target_display"), ("ps4-0133", "007dffc0", "render_target_read_back")]
 HOOKS = [0x81a0e0, 0x819f80, 0xf7e4b0, 0xf83530, 0x079280, 0xf841b0, 0xf84200, 0x263ef0, 0xf83e80, 0xf839e0,
          0x81a480, 0x81c5a0, 0x81a2b0, 0x7e1510, 0x81a5a0, 0x81b830, 0x81bba0, 0x81be00, 0x81b920, 0x81bfe0]
 SET_CLEAR = 0x8199c0  # (hooked for the target-set phase: index len(HOOKS) + len(CALLED))
 # Hooked only for the allocations (phase 2): the fills and the release they call.
+LATER = [0xf82690, 0x057e60, 0xf826f0, 0xc2e290, 0x7e0040]  # (the display record's and the read-back's callees)
 CALLED = [0x819f20, 0x81a330, 0x818890]
 TABLE, RECORDS, RECORD = 0x026f2398, 0x026f23b0, 0xE0
 CASES = 3000
@@ -32,9 +38,76 @@ def hook(mem, va, target):
     mem[va:va + 12] = b"\x48\xb8" + struct.pack("<Q", target) + b"\xff\xe0"
 
 
+def enhanced(lib, mem, rng, log, name):
+    lib.enhanced_fill.argtypes = [C.c_int, C.c_void_p, C.c_void_p]
+    lib.enhanced_display.argtypes = [C.c_void_p]
+    lib.probe_reference.restype = C.c_uint32
+    fmt = (C.c_uint32 * 2)()
+    device, globals_ = (C.c_uint8 * 0x3000)(), (C.c_uint8 * 0x400)()
+    rec_va, named = RECORDS + RECORD, 0
+    for case in range(CASES):
+        body = bytearray(rng.getrandbits(8) for _ in range(RECORD))
+        flags = rng.getrandbits(16) | rng.choice((0, 0x10000, 0x20000, 0x30000)) | rng.choice((0, 0x100000))
+        struct.pack_into("<I", body, 0, flags)
+        fmt[0], fmt[1] = rng.getrandbits(32), rng.choice((0, 1, 2))
+        w, h, slices = struct.unpack_from("<HHH", body, 4)
+        rid, = struct.unpack_from("<I", body, 0x14)
+        address, cpu = struct.unpack_from("<QQ", body, 0x40)
+        pitch, = struct.unpack_from("<I", body, 0xD8)
+        depth = int(bool(flags & 0x100000))
+        said = [rid, w, h, slices, depth, fmt[0], address]
+        for which in range(4):
+            mem[rec_va:rec_va + RECORD] = bytes(body)
+            seed = rng.getrandbits(64)
+            lib.probe_case(seed, mem.addr)
+            ref = lib.probe_reference()
+            mark = 0 if ref == 0xFFFFFFFF else 0xD2000000 | ref
+            slice_ = rng.getrandbits(8)
+            lib.enhanced_fill(which, mem.addr + rec_va, (C.addressof(fmt), C.addressof(fmt), slice_, 0x1234)[which])
+            calls = list(log[:lib.probe_log(log)])
+            expect = bytearray(body)
+            if which == 0:
+                want = [100] + said
+                expect[2] |= 1
+                if depth: expect[0x54:0x86] = struct.pack("<12IH", mark, 0, mark, mark, *([0] * 8), int(mark != 0))
+                else: expect[0x88:0xB4] = struct.pack("<11I", mark, *([0] * 10))
+            elif which == 1:
+                want = [101] + said + [1 if fmt[1] == 1 else 0 if flags & 0x10000 else 2]
+                expect[2] |= 2
+                expect[0xB4:0xD4] = struct.pack("<8I", 0, 0, 0, 0x80000000 if mark else 0, 0, 0, 0, mark)
+            elif which == 2: want = [103, rid, slice_]
+            else:
+                block, = struct.unpack_from("<I", body, 0x88)
+                want = [104, 0x1234, block & 0xFFFFF if block >> 24 == 0xD2 else 0xFFFFFFFF, cpu, pitch]
+            if calls != want or bytes(mem[rec_va:rec_va + RECORD]) != bytes(expect):
+                raise AssertionError(("enhanced", which, case, calls, want))
+            named += mark != 0
+        # (the display record: the display's size, the engine's own descriptor and flags)
+        head = bytes(rng.getrandbits(8) for _ in range(0x18 + 2 * RECORD))
+        mem[TABLE:TABLE + len(head)] = head
+        size, index = (rng.randrange(1, 8000), rng.randrange(1, 5000)), rng.randrange(3)
+        lib.probe_display_device(device, globals_, size[0], size[1], index)
+        struct.pack_into("<Q", mem.view, 0x026f77b8, C.addressof(device))
+        lib.probe_case(rng.getrandbits(64), mem.addr)
+        ref = lib.probe_reference()
+        mark = 0 if ref == 0xFFFFFFFF else 0xD2000000 | ref
+        lib.enhanced_display(mem.addr + TABLE)
+        expect = bytearray(head)
+        struct.pack_into("<I2H", expect, 0xF8, 0x38000, *size)
+        struct.pack_into("<I", expect, 0x104, 2)
+        expect[0x110:0x128] = bytes(name)
+        struct.pack_into("<Q", expect, 0x138, 0)
+        expect[0x180:0x1CC] = struct.pack("<11I8I", mark, *([0] * 10), 0, 0, 0, 0x80000000 if mark else 0, 0, 0, 0, mark)
+        got = bytes(mem[TABLE:TABLE + len(head)])
+        if list(log[:lib.probe_log(log)]) != [102, index, *size] or got != bytes(expect):
+            raise AssertionError(("enhanced display", case, [hex(i) for i in range(len(got)) if got[i] != expect[i]][:8]))
+    print(f"render target records (enhanced): {CASES} records filled, sampled, sliced, read back and made the display's", flush=True)
+
+
 def main(eboot):
     with replay.tempdir() as tmp:
-        lib = replay.build("render_target_records_probe.cpp", tmp, ["evil/shared/engine/source/engine/gfx/render_target_records.cpp"])
+        lib = replay.build("render_target_records_probe.cpp", tmp, ["evil/shared/engine/source/engine/gfx/render_target_records.cpp",
+                                                                     "../enhanced/evil/shared/engine/source/engine/gfx/render_target_records.cpp"])
         lib.probe_hook.restype = C.c_uint64
         lib.probe_case.argtypes = [C.c_uint64, C.c_uint64]
         lib.probe_log.restype = C.c_uint32
@@ -181,6 +254,37 @@ def main(eboot):
                     a, b = results[0][1], results[1][1]
                     raise AssertionError(("set", case, ids, results[0][0], results[1][0], [hex(i) for i in range(SET_BYTES) if a[i] != b[i]][:8]))
                 counts["set"] = counts.get("set", 0) + 1
+            # The display record (0081b500) and the read-back (007dffc0).
+            for k, va in enumerate(LATER):
+                hook(mem, va, lib.probe_hook(len(HOOKS) + len(CALLED) + 1 + k))
+            two = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p)
+            for f in (lib.recon_display, lib.recon_read_back):
+                f.argtypes = [C.c_void_p, C.c_void_p]
+            target, name, guard = (C.c_uint32 * 12)(), (C.c_uint8 * 0x18)(), C.c_uint64(0x5AFE)
+            struct.pack_into("<Q", mem.view, 0x01a1f100, C.addressof(guard))  # (the stack guard)
+            struct.pack_into("<Q", mem.view, 0x02707c38, C.addressof(name))
+            display = (two(mem.addr + 0x81b500), lib.recon_display)
+            read_back = (two(mem.addr + 0x7dffc0), lib.recon_read_back)
+            HEAD = 0x18 + 2 * RECORD
+            for case in range(CASES):
+                body = bytes(rng.getrandbits(8) for _ in range(HEAD))
+                C.memmove(target, bytes(rng.getrandbits(8) for _ in range(48)), 48)
+                C.memmove(name, bytes(rng.getrandbits(8) for _ in range(0x18)), 0x18)
+                seed = rng.getrandbits(64)
+                for kind, pair in (("display", display), ("read_back", read_back)):
+                    results = []
+                    for side in pair:
+                        mem[TABLE:TABLE + HEAD] = body
+                        lib.probe_case(seed, mem.addr)
+                        if kind == "display": side(mem.addr + TABLE, C.addressof(target))
+                        else: side(0x1234, mem.addr + RECORDS + RECORD)
+                        n = lib.probe_log(log)
+                        results.append((list(log[:n]), bytes(mem[TABLE:TABLE + HEAD])))
+                    if results[0] != results[1]:
+                        raise AssertionError((kind, case, results[0][0], results[1][0],
+                                              [hex(i) for i in range(HEAD) if results[0][1][i] != results[1][1][i]][:8]))
+                    counts[kind] = counts.get(kind, 0) + 1
+            enhanced(lib, mem, rng, log, name)
             print("render target records: " + ", ".join(f"{k} {v}" for k, v in counts.items()) + " cases identical", flush=True)
 
 

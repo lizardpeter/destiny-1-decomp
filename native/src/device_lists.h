@@ -63,7 +63,7 @@ void native_ctx_index(uint64_t device, uint32_t handle, const void* object);
 // The record fill a record can be named by now (fill << 8 | id); the enhanced 0081b130 writes it.
 uint32_t native_render_target_fill(uint32_t id);
 // present_prepare put display buffer `index` (w x h) in record 1 (00818e20): record 1's fill is that buffer.
-void native_display_record(uint32_t index, uint32_t w, uint32_t h);
+uint32_t native_display_record(uint32_t index, uint32_t w, uint32_t h);
 // A colour binding of record id: its fill reference and the slice it renders (nb::kSliceShift).
 uint32_t native_render_target_binding(uint32_t id);
 // render_target_select_slice (0081a2a0): record id's colour target renders slice `slice` alone.
@@ -72,11 +72,32 @@ void native_render_target_slice(uint32_t id, uint32_t slice);
 // a draw on the context's list (caller: the engine call site, for diagnostics), a clear of the targets mask
 // names, constants allocated and bound, a vertex stream or index buffer bound, a compute copy.
 void native_draw(uint64_t device, uint32_t prim, uint32_t count, uint32_t instances, uint64_t caller);
-// A render-target record (engine/gfx/render_target_records.h) filled (its target or its T#) or about to
-// be released: the renderer owns the record's image from its fill to its release.
-// format: the engine's format code the target fill took (the T# fill: ~0u).
-void native_render_target_filled(const void* record, uint32_t format);
-void native_render_target_released(const void* record);
+// The engine filled render-target record id's target (00819f20): the native image is made from what it asks for.
+// format: the engine's format code; memory: the record's place in the engine's region, which names the surface.
+struct NativeTargetFill {
+    uint32_t id;
+    uint16_t width, height, slices;
+    bool depth;
+    uint32_t format;
+    uint64_t memory;
+};
+uint32_t native_render_target_filled(const NativeTargetFill& target);
+// What the record's users sample (0081a330), stated by the engine's call: the target itself, its depth target's
+// stencil plane, or (a record with no target) memory of its own that the CPU writes. Both return the fill's
+// reference, ~0u when there is none.
+enum class NativeTargetSource : uint32_t { Target, Stencil, Memory };
+uint32_t native_render_target_view(const NativeTargetFill& target, NativeTargetSource source);
+// The CPU wrote such memory (dynamic_texture_unlock): rows pitch bytes apart, taken into the record's image now.
+void native_render_target_written(uint32_t id, const void* rows, uint32_t pitch);
+// A render target (fill references) copied whole into another of its kind, colour or depth and stencil, in order with
+// the context's draws; and one copied to memory the CPU reads (rows pitch bytes apart, there once the GPU has
+// finished the list).
+void native_render_target_copy(uint64_t device, uint32_t src, uint32_t dst);
+void native_render_target_read_back(uint64_t device, uint32_t src, uint64_t memory, uint32_t pitch);
+// Whether a texture object names something native: an engine texture's, or a render target's fill.
+bool native_texture_named(const void* object);
+// Whether a fill reference names a target the backend made.
+bool native_render_target_bound(uint32_t reference);
 // draw_fullscreen's draw (007e2cb0): a three-vertex rect list with the shaders it bound.
 void native_draw_fullscreen(uint64_t device, uint64_t caller);
 // One of the engine's synchronisation calls (gpu_flush_wait, flush_render_targets, resolve_depth): the
@@ -102,8 +123,6 @@ void native_occlusion_counters(uint64_t device, bool end, uint64_t* counters);
 // Predication: the draws until native_predicate_end run only if the query's samples passed (visible).
 void native_predicate_begin(uint64_t device, const uint64_t* counters, bool visible);
 void native_predicate_end(uint64_t device);
-// The engine wrote a texture's memory (named by its T#): the native texture is updated at that write.
-void native_texture_written(const uint32_t* tsharp);
 // The engine created an index buffer from its own data (index_buffer_create): the buffer is an engine
 // resource from here, its native allocation filled once with the bytes it was created with.
 void native_index_buffer_created(uint32_t handle);
@@ -147,7 +166,7 @@ void native_resource_publish_begin();  // (the buffer leaves' field writes and n
 void native_resource_publish_end();
 void native_texture_mips_pair_begin();
 void native_texture_mips_pair_end();
-void native_compute_copy(uint64_t device, const void* src, int32_t sx, int32_t sy, int32_t w, int32_t h, const void* dst,
+void native_compute_copy(uint64_t device, uint32_t src /*fill references*/, int32_t sx, int32_t sy, int32_t w, int32_t h, uint32_t dst,
                          int32_t dx, int32_t dy);
 // The record's list, taken for submission (its work, labels and end-of-pipe events).
 NativeSubmission* native_device_capture_record(uint64_t record);

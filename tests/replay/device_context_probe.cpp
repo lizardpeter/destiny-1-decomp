@@ -298,10 +298,10 @@ void native_vertex_stream(uint64_t device, uint32_t stream, uint32_t handle, con
 void native_index_buffer(uint64_t device, uint32_t handle, const void* buffer) {
     log({301, rel(reinterpret_cast<const void*>(device)), handle, rel(buffer)});
 }
-// The enhanced texture setters (P0078): an object is described natively (logged 302) in mode 1 for a third
+// The enhanced texture setters (P0078, P0089): an object names a native texture (logged 302) in mode 1 for a third
 // of the probe's textures, never in mode 0; the texture bound is handed to the native context (303).
 int g_described_mode;
-bool native_engine_texture_described(const void* object) {
+bool native_texture_named(const void* object) {
     const bool yes = g_described_mode == 1 && mix(410, uint64_t(object)) % 3 == 0;
     log({302, rel(object), uint64_t(yes)});
     return yes;

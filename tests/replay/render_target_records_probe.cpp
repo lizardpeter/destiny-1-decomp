@@ -7,6 +7,7 @@
 #include <initializer_list>
 
 #include "engine/gfx/render_target_records.h"
+#include "device_lists.h"
 
 namespace {
 uint64_t g_log[1024];
@@ -70,18 +71,73 @@ R void r81bfe0(void* table, uint32_t id) { log({20, rel(table), id}); }
 R void r819f20(void* rec, const void* fmt) { log({21, rel(rec), uint64_t(fmt)}); }
 R void r81a330(void* rec, const void* fmt) { log({22, rel(rec), uint64_t(fmt)}); }
 R void r818890(uint32_t id) { log({23, id}); }
+R uint32_t rf82690(const uint32_t* cb) { log({25, uint64_t(cb)}); return uint32_t(mix(25)); }
+R uint32_t r057e60(const uint32_t* cb) { log({26, uint64_t(cb)}); return cb[0]; }
+R void rf826f0(uint32_t* rt, const uint32_t* t, uint32_t z) { log({27, rel(t), z}); scribble(rt, 11, 27); }
+R void rc2e290(uint32_t* rt, uint64_t base) { log({28, base}); rt[0] = uint32_t(base); }
+R void r7e0040(void* device, const uint32_t* cb, const uint32_t* rt) {
+    log({29, uint64_t(device), rel(cb)});
+    for (int i = 0; i < 11; ++i) log({rt[i]});
+}
 R void r8199c0(void* set) { log({24, rel(set)}); static_cast<uint32_t*>(set)[1] ^= uint32_t(mix(24)); }
 #undef R
 }  // namespace
 
+namespace d1 {  // the enhanced overrides' native calls (P0089, P0090), logged 100 on
+uint32_t reference() { return mix(100) % 4 ? uint32_t(mix(101)) & 0xFFFFF : ~0u; }
+uint32_t native_render_target_filled(const NativeTargetFill& t) {
+    log({100, t.id, t.width, t.height, t.slices, t.depth, t.format, t.memory});
+    return reference();
+}
+uint32_t native_render_target_view(const NativeTargetFill& t, NativeTargetSource source) {
+    log({101, t.id, t.width, t.height, t.slices, t.depth, t.format, t.memory, uint64_t(source)});
+    return reference();
+}
+uint32_t native_display_record(uint32_t index, uint32_t w, uint32_t h) { log({102, index, w, h}); return reference(); }
+void native_render_target_slice(uint32_t id, uint32_t slice) { log({103, id, slice}); }
+void native_render_target_read_back(uint64_t device, uint32_t src, uint64_t memory, uint32_t pitch) { log({104, device, src, memory, pitch}); }
+uint32_t native_render_target_binding(uint32_t) { return ~0u; }
+uint32_t native_render_target_fill(uint32_t) { return ~0u; }
+namespace engine::gfx {
+D1_GAME_ABI void render_target_fill_enhanced(RenderTargetRecord*, const RenderTargetFormat*);
+D1_GAME_ABI void render_target_fill_tsharp_enhanced(RenderTargetRecord*, const RenderTargetFormat*);
+D1_GAME_ABI void render_target_select_slice_enhanced(RenderTargetRecord*, uint32_t);
+D1_GAME_ABI void render_target_display_enhanced(uint8_t*, const RenderTargetRegs*);
+D1_GAME_ABI void render_target_read_back_enhanced(GfxDevice*, const RenderTargetRecord*);
+}  // namespace engine::gfx
+}  // namespace d1
+
 extern "C" {
+uint32_t probe_reference() { return d1::reference(); }
+void enhanced_fill(int which, void* rec, const void* arg) {
+    using namespace d1::engine::gfx;
+    auto* r = static_cast<RenderTargetRecord*>(rec);
+    if (which == 0) render_target_fill_enhanced(r, static_cast<const RenderTargetFormat*>(arg));
+    if (which == 1) render_target_fill_tsharp_enhanced(r, static_cast<const RenderTargetFormat*>(arg));
+    if (which == 2) render_target_select_slice_enhanced(r, uint32_t(uint64_t(arg)));
+    if (which == 3) render_target_read_back_enhanced(reinterpret_cast<GfxDevice*>(uint64_t(arg)), r);
+}
+void probe_display_device(void* device, void* globals, uint32_t w, uint32_t h, int32_t index) {
+    auto* d = static_cast<d1::engine::gfx::GfxDevice*>(device);
+    d->globals = static_cast<d1::engine::gfx::GfxGlobals*>(globals);
+    d->display_width = w, d->display_height = h, d->globals->display_buffer = index;
+}
+void enhanced_display(void* table) { d1::engine::gfx::render_target_display_enhanced(static_cast<uint8_t*>(table), nullptr); }
+void recon_display(void* table, const void* target) {
+    d1::engine::gfx::render_target_display(static_cast<uint8_t*>(table), static_cast<const d1::engine::gfx::RenderTargetRegs*>(target));
+}
+void recon_read_back(void* device, const void* rec) {
+    d1::engine::gfx::render_target_read_back(static_cast<d1::engine::gfx::GfxDevice*>(device), static_cast<const d1::engine::gfx::RenderTargetRecord*>(rec));
+}
 uint64_t probe_hook(int i) {
     const void* fns[] = {(const void*)&r81a0e0, (const void*)&r819f80, (const void*)&rf7e4b0, (const void*)&rf83530,
                          (const void*)&r079280, (const void*)&rf841b0, (const void*)&rf84200, (const void*)&r263ef0,
                          (const void*)&rf83e80, (const void*)&rf839e0, (const void*)&r81a480, (const void*)&r81c5a0,
                          (const void*)&r81a2b0, (const void*)&r7e1510, (const void*)&r81a5a0, (const void*)&r81b830,
                          (const void*)&r81bba0, (const void*)&r81be00, (const void*)&r81b920, (const void*)&r81bfe0,
-                         (const void*)&r819f20, (const void*)&r81a330, (const void*)&r818890, (const void*)&r8199c0};
+                         (const void*)&r819f20, (const void*)&r81a330, (const void*)&r818890, (const void*)&r8199c0,
+                         (const void*)&rf82690, (const void*)&r057e60, (const void*)&rf826f0, (const void*)&rc2e290,
+                         (const void*)&r7e0040};
     return uint64_t(fns[i]);
 }
 void probe_case(uint64_t seed, uint64_t image) {
