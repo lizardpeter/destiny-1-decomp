@@ -12,6 +12,7 @@ import sys
 
 import replay
 
+FUNCTIONS = []  # (enhanced overrides only: the faithful ones are tested in verify_device_context.py)
 CASES = 5000
 NONE = 0xFFFFFFFF
 

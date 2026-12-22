@@ -10,5 +10,5 @@ S# decode	regex	decode_ssharp\(|sampler_id\(	native/src,native/gfx,enhanced	4	sa
 targets matched by descriptor words or address	regex	record_target\(|find_desc\(|publish_desc\(|stencil_by_base|target_for\(	native/src,native/gfx,enhanced	0	render targets are images placed at the engine's own offsets; set_render_targets begins rendering
 resources looked up by address	regex	resreg::get\(|texture_binding\(|opt\.res_current\(	native/src,native/gfx,enhanced	0	engine resource objects hold their native handle
 console descriptors written	regex	binding::(apply|store)\(	native/src,native/gfx,enhanced	0	resource creation makes the Vulkan object, not a descriptor
-Gnm helper calls	regex	game_function<[^;]*>+\(0x00f[78][0-9a-f]{4}\)	enhanced	2	the native call itself
+Gnm helper calls	regex	game_function<[^;]*>+\(0x00f[78][0-9a-f]{4}\)	enhanced	0	the native call itself
 guest memory watched or snapshotted	regex	guest_(capture_read|copy_current)_spans\(|mem_watch\(|dyn_mem\b|cpu_wrote	native/src,native/gfx,enhanced	8	the engine's own write/unlock calls hand native memory out

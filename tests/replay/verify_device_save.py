@@ -2,7 +2,8 @@
 
 The libc memcpy import is hooked to the host's. Each case fills a device, its sampler and texture objects (each slot bound or null), its context, the
 context's block, its globals and the saved state with random bytes; both sides save, and the saved state
-must be the same byte for byte.
+must be the same byte for byte. The enhanced save (P0062, P0091) leaves the same but for the depth target's fill
+reference (+0x138) and the console context's parts (+0x1788 on), which it leaves alone.
 """
 import ctypes as C
 import random
@@ -19,7 +20,8 @@ MEMCPY = 0x012aa7c0
 
 def main(eboot):
     with replay.tempdir() as tmp:
-        lib = replay.build("device_save_probe.cpp", tmp, ["evil/shared/engine/source/engine/gfx/device_context.cpp"])
+        lib = replay.build("device_save_probe.cpp", tmp, ["evil/shared/engine/source/engine/gfx/device_context.cpp",
+                                                          "../enhanced/evil/shared/engine/source/engine/gfx/device_context.cpp"], trap_native=True)
         for f in ("probe_saved", "probe_saved_size", "probe_device", "probe_memcpy_fn"):
             getattr(lib, f).restype = C.c_uint64
         lib.probe_case.argtypes = [C.c_uint64]
@@ -33,14 +35,20 @@ def main(eboot):
             for case in range(CASES):
                 seed = rng.getrandbits(64)
                 results = []
-                for side in ("orig", "recon"):
+                for side in ("orig", "recon", "enhanced"):
                     lib.probe_case(seed)
+                    before = bytes(saved)
                     if side == "orig": orig(lib.probe_saved(), lib.probe_device())
-                    else: lib.recon_save()
+                    elif side == "recon": lib.recon_save()
+                    else: lib.enhanced_save()
                     results.append(bytes(saved))
                 if results[0] != results[1]:
-                    a, b = results
+                    a, b, _ = results
                     raise AssertionError((case, [hex(i) for i in range(len(a)) if a[i] != b[i]][:16]))
+                expect = results[0][:0x138] + struct.pack("<I", 0x5A5A1234) + results[0][0x13C:0x1788] + before[0x1788:]
+                if results[2] != expect:
+                    raise AssertionError(("enhanced", case, [hex(i) for i in range(len(expect)) if results[2][i] != expect[i]][:16]))
+            print(f"device_save_state (enhanced): {CASES} cases, nothing taken from the console context", flush=True)
             print(f"device_save_state: {CASES} cases identical", flush=True)
 
 

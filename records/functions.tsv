@@ -312,3 +312,7 @@ ps4-0133	00818f80	matches	src/evil/shared/engine/source/engine/gfx/dynamic_textu
 ps4-0133	0081a600	matches	src/evil/shared/engine/source/engine/gfx/dynamic_texture.cpp	dynamic_texture_record_lock; tests/replay/verify_dynamic_texture.py
 ps4-0133	0081b500	matches	src/evil/shared/engine/source/engine/gfx/render_target_records.cpp	render_target_display; tests/replay/verify_render_target_records.py (3,000 cases); installed by d1-native with its enhanced override (P0089)
 ps4-0133	007dffc0	matches	src/evil/shared/engine/source/engine/gfx/render_target_records.cpp	render_target_read_back; tests/replay/verify_render_target_records.py (3,000 cases); installed by d1-native with its enhanced override (P0090)
+ps4-0133	007ef7d0	matches	src/evil/shared/engine/source/engine/gfx/command_memory.cpp	ordering_init; tests/replay/verify_command_memory.py (1,000 cases); installed by d1-native with its enhanced override (P0091)
+ps4-0133	007ef9c0	matches	src/evil/shared/engine/source/engine/gfx/command_memory.cpp	ordering_list_memory; tests/replay/verify_command_memory.py (1,000 cases); installed by d1-native with its enhanced override (P0091)
+ps4-0133	007ef3a0	matches	src/evil/shared/engine/source/engine/gfx/command_memory.cpp	ordering_end_label; tests/replay/verify_command_memory.py (1,000 cases); installed by d1-native with its enhanced override (P0091)
+ps4-0133	007e5d50	matches	src/evil/shared/engine/source/engine/gfx/command_memory.cpp	worker_device_init; tests/replay/verify_command_memory.py (1,000 cases); installed by d1-native with its enhanced override (P0091)

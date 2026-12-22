@@ -85,7 +85,6 @@ D1_GAME_ABI CmdListRecord* cmdlist_begin_enhanced(GfxDevice* device) {
     c->cached_d0[0] = -1;
     std::memset(c->cached_fa, 0xFF, sizeof c->cached_fa);
     r->context_index = g->context_index;
-    game_function<D1_GAME_ABI void(void*, GfxContext**)>(0x007ef9c0)(&image_global<uint8_t>(kOrdering), &device->context);
     return r;
 }
 D1_ENHANCED(007dcce0, cmdlist_begin_enhanced);
@@ -94,20 +93,17 @@ D1_GAME_ABI void cmdlist_begin_inherit_enhanced(GfxDevice* device, CmdListRecord
                                                 const SavedDeviceState* saved) {
     // P0026: the device state the faithful function restores, without the console context's.
     device->record = record;
-    void* ordering = &image_global<uint8_t>(kOrdering);
     auto reset = game_function<D1_GAME_ABI void(GfxDevice*, uint32_t)>(0x007dc270);
     if (saved == nullptr) {
         reset(device, 0);
         device->context = &device->contexts[device->globals->context_index];
         native_ctx_context(uint64_t(device), device->context);
         record->context_index = device->globals->context_index;
-        game_function<D1_GAME_ABI void(void*, GfxContext**)>(0x007ef9c0)(ordering, &device->context);
     } else {
         reset(device, 1);
         device->context = &device->contexts[saved->context_index];
         native_ctx_context(uint64_t(device), device->context);
         record->context_index = saved->context_index;
-        game_function<D1_GAME_ABI void(void*, GfxContext**)>(0x007ef9c0)(ordering, &device->context);
         for (uint32_t i = 0; i < 4; i++) {
             device->targets[i] = saved->targets[i];
             device->target_flags[i] = saved->target_flags[i];
@@ -158,9 +154,7 @@ D1_GAME_ABI void cmdlist_begin_inherit_enhanced(GfxDevice* device, CmdListRecord
 D1_ENHANCED(007dd6a0, cmdlist_begin_inherit_enhanced);
 
 D1_GAME_ABI void cmdlist_end_enhanced(GfxDevice* device, uint64_t, int32_t kind) {
-    // (The faithful function makes room for its end packets in the console command buffer; nothing is
-    // written there natively.)
-    const uint32_t need = kind == 1 ? 0x118 : 0x18;  // (still the segment size 007db810 records)
+    // (P0091: no console command buffer: no room for end packets, no command ranges in the record)
     GfxContext* c = device->context;
     const bool flush_label = image_global<uint8_t>(0x026df291) == 0 || kind == 1;
     game_function<D1_GAME_ABI void(void*, bool, int32_t, CmdListRecord*, GfxContext*)>(0x007ef3a0)(
@@ -172,10 +166,6 @@ D1_GAME_ABI void cmdlist_end_enhanced(GfxDevice* device, uint64_t, int32_t kind)
         std::memcpy(&g->last_label, labels + uint64_t(uint32_t(device->record->order_slot)) * 8, 4);
         // P0026: no console command-buffer write (00f81220)
     }
-    game_function<D1_GAME_ABI void(CmdListRecord*, GfxContext*, int32_t, uint32_t, int32_t)>(0x007db810)(
-        device->record, device->context, 2, need, 1);
-    device->context->dcb_begin = device->context->dcb_cursor;
-    device->context->ccb_begin = device->context->ccb_cursor;
     device->record->final_close = kind != 0;
     device_list_close(uint64_t(device), uint64_t(device->record));  // P0023: attached before it is ready
     mark_ready(device->record);
@@ -213,11 +203,7 @@ D1_GAME_ABI void cmdlist_end_worker_enhanced(GfxDevice* device) {
         &image_global<uint8_t>(kOrdering), flush, device->record->order_slot, device->record, c);
     const uint32_t prev = device->globals->prev_label;
     const uint32_t completed = *image_global<uint32_t*>(kOrdering + 0x20);
-    game_function<D1_GAME_ABI void(CmdListRecord*, GfxContext*, int32_t, uint32_t, int32_t)>(0x007db810)(
-        device->record, device->context, 3, 0x18, 1);
-    device->context->dcb_begin = device->context->dcb_cursor;
     const bool behind = (completed - prev) >> 31;
-    device->context->ccb_begin = device->context->ccb_cursor;
     device_list_close(uint64_t(device), uint64_t(device->record));  // P0023: attached before it is ready
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     mark_ready(device->record);
@@ -968,9 +954,6 @@ D1_GAME_ABI bool gfx_device_init_enhanced(GfxDevice* device, GfxGlobals* globals
         __atomic_exchange_n(&image_global<uint32_t>(0x026e2cdc), 1u, __ATOMIC_SEQ_CST);
     }
     put<uint64_t>(device, 0x25AC, 0x100000003ull);
-    const uint32_t ctx_kind = game_function<D1_GAME_ABI uint32_t()>(0x00f8a990)();
-    void* ctx0_dcb = game_function<D1_GAME_ABI void*(uint64_t, uint32_t)>(0x000b48f0)(ctx_kind, 0xE);
-    void* ctx1_dcb = game_function<D1_GAME_ABI void*(uint64_t, uint32_t)>(0x000b48f0)(ctx_kind, 0xE);
     GfxGlobals* g = device->globals;
     g->buffer_state[0] = g->buffer_state[1] = g->buffer_state[2] = 0;
     g->last_label = 0;
@@ -982,9 +965,7 @@ D1_GAME_ABI bool gfx_device_init_enhanced(GfxDevice* device, GfxGlobals* globals
     device->globals->ring_count = 0;
     std::memset(device->globals->ring, 0, sizeof device->globals->ring);
     game_function<D1_GAME_ABI void()>(0x000f6550)();
-    auto context_init = game_function<D1_GAME_ABI void(GfxContext*, void*, void*, uint32_t, uint64_t, uint64_t, uint64_t, uint32_t)>(0x00f8eba0);
-    context_init(&device->contexts[0], ctx0_dcb, get<void*>(globals, 0x08), get<uint32_t>(globals, 0x18), 0, 0, 0, 0);
-    context_init(&device->contexts[1], ctx1_dcb, get<void*>(globals, 0x10), get<uint32_t>(globals, 0x18), 0, 0, 0, 0);
+    std::memset(device->contexts, 0, sizeof device->contexts);  // (P0091: nothing is written through them)
     const uint64_t height = device->display_height & 0xFFFF;
     const uint32_t width = device->display_width;
     alignas(8) uint8_t mode[8] = {};
@@ -1042,8 +1023,24 @@ D1_ENHANCED(007e40a0, gfx_device_init_enhanced);
 
 // P0062: the saved state also carries the depth target's fill reference (in the 4 bytes the original
 // save leaves unwritten), so a list inheriting it names its depth target by fill, as a set binding does.
+// The faithful fields without the console context's (P0091): its cached state (0xBB0 bytes) and resource tables
+// (0xC000 bytes a view), which only the console's command writer reads back.
 D1_GAME_ABI void device_save_state_enhanced(SavedDeviceState* saved, GfxDevice* device) {
-    device_save_state(saved, device);
+    auto* out = reinterpret_cast<uint8_t*>(saved);
+    const auto* dev = reinterpret_cast<const uint8_t*>(device);
+    static constexpr struct { uint16_t to, from, bytes; } kFields[] = {
+        {0x000, 0x2578, 40}, {0x028, 0x25b4, 17}, {0x03c, 0x25c8, 8},  {0x044, 0x25e8, 4},  {0x048, 0x0024, 1},
+        {0x049, 0x0026, 1},  {0x04c, 0x26e4, 176}, {0x128, 0x27c4, 16}, {0x13c, 0x26b0, 52}, {0x170, 0x1d28, 16},
+        {0x180, 0x25ac, 8},  {0x188, 0x25d0, 24}, {0x1a0, 0x25f0, 4}};
+    for (const auto& f : kFields) std::memcpy(out + f.to, dev + f.from, f.bytes);
+    for (int s = 0; s < 7; ++s)
+        for (int i = 0; i < 16; ++i) {
+            if ((saved->sampler_set[s][i] = device->samplers[s][i] != nullptr) != 0)
+                std::memcpy(saved->samplers[s][i], device->samplers[s][i], sizeof saved->samplers[s][i]);
+            if ((saved->texture_set[s][i] = device->textures[s][i] != nullptr) != 0)
+                std::memcpy(saved->textures[s][i], device->textures[s][i], sizeof saved->textures[s][i]);
+        }
+    saved->context_index = device->globals->context_index ^ 1;
     saved->depth_record = device_list_depth(uint64_t(device));
 }
 D1_ENHANCED(007db900, device_save_state_enhanced);

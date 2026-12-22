@@ -1330,3 +1330,20 @@ A target whose record has flag bit 3 is also copied to memory the CPU reads (`00
 frames before the engine locks it: the 40x1 exposure result (records 2-4, `008439e0`), records 13-14 (`008a3620`) and
 15-20 (`008cc630`). `native_render_target_read_back` records the copy where the engine asks for it, and the rows reach
 that memory when the GPU has finished the submission. Before, the CPU read memory nothing had written.
+
+## No console command memory (P0091)
+
+The command lists have been native command buffers since P0023, but the engine still took console command memory for
+each: 0x80000-byte blocks from a 99 MB pool (`ordering_init` `007ef7d0`, `ordering_list_memory` `007ef9c0`), a label
+packet written at the list's end (`ordering_end_label` `007ef3a0`), and the console library's context set up on every
+device (`gfx_device_init`, `worker_device_init` `007e5d50`). None of it is made now. The labels themselves stay: they are
+the engine's order of lists, which the native submission reaches when the GPU has finished each.
+
+This was checked over the whole executable first. Outside the console library, every engine function that writes
+commands through a context is either replaced (`enhanced/`) or not reached: the GPU copy queue's three
+(`007db340`, `007db4b0`, `007db2d0`), whose copies are done when they are queued (gpu_copy_queue.cpp). One
+reader was missed and crashed the first run: `device_save_state` (`007db900`) copied the context's cached state and
+resource tables, 51 KB, into every render view's snapshot. The enhanced save leaves them out. Anything else that used a
+context would now fault instead of going unnoticed. With this no enhanced function calls the console library (the
+ratchet's `Gnm helper calls` is 0). The engine's own code still calls it where nothing replaces it, for example
+to size a render target's memory (`00819d20`) and to build the T# of a texture it makes (`007d3cb0`).
