@@ -558,6 +558,13 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    changing between two reads); that was an error of the measurement, which read past the sources' ends.
    Compared with the packages' own bytes, 438 of 444 sources were the same; the other 6 have a height the
    comparison rounded differently and were not checked further.
+   Seen once on this tree (Earth patrol on lavapipe, 38 s into the world), the game stopped itself: "hitch
+   detected: ... render_submit_view job (view: cascade_shadow_view_2 ...) stalled". That is the engine's own
+   watchdog (0092a3d0, the BLOCK_DETECT thread). In the thread dump one job waits inside the driver's
+   vkCreateImageView (`Images::sampled_view`) and two others wait in `recording_end` for the renderer's lock;
+   frames took about 2 s. An earlier build died 23 s into the world without its reason logged; it may be the same.
+   Not seen on a GPU, where nothing of this was run. Open: creating a view holds the renderer's lock through the
+   driver call, and the watchdog's limits are still the console's.
    Still translates: the context's draw is still an `ng::Draw` the setters fill in (the engine's state
    kept in its console-shaped form: object pointers, fill references, S#-derived sampler pairs),
    `resolve_material` and `pre_pass` (first-use buffer uploads under the lock), `feedback_snapshots`
