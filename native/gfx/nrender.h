@@ -184,7 +184,7 @@ void engine_texture_mips(void* obj, uint32_t handle, uint64_t low, uint64_t high
 // the engine's residency query (0x7D5520): every mip bound
 bool engine_texture_resident(const void* obj);
 // a package's pool was released (with the publication gate held): its textures end
-void engine_textures_released(uint32_t pool);
+void engine_textures_released(uint32_t pool, const void* made = nullptr);  // (made: that one texture instead, its object freed)
 // The engine's texture builder (007d4e20) composed mips first_level..first_level+levels-1 of the texture
 // in linear 4x4 blocks, mip after mip, each engine_texture_build_mip_bytes long (rows of whole blocks,
 // the texture's width): they become the native texture's contents (with the publication gate held).

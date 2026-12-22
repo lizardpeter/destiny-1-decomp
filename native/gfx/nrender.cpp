@@ -698,7 +698,7 @@ struct Renderer {
         uint8_t full_mips = 0;
         bool streamed = false;         // authored with a separately streamed top mip
         bool hi_bound = false;         // the engine has every mip bound (its residency query)
-        bool built = false;            // composed by the engine's texture builder: its contents come only from builds
+        const void* made = nullptr;    // the object of a texture the engine described at its creation (else an asset)
         std::vector<uint8_t> written;  // a texture the engine writes (engine_texture_write): level 0, rows tight
         uint8_t top = 0xff;            // lowest mip with valid contents; 0xff before the first upload
         std::atomic<uint64_t> view{0}; // the slot's view: id | (dim | kind << 2) << 32 | filterable << 40 | 1 << 41
@@ -729,7 +729,7 @@ struct Renderer {
     bool engine_texture_create(void* obj, uint32_t handle, uint32_t format, uint32_t width, uint32_t height, uint32_t mips);
     void engine_texture_built(void* obj, uint32_t handle, const uint8_t* blocks, uint32_t first_level, uint32_t levels);
     void engine_texture_write(const void* obj, const uint8_t* src, uint32_t stride, uint32_t row_bytes, uint32_t rows);
-    void engine_textures_released(uint32_t pool);
+    void engine_textures_released(uint32_t pool, const void* made);
     bool engine_texture_resident(const void* obj);
     void native_texture_load(NativeTextureJob& j, std::unique_ptr<Image>& replaced);
     void native_texture_publish(NativeTexture& e);  // (with ntex_mu held exclusively)
@@ -6126,9 +6126,7 @@ void engine_texture_mips(void* obj, uint32_t handle, uint64_t low, uint64_t high
     if (g) g->engine_texture_event(obj, handle, Renderer::TexEvent::mips, low, high);
 }
 bool engine_texture_resident(const void* obj) { return g && g->engine_texture_resident(obj); }
-void engine_textures_released(uint32_t pool) {
-    if (g) g->engine_textures_released(pool);
-}
+void engine_textures_released(uint32_t pool, const void* made) { if (g) g->engine_textures_released(pool, made); }
 void engine_texture_built(void* obj, uint32_t handle, const uint8_t* blocks, uint32_t first_level, uint32_t levels) {
     if (g) g->engine_texture_built(obj, handle, blocks, first_level, levels);
 }
@@ -6136,7 +6134,7 @@ bool engine_texture_size(void* obj, uint32_t handle, uint32_t* width, uint32_t* 
     if (!g || !g->ntex_on) return false;
     std::unique_lock w(g->ntex_mu);
     uint32_t id;
-    const auto* e = g->engine_texture_entry(obj, handle, true, id);
+    const auto* e = g->engine_texture_entry(obj, handle, false, id);
     if (!e) return false;
     *width = e->full_w, *height = e->full_h;
     return true;

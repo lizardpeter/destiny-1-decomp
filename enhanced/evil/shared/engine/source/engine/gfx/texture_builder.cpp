@@ -3,6 +3,7 @@
 // contents as they are (native_texture_built). Nothing is tiled into the engine's memory, and no console
 // descriptor is read for the mips' places: they lie one after another in the staging copy, linear.
 #include "engine/gfx/texture_builder.h"
+#include "engine/tag/tag_object.h"
 
 #include <cstring>
 
@@ -11,20 +12,6 @@
 namespace d1::engine::gfx {
 
 namespace {
-uint8_t* tag_object(uint32_t tag) {
-    const int32_t hi = int32_t(tag) >> 13;
-    const uint64_t block = uint64_t((uint32_t(hi) >> 18 | 0x3FF) & uint32_t(hi)) << 6;
-    const uint8_t* table = *image_global<const uint8_t* const*>(0x01a238a0);
-    uint8_t* base;
-    int32_t size, mask;
-    std::memcpy(&base, table + block + 0x10, 8);
-    std::memcpy(&size, table + block + 0x30, 4);
-    std::memcpy(&mask, table + block + 0x34, 4);
-    const uint64_t at = uint64_t(uint32_t((tag & 0x1FFF) * uint32_t(size)));
-    uint64_t gen;
-    std::memcpy(&gen, base + at + 8, 8);
-    return base + at - (uint64_t(int64_t(mask)) & gen);
-}
 uint32_t low_mip_handle(uint32_t tag) { return game_function<D1_GAME_ABI uint32_t(uint32_t)>(0x000de470)(tag); }
 template <class T> T at(const uint8_t* p, uint64_t off) { T v; std::memcpy(&v, p + off, sizeof v); return v; }
 // the asset's data format (its description's word 1 bits 20-25, as the console library's getter 00f846b0 reads it)

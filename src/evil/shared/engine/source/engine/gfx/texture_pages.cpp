@@ -1,27 +1,13 @@
 // The texture pages' size and create callbacks (include/engine/gfx/texture_pages.h). The file path is a
 // proposal (docs/source-tree.md); the names are made up (records/names.tsv).
 #include "engine/gfx/texture_pages.h"
+#include "engine/tag/tag_object.h"
 
 #include <cstring>
 
 namespace d1::engine::gfx {
 
 namespace {
-// The object a tag names (as device_context.cpp's resolve_tag, which the original inlines here too).
-uint8_t* tag_object(uint32_t tag) {
-    const int32_t hi = int32_t(tag) >> 13;
-    const uint64_t block = uint64_t((uint32_t(hi) >> 18 | 0x3FF) & uint32_t(hi)) << 6;
-    const uint8_t* table = *image_global<const uint8_t* const*>(0x01a238a0);
-    uint8_t* base;
-    int32_t size, mask;
-    std::memcpy(&base, table + block + 0x10, 8);
-    std::memcpy(&size, table + block + 0x30, 4);
-    std::memcpy(&mask, table + block + 0x34, 4);
-    const uint64_t at = uint64_t(uint32_t((tag & 0x1FFF) * uint32_t(size)));
-    uint64_t gen;
-    std::memcpy(&gen, base + at + 8, 8);
-    return base + at - (uint64_t(int64_t(mask)) & gen);
-}
 uint32_t page_format(int32_t kind) { return kind == 2 ? 0x47 : kind == 1 ? 0x53 : kind == 0 ? 0x48 : 0; }
 // The console library: the engine format's data format (007e3c40), whether it is one (00f7dab0), the tile mode
 // for it (00f859b0), and the texture's description built (00f83530, returning bytes | alignment << 32).
@@ -76,12 +62,12 @@ D1_GAME_ABI uint32_t tag_texture_create(int32_t dim, uint64_t flags, uint64_t, u
 D1_FAITHFUL(007d3cb0, tag_texture_create);
 
 D1_GAME_ABI uint64_t texture_page_size(int32_t kind, uint16_t w, uint16_t h, uint8_t mips) {
-    return tag_texture_size(0, 8, 3, page_format(kind), 0, mips, w, h);
+    return game_function<decltype(tag_texture_size)>(0x007d3ba0)(0, 8, 3, page_format(kind), 0, mips, w, h);
 }
 D1_FAITHFUL(007d3350, texture_page_size);
 
 D1_GAME_ABI uint32_t texture_page_create(int32_t kind, uint16_t w, uint16_t h, uint8_t mips, uint64_t memory) {
-    return tag_texture_create(0, 8, 3, page_format(kind), 0, mips, w, h, memory);
+    return game_function<decltype(tag_texture_create)>(0x007d3cb0)(0, 8, 3, page_format(kind), 0, mips, w, h, memory);
 }
 D1_FAITHFUL(007d32b0, texture_page_create);
 

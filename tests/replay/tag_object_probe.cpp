@@ -17,6 +17,14 @@ D1_GAME_ABI uint64_t k_block(uint64_t heap, uint64_t p) { log(2), log(heap), log
 D1_GAME_ABI uint64_t k_block_size(uint64_t heap, uint64_t b) { log(3), log(heap), log(b); return next() & 0xFFFFF; }
 D1_GAME_ABI void k_block_free(uint64_t c, uint64_t b) { log(4), log(c), log(b); }
 
+namespace d1 {  // the enhanced function's native calls (P0065, P0086)
+void native_buffer_free(uint32_t buffer, uint64_t object) { log(5), log(buffer), log(object); }
+void native_engine_texture_freed(const void* object) { log(6), log(uint64_t(object)); }
+namespace engine {
+D1_GAME_ABI void tag_object_free_enhanced(uint64_t object, uint32_t header);
+}
+}  // namespace d1
+
 extern "C" {
 uint64_t probe_fn(int i) {
     const void* f[] = {(void*)&k_container_free, (void*)&k_block, (void*)&k_block_size, (void*)&k_block_free};
@@ -25,4 +33,10 @@ uint64_t probe_fn(int i) {
 uint64_t probe_log() { return g_log; }
 void probe_case(uint64_t seed) { g_seed = seed, g_log = 0; }
 void recon(uint64_t object, uint32_t header) { d1::engine::tag_object_free(object, header); }
+void recon_enhanced(uint64_t object, uint32_t header) { d1::engine::tag_object_free_enhanced(object, header); }
+// The faithful function, after the native call the enhanced one makes for a texture's object.
+void recon_expected(uint64_t object, uint32_t header) {
+    if (header >> 24 == 1) log(6), log(object);
+    d1::engine::tag_object_free(object, header);
+}
 }

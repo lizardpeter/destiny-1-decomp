@@ -141,6 +141,7 @@ bool native_engine_texture_create(void* object, uint32_t handle, uint32_t format
                                   uint32_t mips) {
     return ng::engine_texture_create(object, handle, format, width, height, mips);
 }
+void native_engine_texture_freed(const void* object) { ng::engine_textures_released(0, object); }
 void native_engine_texture_write(const void* object, const uint8_t* src, uint32_t stride, uint32_t row_bytes, uint32_t rows) {
     ng::engine_texture_write(object, src, stride, row_bytes, rows);
 }

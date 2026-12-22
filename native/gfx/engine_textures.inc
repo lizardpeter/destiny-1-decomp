@@ -48,7 +48,8 @@ Renderer::NativeTexture* Renderer::engine_texture_entry(void* obj, uint32_t hand
     ++e->gen;
     e->handle = handle;
     e->top = 0xff;
-    e->hi_bound = e->built = false;
+    e->hi_bound = false;
+    e->made = given ? obj : nullptr;
     if (given) {  // (a texture the engine described at its creation: no T# exists)
         e->desc = *given;
     } else {  // the asset's description (game data: the package's words, which the console build gave the GPU)
@@ -57,15 +58,13 @@ Renderer::NativeTexture* Renderer::engine_texture_entry(void* obj, uint32_t hand
         e->desc = fmt::decode_tsharp(words);
     }
     e->dim = tex_dim(e->desc.type);
-    e->full_w = e->full_h = 0, e->streamed = false;
     if (!given) {  // (an asset: its object goes on past the description)
         std::memcpy(&e->full_w, tag + 0x28, 2);
         std::memcpy(&e->full_h, tag + 0x2a, 2);
         std::memcpy(&e->full_d, tag + 0x2c, 2);
         e->full_mips = tag[0x31];
         e->streamed = tag[0x34] != 0 && e->full_mips > 1;
-    }
-    if (!e->full_w || !e->full_h) {  // (a texture the engine made itself, not an asset: its description has the size)
+    } else {  // (its object is the description alone)
         e->full_w = uint16_t(e->desc.width), e->full_h = uint16_t(e->desc.height), e->full_d = uint16_t(std::max(1u, e->desc.depth));
         e->full_mips = uint8_t(e->desc.last_level + 1), e->streamed = false;
     }
@@ -73,7 +72,7 @@ Renderer::NativeTexture* Renderer::engine_texture_entry(void* obj, uint32_t hand
     e->view.store(uint64_t((int(e->dim) & 3) | kind << 2) << 32 | uint64_t(kind == 0) << 40 | 1ull << 41,
                   std::memory_order_release);  // (the dummy view until the first upload)
     ++ntex_gen;
-    uint32_t w1 = 0;
+    uint32_t w1 = e->desc.dfmt << 20 | e->desc.nfmt << 26;  // (the format, where an asset's description has it)
     if (!given) std::memcpy(&w1, tag + 4, 4);  // (an asset's other bits stay as the package stored them)
     w1 = (w1 & ~0xFFu) | kEngineTextureMark;
     std::memcpy(tag, &id, 4);
@@ -108,7 +107,8 @@ void Renderer::engine_texture_event(void* obj, uint32_t handle, TexEvent ev, uin
         std::unique_lock w(ntex_mu);
         e = engine_texture_entry(obj, handle, ev == TexEvent::bind || ev == TexEvent::mips, id);
     }
-    if (!e) return;
+    if (!e || e->made) return;  // (one the engine made: described at its creation, filled by its writes or builds; its
+                                // object has none of the asset fields a mip event reads)
     NativeTextureJob j;
     j.tex = id;
     {
@@ -138,7 +138,6 @@ void Renderer::engine_texture_event(void* obj, uint32_t handle, TexEvent ev, uin
             break;
         }
         }
-        if (e->built) return;  // (its contents come from its builds, not from the engine's memory)
         j.ts = e->desc;
     }
     const auto fi = fmt::data_format(j.ts.dfmt);
@@ -169,9 +168,8 @@ void Renderer::engine_texture_built(void* obj, uint32_t handle, const uint8_t* b
     NativeTextureJob j;
     {
         std::unique_lock w(ntex_mu);
-        NativeTexture* e = engine_texture_entry(obj, handle, true, id);
+        NativeTexture* e = engine_texture_entry(obj, handle, false, id);
         if (!e) return;
-        e->built = true;
         j.tex = id, j.gen = e->gen, j.ts = e->desc, j.first_level = first_level, j.levels = levels;
     }
     const auto fi = fmt::data_format(j.ts.dfmt);
@@ -206,7 +204,6 @@ void Renderer::engine_texture_write(const void* obj, const uint8_t* src, uint32_
         e->written.resize(pitch * e->full_h);
         for (uint32_t y = 0; y < rows && y < e->full_h; ++y)
             std::memcpy(e->written.data() + y * pitch, src + uint64_t(y) * stride, std::min<uint64_t>(row_bytes, pitch));
-        e->built = true;
         j.tex = id, j.gen = e->gen, j.ts = e->desc, j.first_level = 0, j.levels = 1, j.linear = e->written;
     }
     {
@@ -234,18 +231,21 @@ void Renderer::native_texture_publish(NativeTexture& e) {
 
 // The engine released a package's pool: its textures end. Their slots stop naming the images before
 // they are buried (the caller holds the publication gate).
-void Renderer::engine_textures_released(uint32_t pool) {
+// made: the engine freed the object of a texture it made (tag_object_free): that texture alone ends.
+void Renderer::engine_textures_released(uint32_t pool, const void* made) {
     std::vector<std::unique_ptr<Image>> gone;
     {
         std::unique_lock w(ntex_mu);
-        for (uint32_t id = 1; id < ntex_next; ++id) {
+        const uint32_t one = made ? marked_texture(made) : 0;
+        if (made && !one) return;
+        for (uint32_t id = made ? one : 1; id < (made ? std::min(one + 1, ntex_next) : ntex_next); ++id) {
             NativeTexture* e = ntex[id].load(std::memory_order_relaxed);
             if (!e || e->handle == UINT32_MAX) continue;
             const int32_t hi = int32_t(e->handle) >> 13;
-            if (uint32_t((uint32_t(hi) >> 18 | 0x3FF) & uint32_t(hi)) != pool) continue;
+            if (made ? e->made != made : uint32_t((uint32_t(hi) >> 18 | 0x3FF) & uint32_t(hi)) != pool) continue;
             e->view.store(0, std::memory_order_release);
             if (e->img) gone.push_back(std::move(e->img)), ++ntex_retired;
-            e->handle = UINT32_MAX, ++e->gen, e->top = 0xff;
+            e->handle = UINT32_MAX, ++e->gen, e->top = 0xff, e->made = nullptr;
             ntex_free.push_back(id);
         }
         if (!gone.empty()) ++ntex_gen;

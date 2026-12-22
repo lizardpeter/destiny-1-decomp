@@ -302,12 +302,10 @@ Where to pick up. Keep this list current, and remove a step when it's done.
      callbacks 0254ee58 / 0254ee50: the texture pages texture_build composes into, the runtime gear atlases
      (BC1 unorm, BC5 and BC1 sRGB, 512 to 2048 square, 5 mips; 69 made in the first minutes of Earth patrol,
      all by 000e3870). Reconstructed faithfully (src/.../gfx/texture_pages.cpp, 007d3ba0 / 007d3cb0 /
-     007d3350 / 007d32b0). Describing the pages natively at creation was tried and held back: the pages'
-     descriptions, contents (every texture_build part found its source) and size answers (the console's
-     footprint is the native image's bytes plus 256) all matched the console path, yet the first-person
-     weapon's dyed panels rendered dark (A/B against the same tree without the override, Earth patrol frame
-     3249). Something still reads a page's T# words beyond the setters, residency and builder; it is to be
-     found before the T# can go. Also found: the tag system's page pipeline (the 000d0xxx state machine,
+     007d3350 / 007d32b0). The pages are described natively at creation (P0086). An
+     earlier try was held back because the first-person weapon's dyed panels rendered dark where the tree
+     without it had them light; dark is what correctly sized pages give, and the light ones came from the wrong
+     sizes (the gear textures' note further down). Also found: the tag system's page pipeline (the 000d0xxx state machine,
      000e3f40 / 000e3f60) locks and flags a page through its memory record, so a page cannot be made without
      a memory container until that pipeline is reconstructed), render_target_fill_tsharp (0081a330,
      11, through its faithful body), 0081a480 (5; not reconstructed), glyph_cache_create (008bdc10, 2),
@@ -550,10 +548,16 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    end (4,373 against 3,433 per statistics interval), and 250 frames in the world took 703 s against main's
    530 to 615 s (the pass-at-binding step alone: 765 s; runs vary by up to 45%). Next: bindings no draw
    renders to should not cost a pass, and unread constants and streams should not cost a command.
-   Open, on main as well, not the renderer's: the gear textures `texture_build` composes differ from run to run
-   (weapon panels dark, beige, or in bands). Its source textures' memory is not settled when it reads it: 66
-   of 887 sources had different bytes when read twice in one Earth patrol run of main (`534a77ea`). To find:
-   what tells the builder a source is loaded, and why that comes before its bytes.
+   The gear textures `texture_build` composes differed from run to run (weapon panels dark, beige, or in bands),
+   on main as well. Cause, fixed (P0086): the native texture of a page took its size from the fields a package's
+   texture object has at +0x28..0x34, but the object of a texture the engine makes is only the 32-byte
+   description; past it lies whatever the object there before left. A page of 2048x2048 on a reused tag was
+   84x84, 45x45 or 1x1, so its mips were laid out and uploaded at the wrong size. The pages are now described
+   where the engine makes them (`tag_texture_create`) and their native textures end where it frees the object
+   (`tag_object_free`). An earlier note here blamed source textures whose memory was not settled (66 of 887
+   changing between two reads); that was an error of the measurement, which read past the sources' ends.
+   Compared with the packages' own bytes, 438 of 444 sources were the same; the other 6 have a height the
+   comparison rounded differently and were not checked further.
    Still translates: the context's draw is still an `ng::Draw` the setters fill in (the engine's state
    kept in its console-shaped form: object pointers, fill references, S#-derived sampler pairs),
    `resolve_material` and `pre_pass` (first-use buffer uploads under the lock), `feedback_snapshots`

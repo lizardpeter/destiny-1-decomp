@@ -53,6 +53,8 @@ void native_ctx_context(uint64_t device, const void* context);
 bool native_engine_texture_described(const void* object);
 bool native_engine_texture_create(void* object, uint32_t handle, uint32_t format, uint32_t width, uint32_t height,
                                   uint32_t mips);
+// The engine freed the object of a texture made so (any other object: nothing): its native texture ends.
+void native_engine_texture_freed(const void* object);
 // The engine wrote rows of a texture made so (rows of row_bytes, stride apart, from level 0's top-left
 // texel): the native image takes them as they are.
 void native_engine_texture_write(const void* object, const uint8_t* src, uint32_t stride, uint32_t row_bytes, uint32_t rows);
@@ -125,7 +127,7 @@ void native_resource_pool_destroyed(uint32_t pool, bool retiring);
 // The engine built a shader from a binary embedded in the executable: its native shader (ng::engine_shader_built).
 void native_shader_built(void* obj, bool vs, const void* code, uint32_t code_bytes, const void* fetch, uint32_t fetch_bytes);
 void native_texture_built(uint32_t handle, const uint8_t* blocks, uint32_t first_level, uint32_t levels);
-// The size of the texture a build composes (its native texture's: made now if it has none); false: none.
+// The size of the texture a build composes (described when the engine made it); false: none.
 bool native_texture_build_size(uint32_t handle, uint32_t* width, uint32_t* height);
 uint64_t native_texture_build_mip_bytes(uint32_t block_bytes, uint32_t width, uint32_t height, uint32_t level);
 // A constant buffer bound for a stage's slot (the engine's Gnm stage number), addr null: none.

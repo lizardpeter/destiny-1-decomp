@@ -26,13 +26,14 @@ def hook(mem, va, target):
 
 def main(eboot):
     with replay.tempdir() as tmp:
-        lib = replay.build("texture_pages_probe.cpp", tmp, ["evil/shared/engine/source/engine/gfx/texture_pages.cpp"])
+        lib = replay.build("texture_pages_probe.cpp", tmp, ["evil/shared/engine/source/engine/gfx/texture_pages.cpp",
+                                                           "../enhanced/evil/shared/engine/source/engine/gfx/texture_pages.cpp"])
         for f in ("probe_hook", "probe_mem", "probe_mem_size", "probe_tag_cell", "recon_size", "recon_page_size"):
             getattr(lib, f).restype = C.c_uint64
         lib.probe_hook.argtypes = [C.c_int]
         lib.probe_case.argtypes = [C.c_uint64, C.c_void_p]
         lib.probe_log.restype = C.c_uint32
-        for f in ("recon_size", "recon_create", "recon_page_size", "recon_page_create"):
+        for f in ("recon_size", "recon_create", "recon_page_size", "recon_page_create", "recon_create_enhanced"):
             getattr(lib, f).argtypes = [C.c_void_p]
             getattr(lib, f).restype = C.c_uint32 if "create" in f else C.c_uint64
         with replay.map_image(eboot) as mem:
@@ -74,6 +75,31 @@ def main(eboot):
                 made += which in (1, 3) and results[0][0] != 0xFFFFFFFF
             print(f"tag_texture_size, tag_texture_create, texture_page_size, texture_page_create: {CASES} cases identical "
                   f"({made} textures made)", flush=True)
+            # P0086: the enhanced create does what the original does, then describes the texture it made to the native
+            # renderer: the tag's object, the tag, the format's data format (converted again) and the given size and mips
+            described = 0
+            for case in range(CASES):
+                seed = rng.getrandbits(64)
+                results = []
+                for side in ("orig", "enhanced"):
+                    lib.probe_case(seed, args)
+                    a = [int(x) for x in args]
+                    if side == "orig": r = create(a[0], a[1] & (2**64 - 1), 3, a[2], 0, a[3], a[4], a[5], a[6] & (2**64 - 1))
+                    else: r = lib.recon_create_enhanced(args)
+                    n = lib.probe_log(log)
+                    results.append((r, list(log[:n]), bytes(probe)))
+                (ra, la, ma), (rb, lb, mb) = results
+                native = lb[len(la):]
+                if ra != rb or lb[:len(la)] != la or ma != mb or bool(native) != (ra != 0xFFFFFFFF):
+                    raise AssertionError(("enhanced", case, a, hex(ra), hex(rb), [hex(x) for x in la], [hex(x) for x in lb]))
+                if not native: continue
+                # (the object: where the original built the description)
+                build = max(i for i in range(len(la) - 10) if la[i] == 4 and la[i + 2:i + 6] == [a[4], a[5], 1, a[3]] and la[i + 1] > 1)
+                if native[:2] != [1, a[2]] or native[2] != 8 or native[3] != la[build + 1] or native[4] != ra or \
+                        native[6:] != [a[4], a[5], a[3]]:
+                    raise AssertionError(("enhanced: description", case, a, [hex(x) for x in native]))
+                described += 1
+            print(f"tag_texture_create (enhanced): {CASES} cases as the original, {described} textures described natively", flush=True)
 
 
 if __name__ == "__main__":

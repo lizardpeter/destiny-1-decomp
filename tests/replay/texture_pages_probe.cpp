@@ -58,6 +58,17 @@ D1_GAME_ABI uint32_t r_alloc(int32_t a, int32_t b, uint64_t* at, int32_t d, int3
 D1_GAME_ABI void r_publish(uint32_t tag) { log({7, tag}); }
 }  // namespace
 
+namespace d1 {  // the enhanced function's native call (P0086), logged 8
+bool native_engine_texture_create(void* object, uint32_t handle, uint32_t format, uint32_t width, uint32_t height, uint32_t mips) {
+    log({8, rel(object), handle, format, width, height, mips});
+    return next() % 5 != 0;
+}
+namespace engine::gfx {
+D1_GAME_ABI uint32_t tag_texture_create_enhanced(int32_t dim, uint64_t flags, uint64_t a3, uint32_t format, uint64_t a5,
+                                                 uint8_t mips, uint16_t w, uint16_t h, uint64_t memory);
+}
+}  // namespace d1
+
 extern "C" {
 uint64_t probe_hook(int i) {
     const void* f[] = {(const void*)&r_format, (const void*)&r_valid, (const void*)&r_tile, (const void*)&r_build,
@@ -81,7 +92,8 @@ void probe_case(uint64_t seed, int64_t* args) {
         std::memcpy(g_mem + 0x40 + b * 0x40 + 0x30, &size, 4);
         std::memcpy(g_mem + 0x40 + b * 0x40 + 0x34, &mask, 4);
         for (int e = 0; e < 0x30; ++e) {
-            const uint64_t gen = (b & 1) ? (mix(seed, 50 + e) % 2) * 0x50 : mix(seed, 60 + e);
+            // (an indirect block's objects lie apart from their entries, which the object's words must not cover)
+            const uint64_t gen = (b & 1) ? -(0x8000 + (mix(seed, 50 + e) % 2) * 0x1000) : mix(seed, 60 + e);
             std::memcpy(g_mem + 0x400 + b * 0x1000 + e * 0x50 + 8, &gen, 8);
         }
     }
@@ -105,6 +117,10 @@ uint64_t recon_size(const int64_t* a) {
 uint32_t recon_create(const int64_t* a) {
     return d1::engine::gfx::tag_texture_create(int32_t(a[0]), uint64_t(a[1]), 3, uint32_t(a[2]), 0, uint8_t(a[3]), uint16_t(a[4]),
                                                uint16_t(a[5]), uint64_t(a[6]));
+}
+uint32_t recon_create_enhanced(const int64_t* a) {
+    return d1::engine::gfx::tag_texture_create_enhanced(int32_t(a[0]), uint64_t(a[1]), 3, uint32_t(a[2]), 0, uint8_t(a[3]),
+                                                        uint16_t(a[4]), uint16_t(a[5]), uint64_t(a[6]));
 }
 uint64_t recon_page_size(const int64_t* a) {
     return d1::engine::gfx::texture_page_size(int32_t(a[7]), uint16_t(a[4]), uint16_t(a[5]), uint8_t(a[3]));

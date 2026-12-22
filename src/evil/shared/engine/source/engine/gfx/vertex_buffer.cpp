@@ -1,30 +1,13 @@
 // Vertex buffers the engine's code creates (include/engine/gfx/vertex_buffer.h). The file path is a proposal
 // (docs/source-tree.md); the names are made up (records/names.tsv).
 #include "engine/gfx/vertex_buffer.h"
+#include "engine/tag/tag_object.h"
 
 #include "engine/gfx/device_context.h"
 
 #include <cstring>
 
 namespace d1::engine::gfx {
-
-namespace {
-// The object a tag names (as device_context.cpp's resolve_tag, which the original inlines here too).
-uint8_t* tag_object(uint32_t tag) {
-    const int32_t hi = int32_t(tag) >> 13;
-    const uint64_t block = uint64_t((uint32_t(hi) >> 18 | 0x3FF) & uint32_t(hi)) << 6;
-    const uint8_t* table = *image_global<const uint8_t* const*>(0x01a238a0);
-    uint8_t* base;
-    int32_t size, mask;
-    std::memcpy(&base, table + block + 0x10, 8);
-    std::memcpy(&size, table + block + 0x30, 4);
-    std::memcpy(&mask, table + block + 0x34, 4);
-    const uint64_t at = uint64_t(uint32_t((tag & 0x1FFF) * uint32_t(size)));
-    uint64_t gen;
-    std::memcpy(&gen, base + at + 8, 8);
-    return base + at - (uint64_t(int64_t(mask)) & gen);
-}
-}  // namespace
 
 D1_GAME_ABI uint32_t vertex_buffer_create(int32_t kind, int32_t stride, int32_t count, const void* data, uint32_t flags) {
     uint32_t tag = 0xFFFFFFFF;
