@@ -249,6 +249,11 @@ Progress:
   own buffer. Draws and translation read native shaders by id: no object header or engine memory is
   read after creation, and no registry identity is used for shaders. Not yet: an id's earlier
   description is kept allocated when the id is reused (a pool release); that memory is not reclaimed.
+- Step 4, setters and draws: the target bindings begin the render pass, clears and draws are recorded at
+  their calls, and each setter binds its state on the list's command buffer at its call; a draw binds only
+  a pipeline whose inputs changed ("Renderer: remaining work", item 2, 2026-12-21). Not yet: the setters'
+  state is still kept as an `ng::Draw`, draws needing feedback copies or first uploads go through the
+  locked run path, and the record ids, T# marks and S# conversion behind the bound values remain.
 
 ## Next steps (start here)
 
@@ -514,6 +519,45 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    engine's resources come in (the registry's tag loads and vertex_buffer_create), so stream capture
    stops resolving handles to the engine's buffer objects and engine-written buffers stop being
    recognised by address (`dynamic_at`).
+   Progress (2026-12-21): passes begin at the engine's target bindings, and the setters' state is bound at
+   the setters. `set_render_targets`, `bind_single_rt` and `restore_viewport_and_targets` begin the list's
+   render pass on the targets' images at their call (`recording_targets`), clears are recorded into it at
+   theirs (`recording_clear`). Each engine setter then binds its part on the list's command buffer at its
+   call (`ng::recording_bind`, `Renderer::emit`): vertex streams (layout, set_vertex_stream), the index
+   buffer, constant buffers (push descriptors), texture and sampler indices (push constants), the
+   dynamic fixed-function state (the enhanced fixed-function setters hand their `NativeFixedState` over at
+   each change, P0084) and the viewport. A setter that sets what is already set binds nothing; state set
+   while no pass is open is bound when the next pass begins (`pass_begun`). A draw call is
+   `vkCmdDraw*` at the call, after binding a pipeline only when a setter changed what it is made of
+   (shaders, the streams' formats, the textures' kinds, the fixed state) or the draw's primitive or the
+   pass's formats differ: a pipeline is a product of several setters and the draw's own primitive, so it
+   cannot be bound by any one setter. Deleted: `Renderer::draw()` (the per-draw rebuild of pipeline key,
+   geometry and descriptors), the live draw (`LiveDraw`, `resolve_live`) and `capture_live`'s per-draw
+   fixed-state, stream and target work, the previous-draw pipeline identity, the per-draw timers. Draws
+   that need the lock (`recording_add`: feedback copies, buffers not yet uploaded, a pass to open) bind
+   everything when their pass begins, with their own views (`resolve_draw_resources` now adds only a
+   run's own: local reads, snapshots, the placeholder), and the setters' views are taken again after.
+   Passes that open at the binding needed three ordering fixes, all of them for draws recorded at the call
+   (before, each pass's first draw went through the run path, which did this): a draw counts as GPU work for
+   the next engine wait (it was dropped as redundant); a wait is deferred to the pass's end only when no
+   earlier pass's target is still unordered (the engine binds the next targets, then waits, then samples the
+   last ones); a draw marks the attachments it writes, so a snapshot of one is not reused.
+   Checked: at every draw, the setters' state and the command buffer's bindings against the same state worked
+   out again from the context, 5.2 million draws in Earth patrol, no difference. Earth patrol on lavapipe:
+   8,362 draws a frame at the call (6,795 sampling targets), 263 through a run, 33 clears at the call. CPU per
+   frame: the setters' bindings 47.4 ms, the draw calls' pipelines 2.6 and commands 3.0; main's `draw()` was
+   28.4 ms in all, so recording costs more: setters bind state no draw reads. About 27% more render passes
+   end (4,373 against 3,433 per statistics interval), and 250 frames in the world took 703 s against main's
+   530 to 615 s (the pass-at-binding step alone: 765 s; runs vary by up to 45%). Next: bindings no draw
+   renders to should not cost a pass, and unread constants and streams should not cost a command.
+   Open, on main as well, not the renderer's: the gear textures `texture_build` composes differ from run to run
+   (weapon panels dark, beige, or in bands). Its source textures' memory is not settled when it reads it: 66
+   of 887 sources had different bytes when read twice in one Earth patrol run of main (`534a77ea`). To find:
+   what tells the builder a source is loaded, and why that comes before its bytes.
+   Still translates: the context's draw is still an `ng::Draw` the setters fill in (the engine's state
+   kept in its console-shaped form: object pointers, fill references, S#-derived sampler pairs),
+   `resolve_material` and `pre_pass` (first-use buffer uploads under the lock), `feedback_snapshots`
+   and the run path, the render-target fill machinery.
    Deletes still to come: `ng::Draw` records, `pre_pass`, `resolve_draw_resources`, pass tags, the
    per-thread and shared lookup caches, and the renderer lock on the draw path.
 3. **Render targets in the engine's region** (step 1). All render-target memory is one engine region

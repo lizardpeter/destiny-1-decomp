@@ -52,14 +52,10 @@ struct Draw {
     uint32_t count = 0, instances = 1;
     uint32_t first_vertex = 0;  // Auto: the first vertex (draw_quads: its place in the engine's identity index list)
     uint64_t index_addr = 0;    // Indexed: first index
-    uint64_t order = 0;         // DCB write position when recorded
-    uint32_t seq = 0;
-    uint32_t frame = 0;         // video-out flip count when recorded
     uint64_t caller = 0;        // engine call site (diagnostics)
     const uint8_t* vs = nullptr;  // engine vertex shader object (fetch shader size/address, Gnm VsShader at +0x14)
     const uint8_t* ps = nullptr;  // Gnm PsShader
     uint64_t shader_res[kStages] = {}; // resource epoch at native preparation (0: unregistered)
-    uint32_t num_vb = 0;
     VertexStream vb[16];        // per vertex buffer API slot (vertex declaration element): address, stride, records, formats
     uint16_t tex_mask[kStages] = {}, smp_mask[kStages] = {};
     uint16_t active_tex_mask[kStages] = {}; // published translator mask, intersected with captured bindings
@@ -93,8 +89,6 @@ struct Draw {
     uint16_t smp_near[kStages][16] = {};  // bindless sampler_id (forced nearest for non-filterable textures)
     uint64_t tex_sig[kStages] = {};       // 4 bits per slot: (dim | kind << 2) << (slot * 4)
     uint64_t vb_sig = 0;                  // pre-mixed hash of vertex buffer strides & formats
-    uint64_t pipe_base_key = 0;           // pre-mixed draw pipeline key (without target formats)
-    bool samples_target = false;          // true if any active texture slot references a render target
     // registers
     uint32_t state = 0;         // RenderState id (render_state)
     uint64_t pass = 0;          // the engine pass it belongs to (one target binding, or one inherited snapshot)
@@ -158,7 +152,14 @@ bool recording_add(ListRecording* list, Draw* item);
 // The list's items that are not draws, recorded at their call (Renderer::recording_sync and the others)
 void recording_open(ListRecording* list);  // (a list of memory writes only: its submission slot)
 void recording_sync(ListRecording* list, const uint32_t* refs, uint8_t mask);
-void recording_targets(ListRecording* list, const uint32_t* color_refs, uint32_t depth_ref);  // (the pass begins)
+void recording_targets(ListRecording* list, const uint32_t* color_refs, uint32_t depth_ref, const Draw* state);  // (the pass begins)
+// The engine's setters bind their part of a context's state (Draw: what they set) on its list's command buffer
+// at their call, into the open pass (none open: the next pass's beginning binds all of it). A draw call then
+// binds only a pipeline whose inputs changed, and records the draw.
+enum : unsigned { kBindShaders = 1, kBindStreams = 2, kBindIndex = 4, kBindConstants = 8, kBindTextures = 16,
+                  kBindFixed = 32, kBindViewport = 64, kBindAll = 127 };
+// slots: the part's slots the setter changed (streams: elements; constants: bit stage * 16 + slot).
+void recording_bind(ListRecording* list, const Draw* state, unsigned what, uint32_t slots = ~0u);
 void recording_clear(ListRecording* list, const Draw* clear);  // (into that pass, at its call)
 void recording_copy(ListRecording* list, uint32_t src, uint32_t dst, const uint32_t* rect);
 void recording_zpass(ListRecording* list, uint64_t dest);
@@ -201,7 +202,7 @@ uint64_t engine_texture_view(uint32_t id);
 // `parts` limits it to what changed since the draw's last resolution (a context's live draw):
 // shader identities and textures, the vertex streams' buffers, the index buffer.
 enum : unsigned { kMaterialTextures = 1, kMaterialVertices = 2, kMaterialIndex = 4, kMaterialAll = 7 };
-void resolve_material(Draw* d, unsigned parts = kMaterialAll);
+void resolve_material(Draw* d, unsigned parts = kMaterialAll, uint32_t slots = ~0u);
 // Changes whenever a result resolve_material produced may have changed (a texture's image or
 // mips, a shader's published texture slots, a buffer's native allocation).
 uint64_t material_generation();

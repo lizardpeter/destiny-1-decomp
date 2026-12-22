@@ -50,7 +50,9 @@ uint32_t view(uint32_t id, uint32_t fill) {
     return id < kRecords ? g_view[uint64_t(id) * kFills + (fill & (kFills - 1))].load(std::memory_order_acquire) : 0;
 }
 void set_sampled(uint32_t id, uint32_t fill, uint32_t v) {
-    if (id < kRecords) g_sampled[uint64_t(id) * kFills + (fill & (kFills - 1))].store(v, std::memory_order_release);
+    // (a slot bound before its fill had this view takes it at its context's next draw: generation)
+    if (id < kRecords && g_sampled[uint64_t(id) * kFills + (fill & (kFills - 1))].exchange(v, std::memory_order_acq_rel) != v)
+        g_generation.fetch_add(1, std::memory_order_release);
 }
 uint32_t sampled(uint32_t id, uint32_t fill) {
     return id < kRecords ? g_sampled[uint64_t(id) * kFills + (fill & (kFills - 1))].load(std::memory_order_acquire) : 0;

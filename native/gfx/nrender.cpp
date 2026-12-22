@@ -266,11 +266,11 @@ struct Buffer {
 struct Stats {
     uint64_t frames = 0, submits = 0, draws = 0, clears = 0, skipped = 0, pipelines = 0, textures = 0, targets = 0,
              shaders = 0, bad_shaders = 0, ring_peak = 0;
-    uint64_t bytes_vtx = 0, bytes_idx = 0, bytes_cb = 0, bytes_tex = 0;  // copied into the ring
+    uint64_t bytes_vtx = 0, bytes_tex = 0;  // copied into the ring
     uint64_t mips_filled = 0;                 // geometry cache uploads
-    // CPU time per phase (ns): targets+textures pre-pass, then per draw: targets+pipeline,
-    // geometry, descriptors, commands; frames counted for averages
-    uint64_t predicated = 0, zpass_dumps = 0, t_bind = 0, t_view = 0, t_vkimg = 0, t_heap = 0, t_tgt = 0, t_tex_load = 0, t_pre = 0, t_pipe = 0, t_geo = 0, t_desc = 0, t_cmd = 0, t_idx = 0, t_pbeg = 0, t_vbind = 0, t_state = 0, t_frames = 0, t_draws = 0, memo_hits = 0, memo_misses = 0;
+    // CPU time per phase (ns): targets+textures pre-pass, the setters' bindings, the draw calls' pipelines and
+    // commands; frames counted for averages
+    uint64_t predicated = 0, zpass_dumps = 0, t_bind = 0, t_view = 0, t_vkimg = 0, t_heap = 0, t_tgt = 0, t_tex_load = 0, t_pre = 0, t_pipe = 0, t_set = 0, t_cmd = 0, binds = 0, t_frames = 0, t_draws = 0, memo_hits = 0, memo_misses = 0;
     uint64_t t_wait = 0, t_submit = 0;  // waiting for the GPU (fences), vkQueueSubmit2
     // CPU time (ns) spent translating shaders and building pipelines, on whatever thread did it
     std::atomic<uint64_t> t_translate{0}, t_pipeline_build{0};
@@ -372,7 +372,6 @@ struct Renderer {
         const uint32_t dev = uint32_t(std::max<uint64_t>(16, ctx.props.limits.minUniformBufferOffsetAlignment));
         return forced > dev && (forced & (forced - 1)) == 0 ? forced : dev;
     }
-    std::atomic<uint64_t> cb_align_n[4] = {};  // constant buffers bound: 256-, 64-, 16-byte aligned, other
     uint64_t cmem_outside = 0;  // constant buffers bound outside it (draws skipped)
     std::atomic<uint64_t> records_floor{0};  // min_live_submit() when last computed
     uint64_t constant_memory(void* base, uint64_t size);
@@ -499,29 +498,31 @@ struct Renderer {
     }
     // Asset residency and attachment aliases are separate namespaces. Only
     // unregistered descriptors can depend on attachment-address mappings.
-    // what draw() last set in the current command buffer (invalid: set everything)
+    // What the command buffer has bound: the engine's setters bind their part at their call (emit), a draw
+    // call binds only a pipeline whose inputs a setter changed. Invalid: nothing bound (a new command buffer,
+    // or a clear bound its own pipeline): everything is bound again.
     struct DrawState {
         bool valid = false;
+        bool pipe_dirty = true;  // a setter (or the pass's targets) changed what the pipeline is made of
+        Pipeline* p = nullptr;   // the pipeline bound (its shaders choose each sampler's filtering)
         VkPipeline pipe = VK_NULL_HANDLE;
+        uint8_t prim = 0xFF;
+        uint32_t state = ~0u;
+        uint64_t vb_sig = 0, tex_sig[2] = {};
         uint32_t vmask = 0;
         VkBuffer vb[16]{};
         VkDeviceSize voff[16]{}, vsize[16]{};
         VkViewport vp{};
         VkRect2D sc{};
-        int32_t raw_vp[4]{};
-        uint32_t raw_pass_w=0,raw_pass_h=0;
-        float raw_znear=0,raw_zfar=0,raw_zk=0;
-        uint32_t raw_state=0,raw_stencil_ref=0;
-        uint64_t dyn_key = 0;  // render state + depth/stencil presence the dynamic depth/raster state was set for
-        uint32_t sref = 0, cmask = 0, wmask = 0;
-        float bias[2]{};
+        uint64_t dyn_key = ~0ull;  // render state + depth/stencil presence the dynamic depth/raster state was set for
+        uint32_t stencil = ~0u;    // the reference and masks set (Draw::stencil_ref)
+        float bias[2]{-1.0f, -1.0f};
         VkBuffer ib = VK_NULL_HANDLE;
         VkDeviceSize ioff = 0;
         VkIndexType itype = VK_INDEX_TYPE_UINT16;
         uint32_t slot_words[32]{};  // push constants: each stage's texture slots (recompile.h)
-        bool stage_valid[2]{};
-        uint16_t cb_valid_mask[2]{};
-        Draw::Cb cb_bound[2][16]{};
+        uint32_t cb_valid = 0;      // constant bindings set (bit stage * 16 + slot)
+        Draw::Cb cb[2][16]{};
     };
     // What one recording (a submission's command buffer) is in the middle of: the main
     // recorder serves the submitting thread; others record lists on the engine's threads.
@@ -644,9 +645,13 @@ struct Renderer {
             if (f[i].img == img && !(f[i].valid &= uint8_t(~aspects))) f[i] = f.back(), f.pop_back();
             else ++i;
     }
-    void mark_target_write(Image* img,uint8_t aspects){
-        if(!img||!aspects)return;
-        wrote_target(img,aspects);
+    // a draw or clear of the open pass wrote these aspects of its attachment
+    void pass_wrote(Image* img, uint8_t aspects) {
+        if (!img || !aspects) return;
+        wrote_target(img, aspects);
+        for (auto& x : rc().pass_written)
+            if (x.first == img) { x.second |= aspects; return; }
+        rc().pass_written.push_back({img, aspects});
     }
     uint64_t snap_reused = 0, snap_failed=0;
     // snapshot copies by what the run does with the sampled attachment: writes the sampled aspect too (GCN's
@@ -768,7 +773,7 @@ struct Renderer {
     void buffer_free(uint32_t ref, uint64_t object);
     bool native_buffer_upload(uint32_t id, bool into_current = false);  // [m]
     bool native_buffer(const Draw::Res& r, Draw::NativeGeometry& out);
-    void resolve_material(Draw* d, unsigned parts = kMaterialAll);
+    void resolve_material(Draw* d, unsigned parts = kMaterialAll, uint32_t slots = ~0u);
     void load_shader(const LoadJob& j);
     void prefetch(const LoadJob& j) {
         if (!load_on) return;
@@ -825,7 +830,7 @@ struct Renderer {
     std::unordered_map<uint64_t, uint32_t> pass_lists;  // engine pass -> lists that drew in it (this interval)
     uint64_t pass_draws = 0;
     std::atomic<uint64_t> lr_pre_free{0}, lr_fb_locked{0};  // (runs whose feedback check needed the lock)  // (the pre-pass's texture views, resolved without the lock)
-    std::atomic<uint64_t> lr_fast_draws{0}, lr_slow_draws{0}, lr_target_draws{0}, lr_refused_draws{0}, lr_clears_at_call{0};  // (draws recorded at the call into the open pass / through recording_add)
+    std::atomic<uint64_t> lr_fast_draws{0}, lr_slow_draws{0}, lr_target_draws{0}, lr_clears_at_call{0};  // (draws recorded at the call into the open pass / through recording_add)
     std::atomic<uint64_t> lr_phase[7]{};  // locked: pre-pass, targets, feedback, resolve, pass begin; unlocked: draws; locked: end
     // A list recorded as the engine builds it: each segment (the items since the last target binding)
     // is recorded into the list's own command buffer when the context binds new targets, not replayed
@@ -835,7 +840,9 @@ struct Renderer {
     bool recording_add(ListRecording& L, Draw& item);
     void recording_open(ListRecording& L);
     void recording_sync(ListRecording& L, const uint32_t* refs, uint8_t mask);
-    void recording_targets(ListRecording& L, const uint32_t* color_refs, uint32_t depth_ref);
+    void recording_targets(ListRecording& L, const uint32_t* color_refs, uint32_t depth_ref, const Draw& state);
+    void recording_bind(ListRecording& L, const Draw& state, unsigned what, uint32_t slots = ~0u);
+    void pass_begun(ListRecording& L, Image* const* colors, Image* depth, const uint32_t* color_refs, uint32_t depth_ref, const Draw& state);
     void recording_clear(ListRecording& L, const Draw& d);
     void recording_copy(ListRecording& L, uint32_t src, uint32_t dst, const uint32_t* rect);
     void recording_zpass(ListRecording& L, uint64_t dest);
@@ -944,8 +951,7 @@ struct Renderer {
     void texture_written(const uint32_t* t);
     std::atomic<uint64_t> source_writes{0};  // (statistics: texture_written calls)
     // lk: the renderer lock, which may be released on entry; taken only for what needs it
-    void resolve_draw_resources(Draw& dr, std::unique_lock<std::mutex>* lk = nullptr,
-                                bool* refused = nullptr);
+    void resolve_draw_resources(Draw& dr, std::unique_lock<std::mutex>* lk);
     struct DiskPipeSpec {
         uint64_t vs_hash = 0, ps_hash = 0;
         uint64_t tex_sig[2] = {};
@@ -1053,10 +1059,9 @@ struct Renderer {
     void flush_targets(const uint32_t* refs, uint8_t mask);
     std::atomic<uint64_t> syncs{0}, syncs_at_pass_end{0}, syncs_coalesced{0};
     // engine target flushes: calls, and per named target: no native image, already readable, readable at the
-    // open pass's end, given a barrier now (and how many of those ended the open pass); draws sampling
-    // a target no flush has made readable (a blocker: the engine always flushes before sampling)
+    // open pass's end, given a barrier now (and how many of those ended the open pass)
     std::atomic<uint64_t> target_flushes{0}, flush_no_image{0}, flush_clean{0}, flush_at_pass_end{0}, flush_now{0},
-        flush_split_pass{0}, unflushed_samples{0};  // (statistics: the engine's sync points recorded as barriers)
+        flush_split_pass{0};  // (statistics: the engine's sync points recorded as barriers)
     std::atomic<uint64_t> pass_ends{0}, attach_orders{0};  // (statistics: passes ended, attachments ordered after one)
     uint32_t first_missing_mip(const fmt::TSharp& ts, const fmt::FormatInfo& fi, const tiling::Surface& sf, bool is3d, const uint8_t* source=nullptr);
     void fill_missing_mips(uint32_t first, uint8_t* staging, const std::vector<uint64_t>& off, const std::vector<uint64_t>& sizes,
@@ -1069,21 +1074,8 @@ struct Renderer {
     // the statistics (merged after the run)
     struct Rec {
         VkCommandBuffer cmd = VK_NULL_HANDLE;
-        DrawState* ds = nullptr;
-        bool target_signature_valid = false;
-        uint64_t target_color_signature=0,target_depth_signature=0;
-        uint64_t t_pipe = 0, t_geo = 0, t_desc = 0, t_cmd = 0, t_idx = 0, t_pbeg = 0, t_vbind = 0, t_state = 0, draws = 0, bytes_vtx = 0, bytes_idx = 0, bytes_cb = 0, predicated = 0, memo_tl = 0;
+        uint64_t t_pipe = 0, t_set = 0, t_cmd = 0, draws = 0, binds = 0, bytes_vtx = 0, predicated = 0, memo_tl = 0;
         uint64_t local_reads = 0;  // draws that read an attachment in place
-        // The previous draw's pipeline identity, by value: a draw recorded at its call is reused
-        // for the next one, so no pointer to it may be kept.
-        struct PipeIdent {
-            const void *vs = nullptr, *ps = nullptr;
-            uint64_t shader_res[2] = {}, vb_sig = 0, tex_sig[2] = {};
-            uint32_t state = 0;
-        } last_ident;
-        bool last_pipeline_draw = false;
-        Pipeline* last_pipeline=nullptr;
-        uint64_t last_pipeline_mask_epoch=0;
         uint64_t native_geometry_bindings=0;
         uint64_t chunk_pos = 0, chunk_end = 0;  // (parallel) this worker's slice of the ring
         uint64_t chunk_reserved=0,chunk_payload=0;
@@ -1132,17 +1124,21 @@ struct Renderer {
         Image* colors[8] = {};
         Image* depth = nullptr;
         uint32_t color_refs[5] = {}, depth_ref = 0;  // (the record fills they are)
+        uint64_t color_sig = 0, depth_sig = 0;       // (their formats: part of a pipeline's key)
+        uint32_t written = 0;                        // the attachments the pass's draws wrote so far (run_writes)
     };
     void merge(const Rec& r) {
-        st.t_pipe += r.t_pipe, st.t_geo += r.t_geo, st.t_desc += r.t_desc, st.t_cmd += r.t_cmd, st.draws += r.draws;
-        st.t_idx += r.t_idx, st.t_pbeg += r.t_pbeg, st.t_vbind += r.t_vbind, st.t_state += r.t_state;
-        st.bytes_vtx += r.bytes_vtx, st.bytes_idx += r.bytes_idx, st.bytes_cb += r.bytes_cb, st.predicated += r.predicated;
+        st.t_pipe += r.t_pipe, st.t_set += r.t_set, st.t_cmd += r.t_cmd, st.draws += r.draws, st.binds += r.binds;
+        st.bytes_vtx += r.bytes_vtx, st.predicated += r.predicated;
         st.memo_hits += r.memo_tl;
         local_read_draws+=r.local_reads;
         native_geometry_bindings+=r.native_geometry_bindings;
         ring_worker_reserved+=r.chunk_reserved;ring_worker_payload+=r.chunk_payload;
     }
-    void draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run_depth);
+    // The setters' state bound on the list's command buffer (what: kBind*), and a draw call: its pipeline when
+    // a setter changed what it is made of, then the draw command. False: skipped (a logged reason).
+    void emit(ListRecording& L, const Draw& d, unsigned what, uint32_t slots = ~0u);
+    bool draw_call(ListRecording& L, Draw& d);
     void clear_into(const Draw& dr, Image* const* colors, Image* depth);
     void copy_target(uint32_t src_ref, uint32_t dst_ref, const uint32_t* rect);
     uint64_t target_copies = 0;
@@ -1404,7 +1400,6 @@ void Renderer::begin_record() {
         if (sb.passpool) vkCmdResetQueryPool(sb.cmd, sb.passpool, 0, 2 * kPassTimings);
     }
     rc().dstate.valid = false;
-    rc().dstate.stage_valid[0] = rc().dstate.stage_valid[1] = false;
     rc().cmd = sb.cmd;
     if (const VkDescriptorSet bs = bindless.set(); bs && pipe_layout)
         vkCmdBindDescriptorSets(sb.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, 0, 1, &bs, 0, nullptr);
@@ -3730,7 +3725,7 @@ bool Renderer::feedback_snapshots(const Draw& dr, Image* const* colors, Image* d
             if (x.first == img) return x.second;
         return 0;
     };
-    auto put = [](std::vector<std::pair<Image*, uint8_t>>& v, Image* img, uint8_t a) {
+    auto put = [](std::vector<std::pair<Image*, uint8_t>>& v, Image* img, uint8_t a) {  // (pass_live)
         if (!a) return;
         for (auto& x : v)
             if (x.first == img) { x.second |= a; return; }
@@ -3838,9 +3833,7 @@ bool Renderer::feedback_snapshots(const Draw& dr, Image* const* colors, Image* d
     auto done = [&] {
         for (Image* img : {colors[0], colors[1], colors[2], colors[3], colors[4], colors[5], colors[6], colors[7], depth})
             if (img) {
-                const uint8_t a = writes(img);
-                put(rc().pass_written, img, a);
-                if(a)mark_target_write(img,a);
+                pass_wrote(img, writes(img));
             }
     };
     if (snap_need.empty()) {
@@ -4063,7 +4056,7 @@ void Renderer::copy_target(uint32_t src_ref, uint32_t dst_ref, const uint32_t* r
         return;
     }
     barrier();
-    mark_target_write(dst, 3);
+    wrote_target(dst, 3);
     ++target_copies;
     rc().snaps.clear(), rc().snap_key = 0;  // (the copy changes a target the pass may have snapshotted)
 }
@@ -4095,16 +4088,10 @@ void Renderer::clear_into(const Draw& dr, Image* const* colors, Image* depth) {
     h = std::min(h, rc().pass_h - std::min<uint32_t>(rc().pass_h, uint32_t(y)));
     if (!w || !h) return;
     for(unsigned i=0;i<4;++i)
-        if(colors[i]&&(dr.clear_flags>>(2+i)&1)){
-            mark_target_write(colors[i],3);
-            rc().pass_written.push_back({colors[i],3});
-        }
+        if(dr.clear_flags>>(2+i)&1)pass_wrote(colors[i],3);
     const uint8_t aspects=uint8_t((da&VK_IMAGE_ASPECT_DEPTH_BIT?1:0)|
         ((da&VK_IMAGE_ASPECT_STENCIL_BIT)||(masked_stencil&&stencil_wm)?2:0));
-    if(depth&&aspects){
-        mark_target_write(depth,aspects);
-        rc().pass_written.push_back({depth,aspects});
-    }
+    pass_wrote(depth,aspects);
     // An explicit clear changes the starting contents for following draws.
     rc().snaps.clear();rc().snap_key=0;
     if (st.frames == passlog_frame && !passlog.empty()) ++passlog.back().clears;
@@ -4197,338 +4184,300 @@ void Renderer::masked_stencil_clear(Image* depth, uint32_t value, uint32_t write
 // signatures before the draw loop runs. The run's owner holds m: cache entries,
 // texture lifetime accounting and snapshot view creation are coherent. Workers
 // consume only the resulting IDs, never the attachment or texture maps.
-// Compare only bound slots: pooled Draw storage may contain unused words.
-// Runs on the recording thread without the renderer lock for everything that does not need it:
-// native texture views (their own table), the thread's caches and samplers (their own table). The
-// lock is taken, and kept to the end, only when a draw samples a render target or a CPU-written
-// texture (texture_view, target_for and the target tables are the renderer's).
-// refused (with lk null): resolve only from what needs no lock; on the first lookup that would need it,
-// stop and set *refused (the draw is then resolved again on the locked path).
-void Renderer::resolve_draw_resources(Draw& dr, std::unique_lock<std::mutex>* lk, bool* refused) {
-    auto locked = [&](int why) -> bool {
-        if (!lk && refused) return *refused = true, false;
-        if (lk && !lk->owns_lock()) {
-            ++lr_lock_why[why];
-            const uint64_t t = now_ns();
-            lk->lock();
-            lr_wait_ns += now_ns() - t;
-            ++lr_resolve_locked;
-        }
-        return true;
-    };
+// A draw through a run: the views of the slots resolve_material leaves to it, the run's own: a slot reading
+// one of the pass's colour attachments in place (a local read: no view), a slot sampling an attachment copied
+// for the pass (its snapshot; the lock is taken for its view), and a slot naming nothing native (the
+// placeholder: a blocker counted at its setter).
+void Renderer::resolve_draw_resources(Draw& dr, std::unique_lock<std::mutex>* lk) {
     if (dr.kind != Draw::Indexed && dr.kind != Draw::Auto) return;
-    // The shader identity and sampled-slot set were selected in
-    // pre_pass. Keep the same selection for feedback and resolution.
-    if (!dr.vb_sig) {
-        uint64_t vsig = 0;
-        for (uint32_t i = 0; i < 16; ++i)
-            vsig = mix(vsig, uint64_t(dr.vb[i].stride) | uint64_t(dr.vb[i].dfmt | dr.vb[i].nfmt << 4) << 32);
-        dr.vb_sig = vsig | 1;
-    }
-    for (int s = 0; s < 2; ++s) {
-        uint64_t tsig = 0;
-        uint16_t fmask = 0;
-        for (uint32_t msk = dr.active_tex_mask[s]; msk; msk &= msk - 1) {
+    for (int s = 0; s < 2; ++s)
+        for (uint32_t msk = dr.active_tex_mask[s] & ~dr.native_tex_ready[s]; msk; msk &= msk - 1) {
             const uint32_t slot = __builtin_ctz(msk);
-            const uint16_t bit=uint16_t(1u<<slot);
-            if(dr.native_tex_ready[s]&bit){
-                tsig|=uint64_t(dr.tex_dk[s][slot]&0xf)<<(slot*4);
-                fmask|=dr.tex_filter_mask[s]&bit;
-                continue;
-            }
             const uint32_t ref = dr.tex_ref[s][slot], rv = dr.tex_rtv[s][slot];
-            const gcn::TexDim dim = ref != nb::kNoFill ? tex_dim(nb::view_type(rv)) : gcn::TexDim::Tex2D;  // (else: a blocker's placeholder)
-            const uint64_t tres = dr.tex_res[s][slot];
             const uintptr_t rt = dr.tex_target[s][slot];
-            if (rt && s == 1 && !rc().local_reads.empty()) {  // (the attachment, read in place: no view)
-                const auto lr = std::find_if(rc().local_reads.begin(), rc().local_reads.end(),
-                                             [&](const Recorder::LocalRead& x) { return x.dr == &dr && x.slot == slot; });
-                if (lr != rc().local_reads.end()) {
-                    const uint8_t dk = uint8_t((lr->j & 3) | (3u << 2));
-                    dr.tex_view[s][slot] = 0;
-                    dr.tex_dk[s][slot] = dk;
-                    tsig |= uint64_t(dk & 0xF) << (slot * 4);
-                    continue;
-                }
-            }
+            uint8_t dk;
             ViewHandle vh;
-            if (ref != nb::kNoFill) {
-                // (a render target: the view its fill was made with; none yet: nothing to read)
-                ++rec_samples;
-                if (const uint32_t sv = rt ? nb::sampled(ref & 0xFF, ref >> 8 & 0xFFF) : 0)
-                    vh = {VK_NULL_HANDLE, uint16_t(sv), uint8_t(sv >> 16 & 3), uint8_t(sv >> 18 & 3), (sv >> 20 & 1) != 0};
-                else {
-                    ++rec_unready;
-                    const uint32_t nf = nb::view_nfmt(rv);
-                    vh = {dummy_views[int(dim) * 3 + (nf == 4 ? 1 : nf == 5 ? 2 : 0)], 0, uint8_t(dim), 0, true};
-                }
+            const auto lr = std::find_if(rc().local_reads.begin(), rc().local_reads.end(),
+                                         [&](const Recorder::LocalRead& x) { return x.dr == &dr && x.slot == slot; });
+            if (rt && s == 1 && lr != rc().local_reads.end()) {
+                dk = uint8_t((lr->j & 3) | (3u << 2)), vh.filterable = false;
             } else {
-                vh = texture_view(dim);
+                if (ref == nb::kNoFill) vh = texture_view(gcn::TexDim::Tex2D);
+                else if (Image* att = reinterpret_cast<Image*>(rt & ~uintptr_t(2)); rt && !dr.tex_res[s][slot])
+                    for (auto& [source, snap] : rc().snaps) {
+                        if (source != att) continue;
+                        if (lk && !lk->owns_lock()) ++lr_lock_why[2], lk->lock(), ++lr_resolve_locked;
+                        vh = rt & 2 ? view(snap, VK_IMAGE_VIEW_TYPE_2D, {}, 0, true, true) : target_view(snap, source, rv);
+                        break;
+                    }
+                if (!vh.id && !vh.view) continue;  // (resolve_material's view)
+                dk = uint8_t((vh.dim & 3) | ((vh.kind & 3) << 2));
             }
-            // Snapshots are pass-local, not part of the persistent cache.
-            // Resolve by the actual target object, including stencil/read aliases.
-            if (!tres && !rc().snaps.empty()) {
-                if (rt) {
-                    Image* att = reinterpret_cast<Image*>(rt & ~uintptr_t(2));
-                    const bool stencil = rt & 2;
-                    for (auto& [source, snap] : rc().snaps)
-                        if (source == att) {
-                            if (!locked(2)) return;
-                            vh = stencil ? view(snap, VK_IMAGE_VIEW_TYPE_2D, {}, 0, true, true) : target_view(snap, source, rv);
-                            break;
-                        }
-                    goto snap_done;
-                }
-            }
-            snap_done:
-            dr.tex_view[s][slot] = vh.id;
-            const uint8_t dk = uint8_t((vh.dim & 3) | ((vh.kind & 3) << 2));
-            dr.tex_dk[s][slot] = dk;
-            if (vh.filterable) fmask |= uint16_t(1u << slot);
-            tsig |= uint64_t(dk & 0xF) << (slot * 4);
+            dr.tex_view[s][slot] = vh.id, dr.tex_dk[s][slot] = dk;
+            dr.tex_filter_mask[s] = vh.filterable ? dr.tex_filter_mask[s] | uint16_t(1u << slot) : dr.tex_filter_mask[s] & uint16_t(~(1u << slot));
+            dr.tex_sig[s] = (dr.tex_sig[s] & ~(0xFull << (slot * 4))) | uint64_t(dk & 0xF) << (slot * 4);
         }
-        dr.tex_filter_mask[s] = fmask;
-        dr.tex_sig[s] = tsig;
-    }
 }
 
-// One draw into a recording context: references only finished GPU objects (pipelines, bindless
-// texture/sampler IDs, geometry cache buffers, and ring buffer offsets) with state-diffed
-// command emission and no global renderer lock on the draw path.
-void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run_depth) {
+// The engine's setters bind their part of the context's state on the list's command buffer at their call
+// (recording_bind), and a pass's beginning binds all of it: vertex streams, index buffer, constant buffers,
+// the texture and sampler indices (push constants), the dynamic fixed-function state and the viewport. What
+// the command buffer already has is not sent again. A shader change only marks the pipeline: it is made of
+// the shaders, the streams' formats, the textures' kinds, the fixed state, the draw's primitive and the
+// pass's formats, so the draw call binds it once all of them are known.
+// slots: the parts' slots a setter changed (streams: the declaration's elements; constants: bit stage * 16 + slot;
+// ~0u: all).
+void Renderer::emit(ListRecording& L, const Draw& d, unsigned what, uint32_t slots) {
+    Recorder& R = L.R;
+    if (R.cur == UINT32_MAX) return;  // (no command buffer yet: its first pass binds everything)
+    DrawState& b = R.dstate;
+    const VkCommandBuffer cmd = R.cmd;
+    const uint64_t t0 = now_ns();
+    struct Restore { Recorder* p; ~Restore() { tr = p; } } restore{tr};
+    tr = &R;
+    if (!b.valid) {  // (nothing is bound: every word of the push constants too)
+        b = DrawState{}, b.valid = true, what = kBindAll, slots = ~0u;
+        std::fill(std::begin(b.slot_words), std::end(b.slot_words), ~0u);
+    }
+    ++L.run.binds;
+    if (what & kBindShaders) b.pipe_dirty = true;
+    if (what & kBindStreams) {
+        // each declaration element: its stream's native buffer, at the element's offset (a stream with none,
+        // inline vertices or a null stream's zeros, is bound by the draw that reads it)
+        VkBuffer vb[16];
+        VkDeviceSize off[16], size[16];
+        uint32_t m = 0;
+        for (uint32_t i = 0; i < 16; ++i) {
+            if (!(slots >> i & 1)) continue;
+            const VertexStream& v = d.vb[i];
+            const Draw::Res& r = d.vres[i];
+            if (!v.stride || !r.id || !(d.native_geo_mask >> i & 1) || v.address < r.base || v.address >= r.base + r.size) continue;
+            const uint64_t rel = v.address - r.base;
+            vb[i] = VkBuffer(d.native_geo[i].buffer), off[i] = d.native_geo[i].offset + rel;
+            size[i] = std::min<uint64_t>(uint64_t(std::max(v.records, 1u)) * v.stride, r.size - rel);
+            m |= 1u << i;
+        }
+        uint32_t changed = m;
+        for (uint32_t c = m & b.vmask; c; c &= c - 1)
+            if (const uint32_t k = __builtin_ctz(c); b.vb[k] == vb[k] && b.voff[k] == off[k] && b.vsize[k] == size[k]) changed &= ~(1u << k);
+        while (changed) {  // (each run of consecutive slots in one call)
+            const uint32_t s0 = __builtin_ctz(changed);
+            uint32_t e = s0 + 1;
+            while (e < 16 && (changed >> e & 1)) ++e;
+            vkCmdBindVertexBuffers2(cmd, s0, e - s0, &vb[s0], &off[s0], &size[s0], nullptr);
+            for (uint32_t k = s0; k < e; ++k) {
+                if (lt_on) lt_ref(vb[k], off[k]);
+                b.vb[k] = vb[k], b.voff[k] = off[k], b.vsize[k] = size[k];
+            }
+            changed &= ~(((1u << e) - 1) & ~((1u << s0) - 1));
+        }
+        b.vmask = (b.vmask & ~(slots & 0xFFFFu)) | m;
+        if (b.vb_sig != d.vb_sig) b.vb_sig = d.vb_sig, b.pipe_dirty = true;
+    }
+    if ((what & kBindIndex) && (d.native_geo_mask >> 16 & 1)) {
+        const VkBuffer ib = VkBuffer(d.native_geo[16].buffer);
+        const VkDeviceSize io = d.native_geo[16].offset;
+        const VkIndexType t = d.index32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16;
+        if (b.ib != ib || b.ioff != io || b.itype != t) {
+            vkCmdBindIndexBuffer(cmd, ib, io, t), b.ib = ib, b.ioff = io, b.itype = t;
+            if (lt_on) lt_ref(ib, io);
+        }
+    }
+    if (what & kBindConstants) {
+        // uniform buffers pushed with the pipeline layout (set 1): each the range bound of the game's own
+        // constant memory, read in place (the engine allocates constants in kConstChunk chunks and nothing it
+        // binds lies past its chunk; ctx_alloc aligns them for uniform buffers); none bound reads zeros
+        VkDescriptorBufferInfo bi[32];
+        VkWriteDescriptorSet w[32];
+        uint32_t n = 0;
+        for (uint32_t sm = slots; sm; sm &= sm - 1) {
+            const uint32_t i = __builtin_ctz(sm);
+            const Draw::Cb& c = d.cb[i >> 4][i & 15];
+            Draw::Cb& was = b.cb[i >> 4][i & 15];
+            if ((b.cb_valid >> i & 1) && was.addr == c.addr && was.size == c.size) continue;
+            const uint32_t size = std::min<uint32_t>(std::max(16u, (c.size + 15) & ~15u), gcn::kConstBufferBytes);
+            bi[n] = {cb_zero.buf, 0, size};
+            if (c.addr >= 0x10000) {
+                const uint64_t src = c.addr - cmem_base, chunk_end = (src | (kConstChunk - 1)) + 1;
+                if (c.addr < cmem_base || src + size > cmem_size) {
+                    if (cmem_outside++ < 8)
+                        log("native renderer: BLOCKER: constant buffer %#llx (%u bytes) is outside the game's constant memory",
+                            (unsigned long long)c.addr, c.size);
+                } else if (src & (cb_alignment() - 1)) {
+                    if (cmem_misaligned++ < 8)
+                        log("native renderer: BLOCKER: constant buffer %#llx is bound off the GPU's uniform-buffer alignment",
+                            (unsigned long long)c.addr);
+                } else {
+                    bi[n] = {cmem_buf, src, std::min<uint64_t>(size, chunk_end - src)};
+                }
+            }
+            w[n] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            w[n].dstBinding = i, w[n].descriptorCount = 1;
+            w[n].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, w[n].pBufferInfo = &bi[n];
+            ++n;
+            was = c, b.cb_valid |= 1u << i;
+        }
+        if (n) vkCmdPushDescriptorSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, gcn::kConstBufferSet, n, w);
+    }
+    if (what & kBindTextures) {
+        // per slot: the texture's bindless view | its sampler << 16, the sampler forced to nearest filtering
+        // when a texture it reads (as the bound pipeline's shader pairs them) cannot be filtered
+        uint32_t words[32];
+        for (int s = 0; s < 2; ++s) {
+            const Shader* sh = b.p ? (s ? b.p->ps : b.p->vs) : nullptr;
+            for (uint32_t i = 0; i < 16; ++i) {
+                const uint16_t used = sh ? uint16_t(sh->res.sampler_textures[i]) & d.tex_mask[s] : 0;
+                words[s * 16 + i] = d.tex_view[s][i] | uint32_t((used & ~d.tex_filter_mask[s]) ? d.smp_near[s][i] : d.smp_lin[s][i]) << 16;
+            }
+        }
+        uint32_t lo = 0, hi = 32;  // (the words that changed)
+        while (lo < 32 && words[lo] == b.slot_words[lo]) ++lo;
+        while (hi > lo && words[hi - 1] == b.slot_words[hi - 1]) --hi;
+        if (lo < hi) {
+            std::memcpy(b.slot_words + lo, words + lo, (hi - lo) * 4);
+            vkCmdPushConstants(cmd, pipe_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, lo * 4, (hi - lo) * 4, words + lo);
+        }
+        if (b.tex_sig[0] != d.tex_sig[0] || b.tex_sig[1] != d.tex_sig[1])
+            b.tex_sig[0] = d.tex_sig[0], b.tex_sig[1] = d.tex_sig[1], b.pipe_dirty = true;
+    }
+    if (what & kBindFixed) {
+        // the render state pipelines leave dynamic (VK_EXT_graphics_pipeline_library parts), for the pass's depth target
+        if (const uint64_t k = uint64_t(d.state) << 2 | (L.depth ? 1 : 0) | (L.depth && L.depth->stencil ? 2 : 0); b.dyn_key != k) {
+            const RenderState& rs = render_state_of(d.state);
+            const bool z = L.depth != nullptr, s = z && L.depth->stencil;
+            vkCmdSetCullMode(cmd, opt.no_cull ? VK_CULL_MODE_NONE : VkCullModeFlags(rs.cull));
+            vkCmdSetFrontFace(cmd, VkFrontFace(rs.front_face));
+            vkCmdSetDepthBiasEnable(cmd, rs.depth_bias);
+            vkCmdSetDepthTestEnable(cmd, z && rs.depth_test);
+            vkCmdSetDepthWriteEnable(cmd, z && rs.depth_write);
+            vkCmdSetDepthCompareOp(cmd, VkCompareOp(rs.depth_compare));
+            vkCmdSetStencilTestEnable(cmd, s && rs.stencil_test);
+            vkCmdSetStencilOp(cmd, VK_STENCIL_FACE_FRONT_BIT, VkStencilOp(rs.front.fail), VkStencilOp(rs.front.pass),
+                              VkStencilOp(rs.front.depth_fail), VkCompareOp(rs.front.compare));
+            vkCmdSetStencilOp(cmd, VK_STENCIL_FACE_BACK_BIT, VkStencilOp(rs.back.fail), VkStencilOp(rs.back.pass),
+                              VkStencilOp(rs.back.depth_fail), VkCompareOp(rs.back.compare));
+            b.dyn_key = k;
+        }
+        if (b.stencil != d.stencil_ref) {  // (the reference, compare mask << 8, write mask << 16)
+            vkCmdSetStencilReference(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, d.stencil_ref & 0xFF);
+            vkCmdSetStencilCompareMask(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, d.stencil_ref >> 8 & 0xFF);
+            vkCmdSetStencilWriteMask(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, d.stencil_ref >> 16 & 0xFF);
+            b.stencil = d.stencil_ref;
+        }
+        if (b.bias[0] != d.poly_offset || b.bias[1] != d.poly_scale)
+            vkCmdSetDepthBias(cmd, d.poly_offset, 0.0f, d.poly_scale), b.bias[0] = d.poly_offset, b.bias[1] = d.poly_scale;
+        if (b.state != d.state) b.state = d.state, b.pipe_dirty = true;
+    }
+    if (what & kBindViewport) {  // (in the pass's extent: a zero size is the whole pass)
+        const uint32_t pw = R.pass_w, ph = R.pass_h;
+        VkViewport vp{};
+        vp.x = float(d.vp[0]), vp.width = float(d.vp[2] > 0 ? d.vp[2] : int32_t(pw));
+        vp.y = float(d.vp[1] + (d.vp[3] > 0 ? d.vp[3] : int32_t(ph)));
+        vp.height = -float(d.vp[3] > 0 ? d.vp[3] : int32_t(ph));
+        const float range = d.zfar - d.znear;
+        const float zmin = range != 0 ? d.znear / range : 0.0f, zmax = range != 0 ? zmin + d.zk / range : 1.0f;
+        vp.minDepth = std::clamp(zmin, 0.0f, 1.0f), vp.maxDepth = std::clamp(zmax, 0.0f, 1.0f);
+        if (std::memcmp(&b.vp, &vp, sizeof vp) != 0) vkCmdSetViewport(cmd, 0, 1, &vp), b.vp = vp;
+        const int32_t sx = std::max(0, d.vp[0]), sy = std::max(0, d.vp[1]);
+        const VkRect2D sc{{sx, sy},
+                          {std::min<uint32_t>(pw - std::min<uint32_t>(pw, sx), uint32_t(std::max(1.0f, vp.width))),
+                           std::min<uint32_t>(ph - std::min<uint32_t>(ph, sy), uint32_t(std::max(1.0f, -vp.height)))}};
+        if (std::memcmp(&b.sc, &sc, sizeof sc) != 0) vkCmdSetScissor(cmd, 0, 1, &sc), b.sc = sc;
+    }
+    L.run.t_set += now_ns() - t0;
+}
+
+// A draw call: its pipeline when a setter changed what it is made of, the streams it reads that hold no
+// engine buffer (inline vertices, a null stream's zeros) and a quad list's index buffer, then the draw command.
+// Everything else the setters bound.
+bool Renderer::draw_call(ListRecording& L, Draw& d) {
+    Recorder& R = L.R;
+    Rec& r = L.run;
+    DrawState& b = R.dstate;
+    const VkCommandBuffer cmd = R.cmd;
     auto skip = [&](const char* why) {
         std::lock_guard<std::mutex> lk(skip_m);
         this->skip(why);
+        return false;
     };
-    VkCommandBuffer cmd = r.cmd;
-    uint64_t t0 = now_ns();
-    auto lap = [&](uint64_t& acc) {
-        const uint64_t t = now_ns();
-        acc += t - t0;
-        t0 = t;
-    };
-    if (!dr.vs || uint64_t(dr.vs) < 0x10000 || (dr.ps && uint64_t(dr.ps) < 0x10000)) {
-        return skip("no shader");
-    }
-    // All callers prepare a fixed native attachment set before recording.
-    // Never reconstruct or copy console attachment state in the draw loop.
-    Image* const* colors=run_colors;
-    Image* depth=run_depth;
-    if(!r.target_signature_valid){
-        if(!colors||(!depth&&std::none_of(colors,colors+8,[](Image* x){return x!=nullptr;})))return skip("no target");
-        r.target_color_signature=color_format_signature(colors);
-        r.target_depth_signature=depth_format_signature(depth);
-        r.target_signature_valid=true;
-    }
-
-    // 1. Pipeline lookup via lock-free thread-local memo table (invariant across target changes)
-    Pipeline* p = nullptr;
-    const auto mask_epoch=shader_mask_epoch.load(std::memory_order_acquire);
-    const Rec::PipeIdent* prev=r.last_pipeline_draw?&r.last_ident:nullptr;
-    // Rec is scoped to one fixed-attachment run. Identical adjacent PSO
-    // state needs neither a hash nor a thread-local/global pipeline lookup.
-    if(run_colors&&prev&&r.last_pipeline&&r.last_pipeline_mask_epoch==mask_epoch&&
-       prev->vs==(const void*)dr.vs&&prev->ps==(const void*)dr.ps&&
-       prev->shader_res[0]==dr.shader_res[0]&&prev->shader_res[1]==dr.shader_res[1]&&
-       prev->state==dr.state&&prev->vb_sig==dr.vb_sig&&
-       prev->tex_sig[0]==dr.tex_sig[0]&&prev->tex_sig[1]==dr.tex_sig[1]){
-        p=r.last_pipeline;++r.memo_tl;
-    }else{
-        struct TlMemo { uint64_t key = 0; Pipeline* p = nullptr; };
-        static thread_local std::unique_ptr<TlMemo[]> tlm_ptr;
-        if (!tlm_ptr) tlm_ptr = std::make_unique<TlMemo[]>(8192);
-        TlMemo* const tlm = tlm_ptr.get();
-        const uint64_t k = pipe_key(dr,r.target_color_signature,r.target_depth_signature);
-        TlMemo& e = tlm[k & 8191];
-        if (e.key == k && e.p) {
-            p = e.p;
-            ++r.memo_tl;
-        } else {
-            p = draw_pipeline(dr, colors, depth, k);
-            if (p) e = {k, p};
-        }
-    }
-    if (!p || !pipeline_now(p)) return skip("pipeline");  // (failed to build)
-    r.last_ident={(const void*)dr.vs,(const void*)dr.ps,{dr.shader_res[0],dr.shader_res[1]},dr.vb_sig,{dr.tex_sig[0],dr.tex_sig[1]},dr.state};
-    r.last_pipeline_draw=true;r.last_pipeline=p;
-    // If translation published a mask, force normal lookup on the next draw.
-    r.last_pipeline_mask_epoch=mask_epoch;
-    lap(r.t_pipe);
-
-    // 2. Geometry: every buffer the draw reads is the native buffer of an engine buffer (pre_pass made
-    // any not made yet), bound at the draw's offset into it; a draw's inline vertices (r_draw_inline,
-    // handed over at the call) go in the ring; a null stream reads zeros, as the console's does.
-    // Memory that is no engine buffer has no native owner: a BLOCKER.
     auto unowned = [&](const char* what, uint64_t addr) {
         if (__atomic_fetch_add(&st.geo_unowned, 1, __ATOMIC_RELAXED) < 8)
             log("native renderer: BLOCKER: %s at %#llx is not in an engine buffer with a native buffer (caller %#llx)", what,
-                (unsigned long long)addr, (unsigned long long)dr.caller);
-        skip("geometry with no native buffer");
+                (unsigned long long)addr, (unsigned long long)d.caller);
+        return skip("geometry with no native buffer");
     };
-    VkBuffer vbufs[16];
-    VkDeviceSize voffs[16], vsizes[16];
-    uint32_t vmask = 0;
-    uint32_t first_index = 0;
-    VkBuffer index_buf = VK_NULL_HANDLE;
-    uint64_t ioff = 0;
-    if (dr.kind == Draw::Indexed && dr.count) {
-        const uint32_t istride = dr.index32 ? 4u : 2u;
-        const uint64_t ibytes = uint64_t(dr.count) * istride;
-        const bool inside = dr.ires.id && dr.index_addr >= dr.ires.base && dr.index_addr + ibytes <= dr.ires.base + dr.ires.size &&
-                            (dr.index_addr - dr.ires.base) % istride == 0;
-        if (dr.ires.id && !inside) __atomic_fetch_add(&st.why_ib_range, 1, __ATOMIC_RELAXED);
-        if (!inside || !(dr.native_geo_mask >> 16 & 1)) return unowned("an index range", dr.index_addr);
-        if (dr.prim == 0x13) return unowned("an indexed quad list", dr.index_addr);  // (none measured: draw_quads draws no index buffer)
-        index_buf = (VkBuffer)dr.native_geo[16].buffer, ioff = dr.native_geo[16].offset;
-        first_index = uint32_t((dr.index_addr - dr.ires.base) / istride);
-        ++r.native_geometry_bindings;
+    if (!d.vs || uint64_t(d.vs) < 0x10000 || (d.ps && uint64_t(d.ps) < 0x10000)) return skip("no shader");
+    if (!L.depth && std::none_of(L.colors, L.colors + 8, [](Image* x) { return x != nullptr; })) return skip("no target");
+    if (!b.valid) emit(L, d, kBindAll);
+    uint64_t t0 = now_ns();
+    if (b.pipe_dirty || b.prim != d.prim || !b.p) {
+        struct TlMemo { uint64_t key = 0; Pipeline* p = nullptr; };
+        static thread_local std::unique_ptr<TlMemo[]> tlm;
+        if (!tlm) tlm = std::make_unique<TlMemo[]>(8192);
+        const uint64_t k = pipe_key(d, L.color_sig, L.depth_sig);
+        TlMemo& e = tlm[k & 8191];
+        Pipeline* p = e.key == k ? e.p : nullptr;
+        if (p) ++r.memo_tl;
+        else if ((p = draw_pipeline(d, L.colors, L.depth, k))) e = {k, p};
+        if (!p || !pipeline_now(p)) return b.p = nullptr, skip("pipeline");  // (failed to build)
+        if (const VkPipeline pp = p->pipeline.load(std::memory_order_acquire); b.pipe != pp)
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pp), b.pipe = pp;
+        b.p = p, b.prim = d.prim, b.pipe_dirty = false;
+        emit(L, d, kBindTextures);  // (the samplers' filtering follows the pipeline's shaders)
+        r.t_pipe += now_ns() - t0, t0 = now_ns();
     }
-    for (uint32_t m = p->vertex_slots; m; m &= m - 1) {
+    const Pipeline* const p = b.p;
+    for (uint32_t m = p->vertex_slots & (d.inline_vertices.empty() ? ~b.vmask : ~0u); m; m &= m - 1) {
         const uint32_t slot = __builtin_ctz(m);
-        const uint64_t base = dr.vb[slot].address;
-        const uint32_t stride = dr.vb[slot].stride;
-        const Draw::Res& R = dr.vres[slot];
-        if (!dr.inline_vertices.empty()) {  // (V# bases are offsets into the inline data)
-            if (base >= dr.inline_vertices.size()) return skip("inline vertex offset");
-            const uint64_t size = std::min<uint64_t>(std::min<uint64_t>(uint64_t(std::max(dr.vb[slot].records, 1u)) * stride,
-                                                                        dr.inline_vertices.size() - base), 64ull << 20);
-            const uint64_t off = rec_ring(r, std::max<uint64_t>(size, 16), 256);
-            if (off == UINT64_MAX) return skip("ring full");
-            std::memcpy(ring.map + off, dr.inline_vertices.data() + base, size);
+        const VertexStream& v = d.vb[slot];
+        uint64_t size, off;
+        if (!d.inline_vertices.empty()) {  // (V# bases are offsets into the inline data)
+            if (v.address >= d.inline_vertices.size()) return skip("inline vertex offset");
+            size = std::min<uint64_t>(std::min<uint64_t>(uint64_t(std::max(v.records, 1u)) * v.stride, d.inline_vertices.size() - v.address),
+                                      64ull << 20);
+            if ((off = rec_ring(r, std::max<uint64_t>(size, 16), 256)) == UINT64_MAX) return skip("ring full");
+            std::memcpy(ring.map + off, d.inline_vertices.data() + v.address, size);
             if (size < 16) std::memset(ring.map + off + size, 0, 16 - size);
             r.bytes_vtx += size;
-            vbufs[slot] = ring.buf, voffs[slot] = off, vsizes[slot] = std::max<uint64_t>(size, 16);
-        } else if (stride && R.id && base >= R.base && base < R.base + R.size) {
-            if (!(dr.native_geo_mask >> slot & 1)) return unowned("a vertex stream", base);
-            const uint64_t rel = base - R.base;
-            vbufs[slot] = (VkBuffer)dr.native_geo[slot].buffer, voffs[slot] = dr.native_geo[slot].offset + rel;
-            vsizes[slot] = std::min<uint64_t>(uint64_t(std::max(dr.vb[slot].records, 1u)) * stride, R.size - rel);
-            ++r.native_geometry_bindings;
-        } else if (base >= 0x10000) {
-            return unowned("a vertex stream", base);
-        } else {
-            const uint64_t zsz = std::max<uint64_t>(stride ? stride : 16, 16);
-            const uint64_t off = rec_ring(r, zsz, 16);
-            if (off == UINT64_MAX) return skip("ring full");
-            std::memset(ring.map + off, 0, zsz);
-            vbufs[slot] = ring.buf, voffs[slot] = off, vsizes[slot] = zsz;
+        } else if (v.address >= 0x10000) {
+            return unowned("a vertex stream", v.address);
+        } else {  // (a null stream reads zeros, as the console's does)
+            size = std::max<uint64_t>(v.stride ? v.stride : 16, 16);
+            if ((off = rec_ring(r, size, 16)) == UINT64_MAX) return skip("ring full");
+            std::memset(ring.map + off, 0, size);
         }
-        vmask |= 1u << slot;
+        const VkDeviceSize sz = std::max<uint64_t>(size, 16);
+        vkCmdBindVertexBuffers2(cmd, slot, 1, &ring.buf, &off, &sz, nullptr);
+        b.vb[slot] = ring.buf, b.voff[slot] = off, b.vsize[slot] = sz, b.vmask |= 1u << slot;
     }
-    lap(r.t_geo);
-
-    // 3. The stages' resources. Constant buffers: uniform buffers pushed with the draw (set 1), each the
-    // range the draw binds of the game's own constant memory, read in place. Textures and samplers: their
-    // bindless indices, in the push constants. Only what changed since the previous draw of the command
-    // buffer is set again.
-    DrawState& ds = *r.ds;
-    bool push_dirty = !ds.valid;
-    VkDescriptorBufferInfo cb_info[32];
-    VkWriteDescriptorSet cb_write[32];
-    uint32_t n_cb = 0;
-    // A skipped draw must not leave the state marked as bound in the command buffer.
-    struct StageCommit {
-        DrawState& state;
-        bool committed=false;
-        ~StageCommit(){
-            if(!committed){
-                state.valid=false;
-                state.stage_valid[0]=state.stage_valid[1]=false;
-            }
-        }
-    } stage_commit{ds};
-    const uint64_t cb_align = cb_alignment();
-    for (int s = 0; s < 2; ++s) {
-        const Shader* sh = s ? p->ps : p->vs;
-        if (!sh) continue;
-        const uint32_t cb_m = sh->res.cb_mask;
-        const uint32_t tex_m = sh->res.tex_mask;
-        const uint32_t smp_m = sh->res.samp_mask;
-        if (!(cb_m | tex_m | smp_m)) continue;
-        if (!ds.stage_valid[s]) ds.cb_valid_mask[s] = 0;
-        ds.stage_valid[s] = true;
-        for (uint32_t m = cb_m; m; m &= m - 1) {
-            const uint32_t slot = __builtin_ctz(m);
-            const auto& c = dr.cb[s][slot];
-            if ((ds.cb_valid_mask[s]&(1u<<slot)) && ds.cb_bound[s][slot].addr == c.addr && ds.cb_bound[s][slot].size == c.size)
-                continue;
-            const uint32_t size = std::min<uint32_t>(std::max(16u, (c.size + 15) & ~15u), gcn::kConstBufferBytes);
-            VkDescriptorBufferInfo& bi = cb_info[n_cb];
-            if (c.addr >= 0x10000) {
-                if (c.addr < cmem_base || c.addr - cmem_base + size > cmem_size) {
-                    if (cmem_outside++ < 8)
-                        log("native renderer: constant buffer %#llx (%u bytes) is outside the game's constant memory",
-                            (unsigned long long)c.addr, c.size);
-                    return skip("constants outside constant memory");
-                }
-                // the range itself; the engine allocates constants in kConstChunk chunks, and nothing it bound
-                // lies past its chunk. Its allocations are aligned for uniform buffers (ctx_alloc).
-                const uint64_t src = c.addr - cmem_base, chunk_end = (src | (kConstChunk - 1)) + 1;
-                const uint64_t bytes = std::min<uint64_t>(size, chunk_end - src);
-                if (src & (cb_align - 1)) {
-                    if (cmem_misaligned++ < 8)
-                        log("native renderer: BLOCKER: constant buffer %#llx is bound off the GPU's uniform-buffer alignment (%llu)",
-                            (unsigned long long)c.addr, (unsigned long long)cb_align);
-                    return skip("constants off the uniform-buffer alignment");
-                }
-                bi = {cmem_buf, src, bytes};
-                r.bytes_cb += bytes;
-                ++cb_align_n[(c.addr & 255) == 0 ? 0 : (c.addr & 63) == 0 ? 1 : (c.addr & 15) == 0 ? 2 : 3];
-            } else {
-                bi = {cb_zero.buf, 0, size};  // (no buffer bound: zeros)
-            }
-            VkWriteDescriptorSet& w = cb_write[n_cb++];
-            w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            w.dstBinding = uint32_t(s) * 16 + slot, w.descriptorCount = 1;
-            w.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, w.pBufferInfo = &bi;
-            ds.cb_bound[s][slot] = c;
-            ds.cb_valid_mask[s] |= uint16_t(1u << slot);
-        }
-        // texture and sampler indices: (view & 0xFFFF) | (sampler << 16)
-        for (uint32_t m = tex_m | smp_m; m; m &= m - 1) {
-            const uint32_t slot = __builtin_ctz(m);
-            uint32_t word = ds.slot_words[s * 16 + slot];
-            if (tex_m >> slot & 1) word = (word & 0xFFFF0000u) | dr.tex_view[s][slot];
-            if (smp_m >> slot & 1) {
-                const uint16_t used_tex = uint16_t(sh->res.sampler_textures[slot]) & dr.tex_mask[s];
-                const bool nearest = (used_tex & ~dr.tex_filter_mask[s]) != 0;
-                const uint16_t sid = nearest ? dr.smp_near[s][slot] : dr.smp_lin[s][slot];
-                word = (word & 0xFFFFu) | (uint32_t(sid) << 16);
-            }
-            if (word != ds.slot_words[s * 16 + slot]) ds.slot_words[s * 16 + slot] = word, push_dirty = true;
-        }
-    }
-    lap(r.t_desc);
-
-    // 4. Indices: the engine buffer's own (above); a quad list without one (draw_quads) through the fixed
-    // quad index buffer (quad q: vertices 4q, 4q+1, 4q+2, 4q, 4q+2, 4q+3), from its first vertex.
-    uint32_t count = dr.count;
-    bool indexed = dr.kind == Draw::Indexed;
-    VkIndexType itype = dr.index32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16;
+    // indices: the engine buffer's own, bound at its setter; a quad list without one (draw_quads) through the
+    // fixed quad index buffer (quad q: vertices 4q, 4q+1, 4q+2, 4q, 4q+2, 4q+3), from its first vertex
+    uint32_t count = d.count, first_index = 0;
     int32_t vertex_offset = 0;
-    if (dr.prim == 0x13 && !indexed) {
+    bool indexed = d.kind == Draw::Indexed;
+    if (indexed && count) {
+        const uint32_t istride = d.index32 ? 4u : 2u;
+        const bool inside = d.ires.id && d.index_addr >= d.ires.base && d.index_addr + uint64_t(count) * istride <= d.ires.base + d.ires.size &&
+                            (d.index_addr - d.ires.base) % istride == 0;
+        if (d.ires.id && !inside) __atomic_fetch_add(&st.why_ib_range, 1, __ATOMIC_RELAXED);
+        if (!inside || !(d.native_geo_mask >> 16 & 1)) return unowned("an index range", d.index_addr);
+        if (d.prim == 0x13) return unowned("an indexed quad list", d.index_addr);  // (none measured: draw_quads draws no index buffer)
+        first_index = uint32_t((d.index_addr - d.ires.base) / istride);
+        if (b.ib == quad_ib.buf) emit(L, d, kBindIndex);  // (a quad list's draw bound the quad indices)
+        ++r.native_geometry_bindings;
+    } else if (d.prim == 0x13) {
         if (count / 4 > kQuadIndexQuads) return skip("quad list longer than the quad index buffer");
-        index_buf = quad_ib.buf, ioff = 0, first_index = 0;
-        count = count / 4 * 6, indexed = true, itype = VK_INDEX_TYPE_UINT32;
-        vertex_offset = int32_t(dr.first_vertex);
+        if (b.ib != quad_ib.buf || b.ioff || b.itype != VK_INDEX_TYPE_UINT32)
+            vkCmdBindIndexBuffer(cmd, quad_ib.buf, 0, VK_INDEX_TYPE_UINT32), b.ib = quad_ib.buf, b.ioff = 0, b.itype = VK_INDEX_TYPE_UINT32;
+        count = count / 4 * 6, indexed = true, vertex_offset = int32_t(d.first_vertex);
     }
-    if (!count) return;
-    lap(r.t_idx);
-
-    lap(r.t_pbeg);
-
-    // 5. State-diffed command emission
-    if (const VkPipeline pp = p->pipeline.load(std::memory_order_acquire); !ds.valid || ds.pipe != pp)
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pp), ds.pipe = pp;
-    if (push_dirty)
-        vkCmdPushConstants(cmd, pipe_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, gcn::kSlotWordsBytes, ds.slot_words);
-    if (n_cb) vkCmdPushDescriptorSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, gcn::kConstBufferSet, n_cb, cb_write);
-    {  // a local read: the pass's colour attachments as input attachments, and the earlier draws' writes made
-       // visible to this draw's reads of its own pixel (a framebuffer-local dependency inside the pass)
+    if (!count) return true;
+    {  // a local read (a draw through a run): the pass's colour attachments as input attachments, and the
+       // earlier draws' writes made visible to this draw's reads of its own pixel (a framebuffer-local dependency)
         bool local = false;
-        for (uint32_t m = dr.active_tex_mask[1]; m && !local; m &= m - 1) local = (dr.tex_dk[1][__builtin_ctz(m)] >> 2 & 3) == 3;
+        for (uint32_t m = d.active_tex_mask[1]; m && !local; m &= m - 1) local = (d.tex_dk[1][__builtin_ctz(m)] >> 2 & 3) == 3;
         if (local) {
-            const VkDescriptorSet set = input_attachment_set(colors);
+            const VkDescriptorSet set = input_attachment_set(L.colors);
             if (!set) return skip("no input-attachment descriptor set");
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, gcn::kInputAttachmentSet, 1, &set, 0, nullptr);
             VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, nullptr, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -4541,107 +4490,34 @@ void Renderer::draw(const Draw& dr, Rec& r, Image* const* run_colors, Image* run
             ++r.local_reads;
         }
     }
-    stage_commit.committed=true;
-    if (!ds.valid) ds.vmask = 0;
-    // Only visit used bindings. Most meshes consume far fewer than 16
-    // streams; never read the uninitialized entries in vbufs/voffs/vsizes.
-    uint32_t changed=vmask&~ds.vmask;
-    for(uint32_t m=vmask&ds.vmask;m;m&=m-1){
-        const uint32_t k=__builtin_ctz(m);
-        if(ds.vb[k]!=vbufs[k]||ds.voff[k]!=voffs[k]||ds.vsize[k]!=vsizes[k])changed|=1u<<k;
+    R.since_barrier = true;  // (the engine's next wait has this draw to order: recording_sync)
+    // The attachments this draw is the pass's first to write: a snapshot of one is no longer its contents, and a
+    // later draw that reads one in place must begin the pass again (feedback_snapshots).
+    if (const uint32_t w = run_writes(d) & ~L.written) {
+        L.written |= w;
+        for (int i = 0; i < 8; ++i) pass_wrote(L.colors[i], w >> i & 1 ? 3 : 0);
+        pass_wrote(L.depth, uint8_t(w >> 8 & 3));
     }
-    while(changed){
-        const uint32_t slot=__builtin_ctz(changed);
-        uint32_t end=slot+1;
-        while(end<16&&(changed&(1u<<end)))++end;
-        vkCmdBindVertexBuffers2(cmd,slot,end-slot,&vbufs[slot],&voffs[slot],&vsizes[slot],nullptr);
-        if(lt_on)for(uint32_t k=slot;k<end;++k)lt_ref(vbufs[k],voffs[k]);
-        for(uint32_t k=slot;k<end;++k){
-            ds.vb[k]=vbufs[k];ds.voff[k]=voffs[k];ds.vsize[k]=vsizes[k];
-        }
-        const uint32_t bound=((1u<<end)-1)&~((1u<<slot)-1);
-        ds.vmask|=bound;changed&=~bound;
-    }
-    lap(r.t_vbind);
-
-    // Viewport/scissor arithmetic depends on raw engine state and pass
-    // extent only. Avoid recomputing floats and comparing Vulkan structs
-    // for every draw of the same camera.
-    if(!ds.valid||ds.raw_pass_w!=rc().pass_w||ds.raw_pass_h!=rc().pass_h||
-       std::memcmp(ds.raw_vp,dr.vp,sizeof dr.vp)!=0||
-       ds.raw_znear!=dr.znear||ds.raw_zfar!=dr.zfar||ds.raw_zk!=dr.zk){
-    VkViewport vp{};
-    vp.x = float(dr.vp[0]), vp.width = float(dr.vp[2] > 0 ? dr.vp[2] : int32_t(rc().pass_w));
-    vp.y = float(dr.vp[1] + (dr.vp[3] > 0 ? dr.vp[3] : int32_t(rc().pass_h)));
-    vp.height = -float(dr.vp[3] > 0 ? dr.vp[3] : int32_t(rc().pass_h));
-    const float range = dr.zfar - dr.znear;
-    float zmin = range != 0 ? dr.znear / range : 0.0f, zmax = range != 0 ? zmin + dr.zk / range : 1.0f;
-    vp.minDepth = std::clamp(zmin, 0.0f, 1.0f), vp.maxDepth = std::clamp(zmax, 0.0f, 1.0f);
-    if (!ds.valid || std::memcmp(&ds.vp, &vp, sizeof vp) != 0) vkCmdSetViewport(cmd, 0, 1, &vp), ds.vp = vp;
-    const int32_t sx = std::max(0, dr.vp[0]), sy = std::max(0, dr.vp[1]);
-    VkRect2D sc{{sx, sy},
-                {std::min<uint32_t>(rc().pass_w - std::min<uint32_t>(rc().pass_w, sx), uint32_t(std::max(1.0f, vp.width))),
-                 std::min<uint32_t>(rc().pass_h - std::min<uint32_t>(rc().pass_h, sy), uint32_t(std::max(1.0f, -vp.height)))}};
-    if (!ds.valid || std::memcmp(&ds.sc, &sc, sizeof sc) != 0) vkCmdSetScissor(cmd, 0, 1, &sc), ds.sc = sc;
-    std::memcpy(ds.raw_vp,dr.vp,sizeof dr.vp);
-    ds.raw_pass_w=rc().pass_w;ds.raw_pass_h=rc().pass_h;
-    ds.raw_znear=dr.znear;ds.raw_zfar=dr.zfar;ds.raw_zk=dr.zk;
-    }
-    if (const uint64_t dkey = uint64_t(dr.state) << 2 | (depth ? 1 : 0) | (depth && depth->stencil ? 2 : 0);
-        !ds.valid || ds.dyn_key != dkey) {
-        // the render state that pipelines leave dynamic (VK_EXT_graphics_pipeline_library parts)
-        const RenderState& rsd = render_state_of(dr.state);
-        vkCmdSetCullMode(cmd, opt.no_cull ? VK_CULL_MODE_NONE : VkCullModeFlags(rsd.cull));
-        vkCmdSetFrontFace(cmd, VkFrontFace(rsd.front_face));
-        vkCmdSetDepthBiasEnable(cmd, rsd.depth_bias);
-        vkCmdSetDepthTestEnable(cmd, depth && rsd.depth_test);
-        vkCmdSetDepthWriteEnable(cmd, depth && rsd.depth_write);
-        vkCmdSetDepthCompareOp(cmd, VkCompareOp(rsd.depth_compare));
-        vkCmdSetStencilTestEnable(cmd, depth && depth->stencil && rsd.stencil_test);
-        vkCmdSetStencilOp(cmd, VK_STENCIL_FACE_FRONT_BIT, VkStencilOp(rsd.front.fail), VkStencilOp(rsd.front.pass),
-                          VkStencilOp(rsd.front.depth_fail), VkCompareOp(rsd.front.compare));
-        vkCmdSetStencilOp(cmd, VK_STENCIL_FACE_BACK_BIT, VkStencilOp(rsd.back.fail), VkStencilOp(rsd.back.pass),
-                          VkStencilOp(rsd.back.depth_fail), VkCompareOp(rsd.back.compare));
-        ds.dyn_key = dkey;
-    }
-    if(!ds.valid||ds.raw_state!=dr.state||ds.raw_stencil_ref!=dr.stencil_ref){
-        const uint32_t sref = dr.stencil_ref & 0xFF, swm = dr.stencil_ref >> 16 & 0xFF;
-        const uint32_t cmask = dr.stencil_ref >> 8 & 0xFF;
-        if (!ds.valid || ds.sref != sref) vkCmdSetStencilReference(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, sref), ds.sref = sref;
-        if (!ds.valid || ds.cmask != cmask) vkCmdSetStencilCompareMask(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, cmask), ds.cmask = cmask;
-        if (!ds.valid || ds.wmask != swm) vkCmdSetStencilWriteMask(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, swm), ds.wmask = swm;
-        ds.raw_state=dr.state;ds.raw_stencil_ref=dr.stencil_ref;
-    }
-    if (!ds.valid || ds.bias[0] != dr.poly_offset || ds.bias[1] != dr.poly_scale)
-        vkCmdSetDepthBias(cmd, dr.poly_offset, 0.0f, dr.poly_scale), ds.bias[0] = dr.poly_offset, ds.bias[1] = dr.poly_scale;
-    if (!ds.valid) ds.ib = VK_NULL_HANDLE;
-    ds.valid = true;
-    lap(r.t_state);
-    const bool predicated = rc().pred_cur >= 0 && ctx.conditional_rendering && pred_buf.buf;
+    const bool predicated = R.pred_cur >= 0 && ctx.conditional_rendering && pred_buf.buf;
     if (predicated) {
         VkConditionalRenderingBeginInfoEXT cr{VK_STRUCTURE_TYPE_CONDITIONAL_RENDERING_BEGIN_INFO_EXT};
         cr.buffer = pred_buf.buf;
-        cr.offset = uint64_t(rc().pred_cur) * 4;
-        cr.flags = rc().pred_invert ? VK_CONDITIONAL_RENDERING_INVERTED_BIT_EXT : 0;
+        cr.offset = uint64_t(R.pred_cur) * 4;
+        cr.flags = R.pred_invert ? VK_CONDITIONAL_RENDERING_INVERTED_BIT_EXT : 0;
         vkCmdBeginConditionalRenderingEXT(cmd, &cr);
         ++r.predicated;
     }
-    if (indexed) {
-        if (ds.ib != index_buf || ds.ioff != ioff || ds.itype != itype)
-            vkCmdBindIndexBuffer(cmd, index_buf, ioff, itype), ds.ib = index_buf, ds.ioff = ioff, ds.itype = itype;
-        if (lt_on) lt_ref(index_buf, ioff);
-        vkCmdDrawIndexed(cmd, count, std::max(1u, dr.instances), first_index, vertex_offset, 0);
-    } else {
-        vkCmdDraw(cmd, count, std::max(1u, dr.instances), dr.first_vertex, 0);
-    }
+    if (indexed) vkCmdDrawIndexed(cmd, count, std::max(1u, d.instances), first_index, vertex_offset, 0);
+    else vkCmdDraw(cmd, count, std::max(1u, d.instances), d.first_vertex, 0);
     if (predicated) vkCmdEndConditionalRenderingEXT(cmd);
     ++r.draws;
-    if (rc().pass_meta >= 0 && rc().cur != UINT32_MAX) {
-        Sub::PassMeta& m = subs[rc().cur].passes[size_t(rc().pass_meta)];
+    if (R.pass_meta >= 0 && R.cur != UINT32_MAX) {
+        Sub::PassMeta& m = subs[R.cur].passes[size_t(R.pass_meta)];
         ++m.draws;
         if (p->ps && p->ps->res.uses_branches) ++m.branchy;
     }
-    lap(r.t_cmd);
+    r.t_cmd += now_ns() - t0;
+    return true;
 }
 
 // Resources first (copies cannot run inside a render pass): targets, then textures (each
@@ -4828,19 +4704,23 @@ void Renderer::start_loader() {
 // Engine thread, at capture: everything about the draw's material that does not depend on render
 // targets bound later. Unregistered textures (render targets, CPU-written dynamic textures) are left
 // to the recording pass, which knows the targets.
-void Renderer::resolve_material(Draw* d, unsigned parts) {
-    if (d->kind != Draw::Indexed && d->kind != Draw::Auto) return;
+// slots: the slots to work out again (textures: bit stage * 16 + slot, all when a shader's identity changed;
+// vertices: the declaration's elements).
+void Renderer::resolve_material(Draw* d, unsigned parts, uint32_t slots) {
     if (parts & kMaterialTextures) {
-        d->shader_res[0] = engine_shader_key(d->vs, true);
-        d->shader_res[1] = engine_shader_key(d->ps, false);
-        d->active_tex_mask[0] = d->tex_mask[0] & shader_slots(shader_tex_mask64(d->vs, true, d->shader_res[0]));
-        d->active_tex_mask[1] = d->tex_mask[1] & shader_slots(shader_tex_mask64(d->ps, false, d->shader_res[1]));
-        d->native_tex_ready[0] = d->native_tex_ready[1] = 0;
-        d->tex_filter_mask[0] = d->tex_filter_mask[1] = 0;
-        for (int s = 0; s < 2; ++s)
-            for (uint32_t m = d->active_tex_mask[s]; m; m &= m - 1) {
+        const uint64_t vk = engine_shader_key(d->vs, true), pk = engine_shader_key(d->ps, false);
+        if (vk != d->shader_res[0] || pk != d->shader_res[1]) d->shader_res[0] = vk, d->shader_res[1] = pk, slots = ~0u;
+        for (int s = 0; s < 2; ++s) {
+            const uint16_t want = uint16_t(slots >> (s * 16));
+            if (!want) continue;
+            const uint16_t used = shader_slots(shader_tex_mask64(s ? d->ps : d->vs, s == 0, d->shader_res[s]));
+            d->active_tex_mask[s] = uint16_t((d->active_tex_mask[s] & ~want) | (d->tex_mask[s] & used & want));
+            d->native_tex_ready[s] &= uint16_t(~want), d->tex_filter_mask[s] &= uint16_t(~want);
+            for (uint32_t m = want; m; m &= m - 1) {
                 const uint32_t i = __builtin_ctz(m);
                 const uint16_t b1 = uint16_t(1u << i);
+                d->tex_sig[s] &= ~(0xFull << (i * 4));
+                if (!(d->active_tex_mask[s] & b1)) continue;
                 if (const uint32_t id = d->tex_native[s][i]) {  // (an engine texture: its current view)
                     const NativeTexture* e = id < kMaxEngineTextures ? ntex[id].load(std::memory_order_acquire) : nullptr;
                     const uint64_t v = e ? e->view.load(std::memory_order_acquire) : 0;
@@ -4849,28 +4729,42 @@ void Renderer::resolve_material(Draw* d, unsigned parts) {
                     d->tex_view[s][i] = uint32_t(v);
                     d->tex_dk[s][i] = uint8_t(v >> 32);
                     if (v >> 40 & 1) d->tex_filter_mask[s] |= b1;
-                    continue;
+                } else if (const uint32_t ref = d->tex_ref[s][i]; ref != nb::kNoFill) {
+                    // a render target: the view its fill was made with (none yet: nothing to read)
+                    const uint32_t rv = d->tex_rtv[s][i], sv = d->tex_target[s][i] ? nb::sampled(ref & 0xFF, ref >> 8 & 0xFFF) : 0;
+                    ++rec_samples;
+                    if (!sv) ++rec_unready;
+                    d->tex_view[s][i] = sv ? uint16_t(sv) : 0;  // (else the placeholder's slot, 0)
+                    d->tex_dk[s][i] = uint8_t(sv ? (sv >> 16 & 3) | (sv >> 18 & 3) << 2 : uint32_t(tex_dim(nb::view_type(rv))) & 3);
+                    if (!sv || (sv >> 20 & 1)) d->tex_filter_mask[s] |= b1;
+                } else {
+                    ++tdesc_slots;
                 }
-                ++tdesc_slots;
+                d->tex_sig[s] |= uint64_t(d->tex_dk[s][i] & 0xF) << (i * 4);
             }
+        }
     }
     // Engine vertex and index buffers already prepared on the GPU: bind them directly. Buffers not
     // prepared yet are uploaded by the pre-pass of the list that records them.
+    const Draw::Res* last = nullptr;  // (a stream's elements share its buffer: looked up once)
+    Draw::NativeGeometry lg{};
+    bool lok = false;
     auto take = [&](unsigned slot, const Draw::Res& r) {
-        if (Draw::NativeGeometry g; native_buffer(r, g)) {
-            d->native_geo[slot] = g;
-            d->native_geo_mask |= 1u << slot;
-            d->geo_captured |= 1u << slot;
-        }
+        if (!last || r.id != last->id || r.object != last->object || r.native != last->native) last = &r, lok = native_buffer(r, lg);
+        if (lok) d->native_geo[slot] = lg, d->native_geo_mask |= 1u << slot, d->geo_captured |= 1u << slot;
     };
     if (parts & kMaterialIndex) {
         d->native_geo_mask &= 0xFFFFu, d->geo_captured &= 0xFFFFu;
-        if (d->kind == Draw::Indexed) take(16, d->ires);
+        take(16, d->ires);
     }
     if (parts & kMaterialVertices) {
-        d->native_geo_mask &= 1u << 16, d->geo_captured &= 1u << 16;
-        if (d->inline_vertices.empty())
-            for (unsigned slot = 0; slot < 16; ++slot) take(slot, d->vres[slot]);
+        d->native_geo_mask &= ~(slots & 0xFFFFu), d->geo_captured &= ~(slots & 0xFFFFu);
+        uint64_t sig = 0;  // (the streams' strides and formats: part of a pipeline's key)
+        for (unsigned slot = 0; slot < 16; ++slot) {
+            if ((slots >> slot & 1) && d->vres[slot].id) take(slot, d->vres[slot]);
+            sig = mix(sig, uint64_t(d->vb[slot].stride) | uint64_t(d->vb[slot].dfmt | d->vb[slot].nfmt << 4) << 32);
+        }
+        d->vb_sig = sig | 1;
     }
 }
 
@@ -5054,7 +4948,7 @@ struct Renderer::ListScope {
             R.q_on = false;
             R.pred_cur = -1;
             L.run = Rec{};
-            L.run.cmd = R.cmd, L.run.ds = &R.dstate;  // (one ring chunk stream for the list)
+            L.run.cmd = R.cmd;  // (one ring chunk stream for the list)
         }
         // uploads and new targets into the shared slot, submitted ahead of every list
         tr = &g.up_rec;
@@ -5080,7 +4974,7 @@ void Renderer::recording_open(ListRecording& L) { ListScope sc(*this, L); }
 // The engine's target binding (set_render_targets, bind_single_rt, restore_viewport_and_targets) begins
 // the list's render pass on the targets' own images, at its call: the draws and clears that follow are
 // recorded into it at theirs.
-void Renderer::recording_targets(ListRecording& L, const uint32_t* color_refs, uint32_t depth_ref) {
+void Renderer::recording_targets(ListRecording& L, const uint32_t* color_refs, uint32_t depth_ref, const Draw& state) {
     ListScope sc(*this, L);
     Recorder& R = L.R;
     tr = &up_rec;  // (new targets are made in the shared slot, ahead of the list)
@@ -5096,11 +4990,24 @@ void Renderer::recording_targets(ListRecording& L, const uint32_t* color_refs, u
     if (!depth && std::none_of(colors, colors + 8, [](Image* x) { return x != nullptr; })) return;
     R.ro_next.clear(), R.ro_depth_next.clear();  // (read-only hints are a draw's; at a binding every attachment is kept)
     begin_pass(colors, depth);
-    L.run.last_pipeline_draw = false, L.run.last_pipeline = nullptr, L.run.target_signature_valid = false;
-    L.pass_open = true, L.pass_key = R.pass_key, L.depth = depth;
+    pass_begun(L, colors, depth, color_refs, depth_ref, state);
+}
+// The pass the list's draws are recorded into from here: its targets, and the setters' state bound for it (what
+// was set while no pass was open, and what follows the pass: the viewport, the depth state, the pipeline's formats).
+void Renderer::pass_begun(ListRecording& L, Image* const* colors, Image* depth, const uint32_t* color_refs, uint32_t depth_ref,
+                          const Draw& state) {
+    L.pass_open = true, L.pass_key = L.R.pass_key, L.depth = depth;
     std::memcpy(L.colors, colors, sizeof L.colors);
     std::memcpy(L.color_refs, color_refs, sizeof L.color_refs);
     L.depth_ref = depth_ref;
+    L.color_sig = color_format_signature(colors), L.depth_sig = depth_format_signature(depth);
+    L.R.dstate.pipe_dirty = true, L.written = 0;
+    emit(L, state, kBindAll);
+}
+// A setter's state, bound on the list's command buffer at its call into the open pass (with none open, the
+// next pass's beginning binds it: pass_begun).
+void Renderer::recording_bind(ListRecording& L, const Draw& state, unsigned what, uint32_t slots) {
+    if (L.pass_open && L.R.cur != UINT32_MAX && L.R.in_pass) emit(L, state, what, slots);
 }
 // A clear, at its call, into the pass its target binding began (no lock: the list's own images). When an
 // item since closed that pass, or the pass reads in place what the clear writes, the pass is begun again.
@@ -5112,7 +5019,7 @@ void Renderer::recording_clear(ListRecording& L, const Draw& d) {
             ListScope sc(*this, L);
             if (R.in_pass && !R.pass_live.empty()) end_pass();
         }
-        recording_targets(L, d.color_ref, d.depth_ref);
+        recording_targets(L, d.color_ref, d.depth_ref, d);
         if (!L.pass_open) return;  // (no targets: nothing to clear)
     }
     Recorder* const prev_tr = tr;
@@ -5136,12 +5043,16 @@ void Renderer::recording_sync(ListRecording& L, const uint32_t* refs, uint8_t ma
     // A sync point with no GPU work since the last full barrier orders nothing new: the engine
     // often waits again on what it has just waited for (a flush followed by a resolve's wait).
     if (!R.since_barrier) { ++syncs_coalesced; return; }
-    // Inside a pass with only draws since the last full barrier, the writes to order are this
-    // pass's attachment writes (graphics shaders translate no memory stores): the pass's end
-    // makes them visible to every later read (attachment_barrier), and a draw of this pass that
-    // samples its own attachment reads a snapshot. Ending the pass here would store and load
-    // its attachments and drain the GPU for nothing.
-    if (R.in_pass && !R.outside_work) { R.full_due = true, ++syncs_at_pass_end; return; }
+    // Inside a pass, when the only writes since the last full barrier are this pass's attachment writes
+    // (graphics shaders translate no memory stores): the pass's end makes them visible to every later
+    // read (attachment_barrier), and a draw of this pass that samples its own attachment reads a snapshot.
+    // Ending the pass here would store and load its attachments and drain the GPU for nothing. A target an
+    // earlier pass wrote (the engine binds the next targets, waits, then samples the last ones) is readable
+    // only after a barrier here: the pass begun at the binding ends for it.
+    const bool own = std::all_of(R.unflushed.begin(), R.unflushed.end(), [&](Image* x) {
+        return x == R.pass_depth || std::find(R.pass_color, R.pass_color + 8, x) != R.pass_color + 8;
+    });
+    if (R.in_pass && !R.outside_work && own) { R.full_due = true, ++syncs_at_pass_end; return; }
     end_pass();
     barrier();
 }
@@ -5199,7 +5110,6 @@ bool Renderer::recording_add(ListRecording& L, Draw& item) {
     pre_pass(*d);
     lr_phase[0] += now_ns() - lap0;
     tr = &R;
-    Rec& run_rec = L.run;
     R.since_barrier = true;
     {
         uint64_t lap = now_ns();
@@ -5211,22 +5121,6 @@ bool Renderer::recording_add(ListRecording& L, Draw& item) {
             skip("no target");
             return true;
         }
-        // Every target a draw samples was made readable by an engine flush, unless it is one of the
-        // pass's own attachments (a snapshot). One that was not is a blocker: logged and counted.
-        if (!R.unflushed.empty() && d->samples_target)
-            for (int s2 = 0; s2 < kStages; ++s2)
-                for (uint32_t m = d->active_tex_mask[s2]; m; m &= m - 1) {
-                    const uintptr_t rt = d->tex_target[s2][__builtin_ctz(m)];
-                    Image* t = reinterpret_cast<Image*>(rt & ~uintptr_t(2));
-                    if (!t || t == depth || std::find(colors, colors + 8, t) != colors + 8) continue;
-                    if (std::find(R.unflushed.begin(), R.unflushed.end(), t) == R.unflushed.end()) continue;
-                    ++unflushed_samples;
-                    static std::atomic<int> told{0};
-                    if (told++ < 16)
-                        log("native renderer: BLOCKER: a draw (caller %llx) samples target %llx %ux%u, rendered in this "
-                            "command buffer with no engine flush since", (unsigned long long)d->caller,
-                            (unsigned long long)t->base, t->w, t->h);
-                }
         // A draw that samples no attached target needs no snapshot, and only this list's own pass
         // state changes: decided without the lock from this thread's target lookups.
         lk.unlock();
@@ -5242,18 +5136,13 @@ bool Renderer::recording_add(ListRecording& L, Draw& item) {
         if (!lk.owns_lock()) relock();
         lr_phase[3] += now_ns() - lap, lap = now_ns();
         begin_pass(colors, depth);
+        pass_begun(L, colors, depth, d->color_ref, d->depth_ref, *d);  // (with this draw's own views)
         lr_phase[4] += now_ns() - lap;
-        // The adjacent PSO fast path and the attachment formats are valid only inside this pass.
-        run_rec.last_pipeline_draw = false;
-        run_rec.last_pipeline = nullptr;
-        run_rec.target_signature_valid = false;
-        L.pass_open = true, L.pass_key = R.pass_key, L.depth = depth;
-        std::memcpy(L.colors, colors, sizeof L.colors);
-        std::memcpy(L.color_refs, d->color_ref, sizeof L.color_refs);
-        L.depth_ref = d->depth_ref;
         lk.unlock();
         lap = now_ns();
-        draw(*d, run_rec, colors, depth);
+        draw_call(L, *d);
+        resolve_material(d, kMaterialTextures);  // (the context's views again, for the setters' next binding)
+        emit(L, *d, kBindTextures);
         lr_phase[5] += now_ns() - lap;
         relock();
     }
@@ -5297,19 +5186,11 @@ bool Renderer::recording_draw(ListRecording& L, Draw* d) {
     const uint64_t t0 = now_ns();
     Recorder* const prev_tr = tr;
     tr = &R;
-    bool refused = false;
-    resolve_draw_resources(*d, nullptr, &refused);
-    if (refused) {
-        tr = prev_tr;
-        ++lr_refused_draws;
-        return false;
-    }
-    d->native_geo_mask = d->geo_captured;
     ++L.draws;
     if (d->pass && (L.passes.empty() || L.passes.back() != d->pass) &&
         std::find(L.passes.begin(), L.passes.end(), d->pass) == L.passes.end())
         L.passes.push_back(d->pass);
-    draw(*d, L.run, L.colors, L.depth);
+    draw_call(L, *d);
     tr = prev_tr;
     ++(self_contained ? lr_fast_draws : lr_target_draws);
     const uint64_t t = now_ns() - t0;
@@ -6211,7 +6092,8 @@ bool recording_add(ListRecording* l, Draw* item) {
 #define D1_LIST(l) (*reinterpret_cast<Renderer::ListRecording*>(l))
 void recording_open(ListRecording* l) { if (g && l) g->recording_open(D1_LIST(l)); }
 void recording_sync(ListRecording* l, const uint32_t* refs, uint8_t mask) { if (g && l) g->recording_sync(D1_LIST(l), refs, mask); }
-void recording_targets(ListRecording* l, const uint32_t* c, uint32_t d) { if (g && l) g->recording_targets(D1_LIST(l), c, d); }
+void recording_targets(ListRecording* l, const uint32_t* c, uint32_t d, const Draw* state) { if (g && l) g->recording_targets(D1_LIST(l), c, d, *state); }
+void recording_bind(ListRecording* l, const Draw* state, unsigned what, uint32_t slots) { if (g && l) g->recording_bind(D1_LIST(l), *state, what, slots); }
 void recording_clear(ListRecording* l, const Draw* d) { if (g && l) g->recording_clear(D1_LIST(l), *d); }
 void recording_copy(ListRecording* l, uint32_t src, uint32_t dst, const uint32_t* rect) { if (g && l) g->recording_copy(D1_LIST(l), src, dst, rect); }
 void recording_zpass(ListRecording* l, uint64_t dest) { if (g && l) g->recording_zpass(D1_LIST(l), dest); }
@@ -6264,8 +6146,8 @@ uint64_t engine_texture_view(uint32_t id) {
     const auto* e = g->ntex[id].load(std::memory_order_acquire);
     return e ? e->view.load(std::memory_order_acquire) : 0;
 }
-void resolve_material(Draw* d, unsigned parts) {
-    if (g && d) g->resolve_material(d, parts);
+void resolve_material(Draw* d, unsigned parts, uint32_t slots) {
+    if (g && d) g->resolve_material(d, parts, slots);
 }
 uint64_t material_generation() {
     // (each counter only grows, so the sum changes whenever one of them does)
@@ -6475,15 +6357,13 @@ void print_stats() {
         (unsigned long long)s.targets, double(s.ring_peak) / 1048576.0,
         double(g->heap.used()) / 1048576.0, g->heap.blocks());
     const double fr = double(std::max<uint64_t>(1, s.frames));
-    log("native renderer: copied per frame (average): vertices %.1f MiB, indices %.1f MiB, constants %.1f MiB, textures %.1f MiB | "
-        "geometry cache %.0f MiB held | %llu textures with rebuilt mips", double(s.bytes_vtx) / fr / 1048576.0,
-        double(s.bytes_idx) / fr / 1048576.0, double(s.bytes_cb) / fr / 1048576.0, double(s.bytes_tex) / fr / 1048576.0,
+    log("native renderer: copied per frame (average): inline vertices %.1f MiB, textures %.1f MiB | "
+        "geometry cache %.0f MiB held | %llu textures with rebuilt mips", double(s.bytes_vtx) / fr / 1048576.0, double(s.bytes_tex) / fr / 1048576.0,
         double(g->geo_bytes) / 1048576.0, (unsigned long long)s.mips_filled);
     if (const double f = double(s.frames - s.t_frames); f > 0)
-        log("native renderer: CPU per frame: pre-pass %.2f ms, pipelines %.2f ms, geometry %.2f ms, descriptors %.2f ms, "
-            "commands %.2f ms, submit %.2f ms, waiting for the GPU %.2f ms", double(s.t_pre) / f / 1e6,
-            double(s.t_pipe) / f / 1e6, double(s.t_geo) / f / 1e6, double(s.t_desc) / f / 1e6, double(s.t_idx + s.t_pbeg + s.t_vbind + s.t_state + s.t_cmd) / f / 1e6,
-            double(s.t_submit) / f / 1e6, double(s.t_wait) / f / 1e6);
+        log("native renderer: CPU per frame: pre-pass %.2f ms, the setters' bindings %.2f ms, the draw calls' pipelines %.2f ms "
+            "and commands %.2f ms, submit %.2f ms, waiting for the GPU %.2f ms", double(s.t_pre) / f / 1e6, double(s.t_set) / f / 1e6,
+            double(s.t_pipe) / f / 1e6, double(s.t_cmd) / f / 1e6, double(s.t_submit) / f / 1e6, double(s.t_wait) / f / 1e6);
     if (const double f = double(s.frames - s.t_frames); f > 0)
         log("native renderer: presentation ms avg/max: acquire %.2f/%.2f, queue present %.2f/%.2f, frame end %.2f/%.2f (cache save %.2f/%.2f)",
             double(s.t_acquire) / f / 1e6, double(s.max_acquire) / 1e6,
@@ -6522,13 +6402,10 @@ void print_stats() {
         }
     }
     if (const double n = double(s.draws - s.t_draws); n > 0)
-        log("native renderer: per draw (%.0f draws per frame, %.0f%% recorded in parallel): pipeline %.0f ns, geometry %.0f ns, "
-            "descriptors %.0f ns, commands %.0f ns (index preparation %.0f, pass begin %.0f, pipeline, constants and vertex buffers %.0f, "
-            "fixed-function state %.0f, the draw %.0f) "
-            "(summed over threads) | pipeline memo %llu hits, %llu misses",
-            n / std::max(1.0, double(s.frames - s.t_frames)), 100.0 * double(g->par_draws) / n, double(s.t_pipe) / n, double(s.t_geo) / n,
-            double(s.t_desc) / n, double(s.t_idx + s.t_pbeg + s.t_vbind + s.t_state + s.t_cmd) / n, double(s.t_idx) / n,
-            double(s.t_pbeg) / n, double(s.t_vbind) / n, double(s.t_state) / n, double(s.t_cmd) / n, (unsigned long long)s.memo_hits, (unsigned long long)s.memo_misses);
+        log("native renderer: per draw (%.0f draws per frame, %.0f%% recorded in parallel): pipeline %.0f ns, the draw %.0f ns; "
+            "%.1f setter bindings per draw, %.0f ns each (summed over threads) | pipeline memo %llu hits, %llu misses",
+            n / std::max(1.0, double(s.frames - s.t_frames)), 100.0 * double(g->par_draws) / n, double(s.t_pipe) / n, double(s.t_cmd) / n,
+            double(s.binds) / n, s.binds ? double(s.t_set) / double(s.binds) : 0.0, (unsigned long long)s.memo_hits, (unsigned long long)s.memo_misses);
     if (std::getenv("D1_NG_LOG_GEN"))
         log("native renderer: target generation bumps: new/changed binding %llu, same-size alias %llu, new color %llu, new depth %llu, CPU rewrite %llu",
             (unsigned long long)g->gen_why[0], (unsigned long long)g->gen_why[1], (unsigned long long)g->gen_why[2],
@@ -6555,11 +6432,11 @@ void print_stats() {
             (unsigned long long)g->lr_lock_why[1].exchange(0),
             (unsigned long long)g->lr_lock_why[2].exchange(0), pre_free, p[5]);
         const double fast = double(g->lr_fast_draws.exchange(0)), slow = double(g->lr_slow_draws.exchange(0));
-        const double tgt = double(g->lr_target_draws.exchange(0)), refused = double(g->lr_refused_draws.exchange(0));
+        const double tgt = double(g->lr_target_draws.exchange(0));
         if (fast + slow + tgt > 0)
             log("native renderer: draws recorded at the call: %.0f per frame into the open pass (%.0f of them sampling targets), "
-                "%.0f per frame through a run; %.0f per frame refused at resolution; clears at the call %.0f per frame",
-                (fast + tgt) / f, tgt / f, slow / f, refused / f, double(g->lr_clears_at_call.exchange(0)) / f);
+                "%.0f per frame through a run; clears at the call %.0f per frame",
+                (fast + tgt) / f, tgt / f, slow / f, double(g->lr_clears_at_call.exchange(0)) / f);
     }
     if (const double f = double(s.frames - s.t_frames); f > 0)
         log("native renderer: pre-pass per frame: targets %.2f ms, texture loads %.2f ms", double(s.t_tgt) / f / 1e6,
@@ -6595,11 +6472,10 @@ void print_stats() {
             (unsigned long long)g->syncs.exchange(0), (unsigned long long)g->syncs_at_pass_end.exchange(0),
             (unsigned long long)g->syncs_coalesced.exchange(0));
         log("native renderer: engine target flushes %llu: targets %llu readable at their pass's end, %llu given a barrier "
-            "(%llu ending a pass), %llu already readable, %llu with no image | draws sampling an unflushed target %llu",
+            "(%llu ending a pass), %llu already readable, %llu with no image",
             (unsigned long long)g->target_flushes.exchange(0), (unsigned long long)g->flush_at_pass_end.exchange(0),
             (unsigned long long)g->flush_now.exchange(0), (unsigned long long)g->flush_split_pass.exchange(0),
-            (unsigned long long)g->flush_clean.exchange(0), (unsigned long long)g->flush_no_image.exchange(0),
-            (unsigned long long)g->unflushed_samples.exchange(0));
+            (unsigned long long)g->flush_clean.exchange(0), (unsigned long long)g->flush_no_image.exchange(0));
         log("native renderer: passes ended %llu, attachments ordered before a later pass or copy %llu (other passes overlap)",
             (unsigned long long)g->pass_ends.exchange(0), (unsigned long long)g->attach_orders.exchange(0));
         log("native renderer: feedback snapshot allocation failures %llu", (unsigned long long)g->snap_failed);
@@ -6680,9 +6556,6 @@ void print_stats() {
                 (unsigned long long)g->bindless.sampler_exhausted,(unsigned long long)g->samplers.create_failed);
         }
         g->snap_copies = g->snap_reused = 0;
-        log("native renderer: constant buffers read in place from the game's memory: %llu 256-byte aligned, %llu 64-byte, %llu 16-byte, %llu less",
-            (unsigned long long)g->cb_align_n[0].exchange(0), (unsigned long long)g->cb_align_n[1].exchange(0),
-            (unsigned long long)g->cb_align_n[2].exchange(0), (unsigned long long)g->cb_align_n[3].exchange(0));
     }
     if (g->load_on) {
         size_t q;
@@ -6703,7 +6576,7 @@ void print_stats() {
     s.t_tgt = s.t_tex_load = 0;
     s.t_acquire = s.t_present_call = s.t_frame_end = s.t_cache_save = 0;
     s.max_acquire = s.max_present_call = s.max_frame_end = s.max_cache_save = 0;
-    s.t_pre = s.t_pipe = s.t_geo = s.t_desc = s.t_cmd = s.t_idx = s.t_pbeg = s.t_vbind = s.t_state = s.t_submit = s.t_wait = 0, s.t_frames = s.frames, s.t_draws = s.draws;
+    s.t_pre = s.t_pipe = s.t_set = s.t_cmd = s.binds = s.t_submit = s.t_wait = 0, s.t_frames = s.frames, s.t_draws = s.draws;
     std::string why;
     for (auto& [k, v] : s.skip) why += " " + k + "=" + std::to_string(v);
     if (!why.empty()) log("native renderer: skipped:%s", why.c_str());

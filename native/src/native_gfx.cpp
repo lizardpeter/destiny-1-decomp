@@ -73,7 +73,6 @@ uint64_t gpu_queue_wait_ns();                               // hle_gpu.cpp
 namespace {
 
 // ---- device object fields (eboot 01.33)
-constexpr uint64_t kFixedState = 0x25D0;  // GfxDevice::state_25d0: the setters' native state (native_fixed_state.h)
 
 uint32_t fixed_render_state(uint8_t prim, const d1::NativeFixedState& f) { return ng::render_state(d1::to_render_state(prim, f)); }
 uint32_t fixed_stencil(const d1::NativeFixedState& f) { return d1::to_stencil_values(f); }
@@ -98,6 +97,7 @@ void bind_constants(uint64_t ctx, uint32_t stage, uint32_t slot, uint64_t addr, 
 }
 
 bool nd_push(uint64_t dev, ng::Draw* d);
+ng::ListRecording* nd_open_recording(uint64_t dev);  // (the context's list being recorded; null: none)
 ng::TextureLeaseSet* nd_texture_leases(uint64_t dev);
 
 namespace nr {
@@ -129,34 +129,11 @@ D1_SYSV void buffer_memory_type_blocked(uint32_t*, uint32_t) {
     library_blocker("buffer memory type setter (00f7d010)", __builtin_return_address(0));
 }
 
-struct DevState {
-    struct LiveDraw* live = nullptr;  // the draw its setters describe (capture_live)
-};
-
-std::mutex g_m;
-std::unordered_map<uint64_t, DevState*> g_devs;
 int g_dump_every = 0;       // write every Nth executed frame (0: none)
 uint64_t g_executed_frames = 0;
 bool g_frame_executed = false;
 uint64_t g_exec_ns = 0, g_flip_ns = 0;
 
-struct CbEvent {
-    uint64_t order;
-    uint32_t seq;
-    uint8_t stage, slot;
-    ng::Draw::Cb cb;
-};
-
-DevState* dev_state(uint64_t dev) {
-    thread_local uint64_t last_dev = 0;
-    thread_local DevState* last = nullptr;
-    if (dev == last_dev) return last;
-    std::lock_guard lk(g_m);
-    auto& d = g_devs[dev];
-    if (!d) d = new DevState;
-    last_dev = dev, last = d;
-    return d;
-}
 
 // engine resource handle -> buffer object (pool table at *0x1A238A0)
 uint64_t resolve_handle_safe(uint32_t h) {
@@ -195,9 +172,8 @@ uint64_t texture_object(uint32_t handle) {
 }
 
 
-// The vertex streams the device's declaration describes, as V#s and native buffer resources.
-// Returns the declaration's stream mask (the streams it reads).
-// The layout a context binds is a native layout (vertex_layout_create, backend/vertex_layouts); one that
+// The vertex streams the context's layout and bound buffers make (each element's buffer, offset, stride and
+// formats; capture_vertex_streams). The layout a context binds is a native layout (vertex_layout_create, backend/vertex_layouts); one that
 // is not has no native form: a BLOCKER (its streams are not drawn).
 const nb::VertexLayout* native_layout(uint64_t layout) {
     const nb::VertexLayout* l = nb::vertex_layout(layout);
@@ -207,145 +183,98 @@ const nb::VertexLayout* native_layout(uint64_t layout) {
     }
     return l;
 }
-void capture_vertex_streams(uint64_t dev, ng::Draw* d, uint64_t layout) {
-    const nb::VertexLayout* l = native_layout(layout);
-    if (!l) return;
-    const uint32_t n = std::min(l->count, 16u);
-    d->num_vb = n;
-    // A vertex declaration describes attributes, not independent resources.
-    // Resolve each bound stream exactly once; all attributes in that stream
-    // consume the same native allocation identity, offset and vertex count.
-    struct StreamBinding {
-        uint64_t base,resource_base,resource_size,identity,object;
-        uint32_t count,native;
-        bool valid;
-    };
-    StreamBinding streams[32];
-    uint32_t prepared=0;
-    for (uint32_t i = 0; i < n; ++i) {
+void capture_vertex_streams(uint64_t dev, ng::Draw* d, const nb::VertexLayout* l, uint32_t elements) {
+    for (uint32_t i = 0; i < std::min(l->count, 16u); ++i) {
+        if (!(elements >> i & 1)) continue;
+        // each element: the buffer the engine's set_vertex_stream bound to its stream, with the vertices it gave it
         const nb::VertexLayout::Attribute a = l->attribute[i];
-        const uint32_t stream = a.stream, stride = stream < 4 ? l->stride[stream] & 0x3FFF : 0;
-        if (!stride) continue;
-        auto& binding=streams[stream];
-        const uint32_t bit=1u<<stream;
-        if (!(prepared&bit)) {
-            prepared|=bit;
-            binding={};
-            // (the buffer the engine's set_vertex_stream bound to the stream, with the vertices it gave it)
-            const nb::ContextState::Stream& bound=nb::context(dev).stream[stream];
-            if(const auto* vb=static_cast<const engine::gfx::VertexBufferData*>(bound.buffer)){
-                binding.resource_base=vb->address;
-                binding.base=binding.resource_base+bound.offset;
-                binding.count=bound.vertices;
-                // (the engine's handle names its native buffer)
-                binding.identity=uint64_t(bound.handle)<<32|1;
-                binding.resource_size=vb->bytes;
-                binding.object=reinterpret_cast<uint64_t>(vb);
-                binding.native=vb->native_buffer;
-                binding.valid=true;
-            }
-        }
-        if(!binding.valid)continue;
-        d->vb[i] = {binding.base + a.offset, stride, binding.count, a.dfmt, a.nfmt};
-        d->vres[i]={binding.identity,binding.resource_base,binding.resource_size,binding.object,binding.native};
+        const uint32_t stride = a.stream < 4 ? l->stride[a.stream] & 0x3FFF : 0;
+        const nb::ContextState::Stream& bound = nb::context(dev).stream[a.stream];
+        const auto* vb = static_cast<const engine::gfx::VertexBufferData*>(bound.buffer);
+        if (!stride || !vb) continue;
+        d->vb[i] = {vb->address + bound.offset + a.offset, stride, bound.vertices, a.dfmt, a.nfmt};
+        // (the engine's handle names its native buffer)
+        d->vres[i] = {uint64_t(bound.handle) << 32 | 1, vb->address, vb->bytes, reinterpret_cast<uint64_t>(vb), vb->native_buffer};
     }
-    d->vb_sig = 0;  // (resolve_draw_resources signs the streams)
 }
 
 thread_local uint64_t t_capture_dev = 0;
 
-// A draw call on a device context: the context's draw (nb::ContextState::draw), which its setters keep,
-// with what is the call's own (kind, counts, primitive), the vertex streams when a setter changed them,
-// and the fixed-function state. Only what changed since the context's last draw is resolved again; a
-// result that came from the resource registry or the renderer's native tables is reused only while
-// neither has changed (`gen`).
-std::atomic<uint64_t> g_live_fresh{0}, g_live_vertices{0}, g_live_textures{0};  // (statistics)
-struct LiveDraw {
-    uint64_t gen = 0;
-    uint64_t desc_gen = 0;  // nb::generation() when the sampled targets were last looked up
-    bool state = false;
-    uint8_t state_prim = 0;
-    d1::NativeFixedState state_in{};
-    ng::Draw::Kind kind = ng::Draw::Auto;
-    ng::Draw::Res ires{};
-};
-inline bool same_res(const ng::Draw::Res& a, const ng::Draw::Res& b) {
-    return a.id == b.id && a.base == b.base && a.size == b.size && a.object == b.object && a.native == b.native;
+// The engine's setters' state, worked out at their call into the context's draw (nb::ContextState::draw) and
+// bound on the context's list at once (ng::recording_bind): the vertex streams the layout and the bound buffers
+// make, the index buffer, the textures' views, the fixed-function state. Only what the setter changed.
+// slots: the setter's slots (streams: bit per engine stream; constants and textures: bit stage * 16 + slot).
+void bind(uint64_t dev, unsigned what, uint32_t slots = ~0u) {
+    nb::ContextState& cx = nb::context(dev);
+    ng::Draw& d = cx.draw;
+    uint32_t part = slots;  // (the slots of the part changed, for its binding)
+    if (what & ng::kBindStreams) {  // (the elements the streams changed feed; a layout's change: every one)
+        auto gate = ng::texture_leases().capture();
+        const nb::VertexLayout* l = native_layout(cx.layout);
+        part = 0;
+        for (uint32_t i = 0; i < 16; ++i)
+            if (slots == ~0u || (l && i < l->count && (slots >> l->attribute[i].stream & 1))) part |= 1u << i, d.vb[i] = {}, d.vres[i] = {};
+        d.inline_vertices.clear();
+        if (l) capture_vertex_streams(dev, &d, l, part);
+        ng::resolve_material(&d, ng::kMaterialVertices, part);
+    }
+    if (what & ng::kBindIndex) {  // (the engine's handle names its native buffer)
+        const uint64_t ib = cx.index_object;
+        const uint32_t isz = ib ? field<uint32_t>(ib, 0x38) : 0;
+        d.index32 = isz != 0;
+        d.ires = ib ? ng::Draw::Res{uint64_t(cx.index_handle) << 32 | 1, field<uint64_t>(ib, 0x30), uint64_t(field<uint32_t>(ib, 0x3c)) * (isz ? 4 : 2),
+                                    ib, reinterpret_cast<const engine::gfx::IndexBufferData*>(ib)->native_buffer}
+                    : ng::Draw::Res{};
+        ng::resolve_material(&d, ng::kMaterialIndex);
+    }
+    if (what & (ng::kBindShaders | ng::kBindTextures)) {  // (a shader's: every slot; its object may hold another program)
+        const uint64_t vs = d.shader_res[0], ps = d.shader_res[1];
+        ng::resolve_material(&d, ng::kMaterialTextures, what & ng::kBindShaders ? ~0u : slots);
+        what |= ng::kBindTextures;
+        if (vs != d.shader_res[0] || ps != d.shader_res[1]) what |= ng::kBindShaders;
+    }
+    if (what & ng::kBindFixed) {
+        d.state = fixed_render_state(d.prim, cx.fixed);
+        d.stencil_ref = fixed_stencil(cx.fixed);
+        const uint64_t rast = 0x15D2424 + uint64_t(cx.raster) * 0xC;
+        d.poly_offset = eb<float>(rast) * 2.0f;
+        d.poly_scale = eb<float>(rast + 4) * eb<float>(0x165FE78);
+    }
+    if (what & ng::kBindViewport) d.zk = eb<float>(0x165FEA0);  // (the depth range's scale)
+    const unsigned parts = what & (ng::kBindStreams | ng::kBindConstants);
+    if (ng::ListRecording* r = nd_open_recording(dev)) ng::recording_bind(r, &d, what, parts & (parts - 1) ? ~0u : part);
 }
-// gcn_prim: the GCN primitive type itself, for a draw the engine makes without its primitive table
-// (draw_fullscreen's rect list).
+
+// A draw call on a device context: the context's draw, which its setters keep and have bound, with what is the
+// call's own (kind, counts, primitive). A resource the state names that changed its native object since
+// (ng::material_generation), a render-target fill published since (nb::generation) or another primitive than
+// the fixed state was worked out for has that part bound again here.
 ng::Draw* capture_live(uint64_t dev, uint32_t engine_prim, uint64_t caller, int gcn_prim = -1) {
     t_capture_dev = dev;
-    DevState* ds = dev_state(dev);
-    if (!ds->live) ds->live = new LiveDraw;
-    LiveDraw& L = *ds->live;
     nb::ContextState& cx = nb::context(dev);
     ng::Draw* d = &cx.draw;
-    // what each call sets
-    d->kind = ng::Draw::Auto, d->index32 = 0, d->clear_flags = 0, d->pass = 0, d->seq = 0, d->frame = 0;
-    d->count = 0, d->instances = 1, d->first_vertex = 0, d->index_addr = 0, d->ires = {}, d->inline_vertices.clear();
+    d->kind = ng::Draw::Auto, d->clear_flags = 0, d->pass = 0;
+    d->count = 0, d->instances = 1, d->first_vertex = 0, d->index_addr = 0;
     d->caller = caller ? caller - g_base : 0;
-    d->prim = gcn_prim >= 0 ? uint8_t(gcn_prim) : uint8_t(eb<uint32_t>(0x15D13C0 + uint64_t(engine_prim) * 4));
-    const uint64_t ctx = cx.engine_context;
-    d->order = ctx ? field<uint64_t>(ctx, 0x10) : 0;
-    const uint64_t gen = ng::material_generation();
-    const bool fresh = gen != L.gen;
-    L.gen = gen;
-    if (fresh) cx.material_dirty = ng::kMaterialAll, ++g_live_fresh;
-    // vertex streams: taken again when a setter changed the layout or a stream (ContextState::streams_dirty)
-    if (fresh || cx.streams_dirty) {
-        auto gate = ng::texture_leases().capture();
-        cx.streams_dirty = false;
-        for (auto& v : d->vb) v = {};
-        for (auto& r : d->vres) r = {};
-        d->num_vb = 0, d->vb_sig = 0;
-        if (cx.layout) capture_vertex_streams(dev, d, cx.layout);
-        cx.material_dirty |= ng::kMaterialVertices;
-    }
-    // A sampled target's image and view are looked up again when a record's fill published since.
-    if (const uint64_t dgen = nb::generation(); dgen != L.desc_gen) {
-        L.desc_gen = dgen;
+    const uint8_t prim = gcn_prim >= 0 ? uint8_t(gcn_prim) : uint8_t(eb<uint32_t>(0x15D13C0 + uint64_t(engine_prim) * 4));
+    unsigned what = 0;
+    if (const uint64_t gen = ng::material_generation(); gen != cx.gen) cx.gen = gen, what |= ng::kBindAll;
+    if (const uint64_t dgen = nb::generation(); dgen != cx.desc_gen) {
+        cx.desc_gen = dgen;
         for (int s = 0; s < 2; ++s)
             for (uint32_t m = d->tex_mask[s]; m; m &= m - 1) {
                 const uint32_t i = __builtin_ctz(m), ref = d->tex_ref[s][i];
-                if (ref == nb::kNoFill) continue;
-                d->tex_rtv[s][i] = nb::view(ref & 0xFF, ref >> 8), d->tex_target[s][i] = nb::image_of(ref);
+                if (ref != nb::kNoFill) d->tex_rtv[s][i] = nb::view(ref & 0xFF, ref >> 8), d->tex_target[s][i] = nb::image_of(ref);
             }
+        what |= ng::kBindTextures;
     }
-    // the fixed-function state (the setters' native state, NativeFixedState)
-    const auto& fs = *reinterpret_cast<const d1::NativeFixedState*>(dev + kFixedState);
-    if (!L.state || L.state_prim != d->prim || std::memcmp(&fs, &L.state_in, sizeof fs) != 0) {
-        d->state = fixed_render_state(d->prim, fs);
-        L.state_in = fs, L.state_prim = d->prim, L.state = true;
-    }
-    d->stencil_ref = fixed_stencil(fs);
-    const uint64_t rast = 0x15D2424 + uint64_t(cx.raster) * 0xC;
-    d->poly_offset = eb<float>(rast) * 2.0f;
-    d->poly_scale = eb<float>(rast + 4) * eb<float>(0x165FE78);
-    d->zk = eb<float>(0x165FEA0);
-    const int di = device_index(dev);
-    for (int i = 0; i < 4; ++i) d->color_ref[i] = nb::device_colour(di, i);
-    d->depth_ref = nb::device_depth(di);
-    d->color_ref[4] = ~0u;
+    if (prim != d->prim) d->prim = prim, what |= ng::kBindFixed;
+    if (what) bind(dev, what);
     return d;
-}
-// The material of a live draw: only the parts whose inputs changed since its last push.
-void resolve_live(ng::Draw* d) {
-    LiveDraw& L = *dev_state(t_capture_dev)->live;  // (the device the draw was captured from)
-    unsigned& dirty = nb::context(t_capture_dev).material_dirty;
-    unsigned parts = dirty;
-    if (parts & ng::kMaterialVertices) ++g_live_vertices;
-    if (d->kind != L.kind || (d->kind == ng::Draw::Indexed && !same_res(d->ires, L.ires))) parts |= ng::kMaterialIndex;
-    if (parts & ng::kMaterialTextures) ++g_live_textures;
-    ng::resolve_material(d, parts);
-    dirty = 0, L.kind = d->kind, L.ires = d->ires;
 }
 
 // A draw or clear the context's setters describe, recorded at the engine's call.
-void push(ng::Draw* d) {
-    resolve_live(d);
-    nd_push(t_capture_dev, d);
-}
+void push(ng::Draw* d) { nd_push(t_capture_dev, d); }
 
 }  // namespace nr
 
@@ -356,15 +285,8 @@ void push(ng::Draw* d) {
 void capture_indexed(uint64_t dev,uint32_t prim,int32_t first,uint32_t count,uint32_t instances,uint64_t caller){
     if (nb::context(dev).draws_on) {
         ng::Draw* d = nr::capture_live(dev,prim,caller);
-        d->kind = ng::Draw::Indexed;
-        const uint64_t ib = nb::context(dev).index_object;
-        const uint32_t isz = ib ? field<uint32_t>(ib, 0x38) : 0;
-        d->index32 = isz != 0;
-        d->index_addr = ib ? field<uint64_t>(ib, 0x30) + uint64_t(uint32_t((isz * 2 + 2) * first)) : 0;
-        // (the engine's handle names its native buffer)
-        if (ib)
-            d->ires = {uint64_t(nb::context(dev).index_handle) << 32 | 1, field<uint64_t>(ib, 0x30), uint64_t(field<uint32_t>(ib, 0x3c)) * (isz ? 4 : 2), ib,
-                       reinterpret_cast<const engine::gfx::IndexBufferData*>(ib)->native_buffer};
+        d->kind = ng::Draw::Indexed;  // (from the index buffer its setter bound)
+        d->index_addr = d->ires.id ? d->ires.base + uint64_t(uint32_t((d->index32 ? 4 : 2) * first)) : 0;
         d->count = count;
         d->instances=instances;
         nr::push(d);
@@ -413,14 +335,14 @@ void r_draw_inline(uint64_t dev, uint32_t prim, int32_t prims, const void* data,
         // resource captured from the previous declaration.
         for(auto& resource:d->vres)resource={};
         const uint32_t n = std::min(l->count, 16u);
-        d->num_vb = n;
-        for (uint32_t i = 0; i < n; ++i) {
+            for (uint32_t i = 0; i < n; ++i) {
             const nb::VertexLayout::Attribute a = l->attribute[i];
             d->vb[i] = {a.offset, uint32_t(stride) & 0x3FFF, d->count, a.dfmt, a.nfmt};
         }
-        d->vb_sig = 0;
+        ng::resolve_material(d, ng::kMaterialVertices);  // (their formats' signature)
+        if (ng::ListRecording* r = nd_open_recording(dev)) ng::recording_bind(r, d, ng::kBindStreams);
         nr::push(d);
-        nb::context(dev).streams_dirty = true;  // (the next draw takes the context's streams again)
+        nr::bind(dev, ng::kBindStreams);  // (the context's own streams again)
     }
 }
 void r_clear(uint64_t dev, uint32_t flags, const NativeClearValues& v) {
@@ -433,8 +355,10 @@ void r_clear(uint64_t dev, uint32_t flags, const NativeClearValues& v) {
         std::memcpy(d->clear_color, v.color, 16);
         d->clear_depth = v.depth;
         d->clear_stencil = v.stencil;
-        d->stencil_ref = (d->stencil_ref & 0xFF00FFFFu) | uint32_t(v.stencil_write_mask) << 16;
+        const uint32_t stencil = d->stencil_ref;  // (the clear's own write mask, for this call)
+        d->stencil_ref = (stencil & 0xFF00FFFFu) | uint32_t(v.stencil_write_mask) << 16;
         nr::push(d);
+        d->stencil_ref = stencil;
     }
 }
 uint64_t r_alloc_constants(uint64_t dev, uint32_t stage, uint32_t slot, uint32_t bytes) {
@@ -714,10 +638,8 @@ void new_pass(uint64_t dev) {
     if (c < 0) return;
     g_ctx[c].pass.store(++g_pass_serial, std::memory_order_relaxed);
     if (ng::ListRecording* r = recording(c)) {
-        uint32_t refs[5];
-        for (int i = 0; i < 4; ++i) refs[i] = nb::device_colour(c, i);
-        refs[4] = ~0u;
-        ng::recording_targets(r, refs, nb::device_depth(c));
+        const ng::Draw& d = nb::context(dev).draw;  // (its targets as the setters named them: device_list_targets)
+        ng::recording_targets(r, d.color_ref, d.depth_ref, &d);
     }
 }
 // The recording of context c's open list (null: none open), begun at its first item.
@@ -1048,7 +970,11 @@ void bind_constants(uint64_t ctx, uint32_t stage, uint32_t slot, uint64_t addr, 
     if (s < 0 || slot >= 16 || !ctx) return;
     const ng::Draw::Cb cbv = addr ? ng::Draw::Cb{addr, std::min<uint32_t>(bytes, 1u << 20)} : ng::Draw::Cb{};
     // (the device context's draw reads it from now on)
-    if (const int cc = ctx_of_cb(ctx); cc >= 0) g_ctx_cb[cc][s][slot] = cbv, nb::context(dev_addr(cc)).draw.cb[s][slot] = cbv;
+    if (const int cc = ctx_of_cb(ctx); cc >= 0) {
+        ng::Draw::Cb& was = nb::context(dev_addr(cc)).draw.cb[s][slot];
+        g_ctx_cb[cc][s][slot] = cbv;
+        if (was.addr != cbv.addr || was.size != cbv.size) was = cbv, nr::bind(dev_addr(cc), ng::kBindConstants, 1u << (s * 16 + slot));
+    }
 }
 // The console library's context functions the device layer used to reach (constant memory 00f7feb0,
 // end-of-pipe label 00f80c90 and interrupt 00f80d70, occlusion counters 00f80ae0, predication 00f809f0 /
@@ -1157,9 +1083,13 @@ ng::TextureLeaseSet* nd_texture_leases(uint64_t dev){
     return list?&list->texture_versions:nullptr;
 }
 
+ng::ListRecording* nd_open_recording(uint64_t dev) {
+    const int c = nd::ctx_of_dev(dev);
+    const nd::List* l = c >= 0 ? nd::g_ctx[c].cur.load(std::memory_order_relaxed) : nullptr;
+    return l ? l->rec : nullptr;
+}
 bool nd_push(uint64_t dev, ng::Draw* d) {
     if (!nd::g_on) return false;
-    d->frame = uint32_t(gpu_flip_count());
     nd::add(nd::ctx_of_dev(dev), d);
     return true;
 }
@@ -1223,6 +1153,7 @@ bool native_gfx_install() {
     ok &= replace_eboot_function(0xF7CF90,reinterpret_cast<const void*>(&nr::build_vsharp_blocked));
     ok &= replace_eboot_function(0xF7D180,reinterpret_cast<const void*>(&nr::build_csharp_blocked));
     ok &= replace_eboot_function(0xF7D010,reinterpret_cast<const void*>(&nr::buffer_memory_type_blocked));
+    nb::changed = &nr::bind;  // (the setters' state bound at their calls)
     ok &= nd::install();
     log("native gfx: %s", ok ? "native device ready" : "required native device hooks failed");
     return ok;
@@ -1265,7 +1196,11 @@ uint32_t native_render_target_binding(uint32_t id) {
 }
 void native_render_target_slice(uint32_t id, uint32_t slice) { nb::set_slice(id, (slice & 0x7FF) + 1); }
 void device_list_targets(uint64_t device, const uint32_t* records, uint32_t depth) {
-    nb::set_device_targets(nd::ctx_of_dev(device), records, depth);
+    const int c = nd::ctx_of_dev(device);
+    nb::set_device_targets(c, records, depth);
+    ng::Draw& d = nb::context(device).draw;  // (the targets the context's draws and clears render to)
+    for (int i = 0; i < 4; ++i) d.color_ref[i] = nb::device_colour(c, i);
+    d.depth_ref = nb::device_depth(c), d.color_ref[4] = ~0u;
 }
 uint32_t device_list_depth(uint64_t device) { return nb::device_depth(nd::ctx_of_dev(device)); }
 // Engine-thread time spent in the draw calls (capturing each draw into its record) and in recording
@@ -1372,9 +1307,10 @@ uint64_t native_alloc_constants(uint64_t device, uint32_t stage, uint32_t slot, 
 // The engine bound a vertex buffer to a stream (set_vertex_stream, 007dec20) or an index buffer
 // (set_index_buffer, 007dee30): the object its handle names, as the engine's setter resolved it.
 void native_vertex_stream(uint64_t device, uint32_t stream, uint32_t handle, const void* buffer, uint32_t offset, uint32_t vertices) {
-    auto& cx = nb::context(device);
-    cx.stream[stream] = {buffer, handle, offset, vertices};
-    cx.streams_dirty = true;
+    auto& st = nb::context(device).stream[stream];
+    if (st.buffer == buffer && st.handle == handle && st.offset == offset && st.vertices == vertices) return;
+    st = {buffer, handle, offset, vertices};
+    nr::bind(device, ng::kBindStreams, 1u << stream);
 }
 // The engine's resource callbacks bound or re-pointed a texture, buffer or shader (resource_callbacks.cpp,
 // P0073): the native resource takes the memory. A texture's high mips bound inside tag_resource_event's pair
@@ -1404,8 +1340,7 @@ void native_texture_mips_pair_end() {  // (and a bind the apply did not complete
     if (resev::t_mips_pair = false; resev::pending_mip_bind.owns_lock()) resev::pending_mip_bind.unlock();
 }
 void native_index_buffer(uint64_t device, uint32_t handle, const void* buffer) {
-    auto& cx = nb::context(device);
-    cx.index_handle = handle, cx.index_object = reinterpret_cast<uint64_t>(buffer);
+    native_ctx_index(device, handle, buffer);
 }
 void native_compute_copy(uint64_t device, const void* src, int32_t sx, int32_t sy, int32_t w, int32_t h, const void* dst,
                          int32_t dx, int32_t dy) {
@@ -1580,10 +1515,6 @@ void native_gfx_flip(void* addr, uint32_t width, uint32_t height) {
                     log("nd: engine draw calls %.0f per frame, %.2f ms per frame capturing them (%.0f ns each); segments recorded at target bindings %.2f ms per frame, lists ended %.2f ms per frame",
                         double(calls) / frames, double(ns) / 1e6 / frames, calls ? double(ns) / double(calls) : 0.0,
                         double(nd::g_segment_ns.exchange(0)) / 1e6 / frames, double(nd::g_close_ns.exchange(0)) / 1e6 / frames);
-                    if (calls)
-                        log("nd: draws from the contexts' live state: %.1f%% after a resource change, %.1f%% with new vertex streams, %.1f%% resolving textures again",
-                            100.0 * double(nr::g_live_fresh.exchange(0)) / double(calls), 100.0 * double(nr::g_live_vertices.exchange(0)) / double(calls),
-                            100.0 * double(nr::g_live_textures.exchange(0)) / double(calls));
                 }
                 log("nd: texture updates at their source: %llu textures written by their engine function",
                     (unsigned long long)ng::texture_source_writes());

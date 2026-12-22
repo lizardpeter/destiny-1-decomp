@@ -33,10 +33,13 @@ void mark_ready(CmdListRecord* r) {
 }  // namespace
 
 namespace {
+// The fixed-function setters' native state handed to the native context after each change (P0084).
+void push_fixed(GfxDevice* d) { native_ctx_fixed(uint64_t(d), &fixed_state(d->state_25d0)); }
 // The device's whole draw state handed to the native context (the setters that change several parts,
 // or call the engine's functions that do).
 void push_ctx(GfxDevice* d) {
     const uint64_t dev = uint64_t(d);
+    push_fixed(d);
     native_ctx_shaders(dev, d->vs, d->ps);
     native_ctx_layout(dev, d->layout);
     native_ctx_index(dev, d->index_handle, d->index_buffer);
@@ -450,6 +453,7 @@ D1_GAME_ABI void set_blend_preset_enhanced(GfxDevice* device, uint32_t preset) {
     // (the faithful function packs the preset into CB_BLEND0_CONTROL; the PC keeps it as Vulkan state)
     fixed::blend(fixed_state(device->state_25d0), &image_global<uint8_t>(0x015d16c0) + uint64_t(preset) * 0x24);
     device->blend_preset = preset;
+    push_fixed(device);
 }
 D1_ENHANCED(007de4a0, set_blend_preset_enhanced);
 
@@ -461,6 +465,7 @@ D1_GAME_ABI void set_depth_preset_enhanced(GfxDevice* device, uint32_t preset) {
     // anything to drive.)
     fixed::raster(fixed_state(device->state_25d0), &image_global<uint8_t>(0x015d2390) + uint64_t(preset) * 0x10);
     device->depth_preset = preset;
+    push_fixed(device);
 }
 D1_ENHANCED(007de590, set_depth_preset_enhanced);
 
@@ -471,6 +476,7 @@ D1_GAME_ABI void set_poly_offset_preset_enhanced(GfxDevice* device, uint32_t pre
     std::memcpy(&units, row + 4, 4);
     fixed::poly_offset(fixed_state(device->state_25d0), (units + units) != 0.0f);
     device->poly_offset_preset = preset;
+    push_fixed(device);
     native_ctx_raster(uint64_t(device), preset);
 }
 D1_ENHANCED(007de640, set_poly_offset_preset_enhanced);
@@ -482,6 +488,7 @@ D1_GAME_ABI void set_depth_bounds_enhanced(GfxDevice* device, uint8_t on, float 
     device->depth_bounds_on = on;
     device->depth_bounds[0] = lo;
     device->depth_bounds[1] = hi;
+    push_fixed(device);
 }
 D1_ENHANCED(007de710, set_depth_bounds_enhanced);
 
@@ -501,6 +508,7 @@ void apply_stencil(GfxDevice* device, const uint8_t* st, bool ref_from_state, ui
     // (the faithful function packs the row into DB_DEPTH_CONTROL, DB_STENCIL_CONTROL and DB_STENCILREFMASK;
     // the PC keeps Vulkan stencil state and the reference and masks a draw sets)
     fixed::stencil(fixed_state(device->state_25d0), st, ref_from_state, ref);
+    push_fixed(device);
 }
 }  // namespace
 
@@ -608,6 +616,7 @@ D1_GAME_ABI void draw_fullscreen_enhanced(float u, float v, GfxDevice* device, i
         auto& fs = fixed_state(device->state_25d0);  // (fill, no culling, clears allowed)
         fs.set(NativeFixedState::CullFront, false), fs.set(NativeFixedState::CullBack, false);
         device->depth_preset = 1;
+        push_fixed(device);
     }
     if (device->flag_26 == 0) return;
     native_draw_fullscreen(uint64_t(device), uint64_t(__builtin_return_address(0)));

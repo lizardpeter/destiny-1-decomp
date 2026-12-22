@@ -37,6 +37,9 @@ void native_ctx_sampler(uint64_t device, uint32_t stage, uint32_t slot, const vo
 void native_ctx_textures_clear(uint64_t device);  // (every texture and sampler: none)
 void native_ctx_viewport(uint64_t device, const uint32_t* xywh, float zmin, float zmax);
 void native_ctx_raster(uint64_t device, uint32_t preset);
+// The fixed-function setters' native state (blend, depth, stencil, cull, depth bounds), after each change.
+struct NativeFixedState;
+void native_ctx_fixed(uint64_t device, const NativeFixedState* state);
 void native_ctx_draws_on(uint64_t device, uint8_t on);
 // The engine context the device records on now (device->context; 0: none): set where the device sets it.
 void native_ctx_context(uint64_t device, const void* context);
