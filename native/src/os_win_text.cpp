@@ -97,4 +97,37 @@ bool text_box(const TextBox& box, std::u16string& text, const std::atomic<bool>&
     return result == IDOK;
 }
 
+TextPicture text_picture(const std::string& text, int pixels, bool bold) {
+    std::wstring w(text.size() + 1, 0);
+    w.resize(size_t(MultiByteToWideChar(CP_UTF8, 0, text.data(), int(text.size()), w.data(), int(w.size()))));
+    TextPicture p;
+    const HDC dc = CreateCompatibleDC(nullptr);
+    const HFONT font = CreateFontW(-pixels, 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS,
+                                   CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    if (dc && font) {
+        const HGDIOBJ font_before = SelectObject(dc, font);
+        SIZE size{};
+        GetTextExtentPoint32W(dc, w.data(), int(w.size()), &size);
+        BITMAPINFO info{};
+        info.bmiHeader = {sizeof info.bmiHeader, size.cx, -size.cy, 1, 32, BI_RGB, 0, 0, 0, 0, 0};
+        void* bits = nullptr;
+        const HBITMAP bitmap = size.cx > 0 && size.cy > 0 ? CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
+        if (bitmap) {
+            const HGDIOBJ bitmap_before = SelectObject(dc, bitmap);
+            SetTextColor(dc, RGB(255, 255, 255)), SetBkColor(dc, 0), SetBkMode(dc, OPAQUE);
+            TextOutW(dc, 0, 0, w.data(), int(w.size()));
+            GdiFlush();
+            p.w = size.cx, p.h = size.cy;
+            p.coverage.resize(size_t(p.w) * size_t(p.h));
+            for (size_t i = 0; i < p.coverage.size(); ++i) p.coverage[i] = static_cast<const uint8_t*>(bits)[i * 4 + 1];
+            SelectObject(dc, bitmap_before);
+            DeleteObject(bitmap);
+        }
+        SelectObject(dc, font_before);
+    }
+    if (font) DeleteObject(font);
+    if (dc) DeleteDC(dc);
+    return p;
+}
+
 }  // namespace d1::os

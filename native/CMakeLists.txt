@@ -119,6 +119,7 @@ add_executable(d1-native
   src/hle_pthread.cpp
   src/hle_services.cpp
   src/native_system.cpp
+  src/native_trophies.cpp
   src/native_controller.cpp
   src/native_input.cpp
   src/hle_gpu.cpp
@@ -242,6 +243,15 @@ if(WIN32)
 endif()
 add_test(NAME native-input COMMAND native-input-test)
 set_tests_properties(native-input PROPERTIES TIMEOUT 30)
+if(WIN32)
+  add_executable(trophy-test tests/trophy_test.cpp src/os_win.cpp src/os_win_text.cpp)
+  target_link_libraries(trophy-test PRIVATE ws2_32 winmm gdi32 -static)
+else()
+  add_executable(trophy-test tests/trophy_test.cpp src/os_posix.cpp)
+endif()
+target_compile_features(trophy-test PRIVATE cxx_std_20)
+add_test(NAME trophy COMMAND trophy-test)
+
 add_executable(pc-language-test tests/pc_language_test.cpp)
 target_compile_features(pc-language-test PRIVATE cxx_std_20)
 add_test(NAME pc-language COMMAND pc-language-test)

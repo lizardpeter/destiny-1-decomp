@@ -522,6 +522,7 @@ static constexpr RetiredImport kRetired[] = {
     {"libSceImeDialog", "sceImeDialogGetResult", "P0096", {0x295d80}},
     {"libSceImeDialog", "sceImeDialogTerm", "P0096", {0x295d80}},
     {"libSceImeDialog", "sceImeDialogAbort", "P0096", {0x295d80}},
+    {"libSceNpTrophy", "sceNpTrophyGetTrophyUnlockState", "P0097", {0x2f28a0}},
     {"libSceMsgDialog", "sceMsgDialogInitialize", "P0095", {0x79ef50, 0xb40660}},
     {"libSceMsgDialog", "sceMsgDialogOpen", "P0095", {0x79ef50, 0xb40660}},
     {"libSceMsgDialog", "sceMsgDialogTerminate", "P0095", {0x79eec0, 0x79ef50, 0xb40660}},

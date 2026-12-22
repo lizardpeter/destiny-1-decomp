@@ -16,9 +16,9 @@ Sony handle tables) is an emulation layer, however thin, and is counted as such.
 | native libc leaves | 60 | memcpy, strlen, ..., math, time, Dinkumware's math internals `_FSin`, `_Sin`, `_FLog`, `_Log`, `_FDtest`; and with libc.prx's own behaviour, checked against its code (pc_libc_stdlib.h, tests/replay/verify_libc_stdlib.py): rand / srand, qsort, strcasecmp, the case tables `_Getptolower` / `_Getptoupper`, strtol / `_Stoll` / `_Stoul` / `_Stoull`; snprintf / sprintf / vsnprintf, Dinkumware's formatter ported whole (pc_libc_printf.cpp, tests/replay/verify_libc_printf.py); strtod / `_Stod`, `_Stodx` ported whole (pc_libc_strtod.cpp, tests/replay/verify_libc_strtod.py) |
 | native heap | 7 | malloc, free, memalign, new, new[], delete, delete[] (the PC heap, host_heap.h) |
 | native C++ ABI | 491 | `__cxa_pure_virtual` (487 vtable slots), the static-initialisation guards (libc.prx's guard layout), `std::terminate`, `__udivti3` (pc_cxxabi.cpp) |
-| retired | 82 | imports whose only callers are replaced, bound to entries that stop the game with the import's name: the sceLibcMspace* API (P0066), the kernel's direct-memory, virtual-range and memory-query calls (P0063, P0066, P0072), its clock and thread-naming calls (P0075, P0076), nine FIOS and three temporary-storage imports of the engine's platform file layer (P0077), the kernel's write, lseek, truncate and rmdir of the descriptor file API (P0079), the eight scePad imports of the gamepad module (P0081), Wwise's six sceAudioOut and eleven sceAjm imports (P0085), video out's two colour calls (P0088), eleven of the system software's: four message dialog, five system service, common dialog, and sceGnmSubmitDone, whose last caller was the crash screen (P0095), the keyboard dialog's five (P0096) |
+| retired | 83 | imports whose only callers are replaced, bound to entries that stop the game with the import's name: the sceLibcMspace* API (P0066), the kernel's direct-memory, virtual-range and memory-query calls (P0063, P0066, P0072), its clock and thread-naming calls (P0075, P0076), nine FIOS and three temporary-storage imports of the engine's platform file layer (P0077), the kernel's write, lseek, truncate and rmdir of the descriptor file API (P0079), the eight scePad imports of the gamepad module (P0081), Wwise's six sceAudioOut and eleven sceAjm imports (P0085), video out's two colour calls (P0088), eleven of the system software's: four message dialog, five system service, common dialog, and sceGnmSubmitDone, whose last caller was the crash screen (P0095), the keyboard dialog's five (P0096), one of the trophy library's (P0097) |
 | HLE (Sony APIs reimplemented) | 347 | libkernel (memory: flexible memory, mprotect, mmap for libc.prx; pthreads, semaphores, event flags, equeues, files, time), Gnm driver, voice chat, user service, net, http, NP, dialogs, ... |
-| logging stubs | 163 | trophies, dialogs, voice, exception and coredump handlers, ... |
+| logging stubs | 162 | trophies, dialogs, voice, exception and coredump handlers, ... |
 | FIOS (file IO) | 21 | the middleware's and libc.prx's FIOS calls (17 imports), on the PC file device (`file_device.h`); the engine's own file layer calls the device directly (P0077) |
 
 Before the allocator step (P0066): 3,223 into libc.prx; after it, 3,204; after the C++ ABI and math entries, 2,707; after rand, qsort and the conversions, 2,697; after the string formatters, 2,694; after strtod and `_Stod`, 2,692.
@@ -225,6 +225,11 @@ libraries' own).
 Text entry (P0096): the engine's text boxes (`026536a0`, one at a time) open a window with a text field
 (`os_win_text.cpp`); on Linux, where only tests run, `D1_TEXT_TEST` is the text typed.
 
+Trophies (P0097, `native_trophies.h`): the engine's own part (`002f1110`, `002f2230`) decides when; its four jobs keep
+them in `data/trophies/<account>.txt` and show a new one over the frame (`gfx/display_notice.h`). The other trophy
+imports are still bound: NP Toolkit's trophy service (`00fb0000`..`00fc4000`) calls them, which the game wasn't seen to
+use; they go with NP. Rarity, progress and a list to look at are not there.
+
 The rest are HLE or stubs. Native form, per service: the engine's caller decompiled and
 given its PC meaning (NP and http: the
 project's own backend; dialogs and trophies: none, or PC equivalents).
@@ -242,7 +247,7 @@ project's own backend; dialogs and trophies: none, or PC equivalents).
    storage roots (P0080) on the PC file device (done); then the add-on content, PlayGo, and the
    middleware's FIOS and kernel calls with their libraries.
 5. Services, one at a time: input (done: keyboard and mouse P0019-P0022, the controller P0081)
-   and audio (P0085); video out (P0088); the system software (P0095) and text entry (P0096); then trophies, voice chat, NP.
+   and audio (P0085); video out (P0088); the system software (P0095) text entry (P0096) and trophies (P0097); then voice chat, NP.
 
 Each step is measured by the `imports:` line (relocations to libc.prx, HLE, stubs) and the number of
 retail modules loaded, the platform's equivalent of the renderer's translation ratchet.

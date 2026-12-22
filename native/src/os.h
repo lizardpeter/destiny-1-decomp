@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #define D1_SYSV __attribute__((sysv_abi))
 
@@ -64,6 +65,12 @@ struct TextBox {
     bool password;
 };
 bool text_box(const TextBox& box, std::u16string& text, const std::atomic<bool>& close);
+// A line of text in the system's font, white on nothing: a byte of coverage a pixel. Empty on Linux.
+struct TextPicture {
+    int w = 0, h = 0;
+    std::vector<uint8_t> coverage;
+};
+TextPicture text_picture(const std::string& text, int pixels, bool bold);
 // The language the user has the system in, as a tag ("fr-FR", on Linux "fr_FR.UTF-8"); empty: unknown.
 std::string user_language();
 

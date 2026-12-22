@@ -2406,3 +2406,13 @@ scripts drive it.
 - **Content check.** A stop of kind 1 ("Problem reading game content") also sets a persistent flag (`00084300(4)`); the
   next start then verifies every package in `bootflow:package_registration` (`0079e740`; flag 5 set, 4 cleared when it
   passes) behind a progress bar. 45 GB took 18 minutes on the test machine, where it looked like a hang.
+
+## 2026-12-22: trophies
+
+- **The pack** (`sce_sys/trophy/trophy00.trp`, magic dca24d00, version 3, entries of 0x40 bytes from 0x60): 61 icons in
+  the clear (TROP000..060.PNG, 240 x 240), the texts (ESFM) encrypted. The public list (exophase.com, platpursuit.com)
+  is in the icons' order: 10 is "777", 36 to 38 the classes' emblems, 53 the wolf. 0-41 the game, 42-51 The Taken King,
+  52-60 Rise of Iron.
+- **The engine**: achievement n is trophy n + 1 (`002f14d0`; the platinum, 0, is nobody's). Asked for 3, 5, 10, 26 and
+  27 through its own entry (`002f1630`) in a run, it unlocked 4, 6, 11, 27 and 28; after a restart it knew them and
+  refused 10. When the game itself asks was not looked into: `00544210` does, for the investment system's achievements.

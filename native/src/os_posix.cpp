@@ -159,6 +159,8 @@ bool text_box(const TextBox& box, std::u16string& text, const std::atomic<bool>&
     return true;
 }
 
+TextPicture text_picture(const std::string&, int, bool) { return {}; }
+
 std::string user_language() {
     for (const char* name : {"LC_ALL", "LC_MESSAGES", "LANG"})
         if (const char* v = getenv(name); v && *v) return v;

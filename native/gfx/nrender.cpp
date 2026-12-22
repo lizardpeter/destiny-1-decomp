@@ -5227,7 +5227,7 @@ void Renderer::present(uint64_t addr) {
     const float gamma = g_display_gamma;
     const bool plain = gamma == 1.0f;
     if (!plain) barrier(), rc().dstate.valid = false;  // (sampled; its own pipeline and dynamic state)
-    const bool shown = sc.output.record(ctx.device, pcache, rc().cmd,
+    const bool shown = sc.output.record(ctx, pcache, rc().cmd,
                      {from->image, plain ? VK_NULL_HANDLE : view(from, VK_IMAGE_VIEW_TYPE_2D, {}, 0, false).view, from->w, from->h},
                      {sc.images[index], sc.format.format, sc.extent}, gamma, slot, uint32_t(sc.acquired.size()));
     if (static bool told = false; !shown && !std::exchange(told, true)) log("native renderer: BLOCKER: the brightness setting can't be drawn");

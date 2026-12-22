@@ -24,3 +24,6 @@ int prompt_label(uint32_t glyph, char16_t* out, int max) {
 void run_window_loop() {}
 
 } // namespace d1::render
+namespace d1::frontend {
+void drawable_size(uint32_t& w, uint32_t& h) { w = 1920, h = 1080; }  // (no window: what the frames are)
+}
