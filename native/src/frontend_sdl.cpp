@@ -165,8 +165,9 @@ void update_drawable_size() {
 // pad's buttons in the order 0 L2, 1 R2, 2-5 d-pad up/down/left/right, 6 Options, 7 touch pad, 8 L3,
 // 9 R3, 10 Cross, 11 Circle, 12 Square, 13 Triangle, 14 L1, 15 R1, 16 touch pad): held, or a short
 // press where the game gives one button two meanings (reload is Square pressed briefly, interact Square
-// held), a move axis, or a direct weapon selection (weapon_1..3, see select_weapon in hooks.cpp).
-enum class Kind { hold, tap, move, weapon };
+// held), a move axis, or a weapon asked for directly, by index or as a step (weapon_1..3, next_weapon, prev_weapon:
+// the enhanced control_program_run, P0082).
+enum class Kind { hold, tap, move, weapon, weapon_step };
 enum Axis { kForward, kLeftward };
 constexpr uint32_t slot(int k) { return 1u << k; }
 constexpr uint32_t kSlotL2 = slot(0), kSlotR2 = slot(1), kSlotUp = slot(2), kSlotDown = slot(3), kSlotLeft = slot(4),
@@ -199,8 +200,8 @@ constexpr Action kActions[] = {
     {"weapon_2", "2", Kind::weapon, 1, 0},
     {"weapon_3", "3", Kind::weapon, 2, 0},
     {"swap_weapon", "`", Kind::tap, kSlotTriangle, 0},
-    {"next_weapon", "WheelUp", Kind::tap, kSlotTriangle, 0},
-    {"prev_weapon", "WheelDown", Kind::tap, kSlotTriangle, 0},
+    {"next_weapon", "WheelUp", Kind::weapon_step, 0, +1},
+    {"prev_weapon", "WheelDown", Kind::weapon_step, 0, -1},
     {"ghost", "Tab", Kind::hold, kSlotTouchPad, 0},
     {"director", "M", Kind::tap, kSlotTouchPad, 0},
     {"character", "I", Kind::tap, kSlotOptions, 0},
@@ -237,7 +238,7 @@ struct Input {
     int code;
 };
 std::vector<Input> g_binds[kActionCount];
-std::atomic<int> g_weapon_request{-1};
+WeaponRequest g_weapon;  // this input frame's (written and read by the game stage)
 
 bool parse_input(std::string name, Input& out) {
     name.erase(0, name.find_first_not_of(" \t"));
@@ -465,23 +466,32 @@ void bound_input(BoundInput& out) {
         }
         return false;
     };
+    const auto pressed_times = [&](const Input& i) {
+        switch (i.type) {
+        case Input::key: return down(i) ? int(in.key_presses[i.code]) : 0;
+        case Input::mouse: return down(i) ? int(in.mouse_presses[i.code]) : 0;
+        case Input::wheel_up: return in.wheel_up;
+        case Input::wheel_down: return in.wheel_down;
+        }
+        return 0;
+    };
+    g_weapon = {};  // (a request nothing took, in a menu, is dropped)
     const uint32_t now = SDL_GetTicks();
-    static bool was[kActionCount] = {};
     static uint32_t tap_until[kActionCount] = {};
     static bool toggled[kActionCount] = {};
     static const bool aim_toggle = d1::settings().aim_toggle;
     for (int a = 0; a < kActionCount; ++a) {
         bool on = false;
-        for (const Input& i : g_binds[a]) on |= down(i);
-        const bool pressed = on && !was[a];
-        was[a] = on;
+        int presses = 0;
+        for (const Input& i : g_binds[a]) on |= down(i), presses += pressed_times(i);
+        const bool pressed = presses > 0;
         out.any |= on;
         const Action& act = kActions[a];
         switch (act.kind) {
         case Kind::hold:
             if (aim_toggle && std::strcmp(act.name, "aim") == 0) {
                 // toggle aim: a press starts aiming, the next press stops (as does losing the mouse capture)
-                if (pressed) toggled[a] = !toggled[a];
+                if (presses & 1) toggled[a] = !toggled[a];
                 if (!in.captured) toggled[a] = false;
                 if (toggled[a]) out.slots |= act.slots, out.any = true;
             } else if (on) {
@@ -489,14 +499,19 @@ void bound_input(BoundInput& out) {
             }
             break;
         case Kind::tap:  // the game reads a short press of this button (reload is Square pressed briefly)
+            // It lasts as long as the key is down, up to kTapMs, and a frame at least: a quick tap acts as soon as the
+            // key is up.
             if (pressed) tap_until[a] = now + kTapMs;
-            if (int32_t(tap_until[a] - now) > 0) out.slots |= act.slots, out.any = true;
+            if (pressed || (on && int32_t(tap_until[a] - now) > 0)) out.slots |= act.slots, out.any = true;
             break;
         case Kind::move:
             if (on) (act.slots == kForward ? out.forward : out.left) += float(act.sign);
             break;
         case Kind::weapon:
-            if (pressed) g_weapon_request = int(act.slots);
+            if (pressed) g_weapon.index = int(act.slots);
+            break;
+        case Kind::weapon_step:
+            g_weapon.step += act.sign * presses;
             break;
         }
     }
@@ -506,9 +521,7 @@ bool window_active() {
     return g_window != nullptr;
 }
 
-int take_weapon_request() {
-    return g_weapon_request.exchange(-1, std::memory_order_relaxed);
-}
+WeaponRequest weapon_keys() { return g_weapon; }
 
 bool keyboard_prompts() {
     const std::string& mode = d1::settings().prompts;
@@ -560,6 +573,13 @@ bool menu_pointer(float cursor_x, float cursor_y, float& x, float& y) {
 bool take_mouse_motion(int32_t& dx, int32_t& dy) {
     int64_t x = 0, y = 0;
     if (!g_window || g_pointer_mode.load() || !d1::input::take_mouse_motion(x, y)) return false;
+    dx = int32_t(x), dy = int32_t(y);
+    return true;
+}
+
+bool pending_mouse_motion(int32_t& dx, int32_t& dy) {
+    int64_t x = 0, y = 0;
+    if (!g_window || g_pointer_mode.load() || !d1::input::pending_mouse_motion(x, y)) return false;
     dx = int32_t(x), dy = int32_t(y);
     return true;
 }
@@ -630,6 +650,7 @@ void run_window_loop() {
                 }
                 if (e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
                     g_focused = true;
+                    d1::reload_mouse_settings();
                     d1::input::set_focus(true, g_captured);
                 }
                 break;

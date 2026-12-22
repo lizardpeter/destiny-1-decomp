@@ -8,8 +8,9 @@ bool read_controller(controller::State&) { return false; }
 void controller_feedback(float, float, float, float, float) {}
 void bound_input(BoundInput& out) { out = {}; }
 bool take_mouse_motion(int32_t&, int32_t&) { return false; }
+bool pending_mouse_motion(int32_t&, int32_t&) { return false; }
 bool menu_pointer(float, float, float&, float&) { return false; }
-int take_weapon_request() { return -1; }
+WeaponRequest weapon_keys() { return {}; }
 // headless testing: D1_PROMPTS=keyboard labels every glyph "[#<code>]"
 bool keyboard_prompts() { return d1::settings().prompts == "keyboard"; }
 int prompt_label(uint32_t glyph, char16_t* out, int max) {

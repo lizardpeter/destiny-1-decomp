@@ -7,6 +7,17 @@
 
 namespace d1 {
 
+// Mouse look. Sensitivity is on the Destiny 2 / Modern Warfare (2019) scale: 1.0 = 0.0066 degrees per mouse count
+// (1.5 at 3200 DPI = 28.9 cm per 360).
+struct MouseSettings {
+    double sensitivity = 1.5;
+    double vertical = 1.0;    // vertical sensitivity as a multiple of horizontal
+    double ads = 1.0;         // multiplies the sensitivity while aiming down sights
+    double zoom_scale = 1.0;  // how much aiming down sights slows the mouse: 1 the game's own, 0 not at all
+    bool invert = false;
+    double dpi = 0.0;         // the mouse's DPI, 0 unknown: for cm per 360
+    double cm_per_360 = 0.0;  // with dpi: sets the sensitivity (0: sensitivity is used)
+};
 struct Settings {
     float fov = 72.0f;
     // game files: the installed 01.33 game (eboot.bin, sce_module/, packages/), only ever
@@ -44,13 +55,7 @@ struct Settings {
     std::string discord_app_id = "1559335126528426075";  // the "Destiny" Discord application
     // copy the game's own log messages into d1-native.log
     bool game_log = true;
-    // mouse look: Destiny 2 / Modern Warfare (2019) sensitivity scale (1.0 = 0.0066 degrees
-    // per mouse count; 1.5 at 3200 DPI = 28.9 cm per 360), inverted vertical look, and how
-    // much aiming down sights / zooming slows the mouse (1.0 = the game's own zoom scaling,
-    // 0 = none)
-    double mouse_sensitivity = 1.5;
-    bool mouse_invert = false;
-    double mouse_zoom_scale = 1.0;
+    MouseSettings mouse;  // as loaded; mouse_settings() has the current ones
     // aim down sights: false = hold the aim key, true = press to aim, press again to stop
     bool aim_toggle = false;
     // skip the new-character intro cinematic
@@ -64,6 +69,10 @@ struct Settings {
 };
 
 void load_settings(const std::string& path);
+// The mouse's settings now: the file's mouse lines are read again when the window gets the focus back and the file
+// has changed (reload_mouse_settings), so they can be tuned without a restart.
+MouseSettings mouse_settings();
+void reload_mouse_settings();
 const Settings& settings();
 std::string settings_path();
 

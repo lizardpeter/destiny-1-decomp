@@ -34,8 +34,13 @@ bool take_mouse_motion(int32_t& dx, int32_t& dy);
 // the counts are stale (no frame took them for a second, e.g. a loading screen). D1_MOUSE_TEST=dx,dy (headless)
 // gives those counts every frame while in the world.
 bool mouse_look(float& yaw, float& pitch);
+// The look the motion gathered since then would give, without taking it (the next mouse_look has it too): the camera's
+// late look (P0083). False when there is none.
+bool pending_mouse_look(float& yaw, float& pitch);
+bool pending_mouse_motion(int32_t& dx, int32_t& dy);
 // The exponent on the zoom slowdown for mouse look (mouse_zoom_scale; 1 = the game's own slowdown).
 float mouse_zoom_exponent();
+float mouse_ads_sensitivity();  // multiplies mouse look while zoomed (ads_sensitivity)
 // The menu cursor as a mouse pointer (P0022), called by the enhanced menu cursor update each frame a menu
 // cursor is on screen. While it keeps being called the mouse is released from look capture (the OS pointer
 // hidden over the window, the game drawing its own cursor) and the mouse buttons select (left) and go back
@@ -46,8 +51,14 @@ bool menu_pointer(float cursor_x, float cursor_y, float& x, float& y);
 // Frame pacing for the enhanced main loop (hooks.cpp): microseconds from one frame's start to the next's, 0
 // for as fast as the renderer and display allow (the fps setting: 0 = unlimited, else 1 / fps).
 int64_t frame_period_us();
-// A weapon key (weapon_1..3 binding) pressed since the last call: weapon index 0..2, or -1.
-int take_weapon_request();
+// The weapon keys of this input frame: a weapon asked for by index (weapon_1..3: 0-2, the last one pressed), and
+// steps to the next (+) or previous (-) weapon (next_weapon, prev_weapon; one per press or wheel notch).
+struct WeaponRequest {
+    int index = -1;
+    int step = 0;
+};
+WeaponRequest weapon_keys();          // from the window's bindings, for the input frame bound_input last read
+WeaponRequest take_weapon_request();  // those, or a test's (hooks.cpp); once per control program run
 // Button prompts: true while the keyboard and mouse are the last input used (and prompts are
 // not switched off), so the UI shows key names; prompt_label writes the name of the key bound
 // to the action behind a DualShock 4 glyph character (U+E000..), e.g. u"E", returning its

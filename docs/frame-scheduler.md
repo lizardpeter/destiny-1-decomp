@@ -18,7 +18,7 @@ the next frame one tick period after the last.
 - `00591710` turns the frame's real elapsed time into ticks of the time control's period, carrying the
   remainder: zero ticks in a frame is allowed. At most `00b9f400()` ticks per frame (one in the runs so far),
   so below the tick rate the game slows down rather than skipping time, as on the console.
-- The game stage (`0074bb00`) runs input and player control (look, `0091ee90` -> `0091b500`) once per frame,
+- The game stage (`0074bb00`) runs input and player control (look, `0091ee90` -> `00744990` -> `0091b500`) once per frame,
   with the frame's time when no tick is due, then the due ticks.
 - The camera is a stage of its own (`0074d110` -> `004cca40` -> the director `008ed0f0` -> the camera's
   update, `c_first_person_camera` `008e6980`), once per frame. It builds the view from player control's facing

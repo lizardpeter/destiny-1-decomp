@@ -10,15 +10,18 @@ D1_GAME_ABI void player_control_update_player_enhanced(float dt, float f2, int32
                                                        float* action);
 }
 namespace {
-float g_exponent = 1.0f;
+float g_exponent = 1.0f, g_ads = 1.0f;
 }
 namespace render {
 float mouse_zoom_exponent() { return g_exponent; }
+float mouse_ads_sensitivity() { return g_ads; }
+bool pending_mouse_look(float&, float&) { return false; }
 }  // namespace render
 }  // namespace d1
 
 extern "C" {
 void probe_exponent(float e) { d1::g_exponent = e; }
+void probe_ads(float a) { d1::g_ads = a; }
 // The original with its aim friction made neutral (scales 0: the rates are kept as they are).
 void probe_no_friction() { std::memset(g_tuning + 0x1c0, 0, 8); }
 // What the zoom recorders return for this case: 00bd3a50's yaw and pitch factors, 00bd3740's magnification.
