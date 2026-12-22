@@ -13,6 +13,8 @@
 
 #include "hle.h"
 #include "os.h"
+#include "../gfx/nrender.h"
+#include "frame_latency.h"
 #include "frame_telemetry.h"
 #include "native_submission.h"
 #include "host_memory.h"
@@ -206,12 +208,10 @@ void native_flip_rate_hint(uint32_t rate) {
     static uint32_t last = ~0u;
     if (rate != last) { log("display: flip rate %u (%s)", rate, rate == 0 ? "60 Hz" : rate == 1 ? "30 Hz" : "20 Hz"); last = rate; }
 }
-// The engine builds the output colour settings (gamma) and applies them at start; the presenter shows the
-// frame as rendered (no gamma ramp), so both answer success.
-static int32_t vo_set_gamma() { return SCE_OK; }
-HLE("sceVideoOutColorSettingsSetGamma_", vo_set_gamma)
-static int32_t vo_adjust_color() { return SCE_OK; }
-HLE("sceVideoOutAdjustColor_", vo_adjust_color)
+void native_display_gamma(float gamma) {
+    log("display: gamma %.3f (the brightness setting)", gamma);
+    ng::set_display_gamma(gamma);
+}
 
 // The console's video-out and Gnm entry points the engine no longer reaches: its device setup, flip wait,
 // frame end and shutdown are overridden (P0040-P0042) and go to the presenter. Reaching one is a BLOCKER.
@@ -266,6 +266,7 @@ static struct DisplayEvents {
     std::condition_variable cv;
     uint64_t eop_seq = 0, flip_seq = 0, seq = 0;  // (0: not pending; else the order it was raised in)
     uint64_t flip_tsc = 0;
+    uint64_t finished = 0;  // submissions the GPU finished
 } g_display;
 static void display_event(bool flip, uint64_t tsc) {
     {
@@ -273,6 +274,7 @@ static void display_event(bool flip, uint64_t tsc) {
         uint64_t& s = flip ? g_display.flip_seq : g_display.eop_seq;
         if (!s) s = ++g_display.seq;
         if (flip) g_display.flip_tsc = tsc;
+        else ++g_display.finished;
     }
     g_display.cv.notify_all();
 }
@@ -282,6 +284,14 @@ void native_wait_display_event() {
     uint64_t& first = !g_display.flip_seq || (g_display.eop_seq && g_display.eop_seq < g_display.flip_seq) ? g_display.eop_seq
                                                                                                              : g_display.flip_seq;
     first = 0;
+}
+uint64_t native_gpu_finished() {
+    std::lock_guard lk(g_display.m);
+    return g_display.finished;
+}
+void native_wait_gpu_finished(uint64_t seen, uint32_t most_us) {
+    std::unique_lock lk(g_display.m);
+    g_display.cv.wait_for(lk, std::chrono::microseconds(most_us), [seen] { return g_display.finished != seen; });
 }
 void native_wait_next_flip(uint64_t tsc) {
     std::unique_lock lk(g_display.m);
@@ -379,6 +389,7 @@ void run(Job& j) {
         height = g_vo.height;
     }
     if (addr) native_gfx_flip(addr, width, height);
+    frame_latency::submitted();
     do_flip(j.buf, j.arg);
 }
 void worker() {

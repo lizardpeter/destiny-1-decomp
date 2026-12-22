@@ -51,6 +51,28 @@ the next frame one tick period after the last.
   rendering runs at about 2.6 frames a second, below the tick, so frames without a tick (the case this
   enables) have not run yet; they need a real GPU.
 
+## When a frame starts (P0087)
+
+The engine works on up to four frames at once: game, render, submission, GPU. It submits a frame only when the GPU
+has finished the one before (`device_submit_queued` waits for its label, because what that frame read is written
+again). Started as early as possible, frames therefore wait in line whenever the GPU is the slowest, each with the
+input it began with.
+
+- Measured (`frame_latency.cpp`): when the frame started, when it was ready for the GPU, when the GPU finished it.
+- The next frame starts one GPU frame after the last, later by a fifth of what the last frame's wait exceeds a
+  reserve (0.5 ms + a tenth of the GPU's frame), sooner when it waited less (`frame_pace.h`). With `fps` set, the
+  later of the two starts holds. When the CPU is the slowest, nothing is held back.
+- The GPU's time per frame is measured from when it could begin, so holding frames back never makes it longer. (A
+  first version took it from one frame's end to the next and slowed down without end; a second lost frames of
+  over a second and did the same.) And once every started frame is done, the next starts whatever was measured.
+- The log says it every 15 seconds: `frame delay: ... ms on average from a frame's start (its input) to the GPU
+  finishing it`.
+- Checked on lavapipe (software rendering, the GPU's work on the CPU, 0.7 s a frame), the character screen, twice
+  each way: 2.6 to 2.7 s without, 1.8 to 1.9 s with, at about the same frame time. The Earth patrol in the world, one run
+  each way: 13.2 s without, 8.9 s with, 3.7 and 3.5 s a frame. In the model of the test
+  (8 ms GPU, 6 ms CPU): 39 to 15 ms at the same frame rate. Not measured on a GPU.
+- Not covered: with `vsync = on` a frame also waits for the display, which this doesn't see.
+
 ## Systems that assume 30 ticks a second
 
 Code that scales by the tick length adapts by itself. What needs fixing is code that bakes 30 Hz

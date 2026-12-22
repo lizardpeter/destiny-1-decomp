@@ -12,6 +12,7 @@
 // blocks. Flips blit the video-out target into the window's swapchain.
 #include <zstd.h>
 #include "nrender.h"
+#include "display_output.h"
 #include "backend/render_targets.h"
 #include "backend/engine_shaders.h"
 #include "backend/gpu_memory.h"
@@ -95,6 +96,7 @@ uint64_t hash_bytes(const void* p, size_t n, uint64_t h = 0xcbf29ce484222325ull)
     }
     return h;
 }
+std::atomic<float> g_display_gamma{1.0f};  // (set_display_gamma)
 inline uint64_t now_ns() {
     return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
                         std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -340,6 +342,7 @@ struct Swapchain {
     bool failed = false;     // no surface / no swapchain support: stop trying
     bool stale = false;      // out of date or resized: rebuild before the next acquire
     uint32_t want_w = 0, want_h = 0;
+    DisplayOutput output;        // the frame's copy into the window
     std::unique_ptr<Image> raw;  // UNORM copy of an sRGB video-out image (blit without decoding)
     uint64_t presented = 0;
 };
@@ -5665,6 +5668,7 @@ bool Renderer::make_swapchain(uint32_t w, uint32_t h) {
 
 void Renderer::destroy_swapchain(bool keep_surface) {
     if (sc.chain || !sc.acquired.empty()) wait_idle(), vkDeviceWaitIdle(ctx.device);
+    sc.output.forget_targets(ctx.device);
     for (auto x : sc.ready) vkDestroySemaphore(ctx.device, x, nullptr);
     for (auto x : sc.acquired) vkDestroySemaphore(ctx.device, x, nullptr);
     sc.ready.clear(), sc.acquired.clear(), sc.acquire_serial.clear(), sc.images.clear();
@@ -5743,46 +5747,13 @@ void Renderer::present(uint64_t addr) {
             from = sc.raw.get();
         }
     }
-    VkImage dst = sc.images[index];
-    auto transition = [&](VkImageLayout a, VkImageLayout b, VkPipelineStageFlags2 src_stage, VkPipelineStageFlags2 dst_stage) {
-        VkImageMemoryBarrier2 ib{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-        ib.srcStageMask = src_stage;
-        ib.srcAccessMask = a == VK_IMAGE_LAYOUT_UNDEFINED ? 0 : VK_ACCESS_2_TRANSFER_WRITE_BIT;
-        ib.dstStageMask = dst_stage;
-        ib.dstAccessMask = b == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR ? 0 : VK_ACCESS_2_TRANSFER_WRITE_BIT;
-        ib.oldLayout = a, ib.newLayout = b;
-        ib.srcQueueFamilyIndex = ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        ib.image = dst;
-        ib.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-        di.imageMemoryBarrierCount = 1;
-        di.pImageMemoryBarriers = &ib;
-        vkCmdPipelineBarrier2(rc().cmd, &di);
-    };
-    transition(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-               VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT);
-    VkClearColorValue black{};
-    VkImageSubresourceRange rr{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    // fit: largest rectangle with the source's aspect ratio
-    const double sa = double(from->w) / from->h, da = double(sc.extent.width) / sc.extent.height;
-    uint32_t bw = sc.extent.width, bh = sc.extent.height;
-    if (sa > da) bh = uint32_t(bw / sa + 0.5);
-    else bw = uint32_t(bh * sa + 0.5);
-    const int32_t bx = int32_t(sc.extent.width - bw) / 2, by = int32_t(sc.extent.height - bh) / 2;
-    if (bw != sc.extent.width || bh != sc.extent.height) {
-        vkCmdClearColorImage(rc().cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &rr);
-        transition(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                   VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT);
-    }
-    VkImageBlit b{};
-    b.srcSubresource = b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    b.srcOffsets[1] = {int32_t(from->w), int32_t(from->h), 1};
-    b.dstOffsets[0] = {bx, by, 0};
-    b.dstOffsets[1] = {bx + int32_t(bw), by + int32_t(bh), 1};
-    vkCmdBlitImage(rc().cmd, from->image, VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b,
-                   (bw == from->w && bh == from->h) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
-    transition(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
-               VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT);
+    const float gamma = g_display_gamma;
+    const bool plain = gamma == 1.0f;
+    if (!plain) barrier(), rc().dstate.valid = false;  // (sampled; its own pipeline and dynamic state)
+    const bool shown = sc.output.record(ctx.device, pcache, rc().cmd,
+                     {from->image, plain ? VK_NULL_HANDLE : view(from, VK_IMAGE_VIEW_TYPE_2D, {}, 0, false).view, from->w, from->h},
+                     {sc.images[index], sc.format.format, sc.extent}, gamma, slot, uint32_t(sc.acquired.size()));
+    if (static bool told = false; !shown && !std::exchange(told, true)) log("native renderer: BLOCKER: the brightness setting can't be drawn");
     VkSemaphoreSubmitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
     wait.semaphore = sc.acquired[slot];
     wait.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
@@ -6304,6 +6275,18 @@ void flip(uint64_t addr, uint32_t w, uint32_t h, uint64_t frame, bool dump) {
     if (dump && addr) g->dump(addr, w, h, frame);
     else g->frame_first_submit = g->submit_seq.load();
     g->end_frame();
+}
+void set_display_gamma(float gamma) { g_display_gamma = gamma; }
+uint64_t last_frame_serial() {
+    if (!g) return 0;
+    std::lock_guard lk(g->m);
+    return g->timeline ? g->serial_next - 1 : 0;
+}
+bool wait_frame_serial(uint64_t serial) {
+    if (!g || !g->timeline || !serial) return false;
+    VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
+    wi.semaphoreCount = 1, wi.pSemaphores = &g->timeline, wi.pValues = &serial;
+    return vkWaitSemaphores(g->ctx.device, &wi, UINT64_MAX) == VK_SUCCESS;
 }
 void request_passlog(uint32_t frames) {
     if (!g) return;

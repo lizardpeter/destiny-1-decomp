@@ -1,6 +1,7 @@
 // The probe for verify_main_loop_enhanced.py: the enhanced main_loop (P0021) with the faithful test's recorders
 // and the frame period set by the test.
 #include "main_loop_probe.cpp"
+#include "frame_latency.h"
 #include "pc_frontend.h"
 
 namespace {
@@ -9,10 +10,17 @@ int64_t g_period = -1;  // -1: the time control's own period
 int64_t d1::render::frame_period_us() {
     return g_period >= 0 ? g_period : reinterpret_cast<const d1::engine::TimeControl*>(g_tc)->period_us;
 }
+// The pacing's own part (frame_pace.h has its test): no wait, or the test's distance between starts.
+int64_t g_pace = 0;
+namespace d1::frame_latency {
+void started(int64_t) {}
+int64_t next_start(int64_t last) { return last + g_pace; }
+}
 namespace d1::engine {
 D1_GAME_ABI void main_loop_enhanced();
 }
 extern "C" {
 void probe_period(int64_t p) { g_period = p; }
+void probe_pace(int64_t p) { g_pace = p; }
 void recon_enhanced() { d1::engine::main_loop_enhanced(); }
 }

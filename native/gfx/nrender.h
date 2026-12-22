@@ -251,6 +251,12 @@ void flip(uint64_t addr, uint32_t width, uint32_t height, uint64_t frame, bool d
 // The engine put display buffer `index` (w x h) in record 1: a fill of record 1 with that buffer's image.
 void display_record(uint32_t index, uint32_t w, uint32_t h);
 void print_stats();
+// The exponent the presented frame's colours are raised to (1: as they are); from any thread.
+void set_display_gamma(float gamma);
+// The last submission so far (after flip: the frame's), and the wait until the GPU has finished it, which takes no
+// lock (frame_latency.cpp).
+uint64_t last_frame_serial();
+bool wait_frame_serial(uint64_t serial);
 void request_passlog(uint32_t frames);
 uint64_t presented_frames();
 struct Counters {

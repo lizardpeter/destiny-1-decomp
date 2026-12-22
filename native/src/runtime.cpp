@@ -485,6 +485,9 @@ static constexpr RetiredImport kRetired[] = {
     {"libScePad", "scePadGetControllerInformation", "P0081", {0xada40, 0xae0c0}},
     {"libScePad", "scePadSetVibration", "P0081", {0xae260}},
     {"libScePad", "scePadSetLightBar", "P0081", {0xae390}},
+    // the brightness setting (P0088): display_gamma_apply
+    {"libSceVideoOut", "sceVideoOutColorSettingsSetGamma_", "P0088", {0x7e0d70}},
+    {"libSceVideoOut", "sceVideoOutAdjustColor_", "P0088", {0x7e0d70}},
     // Wwise's sinks and audio frame (P0085): sink_open, sink_close, audio_frame
     {"libSceAudioOut", "sceAudioOutInit", "P0085", {0xf03960}},
     {"libSceAudioOut", "sceAudioOutOpen", "P0085", {0xf03960}},

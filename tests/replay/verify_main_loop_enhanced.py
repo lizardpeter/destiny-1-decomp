@@ -19,6 +19,10 @@ FUNCTIONS = []  # P0021: tested here, recorded in records/patches.tsv
 CASES = 1500
 
 
+# the arguments each of the probe's recorders logs after its tag (none: 0)
+ARGUMENTS = {8: 4, 10: 1, 11: 1, 12: 1, 15: 1, 17: 1, 19: 1, 20: 1, 22: 12, 23: 2, 24: 1, 38: 2}
+
+
 def run(lib, mem, side, seed, iterations, shared, state, out):
     lib.probe_case(seed, iterations)
     for va, v in zip(faithful.SHARED, shared):
@@ -49,6 +53,7 @@ def main(eboot):
         lib.probe_case.argtypes = [C.c_uint64, C.c_uint32]
         lib.probe_log.restype = C.c_uint32
         lib.probe_period.argtypes = [C.c_int64]
+        lib.probe_pace.argtypes = [C.c_int64]
         with replay.map_image(eboot) as mem:
             orig = C.CFUNCTYPE(None)(mem.addr + 0x594460)
             for i, va in enumerate(faithful.HOOKS):
@@ -64,7 +69,7 @@ def main(eboot):
             tc = lib.probe_tc()
             out = (C.c_uint64 * (1 << 16))()
             rng = random.Random(10)
-            checked = 0
+            checked = paced = 0
             for case in range(CASES):
                 seed = rng.getrandbits(64)
                 iterations = rng.randrange(1, 40)
@@ -74,12 +79,15 @@ def main(eboot):
                              aad=rng.choice((0, 1)), dd0=rng.getrandbits(32), d12ad=rng.getrandbits(8),
                              c0=rng.getrandbits(64), c8=rng.getrandbits(64), graphs=[rng.getrandbits(32) for _ in range(3)])
                 lib.probe_period(-1)
+                lib.probe_pace(-(1 << 40))
                 a = run(lib, mem, orig, seed, iterations, shared, state, out)
                 b = run(lib, mem, lib.recon_enhanced, seed, iterations, shared, state, out)
                 assert a == b, (case, "with the tick period the loop must be the original")
                 # a period of its own: frame starts (recorder 12 logs the start time) keep their distance
                 period = rng.choice((0, 5000, 100000))
+                pace = rng.choice((0, 3000, 40000))  # P0087: the GPU's; the later of the two holds
                 lib.probe_period(period)
+                lib.probe_pace(pace)
                 lib.probe_case(seed, iterations)
                 mode, = struct.unpack_from("<i", (C.c_char * 4).from_address(tc), 0)
                 start0, = struct.unpack_from("<q", (C.c_char * 0x18).from_address(sched), 0x10)
@@ -87,25 +95,25 @@ def main(eboot):
                 if mode != 1:
                     continue
                 # walk the log: tag 12 = 00593970(now); clock reads (tag 8) carry the scheduler's frame start
-                i, last = 0, start0
+                i, last, tags = 0, start0, []
                 while i < len(log):
                     tag = log[i]
+                    tags.append(tag)
                     if tag == 8:
-                        i += 5
-                        continue
+                        frame_start = C.c_int64(log[i + 4]).value  # as the loop sees it
                     if tag == 12:
                         now = C.c_int64(log[i + 1]).value
                         # at-once frames (007e9a10 off, or the frame-info datum) may start earlier
+                        assert now - frame_start >= pace - 13, (case, "frame started before the GPU's pace", now - frame_start, pace)
+                        paced += pace > period
                         if now - last < period - 13:
-                            prev = log[max(0, i - 12):i]
+                            prev = tags[-6:]
                             assert 9 in prev, (case, "frame started early", now - last, period)
                         last = now
                         checked += 1
-                        i += 2
-                        continue
-                    i += 1
+                    i += 1 + ARGUMENTS.get(tag, 0)
             print(f"enhanced main_loop: {CASES} cases identical to the original at the tick period; {checked} frame "
-                  f"starts at periods 0 / 5 ms / 100 ms kept their pacing", flush=True)
+                  f"starts at periods 0 / 5 ms / 100 ms kept their pacing, {paced} of them the GPU's", flush=True)
 
 
 if __name__ == "__main__":

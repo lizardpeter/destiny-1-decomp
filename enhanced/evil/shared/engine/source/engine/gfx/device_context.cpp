@@ -18,6 +18,7 @@
 #include "device_lists.h"
 #include "native_fixed_state.h"
 #include "engine/gfx/builtin_shaders.h"
+#include "frame_latency.h"
 #include "native_submission.h"
 
 namespace d1::engine::gfx {
@@ -849,8 +850,15 @@ D1_GAME_ABI bool device_submit_queued_enhanced(GfxDevice* device) {
         if (r->ready == 0) break;
         g->ring[tail & 0x3F] = nullptr;
         ++device->globals->ring_tail;
-        while (g = device->globals, int32_t(*image_global<uint32_t*>(0x026e4860) - g->prev_label) < 0)
-            if (!game_function<D1_GAME_ABI bool()>(0x000fb860)()) game_function<D1_GAME_ABI int(uint32_t)>(0x012ab3b0)(300);
+        // P0087: the frame is ready. The GPU has to finish the one before first (what it read is written again
+        // next); the faithful loop runs other jobs or sleeps 300 us between two looks, this one is woken.
+        frame_latency::ready();
+        for (;;) {
+            const uint64_t seen = native_gpu_finished();
+            g = device->globals;
+            if (int32_t(*image_global<volatile uint32_t*>(0x026e4860) - g->prev_label) >= 0) break;
+            if (!game_function<D1_GAME_ABI bool()>(0x000fb860)()) native_wait_gpu_finished(seen, 1000);
+        }
         // P0023: the record's native list goes to the GPU queue (the presenter never refuses a flip, so
         // the faithful resubmission of a refused one has nothing to do).
         if (!r->final_close) {
@@ -885,6 +893,7 @@ D1_GAME_ABI bool device_submit_queued_enhanced(GfxDevice* device) {
                 i = (i + 1) % 8;
             } while (i != start);
             native_flip_rate_hint(g->flip_rate);  // P0023
+            frame_latency::handed_over();         // P0087
             native_queue_submit(native_device_capture_record(uint64_t(r)), true, device->globals->display_buffer, arg + 1);
         }
         g = device->globals;

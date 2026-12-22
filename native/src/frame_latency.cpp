@@ -1,0 +1,139 @@
+#include "frame_latency.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "../gfx/nrender.h"
+#include "frame_pace.h"
+#include "hle.h"
+#include "os.h"
+
+namespace d1::frame_latency {
+namespace {
+using Clock = std::chrono::steady_clock;
+struct Submitted {
+    Clock::time_point start, ready;  // ready: the GPU could have begun
+    uint64_t serial;                 // its last submission
+};
+struct State {
+    std::mutex m;
+    std::condition_variable cv;
+    std::deque<Clock::time_point> frames;  // started, not submitted
+    std::deque<Submitted> gpu;                 // submitted, not finished
+    bool finishing = false;                // the watching thread waits for one it took from gpu
+    size_t most_frames = 0;
+    Clock::time_point ready{};             // the frame being handed over: ready since
+    std::deque<Clock::time_point> handed;  // the same, of frames in the GPU queue
+    std::atomic<double> interval{0};  // ms between frame starts
+};
+State& state() {  // (never destroyed: its thread runs until the process ends)
+    static State& s = *new State;
+    return s;
+}
+
+void watch() {
+    os::set_thread_name("frame delay");
+    State& s = state();
+    std::vector<double> ms;
+    Pace pace;
+    const Clock::time_point zero = Clock::now();
+    const auto at = [&](Clock::time_point t) { return std::chrono::duration<double, std::milli>(t - zero).count(); };
+    double before = 0;  // when the GPU finished the last frame
+    Clock::time_point reported = Clock::now();
+    for (;;) {
+        Submitted f;
+        {
+            std::unique_lock lk(s.m);
+            s.cv.wait(lk, [&] { return !s.gpu.empty(); });
+            f = s.gpu.front();
+            s.gpu.pop_front();
+            s.finishing = true;
+        }
+        const bool done = ng::wait_frame_serial(f.serial);
+        const auto now = Clock::now();
+        {
+            std::lock_guard lk(s.m);
+            s.finishing = false;
+        }
+        if (!done) continue;
+        pace.finished(at(f.ready), before, at(now));
+        before = at(now);
+        s.interval = pace.interval();
+        ms.push_back(std::chrono::duration<double, std::milli>(now - f.start).count());
+        const double secs = std::chrono::duration<double>(now - reported).count();
+        if (secs < 15.0) continue;
+        size_t most;
+        {
+            std::lock_guard lk(s.m);
+            most = std::exchange(s.most_frames, 0);
+        }
+        std::sort(ms.begin(), ms.end());
+        double sum = 0;
+        for (double v : ms) sum += v;
+        log("frame delay: %.1f ms on average from a frame's start (its input) to the GPU finishing it, %.1f ms at worst "
+            "1 in 100; %.1f ms between frames, %.1f ms of it the GPU's, up to %zu frames at once",
+            sum / double(ms.size()), ms[(ms.size() - 1) * 99 / 100], secs * 1000.0 / double(ms.size()), pace.gpu(), most);
+        ms.clear();
+        reported = now;
+    }
+}
+}  // namespace
+
+void started(int64_t ago_us) {
+    State& s = state();
+    std::lock_guard lk(s.m);
+    // (a start without a flip, as while loading, would be counted for every later frame)
+    if (s.frames.size() >= 8) s.frames.clear();
+    s.frames.push_back(Clock::now() - std::chrono::microseconds(ago_us));
+    s.most_frames = std::max(s.most_frames, s.frames.size() + s.gpu.size());
+}
+
+int64_t next_start(int64_t last_start_us) {
+    State& s = state();
+    {
+        std::lock_guard lk(s.m);
+        if (s.frames.empty() && s.gpu.empty() && !s.finishing) return last_start_us;  // nothing left to wait for
+    }
+    return last_start_us + int64_t(s.interval.load() * 1000.0);
+}
+
+void ready() {
+    State& s = state();
+    std::lock_guard lk(s.m);
+    if (s.ready == Clock::time_point{}) s.ready = Clock::now();
+}
+
+void handed_over() {
+    State& s = state();
+    std::lock_guard lk(s.m);
+    s.handed.push_back(s.ready == Clock::time_point{} ? Clock::now() : s.ready);
+    s.ready = {};
+}
+
+void submitted() {
+    static std::once_flag once;
+    std::call_once(once, [] { std::thread(watch).detach(); });
+    const uint64_t serial = ng::last_frame_serial();
+    State& s = state();
+    {
+        std::lock_guard lk(s.m);
+        // (while booting there are flips without a frame's start: their time goes too, or every later frame would
+        // be measured from the one before it)
+        if (s.handed.empty()) return;
+        const Clock::time_point ready = s.handed.front();
+        s.handed.pop_front();
+        if (s.frames.empty()) return;
+        if (serial) s.gpu.push_back({s.frames.front(), ready, serial});
+        s.frames.pop_front();
+    }
+    s.cv.notify_one();
+}
+
+}  // namespace d1::frame_latency

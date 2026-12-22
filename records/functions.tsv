@@ -306,3 +306,5 @@ ps4-0133	00f036f0	matches	src/external_libraries/wwise/audio_output.cpp	sink_cre
 ps4-0133	00f03960	matches	src/external_libraries/wwise/audio_output.cpp	sink_open; tests/replay/verify_audio_output.py (3,000 cases, every call logged; mutation-checked)
 ps4-0133	00f03af0	matches	src/external_libraries/wwise/audio_output.cpp	sink_close; tests/replay/verify_audio_output.py (3,000 cases, every call logged; mutation-checked)
 ps4-0133	00f03550	matches	src/external_libraries/wwise/audio_output.cpp	audio_frame; tests/replay/verify_audio_output.py (3,000 cases, every call logged; mutation-checked)
+ps4-0133	007da6f0	matches	src/evil/shared/engine/source/engine/gfx/display_gamma.cpp	display_gamma; tests/replay/verify_display_gamma.py (4,000 cases, mutation-checked)
+ps4-0133	007e0d70	matches	src/evil/shared/engine/source/engine/gfx/display_gamma.cpp	display_gamma_apply; tests/replay/verify_display_gamma.py (4,000 cases, mutation-checked)

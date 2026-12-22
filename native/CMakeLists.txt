@@ -123,6 +123,7 @@ add_executable(d1-native
   src/hle_gpu.cpp
   src/hle_audio.cpp
   src/native_audio.cpp
+  src/frame_latency.cpp
   src/hle_net.cpp
   src/hle_http.cpp
   src/hle_npwebapi.cpp
@@ -240,6 +241,9 @@ if(WIN32)
 endif()
 add_test(NAME native-input COMMAND native-input-test)
 set_tests_properties(native-input PROPERTIES TIMEOUT 30)
+add_executable(frame-pace-test tests/frame_pace_test.cpp)
+target_include_directories(frame-pace-test PRIVATE src)
+add_test(NAME frame-pace COMMAND frame-pace-test)
 add_executable(pc-audio-test tests/pc_audio_test.cpp)
 target_include_directories(pc-audio-test PRIVATE src)
 add_test(NAME pc-audio COMMAND pc-audio-test)
