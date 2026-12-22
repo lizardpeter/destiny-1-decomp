@@ -45,7 +45,7 @@ libc.prx asks for; and the mapping table the renderer's translator tracks.
 ## Audio
 
 Wwise (statically linked, 00ebxxxx..00f2xxxx) mixes everything in software and decodes its own Vorbis. Its output end
-is on the PC audio device (P0085, `pc_audio.h`, `native_audio.cpp`):
+is on the PC audio device (P0085, `pc_audio.h`, `native_audio.cpp`, `audio_device.h`):
 
 | function | console | now |
 |---|---|---|
@@ -59,8 +59,14 @@ is on the PC audio device (P0085, `pc_audio.h`, `native_audio.cpp`):
   call are retired with it.
 - **Speaker order.** The mixer writes 7.1 as L R C LFE, back L R, side L R (`00f135e0`; the default speaker angles in
   `00eed100` show mask bits 0x600 are the sides). The former port had back and side swapped.
-- **Delay.** One 1024-sample frame plus what is kept ahead: the device's period and 256 samples, more only after the
-  output ran dry (`pc_audio_mix.h`). It was about three frames (64 ms).
+- **Device.** Windows: WASAPI directly (`audio_wasapi.cpp`): shared mode, event-driven, the thread under MMCSS. A 48 kHz
+  device gets the shortest period its driver has (IAudioClient3; 2.7 ms at best, 10 ms is usual), any other the
+  system's converter at the default period. The stream moves when the default device changes. Elsewhere: SDL.
+- **Delay**, from mix to device: what is kept ahead (the device's period and 256 samples, more only after the output
+  ran dry, `pc_audio_mix.h`), up to one 1024-sample frame, and two device periods. With a 2.7 ms period 13 to 35 ms;
+  with 10 ms, 35 to 57 ms. It was about 64 ms before the device's own.
+- **What is left of it** is the mixer's frame, 1024 samples (21.3 ms), a constant compiled into about 25 of Wwise's
+  functions (the mixer, resamplers, pipeline buffers). A shorter one means replacing those.
 - Still console calls in Wwise: its locks, threads and clock (through the imports), its file reads.
 - Voice chat (libSceVoice, `00b47ba0`..`00b489b0`) has ports that carry no sound (`hle_audio.cpp`).
 

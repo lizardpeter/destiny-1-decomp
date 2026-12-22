@@ -16,7 +16,7 @@ class Mix {
 public:
     static constexpr uint32_t kStep = 256, kMostLead = 4096, kSettle = 48000 * 30;
 
-    void set_period(uint32_t frames) { least_ = std::min(frames + kStep, kMostLead), lead_ = std::max(lead_, least_); }
+    void set_period(uint32_t frames) { lead_ = least_ = std::min(frames + kStep, kMostLead); }
 
     int open(uint32_t channels) {
         if (channels != 1 && channels != 2 && channels != 8) return 0;

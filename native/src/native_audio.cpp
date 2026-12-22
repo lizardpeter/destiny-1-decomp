@@ -1,5 +1,4 @@
-// The PC audio output (pc_audio.h) on SDL's audio (WASAPI on Windows): the device's thread takes the streams' mix
-// (pc_audio_mix.h) and wakes the game's audio thread when it needs more.
+// The PC audio output (pc_audio.h): the streams' mix (pc_audio_mix.h) on the system's sound device (audio_device.h).
 #include "pc_audio.h"
 
 #include <chrono>
@@ -7,13 +6,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
+#include <string>
 #include <thread>
 
+#include "audio_device.h"
 #include "hle.h"
 #include "pc_audio_mix.h"
-#if D1_FRONTEND_SDL
-#include <SDL.h>
-#endif
 
 namespace d1::audio {
 namespace {
@@ -25,9 +23,8 @@ struct Output {
     Mix mix;
     uint32_t channels = 0;  // the open device's; 0: none
     Clock::time_point last_taken{}, last_silent{}, next_try{};
-#if D1_FRONTEND_SDL
-    SDL_AudioDeviceID device = 0;
-#endif
+    bool open = false;
+    std::string why;  // it couldn't be opened, as last logged
 };
 // (never destroyed: the device's thread may still run at exit)
 Output& output() {
@@ -44,14 +41,13 @@ void dump(const float* samples, size_t n) {
     if (f) std::fwrite(samples, sizeof *samples, n, f), std::fflush(f);
 }
 
-#if D1_FRONTEND_SDL
-void SDLCALL device_takes(void*, Uint8* out, int bytes) {
+// The device's thread takes the mix, and the game's audio thread is woken when it needs more.
+void device_takes(float* out, uint32_t frames, uint32_t channels) {
     Output& o = output();
     {
         std::lock_guard lock(o.mutex);
-        const uint32_t channels = o.channels ? o.channels : 2;
-        const uint32_t frames = uint32_t(bytes) / (channels * sizeof(float)), dry = o.mix.dry_runs();
-        o.mix.take(reinterpret_cast<float*>(out), frames, channels);
+        const uint32_t dry = o.mix.dry_runs();
+        o.mix.take(out, frames, channels);
         o.last_taken = Clock::now();
         if (o.mix.dry_runs() != dry && dry < 20)
             log("audio: the output ran dry (%u); %u samples kept ahead now", dry + 1, o.mix.lead());
@@ -59,56 +55,37 @@ void SDLCALL device_takes(void*, Uint8* out, int bytes) {
     o.taken.notify_all();
 }
 
-// Opens the default device when none is open (at most one try a second), again when the one that was is gone.
+// Opens the default device when none is open (at most one try a second), again when it is gone or another is the
+// default.
 void open_device() {
     Output& o = output();
-    if (o.device && SDL_GetAudioDeviceStatus(o.device) == SDL_AUDIO_STOPPED) {
-        log("audio: the output device is gone");
-        SDL_CloseAudioDevice(o.device);
-        o.device = 0;
+    if (o.open && device_running()) return;
+    if (o.open) {
+        log("audio: the output device is gone or no longer the default");
+        device_close();
+        o.open = false, o.next_try = {};
         std::lock_guard lock(o.mutex);
         o.channels = 0;
     }
-    if (o.device || Clock::now() < o.next_try) return;
-    const bool first = o.next_try == Clock::time_point{};
+    if (Clock::now() < o.next_try) return;
     o.next_try = Clock::now() + std::chrono::seconds(1);
     static const char* env = std::getenv("D1_AUDIO");  // D1_AUDIO=0: no sound (test runs)
     if (env && env[0] == '0') return;
-    if (!SDL_WasInit(SDL_INIT_AUDIO) && SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
-        if (first) log("audio: no audio system: %s", SDL_GetError());
+    Device d;
+    std::string why;
+    if (!(o.open = device_open(device_takes, d, why))) {
+        if (why != o.why) log("audio: no sound: %s", why.c_str());
+        o.why = why;
         return;
     }
-    SDL_AudioSpec want{}, have{};
-    want.freq = int(kRate), want.format = AUDIO_F32SYS, want.channels = 2, want.samples = 256;
-    want.callback = device_takes;
-#if SDL_VERSION_ATLEAST(2, 24, 0)
-    SDL_AudioSpec own{};
-    char* name = nullptr;
-    if (SDL_GetDefaultAudioInfo(&name, &own, 0) == 0 && own.channels) want.channels = own.channels;
-#endif
-    if (want.channels != 1 && want.channels != 2 && want.channels != 4 && want.channels != 6 && want.channels != 8) want.channels = 2;
-    // (paused until started below, so the callback sees the layout)
-    o.device = SDL_OpenAudioDevice(nullptr, 0, &want, &have, SDL_AUDIO_ALLOW_SAMPLES_CHANGE);
-    if (!o.device) {
-        if (first) log("audio: no output device: %s", SDL_GetError());
-        return;
-    }
-    {
-        std::lock_guard lock(o.mutex);
-        o.channels = have.channels;
-        o.mix.set_period(have.samples);
-        o.last_taken = Clock::now();
-    }
-#if SDL_VERSION_ATLEAST(2, 24, 0)
-    log("audio: %s (%s), %d channels, %d-sample period, %u samples kept ahead", name ? name : "default device",
-        SDL_GetCurrentAudioDriver(), have.channels, have.samples, o.mix.lead());
-    SDL_free(name);
-#endif
-    SDL_PauseAudioDevice(o.device, 0);
+    o.why.clear();
+    std::lock_guard lock(o.mutex);
+    o.channels = d.channels;
+    o.mix.set_period(d.period);
+    o.last_taken = Clock::now();
+    log("audio: %s (%s), %u channels, %.1f ms period; %.1f ms in the device, %.1f ms kept ahead", d.name.c_str(),
+        d.driver.c_str(), d.channels, d.period * 1000.0 / kRate, d.buffered * 1000.0 / kRate, o.mix.lead() * 1000.0 / kRate);
 }
-#else
-void open_device() {}
-#endif
 }  // namespace
 
 uint32_t device_channels() {
@@ -137,6 +114,8 @@ void write(int stream, const float* samples, uint32_t frames) {
 }
 void wait() {
     using namespace std::chrono_literals;
+    static thread_local const bool first = (mixer_thread_priority(), true);
+    (void)first;
     open_device();
     Output& o = output();
     std::unique_lock lock(o.mutex);

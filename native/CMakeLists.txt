@@ -133,12 +133,12 @@ add_executable(d1-native
   src/package_scan.cpp
   ${IMPORT_NAMES})
 if(WIN32)
-  target_sources(d1-native PRIVATE src/os_win.cpp win/d1-native.rc)
+  target_sources(d1-native PRIVATE src/os_win.cpp src/audio_wasapi.cpp win/d1-native.rc)
   # One self-contained .exe: C/C++ runtime and winpthreads linked in statically.
-  target_link_libraries(d1-native PRIVATE ws2_32 winmm dwmapi -static)
+  target_link_libraries(d1-native PRIVATE ws2_32 winmm dwmapi ole32 avrt ksuser ksguid -static)
   target_compile_definitions(d1-native PRIVATE _FILE_OFFSET_BITS=64 _WIN32_WINNT=0x0A00 WINVER=0x0A00)
 else()
-  target_sources(d1-native PRIVATE src/os_posix.cpp)
+  target_sources(d1-native PRIVATE src/os_posix.cpp src/audio_sdl.cpp)
 endif()
 target_include_directories(d1-native PRIVATE src ${CMAKE_CURRENT_BINARY_DIR})
 
@@ -162,8 +162,8 @@ if(NOT WIN32)
   target_compile_options(d1-native PRIVATE -Wno-format)
 endif()
 
-# Window, input and audio (SDL2; on Windows linked in statically, so no SDL2.dll next to the exe).
-option(D1_NATIVE_WINDOW "Game window, input and audio with SDL2" ON)
+# Window, input and, but on Windows, audio (SDL2; on Windows linked in statically, so no SDL2.dll next to the exe).
+option(D1_NATIVE_WINDOW "Game window and input with SDL2" ON)
 if(D1_NATIVE_WINDOW)
   find_package(SDL2 REQUIRED)
   target_sources(d1-native PRIVATE src/frontend_sdl.cpp)
