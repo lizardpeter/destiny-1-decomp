@@ -71,4 +71,17 @@ D1_GAME_ABI uint32_t texture_page_create(int32_t kind, uint16_t w, uint16_t h, u
 }
 D1_FAITHFUL(007d32b0, texture_page_create);
 
+// 007e5990: a linear 3072 x 32 single-channel texture (its channel read as alpha) from a file's bytes, 0x80 of header
+// first, in memory of its own.
+D1_GAME_ABI bool strip_texture_build(const uint8_t* file, int32_t bytes, const uint32_t* tag) {
+    uint8_t* texture = tag_object(*tag);
+    const uint32_t size = uint32_t(build(texture, 0xC00, 0x20, 1, 0x800001, 8));
+    auto* memory = game_function<D1_GAME_ABI uint8_t*(uint64_t, uint32_t)>(0x000b4a60)(size, 0xE);
+    game_function<D1_GAME_ABI void*(void*, const void*, uint64_t)>(0x012aa7c0)(memory, file + 0x80, uint32_t(bytes) - 0x80);  // (memcpy)
+    game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f841b0)(texture, uint32_t(uint64_t(memory) >> 8));
+    game_function<D1_GAME_ABI void(void*, uint32_t)>(0x00f839a0)(texture, 0x10);
+    return true;
+}
+D1_FAITHFUL(007e5990, strip_texture_build);
+
 }  // namespace d1::engine::gfx

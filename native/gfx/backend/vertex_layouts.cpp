@@ -17,7 +17,7 @@ VertexLayout* make_vertex_layout(const void* elements, int32_t count, const uint
     for (int32_t i = 0; i < n; ++i) {
         uint32_t format;
         std::memcpy(&format, l->elements[i], 4);
-        const ng::VertexStream v = ng::vertex_stream(0, format, 0, 0);  // (the format word, converted here once)
+        const ng::VertexFormat v = ng::vertex_format(format);  // (the format word, converted here once)
         l->attribute[i] = {l->elements[i][4], uint8_t(l->elements[i][5] & 31), v.dfmt, v.nfmt};
     }
     l->mark = kLayoutMark;

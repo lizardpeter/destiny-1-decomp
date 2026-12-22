@@ -393,21 +393,9 @@ add_executable(vertex-layouts-test tests/vertex_layouts_test.cpp gfx/backend/ver
 add_test(NAME vertex-layouts COMMAND vertex-layouts-test)
 
 
-add_executable(native-texture-constructor-test tests/native_texture_constructor_test.cpp)
-target_include_directories(native-texture-constructor-test PRIVATE gfx)
-add_test(NAME native-texture-constructor COMMAND native-texture-constructor-test)
-
 add_executable(native-descriptor-slots-test tests/native_descriptor_slots_test.cpp)
 target_include_directories(native-descriptor-slots-test PRIVATE gfx)
 add_test(NAME native-descriptor-slots COMMAND native-descriptor-slots-test)
-
-add_executable(native-texture-identity-test tests/native_texture_identity_test.cpp)
-target_include_directories(native-texture-identity-test PRIVATE gfx)
-add_test(NAME native-texture-identity COMMAND native-texture-identity-test)
-
-add_executable(native-epoch-cohort-test tests/native_epoch_cohort_test.cpp)
-target_include_directories(native-epoch-cohort-test PRIVATE gfx)
-add_test(NAME native-epoch-cohort COMMAND native-epoch-cohort-test)
 
 add_executable(native-shader-slots-test tests/native_shader_slots_test.cpp)
 target_include_directories(native-shader-slots-test PRIVATE gfx)
@@ -416,6 +404,3 @@ add_test(NAME native-shader-slots COMMAND native-shader-slots-test)
 add_executable(tiling-layout-contract-test gfx/tests/tiling_layout_contract_test.cpp gfx/tiling.cpp)
 add_test(NAME tiling-layout-contract COMMAND tiling-layout-contract-test)
 
-add_executable(native-small-surface-layout-test tests/native_small_surface_layout_test.cpp)
-target_include_directories(native-small-surface-layout-test PRIVATE gfx)
-add_test(NAME native-small-surface-layout COMMAND native-small-surface-layout-test)

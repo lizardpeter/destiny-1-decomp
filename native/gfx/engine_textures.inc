@@ -146,10 +146,10 @@ void Renderer::engine_texture_event(void* obj, uint32_t handle, TexEvent ev, uin
         ++ntex_rejected;
         return;
     }
-    MappingSpans spans;
-    if (sf.total_size > (256ull << 20) || !guest_capture_read_spans(j.ts.base, sf.total_size, spans)) { ++ntex_rejected; return; }
-    j.tiled.resize(sf.total_size);
-    if (!guest_copy_current_spans(j.ts.base, sf.total_size, spans, j.tiled.data())) { ++ntex_rejected; return; }
+    // (the engine's event hands its memory over for the call: the loader's copy is taken here)
+    if (sf.total_size > (256ull << 20) || !guest_readable_range(j.ts.base, sf.total_size)) { ++ntex_rejected; return; }
+    const auto* bytes = reinterpret_cast<const uint8_t*>(j.ts.base);
+    j.tiled.assign(bytes, bytes + sf.total_size);
     ntex_snapshot_ns += now_ns() - t0;
     {
         std::lock_guard lk(ntex_qm);

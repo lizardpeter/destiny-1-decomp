@@ -14,9 +14,10 @@ import sys
 
 import replay
 
-FUNCTIONS = [("ps4-0133", "007d3ba0", "tag_texture_size"), ("ps4-0133", "007d3cb0", "tag_texture_create"),
+FUNCTIONS = [("ps4-0133", "007e5990", "strip_texture_build"),
+             ("ps4-0133", "007d3ba0", "tag_texture_size"), ("ps4-0133", "007d3cb0", "tag_texture_create"),
              ("ps4-0133", "007d3350", "texture_page_size"), ("ps4-0133", "007d32b0", "texture_page_create")]
-HOOKS = [0x7e3c40, 0xf7dab0, 0xf859b0, 0xf83530, 0xf841b0, 0x0cdf40, 0x0ce4b0]
+HOOKS = [0x7e3c40, 0xf7dab0, 0xf859b0, 0xf83530, 0xf841b0, 0x0cdf40, 0x0ce4b0, 0x0b4a60, 0x12aa7c0, 0xf839a0]
 CASES = 5000
 
 
@@ -75,31 +76,52 @@ def main(eboot):
                 made += which in (1, 3) and results[0][0] != 0xFFFFFFFF
             print(f"tag_texture_size, tag_texture_create, texture_page_size, texture_page_create: {CASES} cases identical "
                   f"({made} textures made)", flush=True)
-            # P0086: the enhanced create does what the original does, then describes the texture it made to the native
-            # renderer: the tag's object, the tag, the format's data format (converted again) and the given size and mips
+            # 007e5990, and the enhanced functions (P0086, P0093): what the native renderer is told, and nothing else done.
+            orig_strip = C.CFUNCTYPE(C.c_uint8, C.c_void_p, C.c_int32, C.c_void_p)(mem.addr + 0x7e5990)
+            lib.strip.argtypes = [C.c_int, C.c_int32, C.c_void_p]
+            lib.enhanced_size.restype = lib.probe_object.restype = C.c_uint64
+            P = lambda a: 0x100000000 + a
             described = 0
             for case in range(CASES):
-                seed = rng.getrandbits(64)
+                seed, tag = rng.getrandbits(64), C.c_uint32(rng.randrange(4) << 13 | rng.randrange(0x30))
+                bytes_ = rng.choice((0x18080, 0x80, 0x5000, rng.randrange(0x81, 0x30000)))
                 results = []
-                for side in ("orig", "enhanced"):
+                for side in range(3):
                     lib.probe_case(seed, args)
-                    a = [int(x) for x in args]
-                    if side == "orig": r = create(a[0], a[1] & (2**64 - 1), 3, a[2], 0, a[3], a[4], a[5], a[6] & (2**64 - 1))
-                    else: r = lib.recon_create_enhanced(args)
+                    r = orig_strip(lib.probe_mem() + 0xA000, bytes_, C.byref(tag)) if side == 0 else lib.strip(side - 1, bytes_, C.byref(tag))
                     n = lib.probe_log(log)
-                    results.append((r, list(log[:n]), bytes(probe)))
-                (ra, la, ma), (rb, lb, mb) = results
-                native = lb[len(la):]
-                if ra != rb or lb[:len(la)] != la or ma != mb or bool(native) != (ra != 0xFFFFFFFF):
-                    raise AssertionError(("enhanced", case, a, hex(ra), hex(rb), [hex(x) for x in la], [hex(x) for x in lb]))
-                if not native: continue
-                # (the object: where the original built the description)
-                build = max(i for i in range(len(la) - 10) if la[i] == 4 and la[i + 2:i + 6] == [a[4], a[5], 1, a[3]] and la[i + 1] > 1)
-                if native[:2] != [1, a[2]] or native[2] != 8 or native[3] != la[build + 1] or native[4] != ra or \
-                        native[6:] != [a[4], a[5], a[3]]:
-                    raise AssertionError(("enhanced: description", case, a, [hex(x) for x in native]))
-                described += 1
-            print(f"tag_texture_create (enhanced): {CASES} cases as the original, {described} textures described natively", flush=True)
+                    results.append((r & 0xFF, list(log[:n]), bytes(probe)))
+                if results[0] != results[1]: raise AssertionError(("strip", case, results[0][:2], results[1][:2]))
+                lib.probe_case(seed, args)
+                before, at = bytearray(probe), lib.probe_object(tag.value)
+                before[at:at + 32] = bytes(32)
+                told = [8, P(at), tag.value, 0x800001, 0xC00, 0x20, 1]
+                rows = [13, P(at), P(0xA080), 0xC00, 0xC00, min((bytes_ - 0x80) // 0xC00, 0x20)]
+                if results[2][1] not in (told, told + rows) or results[2][2] != bytes(before):
+                    raise AssertionError(("strip enhanced", case, [hex(x) for x in results[2][1]]))
+                # the size and the texture made
+                lib.probe_case(seed, args)
+                a = [int(x) for x in args]
+                valid = a[4] and a[5] and a[1] & 8
+                size = lib.enhanced_size(args)
+                asked = list(log[:lib.probe_log(log)])
+                if (not valid and (size or asked)) or (valid and (asked[:2] != [1, a[2]] or asked[2] != 9 or asked[4:] != [a[4], a[5], a[3]])):
+                    raise AssertionError(("size enhanced", case, a, asked, size))
+                lib.probe_case(seed, args)
+                before = bytearray(probe)
+                tag_ = lib.recon_create_enhanced(args) & 0xFFFFFFFF
+                told = list(log[:lib.probe_log(log)])
+                want = [] if not valid else asked if not size else asked + ([6, 1, 0, 0, 0, 1, 1] if a[6] else [6, 1, size, 1, 0, 1, 1])
+                if tag_ != 0xFFFFFFFF:
+                    at = lib.probe_object(tag_)
+                    before[at:at + 32] = bytes(32)
+                    want = want + [8, P(at), tag_, asked[3], a[4], a[5], a[3], 7, tag_]
+                    described += 1
+                if told != want or bytes(probe) != bytes(before) or (tag_ != 0xFFFFFFFF and not size):
+                    raise AssertionError(("create enhanced", case, a, [hex(x) for x in told], [hex(x) for x in want]))
+            print(f"strip_texture_build: {CASES} cases identical", flush=True)
+            print(f"tag_texture_size, tag_texture_create, strip_texture_build (enhanced): {CASES} cases each, {described} textures "
+                  "made natively, no description built", flush=True)
 
 
 if __name__ == "__main__":

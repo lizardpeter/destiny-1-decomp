@@ -26,7 +26,7 @@ int main() {
         for (int i = 0; i < count; ++i) {
             uint32_t f;
             std::memcpy(&f, el[i], 4);
-            const auto v = d1::ng::vertex_stream(0, f, 0, 0);
+            const auto v = d1::ng::vertex_format(f);
             const auto& a = l->attribute[i];
             check(a.dfmt == v.dfmt && a.nfmt == v.nfmt && a.offset == el[i][4] && a.stream == (el[i][5] & 31));
             ++cases;

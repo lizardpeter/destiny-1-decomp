@@ -1,5 +1,5 @@
 // The native renderer's Vulkan side: executes the draws the engine recorded through its GPU
-// device layer (src/native_gfx.cpp captures them) with our own translated shaders, our own
+// device layer (src/native_gfx.cpp hands them over) with our own translated shaders, our own
 // images and our own pipelines. No PM4, no emulated GPU.
 #pragma once
 #include <algorithm>
@@ -18,13 +18,12 @@ namespace d1::ng {
 extern std::atomic<uint64_t> g_queue_lock_wait_ns;  // (statistics: slow-frame report)
 
 constexpr int kStages = 2;  // 0 = vertex, 1 = pixel
-constexpr uint8_t kTexIsTarget = 1u << 5;
 
 // A draw's fixed-function state in Vulkan form, as the engine's state setters keep it in the device
 // context (native_fixed_state.h), shared by every draw that uses it: render_state() interns it,
-// Draw::state names it.
+// Bound::state names it.
 // Values that change per draw without changing the pipeline (stencil reference and masks, depth
-// bias amounts, viewport) stay on the draw.
+// bias amounts, viewport) stay beside it.
 struct RenderState {
     uint8_t prim = 4;                        // engine primitive (topology; rect/quad lists expand)
     uint8_t cull = 0, front_face = 0;        // VkCullModeFlags, VkFrontFace
@@ -42,69 +41,52 @@ static_assert(sizeof(RenderState) == 36, "RenderState is stored in the pipeline 
 uint32_t render_state(const RenderState& s);
 const RenderState& render_state_of(uint32_t id);
 
-struct Draw {
-    // A context's draw (Indexed, Auto) or clear: the state its setters left, updated in place by each
-    // draw call and recorded at the call (one per device context; never queued).
-    enum Kind : uint8_t { Indexed, Auto, Clear };
-    Kind kind = Auto;
-    uint8_t prim = 4;           // VGT_DI_PRIM_TYPE
-    uint8_t index32 = 0;
-    uint8_t clear_flags = 0;    // Clear: bits 2..5 color MRT 0..3, 0x40 depth, 0x80 stencil
-    uint32_t count = 0, instances = 1;
-    uint32_t first_vertex = 0;  // Auto: the first vertex (draw_quads: its place in the engine's identity index list)
-    uint64_t index_addr = 0;    // Indexed: first index
-    uint64_t caller = 0;        // engine call site (diagnostics)
-    const uint8_t* vs = nullptr;  // engine vertex shader object (fetch shader size/address, Gnm VsShader at +0x14)
-    const uint8_t* ps = nullptr;  // Gnm PsShader
-    uint64_t shader_res[kStages] = {}; // resource epoch at native preparation (0: unregistered)
-    VertexStream vb[16];        // per vertex buffer API slot (vertex declaration element): address, stride, records, formats
-    uint16_t tex_mask[kStages] = {}, smp_mask[kStages] = {};
-    uint16_t active_tex_mask[kStages] = {}; // published translator mask, intersected with captured bindings
-    uint16_t native_tex_ready[kStages] = {}; // registered resident views resolved during resource preparation
-    uint32_t geo_captured = 0;             // native_geo slots (bit 16: index buffer) resolved at capture
+// What a device context has bound: the state its setters set, in native form, kept from one draw to the next and
+// worked out by each setter for its own part (native_gfx.cpp, bind). A draw or a clear reads it and adds only what
+// is its call's own (DrawCall; a clear's mask and values). Nothing here is a copy made for a draw.
+struct Bound {
+    const uint8_t* vs = nullptr;  // the engine's shader objects
+    const uint8_t* ps = nullptr;
+    uint64_t shader_res[kStages] = {};  // (the programs they hold: engine_shader_key; 0: unregistered)
+    uint8_t prim = 4;             // the primitive the fixed state was worked out for (the last draw's)
+    uint32_t state = 0;           // RenderState id (render_state)
+    uint32_t stencil_ref = 0;     // the stencil reference, compare mask << 8, write mask << 16
+    float poly_offset = 0, poly_scale = 0;
+    int32_t vp[4] = {};           // x, y, w, h
+    float znear = 0, zfar = 1, zk = 1;
+    // The vertex streams, one per element of the bound layout, and the index buffer: each the native buffer its
+    // engine object names (ref) and, once that is uploaded (bit in ready; 16: the index buffer), where it is.
+    VertexStream vb[16];
+    struct Index { BufferUse buffer; uint32_t count = 0; bool wide = false; } index;
+    uint32_t ready = 0;
+    uint64_t vb_sig = 0;          // the streams' strides and formats (part of a pipeline's key)
     struct Cb { uint64_t addr; uint32_t size; } cb[kStages][16] = {};
-    // Engine resources: identity id << 32 | epoch, 0 when not a registered resource.
-    uint64_t tex_res[kStages][16] = {};
-    // The engine texture a slot samples (nb::ContextState::tex_id): its native texture's id, 0 for anything
-    // else. Such a slot's T# words are not captured; its view is the texture's current one.
+    // Per texture slot: an engine texture (its native texture's id), or the render target's fill its setter named
+    // (nb::ContextState's kNoFill: none), how that fill is read (nb::view) and its image (bit 1: its stencil).
+    uint16_t tex_mask[kStages] = {};          // slots bound
+    uint16_t active_tex_mask[kStages] = {};   // bound and read by the shader
+    uint16_t native_tex_ready[kStages] = {};  // of those, engine textures
     uint32_t tex_native[kStages][16] = {};
-    // The render target a slot samples: the fill its setter named (nb::ContextState::tex_ref; kNoFill:
-    // none), how that fill's T# reads it (nb::view), and the image the fill made, taken at the draw
-    // call (bit 1 set when it reads the depth target's stencil; 0: none, or not made yet). Such a slot's
-    // T# words are not captured.
     uint32_t tex_ref[kStages][16], tex_rtv[kStages][16] = {};
     uintptr_t tex_target[kStages][16] = {};
-    // (native: the reference the engine object holds to its native buffer)
-    struct Res { uint64_t id = 0, base = 0, size = 0, object = 0; uint32_t native = 0; } vres[16], ires;
-    // Native geometry references are produced by the ordered preparation
-    // segment, not derived from guest memory during command recording.
-    // Slot 16 is the index allocation; invalid slots need not be cleared.
-    struct NativeGeometry {uint64_t buffer=0,offset=0;};
-    NativeGeometry native_geo[17];
-    uint32_t native_geo_mask=0;
-    // Resolved bindless descriptor table indices and pipeline signature words (populated once before draw):
-    uint16_t tex_view[kStages][16] = {};  // bindless view_id in global descriptor table
-    uint8_t tex_dk[kStages][16] = {};     // bits 0..1: TexDim, bits 2..3: tex_kind, bit 4: filterable, bit 5: kTexIsTarget
-    uint16_t tex_filter_mask[kStages] = {};  // bit i = 1 if texture slot i supports linear filtering
-    uint16_t smp_lin[kStages][16] = {};   // bindless sampler_id (default/linear)
-    uint16_t smp_near[kStages][16] = {};  // bindless sampler_id (forced nearest for non-filterable textures)
-    uint64_t tex_sig[kStages] = {};       // 4 bits per slot: (dim | kind << 2) << (slot * 4)
-    uint64_t vb_sig = 0;                  // pre-mixed hash of vertex buffer strides & formats
-    // registers
-    uint32_t state = 0;         // RenderState id (render_state)
-    uint64_t pass = 0;          // the engine pass it belongs to (one target binding, or one inherited snapshot)
-    uint32_t stencil_ref = 0;   // the stencil reference, compare mask << 8, write mask << 16 (as the setters worked them out)
-    float poly_offset = 0, poly_scale = 0;
-    int32_t vp[4] = {};         // x, y, w, h
-    float znear = 0, zfar = 1, zk = 1;
-    // The targets: the record fill each colour target and the depth target is (fill << 8 | id, with the
-    // colour slice in bits nb::kSliceShift..; kNoFill: none), as the device's setters named them.
+    uint16_t tex_view[kStages][16] = {};      // the view's index in the bindless table
+    uint8_t tex_dk[kStages][16] = {};         // bits 0..1: TexDim, 2..3: tex_kind
+    uint16_t tex_filter_mask[kStages] = {};   // slots whose view supports linear filtering
+    uint64_t tex_sig[kStages] = {};           // tex_dk, 4 bits per slot (part of a pipeline's key)
+    uint16_t smp_lin[kStages][16] = {};       // bindless sampler ids: as set, and forced to nearest filtering
+    uint16_t smp_near[kStages][16] = {};
+    // The targets: the record fill each is (fill << 8 | id, a colour slice in bits nb::kSliceShift..; ~0u: none).
     uint32_t color_ref[5] = {~0u, ~0u, ~0u, ~0u, ~0u};
     uint32_t depth_ref = ~0u;
-    float clear_color[4] = {};
-    float clear_depth = 1;
-    uint8_t clear_stencil = 0;
-    std::vector<uint8_t> inline_vertices;  // draw from an inline vertex buffer: V# bases are offsets into it
+};
+// What a draw call says itself. first: its first vertex, or its first entry in the bound index buffer (indexed).
+// inline_data: its own vertices, in place of the bound streams (whose offsets are then into them).
+struct DrawCall {
+    uint32_t count = 0, instances = 1, first = 0;
+    bool indexed = false;
+    const uint8_t* inline_data = nullptr;
+    uint32_t inline_bytes = 0;
+    uint64_t caller = 0;  // the engine's call site (diagnostics)
 };
 
 // A window to present to (native handles; see vk::create_surface).
@@ -123,8 +105,6 @@ struct Options {
     const char* present_mode = "Immediate";  // "Fifo", "Mailbox" or "Immediate"
     uint32_t frames_in_flight = 2;           // frames the CPU may record ahead of the GPU
     const char* pipeline_cache = nullptr;    // file for the Vulkan pipeline cache (kept between runs)
-    // Optional original-layout differential diagnostics; never supplies production layout.
-    void (*compare_layout)(const uint32_t* descriptor,const tiling::Surface& native_layout) = nullptr;
 };
 
 bool init(const Options& opt);
@@ -144,32 +124,28 @@ uint64_t record_serial();
 uint32_t constant_alignment();
 bool records_done(uint64_t serial);
 
-// A list recorded as the engine builds it (renderer step 2): recording_add records items into the list's
-// own command buffer (called at each target binding and at the list's end), recording_end ends it and
-// returns its submission handle (false: nothing recorded), recording_abort drops it unsubmitted.
+// A list recorded as the engine builds it, each item at its call, into the list's own command buffer.
+// recording_end ends it and returns its submission handle (false: nothing recorded), recording_abort drops it.
 struct ListRecording;
 ListRecording* recording_new();
-bool recording_add(ListRecording* list, Draw* item);
-// The list's items that are not draws, recorded at their call (Renderer::recording_sync and the others)
 void recording_open(ListRecording* list);  // (a list of memory writes only: its submission slot)
 void recording_sync(ListRecording* list, const uint32_t* refs, uint8_t mask);
 void recording_targets(ListRecording* list, const uint32_t* color_refs, uint32_t depth_ref);  // (their pass begins at the first draw or clear)
-// The engine's setters work their part of a context's state out at their call (Draw: what they set) and name it
+// The engine's setters work their part of a context's state out at their call (Bound) and name it
 // here; the next draw that reads it puts it on the command buffer, once (Renderer::emit).
 enum : unsigned { kBindShaders = 1, kBindStreams = 2, kBindIndex = 4, kBindConstants = 8, kBindTextures = 16,
                   kBindFixed = 32, kBindViewport = 64, kBindAll = 127 };
 // slots: the part's slots the setter changed (streams: elements; constants: bit stage * 16 + slot).
 void recording_bind(ListRecording* list, unsigned what, uint32_t slots = ~0u);
-void recording_clear(ListRecording* list, const Draw* clear);  // (into that pass, at its call)
+// A clear of the targets mask names (bits 2..5 colour 0..3, 0x40 depth, 0x80 stencil), into their pass.
+void recording_clear(ListRecording* list, const Bound& bound, uint32_t mask, const NativeClearValues& values);
 void recording_copy(ListRecording* list, uint32_t src, uint32_t dst, const uint32_t* rect);  // (rect null: the whole target)
 void recording_read_back(ListRecording* list, uint32_t src, uint64_t memory, uint32_t pitch);
 void recording_zpass(ListRecording* list, uint64_t dest);
 void recording_predicate(ListRecording* list, uint64_t base, bool visible);  // (base 0: the predicate's end)
-// One draw recorded at its call into the list's open render pass, without the lock, when its targets
-// are the pass's and everything it reads is a native object this thread can name (engine textures
-// and buffers, render targets already resolved, none an attachment of the pass). False: nothing
-// recorded; recording_add records it.
-bool recording_draw(ListRecording* list, Draw* draw);
+// A draw, into the render pass of its targets. Without the renderer's lock when everything it reads is a native
+// object already; one that reads an attachment of its pass, or a buffer not uploaded yet, takes it.
+void recording_draw(ListRecording* list, Bound& bound, const DrawCall& call);
 bool recording_end(ListRecording* list, uint32_t& handle);
 void recording_abort(ListRecording* list);
 // GPU memory copies and data writes of a recorded list, applied at its submission, in its order.
@@ -194,16 +170,16 @@ inline uint64_t engine_texture_build_mip_bytes(uint32_t block_bytes, uint32_t wi
     const uint64_t bw = std::max(1u, ((width >> level) + 3) / 4), bh = std::max(1u, ((height >> level) + 3) / 4);
     return bw * bh * block_bytes;
 }
+uint64_t texture_bytes(uint32_t format, uint32_t width, uint32_t height, uint32_t mips);  // (native_texture_bytes)
 // The texture's size (its native texture made now if it has none, with the publication gate held).
 bool engine_texture_size(void* obj, uint32_t handle, uint32_t* width, uint32_t* height);
 // That texture's current view: id | (dim | kind << 2) << 32 | filterable << 40 | 1 << 41 (0: none)
 uint64_t engine_texture_view(uint32_t id);
-// Called on the engine thread that captured the draw: resolves the draw's shader identities, the texture
-// slots its shaders read and the native views of its engine textures, so recording does not repeat it.
-// `parts` limits it to what changed since the draw's last resolution (a context's live draw):
+// Works out, on the engine's thread, the shaders a context has bound, the texture slots they read and those slots'
+// native views, and where its vertex and index buffers are. `parts` limits it to what changed:
 // shader identities and textures, the vertex streams' buffers, the index buffer.
 enum : unsigned { kMaterialTextures = 1, kMaterialVertices = 2, kMaterialIndex = 4, kMaterialAll = 7 };
-void resolve_material(Draw* d, unsigned parts = kMaterialAll, uint32_t slots = ~0u);
+void resolve_material(Bound& d, unsigned parts = kMaterialAll, uint32_t slots = ~0u);
 // Changes whenever a result resolve_material produced may have changed (a texture's image or
 // mips, a shader's published texture slots, a buffer's native allocation).
 uint64_t material_generation();
@@ -230,7 +206,6 @@ void engine_shader_built(void* obj, bool vs, const void* code, uint32_t code_byt
 // nullptr when none is left (a logged blocker) or there is no renderer.
 void* dynamic_buffer_memory(uint64_t object, uint32_t& ref, uint64_t bytes);
 void buffer_free(uint32_t ref, uint64_t object);  // (the engine freed the object)
-// Exact native geometry source ownership, called under the resource capture gate.
 // Ahead of time: translate a shader the caller read from the packages (an engine object in the caller's memory,
 // valid for the call) and compile its pipeline library. Thread-safe.
 void precompile_shader(const uint8_t* obj, bool vs);

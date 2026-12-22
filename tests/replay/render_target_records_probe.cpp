@@ -79,6 +79,17 @@ R void r7e0040(void* device, const uint32_t* cb, const uint32_t* rt) {
     log({29, uint64_t(device), rel(cb)});
     for (int i = 0; i < 11; ++i) log({rt[i]});
 }
+R int32_t r_guard(uint8_t* g) { log({30, rel(g)}); return mix(30) % 8 != 0; }
+R void r_guard_done(uint8_t* g) { log({31, rel(g)}); *g = 1; }
+R uint32_t rf7e540(const uint32_t* t) { log({32, t[0]}); return uint32_t(mix(32)) & 0x3FFF; }
+R uint32_t rf7d730(const uint32_t* f) { log({33, *f}); return uint32_t(mix(33)) & 0x7F; }
+R uint32_t rf82b00(const uint32_t* t) { log({34, t[0]}); return uint32_t(mix(34)); }
+R uint32_t rf82ad0(const uint32_t* t) { log({35, t[0]}); return uint32_t(mix(35)) & 0x3FFF; }
+R uint64_t r_colour(uint16_t w, uint16_t h, uint16_t s, uint32_t code, uint32_t* t, uint64_t at, uint32_t flags) {
+    log({36, w, h, s, code, at, flags}), scribble(t, 11, 36);
+    return mix(36);
+}
+R uint64_t r_depth(uint16_t w, uint16_t h, uint32_t code, uint32_t* t, uint64_t at) { log({37, w, h, code, at}), scribble(t, 12, 37); return mix(37); }
 R void r8199c0(void* set) { log({24, rel(set)}); static_cast<uint32_t*>(set)[1] ^= uint32_t(mix(24)); }
 #undef R
 }  // namespace
@@ -102,6 +113,7 @@ namespace engine::gfx {
 D1_GAME_ABI void render_target_fill_enhanced(RenderTargetRecord*, const RenderTargetFormat*);
 D1_GAME_ABI void render_target_fill_tsharp_enhanced(RenderTargetRecord*, const RenderTargetFormat*);
 D1_GAME_ABI void render_target_select_slice_enhanced(RenderTargetRecord*, uint32_t);
+D1_GAME_ABI uint64_t render_target_memory_enhanced(uint16_t, uint16_t, uint16_t, uint32_t, uint16_t, uint32_t*);
 D1_GAME_ABI void render_target_display_enhanced(uint8_t*, const RenderTargetRegs*);
 D1_GAME_ABI void render_target_read_back_enhanced(GfxDevice*, const RenderTargetRecord*);
 }  // namespace engine::gfx
@@ -123,6 +135,10 @@ void probe_display_device(void* device, void* globals, uint32_t w, uint32_t h, i
     d->display_width = w, d->display_height = h, d->globals->display_buffer = index;
 }
 void enhanced_display(void* table) { d1::engine::gfx::render_target_display_enhanced(static_cast<uint8_t*>(table), nullptr); }
+uint64_t target_memory(int enhanced, uint32_t w, uint32_t h, uint32_t slices, uint32_t kind, uint32_t flags, uint32_t* pitch) {
+    using namespace d1::engine::gfx;
+    return (enhanced ? render_target_memory_enhanced : render_target_memory)(uint16_t(w), uint16_t(h), uint16_t(slices), kind, uint16_t(flags), pitch);
+}
 void recon_display(void* table, const void* target) {
     d1::engine::gfx::render_target_display(static_cast<uint8_t*>(table), static_cast<const d1::engine::gfx::RenderTargetRegs*>(target));
 }
@@ -137,7 +153,9 @@ uint64_t probe_hook(int i) {
                          (const void*)&r81bba0, (const void*)&r81be00, (const void*)&r81b920, (const void*)&r81bfe0,
                          (const void*)&r819f20, (const void*)&r81a330, (const void*)&r818890, (const void*)&r8199c0,
                          (const void*)&rf82690, (const void*)&r057e60, (const void*)&rf826f0, (const void*)&rc2e290,
-                         (const void*)&r7e0040};
+                         (const void*)&r7e0040,
+                         (const void*)&r_guard, (const void*)&r_guard_done, (const void*)&rf7e540, (const void*)&rf7d730,
+                         (const void*)&rf82b00, (const void*)&rf82ad0, (const void*)&r_colour, (const void*)&r_depth};
     return uint64_t(fns[i]);
 }
 void probe_case(uint64_t seed, uint64_t image) {

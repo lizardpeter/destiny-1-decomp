@@ -257,9 +257,8 @@ Progress:
   description is kept allocated when the id is reused (a pool release); that memory is not reclaimed.
 - Step 4, setters and draws: the target bindings begin the render pass, clears and draws are recorded at
   their calls, and each setter binds its state on the list's command buffer at its call; a draw binds only
-  a pipeline whose inputs changed ("Renderer: remaining work", item 2, 2026-12-21). Not yet: the setters'
-  state is still kept as an `ng::Draw`, draws needing feedback copies or first uploads go through the
-  locked run path, and the record ids, T# marks and S# conversion behind the bound values remain.
+  a pipeline whose inputs changed ("Renderer: remaining work", item 2, 2026-12-21). The draw record is gone
+  (P0094). Not yet: draws that read an attachment of their own pass, or need a first upload, take the lock.
 
 ## Next steps (start here)
 
@@ -580,12 +579,7 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    others show it 180 to 550 s in). The log has the reason: the public activity's host was taken for crashed
    ("error_host_crashed") and the game began a repair transition, which blacks the screen. That is the online
    side (the backend and its timing on a slow machine); not looked into, and not seen on main in one run beside them.
-   Still translates: the context's draw is still an `ng::Draw` the setters fill in (the engine's state
-   kept in its console-shaped form: object pointers, fill references, S#-derived sampler pairs),
-   `resolve_material` and `pre_pass` (first-use buffer uploads under the lock), `feedback_snapshots`
-   and the run path, the render-target fill machinery.
-   Deletes still to come: `ng::Draw` records, `pre_pass`, `resolve_draw_resources`, pass tags, the
-   per-thread and shared lookup caches, and the renderer lock on the draw path.
+   Then the draw record went (P0094): see "The draw record is gone" below.
 3. **Render targets in the engine's region** (step 1). All render-target memory is one engine region
    (`0081a8f0`: `0x1C200000` bytes, fixed records, 20 surface slots and a LIFO heap; findings in "The
    renderer from here" below). The region becomes Vulkan memory and each record's image is placed at the
@@ -801,7 +795,7 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    address ranges and generations) get native ownership, made at the engine call that creates them.
    The texture lease registry (`native/gfx/native_texture_leases.h`), which now only stops a draw
    copying a descriptor the engine is rewriting, goes with capture in item 2.
-   Deletes: range generations and the lease registry.
+   Deletes: range generations and the lease registry (gone, P0094: `ng::resource_gate`).
    Done: the readback of small never-sampled targets is gone. It copied six of them into guest
    memory after every submission: 80x45 R8, 32x32 RGBA8, 1x1 RGBA32F and three 40x1 targets.
    Access watchpoints were set on the first dword of each, and on a second dword of the 1x1 and the
@@ -1347,3 +1341,43 @@ resource tables, 51 KB, into every render view's snapshot. The enhanced save lea
 context would now fault instead of going unnoticed. With this no enhanced function calls the console library (the
 ratchet's `Gnm helper calls` is 0). The engine's own code still calls it where nothing replaces it, for example
 to size a render target's memory (`00819d20`) and to build the T# of a texture it makes (`007d3cb0`).
+
+## The draw record is gone (P0094)
+
+`ng::Draw` was one struct for three things: what the context has bound, what a draw call says, and a clear. Each draw
+call reset part of it, copied its arguments in and handed it on by a kind tag. Now:
+
+- `ng::Bound` is what a context has bound, in native form, kept from draw to draw; each setter works out its part.
+- `ng::DrawCall` is a draw's own arguments: count, instances, first, indexed, its inline vertices.
+- A clear is its mask and values. It no longer changes the context's primitive, which had the fixed state worked out
+  again twice around every clear.
+
+`native_draw*` and `native_clear` record into the context's list from these directly (`recording_draw`,
+`recording_clear`). Streams and the index buffer are a native buffer and an offset into it: no engine address is kept,
+subtracted from a base or checked against a range. Deleted: `capture_live`, the push through a thread-local device, the
+draw kinds, the pre-pass (its one job left, a buffer's first upload, is `upload_buffers`), pass tags and their
+statistics.
+
+The rest of the capture model went with it: texture leases and epochs, per-source texture identities, epoch cohorts,
+image lifetime tokens and mip source choice had no user left. The gate that keeps an engine resource event and a
+setter apart is a plain reader/writer lock (`ng::resource_gate`).
+
+An engine buffer or texture asset is read where the engine hands its memory over, in that call, with one check that the
+memory is readable. The two-step capture and re-validation of mapping identities is gone.
+
+## No console surface layout (P0093)
+
+The console library's texture layout was still computed in three places, and nothing read the results but a memory size:
+
+- The textures the tag system makes (`tag_texture_create` `007d3cb0`): a T# built, and memory allocated for its tiled
+  size, though texture_build hands the native texture its mips. Now no T#, and the size (`tag_texture_size`
+  `007d3ba0`) is its mips' bytes. The allocation itself stays: the engine ages and evicts a made texture by its block in
+  the streaming pool (`000de3b0`, `000e3f60`); a first version without one crashed there.
+- `strip_texture_build` (`007e5990`), a 3072 x 32 single-channel texture made from a file at the device's setup
+  (`007ca770`). It had no native texture before.
+- What a render target takes of the engine's region (`render_target_memory` `00819d20`): its texels' bytes in rows,
+  instead of the tiled, padded surface with its HTILE and CMASK. The rows' length is the pitch the CPU is given.
+
+With these, no engine code reaches the console library's texture constructors. d1-native's reimplementation of them
+(the layout solver, its small-surface shortcut and the differential against the original) is deleted, and reaching
+`00f83530` or `00f83ab0` is a logged blocker that stops the game.

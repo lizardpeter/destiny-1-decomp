@@ -23,12 +23,14 @@ FUNCTIONS = [("ps4-0133", "00819f20", "render_target_fill"), ("ps4-0133", "0081a
              ("ps4-0133", "00818930", "render_target_allocate_b"),
              ("ps4-0133", "0081c4b0", "render_target_copy_tsharp_in"), ("ps4-0133", "00818db0", "render_target_copy_tsharp"),
              ("ps4-0133", "0081b130", "render_target_set_from_records"),
+             ("ps4-0133", "00819d20", "render_target_memory"),
              ("ps4-0133", "0081b500", "render_target_display"), ("ps4-0133", "007dffc0", "render_target_read_back")]
 HOOKS = [0x81a0e0, 0x819f80, 0xf7e4b0, 0xf83530, 0x079280, 0xf841b0, 0xf84200, 0x263ef0, 0xf83e80, 0xf839e0,
          0x81a480, 0x81c5a0, 0x81a2b0, 0x7e1510, 0x81a5a0, 0x81b830, 0x81bba0, 0x81be00, 0x81b920, 0x81bfe0]
 SET_CLEAR = 0x8199c0  # (hooked for the target-set phase: index len(HOOKS) + len(CALLED))
 # Hooked only for the allocations (phase 2): the fills and the release they call.
 LATER = [0xf82690, 0x057e60, 0xf826f0, 0xc2e290, 0x7e0040]  # (the display record's and the read-back's callees)
+MEMORY = [0x12aa7d0, 0x12aa7e0, 0xf7e540, 0xf7d730, 0xf82b00, 0xf82ad0, 0x81a0e0, 0x819f80]  # (00819d20's callees)
 CALLED = [0x819f20, 0x81a330, 0x818890]
 TABLE, RECORDS, RECORD = 0x026f2398, 0x026f23b0, 0xE0
 CASES = 3000
@@ -36,6 +38,37 @@ CASES = 3000
 
 def hook(mem, va, target):
     mem[va:va + 12] = b"\x48\xb8" + struct.pack("<Q", target) + b"\xff\xe0"
+
+
+# 00819d20: the target's memory and pitch, the format table made or not yet. Enhanced (P0093): rows of the texels'
+# bytes one after another, for every slice of a volume, in 0x100-byte units.
+def memory(lib, mem, rng, log):
+    for k, va in enumerate(MEMORY):
+        hook(mem, va, lib.probe_hook(len(HOOKS) + len(CALLED) + 1 + len(LATER) + k))
+    sig = [C.c_uint32] * 5 + [C.POINTER(C.c_uint32)]
+    lib.target_memory.argtypes, lib.target_memory.restype = [C.c_int] + sig, C.c_uint64
+    orig = C.CFUNCTYPE(C.c_uint64, *sig)(mem.addr + 0x819d20)
+    texel = [1, 2, 4, 4, 4, 4, 4, 4, 4, 4, 8, 8, 16]
+    codes = 0x02707d10
+    for case in range(CASES):
+        made, seed = rng.choice((0, 0, 1)), rng.getrandbits(64)
+        table = bytes(rng.getrandbits(8) for _ in range(0x38)) + bytes([made])
+        w, h, slices, kind, flags = rng.randrange(1, 4096), rng.randrange(1, 4096), rng.choice((0, 1, 1, 2, 32)), rng.randrange(13), rng.getrandbits(16)
+        results = []
+        for side in (orig, lambda *a: lib.target_memory(0, *a)):
+            mem[codes:codes + 0x39] = table
+            lib.probe_case(seed, mem.addr)
+            pitch = C.c_uint32(9)
+            r = side(w, h, slices, kind, flags, C.byref(pitch) if case % 5 else None)
+            n = lib.probe_log(log)
+            results.append((r, pitch.value, list(log[:n]), bytes(mem[codes:codes + 0x39])))
+        if results[0] != results[1]: raise AssertionError(("memory", case, results))
+        pitch = C.c_uint32(9)
+        r = lib.target_memory(1, w, h, slices, kind, flags, C.byref(pitch) if case % 5 else None)
+        size = w * texel[kind] * h * (slices if slices > 1 and kind not in (7, 8) else 1)
+        if r != 0x100 << 32 | (size + 255) // 256 * 256 & 0xFFFFFFFF or pitch.value != (w * texel[kind] if case % 5 else 9):
+            raise AssertionError(("enhanced memory", case, w, h, slices, kind, hex(r), pitch.value))
+    print(f"render_target_memory: {CASES} cases identical; enhanced: {CASES}, by the texels alone", flush=True)
 
 
 def enhanced(lib, mem, rng, log, name):
@@ -284,6 +317,7 @@ def main(eboot):
                         raise AssertionError((kind, case, results[0][0], results[1][0],
                                               [hex(i) for i in range(HEAD) if results[0][1][i] != results[1][1][i]][:8]))
                     counts[kind] = counts.get(kind, 0) + 1
+            memory(lib, mem, rng, log)
             enhanced(lib, mem, rng, log, name)
             print("render target records: " + ", ".join(f"{k} {v}" for k, v in counts.items()) + " cases identical", flush=True)
 

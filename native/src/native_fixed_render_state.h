@@ -24,7 +24,7 @@ inline ng::RenderState to_render_state(uint8_t prim, const NativeFixedState& f) 
     r.write_mask = f.write_mask;
     return r;
 }
-// the draw's stencil reference, compare mask << 8 and write mask << 16 (ng::Draw::stencil_ref)
+// the draw's stencil reference, compare mask << 8 and write mask << 16 (ng::Bound::stencil_ref)
 inline uint32_t to_stencil_values(const NativeFixedState& f) {
     return f.stencil_ref | uint32_t(f.stencil_compare_mask) << 8 | uint32_t(f.stencil_write_mask) << 16;
 }

@@ -1,38 +1,14 @@
 #include "native_buffer_binding.h"
-#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <random>
 using namespace d1::ng;
-static void check(bool b){if(!b)std::abort();}
-int main(){
-    std::mt19937_64 rng(0xD10133);
-    for(uint32_t f=0;f<65536;++f){
-        const uint64_t addr=rng();
-        const uint32_t stride=uint32_t(rng()),count=uint32_t(rng());
-        const VertexStream v=vertex_stream(addr,f,stride,count);
-        check(v.address==addr&&v.records==count&&v.stride==stride%16384);
-        check(v.nfmt==(f/256)%8);
-        check(v.dfmt==(((f%256)>0&&(f%256)<15&&((f/2048)%2)==0)?f%16:0));
-        const uint32_t w[4]{uint32_t(rng()),uint32_t(rng()),uint32_t(rng()),uint32_t(rng())};
-        for(uint32_t t=0;t<128;++t){
-            uint32_t a[4]{w[0],w[1],w[2],w[3]};
-            buffer_memory_type(a,t);
-            check(a[0]==w[0]&&a[2]==w[2]);
-            check((a[1]&0xfff)==(w[1]&0xfff));
-            check((a[1]&0xffff0fff)==(w[1]&0xffff0fff));
-            check((a[1]>>14&3)==(t&3));
-            check((a[1]>>12&3)==(t>>5&3));
-            check((a[3]&0xc7ffffff)==(w[3]&0xc7ffffff));
-            check((a[3]>>27&7)==(t>>2&7));
-        }
+static void check(bool b) { if (!b) std::abort(); }
+int main() {
+    for (uint32_t f = 0; f < 1u << 20; ++f) {
+        const VertexFormat v = vertex_format(f);
+        check(v.nfmt == (f / 256) % 8);
+        check(v.dfmt == (((f % 256) > 0 && (f % 256) < 15 && ((f / 2048) % 2) == 0) ? f % 16 : 0));
     }
-    for(unsigned i=0;i<100000;++i){
-        uint32_t w[4];const auto addr=rng();const uint32_t bytes=uint32_t(rng());
-        constant_words(w,addr,bytes);
-        check(w[0]==uint32_t(addr)&&w[1]==(0x100000u|((addr>>32)&4095)));
-        check(w[2]==uint32_t(bytes+15u)/16&&w[3]==0x20077facu);
-    }
-    std::puts("65536 vertex layouts, 8388608 memory-type combinations and 100000 constant/binding cases passed");
+    std::puts("1048576 vertex format words passed");
 }

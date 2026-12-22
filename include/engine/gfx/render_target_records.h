@@ -61,6 +61,10 @@ struct RenderTargetDescriptor {
 static_assert(offsetof(RenderTargetDescriptor, formats) == 0x18);
 static_assert(offsetof(RenderTargetDescriptor, flags) == 0x10);
 
+// The format code of each of the engine's kinds of target (00819d20).
+constexpr uint32_t kRenderTargetFormats[13] = {0x204001, 0x22C003, 0xFAC00A, 0xFAC00A, 0xFAC90A, 0xF2E009, 0x22C705,
+                                               0x204704, 0x204704, 0x204704, 0xFAC70C, 0x22C70B, 0xFAC70E};
+
 constexpr uint64_t kRenderTargetTable = 0x026f2398;    // the table (records at +0x18)
 constexpr uint64_t kRenderTargetRecords = 0x026f23b0;  // record 0
 
@@ -69,6 +73,7 @@ inline RenderTargetRecord* render_target_record(uint32_t id) {
 }
 
 D1_GAME_ABI void render_target_fill(RenderTargetRecord* rec, const RenderTargetFormat* format);
+D1_GAME_ABI uint64_t render_target_memory(uint16_t w, uint16_t h, uint16_t slices, uint32_t kind, uint16_t flags, uint32_t* pitch);
 D1_GAME_ABI void render_target_display(uint8_t* table, const RenderTargetRegs* target);
 D1_GAME_ABI void render_target_read_back(GfxDevice* device, const RenderTargetRecord* rec);
 D1_GAME_ABI void render_target_fill_tsharp(RenderTargetRecord* rec, const RenderTargetFormat* format);

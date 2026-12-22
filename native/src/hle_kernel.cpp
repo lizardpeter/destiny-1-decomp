@@ -289,33 +289,6 @@ uint64_t guest_mapping_identity(uint64_t addr, uint64_t size) {
     if (!r || !mapping_contains(r->first,r->second.size,addr,size)) return 0;
     return r->second.identity;
 }
-bool guest_copy_current_mapping(uint64_t addr, uint64_t size, uint64_t identity, void* destination) {
-    if (!identity || !size || !destination) return false;
-    std::lock_guard lk(g_mem_mutex);
-    const auto* r=region_of(addr);
-    if (!r || !mapping_allows(r->first,r->second.size,r->second.identity,addr,size,identity,
-                              host_prot(r->second.prot),os::kRead)) return false;
-    std::memcpy(destination,reinterpret_cast<const void*>(addr),size);
-    return true;
-}
-bool guest_matches_current_mapping(uint64_t addr,uint64_t size,uint64_t identity,const void* snapshot) {
-    if(!identity||!size||!snapshot)return false;
-    std::lock_guard lk(g_mem_mutex);
-    const auto* r=region_of(addr);
-    return r&&mapping_allows(r->first,r->second.size,r->second.identity,addr,size,identity,
-                            host_prot(r->second.prot),os::kRead)&&
-           std::memcmp(reinterpret_cast<const void*>(addr),snapshot,size)==0;
-}
-bool guest_move_current_mapping(uint64_t dst,uint64_t src,uint64_t size,uint64_t dst_id,uint64_t src_id) {
-    std::lock_guard lk(g_mem_mutex);
-    const auto* d=region_of(dst);
-    const auto* s=region_of(src);
-    if(!d||!s||
-       !mapping_allows(d->first,d->second.size,d->second.identity,dst,size,dst_id,host_prot(d->second.prot),os::kWrite)||
-       !mapping_allows(s->first,s->second.size,s->second.identity,src,size,src_id,host_prot(s->second.prot),os::kRead))return false;
-    std::memmove(reinterpret_cast<void*>(dst),reinterpret_cast<const void*>(src),size);
-    return true;
-}
 bool guest_write_current_mapping(uint64_t addr, uint64_t size, uint64_t identity,
                                  void (*write)(void*, void*), void* context) {
     if (!identity || !size || !write) return false;
@@ -327,34 +300,11 @@ bool guest_write_current_mapping(uint64_t addr, uint64_t size, uint64_t identity
     return true;
 }
 
-static bool writable_span_locked(uint64_t addr,MappingSpan& span){
-    const auto* r=region_of(addr);
-    if(!r||!(host_prot(r->second.prot)&os::kWrite))return false;
-    span={r->first,r->second.size,r->second.identity};
-    return true;
-}
 static bool readable_span_locked(uint64_t addr,MappingSpan& span){
     const auto* r=region_of(addr);
     if(!r||!(host_prot(r->second.prot)&os::kRead))return false;
     span={r->first,r->second.size,r->second.identity};
     return true;
-}
-bool guest_capture_read_spans(uint64_t addr,uint64_t size,MappingSpans& spans){
-    std::lock_guard lk(g_mem_mutex);
-    return capture_mapping_spans(addr,size,spans,readable_span_locked);
-}
-bool guest_copy_current_spans(uint64_t addr,uint64_t size,const MappingSpans& spans,void* destination){
-    if(!destination)return false;
-    std::lock_guard lk(g_mem_mutex);
-    if(!validate_mapping_spans(addr,size,spans,readable_span_locked))return false;
-    std::memcpy(destination,reinterpret_cast<const void*>(addr),size);
-    return true;
-}
-bool guest_matches_current_spans(uint64_t addr,uint64_t size,const MappingSpans& spans,const void* snapshot){
-    if(!snapshot)return false;
-    std::lock_guard lk(g_mem_mutex);
-    return validate_mapping_spans(addr,size,spans,readable_span_locked)&&
-           std::memcmp(reinterpret_cast<const void*>(addr),snapshot,size)==0;
 }
 bool guest_readable_range(uint64_t addr,uint64_t size){
     if(!size||size>UINT64_MAX-addr)return false;
@@ -365,44 +315,6 @@ bool guest_readable_range(uint64_t addr,uint64_t size){
         const uint64_t n=std::min(size,r.size-(addr-r.base));
         addr+=n;size-=n;
     }
-    return true;
-}
-bool guest_capture_move_spans(uint64_t dst,uint64_t src,uint64_t size,MappingSpans& dst_spans,MappingSpans& src_spans){
-    std::lock_guard lk(g_mem_mutex);
-    const bool ok=capture_mapping_spans(src,size,src_spans,readable_span_locked)&&
-                  capture_mapping_spans(dst,size,dst_spans,writable_span_locked);
-    if(!ok){
-        src_spans.clear();dst_spans.clear();
-        log("native copy: range capture failed src=%#llx dst=%#llx size=%#llx",
-            (unsigned long long)src,(unsigned long long)dst,(unsigned long long)size);
-    }
-    return ok;
-}
-bool guest_move_current_spans(uint64_t dst,uint64_t src,uint64_t size,const MappingSpans& dst_spans,const MappingSpans& src_spans){
-    std::lock_guard lk(g_mem_mutex);
-    if(!validate_mapping_spans(src,size,src_spans,readable_span_locked)||
-       !validate_mapping_spans(dst,size,dst_spans,writable_span_locked))return false;
-    std::memmove(reinterpret_cast<void*>(dst),reinterpret_cast<const void*>(src),size);
-    return true;
-}
-bool guest_capture_write_spans(uint64_t addr,uint64_t size,MappingSpans& spans){
-    std::lock_guard lk(g_mem_mutex);
-    if(capture_mapping_spans(addr,size,spans,writable_span_locked))return true;
-    static unsigned failures=0;
-    if(failures++<32){
-        const auto* r=region_of(addr);
-        log("native FIOS: mapping coverage rejected addr=%#llx size=%#llx first=%#llx extent=%#llx prot=%#x name=%s",
-            (unsigned long long)addr,(unsigned long long)size,
-            (unsigned long long)(r?r->first:0),(unsigned long long)(r?r->second.size:0),
-            r?r->second.prot:0,r?r->second.name:"untracked");
-    }
-    return false;
-}
-bool guest_write_current_spans(uint64_t addr,uint64_t size,const MappingSpans& spans,const void* source){
-    if(!source)return false;
-    std::lock_guard lk(g_mem_mutex);
-    if(!validate_mapping_spans(addr,size,spans,writable_span_locked))return false;
-    std::memcpy(reinterpret_cast<void*>(addr),source,size);
     return true;
 }
 

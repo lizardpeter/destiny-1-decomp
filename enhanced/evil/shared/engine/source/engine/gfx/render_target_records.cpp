@@ -39,6 +39,17 @@ D1_GAME_ABI void render_target_fill_enhanced(RenderTargetRecord* rec, const Rend
 }
 D1_ENHANCED(00819f20, render_target_fill_enhanced);
 
+// 00819d20: what a target takes of the engine's region (P0093). Its image has memory of its own; the region's bytes
+// name it, and hold the texels of a target the CPU writes: rows of its size, one after another.
+D1_GAME_ABI uint64_t render_target_memory_enhanced(uint16_t w, uint16_t h, uint16_t slices, uint32_t kind, uint16_t, uint32_t* pitch) {
+    constexpr uint8_t kBytes[13] = {1, 2, 4, 4, 4, 4, 4, 4, 4, 4, 8, 8, 16};  // (per texel: kRenderTargetFormats)
+    const uint32_t row = uint32_t(w) * kBytes[kind];
+    if (pitch) *pitch = row;
+    const uint64_t bytes = uint64_t(row) * h * (slices > 1 && kind - 7 >= 2 ? slices : 1);
+    return 0x100ull << 32 | ((bytes + 0xFF) & 0xFFFFFF00);
+}
+D1_ENHANCED(00819d20, render_target_memory_enhanced);
+
 // 0081a330: what the record's users sample, by the engine's own choice: the stencil plane (format kind 1), its
 // target, or, for a record without one, its memory. No T# is built.
 D1_GAME_ABI void render_target_fill_tsharp_enhanced(RenderTargetRecord* rec, const RenderTargetFormat* format) {

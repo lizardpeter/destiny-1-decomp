@@ -172,6 +172,37 @@ D1_GAME_ABI uint32_t render_target_allocate_b(uint32_t a, uint32_t b, const Rend
 }
 D1_FAITHFUL(00818930, render_target_allocate_b);
 
+// 00819d20: the memory a target takes (bytes | alignment << 32) and its bytes per row, for a target of one of the
+// engine's 13 kinds, whose format codes are a table made at the first call. Kinds 7 and 8 are depth targets.
+D1_GAME_ABI uint64_t render_target_memory(uint16_t w, uint16_t h, uint16_t slices, uint32_t kind, uint16_t flags, uint32_t* pitch) {
+    uint32_t* codes = &image_global<uint32_t>(0x02707d10);
+    uint8_t* made = &image_global<uint8_t>(0x02707d48);  // (the table's guard: made once)
+    if (*made == 0 && game_function<D1_GAME_ABI int32_t(void*)>(0x012aa7d0)(made) != 0) {
+        for (int i = 0; i < 13; ++i) codes[i] = kRenderTargetFormats[i];
+        game_function<D1_GAME_ABI void(void*)>(0x012aa7e0)(made);
+    }
+    const uint32_t code = codes[kind];
+    alignas(8) uint32_t target[14];
+    uint64_t size;
+    uint32_t texels, bytes;
+    if (kind - 7 < 2) {
+        size = game_function<D1_GAME_ABI uint64_t(uint16_t, uint16_t, uint32_t, uint32_t*, uint64_t)>(0x00819f80)(w, h, code, target, 0);
+        if (!pitch) return size;
+        texels = game_function<D1_GAME_ABI uint32_t(const uint32_t*)>(0x00f7e540)(target) * 8 + 8;
+        bytes = game_function<D1_GAME_ABI uint32_t(const uint32_t*)>(0x00f7d730)(&code);
+    } else {
+        size = game_function<D1_GAME_ABI uint64_t(uint16_t, uint16_t, uint16_t, uint32_t, uint32_t*, uint64_t, uint32_t)>(0x0081a0e0)(
+            w, h, slices, code, target, 0, flags);
+        if (!pitch) return size;
+        const uint32_t format = game_function<D1_GAME_ABI uint32_t(const uint32_t*)>(0x00f82b00)(target);
+        bytes = game_function<D1_GAME_ABI uint32_t(const uint32_t*)>(0x00f7d730)(&format);
+        texels = game_function<D1_GAME_ABI uint32_t(const uint32_t*)>(0x00f82ad0)(target) * 8 + 8;
+    }
+    *pitch = texels * bytes;
+    return size;
+}
+D1_FAITHFUL(00819d20, render_target_memory);
+
 // 0081b500: display buffer `target` becomes record 1's target: its descriptor (the table's default one), size, block
 // and T#, and its memory.
 D1_GAME_ABI void render_target_display(uint8_t* table, const RenderTargetRegs* target) {

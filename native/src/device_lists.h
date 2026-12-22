@@ -53,6 +53,8 @@ void native_ctx_context(uint64_t device, const void* context);
 bool native_engine_texture_described(const void* object);
 bool native_engine_texture_create(void* object, uint32_t handle, uint32_t format, uint32_t width, uint32_t height,
                                   uint32_t mips);
+// The bytes a texture of the engine's data format takes, its mips one after another (0: no native format, or no size).
+uint64_t native_texture_bytes(uint32_t format, uint32_t width, uint32_t height, uint32_t mips);
 // The engine freed the object of a texture made so (any other object: nothing): its native texture ends.
 void native_engine_texture_freed(const void* object);
 // The engine wrote rows of a texture made so (rows of row_bytes, stride apart, from level 0's top-left

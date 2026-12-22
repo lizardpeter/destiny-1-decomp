@@ -54,7 +54,7 @@ ContextState& context(uint64_t device) {
 namespace d1 {
 using nb::context;
 void native_ctx_shaders(uint64_t device, const void* vs, const void* ps) {
-    auto& d = context(device).draw;
+    auto& d = context(device).bound;
     if (d.vs == vs && d.ps == ps) return;
     d.vs = static_cast<const uint8_t*>(vs), d.ps = static_cast<const uint8_t*>(ps);
     nb::set(device, ng::kBindShaders);  // (and the texture slots they read)
@@ -79,13 +79,12 @@ int draw_stage(uint32_t stage) { return stage == 2 ? 0 : stage == 1 ? 1 : -1; }
 bool set_texture(ContextState& c, uint32_t stage, uint32_t slot, uint64_t obj) {
     const int s = draw_stage(stage);
     if (s < 0) return false;
-    auto& d = c.draw;
+    auto& d = c.bound;
     const uint16_t bit = uint16_t(1u << slot);
     const uint32_t id = obj >= 0x10000 ? engine_texture_id(reinterpret_cast<const void*>(obj)) : 0;
     const uint32_t ref = id || obj < 0x10000 ? kNoFill : record_ref(reinterpret_cast<const void*>(obj));
     if (d.tex_native[s][slot] == id && d.tex_ref[s][slot] == ref && bool(d.tex_mask[s] & bit) == (obj >= 0x10000)) return false;
     d.tex_native[s][slot] = id, d.tex_ref[s][slot] = ref;
-    d.tex_res[s][slot] = id ? uint64_t(id) | 1ull << 63 : 0;
     d.tex_mask[s] = obj >= 0x10000 ? d.tex_mask[s] | bit : d.tex_mask[s] & uint16_t(~bit);
     d.tex_rtv[s][slot] = ref != kNoFill ? view(ref & 0xFF, ref >> 8) : 0;
     d.tex_target[s][slot] = ref != kNoFill ? image_of(ref) : 0;
@@ -94,11 +93,9 @@ bool set_texture(ContextState& c, uint32_t stage, uint32_t slot, uint64_t obj) {
 bool set_sampler(ContextState& c, uint32_t stage, uint32_t slot, uint64_t obj) {
     const int s = draw_stage(stage);
     if (s < 0) return false;
-    auto& d = c.draw;
-    const uint16_t bit = uint16_t(1u << slot);
+    auto& d = c.bound;
     const uint32_t pair = obj >= 0x10000 ? ng::engine_sampler(reinterpret_cast<uint32_t*>(obj)) : 0;
     if (d.smp_lin[s][slot] == uint16_t(pair) && d.smp_near[s][slot] == uint16_t(pair >> 16)) return false;
-    d.smp_mask[s] = pair ? d.smp_mask[s] | bit : d.smp_mask[s] & uint16_t(~bit);
     d.smp_lin[s][slot] = uint16_t(pair), d.smp_near[s][slot] = uint16_t(pair >> 16);
     return true;
 }
@@ -122,7 +119,7 @@ void native_ctx_textures_clear(uint64_t device) {
     if (changed) nb::set(device, ng::kBindTextures);
 }
 void native_ctx_viewport(uint64_t device, const uint32_t* xywh, float zmin, float zmax) {
-    auto& d = context(device).draw;
+    auto& d = context(device).bound;
     const int32_t vp[4] = {int32_t(xywh[0]), int32_t(xywh[1]), int32_t(xywh[2]), int32_t(xywh[3])};
     if (!std::memcmp(d.vp, vp, sizeof vp) && d.znear == zmin && d.zfar == zmax) return;
     std::memcpy(d.vp, vp, sizeof vp), d.znear = zmin, d.zfar = zmax;

@@ -822,3 +822,5 @@ ps4-0133	007ef3a0	function	ordering_end_label		engine.graphics	static	(ordering 
 ps4-0133	007e5d50	function	worker_device_init		engine.graphics	static	(device, globals) | one of the six worker devices	name made up; static decompilation and disassembly; replay test
 ps4-0133	0081b500	function	render_target_display		engine.graphics	static	(table, target) | display buffer becomes record 1's target	name made up; static decompilation and disassembly; replay test
 ps4-0133	007dffc0	function	render_target_read_back		engine.graphics	static	(device, record) | target copied to the memory the CPU reads (+0x48)	name made up; static decompilation and disassembly; replay test
+ps4-0133	007e5990	function	strip_texture_build		engine.graphics	static	(file, bytes, &tag) | a linear 3072 x 32 single-channel texture from a file's bytes past 0x80	name made up; static decompilation and disassembly; replay test
+ps4-0133	00819d20	function	render_target_memory		engine.graphics	static	(w, h, slices, kind, flags, &pitch) | bytes | alignment << 32 of a target of one of 13 kinds	name made up; static decompilation and disassembly; replay test

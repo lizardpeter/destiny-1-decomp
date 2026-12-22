@@ -23,4 +23,7 @@ D1_GAME_ABI uint64_t tag_texture_size(int32_t dim, uint64_t flags, uint64_t a3, 
 D1_GAME_ABI uint32_t tag_texture_create(int32_t dim, uint64_t flags, uint64_t a3, uint32_t format, uint64_t a5, uint8_t mips,
                                         uint16_t w, uint16_t h, uint64_t memory);
 
+// 007e5990: the texture 007d3eb0 makes of a file (for 007ca770, at the device's setup).
+D1_GAME_ABI bool strip_texture_build(const uint8_t* file, int32_t bytes, const uint32_t* tag);
+
 }  // namespace d1::engine::gfx
