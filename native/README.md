@@ -157,7 +157,7 @@ Native renderer (`native/gfx`): the native asset loader is mandatory; engine obj
 | guest frames | `src/runtime.cpp` | guest code walks frame-pointer chains (allocation call-stack capture); calls into the guest start from a terminal frame |
 | kernel | `src/hle_kernel.cpp`, `src/hle_pthread.cpp` | memory (direct memory is a sparse memfd so aliases share pages), time, files (`/app0` → `--app0`), modules, threads, mutex/cond/rwlock, semaphores, event flags |
 | GPU | `src/hle_gpu.cpp` | Retail event/flip ABI adapter; native Vulkan only. No PM4 interpreter or external renderer bridge. |
-| audio | `src/hle_audio.cpp` | paced silent audio out; AJM codec jobs complete with silence |
+| audio | `src/native_audio.cpp`, `src/pc_audio_mix.h` | the PC audio device under Wwise's sinks (P0085); `D1_AUDIO=0`: no sound, `D1_AUDIO_DUMP=<file>`: the game's mix as raw floats. `src/hle_audio.cpp`: voice chat ports that carry nothing |
 | input / services / net | `src/hle_input.cpp`, `src/hle_services.cpp`, `src/hle_net.cpp` | one connected pad, user/system services, libSceLibcInternal subset, network reported as unavailable |
 | game hooks | `src/hooks.cpp` | eboot-specific patches (01.33 offsets only) |
 

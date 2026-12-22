@@ -420,7 +420,8 @@ static bool heap_is_native() {
 // Imports whose only callers in the executable are replaced: bound to an entry that stops the game with the
 // import's name if anything ever reaches it, instead of to the console's code (libc.prx's or the HLE's). Each
 // is retired only when every one of its callers (every CALL of its stub; nothing takes the stub's address)
-// has an enhanced override linked; in a faithful build it stays bound as before.
+// has an enhanced override linked (the one exception, ATRAC9's, is explained at its rows); in a faithful
+// build it stays bound as before.
 struct RetiredImport {
     const char* lib;
     const char* name;
@@ -484,6 +485,27 @@ static constexpr RetiredImport kRetired[] = {
     {"libScePad", "scePadGetControllerInformation", "P0081", {0xada40, 0xae0c0}},
     {"libScePad", "scePadSetVibration", "P0081", {0xae260}},
     {"libScePad", "scePadSetLightBar", "P0081", {0xae390}},
+    // Wwise's sinks and audio frame (P0085): sink_open, sink_close, audio_frame
+    {"libSceAudioOut", "sceAudioOutInit", "P0085", {0xf03960}},
+    {"libSceAudioOut", "sceAudioOutOpen", "P0085", {0xf03960}},
+    {"libSceAudioOut", "sceAudioOutSetVolume", "P0085", {0xf03960}},
+    {"libSceAudioOut", "sceAudioOutOutput", "P0085", {0xf03af0}},
+    {"libSceAudioOut", "sceAudioOutClose", "P0085", {0xf03af0}},
+    {"libSceAudioOut", "sceAudioOutOutputs", "P0085", {0xf03550}},
+    // the hardware decoder, started, stopped and run by sound_engine_start, sound_engine_stop and audio_frame.
+    // Its other callers (the ATRAC9 voices, 00f03e70, 00f03ee0, 00f1c3b0, 00f1c7e0) are reached only through the
+    // codec sound_engine_start registered: the callers here are what makes them reachable.
+    {"libSceAjm", "sceAjmInitialize", "P0085", {0xf034a0}},
+    {"libSceAjm", "sceAjmModuleRegister", "P0085", {0xf034a0}},
+    {"libSceAjm", "sceAjmModuleUnregister", "P0085", {0xf034e0}},
+    {"libSceAjm", "sceAjmFinalize", "P0085", {0xf034e0}},
+    {"libSceAjm", "sceAjmBatchStartBuffer", "P0085", {0xf03550}},
+    {"libSceAjm", "sceAjmBatchWait", "P0085", {0xf03550}},
+    {"libSceAjm", "sceAjmBatchErrorDump", "P0085", {0xf03550}},
+    {"libSceAjm", "sceAjmInstanceCreate", "P0085", {0xf034a0}},
+    {"libSceAjm", "sceAjmInstanceDestroy", "P0085", {0xf034a0}},
+    {"libSceAjm", "sceAjmBatchJobControlBufferRa", "P0085", {0xf034a0}},
+    {"libSceAjm", "sceAjmBatchJobRunSplitBufferRa", "P0085", {0xf034a0}},
 };
 static bool overridden(uint64_t va) {
     for (auto* f = reconstructed_functions(); f; f = f->next)

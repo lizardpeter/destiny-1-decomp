@@ -21,8 +21,6 @@ int prompt_label(uint32_t glyph, char16_t* out, int max) {
     out[k] = 0;
     return k;
 }
-bool audio_open(uint32_t, uint32_t) { return false; }
-void audio_output(const float*, uint32_t) {}
 void run_window_loop() {}
 
 } // namespace d1::render

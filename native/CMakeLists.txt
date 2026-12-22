@@ -122,6 +122,7 @@ add_executable(d1-native
   src/native_input.cpp
   src/hle_gpu.cpp
   src/hle_audio.cpp
+  src/native_audio.cpp
   src/hle_net.cpp
   src/hle_http.cpp
   src/hle_npwebapi.cpp
@@ -239,6 +240,9 @@ if(WIN32)
 endif()
 add_test(NAME native-input COMMAND native-input-test)
 set_tests_properties(native-input PROPERTIES TIMEOUT 30)
+add_executable(pc-audio-test tests/pc_audio_test.cpp)
+target_include_directories(pc-audio-test PRIVATE src)
+add_test(NAME pc-audio COMMAND pc-audio-test)
 add_executable(pc-file-test tests/pc_file_test.cpp)
 target_include_directories(pc-file-test PRIVATE src)
 target_link_libraries(pc-file-test PRIVATE Threads::Threads)

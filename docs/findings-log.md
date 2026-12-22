@@ -921,7 +921,7 @@ right, mouse up looks up.
 ## 2026-10-14: audio, unlimited frame rate, intro skip, and why the world is black
 
 - **Audio**: the game opens one sceAudioOut port (1024 frames, 48 kHz, format 7 = float
-  7.1 "std" order: L R C LFE side back) and Wwise mixes everything in software; no AJM
+  7.1 "std" order: L R C LFE back side; corrected 2026-12-21, this said side back) and Wwise mixes everything in software; no AJM
   codec instance is created through the intro cinematic. d1-native now plays that port
   through SDL (device downmix), paced by the device queue (~3 buffers).
 - **Frame rate**: pacing and tick length share time-control +0x08. The main loop waits
@@ -2370,3 +2370,14 @@ scripts drive it.
   re-arms a trigger on its first report, as the live host did.
 - Bench input: `D1_STATE_PRESS` takes `W@<secs>+<x>/<y>` (walk to a point: face it with the right stick,
   push forward, jump when stuck; points in order). Player position: player globals `0x273EB28` +0x90.
+
+## 2026-12-21: what the game's sound is made of
+
+- **Codecs.** Every Wwise bank in the 01.33 packages (8,869, version 89): 96,929 sounds and 5,648 music tracks with
+  a source, all Wwise Vorbis (plugin 0x00040001), all streamed. No ATRAC9 (0x000C0001), though the executable
+  registers that codec at start (`00f034a0`) and runs its hardware decoder's batch each audio frame (`00f1beb0`)
+  over an always empty list. No AJM instance was ever created in a run.
+- **Speakers.** The mixer's channels are in mask order with LFE last (`00f04d80` fills the volumes by bit: 1, 2, 4,
+  0x10, 0x20, 0x200, 0x400, 8); `00f135e0` writes 7.1 as L R C LFE, 0x10 0x20 (back), 0x200 0x400 (side), the
+  order SDL and Windows use. `00eed100` holds the default angles: front 30, sides 100 (110 when there are only two
+  surround speakers), back 142; stereo 45.

@@ -4,7 +4,7 @@
 #include "pc_controller.h"
 
 namespace d1::render {
-// Native PC window, input and audio services. No firmware types or GPU
+// Native PC window and input services. No firmware types or GPU
 // command builders cross this interface.
 
 // The keyboard and mouse through the bindings (bind_* in d1-native.cfg), for one game input frame:
@@ -65,12 +65,6 @@ WeaponRequest take_weapon_request();  // those, or a test's (hooks.cpp); once pe
 // length, or 0 when nothing is bound.
 bool keyboard_prompts();
 int prompt_label(uint32_t glyph, char16_t* out, int max);
-// Audio (renderer build with a window): open the speakers for 7.1 float frames (SDL order
-// L R C LFE back-L back-R side-L side-R; the device downmixes), and queue a buffer. Output
-// blocks while about three buffers are queued, which paces the game's mixer like the
-// console's audio port.
-bool audio_open(uint32_t freq, uint32_t frames);
-void audio_output(const float* frames8, uint32_t frames);
 void run_window_loop();        // main thread; returns when the window is closed
 
 
