@@ -351,6 +351,7 @@ struct Renderer {
     Options opt;
     Context ctx;
     std::mutex m;
+    std::condition_variable submitted;  // [m] recorded lists went to the GPU (their slots come free next)
     VkCommandPool pool = VK_NULL_HANDLE;
     Buffer ring;
     // The game's constant memory: the device contexts' command-buffer arena, where the engine writes
@@ -378,7 +379,6 @@ struct Renderer {
     std::deque<uint32_t> inflight;          // submitted, in order
     std::vector<uint32_t> idle_subs;
     uint64_t serial_next = 1, serial_done = 0;
-    std::atomic<uint64_t> serial_done_seen{0};  // serial_done, readable without the lock
     std::deque<uint64_t> frame_ends;        // last submission serial of each recent frame
     nb::GpuMemory heap;  // (the backend's: image and buffer device memory)
     nb::Bindless bindless;  // (the backend's: set 0)
@@ -784,16 +784,15 @@ struct Renderer {
     uint64_t ring_oldest = 0;  // a lower bound of oldest_ring()
     uint64_t ring_worker_reserved=0,ring_worker_payload=0;
     VkSemaphore timeline = VK_NULL_HANDLE;  // value = serial of the last completed submission
-    // end-of-pipe work (after_gpu): run by the completion thread when its serial is done
+    // The completion thread: each submission's results when the GPU is done with it, then the end-of-pipe work
+    // (after_gpu) that waits for it.
     struct Done { uint64_t serial; std::function<void()> fn; };
     std::mutex done_m;
     std::condition_variable done_cv;
     std::deque<Done> done_q;
-    std::thread done_thread;
     void completion_loop();
-    void write_results(uint32_t i, uint64_t serial);
-    std::unique_ptr<std::atomic<uint64_t>[]> res_state;    // per submission slot: serial << 2 | 0 results pending, 1 being written, 2 written
     std::deque<std::pair<uint64_t, uint32_t>> done_subs;   // (serial, slot) submitted, results not taken yet [done_m]
+    std::atomic<uint64_t> results_done{0};                 // the last submission whose results the completion thread wrote
     // images and geometry regions dropped while recordings that may use them are in progress
     struct Dead { uint64_t tag; std::unique_ptr<Image> img; std::array<uint64_t, 3> geo; };
     std::mutex grave_m;
@@ -1109,8 +1108,6 @@ bool Renderer::init(const Options& o) {
     }
     // command buffers: enough for a few frames of several submissions each
     subs.resize(256);  // ~30 submissions a frame, a few frames in flight
-    res_state.reset(new std::atomic<uint64_t>[256]);
-    for (int k = 0; k < 256; ++k) res_state[k].store(2);
     for (uint32_t i = 0; i < subs.size(); ++i) {
         VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
         pci.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
@@ -1129,8 +1126,9 @@ bool Renderer::init(const Options& o) {
         VkSemaphoreTypeCreateInfo tci{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
         tci.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
         VkSemaphoreCreateInfo sci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &tci};
-        if (vkCreateSemaphore(ctx.device, &sci, nullptr, &timeline) != VK_SUCCESS) timeline = VK_NULL_HANDLE;
+        if (vkCreateSemaphore(ctx.device, &sci, nullptr, &timeline) != VK_SUCCESS) { log("native renderer: BLOCKER: no timeline semaphore"); return false; }
     }
+    std::thread([this] { completion_loop(); }).detach();
     uint64_t ring_mb = 256;
     if (const char* v = std::getenv("D1_NG_RING_MB")) ring_mb = std::max<uint64_t>(64, std::strtoull(v, nullptr, 10));
     ring = make_buffer(ring_mb << 20, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
@@ -1340,19 +1338,16 @@ void Renderer::submit_sub(uint32_t i, const VkSemaphoreSubmitInfo* wait, const V
     VkSemaphoreSubmitInfo sig[2]{};
     uint32_t nsig = 0;
     if (signal) sig[nsig++] = *signal;
-    if (timeline) {
-        sig[nsig] = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
-        sig[nsig].semaphore = timeline, sig[nsig].value = serial_next, sig[nsig].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-        ++nsig;
-    }
+    sig[nsig] = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+    sig[nsig].semaphore = timeline, sig[nsig].value = serial_next, sig[nsig].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    ++nsig;
     si.signalSemaphoreInfoCount = nsig;
     si.pSignalSemaphoreInfos = sig;
-    res_state[i].store(serial_next << 2, std::memory_order_release);
     {
         std::lock_guard dl(done_m);
         done_subs.push_back({serial_next, i});
-        while (done_subs.size() > 4096) done_subs.pop_front();  // (no completion thread yet: only the newest matter)
     }
+    done_cv.notify_one();
     const uint64_t ts0 = now_ns();
     const VkResult r = vkQueueSubmit2(ctx.queue, 1, &si, sb.fence);
     st.t_submit += now_ns() - ts0;
@@ -1395,18 +1390,15 @@ void Renderer::submit_recorded_group(const uint32_t* slots,size_t count){
             infos[j]={VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
             infos[j].commandBufferInfoCount=1;
             infos[j].pCommandBufferInfos=&commands[j];
-            if(timeline){
-                signals[j]={VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
-                signals[j].semaphore=timeline;signals[j].value=serial;
-                signals[j].stageMask=VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-                infos[j].signalSemaphoreInfoCount=1;
-                infos[j].pSignalSemaphoreInfos=&signals[j];
-            }
-            res_state[i].store(serial<<2,std::memory_order_release);
+            signals[j]={VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+            signals[j].semaphore=timeline;signals[j].value=serial;
+            signals[j].stageMask=VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+            infos[j].signalSemaphoreInfoCount=1;
+            infos[j].pSignalSemaphoreInfos=&signals[j];
             done_subs.push_back({serial,i});
         }
-        while(done_subs.size()>4096)done_subs.pop_front();
     }
+    done_cv.notify_one();
     const uint64_t start=now_ns();
     const auto result=vkQueueSubmit2(ctx.queue,uint32_t(count),infos.data(),fence);
     st.t_submit+=now_ns()-start;
@@ -1424,21 +1416,6 @@ void Renderer::submit_recorded_group(const uint32_t* slots,size_t count){
     ++grouped_submissions;queue_calls_saved+=count-1;
 }
 
-
-// The GPU's results where the game reads them (occlusion counts, small targets): once per
-// submission, in submission order, by whichever comes first - the completion thread (without
-// the renderer's lock: end-of-pipe labels must not wait for recording) or retire_one.
-void Renderer::write_results(uint32_t i, uint64_t serial) {
-    uint64_t z = serial << 2;  // (state of that submission: a slot reused since is left alone)
-    if (res_state[i].compare_exchange_strong(z, serial << 2 | 1, std::memory_order_acq_rel)) {
-        Sub& sb = subs[i];
-        write_zpass_results(sb);
-        write_read_backs(sb);
-        res_state[i].store(serial << 2 | 2, std::memory_order_release);
-        return;
-    }
-    while (res_state[i].load(std::memory_order_acquire) == (serial << 2 | 1)) std::this_thread::yield();
-}
 
 void Renderer::retire_one(bool known_complete,bool reclaim) {
     if (inflight.empty()) return;
@@ -1483,11 +1460,11 @@ void Renderer::retire_one(bool known_complete,bool reclaim) {
         }
         sb.passes.clear();
     }
-    write_results(i, sb.serial);
+    // (its results: written by the completion thread, which a slot in use waits for)
+    for (uint64_t v; (v = results_done.load(std::memory_order_acquire)) < sb.serial;) results_done.wait(v, std::memory_order_acquire);
     for (auto& b : sb.staging) free_buffer(b);
     sb.staging.clear();
     serial_done = std::max(serial_done, sb.serial);
-    if (serial_done > serial_done_seen.load()) serial_done_seen.store(serial_done);
     if (lt_on) { std::lock_guard l(lt_m); sb.lt_refs.clear(); }
     sb.state = Sub::Idle;
     idle_subs.push_back(i);
@@ -1593,6 +1570,9 @@ void Renderer::retire_completed() {
             }
             completed=fence;
         }
+        // (its results not written yet: retired at the next look. Waiting here would hold the renderer's lock, and every
+        // recording thread, for as long as the driver takes to give them)
+        if(results_done.load(std::memory_order_acquire)<subs[inflight.front()].serial)break;
         retire_one(true,false);retired=true;
     }
     if(retired)reap();
@@ -2700,7 +2680,7 @@ bool Renderer::pipeline_now(Pipeline* p) {
         ++st.waiting_pipeline;
         build_pipeline(*j);
     } else {
-        while (p->status.load(std::memory_order_acquire) == Pipeline::Pending) std::this_thread::yield();
+        p->status.wait(Pipeline::Pending, std::memory_order_acquire);
     }
     return p->ready();
 }
@@ -3211,10 +3191,10 @@ void Renderer::build_pipeline(PipelineJob& jr) {
                     }
                 }
             }
-            j->p->status.store(Pipeline::Failed, std::memory_order_release);
+            j->p->status.store(Pipeline::Failed, std::memory_order_release), j->p->status.notify_all();
         } else {
             j->p->pipeline.store(pipe, std::memory_order_release);
-            j->p->status.store(Pipeline::Ready, std::memory_order_release);
+            j->p->status.store(Pipeline::Ready, std::memory_order_release), j->p->status.notify_all();
             {  // then the optimised one, in the background (lowest priority: the end of the queue)
                 auto opt_job = std::make_shared<PipelineJob>(*j);
                 opt_job->optimise = true;
@@ -3427,9 +3407,9 @@ struct Renderer::ListScope {
             g.retire_completed();
             g.begin_record();
             while (R.cur == UINT32_MAX) {  // every slot is recorded and waiting for the queue thread
-                lk.unlock();
-                std::this_thread::yield();
-                relock();
+                const uint64_t t = now_ns();
+                g.submitted.wait_for(lk, std::chrono::milliseconds(1));  // (or one has completed)
+                waited += now_ns() - t;
                 g.retire_completed();
                 g.begin_record();
             }
@@ -4762,6 +4742,7 @@ void Renderer::submit_recorded(const std::vector<uint32_t>& handles) {
     }
     submit_recorded_group(group.data(),n);
     retire_completed();
+    submitted.notify_all();
 }
 
 void Renderer::discard_recorded(uint32_t h) {
@@ -5348,7 +5329,7 @@ void Renderer::end_frame() {
     frame_ends.push_back(serial_next - 1);
     while (frame_ends.size() > opt.frames_in_flight) {
         // (with m held by the caller: released while waiting, so lists keep being recorded)
-        if (timeline && serial_done < frame_ends.front()) {
+        if (serial_done < frame_ends.front()) {
             VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
             wi.semaphoreCount = 1, wi.pSemaphores = &timeline, wi.pValues = &frame_ends.front();
             const uint64_t tw = now_ns();
@@ -5676,50 +5657,47 @@ void after_gpu(std::function<void()> fn) {
         g->retire_completed();
     }
     std::unique_lock dl(g->done_m);
-    if (g->done_q.empty() && g->serial_done_seen.load() >= serial) {
+    if (g->done_q.empty() && g->results_done.load(std::memory_order_acquire) >= serial) {
         dl.unlock();
         return fn();  // (nothing pending: as a GPU that is already idle)
     }
-    if (!g->done_thread.joinable()) g->done_thread = std::thread([] { g->completion_loop(); });
     g->done_q.push_back({serial, std::move(fn)});
     g->done_cv.notify_one();
 }
 
+// The GPU's results where the game reads them (occlusion counts, targets read back), once per submission and in
+// order, and the end-of-pipe work of each: without the renderer's lock, so recording goes on.
 void Renderer::completion_loop() {
+    uint64_t finished = 0;  // (the timeline's value, as last seen)
+    std::unique_lock dl(done_m);
     for (;;) {
-        Done d;
-        {
-            std::unique_lock dl(done_m);
-            done_cv.wait(dl, [&] { return !done_q.empty(); });
-            d = std::move(done_q.front());
+        done_cv.wait(dl, [&] { return !done_subs.empty() || !done_q.empty(); });
+        if (!done_q.empty() && done_q.front().serial <= results_done.load(std::memory_order_relaxed)) {
+            const auto fn = std::move(done_q.front().fn);
+            dl.unlock();
+            fn();
+            dl.lock();
+            done_q.pop_front();  // (only now: after_gpu runs nothing ahead of it)
+            continue;
         }
-        if (timeline) {  // (without the renderer's lock: recording goes on)
-            if (serial_done_seen.load() < d.serial) {
-                VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
-                wi.semaphoreCount = 1, wi.pSemaphores = &timeline, wi.pValues = &d.serial;
-                const VkResult result = vkWaitSemaphores(ctx.device, &wi, UINT64_MAX);
-                if (result != VK_SUCCESS) {
-                    log("native renderer: GPU completion timeline wait failed (%d)", int(result));
-                    std::_Exit(1);
-                }
+        const auto [serial, slot] = done_subs.front();  // (work that waits for a submission comes after it)
+        done_subs.pop_front();
+        dl.unlock();
+        if (finished < serial) {
+            VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
+            wi.semaphoreCount = 1, wi.pSemaphores = &timeline, wi.pValues = &serial;
+            VkResult r = vkWaitSemaphores(ctx.device, &wi, UINT64_MAX);
+            if (r == VK_SUCCESS) r = vkGetSemaphoreCounterValue(ctx.device, timeline, &finished);
+            if (r != VK_SUCCESS) {
+                log("native renderer: GPU completion timeline wait failed (%d)", int(r));
+                std::_Exit(1);
             }
-            for (;;) {  // the results of every submission up to it, into guest memory, in order
-                std::pair<uint64_t, uint32_t> e;
-                {
-                    std::lock_guard dl(done_m);
-                    if (done_subs.empty() || done_subs.front().first > d.serial) break;
-                    e = done_subs.front();
-                    done_subs.pop_front();
-                }
-                write_results(e.second, e.first);
-            }
-        } else {
-            std::lock_guard lk(m);
-            wait_serial(d.serial);
         }
-        d.fn();
-        std::lock_guard dl(done_m);
-        done_q.pop_front();
+        write_zpass_results(subs[slot]);
+        write_read_backs(subs[slot]);
+        results_done.store(serial, std::memory_order_release);
+        results_done.notify_all();
+        dl.lock();
     }
 }
 

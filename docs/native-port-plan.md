@@ -1390,6 +1390,19 @@ its draw was the first to need, looked every texture up again and marked all sta
 - The slice of a layered target a pass renders is the binding's (`ListRecording::slice`). It was kept in the shared
   image, where two lists recorded at once could change each other's.
 
+### What it costs (measured 2026-12-22, `perf` on Earth patrol, lavapipe)
+
+- The renderer's own code on the engine's threads: about 10 ms of CPU a frame for 8,000 to 9,000 draws over four job
+  threads, about 1 us a draw. The rest of a draw's time in the statistics is the driver, and waiting for a core.
+- One job thread spent 350 to 400 ms a frame spinning: a submission's results (occlusion counts, targets read back) were
+  written by the completion thread or by whoever retired the submission, and the second waited for the first in a yield
+  loop, with the renderer's lock held. Now only the completion thread writes them (`completion_loop`), a submission is
+  retired once they are written, and what has to wait sleeps (`std::atomic::wait`). The job threads' CPU went from 548 to
+  196 ms a frame.
+- What is left of long holds of the renderer's lock on lavapipe (up to 1.8 s, with no CPU used) is that driver making an
+  image view, which waits for its queue. Not expected of a GPU driver; to be looked at in a real run's statistics
+  ("waiting for the renderer lock").
+
 ## No console surface layout (P0093)
 
 The console library's texture layout was still computed in three places, and nothing read the results but a memory size:
