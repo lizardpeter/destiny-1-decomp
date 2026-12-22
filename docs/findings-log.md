@@ -2392,3 +2392,17 @@ scripts drive it.
   for 40 s a minute into a run: logged at 20.0 s, ended at 40.0 s, and the run went on to its end.
 - That a run with 2 s frames was stopped fits the limit only if several slow frames held one tick; the reason those
   ticks took 20 s was not looked into.
+
+## 2026-12-22: the language, and how the game stops itself
+
+- **Language.** `language_init` (`00291870`) sets the wanted one; the sku manager (`001dd590`) takes it if the content's
+  list has it (sku_config.txt here: mask 1117 = english, german, french, spanish, italian, portuguese) and else
+  english. The list is not what is installed: this copy has packages for english only (117 files), so following the PC's
+  language alone would leave a French PC without text. The port looks for the files.
+- **The stop** (`009489d0`, RELEASE_VHALT; first argument the kind, then a format). Kinds 1 and 3 tell the player
+  something (`0194c8d0` / `0194c880` by language), 4 nothing. It used to end here at its first progress report:
+  `crash_progress` (`0005b0e0`) calls sceGnmSubmitDone, which aborted, so the message after it was never reached. With
+  P0095 it runs to its end: tested by calling it 300 frames into a run with kinds 1, 3 and 4.
+- **Content check.** A stop of kind 1 ("Problem reading game content") also sets a persistent flag (`00084300(4)`); the
+  next start then verifies every package in `bootflow:package_registration` (`0079e740`; flag 5 set, 4 cleared when it
+  passes) behind a progress bar. 45 GB took 18 minutes on the test machine, where it looked like a hang.

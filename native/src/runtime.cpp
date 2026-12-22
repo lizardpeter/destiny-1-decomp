@@ -509,6 +509,18 @@ static constexpr RetiredImport kRetired[] = {
     {"libSceAjm", "sceAjmInstanceDestroy", "P0085", {0xf034a0}},
     {"libSceAjm", "sceAjmBatchJobControlBufferRa", "P0085", {0xf034a0}},
     {"libSceAjm", "sceAjmBatchJobRunSplitBufferRa", "P0085", {0xf034a0}},
+    // The system software: the engine asks the PC (native_system.h).
+    {"libSceCommonDialog", "sceCommonDialogInitialize", "P0095", {0x2280}},
+    {"libSceSystemServiceSuspend", "sceSystemServiceEnableSuspendNotification", "P0095", {0x2280}},
+    {"libSceSystemServiceSuspend", "sceSystemServiceDeclareReadyForSuspend", "P0095", {0x67490}},
+    {"libSceSystemService", "sceSystemServiceReceiveEvent", "P0095", {0x295460}},
+    {"libSceSystemService", "sceSystemServiceParamGetInt", "P0095", {0x291870}},
+    {"libSceSystemService", "sceSystemServiceHideSplashScreen", "P0095", {0x7e56c0}},
+    {"libSceGnmDriver", "sceGnmSubmitDone", "P0095", {0x7e56c0, 0x5b0e0}},
+    {"libSceMsgDialog", "sceMsgDialogInitialize", "P0095", {0x79ef50, 0xb40660}},
+    {"libSceMsgDialog", "sceMsgDialogOpen", "P0095", {0x79ef50, 0xb40660}},
+    {"libSceMsgDialog", "sceMsgDialogTerminate", "P0095", {0x79eec0, 0x79ef50, 0xb40660}},
+    {"libSceMsgDialog", "sceMsgDialogUpdateStatus", "P0095", {0x79eec0, 0xb40660, 0xb40770}},
 };
 static bool overridden(uint64_t va) {
     for (auto* f = reconstructed_functions(); f; f = f->next)

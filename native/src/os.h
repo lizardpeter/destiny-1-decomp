@@ -54,6 +54,9 @@ void make_dirs(const std::string& path);
 
 // ---- user-facing errors: a message box on Windows (a console window may close at once)
 void error_box(const std::string& text);
+void message_box(const std::string& text, bool error);  // in front of the game; returns when it is closed
+// The language the user has the system in, as a tag ("fr-FR", on Linux "fr_FR.UTF-8"); empty: unknown.
+std::string user_language();
 
 // ---- processes: start a helper (the backend) that dies with us
 bool spawn_child(const std::string& exe, const std::string& args, const std::string& log_file);

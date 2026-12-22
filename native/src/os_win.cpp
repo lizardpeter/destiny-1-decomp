@@ -346,6 +346,18 @@ void make_dirs(const std::string& path) {
 void error_box(const std::string& text) {
     MessageBoxW(nullptr, widen(text).c_str(), L"Destiny (d1-native)", MB_OK | MB_ICONERROR);
 }
+void message_box(const std::string& text, bool error) {
+    MessageBoxW(nullptr, widen(text).c_str(), L"Destiny (d1-native)",
+                MB_OK | MB_TOPMOST | MB_SETFOREGROUND | (error ? MB_ICONERROR : MB_ICONINFORMATION));
+}
+
+std::string user_language() {
+    wchar_t w[LOCALE_NAME_MAX_LENGTH];
+    const int n = LCIDToLocaleName(MAKELCID(GetUserDefaultUILanguage(), SORT_DEFAULT), w, int(std::size(w)), 0);
+    std::string s;
+    for (int i = 0; i + 1 < n; ++i) s += char(w[i]);  // (ASCII)
+    return s;
+}
 
 // ------------------------------------------------------------------ processes
 // The child joins a job object that is closed (killing it) when this process exits.

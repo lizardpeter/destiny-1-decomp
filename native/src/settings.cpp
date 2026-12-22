@@ -28,6 +28,10 @@ game_dir = game                # [D1_GAME_DIR]
 # Your name in the game (PSN online id): 3-16 letters, digits, - or _.
 name = Guardian                # [D1_NAME]
 
+# The game's language: auto (the one Windows is in), or english, japanese, german, french, spanish, mexican,
+# italian, portuguese, ... Only a language whose files are in the game folder can be used; otherwise English.
+language = auto                # [D1_LANGUAGE]
+
 # Backend: local (start d1-backend from this folder), off, or a server's host name / IP.
 backend = local                # [D1_BACKEND]
 
@@ -214,6 +218,7 @@ static void apply_setting(const std::string& key, const std::string& v) {
     else if (key == "discord") s.discord = truthy(v);
     else if (key == "discord_app_id") s.discord_app_id = v;
     else if (key == "name") s.name = v;
+    else if (key == "language") s.language = v;
     else if (key == "game_log") s.game_log = truthy(v);
     else if (key == "skip_intro") s.skip_intro = truthy(v);
     else if (apply_mouse_setting(s.mouse, key, v)) {}
@@ -314,6 +319,7 @@ void load_settings(const std::string& path) {
     if (const char* v = getenv("D1_DISCORD")) s.discord = truthy(v);
     if (const char* v = getenv("D1_DISCORD_APP_ID")) s.discord_app_id = v;
     if (const char* v = getenv("D1_NAME")) s.name = v;
+    if (const char* v = getenv("D1_LANGUAGE")) s.language = v;
     if (const char* v = getenv("D1_SKIP_INTRO")) s.skip_intro = truthy(v);
     if (const char* v = getenv("D1_PROMPTS")) s.prompts = v;
     if (const char* v = getenv("D1_AIM")) s.aim_toggle = std::string(v) == "toggle";

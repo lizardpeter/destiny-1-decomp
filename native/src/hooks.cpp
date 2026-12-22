@@ -21,6 +21,7 @@
 #include <tuple>
 #include <mutex>
 #include "hle.h"
+#include "native_system.h"
 #include "os.h"
 #include "pc_frontend.h"
 #include "host_memory.h"
@@ -996,7 +997,7 @@ static bool join_friend(const std::string& friend_id) {
     std::memcpy(param, sid.data(), std::min<size_t>(sid.size(), 44));
     std::memcpy(param + 0x78, friend_id.data(), std::min<size_t>(friend_id.size(), 16));
     log("join: joining %s's session %s", friend_id.c_str(), sid.c_str());
-    push_system_event(0x10000002, param, sizeof param);
+    native_post_invitation(param, sizeof param);
     return true;
 }
 

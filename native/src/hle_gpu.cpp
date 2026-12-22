@@ -234,19 +234,6 @@ D1_GPU_BLOCKER(sceVideoOutAddVblankEvent)
 D1_GPU_BLOCKER(sceVideoOutGetResolutionStatus)
 D1_GPU_BLOCKER(sceVideoOutSubmitFlip)
 D1_GPU_BLOCKER(sceKernelAddGpuExceptionEvent)
-// The one way the engine still gets here is its fatal stop (RELEASE_VHALT, 009489d0), which shows a crash screen of
-// its own: the reason it formatted (0274412c) is what matters, so it goes to the log.
-void dump_all_threads();  // runtime.cpp
-static int32_t blocked_sceGnmSubmitDone() {
-    const char* reason = reinterpret_cast<const char*>(rt().modules[0].base + 0x274412C);
-    if (*reason) log("the game stopped itself (RELEASE_VHALT): %.1023s", reason);
-    else log("nd: BLOCKER: the console's sceGnmSubmitDone was called; the engine reaches the presenter natively");
-    dump_all_threads();
-    std::fflush(nullptr);
-    if (*reason) os::error_box("The game found a problem it can't continue from, and stopped:\n\n" + std::string(reason, strnlen(reason, 1023)) + "\n\nDetails are in d1-native.log.");
-    std::abort();
-}
-HLE("sceGnmSubmitDone", blocked_sceGnmSubmitDone)
 D1_GPU_BLOCKER(sceGnmAddEqEvent)
 D1_GPU_BLOCKER(sceGnmDrawInitDefaultHardwareState)
 D1_GPU_BLOCKER(sceGnmDispatchInitDefaultHardwareState)

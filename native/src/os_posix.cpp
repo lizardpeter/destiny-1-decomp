@@ -149,6 +149,13 @@ void make_dirs(const std::string& path) {
 }
 
 void error_box(const std::string&) {}  // the terminal shows the log
+void message_box(const std::string&, bool) {}
+
+std::string user_language() {
+    for (const char* name : {"LC_ALL", "LC_MESSAGES", "LANG"})
+        if (const char* v = getenv(name); v && *v) return v;
+    return {};
+}
 
 bool spawn_child(const std::string& exe, const std::string& args, const std::string& log_file) {
     pid_t pid = fork();

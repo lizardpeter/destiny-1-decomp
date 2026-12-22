@@ -26,6 +26,8 @@ struct Settings {
     // the player's name: the PSN online id and console user name the game sees (3-16 of
     // A-Z a-z 0-9 - _)
     std::string name = "Guardian";
+    // the game's language: "auto" (the PC's), or one by name ("french") or tag ("fr"). English if its files aren't installed.
+    std::string language = "auto";
     // backend: "local" starts d1-backend from the executable's folder; "off" plays without
     // one; anything else is the host name or address of a backend server.
     std::string backend = "local";

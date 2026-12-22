@@ -118,6 +118,7 @@ add_executable(d1-native
   src/hle_kernel.cpp
   src/hle_pthread.cpp
   src/hle_services.cpp
+  src/native_system.cpp
   src/native_controller.cpp
   src/native_input.cpp
   src/hle_gpu.cpp
@@ -241,6 +242,10 @@ if(WIN32)
 endif()
 add_test(NAME native-input COMMAND native-input-test)
 set_tests_properties(native-input PROPERTIES TIMEOUT 30)
+add_executable(pc-language-test tests/pc_language_test.cpp)
+target_compile_features(pc-language-test PRIVATE cxx_std_20)
+add_test(NAME pc-language COMMAND pc-language-test)
+
 add_executable(frame-pace-test tests/frame_pace_test.cpp)
 target_include_directories(frame-pace-test PRIVATE src)
 add_test(NAME frame-pace COMMAND frame-pace-test)
