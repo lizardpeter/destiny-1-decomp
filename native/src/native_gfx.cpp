@@ -342,11 +342,11 @@ thread_local decltype(ng::resource_gate().change()) pending_mip_bind;
 thread_local bool t_mips_pair=false;  // inside tag_resource_event's high-mip bind and mip apply (P0071)
 // A vertex (4) or index (6) buffer the engine bound, re-pointed or created: its native buffer, which the
 // object holds (VertexBufferData / IndexBufferData::native_buffer).
-void bind_buffer(uint32_t type,uint32_t handle,uint64_t obj,bool repoint) {
+void bind_buffer(uint32_t type,uint32_t handle,uint64_t obj) {
     using namespace engine::gfx;
     const auto b=type==4?ng::binding::vertex_source(reinterpret_cast<const void*>(obj)):ng::binding::index_source(reinterpret_cast<const void*>(obj));
     uint32_t& ref=type==4?reinterpret_cast<VertexBufferData*>(obj)->native_buffer:reinterpret_cast<IndexBufferData*>(obj)->native_buffer;
-    ref=ng::engine_buffer_bind(ref,obj,handle,b.base,b.size,repoint);
+    ref=ng::engine_buffer_bind(ref,obj,handle,b.base,b.size);
 }
 // The publication gate held across a buffer leaf's field writes and its native buffer (P0073).
 thread_local decltype(ng::resource_gate().change()) t_publish;
@@ -1039,10 +1039,10 @@ void native_resource_pool_destroyed(uint32_t pool, bool) {
     ng::engine_shaders_pool_released(pool);
 }
 void native_index_buffer_created(uint32_t handle) {
-    if (const uint64_t obj = nr::resolve_handle_safe(handle); obj >= 0x10000) resev::bind_buffer(6, handle, obj, false);
+    if (const uint64_t obj = nr::resolve_handle_safe(handle); obj >= 0x10000) resev::bind_buffer(6, handle, obj);
 }
 void native_vertex_buffer_created(uint32_t handle) {
-    if (const uint64_t obj = nr::resolve_handle_safe(handle); obj >= 0x10000) resev::bind_buffer(4, handle, obj, false);
+    if (const uint64_t obj = nr::resolve_handle_safe(handle); obj >= 0x10000) resev::bind_buffer(4, handle, obj);
 }
 void native_shader_built(void* obj, bool vs, const void* code, uint32_t code_bytes, const void* fetch, uint32_t fetch_bytes) {
     ng::engine_shader_built(obj, vs, code, code_bytes, fetch, fetch_bytes);
@@ -1112,7 +1112,7 @@ void native_texture_bound(void* object, uint32_t handle, uint64_t address, bool 
     else ng::engine_texture_bind(object, handle, address, repoint);
 }
 void native_buffer_bound(void* object, uint32_t handle, bool index, bool repoint) {
-    resev::bind_buffer(index ? 6 : 4, handle, reinterpret_cast<uint64_t>(object), repoint);
+    resev::bind_buffer(index ? 6 : 4, handle, reinterpret_cast<uint64_t>(object));
 }
 void native_shader_bound(void* object, uint32_t handle, uint64_t address, bool vs, bool repoint) {
     if (!repoint || !ng::engine_shader_carried(object, vs)) ng::engine_shader_bound(object, handle, address, vs);

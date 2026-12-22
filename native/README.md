@@ -125,7 +125,6 @@ Native renderer (`native/gfx`): the native asset loader is mandatory; engine obj
 | Legacy frame skipping | Removed: all submitted frames execute on the native renderer; no fabricated occlusion results |
 | Native device | Required; startup fails if the native renderer or required device hooks cannot be installed. The retail submit boundary associates engine record addresses with native lists, not packet tokens |
 | Early recording | Retail device adapter now records only in actual submit order, including the original close-time completion labels. Parallel native secondary command recording remains enabled |
-| `D1_NG_FEEDBACK_COPY=0` | (testing) draws that sample a render target they also render into read it in place, as before test-29 (undefined in Vulkan: garbage on most real GPUs) |
 | `D1_NG_LOG_FEEDBACK=1` / `D1_NG_LOG_SNAPS=1` / `D1_NG_LOG_DMA_TEX=1` | (diagnostics) draws that sample their own render targets / the target copies made for them / copy-queue writes into texture memory |
 | `D1_NG_ASYNC=0` | record and submit on the game's submitting thread (default: a separate GPU queue thread, at most 2 flips ahead) |
 | `D1_NG_RING_SYSMEM=1` | keep the upload ring in system memory (default: device-local host-visible memory when the GPU offers it) |

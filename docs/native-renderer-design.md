@@ -239,11 +239,11 @@ found in the code. Neither shows on lavapipe, which renders draws in order throu
   caches are not coherent with texture reads). In Vulkan it is undefined, and real GPUs with
   compressed depth and color (Intel's HiZ / CCS most of all) return garbage that changes every
   frame.
-  - Each run of draws into the same targets is checked before it is recorded
-    (`feedback_snapshots`).
-  - A sampled attachment the run does not write is read in place: Vulkan allows it while no
-    command of the render pass instance writes it. The pass is split when a later run writes
-    it, or when an earlier run did.
+  - A draw that samples an attachment of its pass is checked before it is recorded
+    (`read_attachments`).
+  - A sampled attachment the draw does not write is read in place: Vulkan allows it while no
+    command of the render pass instance writes it. The pass is split when a later draw writes
+    it, or when an earlier one did.
   - An attachment the run also writes is copied first, and the draws sample the copy (as GCN
     reads the contents from before the pass). Copies stay valid within one command buffer
     until something writes the attachment.

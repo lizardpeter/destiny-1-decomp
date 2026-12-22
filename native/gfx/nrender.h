@@ -190,7 +190,7 @@ uint64_t material_generation();
 // by the engine's handle.
 // An engine vertex or index buffer bound (repoint: moved): its native buffer, whose reference the object
 // keeps (returned).
-uint32_t engine_buffer_bind(uint32_t ref, uint64_t object, uint32_t handle, uint64_t base, uint64_t size, bool repoint);
+uint32_t engine_buffer_bind(uint32_t ref, uint64_t object, uint32_t handle, uint64_t base, uint64_t size);
 // a package's pool was released: its buffers end
 void engine_buffers_released(uint32_t pool);
 // The engine bound a shader resource (type 9 vertex shader, type 8 pixel shader) to the memory its program

@@ -258,7 +258,7 @@ Progress:
 - Step 4, setters and draws: the target bindings begin the render pass, clears and draws are recorded at
   their calls, and each setter binds its state on the list's command buffer at its call; a draw binds only
   a pipeline whose inputs changed ("Renderer: remaining work", item 2, 2026-12-21). The draw record is gone
-  (P0094). Not yet: draws that read an attachment of their own pass, or need a first upload, take the lock.
+  (P0094), and every draw goes one way ("One way to draw" below).
 
 ## Next steps (start here)
 
@@ -916,7 +916,7 @@ never optimise the translation). The order now:
    become the barriers. Command-list begin/inherit/end/submit (`007dcce0`, `007dd6a0`, `007dcec0`,
    `007dd060`) become command buffers and `vkQueueSubmit` in the engine's order. Each function is
    reconstructed faithfully in `src/` and the native version is its override. Deletes: draw capture and
-   draw records, record_list and its replay, pre-pass, resolve_draw_resources, feedback snapshots,
+   draw records, record_list and its replay, pre-pass, per-draw resource lookups,
    hazard inference, the renderer lock on the draw path, pass tags, the per-thread and shared lookup
    caches.
 3. **Ahead-of-time shaders** with pipeline libraries (done: every shader in the packages is compiled
@@ -1355,7 +1355,7 @@ call reset part of it, copied its arguments in and handed it on by a kind tag. N
 `native_draw*` and `native_clear` record into the context's list from these directly (`recording_draw`,
 `recording_clear`). Streams and the index buffer are a native buffer and an offset into it: no engine address is kept,
 subtracted from a base or checked against a range. Deleted: `capture_live`, the push through a thread-local device, the
-draw kinds, the pre-pass (its one job left, a buffer's first upload, is `upload_buffers`), pass tags and their
+draw kinds, the pre-pass (its one job left, a buffer's first upload, went next: see "One way to draw"), pass tags and their
 statistics.
 
 The rest of the capture model went with it: texture leases and epochs, per-source texture identities, epoch cohorts,
@@ -1364,6 +1364,31 @@ setter apart is a plain reader/writer lock (`ng::resource_gate`).
 
 An engine buffer or texture asset is read where the engine hands its memory over, in that call, with one check that the
 memory is readable. The two-step capture and re-validation of mapping identities is gone.
+
+## One way to draw
+
+After the draw record there were still two ways to record a draw: at once into the open pass, or through a "run" under
+the renderer's lock (about 130 of 8,000 a frame in Earth patrol). A run looked its targets up again, uploaded buffers
+its draw was the first to need, looked every texture up again and marked all state due again. Now there is one,
+`Renderer::recording_draw`:
+
+- **A loaded buffer is native from its bind.** `engine_buffer_bind` takes device-local memory, writes the engine's bytes
+  to a staging page and returns; the copies are recorded ahead of the next lists submitted (`record_buffer_copies`), so
+  ahead of any draw that can name the buffer. Before, the bytes went to a second copy in host memory, then a queue, then
+  a loader thread, and a draw that came first uploaded its own. A list never takes the last submission slot: it is kept
+  for the upload list.
+- **A draw that samples an attachment of its pass** says so by its slots (`AttachmentRead`). `read_attachments` decides
+  what each reads: the attachment in place (not written by the draw, or only its other aspect), the attachment at the
+  draw's own pixel (a Vulkan 1.4 local read), or a copy (`snapshot_attachments`, the one case that takes the lock). Only
+  those slots' views change, for that draw. This is Vulkan's rule for reading what is being rendered; no PS4 state is
+  involved.
+- What an open pass's draws read and wrote ends with the pass (`end_pass`). Before, a copy made for one pass could be
+  taken for the next pass's on the same targets when only draws without render-target textures came between.
+- A render-target record's fill number never wraps to 0 (`nb::begin_fill`). It did once in 4096 fills, and a reference
+  with fill 0 is the plain record id, which means no target: everything drawn into that target was dropped until its
+  next fill (seen as "skipped: no target", up to 300 draws in one frame).
+- The slice of a layered target a pass renders is the binding's (`ListRecording::slice`). It was kept in the shared
+  image, where two lists recorded at once could change each other's.
 
 ## No console surface layout (P0093)
 

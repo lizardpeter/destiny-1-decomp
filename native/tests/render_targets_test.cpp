@@ -35,8 +35,12 @@ int main() {
     CHECK(fill_ref(0) == kNoFill && fill_ref(kRecords) == kNoFill);
     CHECK(image_of(kNoFill) == 0);
 
-    // the fill number wraps, and a reused number starts with no image
-    for (uint32_t i = 0; i < kFills; ++i) begin_fill(7);
+    // the fill number wraps, and a reused number starts with no image; every fill on the way is one an engine
+    // field can name (fill 0 would read as the plain id, no target)
+    for (uint32_t i = 1; i < kFills; ++i) {
+        begin_fill(7);
+        CHECK(fill_ref_of(fill_ref(7)) == fill_ref(7));
+    }
     CHECK(current_fill(7) == f2);
     CHECK(image(7, f2) == 0);
 

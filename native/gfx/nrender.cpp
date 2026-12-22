@@ -222,7 +222,6 @@ struct Image : nb::Image {
     uint32_t swap = 0;  // render target COMP_SWAP
     uint64_t base = 0;
     std::atomic<uint64_t> last_used{0};  // (latest submission that used it; recording threads raise it: touch_image)
-    uint32_t bind_slice = 0;  // layered target: the slice the current pass renders
     uint32_t torn = 0;
     std::atomic<uint64_t> last_frame{0};  // st.frames when last used (frame-based eviction horizon)
 };
@@ -266,7 +265,7 @@ struct Stats {
     uint64_t mips_filled = 0;                 // geometry cache uploads
     // CPU time per phase (ns): targets+textures pre-pass, the setters' state bound, the draw calls' pipelines and
     // commands; frames counted for averages
-    uint64_t predicated = 0, zpass_dumps = 0, t_bind = 0, t_view = 0, t_vkimg = 0, t_heap = 0, t_tgt = 0, t_tex_load = 0, t_pre = 0, t_pipe = 0, t_set = 0, t_cmd = 0, binds = 0, t_frames = 0, t_draws = 0, memo_hits = 0, memo_misses = 0;
+    uint64_t predicated = 0, zpass_dumps = 0, t_bind = 0, t_view = 0, t_vkimg = 0, t_heap = 0, t_tex_load = 0, t_pipe = 0, t_set = 0, t_cmd = 0, binds = 0, t_frames = 0, t_draws = 0, memo_hits = 0, memo_misses = 0;
     uint64_t t_wait = 0, t_submit = 0;  // waiting for the GPU (fences), vkQueueSubmit2
     // CPU time (ns) spent translating shaders and building pipelines, on whatever thread did it
     std::atomic<uint64_t> t_translate{0}, t_pipeline_build{0};
@@ -294,8 +293,6 @@ struct Sub {
     uint64_t submit_no = 0;   // the first recording that used it (what it may reference)
     uint64_t ring_begin = 0;  // ring position (absolute) when recording started
     std::vector<Buffer> staging;
-    std::vector<Buffer> geo_staging;
-    uint64_t geo_staging_used = 0, geo_staging_committed = 0;
     std::vector<uint64_t> lt_refs;  // (D1_NG_CHECK_LIFETIME) geometry allocations its draws bind: block << 40 | offset
     std::vector<VkDescriptorPool> pools;            // descriptor sets of this submission's draws
     size_t pool = 0;                                // the pool being allocated from
@@ -394,7 +391,6 @@ struct Renderer {
     std::mutex geo_block_m;
     uint64_t geo_bytes = 0;
     bool geo_alloc(uint64_t size, int& block, uint64_t& off, bool device_local = false);
-    Buffer* geometry_staging(uint64_t bytes, StagingSpan& span);
     void geo_free_now(int block, uint64_t off, uint64_t size);
     void geo_free_later(int block, uint64_t off, uint64_t size);
     uint64_t pcache_saved_pipelines = 0;
@@ -517,13 +513,8 @@ struct Renderer {
         bool lr = false;
         // attachments the current pass's draws sample: read from a copy made before the pass
         std::vector<std::pair<Image*, Image*>> snaps;  // (attachment, snapshot)
-        // This run's texture slots that read one of the run's colour attachments in place at their own
-        // pixel (a local read: feedback_snapshots, read by resolve_draw_resources), and the open
-        // instance's input-attachment set (set 2) for them.
-        struct LocalRead { const Bound* dr; uint8_t slot, j; };
-        std::vector<LocalRead> local_reads;
+        // the open instance's input-attachment set (set 2: its colour attachments read in place)
         VkDescriptorSet ia_set = VK_NULL_HANDLE;
-        // views of the snapshots for the T#s this list samples: (T# hash ^ snapshot set, view or none)
         // Transfer writes not yet made available to sampling/attachments.
         std::vector<Image*> pending_uploads;
         // snapshots that still equal their attachment at this point of this command buffer (no
@@ -534,27 +525,23 @@ struct Renderer {
         // this render pass instance: attachments sampled in place (read-only so far: valid in
         // Vulkan as long as no command of the instance writes them) and what it has written
         std::vector<std::pair<Image*, uint8_t>> pass_live, pass_written;
-        uint64_t snap_key = 0;                          // the attachments they were made for
     };
     // per attachment image, its snapshot image (feedback: a draw sampling what it renders into)
     std::unordered_map<Image*, std::unique_ptr<Image>> snap_img;
     uint64_t snap_copies = 0;
-    static uint64_t pass_key_of(Image* const* colors, Image* depth) {
-        uint64_t key = uint64_t(depth);
-        for (int i = 0; i < 8; ++i) key = mix(mix(key, uint64_t(colors[i])), colors[i] ? colors[i]->bind_slice : 0);
-        return key;
-    }
-    // (new_pass: the run gets a render pass instance of its own)
-    bool feedback_snapshots(const Bound& dr, Image* const* colors, Image* depth, bool new_pass = false,
-                            bool unlocked = false);
-    bool local_read_run(const Bound& dr, Image* const* colors, Image* img);
+    // A texture slot of a draw that samples an attachment of the pass it draws into (aspect 1 colour or depth, 2
+    // stencil), and the view it reads instead when it can't read the attachment as it is: a snapshot's, or (local)
+    // the attachment read in place at the draw's own pixel.
+    struct ListRecording;
+    struct AttachmentRead { uint8_t stage, slot, aspect; bool local; Image* img; ViewHandle view; };
+    void read_attachments(ListRecording& L, const Bound& d, AttachmentRead* reads, uint32_t n);
+    void snapshot_attachments(ListRecording& L, const Bound& d, AttachmentRead* reads, uint32_t n);
+    bool local_read(const ListRecording& L, const Bound& d, const AttachmentRead* reads, uint32_t n, Image* img);
     bool own_pixel_slot(const Bound& dr, uint32_t slot, Image* img);
-    VkDescriptorSet input_attachment_set(Image* const* colors);
+    VkDescriptorSet input_attachment_set(const ListRecording& L);
     VkDescriptorSetLayout ia_layout = VK_NULL_HANDLE;  // set 2: the colour attachments read in place
-    // local reads (feedback_snapshots): runs whose samples of an attachment they write are reads of
-    // their own pixel, and why the others are not
-    uint64_t local_read_runs = 0, local_read_draws = 0, local_read_no[8] = {};
-    bool sampled_target(uintptr_t rt, bool fill, Image*& target, Image*& stencil);
+    // draws whose samples of an attachment they write are reads of their own pixel (local reads), and why the others are not
+    std::atomic<uint64_t> local_reads{0}, local_read_no[7]{};
     // what these draws may write: bit i color target i, bit 8 depth, bit 9 stencil
     static uint32_t run_writes(const Bound& dr);
     // Shared images (render targets, snapshots) are set up - layout, first clear - in the upload
@@ -606,15 +593,11 @@ struct Renderer {
         rc().pass_written.push_back({img, aspects});
     }
     uint64_t snap_reused = 0, snap_failed=0;
-    // snapshot copies by what the run does with the sampled attachment: writes the sampled aspect too (GCN's
-    // read of memory as it was), or only samples it (depth or colour)
-    uint64_t snap_written = 0, snap_ro_depth = 0, snap_ro_color = 0;
-    std::atomic<uint64_t> sampled_in_place{0};  // runs' samples of an attachment they do not write, read in place (no copy)
-    std::atomic<uint64_t> sampled_depth_in_place{0};  // runs' samples of a depth aspect while they write the stencil, read in place
-    ViewHandle target_view(Image* img, const Image* like, uint32_t view);  // (view: nb::view of the fill)
+    std::atomic<uint64_t> sampled_in_place{0};  // draws' samples of an attachment they do not write, read in place (no copy)
+    std::atomic<uint64_t> sampled_depth_in_place{0};  // draws' samples of a depth aspect while they write the stencil, read in place
     Recorder up_rec;  // uploads and target set-up for lists recorded on engine threads
     // the loader thread: engine shaders prepared when the engine binds them (textures and
-    // buffers have their own native paths: native_texture_*, native_buffer_*)
+    // buffers have their own native paths: native_texture_*, engine_buffer_bind)
     struct LoadJob {
         bool vs; uint64_t obj, res;  // (the engine's shader object and the program it held: engine_shader_key)
     };
@@ -670,7 +653,7 @@ struct Renderer {
     bool ntex_on = false;
     std::atomic<uint64_t> ntex_gen{1};  // bumped whenever a texture's view changes
     std::atomic<uint64_t> ntex_events{0}, ntex_uploads{0}, ntex_drops{0}, ntex_created{0}, ntex_retired{0},
-        ntex_rejected{0}, ntex_bytes{0}, ntex_ns{0}, ntex_snapshot_ns{0}, ntex_slots{0}, tdesc_slots{0};
+        ntex_rejected{0}, ntex_bytes{0}, ntex_ns{0}, ntex_snapshot_ns{0}, ntex_slots{0};
     enum class TexEvent { bind, repoint, mips };
     void engine_texture_event(void* obj, uint32_t handle, TexEvent ev, uint64_t low, uint64_t high);
     NativeTexture* engine_texture_entry(void* obj, uint32_t handle, bool make, uint32_t& id, const fmt::TSharp* given = nullptr);
@@ -693,9 +676,8 @@ struct Renderer {
     static constexpr uint32_t kBufferRef = 0xD1000000u;
     struct NativeBuffer {
         uint64_t size = 0;
-        int block = -1;         // geo_blocks allocation (once uploaded)
+        int block = -1;         // its geo_blocks allocation
         uint64_t off = 0;
-        std::shared_ptr<const std::vector<uint8_t>> pending;  // bytes not uploaded yet
         uint64_t object = 0;    // the engine object holding it (a free is checked against it)
         uint32_t handle = UINT32_MAX, pool = UINT32_MAX;  // the resource bound into it, its package pool
         bool dynamic = false, live = false;
@@ -710,16 +692,22 @@ struct Renderer {
     }
     uint32_t buffer_new(uint64_t object);  // [nbuf_mu exclusive]
     void buffer_end(uint32_t id);          // [nbuf_mu exclusive]
-    std::deque<uint32_t> nbuf_q;  // ids to upload [ntex_qm]
+    struct BufferCopy { VkBuffer from; int block; VkBufferCopy region; };
+    std::mutex buf_copy_m;               // the copies to record (record_buffer_copies); taken last
+    std::vector<BufferCopy> buf_copies;
+    std::vector<Buffer> buf_pages;       // their staging pages, the last being filled
+    uint64_t buf_page_used = 0;
+    bool buffer_copy(int block, uint64_t off, const uint8_t* bytes, uint64_t size);
+    void buffer_memory_end(NativeBuffer& e);  // [nbuf_mu exclusive]
+    void record_buffer_copies();              // [m]
     std::atomic<uint64_t> nbuf_events{0}, nbuf_moves{0}, nbuf_uploads{0}, nbuf_bytes{0}, nbuf_retired{0},
-        nbuf_rejected{0}, nbuf_lookups{0}, nbuf_unready{0}, nbuf_unowned{0}, nbuf_first_use{0}, nbuf_ns{0}, buf_live{0};
-    uint32_t engine_buffer_bind(uint32_t ref, uint64_t object, uint32_t handle, uint64_t base, uint64_t size, bool repoint);
+        nbuf_rejected{0}, nbuf_lookups{0}, nbuf_unowned{0}, nbuf_ns{0}, buf_live{0};
+    uint32_t engine_buffer_bind(uint32_t ref, uint64_t object, uint32_t handle, uint64_t base, uint64_t size);
     void engine_buffers_released(uint32_t pool);
     std::atomic<size_t> geo_published{0};  // geo_blocks readable without geo_block_m
     std::atomic<uint64_t> dyn_allocs{0}, dyn_bytes{0}, dyn_failed{0};
     void* dynamic_buffer_memory(uint64_t object, uint32_t& ref, uint64_t bytes);
     void buffer_free(uint32_t ref, uint64_t object);
-    bool native_buffer_upload(uint32_t id, bool into_current = false);  // [m]
     bool native_buffer(BufferUse& b);
     void resolve_material(Bound& d, unsigned parts = kMaterialAll, uint32_t slots = ~0u);
     void load_shader(const LoadJob& j);
@@ -738,9 +726,9 @@ struct Renderer {
         load_cv.notify_one();
     }
     bool list_rec = false;
-    uint64_t texture_range_rejects=0, texture_upload_failures=0;
+    uint64_t texture_upload_failures=0;
     std::atomic<uint64_t> expired_gpu_results{0};  // query results whose guest mapping expired before they landed
-    std::atomic<uint64_t> lr_lists{0}, lr_ns{0}, lr_wait_ns{0}, lr_sub_ns{0}, lr_runs{0}, lr_resolve_locked{0}, lr_lock_why[3]{};  // (statistics)
+    std::atomic<uint64_t> lr_lists{0}, lr_ns{0}, lr_wait_ns{0}, lr_sub_ns{0};  // (statistics)
     // The engine's render-target records (engine/gfx/render_target_records.h): each record's image is made at the
     // engine's own fill, from what the engine asks for (target_filled), and so is the view its users sample it
     // through (target_view). Which fill made which image is the native backend's (backend/render_targets.h).
@@ -756,31 +744,26 @@ struct Renderer {
     Image* make_color_target(uint32_t slice_max, uint64_t base, VkFormat f, uint32_t w, uint32_t h, uint32_t swap);
     Image* make_depth_target(uint64_t base, VkFormat f, uint32_t w, uint32_t h, bool stencil);
     uint32_t display_record(uint32_t index, uint32_t w, uint32_t h);  // (under m)
-    std::atomic<uint64_t> lr_pre_free{0}, lr_fb_locked{0};  // (runs whose feedback check needed the lock)  // (the pre-pass's texture views, resolved without the lock)
-    std::atomic<uint64_t> lr_fast_draws{0}, lr_slow_draws{0}, lr_target_draws{0}, lr_clears_at_call{0}, lr_passes_at_draw{0};  // (draws recorded at the call into the open pass / in a run of their own)
-    std::atomic<uint64_t> lr_phase[7]{};  // locked: pre-pass, targets, feedback, resolve, pass begin; unlocked: draws; locked: end
+    std::atomic<uint64_t> lr_draws{0}, lr_attachment_draws{0}, lr_clears_at_call{0}, lr_passes_at_draw{0};  // (draws; those that sample an attachment of their pass)
+    std::atomic<uint64_t> lr_phase[4]{};  // attachment reads, everything before the draw (they, the pass begun), draws, list ends
     // A list recorded as the engine builds it: each segment (the items since the last target binding)
     // is recorded into the list's own command buffer when the context binds new targets, not replayed
     // at the list's end (docs/native-port-plan.md, renderer step 2).
     struct ListRecording;
     struct ListScope;
-    void recording_run(ListRecording& L, Bound& d, const DrawCall& call);
     void recording_open(ListRecording& L);
     void recording_sync(ListRecording& L, const uint32_t* refs, uint8_t mask);
     void recording_targets(ListRecording& L, const uint32_t* color_refs, uint32_t depth_ref);
     void open_pass(ListRecording& L);
     static void recording_bind(ListRecording& L, unsigned what, uint32_t slots = ~0u);
-    void pass_begun(ListRecording& L, Image* const* colors, Image* depth, const uint32_t* color_refs, uint32_t depth_ref);
     void recording_clear(ListRecording& L, const Bound& d, uint32_t mask, const NativeClearValues& v);
     void recording_copy(ListRecording& L, uint32_t src, uint32_t dst, const uint32_t* rect);
     void recording_read_back(ListRecording& L, uint32_t src, uint64_t memory, uint32_t pitch);
     void recording_zpass(ListRecording& L, uint64_t dest);
     void recording_predicate(ListRecording& L, uint64_t base, bool visible);
     void recording_draw(ListRecording& L, Bound& d, const DrawCall& call);
-    bool recording_draw_open(ListRecording& L, Bound& d, const DrawCall& call);
     bool recording_end(ListRecording& L, uint32_t& handle);
     void recording_abort(ListRecording& L);
-    void upload_buffers(Bound& d, const DrawCall& call);
     void submit_recorded(const std::vector<uint32_t>& handles);
     void discard_recorded(uint32_t handle);
     Recorder main_rec;
@@ -837,12 +820,9 @@ struct Renderer {
     void barrier();
     void before_upload(Image* img);
     void flush_uploads();
-    // bind = false (the pre-pass): create the image, but leave which image an address names
-    // to the draws themselves, in order (a draw that reads last frame's contents of an
-    // address must not see an image a later draw in this submission renders to)
-    Image* color_target(uint32_t ref, bool bind = true);  // ref: the record fill it is (kNoFill: none)
-    VkImageView attachment_view(Image* img);
-    Image* depth_target(uint32_t ref, bool bind = true);  // ref: the record fill (kNoFill: none)
+    Image* color_target(uint32_t ref);  // ref: the record fill it is (kNoFill: none)
+    VkImageView attachment_view(Image* img, uint32_t slice = 0);
+    Image* depth_target(uint32_t ref);  // ref: the record fill (kNoFill: none)
     // stencil clears that keep some bits (the engine clears stencil with a draw that honours the
     // write mask; vkCmdClearAttachments cannot)
     VkShaderModule fullscreen_vs = VK_NULL_HANDLE;
@@ -874,10 +854,8 @@ struct Renderer {
     void write_read_backs(Sub& sb);
     struct TraceRec { uint64_t ps, vs, caller, off; uint32_t bytes, w, blend, count; };
     std::vector<TraceRec> traces;  // D1_NG_TRACE
-    ViewHandle texture_view(gcn::TexDim dim);
     std::atomic<uint64_t> source_writes{0};  // (statistics: target_written calls)
     // lk: the renderer lock, which may be released on entry; taken only for what needs it
-    void resolve_draw_resources(Bound& dr, std::unique_lock<std::mutex>* lk);
     struct DiskPipeSpec {
         uint64_t vs_hash = 0, ps_hash = 0;
         uint64_t tex_sig[2] = {};
@@ -976,7 +954,7 @@ struct Renderer {
         return f;
     }
     Pipeline* pipeline_resolve(const Bound& dr, Image* const* colors, Image* depth);
-    void begin_pass(Image* const* colors, Image* depth);
+    void begin_pass(const ListRecording& L);
     uint64_t par_draws = 0;
     void end_pass();
     void attachment_barrier(bool everything, const std::vector<Image*>* readable = nullptr);
@@ -1000,7 +978,6 @@ struct Renderer {
     struct Rec {
         VkCommandBuffer cmd = VK_NULL_HANDLE;
         uint64_t t_pipe = 0, t_set = 0, t_cmd = 0, draws = 0, binds = 0, bytes_vtx = 0, predicated = 0, memo_tl = 0;
-        uint64_t local_reads = 0;  // draws that read an attachment in place
             uint64_t chunk_pos = 0, chunk_end = 0;  // (parallel) this worker's slice of the ring
         uint64_t chunk_reserved=0,chunk_payload=0;
     };
@@ -1048,12 +1025,20 @@ struct Renderer {
         uint32_t color_refs[5] = {}, depth_ref = 0;  // (the record fills they are)
         uint64_t color_sig = 0, depth_sig = 0;       // (their formats: part of a pipeline's key)
         uint32_t written = 0;                        // the attachments the pass's draws wrote so far (run_writes)
+        uint32_t slice(uint32_t k) const {           // (the slice of a layered target this binding renders)
+            const uint32_t code = k < 5 && colors[k] ? nb::binding_slice(color_refs[k]) : 0;
+            return code ? code - 1 : 0;
+        }
+        uint64_t key() const {                       // the render pass of these targets
+            uint64_t k = uint64_t(depth);
+            for (uint32_t i = 0; i < 8; ++i) k = mix(mix(k, uint64_t(colors[i])), slice(i));
+            return k;
+        }
     };
     void merge(const Rec& r) {
         st.t_pipe += r.t_pipe, st.t_set += r.t_set, st.t_cmd += r.t_cmd, st.draws += r.draws, st.binds += r.binds;
         st.bytes_vtx += r.bytes_vtx, st.predicated += r.predicated;
         st.memo_hits += r.memo_tl;
-        local_read_draws+=r.local_reads;
         ring_worker_reserved+=r.chunk_reserved;ring_worker_payload+=r.chunk_payload;
     }
     // A draw call: its pipeline when a setter changed what it is made of, the setters' state it reads that is
@@ -1283,8 +1268,10 @@ bool Renderer::init(const Options& o) {
 // ---------------------------------------------------------------------------- submissions
 void Renderer::begin_record() {
     if (rc().cur != UINT32_MAX) return;
-    if (idle_subs.empty()) retire_one();
-    if (idle_subs.empty()) return;  // (every submission slot recorded and not yet submitted)
+    // (a list leaves the last slot to the upload list, which goes ahead of every recorded one)
+    const size_t keep = rc().lr && &rc() != &up_rec ? 1 : 0;
+    if (idle_subs.size() <= keep) retire_one();
+    if (idle_subs.size() <= keep) return;  // (every submission slot recorded and not yet submitted)
     rc().cur = idle_subs.back();
     idle_subs.pop_back();
     Sub& sb = subs[rc().cur];
@@ -1324,7 +1311,7 @@ void Renderer::begin_record() {
     rc().cmd = sb.cmd;
     if (const VkDescriptorSet bs = bindless.set(); bs && pipe_layout)
         vkCmdBindDescriptorSets(sb.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, 0, 1, &bs, 0, nullptr);
-    rc().snaps.clear(), rc().snap_key = 0, rc().fresh.clear(), rc().pass_live.clear(), rc().pass_written.clear();
+    rc().snaps.clear(), rc().fresh.clear(), rc().pass_live.clear(), rc().pass_written.clear();
     rc().pending_uploads.clear();
     barrier();  // earlier submissions' writes before anything here
 }
@@ -1499,9 +1486,6 @@ void Renderer::retire_one(bool known_complete,bool reclaim) {
     write_results(i, sb.serial);
     for (auto& b : sb.staging) free_buffer(b);
     sb.staging.clear();
-    for (auto& b : sb.geo_staging) free_buffer(b);
-    sb.geo_staging.clear();
-    sb.geo_staging_used = sb.geo_staging_committed = 0;
     serial_done = std::max(serial_done, sb.serial);
     if (serial_done > serial_done_seen.load()) serial_done_seen.store(serial_done);
     if (lt_on) { std::lock_guard l(lt_m); sb.lt_refs.clear(); }
@@ -1804,7 +1788,7 @@ void Renderer::flush_uploads() {
 
 // A colour binding: a record's target by its fill (the reference 0081b130 handed the device, with the slice the
 // record renders; a display buffer is record 1's fill, display_record). kNoFill: no target in the slot.
-Image* Renderer::color_target(uint32_t ref, bool bind) {
+Image* Renderer::color_target(uint32_t ref) {
     if (ref == nb::kNoFill) return nullptr;
     Image* img = image_of_ref(ref);
     const uint32_t code = nb::binding_slice(ref), slice = code ? code - 1 : 0;
@@ -1814,9 +1798,6 @@ Image* Renderer::color_target(uint32_t ref, bool bind) {
         return nullptr;
     }
     ++binds_by_record;
-    if (bind) {
-        img->last_used = rc().submit_no, img->bind_slice = slice;  // (the slice this binding renders)
-    }
     return img;
 }
 // The engine put display buffer `index` in record 1 (00818e20, from present_prepare): a fill of record 1
@@ -1864,7 +1845,7 @@ Image* Renderer::make_color_target(uint32_t slice_max, uint64_t base, VkFormat f
     }
     return img;
 }
-VkImageView Renderer::attachment_view(Image* img) {
+VkImageView Renderer::attachment_view(Image* img, uint32_t slice) {
     if (!img->is3d) {
         if (!img->attachment && img->att_aspect) {
             VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
@@ -1878,14 +1859,14 @@ VkImageView Renderer::attachment_view(Image* img) {
         }
         return img->attachment;
     }
-    const uint64_t key = img->bind_slice;
+    const uint64_t key = slice;
     auto it = img->slice_attachments.find(key);
     if (it != img->slice_attachments.end()) return it->second;
     VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vci.image = img->image;
     vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
     vci.format = img->format;
-    vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, img->bind_slice, 1};
+    vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, slice, 1};
     VkImageView v = VK_NULL_HANDLE;
     vkCreateImageView(ctx.device, &vci, nullptr, &v);
     img->slice_attachments[key] = v;
@@ -1895,7 +1876,7 @@ VkImageView Renderer::attachment_view(Image* img) {
 // Gnm DepthRenderTarget: Z_INFO, STENCIL_INFO, Z_READ_BASE, STENCIL_READ_BASE, Z_WRITE_BASE,
 // STENCIL_WRITE_BASE, DEPTH_SIZE, DEPTH_SLICE, DEPTH_VIEW, HTILE_DATA_BASE, HTILE_SURFACE,
 // DEPTH_INFO, packed size
-Image* Renderer::depth_target(uint32_t ref, bool bind) {
+Image* Renderer::depth_target(uint32_t ref) {
     if (ref == nb::kNoFill) return nullptr;  // (no depth target)
     Image* const rimg = image_of_ref(ref);  // (the device's depth reference: a set's, or a saved state's, P0062)
     if (!rimg) {
@@ -1905,9 +1886,6 @@ Image* Renderer::depth_target(uint32_t ref, bool bind) {
         return nullptr;
     }
     ++binds_by_record;
-    if (bind) {
-        rimg->last_used = rc().submit_no;
-    }
     return rimg;
 }
 Image* Renderer::make_depth_target(uint64_t base, VkFormat f, uint32_t w, uint32_t h, bool sfmt) {
@@ -2134,7 +2112,7 @@ uint32_t Renderer::buffer_new(uint64_t object) {
 }
 void Renderer::buffer_end(uint32_t id) {
     NativeBuffer& e = bufs[id];
-    if (e.block >= 0) geo_free_later(e.block, e.off, e.size);
+    if (e.block >= 0) buffer_memory_end(e);
     e = NativeBuffer{};
     buf_free.push_back(id), --buf_live, ++nbuf_retired;
     nbuf_gen.fetch_add(1, std::memory_order_release);
@@ -2156,7 +2134,7 @@ void* Renderer::dynamic_buffer_memory(uint64_t object, uint32_t& ref, uint64_t b
         uint32_t id = buffer_id(ref, object);
         if (!id) id = buffer_new(object);
         NativeBuffer& e = bufs[id];
-        if (e.block >= 0) geo_free_later(e.block, e.off, e.size);
+        if (e.block >= 0) buffer_memory_end(e);
         e.block = block, e.off = off, e.size = bytes, e.dynamic = true;
         ref = kBufferRef | id;
     }
@@ -2229,40 +2207,8 @@ void Renderer::geo_free_later(int block, uint64_t off, uint64_t size) {
     grave.push_back({submit_seq.load(), nullptr, {uint64_t(block), off, size}});
 }
 
-// Only the ordered primary pre-pass can publish device-local buffers. Recording workers
-// bind those buffers but never emit transfer commands, and the speculative loader cannot
-// publish a device-local buffer before its transfer is recorded.
-Buffer* Renderer::geometry_staging(uint64_t bytes, StagingSpan& span) {
-    auto& sb = subs[rc().cur];
-    if (!sb.geo_staging.empty()) {
-        span = staging_span(sb.geo_staging.back().size, sb.geo_staging_used, bytes);
-        if (span.valid) {
-            sb.geo_staging_used = span.offset + span.size;
-            return &sb.geo_staging.back();
-        }
-    }
-    const uint64_t capacity = staging_page_size(bytes, sb.geo_staging_committed);
-    if (!capacity) return nullptr;
-    Buffer page = make_native_buffer(capacity, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0, true);
-    if (!page.map) return nullptr;
-    sb.geo_staging.push_back(page);
-    sb.geo_staging_committed += capacity;
-    span = staging_span(capacity, 0, bytes);
-    sb.geo_staging_used = span.offset + span.size;
-    return &sb.geo_staging.back();
-}
-
 thread_local Renderer::Recorder* Renderer::tr = nullptr;
 
-
-// A slot that samples neither an engine texture nor a render target's fill: nothing native names what it reads.
-ViewHandle Renderer::texture_view(gcn::TexDim dim) {
-    ++unnamed_samples;
-    static std::atomic<int> told{0};
-    if (told++ < 8) log("native renderer: BLOCKER: a texture slot names neither an engine texture nor a render target's fill: the placeholder");
-    return {dummy_views[int(dim) * 3], 0, uint8_t(dim), 0, true};
-}
 
 // The view a T# reads a render target through: its stencil, its depth, or its colour with the T#'s
 // swizzle (a target the engine binds with swapped red and blue is read back in the T#'s order).
@@ -3300,6 +3246,7 @@ void Renderer::end_pass() {
         rc().att_written.push_back(x);
     rc().pass_ro.clear();
     rc().pass_ro_depth.clear();
+    rc().snaps.clear(), rc().pass_live.clear(), rc().pass_written.clear();  // (what the instance's draws read and wrote)
     if (rc().pass_meta >= 0) {
         Sub& tsb = subs[rc().cur];
         vkCmdWriteTimestamp2(rc().cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, tsb.passpool, uint32_t(2 * rc().pass_meta + 1));
@@ -3451,18 +3398,64 @@ void Renderer::flush_targets(const uint32_t* refs, uint8_t mask) {
 // feedback loop with undefined results - garbage that changes every frame on real GPUs
 // (Intel's compressed depth and color most of all). Such attachments are copied before the
 // pass and the draws sample the copy.
-// Each run of draws into the same targets passes here before it is recorded. A sampled
-// attachment the run does not write is read in place (Vulkan allows reading an attachment
-// that no command of the render pass instance writes; the pass is split when a later run
-// writes it, or when an earlier one did). One the run writes too is copied first, and the
-// draws read the copy.
-// Which render target a slot samples: the image its T#'s record fill named, taken at the draw call.
-bool Renderer::sampled_target(uintptr_t rt, bool, Image*& target, Image*& stencil) {
-    // (the record's target, taken at the draw call; none: a texture the CPU writes)
-    target = reinterpret_cast<Image*>(rt & ~uintptr_t(2));
-    stencil = rt & 2 ? target : nullptr;
-    return true;
-}
+// A draw that samples an attachment passes here before it is recorded (read_attachments). One
+// it does not write is read in place (Vulkan allows reading an attachment that no command of
+// the render pass instance writes; the pass is split when a later draw writes it, or when an
+// earlier one did). One it writes too is copied first, and the draw reads the copy.
+// The list's command buffer made current with the renderer lock held: begun at the list's first
+// item, and the shared upload slot begun ahead of it. Every item of a list is recorded in one.
+struct Renderer::ListScope {
+    Renderer& g;
+    ListRecording& L;
+    std::unique_lock<std::mutex> lk;
+    Recorder* const prev;
+    const uint64_t t0 = now_ns();
+    uint64_t waited = 0;
+    void relock() {
+        const uint64_t t = now_ns();
+        lk.lock();
+        waited += now_ns() - t;
+    }
+    ListScope(Renderer& r, ListRecording& l) : g(r), L(l), lk(r.m, std::defer_lock), prev(tr) {
+        Recorder& R = L.R;
+        R.lr = true;
+        tr = &R;
+        relock();
+        if (R.cur == UINT32_MAX) {  // the list's first segment: its command buffer
+            R.submit_no = ++g.submit_seq;
+            ++g.st.submits;
+            g.retire_completed();
+            g.begin_record();
+            while (R.cur == UINT32_MAX) {  // every slot is recorded and waiting for the queue thread
+                lk.unlock();
+                std::this_thread::yield();
+                relock();
+                g.retire_completed();
+                g.begin_record();
+            }
+            R.q_on = false;
+            R.pred_cur = -1;
+            L.run = Rec{};
+            L.run.cmd = R.cmd;  // (one ring chunk stream for the list)
+        }
+        // uploads and new targets into the shared slot, submitted ahead of every list
+        tr = &g.up_rec;
+        g.up_rec.lr = true;
+        g.up_rec.submit_no = R.submit_no;
+        g.begin_record();
+        tr = &R;
+    }
+    // an item that is not a draw: the pass the list left open is not continued past it
+    void event(bool gpu_work, bool outside) {
+        L.pass_open = false;
+        L.R.since_barrier |= gpu_work;  // (makes the next sync point's barrier needed)
+        L.R.outside_work |= outside;
+    }
+    ~ListScope() {
+        tr = prev;
+        g.lr_ns += now_ns() - t0, g.lr_wait_ns += waited;
+    }
+};
 
 // Whether a pixel shader's reads of texture slot `slot` (which samples the colour attachment img) are reads of
 // its own pixel: the shader proves it (gcn::Result::own_pixel_mask) and its constants are 1/width and 1/height
@@ -3506,30 +3499,21 @@ bool Renderer::own_pixel_slot(const Bound& dr, uint32_t slot, Image* img) {
     return true;
 }
 
-// A run's samples of the colour attachment img, all local reads? (feedback_snapshots; the lock held)
-bool Renderer::local_read_run(const Bound& dr, Image* const* colors, Image* img) {
-    uint32_t j = 0;
-    while (j < gcn::kMaxLocalReadAttachments && colors[j] != img) ++j;
-    if (j == gcn::kMaxLocalReadAttachments || img->depth) return ++local_read_no[5], false;
-    std::vector<Recorder::LocalRead> reads;
-    for (int st2 = 0; st2 < 2; ++st2)
-        for (uint32_t msk = dr.active_tex_mask[st2] & ~dr.native_tex_ready[st2]; msk; msk &= msk - 1) {
-            const uint32_t slot = __builtin_ctz(msk);
-            if (dr.tex_native[st2][slot] != 0) continue;
-            Image *ri = nullptr, *sti = nullptr;
-            if (!sampled_target(dr.tex_target[st2][slot], true, ri, sti) || ri != img) continue;
-            if (st2 == 0 || sti) return ++local_read_no[6], false;  // (a vertex shader's read, or the stencil)
-            if (!own_pixel_slot(dr, slot, img)) return false;
-            reads.push_back({&dr, uint8_t(slot), uint8_t(j)});
-        }
-    if (reads.empty()) return ++local_read_no[7], false;
-    rc().local_reads.insert(rc().local_reads.end(), reads.begin(), reads.end());
-    ++local_read_runs;
+// A draw's samples of the colour attachment img, which it writes: all reads of its own pixel?
+bool Renderer::local_read(const ListRecording& L, const Bound& d, const AttachmentRead* reads, uint32_t n, Image* img) {
+    if (img->depth) return false;
+    if (std::find(L.colors, L.colors + gcn::kMaxLocalReadAttachments, img) == L.colors + gcn::kMaxLocalReadAttachments)
+        return ++local_read_no[5], false;
+    for (uint32_t k = 0; k < n; ++k) {
+        if (reads[k].img != img) continue;
+        if (reads[k].stage == 0) return ++local_read_no[6], false;  // (a vertex shader's read)
+        if (!own_pixel_slot(d, reads[k].slot, img)) return false;
+    }
     return true;
 }
 
 // The open render pass instance's set 2: its colour attachments 0-3 as input attachments.
-VkDescriptorSet Renderer::input_attachment_set(Image* const* colors) {
+VkDescriptorSet Renderer::input_attachment_set(const ListRecording& L) {
     if (rc().ia_set) return rc().ia_set;
     Sub& sb = subs[rc().cur];
     VkDescriptorSet set = VK_NULL_HANDLE;
@@ -3550,8 +3534,8 @@ VkDescriptorSet Renderer::input_attachment_set(Image* const* colors) {
     VkWriteDescriptorSet w[gcn::kMaxLocalReadAttachments]{};
     uint32_t nw = 0;
     for (uint32_t j = 0; j < gcn::kMaxLocalReadAttachments; ++j) {
-        if (!colors[j]) continue;
-        ii[nw] = {VK_NULL_HANDLE, attachment_view(colors[j]), VK_IMAGE_LAYOUT_GENERAL};
+        if (!L.colors[j]) continue;
+        ii[nw] = {VK_NULL_HANDLE, attachment_view(L.colors[j], L.slice(j)), VK_IMAGE_LAYOUT_GENERAL};
         w[nw] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, j, 0, 1, VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, &ii[nw], nullptr, nullptr};
         ++nw;
     }
@@ -3559,156 +3543,115 @@ VkDescriptorSet Renderer::input_attachment_set(Image* const* colors) {
     return rc().ia_set = set;
 }
 
-// unlocked: called without the renderer lock; returns false, having changed nothing, if a lookup
-// misses this thread's cache or the run needs a snapshot (the caller then takes the lock and calls
-// again). Otherwise only this list's pass state changes.
-bool Renderer::feedback_snapshots(const Bound& dr, Image* const* colors, Image* depth, bool new_pass,
-                                  bool unlocked) {
-    rc().local_reads.clear();  // (this run's, decided below; a record is reused by later draws)
-    static const bool off = [] { const char* v = std::getenv("D1_NG_FEEDBACK_COPY"); return v && std::atoi(v) == 0; }();
-    if (off) return true;
-    const uint32_t w = run_writes(dr);
-    auto writes = [&](Image* img) -> uint8_t {  // aspects (1 color / depth, 2 stencil) the run writes
-        if (img && img == depth) return uint8_t((w >> 8 & 1) | (w >> 9 & 1) << 1);
-        uint8_t r = 0;
+// How a draw reads the attachments of its own pass that it samples. The open pass goes on where it can; where it
+// can't it ends here, and the draw begins it again.
+void Renderer::read_attachments(ListRecording& L, const Bound& d, AttachmentRead* reads, uint32_t n) {
+    Recorder& R = L.R;
+    const uint32_t w = run_writes(d);
+    auto writes = [&](Image* img) -> uint8_t {  // the aspects the draw writes (1 colour / depth, 2 stencil)
+        if (img == L.depth) return uint8_t(w >> 8 & 3);
         for (int i = 0; i < 8; ++i)
-            if (img && colors[i] == img && (w >> i & 1)) r = 3;
-        return r;
+            if (L.colors[i] == img && (w >> i & 1)) return 3;
+        return 0;
     };
-    auto find = [](std::vector<std::pair<Image*, uint8_t>>& v, Image* img) -> uint8_t {
-        for (auto& x : v)
+    auto listed = [](const std::vector<Image*>& v, Image* img) { return std::find(v.begin(), v.end(), img) != v.end(); };
+    auto written = [&](Image* img) -> uint8_t {  // the aspects the open instance wrote
+        for (auto& x : R.pass_written)
             if (x.first == img) return x.second;
         return 0;
     };
-    auto put = [](std::vector<std::pair<Image*, uint8_t>>& v, Image* img, uint8_t a) {  // (pass_live)
-        if (!a) return;
-        for (auto& x : v)
-            if (x.first == img) { x.second |= a; return; }
-        v.push_back({img, a});
-    };
-    struct Need { Image* img; uint8_t asp; };  // asp: 1 color / depth, 2 stencil
-    std::vector<Need> need;
-    auto add = [&](Image* img, uint8_t asp) {
-        for (auto& x : need)
-            if (x.img == img) { x.asp |= asp; return; }
-        need.push_back({img, asp});
-    };
-    for (int st2 = 0; st2 < 2; ++st2)
-        for (uint32_t msk = dr.active_tex_mask[st2]&~dr.native_tex_ready[st2]; msk; msk &= msk - 1) {
-            const uint32_t slot = __builtin_ctz(msk);
-            if (dr.tex_native[st2][slot] != 0) continue;  // registered textures are never render targets
-            Image *ri = nullptr, *sti = nullptr;
-            if (!sampled_target(dr.tex_target[st2][slot], !unlocked, ri, sti)) return false;
-            if (depth && depth->stencil && sti == depth) {
-                add(depth, 2);
-                continue;
-            }
-            if (!ri || ri->is3d || ri->layers > 1) continue;
-            bool attached = ri == depth;
-            for (int i = 0; i < 8; ++i) attached |= ri == colors[i];
-            if (attached) add(ri, 1);
-        }
-    // An attachment the run samples but does not write (no aspect of it) is read in place, in an
-    // instance that writes nothing to it: stored with VK_ATTACHMENT_STORE_OP_NONE, so no store can
-    // race with the samples (the spec's "sampling from a read-only attachment"). The others - the run
-    // writes what it samples, GCN's read of memory as it was - are copied (snapshots).
-    std::vector<Image*> in_place;
-    // A depth target whose depth aspect the run samples while it writes only the stencil: Vulkan keeps
-    // the two aspects' attachments apart, so the depth aspect is read in place in an instance that
-    // writes no depth (its depth attachment stored with VK_ATTACHMENT_STORE_OP_NONE) while the stencil
-    // is written as usual. No copy.
-    Image* depth_in_place = nullptr;
-    for (auto it = need.begin(); it != need.end();)
-        if (!writes(it->img)) in_place.push_back(it->img), it = need.erase(it);
-        else if (it->img == depth && depth->stencil && it->asp == 1 && writes(depth) == 2)
-            depth_in_place = depth, it = need.erase(it);
-        else ++it;
-    // What is left (a local read to check, or a copy) needs the lock; reading in place changes only this
-    // list's own pass state.
-    if (unlocked && !need.empty()) return false;
-    const uint64_t key = pass_key_of(colors, depth);
-    if (rc().in_pass && (new_pass || rc().pass_key != key)) end_pass();  // (begin_pass would; the new instance's tracking starts here)
-    const bool same_pass = rc().in_pass;
-    // (cleared only here: an instance begun elsewhere - e.g. after an upload ended the pass -
-    // keeps what the last one tracked, which can only split more often)
-    if (!same_pass) rc().pass_live.clear(), rc().pass_written.clear();
-    // the open instance continues with this run: it must not write what was read in place, nor
-    // read in place what it wrote
-    // A colour attachment the run writes, sampled only by pixel shaders that read their own pixel of it:
-    // read in place as an input attachment (a Vulkan 1.4 local read), no copy and no break in the pass.
-    for (auto it = need.begin(); it != need.end();) {
-        if (it->img != depth && !unlocked && local_read_run(dr, colors, it->img)) it = need.erase(it);
-        else ++it;
-    }
-    auto ro_now = [&](Image* img) { return std::find(rc().pass_ro.begin(), rc().pass_ro.end(), img) != rc().pass_ro.end(); };
-    auto ro_depth_now = [&](Image* img) {
-        return std::find(rc().pass_ro_depth.begin(), rc().pass_ro_depth.end(), img) != rc().pass_ro_depth.end();
-    };
-    if (same_pass) {
-        bool split = false;
-        for (auto& [img, a] : rc().pass_live) split |= (writes(img) & a) != 0;
-        for (Image* img : in_place) split |= !ro_now(img) || (find(rc().pass_written, img) != 0);
-        if (depth_in_place) split |= !ro_depth_now(depth_in_place) || (find(rc().pass_written, depth_in_place) & 1);
-        for (const Need& x : need)
-            if (!(writes(x.img) & x.asp) && (find(rc().pass_written, x.img) & x.asp)) {
-                const bool snapped = rc().snap_key == key &&
-                                     std::any_of(rc().snaps.begin(), rc().snaps.end(), [&](auto& p) { return p.first == x.img; });
-                if (!snapped) split = true;
-            }
-        if (split) {
-            end_pass();
-            rc().pass_live.clear();
-            rc().pass_written.clear();
+    if (R.in_pass && R.pass_key != L.key()) end_pass();
+    // the open instance may write nothing its draws read in place
+    bool split = false, copies = false;
+    for (auto& [img, a] : R.pass_live) split |= (writes(img) & a) != 0;
+    struct InPlace { Image* img; uint8_t aspects; };
+    InPlace in_place[9];
+    uint32_t n_in_place = 0;
+    for (uint32_t k = 0; k < n; ++k) {
+        Image* const img = reads[k].img;
+        uint32_t f = 0;
+        while (f < k && reads[f].img != img) ++f;
+        if (f < k) continue;  // (an attachment already decided)
+        uint8_t aspects = 0;
+        for (uint32_t i = k; i < n; ++i)
+            if (reads[i].img == img) aspects |= reads[i].aspect;
+        if (const uint8_t wr = writes(img); !wr) {
+            // Not written by the draw: read in place, in an instance that writes nothing to it, its store
+            // VK_ATTACHMENT_STORE_OP_NONE so that no store can race with the samples (the spec's "sampling from a
+            // read-only attachment").
+            in_place[n_in_place++] = {img, 3};
+            split |= !listed(R.pass_ro, img) || written(img);
+        } else if (img == L.depth && img->stencil && aspects == 1 && wr == 2) {
+            // Its depth sampled while the draw writes only its stencil: Vulkan keeps the two aspects' attachments
+            // apart, so the depth is read in place in an instance that writes none, the stencil written as usual.
+            in_place[n_in_place++] = {img, 1};
+            split |= !(listed(R.pass_ro_depth, img) || listed(R.pass_ro, img)) || (written(img) & 1);
+        } else if (local_read(L, d, reads, n, img)) {
+            // Every sample of it is of the pixel being drawn: read as an input attachment (a Vulkan 1.4 local
+            // read), no copy and no break in the pass.
+            const uint32_t j = uint32_t(std::find(L.colors, L.colors + 8, img) - L.colors);
+            for (uint32_t i = k; i < n; ++i)
+                if (reads[i].img == img) reads[i].local = true, reads[i].view = {0, 0, uint8_t(j), 3, false};
+            ++local_reads;
+        } else {
+            copies = true;  // (the draw writes what it samples, GCN's read of memory as it was)
         }
     }
-    for (Image* img : in_place) {
-        put(rc().pass_live, img, 3);
-        if (!rc().in_pass && std::find(rc().ro_next.begin(), rc().ro_next.end(), img) == rc().ro_next.end())
-            rc().ro_next.push_back(img);
-        ++sampled_in_place;
+    if (R.in_pass && split) end_pass();
+    for (uint32_t k = 0; k < n_in_place; ++k) {
+        const auto [img, a] = in_place[k];
+        auto it = std::find_if(R.pass_live.begin(), R.pass_live.end(), [&](auto& x) { return x.first == img; });
+        if (it != R.pass_live.end()) it->second |= a;
+        else R.pass_live.push_back({img, a});
+        if (auto& next = a == 3 ? R.ro_next : R.ro_depth_next; !R.in_pass) next.push_back(img);
+        ++(a == 3 ? sampled_in_place : sampled_depth_in_place);
     }
-    if (depth_in_place) {
-        put(rc().pass_live, depth_in_place, 1);  // (a later run of the instance that writes depth splits it)
-        if (!rc().in_pass && std::find(rc().ro_depth_next.begin(), rc().ro_depth_next.end(), depth_in_place) == rc().ro_depth_next.end())
-            rc().ro_depth_next.push_back(depth_in_place);
-        ++sampled_depth_in_place;
-    }
-    // A matching attachment set is not sufficient to reuse an old snapshot:
-    // a new rendering instance can have newer writes to those same images.
-    // Cross-pass reuse must go through the per-command-buffer freshness test.
-    std::vector<Need> snap_need = need;
-    const bool keep = rc().in_pass && rc().snap_key == key;
-    auto done = [&] {
-        for (Image* img : {colors[0], colors[1], colors[2], colors[3], colors[4], colors[5], colors[6], colors[7], depth})
-            if (img) {
-                pass_wrote(img, writes(img));
-            }
+    if (copies) snapshot_attachments(L, d, reads, n);
+}
+
+// The attachments a draw both samples and writes: it reads a copy of each, as it was when the pass began (one copy
+// for every draw of the pass that samples it). A copy that still equals its attachment at this point of the command
+// buffer is used again.
+void Renderer::snapshot_attachments(ListRecording& L, const Bound& d, AttachmentRead* reads, uint32_t n) {
+    ListScope sc(*this, L);
+    Recorder& R = L.R;
+    auto copied = [&](Image* img) -> Image* {
+        for (auto& p : R.snaps)
+            if (p.first == img) return p.second;
+        return nullptr;
     };
-    if (snap_need.empty()) {
-        if (!keep) rc().snaps.clear(), rc().snap_key = 0;
-        return done(), true;
-    }
-    if (keep && std::all_of(snap_need.begin(), snap_need.end(), [&](const Need& x) {
-            return std::any_of(rc().snaps.begin(), rc().snaps.end(), [&](auto& p) { return p.first == x.img; });
-        }))
-        return done(), true;  // (copied for this pass already: the draws read the pass's starting contents)
-    if (keep)
-        for (auto& p : rc().snaps)
-            if (std::none_of(snap_need.begin(), snap_need.end(), [&](const Need& x) { return x.img == p.first; }))
-                snap_need.push_back({p.first, 0});  // (earlier draws of the pass sample these too)
-    // snapshots still current in this command buffer need no copy (and no break in the pass)
+    auto left = [&](const AttachmentRead& x) {  // (not one read in place)
+        return !x.local && std::none_of(R.pass_live.begin(), R.pass_live.end(), [&](auto& p) { return p.first == x.img && (p.second & x.aspect); });
+    };
+    std::vector<std::pair<Image*, uint8_t>> need;  // (attachment, aspects)
+    for (uint32_t k = 0; k < n; ++k)
+        if (left(reads[k]) && !copied(reads[k].img)) {
+            auto it = std::find_if(need.begin(), need.end(), [&](auto& x) { return x.first == reads[k].img; });
+            if (it == need.end()) need.push_back({reads[k].img, reads[k].aspect});
+            else it->second |= reads[k].aspect;
+        }
     std::vector<Image*> copy;
-    std::vector<std::pair<Image*, Image*>> snaps;
-    for (const Need& x : snap_need) {
-        auto f = std::find_if(rc().fresh.begin(), rc().fresh.end(), [&](auto& p) { return p.img == x.img; });
-        auto si = snap_img.find(x.img);
-        const uint8_t want = x.asp ? x.asp : 3;
-        if (f != rc().fresh.end() && si != snap_img.end() && si->second.get() == f->sn && (f->valid & want) == want)
-            snaps.push_back({x.img, f->sn}), ++snap_reused;
-        else copy.push_back(x.img);
+    for (auto& [img, aspects] : need) {
+        auto f = std::find_if(R.fresh.begin(), R.fresh.end(), [&](auto& p) { return p.img == img; });
+        auto si = snap_img.find(img);
+        if (f != R.fresh.end() && si != snap_img.end() && si->second.get() == f->sn && (f->valid & aspects) == aspects)
+            R.snaps.push_back({img, f->sn}), ++snap_reused;
+        else copy.push_back(img);
     }
     if (!copy.empty()) {
-        end_pass();  // (copies run outside render passes; the next draw begins the pass again)
+        // (copies are made outside a pass, which begins again: what else its draws read a copy of is copied again if
+        // the pass wrote it since)
+        std::vector<std::pair<Image*, Image*>> kept;
+        for (auto& p : R.snaps)
+            if (std::any_of(R.fresh.begin(), R.fresh.end(), [&](auto& f) { return f.img == p.first && f.sn == p.second && f.valid == 3; })) kept.push_back(p);
+            else if (std::find(copy.begin(), copy.end(), p.first) == copy.end()) copy.push_back(p.first);
+        const auto live = R.pass_live;  // (this draw's, for the pass it begins)
+        std::vector<Image*> ro = R.pass_ro, ro_depth = R.pass_ro_depth;
+        const bool was_open = R.in_pass;
+        end_pass();
+        R.pass_live = live;
+        if (was_open) R.ro_next = std::move(ro), R.ro_depth_next = std::move(ro_depth);
+        R.snaps = std::move(kept);
         flush_uploads();
         for (size_t i = 0; i < copy.size(); i += 9) order_attachments(copy.data() + i, std::min<size_t>(9, copy.size() - i));
         for (Image* img : copy) {
@@ -3719,45 +3662,28 @@ bool Renderer::feedback_snapshots(const Bound& dr, Image* const* colors, Image* 
                     const UpSlot up = to_upload_slot();  // (shared by every list's snapshots of this target)
                     sn = make_image(img->format, img->w, img->h, 1, 1, 1, false, false, img->depth, img->stencil);
                 }
-                if(!sn){++snap_failed;continue;}
+                if (!sn) { ++snap_failed; continue; }
                 sn->base = img->base, sn->swap = img->swap;
             }
-            VkImageCopy c{};
-            const VkImageAspectFlags asp = img->depth ? VkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT | (img->stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0))
-                                                      : VK_IMAGE_ASPECT_COLOR_BIT;
-            c.extent = {img->w, img->h, 1};
-            // A depth/stencil copy region must select one aspect, not both.
-            VkImageCopy regions[2]{};
+            VkImageCopy regions[2]{};  // (a region selects one aspect)
             uint32_t nr = 0;
             for (VkImageAspectFlagBits aspect : {VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT}) {
-                if (!(asp & aspect)) continue;
+                if (aspect == VK_IMAGE_ASPECT_COLOR_BIT ? img->depth : !img->depth || (aspect == VK_IMAGE_ASPECT_STENCIL_BIT && !img->stencil)) continue;
+                VkImageCopy& c = regions[nr++];
+                c.extent = {img->w, img->h, 1};
                 c.srcSubresource = c.dstSubresource = {VkImageAspectFlags(aspect), 0, 0, 1};
-                regions[nr++] = c;
             }
-            vkCmdCopyImage(rc().cmd, img->image, VK_IMAGE_LAYOUT_GENERAL, sn->image, VK_IMAGE_LAYOUT_GENERAL, nr, regions);
-            snaps.push_back({img, sn.get()});
-            {
-                uint8_t asp = 0;
-                for (const Need& x : snap_need)
-                    if (x.img == img) asp = x.asp ? x.asp : 3;
-                if (writes(img) & asp) ++snap_written;
-                else if (img == depth) ++snap_ro_depth;  // (samples one aspect, writes the other)
-                else ++snap_ro_color;
-            }
+            vkCmdCopyImage(R.cmd, img->image, VK_IMAGE_LAYOUT_GENERAL, sn->image, VK_IMAGE_LAYOUT_GENERAL, nr, regions);
+            R.snaps.push_back({img, sn.get()});
             wrote_target(img);
-            rc().fresh.push_back({img, sn.get(), 3});
+            R.fresh.push_back({img, sn.get(), 3});
             ++snap_copies;
-            if (static const bool lg = std::getenv("D1_NG_LOG_SNAPS"); lg)
-                if (static uint64_t tot = 0; ++tot >= 1000 && tot < 1080)
-                    log("native renderer: snapshot %ux%u fmt %d of %s for ps %#llx, writes %#x", img->w, img->h, int(img->format),
-                        img == depth ? "the depth target" : "a color target", (unsigned long long)dr.ps, w);
         }
         barrier();
     }
-    rc().snaps = std::move(snaps);
-    rc().snap_key = key;
-    done();
-    return true;
+    for (uint32_t k = 0; k < n; ++k)
+        if (Image* const sn = left(reads[k]) ? copied(reads[k].img) : nullptr)
+            reads[k].view = record_view(sn, reads[k].aspect == 2, d.tex_rtv[reads[k].stage][reads[k].slot]);
 }
 
 uint32_t Renderer::run_writes(const Bound& dr) {
@@ -3771,25 +3697,12 @@ uint32_t Renderer::run_writes(const Bound& dr) {
     return w;
 }
 
-// A render target sampled as a texture (as texture_view does it), from `img` - the target
-// itself or its snapshot - with the channel order of `like`.
-ViewHandle Renderer::target_view(Image* img, const Image* like, uint32_t v) {
-    if (img->depth) return view(img, VK_IMAGE_VIEW_TYPE_2D, {}, 0, true);
-    const uint32_t sel = nb::view_select(v);
-    VkComponentMapping comp{swz(sel & 7), swz(sel >> 3 & 7), swz(sel >> 6 & 7), swz(sel >> 9 & 7)};
-    if (like->swap == 1) {
-        auto back = [](VkComponentSwizzle s) {
-            return s == VK_COMPONENT_SWIZZLE_R ? VK_COMPONENT_SWIZZLE_B : s == VK_COMPONENT_SWIZZLE_B ? VK_COMPONENT_SWIZZLE_R : s;
-        };
-        comp = {back(comp.r), back(comp.g), back(comp.b), back(comp.a)};
-    }
-    return view(img, VK_IMAGE_VIEW_TYPE_2D, comp, 0, false);
-}
-
-void Renderer::begin_pass(Image* const* colors, Image* depth) {
-    const uint64_t key = pass_key_of(colors, depth);
+// The render pass of a list's targets, gone on with if it is the open one.
+void Renderer::begin_pass(const ListRecording& L) {
+    const uint64_t key = L.key();
     if (rc().in_pass && key == rc().pass_key) return;
-    if (key != rc().snap_key) rc().snaps.clear(), rc().snap_key = 0;
+    Image* const* const colors = L.colors;
+    Image* const depth = L.depth;
     end_pass();
     flush_uploads();
     {
@@ -3798,8 +3711,7 @@ void Renderer::begin_pass(Image* const* colors, Image* depth) {
         att[8] = depth;
         order_attachments(att, 9);
     }
-    // (attachments this instance's draws only sample: see feedback_snapshots; not for secondaries,
-    // whose contents are recorded elsewhere)
+    // (attachments this instance's draws only sample: read_attachments)
     rc().pass_ro.clear();
     rc().pass_ro_depth.clear();
     rc().pass_ro.swap(rc().ro_next), rc().pass_ro_depth.swap(rc().ro_depth_next);
@@ -3814,7 +3726,7 @@ void Renderer::begin_pass(Image* const* colors, Image* depth) {
         ca[i] = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         if (colors[i]) {
             n = i + 1;
-            ca[i].imageView = attachment_view(colors[i]);
+            ca[i].imageView = attachment_view(colors[i], L.slice(i));
             ca[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
             ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
             ca[i].storeOp = read_only(colors[i]) ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE;
@@ -3863,7 +3775,7 @@ void Renderer::begin_pass(Image* const* colors, Image* depth) {
     q_begin();
     if (st.frames == passlog_frame) {
         PassLog pl{};
-        for (int i = 0; i < 5; ++i) pl.c[i] = colors[i] ? colors[i]->base + colors[i]->bind_slice : 0;
+        for (int i = 0; i < 5; ++i) pl.c[i] = colors[i] ? colors[i]->base + L.slice(i) : 0;
         pl.d = depth ? depth->base : 0;
         passlog.push_back(pl);
     }
@@ -3874,8 +3786,8 @@ void Renderer::begin_pass(Image* const* colors, Image* depth) {
 // blit between the two targets' own images (the engine's copy shader converts between formats and
 // does no filtering), recorded in order with the context's draws.
 void Renderer::copy_target(uint32_t src_ref, uint32_t dst_ref, const uint32_t* r) {
-    Image* src = color_target(src_ref, false);
-    Image* dst = color_target(dst_ref, true);
+    Image* src = color_target(src_ref);
+    Image* dst = color_target(dst_ref);
     if (!src || !dst || src == dst || src->depth != dst->depth) return;
     const uint32_t whole[6] = {0, 0, std::min(src->w, dst->w), std::min(src->h, dst->h), 0, 0};
     if (!r) r = whole;
@@ -3908,7 +3820,6 @@ void Renderer::copy_target(uint32_t src_ref, uint32_t dst_ref, const uint32_t* r
     barrier();
     wrote_target(dst, 3);
     ++target_copies;
-    rc().snaps.clear(), rc().snap_key = 0;  // (the copy changes a target the pass may have snapshotted)
 }
 
 // The clear itself, inside the pass of its targets.
@@ -3943,7 +3854,7 @@ void Renderer::clear_into(const Bound& dr, uint32_t mask, const NativeClearValue
         ((da&VK_IMAGE_ASPECT_STENCIL_BIT)||(masked_stencil&&stencil_wm)?2:0));
     pass_wrote(depth,aspects);
     // An explicit clear changes the starting contents for following draws.
-    rc().snaps.clear();rc().snap_key=0;
+    rc().snaps.clear();
     if (st.frames == passlog_frame && !passlog.empty()) ++passlog.back().clears;
     VkClearRect r{{{x, y}, {w, h}}, 0, 1};
     if (n) vkCmdClearAttachments(rc().cmd, n, att, 1, &r);
@@ -4028,44 +3939,6 @@ void Renderer::masked_stencil_clear(Image* depth, uint32_t value, uint32_t write
     vkCmdSetStencilReference(rc().cmd, VK_STENCIL_FACE_FRONT_AND_BACK, value & 0xFF);
     vkCmdSetStencilWriteMask(rc().cmd, VK_STENCIL_FACE_FRONT_AND_BACK, write_mask);
     vkCmdDraw(rc().cmd, 3, 1, 0, 0);
-}
-
-// Pre-resolves every draw's textures and samplers to bindless IDs and 4-bit (TexDim, tex_kind)
-// signatures before the draw loop runs. The run's owner holds m: cache entries,
-// texture lifetime accounting and snapshot view creation are coherent. Workers
-// consume only the resulting IDs, never the attachment or texture maps.
-// A draw through a run: the views of the slots resolve_material leaves to it, the run's own: a slot reading
-// one of the pass's colour attachments in place (a local read: no view), a slot sampling an attachment copied
-// for the pass (its snapshot; the lock is taken for its view), and a slot naming nothing native (the
-// placeholder: a blocker counted at its setter).
-void Renderer::resolve_draw_resources(Bound& dr, std::unique_lock<std::mutex>* lk) {
-    for (int s = 0; s < 2; ++s)
-        for (uint32_t msk = dr.active_tex_mask[s] & ~dr.native_tex_ready[s]; msk; msk &= msk - 1) {
-            const uint32_t slot = __builtin_ctz(msk);
-            const uint32_t ref = dr.tex_ref[s][slot], rv = dr.tex_rtv[s][slot];
-            const uintptr_t rt = dr.tex_target[s][slot];
-            uint8_t dk;
-            ViewHandle vh;
-            const auto lr = std::find_if(rc().local_reads.begin(), rc().local_reads.end(),
-                                         [&](const Recorder::LocalRead& x) { return x.dr == &dr && x.slot == slot; });
-            if (rt && s == 1 && lr != rc().local_reads.end()) {
-                dk = uint8_t((lr->j & 3) | (3u << 2)), vh.filterable = false;
-            } else {
-                if (ref == nb::kNoFill) vh = texture_view(gcn::TexDim::Tex2D);
-                else if (Image* att = reinterpret_cast<Image*>(rt & ~uintptr_t(2)); rt && !dr.tex_native[s][slot])
-                    for (auto& [source, snap] : rc().snaps) {
-                        if (source != att) continue;
-                        if (lk && !lk->owns_lock()) ++lr_lock_why[2], lk->lock(), ++lr_resolve_locked;
-                        vh = rt & 2 ? view(snap, VK_IMAGE_VIEW_TYPE_2D, {}, 0, true, true) : target_view(snap, source, rv);
-                        break;
-                    }
-                if (!vh.id && !vh.view) continue;  // (resolve_material's view)
-                dk = uint8_t((vh.dim & 3) | ((vh.kind & 3) << 2));
-            }
-            dr.tex_view[s][slot] = vh.id, dr.tex_dk[s][slot] = dk;
-            dr.tex_filter_mask[s] = vh.filterable ? dr.tex_filter_mask[s] | uint16_t(1u << slot) : dr.tex_filter_mask[s] & uint16_t(~(1u << slot));
-            dr.tex_sig[s] = (dr.tex_sig[s] & ~(0xFull << (slot * 4))) | uint64_t(dk & 0xF) << (slot * 4);
-        }
 }
 
 // The setters' state on the list's command buffer: vertex streams, index buffer, constant buffers, the texture and
@@ -4311,12 +4184,12 @@ bool Renderer::draw_call(ListRecording& L, const Bound& d, const DrawCall& call)
         count = count / 4 * 6, indexed = true, vertex_offset = int32_t(call.first);
     }
     if (!count) return true;
-    {  // a local read (a draw through a run): the pass's colour attachments as input attachments, and the
+    {  // a local read: the pass's colour attachments as input attachments, and the
        // earlier draws' writes made visible to this draw's reads of its own pixel (a framebuffer-local dependency)
         bool local = false;
         for (uint32_t m = d.active_tex_mask[1]; m && !local; m &= m - 1) local = (d.tex_dk[1][__builtin_ctz(m)] >> 2 & 3) == 3;
         if (local) {
-            const VkDescriptorSet set = input_attachment_set(L.colors);
+            const VkDescriptorSet set = input_attachment_set(L);
             if (!set) return skip("no input-attachment descriptor set");
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, gcn::kInputAttachmentSet, 1, &set, 0, nullptr);
             VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, nullptr, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -4326,12 +4199,11 @@ bool Renderer::draw_call(ListRecording& L, const Bound& d, const DrawCall& call)
             di.dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
             di.memoryBarrierCount = 1, di.pMemoryBarriers = &mb;
             vkCmdPipelineBarrier2(cmd, &di);
-            ++r.local_reads;
         }
     }
     R.since_barrier = true;  // (the engine's next wait has this draw to order: recording_sync)
     // The attachments this draw is the pass's first to write: a snapshot of one is no longer its contents, and a
-    // later draw that reads one in place must begin the pass again (feedback_snapshots).
+    // later draw that reads one in place must begin the pass again (read_attachments).
     if (const uint32_t w = run_writes(d) & ~L.written) {
         L.written |= w;
         for (int i = 0; i < 8; ++i) pass_wrote(L.colors[i], w >> i & 1 ? 3 : 0);
@@ -4359,30 +4231,11 @@ bool Renderer::draw_call(ListRecording& L, const Bound& d, const DrawCall& call)
     return true;
 }
 
-// The buffers a draw reads that the loader has not uploaded yet: uploaded here, under the lock, into the shared slot
-// submitted ahead of the list, from the bytes the engine handed over when it bound them.
-void Renderer::upload_buffers(Bound& d, const DrawCall& call) {
-    auto need = [&](unsigned slot, BufferUse& b) {
-        if ((d.ready >> slot & 1) || !b.object || !b.size) return;
-        uint32_t id;
-        {
-            std::shared_lock rd(nbuf_mu);
-            id = buffer_id(b.ref, b.object);
-        }
-        if (!native_buffer(b) && (!native_buffer_upload(id, true) || (++nbuf_first_use, !native_buffer(b)))) return;
-        d.ready |= 1u << slot;
-    };
-    if (call.indexed) need(16, d.index.buffer);
-    if (!call.inline_data)
-        for (unsigned slot = 0; slot < 16; ++slot) need(slot, d.vb[slot].buffer);
-}
-
 // ---------------------------------------------------------------------------- loader
-// Engine resources are prepared when the engine binds or moves them, on this thread: textures
-// are detiled without the renderer's lock and committed (image, staging copy in the shared
-// upload slot) under it; buffers go to the geometry cache. A job whose resource changed again
-// (another epoch) before it was done is dropped. Draws that need a resource first still
-// upload it themselves; the loader then finds it done.
+// Shaders and textures are prepared when the engine binds or moves them, on two threads: a shader is
+// translated, a texture detiled without the renderer's lock and committed (image, staging copy in the shared
+// upload slot) under it. A job whose resource changed again before it was done is dropped. (A buffer needs
+// neither: engine_buffer_bind makes it.)
 void Renderer::start_loader() {
     load_on=true;
     loader = std::thread([this] {
@@ -4409,17 +4262,10 @@ void Renderer::start_loader() {
     std::thread([this] {
         for (;;) {
             NativeTextureJob j;
-            uint32_t buf = 0;
             {
                 std::unique_lock lk(ntex_qm);
-                ntex_cv.wait_for(lk, std::chrono::seconds(1), [&] { return !ntex_q.empty() || !nbuf_q.empty(); });
-                // Buffers first: they are small, and a draw without its geometry draws nothing.
-                if (!nbuf_q.empty()) { buf = nbuf_q.front(); nbuf_q.pop_front(); }
-                else if (!ntex_q.empty()) { j = std::move(ntex_q.front()); ntex_q.pop_front(); }
-            }
-            if (buf) {
-                std::lock_guard lk(m);
-                native_buffer_upload(buf);
+                ntex_cv.wait(lk, [&] { return !ntex_q.empty(); });
+                j = std::move(ntex_q.front()), ntex_q.pop_front();
             }
             if (j.tex) {
                 const uint64_t t0 = now_ns();
@@ -4476,13 +4322,17 @@ void Renderer::resolve_material(Bound& d, unsigned parts, uint32_t slots) {
                     d.tex_dk[s][i] = uint8_t(sv ? (sv >> 16 & 3) | (sv >> 18 & 3) << 2 : uint32_t(tex_dim(nb::view_type(rv))) & 3);
                     if (!sv || (sv >> 20 & 1)) d.tex_filter_mask[s] |= b1;
                 } else {
-                    ++tdesc_slots;
+                    d.tex_view[s][i] = 0;
+                    d.tex_dk[s][i] = uint8_t(gcn::TexDim::Tex2D);
+                    d.tex_filter_mask[s] |= b1;
+                    if (unnamed_samples++ < 8)
+                        log("native renderer: BLOCKER: a texture slot names neither an engine texture nor a render target's fill: the placeholder");
                 }
                 d.tex_sig[s] |= uint64_t(d.tex_dk[s][i] & 0xF) << (i * 4);
             }
         }
     }
-    // Vertex and index buffers already uploaded: where they are. One that is not is uploaded by the draw that reads it.
+    // Vertex and index buffers: where the native buffer each names is.
     if (parts & kMaterialIndex) {
         d.ready &= 0xFFFFu;
         if (native_buffer(d.index.buffer)) d.ready |= 1u << 16;
@@ -4503,10 +4353,10 @@ void Renderer::resolve_material(Bound& d, unsigned parts, uint32_t slots) {
     }
 }
 
-// An engine buffer was bound (the engine has finished loading it) or re-pointed: its native buffer takes
-// the bytes it describes, then the loader uploads them. The same resource bound again, or moved, keeps it.
+// An engine buffer was bound (the engine has finished loading it) or re-pointed: its native buffer, made here
+// with the bytes it hands over. The same resource bound again, or moved, keeps it.
 // Returns the reference the object keeps.
-uint32_t Renderer::engine_buffer_bind(uint32_t ref, uint64_t object, uint32_t handle, uint64_t base, uint64_t size, bool repoint) {
+uint32_t Renderer::engine_buffer_bind(uint32_t ref, uint64_t object, uint32_t handle, uint64_t base, uint64_t size) {
     if (!ntex_on || handle == UINT32_MAX || base < 0x10000 || !size || size >= (64ull << 20)) return ref;
     ++nbuf_events;
     {
@@ -4514,90 +4364,79 @@ uint32_t Renderer::engine_buffer_bind(uint32_t ref, uint64_t object, uint32_t ha
         if (const uint32_t id = buffer_id(ref, object))
             if (bufs[id].dynamic || (bufs[id].handle == handle && bufs[id].size == size)) { ++nbuf_moves; return ref; }
     }
-    (void)repoint;
-    if (!guest_readable_range(base, size)) {
+    const uint64_t t0 = now_ns();
+    int block = -1;
+    uint64_t off = 0;
+    if (!guest_readable_range(base, size) || !geo_alloc(size, block, off, true)) {
+        if (nbuf_rejected++ < 8)
+            log("native renderer: BLOCKER: a buffer the engine loaded (object %#llx, %llu bytes at %#llx) has no native buffer: %s",
+                (unsigned long long)object, (unsigned long long)size, (unsigned long long)base, block < 0 ? "not readable, or no geometry memory left" : "");
+        return ref;
+    }
+    if (!buffer_copy(block, off, reinterpret_cast<const uint8_t*>(base), size)) {
+        geo_free_now(block, off, size);
         ++nbuf_rejected;
         return ref;
     }
-    const auto* from = reinterpret_cast<const uint8_t*>(base);  // (handed over for the call: the loader's copy is taken here)
-    auto bytes = std::make_shared<std::vector<uint8_t>>(from, from + size);
-    uint32_t id;
-    {
-        std::unique_lock w(nbuf_mu);
-        id = buffer_id(ref, object);
-        if (!id) id = buffer_new(object);
-        NativeBuffer& e = bufs[id];
-        if (e.block >= 0) geo_free_later(e.block, e.off, e.size);
-        e.block = -1, e.off = 0, e.size = size, e.pending = bytes, e.handle = handle;
-        const int32_t hi = int32_t(handle) >> 13;
-        e.pool = uint32_t(hi) & (uint32_t(hi) >> 18 | 0x3FF);  // (the handle's pool: its package's)
-        nbuf_gen.fetch_add(1, std::memory_order_release);
-    }
-    {
-        std::lock_guard lk(ntex_qm);
-        nbuf_q.emplace_back(id);
-    }
-    ntex_cv.notify_one();
+    std::unique_lock w(nbuf_mu);
+    uint32_t id = buffer_id(ref, object);
+    if (!id) id = buffer_new(object);
+    NativeBuffer& e = bufs[id];
+    if (e.block >= 0) buffer_memory_end(e);
+    e.block = block, e.off = off, e.size = size, e.handle = handle;
+    const int32_t hi = int32_t(handle) >> 13;
+    e.pool = uint32_t(hi) & (uint32_t(hi) >> 18 | 0x3FF);  // (the handle's pool: its package's)
+    nbuf_gen.fetch_add(1, std::memory_order_release);
+    nbuf_ns += now_ns() - t0;
     return kBufferRef | id;
 }
 
-// Upload a buffer's bytes into its own allocation. The loader records the copy in the shared
-// upload slot (submitted before any later list); the ordered pre-pass, when a draw needs a buffer
-// the loader has not reached yet, records it into the submission it is preparing (into_current),
-// ahead of that submission's draws.
-bool Renderer::native_buffer_upload(uint32_t id, bool into_current) {
-    std::shared_ptr<const std::vector<uint8_t>> bytes;
-    uint64_t size = 0;
-    {
-        std::shared_lock r(nbuf_mu);
-        if (!id || id >= bufs.size() || !bufs[id].live) return false;  // released since
-        if (bufs[id].block >= 0) return true;                          // already uploaded
-        bytes = bufs[id].pending;
-        size = bufs[id].size;
-    }
-    if (!bytes) return false;
-    const uint64_t t0 = now_ns();
-    Recorder* const previous = tr;
-    struct Restore { Recorder* p; ~Restore() { tr = p; } } restore{previous};
-    if (into_current) end_pass();
-    else {
-        tr = &up_rec;
-        if (up_rec.cur == UINT32_MAX) up_rec.submit_no = submit_seq.load(), begin_record();
-    }
-    if (rc().cur == UINT32_MAX) { ++nbuf_rejected; return false; }
-    int block = -1;
-    uint64_t off = 0;
-    if (!geo_alloc(size, block, off, true)) { ++nbuf_rejected; return false; }
+// A loaded buffer's bytes, on their way to its device-local memory: written to a staging page in the engine's call,
+// copied on the GPU ahead of the next lists submitted (record_buffer_copies), so ahead of every draw that can name it.
+bool Renderer::buffer_copy(int block, uint64_t off, const uint8_t* bytes, uint64_t size) {
+    std::lock_guard lk(buf_copy_m);
     StagingSpan span;
-    Buffer* staging = geometry_staging(size, span);
-    if (!staging) { geo_free_now(block, off, size); ++nbuf_rejected; return false; }
-    std::memcpy(staging->map + span.offset, bytes->data(), size);
-    std::memset(staging->map + span.offset + size, 0, span.size - size);
-    VkBufferCopy copy{span.offset, off, span.size};
-    vkCmdCopyBuffer(rc().cmd, staging->buf, geo_blocks[size_t(block)].buf.buf, 1, &copy);
-    VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
-    b.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-    b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-    b.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT;
-    b.dstAccessMask = VK_ACCESS_2_INDEX_READ_BIT | VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT;
-    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    di.memoryBarrierCount = 1;
-    di.pMemoryBarriers = &b;
-    vkCmdPipelineBarrier2(rc().cmd, &di);
-    bool published = false;
-    {
-        std::unique_lock w(nbuf_mu);
-        if (id < bufs.size() && bufs[id].live && bufs[id].block < 0 && bufs[id].pending == bytes) {
-            bufs[id].block = block, bufs[id].off = off, bufs[id].pending.reset();
-            nbuf_gen.fetch_add(1, std::memory_order_release);
-            published = true;
-        }
+    if (!buf_pages.empty()) span = staging_span(buf_pages.back().size, buf_page_used, size);
+    if (!span.valid) {
+        Buffer page = make_native_buffer(staging_page_size(size), VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0, true);
+        if (!page.map) return false;
+        span = staging_span(page.size, 0, size);
+        buf_pages.push_back(page);
     }
-    if (!published) geo_free_later(block, off, size);
-    ++nbuf_uploads;
-    nbuf_bytes += size;
-    nbuf_ns += now_ns() - t0;
-    return published;
+    buf_page_used = span.offset + span.size;
+    uint8_t* const to = buf_pages.back().map + span.offset;
+    std::memcpy(to, bytes, size);
+    std::memset(to + size, 0, span.size - size);
+    buf_copies.push_back({buf_pages.back().buf, block, {span.offset, off, span.size}});
+    ++nbuf_uploads, nbuf_bytes += size;
+    return true;
+}
+// A buffer's memory ends: a copy into it that was not recorded yet with it (the memory may be another's by then).
+void Renderer::buffer_memory_end(NativeBuffer& e) {
+    if (!e.dynamic) {
+        std::lock_guard lk(buf_copy_m);
+        std::erase_if(buf_copies, [&](const BufferCopy& c) { return c.block == e.block && c.region.dstOffset == e.off; });
+    }
+    geo_free_later(e.block, e.off, e.size);
+}
+// The copies of the buffers loaded since the last submission, into the upload slot, which is submitted next.
+void Renderer::record_buffer_copies() {
+    std::lock_guard lk(buf_copy_m);
+    if (buf_pages.empty()) return;
+    Recorder* const prev = upload_list();
+    if (rc().cur != UINT32_MAX) {  // (always: begin_record keeps a slot for it)
+        for (const BufferCopy& c : buf_copies) vkCmdCopyBuffer(rc().cmd, c.from, geo_blocks[size_t(c.block)].buf.buf, 1, &c.region);
+        VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, nullptr, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                           VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT, VK_ACCESS_2_INDEX_READ_BIT | VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT};
+        VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        di.memoryBarrierCount = 1, di.pMemoryBarriers = &b;
+        vkCmdPipelineBarrier2(rc().cmd, &di);
+        auto& staging = subs[rc().cur].staging;  // (the pages end when the GPU has copied them)
+        staging.insert(staging.end(), buf_pages.begin(), buf_pages.end());
+        buf_pages.clear(), buf_copies.clear(), buf_page_used = 0;
+    }
+    tr = prev;
 }
 
 // The engine released a package's pool: its buffers' allocations end (the GPU's last reads first).
@@ -4607,14 +4446,13 @@ void Renderer::engine_buffers_released(uint32_t pool) {
         if (bufs[id].live && !bufs[id].dynamic && bufs[id].pool == pool) buffer_end(id);
 }
 
-// Where the native buffer an engine object names is, if it is uploaded.
+// Where the native buffer an engine object names is.
 bool Renderer::native_buffer(BufferUse& b) {
     if (!b.object) return false;
     ++nbuf_lookups;
     std::shared_lock rd(nbuf_mu);
     const uint32_t id = buffer_id(b.ref, b.object);
     if (!id) { ++nbuf_unowned; return false; }
-    if (bufs[id].block < 0) { ++nbuf_unready; return false; }
     b.buffer = uint64_t(geo_blocks[size_t(bufs[id].block)].buf.buf), b.at = bufs[id].off;
     return true;
 }
@@ -4645,61 +4483,6 @@ void Renderer::load_shader(const LoadJob& j) {
 // target set-up (into the shared upload slot, submitted before any list that follows), pass
 // changes, clears, queries, readbacks, and resource-ID resolution - and released for
 // plain draw emission. Recorded slots wait for submit_recorded, in the engine's order.
-// The list's command buffer made current with the renderer lock held: begun at the list's first
-// item, and the shared upload slot begun ahead of it. Every item of a list is recorded in one.
-struct Renderer::ListScope {
-    Renderer& g;
-    ListRecording& L;
-    std::unique_lock<std::mutex> lk;
-    Recorder* const prev;
-    const uint64_t t0 = now_ns();
-    uint64_t waited = 0;
-    void relock() {
-        const uint64_t t = now_ns();
-        lk.lock();
-        waited += now_ns() - t;
-    }
-    ListScope(Renderer& r, ListRecording& l) : g(r), L(l), lk(r.m, std::defer_lock), prev(tr) {
-        Recorder& R = L.R;
-        R.lr = true;
-        tr = &R;
-        relock();
-        if (R.cur == UINT32_MAX) {  // the list's first segment: its command buffer
-            R.submit_no = ++g.submit_seq;
-            ++g.st.submits;
-            g.retire_completed();
-            g.begin_record();
-            while (R.cur == UINT32_MAX) {  // every slot is recorded and waiting for the queue thread
-                lk.unlock();
-                std::this_thread::yield();
-                relock();
-                g.retire_completed();
-                g.begin_record();
-            }
-            R.q_on = false;
-            R.pred_cur = -1;
-            L.run = Rec{};
-            L.run.cmd = R.cmd;  // (one ring chunk stream for the list)
-        }
-        // uploads and new targets into the shared slot, submitted ahead of every list
-        tr = &g.up_rec;
-        g.up_rec.lr = true;
-        g.up_rec.submit_no = R.submit_no;
-        g.begin_record();
-        tr = &R;
-    }
-    // an item that is not a draw: the pass the list left open is not continued past it
-    void event(bool gpu_work, bool outside) {
-        L.pass_open = false;
-        L.R.since_barrier |= gpu_work;  // (makes the next sync point's barrier needed)
-        L.R.outside_work |= outside;
-    }
-    ~ListScope() {
-        tr = prev;
-        g.lr_ns += now_ns() - t0, g.lr_wait_ns += waited;
-    }
-};
-
 void Renderer::recording_open(ListRecording& L) { ListScope sc(*this, L); }
 
 // The engine's target binding (set_render_targets, bind_single_rt, restore_viewport_and_targets): the list's
@@ -4709,32 +4492,23 @@ void Renderer::recording_open(ListRecording& L) { ListScope sc(*this, L); }
 void Renderer::recording_targets(ListRecording& L, const uint32_t* color_refs, uint32_t depth_ref) {
     if (L.R.cur == UINT32_MAX) recording_open(L);
     L.pass_open = false;
-    for (int k = 0; k < 8; ++k) L.colors[k] = k < 5 ? color_target(color_refs[k], false) : nullptr;
-    L.depth = depth_target(depth_ref, false);
+    for (int k = 0; k < 8; ++k) L.colors[k] = k < 5 ? color_target(color_refs[k]) : nullptr;
+    L.depth = depth_target(depth_ref);
     std::memcpy(L.color_refs, color_refs, sizeof L.color_refs), L.depth_ref = depth_ref;
     L.targets = L.depth || std::any_of(L.colors, L.colors + 8, [](Image* x) { return x != nullptr; });
 }
-// The render pass of the list's targets, begun or gone on with, for a draw or clear that nothing it does
-// needs a pass of its own for.
+// The render pass of the list's targets, begun or gone on with, for a draw or clear, and what follows from the pass
+// due (the viewport, the depth state, the pipeline's formats).
 void Renderer::open_pass(ListRecording& L) {
-    ListScope sc(*this, L);
-    Recorder& R = L.R;
-    Image* colors[8] = {};
-    for (int k = 0; k < 5; ++k) colors[k] = color_target(L.color_refs[k]);  // (each with the slice this binding renders)
-    Image* const depth = depth_target(L.depth_ref);
-    if (!R.in_pass || R.pass_key != pass_key_of(colors, depth)) R.pass_live.clear(), R.pass_written.clear();
-    R.ro_next.clear(), R.ro_depth_next.clear();  // (read-only hints are a draw's; here every attachment is kept)
-    begin_pass(colors, depth);
-    pass_begun(L, colors, depth, L.color_refs, L.depth_ref);
-}
-// The pass the list's draws are recorded into from here: its targets, and what follows them due (the viewport,
-// the depth state, the pipeline's formats).
-void Renderer::pass_begun(ListRecording& L, Image* const* colors, Image* depth, const uint32_t* color_refs, uint32_t depth_ref) {
-    L.pass_open = L.targets = true, L.pass_key = L.R.pass_key, L.depth = depth;
-    std::memcpy(L.colors, colors, sizeof L.colors);
-    if (color_refs != L.color_refs) std::memcpy(L.color_refs, color_refs, sizeof L.color_refs);
-    L.depth_ref = depth_ref;
-    L.color_sig = color_format_signature(colors), L.depth_sig = depth_format_signature(depth);
+    {
+        ListScope sc(*this, L);
+        for (Image* x : L.colors)
+            if (x) x->last_used = L.R.submit_no;
+        if (L.depth) L.depth->last_used = L.R.submit_no;
+        begin_pass(L);
+    }
+    L.pass_open = true, L.pass_key = L.R.pass_key;
+    L.color_sig = color_format_signature(L.colors), L.depth_sig = depth_format_signature(L.depth);
     L.R.dstate.pipe_dirty = true, L.written = 0;
     recording_bind(L, kBindFixed | kBindViewport);
 }
@@ -4803,7 +4577,7 @@ void Renderer::recording_copy(ListRecording& L, uint32_t src, uint32_t dst, cons
 void Renderer::recording_read_back(ListRecording& L, uint32_t ref, uint64_t memory, uint32_t pitch) {
     ListScope sc(*this, L);
     sc.event(true, true);
-    Image* const img = color_target(ref, false);
+    Image* const img = color_target(ref);
     const uint32_t row = img && !img->depth ? img->w * fmt::texel_bytes(img->format) : 0;
     if (!row || pitch < row) {
         static int told = 0;
@@ -4855,105 +4629,68 @@ void Renderer::recording_predicate(ListRecording& L, uint64_t base, bool visible
     else L.R.pred_cur = -1;
 }
 
-// A draw, at its call.
+// A draw, at its call, into the render pass of the targets the engine bound (begun here for the first draw into them).
+// One that samples an attachment of that pass reads it in place, or a copy of it (read_attachments).
 void Renderer::recording_draw(ListRecording& L, Bound& d, const DrawCall& call) {
-    if (!recording_draw_open(L, d, call)) recording_run(L, d, call);
-}
-// A draw in a run of its own: one that reads an attachment of its pass (in place, or a copy of it made first), a
-// target it samples not looked up on this thread yet, or a buffer to upload.
-void Renderer::recording_run(ListRecording& L, Bound& d, const DrawCall& call) {
-    ++lr_slow_draws;
-    ListScope sc(*this, L);
     Recorder& R = L.R;
-    std::unique_lock<std::mutex>& lk = sc.lk;
-    auto relock = [&] { sc.relock(); };
-    tr = &up_rec;
-    uint64_t lap0 = now_ns();
-    const uint32_t ready = d.ready;
-    upload_buffers(d, call);
-    if (d.ready != ready) recording_bind(L, kBindStreams | kBindIndex);
-    flush_uploads();
-    lr_phase[0] += now_ns() - lap0;
-    tr = &R;
-    R.since_barrier = true;
-    {
-        uint64_t lap = now_ns();
-        Image* colors[8] = {};
-        for (int k = 0; k < 5; ++k) colors[k] = color_target(d.color_ref[k]);
-        Image* depth = depth_target(d.depth_ref);
-        lr_phase[1] += now_ns() - lap, lap = now_ns();
-        if (!depth && std::none_of(colors, colors + 8, [](Image* x) { return x != nullptr; })) {
-            skip("no target");
-            return;
-        }
-        // A draw that samples no attached target needs no snapshot, and only this list's own pass
-        // state changes: decided without the lock from this thread's target lookups.
-        lk.unlock();
-        if (!feedback_snapshots(d, colors, depth, false, true)) {
-            relock();
-            feedback_snapshots(d, colors, depth);
-            ++lr_fb_locked;
-            lk.unlock();
-        }
-        lr_phase[2] += now_ns() - lap, lap = now_ns();
-        ++lr_runs;
-        resolve_draw_resources(d, &lk);
-        if (!lk.owns_lock()) relock();
-        lr_phase[3] += now_ns() - lap, lap = now_ns();
-        begin_pass(colors, depth);
-        pass_begun(L, colors, depth, d.color_ref, d.depth_ref);
-        recording_bind(L, kBindTextures);  // (this draw's own views)
-        lr_phase[4] += now_ns() - lap;
-        lk.unlock();
-        lap = now_ns();
-        draw_call(L, d, call);
-        resolve_material(d, kMaterialTextures);  // (the context's views again, for the setters' next binding)
-        recording_bind(L, kBindTextures);
-        lr_phase[5] += now_ns() - lap;
-        relock();
+    if (!L.targets || std::memcmp(d.color_ref, L.color_refs, sizeof L.color_refs) != 0 || d.depth_ref != L.depth_ref)
+        recording_targets(L, d.color_ref, d.depth_ref);
+    if (!L.targets) {
+        std::lock_guard lk(skip_m);
+        return skip("no target");
     }
-}
-
-// A draw recorded at its call, into the render pass of the targets the engine bound (begun here for the first
-// draw into them) when nothing it reads needs the lock: a self-contained draw (engine textures and buffers
-// only), or one that also samples render targets, none of them an attachment of the pass (no feedback copy) and
-// none a depth target's stencil. Any other is refused (false): recording_run records it.
-bool Renderer::recording_draw_open(ListRecording& L, Bound& d, const DrawCall& call) {
-    // every buffer it reads a native buffer already (else: uploaded under the lock first)
-    auto needs = [&](unsigned slot, const BufferUse& b) { return b.object && b.size && !(d.ready >> slot & 1); };
-    if (call.indexed && needs(16, d.index.buffer)) return false;
-    if (!call.inline_data)
-        for (unsigned slot = 0; slot < 16; ++slot)
-            if (needs(slot, d.vb[slot].buffer)) return false;
-    // self-contained: every texture it samples an engine texture with a native view
-    const bool self_contained = d.native_tex_ready[0] == d.active_tex_mask[0] && d.native_tex_ready[1] == d.active_tex_mask[1];
-    Recorder& R = L.R;
-    if (!L.targets || std::memcmp(d.color_ref, L.color_refs, sizeof L.color_refs) != 0 || d.depth_ref != L.depth_ref) return false;
-    // (pass_live: something in the open pass reads an attachment in place; a later write to it must
-    // split the pass, which recording_run decides)
-    if (R.in_pass && !R.pass_live.empty() && R.pass_depth == L.depth && std::equal(L.colors, L.colors + 8, R.pass_color)) return false;
-    if (!self_contained) {
-        auto attached = [&](Image* x) { return x == L.depth || std::find(L.colors, L.colors + 8, x) != L.colors + 8; };
-        for (auto& p : R.snaps)
-            if (attached(p.first)) return false;
-        for (int s = 0; s < 2; ++s)
-            for (uint32_t m = d.active_tex_mask[s] & ~d.native_tex_ready[s]; m; m &= m - 1) {
-                const uint32_t slot = __builtin_ctz(m);
-                if (d.tex_native[s][slot]) return false;  // (an engine texture without a native view yet)
-                Image *ri = nullptr, *sti = nullptr;
-                if (!sampled_target(d.tex_target[s][slot], false, ri, sti) || !ri || sti || attached(ri)) return false;
-            }
-    }
-    if (!L.pass_open || R.cur == UINT32_MAX || !R.in_pass || R.pass_key != L.pass_key) open_pass(L), ++lr_passes_at_draw;
     const uint64_t t0 = now_ns();
     Recorder* const prev_tr = tr;
     tr = &R;
+    AttachmentRead reads[2 * 16];
+    uint32_t n = 0;
+    for (uint32_t s = 0; s < 2; ++s)
+        for (uint32_t m = d.active_tex_mask[s]; m; m &= m - 1) {
+            const uint32_t slot = __builtin_ctz(m);
+            if (d.tex_native[s][slot]) continue;
+            Image* const x = reinterpret_cast<Image*>(d.tex_target[s][slot] & ~uintptr_t(2));
+            if (!x || x->is3d || x->layers > 1 || (x != L.depth && std::find(L.colors, L.colors + 8, x) == L.colors + 8)) continue;
+            reads[n++] = {uint8_t(s), uint8_t(slot), uint8_t(d.tex_target[s][slot] & 2 ? 2 : 1), false, x, {}};
+        }
+    if (n) read_attachments(L, d, reads, n), lr_phase[0] += now_ns() - t0;
+    else if (!R.pass_live.empty()) {  // (a write to what the open pass's draws read in place ends it)
+        const uint32_t w = run_writes(d);
+        bool split = false;
+        for (auto& [img, a] : R.pass_live) {
+            split |= img == L.depth && (w >> 8 & a);
+            for (int i = 0; i < 8; ++i) split |= L.colors[i] == img && (w >> i & 1);
+        }
+        if (split) end_pass();
+    }
+    if (!L.pass_open || !R.in_pass || R.pass_key != L.pass_key) open_pass(L), ++lr_passes_at_draw;
+    const uint64_t t1 = now_ns();
+    // (the views read instead of an attachment are this draw's alone)
+    struct Slots { uint16_t filter[2]; uint64_t sig[2]; } was;
+    std::memcpy(was.filter, d.tex_filter_mask, sizeof was.filter), std::memcpy(was.sig, d.tex_sig, sizeof was.sig);
+    uint32_t view[2 * 16], other = 0;
+    uint8_t dk[2 * 16];
+    for (uint32_t k = 0; k < n; ++k) {
+        const AttachmentRead& x = reads[k];
+        auto& tv = d.tex_view[x.stage][x.slot];
+        view[k] = tv, dk[k] = d.tex_dk[x.stage][x.slot];
+        if (!x.local && !x.view.id) continue;  // (read in place, through its own view)
+        const uint8_t kind = uint8_t((x.view.dim & 3) | (x.view.kind & 3) << 2);
+        const uint16_t bit = uint16_t(1u << x.slot);
+        tv = x.view.id, d.tex_dk[x.stage][x.slot] = kind, ++other;
+        d.tex_filter_mask[x.stage] = x.view.filterable ? d.tex_filter_mask[x.stage] | bit : d.tex_filter_mask[x.stage] & uint16_t(~bit);
+        d.tex_sig[x.stage] = (d.tex_sig[x.stage] & ~(0xFull << (x.slot * 4))) | uint64_t(kind) << (x.slot * 4);
+    }
+    if (other) recording_bind(L, kBindTextures);
     draw_call(L, d, call);
+    if (other) {
+        for (uint32_t k = 0; k < n; ++k) d.tex_view[reads[k].stage][reads[k].slot] = view[k], d.tex_dk[reads[k].stage][reads[k].slot] = dk[k];
+        std::memcpy(d.tex_filter_mask, was.filter, sizeof was.filter), std::memcpy(d.tex_sig, was.sig, sizeof was.sig);
+        recording_bind(L, kBindTextures);
+    }
     tr = prev_tr;
-    ++(self_contained ? lr_fast_draws : lr_target_draws);
-    const uint64_t t = now_ns() - t0;
-    lr_phase[5] += t, lr_ns += t;
-    return true;
+    ++(n ? lr_attachment_draws : lr_draws);
+    const uint64_t t2 = now_ns();
+    lr_phase[1] += t1 - t0, lr_phase[2] += t2 - t1, lr_ns += t2 - t0;
 }
 
 bool Renderer::recording_end(ListRecording& L, uint32_t& handle) {
@@ -4984,7 +4721,7 @@ bool Renderer::recording_end(ListRecording& L, uint32_t& handle) {
     handle = R.cur;
     R.cur = UINT32_MAX, R.cmd = VK_NULL_HANDLE;
     const uint64_t t = now_ns() - t_start;
-    lr_phase[6] += t, lr_ns += t;
+    lr_phase[3] += t, lr_ns += t;
     ++lr_lists;
     return true;
 }
@@ -5002,6 +4739,7 @@ void Renderer::recording_abort(ListRecording& L) {
 void Renderer::submit_recorded(const std::vector<uint32_t>& handles) {
     const uint64_t t0 = now_ns();
     struct Account { Renderer* g; uint64_t t0; ~Account() { g->lr_sub_ns += now_ns() - t0; } } account{this, t0};
+    record_buffer_copies();
     if (up_rec.cur != UINT32_MAX) {
         Recorder* const prev_tr = tr;
         tr = &up_rec;
@@ -5032,9 +4770,6 @@ void Renderer::discard_recorded(uint32_t h) {
     sb.zrecs.clear(), sb.q_used = 0;
     for (auto& b : sb.staging) free_buffer(b);
     sb.staging.clear();
-    for (auto& b : sb.geo_staging) free_buffer(b);
-    sb.geo_staging.clear();
-    sb.geo_staging_used = sb.geo_staging_committed = 0;
     if (lt_on) { std::lock_guard l(lt_m); sb.lt_refs.clear(); }
     sb.state = Sub::Idle;
     idle_subs.push_back(h);
@@ -5910,8 +5645,8 @@ void engine_buffers_released(uint32_t pool) {
 }
 void* dynamic_buffer_memory(uint64_t object, uint32_t& ref, uint64_t bytes) { return g ? g->dynamic_buffer_memory(object, ref, bytes) : nullptr; }
 void buffer_free(uint32_t ref, uint64_t object) { if (g) g->buffer_free(ref, object); }
-uint32_t engine_buffer_bind(uint32_t ref, uint64_t object, uint32_t handle, uint64_t base, uint64_t size, bool repoint) {
-    return g ? g->engine_buffer_bind(ref, object, handle, base, size, repoint) : ref;
+uint32_t engine_buffer_bind(uint32_t ref, uint64_t object, uint32_t handle, uint64_t base, uint64_t size) {
+    return g ? g->engine_buffer_bind(ref, object, handle, base, size) : ref;
 }
 uint32_t display_record(uint32_t index, uint32_t w, uint32_t h) {
     if (!g) return nb::kNoFill;
@@ -6103,8 +5838,8 @@ void print_stats() {
         "geometry cache %.0f MiB held | %llu textures with rebuilt mips", double(s.bytes_vtx) / fr / 1048576.0, double(s.bytes_tex) / fr / 1048576.0,
         double(g->geo_bytes) / 1048576.0, (unsigned long long)s.mips_filled);
     if (const double f = double(s.frames - s.t_frames); f > 0)
-        log("native renderer: CPU per frame: pre-pass %.2f ms, the setters' state bound %.2f ms, the draw calls' pipelines %.2f ms "
-            "and commands %.2f ms, submit %.2f ms, waiting for the GPU %.2f ms", double(s.t_pre) / f / 1e6, double(s.t_set) / f / 1e6,
+        log("native renderer: CPU per frame: the setters' state bound %.2f ms, the draw calls' pipelines %.2f ms "
+            "and commands %.2f ms, submit %.2f ms, waiting for the GPU %.2f ms", double(s.t_set) / f / 1e6,
             double(s.t_pipe) / f / 1e6, double(s.t_cmd) / f / 1e6, double(s.t_submit) / f / 1e6, double(s.t_wait) / f / 1e6);
     if (const double f = double(s.frames - s.t_frames); f > 0)
         log("native renderer: presentation ms avg/max: acquire %.2f/%.2f, queue present %.2f/%.2f, frame end %.2f/%.2f (cache save %.2f/%.2f)",
@@ -6157,26 +5892,14 @@ void print_stats() {
             double(g->lr_lists.exchange(0)) / f, double(g->lr_ns.exchange(0)) / f / 1e6, double(g->lr_wait_ns.exchange(0)) / f / 1e6,
             double(g->lr_sub_ns.exchange(0)) / f / 1e6);
     if (const double f = double(s.frames - s.t_frames); f > 0 && g->list_rec) {
-        double p[7];
-        for (int k = 0; k < 7; ++k) p[k] = double(g->lr_phase[k].exchange(0)) / f / 1e6;
-        const double pre_free = double(g->lr_pre_free.exchange(0)) / f / 1e6;
-        p[0] -= pre_free;
-        const double runs = double(g->lr_runs.exchange(0)), locked_runs = double(g->lr_resolve_locked.exchange(0));
-        log("native renderer: engine-thread recording ms/frame: under the lock: pre-pass %.2f, targets %.2f, feedback %.2f (%.0f%% of runs "
-            "needed the lock), pass begin %.2f | list ends %.2f (the lock only for the statistics and the slot) | resolve %.2f (%.0f%% of runs needed the lock: new lookups %llu, feedback copies %llu) | without the lock: texture views %.2f, draws %.2f",
-            p[0], p[1], p[2], runs > 0 ? 100.0 * double(g->lr_fb_locked.exchange(0)) / runs : 0.0, p[4], p[6], p[3], runs > 0 ? 100.0 * locked_runs / runs : 0.0,
-            (unsigned long long)g->lr_lock_why[1].exchange(0),
-            (unsigned long long)g->lr_lock_why[2].exchange(0), pre_free, p[5]);
-        const double fast = double(g->lr_fast_draws.exchange(0)), slow = double(g->lr_slow_draws.exchange(0));
-        const double tgt = double(g->lr_target_draws.exchange(0));
-        if (fast + slow + tgt > 0)
-            log("native renderer: draws recorded at the call: %.0f per frame into the open pass (%.0f of them sampling targets), "
-                "%.0f per frame through a run; clears at the call %.0f per frame; passes begun at their first draw %.0f per frame",
-                (fast + tgt) / f, tgt / f, slow / f, double(g->lr_clears_at_call.exchange(0)) / f, double(g->lr_passes_at_draw.exchange(0)) / f);
+        double p[4];
+        for (int k = 0; k < 4; ++k) p[k] = double(g->lr_phase[k].exchange(0)) / f / 1e6;
+        const double draws = double(g->lr_draws.exchange(0)), attachment = double(g->lr_attachment_draws.exchange(0));
+        log("native renderer: draws recorded at the call: %.0f per frame, %.0f of them sampling an attachment of their pass; clears %.0f; "
+            "passes begun at their first draw %.0f | ms per frame: attachment reads %.2f, passes begun %.2f, draws %.2f, list ends %.2f",
+            (draws + attachment) / f, attachment / f, double(g->lr_clears_at_call.exchange(0)) / f, double(g->lr_passes_at_draw.exchange(0)) / f,
+            p[0], p[1] - p[0], p[2], p[3]);
     }
-    if (const double f = double(s.frames - s.t_frames); f > 0)
-        log("native renderer: pre-pass per frame: targets %.2f ms, texture loads %.2f ms", double(s.t_tgt) / f / 1e6,
-            double(s.t_tex_load) / f / 1e6);
     if (const double f = double(s.frames - s.t_frames); f > 0)
         log("native renderer: new images per frame: vkCreateImage %.2f ms, memory %.2f ms (%.0f free ranges scanned, %llu new blocks), bind %.2f ms, view %.2f ms",
             double(s.t_vkimg) / f / 1e6, double(s.t_heap) / f / 1e6, double(g->heap.scans) / f, (unsigned long long)g->heap.blocks_made, double(s.t_bind) / f / 1e6, double(s.t_view) / f / 1e6);
@@ -6185,24 +5908,17 @@ void print_stats() {
         log("native renderer: geometry outside the engine's buffers (BLOCKER, draws skipped): %llu draws | index ranges outside their buffer %.0f per frame",
             (unsigned long long)s.geo_unowned, double(s.why_ib_range) / f);
         s.why_ib_range = 0;
-        log("native renderer: local reads: %llu runs (%llu draws) read the colour attachment they write at their own pixel, in place | "
+        log("native renderer: local reads: %llu draws read the colour attachment they write at their own pixel, in place | "
             "not: %llu shader not compiled, %llu not provably at the own pixel, %llu constants not 1/size, %llu view not the image, "
-            "%llu swizzled, %llu not colour attachment 0-3, %llu read by a vertex shader or as stencil, %llu no read found",
-            (unsigned long long)g->local_read_runs, (unsigned long long)g->local_read_draws, (unsigned long long)g->local_read_no[0],
-            (unsigned long long)g->local_read_no[1], (unsigned long long)g->local_read_no[2], (unsigned long long)g->local_read_no[3],
-            (unsigned long long)g->local_read_no[4], (unsigned long long)g->local_read_no[5], (unsigned long long)g->local_read_no[6],
-            (unsigned long long)g->local_read_no[7]);
-        g->local_read_runs = g->local_read_draws = 0;
-        std::fill(std::begin(g->local_read_no), std::end(g->local_read_no), 0);
-        log("native renderer: feedback loops: %llu runs sample an attachment they do not write (read in place), %llu a depth aspect while they "
-            "write the stencil (read in place) | %llu target "
-            "snapshots copied (%llu of an aspect the run also writes, %llu of a depth aspect while the run writes the other, %llu "
-            "other), "
-            "%llu reused",
-            (unsigned long long)g->sampled_in_place, (unsigned long long)g->sampled_depth_in_place,
-            (unsigned long long)g->snap_copies, (unsigned long long)g->snap_written,
-            (unsigned long long)g->snap_ro_depth, (unsigned long long)g->snap_ro_color, (unsigned long long)g->snap_reused);
-        g->snap_written = g->snap_ro_depth = g->snap_ro_color = g->sampled_in_place = g->sampled_depth_in_place = 0;
+            "%llu swizzled, %llu not colour attachment 0-3, %llu read by a vertex shader",
+            (unsigned long long)g->local_reads.exchange(0), (unsigned long long)g->local_read_no[0].exchange(0),
+            (unsigned long long)g->local_read_no[1].exchange(0), (unsigned long long)g->local_read_no[2].exchange(0),
+            (unsigned long long)g->local_read_no[3].exchange(0), (unsigned long long)g->local_read_no[4].exchange(0),
+            (unsigned long long)g->local_read_no[5].exchange(0), (unsigned long long)g->local_read_no[6].exchange(0));
+        log("native renderer: draws sampling an attachment of their pass: %llu attachments they do not write (read in place), %llu a depth "
+            "aspect while they write the stencil (read in place) | %llu copied first (they write what they sample), %llu copies used again",
+            (unsigned long long)g->sampled_in_place.exchange(0), (unsigned long long)g->sampled_depth_in_place.exchange(0),
+            (unsigned long long)g->snap_copies, (unsigned long long)g->snap_reused);
         log("native renderer: engine sync points %llu: %llu ordered by their pass's end, %llu with no GPU work since the "
             "last barrier (no barrier recorded)",
             (unsigned long long)g->syncs.exchange(0), (unsigned long long)g->syncs_at_pass_end.exchange(0),
@@ -6226,36 +5942,32 @@ void print_stats() {
                     if (const auto* e = g->ntex[id].load(std::memory_order_relaxed)) live += e->img != nullptr;
             }
             log("native renderer: engine textures: %zu live, %llu events, %llu uploads (%.1f MiB), %llu top mips dropped, "
-                "%llu images created, %llu retired, %llu rejected | slots: %llu engine textures (their view), %llu from "
-                "T# words (render targets, the engine's own textures) | loader %.1f ms, engine-thread copies %.1f ms",
+                "%llu images created, %llu retired, %llu rejected | slots: %llu engine textures (their view) | loader %.1f ms, engine-thread copies %.1f ms",
                 live, (unsigned long long)g->ntex_events.exchange(0), (unsigned long long)g->ntex_uploads.exchange(0),
                 double(g->ntex_bytes.exchange(0)) / 1048576.0, (unsigned long long)g->ntex_drops.exchange(0),
                 (unsigned long long)g->ntex_created.exchange(0), (unsigned long long)g->ntex_retired.exchange(0),
                 (unsigned long long)g->ntex_rejected.exchange(0), (unsigned long long)g->ntex_slots.exchange(0),
-                (unsigned long long)g->tdesc_slots.exchange(0), double(g->ntex_ns.exchange(0)) / 1e6,
+                double(g->ntex_ns.exchange(0)) / 1e6,
                 double(g->ntex_snapshot_ns.exchange(0)) / 1e6);
             size_t blive = 0, bready = 0, dlive = 0;
             {
                 std::shared_lock lk(g->nbuf_mu);
                 for (const auto& e : g->bufs) blive += e.live, bready += e.live && e.block >= 0, dlive += e.live && e.dynamic;
             }
-            log("native renderer: native buffers: %zu live (%zu ready), %llu binds (%llu moves kept), %llu uploads "
-                "(%.1f MiB, %.1f ms), %llu at first use, %llu ended, %llu rejected | %llu lookups: %llu not uploaded yet, "
+            log("native renderer: native buffers: %zu live (%zu ready), %llu binds (%llu moves kept), %llu made "
+                "(%.1f MiB, %.1f ms), %llu ended, %llu rejected | %llu lookups: "
                 "%llu holding none | engine-written: %zu live, %llu new allocations (%.1f MiB) written in place, %llu refused",
                 blive, bready, (unsigned long long)g->nbuf_events.exchange(0), (unsigned long long)g->nbuf_moves.exchange(0),
                 (unsigned long long)g->nbuf_uploads.exchange(0), double(g->nbuf_bytes.exchange(0)) / 1048576.0,
-                double(g->nbuf_ns.exchange(0)) / 1e6, (unsigned long long)g->nbuf_first_use.exchange(0),
+                double(g->nbuf_ns.exchange(0)) / 1e6,
                 (unsigned long long)g->nbuf_retired.exchange(0), (unsigned long long)g->nbuf_rejected.exchange(0),
-                (unsigned long long)g->nbuf_lookups.exchange(0), (unsigned long long)g->nbuf_unready.exchange(0),
+                (unsigned long long)g->nbuf_lookups.exchange(0),
                 (unsigned long long)g->nbuf_unowned.exchange(0), dlive, (unsigned long long)g->dyn_allocs.exchange(0),
                 double(g->dyn_bytes.exchange(0)) / 1048576.0, (unsigned long long)g->dyn_failed.load());
         }
         if (g->lt_on)
             log("native renderer: lifetime check: %llu geometry bindings checked, %llu of freed memory, %llu freed while a draw could still read them",
                 (unsigned long long)g->lt_refs_n.load(), (unsigned long long)g->lt_stale.load(), (unsigned long long)g->lt_early.load());
-        log("native renderer: texture failures since last report: %llu mapped range, %llu upload",
-            (unsigned long long)g->texture_range_rejects,(unsigned long long)g->texture_upload_failures);
-        g->texture_range_rejects=g->texture_upload_failures=0;
         log("native renderer: worker ring reserved %.1f MiB / payload %.1f MiB",
             double(g->ring_worker_reserved)/1048576.0,double(g->ring_worker_payload)/1048576.0);
         g->ring_worker_reserved=g->ring_worker_payload=0;
@@ -6296,10 +6008,9 @@ void print_stats() {
     s.zpass_dumps = s.predicated = 0;
     s.t_vkimg = s.t_heap = 0;
     g->heap.scans = g->heap.blocks_made = 0;
-    s.t_tgt = s.t_tex_load = 0;
     s.t_acquire = s.t_present_call = s.t_frame_end = s.t_cache_save = 0;
     s.max_acquire = s.max_present_call = s.max_frame_end = s.max_cache_save = 0;
-    s.t_pre = s.t_pipe = s.t_set = s.t_cmd = s.binds = s.t_submit = s.t_wait = 0, s.t_frames = s.frames, s.t_draws = s.draws;
+    s.t_pipe = s.t_set = s.t_cmd = s.binds = s.t_submit = s.t_wait = 0, s.t_frames = s.frames, s.t_draws = s.draws;
     std::string why;
     for (auto& [k, v] : s.skip) why += " " + k + "=" + std::to_string(v);
     if (!why.empty()) log("native renderer: skipped:%s", why.c_str());

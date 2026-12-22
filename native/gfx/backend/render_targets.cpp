@@ -1,6 +1,7 @@
 // The native backend's render targets (render_targets.h).
 #include "render_targets.h"
 
+#include <algorithm>
 #include <atomic>
 #include <memory>
 
@@ -17,7 +18,8 @@ const std::unique_ptr<std::atomic<uint32_t>[]> g_sampled = std::make_unique<std:
 
 uint32_t begin_fill(uint32_t id) {
     if (id >= kRecords) return 0;
-    const uint32_t f = (g_fill[id].load(std::memory_order_relaxed) + 1) & (kFills - 1);
+    // (never fill 0: a reference to it would be the plain record id, which an engine field uses for no target)
+    const uint32_t f = std::max((g_fill[id].load(std::memory_order_relaxed) + 1) & (kFills - 1), 1u);
     g_image[uint64_t(id) * kFills + f].store(0, std::memory_order_relaxed);
     g_sampled[uint64_t(id) * kFills + f].store(0, std::memory_order_relaxed);
     g_fill[id].store(f, std::memory_order_release);
