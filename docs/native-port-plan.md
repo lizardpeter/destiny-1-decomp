@@ -573,7 +573,7 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    changing between two reads); that was an error of the measurement, which read past the sources' ends.
    Compared with the packages' own bytes, 438 of 444 sources were the same; the other 6 have a height the
    comparison rounded differently and were not checked further.
-   Runs on lavapipe need `D1_NO_BLOCK_DETECT=1` (docs/findings-log.md): without it the engine's own watchdog
+   (Since P0092 the watch below only logs; `D1_NO_BLOCK_DETECT` is gone.) Runs on lavapipe needed `D1_NO_BLOCK_DETECT=1` (docs/findings-log.md): without it the engine's own watchdog
    (0092a3d0) stops the game when a job stalls for a slow frame ("hitch detected: ... render_submit_view job ...
    stalled", 38 s into the world in two runs with 2 s frames). It is not a renderer fault.
    Two Earth patrol runs stayed black after entering the world for as long as they were watched (718 and 993 s;

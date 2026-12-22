@@ -2978,14 +2978,6 @@ void install_game_hooks() {
         g_task9_orig = reinterpret_cast<TaskFn>(hook_function(exe.base + 0x7965A0, reinterpret_cast<const void*>(&task9_bypass)));
         log("hooks: slice-set loading task 9 bypass %s", g_task9_orig ? "on" : "FAILED");
     }
-    // BLOCK_DETECT thread (entry 0x92A3D0, thread table 0x194C3A8): halts the game with
-    // "hitch detected ... stalled" when the main loop stops progressing. D1_NO_BLOCK_DETECT
-    // (slow software-rendered test runs) makes the thread exit at once.
-    if (getenv("D1_NO_BLOCK_DETECT")) {
-        const uint8_t ret0[3] = {0x31, 0xC0, 0xC3};
-        std::memcpy(reinterpret_cast<void*>(exe.base + 0x92A3D0), ret0, 3);
-        log("hooks: BLOCK_DETECT hitch watchdog off");
-    }
     g_trace_spawn = getenv("D1_TRACE_SPAWN") != nullptr;
     g_publish_fireteam = getenv("D1_BYPASS") && std::strstr(getenv("D1_BYPASS"), "spawn");
     if (g_trace_spawn || g_publish_fireteam)

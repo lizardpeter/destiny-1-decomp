@@ -70,6 +70,15 @@ is on the PC audio device (P0085, `pc_audio.h`, `native_audio.cpp`, `audio_devic
 - Still console calls in Wwise: its locks, threads and clock (through the imports), its file reads.
 - Voice chat (libSceVoice, `00b47ba0`..`00b489b0`) has ports that carry no sound (`hle_audio.cpp`).
 
+## Stalls
+
+The game watched its own main loop and stopped itself after 20 s without a tick (`0092a3d0`, docs/findings-log.md,
+2026-12-22). P0092: it logs the stall, the jobs running and its length, and goes on.
+
+The engine's crash stop (`009489d0`) shows its reason in a window on Windows (`hle_gpu.cpp`, where its crash screen would
+be drawn). Not covered: its kind 4, which draws no crash screen and goes straight to the crash instruction; its message is
+only in the log.
+
 ## libc and the C++ runtime
 
 Sony's libc is the Dinkumware C/C++ library plus the Itanium C++ ABI, the same ABI the host's

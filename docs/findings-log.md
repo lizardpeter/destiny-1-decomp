@@ -2381,3 +2381,14 @@ scripts drive it.
   0x10, 0x20, 0x200, 0x400, 8); `00f135e0` writes 7.1 as L R C LFE, 0x10 0x20 (back), 0x200 0x400 (side), the
   order SDL and Windows use. `00eed100` holds the default angles: front 30, sides 100 (110 when there are only two
   surround speakers), back 142; stereo 45.
+
+## 2026-12-22: the stall watch
+
+- `block_detect_thread` (`0092a3d0`) looks every 5 ms at four watches (`027410d8`, 0x38 each): networking,
+  networking_async, mainloop, submit. Only mainloop is armed (`00929a80` from `006e92b0`), with the limit of the
+  settings record (`0034e400` + 4): 20,000 ms in the running game. Ticks: `0092b830`; time left out: `0092bb00` /
+  `0092bc40`. Past the limit it called the fatal handler (`009489d0`, RELEASE_VHALT).
+- Since P0092 it logs ("stall: mainloop hasn't moved for ..."), and the game goes on. Tested with the main loop held
+  for 40 s a minute into a run: logged at 20.0 s, ended at 40.0 s, and the run went on to its end.
+- That a run with 2 s frames was stopped fits the limit only if several slow frames held one tick; the reason those
+  ticks took 20 s was not looked into.

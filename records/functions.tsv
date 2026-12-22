@@ -316,3 +316,4 @@ ps4-0133	007ef7d0	matches	src/evil/shared/engine/source/engine/gfx/command_memor
 ps4-0133	007ef9c0	matches	src/evil/shared/engine/source/engine/gfx/command_memory.cpp	ordering_list_memory; tests/replay/verify_command_memory.py (1,000 cases); installed by d1-native with its enhanced override (P0091)
 ps4-0133	007ef3a0	matches	src/evil/shared/engine/source/engine/gfx/command_memory.cpp	ordering_end_label; tests/replay/verify_command_memory.py (1,000 cases); installed by d1-native with its enhanced override (P0091)
 ps4-0133	007e5d50	matches	src/evil/shared/engine/source/engine/gfx/command_memory.cpp	worker_device_init; tests/replay/verify_command_memory.py (1,000 cases); installed by d1-native with its enhanced override (P0091)
+ps4-0133	0092a3d0	matches	src/evil/shared/engine/source/omaha/main/block_detect.cpp	block_detect_thread; tests/replay/verify_block_detect.py (6,000 runs, the fatal stop with and without its handler; mutation-checked)

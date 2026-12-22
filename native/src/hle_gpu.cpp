@@ -243,6 +243,7 @@ static int32_t blocked_sceGnmSubmitDone() {
     else log("nd: BLOCKER: the console's sceGnmSubmitDone was called; the engine reaches the presenter natively");
     dump_all_threads();
     std::fflush(nullptr);
+    if (*reason) os::error_box("The game found a problem it can't continue from, and stopped:\n\n" + std::string(reason, strnlen(reason, 1023)) + "\n\nDetails are in d1-native.log.");
     std::abort();
 }
 HLE("sceGnmSubmitDone", blocked_sceGnmSubmitDone)
