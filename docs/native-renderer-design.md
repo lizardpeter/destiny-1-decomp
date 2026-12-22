@@ -64,7 +64,7 @@ them are executed in (range, position) order, synchronously.
   target samples it. Layered targets (CB_COLOR_VIEW slice range, e.g. the 32×32×32 grading
   LUT) are 3D images rendered slice by slice.
 - Debugging: `D1_NG_FRAMES` + `D1_NG_DUMP_EVERY`, `D1_NG_TARGETS` (every target of a written
-  frame), `D1_NG_PASSLOG=world` (pass list with texture resolution), `D1_NG_DEBUG=<frame>`.
+  frame).
 
 ## What runs where
 

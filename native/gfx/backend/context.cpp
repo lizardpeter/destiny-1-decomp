@@ -33,9 +33,11 @@ uint32_t record_ref(const void* tsharp) {
     return (w7 >> 24) == 0xD2 && (w7 & 0xFF) < kRecords ? w7 & 0xFFFFF : kNoFill;
 }
 }  // namespace
-void (*changed)(uint64_t device, unsigned what, uint32_t slots) = nullptr;
-void set(uint64_t device, unsigned what, uint32_t slots = ~0u) {
-    if (changed) changed(device, what, slots);
+void ContextState::changed(unsigned what, uint32_t slots) {
+    due |= what;
+    if (what & ng::kBindStreams) due_streams |= slots;
+    if (what & ng::kBindTextures) due_textures |= slots;
+    if (what & ng::kBindShaders) due_textures = ~0u;  // (the slots its programs read)
 }
 ContextState& context(uint64_t device) {
     thread_local uint64_t last_dev = 0;
@@ -54,18 +56,19 @@ ContextState& context(uint64_t device) {
 namespace d1 {
 using nb::context;
 void native_ctx_shaders(uint64_t device, const void* vs, const void* ps) {
-    auto& d = context(device).bound;
+    auto& c = context(device);
+    auto& d = c.bound;
     if (d.vs == vs && d.ps == ps) return;
     d.vs = static_cast<const uint8_t*>(vs), d.ps = static_cast<const uint8_t*>(ps);
-    nb::set(device, ng::kBindShaders);  // (and the texture slots they read)
+    c.changed(ng::kBindShaders);
 }
 void* native_vertex_layout_create(const void* elements, int32_t count, const uint32_t* strides) {
     return nb::make_vertex_layout(elements, count, strides);
 }
 void native_vertex_layout_destroy(void* layout) { nb::free_vertex_layout(static_cast<nb::VertexLayout*>(layout)); }
 void native_ctx_layout(uint64_t device, const void* layout) {
-    context(device).layout = uint64_t(layout);
-    nb::set(device, ng::kBindStreams);
+    auto& c = context(device);
+    c.layout = uint64_t(layout), c.changed(ng::kBindStreams);  // (the engine's setter skips the one it has)
 }
 }  // namespace d1
 namespace d1::nb {
@@ -104,32 +107,35 @@ bool set_sampler(ContextState& c, uint32_t stage, uint32_t slot, uint64_t obj) {
 namespace d1 {
 using nb::context;
 void native_ctx_texture(uint64_t device, uint32_t stage, uint32_t slot, const void* texture) {
-    if (stage < 7 && slot < 16 && nb::set_texture(context(device), stage, slot, uint64_t(texture)))
-        nb::set(device, ng::kBindTextures, 1u << (nb::draw_stage(stage) * 16 + slot));
+    if (stage >= 7 || slot >= 16) return;
+    if (auto& c = context(device); nb::set_texture(c, stage, slot, uint64_t(texture)))
+        c.changed(ng::kBindTextures, 1u << (nb::draw_stage(stage) * 16 + slot));
 }
 void native_ctx_sampler(uint64_t device, uint32_t stage, uint32_t slot, const void* sampler) {
-    if (stage < 7 && slot < 16 && nb::set_sampler(context(device), stage, slot, uint64_t(sampler)))
-        nb::set(device, ng::kBindTextures, 1u << (nb::draw_stage(stage) * 16 + slot));
+    if (stage >= 7 || slot >= 16) return;
+    if (auto& c = context(device); nb::set_sampler(c, stage, slot, uint64_t(sampler)))
+        c.changed(ng::kBindTextures, 1u << (nb::draw_stage(stage) * 16 + slot));
 }
 void native_ctx_textures_clear(uint64_t device) {
     auto& c = context(device);
     bool changed = false;
     for (uint32_t st : {1u, 2u})
         for (uint32_t i = 0; i < 16; ++i) changed |= nb::set_texture(c, st, i, 0), changed |= nb::set_sampler(c, st, i, 0);
-    if (changed) nb::set(device, ng::kBindTextures);
+    if (changed) c.changed(ng::kBindTextures);
 }
 void native_ctx_viewport(uint64_t device, const uint32_t* xywh, float zmin, float zmax) {
-    auto& d = context(device).bound;
+    auto& c = context(device);
+    auto& d = c.bound;
     const int32_t vp[4] = {int32_t(xywh[0]), int32_t(xywh[1]), int32_t(xywh[2]), int32_t(xywh[3])};
     if (!std::memcmp(d.vp, vp, sizeof vp) && d.znear == zmin && d.zfar == zmax) return;
     std::memcpy(d.vp, vp, sizeof vp), d.znear = zmin, d.zfar = zmax;
-    nb::set(device, ng::kBindViewport);
+    c.changed(ng::kBindViewport);
 }
 void native_ctx_raster(uint64_t device, uint32_t preset) {
-    if (auto& c = context(device); c.raster != preset) c.raster = preset, nb::set(device, ng::kBindFixed);
+    if (auto& c = context(device); c.raster != preset) c.raster = preset, c.changed(ng::kBindFixed);
 }
 void native_ctx_fixed(uint64_t device, const NativeFixedState* state) {
-    if (auto& c = context(device); std::memcmp(&c.fixed, state, sizeof *state) != 0) c.fixed = *state, nb::set(device, ng::kBindFixed);
+    if (auto& c = context(device); std::memcmp(&c.fixed, state, sizeof *state) != 0) c.fixed = *state, c.changed(ng::kBindFixed);
 }
 void native_ctx_draws_on(uint64_t device, uint8_t on) { context(device).draws_on = on; }
 void native_ctx_context(uint64_t device, const void* c) { context(device).engine_context = uint64_t(c); }
@@ -151,13 +157,13 @@ void native_ctx_resources(uint64_t device, const void* textures, const void* sam
     bool changed = false;
     for (uint32_t st = 0; st < 7; ++st)
         for (uint32_t i = 0; i < 16; ++i) changed |= nb::set_texture(c, st, i, t[st * 16 + i]), changed |= nb::set_sampler(c, st, i, sm[st * 16 + i]);
-    if (changed) nb::set(device, ng::kBindTextures);
+    if (changed) c.changed(ng::kBindTextures);
 }
 void native_ctx_index(uint64_t device, uint32_t handle, const void* object) {
     auto& ds = context(device);
     if (ds.index_handle == handle && ds.index_object == uint64_t(object)) return;
     ds.index_handle = handle, ds.index_object = uint64_t(object);
-    nb::set(device, ng::kBindIndex);
+    ds.changed(ng::kBindIndex);
 }
 
 }  // namespace d1

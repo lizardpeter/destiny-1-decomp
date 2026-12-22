@@ -660,8 +660,6 @@ void run_window_loop() {
                 if (!e.key.repeat && e.key.keysym.sym == SDLK_F3) d1::stats_overlay::toggle();
                 if (!e.key.repeat && e.key.keysym.sym == SDLK_F9) d1::hooks_request_launch();   // co-op test keys
                 if (!e.key.repeat && e.key.keysym.sym == SDLK_F10) d1::hooks_request_join();
-                if (!e.key.repeat && e.key.keysym.sym >= SDLK_F5 && e.key.keysym.sym <= SDLK_F8)  // renderer test switches
-                    d1::ng::flip_debug_toggle(int(e.key.keysym.sym - SDLK_F5));
                 if (!e.key.repeat && (e.key.keysym.sym == SDLK_F11 ||
                                       (e.key.keysym.sym == SDLK_RETURN && (e.key.keysym.mod & KMOD_ALT)))) {
                     const bool fs = SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN_DESKTOP;

@@ -2,7 +2,7 @@
 # tools/translation_ratchet.py (CI). A count may only go down; lower the baseline in the commit that lowers it.
 # Raising one needs the project owner's explicit request (AGENTS.md, "Native only").
 name	kind	pattern	paths	baseline	replacement
-capture-replay renderer size	lines	-	native/gfx/nrender.cpp,native/gfx/nrender.h,native/src/native_gfx.cpp	7577	the Vulkan backend in the engine's device layer (docs/native-port-plan.md, Native backend)
+capture-replay renderer size	lines	-	native/gfx/nrender.cpp,native/gfx/nrender.h,native/src/native_gfx.cpp	7576	the Vulkan backend in the engine's device layer (docs/native-port-plan.md, Native backend)
 draw records	regex	capture_live\(|alloc_draw\(|Draw::Sync|Draw::Indexed|Draw::Auto	native/src,native/gfx,enhanced	0	engine draw calls record vkCmdDraw on the context's command buffer
 device struct read by native code	regex	field<[A-Za-z0-9_:]+>\(dev,	native/src,native/gfx,enhanced	0	the setter makes the Vulkan call or native state itself
 T# decode	regex	decode_tsharp\(	native/src,native/gfx,enhanced	4	textures are Vulkan images and views from creation; T#s are not written

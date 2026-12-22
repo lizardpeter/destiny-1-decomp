@@ -9,9 +9,17 @@
 
 namespace d1::nb {
 
-struct ContextState {
-    ng::Bound bound;                    // what its setters set, in native form
+struct alignas(64) ContextState {
+    // (first what every draw reads, together)
+    uint8_t draws_on = 0;
     uint64_t gen = 0, desc_gen = 0;     // ng::material_generation / nb::generation its resources were taken at
+    // What setters changed since the last draw (ng::kBind*), and of streams (engine streams) and textures (bit
+    // stage * 16 + slot) which: worked out into the state once, by the next draw. The engine sets a material slot by
+    // slot, and often sets state again before anything is drawn with it.
+    unsigned due = 0;
+    uint32_t due_streams = 0, due_textures = 0;
+    ng::Bound bound;                    // what its setters set, in native form
+    void changed(unsigned what, uint32_t slots = ~0u);
     d1::NativeFixedState fixed{};       // the fixed-function setters' native state (native_fixed_state.h)
     uint64_t layout = 0;                // the vertex layout bound
     // per stream: the vertex buffer the engine's set_vertex_stream bound (the object, its handle, the byte
@@ -22,7 +30,6 @@ struct ContextState {
     } stream[32];
     uint64_t engine_context = 0;        // the engine context recording now (the device's; 0: none)
     uint32_t raster = 0;                // the polygon-offset preset
-    uint8_t draws_on = 0;
     uint32_t index_handle = 0xFFFFFFFFu;
     uint64_t index_object = 0;
     ContextState() {
@@ -31,8 +38,4 @@ struct ContextState {
 };
 
 ContextState& context(uint64_t device);
-// What a setter changed (ng::kBind*; slots: streams: bit per engine stream; textures: bit stage * 16 + slot; ~0u:
-// all): worked out into the state and bound on the context's list (set by native_gfx).
-extern void (*changed)(uint64_t device, unsigned what, uint32_t slots);
-
 }  // namespace d1::nb

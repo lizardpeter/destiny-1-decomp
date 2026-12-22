@@ -10,7 +10,8 @@ namespace {
 std::atomic<uint32_t> g_fill[kRecords];
 std::atomic<uint32_t> g_slice[kRecords];
 std::atomic<uint32_t> g_device_colour[kDevices][4], g_device_depth[kDevices];
-std::atomic<uint64_t> g_generation{0};
+alignas(64) std::atomic<uint64_t> g_generation{0};  // (read by every draw: apart from what fills write)
+alignas(64) char g_after_generation[64];
 const std::unique_ptr<std::atomic<uintptr_t>[]> g_image = std::make_unique<std::atomic<uintptr_t>[]>(uint64_t(kRecords) * kFills);
 const std::unique_ptr<std::atomic<uint32_t>[]> g_view = std::make_unique<std::atomic<uint32_t>[]>(uint64_t(kRecords) * kFills);
 const std::unique_ptr<std::atomic<uint32_t>[]> g_sampled = std::make_unique<std::atomic<uint32_t>[]>(uint64_t(kRecords) * kFills);

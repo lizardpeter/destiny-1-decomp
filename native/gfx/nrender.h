@@ -178,7 +178,7 @@ uint64_t engine_texture_view(uint32_t id);
 // Works out, on the engine's thread, the shaders a context has bound, the texture slots they read and those slots'
 // native views, and where its vertex and index buffers are. `parts` limits it to what changed:
 // shader identities and textures, the vertex streams' buffers, the index buffer.
-enum : unsigned { kMaterialTextures = 1, kMaterialVertices = 2, kMaterialIndex = 4, kMaterialAll = 7 };
+enum : unsigned { kMaterialTextures = 1, kMaterialVertices = 2, kMaterialIndex = 4, kMaterialFormats = 8, kMaterialAll = 15 };
 void resolve_material(Bound& d, unsigned parts = kMaterialAll, uint32_t slots = ~0u);
 // Changes whenever a result resolve_material produced may have changed (a texture's image or
 // mips, a shader's published texture slots, a buffer's native allocation).
@@ -232,7 +232,6 @@ void set_display_gamma(float gamma);
 // lock (frame_latency.cpp).
 uint64_t last_frame_serial();
 bool wait_frame_serial(uint64_t serial);
-void request_passlog(uint32_t frames);
 uint64_t presented_frames();
 struct Counters {
     uint64_t pipelines, shaders, textures, tex_bytes, draws;
@@ -240,9 +239,5 @@ struct Counters {
 };
 Counters counters();
 const char* gpu_name();
-
-uint32_t debug_toggles();
-void flip_debug_toggle(int bit);
-const char* debug_toggle_text();
 
 }  // namespace d1::ng

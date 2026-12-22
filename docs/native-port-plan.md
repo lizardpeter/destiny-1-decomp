@@ -1392,8 +1392,21 @@ its draw was the first to need, looked every texture up again and marked all sta
 
 ### What it costs (measured 2026-12-22, `perf` on Earth patrol, lavapipe)
 
-- The renderer's own code on the engine's threads: about 10 ms of CPU a frame for 8,000 to 9,000 draws over four job
-  threads, about 1 us a draw. The rest of a draw's time in the statistics is the driver, and waiting for a core.
+- A draw with its setters, everything included: 3.3 us of CPU, of which the software driver and its allocations 1.8 us and
+  ours 1.5 us. (An earlier figure of 1 us left out the library calls our code makes.) Ours is 0.55 us now:
+  - Statistics read the clock about ten times a draw and bumped counters all four job threads share. One draw in 64 is
+    timed, into the list's own counts.
+  - A list's recording (`ListRecording`) is used again instead of allocated, about 30 a frame.
+  - Setters only note what changed (`nb::ContextState::changed`); the next draw works it out once (`settle`). The engine
+    sets a material slot by slot and often sets state again before drawing with it.
+  - Where a buffer is, is read without a lock (`Renderer::places`), and the gate that keeps resource events apart from
+    draws gives each thread a lock of its own (`ng::ResourceGate`).
+  - The attachments a draw samples are looked for when its textures or the targets changed.
+  What is left is mostly reads that miss the CPU's caches, which the rasteriser shares here.
+- A list takes its submission slot before anything is looked up for it (`nd::recording`). What a list names is kept
+  from being freed from that number on; a list whose first item was a draw looked its textures up first, and one
+  replaced in between was freed under the GPU. 60 resources changed inside that window in one load; it fits a crash seen
+  once in the driver (a shader reading 2.8 MB past a texture's base, unmapped).
 - One job thread spent 350 to 400 ms a frame spinning: a submission's results (occlusion counts, targets read back) were
   written by the completion thread or by whoever retired the submission, and the second waited for the first in a yield
   loop, with the renderer's lock held. Now only the completion thread writes them (`completion_loop`), a submission is

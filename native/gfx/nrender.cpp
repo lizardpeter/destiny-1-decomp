@@ -651,9 +651,9 @@ struct Renderer {
     std::condition_variable ntex_cv;
     std::deque<NativeTextureJob> ntex_q;
     bool ntex_on = false;
-    std::atomic<uint64_t> ntex_gen{1};  // bumped whenever a texture's view changes
+    alignas(64) std::atomic<uint64_t> ntex_gen{1};  // bumped whenever a texture's view changes
     std::atomic<uint64_t> ntex_events{0}, ntex_uploads{0}, ntex_drops{0}, ntex_created{0}, ntex_retired{0},
-        ntex_rejected{0}, ntex_bytes{0}, ntex_ns{0}, ntex_snapshot_ns{0}, ntex_slots{0};
+        ntex_rejected{0}, ntex_bytes{0}, ntex_ns{0}, ntex_snapshot_ns{0};
     enum class TexEvent { bind, repoint, mips };
     void engine_texture_event(void* obj, uint32_t handle, TexEvent ev, uint64_t low, uint64_t high);
     NativeTexture* engine_texture_entry(void* obj, uint32_t handle, bool make, uint32_t& id, const fmt::TSharp* given = nullptr);
@@ -683,7 +683,18 @@ struct Renderer {
         bool dynamic = false, live = false;
     };
     std::shared_mutex nbuf_mu;  // the table; taken after m when both are needed
-    std::atomic<uint64_t> nbuf_gen{1};  // bumped whenever a buffer's native allocation appears, changes or goes
+    // Where each buffer is, for draws: read without a lock, written with the table's held. (at: block + 1 << 40 | offset;
+    // 0: nowhere)
+    static constexpr uint32_t kMaxBuffers = 1u << 18, kMaxGeoBlocks = 1024;
+    struct BufferPlace { std::atomic<uint64_t> object{0}, at{0}; };
+    std::unique_ptr<BufferPlace[]> places = std::make_unique<BufferPlace[]>(kMaxBuffers);
+    std::atomic<VkBuffer> block_buffer[kMaxGeoBlocks]{};
+    void place(uint32_t id) {
+        const NativeBuffer& e = bufs[id];
+        places[id].object.store(e.object, std::memory_order_relaxed);
+        places[id].at.store(e.live && e.block >= 0 ? uint64_t(e.block + 1) << 40 | e.off : 0, std::memory_order_release);
+    }
+    alignas(64) std::atomic<uint64_t> nbuf_gen{1};  // bumped whenever a buffer's native allocation appears, changes or goes
     std::vector<NativeBuffer> bufs = std::vector<NativeBuffer>(1);  // by id [nbuf_mu]
     std::vector<uint32_t> buf_free;
     uint32_t buffer_id(uint32_t ref, uint64_t object) const {  // [nbuf_mu] (0: no live buffer of that object)
@@ -701,7 +712,7 @@ struct Renderer {
     void buffer_memory_end(NativeBuffer& e);  // [nbuf_mu exclusive]
     void record_buffer_copies();              // [m]
     std::atomic<uint64_t> nbuf_events{0}, nbuf_moves{0}, nbuf_uploads{0}, nbuf_bytes{0}, nbuf_retired{0},
-        nbuf_rejected{0}, nbuf_lookups{0}, nbuf_unowned{0}, nbuf_ns{0}, buf_live{0};
+        nbuf_rejected{0}, nbuf_unowned{0}, nbuf_ns{0}, buf_live{0};
     uint32_t engine_buffer_bind(uint32_t ref, uint64_t object, uint32_t handle, uint64_t base, uint64_t size);
     void engine_buffers_released(uint32_t pool);
     std::atomic<size_t> geo_published{0};  // geo_blocks readable without geo_block_m
@@ -736,7 +747,7 @@ struct Renderer {
     uint32_t target_view(const NativeTargetFill& t, NativeTargetSource source);
     void target_written(uint32_t id, const uint8_t* rows, uint32_t pitch);
     uint64_t rec_fills = 0, rec_made = 0, rec_memory = 0;
-    std::atomic<uint64_t> rec_samples{0}, rec_unready{0}, unnamed_samples{0};  // (statistics)
+    std::atomic<uint64_t> rec_unready{0}, unnamed_samples{0};  // (statistics)
     ViewHandle record_view(Image* img, bool stencil, uint32_t view);  // (view: nb::view of the fill)
     void publish_view(uint32_t id, uint32_t fill);
     static Image* image_of_ref(uint32_t ref) { return reinterpret_cast<Image*>(nb::image_of(ref) & ~uintptr_t(3)); }
@@ -762,6 +773,7 @@ struct Renderer {
     void recording_zpass(ListRecording& L, uint64_t dest);
     void recording_predicate(ListRecording& L, uint64_t base, bool visible);
     void recording_draw(ListRecording& L, Bound& d, const DrawCall& call);
+    void draw_reading(ListRecording& L, Bound& d, const DrawCall& call, const AttachmentRead* reads, uint32_t n);
     bool recording_end(ListRecording& L, uint32_t& handle);
     void recording_abort(ListRecording& L);
     void submit_recorded(const std::vector<uint32_t>& handles);
@@ -851,10 +863,7 @@ struct Renderer {
     void store_query_predicates();
     void write_zpass_results(Sub& sb);
     void write_read_backs(Sub& sb);
-    struct TraceRec { uint64_t ps, vs, caller, off; uint32_t bytes, w, blend, count; };
-    std::vector<TraceRec> traces;  // D1_NG_TRACE
     std::atomic<uint64_t> source_writes{0};  // (statistics: target_written calls)
-    // lk: the renderer lock, which may be released on entry; taken only for what needs it
     struct DiskPipeSpec {
         uint64_t vs_hash = 0, ps_hash = 0;
         uint64_t tex_sig[2] = {};
@@ -902,7 +911,7 @@ struct Renderer {
     std::unordered_map<uint64_t, ShaderRef> hash_to_obj;
     std::unordered_map<uint64_t, std::vector<size_t>> warm_specs_by_shader;
     mutable std::shared_mutex shader_mask_m;
-    std::atomic<uint64_t> shader_mask_epoch{1};
+    alignas(64) std::atomic<uint64_t> shader_mask_epoch{1};
     std::unordered_map<uint64_t, uint64_t> obj_tex_mask64;
     uint64_t shader_code_hash(const uint8_t* obj, bool vs, uint64_t res);
     uint64_t shader_tex_mask64(const uint8_t* obj, bool vs, uint64_t res) const;
@@ -972,13 +981,18 @@ struct Renderer {
         ++st.skipped;
         ++st.skip[why];
     }
-    // a recording context for draw(): the command buffer, its state filter, and what it adds to
-    // the statistics (merged after the run)
+    // What a list's recording adds to the statistics (merged at its end), and its part of the ring.
     struct Rec {
         VkCommandBuffer cmd = VK_NULL_HANDLE;
         uint64_t t_pipe = 0, t_set = 0, t_cmd = 0, draws = 0, binds = 0, bytes_vtx = 0, predicated = 0, memo_tl = 0;
-            uint64_t chunk_pos = 0, chunk_end = 0;  // (parallel) this worker's slice of the ring
-        uint64_t chunk_reserved=0,chunk_payload=0;
+        // Reading the clock costs as much as recording a draw: one draw in kTimed is timed, for all of them.
+        static constexpr uint32_t kTimed = 64;
+        uint32_t calls = 0;
+        bool timed = false;
+        uint64_t attachment_draws = 0, t_attachment = 0, t_before = 0, t_draw = 0;
+        uint64_t clock() const { return timed ? now_ns() : 0; }
+        uint64_t since(uint64_t t0) const { return timed ? (now_ns() - t0) * kTimed : 0; }
+        uint64_t chunk_pos = 0, chunk_end = 0, chunk_reserved = 0, chunk_payload = 0;
     };
     std::mutex pipe_m, tex_m, skip_m;
     // Pipeline compiles run on their own threads, never on a thread that records draws or holds pipe_m:
@@ -1024,10 +1038,13 @@ struct Renderer {
         uint32_t color_refs[5] = {}, depth_ref = 0;  // (the record fills they are)
         uint64_t color_sig = 0, depth_sig = 0;       // (their formats: part of a pipeline's key)
         uint32_t written = 0;                        // the attachments the pass's draws wrote so far (run_writes)
+        AttachmentRead reads[2 * 16];                // the attachments the draw samples (recording_draw)
+        bool reads_none = false;                     // the last draw's textures were none of these targets
         uint32_t slice(uint32_t k) const {           // (the slice of a layered target this binding renders)
             const uint32_t code = k < 5 && colors[k] ? nb::binding_slice(color_refs[k]) : 0;
             return code ? code - 1 : 0;
         }
+        void reset() { this->~ListRecording(), new (this) ListRecording; }  // (as made)
         uint64_t key() const {                       // the render pass of these targets
             uint64_t k = uint64_t(depth);
             for (uint32_t i = 0; i < 8; ++i) k = mix(mix(k, uint64_t(colors[i])), slice(i));
@@ -1038,6 +1055,8 @@ struct Renderer {
         st.t_pipe += r.t_pipe, st.t_set += r.t_set, st.t_cmd += r.t_cmd, st.draws += r.draws, st.binds += r.binds;
         st.bytes_vtx += r.bytes_vtx, st.predicated += r.predicated;
         st.memo_hits += r.memo_tl;
+        lr_draws += r.calls - r.attachment_draws, lr_attachment_draws += r.attachment_draws;
+        lr_phase[0] += r.t_attachment, lr_phase[1] += r.t_before, lr_phase[2] += r.t_draw, lr_ns += r.t_before + r.t_draw;
         ring_worker_reserved+=r.chunk_reserved;ring_worker_payload+=r.chunk_payload;
     }
     // A draw call: its pipeline when a setter changed what it is made of, the setters' state it reads that is
@@ -1055,23 +1074,12 @@ struct Renderer {
     void dump(uint64_t addr, uint32_t w, uint32_t h, uint64_t frame);
     bool save_image(Image* img, const char* path);
     uint64_t frame_first_submit = 0;
-    struct PassLog { uint64_t c[5], d; uint32_t draws, clears; uint64_t first_vs, first_ps, caller; std::string tex; };
-    std::vector<PassLog> passlog;
-    uint64_t passlog_frame = UINT64_MAX;  // D1_NG_PASSLOG=<executed frame>: list that frame's passes
-    uint32_t passlog_count = 1;           // D1_NG_PASSLOG_N: that many consecutive frames
-    bool debug = false;
-    uint64_t debug_from = 0;  // D1_NG_DEBUG=<executed frame>: log draws and clears from that frame
-    int debug_lines = 0;
 };
 
 Renderer* g = nullptr;
 
 bool Renderer::init(const Options& o) {
     opt = o;
-    if (const char* v = std::getenv("D1_NG_DEBUG")) debug = true, debug_from = std::strtoull(v, nullptr, 10);
-    if (const char* v = std::getenv("D1_NG_PASSLOG_N")) passlog_count = uint32_t(std::max(1, std::atoi(v)));
-    if (const char* v = std::getenv("D1_NG_PASSLOG"))
-        passlog_frame = std::strcmp(v, "world") == 0 ? UINT64_MAX - 1 : std::strtoull(v, nullptr, 10);
     char err[512];
     int gpu = -1;
     if (const char* v = std::getenv("D1_GPU")) gpu = std::atoi(v);
@@ -2058,7 +2066,7 @@ bool Renderer::geo_alloc(uint64_t size, int& block, uint64_t& off, bool device_l
                 }
         static const size_t max_blocks = [] {
             const char* v = std::getenv("D1_NG_GEO_MB");  // geometry cache budget (default 1 GiB)
-            return size_t(std::max<long long>(1, (v ? std::atoll(v) : 1024) / 64));
+            return size_t(std::clamp<long long>((v ? std::atoll(v) : 1024) / 64, 1, kMaxGeoBlocks));
         }();
         if (geo_blocks.capacity() < max_blocks) geo_blocks.reserve(max_blocks);  // (first call, before any reader)
         if (pass || geo_blocks.size() >= max_blocks) return false;
@@ -2076,6 +2084,7 @@ bool Renderer::geo_alloc(uint64_t size, int& block, uint64_t& off, bool device_l
             nb.buf = make_buffer(64ull << 20, usage, true, true);
         if (!nb.buf.buf || (!device_local && !nb.buf.map)) return false;
         nb.free[0] = nb.buf.size;
+        block_buffer[geo_blocks.size()].store(nb.buf.buf, std::memory_order_release);
         geo_blocks.push_back(std::move(nb));
         geo_published.store(geo_blocks.size(), std::memory_order_release);
     }
@@ -2084,6 +2093,7 @@ bool Renderer::geo_alloc(uint64_t size, int& block, uint64_t& off, bool device_l
 
 uint32_t Renderer::buffer_new(uint64_t object) {
     uint32_t id;
+    if (buf_free.empty() && bufs.size() >= kMaxBuffers) { log("native renderer: BLOCKER: more than %u engine buffers", kMaxBuffers); std::abort(); }
     if (buf_free.empty()) id = uint32_t(bufs.size()), bufs.emplace_back();
     else id = buf_free.back(), buf_free.pop_back();
     bufs[id] = NativeBuffer{}, bufs[id].object = object, bufs[id].live = true;
@@ -2094,6 +2104,7 @@ void Renderer::buffer_end(uint32_t id) {
     NativeBuffer& e = bufs[id];
     if (e.block >= 0) buffer_memory_end(e);
     e = NativeBuffer{};
+    place(id);
     buf_free.push_back(id), --buf_live, ++nbuf_retired;
     nbuf_gen.fetch_add(1, std::memory_order_release);
 }
@@ -2116,6 +2127,7 @@ void* Renderer::dynamic_buffer_memory(uint64_t object, uint32_t& ref, uint64_t b
         NativeBuffer& e = bufs[id];
         if (e.block >= 0) buffer_memory_end(e);
         e.block = block, e.off = off, e.size = bytes, e.dynamic = true;
+        place(id);
         ref = kBufferRef | id;
     }
     // (a live draw keeps its streams' addresses: they are read again after this)
@@ -3753,12 +3765,6 @@ void Renderer::begin_pass(const ListRecording& L) {
         add(depth);
     }
     q_begin();
-    if (st.frames == passlog_frame) {
-        PassLog pl{};
-        for (int i = 0; i < 5; ++i) pl.c[i] = colors[i] ? colors[i]->base + L.slice(i) : 0;
-        pl.d = depth ? depth->base : 0;
-        passlog.push_back(pl);
-    }
     rc().pass_key = key, rc().pass_depth = depth, rc().pass_w = w, rc().pass_h = h;
 }
 
@@ -3835,7 +3841,6 @@ void Renderer::clear_into(const Bound& dr, uint32_t mask, const NativeClearValue
     pass_wrote(depth,aspects);
     // An explicit clear changes the starting contents for following draws.
     rc().snaps.clear();
-    if (st.frames == passlog_frame && !passlog.empty()) ++passlog.back().clears;
     VkClearRect r{{{x, y}, {w, h}}, 0, 1};
     if (n) vkCmdClearAttachments(rc().cmd, n, att, 1, &r);
     if (masked_stencil && stencil_wm) masked_stencil_clear(depth, v.stencil, stencil_wm, r.rect);
@@ -3931,7 +3936,7 @@ void Renderer::emit(ListRecording& L, const Bound& d) {
     Recorder& R = L.R;
     DrawState& b = R.dstate;
     const VkCommandBuffer cmd = R.cmd;
-    const uint64_t t0 = now_ns();
+    const uint64_t t0 = L.run.clock();
     const uint32_t cb_read = (b.p->vs ? b.p->vs->res.cb_mask : 0u) | (b.p->ps ? uint32_t(b.p->ps->res.cb_mask) << 16 : 0u);
     const uint32_t cbs = b.due_cb & cb_read;
     const unsigned what = b.due | (cbs ? kBindConstants : 0u);
@@ -4074,7 +4079,7 @@ void Renderer::emit(ListRecording& L, const Bound& d) {
                            std::min<uint32_t>(ph - std::min<uint32_t>(ph, sy), uint32_t(std::max(1.0f, -vp.height)))}};
         if (std::memcmp(&b.sc, &sc, sizeof sc) != 0) vkCmdSetScissor(cmd, 0, 1, &sc), b.sc = sc;
     }
-    L.run.t_set += now_ns() - t0;
+    L.run.t_set += L.run.since(t0);
 }
 
 // A draw call: its pipeline when a setter changed what it is made of, the state due (emit), the streams it reads
@@ -4102,7 +4107,7 @@ bool Renderer::draw_call(ListRecording& L, const Bound& d, const DrawCall& call)
         b = DrawState{}, b.valid = true, b.due = kBindAll & ~kBindConstants, b.due_vb = 0xFFFF, b.due_cb = ~0u;
         std::fill(std::begin(b.slot_words), std::end(b.slot_words), ~0u);
     }
-    uint64_t t0 = now_ns();
+    uint64_t t0 = r.clock();
     if (b.pipe_dirty || b.prim != d.prim || !b.p || b.state != d.state || b.vb_sig != d.vb_sig || b.tex_sig[0] != d.tex_sig[0] ||
         b.tex_sig[1] != d.tex_sig[1]) {
         struct TlMemo { uint64_t key = 0; Pipeline* p = nullptr; };
@@ -4119,10 +4124,10 @@ bool Renderer::draw_call(ListRecording& L, const Bound& d, const DrawCall& call)
         b.p = p, b.prim = d.prim, b.pipe_dirty = false, b.state = d.state, b.vb_sig = d.vb_sig;
         b.tex_sig[0] = d.tex_sig[0], b.tex_sig[1] = d.tex_sig[1];
         b.due |= kBindTextures;  // (the samplers' filtering follows the pipeline's shaders)
-        r.t_pipe += now_ns() - t0;
+        r.t_pipe += r.since(t0);
     }
     emit(L, d);
-    t0 = now_ns();
+    t0 = r.clock();
     const Pipeline* const p = b.p;
     for (uint32_t m = p->vertex_slots & (call.inline_data ? ~0u : ~b.vmask); m; m &= m - 1) {
         const uint32_t slot = __builtin_ctz(m);
@@ -4207,7 +4212,7 @@ bool Renderer::draw_call(ListRecording& L, const Bound& d, const DrawCall& call)
         ++m.draws;
         if (p->ps && p->ps->res.uses_branches) ++m.branchy;
     }
-    r.t_cmd += now_ns() - t0;
+    r.t_cmd += r.since(t0);
     return true;
 }
 
@@ -4262,7 +4267,6 @@ void Renderer::start_loader() {
 
 
 // ---- Native textures -----------------------------------------------------------------------
-// The tiled layout a texture descriptor describes: every level, array slice and cube face.
 #include "engine_textures.inc"
 
 // Engine thread, at the setter: everything about the bound material that does not depend on render
@@ -4284,11 +4288,10 @@ void Renderer::resolve_material(Bound& d, unsigned parts, uint32_t slots) {
                 const uint32_t i = __builtin_ctz(m);
                 const uint16_t b1 = uint16_t(1u << i);
                 d.tex_sig[s] &= ~(0xFull << (i * 4));
-                if (!(d.active_tex_mask[s] & b1)) continue;
+                if (!(d.active_tex_mask[s] & b1)) { d.tex_view[s][i] = 0; continue; }  // (nothing bound: the placeholder)
                 if (const uint32_t id = d.tex_native[s][i]) {  // (an engine texture: its current view)
                     const NativeTexture* e = id < kMaxEngineTextures ? ntex[id].load(std::memory_order_acquire) : nullptr;
                     const uint64_t v = e ? e->view.load(std::memory_order_acquire) : 0;
-                    ++ntex_slots;
                     d.native_tex_ready[s] |= b1;
                     d.tex_view[s][i] = uint32_t(v);
                     d.tex_dk[s][i] = uint8_t(v >> 32);
@@ -4296,7 +4299,6 @@ void Renderer::resolve_material(Bound& d, unsigned parts, uint32_t slots) {
                 } else if (const uint32_t ref = d.tex_ref[s][i]; ref != nb::kNoFill) {
                     // a render target: the view its fill was made with (none yet: nothing to read)
                     const uint32_t rv = d.tex_rtv[s][i], sv = d.tex_target[s][i] ? nb::sampled(ref & 0xFF, ref >> 8 & 0xFFF) : 0;
-                    ++rec_samples;
                     if (!sv) ++rec_unready;
                     d.tex_view[s][i] = sv ? uint16_t(sv) : 0;  // (else the placeholder's slot, 0)
                     d.tex_dk[s][i] = uint8_t(sv ? (sv >> 16 & 3) | (sv >> 18 & 3) << 2 : uint32_t(tex_dim(nb::view_type(rv))) & 3);
@@ -4319,16 +4321,18 @@ void Renderer::resolve_material(Bound& d, unsigned parts, uint32_t slots) {
     }
     if (parts & kMaterialVertices) {
         d.ready &= ~(slots & 0xFFFFu);
-        uint64_t sig = 0;  // (the streams' strides and formats: part of a pipeline's key)
         const BufferUse* last = nullptr;  // (elements of one stream share its buffer: looked up once)
-        for (unsigned slot = 0; slot < 16; ++slot) {
+        for (uint32_t m = slots & 0xFFFFu; m; m &= m - 1) {
+            const uint32_t slot = __builtin_ctz(m);
             VertexStream& v = d.vb[slot];
-            if ((slots >> slot & 1) && v.buffer.object) {
-                if (last && last->object == v.buffer.object && last->ref == v.buffer.ref) v.buffer = *last, d.ready |= 1u << slot;
-                else if (native_buffer(v.buffer)) last = &v.buffer, d.ready |= 1u << slot;
-            }
-            sig = mix(sig, uint64_t(v.stride) | uint64_t(v.dfmt | v.nfmt << 4) << 32);
+            if (!v.buffer.object) continue;
+            if (last && last->object == v.buffer.object && last->ref == v.buffer.ref) v.buffer = *last, d.ready |= 1u << slot;
+            else if (native_buffer(v.buffer)) last = &v.buffer, d.ready |= 1u << slot;
         }
+    }
+    if (parts & kMaterialFormats) {  // (the streams' strides and formats: part of a pipeline's key)
+        uint64_t sig = 0;
+        for (const VertexStream& v : d.vb) sig = mix(sig, uint64_t(v.stride) | uint64_t(v.dfmt | v.nfmt << 4) << 32);
         d.vb_sig = sig | 1;
     }
 }
@@ -4366,6 +4370,7 @@ uint32_t Renderer::engine_buffer_bind(uint32_t ref, uint64_t object, uint32_t ha
     e.block = block, e.off = off, e.size = size, e.handle = handle;
     const int32_t hi = int32_t(handle) >> 13;
     e.pool = uint32_t(hi) & (uint32_t(hi) >> 18 | 0x3FF);  // (the handle's pool: its package's)
+    place(id);
     nbuf_gen.fetch_add(1, std::memory_order_release);
     nbuf_ns += now_ns() - t0;
     return kBufferRef | id;
@@ -4429,11 +4434,11 @@ void Renderer::engine_buffers_released(uint32_t pool) {
 // Where the native buffer an engine object names is.
 bool Renderer::native_buffer(BufferUse& b) {
     if (!b.object) return false;
-    ++nbuf_lookups;
-    std::shared_lock rd(nbuf_mu);
-    const uint32_t id = buffer_id(b.ref, b.object);
-    if (!id) { ++nbuf_unowned; return false; }
-    b.buffer = uint64_t(geo_blocks[size_t(bufs[id].block)].buf.buf), b.at = bufs[id].off;
+    const uint32_t id = b.ref & 0xFFFFFF;
+    if ((b.ref & 0xFF000000u) != kBufferRef || id >= kMaxBuffers) { ++nbuf_unowned; return false; }
+    const uint64_t at = places[id].at.load(std::memory_order_acquire);
+    if (!at || places[id].object.load(std::memory_order_relaxed) != b.object) { ++nbuf_unowned; return false; }
+    b.buffer = uint64_t(block_buffer[(at >> 40) - 1].load(std::memory_order_acquire)), b.at = at & 0xFFFFFFFFFFull;
     return true;
 }
 
@@ -4471,7 +4476,7 @@ void Renderer::recording_open(ListRecording& L) { ListScope sc(*this, L); }
 // submission slot: what its setters name from here is not freed before its commands complete (min_live_submit).
 void Renderer::recording_targets(ListRecording& L, const uint32_t* color_refs, uint32_t depth_ref) {
     if (L.R.cur == UINT32_MAX) recording_open(L);
-    L.pass_open = false;
+    L.pass_open = false, L.reads_none = false;
     for (int k = 0; k < 8; ++k) L.colors[k] = k < 5 ? color_target(color_refs[k]) : nullptr;
     L.depth = depth_target(depth_ref);
     std::memcpy(L.color_refs, color_refs, sizeof L.color_refs), L.depth_ref = depth_ref;
@@ -4619,20 +4624,25 @@ void Renderer::recording_draw(ListRecording& L, Bound& d, const DrawCall& call) 
         std::lock_guard lk(skip_m);
         return skip("no target");
     }
-    const uint64_t t0 = now_ns();
+    Rec& r = L.run;
+    r.timed = r.calls++ % Rec::kTimed == 0;
+    const uint64_t t0 = r.clock();
     Recorder* const prev_tr = tr;
     tr = &R;
-    AttachmentRead reads[2 * 16];
+    // The attachments it samples: looked for when its textures or the targets changed.
+    AttachmentRead* const reads = L.reads;
     uint32_t n = 0;
-    for (uint32_t s = 0; s < 2; ++s)
-        for (uint32_t m = d.active_tex_mask[s]; m; m &= m - 1) {
-            const uint32_t slot = __builtin_ctz(m);
-            if (d.tex_native[s][slot]) continue;
-            Image* const x = reinterpret_cast<Image*>(d.tex_target[s][slot] & ~uintptr_t(2));
-            if (!x || x->is3d || x->layers > 1 || (x != L.depth && std::find(L.colors, L.colors + 8, x) == L.colors + 8)) continue;
-            reads[n++] = {uint8_t(s), uint8_t(slot), uint8_t(d.tex_target[s][slot] & 2 ? 2 : 1), false, x, {}};
-        }
-    if (n) read_attachments(L, d, reads, n), lr_phase[0] += now_ns() - t0;
+    if (R.dstate.due & kBindTextures || !L.reads_none) {
+        for (uint32_t s = 0; s < 2; ++s)
+            for (uint32_t m = d.active_tex_mask[s] & ~d.native_tex_ready[s]; m; m &= m - 1) {
+                const uint32_t slot = __builtin_ctz(m);
+                Image* const x = reinterpret_cast<Image*>(d.tex_target[s][slot] & ~uintptr_t(2));
+                if (!x || (x != L.depth && std::find(L.colors, L.colors + 5, x) == L.colors + 5) || x->is3d || x->layers > 1) continue;
+                reads[n++] = {uint8_t(s), uint8_t(slot), uint8_t(d.tex_target[s][slot] & 2 ? 2 : 1), false, x, {}};
+            }
+        L.reads_none = n == 0;
+    }
+    if (n) read_attachments(L, d, reads, n), r.t_attachment += r.since(t0), ++r.attachment_draws;
     else if (!R.pass_live.empty()) {  // (a write to what the open pass's draws read in place ends it)
         const uint32_t w = run_writes(d);
         bool split = false;
@@ -4643,8 +4653,17 @@ void Renderer::recording_draw(ListRecording& L, Bound& d, const DrawCall& call) 
         if (split) end_pass();
     }
     if (!L.pass_open || !R.in_pass || R.pass_key != L.pass_key) open_pass(L), ++lr_passes_at_draw;
-    const uint64_t t1 = now_ns();
-    // (the views read instead of an attachment are this draw's alone)
+    const uint64_t t1 = r.clock();
+    if (n) draw_reading(L, d, call, reads, n);
+    else draw_call(L, d, call);
+    tr = prev_tr;
+    if (r.timed) {
+        const uint64_t t2 = now_ns();
+        r.t_before += (t1 - t0) * Rec::kTimed, r.t_draw += (t2 - t1) * Rec::kTimed;
+    }
+}
+// A draw that samples an attachment of its pass, with the views it reads instead of one: this draw's alone.
+void Renderer::draw_reading(ListRecording& L, Bound& d, const DrawCall& call, const AttachmentRead* reads, uint32_t n) {
     struct Slots { uint16_t filter[2]; uint64_t sig[2]; } was;
     std::memcpy(was.filter, d.tex_filter_mask, sizeof was.filter), std::memcpy(was.sig, d.tex_sig, sizeof was.sig);
     uint32_t view[2 * 16], other = 0;
@@ -4662,15 +4681,10 @@ void Renderer::recording_draw(ListRecording& L, Bound& d, const DrawCall& call) 
     }
     if (other) recording_bind(L, kBindTextures);
     draw_call(L, d, call);
-    if (other) {
-        for (uint32_t k = 0; k < n; ++k) d.tex_view[reads[k].stage][reads[k].slot] = view[k], d.tex_dk[reads[k].stage][reads[k].slot] = dk[k];
-        std::memcpy(d.tex_filter_mask, was.filter, sizeof was.filter), std::memcpy(d.tex_sig, was.sig, sizeof was.sig);
-        recording_bind(L, kBindTextures);
-    }
-    tr = prev_tr;
-    ++(n ? lr_attachment_draws : lr_draws);
-    const uint64_t t2 = now_ns();
-    lr_phase[1] += t1 - t0, lr_phase[2] += t2 - t1, lr_ns += t2 - t0;
+    if (!other) return;
+    for (uint32_t k = 0; k < n; ++k) d.tex_view[reads[k].stage][reads[k].slot] = view[k], d.tex_dk[reads[k].stage][reads[k].slot] = dk[k];
+    std::memcpy(d.tex_filter_mask, was.filter, sizeof was.filter), std::memcpy(d.tex_sig, was.sig, sizeof was.sig);
+    recording_bind(L, kBindTextures);
 }
 
 bool Renderer::recording_end(ListRecording& L, uint32_t& handle) {
@@ -4730,12 +4744,8 @@ void Renderer::submit_recorded(const std::vector<uint32_t>& handles) {
     // avoiding one host/driver crossing for each already-recorded list.
     std::array<uint32_t,32> group;
     size_t n=0;
-    static const bool group_on=[]{
-        const char* v=std::getenv("D1_NG_GROUP_SUBMIT");return !v||std::atoi(v)!=0;
-    }();
     for(uint32_t h:handles){
         if(h>=subs.size()||subs[h].state!=Sub::Recorded)continue;
-        if(!group_on){submit_sub(h);continue;}
         if(std::find(group.begin(),group.begin()+n,h)!=group.begin()+n)continue;
         group[n++]=h;
         if(n==group.size()){submit_recorded_group(group.data(),n);n=0;}
@@ -5533,7 +5543,26 @@ static std::unique_lock<std::mutex> queue_lock() {
     g_queue_lock_wait_ns += now_ns() - t;
     return lk;
 }
-ListRecording* recording_new() { return g ? reinterpret_cast<ListRecording*>(new Renderer::ListRecording) : nullptr; }
+// A list's recording is big and there are some 30 lists a frame: finished ones are used again.
+static std::mutex g_recordings_m;
+static std::vector<Renderer::ListRecording*> g_recordings;
+static void recording_free(Renderer::ListRecording* r) {
+    r->reset();
+    std::lock_guard lk(g_recordings_m);
+    g_recordings.push_back(r);
+}
+ListRecording* recording_new() {
+    if (!g) return nullptr;
+    {
+        std::lock_guard lk(g_recordings_m);
+        if (!g_recordings.empty()) {
+            auto* r = g_recordings.back();
+            g_recordings.pop_back();
+            return reinterpret_cast<ListRecording*>(r);
+        }
+    }
+    return reinterpret_cast<ListRecording*>(new Renderer::ListRecording);
+}
 #define D1_LIST(l) (*reinterpret_cast<Renderer::ListRecording*>(l))
 void recording_open(ListRecording* l) { if (g && l) g->recording_open(D1_LIST(l)); }
 void recording_sync(ListRecording* l, const uint32_t* refs, uint8_t mask) { if (g && l) g->recording_sync(D1_LIST(l), refs, mask); }
@@ -5550,14 +5579,14 @@ bool recording_end(ListRecording* l, uint32_t& handle) {
     if (!g || !l) return false;
     auto* r = reinterpret_cast<Renderer::ListRecording*>(l);
     const bool ok = g->recording_end(*r, handle);
-    delete r;
+    recording_free(r);
     return ok;
 }
 void recording_abort(ListRecording* l) {
     if (!g || !l) return;
     auto* r = reinterpret_cast<Renderer::ListRecording*>(l);
     g->recording_abort(*r);
-    delete r;
+    recording_free(r);
 }
 void engine_texture_bind(void* obj, uint32_t handle, uint64_t address, bool repoint) {
     if (g) g->engine_texture_event(obj, handle, repoint ? Renderer::TexEvent::repoint : Renderer::TexEvent::bind, address, 0);
@@ -5714,36 +5743,6 @@ void discard_recorded(uint32_t handle) {
 void flip(uint64_t addr, uint32_t w, uint32_t h, uint64_t frame, bool dump) {
     if (!g) return;
     std::lock_guard lk(g->m);
-    if (g->st.frames == g->passlog_frame) {
-        int i = 0;
-        log("ng frame %llu (flip %llu):", (unsigned long long)g->st.frames, (unsigned long long)frame);
-        for (auto& pl : g->passlog)
-            log("ng pass %3d: c %llx %llx %llx %llx d %llx | %u draws %u clears | vs %llx ps %llx from %#llx |%s", i++,
-                (unsigned long long)pl.c[0], (unsigned long long)pl.c[1], (unsigned long long)pl.c[2],
-                (unsigned long long)pl.c[3], (unsigned long long)pl.d, pl.draws, pl.clears,
-                (unsigned long long)pl.first_vs, (unsigned long long)pl.first_ps, (unsigned long long)pl.caller,
-                pl.tex.c_str());
-    }
-    if (g->st.frames == g->passlog_frame && !g->traces.empty()) {
-        vkDeviceWaitIdle(g->ctx.device);
-        // <frames dir>/trace.bin: per draw a header (ps, vs, caller, blend, count, bytes) and the pixels
-        char path[512];
-        std::snprintf(path, sizeof path, "%s/trace_%06llu.bin", g->opt.frames_dir ? g->opt.frames_dir : ".", (unsigned long long)frame);
-        if (FILE* f = std::fopen(path, "wb")) {
-            for (const auto& t : g->traces) {
-                const uint64_t hdr[6] = {t.ps, t.vs, t.caller, t.blend, t.count, uint64_t(t.w) * t.bytes};
-                std::fwrite(hdr, 8, 6, f);
-                std::fwrite(g->ring.map + t.off, 1, uint64_t(t.w) * t.bytes, f);
-            }
-            std::fclose(f);
-        }
-        log("ng trace: %zu draws written to %s", g->traces.size(), path);
-        g->traces.clear();
-    }
-    if (g->st.frames == g->passlog_frame && --g->passlog_count) {
-        g->passlog.clear();
-        ++g->passlog_frame;
-    }
     ++g->st.frames;
     if (addr) g->present(addr);
     if (dump && addr) g->dump(addr, w, h, frame);
@@ -5754,21 +5753,13 @@ void set_display_gamma(float gamma) { g_display_gamma = gamma; }
 uint64_t last_frame_serial() {
     if (!g) return 0;
     std::lock_guard lk(g->m);
-    return g->timeline ? g->serial_next - 1 : 0;
+    return g->serial_next - 1;
 }
 bool wait_frame_serial(uint64_t serial) {
-    if (!g || !g->timeline || !serial) return false;
+    if (!g || !serial) return false;
     VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
     wi.semaphoreCount = 1, wi.pSemaphores = &g->timeline, wi.pValues = &serial;
     return vkWaitSemaphores(g->ctx.device, &wi, UINT64_MAX) == VK_SUCCESS;
-}
-void request_passlog(uint32_t frames) {
-    if (!g) return;
-    std::lock_guard lk(g->m);
-    g->passlog.clear();
-    g->passlog_frame = g->st.frames + 1;
-    g->passlog_count = frames;
-    if (std::getenv("D1_NG_SNAP_DEBUG")) g->debug = true, g->debug_from = g->passlog_frame, g->debug_lines = 0;
 }
 void precompile_shader(const uint8_t* obj, bool vs) {
     if (g) g->precompile_shader(obj, vs);
@@ -5783,22 +5774,6 @@ Counters counters() {
 uint64_t presented_frames() { return g ? g->sc.presented : 0; }
 const char* gpu_name() { return g ? g->ctx.name : ""; }
 
-static std::atomic<uint32_t> g_toggles{0};
-uint32_t debug_toggles() { return g_toggles.load(std::memory_order_relaxed); }
-void flip_debug_toggle(int bit) {
-    const uint32_t v = g_toggles.fetch_xor(1u << bit) ^ (1u << bit);
-    static const char* names[] = {"occlusion queries", "waiting for readbacks (inverted: F6 turns waiting ON)", "(nothing)", "geometry cache"};
-    log("native renderer: %s %s (F%d)", bit < 4 ? names[bit] : "?", (v >> bit & 1) ? "OFF" : "on", 5 + bit);
-}
-const char* debug_toggle_text() {
-    static thread_local char buf[96];
-    const uint32_t v = debug_toggles();
-    buf[0] = 0;
-    if (v & 1) std::strcat(buf, " [F5 queries off]");
-    if (v & 2) std::strcat(buf, " [F6 readback wait flipped]");
-    if (v & 8) std::strcat(buf, " [F8 geometry cache off]");
-    return buf;
-}
 void print_stats() {
     if (!g) return;
     std::lock_guard lk(g->m);
@@ -5920,11 +5895,11 @@ void print_stats() {
                     if (const auto* e = g->ntex[id].load(std::memory_order_relaxed)) live += e->img != nullptr;
             }
             log("native renderer: engine textures: %zu live, %llu events, %llu uploads (%.1f MiB), %llu top mips dropped, "
-                "%llu images created, %llu retired, %llu rejected | slots: %llu engine textures (their view) | loader %.1f ms, engine-thread copies %.1f ms",
+                "%llu images created, %llu retired, %llu rejected | loader %.1f ms, engine-thread copies %.1f ms",
                 live, (unsigned long long)g->ntex_events.exchange(0), (unsigned long long)g->ntex_uploads.exchange(0),
                 double(g->ntex_bytes.exchange(0)) / 1048576.0, (unsigned long long)g->ntex_drops.exchange(0),
                 (unsigned long long)g->ntex_created.exchange(0), (unsigned long long)g->ntex_retired.exchange(0),
-                (unsigned long long)g->ntex_rejected.exchange(0), (unsigned long long)g->ntex_slots.exchange(0),
+                (unsigned long long)g->ntex_rejected.exchange(0),
                 double(g->ntex_ns.exchange(0)) / 1e6,
                 double(g->ntex_snapshot_ns.exchange(0)) / 1e6);
             size_t blive = 0, bready = 0, dlive = 0;
@@ -5933,13 +5908,12 @@ void print_stats() {
                 for (const auto& e : g->bufs) blive += e.live, bready += e.live && e.block >= 0, dlive += e.live && e.dynamic;
             }
             log("native renderer: native buffers: %zu live (%zu ready), %llu binds (%llu moves kept), %llu made "
-                "(%.1f MiB, %.1f ms), %llu ended, %llu rejected | %llu lookups: "
-                "%llu holding none | engine-written: %zu live, %llu new allocations (%.1f MiB) written in place, %llu refused",
+                "(%.1f MiB, %.1f ms), %llu ended, %llu rejected | "
+                "%llu lookups holding none | engine-written: %zu live, %llu new allocations (%.1f MiB) written in place, %llu refused",
                 blive, bready, (unsigned long long)g->nbuf_events.exchange(0), (unsigned long long)g->nbuf_moves.exchange(0),
                 (unsigned long long)g->nbuf_uploads.exchange(0), double(g->nbuf_bytes.exchange(0)) / 1048576.0,
                 double(g->nbuf_ns.exchange(0)) / 1e6,
                 (unsigned long long)g->nbuf_retired.exchange(0), (unsigned long long)g->nbuf_rejected.exchange(0),
-                (unsigned long long)g->nbuf_lookups.exchange(0),
                 (unsigned long long)g->nbuf_unowned.exchange(0), dlive, (unsigned long long)g->dyn_allocs.exchange(0),
                 double(g->dyn_bytes.exchange(0)) / 1048576.0, (unsigned long long)g->dyn_failed.load());
         }
@@ -5950,9 +5924,9 @@ void print_stats() {
             double(g->ring_worker_reserved)/1048576.0,double(g->ring_worker_payload)/1048576.0);
         g->ring_worker_reserved=g->ring_worker_payload=0;
         log("native renderer: render-target records: %llu filled (%llu new images), %llu of them CPU-written memory; target bindings: %llu by record, %llu with no owner (blocker); "
-            "sampled targets: %llu resolutions of a fill, %llu records not filled yet; slots naming nothing native %llu (blocker)",
+            "sampled targets: %llu records not filled yet; slots naming nothing native %llu (blocker)",
             (unsigned long long)g->rec_fills, (unsigned long long)g->rec_made, (unsigned long long)g->rec_memory,
-            (unsigned long long)g->binds_by_record, (unsigned long long)g->binds_unrecorded, (unsigned long long)g->rec_samples.exchange(0),
+            (unsigned long long)g->binds_by_record, (unsigned long long)g->binds_unrecorded,
             (unsigned long long)g->rec_unready.exchange(0), (unsigned long long)g->unnamed_samples.exchange(0));
         g->rec_fills = g->rec_made = g->rec_memory = g->binds_by_record = g->binds_unrecorded = 0;
         log("native renderer: engine target copies %llu, targets read back by the CPU %llu", (unsigned long long)g->target_copies, (unsigned long long)g->target_read_backs);
