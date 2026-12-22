@@ -3,7 +3,7 @@
 
 - With no keyboard or mouse input (nothing bound in use, and the original's keyboard readers reporting
   nothing), every byte of the input abstraction must be what the original leaves.
-- With bound input (random abstract buttons, move axes, a weapon key's Triangle press), player 0's buttons
+- With bound input (random abstract buttons, move axes), player 0's buttons
   must be down exactly where bound (analog 1, down frames non-zero), axes 0 and 1 the move axes, the per-frame
   look mode set, and players 1-3 exactly as the original leaves them.
 - Mouse look (P0020, with or without bound input): the per-frame look deltas (axes 2 and 4, axis 6 a copy of 4)
@@ -29,7 +29,7 @@ def main(eboot):
                             "../enhanced/evil/shared/engine/source/engine/input/input_abstraction.cpp"])
         lib.probe_hook.restype = C.c_uint64
         lib.probe_case.argtypes = [C.c_uint64]
-        lib.probe_bound.argtypes = [C.c_uint32, C.c_float, C.c_float, C.c_int, C.c_uint32]
+        lib.probe_bound.argtypes = [C.c_uint32, C.c_float, C.c_float, C.c_int]
         lib.probe_mouse.argtypes = [C.c_int, C.c_float, C.c_float, C.c_float, C.c_float]
         lib.probe_turn_speeds.restype = C.c_uint64
         with replay.map_image(eboot) as mem:
@@ -51,7 +51,6 @@ def main(eboot):
                 bound = rng.random() < 0.5
                 slots = rng.getrandbits(21) if bound else 0
                 fwd, left = (rng.choice((-1.0, 0.0, 1.0)), rng.choice((-1.0, 0.0, 1.0))) if bound else (0.0, 0.0)
-                injected = 0x1000 if bound and rng.random() < 0.2 else 0
                 mouse = rng.random() < 0.4
                 yaw, pitch = (rng.uniform(-0.2, 0.2), rng.uniform(-0.2, 0.2)) if mouse else (0.0, 0.0)
                 speeds = rng.choice(((2.0943952, 1.0471976), (rng.uniform(0.5, 6), rng.uniform(0.5, 6))))
@@ -59,7 +58,7 @@ def main(eboot):
                 for side in (orig, lib.recon_enhanced):
                     mem[R:R + N] = bytes(g)
                     lib.probe_case(seed)
-                    lib.probe_bound(slots, fwd, left, int(bound), injected)
+                    lib.probe_bound(slots, fwd, left, int(bound))
                     lib.probe_mouse(int(mouse), yaw, pitch, *speeds)
                     side()
                     out.append(bytes(mem[R:R + N]))
@@ -68,7 +67,7 @@ def main(eboot):
                     continue
                 o, e = out
                 assert o[PLAYER0 + 0x300:] == e[PLAYER0 + 0x300:], (case, "players 1-3 differ")
-                want = slots | ((1 << 13) if injected else 0)
+                want = slots
                 for k in range(21):
                     b = PLAYER0 + k * 0x14
                     analog, = struct.unpack_from("<f", e, b + 8)

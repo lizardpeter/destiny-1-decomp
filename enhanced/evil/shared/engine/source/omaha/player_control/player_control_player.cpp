@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "late_look.h"
 #include "omaha/player_control/player_control_player.h"
 #include "pc_frontend.h"
 
@@ -25,7 +26,8 @@ using namespace player_control;
 
 // Section 5b for mouse look: the zoom slowdown (the same calls and arithmetic as zoom_rates) raised to the power
 // mouse_zoom_scale, clamped to 0.02-1 when the power isn't 1 (and the magnification is a real one, above 0.01).
-void mouse_zoom_rates(uint8_t* pc, float rate[2]) {
+// scale: the two factors.
+void mouse_zoom_rates(uint8_t* pc, float rate[2], float scale[2]) {
     const int32_t unit = *reinterpret_cast<int32_t*>(pc);
     const int16_t zoom = *reinterpret_cast<int16_t*>(pc + 0x4e);
     if (unit == -1 || zoom == -1) return;
@@ -37,13 +39,19 @@ void mouse_zoom_rates(uint8_t* pc, float rate[2]) {
         fy = std::pow(std::clamp(fy, 0.02f, 1.0f), e);
         py = std::pow(std::clamp(py, 0.02f, 1.0f), e);
     }
+    const float ads = render::mouse_ads_sensitivity();
+    if (ads != 1.0f) fy *= ads, py *= ads;
     rate[0] = fy * rate[0];
     rate[1] = py * rate[1];
+    scale[0] = fy, scale[1] = py;
 }
 }  // namespace
 
 D1_GAME_ABI void player_control_update_player_enhanced(float dt, float f2, int32_t slot, uint32_t player,
                                                        InputAbstractionPlayer* state, uint8_t* control, float* action) {
+    late_look::Look late;  // P0083: for the camera's late mouse look
+    late.slot = slot;
+    std::memcpy(late.before, control + 0x18, sizeof late.before);
     const int32_t id0 = fn<D1_GAME_ABI int32_t(int32_t)>(0x009230f0)(slot);
     LookFrame f;
     if (!state->look_per_frame) stick_look(slot, player, *state, f.o);
@@ -78,7 +86,7 @@ D1_GAME_ABI void player_control_update_player_enhanced(float dt, float f2, int32
                 limit_rates(slot, player, rate);
             }
             apply_kick(dt, slot, player, f);
-            if (look->look_per_frame) mouse_zoom_rates(pc, rate);  // P0020
+            if (look->look_per_frame) mouse_zoom_rates(pc, rate, late.scale);  // P0020
             else zoom_rates(pc, rate);
             alignas(16) uint8_t basis_out[16];
             fn<D1_GAME_ABI void(float, float, int32_t, void*)>(0x00914460)(control_float(pc, 0x1c), control_float(pc, 0x18), id, basis_out);
@@ -105,12 +113,15 @@ D1_GAME_ABI void player_control_update_player_enhanced(float dt, float f2, int32
             action[5] = rate[0] * dt;
             action[6] = rate[1] * dt;
             action[11] = look->axes[5];
+            late.live = look->look_per_frame;
         }
         platform_turn(pc, action);
     }
     recoil_bookkeeping(control, action);
     state->axes[0] = action[0];
     state->axes[1] = action[1];
+    late.turn[0] = action[5], late.turn[1] = action[6];
+    late_look::set(late);
 }
 
 D1_ENHANCED(0091b500, player_control_update_player_enhanced);

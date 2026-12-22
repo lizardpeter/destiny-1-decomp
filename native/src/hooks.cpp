@@ -192,96 +192,40 @@ static void roster_tick();
 static std::atomic<int32_t> g_spawn_entity{-1};
 static int client_references(uint64_t b, int type, uint8_t** out, int max);
 
-// ---- direct weapon selection (PC keys 1 / 2 / 3)
-// The console has no "weapon n" button: Triangle tapped toggles primary and special, held
-// draws the heavy weapon. The player control record (*0x273EB28, one local player) keeps the
-// unit at +0x20, and 0xBD5AA0(unit) gives the unit's current weapon index (0 primary,
-// 1 special, 2 heavy; 0xBD5340(unit, index) != -1 when it has one there). The record's
-// +0x64/+0x68 (current / desired index, copied into the unit action) are not a way in:
-// 0x91EE90 resets +0x68 from the unit (0xBD5B80) every update, so writing it changes nothing.
-// A weapon key therefore drives Triangle the way a player would - a tap, or a hold for the
-// heavy weapon - until the unit holds the wanted weapon (or 6 s pass), reading the result
-// every update from the post-0x91B500 hook; the pad read (hle_input.cpp) adds the presses.
-// D1_WEAPON_TEST=<index>@<secs>,... (headless): request weapons at those times after the
-// first player control update; D1_TRACE_WEAPON logs the state every 2 s.
-using UnitWeaponFn = D1_SYSV int32_t (*)(int32_t unit, int16_t index);
-using UnitCurrentWeaponFn = D1_SYSV int32_t (*)(int32_t unit);
-static std::atomic<uint32_t> g_injected_buttons{0};
-// The local player's desired yaw (player control record +0x38), for scripted turns (hle_input.cpp).
+// The local player's desired yaw (player control record +0x38), for scripted turns (native_controller.cpp).
 float hooks_player_yaw() {
     const auto* pc = *reinterpret_cast<uint8_t* const*>(rt().modules[0].base + 0x273EB28);
     return pc ? *reinterpret_cast<const float*>(pc + 0x38) : 0.0f;
 }
-// The local player's position (player globals +0x90), for scripted walks (hle_input.cpp).
+// The local player's position (player globals +0x90), for scripted walks (native_controller.cpp).
 bool hooks_player_position(float out[3]) {
     const auto* pc = *reinterpret_cast<uint8_t* const*>(rt().modules[0].base + 0x273EB28);
     if (!pc) return false;
     std::memcpy(out, pc + 0x90, 12);
     return true;
 }
-uint32_t hooks_injected_buttons() { return g_injected_buttons.load(std::memory_order_relaxed); }
-static void trace_gear_states();
-static void select_weapon() {
+// D1_TRACE_WEAPON=1 (research): twice a second, the weapon the player's unit holds (00bd5aa0), the wanted one (the
+// control program slot, include/omaha/player_control/control_program.h) and which weapon slots it has (00bd5340).
+static void trace_weapon() {
+    static const bool on = getenv("D1_TRACE_WEAPON") != nullptr;
+    if (!on) return;
     using clock = std::chrono::steady_clock;
+    static auto next = clock::now();
+    if (clock::now() < next) return;
+    next = clock::now() + std::chrono::milliseconds(500);
     const uint64_t b = rt().modules[0].base;
-    auto* pc = *reinterpret_cast<uint8_t**>(b + 0x273EB28);
-    if (!pc) return;
-    const int32_t unit = *reinterpret_cast<int32_t*>(pc + 0x20);
-    if (unit == -1) { g_injected_buttons = 0; return; }
-    int want = render::take_weapon_request();
-    static const char* test = getenv("D1_WEAPON_TEST");
-    static const auto t0 = clock::now();
-    const auto now = clock::now();
-    if (test && want < 0) {
-        static size_t done = 0;
-        const double secs = std::chrono::duration<double>(now - t0).count();
-        size_t n = 0;
-        for (const char* q = test; *q; ++n) {
-            int idx = 0;
-            double at = 0;
-            std::sscanf(q, "%d@%lf", &idx, &at);
-            if (n == done && secs >= at) want = idx, ++done;
-            while (*q && *q != ',') ++q;
-            if (*q) ++q;
-        }
-    }
-    const int32_t current = reinterpret_cast<UnitCurrentWeaponFn>(b + 0xBD5AA0)(unit);
-    static int target = -1, phase = 0, pressed_from = -1;
-    static clock::time_point phase_until, deadline;
-    constexpr uint32_t kTriangle = 0x1000;
-    if (want >= 0 && want < 3) {
-        const bool has = reinterpret_cast<UnitWeaponFn>(b + 0xBD5340)(unit, int16_t(want)) != -1;
-        log("input: weapon %d requested (current %d%s)", want, current, has ? "" : ", none in that slot");
-        if (has && want != current) target = want, phase = 0, deadline = now + std::chrono::seconds(6);
-    }
-    if (target >= 0) {
-        if (current == target || now >= deadline) {
-            if (current != target) log("input: weapon %d not reached (still %d)", target, current);
-            target = -1, g_injected_buttons = 0;
-        } else if (phase == 0) {  // press: a tap toggles primary / special, a hold draws the heavy
-            g_injected_buttons = kTriangle;
-            phase_until = now + std::chrono::milliseconds(target == 2 ? 1000 : 200);
-            phase = 1;
-        } else if (phase == 1 && now >= phase_until) {  // release, give the switch time to start
-            g_injected_buttons = 0;
-            phase_until = now + std::chrono::milliseconds(2500);  // the switch reports when done
-            pressed_from = current;
-            phase = 2;
-        } else if (phase == 2 && (now >= phase_until || current != pressed_from)) {
-            phase = 0;  // not there yet (e.g. heavy -> special goes via primary): press again
-        }
-    }
-    if (getenv("D1_TRACE_WEAPON")) {
-        static auto next = clock::now();
-        if (now >= next) {
-            next = now + std::chrono::milliseconds(500);
-            int32_t w[4];
-            for (int i = 0; i < 4; ++i) w[i] = reinterpret_cast<UnitWeaponFn>(b + 0xBD5340)(unit, int16_t(i));
-            log("weapon: unit %#x current %d target %d phase %d; slots %d %d %d %d", unit, current, target, phase,
-                w[0] != -1, w[1] != -1, w[2] != -1, w[3] != -1);
-        }
-    }
+    const auto* pc = *reinterpret_cast<uint8_t* const*>(b + 0x273EB28);
+    const auto* programs = *reinterpret_cast<uint8_t* const*>(b + 0x26C6EE0);
+    if (!pc || !programs) return;
+    const int32_t unit = *reinterpret_cast<const int32_t*>(pc + 0x20);
+    if (unit == -1) return;
+    int32_t w[4];
+    for (int i = 0; i < 4; ++i) w[i] = reinterpret_cast<D1_SYSV int32_t (*)(int32_t, int32_t)>(b + 0xBD5340)(unit, i);
+    log("weapon: unit %#x current %d wanted %d; slots %d %d %d %d", unit,
+        reinterpret_cast<D1_SYSV int32_t (*)(int32_t)>(b + 0xBD5AA0)(unit), *reinterpret_cast<const int32_t*>(programs + 0x88),
+        w[0] != -1, w[1] != -1, w[2] != -1, w[3] != -1);
 }
+static void trace_gear_states();
 
 const char* game_state();
 // D1_TIMING_TRACE=1 (research): log every player control update in the world: wall time,
@@ -313,7 +257,7 @@ static D1_SYSV void player_control_hook(float dt, float f2, int32_t slot, uint32
     trace_cameras();
     trace_references();
     trace_slice_sets();
-    select_weapon();
+    trace_weapon();
     if (getenv("D1_TRACE_GEARCACHE")) trace_gear_states();
     if (getenv("D1_TRACE_SPAWN")) {  // research: why the local player gets no unit
         static auto next = std::chrono::steady_clock::now();
@@ -534,6 +478,13 @@ static D1_SYSV void player_control_hook(float dt, float f2, int32_t slot, uint32
 // Mouse look for one game input frame (pc_frontend.h). The enhanced input_abstraction_update turns it into the
 // per-frame look deltas, which player control (0091b500) takes through the engine's own look path.
 namespace render {
+// Counts to radians: 0.0066 degrees a count at sensitivity 1 (Destiny 2, Modern Warfare 2019), +yaw left.
+static void look_of(int32_t dx, int32_t dy, float& yaw, float& pitch) {
+    const MouseSettings m = mouse_settings();
+    const double turn = m.sensitivity * 0.0066 * 3.14159265358979 / 180.0;
+    yaw = float(-dx * turn);
+    pitch = float((m.invert ? -dy : dy) * turn * m.vertical);
+}
 bool mouse_look(float& yaw, float& pitch) {
     static int32_t test_dx = 0, test_dy = 0;  // D1_MOUSE_TEST=dx,dy (headless)
     static const bool test = [] {
@@ -542,26 +493,58 @@ bool mouse_look(float& yaw, float& pitch) {
     }();
     int32_t dx = 0, dy = 0;
     bool have = take_mouse_motion(dx, dy);
-    // Counts gathered while no frame read them (a loading screen) are stale. A gap of a second, not a slow
-    // frame: motion during a hitch still turns the view.
+    // Counts gathered while no frame read them (a loading screen) are stale: a gap over a second, unless the frames
+    // before it were about as slow. Motion during a hitch still turns the view.
     static auto last = std::chrono::steady_clock::now();
+    static std::chrono::steady_clock::duration last_gap{};
     const auto now = std::chrono::steady_clock::now();
-    if (now - last > std::chrono::seconds(1)) have = false;
-    last = now;
+    const auto gap = now - last;
+    if (gap > std::chrono::seconds(1) && gap > 3 * last_gap) have = false;
+    last = now, last_gap = gap;
     if (!have && test) {  // in the world only: in menus it would take over from the scripted pad presses
         const char* gs = game_state();
         if (gs && !std::strcmp(gs, "activity:in_world")) dx = test_dx, dy = test_dy, have = true;
     }
     if (!have || (dx == 0 && dy == 0)) return false;
-    const Settings& cfg = settings();
-    const double rad_per_count = cfg.mouse_sensitivity * 0.0066 * 3.14159265358979 / 180.0;  // Destiny 2 scale
-    yaw = float(-dx * rad_per_count);
-    pitch = float((cfg.mouse_invert ? -dy : dy) * rad_per_count);
+    look_of(dx, dy, yaw, pitch);
+    static const bool trace = getenv("D1_TIMING_TRACE") != nullptr;
+    if (trace) log("timing: look %d %d counts", dx, dy);
     static bool announced = false;
-    if (!announced) { announced = true; log("input: mouse look active (%.2f sensitivity)", cfg.mouse_sensitivity); }
+    if (!announced) { announced = true; log("input: mouse look active (%.3g sensitivity)", mouse_settings().sensitivity); }
     return true;
 }
-float mouse_zoom_exponent() { return float(settings().mouse_zoom_scale); }
+bool pending_mouse_look(float& yaw, float& pitch) {
+    int32_t dx = 0, dy = 0;
+    if (!pending_mouse_motion(dx, dy)) return false;
+    look_of(dx, dy, yaw, pitch);
+    static const bool trace = getenv("D1_TIMING_TRACE") != nullptr;
+    if (trace) log("timing: late look %d %d counts", dx, dy);
+    return true;
+}
+// The weapon keys of this frame, and D1_WEAPON_TEST=<index, n or p>@<secs>,... (headless): weapons asked for at those
+// times after the player's control program first ran (n next, p previous).
+WeaponRequest take_weapon_request() {
+    WeaponRequest r = weapon_keys();
+    static const char* test = getenv("D1_WEAPON_TEST");
+    if (!test) return r;
+    static const auto start = std::chrono::steady_clock::now();
+    static const char* at = test;
+    char what = 0;
+    double secs = 0;
+    int used = 0;
+    if (*at && std::sscanf(at, "%c@%lf%n", &what, &secs, &used) == 2 &&
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() >= secs) {
+        if (what == 'n') r.step = 1;
+        else if (what == 'p') r.step = -1;
+        else r.index = what - '0';
+        log("input: test weapon '%c'", what);
+        at += used;
+        if (*at == ',') ++at;
+    }
+    return r;
+}
+float mouse_zoom_exponent() { return float(mouse_settings().zoom_scale); }
+float mouse_ads_sensitivity() { return float(mouse_settings().ads); }
 }  // namespace render
 
 // ---- loading-cinematic suppression (eboot+0x766750): investment activity selection

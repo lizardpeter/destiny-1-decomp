@@ -4,7 +4,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <sstream>
 
 #include "hle.h"
@@ -76,9 +78,16 @@ game_log = true                # [D1_GAME_LOG]
 # same as in Destiny 2. 1.5 at 3200 DPI is 28.9 cm per 360.
 # Zoom scale: 1 = the game's own aim-down-sights slowdown, 0 = the same speed when zoomed.
 fov = 72                       # [D1_FOV] field of view in degrees (72 = console default, e.g. 90 or 105)
-sensitivity = 1.5              # [D1_SENSITIVITY]
-mouse_invert = false           # [D1_MOUSE_INVERT=1]
+sensitivity = 1.5              # [D1_SENSITIVITY] any value from 0.001 to 100
+mouse_vertical = 1.0           # vertical sensitivity as a multiple of horizontal
+ads_sensitivity = 1.0          # multiplies the sensitivity while aiming down sights
 mouse_zoom_scale = 1.0         # [D1_MOUSE_ZOOM_SCALE]
+mouse_invert = false           # [D1_MOUSE_INVERT=1]
+# Your mouse's DPI (0 = not set), to show the distance for a full turn in d1-native.log; with it, cm_per_360
+# (0 = off) sets the sensitivity from that distance instead.
+mouse_dpi = 0
+cm_per_360 = 0
+# These mouse lines take effect without a restart: save this file and click back into the game.
 
 # Aim down sights: hold (keep the aim key held) or toggle (press to aim, press again to stop).
 aim = hold                     # [D1_AIM=toggle]
@@ -143,6 +152,50 @@ bypass = prereq,transport,localres,profile   # [D1_BYPASS]
 
 static bool truthy(const std::string& v) { return v == "1" || v == "true" || v == "on" || v == "yes"; }
 
+static bool apply_mouse_setting(MouseSettings& m, const std::string& key, const std::string& v) {
+    const double n = std::atof(v.c_str());
+    if (key == "sensitivity") m.sensitivity = n;
+    else if (key == "mouse_sensitivity") {  // older configs: Source scale (0.022 degrees per count)
+        m.sensitivity = n * 0.022 / 0.0066;
+        log("settings: mouse_sensitivity (Source scale) %s = sensitivity %.2f on the Destiny 2 scale; "
+            "use 'sensitivity' instead", v.c_str(), m.sensitivity);
+    }
+    else if (key == "mouse_vertical") m.vertical = n;
+    else if (key == "ads_sensitivity") m.ads = n;
+    else if (key == "mouse_zoom_scale") m.zoom_scale = n;
+    else if (key == "mouse_invert") m.invert = truthy(v);
+    else if (key == "mouse_dpi") m.dpi = n;
+    else if (key == "cm_per_360") m.cm_per_360 = n;
+    else return false;
+    return true;
+}
+// The environment's, then the checks and the distance for a full turn.
+static void finish_mouse_settings(MouseSettings& m) {
+    if (const char* v = getenv("D1_SENSITIVITY")) m.sensitivity = std::atof(v), m.cm_per_360 = 0;
+    if (const char* v = getenv("D1_MOUSE_INVERT")) m.invert = truthy(v);
+    if (const char* v = getenv("D1_MOUSE_ZOOM_SCALE")) m.zoom_scale = std::atof(v);
+    const MouseSettings normal;
+    const auto check = [](const char* name, double& v, double low, double high, double normal_value) {
+        if (v >= low && v <= high) return;  // (false for NaN)
+        log("settings: %s %g is out of range (%g to %g); using %g", name, v, low, high, normal_value);
+        v = normal_value;
+    };
+    check("mouse_dpi", m.dpi, 0, 100000, 0);
+    check("cm_per_360", m.cm_per_360, 0, 10000, 0);
+    constexpr double kDegreesPerCount = 0.0066;  // at sensitivity 1
+    if (m.cm_per_360 > 0 && m.dpi > 0) m.sensitivity = 360.0 * 2.54 / (m.cm_per_360 * m.dpi * kDegreesPerCount);
+    else if (m.cm_per_360 > 0) log("settings: cm_per_360 needs mouse_dpi; using sensitivity %g", m.sensitivity);
+    check("sensitivity", m.sensitivity, 0.001, 100, normal.sensitivity);
+    check("mouse_vertical", m.vertical, 0.01, 100, 1);
+    check("ads_sensitivity", m.ads, 0.01, 100, 1);
+    check("mouse_zoom_scale", m.zoom_scale, 0, 10, 1);
+    char turn[64] = "";
+    if (m.dpi > 0)
+        std::snprintf(turn, sizeof turn, ", %.2f cm per 360 at %g DPI", 360.0 * 2.54 / (m.sensitivity * m.dpi * kDegreesPerCount), m.dpi);
+    log("settings: mouse sensitivity %.4g (%.6f degrees a count%s), vertical x%g, aiming x%g, zoom scale %g%s", m.sensitivity,
+        m.sensitivity * kDegreesPerCount, turn, m.vertical, m.ads, m.zoom_scale, m.invert ? ", inverted" : "");
+}
+
 static void apply_setting(const std::string& key, const std::string& v) {
     auto& s = g_settings;
     if (key == "game_dir") s.game_dir = v;
@@ -163,14 +216,7 @@ static void apply_setting(const std::string& key, const std::string& v) {
     else if (key == "name") s.name = v;
     else if (key == "game_log") s.game_log = truthy(v);
     else if (key == "skip_intro") s.skip_intro = truthy(v);
-    else if (key == "sensitivity") s.mouse_sensitivity = std::atof(v.c_str());
-    else if (key == "mouse_sensitivity") {  // older configs: Source scale (0.022 degrees per count)
-        s.mouse_sensitivity = std::atof(v.c_str()) * 0.022 / 0.0066;
-        log("settings: mouse_sensitivity (Source scale) %s = sensitivity %.2f on the Destiny 2 scale; "
-            "use 'sensitivity' instead", v.c_str(), s.mouse_sensitivity);
-    }
-    else if (key == "mouse_invert") s.mouse_invert = truthy(v);
-    else if (key == "mouse_zoom_scale") s.mouse_zoom_scale = std::atof(v.c_str());
+    else if (apply_mouse_setting(s.mouse, key, v)) {}
     else if (key == "prompts") s.prompts = v;
     else if (key == "aim") s.aim_toggle = v == "toggle";
     else if (key.rfind("bind_", 0) == 0) s.binds.emplace_back(key.substr(5), v);
@@ -188,13 +234,8 @@ static void apply_setting(const std::string& key, const std::string& v) {
     else log("settings: unknown key '%s'", key.c_str());
 }
 
-void load_settings(const std::string& path) {
-    g_path = path;
-    std::ifstream in(g_path);
-    if (!in) {
-        std::ofstream(g_path) << kDefaultFile;
-        in.open(g_path);
-    }
+template <class F>
+static void read_lines(std::istream& in, F&& setting) {
     std::string line;
     while (std::getline(in, line)) {
         if (auto h = line.find('#'); h != std::string::npos) line.resize(h);
@@ -206,8 +247,48 @@ void load_settings(const std::string& path) {
             return x;
         };
         std::string k = trim(line.substr(0, eq)), v = trim(line.substr(eq + 1));
-        if (!k.empty()) apply_setting(k, v);
+        if (!k.empty()) setting(k, v);
     }
+}
+
+static std::mutex g_mouse_mutex;
+static MouseSettings g_mouse;
+static std::filesystem::file_time_type g_mouse_file_time;
+static void set_mouse_settings(const MouseSettings& m) {
+    std::error_code ec;
+    const auto time = std::filesystem::last_write_time(g_path, ec);
+    std::lock_guard lock(g_mouse_mutex);
+    g_mouse = m;
+    if (!ec) g_mouse_file_time = time;
+}
+MouseSettings mouse_settings() {
+    std::lock_guard lock(g_mouse_mutex);
+    return g_mouse;
+}
+void reload_mouse_settings() {
+    std::error_code ec;
+    const auto time = std::filesystem::last_write_time(g_path, ec);
+    {
+        std::lock_guard lock(g_mouse_mutex);
+        if (ec || time == g_mouse_file_time) return;
+    }
+    std::ifstream in(g_path);
+    if (!in) return;
+    MouseSettings m;
+    read_lines(in, [&](const std::string& k, const std::string& v) { apply_mouse_setting(m, k, v); });
+    log("settings: %s changed, mouse settings read again", g_path.c_str());
+    finish_mouse_settings(m);
+    set_mouse_settings(m);
+}
+
+void load_settings(const std::string& path) {
+    g_path = path;
+    std::ifstream in(g_path);
+    if (!in) {
+        std::ofstream(g_path) << kDefaultFile;
+        in.open(g_path);
+    }
+    read_lines(in, apply_setting);
     auto& s = g_settings;
     if (const char* v = getenv("D1_GAME_DIR")) s.game_dir = v;
     if (const char* v = getenv("D1_BACKEND")) s.backend = v;
@@ -236,9 +317,8 @@ void load_settings(const std::string& path) {
     if (const char* v = getenv("D1_SKIP_INTRO")) s.skip_intro = truthy(v);
     if (const char* v = getenv("D1_PROMPTS")) s.prompts = v;
     if (const char* v = getenv("D1_AIM")) s.aim_toggle = std::string(v) == "toggle";
-    if (const char* v = getenv("D1_SENSITIVITY")) s.mouse_sensitivity = std::atof(v);
-    if (const char* v = getenv("D1_MOUSE_INVERT")) s.mouse_invert = truthy(v);
-    if (const char* v = getenv("D1_MOUSE_ZOOM_SCALE")) s.mouse_zoom_scale = std::atof(v);
+    finish_mouse_settings(s.mouse);
+    set_mouse_settings(s.mouse);
     {
         bool ok = s.name.size() >= 3 && s.name.size() <= 16;
         for (char c : s.name) ok &= std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_';

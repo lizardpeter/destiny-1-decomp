@@ -475,6 +475,15 @@ static constexpr RetiredImport kRetired[] = {
     {"libkernel", "sceKernelLseek", "P0079", {0x8caf0, 0x8cdf0, 0x8ce80, 0x8cea0}},
     {"libkernel", "sceKernelTruncate", "P0079", {0x8ccf0}},
     {"libkernel", "sceKernelRmdir", "P0079", {0x8cf90}},
+    // the engine's gamepad module and boot-time button check (P0081): the PC controller device
+    {"libScePad", "scePadInit", "P0081", {0x8a040, 0xada40}},
+    {"libScePad", "scePadOpen", "P0081", {0x8a040, 0xada40}},
+    {"libScePad", "scePadRead", "P0081", {0x8a040}},
+    {"libScePad", "scePadClose", "P0081", {0x8a040, 0xada40, 0xadbd0}},
+    {"libScePad", "scePadReadState", "P0081", {0xae0c0}},
+    {"libScePad", "scePadGetControllerInformation", "P0081", {0xada40, 0xae0c0}},
+    {"libScePad", "scePadSetVibration", "P0081", {0xae260}},
+    {"libScePad", "scePadSetLightBar", "P0081", {0xae390}},
 };
 static bool overridden(uint64_t va) {
     for (auto* f = reconstructed_functions(); f; f = f->next)

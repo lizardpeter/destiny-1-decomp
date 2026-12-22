@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <string>
 #include <system_error>
 
 namespace d1::file_device {
@@ -57,6 +58,17 @@ std::error_code truncate(const char* name);            // an existing file to 0 
 std::error_code rename(const char* from, const char* to);
 std::error_code mkdir(const char* name);               // one directory; one that exists: file_exists
 std::error_code rmdir(const char* name);               // an empty directory
+
+// Directories: an open one's entries one at a time (never "." or ".."), in the host's order. Ids are
+// nonzero, never reused, and their own (not file ids).
+struct Entry {
+    enum class Kind { file, directory, other };
+    std::string name;
+    Kind kind = Kind::other;
+};
+uint32_t open_directory(const char* name, std::error_code& ec);
+bool next_entry(uint32_t directory, Entry& e);  // false at the end, or when the listing fails
+bool close_directory(uint32_t directory);
 
 // The game's C library numbers errno as FreeBSD does: a host condition's number there (EIO for one it has no
 // number for).

@@ -27,11 +27,13 @@ def main(eboot):
     with replay.tempdir() as tmp:
         lib = replay.build("player_control_player_enhanced_probe.cpp", tmp,
                            ["evil/shared/engine/source/omaha/player_control/player_control_player.cpp",
-                            "../enhanced/evil/shared/engine/source/omaha/player_control/player_control_player.cpp"])
+                            "../enhanced/evil/shared/engine/source/omaha/player_control/player_control_player.cpp",
+                            "../enhanced/evil/shared/engine/source/omaha/player_control/view_facing.cpp"])
         for name in ("probe_hook", "probe_mem", "probe_mem_size", "pcg", "defs", "objs"):
             getattr(lib, name).restype = C.c_uint64
         lib.probe_case.argtypes = [C.c_uint64]
         lib.probe_exponent.argtypes = [C.c_float]
+        lib.probe_ads.argtypes = [C.c_float]
         lib.probe_zoom_values.argtypes = [C.c_void_p]
         sig = [C.c_float, C.c_float, C.c_int32, C.c_uint32, C.c_void_p, C.c_void_p, C.c_void_p]
         lib.recon_enhanced.argtypes = sig
@@ -72,6 +74,7 @@ def main(eboot):
                 dt = rng.choice((1 / 30, 1 / 144, rng.uniform(0.0002, 0.05)))
                 f2 = rng.choice((dt, rng.uniform(0, 0.05)))
                 exponent = rng.choice((1.0, 1.0, 1.5, 0.5)) if look_per_frame else rng.choice((1.0, 1.5))
+                ads = rng.choice((1.0, 0.75, 2.0)) if exponent != 1.0 else 1.0
                 seed = rng.getrandbits(64)
                 acts = [rng.uniform(-1, 1) for _ in range(32)]
                 results = []
@@ -80,6 +83,7 @@ def main(eboot):
                     lib.probe_case(seed)
                     lib.probe_sway(0 if look_per_frame else 1)
                     lib.probe_exponent(exponent)
+                    lib.probe_ads(ads)
                     lib.probe_platforms(0 if exponent != 1.0 else 1)  # a platform's turn would add to the scaled look
                     if side is orig and look_per_frame:
                         lib.probe_no_friction()
@@ -127,7 +131,7 @@ def main(eboot):
                         s = (y if i == 5 else p) / mag
                         if s == 0.0:  # the original's look is 0 here: no ratio to check
                             continue
-                        f = min(max(s, 0.02), 1.0) ** exponent / s
+                        f = min(max(s, 0.02), 1.0) ** exponent * ads / s
                         assert math.isclose(ae[i], ao[i] * f, rel_tol=2e-5, abs_tol=1e-12), where + ("look", i, ao[i], ae[i], f)
                     else:
                         assert ae[i] == ao[i] or (math.isnan(ae[i]) and math.isnan(ao[i])), where + ("action", i, ao[i], ae[i])

@@ -14,10 +14,6 @@
 #include "engine/input/input_abstraction_update.h"
 #include "pc_frontend.h"
 
-namespace d1 {
-uint32_t hooks_injected_buttons();  // native/src/hooks.cpp: weapon keys pressing Triangle (pad bit 0x1000)
-}
-
 namespace d1::engine {
 
 namespace {
@@ -42,8 +38,7 @@ void update_from_bindings(const render::BoundInput& in, bool mouse, float yaw, f
     a[0] = in.forward;  // +1 forward (the original's W minus S)
     a[1] = in.left;     // +1 left (A minus D)
 
-    uint32_t slots = in.slots;
-    if (hooks_injected_buttons() & 0x1000) slots |= 1u << 13;  // a weapon key's Triangle press (select_weapon)
+    const uint32_t slots = in.slots;
     // How long each button has been held (milliseconds, as the pad reports it) and for how many frames.
     using clock = std::chrono::steady_clock;
     static clock::time_point since[kInputAbstractButtons];
@@ -81,7 +76,7 @@ D1_GAME_ABI void input_abstraction_update_enhanced() {
             render::bound_input(in);
             float yaw = 0.0f, pitch = 0.0f;
             const bool mouse = render::mouse_look(yaw, pitch);
-            if (in.any || mouse || (hooks_injected_buttons() & 0x1000) || !connected || pad_idle())
+            if (in.any || mouse || !connected || pad_idle())
                 update_from_bindings(in, mouse, yaw, pitch);
         } else if (!connected) {
             clear_inactive(p);

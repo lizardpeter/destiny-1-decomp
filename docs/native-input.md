@@ -6,8 +6,11 @@ shooters. The game must never see an emulated controller for keyboard and mouse.
 
 ## Where it stands
 
-The game only knows the PS4 pad: its imports are `scePad*` and `sceImeDialog*`. What d1-native does
-today:
+The console game only knows the PS4 pad: its imports are `scePad*` and `sceImeDialog*`. What d1-native
+does today:
+
+- **Game controller:** the engine's gamepad module reads the PC controller device (P0081); no `scePad*`
+  import is called any more. See "Done: the controller on the PC controller device" below.
 
 - **Mouse look:** through the engine's own look path (P0020), every frame (P0021).
   - Raw counts (WM_INPUT on Windows, SDL relative mode elsewhere, no OS acceleration) are turned into
@@ -106,14 +109,14 @@ Reversed earlier (findings-log 2026-10-13 and 2026-10-14):
     motion).
 - `frontend_sdl.cpp`: `bound_input` evaluates the bindings once per game input frame. They target
   abstract buttons, not pad bits: hold, the game's short press (reload), move axes, aim toggle, and
-  weapon keys. The pad (`poll_input`, `hle_input.cpp`) carries only a real controller.
+  weapon keys. The controller (`poll_input`, now the PC controller device, P0081) carries only a real
+  controller.
 - `enhanced/evil/shared/engine/source/engine/input/input_abstraction.cpp`: the enhanced
   `input_abstraction_update`. Every section is the faithful one except the keyboard and mouse
   section, where the bindings set player 0's 21 buttons (held time in ms, down frames, analog) and
   move axes. It runs whenever any bound input is in use, and otherwise as the original does (no pad,
   or an idle pad).
-  - Weapon keys still select through `select_weapon` (hooks.cpp), now pressing abstract button 13
-    instead of the pad's Triangle.
+  - Weapon keys select directly (P0082, below).
   - Mouse look: the per-frame look deltas (P0020, below).
 - Tests:
   - `tests/replay/verify_input_abstraction_enhanced.py`: with no input, memory identical to the
@@ -126,8 +129,37 @@ Reversed earlier (findings-log 2026-10-13 and 2026-10-14):
 - Not tested yet: the Windows raw-input thread on a real machine (it compiles; the Linux event loop
   was the producer in these runs), and menus with the keyboard.
 - Next:
-  - direct weapon selection without the Triangle press
   - frames between ticks confirmed on a real GPU (P0021 paces frames apart from the tick)
+
+## Done: the controller on the PC controller device (P0081)
+
+The engine's gamepad module (`include/engine/input/gamepad.h`): open `000ada40`, close `000adbd0`, the
+per-frame poll `000ae0c0` and state update `000adc00`, vibration `000ae260`, light bar `000ae390`, and the
+boot-time button check `0008a040`. All seven decompiled faithfully (`src/.../engine/input/gamepad.cpp`,
+`tests/replay/verify_gamepad.py`, mutation-checked); the PC versions are in `enhanced/`.
+
+- `native/src/pc_controller.h`: the PC controller device in PC terms. Buttons are by position (South, East,
+  West, North, shoulders, sticks, Start, Back, touch pad, d-pad). Sticks and triggers are floats. It also
+  carries the gyro in rad/s and up to two touch pad fingers (an id per touch, position as a fraction). Slot 0
+  is the player's and always present. With no game controller plugged in it reads as a controller at rest,
+  so the engine's pad never disconnects under keyboard and mouse play. Rumble and light take 0..1.
+- `native/src/native_controller.cpp`: slot 0's state is the window's controller (`read_controller` in
+  `pc_frontend.h`; SDL's game-controller mapping, gyro and touch pad) plus the test scripts' presses
+  (`D1_AUTOPRESS`, `D1_STATE_PRESS`; letters by position now: `x` South, `o` East, `t` North, `s` West, `p`
+  touch pad, `m` Start, `f`/`a` the right/left trigger). Rumble and light go to the window loop, which
+  applies them (rumble renewed every half second, lasting a second, so it stops if the game stops asking).
+- The enhanced poll reads the slot and the enhanced state update writes the engine gamepad state from the
+  PC state. The trigger thresholds, held counters and touch tracking are the engine's, as on the console.
+  Gone: ScePadData, the controller information, pad handles, the touch pad's resolution, the vibration and
+  light bar parameter bytes. The module still asks the user service for the player's user: the voice chat
+  reads it from the module (`000ad9f0`), and the voice code crashes on a user of 0. A rumble strength outside 0..1
+  saturates (B0229; the console's bytes wrapped).
+- The boot check skips the temporary storage's test when South + d-pad up are held (the console's Cross +
+  up, 0x4010).
+- Retired: `scePadInit`, `Open`, `Read`, `Close`, `ReadState`, `GetControllerInformation`, `SetVibration`,
+  `SetLightBar`; `hle_input.cpp` deleted. The app-content calls in the boot check still translate.
+- Not tested yet: a physical controller (rumble, light, gyro and touch pad), which this machine doesn't have.
+  The scripted presses go through the same device, and the Earth patrol drives the game with them.
 
 ## Done: player_control_update_player (0091b500)
 
@@ -235,32 +267,67 @@ mouse there (counts x -pi/1000 / turn speed). Now:
   together.
 - Known, unrelated: some runs stall at `bootflow:intro_screen_display` (seen in runs before this change too);
   a rerun gets past it. Not investigated yet.
-- Next: confirm frames between ticks on a real GPU; then sample the mouse as late as possible before the
-  camera is built, and present without extra queued frames.
+- Next: confirm frames between ticks on a real GPU; present without extra queued frames.
 
-## Next: direct weapon selection (player_control_update, 0091ee90)
+## Done: direct weapon selection (control_program_run, 00744990, P0082)
 
-The weapon keys still select by pressing the swap button (abstract button 13) through `select_weapon`
-(hooks.cpp), timed until the unit reports the weapon. The game's own path, in `player_control_update`
-(`0091ee90`, 4,932 bytes, about 1,100 lines of disassembly, 56 callees; pseudocode
-`analysis/ps4-0133/pseudocode/00910000.c` lines 9192-9964), per local player record (`pbVar21`, player
-control globals `*0273eb28 + 0x20`, stride 0x1a0):
-- `+0x64`: the unit's current weapon, refreshed from the unit (`00bd5b80`) when it differs from
-  `00bd5bf0()`.
-- `+0x68`: the desired weapon index.
-  - When it is -1 or the unit has no weapon in that slot (`00bd5340`), it becomes the next usable one
-    (`00bd7310(unit, -1, 0)`).
-  - When the swap button was pressed this update (the control flags' bit 0, unless the weapon's
-    definition `+0xb8` bit 4 blocks it), it becomes `00bd7310(unit, current, 1)` (the next), and
-    `+0x6e`/`+0x6f` = 0xff, `+0x178` = 0.
-  - Then the unit's own pending weapon (`00bd8040`), if it has one and it isn't the current one
-    (`00bd5aa0`), overrides it. That is why writing `+0x68` from outside never held.
-- Plan:
-  - Reconstruct `0091ee90` faithfully, with a replay test.
-  - The enhanced override sets `+0x68` to the requested index after that override, when the unit has a
-    weapon in the slot.
-  - The weapon keys then select through the game's own path, and `select_weapon`'s timed presses are
-    deleted.
+The weapon keys used to press the swap button (abstract button 13) through a hook, timed until the unit reported
+the weapon. That is deleted. The engine's own place for the wanted weapon:
+
+- `0091ee90` is not it. Its weapon choice, look and event building sit behind `000014d0`, which always
+  returns 0 in this build. On the live path it calls `00744990` and copies the event that gives into the player
+  control record, so a write to the record's `+0x68` is overwritten every frame.
+- `00744990` (`include/omaha/player_control/control_program.h`) runs the player's control program: controls are
+  data in this game. A program (a tag, one per player slot at `026c6ee0`) reads the frame's input (move, look,
+  facing, the 21 abstract buttons) and writes the control event for the simulation. The slot keeps the wanted
+  weapon index (`+0x78`); the program's swap button moves it, and the event carries it (`+0x80`).
+- Decompiled faithfully (`src/.../omaha/player_control/control_program.cpp`), with a replay test over every callee
+  (`tests/replay/verify_control_program.py`).
+- The enhanced override sets that index from the weapon keys after the program ran. `weapon_1`..`weapon_3` ask
+  for a slot the unit has a weapon in. `next_weapon` and `prev_weapon` step with the engine's own search
+  (`00bd7310`) in either direction, once per press or wheel notch (previous used to be the same as next). A key
+  pressed in a menu or while something holds the input is dropped.
+- Between ticks nothing is lost: the simulation merges the events of the frames since the last tick
+  (`00ba8660` -> `009146a0`: buttons OR'd, the newest aim and wanted weapon).
+- Test runs: `D1_WEAPON_TEST=1@30,p@90` (index, `n` or `p`, at seconds), `D1_TRACE_WEAPON=1`.
+
+## Done: raw input at any polling rate
+
+The Windows raw-input thread reads with `GetRawInputBuffer`: everything queued in one call, instead of a window
+message and two system calls per report (an 8 kHz mouse sends 8000 a second). It also takes devices that report
+positions (remote desktops, virtual machines, tablets), adds a high-resolution wheel's partial steps up to whole
+notches, and counts slow motion as mouse use (the prompts stayed on the controller's glyphs while an 8 kHz mouse
+moved a count or two per report). A key let go and pressed again within a frame counts as a press.
+- `native/tests/native_input_test.cpp` (ctest `native-input`): two million one-count reports against a frame loop
+  reading as fast as it can, exact; taps, focus, wheels, positions.
+- Under Wine (Xvfb, XTest motion) the thread's counts, keys, buttons and wheel matched a plain `WM_INPUT` reader's
+  run beside it. Wine merges motion to about 540 reports a second, so 8 kHz delivery is not tested yet: it needs
+  a real Windows PC. `D1_INPUT_STATS=1` logs the reports a second, the longest gap and how old the newest report
+  was when a frame read it.
+
+## Done: late mouse look (view_facing, 00920240, P0083)
+
+Input is read at the start of a frame, and the world's ticks run between that and the camera. The camera takes its
+direction from `00920240` (three cameras call it), which reads the facing the frame's control left. The enhanced
+one adds the look of the motion that has come in since, scaled as the frame's look was (sensitivity, zoom), without
+taking it from the counters: the next frame's input counts the same motion into the facing, so the view and the
+aim stay one. An axis is left as it is when the frame's look didn't come out as asked (a limit, a platform, a
+scripted turn), and nothing is added in menus, cinematics or with the controller.
+`tests/replay/verify_view_facing.py` checks both.
+
+In-game check (Linux, X11 window, real X events, 12,000 counts at sensitivity 2, `D1_TIMING_TRACE=1`): each frame's facing
+turned by exactly the counts that frame took (726 -> 726.01, 1366 -> 1365.98, ...), with later motion in the view.
+In the same run the 3 and 1 keys and the wheel switched to the heavy weapon and back. That took one fix:
+`mouse_look` dropped the motion of any frame more than a second after the last (meant for loading screens), so a
+long hitch lost it; now only a gap much longer than the frames before it counts as one.
+
+## Sensitivity
+
+d1-native.cfg, read again when the window gets the focus back:
+- `sensitivity` (0.001-100, the Destiny 2 / Modern Warfare 2019 scale: 0.0066 degrees a count at 1);
+- `mouse_vertical`, `ads_sensitivity` (multiplier while aiming), `mouse_zoom_scale` (the game's own zoom slowdown to
+  this power: 1 as it is, 0 none), `mouse_invert`;
+- `mouse_dpi` logs the centimetres for a full turn; with it `cm_per_360` sets the sensitivity exactly.
 
 ## Decompiled first
 
@@ -327,7 +394,7 @@ Earlier notes on it, as mapped before the reconstruction:
 
 1. Native input thread and key table (raw input), with keys moved to abstract actions through the
    reconstructed `input_abstraction_update`. The emulated pad is deleted for keyboard and mouse.
-2. Direct weapon selection.
+2. Direct weapon selection (done, P0082).
 3. Menu cursor (done, P0022).
 4. Per-frame camera from the latest input, with the frame scheduler (plan piece 4).
 

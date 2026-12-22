@@ -16,8 +16,8 @@ Sony handle tables) is an emulation layer, however thin, and is counted as such.
 | native libc leaves | 60 | memcpy, strlen, ..., math, time, Dinkumware's math internals `_FSin`, `_Sin`, `_FLog`, `_Log`, `_FDtest`; and with libc.prx's own behaviour, checked against its code (pc_libc_stdlib.h, tests/replay/verify_libc_stdlib.py): rand / srand, qsort, strcasecmp, the case tables `_Getptolower` / `_Getptoupper`, strtol / `_Stoll` / `_Stoul` / `_Stoull`; snprintf / sprintf / vsnprintf, Dinkumware's formatter ported whole (pc_libc_printf.cpp, tests/replay/verify_libc_printf.py); strtod / `_Stod`, `_Stodx` ported whole (pc_libc_strtod.cpp, tests/replay/verify_libc_strtod.py) |
 | native heap | 7 | malloc, free, memalign, new, new[], delete, delete[] (the PC heap, host_heap.h) |
 | native C++ ABI | 491 | `__cxa_pure_virtual` (487 vtable slots), the static-initialisation guards (libc.prx's guard layout), `std::terminate`, `__udivti3` (pc_cxxabi.cpp) |
-| retired | 35 | imports whose only callers are replaced, bound to entries that stop the game with the import's name: the sceLibcMspace* API (P0066), the kernel's direct-memory, virtual-range and memory-query calls (P0063, P0066, P0072), its clock and thread-naming calls (P0075, P0076), nine FIOS and three temporary-storage imports of the engine's platform file layer (P0077) |
-| HLE (Sony APIs reimplemented) | 386 | libkernel (memory: flexible memory, mprotect, mmap for libc.prx; pthreads, semaphores, event flags, equeues, files, time), Gnm driver, video out, audio, pad, net, http, NP, dialogs, ... |
+| retired | 47 | imports whose only callers are replaced, bound to entries that stop the game with the import's name: the sceLibcMspace* API (P0066), the kernel's direct-memory, virtual-range and memory-query calls (P0063, P0066, P0072), its clock and thread-naming calls (P0075, P0076), nine FIOS and three temporary-storage imports of the engine's platform file layer (P0077), the kernel's write, lseek, truncate and rmdir of the descriptor file API (P0079), the eight scePad imports of the gamepad module (P0081) |
+| HLE (Sony APIs reimplemented) | 374 | libkernel (memory: flexible memory, mprotect, mmap for libc.prx; pthreads, semaphores, event flags, equeues, files, time), Gnm driver, video out, audio, user service, net, http, NP, dialogs, ... |
 | logging stubs | 171 | trophies, dialogs, voice, exception and coredump handlers, ... |
 | FIOS (file IO) | 21 | the middleware's and libc.prx's FIOS calls (17 imports), on the PC file device (`file_device.h`); the engine's own file layer calls the device directly (P0077) |
 
@@ -156,21 +156,29 @@ stay inside this API), opens are host options, stats the device's instead of Fre
 the number the game's C library uses for the host condition (the console stored a kernel status there,
 B0226). Retired with it: sceKernelWrite, Lseek, Truncate, Rmdir (the executable's; libc.prx imports its own).
 
+The engine's directory walker (`0008d4b0` / `0008d680` / `0008d710`) and its storage-root helpers
+(`000870a0`..`000877d0`) are too (P0080): a walk's level is a device directory read one entry at a time,
+where the console kept a kernel descriptor and parsed FreeBSD dirents from a buffer sized by st_blksize; the
+storage root is temporary storage (the console used the game folder when its mode was 0777, a development
+kit, and looked for a /host/ share). The kernel imports they used are still called by middleware
+(`01274dd0`..`01275680`), so none is retired yet.
+
 Still on the console's API:
 - **FIOS, 17 imports** (`fios_imports.cpp`, on the same device): the middleware's file layer at
   `00c375d0`..`00c3ebc0` (open, read, write, seek, tell, sync, stat, directories) and libc.prx's stdio
   (8 FIOS imports).
 - **The kernel's file calls** (`sceKernelOpen` / `Read` / `Close` / `Stat` / `Getdents` and the rest, HLE):
-  the engine's directory walker (`0008d4b0`..`0008d710`, parsing FreeBSD dirents itself) and its block at
-  `000870a0`..`000877d0`, the add-on content at `000bbd50` / `000bc4d0`, NP Toolkit at `00fc69f0` /
+  the add-on content at `000bbd50` / `000bc4d0`, NP Toolkit at `00fc69f0` /
   `00fcb5c0`, and a middleware file layer at `01274dd0`..`01275680`.
 - **PlayGo** (10 imports, `000bacc0`..`001e5af0`).
 
 ## Services
 
-Audio out, pad, video out, user service, system service, NP (PSN), dialogs, trophies, voice, net,
-http and SSL. Input and video out are already native at the engine's level (native_input, the Vulkan
-presentation); the rest are HLE or stubs. Native form, per service: the engine's caller decompiled and
+Audio out, video out, user service, system service, NP (PSN), dialogs, trophies, voice, net, http and
+SSL. Input is native at the engine's level: the keyboard and mouse (native_input, P0019-P0022) and the
+controller, whose gamepad module (`000ada40`..`000ae390`) and boot-time button check (`0008a040`) read the
+PC controller device (`pc_controller.h`, P0081; the eight scePad imports retired, the pad HLE deleted).
+Video out is the Vulkan presentation. The rest are HLE or stubs. Native form, per service: the engine's caller decompiled and
 given its PC meaning (audio: the engine's mixer output to the host audio device; NP and http: the
 project's own backend; dialogs and trophies: none, or PC equivalents).
 
@@ -183,10 +191,11 @@ project's own backend; dialogs and trophies: none, or PC equivalents).
    the integer conversions (done, from libc.prx's code); the string formatters (done, `_Printf` ported);
    strtod (done, `_Stodx` ported); then stdio streams, sscanf, the wide formatters, struct tm, setjmp, atexit, and the C++ exception ABI and RTTI.
 3. Threads, locks, events and clocks at the engine's wrappers; TLS emulation deleted.
-4. Files: the engine's platform file layer (done, P0077) and descriptor file API (done, P0079) on the PC
-   file device; then its directory walker and `000870a0` block, PlayGo, and the middleware's FIOS and
-   kernel calls with their libraries.
-5. Services, one at a time.
+4. Files: the engine's platform file layer (P0077), descriptor file API (P0079), directory walker and
+   storage roots (P0080) on the PC file device (done); then the add-on content, PlayGo, and the
+   middleware's FIOS and kernel calls with their libraries.
+5. Services, one at a time: input (done: keyboard and mouse P0019-P0022, the controller P0081); then
+   audio, video out's platform side, the user and system services, NP.
 
 Each step is measured by the `imports:` line (relocations to libc.prx, HLE, stubs) and the number of
 retail modules loaded, the platform's equivalent of the renderer's translation ratchet.
