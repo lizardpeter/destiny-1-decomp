@@ -201,8 +201,9 @@ void capture_vertex_streams(uint64_t dev, ng::Draw* d, const nb::VertexLayout* l
 thread_local uint64_t t_capture_dev = 0;
 
 // The engine's setters' state, worked out at their call into the context's draw (nb::ContextState::draw) and
-// bound on the context's list at once (ng::recording_bind): the vertex streams the layout and the bound buffers
-// make, the index buffer, the textures' views, the fixed-function state. Only what the setter changed.
+// named to the context's list (ng::recording_bind), whose next draw binds it: the vertex streams the layout and
+// the bound buffers make, the index buffer, the textures' views, the fixed-function state. Only what the setter
+// changed.
 // slots: the setter's slots (streams: bit per engine stream; constants and textures: bit stage * 16 + slot).
 void bind(uint64_t dev, unsigned what, uint32_t slots = ~0u) {
     nb::ContextState& cx = nb::context(dev);
@@ -242,7 +243,7 @@ void bind(uint64_t dev, unsigned what, uint32_t slots = ~0u) {
     }
     if (what & ng::kBindViewport) d.zk = eb<float>(0x165FEA0);  // (the depth range's scale)
     const unsigned parts = what & (ng::kBindStreams | ng::kBindConstants);
-    if (ng::ListRecording* r = nd_open_recording(dev)) ng::recording_bind(r, &d, what, parts & (parts - 1) ? ~0u : part);
+    if (ng::ListRecording* r = nd_open_recording(dev)) ng::recording_bind(r, what, parts & (parts - 1) ? ~0u : part);
 }
 
 // A draw call on a device context: the context's draw, which its setters keep and have bound, with what is the
@@ -340,7 +341,7 @@ void r_draw_inline(uint64_t dev, uint32_t prim, int32_t prims, const void* data,
             d->vb[i] = {a.offset, uint32_t(stride) & 0x3FFF, d->count, a.dfmt, a.nfmt};
         }
         ng::resolve_material(d, ng::kMaterialVertices);  // (their formats' signature)
-        if (ng::ListRecording* r = nd_open_recording(dev)) ng::recording_bind(r, d, ng::kBindStreams);
+        if (ng::ListRecording* r = nd_open_recording(dev)) ng::recording_bind(r, ng::kBindStreams);
         nr::push(d);
         nr::bind(dev, ng::kBindStreams);  // (the context's own streams again)
     }
@@ -632,14 +633,14 @@ inline uint64_t mono_ns() {
     return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 ng::ListRecording* recording(int c);
-// A target binding: a new engine pass, and the list's render pass begun on its targets at the call.
+// A target binding: a new engine pass, and the list's targets from here.
 void new_pass(uint64_t dev) {
     const int c = ctx_of_dev(dev);
     if (c < 0) return;
     g_ctx[c].pass.store(++g_pass_serial, std::memory_order_relaxed);
     if (ng::ListRecording* r = recording(c)) {
         const ng::Draw& d = nb::context(dev).draw;  // (its targets as the setters named them: device_list_targets)
-        ng::recording_targets(r, d.color_ref, d.depth_ref, &d);
+        ng::recording_targets(r, d.color_ref, d.depth_ref);
     }
 }
 // The recording of context c's open list (null: none open), begun at its first item.

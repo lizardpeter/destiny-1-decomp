@@ -152,14 +152,13 @@ bool recording_add(ListRecording* list, Draw* item);
 // The list's items that are not draws, recorded at their call (Renderer::recording_sync and the others)
 void recording_open(ListRecording* list);  // (a list of memory writes only: its submission slot)
 void recording_sync(ListRecording* list, const uint32_t* refs, uint8_t mask);
-void recording_targets(ListRecording* list, const uint32_t* color_refs, uint32_t depth_ref, const Draw* state);  // (the pass begins)
-// The engine's setters bind their part of a context's state (Draw: what they set) on its list's command buffer
-// at their call, into the open pass (none open: the next pass's beginning binds all of it). A draw call then
-// binds only a pipeline whose inputs changed, and records the draw.
+void recording_targets(ListRecording* list, const uint32_t* color_refs, uint32_t depth_ref);  // (their pass begins at the first draw or clear)
+// The engine's setters work their part of a context's state out at their call (Draw: what they set) and name it
+// here; the next draw that reads it puts it on the command buffer, once (Renderer::emit).
 enum : unsigned { kBindShaders = 1, kBindStreams = 2, kBindIndex = 4, kBindConstants = 8, kBindTextures = 16,
                   kBindFixed = 32, kBindViewport = 64, kBindAll = 127 };
 // slots: the part's slots the setter changed (streams: elements; constants: bit stage * 16 + slot).
-void recording_bind(ListRecording* list, const Draw* state, unsigned what, uint32_t slots = ~0u);
+void recording_bind(ListRecording* list, unsigned what, uint32_t slots = ~0u);
 void recording_clear(ListRecording* list, const Draw* clear);  // (into that pass, at its call)
 void recording_copy(ListRecording* list, uint32_t src, uint32_t dst, const uint32_t* rect);
 void recording_zpass(ListRecording* list, uint64_t dest);

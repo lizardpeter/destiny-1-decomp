@@ -546,8 +546,17 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    frame: the setters' bindings 47.4 ms, the draw calls' pipelines 2.6 and commands 3.0; main's `draw()` was
    28.4 ms in all, so recording costs more: setters bind state no draw reads. About 27% more render passes
    end (4,373 against 3,433 per statistics interval), and 250 frames in the world took 703 s against main's
-   530 to 615 s (the pass-at-binding step alone: 765 s; runs vary by up to 45%). Next: bindings no draw
-   renders to should not cost a pass, and unread constants and streams should not cost a command.
+   530 to 615 s (the pass-at-binding step alone: 765 s; runs vary by up to 45%).
+   Since then (2026-12-22) both costs are gone. A target binding names the list's targets (`recording_targets`)
+   and their render pass begins at the first draw or clear into them (`open_pass`): the engine often waits between
+   the two, which ended the pass just begun and sent the draw through `recording_add` to begin it again. A
+   setter still works its part of the state out at its call, into the context's draw, and marks it due
+   (`recording_bind`); the next draw binds the pipeline, then what is due, once (`Renderer::emit`), constants
+   only for the slots its shaders read. Checked: at every draw all of the state worked out and bound again,
+   1.5 million draws in Earth patrol, no difference. Against main before it on the same machine (lavapipe, Earth
+   patrol, 8,600 draws a frame): the setters' state 54 ms to 28 ms of CPU a frame, 3.4 bindings a draw to 1.0;
+   draws through a run 259 to 140 a frame; passes per statistics interval 4,418 to 3,378 (main before passes began
+   at bindings: 3,433). The frame rate did not change measurably: lavapipe's rendering takes nearly all of it.
    The gear textures `texture_build` composes differed from run to run (weapon panels dark, beige, or in bands),
    on main as well. Cause, fixed (P0086): the native texture of a page took its size from the fields a package's
    texture object has at +0x28..0x34, but the object of a texture the engine makes is only the 32-byte
@@ -558,13 +567,13 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    changing between two reads); that was an error of the measurement, which read past the sources' ends.
    Compared with the packages' own bytes, 438 of 444 sources were the same; the other 6 have a height the
    comparison rounded differently and were not checked further.
-   Seen once on this tree (Earth patrol on lavapipe, 38 s into the world), the game stopped itself: "hitch
-   detected: ... render_submit_view job (view: cascade_shadow_view_2 ...) stalled". That is the engine's own
-   watchdog (0092a3d0, the BLOCK_DETECT thread). In the thread dump one job waits inside the driver's
-   vkCreateImageView (`Images::sampled_view`) and two others wait in `recording_end` for the renderer's lock;
-   frames took about 2 s. An earlier build died 23 s into the world without its reason logged; it may be the same.
-   Not seen on a GPU, where nothing of this was run. Open: creating a view holds the renderer's lock through the
-   driver call, and the watchdog's limits are still the console's.
+   Runs on lavapipe need `D1_NO_BLOCK_DETECT=1` (docs/findings-log.md): without it the engine's own watchdog
+   (0092a3d0) stops the game when a job stalls for a slow frame ("hitch detected: ... render_submit_view job ...
+   stalled", 38 s into the world in two runs with 2 s frames). It is not a renderer fault.
+   Two Earth patrol runs stayed black after entering the world for as long as they were watched (718 and 993 s;
+   others show it 180 to 550 s in). The log has the reason: the public activity's host was taken for crashed
+   ("error_host_crashed") and the game began a repair transition, which blacks the screen. That is the online
+   side (the backend and its timing on a slow machine); not looked into, and not seen on main in one run beside them.
    Still translates: the context's draw is still an `ng::Draw` the setters fill in (the engine's state
    kept in its console-shaped form: object pointers, fill references, S#-derived sampler pairs),
    `resolve_material` and `pre_pass` (first-use buffer uploads under the lock), `feedback_snapshots`
