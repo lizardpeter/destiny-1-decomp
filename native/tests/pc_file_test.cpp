@@ -57,6 +57,7 @@ int main(int argc, char** argv) {
         // Each async write owns its own snapshot; each job uses disjoint offsets.
         std::atomic<unsigned> callbacks{0};
         for (unsigned batch = 0; batch < 100; ++batch) {
+            q.drain();  // (the queue's limit counts callbacks still to run: a late dispatcher would refuse this batch)
             std::array<Queue::Id, 64> ops{};
             std::array<std::array<unsigned char, 32>, 64> outputs{};
             for (unsigned i = 0; i < ops.size(); ++i) {
