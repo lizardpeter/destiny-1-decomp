@@ -22,6 +22,7 @@ struct Output {
     std::condition_variable taken;
     Mix mix;
     uint32_t channels = 0;  // the open device's; 0: none
+    uint32_t buffered = 0;  // samples it keeps itself
     Clock::time_point last_taken{}, last_silent{}, next_try{};
     bool open = false;
     std::string why;  // it couldn't be opened, as last logged
@@ -80,7 +81,7 @@ void open_device() {
     }
     o.why.clear();
     std::lock_guard lock(o.mutex);
-    o.channels = d.channels;
+    o.channels = d.channels, o.buffered = d.buffered;
     o.mix.set_period(d.period);
     o.last_taken = Clock::now();
     log("audio: %s (%s), %u channels, %.1f ms period; %.1f ms in the device, %.1f ms kept ahead", d.name.c_str(),
@@ -93,6 +94,11 @@ uint32_t device_channels() {
     Output& o = output();
     std::lock_guard lock(o.mutex);
     return o.channels ? o.channels : 8;
+}
+double output_delay_ms() {
+    Output& o = output();
+    std::lock_guard lock(o.mutex);
+    return o.channels ? (o.buffered + o.mix.lead()) * 1000.0 / kRate : -1;
 }
 int open_stream(uint32_t channels) {
     Output& o = output();

@@ -36,9 +36,9 @@ int64_t now_us() { return std::chrono::duration_cast<std::chrono::microseconds>(
 std::atomic<uint64_t> g_reports{0};
 std::atomic<int64_t> g_last_report_us{0}, g_longest_gap_us{0};
 void motion_report() {
+    g_reports.fetch_add(1, std::memory_order_relaxed);
     if (!g_stats) return;
     const int64_t now = now_us(), last = g_last_report_us.exchange(now, std::memory_order_relaxed);
-    g_reports.fetch_add(1, std::memory_order_relaxed);
     if (const int64_t gap = now - last; gap < 100000 && gap > g_longest_gap_us.load(std::memory_order_relaxed))
         g_longest_gap_us.store(gap, std::memory_order_relaxed);
 }
@@ -158,6 +158,7 @@ void sample(Sample& out) {
     out.captured = g_captured.load(std::memory_order_relaxed);
 }
 
+uint64_t mouse_reports() { return g_reports.load(std::memory_order_relaxed); }
 bool take_mouse_motion(int64_t& dx, int64_t& dy) {
     if (!g_captured.load(std::memory_order_relaxed)) return false;
     dx = g_dx.exchange(0, std::memory_order_relaxed);

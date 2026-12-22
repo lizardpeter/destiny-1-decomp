@@ -120,6 +120,7 @@ add_executable(d1-native
   src/hle_services.cpp
   src/native_system.cpp
   src/native_trophies.cpp
+  src/stats_overlay.cpp
   src/native_controller.cpp
   src/native_input.cpp
   src/hle_gpu.cpp
@@ -251,6 +252,15 @@ else()
 endif()
 target_compile_features(trophy-test PRIVATE cxx_std_20)
 add_test(NAME trophy COMMAND trophy-test)
+
+if(WIN32)
+  add_executable(stats-test tests/stats_test.cpp src/os_win.cpp src/os_win_text.cpp)
+  target_link_libraries(stats-test PRIVATE ws2_32 winmm gdi32 -static)
+else()
+  add_executable(stats-test tests/stats_test.cpp src/os_posix.cpp)
+endif()
+target_compile_features(stats-test PRIVATE cxx_std_20)
+add_test(NAME stats COMMAND stats-test)
 
 add_executable(pc-language-test tests/pc_language_test.cpp)
 target_compile_features(pc-language-test PRIVATE cxx_std_20)

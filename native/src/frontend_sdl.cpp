@@ -21,6 +21,7 @@
 #include "native_input.h"
 #include "os.h"
 #include "settings.h"
+#include "stats_overlay.h"
 #include "pc_frontend.h"
 #include "../gfx/nrender.h"
 
@@ -599,6 +600,7 @@ void controller_feedback(float large, float small, float r, float g, float b) {
 
 void run_window_loop() {
     if (!g_window) return;
+    d1::stats_overlay::start();
     for (;;) {
         update_pointer();
         SDL_Event e;
@@ -655,6 +657,7 @@ void run_window_loop() {
                 if (!e.key.repeat) d1::input::key_event(int(e.key.keysym.scancode), true);
 #endif
                 if (!e.key.repeat && e.key.keysym.sym == SDLK_F2) set_capture(!g_captured);
+                if (!e.key.repeat && e.key.keysym.sym == SDLK_F3) d1::stats_overlay::toggle();
                 if (!e.key.repeat && e.key.keysym.sym == SDLK_F9) d1::hooks_request_launch();   // co-op test keys
                 if (!e.key.repeat && e.key.keysym.sym == SDLK_F10) d1::hooks_request_join();
                 if (!e.key.repeat && e.key.keysym.sym >= SDLK_F5 && e.key.keysym.sym <= SDLK_F8)  // renderer test switches

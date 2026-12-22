@@ -2416,3 +2416,13 @@ scripts drive it.
 - **The engine**: achievement n is trophy n + 1 (`002f14d0`; the platinum, 0, is nobody's). Asked for 3, 5, 10, 26 and
   27 through its own entry (`002f1630`) in a run, it unlocked 4, 6, 11, 27 and 28; after a restart it knew them and
   refused 10. When the game itself asks was not looked into: `00544210` does, for the investment system's achievements.
+
+## 2026-12-22: one crash in lavapipe, not explained
+
+- Window build on 31f0d2f plus the stats overlay, character screen: a segmentation fault in a shader lavapipe had
+  compiled (its rasterizer thread; stack libvulkan_lvp.so+0x3e1350, +0x3e77f2, +0x3e0d85, +0x3e1012, +0x194edc), reading
+  245,980 bytes past the address in rax (0x7f124f7c3400). Once in 20 runs of that scene (10 of the others with the
+  overlay, 9 without: none). The overlay's image is 267 x 207 there, at most 226,304 bytes, so the read is not in it if
+  rax is the image's start; its own code ran 3,000 frames clean under the validation layer. A game texture or target
+  freed while a frame still read it would look like this, and on a GPU would lose the device. If it is seen again: the
+  registers, and /proc/<pid>/maps from just before.

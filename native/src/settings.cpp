@@ -57,7 +57,7 @@ fullscreen = true              # [D1_FULLSCREEN=0]
 #               FreeSync, cap fps a few frames under the refresh rate to avoid tearing.
 vsync = off-tearing            # [D1_VSYNC]
 
-# Stats overlay (FPS, render/window resolution, v-sync, GPU). F3 toggles it while running.
+# Stats overlay: frame rate and times, delays, mouse reports, resolution. F3 switches it on and off in the game.
 overlay = false                # [D1_OVERLAY=1]
 
 # Frame-rate cap: 0 = unlimited (the default), e.g. 141 to stay under a 144 Hz G-Sync/FreeSync

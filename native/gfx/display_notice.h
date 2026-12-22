@@ -1,5 +1,6 @@
 // Notices over the shown frame: a finished picture each, that slides in at the top right of the window, stays and slides
 // out. Whoever has one posts it (any thread); the presenter asks what to show (DisplayOutput). With none, nothing is done.
+// A panel stays in the corner until it is taken away, with the notices under it.
 #pragma once
 #include <algorithm>
 #include <chrono>
@@ -27,6 +28,15 @@ public:
         std::lock_guard l(lock_);
         waiting_.push_back(std::move(n));
     }
+    // The panel, replaced as a whole; null: none.
+    void panel(std::shared_ptr<const Notice> p) {
+        std::lock_guard l(lock_);
+        panel_ = std::move(p);
+    }
+    std::shared_ptr<const Notice> panel() {
+        std::lock_guard l(lock_);
+        return panel_;
+    }
     Shown now(Clock::time_point t) {
         std::lock_guard l(lock_);
         if (waiting_.empty()) return {};
@@ -43,6 +53,7 @@ public:
 private:
     std::mutex lock_;
     std::deque<std::shared_ptr<const Notice>> waiting_;  // the first is shown
+    std::shared_ptr<const Notice> panel_;
     Clock::time_point since_{};
     bool started_ = false;
 };
@@ -53,18 +64,20 @@ inline Notices& notices() {
 // The size of things in a window of ww by wh, to that in one of 1920 by 1080.
 inline double notice_scale(uint32_t ww, uint32_t wh) { return std::min(wh / 1080.0, ww / 1280.0); }
 // Where a notice goes in a window of ww by wh: its own size by the window's height, a margin from the top right corner,
-// moved out to the right by what isn't in yet. w: what is in the window (0: nothing), full: all of it.
+// moved out to the right by what isn't in yet, `under` (as h) lower. w: what is in the window (0: nothing), full: all of it.
 struct NoticePlace {
     int32_t x, y;
     uint32_t w, h, full;
 };
-inline NoticePlace notice_place(uint32_t w, uint32_t h, float part, uint32_t ww, uint32_t wh) {
+inline NoticePlace notice_place(uint32_t w, uint32_t h, float part, uint32_t ww, uint32_t wh, uint32_t under = 0) {
     const double s = notice_scale(ww, wh);
     const auto full = uint32_t(w * s + 0.5), high = uint32_t(h * s + 0.5);
     const auto margin = int32_t(40 * s + 0.5);
     const float eased = 1 - (1 - part) * (1 - part);
     const int32_t x = int32_t(ww) - int32_t(float(int32_t(full) + margin) * eased + 0.5f);
     if (!full || !high || x >= int32_t(ww)) return {0, 0, 0, 0, full};
-    return {x, margin, std::min(full, uint32_t(int32_t(ww) - x)), high, full};
+    const auto y = int32_t(under * s + 0.5) + margin;
+    if (y + int32_t(high) > int32_t(wh)) return {0, 0, 0, 0, full};
+    return {x, y, std::min(full, uint32_t(int32_t(ww) - x)), high, full};
 }
 }  // namespace d1::ng

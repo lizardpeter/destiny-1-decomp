@@ -84,44 +84,59 @@ private:
         di.imageMemoryBarrierCount = 1, di.pImageMemoryBarriers = &ib;
         vkCmdPipelineBarrier2(cmd, &di);
     }
-    // The notice of the moment over the window's image, which goes from `layout` to the presentation's.
+    // The panel and the notice of the moment over the window's image, which goes from `layout` to the presentation's.
     void notice(const Context& ctx, VkCommandBuffer cmd, Target to, VkImageLayout layout, uint32_t slots) {
         // (what was let go of `slots` frames ago is in no command buffer any more)
         for (size_t i = 0; i < old_.size();)
             if (frame_ - old_[i].last > slots) destroy(ctx.device, old_[i]), old_[i] = old_.back(), old_.pop_back();
             else ++i;
+        const std::shared_ptr<const Notice> panel = notices().panel();
         const Notices::Shown now = notices().now(Notices::Clock::now());
-        if (now.notice != notice_) {
-            if (card_.image || card_.buffer) card_.last = frame_, old_.push_back(card_);
-            card_ = {}, notice_ = now.notice;
-            if (notice_ && !upload(ctx, cmd, *notice_)) card_.last = frame_, old_.push_back(card_), card_ = {};
-        }
-        constexpr VkImageLayout kCopy = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        const NoticePlace p = card_.image ? notice_place(notice_->w, notice_->h, now.part, to.extent.width, to.extent.height) : NoticePlace{};
-        const auto part = card_.image && p.w ? int32_t(uint64_t(notice_->pixels_w) * p.w / p.full) : 0;
-        if (part > 0) {
-            transition(cmd, to.image, layout, kCopy);
-            VkImageBlit b{};
-            b.srcSubresource = b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            b.srcOffsets[1] = {part, int32_t(notice_->pixels_h), 1};
-            b.dstOffsets[0] = {p.x, p.y, 0};
-            b.dstOffsets[1] = {p.x + int32_t(p.w), p.y + int32_t(p.h), 1};
-            vkCmdBlitImage(cmd, card_.image, VK_IMAGE_LAYOUT_GENERAL, to.image, kCopy, 1, &b, VK_FILTER_LINEAR);
-            layout = kCopy;
-        }
+        put(ctx, cmd, to, layout, slots, panel_, panel, 1, 0);
+        put(ctx, cmd, to, layout, slots, card_, now.notice, now.part, panel ? panel->h + 16 : 0);
         transition(cmd, to.image, layout, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     }
     struct Card {
+        std::shared_ptr<const Notice> shown;  // what is in the image
+        uint32_t w = 0, h = 0;
         VkImage image = VK_NULL_HANDLE;
-        VkBuffer buffer = VK_NULL_HANDLE;
+        VkBuffer buffer = VK_NULL_HANDLE;  // a picture for each slot and one more, taken in turn
         VkDeviceMemory image_memory = VK_NULL_HANDLE, buffer_memory = VK_NULL_HANDLE;
-        uint64_t last = 0;
+        uint8_t* bytes = nullptr;
+        uint64_t uploads = 0, last = 0;
     };
+    void put(const Context& ctx, VkCommandBuffer cmd, Target to, VkImageLayout& layout, uint32_t slots, Card& card,
+             const std::shared_ptr<const Notice>& n, float part, uint32_t under) {
+        if (n != card.shown) {
+            // (an image of the same size is used again: the panel's changes often)
+            if (card.buffer && (!n || n->pixels_w != card.w || n->pixels_h != card.h)) drop(card);
+            if (n && !upload(ctx, cmd, *n, card, slots + 1)) drop(card);
+            card.shown = n;
+        }
+        if (!card.image || !n) return;
+        constexpr VkImageLayout kCopy = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        const NoticePlace p = notice_place(n->w, n->h, part, to.extent.width, to.extent.height, under);
+        const auto seen = p.w ? int32_t(uint64_t(card.w) * p.w / p.full) : 0;
+        if (seen <= 0) return;
+        transition(cmd, to.image, layout, kCopy);
+        VkImageBlit b{};
+        b.srcSubresource = b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        b.srcOffsets[1] = {seen, int32_t(card.h), 1};
+        b.dstOffsets[0] = {p.x, p.y, 0};
+        b.dstOffsets[1] = {p.x + int32_t(p.w), p.y + int32_t(p.h), 1};
+        vkCmdBlitImage(cmd, card.image, VK_IMAGE_LAYOUT_GENERAL, to.image, kCopy, 1, &b, VK_FILTER_LINEAR);
+        layout = kCopy;
+    }
+    void drop(Card& c) {
+        c.last = frame_;
+        if (c.image || c.buffer) old_.push_back(c);
+        c = {};
+    }
     static void destroy(VkDevice device, const Card& c) {
         if (c.image) vkDestroyImage(device, c.image, nullptr);
         if (c.buffer) vkDestroyBuffer(device, c.buffer, nullptr);
         if (c.image_memory) vkFreeMemory(device, c.image_memory, nullptr);
-        if (c.buffer_memory) vkFreeMemory(device, c.buffer_memory, nullptr);
+        if (c.buffer_memory) vkFreeMemory(device, c.buffer_memory, nullptr);  // (unmaps it)
     }
     static VkDeviceMemory memory(const Context& ctx, const VkMemoryRequirements& need, VkMemoryPropertyFlags flags) {
         for (uint32_t i = 0; i < ctx.memory.memoryTypeCount; ++i) {
@@ -133,35 +148,42 @@ private:
         }
         return VK_NULL_HANDLE;
     }
-    // The notice into an image of its own (card_). False: it can't be shown.
-    bool upload(const Context& ctx, VkCommandBuffer cmd, const Notice& n) {
-        const uint32_t w = n.pixels_w, h = n.pixels_h;
-        if (!w || !h || n.rgba.size() != size_t(w) * h * 4) return false;
+    static bool make(const Context& ctx, const Notice& n, Card& c, uint32_t pictures) {
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bi.size = n.rgba.size(), bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-        if (vkCreateBuffer(ctx.device, &bi, nullptr, &card_.buffer) != VK_SUCCESS) return card_.buffer = VK_NULL_HANDLE, false;
+        bi.size = n.rgba.size() * pictures, bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        if (vkCreateBuffer(ctx.device, &bi, nullptr, &c.buffer) != VK_SUCCESS) return c.buffer = VK_NULL_HANDLE, false;
         VkMemoryRequirements need;
-        vkGetBufferMemoryRequirements(ctx.device, card_.buffer, &need);
-        card_.buffer_memory = memory(ctx, need, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        vkGetBufferMemoryRequirements(ctx.device, c.buffer, &need);
+        c.buffer_memory = memory(ctx, need, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
         void* bytes;
-        if (!card_.buffer_memory || vkBindBufferMemory(ctx.device, card_.buffer, card_.buffer_memory, 0) != VK_SUCCESS ||
-            vkMapMemory(ctx.device, card_.buffer_memory, 0, VK_WHOLE_SIZE, 0, &bytes) != VK_SUCCESS)
+        if (!c.buffer_memory || vkBindBufferMemory(ctx.device, c.buffer, c.buffer_memory, 0) != VK_SUCCESS ||
+            vkMapMemory(ctx.device, c.buffer_memory, 0, VK_WHOLE_SIZE, 0, &bytes) != VK_SUCCESS)
             return false;
-        std::memcpy(bytes, n.rgba.data(), n.rgba.size());
-        vkUnmapMemory(ctx.device, card_.buffer_memory);
+        c.bytes = static_cast<uint8_t*>(bytes);
         VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-        ii.imageType = VK_IMAGE_TYPE_2D, ii.format = VK_FORMAT_R8G8B8A8_UNORM, ii.extent = {w, h, 1};
+        ii.imageType = VK_IMAGE_TYPE_2D, ii.format = VK_FORMAT_R8G8B8A8_UNORM, ii.extent = {n.pixels_w, n.pixels_h, 1};
         ii.mipLevels = ii.arrayLayers = 1, ii.samples = VK_SAMPLE_COUNT_1_BIT, ii.tiling = VK_IMAGE_TILING_OPTIMAL;
         ii.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-        if (vkCreateImage(ctx.device, &ii, nullptr, &card_.image) != VK_SUCCESS) return card_.image = VK_NULL_HANDLE, false;
-        vkGetImageMemoryRequirements(ctx.device, card_.image, &need);
-        card_.image_memory = memory(ctx, need, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (!card_.image_memory || vkBindImageMemory(ctx.device, card_.image, card_.image_memory, 0) != VK_SUCCESS) return false;
-        transition(cmd, card_.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        if (vkCreateImage(ctx.device, &ii, nullptr, &c.image) != VK_SUCCESS) return c.image = VK_NULL_HANDLE, false;
+        vkGetImageMemoryRequirements(ctx.device, c.image, &need);
+        c.image_memory = memory(ctx, need, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (!c.image_memory || vkBindImageMemory(ctx.device, c.image, c.image_memory, 0) != VK_SUCCESS) return false;
+        c.w = n.pixels_w, c.h = n.pixels_h;
+        return true;
+    }
+    // The notice into the card's image. At most one a frame: with a picture for each slot and one more, the one written
+    // now is read by no frame the GPU still has. False: it can't be shown.
+    static bool upload(const Context& ctx, VkCommandBuffer cmd, const Notice& n, Card& c, uint32_t pictures) {
+        if (!n.pixels_w || !n.pixels_h || n.rgba.size() != size_t(n.pixels_w) * n.pixels_h * 4) return false;
+        if (!c.image && !make(ctx, n, c, pictures)) return false;
+        const VkDeviceSize at = c.uploads++ % pictures * n.rgba.size();
+        std::memcpy(c.bytes + at, n.rgba.data(), n.rgba.size());
+        transition(cmd, c.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         VkBufferImageCopy copy{};
-        copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, copy.imageExtent = {w, h, 1};
-        vkCmdCopyBufferToImage(cmd, card_.buffer, card_.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-        transition(cmd, card_.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+        copy.bufferOffset = at;
+        copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, copy.imageExtent = {n.pixels_w, n.pixels_h, 1};
+        vkCmdCopyBufferToImage(cmd, c.buffer, c.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        transition(cmd, c.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
         return true;
     }
 
@@ -280,8 +302,7 @@ private:
     bool failed_ = false;
 
     uint64_t frame_ = 0;
-    std::shared_ptr<const Notice> notice_;  // the one in card_
-    Card card_;
+    Card card_, panel_;
     std::vector<Card> old_;
 };
 

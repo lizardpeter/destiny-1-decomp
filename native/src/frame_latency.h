@@ -4,6 +4,8 @@
 // ("frame delay:"). frame_latency.cpp.
 #include <cstdint>
 
+#include "frame_stats.h"
+
 namespace d1::frame_latency {
 void started(int64_t ago_us);  // the main loop started a frame, this long ago
 // The earliest start of the next frame, after the last one's start; both in the main loop's microseconds. The last
@@ -13,4 +15,5 @@ int64_t next_start(int64_t last_start_us);
 void ready();
 void handed_over();
 void submitted();  // the oldest started frame's flip went to the GPU
+FrameSummary recent();  // the last seconds'
 }  // namespace d1::frame_latency

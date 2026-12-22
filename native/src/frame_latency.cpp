@@ -32,6 +32,9 @@ struct State {
     Clock::time_point ready{};             // the frame being handed over: ready since
     std::deque<Clock::time_point> handed;  // the same, of frames in the GPU queue
     std::atomic<double> interval{0};  // ms between frame starts
+    std::mutex history_m;
+    FrameHistory history;  // (times since zero)
+    const Clock::time_point zero = Clock::now();
 };
 State& state() {  // (never destroyed: its thread runs until the process ends)
     static State& s = *new State;
@@ -43,8 +46,7 @@ void watch() {
     State& s = state();
     std::vector<double> ms;
     Pace pace;
-    const Clock::time_point zero = Clock::now();
-    const auto at = [&](Clock::time_point t) { return std::chrono::duration<double, std::milli>(t - zero).count(); };
+    const auto at = [&](Clock::time_point t) { return std::chrono::duration<double, std::milli>(t - s.zero).count(); };
     double before = 0;  // when the GPU finished the last frame
     Clock::time_point reported = Clock::now();
     for (;;) {
@@ -67,6 +69,10 @@ void watch() {
         before = at(now);
         s.interval = pace.interval();
         ms.push_back(std::chrono::duration<double, std::milli>(now - f.start).count());
+        {
+            std::lock_guard lk(s.history_m);
+            s.history.add({at(now), ms.back(), pace.gpu()});
+        }
         const double secs = std::chrono::duration<double>(now - reported).count();
         if (secs < 15.0) continue;
         size_t most;
@@ -134,6 +140,12 @@ void submitted() {
         s.frames.pop_front();
     }
     s.cv.notify_one();
+}
+
+FrameSummary recent() {
+    State& s = state();
+    std::lock_guard lk(s.history_m);
+    return s.history.summary(std::chrono::duration<double, std::milli>(Clock::now() - s.zero).count());
 }
 
 }  // namespace d1::frame_latency

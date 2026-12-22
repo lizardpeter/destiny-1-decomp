@@ -21,5 +21,7 @@ void close_stream(int stream);
 void write(int stream, const float* samples, uint32_t frames);
 // Until the device needs the next frames: as late as it can be without the output running dry.
 void wait();
+// From the game's mix to the device's end of its buffer, in ms (the speakers' own delay isn't known); negative: no device.
+double output_delay_ms();
 
 }  // namespace d1::audio

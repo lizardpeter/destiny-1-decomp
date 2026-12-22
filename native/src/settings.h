@@ -46,7 +46,7 @@ struct Settings {
     bool fullscreen = true;
     // "on" (vsync, Fifo), "off" (Mailbox: no vsync wait, no tearing), "off-tearing" (Immediate)
     std::string vsync = "off-tearing";
-    // stats overlay (FPS, resolutions, v-sync, GPU) shown at start; F3 toggles it in game
+    // stats overlay (stats_overlay.h) shown at start; F3 switches it in the game
     bool overlay = false;
     // frame-rate cap (the enhanced main loop's frame pacing); 0 = unlimited
     int fps = 0;

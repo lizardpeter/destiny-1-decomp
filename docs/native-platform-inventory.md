@@ -230,6 +230,10 @@ them in `data/trophies/<account>.txt` and show a new one over the frame (`gfx/di
 imports are still bound: NP Toolkit's trophy service (`00fb0000`..`00fc4000`) calls them, which the game wasn't seen to
 use; they go with NP. Rarity, progress and a list to look at are not there.
 
+The stats overlay (F3, `stats_overlay.h`) shows what the platform side measures: the frames' times and delay
+(`frame_latency`, to the GPU's end, not the display's), the mouse's reports, the sound output's buffer (the game's mixer
+adds its frame of 21 ms before it).
+
 The rest are HLE or stubs. Native form, per service: the engine's caller decompiled and
 given its PC meaning (NP and http: the
 project's own backend; dialogs and trophies: none, or PC equivalents).

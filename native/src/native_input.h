@@ -49,6 +49,8 @@ struct Sample {
     bool captured;
 };
 void sample(Sample& out);
+// Motion reports from the mouse so far.
+uint64_t mouse_reports();
 // Mouse motion since the last call (device counts), and whether the mouse is captured.
 bool take_mouse_motion(int64_t& dx, int64_t& dy);
 // The motion the next take_mouse_motion will have at least, left where it is.
