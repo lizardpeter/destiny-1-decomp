@@ -92,7 +92,7 @@ pub fn only_objective(group: u32) -> Option<RowKey> {
 
 /// An objective's task by name: (its index, its influencer), the two numbers a squad's row carries.
 pub fn task(objective: RowKey, name: &str) -> Option<(i64, i64)> {
-    let h = crate::script::fnv1(name);
+    let h = crate::script::hash_of(name);
     let tasks = tables().objectives.get(&(objective.group, objective.index))?;
     tasks.iter().position(|(n, _)| *n == h).map(|i| (i as i64, tasks[i].1))
 }

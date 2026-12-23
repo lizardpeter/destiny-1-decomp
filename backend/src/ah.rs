@@ -1727,7 +1727,11 @@ impl Host {
                         let new = old.apply(&report);
                         from = old.regions[0] as i32;
                         for r in new.regions {
-                            if r >= 0 && !old.regions.contains(&r) {
+                            // A machine tells all its hosts of its slice sets. A public instance is the host of its own
+                            // bubble alone: the rows of the others are the mission host's, and sent from here too, idle,
+                            // they put away what its scripts have made.
+                            let ours = inst.kind != INSTANCE_PUBLIC || r >> 3 == inst.start_region() as i64 >> 3;
+                            if r >= 0 && ours && !old.regions.contains(&r) {
                                 loading.push(r as i32);
                             }
                         }

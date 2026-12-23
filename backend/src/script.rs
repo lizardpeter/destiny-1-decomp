@@ -571,7 +571,7 @@ pub fn fnv1(s: &str) -> u32 {
 
 /// A bundle or region as the scripts write it: by name (its FNV-1) or, where no name is known, by the
 /// hash itself (`0xc07cc82c`).
-fn hash_of(s: &str) -> u32 {
+pub fn hash_of(s: &str) -> u32 {
     s.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()).unwrap_or_else(|| fnv1(s))
 }
 

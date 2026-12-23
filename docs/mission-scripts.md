@@ -175,7 +175,9 @@ ever appeared: `place` sent no cells, on the reading that the authored counts wo
   `objectives.tsv` has every objective's tasks; a task's influencer is the place of its name in the objective's
   name list, and the live host's three pairs for the hangar, (2, 1), (6, 7) and (7, 5), are in it. The names are
   FNV-1 hashes; of the 38 in this mission's three objectives 29 were found by trying words. A group with one
-  objective gives it to all its squads; `set_objective` and `set_task(name)` override. Our overlay scripts
+  objective gives it to all its squads; `set_objective` and `set_task(name)` override. Most scripts write the name's hash
+  (`"0x81B1F773"`), which the host used to hash again, so those tasks were never sent. Of 1,408 tasks in the audit 87 still name
+  none: at least The Dark Beyond's are names in the objective's list that belong to no task of it. Our overlay scripts
   `breach_squads.es`, `graveyard_squads.es` and `hangar_squads.es` give this mission's squads their tasks (by name:
   `sq_fallen_garage_exit` and `garage_exit`) and the two hangar squads the live host's counts, [3] and [1, 2].
 - **Not placed.** Squads of the groups the mission's scripts run go out as the live host sent them, with their cells
@@ -773,8 +775,6 @@ Such a member is also placed when its squad is.
   `+8` to `+0x20`: D1 Reimagined's reading of live rows. They also say that a dropship flew with these orders in the real client.
 - `+0x3C` is health and not the shield: `+0x40` beside it is the fraction of another kind of damage section (`004f61b0`).
 - A scalar goes into all four floats of its channel. The ability's word at `+8` is sent as 0; nothing seen reads it.
-- That a ship's way out (`exit_90`, `0x63C56F3B`) ends with its deletion, which B `+0x44` would report. If it does not, the ship
-  stays, `ship_gone` never holds, and the next `place()` finds it standing and gives it the new orders.
 - That a ship's body is made although its squad has no spawn point; the first order puts it on its path.
 
 **Unknown.** Temperaments and awareness (`+0x2C`), named passengers (`passenger.seat`), and the other names of
@@ -785,10 +785,20 @@ client; no script here is known to do it.
 other reports take. The player shoots every member but a carrier, and a ship whose orders end with the ability `dropship` goes. The
 Dark Beyond, mission_traitor and raid_promise now end.
 
-**To see it** (The Dark Beyond, 174, region `accelerator`): enter the accelerator and
-press its button; 13 s later the west ship flies in, and it lets its squad go once the player has left the drop's volume. The log should say
-`member 2495F541/2/34: placed`, `4 orders`, a sense of it with generation 1 and `order` rising to 4, `lets squad 22 go (drop 1)`, a
-sense with `drop_id: 1, dropping: true` and then `false`, `squad 2495F541/1/22 is let go: the drop is done`.
+**Seen in the game** (The Dark Beyond, 174, from its start). The film played in its own slice set (9) and the group came back to 8;
+"Track the Guardian" and "Hack colony equipment" showed with their waypoints; holding the button ("Deploy Ghost")
+reported the use by the object's identifier (0F93E94C). 13 s later the west ship was made and flew in (`order` 0, 1, 2).
+After the player left the drop's volume (29/55) it let squad 22 go (`drop_id` 1, `dropping`), the two Fallen stood, and the ship flew off
+and was gone (`dead`), so its way out does end with its deletion. The drop itself took longer than our 45 s limit there, on a bench
+that draws about one picture a second. Not seen: the later ships, and the mission's end.
+
+**What that run needed.**
+
+- **A grant for each world.** Back from the film the client was in a new world without authority: it takes a grant only when its
+  number is new (`002a1ab0`), and makes no object without one (`00108360`). The host's was always number 1, so after any film in the
+  middle of a mission no button, door or chest came into being. The number now goes up with each world.
+- **A public instance keeps to its own bubble.** The client tells every host of all its slice sets. The public one answered with the
+  mission's own rows, idle.
 
 ## Not yet done
 

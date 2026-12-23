@@ -511,6 +511,36 @@ fn squad_names_agree_with_the_scripts_objectives() {
     assert!(told > 2000 && said > 200, "{told} squads told their objective, {said} by name too");
 }
 
+/// The task a script gives a squad is one of the objective's it gave it before: by name, by the hash of one (`"0x81B1F773"`)
+/// or by number. 87 of 1408 are not: at least The Dark Beyond's are names the objective has that belong to no task of
+/// it (an influencer alone), and what the client would do with one of those was not read, so none is sent.
+#[test]
+fn tasks_are_the_objectives_own() {
+    let names = names();
+    let (mut told, mut unknown) = (0, BTreeSet::new());
+    for w in worlds() {
+        let mut objective: HashMap<RowKey, RowKey> = HashMap::new();
+        for c in run(load(&w).unwrap(), names.clone(), true).commands {
+            if let Command::SquadObjective(k, o) = &c {
+                objective.insert(*k, *o);
+                continue;
+            }
+            // (as the host: a squad nobody gave one has its group's only objective)
+            let of = |k: &RowKey| objective.get(k).copied().or_else(|| squads::only_objective(k.group));
+            let (k, task, name) = match &c {
+                Command::SquadTask(k, t) => (k, of(k).and_then(|o| squads::task(o, t)), t.clone()),
+                Command::SquadTaskAt(k, i) => (k, of(k).and_then(|o| squads::task_at(o, *i)), i.to_string()),
+                _ => continue,
+            };
+            told += 1;
+            if task.is_none() {
+                unknown.insert(format!("{w}: {} {name} of {:?}", names.name(*k).unwrap_or("?"), of(k).and_then(|o| names.name(o))));
+            }
+        }
+    }
+    assert!(told > 1400 && unknown.len() <= 87, "{told} tasks, {} unknown: {unknown:#?}", unknown.len());
+}
+
 /// One mission's commands, for looking into it: D1B_AUDIT_WORLD=<world>, D1B_AUDIT_HOLDS=1 for the party that holds, and the scripts' log on stdout.
 #[test]
 #[ignore = "prints one mission's run"]

@@ -427,6 +427,9 @@ pub struct RowTable {
     /// The join grant: the joining client's machine id and the world's bubble count. Sent with
     /// every full list; the walker dispatches a row's value only on a machine that owns it.
     authority: Option<(Value, usize)>,
+    /// Which grant this is: the client takes one when its number is new (`002a1ab0`), and loses what it had with the
+    /// world it leaves.
+    grants: u16,
     /// The next frame is a full list (init 1) even though the client is in the world.
     full_again: bool,
     /// Rows were declared after the client entered the world (a slice set it is moving to): full
@@ -478,6 +481,7 @@ impl RowTable {
             first_frame: None,
             last_frame: None,
             in_world: false,
+            grants: 1,
             lifetime_row,
             activity_group,
             authority: None,
@@ -699,7 +703,7 @@ impl RowTable {
     }
 
     fn encode(&self, stamp: u32, init: bool, keys: &[RowKey]) -> Vec<u8> {
-        let authority = if init { self.authority.as_ref().map(|(m, b)| authority_grant(m, *b)) } else { None };
+        let authority = if init { self.authority.as_ref().map(|(m, b)| authority_grant(m, *b, self.grants)) } else { None };
         encode_frame(
             self.gen,
             authority.as_ref(),
@@ -769,7 +773,9 @@ impl RowTable {
                 self.full_again = true;
             }
             if s.initial && self.in_world {
-                // a new world on the same table: send it all again
+                // a new world on the same table: grant it and send it all again
+                self.grants += 1;
+                self.full_again = true;
                 for r in self.rows.values_mut() {
                     r.dirty = true;
                 }
@@ -884,16 +890,16 @@ pub struct Authority {
     pub table: Value,
 }
 
-/// The live join grant: blocks 0..bubbles and the domain block to `machine`, seq 1, not applied
+/// The live join grant: blocks 0..bubbles and the domain block to `machine`, seq 1 the first time, not applied
 /// (the client's applier 0x2A1AB0 opens a transfer on a new seq).
-pub fn authority_grant(machine: &Value, bubbles: usize) -> Authority {
+pub fn authority_grant(machine: &Value, bubbles: usize, seq: u16) -> Authority {
     let blocks: Vec<usize> = (0..bubbles.min(DOMAIN_BLOCK)).chain([DOMAIN_BLOCK]).collect();
     let mut changed = 0u128;
     let entries = (0..AUTHORITY_BLOCKS)
         .map(|i| {
             if blocks.contains(&i) {
                 changed |= 1u128 << i;
-                Some(Value::Struct(vec![Some(machine.clone()), Some(Value::Int(1)), Some(Value::Bool(false))]))
+                Some(Value::Struct(vec![Some(machine.clone()), Some(Value::Int(seq as i64)), Some(Value::Bool(false))]))
             } else {
                 Some(Value::Struct(vec![None, None, Some(Value::Bool(false))]))
             }
@@ -1738,6 +1744,38 @@ pub(crate) mod tests {
         w.bit(false);
         let data = w.finish();
         assert_eq!(squad_senses(&data), vec![(squad, crate::squads::Sense { generation: None, in_area: Some(3), dead: None })]);
+    }
+
+    /// A client that comes into a new world (back from a film's slice set) has lost its authority, and takes a grant
+    /// only when its number is new: without one it made no more objects.
+    #[test]
+    fn a_new_world_is_granted_anew() {
+        let mut t = RowTable::new(0, &[a_only(LIFE)], LIFE.group);
+        t.grant(Value::Array((1..=8).map(|b| Some(Value::Int(b))).collect()), 22);
+        let seq = |f: &[u8]| {
+            let mut r = BitReader::new(f);
+            r.bits(8);
+            assert!(r.bit(), "authority block");
+            r.bits(AUTHORITY_BLOCKS as u32);
+            r.bit();
+            let Value::Struct(f) = invest::decode(&mut r, TYPE_AUTHORITY) else { panic!() };
+            let Some(Value::Array(blocks)) = &f[1] else { panic!() };
+            let Some(Value::Struct(b)) = &blocks[0] else { panic!() };
+            b[1].as_ref().unwrap().int()
+        };
+        let arrives = {
+            let mut w = BitWriter::default();
+            w.bit(true);
+            w.bits(0, 8);
+            w.bits(0, 2);
+            w.finish()
+        };
+        let t0 = Instant::now();
+        assert_eq!(seq(&t.tick(t0).unwrap()), 1);
+        t.on_sense(&arrives);
+        assert_eq!(seq(&t.tick(t0 + Duration::from_secs(2)).unwrap()), 1, "the first world");
+        t.on_sense(&arrives);
+        assert_eq!(seq(&t.tick(t0 + Duration::from_secs(4)).unwrap()), 2);
     }
 
     #[test]
