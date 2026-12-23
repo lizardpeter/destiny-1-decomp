@@ -5,10 +5,13 @@
 // session's news of the player (00b25870), and so the start of a level. Here the counter counts frames.
 #include "engine/frame/frame_time.h"
 
+#include "omaha/main/tick_constants.h"
+
 namespace d1::engine {
 
 D1_GAME_ABI void frame_time_publish_enhanced(int32_t previous, int32_t next) {
     frame_time_publish(previous, next);
+    omaha::authored_frame(frame_time_now().first_pass ? frame_time_now().elapsed : 0.0f);  // (P0140)
     // (the pass before is done by now; the one starting adds one)
     if (uint8_t* const slice = timeslice(); slice && !frame_time_now().first_pass) --*slice;
 }

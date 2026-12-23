@@ -31,6 +31,7 @@
 #include "runtime.h"
 #include "settings.h"
 #include "frame_time_contract.h"
+#include "omaha/main/tick_constants.h"
 
 namespace d1 {
 
@@ -3017,6 +3018,13 @@ static void install_reconstructed(const Module& exe) {
         ++(f->enhanced ? enhanced : faithful);
     }
     log("reconstructed: %zu faithful and %zu enhanced functions in place of the original", faithful, enhanced);
+#ifdef D1_ENHANCED_BUILD
+    // P0140: the game's own constants for 30 ticks a second, at the tick rate set.
+    if (const char* failed = d1::omaha::install_tick_constants(settings().tick_rate, near_alloc))
+        log("hooks: tick constants FAILED (%s)", failed);
+    else
+        log("hooks: tick constants for %d ticks a second", settings().tick_rate);
+#endif
 }
 
 // The locks middleware takes inline, on the PC's (lock_sites.h). Before any replacement is installed: the table is of

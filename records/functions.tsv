@@ -684,6 +684,7 @@ ps4-0133	00e985d0	matches	src/external_libraries/wwise/timing.cpp	music_stop; te
 ps4-0133	00e99100	matches	src/external_libraries/wwise/timing.cpp	music_context_remove; tests/replay/verify_wwise_timing.py (4,000 cases, every call logged; mutation-checked)
 ps4-0133	00eba830	matches	src/external_libraries/wwise/timing.cpp	bank_thread_done; tests/replay/verify_wwise_timing.py (4,000 cases, every call logged; mutation-checked)
 ps4-0133	00ef2c50	matches	src/external_libraries/wwise/timing.cpp	bank_manager_with_thread_create; tests/replay/verify_wwise_timing.py (4,000 cases, every call logged; mutation-checked)
+ps4-0133	00591700	matches	src/evil/shared/engine/source/engine/frame/game_time.cpp	set_current_tick; tests/replay/verify_tick_constants.py
 ps4-0133	00591710	matches	src/evil/shared/engine/source/engine/frame/game_time.cpp	game_time_advance; tests/replay/verify_game_time.py (400,000 cases, every output and byte of state)
 ps4-0133	0074ce50	matches	src/evil/shared/engine/source/engine/frame/tick_stage.cpp	tick_end_stage; tests/replay/verify_tick_stage.py (40,000 cases, all 61 callees recorded)
 ps4-0133	002dde50	matches	src/evil/shared/engine/source/omaha/objects/object_draw.cpp	object_matrix; tests/replay/verify_object_draw.py (100,000 cases; mutation-checked)

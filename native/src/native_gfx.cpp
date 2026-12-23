@@ -1337,8 +1337,8 @@ void native_gfx_flip(void* addr, uint32_t width, uint32_t height) {
                 {
                     const uint64_t calls = nd::g_draw_calls.exchange(0), ns = nd::g_draw_call_ns.exchange(0);
                     log("nd: engine draw calls %.0f per frame, %.2f ms per frame recording them (%.0f ns each); lists ended %.2f ms per frame",
-                        double(calls) / frames, double(ns) / 1e6 / frames, calls ? double(ns) / double(calls) : 0.0,
-                        double(nd::g_close_ns.exchange(0)) / 1e6 / frames);
+                        double(calls) / gfr, double(ns) / 1e6 / gfr, calls ? double(ns) / double(calls) : 0.0,
+                        double(nd::g_close_ns.exchange(0)) / 1e6 / gfr);
                 }
                 log("nd: texture updates at their source: %llu textures written by their engine function",
                     (unsigned long long)ng::texture_source_writes());

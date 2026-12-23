@@ -35,6 +35,9 @@ static_assert(offsetof(GameTimeControl, change_to) == 0x18);
 inline GameTime* game_time() { return image_global<GameTime*>(0x026bc880); }
 inline GameTimeControl* game_time_control() { return image_global<GameTimeControl*>(0x026bc888); }
 
+// 00591700: the simulation begins a tick (006e78a0).
+D1_GAME_ABI void set_current_tick(int32_t tick);
+
 // 00591710: elapsed real seconds to the frame's ticks. Two pairs of seconds and ticks come out: what the frame runs, and
 // what the elapsed time amounts to. The shipped data makes the first one tick for every frame, whatever its length.
 D1_GAME_ABI void game_time_advance(float elapsed, float* seconds, int32_t* ticks, float* real_seconds,

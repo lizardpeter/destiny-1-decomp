@@ -140,10 +140,15 @@ rendering, Earth patrol, walking, with the test clock at 120 frames a second): a
 by 0.049 units in every frame, where the eye goes 0.2 in every fourth; the player's own body and gear were drawn at the
 view's place to the last digit logged, up to 0.12 units from where the simulation had them. At the other end, at 20 frames a
 second (one tick and two in turn) the view went on by 0.293 units a frame, 0.005 more or less, the body by 0.194 in
-every tick; at 13 frames a second the world ran 300 ticks in 10.00 s. With `tick_rate = 120` a level loads and runs with
+every tick; at 13 frames a second, on the character screen, 300 ticks ran in 10.00 s. With `tick_rate = 120` a level loads and runs with
 12 ticks in every frame, and walking has the same speed (5.85 units a second, 5.94 at 30). Player control's actions of
 frames without a tick are kept for the next one, joined by the engine (`00ba8660`, `009146a0`). Not run on a real GPU, not on
 Windows.
+
+With P0140 the Earth patrol loads and runs at `tick_rate` 30, 60 and 120 (Linux, software rendering, 640x360): in the world
+100, 106 and 105 s after the start, the first frames there within 7.3% and 7.0% of the pixels (more than 16 of 255 off) of the
+build before it at 30 and 60. Fights, Sparrows, melee and dying were not played at 60 or 120, and what a tick costs the
+processor was not measured on a PC.
 
 ## Systems that assume 30 ticks a second
 
@@ -195,6 +200,29 @@ second into one per tick, `1 - pow(1 - p, seconds)`.
 | `008e1330` | the dead player's camera: a tenth of the way every frame | b | the same | `B0268`, P0133 |
 | `008f7730` | the respawning player's camera: 3.75% of the way and a tick's movement every frame | b | the same | `B0271`, P0136 |
 | `00382d40` | the end of a melee attack: a fifth of its weight a tick | b | gone in 1/12 s, not 1/6 | `B0269`, P0134 |
+| `00797f00`, `007962d0` | entering an activity: waits counted as 150 updates; the world controller runs in every pass (`0074bb00` -> `00b9f450` -> `00783990`) | b (frame) | 5 s becomes 1 s at 150 frames a second. Shorter loading, or leaving too early | `B0276`, P0140 |
+| `009187e0`, `0091a620`, `00917670` | timers on the player (`+0x674`, `+0x2842`; what they hold back was not established): ticks in a byte, at most 127 (`+0x824`, 16 bits, is not converted: who sets it was not found) | b | cut off at 2.1 s instead of 4.2 | `B0275`, P0140 |
+| `0037d250`, `00380390`, `005f56a0` | seconds to ticks in a byte, not limited | b | wraps from 4.3 s instead of 8.5 | `B0275`, P0140 |
+| `0073f410` | something shown only within 120 ticks of a change of the player's state (`+0x604`) | b | 2 s instead of 4 | `B0275`, P0140 |
+| `00708e90`, `00708ef0`, `00709310`, `00709a20` | a 30-tick window after a weapon part leaves state 2, and the ticks passed in it | b | half a second instead of one | `B0275`, P0140 |
+| `0019e770` | a value falls by 5% an update, to 0.05 (probably AI) | b | in half the time | `B0275`, P0140 |
+| `001b3860` | 240 ticks before a record is used again (what for was not established) | b | 4 s instead of 8 | `B0275`, P0140 |
+| `00195bc0`, `003d6940` | records older than 300 ticks are dropped | b | 5 s instead of 10 | `B0275`, P0140 |
+| `003c2dc0` | 150 ticks before going on to the next entry of a list of objects | b | 2.5 s instead of 5 | `B0275`, P0140 |
+| `001b0b00`, `001b1b90`, `001b2190`, `0014af90`, `001f6fb0` | windows of 5, 10 and 32 ticks (probably AI) | b | half as long | `B0275`, P0140 |
+| `003d7a80`, `003d7c50`, `003d8f20`, `00496540`, `00122750`, `0037b170` | updates counted down from 30, 10 and 5 (the last goes 1/count of the way back each time) | b | half as long | `B0275`, P0140 |
+| `003acc80` | turning while walking: 80% of the last value, 20% of the new | b | follows twice as fast | `B0275`, P0140 |
+| `00452090` | a position goes a constant part of its way | b | follows twice as fast | `B0275`, P0140 |
+| `007376f0`, `0073d0e0`, `0072e340` | 2 ticks of waiting for an answer | b | half the time | `B0275`, P0140 |
+| `00920b90` | aiming, called from player control every frame: turning limits of so much a second x the tick's length | b (frame) | limits too loose by frames / ticks; when they apply was not established | `B0273`, P0138 |
+| `0091ee90` | player control: the look's strength fades in or out over seconds, a tick's length a frame | b (frame) | the fade is too short by frames / ticks | `B0273`, P0138 |
+
+P0140 is one table (`omaha/main/tick_constants.h`): for each constant where it is, the original's bytes, what it means and so
+how it scales. A number of ticks N becomes N x rate / 30 (a limit that includes N: (N + 1) x rate / 30 - 1), what is left
+after an update k becomes k^(30 / rate). An 8-bit number that no longer fits moves out with its instruction. Times kept in
+a byte stay in 1/30 s: the calls that convert seconds are redirected, and what counts them down does so on the ticks that
+begin another 1/30 s (`authored_steps`, set by `00591700` when the simulation begins a tick). The two waits of the world
+controller go by the frame's time the same way, at any tick rate. Nothing else is touched at 30.
 
 Weapons: at 30 ticks a weapon tuned to `r` shots a second fires `30 / ceil(30 / r)`. The original at both rates,
 measured on its machine code (P0132 keeps the first column at any tick rate):
@@ -217,26 +245,10 @@ several shots a tick (`006fe1c0`); at 60 ticks a rate between 30 and 60 would co
 
 | Address | What | Class | At 60 (or fast frames) | Status |
 |---|---|---|---|---|
-| `00920b90` | aiming, called from player control every frame: turning limits of so much a second x the tick's length | b (frame) | limits too loose by frames / ticks; when they apply was not established | fixed: P0138, `B0273` (the length they ask for is the frame's) |
-| `0091ee90` | player control: the look's strength fades in or out over seconds, a tick's length a frame | b (frame) | the fade is too short by frames / ticks | fixed: P0138, `B0273` (the length they ask for is the frame's) |
-| `00797f00`, `007962d0` | entering an activity: waits counted as 150 updates; the first is reached once a frame (`0074bb00` -> `00b9f450` -> `00783990`), how the second is reached was not found | b (frame) | 5 s becomes 1 s at 150 frames a second. Shorter loading, or leaving too early | open: needs a run |
 | `008ded40` | a camera cut lasts 5 frames | b (frame) | shorter; probably harmless | open |
-| `009187e0`, `0091a620`, `00917670` | timers on the player (`+0x674`, `+0x2842`; what they hold back was not established): ticks in a byte, at most 127 | b | cut off at 2.1 s instead of 4.2 | open |
-| `0037d250`, `00380390`, `005f56a0` | seconds to ticks in a byte, not limited | b | wraps from 4.3 s instead of 8.5 | open: tag values needed |
-| `006f8250`, `0070a7c0` | ticks left until a time, at most 255 | b | 4.3 s instead of 8.5 | open |
-| `0073f410` | something shown only within 120 ticks of a change of the player's state (`+0x604`) | b | 2 s instead of 4 | open |
-| `00708e90`, `00708ef0`, `00709310`, `00709a20` | a 30-tick window after a weapon part leaves state 2, and the ticks passed in it | b | half a second instead of one | open: its reader was not found |
-| `0019e770` | a value falls by 5% an update, to 0.05 (probably AI) | b | in half the time | open: 1,700 lines |
-| `001b3860` | 240 ticks before a record is used again (what for was not established) | b | 4 s instead of 8 | open |
-| `00195bc0`, `003d6940` | records older than 300 ticks are dropped | b | 5 s instead of 10 | open |
-| `003c2dc0` | 150 ticks before going on to the next entry of a list of objects | b | 2.5 s instead of 5 | open |
-| `001b0b00`, `001b1b90`, `001b2190`, `0014af90`, `001f6fb0` | windows of 5, 10 and 32 ticks (probably AI) | b | half as long | open |
-| `003d7a80`, `003d8f20`, `00496540` | counters set to 30 and 10 | b | half as long | open |
-| `003acc80` | turning while walking: 80% of the last value, 20% of the new | b | follows twice as fast | open |
-| `00452090` | a position goes a constant part of its way | b | follows twice as fast | open |
+| `006f8250`, `0070a7c0` | ticks left until a time, at most 255 | b | 4.3 s instead of 8.5 | `0070a7c0`: harmless, its one caller (`006fc940`) only asks whether any are left; `006f8250`: open, no caller found |
 | `00120ff0`, `00121430` | an effect's distances, every 31 and 16 ticks | b | refreshed twice as often | harmless |
-| `004d72f0`, `004d7b60` | the ground under a character: the last three samples, dropped after 14 ticks | b | samples half as far apart: steps smoothed over half the distance | open |
-| `007376f0`, `0073d0e0`, `0072e340` | 2 ticks of waiting for an answer | b | half the time | open |
+| `004d72f0`, `004d7b60` | the ground under a character: the last three samples, dropped after 14 ticks | b | samples half as far apart: steps smoothed over half the distance | the 14 ticks fixed (`B0275`, P0140); the samples are still taken every tick |
 | `00221710`, `00339d20`, `00426450`, `00441780`, `005885d0`, `0068c400`, `006befb0`, `008df570`, `00917670` | work spread over every 3rd to 16th tick | b | twice as often: more processor time; `00917670` also sends a dead player's camera twice as often | open, no change in play expected |
 | `005ed270`, `005ac850`, `005acac0`, `005acd00`, `00653140`, `0065ae40`, `006beba0`, `006bfad0`, `005d8e80`, `005d92e0` | go by the tick's length, and are reached only through tables of component events. `005ac850`, `006beba0` and `006bfad0` check the simulation's ownership bits (`0267fe58`), so probably once a tick; `005d8e80` and `005d92e0` are general interpolators that may also be driven by a frame | a if per tick | | needs a trace |
 | `00911c50` | uses the length of two ticks; reached from the tick (`00914a80`) | a | | |
