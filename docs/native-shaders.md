@@ -8,8 +8,8 @@ against the original and stored as a build artifact. Nothing translates shaders 
 Status: the recompiler (`native/gfx/recompile.cpp`) has replaced the old translator, which emulated GCN
 instruction by instruction inside a dispatch loop. Every program in the game recompiles, passes the
 SPIR-V validator and, where the check can run it, matches the original (below). Still to do: declared
-bindings (step 3: constant buffers done, textures next) and the stored artifacts (step 4). Until then
-the shaders are compiled on first launch.
+bindings (step 3: constant buffers done, textures next). The converted shaders are stored (step 4): all of them
+are made at the first start, before the game runs, and none while it is played.
 
 ## What the corpus looks like
 
@@ -219,7 +219,7 @@ A recompiled shader declares exactly what it reads:
   translated as an input attachment instead (`tex_kind` 3 + j: set 2, binding j, `InputAttachmentIndex`
   j, read with `OpImageRead` of a subpass image). The renderer chooses it for a slot that samples the
   colour attachment j the draw writes, after checking the constants (docs/native-renderer-design.md).
-  The proof is in the shader cache with the rest of the result (format 2).
+  The proof is in the shader library with the rest of the result.
 
 The per-draw table in the ring (an offset in the push constants, then a dependent load per constant and
 per texture) is gone, and so is the shaders' storage-buffer view of the ring and of constant memory.
@@ -230,6 +230,30 @@ inputs each): 18,194 of 18,195 checked match; the other differs in one pixel of 
 conversion after a chain of approximate reciprocals and a square root (precision, not binding: a wrong
 constant binding changes every pixel).
 
+## What a program reads
+
+A GCN program does not declare its textures' shapes, their number formats or its vertex inputs' formats: on
+the console they were in the descriptors a draw bound. They follow from the code, so a shader is converted
+before any draw (`Result::tex_shapes`, `tex_formats`, `uint_reads`, `sint_reads`; recompile.cpp
+`texture_shape`, `texture_format`, `input_format`):
+
+- **Cube**: the read's last coordinate is the face, `V_CUBEID_F32`'s result, directly or through copies. The
+  programs do not set the declared-array bit for a cube.
+- **3D**: the instruction is the same as a 2D read's; the address has one VGPR more. A value computed there
+  that no other instruction reads was made for this read. Where two reads share it, both are converted
+  both ways (one of them is the 3D one).
+- **Integer texture**: a loaded value that goes straight into `V_CVT_F32_U32` / `V_CVT_F32_I32`.
+- **Integer vertex input**: its first use converts it, shifts it or multiplies it as an integer.
+- **Read in place**: a slot read only at the fragment's own pixel is also converted as an input attachment
+  (attachment 1, the only one seen).
+
+Checked against what the engine bound in Earth patrol (1,520 recorded pipelines, 596 programs): 5,536 of 5,536
+texture slots and 6,945 of 6,945 vertex inputs right. Over the corpus, texture slots: 86,702 2D,
+96 3D, 3,025 cube; 49 of them integers. Every program passes the validation layer in the variant it is converted
+for (`D1_VK_VALIDATION=1 d1-shadertool recompile <dir>`). What the behaviour check (above) runs is still the 2D,
+float variant.
+`shader-library-test` has a hand-encoded program for each rule.
+
 ## Order
 
 1. Done: the survey (this page).
@@ -238,5 +262,5 @@ constant binding changes every pixel).
 3. Constants and resources as declared bindings. Done: constant buffers as uniform buffers, texture and
    sampler indices in push constants. Next: textures as descriptors of their own, bound from the
    engine's setters, with "Draws recorded at the call".
-4. Every pixel and vertex program recompiled, checked and stored as a build artifact; first-launch
-   compilation and the shader cache go.
+4. Done: every pixel and vertex program recompiled and stored before the game runs (the shader library,
+   docs/native-renderer-design.md); the check runs once per GPU and driver.

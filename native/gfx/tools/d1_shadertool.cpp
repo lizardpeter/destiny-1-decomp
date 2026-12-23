@@ -227,6 +227,7 @@ int recompile_dir(const char* dir) {
     struct Count { uint64_t programs = 0, clean = 0, branchy = 0, lane_ifs = 0, selects = 0, loops = 0, selections = 0, any = 0, invalid = 0, spirv_words = 0; };
     std::map<uint32_t, Count> by_kind;
     std::map<std::string, uint64_t> problems;
+    uint64_t shapes[4] = {}, integers = 0;  // texture slots by what the code reads there
     std::vector<std::string> names;
     for (const auto& e : std::filesystem::directory_iterator(dir)) {
         const std::string n = e.path().filename().string();
@@ -248,7 +249,15 @@ int recompile_dir(const char* dir) {
             std::memcpy(&fetch_off, hdr.data() + 4, 4);
             if (fetch_off < code.size()) d.fetch = code.data() + fetch_off, d.fetch_size = uint32_t(code.size() - fetch_off);
         }
-        const Result r = recompile(d);
+        // as the shader library converts it: first everything 2D and float, then as the code reads it
+        Result r = recompile(d);
+        bool other = false;
+        for (int i = 0; i < 16; ++i) {
+            d.tex_dims[i] = TexDim(r.tex_shapes[i]), d.tex_kind[i] = r.tex_formats[i];
+            other |= r.tex_shapes[i] || r.tex_formats[i];
+        }
+        d.uint_inputs = r.uint_reads, d.sint_inputs = r.sint_reads;
+        if (other || d.uint_inputs || d.sint_inputs) r = recompile(d);
         Count& c = by_kind[vs ? 9 : 8];
         ++c.programs;
         c.clean += r.problems.empty();
@@ -266,6 +275,7 @@ int recompile_dir(const char* dir) {
             w += len;
         }
         for (auto& p : r.problems) ++problems[p];
+        for (int i = 0; i < 16; ++i) if (r.tex_mask >> i & 1) ++shapes[r.tex_shapes[i] & 3], integers += r.tex_formats[i] != 0;
         if (only) {
             std::printf("%s: %zu words, %zu problems\n", n.c_str(), r.spirv.size(), r.problems.size());
             if (FILE* f = std::fopen((n + ".spv").c_str(), "wb")) std::fwrite(r.spirv.data(), 4, r.spirv.size(), f), std::fclose(f);
@@ -290,6 +300,8 @@ int recompile_dir(const char* dir) {
                     (unsigned long long)c.selections, (unsigned long long)c.loops, (unsigned long long)c.selects,
                     (unsigned long long)c.any, c.programs ? double(c.spirv_words) / double(c.programs) : 0.0,
                     validate ? (" | " + std::to_string(c.invalid) + " rejected by validation").c_str() : "");
+    std::printf("texture slots: %llu 2D, %llu array, %llu 3D, %llu cube; %llu of them integers\n", (unsigned long long)shapes[0],
+                (unsigned long long)shapes[1], (unsigned long long)shapes[2], (unsigned long long)shapes[3], (unsigned long long)integers);
     std::vector<std::pair<uint64_t, std::string>> top;
     for (auto& [p, c] : problems) top.push_back({c, p});
     std::sort(top.rbegin(), top.rend());

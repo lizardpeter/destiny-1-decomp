@@ -868,9 +868,8 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    be judged on the owner's machines. The latest package for that is test-61 (P0026); its result has
    not come back yet.
 
-Not in this list: shaders (piece 3). They are recompiled from GCN to SPIR-V on first launch
-(`native/gfx/recompile.cpp`), never during play; storing them as checked build artifacts is part of
-"Renderer: no translation layer" above. Piece 4 (the world drawn between ticks,
+Not in this list: shaders (piece 3). All of them are converted from GCN to SPIR-V at the first start, before
+the game runs (`native/gfx/backend/shader_library.cpp`), and stored; none during play. Piece 4 (the world drawn between ticks,
 the camera every frame) is frame-scheduler work, tracked in step 4 of "Next steps".
 
 ## Order
@@ -879,7 +878,7 @@ the camera every frame) is frame-scheduler work, tracked in step 4 of "Next step
 |---|---|---|---|
 | 1 | **GPU resources** | The engine's 15 graphics resource callbacks (table at `0254ee30`, installed by `007d3400`): bind, release, re-point, move copy/commit, set resident mips, resource builder | Address-based texture and buffer tracking: hashing T# descriptors, epochs, leases, write watching, detiling on the draw path |
 | 2 | **Draw interface** | The engine's device-context API (`007dc180`-`007e5590`): render targets, viewport, blend/depth/stencil presets, set VS/PS, set texture/sampler, vertex streams, index buffer, constant buffers, draw, clear, copy, dispatch, command list begin/end/submit | Decoding PS4 command buffers (PM4) and GPU registers |
-| 3 | **Shaders** | Shader resources (resource types 8/9/12/13) | Translating GCN shaders while the game runs; all shaders converted ahead of time and cached |
+| 3 | **Shaders** | Shader resources (resource types 8/9/12/13) | Done: no shader is translated while the game runs; all are converted before it starts and stored |
 | 4 | **Frame scheduler** | Main loop `00594460`, stage graphs `00593970`, tick accumulator `00591710`/`00591d40`, job workers | Frame pacing built around a console's fixed 30 Hz flip; native threads and waits |
 | 5 | **Platform** | File I/O, memory, threads, time, input, audio | The PS4 system-library layer (partly done: libc, FIOS, allocator) |
 | 6 | **Game code** | Outward from the engine: simulation, UI, networking | The rest of the executable |

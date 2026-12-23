@@ -7,6 +7,7 @@
 #include <cstring>
 #include <mutex>
 #include <functional>
+#include <memory>
 #include "../src/device_lists.h"
 #include <cstdint>
 #include <vector>
@@ -206,9 +207,23 @@ void engine_shader_built(void* obj, bool vs, const void* code, uint32_t code_byt
 // nullptr when none is left (a logged blocker) or there is no renderer.
 void* dynamic_buffer_memory(uint64_t object, uint32_t& ref, uint64_t bytes);
 void buffer_free(uint32_t ref, uint64_t object);  // (the engine freed the object)
-// Ahead of time: translate a shader the caller read from the packages (an engine object in the caller's memory,
-// valid for the call) and compile its pipeline library. Thread-safe.
-void precompile_shader(const uint8_t* obj, bool vs);
+// Before the game starts: converts shaders the caller read from the packages (engine objects in the caller's memory)
+// into the shader library, in every variant their code can be drawn with. One converter per thread; what it made is
+// in the library when it goes. convert: how many were made (0: all there already), -1 for an unusable program.
+class ShaderConverter {
+public:
+    ShaderConverter();
+    ~ShaderConverter();
+    int convert(const uint8_t* obj, bool vs);
+
+private:
+    struct Out;
+    std::unique_ptr<Out> out_;
+};
+void shader_library_state(uint64_t& shaders, uint64_t& bytes);
+// Then, while it runs: the driver's code for one part of the library (0, 1, ... until false), into the pipeline
+// cache. Any thread.
+bool precompile_shaders(uint32_t part, std::atomic<uint32_t>& done);
 // The engine's CPU wrote a dynamic texture (a render-target record with no target): the image of the record's
 // fill takes the rows at that write.
 void target_written(uint32_t id, const uint8_t* rows, uint32_t pitch);

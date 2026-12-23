@@ -191,6 +191,9 @@ private:
     void emit_fetch_call();
     void emit_buffer_load(const Inst& in, size_t index);
     bool own_pixel_read(const Inst& in, size_t index, Result::OwnPixel& out);
+    TexDim texture_shape(const Inst& in, size_t index, bool& shared) const;
+    uint8_t texture_format(const Inst& in, size_t index) const;
+    void input_format(const VertexAttrib& a);
     Id input_attachment(uint32_t j);
     uint16_t own_seen_ = 0, own_bad_ = 0;  // texture slots with an image read at the own pixel / elsewhere
     // (own_pixel_read's view of the program, made once: its branches, the lowest pc a backward branch
@@ -487,6 +490,7 @@ void Recompiler::emit_fetch_call() {
             if (o.kind != Origin::Table) problem("fetch shader load from an unknown vertex buffer");
             if (in.enc == Enc::MUBUF) a.dfmt = a.nfmt = 0xFF;  // format comes from the V# at draw time
             r_.attribs.push_back(a);
+            if (a.dfmt == 0xFF && a.location < 32) input_format(a);
             // integer formats stay integers; everything else arrives as float
             // (MUBUF: the format, and so the type, comes from the V# at draw time)
             const bool mubuf = in.enc == Enc::MUBUF;
@@ -1049,6 +1053,12 @@ void Recompiler::emit_mimg(const Inst& in, size_t index) {
     }
     if (sampling && smp.api < 16 && tex.api < 16) r_.sampler_textures[smp.api] |= uint16_t(1u << tex.api);
     if (tex.api < 16) {
+        // (every read of a slot is of the one texture in it: a cube or a 3D texture shows in some read)
+        bool shared = false;
+        const TexDim shape = texture_shape(in, index, shared);
+        r_.tex_shapes[tex.api] = std::max(r_.tex_shapes[tex.api], uint8_t(shape));
+        r_.tex_formats[tex.api] = std::max(r_.tex_formats[tex.api], texture_format(in, index));
+        if (shared && shape == TexDim::Tex3D) r_.tex_maybe_2d |= uint16_t(1u << tex.api);
         Result::OwnPixel op{};
         const uint16_t bit = uint16_t(1u << tex.api);
         if (own_pixel_read(in, index, op) && (!(own_seen_ & bit) || std::memcmp(&op, &r_.own_pixel[tex.api], sizeof op) == 0))
@@ -1485,6 +1495,106 @@ static bool may_write_vgpr(const Inst& in, uint32_t v) {
         if (in.op == Op::DS_WRITE_B32 || in.op == Op::DS_WRITE2_B32) return false;
         return in.dst.is_vgpr() ? in_range(in.dst.vgpr(), in.op == Op::DS_READ2_B32 ? 2 : 1) : true;
     default: return true;
+    }
+}
+
+// Whether an instruction reads VGPR v, over-approximated; an image read's address counts as a 2D one's.
+static uint32_t address_count_2d(const Inst& in) {
+    uint32_t n = in.da ? 3 : 2;
+    switch (in.op) {
+    case Op::IMAGE_SAMPLE_LZ_O: case Op::IMAGE_GATHER4_LZ_O: case Op::IMAGE_SAMPLE_B: case Op::IMAGE_SAMPLE_C:
+    case Op::IMAGE_SAMPLE_C_LZ: case Op::IMAGE_SAMPLE_L: case Op::IMAGE_LOAD_MIP: return n + 1;
+    case Op::IMAGE_SAMPLE_D: return n + 4;
+    case Op::IMAGE_GET_RESINFO: return 1;
+    default: return n;
+    }
+}
+static bool may_read_vgpr(const Inst& in, uint32_t v) {
+    auto in_range = [&](uint32_t first, uint32_t n) { return v >= first && v < first + n; };
+    switch (in.enc) {
+    case Enc::SOP1: case Enc::SOP2: case Enc::SOPC: case Enc::SOPK: case Enc::SOPP: case Enc::SMRD: return false;
+    case Enc::VINTRP: return in.op == Op::V_INTERP_P2_F32 && in.dst.is_vgpr() && in_range(uint32_t(in.dst.vgpr()), 1);  // (adds to what P1 wrote)
+    case Enc::VOP1: case Enc::VOP2: case Enc::VOP3: case Enc::VOPC: {
+        const uint32_t wide = std::strstr(op_name(in.op), "64") ? 2 : 1;
+        for (uint32_t i = 0; i < in.num_src; ++i)
+            if (in.src[i].is_vgpr() && in_range(uint32_t(in.src[i].vgpr()), wide)) return true;
+        // (a multiply-accumulate, an interpolation or a lane write also reads what it writes)
+        return in.dst.is_vgpr() && in_range(uint32_t(in.dst.vgpr()), 1) &&
+               (std::strstr(op_name(in.op), "MAC") || in.op == Op::V_WRITELANE_B32);
+    }
+    case Enc::MIMG: return in_range(in.vaddr, address_count_2d(in));
+    case Enc::EXP:
+        for (uint8_t e : in.exp_src) if (e == v) return true;
+        return false;
+    default: return true;  // (buffers, data share, relative moves: not told apart)
+    }
+}
+
+// The shape of the texture an image read is of, by the code alone (Result::tex_shapes). A cube: its last
+// coordinate is the face, V_CUBEID's result (these programs do not set the declared-array bit for one). The
+// declared-array bit: an array. Otherwise 2D or 3D: the instruction is the same, but a 3D read's address has one
+// VGPR more. A value computed there that no other instruction reads was made for this read: 3D. Checked against
+// the textures bound in Earth patrol (docs/native-shaders.md).
+TexDim Recompiler::texture_shape(const Inst& use, size_t ui, bool& shared) const {
+    const auto& I = prog_.insts;
+    auto last_write = [&](uint32_t v, size_t before) -> long {
+        for (size_t k = before; k-- > 0;)
+            if (may_write_vgpr(I[k], v)) return long(k);
+        return -1;
+    };
+    if (use.op == Op::IMAGE_GET_RESINFO) return TexDim::Tex2D;
+    const uint32_t n2d = address_count_2d(use), after = use.op == Op::IMAGE_SAMPLE_L || use.op == Op::IMAGE_LOAD_MIP;
+    if (use.op != Op::IMAGE_SAMPLE_D) {
+        long k = last_write(use.vaddr + n2d - (use.da ? 1 : 0) - after, ui);  // (the coordinate after two, before a level)
+        for (int copies = 0; k >= 0 && copies < 4 && I[size_t(k)].op == Op::V_MOV_B32 && I[size_t(k)].src[0].is_vgpr(); ++copies)
+            k = last_write(uint32_t(I[size_t(k)].src[0].vgpr()), size_t(k));
+        if (k >= 0 && I[size_t(k)].op == Op::V_CUBEID_F32) return TexDim::Cube;
+    }
+    if (use.da) return TexDim::Tex2DArray;
+    if (use.op == Op::IMAGE_GATHER4_LZ || use.op == Op::IMAGE_GATHER4_LZ_O || use.op == Op::IMAGE_SAMPLE_C || use.op == Op::IMAGE_SAMPLE_C_LZ)
+        return TexDim::Tex2D;  // (3D textures have neither)
+    const uint32_t extra = use.vaddr + n2d;
+    const long k = last_write(extra, ui);
+    if (k < 0 || I[size_t(k)].enc == Enc::MIMG) return TexDim::Tex2D;  // (nothing there, or an unused component of an earlier read)
+    bool one_path = true;  // no branch since the write: a later write ends the value
+    for (size_t j = size_t(k) + 1; j < I.size(); ++j) {
+        if (may_read_vgpr(I[j], extra)) return TexDim::Tex2D;
+        if (j != ui && I[j].enc == Enc::MIMG && !I[j].da && I[j].vaddr + address_count_2d(I[j]) == extra) shared = true;
+        if (one_path && j >= ui && may_write_vgpr(I[j], extra)) return TexDim::Tex3D;
+        if (is_branch(I[j].op)) {
+            if (branch_target(I[j]) <= I[j].pc) return TexDim::Tex2D;  // (a loop: an earlier instruction may read it)
+            one_path = false;
+        }
+    }
+    return TexDim::Tex3D;
+}
+
+// The number format of the texture an image read is of: an integer one's value goes into a conversion to float
+// (the compiler's only use of one here), where a float one's is used as it is.
+uint8_t Recompiler::texture_format(const Inst& use, size_t ui) const {
+    if (use.op != Op::IMAGE_LOAD && use.op != Op::IMAGE_LOAD_MIP) return 0;
+    const auto& I = prog_.insts;
+    for (size_t j = ui + 1; j < I.size(); ++j) {
+        if (may_read_vgpr(I[j], use.vdata)) return I[j].op == Op::V_CVT_F32_U32 ? 1 : I[j].op == Op::V_CVT_F32_I32 ? 2 : 0;
+        if (may_write_vgpr(I[j], use.vdata)) return 0;
+    }
+    return 0;
+}
+
+// The number format of a vertex input, by the first instruction that uses it: an integer one is converted to
+// float, shifted or multiplied as an integer.
+void Recompiler::input_format(const VertexAttrib& a) {
+    for (const Inst& in : prog_.insts) {
+        bool used = false;
+        for (uint32_t c = 0; c < a.components && !used; ++c) used = may_read_vgpr(in, uint32_t(a.vgpr) + c);
+        if (!used) continue;
+        switch (in.op) {
+        case Op::V_CVT_F32_I32: case Op::V_MAX_I32: case Op::V_MIN_I32: r_.sint_reads |= 1u << a.location; return;
+        case Op::V_CVT_F32_U32: case Op::V_LSHLREV_B32: case Op::V_LSHRREV_B32: case Op::V_AND_B32: case Op::V_OR_B32:
+        case Op::V_BFE_U32: case Op::V_MUL_LO_U32: case Op::V_MUL_LO_I32: case Op::V_MUL_I32_I24: case Op::V_MAD_I32_I24:
+        case Op::V_MAD_U32_U24: case Op::V_ADD_I32: case Op::V_SUB_I32: r_.uint_reads |= 1u << a.location; return;
+        default: return;
+        }
     }
 }
 
@@ -2069,7 +2179,7 @@ struct In {
 };
 static_assert(std::is_trivially_copyable_v<Binding> && std::is_trivially_copyable_v<VertexAttrib>);
 static_assert(std::is_trivially_copyable_v<Result::OwnPixel>);
-constexpr uint32_t kResultFormat = 2;  // bump when Result changes
+constexpr uint32_t kResultFormat = 3;  // bump when Result changes
 }  // namespace
 
 std::vector<uint8_t> write_result(const Result& r) {
@@ -2080,7 +2190,7 @@ std::vector<uint8_t> write_result(const Result& r) {
     o.pod(r.ps_flat_inputs), o.pod(r.color_outputs);
     o.pod(uint8_t(r.writes_depth | r.discards << 1 | r.uses_branches << 2));
     o.pod(r.sampler_textures);
-    o.pod(r.own_pixel_mask), o.pod(r.own_pixel);
+    o.pod(r.own_pixel_mask), o.pod(r.own_pixel), o.pod(r.tex_shapes), o.pod(r.tex_formats), o.pod(r.tex_maybe_2d), o.pod(r.uint_reads), o.pod(r.sint_reads);
     o.pod(uint32_t(r.problems.size()));
     for (const auto& pr : r.problems) o.vec(std::vector<char>(pr.begin(), pr.end()));
     return std::move(o.b);
@@ -2098,7 +2208,7 @@ bool read_result(const uint8_t* p, size_t n, Result& r) {
     in.pod(flags);
     r.writes_depth = flags & 1, r.discards = flags & 2, r.uses_branches = flags & 4;
     in.pod(r.sampler_textures);
-    in.pod(r.own_pixel_mask), in.pod(r.own_pixel);
+    in.pod(r.own_pixel_mask), in.pod(r.own_pixel), in.pod(r.tex_shapes), in.pod(r.tex_formats), in.pod(r.tex_maybe_2d), in.pod(r.uint_reads), in.pod(r.sint_reads);
     uint32_t np = 0;
     in.pod(np);
     if (!in.ok || np > 1024) return false;

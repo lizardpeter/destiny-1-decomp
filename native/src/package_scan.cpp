@@ -172,9 +172,33 @@ std::vector<std::string> package_names(const std::string& app0) {
 }
 
 Scan scan_shaders(const std::string& app0, const std::function<void(const ShaderEntry&)>& each,
-                  const std::function<bool(uint32_t kind)>& wanted) {
+                  const std::function<bool(uint32_t kind)>& wanted, std::atomic<size_t>* share) {
     Scan s;
-    for (const std::string& name : package_names(app0)) {
+    const std::vector<std::string> names = package_names(app0);
+    std::atomic<size_t> own{0};
+    // the packages other packages' headers name, by id (a few kept open)
+    std::map<uint16_t, std::string> by_id;
+    std::vector<std::unique_ptr<Package>> others;
+    auto other = [&](uint16_t id) -> Package* {
+        for (auto& o : others) if (o->id == id) return o.get();
+        if (by_id.empty())
+            for (const std::string& n : names)
+                if (FILE* f = std::fopen((n + ".pkg").c_str(), "rb")) {
+                    uint16_t h[3] = {};
+                    if (std::fread(h, 2, 3, f) == 3) by_id[h[2]] = n;
+                    std::fclose(f);
+                }
+        const auto it = by_id.find(id);
+        if (it == by_id.end()) return nullptr;
+        const size_t us = it->second.rfind('_');
+        auto o = std::make_unique<Package>();
+        if (!open_package(it->second.substr(0, us), uint16_t(std::atoi(it->second.c_str() + us + 1)), *o)) return nullptr;
+        if (others.size() >= 4) others.erase(others.begin());
+        others.push_back(std::move(o));
+        return others.back().get();
+    };
+    for (size_t n; (n = (share ? *share : own)++) < names.size();) {
+        const std::string& name = names[n];
         const size_t us = name.rfind('_');
         Package p;
         if (!open_package(name.substr(0, us), uint16_t(std::atoi(name.c_str() + us + 1)), p)) {
@@ -182,7 +206,7 @@ Scan scan_shaders(const std::string& app0, const std::function<void(const Shader
             continue;
         }
         ++s.packages;
-        if (s.packages % 100 == 0) log("pkg scan: %u packages, %u shaders so far", s.packages, s.shaders);
+        if (!share && s.packages % 100 == 0) log("pkg scan: %u packages, %u shaders so far", s.packages, s.shaders);
         for (uint32_t i = 0; i < p.entries.size(); ++i) {
             const Entry& e = p.entries[i];
             if (e.type() != 32) continue;  // shader headers: 32:<kind> -> 1:<kind> payload (GCN program)
@@ -190,19 +214,22 @@ Scan scan_shaders(const std::string& app0, const std::function<void(const Shader
             ++s.headers[kind];
             if (wanted && !wanted(kind)) continue;
             const uint32_t ref = e.reference;
-            if (ref == 0xFFFFFFFF || (ref >> 13) != ((0x80800000u + (uint32_t(p.id) << 13)) >> 13)) {
-                ++s.external;
-                continue;  // payload in another package (scanned there)
+            if (ref == 0xFFFFFFFF || ref < 0x80800000u) {
+                ++s.bad;
+                continue;
             }
+            const uint16_t in = uint16_t((ref - 0x80800000u) >> 13);  // (the package its program is in)
+            if (in != p.id) ++s.external;
+            Package* q = in == p.id ? &p : other(in);
             const uint32_t pi = ref & 0x1FFF;
-            if (pi >= p.entries.size() || p.entries[pi].type() != 1) {
+            if (!q || pi >= q->entries.size() || q->entries[pi].type() != 1) {
                 ++s.bad;
                 continue;
             }
             ShaderEntry se;
             se.kind = kind;
             se.package = p.id, se.index = i;
-            if (!p.read(e, se.header) || !p.read(p.entries[pi], se.code)) {
+            if (!p.read(e, se.header) || !q->read(q->entries[pi], se.code)) {
                 ++s.bad;
                 continue;
             }
@@ -333,76 +360,91 @@ void check_shaders(const std::string& app0, const std::string& cache_dir) {
 }
 }  // namespace
 
+namespace {
+bool marked(const std::string& path, const std::string& want) {
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    char buf[512] = {};
+    const size_t n = std::fread(buf, 1, sizeof buf - 1, f);
+    std::fclose(f);
+    return std::string(buf, n) == want;
+}
+void mark(const std::string& path, const std::string& text) {
+    if (FILE* f = std::fopen(path.c_str(), "wb")) {
+        std::fwrite(text.data(), 1, text.size(), f);
+        std::fclose(f);
+    }
+}
+double seconds_since(std::chrono::steady_clock::time_point t0) {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+}
+}  // namespace
+
+void convert_all_shaders(const std::string& app0, const std::string& cache_dir, const std::function<void(const char*)>& progress) {
+    const std::string marker = cache_dir + "/converted", want = gcn::recompiler_build_id() + "\n";
+    uint64_t shaders = 0, bytes = 0;
+    ng::shader_library_state(shaders, bytes);
+    if (shaders && marked(marker, want)) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    const size_t packages = package_names(app0).size();
+    log("shaders: converting the game's, once for this build (%zu packages)", packages);
+    std::atomic<size_t> next{0};
+    std::atomic<uint32_t> programs{0}, made{0}, failed{0}, running{0};
+    std::mutex m;
+    std::unordered_set<uint64_t> seen;
+    std::vector<std::thread> pool;
+    for (unsigned t = 0, n = std::max(1u, std::thread::hardware_concurrency()); t < n; ++t) {
+        ++running;
+        pool.emplace_back([&] {
+            {
+                ng::ShaderConverter out;
+                scan_shaders(app0, [&](const ShaderEntry& e) {
+                    uint64_t h = 1469598103934665603ull ^ e.kind;
+                    for (uint8_t c : e.code) h = (h ^ c) * 1099511628211ull;
+                    for (uint8_t c : e.header) h = (h ^ c) * 1099511628211ull;
+                    {
+                        std::lock_guard lk(m);
+                        if (!seen.insert(h).second) return;
+                    }
+                    BuiltShader b;
+                    const int r = build_object(e, b) ? out.convert(b.obj, e.kind == kVertexKind) : -1;
+                    ++programs;
+                    if (r < 0) ++failed;
+                    else made += uint32_t(r);
+                }, [](uint32_t kind) { return kind == kVertexKind || kind == kPixelKind; }, &next);
+            }
+            --running;
+        });
+    }
+    while (running) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        char line[128];
+        std::snprintf(line, sizeof line, "preparing shaders (first start): %zu%%", std::min(next.load(), packages) * 100 / std::max<size_t>(packages, 1));
+        progress(line);
+    }
+    for (auto& t : pool) t.join();
+    ng::shader_library_state(shaders, bytes);
+    log("shaders: %u programs converted, %u unusable; %u made, the library holds %llu (%.1f MiB), %.1f s", programs - failed, failed.load(),
+        made.load(), (unsigned long long)shaders, double(bytes) / 1048576.0, seconds_since(t0));
+    mark(marker, want);
+}
+
 void start_shader_precompile(const std::string& app0, const std::string& cache_dir) {
     const std::string marker = cache_dir + "/precompiled";
     const std::string want = gcn::recompiler_build_id() + "|" + ng::gpu_name() + "\n";
-    if (FILE* f = std::fopen(marker.c_str(), "rb")) {
-        char buf[512] = {};
-        const size_t n = std::fread(buf, 1, sizeof buf - 1, f);
-        std::fclose(f);
-        if (std::string(buf, n) == want) {
-            log("shader precompile: done on an earlier launch (this build, this GPU)");
-            std::thread([app0, cache_dir] { check_shaders(app0, cache_dir); }).detach();
-            return;
-        }
-    }
     std::thread([app0, cache_dir, marker, want] {
-        const auto t0 = std::chrono::steady_clock::now();
-        std::mutex m;
-        std::condition_variable cv;
-        std::deque<ShaderEntry> work;
-        bool done_reading = false;
-        std::atomic<uint32_t> compiled{0}, failed{0};
-        const unsigned nthreads = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u);
-        std::vector<std::thread> pool;
-        for (unsigned t = 0; t < nthreads; ++t)
-            pool.emplace_back([&] {
-                for (;;) {
-                    ShaderEntry e;
-                    {
-                        std::unique_lock lk(m);
-                        cv.wait(lk, [&] { return !work.empty() || done_reading; });
-                        if (work.empty()) return;
-                        e = std::move(work.front());
-                        work.pop_front();
-                    }
-                    cv.notify_all();
-                    BuiltShader b;
-                    if (!build_object(e, b)) {
-                        ++failed;
-                        continue;
-                    }
-                    ng::precompile_shader(b.obj, e.kind == kVertexKind);
-                    const uint32_t n = ++compiled;
-                    if (n % 1000 == 0)
-                        log("shader precompile: %u shaders (%.0f s)", n,
-                            std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
-                }
-            });
-        std::unordered_set<uint64_t> seen;
-        const Scan s = scan_shaders(app0, [&](const ShaderEntry& e) {
-            uint64_t h = 1469598103934665603ull ^ e.kind;
-            for (uint8_t c : e.code) h = (h ^ c) * 1099511628211ull;
-            for (uint8_t c : e.header) h = (h ^ c) * 1099511628211ull;
-            if (!seen.insert(h).second) return;
-            std::unique_lock lk(m);
-            cv.wait(lk, [&] { return work.size() < 256; });
-            work.push_back(e);
-            lk.unlock();
-            cv.notify_all();
-        }, [](uint32_t kind) { return kind == kVertexKind || kind == kPixelKind; });
-        {
-            std::lock_guard lk(m);
-            done_reading = true;
-        }
-        cv.notify_all();
-        for (auto& t : pool) t.join();
-        log("shader precompile: %u shaders compiled, %u unusable, from %u packages in %.0f s",
-            compiled.load(), failed.load(), s.packages,
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
-        if (FILE* f = std::fopen(marker.c_str(), "wb")) {
-            std::fwrite(want.data(), 1, want.size(), f);
-            std::fclose(f);
+        if (marked(marker, want)) log("shader precompile: done on an earlier launch (this build, this GPU)");
+        else {
+            const auto t0 = std::chrono::steady_clock::now();
+            std::atomic<uint32_t> part{0}, done{0};
+            std::vector<std::thread> pool;
+            for (unsigned t = 0, n = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u); t < n; ++t)
+                pool.emplace_back([&] {
+                    while (ng::precompile_shaders(part++, done)) {}
+                });
+            for (auto& t : pool) t.join();
+            log("shader precompile: %u shaders compiled by the driver in %.0f s", done.load(), seconds_since(t0));
+            mark(marker, want);
         }
         check_shaders(app0, cache_dir);
     }).detach();

@@ -88,7 +88,7 @@ present
 
 | Engine object | Native object | Notes |
 |---|---|---|
-| shader object (VS / PS) | `VkShaderModule` (translated on a compile thread, cached on disk by content: `<pipeline cache>.shaders`) | The vertex shader is keyed with its fetch shader. Variants by bound texture dimensions. |
+| shader object (VS / PS) | `VkShaderModule` (from the shader library: converted before the game starts) | The vertex shader is keyed with its fetch shader. Variants by texture shape and format. |
 | VS + PS + vertex decl + blend / depth / raster / stencil index + target formats + primitive | `VkPipeline` (cached; pipeline cache on disk) | ~400 per frame in-world. Built on compile threads, never on a draw thread; known combinations are queued at load. |
 | texture `T#` (pointer to a stable engine object) | `VkImage` + view | Detiled on first use; refreshed when the engine streams new data in. |
 | render target / depth target | `VkImage` (render target + sampled) | Same memory is aliased by the engine. Keyed by (address, format, size), so aliasing creates a separate image only when the description differs. |
@@ -406,44 +406,40 @@ On the user's Arc (test-56, second run with the caches): 3,805 of 3,817 shaders 
 pipeline builds together took 0.8 s for 1,625 pipelines (about 0.5 ms each), and the remaining in-world
 hitches were texture uploads (for example 24 MiB in 52.8 ms in one frame).
 
-## Shaders are compiled once
+## Shaders are converted before the game starts
 
-(The compiler is now the recompiler, `native/gfx/recompile.cpp`, which replaced the translator: see
-[native-shaders.md](native-shaders.md). The cache below works the same way; the measurements are from
-the translator.)
+No shader is converted while the game is played. `backend/shader_library.{h,cpp}` holds the game's shaders as
+SPIR-V in one file, `data\shader_cache\native_pipelines.bin.shaders`:
 
-- A draw whose pipeline is not in the memo resolves it on its own thread (`draw_pipeline`); its shaders come
-  from the shader cache below, so after the first run that is a lookup and a module creation, not a
-  translation. (test-56 moved this onto the compile threads and skipped the draw meanwhile: see above.)
-- **Shader cache on disk** (`data\shader_cache\native_pipelines.bin.shaders`): every translation, keyed by
-  content only (code hash, the VS it links with, texture dimensions and kinds of the slots the code uses,
-  integer and scaled vertex inputs), with the code's own texture-slot mask, so a shader's first lookup in a new
-  run already has the key it was saved under. A save appends one zstd frame (zstd 1.5.6, BSD, fetched at
-  configure time); a frame cut short by a crash is dropped and the file rewritten. The file starts with the
-  compiler's id: a SHA-256 of the recompiler's sources (`gcn.h`, `gcn_decode.cpp`, `spirv.h`, `spirv.cpp`,
-  `recompile.h`, `recompile.cpp`) and the C++ compiler, made by CMakeLists.txt. A file with another id is
-  translated again from scratch; a new build whose translator is unchanged keeps the cache and the shader
-  precompile marker. (The id used to be those files' compile times, so every new build, a CI build above
-  all, started cold: test-61 retranslated about 18,000 shaders and built about 15,900 pipeline libraries
-  while the owner played, with in-world frame rates down to 2-26 fps.) `shader-cache-test` checks the record format and the fetch shader end.
+- **Filled at the first start** (`d1::pkg::convert_all_shaders`, native/src/package_scan.cpp), on every core,
+  before anything is drawn; the window's title shows how far it is. Once per build of the recompiler (marker
+  `converted`; the file starts with the recompiler's id, a SHA-256 of its sources and the C++ compiler, so a
+  build that does not change them keeps the file). Measured on two cores, packages
+  already in memory: 27,003 programs, 33,527 shaders with their variants, in 9.5 s (with cold files, longer by
+  the reading).
+- **The engine's built-in shaders** (embedded in the executable, not in the packages) are converted when the
+  engine builds them, at device creation (`ng::engine_shader_built`).
+- **In the variants they are drawn with.** A shader's SPIR-V depends on the shapes and number formats of its
+  textures and on which vertex inputs are integers. The console read those from descriptors at each draw; the
+  draw used to supply them here too, so 4% of the shaders of a patrol were converted in the frame that needed
+  them. They follow from the program itself ([native-shaders.md](native-shaders.md), "What a program reads").
+- **Named by content**: code, fetch shader, header, variant. A draw's lookup is a hash and a module creation.
+- **The file**: chunks, each an index and its records, every record packed on its own (zstd). Starting reads the
+  indexes only; a lookup reads and unpacks one shader. Packing about 1 MiB of them together was smaller (166 MiB
+  against 261) but cost 870 us a lookup instead of 51, in the frame that needs it (measured on lavapipe's
+  machine). A chunk cut short by a crash is dropped. `shader-library-test`.
+
+Should a draw still need something the library lacks, it is converted there, added, counted (`converted while
+playing` in the log's `shaders:` line) and named in the log: each one is a gap to close.
+
 - **Fetch shaders are hashed by their instructions only.** The size field before a vertex shader's fetch shader
   counts whole allocation units; after its last instruction (`s_setpc_b64` back to the vertex shader) is padding
   the engine never writes, which differs from run to run (garbage in one run, zeros in the next). Hashing it
   gave the same vertex shader a new identity every run *and within a run*, so 4,419 of 4,704 vertex shader
-  hashes differed between two runs: the shader cache could not hit, and recorded pipeline specs (which name
+  hashes differed between two runs: the shader library could not hit, and recorded pipeline specs (which name
   the VS by hash) never warmed those pipelines. `parse_shader` now ends the fetch shader at its `s_setpc_b64`.
 
-Measured headless, Earth Patrol, 15-minute runs (the log's `shaders:` line):
-
-| run | translated | from the cache | cache file |
-|---|---|---|---|
-| before the fetch shader fix, empty cache | 5,682 | 0 | 22 MB |
-| same, second run | 2,285 | 3,147 | 30 MB, growing every run |
-| after the fix, empty cache | 3,978 | 0 | 15 MB (125 MB uncompressed) |
-| after the fix, second run | 0 | 3,724 | 15 MB |
-
-A cached shader costs about 0.1 ms (decompressed once at start-up, then module creation) against about 0.4 ms
-to translate. Pipeline builds are what remains slow headless: lavapipe builds one in about 150 ms and keeps no
+Pipeline builds are what remains slow headless: lavapipe builds one in about 150 ms and keeps no
 pipeline cache (its `native_pipelines.bin` is 32 bytes). On the user's Arc they take about 0.5 ms each.
 With draws no longer skipped, a headless run in Earth Patrol skips 0 draws.
 
@@ -472,8 +468,7 @@ shader compiling), 654 fast links in 3.5 ms total, 0 skipped draws, frames visua
 
 ## Every shader in the game, read from the packages
 
-For the first-launch shader compile (CoD-style: everything compiled before play), d1-native reads the
-packages itself (`native/src/package_scan.cpp`, Tiger v24 per docs/tiger-package-format.md): the newest
+To convert every shader before play, d1-native reads the packages itself (`native/src/package_scan.cpp`, Tiger v24 per docs/tiger-package-format.md): the newest
 patch of each package holds the tables, blocks come from the patch file their entry names, and compressed
 blocks are decoded by the game's own Oodle LZ decoder called in place (`0126c8c0` decoder create with
 caller memory, `0126ca00` decode-some; no thread-local state, so any host thread can call it).
@@ -484,6 +479,9 @@ their program type 1 with the same subtype. Distinct programs by subtype: 8 (pix
 8,078, 2 155, 11 65, 12 66, 3 3, 18 2 (the other stages); 4, 6 and 7 are not programs (7 is constant data).
 Every vertex and pixel shader the running game translated in an Earth Patrol run is one of these programs,
 byte for byte (3,226 vertex, 380 pixel; 6 differ, under investigation).
+
+A header's program can be in another package: 668 of the 38,225 vertex and pixel headers (447 pixel, 221
+vertex), which the scan follows by package id. (It used to skip them; 12 of them were in Earth patrol.)
 
 How a stored shader becomes the engine's object (what `parse_shader` reads), measured against the
 running game:
@@ -504,28 +502,14 @@ before), exports without a semantic are dropped, and the pixel shader reads its 
 A shader outside the range keeps the pairwise mapping. Headless Earth Patrol: frames unchanged, 3,678
 translations (3,728 before: pixel shaders are no longer translated once per vertex shader).
 
-## First-launch shader compile
+## The driver's part of the first start
 
-`d1::pkg::start_shader_precompile` (native/src/package_scan.cpp) runs once per translator build and GPU
-(marker `data/shader_cache/precompiled`): it reads every vertex and pixel shader from the packages, builds
-the engine object the way the loader does, and hands each to `ng::precompile_shader` on background
-threads (half the hardware threads, at most 8) while the game boots. Each shader is translated with
-the default variant (2D float textures, float vertex inputs; parameters by semantic), written to the
-shader cache, and compiled into its pipeline library, which goes into the driver's pipeline cache; then
-the module and library are destroyed, so memory stays flat (measured: ~3 GB at the title screen with
-and without the compile running). Translation no longer holds the pipeline lock (`shader` releases it
-while `gcn::translate` runs), so neither draws nor the compile threads wait for each other's
-translations. A shader a draw is already using is skipped (`shader(..., detach)`).
-
-The shader cache file stays on disk: it is a run of zstd frames of about 1 MiB of records each, indexed
-at start-up (frame, offset) without keeping the decompressed data; a lookup decompresses its frame (the 8
-most recent are kept). The whole game is 26,785 translations, about 1 GiB uncompressed, 140 MiB on disk.
-
-Measured headless (lavapipe, 2 cores): the compile of all 26,785 shaders took 374 s with the game idle
-at the title screen (slower when the game is playing on the same 2 cores). Then an Earth Patrol run:
-3,382 shaders from the cache and 32 translated (19 variants the default does not cover, 13 shaders the
-packages do not contain), against 3,728 translated with no cache. Lavapipe keeps no pipeline cache, so
-the effect on the driver's compile time has to be measured on a real driver.
+`d1::pkg::start_shader_precompile` then compiles every shader of the library into its pipeline library, on
+background threads (half the hardware threads, at most 8) while the game runs; the result goes into the
+driver's pipeline cache (marker `precompiled`: recompiler and GPU). Module and library are destroyed again, so
+memory stays flat. It works from the library alone (`ng::precompile_shaders`, chunk by chunk). A draw that
+needs a shader before its turn builds it then. Lavapipe keeps no pipeline cache, so the effect on the
+driver's compile time has to be measured on a real driver.
 
 
 ## Status 2026-12-14: the corrupted UI text again (test-84 on the Intel Arc)

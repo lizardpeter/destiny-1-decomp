@@ -36,9 +36,6 @@ struct NativeShader;
 constexpr uint32_t kEngineShaderMark = 0xD15A0000u;
 const NativeShader* engine_shader(const uint8_t* obj, bool vs);
 uint64_t engine_shader_key(const uint8_t* obj, bool vs);  // (id and generation; 0: not an engine shader)
-// Ahead of time (package_scan): a shader read from a package file, described by the scanner's copy.
-extern thread_local const uint8_t* t_ahead_obj;
-extern thread_local GnmShader t_ahead_desc;
 const GnmShader& engine_shader_desc(const uint8_t* obj, bool vs);
 void engine_shader_register(uint8_t* obj, uint32_t handle, bool vs, const uint8_t* code, uint32_t code_bytes,
                             const uint8_t* fetch, uint32_t fetch_bytes);

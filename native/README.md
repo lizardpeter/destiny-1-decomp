@@ -142,7 +142,6 @@ Native renderer (`native/gfx`): the native asset loader is mandatory; engine obj
 | `D1_NG_ID_MAP=1` | G-buffer shaders that output black write their shader object's address bytes instead (who draws the black pixels) |
 | `D1_NG_PROBE=<ps>:<v>,<v>,<v>,<v>` | that pixel shader's MRT0 gets those VGPRs as they are at the final export |
 | `D1_NG_SKIP_PS=<ps>,..` / `D1_NG_GETLOD0=1` / `D1_NG_LANE_BRANCH=1` | experiments: leave pixel shaders out, IMAGE_GET_LOD returns 0, per-lane SCC/VCC branches |
-| `D1_NG_DUMP_GCN=<dir>` / `D1_NG_DUMP_SPV=<dir>` / `D1_NG_DUMP_TEX=<dir>` | shader code for `d1-shadertool dis`, translated SPIR-V, texture memory (with its T#) |
 | `D1_VK_VALIDATION=1` | Khronos validation layer |
 
 ## How it works

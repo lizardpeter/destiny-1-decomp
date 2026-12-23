@@ -94,14 +94,9 @@ uint64_t engine_shader_key(const uint8_t* obj, bool vs) {
     if (!s) return 0;
     return uint64_t(s->gen) << 32 | rd32(obj + shader_address_field(vs)) | 1ull << 63;
 }
-// Ahead of time (package_scan): a shader read from a package file, described by the scanner's own copy of its
-// header and program, translated before the engine loads it (game data converted ahead of time).
-thread_local const uint8_t* t_ahead_obj = nullptr;  // (declared in the header)
-thread_local GnmShader t_ahead_desc;
 // Its description (empty for an object that is no engine shader).
 const GnmShader& engine_shader_desc(const uint8_t* obj, bool vs) {
     static const GnmShader none;
-    if (obj && obj == t_ahead_obj) return t_ahead_desc;
     const NativeShader* s = engine_shader(obj, vs);
     return s ? s->g : none;
 }

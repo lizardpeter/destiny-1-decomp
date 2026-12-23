@@ -956,6 +956,7 @@ bool native_gfx_install() {
                           "Vulkan 1.4 (update the graphics driver). Details are in d1-native.log.");
         return false;
     }
+    d1::pkg::convert_all_shaders(rt().app0, rt().data_root + "/shader_cache", [](const char* line) { frontend::set_status(line); });
     d1::pkg::start_shader_precompile(rt().app0, rt().data_root + "/shader_cache");
     if (!nd::arena_init()) {
         os::error_box("The GPU could not map the game's constant memory.\n\nDetails are in d1-native.log.");

@@ -129,6 +129,13 @@ struct Result {
         uint8_t cb = 0;         // constant-buffer API slot of the constants
         uint16_t dword[2] = {};  // their dwords in it (x, y)
     } own_pixel[16];
+    // What the program reads, by its code alone: what a shader is converted for ahead of time. Per texture
+    // slot its shape (TexDim; 3D may also be 2D for a slot in tex_maybe_2d: two reads share the third
+    // coordinate, and one of them is the 3D one) and number format (as ShaderDesc::tex_kind).
+    uint8_t tex_shapes[16] = {}, tex_formats[16] = {};
+    uint16_t tex_maybe_2d = 0;
+    // ... and the vertex inputs of the bound stream's format that are integers (as ShaderDesc::uint_inputs).
+    uint32_t uint_reads = 0, sint_reads = 0;
     std::vector<std::string> problems;  // anything not translated exactly
 };
 

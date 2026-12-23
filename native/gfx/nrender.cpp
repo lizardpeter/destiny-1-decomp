@@ -57,6 +57,8 @@
 #include "tiling.h"
 #include "recompile.h"
 #include "query_reduce.h"
+#include "backend/shader_library.h"
+#include "content_hash.h"
 #include "vk/vk.h"
 
 namespace d1 {
@@ -69,29 +71,6 @@ using namespace d1::vk;
 
 namespace {
 
-// 8 bytes at a time (descriptors and keys are hashed for every draw)
-// (h * K1 + v, not h ^ v: with h ^ v, two keys collide whenever their first two values XOR to
-// the same thing - (address, size) pairs of vertex ranges, (vs, ps) shader pairs - and a cache
-// then hands back another buffer's geometry or another draw's pipeline)
-inline uint64_t mix(uint64_t h, uint64_t v) {
-    h = (h * 0xC2B2AE3D27D4EB4Full + v) * 0x9E3779B97F4A7C15ull;
-    return h ^ (h >> 31);
-}
-uint64_t hash_bytes(const void* p, size_t n, uint64_t h = 0xcbf29ce484222325ull) {
-    const uint8_t* b = static_cast<const uint8_t*>(p);
-    size_t i = 0;
-    for (; i + 8 <= n; i += 8) {
-        uint64_t v;
-        std::memcpy(&v, b + i, 8);
-        h = mix(h, v);
-    }
-    if (i < n) {
-        uint64_t v = 0;
-        std::memcpy(&v, b + i, n - i);
-        h = mix(h, v ^ (uint64_t(n) << 56));
-    }
-    return h;
-}
 std::atomic<float> g_display_gamma{1.0f};  // (set_display_gamma)
 inline uint64_t now_ns() {
     return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -103,7 +82,7 @@ inline uint64_t now_ns() {
 using nb::GnmShader; using nb::rd32; using nb::parse_shader; using nb::fixed_semantics;
 using nb::kSemanticBase; using nb::kSemanticCount; using nb::engine_shader; using nb::engine_shader_key;
 using nb::engine_shader_desc; using nb::engine_shader_register; using nb::engine_shader_bind;
-using nb::engine_shaders_released; using nb::t_ahead_obj; using nb::t_ahead_desc;
+using nb::engine_shaders_released; using nb::ShaderVariant;
 
 // ---------------------------------------------------------------------------- formats
 VkFormat vertex_format(uint32_t d, uint32_t n) {
@@ -876,28 +855,12 @@ struct Renderer {
         uint8_t depth_stencil = 0, tex_dk[2][16] = {}, pad[9] = {};
     };
     static_assert(sizeof(DiskPipeSpec) == 184, "no implicit padding: specs are hashed and stored as bytes");
-    // Translated shaders on disk (<pipeline cache>.shaders): key -> where its Result is in shader_disk.
-    // Written by this translator build only; new translations are appended when the caches are saved.
-    // The file stays on disk: it is a run of zstd frames (each about 1 MiB of records); the index says which
-    // frame and where in it, and a lookup decompresses that frame (a few kept). (The whole game's shaders are
-    // about 1 GiB uncompressed.)
-    std::string shader_disk_path;
-    struct DiskFrame { uint64_t file_off; uint32_t comp_size; };
-    std::vector<DiskFrame> shader_disk_frames;
-    std::vector<std::pair<uint32_t, std::vector<uint8_t>>> shader_disk_recent;  // (frame, records), newest last
-    const uint8_t* shader_disk_frame(uint32_t frame);
-    std::unordered_map<uint64_t, std::pair<size_t, uint32_t>> shader_disk_index;
-    // the texture slots each shader's code uses (a property of the code): known before its first draw,
-    // so the first lookup already has the canonical key the cache was written under
-    std::unordered_map<uint64_t, uint16_t> shader_disk_masks;
-    std::vector<uint8_t> shader_disk_new;  // records not yet on disk
-    bool shader_disk_fresh = false;        // the file must be started over (missing or another build's)
-    uint64_t shader_disk_hits = 0;
-    // translations the cache could not supply: looked up under another key than it was saved under /
-    // a variant of known code / code not in the cache / not cacheable (no content hash)
-    uint64_t shader_miss_key = 0, shader_miss_variant = 0, shader_miss_code = 0, shader_miss_uncacheable = 0;
-    void load_shader_disk();
-    static std::string shader_disk_id() { return "D1SHADERS3\n" + gcn::recompiler_build_id() + "\n"; }
+    // The game's shaders, converted ahead of time (backend/shader_library). What a draw needs that is not in it
+    // is converted here and added: counted, by what was new (a variant of a known program / the program /
+    // no content to name it by), and named in the log.
+    nb::ShaderLibrary shader_library;
+    nb::ShaderLibrary::Writer shaders_made{shader_library};
+    uint64_t shaders_from_library = 0, made_variant = 0, made_program = 0, made_unnamed = 0;
     std::vector<DiskPipeSpec> pipe_specs;
     std::vector<uint8_t> spec_warmed;
     std::unordered_set<uint64_t> pipe_spec_hashes;
@@ -919,9 +882,8 @@ struct Renderer {
     void warm_shader_specs(const uint8_t* obj, bool vs, uint64_t res);
     void load_pipeline_specs();
     // (called with pipe_m held; it is released while a shader translates)
-    // detach: the precompile's own copy, kept out of `shaders` (null result: a draw already has it)
     Shader* shader(const Bound& dr, bool vs, const gcn::TexDim* dims, const uint8_t* kinds, uint32_t uint_in = 0,
-                   uint32_t sint_in = 0, uint32_t scaled_in = 0, std::unique_ptr<Shader>* detach = nullptr);
+                   uint32_t sint_in = 0, uint32_t scaled_in = 0);
     // what this GPU supports per format (cached): vertex buffers, sampling, rendering
     VkFormatProperties format_props(VkFormat f) { return images.format_props(f); }
     bool vertex_ok(VkFormat f) {
@@ -1013,7 +975,7 @@ struct Renderer {
     VkResult link_pipeline(PipelineJob& j, VkPipeline& out);
     VkPipeline vertex_library(VkShaderModule vs, VkShaderModule gs);
     VkPipeline fragment_library(VkShaderModule ps);
-    void precompile_shader(const uint8_t* obj, bool vs);
+    void precompile_shader(bool vs, const gcn::Result& r);
     void memo_put(uint64_t key, Pipeline* p);
     std::mutex compile_m;
     std::condition_variable compile_cv;
@@ -1247,7 +1209,7 @@ bool Renderer::init(const Options& o) {
         }
         if (!data.empty()) log("native renderer: pipeline cache %.1f MiB from the last run", double(data.size()) / 1048576.0);
         load_pipeline_specs();
-        load_shader_disk();
+        shader_library.open(std::string(opt.pipeline_cache) + ".shaders");
         start_compile_threads();
     }
 
@@ -2236,13 +2198,7 @@ uint64_t Renderer::shader_code_hash(const uint8_t* obj, bool vs, uint64_t res) {
     }
     const GnmShader& g = engine_shader_desc(obj, vs);
     if (!g.code || !g.code_size) return 0;
-    uint64_t h = mix(hash_bytes(g.code, g.code_size), g.fetch && g.fetch_size ? hash_bytes(g.fetch, g.fetch_size) : 0);
-    h = mix(h, uint64_t(g.user_sgprs) | (uint64_t(g.ps_input_addr) << 32));
-    for (const auto& u : g.slots)
-        h = mix(h, uint64_t(u.type) | uint64_t(u.api_slot) << 8 | uint64_t(u.start_reg) << 16 | uint64_t(u.flags) << 24);
-    h = mix(h, g.slots.size());
-    for (uint16_t semantic : g.semantics) h = mix(h, semantic);
-    h = mix(h, g.semantics.size()) | 1ull;
+    const uint64_t h = nb::shader_content(g);
     obj_code_hash[ok] = h;
     if (res) hash_to_obj[mix(h, vs)] = {obj, res};
     return h;
@@ -2353,83 +2309,6 @@ void Renderer::warm_shader_specs(const uint8_t* obj, bool vs, uint64_t res) {
     }
 }
 
-void Renderer::load_shader_disk() {
-    shader_disk_fresh = true;
-    if (!opt.pipeline_cache) return;
-    shader_disk_path = std::string(opt.pipeline_cache) + ".shaders";
-    FILE* f = std::fopen(shader_disk_path.c_str(), "rb");
-    if (!f) return;
-    std::fseek(f, 0, SEEK_END);
-    const long n = std::ftell(f);
-    std::fseek(f, 0, SEEK_SET);
-    std::vector<uint8_t> file(n > 0 ? size_t(n) : 0);
-    if (!file.empty() && std::fread(file.data(), 1, file.size(), f) != file.size()) file.clear();
-    std::fclose(f);
-    const std::string id = shader_disk_id();
-    if (file.size() < id.size() || std::memcmp(file.data(), id.data(), id.size()) != 0) {
-        if (!file.empty()) log("native renderer: shader cache is from another build, translating again");
-        return;  // (started over at the first save)
-    }
-    // index every record, frame by frame; the decompressed frames are not kept
-    size_t at = id.size(), records = 0, raw_total = 0;
-    std::vector<uint8_t> raw;
-    while (at < file.size()) {
-        const size_t fsz = ZSTD_findFrameCompressedSize(file.data() + at, file.size() - at);
-        const unsigned long long rsz = ZSTD_isError(fsz) ? ZSTD_CONTENTSIZE_ERROR : ZSTD_getFrameContentSize(file.data() + at, fsz);
-        if (ZSTD_isError(fsz) || rsz == ZSTD_CONTENTSIZE_ERROR || rsz == ZSTD_CONTENTSIZE_UNKNOWN || rsz > (256u << 20)) break;
-        raw.resize(size_t(rsz));
-        if (ZSTD_isError(ZSTD_decompress(raw.data(), raw.size(), file.data() + at, fsz))) break;
-        const uint32_t fi = uint32_t(shader_disk_frames.size());
-        shader_disk_frames.push_back({at, uint32_t(fsz)});
-        for (size_t r = 0; raw.size() - r >= 24;) {
-            uint64_t k, code;
-            uint16_t mask;
-            uint32_t len;
-            std::memcpy(&k, raw.data() + r, 8);
-            std::memcpy(&code, raw.data() + r + 8, 8);
-            std::memcpy(&mask, raw.data() + r + 16, 2);
-            std::memcpy(&len, raw.data() + r + 20, 4);
-            if (raw.size() - r - 24 < len) break;
-            shader_disk_index[k] = {size_t(fi) << 40 | (r + 24), len};
-            shader_disk_masks[code] = mask;
-            r += 24 + len, ++records;
-        }
-        raw_total += raw.size();
-        at += fsz;
-    }
-    shader_disk_fresh = false;
-    if (at != file.size()) {  // the end was cut short (a crash while saving): drop it, keep the good frames
-        std::error_code ec;
-        std::filesystem::resize_file(shader_disk_path, at, ec);
-    }
-    log("native renderer: shader cache %.1f MiB on disk (%.1f MiB of translations), %zu translations%s",
-        double(file.size()) / 1048576.0, double(raw_total) / 1048576.0, records, at != file.size() ? " (cut short: truncated)" : "");
-}
-
-const uint8_t* Renderer::shader_disk_frame(uint32_t fi) {  // (pipe_m held)
-    for (size_t i = 0; i < shader_disk_recent.size(); ++i)
-        if (shader_disk_recent[i].first == fi) {
-            if (i + 1 != shader_disk_recent.size()) std::rotate(shader_disk_recent.begin() + ptrdiff_t(i), shader_disk_recent.begin() + ptrdiff_t(i) + 1, shader_disk_recent.end());
-            return shader_disk_recent.back().second.data();
-        }
-    if (fi >= shader_disk_frames.size()) return nullptr;
-    const DiskFrame& fr = shader_disk_frames[fi];
-    std::vector<uint8_t> comp(fr.comp_size);
-    FILE* f = std::fopen(shader_disk_path.c_str(), "rb");
-    if (!f) return nullptr;
-    std::fseek(f, long(fr.file_off), SEEK_SET);
-    const bool ok = std::fread(comp.data(), 1, comp.size(), f) == comp.size();
-    std::fclose(f);
-    if (!ok) return nullptr;
-    const unsigned long long rsz = ZSTD_getFrameContentSize(comp.data(), comp.size());
-    if (rsz == ZSTD_CONTENTSIZE_ERROR || rsz == ZSTD_CONTENTSIZE_UNKNOWN) return nullptr;
-    std::vector<uint8_t> raw(static_cast<size_t>(rsz));
-    if (ZSTD_isError(ZSTD_decompress(raw.data(), raw.size(), comp.data(), comp.size()))) return nullptr;
-    if (shader_disk_recent.size() >= 8) shader_disk_recent.erase(shader_disk_recent.begin());
-    shader_disk_recent.emplace_back(fi, std::move(raw));
-    return shader_disk_recent.back().second.data();
-}
-
 void Renderer::load_pipeline_specs() {
     if (!opt.pipeline_cache) return;
     const std::string path = std::string(opt.pipeline_cache) + ".specs.v6";
@@ -2458,108 +2337,63 @@ void Renderer::load_pipeline_specs() {
 }
 
 Shader* Renderer::shader(const Bound& dr, bool vs, const gcn::TexDim* dims, const uint8_t* kinds, uint32_t uint_in,
-                         uint32_t sint_in, uint32_t scaled_in, std::unique_ptr<Shader>* detach) {
+                         uint32_t sint_in, uint32_t scaled_in) {
     const uint8_t* obj = vs ? dr.vs : dr.ps;
     const uint64_t res = dr.shader_res[vs ? 0 : 1];
     const uint64_t object_key = shader_object_key(obj, vs, res);
-    const uint64_t code_hash = shader_code_hash(obj, vs, res);
-    const uint64_t vs_hash = vs ? 0 : shader_code_hash(dr.vs, true, dr.shader_res[0]);
-    const uint64_t native_id = code_hash ? code_hash : object_key;
-    const uint64_t link_id = vs_hash ? vs_hash : shader_object_key(dr.vs, true, dr.shader_res[0]);
-    // Active texture slots are learned per object epoch. Modules are shared
-    // between different objects only when their shader content and linkage match.
-    gcn::TexDim masked_dims[16];
-    uint8_t masked_kinds[16] = {};
-    for (int i = 0; i < 16; ++i) masked_dims[i] = dims[i], masked_kinds[i] = kinds[i];
-    {
-        uint64_t m64 = shader_tex_mask64(obj, vs, res);
-        if (auto mit = shader_disk_masks.find(mix(native_id, vs)); mit != shader_disk_masks.end())
-            for (int i = m64 = 0; i < 16; ++i)
-                if (mit->second >> i & 1) m64 |= 0xFull << (i * 4);
-        for (int i = 0; i < 16; ++i) {
-            if (!((m64 >> (i * 4)) & 0xF)) {
-                masked_dims[i] = gcn::TexDim::Tex2D;
-                masked_kinds[i] = 0;
-            }
-        }
-    }
-    uint64_t key = mix(mix(native_id, vs), hash_bytes(masked_dims, 16 * sizeof(gcn::TexDim)));
-    key = mix(mix(key, hash_bytes(masked_kinds, 16)), uint64_t(uint_in) | uint64_t(sint_in) << 32);
-    if (scaled_in) key = mix(key, scaled_in);
+    const uint64_t content = shader_code_hash(obj, vs, res);
+    const uint64_t id = content ? content : object_key;
+    const GnmShader& g = engine_shader_desc(obj, vs);
     // parameter locations: fixed by semantic (no dependence on the other stage), or, for a shader outside the
     // game's semantics, the pixel shader follows its vertex shader's export indices
-    const GnmShader& g = engine_shader_desc(obj, vs);
-    const bool fixed = fixed_semantics(g) && (vs || !dr.vs || fixed_semantics(engine_shader_desc(dr.vs, true)));
-    key = mix(key, fixed ? 0x5E3Aull : (vs ? 0 : link_id));
-    auto it = shaders.find(key);
-    if (it != shaders.end()) {
-        if (detach) return nullptr;
+    const GnmShader* vertex = !vs && dr.vs ? &engine_shader_desc(dr.vs, true) : nullptr;
+    const bool fixed = fixed_semantics(g) && (!vertex || fixed_semantics(*vertex));
+    uint64_t link = 0;
+    bool named = content != 0;
+    if (!vs && !fixed) {
+        link = shader_code_hash(dr.vs, true, dr.shader_res[0]);
+        if (!link) named = false, link = shader_object_key(dr.vs, true, dr.shader_res[0]);
+    }
+    // the variant: only the texture slots the code reads count (known from the library, or once converted)
+    ShaderVariant v;
+    std::copy_n(dims, 16, v.dims.begin()), std::copy_n(kinds, 16, v.kinds.begin());
+    v.uint_in = uint_in, v.sint_in = sint_in, v.scaled_in = scaled_in;
+    uint16_t slots = 0;
+    const bool program_known = shader_library.slots(id, vs, slots);
+    if (!program_known) {
+        const uint64_t m64 = shader_tex_mask64(obj, vs, res);
+        for (int i = 0; i < 16; ++i) slots |= uint16_t((m64 >> (i * 4) & 0xF ? 1 : 0) << i);
+    }
+    uint64_t key = nb::shader_key(id, vs, v.for_slots(slots), fixed, link);
+    if (const auto it = shaders.find(key); it != shaders.end()) {
         if (it->second->ok) publish_shader_mask(object_key, it->second->res.tex_mask);
         return it->second.get();
     }
     auto sh = std::make_unique<Shader>();
-    gcn::ShaderDesc d;
-    d.stage = vs ? gcn::Stage::Vertex : gcn::Stage::Pixel;
-    d.id = uint64_t(obj);
-    d.code = g.code, d.code_size = g.code_size, d.slots = g.slots, d.user_sgprs = g.user_sgprs;
-    d.ps_input_addr = g.ps_input_addr, d.fetch = g.fetch, d.fetch_size = g.fetch_size;
-    for (int i = 0; i < 16; ++i) d.tex_dims[i] = masked_dims[i], d.tex_kind[i] = masked_kinds[i];
-    d.uint_inputs = uint_in, d.sint_inputs = sint_in, d.scaled_inputs = scaled_in;
-    if (fixed && vs) {
-        std::memset(d.export_location, 0xFE, sizeof d.export_location);  // exports without a semantic: dropped
-        d.zero_outputs = (1u << kSemanticCount) - 1;
-        for (uint16_t e : g.semantics) {
-            const uint32_t loc = (e & 0xFF) - kSemanticBase;
-            d.export_location[e >> 8 & 0x1F] = uint8_t(loc);
-            d.zero_outputs &= ~(1u << loc);
-        }
-    } else if (fixed) {
-        d.remap_inputs = true;
-        std::memset(d.input_location, 0xFF, sizeof d.input_location);
-        for (size_t i = 0; i < g.semantics.size() && i < 32; ++i) d.input_location[i] = uint8_t((g.semantics[i] & 0xFF) - kSemanticBase);
-    } else if (!vs) {
-        const GnmShader& v = engine_shader_desc(dr.vs, true);
-        d.remap_inputs = true;
-        std::memset(d.input_location, 0xFF, sizeof d.input_location);
-        for (size_t i = 0; i < g.semantics.size() && i < 32; ++i)
-            for (uint16_t e : v.semantics)
-                if ((e & 0xFF) == (g.semantics[i] & 0xFF)) d.input_location[i] = uint8_t(e >> 8 & 0x1F);
-    }
-    if (const char* dir = std::getenv("D1_NG_DUMP_GCN"); dir && g.code && g.code_size) {  // for d1-shadertool dis
-        char path[512];
-        std::snprintf(path, sizeof path, "%s/%s_%p.code", dir, vs ? "vs" : "ps", (const void*)obj);
-        if (FILE* f = std::fopen(path, "wb")) std::fwrite(g.code, 1, g.code_size, f), std::fclose(f);
-        if (g.fetch && g.fetch_size) {
-            std::snprintf(path, sizeof path, "%s/%s_%p.fetch", dir, vs ? "vs" : "ps", (const void*)obj);
-            if (FILE* f = std::fopen(path, "wb")) std::fwrite(g.fetch, 1, g.fetch_size, f), std::fclose(f);
-        }
-    }
-    // the cache key holds only content (code hashes, variant): it is the same in every run
-    const bool cacheable = code_hash && (vs || fixed || vs_hash);
-    bool from_disk = false, translated_now = false;
-    const bool code_known = shader_disk_masks.count(mix(native_id, vs)) != 0;
     if (g.code && g.code_size) {
         const auto t0 = std::chrono::steady_clock::now();
-        if (auto dit = cacheable ? shader_disk_index.find(key) : shader_disk_index.end();
-            dit != shader_disk_index.end() && dit->second.first != SIZE_MAX)
-            if (const uint8_t* fr = shader_disk_frame(uint32_t(dit->second.first >> 40)))
-                from_disk = gcn::read_result(fr + (dit->second.first & ((1ull << 40) - 1)), dit->second.second, sh->res);
-        if (from_disk) ++shader_disk_hits;
+        if (named && shader_library.find(key, sh->res)) ++shaders_from_library;
         else {
-            // (the caller holds pipe_m: let it go while translating, so draws and the other compile
+            const gcn::ShaderDesc d = nb::shader_desc(g, vs, v.for_slots(slots), fixed, vertex);
+            // (the caller holds pipe_m: let it go while converting, so draws and the other compile
             // threads are not held up by this shader; the maps are only touched again after relocking)
             pipe_m.unlock();
             sh->res = gcn::recompile(d);
             pipe_m.lock();
-            translated_now = true;
-        }
-        if (const char* dir = std::getenv("D1_NG_DUMP_SPV")) {  // every translated shader, for spirv-val
-            static int n = 0;
-            char path[512];
-            std::snprintf(path, sizeof path, "%s/%04d_%s_%p.spv", dir, n++, vs ? "vs" : "ps", (const void*)obj);
-            if (FILE* f = std::fopen(path, "wb")) {
-                std::fwrite(sh->res.spirv.data(), 4, sh->res.spirv.size(), f);
-                std::fclose(f);
+            ++(!named ? made_unnamed : program_known ? made_variant : made_program);
+            slots = sh->res.tex_mask;
+            const ShaderVariant used = v.for_slots(slots);
+            key = nb::shader_key(id, vs, used, fixed, link);
+            if (named && !sh->res.spirv.empty() && opt.pipeline_cache && !shader_library.has(key)) shaders_made.add(key, id, vs, sh->res);
+            static int logged = 0;
+            if (logged++ < 200) {
+                std::string what;
+                for (size_t i = 0; i < 16; ++i)
+                    if (used.dims[i] != gcn::TexDim::Tex2D || used.kinds[i])
+                        what += " t" + std::to_string(i) + ":" + std::to_string(int(used.dims[i])) + "/" + std::to_string(used.kinds[i]) +
+                                " (read as " + std::to_string(sh->res.tex_shapes[i]) + ")";
+                log("native renderer: converted while playing: %s shader %016llx, %s;%s inputs %x %x %x", vs ? "vertex" : "pixel",
+                    (unsigned long long)id, !named ? "no name" : program_known ? "a new variant" : "a new program", what.c_str(), uint_in, sint_in, scaled_in);
             }
         }
         VkShaderModuleCreateInfo mci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
@@ -2576,48 +2410,11 @@ Shader* Renderer::shader(const Bound& dr, bool vs, const gcn::TexDim* dims, cons
     }
     ++st.shaders;
     if (!sh->ok) ++st.bad_shaders;
-    Shader* out = sh.get();
-    const uint16_t actual_tmask = out->res.tex_mask;
-    // A failed translation must not publish an empty usage mask or poison a
-    // canonical key used by a later valid variant.
-    if (out->ok) {
-        for (int i = 0; i < 16; ++i)
-            if (!(actual_tmask >> i & 1)) {
-                masked_dims[i] = gcn::TexDim::Tex2D;
-                masked_kinds[i] = 0;
-            }
-        publish_shader_mask(object_key, actual_tmask);
-    }
-    uint64_t canon_key = mix(mix(native_id, vs), hash_bytes(masked_dims, 16 * sizeof(gcn::TexDim)));
-    canon_key = mix(mix(canon_key, hash_bytes(masked_kinds, 16)), uint64_t(uint_in) | uint64_t(sint_in) << 32);
-    if (scaled_in) canon_key = mix(canon_key, scaled_in);
-    canon_key = mix(canon_key, fixed ? 0x5E3Aull : (vs ? 0 : link_id));
-    if (translated_now) {
-        if (!cacheable) ++shader_miss_uncacheable;
-        else if (auto di = shader_disk_index.find(canon_key); di != shader_disk_index.end() && di->second.first != SIZE_MAX) ++shader_miss_key;
-        else if (code_known) ++shader_miss_variant;
-        else ++shader_miss_code;
-    }
-    if (translated_now && cacheable && out->ok && opt.pipeline_cache && !shader_disk_index.count(canon_key)) {
-        // record: canonical key, code key, the code's texture slots, size, Result
-        struct { uint64_t key, code; uint16_t mask, pad; uint32_t n; } h{canon_key, mix(native_id, vs), actual_tmask, 0, 0};
-        const std::vector<uint8_t> b = gcn::write_result(out->res);
-        h.n = uint32_t(b.size());
-        static_assert(sizeof h == 24);
-        const auto* hp = reinterpret_cast<const uint8_t*>(&h);
-        shader_disk_new.insert(shader_disk_new.end(), hp, hp + sizeof h);
-        shader_disk_new.insert(shader_disk_new.end(), b.begin(), b.end());
-        shader_disk_index[canon_key] = {SIZE_MAX, 0};  // (written once per run)
-        shader_disk_masks[mix(native_id, vs)] = actual_tmask;
-    }
-    if (sh) sh->key = canon_key;
-    if (detach) {
-        if (shaders.count(canon_key)) return nullptr;  // (a draw made it meanwhile)
-        *detach = std::move(sh);
-        return detach->get();
-    }
-    auto [cit, inserted] = shaders.try_emplace(canon_key, std::move(sh));
-    if (!inserted && sh && sh->module) vkDestroyShaderModule(ctx.device, sh->module, nullptr);
+    else publish_shader_mask(object_key, sh->res.tex_mask);  // (a failure must not publish an empty usage mask)
+    sh->key = key;
+    const VkShaderModule module = sh->module;
+    auto [cit, inserted] = shaders.try_emplace(key, std::move(sh));
+    if (!inserted && module) vkDestroyShaderModule(ctx.device, module, nullptr);  // (another thread made it meanwhile)
     return cit->second.get();
 }
 
@@ -3050,41 +2847,23 @@ VkPipeline Renderer::fragment_library(VkShaderModule ps) {
     });
 }
 
-// Ahead of time (first launch): translate a shader read from the packages and compile its library.
-void Renderer::precompile_shader(const uint8_t* obj, bool vs) {
-    std::unique_ptr<Shader> own;
-    {
-        std::lock_guard lk(pipe_m);
-        Bound d{};
-        (vs ? d.vs : d.ps) = obj;  // (a pixel shader with no vertex shader: parameters by semantic)
-        t_ahead_obj = obj, t_ahead_desc = parse_shader(obj, vs);  // (the scanner's copy, read from the package file)
-        struct Done { ~Done() { t_ahead_obj = nullptr; } } done;
-        gcn::TexDim dims[16];
-        uint8_t kinds[16] = {};
-        for (auto& x : dims) x = gcn::TexDim::Tex2D;
-        shader(d, vs, dims, kinds, 0, 0, 0, &own);
-        // the object is the caller's copy: forget everything keyed by its address
-        const uint64_t ok = shader_object_key(obj, vs, 0);
-        if (auto it = obj_code_hash.find(ok); it != obj_code_hash.end()) {
-            hash_to_obj.erase(mix(it->second, vs));
-            obj_code_hash.erase(it);
-        }
-        if (shader_disk_new.size() > (16u << 20) && !pcache_writing.load()) save_pipeline_cache();
-    }
-    if (!own || !own->ok) return;  // (or a draw already uses it: then it is compiled already)
-    // Compiled into the driver's pipeline cache, then let go: nothing of the ~26,000 shaders stays in memory
-    // (the translation is in the shader cache, the compiled library in the pipeline cache; a draw that needs
-    // it later builds it again from those, quickly).
-    const uint64_t lkey = vs ? mix(mix(0x5052, uint64_t(own->module)), 0) : mix(0x4653, uint64_t(own->module));
-    if (vs) vertex_library(own->module, VK_NULL_HANDLE);
-    else fragment_library(own->module);
+// Ahead of time (first launch): the driver's code for a converted shader, in the pipeline cache. Nothing of the
+// ~26,000 shaders stays in memory: a draw that needs it later builds it again from the caches, quickly.
+void Renderer::precompile_shader(bool vs, const gcn::Result& r) {
+    VkShaderModuleCreateInfo mci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    mci.codeSize = r.spirv.size() * 4, mci.pCode = r.spirv.data();
+    VkShaderModule module = VK_NULL_HANDLE;
+    if (r.spirv.empty() || vkCreateShaderModule(ctx.device, &mci, nullptr, &module) != VK_SUCCESS) return;
+    const uint64_t lkey = vs ? mix(mix(0x5052, uint64_t(module)), 0) : mix(0x4653, uint64_t(module));
+    if (vs) vertex_library(module, VK_NULL_HANDLE);
+    else fragment_library(module);
     std::unique_ptr<Lib> lib;
     {
         std::lock_guard lk(libs_m);
         if (auto it = libs.find(lkey); it != libs.end()) lib = std::move(it->second), libs.erase(it);
     }
     if (lib && lib->p) vkDestroyPipeline(ctx.device, lib->p, nullptr);
-    vkDestroyShaderModule(ctx.device, own->module, nullptr);
+    vkDestroyShaderModule(ctx.device, module, nullptr);
     ++precompiled;
 }
 
@@ -5282,39 +5061,14 @@ void Renderer::save_pipeline_cache() {
     if (vkGetPipelineCacheData(ctx.device, pcache, &n, data->data()) != VK_SUCCESS) return;
     data->resize(n);
     auto specs = std::make_shared<std::vector<DiskPipeSpec>>(pipe_specs);
-    auto shaders_new = std::make_shared<std::vector<uint8_t>>(std::move(shader_disk_new));
-    shader_disk_new.clear();
-    const bool shaders_fresh = shader_disk_fresh && !shaders_new->empty();
-    if (shaders_fresh) shader_disk_fresh = false;
+    auto made = std::make_shared<nb::ShaderLibrary::Writer>(shader_library);
+    made->swap(shaders_made);
     pcache_saved_pipelines = saving_pipelines;
     pcache_writing = true;
     // (the files are written on a thread of their own: neither the renderer lock nor the frame
     // waits for the disk)
-    std::thread([this, data, specs, shaders_new, shaders_fresh, path = std::string(opt.pipeline_cache)] {
-        if (!shaders_new->empty()) {  // appended: a file cut short by a crash loses only its last record
-            const std::string sh_path = path + ".shaders";
-            if (FILE* f = std::fopen(sh_path.c_str(), shaders_fresh ? "wb" : "ab")) {
-                if (shaders_fresh) {
-                    const std::string id = shader_disk_id();
-                    std::fwrite(id.data(), 1, id.size(), f);
-                }
-                // zstd frames of about 1 MiB of whole records (a lookup decompresses one frame)
-                const auto& nb = *shaders_new;
-                for (size_t a = 0; a < nb.size();) {
-                    size_t e = a;
-                    while (e < nb.size() && e - a < (1u << 20)) {
-                        uint32_t len;
-                        std::memcpy(&len, nb.data() + e + 20, 4);
-                        e += 24 + len;
-                    }
-                    std::vector<uint8_t> z(ZSTD_compressBound(e - a));
-                    const size_t zn = ZSTD_compress(z.data(), z.size(), nb.data() + a, e - a, 6);
-                    if (!ZSTD_isError(zn)) std::fwrite(z.data(), 1, zn, f);
-                    a = e;
-                }
-                std::fclose(f);
-            }
-        }
+    std::thread([this, data, specs, made, path = std::string(opt.pipeline_cache)] {
+        made->flush();
         const std::string tmp = path + ".tmp";
         if (FILE* f = std::fopen(tmp.c_str(), "wb")) {
             const bool ok = std::fwrite(data->data(), 1, data->size(), f) == data->size();
@@ -5358,7 +5112,7 @@ void Renderer::end_frame() {
     if (st.frames >= 30 && (!pcache_last_attempt_ns || now - pcache_last_attempt_ns >= 10000000000ull)) {
         std::unique_lock lk(pipe_m, std::try_to_lock);
         if (lk.owns_lock() && (pipelines_built.load(std::memory_order_relaxed) != pcache_saved_pipelines ||
-                               shader_disk_new.size() > (16u << 20) || precompiled != pcache_saved_precompiled)) {
+                               !shaders_made.empty() || precompiled != pcache_saved_precompiled)) {
             pcache_last_attempt_ns = now;
             save_pipeline_cache();
             const uint64_t ns = now_ns() - now;
@@ -5646,8 +5400,13 @@ void engine_shader_built(void* obj, bool vs, const void* code, uint32_t code_byt
     engine_shader_register(static_cast<uint8_t*>(obj), UINT32_MAX, vs, static_cast<const uint8_t*>(code), code_bytes,
                            static_cast<const uint8_t*>(fetch), fetch_bytes);
     const auto* o = static_cast<const uint8_t*>(obj);
-    if (const uint64_t key = engine_shader_key(o, vs); key && g)
-        g->prefetch({vs, uint64_t(o), key});
+    const uint64_t key = engine_shader_key(o, vs);
+    if (!key || !g) return;
+    {  // (converted here, before anything is drawn: these are not in the packages)
+        nb::ShaderLibrary::Writer out(g->shader_library);
+        nb::convert_shader(g->shader_library, out, engine_shader_desc(o, vs), vs);
+    }
+    g->prefetch({vs, uint64_t(o), key});
 }
 bool engine_shader_carried(const void* obj, bool vs) { return engine_shader(static_cast<const uint8_t*>(obj), vs) != nullptr; }
 void engine_buffers_released(uint32_t pool) {
@@ -5761,8 +5520,17 @@ bool wait_frame_serial(uint64_t serial) {
     wi.semaphoreCount = 1, wi.pSemaphores = &g->timeline, wi.pValues = &serial;
     return vkWaitSemaphores(g->ctx.device, &wi, UINT64_MAX) == VK_SUCCESS;
 }
-void precompile_shader(const uint8_t* obj, bool vs) {
-    if (g) g->precompile_shader(obj, vs);
+struct ShaderConverter::Out { nb::ShaderLibrary::Writer w; };
+ShaderConverter::ShaderConverter() : out_(g ? new Out{nb::ShaderLibrary::Writer(g->shader_library)} : nullptr) {}
+ShaderConverter::~ShaderConverter() = default;
+int ShaderConverter::convert(const uint8_t* obj, bool vs) {
+    return out_ ? nb::convert_shader(g->shader_library, out_->w, parse_shader(obj, vs), vs) : -1;
+}
+void shader_library_state(uint64_t& shaders, uint64_t& bytes) {
+    shaders = g ? g->shader_library.size() : 0, bytes = g ? g->shader_library.file_bytes() : 0;
+}
+bool precompile_shaders(uint32_t part, std::atomic<uint32_t>& done) {
+    return g && g->shader_library.read_chunk(part, [&](bool vs, const gcn::Result& r) { g->precompile_shader(vs, r), ++done; });
 }
 
 Counters counters() {
@@ -5963,12 +5731,12 @@ void print_stats() {
     std::string why;
     for (auto& [k, v] : s.skip) why += " " + k + "=" + std::to_string(v);
     if (!why.empty()) log("native renderer: skipped:%s", why.c_str());
-    log("native renderer: shaders: %llu translated (%.1f ms; not in the cache: %llu other key, %llu new variant, %llu new code, "
-        "%llu no hash), %llu from the shader cache | pipelines: %.1f ms building, %u queued",
-        (unsigned long long)(s.shaders - g->shader_disk_hits), double(s.t_translate.load()) / 1e6,
-        (unsigned long long)g->shader_miss_key, (unsigned long long)g->shader_miss_variant,
-        (unsigned long long)g->shader_miss_code, (unsigned long long)g->shader_miss_uncacheable,
-        (unsigned long long)g->shader_disk_hits, double(s.t_pipeline_build.load()) / 1e6, g->compiles_queued.load());
+    log("native renderer: shaders: %llu from the library (%.1f ms), %llu converted while playing (%llu variants, %llu programs, "
+        "%llu without a name) | pipelines: %.1f ms building, %u queued",
+        (unsigned long long)g->shaders_from_library, double(s.t_translate.load()) / 1e6,
+        (unsigned long long)(g->made_variant + g->made_program + g->made_unnamed), (unsigned long long)g->made_variant,
+        (unsigned long long)g->made_program, (unsigned long long)g->made_unnamed, double(s.t_pipeline_build.load()) / 1e6,
+        g->compiles_queued.load());
     log("native renderer: pipeline parts: %llu libraries (%.1f ms), %llu fast links (%.1f ms), %llu optimised (%.1f ms)",
         (unsigned long long)g->libs_built.load(), double(g->t_libs.load()) / 1e6, (unsigned long long)g->links.load(),
         double(g->t_link.load()) / 1e6, (unsigned long long)g->optimised.load(), double(g->t_optimise.load()) / 1e6);
