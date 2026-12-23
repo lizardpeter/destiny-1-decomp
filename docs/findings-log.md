@@ -2539,3 +2539,243 @@ scripts drive it.
   session. Type 0 passes the joinability check (00955ef0) for fireteams that take friends only (+0x26 = 1) or invited
   players only (2); 3 is closed to all. The port sets it only for an invitation the backend has confirmed. F10, D1_JOIN_TEST and
   a friend's session stay type 1.
+
+## 2026-12-23: what the last scattered console calls were for
+
+- **What sceKernelMprotect protects**: two 10 MB buffers of zeroes (026e3d80, 026e3d88) that 007ebc40 allocates before the frame
+  packet ring (026e3da0) and after the visibility buffer (026e4040). Nothing reads them: they are guards. Read-only, so a stray
+  write near the rings stops the game at the write. The server's configuration can lift it (001db470 -> 007eced0, its byte
+  +0x78). Whole 64 KB units inside them are protected.
+- **The web API tests are run by nobody**: 002c5160 (a static initialiser) registers them through 000ac280 into the list at
+  01ac80a0. That list is named by 000ac020 alone, whose three callers (000ac280, 002b7e90, 002c4ec0) only add to it (000ac060),
+  and the hook 01ad40a8 that 000ac260 calls is never set. So 002c2350 and 002c4550 are dead, and with them the last callers of
+  sceNpGetOnlineId, sceNpSetNpTitleId and sceRtcGetCurrentTick.
+- **002b5930 and 002bc390 are dead**: the run functions of the jobs c_marketplace_product_info_async_task (in 0266d6b0) and
+  "Platform Profile Async Task" (0266f410). Jobs of that kind run only once 0023afb0 has queued them, and every caller of it is
+  overridden or dead.
+- **What 002962a0 writes** (02653a62, 02653d58, 02653e84, 026540dc, 02655270, 02655300) is read only by 00296240..00296280, for the
+  toolkit's start, the sign-on's token (both replaced) and the tests.
+- **00069720's epoch is ten days off** a Windows FILETIME's. Kept; only the random id of a crash report is made of it.
+- **000b5b60, 000b69e0, 000b6b70, 000b6410, 000b5940** are Doug Lea's malloc 2.8 (mspace_malloc, realloc, memalign, free,
+  create_mspace_with_base) with 0x20 bytes of header and no system memory. No live code reads errno any more.
+- **009489d0** ("release_vhalt") is how the game stops itself; it writes a crash report with 0009c3d0 and 000c0820.
+- **008062a0** (the GPU watchdog) is started only by 008061a0, which is overridden (P0041): the thread does not exist.
+
+## 2026-12-23: Oodle's platform layer
+
+- The engine's settings for Oodle (0006bb90 through 0126ded0(version, settings, 0, 0)): log off, allocation tracking off, workers 0,
+  the file queue without a thread. OodleWork_Init and OodleIOQ_Init still run and make their mutexes and an event.
+- The decoder (0126c8c0, 0126ca00) takes no lock. It reaches the platform layer only to report bad data, through the log's level.
+- Nothing in the executable waits on the work manager's condition variable (01275730): it is only broadcast (012757a0). Its sleepers
+  wait on events (0128ab20). So the PC version has no condition variable there.
+- Every one of the library's thread priorities ends as 767 (B0237).
+
+## Checked
+- Mutations: 108 for the threads and the semaphore, 114 for the files, and 18 rewritten or repeated ones. What survives changes nothing:
+  thread_create's second store of the record (it stores the same pointer again); the name given to a held-back thread's semaphore
+  (only a log's); directory_next's `<` as `<=` (one entry is read past the end, and the next test turns it down).
+- The thread overrides on the real host_sync.cpp, in a program of their own (not kept): four threads held back and started, 400,000
+  turns each under the mutex (taken twice) and the work manager's lock, the event's poll, timed and endless wait.
+- Syntax of the enhanced and the changed native files for Linux and Windows (llvm-mingw). file_device_test passes on Linux.
+- NOT checked: a full build, the game, Windows at run time.
+
+## 2026-12-23: the web request object
+
+- The engine has one object for web requests (made by 0009ea30, kept at 01ac7eb0), derived from DemonWare's bdHTTPWrapper: a queue of
+  four jobs (0009e100 download at an offset, 0009e220 upload, 0009e320 post) and the thread "_DW HTTP Processor" (0009ee20),
+  which does one at a time. 0009e610 cancels one. DemonWare's bdAuth has a wrapper of its own (+0x148).
+- bdHTTPWrapper: +0x28 state (1 running, 2 done, 3 failed, 5 being made), +0x2c what to do (1 PUT, 2 GET, 3 DELETE, 4 COPY,
+  6 POST), +0xbc bytes, +0x4fc status, +0x500 why (1 certificate, 2 no such host). An upload and a post want 200 or 201, a delete 204, the others 2xx.
+- The port's old sceHttpSendRequest made one whole request out of each call, so an upload of more than 10 KB, or through a reader,
+  arrived as several requests; sceHttpAbortRequest did nothing; an answer cut short counted as whole; and a download continued at an offset
+  was given the file from its start, because the backend knows no ranges.
+- The X-D1-Original-URL and User-Agent headers are not sent any more; nothing read them.
+- "Findings" lines 599-602 (libSceHttp is HLE) are history now.
+
+## 2026-12-23: the middleware's threads
+
+- **The spin-then-lock pattern** (`0021aa20`..`0021ba20` and 33 more) is Havok's hkCriticalSection::enter, inlined: `spins` tries with
+  PAUSE between them, then a lock. The functions at 0021axxx are Bungie's c_havok_thread_safe_allocator (name in the binary), which
+  guards the two heaps of Havok's cloth (0084c4b0: 18.1 and 2 MB), with 400 tries.
+- 00ffe380.. is CRIWARE's (its "E2012..." messages), used only by the movie decoder.
+- NP Toolkit's future objects outlive it: static initialisers (002b5a80, 002bc5e0) make five. Nothing completes or awaits one.
+- DemonWare's stopwatch was the wall clock, so a clock set back froze its waits.
+
+## 2026-12-23: Havok's base library
+
+- The callers: the engine's Havok wrapper `00242ce0` starts it (heaps, error handler, file system object, job queue
+  `*02641690` made by `00212620`), `00242b90` ends it; the job queue and the clock serve the cloth (`0084d710` "cloth:solve",
+  `00cf6dc0`'s jobs `00d92d70`, `00ddb030`).
+- File layer: **not used**. `*0291f100` is written by `00c33670` (start), released by `00c337b0` (end), and its address is put in the
+  list of singletons by `00c3a460`; `00c33320` / `00c334f0` walk that list to make and to free, calling nothing else. No other
+  code or data has the address, and the virtual tables `019eedd0`, `019eee50`, `019efb10`, `019efb90` are only named by the
+  functions reconstructed here. live_imports.py called the 13 imports live only because the table of the file system is.
+- The clock: used each time a cloth simulation job runs. The time goes to the job's buffer (+0x2c) and from there to the cloth's
+  simulation (`00cf5bf0`, +0x1c); I did not trace who reads it there.
+- hkSemaphore: made with the job queue at start; waited on and signalled by the queue (`011cbdc0`, `00c3c4b0`, `00c3c5a0`),
+  always by one, maximum 1000.
+- `00c35430`, `00c388e0`, `00c38950`: only from the destructor `01012e00` of `c_runtime_memory_system` (exit). `00c3bd20`: from
+  `00212740`, when Havok is ended.
+
+## 2026-12-23: Wwise's threads, and what delays a sound
+
+- **Which exist.** `AK::EventManager` (the audio thread) and one `AK::IOThread` for the one streaming device (settings in `007c0a50`:
+  scheduler 2, deferred; reads of 32 KB, 8 at once, 380 ms of sound kept ahead for each stream, 30 MB of memory, 5 MB of it for
+  starts of sounds kept loaded). The third, `AK::BankManager`, is compiled in and never made (`018fb904` is 0; `00eb8ef0`
+  sets it so and `007c3de0` leaves it): banks are loaded by the thread that asks, and all of its events and condition variables
+  (`00ef2da0`..`00ef3480`, `00f0bd10`..`00f0c270`) are dead code.
+- **What wakes the audio thread: only the output.** `00f03290` runs rounds of `00ebc4d0`: the commands up to the game's last mark,
+  one frame of 1024 samples (`00f03b90` always answers 1), the wait for the device (`00f03550`). The event the game sets with
+  every batch (`000f5be0` on the queue's +0xa8) has no waiter anywhere.
+- **A sound's delay**, from the game's call to the device: until the next round 0 to 21.3 ms (10.7 on average: commands are taken
+  once a frame, right after the wait, so nothing is gained by waking earlier), then what P0085 keeps ahead and the device's own
+  (13 to 35 ms with a 2.7 ms period, 35 to 57 with 10 ms). The 1024 samples count twice, in the wait and in the queue: a frame
+  of 256 would take about 16 ms off the average (8 from the wait, about 8 of the queue's; worked out, not measured). It is compiled into about 25
+  functions; that is the one real step left for latency.
+- **No fixed sleeps or timed waits** in Wwise while the game runs. Its one sleep (usleep, 100 ms, `00f27f10`) is at the end; every
+  other wait is on a condition or an event without a limit. So Windows' timer granularity can't add delay here.
+- **Priorities.** The console ran both threads at 0x100, above all of the engine's (700), the audio thread on cores 4 and 5 (mask
+  0x30). The PC version kept the numbers and gave them no effect, but for the audio thread's MMCSS task (P0085). The I/O thread
+  had to wait its turn behind the job threads: it only matters when all cores are busy, when a thread of the same priority may
+  run its whole quantum first (some 15 to 30 ms on Windows). Streams have 380 ms in hand, but a sound that starts has none unless
+  its start is kept loaded. It is above normal priority now (Windows only).
+- **The global lock** (`0294cfe0`) is held for a whole frame's mix and let go in the wait. Loading a bank takes it for each object
+  of the bank (`00ec3c70`'s callees), on the thread that asks for the bank: a load that meets a mix waits for it, and a mix waits
+  for one object at most. The other places that take it are the audio thread's, unloading a bank (`00ec1340`), and start and end.
+  How long a mix takes on a PC was not measured; that is how long such a load can stand still.
+- **The sounds' file reads** go into the engine's own queue at priority 2; everything else that reads packages uses 1
+  (`00083c40`'s sixth argument). The queue's report (00080000.c, the loop from 5 down) lists higher numbers first. Not followed
+  further: whether the PC's file service (2 workers) keeps that order when it is full.
+- **A full command queue** (B0249) makes the console's game thread go round at full speed for up to a frame. The queue holds 256 KB,
+  so it takes a burst (thousands of commands between two frames).
+
+## 2026-12-23: a plan for the locks inlined in 238 functions of Wwise's (not done)
+
+Counted in the disassembly of 00e59000..00f28400 and 01210000..0123ffff: 313 lock calls and 368
+unlock calls (57 of them tail jumps) in 238 functions, two locks and two unlocks of them not Wwise's, all `CALL`/`JMP` rel32 to four import stubs (012ab110, 012ab120, 012ab500, 012ab510).
+- A few more of Wwise's lie at 01009cb0..0100a040 (found by the dwthreads branch), outside these counts: the site table must scan the
+  whole executable.
+- Overriding the stubs would be the thin emulation the owner rules out. Reconstructing 238 functions, most of them mixer, music and
+  hierarchy code, only to change their lock is a decompilation of Wwise, and would leave them exactly as they are.
+- **Proposal: replace the calls, not the stubs.** Wwise's `CAkLock` is a class whose whole interface is Lock() and Unlock() with no
+  result; every PC version of Wwise has its own body for it, a CRITICAL_SECTION. So each of the call sites becomes a direct call of
+  the PC's lock (`ak_lock(slot)` / `ak_unlock(slot)`): `records/wwise_locks.tsv` lists every site (address, kind, the slot's
+  origin), and the loader, before the game runs, checks the five bytes at each and points them there. The slot holds the
+  PC's lock itself (an SRW lock with owner and depth, 8 bytes and a side field, or the pointer to a CRITICAL_SECTION with a spin
+  count), made by overrides of the functions that create it. That is what a build of Wwise for the PC is at these calls, and no
+  Sony name, code or handle is left at them.
+- **Proof sketch.** (1) All sites: a linear scan of the code for rel32 to the stubs, checked against `tools/live_imports.py` (which
+  also sees references through data); after the patch the four imports must be FREE. (2) No result is used: scanning on from
+  every call until eax is written or the function calls or ends, eax is read at 4 sites only: 00e592a0 / 00e592d0 (called
+  from 00e58e20..00e74c60 and 00ffd320.., CRIWARE's lock, native on branch native-dwthreads, P0118) and 0123eb90 / 0123ebf0 (nor these). At 4 more the function returns right after an unlock (00ec11d0, 00edcda0, 00f0bfb0, 00f0c270) and 57 sites
+  are tail jumps: for these show that no caller reads eax, by the same scan at their callers. (3) Every slot was made: a slot's
+  origin is a field at a fixed offset or a global (the table's third column); the creators are 00e96360, 00e9a2c0, 00eb8700,
+  00ebb1c0, 00ec1410, 00eca810, 00eed5d0, 00eeffa0, 00f0c520, 00f209c0, 00f21c20, 00f22870, 01217be0 and P0115's. Join the two by
+  the object's type; a slot without a creator would be a static initialiser and must be made at start. (4) Recursion: read in
+  the 13 creators: every lock is type 2 (recursive) but the ones beside the condition variables, so the PC's lock is recursive. (5) A check in the game: a debug
+  build counts lock depth per site and traps on an unlock by another thread.
+- Size: about 13 creators and as many destroyers to reconstruct (small, one pattern), the table and a loader step of some 60
+  lines. The posix pair is used by the I/O thread's lock only (00f27dc0's), 23 functions.
+
+## 2026-12-23: a plan for the TLS emulation (not done)
+
+**What there is** (measured on the 01.33 executable, every one of them):
+- PT_TLS: 0x1ff0 bytes, alignment 8, no initial data (all zero).
+- 2,542 accesses in 924 functions, and every one is the same 16 bytes: `mov rax, fs:[0]` then `add rax, [rip + slot]`. No other
+  use of FS. 45 slots (01a1f168..01a200d0) hold the variables' offsets (-0x1ff0..-8) and are read by nothing else.
+- 43 of the variables are used by 1 to 14 functions each. Two are used everywhere: -0x60 (01a1f268, 1,154 accesses in 542
+  functions) and -0x50 (01a1f290, 1,206 in 337), inlined in what looks like the physics middleware (not checked).
+- No relocation of the executable asks for a module id or a dynamic offset, and `__tls_get_addr` is imported but never
+  called: `pc_tls::DynamicBlocks`, `tls_get_addr`, `t_dtv` and its HLE row are dead now that no other module is loaded.
+- The port's own readers go through `guest_thread_pointer()`: thread.cpp (both) and main_loop.cpp, with a slot's offset.
+
+**What it is**: on Linux that pair is what a compiler emits for a thread_local of the program itself; the slots are what
+a linker relocates (R_X86_64_TPOFF64). The emulation is only that the loader gives each thread a block of its own instead.
+
+Step 1, one commit, no new reconstruction (removes about 150 lines, `pc_guest_tls.h` and its test):
+1. In runtime.cpp: `alignas(64) static thread_local uint8_t t_game_tls[0x2000]` in the program itself, so each thread has it
+   from the system, zeroed, and gives it back when it ends (today 0x1ff0 bytes and more leak for each thread).
+2. Linux: at load, add `(t_game_tls + 0x2000) - __builtin_thread_pointer()` to each of the 45 slots (a table of their addresses, checked:
+   each value in -0x1ff0..-1). The code is not patched at all: FS:[0] is the host's own thread pointer. `arch_prctl(ARCH_SET_GS)` goes.
+3. Windows: FS:[0] means nothing there, so the 9-byte load stays rewritten to `mov rax, gs:[0x1480 + 8 * slot]`, a TlsAlloc slot. What
+   goes is the Tcb: the slot holds the end of the thread's t_game_tls. (The PE form, `gs:[0x58]` and the module's index, needs
+   more than the 16 bytes; a call out would break the "no stack use" that leaf functions may rely on.) Set the slot in a
+   TLS callback of the program (.CRT$XLB, DLL_THREAD_ATTACH), so that any thread has it before it can enter the game's
+   code. Check first that MinGW's thread_local is usable in the callback (GCC's is emulated with a lock and malloc: then
+   allocate the block in the callback with HeapAlloc and free it at DLL_THREAD_DETACH).
+4. `guest_thread_pointer()` becomes the thread pointer the slots are relative to (Linux: `__builtin_thread_pointer()`; Windows: the
+   slot). Delete `tls_create_thread_block`, `tls_set_current`, `tls_destroy_thread_block`, `Tcb`, `HostThread::tcb`, and the calls in main.cpp:94,
+   file_device.cpp:233, host_sync.cpp:228, with the stubs of four tests in native/tests.
+5. Checks: a ctest that maps the 16-byte pair in executable memory with a slot, runs it in two threads and compares it with
+   &t_game_tls; the count of patched loads on Windows == 2,542 (it is logged today: make a difference fatal); thread-exit
+   destructors (pthread keys run after the trampoline returns: static TLS is still there on both systems, but see that the
+   Windows callback's detach frees after winpthreads' destructors, or leave the block to the OS); a thread that the game
+   did not start entering the game's code (file_device's completions); memory over an hour (the leak gone).
+Risk: small on Linux. On Windows the order of callbacks at thread end is the one open question.
+
+Step 2, over time: each of the 43 small variables goes when its 1 to 14 functions are reconstructed (thread_current 000f7bd0 and
+thread_entry 000f7c50 own -0x1078; 000f7940 / 000f7960 own -0x1100; and so on): it becomes a plain `thread_local` of the PC version. They are
+listed below. The two
+inlined ones stay as long as those functions are the original's code; after step 1 they are ordinary TLS on Linux.
+
+**The stack guard**: 26,030 loads of the slot 01a1f100 and 15,533 callers of the stub. It is the compilers' own stack
+protector (the same two names as in libssp and glibc), not a console interface, and it stays as long as the original's
+code runs. What to change:
+1. Move both out of `hle_kernel.cpp` to the C runtime (`pc_libc_process.cpp`), and bind them there: today `native_c_runtime` is asked
+   only for the library "libc", so ask it for these two names of "libkernel" too. Then they are not HLE.
+2. The guard's value is the constant 0x2B992DDFA23249D6, the same in every copy of the port, so it guards nothing against
+   data made for it. Fill it once with 8 random bytes (getrandom / BCryptGenRandom), the lowest byte 0, before link_all and
+   any thread, and never again (frames on the stack hold it).
+3. `__stack_chk_fail`: log the caller's address (describe_addr of the return address) and go through the port's crash
+   report instead of `_exit(134)`, so a smashed stack can be found.
+
+
+The slots (slot, offset, functions):
+
+```
+01a1f168 -0x1ff0 00068600
+01a1f170 -0x1f88 000694d0
+01a1f178 -0x1f80 00079a30
+01a1f210 -0x1468 000e9fa0
+01a1f218 -0x1110 000ed060
+01a1f220 -0x1108 000f69a0 000f6a10 000f6ac0 000f6b00
+01a1f228 -0x1104 000f69a0 000f6a10 000f6b00
+01a1f230 -0x1100 000f7940 000f7960
+01a1f238 -0x10fc 000f7990 000f79e0
+01a1f240 -0x107c 000f7990 000f79e0
+01a1f248 -0x1078 000f7bd0 000f7c50
+01a1f250 -0x1070 000f81b0 000f82a0
+01a1f258 -0x1068 000fc440 000fc460 000fc480 000fc4a0 000fc4e0 000fc500 000fc520 000fc540 000fc560
+01a1f280 -0x1000 002117f0 00211950
+01a1f2d0 -0xff8 0023c9b0 0023cf70 0023cfa0 0023cfd0 0023d100 0023d130
+01a1f2e0 -0xff0 002487e0
+01a1f2e8 -0xf88 0024c180 0024c1c0 0024c220 0024c2b0 0024c4f0 0024c560
+01a1f310 -0xf78 002a35d0
+01a1f380 -0xf3c 002e9f90 002ea0f0 002ea1a0 002ea230 002ea4b0 002ea530 002ea610 002ea6a0
+01a1f388 -0x538 00327c40 00327d60 00327e50 00327f00 00328240 003282b0 00328350 01031ee0 01031fe0
+01a1f390 -0x530 00327c40 00327d60 00327e50
+01a1f3a8 -0x52c 00342a30
+01a1f3b0 -0x50c 00342ab0 00342af0 00342b80 00342cf0
+01a1f3b8 -0x4fc 00342af0
+01a1f3c0 -0x4e4 00342b80
+01a1f3c8 -0x4b0 00342cf0
+01a1f418 -0x490 00594430 00594460
+01a1f4b0 -0x488 007c9160 007c91b0 01055c70
+01a1f4c8 -0x380 007e3860 007e38c0 007e3910 007e39a0 007e3a00
+01a1f578 -0x378 0084c7f0 0084c970
+01a1f5c0 -0x370 00929aa0 009332e0 00933690 00933950 00933b60 00ae2a80
+01a1f5c8 -0x36c 009332e0 00933b60
+01a1ff80 -0x368 00b4d990
+01a1f268 -0x60 542 functions
+01a1f288 -0x58 002117f0 00211950 00242a60 00242b90 00242ce0 00242de0 00242ea0 0084c7f0 0084c970 00c3b730 00c4ffc0 00c55be0 00c679e0 011cbdc0
+01a1f290 -0x50 337 functions
+01a20088 -0x48 0126e4e0
+01a20090 -0x40 0126f890 0126f990
+01a200a0 -0x38 01273f80 01273ff0
+01a200a8 -0x30 01274140 01274160 01274180 012742d0 01274500 012746a0
+01a200b0 -0x28 01274d00 01274e70 01274ef0 01275020 01275100 01275250 01275290 012752d0 01275340 012754a0 01275680
+01a200b8 -0x20 01276420 01276500 01276530 012766b0 01276920 01276e40
+01a200c0 -0x18 01276660 01276680 012766b0
+01a200c8 -0x10 012766b0
+01a200d0 -0x8 01277560
+```

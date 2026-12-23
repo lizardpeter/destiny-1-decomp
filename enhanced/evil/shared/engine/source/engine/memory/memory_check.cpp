@@ -5,6 +5,8 @@
 // sizes, the CRC lanes and the hash are the engine's as before.
 #include "engine/memory/memory_check.h"
 
+#include <cstring>
+
 #include "host_memory.h"
 
 namespace d1::engine {
@@ -61,5 +63,13 @@ D1_GAME_ABI int32_t hash_update_checked_enhanced(void* context, const uint8_t* p
     return ok ? 0 : 0x17;
 }
 D1_ENHANCED(002aed70, hash_update_checked_enhanced);
+
+// P0119: the executable is the only module, and its code is where the port loads it.
+D1_GAME_ABI int32_t module_code_range_enhanced(const char* name, const char*, uint64_t* start, uint64_t* bytes) {
+    const bool found = !*name || std::strcmp(name, "eboot.bin") == 0;
+    *start = found ? kImageBase : 0, *bytes = found ? kCodeBytes : 0;
+    return found ? 0 : 0xa;
+}
+D1_ENHANCED(002aee30, module_code_range_enhanced);
 
 }  // namespace d1::engine

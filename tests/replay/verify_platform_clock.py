@@ -1,4 +1,4 @@
-"""engine/platform/clock.cpp (the engine's clocks 00068e50, 00068e80, 00069790, 000697a0, 00089bf0 and its mutex
+"""engine/platform/clock.cpp (the engine's clocks 00068e50, 00068e80, 00069790, 000697a0, 00089bf0, 000696a0, 000696e0, 00069720 and its mutex
 wrappers 000f3030..000f30d0, 000b2a50 / 000b2a60) against the original (native replay, replay.py).
 
 The console kernel's import stubs are patched to the probe's stand-ins (counters near where ticks * 1000 wraps,
@@ -18,13 +18,14 @@ FUNCTIONS = [("ps4-0133", va, name) for va, name in [
     ("00068e50", "clock_frequency_init"), ("00068e80", "clock_ticks"), ("00069790", "clock_frequency"),
     ("000697a0", "clock_ms"), ("00089bf0", "wall_clock_us"), ("000f3030", "mutex_create_recursive"),
     ("000f30a0", "mutex_destroy"), ("000f30b0", "mutex_lock"), ("000f30c0", "mutex_trylock"),
-    ("000f30d0", "mutex_unlock"), ("000b2a50", "global_lock"), ("000b2a60", "global_unlock")]]
+    ("000f30d0", "mutex_unlock"), ("000b2a50", "global_lock"), ("000b2a60", "global_unlock"),
+    ("000696a0", "wall_clock_s"), ("000696e0", "wall_clock_s32"), ("00069720", "wall_clock_file_time")]]
 CASES = 2000
 GUARD = 0x01a1f100
 # sceKernelGetTscFrequency, ReadTsc, ClockGettime, scePthreadMutexattrInit, MutexattrSettype, MutexInit,
-# MutexattrDestroy, MutexDestroy, MutexLock, MutexTrylock, MutexUnlock (their stubs)
+# MutexattrDestroy, MutexDestroy, MutexLock, MutexTrylock, MutexUnlock, sceKernelGettimeofday (their stubs)
 STUBS = [0x012aac80, 0x012aac90, 0x012aadd0, 0x012ab2c0, 0x012ab2d0, 0x012ab130, 0x012ab2e0, 0x012ab2f0,
-         0x012ab110, 0x012ab300, 0x012ab120]
+         0x012ab110, 0x012ab300, 0x012ab120, 0x012aaca0]
 
 
 def main(eboot):

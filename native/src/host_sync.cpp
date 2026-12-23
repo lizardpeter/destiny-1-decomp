@@ -46,6 +46,12 @@ int host_semaphore_destroy(HostSemaphore* s) {
     delete s;
     return 0;
 }
+// (with its lock held)
+static void semaphore_add(HostSemaphore* s, int n) {
+    s->count += n;
+    if (s->multi > 0) s->cv.notify_all();
+    else for (int i = std::min(n, s->waiters); i > 0; --i) s->cv.notify_one();
+}
 int host_semaphore_signal(HostSemaphore* s, int n) {
     if (!s || n < 1) return kHostInvalid;
     std::lock_guard lk(s->m);
@@ -57,10 +63,13 @@ int host_semaphore_signal(HostSemaphore* s, int n) {
             log("semaphore '%s': signal %d past max %d (count %d) refused", s->name.c_str(), n, s->max, s->count);
         return kHostInvalid;
     }
-    s->count += n;
-    if (s->multi > 0) s->cv.notify_all();
-    else for (int i = std::min(n, s->waiters); i > 0; --i) s->cv.notify_one();
+    semaphore_add(s, n);
     return 0;
+}
+void host_semaphore_fill(HostSemaphore* s, int n) {
+    if (!s) return;
+    std::lock_guard lk(s->m);
+    if (const int fits = std::min(n, s->max - s->count); fits > 0) semaphore_add(s, fits);
 }
 int host_semaphore_wait(HostSemaphore* s, int n, uint32_t* timeout_us) {
     if (!s || n < 1 || n > s->max) return kHostInvalid;

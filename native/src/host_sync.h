@@ -18,6 +18,8 @@ HostSemaphore* host_semaphore_create(int initial, int max, const char* name);
 int host_semaphore_destroy(HostSemaphore* s);
 // n units added; kHostInvalid for n < 1 or past the maximum (the count unchanged).
 int host_semaphore_signal(HostSemaphore* s, int n);
+// n units added, or as many of them as fit under the maximum (n < 1: none).
+void host_semaphore_fill(HostSemaphore* s, int n);
 // n units taken, waiting for them: forever (timeout_us null) or up to *timeout_us, the time left written back
 // (0 and kHostTimedOut when it runs out); kHostInvalid for n < 1 or past the maximum.
 int host_semaphore_wait(HostSemaphore* s, int n, uint32_t* timeout_us);

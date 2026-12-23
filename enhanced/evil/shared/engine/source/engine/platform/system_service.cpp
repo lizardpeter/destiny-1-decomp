@@ -28,7 +28,6 @@ D1_GAME_ABI void language_init_enhanced() { image_global<uint32_t>(kLanguage) = 
 D1_ENHANCED(00291870, language_init_enhanced);
 
 D1_GAME_ABI void network_events_tick_enhanced() {
-    game_function<D1_GAME_ABI int32_t()>(0x012ab6f0)();  // sceNpCheckCallback (the online services are still HLE)
     if (native_take_invitation(&image_global<Invitation>(kInvitationSession), sizeof(Invitation)))
         __atomic_store_n(&image_global<int32_t>(kPendingEvents + kInvitation * 4), 1, __ATOMIC_SEQ_CST);
     tell_network_events();

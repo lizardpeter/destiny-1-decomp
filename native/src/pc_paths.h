@@ -12,6 +12,7 @@ struct Info {
     std::filesystem::file_type type = std::filesystem::file_type::none;
     uint64_t size = 0;
     std::filesystem::file_time_type modified{};
+    std::filesystem::perms permissions = std::filesystem::perms::none;
 };
 class Paths {
     std::filesystem::path assets_, data_;
@@ -59,7 +60,7 @@ public:
         if (ec) return {};
         auto st = std::filesystem::status(path, ec);
         if (ec) return {};
-        Info info; info.type = st.type();
+        Info info; info.type = st.type(); info.permissions = st.permissions();
         if (std::filesystem::is_regular_file(st)) { info.size = std::filesystem::file_size(path, ec); if (ec) return {}; }
         info.modified = std::filesystem::last_write_time(path, ec);
         if (ec) return {};

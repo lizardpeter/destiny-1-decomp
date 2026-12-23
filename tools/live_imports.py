@@ -96,10 +96,14 @@ for f in refs:
         if t in stub: callers[stub[t]].add(f); (live[stub[t]].add(f) if f in seen else 0)
         elif t in slot and f not in stub: callers[slot[t]].add(f); (live[slot[t]].add(f) if f in seen else 0)
         elif t in fs: rev[t].add(f)
-ret=set((a,b) for a,b in re.findall(r'\{"(lib\w+)", "(\w+)", "P\d+"',rt))
+# An override that calls an import's stub itself is a caller, too.
+for f in subprocess.run("grep -rlE '0x0[0-9a-f]{7}' enhanced native/src",shell=True,capture_output=True,text=True).stdout.split():
+    for x in re.findall(r'0x0[0-9a-f]{7}',re.sub(r'//.*','',open(f).read())):
+        if int(x,16) in stub: callers[stub[int(x,16)]].add(f); live[stub[int(x,16)]].add(f)
+ret=set((a,b) for a,b in re.findall(r'\{"(lib\w+)", "(\w+)", "P\d+[^"]*"',rt))
 if __name__=='__main__':
     for k in sorted(callers):
         if k in ret:
-            if live[k]: print('RETIRED BUT LIVE',k,[hex(x) for x in live[k]][:3])
-        elif not live[k]: print('FREE',k[0],k[1],' '.join(hex(x) for x in sorted(callers[k]) if x in over),'|',len(callers[k]))
+            if live[k]: print('RETIRED BUT LIVE',k,[x if isinstance(x,str) else hex(x) for x in live[k]][:3])
+        elif not live[k]: print('FREE',k[0],k[1],' '.join(hex(x) for x in sorted(y for y in callers[k] if not isinstance(y,str)) if x in over),'|',len(callers[k]))
     c=collections.Counter(k[0] for k in callers if k not in ret and live[k]); print('left',dict(c))

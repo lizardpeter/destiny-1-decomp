@@ -188,5 +188,6 @@ void device_close() {
     g_thread.join();
 }
 void mixer_thread_priority() { join_mmcss("Pro Audio"); }
+void stream_thread_priority() { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST); }
 
 }  // namespace d1::audio

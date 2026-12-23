@@ -126,6 +126,7 @@ add_executable(d1-native
   src/pc_libc_printf.cpp
   src/pc_libc_strtod.cpp
   src/host_sync.cpp
+  src/host_condition.cpp
   src/host_heap.cpp
   src/pc_cxxabi.cpp
   src/pc_libc_process.cpp
@@ -134,11 +135,9 @@ add_executable(d1-native
   src/pc_libc_scanf.cpp
   src/pc_libc_wprintf.cpp
   src/pc_cxx_runtime.cpp
-  src/fios_imports.cpp
   src/file_device.cpp
   src/hle_kernel.cpp
   src/hle_pthread.cpp
-  src/hle_services.cpp
   src/native_system.cpp
   src/native_trophies.cpp
   src/backend_ask.cpp
@@ -152,12 +151,10 @@ add_executable(d1-native
   src/native_controller.cpp
   src/native_input.cpp
   src/hle_gpu.cpp
-  src/hle_audio.cpp
   src/native_audio.cpp
   src/native_voice.cpp
   src/frame_latency.cpp
-  src/hle_net.cpp
-  src/hle_http.cpp
+  src/pc_http.cpp
   src/hooks.cpp
   src/native_gfx.cpp
   src/settings.cpp
@@ -313,6 +310,19 @@ if(WIN32)
   target_link_libraries(pc-socket-test PRIVATE ws2_32 -static)
 endif()
 add_test(NAME pc-socket COMMAND pc-socket-test)
+add_executable(pc-http-test tests/pc_http_test.cpp src/pc_http.cpp src/backend_ask.cpp src/pc_socket.cpp src/pc_network.cpp)
+target_include_directories(pc-http-test PRIVATE src)
+target_link_libraries(pc-http-test PRIVATE Threads::Threads)
+if(WIN32)
+  target_link_libraries(pc-http-test PRIVATE ws2_32 -static)
+endif()
+add_test(NAME pc-http COMMAND pc-http-test)
+if(NOT WIN32)
+  add_executable(wwise-threads-test tests/wwise_threads_test.cpp ../enhanced/external_libraries/wwise/threads.cpp src/host_sync.cpp src/host_condition.cpp)
+  target_include_directories(wwise-threads-test PRIVATE src ../include)
+  target_link_libraries(wwise-threads-test PRIVATE Threads::Threads)
+  add_test(NAME wwise-threads COMMAND wwise-threads-test)
+endif()
 add_executable(session-test tests/session_test.cpp)
 target_include_directories(session-test PRIVATE src)
 if(WIN32)
@@ -412,16 +422,6 @@ if(NOT WIN32)
   target_link_libraries(file-device-test PRIVATE Threads::Threads)
   add_test(NAME file-device COMMAND file-device-test "${CMAKE_CURRENT_BINARY_DIR}/file-device-test-dir")
   set_tests_properties(file-device PROPERTIES TIMEOUT 30)
-endif()
-
-# Uses the real production adapter and callback assembly, with simulated retail
-# runtime/TLS/mapping hooks. Does not load game modules or require a GPU.
-if(NOT WIN32)
-  add_executable(fios-imports-test tests/fios_imports_test.cpp src/fios_imports.cpp src/file_device.cpp)
-  target_include_directories(fios-imports-test PRIVATE src)
-  target_link_libraries(fios-imports-test PRIVATE Threads::Threads)
-  add_test(NAME fios-imports COMMAND fios-imports-test "${CMAKE_CURRENT_BINARY_DIR}/fios-imports-test-dir")
-  set_tests_properties(fios-imports PROPERTIES TIMEOUT 30)
 endif()
 
 # Independent bounded mspace model; not an imported retail allocator yet.

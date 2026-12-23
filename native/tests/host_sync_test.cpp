@@ -55,6 +55,16 @@ int main() {
     t = 2000000;
     check(host_semaphore_wait(s, 1, &t) == 0 && t < 2000000 && t > 0, "a timed wait that is signalled has time left");
     w2.join();
+    host_semaphore_fill(s, 5);
+    check(host_semaphore_signal(s, 1) == kHostInvalid && host_semaphore_wait(s, 2, nullptr) == 0, "filled to the maximum, no further");
+    host_semaphore_fill(s, 0), host_semaphore_fill(s, -1), t = 1000;
+    check(host_semaphore_wait(s, 1, &t) == kHostTimedOut, "a fill with nothing adds nothing");
+    std::atomic<int> filled{0};
+    std::thread f1([&] { host_semaphore_wait(s, 1, nullptr), ++filled; }), f2([&] { host_semaphore_wait(s, 1, nullptr), ++filled; });
+    settle();
+    host_semaphore_fill(s, 1000);
+    f1.join(), f2.join();
+    check(filled == 2, "a fill wakes the threads that wait");
     check(host_semaphore_destroy(s) == 0, "destroyed when nothing waits");
 
     // event flags

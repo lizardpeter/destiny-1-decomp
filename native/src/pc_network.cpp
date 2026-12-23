@@ -65,13 +65,6 @@ uint32_t address_towards(uint32_t ip) {
 }
 }  // namespace
 
-bool backend_route(const char* host, uint32_t* addr_be) {
-    uint32_t ip;
-    if (!pc::network_find(host, ip)) return false;
-    *addr_be = htonl(ip);
-    return true;
-}
-
 namespace pc {
 
 bool network_on() {

@@ -100,6 +100,27 @@ std::error_code sync(uint32_t file) {
     auto f = service().file(file);
     return f ? f->sync() : pc_io::error(std::errc::bad_file_descriptor);
 }
+std::error_code resize(uint32_t file, uint64_t bytes) {
+    auto f = service().file(file);
+    return f ? f->resize(bytes) : pc_io::error(std::errc::bad_file_descriptor);
+}
+uint64_t read_from(uint32_t file, uint64_t offset, void* dst, uint64_t count, std::error_code& ec) {
+    auto f = service().file(file);
+    if (!f) { ec = pc_io::error(std::errc::bad_file_descriptor); return 0; }
+    const auto r = f->read_at(offset, dst, count);
+    ec = r.error;
+    return r.bytes;
+}
+uint64_t write_to(uint32_t file, uint64_t offset, const void* src, uint64_t count, std::error_code& ec) {
+    auto f = service().file(file);
+    if (!f) { ec = pc_io::error(std::errc::bad_file_descriptor); return 0; }
+    const auto r = f->write_at(offset, src, count);
+    ec = r.error;
+    return r.bytes;
+}
+namespace {
+constexpr auto kWritable = std::filesystem::perms::owner_write | std::filesystem::perms::group_write | std::filesystem::perms::others_write;
+}
 std::optional<Stat> stat(const char* name, std::error_code& ec) {
     auto p = resolve(name, false, ec);
     if (!p) return {};
@@ -108,9 +129,18 @@ std::optional<Stat> stat(const char* name, std::error_code& ec) {
     Stat s;
     s.size = info->size;
     s.directory = info->type == std::filesystem::file_type::directory;
+    s.read_only = p->root == pc_io::Root::assets || (info->permissions & kWritable) == std::filesystem::perms::none;
     const auto t = std::chrono::file_clock::to_sys(info->modified);
     s.modified_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count();
     return s;
+}
+std::optional<Stat> stat_file(uint32_t file, std::error_code& ec) {
+    auto f = service().file(file);
+    if (!f) { ec = pc_io::error(std::errc::bad_file_descriptor); return {}; }
+    const auto r = f->status();
+    ec = r.error;
+    if (ec) return {};
+    return Stat{r.size, r.modified * 1000000000, false, r.read_only};
 }
 std::error_code unlink(const char* name) {
     std::error_code ec;
@@ -139,6 +169,28 @@ std::error_code rename(const char* from, const char* to) {
     const auto dst = service().paths().resolve(b->root, b->relative, true, ec);
     if (ec) return ec;
     patiently(ec, [&](std::error_code& why) { return std::filesystem::rename(src, dst, why), 0; });
+    return ec;
+}
+namespace {
+// The host's path of a name whose file is to be changed.
+std::filesystem::path changeable(const char* name, std::error_code& ec) {
+    auto p = resolve(name, true, ec);
+    return p ? service().paths().resolve(p->root, p->relative, true, ec) : std::filesystem::path();
+}
+}  // namespace
+std::error_code set_read_only(const char* name, bool read_only) {
+    std::error_code ec;
+    const auto full = changeable(name, ec);
+    if (!ec)
+        std::filesystem::permissions(full, read_only ? kWritable : std::filesystem::perms::owner_write,
+                                     read_only ? std::filesystem::perm_options::remove : std::filesystem::perm_options::add, ec);
+    return ec;
+}
+std::error_code set_modified(const char* name, int64_t seconds) {
+    std::error_code ec;
+    const auto full = changeable(name, ec);
+    const auto at = std::chrono::sys_time<std::chrono::seconds>(std::chrono::seconds(seconds));
+    if (!ec) std::filesystem::last_write_time(full, std::chrono::file_clock::from_sys(at), ec);
     return ec;
 }
 std::error_code mkdir(const char* name) {

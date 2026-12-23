@@ -1,8 +1,7 @@
 // P0079: the engine's descriptor file API on the PC's own. Its calls are the PC file device's
 // (native/src/file_device.h): a descriptor is the device's file id (the descriptors stay inside this API: its
 // callers only pass them back), an open mode the host's options, a stat the device's (size, modification
-// time). errno gets the number the game's C library uses for the host condition (FreeBSD's), where the
-// console stored a kernel status (B0226 fixed). A copy whose source can't be stat'ed fails (B0227 fixed: the
+// time). errno isn't set: no live code reads it (the console stored a kernel status there, B0226). A copy whose source can't be stat'ed fails (B0227 fixed: the
 // console used a stale register as its size).
 #include "engine/io/file_stream.h"
 
@@ -12,9 +11,6 @@
 
 namespace d1::engine {
 namespace {
-void set_errno(const std::error_code& ec) {
-    *game_function<D1_GAME_ABI int32_t*()>(0x012aaeb0)() = file_device::game_errno(ec);
-}
 void translate(const char* path, char* out) {
     game_function<D1_GAME_ABI void(const char*, char*, int32_t)>(0x000886e0)(path, out, 0x100);
 }
@@ -65,7 +61,7 @@ D1_ENHANCED(0008ca60, fs_close_enhanced);
 D1_GAME_ABI int64_t fs_read_enhanced(void* dst, int64_t size, int64_t count, int32_t fd) {
     std::error_code ec;
     const uint64_t n = file_device::read(uint32_t(fd), dst, uint64_t(count * size), ec);
-    if (ec) { set_errno(ec); return 0; }
+    if (ec) return 0;
     return int64_t(n);
 }
 D1_ENHANCED(0008ca70, fs_read_enhanced);
@@ -73,7 +69,7 @@ D1_ENHANCED(0008ca70, fs_read_enhanced);
 D1_GAME_ABI int64_t fs_write_enhanced(const void* src, int64_t size, int64_t count, int32_t fd) {
     std::error_code ec;
     const uint64_t n = file_device::write(uint32_t(fd), src, uint64_t(count * size), ec);
-    if (ec) { set_errno(ec); return 0; }
+    if (ec) return 0;
     return int64_t(n);
 }
 D1_ENHANCED(0008cab0, fs_write_enhanced);
@@ -83,10 +79,7 @@ D1_ENHANCED(0008cab0, fs_write_enhanced);
 D1_GAME_ABI char* fs_gets_enhanced(char* buf, int64_t n, int32_t fd) {
     std::error_code ec;
     const int64_t at = file_device::seek(uint32_t(fd), 0, 1, ec);
-    if (ec) {
-        set_errno(ec);
-        return buf;
-    }
+    if (ec) return buf;
     bool none = n < 2;
     int64_t kept = 0;
     if (n >= 2) {
@@ -131,7 +124,7 @@ D1_GAME_ABI int64_t fs_puts_enhanced(const char* s, int32_t fd) {
     const int64_t len = int64_t(std::strlen(s));
     std::error_code ec;
     int64_t n = int64_t(file_device::write(uint32_t(fd), s, uint64_t(len), ec));
-    if (ec) set_errno(ec), n = 0;
+    if (ec) n = 0;
     return len == n ? n : -1;
 }
 D1_ENHANCED(0008cc40, fs_puts_enhanced);
@@ -159,16 +152,16 @@ D1_GAME_ABI bool fs_rename_enhanced(const char* from, const char* to) {
 D1_ENHANCED(0008cd50, fs_rename_enhanced);
 
 D1_GAME_ABI void fs_sync_enhanced(int32_t fd) {
-    if (const auto ec = file_device::sync(uint32_t(fd))) set_errno(ec);
+    file_device::sync(uint32_t(fd));
 }
 D1_ENHANCED(0008cdd0, fs_sync_enhanced);
 
 D1_GAME_ABI bool fs_at_end_enhanced(int32_t fd) {
     std::error_code ec;
     const int64_t at = file_device::seek(uint32_t(fd), 0, 1, ec);
-    if (ec) { set_errno(ec); return false; }
+    if (ec) return false;
     const int64_t end = file_device::seek(uint32_t(fd), 0, 2, ec);
-    if (ec) { set_errno(ec); return false; }
+    if (ec) return false;
     file_device::seek(uint32_t(fd), at, 0, ec);
     return !ec && at >= end;
 }
@@ -184,7 +177,7 @@ D1_ENHANCED(0008ce80, fs_seek_enhanced);
 D1_GAME_ABI int64_t fs_tell_enhanced(int32_t fd) {
     std::error_code ec;
     const int64_t at = file_device::seek(uint32_t(fd), 0, 1, ec);
-    if (ec) { set_errno(ec); return -1; }
+    if (ec) return -1;
     return at;
 }
 D1_ENHANCED(0008cea0, fs_tell_enhanced);
@@ -260,11 +253,11 @@ D1_GAME_ABI bool fs_copy_enhanced(const char* from, const char* to, int32_t over
             ok = true;
             if (left <= 0) break;
             int64_t n = int64_t(file_device::read(uint32_t(src), buffer, 0x10000, ec));
-            if (ec) set_errno(ec), n = 0;
+            if (ec) n = 0;
             ok = false;
             if (n != 0x10000 && n != left) break;
             int64_t w = int64_t(file_device::write(uint32_t(dst), buffer, uint64_t(n), ec));
-            if (ec) set_errno(ec), w = 0;
+            if (ec) w = 0;
             left -= w;
             if (n != w) break;
         }

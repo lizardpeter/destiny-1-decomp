@@ -51,4 +51,5 @@ bool device_running() { return false; }
 void device_close() {}
 #endif
 void mixer_thread_priority() {}
+void stream_thread_priority() {}
 }  // namespace d1::audio

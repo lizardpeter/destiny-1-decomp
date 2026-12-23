@@ -165,6 +165,22 @@ public:
         if (st.st_size < 0) return {0, error(std::errc::io_error)};
         return {uint64_t(st.st_size), {}};
     }
+    struct Status {
+        uint64_t size = 0;
+        int64_t modified = 0;    // seconds since 1970
+        bool read_only = false;  // by the host's permissions
+        std::error_code error;
+    };
+    Status status() const {
+#ifdef _WIN32
+        struct _stat64 st{};
+        if (_fstat64(fd_, &st)) return {0, 0, false, os_error()};
+#else
+        struct stat st{};
+        if (fstat(fd_, &st)) return {0, 0, false, os_error()};
+#endif
+        return {uint64_t(st.st_size), int64_t(st.st_mtime), !(st.st_mode & 0222), {}};
+    }
     enum class Origin { begin, current, end };
     Result seek(int64_t delta, Origin origin) {
         std::lock_guard lock(cursor_mutex_);
@@ -181,6 +197,18 @@ public:
         cursor_ = base; return {base, {}};
     }
     uint64_t tell() { std::lock_guard lock(cursor_mutex_); return cursor_; }
+    // The file cut off at `size` bytes, or filled up to them with zeros.
+    std::error_code resize(uint64_t size) {
+        if (access_ == Access::read) return error(std::errc::bad_file_descriptor);
+        if (!valid_range(0, size)) return error(std::errc::invalid_argument);
+#ifdef _WIN32
+        std::lock_guard lock(io_mutex_);
+        if (const int e = _chsize_s(fd_, static_cast<int64_t>(size))) return {e, std::generic_category()};
+#else
+        if (ftruncate(fd_, static_cast<off_t>(size))) return os_error();
+#endif
+        return {};
+    }
     std::error_code sync() {
 #ifdef _WIN32
         std::lock_guard lock(io_mutex_);

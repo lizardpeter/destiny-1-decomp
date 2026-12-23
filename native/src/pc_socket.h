@@ -71,6 +71,7 @@ int socket_receive_from(int s, void* data, int size, SocketAddress& from);
 constexpr int kSocketsWaited = 64;
 int socket_wait(const int* sockets, int count, int ms);
 bool socket_has_data(int s);
+int socket_wait_to_send(int s, int ms);  // the same for one that is to send, or to connect (then ask socket_connection)
 Connection socket_connection(int s);
 
 SocketError socket_error();      // why the thread's last call here failed

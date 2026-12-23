@@ -19,12 +19,15 @@ struct ListLabel {
 
 struct OrderingSystem {
     ListLabel* labels;          // +0x00 0x200 of them, used in turn
-    uint8_t unknown_08[0x18];
+    uint32_t oldest, next;      // +0x08 the labels in use are [oldest, next)
+    uint8_t unknown_10[4];
+    int32_t waits_to_report;    // +0x14 counted down by each wait, to 0
+    uint8_t unknown_18[8];
     volatile int32_t* reached;  // +0x20 the last label the GPU wrote
-    uint8_t unknown_28[8];
+    uint8_t* shared;            // +0x28 the system itself, for the calls that read and swap `oldest`
     void* pool;                 // +0x30 the blocks (0006b150)
 };
-static_assert(offsetof(OrderingSystem, reached) == 0x20 && offsetof(OrderingSystem, pool) == 0x30);
+static_assert(offsetof(OrderingSystem, waits_to_report) == 0x14 && offsetof(OrderingSystem, reached) == 0x20 && offsetof(OrderingSystem, pool) == 0x30);
 
 constexpr uint32_t kCommandBlockBytes = 0x80000;
 
@@ -34,6 +37,10 @@ D1_GAME_ABI void ordering_init(OrderingSystem* o, uint32_t bytes);
 D1_GAME_ABI void ordering_list_memory(OrderingSystem* o, GfxContext** context);
 // 007ef3a0: the list ends: its label takes the list's blocks, and (flush 1) the GPU writes the label there.
 D1_GAME_ABI void ordering_end_label(OrderingSystem* o, uint32_t flush, uint32_t slot, CmdListRecord* record, GfxContext* context);
+// 007ef180: waits until the GPU has reached the oldest label, then frees it and gives its list's blocks back.
+D1_GAME_ABI void ordering_retire_oldest(OrderingSystem* o);
+constexpr int32_t kLabelFreed = int32_t(0xcdcdcdcd);  // its `block`
+constexpr uint32_t kOrderingLabels = 0x200;
 // 007e5d50: one of the six worker devices.
 D1_GAME_ABI bool worker_device_init(GfxDevice* device, GfxGlobals* globals);
 

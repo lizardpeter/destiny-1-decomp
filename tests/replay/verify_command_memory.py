@@ -14,8 +14,10 @@ import sys
 import replay
 
 FUNCTIONS = [("ps4-0133", "007ef7d0", "ordering_init"), ("ps4-0133", "007ef9c0", "ordering_list_memory"),
-             ("ps4-0133", "007ef3a0", "ordering_end_label"), ("ps4-0133", "007e5d50", "worker_device_init")]
+             ("ps4-0133", "007ef3a0", "ordering_end_label"), ("ps4-0133", "007e5d50", "worker_device_init"),
+             ("ps4-0133", "007ef180", "ordering_retire_oldest")]
 HOOKS = [0x12aacb0, 0x6b100, 0x6b150, 0x7ef560, 0xb49b0, 0x6b190, 0x7ef8b0, 0xf7d2f0, 0x6b0c0, 0xf80c90, 0xf8a990, 0xb48f0, 0xf8eba0]
+RETIRE_HOOKS = [0x57e60, 0x57fb0, 0x12ab3b0, 0x6aef0]  # (atomic load and swap, sceKernelUsleep, the pool's blocks back)
 CASES = 4000
 SYSTEM, LABELS, RECORD, CONTEXT = 0x0, 0x40, 0x1040, 0x1980  # (in the probe's memory)
 SIZE = CONTEXT + 0xE60 + 0x20
@@ -32,6 +34,8 @@ def main(eboot):
             for i, va in enumerate(HOOKS):
                 mem[va:va + 12] = b"\x48\xb8" + struct.pack("<Q", lib.probe_hook(i)) + b"\xff\xe0"
             struct.pack_into("<Q", mem.view, 0x01a231f0, lib.probe_hook(len(HOOKS)))
+            for i, va in enumerate(RETIRE_HOOKS):
+                mem[va:va + 12] = b"\x48\xb8" + struct.pack("<Q", lib.probe_hook(len(HOOKS) + 1 + i)) + b"\xff\xe0"
             v = C.c_void_p
             orig = [C.CFUNCTYPE(None, v, C.c_uint32)(mem.addr + 0x7ef7d0), C.CFUNCTYPE(None, v, v)(mem.addr + 0x7ef9c0),
                     C.CFUNCTYPE(None, v, C.c_uint32, C.c_uint32, v, v)(mem.addr + 0x7ef3a0), C.CFUNCTYPE(C.c_uint8, v, v)(mem.addr + 0x7e5d50)]
@@ -75,6 +79,18 @@ def main(eboot):
                     expect[SIZE + 0x60:SIZE + 0x60 + 2 * 0xE60] = bytes(2 * 0xE60)
                 if calls != want or after != bytes(expect) or r != int(which == 3):
                     raise AssertionError(("enhanced", which, case, [hex(x) for x in calls], [hex(i) for i in range(len(m)) if after[i] != expect[i]][:8]))
+            lib.probe_retire.argtypes = [C.c_uint64, C.c_int, C.c_uint64, C.c_void_p]
+            for case in range(CASES):
+                seed, got = rng.getrandbits(64), []
+                for side in range(3):
+                    n = lib.probe_retire(mem.addr + 0x7ef180, side, seed, out)
+                    got.append((list(out[:n]), out[n], out[n + 1]))
+                if got[0] != got[1]: raise AssertionError(("ordering_retire_oldest", case, got[:2]))
+                if not got[0][2]:  # (no other thread)
+                    sleeps = lambda c: sum(c[i:i + 2] == [20, 30] for i in range(len(c)))
+                    if got[2][1] != got[0][1] or len(got[2][0]) != 2 * sleeps(got[0][0]) or sleeps(got[2][0]) != sleeps(got[0][0]):
+                        raise AssertionError(("ordering_retire_oldest enhanced", case, got))
+            print(f"ordering_retire_oldest: {CASES} cases identical, enhanced checked")
             print(f"ordering_init, ordering_list_memory, ordering_end_label, worker_device_init: {CASES} cases identical; "
                   "enhanced: no command memory, no packet, the same labels", flush=True)
 

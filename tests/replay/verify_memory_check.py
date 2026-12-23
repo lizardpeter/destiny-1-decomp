@@ -1,5 +1,5 @@
 """engine/memory/memory_check.cpp (memory_report_refresh 00058490, crc32_lanes_update_checked 002aec30,
-hash_update_checked 002aed70) against the original (native replay, replay.py).
+hash_update_checked 002aed70, module_code_range 002aee30) against the original (native replay, replay.py).
 
 The console kernel's virtual and protection query stubs, and the hash the second check feeds (0006d960), are
 patched to the probe's stand-ins, whose answers come from the case's seed (regions of every kind and name,
@@ -21,14 +21,15 @@ import sys
 import replay
 
 FUNCTIONS = [("ps4-0133", "00058490", "memory_report_refresh"), ("ps4-0133", "002aec30", "crc32_lanes_update_checked"),
-             ("ps4-0133", "002aed70", "hash_update_checked")]
+             ("ps4-0133", "002aed70", "hash_update_checked"), ("ps4-0133", "002aee30", "module_code_range")]
 CASES = 6000
 GUARD = 0x01a1f100
 REPORT = 0x01a22e98
 SEGMENTS = 0x01a1f120
 TABLE = 0x0265b090
-# sceKernelVirtualQuery, sceKernelQueryMemoryProtection (their stubs), and the hash 0006d960
-STUBS = [0x012aab60, 0x012ab790, 0x0006d960]
+# sceKernelVirtualQuery, sceKernelQueryMemoryProtection (their stubs), and the hash 0006d960; sceKernelGetModuleList,
+# sceKernelGetModuleInfo, strcmp, strlen
+STUBS = [0x012aab60, 0x012ab790, 0x0006d960, 0x012aac10, 0x012aac20, 0x012aa800, 0x000652b0]
 ADDR = {0: 0x058490, 1: 0x2aec30, 2: 0x2aed70}
 
 
@@ -105,6 +106,17 @@ def main(eboot):
                             # (the CRC lanes and result the same; the kernel's queries gone)
                             raise AssertionError(("enhanced", case, which, mode, o[:3], e[:3]))
                         checked_e[which] += 1
+            lib.probe_module.argtypes = [C.c_uint64, C.c_int, C.c_uint64, C.c_int, C.c_void_p]
+            for case in range(CASES):
+                seed, name, out = rng.getrandbits(64), case % 6, []
+                for side in range(3):
+                    r = (C.c_uint64 * 4)()
+                    lib.probe_module(mem.addr + 0x2aee30, side, seed, name, r)
+                    out.append(list(r))
+                if out[0] != out[1]:
+                    raise AssertionError(("module_code_range", case, out))
+                if out[2] != ([0, 0x800000000, 0x18d4394, 0] if name in (0, 2) else [0xa, 0, 0, 0]):
+                    raise AssertionError(("module_code_range enhanced", case, out[2]))
             print(f"memory checks: {CASES} cases, faithful identical {checked}, enhanced checked {checked_e}", flush=True)
 
 
