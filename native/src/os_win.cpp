@@ -291,8 +291,14 @@ void sleep_us(uint64_t us) {
     // game's threads poll with short sleeps, and spinning those out (as this did for any
     // sleep under 0.6 ms and the last 0.5 ms of longer ones) kept every core busy. Long
     // sleeps (frame pacing) spin only their last 0.3 ms, for precision.
-    static thread_local HANDLE timer = CreateWaitableTimerExW(
-        nullptr, nullptr, 0x00000002 /*CREATE_WAITABLE_TIMER_HIGH_RESOLUTION*/, TIMER_ALL_ACCESS);
+    struct Timer {
+        const HANDLE h = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002 /*CREATE_WAITABLE_TIMER_HIGH_RESOLUTION*/, TIMER_ALL_ACCESS);
+        ~Timer() {
+            if (h) CloseHandle(h);
+        }
+    };
+    static thread_local const Timer own;  // (the thread's, and ends with it)
+    const HANDLE timer = own.h;
     const uint64_t spin = us >= 2000 ? 300 : 0;
     LARGE_INTEGER f, t0, t;
     QueryPerformanceFrequency(&f);
@@ -309,16 +315,6 @@ void sleep_us(uint64_t us) {
     } while (t.QuadPart < end);
 }
 
-void set_thread_name(const char* name) {
-    using SetDescFn = HRESULT(WINAPI*)(HANDLE, PCWSTR);
-    static auto fn = reinterpret_cast<SetDescFn>(GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "SetThreadDescription"));
-    if (!fn || !name) return;
-    wchar_t w[64];
-    MultiByteToWideChar(CP_UTF8, 0, name, -1, w, 64);
-    fn(GetCurrentThread(), w);
-}
-
-// ------------------------------------------------------------------ files
 static std::wstring widen(const std::string& s) {
     std::wstring w(MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0), 0);
     MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, w.data(), int(w.size()));
@@ -326,6 +322,14 @@ static std::wstring widen(const std::string& s) {
     return w;
 }
 
+void set_thread_name(const char* name) {
+    using SetDescFn = HRESULT(WINAPI*)(HANDLE, PCWSTR);
+    static auto fn = reinterpret_cast<SetDescFn>(GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "SetThreadDescription"));
+    if (!fn || !name) return;
+    fn(GetCurrentThread(), widen(name).c_str());
+}
+
+// ------------------------------------------------------------------ files
 std::string exe_dir() {
     wchar_t w[MAX_PATH * 4];
     DWORD n = GetModuleFileNameW(nullptr, w, DWORD(std::size(w)));
