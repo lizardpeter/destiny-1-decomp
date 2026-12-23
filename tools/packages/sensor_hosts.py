@@ -13,7 +13,8 @@ executable's offsets into the template are these from the head:
   client senses it at all (00123db0): an object without it reports neither its life nor its use.
 
 Writes <out dir>/sequences.tsv (default analysis/ps4-0133/worlds): group, index, seconds (`-` where there is nothing
-to play), and <out dir>/objects.tsv: group, index, identifier, sensed (0/1), for the objects that have an identifier.
+to play), and <out dir>/objects.tsv: group, index, identifier (`-` none), sensed (0/1), for the objects that have an
+identifier or are not sensed (every other object is sensed and has no identifier).
 A row whose tags disagree has a line for each value. Generated output: never edit either, re-run this.
 """
 import struct
@@ -50,7 +51,7 @@ def read_bundle(P, tag, sequences, objects):
             sequences.setdefault((bundle, index), set()).add(sequence(h, squads.head_offset(h, bundle, kind, index, SEQUENCE_STATE)))
         elif kind == OBJECT:
             name, sensed = interactable(h, squads.head_offset(h, bundle, kind, index, OBJECT_STATE))
-            if name != NO_NAME:
+            if name != NO_NAME or not sensed:
                 objects.setdefault((bundle, index), set()).add((name, sensed))
 
 
@@ -63,7 +64,7 @@ def sequence_lines(sequences):
 def object_lines(objects):
     for (b, i), values in sorted(objects.items()):
         for name, sensed in sorted(values):
-            yield f"0x{b:08x}\t{i}\t{name:08x}\t{sensed}"
+            yield f"0x{b:08x}\t{i}\t" + ("-" if name == NO_NAME else f"{name:08x}") + f"\t{sensed}"
 
 
 def main():

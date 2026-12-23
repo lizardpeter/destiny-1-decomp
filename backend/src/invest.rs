@@ -310,14 +310,15 @@ fn decode_scalar(r: &mut BitReader, m: &Member) -> Value {
             let h = if r.bit() { Some(Value::Int(((r.bits(32) << 6) | r.bits(6)) as i64)) } else { None };
             Value::Struct(vec![h, Some(Value::Int(r.bits(64) as i64)), Some(Value::Int(r.bits(64) as i64))])
         }
-        // typed value: type handle (0x80800046), then that type
+        // typed value: type handle (0x80800046), then that type; read as it is written: {type, value}
         34 | 41 => {
             let t = if r.bit() { r.bits(32) as u32 } else { u32::MAX };
             if t == u32::MAX {
                 Value::Int(-1)
             } else {
                 let id = format!("{t:#010x}");
-                if schema().types.contains_key(&id) { decode(r, &id) } else { Value::Int(t as i64) }
+                let value = schema().types.contains_key(&id).then(|| decode(r, &id));
+                Value::Struct(vec![Some(Value::Int(t as i64)), value])
             }
         }
         k => panic!("investment kind {k} not supported for decoding"),

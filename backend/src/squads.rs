@@ -28,6 +28,8 @@ struct Tables {
     cells: HashMap<(u32, u16), usize>,
     /// (group, objective index) -> its tasks: (name hash, influencer)
     objectives: HashMap<(u32, u16), Vec<(u32, i64)>>,
+    /// (group, actor row index) -> the squad it is a member of (its index) and the cell it fills
+    actors: HashMap<(u32, u16), (u16, usize)>,
 }
 
 fn hex(s: &str) -> u32 {
@@ -39,10 +41,14 @@ fn tables() -> &'static Tables {
     T.get_or_init(|| {
         let rows = |text: &'static str| text.lines().filter(|l| l.starts_with("0x")).map(|l| l.split('\t').collect::<Vec<_>>());
         let mut cells = HashMap::new();
+        let mut actors = HashMap::new();
         for f in rows(include_str!("../../analysis/ps4-0133/worlds/squads.tsv")) {
             let n: usize = f[3].parse().expect("cells");
             let c = cells.entry((hex(f[0]), f[1].parse().expect("index"))).or_insert(0);
             *c = n.max(*c);
+            for (cell, actor) in f[9].split(' ').filter_map(|a| a.split_once(':')) {
+                actors.insert((hex(f[0]), actor.parse().expect("actor")), (f[1].parse().expect("index"), cell.parse().expect("cell")));
+            }
         }
         let mut objectives = HashMap::new();
         for f in rows(include_str!("../../analysis/ps4-0133/worlds/objectives.tsv")) {
@@ -53,13 +59,25 @@ fn tables() -> &'static Tables {
                 .collect();
             objectives.insert((hex(f[0]), f[1].parse().expect("index")), tasks);
         }
-        Tables { cells, objectives }
+        Tables { cells, objectives, actors }
     })
 }
 
 /// How many member cells a squad's definition has; None when the packages have no such squad.
 pub fn cells(squad: RowKey) -> Option<usize> {
     tables().cells.get(&(squad.group, squad.index)).copied()
+}
+
+/// The squad a named member (an actor row, kind 2) belongs to, and its cell there.
+pub fn member(actor: RowKey) -> Option<(RowKey, usize)> {
+    let (squad, cell) = *tables().actors.get(&(actor.group, actor.index)).filter(|_| actor.kind == kind::ACTOR)?;
+    Some((RowKey { group: actor.group, kind: kind::SQUAD, index: squad }, cell))
+}
+
+/// A squad's named members: (actor row, cell).
+pub fn members(squad: RowKey) -> Vec<(RowKey, usize)> {
+    let of = tables().actors.iter().filter(|((g, _), (s, _))| (*g, *s) == (squad.group, squad.index));
+    of.map(|((group, index), (_, cell))| (RowKey { group: *group, kind: kind::ACTOR, index: *index }, *cell)).collect()
 }
 
 /// The AI objective of a group that has exactly one: the row its squads name when no script says otherwise
@@ -77,6 +95,64 @@ pub fn task(objective: RowKey, name: &str) -> Option<(i64, i64)> {
     let h = crate::script::fnv1(name);
     let tasks = tables().objectives.get(&(objective.group, objective.index))?;
     tasks.iter().position(|(n, _)| *n == h).map(|i| (i as i64, tasks[i].1))
+}
+
+/// The task a squad's own name says: `sq_base_legionary_c` is made for the task `base_legionary` of its group's
+/// objective, `sq_fallen_garage_exit` for `garage_exit`. Tasks are known by the hash of their name only, so a match
+/// is a 32-bit hash found by the squad's name or by an ending of it (of two words or more, with or without its
+/// number or letter), the longest first; `objective_name` gives the row name of an objective of the group, since a phase's
+/// squads (`<phase>.sq_x`) belong to the phase's own objectives. None where no objective or more than one has such
+/// a task (variants of one: `obj_moonbay_tank` and `obj_moonbay_tank_alt`).
+///
+/// This is an inference from names, checked where scripts name the objective themselves (the raids' 631 squads):
+/// right for all 40 squads it answers for (audit.rs).
+pub fn task_by_name(squad: RowKey, name: &str, objective_name: impl Fn(RowKey) -> Option<String>) -> Option<(RowKey, String)> {
+    let (phase, own) = name.rsplit_once('.').map_or(("", name), |(p, n)| (p, n));
+    let mut words: Vec<String> = own.split(['_', '[', ']']).filter(|w| !w.is_empty()).map(String::from).collect();
+    if words.first().is_some_and(|w| w == "sq") {
+        words.remove(0);
+    }
+    let number = |w: &str| w.bytes().all(|b| b.is_ascii_digit());
+    // `phalanx_ring_squad01` is `phalanx_ring01`
+    if let Some(at) = words.iter().rposition(|w| !number(w)).filter(|at| *at > 0) {
+        let n = words[at].strip_prefix("squads").or(words[at].strip_prefix("squad")).filter(|n| number(n)).map(String::from);
+        if let Some(n) = n {
+            words.remove(at);
+            words[at - 1].push_str(&n);
+        }
+    }
+    let mut objectives: Vec<(RowKey, &Vec<(u32, i64)>)> = tables()
+        .objectives
+        .iter()
+        .filter(|((g, _), _)| *g == squad.group)
+        .map(|((group, index), tasks)| (RowKey { group: *group, kind: kind::OBJECTIVE, index: *index }, tasks))
+        .filter(|(o, _)| phase.is_empty() || objective_name(*o).is_some_and(|n| n.rsplit_once('.').is_some_and(|(p, _)| p == phase)))
+        .collect();
+    objectives.sort_by_key(|(o, _)| *o);
+    for from in 0..words.len() {
+        let rest = &words[from..];
+        if from > 0 && rest.iter().filter(|w| w.len() > 1 && !number(w)).count() < 2 {
+            break;
+        }
+        let whole = rest.join("_");
+        let bare = whole.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('_').to_string();
+        // `base_legionary_c`: one of several of a kind
+        let unlettered = |s: &str| s.rsplit_once('_').filter(|(_, l)| l.len() == 1 && l.bytes().all(|b| b.is_ascii_lowercase())).map(|(n, _)| n.to_string());
+        let kinds = [unlettered(&whole), unlettered(&bare)];
+        for task in [whole, bare].into_iter().chain(kinds.into_iter().flatten()) {
+            if task.is_empty() || (from > 0 && !task.contains('_')) {
+                continue;
+            }
+            let h = crate::script::fnv1(&task);
+            let mut with = objectives.iter().filter(|(_, tasks)| tasks.iter().any(|(n, _)| *n == h));
+            match (with.next(), with.next()) {
+                (Some((o, _)), None) => return Some((*o, task)),
+                (Some(_), Some(_)) => return None,
+                _ => {}
+            }
+        }
+    }
+    None
 }
 
 /// An objective row's value as the live host sent it when an area's first squad was placed: 28 zero bytes.
@@ -204,6 +280,39 @@ impl Life {
     }
 }
 
+/// A squad's dead by cell, from its senses (`0x80800357`: `+0x00` the generation, `+0x1C` the tally, which the
+/// client counts up as a body of the cell dies and starts again with a new generation).
+///
+/// A named member is its cell's body here: the host does not place actor rows, so the squad makes it like any
+/// other, and its death is in the cell's tally. Seen in the Breach: `sq_fallen_bouncedown_c`, whose only cell is
+/// the named `vandal_blade`, was killed and sensed 1 dead.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tally {
+    generation: i64,
+    dead: Vec<i64>,
+}
+
+impl Tally {
+    pub fn sense(&mut self, image: &Value) {
+        let Value::Struct(f) = image else { return };
+        if let Some(g) = f.first().cloned().flatten().map(|v| v.int()).filter(|g| *g != self.generation) {
+            *self = Tally { generation: g, dead: Vec::new() };
+        }
+        if let Some(Value::Struct(c)) = f.get(10).cloned().flatten() {
+            if let Some(Value::Array(a)) | Some(Value::Struct(a)) = c.get(1).cloned().flatten() {
+                self.dead = a.iter().map(|v| v.as_ref().map_or(0, Value::int)).collect();
+            }
+        }
+    }
+
+    /// Whether the bodies `squad` wants in `cell` are still to be killed; None while the client does not run the
+    /// squad's present generation.
+    pub fn cell_alive(&self, squad: &Squad, cells: usize, cell: usize) -> Option<bool> {
+        let wanted = *squad.wanted(cells).get(cell)? as i64;
+        (squad.generation > 0 && self.generation == squad.generation).then(|| self.dead.get(cell).copied().unwrap_or(0) < wanted)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,6 +362,50 @@ mod tests {
         assert_eq!(task(o, "task_1"), Some((5, 7)));
         assert_eq!(task(o, "no such task"), None);
         assert_eq!(only_objective(0x1234), None);
+    }
+
+    #[test]
+    fn a_named_member_dies_with_its_cell() {
+        // the Breach's bouncedown_c is one named Vandal, row 25
+        let actor = RowKey { group: 0xFC0E_45A3, kind: kind::ACTOR, index: 25 };
+        assert_eq!(member(actor), Some((squad(0xFC0E_45A3, 24), 0)));
+        assert_eq!(members(squad(0xFC0E_45A3, 24)), [(actor, 0)]);
+        assert_eq!(member(squad(0xFC0E_45A3, 25)), None, "not an actor row");
+
+        let sense = |generation: Option<i64>, dead: Option<[i64; 2]>| {
+            let mut f: Vec<Option<Value>> = vec![None; 11];
+            f[0] = generation.map(Value::Int);
+            f[10] = dead.map(|d| Value::Struct(vec![Some(Value::Int(2)), Some(Value::Array(d.iter().map(|n| Some(Value::Int(*n))).collect()))]));
+            Value::Struct(f)
+        };
+        let s = Squad { generation: 1, counts: Some(vec![2, 1]), ..Squad::default() };
+        let mut t = Tally::default();
+        assert_eq!(t.cell_alive(&s, 2, 0), None, "never sensed");
+        t.sense(&sense(Some(1), None));
+        assert_eq!((t.cell_alive(&s, 2, 0), t.cell_alive(&s, 2, 1)), (Some(true), Some(true)));
+        t.sense(&sense(None, Some([1, 1])));
+        assert_eq!((t.cell_alive(&s, 2, 0), t.cell_alive(&s, 2, 1)), (Some(true), Some(false)), "one of two; all of one");
+        t.sense(&sense(None, None));
+        assert_eq!(t.cell_alive(&s, 2, 1), Some(false), "what a sense leaves out stands");
+        // brought back
+        let again = Squad { generation: 2, ..s };
+        assert_eq!(t.cell_alive(&again, 2, 1), None);
+        t.sense(&sense(Some(2), None));
+        assert_eq!(t.cell_alive(&again, 2, 1), Some(true));
+    }
+
+    #[test]
+    fn a_squads_name_says_its_task() {
+        let find = |g, i, name: &str| task_by_name(squad(g, i), name, |_| None).map(|(o, t)| (o.index, t));
+        // an ending of the name; the name but its number or letter
+        assert_eq!(find(0xFC0E_45A3, 0, "sq_fallen_garage_exit"), Some((20, "garage_exit".to_string())));
+        assert_eq!(find(0xFC0E_45A3, 0, "sq_garage_exit_b2"), Some((20, "garage_exit".to_string())));
+        assert_eq!(find(0xFC0E_45A3, 0, "garage_exit_squad02"), Some((20, "garage_exit".to_string())));
+        assert_eq!(find(0xFC0E_45A3, 0, "sq_garage_exit_b"), Some((20, "garage_exit".to_string())));
+        assert_eq!(find(0x9243_DFFB, 0, "sq_fallen_m0_sniper"), None, "one word of a longer name says little");
+        assert_eq!(find(0xFC0E_45A3, 0, "sq_no_such_place"), None);
+        // a phase's squad has no objective of that phase here
+        assert_eq!(find(0xFC0E_45A3, 0, "some_phase.sq_fallen_garage_exit"), None);
     }
 
     #[test]

@@ -9,6 +9,8 @@ mod account;
 mod ah;
 mod script;
 mod appearance;
+#[cfg(test)]
+mod audit;
 mod bap;
 mod bungie;
 mod content;
