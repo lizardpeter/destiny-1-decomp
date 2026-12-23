@@ -13,7 +13,7 @@
 #include <dlfcn.h>
 #endif
 
-namespace d1::vk {
+namespace d1::D1_VK_SPACE {
 
 #define D1_VK_DEFINE(f) PFN_##f f = nullptr;
 D1_VK_GLOBAL_FUNCS(D1_VK_DEFINE)
@@ -400,4 +400,4 @@ void destroy_context(Context& ctx) {
     ctx = Context{};
 }
 
-}  // namespace d1::vk
+}  // namespace d1::D1_VK_SPACE

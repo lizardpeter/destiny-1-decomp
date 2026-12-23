@@ -94,6 +94,7 @@ add_library(d1_gfx STATIC
   gfx/backend/vertex_layouts.cpp
   gfx/check/gcn_interp.cpp
   gfx/check/shader_check.cpp
+  gfx/check/vk_check.cpp
   gfx/vk/vk_context.cpp)
 # The shader check (a GCN interpreter against the recompiled shader on the device) rounds every operation
 # as the hardware does.
