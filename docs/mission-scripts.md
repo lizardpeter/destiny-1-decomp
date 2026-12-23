@@ -203,7 +203,14 @@ Runs (A Guardian Rises, 640x360, the imported Warlock, `D1B_START_SLICE`, about 
   `drop_2`, had its member in the client's list and had not reported it.
 - **The hangar (104)**, not reached before: the player spawns at (123.9, -573.9), a closed-off room, and the four
   squads of its first objective fill (3, 1, 1, 1: the last three on and around the ship). They hunt: one of the ship's
-  came from 45 m to 10 m of the player.
+  came through the south door into the player's room and killed the idle Guardian; killed in turn, it was counted
+  dead and did not come back. The room's west side is a closed shutter; the way on is the south door, about
+  (118.6, -576.2), then west. The run did not get further (the test program's walk stuck at (110.1, -583.3)), so the
+  second objective, the last two squads and the mission's end are still not seen.
+- **Open: squads that vanish.** Members far from the player go away together without being counted dead and are made
+  again within a minute (`sq_m0_fallen_gating` three times in 12 minutes, the Breach's mine squads once or twice a
+  run). Why is not known: the client's own doing, or a task whose place they cannot reach. The mission scripts are
+  not misled by it.
 
 **Woken scripts.** A `script` function used as a value (`sc_breach.wake()`) starts on its own
 thread; all of a mission's threads share its objects. Encounters' own `@startup` scripts are woken
