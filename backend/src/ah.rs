@@ -67,6 +67,10 @@ pub fn host_payload(host_id: u64, ty: u32, data: &[u8]) -> Vec<u8> {
 /// Host -> client message: entity indices granted to the client (type 0, handler 0x1018800):
 /// 384 u32 words, a bitmask OR-ed into the client's set (+0x5EA8); sets the "have entity
 /// indices" flag (+0x64AA) the activity manager waits for after joining.
+/// How long the client has for a carrier's drop before its squads come without the carrier. Ours: the dropper's own states
+/// (`0045af90`) take seconds, and a drop taken by a body that never comes would never end (`001be780`).
+const DROP_LIMIT: std::time::Duration = std::time::Duration::from_secs(45);
+
 pub const HOST_ENTITY_INDICES: u32 = 0;
 const TYPE_ENTITY_INDICES: &str = "0x80800d64";
 const ENTITY_INDEX_WORDS: usize = 384;
@@ -695,6 +699,11 @@ pub struct Host {
     squads: std::collections::HashMap<crate::sensor::RowKey, crate::squads::Squad>,
     squad_life: std::collections::HashMap<crate::sensor::RowKey, crate::squads::Life>,
     squad_tally: std::collections::HashMap<crate::sensor::RowKey, crate::squads::Tally>,
+    /// the named members placed by their own rows, and what the client's senses say of them
+    members: std::collections::BTreeMap<crate::sensor::RowKey, crate::members::Member>,
+    member_senses: std::collections::HashMap<crate::sensor::RowKey, crate::members::Sense>,
+    /// since when each carrier is letting squads go
+    drops: std::collections::BTreeMap<crate::sensor::RowKey, std::time::Instant>,
     /// when the activity ends after its results (end_game)
     ends_at: Option<std::time::Instant>,
     /// the groups the mission's scripts run: a squad of theirs is there only when they place it
@@ -733,6 +742,9 @@ impl Default for Host {
             squads: Default::default(),
             squad_life: Default::default(),
             squad_tally: Default::default(),
+            members: Default::default(),
+            member_senses: Default::default(),
+            drops: Default::default(),
             ends_at: None,
             script_groups: Default::default(),
             logged_squad_sense: false,
@@ -895,14 +907,34 @@ impl Host {
                 Command::Place(k) => {
                     // the live host's first placement was generation 1; BullShcript's place()
                     // leaves the wave alone, so a squad placed again keeps it
+                    // (one put away since comes anew)
                     let s = self.squad(k);
-                    s.generation = s.generation.max(1);
+                    let away = matches!(s.none.take(), Some(crate::squads::NoBodies::Removed | crate::squads::NoBodies::Killed));
+                    s.generation = if away { s.generation + 1 } else { s.generation.max(1) };
+                    s.mode = crate::members::PLACED;
                     self.send_squad(k);
                 }
                 Command::Respawn(k) => {
                     // a squad nobody placed before is placed by it (the Vault of Glass's scripts bring theirs so)
-                    self.squad(k).generation += 1;
+                    let s = self.squad(k);
+                    s.generation += 1;
+                    (s.none, s.mode) = (None, crate::members::PLACED);
                     self.send_squad(k);
+                }
+                Command::SquadAway(k, killed) => {
+                    use crate::squads::NoBodies;
+                    let s = self.squad(k);
+                    s.generation += 1;
+                    s.none = Some(if killed { NoBodies::Killed } else { NoBodies::Removed });
+                    self.send_squad(k);
+                    for (m, _) in crate::squads::members(k) {
+                        if self.members.get(&m).is_some_and(|m| m.up) {
+                            self.member_command(m, crate::script::MemberOp::Away(killed));
+                        }
+                    }
+                }
+                Command::Member(k, op) => {
+                    self.member_command(k, op);
                 }
                 Command::SquadObjective(k, o) => {
                     let s = self.squad(k);
@@ -954,6 +986,115 @@ impl Host {
         self.outbox.push((CLIENT_INCIDENT, crate::loot::announcement(id, offer, self.instance, bubble)));
     }
 
+    /// A named member with a row of its own (members.rs).
+    fn member_command(&mut self, k: crate::sensor::RowKey, op: crate::script::MemberOp) {
+        use crate::members::{Member, CARRIED};
+        use crate::squads::NoBodies;
+        use crate::script::MemberOp;
+        let of = crate::squads::member(k);
+        match op {
+            MemberOp::Place | MemberOp::Away(_) => {
+                // the squads the last body still had go on without it
+                self.let_go(k, "its carrier is placed anew or put away");
+                let m = self.members.entry(k).or_default();
+                match op {
+                    MemberOp::Away(killed) => m.put_away(killed),
+                    _ => m.place(),
+                }
+                let m_up = m.up;
+                info!("activity host: member {:08X}/2/{}: {}, generation {}", k.group, k.index, if m.up { "placed" } else { "put away" }, m.generation);
+                // Its squad asks for nobody in its cell. A squad of which nothing else is placed goes out with a
+                // generation and no bodies, as the live host's did.
+                if let Some((squad, cell)) = of {
+                    let s = self.squad(squad);
+                    s.own |= 1 << cell;
+                    if s.generation == 0 || matches!(s.none, Some(NoBodies::Removed | NoBodies::Killed)) && m_up {
+                        (s.generation, s.none) = (s.generation.max(1), Some(NoBodies::NotPlaced));
+                    }
+                    self.send_squad(squad);
+                }
+            }
+            MemberOp::Execute(orders) => {
+                info!("activity host: member {:08X}/2/{}: {} orders: {orders:?}", k.group, k.index, orders.len());
+                self.members.entry(k).or_default().execute(orders);
+            }
+            MemberOp::Drop(squad) => {
+                let stands = |m: &Member| m.up && self.member_senses.get(&k).and_then(|s| s.alive(m)) != Some(false);
+                if !self.members.get(&k).is_some_and(stands) {
+                    // (given to a carrier that is gone, the client would count them dead: `00104070`)
+                    info!("activity host: squad {:08X}/1/{} comes without its carrier, which is gone", squad.group, squad.index);
+                    self.not_dropping(k);
+                    return;
+                }
+                self.members.entry(k).or_default().drop_squad(squad);
+                info!("activity host: member {:08X}/2/{} lets squad {} go (drop {})", k.group, k.index, squad.index, self.members[&k].drop_id);
+                self.drops.insert(k, std::time::Instant::now());
+                self.squad(squad).mode = CARRIED;
+                self.send_squad(squad);
+                for (o, _) in crate::squads::members(squad) {
+                    if self.members.get_mut(&o).filter(|m| m.up).map(|m: &mut Member| m.mode = CARRIED).is_some() {
+                        self.send_member(o);
+                    }
+                }
+            }
+        }
+        self.send_member(k);
+    }
+
+    fn send_member(&mut self, k: crate::sensor::RowKey) {
+        let (Some(m), Some(t)) = (self.members.get(&k), self.rows.as_mut()) else { return };
+        if !t.set_value(k, m.value()) {
+            info!("activity host: member {:08X}/2/{} is kept until its slice set loads", k.group, k.index);
+        }
+    }
+
+    /// The scripts hear that a carrier has finished, unless they have asked it for more.
+    fn not_dropping(&self, carrier: crate::sensor::RowKey) {
+        use crate::script::{Command, MemberOp};
+        let Some(w) = &self.script else { return };
+        let mut w = w.lock().unwrap();
+        if !w.commands.iter().any(|c| matches!(c, Command::Member(m, MemberOp::Drop(_)) if *m == carrier)) {
+            w.dropping.remove(&carrier);
+        }
+    }
+
+    /// A carrier's drop is over: whoever of its squads is not there yet comes without it.
+    fn let_go(&mut self, carrier: crate::sensor::RowKey, why: &str) {
+        use crate::members::{CARRIED, LET_GO};
+        self.drops.remove(&carrier);
+        let Some(m) = self.members.get_mut(&carrier) else { return };
+        let squads = std::mem::take(&mut m.drops);
+        for k in squads {
+            info!("activity host: squad {:08X}/1/{} is let go: {why}", k.group, k.index);
+            // (placed or brought back by itself meanwhile: it has no carrier any more)
+            if self.squad(k).mode == CARRIED {
+                self.squad(k).mode = LET_GO;
+                self.send_squad(k);
+            }
+            for (o, _) in crate::squads::members(k) {
+                if let Some(m) = self.members.get_mut(&o).filter(|m| m.mode == CARRIED) {
+                    m.mode = LET_GO;
+                    self.send_member(o);
+                }
+            }
+        }
+    }
+
+    /// How many of a squad are alive: its bodies less its dead, and the members with rows of their own that stand. None
+    /// while the client has not said it of all of them.
+    fn squad_alive(&self, k: crate::sensor::RowKey) -> Option<i64> {
+        let s = self.squads.get(&k)?;
+        let cells = crate::squads::cells(k).unwrap_or(0);
+        let bodies = match s.wanted(cells).iter().all(|n| *n == 0) {
+            true => 0,
+            false => self.squad_life.get(&k)?.of(s, cells)?,
+        };
+        crate::squads::members(k).iter().filter_map(|(m, _)| Some((m, self.members.get(m)?))).try_fold(bodies, |n, (k, m)| {
+            let alive = if m.up { self.member_senses.get(k)?.alive(m)? } else { false };
+            Some(n + alive as i64)
+        })
+    }
+
     /// What the scripts have made of a squad: at first not placed, on its group's own objective.
     fn squad(&mut self, k: crate::sensor::RowKey) -> &mut crate::squads::Squad {
         self.squads.entry(k).or_insert_with(|| crate::squads::Squad { objective: crate::squads::only_objective(k.group), ..Default::default() })
@@ -1002,6 +1143,7 @@ impl Host {
 
     /// What the client's senses say of the scripts' monitors, used objects and named squad members.
     fn script_senses(&mut self, data: &[u8]) {
+        use crate::script::{Command, MemberOp};
         use crate::sensor::kind;
         let Some(w) = self.script.clone() else { return };
         let Some(sense) = crate::sensor::parse_sense(data) else { return };
@@ -1042,11 +1184,43 @@ impl Host {
                         continue;
                     }
                     let cells = crate::squads::cells(k).unwrap_or(0);
-                    for (member, cell) in crate::squads::members(k) {
+                    for (member, cell) in crate::squads::members(k).into_iter().filter(|(m, _)| !self.members.contains_key(m)) {
                         match tally.cell_alive(s, cells, cell) {
                             Some(alive) => w.members_alive.insert(member, alive),
                             None => w.members_alive.remove(&member),
                         };
+                    }
+                }
+                kind::ACTOR => {
+                    let of = self.member_senses.entry(k).or_default();
+                    let before = *of;
+                    of.sense(&image);
+                    let sensed = *of;
+                    let Some(m) = self.members.get(&k) else { continue };
+                    if sensed != (crate::members::Sense { health: sensed.health, ..before }) {
+                        info!("activity host: member {:08X}/2/{}: {sensed:?}", k.group, k.index);
+                    }
+                    // a sense of the body before the one the scripts just asked for
+                    let mut w = w.lock().unwrap();
+                    if w.commands.iter().any(|c| matches!(c, Command::Member(m, MemberOp::Place | MemberOp::Away(_)) if *m == k)) {
+                        continue;
+                    }
+                    let Some(alive) = sensed.alive(m) else { continue };
+                    w.members_alive.insert(k, alive);
+                    w.member_health.insert(k, if alive { sensed.health() } else { 0.0 });
+                    let (cookie, length) = m.script();
+                    if !w.commands.iter().any(|c| matches!(c, Command::Member(m, MemberOp::Execute(_)) if *m == k)) {
+                        w.member_busy.insert(k, alive && length > 0 && (sensed.cookie != cookie || sensed.order < length));
+                    }
+                    if let Some((squad, _)) = crate::squads::member(k) {
+                        let now = w.now();
+                        w.report_squad(squad, self.squad_alive(squad), now);
+                    }
+                    let done = self.drops.contains_key(&k) && sensed.drop_done(m) && !w.commands.iter().any(|c| matches!(c, Command::Member(m, MemberOp::Drop(_)) if *m == k));
+                    drop(w);
+                    if done {
+                        self.not_dropping(k);
+                        self.let_go(k, if alive { "the drop is done" } else { "its carrier is gone" });
                     }
                 }
                 _ => {}
@@ -1056,6 +1230,11 @@ impl Host {
 
     pub fn sensor_tick(&mut self) -> Vec<(u32, Vec<u8>)> {
         self.script_tick();
+        let late: Vec<_> = self.drops.iter().filter(|(_, t)| t.elapsed() > DROP_LIMIT).map(|(k, _)| *k).collect();
+        for k in late {
+            self.not_dropping(k);
+            self.let_go(k, "the client has not finished the drop");
+        }
         // Live, a played activity's lifetime went from results (6) to ended (7) 30 to 31 s later, which is the
         // scripts' end_game(30); 7 opens the post-game screens (docs/activity-host-sensors.md).
         if self.ends_at.is_some_and(|t| std::time::Instant::now() >= t) {
@@ -1397,15 +1576,19 @@ impl Host {
                     if *life != before {
                         info!("activity host: squad {:08X}/1/{}: {sense:?}", k.group, k.index);
                     }
+                    let in_area = life.in_area();
                     let (Some(w), Some(s)) = (&self.script, self.squads.get(&k)) else { continue };
                     let mut w = w.lock().unwrap();
                     // a placement the host has not taken up yet: this sense is of the squad before it
-                    if w.commands.iter().any(|c| matches!(c, crate::script::Command::Place(p) | crate::script::Command::Respawn(p) if *p == k)) {
+                    if w.commands.iter().any(|c| matches!(c, crate::script::Command::Place(p) | crate::script::Command::Respawn(p) | crate::script::Command::SquadAway(p, _) if *p == k)) {
                         continue;
                     }
                     let now = w.now();
-                    w.report_squad(k, life.of(s, crate::squads::cells(k).unwrap_or(0)), now);
-                    match life.in_area() {
+                    // (a squad put away is reported once by `remove` or `kill` itself: a wait on it stands)
+                    if s.none.is_none_or(|n| n == crate::squads::NoBodies::NotPlaced) {
+                        w.report_squad(k, self.squad_alive(k), now);
+                    }
+                    match in_area {
                         Some(n) => w.squad_in_area.insert(k, n),
                         None => w.squad_in_area.remove(&k),
                     };
@@ -1780,6 +1963,76 @@ mod tests {
         }
         h.script_senses(&sense_of(&[(squad, squad_sense(1, 1))]));
         assert_eq!(w.lock().unwrap().members_alive.get(&member), Some(&false));
+    }
+
+    #[test]
+    fn a_carrier_has_its_squad_until_the_client_says_it_let_go() {
+        use crate::members::{tests::sense, Order, CARRIED, LET_GO, PLACED};
+        use crate::script::{Command, MemberOp};
+        use crate::sensor::{kind, tests::*, RowKey};
+        use crate::squads::NoBodies;
+        let row = |kind, index| RowKey { group: 0x2495_F541, kind, index };
+        // The Dark Beyond's west dropship, its pilot's row, and a squad it brings
+        let (ship, pilot, drop) = (row(kind::SQUAD, 33), row(kind::ACTOR, 34), row(kind::SQUAD, 22));
+        let (mut h, w) = scripted(&[ship, pilot, drop]);
+        let tell = |h: &mut Host, c: &[Command]| {
+            w.lock().unwrap().commands.extend_from_slice(c);
+            h.script_tick();
+        };
+        w.lock().unwrap().own.insert(pilot);
+        tell(&mut h, &[Command::Member(pilot, MemberOp::Place), Command::Member(pilot, MemberOp::Execute(vec![Order::Sleep(1.0)]))]);
+        let s = &h.squads[&ship];
+        assert_eq!((s.generation, s.own, s.none, s.wanted(1)), (1, 1, Some(NoBodies::NotPlaced), vec![0]), "no second body in the pilot's cell");
+        assert!(h.rows.as_ref().unwrap().has_value(&pilot));
+        assert_eq!(h.squad_alive(ship), None, "not sensed yet");
+        h.script_senses(&sense_of(&[(pilot, sense(1, (1, 0), (0, false), 15, false))]));
+        {
+            let w = w.lock().unwrap();
+            assert_eq!((w.squad_alive[&ship], w.members_alive[&pilot], w.member_health[&pilot], w.member_busy[&pilot]), (1, true, 1.0, true));
+        }
+        w.lock().unwrap().dropping.insert(pilot);
+        tell(&mut h, &[Command::Place(drop), Command::Member(pilot, MemberOp::Drop(drop))]);
+        assert_eq!((h.squads[&drop].mode, h.squads[&drop].generation, h.members[&pilot].drop_id), (CARRIED, 1, 1));
+        // the client is at it; then it is done
+        h.script_senses(&sense_of(&[(pilot, sense(1, (1, 1), (1, true), 15, false))]));
+        let told = || {
+            let w = w.lock().unwrap();
+            (w.dropping.len(), w.member_busy[&pilot], w.member_health[&pilot])
+        };
+        assert_eq!((h.squads[&drop].mode, told()), (CARRIED, (1, false, 1.0)));
+        h.script_senses(&sense_of(&[(pilot, sense(1, (1, 1), (1, false), 15, false))]));
+        assert_eq!((h.squads[&drop].mode, told().0, h.drops.len()), (LET_GO, 0, 0));
+        // shot down with another one: whoever is still missing comes without it
+        tell(&mut h, &[Command::Respawn(drop), Command::Member(pilot, MemberOp::Drop(drop))]);
+        assert_eq!((h.squads[&drop].mode, h.squads[&drop].generation, h.members[&pilot].drop_id), (CARRIED, 2, 2));
+        h.script_senses(&sense_of(&[(pilot, sense(1, (1, 1), (2, true), 0, true))]));
+        assert_eq!((h.squads[&drop].mode, h.squad_alive(ship), told().2), (LET_GO, Some(0), 0.0));
+        // and a carrier that is gone is given nobody
+        tell(&mut h, &[Command::Respawn(drop), Command::Member(pilot, MemberOp::Drop(drop))]);
+        assert_eq!((h.squads[&drop].mode, h.members[&pilot].drop_id), (PLACED, 2));
+        // put away: its bodies are deleted, and it can be placed anew
+        tell(&mut h, &[Command::SquadAway(drop, false)]);
+        assert_eq!((h.squads[&drop].generation, h.squads[&drop].none), (4, Some(NoBodies::Removed)));
+        tell(&mut h, &[Command::Place(drop)]);
+        assert_eq!((h.squads[&drop].generation, h.squads[&drop].none), (5, None));
+    }
+
+    #[test]
+    fn a_drop_the_client_never_finishes_has_an_end() {
+        use crate::members::{CARRIED, LET_GO};
+        use crate::script::{Command, MemberOp};
+        use crate::sensor::{kind, RowKey};
+        let row = |kind, index| RowKey { group: 0x2495_F541, kind, index };
+        let (pilot, drop) = (row(kind::ACTOR, 34), row(kind::SQUAD, 22));
+        let (mut h, w) = scripted(&[pilot, drop]);
+        w.lock().unwrap().dropping.insert(pilot);
+        w.lock().unwrap().commands.extend([Command::Member(pilot, MemberOp::Place), Command::Place(drop), Command::Member(pilot, MemberOp::Drop(drop))]);
+        h.sensor_tick();
+        assert_eq!(h.squads[&drop].mode, CARRIED);
+        let Some(long_ago) = std::time::Instant::now().checked_sub(DROP_LIMIT + std::time::Duration::from_secs(1)) else { return };
+        h.drops.insert(pilot, long_ago);
+        h.sensor_tick();
+        assert_eq!((h.squads[&drop].mode, w.lock().unwrap().dropping.len()), (LET_GO, 0));
     }
 
     #[test]

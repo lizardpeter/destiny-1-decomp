@@ -170,6 +170,24 @@ pub struct Squad {
     pub objective: Option<RowKey>,
     /// (task index, influencer)
     pub task: Option<(i64, i64)>,
+    /// the cells whose body a named member's own row makes, a bit each: the squad asks for nobody there, or a
+    /// second body would come (a member with a row is not counted among the living, `00103f70`)
+    pub own: u8,
+    /// how it comes (`members::PLACED`, `LET_GO`, `CARRIED`): `+0x75`
+    pub mode: u8,
+    /// it asks for nobody
+    pub none: Option<NoBodies>,
+}
+
+/// Why a squad with a generation asks for no bodies.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NoBodies {
+    /// only named members of it were placed
+    NotPlaced,
+    /// put away: its bodies deleted, or killed (`+0x74` 0 and 1, which a new generation carries out: `00103b80`;
+    /// members with a row of their own are left to that row, `0017a670`, `0017a3f0`)
+    Removed,
+    Killed,
 }
 
 impl Squad {
@@ -180,14 +198,19 @@ impl Squad {
             None => vec![1; cells],
         };
         w.truncate(MAX_CELLS);
+        for (i, n) in w.iter_mut().enumerate() {
+            if self.none.is_some() || self.own >> i & 1 == 1 {
+                *n = 0;
+            }
+        }
         w
     }
 
     /// The row's A value (`0x8080071E`, 124 bytes; every member optional, all sent): `+0x00` the objective,
     /// `+0x08`, `+0x50`, `+0x58` no row, `+0x10` no temperaments, `+0x2C` the cells and `+0x30` a count for
     /// each, `+0x44` the generation, `+0x48`, `+0x4C`, `+0x78` the empty hash, `+0x68` the task's influencer
-    /// and `+0x6C` the task (-1 none), `+0x74` -1 (keep the members there are), `+0x75` 0 (spawn: 1 and 3
-    /// do not, `00102c10`).
+    /// and `+0x6C` the task (-1 none), `+0x74` -1 (keep the members there are), `+0x75` how they come (0 and 2 make
+    /// them, 1 and 3 do not, `00102c10`).
     ///
     /// A squad that is not placed goes out as the live host's did: its cells at 0 bodies, generation 0,
     /// `+0x48` 0, `+0x60` 1 and `+0x74` 0 (D1 Reimagined's reading of hangar squad 7).
@@ -216,7 +239,12 @@ impl Squad {
         b[0x6C..0x70].copy_from_slice(&(task as i32).to_le_bytes());
         if placed {
             b[0x48..0x4C].copy_from_slice(&(NONE_HASH as u32).to_le_bytes());
-            b[0x74] = 0xFF;
+            b[0x74] = match self.none {
+                Some(NoBodies::Removed) => 0,
+                Some(NoBodies::Killed) => 1,
+                _ => 0xFF,
+            };
+            b[0x75] = self.mode;
         } else {
             b[0x60..0x64].copy_from_slice(&1u32.to_le_bytes());
         }
@@ -290,8 +318,8 @@ impl Life {
 /// A squad's dead by cell, from its senses (`0x80800357`: `+0x00` the generation, `+0x1C` the tally, which the
 /// client counts up as a body of the cell dies and starts again with a new generation).
 ///
-/// A named member is its cell's body here: the host does not place actor rows, so the squad makes it like any
-/// other, and its death is in the cell's tally. Seen in the Breach: `sq_fallen_bouncedown_c`, whose only cell is
+/// A named member that has no row of its own from the host is its cell's body: the squad makes it like any
+/// other, and its death is in the cell's tally (one with a row is known by that row, members.rs). Seen in the Breach: `sq_fallen_bouncedown_c`, whose only cell is
 /// the named `vandal_blade`, was killed and sensed 1 dead.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tally {
@@ -418,7 +446,7 @@ mod tests {
     #[test]
     fn a_placed_squad_asks_for_a_body_in_each_cell() {
         let o = only_objective(HANGAR).unwrap();
-        let s = Squad { generation: 1, objective: Some(o), task: task(o, "initial_room"), counts: None };
+        let s = Squad { generation: 1, objective: Some(o), task: task(o, "initial_room"), ..Squad::default() };
         let f = sent(&s, 2);
         assert_eq!(counts(&f), [1, 1]);
         let Some(Value::Struct(r)) = &f[0] else { panic!() };
@@ -429,6 +457,22 @@ mod tests {
         assert_eq!(f[16].as_ref().unwrap().int(), 0, "spawns");
         // a script's own counts
         assert_eq!(counts(&sent(&Squad { counts: Some(vec![1, 2]), ..s }, 2)), [1, 2]);
+    }
+
+    #[test]
+    fn a_member_with_its_own_row_leaves_its_cell_empty() {
+        let s = Squad { generation: 1, own: 0b10, mode: crate::members::CARRIED, ..Squad::default() };
+        let f = sent(&s, 3);
+        assert_eq!(counts(&f), [1, 0, 1]);
+        assert_eq!((f[15].as_ref().unwrap().int(), f[16].as_ref().unwrap().int()), (-1, 3), "a carrier has it");
+        // the dead of the cell are the member's own row's
+        let mut l = Life::default();
+        l.sense(Sense { generation: Some(1), in_area: None, dead: Some(1) });
+        assert_eq!(l.of(&s, 3), Some(1));
+        for (none, with) in [(NoBodies::Removed, 0), (NoBodies::Killed, 1), (NoBodies::NotPlaced, -1)] {
+            let f = sent(&Squad { none: Some(none), ..s.clone() }, 3);
+            assert_eq!((counts(&f), f[15].as_ref().unwrap().int()), (vec![0, 0, 0], with), "{none:?}");
+        }
     }
 
     #[test]

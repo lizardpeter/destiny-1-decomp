@@ -239,6 +239,17 @@ fn encode_scalar(w: &mut BitWriter, m: &Member, v: Option<&Value>) {
             }
             _ => w.bit(false),
         },
+        // one order of a command script (writer 0x102A500): the order's number, the end condition's, then
+        // both payloads. From Struct[order, end, payload, end payload], as decode_scalar reads it.
+        38 => {
+            let f: &[Option<Value>] = if let Value::Struct(f) = &v { f } else { &[] };
+            let at = |i: usize| f.get(i).cloned().flatten();
+            let (order, end) = (at(0).map_or(0, |v| v.int()), at(1).map_or(0, |v| v.int()));
+            encode(w, ORDER_NUMBER, &Value::Struct(vec![Some(Value::Int(order))]));
+            encode(w, END_NUMBER, &Value::Struct(vec![Some(Value::Int(end))]));
+            encode(w, ORDER_TYPES[order as usize], &at(2).unwrap_or(Value::Int(0)));
+            encode(w, END_TYPES[end as usize], &at(3).unwrap_or(Value::Int(0)));
+        }
         k => panic!("investment kind {k} not supported for encoding"),
     }
 }
@@ -321,9 +332,34 @@ fn decode_scalar(r: &mut BitReader, m: &Member) -> Value {
                 Value::Struct(vec![Some(Value::Int(t as i64)), value])
             }
         }
+        // an order (reader 0x102D330); an order or end condition the client does not have ends the reading
+        38 => {
+            let number = |r: &mut BitReader, ty| match decode(r, ty) {
+                Value::Struct(f) => f.first().cloned().flatten().map_or(-1, |v| v.int()),
+                _ => -1,
+            };
+            let (order, end) = (number(r, ORDER_NUMBER), number(r, END_NUMBER));
+            let types = |t: &[&'static str], n: i64| usize::try_from(n).ok().and_then(|n| t.get(n).copied());
+            let (Some(a), Some(b)) = (types(&ORDER_TYPES, order), types(&END_TYPES, end)) else {
+                r.overrun = true;
+                return Value::Int(-1);
+            };
+            let payload = decode(r, a);
+            let ending = decode(r, b);
+            Value::Struct(vec![Some(Value::Int(order)), Some(Value::Int(end)), Some(payload), Some(ending)])
+        }
         k => panic!("investment kind {k} not supported for decoding"),
     }
 }
+
+/// The types of a command script's order (kind 38, `0x80804242`): its number, its end condition's number, and by those
+/// the payloads. The client looks them up in two tables (`001c0630`, `001c0740`) of type handles (`01974be0` to
+/// `01974c50`), which its handle table (`01979..` to `0197d..`) ties to these types' hashes.
+const ORDER_NUMBER: &str = "0x808040f7";
+const END_NUMBER: &str = "0x8080424e";
+const ORDER_TYPES: [&str; 10] =
+    ["0x80800547", "0x8080047d", "0x80800716", "0x8080040b", "0x80800842", "0x80800335", "0x8080079f", "0x8080051e", "0x80800661", "0x808008d3"];
+const END_TYPES: [&str; 3] = ["0x808007b3", "0x80800453", "0x8080046b"];
 
 /// Number of elements of a nested array member, given the already-encoded sibling values.
 fn element_count(t: &TypeDef, m: &Member, parent: &TypeDef, siblings: &[Option<Value>]) -> usize {
@@ -462,6 +498,17 @@ fn image_member(m: &Member, b: &[u8], at: usize, element: bool) -> Value {
             let o = at + 4 * i;
             if o + 4 <= b.len() { u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) } else { 0 }
         })))).collect()),
+        // an order: the numbers at +0 and +4, the end condition's payload at +8, the order's at +0x10 (`001c0900`,
+        // `001c0910`)
+        38 => {
+            let (order, end) = (get(1) as usize, b.get(at + 4).copied().unwrap_or(0) as usize);
+            Value::Struct(vec![
+                Some(Value::Int(order as i64)),
+                Some(Value::Int(end as i64)),
+                Some(image_members(ty(ORDER_TYPES[order]), b, at + 0x10)),
+                Some(image_members(ty(END_TYPES[end]), b, at + 8)),
+            ])
+        }
         _ => Value::Int(0),
     }
 }

@@ -92,6 +92,9 @@ pub mod kind {
     pub const PLAYER_OBJECTIVE: u8 = 32;
     /// A trigger group (A 0x8080040E): a trigger volume's effect.
     pub const TRIGGER_GROUP: u8 = 30;
+    /// Points by content alone: what an ability is aimed at (`action_point`) and a path's (`control_point_set`).
+    pub const POINTS: u8 = 45;
+    pub const PLACED_POINTS: u8 = 56;
 }
 
 /// The group of the game's global sensor bundle (0x80B4600F and others in the tables): the
@@ -111,6 +114,7 @@ pub fn a_tag(kind: u8) -> Option<&'static str> {
         kind::SQUAD => Some(SQUAD_TYPE),
         kind::OBJECTIVE => Some(crate::squads::OBJECTIVE_TYPE),
         kind::SEQUENCE => Some(SEQUENCE_TYPE),
+        kind::ACTOR => Some(MEMBER_TYPE),
         kind::PLAYER_MONITOR => Some("0x808006eb"),
         kind::PLAYER_OBJECTIVE => Some(crate::objectives::TYPE),
         kind::TRIGGER_GROUP => Some(TRIGGER_GROUP_TYPE),
@@ -127,6 +131,7 @@ pub const INTERACTABLE_COMMAND_TYPE: u32 = 0x8080_2140;
 pub const INTERACTABLE_SENSE_TYPE: i64 = 0x8080_2021;
 
 pub const SQUAD_TYPE: &str = "0x8080071e";
+pub const MEMBER_TYPE: &str = "0x80800868";
 pub const SEQUENCE_TYPE: &str = "0x808029a1";
 pub const TRIGGER_GROUP_TYPE: &str = "0x8080040e";
 
@@ -1217,8 +1222,8 @@ pub(crate) mod tests {
 
     #[test]
     fn full_list_then_deltas() {
-        // an actor row: no layout here yet, so it goes out with the client's default
-        let cine = RowKey { group: 0x992bb471, kind: 2, index: 1 };
+        // a loot row: no layout here yet, so it goes out with the client's default
+        let cine = RowKey { group: 0x992bb471, kind: 35, index: 1 };
         let declared = [a_only(LIFE), a_only(cine)];
         let mut t = RowTable::new(0, &declared, LIFE.group);
         assert_eq!(t.held(), &[cine]);

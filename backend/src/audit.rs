@@ -15,7 +15,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
-use crate::script::{self, Command, Mission, ObjectOp, RowNames, Shared, Stage};
+use crate::members::Order;
+use crate::script::{self, Command, MemberOp, Mission, ObjectOp, RowNames, Shared, Stage, World};
 use crate::sensor::{kind, RowKey};
 use crate::squads::{self, Squad};
 
@@ -27,6 +28,8 @@ const LEAVE: u64 = 120;
 const APPEAR: u64 = 10;
 const DIE: u64 = 50;
 const FILM: u64 = 50;
+/// until a member has carried out its orders, a dropship flying away among them
+const CARRY_OUT: u64 = 50;
 const PATIENCE: u64 = 100;
 /// A mission in which nothing has happened for this long goes no further (the longest wait written in the
 /// scripts is far shorter).
@@ -155,6 +158,8 @@ fn run(mission: Arc<Mission>, names: Arc<RowNames>, assume: bool) -> Outcome {
     let mut objects: HashMap<RowKey, (bool, bool)> = HashMap::new();
     let mut news = 0;
     let mut standing: HashSet<RowKey> = HashSet::new();
+    let mut members: HashMap<RowKey, Body> = HashMap::new();
+    let mut bodies: HashMap<RowKey, i64> = HashMap::new();
     let mut seen: HashSet<String> = HashSet::new();
     let tick = loop {
         // every script thread waits for the next tick
@@ -209,10 +214,51 @@ fn run(mission: Arc<Mission>, names: Arc<RowNames>, assume: bool) -> Outcome {
                     } else {
                         q.generation += 1;
                     }
-                    if let Some(cells) = squads::cells(*k).filter(|_| q.generation != before) {
+                    let away = q.none.take().is_some();
+                    q.own = squads::members(*k).iter().filter(|(m, _)| w.own.contains(m)).fold(0, |o, (_, cell)| o | 1 << cell);
+                    if let Some(cells) = squads::cells(*k).filter(|_| q.generation != before || away) {
                         let n = q.wanted(cells).iter().map(|n| *n as i64).sum();
-                        due.entry(t + APPEAR).or_default().push(Event::Alive(*k, n));
-                        due.entry(t + DIE).or_default().push(Event::Alive(*k, 0));
+                        // (one that is only named members is reported by them)
+                        if n > 0 || q.own == 0 {
+                            due.entry(t + APPEAR).or_default().push(Event::Alive(*k, q.generation, n));
+                            due.entry(t + DIE).or_default().push(Event::Alive(*k, q.generation, 0));
+                        }
+                    }
+                }
+                Command::SquadAway(k, _) => {
+                    let q = placed.entry(*k).or_default();
+                    q.generation += 1;
+                    q.none = Some(squads::NoBodies::Removed);
+                    bodies.remove(k);
+                    for (m, _) in squads::members(*k) {
+                        members.entry(m).or_default().next(false);
+                    }
+                }
+                Command::Member(k, op) => {
+                    let m = members.entry(*k).or_default();
+                    match op {
+                        MemberOp::Place => {
+                            m.next(true);
+                            due.entry(t + APPEAR).or_default().push(Event::Member(*k, m.placement, true));
+                            due.entry(t + DIE).or_default().push(Event::Shot(*k, m.placement));
+                        }
+                        MemberOp::Away(_) => m.next(false),
+                        MemberOp::Execute(orders) => {
+                            let dropship = |o: &Order| matches!(o, Order::Ability(name, ..) if *name == script::fnv1("dropship"));
+                            m.carries |= orders.iter().any(dropship);
+                            m.orders += 1;
+                            due.entry(t + CARRY_OUT).or_default().push(Event::Done(*k, m.placement, m.orders));
+                            // its way in has the ability first and points to fly to behind it; what ends in the
+                            // ability is its way out
+                            if orders.last().is_some_and(dropship) {
+                                due.entry(t + CARRY_OUT).or_default().push(Event::Member(*k, m.placement, false));
+                            }
+                        }
+                        MemberOp::Drop(_) => {
+                            m.carries = true;
+                            m.drops += 1;
+                            due.entry(t + APPEAR).or_default().push(Event::Dropped(*k, m.placement, m.drops));
+                        }
                     }
                 }
                 _ => {}
@@ -220,7 +266,7 @@ fn run(mission: Arc<Mission>, names: Arc<RowNames>, assume: bool) -> Outcome {
         }
         commands.extend(new);
         for e in due.remove(&t).unwrap_or_default() {
-            if seen.insert(format!("{e:?}")) {
+            if seen.insert(e.what()) {
                 news = t;
             }
             match e {
@@ -245,10 +291,41 @@ fn run(mission: Arc<Mission>, names: Arc<RowNames>, assume: bool) -> Outcome {
                         coming.remove(&k);
                     }
                 }
-                Event::Alive(k, n) => {
-                    w.report_squad(k, Some(n), script::TICK * t as u32);
-                    w.squad_in_area.insert(k, n);
-                    w.members_alive.extend(squads::members(k).into_iter().map(|(m, _)| (m, n > 0)));
+                Event::Alive(k, generation, n) => {
+                    if placed.get(&k).is_some_and(|q| q.generation == generation) {
+                        bodies.insert(k, n);
+                        report(&mut w, k, &bodies, &members, t);
+                        let own = w.own.clone();
+                        w.members_alive.extend(squads::members(k).into_iter().filter(|(m, _)| !own.contains(m)).map(|(m, _)| (m, n > 0)));
+                    }
+                }
+                Event::Member(k, placement, alive) => {
+                    if members.get(&k).is_some_and(|m| m.up && m.placement == placement) {
+                        members.get_mut(&k).unwrap().alive = alive;
+                        w.members_alive.insert(k, alive);
+                        w.member_health.insert(k, alive as i64 as f64);
+                        if !alive {
+                            w.dropping.remove(&k);
+                        }
+                        if let Some((squad, _)) = squads::member(k) {
+                            report(&mut w, squad, &bodies, &members, t);
+                        }
+                    }
+                }
+                Event::Shot(k, placement) => {
+                    if members.get(&k).is_some_and(|m| m.placement == placement && !m.carries) {
+                        due.entry(t + 1).or_default().push(Event::Member(k, placement, false));
+                    }
+                }
+                Event::Dropped(k, placement, drops) => {
+                    if members.get(&k).is_some_and(|m| m.placement == placement && m.drops == drops) {
+                        w.dropping.remove(&k);
+                    }
+                }
+                Event::Done(k, placement, orders) => {
+                    if members.get(&k).is_some_and(|m| m.placement == placement && m.orders == orders) {
+                        w.member_busy.insert(k, false);
+                    }
                 }
                 Event::Stands(k, stands) => {
                     w.objects_alive.insert(k, stands);
@@ -295,8 +372,55 @@ enum Event {
     Reach(RowKey),
     Inside(RowKey, bool),
     Stands(RowKey, bool),
-    Alive(RowKey, i64),
+    /// a squad's own bodies, of this generation of it
+    Alive(RowKey, i64, i64),
+    /// a named member with a row of its own, of this placement: there or gone; hit by the player, who kills no
+    /// carrier; done with this drop, these orders
+    Member(RowKey, u32, bool),
+    Shot(RowKey, u32),
+    Dropped(RowKey, u32, u32),
+    Done(RowKey, u32, u32),
     Filmed(RowKey),
+}
+
+impl Event {
+    /// The event whatever the time it comes: the same one of a later wave says nothing new.
+    fn what(&self) -> String {
+        match self {
+            Event::Alive(k, _, n) => format!("{k:?} {n}"),
+            Event::Member(k, _, there) => format!("{k:?} {there}"),
+            Event::Shot(k, _) => format!("{k:?} shot"),
+            Event::Dropped(k, ..) => format!("{k:?} dropped"),
+            Event::Done(k, ..) => format!("{k:?} done"),
+            e => format!("{e:?}"),
+        }
+    }
+}
+
+/// A named member's body in the simulated client.
+#[derive(Default)]
+struct Body {
+    placement: u32,
+    up: bool,
+    alive: bool,
+    /// a dropship or a storm: it flies, or it has brought a squad
+    carries: bool,
+    drops: u32,
+    orders: u32,
+}
+
+impl Body {
+    fn next(&mut self, up: bool) {
+        *self = Body { placement: self.placement + 1, up, ..Body::default() };
+    }
+}
+
+/// What the host makes of the client's senses of a squad and of its members with rows of their own.
+fn report(w: &mut World, squad: RowKey, bodies: &HashMap<RowKey, i64>, members: &HashMap<RowKey, Body>, t: u64) {
+    let own = squads::members(squad).iter().filter(|(m, _)| w.own.contains(m) && members.get(m).is_some_and(|b| b.alive)).count() as i64;
+    let n = bodies.get(&squad).copied().unwrap_or(0) + own;
+    w.report_squad(squad, Some(n), script::TICK * t as u32);
+    w.squad_in_area.insert(squad, n);
 }
 
 fn worlds() -> Vec<String> {
@@ -323,7 +447,7 @@ fn names() -> Arc<RowNames> {
 
 /// The missions that do not reach their end here, and why (docs/mission-scripts.md, "Audit"). Anything else that
 /// stops is something the interpreter no longer does.
-const UNFINISHED: [&str; 6] = ["act_moon_m1_launchtubes", "mission_traitor", "raid_epiphany", "raid_promise", "strike_reliquary", "venus_raid_1"];
+const UNFINISHED: [&str; 3] = ["raid_epiphany", "strike_reliquary", "venus_raid_1"];
 
 #[test]
 fn every_mission_runs_to_its_end_but_the_known_ones() {
