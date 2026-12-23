@@ -2505,3 +2505,16 @@ scripts drive it.
 - Wine puts every 127.0.0.x at 0.0.0.0: two D1_NET_ID instances cannot run under Wine.
 - Two instances (D1_NET_ID 15 and 16) at 640x360 formed a fireteam in orbit over these sockets. At 0.4 frames a second the
   same join runs into the game's own limit of 17 s, after the encrypted handshake has gone through.
+
+## 2026-12-23: NP Toolkit is dead code
+
+- **How it was shown.** `tools/live_imports.py` follows calls and references from the entry, the static initialisers and every
+  address the port's code names. A table in data counts only when live code or a live table refers to it (relocations give the
+  pointers; objects are delimited by the addresses anybody refers to). With `00294bb0` replaced nothing reaches the toolkit's
+  code: 171 imports have no live caller. A simple call graph can't show it, since the toolkit's vtables look like any others.
+- **What the engine asked of it**: friends, presence, the profile (`002bc390`, no caller left) and the store's product look-up
+  (`002b5930`, run only by `002b5620`). Its events are raised by the engine's own functions now; "sign-in changed" (0x0c) is
+  the one the start raises, since the toolkit's thread did.
+- **Friends on the backend** are the players it knows. A friend's presence holds the fireteam session's 78 bytes of keys.
+- **Two instances** (friends of each other through the backend): each lists the other, sessions are made, read, joined and left
+  under the backend's ids, and the fireteam forms, with no toolkit in the process.

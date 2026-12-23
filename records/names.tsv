@@ -961,3 +961,34 @@ ps4-0133	002e8400	function	network_takes_packets_of		engine.platform	static	(byt
 ps4-0133	00aeb850	function	report_session		engine.platform	static	The crash report's session_id and insecure_ip.	Static decompilation of the 01.33 eboot and a replay against its code, 2026-12-23; names made up
 ps4-0133	00c40810	function	sound_network_open		engine.platform	static	Starts the network once; reached through the table at 019ef440 (with 00c40830).	Static decompilation of the 01.33 eboot and a replay against its code, 2026-12-23; names made up
 ps4-0133	00c40830	function	sound_network_close		engine.platform	static	Ends it; reached through the same table.	Static decompilation of the 01.33 eboot and a replay against its code, 2026-12-23; names made up
+ps4-0133	002b5ee0	function	session_remove		engine.platform	static	(session, host, online, keys, done) | The player leaves, or ends, the console network's session of a managed session.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	002b60f0	function	session_tick		engine.platform	static	() | Each frame: the end of the work under way, told to whoever asked.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	002b65a0	function	session_make		engine.platform	static	(session, kind, host, online, keys, done) | The network's session of a new managed session: made, or joined.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	002b6ac0	function	session_make_abort		engine.platform	static	(session) | The making or joining under way is given up.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	002b6d10	function	session_update_abort		engine.platform	static	(session) | An update under way is given up.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	002b7160	function	session_update		engine.platform	static	(session, managed session, done, players) | How many may join, the name and the state, for the console's screens.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	002b40d0	function	invitations_init		engine.platform	static	() | The state of the session to join, and its event listener.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	002b4360	function	invitations_shutdown		engine.platform	static	() | Its end.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	002b4420	function	invitations_tick		engine.platform	static	() | Each frame: an accepted session is read and, once read, joined (event).	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	002b47a0	function	invitation_dialog_open		engine.platform	static	(dialog, account, player, keys, message) | The console's screen that sends an invitation.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	002b49b0	function	invitation_dialog_busy		engine.platform	static	() -> open | Whether that screen is open.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	002c0b80	function	web_library_init		engine.platform	static	(memory) | The console's web request library started.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	002c0ec0	function	web_library_shutdown		engine.platform	static	() | Its end.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	002b8960	function	friends_platform_init		engine.platform	static	(presence size) | The friends' and presence's state.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	002b8aa0	function	friends_platform_shutdown		engine.platform	static	() | Its end.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	002b8b30	function	friends_platform_tick		engine.platform	static	() | Each frame: the lists asked for, and the presence that is sent.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	002b8c40	function	presence_show		engine.platform	static	(account, data) | The player's presence for friends: a line of text and the fireteam session's keys.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	002b8f60	function	friends_ask		engine.platform	static	(account) | Asks for the friends.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	002b96b0	function	friends_listed		engine.platform	static	The toolkit's list of friends taken into the engine's.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	002b97e0	function	friends_in_game_listed		engine.platform	static	The same for friends who play this game, with their presence.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	002bb8b0	function	names_shutdown		engine.platform	static	() | The end of the questions for players' real names.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	002bb9b0	function	names_tick		engine.platform	static	() | Each frame: the questions waiting are asked and answered.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	002bc0f0	function	name_ask		engine.platform	static	(account, player) | Asks for a player's name.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	00294bb0	function	toolkit_start		engine.platform	static	() | Sony's NP Toolkit: 128 MB, its thread and its event function.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	00295430	function	toolkit_stop		engine.platform	static	() | Its end.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	002b53d0	function	store_tick		engine.platform	static	() | Each frame: the console's store screen.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	002b5620	function	store_open		engine.platform	static	(product) | The store opened at a product or a category.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	002b5740	function	store_open_code		engine.platform	static	(product) | The store opened to type in a code.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	00b405a0	function	profile_dialog_shutdown		engine.platform	static	() | The end of the profile screen.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	00b405c0	function	console_dialogs_tick		engine.platform	static	() | Each frame: the profile's and the error's screens closed when done.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up
+ps4-0133	00b407f0	function	profile_dialog_open		engine.platform	static	(unused, player) -> 0 opened | The console's screen of a player's profile.	Static decompilation of the 01.33 eboot, 2026-12-23; names made up

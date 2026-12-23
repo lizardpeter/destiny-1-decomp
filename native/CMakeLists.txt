@@ -135,7 +135,10 @@ add_executable(d1-native
   src/hle_services.cpp
   src/native_system.cpp
   src/native_trophies.cpp
+  src/backend_ask.cpp
+  src/native_friends.cpp
   src/native_identity.cpp
+  src/native_sessions.cpp
   src/pc_network.cpp
   src/pc_socket.cpp
   src/stats_overlay.cpp
@@ -148,7 +151,6 @@ add_executable(d1-native
   src/frame_latency.cpp
   src/hle_net.cpp
   src/hle_http.cpp
-  src/hle_npwebapi.cpp
   src/hooks.cpp
   src/native_gfx.cpp
   src/settings.cpp
@@ -304,6 +306,12 @@ if(WIN32)
   target_link_libraries(pc-socket-test PRIVATE ws2_32 -static)
 endif()
 add_test(NAME pc-socket COMMAND pc-socket-test)
+add_executable(session-test tests/session_test.cpp)
+target_include_directories(session-test PRIVATE src)
+if(WIN32)
+  target_link_libraries(session-test PRIVATE -static)
+endif()
+add_test(NAME session COMMAND session-test)
 add_executable(voice-test tests/voice_test.cpp)
 target_include_directories(voice-test PRIVATE src)
 target_link_libraries(voice-test PRIVATE opus)
