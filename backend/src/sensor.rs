@@ -1086,6 +1086,13 @@ impl WorldTables {
         self.regions.get(&(world.to_string(), slice_set)).copied()
     }
 
+    /// The slice set of `world` that declares a row, for a client in `from`: another of the same bubble before any
+    /// other. A cinematic of its own set is an example: the outro of A Guardian Rises is in 105, not in the hangar's 104.
+    pub fn slice_set_with(&self, world: &str, activity_group: u32, k: RowKey, from: i32) -> Option<i32> {
+        let sets = self.slice_sets.keys().filter(|(w, _)| w == world).map(|(_, set)| *set);
+        sets.filter(|set| self.rows(world, *set, activity_group).iter().any(|r| r.key == k)).min_by_key(|set| (set >> 3 != from >> 3, *set))
+    }
+
     /// The first slice set of a world whose region has this name hash.
     pub fn slice_set_of(&self, world: &str, region: u32) -> Option<i32> {
         self.regions.iter().filter(|((w, _), r)| w == world && **r == region).map(|((_, set), _)| *set).min()

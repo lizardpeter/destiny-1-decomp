@@ -396,6 +396,19 @@ What the Breach still lacks, and what each needs:
   Missing: a host handler for 1131, paid once a run, and which value creates the chest. It is not created here: it
   would open and give nothing.
 
+### The end of A Guardian Rises, seen in the game
+
+Run from the hangar (`D1B_START_SLICE=104`) to the rewards screen on 2026-12-23, with a test program aiming and moving the player:
+
+- "Find the ship" shows its marker, on the radar and in the world. Its trigger is the hall before the ship (z 4.6 to 10.6), not
+  the ship itself. Then "Clear out the Fallen" shows, and squads 11 and 12 come (three Fallen; one more and two Shanks).
+- When both have fallen by the scripts' shared wait, the activity completes: rewards paid, lifetime 6 (the HUD counts "Mission end").
+- **The outro is in a slice set of its own.** `pf_105_cto` (992BB471/6/29) is declared in 105 only; the hangar is 104. The host used to set
+  a row nobody had, and the script waited for good. Now a cinematic the client's set does not have moves the group to the set
+  that has it (the region table's request, 1 then 3), and plays when the client reports being there. It played whole and the client
+  reported it finished (891). After one in the middle of a mission the group goes back.
+- 30 s later lifetime 7 opens the client's ACTIVITY REWARDS. Its table is empty: the host sends no results yet.
+
 ### The starter rifle (`backend/src/loot.rs`)
 
 A new Guardian has a subclass and no weapon; the Khvostov in the Breach is the first. When the mission's script makes

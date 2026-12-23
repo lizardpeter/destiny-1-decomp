@@ -715,6 +715,10 @@ pub struct Host {
     /// the mission's scripts (D1B_SCRIPTS), and the cinematic a script started
     script: Option<crate::script::Shared>,
     script_cinematic: Option<crate::sensor::RowKey>,
+    /// a cinematic a script started that is in another slice set, and that set
+    cinematic_there: Option<(crate::sensor::RowKey, i32)>,
+    /// the slice set the group left for a cinematic, to go back to
+    left_for_cinematic: Option<i32>,
     /// messages for the client that wait for the next tick
     outbox: Vec<(u32, Vec<u8>)>,
 }
@@ -752,6 +756,8 @@ impl Default for Host {
             sequences: Default::default(),
             script: None,
             script_cinematic: None,
+            cinematic_there: None,
+            left_for_cinematic: None,
             outbox: Vec::new(),
         }
     }
@@ -853,10 +859,8 @@ impl Host {
                     info!("activity host: objective {:#010x}/32/{} stage {}{nav}{count}{}", k.group, k.index, o.stage, if ok { "" } else { " (not in the table)" });
                 }
                 Command::Cinematic(k) => {
-                    if let Some(t) = self.rows.as_mut() {
-                        if t.play_cinematic(k, true, std::time::Instant::now()) {
-                            self.script_cinematic = Some(k);
-                        }
+                    if !self.play_script_cinematic(k) {
+                        self.go_to_cinematic(k);
                     }
                 }
                 Command::Object(k, op) => {
@@ -969,6 +973,64 @@ impl Host {
         }
     }
 
+    fn play_script_cinematic(&mut self, k: crate::sensor::RowKey) -> bool {
+        let plays = self.rows.as_mut().is_some_and(|t| t.play_cinematic(k, true, std::time::Instant::now()));
+        if plays {
+            self.script_cinematic = Some(k);
+        }
+        plays
+    }
+
+    /// The client's slice set now, as it reports it.
+    fn slice_set(&self) -> Option<i32> {
+        let all = instances().lock().unwrap();
+        let inst = all.get(&self.instance)?;
+        Some(inst.slice_sets.get(&self.connection).map_or(inst.start_region(), |s| s.regions[0] as i32))
+    }
+
+    /// A cinematic whose row the client's slice set does not have: the group is moved to the set that has it, and it
+    /// plays when the client is there (`cinematic_when_there`).
+    fn go_to_cinematic(&mut self, k: crate::sensor::RowKey) {
+        if self.rows.as_ref().is_none_or(|t| t.knows(&k)) {
+            return;
+        }
+        let set = (|| {
+            let t = crate::sensor::world_tables()?;
+            let (world, _, group) = t.activity(self.activity?.0)?;
+            t.slice_set_with(world, group, k, self.slice_set()?)
+        })();
+        let Some(set) = set else {
+            warn!("activity host: cinematic {:08X}/6/{} is in no slice set of this world", k.group, k.index);
+            return;
+        };
+        info!("activity host: cinematic {:08X}/6/{} is in slice set {set}; teleport request (1)", k.group, k.index);
+        self.left_for_cinematic = self.slice_set();
+        self.cinematic_there = Some((k, set));
+        self.move_group(set);
+    }
+
+    fn move_group(&self, set: i32) {
+        if let Some(inst) = instances().lock().unwrap().get_mut(&self.instance) {
+            inst.teleport = Some((1, set as i64));
+            inst.push_membership(0);
+        }
+    }
+
+    /// A cinematic in a set of its own is over: back to where the mission goes on, unless it is complete.
+    fn back_from_cinematic(&mut self) {
+        if let Some(set) = self.left_for_cinematic.take().filter(|_| !self.completed) {
+            info!("activity host: the cinematic is over; teleport request (1) back to {set}");
+            self.move_group(set);
+        }
+    }
+
+    fn cinematic_when_there(&mut self) {
+        let Some((k, set)) = self.cinematic_there else { return };
+        if self.slice_set() == Some(set) && self.play_script_cinematic(k) {
+            self.cinematic_there = None;
+        }
+    }
+
     /// Announce an item that lies in the world for the player, if the character is still owed it. The client makes it
     /// only while the player is in the bubble the announcement names: the one it is in now.
     fn offer_loot(&mut self, offer: &crate::loot::Offer) {
@@ -976,12 +1038,7 @@ impl Host {
             info!("activity host: {}: the character has had it", offer.source);
             return;
         };
-        let bubble = {
-            let all = instances().lock().unwrap();
-            let Some(inst) = all.get(&self.instance) else { return };
-            let set = inst.slice_sets.get(&self.connection).map_or(inst.start_region(), |s| s.regions[0] as i32);
-            set >> 3 & 0x3F
-        };
+        let Some(bubble) = self.slice_set().map(|set| set >> 3 & 0x3F) else { return };
         info!("activity host: {} at {:?}, bubble {bubble}, record {id:#x}", offer.source, offer.position);
         self.outbox.push((CLIENT_INCIDENT, crate::loot::announcement(id, offer, self.instance, bubble)));
     }
@@ -1230,6 +1287,7 @@ impl Host {
 
     pub fn sensor_tick(&mut self) -> Vec<(u32, Vec<u8>)> {
         self.script_tick();
+        self.cinematic_when_there();
         let late: Vec<_> = self.drops.iter().filter(|(_, t)| t.elapsed() > DROP_LIMIT).map(|(k, _)| *k).collect();
         for k in late {
             self.not_dropping(k);
@@ -1756,6 +1814,7 @@ impl Host {
                                 tb.play_cinematic(k, false, std::time::Instant::now());
                             }
                             w.lock().unwrap().cinematics_done.insert(k);
+                            self.back_from_cinematic();
                         } else {
                             self.cinematic_finished();
                         }
@@ -1898,6 +1957,22 @@ mod tests {
     }
 
     /// A host with these rows and a mission's scripts beside it.
+    /// The outro of A Guardian Rises is in 105, a set of the hangar's bubble that only has cinematics; its other
+    /// cinematics are in the sets their phases are played in.
+    #[test]
+    fn a_cinematic_is_looked_for_in_the_sets_that_declare_it() {
+        let t = crate::sensor::world_tables().unwrap();
+        let film = |index, from| {
+            let k = crate::sensor::RowKey { group: 0x992B_B471, kind: crate::sensor::kind::CINEMATIC, index };
+            let (world, _, group) = t.activity(164).unwrap();
+            t.slice_set_with(world, group, k, from)
+        };
+        assert_eq!(film(29, 104), Some(105));
+        assert_eq!(film(1, 112), Some(113));
+        assert_eq!(film(10, 24), Some(24));
+        assert_eq!(film(999, 24), None);
+    }
+
     /// Where neither a capture nor the packages say where a mission starts, its script does.
     #[test]
     fn a_missions_script_says_where_it_starts() {
