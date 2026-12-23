@@ -577,6 +577,13 @@ async fn session(sock: TcpStream, role: Role) -> std::io::Result<()> {
                     send(&mut sock, &mut chan, &notification(MSG_QUEUEZ_UPDATE_NOTIFICATION, notify_seq, &n)).await?;
                     info!("bap: request {:#x} changed the profile; pushed it ({} bytes)", req.id, n.len());
                 }
+                // an item picked up: the character's own view, and the one of what it holds
+                if req.id == crate::loot::CLAIM && invest::take_profile_dirty() {
+                    let n = invest::queuez_update(&[invest::profile_baseline(), invest::peer_baseline()]);
+                    notify_seq += 1;
+                    send(&mut sock, &mut chan, &notification(MSG_QUEUEZ_UPDATE_NOTIFICATION, notify_seq, &n)).await?;
+                    info!("bap: pushed profile and peer view after a pick-up ({} bytes)", n.len());
+                }
                 if req.id == 0x1f8 {
                     let n = invest::queuez_update(&[invest::profile_baseline(), invest::peer_baseline()]);
                     notify_seq += 1;

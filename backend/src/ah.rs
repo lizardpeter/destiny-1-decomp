@@ -706,6 +706,8 @@ pub struct Host {
     /// the mission's scripts (D1B_SCRIPTS), and the cinematic a script started
     script: Option<crate::script::Shared>,
     script_cinematic: Option<crate::sensor::RowKey>,
+    /// messages for the client that wait for the next tick
+    outbox: Vec<(u32, Vec<u8>)>,
 }
 
 impl Default for Host {
@@ -738,6 +740,7 @@ impl Default for Host {
             sequences: Default::default(),
             script: None,
             script_cinematic: None,
+            outbox: Vec::new(),
         }
     }
 }
@@ -868,6 +871,9 @@ impl Host {
                     let o = *o;
                     let ok = self.rows.as_mut().is_some_and(|t| t.set_value(k, crate::sensor::object_value(&o)));
                     info!("activity host: object {:08X}/4/{}: {op:?} -> {o:?}{}", k.group, k.index, if ok { "" } else { " (not in the table)" });
+                    if let Some(offer) = crate::loot::at_object(k).filter(|_| op == ObjectOp::Create) {
+                        self.offer_loot(offer);
+                    }
                 }
                 Command::Sequence(k, op) => {
                     use crate::script::SequenceOp;
@@ -929,6 +935,23 @@ impl Host {
                 }
             }
         }
+    }
+
+    /// Announce an item that lies in the world for the player, if the character is still owed it. The client makes it
+    /// only while the player is in the bubble the announcement names: the one it is in now.
+    fn offer_loot(&mut self, offer: &crate::loot::Offer) {
+        let Some(id) = crate::loot::owe(offer) else {
+            info!("activity host: {}: the character has had it", offer.source);
+            return;
+        };
+        let bubble = {
+            let all = instances().lock().unwrap();
+            let Some(inst) = all.get(&self.instance) else { return };
+            let set = inst.slice_sets.get(&self.connection).map_or(inst.start_region(), |s| s.regions[0] as i32);
+            set >> 3 & 0x3F
+        };
+        info!("activity host: {} at {:?}, bubble {bubble}, record {id:#x}", offer.source, offer.position);
+        self.outbox.push((CLIENT_INCIDENT, crate::loot::announcement(id, offer, self.instance, bubble)));
     }
 
     /// What the scripts have made of a squad: at first not placed, on its group's own objective.
@@ -1048,10 +1071,10 @@ impl Host {
                 self.complete();
             }
         }
-        match self.rows.as_mut().and_then(|t| t.tick(std::time::Instant::now())) {
-            Some(f) => vec![(crate::sensor::HOST_SENSOR_AUTH_UPDATE, f)],
-            None => Vec::new(),
-        }
+        let frame = self.rows.as_mut().and_then(|t| t.tick(std::time::Instant::now()));
+        let mut out = std::mem::take(&mut self.outbox);
+        out.extend(frame.map(|f| (crate::sensor::HOST_SENSOR_AUTH_UPDATE, f)));
+        out
     }
 
     /// The activity completed: the lifetime goes to results and the player is paid. This is
@@ -1943,7 +1966,7 @@ fn complete_after() -> Option<std::time::Duration> {
     })
 }
 
-/// Client message 18: incidents the client reports.
+/// Client message 18: incidents the client reports; the host's own go out under the same number.
 pub const CLIENT_INCIDENT: u32 = 18;
 const INCIDENT_PLAYER_TRIGGER: u32 = 3403;
 // (the registry: 566 is player_spawned, 2014 player_spawned_initial)
@@ -2020,7 +2043,7 @@ pub struct Incidents {
 
 pub const INCIDENT_ENVELOPE: &str = "0x8080097d";
 
-fn parse_envelope(data: &[u8]) -> Option<Incidents> {
+pub fn parse_envelope(data: &[u8]) -> Option<Incidents> {
     let mut r = crate::invest::BitReader::new(data);
     let v = crate::invest::decode(&mut r, INCIDENT_ENVELOPE);
     if r.overrun {

@@ -119,6 +119,11 @@ pub struct Character {
     /// own section full
     #[serde(default)]
     pub lost_items: Vec<Item>,
+    /// items lying in the world for the character (crate::loot), and what has already paid it one
+    #[serde(default)]
+    pub loot: Vec<crate::loot::Pending>,
+    #[serde(default)]
+    pub loot_received: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Default)]

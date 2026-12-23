@@ -690,6 +690,8 @@ pub fn new_character(creation: String) -> i64 {
             flags: Default::default(),
             stats: vec![],
             lost_items: vec![],
+            loot: vec![],
+            loot_received: vec![],
         });
         starting_state(a, offset, a.characters.len() - 1);
         a.active = Some(id);
@@ -1112,6 +1114,8 @@ pub fn profile_baseline() -> FamilyUpdate {
             .collect();
         // member 5: equipped item ids in equipment slot order
         c[5] = Some(crate::gear::equipment_value(&ch.items));
+        // member 10 (+0x3E90): what lies in the world for the character
+        c[10] = Some(crate::loot::records_value(&ch.loot));
         // member 3: the character's inventory (every item it carries)
         c[3] = Some(crate::gear::inventory_value(&ch.items, &ch.lost_items));
         // member 8 (+0x3660, 0x808047A7): the character's progressions, {7-bit count, up to
@@ -1417,6 +1421,8 @@ pub fn respond(req: &Request) -> Option<Vec<u8>> {
             }
             empty_response(req.id)
         }
+        // a world drop picked up (crate::loot); the caller then pushes the profile and the peer view
+        crate::loot::CLAIM => response(crate::loot::CLAIM, &crate::loot::answer(req.body.as_ref())),
         id => empty_response(id),
     })
 }
@@ -1504,6 +1510,8 @@ mod tests {
                 flags: Default::default(),
                 stats: vec![(crate::gear::LIGHT_STAT, 400), (3897883278, 7)],
                 lost_items: vec![],
+                loot: vec![],
+                loot_received: vec![],
             };
             crate::account::with(|a| {
                 a.characters = vec![make(71, 346000), make(72, 900)];

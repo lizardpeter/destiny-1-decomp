@@ -390,16 +390,27 @@ What the Breach still lacks, and what each needs:
   (0, 0, 0), (0, 0, 0) and on 104 `pt_tripmines` sent channel 2 as (1, 0, 1.0), one every 0.2 s (their F52). Our
   `set_device_position` sends all three channels alike. Channel 2 alone did leave the barrier closed here, but in a run
   that did not move the door lights either, so that run does not count against it.
-- **The starter rifle.** The host has to send incident 1851 (`gather_material`, body `0x80800CB6`: the nonce at `+0`, the
-  recipient at `+0x40`, which is the activity host's own id by their measurement, the position at `+0x60`, the world at
-  `+0x70`). The client queues it (`00532e00`, `00589f70`, `00589e80`) and makes the rifle (`005896a0`) only when the nonce
-  is that of one of the character's pending loot records (profile `+0x3E98`, 0x38 bytes each) and the world is its own (3 in
-  the Breach, by their measurement). Walking onto it calls service 601. Missing here: the pending record in the profile, the
-  answer to 601 (`0x808017AB`), and the grant with the record's removal. The incident alone does nothing.
+- The starter rifle is done: "The starter rifle" below.
 - **The loot chest** (`o_chest_primary_weapon`, prop 7, at (535, -737)). In the live capture the client reports 1851 with
   1131 (`tutorial_weapon_special`) when it is opened and the server gives the class's special weapon (their F49).
   Missing: a host handler for 1131, paid once a run, and which value creates the chest. It is not created here: it
   would open and give nothing.
+
+### The starter rifle (`backend/src/loot.rs`)
+
+A new Guardian has a subclass and no weapon; the Khvostov in the Breach is the first. When the mission's script makes
+`o_weapon` (992bb471/4/6), the host owes the character the rifle and announces it. **Not yet seen in the game.**
+
+- **The record.** The active character's `+0x3E90` (`0x80801701`) holds 64 pending records of 0x38 bytes: item row (-1 unused),
+  quantity, source kind, nonce {{key, id}, word}. `00588e20` makes the items of kinds 3 and 5.
+- **The announcement.** Incident 1851, body `0x80800CB6`: the nonce, the addressee, a position, a bubble. `00589e80` queues it, and
+  `005896a0` makes the item when a record has the same nonce and the bubble is the player's (`0012d700`: slice set / 8). The
+  bytes are the ones D1 Reimagined recorded for this drop, bit for bit, with our own nonce and host id (a test).
+- **The claim.** Walking onto it sends 0x259; the answer is a status and the nonce. The record goes, the item comes, worn if its
+  slot is empty, and the flags its slot asks for are set (2503, the primary slot), all in one profile, pushed at once with
+  the peer view.
+- **Ours, not read anywhere:** a character gets it once; not picked up, it is there again in the next run with the same nonce;
+  with no room it goes to Lost Items; a claim of no record is answered as if it were fine, because no failure status is known.
 
 ### Audit: every mission's scripts without the game (`backend/src/audit.rs`)
 

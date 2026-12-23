@@ -178,6 +178,8 @@ pub fn import(dir: &Path) -> Result<(Account, Vec<String>), String> {
             flags: Default::default(),
             stats: base["stats"].as_object().map_or(vec![], |m| m.values().map(|s| (u32_of(&s["statHash"]), i32_of(&s["value"]))).collect()),
             lost_items: vec![],
+            loot: vec![],
+            loot_received: vec![],
         };
         let folder = dir.join(format!("character-{id}"));
         for p in read(&folder.join("progression.json"))?["progressions"].as_array().ok_or("progression.json: no progressions")? {

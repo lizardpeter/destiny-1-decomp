@@ -20,6 +20,7 @@ mod grid_init;
 mod grid_slots;
 mod inventory;
 mod invest;
+mod loot;
 mod item_stats;
 mod npwebapi;
 mod objectives;
