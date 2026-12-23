@@ -18,6 +18,7 @@
 //! made up per connection.
 
 use crate::progression::Record;
+use crate::saved::Saved;
 use serde::{Deserialize, Serialize};
 use std::{
     cell::RefCell,
@@ -171,6 +172,14 @@ struct Store {
     /// online id -> slot
     slots: Vec<String>,
     accounts: HashMap<usize, Account>,
+    /// players.json, and each loaded account's file
+    players: Option<Saved>,
+    files: HashMap<usize, Saved>,
+}
+impl Store {
+    fn empty() -> Store {
+        Store { dir: None, slots: Vec::new(), accounts: HashMap::new(), players: None, files: HashMap::new() }
+    }
 }
 
 static STORE: Mutex<Option<Store>> = Mutex::new(None);
@@ -187,13 +196,16 @@ pub fn init(dir: Option<PathBuf>) {
     if let Some(d) = &dir {
         let _ = std::fs::create_dir_all(d.join("accounts"));
     }
-    let slots: Vec<String> = dir
-        .as_ref()
-        .and_then(|d| std::fs::read(d.join("players.json")).ok())
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
-    let mut s = Store { dir, slots, accounts: HashMap::new() };
-    let a = load(&s, 0);
+    let mut s = Store { dir, ..Store::empty() };
+    if let Some(d) = &s.dir {
+        let (file, slots, why) = Saved::open(d.join("players.json"), |b| serde_json::from_slice(b).ok());
+        if let Some(why) = why {
+            warn!("account: {why}");
+        }
+        s.slots = slots.unwrap_or_default();
+        s.players = Some(file);
+    }
+    let a = load(&mut s, 0);
     info!("account: {} players known; first account {} characters", s.slots.len(), a.characters.len());
     s.accounts.insert(0, a);
     *STORE.lock().unwrap() = Some(s);
@@ -214,11 +226,14 @@ fn file(s: &Store, slot: usize) -> Option<PathBuf> {
     Some(if slot == 0 { d.join("account.json") } else { d.join("accounts").join(format!("{}.json", s.slots[slot])) })
 }
 
-fn load(s: &Store, slot: usize) -> Account {
-    file(s, slot)
-        .and_then(|p| std::fs::read(p).ok())
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+fn load(s: &mut Store, slot: usize) -> Account {
+    let Some(path) = file(s, slot) else { return Account::default() };
+    let (file, account, why) = Saved::open(path, |b| serde_json::from_slice(b).ok());
+    if let Some(why) = why {
+        warn!("account: {why}");
+    }
+    s.files.insert(slot, file);
+    account.unwrap_or_default()
 }
 
 /// The current player's online id ("" when unknown).
@@ -252,7 +267,7 @@ pub fn set_current(name: &str) {
 /// Slot of a player (assigned on first use; "" is slot 0).
 pub fn slot_of(name: &str) -> usize {
     let mut g = STORE.lock().unwrap();
-    let s = g.get_or_insert_with(|| Store { dir: None, slots: Vec::new(), accounts: HashMap::new() });
+    let s = g.get_or_insert_with(Store::empty);
     if name.is_empty() {
         return 0;
     }
@@ -261,8 +276,11 @@ pub fn slot_of(name: &str) -> usize {
     }
     s.slots.push(name.to_string());
     let i = s.slots.len() - 1;
-    if let Some(d) = &s.dir {
-        let _ = std::fs::write(d.join("players.json"), serde_json::to_vec_pretty(&s.slots).unwrap_or_default());
+    if let Some(file) = &mut s.players {
+        let saved = serde_json::to_vec_pretty(&s.slots).map_err(std::io::Error::from).and_then(|b| file.save(b, true));
+        if let Err(e) = saved {
+            warn!("account: cannot save the players: {e}");
+        }
     }
     info!("account: new player {name:?} -> slot {i}");
     i
@@ -282,20 +300,16 @@ pub fn id_offset() -> i64 {
 pub fn with<R>(f: impl FnOnce(&mut Account) -> R) -> R {
     let slot = slot_of(&current());
     let mut g = STORE.lock().unwrap();
-    let s = g.get_or_insert_with(|| Store { dir: None, slots: Vec::new(), accounts: HashMap::new() });
+    let s = g.get_or_insert_with(Store::empty);
     if !s.accounts.contains_key(&slot) {
         let a = load(s, slot);
         s.accounts.insert(slot, a);
     }
     let r = f(s.accounts.get_mut(&slot).unwrap());
-    if let Some(p) = file(s, slot) {
-        match serde_json::to_vec_pretty(&s.accounts[&slot]) {
-            Ok(b) => {
-                if let Err(e) = std::fs::write(&p, b) {
-                    warn!("account: cannot save {}: {e}", p.display());
-                }
-            }
-            Err(e) => warn!("account: {e}"),
+    if let Some(file) = s.files.get_mut(&slot) {
+        let saved = serde_json::to_vec_pretty(&s.accounts[&slot]).map_err(std::io::Error::from).and_then(|b| file.save(b, false));
+        if let Err(e) = saved {
+            warn!("account: cannot save slot {slot} yet: {e}");
         }
     }
     r

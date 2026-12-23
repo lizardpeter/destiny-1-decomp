@@ -27,6 +27,7 @@ mod objectives;
 mod pb;
 mod progression;
 mod rewards;
+mod saved;
 mod psn;
 mod sensor;
 mod signon;
