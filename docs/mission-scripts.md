@@ -279,6 +279,63 @@ target none: D1 Reimagined's encoding, with which their host played the Ghost's 
 Next: the starter rifle's world-loot drop (host incident 1851, body `0x80800CB6`) and
 its claim (service 601).
 
+### The Breach's waves
+
+`backend/missions/56578/act_cosmo_m0_highway/bundle_fc0e45a3.es` (ours) stands in for D1 Reimagined's file of
+that name, which places the Breach's 16 squads at once. Now each trigger brings its own squads. Unit-tested with
+reported triggers and squad counts; **not yet run in the game**.
+
+The boxes and spawn points are read from the packages (bundle `0x80CB8167`: the volumes in `0x80CB8215`, the points
+in each squad's definition), x and y in metres, in the order the way passes them:
+
+| trigger | its volume | squads | their spawn points |
+|---|---|---|---|
+| 108 `pt_fallen_1b_spawn` | 397..428, -823..-811 | first_vandal | (453, -807) |
+| 110 `pt_fallen_c_spawn` | 461..472, -823..-797 | bouncedown_c, wall_l_c | (465, -800), (464, -799) |
+| 111 `pt_fallen_melee` | 486..501, -802..-781 | dropdown_e | (490, -798) |
+| 112 `pt_fallen_arena_spawn` | 505..520, -824..-812 | 1c, 2 | (533, -816), (535, -812), (527, -819), (524, -828) |
+| 114 `pt_corr_spawn_b` | 512..526, -728..-715 | dropdown_f | (487, -721), (486, -728) |
+| 115 `pt_corr_spawn_b_melee` | 505..519, -728..-715 | floor_f, wall_r_f | (508, -722), (496, -720) |
+| 116 `pt_corr_spawn_b_rear` | 482..497, -733..-718 | dropdown_g, wall_l_g, h | (476, -721), (474, -729), (466, -715), (465, -712) |
+| 106 `pt_fallen_vandal_spawn` | 425..446, -734..-683 | garage_vandals_2 and _3, garage_melee | (412, -717), (427, -704), three at (394, -707) |
+| 107 `pt_fallen_3_spawn` | 419..430, -732..-685 | garage_exit | three at (402, -681) |
+
+- **Evidence.** Which trigger brings which squads is from D1 Reimagined's notes (ps4-56578-breach-sequences-2026-10-31),
+  which read it from Blam Network's reconstruction of the encounter; that was not read here. Their independent capture of a
+  live host shows the same 16 squads change in the same order, and the volumes and spawn points above fit. The other 14
+  squads never changed in that capture, so they are not placed.
+- **A missed trigger** costs its own wave only: every wave is a script that waits for its trigger alone. The garage also
+  starts on 107 or `pt_exit` (119). The waves start with the mission, because the phase that used to place the squads
+  begins up to a minute late (its objectives' 15 s timeouts) while the player walks on.
+- **The garage door** opens with the last wave: when one of the five is left, or the player is at 119. The way is shut
+  until then, so there are limits, both ours: 300 s for the fight, 30 s for 107. That the door opens at that moment is
+  inferred (the last wave's spawn points are behind it; the reference video has it open after the fight).
+- **Which object is the door** is not settled, so two are moved to position 1, as in D1 Reimagined's first run through.
+  Their later runs opened it with prop 3 alone, but in the packages prop 3 (`o_breach_cables`) is a hanging cable at
+  (535, -816, 28), 180 m away. Prop 2 (`o_breach_doors_exit`) has the model of `o_breach_doors_lights`, which opens the
+  grey barrier here, and the same turn: the barrier's offset from the one puts the other's door at (415, -685, 8),
+  on the way out of the garage.
+
+What the Breach still lacks, and what each needs:
+
+- **The Fallen's entrances** (vaults, drops, the grate climb): a member's own row (kind 2, `0x80800868`) with a command
+  script at `+0xB0`, and its squad's count 0 for that cell. Needs a native such as `actor.enter(<action>)`. The actions
+  are in D1 Reimagined's `d1-breach-waves.py`.
+- **The tripmines' beams** (`o_fallen_tripwire_1` to `_7`): the live host created them with the device channels (0, 0, 1.0),
+  (0, 0, 0), (0, 0, 0) and on 104 `pt_tripmines` sent channel 2 as (1, 0, 1.0), one every 0.2 s (their F52). Our
+  `set_device_position` sends all three channels alike. Channel 2 alone did leave the barrier closed here, but in a run
+  that did not move the door lights either, so that run does not count against it.
+- **The starter rifle.** The host has to send incident 1851 (`gather_material`, body `0x80800CB6`: the nonce at `+0`, the
+  recipient at `+0x40`, which is the activity host's own id by their measurement, the position at `+0x60`, the world at
+  `+0x70`). The client queues it (`00532e00`, `00589f70`, `00589e80`) and makes the rifle (`005896a0`) only when the nonce
+  is that of one of the character's pending loot records (profile `+0x3E98`, 0x38 bytes each) and the world is its own (3 in
+  the Breach, by their measurement). Walking onto it calls service 601. Missing here: the pending record in the profile, the
+  answer to 601 (`0x808017AB`), and the grant with the record's removal. The incident alone does nothing.
+- **The loot chest** (`o_chest_primary_weapon`, prop 7, at (535, -737)). In the live capture the client reports 1851 with
+  1131 (`tutorial_weapon_special`) when it is opened and the server gives the class's special weapon (their F49).
+  Missing: a host handler for 1131, paid once a run, and which value creates the chest. It is not created here: it
+  would open and give nothing.
+
 ## Not yet done
 
 - The engine side: the native libraries the scripts import (`native.activitylib`, `native.bundlelib`,
