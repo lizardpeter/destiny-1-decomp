@@ -35,6 +35,7 @@ import vendor_table  # noqa: E402
 import talent_grids  # noqa: E402
 import package_index  # noqa: E402
 import squads as squad_table  # noqa: E402
+import nav_points as nav_table  # noqa: E402
 import sensor_hosts as host_table  # noqa: E402
 import wire_schema  # noqa: E402
 
@@ -691,6 +692,25 @@ def sensor_hosts():
           f"are sequence and object rows")
 
 
+def nav_points():
+    """nav_points.py on a host definition written field by field, then the committed table against rows.tsv."""
+    h = bytearray(0x100)
+    struct.pack_into("<QII", h, 0x20, 2, nav_table.PLACED_ROW, 0)
+    struct.pack_into("<QIBBhi", h, 0x30, 0, 0x992BB471, 58, 0, 3, 5)  # a trigger volume
+    struct.pack_into("<QIBBhi", h, 0x48, 0, 0x992BB471, 44, 0, 87, 14)
+    struct.pack_into("<QII", h, 0x70, 1, nav_table.PLACEMENT, 0)
+    struct.pack_into("<II8x4f4f", h, 0x80, 0x460D7F69, 87, 0, 0, 0, 1, 375.5, -796.5, 13.25, 1)
+    assert list(nav_table.nav_points(bytes(h))) == [(0x992BB471, 87, 14, (375.5, -796.5, 13.25))]
+    assert list(nav_table.lines({(0x10, 2): (-1, (1.0, 2.0, 3.0))})) == ["0x00000010\t2\t-1\t1.000\t2.000\t3.000"]
+
+    worlds = ROOT / "analysis/ps4-0133/worlds"
+    table = lambda n: [l.split("\t") for l in (worlds / n).read_text().splitlines()[2:]]  # noqa: E731
+    rows, points = {(r[1], r[2]) for r in table("rows.tsv") if r[3] == "44"}, table("nav_points.tsv")
+    assert {(r[0], r[1]) for r in points} == rows and len(points) == len(rows)
+    assert all(-1 <= int(r[2]) < 64 for r in points)
+    print(f"nav_points: synthetic definition ok; {len(points)} committed nav points, one for every such row")
+
+
 def sensor_hosts_real(eboot):
     """The dialogue of Restoration's bundle and The Dark Beyond's read again from the packages on R2."""
     current = [v[0] for v in package_index.read_packages().values() if tiger._NAME.match(v[0])]
@@ -727,6 +747,7 @@ if __name__ == "__main__":
     activities()
     squads()
     sensor_hosts()
+    nav_points()
     schema()
     if len(sys.argv) > 1:
         real(sys.argv[1])

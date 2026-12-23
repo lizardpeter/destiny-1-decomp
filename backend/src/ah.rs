@@ -817,10 +817,6 @@ impl Host {
     fn script_tick(&mut self) {
         let Some(w) = self.script.clone() else { return };
         let commands = std::mem::take(&mut w.lock().unwrap().commands);
-        let machine = match &self.machine {
-            Some(Value::Struct(b)) | Some(Value::Array(b)) => b.get(5).cloned().flatten().map_or(0, |v| v.int() as u8),
-            _ => 0,
-        };
         for c in commands {
             use crate::script::Command;
             match c {
@@ -832,9 +828,14 @@ impl Host {
                         self.live_since.get_or_insert_with(std::time::Instant::now);
                     }
                 }
-                Command::Objective(k, stage) => {
-                    let ok = self.rows.as_mut().is_some_and(|t| t.set_value(k, crate::sensor::objective_value(stage, machine)));
-                    info!("activity host: objective {:#010x}/32/{} stage {stage}{}", k.group, k.index, if ok { "" } else { " (not in the table)" });
+                Command::Objective(k, o) => {
+                    let ok = self.rows.as_mut().is_some_and(|t| t.set_value(k, o.value()));
+                    let nav = o.waypoint.filter(|_| o.shown()).map_or(String::new(), |w| {
+                        let nav = w.nav.and_then(crate::objectives::nav_point);
+                        format!(", waypoint {}/{} {nav:?}", w.target.kind, w.target.index)
+                    });
+                    let count = o.progress.filter(|_| o.shown()).map_or(String::new(), |p| format!(", {} of {}", p.current, p.total));
+                    info!("activity host: objective {:#010x}/32/{} stage {}{nav}{count}{}", k.group, k.index, o.stage, if ok { "" } else { " (not in the table)" });
                 }
                 Command::Cinematic(k) => {
                     if let Some(t) = self.rows.as_mut() {

@@ -762,29 +762,6 @@ pub fn lifetime_value(state: i64) -> Value {
     ])
 }
 
-/// A player objective value (0x80802A1B) for a script's stage (1 incoming, 2 active; anything
-/// else clears it), as D1 Reimagined reads build 56578's objective rows: mode +0 (1 shows the
-/// NEW MISSION banner with the title, 3 the title alone), the first nav point present (+0x40 = 1)
-/// for the client's machine (+0x4C) with no marker (+0x60 an empty name ref); a cleared
-/// objective is zero with +0x2C0 = -1. `machine`: byte 5 of the client's machine id.
-pub fn objective_value(stage: u8, machine: u8) -> Value {
-    let mut b = vec![0u8; 0x2F0];
-    b[0x2C0..0x2C4].fill(0xFF);
-    let mode = match stage {
-        1 => 1,
-        2 => 3,
-        _ => return invest::from_image("0x80802a1b", &b),
-    };
-    b[0] = mode;
-    b[0x40] = 1;
-    b[0x4C..0x50].copy_from_slice(&u32::from(machine).to_le_bytes());
-    b[0x5C..0x60].copy_from_slice(&1f32.to_le_bytes());
-    b[0x60..0x64].copy_from_slice(&(NONE_HASH as u32).to_le_bytes());
-    b[0x64] = 0xFF;
-    b[0x66..0x68].fill(0xFF);
-    invest::from_image("0x80802a1b", &b)
-}
-
 /// A mission player bundle image (0x808022A5) naming `character_id`.
 pub fn player_bundle(character_id: u64) -> Value {
     let int = |v: i64| Some(Value::Int(v));
@@ -1329,23 +1306,6 @@ pub(crate) mod tests {
         assert_eq!(t.rows[&squad].a, Some(v));
         assert_eq!(t.unset(kind::SQUAD, &[squad.group].into()), [other]);
         assert!(t.unset(kind::SQUAD, &[1].into()).is_empty());
-    }
-
-    #[test]
-    fn objective_values_encode_with_their_mode() {
-        for (stage, mode) in [(1u8, 1i64), (2, 3), (0, 0), (3, 0)] {
-            let v = objective_value(stage, 14);
-            let mut w = BitWriter::default();
-            invest::encode(&mut w, "0x80802a1b", &v);
-            let data = w.finish();
-            let Value::Struct(f) = invest::decode(&mut BitReader::new(&data), "0x80802a1b") else { panic!() };
-            assert_eq!(f[0].as_ref().map(Value::int), Some(mode), "stage {stage}");
-            let nav = match &f[8] { Some(Value::Array(n)) | Some(Value::Struct(n)) => n, o => panic!("nav points {o:?}") };
-            let Some(Value::Struct(first)) = &nav[0] else { panic!() };
-            assert_eq!(first[0].as_ref().map(Value::int), Some(if mode == 0 { 0 } else { 1 }));
-            assert_eq!(first[3].as_ref().map(Value::int), Some(if mode == 0 { 0 } else { 14 }));
-            assert_eq!(f[9].as_ref().map(Value::int), Some(-1), "+0x2C0");
-        }
     }
 
     #[test]

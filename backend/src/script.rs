@@ -26,6 +26,7 @@
 //! nothing; a predicate or count that is not known answers `unknown`, and a script that needs it
 //! (a condition, an `if`) holds there. A guess never makes a script succeed.
 
+use crate::objectives::{Objective, Progress, Waypoint};
 use crate::sensor::RowKey;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -706,8 +707,8 @@ pub fn rows_file() -> PathBuf {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Lifetime(i64),
-    /// a player objective's stage: 0 cleared, 1 incoming, 2 active, 3 complete
-    Objective(RowKey, u8),
+    /// a player objective: its stage, its waypoint and its count
+    Objective(RowKey, Objective),
     Cinematic(RowKey),
     /// an object created, destroyed or its device moved (create / destroy / set_device_position)
     Object(RowKey, ObjectOp),
@@ -769,8 +770,8 @@ pub struct World {
     pub device_positions: HashMap<RowKey, f32>,
     /// named squad members (actor rows): alive, or counted among their squad's dead
     pub members_alive: HashMap<RowKey, bool>,
-    /// the stage of each objective
-    pub objectives: HashMap<RowKey, u8>,
+    /// what the scripts have made of each objective
+    pub objectives: HashMap<RowKey, Objective>,
     /// squads the scripts have placed
     pub placed: HashSet<RowKey>,
     /// a squad's own bodies per cell, where a script gave them
@@ -1559,9 +1560,76 @@ impl Run {
         }
     }
 
+    /// Change an objective and send it: always for a new stage (`resend`), else only what the client would show anew.
+    fn set_objective(&mut self, k: RowKey, change: impl FnOnce(&mut Objective), resend: bool) {
+        let mut w = self.world.lock().unwrap();
+        let o = w.objectives.entry(k).or_default();
+        let was = *o;
+        change(o);
+        let now = *o;
+        drop(w);
+        if resend || (now != was && now.shown()) {
+            self.command(Command::Objective(k, now));
+        }
+    }
+
+    /// An objective's waypoint and its counter (crate::objectives).
+    fn objective_part(&mut self, path: &str, k: RowKey, m: &str, a: &[V]) -> V {
+        let row = |v: Option<&V>| if let Some(V::Row(_, _, key)) = v { *key } else { None };
+        match m {
+            "nav_point_activate" | "nav_point_activate_with_fallback" => {
+                // with a fallback the first is the row to follow (a squad, an object, a binding to one)
+                let nav = row(a.last()).filter(|n| n.kind == crate::objectives::NAV_POINT);
+                let target = if m == "nav_point_activate" { nav } else { row(a.first()).or(nav) };
+                let Some(target) = target else {
+                    warn!("script: {path}.{m}({a:?}): no such row");
+                    return V::Nil;
+                };
+                info!("script: {path}.{m} {}/{}", target.kind, target.index);
+                self.set_objective(k, |o| o.waypoint = Some(Waypoint { target, nav }), false);
+                V::Nil
+            }
+            "nav_point_clear" => {
+                self.set_objective(k, |o| o.waypoint = None, false);
+                V::Nil
+            }
+            "progress_activate" => {
+                match a {
+                    [V::Num(slot), V::Num(total)] if *slot == 0.0 => {
+                        let total = *total as i32;
+                        self.set_objective(k, |o| o.progress = Some(Progress { current: 0, total }), false);
+                    }
+                    // the value has one counter; no script asks for another
+                    _ => warn!("script: {path}.progress_activate({a:?}): not (0, a number)"),
+                }
+                V::Nil
+            }
+            "progress_update" => {
+                match a.first() {
+                    Some(V::Num(n)) => {
+                        let current = *n as i32;
+                        self.set_objective(k, |o| o.progress.iter_mut().for_each(|p| p.current = current), false);
+                    }
+                    // a count nobody knows yet: the last one stays
+                    other => self.note(&format!("player_objective.progress_update({other:?})")),
+                }
+                V::Nil
+            }
+            "progress_is_complete" => {
+                let p = self.world.lock().unwrap().objectives.get(&k).and_then(|o| o.progress);
+                V::Bool(p.is_some_and(|p| p.current >= p.total))
+            }
+            _ => {
+                self.note(&format!("player_objective.{m}"));
+                V::Unknown
+            }
+        }
+    }
+
     fn row_method(&mut self, ty: &str, path: &str, key: Option<RowKey>, method: &str, a: &[V]) -> V {
         match (ty, method, key) {
-            ("player_objective", "is_active", Some(k)) => V::Bool(self.world.lock().unwrap().objectives.get(&k) == Some(&2)),
+            ("player_objective", "is_active", Some(k)) => V::Bool(self.world.lock().unwrap().objectives.get(&k).is_some_and(|o| o.stage == 2)),
+            ("player_objective", m, Some(k)) if m.starts_with("nav_point_") || m.starts_with("progress_") => self.objective_part(path, k, m, a),
             ("player_objective", m, Some(k)) => {
                 let stage = match m {
                     "set_incoming" => 1,
@@ -1587,8 +1655,8 @@ impl Run {
                     _ => {}
                 }
                 info!("script: {path}.{m}");
-                self.world.lock().unwrap().objectives.insert(k, stage);
-                self.command(Command::Objective(k, stage));
+                // clearing an objective ends its waypoint and its count; a later use of it starts anew
+                self.set_objective(k, |o| *o = Objective { stage, ..if m == "clear" { Objective::default() } else { *o } }, true);
                 V::Nil
             }
             ("object", m @ ("create" | "destroy" | "delete_object" | "set_device_position"), Some(k)) => {
@@ -2133,14 +2201,71 @@ mod tests {
         let obj = RowKey { group: m.group, kind: 32, index: 3 };
         let c = world.lock().unwrap().commands.clone();
         // incoming for 2 s, though the sequence's timeout has long run out, then active; then it holds on the trigger
-        assert_eq!(c[2..], [Command::Objective(obj, 1)]);
+        assert_eq!(c[2..], [Command::Objective(obj, stage(1))]);
         std::thread::sleep(Duration::from_millis(1700));
         let c = world.lock().unwrap().commands.clone();
-        assert_eq!(c[2..], [Command::Objective(obj, 1), Command::Objective(obj, 2)]);
+        assert_eq!(c[2..], [Command::Objective(obj, stage(1)), Command::Objective(obj, stage(2))]);
         assert!(!world.lock().unwrap().finished);
         world.lock().unwrap().stop = true;
         std::thread::sleep(Duration::from_millis(300));
         assert!(world.lock().unwrap().finished);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An objective with nothing but its stage.
+    fn stage(stage: u8) -> Objective {
+        Objective { stage, ..Default::default() }
+    }
+
+    #[test]
+    fn an_objective_gets_its_waypoint_and_its_count() {
+        let dir = std::env::temp_dir().join(format!("d1b-waypoint-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("m.es"), "@activity_bundle(0x10)\n@phase(\"p1\", \"r\")\nm_mission1 p1\n").unwrap();
+        // (progress_is_complete is false before the last update, so the script would hold there if it were wrong)
+        let body = [
+            "po.set_active()",
+            "po.nav_point_activate(nav)",
+            "po.progress_activate(0, 2)",
+            "po.progress_update(0)",
+            "sleep_until(po.is_active() and not po.progress_is_complete())",
+            "po.progress_update(1)",
+            "po.nav_point_activate_with_fallback(sq, nav)",
+            "po.progress_update(2)",
+            "sleep_until(po.progress_is_complete())",
+            "po.nav_point_clear()",
+            "po.set_complete()",
+            "po.nav_point_activate(nav)",
+            "po.clear()",
+            "po.set_active()",
+        ];
+        std::fs::write(dir.join("m_mission1.esp"), format!("player_objective po\nnav_point nav\nsquad sq\n\ndef main():\n    {}\n", body.join("\n    "))).unwrap();
+        let m = Arc::new(Mission::load("m", &dir).unwrap());
+        let (po, nav, sq) = (RowKey { group: 0x10, kind: 32, index: 3 }, RowKey { group: 0x10, kind: 44, index: 7 }, RowKey { group: 0x10, kind: 1, index: 9 });
+        let names = [("po", po), ("nav", nav), ("sq", sq)].map(|(n, k)| ((0x10, format!("p1.{n}")), (k.kind, k.index)));
+        let world: Shared = Default::default();
+        world.lock().unwrap().ready = true;
+        start(m, Arc::new(RowNames(names.into())), world.clone(), None);
+        std::thread::sleep(Duration::from_millis(1500));
+        world.lock().unwrap().stop = true;
+        let sent: Vec<Objective> = world.lock().unwrap().commands.iter().filter_map(|c| if let Command::Objective(k, o) = c { (*k == po).then_some(*o) } else { None }).collect();
+        let at = |target| Some(Waypoint { target, nav: Some(nav) });
+        let of = |current| Some(Progress { current, total: 2 });
+        assert_eq!(
+            sent,
+            [
+                stage(2),
+                Objective { stage: 2, waypoint: at(nav), progress: None },
+                Objective { stage: 2, waypoint: at(nav), progress: of(0) }, // the update to 0 changes nothing
+                Objective { stage: 2, waypoint: at(nav), progress: of(1) },
+                Objective { stage: 2, waypoint: at(sq), progress: of(1) },
+                Objective { stage: 2, waypoint: at(sq), progress: of(2) },
+                Objective { stage: 2, waypoint: None, progress: of(2) },
+                Objective { stage: 3, waypoint: None, progress: of(2) },
+                stage(0), // the waypoint asked for while it was complete is not sent, and goes with the rest
+                stage(2),
+            ]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

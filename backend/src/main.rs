@@ -22,6 +22,7 @@ mod inventory;
 mod invest;
 mod item_stats;
 mod npwebapi;
+mod objectives;
 mod pb;
 mod progression;
 mod rewards;
