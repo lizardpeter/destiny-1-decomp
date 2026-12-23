@@ -35,55 +35,15 @@
 
 namespace d1 {
 
-int to_ps4_errno(int e) {
-    switch (e) {  // FreeBSD numbering where it differs from Linux
-    case EAGAIN: return 35;
-    case EDEADLK: return 11;
-    case ENOSYS: return 78;
-    case ETIMEDOUT: return 60;
-    case ENOTSUP: return 45;
-    case EINPROGRESS: return 36;
-    case EALREADY: return 37;
-    case ENOTEMPTY: return 66;
-    case ENAMETOOLONG: return 63;
-    case ELOOP: return 62;
-    case EBUSY: return 16;
-    default: return e;  // 1..34 match
-    }
-}
-
-// All retail path translation ends here. Native services use the two
-// explicit PC roots directly, without /app0 or other console mount names.
-static std::unique_ptr<pc_io::Paths> g_pc_paths;
+// Whether the game's folder and the data folder can be used together (pc_paths.h); the file device opens them later.
 bool init_pc_filesystem() {
     try {
-        g_pc_paths = std::make_unique<pc_io::Paths>(rt().app0, rt().data_root);
+        pc_io::Paths(rt().app0, rt().data_root);
         return true;
     } catch (const std::exception& e) {
         log("native filesystem initialization failed: %s", e.what());
         return false;
     }
-}
-static int32_t path_status(const std::error_code& ec) {
-    const auto c = ec.default_error_condition();
-    return sce_err(to_ps4_errno(c.category() == std::generic_category() ? c.value() : EIO));
-}
-static std::string resolve_retail_path(const char* guest, bool write, std::error_code& ec) {
-    auto name = pc_io::decode_retail_path(guest, ec);
-    if (!name) return {};
-    if (!g_pc_paths) { ec = pc_io::error(std::errc::io_error); return {}; }
-    // Preserve the old lazy creation of writable mount directories, but
-    // validate containment before creating anything.
-    const auto path = g_pc_paths->resolve(name->root, name->relative, write, ec);
-    if (ec) return {};
-    if (!name->mount.empty()) {
-        const auto mount = g_pc_paths->resolve(pc_io::Root::user_data, name->mount, true, ec);
-        if (ec) return {};
-        std::filesystem::create_directory(mount, ec);
-        if (ec) return {};
-    }
-    try { return path.string(); }
-    catch (const std::exception&) { ec = pc_io::error(std::errc::invalid_argument); return {}; }
 }
 
 // ------------------------------------------------------------------ memory

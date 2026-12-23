@@ -138,7 +138,7 @@ add_executable(d1-native
   src/pc_cxx_runtime.cpp
   src/file_device.cpp
   src/hle_kernel.cpp
-  src/hle_pthread.cpp
+  src/lock_sites.cpp
   src/native_system.cpp
   src/native_trophies.cpp
   src/backend_ask.cpp
@@ -443,6 +443,11 @@ add_executable(host-sync-test tests/host_sync_test.cpp src/host_sync.cpp)
 target_include_directories(host-sync-test PRIVATE src)
 target_link_libraries(host-sync-test PRIVATE Threads::Threads)
 add_test(NAME host-sync COMMAND host-sync-test)
+
+add_executable(lock-sites-test tests/lock_sites_test.cpp src/lock_sites.cpp src/host_sync.cpp src/host_condition.cpp)
+target_include_directories(lock-sites-test PRIVATE src)
+target_link_libraries(lock-sites-test PRIVATE Threads::Threads)
+add_test(NAME lock-sites COMMAND lock-sites-test)
 
 add_executable(pc-cxxabi-test tests/pc_cxxabi_test.cpp src/pc_cxxabi.cpp)
 target_include_directories(pc-cxxabi-test PRIVATE src)

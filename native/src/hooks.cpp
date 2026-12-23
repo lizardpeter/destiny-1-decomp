@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -26,6 +27,7 @@
 #include "os.h"
 #include "pc_frontend.h"
 #include "host_memory.h"
+#include "lock_sites.h"
 #include "runtime.h"
 #include "settings.h"
 #include "frame_time_contract.h"
@@ -3017,8 +3019,23 @@ static void install_reconstructed(const Module& exe) {
     log("reconstructed: %zu faithful and %zu enhanced functions in place of the original", faithful, enhanced);
 }
 
+// The locks middleware takes inline, on the PC's (lock_sites.h). Before any replacement is installed: the table is of
+// the original's code.
+static void install_locks(const Module& exe) {
+    uint8_t* entries = near_alloc(d1::kLockEntryBytes);
+    uint32_t bad = 0;
+    if (!entries) throw std::runtime_error("no memory near the executable for the locks' entries");
+    if (!d1::lock_sites_to_pc(reinterpret_cast<uint8_t*>(exe.base), entries, &bad)) {
+        char text[96];
+        std::snprintf(text, sizeof text, "the executable isn't PS4 01.33's: no lock call at %08x", bad);
+        throw std::runtime_error(text);
+    }
+    log("locks: %zu calls in middleware made the PC's", d1::kLockSiteCount);
+}
+
 void install_game_hooks() {
     const Module& exe = rt().modules[0];
+    install_locks(exe);
     install_reconstructed(exe);
     g_job_context = reinterpret_cast<JobContextFn>(exe.base + 0xFC520);
     g_steal_orig = reinterpret_cast<StealFn>(hook_function(exe.base + 0xFAAC0, reinterpret_cast<const void*>(&steal_guard)));

@@ -1,8 +1,7 @@
 #pragma once
-// The PC's threads, semaphores and event flags: one implementation, held by handle in the engine's own objects
-// (enhanced/.../engine/platform/thread.cpp calls these directly) and behind the console API the executable's
-// other callers still import (hle_pthread.cpp: thin shims over the same objects, so a handle passed between
-// the two is the same thing). Results are host-neutral: 0, or a HostError.
+// The PC's threads, mutexes, semaphores and event flags: one implementation, held by handle in the engine's own objects.
+// The overridden functions call these directly; the calls that middleware's original code makes inline are pointed here
+// when the game is loaded (lock_sites.h). Results are host-neutral: 0, or a HostError.
 #include <cstdint>
 
 #include "os.h"
