@@ -1512,4 +1512,156 @@ mod tests {
         assert_eq!(*g, 0xfc0e_45a3);
         assert!(f.funcs.iter().any(|x| x.is_script && x.decorators.iter().any(|d| d == "startup")));
     }
+
+    const BREACH: u32 = 0xfc0e_45a3;
+
+    /// The prologue's scripts running beside a pretended client: triggers are reported and squads
+    /// counted by hand. The mission itself holds in its first phase (nobody is ready), so what is
+    /// placed in the Breach is the Breach script's own doing. `edit` changes that script's text.
+    struct Breach(Shared, Arc<Mission>);
+
+    impl Breach {
+        fn start(edit: impl Fn(String) -> String) -> Breach {
+            let world = "act_cosmo_m0_highway";
+            let mut m = Mission::load(world, &mission_dir(world).unwrap()).unwrap();
+            let stem = "bundle_fc0e45a3";
+            assert!(m.encounters[stem].1.funcs.iter().any(|f| f.name == "sc_garage"), "ours stands in for theirs");
+            let text = std::fs::read_to_string(overlay_dir(world).unwrap().join(format!("{stem}.es"))).unwrap();
+            m.encounters.insert(stem.to_string(), (BREACH, parse_source(stem, &edit(text)).unwrap()));
+            let m = Arc::new(m);
+            let shared: Shared = Default::default();
+            start(m.clone(), Breach::names(), shared.clone(), None);
+            Breach(shared, m)
+        }
+        fn names() -> Arc<RowNames> {
+            static N: std::sync::OnceLock<Arc<RowNames>> = std::sync::OnceLock::new();
+            N.get_or_init(|| Arc::new(RowNames::load(&rows_file(), &HashSet::from([BREACH])).unwrap())).clone()
+        }
+        fn row(name: &str) -> RowKey {
+            Breach::names().find(BREACH, name).unwrap_or_else(|| panic!("no row {name}"))
+        }
+        fn trigger(&self, name: &str) {
+            self.0.lock().unwrap().triggered.insert(Breach::row(name));
+        }
+        fn alive(&self, squad: &str, n: i64) {
+            self.0.lock().unwrap().squad_alive.insert(Breach::row(squad), n);
+        }
+        /// The squads placed and the objects moved since the last call, once the scripts have had
+        /// time for several ticks; sorted, since each wave is a script of its own.
+        fn news(&self) -> Vec<String> {
+            std::thread::sleep(TICK * 5);
+            let names = Breach::names();
+            let name = |k: &RowKey| names.0.iter().find(|(_, r)| **r == (k.kind, k.index)).unwrap().0 .1.clone();
+            let commands = std::mem::take(&mut self.0.lock().unwrap().commands);
+            let mut out: Vec<String> = commands
+                .iter()
+                .filter_map(|c| match c {
+                    Command::Place(k) if k.group == BREACH => Some(name(k).trim_start_matches("sq_fallen_").to_string()),
+                    Command::Object(k, op) if k.group == BREACH => Some(format!("{} {op:?}", name(k))),
+                    _ => None,
+                })
+                .collect();
+            out.sort();
+            out
+        }
+    }
+
+    impl Drop for Breach {
+        fn drop(&mut self) {
+            self.0.lock().unwrap().stop = true;
+        }
+    }
+
+    const EXIT: [&str; 5] = [
+        "garage_exit",
+        "o_breach_cables Create",
+        "o_breach_cables DevicePosition(1.0)",
+        "o_breach_doors_exit Create",
+        "o_breach_doors_exit DevicePosition(1.0)",
+    ];
+    const GARAGE: [&str; 3] = ["garage_melee", "garage_vandals_2", "garage_vandals_3"];
+
+    #[test]
+    fn the_breach_comes_in_waves() {
+        if mission_dir("act_cosmo_m0_highway").is_none() {
+            return;
+        }
+        let b = Breach::start(|t| t);
+        assert_eq!(b.news(), [""; 0], "nothing before the first trigger");
+        // the phase's own call no longer places anything
+        let mut run = Run { mission: b.1.clone(), names: Breach::names(), world: b.0.clone(), objs: Default::default(), holding: HashSet::new() };
+        let o = run.instantiate((2, "bundle_fc0e45a3".to_string()), BREACH, "");
+        assert!(run.call_func(o, "begin_breach", Vec::new()).unwrap().is_some());
+        assert_eq!(b.news(), [""; 0]);
+        // the triggers in the order their volumes lie on the way
+        let way: [(&str, &[&str]); 13] = [
+            ("pt_fallen_1b_spawn", &["first_vandal"]),
+            ("pt_fallen_b_spawn", &[]),
+            ("pt_fallen_c_spawn", &["bouncedown_c", "wall_l_c"]),
+            ("pt_fallen_vandal_fallback", &[]),
+            ("pt_fallen_melee", &["dropdown_e"]),
+            ("pt_fallen_arena_spawn", &["1c", "2"]),
+            ("pt_bridge", &[]),
+            ("pt_tripmines", &[]),
+            ("pt_corr_spawn_b", &["dropdown_f"]),
+            ("pt_corr_spawn_b_melee", &["floor_f", "wall_r_f"]),
+            ("pt_corr_spawn_b_rear", &["dropdown_g", "h", "wall_l_g"]),
+            ("pt_garage_fallback", &[]),
+            ("pt_fallen_vandal_spawn", &GARAGE),
+        ];
+        for (trigger, squads) in way {
+            b.trigger(trigger);
+            assert_eq!(b.news(), squads, "{trigger}");
+        }
+        b.trigger("pt_fallen_3_spawn");
+        assert_eq!(b.news(), [""; 0], "the garage squads are not sensed yet");
+        for (squad, n) in [("sq_fallen_garage_vandals_2", 1), ("sq_fallen_garage_vandals_3", 1), ("sq_fallen_garage_melee", 3)] {
+            b.alive(squad, n);
+        }
+        assert_eq!(b.news(), [""; 0], "five are alive");
+        b.alive("sq_fallen_garage_vandals_2", 0);
+        b.alive("sq_fallen_garage_melee", 1);
+        assert_eq!(b.news(), [""; 0], "two are left");
+        b.alive("sq_fallen_garage_vandals_3", 0);
+        assert_eq!(b.news(), EXIT, "one is left");
+    }
+
+    #[test]
+    fn a_missed_breach_trigger_holds_up_nothing() {
+        if mission_dir("act_cosmo_m0_highway").is_none() {
+            return;
+        }
+        // straight to the mines, then into the garage past its first trigger, and out without a kill
+        let b = Breach::start(|t| t);
+        b.trigger("pt_corr_spawn_b_rear");
+        assert_eq!(b.news(), ["dropdown_g", "h", "wall_l_g"]);
+        b.trigger("pt_fallen_3_spawn");
+        assert_eq!(b.news(), GARAGE);
+        b.trigger("pt_exit");
+        assert_eq!(b.news(), EXIT);
+        // a wave passed over still comes when the player is there
+        b.trigger("pt_fallen_c_spawn");
+        assert_eq!(b.news(), ["bouncedown_c", "wall_l_c"]);
+
+        // the fight won without the second garage trigger, and one that is never counted: the door
+        // opens after a time (300 s and 30 s, shortened here)
+        let quick = |t: String| {
+            let q = t.replace(", 300)", ", 3)").replace(", 30)", ", 3)");
+            assert_eq!(q.matches(", 3)").count(), 2);
+            q
+        };
+        for won in [true, false] {
+            let b = Breach::start(quick);
+            b.trigger("pt_fallen_vandal_spawn");
+            assert_eq!(b.news(), GARAGE);
+            if won {
+                for squad in GARAGE {
+                    b.alive(&format!("sq_fallen_{squad}"), 0);
+                }
+            }
+            assert_eq!(b.news(), [""; 0], "won: {won}");
+            std::thread::sleep(Duration::from_millis(6500));
+            assert_eq!(b.news(), EXIT, "won: {won}");
+        }
+    }
 }
