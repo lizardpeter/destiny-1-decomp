@@ -1,12 +1,12 @@
-// P0102: the fireteam's session is kept by the port's backend, asked directly (native_sessions.h). The engine's managed
+// P0102, P0121: the fireteam's session is kept by the port's backend, asked directly (native_sessions.h). The engine's managed
 // sessions ask for the same work and are told of its end at the same place, once a frame; there is no console web request,
 // request object, library or dialog behind it.
 #include "engine/platform/sessions.h"
 
 #include <cstring>
 
+#include "native_invitations.h"
 #include "native_sessions.h"
-#include "native_system.h"
 
 namespace d1::engine::platform {
 static_assert(sizeof(SessionKeys) == kNativeSessionKeys);
@@ -108,10 +108,15 @@ D1_GAME_ABI void invitations_on_event_enhanced(uint64_t, uint32_t kind) {
 }
 D1_ENHANCED(002b4270, invitations_on_event_enhanced);
 
+// "Join this session" says whether the player was invited, and by whom: that lets them into a fireteam that is by invitation
+// only (00955ef0). The console's network was asked for the sender; the port's backend has already checked it (P0121).
+constexpr size_t kInvitationFlags = 0x70, kInvitationFrom = 0x78;
+static bool by_invitation(const Invitation& i) { return i.bytes[kInvitationFlags] & 1 && i.bytes[kInvitationFrom]; }
+
 D1_GAME_ABI void invitation_read_enhanced(InvitationGlobals* g, const uint64_t* account, const Invitation* invitation) {
     std::memset(static_cast<void*>(&g->found), 0, sizeof g->found);
     g->found.account = *account;
-    g->found.from_session = 1;
+    g->found.from_session = by_invitation(*invitation) ? 0 : 1;
     std::memcpy(g->session, invitation->bytes, sizeof g->session);
     g->session[sizeof g->session - 1] = 0;
     native_session_find(g->session);
@@ -128,7 +133,8 @@ D1_GAME_ABI void invitation_check_enhanced(InvitationGlobals* g) {
     g->usable = 0;
     if (state == NativeSessionState::kDone) {
         char online_id[0x14] = {};
-        std::memcpy(online_id, found.player.data(), found.player.size() < 0x10 ? found.player.size() : 0x10);
+        if (g->found.from_session) std::memcpy(online_id, found.player.data(), found.player.size() < 0x10 ? found.player.size() : 0x10);
+        else std::memcpy(online_id, g->invitation.bytes + kInvitationFrom, 0x10);
         game_function<D1_GAME_ABI void(PlayerIdentity*, const void*)>(0x002b8580)(&g->found.player, online_id);
         std::memcpy(&g->found.keys, found.keys, sizeof g->found.keys);
         g->usable = session_id_read(g->session, &g->found.keys.id);
@@ -139,6 +145,13 @@ D1_ENHANCED(002b4af0, invitation_check_enhanced);
 
 D1_GAME_ABI void invitations_tick_enhanced() {
     InvitationGlobals* const g = invitation_globals();
+    native_invitations_tick();
+    if (g->dialog.open) {
+        const NativeSessionState sent = native_invitation_sent();
+        g->dialog.sent = sent == NativeSessionState::kDone;
+        if (g->dialog.sent) game_function<D1_GAME_ABI void(uint32_t)>(0x002949c0)(kInvitationSent);
+        if (sent != NativeSessionState::kWaiting) g->dialog.open = 0;
+    }
     uint64_t account;
     if (g->asked && !g->reading && signed_in_account(&account)) {
         invitation_read_enhanced(g, &account, &g->invitation);
@@ -155,16 +168,21 @@ D1_GAME_ABI void invitations_tick_enhanced() {
 }
 D1_ENHANCED(002b4420, invitations_tick_enhanced);
 
-// The console's screen for sending a player an invitation. The backend has nowhere to put one yet, so the player is told
-// how the other one gets here instead of nothing happening.
-D1_GAME_ABI void invitation_dialog_open_enhanced(InvitationDialog*, const uint64_t*, const PlayerIdentity* player, const SessionKeys*, const char16_t*) {
+// Sending a player an invitation (P0121). The console opened a screen of its own for the player to send it from; here it
+// goes to the backend at once, and a notice says how that went. The dialog's state is the engine's: open until then.
+D1_GAME_ABI void invitation_dialog_open_enhanced(InvitationDialog* dialog, const uint64_t*, const PlayerIdentity* player, const SessionKeys* keys,
+                                                 const char16_t*) {
+    char id[kSessionIdText];
+    session_id_write(&keys->id, id);
+    // (a player from the roster has "@..." after the online id)
     const char* const name = reinterpret_cast<const char*>(player->bytes);
     size_t length = 0;
-    while (length < 0x10 && name[length]) ++length;
-    native_message_show("Invitations can't be sent yet. " + std::string(name, length) + " can join your fireteam from their own game.");
+    while (length < sizeof player->bytes && name[length] && name[length] != '@') ++length;
+    native_invitation_send(std::string(name, length), id);
+    dialog->open = 1, dialog->sent = 0;
 }
 D1_ENHANCED(002b47a0, invitation_dialog_open_enhanced);
-D1_GAME_ABI uint8_t invitation_dialog_busy_enhanced() { return native_message_open(); }
+D1_GAME_ABI uint8_t invitation_dialog_busy_enhanced() { return invitation_globals()->dialog.open != 0; }
 D1_ENHANCED(002b49b0, invitation_dialog_busy_enhanced);
 
 // ------------------------------------------------------------------ the console's web request library: nothing asks it any more

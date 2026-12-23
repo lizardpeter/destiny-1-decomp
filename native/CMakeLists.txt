@@ -144,6 +144,7 @@ add_executable(d1-native
   src/backend_ask.cpp
   src/native_friends.cpp
   src/native_identity.cpp
+  src/native_invitations.cpp
   src/native_sessions.cpp
   src/pc_network.cpp
   src/pc_socket.cpp

@@ -2529,3 +2529,13 @@ scripts drive it.
 - pick_va only went on: after 16 GiB of pages in all it reached the executable at 0x800000000.
 - Wine 9 commits every thread's whole stack, so it hides missing stack probes: see "to look at" below.
 - Not confirmed, not changed: std::thread stacks on real Windows start with 4 KB committed; the game's code has no stack probes. Only FileDeviceCallback runs game code on such a thread (000f58d0, small frames today). If more is ever run there: commit the stack in enter_engine_thread.
+
+## 2026-12-23: invitations into a fireteam
+
+- **Sending**: the contact menu (00a2de80) calls 00b27830 (`network_fireteam_session_invite_player`), which wants a fireteam, its
+  keys (00b69040) and no invitation under way (002b49b0), then opens the console's screen (002b47a0). Event 0x29 says it was
+  sent; no listener's mask has it.
+- **"Join this session" has a type** (FoundSession +0x88, "invitation type" in the log text): 0 by an invitation, 1 by the
+  session. Type 0 passes the joinability check (00955ef0) for fireteams that take friends only (+0x26 = 1) or invited
+  players only (2); 3 is closed to all. The port sets it only for an invitation the backend has confirmed. F10, D1_JOIN_TEST and
+  a friend's session stay type 1.

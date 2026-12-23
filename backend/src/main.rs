@@ -21,6 +21,7 @@ mod grid_slots;
 mod inventory;
 mod invest;
 mod loot;
+mod invitations;
 mod item_stats;
 mod npwebapi;
 mod objectives;

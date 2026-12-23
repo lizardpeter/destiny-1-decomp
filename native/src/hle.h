@@ -81,6 +81,8 @@ void hooks_system_tick();
 // game is in a state that allows them.
 void hooks_request_launch();
 void hooks_request_join();
+// Whether the engine takes a session to join now: in orbit or in the world (one that comes while loading is dropped, 0x57A260).
+bool hooks_can_join();
 
 // Current world-controller state name (e.g. "bootflow:start"), or null (hooks.cpp).
 const char* game_state();

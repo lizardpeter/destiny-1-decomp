@@ -243,7 +243,12 @@ HTTPS; the backend reads the same name from it. The sign-in screen (`0079f850`) 
 Fireteam sessions, friends, presence (P0102, P0106; `native_sessions.h`, `native_friends.h`): kept by the port's backend,
 which the engine's own functions ask directly, on a thread that isn't the game's. NP Toolkit (`00294bb0`) is never
 started, so its 128 MB, its thread and the console libraries that only it used are gone. There is no store and no console
-screen of a profile, and an invitation can't be sent yet (the player is told); joining a friend works.
+screen of a profile; joining a friend works.
+
+Invitations (P0121, `native_invitations.h`): the contact menu's invite goes to the backend (`backend/src/invitations.rs`),
+which keeps it for two minutes. The invited player's game asks every 5 s while in orbit or in the world, and shows it over
+the frame for 30 s: F6 or the D-pad held up joins, F7 or the D-pad held down refuses. The game gets every key and button as
+ever. Accepting asks the backend whether the invitation still stands, then hands the engine the console's own event.
 
 Text entry (P0096): the engine's text boxes (`026536a0`, one at a time) open a window with a text field
 (`os_win_text.cpp`); on Linux, where only tests run, `D1_TEXT_TEST` is the text typed.

@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "hle.h"
+#include "native_invitations.h"
 #include "pc_frontend.h"
 
 namespace d1 {
@@ -227,6 +228,7 @@ bool read(int slot, State& out) {
     if (stick.fire) out.right_trigger = 1.0f;
     if (stick.aim) out.left_trigger = 1.0f;
     add_pad_file(out);
+    native_invitation_buttons(out.buttons);
     return true;
 }
 

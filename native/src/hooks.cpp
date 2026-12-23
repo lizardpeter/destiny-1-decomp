@@ -190,6 +190,7 @@ static void trace_cameras();
 static void trace_references();
 static void trace_slice_sets();
 static void roster_tick();
+static void invite_test_tick();
 static std::atomic<int32_t> g_spawn_entity{-1};
 static int client_references(uint64_t b, int type, uint8_t** out, int max);
 
@@ -1456,9 +1457,47 @@ static void trace_players() {
 
 void hooks_system_tick() {
     roster_tick();
+    invite_test_tick();
     trace_players();
     launch_tick();
     dump_activity_vtables();
+}
+
+// In orbit (0x1B) or in the world (0x24): a join that arrives while loading is dropped (0x57A260, message 0x26BC328).
+bool hooks_can_join() {
+    const uint64_t wc = *reinterpret_cast<const uint64_t*>(rt().modules[0].base + 0x26CA078);
+    const int32_t state = wc ? *reinterpret_cast<const int32_t*>(wc + 0x1B0) : -1;
+    return state == 0x1B || state == 0x24;
+}
+
+// D1_INVITE_TEST=<secs> (testing): invites the first other player in the roster, <secs> after they are listed and this one
+// is in orbit or in the world, through the engine's own call behind its menu's button (0xB27830: the inviting account, and
+// the player's 0x30-byte identity by value). Again every 15 s until the engine has a fireteam to invite into.
+static void invite_test_tick() {
+    static const char* const test = getenv("D1_INVITE_TEST");
+    static bool done = false;
+    static std::chrono::steady_clock::time_point at{};
+    if (!test || done) return;
+    const uint64_t b = rt().modules[0].base;
+    const uint8_t* const r = *reinterpret_cast<uint8_t* const*>(b + 0x26BC448);
+    const auto now = std::chrono::steady_clock::now();
+    if (!r || !hooks_can_join() || *reinterpret_cast<const int32_t*>(r + 0x20) < 2) return;
+    if (at == std::chrono::steady_clock::time_point{}) at = now + std::chrono::seconds(atoi(test));
+    if (now < at) return;
+    at = now + std::chrono::seconds(15);
+    struct Identity {
+        uint8_t bytes[0x30];
+    } player;
+    for (int32_t i = 0; i < *reinterpret_cast<const int32_t*>(r + 0x20); ++i) {
+        std::memcpy(&player, r + 0x30 + 0x68 * i, sizeof player);
+        std::string name(reinterpret_cast<const char*>(player.bytes), strnlen(reinterpret_cast<const char*>(player.bytes), sizeof player.bytes));
+        name = name.substr(0, name.find('@'));
+        if (name.empty() || name == settings().name) continue;
+        const uint64_t account = reinterpret_cast<D1_SYSV uint64_t (*)()>(b + 0x587520)();
+        done = reinterpret_cast<D1_SYSV uint8_t (*)(uint64_t, Identity)>(b + 0xB27830)(account, player);
+        log("invite test: %s: %s", name.c_str(), done ? "asked" : "the engine has no fireteam yet, or an invitation under way");
+        return;
+    }
 }
 
 // Investment roster (*0x26BC448: count @+0x20, 0x68-byte records from +0x30; a record starts
@@ -1482,11 +1521,8 @@ static void roster_tick() {
     const uint8_t* r = *reinterpret_cast<uint8_t* const*>(b + 0x26BC448);
     if (!r) return;
     const int32_t n = *reinterpret_cast<const int32_t*>(r + 0x20);
-    // the timer starts once the friend is listed and we are in orbit (0x1B) or in the world
-    // (0x24): a join that arrives while loading is dropped (0x57A260, message 0x26BC328)
-    const uint64_t wc = *reinterpret_cast<const uint64_t*>(b + 0x26CA078);
-    const int32_t wstate = wc ? *reinterpret_cast<const int32_t*>(wc + 0x1B0) : -1;
-    if (n > 1 && (wstate == 0x1B || wstate == 0x24) && start == std::chrono::steady_clock::time_point{}) start = now;
+    // the timer starts once the friend is listed and we are in orbit or in the world
+    if (n > 1 && hooks_can_join() && start == std::chrono::steady_clock::time_point{}) start = now;
     if (trace && now >= next) {
         next = now + std::chrono::seconds(10);
         using JoinMgrFn = D1_SYSV uint64_t (*)();
