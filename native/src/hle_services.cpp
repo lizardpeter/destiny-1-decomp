@@ -122,6 +122,8 @@ HLE("sceSystemServiceGetStatus", sceSystemServiceGetStatus)
 
 namespace d1 {
 // ------------------------------------------------------------------ libSceAppContent / PlayGo / DiscMap
+// For a faithful build: the enhanced one has its own answers and never gets here (P0104, engine/platform/
+// downloadable_content.h).
 // These write results through pointers. Left as logging stubs they returned "OK" without
 // writing, and the game used stack garbage: GetAddcontInfoList's count once came back as
 // ~860 million add-ons, a 19 GB allocation and an ENGINE OOM halt in content_check.

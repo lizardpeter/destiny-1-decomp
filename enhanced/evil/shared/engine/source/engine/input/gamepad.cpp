@@ -4,7 +4,8 @@
 // trigger values and thresholds, held counters, sticks, motion and touch tracking are the engine's, as on the
 // console); rumble and the light bar are the device's calls with the engine's 0..1 values. The ScePadData,
 // controller information, vibration and light bar parameter bytes, pad handles and the touch pad's resolution
-// are gone. The boot-time check reads the same slot (South + d-pad up held: Cross + up).
+// are gone. The boot-time check reads the same slot (South + d-pad up held: Cross + up). P0104: neither asks the
+// console for a user, a library or its download space any more.
 #include "engine/input/gamepad.h"
 
 #include <algorithm>
@@ -14,13 +15,6 @@
 
 namespace d1::engine {
 namespace {
-template <class F>
-F* stub(uint64_t va) { return game_function<F>(va); }
-constexpr uint64_t kSysmoduleLoad = 0x012aa830, kAppContentInitialize = 0x012aadf0,
-                   kDownloadDataAvailableSpaceKb = 0x012aae40, kUserGetInitialUser = 0x012aac40,
-                   kUserInitialize = 0x012aac50;
-constexpr int32_t kUserNotInitialized = int32_t(0x80960002u);
-
 // The engine's buttons (kGamepadButtons order) on the PC controller.
 constexpr uint32_t kButtons[kGamepadButtons] = {
     controller::kDpadUp, controller::kDpadDown, controller::kDpadLeft, controller::kDpadRight, controller::kStart,
@@ -35,13 +29,7 @@ float unit(float v) { return v >= 0.0f ? std::min(v, 1.0f) : 0.0f; }  // (NaN: 0
 D1_GAME_ABI void gamepad_open_enhanced() {
     GamepadModule& m = gamepad_module();
     __builtin_memset(&m, 0, sizeof m);
-    // The player's user, as on the console: the engine's voice chat asks the module for it (000ad9f0).
-    int32_t r = stub<D1_GAME_ABI int32_t(int32_t*)>(kUserGetInitialUser)(&m.user);
-    if (r == kUserNotInitialized) {
-        stub<D1_GAME_ABI int32_t(const void*)>(kUserInitialize)(nullptr);
-        r = stub<D1_GAME_ABI int32_t(int32_t*)>(kUserGetInitialUser)(&m.user);
-    }
-    if (r != 0) m.user = 0;
+    // (no user: only the console's voice chat read it, 000ad9f0)
     m.pad[0].opened = true;
     m.pad[0].connected = true;
     m.open = true;
@@ -120,9 +108,6 @@ D1_GAME_ABI void gamepad_light_bar_enhanced(int32_t count, const float (*colour)
 D1_ENHANCED(000ae390, gamepad_light_bar_enhanced);
 
 D1_GAME_ABI bool boot_button_check_enhanced(bool skip_check) {
-    stub<D1_GAME_ABI int32_t(uint32_t)>(kSysmoduleLoad)(0xb4);  // app content
-    alignas(32) uint8_t init[0x20] = {}, boot[0x28] = {};
-    stub<D1_GAME_ABI int32_t(void*, void*)>(kAppContentInitialize)(init, boot);
     controller::State c;
     bool skip = skip_check;
     if (controller::read(0, c) && (c.buttons & (controller::kSouth | controller::kDpadUp)) == (controller::kSouth | controller::kDpadUp))
@@ -130,8 +115,6 @@ D1_GAME_ABI bool boot_button_check_enhanced(bool skip_check) {
     game_function<D1_GAME_ABI uint64_t(bool)>(0x0008a1a0)(skip);  // temp_storage_mount
     char* download = &image_global<char>(0x01ac6240);
     game_function<D1_GAME_ABI void(char*, const char*, int64_t)>(0x00065030)(download, &image_global<const char>(0x01610046), 0x10);
-    uint64_t kib;
-    stub<D1_GAME_ABI int32_t(const char*, uint64_t*)>(kDownloadDataAvailableSpaceKb)(download, &kib);
     return true;
 }
 D1_ENHANCED(0008a040, boot_button_check_enhanced);

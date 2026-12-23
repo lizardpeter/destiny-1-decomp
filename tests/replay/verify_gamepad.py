@@ -6,7 +6,8 @@ libScePad's calls, the user service, the app-content calls and the engine helper
 controller. The original and the reconstruction must make the same calls with the same arguments and leave
 the same module records and gamepad states. The enhanced overrides (P0081) read the same controller through
 the probe's PC controller device and are checked against the original by meaning: the same states (sticks to
-the console's byte), connected answers, open slots, rumble and light per slot, and boot-check calls.
+the console's byte), connected answers, open slots, rumble and light per slot, and the boot check's mount and
+name, without a call to the console's user, module or app-content services (P0104).
 """
 import ctypes as C
 import struct

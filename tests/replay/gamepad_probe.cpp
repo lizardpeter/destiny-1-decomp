@@ -167,22 +167,24 @@ D1_GAME_ABI int32_t pad_light(int32_t h, const uint8_t* p) {
     return 0;
 }
 
+bool g_enhanced;  // the enhanced side runs: it must not ask the console (P0104)
+void console() { if (g_enhanced) S(0xbad); }
 D1_GAME_ABI int32_t user_initial(int32_t* u) {
-    L(9);
+    console(), L(9);
     if (g_user_uninitialized) { --g_user_uninitialized; return int32_t(0x80960002u); }
     *u = 0x777;  // (what a failed call leaves there: the caller must not use it)
     if (g_user_fails || fail(8)) return kError;
     *u = g_user;
     return 0;
 }
-D1_GAME_ABI int32_t user_initialize(const void* p) { L(10), L(uint64_t(p)); return 0; }
-D1_GAME_ABI int32_t sysmodule_load(uint32_t id) { L(11), L(id), S(11), S(id); return 0; }
+D1_GAME_ABI int32_t user_initialize(const void* p) { console(), L(10), L(uint64_t(p)); return 0; }
+D1_GAME_ABI int32_t sysmodule_load(uint32_t id) { console(), L(11), L(id); return 0; }
 D1_GAME_ABI int32_t app_content_initialize(const uint8_t* init, const uint8_t* boot) {
-    L(12), L(bytes(init, 0x20)), L(bytes(boot, 0x28)), S(12), S(bytes(init, 0x20)), S(bytes(boot, 0x28));
+    console(), L(12), L(bytes(init, 0x20)), L(bytes(boot, 0x28));
     return 0;
 }
 D1_GAME_ABI int32_t download_space(const char* path, uint64_t* kib) {
-    L(13), L(bytes(path, std::strlen(path))), S(13), S(bytes(path, std::strlen(path)));
+    console(), L(13), L(bytes(path, std::strlen(path)));
     *kib = 12345;
     return 0;
 }
@@ -236,9 +238,9 @@ float g_colour[4][3];
 uint64_t state(bool semantic) {
     GamepadModule& m = gamepad_module();
     if (!semantic) return bytes(&m, sizeof m) ^ bytes(g_states, sizeof g_states) * 31;
-    uint64_t h = m.open * 0x10000ull + uint32_t(m.user);
-    // (with no user the console opens no pad; the PC's player slot opens all the same)
-    for (const GamepadRecord& p : m.pad) h = (h * 3 + (m.user != 0 && p.opened)) * 3 + p.remote_play;
+    uint64_t h = m.open;
+    // (the user is the console's: the PC's player slot needs none)
+    for (const GamepadRecord& p : m.pad) h = (h * 3 + p.opened) * 3 + p.remote_play;
     for (GamepadState s : g_states) {
         for (int16_t& v : s.stick) v = int16_t((int32_t(v) + 32768 + 128) / 257);
         h = h * 0x100000001B3ull ^ bytes(&s, sizeof s);
@@ -283,6 +285,7 @@ int32_t frame_ms() {
 
 uint64_t run(int which, int side) {
     const bool o = side == 0, f = side == 1;
+    g_enhanced = side == 2;
     uint64_t r = 0;
     const auto mix = [&](uint64_t v) { r = (r ^ v) * 0x100000001B3ull; };
     switch (which) {
@@ -376,7 +379,7 @@ uint64_t probe_run(int which, uint64_t seed, uint64_t cases, uint64_t* checked) 
                 model_frame();
                 g_user = int32_t(g_semantic ? 1 + below(1000) : below(4) == 0 ? 0 : 1 + below(1000));
                 g_user_uninitialized = uint32_t(below(2));
-                g_user_fails = below(8) == 0;
+                g_user_fails = below(8) == 0 && !g_semantic;  // (with no user the console opens no pad)
                 g_reads_empty = uint32_t(below(3));
                 randomize_module();
                 randomize_states();
