@@ -2,11 +2,13 @@
 // Written whole to a second file that then takes its place, so it is never half there.
 #pragma once
 #include <array>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <string>
 
+#include "patient_file.h"
 #include "trophy_list.h"
 
 namespace d1 {
@@ -19,7 +21,7 @@ public:
         path_ = file, earned_ = {}, broken_ = false;
         std::error_code e;
         if (!std::filesystem::exists(file, e) && !e) return true;
-        std::FILE* const f = open(file, false);
+        std::FILE* const f = patiently(e, [&](std::error_code& why) { return opened(file, false, why); });
         if (!f) return !(broken_ = true);
         char line[256];
         while (std::fgets(line, sizeof line, f)) {
@@ -56,19 +58,24 @@ public:
         std::filesystem::create_directories(path_.parent_path(), e);
         std::filesystem::path next = path_;
         next += ".new";
-        std::FILE* const f = open(next, true);
+        std::FILE* const f = patiently(e, [&](std::error_code& why) { return opened(next, true, why); });
         if (!f) return false;
         for (int i = 0; i < kTrophyCount; ++i)
             if (earned_[i]) std::fprintf(f, "%d %lld %s\n", i, static_cast<long long>(earned_[i]), kTrophies[i].name);
         const bool written = !std::ferror(f) && flush(f);
         if (std::fclose(f) != 0 || !written) return std::filesystem::remove(next, e), false;
-        std::filesystem::rename(next, path_, e);
+        patiently(e, [&](std::error_code& why) { return std::filesystem::rename(next, path_, why), 0; });
         if (!e) return true;
         return std::filesystem::remove(next, e), false;
     }
 
 private:
     static std::FILE* open(const std::filesystem::path& p, bool write);
+    static std::FILE* opened(const std::filesystem::path& p, bool write, std::error_code& why) {
+        std::FILE* const f = open(p, write);
+        why = f ? std::error_code() : std::error_code(errno, std::generic_category());
+        return f;
+    }
     static bool flush(std::FILE* f);  // to the disk
     std::filesystem::path path_;
     std::array<int64_t, kTrophyCount> earned_{};  // when, 0: not yet

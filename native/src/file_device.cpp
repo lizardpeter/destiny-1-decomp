@@ -125,7 +125,7 @@ std::error_code truncate(const char* name) {
     if (!p) return ec;
     const auto full = service().paths().resolve(p->root, p->relative, true, ec);
     if (ec) return ec;
-    std::filesystem::resize_file(full, 0, ec);
+    patiently(ec, [&](std::error_code& why) { return std::filesystem::resize_file(full, 0, why), 0; });
     return ec;
 }
 std::error_code rename(const char* from, const char* to) {
@@ -138,7 +138,7 @@ std::error_code rename(const char* from, const char* to) {
     if (ec) return ec;
     const auto dst = service().paths().resolve(b->root, b->relative, true, ec);
     if (ec) return ec;
-    std::filesystem::rename(src, dst, ec);
+    patiently(ec, [&](std::error_code& why) { return std::filesystem::rename(src, dst, why), 0; });
     return ec;
 }
 std::error_code mkdir(const char* name) {
@@ -216,7 +216,7 @@ std::error_code make_directory(const char* name, bool empty) {
     const auto full = service().paths().resolve(p->root, p->relative, true, ec);
     if (ec) return ec;
     if (empty) {
-        std::filesystem::remove_all(full, ec);
+        patiently(ec, [&](std::error_code& why) { return std::filesystem::remove_all(full, why); });
         if (ec) return ec;
     }
     std::filesystem::create_directories(full, ec);

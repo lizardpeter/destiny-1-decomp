@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <system_error>
+#include "patient_file.h"
 #include <fcntl.h>
 #include <sys/stat.h>
 #ifdef _WIN32
@@ -90,7 +91,12 @@ public:
         if (options.append) flags |= O_APPEND;
 #ifdef _WIN32
         const int mode = ((options.permissions & 0400) ? _S_IREAD : 0) | ((options.permissions & 0200) ? _S_IWRITE : 0);
-        const int fd = _wopen(path.c_str(), flags | _O_BINARY | _O_NOINHERIT, mode);
+        const int fd = patiently(ec, [&](std::error_code& why) {
+            const int got = _wopen(path.c_str(), flags | _O_BINARY | _O_NOINHERIT, mode);
+            why = got < 0 ? os_error() : std::error_code();
+            return got;
+        });
+        if (fd < 0) return {};
 #else
         static_assert(sizeof(off_t) >= 8);
         const int fd = ::open(path.c_str(), flags | O_CLOEXEC, options.permissions & 0777);

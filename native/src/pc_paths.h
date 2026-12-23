@@ -75,7 +75,7 @@ public:
         if (ec) return false;
         if (std::filesystem::is_directory(path, ec)) { ec = error(std::errc::is_a_directory); return false; }
         if (ec) return false;
-        return std::filesystem::remove(path, ec);
+        return patiently(ec, [&](std::error_code& why) { return std::filesystem::remove(path, why); });
     }
     bool remove_directory(const std::filesystem::path& name, std::error_code& ec) const {
         auto path = resolve(Root::user_data, name, true, ec);
@@ -84,7 +84,7 @@ public:
             if (!ec) ec = error(std::errc::not_a_directory);
             return false;
         }
-        return std::filesystem::remove(path, ec); // only an empty directory
+        return patiently(ec, [&](std::error_code& why) { return std::filesystem::remove(path, why); }); // only an empty directory
     }
     std::filesystem::directory_iterator list(Root root, const std::filesystem::path& name, std::error_code& ec) const {
         auto path = resolve(root, name, false, ec);
