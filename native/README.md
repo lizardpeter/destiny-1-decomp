@@ -133,7 +133,6 @@ Native renderer (`native/gfx`): the native asset loader is mandatory; engine obj
 | `D1_NG_CHECK_LIFETIME=1` | test switch: checks that every geometry allocation a draw binds is allocated, and is not freed while a recording that bound it is recording, recorded or in flight; violations logged as `LIFETIME`, the number checked in the statistics ("lifetime check") |
 | `D1_NG_GPU_TIMING=1` | optional GPU submission timestamp spans, collected after fences complete; logs summed/mean/max spans (not utilization, spans can overlap). |
 | `D1_PC_PTHREAD_KEYS=1` | experimental native guest key registry with a single host exit-notification key; guest destructor/cancellation behavior still needs live validation |
-| `D1_FIOS_TRACE=1` | Bounded first 32 calls per native FIOS import argument trace |
 | `D1_NATIVE_FRAME_TRACE=1` | optional scheduler instrumentation: observe published 0x591D40 frame records, including follow-up steps and aggregate timing channels; reports every 10 seconds. |
 | `D1_NG_READBACK=<pixels>` | largest never-sampled render target written back to guest memory for the CPU (default 4096, 0 off); `D1_NG_LOG_READBACK=1` lists the decisions |
 | `D1_NG_STATS=1` | renderer statistics every 5 s instead of 15 s |

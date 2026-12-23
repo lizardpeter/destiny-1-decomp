@@ -63,6 +63,26 @@ D1_GAME_ABI void ordering_end_label(OrderingSystem* o, uint32_t flush, uint32_t 
 }
 D1_FAITHFUL(007ef3a0, ordering_end_label);
 
+D1_GAME_ABI void ordering_retire_oldest(OrderingSystem* o) {
+    auto load = game_function<D1_GAME_ABI uint32_t(void*)>(0x00057e60);
+    const uint32_t oldest = load(o->shared + 8);
+    ListLabel* const labels = o->labels;
+    load(o->shared + 0xc);
+    ListLabel* const label = &labels[oldest];
+    const int32_t value = label->value;
+    while (int32_t(uint32_t(*o->reached) - uint32_t(value)) < 0) {
+        game_function<D1_GAME_ABI int32_t(uint32_t)>(0x012ab3b0)(30);  // sceKernelUsleep
+        if (o->waits_to_report != 0) --o->waits_to_report;
+    }
+    const uint32_t next = oldest + 1 < kOrderingLabels ? oldest + 1 : 0;
+    if (!game_function<D1_GAME_ABI bool(void*, uint32_t, uint32_t)>(0x00057fb0)(o->shared + 8, next, oldest)) return;  // (another thread did it)
+    const int32_t block = label->block;
+    if (block == kLabelFreed) report(0x0166062c);  // "Found invalid command buffer index"
+    label->value = 0, label->block = kLabelFreed;
+    game_function<D1_GAME_ABI void(void*, int32_t)>(0x0006aef0)(o->pool, block);
+}
+D1_FAITHFUL(007ef180, ordering_retire_oldest);
+
 D1_GAME_ABI bool worker_device_init(GfxDevice* device, GfxGlobals* globals) {
     device->globals = globals;
     put(device, 0x28, uint32_t(1));

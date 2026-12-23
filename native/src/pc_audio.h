@@ -19,9 +19,12 @@ int open_stream(uint32_t channels);
 void close_stream(int stream);
 // Queues frames; never blocks.
 void write(int stream, const float* samples, uint32_t frames);
+// The calling thread reads the sounds' files (Wwise's I/O thread): it goes before the game's own threads.
+void stream_thread_priority();
 // Until the device needs the next frames: as late as it can be without the output running dry.
 void wait();
-// From the game's mix to the device's end of its buffer, in ms (the speakers' own delay isn't known); negative: no device.
+// From the start of a mix to its first sample leaving the device's buffer, in ms, at the least (the speakers' own delay isn't
+// known); negative: no device.
 double output_delay_ms();
 
 }  // namespace d1::audio

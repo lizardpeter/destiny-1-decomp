@@ -71,5 +71,8 @@ void main_loop_paced(int64_t (*next_frame)(int64_t now));
 // vertical-blank window in mode 2; at once when 007e9a10 is off or the frame-info datum says so). period >= 0
 // replaces the tick period (the enhanced loop's frame pacing); -1 is the console's.
 int64_t next_frame_time(int64_t now, int64_t period);
+// How many passes the last frame started still needs: one that owes several ticks runs the game's stages once for each,
+// and only the last pass moves the camera and draws (the frame-info datum's +0x40).
+int32_t passes_left();
 
 }  // namespace d1::engine

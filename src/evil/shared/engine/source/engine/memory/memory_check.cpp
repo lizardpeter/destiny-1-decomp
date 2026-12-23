@@ -106,4 +106,34 @@ D1_GAME_ABI int32_t hash_update_checked(void* context, const uint8_t* p, int64_t
 }
 D1_FAITHFUL(002aed70, hash_update_checked);
 
+namespace {
+// (the console's SceKernelModuleInfo)
+struct ModuleInfo {
+    uint64_t size;
+    char name[256];
+    struct { uint64_t start; uint32_t bytes; int32_t protection; } segments[4];  // +0x108
+    uint32_t segment_count;                                                      // +0x148
+    uint8_t fingerprint[20];
+};
+static_assert(sizeof(ModuleInfo) == 0x160 && offsetof(ModuleInfo, segments) == 0x108 && offsetof(ModuleInfo, segment_count) == 0x148);
+}  // namespace
+D1_GAME_ABI int32_t module_code_range(const char* name, const char*, uint64_t* start, uint64_t* bytes) {
+    int32_t modules[0x100];
+    uint64_t count;
+    *start = 0, *bytes = 0;
+    if (game_function<D1_GAME_ABI int32_t(int32_t*, uint64_t, uint64_t*)>(0x012aac10)(modules, 0x100, &count) != 0) return 0x15;  // sceKernelGetModuleList
+    for (uint64_t i = 0; i < count; ++i) {
+        ModuleInfo info{};
+        info.size = sizeof info;
+        if (game_function<D1_GAME_ABI int32_t(int32_t, ModuleInfo*)>(0x012aac20)(modules[i], &info) != 0) continue;  // sceKernelGetModuleInfo
+        if (game_function<D1_GAME_ABI int32_t(const char*, const char*)>(0x012aa800)(info.name, name) != 0 &&        // strcmp
+            game_function<D1_GAME_ABI uint64_t(const char*)>(0x000652b0)(name) != 0) continue;                      // strlen
+        if (info.segment_count == 0) continue;
+        *start = info.segments[0].start, *bytes = info.segments[0].bytes;
+        return 0;
+    }
+    return 0xa;
+}
+D1_FAITHFUL(002aee30, module_code_range);
+
 }  // namespace d1::engine

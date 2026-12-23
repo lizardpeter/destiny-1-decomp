@@ -260,20 +260,13 @@ Progress:
 
 Where to pick up. Keep this list current, and remove a step when it's done.
 
-1. **Native keyboard and mouse: highest priority.** Today keys and mouse buttons reach the game as
-   an emulated DualShock 4 (fixed: P0019), and mouse look is applied once per 30 Hz tick (now through the
-   engine's own per-frame look path, P0020; still once per tick until the per-frame camera). Plan, findings and
-   acceptance are in [native-input.md](native-input.md). In order:
-   - a raw-input thread and native key table
-   - keys go to the abstract actions through a reconstructed `input_abstraction_update` (`0x926910`),
-     and the emulated pad is deleted for keyboard and mouse
-   - direct weapon selection
-   - the menu cursor on the mouse
-   - done: mouse look through the engine's own look path (`0091b500` reconstructed, P0020)
-   - done: frames paced apart from the tick (`00594460` reconstructed, P0021), so look and the camera run
-     every frame (docs/frame-scheduler.md); to be confirmed on a real GPU
-   - next (piece 4, the Call of Duty model): the world drawn between its last two ticks, the local
-     player's movement every frame, shots checked against what was shown, then a higher world tick
+1. **Frames and ticks** ([frame-scheduler.md](frame-scheduler.md)). Keyboard, mouse, controller, menu cursor and direct
+   weapon selection are native (P0019-P0022, P0081-P0083, [native-input.md](native-input.md)); look and camera run
+   every frame. The world keeps its speed at any frame rate (P0130; it ran at the frame rate's before), and its objects,
+   their animation and the view are drawn between its last two ticks (P0131, P0137). Next:
+   - a run on a real GPU: none of this has had one
+   - what isn't drawn between ticks yet: effects, lights on objects, cloth, name plates, cameras of other types
+   - a higher tick rate: the table of what assumes 30 (frames that carry several ticks work, P0139)
 2. **Renderer: no translation layer.** Agreed with the project owner: nothing between the engine and
    Vulkan translates at runtime. Three parts, done together:
    - **Draws.** The engine's device-context calls record Vulkan directly on the engine's own contexts,
@@ -364,7 +357,7 @@ Where to pick up. Keep this list current, and remove a step when it's done.
 5. **Platform shape** (piece 5): files, libc and the allocator are native. Threads, audio and
    network run on PC APIs, but the game still calls them through Sony-shaped functions we provide.
    These go as the calling game code is reconstructed.
-6. **Game code** (piece 6): 0 of about 54,800 functions rebuilt in `src/` so far (STATUS.md).
+6. **Game code** (piece 6): about 490 of about 56,000 functions are rebuilt in `src/`, most of them the engine's layer below the game (STATUS.md).
 
 **Fixed: intermittent title-screen and bootload hang** (B0208, P0037). An engine bug in the file async
 device: a slot waiting for a read buffer was not retried when the same sweep freed one, and nothing woke

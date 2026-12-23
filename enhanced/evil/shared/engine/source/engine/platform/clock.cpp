@@ -29,6 +29,13 @@ D1_GAME_ABI uint64_t clock_ms_enhanced() {
 D1_ENHANCED(000697a0, clock_ms_enhanced);
 D1_GAME_ABI void wall_clock_us_enhanced(int64_t* out) { *out = os::realtime_us(); }
 D1_ENHANCED(00089bf0, wall_clock_us_enhanced);
+// P0119: the date.
+D1_GAME_ABI int64_t wall_clock_s_enhanced() { return os::realtime_us() / 1000000; }
+D1_ENHANCED(000696a0, wall_clock_s_enhanced);
+D1_GAME_ABI uint32_t wall_clock_s32_enhanced() { return uint32_t(os::realtime_us() / 1000000); }
+D1_ENHANCED(000696e0, wall_clock_s32_enhanced);
+D1_GAME_ABI int64_t wall_clock_file_time_enhanced() { return os::realtime_us() * 10 + kFileTimeOf1970; }  // (only a crash report's id is made of it)
+D1_ENHANCED(00069720, wall_clock_file_time_enhanced);
 
 D1_GAME_ABI void mutex_create_recursive_enhanced(uint64_t* slot) { *mutex(slot) = host_mutex_create(kMutexRecursive, nullptr); }
 D1_ENHANCED(000f3030, mutex_create_recursive_enhanced);

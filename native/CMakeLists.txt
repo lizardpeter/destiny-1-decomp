@@ -94,6 +94,7 @@ add_library(d1_gfx STATIC
   gfx/backend/vertex_layouts.cpp
   gfx/check/gcn_interp.cpp
   gfx/check/shader_check.cpp
+  gfx/check/vk_check.cpp
   gfx/vk/vk_context.cpp)
 # The shader check (a GCN interpreter against the recompiled shader on the device) rounds every operation
 # as the hardware does.
@@ -126,6 +127,7 @@ add_executable(d1-native
   src/pc_libc_printf.cpp
   src/pc_libc_strtod.cpp
   src/host_sync.cpp
+  src/host_condition.cpp
   src/host_heap.cpp
   src/pc_cxxabi.cpp
   src/pc_libc_process.cpp
@@ -134,16 +136,15 @@ add_executable(d1-native
   src/pc_libc_scanf.cpp
   src/pc_libc_wprintf.cpp
   src/pc_cxx_runtime.cpp
-  src/fios_imports.cpp
   src/file_device.cpp
   src/hle_kernel.cpp
   src/hle_pthread.cpp
-  src/hle_services.cpp
   src/native_system.cpp
   src/native_trophies.cpp
   src/backend_ask.cpp
   src/native_friends.cpp
   src/native_identity.cpp
+  src/native_invitations.cpp
   src/native_sessions.cpp
   src/pc_network.cpp
   src/pc_socket.cpp
@@ -151,12 +152,10 @@ add_executable(d1-native
   src/native_controller.cpp
   src/native_input.cpp
   src/hle_gpu.cpp
-  src/hle_audio.cpp
   src/native_audio.cpp
   src/native_voice.cpp
   src/frame_latency.cpp
-  src/hle_net.cpp
-  src/hle_http.cpp
+  src/pc_http.cpp
   src/hooks.cpp
   src/native_gfx.cpp
   src/settings.cpp
@@ -312,6 +311,19 @@ if(WIN32)
   target_link_libraries(pc-socket-test PRIVATE ws2_32 -static)
 endif()
 add_test(NAME pc-socket COMMAND pc-socket-test)
+add_executable(pc-http-test tests/pc_http_test.cpp src/pc_http.cpp src/backend_ask.cpp src/pc_socket.cpp src/pc_network.cpp)
+target_include_directories(pc-http-test PRIVATE src)
+target_link_libraries(pc-http-test PRIVATE Threads::Threads)
+if(WIN32)
+  target_link_libraries(pc-http-test PRIVATE ws2_32 -static)
+endif()
+add_test(NAME pc-http COMMAND pc-http-test)
+if(NOT WIN32)
+  add_executable(wwise-threads-test tests/wwise_threads_test.cpp ../enhanced/external_libraries/wwise/threads.cpp src/host_sync.cpp src/host_condition.cpp)
+  target_include_directories(wwise-threads-test PRIVATE src ../include)
+  target_link_libraries(wwise-threads-test PRIVATE Threads::Threads)
+  add_test(NAME wwise-threads COMMAND wwise-threads-test)
+endif()
 add_executable(session-test tests/session_test.cpp)
 target_include_directories(session-test PRIVATE src)
 if(WIN32)
@@ -329,6 +341,36 @@ add_executable(pc-file-test tests/pc_file_test.cpp)
 target_include_directories(pc-file-test PRIVATE src)
 target_link_libraries(pc-file-test PRIVATE Threads::Threads)
 add_test(NAME pc-file COMMAND pc-file-test "${CMAKE_CURRENT_BINARY_DIR}/pc-file-test.bin")
+
+add_executable(patient-file-test tests/patient_file_test.cpp)
+target_include_directories(patient-file-test PRIVATE src)
+target_link_libraries(patient-file-test PRIVATE Threads::Threads)
+if(WIN32)
+  target_link_libraries(patient-file-test PRIVATE -static)
+endif()
+add_test(NAME patient-file COMMAND patient-file-test "${CMAKE_CURRENT_BINARY_DIR}/patient-file-test-dir")
+if(WIN32)
+  add_executable(native-memory-test tests/native_memory_test.cpp src/hle_kernel.cpp src/os_win.cpp)
+  target_compile_definitions(native-memory-test PRIVATE _FILE_OFFSET_BITS=64)
+  target_link_libraries(native-memory-test PRIVATE ws2_32 winmm Threads::Threads -static)
+  add_executable(os-thread-test tests/os_thread_test.cpp src/os_win.cpp)
+  target_include_directories(os-thread-test PRIVATE src)
+  target_link_libraries(os-thread-test PRIVATE ws2_32 winmm -static)
+  add_test(NAME os-thread COMMAND os-thread-test)
+  add_executable(crash-filter-test tests/crash_filter_test.cpp)
+  target_include_directories(crash-filter-test PRIVATE src)
+  target_link_libraries(crash-filter-test PRIVATE -static)
+  add_test(NAME crash-filter COMMAND crash-filter-test)
+  add_executable(settings-file-test tests/settings_file_test.cpp src/settings.cpp)
+  target_include_directories(settings-file-test PRIVATE src)
+  target_link_libraries(settings-file-test PRIVATE -static)
+  add_test(NAME settings-file COMMAND settings-file-test)
+else()
+  add_executable(native-memory-test tests/native_memory_test.cpp src/hle_kernel.cpp src/os_posix.cpp)
+  target_link_libraries(native-memory-test PRIVATE Threads::Threads)
+endif()
+target_include_directories(native-memory-test PRIVATE src)
+add_test(NAME native-memory COMMAND native-memory-test)
 
 add_executable(pc-paths-test tests/pc_paths_test.cpp)
 target_include_directories(pc-paths-test PRIVATE src)
@@ -381,16 +423,6 @@ if(NOT WIN32)
   target_link_libraries(file-device-test PRIVATE Threads::Threads)
   add_test(NAME file-device COMMAND file-device-test "${CMAKE_CURRENT_BINARY_DIR}/file-device-test-dir")
   set_tests_properties(file-device PROPERTIES TIMEOUT 30)
-endif()
-
-# Uses the real production adapter and callback assembly, with simulated retail
-# runtime/TLS/mapping hooks. Does not load game modules or require a GPU.
-if(NOT WIN32)
-  add_executable(fios-imports-test tests/fios_imports_test.cpp src/fios_imports.cpp src/file_device.cpp)
-  target_include_directories(fios-imports-test PRIVATE src)
-  target_link_libraries(fios-imports-test PRIVATE Threads::Threads)
-  add_test(NAME fios-imports COMMAND fios-imports-test "${CMAKE_CURRENT_BINARY_DIR}/fios-imports-test-dir")
-  set_tests_properties(fios-imports PROPERTIES TIMEOUT 30)
 endif()
 
 # Independent bounded mspace model; not an imported retail allocator yet.

@@ -13,10 +13,9 @@ Sony handle tables) is an emulation layer, however thin, and is counted as such.
 | | relocations | what it is |
 |---|---|---|
 | native C and C++ runtime | 3,250 | everything the executable imports as `libc`, none of it from `libc.prx`: see "libc and the C++ runtime". 2,633 rows are type_info vtables, 487 pure-virtual slots |
-| retired | 372 | imports whose only callers are replaced, bound to entries that stop the game with the import's name: the sceLibcMspace* API (P0066), the kernel's direct-memory, virtual-range and memory-query calls (P0063, P0066, P0072), its clock and thread-naming calls (P0075, P0076), nine FIOS and three temporary-storage imports of the engine's platform file layer (P0077), the kernel's write, lseek, truncate and rmdir of the descriptor file API (P0079), the eight scePad imports of the gamepad module (P0081), Wwise's six sceAudioOut and eleven sceAjm imports (P0085), video out's two colour calls (P0088), eleven of the system software's: four message dialog, five system service, common dialog, and sceGnmSubmitDone, whose last caller was the crash screen (P0095), the keyboard dialog's five (P0096), one of the trophy library's (P0097), 24 of the sign-in's (P0101, P0105), all of AppContent and PlayGo (P0104), the core dump's and the exception handlers' (P0108), the sockets: 14 of POSIX's and 27 of libSceNet's (P0103, P0107), and all that only NP Toolkit, the store and the console's screens used: 171, among them all of NpMatching2, NpScore, NpTus, NpTrophy, NpUtility, NpWebApi and NpCommerce (P0102, P0106) |
-| HLE (Sony APIs reimplemented) | 150 | libkernel (memory: munmap, mprotect; pthreads, semaphores, event flags, equeues, files, time), Gnm driver, user service, net, http, NP, dialogs, ... |
-| logging stubs | 3 | the profile's other calls, ... |
-| FIOS (file IO) | 14 | the middleware's FIOS calls (14 imports), on the PC file device (`file_device.h`); the engine's own file layer calls the device directly (P0077) |
+| retired | 498 | imports whose only callers are replaced, bound to entries that stop the game with the import's name: the sceLibcMspace* API (P0066), the kernel's direct-memory, virtual-range and memory-query calls (P0063, P0066, P0072), its clock and thread-naming calls (P0075, P0076), nine FIOS and three temporary-storage imports of the engine's platform file layer (P0077), the kernel's write, lseek, truncate and rmdir of the descriptor file API (P0079), the eight scePad imports of the gamepad module (P0081), Wwise's six sceAudioOut and eleven sceAjm imports (P0085), video out's two colour calls (P0088), eleven of the system software's: four message dialog, five system service, common dialog, and sceGnmSubmitDone, whose last caller was the crash screen (P0095), the keyboard dialog's five (P0096), one of the trophy library's (P0097), 24 of the sign-in's (P0101, P0105), all of AppContent and PlayGo (P0104), the core dump's and the exception handlers' (P0108), the sockets: 14 of POSIX's and 27 of libSceNet's (P0103, P0107), and all that only NP Toolkit, the store and the console's screens used: 171, among them all of NpMatching2, NpScore, NpTus, NpTrophy, NpUtility, NpWebApi and NpCommerce (P0102, P0106), web requests (P0109, P0110), the last 13 of FIOS, Havok's (P0111), the kernel's files, semaphores, event flags, threads and clocks (P0113 to P0120) |
+| HLE (Sony APIs reimplemented) | 38 | the locks that middleware takes inline by the console's names, over the PC's own (`hle_pthread.cpp`, 15 names), the compiler's stack check (2), and two of the Gnm driver's |
+| logging stubs | 2 | not called |
 
 Relocations into libc.prx over time: 3,223 before the allocator step (P0066); 3,204 after it; 2,707 after the C++ ABI and math entries; 2,692 after rand, qsort, the conversions, the string formatters and strtod; 0 now.
 
@@ -35,8 +34,9 @@ imports: the 8 of them (`sceKernelGetDirectMemorySize`, `AllocateDirectMemory`, 
 `ReleaseDirectMemory`, `ReserveVirtualRange`, `SetVirtualRangeName`, `VirtualQuery`,
 `QueryMemoryProtection`) are retired (bound to an entry that stops with the import's name; runtime.cpp
 retires an import only when every caller has an override) and their emulation is deleted, with the
-"physical" backing store and its mapping views in os_*.cpp. Still emulated: `sceKernelMprotect` (the render
-setup's two read-only guard buffers, 007ebc40 / 007eced0) and `sceKernelMunmap`; and the mapping table the renderer's translator tracks.
+"physical" backing store and its mapping views in os_*.cpp. The render setup's two
+10 MB guard buffers (`007ebc40` / `007eced0`) use the PC's page protection (P0119), and the memory manager's locks and the heap
+of small blocks (`000b3820`..`000b6b70`) the PC's mutexes. Still there: the mapping table the renderer's translator tracks.
 
 ## Audio
 
@@ -58,16 +58,21 @@ is on the PC audio device (P0085, `pc_audio.h`, `native_audio.cpp`, `audio_devic
 - **Device.** Windows: WASAPI directly (`audio_wasapi.cpp`): shared mode, event-driven, the thread under MMCSS. A 48 kHz
   device gets the shortest period its driver has (IAudioClient3; 2.7 ms at best, 10 ms is usual), any other the
   system's converter at the default period. The stream moves when the default device changes. Elsewhere: SDL.
-- **Delay**, from mix to device: what is kept ahead (the device's period and 256 samples, more only after the output
-  ran dry, `pc_audio_mix.h`), up to one 1024-sample frame, and two device periods. With a 2.7 ms period 13 to 35 ms;
-  with 10 ms, 35 to 57 ms. It was about 64 ms before the device's own.
-- **What is left of it** is the mixer's frame, 1024 samples (21.3 ms), a constant compiled into about 25 of Wwise's
-  functions (the mixer, resamplers, pipeline buffers). A shorter one means replacing those.
-- Still console calls in Wwise: its locks, threads and clock (through the imports), its file reads.
-- Voice chat (P0098, `native_voice.h`): the engine's voice functions (`00b48280`..`00b49c00`) use the PC's microphone
-  and headset and Opus themselves; the ports, their thread (`00b4a430`) and libSceVoice are gone from the enhanced build
-  (`hle_audio.cpp` is the faithful build's). In the engine's network packets
-  the voice part is the PC's: 48 kHz at 64 kbit/s, with every packet (`voice_queue.h`, `00b4be30`..`00b4c260`, `00b0ace0`).
+- **Delay** (`audio_schedule.h`). A sound the game starts is in the next frame of 1024 samples, from its front. A frame is
+  begun as late as it can be: the device takes its periods at even times, so the time it will come up short is known, and
+  the mix starts that much earlier: the slowest mix of late and 3 ms, more after the output ran dry. The device's own buffer is kept at two
+  periods, and at one (never under 5 ms) once its thread has been punctual for ten seconds; a late wake puts it back for
+  good. From the game's call to the device's end of its buffer, on average: 30 ms with the usual 10 ms period (it was 46),
+  21 ms with 2.7 ms (it was 24). 10.7 ms of either is the wait for the next frame, 1024 samples (21.3 ms), a constant in 27 of Wwise's
+  functions; 256 would take 8 ms off (not 16, as said here before: a frame costs the wait for it, not its own length too).
+- **Its threads** (P0115, P0116). Two in the game: the audio thread ("AK::EventManager", `00f03290`) and one I/O thread
+  ("AK::IOThread", `00f27f10`). They, the audio thread's command queue and the I/O thread's wake-ups are host threads, mutexes and
+  condition variables held in Wwise's own objects; its clock is the time-stamp counter. The bank manager's thread
+  ("AK::BankManager", `00ef2da0`..`00ef3480`, `00f0bd10`..`00f0c270`) is never made: the settings' switch (`018fb904`) is 0.
+- Still console calls in Wwise: the mutex lock and unlock inlined at 313 and 368 places in 238 functions (scePthreadMutexLock and
+  its kin, over the PC's mutexes), the mutexes made and destroyed by about 25 functions, the condition variable of its playing
+  callbacks (made in `00eb8700`, signalled by 11 functions, waited on by nobody), and its last broadcast in `00ebc5d0`. Its files
+  are read through the engine's file queue (`00083c40`), not by itself.
 
 ## Stalls
 
@@ -144,9 +149,8 @@ threads (`000f7680`..`000f7e70`: create, the start trampoline, resume, join, des
 name, priority, core, yield, sleep) are decompiled (src/.../engine/platform/thread.cpp) and overridden: the
 engine's objects hold host handles, made and used at the engine's calls with no console attribute object,
 priority call or kernel result code. The console API the executable's other callers still import
-(`scePthread*`, `sceKernel*Sema`, `sceKernel*EventFlag`: the middleware's own wrappers at 00ffe5xx, 0121db90,
-01275xxx, 0123f4xx, 00f9xxxx, and code that calls them inline) is a thin shim in hle_pthread.cpp over the
-same objects, so a handle passed between the two is the same thing. Destroyed semaphores and event flags are
+(the locks' names, below) is a thin shim in hle_pthread.cpp over the
+same objects, so a lock passed between the two is the same thing. Destroyed semaphores and event flags are
 freed, refused while a thread waits (the console's EBUSY), instead of every one being kept alive.
 
 The engine's clocks and mutex wrappers are on the PC's too (P0076): the time-stamp counter is the CPU's own,
@@ -159,12 +163,28 @@ wall_clock_us), and its mutex slots hold HostMutex objects (000f3030..000f30d0, 
 000b2a60). The console API's remaining callers are on the same clock and objects: sceKernelReadTsc /
 GetTscFrequency (Oodle), video out's flip status, the scePthreadMutex* shim.
 
-What still calls the console's thread API is middleware compiled into the executable, and it moves with its
-library: of the 657 inline mutex lock / unlock sites, 555 are at 00e00000..00ffffff (CRIWARE at 00e5xxxx,
-Wwise at 00efxxxx..00f2xxxx, Sony's NP Toolkit at 00f9xxxx..00fbxxxx with its own wrappers 00fd7ec0..00fd83b0)
-and 86 in DemonWare (012xxxxx); Oodle (01275xxx) has its own threads, semaphores and mutexes; the engine
-itself has 18. Also left: the thread keys, `sceKernelGetProcessTime`, sleeps outside the engine's wrapper,
-and the TLS emulation (`pc_guest_tls.h`, the patched `fs:[0]` accesses), which goes with the last of these.
+Oodle's platform layer is on the PC's (P0113, src and enhanced/external_libraries/oodle/): its mutexes, the work manager's lock,
+events, threads and clocks (`01275730`..`012760b0`) hold and use host_sync.h's objects, and its file table (`01a11840`:
+`01274dd0`..`012756d0`) the PC file device. The engine starts Oodle (`0006bb90`) with no worker thread and no file thread and without
+a log, and decompresses on its own threads: so a start makes mutexes and an event, and a decode of good data (`0126ca00`) makes no
+platform call at all. Threads, waits and files are there for a library asked to do more than the game asks. DemonWare's semaphore
+(`012aa440`..`012aa4e0`, P0114), on which its web request's thread sleeps, is the PC's too.
+
+The middleware's threads, from the platform layer each library brings (P0117, P0118):
+
+| library | what it made on the console | now |
+|---|---|---|
+| DemonWare (`0123f440`..`0123f7f0`, `0123ea60`, `012aa440`) | a thread per name looked up and per HTTP worker: no name, the console's default stack (its 32 KB were ignored), 700, any core | "DemonWare", 512 KB |
+| CRIWARE (`00e59150`.., `00ffe380`..) | five "CriDelegate" threads for the movie decoder: 16 KB, priority and cores from the player's configuration, set again with each picture | host threads, no cores |
+| Wwise (`0121db90`, P0115) | "AK::EventManager" (the mixer) and "AK::IOThread": priority 256, the highest; "AK::BankManager": 700; 64 KB; the first and the banks' on cores 4 and 5 (`007c3de0`) | host threads, no cores |
+| Havok (`010137b0`, `00c40900`.., `0021aa20`..`0021ba20`) | no threads: locks and semaphores for the engine's own | host mutexes and semaphores |
+| NP Toolkit's results (`00fd7db0`..`00fd83b0`) | five locks and condition variables made at start, never used | none |
+
+What still goes by the console's names, to the same PC locks (`hle_pthread.cpp`; everything else of the console's thread
+library is retired and deleted): the lock and unlock compiled into Wwise at about 680 places in 238 functions and into 54 functions of
+Havok's (`00c35xxx`..`00c3dxxx` and the cloth), the functions that make and destroy those locks, and the
+broadcast of one Wwise condition variable that nobody waits for. findings-log.md has the plan for them: each call site made a direct call
+of the PC's lock. The TLS emulation (`pc_guest_tls.h`: 2,542 accesses to 45 slots, all the same 16 bytes) has a plan there too.
 
 ## Files and IO
 
@@ -198,23 +218,20 @@ initialization entries and the temporary-data HLE are deleted.
 The engine's descriptor file API (`0008c900`..`0008d140`: open, read, write, gets, puts, seek, tell,
 sync, stat-based size / time / exists, unlink, truncate, rename, mkdir, rmdir, copy), used by its storage
 layer (`0008a`..`0008b`), is on the PC file device too (P0079): descriptors are the device's file ids (they
-stay inside this API), opens are host options, stats the device's instead of FreeBSD's layout, and errno gets
-the number the game's C library uses for the host condition (the console stored a kernel status there,
-B0226). Retired with it: sceKernelWrite, Lseek, Truncate, Rmdir (the executable's; libc.prx imports its own).
+stay inside this API), opens are host options, stats the device's instead of FreeBSD's layout, and errno isn't
+set, since no live code reads it (the console stored a kernel status there, B0226). Retired with it: sceKernelWrite, Lseek, Truncate, Rmdir (the executable's; libc.prx imports its own).
 
 The engine's directory walker (`0008d4b0` / `0008d680` / `0008d710`) and its storage-root helpers
 (`000870a0`..`000877d0`) are too (P0080): a walk's level is a device directory read one entry at a time,
 where the console kept a kernel descriptor and parsed FreeBSD dirents from a buffer sized by st_blksize; the
 storage root is temporary storage (the console used the game folder when its mode was 0777, a development
-kit, and looked for a /host/ share). The kernel imports they used are still called by middleware
-(`01274dd0`..`01275680`), so none is retired yet.
+kit, and looked for a /host/ share).
 
-Still on the console's API:
-- **FIOS, 14 imports** (`fios_imports.cpp`, on the same device): the middleware's file layer at
-  `00c375d0`..`00c3ebc0` (open, read, write, seek, tell, sync, stat, directories).
-- **The kernel's file calls** (`sceKernelOpen` / `Read` / `Close` / `Stat` / `Getdents` and the rest, HLE):
-  NP Toolkit at `00fc69f0` /
-  `00fcb5c0`, and a middleware file layer at `01274dd0`..`01275680`.
+Havok's file system, its directory listing and its stream reader and writer (`00c37590`..`00c379c0`, `00c3e790`..`00c3ebc0`, P0111)
+are on the device too, so nothing imports FIOS any more. The game never uses them: Havok's file system object (`*0291f100`) is made
+at start and freed at the end, and no code reads the pointer to ask it for a file.
+
+Nothing calls the console's file functions any more (Oodle's file layer `01274dd0`..`012756d0`: P0113).
 
 ## Services
 
@@ -226,8 +243,7 @@ Video out is the Vulkan presentation: the engine's device setup, flip wait, fram
 brightness (P0088) call the presenter, and none of its imports is answered any more.
 
 System software (P0095, `native_system.h`): the language, the player's name, the per-frame status, sessions to join,
-the messages the engine leaves to the system, and the end of the game's own stop come from the PC. Still on the
-console's API: `sceUserServiceGetInitialUser` in `002b5930`, which only the store's look-up runs.
+the messages the engine leaves to the system, and the end of the game's own stop come from the PC.
 
 Installed content (P0104, `engine/platform/downloadable_content.h`): the game folder has the whole game, it isn't the
 trial, and there are no add-ons of a console store; the containers left are the game's own downloads, folders under
@@ -243,16 +259,24 @@ HTTPS; the backend reads the same name from it. The sign-in screen (`0079f850`) 
 Fireteam sessions, friends, presence (P0102, P0106; `native_sessions.h`, `native_friends.h`): kept by the port's backend,
 which the engine's own functions ask directly, on a thread that isn't the game's. NP Toolkit (`00294bb0`) is never
 started, so its 128 MB, its thread and the console libraries that only it used are gone. There is no store and no console
-screen of a profile, and an invitation can't be sent yet (the player is told); joining a friend works.
+screen of a profile; joining a friend works.
+
+Invitations (P0121, `native_invitations.h`): the contact menu's invite goes to the backend (`backend/src/invitations.rs`),
+which keeps it for two minutes. The invited player's game asks every 5 s while in orbit or in the world, and shows it over
+the frame for 30 s: F6 or the D-pad held up joins, F7 or the D-pad held down refuses. The game gets every key and button as
+ever. Accepting asks the backend whether the invitation still stands, then hands the engine the console's own event.
 
 Text entry (P0096): the engine's text boxes (`026536a0`, one at a time) open a window with a text field
 (`os_win_text.cpp`); on Linux, where only tests run, `D1_TEXT_TEST` is the text typed.
 
 Network (P0103, `pc_socket.h`; P0107, `pc_network.h`): the engine's transport and backend connections and DemonWare hold
 the PC's own sockets (Winsock on Windows) and call them directly; whether there is a network, this PC's address and the
-number its machine id is made from are the PC's too. Left on the console's API: the memory pools of its HTTP library (`01230b30`,
-`01230ca0`), sceNetInetPton and sceNetCtlGetInfo in `002eaae0` (DemonWare's start) and `0009c3d0` (a header's address),
-and libSceHttp / libSceSsl.
+number its machine id is made from are the PC's too. DemonWare's start (`002eaae0`) and a crash
+report's header (`0009c3d0`) take the PC's address (P0120).
+
+Web requests (P0109, `pc_http.h`; P0110): DemonWare's HTTP wrapper, which carries its own sign-in and all of the engine's requests
+(the sign-on, the content manifest, downloads, uploads), holds a PC request: plain HTTP/1.1 over `pc_socket.h` to the backend.
+libSceHttp and libSceSsl are gone, and so is `hle_http.cpp`.
 
 Trophies (P0097, `native_trophies.h`): the engine's own part (`002f1110`, `002f2230`) decides when; its four jobs keep
 them in `data/trophies/<account>.txt` and show a new one over the frame (`gfx/display_notice.h`). The other trophy
@@ -262,20 +286,19 @@ The stats overlay (F3, `stats_overlay.h`) shows what the platform side measures:
 (`frame_latency`, to the GPU's end, not the display's), the mouse's reports, the sound output's buffer (the game's mixer
 adds its frame of 21 ms before it).
 
-The rest are HLE or stubs. Native form, per service: the engine's caller decompiled and
-given its PC meaning (NP and http: the
-project's own backend; dialogs and trophies: none, or PC equivalents).
+No service is answered behind the console's imports any more.
 
 ## Order
 
 1. Memory (done): the arenas and page allocator (P0063), the user heap (P0066), the memory checks (P0072);
    the direct-memory and memory-query emulation deleted.
 2. libc.prx removed (done): the C and C++ runtime is native, no Sony module is loaded.
-3. Threads, locks, events and clocks at the engine's wrappers; TLS emulation deleted.
+3. Threads, locks, events and clocks: the engine's (P0075, P0076) and the middleware's (P0113 to P0119) are done. Left: the locks
+   inlined in Wwise and Havok, then the TLS emulation.
 4. Files: the engine's platform file layer (P0077), descriptor file API (P0079), directory walker and
-   storage roots (P0080) on the PC file device (done), the add-on content and PlayGo (P0104, done); then the
-   middleware's FIOS and kernel calls with their libraries.
+   storage roots (P0080) on the PC file device (done), the add-on content and PlayGo (P0104), the
+   middleware's (P0111, P0113): done.
 5. Services, one at a time: input (done: keyboard and mouse P0019-P0022, the controller P0081)
-   and audio (P0085); video out (P0088); the system software (P0095) text entry (P0096) and trophies (P0097); voice chat (P0098); who plays (P0101, P0105); sockets (P0103, P0107); sessions, friends and NP Toolkit (P0102, P0106); then http.
+   and audio (P0085); video out (P0088); the system software (P0095) text entry (P0096) and trophies (P0097); voice chat (P0098); who plays (P0101, P0105); sockets (P0103, P0107); sessions, friends and NP Toolkit (P0102, P0106); invitations (P0121); web requests (P0109, P0110). Done.
 
 Each step is measured by the `imports:` line (HLE, stubs), the platform's equivalent of the renderer's translation ratchet.

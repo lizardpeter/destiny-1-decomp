@@ -52,7 +52,12 @@
 #define D1_VK_OPTIONAL_DEVICE_FUNCS(X) X(vkCmdBeginConditionalRenderingEXT) X(vkCmdEndConditionalRenderingEXT) \
     X(vkGetMemoryHostPointerPropertiesEXT)
 
-namespace d1::vk {
+// The functions belong to one instance and one device: whoever opens another beside the game's (the shader check,
+// check/vk_check.cpp) needs a set of its own, in a namespace of its own.
+#ifndef D1_VK_SPACE
+#define D1_VK_SPACE vk
+#endif
+namespace d1::D1_VK_SPACE {
 
 #define D1_VK_DECLARE(f) extern PFN_##f f;
 D1_VK_GLOBAL_FUNCS(D1_VK_DECLARE)
@@ -101,4 +106,4 @@ uint32_t surface_instance_extensions(WindowSystem ws, const char** out /* 2 entr
 // display: HINSTANCE (Win32) or Display* (Xlib); window: HWND or X11 Window.
 bool create_surface(const Context& ctx, WindowSystem ws, void* display, uint64_t window, VkSurfaceKHR* out);
 
-}  // namespace d1::vk
+}  // namespace d1::D1_VK_SPACE

@@ -1,7 +1,6 @@
 // Linker, import thunks, call tracing, TLS and crash reporting.
 #include "runtime.h"
 #include "pc_guest_tls.h"
-#include "fios_imports.h"
 #include "guest_call4_asm.h"
 #include "host_heap.h"
 #include "d1/image.h"
@@ -10,6 +9,7 @@
 #if D1_WINDOWS
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "crash_filter.h"
 #else
 #include <asm/prctl.h>
 #include <pthread.h>
@@ -40,7 +40,8 @@
 namespace d1 {
 
 // ------------------------------------------------------------------ logging
-static std::mutex g_log_mutex;
+// (recursive: the crash handler reports a fault that happened inside log, a bad %s, on the same thread)
+static std::recursive_mutex g_log_mutex;
 static FILE* g_log_file = nullptr;
 void log_to_file(const std::string& path) {
     std::lock_guard lk(g_log_mutex);
@@ -108,7 +109,6 @@ struct ImportInfo {
     std::string importer; // module that imports it
     void* target;         // HLE function (traced) or nullptr (unimplemented)
     std::atomic<uint64_t> calls{0};
-    bool fios_trace = false;
 };
 static std::vector<ImportInfo*> g_imports;
 
@@ -128,11 +128,6 @@ extern "C" D1_SYSV void d1_log_call(uint64_t idx, uint64_t* regs) {
     uint64_t n = ii->calls.fetch_add(1);
     uint64_t s = g_seq.fetch_add(1);
     g_ring[s % kRing] = {s, uint32_t(idx), gettid32(), regs[0], regs[1], regs[2]};
-    if (ii->fios_trace && n < 32)
-        log("fios trace: [%u] %s:%s #%llu args=%#llx,%#llx,%#llx,%#llx,%#llx,%#llx",
-            gettid32(), ii->importer.c_str(), ii->name.c_str(), (unsigned long long)n,
-            (unsigned long long)regs[0], (unsigned long long)regs[1], (unsigned long long)regs[2],
-            (unsigned long long)regs[3], (unsigned long long)regs[4], (unsigned long long)regs[5]);
     if (g_trace_all || (!ii->target && n < 3))
         log("[%u] %s %s(%#llx, %#llx, %#llx)%s", gettid32(), ii->target ? "call" : "UNIMPL",
             ii->name.c_str(), regs[0], regs[1], regs[2], ii->target ? "" : " -> 0");
@@ -477,6 +472,21 @@ static constexpr RetiredImport kRetired[] = {
     {"libSceFios2", "sceFiosFHPwrite", "P0077", {0x80740}},
     {"libSceFios2", "sceFiosDirectoryDeleteSync", "P0077", {0x807f0}},
     {"libSceFios2", "sceFiosFHGetSize", "P0077", {0x809f0}},
+    // Havok's files (P0111), with the engine's own (P0077): file_open, file_close, temp_storage_mount. All of FIOS is gone.
+    // (Havok's 00c3e6b0, which opened a file to write, is reached only from 00c37590.)
+    {"libSceFios2", "sceFiosFHOpenSync", "P0077, P0111", {0x805a0, 0x8a1a0, 0xc37590, 0xc3e990}},
+    {"libSceFios2", "sceFiosFHCloseSync", "P0077, P0111", {0x80610, 0x8a1a0, 0xc3e790, 0xc3e800, 0xc3e840, 0xc3ea70, 0xc3eae0}},
+    {"libSceFios2", "sceFiosFHWriteSync", "P0077, P0111", {0x8a1a0, 0xc3e840}},
+    {"libSceFios2", "sceFiosFHReadSync", "P0111", {0xc3eb20, 0xc3eb60}},
+    {"libSceFios2", "sceFiosFHSeek", "P0111", {0xc3e960, 0xc3eb60, 0xc3ebc0}},
+    {"libSceFios2", "sceFiosFHTell", "P0111", {0xc3e980}},
+    {"libSceFios2", "sceFiosFHSyncSync", "P0111", {0xc3e930}},
+    {"libSceFios2", "sceFiosStatSync", "P0111", {0xc37610, 0xc37830}},
+    {"libSceFios2", "sceFiosFileDeleteSync", "P0111", {0xc375d0}},
+    {"libSceFios2", "sceFiosDirectoryCreate", "P0111", {0xc375f0}},
+    {"libSceFios2", "sceFiosDHOpenSync", "P0111", {0xc37690}},
+    {"libSceFios2", "sceFiosDHReadSync", "P0111", {0xc37830}},
+    {"libSceFios2", "sceFiosDHCloseSync", "P0111", {0xc37790, 0xc37830, 0xc379c0}},
     {"libSceAppContent", "sceAppContentTemporaryDataMount2", "P0077", {0x8a1a0}},
     {"libSceAppContent", "sceAppContentTemporaryDataUnmount", "P0077", {0x8a1a0}},
     {"libSceAppContent", "sceAppContentTemporaryDataGetAvailableSpaceKb", "P0077", {0x8a1a0}},
@@ -653,6 +663,127 @@ static constexpr RetiredImport kRetired[] = {
     {"libSceNet", "sceNetEpollWait", "P0103", {0x12aa0a0}},
     {"libSceNet", "sceNetEpollDestroy", "P0103", {0x12aa0a0}},
     {"libSceNet", "sceNetGetMacAddress", "P0107", {0x68910}},
+    // the engine's scattered kernel and platform calls (P0119, P0120)
+    {"libkernel", "sceKernelMprotect", "P0119", {0x7ebc40, 0x7eced0}},
+    {"libkernel", "sceKernelGetModuleList", "P0119", {0x2aee30, 0xbe7f0}},  // (the second through 000be840)
+    {"libkernel", "sceKernelGetModuleInfo", "P0119", {0x2aee30, 0xbe7f0}},
+    // also the file API's (P0079): 0x8ca70, 0x8cab0, 0x8caf0, 0x8cc40, 0x8cdd0
+    {"libkernel", "__error", "P0119", {0xb5b60, 0xb69e0, 0xb6b70, 0x8cdf0, 0x8cea0, 0x8d140, 0xa0270}},
+    {"libkernel", "sceKernelRead", "P0079, P0104, P0106", {0x8ca70, 0x8caf0, 0x8d140, 0xbb950, 0x294bb0}},  // (000bbd50 through 000bb950's job)
+    {"libkernel", "sceKernelSleep", "P0108", {0xbe7f0}},
+    {"libkernel", "scePthreadCancel", "P0119", {}},  // (0123f490, which only 01228ea0 calls, which nobody does)
+    {"libkernel", "sceKernelWaitEqueue", "P0041", {0x7e5330, 0x7e5450, 0x8061a0}},  // (the watchdog's loop 008062a0: only 008061a0 starts it)
+    {"libkernel", "sceKernelGetEventData", "P0041", {0x8061a0}},
+    {"libSceNetCtl", "sceNetCtlGetInfo", "P0120", {0x9c3d0, 0x2eaae0, 0x2e82f0, 0x2e8390, 0x2e8400, 0xaeb850, 0x294bb0}},
+    {"libSceNet", "sceNetInetPton", "P0120", {0x2eaae0, 0x2e46d0, 0x1240240, 0x1240270, 0x12402a0}},
+    {"libSceNpManager", "sceNpCheckCallback", "P0119", {0x2c1010, 0x295460, 0x294bb0}},
+    {"libSceNpManager", "sceNpSetContentRestriction", "P0119", {0x2962a0}},
+    // Bungie's web API tests (002c2350..002c4ec0) call these three too; nothing runs them (docs/findings-log.md).
+    {"libSceNpManager", "sceNpSetNpTitleId", "P0106", {0x294bb0}},
+    {"libSceNpManager", "sceNpGetOnlineId", "P0101, P0106", {0x2467a0, 0x247470, 0x2a6a00, 0x294bb0}},
+    {"libSceRtc", "sceRtcGetCurrentTick", "P0106", {0x294bb0}},
+    // 002b5930 and 002bc390 are the run functions of the store's and the profiles' jobs, which only 0023afb0 queues: from
+    // 002b5620, and from 002bb9b0 and 002bc0f0. Also 0x687d0, 0x8a040, 0xada40, 0x295f10, 0x2f1fe0, 0x79f850.
+    {"libSceUserService", "sceUserServiceGetInitialUser", "P0101, P0106", {0x2b5620, 0x2bb9b0, 0x2bc0f0, 0x2b53d0, 0x2b5740, 0x2b8c40, 0x2467a0, 0x247470, 0xb407f0}},
+    // Linker, import thunks, call tracing, TLS and crash reporting.
+    {"libScePosix", "pthread_cond_broadcast", "P0113", {0x12757a0}},
+    {"libScePosix", "pthread_setschedparam", "P0113", {0x1275da0}},
+    {"libkernel", "sceKernelChmod", "P0113", {0x1275100, 0x1275250}},
+    {"libkernel", "sceKernelClearEventFlag", "P0113", {0xf5c00, 0x12760a0}},
+    {"libkernel", "sceKernelClose", "P0113", {0x870a0, 0x87230, 0x87380, 0x874e0, 0x87660, 0x8ca60, 0x8d140, 0x1274e70, 0x1275340}},
+    {"libkernel", "sceKernelCreateSema", "P0113", {0xf51c0, 0xf7c90, 0x1275b00, 0x12aa440}},
+    {"libkernel", "sceKernelDeleteSema", "P0113", {0xf5210, 0xf7dc0, 0x1275b00, 0x12aa4c0}},
+    {"libkernel", "sceKernelFstat", "P0113", {0x870a0, 0x87230, 0x87380, 0x874e0, 0x87660, 0x1274f40, 0x1275340}},
+    {"libkernel", "sceKernelFsync", "P0113", {0x8cdd0, 0x1274e70, 0x1274ef0}},
+    {"libkernel", "sceKernelFtruncate", "P0113", {0x1274e70, 0x1274ef0}},
+    {"libkernel", "sceKernelGetProcessTime", "P0113", {0x1275970}},
+    {"libkernel", "sceKernelGetTscFrequency", "P0113", {0x68e50, 0x69790, 0x697a0, 0x1275930}},
+    {"libkernel", "sceKernelGetdents", "P0113", {0x8d710, 0x1275340}},
+    {"libkernel", "sceKernelMkdir", "P0113", {0x87230, 0x87380, 0x874e0, 0x8cf30, 0xbc4d0, 0x1275680}},
+    {"libkernel", "sceKernelOpen", "P0113", {0x870a0, 0x87230, 0x87380, 0x874e0, 0x87660, 0x8c900, 0x8c9b0, 0x1274dd0, 0x1275340}},
+    {"libkernel", "sceKernelPollEventFlag", "P0113", {0x1275ff0}},
+    {"libkernel", "sceKernelPread", "P0113", {0x12751a0}},
+    {"libkernel", "sceKernelPwrite", "P0113", {0x12751f0}},
+    {"libkernel", "sceKernelRename", "P0113", {0x8cd50, 0x12752d0}},
+    {"libkernel", "sceKernelSignalSema", "P0113", {0xf5220, 0xf7c90, 0xf7db0, 0x1275b00, 0x1275d80, 0x12aa4d0}},
+    {"libkernel", "sceKernelStat", "P0113", {0x877d0, 0x8ced0, 0x8d000, 0x8d080, 0x8d140, 0x8d4b0, 0x1275020, 0x12754a0}},
+    {"libkernel", "sceKernelUnlink", "P0113", {0x8cc90, 0x1275290, 0x12752d0}},
+    {"libkernel", "sceKernelUtimes", "P0113", {0x1275100}},
+    {"libkernel", "sceKernelWaitSema", "P0113", {0xf5240, 0xf5280, 0xf7c50, 0x1275d20, 0x12aa4e0}},
+    {"libkernel", "scePthreadGetschedparam", "P0113", {0x1275b00, 0x1275da0}},
+    {"libkernel", "scePthreadGetspecific", "P0113", {0x1275ad0}},
+    {"libkernel", "scePthreadKeyCreate", "P0113", {0x1275aa0}},
+    {"libkernel", "scePthreadSetschedparam", "P0113", {0x1275b00}},
+    {"libkernel", "scePthreadSetspecific", "P0113", {0x1275d20}},
+    {"libkernel", "scePthreadYield", "P0113", {0xf7680, 0x1275fa0}},
+    {"libSceHttp", "sceHttpAbortRequest", "P0109", {0x122d140, 0x122d410}},
+    {"libSceHttp", "sceHttpAddRequestHeader", "P0109", {0x122d8d0, 0x122df50}},
+    {"libSceHttp", "sceHttpCreateConnection", "P0109", {0x122d6e0}},
+    {"libSceHttp", "sceHttpCreateRequest2", "P0109", {0x122d6e0}},
+    {"libSceHttp", "sceHttpCreateTemplate", "P0109", {0x122ce20, 0x294bb0}},
+    {"libSceHttp", "sceHttpDeleteConnection", "P0109", {0x122e140, 0x294bb0}},
+    {"libSceHttp", "sceHttpDeleteRequest", "P0109", {0x122e140, 0x294bb0}},
+    {"libSceHttp", "sceHttpDeleteTemplate", "P0109", {0x122ce20, 0x122d140, 0x294bb0}},
+    {"libSceHttp", "sceHttpGetResponseContentLength", "P0109", {0x122e140}},
+    {"libSceHttp", "sceHttpGetStatusCode", "P0109", {0x122e140, 0x294bb0}},
+    {"libSceHttp", "sceHttpInit", "P0109", {0x122ce20, 0x2c0b80, 0x294bb0}},
+    {"libSceHttp", "sceHttpReadData", "P0109", {0x122e140}},
+    {"libSceHttp", "sceHttpRemoveRequestHeader", "P0109", {0x122d8d0}},
+    {"libSceHttp", "sceHttpSendRequest", "P0109", {0x122e140, 0x294bb0}},
+    {"libSceHttp", "sceHttpSetChunkedTransferEnabled", "P0109", {0x122dcf0}},
+    {"libSceHttp", "sceHttpSetConnectTimeOut", "P0109", {0x122ce20}},
+    {"libSceHttp", "sceHttpSetRequestContentLength", "P0109", {0x122dcf0, 0x122df50}},
+    {"libSceHttp", "sceHttpSetResolveRetry", "P0109", {0x122ce20}},
+    {"libSceHttp", "sceHttpTerm", "P0109", {0x122ce20, 0x2c0ec0, 0x294bb0}},
+    {"libSceHttp", "sceHttpUriParse", "P0109", {0x122d560}},
+    {"libSceHttp", "sceHttpsLoadCert", "P0110", {0x9ea30}},
+    {"libSceHttp", "sceHttpsSetSslCallback", "P0110", {0x9ea30, 0x122ce20}},
+    {"libSceSsl", "sceSslInit", "P0109", {0x122ce20, 0x2c0b80, 0x294bb0}},
+    {"libSceSsl", "sceSslTerm", "P0109", {0x122ce20, 0x2c0ec0, 0x294bb0}},
+    {"libSceNet", "sceNetPoolCreate", "P0109", {0x122ce20, 0x123fdf0, 0x2c0b80, 0x294bb0}},
+    {"libSceNet", "sceNetPoolDestroy", "P0109", {0x122ce20, 0x123ff10, 0x2c0ec0, 0x294bb0}},
+    {"libkernel", "scePthreadExit", "P0117", {0xf7c50, 0x1228e30}},
+    {"libScePosix", "pthread_cond_destroy", "P0118", {0xc40a20}},
+    {"libScePosix", "pthread_cond_signal", "P0118", {0xc40bb0}},
+    {"libScePosix", "pthread_cond_wait", "P0118", {0xc40ab0}},
+    {"libScePosix", "pthread_condattr_init", "P0118", {0xc40900}},
+    {"libScePosix", "pthread_mutexattr_init", "P0118", {0x10137b0}},
+    {"libScePosix", "pthread_mutexattr_settype", "P0118", {0x10137b0}},
+    {"libkernel", "scePthreadAttrGetschedparam", "P0118", {0x121db90}},
+    {"libkernel", "scePthreadAttrSetaffinity", "P0118", {0xffe590, 0x121db90}},
+    {"libkernel", "scePthreadAttrSetinheritsched", "P0118", {0xf7c90, 0xffe590, 0x121db90}},
+    {"libkernel", "scePthreadAttrSetschedparam", "P0118", {0xf7c90, 0xffe590, 0x121db90}},
+    {"libkernel", "scePthreadAttrSetschedpolicy", "P0118", {0x121db90}},
+    {"libkernel", "scePthreadCondTimedwait", "P0118", {0xfd7ee0}},
+    {"libkernel", "scePthreadGetprio", "P0118", {0xffe860}},
+    {"libkernel", "scePthreadMutexTrylock", "P0118", {0xf30c0, 0xfd83b0}},
+    {"libkernel", "scePthreadMutexattrSetprotocol", "P0118", {0xe59150}},
+    {"libkernel", "scePthreadSetaffinity", "P0118", {0xf7e70, 0xffe8c0}},
+    {"libkernel", "scePthreadSetprio", "P0118", {0xf7b90, 0xffe820}},
+    // Wwise's I/O thread, clock and thread attributes (P0115, P0116)
+    {"libScePosix", "usleep", "P0115", {0xf27f10}},
+    {"libScePosix", "pthread_self", "P0115", {0xf27d30}},
+    {"libScePosix", "clock_gettime", "P0116", {0xe9a3a0, 0xe9a570, 0xee0f90, 0xee11d0, 0xef8cd0, 0xf20f30, 0xf21280, 0xf221a0}},
+    {"libkernel", "sceKernelDeleteEventFlag", "P0116", {0xe985d0, 0xf03350, 0xf5ad0}},
+    // Free since the threads of the engine, Oodle, DemonWare, CRIWARE and Wwise are all the PC's
+    {"libScePosix", "pthread_cond_init", "P0113, P0118", {0xc40900, 0x1275730}},
+    {"libkernel", "sceKernelCreateEqueue", "P0006, P0041", {0x7e40a0, 0x8061a0}},
+    {"libkernel", "sceKernelCreateEventFlag", "P0075, P0113, P0115, P0116", {0xf5a80, 0xe981a0, 0xf032e0, 0xf03350, 0x1275fc0}},
+    {"libkernel", "sceKernelGettimeofday", "P0117, P0119, P0120", {0x696a0, 0x696e0, 0x69720, 0xc0820, 0x123f750, 0x123f7f0}},
+    {"libkernel", "sceKernelSetEventFlag", "P0075, P0113, P0115, P0116", {0xf5be0, 0xe99100, 0xeba830, 0xf03350, 0x12760b0}},
+    {"libkernel", "sceKernelUsleep", "P0023, P0040, P0075, P0117, P0118, P0119", {0xf7690, 0x7dd060, 0x7e5450, 0x7ef180, 0xfd8140, 0x123f7e0}},
+    {"libkernel", "sceKernelWaitEventFlag", "P0075, P0113, P0116", {0xf5b00, 0xf5b60, 0xe985d0, 0x1275ff0}},
+    {"libkernel", "scePthreadAttrDestroy", "P0075, P0113, P0115, P0118", {0xf7c90, 0xffe590, 0x121db90, 0x1275b00}},
+    {"libkernel", "scePthreadAttrInit", "P0075, P0113, P0115, P0118", {0xf7c90, 0xffe590, 0x121db90, 0x1275b00}},
+    {"libkernel", "scePthreadAttrSetdetachstate", "P0113, P0115, P0118", {0xffe590, 0x121db90, 0x1275b00}},
+    {"libkernel", "scePthreadAttrSetstacksize", "P0075, P0113, P0115, P0118", {0xf7c90, 0xffe590, 0x121db90, 0x1275b00}},
+    {"libkernel", "scePthreadCondSignal", "P0115, P0118", {0xf27fd0, 0xf28090, 0xf28100, 0xf28180, 0xf281e0, 0xfd7ec0}},
+    {"libkernel", "scePthreadCondWait", "P0115, P0118", {0xebc3a0, 0xf27f10, 0xf28220, 0xfd7ee0, 0xffe480}},
+    {"libkernel", "scePthreadCondattrDestroy", "P0115, P0118", {0xf27dc0, 0xfd7db0, 0xfd7e70}},
+    {"libkernel", "scePthreadCondattrInit", "P0115, P0118", {0xf27dc0, 0xfd7db0}},
+    {"libkernel", "scePthreadCreate", "P0075, P0113, P0115, P0117, P0118", {0xf7c90, 0xffe590, 0x121db90, 0x123f440, 0x1275b00}},
+    {"libkernel", "scePthreadJoin", "P0075, P0115, P0117, P0118", {0xf7dc0, 0xf7df0, 0xf7e10, 0xf03350, 0xf27fd0, 0xffe7b0, 0x123f480}},
+    {"libkernel", "scePthreadSelf", "P0075, P0113, P0115", {0xf7bd0, 0xf7c30, 0xf7e40, 0xf7e70, 0xf03290, 0x1275b00, 0x1275da0, 0x1275ef0}},
     {"libSceMsgDialog", "sceMsgDialogInitialize", "P0095", {0x79ef50, 0xb40660}},
     {"libSceMsgDialog", "sceMsgDialogOpen", "P0095", {0x79ef50, 0xb40660}},
     {"libSceMsgDialog", "sceMsgDialogTerminate", "P0095", {0x79eec0, 0x79ef50, 0xb40660}},
@@ -892,9 +1023,6 @@ void link_all() {
 
     std::map<std::string, void*> thunk_cache;  // key importer|nid|lib
     size_t n_game = 0, n_hle = 0, n_unimpl = 0, n_obj = 0, n_crt = 0, n_retired = 0;
-    const bool trace_fios = getenv("D1_FIOS_TRACE") != nullptr;
-    std::set<std::string> fios_nids;
-    size_t n_native_fios = 0;
     for (auto& m : mods) {
         for (auto& r : m.relas) {
             auto* where = reinterpret_cast<uint64_t*>(m.base + r.offset);
@@ -934,26 +1062,7 @@ void link_all() {
                     auto nm = names.find(nid);
                     throw std::runtime_error("C runtime import without a native function: " + (nm != names.end() ? std::string(nm->second) : nid));
                 }
-                if (lib == "libSceFios2" && !retired) {  // (a retired one: the engine's own, P0077)
-                    auto* target = is_object ? nullptr : native_fios_import(nid);
-                    if (!target) throw std::runtime_error(m.name + ": uncovered native FIOS import " + nid);
-                    // The original PRX is absent in this mode. Do not silently
-                    // route any missing member of the cohort to a logging stub.
-                    value = reinterpret_cast<uint64_t>(target);
-                    if (trace_fios) {
-                        auto& t = thunk_cache[key];
-                        if (!t) {
-                            auto nm = names.find(nid);
-                            auto* ii = new ImportInfo{nm != names.end() ? nm->second : nid, lib, m.name, target};
-                            ii->fios_trace = true;
-                            g_imports.push_back(ii);
-                            t = make_thunk(g_imports.size() - 1, target, true);
-                        }
-                        value = reinterpret_cast<uint64_t>(t);
-                    }
-                    fios_nids.insert(nid);
-                    ++n_native_fios;
-                } else if (crt && is_object) {
+                if (crt && is_object) {
                     value = reinterpret_cast<uint64_t>(crt);
                     ++n_crt;
                 } else if (crt || retired) {
@@ -1013,9 +1122,6 @@ void link_all() {
         log("%-18s base %#llx size %#llx entry %s init %s tls(mod %d, %#llx bytes) fs:[0] patched %zu",
             m.name.c_str(), m.base, m.size, m.entry ? describe_addr(m.entry).c_str() : "-",
             m.init ? describe_addr(m.init).c_str() : "-", m.tls_modid, m.tls_memsz, p);
-    }
-    {
-        log("native FIOS: linked %zu distinct NIDs, %zu relocations without original PRX", fios_nids.size(), n_native_fios);
     }
     log("imports: %zu native C and C++ runtime, %zu retired (callers replaced), %zu HLE, %zu unimplemented (logging stubs), "
         "%zu data placeholders, %zu game-module", n_crt, n_retired, n_hle, n_unimpl, n_obj, n_game);
@@ -1092,6 +1198,13 @@ static LONG CALLBACK on_exception(EXCEPTION_POINTERS* ep) {
     const char* what = exception_name(code);
     if (!what) return EXCEPTION_CONTINUE_SEARCH;
     const CONTEXT* c = ep->ContextRecord;
+    if (const std::wstring module = foreign_module(reinterpret_cast<const void*>(c->Rip)); !module.empty()) {
+        // (a driver's or an overlay's own: most catch them. If this one doesn't, on_unhandled has the rest, or Windows ends
+        // the game and this is the log's last line.)
+        static std::atomic<int> told{0};
+        if (told.fetch_add(1) < 16) log("%s at %#llx in %ls (address %p), left to it", what, (unsigned long long)c->Rip, module.c_str(), addr);
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
     log("\n=== %s at %s (fault address %p) thread %u ===", what, describe_addr(c->Rip).c_str(), addr, gettid32());
     const uint64_t regs[16] = {c->R8, c->R9, c->R10, c->R11, c->R12, c->R13, c->R14, c->R15,
                                c->Rdi, c->Rsi, c->Rbp, c->Rbx, c->Rdx, c->Rax, c->Rcx, c->Rsp};

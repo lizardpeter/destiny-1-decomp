@@ -2,7 +2,6 @@
 #include "pc_audio.h"
 
 #include <chrono>
-#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
@@ -10,19 +9,21 @@
 #include <thread>
 
 #include "audio_device.h"
+#include "audio_schedule.h"
 #include "hle.h"
+#include "os.h"
 #include "pc_audio_mix.h"
 
 namespace d1::audio {
 namespace {
 using Clock = std::chrono::steady_clock;
+double ms(Clock::time_point t) { return std::chrono::duration<double, std::milli>(t.time_since_epoch()).count(); }
 
 struct Output {
     std::mutex mutex;
-    std::condition_variable taken;
     Mix mix;
+    Schedule schedule;
     uint32_t channels = 0;  // the open device's; 0: none
-    uint32_t buffered = 0;  // samples it keeps itself
     Clock::time_point last_taken{}, last_silent{}, next_try{};
     bool open = false;
     std::string why;  // it couldn't be opened, as last logged
@@ -42,18 +43,17 @@ void dump(const float* samples, size_t n) {
     if (f) std::fwrite(samples, sizeof *samples, n, f), std::fflush(f);
 }
 
-// The device's thread takes the mix, and the game's audio thread is woken when it needs more.
+// The device's thread takes the mix.
 void device_takes(float* out, uint32_t frames, uint32_t channels) {
     Output& o = output();
-    {
-        std::lock_guard lock(o.mutex);
-        const uint32_t dry = o.mix.dry_runs();
-        o.mix.take(out, frames, channels);
-        o.last_taken = Clock::now();
-        if (o.mix.dry_runs() != dry && dry < 20)
-            log("audio: the output ran dry (%u); %u samples kept ahead now", dry + 1, o.mix.lead());
-    }
-    o.taken.notify_all();
+    std::lock_guard lock(o.mutex);
+    const uint32_t dry = o.mix.dry_runs();
+    o.mix.take(out, frames, channels);
+    o.last_taken = Clock::now();
+    o.schedule.taken(ms(o.last_taken), frames);
+    if (o.mix.dry_runs() == dry) return;
+    o.schedule.ran_dry(ms(o.last_taken));
+    if (dry < 20) log("audio: the output ran dry (%u); a mix begins %.1f ms ahead now", dry + 1, o.schedule.budget());
 }
 
 // Opens the default device when none is open (at most one try a second), again when it is gone or another is the
@@ -81,11 +81,11 @@ void open_device() {
     }
     o.why.clear();
     std::lock_guard lock(o.mutex);
-    o.channels = d.channels, o.buffered = d.buffered;
-    o.mix.set_period(d.period);
+    o.channels = d.channels;
+    o.schedule.set_device(d.period, kRate);
     o.last_taken = Clock::now();
-    log("audio: %s (%s), %u channels, %.1f ms period; %.1f ms in the device, %.1f ms kept ahead", d.name.c_str(),
-        d.driver.c_str(), d.channels, d.period * 1000.0 / kRate, d.buffered * 1000.0 / kRate, o.mix.lead() * 1000.0 / kRate);
+    log("audio: %s (%s), %u channels, %.1f ms period; %.1f ms in the device, a mix begins %.1f ms ahead", d.name.c_str(),
+        d.driver.c_str(), d.channels, d.period * 1000.0 / kRate, device_buffered() * 1000.0 / kRate, o.schedule.budget());
 }
 }  // namespace
 
@@ -98,7 +98,7 @@ uint32_t device_channels() {
 double output_delay_ms() {
     Output& o = output();
     std::lock_guard lock(o.mutex);
-    return o.channels ? (o.buffered + o.mix.lead()) * 1000.0 / kRate : -1;
+    return o.channels ? device_buffered() * 1000.0 / kRate + o.schedule.budget() : -1;
 }
 int open_stream(uint32_t channels) {
     Output& o = output();
@@ -125,19 +125,26 @@ void wait() {
     open_device();
     Output& o = output();
     std::unique_lock lock(o.mutex);
+    o.schedule.done(ms(Clock::now()));
     // A device that takes nothing for a quarter second (or none) is played by the clock.
-    while (!o.mix.wants_more()) {
+    for (;;) {
         const Clock::time_point now = Clock::now();
-        if (o.mix.queued() == UINT32_MAX) {  // no stream
+        const uint32_t queued = o.mix.queued();
+        if (queued == UINT32_MAX) {  // no stream
             lock.unlock();
             std::this_thread::sleep_for(20ms);
             return;
         }
         if (o.channels && now - o.last_taken < 250ms) {
-            o.taken.wait_for(lock, 50ms);
+            const double wait_ms = o.schedule.begin_at(queued) - ms(now);
+            if (wait_ms <= 0) return o.schedule.begun(ms(now), queued);
+            lock.unlock();
+            os::sleep_us(uint64_t(std::min(wait_ms, 25.) * 1000) + 1);
+            lock.lock();
             continue;
         }
         constexpr uint32_t kTick = 240;  // 5 ms
+        if (queued < 2 * kTick) return;
         static float silent[kTick * 8];
         const Clock::time_point due = std::max(o.last_silent + 5ms, now - 100ms);
         if (due > now) {

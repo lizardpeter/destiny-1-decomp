@@ -203,6 +203,20 @@ int socket_wait(const int* sockets, int count, int ms) {
 }
 bool socket_has_data(int s) { return socket_wait(&s, 1, 0) > 0; }
 
+int socket_wait_to_send(int s, int ms) {
+#if D1_WINDOWS
+    // (a connection that fails is told of among the errors)
+    fd_set write, error;
+    FD_ZERO(&write), FD_ZERO(&error);
+    write.fd_array[write.fd_count++] = error.fd_array[error.fd_count++] = of(s);
+    const timeval wait = {ms / 1000, ms % 1000 * 1000};
+    return ::select(0, nullptr, &write, &error, &wait);
+#else
+    pollfd p = {s, POLLOUT, 0};
+    return ::poll(&p, 1, ms);
+#endif
+}
+
 Connection socket_connection(int s) {
 #if D1_WINDOWS
     // (WSAPoll says nothing of a connection that failed on Windows before 10 2004)

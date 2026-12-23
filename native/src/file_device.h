@@ -1,6 +1,6 @@
 #pragma once
 // The PC file device: the one host file service under the engine's platform file layer (P0077, enhanced/.../
-// engine/io/file_platform.cpp) and under the FIOS imports still called by middleware (fios_imports.cpp).
+// engine/io/file_platform.cpp).
 // Files are host files (pc_file.h) behind the bounded worker queue (pc_file_queue.h); paths are the engine's
 // own vocabulary ("/app0/...", "/temp0/...", "/data/..."), resolved under the game folder (read only) and the
 // data folder by pc_mount_adapter.h with containment checks (pc_paths.h).
@@ -45,17 +45,26 @@ void drain();
 uint64_t read(uint32_t file, void* dst, uint64_t count, std::error_code& ec);
 int64_t seek(uint32_t file, int64_t offset, int origin, std::error_code& ec);
 std::error_code sync(uint32_t file);
+std::error_code resize(uint32_t file, uint64_t bytes);  // cut off there, or filled up to there with zeros
+// At an offset, on the calling thread; the cursor stays where it is. The bytes moved (fewer than asked: the end).
+uint64_t read_from(uint32_t file, uint64_t offset, void* dst, uint64_t count, std::error_code& ec);
+uint64_t write_to(uint32_t file, uint64_t offset, const void* src, uint64_t count, std::error_code& ec);
 
-// Paths. A stat: the size, the modification time in nanoseconds since 1970, and whether it is a directory.
+// Paths. A stat: the size, the modification time in nanoseconds since 1970, whether it is a directory, and whether it
+// can't be written (all of the game folder can't).
 struct Stat {
     uint64_t size = 0;
     int64_t modified_ns = 0;
     bool directory = false;
+    bool read_only = false;
 };
 std::optional<Stat> stat(const char* name, std::error_code& ec);
+std::optional<Stat> stat_file(uint32_t file, std::error_code& ec);  // an open one's (its time in whole seconds)
 std::error_code unlink(const char* name);              // a file
 std::error_code truncate(const char* name);            // an existing file to 0 bytes
 std::error_code rename(const char* from, const char* to);
+std::error_code set_read_only(const char* name, bool read_only);
+std::error_code set_modified(const char* name, int64_t seconds);  // since 1970
 std::error_code mkdir(const char* name);               // one directory; one that exists: file_exists
 std::error_code rmdir(const char* name);               // an empty directory
 

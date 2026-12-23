@@ -11,6 +11,10 @@
 //!   `POST`/`DELETE /v1/sessions/<id>/members`: join/leave; `GET /v1/users/<id>/sessions`:
 //!   the sessions a player is in (what the system software reads to join a friend).
 //!   The caller is the online id in the PSN access token (`Authorization: Bearer ...`).
+//! - sessionInvitation `POST /v1/sessions/<id>/invitations` `{"to": <online id>}`: asks a player into the session the
+//!   caller is in (403 when not, 404 no such session or player, 409 already in it, 429 too soon or too many wait);
+//!   `GET /v1/users/me/invitations`: those waiting for the caller; `PUT /v1/users/me/invitations/<number>` takes one
+//!   (its answer is the invitation, 404 when it has ended), `DELETE` refuses it. See invitations.rs.
 //! - userProfile `PUT /v1/users/<id>/presence/gameData`: the player's presence game data
 //!   (base64 of the fireteam session data), kept per player.
 //! - userProfile `GET /v1/users/<id>/friendList`: every other player the backend knows, as an
@@ -29,7 +33,10 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use tracing::{info, warn};
+use std::time::Instant;
+use tracing::{debug, info, warn};
+
+use crate::invitations::{is_player_name, Invitation, Invitations};
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 
@@ -171,6 +178,58 @@ fn sessions_of(user: &str) -> Vec<String> {
     v
 }
 
+fn invitations() -> &'static Mutex<Invitations> {
+    static I: OnceLock<Mutex<Invitations>> = OnceLock::new();
+    I.get_or_init(Default::default)
+}
+
+fn is_member(session: &str, user: &str) -> bool {
+    membership().lock().unwrap().members.get(session).is_some_and(|ms| ms.iter().any(|u| u == user))
+}
+
+/// An invitation can still be taken: its sender is in the session, and its player isn't yet.
+fn is_open(i: &Invitation) -> bool {
+    is_member(&i.session, &i.from) && !is_member(&i.session, &i.to)
+}
+
+fn invitation_json(i: &Invitation) -> Value {
+    json!({ "invitationId": i.number.to_string(), "onlineId": i.from, "sessionId": i.session })
+}
+
+/// `me` asks a player into a session.
+fn invite(me: &str, session: &str, body: &[u8], now: Instant) -> StatusCode {
+    let to = match serde_json::from_slice::<Value>(body).ok().and_then(|v| v["to"].as_str().map(str::to_string)) {
+        Some(to) if is_player_name(&to) && is_player_name(me) && to != me => to,
+        _ => return StatusCode::BAD_REQUEST,
+    };
+    if session_part(session, "session-data").is_none() {
+        return StatusCode::NOT_FOUND;
+    }
+    if !is_member(session, me) {
+        return StatusCode::FORBIDDEN;
+    }
+    if !crate::account::players().contains(&to) && !presence().lock().unwrap().contains_key(&to) {
+        return StatusCode::NOT_FOUND;
+    }
+    if is_member(session, &to) {
+        return StatusCode::CONFLICT;
+    }
+    match invitations().lock().unwrap().send(me, &to, session, now) {
+        Some(n) => {
+            info!("npwebapi: {me} invites {to} into session {session} ({n})");
+            StatusCode::OK
+        }
+        None => StatusCode::TOO_MANY_REQUESTS,
+    }
+}
+
+/// `me` takes (or refuses) an invitation: it is used up either way. None: there is none that can be.
+fn answer_invitation(me: &str, number: &str, accept: bool, now: Instant) -> Option<Invitation> {
+    let i = invitations().lock().unwrap().answer(me, number.parse().ok()?, now)?;
+    info!("npwebapi: {me} {} {}'s invitation into session {}", if accept { "accepts" } else { "refuses" }, i.from, i.session);
+    (!accept || is_open(&i)).then_some(i)
+}
+
 fn session_part(id: &str, part: &str) -> Option<Vec<u8>> {
     sessions().lock().unwrap().get(id)?.get(part).cloned()
 }
@@ -185,7 +244,11 @@ pub async fn request(method: Method, Path((group, path)): Path<(String, String)>
     let me = caller(&headers);
     let text = String::from_utf8_lossy(&body);
     let preview: String = text.chars().take(600).collect();
-    info!("npwebapi: {me}: {method} {group}/{path} ({} bytes, {ctype})\n{preview}", body.len());
+    if method == Method::GET && path == "v1/users/me/invitations" {
+        debug!("npwebapi: {me}: {method} {group}/{path}"); // (every few seconds from every game)
+    } else {
+        info!("npwebapi: {me}: {method} {group}/{path} ({} bytes, {ctype})\n{preview}", body.len());
+    }
     let path = format!("/{path}");
     fn session_path(p: &str) -> Option<Vec<&str>> {
         p.strip_prefix("/v1/sessions/").map(|r| r.split('/').collect())
@@ -213,6 +276,18 @@ pub async fn request(method: Method, Path((group, path)): Path<(String, String)>
             let n = list.len();
             info!("npwebapi: sessions of {user}: {n}");
             json_reply(StatusCode::OK, json!({ "start": 0, "size": n, "totalResults": n, "sessions": list }))
+        }
+        // (only the caller's own: there is no asking for another player's)
+        ("sessionInvitation", "GET", "/v1/users/me/invitations") => {
+            let list = invitations().lock().unwrap().waiting(&me, Instant::now(), is_open);
+            json_reply(StatusCode::OK, json!({ "invitations": list.iter().map(invitation_json).collect::<Vec<_>>() }))
+        }
+        ("sessionInvitation", "PUT" | "DELETE", p) if p.starts_with("/v1/users/me/invitations/") => {
+            let number = p.trim_start_matches("/v1/users/me/invitations/");
+            match answer_invitation(&me, number, method == Method::PUT, Instant::now()) {
+                Some(i) => json_reply(StatusCode::OK, invitation_json(&i)),
+                None => json_reply(StatusCode::NOT_FOUND, json!({ "error": { "message": "Invitation not found" } })),
+            }
         }
         ("sessionInvitation", m, p) if session_path(p).is_some() => {
             let parts = session_path(p).unwrap();
@@ -255,6 +330,10 @@ pub async fn request(method: Method, Path((group, path)): Path<(String, String)>
                     m.members.entry(id.clone()).or_default().push(me.clone());
                     info!("npwebapi: {me} joined session {id}");
                     json_reply(StatusCode::OK, json!({}))
+                }
+                ("POST", Some("invitations")) => {
+                    let status = invite(&me, &id, &body, Instant::now());
+                    json_reply(status, json!({}))
                 }
                 ("DELETE", Some("members")) => {
                     let mut m = membership().lock().unwrap();
@@ -303,5 +382,79 @@ pub async fn request(method: Method, Path((group, path)): Path<(String, String)>
             json_reply(StatusCode::OK, v)
         }
         _ => json_reply(StatusCode::OK, json!({})),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn ask(me: &str, method: Method, path: &str, body: &str) -> (StatusCode, Value) {
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", format!("Bearer d1b-D1NATIVE-{me}").parse().unwrap());
+        headers.insert("content-type", "multipart/mixed; boundary=b".parse().unwrap());
+        let r = request(method, Path(("sessionInvitation".into(), path.into())), headers, Bytes::from(body.to_string())).await;
+        let status = r.status();
+        let bytes = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+    async fn host(me: &str) -> String {
+        let body = "--b\r\nContent-Description: session-request\r\n\r\n{}\r\n--b\r\nContent-Description: session-data\r\n\r\nkeys\r\n--b--\r\n";
+        ask(me, Method::POST, "v1/sessions", body).await.1["sessionId"].as_str().unwrap().to_string()
+    }
+    async fn waiting(me: &str) -> Vec<Value> {
+        ask(me, Method::GET, "v1/users/me/invitations", "").await.1["invitations"].as_array().unwrap().clone()
+    }
+
+    /// The whole way of an invitation, and who can't send, see or take one. (The players are this test's own.)
+    #[tokio::test]
+    async fn invitations_between_players() {
+        for name in ["inv-a", "inv-b", "inv-c", "inv-d"] {
+            presence().lock().unwrap().insert(name.into(), String::new());
+        }
+        let session = host("inv-a").await;
+        let path = format!("v1/sessions/{session}/invitations");
+        let to = |name: &str| json!({ "to": name }).to_string();
+        // refused: not in it, no such player or session, oneself, what isn't a name or a request
+        assert_eq!(ask("inv-c", Method::POST, &path, &to("inv-b")).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(ask("inv-a", Method::POST, &path, &to("inv-nobody")).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(ask("inv-a", Method::POST, "v1/sessions/none/invitations", &to("inv-b")).await.0, StatusCode::NOT_FOUND);
+        for bad in [to("inv-a"), to("a b"), to(""), "{}".into(), "[".into(), "{\"to\":5}".into()] {
+            assert_eq!(ask("inv-a", Method::POST, &path, &bad).await.0, StatusCode::BAD_REQUEST, "{bad}");
+        }
+        assert_eq!(ask("bad name", Method::POST, &path, &to("inv-b")).await.0, StatusCode::BAD_REQUEST);
+        assert!(waiting("inv-b").await.is_empty());
+
+        assert_eq!(ask("inv-a", Method::POST, &path, &to("inv-b")).await.0, StatusCode::OK);
+        assert_eq!(ask("inv-a", Method::POST, &path, &to("inv-b")).await.0, StatusCode::TOO_MANY_REQUESTS);
+        let list = waiting("inv-b").await;
+        assert_eq!((list.len(), list[0]["onlineId"].as_str(), list[0]["sessionId"].as_str()), (1, Some("inv-a"), Some(session.as_str())));
+        assert!(waiting("inv-c").await.is_empty() && waiting("inv-a").await.is_empty());
+        let mine = format!("v1/users/me/invitations/{}", list[0]["invitationId"].as_str().unwrap());
+        assert_eq!(ask("inv-c", Method::PUT, &mine, "").await.0, StatusCode::NOT_FOUND);
+        for bad in ["v1/users/me/invitations/x", "v1/users/me/invitations/", "v1/users/me/invitations/-1"] {
+            assert_eq!(ask("inv-b", Method::PUT, bad, "").await.0, StatusCode::NOT_FOUND);
+        }
+        // taken once
+        let (status, taken) = ask("inv-b", Method::PUT, &mine, "").await;
+        assert_eq!((status, taken["sessionId"].as_str(), taken["onlineId"].as_str()), (StatusCode::OK, Some(session.as_str()), Some("inv-a")));
+        assert_eq!(ask("inv-b", Method::PUT, &mine, "").await.0, StatusCode::NOT_FOUND);
+        assert!(waiting("inv-b").await.is_empty());
+        ask("inv-b", Method::POST, &format!("v1/sessions/{session}/members"), "").await;
+        assert_eq!(ask("inv-a", Method::POST, &path, &to("inv-b")).await.0, StatusCode::CONFLICT);
+        // one who joined can invite; when they leave, the invitation has ended
+        assert_eq!(ask("inv-b", Method::POST, &path, &to("inv-c")).await.0, StatusCode::OK);
+        assert_eq!(ask("inv-a", Method::POST, &path, &to("inv-d")).await.0, StatusCode::OK);
+        let list = waiting("inv-c").await;
+        assert_eq!(list.len(), 1);
+        ask("inv-b", Method::DELETE, &format!("v1/sessions/{session}/members"), "").await;
+        assert!(waiting("inv-c").await.is_empty());
+        let ended = format!("v1/users/me/invitations/{}", list[0]["invitationId"].as_str().unwrap());
+        assert_eq!(ask("inv-c", Method::PUT, &ended, "").await.0, StatusCode::NOT_FOUND);
+        // refused
+        let list = waiting("inv-d").await;
+        let mine = format!("v1/users/me/invitations/{}", list[0]["invitationId"].as_str().unwrap());
+        assert_eq!(ask("inv-d", Method::DELETE, &mine, "").await.0, StatusCode::OK);
+        assert!(waiting("inv-d").await.is_empty());
     }
 }

@@ -1,4 +1,4 @@
-// The probe for verify_sessions.py: engine/platform/sessions.cpp and the enhanced overrides (P0102). Every call out is
+// The probe for verify_sessions.py: engine/platform/sessions.cpp and the enhanced overrides (P0102, P0121). Every call out is
 // answered by a stand-in that logs it with what its pointers hold; the globals are compared after each run.
 #include <cstdarg>
 #include <cstdint>
@@ -7,8 +7,8 @@
 #include <string>
 
 #include "engine/platform/sessions.h"
+#include "native_invitations.h"
 #include "native_sessions.h"
-#include "native_system.h"
 
 using namespace d1;
 using namespace d1::engine::platform;
@@ -260,6 +260,8 @@ void run(int which, uint64_t seed, void* f) {
         *flag = below(2) ? uint8_t(1 + below(3)) : 0;
     g_invitations.session[kSessionIdText - 1] = 0;
     if (below(2)) g_invitations.invitation.bytes[0x70] &= 0xfe;
+    if (below(4) == 0) g_invitations.invitation.bytes[0x78] = 0;
+    g_invitations.found.from_session = int32_t(below(2));
     for (int at : {0, 0x30}) {
         const uint64_t n = below(0x2f);
         for (uint64_t i = 0; i < n; ++i) g_invitations.invitation.bytes[at + i] = uint8_t('A' + below(26));
@@ -299,9 +301,15 @@ void run(int which, uint64_t seed, void* f) {
     const auto flag = [&] { return uint32_t(below(2) ? below(256) | 0xabcd00 : 0xabcd00); };  // (only its byte counts)
     const uint32_t host = flag(), online = flag();
     const auto kind = int32_t(below(4));
-    char given[64];
+    char given[128];
+    const auto invited_by = [] {  // (as an online id)
+        char id[0x14] = {};
+        std::memcpy(id, g_invitations.invitation.bytes + 0x78, 0x10);
+        return (unsigned long long)hash(id, sizeof id);
+    };
     const uint32_t event = below(4) ? uint32_t(kInvitation) : uint32_t(below(0x40));
-    std::snprintf(given, sizeof given, "%x %d %x %x %x %x %x %x %x 0", uint32_t(n), kind, host & 0xff, online & 0xff, s.work, uint32_t(s.session), event, g_invitations.asked, g_invitations.reading), g_before = given;
+    std::snprintf(given, sizeof given, "%x %d %x %x %x %x %x %x %x %d %d %llx 0", uint32_t(n), kind, host & 0xff, online & 0xff, s.work, uint32_t(s.session), event, g_invitations.asked, g_invitations.reading,
+                  g_invitations.dialog.open, (g_invitations.invitation.bytes[0x70] & 1) && g_invitations.invitation.bytes[0x78], invited_by()), g_before = given;
     SessionDone* const done = below(8) ? s_done : nullptr;
     const auto as = [&]<class F>(F*) { return reinterpret_cast<F*>(f); };
     using U = uint32_t;
@@ -325,6 +333,7 @@ void run(int which, uint64_t seed, void* f) {
         auto* const player = reinterpret_cast<char*>(g_params + 0x200);
         for (int i = 0; i < 0x14; ++i) player[i] = char('a' + below(26));
         player[3 + below(14)] = 0;
+        if (below(2)) player[1 + below(17)] = '@';
         as((ABI void (*)(InvitationDialog*, const uint64_t*, const void*, const SessionKeys*, const void*)) nullptr)(&g_invitations.dialog, &account, player, keys,
                                                                                                                   g_params + 0x300);
     }
@@ -370,8 +379,11 @@ NativeSessionState native_session_found(NativeFoundSession& found) {
     return state();
 }
 void native_session_find_cancel() { put("PC find cancel"); }
-void native_message_show(const std::string& text) { put("PC message '%s'", text.c_str()); }
-bool native_message_open() { return put("PC message open"), below(2); }
+void native_invitation_send(const std::string& to, const std::string& session) {
+    put("PC invite '%s'%s into '%s'", to.c_str(), to.size() == std::strlen(to.c_str()) ? "" : " and more", session.c_str());
+}
+NativeSessionState native_invitation_sent() { return put("PC invited"), state(); }
+void native_invitations_tick() { put("PC invitations"); }
 namespace engine::platform {
 ABI void session_remove_enhanced(int32_t, uint8_t, uint8_t, SessionKeys*, SessionDone*);
 ABI void session_tick_enhanced();

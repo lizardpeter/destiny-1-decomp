@@ -56,7 +56,7 @@ def main(eboot):
                     if which == 3 and "copy" not in log: told += 1
                     if which == 4: assert log.startswith("PC language\n") and " language 6 " in log, log
                     if which == 5:
-                        assert log.startswith("np\ntake 140\n"), log
+                        assert log.startswith("take 140\n"), log
                         if invited: assert "tell 24\n" in log, log
                         told += "tell 24\n" in log
                 if which in (3, 5): assert 0 < told < CASES, told

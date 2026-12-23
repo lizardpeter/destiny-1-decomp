@@ -5,6 +5,8 @@
 
 #include <cstring>
 
+#include "os.h"
+
 namespace d1::engine::gfx {
 
 // The pool is made empty, so what reads it (the frame's block count, the labels' release) finds none.
@@ -26,6 +28,21 @@ D1_GAME_ABI void ordering_end_label_enhanced(OrderingSystem* o, uint32_t, uint32
     __atomic_store_n(&label->value, label->value - 0x80000, __ATOMIC_SEQ_CST);
 }
 D1_ENHANCED(007ef3a0, ordering_end_label_enhanced);
+
+// P0119: the PC's sleep. A list has no blocks to give back.
+D1_GAME_ABI void ordering_retire_oldest_enhanced(OrderingSystem* o) {
+    auto* const place = reinterpret_cast<uint32_t*>(o->shared + 8);
+    uint32_t oldest = __atomic_load_n(place, __ATOMIC_SEQ_CST);
+    ListLabel* const label = &o->labels[oldest];
+    const int32_t value = label->value;
+    while (int32_t(uint32_t(*o->reached) - uint32_t(value)) < 0) {
+        os::sleep_us(30);
+        if (o->waits_to_report != 0) --o->waits_to_report;
+    }
+    if (!__atomic_compare_exchange_n(place, &oldest, (oldest + 1) % kOrderingLabels, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) return;
+    label->value = 0, label->block = kLabelFreed;
+}
+D1_ENHANCED(007ef180, ordering_retire_oldest_enhanced);
 
 D1_GAME_ABI bool worker_device_init_enhanced(GfxDevice* device, GfxGlobals* globals) {
     device->globals = globals;

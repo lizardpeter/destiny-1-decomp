@@ -31,6 +31,23 @@ D1_GAME_ABI void wall_clock_us(int64_t* out) {
     *out = ts.sec * 1000000 + ts.nsec / 1000;
 }
 D1_FAITHFUL(00089bf0, wall_clock_us);
+namespace {
+struct TimeOfDay { int64_t sec, usec; };
+TimeOfDay time_of_day() {
+    TimeOfDay t;
+    kernel<D1_GAME_ABI int32_t(TimeOfDay*)>(0x012aaca0)(&t);  // sceKernelGettimeofday
+    return t;
+}
+}  // namespace
+D1_GAME_ABI int64_t wall_clock_s() { return time_of_day().sec; }
+D1_FAITHFUL(000696a0, wall_clock_s);
+D1_GAME_ABI uint32_t wall_clock_s32() { return uint32_t(time_of_day().sec); }
+D1_FAITHFUL(000696e0, wall_clock_s32);
+D1_GAME_ABI int64_t wall_clock_file_time() {
+    const TimeOfDay t = time_of_day();
+    return t.sec * 10000000 + t.usec * 10 + kFileTimeOf1970;
+}
+D1_FAITHFUL(00069720, wall_clock_file_time);
 
 D1_GAME_ABI void mutex_create_recursive(uint64_t* slot) {
     uint64_t attr;

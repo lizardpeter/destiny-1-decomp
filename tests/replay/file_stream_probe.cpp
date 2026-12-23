@@ -9,7 +9,7 @@
 // helpers (000886e0 path translation, 00087ad0 / 00087d20 logging, 000652b0 strlen) and errno (the libc
 // stub __error) are stand-ins too. Faithful side: every call and argument logged, the file system, the
 // buffers, errno and the result compared. Enhanced side: the file system, buffers and results compared,
-// errno by meaning (the kernel's status for a FreeBSD number), the calls by what they mean.
+// not errno (the overrides set none: nothing reads it), the calls by what they mean.
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -307,7 +307,6 @@ std::error_code truncate(const char* name) { return code(m_path(1, name)); }
 std::error_code rename(const char* from, const char* to) { return code(m_path(2, from, to)); }
 std::error_code mkdir(const char* name) { return code(m_path(3, name)); }
 std::error_code rmdir(const char* name) { return code(m_path(4, name)); }
-int32_t game_errno(const std::error_code& ec) { return pc_io::freebsd_errno(ec); }
 }  // namespace d1::file_device
 
 namespace {
@@ -345,8 +344,6 @@ uint64_t model_hash() {
     for (auto& [k, v] : g_fds) mix(uint64_t(k)), mix(text(v.name.c_str())), mix(v.at), mix(uint64_t(v.access)), mix(v.append);
     return h;
 }
-// errno by meaning: the kernel's status for a FreeBSD number, or the number
-uint64_t errno_meaning(int32_t v) { return (uint32_t(v) & 0xffff0000u) == 0x80020000u ? (uint32_t(v) & 0xffff) : uint32_t(v); }
 // a descriptor for the case: open ones often, else something else
 int32_t some_fd() {
     if (!g_fds.empty() && below(5)) {
@@ -441,7 +438,7 @@ uint64_t run(int which, int side, uint64_t a0, uint64_t a1) {
     const auto mix = [&](uint64_t v) { h = (h ^ v) * 0x100000001B3ull; };
     mix(uint64_t(out));
     for (char c : g_buf) mix(uint8_t(c));
-    mix(g_semantic ? errno_meaning(g_errno) : uint32_t(g_errno));
+    if (!g_semantic) mix(uint32_t(g_errno));  // (the overrides set none)
     return h;
 }
 std::string g_report;

@@ -35,6 +35,7 @@ namespace d1 {
 void log(const char* fmt, ...);
 void hooks_request_launch();
 void hooks_request_join();
+void native_invitation_answer(bool accept);
 const char* game_state();
 }
 
@@ -663,6 +664,8 @@ void run_window_loop() {
 #endif
                 if (!e.key.repeat && e.key.keysym.sym == SDLK_F2) set_capture(!g_captured);
                 if (!e.key.repeat && e.key.keysym.sym == SDLK_F3) d1::stats_overlay::toggle();
+                if (!e.key.repeat && e.key.keysym.sym == SDLK_F6) d1::native_invitation_answer(true);   // (nothing without an
+                if (!e.key.repeat && e.key.keysym.sym == SDLK_F7) d1::native_invitation_answer(false);  //  invitation shown)
                 if (!e.key.repeat && e.key.keysym.sym == SDLK_F9) d1::hooks_request_launch();   // co-op test keys
                 if (!e.key.repeat && e.key.keysym.sym == SDLK_F10) d1::hooks_request_join();
                 if (!e.key.repeat && (e.key.keysym.sym == SDLK_F11 ||

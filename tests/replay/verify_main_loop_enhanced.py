@@ -3,6 +3,8 @@ with the faithful test's recorders and cases.
 
 - With the frame period equal to the time control's tick period, the loop must be the original exactly: the
   enhanced loop changes nothing but where the next frame's time comes from.
+- A frame's further passes (the frame-info datum's +0x40: one for each tick beyond the first) wait for nothing, and are
+  not counted as frames started.
 - With a frame period of its own (0, 5 ms, 100 ms), every frame started in a fixed-period case (mode 1, the
   frame-info datum not asking for at once) starts no earlier than 13 us before the last start plus that period,
   and with period 0 a frame is started at every iteration where the stage graphs and job allow it.
@@ -69,7 +71,7 @@ def main(eboot):
             tc = lib.probe_tc()
             out = (C.c_uint64 * (1 << 16))()
             rng = random.Random(10)
-            checked = paced = 0
+            checked = paced = passes = 0
             for case in range(CASES):
                 seed = rng.getrandbits(64)
                 iterations = rng.randrange(1, 40)
@@ -91,7 +93,11 @@ def main(eboot):
                 lib.probe_case(seed, iterations)
                 mode, = struct.unpack_from("<i", (C.c_char * 4).from_address(tc), 0)
                 start0, = struct.unpack_from("<q", (C.c_char * 0x18).from_address(sched), 0x10)
+                lib.probe_started()
                 log = run(lib, mem, lib.recon_enhanced, seed, iterations, shared, state, out)
+                # (the probe's datum always or never has passes left: the last case's may have ended in a first one)
+                started = lib.probe_started()
+                assert not lib.probe_passes_left() or started <= 1, (case, "a further pass counted as a frame", started)
                 if mode != 1:
                     continue
                 # walk the log: tag 12 = 00593970(now); clock reads (tag 8) carry the scheduler's frame start
@@ -103,9 +109,12 @@ def main(eboot):
                         frame_start = C.c_int64(log[i + 4]).value  # as the loop sees it
                     if tag == 12:
                         now = C.c_int64(log[i + 1]).value
-                        # at-once frames (007e9a10 off, or the frame-info datum) may start earlier
-                        assert now - frame_start >= pace - 13, (case, "frame started before the GPU's pace", now - frame_start, pace)
-                        paced += pace > period
+                        # (a frame's further passes start at once: nothing of theirs is for the GPU)
+                        if lib.probe_passes_left():
+                            passes += 1
+                        else:
+                            assert now - frame_start >= pace - 13, (case, "frame started before the GPU's pace", now - frame_start, pace)
+                            paced += pace > period
                         if now - last < period - 13:
                             prev = tags[-6:]
                             assert 9 in prev, (case, "frame started early", now - last, period)
@@ -113,7 +122,8 @@ def main(eboot):
                         checked += 1
                     i += 1 + ARGUMENTS.get(tag, 0)
             print(f"enhanced main_loop: {CASES} cases identical to the original at the tick period; {checked} frame "
-                  f"starts at periods 0 / 5 ms / 100 ms kept their pacing, {paced} of them the GPU's", flush=True)
+                  f"starts at periods 0 / 5 ms / 100 ms kept their pacing, {paced} of them the GPU's; {passes} further "
+                  "passes at once", flush=True)
 
 
 if __name__ == "__main__":

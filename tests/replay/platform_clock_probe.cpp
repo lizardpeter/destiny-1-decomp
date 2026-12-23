@@ -27,6 +27,9 @@ D1_GAME_ABI bool mutex_trylock_enhanced(uint64_t*);
 D1_GAME_ABI int32_t mutex_unlock_enhanced(uint64_t*);
 D1_GAME_ABI int32_t global_lock_enhanced();
 D1_GAME_ABI int32_t global_unlock_enhanced();
+D1_GAME_ABI int64_t wall_clock_s_enhanced();
+D1_GAME_ABI uint32_t wall_clock_s32_enhanced();
+D1_GAME_ABI int64_t wall_clock_file_time_enhanced();
 }  // namespace d1::engine
 
 namespace {
@@ -55,6 +58,7 @@ D1_GAME_ABI int32_t k_attr_destroy(uint64_t* a) { L(7), L(*a); return 0; }
 D1_GAME_ABI int32_t k_mutex_destroy(uint64_t* m) { L(8), L(uint64_t(m)), S(8), S(uint64_t(m)), S(*m); const int32_t r = result(); if (!r) *m = 0; return r; }
 D1_GAME_ABI int32_t k_mutex_lock(uint64_t* m) { L(9), L(uint64_t(m)), S(9), S(*m); return result(); }
 D1_GAME_ABI int32_t k_mutex_trylock(uint64_t* m) { L(10), L(uint64_t(m)), S(10), S(*m); return result(); }
+D1_GAME_ABI int32_t k_gettimeofday(int64_t* tv) { L(12); tv[0] = g_sec, tv[1] = g_nsec / 1000; return 0; }
 D1_GAME_ABI int32_t k_mutex_unlock(uint64_t* m) { L(11), L(uint64_t(m)), S(11), S(*m); return result(); }
 
 namespace d1 {
@@ -82,7 +86,7 @@ struct Outcome {
         return log == o.log && sem == o.sem && ret == o.ret && slot == o.slot && cached == o.cached && ready == o.ready && global == o.global;
     }
 };
-uint64_t g_orig[12];
+uint64_t g_orig[15];
 std::string g_report;
 using Fn = D1_GAME_ABI uint64_t (*)(uint64_t);
 
@@ -114,6 +118,9 @@ Outcome run(int which, int side, uint64_t seed, bool succeed) {
     case 9: r = uint32_t(side == 0 ? orig(uint64_t(&slot)) : side == 1 ? mutex_unlock(&slot) : mutex_unlock_enhanced(&slot)); break;
     case 10: r = uint32_t(side == 0 ? orig(0) : side == 1 ? global_lock() : global_lock_enhanced()); break;
     case 11: r = uint32_t(side == 0 ? orig(0) : side == 1 ? global_unlock() : global_unlock_enhanced()); break;
+    case 12: r = side == 0 ? orig(0) : uint64_t(side == 1 ? wall_clock_s() : wall_clock_s_enhanced()); break;
+    case 13: r = uint32_t(side == 0 ? orig(0) : side == 1 ? wall_clock_s32() : wall_clock_s32_enhanced()); break;
+    case 14: r = side == 0 ? orig(0) : uint64_t(side == 1 ? wall_clock_file_time() : wall_clock_file_time_enhanced()); break;
     }
     return Outcome{g_log, g_sem, r, slot, image_global<uint64_t>(kTscFrequency), image_global<uint8_t>(kTscFrequencyReady), image_global<uint64_t>(kGlobalMutex)};
 }
@@ -124,7 +131,7 @@ const char* probe_report() { return g_report.c_str(); }
 uint64_t probe_fn(int i) {
     const void* f[] = {(void*)&k_tsc_frequency, (void*)&k_read_tsc, (void*)&k_clock_gettime, (void*)&k_attr_init,
                        (void*)&k_attr_settype, (void*)&k_mutex_init, (void*)&k_attr_destroy, (void*)&k_mutex_destroy,
-                       (void*)&k_mutex_lock, (void*)&k_mutex_trylock, (void*)&k_mutex_unlock};
+                       (void*)&k_mutex_lock, (void*)&k_mutex_trylock, (void*)&k_mutex_unlock, (void*)&k_gettimeofday};
     return uint64_t(f[i]);
 }
 void probe_set_original(int which, uint64_t addr) { g_orig[which] = addr; }
@@ -139,7 +146,7 @@ uint64_t probe_run(int which, uint64_t seed, uint64_t count, uint64_t* checked) 
                 return c + 1;
             }
             ++checked[0];
-            if (!succeed) continue;
+            if (!succeed || (which >= 12 && (g_sec < 0 || g_nsec < 0))) continue;  // (no PC's clock is before 1970)
             Outcome e = run(which, 2, s, true), oo = o;
             e.log = oo.log;  // (the console's calls are not made)
             // (clock_ms: where ticks * 1000 wraps the console's figure is wrong, B0224 fixed: checked against the

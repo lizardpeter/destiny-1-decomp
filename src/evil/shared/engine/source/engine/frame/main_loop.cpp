@@ -8,6 +8,7 @@
 #include <immintrin.h>
 
 #include "engine/frame/frame_scheduler.h"
+#include "engine/frame/frame_time.h"
 
 namespace d1::engine {
 
@@ -62,23 +63,16 @@ void suspend_work() {
 }
 }  // namespace
 
+int32_t passes_left() { return frame_info(*image_global<const int32_t*>(0x026bcd10))->passes_left; }
+
 // When the next frame is due (microseconds on the scheduler's clock), from the last frame's start: one tick
-// period later, or in mode 2 the next vertical-blank window. 007e9a10 off or the frame-info datum's +0x40 set:
-// at once.
+// period later, or in mode 2 the next vertical-blank window. 007e9a10 off or the last frame's
+// passes not all done: at once.
 int64_t next_frame_time(int64_t now, int64_t period) {
-    const int32_t handle = *image_global<const int32_t*>(0x026bcd10);
-    const int32_t hi = handle >> 13;
-    const uint32_t pool = uint32_t(hi) & ((uint32_t(hi) >> 18) | 0x3ffu);
-    const uint8_t* rec = *image_global<const uint8_t**>(0x01a238a0) + uint64_t(pool) * 0x40;
-    const uint8_t* base = *reinterpret_cast<const uint8_t* const*>(rec + 0x10);
-    const uint32_t off = uint32_t(handle & 0x1fff) * *reinterpret_cast<const uint32_t*>(rec + 0x30);
-    const uint64_t header = *reinterpret_cast<const uint64_t*>(base + off + 8);
-    const uint64_t mask = uint64_t(int64_t(*reinterpret_cast<const int32_t*>(rec + 0x34)));
     if (!fn<D1_GAME_ABI bool()>(0x007e9a10)()) return frame_scheduler()->frame_start_us;
-    const uint8_t* info = base + off - (header & mask);
     FrameScheduler* s = frame_scheduler();
     int64_t next = s->frame_start_us;
-    if (*reinterpret_cast<const int32_t*>(info + 0x40) != 0) return next;
+    if (passes_left() != 0) return next;
     const TimeControl* tc = time_control();
     const int64_t vblank_tsc = image_global<int64_t>(0x026bcd28);
     if (tc->mode != 2) return next + (period < 0 ? tc->period_us : period);

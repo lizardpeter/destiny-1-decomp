@@ -15,6 +15,7 @@ namespace d1::engine {
 D1_GAME_ABI void memory_report_refresh_enhanced();
 D1_GAME_ABI int32_t crc32_lanes_update_checked_enhanced(Crc32Lanes*, const uint8_t*, int64_t);
 D1_GAME_ABI int32_t hash_update_checked_enhanced(void*, const uint8_t*, int64_t);
+D1_GAME_ABI int32_t module_code_range_enhanced(const char*, const char*, uint64_t*, uint64_t*);
 }  // namespace d1::engine
 
 namespace {
@@ -69,6 +70,27 @@ D1_GAME_ABI bool k_hash(void* context, const uint8_t* p, int64_t n) {
     return g_hash_ok;
 }
 
+// The console's modules: up to six, told in a random order of answers.
+const char* const kModules[] = {"eboot.bin", "libc.prx", "", "eboot.bi", "eboot.bin2", "x"};
+D1_GAME_ABI int32_t k_modules(int32_t* list, uint64_t room, uint64_t* count) {
+    log(5), log(room);
+    *count = next() % 7;
+    for (uint64_t i = 0; i < *count; ++i) list[i] = int32_t(next());
+    return next() % 8 ? 0 : int32_t(0x80020016);
+}
+D1_GAME_ABI int32_t k_module(int32_t module, uint8_t* info) {
+    log(6), log(uint64_t(module));
+    for (int i = 0; i < 0x160; ++i) log(info[i]);
+    if (next() % 6 == 0) return int32_t(0x80020003);
+    std::strcpy(reinterpret_cast<char*>(info) + 8, kModules[next() % 6]);
+    for (int i = 0x108; i < 0x148; ++i) info[i] = uint8_t(next());
+    const uint32_t segments = uint32_t(next() % 3);
+    std::memcpy(info + 0x148, &segments, 4);
+    return 0;
+}
+D1_GAME_ABI int32_t k_strcmp(const char* a, const char* b) { return std::strcmp(a, b); }
+D1_GAME_ABI uint64_t k_strlen(const char* a) { return std::strlen(a); }
+
 // the PC's memory answers (host_memory.h), for the enhanced overrides
 namespace d1 {
 bool native_readable(const void* p, uint64_t size) { log(4), log(uint64_t(p)), log(size); return g_mode == 1; }
@@ -78,7 +100,7 @@ uint64_t native_module_bytes() { return g_module_bytes; }
 
 extern "C" {
 uint64_t probe_fn(int i) {
-    const void* f[] = {(void*)&k_vquery, (void*)&k_qprot, (void*)&k_hash};
+    const void* f[] = {(void*)&k_vquery, (void*)&k_qprot, (void*)&k_hash, (void*)&k_modules, (void*)&k_module, (void*)&k_strcmp, (void*)&k_strlen};
     return uint64_t(f[i]);
 }
 uint64_t probe_lanes() { return uint64_t(g_lanes); }
@@ -93,6 +115,14 @@ void probe_case(uint64_t seed, int mode, uint64_t module_bytes, uint64_t committ
     c->lanes = next() % 3 ? int32_t(1 + next() % 4) : 1;
     c->stride = int32_t(1 + next() % 9);
     for (auto& b : g_buf) b = uint8_t(next());
+}
+// module_code_range: side 0 the original's code, 1 ours, 2 the PC's; its result, the two numbers and the calls into `out`.
+void probe_module(uint64_t original, int side, uint64_t seed, int name, uint64_t* out) {
+    using namespace d1::engine;
+    g_seed = seed, g_log = 0;
+    uint64_t start = 0xaaaa, bytes = 0xbbbb;
+    auto* const f = side == 0 ? reinterpret_cast<decltype(&module_code_range)>(original) : side == 1 ? &module_code_range : &module_code_range_enhanced;
+    out[0] = uint32_t(f(kModules[name], ".text", &start, &bytes)), out[1] = start, out[2] = bytes, out[3] = g_log;
 }
 uint64_t recon(int which, uint64_t a, int64_t n) {
     using namespace d1::engine;

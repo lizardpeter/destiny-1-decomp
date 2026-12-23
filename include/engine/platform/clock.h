@@ -1,7 +1,7 @@
 #pragma once
 // The engine's clocks and its own mutex wrappers (names made up, records/names.tsv): the time-stamp counter,
 // its frequency and the milliseconds made from them (00068e50, 00068e80, 00069790, 000697a0), wall-clock
-// microseconds (00089bf0); a recursive mutex's creation and its lock, try-lock, unlock and destroy
+// microseconds (00089bf0), the date in seconds and as a Windows file time (000696a0, 000696e0, 00069720); a recursive mutex's creation and its lock, try-lock, unlock and destroy
 // (000f3030..000f30d0), and the global lock at 01afa148 (000b2a50 / 000b2a60).
 #include <cstdint>
 
@@ -19,6 +19,11 @@ D1_GAME_ABI uint64_t clock_frequency();   // 00069790: its ticks per second
 // 000697a0: milliseconds, ticks * 1000 / frequency (B0224: the product wraps after 2^64 / 1000 ticks)
 D1_GAME_ABI uint64_t clock_ms();
 D1_GAME_ABI void wall_clock_us(int64_t* out);  // 00089bf0: microseconds since 1970
+D1_GAME_ABI int64_t wall_clock_s();            // 000696a0: seconds since 1970
+D1_GAME_ABI uint32_t wall_clock_s32();         // 000696e0: their low 32 bits
+// 00069720: 100 ns steps, as a Windows FILETIME but ten days short of one (kFileTimeOf1970 is 0x19db1ded53e8000 there)
+D1_GAME_ABI int64_t wall_clock_file_time();
+constexpr int64_t kFileTimeOf1970 = 0x19daa032d1d0000;
 
 // a mutex slot in the engine's objects: the console's ScePthreadMutex, the PC's HostMutex
 D1_GAME_ABI void mutex_create_recursive(uint64_t* slot);  // 000f3030

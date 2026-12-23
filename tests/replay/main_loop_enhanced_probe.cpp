@@ -1,5 +1,7 @@
 // The probe for verify_main_loop_enhanced.py: the enhanced main_loop (P0021) with the faithful test's recorders
 // and the frame period set by the test.
+#include <utility>
+
 #include "main_loop_probe.cpp"
 #include "frame_latency.h"
 #include "pc_frontend.h"
@@ -12,8 +14,9 @@ int64_t d1::render::frame_period_us() {
 }
 // The pacing's own part (frame_pace.h has its test): no wait, or the test's distance between starts.
 int64_t g_pace = 0;
+int32_t g_started = 0;
 namespace d1::frame_latency {
-void started(int64_t) {}
+void started(int64_t) { ++g_started; }
 int64_t next_start(int64_t last) { return last + g_pace; }
 }
 namespace d1::engine {
@@ -22,5 +25,7 @@ D1_GAME_ABI void main_loop_enhanced();
 extern "C" {
 void probe_period(int64_t p) { g_period = p; }
 void probe_pace(int64_t p) { g_pace = p; }
+int32_t probe_passes_left() { return d1::engine::passes_left(); }
+int32_t probe_started() { return std::exchange(g_started, 0); }
 void recon_enhanced() { d1::engine::main_loop_enhanced(); }
 }

@@ -22,9 +22,13 @@ D1_GAME_ABI void main_loop_enhanced() {
     main_loop_paced([](int64_t now) {
         // (the loop asks again after each frame it starts)
         static int64_t last = 0;
+        static bool passes = false;
         const int64_t start = frame_scheduler()->frame_start_us;
-        if (start != last) last = start, frame_latency::started(now - start);
+        // The input of a frame is read in its first pass; the passes after it, one for each further tick, belong to it.
+        if (start != last && !passes) frame_latency::started(now - start);
+        last = start, passes = passes_left() != 0;
         const int64_t due = next_frame_time(now, render::frame_period_us());  // P0021
+        if (passes) return due;  // (at once: they draw nothing but the last, so there is no GPU to wait for)
         const int64_t paced = frame_latency::next_start(start);                 // P0087
         if (paced <= due) return due;
         // (waited in pieces of 4 ms, asked again after each: the GPU may run out of work sooner than expected)

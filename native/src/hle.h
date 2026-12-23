@@ -58,29 +58,26 @@ int to_ps4_errno(int linux_errno);
 // GPU hooks (hle_gpu.cpp): guest memory the GPU can see, and write faults on pages it caches.
 bool gpu_active();  // the real renderer is running
 
-// Backend routing (pc_network.cpp): D1_BACKEND server, and whether a hostname belongs to the
-// services it replaces (then *addr_be is the server's IPv4 address).
-const char* backend_host();
-bool backend_route(const char* host, uint32_t* addr_be);
+const char* backend_host();  // the D1_BACKEND server (pc_network.cpp)
 struct BackendReply {
     int status = 0;
     std::vector<std::pair<std::string, std::string>> headers;
     std::string body;
 };
-// A blocking HTTP/1.1 request to the backend's HTTP port (hle_http.cpp).
+// A request to the backend, waited for, and its whole answer (pc_http.cpp).
 bool backend_http(const std::string& method, const std::string& host, const std::string& path,
                   const std::vector<std::pair<std::string, std::string>>& headers, const void* data,
                   size_t size, BackendReply& out);
 
-// Queue a system-service event for the game (hle_services.cpp), e.g. 0x10000002 session
-// invitation with its 0x8C-byte parameter.
-// Per-frame research tick (hooks.cpp), run from sceSystemServiceGetStatus.
+// Per-frame research tick (hooks.cpp).
 void hooks_system_tick();
 // Co-op test keys (frontend): F9 launches Earth patrol from orbit (D1_KEY_ACTIVITY=<index>
 // for another activity), F10 joins the first friend in the roster. Both wait until the
 // game is in a state that allows them.
 void hooks_request_launch();
 void hooks_request_join();
+// Whether the engine takes a session to join now: in orbit or in the world (one that comes while loading is dropped, 0x57A260).
+bool hooks_can_join();
 
 // Current world-controller state name (e.g. "bootflow:start"), or null (hooks.cpp).
 const char* game_state();

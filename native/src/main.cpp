@@ -37,7 +37,7 @@
 #include "package_scan.h"
 #include <map>
 #include <set>
-#include "fios_imports.h"
+#include "file_device.h"
 
 namespace d1 {
 void link_all();
@@ -223,7 +223,7 @@ int main(int argc, char** argv) {
         rt().modules.push_back(load_module(eboot, kExeBase));
         link_all();
         cxx_runtime_init(rt().modules[0].base, rt().modules[0].size, rt().modules[0].eh_frame_hdr);
-        native_fios_prepare();
+        file_device::prepare(rt().app0, rt().data_root);
         install_game_hooks();
         if (!native_gfx_install()) throw std::runtime_error("Native Vulkan device initialization or required device hooks failed");
     } catch (const std::exception& e) {

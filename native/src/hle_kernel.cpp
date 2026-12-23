@@ -1,4 +1,4 @@
-// libkernel: memory, time, files, process/module information.
+// The host memory the port hands to the engine and what the renderer asks of it, and the stack guard the original code checks.
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -94,7 +94,9 @@ static std::mutex g_mem_mutex;
 struct Region { uint64_t size; int prot; char name[32]; uint64_t identity = 0; };
 static std::map<uint64_t, Region> g_regions;  // start -> region
 static std::atomic<uint64_t> g_regions_gen{1};
-static uint64_t g_va_next = 0x400000000ull;
+constexpr uint64_t kFirstVa = 0x400000000ull;
+static uint64_t g_va_next = kFirstVa;
+static std::map<uint64_t, uint64_t> g_va_free;  // address ranges given back below g_va_next, apart from each other
 // The PC's own reservations (native_memory_reserve): only these are committed by native_memory_commit,
 // and nothing else may be mapped over them.
 static std::map<uint64_t,uint64_t> g_native_asset_reservations;
@@ -108,27 +110,32 @@ static int host_prot(int p) {
     return h;
 }
 
-static uint64_t pick_va(uint64_t want, uint64_t len, uint64_t align) {
-    if (want) return want;
+// Address space for a mapping: a range given back, else the next one. (Only ever going on, the game's 16 GiB up to its
+// executable would run out in a long session.)
+static uint64_t pick_va(uint64_t len, uint64_t align) {
     const uint64_t g = os::granularity();
     align = std::max<uint64_t>(align, g);
-    uint64_t a = (g_va_next + align - 1) & ~(align - 1);
-    g_va_next = a + ((len + g - 1) & ~(g - 1));
+    len = (len + g - 1) & ~(g - 1);
+    for (auto it = g_va_free.begin(); it != g_va_free.end(); ++it) {
+        const uint64_t start = it->first, end = start + it->second, a = (start + align - 1) & ~(align - 1);
+        if (a >= end || end - a < len) continue;
+        g_va_free.erase(it);
+        if (a > start) g_va_free.emplace(start, a - start);
+        if (a + len < end) g_va_free.emplace(a + len, end - a - len);
+        return a;
+    }
+    const uint64_t a = (g_va_next + align - 1) & ~(align - 1);
+    g_va_next = a + len;
     return a;
 }
-
-// Called with g_mem_mutex held. Windows non-fixed hints can also carve
-// reserved placeholders, so reject any explicit overlap, not just MAP_FIXED.
-static bool native_asset_overlap(uint64_t address,uint64_t size) {
-    if(!address||!size||g_native_asset_reservations.empty())return false;
-    const auto next=g_native_asset_reservations.lower_bound(address);
-    if(next!=g_native_asset_reservations.end()&&
-       asset_region::overlaps(address,size,next->first,next->second))return true;
-    if(next!=g_native_asset_reservations.begin()){
-        const auto prev=std::prev(next);
-        return asset_region::overlaps(address,size,prev->first,prev->second);
-    }
-    return false;
+static void give_back_va(uint64_t a, uint64_t len) {
+    const uint64_t g = os::granularity();
+    len = (len + g - 1) & ~(g - 1);
+    if (a < kFirstVa || a + len > g_va_next) return;  // (the host's choice)
+    auto next = g_va_free.lower_bound(a);
+    if (next != g_va_free.end() && next->first == a + len) len += next->second, next = g_va_free.erase(next);
+    if (next != g_va_free.begin() && std::prev(next)->first + std::prev(next)->second == a) std::prev(next)->second += len;
+    else g_va_free.emplace(a, len);
 }
 
 // The PC's own memory, for the engine's memory functions (enhanced/.../engine/memory): a reservation,
@@ -142,7 +149,7 @@ static void track(uint64_t address, uint64_t size, const char* name) {
 uint64_t native_memory_reserve(uint64_t size, uint64_t align) {
     if (!size || size >= asset_region::address_limit) return 0;
     std::lock_guard lk(g_mem_mutex);
-    const uint64_t va = pick_va(0, size, std::max<uint64_t>(align, asset_region::alignment));
+    const uint64_t va = pick_va(size, std::max<uint64_t>(align, asset_region::alignment));
     if (!va || va >= asset_region::address_limit || size > asset_region::address_limit - va) return 0;
     void* p = os::reserve(va, size, false);
     if (!p) return 0;
@@ -168,10 +175,12 @@ bool native_memory_commit(uint64_t address, uint64_t size, const char* name) {
 void* native_memory_alloc(uint64_t size, uint64_t align, const char* name) {
     if (!size) return nullptr;
     std::lock_guard lk(g_mem_mutex);
-    const uint64_t va = pick_va(0, size, align);
-    void* p = os::alloc(va, size, os::kRead | os::kWrite, true);
-    if (uint64_t(p) != va) { if (p) os::release(p, size); return nullptr; }
-    track(va, size, name);
+    const uint64_t va = pick_va(size, align);
+    // (never in place of something: where the place is taken, as by the executable, the host chooses another)
+    void* p = os::alloc(va, size, os::kRead | os::kWrite, false);
+    if (!p) return give_back_va(va, size), nullptr;
+    if (align && uint64_t(p) % align) return os::release(p, size), nullptr;
+    track(uint64_t(p), size, name);
     return p;
 }
 bool native_readable(const void* p, uint64_t size) { return os::readable(p, size); }
@@ -189,50 +198,10 @@ bool native_memory_free(void* p) {
     const uint64_t size = it->second.size;
     g_regions.erase(it);
     g_regions_gen.fetch_add(1, std::memory_order_release);
-    return os::release(p, size);
+    if (!os::release(p, size)) return false;
+    give_back_va(uint64_t(p), size);
+    return true;
 }
-
-
-// Native asset reservations are independent ownership units. Partial
-// release is not part of the recovered commit contract: reject it rather
-// than leave stale addresses or silently discard live backing.
-enum class AssetUnmap { unrelated, released, rejected };
-static AssetUnmap native_asset_unmap_locked(void* addr,uint64_t len) {
-    const uint64_t base=uint64_t(addr);
-    if(!native_asset_overlap(base,len))return AssetUnmap::unrelated;
-    auto reservation=g_native_asset_reservations.find(base);
-    if(reservation==g_native_asset_reservations.end()||
-       reservation->second!=len)return AssetUnmap::rejected;
-    // Delayed copies use the same mapping mutex. Invalidate all committed
-    // ranges, including growth chunks whose bases differ from the arena base.
-    const bool released=os::release(addr,len);
-    auto first=g_regions.lower_bound(base);
-    auto last=g_regions.lower_bound(base+len);
-    g_regions.erase(first,last);
-    g_regions_gen.fetch_add(1,std::memory_order_release);
-    // A partially completed host release cannot safely be retried.
-    if(!released){
-        log("native asset region: host release failed");
-        std::abort();
-    }
-    g_native_asset_reservations.erase(reservation);
-    return AssetUnmap::released;
-}
-static int32_t sceKernelMunmap(void* addr, uint64_t len) {
-    std::lock_guard lk(g_mem_mutex);
-    const auto native=native_asset_unmap_locked(addr,len);
-    if(native!=AssetUnmap::unrelated)
-        return native==AssetUnmap::released?SCE_OK:sce_err(22);
-    g_regions.erase(reinterpret_cast<uint64_t>(addr));
-    g_regions_gen.fetch_add(1, std::memory_order_release);
-    return os::release(addr, len) ? SCE_OK : sce_err(22);
-}
-HLE("sceKernelMunmap", sceKernelMunmap)
-
-static int32_t sceKernelMprotect(void* addr, uint64_t len, int prot) {
-    return os::protect(addr, len, host_prot(prot)) ? SCE_OK : sce_err(22);
-}
-HLE("sceKernelMprotect", sceKernelMprotect)
 
 
 static const std::pair<const uint64_t, Region>* region_of(uint64_t a) {
@@ -304,367 +273,7 @@ uint64_t guest_region_extent(uint64_t addr) {
     return cache.lookup(addr, g_regions_gen, g_mem_mutex, g_regions);
 }
 
-// FreeBSD mmap: anonymous memory, or a private copy of a file's contents.
-
-// ------------------------------------------------------------------ time
-// The time-stamp counter is the CPU's own, as the executable's inline RDTSC sites read it, with its frequency
-// from CPUID or a bracketed measurement (os_tsc.h): the engine's clock functions (enhanced/.../platform/
-// clock.cpp), video out's flip status, Oodle (inline RDTSC at 012899b0 over this frequency) and these share
-// it. (Before: the same counter with a frequency from one unbracketed 50 ms sleep.)
-static uint64_t sceKernelGetTscFrequency() { return os::clock_frequency(); }
-HLE("sceKernelGetTscFrequency", sceKernelGetTscFrequency)
-static uint64_t sceKernelReadTsc() { return os::clock_ticks(); }
-HLE("sceKernelReadTsc", sceKernelReadTsc)
-
-static clockid_t host_clock(int id) {
-    switch (id) {  // FreeBSD clock ids
-    case 0: return CLOCK_REALTIME;
-    case 4: return CLOCK_MONOTONIC;
-    case 11: case 13: return CLOCK_MONOTONIC;  // UPTIME_FAST / MONOTONIC_FAST
-    case 12: return CLOCK_REALTIME;            // REALTIME_FAST
-    case 15: return CLOCK_PROCESS_CPUTIME_ID;
-    case 14: return CLOCK_THREAD_CPUTIME_ID;
-    default: return CLOCK_MONOTONIC;
-    }
-}
-static int guest_clock(int id, GuestTimespec* out) {
-    timespec t;
-    if (clock_gettime(host_clock(id), &t) != 0) return -1;
-    out->tv_sec = t.tv_sec;
-    out->tv_nsec = t.tv_nsec;
-    return 0;
-}
-static int32_t sceKernelClockGettime(int id, GuestTimespec* ts) {
-    return guest_clock(id, ts) == 0 ? SCE_OK : sce_err(22);
-}
-HLE("sceKernelClockGettime", sceKernelClockGettime)
-static int ps4_clock_gettime(int id, GuestTimespec* ts) { return guest_clock(id, ts); }
-HLE("clock_gettime", ps4_clock_gettime)
-
-static timespec g_start = [] { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t; }();
-static uint64_t sceKernelGetProcessTime() {
-    timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return uint64_t((t.tv_sec - g_start.tv_sec) * 1000000ll + (t.tv_nsec - g_start.tv_nsec) / 1000);
-}
-HLE("sceKernelGetProcessTime", sceKernelGetProcessTime)
-static void guest_timeofday(GuestTimeval* out) {
-    timespec t;
-    clock_gettime(CLOCK_REALTIME, &t);
-    out->tv_sec = t.tv_sec;
-    out->tv_usec = t.tv_nsec / 1000;
-}
-static int32_t sceKernelGettimeofday(GuestTimeval* tv) { guest_timeofday(tv); return SCE_OK; }
-HLE("sceKernelGettimeofday", sceKernelGettimeofday)
-static int ps4_gettimeofday(GuestTimeval* tv, void*) { guest_timeofday(tv); return 0; }
-HLE("gettimeofday", ps4_gettimeofday)
-static int32_t sceKernelUsleep(uint32_t us) { os::sleep_us(us); return SCE_OK; }
-HLE("sceKernelUsleep", sceKernelUsleep)
-static int ps4_usleep(uint32_t us) { os::sleep_us(us); return 0; }
-HLE("usleep", ps4_usleep)
-static int32_t sceKernelSleep(uint32_t s) { os::sleep_us(uint64_t(s) * 1000000); return SCE_OK; }
-HLE("sceKernelSleep", sceKernelSleep)
-
-// ------------------------------------------------------------------ files
-static int host_oflags(int f) {
-    int h = f & 3;  // O_RDONLY/O_WRONLY/O_RDWR
-    if (f & 0x8) h |= O_APPEND;
-    if (f & 0x200) h |= O_CREAT;
-    if (f & 0x400) h |= O_TRUNC;
-    if (f & 0x800) h |= O_EXCL;
-#if D1_WINDOWS
-    h |= O_BINARY | O_NOINHERIT;  // no newline translation
-#else
-    if (f & 0x4) h |= O_NONBLOCK;
-    if (f & 0x80) h |= O_SYNC;
-    h |= O_CLOEXEC;
-#endif
-    return h;
-}
-
-// Directories get pseudo descriptors (Windows cannot open() a directory); getdirentries
-// lists them through opendir().
-struct DirHandle { std::string path; DIR* d = nullptr; };
-static std::mutex g_dir_mutex;
-static std::map<int, DirHandle> g_dir_fds;
-static int g_next_dir_fd = 0x40000000;
-static bool is_dir_fd(int fd) {
-    std::lock_guard lk(g_dir_mutex);
-    return g_dir_fds.count(fd) != 0;
-}
-static std::string dir_fd_path(int fd) {
-    std::lock_guard lk(g_dir_mutex);
-    auto it = g_dir_fds.find(fd);
-    return it == g_dir_fds.end() ? std::string() : it->second.path;
-}
-
-static bool file_log() {
-    static const bool on = getenv("D1_FILE_LOG") != nullptr;
-    return on;
-}
-// D1_FILE_LOG=2 also logs reads: the first read of each 1 MiB window of each file.
-static int file_log_level() {
-    static const int lv = getenv("D1_FILE_LOG") ? atoi(getenv("D1_FILE_LOG")) : 0;
-    return lv;
-}
-static std::mutex g_fdpath_mutex;
-static std::map<int, std::pair<std::string, std::set<uint64_t>>> g_fdpath;
-static void note_open(int fd, const char* path) {
-    if (file_log_level() < 2 || fd < 0) return;
-    std::lock_guard lk(g_fdpath_mutex);
-    g_fdpath[fd] = {path, {}};
-}
-static void note_read(int fd, int64_t off, uint64_t n) {
-    if (file_log_level() < 2) return;
-    std::lock_guard lk(g_fdpath_mutex);
-    auto it = g_fdpath.find(fd);
-    if (it == g_fdpath.end()) return;
-    if (file_log_level() >= 3) {  // D1_FILE_LOG=3: every read
-        log("read %s @%#llx +%#llx", it->second.first.c_str(), (unsigned long long)off, (unsigned long long)n);
-        return;
-    }
-    for (uint64_t w = uint64_t(off) >> 20; w <= (uint64_t(off) + (n ? n - 1 : 0)) >> 20; ++w)
-        if (it->second.second.insert(w).second)
-            log("read %s @%#llx +%#llx", it->second.first.c_str(), off, n);
-}
-static int32_t sceKernelOpen(const char* path, int flags, uint16_t mode) {
-    std::error_code ec;
-    const bool writing = (flags & 3) != 0 || (flags & (0x8 | 0x200 | 0x400));
-    std::string hp = resolve_retail_path(path, writing, ec);
-    if (ec) return path_status(ec);
-    if (os::is_dir(hp)) {
-        std::lock_guard lk(g_dir_mutex);
-        int fd = g_next_dir_fd++;
-        g_dir_fds[fd] = {hp, nullptr};
-        if (file_log()) log("open %s (directory) -> %d", path, fd);
-        return fd;
-    }
-    int fd = open(hp.c_str(), host_oflags(flags), mode ? mode : 0644);
-    if (file_log()) log("open %s (flags %#x) -> %d", path, flags, fd);
-    note_open(fd, path);
-    if (fd < 0) {
-        log("sceKernelOpen(%s -> %s) failed: %s", path, hp.c_str(), strerror(errno));
-        return sce_err(to_ps4_errno(errno));
-    }
-    return fd;
-}
-HLE("sceKernelOpen", sceKernelOpen)
-static int32_t sceKernelClose(int fd) {
-    {
-        std::lock_guard lk(g_dir_mutex);
-        if (auto it = g_dir_fds.find(fd); it != g_dir_fds.end()) {
-            if (it->second.d) closedir(it->second.d);
-            g_dir_fds.erase(it);
-            return SCE_OK;
-        }
-    }
-    return close(fd) == 0 ? SCE_OK : sce_err(to_ps4_errno(errno));
-}
-HLE("sceKernelClose", sceKernelClose)
-// POSIX close: files and directories (the engine closes only sockets with it, and those are the PC's: P0103).
-static int ps4_close(int fd) {
-    const int32_t r = sceKernelClose(fd);
-    if (r == SCE_OK) return 0;
-    errno = int(uint32_t(r) & 0xFF);
-    return -1;
-}
-HLE("close", ps4_close)
-// A kernel read into a page the GPU has write-protected (to notice CPU writes) fails with
-// EFAULT instead of faulting. Touch the destination so the fault handler unprotects it,
-// then retry.
-static void touch_for_write(void* b, uint64_t n) {
-    auto* p = static_cast<volatile uint8_t*>(b);
-    for (uint64_t off = 0; off < n; off += 0x1000) p[off] = p[off];
-    if (n) p[n - 1] = p[n - 1];
-}
-template <class F>
-static ssize_t retry_efault(void* b, uint64_t n, F&& io) {
-    ssize_t r = io();
-    for (int i = 0; i < 4 && r < 0 && errno == EFAULT; ++i) {
-        touch_for_write(b, n);
-        r = io();
-    }
-    return r;
-}
-static int64_t sceKernelRead(int fd, void* b, uint64_t n) {
-    if (file_log_level() >= 2) note_read(fd, lseek(fd, 0, SEEK_CUR), n);
-    // read() can copy part of the data before it hits a protected page and then return a
-    // short count, so unprotect the whole destination first.
-    if (gpu_active()) touch_for_write(b, n);
-    ssize_t r = retry_efault(b, n, [&] { return read(fd, b, n); });
-    return r < 0 ? sce_err(to_ps4_errno(errno)) : r;
-}
-HLE("sceKernelRead", sceKernelRead)
-static int64_t sceKernelWrite(int fd, const void* b, uint64_t n) {
-    ssize_t r = write(fd, b, n);
-    return r < 0 ? sce_err(to_ps4_errno(errno)) : r;
-}
-HLE("sceKernelWrite", sceKernelWrite)
-static int64_t sceKernelPread(int fd, void* b, uint64_t n, int64_t off) {
-    note_read(fd, off, n);
-    if (gpu_active()) touch_for_write(b, n);
-    ssize_t r = retry_efault(b, n, [&] { return pread(fd, b, n, off); });
-    return r < 0 ? sce_err(to_ps4_errno(errno)) : r;
-}
-HLE("sceKernelPread", sceKernelPread)
-static int64_t sceKernelPwrite(int fd, const void* b, uint64_t n, int64_t off) {
-    ssize_t r = pwrite(fd, b, n, off);
-    return r < 0 ? sce_err(to_ps4_errno(errno)) : r;
-}
-HLE("sceKernelPwrite", sceKernelPwrite)
-static int64_t sceKernelLseek(int fd, int64_t off, int whence) {
-    if (is_dir_fd(fd)) return 0;
-    int64_t r = lseek(fd, off, whence);
-    return r < 0 ? sce_err(to_ps4_errno(errno)) : r;
-}
-HLE("sceKernelLseek", sceKernelLseek)
-static int32_t sceKernelFsync(int fd) { fsync(fd); return SCE_OK; }
-HLE("sceKernelFsync", sceKernelFsync)
-static int32_t sceKernelFtruncate(int fd, int64_t l) { return ftruncate(fd, l) == 0 ? SCE_OK : sce_err(to_ps4_errno(errno)); }
-HLE("sceKernelFtruncate", sceKernelFtruncate)
-static int32_t sceKernelTruncate(const char* p, int64_t l) {
-    std::error_code ec;
-    const auto path = resolve_retail_path(p, true, ec);
-    if (ec) return path_status(ec);
-    return truncate(path.c_str(), l) == 0 ? SCE_OK : sce_err(to_ps4_errno(errno));
-}
-HLE("sceKernelTruncate", sceKernelTruncate)
-
-// FreeBSD 9 amd64 struct stat as seen by PS4 code
-struct Ps4Stat {
-    uint32_t dev, ino;
-    uint16_t mode, nlink;
-    uint32_t uid, gid, rdev;
-    GuestTimespec atim, mtim, ctim;
-    int64_t size, blocks;
-    uint32_t blksize, flags, gen;
-    int32_t lspare;
-    GuestTimespec birthtim;
-};
-static void fill_stat(const struct stat& s, Ps4Stat* o) {
-    std::memset(o, 0, sizeof *o);
-    o->dev = uint32_t(s.st_dev);
-    o->ino = uint32_t(s.st_ino);
-    o->mode = uint16_t(s.st_mode);
-    o->nlink = uint16_t(s.st_nlink);
-    o->size = s.st_size;
-    o->blocks = (s.st_size + 511) / 512;
-    o->blksize = 0x10000;
-#if D1_WINDOWS
-    o->atim = {int64_t(s.st_atime), 0};
-    o->mtim = {int64_t(s.st_mtime), 0};
-    o->ctim = {int64_t(s.st_ctime), 0};
-#else
-    o->atim = {s.st_atim.tv_sec, s.st_atim.tv_nsec};
-    o->mtim = {s.st_mtim.tv_sec, s.st_mtim.tv_nsec};
-    o->ctim = {s.st_ctim.tv_sec, s.st_ctim.tv_nsec};
-#endif
-    o->birthtim = o->mtim;
-}
-static int fd_stat(int fd, struct stat* s) {
-    if (is_dir_fd(fd)) return stat(dir_fd_path(fd).c_str(), s);
-    return fstat(fd, s);
-}
-static int32_t sceKernelStat(const char* p, Ps4Stat* o) {
-    std::error_code ec;
-    const auto path = resolve_retail_path(p, false, ec);
-    if (ec) return path_status(ec);
-    if (file_log()) log("stat %s", p);
-    struct stat s;
-    if (stat(path.c_str(), &s) != 0) return sce_err(to_ps4_errno(errno));
-    fill_stat(s, o);
-    return SCE_OK;
-}
-HLE("sceKernelStat", sceKernelStat)
-static int32_t sceKernelFstat(int fd, Ps4Stat* o) {
-    struct stat s;
-    if (fd_stat(fd, &s) != 0) return sce_err(to_ps4_errno(errno));
-    fill_stat(s, o);
-    return SCE_OK;
-}
-HLE("sceKernelFstat", sceKernelFstat)
-static int32_t sceKernelMkdir(const char* p, uint16_t mode) {
-    std::error_code ec;
-    const auto path = resolve_retail_path(p, true, ec);
-    if (ec) return path_status(ec);
-    return mkdir(path.c_str(), mode ? mode : 0755) == 0 ? SCE_OK : sce_err(to_ps4_errno(errno));
-}
-HLE("sceKernelMkdir", sceKernelMkdir)
-static int32_t sceKernelRmdir(const char* p) {
-    std::error_code ec;
-    const auto path = resolve_retail_path(p, true, ec);
-    if (ec) return path_status(ec);
-    return rmdir(path.c_str()) == 0 ? SCE_OK : sce_err(to_ps4_errno(errno));
-}
-HLE("sceKernelRmdir", sceKernelRmdir)
-static int32_t sceKernelUnlink(const char* p) {
-    std::error_code ec;
-    const auto path = resolve_retail_path(p, true, ec);
-    if (ec) return path_status(ec);
-    return unlink(path.c_str()) == 0 ? SCE_OK : sce_err(to_ps4_errno(errno));
-}
-HLE("sceKernelUnlink", sceKernelUnlink)
-static int32_t sceKernelRename(const char* a, const char* b) {
-    std::error_code ec;
-    const auto from = resolve_retail_path(a, true, ec);
-    if (ec) return path_status(ec);
-    const auto to = resolve_retail_path(b, true, ec);
-    if (ec) return path_status(ec);
-    return rename(from.c_str(), to.c_str()) == 0 ? SCE_OK : sce_err(to_ps4_errno(errno));
-}
-HLE("sceKernelRename", sceKernelRename)
-static int32_t sceKernelChmod(const char* p, uint16_t m) {
-    std::error_code ec;
-    const auto path = resolve_retail_path(p, true, ec);
-    if (ec) return path_status(ec);
-    return chmod(path.c_str(), m) == 0 ? SCE_OK : sce_err(to_ps4_errno(errno));
-}
-HLE("sceKernelChmod", sceKernelChmod)
-static int32_t sceKernelUtimes(const char*, const void*) { return SCE_OK; }
-HLE("sceKernelUtimes", sceKernelUtimes)
-
-// FreeBSD struct dirent: u32 fileno, u16 reclen, u8 type, u8 namlen, char name[256]
-static int32_t sceKernelGetdirentries(int fd, char* buf, int nbytes, int64_t* basep) {
-    std::lock_guard lk(g_dir_mutex);
-    auto it = g_dir_fds.find(fd);
-    if (it == g_dir_fds.end()) return sce_err(20);  // ENOTDIR
-    DIR*& d = it->second.d;
-    if (!d) {
-        d = opendir(it->second.path.c_str());
-        if (!d) return sce_err(to_ps4_errno(errno));
-    }
-    int used = 0;
-    while (true) {
-        long pos = telldir(d);
-        dirent* e = readdir(d);
-        if (!e) break;
-        size_t nl = strlen(e->d_name);
-        uint16_t reclen = uint16_t((8 + nl + 1 + 3) & ~size_t(3));
-        if (used + reclen > nbytes) { seekdir(d, pos); break; }
-        char* o = buf + used;
-        uint32_t ino = uint32_t(e->d_ino);
-#if D1_WINDOWS
-        const char type = os::is_dir(it->second.path + "/" + e->d_name) ? 4 : 8;  // DT_DIR / DT_REG
-#else
-        const char type = char(e->d_type);
-#endif
-        std::memcpy(o, &ino, 4);
-        std::memcpy(o + 4, &reclen, 2);
-        o[6] = type;
-        o[7] = char(nl);
-        std::memcpy(o + 8, e->d_name, nl + 1);
-        used += reclen;
-    }
-    if (basep) *basep = used;
-    return used;
-}
-static int32_t sceKernelGetdents(int fd, char* buf, int nbytes) { return sceKernelGetdirentries(fd, buf, nbytes, nullptr); }
-HLE("sceKernelGetdents", sceKernelGetdents)
-
-// ------------------------------------------------------------------ process / modules / misc
-static int* ps4_error() { return &errno; }
-HLE("__error", ps4_error)
-
+// ------------------------------------------------------------------ the stack guard
 static uint64_t g_stack_chk_guard = 0x2B992DDFA23249D6ull;
 HLE_OBJ("__stack_chk_guard", g_stack_chk_guard)
 
@@ -673,51 +282,5 @@ HLE_OBJ("__stack_chk_guard", g_stack_chk_guard)
     _exit(134);
 }
 HLE("__stack_chk_fail", ps4_stack_chk_fail)
-
-
-// Module information
-struct ModuleSegment { uint64_t address; uint32_t size; int32_t prot; };
-struct ModuleInfo {
-    uint64_t size;
-    char name[256];
-    ModuleSegment segments[4];
-    uint32_t segment_count;
-    uint8_t fingerprint[20];
-};
-struct ModuleInfoEx {
-    uint64_t size;
-    char name[256];
-    int32_t handle;
-    uint32_t tls_index;
-    uint64_t tls_init_addr;
-    uint32_t tls_init_size, tls_size, tls_offset, tls_align;
-    uint64_t init_proc_addr, fini_proc_addr, reserved1, reserved2;
-    uint64_t eh_frame_hdr_addr, eh_frame_addr;
-    uint32_t eh_frame_hdr_size, eh_frame_size;
-    ModuleSegment segments[4];
-    uint32_t segment_count, ref_count;
-};
-static void fill_info(const Module& m, ModuleInfo* o) {
-    std::memset(o, 0, sizeof *o);
-    o->size = sizeof *o;
-    std::strncpy(o->name, m.name.c_str(), 255);
-    o->segments[0] = {m.text_lo, uint32_t(m.text_hi - m.text_lo), 5};
-    o->segments[1] = {m.text_hi, uint32_t(m.base + m.size - m.text_hi), 3};
-    o->segment_count = 2;
-}
-static int32_t sceKernelGetModuleList(int32_t* handles, uint64_t num, uint64_t* actual) {
-    auto& ms = rt().modules;
-    uint64_t n = std::min<uint64_t>(num, ms.size());
-    for (uint64_t i = 0; i < n; ++i) handles[i] = int32_t(i);
-    if (actual) *actual = ms.size();
-    return SCE_OK;
-}
-HLE("sceKernelGetModuleList", sceKernelGetModuleList)
-static int32_t sceKernelGetModuleInfo(int32_t h, ModuleInfo* o) {
-    if (h < 0 || size_t(h) >= rt().modules.size()) return sce_err(3);
-    fill_info(rt().modules[h], o);
-    return SCE_OK;
-}
-HLE("sceKernelGetModuleInfo", sceKernelGetModuleInfo)
 
 }  // namespace d1

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cinttypes>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -190,6 +191,7 @@ static void trace_cameras();
 static void trace_references();
 static void trace_slice_sets();
 static void roster_tick();
+static void invite_test_tick();
 static std::atomic<int32_t> g_spawn_entity{-1};
 static int client_references(uint64_t b, int type, uint8_t** out, int max);
 
@@ -1456,9 +1458,47 @@ static void trace_players() {
 
 void hooks_system_tick() {
     roster_tick();
+    invite_test_tick();
     trace_players();
     launch_tick();
     dump_activity_vtables();
+}
+
+// In orbit (0x1B) or in the world (0x24): a join that arrives while loading is dropped (0x57A260, message 0x26BC328).
+bool hooks_can_join() {
+    const uint64_t wc = *reinterpret_cast<const uint64_t*>(rt().modules[0].base + 0x26CA078);
+    const int32_t state = wc ? *reinterpret_cast<const int32_t*>(wc + 0x1B0) : -1;
+    return state == 0x1B || state == 0x24;
+}
+
+// D1_INVITE_TEST=<secs> (testing): invites the first other player in the roster, <secs> after they are listed and this one
+// is in orbit or in the world, through the engine's own call behind its menu's button (0xB27830: the inviting account, and
+// the player's 0x30-byte identity by value). Again every 15 s until the engine has a fireteam to invite into.
+static void invite_test_tick() {
+    static const char* const test = getenv("D1_INVITE_TEST");
+    static bool done = false;
+    static std::chrono::steady_clock::time_point at{};
+    if (!test || done) return;
+    const uint64_t b = rt().modules[0].base;
+    const uint8_t* const r = *reinterpret_cast<uint8_t* const*>(b + 0x26BC448);
+    const auto now = std::chrono::steady_clock::now();
+    if (!r || !hooks_can_join() || *reinterpret_cast<const int32_t*>(r + 0x20) < 2) return;
+    if (at == std::chrono::steady_clock::time_point{}) at = now + std::chrono::seconds(atoi(test));
+    if (now < at) return;
+    at = now + std::chrono::seconds(15);
+    struct Identity {
+        uint8_t bytes[0x30];
+    } player;
+    for (int32_t i = 0; i < *reinterpret_cast<const int32_t*>(r + 0x20); ++i) {
+        std::memcpy(&player, r + 0x30 + 0x68 * i, sizeof player);
+        std::string name(reinterpret_cast<const char*>(player.bytes), strnlen(reinterpret_cast<const char*>(player.bytes), sizeof player.bytes));
+        name = name.substr(0, name.find('@'));
+        if (name.empty() || name == settings().name) continue;
+        const uint64_t account = reinterpret_cast<D1_SYSV uint64_t (*)()>(b + 0x587520)();
+        done = reinterpret_cast<D1_SYSV uint8_t (*)(uint64_t, Identity)>(b + 0xB27830)(account, player);
+        log("invite test: %s: %s", name.c_str(), done ? "asked" : "the engine has no fireteam yet, or an invitation under way");
+        return;
+    }
 }
 
 // Investment roster (*0x26BC448: count @+0x20, 0x68-byte records from +0x30; a record starts
@@ -1482,11 +1522,8 @@ static void roster_tick() {
     const uint8_t* r = *reinterpret_cast<uint8_t* const*>(b + 0x26BC448);
     if (!r) return;
     const int32_t n = *reinterpret_cast<const int32_t*>(r + 0x20);
-    // the timer starts once the friend is listed and we are in orbit (0x1B) or in the world
-    // (0x24): a join that arrives while loading is dropped (0x57A260, message 0x26BC328)
-    const uint64_t wc = *reinterpret_cast<const uint64_t*>(b + 0x26CA078);
-    const int32_t wstate = wc ? *reinterpret_cast<const int32_t*>(wc + 0x1B0) : -1;
-    if (n > 1 && (wstate == 0x1B || wstate == 0x24) && start == std::chrono::steady_clock::time_point{}) start = now;
+    // the timer starts once the friend is listed and we are in orbit or in the world
+    if (n > 1 && hooks_can_join() && start == std::chrono::steady_clock::time_point{}) start = now;
     if (trace && now >= next) {
         next = now + std::chrono::seconds(10);
         using JoinMgrFn = D1_SYSV uint64_t (*)();
@@ -1947,9 +1984,12 @@ static D1_SYSV void time_init_hook(void* cfg) {
     const int32_t console_rate = *reinterpret_cast<int32_t*>(tc + 0x38);
     *reinterpret_cast<int64_t*>(tc + 0x08) = (1000000 + rate / 2) / rate;
     *reinterpret_cast<int32_t*>(tc + 0x38) = rate;
+    *reinterpret_cast<int64_t*>(tc + 0x40) = (1000000 + rate / 2) / rate;  // (a frame's further passes: one tick each)
     log("hooks: fixed game tick %d Hz (period %lld us; the console's was %d Hz, %lld us)", rate,
         (long long)*reinterpret_cast<int64_t*>(tc + 0x08), console_rate, (long long)console_period);
 }
+
+static std::atomic<int> g_state{-1};  // (the world controller's state, state_step_hook below; 0x24: in the world)
 
 // 0x591D40 publishes a 0x38-byte frame state before the job graph is kicked.
 // Observe the actual scheduled step, including follow-up steps that do not
@@ -1957,8 +1997,28 @@ static D1_SYSV void time_init_hook(void* cfg) {
 using PublishFrameTimeFn = D1_SYSV void (*)(uint32_t, uint32_t);
 static PublishFrameTimeFn g_publish_frame_time_orig = nullptr;
 static D1_SYSV void publish_frame_time_hook(uint32_t previous, uint32_t next) {
-    g_publish_frame_time_orig(previous, next);
     const uint64_t b = rt().modules[0].base;
+    // D1_FRAME_STEP_US=<us>[@<secs>] (test runs): in the world, from that many real seconds after it began, every frame is
+    // that long to the engine, however long it took, so frames between ticks can be tested where rendering is slower
+    // than the tick (software rendering). Network timers stay on real time: when a few ticks take 20 seconds of it, the
+    // game loses its activity host and leaves the world.
+    struct Step { int64_t us = 0; double after = 0; };
+    static const Step step = [] {
+        Step s;
+        if (const char* v = getenv("D1_FRAME_STEP_US")) std::sscanf(v, "%" SCNd64 "@%lf", &s.us, &s.after);
+        return s;
+    }();
+    static auto world_since = std::chrono::steady_clock::time_point::max();
+    if (g_state.load(std::memory_order_relaxed) != 0x24) world_since = std::chrono::steady_clock::time_point::max();
+    else world_since = std::min(world_since, std::chrono::steady_clock::now());
+    if (step.us > 0 && world_since != std::chrono::steady_clock::time_point::max() &&
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - world_since).count() >= step.after) {
+        auto* pool = *reinterpret_cast<uint8_t**>(b + 0x26BCD58);
+        const uint32_t stride = *reinterpret_cast<uint32_t*>(b + 0x26BCD60);
+        auto info = [&](uint32_t handle) { return reinterpret_cast<frame_time::FiberFrameTimeInfo*>(pool + uint64_t((handle & 0x1FFF) * stride)); };
+        info(next)->start_us = info(previous)->start_us + step.us;
+    }
+    g_publish_frame_time_orig(previous, next);
     const uint32_t index = *reinterpret_cast<const uint32_t*>(b + 0x26C7048);
     if (index > 1) return;
     frame_time::PublishedFrameTime state{};
@@ -1966,6 +2026,10 @@ static D1_SYSV void publish_frame_time_hook(uint32_t previous, uint32_t next) {
     static auto since = std::chrono::steady_clock::now();
     static double elapsed_sum = 0, scheduled_sum = 0, aggregate_sum = 0, secondary_sum = 0;
     static uint64_t published = 0, first = 0, followup = 0, zero = 0, negative = 0;
+    // (the world's tick counter: game-time globals +0xC, advanced by 0x591BA0)
+    static int32_t ticks_before = 0;
+    const auto* game_time = *reinterpret_cast<const uint8_t**>(b + 0x26BC880);
+    const int32_t ticks_now = game_time ? *reinterpret_cast<const int32_t*>(game_time + 0xC) : 0;
     ++published;
     negative += state.current_step < 0;
     if (state.first_step) {
@@ -1978,9 +2042,10 @@ static D1_SYSV void publish_frame_time_hook(uint32_t previous, uint32_t next) {
     else ++zero;
     const auto now = std::chrono::steady_clock::now();
     if (const double wall = std::chrono::duration<double>(now - since).count(); wall >= 10.0) {
-        log("native frame schedule: %.2f s wall, %.3f s elapsed, %.3f s planned primary, %.3f s published steps, %.3f s secondary | %llu records, %llu first, %llu follow-up, %llu zero, %llu negative",
+        log("native frame schedule: %.2f s wall, %.3f s elapsed, %.3f s planned primary, %.3f s published steps, %.3f s secondary | %llu records, %llu first, %llu follow-up, %llu zero, %llu negative | %d world ticks",
             wall, elapsed_sum, aggregate_sum, scheduled_sum, secondary_sum, (unsigned long long)published,
-            (unsigned long long)first, (unsigned long long)followup, (unsigned long long)zero, (unsigned long long)negative);
+            (unsigned long long)first, (unsigned long long)followup, (unsigned long long)zero, (unsigned long long)negative, ticks_now - ticks_before);
+        ticks_before = ticks_now;
         since = now;
         elapsed_sum = scheduled_sum = aggregate_sum = secondary_sum = 0;
         published = first = followup = zero = negative = 0;
@@ -1991,7 +2056,6 @@ static D1_SYSV void publish_frame_time_hook(uint32_t previous, uint32_t next) {
 // The state manager keeps its current state index at +0x1B0; names at 0x1945340 (37).
 using StateStepFn = D1_SYSV void (*)(void*);
 static StateStepFn g_state_step_orig = nullptr;
-static std::atomic<int> g_state{-1};
 
 // D1_TRACE_GLYPHS=1 (research): 20 s into activity:in_world, log how button prompts resolve.
 // Text variables naming a button ({f2:<hash>} parts of a localized string) go through
@@ -3086,7 +3150,7 @@ void install_game_hooks() {
     if (g_run_alloc_orig) replace_function(exe.base + 0x8D5530, reinterpret_cast<const void*>(&string_part_decode));
     else log("hooks: text run hook FAILED (controller prompts stay)");
     g_state_step_orig = reinterpret_cast<StateStepFn>(hook_function(exe.base + 0x783AC0, reinterpret_cast<const void*>(&state_step_hook)));
-    if (const char* v = getenv("D1_NATIVE_FRAME_TRACE"); v && std::atoi(v)) {
+    if (const char* v = getenv("D1_NATIVE_FRAME_TRACE"); (v && std::atoi(v)) || getenv("D1_FRAME_STEP_US")) {
         g_publish_frame_time_orig = reinterpret_cast<PublishFrameTimeFn>(
             hook_function(exe.base + 0x591D40, reinterpret_cast<const void*>(&publish_frame_time_hook)));
         if (!g_publish_frame_time_orig) log("hooks: frame schedule publication trace FAILED");

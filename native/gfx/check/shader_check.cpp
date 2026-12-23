@@ -31,12 +31,13 @@
 #include "../gcn.h"
 #include "../recompile.h"
 #include "../spirv.h"
+#define D1_VK_SPACE vk_check  // (its device runs beside the game's)
 #include "../vk/vk.h"
 #include "gcn_interp.h"
 #include "shader_check.h"
 
 using namespace d1::gcn;
-using namespace d1::vk;
+using namespace d1::vk_check;
 
 namespace {
 

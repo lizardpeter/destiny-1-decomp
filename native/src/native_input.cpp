@@ -296,17 +296,22 @@ DWORD WINAPI raw_thread(void*) {
         return 1;
     }
     g_raw_state = 1;
+    // What GetRawInputBuffer takes stays marked as new in the thread's queue status, and a wait would return for it again and
+    // again; GetQueueStatus clears the marks. They are cleared before the queue is read, and the raw input is read last: what
+    // comes at any moment is either read here or marked for the wait, never neither (a key's release would be missed until
+    // the next report).
     for (;;) {
-        MsgWaitForMultipleObjectsEx(0, nullptr, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-        if (!drain_raw_input()) {
-            d1::log("input: reading raw input failed (error %lu)", (unsigned long)GetLastError());
-            std::_Exit(1);  // (no fallback to cursor input)
-        }
+        MsgWaitForMultipleObjectsEx(0, nullptr, INFINITE, QS_ALLINPUT, 0);
+        GetQueueStatus(QS_ALLINPUT);
         // The window's other messages, leaving WM_INPUT to the buffered read.
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, WM_INPUT - 1, PM_REMOVE) ||
                PeekMessageW(&msg, nullptr, WM_INPUT + 1, 0xffff, PM_REMOVE))
             DispatchMessageW(&msg);
+        if (!drain_raw_input()) {
+            d1::log("input: reading raw input failed (error %lu)", (unsigned long)GetLastError());
+            std::_Exit(1);  // (no fallback to cursor input)
+        }
     }
 }
 }  // namespace

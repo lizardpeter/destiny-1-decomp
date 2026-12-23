@@ -1,6 +1,6 @@
 """engine/platform/sessions.cpp (the fireteam's session with the console's network, the invitations into one, and the web
 request library behind both) against the original (native replay, replay.py): the same calls with the same contents, and
-the same globals, over random states and answers. The enhanced overrides (P0102) ask the port's backend instead and
+the same globals, over random states and answers. The enhanced overrides (P0102, P0121) ask the port's backend instead and
 never reach a request, the library or the console's invitation screen.
 """
 import ctypes as C
@@ -102,8 +102,16 @@ def check_enhanced(name, log, before, seen):
         assert ("taken 1" in log) == taken, log
         if taken: assert re.search(r"read \w \w 0, asked 1 [01], taken 1", log), log
     elif name == "invitation_read":
-        assert len(field(lines[0], r"^PC find '(\w*)'$")) <= 44 and "read 0 0 1," in log and "found for them 1 from 1, player 0 keys 0" in lines, log
+        assert len(field(lines[0], r"^PC find '(\w*)'$")) <= 44 and "read 0 0 1," in log, log
+        seen[before["invited"]] = 1
+        assert f"found for them 1 from {0 if before['invited'] else 1}, player 0 keys 0" in lines, log
     elif name == "invitations_tick":
+        assert lines[0] == "PC invitations", log
+        sent = field(log, r"^PC invited\nPC state (\d)$")
+        assert (sent is not None) == before["dialog"] and ("event 29" in lines) == (sent == "2"), log
+        assert re.search(r"dialog %s %s," % (("0", "1" if sent == "2" else "0") if sent not in (None, "1") else (r"[123]", "0") if sent else ("0", r"[0-3]")), log), log
+        seen["sent", sent] = 1
+        log = log.replace("PC invited\nPC state", "PC invited", 1)
         found = has("event 25 for ")
         state = field(log, r"^PC state (\d)")
         seen[state, found, has("PC find '")] = 1
@@ -117,21 +125,25 @@ def check_enhanced(name, log, before, seen):
         seen[state] = seen.get(state, 0) + 1
         if state == "2":
             who = field(log, r"^PC found (\w+)")
+            by_name = field(log, r"^found for them \d from (\w+),") == "0"
+            seen["by name", by_name] = 1
+            if by_name: who = before["by"]
             assert f"make identity invitations+1c8 {who}" in lines and has("read id "), log
             assert before["read id"] == bool(re.search(r"read 1 1 ", log)), log
         elif state not in (None, "1"):
             assert "read 1 0 " in log and not has("make identity"), log
     elif name == "invitation_dialog_open":
-        assert len(lines) == 6 and re.match(r"PC message 'Invitations can't be sent yet\. [a-z]{3,16} can join", lines[0]), log
+        assert len(lines) == 7 and re.match(r"write id params\+50 \w+ 2d$", lines[0]), log
+        assert re.match(r"PC invite '[a-z]{1,16}' into 'D1B-\w{8}-0000-0000-0000-000000000001'$", lines[1]) and "dialog 1 0," in log, log
     elif name == "invitation_dialog_busy":
-        seen[lines[1]] = 1
-        assert lines[0] == "PC message open", log
+        seen[lines[0]] = 1
+        assert len(lines) == 6 and lines[0] == f"= {int(before['dialog'])}", log
     else:
         assert len(lines) == 5, log  # nothing
 
 
 WANTED = {"session_remove": 2, "session_tick": 5, "session_make": 4, "session_make_abort": 6, "invitations_on_event": 3,
-          "invitations_tick": 6, "invitation_check": 5, "invitation_dialog_busy": 2}
+          "invitation_read": 2, "invitations_tick": 10, "invitation_check": 7, "invitation_dialog_busy": 2}
 
 
 def main(eboot):
@@ -164,10 +176,10 @@ def main(eboot):
                 seen = {}
                 for case in range(CASES):
                     log = lib.probe_enhanced(which, case).decode(errors="replace")
-                    n, kind, host, online, work, session, event, asked, reading, read = lib.probe_before().decode().split()
+                    n, kind, host, online, work, session, event, asked, reading, dialog, invited, by, read = lib.probe_before().decode().split()
                     check_enhanced(name, log, {"n": n, "kind": kind, "host": host != "0", "read id": read == "1", "work": work, "session": session,
                                                "event": event, "asked": asked != "0", "reading": reading != "0", "online": online != "0",
-                                               "wanted": online != "0" and kind in "02"}, seen)
+                                               "dialog": dialog != "0", "invited": invited != "0", "by": by, "wanted": online != "0" and kind in "02"}, seen)
                 assert len(seen) >= WANTED.get(name, 0), (name, seen)
                 print(f"{name}: {CASES} cases identical, enhanced checked", flush=True)
 

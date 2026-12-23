@@ -35,11 +35,26 @@ R void rf8eba0(uint8_t* c, void* m, void* r, uint32_t n, uint64_t a, uint64_t b,
     log({13, uint64_t(c), uint64_t(m), uint64_t(r), n, a, b, d, e});
     for (int i = 0; i < 0x40; ++i) c[i] = uint8_t(mix(i));
 }
+// for ordering_retire_oldest: the GPU goes on while the engine sleeps; another thread may take the label first
+int32_t* g_reached;
+int32_t g_steps;
+bool g_taken;
+void slept(uint64_t us) { log({20, us}), *g_reached = int32_t(uint32_t(*g_reached) + uint32_t(g_steps)); }
+R uint32_t r57e60(uint32_t* p) { log({21, uint64_t(p)}); return *p; }
+R bool r57fb0(uint32_t* p, uint32_t to, uint32_t from) {
+    log({22, uint64_t(p), to, from});
+    if (g_taken || *p != from) return false;
+    return *p = to, true;
+}
+R int32_t r_usleep(uint32_t us) { slept(us); return 0; }
+R void r6aef0(void* p, int32_t b) { log({23, uint64_t(p), uint64_t(uint32_t(b))}); }
 #undef R
 void report(int z, const char* m, ...) { log({14, uint64_t(z), uint64_t(m)}); }
 }  // namespace
 
+namespace d1::os { void sleep_us(uint64_t us) { slept(us); } }
 namespace d1::engine::gfx {
+D1_GAME_ABI void ordering_retire_oldest_enhanced(OrderingSystem*);
 D1_GAME_ABI void ordering_init_enhanced(OrderingSystem*, uint32_t);
 D1_GAME_ABI void ordering_list_memory_enhanced(OrderingSystem*, GfxContext**);
 D1_GAME_ABI void ordering_end_label_enhanced(OrderingSystem*, uint32_t, uint32_t, CmdListRecord*, GfxContext*);
@@ -51,12 +66,35 @@ extern "C" {
 uint64_t probe_hook(int i) {
     const void* f[] = {(const void*)&r_new, (const void*)&r6b100, (const void*)&r6b150, (const void*)&r7ef560, (const void*)&rb49b0,
                        (const void*)&r6b190, (const void*)&r7ef8b0, (const void*)&rf7d2f0, (const void*)&r6b0c0, (const void*)&rf80c90,
-                       (const void*)&rf8a990, (const void*)&rb48f0, (const void*)&rf8eba0, (const void*)&report};
+                       (const void*)&rf8a990, (const void*)&rb48f0, (const void*)&rf8eba0, (const void*)&report,
+                       (const void*)&r57e60, (const void*)&r57fb0, (const void*)&r_usleep, (const void*)&r6aef0};
     return uint64_t(f[i]);
 }
 void probe_case(uint64_t seed) { g_seed = seed, g_n = 0; }
 uint32_t probe_log(uint64_t* out) { std::memcpy(out, g_log, g_n * 8); return g_n; }
 uint64_t probe_pool() { return uint64_t(g_pool); }
+// ordering_retire_oldest: side 0 the original's code, 1 ours, 2 the PC's. After it `out` holds the calls, then the system and labels' hash.
+uint32_t probe_retire(uint64_t original, int side, uint64_t seed, uint64_t* out) {
+    static ListLabel labels[kOrderingLabels];
+    static OrderingSystem o;
+    static int32_t reached;
+    g_seed = seed, g_n = 0;
+    for (uint32_t i = 0; i < kOrderingLabels; ++i) labels[i] = {int32_t(mix(100 + i)), int32_t(mix(1000 + i))};
+    for (size_t i = 0; i < sizeof o; ++i) reinterpret_cast<uint8_t*>(&o)[i] = uint8_t(mix(2000 + i));
+    const uint32_t oldest = mix(1) % 4 ? uint32_t(mix(2) % kOrderingLabels) : mix(2) % 2 ? 0 : kOrderingLabels - 1;
+    if (mix(3) % 5 == 0) labels[oldest].block = side == 2 || mix(4) % 2 ? -1 : kLabelFreed;
+    if (mix(5) % 6 == 0) labels[oldest].value = int32_t(0x80000000u + uint32_t(mix(6) % 5));  // (the count goes round)
+    o.labels = labels, o.oldest = oldest, o.next = uint32_t(mix(7) % kOrderingLabels), o.reached = &reached;
+    o.shared = reinterpret_cast<uint8_t*>(&o), o.waits_to_report = int32_t(mix(8) % 5);
+    g_reached = &reached, g_steps = 1 + int32_t(mix(9) % 3), g_taken = side != 2 && mix(10) % 5 == 0;
+    reached = int32_t(uint32_t(labels[oldest].value) + 3u - uint32_t(mix(11) % 12));
+    side == 0 ? reinterpret_cast<decltype(&ordering_retire_oldest)>(original)(&o) : side == 1 ? ordering_retire_oldest(&o) : ordering_retire_oldest_enhanced(&o);
+    uint64_t h = 0;
+    auto add = [&](const void* p, size_t n) { for (size_t i = 0; i < n; ++i) h = (h ^ static_cast<const uint8_t*>(p)[i]) * 0x100000001B3ull; };
+    add(labels, sizeof labels), add(&o, sizeof o), add(&reached, 4);
+    std::memcpy(out, g_log, g_n * 8), out[g_n] = h, out[g_n + 1] = g_taken;
+    return g_n;
+}
 uint32_t device_bytes() { return sizeof(GfxDevice); }
 uint64_t call(int side, int which, void* a, uint64_t b, uint32_t slot, void* rec, void* ctx) {
     auto* o = static_cast<OrderingSystem*>(a);

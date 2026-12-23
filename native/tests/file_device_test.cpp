@@ -75,6 +75,32 @@ int main(int argc, char** argv) {
         check(!fd::open_directory("/data/none", ec) && ec, "open a missing directory");
         check(!fd::rmdir("/data/d/sub"), "rmdir the subdirectory");
     }
+    {
+        // at an offset, on this thread, with the cursor left alone; cut and filled up; what is known of an open file
+        d1::pc_io::OpenOptions x;
+        x.access = d1::pc_io::Access::read_write, x.create = x.exclusive = true;
+        const uint32_t g = fd::open("/data/d/c.bin", x, ec);
+        check(g && !fd::open("/data/d/c.bin", x, ec) && ec == std::errc::file_exists, "make a file once");
+        check(fd::write_to(g, 3, "xyz", 3, ec) == 3 && !ec, "write at an offset");
+        char c[8] = "1234567";
+        check(fd::read_from(g, 2, c, 7, ec) == 4 && !ec && !std::memcmp(c, "\0xyz", 4) && c[4] == '5', "read at an offset, to the end");
+        check(fd::read_from(g, 99, c, 1, ec) == 0 && !ec && fd::seek(g, 0, 1, ec) == 0, "past the end; the cursor stays");
+        check(!fd::resize(g, 4) && fd::size(g, ec) == 4 && !fd::resize(g, 9) && fd::size(g, ec) == 9, "cut and fill up");
+        check(fd::read_from(g, 3, c, 6, ec) == 6 && !std::memcmp(c, "x\0\0\0\0\0", 6), "what is filled up is zeros");
+        check(fd::resize(g, ~0ull) == std::errc::invalid_argument, "a size below nothing");
+        const auto open_one = fd::stat_file(g, ec);
+        check(open_one && open_one->size == 9 && !open_one->read_only && !open_one->directory, "stat an open file");
+        check(fd::close(g) && !fd::stat_file(g, ec) && ec == std::errc::bad_file_descriptor, "stat a closed file");
+        check(fd::resize(g, 0) == std::errc::bad_file_descriptor && !fd::write_to(g, 0, "x", 1, ec) && ec, "use a closed file");
+        const uint32_t r = fd::open("/data/d/c.bin", {}, ec);
+        check(r && fd::resize(r, 0) == std::errc::bad_file_descriptor && fd::close(r), "cut a file open for reading");
+        check(!fd::set_modified("/data/d/c.bin", 1000000000) && fd::stat("/data/d/c.bin", ec)->modified_ns == 1000000000000000000, "set the time");
+        check(!fd::set_read_only("/data/d/c.bin", true) && fd::stat("/data/d/c.bin", ec)->read_only, "make it read only");
+        check(!fd::set_read_only("/data/d/c.bin", false) && !fd::stat("/data/d/c.bin", ec)->read_only, "and writable");
+        check(fd::set_read_only("/app0", false) == std::errc::read_only_file_system && fd::stat("/app0", ec)->read_only, "the game folder stays");
+        check(fd::set_modified("/data/none", 1) == std::errc::no_such_file_or_directory, "set a missing file's time");
+        check(!fd::unlink("/data/d/c.bin"), "unlink it");
+    }
     check(fd::rmdir("/data/d") == std::errc::directory_not_empty, "rmdir a full directory");
     check(!fd::truncate("/data/d/b.txt") && fd::stat("/data/d/b.txt", ec)->size == 0, "truncate");
     check(!fd::unlink("/data/d/b.txt") && fd::unlink("/data/d/b.txt") == std::errc::no_such_file_or_directory, "unlink once");
