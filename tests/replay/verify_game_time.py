@@ -3,10 +3,9 @@ enhanced override (P0130: the ticks the elapsed time amounts to, not one for eve
 
 Faithful: random game-time states, speeds (stopped, slow, fast, not a number), tick lengths in change, limits and
 elapsed times; every output, every byte of both states and the number of calls must be the same. Enhanced: the
-state and the count the original has for the elapsed time, cut to less than two ticks, which is also what the frame runs;
-and a minute of uneven frames at 33 to 1000 a second runs 30 ticks for each second, never two in a frame, where the
-original runs one for every frame. At 20 frames a second it runs 20, as the original does. What is
-drawn between ticks (between_ticks.h) is behind the newest tick by the part of a tick still to come, and by nothing at 20.
+state and the count the original has for the elapsed time (a tenth of a second at most) without its limit by speed,
+which is also what the frame runs; and a minute of uneven frames at 12 to 1000 a second runs 30 ticks for each second, where the original runs one for
+every frame. What is drawn (between_ticks.h) is behind the newest tick by the part of a tick still to come.
 """
 import ctypes as C
 import struct
@@ -41,16 +40,15 @@ def main(eboot):
             if min(counts) < CASES // 100:
                 raise AssertionError(f"cases too uneven: {list(counts)}")
             empty = C.c_int64()
-            for fps, least, most in ((20, 1190, 1210), (30, 1785, 1801), (33, 1797, 1801), (60, 1798, 1801), (120, 1798, 1801),
-                                     (144, 1798, 1801), (240, 1798, 1801), (1000, 1798, 1801)):
+            for fps in (12, 20, 30, 33, 60, 120, 144, 240, 1000):
                 ticks = lib.probe_minute(mem.addr + 0x591710, fps, 1, C.byref(empty))
-                if not least <= ticks <= most or (fps >= 60 and empty.value < 60 * (fps - 31) * 0.95):
+                if not 1797 <= ticks <= 1801 or (fps >= 60 and empty.value < 60 * (fps - 31) * 0.95):
                     raise AssertionError(f"{fps} frames a second: {ticks} ticks a minute, {empty.value} frames without")
             fast = lib.probe_minute(mem.addr + 0x591710, 120, 0, C.byref(empty))
             if not 7100 <= fast <= 7300:
                 raise AssertionError(f"the original at 120 frames a second: {fast} ticks a minute")
             print(f"game_time_advance: {CASES} cases identical ({counts[0]} without a tick, {counts[1]} with one, "
-                  f"{counts[2]} with more, {counts[3]} made one tick); enhanced: 1800 ticks a minute at 33 to 1000 "
+                  f"{counts[2]} with more, {counts[3]} made one tick); enhanced: 1800 ticks a minute at 12 to 1000 "
                   f"frames a second (the original at 120: {fast})", flush=True)
 
 

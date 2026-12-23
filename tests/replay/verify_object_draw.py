@@ -3,9 +3,9 @@ replay.py), and the enhanced overrides (P0137: the world drawn between its last 
 
 Faithful: random places (some of them no rotation at all, or not numbers), components with direct and virtual functions,
 and frame memory; the same matrices, calls and memory. Enhanced, frame by frame beside a moving, turning object with 40
-bones: the original bit for bit while every frame has a tick; at 33 to 1000 frames a second root, bones and matrix are
-where they were one tick before the frame's time; teleports, another object in the same place and objects not drawn
-for some ticks start at the newest place; what the simulation asks for and the first-person root never change.
+bones: from 5 ticks in a frame to 33 frames in a tick, root, bones and matrix are where they were one tick before the
+frame's time; teleports, another object in the same place and objects not drawn for some ticks start at the newest
+place; what the simulation asks for and the first-person root never change.
 """
 import ctypes as C
 import struct
@@ -43,8 +43,8 @@ def main(eboot):
             frames = lib.probe_enhanced()
             if not frames:
                 raise AssertionError("enhanced: " + lib.probe_report().decode())
-            print(f"object_draw: {CASES} cases of four functions identical; enhanced: {frames} frames, one tick behind and "
-                  "even at 33 to 1000 frames a second", flush=True)
+            print(f"object_draw: {CASES} cases of four functions identical; enhanced: {frames} frames, one tick behind "
+                  "at any number of frames to a tick", flush=True)
 
 
 if __name__ == "__main__":

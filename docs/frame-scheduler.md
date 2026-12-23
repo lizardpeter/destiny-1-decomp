@@ -18,10 +18,9 @@ the next frame one tick period after the last.
 - `00591710` (`game_time_advance`, reconstructed) turns the frame's real elapsed time into ticks and carries the rest of
   a tick over to the next frame. It gives two results: what the elapsed time amounts to, and what the frame runs. The
   shipped data (`018dcaa4` = 1, nothing writes it) makes the second one whole tick for every frame, whatever its length.
-  See "One tick for every frame" below.
+  See "Ticks and frames apart" below.
 - A frame that owes several ticks runs the game's stages once for each ("passes"; `00591d40` publishes each pass's time,
-  0x38 bytes at `026c6fd8`). Input and player control run in the first, the camera and drawing in the last. The port never
-  gives a frame more than one.
+  0x38 bytes at `026c6fd8`). Input and player control run in the first, the camera and drawing in the last.
 - The game stage (`0074bb00`) runs input and player control (look, `0091ee90` -> `00744990` -> `0091b500`) once per frame,
   with the frame's time when no tick is due, then the due ticks.
 - The camera is a stage of its own (`0074d110` -> `004cca40` -> the director `008ed0f0` -> the camera's
@@ -77,7 +76,7 @@ input it began with.
   (8 ms GPU, 6 ms CPU): 39 to 15 ms at the same frame rate. Not measured on a GPU.
 - Not covered: with `vsync = on` a frame also waits for the display, which this doesn't see.
 
-## One tick for every frame (P0130)
+## Ticks and frames apart (P0130, P0139)
 
 The console draws exactly 30 frames a second, so its data has every frame run one tick. Frames paced apart from the tick
 (P0021) therefore ran the world too fast: at 120 frames a second four times. An earlier version of this document said
@@ -86,18 +85,20 @@ testing is too slow to have shown it.
 
 - Measured with a test clock (`D1_FRAME_STEP_US=8333`: in the world each frame is that long to the engine, however long it
   took): 2 frames, 0.017 s, 2 world ticks. In the test of the function: 7204 ticks a minute instead of 1800.
-- `00591710`, enhanced: the frame runs what its elapsed time amounts to, but never more than one tick. What a longer frame
-  has beyond that is carried on, up to the next tick, so uneven frames lose nothing at 30 a second and more. Below 30
-  the world slows down, as on the console.
+- `00591710`, enhanced: the frame runs the ticks its elapsed time amounts to, none or several, and carries the rest on. The
+  world keeps its speed at any frame rate. The engine's own limit, two in a frame when online, is not used: it would tie the
+  world to the frame rate again below 15 frames a second (below 60 with 120 ticks). A frame longer than a tenth of a second
+  counts as a tenth instead, or the seconds a load took would be run through afterwards (offline, 105 passes after 3.5 s).
+- `00591d40` (`frame_time_publish`), enhanced (P0139): what several ticks in a frame broke. The engine makes a pass of the
+  game's stages for each, which the shipped game never needed. Work done every other frame goes by a counter (`*026c70d8`,
+  "simulation timeslicing"; `0074b2f0` odd, `0074b310` even) that every pass moved on, but the network's update
+  (`00ae8060`) runs in the first pass only. With two passes in every frame it always saw the same half, the session never
+  got the player's properties (`00b25870`), and levels never loaded. The counter counts frames now.
+- `00594460`, enhanced: a frame's further passes start at once and don't count as frames. The GPU's pacing (P0087) made
+  each wait a GPU frame, though they draw nothing.
 - `0074ce50` (`tick_end_stage`), enhanced: the effects that advance with a tick (`007ce920`, `007d8c30`, `00873f50`,
   particles `008819c0`) are given a tick's length. They were given the frame's: the same while every frame is a tick
   long, a quarter of it at 120.
-- Why one tick at most: the engine has a path for several, a pass of the game's stages for each, which the shipped game
-  never takes. Tried in the game (two and three ticks a frame), the level never started loading: `map status` stayed
-  `_none` in `activity:initial_slice_set_loading` for ten minutes, and went on within seconds once the same run was
-  held to one. Which stage needs a frame to be one pass was not found. Offline that path has no limit
-  either (`00b9f400` answers 0x7fffffff): a 3.5 s load was followed by 105 passes. Both need solving, and the pacing of
-  P0087 must not hold back passes that draw nothing, before the world can tick faster than frames are drawn.
 - `00929ef0` (`player_control_frame`), enhanced (P0138): player control runs every frame, but worked out its turning limits
   and fades with a tick's length (`00591b80`, in `0091ee90` and `00920b90`). While it runs, that length is the frame's.
 - `004cca40`, enhanced (P0135): the cameras and view blends moved on by a tick in every frame; now by the frame's length.
@@ -107,7 +108,7 @@ testing is too slow to have shown it.
 
 The world still moves 30 times a second. What is drawn is its state one tick before the frame's time, between the last two
 ticks, the same for the view and for every object, so they never shake against each other
-(`engine/frame/between_ticks.h`; the rule fades in when frames outnumber ticks, and does nothing at one tick a frame).
+(`engine/frame/between_ticks.h`), at any number of frames to a tick or ticks to a frame.
 Nothing the simulation reads changes. The price is up to one tick (33 ms) of delay in what is seen to move; looking
 around has none (P0020, P0083). A higher tick rate would shorten it.
 
@@ -121,8 +122,8 @@ feature renderers, table at `026ec230`, extraction at `+0x20` of each one's func
 - The overrides of these four put the place between the last two ticks there. The component's functions are also
   asked by the simulation (cloth, ragdolls): only what goes into the record is changed. The first-person weapon's root
   is set on the view every frame (`005b81f0`) and stays; its bones, so its animation, are done.
-- Not between ticks: the first tick an object is seen, after a tick it wasn't drawn at, and a jump of more than 8
-  units in a tick.
+- Not between ticks: the first tick an object is seen, when it wasn't drawn for 12 ticks, and a jump of more than 8 units
+  between two frames.
 
 **The view** (P0131, `omaha/camera/observer.h`). The director (`008ed0f0` -> `008e3e60`) has its camera fill a command every
 frame, `observer_set_command` (`008ef110`) hands it to the observer, and `006ea050` -> `005b81f0` places the first-person
@@ -134,10 +135,14 @@ velocity is a teleport and is not slid over. Shots still come from the simulated
 Not between ticks yet: particles and other effects (they move with their own step at the tick), lights on objects,
 cloth, the name plates, and the cameras of other types (`camera_type`).
 
-Tests: `tests/replay/verify_object_draw.py`, `verify_observer.py`, at 33 to 1000 frames a second. In the game (Linux, software
+Tests: `tests/replay/verify_object_draw.py`, `verify_observer.py`, from 5 ticks in a frame to 33 frames in a tick. In the game (Linux, software
 rendering, Earth patrol, walking, with the test clock at 120 frames a second): a tick in every fourth frame; the view went on
 by 0.049 units in every frame, where the eye goes 0.2 in every fourth; the player's own body and gear were drawn at the
-view's place to the last digit logged, up to 0.12 units from where the simulation had them. Not run on a real GPU, not on
+view's place to the last digit logged, up to 0.12 units from where the simulation had them. At the other end, at 20 frames a
+second (one tick and two in turn) the view went on by 0.293 units a frame, 0.005 more or less, the body by 0.194 in
+every tick; at 13 frames a second the world ran 300 ticks in 10.00 s. With `tick_rate = 120` a level loads and runs with
+12 ticks in every frame, and walking has the same speed (5.85 units a second, 5.94 at 30). Player control's actions of
+frames without a tick are kept for the next one, joined by the engine (`00ba8660`, `009146a0`). Not run on a real GPU, not on
 Windows.
 
 ## Systems that assume 30 ticks a second

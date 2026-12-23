@@ -3,9 +3,9 @@
 // bones', between the last two ticks, at the same time as the view (engine/frame/between_ticks.h). Nothing the
 // simulation reads changes: only the copies do.
 //
-// Not between ticks: the first time an object is seen, after a tick it was not drawn at, after a jump no movement explains
-// (a teleport), and while every frame has a tick. Something seen in first person is placed on the view, which moves
-// every frame by itself: only its bones are done.
+// Not between ticks: the first time an object is seen, when it was not drawn for some ticks, and after a jump no movement
+// explains (a teleport). Something seen in first person is placed on the view, which moves every frame by itself: only
+// its bones are done.
 //
 // Also: no crash when a frame's memory is full; the object isn't drawn in that frame (B0272).
 #include "omaha/objects/object_draw.h"
@@ -20,16 +20,30 @@
 namespace d1::omaha {
 namespace {
 
-constexpr float kFurthest = 8.0f;  // units in a tick (240 a second): further is a teleport
+constexpr float kFurthest = 8.0f;      // units between two frames' ticks: further is a teleport
+constexpr uint32_t kLongestGap = 12;   // ticks: an object not drawn for longer starts anew
 
-// A place at the last two ticks: an even tick's and an odd one's.
+// A place at the last two ticks it was drawn at.
 struct Track {
     Transform at[2];
     uint32_t tick[2];
+    int newest = 0, count = 0;
 
-    void forget() { tick[0] = 1, tick[1] = 0; }  // (an even tick kept as odd: never asked for)
-    void keep(uint32_t now, const Transform& t) { at[now & 1] = t, tick[now & 1] = now; }
-    const Transform* before(uint32_t now) const { return tick[~now & 1] == now - 1 ? &at[~now & 1] : nullptr; }
+    void forget() { count = 0; }
+    void keep(uint32_t now, const Transform& t) {
+        if (count && tick[newest] != now) newest ^= 1, count = 2;
+        else if (!count) count = 1;
+        at[newest] = t, tick[newest] = now;
+    }
+    // The one before, and by how much of the way back to it a frame `behind` ticks behind the newest is; none when it is long
+    // ago. (They are more than a tick apart when a frame had several.)
+    const Transform* before(uint32_t now, float behind, float* back) const {
+        if (count < 2) return nullptr;
+        const uint32_t apart = now - tick[newest ^ 1];
+        if (apart == 0 || apart > kLongestGap) return nullptr;
+        *back = behind / float(apart);
+        return &at[newest ^ 1];
+    }
 };
 
 bool near(const Transform& a, const Transform& b) {
@@ -86,9 +100,9 @@ D1_GAME_ABI float* object_matrix_enhanced(float* out, uint32_t object) {
     const uint32_t now = engine::ticks_run();
     if (r.object != object) r.object = object, r.track.forget();
     r.track.keep(now, place);
-    const Transform* const before = r.track.before(now);
-    if (const float behind = engine::ticks_behind(); before && behind > 0.0f && near(place, *before))
-        go_back(&place, *before, behind);
+    float back;
+    const Transform* const before = r.track.before(now, engine::ticks_behind(), &back);
+    if (before && back > 0.0f && near(place, *before)) go_back(&place, *before, back);
     r.busy.clear(std::memory_order_release);
     transform_matrix(out, place);
     return out;
@@ -120,13 +134,14 @@ D1_GAME_ABI void component_root_enhanced(const ComponentRef* component, uint8_t 
     Skinned& s = *t_skinned;
     const uint32_t now = engine::ticks_run();
     s.root.keep(now, *out);
-    const Transform* const before = s.root.before(now);
+    float back;
+    const Transform* const before = s.root.before(now, engine::ticks_behind(), &back);
     if (!before) return;
     if (!near(*out, *before)) {
         s.jumped = now, s.has_jumped = true;
         return;
     }
-    if (const float behind = engine::ticks_behind(); behind > 0.0f) go_back(out, *before, behind);
+    if (back > 0.0f) go_back(out, *before, back);
 }
 D1_ENHANCED(00354ef0, component_root_enhanced);
 
@@ -141,8 +156,9 @@ D1_GAME_ABI bool component_bones_enhanced(const ComponentRef* component, const B
     for (int i = 0; i < range->count; ++i) {
         Track& bone = s.bone[size_t(range->first + i)];
         bone.keep(now, out[i]);
-        const Transform* const before = bone.before(now);
-        if (before && behind > 0.0f && near(out[i], *before)) go_back(&out[i], *before, behind);
+        float back;
+        const Transform* const before = bone.before(now, behind, &back);
+        if (before && back > 0.0f && near(out[i], *before)) go_back(&out[i], *before, back);
     }
     return any;
 }

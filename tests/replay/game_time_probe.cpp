@@ -102,14 +102,14 @@ extern "C" uint64_t probe_faithful(uint64_t original, uint64_t cases, uint64_t* 
         }
         ++counts[a.out.real_ticks == 0 ? 0 : a.out.real_ticks == 1 ? 1 : 2];
         counts[3] += a.out.ticks != a.out.real_ticks;
-        // Enhanced: what the original makes of the elapsed time, cut so that it is less than two ticks; and that is what
-        // the frame runs.
-        float cut = elapsed;
-        if (s.control.speed > 0.0f) cut = std::fmin(elapsed, (1.999f - s.control.remainder) * (g_a.period / s.control.speed));
-        const Result t = run(reinterpret_cast<Advance*>(original), s, cut), e = run(&game_time_advance_enhanced, s, elapsed);
-        const bool stepping = image_global<uint8_t>(0x026bc890), changed = g_a.networked || s.control.change_seconds > 0.0f;
+        // Enhanced: what the original makes of the elapsed time, a tenth of a second at most, without its limit by speed
+        // (which it has none of offline at the usual speed, and at 10 ticks otherwise); and that is what the frame runs.
+        g_a.exact = true;
+        const Result t = run(reinterpret_cast<Advance*>(original), s, std::fmin(elapsed, 0.1f)), e = run(&game_time_advance_enhanced, s, elapsed);
+        if (e.out.ticks > 10) continue;  // (past the original's limit at another speed)
+        const bool stepping = image_global<uint8_t>(0x026bc890);
         if (std::memcmp(&t.state, &e.state, sizeof t.state) || std::memcmp(&t.out.real_seconds, &e.out.real_seconds, 8) ||
-            (!stepping && std::memcmp(&e.out.seconds, &e.out.real_seconds, 8)) || (!changed && e.out.ticks > 1))
+            (!stepping && std::memcmp(&e.out.seconds, &e.out.real_seconds, 8)))
             return std::snprintf(g_report, sizeof g_report, "enhanced: %g %d of %g %d", e.out.seconds, e.out.ticks,
                                  t.out.real_seconds, t.out.real_ticks), c + 1;
     }
@@ -119,7 +119,7 @@ extern "C" uint64_t probe_faithful(uint64_t original, uint64_t cases, uint64_t* 
 // The world's speed: frames of a rate (uneven by up to a tenth) for a minute, by the original function (0), the
 // enhanced one (1). Returns the ticks run in it, and fails (-1) when the fraction leaves 0..1 or moves without time.
 extern "C" int64_t probe_minute(uint64_t original, float fps, int enhanced, int64_t* empty) {
-    g_a = {false, {true, true}, false, false, 1.0f, 1.0f / 30.0f, 30.0f, 30, 10, 0};
+    g_a = {false, {true, true}, false, false, 1.0f, 1.0f / 30.0f, 30.0f, 30, 0x7fffffff, 0};  // (as online)
     g_state = {};
     g_state.time = {1, {}, 30, 1.0f / 30.0f, 0};
     g_state.control.speed = 1.0f;
@@ -137,11 +137,9 @@ extern "C" int64_t probe_minute(uint64_t original, float fps, int enhanced, int6
         g_state.time.ticks += uint32_t(o.ticks);
         const float after = g_state.control.remainder;
         if (!(after >= 0.0f && after < 1.0f) || (o.ticks == 0 && !(after > before))) return -1;
-        if (o.ticks > 1) return -1;
-        const float behind = ticks_behind();
-        if (enhanced && (fps < 25.0f ? time > 3.0 && behind != 0.0f : fps > 40.0f && time > 1.0 && std::fabs(behind - (1.0f - after)) > 1e-6f)) return -1;
+        if (std::fabs(ticks_behind() - (1.0f - after)) > 1e-6f) return -1;
         if (ticks_run() != uint32_t(ticks)) return -1;
     }
-    if (enhanced && fps > 40.0f && std::fabs(game - time) > 0.01) return -1;
+    if (enhanced && std::fabs(game - time) > 0.01) return -1;
     return ticks;
 }

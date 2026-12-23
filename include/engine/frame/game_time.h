@@ -39,8 +39,9 @@ inline GameTimeControl* game_time_control() { return image_global<GameTimeContro
 // what the elapsed time amounts to. The shipped data makes the first one tick for every frame, whatever its length.
 D1_GAME_ABI void game_time_advance(float elapsed, float* seconds, int32_t* ticks, float* real_seconds,
                                    int32_t* real_ticks);
-// The same; one_tick_a_frame: whether the first pair is one tick for every frame (the shipped data's 018dcaa4).
+// The same; one_tick_a_frame: whether the first pair is one tick for every frame (the shipped data's 018dcaa4);
+// limit_by_speed: at most twice the speed's ticks in a frame when online (2 at the usual speed), 10 at another speed offline.
 void game_time_advance_as(float elapsed, float* seconds, int32_t* ticks, float* real_seconds, int32_t* real_ticks,
-                          bool one_tick_a_frame);
+                          bool one_tick_a_frame, bool limit_by_speed);
 
 }  // namespace d1::engine

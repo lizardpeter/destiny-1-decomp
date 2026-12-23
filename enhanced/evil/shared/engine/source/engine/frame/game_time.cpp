@@ -3,9 +3,10 @@
 // engine's own count is used instead: a tick when the elapsed time amounts to one, none in most frames above 30 a
 // second, the part left over carried on.
 //
-// Never more than one tick in a frame, which is all the shipped game ever ran: with two, levels don't load (seen in the
-// game). What a longer frame has beyond that is carried on up to the next tick, so uneven frames lose nothing; below
-// 30 frames a second the world slows down, as on the console.
+// As many ticks as are due, so the world keeps its speed at any frame rate (P0139 made frames with several work). The engine's
+// limit, two in a frame when online, would tie it to the frame rate again below 15 frames a second, and below 60 with 120
+// ticks. The limit is a time instead: a frame longer than a tenth of a second counts as a tenth, or the seconds a load took
+// would be run through afterwards.
 //
 // ticks_behind() and ticks_run() (engine/frame/between_ticks.h) come from the same count.
 #include "engine/frame/game_time.h"
@@ -16,23 +17,15 @@
 
 namespace d1::engine {
 
-static BetweenTicks g_between;
-
-constexpr float kMostTicks = 1.999f;  // one, and as much of the next as can be carried
+constexpr float kLongestFrame = 0.1f;  // seconds
 
 D1_GAME_ABI void game_time_advance_enhanced(float elapsed, float* seconds, int32_t* ticks, float* real_seconds,
                                             int32_t* real_ticks) {
-    const GameTimeControl& control = *game_time_control();
-    if (control.speed > 0.0f) {
-        const float tick = game_function<D1_GAME_ABI float()>(0x00593890)() / control.speed;  // in real seconds
-        elapsed = std::min(elapsed, (kMostTicks - control.remainder) * tick);
-    }
-    game_time_advance_as(elapsed, seconds, ticks, real_seconds, real_ticks, false);
-    g_between.frame(uint32_t(*ticks), control.remainder);
+    game_time_advance_as(std::min(elapsed, kLongestFrame), seconds, ticks, real_seconds, real_ticks, false, false);
 }
 D1_ENHANCED(00591710, game_time_advance_enhanced);
 
-float ticks_behind() { return g_between.behind(); }
+float ticks_behind() { return std::clamp(1.0f - game_time_control()->remainder, 0.0f, 1.0f); }
 uint32_t ticks_run() { return game_time()->ticks; }
 
 }  // namespace d1::engine

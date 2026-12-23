@@ -5,8 +5,8 @@
 // behind the simulated eye, never ahead of it; nothing the simulation reads changes. The follow camera, which looks at the unit
 // from outside, is moved by as much as the unit's eye is.
 //
-// The game's own position is kept, bit for bit, while every frame has a tick, on the first tick after a change of unit
-// (spawn, death), and after a jump no movement explains (a teleport).
+// The game's own position is kept, bit for bit, on the first tick after a change of unit (spawn, death) and after a jump no
+// movement explains (a teleport).
 #include "omaha/camera/observer.h"
 
 #include <algorithm>
@@ -32,7 +32,7 @@ struct History {
     float own[3], shown[3];
 } g_history;
 
-constexpr uint32_t kLongestGap = 4;        // ticks between two frames; beyond it the eye just goes there
+constexpr uint32_t kLongestGap = 12;       // ticks between two frames; beyond it the eye just goes there
 // A tick's move is movement up to 30 units a second (steps, crouching: the eye moves without the unit) plus twice the
 // speed the engine gives for the unit; anything further is a teleport.
 constexpr float kFreeSpeed = 30.0f, kSpeedMargin = 2.0f;

@@ -22,10 +22,10 @@ using namespace d1::omaha;
 
 namespace {
 uint32_t g_ticks = 100;
-engine::BetweenTicks g_clock;
+float g_behind;
 }  // namespace
 namespace d1::engine {
-float ticks_behind() { return g_clock.behind(); }
+float ticks_behind() { return g_behind; }
 uint32_t ticks_run() { return g_ticks; }
 }  // namespace d1::engine
 
@@ -123,7 +123,7 @@ float g_speed = 0.3f;
 bool draw(double time, Drawn& d, uint32_t object = 9, uint32_t handle = 5) {
     const uint32_t ticks = uint32_t(int64_t(std::floor(time)) - int64_t(std::floor(g_time)));
     g_time = time, g_ticks += ticks;
-    g_clock.frame(ticks, float(time - std::floor(time)));
+    g_behind = 1.0f - float(time - std::floor(time));
     const double tick = std::floor(time);
     g_place = at(tick, g_speed);
     for (int i = 0; i < 40; ++i) g_bones[i] = bone_at(tick, i);
@@ -236,10 +236,11 @@ uint64_t probe_enhanced() {
     uint64_t frames = 0;
     double t = 1000;
     g_time = t;
-    for (int i = 0; i < 60; ++i, ++frames)
-        if (!draw(t += 1.0, d) || !exact(d, "a tick in every frame isn't the original")) return 0;
-    for (const double ratio : {144.0 / 30, 2.0, 240.0 / 30, 1000.0 / 30, 40.0 / 30, 33.0 / 30}) {
-        for (int i = 0; i < int(30 * ratio); ++i, ++frames) if (!draw(t += 1 / ratio, d)) return 0;
+    if (!draw(t += 1, d) || !exact(d, "the first tick")) return 0;
+    // more frames than ticks, as many, fewer
+    for (const double ratio : {144.0 / 30, 2.0, 240.0 / 30, 1000.0 / 30, 40.0 / 30, 33.0 / 30, 1.0, 29.0 / 30, 90.0 / 120, 0.5,
+                               1.0 / 3, 0.2}) {
+        for (int i = 0; i < int(2 * ratio) + 4; ++i, ++frames) if (!draw(t += 1 / ratio, d)) return 0;
         for (int i = 0; i < 300; ++i, ++frames)
             if (!draw(t += 1 / ratio, d) || !shows(d, t - 1, "not one tick behind the frame")) return 0;
         // a teleport: there at once, all of it, until the tick after
@@ -256,11 +257,9 @@ uint64_t probe_enhanced() {
         if (!draw(t += 0.1, d) || !exact(d, "and back")) return 0;
         // not drawn for a tick or more
         if (!draw(t += 1, d) || !shows(d, t - 1, "seen again")) return 0;
-        g_ticks += 2, t += 2, g_time = t;
-        if (!draw(t, d) || !exact(d, "not drawn for two ticks")) return 0;
+        g_ticks += 13, t += 13, g_time = t;
+        if (!draw(t, d) || !exact(d, "not drawn for some ticks")) return 0;
     }
-    // slower than the tick again
-    for (int i = 0; i < 40; ++i, ++frames) if (!draw(t += 1.0, d)) return 0;
-    return exact(d, "doesn't settle on the original") ? frames : 0;
+    return frames;
 }
 }

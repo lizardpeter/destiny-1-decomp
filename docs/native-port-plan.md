@@ -266,8 +266,7 @@ Where to pick up. Keep this list current, and remove a step when it's done.
    their animation and the view are drawn between its last two ticks (P0131, P0137). Next:
    - a run on a real GPU: none of this has had one
    - what isn't drawn between ticks yet: effects, lights on objects, cloth, name plates, cameras of other types
-   - a higher tick rate: the table of what assumes 30, and frames that carry several ticks (levels don't load with
-     them)
+   - a higher tick rate: the table of what assumes 30 (frames that carry several ticks work, P0139)
 2. **Renderer: no translation layer.** Agreed with the project owner: nothing between the engine and
    Vulkan translates at runtime. Three parts, done together:
    - **Draws.** The engine's device-context calls record Vulkan directly on the engine's own contexts,

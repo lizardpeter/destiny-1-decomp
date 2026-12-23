@@ -2,8 +2,8 @@
 its enhanced override (P0131: the first-person view between the last two ticks).
 
 Faithful: random observers and commands; every byte of both, and the call, must be the same. Enhanced, frame by frame
-beside the faithful function: with a tick in every frame, or at fraction 1, the position is the original's bit for bit;
-with more frames than ticks (33 to 1000 a second) it goes forward every frame by the frame's share, one tick behind;
+beside the faithful function: with no earlier tick to come from, or at fraction 1, the position is the original's bit for
+bit; from 3 ticks in a frame to 33 frames in a tick it goes forward by the frame's share every frame, one tick behind;
 teleports, unit and camera changes, the follow camera, gaps, pauses, several ticks in a frame and a command handed
 over twice are each checked. Nothing but the position may ever differ.
 """
@@ -33,8 +33,8 @@ def main(eboot):
             bad = lib.probe_run(mem.addr + 0x8ef110, 11, CASES, checked)
             if bad:
                 raise AssertionError(f"observer_set_command case {bad - 1}: " + lib.probe_report().decode())
-            print(f"observer_set_command: {checked[0]} cases faithful identical; enhanced: {checked[1]} frames with a "
-                  f"tick each identical, {checked[2]} frames between ticks forward and even, {checked[3]} rates with "
+            print(f"observer_set_command: {checked[0]} cases faithful identical; enhanced: {checked[1]} frames with "
+                  f"nothing to come from identical, {checked[2]} frames between ticks forward and even, {checked[3]} rates with "
                   "the special cases", flush=True)
 
 

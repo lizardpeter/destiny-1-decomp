@@ -7,7 +7,6 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "engine/frame/between_ticks.h"
@@ -19,11 +18,11 @@ D1_GAME_ABI void observer_set_command_enhanced(int32_t slot, CameraCommand* comm
 using namespace d1::omaha;
 
 namespace {
-uint32_t g_ticks, g_drawn_ticks;
-d1::engine::BetweenTicks g_clock;  // (the real rule, on the probe's ticks)
+uint32_t g_ticks;
+float g_behind;
 }  // namespace
 namespace d1::engine {
-float ticks_behind() { return g_clock.behind(); }
+float ticks_behind() { return g_behind; }
 uint32_t ticks_run() { return g_ticks; }
 }  // namespace d1::engine
 
@@ -85,7 +84,7 @@ struct Run {
         const Observer after = g_observers.observer[0];
         g_observers = observers;
         if (!g_eye_fixed) std::memcpy(g_eye, eye, 12);
-        g_clock.frame(std::exchange(g_drawn_ticks, g_ticks) == g_ticks ? 0 : 1, fraction);
+        g_behind = std::clamp(1.0f - fraction, 0.0f, 1.0f);  // (as game_time_advance's override gives it)
         observer_set_command_enhanced(0, &command);
         ++frame;
         Observer& o = g_observers.observer[0];
@@ -135,26 +134,27 @@ bool walk(Run& r, double& time, double ratio, int frames, bool settled, uint64_t
 bool enhanced_cases(uint64_t cases, uint64_t* checked) {
     Run r;
     double time = 0;
-    // One tick a frame from the start, whatever the fraction: the original, bit for bit.
+    // No earlier tick to come from: the original, bit for bit. Fraction 1, the next tick just due: the original as well.
     for (uint64_t i = 0; i < cases; ++i) {
         if (i == 0 || below(50) == 0) for (float& v : r.velocity) v = real(-12, 12);
         if (below(200) == 0) for (float& e : r.eye) e = real(-900, 900);
-        if (below(300) == 0) g_unit = 70 + int32_t(below(5));
+        const bool other = below(2);
+        if (other) g_unit = 70 + (g_unit - 70 + 1 + int32_t(below(4))) % 6;
         r.tick();
-        DRAW(below(3) ? real(0, 1) : 1.0f);
-        CHECK(r.exact(), "a frame per tick isn't the original", r.command.position[0], r.eye[0]);
+        DRAW(other ? real(0, 1) : 1.0f);
+        CHECK(r.exact(), "not the original", r.command.position[0], r.eye[0]);
         ++checked[1];
     }
-    // More frames than ticks.
+    // Any number of frames to a tick.
     const auto stand = [&] {
         for (int i = 0; i < 3; ++i) r.eye[i] = real(-20, 20), r.velocity[i] = 0;
         r.velocity[0] = real(3, 9);
         time = std::floor(time);
-        r.tick(), g_ticks += 10;
+        r.tick(), g_ticks += 20;
         return r.draw(0.0f);
     };
-    for (const double ratio : {144.0 / 30, 60.0 / 30, 240.0 / 30, 1000.0 / 30, 75.0 / 30, 40.0 / 30, 33.0 / 30}) {
-        if (!stand() || !walk(r, time, ratio, int(6 * ratio) + 12, false, checked[2])) return false;
+    for (const double ratio : {144.0 / 30, 60.0 / 30, 240.0 / 30, 1000.0 / 30, 75.0 / 30, 40.0 / 30, 33.0 / 30, 1.0, 90.0 / 120, 0.5, 0.3}) {
+        if (!stand() || !walk(r, time, ratio, int(2 * ratio) + 4, false, checked[2])) return false;
         if (!walk(r, time, ratio, 400, true, checked[2])) return false;
         // fraction 1: the original
         DRAW(1.0f);
@@ -210,7 +210,7 @@ bool enhanced_cases(uint64_t cases, uint64_t* checked) {
         if (!exact_then_back("no unit (dead)")) return false;
         g_unit = unit, r.tick();
         if (!exact_then_back("back alive") || !moving("after a death")) return false;
-        g_ticks += 9, r.tick();
+        g_ticks += 19, r.tick();
         if (!exact_then_back("after a long gap") || !moving("after a gap")) return false;
         // a fast fall: the engine's speed for the unit says it is movement
         const float vx = r.velocity[0];
@@ -234,18 +234,10 @@ bool enhanced_cases(uint64_t cases, uint64_t* checked) {
             DRAW(f);
             CHECK(r.offset <= r.velocity[0] / 30.0f * 1.001f + 1e-4f, "a bad fraction", r.offset, f);
         }
-        // slower than the tick again: it settles on the original, going forward all the way
-        float at = r.command.position[0];
-        for (int i = 0; i < 60; ++i) {
-            r.tick();
-            DRAW(0.35f);
-            CHECK(r.command.position[0] > at, "stepped back on the way to the original", r.command.position[0], at);
-            at = r.command.position[0];
-            CHECK(i < 24 || r.exact(), "doesn't settle on the original", r.command.position[0], r.eye[0]);
-        }
-        // paused: the clock stands still, and so does the view; that doesn't count as frames between ticks
-        for (int i = 0; i < 20; ++i) { DRAW(0.35f); CHECK(r.exact(), "paused", 0, 0); }
-        for (int i = 0; i < 20; ++i) { r.tick(); DRAW(0.35f); CHECK(r.exact(), "after a pause", 0, 0); }
+        // paused: the clock stands still, and so does the view
+        DRAW(0.35f);
+        const float still = r.command.position[0];
+        for (int i = 0; i < 20; ++i) { DRAW(0.35f); CHECK(r.command.position[0] == still, "moves while paused", 0, 0); }
         ++checked[3];
     }
     return true;

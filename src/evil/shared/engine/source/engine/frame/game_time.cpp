@@ -25,11 +25,12 @@ void set_tick_length(float length) {
 }
 
 // The most ticks one frame may run.
-int32_t most_ticks() {
+int32_t most_ticks(bool by_speed) {
     const bool exact = game_function<D1_GAME_ABI bool()>(0x001dad30)();
     int32_t most = game_function<D1_GAME_ABI int32_t()>(0x00b9f400)();
     int32_t queued = 0;
     if (game_function<D1_GAME_ABI bool(int32_t*)>(0x0093e0a0)(&queued) && queued < most) most = queued;
+    if (!by_speed) return most;
     const float speed = game_time_control()->speed;
     if (exact) return real_time(speed) || most <= 10 ? most : 10;
     float twice = speed + speed;
@@ -42,7 +43,7 @@ int32_t most_ticks() {
 }  // namespace
 
 void game_time_advance_as(float elapsed, float* seconds, int32_t* ticks, float* real_seconds, int32_t* real_ticks,
-                          bool one_tick_a_frame) {
+                          bool one_tick_a_frame, bool limit_by_speed) {
     if (game_function<D1_GAME_ABI bool()>(0x00906f70)())
         game_time_control()->speed = game_function<D1_GAME_ABI float()>(0x0093d580)();
 
@@ -61,7 +62,7 @@ void game_time_advance_as(float elapsed, float* seconds, int32_t* ticks, float* 
     int32_t due = 0;
     float due_seconds = 0.0f, remainder = 0.0f;
     if (simulation_ready() && !paused() && game_time_control()->speed > 0.0f) {
-        const int32_t most = most_ticks();
+        const int32_t most = most_ticks(limit_by_speed);
         due_seconds = game_time_control()->speed * elapsed;
         const float exact = due_seconds * ticks_per_second() + control->remainder;
         due = int32_t(exact);
@@ -94,7 +95,7 @@ void game_time_advance_as(float elapsed, float* seconds, int32_t* ticks, float* 
 
 D1_GAME_ABI void game_time_advance(float elapsed, float* seconds, int32_t* ticks, float* real_seconds,
                                    int32_t* real_ticks) {
-    game_time_advance_as(elapsed, seconds, ticks, real_seconds, real_ticks, image_global<uint8_t>(0x018dcaa4) != 0);
+    game_time_advance_as(elapsed, seconds, ticks, real_seconds, real_ticks, image_global<uint8_t>(0x018dcaa4) != 0, true);
 }
 D1_FAITHFUL(00591710, game_time_advance);
 

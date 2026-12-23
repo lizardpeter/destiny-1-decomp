@@ -692,3 +692,4 @@ ps4-0133	00354d60	matches	src/evil/shared/engine/source/omaha/objects/object_dra
 ps4-0133	00893df0	matches	src/evil/shared/engine/source/omaha/objects/object_draw.cpp	skinned_extract_make; tests/replay/verify_object_draw.py (100,000 cases; mutation-checked)
 ps4-0133	00591b80	matches	src/evil/shared/engine/source/omaha/player_control/player_control_frame.cpp	tick_length; tests/replay/verify_player_control_frame.py (100,000 cases)
 ps4-0133	00929ef0	matches	src/evil/shared/engine/source/omaha/player_control/player_control_frame.cpp	player_control_frame; tests/replay/verify_player_control_frame.py (100,000 cases)
+ps4-0133	00591d40	matches	src/evil/shared/engine/source/engine/frame/frame_time.cpp	frame_time_publish; tests/replay/verify_frame_time.py (200,000 cases)

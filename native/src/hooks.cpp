@@ -1984,6 +1984,7 @@ static D1_SYSV void time_init_hook(void* cfg) {
     const int32_t console_rate = *reinterpret_cast<int32_t*>(tc + 0x38);
     *reinterpret_cast<int64_t*>(tc + 0x08) = (1000000 + rate / 2) / rate;
     *reinterpret_cast<int32_t*>(tc + 0x38) = rate;
+    *reinterpret_cast<int64_t*>(tc + 0x40) = (1000000 + rate / 2) / rate;  // (a frame's further passes: one tick each)
     log("hooks: fixed game tick %d Hz (period %lld us; the console's was %d Hz, %lld us)", rate,
         (long long)*reinterpret_cast<int64_t*>(tc + 0x08), console_rate, (long long)console_period);
 }
