@@ -182,11 +182,9 @@ ever appeared: `place` sent no cells, on the reading that the authored counts wo
   at 0 bodies, until a script places them. Squads of other groups stay at the client's default.
 - **Placed early.** A value set for a row of a slice set the client has not started loading waits for the row
   (`RowTable::set_value`); it used to be lost.
-- **Alive and dead.** The sense's B value (`0x80800357`) has the generation at `+0x00`, the live count at `+0x0C`
-  and the dead per cell at `+0x1C`. `alive_count` answers 0 only when the client runs the squad's own generation and
-  counts everyone wanted among the dead. A live count of 0 alone means nothing: it is there before the spawn, and
-  members can go away without dying (in the Breach three far squads went to 0 at once and came back 50 s later; the
-  client makes again whoever is missing and not dead).
+- **Alive and dead.** The sense's B value (`0x80800357`) has the generation at `+0x00`, the dead per cell at `+0x1C`
+  and at `+0x0C` a count of members that is **not** the living ("Squads that seem to vanish", below).
+  `alive_count` is the bodies wanted less the dead, once the client runs the squad's own generation.
 - `respawn` advances the generation. Temperaments (`+0x10`) and named members placed by their own rows (kind 2) are
   not sent: a named cell's body is made as an anonymous one.
 
@@ -207,10 +205,77 @@ Runs (A Guardian Rises, 640x360, the imported Warlock, `D1B_START_SLICE`, about 
   dead and did not come back. The room's west side is a closed shutter; the way on is the south door, about
   (118.6, -576.2), then west. The run did not get further (the test program's walk stuck at (110.1, -583.3)), so the
   second objective, the last two squads and the mission's end are still not seen.
-- **Open: squads that vanish.** Members far from the player go away together without being counted dead and are made
-  again within a minute (`sq_m0_fallen_gating` three times in 12 minutes, the Breach's mine squads once or twice a
-  run). Why is not known: the client's own doing, or a task whose place they cannot reach. The mission scripts are
-  not misled by it.
+- **Squads that vanish** (`sq_m0_fallen_gating`, the Breach's `f` squads): they do not; see below.
+
+### Squads that seem to vanish
+
+Nothing removes them. The number at `+0x0C` of a squad's sense, which was read as "alive", counts the members that have
+arrived in the squad's present firing area. When the squad's objective gives it another area it falls to 0 at once and
+goes back up as the members get there. That much is the original game's behaviour, and our reading of the sense was
+wrong. But our host also made squads change area more easily than they should ("Our part in it").
+
+**The binary** (01.33):
+
+- The squad's B value is its component from `+0x1AC` (`00105230`), so `+0x0C` is component `+0x1B8`, set there from
+  `00105330`: the members for which `00138190` holds. That test compares the member's record `+0x14C` (table
+  `025d7a28`) with the squad's `+0x274`; it does not look at life. The living are counted by `00103f70`, which
+  only the spawner and its neighbours call. It is never sent.
+- Squad `+0x274` is a firing area set, a kind-42 row (`__influencer_firing_area_set_N`). An objective's task holds one or
+  more of them (0x24-byte entries: the most bodies at `+0x08`, the least at `+0x10`, a margin at `+0x14`, the row at
+  `+0x1C`). `00173820` shares a task's squads out over its sets each frame, best-ranked set first; `00105c50` stores
+  the set chosen in the squad (`+0x274`, its number at `+0x3F0`). A squad that has a set moves to a better one only
+  when it is better by more than the margin, 4 in all the sets of these tasks. `00104990` sets `+0x274` to none for a squad
+  without an objective, or to the row named at A `+0x08`.
+- Member `+0x14C` is the last of those sets it was in: `00136ad0` writes the squad's set there when the member's place is
+  inside one of the set's areas, and `0014d480` clears it first on AI event 0x27.
+- A squad without a task has no set, and none equals none: all its members count, always.
+- A member that dies or is deleted while the squad holds it is counted dead (`00137a80`/`001380c0` -> `0017abb0` ->
+  `001053f0`). One that was only gone would be asked for again the next frame (`00102b60` -> `00102c10`), not after
+  20 to 60 s.
+
+**The packages.** Only squads whose task has several firing area sets were seen to do it:
+
+| Squad | Task | Sets | Seen |
+|---|---|---|---|
+| hangar 7 `gating` | `gating` | 3 (rows 46, 19, 20) | 3 -> 0 -> 3, four times |
+| hangar 8, 9, 10 `on_playership` | none | - | steady until killed |
+| Breach 44, 47, 49 (`dropdown_f`, `floor_f`, `wall_r_f`) | `drop_downs_f` | 3 (221, 222, 223) | all three together |
+| graveyard 14 `drop_1` | `drop_1` | 3 | 1, 0, then 1 and 2 |
+| graveyard 17 `upgrade` | none | - | counted at once |
+
+`gating` is the hangar's only task with more than one set, and the three Breach squads are exactly those of one task.
+
+**The log** of the hangar run. At the start 7 counts 1 at 07:56:19.99 (made, no set yet: none equals none), 0 at 07:56:21
+(set given) and 1, 2, 3 from 07:56:35 to :40 (they arrive). The first fall in play, 08:02:09, which the list of three
+left out, is one second after the player's respawn at 08:02:08; all three were back at 08:02:29. The later ones come
+back one at a time, the first after 33 to 52 s and the last after 58 to 70 s. The graveyard's `drop_2`, whose member
+was in the client's list and had not been reported, had not arrived at its task's one set.
+
+D1 Reimagined traced the same test and the same set at `+0x274` (`notes/ps4-sensor-sense.md`,
+`ps4-56578-hangar-squads-2026-10-29.md`), then took `+0x0C` for the living from two deaths. A death lowers it too: the
+dead leave the squad's list.
+
+**Ruled out** as causes: the AI budget `0042f7c0` (no limit below six players, table `015bf380`); a lapse of authority (the
+grant has no time limit in `002a1c40`, and `002a1ab0` acts on a block only when its revision changes, which ours never
+does); and members removed by our rows (`00104990` drops them only on a new generation, `00103b80`; the only cut to the
+wanted number, `00103d90`, is in `00103630`).
+
+**Our part in it.** Every row a frame carries is applied, changed or not (`002d0cd0` marks it, `002d2f30` hands it to the
+component without comparing), and `001046b0`, which `00104990` calls each time, sets the squad's `+0x3F0` to -1: it has no
+set any more, so the next frame gives it the best one without the margin. The live host sent a row once. Ours repeated
+**all** rows every second for as long as a declared slice set's group had not been sensed. In the hangar run
+that was from 07:56:05 (slice set 96 declared) to the end: the log has no "its rows are bound" after it. So a squad
+between two nearly equal sets changed over at every crossing. `RowTable` now repeats, after the first 20 s, only the
+rows the client may not have bound (`unbound`). Whether this caused each of the four falls is inferred, not seen.
+
+**In the backend.** `squads::Sense::in_area` is that number, only logged now. `Life::of` gives a script the wanted less the
+dead. Before, a squad with one of three members in its area was `alive_count` 1, and one on its way was unknown. The
+scripts here only ask whether anyone is alive, so none went on wrongly.
+
+Not proven: what makes the objective choose again (after the respawn it looks like the player's place), and the
+members' positions during a fall. To see it: while the log says `in_area: Some(0)`, `bot.py look` should still list
+three members for squad 7, with `sense_matches` false and their places moving. With the rows no longer repeated the
+falls should be rarer, not gone.
 
 **Woken scripts.** A `script` function used as a value (`sc_breach.wake()`) starts on its own
 thread; all of a mission's threads share its objects. Encounters' own `@startup` scripts are woken

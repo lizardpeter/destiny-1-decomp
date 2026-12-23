@@ -79,7 +79,8 @@ pub mod kind {
     pub const SEQUENCE: u8 = 5;
     /// An object (A 0x808007D9): a prop, a device, a pickup.
     pub const OBJECT: u8 = 4;
-    /// A squad (A 0x8080071E; B 0x80800357, whose +0x0C is the live-member count).
+    /// A squad (A 0x8080071E; B 0x80800357, whose +0x0C counts the members in the squad's firing area, not the
+    /// living: squads::Sense).
     pub const SQUAD: u8 = 1;
     /// An AI objective (A 0x808004FA): the tasks squads are given (crate::squads).
     pub const OBJECTIVE: u8 = 3;
@@ -250,8 +251,14 @@ pub struct RowTable {
     held: Vec<RowKey>,
     /// every group the client has sensed rows of
     sensed_groups: BTreeSet<u32>,
-    /// groups of a declared slice set the client has not sensed yet (full lists until it does)
+    /// groups of a declared slice set the client has not sensed yet (`unbound` goes out until it does)
     awaiting: BTreeSet<u32>,
+    /// Rows declared in the world that the client may not have bound yet. After `DECLARE_WINDOW` only these are
+    /// repeated: the client applies every row a frame carries again, changed or not (`0x2D0CD0` marks it,
+    /// `0x2D2F30` hands it over), and a squad's row applied again takes away its place in its task
+    /// (`0x1046B0`, squad +0x3F0 = -1), so that it is given the best one afresh (`0x173820`) instead of
+    /// keeping the one it has.
+    unbound: BTreeSet<RowKey>,
     first_frame: Option<Instant>,
     last_frame: Option<Instant>,
     /// The client's first sense of this world arrived: deltas from now on.
@@ -309,6 +316,7 @@ impl RowTable {
             held,
             sensed_groups: BTreeSet::new(),
             awaiting: BTreeSet::new(),
+            unbound: BTreeSet::new(),
             first_frame: None,
             last_frame: None,
             in_world: false,
@@ -337,13 +345,14 @@ impl RowTable {
             }
             let a = if d.has_a { self.waiting.remove(&d.key).or_else(|| idle_value(d.key.kind)) } else { None };
             self.rows.insert(d.key, Row { has_a: d.has_a, has_b: d.has_b, a, dirty: true });
+            self.unbound.insert(d.key);
             added += 1;
         }
         if added > 0 && self.in_world {
             self.full_until = Some(now + DECLARE_WINDOW);
             // A slice set's rows are bound when the client has loaded it, which can be long after
             // it reports loading (minutes on the bench): until the client senses rows of each new
-            // group that has sensed (B) rows, the full list keeps going out. (In A Guardian Rises
+            // group that has sensed (B) rows, the new rows keep going out. (In A Guardian Rises
             // the Breach's 150 rows were still pending in the client minutes after the window.)
             let fresh: Vec<u32> = more.iter().filter(|d| d.has_b).map(|d| d.key.group).filter(|g| !self.sensed_groups.contains(g)).collect();
             self.awaiting.extend(fresh);
@@ -462,17 +471,24 @@ impl RowTable {
         let first = *self.first_frame.get_or_insert(now);
         let stamp = (now.duration_since(first).as_millis() / TICK.as_millis()) as u32;
         let since = self.last_frame.map(|t| now.duration_since(t));
+        let retry_due = !since.is_some_and(|d| d < FULL_LIST_RETRY);
+        let in_window = self.full_until.is_some_and(|t| now < t);
+        if !in_window && self.awaiting.is_empty() {
+            self.unbound.clear();
+        }
         let frame = if !self.in_world {
             // until the client is in the world, the whole list, again and again
-            if since.is_some_and(|d| d < FULL_LIST_RETRY) {
+            if !retry_due {
                 return None;
             }
             let keys: Vec<RowKey> = self.rows.keys().copied().collect();
             self.encode(stamp, true, &keys)
-        } else if std::mem::take(&mut self.full_again)
-            || ((self.full_until.is_some_and(|t| now < t) || !self.awaiting.is_empty()) && !since.is_some_and(|d| d < FULL_LIST_RETRY))
-        {
+        } else if std::mem::take(&mut self.full_again) || (in_window && retry_due) {
             let keys: Vec<RowKey> = self.rows.keys().copied().collect();
+            self.encode(stamp, true, &keys)
+        } else if !self.awaiting.is_empty() && retry_due {
+            // only what the client may still have to be told, and what changed
+            let keys: Vec<RowKey> = self.rows.iter().filter(|(k, r)| r.dirty || self.unbound.contains(k)).map(|(k, _)| *k).collect();
             self.encode(stamp, true, &keys)
         } else {
             let keys: Vec<RowKey> = self.rows.iter().filter(|(_, r)| r.dirty).map(|(k, _)| *k).collect();
@@ -543,6 +559,7 @@ impl RowTable {
             let groups: BTreeSet<u32> = full.entries.iter().map(|(k, _)| k.group).collect();
             for g in &groups {
                 if self.awaiting.remove(g) {
+                    self.unbound.retain(|k| k.group != *g);
                     info!("sensor: the client senses group {g:08X}: its rows are bound");
                 }
             }
@@ -992,6 +1009,10 @@ mod tests {
             let before = r.remaining_bits();
             assert!(r.bit(), "fresh");
             let a = if r.bit() { invest::decode(&mut r, a_tag(k.kind).unwrap()) } else { Value::Struct(Vec::new()) };
+            let used = before - r.remaining_bits();
+            if used < len && b_tag(k.kind).is_some() {
+                r.bits((len - used) as u32); // the B part
+            }
             assert_eq!(before - r.remaining_bits(), len, "entry length");
             out.push((k, a));
         }
@@ -1124,6 +1145,50 @@ mod tests {
         let late = t0 + Duration::from_secs(1) + DECLARE_WINDOW + Duration::from_secs(1);
         let (_, _, init, e) = decode(&t.tick(late).unwrap());
         assert!(!init && e.is_empty(), "heartbeat after the window");
+    }
+
+    /// Until a slice set's group is sensed its rows are repeated, but not those the client has: a squad's row
+    /// applied again would have the client choose the squad's place in its task again.
+    #[test]
+    fn rows_the_client_has_are_not_repeated_while_a_slice_set_loads() {
+        let squad = |group, index| RowKey { group, kind: kind::SQUAD, index };
+        let both = |key| Declared { key, has_a: true, has_b: true };
+        let (here, there, more) = (squad(0x062D_D95D, 7), squad(0x9243_DFFB, 14), RowKey { group: LIFE.group, kind: 5, index: 8 });
+        let sense = |initial: bool, row: Option<RowKey>| {
+            let mut w = BitWriter::default();
+            w.bit(initial);
+            w.bits(0, 8);
+            w.bit(false);
+            if let Some(k) = row {
+                w.bit(true);
+                invest::encode(&mut w, TYPE_NAME, &name_value(k));
+                w.bit(false);
+                w.bits(1, 32);
+            }
+            w.bit(false);
+            w.finish()
+        };
+        let mut t = RowTable::new(0, &[a_only(LIFE), both(here)], LIFE.group);
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        t.tick(t0).unwrap();
+        t.on_sense(&sense(true, None));
+        t.tick(at(100)).unwrap();
+        t.on_sense(&sense(false, Some(here)));
+        assert_eq!(t.declare(&[both(here), both(there), a_only(more)], at(1000)), 2);
+        let names = |f: Vec<u8>| decode(&f).3.into_iter().map(|e| e.0).collect::<Vec<_>>();
+        assert_eq!(names(t.tick(at(1200)).unwrap()).len(), 4, "everything in the window");
+        let late = 1000 + DECLARE_WINDOW.as_millis() as u64;
+        assert_eq!(names(t.tick(at(late)).unwrap()), [more, there], "then only the new rows");
+        assert!(t.tick(at(late + 500)).is_none(), "once a second");
+        // a change to a row the client has still goes out, once
+        t.set_value(here, crate::squads::Squad { generation: 1, ..Default::default() }.value(3));
+        assert_eq!(names(t.tick(at(late + 600)).unwrap()), [here]);
+        assert_eq!(names(t.tick(at(late + 1700)).unwrap()).len(), 2);
+        // the new group is sensed: its rows are bound, nothing more to repeat
+        t.on_sense(&sense(false, Some(there)));
+        let (_, _, init, e) = decode(&t.tick(at(late + 5000)).unwrap());
+        assert!(!init && e.is_empty(), "a heartbeat");
     }
 
     #[test]
@@ -1260,7 +1325,7 @@ mod tests {
     }
 
     #[test]
-    fn squad_senses_give_live_counts() {
+    fn squad_senses_are_read() {
         let squad = RowKey { group: 0xFC0E_45A3, kind: kind::SQUAD, index: 7 };
         let mut fields: Vec<Option<Value>> = vec![None; 10];
         fields[3] = Some(Value::Int(3));
@@ -1278,7 +1343,7 @@ mod tests {
         w.bits(1, 32);
         w.bit(false);
         let data = w.finish();
-        assert_eq!(squad_senses(&data), vec![(squad, crate::squads::Sense { generation: None, alive: Some(3), dead: None })]);
+        assert_eq!(squad_senses(&data), vec![(squad, crate::squads::Sense { generation: None, in_area: Some(3), dead: None })]);
     }
 
     #[test]

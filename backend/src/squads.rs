@@ -153,8 +153,12 @@ impl Squad {
 pub struct Sense {
     /// `+0x00`: the generation the client is running
     pub generation: Option<i64>,
-    /// `+0x0C`: members alive (`00103f70`)
-    pub alive: Option<i64>,
+    /// `+0x0C`: members in the squad's firing area (`00105330`), **not** members alive. The component's getter
+    /// (`00105230`) sums, over the members, "the last of the squad's areas I arrived in is the squad's present
+    /// one" (`00138190`: member `+0x14C` against squad `+0x274`). The squad's objective picks that area out of its
+    /// task's (`00173820`, `00105c50`), so a squad given another one senses 0 at once and counts up again as its
+    /// members get there. A squad without a task has no area and its members all count.
+    pub in_area: Option<i64>,
     /// `+0x1C`: the squad's dead, over its cells (`00102c10` subtracts them from the wanted count, so a member
     /// that is gone and not among them is made again)
     pub dead: Option<i64>,
@@ -171,7 +175,7 @@ impl Sense {
             },
             _ => None,
         };
-        Some(Sense { generation: int(0), alive: int(3), dead })
+        Some(Sense { generation: int(0), in_area: int(3), dead })
     }
 }
 
@@ -179,7 +183,7 @@ impl Sense {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Life {
     generation: i64,
-    alive: Option<i64>,
+    in_area: Option<i64>,
     dead: i64,
 }
 
@@ -188,19 +192,17 @@ impl Life {
         if let Some(g) = s.generation.filter(|g| *g != self.generation) {
             *self = Life { generation: g, ..Life::default() };
         }
-        self.alive = s.alive.or(self.alive);
+        self.in_area = s.in_area.or(self.in_area);
         self.dead = s.dead.unwrap_or(self.dead);
     }
 
-    /// The live count of `squad`, where it is known. Nobody alive is an answer only when the client runs the
-    /// squad's own generation and counts everyone wanted among the dead. Otherwise the client is about to make
-    /// the missing ones: a squad that has not spawned yet, or members that went away without being killed (in
-    /// the Breach three squads went to nobody at once and came back 50 s later). A script waiting for the
-    /// squad's death must not go on at that.
+    /// The live count of `squad`, where it is known: the bodies wanted less the dead, once the client runs the
+    /// squad's own generation. The client's own rule makes that the count: each frame it makes whoever is wanted,
+    /// not dead and not there (`00102c10`), and a member that dies or is deleted is counted dead (`001053f0`).
+    /// The sense carries no other living count (`in_area` is not one).
     pub fn of(&self, squad: &Squad, cells: usize) -> Option<i64> {
-        let n = self.alive?;
         let wanted: i64 = squad.wanted(cells).iter().map(|n| *n as i64).sum();
-        (self.generation == squad.generation && (n > 0 || self.dead >= wanted)).then_some(n)
+        (squad.generation > 0 && self.generation == squad.generation).then_some((wanted - self.dead).max(0))
     }
 }
 
@@ -283,23 +285,36 @@ mod tests {
     }
 
     #[test]
-    fn nobody_alive_is_a_death_only_when_all_are_counted_dead() {
+    fn the_living_are_the_wanted_less_the_dead() {
         let s = Squad { generation: 1, ..Squad::default() };
         let mut l = Life::default();
-        assert_eq!(l.of(&s, 2), None, "never sensed");
-        l.sense(Sense { generation: Some(0), alive: Some(0), dead: Some(0) });
-        assert_eq!(l.of(&s, 2), None, "not running yet");
-        l.sense(Sense { generation: Some(1), alive: Some(0), dead: Some(0) });
-        assert_eq!(l.of(&s, 2), None, "running, nobody made yet");
-        l.sense(Sense { alive: Some(2), ..Sense::default() });
-        assert_eq!(l.of(&s, 2), Some(2));
-        l.sense(Sense { alive: Some(0), ..Sense::default() });
-        assert_eq!(l.of(&s, 2), None, "gone but not dead: they are made again");
-        l.sense(Sense { alive: Some(1), dead: Some(1), ..Sense::default() });
-        assert_eq!(l.of(&s, 2), Some(1));
-        l.sense(Sense { alive: Some(0), dead: Some(2), ..Sense::default() });
-        assert_eq!(l.of(&s, 2), Some(0), "killed");
+        assert_eq!(l.of(&s, 3), None, "never sensed");
+        assert_eq!(l.of(&Squad::default(), 3), None, "not placed");
+        l.sense(Sense { generation: Some(0), in_area: Some(0), dead: Some(0) });
+        assert_eq!(l.of(&s, 3), None, "not running yet");
+        l.sense(Sense { generation: Some(1), in_area: Some(1), dead: None });
+        assert_eq!(l.of(&s, 3), Some(3));
+        l.sense(Sense { in_area: Some(3), dead: Some(1), ..Sense::default() });
+        assert_eq!(l.of(&s, 3), Some(2));
+        l.sense(Sense { in_area: Some(0), dead: Some(3), ..Sense::default() });
+        assert_eq!(l.of(&s, 3), Some(0), "killed");
         // brought back: the old dead no longer count
-        assert_eq!(l.of(&Squad { generation: 2, ..s }, 2), None);
+        let again = Squad { generation: 2, ..s };
+        assert_eq!(l.of(&again, 3), None);
+        l.sense(Sense { generation: Some(2), ..Sense::default() });
+        assert_eq!(l.of(&again, 3), Some(3));
+    }
+
+    /// The hangar's `sq_m0_fallen_gating` as sensed on 08:05:21 to 08:06:48: its objective gave it another firing
+    /// area and the three walked there. Nobody died and nobody went away.
+    #[test]
+    fn a_squad_on_its_way_to_another_area_is_alive() {
+        let s = Squad { generation: 1, ..Squad::default() };
+        let mut l = Life::default();
+        l.sense(Sense { generation: Some(1), in_area: Some(3), dead: None });
+        for n in [0, 1, 2, 3, 2, 3] {
+            l.sense(Sense { in_area: Some(n), ..Sense::default() });
+            assert_eq!(l.of(&s, 3), Some(3), "{n} in the area");
+        }
     }
 }

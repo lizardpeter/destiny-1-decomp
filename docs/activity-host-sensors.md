@@ -154,7 +154,9 @@ Source: `ps4-sensor-sense.md`. Writer `0x2D0640`, called from `0x2D0500`. One MS
 The sensor client record has its name at `+0`, B tag `+8`, A tag `+0xC`, revision `+0x10`, owner `+0x60`
 and dirty flag `+0x67`. B tags observed in this build: kind 0x01 → `0x80800357`, 0x02 → `0x808005D9`,
 0x03 → `0x80800830`, 0x04 → `0x80800387`, 0x0C → `0x80802C30`, 0x18 → `0x8080048A`, 0x1C → `0x808005C3`,
-0x27 → `0x80802B18`. A squad's live-member count is B `+0x0C`, proven with a member-death control.
+0x27 → `0x80802B18`. A squad's B `+0x0C` was taken for its live-member count
+(a member's death lowers it); it counts the members in the squad's present firing area (docs/mission-scripts.md,
+"Squads that seem to vanish").
 
 ## Completion (D1R, live captures)
 
