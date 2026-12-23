@@ -136,6 +136,8 @@ add_executable(d1-native
   src/native_system.cpp
   src/native_trophies.cpp
   src/native_identity.cpp
+  src/pc_network.cpp
+  src/pc_socket.cpp
   src/stats_overlay.cpp
   src/native_controller.cpp
   src/native_input.cpp
@@ -295,6 +297,13 @@ add_test(NAME frame-pace COMMAND frame-pace-test)
 add_executable(pc-audio-test tests/pc_audio_test.cpp)
 target_include_directories(pc-audio-test PRIVATE src)
 add_test(NAME pc-audio COMMAND pc-audio-test)
+add_executable(pc-socket-test tests/pc_socket_test.cpp src/pc_socket.cpp src/pc_network.cpp)
+target_include_directories(pc-socket-test PRIVATE src)
+target_link_libraries(pc-socket-test PRIVATE Threads::Threads)
+if(WIN32)
+  target_link_libraries(pc-socket-test PRIVATE ws2_32 -static)
+endif()
+add_test(NAME pc-socket COMMAND pc-socket-test)
 add_executable(voice-test tests/voice_test.cpp)
 target_include_directories(voice-test PRIVATE src)
 target_link_libraries(voice-test PRIVATE opus)

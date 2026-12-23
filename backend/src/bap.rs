@@ -130,6 +130,7 @@ pub enum Role {
 async fn serve_role(listener: TcpListener, role: Role) {
     loop {
         let Ok((sock, peer)) = listener.accept().await else { continue };
+        let _ = sock.set_nodelay(true); // small replies go at once
         tokio::spawn(crate::account::PLAYER.scope(std::cell::RefCell::new(None), async move {
             info!("bap: {role:?} connection from {peer}");
             match session(sock, role).await {

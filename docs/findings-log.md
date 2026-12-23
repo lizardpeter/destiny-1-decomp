@@ -2487,3 +2487,21 @@ scripts drive it.
 - **Erasing downloads**: `000b9130(1)` asks, `000bb170` does it once no container is in use: after a failed install (`001e35f0`, `001eb050`), on the start screen when a sentinel file is found (`007a0950`) or two buttons are held for 5 s (`007a0c20`).
 - A compiler trap: `engine/tag/tag_object.h`'s `tag_object` added to a pointer, so clang dropped a null check on its
   result (the replay test caught it). It computes with numbers now, as `tag_data` (tag_handle.h) did.
+
+## 2026-12-23: the network on a PC
+
+- DemonWare's sockets never block (012a2c10 is called with 0, 1; 012a8110 with 0), and nobody sets their buffer sizes, so play had
+  Windows' default 64 KB.
+- An overridden read costs one system call. Before: a poll, a look-up of the socket number under a lock, then the read; each send of a
+  datagram also took a second lock and a map look-up for a log line, and each BAP send copied its parts into a string.
+- Windows fails a datagram socket's next read after a packet sent earlier found no one (SIO_UDP_CONNRESET). DemonWare got "failed"
+  for it. Switched off, as is the same for expired packets (SIO_UDP_NETRESET).
+- The local address was 10.0.2.15 on every PC, and it is the host address in a session's data: two PCs could not have found each
+  other. It is now the address the PC reaches the backend from (or its default route's, with a backend on the same PC).
+  There is no relay and no STUN answer in the backend: play works on one PC and should on one local network, not across routers.
+- Winsock's select reports a failed connection; WSAPoll did not before Windows 10 2004. The old code used WSAPoll.
+- The backend's BAP listener (backend/src/bap.rs:132) does not set TCP_NODELAY on accepted connections. Suggested:
+  `let _ = sock.set_nodelay(true);` after the accept.
+- Wine puts every 127.0.0.x at 0.0.0.0: two D1_NET_ID instances cannot run under Wine.
+- Two instances (D1_NET_ID 15 and 16) at 640x360 formed a fireteam in orbit over these sockets. At 0.4 frames a second the
+  same join runs into the game's own limit of 17 s, after the encrypted handshake has gone through.

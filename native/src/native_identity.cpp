@@ -6,16 +6,11 @@
 #include <cstring>
 
 #include "hle.h"
+#include "pc_network.h"
 
 namespace d1 {
 
-bool native_player_online() {
-    static const bool online = [] {
-        const char* v = std::getenv("D1_NET");  // "link": online without a backend (research)
-        return (v && std::strcmp(v, "link") == 0) || std::getenv("D1_BACKEND") != nullptr;
-    }();
-    return online;
-}
+bool native_player_online() { return pc::network_on(); }
 
 size_t native_sign_on_token(const char* player, char* out, size_t capacity) {
     if (!player[0]) return 0;

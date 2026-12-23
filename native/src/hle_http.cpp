@@ -1,5 +1,5 @@
 // libSceHttp / libSceSsl. Requests to the services the backend replaces (see
-// backend_route in hle_net.cpp) are sent as plain HTTP/1.1 to the D1_BACKEND server, on
+// backend_route in pc_network.cpp) are sent as plain HTTP/1.1 to the D1_BACKEND server, on
 // port D1_BACKEND_HTTP_PORT (default 8080), with the original Host header, so the backend
 // sees which service was addressed. TLS is never used: libSceHttp is ours, so the game
 // cannot tell. Every other request fails as a DNS error, like a console with no route out.

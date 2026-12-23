@@ -58,7 +58,7 @@ int to_ps4_errno(int linux_errno);
 // GPU hooks (hle_gpu.cpp): guest memory the GPU can see, and write faults on pages it caches.
 bool gpu_active();  // the real renderer is running
 
-// Backend routing (hle_net.cpp): D1_BACKEND server, and whether a hostname belongs to the
+// Backend routing (pc_network.cpp): D1_BACKEND server, and whether a hostname belongs to the
 // services it replaces (then *addr_be is the server's IPv4 address).
 const char* backend_host();
 bool backend_route(const char* host, uint32_t* addr_be);
@@ -81,10 +81,6 @@ void hooks_system_tick();
 // game is in a state that allows them.
 void hooks_request_launch();
 void hooks_request_join();
-
-// Sockets the game opened (hle_net.cpp): `close` routes them to the network layer.
-bool net_is_socket(int fd);
-int net_close_socket(int fd);
 
 // Current world-controller state name (e.g. "bootflow:start"), or null (hooks.cpp).
 const char* game_state();

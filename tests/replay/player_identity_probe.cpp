@@ -12,6 +12,7 @@
 #define native_player_online native_player_online_real
 #include "native_identity.cpp"
 #undef native_player_online
+#include "pc_network.cpp"
 
 using namespace d1;
 using namespace d1::engine::platform;
