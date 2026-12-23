@@ -121,37 +121,68 @@ fn claimed(body: &Value) -> Option<i64> {
     Some(part(&part(&part(body, 1)?, 0)?, 1)?.int())
 }
 
-/// Pay a claim to the active character: the record goes, the item comes, into the equipment slot when that is empty, and
-/// the slot opens. A claim of a record there is none of (the same one again) pays nothing.
-fn pay(id: i64) -> Result<Pending, String> {
-    let time = invest::server_time();
+/// Give character `k` an item: into the equipment slot when that is empty, and the slot opens.
+fn give(a: &mut crate::account::Account, k: usize, hash: u32, state: &crate::progression::Unlocks, offset: i64) -> Result<(), String> {
+    let row = crate::gear::by_hash(hash).ok_or("no such item")?;
+    let carried = crate::inventory::room(&a.characters[k].items, hash) >= 1;
+    if !carried && !crate::inventory::lost_items_room(&a.characters[k].lost_items) {
+        return Err("its bucket and Lost Items are full".to_string());
+    }
+    let mut item = crate::account::new_item(a, offset, hash);
+    crate::gear::make_instance(&mut item, state)?;
+    // the slot's own expression and the item's: what is true wherever this item can be used
+    let (flags, _) = crate::gear::equip_flags(row);
+    let ch = &mut a.characters[k];
+    for f in flags {
+        ch.flags.insert(f, 2);
+    }
+    let worn = ch.items.iter().any(|i| i.equipped && crate::gear::by_hash(i.hash).is_some_and(|r| r.equipment_row == row.equipment_row));
+    item.equipped = carried && !worn && row.equipment_row.is_some();
+    if carried { &mut ch.items } else { &mut ch.lost_items }.push(item);
+    Ok(())
+}
+
+/// Do `f` with the account and the active character's place in it, and what an item is made with.
+fn with_active<R>(f: impl FnOnce(&mut crate::account::Account, usize, &crate::progression::Unlocks, i64) -> Result<R, String>) -> Result<R, String> {
     let active = crate::account::with(|a| a.active.and_then(|id| a.characters.iter().find(|c| c.id == id).cloned())).ok_or("no active character")?;
-    let state = crate::rewards::unlock_state(&invest::flag_settings(Some(&active)), time);
+    let state = crate::rewards::unlock_state(&invest::flag_settings(Some(&active)), invest::server_time());
     let offset = crate::account::id_offset();
     crate::account::with(|a| {
         let k = a.characters.iter().position(|c| c.id == active.id).ok_or("the character is gone")?;
+        f(a, k, &state, offset)
+    })
+}
+
+/// Pay a claim to the active character: the record goes, the item comes. A claim of a record there is none of (the same
+/// one again) pays nothing.
+fn pay(id: i64) -> Result<Pending, String> {
+    with_active(|a, k, state, offset| {
         let n = a.characters[k].loot.iter().position(|p| p.id == id).ok_or("no such record")?;
         let p = a.characters[k].loot[n].clone();
-        let row = crate::gear::by_hash(p.item).ok_or("no such item")?;
-        let carried = crate::inventory::room(&a.characters[k].items, p.item) >= 1;
-        if !carried && !crate::inventory::lost_items_room(&a.characters[k].lost_items) {
-            return Err("its bucket and Lost Items are full".to_string());
-        }
-        let mut item = crate::account::new_item(a, offset, p.item);
-        crate::gear::make_instance(&mut item, &state)?;
-        // the slot's own expression and the item's: what is true wherever this item can be used
-        let (flags, _) = crate::gear::equip_flags(row);
-        let ch = &mut a.characters[k];
-        for f in flags {
-            ch.flags.insert(f, 2);
-        }
-        let worn = ch.items.iter().any(|i| i.equipped && crate::gear::by_hash(i.hash).is_some_and(|r| r.equipment_row == row.equipment_row));
-        item.equipped = carried && !worn && row.equipment_row.is_some();
-        ch.loot.remove(n);
-        ch.loot_received.push(p.source.clone());
-        if carried { &mut ch.items } else { &mut ch.lost_items }.push(item);
+        give(a, k, p.item, state, offset)?;
+        a.characters[k].loot.remove(n);
+        a.characters[k].loot_received.push(p.source.clone());
         Ok(p)
     })
+}
+
+/// The incident the chest in A Guardian Rises' Breach sends when it is opened, with 1851. The server answers with the
+/// class's special weapon (D1 Reimagined's F49, from a capture of the live game).
+pub const INCIDENT_TUTORIAL_CHEST: u32 = 1131;
+
+/// The special weapon of each class (Titan, Hunter, Warlock) among the tutorial's items: the Preacher Mk. 20, the
+/// Calcutta-LR2 and the Tengoku FR2. The first two are seen in recordings of the mission (D1 Reimagined's notes); the
+/// third is the one left of the set.
+const TUTORIAL_SPECIALS: [u32; 3] = [3376481440, 1037965300, 1285470659];
+
+/// Give the active character its class's weapon from that chest.
+pub fn open_tutorial_chest() -> Result<u32, String> {
+    let hash = with_active(|a, k, state, offset| {
+        let hash = *TUTORIAL_SPECIALS.get(invest::creation_class(&a.characters[k].creation) as usize).ok_or("no such class")?;
+        give(a, k, hash, state, offset).map(|()| hash)
+    })?;
+    invest::mark_profile_dirty();
+    Ok(hash)
 }
 
 /// The world server's answer to a claim (`0x808017AB`): a status and the nonce. No failure status is known, so a claim
@@ -181,6 +212,20 @@ mod tests {
         let sent = announcement(0x827D_BAF0, &STARTER_RIFLE.1, 0xD1A0_0000_0000_0001, 3);
         let e = crate::ah::parse_envelope(&sent).unwrap();
         assert_eq!((e.incidents, e.body), (vec![1851], captured));
+    }
+
+    #[test]
+    fn the_chest_gives_the_classs_special_weapon() {
+        let _store = crate::account::test_store();
+        invest::new_character(String::new());
+        let id = crate::account::characters()[0].id;
+        assert!(invest::select_character(id));
+        let hash = open_tutorial_chest().unwrap();
+        let ch = crate::account::characters()[0].clone();
+        assert_eq!(hash, TUTORIAL_SPECIALS[invest::creation_class(&ch.creation) as usize]);
+        assert!(invest::take_profile_dirty());
+        assert!(ch.items.iter().any(|i| i.hash == hash && i.equipped), "a new character has nothing in that slot");
+        assert_eq!(crate::gear::by_hash(hash).unwrap().equipment_row, crate::gear::by_hash(TUTORIAL_SPECIALS[0]).unwrap().equipment_row);
     }
 
     #[test]

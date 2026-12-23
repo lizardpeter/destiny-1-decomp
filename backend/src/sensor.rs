@@ -68,6 +68,8 @@ pub struct RowKey {
 /// Others are declared by the world but held back until their layout is established: a wrong
 /// tag would make the client misread every entry after it in the frame.
 pub mod kind {
+    /// The activity's scoreboard (0x808008D0): crate::scoreboard.
+    pub const SCOREBOARD: u8 = 15;
     /// A cinematic (0x8080254D).
     pub const CINEMATIC: u8 = 6;
     /// A player trigger volume (0x80800463 {bool enabled, i32 arming}).
@@ -118,6 +120,7 @@ pub fn a_tag(kind: u8) -> Option<&'static str> {
         kind::PLAYER_MONITOR => Some("0x808006eb"),
         kind::PLAYER_OBJECTIVE => Some(crate::objectives::TYPE),
         kind::TRIGGER_GROUP => Some(TRIGGER_GROUP_TYPE),
+        kind::SCOREBOARD => Some(crate::scoreboard::TYPE),
         _ => None,
     }
 }
@@ -129,6 +132,10 @@ pub const DEVICE_COMMAND_TYPE: u32 = 0x8080_279A;
 /// object's sense.
 pub const INTERACTABLE_COMMAND_TYPE: u32 = 0x8080_2140;
 pub const INTERACTABLE_SENSE_TYPE: i64 = 0x8080_2021;
+/// What makes an object one a player can pick up (an empty command), and what its sense then says of the carrier
+/// (D1 Reimagined's, row_encoders.rs; no object has been carried here yet).
+pub const CARRY_COMMAND_TYPE: u32 = 0x8080_063A;
+pub const CARRY_SENSE_TYPE: i64 = 0x8080_0478;
 
 pub const SQUAD_TYPE: &str = "0x8080071e";
 pub const MEMBER_TYPE: &str = "0x80800868";
@@ -258,26 +265,35 @@ pub fn none_ref(b: &mut [u8], at: usize) {
     b[at + 6..at + 8].copy_from_slice(&(-1i16).to_le_bytes());
 }
 
+/// Where the scripts have sent an object's device, and how often: the client goes to a position when the count
+/// rises, at once when that of the snaps does too.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Device {
+    pub moves: i64,
+    pub snaps: i64,
+    pub position: f32,
+}
+
 /// What the scripts have done to an object.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ObjectState {
     /// counts creations (the client re-creates an object whose incarnation changes)
     pub incarnation: i64,
     pub present: bool,
-    /// set_device_position: (revision, position)
-    pub device: Option<(i64, f32)>,
+    pub device: Option<Device>,
     /// whether players may use it: everyone (enable_all_players) or nobody; None: the scripts never said
     pub enabled: Option<bool>,
+    /// players may pick it up and carry it (make_carryable)
+    pub carryable: bool,
 }
 
 /// An object's A value (`0x808007D9`): `+0` incarnation, `+4` device revision, `+8` present,
 /// `+0xC` a row reference (none), `+0x20` a command list (`0x80804117`: a count, up to three
-/// typed values). A device that has been moved carries one device command (`0x8080279A`: three
-/// (i32, i32, f32) channels), each (revision, position, position as f32). That is the form D1
-/// Reimagined saw open the Breach's grey barrier (their F41, run agr19, from the 01.24 reference's
-/// activation); channel 2 alone, their later reading of a live capture (F52), left it closed here
-/// (a run stood at the barrier, (408.6, -788.2)). Their note: with every channel set the client
-/// snaps the device rather than moving it.
+/// typed values). A device that has been moved carries one device command (`0x8080279A`): three channels
+/// {i32 moves, i32 snaps, f32 value}. The client (`005d33a0`) takes a channel's value when its moves rise above
+/// those it has had, and goes there at once instead of moving when the snaps have risen too. Channel 2 is the
+/// position (`005d2920`); the other two (`005d26c0`, `005d27f0`) are left where they are, with the values the live
+/// host sent (1 and 0: D1 Reimagined's reading of a capture, ps4-56578-agr-audit-2026-11-07.md).
 ///
 /// An interactable carries `0x80802140` {i8 mode, a player filter's row, i32 latch stamp, latch}. The client
 /// (`003c67b0`) keeps mode == 1 as "closed" and the filter; who may use the object is (not closed) xor (the
@@ -291,14 +307,17 @@ pub fn object_value(o: &ObjectState) -> Value {
     if let Some(open) = o.enabled {
         commands.push(typed(INTERACTABLE_COMMAND_TYPE, vec![int(if open { 2 } else { 1 }), Some(none_ref.clone()), int(0), Some(Value::Bool(false))]));
     }
-    if let Some((revision, position)) = o.device {
-        let channel = [int(revision), int(position as i64), Some(Value::Float(position))];
-        commands.push(typed(DEVICE_COMMAND_TYPE, channel.iter().cycle().take(9).cloned().collect()));
+    if let Some(d) = o.device {
+        let channel = |moves, snaps, value| [int(moves), int(snaps), Some(Value::Float(value))];
+        commands.push(typed(DEVICE_COMMAND_TYPE, [channel(0, 0, 1.0), channel(0, 0, 0.0), channel(d.moves, d.snaps, d.position)].concat()));
+    }
+    if o.carryable {
+        commands.push(typed(CARRY_COMMAND_TYPE, Vec::new()));
     }
     let commands = Value::Struct(vec![int(commands.len() as i64), Some(Value::Array(commands))]);
     Value::Struct(vec![
         int(o.incarnation.max(1)),
-        int(o.device.map_or(0, |d| d.0)),
+        int(o.device.map_or(0, |d| d.moves)),
         Some(Value::Bool(o.present)),
         Some(none_ref),
         Some(commands),
@@ -385,14 +404,18 @@ pub struct RowTable {
     held: Vec<RowKey>,
     /// every group the client has sensed rows of
     sensed_groups: BTreeSet<u32>,
-    /// groups of a declared slice set the client has not sensed yet (`unbound` goes out until it does)
-    awaiting: BTreeSet<u32>,
+    /// how many slice sets were declared in the world: numbers the entries of `awaiting` and `unbound`
+    batches: u32,
+    /// (slice set, group): the groups with sensed rows of which the client has not sensed a row that slice set
+    /// brought (`unbound` goes out until it does). A group's rows are spread over slice sets (A Guardian Rises'
+    /// script group has rows on the highway and in the Breach), so sensing one says nothing about the others'.
+    awaiting: BTreeSet<(u32, u32)>,
     /// Rows declared in the world that the client may not have bound yet. After `DECLARE_WINDOW` only these are
     /// repeated: the client applies every row a frame carries again, changed or not (`0x2D0CD0` marks it,
     /// `0x2D2F30` hands it over), and a squad's row applied again takes away its place in its task
     /// (`0x1046B0`, squad +0x3F0 = -1), so that it is given the best one afresh (`0x173820`) instead of
     /// keeping the one it has.
-    unbound: BTreeSet<RowKey>,
+    unbound: BTreeMap<RowKey, u32>,
     first_frame: Option<Instant>,
     last_frame: Option<Instant>,
     /// The client's first sense of this world arrived: deltas from now on.
@@ -449,8 +472,9 @@ impl RowTable {
             waiting: BTreeMap::new(),
             held,
             sensed_groups: BTreeSet::new(),
+            batches: 0,
             awaiting: BTreeSet::new(),
-            unbound: BTreeSet::new(),
+            unbound: BTreeMap::new(),
             first_frame: None,
             last_frame: None,
             in_world: false,
@@ -469,7 +493,7 @@ impl RowTable {
     /// values; new ones start at their idle value and go out in full lists for `DECLARE_WINDOW`.
     /// Returns how many were new.
     pub fn declare(&mut self, more: &[Declared], now: Instant) -> usize {
-        let mut added = 0;
+        let mut added = Vec::new();
         for d in more {
             if self.rows.contains_key(&d.key) {
                 continue;
@@ -479,19 +503,40 @@ impl RowTable {
             }
             let a = if d.has_a { self.waiting.remove(&d.key).or_else(|| idle_value(d.key.kind)) } else { None };
             self.rows.insert(d.key, Row { has_a: d.has_a, has_b: d.has_b, a, dirty: true });
-            self.unbound.insert(d.key);
-            added += 1;
+            added.push(d.key);
         }
-        if added > 0 && self.in_world {
-            self.full_until = Some(now + DECLARE_WINDOW);
-            // A slice set's rows are bound when the client has loaded it, which can be long after
-            // it reports loading (minutes on the bench): until the client senses rows of each new
-            // group that has sensed (B) rows, the new rows keep going out. (In A Guardian Rises
-            // the Breach's 150 rows were still pending in the client minutes after the window.)
-            let fresh: Vec<u32> = more.iter().filter(|d| d.has_b).map(|d| d.key.group).filter(|g| !self.sensed_groups.contains(g)).collect();
-            self.awaiting.extend(fresh);
+        self.await_binding(&added, now);
+        added.len()
+    }
+
+    /// The client is about to bind `keys` (rows of a slice set it loads, for the first time or again).
+    ///
+    /// A slice set's rows are bound when the client has loaded it, which can be long after it reports loading
+    /// (minutes on the bench): until the client senses one of the rows it brought of each group that has sensed
+    /// (B) rows, they keep going out. (In A Guardian Rises the Breach's 150 rows were still pending in the client
+    /// minutes after the window.)
+    pub fn await_binding(&mut self, keys: &[RowKey], now: Instant) {
+        if keys.is_empty() || !self.in_world {
+            return;
         }
-        added
+        self.full_until = Some(now + DECLARE_WINDOW);
+        self.batches += 1;
+        for k in keys {
+            if let Some(r) = self.rows.get(k) {
+                self.unbound.insert(*k, self.batches);
+                if r.has_b {
+                    self.awaiting.insert((self.batches, k.group));
+                }
+            }
+        }
+    }
+
+    /// The client named one of its rows: it has bound that one, and with it those of the same bundle.
+    pub fn bound(&mut self, key: &RowKey) {
+        let Some(&batch) = self.unbound.get(key) else { return };
+        self.unbound.retain(|k, b| k.group != key.group || *b != batch);
+        self.awaiting.remove(&(batch, key.group));
+        info!("sensor: the client names {:08X}/{}/{}: the rows of its group in that slice set are bound", key.group, key.kind, key.index);
     }
 
     /// Grant authority blocks 0..bubbles and the domain block to `machine` (the client's 8-byte
@@ -574,6 +619,12 @@ impl RowTable {
         true
     }
 
+    /// Put `v` in the activity's scoreboard row. False when the world has none.
+    pub fn set_scoreboard(&mut self, v: Value) -> bool {
+        let Some(k) = self.rows.keys().find(|k| k.kind == kind::SCOREBOARD).copied() else { return false };
+        self.set_value(k, v)
+    }
+
     /// The cinematic rows (kind 6) of the table, in name order.
     pub fn cinematics(&self) -> Vec<RowKey> {
         self.rows.iter().filter(|(k, r)| k.kind == kind::CINEMATIC && r.has_a).map(|(k, _)| *k).collect()
@@ -627,7 +678,7 @@ impl RowTable {
             self.encode(stamp, true, &keys)
         } else if !self.awaiting.is_empty() && retry_due {
             // only what the client may still have to be told, and what changed
-            let keys: Vec<RowKey> = self.rows.iter().filter(|(k, r)| r.dirty || self.unbound.contains(k)).map(|(k, _)| *k).collect();
+            let keys: Vec<RowKey> = self.rows.iter().filter(|(k, r)| r.dirty || self.unbound.contains_key(k)).map(|(k, _)| *k).collect();
             self.encode(stamp, true, &keys)
         } else {
             let keys: Vec<RowKey> = self.rows.iter().filter(|(_, r)| r.dirty).map(|(k, _)| *k).collect();
@@ -696,11 +747,8 @@ impl RowTable {
         // which groups the client senses rows of (logged when that set changes)
         if let Some(full) = parse_sense(data) {
             let groups: BTreeSet<u32> = full.entries.iter().map(|(k, _)| k.group).collect();
-            for g in &groups {
-                if self.awaiting.remove(g) {
-                    self.unbound.retain(|k| k.group != *g);
-                    info!("sensor: the client senses group {g:08X}: its rows are bound");
-                }
+            for (k, _) in &full.entries {
+                self.bound(k);
             }
             if !groups.is_subset(&self.sensed_groups) {
                 self.sensed_groups.extend(groups.iter().copied());
@@ -951,14 +999,23 @@ pub fn object_alive(image: &Value) -> Option<(i64, bool)> {
 /// Whether an object's sense (`0x80800387`) says a player has used it: its component list (`+0x20`) then
 /// holds the interactable's latch, `0x80802021` {used, stamp} (`003c6f50`, set by `003c6c10` on use).
 pub fn object_used(image: &Value) -> bool {
+    component_says(image, INTERACTABLE_SENSE_TYPE)
+}
+
+/// Whether an object's sense says that somebody carries it: `0x80800478` {carried, the carrier's key} among its
+/// components.
+pub fn object_held(image: &Value) -> bool {
+    component_says(image, CARRY_SENSE_TYPE)
+}
+
+/// Whether the component of type `ty` in an object's sense begins with true.
+fn component_says(image: &Value, ty: i64) -> bool {
     let Value::Struct(f) = image else { return false };
     let Some(Some(Value::Struct(list))) = f.get(4) else { return false };
     let Some(Some(Value::Array(items) | Value::Struct(items))) = list.get(1) else { return false };
     items.iter().flatten().any(|i| match i {
         Value::Struct(t) => match (t.first(), t.get(1)) {
-            (Some(Some(ty)), Some(Some(Value::Struct(v)))) => {
-                ty.int() == INTERACTABLE_SENSE_TYPE && matches!(v.first(), Some(Some(Value::Bool(true))))
-            }
+            (Some(Some(of)), Some(Some(Value::Struct(v)))) => of.int() == ty && matches!(v.first(), Some(Some(Value::Bool(true)))),
             _ => false,
         },
         _ => false,
@@ -1386,6 +1443,17 @@ pub(crate) mod tests {
         t.on_sense(&sense(false, Some(there)));
         let (_, _, init, e) = decode(&t.tick(at(late + 5000)).unwrap());
         assert!(!init && e.is_empty(), "a heartbeat");
+        // the next slice set brings a row of a group sensed before: it is repeated until it is sensed itself
+        let next = squad(there.group, 15);
+        assert_eq!(t.declare(&[both(next)], at(late + 6000)), 1);
+        let later = late + 7000 + DECLARE_WINDOW.as_millis() as u64;
+        t.on_sense(&sense(false, Some(there)));
+        assert_eq!(names(t.tick(at(later)).unwrap()), [next]);
+        t.on_sense(&sense(false, Some(next)));
+        assert!(names(t.tick(at(later + 5000)).unwrap()).is_empty());
+        // and so are the rows of a slice set the client loads again
+        t.await_binding(&[next], at(later + 6000));
+        assert_eq!(names(t.tick(at(later + 7000 + DECLARE_WINDOW.as_millis() as u64)).unwrap()), [next]);
     }
 
     #[test]
@@ -1521,7 +1589,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_moved_device_carries_its_command() {
-        let v = object_value(&ObjectState { incarnation: 1, present: true, device: Some((1, 1.0)), enabled: None });
+        let v = object_value(&ObjectState { incarnation: 1, present: true, device: Some(Device { moves: 1, snaps: 0, position: 1.0 }), enabled: None, carryable: false });
         let mut w = BitWriter::default();
         invest::encode(&mut w, OBJECT_TYPE, &v);
         let bytes = w.finish();
@@ -1538,13 +1606,12 @@ pub(crate) mod tests {
         let Some(Value::Struct(typed)) = &cmds[0] else { panic!("{:?}", cmds[0]) };
         assert_eq!(typed[0], Some(Value::Int(DEVICE_COMMAND_TYPE as i64)));
         let Some(Value::Struct(ch)) = &typed[1] else { panic!("{:?}", typed[1]) };
-        for c in 0..3 {
-            assert_eq!(ch[3 * c].as_ref().unwrap().int(), 1, "revision");
-            assert_eq!(ch[3 * c + 1].as_ref().unwrap().int(), 1, "position");
-            assert!(matches!(ch[3 * c + 2], Some(Value::Float(p)) if p == 1.0));
-        }
+        // as the live host armed a tripmine: only the position's channel moves, and nothing snaps
+        let sent: Vec<(i64, i64, &Option<Value>)> = ch.chunks(3).map(|c| (c[0].as_ref().unwrap().int(), c[1].as_ref().unwrap().int(), &c[2])).collect();
+        let f = |v| Some(Value::Float(v));
+        assert_eq!(sent, [(0, 0, &f(1.0)), (0, 0, &f(0.0)), (1, 0, &f(1.0))]);
         // a created object with no device: an empty command list, and nothing left over
-        let v = object_value(&ObjectState { incarnation: 1, present: true, device: None, enabled: None });
+        let v = object_value(&ObjectState { incarnation: 1, present: true, device: None, enabled: None, carryable: false });
         let mut w = BitWriter::default();
         invest::encode(&mut w, OBJECT_TYPE, &v);
         let n = w.finish().len();
@@ -1573,14 +1640,16 @@ pub(crate) mod tests {
 
     #[test]
     fn an_enabled_object_is_for_everyone() {
-        let on = ObjectState { incarnation: 1, present: true, device: None, enabled: Some(true) };
+        let on = ObjectState { incarnation: 1, present: true, device: None, enabled: Some(true), carryable: false };
         let c = commands(&on);
         // mode 2 (not closed), no player filter, the latch at rest
         let none = Value::Struct(vec![Some(Value::Int(NONE_HASH as u32 as i32 as i64)), Some(Value::Int(-1)), Some(Value::Int(-1))]);
         let want = Value::Struct(vec![Some(Value::Int(2)), Some(none), Some(Value::Int(0)), Some(Value::Bool(false))]);
         assert_eq!(c, [(INTERACTABLE_COMMAND_TYPE as i64, want)]);
         // with a device both commands go, and an object nobody enabled carries none
-        let types: Vec<i64> = commands(&ObjectState { device: Some((1, 1.0)), ..on }).iter().map(|c| c.0).collect();
+        let carried = commands(&ObjectState { carryable: true, enabled: None, ..on });
+        assert_eq!((carried.len(), carried[0].0), (1, CARRY_COMMAND_TYPE as i64));
+        let types: Vec<i64> = commands(&ObjectState { device: Some(Device { moves: 1, snaps: 0, position: 1.0 }), ..on }).iter().map(|c| c.0).collect();
         assert_eq!(types, [INTERACTABLE_COMMAND_TYPE as i64, DEVICE_COMMAND_TYPE as i64]);
         assert!(commands(&ObjectState { enabled: None, ..on }).is_empty());
         // closed: mode 1, the rest the same

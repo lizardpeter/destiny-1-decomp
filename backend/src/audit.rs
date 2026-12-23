@@ -145,7 +145,20 @@ struct Outcome {
     asked: BTreeSet<RowKey>,
 }
 
+/// What the simulated party does.
+#[derive(Clone, Copy, PartialEq)]
+enum Party {
+    /// it goes through each volume and on
+    Passes,
+    /// it stays in every volume the scripts ask about, and nobody it fights gets to where he is sent (plates to hold)
+    Holds,
+}
+
 fn run(mission: Arc<Mission>, names: Arc<RowNames>, assume: bool) -> Outcome {
+    run_as(mission, names, assume, Party::Passes)
+}
+
+fn run_as(mission: Arc<Mission>, names: Arc<RowNames>, assume: bool, party: Party) -> Outcome {
     let lab = Arc::new(Lab { assume, s: Default::default(), turn: Condvar::new(), idle: Condvar::new() });
     let world: Shared = Default::default();
     let phases = mission.phase_names().len();
@@ -156,6 +169,7 @@ fn run(mission: Arc<Mission>, names: Arc<RowNames>, assume: bool) -> Outcome {
     let mut asked: BTreeSet<RowKey> = BTreeSet::new();
     let mut coming: HashSet<RowKey> = HashSet::new();
     let mut objects: HashMap<RowKey, (bool, bool)> = HashMap::new();
+    let mut carryable: HashSet<RowKey> = HashSet::new();
     let mut news = 0;
     let mut standing: HashSet<RowKey> = HashSet::new();
     let mut members: HashMap<RowKey, Body> = HashMap::new();
@@ -175,7 +189,7 @@ fn run(mission: Arc<Mission>, names: Arc<RowNames>, assume: bool) -> Outcome {
                 due.entry(t + APPEAR).or_default().push(Event::Stands(k, true));
                 due.entry(t + DIE).or_default().push(Event::Stands(k, false));
             }
-            let there = !world.lock().unwrap().triggered.contains(&k) && k.kind != kind::OBJECT || objects.get(&k) == Some(&(true, true)) && crate::sensor::use_is_reported(k);
+            let there = !world.lock().unwrap().triggered.contains(&k) && k.kind != kind::OBJECT || objects.get(&k) == Some(&(true, true));
             if there && coming.insert(k) {
                 due.entry(t + REACH).or_default().push(if k.kind == kind::PLAYER_MONITOR { Event::Inside(k, true) } else { Event::Reach(k) });
             }
@@ -201,7 +215,11 @@ fn run(mission: Arc<Mission>, names: Arc<RowNames>, assume: bool) -> Outcome {
                         ObjectOp::Destroy => *there = false,
                         ObjectOp::Enable => *enabled = true,
                         ObjectOp::Disable => *enabled = false,
-                        ObjectOp::DevicePosition(_) => {}
+                        ObjectOp::Carryable => {
+                            *enabled = true;
+                            carryable.insert(*k);
+                        }
+                        ObjectOp::DevicePosition(_) | ObjectOp::SnapDevice(_) => {}
                     }
                 }
                 Command::SquadCounts(k, n) => placed.entry(*k).or_default().counts = Some(n.clone()),
@@ -274,6 +292,9 @@ fn run(mission: Arc<Mission>, names: Arc<RowNames>, assume: bool) -> Outcome {
                 Event::Reach(k) => {
                     if k.kind == kind::OBJECT {
                         w.used.insert(k);
+                        if carryable.contains(&k) {
+                            w.held.insert(k);
+                        }
                     } else {
                         // a trigger armed again is entered again
                         w.triggered.insert(k);
@@ -285,16 +306,16 @@ fn run(mission: Arc<Mission>, names: Arc<RowNames>, assume: bool) -> Outcome {
                     if inside {
                         w.entered.insert(k);
                     }
-                    if inside {
+                    if inside && party == Party::Passes {
                         due.entry(t + LEAVE).or_default().push(Event::Inside(k, false));
-                    } else {
+                    } else if !inside {
                         coming.remove(&k);
                     }
                 }
                 Event::Alive(k, generation, n) => {
                     if placed.get(&k).is_some_and(|q| q.generation == generation) {
                         bodies.insert(k, n);
-                        report(&mut w, k, &bodies, &members, t);
+                        report(&mut w, k, &bodies, &members, t, party);
                         let own = w.own.clone();
                         w.members_alive.extend(squads::members(k).into_iter().filter(|(m, _)| !own.contains(m)).map(|(m, _)| (m, n > 0)));
                     }
@@ -308,7 +329,7 @@ fn run(mission: Arc<Mission>, names: Arc<RowNames>, assume: bool) -> Outcome {
                             w.dropping.remove(&k);
                         }
                         if let Some((squad, _)) = squads::member(k) {
-                            report(&mut w, squad, &bodies, &members, t);
+                            report(&mut w, squad, &bodies, &members, t, party);
                         }
                     }
                 }
@@ -416,11 +437,11 @@ impl Body {
 }
 
 /// What the host makes of the client's senses of a squad and of its members with rows of their own.
-fn report(w: &mut World, squad: RowKey, bodies: &HashMap<RowKey, i64>, members: &HashMap<RowKey, Body>, t: u64) {
+fn report(w: &mut World, squad: RowKey, bodies: &HashMap<RowKey, i64>, members: &HashMap<RowKey, Body>, t: u64, party: Party) {
     let own = squads::members(squad).iter().filter(|(m, _)| w.own.contains(m) && members.get(m).is_some_and(|b| b.alive)).count() as i64;
     let n = bodies.get(&squad).copied().unwrap_or(0) + own;
     w.report_squad(squad, Some(n), script::TICK * t as u32);
-    w.squad_in_area.insert(squad, n);
+    w.squad_in_area.insert(squad, if party == Party::Holds { 0 } else { n });
 }
 
 fn worlds() -> Vec<String> {
@@ -447,7 +468,7 @@ fn names() -> Arc<RowNames> {
 
 /// The missions that do not reach their end here, and why (docs/mission-scripts.md, "Audit"). Anything else that
 /// stops is something the interpreter no longer does.
-const UNFINISHED: [&str; 3] = ["raid_epiphany", "strike_reliquary", "venus_raid_1"];
+const UNFINISHED: [&str; 1] = ["venus_raid_1"];
 
 #[test]
 fn every_mission_runs_to_its_end_but_the_known_ones() {
@@ -490,13 +511,14 @@ fn squad_names_agree_with_the_scripts_objectives() {
     assert!(told > 2000 && said > 200, "{told} squads told their objective, {said} by name too");
 }
 
-/// One mission's commands, for looking into it: D1B_AUDIT_WORLD=<world>, and the scripts' log on stdout.
+/// One mission's commands, for looking into it: D1B_AUDIT_WORLD=<world>, D1B_AUDIT_HOLDS=1 for the party that holds, and the scripts' log on stdout.
 #[test]
 #[ignore = "prints one mission's run"]
 fn trace_of_one_mission() {
     let _ = tracing_subscriber::fmt().with_ansi(false).without_time().try_init();
     let w = std::env::var("D1B_AUDIT_WORLD").expect("D1B_AUDIT_WORLD");
-    let o = run(load(&w).unwrap(), names(), false);
+    let party = if std::env::var_os("D1B_AUDIT_HOLDS").is_some() { Party::Holds } else { Party::Passes };
+    let o = run_as(load(&w).unwrap(), names(), false, party);
     println!("{} of {} phases, completed {}, {} s; blocked on {:?}", o.phases_begun, o.phases, o.completed, o.seconds, o.blocked);
 }
 

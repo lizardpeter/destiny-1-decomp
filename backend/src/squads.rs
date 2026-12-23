@@ -97,6 +97,11 @@ pub fn task(objective: RowKey, name: &str) -> Option<(i64, i64)> {
     tasks.iter().position(|(n, _)| *n == h).map(|i| (i as i64, tasks[i].1))
 }
 
+/// An objective's task by its index: the same two numbers.
+pub fn task_at(objective: RowKey, index: usize) -> Option<(i64, i64)> {
+    tables().objectives.get(&(objective.group, objective.index))?.get(index).map(|t| (index as i64, t.1))
+}
+
 /// The task a squad's own name says: `sq_base_legionary_c` is made for the task `base_legionary` of its group's
 /// objective, `sq_fallen_garage_exit` for `garage_exit`. Tasks are known by the hash of their name only, so a match
 /// is a 32-bit hash found by the squad's name or by an ending of it (of two words or more, with or without its

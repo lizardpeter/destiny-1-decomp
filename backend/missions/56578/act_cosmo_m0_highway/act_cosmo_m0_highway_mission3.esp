@@ -1,0 +1,24 @@
+# A Guardian Rises, phase cosmo_m0_phase01_breach: to the wall, then to the rifle. Ours; it has the name of
+# D1 Reimagined's file for this phase, so the loader takes it instead of theirs.
+#
+# Theirs calls the weapon found 3 s after it is made (nothing they had seen says what completes that
+# objective), so "get a weapon" is gone before the player could reach it. The objective has a trigger of its
+# own (row 29/35) around the rifle, and in their recorded steps the host went on when it fired. The way on
+# leads past it; the limit is ours, so that a trigger that never comes does not hold up the mission.
+act_cosmo_m0_highway_goto_nav obj_investigate_wall
+act_cosmo_m0_highway_goto_nav obj_get_weapon
+object o_weapon
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    obj_investigate_wall.announce()
+    sleep_until(obj_investigate_wall.reached())
+    obj_investigate_wall.finish()
+    obj_get_weapon.announce()
+    # the host lays the starter rifle there (loot.rs)
+    o_weapon.create()
+    sleep_until_timeout(obj_get_weapon.reached(), 300)
+    obj_get_weapon.finish()

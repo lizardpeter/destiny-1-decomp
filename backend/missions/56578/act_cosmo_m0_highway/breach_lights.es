@@ -14,10 +14,13 @@ object o_breach_control
 object o_breach_doors_lights
 object o_breach_gating_lights
 player_trigger pt_nux_ghost_light_up_start
+player_trigger pt_nux_ghost_light_up_continue
+player_trigger pt_nux_first_fallen_wall_climb
 
 @startup()
 script sc_breach_lights():
-    sleep_until(pt_nux_ghost_light_up_start.is_triggered())
+    # the two behind it are for a player who was past the first before the Breach had loaded
+    sleep_until(pt_nux_ghost_light_up_start.is_triggered() or pt_nux_ghost_light_up_continue.is_triggered() or pt_nux_first_fallen_wall_climb.is_triggered())
     sleep(22)
     o_breach_control.create()
     o_breach_doors_lights.create()

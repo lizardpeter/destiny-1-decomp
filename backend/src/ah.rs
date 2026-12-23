@@ -686,6 +686,11 @@ pub struct Host {
     /// When the lifetime went active, and whether the activity has completed.
     live_since: Option<std::time::Instant>,
     completed: bool,
+    /// The tutorial's chest has been opened in this run.
+    chest_opened: bool,
+    /// The player's character and what it did, for the scoreboard.
+    character: Option<u64>,
+    score: crate::scoreboard::Score,
     /// The start slice set's cinematics still to play, and the one playing (D1B_PHASE_START).
     cinematics: Vec<crate::sensor::RowKey>,
     playing: Option<crate::sensor::RowKey>,
@@ -738,6 +743,9 @@ impl Default for Host {
             machine: None,
             live_since: None,
             completed: false,
+            chest_opened: false,
+            character: None,
+            score: Default::default(),
             cinematics: Vec::new(),
             playing: None,
             logged_bodies: Default::default(),
@@ -879,9 +887,12 @@ impl Host {
                         }
                         ObjectOp::Enable => o.enabled = Some(true),
                         ObjectOp::Disable => o.enabled = Some(false),
-                        ObjectOp::DevicePosition(p) => {
-                            let revision = o.device.map_or(0, |d| d.0) + 1;
-                            o.device = Some((revision, p));
+                        ObjectOp::Carryable => o.carryable = true,
+                        ObjectOp::DevicePosition(position) | ObjectOp::SnapDevice(position) => {
+                            let d = o.device.get_or_insert_with(Default::default);
+                            d.moves += 1;
+                            d.snaps += i64::from(matches!(op, ObjectOp::SnapDevice(_)));
+                            d.position = position;
                         }
                     }
                     let o = *o;
@@ -957,6 +968,16 @@ impl Host {
                         None => warn!("activity host: squad {:08X}/1/{}: its objective has no task {name:?}", k.group, k.index),
                     }
                 }
+                Command::SquadTaskAt(k, index) => {
+                    let s = self.squad(k);
+                    match s.objective.and_then(|o| crate::squads::task_at(o, index)) {
+                        Some(t) => {
+                            s.task = Some(t);
+                            self.send_squad(k);
+                        }
+                        None => warn!("activity host: squad {:08X}/1/{}: its objective has no task {index}", k.group, k.index),
+                    }
+                }
                 Command::SquadCounts(k, counts) => {
                     self.squad(k).counts = Some(counts);
                     self.send_squad(k);
@@ -964,6 +985,7 @@ impl Host {
                 Command::Phase(p, region) => info!("activity host: script phase {p} (region {region:?})"),
                 Command::Complete => self.complete(),
                 Command::EndGame(after) => {
+                    self.send_scoreboard();
                     if let Some(t) = self.rows.as_mut() {
                         t.set_lifetime(crate::sensor::lifetime::RESULTS);
                     }
@@ -1227,6 +1249,12 @@ impl Host {
                             info!("activity host: object {:08X}/4/{}: {}", k.group, k.index, if alive { "alive" } else { "gone" });
                         }
                     }
+                    let held = crate::sensor::object_held(&image);
+                    let mut world = w.lock().unwrap();
+                    if if held { world.held.insert(k) } else { world.held.remove(&k) } {
+                        info!("activity host: object {:08X}/4/{} {}", k.group, k.index, if held { "picked up" } else { "let go" });
+                    }
+                    drop(world);
                     if crate::sensor::object_used(&image) && w.lock().unwrap().used.insert(k) {
                         info!("activity host: object {:08X}/4/{} used", k.group, k.index);
                     }
@@ -1314,6 +1342,14 @@ impl Host {
         out
     }
 
+    /// The client copies the scoreboard to its rewards screen only until the lifetime is at ended.
+    fn send_scoreboard(&mut self) {
+        let (Some(t), Some(c)) = (self.rows.as_mut(), self.character) else { return };
+        if t.set_scoreboard(crate::scoreboard::value(&[(c, self.score)])) {
+            info!("activity host: scoreboard: {:?}", self.score);
+        }
+    }
+
     /// The activity completed: the lifetime goes to results and the player is paid. This is
     /// where the scripts' completion will land. Not yet sent: the live host's message 18 with
     /// incidents 965/3235/2937/2009/614 and the 0x80800595 body (docs/activity-host-sensors.md).
@@ -1326,6 +1362,7 @@ impl Host {
             return;
         }
         self.completed = true;
+        self.send_scoreboard();
         if let Some(t) = self.rows.as_mut() {
             t.set_lifetime(crate::sensor::lifetime::RESULTS);
         }
@@ -1369,13 +1406,23 @@ impl Host {
         }
     }
 
-    /// The client reports loading `regions` (slice sets): add their bundles' rows to the table.
-    fn declare_regions(&mut self, regions: &[i32]) {
+    /// The client, in slice set `from`, reports loading `regions` (slice sets): add their bundles' rows to the table.
+    fn declare_regions(&mut self, regions: &[i32], from: i32) {
         let (Some((index, _)), Some(table), Some(t)) = (self.activity, self.rows.as_mut(), crate::sensor::world_tables()) else { return };
         let Some((world, _, group)) = t.activity(index) else { return };
         for &r in regions {
-            let added = table.declare(&t.rows(world, r, group), std::time::Instant::now());
-            info!("activity host: the client loads slice set {r} of {world}: {added} rows added");
+            let now = std::time::Instant::now();
+            let rows = t.rows(world, r, group);
+            let added = table.declare(&rows, now);
+            if added == 0 {
+                // back in a slice set it had left: it binds that set's rows afresh, but not those of the one it is in
+                let here: std::collections::BTreeSet<_> = t.rows(world, from, group).into_iter().map(|d| d.key).collect();
+                let again: Vec<_> = rows.iter().map(|d| d.key).filter(|k| !here.contains(k)).collect();
+                table.await_binding(&again, now);
+                info!("activity host: the client loads slice set {r} of {world} again: {} rows", again.len());
+            } else {
+                info!("activity host: the client loads slice set {r} of {world}: {added} rows added");
+            }
         }
         self.declare_squads();
     }
@@ -1516,6 +1563,7 @@ impl Host {
                         Some(Value::Struct(p)) => p.get(3).cloned().flatten().map(|v| v.int() as u64),
                         _ => None,
                     };
+                    self.character = character;
                     if let (Some(t), Some(c)) = (self.rows.as_mut(), character) {
                         if !t.set_player(c) {
                             warn!("activity host: the world has no mission player bundle");
@@ -1671,11 +1719,13 @@ impl Host {
                 let report = slice_set_report(m.data);
                 let mut moved = false;
                 let mut loading: Vec<i32> = Vec::new();
+                let mut from = -1;
                 if let Some(inst) = all.get_mut(&self.instance) {
                     if report != SliceSetReport::default() {
                         let start = SliceSets::start(inst.start_region() as i64);
                         let old = inst.slice_sets.get(&self.connection).copied().unwrap_or(start);
                         let new = old.apply(&report);
+                        from = old.regions[0] as i32;
                         for r in new.regions {
                             if r >= 0 && !old.regions.contains(&r) {
                                 loading.push(r as i32);
@@ -1702,7 +1752,7 @@ impl Host {
                     }
                 }
                 if !loading.is_empty() {
-                    self.declare_regions(&loading);
+                    self.declare_regions(&loading, from);
                 }
                 let Some(data) = find_region_session(m.data) else {
                     return match all.get(&self.instance) {
@@ -1783,6 +1833,15 @@ impl Host {
                 if self.logged_bodies.insert((incidents.first().copied().unwrap_or(0), format!("{incidents:?}"))) {
                     info!("activity host: client incidents [{}]; {}-byte body {}", names.join(", "), envelope.body.len(), crate::pb::hex(&envelope.body));
                 }
+                if incidents.contains(&INCIDENT_PLAYER_DIED) {
+                    self.score.deaths += 1;
+                }
+                if incidents.contains(&crate::loot::INCIDENT_TUTORIAL_CHEST) && !std::mem::replace(&mut self.chest_opened, true) {
+                    match crate::loot::open_tutorial_chest() {
+                        Ok(item) => info!("activity host: the chest gives item {item}"),
+                        Err(e) => warn!("activity host: the chest gives nothing: {e}"),
+                    }
+                }
                 // A kill the player made: one envelope whose chain names `kill` (1825) after
                 // `any_kill` (734), with qualifiers (D1 Reimagined's reading of a PvE capture: each
                 // console reports its own player's kills; a death is `player_died`, 2079). The body
@@ -1790,18 +1849,29 @@ impl Host {
                 if incidents.contains(&INCIDENT_KILL) && !incidents.contains(&INCIDENT_PLAYER_DIED) {
                     let names: Vec<&str> = incidents.iter().map(|&t| incident_name(t)).collect();
                     info!("activity host: the player killed something ({})", names.join(", "));
+                    self.score.kills += 1;
                     crate::rewards::activity_event(crate::rewards::ActivityEvent::Kill { combatant: 0 });
                 }
                 // The object's sense says the same (`script_senses`), but not every usable object is sensed.
                 if incidents.contains(&INCIDENT_INTERACTION) {
                     let id = interaction_identifier(&envelope.body);
-                    let rows: Vec<_> = id.map_or(&[][..], crate::sensor::identified).iter().filter(|k| self.script_groups.contains(&k.group)).collect();
+                    let mut rows: Vec<_> = id.map_or(&[][..], crate::sensor::identified).iter().filter(|k| self.script_groups.contains(&k.group)).copied().collect();
+                    if rows.is_empty() {
+                        // One without a name, which the client does not sense either: it can only be told apart when
+                        // the scripts have one such object open.
+                        let open = self.objects.iter().filter(|(k, o)| o.present && o.enabled == Some(true) && !crate::sensor::use_is_reported(**k));
+                        rows.extend(open.map(|(k, _)| *k));
+                        rows.truncate(if rows.len() == 1 { 1 } else { 0 });
+                    }
                     info!("activity host: the player used {:08X} ({rows:?})", id.unwrap_or(0));
                     if let Some(w) = &self.script {
                         w.lock().unwrap().used.extend(rows);
                     }
                 }
                 for &t in &incidents {
+                    if let (Some(w), Some(h)) = (&self.script, incident_hash(t)) {
+                        *w.lock().unwrap().incidents.entry(h).or_default() += 1;
+                    }
                     if t == INCIDENT_PLAYER_SPAWNED_INITIAL || t == INCIDENT_PLAYER_SPAWNED {
                         // the scripts' all_players_are_ready: the player is in the world with a body
                         if let Some(w) = &self.script {
@@ -1831,6 +1901,7 @@ impl Host {
                             }
                             continue;
                         }
+                        tb.bound(&k);
                         if !self.named_rows.insert(k) {
                             continue;
                         }
@@ -2310,8 +2381,9 @@ const INCIDENT_CINEMATIC_SKIP: u32 = 1726;
 /// The client's incident registry (index -> name, where the name is known):
 /// analysis/ps4-0133/incidents.tsv from tools/packages/incidents.py, or data/incidents.tsv beside
 /// the executable.
-fn incident_names() -> &'static std::collections::HashMap<u32, String> {
-    static NAMES: std::sync::OnceLock<std::collections::HashMap<u32, String>> = std::sync::OnceLock::new();
+/// The incidents by index: the hash of each one's name, and the name where it is known.
+fn incident_names() -> &'static std::collections::HashMap<u32, (u32, String)> {
+    static NAMES: std::sync::OnceLock<std::collections::HashMap<u32, (u32, String)>> = std::sync::OnceLock::new();
     NAMES.get_or_init(|| {
         let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("data").join("incidents.tsv")));
         let path = beside.filter(|p| p.is_file()).unwrap_or_else(|| {
@@ -2322,14 +2394,19 @@ fn incident_names() -> &'static std::collections::HashMap<u32, String> {
             .filter(|l| !l.starts_with('#') && !l.starts_with("index"))
             .filter_map(|l| {
                 let f: Vec<&str> = l.split('\t').collect();
-                Some((f.first()?.parse().ok()?, f.get(2).filter(|n| !n.is_empty())?.to_string()))
+                let hash = u32::from_str_radix(f.get(1)?.trim_start_matches("0x"), 16).ok()?;
+                Some((f.first()?.parse().ok()?, (hash, f.get(2).map_or("", |n| *n).to_string())))
             })
             .collect()
     })
 }
 
 fn incident_name(t: u32) -> &'static str {
-    incident_names().get(&t).map_or("unnamed", String::as_str)
+    incident_names().get(&t).map(|(_, n)| n.as_str()).filter(|n| !n.is_empty()).unwrap_or("unnamed")
+}
+
+fn incident_hash(t: u32) -> Option<u32> {
+    incident_names().get(&t).map(|(h, _)| *h)
 }
 
 /// Sensor client refs (type 0x808004B1: u32 group, the row kind plus 1 in 7 bits, the index plus

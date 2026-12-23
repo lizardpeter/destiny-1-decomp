@@ -283,9 +283,14 @@ when the mission starts.
 
 **Objects.** `create`, `destroy` and `set_device_position(p)` set an object's A value
 (`0x808007D9`): `+0` incarnation (counts creations), `+4` the device revision, `+8` present, a
-row reference (none) and a command list. A moved device carries one device command (`0x8080279A`,
-three (i32, i32, f32) channels) at rest but for channel 2 = (revision, 0, position): D1 Reimagined's
-reading of a live capture (their F41/F52). The codec gained what that needed: typed values (kind
+row reference (none) and a command list. A moved device carries one device command (`0x8080279A`): three
+channels {i32 moves, i32 snaps, f32 value}. The client (`005d33a0`) takes a value when the channel's moves rise,
+and goes there at once instead of moving when its snaps rise too; channel 2 is the position (`005d2920`). So
+`set_device_position` raises the moves and `snap_device_position` both. The host used to put the position in the
+place of the snaps, on all three channels, and every door jumped open instead of moving. The grey barrier and
+the garage's exit opened in the game with channel 2 alone. An object made carryable (`make_carryable`) has an
+empty command `0x8080063A`, and its sense then names a carrier (`0x80800478`): D1 Reimagined's, not tried here.
+The codec gained what that needed: typed values (kind
 34) and tagged ids (kinds 24/25; the writer 0x1028F90 takes the kind from the id, 0x2CB180, and
 none is kind 22) for encoding, and counted structs that are not array types (0x808046B4's list),
 which it had decoded as always present.
@@ -301,15 +306,19 @@ which on the bench is minutes after it reports loading it; rows it binds are pen
 list names them, and while any is pending nothing in a list is applied (`0x2D1600`). The 20 s of
 full lists after the report had passed: with `D1_TRACE_PENDING` the Breach's 150 rows (slice set
 24) stayed pending for good and none of its triggers reported (D1 Reimagined's F38/F40 had the same
-symptom for another cause). The host now keeps sending full lists until the client senses a row of
-each new group that has sensed rows. Run (A Guardian Rises, `D1B_SCRIPTS=1`): pending cleared after
+symptom for another cause). The host keeps sending the new rows until the client names one of them (in a
+sense or a trigger's incident), per slice set and group. **Per slice set**, because a group's rows are spread over several:
+992BB471 has rows on the highway and in the Breach. Counted by group alone, its highway rows stood for the
+Breach's, the Breach stayed pending, and "Investigate the wall" never ended (a run stood on its marker). With it, a
+walk from the highway went through to the rifle. A slice set the client loads again gets its rows again. Run (A Guardian Rises, `D1B_SCRIPTS=1`): pending cleared after
 four traces, the client then sensed FC0E45A3, and the Breach's triggers reported: the hall's 103
 and 105, the light-up 120-122. On 120 our `breach_lights.es` created the control, door and
 gating-light props and moved the control and the gating lights to 1; the scripts went on through
 Investigate the Wall and Find a Weapon to Go to the Graveyard, waking `sc_breach`, which placed the
 Breach's squads.
 
-**The grey barrier.** Two runs stood at the barrier, (408.6, -788.2): moving only the control and
+**The grey barrier.** It takes the door lights; the channels do not matter (channel 2 alone, with them, opens it).
+Two runs stood at the barrier, (408.6, -788.2): moving only the control and
 the gating lights, first with channel 2 alone (D1 Reimagined's F52 reading), then with every
 channel (stamp, position, position) as in their F41. The third moved the door lights too, as the
 01.24 reference's activation (JOIN210) and their activation step (`agr-b-activate-c.txt`) do: the
@@ -376,6 +385,7 @@ in each squad's definition), x and y in metres, in the order the way passes them
   until then, so there are limits, both ours: 300 s for the fight, 30 s for 107. That the door opens at that moment is
   inferred (the last wave's spawn points are behind it; the reference video has it open after the fight).
 - **Which object is the door** is not settled, so two are moved to position 1, as in D1 Reimagined's first run through.
+  Seen here: with both moved, the player walked out through the garage's exit. Not seen: that it was shut before.
   Their later runs opened it with prop 3 alone, but in the packages prop 3 (`o_breach_cables`) is a hanging cable at
   (535, -816, 28), 180 m away. Prop 2 (`o_breach_doors_exit`) has the model of `o_breach_doors_lights`, which opens the
   grey barrier here, and the same turn: the barrier's offset from the one puts the other's door at (415, -685, 8),
@@ -386,15 +396,20 @@ What the Breach still lacks, and what each needs:
 - **The Fallen's entrances** (vaults, drops, the grate climb): a member's own row (kind 2, `0x80800868`) with a command
   script at `+0xB0`, and its squad's count 0 for that cell. Needs a native such as `actor.enter(<action>)`. The actions
   are in D1 Reimagined's `d1-breach-waves.py`.
-- **The tripmines' beams** (`o_fallen_tripwire_1` to `_7`): the live host created them with the device channels (0, 0, 1.0),
-  (0, 0, 0), (0, 0, 0) and on 104 `pt_tripmines` sent channel 2 as (1, 0, 1.0), one every 0.2 s (their F52). Our
-  `set_device_position` sends all three channels alike. Channel 2 alone did leave the barrier closed here, but in a run
-  that did not move the door lights either, so that run does not count against it.
-- The starter rifle is done: "The starter rifle" below.
-- **The loot chest** (`o_chest_primary_weapon`, prop 7, at (535, -737)). In the live capture the client reports 1851 with
-  1131 (`tutorial_weapon_special`) when it is opened and the server gives the class's special weapon (their F49).
-  Missing: a host handler for 1131, paid once a run, and which value creates the chest. It is not created here: it
-  would open and give nothing.
+- The tripmines, the loot chest and the starter rifle are done, below.
+
+**The waves in the game** (`D1B_START_SLICE=24`): each squad came on its own trigger, in the order 108, 110, 111, 112, 114, 115,
+116, 106, 107, also after four deaths. The test program did not win the garage fight, so the last squad and the door came at
+the 300 s limit. Through the exit, `pt_exit` (119) fired, slice sets 96 and then 104 loaded with their rows bound, and the
+graveyard phase placed its six squads.
+
+**The tripmines** (`breach_tripmines.es`). Made at rest and moved to 1 on 104, 0.2 s apart, as a live host did. In the game
+the red beams cross the corridor. They were lit before 104 had fired too, so here the position is not what lights them,
+against D1 Reimagined's reading; why is not known.
+
+**The loot chest** (`breach_chest.es`, `loot.rs`). `o_chest_primary_weapon` (prop 7, (535, -737)), made as the mission starts. Seen in
+the game: opened, the client reports 1851 with 1131 (`tutorial_weapon_special`), and the host gives the class's special weapon
+(Preacher Mk. 20, Calcutta-LR2 or Tengoku FR2; the Warlock's is inferred), once a run.
 
 ### The end of A Guardian Rises, seen in the game
 
@@ -407,12 +422,20 @@ Run from the hangar (`D1B_START_SLICE=104`) to the rewards screen on 2026-12-23,
   a row nobody had, and the script waited for good. Now a cinematic the client's set does not have moves the group to the set
   that has it (the region table's request, 1 then 3), and plays when the client reports being there. It played whole and the client
   reported it finished (891). After one in the middle of a mission the group goes back.
-- 30 s later lifetime 7 opens the client's ACTIVITY REWARDS. Its table is empty: the host sends no results yet.
+- 30 s later lifetime 7 opens the client's ACTIVITY REWARDS, with the Guardian's kills, precision kills and deaths.
+- **The table** is the scoreboard row (kind 15, `0x808008D0`, `backend/src/scoreboard.rs`), sent before the lifetime goes to results.
+  Precision kills stay 0: the client's kill incidents name none. The Guardian's level shows 0 and both reward places
+  are empty.
 
 ### The starter rifle (`backend/src/loot.rs`)
 
 A new Guardian has a subclass and no weapon; the Khvostov in the Breach is the first. When the mission's script makes
-`o_weapon` (992bb471/4/6), the host owes the character the rifle and announces it. **Not yet seen in the game.**
+`o_weapon` (992bb471/4/6), the host owes the character the rifle and announces it.
+
+**Seen in the game**, from the mission's start: the wall's trigger (992BB471/29/34) ends "Investigate the wall", the drop lies
+at (410.6, -794.4, 17.7), and walking onto it picks up the Khvostov 7G-02. The Guardian of that run already carried a primary
+weapon, so that it is put into an empty hand is tested only without the game. "Get a weapon" now ends when the player is
+there (29/35, or after 300 s) instead of 3 s after the rifle is made (`act_cosmo_m0_highway_mission3.esp`, ours).
 
 - **The record.** The active character's `+0x3E90` (`0x80801701`) holds 64 pending records of 0x38 bytes: item row (-1 unused),
   quantity, source kind, nonce {{key, id}, word}. `00588e20` makes the items of kinds 3 and 5.
@@ -433,8 +456,8 @@ report it, sees each placed squad and kills it, and watches each cinematic. The 
 the host can learn from the client; what the host cannot know stays unknown. Time is simulated by a `Stage` under the
 interpreter; the backend runs the same code on real time.
 
-- `cargo test --release` runs `every_mission_runs_to_its_end_but_the_known_ones`: 92 missions must end, and the three below
-  must be the only ones that do not.
+- `cargo test --release` runs `every_mission_runs_to_its_end_but_the_known_ones`: 94 missions must end, and the one below
+  must be the only one that does not.
 - `cargo test --release audit_of -- --ignored --nocapture` prints the tables. Each mission also runs a second time with
   unknown waits taken as met after 10 s, only to list what it would need later.
   `D1B_AUDIT_WORLD=<world> ... trace_of` prints one mission's run; `D1B_AUDIT_ROWS=<file>` writes the rows it asks about.
@@ -443,7 +466,7 @@ interpreter; the backend runs the same code on real time.
 It does not say that the player can walk the route, that a squad has room to spawn, or that a door opens.
 
 **The snapshot of 2026-12-23.** D1 Reimagined's scripts had grown from 68 folders to 101 and nearly every old one had
-changed. With the interpreter as it was, 5 of the 101 ended; now 92 of the 95 missions do (89 before members had their own rows). What the newer scripts needed:
+changed. With the interpreter as it was, 5 of the 101 ended; now 94 of the 95 missions do (89 before members had their own rows). What the newer scripts needed:
 
 | New in the scripts | Now | Evidence |
 |---|---|---|
@@ -456,6 +479,10 @@ changed. With the interpreter as it was, 5 of the 101 ended; now 92 of the 95 mi
 | `drop_squad()` by a dropship or a storm; `is_dropping()` | the carrier's own row lets the squad go; placed where it spawns when no carrier stands | "Named members and carriers", below |
 | Uses counted by identifier (`interactable_incident_listener`) | the used objects with that identifier | `objects.tsv` |
 | The root's own rows, several root scripts, fields of other phases, `restart`, `kill`, `is_finished`, `break`, list items, lines continued in brackets, comparing rows, `mathlib`, timers without a row | as written | the scripts |
+
+Added for the Vault of Glass: timers with a rate (`activate`, `stop`, `set_rate_multiplier`, below 0 back up to their length),
+`max_count`, tasks by number, `len`, `snap_device_position`, objects that are carried, and `incident_listener` (counts the
+client's incidents by the hash of their name).
 
 Asked for and not done: effects (`hop_on`), checkpoints (`insertion_point`). (Waypoints, progress counters, trigger groups, and
 dropships and other members by their own rows: done since, below.)
@@ -589,7 +616,7 @@ objectives are mostly their generator's, not the original scripts'.
 | quest_safari | 5/5 | ends |
 | quest_scissors | 5/5 | ends |
 | quest_screw_dlc01 | 4/4 | ends |
-| raid_epiphany | 1/9 | the opening waits for the statues, which its script never lets anyone use |
+| raid_epiphany | 9/9 | ends, with our `raid_epiphany_statue_lock.esu`: theirs never opens the statues to the players |
 | raid_promise | 10/10 | ends |
 | strike_dolphin_dlc03 | 9/9 | ends |
 | strike_kingpin | 8/8 | ends |
@@ -598,7 +625,7 @@ objectives are mostly their generator's, not the original scripts'.
 | strike_overlord | 7/7 | ends |
 | strike_oyster | 8/8 | ends |
 | strike_pandora | 8/8 | ends |
-| strike_reliquary | 3/7 | the pod door: the client does not report its use |
+| strike_reliquary | 7/7 | ends. The pod door has no name and is not sensed: an unnamed use counts for the one such object that is open, which nobody has seen in the game |
 | strike_starfish | 8/8 | ends |
 | strike_tracker | 6/6 | ends |
 | strike_turtle_dlc03 | 6/6 | ends |
@@ -606,7 +633,7 @@ objectives are mostly their generator's, not the original scripts'.
 | venus_portal_1 | 5/5 | ends |
 | venus_portal_2 | 8/8 | ends |
 | venus_portal_2_redux | 8/8 | ends |
-| venus_raid_1 | 1/10 | `squad.max_count` |
+| venus_raid_1 | 5/10 | `D1B_AUDIT_HOLDS=1`, a party that stays on its plates: up to the Templar, whose shield is an effect (`hop_on`) the host does not send |
 
 Of the first snapshot: every row its scripts ask about is declared by the client in some slice set of its world, and every
 trigger's definition names a volume (504) or a location (66). Not known: 43 placed squads have neither a spawn rule nor a spawn point in their definition

@@ -7,6 +7,7 @@
 
 mod account;
 mod ah;
+mod scoreboard;
 mod script;
 mod appearance;
 #[cfg(test)]

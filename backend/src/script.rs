@@ -723,6 +723,8 @@ pub enum Command {
     /// a squad's AI objective, its task by name, and its own bodies per cell
     SquadObjective(RowKey, RowKey),
     SquadTask(RowKey, String),
+    /// set_task by the task's index in the squad's objective
+    SquadTaskAt(RowKey, usize),
     SquadCounts(RowKey, Vec<i16>),
     Sequence(RowKey, SequenceOp),
     /// a trigger group's volume turned on or off
@@ -744,6 +746,10 @@ pub enum ObjectOp {
     Create,
     Destroy,
     DevicePosition(f32),
+    /// make_carryable: players may pick it up
+    Carryable,
+    /// snap_device_position: there at once
+    SnapDevice(f32),
     /// everyone may use it (enable_all_players); nobody may
     Enable,
     Disable,
@@ -765,6 +771,39 @@ pub enum MemberOp {
     Execute(Vec<Order>),
     /// let this squad go
     Drop(RowKey),
+}
+
+/// A script's timer: it runs down from its length on the scripts' clock. At a rate below 0 it runs back up, no further
+/// than its length (the Vault of Glass' spire comes apart while a plate is lost); once at 0 it stays there.
+#[derive(Clone, Copy, Debug)]
+pub struct Timer {
+    length: f64,
+    rate: f64,
+    /// what was left at `at`, and whether it has run since
+    then: f64,
+    at: Duration,
+    running: bool,
+}
+
+impl Timer {
+    fn new(seconds: f64) -> Timer {
+        let length = seconds.max(0.0);
+        Timer { length, rate: 1.0, then: length, at: Duration::ZERO, running: false }
+    }
+    pub fn left(&self, now: Duration) -> f64 {
+        match self.running && self.then > 0.0 {
+            true => (self.then - now.saturating_sub(self.at).as_secs_f64() * self.rate).clamp(0.0, self.length),
+            false => self.then,
+        }
+    }
+    fn go(&mut self, now: Duration, running: bool) {
+        (self.then, self.at) = (self.left(now), now);
+        self.running = running;
+    }
+    fn set_rate(&mut self, now: Duration, rate: f64) {
+        (self.then, self.at) = (self.left(now), now);
+        self.rate = rate;
+    }
 }
 
 #[derive(Default)]
@@ -817,8 +856,14 @@ pub struct World {
     pub tasked: HashSet<RowKey>,
     /// player monitors, as the client senses them: anyone inside, and how many
     pub monitors: HashMap<RowKey, (bool, i64)>,
-    /// the scripts' timers, by script path: how long, and since when (on the scripts' clock)
-    pub timers: HashMap<String, (Duration, Option<Duration>)>,
+    /// the objects somebody carries
+    pub held: HashSet<RowKey>,
+    /// how often the client has reported each incident, by the hash of its name
+    pub incidents: HashMap<u32, u64>,
+    /// the scripts' incident listeners, by script path: the incident, and how often it had come before
+    listeners: HashMap<String, (u32, u64)>,
+    /// the scripts' timers, by script path
+    pub timers: HashMap<String, Timer>,
     /// when each sequence was last started, and each objective last announced (on the scripts' clock)
     pub sequences: HashMap<RowKey, Duration>,
     /// sequences a script stopped and has not started again
@@ -1539,6 +1584,11 @@ impl Run {
                             };
                             return Ok(V::List((from..to).map(|i| V::Num(i as f64)).collect()));
                         }
+                        "len" => {
+                            let v = args.first().map(|x| self.eval(obj, locals, x)).transpose()?;
+                            let Some(V::List(l)) = v else { return Err("len of what is no list".to_string()) };
+                            return Ok(V::Num(l.len() as f64));
+                        }
                         // the root, which holds the phases
                         "get_outer" => return Ok(self.objs.lock().unwrap().iter().position(|o| o.file.0 == 3).map_or(V::Nil, V::Obj)),
                         // a checkpoint, kept by the original servers; there is none here
@@ -1782,27 +1832,29 @@ impl Run {
                 self.set_objective(k, |o| *o = Objective { stage, ..if m == "clear" { Objective::default() } else { *o } }, true);
                 V::Nil
             }
-            ("object", m @ ("create" | "destroy" | "delete_object" | "set_device_position"), Some(k)) => {
+            ("object", m @ ("create" | "destroy" | "delete_object" | "set_device_position" | "snap_device_position"), Some(k)) => {
                 let op = match m {
                     "create" => ObjectOp::Create,
                     "destroy" | "delete_object" => ObjectOp::Destroy,
                     _ => match a.first() {
+                        Some(V::Num(p)) if m == "snap_device_position" => ObjectOp::SnapDevice(*p as f32),
                         Some(V::Num(p)) => ObjectOp::DevicePosition(*p as f32),
                         other => {
-                            warn!("script: {path}.set_device_position({other:?}): not a number");
+                            warn!("script: {path}.{m}({other:?}): not a number");
                             return V::Nil;
                         }
                     },
                 };
                 info!("script: {path}.{m}");
                 match op {
-                    ObjectOp::DevicePosition(p) => {
+                    ObjectOp::DevicePosition(p) | ObjectOp::SnapDevice(p) => {
                         self.world.lock().unwrap().device_positions.insert(k, p);
                     }
                     // made anew or taken away: what was sensed is of the object before
                     _ => {
                         let mut w = self.world.lock().unwrap();
                         w.objects_alive.remove(&k);
+                        w.held.remove(&k);
                         if op == ObjectOp::Create {
                             w.objects_made.insert(k);
                         } else {
@@ -1812,6 +1864,16 @@ impl Run {
                 }
                 self.command(Command::Object(k, op));
                 V::Nil
+            }
+            ("object", "make_carryable", Some(k)) => {
+                info!("script: {path}.make_carryable");
+                self.command(Command::Object(k, ObjectOp::Carryable));
+                V::Nil
+            }
+            // the client's sense of it
+            ("object", "is_held", Some(k)) => {
+                self.stage.asked(k);
+                V::Bool(self.world.lock().unwrap().held.contains(&k))
             }
             ("interactable", "enable_all_players", Some(k)) => {
                 info!("script: {path}.enable_all_players");
@@ -1895,6 +1957,23 @@ impl Run {
                     }
                 }
             }
+            // counts one incident of the client's from here on
+            ("incident_listener", "bind_incident_name_hash" | "reset", _) => {
+                let mut w = self.world.lock().unwrap();
+                let hash = match a.first() {
+                    Some(V::Str(h)) if method != "reset" => Some(hash_of(h)),
+                    _ => w.listeners.get(path).map(|l| l.0),
+                };
+                if let Some(h) = hash {
+                    let before = w.incidents.get(&h).copied().unwrap_or(0);
+                    w.listeners.insert(path.to_string(), (h, before));
+                }
+                V::Nil
+            }
+            ("incident_listener", "get_count", _) => {
+                let w = self.world.lock().unwrap();
+                V::Num(w.listeners.get(path).map_or(0, |(h, before)| w.incidents.get(h).copied().unwrap_or(0) - before) as f64)
+            }
             // Kills credited to an identifier of the squads' definitions, which has not been read: none is counted.
             // The one mission that asks (Chamber of Night) also goes on when its squads are dead.
             ("kill_incident_listener", "get_count", _) => {
@@ -1911,14 +1990,7 @@ impl Run {
             // used since it was enabled: the object's own latch, which the client senses
             ("interactable", "is_active", Some(k)) => {
                 self.stage.asked(k);
-                if self.world.lock().unwrap().used.contains(&k) {
-                    V::Bool(true)
-                } else if crate::sensor::use_is_reported(k) {
-                    V::Bool(false)
-                } else {
-                    self.why.insert(format!("{path}: the client does not report its use"));
-                    V::Unknown
-                }
+                V::Bool(self.world.lock().unwrap().used.contains(&k))
             }
             ("player_monitor", "was_entered", Some(k)) => {
                 self.stage.asked(k);
@@ -1942,20 +2014,45 @@ impl Run {
                     warn!("script: {path}.reset({:?}): not a number", a.first());
                     return V::Nil;
                 };
-                self.world.lock().unwrap().timers.insert(path.to_string(), (Duration::from_secs_f64(s.max(0.0)), None));
+                self.world.lock().unwrap().timers.insert(path.to_string(), Timer::new(*s));
                 V::Nil
             }
-            ("timer" | "objective_timer", "start", _) => {
+            // set and started in one
+            ("timer" | "objective_timer", "activate", _) => {
+                let Some(V::Num(s)) = a.first() else {
+                    warn!("script: {path}.activate({:?}): not a number", a.first());
+                    return V::Nil;
+                };
+                let mut t = Timer::new(*s);
+                t.go(self.stage.now(), true);
+                self.world.lock().unwrap().timers.insert(path.to_string(), t);
+                V::Nil
+            }
+            ("timer" | "objective_timer", "set_rate_multiplier", _) => {
+                let Some(V::Num(rate)) = a.first() else {
+                    warn!("script: {path}.set_rate_multiplier({:?}): not a number", a.first());
+                    return V::Nil;
+                };
                 let now = self.stage.now();
                 if let Some(t) = self.world.lock().unwrap().timers.get_mut(path) {
-                    t.1.get_or_insert(now);
+                    t.set_rate(now, *rate);
+                }
+                V::Nil
+            }
+            ("timer" | "objective_timer", "get_remaining_time_in_seconds", _) => {
+                let now = self.stage.now();
+                V::Num(self.world.lock().unwrap().timers.get(path).map_or(0.0, |t| t.left(now)))
+            }
+            ("timer" | "objective_timer", "start" | "stop", _) => {
+                let now = self.stage.now();
+                if let Some(t) = self.world.lock().unwrap().timers.get_mut(path) {
+                    t.go(now, method == "start");
                 }
                 V::Nil
             }
             ("timer" | "objective_timer", "is_expired", _) => {
                 let now = self.stage.now();
-                let t = self.world.lock().unwrap().timers.get(path).copied();
-                V::Bool(t.is_some_and(|(length, since)| since.is_some_and(|s| now >= s + length)))
+                V::Bool(self.world.lock().unwrap().timers.get(path).is_some_and(|t| t.left(now) <= 0.0))
             }
             // As its squad: before the client's report, there once the squad is placed.
             ("squad_member", "is_alive" | "is_dead", Some(k)) => {
@@ -2039,7 +2136,8 @@ impl Run {
                 self.world.lock().unwrap().tasked.insert(k);
                 match a.first() {
                     Some(V::Str(t)) => self.command(Command::SquadTask(k, t.clone())),
-                    other => warn!("script: {path}.set_task({other:?}): not a name"),
+                    Some(V::Num(n)) if *n >= 0.0 => self.command(Command::SquadTaskAt(k, *n as usize)),
+                    other => warn!("script: {path}.set_task({other:?}): neither a name nor a number"),
                 }
                 V::Nil
             }
@@ -2057,6 +2155,11 @@ impl Run {
                     None => warn!("script: {path}.set_member_counts({:?}): not a list of numbers", a.first()),
                 }
                 V::Nil
+            }
+            // everyone it has when it is all there
+            ("squad", "max_count", Some(k)) => {
+                let counts = self.world.lock().unwrap().counts.get(&k).map(|c| c.iter().map(|n| *n as i64).sum());
+                V::Num(counts.unwrap_or_else(|| crate::squads::cells(k).unwrap_or(0) as i64) as f64)
             }
             ("squad", "alive_count" | "is_alive" | "is_dead", Some(k)) => {
                 // The client's report; before it, everyone a placement asked for, and nobody of a squad not placed.
@@ -3017,7 +3120,9 @@ mod tests {
             let m = Arc::new(m);
             let shared: Shared = Default::default();
             start(m.clone(), Breach::names(), shared.clone(), None);
-            Breach(shared, m)
+            let b = Breach(shared, m);
+            assert_eq!(b.news(), ["o_chest_primary_weapon Create"], "the chest is there from the start (breach_chest)");
+            b
         }
         fn names() -> Arc<RowNames> {
             static N: std::sync::OnceLock<Arc<RowNames>> = std::sync::OnceLock::new();
@@ -3045,6 +3150,8 @@ mod tests {
                 .iter()
                 .filter_map(|c| match c {
                     Command::Place(k) if k.group == BREACH => Some(name(k).trim_start_matches("sq_fallen_").to_string()),
+                    // the mines are not part of any wave (the_mines_arm_in_turn)
+                    Command::Object(k, _) if k.group == BREACH && name(k).starts_with("o_fallen_tripwire") => None,
                     Command::Object(k, op) if k.group == BREACH => Some(format!("{} {op:?}", name(k))),
                     _ => None,
                 })
@@ -3112,6 +3219,21 @@ mod tests {
         assert_eq!(b.news(), [""; 0], "two are left");
         b.alive("sq_fallen_garage_vandals_3", 0);
         assert_eq!(b.news(), EXIT, "one is left");
+    }
+
+    #[test]
+    fn the_mines_arm_in_turn() {
+        if mission_dir("act_cosmo_m0_highway").is_none() {
+            return;
+        }
+        let b = Breach::start(|t| t);
+        b.trigger("pt_tripmines");
+        std::thread::sleep(Duration::from_secs(3));
+        let mines: Vec<RowKey> = (1..8).map(|n| Breach::row(&format!("o_fallen_tripwire_{n}"))).collect();
+        let armed: Vec<RowKey> = (b.0.lock().unwrap().commands.iter())
+            .filter_map(|c| if let Command::Object(k, ObjectOp::DevicePosition(1.0)) = c { Some(*k) } else { None })
+            .collect();
+        assert_eq!(armed, mines);
     }
 
     #[test]
