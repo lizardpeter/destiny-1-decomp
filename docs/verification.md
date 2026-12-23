@@ -45,7 +45,7 @@ runs it natively, so the same approach fits.
 
 ## Faithful and enhanced
 
-The enhanced build is the default d1-native (`D1_ENHANCED=ON`). It links `enhanced/` over `src/`: for an address defined in both, the enhanced definition is installed. `-DD1_ENHANCED=OFF` gives the faithful game.
+The enhanced build is the default d1-native (`D1_ENHANCED=ON`). It links `enhanced/` over `src/`: for an address defined in both, the enhanced definition is installed. `-DD1_ENHANCED=OFF` links the faithful code alone, to check that it compiles; it does not run in d1-native, whose memory and renderer are the overrides.
 
 A function in `enhanced/` uses `D1_ENHANCED(<va>, name)` and has a row in `records/patches.tsv`. Its test checks the intended change, and checks that everything else still matches the faithful function.
 

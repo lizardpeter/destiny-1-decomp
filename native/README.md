@@ -3,7 +3,7 @@
 Transitional native PC port: the original x86-64 game machine code still runs directly
 on the host. The PC executable requires its own Vulkan renderer; no external console
 renderer or null-GPU interpreter is compiled in. The loader still needs the
-original `eboot.bin` and `sce_module/libc.prx`; the original FIOS PRX is never loaded.
+original `eboot.bin`. No Sony module is loaded: the C and C++ runtime is native.
 Recovered functions are being migrated into independently compiled native code. This
 is not yet a source-complete standalone game. See the mandatory
 [native-only architecture](../docs/native-only-architecture.md).
@@ -11,8 +11,8 @@ There is no legacy provider selection for reconstructed resource binding, close/
 CBM, FIOS or libc leaf cohorts. Remaining original allocator/layout and platform leaves
 are migration blockers, not supported alternatives.
 
-No game files are in this repository. You need your own decrypted 01.33 eboot,
-`sce_module/` and the `/app0` tree (packages etc.).
+No game files are in this repository. You need your own decrypted 01.33 eboot
+and the `/app0` tree (packages etc.).
 
 ## Build and run
 
@@ -25,7 +25,7 @@ d1-backend(.exe)  the replacement server  d1-native.log   log of the last run, b
 game/             the installed game      data/           everything the game writes
 ```
 
-Put the installed 01.33 game (decrypted `eboot.bin`, `sce_module/`, `packages/`) in `game/`,
+Put the installed 01.33 game (decrypted `eboot.bin`, `packages/`) in `game/`,
 or point `game_dir` in `d1-native.cfg` at it, and start `d1-native`. It starts `d1-backend`
 from the same folder by itself (`backend = local`). **The game folder is only read**: writes
 under `/app0` are refused (EROFS, as on the console) and `data/` must be a separate, non-nested directory. All retail filesystem paths now pass through native asset/data containment and mount-boundary validation.

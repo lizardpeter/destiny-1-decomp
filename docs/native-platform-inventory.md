@@ -1,8 +1,8 @@
 # Native platform inventory: memory, IO, threads, libc
 
 The renderer is one boundary. The other is the console platform the engine calls: Sony's libc, the
-kernel (memory, threads, time, files) and the system services. Today the runtime loads the retail
-eboot and Sony's `libc.prx`, and answers the eboot's Sony imports. "Native" has the same meaning here
+kernel (memory, threads, time, files) and the system services. The runtime loads the retail eboot and
+no Sony module (`libc.prx` is not loaded since 2026-12-23), and answers the eboot's Sony imports. "Native" has the same meaning here
 as in AGENTS.md ("Native only"): the engine's own call sites call PC APIs directly (faithful function
 in `src/`, an `enhanced/` override calling the PC API); nothing pretends to be the console underneath.
 An import that is reimplemented with the console's semantics (fake physical memory, Sony error codes,
@@ -12,16 +12,13 @@ Sony handle tables) is an emulation layer, however thin, and is counted as such.
 
 | | relocations | what it is |
 |---|---|---|
-| Sony `libc.prx`, loaded and executed | 2,692 | the C and C++ runtime: stdio, the C library's other functions, Dinkumware STL internals, the C++ exception ABI and RTTI (the type_info vtables: 2,633 of the rows) |
-| native libc leaves | 60 | memcpy, strlen, ..., math, time, Dinkumware's math internals `_FSin`, `_Sin`, `_FLog`, `_Log`, `_FDtest`; and with libc.prx's own behaviour, checked against its code (pc_libc_stdlib.h, tests/replay/verify_libc_stdlib.py): rand / srand, qsort, strcasecmp, the case tables `_Getptolower` / `_Getptoupper`, strtol / `_Stoll` / `_Stoul` / `_Stoull`; snprintf / sprintf / vsnprintf, Dinkumware's formatter ported whole (pc_libc_printf.cpp, tests/replay/verify_libc_printf.py); strtod / `_Stod`, `_Stodx` ported whole (pc_libc_strtod.cpp, tests/replay/verify_libc_strtod.py) |
-| native heap | 7 | malloc, free, memalign, new, new[], delete, delete[] (the PC heap, host_heap.h) |
-| native C++ ABI | 491 | `__cxa_pure_virtual` (487 vtable slots), the static-initialisation guards (libc.prx's guard layout), `std::terminate`, `__udivti3` (pc_cxxabi.cpp) |
+| native C and C++ runtime | 3,250 | everything the executable imports as `libc`, none of it from `libc.prx`: see "libc and the C++ runtime". 2,633 rows are type_info vtables, 487 pure-virtual slots |
 | retired | 372 | imports whose only callers are replaced, bound to entries that stop the game with the import's name: the sceLibcMspace* API (P0066), the kernel's direct-memory, virtual-range and memory-query calls (P0063, P0066, P0072), its clock and thread-naming calls (P0075, P0076), nine FIOS and three temporary-storage imports of the engine's platform file layer (P0077), the kernel's write, lseek, truncate and rmdir of the descriptor file API (P0079), the eight scePad imports of the gamepad module (P0081), Wwise's six sceAudioOut and eleven sceAjm imports (P0085), video out's two colour calls (P0088), eleven of the system software's: four message dialog, five system service, common dialog, and sceGnmSubmitDone, whose last caller was the crash screen (P0095), the keyboard dialog's five (P0096), one of the trophy library's (P0097), 24 of the sign-in's (P0101, P0105), all of AppContent and PlayGo (P0104), the core dump's and the exception handlers' (P0108), the sockets: 14 of POSIX's and 27 of libSceNet's (P0103, P0107), and all that only NP Toolkit, the store and the console's screens used: 171, among them all of NpMatching2, NpScore, NpTus, NpTrophy, NpUtility, NpWebApi and NpCommerce (P0102, P0106) |
-| HLE (Sony APIs reimplemented) | 205 | libkernel (memory: flexible memory, mprotect, mmap for libc.prx; pthreads, semaphores, event flags, equeues, files, time), Gnm driver, user service, net, http, NP, dialogs, ... |
-| logging stubs | 15 | the profile's other calls, ... |
-| FIOS (file IO) | 21 | the middleware's and libc.prx's FIOS calls (17 imports), on the PC file device (`file_device.h`); the engine's own file layer calls the device directly (P0077) |
+| HLE (Sony APIs reimplemented) | 150 | libkernel (memory: munmap, mprotect; pthreads, semaphores, event flags, equeues, files, time), Gnm driver, user service, net, http, NP, dialogs, ... |
+| logging stubs | 3 | the profile's other calls, ... |
+| FIOS (file IO) | 14 | the middleware's FIOS calls (14 imports), on the PC file device (`file_device.h`); the engine's own file layer calls the device directly (P0077) |
 
-Before the allocator step (P0066): 3,223 into libc.prx; after it, 3,204; after the C++ ABI and math entries, 2,707; after rand, qsort and the conversions, 2,697; after the string formatters, 2,694; after strtod and `_Stod`, 2,692.
+Relocations into libc.prx over time: 3,223 before the allocator step (P0066); 3,204 after it; 2,707 after the C++ ABI and math entries; 2,692 after rand, qsort, the conversions, the string formatters and strtod; 0 now.
 
 ## Memory
 
@@ -39,8 +36,7 @@ imports: the 8 of them (`sceKernelGetDirectMemorySize`, `AllocateDirectMemory`, 
 `QueryMemoryProtection`) are retired (bound to an entry that stops with the import's name; runtime.cpp
 retires an import only when every caller has an override) and their emulation is deleted, with the
 "physical" backing store and its mapping views in os_*.cpp. Still emulated: `sceKernelMprotect` (the render
-setup's two read-only guard buffers, 007ebc40 / 007eced0) and the flexible memory, `mmap` and `munmap`
-libc.prx asks for; and the mapping table the renderer's translator tracks.
+setup's two read-only guard buffers, 007ebc40 / 007eced0) and `sceKernelMunmap`; and the mapping table the renderer's translator tracks.
 
 ## Audio
 
@@ -82,28 +78,40 @@ The engine's own stop (`009489d0`) runs to its end since P0095: see Services.
 
 ## libc and the C++ runtime
 
-Sony's libc is the Dinkumware C/C++ library plus the Itanium C++ ABI, the same ABI the host's
-libc++abi uses on Linux and with llvm-mingw on Windows. The game's code was compiled against
-Dinkumware headers, so its inline STL calls Dinkumware internals (`_Xlength_error`, `_Stoll`,
-`_Getptolower`, `std::_Winit`, ...). Native form: `libc.prx` is not loaded; the standard C functions
-are the host's; the Dinkumware internals the headers call are small native functions (decompiled from
-`libc.prx`, which is game code shipped with the game); RTTI vtables and the exception ABI come from the
-host's libc++abi with the eboot's unwind tables registered (`__register_frame`). The allocator family
-(malloc, free, calloc, realloc, memalign, posix_memalign, new, delete and the user malloc hooks) moved
-in one step (P0066), because a pointer from one allocator must never reach the other's free: the hooks
-are the engine's own functions, so libc.prx's internal allocations (stdio buffers, exceptions, locale
-data) already land on the PC heap while the rest of libc.prx still runs.
+The game's C and C++ library is native code; `libc.prx` is not loaded, and a `libc` import without a native
+function stops the start (runtime.cpp, `native_c_runtime`). Sony's library is Dinkumware's plus libcxxrt's C++
+ABI, and the game's code was compiled against its headers, so its inline code also calls the library's internals.
 
-What is still libc.prx's, by the executable's imports (callers in the executable): stdio (printf 82,
-perror 80, fprintf / vfprintf / vprintf / puts / fputs, fopen / fclose / fread / fwrite / fseek / ftell / fflush, the
-`_Stdin` / `_Stdout` / `_Stderr` objects, `std::cout` / `std::cerr` and `ios_base::Init` 82), sscanf,
-swprintf / vswprintf (the console's 16-bit wchar_t), localtime / gmtime /
-ctime / asctime (the console's struct tm), setjmp / longjmp, `__cxa_atexit` 358 / atexit / exit and the
-start-up entries (`_init_env`, `catchReturnFromMain`), and the C++ exception ABI and RTTI (`__cxa_throw` 23,
-`__cxa_allocate_exception` 23, Dinkumware's throw helpers `_Xlength_error` 38 / `_Xbad_alloc` 24 /
-`_Xout_of_range` 8, the personality routine, `_Unwind_Resume`, the type_info vtables): those move together
-with the eboot's unwind tables registered with the host's unwinder. sscanf (Dinkumware's `_Scanf`) and
-swprintf / vswprintf (`_WPrintf`, 16-bit wchar_t) are separate engines, ported on their own.
+| part | file | checked against libc.prx's own code |
+|---|---|---|
+| memory and string leaves, math | pc_libc_leaf.h, pc_libc_math.h | tests/pc_libc_*_test |
+| rand, qsort, case tables, integer conversions | pc_libc_stdlib.h | verify_libc_stdlib.py |
+| string formatters; text to double | pc_libc_printf.cpp; pc_libc_strtod.cpp | verify_libc_printf.py; verify_libc_strtod.py |
+| streams: fopen..fgetc, printf, perror, puts, the standard streams | pc_libc_stdio.cpp | verify_libc_stdio.py: 12,000 sequences of 60 calls: results, errno, file contents, console text |
+| sscanf; swprintf / vswprintf (16-bit); gmtime, localtime, ctime, asctime | pc_libc_scanf.cpp, pc_libc_wprintf.cpp, pc_libc_text.cpp | verify_libc_text.py: 1,200,000 scans, 1,400,000 formats, 400,000 times |
+| the heap: malloc, new and their kin | host_heap.h (P0066) | - |
+| exceptions, unwinding, RTTI, Dinkumware's throw helpers | pc_cxx_runtime.cpp | verify_cxx_runtime.py (below) |
+| guards, pure virtual, terminate, `__udivti3` | pc_cxxabi.cpp | tests/pc_cxxabi_test |
+| atexit, exit, main's return, setjmp / longjmp | pc_libc_process.cpp | tests/pc_libc_process_test |
+
+**Exceptions** use an unwinder of our own for the executable's frames, the same code on Linux and Windows. The
+host's cannot do it: on Windows it walks SEH tables and never reads `.eh_frame`. It finds a function through the
+executable's `.eh_frame_hdr` (54,533 functions), runs its CFA program, reads its exception table and installs the
+handler's context. All of the executable's 55 throw sites throw an `int`; 33 functions have an exception table, with
+`catch (...)`, cleanups and `throw (int)` only. The code is mostly Sony's JSON library, which throws when its heap
+fails. Checked: 161,175 rows of the unwind table against readelf; 975 runs of the JSON library with every allocation
+failing in turn, beside libc.prx's runtime: the same throws, handlers, results and heap bytes. An exception that
+reaches a frame that is not the executable's (a host function, a replaced function) stops the game as uncaught,
+with its type and stack in the log.
+
+**Streams** are on the PC file device, so mounts and their rules are the engine's. `std::cout` / `std::cerr` are
+only passed by address (00294c59, 00294c67) to NP Toolkit, whose start (as far as traced) does not read them: objects without a vtable, so
+a use would fault.
+
+**Local time** is the PC's. The console's library asks the system for its current offset and applies it to every
+date (B0232); the port does the same with the PC's. Before, the kernel shim answered 0 and the game saw UTC.
+
+Kept oddities: B0232 (one offset for all dates), B0233 (sscanf's wide conversions).
 
 The functions that are the library's own behaviour rather than C's (the generator rand draws from, the order
 qsort leaves equal elements in, strcasecmp's -1 / 0 / 1, the integer conversions' quirks, B0213) are ported
@@ -126,7 +134,7 @@ invalid multibyte character in the format with errno 86. tests/replay/verify_lib
 vsnprintf beside it on 2,000,000 generated formats and va_lists, and its `_Xp_*` on 400,000 operation
 sequences (mutation-checked). Its oddities are kept: B0214 (a format ending in '%' reads past its terminator),
 B0215 (an unnormal long double formats from stale digits). The HLE printf family (a reimplementation over the
-host's snprintf, never bound while libc.prx loads) is deleted.
+host's snprintf) is deleted.
 
 ## Threads, synchronisation, time
 
@@ -202,9 +210,8 @@ kit, and looked for a /host/ share). The kernel imports they used are still call
 (`01274dd0`..`01275680`), so none is retired yet.
 
 Still on the console's API:
-- **FIOS, 17 imports** (`fios_imports.cpp`, on the same device): the middleware's file layer at
-  `00c375d0`..`00c3ebc0` (open, read, write, seek, tell, sync, stat, directories) and libc.prx's stdio
-  (8 FIOS imports).
+- **FIOS, 14 imports** (`fios_imports.cpp`, on the same device): the middleware's file layer at
+  `00c375d0`..`00c3ebc0` (open, read, write, seek, tell, sync, stat, directories).
 - **The kernel's file calls** (`sceKernelOpen` / `Read` / `Close` / `Stat` / `Getdents` and the rest, HLE):
   NP Toolkit at `00fc69f0` /
   `00fcb5c0`, and a middleware file layer at `01274dd0`..`01275680`.
@@ -263,10 +270,7 @@ project's own backend; dialogs and trophies: none, or PC equivalents).
 
 1. Memory (done): the arenas and page allocator (P0063), the user heap (P0066), the memory checks (P0072);
    the direct-memory and memory-query emulation deleted.
-2. libc.prx removed: allocator family (done, P0066); the C++ ABI entries that need no runtime (guards,
-   pure virtual, terminate) and the math internals (done); rand, qsort, strcasecmp, the case tables and
-   the integer conversions (done, from libc.prx's code); the string formatters (done, `_Printf` ported);
-   strtod (done, `_Stodx` ported); then stdio streams, sscanf, the wide formatters, struct tm, setjmp, atexit, and the C++ exception ABI and RTTI.
+2. libc.prx removed (done): the C and C++ runtime is native, no Sony module is loaded.
 3. Threads, locks, events and clocks at the engine's wrappers; TLS emulation deleted.
 4. Files: the engine's platform file layer (P0077), descriptor file API (P0079), directory walker and
    storage roots (P0080) on the PC file device (done), the add-on content and PlayGo (P0104, done); then the
@@ -274,5 +278,4 @@ project's own backend; dialogs and trophies: none, or PC equivalents).
 5. Services, one at a time: input (done: keyboard and mouse P0019-P0022, the controller P0081)
    and audio (P0085); video out (P0088); the system software (P0095) text entry (P0096) and trophies (P0097); voice chat (P0098); who plays (P0101, P0105); sockets (P0103, P0107); sessions, friends and NP Toolkit (P0102, P0106); then http.
 
-Each step is measured by the `imports:` line (relocations to libc.prx, HLE, stubs) and the number of
-retail modules loaded, the platform's equivalent of the renderer's translation ratchet.
+Each step is measured by the `imports:` line (HLE, stubs), the platform's equivalent of the renderer's translation ratchet.

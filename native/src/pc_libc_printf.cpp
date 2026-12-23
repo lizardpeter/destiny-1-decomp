@@ -4,6 +4,7 @@
 // and the arithmetic is done in it with the control word libc.prx runs under (64-bit precision, round to
 // nearest), so every intermediate value is the console's.
 #include "pc_libc_printf.h"
+#include "pc_libc_format.h"
 
 #include <cerrno>
 #include <cstdio>
@@ -363,48 +364,6 @@ struct Pft {
 };
 constexpr uint16_t kSpace = 1, kPlus = 2, kMinus = 4, kNum = 8, kZero = 0x10;
 
-// The game's va_list, read as libc.prx reads it (an integer register slot while gp_offset <= 40, a vector
-// slot while fp_offset <= 160, else the overflow area; a long double always from the overflow area, aligned).
-uint64_t va_word(SysvVaList& ap) {
-    uint64_t v;
-    if (ap.gp_offset <= 40) {
-        std::memcpy(&v, ap.reg_save + ap.gp_offset, 8);
-        ap.gp_offset += 8;
-    } else {
-        std::memcpy(&v, ap.overflow, 8);
-        ap.overflow += 8;
-    }
-    return v;
-}
-uint32_t va_int(SysvVaList& ap) {  // (4 bytes of the slot)
-    uint32_t v;
-    if (ap.gp_offset <= 40) {
-        std::memcpy(&v, ap.reg_save + ap.gp_offset, 4);
-        ap.gp_offset += 8;
-    } else {
-        std::memcpy(&v, ap.overflow, 4);
-        ap.overflow += 8;
-    }
-    return v;
-}
-long double va_double(SysvVaList& ap) {
-    double d;
-    if (ap.fp_offset <= 160) {
-        std::memcpy(&d, ap.reg_save + ap.fp_offset, 8);
-        ap.fp_offset += 16;
-    } else {
-        std::memcpy(&d, ap.overflow, 8);
-        ap.overflow += 8;
-    }
-    return d;
-}
-long double va_long_double(SysvVaList& ap) {
-    uint8_t* at = reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(ap.overflow) + 15) & ~uintptr_t(15));
-    ap.overflow = at + 16;
-    long double v;
-    std::memcpy(&v, at, sizeof v);
-    return v;
-}
 // (an argument is read argno + 1 times: the n$ form reads past the ones before it with this conversion's type)
 template <class F>
 auto read_arg(Pft& x, F read) {
@@ -420,13 +379,6 @@ auto read_arg(Pft& x, F read) {
 }
 
 // ---------------------------------------------------------------- multibyte (the C locale: UTF-8)
-struct MbState {
-    uint64_t wc;     // the character so far
-    uint8_t pad[2];  // (+8)
-    int8_t pending;  // +10 continuation bytes still to come
-    uint8_t rest[5];
-};
-constexpr int kConsoleEilseq = 86;  // (the console's EILSEQ, which the game reads; the hosts' differ)
 // _Mbtowc in the C locale (0x18650's UTF-8 path): 1-3 byte sequences, no overlong or surrogate checks
 int32_t mbtowc_c(uint16_t* out, const uint8_t* s, int64_t n, MbState& st) {
     int8_t pending = st.pending;
@@ -955,17 +907,6 @@ int32_t putfld(Pft& x, SysvVaList& ap, uint8_t code, char* ac) {
 
 bool c_digit(uint8_t c) { return c >= '0' && c <= '9'; }
 
-// the control word libc.prx's arithmetic runs under: all exceptions masked, 64-bit precision, nearest
-struct X87Extended {
-    uint16_t saved;
-    X87Extended() {
-        __asm__ volatile("fnstcw %0" : "=m"(saved));
-        const uint16_t want = 0x037F;
-        __asm__ volatile("fldcw %0" : : "m"(want));
-    }
-    ~X87Extended() { __asm__ volatile("fldcw %0" : : "m"(saved)); }
-};
-
 void* put_bounded(void* arg, const char* s, size_t n) {  // (0x167b0)
     auto* b = static_cast<char**>(arg);
     size_t k = reinterpret_cast<size_t>(b[1]);
@@ -983,6 +924,13 @@ void* put_unbounded(void* arg, const char* s, size_t n) {  // (0x14890)
 }
 
 }  // namespace
+
+int32_t multibyte_to_wide(uint16_t* out, const char* s, int64_t n, MbState& st) {
+    return mbtowc_c(out, reinterpret_cast<const uint8_t*>(s), n, st);
+}
+int32_t report_constraint(const char* message) { return constraint(message); }
+int16_t unscale_long_double(int16_t* exp, long double* x) { return ld_unscale(exp, *reinterpret_cast<Ld*>(x)); }
+int16_t scale_long_double(long double* x, int64_t lexp) { return ld_scale(*reinterpret_cast<Ld*>(x), lexp); }
 
 void xp_set(long double* p, int n, long double x) { xp_setw(reinterpret_cast<Ld*>(p), n, x); }
 void xp_add(long double* p, int n, long double x) { xp_addh(reinterpret_cast<Ld*>(p), n, x); }

@@ -128,6 +128,12 @@ add_executable(d1-native
   src/host_sync.cpp
   src/host_heap.cpp
   src/pc_cxxabi.cpp
+  src/pc_libc_process.cpp
+  src/pc_libc_stdio.cpp
+  src/pc_libc_text.cpp
+  src/pc_libc_scanf.cpp
+  src/pc_libc_wprintf.cpp
+  src/pc_cxx_runtime.cpp
   src/fios_imports.cpp
   src/file_device.cpp
   src/hle_kernel.cpp
@@ -411,6 +417,27 @@ target_include_directories(pc-cxxabi-test PRIVATE src)
 target_link_libraries(pc-cxxabi-test PRIVATE Threads::Threads)
 add_test(NAME pc-cxxabi COMMAND pc-cxxabi-test)
 set_tests_properties(pc-cxxabi PROPERTIES TIMEOUT 60)
+
+add_executable(pc-libc-process-test tests/pc_libc_process_test.cpp src/pc_libc_process.cpp)
+target_include_directories(pc-libc-process-test PRIVATE src)
+target_link_libraries(pc-libc-process-test PRIVATE Threads::Threads)
+add_test(NAME pc-libc-process COMMAND pc-libc-process-test)
+
+add_executable(pc-libc-stdio-test tests/pc_libc_stdio_test.cpp src/pc_libc_stdio.cpp src/pc_libc_printf.cpp src/file_device.cpp)
+target_include_directories(pc-libc-stdio-test PRIVATE src)
+target_link_libraries(pc-libc-stdio-test PRIVATE Threads::Threads)
+add_test(NAME pc-libc-stdio COMMAND pc-libc-stdio-test ${CMAKE_CURRENT_BINARY_DIR}/pc-libc-stdio-test-data)
+
+add_executable(pc-libc-text-test tests/pc_libc_text_test.cpp src/pc_libc_text.cpp src/pc_libc_scanf.cpp src/pc_libc_wprintf.cpp
+  src/pc_libc_printf.cpp src/pc_libc_strtod.cpp)
+target_include_directories(pc-libc-text-test PRIVATE src)
+target_link_libraries(pc-libc-text-test PRIVATE Threads::Threads)
+add_test(NAME pc-libc-text COMMAND pc-libc-text-test)
+
+add_executable(pc-cxx-runtime-test tests/pc_cxx_runtime_test.cpp src/pc_cxx_runtime.cpp)
+target_include_directories(pc-cxx-runtime-test PRIVATE src)
+target_link_libraries(pc-cxx-runtime-test PRIVATE Threads::Threads)
+add_test(NAME pc-cxx-runtime COMMAND pc-cxx-runtime-test)
 
 add_executable(pc-libc-wide-test tests/pc_libc_wide_test.cpp)
 target_include_directories(pc-libc-wide-test PRIVATE src)

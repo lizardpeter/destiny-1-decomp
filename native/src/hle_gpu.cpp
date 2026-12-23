@@ -82,8 +82,6 @@ static int32_t sceKernelCreateEqueue(Equeue** out, const char* name) {
     return SCE_OK;
 }
 HLE("sceKernelCreateEqueue", sceKernelCreateEqueue)
-static int32_t sceKernelDeleteEqueue(Equeue* q) { return SCE_OK; }
-HLE("sceKernelDeleteEqueue", sceKernelDeleteEqueue)
 
 namespace render {
 Perf& perf() {
@@ -135,29 +133,7 @@ HLE("sceKernelWaitEqueue", sceKernelWaitEqueue)
 
 static uint64_t sceKernelGetEventData(const KEvent* e) { return e->data; }
 HLE("sceKernelGetEventData", sceKernelGetEventData)
-static uint64_t sceKernelGetEventId(const KEvent* e) { return e->ident; }
-HLE("sceKernelGetEventId", sceKernelGetEventId)
-static int sceKernelGetEventFilter(const KEvent* e) { return e->filter; }
-HLE("sceKernelGetEventFilter", sceKernelGetEventFilter)
-static void* sceKernelGetEventUserData(const KEvent* e) { return e->udata; }
-HLE("sceKernelGetEventUserData", sceKernelGetEventUserData)
 
-static int32_t sceKernelAddUserEvent(Equeue* q, int id) {
-    q->add({uint64_t(id), kFilterUser, 1, 0, 0, nullptr});
-    return SCE_OK;
-}
-HLE("sceKernelAddUserEvent", sceKernelAddUserEvent)
-HLE("sceKernelAddUserEventEdge", sceKernelAddUserEvent)
-static int32_t sceKernelTriggerUserEvent(Equeue* q, int id, void* udata) {
-    {
-        std::lock_guard lk(q->m);
-        for (auto& x : q->events)
-            if (x.ev.ident == uint64_t(id) && x.ev.filter == kFilterUser) { x.ev.udata = udata; x.triggered = true; }
-    }
-    q->cv.notify_all();
-    return SCE_OK;
-}
-HLE("sceKernelTriggerUserEvent", sceKernelTriggerUserEvent)
 bool native_gfx_active();
 bool gpu_active() { return native_gfx_active(); }
 

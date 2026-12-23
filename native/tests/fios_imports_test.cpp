@@ -63,19 +63,19 @@ int main(int argc, char** argv) {
     m.text_hi = m.text_lo + 1;
     d1::rt().modules.push_back(m);
     d1::native_fios_prepare();
-    // The FIOS imports still called: by the executable's middleware and by libc.prx.
+    // The FIOS imports still called: by the executable's middleware.
     const std::pair<const char*, const char*> symbols[] = {
-        {"sceFiosFHOpenSync","b44anV2D7K0"},{"sceFiosFHOpenWithModeSync","w13Ojm7ON9o"},
+        {"sceFiosFHOpenSync","b44anV2D7K0"},
         {"sceFiosFHCloseSync","AOujSGqU+ms"},{"sceFiosFHReadSync","Bn2ZF4ZjeuQ"},
         {"sceFiosFHWriteSync","Kl-TbrDU9YM"},
         {"sceFiosFHTell","MrRFrdgpsx8"},{"sceFiosFHSeek","xReSebwKApA"},
-        {"sceFiosFHSyncSync","EzzSJz6yuMc"},{"sceFiosIsValidHandle","8IGjwtnvYwI"},
+        {"sceFiosFHSyncSync","EzzSJz6yuMc"},
         {"sceFiosStatSync","jayvY07C5dk"},{"sceFiosDHOpenSync","GGqucL9F+YI"},
         {"sceFiosDHReadSync","odjOGg8harg"},{"sceFiosDHCloseSync","0-p4O8FINmU"},
         {"sceFiosDirectoryCreate","-ULUBK21QgE"},{"sceFiosDeleteSync","KsVTc04kN9k"},
-        {"sceFiosFileDeleteSync","bDupEgbQ6Fk"},{"sceFiosRenameSync","G-39lsdSgXo"}
+        {"sceFiosFileDeleteSync","bDupEgbQ6Fk"}
     };
-    static_assert(std::size(symbols) == 17);
+    static_assert(std::size(symbols) == 14);
     for (auto [name,nid] : symbols) check(d1::nid_of(name) == nid && d1::native_fios_import(nid));
     // The engine's own file layer calls the PC file device (P0077): its FIOS imports are gone.
     for (const char* gone : {"sceFiosInitialize", "sceFiosTerminate", "sceFiosFHPread", "sceFiosFHPwrite",
@@ -108,5 +108,5 @@ int main(int argc, char** argv) {
     check(callback_count == 1 && tls_count == 1 && fs::is_directory(root / "data" / "data" / "dir"));
     check(close(nullptr, file) == 0 && erase_file(nullptr, "/data/file") == 0 && erase(nullptr, "/data/dir") == 0);
     check(fs::remove(root / "assets") && fs::remove(root / "data" / "data") && fs::remove(root / "data") && fs::remove(root));
-    std::puts("17 FIOS NIDs (8 retired gone), real import adapter, sync IO, four-argument ABI callback on the device thread passed");
+    std::puts("14 FIOS NIDs (11 retired gone), real import adapter, sync IO, four-argument ABI callback on the device thread passed");
 }

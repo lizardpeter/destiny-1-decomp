@@ -624,6 +624,14 @@ double read_double_checked(const char* s0, char** end, int64_t pten, int32_t* pe
     return d;
 }
 
+uint32_t numeral_prefix(const uint8_t** s, char** end) { return prefix(s, end); }
+int read_digits_decimal(const uint8_t* s0, const uint8_t* s, char** end, int64_t* lo, int maxsig) {
+    return digits_decimal(s0, s, end, lo, maxsig);
+}
+int read_digits_hex(const uint8_t* s0, const uint8_t* s, char** end, int64_t* lo, int maxsig) {
+    return digits_hex(s0, s, end, lo, maxsig);
+}
+
 void xpd_set(double* p, int n, double x) { xp_setw(p, n, x); }
 void xpd_add(double* p, int n, double x) { xp_addh(p, n, x); }
 void xpd_mul(double* p, int n, double x) { xp_mulh(p, n, x); }

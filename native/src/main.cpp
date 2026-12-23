@@ -32,6 +32,7 @@
 #include "discord.h"
 #include "pc_frontend.h"
 #include "settings.h"
+#include "pc_cxx_runtime.h"
 #include "runtime.h"
 #include "package_scan.h"
 #include <map>
@@ -55,7 +56,6 @@ using namespace d1;
 namespace {
 
 constexpr uint64_t kExeBase = 0x800000000ull;   // same base the PS4 kernel uses for ASLR-less runs
-constexpr uint64_t kModBase = 0x900000000ull;
 
 struct EntryParams {
     int argc;
@@ -96,13 +96,6 @@ void* main_thread(void*) {
     host_thread_self_named("main");
     register_guest_thread("main");
     auto& mods = rt().modules;
-    // FIOS is a host service; only the remaining libc dependency starts here.
-    for (auto& m : mods)
-            if (m.name == "libc.prx" && m.init) {
-                log("starting %s at %s", m.name.c_str(), describe_addr(m.init).c_str());
-                int r = int(d1_call_guest(reinterpret_cast<const void*>(m.init), 0, 0, 0));
-                log("%s module_start returned %d", m.name.c_str(), r);
-            }
     g_params.argc = 1;
     g_params.argv[0] = "eboot.bin";
     log("entering eboot at %s", describe_addr(mods[0].entry).c_str());
@@ -156,11 +149,10 @@ static std::string canonical(std::string p) {
 int main(int argc, char** argv) {
     os::init();
     const std::string folder = os::exe_dir();
-    std::string eboot, sce_module, app0, data = folder + "/data", config = folder + "/d1-native.cfg";
+    std::string eboot, app0, data = folder + "/data", config = folder + "/d1-native.cfg";
     for (int i = 1; i + 1 < argc; i += 2) {
         std::string k = argv[i], v = argv[i + 1];
         if (k == "--eboot") eboot = v;
-        else if (k == "--sce-module") sce_module = v;
         else if (k == "--game" || k == "--app0") app0 = v;
         else if (k == "--data") data = v;
         else if (k == "--config") config = v;
@@ -177,10 +169,9 @@ int main(int argc, char** argv) {
     const Settings& st = settings();
     if (app0.empty()) app0 = join(folder, st.game_dir);
     if (eboot.empty()) eboot = app0 + "/eboot.bin";
-    if (sce_module.empty() && file_exists(app0 + "/sce_module")) sce_module = app0 + "/sce_module";
     if (!file_exists(eboot)) {
         const std::string msg = "Game files not found: " + eboot + " is missing.\n\n"
-                                "Put the installed game (CUSA00219 version 01.33: eboot.bin, sce_module, "
+                                "Put the installed game (CUSA00219 version 01.33: eboot.bin and "
                                 "packages) in\n" + app0 + "\n\nor set game_dir in\n" + settings_path();
         log("%s", msg.c_str());
         os::error_box(msg);
@@ -230,12 +221,8 @@ int main(int argc, char** argv) {
 
     try {
         rt().modules.push_back(load_module(eboot, kExeBase));
-        if (sce_module.empty()) throw std::runtime_error("native runtime still requires original libc.prx");
-        // Keep the established 01.33 libc address until the remaining libc
-        // ABI is reconstructed. FIOS is never mapped into the process.
-        rt().modules.push_back(load_module(sce_module + "/libc.prx", kModBase + 0x10000000ull));
-        log("native FIOS: mandatory host provider; original PRX not loaded");
         link_all();
+        cxx_runtime_init(rt().modules[0].base, rt().modules[0].size, rt().modules[0].eh_frame_hdr);
         native_fios_prepare();
         install_game_hooks();
         if (!native_gfx_install()) throw std::runtime_error("Native Vulkan device initialization or required device hooks failed");

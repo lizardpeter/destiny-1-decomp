@@ -34,6 +34,7 @@
 #include <unordered_map>
 
 #include "hle.h"
+#include "pc_libc_process.h"
 #include "nid.h"
 
 namespace d1 {
@@ -408,17 +409,26 @@ static size_t patch_fs_tcb(Module& m) {
 // ------------------------------------------------------------------ linker
 void* native_libc_leaf(const std::string& nid, bool include_math); // pc_libc_imports.cpp
 void* native_cxxabi_import(const std::string& nid);                // pc_cxxabi.cpp
+void* native_cxx_runtime_import(const std::string& nid, bool is_object);  // pc_cxx_runtime.cpp
+void* native_stdio_import(const std::string& nid, bool is_object);        // pc_libc_stdio.cpp
+void* native_text_import(const std::string& nid, bool is_object);         // pc_libc_text.cpp
 
-// The user-malloc hooks (00002450..00002670) are on the PC's heap when their enhanced override is linked
-// (P0066): then the executable's own allocator imports go to the same heap, and the console mspace API the
-// faithful hooks call has no caller left. In a faithful build both stay the console's (libc.prx).
-static bool heap_is_native() {
-    for (auto* f = reconstructed_functions(); f; f = f->next)
-        if (f->va == 0x2550 && f->enhanced) return true;
-    return false;
+// The C and C++ runtime the executable imports as "libc" (the console's libc.prx, which is not loaded): all of it
+// is native code.
+static void* native_c_runtime(const std::string& nid, bool is_object) {
+    if (!is_object) {
+        if (void* p = native_libc_leaf(nid, true)) return p;
+        if (void* p = native_heap_import(nid.c_str())) return p;
+        if (void* p = native_cxxabi_import(nid)) return p;
+    }
+    if (void* p = native_process_import(nid, is_object)) return p;
+    if (void* p = native_stdio_import(nid, is_object)) return p;
+    if (void* p = native_text_import(nid, is_object)) return p;
+    return native_cxx_runtime_import(nid, is_object);
 }
+
 // Imports whose only callers in the executable are replaced: bound to an entry that stops the game with the
-// import's name if anything ever reaches it, instead of to the console's code (libc.prx's or the HLE's). Each
+// import's name if anything ever reaches it, instead of to the HLE's code. Each
 // is retired only when every one of its callers (every CALL of its stub; nothing takes the stub's address)
 // has an enhanced override linked (the one exception, ATRAC9's, is explained at its rows); in a faithful
 // build it stays bound as before.
@@ -881,8 +891,7 @@ void link_all() {
     for (auto& [nid, name] : kImportNames) names[nid] = name;
 
     std::map<std::string, void*> thunk_cache;  // key importer|nid|lib
-    size_t n_game = 0, n_hle = 0, n_unimpl = 0, n_obj = 0, n_native_libc = 0, n_native_heap = 0, n_retired = 0, n_native_cxxabi = 0;
-    const bool native_heap = heap_is_native();
+    size_t n_game = 0, n_hle = 0, n_unimpl = 0, n_obj = 0, n_crt = 0, n_retired = 0;
     const bool trace_fios = getenv("D1_FIOS_TRACE") != nullptr;
     std::set<std::string> fios_nids;
     size_t n_native_fios = 0;
@@ -918,11 +927,13 @@ void link_all() {
                 }
                 const bool is_object = (s.info & 0xF) == 1;
                 std::string key = m.name + "|" + nid + "|" + lib;
-                void* leaf = lib == "libc" && !is_object ? native_libc_leaf(nid, true) : nullptr;
-                void* heap = native_heap && lib == "libc" && !is_object ? native_heap_import(nid.c_str()) : nullptr;
                 // (the executable's own imports only: another module's callers are not the executable's)
                 void* retired = &m == &mods.front() && !is_object ? retired_import_entry(lib, nid) : nullptr;
-                void* cxxabi = lib == "libc" && !is_object ? native_cxxabi_import(nid) : nullptr;
+                void* crt = lib == "libc" && !retired ? native_c_runtime(nid, is_object) : nullptr;
+                if (lib == "libc" && !retired && !crt) {
+                    auto nm = names.find(nid);
+                    throw std::runtime_error("C runtime import without a native function: " + (nm != names.end() ? std::string(nm->second) : nid));
+                }
                 if (lib == "libSceFios2" && !retired) {  // (a retired one: the engine's own, P0077)
                     auto* target = is_object ? nullptr : native_fios_import(nid);
                     if (!target) throw std::runtime_error(m.name + ": uncovered native FIOS import " + nid);
@@ -942,8 +953,11 @@ void link_all() {
                     }
                     fios_nids.insert(nid);
                     ++n_native_fios;
-                } else if (heap || retired || cxxabi) {
-                    void* target = heap ? heap : retired ? retired : cxxabi;
+                } else if (crt && is_object) {
+                    value = reinterpret_cast<uint64_t>(crt);
+                    ++n_crt;
+                } else if (crt || retired) {
+                    void* target = crt ? crt : retired;
                     auto& t = thunk_cache[key];
                     if (!t) {
                         auto nm = names.find(nid);
@@ -952,17 +966,7 @@ void link_all() {
                         t = make_thunk(g_imports.size() - 1, target);
                     }
                     value = reinterpret_cast<uint64_t>(t);
-                    ++(heap ? n_native_heap : retired ? n_retired : n_native_cxxabi);
-                } else if (leaf) {
-                    auto& t = thunk_cache[key];
-                    if (!t) {
-                        auto nm = names.find(nid);
-                        auto* ii = new ImportInfo{nm != names.end() ? nm->second : nid, lib, m.name, leaf};
-                        g_imports.push_back(ii);
-                        t = make_thunk(g_imports.size() - 1, leaf);
-                    }
-                    value = reinterpret_cast<uint64_t>(t);
-                    ++n_native_libc;
+                    ++(crt ? n_crt : n_retired);
                 } else if (auto ex = exports.find({nid, lib}); ex != exports.end()) {
                     value = ex->second;
                     ++n_game;
@@ -1011,13 +1015,10 @@ void link_all() {
             m.init ? describe_addr(m.init).c_str() : "-", m.tls_modid, m.tls_memsz, p);
     }
     {
-        // the middleware's and libc.prx's: the engine's own platform file layer is on the PC file device (P0077)
-        if (fios_nids.size() != 17) throw std::runtime_error("native FIOS: unexpected import closure size (expected 17 distinct NIDs)");
         log("native FIOS: linked %zu distinct NIDs, %zu relocations without original PRX", fios_nids.size(), n_native_fios);
     }
-    log("imports: %zu game-module, %zu native libc leaf relocations, %zu native heap, %zu native C++ ABI, %zu retired "
-        "(callers replaced), %zu HLE, %zu unimplemented (logging stubs), %zu data placeholders",
-        n_game, n_native_libc, n_native_heap, n_native_cxxabi, n_retired, n_hle, n_unimpl, n_obj);
+    log("imports: %zu native C and C++ runtime, %zu retired (callers replaced), %zu HLE, %zu unimplemented (logging stubs), "
+        "%zu data placeholders, %zu game-module", n_crt, n_retired, n_hle, n_unimpl, n_obj, n_game);
 }
 
 // ------------------------------------------------------------------ crash reporting

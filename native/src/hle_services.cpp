@@ -1,4 +1,4 @@
-// libSceLibcInternal subset (used by libSceFios2.prx) and system/user services.
+// System and user services.
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
@@ -16,71 +16,6 @@
 #include "runtime.h"
 
 namespace d1 {
-
-// ------------------------------------------------------------------ libSceLibcInternal
-static void* li_malloc(size_t n) { return std::malloc(n); }
-HLE("malloc", li_malloc)
-static void li_free(void* p) { std::free(p); }
-HLE("free", li_free)
-static void* li_memcpy(void* d, const void* s, size_t n) { return std::memcpy(d, s, n); }
-HLE("memcpy", li_memcpy)
-static void* li_memset(void* d, int c, size_t n) { return std::memset(d, c, n); }
-HLE("memset", li_memset)
-static int li_fflush(void*) { std::fflush(stderr); return 0; }
-HLE("fflush", li_fflush)
-static int64_t li_time(int64_t* t) { int64_t v = std::time(nullptr); if (t) *t = v; return v; }
-HLE("time", li_time)
-// FreeBSD struct tm: nine ints, then tm_gmtoff (long) and tm_zone (char*).
-struct GuestTm { int32_t sec, min, hour, mday, mon, year, wday, yday, isdst, pad; int64_t gmtoff; const char* zone; };
-static void to_guest_tm(const struct tm& h, GuestTm* g) {
-    *g = {h.tm_sec, h.tm_min, h.tm_hour, h.tm_mday, h.tm_mon, h.tm_year, h.tm_wday, h.tm_yday, h.tm_isdst, 0, 0, "UTC"};
-}
-static struct tm from_guest_tm(const GuestTm* g) {
-    struct tm h{};
-    h.tm_sec = g->sec; h.tm_min = g->min; h.tm_hour = g->hour; h.tm_mday = g->mday; h.tm_mon = g->mon;
-    h.tm_year = g->year; h.tm_wday = g->wday; h.tm_yday = g->yday; h.tm_isdst = g->isdst;
-    return h;
-}
-static thread_local GuestTm t_tm;
-static int li_gmtime_s(GuestTm* out, const int64_t* t) {
-    time_t v = time_t(*t);
-    struct tm h;
-#if D1_WINDOWS
-    if (gmtime_s(&h, &v) != 0) return 22;
-#else
-    if (!gmtime_r(&v, &h)) return 22;
-#endif
-    to_guest_tm(h, out);
-    return 0;
-}
-HLE("gmtime_s", li_gmtime_s)
-static GuestTm* li_gmtime(const int64_t* t) { return li_gmtime_s(&t_tm, t) == 0 ? &t_tm : nullptr; }
-HLE("gmtime", li_gmtime)
-static GuestTm* li_localtime(const int64_t* t) {
-    time_t v = time_t(*t);
-    struct tm h;
-#if D1_WINDOWS
-    if (localtime_s(&h, &v) != 0) return nullptr;
-#else
-    if (!localtime_r(&v, &h)) return nullptr;
-#endif
-    to_guest_tm(h, &t_tm);
-    return &t_tm;
-}
-HLE("localtime", li_localtime)
-static int64_t li_mktime(GuestTm* t) {
-    struct tm h = from_guest_tm(t);
-    int64_t r = std::mktime(&h);
-    to_guest_tm(h, t);
-    return r;
-}
-HLE("mktime", li_mktime)
-static void li_cxa_finalize(void*) {}
-HLE("__cxa_finalize", li_cxa_finalize)
-static void* g_stdout_obj[32] = {};
-HLE_OBJ("_Stdout", g_stdout_obj)
-static int g_need_libc_internal = 1;
-HLE_OBJ("Need_sceLibcInternal", g_need_libc_internal)
 
 // ------------------------------------------------------------------ libSceSysmodule
 static int32_t sceSysmoduleLoadModule(uint16_t id) { log("sceSysmoduleLoadModule(%#x)", id); return SCE_OK; }
@@ -167,11 +102,5 @@ static int32_t scePlayGoGetToDoList(int32_t, void*, uint32_t, uint32_t* entries)
 }
 HLE("scePlayGoGetToDoList", scePlayGoGetToDoList)
 
-// Disc map: no disc layout information; the caller reads from the installed files.
-static int32_t sceDiscMapIsRequestOnHDD(const char*, uint64_t, uint64_t, int32_t* on_hdd) {
-    if (on_hdd) *on_hdd = 1;
-    return SCE_OK;
-}
-HLE("sceDiscMapIsRequestOnHDD", sceDiscMapIsRequestOnHDD)
 
 }  // namespace d1

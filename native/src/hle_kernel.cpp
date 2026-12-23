@@ -89,7 +89,7 @@ static std::string resolve_retail_path(const char* guest, bool write, std::error
 // ------------------------------------------------------------------ memory
 // The console's direct memory does not exist here: the executable's callers of the direct-memory, virtual-range
 // and memory-query calls are replaced (P0063, P0066, P0072) and those imports retired (runtime.cpp). What is
-// left is the flexible memory and mmap libc.prx asks for, and the mapping table the renderer tracks.
+// left is the mapping table the renderer tracks.
 static std::mutex g_mem_mutex;
 struct Region { uint64_t size; int prot; char name[32]; uint64_t identity = 0; };
 static std::map<uint64_t, Region> g_regions;  // start -> region
@@ -129,11 +129,6 @@ static bool native_asset_overlap(uint64_t address,uint64_t size) {
         return asset_region::overlaps(address,size,prev->first,prev->second);
     }
     return false;
-}
-static void* do_map(uint64_t want, uint64_t len, int prot, bool fixed, uint64_t align) {
-    uint64_t va = pick_va(want, len, align);
-    if(native_asset_overlap(va,len))return nullptr;
-    return os::alloc(va, len, host_prot(prot), fixed);
 }
 
 // The PC's own memory, for the engine's memory functions (enhanced/.../engine/memory): a reservation,
@@ -197,18 +192,6 @@ bool native_memory_free(void* p) {
     return os::release(p, size);
 }
 
-static int32_t sceKernelMapNamedFlexibleMemory(void** addr, uint64_t len, int prot, int flags, const char* name) {
-    std::lock_guard lk(g_mem_mutex);
-    void* p = do_map(reinterpret_cast<uint64_t>(*addr), len, prot, flags & 0x10, 0x4000);
-    if (!p) return sce_err(12);
-    *addr = p;
-    Region r{len, prot, {}};
-    if (name) std::strncpy(r.name, name, 31);
-    r.identity = g_regions_gen.fetch_add(1, std::memory_order_release) + 1;
-    g_regions[reinterpret_cast<uint64_t>(p)] = r;
-    return SCE_OK;
-}
-HLE("sceKernelMapNamedFlexibleMemory", sceKernelMapNamedFlexibleMemory)
 
 // Native asset reservations are independent ownership units. Partial
 // release is not part of the recovered commit contract: reject it rather
@@ -251,8 +234,6 @@ static int32_t sceKernelMprotect(void* addr, uint64_t len, int prot) {
 }
 HLE("sceKernelMprotect", sceKernelMprotect)
 
-static int32_t sceKernelMlock(const void*, uint64_t) { return SCE_OK; }
-HLE("sceKernelMlock", sceKernelMlock)
 
 static const std::pair<const uint64_t, Region>* region_of(uint64_t a) {
     auto it = g_regions.upper_bound(a);
@@ -324,32 +305,6 @@ uint64_t guest_region_extent(uint64_t addr) {
 }
 
 // FreeBSD mmap: anonymous memory, or a private copy of a file's contents.
-static int64_t ps4_pread_all(int fd, void* b, uint64_t n, int64_t off);
-static void* ps4_mmap(void* addr, uint64_t len, int prot, int flags, int fd, int64_t off) {
-    const bool anon = flags & 0x1000, fixed = flags & 0x10;
-    std::lock_guard lk(g_mem_mutex);
-    if(native_asset_overlap(uint64_t(addr),len)){errno=EINVAL;return reinterpret_cast<void*>(-1);}
-    void* p = os::alloc(reinterpret_cast<uint64_t>(addr), len, anon ? host_prot(prot) : os::kRead | os::kWrite, fixed);
-    if (!p) { errno = 12; return reinterpret_cast<void*>(-1); }
-    if (!anon) {
-        ps4_pread_all(fd, p, len, off);
-        os::protect(p, len, host_prot(prot));
-    }
-    return p;
-}
-HLE("mmap", ps4_mmap)
-static int ps4_munmap(void* a, uint64_t l) {
-    std::lock_guard lk(g_mem_mutex);
-    const auto native=native_asset_unmap_locked(a,l);
-    if(native==AssetUnmap::released)return 0;
-    if(native==AssetUnmap::rejected){errno=EINVAL;return -1;}
-    return os::release(a,l)?0:-1;
-}
-HLE("munmap", ps4_munmap)
-static int ps4_msync(void* a, uint64_t l, int f) { return 0; }
-HLE("msync", ps4_msync)
-static int ps4_getpagesize() { return 0x4000; }
-HLE("getpagesize", ps4_getpagesize)
 
 // ------------------------------------------------------------------ time
 // The time-stamp counter is the CPU's own, as the executable's inline RDTSC sites read it, with its frequency
@@ -403,20 +358,12 @@ static int32_t sceKernelGettimeofday(GuestTimeval* tv) { guest_timeofday(tv); re
 HLE("sceKernelGettimeofday", sceKernelGettimeofday)
 static int ps4_gettimeofday(GuestTimeval* tv, void*) { guest_timeofday(tv); return 0; }
 HLE("gettimeofday", ps4_gettimeofday)
-static int32_t sceKernelGettimezone(int32_t* tz) { if (tz) tz[0] = tz[1] = 0; return SCE_OK; }
-HLE("sceKernelGettimezone", sceKernelGettimezone)
 static int32_t sceKernelUsleep(uint32_t us) { os::sleep_us(us); return SCE_OK; }
 HLE("sceKernelUsleep", sceKernelUsleep)
 static int ps4_usleep(uint32_t us) { os::sleep_us(us); return 0; }
 HLE("usleep", ps4_usleep)
 static int32_t sceKernelSleep(uint32_t s) { os::sleep_us(uint64_t(s) * 1000000); return SCE_OK; }
 HLE("sceKernelSleep", sceKernelSleep)
-static int ps4_nanosleep(const GuestTimespec* a, GuestTimespec* b) {
-    os::sleep_us(uint64_t(a->tv_sec) * 1000000 + uint64_t(a->tv_nsec) / 1000);
-    if (b) *b = {0, 0};
-    return 0;
-}
-HLE("nanosleep", ps4_nanosleep)
 
 // ------------------------------------------------------------------ files
 static int host_oflags(int f) {
@@ -522,8 +469,6 @@ static int ps4_close(int fd) {
     return -1;
 }
 HLE("close", ps4_close)
-static int ps4_fcntl(int, int, int64_t) { return 0; }
-HLE("fcntl", ps4_fcntl)
 // A kernel read into a page the GPU has write-protected (to notice CPU writes) fails with
 // EFAULT instead of faulting. Touch the destination so the fault handler unprotects it,
 // then retry.
@@ -562,15 +507,6 @@ static int64_t sceKernelPread(int fd, void* b, uint64_t n, int64_t off) {
     return r < 0 ? sce_err(to_ps4_errno(errno)) : r;
 }
 HLE("sceKernelPread", sceKernelPread)
-static int64_t ps4_pread_all(int fd, void* b, uint64_t n, int64_t off) {
-    uint64_t done = 0;
-    while (done < n) {
-        ssize_t r = pread(fd, static_cast<char*>(b) + done, n - done, off + int64_t(done));
-        if (r <= 0) break;
-        done += uint64_t(r);
-    }
-    return int64_t(done);
-}
 static int64_t sceKernelPwrite(int fd, const void* b, uint64_t n, int64_t off) {
     ssize_t r = pwrite(fd, b, n, off);
     return r < 0 ? sce_err(to_ps4_errno(errno)) : r;
@@ -647,13 +583,6 @@ static int32_t sceKernelFstat(int fd, Ps4Stat* o) {
     return SCE_OK;
 }
 HLE("sceKernelFstat", sceKernelFstat)
-static int ps4_fstat(int fd, Ps4Stat* o) {
-    struct stat s;
-    if (fd_stat(fd, &s) != 0) return -1;
-    fill_stat(s, o);
-    return 0;
-}
-HLE("fstat", ps4_fstat)
 static int32_t sceKernelMkdir(const char* p, uint16_t mode) {
     std::error_code ec;
     const auto path = resolve_retail_path(p, true, ec);
@@ -729,59 +658,22 @@ static int32_t sceKernelGetdirentries(int fd, char* buf, int nbytes, int64_t* ba
     if (basep) *basep = used;
     return used;
 }
-HLE("sceKernelGetdirentries", sceKernelGetdirentries)
 static int32_t sceKernelGetdents(int fd, char* buf, int nbytes) { return sceKernelGetdirentries(fd, buf, nbytes, nullptr); }
 HLE("sceKernelGetdents", sceKernelGetdents)
 
 // ------------------------------------------------------------------ process / modules / misc
 static int* ps4_error() { return &errno; }
 HLE("__error", ps4_error)
-static int ps4_getpid() { return 1; }
-HLE("getpid", ps4_getpid)
-static void* sceKernelGetProcParam() { return reinterpret_cast<void*>(rt().modules[0].proc_param); }
-HLE("sceKernelGetProcParam", sceKernelGetProcParam)
 
 static uint64_t g_stack_chk_guard = 0x2B992DDFA23249D6ull;
 HLE_OBJ("__stack_chk_guard", g_stack_chk_guard)
-static const char* g_progname = "eboot.bin";
-HLE_OBJ("__progname", g_progname)
 
 [[noreturn]] static void ps4_stack_chk_fail() {
     log("__stack_chk_fail called from guest: stack corruption");
     _exit(134);
 }
 HLE("__stack_chk_fail", ps4_stack_chk_fail)
-[[noreturn]] static void ps4_exit(int code) {
-    log("guest _exit(%d)", code);
-    _exit(code);
-}
-HLE("_exit", ps4_exit)
 
-static int32_t sceKernelDebugRaiseException(uint32_t code, uint32_t arg) {
-    log("sceKernelDebugRaiseException(%#x, %#x)", code, arg);
-    return SCE_OK;
-}
-HLE("sceKernelDebugRaiseException", sceKernelDebugRaiseException)
-HLE("sceKernelDebugRaiseExceptionOnReleaseMode", sceKernelDebugRaiseException)
-
-// FreeBSD struct rusage: two timevals and 14 longs (144 bytes).
-static int ps4_getrusage(int who, uint8_t* r) {
-    std::memset(r, 0, 144);
-#if !D1_WINDOWS
-    rusage u;
-    if (getrusage(who, &u) != 0) return -1;
-    GuestTimeval t[2] = {{u.ru_utime.tv_sec, u.ru_utime.tv_usec}, {u.ru_stime.tv_sec, u.ru_stime.tv_usec}};
-    std::memcpy(r, t, sizeof t);
-    std::memcpy(r + 32, &u.ru_maxrss, 14 * 8);
-#endif
-    return 0;
-}
-HLE("getrusage", ps4_getrusage)
-
-// sceKernelRtldSetApplicationHeapAPI: libc hands its allocator table to libkernel.
-static void* g_heap_api = nullptr;
-static int32_t rtld_set_heap_api(void* api) { g_heap_api = api; return SCE_OK; }
-HLE("_sceKernelRtldSetApplicationHeapAPI", rtld_set_heap_api)
 
 // Module information
 struct ModuleSegment { uint64_t address; uint32_t size; int32_t prot; };
@@ -827,30 +719,5 @@ static int32_t sceKernelGetModuleInfo(int32_t h, ModuleInfo* o) {
     return SCE_OK;
 }
 HLE("sceKernelGetModuleInfo", sceKernelGetModuleInfo)
-static int32_t sceKernelGetModuleInfoFromAddr(uint64_t addr, int flags, ModuleInfoEx* o) {
-    for (size_t i = 0; i < rt().modules.size(); ++i) {
-        const Module& m = rt().modules[i];
-        if (!m.contains(addr)) continue;
-        std::memset(o, 0, sizeof *o);
-        o->size = sizeof *o;
-        std::strncpy(o->name, m.name.c_str(), 255);
-        o->handle = int32_t(i);
-        o->tls_index = m.tls_modid;
-        o->tls_init_addr = m.tls_init;
-        o->tls_init_size = uint32_t(m.tls_filesz);
-        o->tls_size = uint32_t(m.tls_memsz);
-        o->tls_align = uint32_t(m.tls_align);
-        o->init_proc_addr = m.init;
-        o->fini_proc_addr = m.fini;
-        o->eh_frame_hdr_addr = m.eh_frame_hdr;
-        o->segments[0] = {m.text_lo, uint32_t(m.text_hi - m.text_lo), 5};
-        o->segments[1] = {m.text_hi, uint32_t(m.base + m.size - m.text_hi), 3};
-        o->segment_count = 2;
-        o->ref_count = 1;
-        return SCE_OK;
-    }
-    return sce_err(3);
-}
-HLE("sceKernelGetModuleInfoFromAddr", sceKernelGetModuleInfoFromAddr)
 
 }  // namespace d1

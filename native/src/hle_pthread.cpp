@@ -150,27 +150,6 @@ HLE("pthread_cond_broadcast", p_cond_broadcast)
 
 // ------------------------------------------------------------------ rwlock
 struct RwLock { pthread_rwlock_t l; };
-static RwLock* get_rw(RwLock** p) {
-    if (!*p) {
-        std::lock_guard lk(g_lazy);
-        if (!*p) { auto* r = new RwLock; pthread_rwlock_init(&r->l, nullptr); *p = r; }
-    }
-    return *p;
-}
-static int32_t scePthreadRwlockInit(RwLock** r, void**, const char*) { *r = nullptr; get_rw(r); return SCE_OK; }
-HLE("scePthreadRwlockInit", scePthreadRwlockInit)
-static int32_t scePthreadRwlockDestroy(RwLock** r) { if (*r) { pthread_rwlock_destroy(&(*r)->l); delete *r; } *r = nullptr; return SCE_OK; }
-HLE("scePthreadRwlockDestroy", scePthreadRwlockDestroy)
-static int32_t scePthreadRwlockRdlock(RwLock** r) { return sce(pthread_rwlock_rdlock(&get_rw(r)->l)); }
-HLE("scePthreadRwlockRdlock", scePthreadRwlockRdlock)
-static int32_t scePthreadRwlockWrlock(RwLock** r) { return sce(pthread_rwlock_wrlock(&get_rw(r)->l)); }
-HLE("scePthreadRwlockWrlock", scePthreadRwlockWrlock)
-static int32_t scePthreadRwlockTryrdlock(RwLock** r) { return sce(pthread_rwlock_tryrdlock(&get_rw(r)->l)); }
-HLE("scePthreadRwlockTryrdlock", scePthreadRwlockTryrdlock)
-static int32_t scePthreadRwlockTrywrlock(RwLock** r) { return sce(pthread_rwlock_trywrlock(&get_rw(r)->l)); }
-HLE("scePthreadRwlockTrywrlock", scePthreadRwlockTrywrlock)
-static int32_t scePthreadRwlockUnlock(RwLock** r) { return sce(pthread_rwlock_unlock(&get_rw(r)->l)); }
-HLE("scePthreadRwlockUnlock", scePthreadRwlockUnlock)
 
 // ------------------------------------------------------------------ threads
 // The console API over the PC's threads (host_sync.h), for the executable's callers not yet at the engine's
@@ -221,16 +200,10 @@ static HostThread* p_self() { return host_thread_self(); }
 HLE("pthread_self", p_self)
 static int32_t scePthreadJoin(HostThread* t, void** ret) { return host_result(host_thread_join(t, ret)); }
 HLE("scePthreadJoin", scePthreadJoin)
-static int32_t scePthreadDetach(HostThread* t) { return host_result(host_thread_detach(t)); }
-HLE("scePthreadDetach", scePthreadDetach)
 [[noreturn]] static void scePthreadExit(void* v) { host_thread_exit(v); }
 HLE("scePthreadExit", scePthreadExit)
-static int scePthreadEqual(HostThread* a, HostThread* b) { return a == b; }
-HLE("scePthreadEqual", scePthreadEqual)
 static int32_t scePthreadYield() { host_thread_yield(); return SCE_OK; }
 HLE("scePthreadYield", scePthreadYield)
-static int ps4_sched_yield() { host_thread_yield(); return 0; }
-HLE("sched_yield", ps4_sched_yield)
 static HostThread* or_self(HostThread* t) { return t ? t : host_thread_self(); }
 static int32_t scePthreadGetprio(HostThread* t, int* p) { if (p) *p = host_thread_priority(or_self(t)); return SCE_OK; }
 HLE("scePthreadGetprio", scePthreadGetprio)
@@ -370,18 +343,6 @@ static int32_t scePthreadSetspecific(uint32_t k, const void* v) {
 HLE("scePthreadSetspecific", scePthreadSetspecific)
 
 struct Once { std::atomic<int32_t> state; int32_t pad; void* mutex; };
-static int32_t scePthreadOnce(Once* o, D1_SYSV void (*fn)()) {
-    static std::recursive_mutex mu;
-    if (o->state.load() == 2) return SCE_OK;
-    std::lock_guard lk(mu);
-    if (o->state.load() != 2) {
-        o->state = 1;
-        fn();
-        o->state = 2;
-    }
-    return SCE_OK;
-}
-HLE("scePthreadOnce", scePthreadOnce)
 
 // ------------------------------------------------------------------ semaphores, event flags
 // The console API over the PC's semaphores and event flags (host_sync.h): a SceKernelSema is a HostSemaphore,

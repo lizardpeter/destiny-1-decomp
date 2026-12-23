@@ -112,7 +112,6 @@ uint32_t sync(const OperationAttributes* attr, uint32_t handle) {
     if (!supported_attributes(attr, false)) return kUnsupported;
     return boundary<uint32_t>(kFailure, [&] { return core->sync(handle); });
 }
-bool valid(uint32_t handle) { return boundary<bool>(false, [&] { return core->valid(handle); }); }
 uint32_t stat(const OperationAttributes* attr, const char* name, Stat* out) {
     if (!out) return kInvalid;
     if (!supported_attributes(attr, false)) return kUnsupported;
@@ -149,10 +148,6 @@ template<Core::DeleteKind kind> uint32_t remove(const OperationAttributes* attr,
     if (!supported_attributes(attr, false)) return kUnsupported;
     return boundary<uint32_t>(kFailure, [&] { return core->remove(name, kind); });
 }
-uint32_t rename(const OperationAttributes* attr, const char* from, const char* to) {
-    if (!supported_attributes(attr, false)) return kUnsupported;
-    return boundary<uint32_t>(kFailure, [&] { return core->rename(from, to); });
-}
 } // namespace
 
 void native_fios_prepare() {
@@ -161,26 +156,23 @@ void native_fios_prepare() {
     core = new Core(file_device::service());
 }
 void* native_fios_import(const std::string& nid) {
-    // The FIOS imports still called: by the executable's middleware (00c375d0..00c3ebc0) and by libc.prx
-    // (17 distinct NIDs). The engine's own file layer is on the PC file device (P0077).
+    // The FIOS imports still called, all by the executable's middleware (00c375d0..00c3ebc0). The engine's own file
+    // layer is on the PC file device (P0077).
     static const std::unordered_map<std::string, void*> table{
         {nid_of("sceFiosFHOpenSync"), guest_entry<&open>()},
-        {nid_of("sceFiosFHOpenWithModeSync"), guest_entry<&open_mode>()},
         {nid_of("sceFiosFHCloseSync"), guest_entry<&close>()},
         {nid_of("sceFiosFHReadSync"), guest_entry<&read_sync>()},
         {nid_of("sceFiosFHWriteSync"), guest_entry<&write_sync>()},
         {nid_of("sceFiosFHTell"), guest_entry<&tell>()},
         {nid_of("sceFiosFHSeek"), guest_entry<&seek>()},
         {nid_of("sceFiosFHSyncSync"), guest_entry<&sync>()},
-        {nid_of("sceFiosIsValidHandle"), guest_entry<&valid>()},
         {nid_of("sceFiosStatSync"), guest_entry<&stat>()},
         {nid_of("sceFiosDHOpenSync"), guest_entry<&directory_open>()},
         {nid_of("sceFiosDHReadSync"), guest_entry<&directory_read>()},
         {nid_of("sceFiosDHCloseSync"), guest_entry<&directory_close>()},
         {nid_of("sceFiosDirectoryCreate"), guest_entry<&directory_create>()},
         {nid_of("sceFiosDeleteSync"), guest_entry<&remove<Core::DeleteKind::any>>()},
-        {nid_of("sceFiosFileDeleteSync"), guest_entry<&remove<Core::DeleteKind::file>>()},
-        {nid_of("sceFiosRenameSync"), guest_entry<&rename>()}
+        {nid_of("sceFiosFileDeleteSync"), guest_entry<&remove<Core::DeleteKind::file>>()}
     };
     const auto it = table.find(nid);
     return it == table.end() ? nullptr : it->second;
