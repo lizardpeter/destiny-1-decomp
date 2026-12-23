@@ -1,10 +1,7 @@
 #pragma once
 // The audio output's streams and their mix for the device (native_audio.cpp; tests/pc_audio_test.cpp).
 //
-// The delay. The game makes sound in frames of 1024 samples and is asked for the next one when the device has less
-// than `lead` samples left, so what is queued stays between lead and lead + 1024. lead starts at the device's
-// period and a quarter frame. When the output runs dry (a late frame) it grows by a quarter frame; after half a
-// minute in which that much was always to spare it shrinks again.
+// When the game makes the next samples: audio_schedule.h.
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -14,10 +11,6 @@ namespace d1::audio {
 
 class Mix {
 public:
-    static constexpr uint32_t kStep = 256, kMostLead = 4096, kSettle = 48000 * 30;
-
-    void set_period(uint32_t frames) { lead_ = least_ = std::min(frames + kStep, kMostLead); }
-
     int open(uint32_t channels) {
         if (channels != 1 && channels != 2 && channels != 8) return 0;
         streams_.push_back({++last_id_, channels, false, false, {}, 0});
@@ -41,15 +34,13 @@ public:
         return 0;
     }
 
-    // Frames the open stream with the least left still has; no open stream: more than any lead.
+    // Frames the open stream with the least left still has; UINT32_MAX: no open stream.
     uint32_t queued() const {
         uint32_t least = UINT32_MAX;
         for (const Stream& s : streams_)
             if (!s.closed) least = std::min(least, s.left());
         return least;
     }
-    bool wants_more() const { return queued() < lead_; }
-    uint32_t lead() const { return lead_; }
     uint32_t dry_runs() const { return dry_runs_; }
 
     // The next frames for a device with these channels (1, 2, 4: front and back, 6: 5.1, 8: 7.1).
@@ -64,17 +55,9 @@ public:
             if (n < frames) {
                 s.started = false;  // (one gap counts once, however long)
                 ++dry_runs_;
-                lead_ = std::min(lead_ + kStep, kMostLead);
-                spare_ = UINT32_MAX, settled_ = 0;
-            } else {
-                spare_ = std::min(spare_, s.left());
             }
         }
         forget_played();
-        if ((settled_ += frames) >= kSettle) {
-            if (spare_ != UINT32_MAX && spare_ > 2 * kStep && lead_ > least_) lead_ = std::max(lead_ - kStep, least_);
-            spare_ = UINT32_MAX, settled_ = 0;
-        }
     }
 
 private:
@@ -122,8 +105,7 @@ private:
 
     std::vector<Stream> streams_;
     int last_id_ = 0;
-    uint32_t least_ = 480 + kStep, lead_ = 480 + kStep;
-    uint32_t spare_ = UINT32_MAX, settled_ = 0, dry_runs_ = 0;
+    uint32_t dry_runs_ = 0;
 };
 
 }  // namespace d1::audio

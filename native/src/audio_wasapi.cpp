@@ -1,8 +1,8 @@
 // The sound device on Windows: WASAPI in shared mode, driven by the engine's event.
 //
 // Windows' audio engine mixes in periods, 10 ms by default. A 48 kHz device gets the shortest period its driver has
-// (IAudioClient3, Windows 10: down to 128 samples, 2.7 ms), with other programs still heard, and two periods kept in
-// its buffer. A device at another rate, or one IAudioClient3 refuses, is opened at the default period with the
+// (IAudioClient3, Windows 10: down to 128 samples, 2.7 ms), with other programs still heard. What is kept in its
+// buffer: DeviceBuffer (audio_schedule.h). A device at another rate, or one IAudioClient3 refuses, is opened at the default period with the
 // engine's converter. The thread is under MMCSS, so a busy game doesn't hold it up.
 #include "audio_device.h"
 
@@ -15,13 +15,21 @@
 #include <mutex>
 #include <thread>
 
+#include "audio_schedule.h"
+#include "hle.h"
 #include "pc_audio.h"
 
 namespace d1::audio {
 namespace {
 std::thread& g_thread = *new std::thread;  // (never destroyed: it may run at exit)
 std::atomic<bool> g_running{false}, g_stop{false}, g_changed{false};
+std::atomic<uint32_t> g_buffered{0};
 HANDLE g_event = nullptr;  // the engine's, and a wake to stop
+double now_ms() {
+    LARGE_INTEGER t, f;
+    QueryPerformanceCounter(&t), QueryPerformanceFrequency(&f);
+    return double(t.QuadPart) * 1000 / double(f.QuadPart);
+}
 
 // Another default device: the stream is opened again on it.
 struct Changes final : IMMNotificationClient {
@@ -47,6 +55,8 @@ struct Stream {
     Com<IAudioClient> client;
     Com<IAudioRenderClient> render;
     uint32_t channels = 0, period = 0, buffer = 0;
+    DeviceBuffer own;
+    double woken = 0;
     bool watching = false;
     ~Stream() {
         if (client.p) client->Stop();
@@ -99,12 +109,12 @@ struct Stream {
         if (FAILED(r = devices->GetDefaultAudioEndpoint(eRender, eConsole, &device.p))) return failed("no output device", r);
         Com<IAudioClient> ask;
         if (FAILED(r = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, ask.out()))) return failed("the device can't be used", r);
-        WAVEFORMATEX* own = nullptr;
-        if (FAILED(r = ask->GetMixFormat(&own))) return failed("no mix format", r);
-        channels = own->nChannels;
-        const uint32_t rate = own->nSamplesPerSec;
-        DWORD mask = own->wFormatTag == WAVE_FORMAT_EXTENSIBLE ? reinterpret_cast<WAVEFORMATEXTENSIBLE*>(own)->dwChannelMask : 0;
-        CoTaskMemFree(own);
+        WAVEFORMATEX* mix = nullptr;
+        if (FAILED(r = ask->GetMixFormat(&mix))) return failed("no mix format", r);
+        channels = mix->nChannels;
+        const uint32_t rate = mix->nSamplesPerSec;
+        DWORD mask = mix->wFormatTag == WAVE_FORMAT_EXTENSIBLE ? reinterpret_cast<WAVEFORMATEXTENSIBLE*>(mix)->dwChannelMask : 0;
+        CoTaskMemFree(mix);
         // The layouts the mix knows; any other gets stereo, placed by the engine's converter.
         const auto is = [&](uint32_t n, DWORD usual, DWORD other) {
             if (channels != n || (mask && mask != usual && mask != other)) return false;
@@ -127,17 +137,25 @@ struct Stream {
             session2->SetDuckingPreference(TRUE);
         char driver[64];
         std::snprintf(driver, sizeof driver, "WASAPI%s, %u Hz", shortest ? ", shortest period" : "", rate);
-        out = {channels, period, ahead(), device_name(device.p), driver};
+        own.set(period, buffer, known && rate == kRate);
+        g_buffered = own.keep();
+        out = {channels, period, device_name(device.p), driver};
         return true;
     }
-    uint32_t ahead() const { return std::min(buffer, 2 * period); }
 
-    // Tops the device's buffer up to two periods. False: the device is gone.
+    // Tops the device's buffer up to what is kept in it. False: the device is gone.
     bool fill(Take take) {
         UINT32 held;
         if (FAILED(client->GetCurrentPadding(&held))) return false;
-        if (held >= ahead()) return true;
-        const uint32_t n = ahead() - held;
+        const double now = now_ms();
+        if (const auto change = own.woke(now - woken, kRate / 1000., held)) {
+            g_buffered = own.keep();
+            log(change == DeviceBuffer::kLess ? "audio: the device is punctual; %.1f ms kept in it now" : "audio: the device came up short; %.1f ms kept in it now",
+                own.keep() * 1000. / kRate);
+        }
+        woken = now;
+        if (held >= own.keep()) return true;
+        const uint32_t n = own.keep() - held;
         BYTE* p;
         if (FAILED(render->GetBuffer(n, &p))) return false;
         take(reinterpret_cast<float*>(p), n, channels);
@@ -181,6 +199,7 @@ bool device_open(Take take, Device& out, std::string& why) {
     return ok;
 }
 bool device_running() { return g_running; }
+uint32_t device_buffered() { return g_buffered; }
 void device_close() {
     if (!g_thread.joinable()) return;
     g_stop = true;

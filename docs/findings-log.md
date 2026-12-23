@@ -2629,8 +2629,8 @@ scripts drive it.
   every batch (`000f5be0` on the queue's +0xa8) has no waiter anywhere.
 - **A sound's delay**, from the game's call to the device: until the next round 0 to 21.3 ms (10.7 on average: commands are taken
   once a frame, right after the wait, so nothing is gained by waking earlier), then what P0085 keeps ahead and the device's own
-  (13 to 35 ms with a 2.7 ms period, 35 to 57 with 10 ms). The 1024 samples count twice, in the wait and in the queue: a frame
-  of 256 would take about 16 ms off the average (8 from the wait, about 8 of the queue's; worked out, not measured). It is compiled into about 25
+  (13 to 35 ms with a 2.7 ms period, 35 to 57 with 10 ms). A frame of 256 would take 8 ms off the average, all
+  of it from the wait (a sound starts at the front of its frame, so the frame's own length doesn't delay it). It is compiled into about 25
   functions; that is the one real step left for latency.
 - **No fixed sleeps or timed waits** in Wwise while the game runs. Its one sleep (usleep, 100 ms, `00f27f10`) is at the end; every
   other wait is on a condition or an event without a limit. So Windows' timer granularity can't add delay here.
@@ -2779,3 +2779,16 @@ The slots (slot, offset, functions):
 01a200c8 -0x10 012766b0
 01a200d0 -0x8 01277560
 ```
+
+## 2026-12-23: a crash and a hang from the shader check, and sound mixed too early
+
+- **The shader check opened its Vulkan device over the game's.** It runs in the background on an instance and device of its own, but
+  the Vulkan functions were one set of globals: opening it (no window, so no surface functions) set the renderer's
+  `vkGetPhysicalDeviceSurfaceSupportKHR` to null, and gave the renderer the other device's functions for the rest. In a build with a
+  window: the main loop stood still for good at sign-in on the first launch (when the check begins, after the shaders are compiled), and
+  every later launch until the check was done crashed at its start. A build without a window doesn't show it, which is what the patrols
+  run. The check has its own functions now (`check/vk_check.cpp`). To see such things, run `build/window` under Xvfb, too.
+- **Sound was mixed too early.** The game's mixer was woken as soon as less than a period and 256 samples were queued, up to 15 ms before
+  its frame was needed with a 10 ms period, and two periods stood in the device's buffer. See the inventory, Audio, Delay.
+- The Windows output runs under Wine against PulseAudio's null sink: a sine recorded from it had no gap in 45 s. Under load that sink
+  itself loses samples, with the old code as with the new.

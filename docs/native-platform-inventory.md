@@ -58,11 +58,13 @@ is on the PC audio device (P0085, `pc_audio.h`, `native_audio.cpp`, `audio_devic
 - **Device.** Windows: WASAPI directly (`audio_wasapi.cpp`): shared mode, event-driven, the thread under MMCSS. A 48 kHz
   device gets the shortest period its driver has (IAudioClient3; 2.7 ms at best, 10 ms is usual), any other the
   system's converter at the default period. The stream moves when the default device changes. Elsewhere: SDL.
-- **Delay**, from mix to device: what is kept ahead (the device's period and 256 samples, more only after the output
-  ran dry, `pc_audio_mix.h`), up to one 1024-sample frame, and two device periods. With a 2.7 ms period 13 to 35 ms;
-  with 10 ms, 35 to 57 ms. It was about 64 ms before the device's own.
-- **What is left of it** is the mixer's frame, 1024 samples (21.3 ms), a constant compiled into about 25 of Wwise's
-  functions (the mixer, resamplers, pipeline buffers). A shorter one means replacing those.
+- **Delay** (`audio_schedule.h`). A sound the game starts is in the next frame of 1024 samples, from its front. A frame is
+  begun as late as it can be: the device takes its periods at even times, so the time it will come up short is known, and
+  the mix starts that much earlier: the slowest mix of late and 3 ms, more after the output ran dry. The device's own buffer is kept at two
+  periods, and at one (never under 5 ms) once its thread has been punctual for ten seconds; a late wake puts it back for
+  good. From the game's call to the device's end of its buffer, on average: 30 ms with the usual 10 ms period (it was 46),
+  21 ms with 2.7 ms (it was 24). 10.7 ms of either is the wait for the next frame, 1024 samples (21.3 ms), a constant in 27 of Wwise's
+  functions; 256 would take 8 ms off (not 16, as said here before: a frame costs the wait for it, not its own length too).
 - **Its threads** (P0115, P0116). Two in the game: the audio thread ("AK::EventManager", `00f03290`) and one I/O thread
   ("AK::IOThread", `00f27f10`). They, the audio thread's command queue and the I/O thread's wake-ups are host threads, mutexes and
   condition variables held in Wwise's own objects; its clock is the time-stamp counter. The bank manager's thread
