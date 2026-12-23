@@ -409,7 +409,7 @@ report it, sees each placed squad and kills it, and watches each cinematic. The 
 the host can learn from the client; what the host cannot know stays unknown. Time is simulated by a `Stage` under the
 interpreter; the backend runs the same code on real time.
 
-- `cargo test --release` runs `every_mission_runs_to_its_end_but_the_known_ones`: 89 missions must end, and the six below
+- `cargo test --release` runs `every_mission_runs_to_its_end_but_the_known_ones`: 92 missions must end, and the three below
   must be the only ones that do not.
 - `cargo test --release audit_of -- --ignored --nocapture` prints the tables. Each mission also runs a second time with
   unknown waits taken as met after 10 s, only to list what it would need later.
@@ -419,7 +419,7 @@ interpreter; the backend runs the same code on real time.
 It does not say that the player can walk the route, that a squad has room to spawn, or that a door opens.
 
 **The snapshot of 2026-12-23.** D1 Reimagined's scripts had grown from 68 folders to 101 and nearly every old one had
-changed. With the interpreter as it was, 5 of the 101 ended; now 89 of the 95 missions do. What the newer scripts needed:
+changed. With the interpreter as it was, 5 of the 101 ended; now 92 of the 95 missions do (89 before members had their own rows). What the newer scripts needed:
 
 | New in the scripts | Now | Evidence |
 |---|---|---|
@@ -429,12 +429,11 @@ changed. With the interpreter as it was, 5 of the 101 ended; now 89 of the 95 mi
 | `player_trigger.reset()` | the first keeps an entry from before it, a later one asks for a new entry | D1 Reimagined: the client reports a volume on entry, armed or not |
 | `object.is_alive()` | the object's sense, `+4`, for the incarnation last made | `00123db0`: it exists, and not `00240100` |
 | `respawn()` of a squad never placed | places it | the Vault of Glass's scripts bring squads so |
-| `drop_squad()` by a dropship or a storm; `is_dropping()` | the squad is placed where it spawns; never dropping | **stand-in**: no carrier is driven |
+| `drop_squad()` by a dropship or a storm; `is_dropping()` | the carrier's own row lets the squad go; placed where it spawns when no carrier stands | "Named members and carriers", below |
 | Uses counted by identifier (`interactable_incident_listener`) | the used objects with that identifier | `objects.tsv` |
 | The root's own rows, several root scripts, fields of other phases, `restart`, `kill`, `is_finished`, `break`, list items, lines continued in brackets, comparing rows, `mathlib`, timers without a row | as written | the scripts |
 
-Asked for and not done: waypoints (`nav_point_activate`, 73 missions), an objective's progress bar, dropships and other members
-flown by command scripts, `squad.remove` and `squad.kill`, effects (`hop_on`), trigger groups, checkpoints (`insertion_point`).
+Asked for and not done: waypoints (`nav_point_activate`, 73 missions), an objective's progress bar, effects (`hop_on`), trigger groups, checkpoints (`insertion_point`).
 None of these holds a mission that ends here, but a player will see that they are missing.
 
 **What was missing in the first snapshot (68 folders).** Before: 0 of 68 ended (28 reached their last phase). After: 63. "Uses" is the number of missions
@@ -453,7 +452,7 @@ whose scripts have it; "stops" the number that stopped at it before (68 in all),
 | timers (`reset`, `start`, `is_expired`) | 3 | 0 | kept by the host; nothing is sent, so no timer shows | the scripts' use |
 | one encounter in several phases | most | 0, then 2 | one object: what one phase starts, the next can wait for | the scripts |
 | `loot.get_count` | 2 | 0, then 2 | **unknown** | no layout or incident read for it |
-| `squad_member.get_health_fraction` | 2 | 0, then 1 | **unknown** | the actor's sense has a fraction, but only of a body its own row placed; we place none |
+| `squad_member.get_health_fraction` | 2 | 0, then 1 | the member's own sense, for one placed by its own row | "Named members and carriers", below |
 | `trigger_group.activate` | 2 | 0 | **unknown** (nothing waits for it) | the control is known (`0012c920`), not which volume to name |
 
 An `if` on something unknown inside a wait's condition held the script there, so `sleep_until_timeout` never ran out and
@@ -499,7 +498,7 @@ objectives are mostly their generator's, not the original scripts'.
 | act_mars_m05_warbase | 9/9 | ends |
 | act_mars_m06_subway | 8/8 | ends |
 | act_mars_m07_lowergarden | 10/10 | ends |
-| act_moon_m1_launchtubes | 2/9 | waits 120 s for a dropship nobody flies; the last wave can be dead before it looks for it |
+| act_moon_m1_launchtubes | 9/9 | ends |
 | act_moon_m3_lowercitadel | 5/5 | ends |
 | act_moon_m4_uppercitadel | 6/6 | ends |
 | act_moon_m5_strength | 8/8 | ends |
@@ -543,7 +542,7 @@ objectives are mostly their generator's, not the original scripts'.
 | mission_toaster | 5/5 | ends |
 | mission_topknot | 10/10 | ends |
 | mission_touchdown | 6/6 | ends |
-| mission_traitor | 5/6 | a boss's health (`get_health_fraction`) |
+| mission_traitor | 6/6 | ends |
 | mission_turing | 6/6 | ends |
 | mission_word | 6/6 | ends |
 | moon_portal_2 | 6/6 | ends |
@@ -566,7 +565,7 @@ objectives are mostly their generator's, not the original scripts'.
 | quest_scissors | 5/5 | ends |
 | quest_screw_dlc01 | 4/4 | ends |
 | raid_epiphany | 1/9 | the opening waits for the statues, which its script never lets anyone use |
-| raid_promise | 3/10 | a member's health (`get_health_fraction`) |
+| raid_promise | 10/10 | ends |
 | strike_dolphin_dlc03 | 9/9 | ends |
 | strike_kingpin | 8/8 | ends |
 | strike_lobster | 5/5 | ends |
@@ -582,7 +581,7 @@ objectives are mostly their generator's, not the original scripts'.
 | venus_portal_1 | 5/5 | ends |
 | venus_portal_2 | 8/8 | ends |
 | venus_portal_2_redux | 8/8 | ends |
-| venus_raid_1 | 1/10 | the opening: plates and countdowns (`objective_timer` rates) are not kept |
+| venus_raid_1 | 1/10 | `squad.max_count` |
 
 Of the first snapshot: every row its scripts ask about is declared by the client in some slice set of its world, and every
 trigger's definition names a volume (504) or a location (66). Not known: 43 placed squads have neither a spawn rule nor a spawn point in their definition
@@ -607,6 +606,80 @@ Where neither a capture nor the packages say where a mission starts, the host no
 
 `D1B_START_SLICE` at the region a mission begins in now starts at its first phase, also where a later phase comes back to
 that region (The Undying Mind). It used to skip to that one.
+
+### Named members and carriers
+
+`backend/src/members.rs`. A dropship is a squad with one named member (`sq_dropship_west__pilot`), and that member is the ship.
+Its row (kind 2, A `0x80800868`) can do what a squad's row cannot: carry orders and let other squads go. **Not yet run in the
+game.** Unit-tested, with the row encoded and decoded by our copy of the client's layout.
+
+**Proven from the binary** (01.33). Offsets are into A, B is the component from `+0x1AC`:
+
+| Field | Meaning | Where |
+|---|---|---|
+| A `+0` | generation. A new one puts the body away by `+4` (0 deletes, 1 kills, else keeps it) and starts B from 0 | `001bea00` |
+| A `+5` | how it comes: 0 and 2 make the body, 1, 3, 4 do not; 3 leaves it to a carrier | `001beb40`, `001bedf0` |
+| A `+6` | it is to be there | `001beb40` |
+| A `+0xB0`, `+0xB4`, `+0xB8`, `+0xC0` | command script: cookie, first order, how many (at most 32), 64 bytes each. A new cookie starts it | `001be5c0`, `001683d0` |
+| A `+0x8C0`, `+0x8C4`, `+0x904` | squads to let go (at most 8) and the drop's number. A new number starts a drop | `001be780`, `001bde70` |
+| B `+0xC`, `+0x10` | the order it is at (their count when all are done), the cookie | `00168a60` |
+| B `+0x30`, `+0x34` | the drop it took, and whether it is still at it | `001bda50`, `001bf660` |
+| B `+0x3C` | a fraction in 4 bits, 1 with no body and not dead, 0 once dead | `001bf2a0` |
+| B `+0x44` | it died, was deleted by the game, or could not be made; not made again in this generation | `001bec40`, `001be140` |
+
+An order is its number at `+0`, an end condition at `+4` (0: the order's own end) and a payload at `+0x10` (wire kind 38,
+`0102a500`; factory `001684a0`; the payload types by the hashes in the client's handle table):
+
+| Script | Order | Payload |
+|---|---|---|
+| `snap_to(path, i)` | 0 | path row, point |
+| `scripted_sequence(name)` | 1 | name |
+| `sleep(s)` | 2 | seconds |
+| `move_to(path, i, stop)` | 3 | path row, point, stop. Without stop the way goes on to the next `move_to` that has it (`001688f0`) |
+| `set_channel_scalar(name, v)` | 7 | channel, four floats |
+| `face(path, i)` | 8 | path row, point |
+| `ability(name, argument)`, `point_targeted_ability(name, argument, points, i)` | 9 | name, argument, a word, points row or none, slot, point |
+
+A path is a kind-56 row (`cps_*`) or a kind-45 one (`ps_*`): `0010a690` looks up no other. The point is an index into the
+definition's own list and is **not checked** by the client (`00167540`). All 22 paths that these scripts' dropships use (four
+missions of the Moon and the one of Dome C) have the points named: The Dark Beyond's six have 3, 1, 1, 1, 2, 1.
+
+- **One body, not two.** The spawner does not count a member that has a row (`00103f70` skips entries with an actor at `+0x50`),
+  and its death is not in the squad's tally (`0017abb0`). So the squad's count for that cell is 0, and the squad's living are
+  its own bodies less its dead **plus** its members' rows that stand.
+- **A drop.** The squad goes out with `+0x75` = 3: the client makes nobody (`00102c10`). The ship's dropper (`0045ae20`, states
+  1 to 4, `0045af90`) makes the bodies the squad lacks and ends the drop (`0045ad00` -> `001bf660`); the squad then gets 2, which
+  makes whoever is still missing. A drop given to a body that is gone counts the squads dead (`00104070`), so the host does not:
+  the squad is placed as before. A drop not finished in 45 s (our limit) lets its squads go too.
+- **`remove` and `kill`.** A new generation of the squad with no bodies and `+0x74` 0 or 1 (`00103b80`: `0017a670` deletes,
+  `0017a3f0` kills); its members with rows likewise by their own `+4`.
+
+**Which members get a row.** Only those a script gives orders, lets drop, asks for health or script state, or places or puts away
+by themselves (`script::own_members`, from the scripts' text). The others stay bodies of their squad, as seen working in the Breach.
+Such a member is also placed when its squad is.
+
+**Inferred, not proven.**
+
+- That 2 is what the live host sent after a drop, that the numbers count from 1 for each placement, and the empty names at
+  `+8` to `+0x20`: D1 Reimagined's reading of live rows. They also say that a dropship flew with these orders in the real client.
+- `+0x3C` is health and not the shield: `+0x40` beside it is the fraction of another kind of damage section (`004f61b0`).
+- A scalar goes into all four floats of its channel. The ability's word at `+8` is sent as 0; nothing seen reads it.
+- That a ship's way out (`exit_90`, `0x63C56F3B`) ends with its deletion, which B `+0x44` would report. If it does not, the ship
+  stays, `ship_gone` never holds, and the next `place()` finds it standing and gives it the new orders.
+- That a ship's body is made although its squad has no spawn point; the first order puts it on its path.
+
+**Unknown.** Temperaments and awareness (`+0x2C`), named passengers (`passenger.seat`), and the other names of
+`e_command_script_state`: only `executing` is answered. A body without a dropper that is told to drop has its squads counted dead by the
+client; no script here is known to do it.
+
+**In the audit** the simulated client reports a member's body, its health, its orders done and its drop done, in the time the
+other reports take. The player shoots every member but a carrier, and a ship whose orders end with the ability `dropship` goes. The
+Dark Beyond, mission_traitor and raid_promise now end.
+
+**To see it** (The Dark Beyond, 174, region `accelerator`): enter the accelerator and
+press its button; 13 s later the west ship flies in, and it lets its squad go once the player has left the drop's volume. The log should say
+`member 2495F541/2/34: placed`, `4 orders`, a sense of it with generation 1 and `order` rising to 4, `lets squad 22 go (drop 1)`, a
+sense with `drop_id: 1, dropping: true` and then `false`, `squad 2495F541/1/22 is let go: the drop is done`.
 
 ## Not yet done
 
