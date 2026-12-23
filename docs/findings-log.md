@@ -2792,3 +2792,18 @@ The slots (slot, offset, functions):
   its frame was needed with a 10 ms period, and two periods stood in the device's buffer. See the inventory, Audio, Delay.
 - The Windows output runs under Wine against PulseAudio's null sink: a sine recorded from it had no gap in 45 s. Under load that sink
   itself loses samples, with the old code as with the new.
+
+## 2026-12-23: middleware's inlined locks (P0123)
+
+- 1,120 sites: 824 lock and unlock, 54 try, 45 made, 67 ended, 30 of condition variables, 100 of attribute objects. Every mutex's kind is
+  plain at its creation: 33 recursive, 12 error-checking (no attribute).
+- The listing lacks some code: what follows a call that Ghidra took for one that never returns (perror here), and the landing pads of C++
+  exceptions. One lock call was in such a place (`00c40b25`), found by searching the bytes for calls of the stubs. The same search for all
+  other retired imports finds nothing else: only the C++ runtime is called from unlisted code.
+- Two readers look at the console's own codes (`00fd8350`, `00fd83b0`, in NP Toolkit's lock wrappers): dead code, and -1 takes their path
+  for a failure.
+- **Sound was mixed 11 minutes ahead** (from `51a6eab`, found with this step's window run): the schedule of the mixes counted a device's
+  periods from time 0 until the device took its first samples. PulseAudio took a while, every mix looked overdue, and the game mixed 32,768
+  frames of silence at once (0.7 GB); then it waited for them to play, Wwise's command queue filled, and a job that wrote to it stood
+  still: signing in never ended. Windows' device starts at once, so there it would have been a few frames at most. Until the first take one
+  frame waits now. A mix held up for long (a PC that slept) no longer counts as a mix that takes that long: it would have queued as much sound.

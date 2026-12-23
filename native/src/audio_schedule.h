@@ -13,9 +13,12 @@ namespace d1::audio {
 
 class Schedule {  // (times in ms, of any clock)
 public:
-    static constexpr double kLeastMargin = 3, kStep = 16 / 3., kMostMargin = 80, kSettle = 30000;
+    static constexpr double kLeastMargin = 3, kStep = 16 / 3., kMostMargin = 80, kSettle = 30000, kSlowestMix = 60;
 
-    void set_device(uint32_t period, uint32_t rate) { period_ = std::max(period, 1u), rate_ = rate / 1000., known_ = false, spare_ = kNone; }
+    // A device was opened at `now`. Until it takes its first samples, which can be a while, one frame waits for it.
+    void set_device(double now, uint32_t period, uint32_t rate) {
+        period_ = std::max(period, 1u), rate_ = rate / 1000., known_ = mixing_ = false, spare_ = kNone, last_ = settled_ = now;
+    }
 
     // The device took frames. Its even times are told from the takes: one can be late, never early.
     void taken(double now, uint32_t frames) {
@@ -25,12 +28,17 @@ public:
         known_ = true;
     }
     // When the next mix is to begin, with so many frames queued.
-    double begin_at(uint32_t queued) const { return short_at(queued) - budget(); }
+    double begin_at(uint32_t queued) const {
+        if (!known_) return queued < period_ ? last_ : last_ + kNotYet;
+        return short_at(queued) - budget();
+    }
     void begun(double now, uint32_t queued) { begun_ = now, needed_ = short_at(queued), mixing_ = true; }
     void done(double now) {
         if (!mixing_) return;
         mixing_ = false;
-        slowest_ = std::max(now - begun_, slowest_ * 0.9995);  // (half in 30 s)
+        // (half in 30 s. Longer than kSlowestMix isn't a mix but a thread held up, by a sleeping PC for one: to begin that
+        // much earlier from then on would queue as much sound.)
+        slowest_ = std::max(std::min(now - begun_, kSlowestMix), slowest_ * 0.9995);
         spare_ = std::min(spare_, needed_ - now);
         if (now - settled_ < kSettle) return;
         if (spare_ != kNone && spare_ > kStep + kLeastMargin / 2) margin_ = std::max(margin_ - kStep, kLeastMargin);
@@ -40,7 +48,7 @@ public:
     double budget() const { return slowest_ + margin_; }
 
 private:
-    static constexpr double kNone = 1e9;
+    static constexpr double kNone = 1e9, kNotYet = 1000;
     double length() const { return period_ / rate_; }
     double short_at(uint32_t queued) const { return last_ + (queued / period_ + 1) * length(); }
     uint32_t period_ = 480;

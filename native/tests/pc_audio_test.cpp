@@ -116,7 +116,7 @@ struct Run {
 template <class F>
 static Run run(uint32_t period, double late, double seconds, F&& mix, Schedule& s) {
     Mix m;
-    s.set_device(period, 48000);
+    s.set_device(0, period, 48000);
     const int id = m.open(1);
     const std::vector<float> block(1024);
     std::vector<float> out(period);
@@ -175,11 +175,27 @@ static void schedule() {
     }
     {  // a device that stopped for a while: its times are learned again
         Schedule s;
-        s.set_device(480, 48000);
+        s.set_device(-10, 480, 48000);
         for (int i = 0; i < 100; ++i) s.taken(i * 10, 480);
         CHECK(near(float(s.begin_at(0)), float(990 + 10 - s.budget())) && near(float(s.begin_at(1024)), float(990 + 30 - s.budget())));
         s.taken(5000, 480);
         CHECK(near(float(s.begin_at(479)), float(5010 - s.budget())));
+    }
+    {  // a device that takes its first samples late: one frame waits for it, whatever the clock says
+        Schedule s;
+        s.set_device(2e6, 256, 48000);
+        CHECK(s.begin_at(0) == 2e6 && s.begin_at(1024) > 2e6 + 250);
+        s.begun(2e6, 0), s.done(2e6 + 1);
+        s.taken(2e6 + 180, 256);
+        CHECK(s.begin_at(768) > 2e6 + 180 && s.begin_at(768) < 2e6 + 200);
+        s.set_device(3e6, 256, 48000);  // another device
+        CHECK(s.begin_at(0) == 3e6 && s.begin_at(1024) > 3e6 + 250);
+    }
+    {  // a mix during which the PC slept for ten minutes: not a mix that takes so long
+        Schedule s;
+        s.set_device(0, 480, 48000);
+        s.taken(0, 480), s.begun(1, 480), s.done(600000), s.taken(600000, 480);
+        CHECK(s.budget() <= Schedule::kSlowestMix + 3 && s.begin_at(4800) > 600000 + 40);
     }
 }
 
