@@ -403,6 +403,9 @@ impl Scenario {
     /// (docs/activity-host-sensors.md). Until this host sends those rows the instance starts
     /// in the bubble's base set instead (the prologue: 112, the highway among the cars).
     pub fn mission_start(&self) -> i32 {
+        if let Some(r) = start_slice().filter(|_| crate::script::mission_dir(&self.name).is_some()) {
+            return r;
+        }
         let live = self.capture_start.or(self.start_region).unwrap_or(0);
         if self.public_regions.contains(&live) || phase_start() { live } else { live & !7 }
     }
@@ -680,8 +683,11 @@ pub struct Host {
     /// the last arming given a fired trigger
     arming: u16,
     logged_squad_sense: bool,
-    /// each sensed squad's live-member count
-    squads: std::collections::HashMap<crate::sensor::RowKey, i64>,
+    /// what the scripts have made of each squad, and what the client's senses say of it
+    squads: std::collections::HashMap<crate::sensor::RowKey, crate::squads::Squad>,
+    squad_life: std::collections::HashMap<crate::sensor::RowKey, crate::squads::Life>,
+    /// the groups the mission's scripts run: a squad of theirs is there only when they place it
+    script_groups: std::collections::HashSet<u32>,
     /// each sequence's last step
     sequence_steps: std::collections::HashMap<crate::sensor::RowKey, u8>,
     /// what the scripts have done to each object
@@ -712,6 +718,8 @@ impl Default for Host {
             named_rows: Default::default(),
             arming: 0,
             squads: Default::default(),
+            squad_life: Default::default(),
+            script_groups: Default::default(),
             logged_squad_sense: false,
             objects: Default::default(),
             sequence_steps: Default::default(),
@@ -784,8 +792,11 @@ impl Host {
             }
         };
         info!("activity host: D1B_SCRIPTS: {world}: phases {:?}", mission.phase_names());
+        self.script_groups = groups;
+        self.declare_squads();
         let shared: crate::script::Shared = Default::default();
-        crate::script::start(std::sync::Arc::new(mission), std::sync::Arc::new(names), shared.clone());
+        let from = start_slice().and_then(|r| crate::sensor::world_tables()?.region(world, r));
+        crate::script::start(std::sync::Arc::new(mission), std::sync::Arc::new(names), shared.clone(), from);
         self.script = Some(shared);
     }
 
@@ -850,12 +861,88 @@ impl Host {
                 Command::Place(k) => {
                     // the live host's first placement was generation 1; BullShcript's place()
                     // leaves the wave alone, so a squad placed again keeps it
-                    let ok = self.rows.as_mut().is_some_and(|t| t.set_value(k, crate::sensor::squad_value(1)));
-                    info!("activity host: squad {:08X}/1/{} placed{}", k.group, k.index, if ok { "" } else { " (not in the table)" });
+                    let s = self.squad(k);
+                    s.generation = s.generation.max(1);
+                    self.send_squad(k);
+                }
+                Command::Respawn(k) => {
+                    // only a squad that was placed can come back
+                    let s = self.squad(k);
+                    if s.generation > 0 {
+                        s.generation += 1;
+                        self.send_squad(k);
+                    }
+                }
+                Command::SquadObjective(k, o) => {
+                    let s = self.squad(k);
+                    if s.objective != Some(o) {
+                        (s.objective, s.task) = (Some(o), None);
+                        self.send_squad(k);
+                    }
+                }
+                Command::SquadTask(k, name) => {
+                    let s = self.squad(k);
+                    match s.objective.and_then(|o| crate::squads::task(o, &name)) {
+                        Some(t) => {
+                            s.task = Some(t);
+                            self.send_squad(k);
+                        }
+                        None => warn!("activity host: squad {:08X}/1/{}: its objective has no task {name:?}", k.group, k.index),
+                    }
+                }
+                Command::SquadCounts(k, counts) => {
+                    self.squad(k).counts = Some(counts);
+                    self.send_squad(k);
                 }
                 Command::Phase(p, region) => info!("activity host: script phase {p} (region {region:?})"),
                 Command::EndGame => self.complete(),
             }
+        }
+    }
+
+    /// What the scripts have made of a squad: at first not placed, on its group's own objective.
+    fn squad(&mut self, k: crate::sensor::RowKey) -> &mut crate::squads::Squad {
+        self.squads.entry(k).or_insert_with(|| crate::squads::Squad { objective: crate::squads::only_objective(k.group), ..Default::default() })
+    }
+
+    /// Send a placed squad's row, and its objective's the first time a squad needs it.
+    fn send_squad(&mut self, k: crate::sensor::RowKey) {
+        let s = self.squad(k).clone();
+        if s.generation == 0 {
+            return;
+        }
+        let Some(cells) = crate::squads::cells(k) else {
+            warn!("activity host: squad {:08X}/1/{} has no definition in the packages; not placed", k.group, k.index);
+            return;
+        };
+        let Some(t) = self.rows.as_mut() else { return };
+        if let Some(o) = s.objective.filter(|o| !t.has_value(o)) {
+            t.set_value(o, crate::squads::objective_row());
+        }
+        let ok = t.set_value(k, s.value(cells));
+        info!(
+            "activity host: squad {:08X}/1/{} placed: generation {}, bodies {:?}, objective {}, task {}{}",
+            k.group,
+            k.index,
+            s.generation,
+            s.wanted(cells),
+            s.objective.map_or("none".into(), |o| o.index.to_string()),
+            s.task.map_or("none".into(), |t| t.0.to_string()),
+            if ok { "" } else { " (kept until its slice set loads)" }
+        );
+    }
+
+    /// The scripts' squads that are not placed go out as such, as the live host's did: left at the
+    /// client's default, some areas' squads spawn without anyone placing them.
+    fn declare_squads(&mut self) {
+        let Some(t) = self.rows.as_mut() else { return };
+        let unset = t.unset(crate::sensor::kind::SQUAD, &self.script_groups);
+        for &k in &unset {
+            let s = crate::squads::Squad { objective: crate::squads::only_objective(k.group), ..Default::default() };
+            t.set_value(k, s.value(crate::squads::cells(k).unwrap_or(0)));
+        }
+        if !unset.is_empty() {
+            info!("activity host: {} squads of the scripts' groups go out as not placed", unset.len());
         }
     }
 
@@ -936,6 +1023,7 @@ impl Host {
             let added = table.declare(&t.rows(world, r, group), std::time::Instant::now());
             info!("activity host: the client loads slice set {r} of {world}: {added} rows added");
         }
+        self.declare_squads();
     }
 
     /// The row table for the activity's start: every row its world declares at the start slice
@@ -1184,15 +1272,23 @@ impl Host {
                         }
                     }
                 }
-                for (k, n) in crate::sensor::squad_counts(m.data) {
-                    // a count left out of the image: unchanged, or not known yet
-                    let Some(n) = n else { continue };
-                    if self.squads.insert(k, n) != Some(n) {
-                        info!("activity host: squad {:08X}/{}/{}: {n} alive", k.group, k.kind, k.index);
-                        if let Some(w) = &self.script {
-                            w.lock().unwrap().squad_alive.insert(k, n);
-                        }
+                for (k, sense) in crate::sensor::squad_senses(m.data) {
+                    let life = self.squad_life.entry(k).or_default();
+                    let before = *life;
+                    life.sense(sense);
+                    if *life != before {
+                        info!("activity host: squad {:08X}/1/{}: {sense:?}", k.group, k.index);
                     }
+                    let (Some(w), Some(s)) = (&self.script, self.squads.get(&k)) else { continue };
+                    let mut w = w.lock().unwrap();
+                    // a placement the host has not taken up yet: this sense is of the squad before it
+                    if w.commands.iter().any(|c| matches!(c, crate::script::Command::Place(p) | crate::script::Command::Respawn(p) if *p == k)) {
+                        continue;
+                    }
+                    match life.of(s, crate::squads::cells(k).unwrap_or(0)) {
+                        Some(n) => w.squad_alive.insert(k, n),
+                        None => w.squad_alive.remove(&k),
+                    };
                 }
                 if let Some(t) = self.rows.as_mut() {
                     if t.on_sense(m.data) {
@@ -1763,6 +1859,16 @@ fn parse_incidents(data: &[u8]) -> Vec<u32> {
 fn scripts_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("D1B_SCRIPTS").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// D1B_START_SLICE=<slice set> (research, off by default, with D1B_SCRIPTS=1): a mission with
+/// scripts starts the player in that slice set, and its scripts go from their first phase (which
+/// waits for the player) straight to the first phase of that region. For testing one part of a
+/// mission without playing to it: in A Guardian Rises 24 the Breach, 96 the graveyard, 104 the
+/// hangar.
+fn start_slice() -> Option<i32> {
+    static AT: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
+    *AT.get_or_init(|| std::env::var("D1B_START_SLICE").ok().filter(|_| scripts_on())?.trim().parse().ok())
 }
 
 /// D1B_PHASE_START=1 (research, off by default): start a story mission where Bungie's host did,

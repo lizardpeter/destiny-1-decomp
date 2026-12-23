@@ -80,3 +80,8 @@ docs/investment.md, "The wire schema"). Where each unlock flag is stored comes f
 (docs/investment.md, "Unlock flag storage"). `ah.rs` reads each activity's scenario (name, checksums, bubble
 count, public regions, the first phase's start region and the live host's start) from `analysis/ps4-0133/activities/activities.tsv` (tools/packages/activity_table.py; docs/investment.md,
 "Activities"). Nothing hand-made is left in `data/`.
+
+`squads.rs` reads the squad and AI objective tables (`analysis/ps4-0133/worlds/squads.tsv`, `objectives.tsv`,
+tools/packages/squads.py) and writes a placed squad's row from them: a body per member cell, its objective and task
+(docs/mission-scripts.md, "Squads"). With `D1B_SCRIPTS=1` the mission's scripts place them; `D1B_START_SLICE=<slice
+set>` starts a mission further on (A Guardian Rises: 24 the Breach, 96 the graveyard, 104 the hangar).

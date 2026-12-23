@@ -114,7 +114,7 @@ there are still unknown.
 | lifetime (16) | state `+0`; mission-phase tuple `+4/+8/+0xC` (meaning unverified) | client readers, 52 live captures |
 | cinematic (6) | start `+0` (= stamp − 1), change counter `+4`, playing `+8` | setter **`0x403140`** applies only when the counter changes; it copies the 0xD4-byte record to `+0x1AC`. Every live start was stamp − 1 |
 | player trigger (29) | enabled `+0`, arming `+4` (16 bits, nonzero while enabled) | lab and live |
-| squad (1) | objective ref `+0`, count `+0x2C/+0x30`, generation `+0x44` = wave + 1 (wave 0 = client default) | proven at generation 2; task, temperaments, placement, roster not known |
+| squad (1) | objective ref `+0`, count `+0x2C/+0x30`, generation `+0x44` = wave + 1 (wave 0 = client default) | proven at generation 2; the cells, counts, objective and task are worked out since: [mission-scripts.md](mission-scripts.md), "Squads" |
 | player objective (32) | mode `+0` (1 incoming with the NEW MISSION banner, 3 active), nav point `+0x60`, machine `+0x4C` | lab |
 | object (4) | incarnation `+0`, created `+8` | lab |
 | scoreboard (15) | player row 0's stats, f32 at `+0x20 + 4 × column` (kills 0, precision 18, deaths 22) | post-game |
@@ -290,9 +290,8 @@ the native spawn stand-ins (task 9, the fireteam publish) off.
   is also in the region's public instance, whose host has a lifetime of its own; completing both
   paid twice). Nothing calls it yet but the research switch `D1B_COMPLETE_AFTER=<seconds>` (from
   the lifetime going active); the scripts will. The live completion message 18 is not sent yet.
-- Kills: no source yet. No kill incident is known from the client (D1 Reimagined's captures);
-  combatant deaths should come back as squad alive counts in the client's senses (message 6),
-  which are not decoded. `rewards::activity_event(Kill { combatant })` goes there once found.
+- Kills: the client reports its player's own as an incident chain (message 18), and a squad's dead and
+  living in its senses (message 6): [mission-scripts.md](mission-scripts.md), "Kills" and "Squads".
 - Types the schema lacked: 24 child types referenced by known layouts were missing from
   `backend/data/investment_schema.json` (among them `0x80804D0F`, inside the cinematic). They are
   decoded from the descriptors in eboot.bin (meta `0x8080_0050 0x8080_010A`, tag at +0x10, size
@@ -308,8 +307,8 @@ the native spawn stand-ins (task 9, the fireteam publish) off.
    bitstream codec (`invest.rs`), not by calling the client's.
 2. **Lifetime and cinematic rows**: done for the spawn (above). Still to do: the cinematic rows
    driven by the script, so the original revive plays instead of the ambient spawn.
-3. **Decode message 6**: squad alive counts, trigger hits.
-4. **Squad and objective rows**: the game's own spawn code places enemies.
+3. **Decode message 6**: done for squads (alive and dead counts).
+4. **Squad and objective rows**: done; the game's own spawn code places enemies ([mission-scripts.md](mission-scripts.md)).
 5. **Completion**: the message 18 chain above.
 6. **Script runtime**: option 1 above. Until it exists, the host drives the rows directly, and every such
    step is marked as a stand-in.

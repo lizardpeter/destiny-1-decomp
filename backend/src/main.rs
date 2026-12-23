@@ -26,6 +26,7 @@ mod rewards;
 mod psn;
 mod sensor;
 mod signon;
+mod squads;
 
 use axum::{extract::Request, http::StatusCode, response::IntoResponse, routing::any, Router};
 use clap::Parser;

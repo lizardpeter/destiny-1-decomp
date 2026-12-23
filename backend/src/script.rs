@@ -518,9 +518,11 @@ pub fn fnv1(s: &str) -> u32 {
     h
 }
 
-/// D1 Reimagined's script folder for `world`, if there is one.
+/// D1 Reimagined's script folder for `world`, if there is one: in `D1B_SCRIPTS_DIR` if set, else
+/// data/scripts beside the executable (the packaged build), else the repository's copy.
 pub fn mission_dir(world: &str) -> Option<PathBuf> {
-    let base = std::env::var_os("D1B_SCRIPTS_DIR").map(PathBuf::from).unwrap_or_else(|| {
+    let beside = || std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("data").join("scripts"))).filter(|p| p.is_dir());
+    let base = std::env::var_os("D1B_SCRIPTS_DIR").map(PathBuf::from).or_else(beside).unwrap_or_else(|| {
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../third_party/p3n1cillin__d1reimagined-source/ps4/scripts/56578"))
     });
     let d = base.join(world).join("es").join(world);
@@ -643,8 +645,13 @@ pub enum Command {
     Cinematic(RowKey),
     /// an object created, destroyed or its device moved (create / destroy / set_device_position)
     Object(RowKey, ObjectOp),
-    /// a squad placed
+    /// a squad placed; a placed squad brought back to its full number
     Place(RowKey),
+    Respawn(RowKey),
+    /// a squad's AI objective, its task by name, and its own bodies per cell
+    SquadObjective(RowKey, RowKey),
+    SquadTask(RowKey, String),
+    SquadCounts(RowKey, Vec<i16>),
     /// a sequence started
     Sequence(RowKey),
     /// the phase now running and the slice region the root gives it
@@ -1135,7 +1142,7 @@ impl Run {
         }
     }
 
-    fn row_method(&mut self, ty: &str, path: &str, key: Option<RowKey>, method: &str, _a: &[V]) -> V {
+    fn row_method(&mut self, ty: &str, path: &str, key: Option<RowKey>, method: &str, a: &[V]) -> V {
         match (ty, method, key) {
             ("player_objective", m, Some(k)) => {
                 let stage = match m {
@@ -1156,7 +1163,7 @@ impl Run {
                 let op = match m {
                     "create" => ObjectOp::Create,
                     "destroy" => ObjectOp::Destroy,
-                    _ => match _a.first() {
+                    _ => match a.first() {
                         Some(V::Num(p)) => ObjectOp::DevicePosition(*p as f32),
                         other => {
                             warn!("script: {path}.set_device_position({other:?}): not a number");
@@ -1178,9 +1185,37 @@ impl Run {
                 self.command(Command::Sequence(k));
                 V::Nil
             }
-            ("squad", "place", Some(k)) => {
-                info!("script: {path}.place");
-                self.command(Command::Place(k));
+            ("squad", m @ ("place" | "respawn"), Some(k)) => {
+                info!("script: {path}.{m}");
+                let mut w = self.world.lock().unwrap();
+                // what was sensed of it before no longer says how many are alive
+                w.squad_alive.remove(&k);
+                w.commands.push(if m == "place" { Command::Place(k) } else { Command::Respawn(k) });
+                V::Nil
+            }
+            ("squad", "set_objective", Some(k)) => {
+                match a.first() {
+                    Some(V::Row(_, _, Some(o))) if o.kind == crate::sensor::kind::OBJECTIVE => self.command(Command::SquadObjective(k, *o)),
+                    other => warn!("script: {path}.set_objective({other:?}): not an objective row"),
+                }
+                V::Nil
+            }
+            ("squad", "set_task", Some(k)) => {
+                match a.first() {
+                    Some(V::Str(t)) => self.command(Command::SquadTask(k, t.clone())),
+                    other => warn!("script: {path}.set_task({other:?}): not a name"),
+                }
+                V::Nil
+            }
+            ("squad", "set_member_counts", Some(k)) => {
+                let counts = match a.first() {
+                    Some(V::List(l)) => l.iter().map(|v| if let V::Num(n) = v { Some(*n as i16) } else { None }).collect::<Option<Vec<_>>>(),
+                    _ => None,
+                };
+                match counts {
+                    Some(c) => self.command(Command::SquadCounts(k, c)),
+                    None => warn!("script: {path}.set_member_counts({:?}): not a list of numbers", a.first()),
+                }
                 V::Nil
             }
             ("squad", "alive_count" | "is_alive" | "is_dead", Some(k)) => {
@@ -1250,8 +1285,9 @@ fn show(v: &V) -> String {
 }
 
 /// Start a mission's scripts on their own thread: the root's startup scripts, then each phase's
-/// init, main and complete in order.
-pub fn start(mission: Arc<Mission>, names: Arc<RowNames>, world: Shared) {
+/// init, main and complete in order. `from` (research, D1B_START_SLICE): after the first phase, go on
+/// with the first one of the region with that name hash.
+pub fn start(mission: Arc<Mission>, names: Arc<RowNames>, world: Shared, from: Option<u32>) {
     std::thread::Builder::new()
         .name(format!("script {}", mission.world))
         .spawn(move || {
@@ -1286,9 +1322,14 @@ pub fn start(mission: Arc<Mission>, names: Arc<RowNames>, world: Shared) {
                         run.script_method(o, &s, "wake");
                     }
                 }
+                let skipped = from.and_then(|h| mission.phases.iter().skip(1).position(|(p, _)| regions.get(p).is_some_and(|r| fnv1(r) == h))).unwrap_or(0);
                 for (i, (phase, _)) in mission.phases.iter().enumerate() {
                     if run.stopped() {
                         return Ok(());
+                    }
+                    if (1..=skipped).contains(&i) {
+                        info!("script: phase {phase} skipped (D1B_START_SLICE)");
+                        continue;
                     }
                     info!("script: phase {phase} begins");
                     run.command(Command::Phase(phase.clone(), regions.get(phase).cloned()));
@@ -1371,7 +1412,7 @@ mod tests {
         let mut names = HashMap::new();
         names.insert((m.group, "p1.obj._player_objective".to_string()), (32u8, 3u16));
         let world: Shared = Default::default();
-        start(m.clone(), Arc::new(RowNames(names)), world.clone());
+        start(m.clone(), Arc::new(RowNames(names)), world.clone(), None);
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(world.lock().unwrap().commands, vec![Command::Lifetime(crate::sensor::lifetime::PREGAME), Command::Phase("p1".into(), Some("r".into()))]);
         world.lock().unwrap().ready = true;
@@ -1401,7 +1442,7 @@ mod tests {
         names.insert((0x10, "o".to_string()), (4u8, 0u16));
         names.insert((0x10, "t".to_string()), (29u8, 120u16));
         let world: Shared = Default::default();
-        start(m, Arc::new(RowNames(names)), world.clone());
+        start(m, Arc::new(RowNames(names)), world.clone(), None);
         std::thread::sleep(Duration::from_millis(400));
         let o = RowKey { group: 0x10, kind: 4, index: 0 };
         let objects = |w: &Shared| w.lock().unwrap().commands.iter().filter(|c| matches!(c, Command::Object(..))).count();
@@ -1414,6 +1455,53 @@ mod tests {
         world.lock().unwrap().stop = true;
         std::thread::sleep(Duration::from_millis(300));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_start_further_on_skips_the_phases_before_it() {
+        let Some(dir) = mission_dir("act_cosmo_m0_highway") else { return };
+        let m = Arc::new(Mission::load("act_cosmo_m0_highway", &dir).unwrap());
+        let world: Shared = Default::default();
+        world.lock().unwrap().ready = true;
+        start(m, Arc::new(RowNames(HashMap::new())), world.clone(), Some(fnv1("graveyard")));
+        std::thread::sleep(Duration::from_millis(1000));
+        let mut w = world.lock().unwrap();
+        w.stop = true;
+        let phases: Vec<_> = w.commands.iter().filter_map(|c| if let Command::Phase(p, _) = c { Some(p.as_str()) } else { None }).collect();
+        assert_eq!(phases, ["cosmo_m0_phase00_highway_intro", "cosmo_m0_phase02_graveyard"]);
+    }
+
+    #[test]
+    fn our_squad_orders_name_rows_and_tasks_that_exist() {
+        // run the prologue's scripts as far as they go: the @startup ones give the orders
+        let Some(dir) = mission_dir("act_cosmo_m0_highway") else { return };
+        let m = Arc::new(Mission::load("act_cosmo_m0_highway", &dir).unwrap());
+        let mut groups: HashSet<u32> = m.encounter_groups().collect();
+        groups.insert(m.group);
+        let world: Shared = Default::default();
+        start(m, Arc::new(RowNames::load(&rows_file(), &groups).unwrap()), world.clone(), None);
+        std::thread::sleep(Duration::from_millis(1500));
+        let commands = {
+            let mut w = world.lock().unwrap();
+            w.stop = true;
+            w.commands.clone()
+        };
+        let mut tasks = 0;
+        for c in &commands {
+            match c {
+                Command::SquadTask(k, name) => {
+                    let o = crate::squads::only_objective(k.group).expect("one objective");
+                    assert!(crate::squads::task(o, name).is_some(), "{k:?}: {name}");
+                    tasks += 1;
+                }
+                Command::SquadCounts(k, n) => assert_eq!(Some(n.len()), crate::squads::cells(*k), "{k:?}"),
+                _ => {}
+            }
+        }
+        // every squad the three files declare: 22 in the Breach, 5 in the graveyard, 5 in the hangar
+        assert_eq!(tasks, 32);
+        let fallen_2 = RowKey { group: 0x062D_D95D, kind: 1, index: 12 };
+        assert!(commands.contains(&Command::SquadCounts(fallen_2, vec![1, 2])));
     }
 
     #[test]

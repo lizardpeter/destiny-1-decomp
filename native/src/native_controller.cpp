@@ -1,11 +1,12 @@
 // The PC controller device (pc_controller.h): slot 0 is the player's controller. Each read takes the window's
-// game controller (pc_frontend.h read_controller) and adds the test scripts' presses: D1_AUTOPRESS and
-// D1_STATE_PRESS (headless and windowed test runs). Rumble and light go to the window's controller.
+// game controller (pc_frontend.h read_controller) and adds the test scripts' presses: D1_AUTOPRESS,
+// D1_STATE_PRESS and D1_PAD_FILE (headless and windowed test runs). Rumble and light go to the window's controller.
 #include "pc_controller.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
@@ -181,6 +182,25 @@ uint32_t state_buttons(uint64_t now_us, StickPush& stick) {
     return b;
 }
 
+// D1_PAD_FILE=<path> (testing): a controller another program holds. The file is seven little-endian 32-bit
+// words, read anew at every read of the controller: the Button bits, then the left stick's x and y, the right
+// stick's x and y and the left and right triggers as floats, in State's ranges. A missing or short file is a
+// controller at rest.
+void add_pad_file(State& out) {
+    static const char* path = getenv("D1_PAD_FILE");
+    if (!path) return;
+    struct { uint32_t buttons; float axes[6]; } pad;
+    std::FILE* f = std::fopen(path, "rb");
+    if (!f) return;
+    const bool whole = std::fread(&pad, sizeof pad, 1, f) == 1;
+    std::fclose(f);
+    if (!whole) return;
+    out.buttons |= pad.buttons;
+    float* const axes[6] = {&out.left_x, &out.left_y, &out.right_x, &out.right_y, &out.left_trigger, &out.right_trigger};
+    for (int i = 0; i < 6; ++i)
+        if (pad.axes[i] != 0.0f) *axes[i] = std::clamp(pad.axes[i], i < 4 ? -1.0f : 0.0f, 1.0f);
+}
+
 uint64_t now_us() {
     timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -206,6 +226,7 @@ bool read(int slot, State& out) {
     if (stick.rx || stick.ry) out.right_x = push(stick.rx), out.right_y = push(stick.ry);
     if (stick.fire) out.right_trigger = 1.0f;
     if (stick.aim) out.left_trigger = 1.0f;
+    add_pad_file(out);
     return true;
 }
 

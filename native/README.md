@@ -109,6 +109,7 @@ engine-side patch (not done yet).
 | `D1_GAME_LOG=1` or `=<substring>` | re-enable the engine's own logging (stripped thresholds in release) and print it |
 | `D1_FOV=<degrees>` (`fov` in `d1-native.cfg`) | field of view; 72 is the console's. Applied at the game camera before culling, so the wider view is filled in; aiming down sights zooms by the same ratio as before |
 | `D1_AUTOPRESS=<s>` | tap Cross for 100 ms every `<s>` seconds (no host input yet) |
+| `D1_PAD_FILE=<path>` | (testing) a controller another program holds: seven 32-bit words read at every poll (button bits, left stick x y, right stick x y, left and right trigger as floats; `native_controller.cpp`) |
 | `D1_WATCHDOG=<s>` | after `<s>` seconds dump every guest thread's call stack, call counts and GPU stats, then exit |
 | `D1_ABORT_ON_UNIMPL=1` | stop at the first call to an unimplemented firmware function |
 | `D1_BYPASS=prereq,transport` | research hooks: report failed bootflow prerequisites as satisfied; report the DemonWare transport as started |

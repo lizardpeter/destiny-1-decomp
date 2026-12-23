@@ -81,13 +81,15 @@ pub mod kind {
     pub const OBJECT: u8 = 4;
     /// A squad (A 0x8080071E; B 0x80800357, whose +0x0C is the live-member count).
     pub const SQUAD: u8 = 1;
+    /// An AI objective (A 0x808004FA): the tasks squads are given (crate::squads).
+    pub const OBJECTIVE: u8 = 3;
 }
 
 /// The group of the game's global sensor bundle (0x80B4600F and others in the tables): the
 /// story missions' lifetime and player bundles, and the patrols' private players.
 pub const GLOBAL_GROUP: u32 = 0x4786_C0E0;
 /// FNV-1 of the empty string: the client's "no hash".
-const NONE_HASH: i64 = 0x811c_9dc5;
+pub const NONE_HASH: i64 = 0x811c_9dc5;
 
 /// The A image type of a kind, where it is established (docs/activity-host-sensors.md).
 pub fn a_tag(kind: u8) -> Option<&'static str> {
@@ -98,6 +100,7 @@ pub fn a_tag(kind: u8) -> Option<&'static str> {
         kind::PLAYER_TRIGGER => Some("0x80800463"),
         kind::OBJECT => Some(OBJECT_TYPE),
         kind::SQUAD => Some(SQUAD_TYPE),
+        kind::OBJECTIVE => Some(crate::squads::OBJECTIVE_TYPE),
         kind::SEQUENCE => Some(SEQUENCE_TYPE),
         _ => None,
     }
@@ -124,30 +127,11 @@ pub fn sequence_value(start: u32, step: u8) -> Value {
     invest::from_image(SEQUENCE_TYPE, &b)
 }
 
-/// A placed squad's A value (`0x8080071E`, 124 bytes; every member optional, all sent). From an
-/// image: the four row references (`+0`, `+8`, `+0x50`, `+0x58`) none, `+0x10` no temperaments,
-/// `+0x2C` no cells (the squad's authored member counts stand), `+0x44` the generation (a new one
-/// runs the squad), `+0x48`, `+0x4C` and `+0x78` the empty hash, `+0x68`/`+0x6C` the task's
-/// influencer and task -1 (none), `+0x74` -1. D1 Reimagined's reading of the live host's placed
-/// squads (A Guardian Rises' hangar, their F46); the live host's first placement was generation 1.
-pub fn squad_value(generation: i64) -> Value {
-    let mut b = vec![0u8; 124];
-    let none_ref = |b: &mut [u8], at: usize| {
-        b[at..at + 4].copy_from_slice(&(NONE_HASH as u32).to_le_bytes());
-        b[at + 4] = 0xFF;
-        b[at + 6..at + 8].copy_from_slice(&(-1i16).to_le_bytes());
-    };
-    for at in [0x00, 0x08, 0x50, 0x58] {
-        none_ref(&mut b, at);
-    }
-    for at in [0x48, 0x4C, 0x78] {
-        b[at..at + 4].copy_from_slice(&(NONE_HASH as u32).to_le_bytes());
-    }
-    b[0x44..0x48].copy_from_slice(&(generation as u32).to_le_bytes());
-    b[0x68..0x6C].copy_from_slice(&(-1i32).to_le_bytes());
-    b[0x6C..0x70].copy_from_slice(&(-1i32).to_le_bytes());
-    b[0x74] = 0xFF;
-    invest::from_image(SQUAD_TYPE, &b)
+/// Write "no row" at `at` of an image: the empty hash, kind and index -1.
+pub fn none_ref(b: &mut [u8], at: usize) {
+    b[at..at + 4].copy_from_slice(&(NONE_HASH as u32).to_le_bytes());
+    b[at + 4] = 0xFF;
+    b[at + 6..at + 8].copy_from_slice(&(-1i16).to_le_bytes());
 }
 
 /// What the scripts have done to an object.
@@ -259,6 +243,9 @@ struct Row {
 pub struct RowTable {
     gen: u8,
     rows: BTreeMap<RowKey, Row>,
+    /// Values set before their row was declared (a squad placed in a slice set the client has not
+    /// started loading): the row takes its value when it is.
+    waiting: BTreeMap<RowKey, Value>,
     /// Declared by the world but not sent (no established A layout).
     held: Vec<RowKey>,
     /// every group the client has sensed rows of
@@ -318,6 +305,7 @@ impl RowTable {
         RowTable {
             gen,
             rows,
+            waiting: BTreeMap::new(),
             held,
             sensed_groups: BTreeSet::new(),
             awaiting: BTreeSet::new(),
@@ -347,7 +335,7 @@ impl RowTable {
             if a_tag(d.key.kind).is_none() {
                 self.held.push(d.key);
             }
-            let a = if d.has_a { idle_value(d.key.kind) } else { None };
+            let a = if d.has_a { self.waiting.remove(&d.key).or_else(|| idle_value(d.key.kind)) } else { None };
             self.rows.insert(d.key, Row { has_a: d.has_a, has_b: d.has_b, a, dirty: true });
             added += 1;
         }
@@ -393,8 +381,18 @@ impl RowTable {
         true
     }
 
-    /// Set a row's A value (a script's command). False when the row is not in the table or
-    /// has no A.
+    /// Whether a row has a value, or one is waiting for it.
+    pub fn has_value(&self, key: &RowKey) -> bool {
+        self.waiting.contains_key(key) || self.rows.get(key).is_some_and(|r| r.a.is_some())
+    }
+
+    /// The rows of `kind` in one of `groups` that nothing has given a value.
+    pub fn unset(&self, kind: u8, groups: &std::collections::HashSet<u32>) -> Vec<RowKey> {
+        self.rows.iter().filter(|(k, r)| k.kind == kind && r.has_a && r.a.is_none() && groups.contains(&k.group)).map(|(k, _)| *k).collect()
+    }
+
+    /// Set a row's A value (a script's command). False when the row is not in the table, and then
+    /// the value waits for it to be declared, or when it has no A.
     pub fn set_value(&mut self, key: RowKey, value: Value) -> bool {
         match self.rows.get_mut(&key) {
             Some(row) if row.has_a => {
@@ -402,7 +400,11 @@ impl RowTable {
                 row.dirty = true;
                 true
             }
-            _ => false,
+            Some(_) => false,
+            None => {
+                self.waiting.insert(key, value);
+                false
+            }
         }
     }
 
@@ -782,21 +784,14 @@ pub struct Sense {
     pub entries: Vec<(RowKey, Option<Value>)>,
 }
 
-/// The squads a message 6 senses, with their live-member counts: the squad B image's member 3
-/// (`+0x0C`, 6 bits). The tiger test harness names it `alive`; D1 Reimagined measured it in game
-/// (a Divide squad went 1 -> 0 as it was killed).
-/// The count is optional in the image: None where a squad's B image leaves it out (the first
-/// squad sense seen, an unplaced Wall squad, had none).
-pub fn squad_counts(data: &[u8]) -> Vec<(RowKey, Option<i64>)> {
+/// The squads a message 6 senses (B `0x80800357`).
+pub fn squad_senses(data: &[u8]) -> Vec<(RowKey, crate::squads::Sense)> {
     let Some(sense) = parse_sense(data) else { return Vec::new() };
     sense
         .entries
         .into_iter()
         .filter(|(k, _)| k.kind == kind::SQUAD)
-        .filter_map(|(k, v)| match v {
-            Some(Value::Struct(f)) => Some((k, f.get(3).cloned().flatten().map(|n| n.int()))),
-            _ => None,
-        })
+        .filter_map(|(k, v)| Some((k, crate::squads::Sense::read(&v?)?)))
         .collect()
 }
 
@@ -838,6 +833,8 @@ pub struct WorldTables {
     bubbles: BTreeMap<String, usize>,
     /// (world, slice set) -> (bubble, bundle tags)
     slice_sets: BTreeMap<(String, i32), (i32, Vec<u32>)>,
+    /// (world, slice set) -> its region's name hash
+    regions: BTreeMap<(String, i32), u32>,
     /// bundle tag -> [(group, lookup bubble, clients (kind, index, has A, has B))]
     bundles: BTreeMap<u32, Vec<(u32, i32, Vec<(u8, u16, bool, bool)>)>>,
 }
@@ -877,6 +874,7 @@ impl WorldTables {
             }
         }
         let mut slice_sets = BTreeMap::new();
+        let mut regions = BTreeMap::new();
         for r in tsv(&dir.join("slice-sets.tsv"))? {
             // world slice_set bubble valid public region_hash descriptor static_world static_bubble global authoritative private
             if r.len() < 12 {
@@ -885,6 +883,7 @@ impl WorldTables {
             let tags = r[9..12].iter().filter(|c| *c != "-").flat_map(|c| c.split(',')).filter_map(hex).collect();
             if let (Ok(ss), Ok(bubble)) = (r[1].parse(), r[2].parse()) {
                 slice_sets.insert((r[0].clone(), ss), (bubble, tags));
+                regions.extend(hex(&r[5]).map(|h| ((r[0].clone(), ss), h)));
             }
         }
         let mut bundles: BTreeMap<u32, Vec<_>> = BTreeMap::new();
@@ -904,12 +903,17 @@ impl WorldTables {
                 .collect();
             bundles.entry(tag).or_default().push((group, bubble, clients));
         }
-        Ok(WorldTables { activities, bubbles, slice_sets, bundles })
+        Ok(WorldTables { activities, bubbles, slice_sets, regions, bundles })
     }
 
     /// A world's bubble count.
     pub fn bubbles(&self, world: &str) -> Option<usize> {
         self.bubbles.get(world).copied()
+    }
+
+    /// The name hash (FNV-1) of a slice set's region.
+    pub fn region(&self, world: &str, slice_set: i32) -> Option<u32> {
+        self.regions.get(&(world.to_string(), slice_set)).copied()
     }
 
     /// The activity's world, start slice set and sensor group.
@@ -1123,6 +1127,20 @@ mod tests {
     }
 
     #[test]
+    fn a_value_set_early_waits_for_its_row() {
+        let squad = RowKey { group: 0xFC0E_45A3, kind: kind::SQUAD, index: 21 };
+        let mut t = RowTable::new(0, &[a_only(LIFE)], LIFE.group);
+        let v = crate::squads::Squad { generation: 1, ..Default::default() }.value(1);
+        assert!(!t.set_value(squad, v.clone()));
+        assert!(!t.knows(&squad));
+        let other = RowKey { index: 22, ..squad };
+        t.declare(&[squad, other].map(|key| Declared { key, has_a: true, has_b: true }), Instant::now());
+        assert_eq!(t.rows[&squad].a, Some(v));
+        assert_eq!(t.unset(kind::SQUAD, &[squad.group].into()), [other]);
+        assert!(t.unset(kind::SQUAD, &[1].into()).is_empty());
+    }
+
+    #[test]
     fn objective_values_encode_with_their_mode() {
         for (stage, mode) in [(1u8, 1i64), (2, 3), (0, 0), (3, 0)] {
             let v = objective_value(stage, 14);
@@ -1242,22 +1260,6 @@ mod tests {
     }
 
     #[test]
-    fn a_placed_squad_names_its_generation() {
-        let v = squad_value(1);
-        let mut w = BitWriter::default();
-        invest::encode(&mut w, SQUAD_TYPE, &v);
-        let bytes = w.finish();
-        let mut r = invest::BitReader::new(&bytes);
-        let Value::Struct(f) = invest::decode(&mut r, SQUAD_TYPE) else { panic!() };
-        assert!(!r.overrun);
-        assert_eq!(f[5].as_ref().unwrap().int(), 1, "generation");
-        assert_eq!(f[12].as_ref().unwrap().int(), -1, "task influencer");
-        assert_eq!(f[13].as_ref().unwrap().int(), -1, "task");
-        let Some(Value::Struct(cells)) = &f[3] else { panic!("{:?}", f[3]) };
-        assert_eq!(cells[0].as_ref().unwrap().int(), 0, "no cells");
-    }
-
-    #[test]
     fn squad_senses_give_live_counts() {
         let squad = RowKey { group: 0xFC0E_45A3, kind: kind::SQUAD, index: 7 };
         let mut fields: Vec<Option<Value>> = vec![None; 10];
@@ -1276,7 +1278,7 @@ mod tests {
         w.bits(1, 32);
         w.bit(false);
         let data = w.finish();
-        assert_eq!(squad_counts(&data), vec![(squad, Some(3))]);
+        assert_eq!(squad_senses(&data), vec![(squad, crate::squads::Sense { generation: None, alive: Some(3), dead: None })]);
     }
 
     #[test]

@@ -14,7 +14,7 @@ pinned files of the investment package (patches 5 and 6 of 012f, public R2 keys,
 globals and progression definitions tags with the game's decoder and checks them against
 analysis/ps4-0133/investment/index.tsv; then the alpha's investment globals package (pinned), whose root it decodes
 with the same decoder and checks byte for byte. Then the package index and the activity tags against R2, read with
-range requests (package_index.py, activity_table.py). (A damaged stream is never handed to the decoder: its error
+range requests (package_index.py, activity_table.py), and three bundles' squads (squads.py). (A damaged stream is never handed to the decoder: its error
 path reaches unbound imports, eboot.py. The SHA-1 check in front of it is what the synthetic part tests.)
 """
 import hashlib
@@ -34,6 +34,7 @@ import item_table  # noqa: E402
 import vendor_table  # noqa: E402
 import talent_grids  # noqa: E402
 import package_index  # noqa: E402
+import squads as squad_table  # noqa: E402
 import wire_schema  # noqa: E402
 
 ROOT = HERE.parents[1]
@@ -596,6 +597,74 @@ def packages():
     print(f"packages: synthetic headers ok; committed index of {len(committed)} packages, {len(named)} named tags")
 
 
+def tag_array(at, field, elements, stride):
+    """The 16 bytes of a TagArray at `field` whose data is `at` (its own 16-byte header before it)."""
+    return struct.pack("<QQ", len(elements) // stride, at - (field + 8) - 16)
+
+
+def squads():
+    """squads.py on a squad definition and an objective host written field by field, then the committed tables
+    against each other and against rows.tsv."""
+    # two cells: the first picks one of three loadouts (weights 1, 1, 0), the second has one
+    d = bytearray(0x200)
+    struct.pack_into("<H", d, 0x14, 0x0102)
+    d[0x20:0x30] = tag_array(0x70, 0x20, bytes(0x70), 0x38)
+    d[0x30:0x40] = tag_array(0x1F0, 0x30, bytes(0x30), 0x30)
+    for cell, (name, weights, at) in enumerate(((0x75FA83C3, (1, 1, 0), 0x100), (0xB6085328, (4,), 0x140))):
+        e = 0x70 + 0x38 * cell
+        struct.pack_into("<I", d, e, name)
+        for lists in range(3):
+            f = e + 8 + 16 * lists
+            d[f:f + 16] = tag_array(at, f, bytes(0x10 * len(weights)), 0x10)
+        for i, w in enumerate(weights):
+            struct.pack_into("<I", d, at + 0x10 * i + 0x0C, w)
+    want = ((0x75FA83C3, 0xB6085328), ((1, 1, 0), (4,)), 1, 0, 0x0102)
+    assert squad_table.squad_definition(bytes(d)) == want, squad_table.squad_definition(bytes(d))
+    # an objective: three names, the first empty; its two tasks name them in the other order
+    head, h = 0x10, bytearray(0x100)
+    h[head + 0x28:head + 0x38] = tag_array(0x70, head + 0x28, bytes(12), 4)
+    h[head + 0x38:head + 0x48] = tag_array(0x90, head + 0x38, bytes(0x50), 0x28)
+    struct.pack_into("<3I", h, 0x70, 0x811C9DC5, 0xAAAA0001, 0xAAAA0002)
+    struct.pack_into("<I", h, 0x90 + 0x0C, 2)
+    struct.pack_into("<I", h, 0xB8 + 0x0C, 1)
+    assert squad_table.objective_tasks(bytes(h), head) == ((0xAAAA0002, 2), (0xAAAA0001, 1))
+    struct.pack_into("<I", h, 0xB8 + 0x0C, 3)  # past the names
+    try:
+        squad_table.objective_tasks(bytes(h), head)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a task whose name is not in the list was read")
+
+    worlds = ROOT / "analysis/ps4-0133/worlds"
+    table = lambda n: [l.split("\t") for l in (worlds / n).read_text().splitlines()[2:]]  # noqa: E731
+    # a group's tags can differ, so a row may be of another kind in another of them
+    kinds = {}
+    for r in table("rows.tsv"):
+        kinds.setdefault((r[1], r[2]), set()).add(r[3])
+    rows, objectives = table("squads.tsv"), table("objectives.tsv")
+    for r in rows:
+        assert "1" in kinds.get((r[0], r[1]), ()), r[:3]
+        assert int(r[3]) == (0 if r[4] == "-" else len(r[4].split())) == (0 if r[8] == "-" else len(r[8].split())), r
+        assert all("2" in kinds[(r[0], a.split(":")[1])] for a in r[9].split() if a != "-"), r
+    assert all("3" in kinds.get((r[0], r[1]), ()) for r in objectives)
+    print(f"squads: synthetic definition and tasks ok; {len(rows)} committed squad lines and {len(objectives)} "
+          f"objectives are squad and objective rows")
+
+
+def squads_real(eboot):
+    """A Guardian Rises' three enemy bundles read again from the packages on R2."""
+    current = [v[0] for v in package_index.read_packages().values() if tiger._NAME.match(v[0])]
+    pkgs = tiger.Packages.remote(R2 + "destiny/CUSA00219_01.33/packages/", current, eboot)
+    found, actors, objectives = {}, {}, {}
+    for tag in (0x80CB8167, 0x80CB83DF, 0x80CB868A):
+        squad_table.read_bundle(pkgs, tag, found, actors, objectives)
+    committed = (ROOT / "analysis/ps4-0133/worlds/squads.tsv").read_text().splitlines()
+    lines = list(squad_table.lines(found, actors))
+    assert len(lines) == 50 and set(lines) <= set(committed), [l for l in lines if l not in committed]
+    print(f"squads: {len(lines)} squads of 3 bundles read back from R2")
+
+
 def packages_real():
     """The committed package index against the package headers on R2 (range requests)."""
     url = R2 + "destiny/CUSA00219_01.33/packages/"
@@ -615,8 +684,10 @@ if __name__ == "__main__":
     grids()
     packages()
     activities()
+    squads()
     schema()
     if len(sys.argv) > 1:
         real(sys.argv[1])
         packages_real()
         activities_real(sys.argv[1])
+        squads_real(sys.argv[1])

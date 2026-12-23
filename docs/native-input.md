@@ -146,7 +146,8 @@ boot-time button check `0008a040`. All seven decompiled faithfully (`src/.../eng
 - `native/src/native_controller.cpp`: slot 0's state is the window's controller (`read_controller` in
   `pc_frontend.h`; SDL's game-controller mapping, gyro and touch pad) plus the test scripts' presses
   (`D1_AUTOPRESS`, `D1_STATE_PRESS`; letters by position now: `x` South, `o` East, `t` North, `s` West, `p`
-  touch pad, `m` Start, `f`/`a` the right/left trigger). Rumble and light go to the window loop, which
+  touch pad, `m` Start, `f`/`a` the right/left trigger; `D1_PAD_FILE`: a controller another program holds, read
+  from a file at every poll). Rumble and light go to the window loop, which
   applies them (rumble renewed every half second, lasting a second, so it stops if the game stops asking).
 - The enhanced poll reads the slot and the enhanced state update writes the engine gamepad state from the
   PC state. The trigger thresholds, held counters and touch tracking are the engine's, as on the console.

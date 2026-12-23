@@ -117,7 +117,7 @@ comparisons, arithmetic, calls, attributes, indexing and lists; `sleep`, `sleep_
   incident, 566 or 2014); player objectives (`set_incoming` mode 1, `set_active` mode 3, complete and
   clear the cleared image, D1 Reimagined's reading of 56578's objective rows); cinematics (start, and
   done on the client's 891/1726); player triggers (`is_triggered`, from the client's incidents, below).
-  Everything else (sequences, squads, objects) is
+  squads, objects and sequences (below). Everything else is
   logged as having no known effect: a command does nothing and a predicate answers *unknown*, and a
   script that needs an unknown value holds there. Nothing succeeds on a guess.
 - **A Guardian Rises (one run, 960x540).** startup (pregame); the intro phase waits for the spawn
@@ -159,15 +159,51 @@ mission scripts, D1 Reimagined's catalogue and the tiger test harness's incident
 The backend names incidents from it. 566 is `player_spawned` and 2014 `player_spawned_initial`
 (the labels were the other way round before); 734 is `any_kill`.
 
-**Squads.** The client's sense of a squad (B `0x80800357`) carries its live-member count at member 3
-(`+0x0C`, 6 bits; the harness's `alive`, D1 Reimagined's in-game measurement). The host keeps the
-latest count per squad, and the scripts' `alive_count`, `is_alive` and `is_dead` answer from it once
-the client has sensed the squad (before that they are unknown and a wait holds). `place` sends the squad's A
-value (`0x8080071E`): generation 1 (a new generation runs the squad; the live host's first
-placement was 1), no cells (the squad's authored member counts stand), no temperaments, the row
-references none and the tasks -1, as D1 Reimagined read the live host's placed squads (their F46).
-Squads the scripts never place stay value-less: the client's defaults (D1 Reimagined saw the Wall's
-spawn from them).
+**Squads** (`backend/src/squads.rs`). The client makes a squad's members itself: every frame `00102c10` takes,
+per member cell, the count the host's row asks for (`+0x2C` cells, `+0x30` one i16 each, copied to the component's
+`+0x430` by `00104990`), less the cell's dead and its live members, and spawns the rest. The row has to name every
+cell: with none the client copies nothing, and the Breach's squads then ask for nobody. (This was why no Fallen
+ever appeared: `place` sent no cells, on the reading that the authored counts would stand.)
+
+- **Cells and counts.** A squad's cells are its definition's (class `0x808012d9`; `tools/packages/squads.py` ->
+  `analysis/ps4-0133/worlds/squads.tsv`, 11,391 squad rows). A placed squad asks for one body per cell unless its
+  script gives its own counts (`set_member_counts`). The live host's hangar agrees: `sq_m0_fallen_init` [1, 1],
+  `init_b` [1], `gating` three cells. A cell also holds three loadout lists, one per difficulty; their length is
+  **not** a count (D1 Reimagined's exporter reads it as one): `001793c0` makes one body and picks one entry of the
+  list by weight. 1,414 squads have a list longer than one.
+- **Objective and task.** A squad names its group's AI objective (kind 3) and a task of it by index and influencer.
+  `objectives.tsv` has every objective's tasks; a task's influencer is the place of its name in the objective's
+  name list, and the live host's three pairs for the hangar, (2, 1), (6, 7) and (7, 5), are in it. The names are
+  FNV-1 hashes; of the 38 in this mission's three objectives 29 were found by trying words. A group with one
+  objective gives it to all its squads; `set_objective` and `set_task(name)` override. Our overlay scripts
+  `breach_squads.es`, `graveyard_squads.es` and `hangar_squads.es` give this mission's squads their tasks (by name:
+  `sq_fallen_garage_exit` and `garage_exit`) and the two hangar squads the live host's counts, [3] and [1, 2].
+- **Not placed.** Squads of the groups the mission's scripts run go out as the live host sent them, with their cells
+  at 0 bodies, until a script places them. Squads of other groups stay at the client's default.
+- **Placed early.** A value set for a row of a slice set the client has not started loading waits for the row
+  (`RowTable::set_value`); it used to be lost.
+- **Alive and dead.** The sense's B value (`0x80800357`) has the generation at `+0x00`, the live count at `+0x0C`
+  and the dead per cell at `+0x1C`. `alive_count` answers 0 only when the client runs the squad's own generation and
+  counts everyone wanted among the dead. A live count of 0 alone means nothing: it is there before the spawn, and
+  members can go away without dying (in the Breach three far squads went to 0 at once and came back 50 s later; the
+  client makes again whoever is missing and not dead).
+- `respawn` advances the generation. Temperaments (`+0x10`) and named members placed by their own rows (kind 2) are
+  not sent: a named cell's body is made as an anonymous one.
+
+Runs (A Guardian Rises, 640x360, the imported Warlock, `D1B_START_SLICE`, about 1 to 4 frames a second):
+
+- **The Breach (24).** All 16 squads the scripts place filled to their counts, 24 Fallen from the corridor to the
+  garage. The Vandal and Dreg of `bouncedown_c` and `wall_l_c` walked from (463, -791) and (487, -791) into the
+  corridor at `drop_downs_c` and shot at the player there: "Guardian Down, Vandal, House of Devils, Shock Rifle",
+  and a respawn. Fought back (a test program holding the controller, `D1_PAD_FILE`), the Vandal died: the client
+  reported `kill`, then squad 24 with 0 alive and 1 dead, the backend paid the kill's 50 combat experience, and the
+  Vandal did not come back.
+- **The graveyard (96)**, not reached before: the player spawns at (357.8, -655.3) at the edge of the Divide and
+  five of the six squads the scripts place reported their full number, 8 Fallen, by the end of the run; the sixth,
+  `drop_2`, had its member in the client's list and had not reported it.
+- **The hangar (104)**, not reached before: the player spawns at (123.9, -573.9), a closed-off room, and the four
+  squads of its first objective fill (3, 1, 1, 1: the last three on and around the ship). They hunt: one of the ship's
+  came from 45 m to 10 m of the player.
 
 **Woken scripts.** A `script` function used as a value (`sc_breach.wake()`) starts on its own
 thread; all of a mission's threads share its objects. Encounters' own `@startup` scripts are woken
@@ -211,11 +247,15 @@ own pulse rifle, so the starter rifle's drop is not needed to go on. Not seen: F
 reported members, no kills); the walk stuck at the corridor's north turn near (466, -807), where
 D1 Reimagined's route needed hand alignment too.
 
+**Starting further on.** `D1B_START_SLICE=<slice set>` (research, P0100, with `D1B_SCRIPTS=1`) starts the player in that slice
+set, and the scripts go from their first phase, which waits for the player, to the first phase of that region: 24 the
+Breach, 96 the graveyard, 104 the hangar. The walk from the highway to the Breach took 45 minutes on the bench.
+
 **Kills.** An envelope whose chain names `kill` (1825; it follows `any_kill`, 734) and not
 `player_died` (2079) is the reporting player's kill, as D1 Reimagined read a PvE capture. The host
 calls `rewards::activity_event(Kill { combatant: 0 })` for it; the body that names the victim
-(selector 1, `0x80800AAB`) is not decoded, so the combatant is 0. Not seen in a run yet (no Fallen
-spawned).
+(selector 1, `0x80800AAB`) is not decoded, so the combatant is 0. Seen in a run (above); the player's own
+death comes as `any_kill`, `kill`, `player_died` and pays nothing.
 
 **Incident envelope.** Message 18 both ways is `0x8080097D` in the wire schema: a 5-bit count of
 12-bit incident indices, a raw u32 list (`0x808046B4`, 1-bit count), and one body for all of them:
