@@ -2441,3 +2441,19 @@ scripts drive it.
 - **Two instances in one fireteam, in orbit** (one backend, `D1_NET_ID` 15 and 16, each with a voice of its own pitch from
   `D1_VOICE_MIC`): the game unmuted both by itself and each heard the other: 962 frames sent and 968 heard in a minute,
   pitches 216 Hz for 230 and 130 Hz for 140 (the measure reads low by the same share for both).
+
+## 2026-12-22: voice at 48 kHz, 64 kbit/s
+
+- **How much voice the console's network carries.** The voice part of a packet has 512 bytes (a stack buffer of the caller of `00af9c50`, the
+  0x200 in `00b05280`). In orbit it goes with every packet, but to a machine in the world only at the tuning's +0xb0
+  (`[02802130]` + 0x3150): 5.0 a second, read from a running game. So 20 kbit/s at most, in lumps of 200 ms. The first
+  version of P0098 (100 frames of 19 bytes a second in a queue of 19 that is emptied when full) would have lost speech
+  there; it had only been run in orbit. Now voice goes with every packet of the game's (tuning +100: 30 a second).
+- **Voice is taken out of the game's share**: bits beyond the sender's +0x3158 (filled at +0x3108 bits a second; 0 in the run) go to
+  +0x3168, and `00b0afe0` makes the game's own packets smaller for them. The PC's voice credits itself.
+- **A bug of the original's**: `00b4ce20` reads 0x131 bits (39 bytes) into 30 bytes of its stack for a record marked "in order" but not
+  whole. No console sends one, but anyone could: the stack guard then ends the game. The PC doesn't use that reader.
+- **Two instances at 48 kHz.** In orbit at 1-2 frames a second a packet leaves only once a tick, so most frames grow old and the rate goes
+  down to 16 kbit/s; when the games ran faster while an Earth patrol loaded, player A heard B 60% of the time (B speaks 75% of
+  it), at B's pitch: 3,472 frames in the minute the patrol began. Then B stood still for 127 s for want of memory and was dropped by the
+  session. Voice at full speed in the world has not been run.

@@ -273,4 +273,140 @@ D1_GAME_ABI void voice_talker_quiet(float quiet, uint8_t* self, uint64_t id) {
 }
 D1_FAITHFUL(00b49c00, voice_talker_quiet);
 
+namespace {
+void* zero_(void* p, uint64_t n) { return call<D1_GAME_ABI void*(void*, int, uint64_t)>(0x012aa980)(p, 0, n); }
+}  // namespace
+
+// The queues of records that wait for a network packet.
+D1_GAME_ABI void voice_queue_add(VoiceQueues* self, int32_t source, const uint8_t* record, int32_t size, const uint32_t (*to)[2], const uint8_t* flag) {
+    if (!self->open || call<D1_GAME_ABI int32_t(int32_t)>(0x00b45cf0)(0) != size) return;
+    VoiceQueue* const q = &self->of[source];
+    if (!q->open) return;
+    int32_t n = q->count;
+    if (n > 18) {  // full: all are dropped
+        q->count = 0, q->left = 0;
+        zero_(q->records, 0x3c0);  // (and the tallies)
+        n = 0;
+    }
+    VoiceRecord* const r = &q->records[n];
+    const uint32_t slots = (*to)[0];
+    r->left = slots;
+    for (int i = 0; i < kVoiceRemoteTalkers; ++i)
+        if (slots >> i & 1) ++q->waiting[i].records, q->waiting[i].bytes += size;
+    r->to[0] = slots, r->to[1] = (*to)[1];
+    r->flag = *flag;
+    call<D1_GAME_ABI void*(void*, const void*, uint64_t)>(0x012aa7c0)(r->record, record, uint64_t(int64_t(size)));
+    q->left |= slots;
+    ++q->count;
+}
+D1_FAITHFUL(00b4be30, voice_queue_add);
+
+namespace {
+// The player's own queue, if it holds something for a slot.
+bool own_waits(const VoiceQueues* self, int32_t slot) {
+    if (!self->open) return false;
+    const int32_t user = call<D1_GAME_ABI int32_t()>(0x00244e40)();
+    const int32_t own = user == -1 ? -1 : call<D1_GAME_ABI int32_t(int32_t)>(0x00b44f50)(user);
+    return own != -1 && self->of[own].open && self->of[own].left >> (slot & 31) & 1;
+}
+void write_bit(BitStream* s, uint32_t bit) {
+    if (s->now.held < 0x40) {
+        ++s->now.held, ++s->now.moved;
+        s->now.bits = s->now.bits << 1 | bit;
+    } else {
+        call<D1_GAME_ABI void(BitStream*, uint64_t, int32_t)>(0x000733a0)(s, bit, 1);
+    }
+}
+}  // namespace
+
+D1_GAME_ABI uint8_t voice_queue_waits(VoiceQueues* self, int32_t slot) { return own_waits(self, slot); }
+D1_FAITHFUL(00b4bf40, voice_queue_waits);
+
+D1_GAME_ABI void voice_queue_write(VoiceQueues* self, int32_t slot, BitStream* to) {
+    if (!own_waits(self, slot) || to->room() <= 0) return;
+    write_bit(to, 0);  // not relayed
+    int32_t last = -1;
+    for (int32_t i = 0; i < kVoiceRemoteTalkers; ++i) {
+        const int32_t source = (self->next[slot] + i) % kVoiceRemoteTalkers;
+        VoiceQueue* const q = &self->of[source];
+        if (!q->open || !(q->left >> (slot & 31) & 1) || to->room() <= 2) continue;
+        to->before[to->kept++] = to->now;
+        write_bit(to, 1);  // another speaker
+        const int32_t room = to->room();
+        call<D1_GAME_ABI void(VoiceQueue*, BitStream*, int32_t, uint8_t, int32_t)>(0x00b4c7f0)(q, to, slot, 0, 1);
+        const bool none = to->room() == room;
+        call<D1_GAME_ABI void(BitStream*, uint32_t)>(0x00072350)(to, none);  // takes the bit back
+        if (!none) last = source;
+    }
+    if (last != -1) self->next[slot] = (last + 1) % kVoiceRemoteTalkers;
+    write_bit(to, 0);
+}
+D1_FAITHFUL(00b4bfb0, voice_queue_write);
+
+D1_GAME_ABI void voice_queue_read(VoiceQueues* self, BitStream* from) {
+    if (!self->open) return;
+    const auto bit = call<D1_GAME_ABI uint8_t(BitStream*)>(0x00073430);
+    const auto bits = call<D1_GAME_ABI uint64_t(BitStream*, int32_t)>(0x00072c70);
+    const uint32_t relayed = uint32_t(bits(from, 1)) & 1;
+    if (!bit(from)) return;
+    do {
+        VoiceSource s;
+        s.in_order = bit(from);
+        s.slot = uint8_t(bits(from, 5));
+        s.count = uint8_t(bits(from, 5) + 1);
+        if (s.slot >= kVoiceRemoteTalkers) return;
+        if (s.count && s.count <= 20) {
+            call<D1_GAME_ABI void(VoiceQueue*, BitStream*, const VoiceSource*, uint32_t)>(0x00b4ce20)(&self->of[s.slot], from, &s, relayed);
+            if (call<D1_GAME_ABI uint8_t(const BitStream*)>(0x00072210)(from)) return;  // read past the end
+        }
+    } while (bit(from));
+}
+D1_FAITHFUL(00b4c260, voice_queue_read);
+
+D1_GAME_ABI void voice_queue_clear(VoiceQueues* self) {
+    if (!self->open) return;
+    for (VoiceQueue& q : self->of) {
+        q.count = 0, q.left = 0;
+        zero_(q.records, 0x3c0);
+    }
+}
+D1_FAITHFUL(00b4bde0, voice_queue_clear);
+
+D1_GAME_ABI float packet_due(uint8_t* sender, uint32_t machine, uint8_t closing, uint8_t urgent, uint8_t wanted, uint8_t* voice,
+                             int64_t* late, uint8_t* limited) {
+    const auto connecting = call<D1_GAME_ABI uint8_t(uint32_t)>(0x00af5560);
+    const Machine* const m = reinterpret_cast<const Machine*>(sender + int64_t(int32_t(machine)) * kMachineBytes);
+    const bool paced = *reinterpret_cast<const uint64_t*>(sender + kSenderPaced) >> (machine & 63) & 1;
+    bool speaks = call<D1_GAME_ABI uint8_t(uint32_t)>(0x00b45df0)(machine) & 1;
+    int64_t by = -1;
+    if (paced && speaks) {
+        const int64_t next = m->voice_next;
+        by = (image_global<uint8_t>(0x026553a8) ? image_global<int64_t>(0x026553b0) : call<D1_GAME_ABI int64_t()>(0x000694d0)()) - next;
+        speaks = by >= 0;
+    }
+    float due = -1;
+    if (closing) {
+        connecting(machine);
+    } else {
+        if (!(*reinterpret_cast<const uint64_t*>(sender + kSenderPaced) & 1ull << (machine & 63))) due = urgent || wanted || speaks ? -1.f : 0.f;
+        else if (!wanted && !urgent && !speaks) due = m->in_world ? m->interval : 0;
+        else if (m->in_world || m->in_game) due = m->interval;
+        else due = urgent || speaks ? -1.f : 4.f;
+        if (connecting(machine)) {
+            int32_t most, now;
+            call<D1_GAME_ABI void(uint32_t, int32_t*, int32_t*)>(0x00af5580)(machine, &most, &now);
+            const float* const tuning = *reinterpret_cast<const float* const*>(sender + kSenderTuning);
+            const float full = float(now) / (float(most) * tuning[0x58 / 4]);
+            if (!(full >= 1)) {
+                const float rate = 1 / call<D1_GAME_ABI float(float, float, float, float, float)>(0x000ab5f0)(1, 0, tuning[0x5c / 4], tuning[0x60 / 4], full);
+                if (!(due > 0) || !(rate > due)) *limited = 1, due = rate;
+            }
+        }
+    }
+    *voice = speaks;
+    *late = by;
+    return due;
+}
+D1_FAITHFUL(00b0ace0, packet_due);
+
 }  // namespace d1::engine::platform

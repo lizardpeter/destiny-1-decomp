@@ -2,8 +2,7 @@
 // Voice chat's sound: the microphone's samples made into the engine's voice frames (Opus) and another player's frames
 // made into samples again, played smoothly however they arrive (native_voice.cpp; tests/voice_test.cpp).
 //
-// The engine sends a voice frame of at most 19 bytes in a packet of its own, and as many as wait in one tick. A frame
-// here is 10 ms at 16 kHz: 15.2 kbit/s, wide band. Silence isn't sent.
+// 48 kHz mono, 64 kbit/s, in frames of 10 ms: the whole band. Silence isn't sent.
 #include <opus.h>
 
 #include <algorithm>
@@ -14,24 +13,22 @@
 #include <vector>
 
 #include "voice_numbers.h"
+#include "voice_queue.h"
 
 namespace d1::voice {
 
-constexpr int kRate = 16000, kFrameSamples = kRate / 100, kFrameBytes = 19;
-constexpr size_t kMostWaiting = 10;  // frames: what the engine takes in one tick; older ones are dropped
+constexpr int kRate = 48000, kFrameSamples = kRate / 100, kBitRate = 64000;
+constexpr size_t kMostWaiting = 30;  // frames, for a tick that comes late; older ones are dropped
 
 // The microphone's side.
 class Speaking {
 public:
     Speaking() {
         int error = 0;
-        encoder_ = opus_encoder_create(kRate, 1, OPUS_APPLICATION_VOIP, &error);
+        encoder_ = opus_encoder_create(kRate, 1, OPUS_APPLICATION_AUDIO, &error);
         if (!encoder_) return;
-        opus_encoder_ctl(encoder_, OPUS_SET_BITRATE(kFrameBytes * 8 * 100));
-        opus_encoder_ctl(encoder_, OPUS_SET_VBR(0));
+        opus_encoder_ctl(encoder_, OPUS_SET_BITRATE(kBitRate));
         opus_encoder_ctl(encoder_, OPUS_SET_COMPLEXITY(10));
-        opus_encoder_ctl(encoder_, OPUS_SET_SIGNAL(OPUS_SIGNAL_VOICE));
-        opus_encoder_ctl(encoder_, OPUS_SET_MAX_BANDWIDTH(OPUS_BANDWIDTH_WIDEBAND));
         opus_encoder_ctl(encoder_, OPUS_SET_DTX(1));
     }
     ~Speaking() {
@@ -47,18 +44,21 @@ public:
             samples += some, n -= some, held_ += some;
             if (held_ < uint32_t(kFrameSamples)) return;
             held_ = 0;
-            Frame f;
+            Coded f;
             f.size = opus_encode_float(encoder_, frame_, kFrameSamples, f.bytes, kFrameBytes);
             if (f.size <= 2) continue;  // silence (or an error)
             if (waiting_.size() == kMostWaiting) waiting_.pop_front();
             waiting_.push_back(f);
         }
     }
+    void set_rate(int bits) {
+        if (encoder_) opus_encoder_ctl(encoder_, OPUS_SET_BITRATE(bits));
+    }
     bool waiting() const { return !waiting_.empty(); }
     // The next frame's bytes, at most kFrameBytes; 0: none.
     uint32_t next(uint8_t* out) {
         if (waiting_.empty()) return 0;
-        const Frame f = waiting_.front();
+        const Coded f = waiting_.front();
         waiting_.pop_front();
         std::memcpy(out, f.bytes, size_t(f.size));
         return uint32_t(f.size);
@@ -70,14 +70,37 @@ public:
     }
 
 private:
-    struct Frame {
+    struct Coded {
         int size;
         uint8_t bytes[kFrameBytes];
     };
     OpusEncoder* encoder_ = nullptr;
     float frame_[kFrameSamples];
     uint32_t held_ = 0;
-    std::deque<Frame> waiting_;
+    std::deque<Coded> waiting_;
+};
+
+// The bit rate a connection takes: down a step when frames wait too long for their packets (those that wait 300 ms are
+// lost), up again when they haven't for a while.
+class Rate {
+public:
+    static constexpr int kLeast = 16000;
+    // waited: how long the oldest frame has waited, each tick. Returns whether the rate is another.
+    bool tick(double waited, double now_ms) {
+        if (waited > 150) {
+            calm_since_ = now_ms;
+            if (now_ms - changed_ < 400 || rate_ == kLeast) return false;
+            return changed_ = now_ms, rate_ = std::max(rate_ * 2 / 3, kLeast), true;
+        }
+        if (waited > 110) calm_since_ = now_ms;
+        if (rate_ == kBitRate || now_ms - calm_since_ < 5000) return false;
+        return calm_since_ = changed_ = now_ms, rate_ = std::min(rate_ * 5 / 4, kBitRate), true;
+    }
+    int bits() const { return rate_; }
+
+private:
+    int rate_ = kBitRate;
+    double changed_ = -1e9, calm_since_ = -1e9;
 };
 
 // Samples that come in bursts (the network's ticks) and are taken evenly. Playing starts when as much waits as the
@@ -105,7 +128,7 @@ public:
         read_ += some;
         if (some) last_ = out[some - 1];
         if (some < n) {  // the end of a spurt, or a frame that is late
-            for (uint32_t i = some; i < n; ++i) out[i] = last_ *= 0.97f;
+            for (uint32_t i = some; i < n; ++i) out[i] = last_ *= 0.99f;
             playing_ = false, last_ = 0;
             return n;
         }

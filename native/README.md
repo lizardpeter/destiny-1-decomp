@@ -155,7 +155,7 @@ Native renderer (`native/gfx`): the native asset loader is mandatory; engine obj
 | kernel | `src/hle_kernel.cpp`, `src/hle_pthread.cpp` | memory (direct memory is a sparse memfd so aliases share pages), time, files (`/app0` → `--app0`), modules, threads, mutex/cond/rwlock, semaphores, event flags |
 | GPU | `src/hle_gpu.cpp` | Retail event/flip ABI adapter; native Vulkan only. No PM4 interpreter or external renderer bridge. |
 | audio | `src/native_audio.cpp`, `src/pc_audio_mix.h`, `src/audio_wasapi.cpp`, `src/audio_sdl.cpp` | the PC audio device under Wwise's sinks (P0085); `D1_AUDIO=0`: no sound, `D1_AUDIO_DUMP=<file>`: the game's mix as raw floats. |
-| voice chat | `src/native_voice.cpp`, `src/voice_chat.h`, `src/voice_wasapi.cpp`, `src/voice_sdl.cpp` | microphone, Opus and headset under the engine's voice functions (P0098). Tests: `D1_VOICE_MIC=<file>` is the microphone (raw 32-bit float, 16 kHz mono, over and over, the key held), `D1_VOICE_DUMP=<file>` gets what the headset would play |
+| voice chat | `src/native_voice.cpp`, `src/voice_chat.h`, `src/voice_wasapi.cpp`, `src/voice_sdl.cpp` | microphone, Opus and headset under the engine's voice functions (P0098). Tests: `D1_VOICE_MIC=<file>` is the microphone (raw 32-bit float, 48 kHz mono, over and over, the key held), `D1_VOICE_DUMP=<file>` gets what the headset would play |
 | input / services / net | `src/hle_input.cpp`, `src/hle_services.cpp`, `src/hle_net.cpp` | one connected pad, user/system services, libSceLibcInternal subset, network reported as unavailable |
 | game hooks | `src/hooks.cpp` | eboot-specific patches (01.33 offsets only) |
 

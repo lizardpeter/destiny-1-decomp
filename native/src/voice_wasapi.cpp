@@ -1,5 +1,5 @@
 // Voice chat's microphone and headset on Windows: the default communications devices, through WASAPI in shared mode at
-// the engine's own period, converted by it to 16 kHz mono.
+// the engine's own period, converted by it to 48 kHz mono where they differ.
 //
 // Each has a thread that opens it while it is wanted and opens the next one when it goes away. The streams are of the
 // kind "game chat" and the devices are opened by name, not by their role: Windows would take a role's stream for a call

@@ -17,7 +17,7 @@
 namespace d1 {
 namespace {
 using namespace voice;
-static_assert(kVoiceFrameBytes == kFrameBytes);
+static_assert(kVoiceFrameBytes == kFrameBytes && kVoiceRate == uint32_t(kRate));
 
 enum class Mode { off, key, open };
 Mode mode() {
@@ -43,6 +43,7 @@ struct Chat {
     std::mutex decoding;  // taken before the other: decoding never holds the devices' threads up
     std::mutex mutex;
     Speaking speaking;
+    Rate rate;
     Talker talkers[kVoiceTalkers];
     std::atomic<bool> allowed{false}, key{false};
     double key_until = 0;
@@ -87,7 +88,7 @@ void wanted(float* out, uint32_t n) {
     for (uint32_t i = 0; i < n; ++i) out[i] = std::clamp(out[i], -1.f, 1.f);
 }
 
-// Tests without devices. D1_VOICE_MIC=<file>: the microphone is this file (raw 32-bit float, 16 kHz, mono), over and
+// Tests without devices. D1_VOICE_MIC=<file>: the microphone is this file (raw 32-bit float, 48 kHz, mono), over and
 // over, with the key held. D1_VOICE_DUMP=<file>: what the headset would play, as such a file.
 struct TestLines {
     const char* mic = std::getenv("D1_VOICE_MIC");
@@ -162,6 +163,13 @@ uint32_t voice_next_frame(uint8_t* out) {
     std::lock_guard lock(c.mutex);
     const uint32_t size = c.speaking.next(out);
     return c.sent += size != 0, size;
+}
+void voice_link(double waited_ms) {
+    Chat& c = chat();
+    std::lock_guard lock(c.mutex);
+    if (!c.rate.tick(waited_ms, now_ms())) return;
+    c.speaking.set_rate(c.rate.bits());
+    log("voice: %d kbit/s", c.rate.bits() / 1000);
 }
 
 void voice_hear(int talker, const uint8_t* frame, uint32_t size, uint32_t lost, float gain, bool to_headset, bool to_mix) {

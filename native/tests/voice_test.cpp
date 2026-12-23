@@ -1,10 +1,11 @@
-// Voice chat's sound (src/voice_chat.h): frames fit the engine's packets, speech comes back, bursts, losses and late
+// Voice chat's sound (src/voice_chat.h, voice_queue.h): frames have the size they should, speech comes back, bursts, losses and late
 // frames play without holes, the delay stays short, and bytes that are no voice frame do no harm.
 #include "voice_chat.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <random>
+#include <tuple>
 
 using namespace d1::voice;
 static int g_failed = 0;
@@ -19,7 +20,7 @@ static float voice(int i) {
     const double t = double(i) / kRate;
     phase += (140 + 40 * std::sin(t * 5)) / kRate;
     double v = 0;
-    for (int h = 1; h < 24; ++h) v += std::sin(6.283185307 * phase * h) / h * (h == 4 || h == 9 || h == 15 ? 2 : 0.6);
+    for (int h = 1; h < 90; ++h) v += std::sin(6.283185307 * phase * h) / h * (h == 4 || h == 9 || h == 15 ? 2 : 0.6);
     return float(v * 0.12 * (0.6 + 0.4 * std::sin(t * 20)));
 }
 static double loudness(const std::vector<float>& s, size_t from, size_t to) {
@@ -50,7 +51,7 @@ int main() {
         Speaking s;
         for (int i = 0; i < kRate * 6; ++i) said.push_back(voice(i));
         for (size_t at = 0; at < said.size();) {
-            const uint32_t n = uint32_t(std::min<size_t>(1 + random() % 700, said.size() - at));
+            const uint32_t n = uint32_t(std::min<size_t>(1 + random() % 2100, said.size() - at));
             s.add(said.data() + at, n), at += n;
             uint8_t b[kFrameBytes + 4];
             std::memset(b, 0xaa, sizeof b);
@@ -60,7 +61,11 @@ int main() {
             }
         }
         CHECK(packets.size() == 600, "%zu frames", packets.size());
-        for (int i = 0; i < 40; ++i) s.add(said.data() + i * kFrameSamples, kFrameSamples);  // nobody takes them
+        size_t all = 0;
+        for (const Packet& p : packets) all += p.bytes.size();
+        std::printf("%.1f kbit/s\n", double(all) * 8 / 6000);
+        CHECK(all * 8 > 6 * 54000 && all * 8 < 6 * 70000, "%zu bytes", all);
+        for (int i = 0; i < 70; ++i) s.add(said.data() + i * kFrameSamples, kFrameSamples);  // nobody takes them
         uint8_t b[kFrameBytes];
         size_t n = 0;
         while (s.next(b)) ++n;
@@ -73,7 +78,7 @@ int main() {
         }
         CHECK(n < 60, "silence sent %zu of 200 frames", n);
         const float bad[4] = {NAN, INFINITY, -INFINITY, 1e30f};
-        for (int i = 0; i < 400; ++i) s.add(bad, 4);
+        for (int i = 0; i < 1200; ++i) s.add(bad, 4);
     }
     {  // decoded straight
         Listening l;
@@ -83,7 +88,7 @@ int main() {
             CHECK(s.size() == size_t(kFrameSamples), "%zu", s.size());
             heard.insert(heard.end(), s.begin(), s.end());
         }
-        const double like = alike(said, heard, kRate * 2, kRate, 400);
+        const double like = alike(said, heard, kRate * 2, kRate, 1200);
         CHECK(like > 0.7, "alike %.3f", like);
         const double ratio = loudness(heard, kRate, kRate * 5) / loudness(said, kRate, kRate * 5);
         CHECK(ratio > 0.7 && ratio < 1.3, "loudness %.2f", ratio);
@@ -179,6 +184,57 @@ int main() {
         }
         CHECK(early > kRate / 10 && late <= kRate * 45 / 1000, "%.0f then %.0f", early, late);
     }
+    {  // the way out: every player a frame is for gets it once, in order; no room and old age
+        Queue q;
+        Frame f{};
+        for (int i = 0; i < 6; ++i) f.number = uint16_t(i), f.to = i == 3 ? 0b100 : 0b110, f.since = i * 10, q.add(f);
+        f.to = 0, f.number = 99, q.add(f);
+        const auto take = [&](uint32_t slot, double now, size_t room) {
+            std::vector<int> got;
+            q.send(slot, now, [&](const Frame& s) { return got.size() < room && (got.push_back(s.number), true); });
+            return got;
+        };
+        CHECK(q.waiting(1, 60) && q.waiting(2, 60) && !q.waiting(0, 60) && !q.waiting(3, 60), "waiting");
+        CHECK((take(1, 60, 2) == std::vector<int>{0, 1}), "first");
+        CHECK((take(1, 60, 9) == std::vector<int>{2, 4, 5}) && !q.waiting(1, 60), "the rest");
+        CHECK((take(2, 325, 9) == std::vector<int>{3, 4, 5}) && !q.waiting(2, 325), "old ones dropped");
+        f.to = 2, f.since = 1000, q.add(f);
+        CHECK(q.waiting(1, 1300) && !q.waiting(1, 1301), "age");
+        CHECK(q.oldest(1000) == 0, "%f", q.oldest(1000));
+        q.add(f);
+        CHECK(q.oldest(1040) == 40, "%f", q.oldest(1040));
+        q.add(f), q.clear();
+        CHECK(!q.waiting(1, 1000), "cleared");
+    }
+    // Speech through packets of 512 bytes, as many a second as the game sends: nothing is lost for want of room once the
+    // rate has settled, and it is the whole rate again when the connection is.
+    for (const auto& [hz, least, most] : {std::tuple{30., 64000, 64000}, {20., 64000, 64000}, {10., 16000, 40000}, {5., 16000, 20000}}) {
+        Speaking s;
+        Queue q;
+        Rate rate;
+        int made = 0, went = 0, late_made = 0, late_went = 0, changes = 0;
+        double next = 0;
+        const auto step = [&](int i, double every) {
+            const double now = i * 10;
+            s.add(said.data() + size_t(i % 600) * kFrameSamples, kFrameSamples);
+            if (i % 3 == 0) {  // the engine's tick
+                if (rate.tick(q.oldest(now), now)) s.set_rate(rate.bits()), ++changes;
+                Frame f{};
+                while (const uint32_t n = s.next(f.bytes)) f.size = uint16_t(n), f.to = 1, f.since = now, q.add(f), ++made, late_made += i > 1500 && i < 2950;
+            }
+            if (now < next) return;
+            next += every;
+            int room = 512;
+            q.send(0, now, [&](const Frame& f) { return room >= f.size + 4 && (room -= f.size + 4, ++went, late_went += i > 1500 && i < 2950, true); });
+        };
+        for (int i = 0; i < 3000; ++i) step(i, 1000 / hz);
+        const int settled = rate.bits();
+        CHECK(settled >= least && settled <= most, "%.0f packets a second: %d", hz, settled);
+        CHECK(late_went >= late_made * (hz < 10 ? 0.93 : 0.97), "%.0f packets a second: %d of %d went", hz, late_went, late_made);
+        std::printf("%.0f packets a second: %d kbit/s, %d of %d frames went, %d changes\n", hz, settled / 1000, late_went, late_made, changes);
+        for (int i = 3000; i < 7000; ++i) step(i, 1000 / 30.);
+        CHECK(rate.bits() == kBitRate, "%d", rate.bits());
+    }
     for (int next : {0, 5, 0x7fe, 0x7ff}) {
         CHECK(frames_lost(uint32_t(next), uint32_t(next)) == 0, "%d", next);
         CHECK(frames_lost(uint32_t(next), uint32_t(next + 3) & 0x7ff) == 3, "%d", next);
@@ -188,10 +244,10 @@ int main() {
     }
     {  // anything at all in a frame
         Listening l;
-        for (int i = 0; i < 200000; ++i) {
-            uint8_t b[31];
+        for (int i = 0; i < 60000; ++i) {
+            uint8_t b[200];
             for (uint8_t& v : b) v = uint8_t(random());
-            const auto& s = l.decode(b, random() % 32, random() % 8);
+            const auto& s = l.decode(b, random() % 201, random() % 8);
             CHECK(s.size() <= size_t(kRate) / 5, "%zu", s.size());
             if (i % 1000 == 0) l.reset();
         }

@@ -1,11 +1,13 @@
 // The probe for verify_voice.py: engine/platform/voice.cpp and the enhanced overrides (P0098). The console's voice
 // library, the engine's lock and its memory are stand-ins that log each call; the engine's own small helpers run as they
 // are in the image. The voice engine's data is made up anew for every case and compared after it.
+#include <csetjmp>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "engine/platform/voice.h"
 #include "native_voice.h"
@@ -15,6 +17,8 @@ using namespace d1::engine::platform;
 #define ABI D1_GAME_ABI
 
 namespace {
+template <class F>
+F* image_function(uint64_t va) { return reinterpret_cast<F*>(&image_global<uint8_t>(va)); }
 uint64_t g_seed;
 uint64_t next() { return g_seed = g_seed * 6364136223846793005ull + 1442695040888963407ull, g_seed >> 11; }
 uint64_t below(uint64_t n) { return next() % n; }
@@ -30,6 +34,11 @@ alignas(16) uint8_t g_out[0x400];
 int16_t g_heard[2][0x1000];
 uint8_t g_record[0x20];
 int32_t g_ports;
+alignas(16) uint8_t g_globals[0xb800];  // voice_globals
+VoiceQueues& queues() { return *reinterpret_cast<VoiceQueues*>(g_globals + kVoiceQueues); }
+alignas(16) uint8_t g_packet[0x240], g_sender[0x3200];
+BitStream g_stream;
+template <class T> T& field(uint8_t* p, uint64_t at) { return *reinterpret_cast<T*>(p + at); }
 uint32_t bits(float f) { uint32_t u; return std::memcpy(&u, &f, 4), u; }
 // A place in what the case is about, by name: the stack's are only "own".
 const char* at(const void* p) {
@@ -42,6 +51,7 @@ const char* at(const void* p) {
     };
     if (in(&g_data, sizeof g_data, "data") || in(&image_global<uint8_t>(kVoiceRemotes), kVoiceRemoteGroups * sizeof(RemoteVoice), "remotes") ||
         in(g_out, sizeof g_out, "out") || in(g_heard, sizeof g_heard, "heard") || in(g_record, sizeof g_record, "record") ||
+        in(g_globals, sizeof g_globals, "globals") || in(&g_stream, sizeof g_stream, "stream") ||
         in(&image_global<uint8_t>(0), 0x3000000, "image"))
         return s;
     return "own";
@@ -105,6 +115,17 @@ ABI int32_t s_end() { return put("SCE end"), 0; }
 ABI int32_t s_party_end() { return put("SCE party end"), 0; }
 ABI int32_t s_party() { return put("SCE party"), 0; }
 
+ABI int32_t s_user() { return put("user"), field<int32_t>(g_globals, 0xb700); }
+ABI int32_t s_own(int32_t user) { return put("own %x", user), field<int32_t>(g_globals, 0xb704); }
+ABI uint8_t s_connecting(uint32_t m) { return put("connecting %x", m), field<int32_t>(g_sender, 0x3180) & 1; }
+ABI void s_link(uint32_t m, int32_t* most, int32_t* now) { put("link %x", m), *most = field<int32_t>(g_sender, 0x3184), *now = field<int32_t>(g_sender, 0x3188); }
+ABI void s_mark(void* self, int32_t slot, uint8_t flag) { put("mark %s %x %x", at(self), slot, flag); }
+
+// The original's own reader (00b4ce20) writes 39 bytes into 30 on its stack for a record that says it is not whole; its
+// stack guard then ends the game.
+std::jmp_buf g_out_of;
+ABI void s_smashed() { put("stack smashed"), std::longjmp(g_out_of, 1); }
+
 struct Case {
     int32_t user;
     uint64_t id;
@@ -159,6 +180,66 @@ void make(int which, uint64_t seed) {
     g_case.frames = int32_t(below(4) ? below(400) : below(0x900));
     g_case.quiet = float(below(5)) / 4;
     g_case.packets = below(3) ? 0xe0 : uint32_t(below(0x300));
+    fill(g_globals, sizeof g_globals), std::memset(&g_stream, 0, sizeof g_stream), g_stream.unit = 1, std::memset(g_packet, 0, sizeof g_packet);
+    image_global<uint8_t*>(kVoiceGlobals) = g_globals;
+    image_global<uint8_t*>(0x02802130) = below(9) ? g_sender : nullptr;
+    field<int32_t>(g_sender, 0x3158) = 1000;
+    image_global<uint8_t>(0x026553a8) = uint8_t(below(2)), image_global<int64_t>(0x026553b0) = 0x4444;
+    if (which == 20) {
+        static float tuning[0x40];
+        tuning[0x58 / 4] = float(below(3)) / 2, tuning[0x5c / 4] = float(1 + below(20)), tuning[0x60 / 4] = float(1 + below(20));
+        for (int i = 0; i < 38; ++i) {
+            field<int32_t>(g_globals, 0x20 + i * 4) = below(9) ? int32_t(below(20)) : -1;
+            Machine& m = field<Machine>(g_sender, uint64_t(i) * kMachineBytes);
+            m.in_game = below(3) == 0, m.in_world = uint8_t(below(2)), m.interval = below(5) ? float(below(40)) / 100 : 4.f;
+            if (!below(4)) tuning[0x60 / 4] = tuning[0x5c / 4], m.interval = 1 / tuning[0x5c / 4];  // just the link's own
+            m.voice_next = 0x4444 + int64_t(below(3)) - 1;
+        }
+        field<uint64_t>(g_sender, kSenderPaced) = below(4) ? next() | next() << 40 : 0;
+        field<float*>(g_sender, kSenderTuning) = tuning;
+        field<int32_t>(g_sender, 0x3180) = int32_t(below(2));
+        field<int32_t>(g_sender, 0x3184) = int32_t(below(10)), field<int32_t>(g_sender, 0x3188) = int32_t(below(10));
+    }
+    if (which >= 15) {
+        g_globals[0x1761] = below(9) != 0, g_globals[kVoiceEngine] = below(9) != 0;
+        field<int32_t>(g_globals, 8) = below(9) != 0, field<int32_t>(g_globals, 0x14) = 0;
+        field<int32_t>(g_globals, 0xb700) = below(9) ? 1 : -1, field<int32_t>(g_globals, 0xb704) = below(9) ? int32_t(below(3)) : -1;
+        for (int i = 0; i < kVoiceRemoteTalkers; ++i) {
+            g_globals[0xd8 + i * 0x48] = below(5) ? 0x11 : uint8_t(next());
+            field<int32_t>(g_globals, 0xd4 + i * 0x48) = int32_t(below(3)), field<int32_t>(g_globals, 0x1764 + i * 4) = int32_t(below(2));
+            VoiceQueue& q = queues().of[i];
+            field<int32_t>(g_globals, 0x20 + i * 4) = below(9) ? int32_t(below(20)) : -1;
+            fill(&q, sizeof q);
+            q.slot = i, q.open = below(7) != 0, q.count = below(3) ? int32_t(below(6)) : int32_t(below(20)), q.left = 0;
+            const bool in_order = below(2), late = below(2);
+            uint32_t number = uint32_t(below(0x800));
+            for (int k = 0; k < 19; ++k) {
+                VoiceRecord& r = q.records[k];
+                r.left = below(3) ? uint32_t(below(0x100000)) : late ? 0xfffff : 0, r.flag = uint8_t(in_order ? 1 : below(2));
+                const uint16_t h = uint16_t((in_order ? number++ & 0x7ff : uint32_t(below(0x800))) << 5 | (in_order || below(2) ? 19 : below(20)));
+                std::memcpy(r.record, &h, 2);
+                if (k < q.count) q.left |= r.left;
+            }
+        }
+        VoiceQueues& all = queues();
+        all.open = below(9) != 0;
+        for (int32_t& n : all.next) n = int32_t(below(20));
+        g_case.frames = int32_t(below(kVoiceRemoteTalkers));  // the slot asked about
+        const int32_t size = below(3) ? 0x200 : int32_t(below(40));
+        const auto start = [&](int32_t n) { image_function<ABI void(BitStream*, void*, int32_t)>(0x00072240)(&g_stream, g_packet, n); };
+        start(size);
+        if (which == 18) {  // what is read: a packet the original wrote, or anything
+            const uint8_t open = all.open;
+            all.open = 1;
+            image_function<ABI void(VoiceQueues*, int32_t, BitStream*)>(0x00b4bfb0)(&all, g_case.frames, &g_stream);
+            image_function<ABI void(BitStream*, uint32_t)>(0x00072560)(&g_stream, 0);
+            all.open = open;
+            if (!below(3)) for (int i = 0; i < 6; ++i) g_packet[below(0x60)] ^= uint8_t(next());
+            start(below(4) ? 0x200 : int32_t(below(60)));
+            image_function<ABI void(BitStream*)>(0x00072400)(&g_stream);
+            g_log.clear();
+        }
+    }
     if (which == 13) {
         VoiceRing& r = image_global<VoiceRing>(kVoiceRings + (g_case.id & 0xff) * sizeof(VoiceRing));
         for (int i = 0; i < 0x800; ++i) r.samples[i] = int16_t(next());
@@ -195,6 +276,33 @@ void run(int which, uint64_t seed, void* f) {
         break;
     }
     case 14: reinterpret_cast<decltype(&voice_talker_quiet)>(f)(g_case.quiet, self, id); break;
+    case 15: {
+        const uint32_t to[2] = {uint32_t(id >> 32) & uint32_t(seed * 0x9E3779B1u), 0x99};
+        const uint8_t flag = seed & 1;
+        reinterpret_cast<decltype(&voice_queue_add)>(f)(&queues(), int32_t(id & 0xff), g_record, seed % 11 ? 0x15 : seed & 2 ? 0x14 : 0x16, &to, &flag);
+        break;
+    }
+    case 16: r = reinterpret_cast<decltype(&voice_queue_waits)>(f)(&queues(), g_case.frames); break;
+    case 17: reinterpret_cast<decltype(&voice_queue_write)>(f)(&queues(), g_case.frames, &g_stream); break;
+    case 18:
+        if (!setjmp(g_out_of)) reinterpret_cast<decltype(&voice_queue_read)>(f)(&queues(), &g_stream);
+        break;
+    case 19: reinterpret_cast<decltype(&voice_queue_clear)>(f)(&queues()); break;
+    case 20: {
+        g_case.frames = int32_t(seed * 7 % 38);
+        uint8_t voice = 9, limited = 7;
+        int64_t late = 0x77;
+        const uint32_t bits_ = uint32_t(seed * 0x9E3779B1u) >> 20;
+        const float due = reinterpret_cast<decltype(&packet_due)>(f)(g_sender, uint32_t(g_case.frames), (bits_ & 7) == 0, bits_ >> 3 & 1, bits_ >> 4 & 1, &voice,
+                                                                     &late, &limited);
+        put("due %x voice %d late %lld limited %d", bits(due), voice, (long long)late, limited);
+        put("machine paced %d world %d game %d interval %x urgent %d wanted %d closing %d", int(field<uint64_t>(g_sender, kSenderPaced) >> g_case.frames & 1),
+            field<Machine>(g_sender, uint64_t(g_case.frames) * kMachineBytes).in_world, field<Machine>(g_sender, uint64_t(g_case.frames) * kMachineBytes).in_game,
+            bits(field<Machine>(g_sender, uint64_t(g_case.frames) * kMachineBytes).interval), bits_ >> 3 & 1, bits_ >> 4 & 1, (bits_ & 7) == 0);
+        if (!(field<uint64_t>(g_sender, kSenderPaced) >> g_case.frames & 1) && field<Machine>(g_sender, uint64_t(g_case.frames) * kMachineBytes).voice_next == 0)
+            put("wrote outside the table");
+        break;
+    }
     default: r = reinterpret_cast<Local>(f)(self, user);
     }
     if (which == 4 || which == 9) g_data.local.pad_03 = g_data.talkers[id & 0xff].pad_03 = 0;  // (padding: the original writes it)
@@ -202,6 +310,7 @@ void run(int which, uint64_t seed, void* f) {
     const auto mix = [&](const void* p, size_t n) { for (size_t i = 0; i < n; ++i) h = (h ^ static_cast<const uint8_t*>(p)[i]) * 0x100000001B3ull; };
     mix(&g_data, sizeof g_data), mix(&image_global<uint8_t>(kVoiceRemotes), kVoiceRemoteGroups * sizeof(RemoteVoice)), mix(g_out, sizeof g_out);
     mix(g_heard, sizeof g_heard);
+    if (which >= 15) mix(g_globals, sizeof g_globals), mix(g_packet, sizeof g_packet), mix(&g_stream.now, sizeof g_stream.now), mix(&g_stream.kept, 4);
     if (which == 13) mix(&image_global<uint8_t>(kVoiceRings + (id & 0xff) * sizeof(VoiceRing)), sizeof(VoiceRing));
     put("= %d open %d bytes %x count %x globals %d runs %d", int(r & 0xff), *self, bytes, count, image_global<VoiceData*>(kVoiceData) != nullptr,
         image_global<int32_t>(kVoiceThreadRuns));
@@ -217,14 +326,18 @@ void voice_tick(bool company) { put("PC tick %d", company); }
 bool voice_has_microphone() { return g_case.id & 1; }
 void voice_send(bool on) { put("PC send %d", on); }
 bool voice_frame_waiting() { return g_case.id & 1; }
+int g_say = -1;  // frames the microphone still has; -1: any number
 uint32_t voice_next_frame(uint8_t* out) {
-    const uint32_t n = below(12) ? uint32_t(1 + below(kVoiceFrameBytes)) : 0;
+    const uint32_t n = (g_say < 0 ? below(12) != 0 : g_say-- > 0) ? uint32_t(1 + below(kVoiceFrameBytes)) : 0;
     for (uint32_t i = 0; i < n; ++i) out[i] = uint8_t(0x40 + n);
     return put("PC frame %x", n), n;
 }
 void voice_hear(int talker, const uint8_t* f, uint32_t size, uint32_t lost, float gain, bool headset, bool mix) {
+    for (uint32_t i = 0; i < size; ++i)
+        if (f[i] != uint8_t(0x40 + size)) return put("PC hears something else");
     put("PC hear %d %s %x lost %d gain %.2f %d %d", talker, at(f), size, int(lost), gain, headset, mix);
 }
+void voice_link(double waited) { put("PC link %d", int(waited)); }
 void voice_gain(int talker, float gain) { put("PC gain %d %.2f", talker, gain); }
 void voice_silence(int talker) { put("PC silence %d", talker); }
 uint32_t voice_mix(int talker, int16_t* out, uint32_t n) {
@@ -241,7 +354,8 @@ uint64_t probe_fn(int i) {
         (void*)&s_arena, (void*)&s_set, (void*)&s_copy, (void*)&s_arena_end, (void*)&s_lock, (void*)&s_unlock, (void*)&s_begin, (void*)&s_now,
         (void*)&s_join, (void*)&s_thread_end, (void*)&s_pad_user, (void*)&s_create, (void*)&s_delete, (void*)&s_mute, (void*)&s_connect,
         (void*)&s_disconnect, (void*)&s_info, (void*)&s_read, (void*)&s_write, (void*)&s_attribute, (void*)&s_reset, (void*)&s_volume,
-        (void*)&s_init, (void*)&s_resources, (void*)&s_start, (void*)&s_users, (void*)&s_stop, (void*)&s_end, (void*)&s_party_end, (void*)&s_party};
+        (void*)&s_init, (void*)&s_resources, (void*)&s_start, (void*)&s_users, (void*)&s_stop, (void*)&s_end, (void*)&s_party_end, (void*)&s_party,
+        (void*)&s_user, (void*)&s_own, (void*)&s_mark, (void*)&s_smashed, (void*)&s_connecting, (void*)&s_link};
     return uint64_t(f[i]);
 }
 void* find(uint64_t va, bool enhanced) {
@@ -269,9 +383,96 @@ const char* probe_enhanced(uint64_t va, int which, uint64_t seed) {
     for (const VoiceTalker& t : before.talkers) others += (t.flags & 3) == 2;
     put("%d %d %d %d %d %d %d %d %g %d %d %d %d %d %g %u", open, g_case.user, before.local.user, before.local.flags, before.local.next, int(g_case.id & 0xff),
         a.flags, a.next, a.quiet, h >> 5, h & 31, in_mix, no_headset, others, g_case.quiet, g_case.packets);
-    put("%d %d %d %d %d %d %g %d %d %d %d", g_data.local.user, g_data.local.flags, g_data.local.next, g_data.locals[0].user, g_data.locals[0].talker,
-        g_data.locals[0].has_microphone, b.quiet, b.flags, b.next, g_data.local.id, g_case.frames);
+    put("%d %d %d %d %d %d %g %d %d %d %d %u", g_data.local.user, g_data.local.flags, g_data.local.next, g_data.locals[0].user, g_data.locals[0].talker,
+        g_data.locals[0].has_microphone, b.quiet, b.flags, b.next, g_data.local.id, g_case.frames, image_global<uint32_t>(kVoiceSourceRate));
     return g_log.c_str();
 }
-const uint8_t* probe_out() { return g_out; }
+// The PC's frames from one machine to another, through the engine's own bit stream: what is said, what a packet to each
+// of two players holds and what comes out of it. `rooms`: the bytes of the packets.
+const char* probe_trip(uint64_t seed, int frames, const int32_t* rooms, int packets, uint8_t* first, int cut) {
+    make(15, seed);
+    const auto fn = [](uint64_t va) { return find(va, true); };
+    VoiceQueues& q = queues();
+    q.open = 1;
+    reinterpret_cast<decltype(&voice_queue_clear)>(fn(0x00b4bde0))(&q);
+    q.of[3].open = 1, q.of[4].open = 0;
+    g_globals[0x1761] = g_globals[kVoiceEngine] = 1, field<int32_t>(g_globals, 8) = 1;
+    uint8_t* const player = g_globals + kVoicePlayers + 3 * kVoicePlayerBytes;
+    player[0x18] = 0x10, field<int32_t>(player, 0x14) = 1;
+    g_data.talkers[3].flags = 2, g_data.talkers[3].next = 0xffff, g_data.talkers[3].quiet = 0;
+    g_data.local.user = 0, g_data.local.flags = 2, g_data.local.next = 0x7fe;
+    image_global<uint8_t*>(0x02802130) = g_sender;
+    field<int32_t>(g_sender, 0x3158) = 0;
+    uint8_t self = 1, flag = 1;
+    int32_t bytes = 0, count = 0;
+    g_say = frames;
+    const auto say = reinterpret_cast<decltype(&voice_packets)>(fn(0x00b49310));
+    const auto add = reinterpret_cast<decltype(&voice_queue_add)>(fn(0x00b4be30));
+    const uint32_t to[2] = {0b1100000, 0};
+    say(&self, 0, g_out, 0xd2, &bytes, &count);
+    for (int i = 0; i < count; ++i) add(&q, 3, g_out + i * 0x15, 0x15, &to, &flag);
+    g_say = 1, say(&self, 0, g_out, 0xd2, &bytes, &count), add(&q, 4, g_out, 0x15, &to, &flag);  // (a queue that isn't open)
+    g_say = -1;
+    put("said, %d bytes %d count", bytes, count);
+    const auto waits = reinterpret_cast<decltype(&voice_queue_waits)>(fn(0x00b4bf40));
+    for (int k = 0; k < packets; ++k) {
+        const int slot = 5 + (k & 1);
+        std::memset(g_packet, 0, sizeof g_packet);
+        BitStream s{};
+    s.unit = 1;
+        image_function<ABI void(BitStream*, void*, int32_t)>(0x00072240)(&s, g_packet, rooms[k]);
+        const int had = waits(&q, slot);
+        const int32_t allowed = field<int32_t>(g_sender, 0x3158);
+        reinterpret_cast<decltype(&voice_queue_write)>(fn(0x00b4bfb0))(&q, slot, &s);
+        const int32_t used = s.now.stored + s.now.held;
+        image_function<ABI void(BitStream*, uint32_t)>(0x00072560)(&s, 0);
+        put("packet %d waited %d used %d allowed %d waits %d %d %d", slot, had, used, field<int32_t>(g_sender, 0x3158) - allowed, waits(&q, 5), waits(&q, 6),
+            waits(&q, 7));
+        if (k == 0) std::memcpy(first, g_packet, 0x200);
+        if (g_packet[rooms[k]]) put("wrote past the end");
+        const int32_t size = k == 0 && cut >= 0 ? cut : rooms[k];
+        BitStream r{};
+    r.unit = 1;
+        image_function<ABI void(BitStream*, void*, int32_t)>(0x00072240)(&r, g_packet, size);
+        image_function<ABI void(BitStream*)>(0x00072400)(&r);
+        g_data.talkers[3].next = 0xffff;
+        reinterpret_cast<decltype(&voice_queue_read)>(fn(0x00b4c260))(&q, &r);
+        if (r.now.moved > size * 8) put("read past the end");
+    }
+    return g_log.c_str();
+}
+// One frame of slot 3's, 19 bytes, as `change` of the state; what comes of it.
+const char* probe_gate(int change, int due) {
+    make(18, 5);
+    g_log.clear();
+    VoiceQueues& q = queues();
+    q.open = change != 0;
+    g_globals[0x1761] = change != 1, field<int32_t>(g_globals, 8) = change != 2, g_globals[kVoiceEngine] = change != 3;
+    uint8_t* const player = g_globals + kVoicePlayers + 3 * kVoicePlayerBytes;
+    player[0x18] = change == 4 ? 0x01 : change == 5 ? 0x12 : 0x10;
+    field<int32_t>(player, 0x14) = change != 6 && change != 7, field<int32_t>(g_globals, 0x1764 + 12) = change == 7;
+    field<int64_t>(player, 0x38) = 0;
+    image_global<uint8_t>(0x026553a8) = 1;
+    g_data.talkers[3].flags = change == 8 ? 3 : change == 9 ? 0 : 2, g_data.talkers[3].next = uint16_t(due), g_data.talkers[3].quiet = 0.25f;
+    image_global<uint8_t>(kVoiceNotOnHeadset) = change == 10, image_global<uint8_t>(kVoiceInMix) = change == 10;
+    std::memset(g_packet, 0, sizeof g_packet);
+    BitStream s{};
+    s.unit = 1;
+    image_function<ABI void(BitStream*, void*, int32_t)>(0x00072240)(&s, g_packet, 0x200);
+    const auto put_bits = image_function<ABI void(BitStream*, const void*, int32_t)>(0x00072e30);
+    const uint8_t size = change == 11 ? 0 : change == 12 ? 201 : 19, slot = change == 13 ? 20 : 3;
+    const uint32_t head = uint32_t(change != 14) << 31 | 1u << 30 | 1u << 29 | uint32_t(slot) << 24 | 100u << 13 | uint32_t(size) << 5;
+    const uint8_t h[4] = {uint8_t(head >> 24), uint8_t(head >> 16), uint8_t(head >> 8), uint8_t(head)};
+    uint8_t sound[19];
+    std::memset(sound, 0x40 + 19, sizeof sound);
+    put_bits(&s, h, 27), put_bits(&s, sound, 19 * 8);
+    image_function<ABI void(BitStream*, uint32_t)>(0x00072560)(&s, 0);
+    BitStream r{};
+    r.unit = 1;
+    image_function<ABI void(BitStream*, void*, int32_t)>(0x00072240)(&r, g_packet, 0x200);
+    image_function<ABI void(BitStream*)>(0x00072400)(&r);
+    reinterpret_cast<decltype(&voice_queue_read)>(find(0x00b4c260, true))(&q, &r);
+    put("when %llx next %d", (unsigned long long)field<int64_t>(player, 0x38), g_data.talkers[3].next);
+    return g_log.c_str();
+}
 }

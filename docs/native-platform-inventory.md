@@ -70,7 +70,8 @@ is on the PC audio device (P0085, `pc_audio.h`, `native_audio.cpp`, `audio_devic
 - Still console calls in Wwise: its locks, threads and clock (through the imports), its file reads.
 - Voice chat (P0098, `native_voice.h`): the engine's voice functions (`00b48280`..`00b49c00`) use the PC's microphone
   and headset and Opus themselves; the ports, their thread (`00b4a430`) and libSceVoice are gone from the enhanced build
-  (`hle_audio.cpp` is the faithful build's). The packets between players are the engine's own, unchanged.
+  (`hle_audio.cpp` is the faithful build's). In the engine's network packets
+  the voice part is the PC's: 48 kHz at 64 kbit/s, with every packet (`voice_queue.h`, `00b4be30`..`00b4c260`, `00b0ace0`).
 
 ## Stalls
 
