@@ -26,6 +26,7 @@
 //! nothing; a predicate or count that is not known answers `unknown`, and a script that needs it
 //! (a condition, an `if`) holds there. A guess never makes a script succeed.
 
+use crate::members::Order;
 use crate::sensor::RowKey;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -298,7 +299,7 @@ pub struct Func {
     pub decorators: Vec<String>,
     /// declared with `script` (can be woken) rather than `def`
     pub is_script: bool,
-    /// declared with `command_script`: orders for a squad member (`execute`), which are not carried out here
+    /// declared with `command_script`: orders for a squad member (`execute`)
     is_orders: bool,
 }
 
@@ -555,6 +556,8 @@ pub struct Mission {
     phases: Vec<(String, File)>,
     classes: HashMap<String, File>,
     encounters: HashMap<String, (u32, File)>,
+    /// the named squad members that are placed by their own rows (`own_members`)
+    own_members: HashSet<String>,
 }
 
 pub fn fnv1(s: &str) -> u32 {
@@ -651,7 +654,9 @@ impl Mission {
         if phases.is_empty() {
             return Err("no phases".to_string());
         }
-        Ok(Mission { world: world.to_string(), group: hash_of(&name), root, phases, classes, encounters })
+        let files = || phases.iter().map(|(_, f)| f).chain(classes.values()).chain(encounters.values().map(|(_, f)| f)).chain([&root]);
+        let own_members = own_members(files().collect());
+        Ok(Mission { world: world.to_string(), group: hash_of(&name), root, phases, classes, encounters, own_members })
     }
 
     pub fn encounter_groups(&self) -> impl Iterator<Item = u32> + '_ {
@@ -718,6 +723,10 @@ pub enum Command {
     SquadObjective(RowKey, RowKey),
     SquadTask(RowKey, String),
     SquadCounts(RowKey, Vec<i16>),
+    /// a squad put away: gone without a death, or killed
+    SquadAway(RowKey, bool),
+    /// a named squad member with a row of its own
+    Member(RowKey, MemberOp),
     /// a sequence started
     Sequence(RowKey),
     /// the phase now running and the slice region the root gives it
@@ -736,6 +745,16 @@ pub enum ObjectOp {
     /// everyone may use it (enable_all_players); nobody may
     Enable,
     Disable,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum MemberOp {
+    Place,
+    /// gone without a death, or killed
+    Away(bool),
+    Execute(Vec<Order>),
+    /// let this squad go
+    Drop(RowKey),
 }
 
 #[derive(Default)]
@@ -769,6 +788,14 @@ pub struct World {
     pub device_positions: HashMap<RowKey, f32>,
     /// named squad members (actor rows): alive, or counted among their squad's dead
     pub members_alive: HashMap<RowKey, bool>,
+    /// the members the scripts drive by their own rows, those of them that are placed, and what the client senses of
+    /// their health and of whether their last orders are still being carried out
+    pub own: HashSet<RowKey>,
+    pub standing: HashSet<RowKey>,
+    pub member_health: HashMap<RowKey, f64>,
+    pub member_busy: HashMap<RowKey, bool>,
+    /// members letting a squad go
+    pub dropping: HashSet<RowKey>,
     /// the stage of each objective
     pub objectives: HashMap<RowKey, u8>,
     /// squads the scripts have placed
@@ -813,10 +840,53 @@ impl World {
         (z ^ z >> 31) % n
     }
 
-    /// How many bodies a placement of the squad asks for.
-    fn asked_for(&self, k: RowKey) -> i64 {
-        let squad = crate::squads::Squad { counts: self.counts.get(&k).cloned(), generation: 1, ..Default::default() };
-        crate::squads::cells(k).map_or(0, |c| squad.wanted(c).iter().map(|n| *n as i64).sum())
+    /// How many bodies the squad's placement and its members' own ask for.
+    pub fn asked_for(&self, k: RowKey) -> i64 {
+        let members = crate::squads::members(k);
+        let own = members.iter().filter(|(m, _)| self.own.contains(m)).fold(0, |o, (_, cell)| o | 1u8 << cell);
+        let squad = crate::squads::Squad { counts: self.counts.get(&k).cloned(), generation: 1, own, ..Default::default() };
+        let bodies = crate::squads::cells(k).filter(|_| self.placed.contains(&k)).map_or(0, |c| squad.wanted(c).iter().map(|n| *n as i64).sum());
+        bodies + members.iter().filter(|(m, _)| self.standing.contains(m)).count() as i64
+    }
+
+    /// What was sensed of the squad before no longer says how many are alive.
+    fn forget_squad(&mut self, k: RowKey) {
+        self.squad_alive.remove(&k);
+        self.seen_alive.remove(&k);
+        self.down_since.remove(&k);
+        self.squad_in_area.remove(&k);
+    }
+
+    /// Place a member by its own row. One that stands stays as it is, unless its squad is brought back (`again`).
+    fn place_member(&mut self, m: RowKey, again: bool) {
+        if self.standing.contains(&m) && self.members_alive.get(&m) != Some(&false) && !again {
+            return;
+        }
+        self.standing.insert(m);
+        self.members_alive.remove(&m);
+        self.member_health.remove(&m);
+        self.member_busy.remove(&m);
+        self.dropping.remove(&m);
+        if let Some((squad, _)) = crate::squads::member(m) {
+            self.forget_squad(squad);
+        }
+        self.commands.push(Command::Member(m, MemberOp::Place));
+    }
+
+    /// A member's body is put away.
+    fn member_gone(&mut self, m: RowKey) {
+        self.standing.remove(&m);
+        self.members_alive.insert(m, false);
+        self.member_health.insert(m, 0.0);
+        self.member_busy.insert(m, false);
+        self.dropping.remove(&m);
+    }
+
+    /// The members of a squad that have rows of their own.
+    fn own_of(&self, squad: RowKey) -> Vec<RowKey> {
+        let mut m: Vec<RowKey> = crate::squads::members(squad).into_iter().map(|(m, _)| m).filter(|m| self.own.contains(m)).collect();
+        m.sort();
+        m
     }
 
     /// The client's report of a squad: how many live (None: not known), at `now` on the scripts' clock.
@@ -900,6 +970,8 @@ enum V {
     /// a `script` function of an object, used as a value (`sc_x.wake()`)
     Script(usize, String),
     Enum(&'static str, String),
+    /// what a `command_script` function gives a member to do
+    Orders(Vec<Order>),
 }
 
 struct Obj {
@@ -940,6 +1012,10 @@ pub struct Run {
     asking: bool,
     /// the woken script this thread runs, and which start of it: a later start or a kill ends it
     me: Option<((usize, String), u64)>,
+    /// the orders in this thread's `c_command_script` objects, by script path, and those of the `command_script`
+    /// function now running
+    orders: HashMap<String, Vec<Order>>,
+    writing: Option<Vec<Order>>,
 }
 
 pub const TICK: Duration = Duration::from_millis(100);
@@ -1074,6 +1150,9 @@ impl Run {
                     info!("script: {path} ({}) has no row", d.ty);
                     self.stage.noted(&format!("no row: {} {path}", d.ty));
                 }
+                if let Some(k) = key.filter(|k| k.kind == crate::sensor::kind::ACTOR && self.mission.own_members.contains(&d.name)) {
+                    self.world.lock().unwrap().own.insert(k);
+                }
                 V::Row(d.ty.clone(), path.to_string(), key)
             };
             v
@@ -1105,7 +1184,7 @@ impl Run {
 
     /// The same mission's runner for another thread: shared objects, its own notes.
     fn fork(&self) -> Run {
-        Run { mission: self.mission.clone(), names: self.names.clone(), world: self.world.clone(), objs: self.objs.clone(), holding: HashSet::new(), stage: self.stage.clone(), why: BTreeSet::new(), asking: false, me: None }
+        Run { mission: self.mission.clone(), names: self.names.clone(), world: self.world.clone(), objs: self.objs.clone(), holding: HashSet::new(), stage: self.stage.clone(), why: BTreeSet::new(), asking: false, me: None, orders: HashMap::new(), writing: None }
     }
 
     /// `script` functions of an object's file, by name.
@@ -1124,10 +1203,14 @@ impl Run {
 
     fn call_func(&mut self, obj: usize, name: &str, args: Vec<V>) -> Result<Option<V>, String> {
         let Some(f) = self.file(obj).funcs.iter().find(|f| f.name == name).cloned() else { return Ok(None) };
-        if f.is_orders {
-            return Ok(Some(V::Native("orders")));
-        }
         let mut locals: HashMap<String, V> = f.params.iter().cloned().zip(args).collect();
+        if f.is_orders {
+            let outer = self.writing.replace(Vec::new());
+            let run = self.exec(obj, &mut locals, &f.body);
+            let orders = std::mem::replace(&mut self.writing, outer).unwrap_or_default();
+            run?;
+            return Ok(Some(V::Orders(orders)));
+        }
         match self.exec(obj, &mut locals, &f.body)? {
             Flow::Return(v) => Ok(Some(v)),
             Flow::Unknown => Ok(Some(V::Unknown)),
@@ -1301,6 +1384,7 @@ impl Run {
             "c_player_script_utilities" => Some(V::Native("player_utils")),
             "mathlib" => Some(V::Native("mathlib")),
             "e_activity_lifetime_state" => Some(V::Native("e_activity_lifetime_state")),
+            "e_command_script_state" => Some(V::Native("e_command_script_state")),
             _ => None,
         }
     }
@@ -1356,6 +1440,7 @@ impl Run {
                 let t = self.eval(obj, locals, t)?;
                 match t {
                     V::Native("e_activity_lifetime_state") => V::Enum("e_activity_lifetime_state", name.clone()),
+                    V::Native("e_command_script_state") => V::Enum("e_command_script_state", name.clone()),
                     V::Obj(o) => match self.field(o, name) {
                         Some(v) => v,
                         None if self.is_script(o, name) => V::Script(o, name.clone()),
@@ -1367,6 +1452,13 @@ impl Run {
             Expr::Call(f, args) => {
                 // the sleeps re-evaluate their condition
                 if let Expr::Name(n) = &**f {
+                    if self.writing.is_some() && ORDERS.contains(&n.as_str()) {
+                        let a: Vec<V> = args.iter().map(|x| self.eval(obj, locals, x)).collect::<Result<_, _>>()?;
+                        if let Some(o) = self.order(n, &a) {
+                            self.writing.get_or_insert_default().push(o);
+                        }
+                        return Ok(V::Nil);
+                    }
                     match n.as_str() {
                         "sleep_until" | "sleep_until_timeout" => {
                             let limit = if n == "sleep_until_timeout" {
@@ -1438,7 +1530,13 @@ impl Run {
                     // a function of this object's file
                     if !locals.contains_key(n) && self.field(obj, n).is_none() {
                         let a: Vec<V> = args.iter().map(|x| self.eval(obj, locals, x)).collect::<Result<_, _>>()?;
-                        return self.call_func(obj, n, a)?.ok_or_else(|| format!("unknown function {n}"));
+                        let done = self.call_func(obj, n, a)?;
+                        // an order that is not known leaves the others to be carried out
+                        if done.is_none() && self.writing.is_some() {
+                            self.note(&format!("order {n}"));
+                            return Ok(V::Nil);
+                        }
+                        return done.ok_or_else(|| format!("unknown function {n}"));
                     }
                 }
                 let Expr::Attr(target, method) = &**f else { return Err(format!("call of {f:?}")) };
@@ -1769,8 +1867,9 @@ impl Run {
             // As its squad: before the client's report, there once the squad is placed.
             ("squad_member", "is_alive" | "is_dead", Some(k)) => {
                 let w = self.world.lock().unwrap();
-                let alive = w.members_alive.get(&k).copied().unwrap_or_else(|| {
-                    crate::squads::member(k).is_some_and(|(squad, _)| w.placed.contains(&squad) && w.asked_for(squad) > 0)
+                let alive = w.members_alive.get(&k).copied().unwrap_or_else(|| match w.own.contains(&k) {
+                    true => w.standing.contains(&k),
+                    false => crate::squads::member(k).is_some_and(|(squad, _)| w.placed.contains(&squad) && w.asked_for(squad) > 0),
                 });
                 V::Bool(alive == (method == "is_alive"))
             }
@@ -1802,29 +1901,7 @@ impl Run {
             }
             ("squad", m @ ("place" | "respawn"), Some(k)) => {
                 info!("script: {path}.{m}");
-                let mut w = self.world.lock().unwrap();
-                // What was sensed of it before no longer says how many are alive. Placing a squad that is
-                // placed already changes nothing (its generation stays), so the client senses nothing new.
-                let first = w.placed.insert(k);
-                // orders the scripts leave out: those its name says, unless a script gave it another objective
-                if first && !w.tasked.contains(&k) {
-                    let given = w.given.get(&k).and_then(|o| o.last()).copied();
-                    let named = crate::squads::task_by_name(k, path, |o| self.names.name(o).map(String::from));
-                    if let Some((o, task)) = named.filter(|(o, _)| given.is_none_or(|g| g == *o)) {
-                        if given.is_none() {
-                            w.commands.push(Command::SquadObjective(k, o));
-                        }
-                        w.commands.push(Command::SquadTask(k, task));
-                    }
-                }
-                if first || m == "respawn" {
-                    w.squad_alive.remove(&k);
-                    w.seen_alive.remove(&k);
-                    w.down_since.remove(&k);
-                    w.squad_in_area.remove(&k);
-                    w.members_alive.retain(|m, _| crate::squads::member(*m).is_none_or(|(s, _)| s != k));
-                }
-                w.commands.push(if m == "place" { Command::Place(k) } else { Command::Respawn(k) });
+                self.place_squad(&mut self.world.lock().unwrap(), path, k, m == "respawn");
                 V::Nil
             }
             ("squad", "set_objective", Some(k)) => {
@@ -1864,7 +1941,7 @@ impl Run {
                 // The client's report; before it, everyone a placement asked for, and nobody of a squad not placed.
                 // (`was_reported_alive` tells the two apart.)
                 let w = self.world.lock().unwrap();
-                let n = w.squad_alive.get(&k).copied().unwrap_or_else(|| if w.placed.contains(&k) { w.asked_for(k) } else { 0 });
+                let n = w.squad_alive.get(&k).copied().unwrap_or_else(|| w.asked_for(k));
                 match method {
                     "alive_count" => V::Num(n as f64),
                     m => V::Bool((n > 0) == (m == "is_alive")),
@@ -1882,16 +1959,37 @@ impl Run {
                 V::Bool(since.is_some_and(|t| self.stage.now() >= t + Duration::from_secs_f64(s.max(0.0))))
             }
             ("squad", "count_at_firing_area", Some(k)) => V::Num(self.world.lock().unwrap().squad_in_area.get(&k).copied().unwrap_or(0) as f64),
-            // A carrier (a dropship, a storm) letting a squad go. No carrier is driven here, so the squad is placed
-            // where it spawns, and no drop is ever in progress.
-            ("squad_member", "drop_squad", _) => match a.first() {
-                Some(V::Row(ty, squad, key)) if ty == "squad" => self.row_method("squad", &squad.clone(), *key, "place", &[]),
-                other => {
-                    warn!("script: {path}.drop_squad({other:?}): not a squad");
-                    V::Nil
+            ("squad", m @ ("remove" | "kill"), Some(k)) => {
+                info!("script: {path}.{m}");
+                let now = self.stage.now();
+                let mut w = self.world.lock().unwrap();
+                let own = w.own_of(k);
+                if w.placed.remove(&k) || own.iter().any(|o| w.standing.contains(o)) {
+                    for (o, _) in crate::squads::members(k) {
+                        w.member_gone(o);
+                    }
+                    w.squad_alive.insert(k, 0);
+                    w.squad_in_area.remove(&k);
+                    w.down_since.entry(k).or_insert(now);
+                    w.commands.push(Command::SquadAway(k, m == "kill"));
                 }
-            },
+                V::Nil
+            }
+            ("squad_member", _, Some(k)) if self.world.lock().unwrap().own.contains(&k) => self.own_member(path, k, method, a),
+            // Nothing but a member's own row has a drop, so a squad let go by any other comes as if placed.
+            ("squad_member", "drop_squad", _) => self.drop_squad(path, None, a),
             ("squad_member", "is_dropping", _) => V::Bool(false),
+            // orders are put together here and sent by `execute`
+            ("c_command_script", "clear", _) => {
+                self.orders.remove(path);
+                V::Nil
+            }
+            ("c_command_script", m, _) if ORDERS.contains(&m) => {
+                if let Some(o) = self.order(m, a) {
+                    self.orders.entry(path.to_string()).or_default().push(o);
+                }
+                V::Nil
+            }
             // Arms the trigger. The client reports a volume when a player enters it, armed or not: the first arming
             // keeps what came before (a player who ran ahead), a later one asks for a new entry.
             ("player_trigger", "reset", Some(k)) => {
@@ -1917,6 +2015,220 @@ impl Run {
             }
         }
     }
+}
+
+/// The orders a command script is written in: as functions in a `command_script`, as methods of a `c_command_script`.
+const ORDERS: [&str; 8] = ["snap_to", "move_to", "face", "sleep", "scripted_sequence", "set_channel_scalar", "ability", "point_targeted_ability"];
+
+/// Named squad members with rows of their own (members.rs).
+impl Run {
+    fn order(&mut self, name: &str, a: &[V]) -> Option<Order> {
+        let row = |i: usize| if let Some(V::Row(_, _, Some(k))) = a.get(i) { Some(*k).filter(|k| crate::members::is_path(*k)) } else { None };
+        let num = |i: usize| if let Some(V::Num(n)) = a.get(i) { Some(*n) } else { None };
+        let hash = |i: usize| match a.get(i) {
+            Some(V::Str(s)) => Some(hash_of(s)),
+            _ => None,
+        };
+        // a point's index: the first where none is named
+        let index = |i: usize| if a.len() > i { num(i).map(|n| n as i32) } else { Some(0) };
+        let o = match name {
+            "snap_to" => row(0).zip(index(1)).map(|(k, i)| Order::SnapTo(k, i)),
+            "face" => row(0).zip(index(1)).map(|(k, i)| Order::Face(k, i)),
+            "move_to" => row(0).zip(index(1)).map(|(k, i)| Order::MoveTo(k, i, a.get(2).and_then(truthy).unwrap_or(false))),
+            "sleep" => num(0).map(|s| Order::Sleep(s as f32)),
+            "scripted_sequence" => hash(0).map(Order::Sequence),
+            // one number for a channel of four: all four, so that whichever the body reads is it
+            "set_channel_scalar" => hash(0).zip(num(1)).map(|(c, v)| Order::Channel(c, [v as f32; 4])),
+            "ability" => hash(0).zip(hash(1)).map(|(n, arg)| Order::Ability(n, arg, None)),
+            _ => hash(0).zip(hash(1)).zip(row(2).zip(index(3))).map(|((n, arg), at)| Order::Ability(n, arg, Some(at))),
+        };
+        if o.is_none() {
+            self.note(&format!("order {name}({})", a.iter().map(show).collect::<Vec<_>>().join(", ")));
+        }
+        o
+    }
+
+    fn own_member(&mut self, path: &str, k: RowKey, method: &str, a: &[V]) -> V {
+        match method {
+            "place" => {
+                info!("script: {path}.place");
+                self.world.lock().unwrap().place_member(k, false);
+                V::Nil
+            }
+            "remove" | "kill" => {
+                info!("script: {path}.{method}");
+                let mut w = self.world.lock().unwrap();
+                if w.standing.contains(&k) {
+                    w.member_gone(k);
+                    if let Some((squad, _)) = crate::squads::member(k) {
+                        w.squad_alive.remove(&squad);
+                    }
+                    w.commands.push(Command::Member(k, MemberOp::Away(method == "kill")));
+                }
+                V::Nil
+            }
+            "execute" => {
+                let orders = match a.first() {
+                    Some(V::Orders(o)) => o.clone(),
+                    Some(V::Row(ty, cs, _)) if ty == "c_command_script" => self.orders.get(cs).cloned().unwrap_or_default(),
+                    other => {
+                        warn!("script: {path}.execute({other:?}): no orders");
+                        return V::Nil;
+                    }
+                };
+                info!("script: {path}.execute: {orders:?}");
+                let mut w = self.world.lock().unwrap();
+                let busy = w.standing.contains(&k) && !orders.is_empty();
+                w.member_busy.insert(k, busy);
+                w.commands.push(Command::Member(k, MemberOp::Execute(orders)));
+                V::Nil
+            }
+            // Over once the client says that all of them are done, or its body is gone. The name of the state after
+            // `executing` is not known, and the scripts only compare with that one.
+            "get_command_script_state" => {
+                let w = self.world.lock().unwrap();
+                let busy = w.member_busy.get(&k).copied().unwrap_or(false) && w.members_alive.get(&k) != Some(&false);
+                V::Enum("e_command_script_state", if busy { "executing" } else { "" }.to_string())
+            }
+            "drop_squad" => self.drop_squad(path, Some(k), a),
+            "is_dropping" => V::Bool(self.world.lock().unwrap().dropping.contains(&k)),
+            // the client's report; all of it until there is one, and unknown of a member nobody placed
+            "get_health_fraction" => {
+                let w = self.world.lock().unwrap();
+                match w.member_health.get(&k) {
+                    Some(h) => V::Num(*h),
+                    None if w.standing.contains(&k) => V::Num(1.0),
+                    None => {
+                        drop(w);
+                        self.why.insert(format!("{path} not placed"));
+                        V::Unknown
+                    }
+                }
+            }
+            m => {
+                self.note(&format!("squad_member.{m}"));
+                V::Unknown
+            }
+        }
+    }
+
+    /// Place a squad or bring it back.
+    fn place_squad(&self, w: &mut World, path: &str, k: RowKey, again: bool) {
+        // What was sensed of it before no longer says how many are alive. Placing a squad that is
+        // placed already changes nothing (its generation stays), so the client senses nothing new.
+        let first = w.placed.insert(k);
+        // orders the scripts leave out: those its name says, unless a script gave it another objective
+        if first && !w.tasked.contains(&k) {
+            let given = w.given.get(&k).and_then(|o| o.last()).copied();
+            let named = crate::squads::task_by_name(k, path, |o| self.names.name(o).map(String::from));
+            if let Some((o, task)) = named.filter(|(o, _)| given.is_none_or(|g| g == *o)) {
+                if given.is_none() {
+                    w.commands.push(Command::SquadObjective(k, o));
+                }
+                w.commands.push(Command::SquadTask(k, task));
+            }
+        }
+        let own = w.own_of(k);
+        if first || again {
+            w.forget_squad(k);
+            w.members_alive.retain(|m, _| own.contains(m) || crate::squads::member(*m).is_none_or(|(s, _)| s != k));
+        }
+        for o in own {
+            w.place_member(o, again);
+        }
+        w.commands.push(if again { Command::Respawn(k) } else { Command::Place(k) });
+    }
+
+    /// A carrier (a dropship, a storm) lets a squad go. Without one that stands the squad comes as if placed. A squad let
+    /// go before comes again.
+    fn drop_squad(&mut self, path: &str, carrier: Option<RowKey>, a: &[V]) -> V {
+        let Some(V::Row(_, name, Some(squad))) = a.first().filter(|v| matches!(v, V::Row(t, ..) if t == "squad")) else {
+            warn!("script: {path}.drop_squad({:?}): not a squad", a.first());
+            return V::Nil;
+        };
+        info!("script: {path}.drop_squad({name})");
+        // (in one go, so that the host never sends the squad as placed and its carrier later)
+        let mut w = self.world.lock().unwrap();
+        let again = w.placed.contains(squad);
+        self.place_squad(&mut w, name, *squad, again);
+        if let Some(c) = carrier.filter(|c| w.standing.contains(c) && w.members_alive.get(c) != Some(&false)) {
+            w.dropping.insert(c);
+            w.commands.push(Command::Member(c, MemberOp::Drop(*squad)));
+        }
+        V::Nil
+    }
+}
+
+/// The named members that the host places by their own rows, by name: those a script gives orders, lets drop squads, asks
+/// for their health, or places or puts away by themselves. The others stay bodies of their squad, which is what was
+/// seen to work in the game. Where a script does it to a member it has under another name (a parameter, a list's
+/// item), all members its file declares.
+fn own_members(files: Vec<&File>) -> HashSet<String> {
+    /// natives only a member has, and those a script calls on other things too
+    const MEMBER: [&str; 5] = ["execute", "drop_squad", "is_dropping", "get_health_fraction", "get_command_script_state"];
+    const ANY: [&str; 3] = ["place", "remove", "kill"];
+    fn expr<'a>(e: &'a Expr, seen: &mut dyn FnMut(&'a Expr, &'a str)) {
+        match e {
+            Expr::Num(_) | Expr::Str(_) | Expr::Name(_) => {}
+            Expr::Attr(t, _) | Expr::Not(t) | Expr::Neg(t) => expr(t, seen),
+            Expr::Call(f, args) => {
+                if let Expr::Attr(target, method) = &**f {
+                    seen(target, method);
+                }
+                expr(f, seen);
+                args.iter().for_each(|a| expr(a, seen));
+            }
+            Expr::List(l) => l.iter().for_each(|a| expr(a, seen)),
+            Expr::Index(a, b) | Expr::Bin(_, a, b) => {
+                expr(a, seen);
+                expr(b, seen);
+            }
+        }
+    }
+    fn body<'a>(b: &'a [Stmt], seen: &mut dyn FnMut(&'a Expr, &'a str)) {
+        for s in b {
+            match s {
+                Stmt::Expr(e) | Stmt::Assign(_, e) | Stmt::Return(Some(e)) => expr(e, seen),
+                Stmt::AssignField(a, _, b) | Stmt::AssignItem(_, a, b) => {
+                    expr(a, seen);
+                    expr(b, seen);
+                }
+                Stmt::Return(None) | Stmt::Pass | Stmt::Break => {}
+                Stmt::If(ifs, other) => {
+                    for (e, b) in ifs {
+                        expr(e, seen);
+                        body(b, seen);
+                    }
+                    body(other, seen);
+                }
+                Stmt::For(_, e, b) | Stmt::While(e, b) => {
+                    expr(e, seen);
+                    body(b, seen);
+                }
+            }
+        }
+    }
+    let members = |f: &File| -> HashSet<String> { f.decls.iter().filter(|d| d.ty == "squad_member").map(|d| d.name.clone()).collect() };
+    let all: HashSet<String> = files.iter().flat_map(|f| members(f)).collect();
+    let mut own = HashSet::new();
+    for f in files {
+        for func in &f.funcs {
+            body(&func.body, &mut |target, method| {
+                let name = match target {
+                    Expr::Name(n) | Expr::Attr(_, n) => Some(n).filter(|n| all.contains(*n)),
+                    _ => None,
+                };
+                match name {
+                    Some(n) if MEMBER.contains(&method) || ANY.contains(&method) => {
+                        own.insert(n.clone());
+                    }
+                    None if MEMBER.contains(&method) => own.extend(members(f)),
+                    _ => {}
+                }
+            });
+        }
+    }
+    own
 }
 
 fn truthy(v: &V) -> Option<bool> {
@@ -2002,6 +2314,8 @@ pub fn start_on(mission: Arc<Mission>, names: Arc<RowNames>, world: Shared, from
                 why: BTreeSet::new(),
                 asking: false,
                 me: None,
+                orders: HashMap::new(),
+                writing: None,
             };
             let group = mission.group;
             let root = run.instantiate((3, String::new()), group, "");
@@ -2209,17 +2523,81 @@ mod tests {
     }
 
     #[test]
+    fn members_that_are_given_orders_have_their_own_rows() {
+        let file = |t: &str| parse_source("e", t).unwrap();
+        let a = file("squad s\nsquad_member s__a\nsquad_member s__b\n\ndef f():\n    s.place()\n    s__a.place()\n    sleep_until(s__b.is_alive())\n");
+        let b = file("squad_member s__c\nsquad_member s__d\n\ndef f(who):\n    if who.get_health_fraction() < 0.5:\n        pass\n");
+        let own = |f: Vec<&File>| {
+            let mut o: Vec<String> = own_members(f).into_iter().collect();
+            o.sort();
+            o
+        };
+        assert_eq!(own(vec![&a]), ["s__a"]);
+        assert_eq!(own(vec![&a, &b]), ["s__a", "s__c", "s__d"], "whichever `who` is");
+    }
+
+    /// The Dark Beyond's west dropship (its squads and members are in the packages) in and out as its script flies it.
+    #[test]
+    fn a_dropship_flies_in_drops_and_leaves() {
+        const G: u32 = 0x2495_F541;
+        let row = |kind, index| RowKey { group: G, kind, index };
+        let (ship, pilot, drop, other, inn, out) = (row(1, 33), row(2, 34), row(1, 22), row(1, 11), row(56, 177), row(56, 178));
+        let e = "@activity_bundle(0x2495f541)\nsquad ship\nsquad_member ship__pilot\nsquad_member other__one\nsquad drop\nsquad other\ncontrol_point_set inn\ncontrol_point_set out\nc_command_script __cs\n\ncommand_script leave(n):\n    for i in range(0, n):\n        move_to(out, i, i == n - 1)\n    ability(\"dropship\", \"0x63C56F3B\")\n    not_an_order(3)\n\n@startup()\nscript go():\n    __cs.move_to(out, 9)\n    __cs.clear()\n    __cs.snap_to(inn, 0)\n    __cs.set_channel_scalar(\"doors\", 1)\n    ship__pilot.place()\n    ship__pilot.execute(__cs)\n    ship__pilot.place()\n    other.place()\n    sleep_until(ship.was_reported_alive())\n    ship__pilot.drop_squad(drop)\n    sleep_until(not ship__pilot.is_dropping())\n    ship__pilot.execute(leave(2))\n    sleep_until(ship.alive_count() == 0)\n    ship__pilot.drop_squad(drop)\n    drop.remove()\n    ship__pilot.place()\n    ship__pilot.remove()\n";
+        let dir = std::env::temp_dir().join(format!("d1b-ship-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (f, t) in [("m.es", ROOT), ("m_mission1.esp", "script main():\n    sleep(60)\n"), ("e.es", e)] {
+            std::fs::write(dir.join(f), t).unwrap();
+        }
+        let m = Arc::new(Mission::load("m", &dir).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(m.own_members, HashSet::from(["ship__pilot".to_string()]));
+        let names = RowNames(
+            [("ship", ship), ("ship__pilot", pilot), ("other__one", row(2, 12)), ("drop", drop), ("other", other), ("inn", inn), ("out", out)]
+                .map(|(n, k)| ((G, n.to_string()), (k.kind, k.index)))
+                .into(),
+        );
+        let world: Shared = Default::default();
+        start(m, Arc::new(names), world.clone(), None);
+        let news = || -> Vec<Command> {
+            std::thread::sleep(Duration::from_millis(400));
+            std::mem::take(&mut world.lock().unwrap().commands).into_iter().filter(|c| !matches!(c, Command::Phase(..) | Command::SquadTask(..) | Command::SquadObjective(..))).collect()
+        };
+        let member = |op| Command::Member(pilot, op);
+        let doors = Order::Channel(fnv1("doors"), [1.0; 4]);
+        // placed once; the squad `other` has a member that nothing is asked of, so it is placed as a squad
+        assert_eq!(news(), [member(MemberOp::Place), member(MemberOp::Execute(vec![Order::SnapTo(inn, 0), doors])), Command::Place(other)]);
+        let asked = [ship, other].map(|k| world.lock().unwrap().asked_for(k));
+        assert_eq!(asked, [1, 3]);
+        let sensed = |alive: bool| {
+            let mut w = world.lock().unwrap();
+            w.members_alive.insert(pilot, alive);
+            w.report_squad(ship, Some(alive as i64), Duration::from_secs(1));
+        };
+        sensed(true);
+        assert_eq!(news(), [Command::Place(drop), member(MemberOp::Drop(drop))]);
+        assert!(world.lock().unwrap().dropping.remove(&pilot), "waits for the drop");
+        let leave = vec![Order::MoveTo(out, 0, false), Order::MoveTo(out, 1, true), Order::Ability(fnv1("dropship"), 0x63C5_6F3B, None)];
+        assert_eq!(news(), [member(MemberOp::Execute(leave))]);
+        sensed(false);
+        // a ship that is gone drops nobody: the squad comes again all the same
+        assert_eq!(news(), [Command::Respawn(drop), Command::SquadAway(drop, false), member(MemberOp::Place), member(MemberOp::Away(false))]);
+        let w = world.lock().unwrap();
+        assert!(w.dropping.is_empty() && w.squad_alive[&drop] == 0 && !w.standing.contains(&pilot));
+    }
+
+    #[test]
     fn a_squad_is_down_only_after_it_stood() {
         // squad 7 of the hangar, which has a definition; the wait is the one the newer scripts share
         let (g, k) = (0x062D_D95Du32, RowKey { group: 0x062D_D95D, kind: 1, index: 7 });
         let mut w = World::default();
-        assert_eq!(w.asked_for(k), 3);
+        assert_eq!(w.asked_for(k), 0, "not placed");
         let at = Duration::from_secs;
         let mut dice: Vec<u64> = (0..200).map(|_| w.random(6)).collect();
         dice.sort();
         dice.dedup();
         assert_eq!(dice, [0, 1, 2, 3, 4, 5]);
         w.placed.insert(k);
+        assert_eq!(w.asked_for(k), 3);
         w.report_squad(k, Some(3), at(1));
         assert!(w.seen_alive.contains(&k) && !w.down_since.contains_key(&k));
         w.report_squad(k, Some(0), at(5));
@@ -2487,7 +2865,7 @@ mod tests {
         let b = Breach::start(|t| t);
         assert_eq!(b.news(), [""; 0], "nothing before the first trigger");
         // the phase's own call no longer places anything
-        let mut run = Run { mission: b.1.clone(), names: Breach::names(), world: b.0.clone(), objs: Default::default(), holding: HashSet::new(), stage: Arc::new(Live(Instant::now())), why: BTreeSet::new(), asking: false, me: None };
+        let mut run = Run { mission: b.1.clone(), names: Breach::names(), world: b.0.clone(), objs: Default::default(), holding: HashSet::new(), stage: Arc::new(Live(Instant::now())), why: BTreeSet::new(), asking: false, me: None, orders: HashMap::new(), writing: None };
         let o = run.instantiate((2, "bundle_fc0e45a3".to_string()), BREACH, "");
         assert!(run.call_func(o, "begin_breach", Vec::new()).unwrap().is_some());
         assert_eq!(b.news(), [""; 0]);
