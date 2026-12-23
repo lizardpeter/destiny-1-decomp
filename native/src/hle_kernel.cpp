@@ -94,7 +94,9 @@ static std::mutex g_mem_mutex;
 struct Region { uint64_t size; int prot; char name[32]; uint64_t identity = 0; };
 static std::map<uint64_t, Region> g_regions;  // start -> region
 static std::atomic<uint64_t> g_regions_gen{1};
-static uint64_t g_va_next = 0x400000000ull;
+constexpr uint64_t kFirstVa = 0x400000000ull;
+static uint64_t g_va_next = kFirstVa;
+static std::map<uint64_t, uint64_t> g_va_free;  // address ranges given back below g_va_next, apart from each other
 // The PC's own reservations (native_memory_reserve): only these are committed by native_memory_commit,
 // and nothing else may be mapped over them.
 static std::map<uint64_t,uint64_t> g_native_asset_reservations;
@@ -108,13 +110,32 @@ static int host_prot(int p) {
     return h;
 }
 
-static uint64_t pick_va(uint64_t want, uint64_t len, uint64_t align) {
-    if (want) return want;
+// Address space for a mapping: a range given back, else the next one. (Only ever going on, the game's 16 GiB up to its
+// executable would run out in a long session.)
+static uint64_t pick_va(uint64_t len, uint64_t align) {
     const uint64_t g = os::granularity();
     align = std::max<uint64_t>(align, g);
-    uint64_t a = (g_va_next + align - 1) & ~(align - 1);
-    g_va_next = a + ((len + g - 1) & ~(g - 1));
+    len = (len + g - 1) & ~(g - 1);
+    for (auto it = g_va_free.begin(); it != g_va_free.end(); ++it) {
+        const uint64_t start = it->first, end = start + it->second, a = (start + align - 1) & ~(align - 1);
+        if (a >= end || end - a < len) continue;
+        g_va_free.erase(it);
+        if (a > start) g_va_free.emplace(start, a - start);
+        if (a + len < end) g_va_free.emplace(a + len, end - a - len);
+        return a;
+    }
+    const uint64_t a = (g_va_next + align - 1) & ~(align - 1);
+    g_va_next = a + len;
     return a;
+}
+static void give_back_va(uint64_t a, uint64_t len) {
+    const uint64_t g = os::granularity();
+    len = (len + g - 1) & ~(g - 1);
+    if (a < kFirstVa || a + len > g_va_next) return;  // (the host's choice)
+    auto next = g_va_free.lower_bound(a);
+    if (next != g_va_free.end() && next->first == a + len) len += next->second, next = g_va_free.erase(next);
+    if (next != g_va_free.begin() && std::prev(next)->first + std::prev(next)->second == a) std::prev(next)->second += len;
+    else g_va_free.emplace(a, len);
 }
 
 // Called with g_mem_mutex held. Windows non-fixed hints can also carve
@@ -142,7 +163,7 @@ static void track(uint64_t address, uint64_t size, const char* name) {
 uint64_t native_memory_reserve(uint64_t size, uint64_t align) {
     if (!size || size >= asset_region::address_limit) return 0;
     std::lock_guard lk(g_mem_mutex);
-    const uint64_t va = pick_va(0, size, std::max<uint64_t>(align, asset_region::alignment));
+    const uint64_t va = pick_va(size, std::max<uint64_t>(align, asset_region::alignment));
     if (!va || va >= asset_region::address_limit || size > asset_region::address_limit - va) return 0;
     void* p = os::reserve(va, size, false);
     if (!p) return 0;
@@ -168,10 +189,12 @@ bool native_memory_commit(uint64_t address, uint64_t size, const char* name) {
 void* native_memory_alloc(uint64_t size, uint64_t align, const char* name) {
     if (!size) return nullptr;
     std::lock_guard lk(g_mem_mutex);
-    const uint64_t va = pick_va(0, size, align);
-    void* p = os::alloc(va, size, os::kRead | os::kWrite, true);
-    if (uint64_t(p) != va) { if (p) os::release(p, size); return nullptr; }
-    track(va, size, name);
+    const uint64_t va = pick_va(size, align);
+    // (never in place of something: where the place is taken, as by the executable, the host chooses another)
+    void* p = os::alloc(va, size, os::kRead | os::kWrite, false);
+    if (!p) return give_back_va(va, size), nullptr;
+    if (align && uint64_t(p) % align) return os::release(p, size), nullptr;
+    track(uint64_t(p), size, name);
     return p;
 }
 bool native_readable(const void* p, uint64_t size) { return os::readable(p, size); }
@@ -189,7 +212,9 @@ bool native_memory_free(void* p) {
     const uint64_t size = it->second.size;
     g_regions.erase(it);
     g_regions_gen.fetch_add(1, std::memory_order_release);
-    return os::release(p, size);
+    if (!os::release(p, size)) return false;
+    give_back_va(uint64_t(p), size);
+    return true;
 }
 
 

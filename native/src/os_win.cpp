@@ -77,11 +77,22 @@ static std::map<uint64_t, Seg>::iterator seg_at(uint64_t a) {
     return --it;  // the pool is covered exactly, so a segment always contains a
 }
 
-// Turn an allocation back into a free placeholder.
-static void to_placeholder(std::map<uint64_t, Seg>::iterator it) {
+// Turn an allocation back into a free placeholder. (Its size must be given: with 0, as an ordinary release has it, Windows
+// refuses, and the memory stays.)
+static bool to_placeholder(std::map<uint64_t, Seg>::iterator it) {
     void* p = reinterpret_cast<void*>(it->first);
-    if (it->second.kind == Kind::Anon) VirtualFree(p, 0, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER);
+    if (it->second.kind == Kind::Anon && !VirtualFree(p, it->second.size, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER)) {
+        log("memory: %p (+%#llx) can't be released: %lu", p, static_cast<unsigned long long>(it->second.size), GetLastError());
+        return false;
+    }
     it->second.kind = Kind::Free;
+    return true;
+}
+// Two or more placeholders side by side into one.
+static bool join(uint64_t a, uint64_t n) {
+    if (VirtualFree(reinterpret_cast<void*>(a), n, MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS)) return true;
+    log("memory: the free range at %#llx (+%#llx) can't be joined: %lu", static_cast<unsigned long long>(a), static_cast<unsigned long long>(n), GetLastError());
+    return false;
 }
 
 // Merge a free segment with free neighbours (Windows only places a mapping inside one
@@ -90,18 +101,14 @@ static void coalesce(std::map<uint64_t, Seg>::iterator it) {
     if (it->second.kind != Kind::Free) return;
     if (it != g_segs.begin()) {
         auto prev = std::prev(it);
-        if (prev->second.kind == Kind::Free) {
-            VirtualFree(reinterpret_cast<void*>(prev->first), prev->second.size + it->second.size,
-                        MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS);
+        if (prev->second.kind == Kind::Free && join(prev->first, prev->second.size + it->second.size)) {
             prev->second.size += it->second.size;
             g_segs.erase(it);
             it = prev;
         }
     }
     auto next = std::next(it);
-    if (next != g_segs.end() && next->second.kind == Kind::Free) {
-        VirtualFree(reinterpret_cast<void*>(it->first), it->second.size + next->second.size,
-                    MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS);
+    if (next != g_segs.end() && next->second.kind == Kind::Free && join(it->first, it->second.size + next->second.size)) {
         it->second.size += next->second.size;
         g_segs.erase(next);
     }
@@ -114,7 +121,7 @@ static bool carve(uint64_t a, uint64_t n, bool replace) {
         Kind k = it->second.kind;
         if (k == Kind::Anon) {
             if (!replace || it->first < a || it->first + it->second.size > a + n) return false;
-            to_placeholder(it);
+            if (!to_placeholder(it)) return false;
         }
         ++it;
     }
@@ -124,7 +131,7 @@ static bool carve(uint64_t a, uint64_t n, bool replace) {
     uint64_t lo = first->first, hi = a + n;
     for (auto it = first; it != g_segs.end() && it->first < a + n; ++it) hi = std::max(hi, it->first + it->second.size);
     if (std::next(first) != g_segs.end() && std::next(first)->first < hi) {
-        VirtualFree(reinterpret_cast<void*>(lo), hi - lo, MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS);
+        if (!join(lo, hi - lo)) return false;
         g_segs.erase(std::next(first), g_segs.lower_bound(hi));
         first->second.size = hi - lo;
     }
@@ -176,8 +183,7 @@ bool release(void* p, uint64_t size) {
     bool ok = true;
     for (auto it = seg_at(a); it != g_segs.end() && it->first < a + size;) {
         if (it->first >= a && it->first + it->second.size <= a + size) {
-            if (it->second.kind != Kind::Free) to_placeholder(it);
-            it->second.kind = Kind::Free;
+            ok &= to_placeholder(it);
         } else if (it->second.kind == Kind::Anon) {
             // Part of a private allocation: drop its pages, keep the allocation.
             uint64_t lo = std::max(a, it->first), hi = std::min(a + size, it->first + it->second.size);
@@ -191,9 +197,8 @@ bool release(void* p, uint64_t size) {
     if (it != g_segs.begin()) --it;
     while (it != g_segs.end() && it->first <= a + size) {
         auto next = std::next(it);
-        if (next != g_segs.end() && it->second.kind == Kind::Free && next->second.kind == Kind::Free) {
-            VirtualFree(reinterpret_cast<void*>(it->first), it->second.size + next->second.size,
-                        MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS);
+        if (next != g_segs.end() && it->second.kind == Kind::Free && next->second.kind == Kind::Free &&
+            join(it->first, it->second.size + next->second.size)) {
             it->second.size += next->second.size;
             g_segs.erase(next);
         } else {

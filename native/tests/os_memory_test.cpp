@@ -46,6 +46,17 @@ int main() {
     check(r && !os::readable(r, 1), "reserved address space is not readable");
     if (r) os::release(r, n);
     check(os::readable(&failures, sizeof failures), "the program's own data");
+    // at places of our own, as the engine's regions and pages: what is released is the system's again, and the place whole
+    constexpr uint64_t kPlace = 0x500000000ull;
+    const uint64_t least = os::committed_bytes();
+    auto* const at = reinterpret_cast<void*>(kPlace);
+    for (int i = 0; i < 4; ++i) check(uint64_t(os::alloc(kPlace + uint64_t(i) * n, n, os::kRead | os::kWrite, false)) == kPlace + uint64_t(i) * n, "alloc at a place");
+    check(os::release(at, n) && os::release(reinterpret_cast<void*>(kPlace + n), n), "release two side by side");
+    check(!os::readable(at, 1) && os::committed_bytes() <= least + 2 * n + n / 2, "their memory is given back");
+    check(os::alloc(kPlace, 2 * n, os::kRead | os::kWrite, false) == at, "one as large as both in their place");
+    check(os::release(at, 2 * n) && os::alloc(kPlace, g, os::kRead, false) == at && os::release(at, g), "a small one there");
+    check(os::release(reinterpret_cast<void*>(kPlace + 2 * n), n) && os::release(reinterpret_cast<void*>(kPlace + 3 * n), n), "release the others");
+    check(os::alloc(kPlace, 4 * n, os::kRead | os::kWrite, false) == at && os::release(at, 4 * n), "all of it");
     // the clocks: monotonic, the frequency matching real time, the wall clock matching time()
     const uint64_t f = os::clock_frequency(), a = os::clock_ticks();
     os::sleep_us(50000);
