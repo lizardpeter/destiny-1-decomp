@@ -719,8 +719,9 @@ pub enum Command {
     SquadObjective(RowKey, RowKey),
     SquadTask(RowKey, String),
     SquadCounts(RowKey, Vec<i16>),
-    /// a sequence started
-    Sequence(RowKey),
+    Sequence(RowKey, SequenceOp),
+    /// a trigger group's volume turned on or off
+    TriggerGroup(RowKey, RowKey, bool),
     /// the phase now running and the slice region the root gives it
     Phase(String, Option<String>),
     /// the activity is complete (set_activity_complete): its rewards
@@ -737,6 +738,14 @@ pub enum ObjectOp {
     /// everyone may use it (enable_all_players); nobody may
     Enable,
     Disable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SequenceOp {
+    Start,
+    Stop,
+    /// the mask of its switch: the highest bit is the state it takes
+    Switch(u32),
 }
 
 #[derive(Default)]
@@ -785,6 +794,10 @@ pub struct World {
     pub timers: HashMap<String, (Duration, Option<Duration>)>,
     /// when each sequence was last started, and each objective last announced (on the scripts' clock)
     pub sequences: HashMap<RowKey, Duration>,
+    /// sequences a script stopped and has not started again
+    pub stopped_sequences: HashSet<RowKey>,
+    /// the trigger volume each trigger group turns on and off
+    pub volumes: HashMap<RowKey, RowKey>,
     pub incoming: HashMap<RowKey, Duration>,
     /// objects, as the client senses them: there and not destroyed
     pub objects_alive: HashMap<RowKey, bool>,
@@ -944,6 +957,9 @@ pub struct Run {
 }
 
 pub const TICK: Duration = Duration::from_millis(100);
+/// A trigger volume row's kind.
+const TRIGGER_VOLUME: u8 = 58;
+
 /// How long an objective stays announced before it can go active. Bungie's own objective classes (alpha,
 /// `kill_squad_objective` and its siblings, `objective_begin`) set it incoming, sleep 2.0 s, then play its
 /// incoming sequence and wait for that. D1 Reimagined's classes leave the sleep out, and nearly every incoming
@@ -992,6 +1008,15 @@ impl Run {
                 continue;
             }
             let v = self.bind_one(&d.ty, &path, group);
+            // The volume a trigger group turns on: the one it is declared with, or (an inference: the packages name
+            // none) the one of its own name, as `tg_moon_m5_climax_so` has a `sv_moon_m5_climax_so` beside it.
+            if let V::Row(ty, _, Some(key)) = &v {
+                let volume = d.bind.clone().or_else(|| d.name.strip_prefix("tg_").map(|n| format!("sv_{n}"))).filter(|_| ty == "trigger_group");
+                let volume = volume.and_then(|n| self.names.find(group, &format!("{}{n}", path.strip_suffix(d.name.as_str())?)));
+                if let Some(volume) = volume.filter(|k| k.kind == TRIGGER_VOLUME) {
+                    self.world.lock().unwrap().volumes.insert(*key, volume);
+                }
+            }
             self.set_field(id, d.name, v);
         }
         // the engine calls a file's user_import when it binds it
@@ -1850,8 +1875,36 @@ impl Run {
             ("sequence", "start" | "play", Some(k)) => {
                 info!("script: {path}.start");
                 let now = self.stage.now();
-                self.world.lock().unwrap().sequences.insert(k, now);
-                self.command(Command::Sequence(k));
+                let mut w = self.world.lock().unwrap();
+                w.sequences.insert(k, now);
+                w.stopped_sequences.remove(&k);
+                drop(w);
+                self.command(Command::Sequence(k, SequenceOp::Start));
+                V::Nil
+            }
+            ("sequence", "stop", Some(k)) => {
+                info!("script: {path}.stop");
+                self.world.lock().unwrap().stopped_sequences.insert(k);
+                self.command(Command::Sequence(k, SequenceOp::Stop));
+                V::Nil
+            }
+            ("sequence", "set_switch_mask", Some(k)) => {
+                match a.first() {
+                    Some(V::Num(mask)) => {
+                        info!("script: {path}.set_switch_mask({mask})");
+                        self.command(Command::Sequence(k, SequenceOp::Switch(*mask as u32)));
+                    }
+                    other => warn!("script: {path}.set_switch_mask({other:?}): not a number"),
+                }
+                V::Nil
+            }
+            // one that was stopped plays no more, however long it is
+            ("sequence", "is_done", Some(k)) if self.world.lock().unwrap().stopped_sequences.contains(&k) => V::Bool(true),
+            // (one whose volume is not known goes on to the note below)
+            ("trigger_group", m @ ("activate" | "deactivate"), Some(k)) if self.world.lock().unwrap().volumes.contains_key(&k) => {
+                let volume = self.world.lock().unwrap().volumes[&k];
+                info!("script: {path}.{m}");
+                self.command(Command::TriggerGroup(k, volume, m == "activate"));
                 V::Nil
             }
             // Over when its content's length has passed, which is the client's own rule for not playing it any
@@ -2264,6 +2317,38 @@ mod tests {
                 Objective { stage: 3, waypoint: None, progress: of(2) },
                 stage(0), // the waypoint asked for while it was complete is not sent, and goes with the rest
                 stage(2),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sequences_stop_and_switch_and_trigger_groups_turn_their_volume() {
+        let dir = std::env::temp_dir().join(format!("d1b-stop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("m.es"), "@activity_bundle(0x10)\n@phase(\"p1\", \"r\")\nm_mission1 p1\n").unwrap();
+        let body = ["cue.start()", "cue.set_switch_mask(3)", "cue.stop()", "sleep_until(cue.is_done())", "tg.activate()", "other.activate()", "tg.deactivate()", "tg_so.activate()"];
+        let decls = "sequence cue\ntrigger_volume tv\ntrigger_group tg bind(tv)\ntrigger_group other\ntrigger_group tg_so\n";
+        std::fs::write(dir.join("m_mission1.esp"), format!("{decls}\ndef main():\n    {}\n", body.join("\n    "))).unwrap();
+        let m = Arc::new(Mission::load("m", &dir).unwrap());
+        let row = |kind, index| RowKey { group: 0x10, kind, index };
+        let names = [("cue", row(5, 1)), ("tv", row(58, 4)), ("tg", row(30, 2)), ("other", row(30, 3)), ("tg_so", row(30, 6)), ("sv_so", row(58, 7))];
+        let world: Shared = Default::default();
+        world.lock().unwrap().ready = true;
+        start(m, Arc::new(RowNames(names.map(|(n, k)| ((0x10, format!("p1.{n}")), (k.kind, k.index))).into())), world.clone(), None);
+        std::thread::sleep(Duration::from_millis(1000));
+        world.lock().unwrap().stop = true;
+        let sent = world.lock().unwrap().commands.clone();
+        let cue = |op| Command::Sequence(row(5, 1), op);
+        assert_eq!(
+            sent.into_iter().filter(|c| matches!(c, Command::Sequence(..) | Command::TriggerGroup(..))).collect::<Vec<_>>(),
+            [
+                cue(SequenceOp::Start),
+                cue(SequenceOp::Switch(3)),
+                cue(SequenceOp::Stop),
+                Command::TriggerGroup(row(30, 2), row(58, 4), true),
+                Command::TriggerGroup(row(30, 2), row(58, 4), false),
+                Command::TriggerGroup(row(30, 6), row(58, 7), true),
             ]
         );
         let _ = std::fs::remove_dir_all(&dir);

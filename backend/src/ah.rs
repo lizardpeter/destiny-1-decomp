@@ -700,7 +700,7 @@ pub struct Host {
     /// the groups the mission's scripts run: a squad of theirs is there only when they place it
     script_groups: std::collections::HashSet<u32>,
     /// each sequence's last step
-    sequence_steps: std::collections::HashMap<crate::sensor::RowKey, u8>,
+    sequences: std::collections::HashMap<crate::sensor::RowKey, crate::sensor::SequenceState>,
     /// what the scripts have done to each object
     objects: std::collections::HashMap<crate::sensor::RowKey, crate::sensor::ObjectState>,
     /// the mission's scripts (D1B_SCRIPTS), and the cinematic a script started
@@ -735,7 +735,7 @@ impl Default for Host {
             script_groups: Default::default(),
             logged_squad_sense: false,
             objects: Default::default(),
-            sequence_steps: Default::default(),
+            sequences: Default::default(),
             script: None,
             script_cinematic: None,
         }
@@ -869,15 +869,22 @@ impl Host {
                     let ok = self.rows.as_mut().is_some_and(|t| t.set_value(k, crate::sensor::object_value(&o)));
                     info!("activity host: object {:08X}/4/{}: {op:?} -> {o:?}{}", k.group, k.index, if ok { "" } else { " (not in the table)" });
                 }
-                Command::Sequence(k) => {
-                    let step = self.sequence_steps.entry(k).or_insert(0);
-                    *step = if *step >= 0xFE { 1 } else { *step + 1 };
-                    let step = *step;
-                    let ok = self.rows.as_mut().is_some_and(|t| {
-                        let stamp = t.stamp(std::time::Instant::now());
-                        t.set_value(k, crate::sensor::sequence_value(stamp, step))
-                    });
-                    info!("activity host: sequence {:08X}/5/{} plays (step {step}){}", k.group, k.index, if ok { "" } else { " (not in the table)" });
+                Command::Sequence(k, op) => {
+                    use crate::script::SequenceOp;
+                    let stamp = self.rows.as_ref().map_or(0, |t| t.stamp(std::time::Instant::now()));
+                    let s = self.sequences.entry(k).or_default();
+                    match op {
+                        SequenceOp::Start => s.play(stamp),
+                        SequenceOp::Stop => s.stop(),
+                        SequenceOp::Switch(mask) => s.switch = Some(mask),
+                    }
+                    let s = *s;
+                    let ok = self.rows.as_mut().is_some_and(|t| t.set_value(k, s.value()));
+                    info!("activity host: sequence {:08X}/5/{} {op:?} (step {}){}", k.group, k.index, s.step, if ok { "" } else { " (not in the table)" });
+                }
+                Command::TriggerGroup(k, volume, on) => {
+                    let ok = self.rows.as_mut().is_some_and(|t| t.set_value(k, crate::sensor::trigger_group_value(volume, on)));
+                    info!("activity host: trigger group {:08X}/30/{}: volume {} {}{}", k.group, k.index, volume.index, if on { "on" } else { "off" }, if ok { "" } else { " (not in the table)" });
                 }
                 Command::Place(k) => {
                     // the live host's first placement was generation 1; BullShcript's place()

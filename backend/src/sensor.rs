@@ -88,6 +88,10 @@ pub mod kind {
     pub const SQUAD: u8 = 1;
     /// An AI objective (A 0x808004FA): the tasks squads are given (crate::squads).
     pub const OBJECTIVE: u8 = 3;
+    /// A player objective (A 0x80802A1B): crate::objectives.
+    pub const PLAYER_OBJECTIVE: u8 = 32;
+    /// A trigger group (A 0x8080040E): a trigger volume's effect.
+    pub const TRIGGER_GROUP: u8 = 30;
 }
 
 /// The group of the game's global sensor bundle (0x80B4600F and others in the tables): the
@@ -108,6 +112,8 @@ pub fn a_tag(kind: u8) -> Option<&'static str> {
         kind::OBJECTIVE => Some(crate::squads::OBJECTIVE_TYPE),
         kind::SEQUENCE => Some(SEQUENCE_TYPE),
         kind::PLAYER_MONITOR => Some("0x808006eb"),
+        kind::PLAYER_OBJECTIVE => Some(crate::objectives::TYPE),
+        kind::TRIGGER_GROUP => Some(TRIGGER_GROUP_TYPE),
         _ => None,
     }
 }
@@ -122,6 +128,7 @@ pub const INTERACTABLE_SENSE_TYPE: i64 = 0x8080_2021;
 
 pub const SQUAD_TYPE: &str = "0x8080071e";
 pub const SEQUENCE_TYPE: &str = "0x808029a1";
+pub const TRIGGER_GROUP_TYPE: &str = "0x8080040e";
 
 /// The facts sequence and object rows' host definitions give a host (tools/packages/sensor_hosts.py).
 struct HostTables {
@@ -187,18 +194,56 @@ pub fn use_is_reported(object: RowKey) -> bool {
     !host_tables().silent.contains(&object)
 }
 
-/// A sequence's A value (`0x808029A1`, 32 bytes): `+0` the start in host frame stamps, `+4` the
-/// step (0xFF never played; a new value plays the sequence), `+8` an empty pair list, `+0x18` the
-/// target (none). D1 Reimagined's reading (their row encoder; dialogue sequences played from it,
-/// JOIN190).
-pub fn sequence_value(start: u32, step: u8) -> Value {
-    let mut b = vec![0u8; 32];
-    b[0..4].copy_from_slice(&(start & 0x7FFF_FFFF).to_le_bytes());
-    b[4] = step;
-    b[0x18..0x1C].copy_from_slice(&(NONE_HASH as u32).to_le_bytes());
-    b[0x1C] = 0xFF;
-    b[0x1E..0x20].copy_from_slice(&(-1i16).to_le_bytes());
-    invest::from_image(SEQUENCE_TYPE, &b)
+/// What the scripts have done to a sequence.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SequenceState {
+    /// when it was last started, in host frame stamps
+    pub start: u32,
+    /// counts starts, 1 to 0xFE
+    pub step: u8,
+    pub playing: bool,
+    /// its first switch (set_switch_mask), where a script set it
+    pub switch: Option<u32>,
+}
+
+impl SequenceState {
+    pub fn play(&mut self, stamp: u32) {
+        self.step = if self.step >= 0xFE { 1 } else { self.step + 1 };
+        (self.start, self.playing) = (stamp, true);
+    }
+
+    pub fn stop(&mut self) {
+        (self.playing, self.switch) = (false, None);
+    }
+
+    /// The A value (`0x808029A1`, 32 bytes), as the client applies it (`0040ce50`): `+0` the start; `+4` the step: a
+    /// new one ends what plays and plays the sequence anew, 0xFF only ends it; `+8` how many switches are set, up to
+    /// three, with a mask for each from `+0xc`: the highest bit set is the state the switch takes (`0040e050`,
+    /// `0008fa00`), at once and without a new start; `+0x18` the target (none).
+    pub fn value(&self) -> Value {
+        let mut b = vec![0u8; 32];
+        let (start, step) = if self.playing { (self.start & 0x7FFF_FFFF, self.step) } else { (u32::MAX, 0xFF) };
+        b[0..4].copy_from_slice(&start.to_le_bytes());
+        b[4] = step;
+        if let Some(mask) = self.switch {
+            b[8] = 1;
+            b[0xC..0x10].copy_from_slice(&mask.to_le_bytes());
+        }
+        none_ref(&mut b, 0x18);
+        invest::from_image(SEQUENCE_TYPE, &b)
+    }
+}
+
+/// A trigger group's A value (`0x8080040E`, 12 bytes): `+0` a trigger volume row, `+8` 1 on, 0 off (-1 nothing). The
+/// client makes the volume's own effect, such as the killing of who is in it, or takes it away (`0012c920`,
+/// `0012f1f0`, `0012eed0`).
+pub fn trigger_group_value(volume: RowKey, on: bool) -> Value {
+    let mut b = vec![0u8; 12];
+    b[0..4].copy_from_slice(&volume.group.to_le_bytes());
+    b[4] = volume.kind;
+    b[6..8].copy_from_slice(&volume.index.to_le_bytes());
+    b[8] = on.into();
+    invest::from_image(TRIGGER_GROUP_TYPE, &b)
 }
 
 /// Write "no row" at `at` of an image: the empty hash, kind and index -1.
@@ -487,6 +532,11 @@ impl RowTable {
     /// Set a row's A value (a script's command). False when the row is not in the table, and then
     /// the value waits for it to be declared, or when it has no A.
     pub fn set_value(&mut self, key: RowKey, value: Value) -> bool {
+        // a value of a kind without a type here would go out as the client's default
+        if a_tag(key.kind).is_none() {
+            tracing::warn!("sensor: {:08X}/{}/{}: a value of a kind that is not sent", key.group, key.kind, key.index);
+            return false;
+        }
         match self.rows.get_mut(&key) {
             Some(row) if row.has_a => {
                 row.a = Some(value);
@@ -1134,6 +1184,38 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn what_a_script_sets_is_in_the_frame() {
+        use crate::objectives::{Objective, Progress, Waypoint, NAV_POINT};
+        let row = |kind, index| RowKey { group: 0x992b_b471, kind, index };
+        let nav = row(NAV_POINT, 87);
+        let shown = Objective { stage: 2, waypoint: Some(Waypoint { target: nav, nav: Some(nav) }), progress: Some(Progress { current: 1, total: 3 }) };
+        let mut played = SequenceState::default();
+        played.play(7);
+        let values = [
+            (row(kind::PLAYER_OBJECTIVE, 3), shown.value()),
+            (row(kind::SEQUENCE, 4), played.value()),
+            (row(kind::TRIGGER_GROUP, 9), trigger_group_value(row(58, 1), true)),
+        ];
+        let mut t = RowTable::new(0, &values.clone().map(|(k, _)| a_only(k)), LIFE.group);
+        assert!(t.held().is_empty());
+        for (k, v) in &values {
+            assert!(t.set_value(*k, v.clone()));
+        }
+        let (_, _, _, e) = decode(&t.tick(Instant::now()).unwrap());
+        let as_sent = |k: RowKey, v: &Value| {
+            let ty = a_tag(k.kind).unwrap();
+            Value::Struct(sent(ty, v))
+        };
+        for (k, v) in &values {
+            let got = &e.iter().find(|(g, _)| g == k).unwrap().1;
+            assert_eq!(*got, as_sent(*k, v), "{k:?}");
+            assert_ne!(*got, Value::Struct(Vec::new()), "{k:?} went out as the client's default");
+        }
+        // a kind nothing is known of is not said to be sent
+        assert!(!t.set_value(row(8, 1), Value::Struct(Vec::new())));
+    }
+
+    #[test]
     fn full_list_then_deltas() {
         // an actor row: no layout here yet, so it goes out with the client's default
         let cine = RowKey { group: 0x992bb471, kind: 2, index: 1 };
@@ -1306,6 +1388,51 @@ pub(crate) mod tests {
         assert_eq!(t.rows[&squad].a, Some(v));
         assert_eq!(t.unset(kind::SQUAD, &[squad.group].into()), [other]);
         assert!(t.unset(kind::SQUAD, &[1].into()).is_empty());
+    }
+
+    /// A value's fields as the client decodes them from the wire.
+    fn sent(ty: &str, v: &Value) -> Vec<Option<Value>> {
+        let mut w = BitWriter::default();
+        invest::encode(&mut w, ty, v);
+        let data = w.finish();
+        let Value::Struct(f) = invest::decode(&mut BitReader::new(&data), ty) else { panic!() };
+        f
+    }
+
+    #[test]
+    fn a_sequence_plays_switches_and_stops() {
+        let step = |s: &SequenceState| sent(SEQUENCE_TYPE, &s.value())[1].as_ref().unwrap().int() & 0xFF;
+        let start = |s: &SequenceState| sent(SEQUENCE_TYPE, &s.value())[0].as_ref().unwrap().int();
+        let switches = |s: &SequenceState| format!("{:?}", sent(SEQUENCE_TYPE, &s.value())[2]);
+        let mut s = SequenceState::default();
+        assert_eq!(step(&s), 0xFF, "never played");
+        s.play(500);
+        assert_eq!((start(&s), step(&s)), (500, 1));
+        let none = switches(&s);
+        // a switch while it plays is no new start
+        s.switch = Some(7);
+        assert_eq!((start(&s), step(&s)), (500, 1));
+        let seven = switches(&s);
+        assert!(seven != none && seven.contains("Int(1)") && seven.contains("Int(7)"), "{seven}");
+        s.stop();
+        assert_eq!((step(&s), switches(&s)), (0xFF, none));
+        // and the next start is a step the client has not seen
+        s.play(900);
+        assert_eq!((start(&s), step(&s)), (900, 2));
+        s.step = 0xFE;
+        s.play(901);
+        assert_eq!(step(&s), 1);
+    }
+
+    #[test]
+    fn a_trigger_group_names_its_volume() {
+        let volume = RowKey { group: 0xDAFF_45EA, kind: 58, index: 136 };
+        for on in [true, false] {
+            let f = sent(TRIGGER_GROUP_TYPE, &trigger_group_value(volume, on));
+            let Some(Value::Struct(r)) = &f[0] else { panic!("{f:?}") };
+            assert_eq!(r.iter().map(|v| v.as_ref().unwrap().int() & 0xFFFF_FFFF).collect::<Vec<_>>(), [0xDAFF_45EA, 58, 136]);
+            assert_eq!(f[1].as_ref().unwrap().int(), i64::from(on));
+        }
     }
 
     #[test]

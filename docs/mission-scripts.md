@@ -125,7 +125,7 @@ comparisons, arithmetic, calls, attributes, indexing and lists; `sleep`, `sleep_
   992BB471/32/3, 15 s for the incoming sequence, which is unknown, then active), places the pigeons
   (no effect yet) and holds on `obj_m0_phase00_m1.reached()`, a player trigger the backend cannot yet
   read. Not seen on screen: the incoming stage fell under the fade-in after the spawn, and a Nav Mode
-  check (the touchpad) did not fire on the bench; whether the client shows the objective is open.
+  check (the touchpad) did not fire on the bench. (The value was never in the frame then: "Waypoints and the progress counter".)
 
 **Player triggers.** An incident names a row by a sensor client ref (type `0x808004B1`: u32 group,
 the kind plus 1 in 7 bits, the index plus 0x8000 in 16 bits, MSB first). The backend finds them at
@@ -433,8 +433,8 @@ changed. With the interpreter as it was, 5 of the 101 ended; now 89 of the 95 mi
 | Uses counted by identifier (`interactable_incident_listener`) | the used objects with that identifier | `objects.tsv` |
 | The root's own rows, several root scripts, fields of other phases, `restart`, `kill`, `is_finished`, `break`, list items, lines continued in brackets, comparing rows, `mathlib`, timers without a row | as written | the scripts |
 
-Asked for and not done: waypoints (`nav_point_activate`, 73 missions), an objective's progress bar, dropships and other members
-flown by command scripts, `squad.remove` and `squad.kill`, effects (`hop_on`), trigger groups, checkpoints (`insertion_point`).
+Asked for and not done: dropships and other members flown by command scripts, `squad.remove` and `squad.kill`, effects
+(`hop_on`), checkpoints (`insertion_point`). (Waypoints, progress counters and trigger groups: done since, below.)
 None of these holds a mission that ends here, but a player will see that they are missing.
 
 **What was missing in the first snapshot (68 folders).** Before: 0 of 68 ended (28 reached their last phase). After: 63. "Uses" is the number of missions
@@ -454,7 +454,7 @@ whose scripts have it; "stops" the number that stopped at it before (68 in all),
 | one encounter in several phases | most | 0, then 2 | one object: what one phase starts, the next can wait for | the scripts |
 | `loot.get_count` | 2 | 0, then 2 | **unknown** | no layout or incident read for it |
 | `squad_member.get_health_fraction` | 2 | 0, then 1 | **unknown** | the actor's sense has a fraction, but only of a body its own row placed; we place none |
-| `trigger_group.activate` | 2 | 0 | **unknown** (nothing waits for it) | the control is known (`0012c920`), not which volume to name |
+| `trigger_group.activate` | 2 | 0 | done since: "Sequences that stop or switch, and trigger groups" | `0012c920` |
 
 An `if` on something unknown inside a wait's condition held the script there, so `sleep_until_timeout` never ran out and
 `a() or b()` never came to `b()`. The condition is unknown now, and is asked again.
@@ -607,6 +607,63 @@ Where neither a capture nor the packages say where a mission starts, the host no
 
 `D1B_START_SLICE` at the region a mission begins in now starts at its first phase, also where a later phase comes back to
 that region (The Undying Mind). It used to skip to that one.
+
+### Waypoints and the progress counter
+
+`backend/src/objectives.rs`. **Not yet seen in our game.** "Proven" here means read in this executable or in the packages.
+
+**Objectives were never on the wire.** `sensor::a_tag` had no type for kind 32, so the host kept each objective's value, logged
+it, and sent its row with "image absent": the client's default, an objective that is not shown. So neither the title nor a
+marker could appear. The type (`0x80802A1B`) is in the row's definition (all 6,081 of them); `set_value` now refuses a kind
+that has none, and `what_a_script_sets_is_in_the_frame` reads the values back out of a frame.
+
+**The value**, copied whole to the client's objective at `+0x1B0` (`0040a8d0`):
+
+| Field | Meaning | Read by |
+|---|---|---|
+| `+0x00` | mode: the HUD shows 1 and 3 | `0040ad60`, `0040ae20` |
+| `+0x04` row | a trigger volume that says the player is where the marker leads; none: the bubble does | `003d87b0`, `001339d0` |
+| `+0x0c` | which of the definition's texts | `0040ae20` |
+| `+0x30`, `+0x34` | count, total | `0040ae20` |
+| `+0x38` row | count from this row instead (a squad's living, an object's health). A row of all zeros is a row, not none, and hides the counter | `0040ae20`, `001076c0` |
+| `+0x40`, 10 x 0x40 | waypoints: `+0x00` type (0 none), `+0x0c` **bubble**, `+0x10` position, `+0x20` target row | `0040a8d0`, `003d77a0` |
+
+- **What shows a marker**: a waypoint with a type and a target (`003d77a0` puts it in the HUD's list, which holds eight; any
+  other is taken out, so a waypoint of zeros, or a cleared objective, clears it). Type 1 is D1 Reimagined's, seen in their game.
+- **Where it is**: the client finds the target (`003d89d0`): a squad's living members, one marker each, an object, a player
+  (`0010a010`), or a nav point (kind 44) where its definition puts it (`00109880`). A nav point's row has no value and
+  needs none: our traces found them bound. Only when it finds nothing does it take the waypoint's own position.
+- **The bubble** is the target's: the marker compares it with the player's bubble (`00345620`), and the path to the target
+  starts at the registry slot of that bubble's first slice set, `(bubble & 0x3f) * 8`, unchecked below 0x80
+  (`0010d950`, `0012d6c0`, `00345860`). Each nav point's definition holds it: `tools/packages/nav_points.py` writes
+  `nav_points.tsv` (2,199 rows, every kind-44 row of every bundle, none in two bubbles). In every world the bubble's slice
+  set exists (12,383 pairs of world and nav point; in 121 more the nav point has no bubble, -1).
+- D1 Reimagined sends the client's **machine id** there (14), and so did we. 14 is by chance the bubble of A Guardian Rises'
+  first nav point. In the eight activities that crashed for them once an objective named a nav point (their #805: 184, 187,
+  189, 193, 214, 218, 223, 235) there is no slice set 112 (14 x 8), which fits; that it is the cause is an **inference**.
+- **The definition** also has the counter's style (text entry `+0x12`, 0 none) and the marker's (`+0x11`: 0 as its type says,
+  1 along the path, 2 straight to the target, 3 none in its own bubble). `po_kill_reinforcements` and `po_repel_fallen01`,
+  which the scripts count from 0 to 3, have style 1; A Guardian Rises' objectives have 0, so it never shows a counter.
+
+**The scripts.** `nav_point_activate(nav)` names the nav point; `nav_point_activate_with_fallback(row, nav)` names the row (`_squad` and
+`_object` of `act_moon_m5_strength` are kind-61 rows, which `003d87b0` looks up by their identifier) and gives the nav
+point's bubble and position, which the client then falls back to (**inference**: the position is there for that, but no live value was
+compared). `progress_activate(0, total)`, `progress_update(n)` and `progress_is_complete()` (n >= total) are the script's own numbers;
+slot 0 is the only one a script names. A script that does not count sends `+0x38` as before (zeros), so that an objective whose
+definition has a counter does not read 0/0. `clear()` drops the waypoint and the count.
+
+### Sequences that stop or switch, and trigger groups
+
+All read in the executable; none seen in our game.
+
+- `sequence.stop()`: a new step at `+4` ends what plays, and 0xFF plays nothing (`0040ce50`). A stopped sequence `is_done`.
+- `sequence.set_switch_mask(m)`: `+8` how many switches are set (up to 3), a mask for each from `+0x0c`; the **highest bit** set
+  is the state the switch takes (`0040e050`, `0008fa00`), with no new start. It is music: Restoration's `seq_m_cue1` has one switch of four
+  states, and its script goes 3, 7, 15. The host sets the first switch only; 12 of 5,933 sequences have more.
+- `trigger_group.activate()` / `deactivate()`: {volume row, 1 or 0}; the client makes the volume's own effect or takes it away
+  (`0012c920`, `0012f1f0`, `0012eed0`). The volume is the one the group is declared with (`bind`, the Vault of Glass). The
+  packages name none, so a `tg_x` without one gets the `sv_x` beside it: an **inference** from the names, which holds for each of
+  the six groups scripts use so.
 
 ## Not yet done
 
