@@ -426,7 +426,7 @@ struct RetiredImport {
     const char* lib;
     const char* name;
     const char* patch;
-    uint32_t callers[4];
+    uint32_t callers[9];
 };
 static constexpr RetiredImport kRetired[] = {
     {"libc", "sceLibcMspaceCreate", "P0066", {0x2450}},
@@ -523,6 +523,27 @@ static constexpr RetiredImport kRetired[] = {
     {"libSceImeDialog", "sceImeDialogTerm", "P0096", {0x295d80}},
     {"libSceImeDialog", "sceImeDialogAbort", "P0096", {0x295d80}},
     {"libSceNpTrophy", "sceNpTrophyGetTrophyUnlockState", "P0097", {0x2f28a0}},
+    // Voice chat (native_voice.h). The ports' own functions (00b47ba0..00b48040) and the thread that used them
+    // (00b4a430, which 00b48280 starts) are reached from these alone.
+    {"libSceVoice", "sceVoiceInit", "P0098", {0xb48280}},
+    {"libSceVoice", "sceVoiceGetResourceInfo", "P0098", {0xb48280}},
+    {"libSceVoice", "sceVoiceStart", "P0098", {0xb48280}},
+    {"libSceVoice", "sceVoiceCreatePort", "P0098", {0xb48280}},
+    {"libSceVoice", "sceVoiceConnectIPortToOPort", "P0098", {0xb48280}},
+    {"libSceVoice", "sceVoiceStop", "P0098", {0xb489b0}},
+    {"libSceVoice", "sceVoiceEnd", "P0098", {0xb489b0}},
+    {"libSceVoice", "sceVoiceDeletePort", "P0098", {0xb489b0}},
+    {"libSceVoice", "sceVoiceDisconnectIPortFromOPort", "P0098", {0xb489b0}},
+    {"libSceVoice", "sceVoiceGetPortAttr", "P0098", {0xb48ea0}},
+    {"libSceVoice", "sceVoiceResetPort", "P0098", {0xb48f80, 0xb496e0}},
+    {"libSceVoice", "sceVoiceSetVolume", "P0098", {0xb496e0, 0xb49c00}},
+    {"libSceVoice", "sceVoiceSetMuteFlag", "P0098", {0xb48f80, 0xb49040, 0xb49210, 0xb49290, 0xb490d0, 0xb49550, 0xb49640, 0xb496e0, 0xb48280}},
+    {"libSceVoice", "sceVoiceGetPortInfo", "P0098", {0xb49310, 0xb496e0, 0xb499a0, 0xb48280}},
+    {"libSceVoice", "sceVoiceReadFromOPort", "P0098", {0xb49310, 0xb48280}},
+    {"libSceVoice", "sceVoiceWriteToIPort", "P0098", {0xb496e0, 0xb48280}},
+    {"libSceNpParty", "sceNpPartyTerminate", "P0098", {0xb489b0}},
+    {"libSceNpParty", "sceNpPartyCheckCallback", "P0098", {0xb48ea0}},
+    {"libSceUserService", "sceUserServiceGetLoginUserIdList", "P0098", {0xb48280}},
     {"libSceMsgDialog", "sceMsgDialogInitialize", "P0095", {0x79ef50, 0xb40660}},
     {"libSceMsgDialog", "sceMsgDialogOpen", "P0095", {0x79ef50, 0xb40660}},
     {"libSceMsgDialog", "sceMsgDialogTerminate", "P0095", {0x79eec0, 0x79ef50, 0xb40660}},

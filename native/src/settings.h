@@ -46,6 +46,8 @@ struct Settings {
     bool fullscreen = true;
     // "on" (vsync, Fifo), "off" (Mailbox: no vsync wait, no tearing), "off-tearing" (Immediate)
     std::string vsync = "off-tearing";
+    // voice chat: "push_to_talk" (bind_push_to_talk), "open" (the microphone is always heard) or "off"
+    std::string voice_chat = "push_to_talk";
     // stats overlay (stats_overlay.h) shown at start; F3 switches it in the game
     bool overlay = false;
     // frame-rate cap (the enhanced main loop's frame pacing); 0 = unlimited

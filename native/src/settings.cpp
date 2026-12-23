@@ -72,6 +72,11 @@ fps = 0                        # [D1_FPS]
 # systems tuned for 30 ticks a second being fixed (docs/frame-scheduler.md).
 tick_rate = 30                 # [D1_TICK_RATE]
 
+# Voice chat with your fireteam: push_to_talk (hold bind_push_to_talk's key, V), open (you are heard whenever you
+# speak), or off (you neither speak nor hear). It uses the microphone and headset Windows has as the default
+# communication devices; the microphone is open only while someone is there to talk to.
+voice_chat = push_to_talk      # [D1_VOICE_CHAT]
+
 # Discord Rich Presence (needs the Discord desktop app running).
 discord = true                 # [D1_DISCORD=0]
 discord_app_id = 1559335126528426075   # [D1_DISCORD_APP_ID]
@@ -127,6 +132,7 @@ prompts = auto                 # [D1_PROMPTS]
 # bind_swap_weapon = `        # the console's Triangle tap
 # bind_next_weapon = WheelUp
 # bind_prev_weapon = WheelDown
+# bind_push_to_talk = V
 # bind_ghost = Tab            # hold: Ghost
 # bind_director = M           # the map (Director)
 # bind_character = I          # Character screen
@@ -215,6 +221,7 @@ static void apply_setting(const std::string& key, const std::string& v) {
     else if (key == "fullscreen") s.fullscreen = truthy(v);
     else if (key == "vsync") s.vsync = v;
     else if (key == "overlay") s.overlay = truthy(v);
+    else if (key == "voice_chat") s.voice_chat = v;
     else if (key == "fps") s.fps = std::atoi(v.c_str());
     else if (key == "tick_rate") s.tick_rate = std::atoi(v.c_str());
     else if (key == "fov") s.fov = static_cast<float>(std::atof(v.c_str()));
@@ -319,6 +326,7 @@ void load_settings(const std::string& path) {
     }
     if (const char* v = getenv("D1_FOV")) s.fov = static_cast<float>(std::atof(v));
     if (const char* v = getenv("D1_OVERLAY")) s.overlay = truthy(v);
+    if (const char* v = getenv("D1_VOICE_CHAT")) s.voice_chat = v;
     if (const char* v = getenv("D1_DISCORD")) s.discord = truthy(v);
     if (const char* v = getenv("D1_DISCORD_APP_ID")) s.discord_app_id = v;
     if (const char* v = getenv("D1_NAME")) s.name = v;

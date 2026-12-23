@@ -6,15 +6,7 @@
 // engine's converter. The thread is under MMCSS, so a busy game doesn't hold it up.
 #include "audio_device.h"
 
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#include <initguid.h>
-// (after initguid.h, so the interface ids are defined here)
-#include <audioclient.h>
-#include <avrt.h>
-#include <functiondiscoverykeys_devpkey.h>
-#include <ksmedia.h>
-#include <mmdeviceapi.h>
+#include "wasapi.h"
 
 #include <algorithm>
 #include <atomic>
@@ -27,18 +19,6 @@
 
 namespace d1::audio {
 namespace {
-template <class T>
-struct Com {
-    T* p = nullptr;
-    ~Com() { reset(); }
-    void reset() {
-        if (p) p->Release();
-        p = nullptr;
-    }
-    T* operator->() const { return p; }
-    void** out() { return reset(), reinterpret_cast<void**>(&p); }
-};
-
 std::thread& g_thread = *new std::thread;  // (never destroyed: it may run at exit)
 std::atomic<bool> g_running{false}, g_stop{false}, g_changed{false};
 HANDLE g_event = nullptr;  // the engine's, and a wake to stop
@@ -60,34 +40,6 @@ struct Changes final : IMMNotificationClient {
     HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override { return S_OK; }
 } g_changes;
-
-WAVEFORMATEXTENSIBLE float_format(uint32_t channels, DWORD mask) {
-    WAVEFORMATEXTENSIBLE f{};
-    f.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
-    f.Format.nChannels = WORD(channels);
-    f.Format.nSamplesPerSec = kRate;
-    f.Format.wBitsPerSample = 32;
-    f.Format.nBlockAlign = WORD(channels * 4);
-    f.Format.nAvgBytesPerSec = kRate * f.Format.nBlockAlign;
-    f.Format.cbSize = sizeof f - sizeof f.Format;
-    f.Samples.wValidBitsPerSample = 32;
-    f.dwChannelMask = mask;
-    f.SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
-    return f;
-}
-std::string device_name(IMMDevice* d) {
-    std::string name = "default device";
-    Com<IPropertyStore> store;
-    if (FAILED(d->OpenPropertyStore(STGM_READ, &store.p))) return name;
-    PROPVARIANT v;
-    PropVariantInit(&v);
-    if (SUCCEEDED(store->GetValue(PKEY_Device_FriendlyName, &v)) && v.vt == VT_LPWSTR) {
-        char b[256];
-        if (WideCharToMultiByte(CP_UTF8, 0, v.pwszVal, -1, b, sizeof b, nullptr, nullptr) > 0) name = b;
-    }
-    PropVariantClear(&v);
-    return name;
-}
 
 struct Stream {
     Com<IMMDeviceEnumerator> devices;
@@ -161,12 +113,18 @@ struct Stream {
         };
         const bool known = is(1, 4, 4) || is(2, 3, 3) || is(4, 0x33, 0x603) || is(6, 0x3f, 0x60f) || is(8, 0x63f, 0x63f);
         if (!known) channels = 2, mask = 3;
-        const WAVEFORMATEXTENSIBLE f = float_format(channels, mask);
+        const WAVEFORMATEXTENSIBLE f = float_format(kRate, channels, mask);
         const bool shortest = known && rate == kRate && open_short_period(f);
         if (!shortest && !open_converted(f, r)) return failed("the stream can't be opened", r);
         if (FAILED(r = client->GetBufferSize(&buffer))) return failed("no buffer", r);
         if (FAILED(r = client->SetEventHandle(g_event))) return failed("no event", r);
         if (FAILED(r = client->GetService(__uuidof(IAudioRenderClient), render.out()))) return failed("no render client", r);
+        // Windows turns programs down while a call is on: not the game (voice chat is part of it)
+        Com<IAudioSessionControl> session;
+        Com<IAudioSessionControl2> session2;
+        if (SUCCEEDED(client->GetService(__uuidof(IAudioSessionControl), session.out())) &&
+            SUCCEEDED(session->QueryInterface(__uuidof(IAudioSessionControl2), session2.out())))
+            session2->SetDuckingPreference(TRUE);
         char driver[64];
         std::snprintf(driver, sizeof driver, "WASAPI%s, %u Hz", shortest ? ", shortest period" : "", rate);
         out = {channels, period, ahead(), device_name(device.p), driver};
@@ -186,13 +144,6 @@ struct Stream {
         return SUCCEEDED(render->ReleaseBuffer(n, 0));
     }
 };
-
-HANDLE join_mmcss(const char* task) {
-    DWORD index = 0;
-    HANDLE h = AvSetMmThreadCharacteristicsA(task, &index);
-    if (h) AvSetMmThreadPriority(h, AVRT_PRIORITY_HIGH);
-    return h;
-}
 
 void run(Take take, HANDLE opened, bool* ok, Device* out, std::string* why) {
     const bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));

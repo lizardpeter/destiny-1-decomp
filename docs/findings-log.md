@@ -2426,3 +2426,18 @@ scripts drive it.
   rax is the image's start; its own code ran 3,000 frames clean under the validation layer. A game texture or target
   freed while a frame still read it would look like this, and on a GPU would lose the device. If it is seen again: the
   registers, and /proc/<pid>/maps from just before.
+
+## 2026-12-22: voice chat
+
+- **Two layers.** `voice_globals` (`0282eda0`; tick `00b43660`) decides who hears whom: it mutes and unmutes talkers by
+  the fireteam, the player's settings and mutes, and puts frames into the session's packets (`00b4be30`, at most 19 wait
+  for a send; a 20th drops them all). Below it the voice engine (`00b48280`..`00b49c00`) has one local talker, 20 remote
+  ones and the voice library's ports.
+- **A packet** holds records of 0x15 bytes: 16 bits (size in the low 5, number in the high 11) and at most 0x13 bytes of
+  sound. Any codec fits. The console's encoder ran at 7,300 bit/s.
+- **Where a voice is heard** is the player's setting (`00ae39e0` + 0x20; `00b44400`): on the headset (`0282ee49` = 0), in
+  the game's sound (`0282ee48` = 1, by a Wwise source for each talker, `00b449f0`), or both: 1 (the default), 2 and 0. Checked by recording the game's
+  mix in two instances: a voice is in it with 2 and 0, not with 1. The port plays "both" once when it is one device.
+- **Two instances in one fireteam, in orbit** (one backend, `D1_NET_ID` 15 and 16, each with a voice of its own pitch from
+  `D1_VOICE_MIC`): the game unmuted both by itself and each heard the other: 962 frames sent and 968 heard in a minute,
+  pitches 216 Hz for 230 and 130 Hz for 140 (the measure reads low by the same share for both).

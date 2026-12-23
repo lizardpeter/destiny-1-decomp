@@ -62,6 +62,19 @@ FetchContent_Declare(mimalloc
   GIT_TAG v2.1.7
   GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(mimalloc)
+# Opus (BSD): voice chat's codec (src/voice_chat.h).
+set(OPUS_BUILD_SHARED_LIBRARY OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+set(OPUS_FORTIFY_SOURCE OFF CACHE BOOL "" FORCE)
+set(OPUS_STACK_PROTECTOR OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(opus
+  GIT_REPOSITORY https://github.com/xiph/opus.git
+  GIT_TAG v1.5.2
+  GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(opus)
 add_library(d1_gfx STATIC
   gfx/gcn_decode.cpp
   gfx/spirv.cpp
@@ -126,6 +139,7 @@ add_executable(d1-native
   src/hle_gpu.cpp
   src/hle_audio.cpp
   src/native_audio.cpp
+  src/native_voice.cpp
   src/frame_latency.cpp
   src/hle_net.cpp
   src/hle_http.cpp
@@ -137,12 +151,12 @@ add_executable(d1-native
   src/package_scan.cpp
   ${IMPORT_NAMES})
 if(WIN32)
-  target_sources(d1-native PRIVATE src/os_win.cpp src/os_win_text.cpp src/audio_wasapi.cpp win/d1-native.rc)
+  target_sources(d1-native PRIVATE src/os_win.cpp src/os_win_text.cpp src/audio_wasapi.cpp src/voice_wasapi.cpp win/d1-native.rc)
   # One self-contained .exe: C/C++ runtime and winpthreads linked in statically.
   target_link_libraries(d1-native PRIVATE ws2_32 winmm dwmapi ole32 avrt ksuser ksguid -static)
   target_compile_definitions(d1-native PRIVATE _FILE_OFFSET_BITS=64 _WIN32_WINNT=0x0A00 WINVER=0x0A00)
 else()
-  target_sources(d1-native PRIVATE src/os_posix.cpp src/audio_sdl.cpp)
+  target_sources(d1-native PRIVATE src/os_posix.cpp src/audio_sdl.cpp src/voice_sdl.cpp)
 endif()
 target_include_directories(d1-native PRIVATE src ${CMAKE_CURRENT_BINARY_DIR})
 
@@ -159,7 +173,7 @@ endif()
 # (the reconstruction is built with the same flags as the native replay tests: tests/replay/replay.py)
 set_source_files_properties(${D1_FAITHFUL_SOURCES} ${D1_ENHANCED_SOURCES} PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 target_include_directories(d1-native PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../include ${CMAKE_CURRENT_SOURCE_DIR}/../src)
-target_link_libraries(d1-native PRIVATE Threads::Threads d1_gfx mimalloc-static)
+target_link_libraries(d1-native PRIVATE Threads::Threads d1_gfx mimalloc-static opus)
 target_compile_options(d1-native PRIVATE -Wall -Wno-unused-function -fno-omit-frame-pointer)
 if(NOT WIN32)
   # Logs print 64-bit values with %llx (correct on both systems; uint64_t is unsigned long here).
@@ -272,6 +286,13 @@ add_test(NAME frame-pace COMMAND frame-pace-test)
 add_executable(pc-audio-test tests/pc_audio_test.cpp)
 target_include_directories(pc-audio-test PRIVATE src)
 add_test(NAME pc-audio COMMAND pc-audio-test)
+add_executable(voice-test tests/voice_test.cpp)
+target_include_directories(voice-test PRIVATE src)
+target_link_libraries(voice-test PRIVATE opus)
+if(WIN32)
+  target_link_libraries(voice-test PRIVATE -static)
+endif()
+add_test(NAME voice COMMAND voice-test)
 add_executable(pc-file-test tests/pc_file_test.cpp)
 target_include_directories(pc-file-test PRIVATE src)
 target_link_libraries(pc-file-test PRIVATE Threads::Threads)

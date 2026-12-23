@@ -1,4 +1,5 @@
-// libSceVoice: voice chat ports that exist but carry no audio.
+// libSceVoice for a faithful build: voice chat ports that exist but carry no audio. (The enhanced build has its own
+// voice chat, native_voice.h, and never gets here.)
 #include <atomic>
 #include <cstring>
 
@@ -45,23 +46,12 @@ static int32_t sceVoiceWriteToIPort(uint32_t, const void*, uint32_t*, int16_t) {
 HLE("sceVoiceWriteToIPort", sceVoiceWriteToIPort)
 static int32_t sceVoiceSetMuteFlag(uint32_t, bool) { return SCE_OK; }
 HLE("sceVoiceSetMuteFlag", sceVoiceSetMuteFlag)
-static int32_t sceVoiceSetMuteFlagAll(bool) { return SCE_OK; }
-HLE("sceVoiceSetMuteFlagAll", sceVoiceSetMuteFlagAll)
 static int32_t sceVoiceSetVolume(uint32_t, float) { return SCE_OK; }
 HLE("sceVoiceSetVolume", sceVoiceSetVolume)
-static int32_t sceVoiceUpdatePort(uint32_t, const void*) { return SCE_OK; }
-HLE("sceVoiceUpdatePort", sceVoiceUpdatePort)
 static int32_t sceVoiceGetPortInfo(uint32_t, void* info) {
     if (info) std::memset(info, 0, 32);
     return SCE_OK;
 }
 HLE("sceVoiceGetPortInfo", sceVoiceGetPortInfo)
-static int32_t sceVoiceSetBitRate(uint32_t, int32_t) { return SCE_OK; }
-HLE("sceVoiceSetBitRate", sceVoiceSetBitRate)
-static int32_t sceVoiceGetBitRate(uint32_t, uint32_t* rate) {
-    if (rate) *rate = 16000;
-    return SCE_OK;
-}
-HLE("sceVoiceGetBitRate", sceVoiceGetBitRate)
 
 }  // namespace d1

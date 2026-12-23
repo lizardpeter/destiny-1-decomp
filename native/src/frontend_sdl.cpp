@@ -19,6 +19,7 @@
 
 #include "frontend.h"
 #include "native_input.h"
+#include "native_voice.h"
 #include "os.h"
 #include "settings.h"
 #include "stats_overlay.h"
@@ -167,8 +168,8 @@ void update_drawable_size() {
 // 9 R3, 10 Cross, 11 Circle, 12 Square, 13 Triangle, 14 L1, 15 R1, 16 touch pad): held, or a short
 // press where the game gives one button two meanings (reload is Square pressed briefly, interact Square
 // held), a move axis, or a weapon asked for directly, by index or as a step (weapon_1..3, next_weapon, prev_weapon:
-// the enhanced control_program_run, P0082).
-enum class Kind { hold, tap, move, weapon, weapon_step };
+// the enhanced control_program_run, P0082), or voice chat's key (P0098).
+enum class Kind { hold, tap, move, weapon, weapon_step, talk };
 enum Axis { kForward, kLeftward };
 constexpr uint32_t slot(int k) { return 1u << k; }
 constexpr uint32_t kSlotL2 = slot(0), kSlotR2 = slot(1), kSlotUp = slot(2), kSlotDown = slot(3), kSlotLeft = slot(4),
@@ -203,6 +204,7 @@ constexpr Action kActions[] = {
     {"swap_weapon", "`", Kind::tap, kSlotTriangle, 0},
     {"next_weapon", "WheelUp", Kind::weapon_step, 0, +1},
     {"prev_weapon", "WheelDown", Kind::weapon_step, 0, -1},
+    {"push_to_talk", "V", Kind::talk, 0, 0},
     {"ghost", "Tab", Kind::hold, kSlotTouchPad, 0},
     {"director", "M", Kind::tap, kSlotTouchPad, 0},
     {"character", "I", Kind::tap, kSlotOptions, 0},
@@ -513,6 +515,9 @@ void bound_input(BoundInput& out) {
             break;
         case Kind::weapon_step:
             g_weapon.step += act.sign * presses;
+            break;
+        case Kind::talk:
+            d1::voice_talk_key(on);
             break;
         }
     }
