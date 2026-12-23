@@ -1,14 +1,17 @@
 // The native backend's per-device draw state (context.h), and the setters' pushes (device_lists.h).
 #include "context.h"
 #include "render_targets.h"
+#include "samplers.h"
 #include "vertex_layouts.h"
 #include "../../src/device_lists.h"
 #include "../nrender.h"
 
+#include <atomic>
 #include <cstring>
 #include <mutex>
 #include <unordered_map>
 
+namespace d1 { void log(const char* fmt, ...); }
 namespace d1::ng {
 // A texture the engine made itself (its object a description alone, its bytes written where it names): made
 // native now, from the bytes there, and the object marked with its id as an asset's is (engine_textures.inc).
@@ -97,7 +100,13 @@ bool set_sampler(ContextState& c, uint32_t stage, uint32_t slot, uint64_t obj) {
     const int s = draw_stage(stage);
     if (s < 0) return false;
     auto& d = c.bound;
-    const uint32_t pair = obj >= 0x10000 ? ng::engine_sampler(reinterpret_cast<uint32_t*>(obj)) : 0;
+    const auto* const sampler = obj >= 0x10000 ? reinterpret_cast<const uint32_t*>(obj) : nullptr;
+    if (sampler && sampler[3] != kNativeSampler) {
+        static std::atomic<uint32_t> told{0};
+        if (told++ < 8) log("native renderer: BLOCKER: a sampler set that was not made when it loaded (%#llx)", (unsigned long long)obj);
+        return false;
+    }
+    const uint32_t pair = sampler ? sampler[0] : 0;
     if (d.smp_lin[s][slot] == uint16_t(pair) && d.smp_near[s][slot] == uint16_t(pair >> 16)) return false;
     d.smp_lin[s][slot] = uint16_t(pair), d.smp_near[s][slot] = uint16_t(pair >> 16);
     return true;

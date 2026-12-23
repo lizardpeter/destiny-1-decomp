@@ -216,8 +216,8 @@ uint64_t texture_source_writes();  // (statistics, since the last call)
 // The engine filled a render-target record's target / what its users sample (device_lists.h): the fill's reference.
 uint32_t target_filled(const NativeTargetFill& t);
 uint32_t target_view(const NativeTargetFill& t, NativeTargetSource source);
-// The native samplers an engine sampler descriptor is (backend/samplers.h): lin | near << 16; 0: none.
-uint32_t engine_sampler(uint32_t* ssharp);
+// A sampler tag loaded: its native samplers made, and named where its descriptor was (backend/samplers.h).
+void sampler_loaded(void* descriptor);
 
 void discard_recorded(uint32_t handle);
 void after_gpu(std::function<void()> fn);

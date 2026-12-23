@@ -119,7 +119,9 @@ bytes:
 +0x14 u32 SQ_IMG_SAMP_WORD3
 ```
 
-The final 16 bytes are a native PS4 Gnm sampler S# descriptor.
+The final 16 bytes are a native PS4 Gnm sampler S# descriptor. That is the package's form: in d1-native
+the tag's load callback makes the Vulkan samplers and overwrites it with their numbers (P0099,
+`native/gfx/backend/samplers.cpp`).
 
 Reusable decoder:
 

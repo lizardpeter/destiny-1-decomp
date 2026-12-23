@@ -382,7 +382,7 @@ struct Renderer {
     std::deque<uint64_t> frame_ends;        // last submission serial of each recent frame
     nb::GpuMemory heap;  // (the backend's: image and buffer device memory)
     nb::Bindless bindless;  // (the backend's: set 0)
-    nb::Samplers samplers;  // (the backend's: engine sampler descriptors, converted once)
+    nb::Samplers samplers;  // (the backend's: made as the engine's sampler tags load)
     nb::Images images;   // (the backend's)
     Swapchain sc;
     VkPipelineCache pcache = VK_NULL_HANDLE;
@@ -5673,7 +5673,7 @@ uint32_t target_view(const NativeTargetFill& t, NativeTargetSource source) {
     std::lock_guard lk(g->m);
     return g->target_view(t, source);
 }
-uint32_t engine_sampler(uint32_t* S) { return g ? g->samplers.engine(S) : 0; }
+void sampler_loaded(void* descriptor) { if (g) g->samplers.load(descriptor); }
 
 void target_written(uint32_t id, const uint8_t* rows, uint32_t pitch) { if (g && rows) g->target_written(id, rows, pitch); }
 uint64_t texture_source_writes() { return g ? g->source_writes.exchange(0) : 0; }
@@ -5933,14 +5933,11 @@ void print_stats() {
         g->target_copies = g->target_read_backs = 0;
         {
             const nb::Bindless::Usage u = g->bindless.usage();
-            uint32_t aniso = 0;
-            {
-                aniso = g->samplers.anisotropic();
-            }
-            log("native renderer: descriptors %u live images, busiest binding %u peak %u/%u, %u samplers (%u anisotropic, up to %.0fx) | failures: %llu view capacity, %llu view creation, %llu sampler capacity, %llu sampler creation",
+            const uint32_t aniso = g->samplers.anisotropic();
+            log("native renderer: descriptors %u live images, busiest binding %u peak %u/%u, %u samplers (%u anisotropic, up to %.0fx) | failures: %llu view capacity, %llu view creation, %llu sampler capacity",
                 u.live,u.busiest,u.peak,gcn::kMaxBindlessViews-1,u.samplers,aniso,double(g->ctx.max_anisotropy),
                 (unsigned long long)g->bindless.view_exhausted,(unsigned long long)g->images.view_create_failed,
-                (unsigned long long)g->bindless.sampler_exhausted,(unsigned long long)g->samplers.create_failed);
+                (unsigned long long)g->bindless.sampler_exhausted);
         }
         g->snap_copies = g->snap_reused = 0;
     }

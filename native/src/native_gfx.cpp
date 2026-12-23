@@ -1034,6 +1034,7 @@ void native_draw_indexed(uint64_t device, uint32_t prim, int32_t first, uint32_t
     DrawCallTimer t;
     draw_indexed(device, prim, first, count, instances, caller);
 }
+void native_sampler_loaded(void* descriptor) { ng::sampler_loaded(descriptor); }
 uint64_t native_texture_bytes(uint32_t format, uint32_t w, uint32_t h, uint32_t mips) { return ng::texture_bytes(format, w, h, mips); }
 uint32_t native_render_target_filled(const NativeTargetFill& t) { return ng::target_filled(t); }
 uint32_t native_render_target_view(const NativeTargetFill& t, NativeTargetSource source) { return ng::target_view(t, source); }

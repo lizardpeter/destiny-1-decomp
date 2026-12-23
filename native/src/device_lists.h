@@ -53,6 +53,9 @@ void native_ctx_context(uint64_t device, const void* context);
 bool native_engine_texture_described(const void* object);
 bool native_engine_texture_create(void* object, uint32_t handle, uint32_t format, uint32_t width, uint32_t height,
                                   uint32_t mips);
+// A sampler tag's data loaded: its native samplers are made from the console's descriptor in it (16 bytes), and the
+// descriptor's place names them from here on (what the sampler setters are handed).
+void native_sampler_loaded(void* descriptor);
 // The bytes a texture of the engine's data format takes, its mips one after another (0: no native format, or no size).
 uint64_t native_texture_bytes(uint32_t format, uint32_t width, uint32_t height, uint32_t mips);
 // The engine freed the object of a texture made so (any other object: nothing): its native texture ends.

@@ -31,16 +31,13 @@ replaces in the same change (no fallback), lowers the ratchet, and is built, lau
    module and keep its handle in the engine object (or an engine-owned table indexed by the engine's
    own handle, never by address). No T#/V# is written. Deletes: the resource registry lookups by
    address, `texture_binding`, `native_texture_view` from words, the T# decodes.
-2. **Samplers at load.** The engine's sampler data (effect constants, static samplers) becomes
-   VkSamplers when it loads; `set_samplers` takes their handles. Deletes: S# decode and its caches.
-   Found: every sampler set comes from the effect VM (`tfx_vm_execute` 00829300, opcode 0x47 calling
-   set_samplers_ps / _vs / _gs / _es 007df420 / 007df4b0 / 007df5c0 / 007df540, their only callers),
-   with the pointer opcode 0x49 pushes: a tag's object + 8, the S# stored in a sampler tag. The tag
-   system's graphics callbacks (gfx_resource_bind / rebind, types 1-18) have no sampler case, so no
-   graphics code runs when a sampler tag loads. Today `nb::Samplers::engine` decodes the S# at the
-   setter and writes a mark into its word 3 (rule 3). Doing this at load needs the tag system's load of
-   that tag type (its package becoming resident) found and reconstructed first; the VkSampler then
-   lives in the tag's own object, and opcode 0x47 hands the setter its handle.
+2. **Samplers at load.** Done (P0099). Every sampler set comes from the effect VM (`tfx_vm_execute`
+   00829300, opcode 0x47 calling set_samplers_ps / _vs / _gs / _es 007df420 / 007df4b0 / 007df5c0 /
+   007df540, their only callers), with the pointer opcode 0x49 pushes: a tag's object + 8, the S# stored
+   in a sampler tag (class 0x80801A42). The tag system calls a class's callbacks when one of its tags
+   loads (`tag_event_dispatch` 000d2660, event 0); the console registers none for samplers. The
+   enhanced `graphics_tag_classes_register` (007e7b40) registers one: `nb::Samplers::load` makes the
+   VkSamplers and writes their numbers over the S#, so the setters read a number.
 3. **A command buffer per engine context.** `cmdlist_begin`/`cmdlist_end` begin and end a Vulkan
    command buffer on the engine's thread; submission follows the engine's own ordering.
 4. **Setters and draws record directly.** Shaders, vertex streams, index buffer, constants, textures,
@@ -146,8 +143,7 @@ Order from here (decided 2026-12-16, after steps 1's textures, buffers and shade
    are now `backend/engine_shaders.{h,cpp}` (with the Gnm shader header parser, game data read once at
    the bind); the renderer uses them through the header. Engine textures are next: their image loading
    still needs the renderer's Image and upload code, which move with them.
-2. Samplers at load: find what fills the effect interpreter's pointer tables (`+0x1008`, op 0x3f) and
-   make the samplers there.
+2. Samplers at load: done (P0099).
 3. The setters push the context's state (shaders, layout, streams, textures, samplers, constants,
    viewport, targets) into the native context instead of the draw reading the device struct: deletes the
    device-struct reads.
@@ -170,8 +166,8 @@ Order from here (decided 2026-12-16, after steps 1's textures, buffers and shade
    read the pair from the mark. The native context holds the pair; draws carry the ids. Gone from the
    draw path: copying, hashing, comparing and decoding the S# words (and the per-thread S# cache).
    Checked: the setter's pair against the descriptor's content converted again at the draw, 3.1 million
-   draws in Earth patrol, no difference. Still translates: the S# itself is still decoded (once per
-   descriptor, at its setter, not at its load: step 2 makes them at load).
+   draws in Earth patrol, no difference. Since P0099 the samplers are made when their tags load (step 2),
+   and the setters only read their numbers.
    The device's recording context and clear values (P0054): cmdlist_begin, cmdlist_begin_inherit,
    cmdlist_end and the worker's end hand the context they set to the native context
    (`native_ctx_context`; every writer of device+0x50 is one of these: 007ef9c0, which inherit passes
