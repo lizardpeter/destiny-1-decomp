@@ -962,6 +962,23 @@ static constexpr RetiredImport kRetired[] = {
     {"libSceSysmodule", "sceSysmoduleIsLoaded", "P0106", {0x22c0, 0x294bb0}},
     {"libSceSysmodule", "sceSysmoduleLoadModule", "P0106", {0x2120, 0x8a040, 0x2a6a00, 0x294bb0}},
     {"libSceSysmodule", "sceSysmoduleUnloadModule", "P0106", {0x22c0, 0x294bb0}},
+    // The locks middleware takes inline: no caller replaced, but every call of these is made the PC's when the game is loaded
+    // (lock_sites.h).
+    {"libScePosix", "pthread_mutex_destroy", "P0123", {}},
+    {"libScePosix", "pthread_mutex_init", "P0123", {}},
+    {"libScePosix", "pthread_mutex_lock", "P0123", {}},
+    {"libScePosix", "pthread_mutex_trylock", "P0123", {}},
+    {"libScePosix", "pthread_mutex_unlock", "P0123", {}},
+    {"libkernel", "scePthreadCondBroadcast", "P0123", {}},
+    {"libkernel", "scePthreadCondDestroy", "P0123", {}},
+    {"libkernel", "scePthreadCondInit", "P0123", {}},
+    {"libkernel", "scePthreadMutexDestroy", "P0123", {}},
+    {"libkernel", "scePthreadMutexInit", "P0123", {}},
+    {"libkernel", "scePthreadMutexLock", "P0123", {}},
+    {"libkernel", "scePthreadMutexUnlock", "P0123", {}},
+    {"libkernel", "scePthreadMutexattrDestroy", "P0123", {}},
+    {"libkernel", "scePthreadMutexattrInit", "P0123", {}},
+    {"libkernel", "scePthreadMutexattrSettype", "P0123", {}},
 };
 static bool overridden(uint64_t va) {
     for (auto* f = reconstructed_functions(); f; f = f->next)

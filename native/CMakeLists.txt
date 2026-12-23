@@ -138,7 +138,7 @@ add_executable(d1-native
   src/pc_cxx_runtime.cpp
   src/file_device.cpp
   src/hle_kernel.cpp
-  src/hle_pthread.cpp
+  src/lock_sites.cpp
   src/native_system.cpp
   src/native_trophies.cpp
   src/backend_ask.cpp
@@ -181,6 +181,7 @@ target_sources(d1-native PRIVATE ${D1_FAITHFUL_SOURCES})
 if(D1_ENHANCED)
   file(GLOB_RECURSE D1_ENHANCED_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/../enhanced/*.cpp)
   target_sources(d1-native PRIVATE ${D1_ENHANCED_SOURCES})
+  target_compile_definitions(d1-native PRIVATE D1_ENHANCED_BUILD=1)
 endif()
 # (the reconstruction is built with the same flags as the native replay tests: tests/replay/replay.py)
 set_source_files_properties(${D1_FAITHFUL_SOURCES} ${D1_ENHANCED_SOURCES} PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
@@ -443,6 +444,11 @@ add_executable(host-sync-test tests/host_sync_test.cpp src/host_sync.cpp)
 target_include_directories(host-sync-test PRIVATE src)
 target_link_libraries(host-sync-test PRIVATE Threads::Threads)
 add_test(NAME host-sync COMMAND host-sync-test)
+
+add_executable(lock-sites-test tests/lock_sites_test.cpp src/lock_sites.cpp src/host_sync.cpp src/host_condition.cpp)
+target_include_directories(lock-sites-test PRIVATE src)
+target_link_libraries(lock-sites-test PRIVATE Threads::Threads)
+add_test(NAME lock-sites COMMAND lock-sites-test)
 
 add_executable(pc-cxxabi-test tests/pc_cxxabi_test.cpp src/pc_cxxabi.cpp)
 target_include_directories(pc-cxxabi-test PRIVATE src)

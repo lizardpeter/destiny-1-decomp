@@ -13,8 +13,8 @@ Sony handle tables) is an emulation layer, however thin, and is counted as such.
 | | relocations | what it is |
 |---|---|---|
 | native C and C++ runtime | 3,250 | everything the executable imports as `libc`, none of it from `libc.prx`: see "libc and the C++ runtime". 2,633 rows are type_info vtables, 487 pure-virtual slots |
-| retired | 498 | imports whose only callers are replaced, bound to entries that stop the game with the import's name: the sceLibcMspace* API (P0066), the kernel's direct-memory, virtual-range and memory-query calls (P0063, P0066, P0072), its clock and thread-naming calls (P0075, P0076), nine FIOS and three temporary-storage imports of the engine's platform file layer (P0077), the kernel's write, lseek, truncate and rmdir of the descriptor file API (P0079), the eight scePad imports of the gamepad module (P0081), Wwise's six sceAudioOut and eleven sceAjm imports (P0085), video out's two colour calls (P0088), eleven of the system software's: four message dialog, five system service, common dialog, and sceGnmSubmitDone, whose last caller was the crash screen (P0095), the keyboard dialog's five (P0096), one of the trophy library's (P0097), 24 of the sign-in's (P0101, P0105), all of AppContent and PlayGo (P0104), the core dump's and the exception handlers' (P0108), the sockets: 14 of POSIX's and 27 of libSceNet's (P0103, P0107), and all that only NP Toolkit, the store and the console's screens used: 171, among them all of NpMatching2, NpScore, NpTus, NpTrophy, NpUtility, NpWebApi and NpCommerce (P0102, P0106), web requests (P0109, P0110), the last 13 of FIOS, Havok's (P0111), the kernel's files, semaphores, event flags, threads and clocks (P0113 to P0120) |
-| HLE (Sony APIs reimplemented) | 38 | the locks that middleware takes inline by the console's names, over the PC's own (`hle_pthread.cpp`, 15 names), the compiler's stack check (2), and two of the Gnm driver's |
+| retired | 513 | imports whose only callers are replaced (or, for the last 15, the locks', whose every call is pointed elsewhere: P0123), bound to entries that stop the game with the import's name: the sceLibcMspace* API (P0066), the kernel's direct-memory, virtual-range and memory-query calls (P0063, P0066, P0072), its clock and thread-naming calls (P0075, P0076), nine FIOS and three temporary-storage imports of the engine's platform file layer (P0077), the kernel's write, lseek, truncate and rmdir of the descriptor file API (P0079), the eight scePad imports of the gamepad module (P0081), Wwise's six sceAudioOut and eleven sceAjm imports (P0085), video out's two colour calls (P0088), eleven of the system software's: four message dialog, five system service, common dialog, and sceGnmSubmitDone, whose last caller was the crash screen (P0095), the keyboard dialog's five (P0096), one of the trophy library's (P0097), 24 of the sign-in's (P0101, P0105), all of AppContent and PlayGo (P0104), the core dump's and the exception handlers' (P0108), the sockets: 14 of POSIX's and 27 of libSceNet's (P0103, P0107), and all that only NP Toolkit, the store and the console's screens used: 171, among them all of NpMatching2, NpScore, NpTus, NpTrophy, NpUtility, NpWebApi and NpCommerce (P0102, P0106), web requests (P0109, P0110), the last 13 of FIOS, Havok's (P0111), the kernel's files, semaphores, event flags, threads and clocks (P0113 to P0120) |
+| HLE (Sony APIs reimplemented) | 23 | the thread-local lookup, the compiler's stack check, and two of the Gnm driver's |
 | logging stubs | 2 | not called |
 
 Relocations into libc.prx over time: 3,223 before the allocator step (P0066); 3,204 after it; 2,707 after the C++ ABI and math entries; 2,692 after rand, qsort, the conversions, the string formatters and strtod; 0 now.
@@ -69,10 +69,8 @@ is on the PC audio device (P0085, `pc_audio.h`, `native_audio.cpp`, `audio_devic
   ("AK::IOThread", `00f27f10`). They, the audio thread's command queue and the I/O thread's wake-ups are host threads, mutexes and
   condition variables held in Wwise's own objects; its clock is the time-stamp counter. The bank manager's thread
   ("AK::BankManager", `00ef2da0`..`00ef3480`, `00f0bd10`..`00f0c270`) is never made: the settings' switch (`018fb904`) is 0.
-- Still console calls in Wwise: the mutex lock and unlock inlined at 313 and 368 places in 238 functions (scePthreadMutexLock and
-  its kin, over the PC's mutexes), the mutexes made and destroyed by about 25 functions, the condition variable of its playing
-  callbacks (made in `00eb8700`, signalled by 11 functions, waited on by nobody), and its last broadcast in `00ebc5d0`. Its files
-  are read through the engine's file queue (`00083c40`), not by itself.
+- The mutex lock and unlock inlined at 313 and 368 places in 238 functions, the mutexes made and destroyed by about 25 functions
+  and the condition variable of its playing callbacks are the PC's, called directly (P0123). Its files are read through the engine's file queue (`00083c40`), not by itself.
 
 ## Stalls
 
@@ -148,8 +146,7 @@ threading is on it (P0075): its semaphores (`000f51c0`..`000f5280`), events (`00
 threads (`000f7680`..`000f7e70`: create, the start trampoline, resume, join, destroy, current thread and id,
 name, priority, core, yield, sleep) are decompiled (src/.../engine/platform/thread.cpp) and overridden: the
 engine's objects hold host handles, made and used at the engine's calls with no console attribute object,
-priority call or kernel result code. The console API the executable's other callers still import
-(the locks' names, below) is a thin shim in hle_pthread.cpp over the
+priority call or kernel result code. The locks that middleware takes inline (below) are the
 same objects, so a lock passed between the two is the same thing. Destroyed semaphores and event flags are
 freed, refused while a thread waits (the console's EBUSY), instead of every one being kept alive.
 
@@ -160,8 +157,7 @@ with its frequency from CPUID leaf 0x15 or measured once against the OS's monoto
 (00c390c0 / 00c390d0) pairs its RDTSCP with the console's fixed 1.596 GHz instead; it runs at the host
 counter's rate and goes with that library (clock_ticks, clock_frequency, clock_ms with 528 callers,
 wall_clock_us), and its mutex slots hold HostMutex objects (000f3030..000f30d0, the global lock 000b2a50 /
-000b2a60). The console API's remaining callers are on the same clock and objects: sceKernelReadTsc /
-GetTscFrequency (Oodle), video out's flip status, the scePthreadMutex* shim.
+000b2a60).
 
 Oodle's platform layer is on the PC's (P0113, src and enhanced/external_libraries/oodle/): its mutexes, the work manager's lock,
 events, threads and clocks (`01275730`..`012760b0`) hold and use host_sync.h's objects, and its file table (`01a11840`:
@@ -180,11 +176,12 @@ The middleware's threads, from the platform layer each library brings (P0117, P0
 | Havok (`010137b0`, `00c40900`.., `0021aa20`..`0021ba20`) | no threads: locks and semaphores for the engine's own | host mutexes and semaphores |
 | NP Toolkit's results (`00fd7db0`..`00fd83b0`) | five locks and condition variables made at start, never used | none |
 
-What still goes by the console's names, to the same PC locks (`hle_pthread.cpp`; everything else of the console's thread
-library is retired and deleted): the lock and unlock compiled into Wwise at about 680 places in 238 functions and into 54 functions of
-Havok's (`00c35xxx`..`00c3dxxx` and the cloth), the functions that make and destroy those locks, and the
-broadcast of one Wwise condition variable that nobody waits for. findings-log.md has the plan for them: each call site made a direct call
-of the PC's lock. The TLS emulation (`pc_guest_tls.h`: 2,542 accesses to 45 slots, all the same 16 bytes) has a plan there too.
+Nothing goes by the console's names for a thread or a lock any more. Middleware's locks are inlined in some 300 functions, most of
+Wwise's (238) and 54 of Havok's (`00c35xxx`..`00c3dxxx` and the cloth), which stay original code: when the game is loaded, each of the
+1,120 calls and jumps to a mutex or condition variable of the console's becomes a direct call of the PC's (P0123, `lock_sites.cpp`;
+the table is `tools/lock_sites.py`'s, checked against the executable's bytes). A mutex's kind is fixed at the call that makes it, where
+the code sets it in plain sight; the console's attribute objects are gone. The results those calls give are 0 or -1: nobody in the
+code looks at more. The TLS emulation (`pc_guest_tls.h`: 2,542 accesses to 45 slots, all the same 16 bytes) has a plan there too.
 
 ## Files and IO
 
@@ -293,8 +290,8 @@ No service is answered behind the console's imports any more.
 1. Memory (done): the arenas and page allocator (P0063), the user heap (P0066), the memory checks (P0072);
    the direct-memory and memory-query emulation deleted.
 2. libc.prx removed (done): the C and C++ runtime is native, no Sony module is loaded.
-3. Threads, locks, events and clocks: the engine's (P0075, P0076) and the middleware's (P0113 to P0119) are done. Left: the locks
-   inlined in Wwise and Havok, then the TLS emulation.
+3. Threads, locks, events and clocks: the engine's (P0075, P0076) and the middleware's (P0113 to P0119) are done. The locks
+   inlined in Wwise and Havok (P0123): done. Left: the TLS emulation.
 4. Files: the engine's platform file layer (P0077), descriptor file API (P0079), directory walker and
    storage roots (P0080) on the PC file device (done), the add-on content and PlayGo (P0104), the
    middleware's (P0111, P0113): done.

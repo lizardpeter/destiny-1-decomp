@@ -70,8 +70,9 @@ overlay = false                # [D1_OVERLAY=1]
 # mouse every frame, the world advances on its own fixed tick (tick_rate).
 fps = 0                        # [D1_FPS]
 
-# Simulation ticks per second. 30 is the console's rate; higher rates wait on the game's
-# systems tuned for 30 ticks a second being fixed (docs/frame-scheduler.md).
+# Simulation ticks per second. 30 is the console's rate. The game's constants for 30 ticks are
+# scaled to this one, so 60 and 120 keep its speeds and times; they cost more processor time and
+# have been played less (docs/frame-scheduler.md).
 tick_rate = 30                 # [D1_TICK_RATE]
 
 # Voice chat with your fireteam: push_to_talk (hold bind_push_to_talk's key, V), open (you are heard whenever you

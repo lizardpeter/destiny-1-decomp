@@ -2,7 +2,7 @@
 // engine's objects hold the host handles: a semaphore handle is a HostSemaphore, an event's handle a
 // HostEventFlag, a thread's handle its HostThread and its start semaphore a HostSemaphore. No console attribute
 // object, priority call or kernel result code exists at these calls; the console API's remaining callers in
-// the executable reach the same objects through hle_pthread.cpp. Kept as on the console: an event's timed wait
+// the executable reach the same objects through native/src/lock_sites.cpp. Kept as on the console: an event's timed wait
 // never reports success (B0222); a thread's priority and core mask are recorded for the game, the host
 // schedules.
 #include "engine/platform/thread.h"

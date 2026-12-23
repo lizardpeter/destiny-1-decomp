@@ -74,6 +74,7 @@ void open_device() {
     if (env && env[0] == '0') return;
     Device d;
     std::string why;
+    const Clock::time_point opening = Clock::now();
     if (!(o.open = device_open(device_takes, d, why))) {
         if (why != o.why) log("audio: no sound: %s", why.c_str());
         o.why = why;
@@ -82,8 +83,10 @@ void open_device() {
     o.why.clear();
     std::lock_guard lock(o.mutex);
     o.channels = d.channels;
-    o.schedule.set_device(d.period, kRate);
-    o.last_taken = Clock::now();
+    const bool taken = o.last_taken >= opening;  // (the device's thread may have been quicker)
+    if (!taken) o.last_taken = Clock::now();
+    o.schedule.set_device(ms(o.last_taken), d.period, kRate);
+    if (taken) o.schedule.taken(ms(o.last_taken), 0);
     log("audio: %s (%s), %u channels, %.1f ms period; %.1f ms in the device, a mix begins %.1f ms ahead", d.name.c_str(),
         d.driver.c_str(), d.channels, d.period * 1000.0 / kRate, device_buffered() * 1000.0 / kRate, o.schedule.budget());
 }

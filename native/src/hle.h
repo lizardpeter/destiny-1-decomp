@@ -52,8 +52,6 @@ struct GuestTimeval { int64_t tv_sec, tv_usec; };
 constexpr int32_t SCE_OK = 0;
 inline int32_t sce_err(int posix_errno) { return int32_t(0x80020000u | uint32_t(posix_errno)); }
 
-// FreeBSD errno values the game sees (Linux values differ for some).
-int to_ps4_errno(int linux_errno);
 
 // GPU hooks (hle_gpu.cpp): guest memory the GPU can see, and write faults on pages it caches.
 bool gpu_active();  // the real renderer is running

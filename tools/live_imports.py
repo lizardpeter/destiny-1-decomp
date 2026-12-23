@@ -75,7 +75,7 @@ def run():
 fadd(0,'entry')
 for f in order:
     if f<0x100 : fadd(f,'entry')
-txt=subprocess.run("grep -rhoE '0x0[0-9a-f]{7}' enhanced include native/src",shell=True,capture_output=True,text=True).stdout.split()
+txt=subprocess.run("grep -rhoE --exclude=lock_sites.inc '0x0[0-9a-f]{7}' enhanced include native/src",shell=True,capture_output=True,text=True).stdout.split()
 rt=open('native/src/runtime.cpp').read(); 
 for x in set(txt):
     t=int(x,16)
@@ -96,8 +96,12 @@ for f in refs:
         if t in stub: callers[stub[t]].add(f); (live[stub[t]].add(f) if f in seen else 0)
         elif t in slot and f not in stub: callers[slot[t]].add(f); (live[slot[t]].add(f) if f in seen else 0)
         elif t in fs: rev[t].add(f)
+# The locks that middleware takes inline: every call of these stubs is made the PC's at load (tools/lock_sites.py --check
+# and tests/replay/verify_lock_sites.py hold the table to every one).
+for t in set(re.findall(r'\{0x[0-9a-f]+, [01], 0x([0-9a-f]+),',open('native/src/lock_sites.inc').read())):
+    callers.pop(stub[int(t,16)],None); live.pop(stub[int(t,16)],None)
 # An override that calls an import's stub itself is a caller, too.
-for f in subprocess.run("grep -rlE '0x0[0-9a-f]{7}' enhanced native/src",shell=True,capture_output=True,text=True).stdout.split():
+for f in subprocess.run("grep -rlE '0x0[0-9a-f]{7}' enhanced native/src | grep -v lock_sites.inc",shell=True,capture_output=True,text=True).stdout.split():
     for x in re.findall(r'0x0[0-9a-f]{7}',re.sub(r'//.*','',open(f).read())):
         if int(x,16) in stub: callers[stub[int(x,16)]].add(f); live[stub[int(x,16)]].add(f)
 ret=set((a,b) for a,b in re.findall(r'\{"(lib\w+)", "(\w+)", "P\d+[^"]*"',rt))

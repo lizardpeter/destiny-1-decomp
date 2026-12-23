@@ -1,7 +1,6 @@
 #pragma once
-// The PC's condition variables, held by handle in the engine's own objects like the mutexes of host_sync.h, and
-// behind the console API the executable's other callers still import (hle_pthread.cpp: thin shims over the same
-// objects). Results are the host's POSIX codes, 0 for success.
+// The PC's condition variables, held by handle in the engine's own objects like the mutexes of host_sync.h.
+// Results are the host's POSIX codes, 0 for success.
 #include <cstdint>
 
 #include "host_sync.h"
