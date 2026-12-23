@@ -85,6 +85,8 @@ pub struct CodecAddrs {
     pub ah_send_message_fn: u64,
     pub ah_call_sites: &'static [(u32, u64, Option<usize>)],
     pub ah_raw_send: &'static [(u32, u64, &'static str)],
+    /// The descriptor global the activity-host startup request (BAP 6) is packed with, where read.
+    pub ah_startup_request: Option<u64>,
     /// The AH receive dispatch table, `{i32 type; i32 pad; fnptr}` × 17. See [`crate::activity_host`].
     pub ah_rx_dispatch: u64,
     /// Where the dynamic-flags decode faults in a static harness. `None` until it has been observed
@@ -128,6 +130,7 @@ pub const CODEC_0129: CodecAddrs = CodecAddrs {
     ah_send_message_fn: crate::activity_host::SEND_MESSAGE_FN,
     ah_call_sites: crate::activity_host::CALL_SITES,
     ah_raw_send: crate::activity_host::RAW_SEND,
+    ah_startup_request: None,
     ah_rx_dispatch: 0x18F_84A0,
     dynamic_flags_fault_rip: Some(crate::activity_host::DYNAMIC_FLAGS_FAULT_RIP),
     dynamic_flags_grow_fn: crate::activity_host::DYNAMIC_FLAGS_GROW_FN,
@@ -162,6 +165,8 @@ pub const CODEC_56578: CodecAddrs = CodecAddrs {
     ah_send_message_fn: 0x29_9D10,
     ah_call_sites: crate::activity_host::CALL_SITES_56578,
     ah_raw_send: crate::activity_host::RAW_SEND_56578,
+    // The builder `0x595800` hands `0x191A368` to the object encoder `0x2C9A80`.
+    ah_startup_request: Some(0x191_A368),
     ah_rx_dispatch: 0x191_0480,
     dynamic_flags_fault_rip: None,
     dynamic_flags_grow_fn: 0x2C_7630,

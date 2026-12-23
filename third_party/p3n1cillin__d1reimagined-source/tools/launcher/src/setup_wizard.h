@@ -13,6 +13,7 @@
 
 #include "d1l/setup.h"
 #include "imgui.h"
+#include "report_upload.h"
 
 namespace d1l_wizard {
 
@@ -71,9 +72,14 @@ std::wstring pwshPath();
 d1l::NextStep takeFirstRunStep();
 // Reads launcher.env D1_SERVERS and the key file again (at start, after Settings closed, after a key was saved).
 void reloadServers();
+// Checks and keeps a pasted tester key (Setup's key box and the web UI's Servers page). False with `why` (plain words, never the key) when it is
+// not a key or could not be kept.
+bool keepKey(const std::string& text, std::string& why);
 // What the last reloadServers found: this release plays on the hosted servers, and a tester key is saved.
 bool hostedServers();
 bool keySaved();
+// Settings > Servers: the next time the key box shows (Setup opens at it), it starts "Sign in with Discord" at once.
+void requestDiscordSignIn();
 // The last check's results (empty before any).
 std::vector<d1l::CheckResult> lastChecks();
 // The launcher label that goes into the bug report ("Tester release 0.1.0").
@@ -85,6 +91,8 @@ void bugReport(HWND parent, const std::wstring& root);
 void onReportSaved();
 // "Send report": opens the dialog that sends the same report (see report_upload.h). `kind` is "bug" or "crash". Nothing is sent before Send.
 void sendReport(HWND parent, const std::wstring& root, const char* kind);
+// What a report is built from right now (the same inputs as the Send report dialog). UI thread.
+d1_upload::Inputs currentReportInputs(const std::wstring& root);
 // Sends a redacted crash/log report automatically in tester mode (see d1_upload::submitAuto).
 void autoSubmitReport(const std::wstring& root, const char* kind, const std::string& description, bool blocking = false);
 // The same report as "Save bug report", written to `file` (no window, no Explorer, nothing started or sent): `Destiny.exe --report <file>`.

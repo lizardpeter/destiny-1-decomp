@@ -1,0 +1,46 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\arena_champion\arena_champion\arena_champion_mission3.esp
+#
+# Phase 3, phase_prison_treasure_room: the treasure room of Prison of Elders. The treasure room
+# objective starts, the chests are made (o_chest, o_chest_1, o_chest_2; the chest controller, the
+# floor door and the lighting controller are not written), the music cue and seq_treasure_room
+# play. Ours, a stand-in: the room ends when a player stands in its volume or the chest is used
+# (the capture does not show which; the lab assist releases either), and the activity is then
+# complete; the lifetime then ends the game after the results (30 follows the #506 scripts' usage,
+# unverified).
+
+arena_champion_objective treasure_room
+object o_chest
+object floor_door_object
+object o_chest_1
+object o_chest_2
+trigger_volume tv_treasure_room
+player_monitor pm_treasure_room bind(tv_treasure_room)
+interactable chest_use
+encounter_handle arena_champion_sequences
+
+script init(): pass
+
+script complete():
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
+
+def user_import():
+    chest_use.import_only_bind(o_chest)
+
+script main():
+    floor_door_object.create()
+    treasure_room.announce()
+    sleep(3.6)
+    floor_door_object.set_device_position(1)
+    o_chest.create()
+    o_chest_1.create()
+    o_chest_2.create()
+    chest_use.enable_all_players()
+    arena_champion_sequences.start_music_cue()
+    arena_champion_sequences.start_seq_treasure_room()
+    sleep_until(pm_treasure_room.test_any_inside() or chest_use.is_active())  # ours: a stand-in for what completes the treasure room
+    treasure_room.finish()
+    sleep(3)
+    set_activity_complete()

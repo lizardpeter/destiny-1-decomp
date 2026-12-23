@@ -26,14 +26,88 @@ squad sq_hive_runners01
 squad sq_fallen_pod01
 squad sq_hive_guards01
 squad sq_fallen_guards01
+mission_pact_squadwait cw_0
+mission_pact_squadwait cw_1
+mission_pact_squadwait cw_2
+mission_pact_squadwait cw_3
+mission_pact_squadwait cw_4
+mission_pact_squadwait cw_5
+mission_pact_squadwait cw_6
+mission_pact_squadwait cw_7
+
+def arm_squad(sq):
+    pass
+
+# The wait on a squad (ours, see mission_pact_squadwait.esu): a squad named in a squads_dead() list has a wait instance; any other squad keeps the plain count.
+def carry_mark(sq):
+    if sq == sq_fallen_strike01:
+        cw_0.mark()
+    if sq == sq_hive_strike01:
+        cw_1.mark()
+    if sq == sq_hive_strike02:
+        cw_2.mark()
+    if sq == sq_hive_pod01:
+        cw_3.mark()
+    if sq == sq_hive_runners01:
+        cw_4.mark()
+    if sq == sq_fallen_pod01:
+        cw_5.mark()
+    if sq == sq_hive_guards01:
+        cw_6.mark()
+    if sq == sq_fallen_guards01:
+        cw_7.mark()
+    pass
+
+def squad_gone(sq):
+    if sq == sq_fallen_strike01:
+        return cw_0.gone(sq_fallen_strike01, "sq_fallen_strike01", false, "")
+    if sq == sq_hive_strike01:
+        return cw_1.gone(sq_hive_strike01, "sq_hive_strike01", false, "")
+    if sq == sq_hive_strike02:
+        return cw_2.gone(sq_hive_strike02, "sq_hive_strike02", false, "")
+    if sq == sq_hive_pod01:
+        return cw_3.gone(sq_hive_pod01, "sq_hive_pod01", false, "")
+    if sq == sq_hive_runners01:
+        return cw_4.gone(sq_hive_runners01, "sq_hive_runners01", false, "")
+    if sq == sq_fallen_pod01:
+        return cw_5.gone(sq_fallen_pod01, "sq_fallen_pod01", false, "")
+    if sq == sq_hive_guards01:
+        return cw_6.gone(sq_hive_guards01, "sq_hive_guards01", false, "")
+    if sq == sq_fallen_guards01:
+        return cw_7.gone(sq_fallen_guards01, "sq_fallen_guards01", false, "")
+    return sq.alive_count() == 0
+
+@startup()
+script carry_clock():
+    n = 0
+    while true:
+        sleep(1)
+        held = false
+        held = cw_0.observe(sq_fallen_strike01, "sq_fallen_strike01", false, "") or held
+        held = cw_1.observe(sq_hive_strike01, "sq_hive_strike01", false, "") or held
+        held = cw_2.observe(sq_hive_strike02, "sq_hive_strike02", false, "") or held
+        held = cw_3.observe(sq_hive_pod01, "sq_hive_pod01", false, "") or held
+        held = cw_4.observe(sq_hive_runners01, "sq_hive_runners01", false, "") or held
+        held = cw_5.observe(sq_fallen_pod01, "sq_fallen_pod01", false, "") or held
+        held = cw_6.observe(sq_hive_guards01, "sq_hive_guards01", false, "") or held
+        held = cw_7.observe(sq_fallen_guards01, "sq_fallen_guards01", false, "") or held
+        if held:
+            n = n + 1
+            if n >= 60:
+                n = 0
+                print("mission_pact: no squad report from the game yet in this world: waits hold")
 
 def place_group(squads):
     for sq in squads:
+        arm_squad(sq)
+        carry_mark(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            arm_squad(sq)
+            carry_mark(sq)
             sq.place()
 
 def place_squads(squads, groups):
@@ -41,20 +115,24 @@ def place_squads(squads, groups):
     place_arrays(groups)
 
 def group_dead(squads):
+    ok = true
     for sq in squads:
-        if sq.alive_count() > 0:
-            return false
-    return true
+        if not squad_gone(sq):
+            ok = false
+    return ok
 
 def arrays_dead(groups):
+    ok = true
     for group in groups:
         for sq in group:
-            if sq.alive_count() > 0:
-                return false
-    return true
+            if not squad_gone(sq):
+                ok = false
+    return ok
 
 def squads_dead(squads, groups):
-    return group_dead(squads) and arrays_dead(groups)
+    a = group_dead(squads)
+    b = arrays_dead(groups)
+    return a and b
 
 # Place a group (single squads and arrays of squads) and wait for it to be dead.
 def fight(squads, groups):
@@ -85,3 +163,6 @@ script sc_fight():
 
 def fight_cleared():
     return fight_done
+
+def party_arrived():
+    return pt_hive_faction_spawn.is_triggered() or pt_servitor_spawn.is_triggered()

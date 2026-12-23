@@ -72,7 +72,7 @@ fn side_key() -> u64 {
 }
 
 /// The served character: `D1_CHARACTER_SOID`, class `D1_CHARACTER_CLASS` (default 0, the served
-/// Titan) and level `D1_CHARACTER_LEVEL` (default 40, the geared Guardian's).
+/// Titan; [`wire_store`] takes the profile's own class) and level `D1_CHARACTER_LEVEL` (default 40, the geared Guardian's).
 pub fn served_character() -> Character {
     Character {
         id: crate::env_soid("D1_CHARACTER_SOID", 0xD100_0000_0000_0101),
@@ -85,7 +85,10 @@ pub fn served_character() -> Character {
 
 pub fn wire_store(account: BTreeMap<u16, (u16, u32)>, account_instances: BTreeMap<u16, u64>, profile: Vec<u8>, next_soid: u64) -> WireStore {
     let side = SIDE.lock().ok().and_then(|mut g| g.remove(&side_key())).unwrap_or_else(MemoryStore::new);
-    WireStore { character: served_character(), account, account_instances, profile, next_soid, side }
+    // The class is the Guardian's own (its equipped subclass): the default made every Guardian a Titan.
+    let mut character = served_character();
+    character.class = crate::player_store::guardian_class(Some(&profile)).unwrap_or(character.class);
+    WireStore { character, account, account_instances, profile, next_soid, side }
 }
 
 pub fn keep_side(side: MemoryStore) {
@@ -228,13 +231,16 @@ pub fn bridge_progressions() {
     let pending: Vec<((u64, u32), u32)> = {
         let Ok(mut g) = SIDE.lock() else { return };
         let Some(side) = g.get_mut(&side_key()) else { return };
-        if side.progressions.is_empty() || !crate::player_store::enabled() {
+        if side.progressions.is_empty() || crate::player_store::current_store().is_none() {
             return;
         }
         side.progressions.drain().collect()
     };
     let t = crate::tables::tables();
     let mut kept = Vec::new();
+    let mut earned = Vec::new();
+    // XP edits the profile: not while another change works on a copy of it. The callers are ops, which may wait.
+    let turn = crate::vendor::wait_save_turn();
     for ((chr, hash), amount) in pending {
         let r = crate::player_store::with_store(|s| {
             if hash == crate::bounties::EXPERIENCE {
@@ -247,8 +253,14 @@ pub fn bridge_progressions() {
         });
         if !matches!(r, Some(Ok(_))) {
             kept.push(((chr, hash), amount));
+        } else if hash == crate::bounties::EXPERIENCE {
+            earned.push(amount);
         }
         tracing::warn!("      ⭐ SOCIAL rewards -> player store: {amount} of {hash}: {r:?}");
+    }
+    drop(turn); // the subclass XP pushes, which waits for the client
+    for amount in earned {
+        crate::player_store::earn_subclass_xp(amount);
     }
     if !kept.is_empty() {
         if let Ok(mut g) = SIDE.lock() {
@@ -271,6 +283,38 @@ pub fn bridge_progressions() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rewards_xp_waits_for_the_save_in_progress() {
+        use crate::player_store::{Identity, PlayerStore, Sources, Store, TEST_STORE};
+        let id = Identity { account: 0xD101_0000_0BBB_C001, character: 0xD101_0000_0BBB_C101, profile: 0xD101_0000_0BBB_C201 };
+        let mut store = Store::in_memory(id, &Sources::default());
+        store.chr_mut().profile_object = Some(vec![0; crate::progression::layout::OBJECT_BYTES]);
+        let m: &'static Mutex<Store> = Box::leak(Box::new(Mutex::new(store)));
+        let xp = || m.lock().unwrap().xp();
+        let before = xp();
+        crate::players::run_as(Some(id), || {
+            TEST_STORE.with(|t| t.set(Some(m)));
+            SIDE.lock().unwrap().entry(side_key()).or_insert_with(MemoryStore::new)
+                .progressions.insert((id.character, crate::bounties::EXPERIENCE), 100);
+            let held = std::sync::Barrier::new(2);
+            std::thread::scope(|t| {
+                let holder = t.spawn(|| {
+                    crate::players::run_as(Some(id), || {
+                        let _turn = crate::vendor::wait_save_turn();
+                        held.wait();
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        xp()
+                    })
+                });
+                held.wait();
+                bridge_progressions();
+                assert_eq!(holder.join().unwrap(), before, "nothing was paid while the turn was held");
+            });
+            TEST_STORE.with(|t| t.set(None));
+        });
+        assert_ne!(xp(), before);
+    }
 
     #[test]
     fn requests_parse_at_the_codec_offsets() {

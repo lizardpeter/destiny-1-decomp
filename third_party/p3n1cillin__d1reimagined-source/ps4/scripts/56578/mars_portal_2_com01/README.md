@@ -5,7 +5,7 @@
 BullShcript source for the reworked Cerberus Vae III (world `mars_portal_2_com01`; activity 76 and the playlist and
 Nightfall activities that name the same world). It is **ours**, written for this project the way the folders
 beside it were (read `../cosmo_portal_2/README.md` for the method). It is not Bungie's script and nothing here is
-copied from the restored scripts (there is no restored script for `mars_portal_2_com01`; the activity host starts it with its own start-only stub, the "start-only stub; the scripts do not drive the lifetime" path in tools/script-host; the restored scripts were not read for this folder). Load it with
+copied from one (the activity host starts it with its own start-only stub, the "start-only stub; the scripts do not drive the lifetime" path in tools/script-host). Load it with
 `D1_SCRIPTS_DIR_FOR=mars_portal_2_com01=<this folder>`.
 
 Offline results only: the replay below is a unit test on the content export, with no emulator, no client and no
@@ -74,7 +74,7 @@ to a row of their bundle with the row's type; "is not a row" count: 0.
 ## Values that are not content rows
 
 - 15 s: how long an objective's lines may hold it (open value, placeholder of ours); 30 s: how long a boss's
-  `is_alive()` is waited on before its death is (ours); `end_game(30)` follows the restored scripts' usage, unverified (the label of the #506 scripts, e.g. cosmo_portal_2, which this folder follows; the restored scripts were not read for this folder).
+  `is_alive()` is waited on before its death is (ours); `end_game(30)` follows the #506 scripts' usage, unverified (e.g. cosmo_portal_2, which this folder follows).
 - Test budgets (assist 20 s, 7200 s limit) are ours.
 - The order of squads within a phase and which squads go with which objective: ours (the rows say neither). That the
   scan's three lure triggers each bring one stage is inferred from the names.
@@ -95,3 +95,13 @@ node --test test/strikes_redux_com01.test.mjs     # in tools/script-host; the re
 `D1_BUNDLES_DIR` is the content export folder holding `mars_portal_2_com01.json`. In the lab,
 `D1_SCRIPTS_DIR_FOR=mars_portal_2_com01=<this folder>` (one world per run, in the profile's `[sidecar]` section) and
 `D1_AH_SCRIPTS_ASSIST=15` run the strike's own scripts for activity 76.
+
+## The consoles and the waits (ours)
+
+The mesa garage's console (rows `pf_obj_mesa_garage_placement`, bundle `77e0c26a`) is offered as phase00 begins; its use
+opens the gatehouse door and starts the cave (our reading: the export links no squad and no door to it). Stand-ins (ours), so that a console is no
+dead end: it starts by itself 45 s after the party is at the garage, or 180 s after the announce if the garage's monitor
+never reports; the outpost console and the loot pickup are waited on for 180 s. No wait on a squad or a boss has a limit,
+and the waits on the player walking somewhere have none either. Whether the gatehouse door is the cave's entrance or exit
+is not in the data. The 180 s also runs out while a working monitor has not seen anyone yet, so the cave can start before
+a slow party arrives.

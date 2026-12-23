@@ -90,6 +90,82 @@ class Keys(unittest.TestCase):
         user.keybd_event.assert_not_called()
         op.assert_called()   # the idle-guard stamp is still written
 
+    def test_emulator_window_is_found_by_its_process(self):
+        # A release build titles its window "Destiny"; the owner process decides, not the title.
+        self.assertTrue(M._is_emulator('Destiny', r'E:\rel\bin\shadPS4\shadPS4.exe'))
+        self.assertTrue(M._is_emulator('shadPS4 v0.19.0 | Destiny', r'C:\x\SHADPS4.EXE'))
+        self.assertFalse(M._is_emulator('Destiny', r'E:\rel\Destiny.exe'))       # the launcher
+        self.assertFalse(M._is_emulator('shadPS4 - Notepad', r'C:\Windows\notepad.exe'))
+        # Owner unreadable: fall back to the development build's title.
+        self.assertTrue(M._is_emulator('shadPS4 v0.19.0', ''))
+        self.assertFalse(M._is_emulator('Destiny', ''))
+
+
+class ModifiersAndMouse(unittest.TestCase):
+    def run_press(self, *keys, post):
+        user = Mock()
+        user.MapVirtualKeyW.side_effect = lambda code, _: {0xA0: 0x2A, 0xA2: 0x1D, 0x57: 0x11}[code]
+        user.GetClientRect.side_effect = lambda h, ref: (setattr(ref._obj, 'right', 1920), setattr(ref._obj, 'bottom', 1080))
+        with patch.object(M.ctypes, 'windll', SimpleNamespace(user32=user), create=True), \
+             patch.object(M, '_window', return_value=7), \
+             patch.object(M, '_focus', return_value=True), \
+             patch.object(M.time, 'sleep'), patch('builtins.open', mock_open()):
+            M.press(*keys, gap=0, post=post)
+        return user
+
+    def test_names(self):
+        self.assertEqual([M.vk(n) for n in ('LShiftKey', 'LControlKey', 'MouseLeft', 'MouseRight')], [0xA0, 0xA2, 1, 2])
+        self.assertEqual(M.parse(['Hold:W+LShiftKey:900']), [(('W', 'LShiftKey'), (0x57, 0xA0), 900)])
+
+    def test_posted_shift_sends_the_generic_vk_with_the_left_scan(self):
+        user = self.run_press('Hold:LShiftKey+W:400', post=True)
+        self.assertEqual([c.args for c in user.PostMessageW.call_args_list],
+                         [(7, 0x100, 0x10, 0x002A0001), (7, 0x100, 0x57, 0x00110001),
+                          (7, 0x101, 0x57, 0xC0110001), (7, 0x101, 0x10, 0xC02A0001)])
+
+    def test_posted_mouse_buttons_go_to_the_window_centre(self):
+        user = self.run_press('Hold:MouseLeft+MouseRight:500', post=True)
+        centre = (540 << 16) | 960
+        self.assertEqual([c.args for c in user.PostMessageW.call_args_list],
+                         [(7, 0x201, 1, centre), (7, 0x204, 2, centre), (7, 0x205, 0, centre), (7, 0x202, 0, centre)])
+        user.keybd_event.assert_not_called()
+
+    def test_unposted_mouse_uses_mouse_event(self):
+        user = self.run_press('MouseRight', post=False)
+        self.assertEqual([c.args for c in user.mouse_event.call_args_list], [(8, 0, 0, 0, 0), (0x10, 0, 0, 0, 0)])
+
+
+    def test_held_keys_stay_down_until_released_in_reverse(self):
+        user = Mock()
+        user.MapVirtualKeyW.side_effect = lambda code, _: {0xA0: 0x2A}.get(code, 0)
+        user.GetClientRect.side_effect = lambda h, ref: (setattr(ref._obj, 'right', 100), setattr(ref._obj, 'bottom', 50))
+        with patch.object(M.ctypes, 'windll', SimpleNamespace(user32=user), create=True), \
+             patch.object(M, '_window', return_value=7):
+            held = M.Held('LShiftKey', 'MouseLeft', post=True)
+            self.assertEqual([c.args for c in user.PostMessageW.call_args_list],
+                             [(7, 0x100, 0x10, 0x002A0001), (7, 0x201, 1, (25 << 16) | 50)])
+            held.release()
+            held.release()              # a second release does nothing
+        self.assertEqual([c.args for c in user.PostMessageW.call_args_list][2:],
+                         [(7, 0x202, 0, (25 << 16) | 50), (7, 0x101, 0x10, 0xC02A0001)])
+
+
+    def test_a_failed_release_does_not_leave_later_keys_down(self):
+        user = Mock()
+        user.MapVirtualKeyW.return_value = 0x11
+        with patch.object(M.ctypes, 'windll', SimpleNamespace(user32=user), create=True), \
+             patch.object(M, '_window', return_value=7):
+            held = M.Held('W', 'A', post=True)
+            user.PostMessageW.reset_mock()
+            user.PostMessageW.side_effect = [OSError('boom'), None]     # the first release (A) fails
+            with self.assertRaises(OSError):
+                held.release()
+            self.assertEqual(len(user.PostMessageW.call_args_list), 2)   # W was still tried
+            self.assertEqual(held.down, [(0x41, 0x11)])                  # A stays listed
+            user.PostMessageW.side_effect = None
+            held.release()
+            self.assertEqual(held.down, [])
+
 
 if __name__ == '__main__':
     unittest.main()

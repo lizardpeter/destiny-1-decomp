@@ -8,6 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { build } from "../strike-gen/build.mjs";
 import { OUT, objectiveClass } from "../strike-gen/lib.mjs";
+import { armScript } from "../strike-gen/arm.mjs";
 
 export { CUTSCENE_CLASS } from "./batch4_common.mjs";
 
@@ -25,14 +26,14 @@ export function buildBatch6(spec) {
       if (!line.test(text)) throw new Error(`${file}: no player_trigger ${pt}`);
       text = text.replace(line, `player_trigger ${pt} bind(${tv})`);
     }
-    fs.writeFileSync(file, text);
+    fs.writeFileSync(file, armScript(text));
   }
   if (spec.rootBundle !== undefined) {
     const file = path.join(OUT, spec.world, "es", spec.world, `${spec.world}.es`);
     const text = fs.readFileSync(file, "utf8");
     const quoted = `@activity_bundle("${spec.phaseBundle}")`;
     if (!text.includes(quoted)) throw new Error(`${file}: no ${quoted}`);
-    fs.writeFileSync(file, text.replace(quoted, `@activity_bundle(0x${(spec.rootBundle >>> 0).toString(16).padStart(8, "0")})`));
+    fs.writeFileSync(file, armScript(text.replace(quoted, `@activity_bundle(0x${(spec.rootBundle >>> 0).toString(16).padStart(8, "0")})`)));
   }
   return stats;
 }

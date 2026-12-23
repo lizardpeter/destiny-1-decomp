@@ -1,0 +1,59 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\arena_champion\arena_champion_defend.esu
+#
+# The defend twist (rows twist_disarm_<faction>._player_objective, .o_twist_disarm_a..c, .o_capture_radius_a..c): one mine at a time, each disarmed before the next comes; the objective counts them. Our name for the class.
+
+player_objective _player_objective
+object o_twist_disarm_a
+object o_capture_radius_a
+object o_twist_disarm_b
+object o_capture_radius_b
+object o_twist_disarm_c
+object o_capture_radius_c
+
+bool run_done = false
+
+def _disarm(mine, radius):
+    mine.create()
+    radius.create()
+    sleep_until_timeout(mine.is_alive(), 15)  # ours: a mine made again keeps its last "fallen" report until the client reports it
+    sleep_until(not mine.is_alive())
+    sleep(2.5)
+    radius.delete_object()
+    mine.delete_object()
+
+# one limit for the whole twist: without the arena assist no report of a disarm comes
+def begin():
+    run_done = false
+    sc_run.wake()
+    sleep_until_timeout(run_done, 80)  # open value: ours
+    sc_run.kill()
+    if not run_done:
+        o_capture_radius_a.delete_object()
+        o_twist_disarm_a.delete_object()
+        o_capture_radius_b.delete_object()
+        o_twist_disarm_b.delete_object()
+        o_capture_radius_c.delete_object()
+        o_twist_disarm_c.delete_object()
+
+script sc_run():
+    _player_objective.set_incoming()
+    sleep(3.8)
+    _player_objective.set_active()
+    _player_objective.progress_activate(0, 3)
+    sleep(5)
+    _disarm(o_twist_disarm_a, o_capture_radius_a)
+    _player_objective.progress_update(1)
+    sleep(7)  # ours
+    _disarm(o_twist_disarm_b, o_capture_radius_b)
+    _player_objective.progress_update(2)
+    sleep(7)  # ours
+    _disarm(o_twist_disarm_c, o_capture_radius_c)
+    _player_objective.progress_update(3)
+    run_done = true
+
+def finish():
+    _player_objective.set_complete()
+    _player_objective.clear()

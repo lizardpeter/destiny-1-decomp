@@ -296,6 +296,8 @@ function declaredMembersProblems(bs, scripts, activity, content, phaseBundle, ba
         }
         // an interactable (or device, capturable) is a host-side handle bound to an object row by the script
         if (STAND_IN_ROW_TYPE[type]) continue;
+        // an activity flag is on the players, bound by identifier: no row
+        if (type === "activity_flag") continue;
         const want = NATIVE_ROW_TYPE[type] ? types[NATIVE_ROW_TYPE[type]] : undefined;
         if (want === undefined) {
           problems.push(`${where}: ${name} has the type ${type}, which has no row type`);
@@ -500,7 +502,7 @@ for (const strike of STRIKES) {
         for (const line of head.split(/\r?\n/)) {
           const one = /^(?:squad|object) (\S+)$/.exec(line);
           const many = /^static_array<(?:squad|object), (\d+)> (\S+)$/.exec(line);
-          const prefab = new RegExp(`^${world}_(\\w+) (\\S+)$`).exec(line);
+          const prefab = new RegExp(`^${world}_(?!squadwait )(\\w+) (\\S+)$`).exec(line);
           if (one) assert.ok(rows.includes(one[1]), `${name}: ${one[1]} is placed`);
           // an array is placed whole: every element changes (a class instance is checked member by member below)
           else if (many) for (let i = 0; i < Number(many[1]); i++) assert.ok(rows.includes(`${many[2]}[${i}]`), `${name}: ${many[2]}[${i}] is placed`);

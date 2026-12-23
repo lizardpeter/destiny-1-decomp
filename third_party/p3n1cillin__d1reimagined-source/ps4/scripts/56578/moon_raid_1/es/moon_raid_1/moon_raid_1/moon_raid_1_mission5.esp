@@ -22,5 +22,6 @@ script main():
     raid1_lens_council_obj.announce()
     raid1_lens_council.begin()
     sleep_until(raid1_lens_council.cleared())
+    pt_raid1_lens_council_complete.reset()
     sleep_until(pt_raid1_lens_council_complete.is_triggered())
     raid1_lens_council_obj.finish()

@@ -5,3 +5,28 @@ updates:
     schedule:
       interval: monthly
     labels: [dependencies]
+  # Manifests that CI installs from but nothing watched until now. Monthly, a few open PRs at most.
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    labels: [dependencies]
+  - package-ecosystem: npm
+    directory: /tools/launcher/ui
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    labels: [dependencies]
+  - package-ecosystem: npm
+    directory: /tools/script-host
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    labels: [dependencies]
+  - package-ecosystem: cargo
+    directory: /ps4/d1-server
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    labels: [dependencies]

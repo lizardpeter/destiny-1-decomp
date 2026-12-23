@@ -33,6 +33,7 @@ script main():
     for t in turret:
         sleep_until(t.is_down())
     sleep_until(raid_promise_guard.cleared())
+    pt_boss_start.reset()
     sleep_until(pt_boss_start.is_triggered())
     o_alpha_strike_lights.create()
     o_boss_start.create()

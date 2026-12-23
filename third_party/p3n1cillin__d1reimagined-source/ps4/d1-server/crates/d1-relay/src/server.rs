@@ -4,11 +4,13 @@
 //! reverse proxy; it never sees or logs a peer address.
 
 use crate::keys::KeyStore;
-use crate::mux::{out_queue, End, Mux, Side};
+use crate::mux::{out_queue, End, Limits, Mux, Side};
+use crate::peer::PeerHub;
 use crate::ports::Allowlist;
 use crate::sets::{SessionEnder, Sets};
 use crate::ws::{
-    pump, Ack, BoxSink, BoxStream, Hello, WsIn, WsOut, MAX_HANDSHAKE, MAX_MESSAGE, PATH, SESSIONS, SUBPROTOCOL,
+    pump, shared_set, Ack, BoxSink, BoxStream, Hello, WsIn, WsOut, MAX_HANDSHAKE, MAX_MESSAGE, PATH, SESSIONS,
+    SHARED_SESSION, SUBPROTOCOL, TEST_SHARED_SESSION,
 };
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, State};
@@ -20,6 +22,7 @@ use axum::Router;
 use futures_util::{SinkExt, StreamExt};
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
+use sha2::Digest;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -55,12 +58,22 @@ pub struct ServerState {
     pub sets: Sets,
     pub limits: ServerLimits,
     sessions: Arc<Registry>,
+    /// Player numbers of the shared `together` set.
+    peers: Arc<PeerHub>,
+    /// Those of the Test servers' `test-together` set: a hub of its own, so no datagram crosses sets.
+    test_peers: Arc<PeerHub>,
     shutdown: watch::Sender<bool>,
     active: AtomicUsize,
     /// Folder for the session map files (`--session-map`); nothing is written when unset.
     session_map: Option<std::path::PathBuf>,
     /// The activity indexes a tester may ask for (`D1R_ACTIVITIES`); None offers none.
-    activities: Option<HashSet<u16>>,
+    activities: Option<Activities>,
+    /// The port OPEN_ITEMS streams connect to on each session's own loopback address
+    /// (`--items-port`); None leaves the feature off and the Ack silent about it.
+    items_port: Option<u16>,
+    /// While this file exists, starts on Our servers are held off (`D1R_PAUSE_FILE`): maintenance.
+    /// A tester named in it, one a line, still gets in, to check the new version.
+    pause_file: Option<std::path::PathBuf>,
 }
 
 /// Parse an activities file: one activity per line, the first whitespace-separated field the decimal
@@ -81,6 +94,43 @@ pub fn parse_activities(text: &str) -> Result<HashSet<u16>, String> {
         }
     }
     Ok(out)
+}
+
+/// The offered activities: a fixed set, or a file re-read when its content changes.
+struct Activities {
+    path: Option<std::path::PathBuf>,
+    cur: Mutex<(Option<[u8; 32]>, HashSet<u16>)>,
+}
+
+impl Activities {
+    /// Whether `a` is offered; a changed file is re-read first (same content-hash detection as the
+    /// keys file). A file that is gone or no longer parses keeps the previous list.
+    fn contains(&self, a: u16) -> bool {
+        let mut cur = self.cur.lock().unwrap();
+        if let Some(path) = &self.path {
+            match std::fs::read(path) {
+                Err(e) => {
+                    if cur.0.take().is_some() {
+                        tracing::warn!("activities file cannot be read, keeping the previous list: {e}");
+                    }
+                }
+                Ok(bytes) => {
+                    let h: [u8; 32] = sha2::Sha256::digest(&bytes).into();
+                    if cur.0 != Some(h) {
+                        cur.0 = Some(h); // also for a bad file, so it is not retried and re-logged
+                        match parse_activities(&String::from_utf8_lossy(&bytes)) {
+                            Ok(set) => {
+                                tracing::info!(count = set.len(), "activities reloaded");
+                                cur.1 = set;
+                            }
+                            Err(e) => tracing::warn!("activities file reload failed, keeping the previous list: {e}"),
+                        }
+                    }
+                }
+            }
+        }
+        cur.1.contains(&a)
+    }
 }
 
 /// One session map file: which log session's folder a session's set writes to.
@@ -109,7 +159,30 @@ impl ServerState {
 
     /// Offer these activity indexes to testers on the `mission1` session.
     pub fn with_activities(mut self, set: HashSet<u16>) -> Self {
-        self.activities = Some(set);
+        self.activities = Some(Activities { path: None, cur: Mutex::new((None, set)) });
+        self
+    }
+
+    /// Offer the activities listed in `path`, and pick up later edits of it without a restart. The
+    /// file must parse now; a later bad edit keeps the previous list.
+    pub fn with_activities_file(mut self, path: std::path::PathBuf) -> Result<Self, String> {
+        let bytes = std::fs::read(&path).map_err(|e| format!("activities file: {e}"))?;
+        let set = parse_activities(&String::from_utf8_lossy(&bytes))?;
+        tracing::info!(count = set.len(), "activities offered");
+        let h: [u8; 32] = sha2::Sha256::digest(&bytes).into();
+        self.activities = Some(Activities { path: Some(path), cur: Mutex::new((Some(h), set)) });
+        Ok(self)
+    }
+
+    /// Hold off starts on Our servers while `path` exists (looked at on every start).
+    pub fn with_pause_file(mut self, path: std::path::PathBuf) -> Self {
+        self.pause_file = Some(path);
+        self
+    }
+
+    /// Carry OPEN_ITEMS streams to this port of the session's own set (and say so in the Ack).
+    pub fn with_items_port(mut self, port: u16) -> Self {
+        self.items_port = Some(port);
         self
     }
 
@@ -124,9 +197,23 @@ impl ServerState {
         line.push('\n');
         let tmp = dir.join(format!(".{session}.tmp"));
         let dest = dir.join(session);
+        // On Windows the rename can fail for a moment while another process (a virus scanner, an indexer) still
+        // holds the new file, so a failed attempt is tried again until the timeout.
         let write = async {
-            tokio::fs::write(&tmp, line.as_bytes()).await?;
-            tokio::fs::rename(&tmp, &dest).await
+            loop {
+                let r = async {
+                    tokio::fs::write(&tmp, line.as_bytes()).await?;
+                    tokio::fs::rename(&tmp, &dest).await
+                }
+                .await;
+                match r {
+                    Ok(()) => return Ok(()),
+                    Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(32) => {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
         };
         let r = match tokio::time::timeout(SESSION_MAP_TIMEOUT, write).await {
             Ok(r) => r,
@@ -149,10 +236,14 @@ impl ServerState {
             sets,
             limits,
             sessions,
+            peers: PeerHub::new(),
+            test_peers: PeerHub::new(),
             shutdown: watch::channel(false).0,
             active: AtomicUsize::new(0),
             session_map: None,
             activities: None,
+            pause_file: None,
+            items_port: None,
         }
     }
 }
@@ -176,6 +267,9 @@ impl Drop for ActiveGuard {
 struct Entry {
     id: u64,
     install: String,
+    /// In the shared set: ended with it, not with the tester's own set.
+    /// The shared set this session plays in.
+    shared: Option<&'static str>,
     kill: Option<oneshot::Sender<End>>,
     /// Resolves once the session is fully gone (set released, entry removed).
     done: Option<oneshot::Receiver<()>>,
@@ -218,16 +312,19 @@ impl Registry {
         self: &Arc<Self>,
         tester: &str,
         install: &str,
+        shared: Option<&'static str>,
+        public: bool,
     ) -> Option<(SessionToken, oneshot::Receiver<End>)> {
         let mut g = self.live.lock().unwrap();
         let v = g.entry(tester.to_string()).or_default();
-        if v.len() >= self.max_per_tester {
+        // a public key holds one session, whatever the configured cap
+        if v.len() >= if public { 1 } else { self.max_per_tester } {
             return None;
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (ktx, krx) = oneshot::channel();
         let (dtx, drx) = oneshot::channel();
-        v.push(Entry { id, install: install.to_string(), kill: Some(ktx), done: Some(drx) });
+        v.push(Entry { id, install: install.to_string(), shared, kill: Some(ktx), done: Some(drx) });
         Some((SessionToken { reg: self.clone(), tester: tester.to_string(), id, _done: dtx }, krx))
     }
 
@@ -250,6 +347,8 @@ impl Registry {
     }
 
     /// End every session whose tester no longer has a key.
+    // shortcut: a key whose tier changes keeps its live session on the old tier; it applies from the next session
+    // (and the next set start). Upgrade when a tier change must end sessions: compare tiers here as well.
     fn revoke_except(&self, valid: &HashSet<String>) {
         let mut g = self.live.lock().unwrap();
         let gone: Vec<String> = g.keys().filter(|t| !valid.contains(*t)).cloned().collect();
@@ -266,11 +365,13 @@ impl Registry {
 }
 
 impl SessionEnder for Registry {
+    /// A shared set's name as the tester means every session in that set (whoever's it is).
     fn end(&self, tester: &str, why: End) -> Vec<u64> {
         let mut g = self.live.lock().unwrap();
         let mut ids = Vec::new();
-        if let Some(v) = g.get_mut(tester) {
-            for e in v.iter_mut() {
+        let set = shared_set(tester);
+        for (_, v) in g.iter_mut().filter(|(t, _)| set.is_some() || t.as_str() == tester) {
+            for e in v.iter_mut().filter(|e| set.is_none() || e.shared == set) {
                 ids.push(e.id);
                 if let Some(k) = e.kill.take() {
                     let _ = k.send(why.clone());
@@ -282,7 +383,12 @@ impl SessionEnder for Registry {
 
     fn live(&self, tester: &str, ids: &[u64]) -> usize {
         let g = self.live.lock().unwrap();
-        g.get(tester).map_or(0, |v| v.iter().filter(|e| ids.contains(&e.id)).count())
+        let shared = shared_set(tester).is_some();
+        g.iter()
+            .filter(|(t, _)| shared || t.as_str() == tester)
+            .flat_map(|(_, v)| v.iter())
+            .filter(|e| ids.contains(&e.id))
+            .count()
     }
 }
 
@@ -456,7 +562,11 @@ pub async fn serve(
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(st.limits.keys_poll).await;
-                let valid = st.keys.poll();
+                // File read and hashing are blocking IO: keep them off the async workers.
+                let k = st.clone();
+                let Ok(valid) = tokio::task::spawn_blocking(move || k.keys.poll()).await else {
+                    continue;
+                };
                 st.sessions.revoke_except(&valid);
             }
         })
@@ -561,13 +671,69 @@ fn adapt(sock: WebSocket) -> (BoxSink, BoxStream) {
     (sink, stream)
 }
 
+/// The online name in the shared set: at most 16 characters (the console's limit), `-2` and so on for more PCs of one tester.
+fn player_name(base: &str, nth: usize) -> String {
+    let tail = if nth > 1 { format!("-{nth}") } else { String::new() };
+    let keep = 16 - tail.len();
+    format!("{}{tail}", base.chars().take(keep).collect::<String>())
+}
+
 async fn reply(sink: &mut BoxSink, ack: &Ack) {
     let _ = sink.send(WsOut::Text(serde_json::to_string(ack).unwrap())).await;
 }
 
 async fn refuse(sink: &mut BoxSink, error: &str) {
-    reply(sink, &Ack { ok: false, session: None, slot: None, activity: None, error: Some(error.into()) }).await;
+    reply(sink, &Ack { ok: false, session: None, slot: None, activity: None, error: Some(error.into()), items: false, peer: None, player: None }).await;
     let _ = sink.send(WsOut::Close(1000)).await;
+}
+
+/// A tier=public key may start orbit or together only, with no chosen activity.
+fn not_on_our_servers(public: bool, session: &str, activity: Option<u16>) -> bool {
+    public && (!matches!(session, "orbit" | SHARED_SESSION) || activity.is_some())
+}
+
+#[cfg(test)]
+mod tier_tests {
+    use super::*;
+
+    #[test]
+    fn public_keys_get_orbit_and_together_only() {
+        for (sess, act, refused) in [
+            ("orbit", None, false),
+            ("together", None, false),
+            ("test-together", None, true),
+            ("mission1", None, true),
+            ("tower", None, true),
+            ("orbit", Some(164), true),
+            ("mission1", Some(164), true),
+            ("lab-test", None, true),
+        ] {
+            assert_eq!(not_on_our_servers(true, sess, act), refused, "{sess} {act:?}");
+            assert!(!not_on_our_servers(false, sess, act), "tester {sess} {act:?}");
+        }
+    }
+
+    #[test]
+    fn public_key_holds_one_session_a_tester_keeps_the_cap() {
+        let r = Arc::new(Registry::new(2));
+        let _a = r.register("pub", "i1", None, true).unwrap();
+        assert!(r.register("pub", "i2", None, true).is_none(), "second public session");
+        let _b = r.register("tst", "i1", None, false).unwrap();
+        let _c = r.register("tst", "i2", None, false).unwrap();
+        assert!(r.register("tst", "i3", None, false).is_none(), "tester cap unchanged");
+    }
+
+    #[test]
+    fn ending_one_shared_set_leaves_the_other_and_own_sessions() {
+        let r = Arc::new(Registry::new(3));
+        let _own = r.register("a", "i1", None, false).unwrap();
+        let _ours = r.register("a", "i2", shared_set("together"), false).unwrap();
+        let _test = r.register("a", "i3", shared_set("test-together"), false).unwrap();
+        let test = r.end("test-together", End::Staff);
+        let ours = r.end("together", End::Staff);
+        assert_eq!((test.len(), ours.len()), (1, 1));
+        assert_ne!(test, ours);
+    }
 }
 
 async fn session(s: Arc<ServerState>, sock: WebSocket) {
@@ -596,15 +762,28 @@ async fn session(s: Arc<ServerState>, sock: WebSocket) {
         tracing::info!(%install, "handshake refused: unknown key");
         return refuse(&mut sink, "unknown key").await;
     };
-    let (tester, account) = (hit.tester, hit.account);
+    let (tester, account, public) = (hit.tester, hit.account, hit.public);
+    // a shared set is named by this; a tester of that name would share it with everyone
+    if shared_set(&tester).is_some() {
+        return refuse(&mut sink, "unknown key").await;
+    }
+    let shared = shared_set(&hello.session);
     if !SESSIONS.contains(&hello.session.as_str()) {
         return refuse(&mut sink, "unknown session").await;
+    }
+    if not_on_our_servers(public, &hello.session, hello.activity) {
+        return refuse(&mut sink, "not available on Our servers").await;
+    }
+    // "server full" because every launcher already waits and tries again on it.
+    if (public || shared.is_some()) && s.pause_file.as_ref().is_some_and(|p| paused(p, &tester)) {
+        tracing::info!(%tester, %install, "handshake refused: paused for maintenance");
+        return refuse(&mut sink, "server full").await;
     }
     if let Some(a) = hello.activity {
         if hello.session != "mission1" {
             return refuse(&mut sink, "activity needs the mission1 session").await;
         }
-        if !s.activities.as_ref().is_some_and(|set| set.contains(&a)) {
+        if !s.activities.as_ref().is_some_and(|set| set.contains(a)) {
             return refuse(&mut sink, "activity not offered").await;
         }
     }
@@ -612,15 +791,31 @@ async fn session(s: Arc<ServerState>, sock: WebSocket) {
     for w in s.sessions.supersede(&tester, &hello.install_id) {
         let _ = tokio::time::timeout(SUPERSEDE_WAIT, w).await;
     }
-    let Some((token, kill_rx)) = s.sessions.register(&tester, &hello.install_id) else {
+    let Some((token, kill_rx)) = s.sessions.register(&tester, &hello.install_id, shared, public) else {
         tracing::info!(%tester, %install, "handshake refused: too many sessions");
         return refuse(&mut sink, "too many sessions").await;
     };
     let session_id = new_session_id();
+    let (out, out_rx) = out_queue();
+    // A number in the shared set, before its (maybe slow) start; kept until the session is gone.
+    let seat = if let Some(set) = shared {
+        let hub = if set == TEST_SHARED_SESSION { &s.test_peers } else { &s.peers };
+        match hub.join(&tester, &hello.install_id, out.clone()) {
+            Some(seat) => Some(seat),
+            None => return refuse(&mut sink, "server full").await,
+        }
+    } else {
+        None
+    };
+    // A shared set belongs to everyone: one set, whoever is in it, with no account or activity.
+    let (set_tester, set_account) = match shared {
+        Some(set) => (set, None),
+        None => (tester.as_str(), account.as_ref()),
+    };
     // Detached, so a shutdown cannot abandon a half-started set.
     let lease = match s
         .sets
-        .acquire_detached(&tester, account.as_ref(), &session_id, &hello.session, hello.activity)
+        .acquire_detached(public, set_tester, set_account, &session_id, &hello.session, hello.activity)
         .await
     {
         Ok(Ok(l)) => l,
@@ -639,18 +834,35 @@ async fn session(s: Arc<ServerState>, sock: WebSocket) {
     s.write_session_map(&tester, &session_id, &lease.log_session, lease.slot).await;
     reply(
         &mut sink,
-        &Ack { ok: true, session: Some(session_id.clone()), slot: Some(lease.slot), activity: hello.activity, error: None },
+        &Ack {
+            ok: true,
+            session: Some(session_id.clone()),
+            slot: Some(lease.slot),
+            activity: hello.activity,
+            error: None,
+            items: s.items_port.is_some(),
+            peer: seat.as_ref().map(|p| p.n),
+            player: seat.as_ref().map(|p| player_name(account.as_ref().map_or(&tester, |a| &a.name), p.nth)),
+        },
     )
     .await;
-    let (out, out_rx) = out_queue();
-    let mux = Mux::new(
+    let mux = Mux::with_peer(
         Side::Server(lease.targets.clone()),
         out,
         s.ports.clone(),
         format!("{tester}/{session_id}"),
+        Limits::default(),
+        s.items_port,
+        seat.as_ref().map(|p| p.link()),
     );
     let end = pump(mux, stream, sink, out_rx, Some(kill_rx)).await;
     tracing::info!(%tester, session = %session_id, ?end, "session end");
     lease.finish().await;
+    drop(seat); // the number is free before a waiting reconnect proceeds
     drop(token);
+}
+
+/// Whether the pause file holds `tester` off. A file that is there but cannot be read holds everyone off.
+fn paused(file: &std::path::Path, tester: &str) -> bool {
+    file.exists() && !std::fs::read_to_string(file).is_ok_and(|t| t.lines().any(|l| l.trim() == tester))
 }

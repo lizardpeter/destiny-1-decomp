@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Windows and macOS: run `up` inside a Linux container with the repository mounted. NOT YET RUN.
+#
+#   docker compose -f ps4/hosting/compose.yaml up --build
+#
+# Your own inputs (README.md, "Inputs you bring") are mounted read-only from D1_HOSTING_INPUTS (a folder outside the
+# repository) and named by D1_EBOOT and D1_MANIFEST as paths INSIDE the container, e.g. /inputs/<file>.
+# Only the relay's port is published, and only on 127.0.0.1 of your machine.
+name: d1-hosting
+services:
+  hosting:
+    build:
+      context: ../..
+      dockerfile: ps4/hosting/Containerfile
+    command: ["--listen", "0.0.0.0:8475"]
+    ports:
+      - "127.0.0.1:8475:8475"
+    environment:
+      D1_EBOOT: ${D1_EBOOT:-}
+      D1_MANIFEST: ${D1_MANIFEST:-}
+      D1_NODE: ${D1_NODE:-}
+      D1_TIGER_DIR: ${D1_TIGER_DIR:-}
+      D1_BUNDLES_DIR: ${D1_BUNDLES_DIR:-}
+    volumes:
+      - ../..:/repo
+      - d1-state:/state       # settings, logs, stores and the tester key (copy the key out: README.md)
+      - d1-target:/target     # cargo's build output
+      - ${D1_HOSTING_INPUTS:-/var/empty}:/inputs:ro
+volumes:
+  d1-state:
+  d1-target:

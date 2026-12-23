@@ -56,6 +56,10 @@ def begin_den():
     sc_den.wake()
 
 script sc_den():
+    # Armed when the scene starts, not after the fights before it: a trigger the party passed during an
+    # earlier fight stays fired, so a group that waits on it is placed. Ours, inferred from the tester's run
+    # (a phase that never ended behind a fight); the trigger rows say nothing about the order.
+    pt_bottom_hydra.reset()
     fight([sq_entrance_fallen, sq_entrance_vex])
     fight([sq_bottom_fallen, sq_bottom01, sq_bottom02, sq_snipers])
     sleep_until(pt_bottom_hydra.is_triggered())

@@ -13,19 +13,44 @@
 # in the rows.
 
 @activity_bundle(0x15823806)
+bool placed_cabal_playfight_squad = false
+bool placed_taken_playfight_squad = false
+bool placed_upper_phalanx_squad = false
+bool placed_upper_bridge_psion_squad01 = false
+bool placed_lower_bridge_phalanx_squad01 = false
+bool placed_lower_bridge_phalanx_squad02 = false
+bool placed_bridge_anchor_squad = false
+bool placed_upper_bridge_phalanx_squad01 = false
+bool placed_upper_bridge_phalanx_squad02 = false
+bool placed_elevator_psion_squad01 = false
+bool placed_elevator_psion_squad02 = false
+bool placed_elevator_psion_squad03 = false
+bool placed_elevator_phalanx_squad01 = false
+bool placed_elevator_phalanx_squad02 = false
+objective mission_darksnow_airfield_objective
+squad cabal_playfight_squad
 squad taken_playfight_squad
 squad upper_phalanx_squad
-squad elevator_phalanx_squad01
-squad elevator_phalanx_squad02
 squad elevator_psion_squad01
 squad elevator_psion_squad02
 squad elevator_psion_squad03
+squad elevator_phalanx_squad01
+squad elevator_phalanx_squad02
 squad upper_bridge_psion_squad01
+squad upper_bridge_phalanx_squad01
+squad upper_bridge_phalanx_squad02
 squad lower_bridge_phalanx_squad01
 squad lower_bridge_phalanx_squad02
 squad bridge_anchor_squad
-squad upper_bridge_phalanx_squad01
-squad upper_bridge_phalanx_squad02
+device airfield_door_device
+trigger_volume upper_blight_volume
+player_trigger upper_blight_trigger bind(upper_blight_volume)
+trigger_volume bridge_blight_volume
+player_trigger bridge_blight_trigger bind(bridge_blight_volume)
+trigger_volume phalanx_exfil_spawn_volume
+player_trigger phalanx_exfil_spawn_trigger bind(phalanx_exfil_spawn_volume)
+trigger_volume elevator_blight_volume
+player_trigger elevator_blight_trigger bind(elevator_blight_volume)
 
 def place_group(squads):
     for sq in squads:
@@ -67,8 +92,90 @@ def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
 
-def place_airfield():
-    place_squads([taken_playfight_squad, upper_phalanx_squad], [])
-    place_squads([elevator_phalanx_squad01, elevator_phalanx_squad02, elevator_psion_squad01, elevator_psion_squad02, elevator_psion_squad03], [])
-    place_squads([upper_bridge_psion_squad01, lower_bridge_phalanx_squad01, lower_bridge_phalanx_squad02, bridge_anchor_squad], [])
-    place_squads([upper_bridge_phalanx_squad01, upper_bridge_phalanx_squad02], [])
+# A squad down by n of its size (ours: counted only once the client reported it alive).
+def thinned(sq, size, n):
+    return sq.was_reported_alive() and sq.alive_count() <= size - n
+
+# The airfield as lanes of beats (see beats.mjs; the 56578 reference notes' tasks, triggers and gaps; its Taken effect, blights, schism objects and carrier
+# panels are not written). The elevator squads come at the elevator blight's trigger 4.6 s in (ours: the carrier panel's own trigger is a prefab row).
+def begin_airfield():
+    for sq in [cabal_playfight_squad, taken_playfight_squad, upper_phalanx_squad, elevator_psion_squad01, elevator_psion_squad02, elevator_psion_squad03, elevator_phalanx_squad01, elevator_phalanx_squad02, upper_bridge_psion_squad01, upper_bridge_phalanx_squad01, upper_bridge_phalanx_squad02, lower_bridge_phalanx_squad01, lower_bridge_phalanx_squad02, bridge_anchor_squad]:
+        sq.set_objective(mission_darksnow_airfield_objective)
+    cabal_playfight_squad.set_task("cabal_playfight")
+    cabal_playfight_squad.place()
+    placed_cabal_playfight_squad = true
+
+def harvester_crash():
+    pass
+
+def exfil():
+    taken_playfight_squad.set_task("taken_playfight")
+    taken_playfight_squad.place()
+    placed_taken_playfight_squad = true
+    airfield_door_device.set_device_position(0)
+    lane_upper.wake()
+    lane_bridge.wake()
+    lane_exfil.wake()
+    lane_elevator.wake()
+
+script lane_upper():
+    upper_blight_trigger.reset()
+    sleep_until(upper_blight_trigger.is_triggered())
+    sleep(5)
+    upper_phalanx_squad.set_task("upper_phalanx")
+    upper_phalanx_squad.place()
+    placed_upper_phalanx_squad = true
+
+script lane_bridge():
+    bridge_blight_trigger.reset()
+    sleep_until(bridge_blight_trigger.is_triggered())
+    sleep(4.9)
+    upper_bridge_psion_squad01.set_task("upper_bridge_psion")
+    upper_bridge_psion_squad01.place()
+    placed_upper_bridge_psion_squad01 = true
+    lower_bridge_phalanx_squad01.set_task("lower_bridge_phalanx")
+    lower_bridge_phalanx_squad01.place()
+    placed_lower_bridge_phalanx_squad01 = true
+    lower_bridge_phalanx_squad02.set_task("lower_bridge_phalanx")
+    lower_bridge_phalanx_squad02.place()
+    placed_lower_bridge_phalanx_squad02 = true
+    bridge_anchor_squad.set_task("bridge_anchor")
+    bridge_anchor_squad.place()
+    placed_bridge_anchor_squad = true
+
+script lane_exfil():
+    phalanx_exfil_spawn_trigger.reset()
+    sleep_until(phalanx_exfil_spawn_trigger.is_triggered())
+    sleep(0.6)
+    upper_bridge_phalanx_squad01.set_task("upper_bridge_phalanx")
+    upper_bridge_phalanx_squad01.place()
+    placed_upper_bridge_phalanx_squad01 = true
+    upper_bridge_phalanx_squad02.set_task("upper_bridge_phalanx")
+    upper_bridge_phalanx_squad02.place()
+    placed_upper_bridge_phalanx_squad02 = true
+
+script lane_elevator():
+    elevator_blight_trigger.reset()
+    sleep_until(elevator_blight_trigger.is_triggered())
+    sleep(4.6)
+    elevator_psion_squad01.set_task("elevator_psion")
+    elevator_psion_squad01.place()
+    placed_elevator_psion_squad01 = true
+    elevator_psion_squad02.set_task("elevator_psion")
+    elevator_psion_squad02.place()
+    placed_elevator_psion_squad02 = true
+    elevator_psion_squad03.set_task("elevator_psion")
+    elevator_psion_squad03.place()
+    placed_elevator_psion_squad03 = true
+    elevator_phalanx_squad01.set_task("elevator_phalanx")
+    elevator_phalanx_squad01.place()
+    placed_elevator_phalanx_squad01 = true
+    elevator_phalanx_squad02.set_task("elevator_phalanx")
+    elevator_phalanx_squad02.place()
+    placed_elevator_phalanx_squad02 = true
+
+# the ship arrives: everything still standing falls
+def ship_arrived():
+    sleep(0.1)
+    for sq in [cabal_playfight_squad, taken_playfight_squad, upper_phalanx_squad, elevator_psion_squad01, elevator_psion_squad02, elevator_psion_squad03, elevator_phalanx_squad01, elevator_phalanx_squad02, upper_bridge_psion_squad01, upper_bridge_phalanx_squad01, upper_bridge_phalanx_squad02, lower_bridge_phalanx_squad01, lower_bridge_phalanx_squad02, bridge_anchor_squad]:
+        sq.kill()

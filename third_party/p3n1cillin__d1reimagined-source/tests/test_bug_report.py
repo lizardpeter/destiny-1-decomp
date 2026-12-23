@@ -39,7 +39,8 @@ class ZipReadBack(unittest.TestCase):
                 self.assertEqual(z.namelist(), ['report.txt', 'run/boot/d1-responder.err', 'launcher/destiny-launcher.log'])
                 self.assertEqual(z.read('report.txt'), b'hello report\n')
                 self.assertEqual(z.read('launcher/destiny-launcher.log'), b'a\x00b\n')
-                self.assertTrue(all(i.compress_type == zipfile.ZIP_STORED for i in z.infolist()))
+                # small members stay stored, bigger ones are deflated (the unit test deflate_tests checks both against its own inflater)
+                self.assertTrue(all(i.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) for i in z.infolist()))
 
 
 class WindowsSide(unittest.TestCase):
@@ -133,7 +134,7 @@ class WindowsSide(unittest.TestCase):
 
     def test_the_zip_goes_to_the_desktop_with_the_agreed_name(self):
         self.assertIn('FOLDERID_Desktop', self.src)
-        self.assertRegex(self.src, r'D1Reimagined-report-')
+        self.assertRegex(self.src, r'ProjectTiger-report-')
 
     def test_auto_submit_uses_redaction_and_pending_cap(self):
         upload = (LAUNCHER / 'src' / 'report_upload.cpp').read_text(encoding='utf-8')
@@ -144,6 +145,38 @@ class WindowsSide(unittest.TestCase):
         self.assertIn('kAutoPendingCap', upload)
         self.assertIn('maybeAutoReport(', main)
         self.assertIn('waitForAutoSubmit(', main)
+
+    def test_the_play_trace_goes_in_the_report_only_while_the_terms_are_accepted(self):
+        # Auto reports and "Save bug report" gather through the same collect(): the trace is read there (head and tail when it is huge),
+        # never counted against the logs' share, and left out unless the launcher said the tester terms are accepted.
+        self.assertIn('readTrace(', self.src)
+        self.assertIn('isPlaytraceName(', self.src)
+        self.assertIn('joinPlaytraceEnds(', self.src)
+        self.assertIn('if (d1l::isPlaytraceName(s.name) && !includeTrace) continue;', self.src)
+        self.assertIn('run-sibling/" + c.name + "/playtrace.txt"', self.src)   # a mission1 session records beside its launcher.log
+        self.assertIn('"playtrace.txt"', self.core)                             # on the allow-list
+        diag = (LAUNCHER / 'src' / 'diag.cpp').read_text(encoding='utf-8')
+        self.assertIn('" note trimmed "', diag)                                  # the marker line of the contract: E <t> note trimmed <n> bytes
+        self.assertIn('lastPlaytraceTime(head)', diag)                          # t = the last time of the kept start, never 0 after real lines
+        # a trace over head + tail (10 MB) is always cut when read, not only when the zip is over the cap
+        self.assertIn('kTraceReadMax = d1l::kTraceKeepHead + d1l::kTraceKeepTail', self.src)
+        self.assertIn('kTraceKeepHead = 2u * 1024u * 1024u', (LAUNCHER / 'include' / 'd1l' / 'diag.h').read_text(encoding='utf-8'))
+        self.assertIn('kTraceKeepTail = 8u * 1024u * 1024u', (LAUNCHER / 'include' / 'd1l' / 'diag.h').read_text(encoding='utf-8'))
+        main = (LAUNCHER / 'src' / 'destiny_main.cpp').read_text(encoding='utf-8')
+        self.assertIn('setIncludePlayTrace(termsInForce())', main)
+        self.assertIn('autoReportsAllowed(d1l_wizard::testerMode(), app.termsAccepted', main)   # accepted terms = automatic reports on
+
+    def test_queued_reports_follow_the_terms(self):
+        up = (LAUNCHER / 'src' / 'report_upload.cpp').read_text(encoding='utf-8')
+        main = (LAUNCHER / 'src' / 'destiny_main.cpp').read_text(encoding='utf-8')
+        retry = up[up.index('void retryPending(HWND notify) {'):]
+        # the quiet retry skips an automatic report, or one holding a play trace, unless the terms are accepted; before the count is written or anything is sent
+        self.assertLess(retry.index('d1l::pendingMaySend(meta, zip, termsInForce, autoReportsSwitch)'), retry.index('writePendingState(before + 1)'))
+        self.assertIn('int purgePendingForDecline()', up)
+        self.assertIn('d1l::pendingMaySend(meta, zip, false)', up)                # the purge deletes exactly what may not be sent
+        # a decline or a withdraw purges the queue, and the retry is told whether the terms are in force
+        self.assertIn('d1_upload::purgePendingForDecline()', main)
+        self.assertIn('d1_upload::setTermsInForce(termsInForce())', main)
 
 
 if __name__ == '__main__':

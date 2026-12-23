@@ -3,7 +3,7 @@
 //
 // Destiny.exe: one Windows program to double-click.
 //
-// Adapted for D1 Reimagined from the Platinum Banner launcher by xpbeats00-sudo (window, job object,
+// Adapted for Project Tiger from the Platinum Banner launcher by xpbeats00-sudo (window, job object,
 // game-window watch and error dialogs are theirs). It starts this repository's own contained boot
 // path (tools/launcher/Start-D1Session.ps1, which runs tools/ps4_setup/d1-full-game.ps1 or
 // d1-agr-run.ps1) as a hidden child inside a job object that kills everything it started when the
@@ -24,6 +24,9 @@
 //   Destiny.exe --orbit              start at once: the geared Guardian at orbit, the Director open
 //   Destiny.exe --mission1           start at once: A Guardian Rises, hand-played
 //   Destiny.exe --tower              start at once: the Tower, by the story's own door
+//   Destiny.exe --activity <index>   the Mission 1 session with that story mission, strike or raid (our servers only; tools/launcher/activities.tsv);
+//                                    alone it starts at once, with --mission1 it is the same
+//   Destiny.exe --test --orbit       with a session or --activity: start it on the Test server instead of our servers
 //   Destiny.exe --dry-run [session]  print the commands each session would run; start nothing
 #include <windows.h>
 #include <shellapi.h>
@@ -41,31 +44,46 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <chrono>
+#include <condition_variable>
+#include <cwchar>
+#include <cwctype>
 
 #include "d1l/account.h"
+#include "d1l/activities.h"
 #include "d1l/diag.h"
 #include "d1l/file_guard.h"
 #include "d1l/session.h"
 #include "d1l/session_track.h"
+#include "d1l/terms.h"
 #include "d1l/upload.h"
-#ifdef D1L_WEBVIEW_UI
-#include "d1l/ui_bridge.h"
-#endif
+#include "d1l/what_works.h"
+#include "d1l/ui_bridge.h"  // portable (d1l_core); the info poll uses it in both UIs
 #include "account_ui.h"
+#include "activity_picker.h"
+#include "mission_status.h"
+#include "notice.h"
 #include "bug_report.h"
 #include "event_log.h"
 #include "d1l/hosted.h"
 #include "destiny_settings.h"
+#include "diag_win.h"
 #include "home_ui.h"
 #include "hosted_win.h"
+#include "items_launch.h"
 #include "report_upload.h"
 #include "resource.h"
 #include "setup_wizard.h"
+#include "ingame_report_win.h"
+#include "d1l/ingame_report.h"
 #include "snapshot.h"
+#include "terms_ui.h"
 #include "ui_controls.h"
 #include "ui_draw.h"
 #include "ui_gfx.h"
 #include "update.h"
+#include "remote_knobs.h"
 #include "update_win.h"
 #ifdef D1L_WEBVIEW_UI
 #include "webview_host.h"
@@ -87,15 +105,20 @@ constexpr int kIdOrbit = 101, kIdMission = 102, kIdTower = 105;  // WM_COMMAND i
 constexpr UINT_PTR kTimer = 1;
 constexpr UINT kMsgChecked = WM_APP + 1;  // the file check finished
 constexpr UINT kMsgRelay = WM_APP + 2;    // the request for the servers' address finished (wParam: which request)
+constexpr UINT kMsgFriends = WM_APP + 4;  // a friends request of the web home finished (friendsReply())
 constexpr UINT kMsgAccount = WM_APP + 3;  // the request for the account (GET, or the PUT of the Guardian dialog) finished (wParam: which, lParam: 1 for a PUT)
+constexpr UINT kMsgLanguages = WM_APP + 5;  // the scan of the game's packages finished (languagesReply)
 
 // Waiting: the servers said "full" (exit 75) or "new key" (exit 76): a countdown, then the script is started again.
 enum class Phase { Choose, Checking, Starting, Playing, Waiting, Updating };
 
 struct App {
+    bool configSnapped = false;  // configAtStart holds user\config.json as the launcher left it for this session
+    std::string configAtStart;
     std::wstring root;      // the repository (the folder above tools\launcher)
     std::wstring pwsh;      // PowerShell 7
     std::wstring logPath;   // what the start script wrote
+    std::wstring remoteSettings;  // this start's settings file: launcher.env plus the server's client knobs ("" = launcher.env as it is)
     HWND window = nullptr;
     HANDLE job = nullptr, process = nullptr;
     Phase phase = Phase::Choose;
@@ -114,6 +137,8 @@ struct App {
     bool scriptEndLogged = false;
     std::string runFolderLogged;    // the run folder the start log named, once written to the timeline
     bool gameSeen = false;
+    HWND gameHwnd = nullptr;  // the game window last seen: the launcher comes forward only once it is gone (a frozen game leaves its window a moment)
+    ULONGLONG gameGoneWaitSince = 0;
     int exitCode = 0;
     std::atomic<bool> checking{false};
     std::wstring checkResult;  // set by the checking thread before kMsgChecked is posted
@@ -121,6 +146,7 @@ struct App {
     // The emulator's files (config.json, the input_config ini files) while they are changed for the session.
     std::vector<std::unique_ptr<d1l::FileGuard>> guards;
     bool setupNeeded = false;  // tester mode: the preflight failed on something the setup window fixes
+    std::wstring gameWarning;  // set by the checking thread: game files that are online-only in OneDrive (non-blocking; shown as the notice)
     std::wstring notice;  // shown on the progress screen: a stale recovery ran, a setting was ignored
     // Presentation.
     std::wstring statusLine = L"Choose where to start", detailLine;  // the home note / the progress screen's text
@@ -136,9 +162,16 @@ struct App {
     bool gfxReported = false;  // the "lost the graphics device" box was shown
     bool crashOffered = false; // the failed-start dialog on screen offers "Send a crash report"
     bool saveReportAsked = false;  // "Save bug report" on the Starting screen was pressed: written after the frame
+    bool endSessionAsked = false;  // "End session" on the Playing screen of a Missions & strikes session was pressed: done after the frame
     bool openCrashReport = false;  // that button was pressed: open the dialog after the frame
     // The hosted servers. The address lives in memory only: never shown, logged, stored, put in a report or in this process' environment.
     bool hosted = false;           // this start plays on the hosted servers
+    bool testRequested = false;    // the web home chose "Test server": the next start() is a test start
+    bool togetherRequested = false;  // and its "Play together": the next start() is the Test servers' shared set
+    bool testTogether = false;       // this start is that set (-Session test-together)
+    bool testPlay = false;         // this start plays on the test server (launcher.env D1_TEST_RELAY_URL), its own session choices, no shared set
+    bool localPlay = false;        // ... on the player's own local relay (launcher.env D1_LOCAL_RELAY_URL): reports of it are marked and never uploaded
+    int itemsPort = 0;             // the local port chosen for the item manager of this hosted start (d1items::hostedBegin); 0: none
     std::string relayUrl;          // the address of this Play, kept for the 75 and 76 retries
     std::string testerId;          // the tester id of this Play's relay answer ("" when none); not cleared with the address, a report after the session needs it
     bool localChecked = false;     // the checks that need no address are done (the hosted start asks for the address after them)
@@ -154,17 +187,54 @@ struct App {
     std::atomic<unsigned> accountGen{0};  // which account request counts
     d1l::AccountAnswer accountAnswer;     // the answer of request accountAnswerGen (relayLock)
     unsigned accountAnswerGen = 0;
+    unsigned accountKeyChanges = 0;       // d1_hosted::keyChanges() when the request that counts was made
     bool keyDialog = false;        // the dialog on screen has "Enter key" as button 2
+    bool pageRename = false;       // the PUT under way is the Servers page's: its answer goes there, not to the ImGui dialog
+    bool startOverAsked = false;   // the "Start over on This PC?" confirm is on screen (button 3 sets the Guardian aside)
+    bool accountRetryOffered = false;  // the first-run "Can't check your Guardian name" dialog is on screen (button 4: Retry)
+    bool retryPlayAsked = false;       // Retry was pressed: Play again (run after the frame)
     bool openKeyBox = false;       // that button was pressed: open Setup at the key box after the frame
     d1l::RetryKind retryKind = d1l::RetryKind::None;
     int retriesFull = 0, retriesKey = 0, waitSeconds = 0;
     ULONGLONG waitStart = 0;
     int deferredAutostart = 0;
+    // Missions & strikes (activities.tsv): the list, the activity of this start (0: none; Mission 1 on our servers only), the last one picked,
+    // and the list screen.
+    std::vector<d1l::Activity> activities;
+    std::vector<d1l::WorkSection> whatWorks;  // what-works.txt, read once at start; empty (file missing or unreadable): the home screen has no panel
+    int activity = 0;
+    int activityPick = 0;
+    bool pickerOpen = false;
+    d1ui::PickerState picker;
+    d1ui::PickerAct pickerPending;
     bool retryUpdateAsked = false;
     bool updatingRestart = false;
     bool autoReportSent = false;
+    std::wstring reportNote;         // "Report sent (R-...)": shown on Home until reportNoteUntil (GetTickCount64)
+    ULONGLONG reportNoteUntil = 0;
+    // The tester terms (tester release only; d1l/terms.h): the text of tools/launcher/terms.txt and the stored decision for its version (accepted, declined,
+    // or none yet). Play is never locked: with no decision, the first Play shows the terms screen (termsGate) and either answer then starts it (playAfterTerms).
+    // termsReadOnly is the accepted terms read again from Settings; termsGate is the screen with Accept / Don't accept (first Play, or Read while not accepted).
+    d1l::Terms terms;
+    bool termsAccepted = false;
+    bool termsDeclined = false;
+    bool termsDeclinedInMemory = false;  // "Don't accept" could not be written to the state file: it still holds for this run
+    bool termsReadOnly = false;
+    bool termsGate = false;
+    struct PlayAfterTerms {
+        bool set = false;
+        d1l::Session session = d1l::Session::Orbit;
+        int activity = 0;
+        bool test = false;  // the Play was for the Test server
+        bool together = false;  // and for its shared set
+    } playAfterTerms;
+    bool withdrawAsked = false;  // the Withdraw confirm is on screen (button 3 withdraws)
+    d1ui::TermsAct termsAct = d1ui::TermsAct::None;  // what the last frame's terms screen asked for (run after the frame)
+    d1ui::TermsView termsView;
 #ifdef D1L_WEBVIEW_UI
     std::unique_ptr<d1ui::WebViewHost> webUi;
+    std::string webInfoSent;     // the last state/info posted ("" while the home is not shown)
+    bool webHomeFailed = false;  // WebView2 is missing or broke: the ImGui home stays
 #endif
 } app;
 
@@ -209,24 +279,137 @@ std::wstring stateFile() {
     return appdata.empty() ? std::wstring() : appdata + L"\\d1reimagined\\launcher-state.txt";
 }
 
+int cliActivity = 0;  // --activity <index> on the command line
+
+constexpr wchar_t kActivitiesRel[] = L"\\tools\\launcher\\activities.tsv";
+constexpr wchar_t kAllowRel[] = L"\\tools\\launcher\\remote-knobs.allow";  // the knobs the server may switch (ships with each release)
+
+// The Missions & strikes list, from the repository; empty when the file is missing (the tile then opens an empty list: Play stays off).
+void loadActivities() {
+    std::vector<std::string> warnings;
+    app.activities = d1l::parseActivities(readFile(app.root + kActivitiesRel), &warnings);
+    for (const std::string& w : warnings) d1_events::write(L"activities: " + widen(w));
+    int pick = 0;
+    if (d1l::parseLastPick(readFile(stateFile()), pick) && d1l::findActivity(app.activities, pick)) app.activityPick = pick;
+}
+
+// The live mission status (d1l/mission_status.h): fetched once at startup on a thread of its own, held to 3 s; the list shows the baked labels
+// until it lands and keeps them on any failure. Nothing is cached and the start never waits for it.
+d1l::MissionStatusBoard& missionBoard() {
+    static d1l::MissionStatusBoard* const board = new d1l::MissionStatusBoard;  // never destroyed: the fetch thread may outlive main
+    return *board;
+}
+
+void startMissionStatusFetch() {
+    std::string releaseUrl = d1l::kLatestReleaseUrl;
+    if (const std::wstring over = d1lw::envVar(widen(d1l::kApiOverrideEnv).c_str()); !over.empty()) releaseUrl = narrow(over);
+    const std::string url = d1l::missionStatusUrl(releaseUrl, narrow(d1lw::envVar(widen(d1l::kMissionStatusUrlEnv).c_str())));
+    if (url.empty() || d1lw::envVar(widen(d1l::kNoRemoteKnobsEnv).c_str()) == L"1") return;
+    const HWND window = app.window;
+    try {
+        const ULONGLONG began = GetTickCount64();
+        std::thread([url, window, began] {
+            try {
+                std::string body, error;
+                if (!d1_update::fetchSmallText(url, d1l::kMissionStatusMaxBytes, d1l::kMissionStatusTimeoutMs, body, error, false)) return;
+                if (GetTickCount64() - began > static_cast<ULONGLONG>(d1l::kMissionStatusTimeoutMs)) return;  // the 3 s is in all: a late answer is dropped
+                d1l::MissionStatusMap m = d1l::parseMissionStatus(body);
+                if (m.empty()) return;
+                missionBoard().set(std::move(m));
+                if (window) InvalidateRect(window, nullptr, FALSE);
+            } catch (...) {
+            }
+        }).detach();
+    } catch (...) {
+    }
+}
+
 void saveLastSession(d1l::Session s) {
     const std::wstring file = stateFile();
     if (file.empty()) return;
     d1lw::makeDirs(file.substr(0, file.find_last_of(L'\\')));
-    d1lw::writeFile(file, d1l::formatLastSession(s));  // best effort: a failure only loses the default tile
+    // The tester terms' acceptance lives in this file too: carried over, never dropped by a new "last session".
+    d1lw::writeFile(file, d1l::formatLastSession(s, app.activity, app.activityPick) + d1l::termsAcceptedLines(readFile(file)));  // best effort: a failure only loses the default tile
 }
 
-// Tester mode with This PC servers: the Tower needs inputs a release does not ship (on our servers it plays the hosted set).
-bool towerBlocked() { return d1l_wizard::testerMode() && d1_hosted::servers(true) != d1l::Servers::Hosted; }
+// --- the tester terms (d1l/terms.h) ------------------------------------------------------------------------------------------------
+constexpr wchar_t kTermsRel[] = L"\\tools\\launcher\\terms.txt";
 
-// The tile of the last session, when it is a visible one (the Tower is greyed out in the tester release with This PC servers).
+// True when the terms apply (a tester release), their file is valid and nothing is stored for their version: the first Play asks. The lab is never asked.
+bool termsUndecided() { return d1l_wizard::testerMode() && app.terms.valid() && !app.termsAccepted && !app.termsDeclined; }
+// True when recording and automatic reports are in force.
+bool termsInForce() { return d1l::playTraceOn(d1l_wizard::testerMode(), app.termsAccepted); }
+
+// Reads the acceptance again (the state file against the terms' version) and tells whoever shows or uses it.
+// The Settings switch (and the lab's environment override) as the quiet retry sees it.
+void syncAutoReportsSwitch() {
+    d1_upload::setAutoReportsSwitch(d1l::autoReportsEnabled(d1l::parseKnobs(readFile(settingsFile())), narrow(d1lw::envVar(L"D1_LAUNCHER_AUTO_REPORTS"))));
+}
+
+void refreshTerms() {
+    const d1l::TermsDecision decision = d1l::termsDecision(readFile(stateFile()), app.terms);
+    app.termsAccepted = decision == d1l::TermsDecision::Accepted;
+    app.termsDeclined = decision == d1l::TermsDecision::Declined || (decision == d1l::TermsDecision::None && app.termsDeclinedInMemory && app.terms.valid());
+    d1l_settings::setTermsStatus(app.termsAccepted, app.terms.version);
+    d1_report::setIncludePlayTrace(termsInForce());
+    d1_upload::setTermsInForce(termsInForce());
+    syncAutoReportsSwitch();
+}
+
+void loadTerms() {
+    app.terms = d1l::parseTerms(readFile(app.root + kTermsRel));
+    if (d1l_wizard::testerMode() && !app.terms.valid()) d1_events::write(L"terms: tools\\launcher\\terms.txt is missing or has no version: no play trace, no automatic reports");
+    refreshTerms();
+}
+
+// "Accept": stores the version and the time; recording and reports are on from here. False when it could not be saved (nothing is turned on).
+bool acceptTerms() {
+    if (!app.terms.valid()) return false;
+    const std::wstring file = stateFile();
+    if (file.empty()) return false;
+    d1lw::makeDirs(file.substr(0, file.find_last_of(L'\\')));
+    if (!d1lw::writeFile(file, d1l::withTermsAccepted(readFile(file), app.terms.version, d1_events::nowUtcIso()))) {
+        d1_events::write(L"terms: the acceptance could not be saved");
+        d1ui::modalShow("Could not save your answer", "Destiny could not write its state file, so the terms cannot be accepted. Check that your user folder is writable.", {{"OK", 1, true}});
+        return false;
+    }
+    app.termsDeclinedInMemory = false;
+    // The Settings "Automatic reports" switch (D1_LAUNCHER_AUTO_REPORTS in launcher.env) is the durable control: accepting leaves it as it is.
+    d1_events::write(L"terms: accepted, version " + widen(app.terms.version));
+    refreshTerms();
+    return true;
+}
+
+// "Don't accept" and "Withdraw": the decline is stored for this version (the latest decision wins); nothing is recorded and nothing is sent
+// automatically from here, and queued automatic reports and reports holding a play trace are deleted. Play is not affected.
+void declineTerms(bool withdraw) {
+    const std::wstring file = stateFile();
+    bool saved = false;
+    if (!file.empty() && app.terms.valid()) {
+        d1lw::makeDirs(file.substr(0, file.find_last_of(L'\\')));
+        saved = d1lw::writeFile(file, d1l::withTermsDeclined(readFile(file), app.terms.version, d1_events::nowUtcIso()));
+    }
+    if (!saved && app.termsAccepted) {  // the write failed and it was accepted: say so, it still is
+        d1_events::write(L"terms: the withdrawal could not be saved");
+        d1ui::modalShow("Could not withdraw", "Destiny could not write its state file, so the terms are still accepted.", {{"OK", 1, true}});
+        return;
+    }
+    app.termsDeclinedInMemory = !saved;  // not accepted either way: nothing is recorded for this run
+    d1_events::write(withdraw ? L"terms: withdrawn" : L"terms: not accepted");
+    refreshTerms();
+    const int purged = d1_upload::purgePendingForDecline();
+    if (purged > 0) d1_events::write(L"terms: deleted " + std::to_wstring(purged) + L" queued automatic report(s)");
+}
+
+constexpr wchar_t kWhatWorksRel[] = L"\\tools\\launcher\\what-works.txt";
+
+// The "What works now" panel's text, from the release (like activities.tsv); a missing or unreadable file leaves the panel out, silently.
+void loadWhatWorks() { app.whatWorks = d1l::parseWhatWorks(readFile(app.root + kWhatWorksRel)); }
+
+// The home screen opens on Play, as the real game opens on its one main choice; the last session no longer moves the selection.
 void selectLastSessionTile() {
-    d1l::Session last = d1l::Session::Orbit;
-    if (!d1l::parseLastSession(readFile(stateFile()), last)) return;
-    if (last == d1l::Session::Tower && towerBlocked()) return;
-    const int index = last == d1l::Session::Orbit ? 0 : last == d1l::Session::Mission1 ? 1 : 2;
-    app.home.selected = index;
-    for (int i = 0; i < 4; ++i) app.home.grow[i] = i == index ? 1.0f : 0.0f;
+    app.home.selected = 0;
+    for (int i = 0; i < 5; ++i) app.home.grow[i] = i == 0 ? 1.0f : 0.0f;
 }
 
 std::wstring logFile() {
@@ -242,10 +425,21 @@ std::string nowName() {
     return d1l::runName(t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
 }
 
-d1l::Command commandFor(d1l::Session s, bool dryRun) {
-    return d1l::sessionCommand(s, narrow(app.pwsh.empty() ? L"pwsh.exe" : app.pwsh), narrow(app.root + kScriptRel), nowName(),
-                               exists(settingsFile()) ? narrow(settingsFile()) : std::string(), dryRun);
+// Play together (Settings): on Our servers only, read when a start is built (Settings may have changed since the launcher opened).
+bool playTogetherNow() {
+    // Our servers are multiplayer only: every hosted Orbit start is the shared set. The test server keeps the solo sessions.
+    return app.hosted && !app.testPlay;
 }
+
+d1l::Command commandFor(d1l::Session s, bool dryRun) {
+    const std::wstring settings = !app.remoteSettings.empty() && exists(app.remoteSettings) ? app.remoteSettings : settingsFile();
+    return d1l::sessionCommand(s, narrow(app.pwsh.empty() ? L"pwsh.exe" : app.pwsh), narrow(app.root + kScriptRel), nowName(),
+                               exists(settings) ? narrow(settings) : std::string(), dryRun, app.activity, termsInForce(), app.itemsPort, playTogetherNow(), app.testTogether);
+}
+
+// "Start over on This PC", after the player said yes: the player store of This PC's own Guardian (the responder's default folder; the Test server
+// on This PC has another one and keeps it) is renamed aside. Returns what to tell the player, or "" with `error` set and nothing changed.
+std::string startOverThisPc(std::string& error);
 
 struct ProcessEntry {
     DWORD id;
@@ -260,15 +454,6 @@ std::vector<ProcessEntry> allProcesses() {
     for (BOOL ok = Process32FirstW(snap, &e); ok; ok = Process32NextW(snap, &e)) list.push_back({e.th32ProcessID, e.szExeFile});
     CloseHandle(snap);
     return list;
-}
-
-bool anyNamed(const std::vector<ProcessEntry>& all, std::initializer_list<const wchar_t*> names) {
-    for (const ProcessEntry& p : all) {
-        for (const wchar_t* n : names) {
-            if (_wcsicmp(p.name.c_str(), n) == 0) return true;
-        }
-    }
-    return false;
 }
 
 // The ids of every process in the job (the script, the servers, the emulator and what they started).
@@ -313,7 +498,12 @@ void setStatus(const std::wstring& line, const std::wstring& detail = L"") {
     app.detailLine = detail;
     invalidate();
 }
-void showChoice(bool) { invalidate(); }  // the phase picks the screen
+void showChoice(bool) {
+    // Back at the home screen: no session, so no item manager address and the Items button is idle again.
+    app.itemsPort = 0;
+    d1items::hostedEnd();
+    invalidate();
+}  // the phase picks the screen
 // `id` names the text in the timeline (never the text itself: it may hold log lines).
 void fail(const std::wstring& text, bool offerReport = false, const char* id = "start-failed", const char* title = "Destiny could not start") {
     d1_events::write(L"dialog shown: " + widen(title) + L", text id " + widen(id) + (offerReport ? L", offers a crash report" : L""));
@@ -330,6 +520,312 @@ void fail(const std::wstring& text, bool offerReport = false, const char* id = "
 // one line per event with UTC milliseconds, rotated at 1 MB (event_log.h). The tester key and the server address are hidden in it.
 void logEvent(const std::wstring& line) { d1_events::write(line); }
 
+// --- The maintenance notice (notice.h) -------------------------------------------------------------------------------------------------
+// Polled once when the launcher opens and then every 60 s on a thread of its own (3 s each, never cached on disk); shown as a banner on the home
+// and in-session screens; and kept current in a file for the emulator (D1_NOTICE_FILE) while a session runs. Any failure means "no notice".
+d1l::NoticeBoard& noticeBoard() {
+    static d1l::NoticeBoard* const board = new d1l::NoticeBoard;  // never destroyed: the poll thread may outlive main
+    return *board;
+}
+
+bool noticeOff() { return d1lw::envVar(widen(d1l::kNoNoticeEnv).c_str()) == L"1"; }
+
+// What D1_LOCAL_RELAY_URL in launcher.env says for the hosted-servers path (tester mode, hosted chosen; else Off). Read from launcher.env at most once
+// a second (the Home screen asks every frame; the report threads ask too), or at once when `fresh`. Active: Play goes to the tester's own relay.
+// Rejected: Play will not start and Home says why. Off: nothing changes.
+struct LocalView {
+    d1l::LocalRelay::State state = d1l::LocalRelay::State::Off;
+    std::string hostPort, reason;
+};
+LocalView localView(bool fresh = false) {
+    static std::mutex lock;
+    static ULONGLONG lastRead = 0;
+    static LocalView view;
+    std::lock_guard<std::mutex> g(lock);
+    const ULONGLONG now = GetTickCount64();
+    if (fresh || now - lastRead > 1000 || lastRead == 0) {
+        lastRead = now;
+        view = {};
+        if (d1l_wizard::testerMode() && d1_hosted::servers(true) == d1l::Servers::Hosted) {
+            const d1l::LocalRelay lr = d1_hosted::localRelay();
+            view.state = lr.state;
+            view.hostPort = lr.hostPort;
+            view.reason = lr.reason;
+        }
+    }
+    return view;
+}
+bool localServersActive() { return localView().state == d1l::LocalRelay::State::Active; }
+
+long long unixNow() {
+    FILETIME ft{};
+    GetSystemTimeAsFileTime(&ft);
+    const ULONGLONG t = (static_cast<ULONGLONG>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+    return static_cast<long long>(t / 10000000ULL) - 11644473600LL;
+}
+
+// The start time in this PC's local time, "14:30" (with the date when it is not today).
+std::string localTimeText(long long unixSeconds) {
+    if (unixSeconds <= 0) return {};
+    const ULONGLONG t = static_cast<ULONGLONG>(unixSeconds + 11644473600LL) * 10000000ULL;
+    FILETIME ft{static_cast<DWORD>(t & 0xFFFFFFFFu), static_cast<DWORD>(t >> 32)};
+    SYSTEMTIME utc{}, local{}, nowLocal{};
+    if (!FileTimeToSystemTime(&ft, &utc) || !SystemTimeToTzSpecificLocalTime(nullptr, &utc, &local)) return {};
+    GetLocalTime(&nowLocal);
+    char buf[48];
+    if (local.wYear == nowLocal.wYear && local.wMonth == nowLocal.wMonth && local.wDay == nowLocal.wDay) {
+        std::snprintf(buf, sizeof buf, "%02d:%02d", local.wHour, local.wMinute);
+    } else {
+        std::snprintf(buf, sizeof buf, "%04d-%02d-%02d %02d:%02d", local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute);
+    }
+    return buf;
+}
+
+// The banner line for the screens ("" when there is no notice, or it has run its 5 minutes past the start).
+std::string noticeBannerNow() {
+    if (const LocalView v = localView(); v.state != d1l::LocalRelay::State::Off) {  // the hosted maintenance notice does not apply; the line says where Play goes
+        return v.state == d1l::LocalRelay::State::Active ? d1l::localServersLabel(v.hostPort) : d1l::localServersRejectedBanner(v.reason);
+    }
+    const d1l::Notice n = noticeBoard().get();
+    if (!n.present) return {};
+    return d1l::noticeBannerText(n, unixNow(), localTimeText(n.start));
+}
+
+// The notice fetch held to 3 s in all (connect, send, every read together): the request runs on a thread of its own and is given up on at the
+// deadline (the thread then finishes by itself; it owns copies of everything it uses). False on a timeout or any failure.
+bool fetchNoticeBounded(const std::string& url, std::string& body) {
+    struct Box {
+        std::mutex m;
+        std::condition_variable cv;
+        bool done = false, ok = false;
+        std::string body;
+    };
+    const auto box = std::make_shared<Box>();
+    try {
+        std::thread([box, url] {
+            std::string b, e;
+            bool ok = false;
+            try {
+                ok = d1_update::fetchSmallText(url, d1l::kNoticeMaxBytes, d1l::kNoticeTimeoutMs, b, e, false);
+            } catch (...) {
+            }
+            std::lock_guard<std::mutex> g(box->m);
+            box->ok = ok;
+            box->body = std::move(b);
+            box->done = true;
+            box->cv.notify_all();
+        }).detach();
+    } catch (...) {
+        return false;
+    }
+    std::unique_lock<std::mutex> lk(box->m);
+    if (!box->cv.wait_for(lk, std::chrono::milliseconds(d1l::kNoticeTimeoutMs), [&] { return box->done; }) || !box->ok) return false;
+    body = box->body;
+    return true;
+}
+
+// The public info the home shows (/api/players-online, /api/rotation), fetched once a minute on a thread of its own, like the notice. Empty text
+// is "not available"; the status says Online once players-online has answered, Unreachable when it did not, and is empty before the first try.
+struct InfoBoard {
+    std::mutex m;
+    std::string players, rotation, status;
+};
+InfoBoard& infoBoard() {
+    static InfoBoard* const board = new InfoBoard;  // never destroyed: the poll thread may outlive main
+    return *board;
+}
+
+void startInfoPoll() {
+    if (noticeOff()) return;
+    std::string releaseUrl = d1l::kLatestReleaseUrl;
+    if (const std::wstring over = d1lw::envVar(widen(d1l::kApiOverrideEnv).c_str()); !over.empty()) releaseUrl = narrow(over);
+    const std::string playersUrl = d1l::siteApiUrl(releaseUrl, d1l::kPlayersOnlinePath);
+    const std::string rotationUrl = d1l::siteApiUrl(releaseUrl, d1l::kRotationPath);
+    if (playersUrl.empty() || rotationUrl.empty()) return;
+    try {
+        std::thread([playersUrl, rotationUrl] {
+            for (;;) {
+                try {
+                    std::string players, rotation, status;
+                    if (localView().state != d1l::LocalRelay::State::Off) {  // not Our servers' data while the tester plays on their own relay
+                        status.clear();
+                    } else {
+                        std::string body;
+                        status = "Unreachable";
+                        if (fetchNoticeBounded(playersUrl, body)) {
+                            players = d1l::playersOnlineText(body);
+                            if (!players.empty()) status = "Online";
+                        }
+                        body.clear();
+                        if (fetchNoticeBounded(rotationUrl, body)) rotation = d1l::rotationText(body);
+                    }
+                    std::lock_guard<std::mutex> g(infoBoard().m);
+                    infoBoard().players = std::move(players);
+                    infoBoard().rotation = std::move(rotation);
+                    infoBoard().status = std::move(status);
+                } catch (...) {
+                }
+                for (int i = 0; i < d1l::kNoticePollSeconds * 4; ++i) Sleep(250);
+            }
+        }).detach();
+    } catch (...) {
+    }
+}
+
+void startNoticePoll() {
+    if (noticeOff()) return;
+    std::string releaseUrl = d1l::kLatestReleaseUrl;
+    if (const std::wstring over = d1lw::envVar(widen(d1l::kApiOverrideEnv).c_str()); !over.empty()) releaseUrl = narrow(over);
+    const std::string url = d1l::noticeUrl(releaseUrl, narrow(d1lw::envVar(widen(d1l::kNoticeUrlEnv).c_str())));
+    if (url.empty()) return;
+    const HWND window = app.window;
+    try {
+        std::thread([url, window] {
+            int state = -1;  // -1 nothing logged yet, 0 no notice, 1 a notice, 2 the fetch failed (logged once per change)
+            d1l::Notice logged;
+            for (;;) {
+                try {
+                    std::string body;
+                    d1l::Notice n;
+                    int now = 2;
+                    if (localView().state != d1l::LocalRelay::State::Off) {  // a local session is not held up by the hosted notice: no request while D1_LOCAL_RELAY_URL is set
+                        noticeBoard().set(n);
+                        now = 0;
+                    } else if (fetchNoticeBounded(url, body)) {
+                        n = d1l::parseNotice(body);
+                        now = n.present ? 1 : 0;
+                    }
+                    noticeBoard().set(n);
+                    if (now != state || (now == 1 && n != logged)) {
+                        d1_events::write(now == 1   ? L"notice: " + widen(n.message) + L" (start " + std::to_wstring(n.start) + L")"
+                                         : now == 0 ? std::wstring(L"notice: none")
+                                                    : std::wstring(L"notice: not available (treated as none)"));
+                        state = now;
+                        logged = n;
+                    }
+                } catch (...) {
+                }
+                if (window) InvalidateRect(window, nullptr, FALSE);
+                for (int i = 0; i < d1l::kNoticePollSeconds * 4; ++i) Sleep(250);
+            }
+        }).detach();
+    } catch (...) {
+    }
+}
+
+// The notice file of this install, in the launcher's own data folder (not the emulator's user folder): notice-<8 hex of the install folder>.txt.
+std::wstring noticeFilePath() {
+    const std::wstring folder = d1_report::launcherLogFolder();
+    if (folder.empty()) return {};
+    unsigned hash = 2166136261u;  // FNV-1a over the install folder, so two installs do not share a file
+    for (wchar_t c : app.root) hash = (hash ^ static_cast<unsigned>(std::towlower(c))) * 16777619u;
+    wchar_t name[40];
+    std::swprintf(name, 40, L"\\notice-%08x.txt", hash);
+    return folder + name;
+}
+
+std::optional<std::string> noticeFileLast;  // what the file holds ("" = none); empty optional: not looked at since this session began
+
+// Replaces `path` with `bytes` atomically (a temp file in the same folder, then a replace).
+bool replaceFileAtomically(const std::wstring& path, const std::string& bytes) {
+    d1lw::makeDirs(d1_report::launcherLogFolder());
+    const std::wstring tmp = path + L".tmp";
+    if (d1lw::writeFile(tmp, bytes) && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+    DeleteFileW(tmp.c_str());
+    return false;
+}
+
+// Makes the notice file say "no notice": deleted, or (when the emulator has it open and it cannot be deleted) replaced by an empty file, which the
+// emulator reads as no notice. False when neither worked: the caller tries again later.
+bool clearNoticeFile(const std::wstring& path) {
+    if (DeleteFileW(path.c_str())) return true;
+    const DWORD error = GetLastError();
+    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return true;
+    return replaceFileAtomically(path, std::string());
+}
+
+// Brings the file in line with the notice: written atomically only when the content changes, removed when there is no notice.
+void syncNoticeFile() {
+    if (noticeOff()) return;
+    const std::wstring path = noticeFilePath();
+    if (path.empty()) return;
+    // Own local servers: the emulator is never given a hosted notice, whatever the board holds.
+    const std::string want = localView().state == d1l::LocalRelay::State::Active ? std::string() : d1l::noticeFileContent(noticeBoard().get(), unixNow());
+    if (noticeFileLast && *noticeFileLast == want) return;
+    if (!(want.empty() ? clearNoticeFile(path) : replaceFileAtomically(path, want))) return;  // tried again at the next tick
+    noticeFileLast = want;
+}
+
+void removeNoticeFile() {
+    const std::wstring path = noticeFilePath();
+    if (path.empty()) return;
+    if (clearNoticeFile(path)) noticeFileLast = std::string();
+}
+
+// The in-game report request and result files (D1_REPORT_REQUEST, D1_REPORT_RESULT) beside the launcher's logs, and the emulator's screenshots folder.
+d1_ingame::Paths inGameReportPaths() {
+    d1_ingame::Paths p;
+    const std::wstring folder = d1_report::launcherLogFolder();
+    if (!folder.empty()) {
+        p.request = folder + L"\\" + widen(d1l::kReportRequestFileName);
+        p.result = folder + L"\\" + widen(d1l::kReportResultFileName);
+    }
+    if (!app.emulatorDir.empty()) p.screenshots = app.emulatorDir + L"\\user\\screenshots";
+    return p;
+}
+
+// "Run without the emulator": bin\native of this start ("" = the emulator). The two variables below reach only the processes of that start: D1_SHADPS4 says
+// where the emulator is (d1native stands under its file name there) and D1_LAUNCHER_NATIVE is the start script's word for "this start runs d1native".
+std::wstring g_nativeDir;
+struct ScopedNativeEnv {  // this process' environment for the length of one check (the scripts it runs read it); put back by the destructor
+    std::wstring old;
+    bool on = !g_nativeDir.empty();
+    ScopedNativeEnv() {
+        if (!on) return;
+        old = d1lw::envVar(L"D1_SHADPS4");
+        SetEnvironmentVariableW(L"D1_SHADPS4", g_nativeDir.c_str());
+        SetEnvironmentVariableW(L"D1_LAUNCHER_NATIVE", L"1");
+    }
+    ~ScopedNativeEnv() {
+        if (!on) return;
+        SetEnvironmentVariableW(L"D1_SHADPS4", old.empty() ? nullptr : old.c_str());
+        SetEnvironmentVariableW(L"D1_LAUNCHER_NATIVE", nullptr);
+    }
+};
+
+// The environment block for the start script: this process' environment with the additions of d1l::sessionEnvAdditions (D1_NOTICE_FILE, D1_MARK_FILE,
+// D1_LAUNCHER_SERVERS; never set empty), and when hosted the Guardian name and the relay address as before. This process' own environment is not changed.
+std::wstring sessionEnvironment(bool hosted, const std::string& relayUrl, const std::string& playerName) {
+    std::vector<std::wstring> current;
+    if (LPWCH block = GetEnvironmentStringsW()) {
+        for (const wchar_t* p = block; *p;) {
+            const size_t n = wcslen(p);
+            current.emplace_back(p, n);
+            p += n + 1;
+        }
+        FreeEnvironmentStringsW(block);
+    }
+    SYSTEMTIME t;
+    GetSystemTime(&t);
+    const std::wstring folder = d1_report::launcherLogFolder();
+    if (!folder.empty()) d1lw::makeDirs(folder);
+    const std::wstring markFile = folder.empty() ? std::wstring() : folder + L"\\" + widen(d1l::markFileName(t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond));
+    const d1_ingame::Paths report = inGameReportPaths();
+    const auto add = d1l::sessionEnvAdditions(hosted, noticeOff(), narrow(noticeFilePath()), narrow(markFile), d1items::hostedUrl(), narrow(report.request),
+                                              narrow(report.result), app.testPlay);
+    if (hosted) {
+        current = d1l::withEnvEntry(current, d1l::kPlayerNameEnv, d1l::accountNameOk(playerName) ? widen(playerName) : std::wstring());
+        current = d1l::withEnvEntry(current, d1l::kRelayUrlEnv, widen(relayUrl));
+    }
+    if (!g_nativeDir.empty()) {
+        current = d1l::withEnvEntry(current, L"D1_SHADPS4", g_nativeDir);
+        current = d1l::withEnvEntry(current, L"D1_LAUNCHER_NATIVE", L"1");
+    }
+    for (std::size_t i = 0; i + 1 < add.size(); ++i) current = d1l::withEnvEntry(current, widen(add[i].first), widen(add[i].second));
+    // The last entry (D1_LAUNCHER_SERVERS) is never empty and goes through the block builder, which sorts the block.
+    return d1l::childEnvironmentBlock(current, widen(add.back().first), widen(add.back().second));
+}
+
 const wchar_t* phaseName(Phase p) {
     switch (p) {
     case Phase::Choose: return L"home";
@@ -345,10 +841,11 @@ const wchar_t* phaseName(Phase p) {
 // What the report's summary says of the last outcome (see d1l::SessionFacts).
 void setOutcome(const std::wstring& text) { d1_report::sessionFacts().lastOutcome = narrow(text); }
 
+// Automatic reports (with the play trace) are on exactly when the tester terms are accepted. launcher.env's D1_LAUNCHER_AUTO_REPORTS=0 (or the
+// same environment variable) turns them off for the lab; Settings has the "Automatic reports" switch, which writes the same knob.
 bool autoReportsOn() {
-    if (!d1l_wizard::testerMode()) return false;
     const auto knobs = d1l::parseKnobs(readFile(settingsFile()));
-    return d1l::autoReportsEnabled(knobs, narrow(d1lw::envVar(L"D1_LAUNCHER_AUTO_REPORTS")));
+    return d1l::autoReportsAllowed(d1l_wizard::testerMode(), app.termsAccepted, knobs, narrow(d1lw::envVar(L"D1_LAUNCHER_AUTO_REPORTS")));
 }
 
 void maybeAutoReport(const char* kind, const char* reason, bool blocking = false) {
@@ -357,11 +854,49 @@ void maybeAutoReport(const char* kind, const char* reason, bool blocking = false
     const auto& f = d1_report::sessionFacts();
     const std::string desc = d1l::autoReportDescription(reason, f.session, f.lastOutcome);
     logEvent(L"auto-report started (" + widen(kind) + L"): " + widen(reason));
+    d1_upload::setNoticeWindow(app.window);  // "Report sent (id)" comes back as d1_upload::kMsgAutoSent
     d1l_wizard::autoSubmitReport(app.root, kind, desc, blocking);
+}
+
+// %APPDATA%\d1reimagined\d1video.json: the F10 panel's field of view, sensitivities, invert Y and stats mode, kept between sessions.
+std::filesystem::path panelFile() {
+    const std::wstring appdata = d1lw::envVar(L"APPDATA");
+    return appdata.empty() ? std::filesystem::path() : std::filesystem::path(appdata) / L"d1reimagined" / L"d1video.json";
+}
+
+// Before the config.json guard restores: what the F10 panel saved during the session is carried to the next start (size and rate to
+// launcher.env, the rest to d1video.json). Nothing is carried when the live file does not parse; a failure is logged and the restore goes on.
+void keepPanelSettings() {
+    if (!app.configSnapped || app.emulatorDir.empty()) return;
+    app.configSnapped = false;
+    std::string live;
+    if (!d1l::readFileBytes(std::filesystem::path(app.emulatorDir) / L"user" / L"config.json", live)) return;
+    d1l::PanelKept kept;
+    std::string error;
+    if (!d1l::panelKept(live, app.configAtStart, kept, error)) {
+        logEvent(L"did not keep the F10 panel's settings (config.json does not parse: " + widen(error) + L")");
+        return;
+    }
+    if (!kept.any()) return;
+    bool ok = true;
+    if (kept.width != 0 || kept.fps >= 0) {
+        const std::wstring file = settingsFile();
+        auto knobs = d1l::parseKnobs(readFile(file));
+        d1l::setKnobsFromPanel(knobs, kept.width, kept.height, kept.fps);
+        ok = !file.empty() && d1l::writeDurable(std::filesystem::path(file), d1l::writeKnobs(knobs));
+    }
+    if (!kept.extras.empty()) {
+        const std::filesystem::path p = panelFile();
+        std::error_code ec;
+        if (!p.empty()) std::filesystem::create_directories(p.parent_path(), ec);
+        ok = !p.empty() && d1l::writeDurable(p, kept.extras + "\n") && ok;
+    }
+    logEvent(ok ? L"kept the F10 panel's settings: " + widen(kept.summary) : L"could not keep the F10 panel's settings: " + widen(kept.summary));
 }
 
 // Puts the emulator's files back to their original bytes (checked by length and hash) after a session changed them.
 void restoreFiles() {
+    keepPanelSettings();
     std::wstring problems;
     for (auto& g : app.guards) {
         std::string error;
@@ -510,12 +1045,19 @@ void stopEverything() {
         CloseHandle(app.process);
         app.process = nullptr;
     }
+    removeNoticeFile();  // the session is over: the emulator reads no more
+    d1_ingame::end();    // no more in-game reports; the request and result files are deleted
     restoreFiles();
 }
 
-const wchar_t* describe(d1l::Session s) {
+std::wstring describe(d1l::Session s) {
     switch (s) {
-    case d1l::Session::Mission1: return L"Mission 1: A Guardian Rises";
+    case d1l::Session::Mission1:
+        if (app.activity > 0) {
+            const std::string name = d1l::activityStatus(app.activities, app.activity);
+            if (!name.empty()) return widen(name) + L" (activity " + std::to_wstring(app.activity) + L")";
+        }
+        return L"Mission 1: A Guardian Rises";
     case d1l::Session::Tower: return L"The Tower: the mission completes itself; hold CONTINUE when it appears";
     default: return L"Orbit, with the Director open";
     }
@@ -524,11 +1066,87 @@ const wchar_t* describe(d1l::Session s) {
 // Script or relay output that a window shows: the secrets (the tester key, the relay address) hidden as in a bug report.
 std::string shown(const std::string& text) { return d1l::hideSecretsIn(text, d1_hosted::secretsForRedaction()); }
 
+// A path in one canonical form, so that the 8.3 name, a junction or a different case of the same folder compare equal: the final path of
+// the opened file or folder; failing that the long form; failing that the full path; failing that the text as given.
+std::wstring canonicalPath(const std::wstring& raw) {
+    if (raw.empty()) return raw;
+    HANDLE h = CreateFileW(raw.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+        std::wstring buf(32768, L'\0');
+        const DWORD n = GetFinalPathNameByHandleW(h, buf.data(), static_cast<DWORD>(buf.size()), VOLUME_NAME_DOS);
+        CloseHandle(h);
+        if (n > 0 && n < buf.size()) {
+            buf.resize(n);
+            if (buf.compare(0, 8, L"\\\\?\\UNC\\") == 0) return L"\\\\" + buf.substr(8);
+            if (buf.compare(0, 4, L"\\\\?\\") == 0) return buf.substr(4);
+            return buf;
+        }
+    }
+    std::wstring full(32768, L'\0');
+    DWORD n = GetFullPathNameW(raw.c_str(), static_cast<DWORD>(full.size()), full.data(), nullptr);
+    if (n == 0 || n >= full.size()) return raw;
+    full.resize(n);
+    std::wstring longForm(32768, L'\0');
+    n = GetLongPathNameW(full.c_str(), longForm.data(), static_cast<DWORD>(longForm.size()));
+    if (n == 0 || n >= longForm.size()) return full;
+    longForm.resize(n);
+    return longForm;
+}
+
+// The programs of this install that are still running: processes named like one of ours whose image path is inside `folders` (the
+// install's own emulator and server folders), or whose path cannot be read (it may well be ours). Another shadPS4 the player has open
+// for something else is not listed. Each entry reads "name (process id N, path)".
+std::vector<std::wstring> ownRunning(const std::vector<ProcessEntry>& all, std::initializer_list<const wchar_t*> names, const std::vector<std::wstring>& folders) {
+    std::vector<std::wstring> canonical;
+    for (const std::wstring& f : folders) {
+        if (!f.empty()) canonical.push_back(canonicalPath(f));
+    }
+    std::vector<std::wstring> found;
+    for (const ProcessEntry& p : all) {
+        bool ours = false;
+        for (const wchar_t* n : names) ours = ours || _wcsicmp(p.name.c_str(), n) == 0;
+        if (!ours) continue;
+        std::wstring path;
+        if (HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, p.id)) {
+            ProcInfo info;
+            if (queryProcess(h, info)) path = canonicalPath(info.path);
+            CloseHandle(h);
+        }
+        bool inside = path.empty();
+        for (const std::wstring& f : canonical) inside = inside || d1l::pathIsInside(path, f);
+        if (!inside) continue;
+        found.push_back(p.name + L" (process id " + std::to_wstring(p.id) + L", " + (path.empty() ? L"its location could not be read" : path) + L")");
+    }
+    return found;
+}
+
+// "Run without the emulator (experimental)": on the hosted servers, with the release's native files (bin\native: d1native under the emulator's file
+// name, SDL3.dll beside it), the emulator folder is bin\native. Everything else (the relay, the Guardian name, the patch, the window, the log) is the
+// emulator's own start; Start-D1ContainedBoot.ps1 runs the file the same way. D1_SHADPS4 is set for this process (and so for the scripts it
+// starts) only in the environment of what the start runs (ScopedNativeEnv, sessionEnvironment); this process' own is never left changed. Without the files, or on This PC, Play uses the emulator and says so.
+void chooseGameRunner(const std::wstring& root) {
+    g_nativeDir.clear();
+    if (!d1l::settingsFromKnobs(d1l::parseKnobs(readFile(settingsFile()))).native) return;
+    const std::wstring dir = root + L"\\bin\\native";
+    if (!app.hosted || !exists(dir + L"\\shadPS4.exe") || !exists(dir + L"\\SDL3.dll")) {
+        const bool files = exists(dir + L"\\shadPS4.exe") && exists(dir + L"\\SDL3.dll");
+        const std::wstring why = files ? L"it needs Our servers or the Test server" : L"this install has no native files (bin\\native)";
+        logEvent(L"Run without the emulator: not used, " + why + L"; Play uses the emulator");
+        if (!files) return;  // Settings doesn't show the option without the files, so it can't be turned off there: nothing to warn about
+        app.gameWarning = L"Run without the emulator is on, but " + why + L". Playing with the emulator.";
+        return;
+    }
+    g_nativeDir = dir;
+    logEvent(L"Run without the emulator: Play starts the native game runner (bin\\native)");
+}
+
 // The checks that need no relay address: PowerShell, running leftovers, the folders, the emulator, the setup's own checks. Empty = ready.
 // Runs on a worker thread, before the address is asked for (so a broken game folder spends no request).
 std::wstring localChecks(std::wstring root, std::wstring pwsh) {
     // In tester mode a failure of the setup (not "already running") opens the setup window instead of an error dialog.
     app.setupNeeded = false;
+    app.gameWarning.clear();
+    chooseGameRunner(root);
     const bool tester = d1l_wizard::testerMode();
     const auto needsSetup = [tester](std::wstring message) {
         app.setupNeeded = tester;
@@ -537,15 +1155,16 @@ std::wstring localChecks(std::wstring root, std::wstring pwsh) {
     if (pwsh.empty()) {
         return needsSetup(L"PowerShell 7 (pwsh.exe) was not found.\n\nInstall it (https://aka.ms/powershell) and start Destiny again.");
     }
-    const auto all = allProcesses();
-    if (anyNamed(all, {L"shadPS4.exe", L"d1-responder.exe", L"shadnet-server.exe", L"d1-activity-host.exe", L"d1-relay.exe"})) {
-        return L"Destiny or its local servers are already running.\n\nClose the game window, wait a few seconds and try again.";
-    }
     std::string out;
     DWORD code = 0;
     // The lab's own resolver: D1_ROOT (or %APPDATA%\\d1reimagined\\paths.json) names the lab folder.
     const std::wstring paths = L"\"" + pwsh + L"\" -NoProfile -ExecutionPolicy Bypass -File \"" + root + L"\\tools\\ps4_setup\\D1Paths.ps1\" ShadPS4";
-    if (!d1lw::runCapture(paths, root, 60000, out, code) || code != 0) {
+    bool pathsOk;
+    {
+        ScopedNativeEnv native;  // D1Paths.ps1 reads D1_SHADPS4
+        pathsOk = d1lw::runCapture(paths, root, 60000, out, code);
+    }
+    if (!pathsOk || code != 0) {
         const std::string tail = d1l::lastLines(out, 6);
         return needsSetup(L"The D1 folders are not set up.\n\nSet the environment variable D1_ROOT to your lab folder, or create "
                L"%APPDATA%\\d1reimagined\\paths.json (see \"Local paths\" in ps4\\README.md and tools\\ps4_setup\\README.md).\n\n" +
@@ -556,14 +1175,52 @@ std::wstring localChecks(std::wstring root, std::wstring pwsh) {
         return needsSetup(L"The emulator was not found.\n\nExpected shadPS4.exe in " + emulatorDir +
                L".\nBuild or install the project's shadPS4 fork there (tools\\ps4_setup\\README.md) or set D1_SHADPS4.");
     }
+    {
+        // Leftovers of THIS install only: another emulator the player has open for something else is fine. The install's own folders are
+        // the emulator's, the install's bin (bundled emulator and servers) and a D1_SERVER_BIN given by the player; the start script
+        // repeats the check with the exact server folder.
+        std::vector<std::wstring> folders = {emulatorDir, root + L"\\bin"};
+        wchar_t serverBin[MAX_PATH] = L"";
+        if (GetEnvironmentVariableW(L"D1_SERVER_BIN", serverBin, MAX_PATH) > 0) folders.push_back(serverBin);
+        const auto left = ownRunning(allProcesses(), {L"shadPS4.exe", L"d1-responder.exe", L"shadnet-server.exe", L"d1-activity-host.exe", L"d1-relay.exe"}, folders);
+        if (!left.empty()) {
+            std::wstring list;
+            for (const std::wstring& one : left) list += (list.empty() ? L"" : L"\n") + one;
+            return L"This install's game or servers are still running:\n\n" + list +
+                   L"\n\nClose the game window, wait a few seconds and try again. If it does not go away, end that process in Task Manager. "
+                   L"Other emulator windows you have open are fine.";
+        }
+    }
     app.emulatorDir = emulatorDir;
     d1_report::setEmulatorFolder(emulatorDir);  // the report adds the emulator's live log from here
+    {   // A mixed install (emulator or relay from another release): said in the timeline when the check is done. The start does not wait
+        // for it: it runs on its own thread with the emulator folder resolved above; only the relay folder needs its own (short) resolver run.
+        d1_diag::Inputs mix;
+        mix.release = root;
+        mix.checkEmulator = emulatorDir;
+        mix.pwsh = pwsh;
+        std::thread([mix] {
+            for (const std::string& w : d1_diag::releaseCheckWarnings(d1_diag::releaseCheck(mix))) logEvent(L"release check: " + widen(w));
+        }).detach();
+    }
     // Tester mode: the setup's own checks too (the network block for this emulator, the pinned manifest...). The
     // dry run below cannot see them, and the contained boot refuses a start without them after the servers are up.
     if (tester) {
         const std::wstring setupProblems = d1l_wizard::blockingProblems(root, pwsh);
         if (!setupProblems.empty()) {
             return needsSetup(L"The setup is not finished.\n\n" + setupProblems);
+        }
+    }
+    // Not blocking: game files that OneDrive keeps online only are fetched when the game reads them, which can fail its package check.
+    // Attributes only (nothing is downloaded). The game folder comes from the same resolver as the setup's.
+    std::string gameOut;
+    DWORD gameCode = 0;
+    const std::wstring gameCmd = L"\"" + pwsh + L"\" -NoProfile -ExecutionPolicy Bypass -File \"" + root + L"\\tools\\ps4_setup\\D1Paths.ps1\" Game";
+    if (d1lw::runCapture(gameCmd, root, 60000, gameOut, gameCode) && gameCode == 0) {
+        const int count = d1_diag::gameOnlineOnlyCount(widen(d1l::lastLines(gameOut, 1)));
+        if (count > 0) {
+            app.gameWarning = widen(d1l::onlineGameWarningText(count));
+            logEvent(L"warning: " + std::to_wstring(count) + L" files of the game folder are online only in OneDrive (the start goes on)");
         }
     }
     return {};
@@ -577,8 +1234,9 @@ std::wstring dryRunChecks(d1l::Session s, std::wstring root, std::wstring pwsh) 
     // The session's own dry run lists every input it needs and says MISSING or NOT READY for the ones it lacks.
     logEvent(L"dry run started");
     const d1l::Command dry = d1l::sessionCommand(s, narrow(pwsh), narrow(root + kScriptRel), nowName(),
-                                                 exists(settingsFile()) ? narrow(settingsFile()) : std::string(), true);
+                                                 exists(settingsFile()) ? narrow(settingsFile()) : std::string(), true, app.activity, termsInForce(), 0, playTogetherNow());
     // On the hosted servers the script's own dry run is given the address too (its environment alone), as the real start is.
+    ScopedNativeEnv native;  // in the environment block below, and put back when this check ends
     std::wstring hostedEnv = app.hosted ? d1_hosted::childEnvironment(app.relayUrl, app.account.name) : std::wstring();
     const bool dryFinished = d1lw::runCapture(widen(dry.line()), root, 240000, out, code, nullptr, app.hosted ? &hostedEnv : nullptr);
     if (!hostedEnv.empty()) SecureZeroMemory(hostedEnv.data(), hostedEnv.size() * sizeof(wchar_t));
@@ -626,13 +1284,19 @@ std::wstring preflight(d1l::Session s, std::wstring root, std::wstring pwsh) {
     return dryRunChecks(s, root, pwsh);
 }
 
+// A notice for the progress screen is added after the ones already there (the OneDrive warning must not be lost to a later notice).
+void addNotice(const std::wstring& text) { app.notice += (app.notice.empty() ? L"" : L"  ") + text; }
+
 // What a session changes in the emulator's folder, all of it undone when the session ends (FileGuard): the render
 // size in user\config.json and the player's key bindings in user\input_config. Backups left by a session that
 // was killed are put back first (a partial or mismatching one is not: that file is left alone and the change is
 // skipped for it). Returns false (with the reason) when the start must stop.
 bool applySessionFiles(std::wstring& problem) {
-    app.notice.clear();
+    app.notice = app.gameWarning;  // the OneDrive warning, if any, later notices are added after it (addNotice)
     if (app.emulatorDir.empty()) return true;
+    // A crash summary left by an earlier run is set aside (d1_crash.previous.txt) so this session's report cannot carry it; the emulator
+    // writes a new d1_crash.txt itself if this run crashes.
+    if (d1l::rotateEmulatorCrash(std::filesystem::path(app.emulatorDir))) logEvent(L"set aside the earlier run's d1_crash.txt as d1_crash.previous.txt");
     const std::filesystem::path user = std::filesystem::path(app.emulatorDir) / L"user";
     const std::wstring appdata = d1lw::envVar(L"APPDATA");
     const std::filesystem::path owned = std::filesystem::path(appdata) / L"d1reimagined" / L"input";
@@ -640,7 +1304,10 @@ bool applySessionFiles(std::wstring& problem) {
     std::vector<std::string> warnings;
     const d1l::LauncherSettings v = d1l::settingsFromKnobs(d1l::parseKnobs(readFile(settingsFile()), &warnings));
     for (const std::string& w : warnings) logEvent(L"settings: " + widen(w));
-    if (!warnings.empty()) app.notice = L"some settings were ignored (see destiny-launcher-events.log)";
+    if (!warnings.empty()) addNotice(L"some settings were ignored (see destiny-launcher-events.log)");
+
+    // The panel's kept settings (field of view, sensitivities, invert Y, stats), merged with the size in the same write.
+    std::string panelExtras = d1lw::readFile(panelFile().wstring());
 
     struct Target {
         std::filesystem::path file;
@@ -648,7 +1315,7 @@ bool applySessionFiles(std::wstring& problem) {
         bool wantsSize;
     };
     std::vector<Target> targets;
-    targets.push_back({user / L"config.json", {}, v.width != 1920 || v.height != 1080});
+    targets.push_back({user / L"config.json", {}, true});
     for (const wchar_t* name : {L"d1-pc.ini", L"d1-kbm-prompts.ini"}) {
         std::string bytes;
         if (v.pcLayout && d1l::readFileBytes(owned / name, bytes) && !bytes.empty()) targets.push_back({user / L"input_config" / name, bytes, false});
@@ -661,17 +1328,26 @@ bool applySessionFiles(std::wstring& problem) {
         if (!guard->recoverStale(error, recovered)) {
             // Left alone and logged; this session does not change that file on top of an unverified backup.
             logEvent(widen(error));
-            app.notice = widen(error);
+            addNotice(widen(error));
             continue;
         }
         if (recovered) {
             const std::wstring what = L"restored " + t.file.filename().wstring() + L" left by an earlier session that did not end cleanly";
             logEvent(what);
-            app.notice = what;
+            addNotice(what);
         }
         if (t.wantsSize) {
-            // No size chosen (the default 1920 x 1080): config.json is never touched.
-            if (!guard->applyVideoSize(v.width, v.height, error) && !error.empty()) {
+            // The chosen size, 1920 x 1080 included: a size the F10 panel saved earlier must not win. config.json is left
+            // alone when it already has that size (or no D1Video at the default size), else saved, edited and put back.
+            if (!guard->applyVideo(v.width, v.height, panelExtras, error, v.language) && !error.empty()) {
+                if (v.width == 1920 && v.height == 1080 && !guard->active()) {
+                    // At the default size a config.json the launcher cannot read or parse (empty, cut short, edited by hand) is
+                    // left as it is and the game starts, as it did before the size was applied at 1920 x 1080 too.
+                    const std::wstring what = L"left config.json as it is (the render size could not be applied: " + widen(error) + L")";
+                    logEvent(what);
+                    addNotice(what);
+                    continue;
+                }
                 problem = L"The render size could not be applied for this session: " + widen(error) + L".";
                 app.guards.push_back(std::move(guard));
                 return false;
@@ -685,12 +1361,69 @@ bool applySessionFiles(std::wstring& problem) {
         }
         if (guard->active()) app.guards.push_back(std::move(guard));
     }
+    // What the launcher left in config.json: the end of the session compares the panel's saves with it.
+    app.configAtStart.clear();
+    app.configSnapped = true;
+    d1l::readFileBytes(user / L"config.json", app.configAtStart);
     return true;
+}
+
+// At each start, before the script runs: the knobs the project's server serves (d1l/remote_knobs.h) are put after launcher.env's own lines in
+// %APPDATA%\d1reimagined\launcher.session.env, which the session script then reads as its settings. launcher.env itself is never written.
+// A failure of any kind leaves the start as it was.
+void prepareClientKnobs() {
+    app.remoteSettings.clear();
+    const std::wstring file = settingsFile();
+    if (file.empty()) return;
+    const std::wstring root = d1l_wizard::testerMode() ? d1lw::ownExeDir() : std::wstring();
+    const std::string own = readFile(file);
+    const auto applied = d1_update::clientKnobsForStart(root, own, readFile(app.root + kAllowRel), logEvent);
+    // "Match my monitor": the primary monitor's current refresh rate, so the session script reads a number.
+    DEVMODEW dm{};
+    dm.dmSize = sizeof(dm);
+    const int hz = EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm) ? static_cast<int>(dm.dmDisplayFrequency) : 0;
+    const std::string text = d1l::resolveMonitorFps(d1l::settingsWithRemote(own, applied), hz);
+    if (applied.empty() && text == own) return;
+    const std::wstring out = file.substr(0, file.size() - std::wstring(L"launcher.env").size()) + L"launcher.session.env";
+    CreateDirectoryW(out.substr(0, out.find_last_of(L'\\')).c_str(), nullptr);  // the folder may not exist before the first Settings save
+    if (!d1lw::writeFile(out, text)) {
+        logEvent(L"client knobs: the session settings file could not be written; starting without them");
+        return;
+    }
+    app.remoteSettings = out;
 }
 
 // Never runs the script outside the job: any failure to make the job or to put the (suspended) script in it
 // terminates the script and stops the start.
 void launch() {
+    // Before anything is changed: the emulator needs Windows to commit its memory at once (d1l/preflight.h). Refused only when it is
+    // known not to fit; when the page-file growth cannot be read it is a log line (and the system facts of a report) and the start goes on.
+    {
+        std::string config;
+        if (!app.emulatorDir.empty()) d1l::readFileBytes(std::filesystem::path(app.emulatorDir) / L"user" / L"config.json", config);
+        const d1_diag::CommitReading c = d1_diag::readCommit();
+        if (!c.ok) {
+            logEvent(L"memory check skipped: " + widen(c.error));
+        } else {
+            const std::string drive = c.growth.drive ? std::string(1, c.growth.drive) + ":" : std::string();
+            const d1l::Preflight p = d1l::commitPreflight(d1l::commitNeededMb(d1l::extraMemoryMb(config)), c.availBytes, c.growth.bytes, c.growth.known, drive, d1_diag::probeCommit);
+            logEvent(widen(p.log));
+            // Refused once per launcher session at most: the Windows reads are untested on a real low-memory PC, so a second press of
+            // Play starts anyway rather than a wrong reading locking the player out.
+            static bool refusedOnce = false;
+            if (p.verdict == d1l::Verdict::Refuse && refusedOnce) {
+                logEvent(L"memory check: refused before; Play pressed again, starting anyway");
+            } else if (p.verdict == d1l::Verdict::Refuse) {
+                refusedOnce = true;
+                app.phase = Phase::Choose;
+                showChoice(true);
+                setStatus(L"Choose where to start");
+                setOutcome(L"the start was stopped before the script ran (not enough memory for the emulator)");
+                fail(widen(p.message + " (To try anyway, press Play again.)"), false, "commit-low", "Not enough free memory to start");
+                return;
+            }
+        }
+    }
     std::wstring problem;
     if (!applySessionFiles(problem)) {
         restoreFiles();
@@ -713,6 +1446,10 @@ void launch() {
         setStatus(L"Choose where to start");
         fail(why, false, "launch-error");
     };
+    prepareClientKnobs();  // a few seconds at most; never stops the start
+    // Our servers: a free local port for the item manager (the relay client listens on it once the server offers items; the game is told the same
+    // address). No port found: no item manager this session, nothing else changes.
+    app.itemsPort = app.hosted && !app.testTogether ? d1items::hostedBegin() : (d1items::hostedEnd(), 0);  // a shared set of testers has none
     const d1l::Command cmd = commandFor(app.session, false);
     std::wstring wide = widen(cmd.line());
 
@@ -745,11 +1482,15 @@ void launch() {
     si.hStdOutput = log;
     si.hStdError = log;
     PROCESS_INFORMATION pi{};
-    // Hosted: this child's environment block carries the address (D1_LAUNCHER_RELAY_URL); this process' own environment is not changed.
-    std::wstring childEnv = app.hosted ? d1_hosted::childEnvironment(app.relayUrl, app.account.name) : std::wstring();
-    const BOOL ok = CreateProcessW(nullptr, wide.data(), nullptr, nullptr, TRUE,
-                                   CREATE_NO_WINDOW | CREATE_SUSPENDED | (app.hosted ? CREATE_UNICODE_ENVIRONMENT : 0),
-                                   app.hosted ? childEnv.data() : nullptr, app.root.c_str(), &si, &pi);
+    // This child's environment block carries the notice file, the server mode and the mark file for the emulator (sessionEnvironment) and, hosted,
+    // the address (D1_LAUNCHER_RELAY_URL); this process' own environment is not changed.
+    noticeFileLast.reset();
+    localView(true);   // read launcher.env again now: the notice file of this session must follow what it says at this start
+    syncNoticeFile();  // the file is there before the emulator starts (or a stale one is removed)
+    std::wstring childEnv = sessionEnvironment(app.hosted, app.relayUrl, app.account.name);
+    d1_ingame::begin(inGameReportPaths());  // stale request/result files deleted; the worker watches for the F10 panel's "Report a problem"
+    const BOOL ok = CreateProcessW(nullptr, wide.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+                                   childEnv.data(), app.root.c_str(), &si, &pi);
     const DWORD error = GetLastError();
     if (!childEnv.empty()) SecureZeroMemory(childEnv.data(), childEnv.size() * sizeof(wchar_t));
     if (log != INVALID_HANDLE_VALUE) CloseHandle(log);
@@ -770,11 +1511,13 @@ void launch() {
     app.runFolderLogged.clear();
     {
         d1l::SessionFacts& facts = d1_report::sessionFacts();
-        facts.mode = app.hosted ? "our servers" : "This PC";
+        facts.mode = app.localPlay ? "local servers" : app.hosted ? "our servers" : "This PC";
         facts.lastOutcome = "the start is under way";
         d1_upload::setTesterId(app.hosted ? app.testerId : std::string());  // This PC: no tester id in a report
     }
-    logEvent(L"start script started: pid=" + std::to_wstring(pi.dwProcessId) + L", session " + widen(d1l::sessionId(app.session)) +
+    // What an in-game report is built from (the worker may not read UI data); until it is given the worker leaves a request alone. Not per tick: it reads files.
+    d1_ingame::publish(d1l_wizard::currentReportInputs(app.root), d1_report::sessionFacts());
+    logEvent(L"start script started: pid=" + std::to_wstring(pi.dwProcessId) + L", session " + widen(d1l::sessionWithActivity(app.session, app.activity)) +
              (app.hosted ? L", our servers" : L", This PC") + L", try " + std::to_wstring(app.retriesFull + app.retriesKey + 1));
     app.tracker = std::make_unique<d1l::SessionTracker>(GetCurrentProcessId(), app.startedFileTime,
                                                        [](const std::wstring& name, DWORD id, DWORD error) {
@@ -795,14 +1538,18 @@ void launch() {
 
 void beginChecks(d1l::Session s);
 
-void start(d1l::Session s) {
-    if (s == d1l::Session::Tower && towerBlocked()) {  // This PC servers: the release does not bring the Tower's setup
-        logEvent(L"Play pressed: the Tower; dialog shown: The Tower is coming later");
-        d1ui::modalShow("The Tower is coming later", "The Tower needs extra setup that a tester release does not ship yet.", {{"OK", 1, true}});
+void start(d1l::Session s, int activity = 0) {
+    if (app.phase != Phase::Choose || app.checking.load()) return;
+    if (termsUndecided()) {  // no answer to the tester terms yet (also for a --orbit / --mission1 / --tower start): ask first, then this Play goes ahead
+        app.playAfterTerms = {true, s, activity, app.testRequested, app.togetherRequested};
+        app.testRequested = false;
+        app.togetherRequested = false;
+        app.termsGate = true;
+        app.termsView = {};
+        logEvent(L"Play pressed: the tester terms are shown first");
         invalidate();
         return;
     }
-    if (app.phase != Phase::Choose || app.checking.load()) return;
     if (d1_hosted::underWine() && d1l_wizard::testerMode() && d1_hosted::servers(true) == d1l::Servers::Local) {
         logEvent(L"Play pressed: not started, This PC servers need Windows (Wine)");  // the saved choice cannot run here: say so instead of starting
         d1ui::modalShow("This PC needs Windows", d1l::kThisPcNeedsWindows, {{"OK", 1, true}});
@@ -810,21 +1557,61 @@ void start(d1l::Session s) {
         return;
     }
     app.hosted = d1l_wizard::testerMode() && d1_hosted::servers(true) == d1l::Servers::Hosted;
+    app.localPlay = false;
+    app.testPlay = app.testRequested;
+    app.testRequested = false;
+    app.testTogether = app.testPlay && app.togetherRequested;  // without hosted servers a test start is refused below, never played alone
+    app.togetherRequested = false;
+    if (app.testPlay && !app.hosted && d1_hosted::servers(true) == d1l::Servers::Hosted) {  // the hosted test server is not available here: never a silent fall back to This PC
+        app.testPlay = false;
+        app.hosted = false;
+        logEvent(L"Play pressed: not started, the test server needs the hosted servers");
+        d1ui::modalShow("The test server is not available", "The test server runs on Our servers: choose Our servers in Settings, then try again.",
+                        {{"OK", 1, true}});
+        invalidate();
+        return;
+    }
+    if (app.hosted && !app.testPlay) {  // Our servers are multiplayer only: every start there is the shared set (Orbit becomes -Session together), never a solo mission or Tower
+        if (s != d1l::Session::Orbit || activity != 0) logEvent(L"Play pressed: Our servers start the shared set (a solo session was asked for)");
+        s = d1l::Session::Orbit;
+        activity = 0;
+    }
+    if (const std::string problem = d1l::activityProblem(app.activities, s, app.hosted, activity); !problem.empty()) {
+        logEvent(L"Play pressed: not started, activity " + std::to_wstring(activity) + L": " + widen(problem));
+        d1ui::modalShow("This activity cannot start", problem + ".", {{"OK", 1, true}});
+        app.hosted = false;
+        invalidate();
+        return;
+    }
+    app.activity = activity;
+    if (activity > 0) app.activityPick = activity;
     auto& facts = d1_report::sessionFacts();
     facts = {};
     FILETIME playTime{};
     GetSystemTimeAsFileTime(&playTime);
     facts.startedFileTime = (static_cast<ULONGLONG>(playTime.dwHighDateTime) << 32) | playTime.dwLowDateTime;
     facts.startedUtc = d1_events::nowUtcIso();
-    facts.mode = app.hosted ? "our servers" : "This PC";
-    facts.session = d1l::sessionId(s);
+    facts.mode = app.testPlay ? (app.hosted ? "test server" : "test server on This PC") : app.hosted ? "our servers" : "This PC";
+    facts.session = d1l::sessionWithActivity(s, app.activity);
     facts.lastOutcome = "the start was requested";
+    app.startOverAsked = false;
     app.account = {};      // nor the account: this Play asks for it again (a failed answer leaves it empty: D1Guardian)
     app.accountStage = false;
     app.testerId.clear();  // a new Play: the id of an earlier one does not carry over
     app.autoReportSent = false;
     d1_upload::setTesterId(std::string());  // nor into a report about this Play when it fails before launch (This PC, or a refused hosted start)
-    logEvent(std::wstring(L"Play pressed: session ") + widen(d1l::sessionId(s)) + (app.hosted ? L", our servers" : L", This PC"));
+    logEvent(std::wstring(L"Play pressed: session ") + widen(d1l::sessionWithActivity(s, app.activity)) + (app.testPlay ? (app.hosted ? L", the Test server" : L", This PC (test)") : app.hosted ? L", our servers" : L", This PC"));
+    d1l::LocalRelay local;  // D1_LOCAL_RELAY_URL: Play goes to the tester's own relay, no request to the website for an address
+    if (app.hosted) {
+        if (!app.testPlay) local = d1_hosted::localRelay();
+        if (local.state == d1l::LocalRelay::State::Rejected) {  // never a silent fall back to the hosted relay
+            app.hosted = false;
+            logEvent(L"Play pressed: not started, D1_LOCAL_RELAY_URL is not a local address: " + widen(local.reason));
+            d1ui::modalShow("Your local servers address is not valid", d1l::localRelayRejectedText(local.reason), {{"OK", 1, true}});
+            invalidate();
+            return;
+        }
+    }
     if (app.hosted) {
         // The tester key first: with none, the key box opens instead of a request.
         std::string key = d1_hosted::loadKey();
@@ -839,14 +1626,45 @@ void start(d1l::Session s) {
         app.retriesFull = app.retriesKey = 0;
         app.retryKind = d1l::RetryKind::None;
         app.relayUrl.clear();
+        if (local.state == d1l::LocalRelay::State::Active) {
+            app.localPlay = true;
+            d1_report::sessionFacts().mode = "local servers";
+            app.relayUrl = local.url;  // used exactly as the website's address is (checked() asks for none when it is set)
+            logEvent(L"Play pressed: your own local servers (" + widen(local.hostPort) + L"); the website is not asked for an address");
+        }
     }
     // The checks that need no address run first (a broken game folder must not spend a request); the address follows (checked()).
     app.localChecked = false;
     beginChecks(s);
 }
 
+void startTest(d1l::Session s, int activity = 0) {
+    app.testRequested = true;
+    start(s, activity);
+    app.testRequested = false;
+}
+
 // Asks for the relay address, off the UI thread. A Cancel makes this request's answer count for nothing (the generation moves on).
 void requestAddress() {
+    // The test server: launcher.env D1_TEST_RELAY_URL when set (no request to the website; the answer is posted as if it had
+    // come); otherwise Our servers' relay, asked for as usual, with the test session's own Guardian (a solo session, never together).
+    if (app.testPlay && !d1_hosted::testRelay().empty()) {
+        const unsigned gen = ++app.relayGen;
+        d1l::RelayAnswer answer;
+        answer.result = d1l::RelayResult::Ok;
+        answer.url = d1_hosted::testRelay();
+        app.relayStage = true;
+        app.phase = Phase::Checking;
+        showChoice(false);
+        setStatus(L"Connecting to the test server\x2026", describe(app.session));
+        {
+            std::lock_guard<std::mutex> g(app.relayLock);
+            app.relayAnswer = std::move(answer);
+            app.relayAnswerGen = gen;
+        }
+        PostMessageW(app.window, kMsgRelay, gen, 0);
+        return;
+    }
     std::string key = d1_hosted::loadKey();
     if (key.empty()) {
         app.hosted = false;
@@ -859,7 +1677,7 @@ void requestAddress() {
     }
     app.relayStage = true;
     app.phase = Phase::Checking;
-    logEvent(L"address request started (our servers)");
+    logEvent(app.testPlay ? L"address request started (the Test server)" : L"address request started (our servers)");
     showChoice(false);
     setStatus(L"Connecting to our servers\x2026", describe(app.session));
     const unsigned gen = ++app.relayGen;
@@ -899,6 +1717,7 @@ void accountRequest(bool put, std::string name, std::string start) {
         return;
     }
     const unsigned gen = ++app.accountGen;
+    app.accountKeyChanges = d1_hosted::keyChanges();
     HWND window = app.window;
     std::thread([gen, window, put, name = std::move(name), start = std::move(start), key = std::move(key)]() mutable {
         d1l::AccountAnswer answer = put ? d1_hosted::putAccount(key, name, start) : d1_hosted::fetchAccount(key);
@@ -914,13 +1733,17 @@ void accountRequest(bool put, std::string name, std::string start) {
 }
 
 void requestAddress();
+#ifdef D1L_WEBVIEW_UI
+void postServersPage(const std::string& notice, const std::string& error);
+#endif
 
-// Before the address: who is this? On the hosted servers the Play first asks for the account; a failed answer never blocks the Play.
+// Before the address: who is this? On the hosted servers (Our servers and the Test server) the Play first asks for the account; a failed answer never blocks the Play.
 void requestAccount() {
     if (d1_hosted::loadKey().empty()) {  // requestAddress opens the key box
         requestAddress();
         return;
     }
+    app.pageRename = false;
     app.accountStage = true;
     app.phase = Phase::Checking;
     logEvent(L"account request started (our servers)");
@@ -938,6 +1761,11 @@ void accountDone(unsigned gen, bool put) {
         app.accountAnswer = {};
     }
     if (gen != app.accountGen.load()) return;  // cancelled or replaced meanwhile
+    if (put && app.pageRename && app.accountKeyChanges != d1_hosted::keyChanges()) {  // another key was saved meanwhile: not about its account
+        app.pageRename = false;
+        logEvent(L"account change outcome: dropped, another tester key was saved meanwhile");
+        return;
+    }
     {
         // The outcome as a word and the HTTP status class only: never the name.
         using R = d1l::AccountResult;
@@ -955,6 +1783,20 @@ void accountDone(unsigned gen, bool put) {
     d1l::RelayAnswer refused;  // the existing "Your key was not accepted" dialog
     refused.result = d1l::RelayResult::KeyRefused;
     refused.status = 401;
+#ifdef D1L_WEBVIEW_UI
+    if (put && app.pageRename) {  // the Servers page asked
+        app.pageRename = false;
+        switch (answer.result) {
+        case d1l::AccountResult::Ok:
+            setAccount(answer.account);
+            postServersPage("Name changed.", "");
+            return;
+        case d1l::AccountResult::Rejected: postServersPage("", answer.message); return;
+        case d1l::AccountResult::KeyRefused: postServersPage("", "The servers did not accept your tester key. Save the right one under Tester key."); return;
+        default: postServersPage("", d1l::accountFailedText(answer)); return;
+        }
+    }
+#endif
     if (put) {
         if (!d1l_account::isOpen()) return;
         switch (answer.result) {
@@ -1010,7 +1852,21 @@ void accountDone(unsigned gen, bool put) {
         showKeyOrInfoDialog(d.title, d.text, d.openKeyBox);
         return;
     }
-    default:  // too many requests, paused, no connection, an answer not understood: play as today, without a name
+    default:  // too many requests, paused, no connection, an answer not understood
+        if (d1l_settings::savedGuardianName().empty()) {
+            // The first run needs the account name from the servers: no name known, no game. The message says why and Retry asks again.
+            logEvent(L"account not known on a first run: the Play stops here, Retry offered");
+            app.accountStage = false;
+            app.phase = Phase::Choose;
+            showChoice(true);
+            setStatus(kChoosePrompt);
+            clearRelay();
+            app.accountRetryOffered = true;
+            d1ui::modalShow("Can't check your Guardian name",
+                            d1l::accountFailedText(answer) + "\n\nYour first Play needs the name our servers have for you, so the game does not start without it.",
+                            {{"Cancel", 1, false}, {"Retry", 4, true}}, d1ui::ModalKind::Problem);
+            return;
+        }
         logEvent(L"account not known: the Play goes on without a name");
         app.account = {};
         app.accountStage = false;
@@ -1044,6 +1900,9 @@ void clearRelay() {
 }
 
 // Back to the home screen, whatever was going on (a request, a countdown); an answer still on its way counts for nothing.
+// A story mission, strike or raid picked in Missions & strikes (activity 0 is the first story's own route, which ends in the Tower).
+bool missionRoute() { return app.session == d1l::Session::Mission1 && app.activity != 0; }
+
 void cancelToHome() {
     logEvent(L"cancelled: back to the home screen");
     ++app.relayGen;
@@ -1187,12 +2046,42 @@ std::wstring lastLogLine() {
     return line;
 }
 
+std::string startOverThisPc(std::string& error) {
+    if (app.phase != Phase::Choose || d1items::isUp()) {
+        error = "Close the game first. If you opened the item manager, close Destiny and open it again.";
+        return {};
+    }
+    for (const ProcessEntry& p : allProcesses()) {  // a session started elsewhere (a terminal, another copy) uses the same folder
+        for (const wchar_t* server : {L"d1-responder.exe", L"d1-activity-host.exe", L"shadnet-server.exe"}) {
+            if (_wcsicmp(p.name.c_str(), server) == 0) {
+                error = "A This PC session is running (the game or its servers). Close it first.";
+                return {};
+            }
+        }
+    }
+    const std::wstring local = d1lw::envVar(L"LOCALAPPDATA");
+    if (local.empty()) {
+        error = "Could not find where This PC keeps the Guardian.";
+        return {};
+    }
+    std::filesystem::path aside;
+    switch (d1l::setFolderAside(std::filesystem::path(local) / L"d1reimagined" / L"player-store", nowName().substr(5), aside)) {  // "play-<date>-<time>"
+    case d1l::SetAside::Nothing: error = "No Guardian has been saved on This PC yet, so there is nothing to set aside."; return {};
+    case d1l::SetAside::Failed: error = "The Guardian's folder could not be moved, so nothing was changed. Close every program that uses it and try again."; return {};
+    case d1l::SetAside::Done: break;
+    }
+    const std::string name = narrow(aside.filename().wstring());
+    logEvent(L"This PC Guardian set aside: " + aside.filename().wstring());
+    return "Done. Your Guardian is kept in %LOCALAPPDATA%\\d1reimagined\\" + name + ". The next Play on This PC opens character creation.";
+}
+
 void tick() {
     if (app.phase == Phase::Waiting) {
         tickWaiting();
         return;
     }
     if (!app.process) return;
+    syncNoticeFile();  // the notice file follows the server's notice while a session runs
     const bool scriptEnded = WaitForSingleObject(app.process, 0) == WAIT_OBJECT_0;
     const auto all = allProcesses();
     const auto inJob = jobProcessIds();
@@ -1217,9 +2106,13 @@ void tick() {
     }
     if (app.runFolderLogged.empty() && !app.gameSeen) {
         app.runFolderLogged = d1l::runFolderFromLog(readFile(app.logPath));
-        if (!app.runFolderLogged.empty()) logEvent(L"run folder: " + widen(app.runFolderLogged));
+        if (!app.runFolderLogged.empty()) {
+            logEvent(L"run folder: " + widen(app.runFolderLogged));
+            d1items::hostedRunFolder(widen(app.runFolderLogged));
+        }
     }
     HWND game = gameWindow(emulators);
+    if (game) app.gameHwnd = game;
     if (game) {
         if (!app.gameSeen) {
             app.gameSeen = true;
@@ -1229,7 +2122,12 @@ void tick() {
             d1_report::sessionFacts().windowSeen = 1;
             setOutcome(L"the game is running");
             app.phase = Phase::Playing;
-            ShowWindow(app.window, SW_HIDE);
+            d1_ingame::publish(d1l_wizard::currentReportInputs(app.root), d1_report::sessionFacts());  // the game is up: the facts a report shows have changed
+            // Never hidden, on any route: minimised without activating (the taskbar and Alt+Tab), with "End session" (and Items on Our servers)
+            // here. A mission started from Missions & strikes has no way to Orbit: holding triangle on the Activity Rewards screen goes
+            // nowhere. End session ends this session's processes like Cancel and returns to the menu.
+            ShowWindow(app.window, SW_SHOWMINNOACTIVE);
+            setStatus(widen(d1l::playingTitle(missionRoute())), widen(d1l::playingDetail(missionRoute(), app.hosted)));
             SetForegroundWindow(game);
         }
         wchar_t title[64] = L"";
@@ -1240,7 +2138,9 @@ void tick() {
         const std::wstring head = (emulators.empty() ? (app.hosted ? L"Connecting to our servers\x2026  " : L"Starting the local servers\x2026  ")
                                                      : L"Starting the game\x2026  ") +
                                   std::to_wstring(seconds) + L" s";
-        setStatus(head, app.notice.empty() ? lastLogLine() : app.notice);
+        // A hosted start can wait minutes on our servers with no emulator yet: say what it is waiting for (hosted.h).
+        const std::string waiting = app.hosted ? d1l::hostedWaitDetail(static_cast<long long>(seconds), !emulators.empty()) : std::string();
+        setStatus(head, !app.notice.empty() ? app.notice : !waiting.empty() ? widen(waiting) : lastLogLine());
     }
 
     // The session is over when the game window has closed (the emulator is gone), or when the start
@@ -1269,6 +2169,20 @@ void tick() {
         app.emulatorClosedAt = 0;
     }
     if (!emulatorEnded && !startFailed && !scriptFailed) return;
+    // The session is over, but a frozen game can leave its window on screen for a moment (Windows keeps a ghost of a program that stopped
+    // answering). The launcher, with its report offer, comes forward only after that window is gone, so it never opens over a game window
+    // the player would have to close with Alt+F4; after 10 s it comes forward anyway.
+    if (app.gameHwnd && IsWindow(app.gameHwnd) && IsWindowVisible(app.gameHwnd)) {
+        const ULONGLONG waitNow = GetTickCount64();
+        if (!app.gameGoneWaitSince) {
+            app.gameGoneWaitSince = waitNow;
+            logEvent(L"the session ended but the game window is still on screen: waiting for it to go");
+        }
+        if (waitNow - app.gameGoneWaitSince < 10000) return;
+        logEvent(L"the game window is still there after 10 s: the launcher comes forward anyway");
+    }
+    app.gameHwnd = nullptr;
+    app.gameGoneWaitSince = 0;
 
     // Hosted servers: exit 75 (full) and 76 (new key) are waits, not failures: no error dialog, no crash report offer.
     if (app.hosted && !app.gameSeen && scriptEnded) {
@@ -1279,7 +2193,6 @@ void tick() {
     }
 
     const std::wstring runFolder = d1_report::lastRunFolder(app.logPath, nullptr, app.startedFileTime);
-    const std::string refused = runFolder.empty() ? std::string() : readFile(runFolder + L"\\boot-refused.txt");
     if (gameClosed) {
         unsigned long emulatorCode = 0;
         const bool haveCode = app.watch.exitOf(app.emulatorId, emulatorCode);
@@ -1300,22 +2213,27 @@ void tick() {
     }
     KillTimer(app.window, kTimer);
     stopEverything();  // the job: also ends every server and helper the script left behind
-    if (!app.gameSeen || !refused.empty()) {
+    // The boot helper can miss the game window and write a refusal after a crash.
+    // The launcher has already observed the window when gameClosed is true.
+    if (!app.gameSeen) {
         const std::string log = readFile(app.logPath);
         const std::string tail = d1l::lastLines(log, 14);
         // The contained boot's refusal ("Refusing ...") is in the run folder, not in the start log.
+        const std::string refused = runFolder.empty() ? std::string() : readFile(runFolder + L"\\boot-refused.txt");
         const std::string bootErr = runFolder.empty() ? std::string() : readFile(runFolder + L"\\boot.err");
         if (!refused.empty()) {
             logEvent(L"the boot script recorded a refusal");
             setOutcome(L"the boot script refused the start (see boot-refused.txt)");
         }
-        maybeAutoReport("crash", refused.empty() ? "start failed" : "boot refused", false);
+        // Leftovers of this install still running is the player's own situation (the script refuses before anything starts): no crash report.
+        if (!d1l::installStillRunningRefusal(tail)) maybeAutoReport("crash", refused.empty() ? "start failed" : "boot refused", false);
+        else logEvent(L"the start script refused: this install's game or servers are still running");
         const bool tester = d1l_wizard::testerMode();
         // The emulator's log (once, here, on the thread that already reads the logs of a failure): a known fatal line explains the failure.
         const std::string emulatorLog = d1_report::emulatorLogForFailure(runFolder, app.root, (GetTickCount64() - app.startedAt) / 1000 + 5);
         const std::string text = d1l::windowFailureText(refused, bootErr, tail, narrow(app.logPath), tester, app.hosted, d1_hosted::secretsForRedaction(), emulatorLog);
         if (!d1l::fatalExplanation(emulatorLog).empty()) logEvent(L"the emulator's log has a known fatal line: its explanation is shown");
-        ShowWindow(app.window, SW_SHOW);
+        d1ui::gfxShowWindow(app.window);
         app.exitCode = 1;
         app.gameSeen = false;
         app.phase = Phase::Choose;  // let the player fix the cause and try again
@@ -1343,7 +2261,7 @@ void tick() {
             clearRelay();  // the next Play asks for a fresh address
             app.gameSeen = false;
             app.phase = Phase::Choose;  // as after a failed start: Play works at once; the exit code stays 0
-            ShowWindow(app.window, SW_SHOW);
+            d1ui::gfxShowWindow(app.window);
             showChoice(true);
             setStatus(kChoosePrompt);
             showKeyOrInfoDialog("Your session ended", d1l::sessionEndedText(ended), false);
@@ -1356,6 +2274,26 @@ void tick() {
         const std::string emulatorLog = d1_report::emulatorLogForFailure(runFolder, app.root, (GetTickCount64() - app.startedAt) / 1000 + 5);
         const std::string why = d1l::fatalExplanation(emulatorLog, true);
         if (why.empty()) {
+            // The run's script stopped it at the session's time limit (lab and scripted runs; launcher sessions have none): say so.
+            d1l::EmulatorExit exitLog;
+            for (const wchar_t* sub : {L"", L"\\boot"}) {
+                if (runFolder.empty()) break;
+                const std::string text = readFile(runFolder + sub + L"\\emulator-exit.log");
+                if (text.empty()) continue;
+                exitLog = d1l::parseEmulatorExitLog(text);
+                break;
+            }
+            if (d1l::endedAtTimeLimit(exitLog)) {
+                logEvent(L"the session reached its time limit and the script stopped the game");
+                setOutcome(L"the session reached its time limit");
+                app.gameSeen = false;
+                app.phase = Phase::Choose;
+                d1ui::gfxShowWindow(app.window);
+                showChoice(true);
+                setStatus(kChoosePrompt);
+                showKeyOrInfoDialog("Your session ended", "The session reached its time limit, so the game was closed.", false);
+                return;
+            }
             // No specific line explains it. A non-zero exit code of the emulator (a normal close gives 0) still means it ended on its own.
             const d1l::SessionFacts& facts = d1_report::sessionFacts();
             const std::string unexpected = d1l::unexpectedCloseText(facts.emulatorExitKnown, facts.emulatorExitCode, facts.secondsUntilEnd, d1l::fatalExplanation(emulatorLog));
@@ -1366,7 +2304,7 @@ void tick() {
                 app.exitCode = 1;
                 app.gameSeen = false;
                 app.phase = Phase::Choose;
-                ShowWindow(app.window, SW_SHOW);
+                d1ui::gfxShowWindow(app.window);
                 showChoice(true);
                 setStatus(kChoosePrompt);
                 fail(widen(unexpected), true, "game-closed-unexpectedly", "The game closed unexpectedly");
@@ -1380,7 +2318,7 @@ void tick() {
             app.exitCode = 1;
             app.gameSeen = false;
             app.phase = Phase::Choose;
-            ShowWindow(app.window, SW_SHOW);
+            d1ui::gfxShowWindow(app.window);
             showChoice(true);
             setStatus(kChoosePrompt);
             fail(widen(why), true, "game-closed-itself", "The game closed");
@@ -1393,7 +2331,7 @@ void tick() {
 
 // --- the window and its frame ---------------------------------------------------------------------------
 
-// "Tester release 0.1.0" from the RELEASE.txt the release script writes at the zip's root ("D1 Reimagined tester release
+// "Tester release 0.1.0" from the RELEASE.txt the release script writes at the zip's root ("Project Tiger tester release
 // 0.1.0"); "Developer checkout" outside tester mode.
 std::string releaseLabel() {
     if (!d1l_wizard::testerMode()) return "Developer checkout";
@@ -1424,16 +2362,167 @@ d1l::UpdateSnapshot webUpdateSnapshot() {
     return d1l::snapshotFromUpdate(phase, step, state.done, state.total, state.target, state.failure);
 }
 
+// The next Setup step the home asks for before Play (the ImGui home's stepPending); None when Play can go ahead.
+d1l::NextStep webPendingStep() {
+    if (!d1l_wizard::testerMode()) return d1l::NextStep::None;
+    const d1l_wizard::Summary s = d1l_wizard::summary();
+    const bool pending = s.state == d1l_wizard::Summary::State::Needed && s.next != d1l::NextStep::Play && s.next != d1l::NextStep::Unknown &&
+                         s.next != d1l::NextStep::None && s.next != d1l::NextStep::FixRelease;
+    return pending ? s.next : d1l::NextStep::None;
+}
+
+// "" when Missions & strikes can be opened (a tester release on Our servers, as for the ImGui home's button), else the reason the page shows.
+std::string webActivitiesWhy() {
+    if (d1l_wizard::testerMode() && d1_hosted::servers(true) == d1l::Servers::Hosted) return "";
+    return "Our servers only. Switch to our servers in Settings to pick a story mission, a strike or a raid.";
+}
+
+std::mutex languagesLock;
+d1l::LanguageScan languagesReply;   // the worker thread's answer (languagesLock)
+d1l::LanguageScan languageScan;     // UI thread only, as the next two
+bool languageBusy = false;
+ULONGLONG languageChecked = 0;
+constexpr ULONGLONG kLanguageCheckMs = 10000;
+
+// The game languages this copy has, from the last scan; nullopt (all offered) while unknown. No file is touched here: at most every
+// kLanguageCheckMs a worker thread looks at the game folder (it may be a network share that does not answer), scans it when it changed,
+// and posts kMsgLanguages.
+d1l::GameLanguages gameLanguages() {
+    const ULONGLONG now = GetTickCount64();
+    if (!languageBusy && (!languageChecked || now - languageChecked >= kLanguageCheckMs)) {
+        languageBusy = true;
+        languageChecked = now;
+        const HWND window = app.window;
+        try {
+            std::thread([window, last = languageScan] {
+                d1l::LanguageScan found = last;
+                try {
+                    std::wstring game = d1lw::envVar(L"D1_GAME");  // as D1Paths.ps1: the variable, then paths.json
+                    if (game.empty()) game = d1_report::gameFolderFromPathsJson();
+                    found = d1l::scanGameLanguages(game, last, [](const std::filesystem::path& p) -> unsigned long { return GetFileAttributesW(p.c_str()); });
+                } catch (...) {  // the folder could not be looked at: keep the last answer
+                }
+                {
+                    std::lock_guard<std::mutex> g(languagesLock);
+                    languagesReply = std::move(found);
+                }
+                PostMessageW(window, kMsgLanguages, 0, 0);
+            }).detach();
+        } catch (...) {
+            languageBusy = false;
+        }
+    }
+    return languageScan.languages;
+}
+
+// The home's info panels. Only the notice has an endpoint today (/api/notice); the rest stays "" (shown as not available).
+d1l::InfoSnapshot webInfo() {
+    d1l::InfoSnapshot info;
+    {
+        std::lock_guard<std::mutex> g(infoBoard().m);
+        info.players = infoBoard().players;
+        info.rotation = infoBoard().rotation;
+        info.status = infoBoard().status;
+    }
+    const d1l::LauncherSettings saved = d1l::settingsFromKnobs(d1l::parseKnobs(readFile(settingsFile())));
+    info.teleport = saved.teleport;
+    info.language = saved.language >= 0 ? saved.language : 1;
+    info.activitiesWhy = webActivitiesWhy();
+    info.languages = gameLanguages();
+    if (d1l_wizard::testerMode()) {  // the Setup button and the next step, worded as the ImGui home words them
+        const d1l_wizard::Summary s = d1l_wizard::summary();
+        info.setup = "Setup";
+        info.setupState = s.problem == d1l_wizard::Summary::Problem::TimedOut ? "Setup not checked (timed out)"
+                          : s.problem == d1l_wizard::Summary::Problem::ScriptMissing ? "Setup script missing"
+                                                                                      : "Setup not checked";
+        if (s.state == d1l_wizard::Summary::State::Complete) info.setupState = s.hosted ? "Ready: our servers" : "Setup complete";
+        else if (s.state == d1l_wizard::Summary::State::Needed) info.setupState = "Setup needed";
+        else if (s.state == d1l_wizard::Summary::State::Checking) info.setupState = "Checking setup...";
+        if (s.problem == d1l_wizard::Summary::Problem::None && s.state != d1l_wizard::Summary::State::Unknown &&
+            s.state != d1l_wizard::Summary::State::Checking) {
+            info.setup += " " + std::to_string(s.passed) + " of " + std::to_string(s.total);
+        }
+        if (const d1l::NextStep step = webPendingStep(); step != d1l::NextStep::None) {
+            info.setupNext = d1l::nextStepLabel(step);
+            info.setupHint = d1l::nextStepHint(step);
+        }
+    }
+    if (const d1l::Notice n = noticeBoard().get(); n.present && !noticeOff() && localView().state == d1l::LocalRelay::State::Off) {
+        info.news = d1l::noticeBannerText(n, unixNow(), localTimeText(n.start));
+    }
+    return info;
+}
+
+std::mutex friendsLock;
+std::string friendsReply;  // the newest state/friends message of the worker thread (friendsLock)
+
+// One friends request on a worker thread; the answer is posted to the web UI from the UI thread (kMsgFriends).
+void friendsRequest(const std::string& op, const std::string& name) {
+    const HWND window = app.window;
+    std::string key = d1_hosted::loadKey();
+    if (key.empty()) {
+        if (app.webUi) app.webUi->postMessageJson(d1l::encodeFriendsMessage(0, "") );
+        return;
+    }
+    try {
+        std::thread([window, op, name, key = std::move(key)]() mutable {
+            std::string message = d1_hosted::friendsMessage(key, op, name);
+            d1_hosted::wipe(key);
+            {
+                std::lock_guard<std::mutex> g(friendsLock);
+                friendsReply = std::move(message);
+            }
+            PostMessageW(window, kMsgFriends, 0, 0);
+        }).detach();
+    } catch (...) {
+    }
+}
+
 void postWebUiState() {
     if (!app.webUi) return;
     app.webUi->postMessageJson(d1l::encodeInitMessage(
         {D1L_VERSION, app.releaseLabel, d1l_wizard::testerMode(), d1_hosted::servers(d1l_wizard::testerMode())}));
-    app.webUi->postMessageJson(d1l::encodeUpdateStateMessage(webUpdateSnapshot()));
+    // The UI shows the update screen after a state/update and the home after a state/info.
+    if (app.phase == Phase::Updating) {
+        app.webUi->postMessageJson(d1l::encodeUpdateStateMessage(webUpdateSnapshot()));
+    } else {
+        app.webInfoSent = d1l::encodeInfoMessage(webInfo());
+        app.webUi->postMessageJson(app.webInfoSent);
+    }
+}
+
+// Why the Servers page cannot change the Guardian's name now ("" when it can).
+std::string renameBlocked() {
+    if (localServersActive()) return "Not available while you play on your own local servers.";
+    return d1_hosted::keyState().present ? "" : "Save your tester key first.";
+}
+
+void postServersPage(const std::string& notice, const std::string& error) {
+    if (!app.webUi) return;
+    d1l::ServersSnapshot s;
+    s.servers = d1_hosted::servers(d1l_wizard::testerMode());
+    s.thisPcWhy = d1l::thisPcBlockedReason(d1_hosted::underWine());
+    s.keySaved = d1_hosted::keyState().present;
+    s.guardian = d1l_settings::savedGuardianName();
+    s.renameWhy = renameBlocked();
+    s.notice = notice;
+    s.error = error;
+    app.webUi->postMessageJson(d1l::encodeServersMessage(s));
+}
+
+bool webHomeShown();
+void syncWebHome();
+void loadDiscordState();
+
+// The files "Run without the emulator" needs (chooseGameRunner looks for the same two).
+bool webHasNative() {
+    const std::wstring dir = app.root + L"\\bin\\native";
+    return exists(dir + L"\\shadPS4.exe") && exists(dir + L"\\SDL3.dll");
 }
 
 void webUiMessage(const std::string& json) {
     if (!app.webUi) return;
-    const d1l::BridgeAction action = d1l::parseClientAction(json);
+    d1l::BridgeAction action = d1l::parseClientAction(json);
     switch (action.type) {
     case d1l::ActionType::UiReady:
         app.webUi->markUiReady();
@@ -1448,11 +2537,227 @@ void webUiMessage(const std::string& json) {
     case d1l::ActionType::WindowClose:
         PostMessageW(app.window, WM_CLOSE, 0, 0);
         break;
-    case d1l::ActionType::OpenExternal:
-    case d1l::ActionType::Invalid:
-        logEvent(L"Web UI ignored an action that is not available on the Update screen");
+    case d1l::ActionType::SetLanguage: {  // the Settings' game language: D1_LAUNCHER_LANGUAGE, written to the emulator's config for each session
+        const std::wstring file = settingsFile();
+        auto knobs = d1l::parseKnobs(readFile(file));
+        knobs[d1l::kKnobLanguage] = std::to_string(action.language);
+        const bool ok = !file.empty() && d1l::writeDurable(std::filesystem::path(file), d1l::writeKnobs(knobs));
+        logEvent(ok ? L"settings: game language changed" : L"settings: could not save the game language");
+        postWebUiState();
         break;
     }
+    case d1l::ActionType::GetDisplay:
+        app.webUi->postMessageJson(d1l::encodeDisplayMessage(d1l::settingsFromKnobs(d1l::parseKnobs(readFile(settingsFile()))), false, ""));
+        break;
+    case d1l::ActionType::SaveDisplay: {  // the Display page: its own keys only, the rest of launcher.env stays
+        const std::wstring file = settingsFile();
+        auto knobs = d1l::parseKnobs(readFile(file));
+        d1l::setDisplayKnobs(knobs, action.display);
+        std::error_code ec;
+        if (!file.empty()) std::filesystem::create_directories(std::filesystem::path(file).parent_path(), ec);
+        const bool ok = !file.empty() && d1l::writeDurable(std::filesystem::path(file), d1l::writeKnobs(knobs));
+        logEvent(ok ? L"settings: Display changed" : L"settings: could not save the Display settings");
+        app.webUi->postMessageJson(d1l::encodeDisplayMessage(d1l::settingsFromKnobs(d1l::parseKnobs(readFile(file))), ok,
+                                                            ok ? "" : "The settings file could not be written."));
+        break;
+    }
+    case d1l::ActionType::GetControls:
+        app.webUi->postMessageJson(d1l::encodeControlsMessage(d1l::settingsFromKnobs(d1l::parseKnobs(readFile(settingsFile()))), false, ""));
+        break;
+    case d1l::ActionType::SaveControls: {  // the Controls page: its own keys only
+        const std::wstring file = settingsFile();
+        auto knobs = d1l::parseKnobs(readFile(file));
+        const d1l::LauncherSettings before = d1l::settingsFromKnobs(knobs);
+        const d1l::LauncherSettings& now = action.controls;
+        d1l::setControlsKnobs(knobs, now);
+        std::error_code ec;
+        if (!file.empty()) std::filesystem::create_directories(std::filesystem::path(file).parent_path(), ec);
+        const bool ok = !file.empty() && d1l::writeDurable(std::filesystem::path(file), d1l::writeKnobs(knobs));
+        std::string problem = ok ? "" : "The settings file could not be written.";
+        if (ok) {  // a value changed here beats the one the F10 panel kept for it, as on the ImGui screen
+            const std::string kept = readFile(panelFile().wstring());
+            const std::string left = d1l::withoutMouseKeys(kept, now.lookSens != before.lookSens, now.adsSens != before.adsSens, now.invertY != before.invertY);
+            if (!kept.empty() && left != kept && !d1l::writeDurable(panelFile(), left)) problem = "Saved, but the values kept from the game's F10 panel could not be updated.";
+        }
+        logEvent(ok ? L"settings: Controls changed" : L"settings: could not save the Controls settings");
+        app.webUi->postMessageJson(d1l::encodeControlsMessage(d1l::settingsFromKnobs(d1l::parseKnobs(readFile(file))), ok, problem));
+        break;
+    }
+    case d1l::ActionType::GetGame:
+        app.webUi->postMessageJson(d1l::encodeGameMessage(d1l::settingsFromKnobs(d1l::parseKnobs(readFile(settingsFile()))), webHasNative(), false, ""));
+        break;
+    case d1l::ActionType::SaveGame: {  // the Game page: its own keys only
+        const std::wstring file = settingsFile();
+        auto knobs = d1l::parseKnobs(readFile(file));
+        d1l::setGameKnobs(knobs, action.game);
+        std::error_code ec;
+        if (!file.empty()) std::filesystem::create_directories(std::filesystem::path(file).parent_path(), ec);
+        const bool ok = !file.empty() && d1l::writeDurable(std::filesystem::path(file), d1l::writeKnobs(knobs));
+        logEvent(ok ? L"settings: Game changed" : L"settings: could not save the Game settings");
+        loadDiscordState();
+        app.webUi->postMessageJson(d1l::encodeGameMessage(d1l::settingsFromKnobs(d1l::parseKnobs(readFile(file))), webHasNative(), ok,
+                                                         ok ? "" : "The settings file could not be written."));
+        break;
+    }
+    case d1l::ActionType::GetServers:
+        postServersPage("", "");
+        break;
+    case d1l::ActionType::SetServers: {
+        if (app.phase != Phase::Choose || !webHomeShown()) break;
+        const std::string blocked = action.servers == d1l::Servers::Local ? d1l::thisPcBlockedReason(d1_hosted::underWine()) : "";
+        std::string error;
+        if (!blocked.empty()) error = blocked;
+        else if (d1_hosted::saveServers(action.servers, error)) d1l_wizard::reloadServers();
+        logEvent(error.empty() ? L"settings: servers changed" : L"settings: the servers choice was not changed");
+        postWebUiState();  // Setup's state and Missions & strikes follow the choice
+        postServersPage(error.empty() ? "Saved." : "", error);
+        break;
+    }
+    case d1l::ActionType::SaveKey: {  // checked and kept as Setup's key box does; neither the page nor the log gets it back
+        std::string why;
+        const bool busy = app.phase != Phase::Choose || !webHomeShown();
+        const bool ok = !busy && d1l_wizard::keepKey(action.key, why);
+        d1_hosted::wipe(action.key);
+        if (busy) break;
+        logEvent(ok ? L"settings: tester key saved" : L"settings: the tester key was not saved");
+        postWebUiState();  // Setup's state follows
+        postServersPage(ok ? "Your key is saved." : "", why);
+        break;
+    }
+    case d1l::ActionType::StartOver: {
+        if (app.phase != Phase::Choose || !webHomeShown()) break;
+        std::string error;
+        const std::string done = startOverThisPc(error);
+        postServersPage(done, error);
+        break;
+    }
+    case d1l::ActionType::RenameGuardian: {
+        if (app.phase != Phase::Choose || !webHomeShown()) break;
+        if (const std::string why = renameBlocked(); !why.empty()) {
+            postServersPage("", why);
+            break;
+        }
+        app.pageRename = true;
+        accountRequest(true, action.name, {});
+        break;
+    }
+    case d1l::ActionType::TestTool:
+        if (app.phase != Phase::Choose || !webHomeShown()) break;
+        if (action.target == "teleport") {  // the same knob as Settings' "F10 test teleport"
+            const std::wstring file = settingsFile();
+            auto knobs = d1l::parseKnobs(readFile(file));
+            knobs["D1_TELEPORT"] = action.enabled ? "1" : "0";
+            const bool ok = !file.empty() && d1l::writeDurable(std::filesystem::path(file), d1l::writeKnobs(knobs));
+            logEvent(ok ? L"test tools: F10 test teleport changed" : L"test tools: could not save the F10 test teleport setting");
+        } else if (const d1l::ItemsButton button = d1items::button(false, true); button.enabled) {
+            d1items::open();
+        } else {
+            d1ui::modalShow("Items is not available here", button.tip, {{"OK", 1, true}});
+            invalidate();
+        }
+        break;
+    case d1l::ActionType::HomeOpen: {  // the old home's buttons: each sets the same HomeAct the ImGui button did (run after the frame)
+        if (app.phase != Phase::Choose || !webHomeShown()) break;
+        const std::string& t = action.target;
+        const bool tester = d1l_wizard::testerMode();
+        d1ui::HomeAct act;
+        if (t == "settings") act.kind = d1ui::HomeKind::OpenSettings;
+        else if (t == "known-issues") act.kind = d1ui::HomeKind::KnownIssues;
+        else if (!tester) break;  // Setup and the reports are a tester release's buttons
+        else if (t == "setup") act.kind = d1ui::HomeKind::OpenSetup;
+        else if (t == "report-send") act.kind = d1ui::HomeKind::SendReport;
+        else if (t == "report-save") act.kind = d1ui::HomeKind::BugReport;
+        else if (t == "activities") {  // test-only, and on Our servers only, as the ImGui home's button is (the page shows why when it is off: info.activitiesWhy)
+            if (!webActivitiesWhy().empty()) {
+                logEvent(L"Web UI refused a test-only action: Missions & strikes needs the Test server on Our servers");
+                break;
+            }
+            act.kind = d1ui::HomeKind::PickActivity;
+        }
+        app.pending = act;
+        invalidate();
+        break;
+    }
+    case d1l::ActionType::Friends:
+        friendsRequest(action.target, action.name);
+        break;
+    case d1l::ActionType::Play: {
+        if (app.phase != Phase::Choose || !webHomeShown()) break;
+        if (const d1l::NextStep step = webPendingStep(); step != d1l::NextStep::None) {  // a pending Setup step runs first, as on the ImGui home
+            d1ui::HomeAct act;
+            act.kind = d1ui::HomeKind::OpenSetup;
+            act.step = step;
+            app.pending = act;
+            invalidate();
+            break;
+        }
+        // Our servers and This PC are one Play button: Orbit (hosted, that is the shared set; the game's own menus route from there). The test
+        // server keeps the three sessions and an activity.
+        std::string error;
+        if (!d1_hosted::saveServers(action.target == "this-pc" || action.target == "test-this-pc" ? d1l::Servers::Local : d1l::Servers::Hosted, error)) {
+            d1ui::modalShow("Destiny could not save your choice", error, {{"OK", 1, true}});
+            invalidate();
+            break;
+        }
+        d1l_wizard::reloadServers();
+        d1l::Session session = d1l::Session::Orbit;
+        const bool testTarget = action.target == "test" || action.target == "test-this-pc";
+        if (testTarget) {
+            app.testRequested = true;
+            if (action.session == "mission1") session = d1l::Session::Mission1;
+            if (action.session == "tower") session = d1l::Session::Tower;
+            app.togetherRequested = action.session == "test-together";  // an Orbit start of the Test servers' shared set
+        }
+        const int activity = testTarget && session == d1l::Session::Mission1 ? action.activity : 0;
+        app.session = session;
+        app.activity = activity;
+        // "Start the item manager with the launcher" (Settings) applies to a Test server Play only: the item manager is a Test server feature.
+        if (testTarget && !app.togetherRequested && d1l::startItemsWithLauncher(d1l::settingsFromKnobs(d1l::parseKnobs(readFile(settingsFile()))).startItems,
+                                                      d1items::button(action.target == "test", true))) {
+            logEvent(d1items::autoStart() ? L"item manager: started with the Test server Play (Settings)"
+                                          : L"item manager: could not start with the Test server Play (the bundled Python did not run)");
+        }
+        syncWebHome();  // hides the home: the Play's own screens are the ImGui ones
+        start(session, activity);
+        app.testRequested = false;
+        app.togetherRequested = false;
+        syncWebHome();
+        break;
+    }
+    case d1l::ActionType::OpenExternal:
+    case d1l::ActionType::Invalid:
+        logEvent(L"Web UI ignored an action that is not available");
+        break;
+    }
+}
+
+// The three-choice home (React) is shown while the launcher sits at Home with nothing over it; every other screen stays the ImGui one,
+// which is also the whole UI where WebView2 is missing.
+bool webHomeShown() { return app.webUi && app.webUi->isVisible() && app.phase == Phase::Choose; }
+
+void syncWebHome() {
+    if (app.webHomeFailed || app.phase == Phase::Updating) return;
+    const bool want = app.phase == Phase::Choose && !app.termsGate && !app.termsReadOnly && !d1ui::modalOpen() && !d1_upload::isOpen() &&
+                      !d1l_wizard::isOpen() && !d1l_settings::isOpen() && !d1l_account::isOpen() && !app.pickerOpen;
+    if (want && !app.webUi) {
+        app.webUi = std::make_unique<d1ui::WebViewHost>();
+        if (!app.webUi->create(app.window, GetModuleHandleW(nullptr), webUiMessage)) {
+            app.webHomeFailed = true;
+            app.webUi.reset();
+            return;
+        }
+    }
+    if (!app.webUi || app.webUi->failed()) {
+        app.webHomeFailed = app.webHomeFailed || (app.webUi && app.webUi->failed());
+        if (app.webHomeFailed && app.webUi) app.webUi->setVisible(false);
+        return;
+    }
+    if (want != app.webUi->isVisible()) app.webUi->setVisible(want);
+    if (!want) {
+        app.webInfoSent.clear();
+        return;
+    }
+    if (app.webInfoSent.empty() || app.webInfoSent != d1l::encodeInfoMessage(webInfo())) postWebUiState();  // first time at Home, or the notice changed
 }
 
 void showWebUiUpdate(HINSTANCE instance) {
@@ -1467,7 +2772,6 @@ void showWebUiUpdate(HINSTANCE instance) {
 
 void enterNormalStart() {
 #ifdef D1L_WEBVIEW_UI
-    if (app.webUi) app.webUi->setVisible(false);
 #endif
     app.phase = Phase::Choose;
     if (app.deferredAutostart) {
@@ -1480,11 +2784,18 @@ void enterNormalStart() {
     invalidate();
 }
 
-// D1_DISCORD in launcher.env: the sessions turn the presence on; "0" there turns it off.
+// The Settings switch "Show what I'm playing in Discord" (D1_LAUNCHER_DISCORD in launcher.env; an older D1_DISCORD=0 also counts): on by default.
 void loadDiscordState() {
-    const auto knobs = d1l::parseKnobs(readFile(settingsFile()));
-    const auto it = knobs.find("D1_DISCORD");
-    app.discordOn = it == knobs.end() || it->second != "0";
+    app.discordOn = d1l::settingsFromKnobs(d1l::parseKnobs(readFile(settingsFile()))).discord;
+}
+
+// The first-run flow on the home screen, in order: Setup (the next-step button, drawn by home_ui), then the terms, then the account name, then Play.
+// Terms: not a step here: the first Play with no answer shows the terms screen (start()), and either answer lets that Play go ahead.
+// The name is asked only while none is saved, on our servers (where the name exists); it is the existing Create-your-Guardian dialog that Play opens
+// when the servers have no account for the key yet.
+d1ui::FirstRun firstRunStep(bool hosted) {
+    if (hosted && d1l_settings::savedGuardianName().empty()) return d1ui::FirstRun::Name;
+    return d1ui::FirstRun::None;
 }
 
 void openSettings() {
@@ -1524,7 +2835,10 @@ void renderFrame() {
     bool animating = false;
     const bool blocked = d1ui::modalOpen();  // a message is up: the screen behind it takes no input
     if (blocked) ImGui::BeginDisabled();
-    if (d1_upload::isOpen()) {  // "Send report" is over everything, also over Setup
+    if (app.termsGate || app.termsReadOnly) {  // the terms: before the first Play, or read again from Settings; over everything
+        const d1ui::TermsAct termsAct = d1ui::drawTerms(app.terms, app.termsView, app.termsGate, size);
+        if (termsAct != d1ui::TermsAct::None) app.termsAct = termsAct;
+    } else if (d1_upload::isOpen()) {  // "Send report" is over everything, also over Setup
         animating = d1_upload::draw(size);
     } else if (d1l_wizard::isOpen()) {
         animating = d1l_wizard::draw(size);
@@ -1571,34 +2885,56 @@ void renderFrame() {
         if (act == d1ui::UpdateAct::Retry) app.retryUpdateAsked = true;
         if (act == d1ui::UpdateAct::Close) PostMessageW(app.window, WM_CLOSE, 0, 0);
         animating = st.phase != d1_update::Phase::Failed;
+    } else if (app.phase == Phase::Choose && app.pickerOpen) {
+        app.pickerPending = d1ui::drawActivityPicker(app.picker, app.activities, size, &missionBoard());
     } else if (app.phase == Phase::Choose) {
         d1ui::HomeModel model;
         model.tester = d1l_wizard::testerMode();
         {   // launcher.env is read at most once a second, not on every frame
             static ULONGLONG lastRead = 0;
             static bool hosted = false;
+            static d1ui::FirstRun firstRun = d1ui::FirstRun::None;
             const ULONGLONG now = GetTickCount64();
             if (now - lastRead > 1000 || lastRead == 0) {
                 lastRead = now;
                 hosted = model.tester && d1_hosted::servers(true) == d1l::Servers::Hosted;
+                firstRun = firstRunStep(hosted);
             }
             model.hosted = model.tester && hosted;
+            model.firstRun = firstRun;
         }
         model.releaseLabel = app.releaseLabel;
+        model.whatWorks = app.whatWorks;
         model.discordOn = app.discordOn;
         model.setup = d1l_wizard::summary();
         if (app.statusLine != kChoosePrompt) model.note = narrow(app.statusLine + (app.detailLine.empty() ? L"" : L". " + app.detailLine));
-        app.pending = d1ui::drawHome(app.home, model, size, io.DeltaTime, animating);
+        if (!app.reportNote.empty()) {
+            if (GetTickCount64() < app.reportNoteUntil) model.note = model.note.empty() ? narrow(app.reportNote) : model.note + ". " + narrow(app.reportNote);
+            else app.reportNote.clear();
+        }
+        model.notice = noticeBannerNow();
+        const d1ui::HomeAct drawn = d1ui::drawHome(app.home, model, size, io.DeltaTime, animating);
+        bool webCovers = false;
+#ifdef D1L_WEBVIEW_UI
+        webCovers = webHomeShown();  // the web home covers this one: its own click (webUiMessage) set app.pending, and this frame must not wipe it
+#endif
+        if (!webCovers) app.pending = drawn;
     } else {
         // Tester mode, while a session runs: "Save bug report" next to Cancel. It only writes the zip (the session goes on).
         bool saveReport = false;
         const bool offerReport = d1l_wizard::testerMode() && app.phase == Phase::Starting;
-        if (d1ui::drawProgress(narrow(app.statusLine), narrow(app.detailLine), size, offerReport ? &saveReport : nullptr)) {
-            // Cancel: while the address is asked for or a countdown runs it goes back to Home at once; otherwise it is the same stop as closing.
-            logEvent(std::wstring(L"Cancel pressed (screen: ") + phaseName(app.phase) + L")");
-            setOutcome(L"cancelled by the player");
-            if (app.phase == Phase::Waiting || (app.phase == Phase::Checking && (app.relayStage || app.accountStage))) cancelToHome();
-            else PostMessageW(app.window, WM_CLOSE, 0, 0);
+        const bool endable = app.phase == Phase::Playing;  // every route: the launcher stays on the taskbar while the game runs
+        if (d1ui::drawProgress(narrow(app.statusLine), narrow(app.detailLine), size, offerReport ? &saveReport : nullptr, endable ? "End session" : "Cancel",
+                                noticeBannerNow(), app.phase == Phase::Playing && app.hosted && app.testPlay && !app.testTogether)) {
+            if (endable) {
+                app.endSessionAsked = true;  // done after the frame: it stops processes and changes the screen
+            } else {
+                // Cancel: while the address is asked for or a countdown runs it goes back to Home at once; otherwise it is the same stop as closing.
+                logEvent(std::wstring(L"Cancel pressed (screen: ") + phaseName(app.phase) + L")");
+                setOutcome(L"cancelled by the player");
+                if (app.phase == Phase::Waiting || (app.phase == Phase::Checking && (app.relayStage || app.accountStage))) cancelToHome();
+                else PostMessageW(app.window, WM_CLOSE, 0, 0);
+            }
         }
         if (saveReport) app.saveReportAsked = true;
         animating = true;  // the spinner
@@ -1608,6 +2944,17 @@ void renderFrame() {
     if (const int pressed = d1ui::modalDraw(size); pressed != 0) {
         if (pressed == 2 && app.crashOffered) app.openCrashReport = true;
         if (pressed == 2 && app.keyDialog) app.openKeyBox = true;
+        if (pressed == 3 && app.startOverAsked) {  // "Start over on This PC?" confirmed
+            app.startOverAsked = false;
+            std::string error;
+            const std::string done = startOverThisPc(error);
+            d1ui::modalShow(error.empty() ? "Your Guardian is set aside" : "Start over on This PC", error.empty() ? done : error, {{"OK", 1, true}});
+        }
+        if (pressed == 3 && app.withdrawAsked) declineTerms(true);  // "Withdraw" confirmed: recording and automatic reports stop from the next Play
+        if (pressed == 4 && app.accountRetryOffered) app.retryPlayAsked = true;
+        app.accountRetryOffered = false;
+        app.withdrawAsked = false;
+        app.startOverAsked = false;
         app.crashOffered = false;
         app.keyDialog = false;
         invalidate();
@@ -1632,24 +2979,87 @@ void runPending() {
         d1_update::retry();
         invalidate();
     }
+    if (app.endSessionAsked) {  // "End session": the mission session's own processes stop (by the job and the tracked ids), then the menu
+        app.endSessionAsked = false;
+        logEvent(L"End session pressed (activity " + std::to_wstring(app.activity) + L")");
+        setOutcome(L"the player ended the session from the launcher");
+        app.gameSeen = false;
+        app.gameHwnd = nullptr;
+        app.gameGoneWaitSince = 0;
+        cancelToHome();  // KillTimer, stopEverything (job, tracked processes, adopted emulator, config files restored), the home screen
+        d1ui::gfxShowWindow(app.window);
+        invalidate();
+    }
     if (app.saveReportAsked) {  // "Save bug report" on the Starting screen
         app.saveReportAsked = false;
         d1l_wizard::bugReport(app.window, app.root);
         invalidate();
     }
     if (app.phase == Phase::Choose && !app.relayUrl.empty()) clearRelay();  // the address is kept only while a Play is under way
-    if (d1l_settings::takeRenameRequest() && !d1l_account::isOpen()) {  // "Change name..." on Settings' Servers tab
-        app.accountForPlay = false;
-        d1l_account::open(d1l_account::Mode::Rename, d1l_settings::guardianName());
-        logEvent(L"dialog shown: Change your Guardian name");
+    if (const d1ui::TermsAct termsAct = app.termsAct; termsAct != d1ui::TermsAct::None) {  // the terms screen: Accept, Don't accept, Close
+        app.termsAct = d1ui::TermsAct::None;
+        app.termsView = {};
+        bool answered = false;
+        if (termsAct == d1ui::TermsAct::Accept) answered = acceptTerms();  // not saved: the screen stays, with the message
+        if (termsAct == d1ui::TermsAct::Decline) {
+            declineTerms(false);
+            answered = true;
+        }
+        if (termsAct == d1ui::TermsAct::Close) app.termsReadOnly = false;
+        if (answered) {
+            app.termsGate = false;
+            if (app.playAfterTerms.set) {  // the Play that asked: either answer lets it go ahead
+                const App::PlayAfterTerms go = app.playAfterTerms;
+                app.playAfterTerms = {};
+                app.testRequested = go.test;
+                app.togetherRequested = go.together;
+                start(go.session, go.activity);
+            }
+        }
         invalidate();
     }
+    if (d1l_settings::takeTermsReadRequest()) {  // Settings > Tester terms > Read (with Accept when they are not accepted)
+        app.termsGate = !app.termsAccepted && app.terms.valid();
+        app.termsReadOnly = !app.termsGate;
+        app.playAfterTerms = {};
+        app.termsView = {};
+        invalidate();
+    }
+    if (d1l_settings::takeTermsWithdrawRequest()) {  // Settings > Tester terms > Withdraw: asks first, naming the effect
+        app.withdrawAsked = true;
+        d1ui::modalShow("Withdraw from the tester terms?", std::string(d1l::kTermsWithdrawEffect) + ".", {{"Cancel", 1, true}, {"Withdraw", 3, false}});
+        invalidate();
+    }
+    if (d1l_settings::takeRenameRequest()) {  // "Change name..." on Settings' Servers tab
+        if (localServersActive()) {  // no account request of any kind while D1_LOCAL_RELAY_URL is in use
+            d1ui::modalShow("Change name", "Not available while you play on your own local servers.", {{"OK", 1, true}});
+            invalidate();
+        } else if (!d1l_account::isOpen()) {
+            app.accountForPlay = false;
+            d1l_account::open(d1l_account::Mode::Rename, d1l_settings::guardianName());
+            logEvent(L"dialog shown: Change your Guardian name");
+            invalidate();
+        }
+    }
     if (d1l_account::Submit sub; d1l_account::takeSubmit(sub)) {  // Create / Save name was pressed: the request is made off the UI thread
+        app.pageRename = false;
         accountRequest(true, sub.name, sub.start);
         invalidate();
     }
     if (d1l_account::takeCancel()) {
         if (app.accountForPlay) cancelToHome();  // no Play
+        invalidate();
+    }
+    if (d1l_settings::takeStartOverRequest()) {  // Options > Servers > "Start over on This PC": asks first, in plain words
+        app.startOverAsked = true;
+        d1ui::modalShow("Start over on This PC?",
+                        "Your This PC Guardian (gear and progress) is set aside, and the next Play on This PC opens character creation. Nothing is deleted, and your Guardian on our servers stays as it is.",
+                        {{"Keep my Guardian", 1, true}, {"Start over", 3, false}});
+        invalidate();
+    }
+    if (app.retryPlayAsked) {  // "Retry" on the first-run name dialog
+        app.retryPlayAsked = false;
+        if (app.phase == Phase::Choose) start(app.session, app.activity);
         invalidate();
     }
     if (d1l_settings::takeKeyRequest()) app.openKeyBox = true;  // "Change key" on Settings' Servers tab
@@ -1665,9 +3075,9 @@ void runPending() {
     }
     if (d1l_wizard::takePlayRequest()) {  // Setup is done (or the tester pressed Go to Play): Home, with Play ready
         if (d1l_wizard::isOpen()) d1l_wizard::requestClose(app.window);
-        if (app.home.selected >= 3) app.home.selected = 0;
-        for (int i = 0; i < 4; ++i) app.home.grow[i] = i == app.home.selected ? 1.0f : 0.0f;
-        app.home.focus = 1;  // Play
+        app.home.selected = 0;  // back to Play
+        for (int i = 0; i < 5; ++i) app.home.grow[i] = i == app.home.selected ? 1.0f : 0.0f;
+        app.home.focus = 0;  // the selected tile: Play
         app.home.focusVisible = true;
         invalidate();
     }
@@ -1675,12 +3085,34 @@ void runPending() {
         app.closeAsked = false;
         if (d1l_wizard::isOpen() && d1l_wizard::requestClose(app.window)) invalidate();
     }
+    if (const d1ui::PickerAct pick = app.pickerPending; pick.kind != d1ui::PickerKind::None) {
+        app.pickerPending = {};
+        app.pickerOpen = false;
+        if (pick.kind == d1ui::PickerKind::Play) {
+            logEvent(L"Missions & strikes: Play pressed, activity " + std::to_wstring(pick.index));
+            startTest(d1l::Session::Mission1, pick.index);  // Our servers' shared set has no activity choice (the list is offered there only)
+        }
+        invalidate();
+        return;
+    }
     switch (act.kind) {
-    case d1ui::HomeKind::Play: start(act.session); break;
+    case d1ui::HomeKind::PickActivity:
+        app.pickerOpen = true;
+        app.picker.selected = app.activityPick;
+        app.picker.scroll = 0.0f;
+        app.picker.reveal = true;
+        break;
+    case d1ui::HomeKind::Play:
+        app.togetherRequested = act.together;
+        act.test ? startTest(act.session) : start(act.session);
+        break;
     case d1ui::HomeKind::OpenSetup: d1l_wizard::open(app.window, app.root, app.pwsh, false, act.step); break;
     case d1ui::HomeKind::BugReport: d1l_wizard::bugReport(app.window, app.root); break;
     case d1ui::HomeKind::SendReport: d1l_wizard::sendReport(app.window, app.root, "bug"); break;
     case d1ui::HomeKind::OpenSettings: openSettings(); break;
+    case d1ui::HomeKind::KnownIssues:  // the project's page, in the default browser (a .md file has no reliable program to open it)
+        ShellExecuteW(nullptr, L"open", L"https://github.com/p3n1cillin/project-tiger-source/blob/main/docs/KNOWN-ISSUES.md", nullptr, nullptr, SW_SHOWNORMAL);
+        break;
     case d1ui::HomeKind::None: return;
     }
     invalidate();  // something was done: draw its result
@@ -1701,9 +3133,9 @@ LRESULT CALLBACK wndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     if (d1ui::gfxWndProc(w, msg, wp, lp, handled)) return handled;
     switch (msg) {
     case WM_COMMAND:  // the --orbit / --mission1 / --tower starts posted at launch
-        if (LOWORD(wp) == kIdOrbit) start(d1l::Session::Orbit);
-        if (LOWORD(wp) == kIdMission) start(d1l::Session::Mission1);
-        if (LOWORD(wp) == kIdTower) start(d1l::Session::Tower);
+        if (LOWORD(wp) == kIdOrbit) start(d1l::Session::Orbit, cliActivity);
+        if (LOWORD(wp) == kIdMission) start(d1l::Session::Mission1, cliActivity);
+        if (LOWORD(wp) == kIdTower) start(d1l::Session::Tower, cliActivity);
         return 0;
     case WM_TIMER:
         tick();
@@ -1716,6 +3148,23 @@ LRESULT CALLBACK wndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         relayDone(static_cast<unsigned>(wp));
         invalidate();
         return 0;
+#ifdef D1L_WEBVIEW_UI
+    case kMsgFriends: {
+        std::string message;
+        {
+            std::lock_guard<std::mutex> g(friendsLock);
+            message.swap(friendsReply);
+        }
+        if (app.webUi && !message.empty()) app.webUi->postMessageJson(message);
+        return 0;
+    }
+    case kMsgLanguages: {  // syncWebHome() sends the page the list
+        std::lock_guard<std::mutex> g(languagesLock);
+        languageScan = std::move(languagesReply);
+        languageBusy = false;
+        return 0;
+    }
+#endif
     case kMsgAccount:
         accountDone(static_cast<unsigned>(wp), lp != 0);
         invalidate();
@@ -1727,6 +3176,14 @@ LRESULT CALLBACK wndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case d1l_wizard::kMsgDone:
         d1l_wizard::onWorkerDone();
         if (const std::wstring found = d1l_wizard::pwshPath(); !found.empty()) app.pwsh = found;  // installed while Setup was open
+        invalidate();
+        return 0;
+    case d1_upload::kMsgAutoSent:  // an automatic report was stored: a small note on the home screen, no dialog
+        if (const std::string note = d1_upload::takeAutoSentNote(); !note.empty()) {
+            app.reportNote = widen(note);
+            app.reportNoteUntil = GetTickCount64() + 20000;
+            logEvent(L"notice shown: " + app.reportNote);
+        }
         invalidate();
         return 0;
     case d1_upload::kMsgNotice:  // the quiet retry of saved reports dropped some: say so once
@@ -1836,6 +3293,7 @@ LRESULT CALLBACK wndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_DESTROY:
+        removeNoticeFile();
         PostQuitMessage(0);
         return 0;
     default:
@@ -1869,27 +3327,45 @@ int dryRun(const std::vector<d1l::Session>& sessions) {
     out += "settings file:     " + narrow(settingsFile()) + (exists(settingsFile()) ? "" : "  (not written yet: the profile's own values)") + "\n";
     out += "start log:         " + narrow(logFile()) + "\n";
     out += "job object:        every process the command starts is put in one job, killed when the game window closes\n";
+    {   // the tester terms: read only (nothing is written)
+        const bool tester = d1l_wizard::testerMode();
+        app.terms = d1l::parseTerms(app.root.empty() ? std::string() : readFile(app.root + kTermsRel));
+        const d1l::TermsDecision decision = d1l::termsDecision(readFile(stateFile()), app.terms);
+        app.termsAccepted = decision == d1l::TermsDecision::Accepted;
+        out += "tester terms:     ";
+        if (!tester) out += "not a tester release: no gate, no play trace unless a D1_PLAYTRACE setting asks\n";
+        else if (!app.terms.valid()) out += "tools\\launcher\\terms.txt is missing or has no version: no play trace, no automatic reports (Play is not locked)\n";
+        else if (decision == d1l::TermsDecision::Declined) out += "version " + app.terms.version + " not accepted (declined): Play is not locked; no play trace, no automatic reports\n";
+        else if (!app.termsAccepted) out += "version " + app.terms.version + " not answered yet: the first Play shows the terms; until then no play trace, no automatic reports\n";
+        else out += "version " + app.terms.version + " accepted: every session gets -PlayTrace (D1_PLAYTRACE=<run folder>\\playtrace.txt), automatic reports (with the trace) are on\n";
+    }
     if (app.root.empty()) {
         emit(out);
         return 1;
     }
     {
-        // The emulator's config.json: touched only when a size is chosen, and put back byte for byte afterwards.
+        // The emulator's config.json: edited only when its D1Video size differs from the chosen one, and put back byte for byte afterwards.
         std::vector<std::string> warnings;
         const d1l::LauncherSettings v = d1l::settingsFromKnobs(d1l::parseKnobs(readFile(settingsFile()), &warnings));
         for (const std::string& w : warnings) out += "settings warning:  " + w + "\n";
-        if (v.width == 1920 && v.height == 1080) {
-            out += "emulator config:   user\\config.json is not touched (no render size chosen in Settings)\n";
-        } else {
-            out += "emulator config:   would set D1Video " + std::to_string(v.width) + "x" + std::to_string(v.height) +
-                   " in <emulator>\\user\\config.json for the session, after saving the original bytes (length and hash recorded) beside it; "
-                   "the original is put back (verified) when the game closes, on cancel or error, or at the next start if the launcher was killed\n";
-        }
+        out += "emulator config:   would set D1Video " + std::to_string(v.width) + "x" + std::to_string(v.height) +
+               " in <emulator>\\user\\config.json for the session only if the file holds another size (none saved counts as 1920x1080), after saving the "
+               "original bytes (length and hash recorded) beside it; the original is put back (verified) when the game closes, on cancel or error, or at "
+               "the next start if the launcher was killed\n";
         const std::wstring appdata = d1lw::envVar(L"APPDATA");
         const bool ownBindings = v.pcLayout && !appdata.empty() && exists(appdata + L"\\d1reimagined\\input\\d1-pc.ini");
         out += ownBindings ? "emulator input:    would copy your key bindings (%APPDATA%\\d1reimagined\\input) into <emulator>\\user\\input_config for the "
                              "session only, and put the originals back at its end\n"
                            : "emulator input:    user\\input_config is not touched (no key bindings of your own)\n";
+    }
+    {   // A mixed install: the emulator or relay from another release than this launcher (resolved as a start resolves them).
+        d1_diag::Inputs mix;
+        mix.release = app.root;
+        mix.checkEmulator = app.emulatorDir;
+        mix.pwsh = app.pwsh;
+        const std::vector<std::string> lines = d1_diag::releaseCheck(mix);
+        if (lines.empty()) out += "release folders:   not checked (this is not a tester release)\n";
+        for (const std::string& l : lines) out += (l.rfind("WARNING: ", 0) == 0 ? "release warning:   " + l.substr(9) : "release folders:   " + l) + "\n";
     }
     for (const d1l::Session s : sessions) {
         const d1l::Command cmd = commandFor(s, false);
@@ -1934,6 +3410,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     bool wantSnapshot = false, badSnapshotArgs = false;
     std::vector<d1l::Session> picked;
     int autostart = 0;
+    bool badActivityArg = false;  // --activity without a positive number
     int argc = 0;
     std::vector<std::string> rawArgs;  // for the timeline, through d1l::safeLaunchArgs (nothing unknown is copied)
     std::wstring reportFile;           // --report <file>: write the bug report there and exit (starts nothing)
@@ -1943,6 +3420,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             if (_wcsicmp(argv[i], L"--report") == 0 && i + 1 < argc) reportFile = argv[i + 1];
             if (_wcsicmp(argv[i], L"--dry-run") == 0) wantDry = true;
             if (_wcsicmp(argv[i], L"--snapshot") == 0 && i + 1 < argc) { wantSnapshot = true; snapshot.outDir = argv[++i]; }
+            if (_wcsicmp(argv[i], L"--terms") == 0 && i + 1 < argc) snapshot.termsFile = argv[++i];
             if (_wcsicmp(argv[i], L"--size") == 0 && i + 1 < argc) badSnapshotArgs |= !d1snap::parseSizes(argv[++i], snapshot.sizes);
             if (_wcsicmp(argv[i], L"--scale") == 0 && i + 1 < argc) {
                 snapshot.scale = static_cast<float>(_wtof(argv[++i]));
@@ -1951,9 +3429,26 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             if (_wcsicmp(argv[i], L"--orbit") == 0) { picked.push_back(d1l::Session::Orbit); autostart = kIdOrbit; }
             if (_wcsicmp(argv[i], L"--mission1") == 0) { picked.push_back(d1l::Session::Mission1); autostart = kIdMission; }
             if (_wcsicmp(argv[i], L"--tower") == 0) { picked.push_back(d1l::Session::Tower); autostart = kIdTower; }
+            if (_wcsicmp(argv[i], L"--test") == 0) app.testRequested = true;  // the --orbit/--mission1/--tower/--activity start goes to the Test server
+            if (_wcsicmp(argv[i], L"--activity") == 0) {  // digits only: "168abc" and a missing value are usage errors
+                int n = 0;
+                if (i + 1 < argc && d1l::parseActivityIndex(narrow(argv[i + 1]), n)) cliActivity = n;
+                else badActivityArg = true;
+                if (i + 1 < argc) ++i;
+            }
         }
         LocalFree(argv);
     }
+    if (cliActivity > 0 && picked.empty()) { picked.push_back(d1l::Session::Mission1); autostart = kIdMission; }  // --activity alone: Mission 1 with it
+    if (badActivityArg) {
+        emit("usage: Destiny.exe --activity <index> [--mission1]   (the index is a positive number from tools/launcher/activities.tsv)\n");
+        return 2;
+    }
+    if (app.testRequested && !autostart) {
+        emit("usage: Destiny.exe --test --orbit|--mission1|--tower|--activity <index>   (starts that session on the Test server)\n");
+        return 2;
+    }
+    app.activity = cliActivity;  // a --dry-run shows the start with it; a real start sets it again in start()
     d1l::Version updatedFrom;
     const bool hadUpdatedFrom = d1l::updatedFromArg(rawArgs, updatedFrom);
     if (wantSnapshot) {  // draws every screen from sample data into PNG files and exits; starts and changes nothing
@@ -1973,6 +3468,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             return 1;
         }
         d1l_wizard::setReleaseLabel(releaseLabel());
+        app.terms = d1l::parseTerms(readFile(app.root + kTermsRel));  // the play trace goes in the file only while the terms are accepted
+        d1_report::setIncludePlayTrace(d1l::playTraceOn(d1l_wizard::testerMode(), d1l::termsAccepted(readFile(stateFile()), app.terms)));
         const std::wstring problem = d1l_wizard::bugReportTo(app.root, reportFile);
         emit(problem.empty() ? "report written: " + narrow(reportFile) + "\n" : narrow(problem) + "\n");
         return problem.empty() ? 0 : 1;
@@ -1997,7 +3494,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     }
     if (app.root.empty()) {
         MessageBoxW(nullptr,
-                    L"Destiny.exe must stay inside the D1 Reimagined repository (it looks for tools\\launcher\\Start-D1Session.ps1 "
+                    L"Destiny.exe must stay inside the Project Tiger repository (it looks for tools\\launcher\\Start-D1Session.ps1 "
                     L"in the folders above it), or set D1_REPO to the repository.",
                     L"Destiny could not start", MB_OK | MB_ICONERROR);
         return 1;
@@ -2047,10 +3544,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     logEvent(L"release: " + widen(app.releaseLabel) + (d1l_wizard::testerMode() ? L" (tester release)" : L" (developer checkout)") + L", window ready, " +
              (d1_hosted::servers(d1l_wizard::testerMode()) == d1l::Servers::Hosted ? L"servers: ours" : L"servers: This PC"));
     if (d1_hosted::underWine()) logEvent(L"Wine detected");
+    loadActivities();
+    startMissionStatusFetch();
+    startNoticePoll();
+    startInfoPoll();
+    loadWhatWorks();
+    loadTerms();
     selectLastSessionTile();
     loadDiscordState();
     d1l_wizard::reloadServers();  // launcher.env D1_SERVERS and the key file, once
     ShowWindow(app.window, SW_SHOW);
+    d1_upload::setLocalServersProbe(&localServersActive);
     d1_upload::startQuietRetry(app.window);  // reports the player chose to "Send later", tried again once per start
 
     d1l::Version installedVer;
@@ -2074,6 +3578,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         enterNormalStart();
     }
 
+    // While the launcher runs, a newer release is downloaded and verified into update-staging (never into the install); the next start applies it.
+    if (hasInstalled) d1_update::startBackground({app.window, installRoot, installedVer, rawArgs, logEvent});
+
     // Render on input, on the timer's changes and once a minute (the clock); about 30 frames a second while something moves.
     bool quit = false;
     ULONGLONG lastRender = 0;
@@ -2089,8 +3596,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             DispatchMessageW(&msg);
         }
         if (quit || !app.window) break;
+#ifdef D1L_WEBVIEW_UI
+        syncWebHome();
+#endif
         const bool settingsOpen = d1l_settings::isOpen();
         if (app.wasSettingsOpen && !settingsOpen) {
+            syncAutoReportsSwitch();
             loadDiscordState();  // the Settings window may have changed D1_DISCORD
             // ... or D1_SERVERS or the tester key: the list of checks differs between the two, so check again when it changed.
             const bool wasHosted = d1l_wizard::hostedServers();
@@ -2127,10 +3638,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     }
     stopEverything();  // the session job and the emulator's files first: never dependent on graphics teardown
     d1_upload::waitForAutoSubmit(5000);
+    // An in-game report still sending was queued first: a cut-off one is retried at the next start.
+    const bool inGameStillSending = d1_ingame::shutdown(5000);
 #ifdef D1L_WEBVIEW_UI
     app.webUi.reset();
 #endif
     d1ui::gfxShutdown();
     if (once) CloseHandle(once);
+    // A detached report worker would otherwise run on while static objects it uses are destroyed after return.
+    if (inGameStillSending) TerminateProcess(GetCurrentProcess(), static_cast<UINT>(app.exitCode));
     return app.exitCode;
 }

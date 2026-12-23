@@ -18,9 +18,10 @@ script complete(): pass
 
 script main():
     pf_objective_penthouse_generic.announce()
-    enc_penthouse_m03.begin_room3()
-    sleep_until(enc_penthouse_m03.waves_cleared())
+    enc_penthouse_m03.begin_far_rooms()
+    pt_penthouse_major_spawn.reset()
     sleep_until(pt_penthouse_major_spawn.is_triggered())
-    enc_penthouse_m03.begin_major()
-    sleep_until(enc_penthouse_m03.major_dead())
+    enc_penthouse_m03.begin_last_room()
+    sleep_until(enc_penthouse_m03.rooms_cleared())
+    sleep(2)
     pf_objective_penthouse_generic.finish()

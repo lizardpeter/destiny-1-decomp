@@ -72,6 +72,8 @@ def wait_fall(boss):
     sleep_until(not boss.is_alive())
 
 def begin_staging():
+    # Armed before anything waits on it: nothing else resets this trigger, and a trigger nobody armed is never reported (ours).
+    pt_staging_repair_trans.reset()
     o_tank_door.create()
     sc_staging.wake()
 

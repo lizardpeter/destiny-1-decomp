@@ -15,7 +15,7 @@ d1-relay client --url wss://HOST/relay/v1 (--key-file PATH | env D1_RELAY_KEY) \
     --install-id UUID --release STR --session orbit|mission1|tower \
     [--lab-addr 10.77.0.2] [--loop-addr 127.0.0.1] [--launcher-version V] \
     [--ports allowlist.json] [--port-offset N] [--low-port-offset N] [--loop-ports 31313,31315] \
-    [--activity N]
+    [--activity N] [--items-port PORT]
 ```
 
 It binds its listeners before connecting. By default it binds every allowlisted listener.
@@ -26,6 +26,10 @@ uses this option with the contained emulator, which uses host loopback for shadn
 Linux under Wine or Proton, which refuses those ports to ordinary programs; the emulator is told the same
 offset. Streams are still tagged with the original port, so the server side is unchanged. N must keep
 1023+N at most 65535. `--port-offset` stays a test option and is added on top.
+`--items-port PORT` (default off) is for the item manager: once the server's Ack says it carries items, the
+client listens on `127.0.0.1:PORT` (that address only) and carries each connection as one items stream
+to the tester's own server set. If the server does not offer it, the client does not listen and logs
+one line saying so.
 Bind failures print `d1-relay: cannot bind <addr>:<port>: <err>` to stderr and exit with code 2.
 
 Client stdout lines:
@@ -35,6 +39,10 @@ Client stdout lines:
 - `d1-relay: ended: <text>` then exit 4: the server closed the session on purpose and the client does not
   reconnect (see "Close codes")
 - `d1-relay: reconnecting` before each retry (backoff 1, 2, 4 ... 30 s; local streams are closed)
+- With `--items-port`, after `ready` and only when the state changes: `d1-relay: items port=<n>` (the port
+  really bound, so `--items-port 0` reports the one the system chose), `d1-relay: items not offered` (also
+  again if a later session stops offering items), or `d1-relay: items cannot bind` (the server offers items
+  but the port is taken; the session goes on without them)
 
 `session busy` is treated as transient: the client prints `d1-relay: reconnecting` and retries with
 backoff for up to 60 s before refusing (exit 3).
@@ -52,7 +60,7 @@ d1-relay server --keys keys.json [--listen 127.0.0.1:7000] [--ports allowlist.js
     [--sentinel-addr 127.77.255.254] --launch-cmd CMD [--stop-cmd CMD] \
     [--store-root DIR] [--log-root DIR] [--ready-timeout 120] [--idle-stop 600] \
     [--addr-template 127.77.{slot}.2] [--loop-template 127.77.{slot}.1] [--target-port-offset N] \
-    [--admin-listen 127.0.0.1:7001 --admin-token-file PATH] [--session-map DIR] [--activities FILE]
+    [--admin-listen 127.0.0.1:7001 --admin-token-file PATH] [--session-map DIR] [--activities FILE] [--items-port PORT]
 ```
 
 Run the server on a VPS behind a TLS-terminating reverse proxy; it listens on plain HTTP on `--listen`
@@ -62,8 +70,11 @@ subprotocol `d1-relay.v1`.
 Keys file: `{"keys":[{"key_sha256":"<hex of sha256(utf8 key)>","tester":"<id>"}]}`. It is re-read
 whenever its content hash changes (a rewrite that keeps the mtime and size is still noticed). Tester
 ids are lowercase letters, digits, `.`, `_` and `-`; they may not end in `.`, be all dots, or be a
-Windows device name (`con`, `nul`, `com1` ...). An unreadable or invalid file keeps the previous keys
-(so a feed puller can fail without locking everyone out); only `{"keys":[]}` revokes everybody.
+Windows device name (`con`, `nul`, `com1` ...). A missing or invalid file keeps the previous keys
+for `D1R_KEYS_GRACE_SECS` seconds (default 60; 0 = at once), so a feed puller can fail briefly without
+locking everyone out. After that the key set is empty for NEW connections (established sessions are
+kept) until the file parses again; one error line is logged per state change. A valid file that drops
+a key revokes it at the next poll; `{"keys":[]}` revokes everybody.
 
 ### Limits and shutdown
 
@@ -93,8 +104,10 @@ Windows device name (`con`, `nul`, `com1` ...). An unreadable or invalid file ke
 
 ### Server sets (the launch hook)
 
-The handshake names a tester session (`orbit`, `mission1`, `tower`); anything else is refused with
-`unknown session`. A running set is reused only for the same session. If the tester switches session,
+The handshake recognizes five session names: `orbit`, `mission1`, `tower`, `together` (the shared set) and
+`test-together` (the separate shared test set). A public-tier key can request only `orbit` or `together`,
+with no selected activity. An unrecognized session name is refused with
+`unknown session`. For an individual, non-shared session, a running set is reused only for the same session. If the tester switches session,
 the set is stopped (`--stop-cmd`) and started again with the new `D1R_SESSION` in the same slot.
 
 Switching waits for the tester's old sessions to end:
@@ -114,11 +127,20 @@ On a valid handshake the server reuses the tester's running set or starts one in
 | `D1R_SLOT` | slot number |
 | `D1R_TESTER` | tester id |
 | `D1R_SESSION` | `orbit`, `mission1` or `tower` (also passed to `--stop-cmd`) |
+| `D1R_TIER` | `public` for a key with `"tier":"public"` in `keys.json` (orbit and together only, no activity, one session), else `tester`; always set |
 | `D1R_ACTIVITY` | the activity index the tester asked for (decimal), or empty; always set |
 | `D1R_LAB_ADDR` / `D1R_LOOP_ADDR` | from `--addr-template` / `--loop-template`, `{slot}` replaced |
 | `D1R_NPID` / `D1R_ACCOUNT` / `D1R_START` | only for a key with an account in `keys.json`: the account name, its id (`a` + 12 hex) and `fresh`, `geared` or empty (lab account); absent otherwise |
 | `D1R_STORE_DIR` | `<store-root>/<tester>`, or `<store-root>/<account>` for a key with an account (created) |
 | `D1R_LOG_DIR` | `<log-root>/<tester>/<session>` (created; the session that started the set) |
+
+### Maintenance (`D1R_PAUSE_FILE`)
+
+While the file named by the `D1R_PAUSE_FILE` environment variable exists, new starts on Our servers
+(the `together` session, and every session of a public key) are refused with `server full`, on which every launcher
+waits and tries again. Running sessions, and testers' own sets, are not affected. The file is looked at on every start:
+no restart is needed. A tester named in the file, one a line, still
+gets in, so the new version can be checked before everyone is let back; an empty file holds off everyone.
 
 ### Choosing an activity (`--activity`, `D1R_ACTIVITIES`)
 
@@ -126,13 +148,31 @@ A client may ask for one specific activity (a 56578 activity index) with `--acti
 `"activity": N` in the Hello, and the Ack echoes it when accepted. Only the `mission1` session takes
 one (any other session is refused with `activity needs the mission1 session`). The server accepts an
 index only if it is listed in the file named by `--activities FILE` or the `D1R_ACTIVITIES`
-environment variable (read once at start): one activity per line, the first whitespace-separated
+environment variable: one activity per line, the first whitespace-separated
 field the decimal index, `#` starts a comment, blank lines ignored; a bad line stops the server at
-start and names the line. With no file every request that carries an activity is refused with
+start and names the line. The file is checked on every Hello that carries an activity and re-read when
+its content changed (no restart needed; an `activities reloaded` line logs the new count). A later
+edit with a bad line, or a deleted file, keeps the previous list and logs a warning (the bad line is
+named); it never stops the relay or empties the list. With no file every request that carries an activity is refused with
 `activity not offered`, as is an index not in the file. The relay only passes the index on as
 `D1R_ACTIVITY`; what the hook does with it is up to the operator. A running set is reused only for
 the same activity: a different one (or none) restarts it once the tester's old sessions are gone,
-like an account change. A client without `--activity` behaves as before.
+like an account change. A client without `--activity` behaves as before. A hook that starts the set as
+something other than what was asked (it held a pick back, say, until the prologue is played) writes a
+file `no-reuse` in `D1R_LOG_DIR`: once the set has no open session, the next request restarts it
+instead of reusing it.
+
+### Items stream (`--items-port`)
+
+With `--items-port PORT` the Ack carries `"items": true` (the field is absent otherwise, and an older client
+ignores it). A client that saw it may send `0x05 OPEN_ITEMS` (no payload after the id; any payload is a
+malformed frame). The client never names an address or port: the server connects to `PORT` on the
+session's own loopback address (the role 1 address of that tester's slot, the one the game's loopback
+streams use), so a tester can reach only their own set. The answer is an `OPEN_RESULT`; DATA, CLOSE and flow
+control are the game streams' own, and the bytes are never parsed. Without the flag the open is refused
+(status 2). Per session, at most 12 items streams are open at once and at most 60 opens (refused ones
+included) are accepted per 10 seconds; beyond that the open gets status 3 and the session stays up.
+Logs say "items stream opened/closed" with the session id only.
 
 ### Session map (`--session-map DIR`)
 
@@ -222,6 +262,23 @@ watcher is the only judge of a set with open sessions. A handshake for a running
 session probes it once; if that fails the set is stopped and started again within the same handshake.
 Sets without `--launch-cmd` are never probed.
 
+### Playing together (`--session together`)
+
+Every tester who asks for the `together` session joins one shared server set (hook tester and store
+`together`; the log folder is the first session's). Each gets a number 1..=12 (`peer` in the Ack; the same
+tester and install gets the same one back; a full set answers "server full"). The client then prints
+`d1-relay: peer address=10.78.0.N player=NAME` before `ready` (the game must sign in as NAME: the account's name,
+else the tester id, with `-2` for the same key on a second PC), and binds `127.78.0.M:{2001,2002,3074}` for every other
+player M. A datagram the game sends there travels as a PEER frame (type 0x11: `u8 peer | u16 sport | u16 port |
+data`; the server writes the sender's number, drops anything off those ports, to self, to nobody, over 2048
+bytes, or while the receiver's queue is over the high-water mark) and leaves the receiving PC from the
+stand-in socket of the sender to the game. Staff end of a tester never stops the shared set. `--peer-net 127.79`
+(hidden, lab) moves the block to run two games on one PC.
+
+`test-together` is a second shared set for the Test servers, for tester keys only (a public key is refused). It works
+the same way, with its own set (hook tester and store `test-together`), logs and player numbers: nothing crosses
+between the two sets. Both names are refused as tester ids.
+
 ### Staff end (`--admin-listen`, `--admin-token-file`)
 
 `--admin-listen ADDR:PORT` (off by default) opens a separate HTTP listener for staff, together with
@@ -261,7 +318,7 @@ The reason is logged after sanitising (printable ASCII, 64 characters).
 
 First client message, text JSON: `{"v":1,"session":"orbit"|"mission1"|"tower","tester_key":..,"install_id":..,"launcher_version":..,"release":..}`;
 reply `{"ok":true,"session":..,"slot":N}` or `{"ok":false,"error":..}` then close. Then binary frames,
-`u8 type | u32 id BE | payload`: `0x01 OPEN_TCP` (u8 role, u16 port), `0x04 OPEN_RESULT` (u8 status:
+`u8 type | u32 id BE | payload`: `0x01 OPEN_TCP` (u8 role, u16 port), `0x05 OPEN_ITEMS` (no payload; see "Items stream"), `0x04 OPEN_RESULT` (u8 status:
 0 ok, 1 failed, 2 port not allowed, 3 too many streams), `0x02 DATA` (at most 65536 bytes), `0x03 CLOSE`,
 `0x10 UDP` (u8 role, u16 port, datagram), `0x20/0x21 PING/PONG` (u64; an empty payload reads as 0).
 Role 0 is the lab address (10.77.0.2 on the client), role 1 the loopback address. Stream ids must

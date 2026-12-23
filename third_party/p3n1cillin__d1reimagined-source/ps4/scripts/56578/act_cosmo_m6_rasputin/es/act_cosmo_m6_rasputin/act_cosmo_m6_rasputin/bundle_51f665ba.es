@@ -14,14 +14,20 @@ squad_member sq_tank__tank
 squad_member sq_dropship_tank__dropship
 squad sq_tank
 squad sq_dropship_tank
+objective obj_tank
+
+def arm_squad(sq):
+    sq.set_objective(obj_tank)
 
 def place_group(squads):
     for sq in squads:
+        arm_squad(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            arm_squad(sq)
             sq.place()
 
 def place_squads(squads, groups):
@@ -56,4 +62,7 @@ def wait_fall(boss):
     sleep_until(not boss.is_alive())
 
 def place_tank():
-    place_squads([sq_tank, sq_dropship_tank], [])
+    place_squads([sq_dropship_tank], [])
+    arm_squad(sq_tank)
+    sq_tank.set_task("0xBF231591")  # ours (name match)
+    sq_tank.place()

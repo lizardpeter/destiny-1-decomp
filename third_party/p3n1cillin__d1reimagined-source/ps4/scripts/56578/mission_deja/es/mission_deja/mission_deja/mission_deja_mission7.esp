@@ -21,4 +21,5 @@ script complete(): pass
 
 script main():
     escape_objective.announce()
+    destination_trigger.reset()
     sleep_until(destination_trigger.is_triggered())

@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""d1-orbit-env CUR RUN RENDERED: the script-bridge overlay for an orbit set.
+
+Prints KEY=VALUE lines (an empty value unsets the knob) that d1-set-run lays over the rendered orbit environment, so a
+strike, story mission or raid launched from the Director starts that world's own scripts:
+  - the [server] D1_AH_SCRIPTS* block of ps4/profiles/full-game.env of the release (as d1-activity-env takes it)
+  - D1_AH_SCRIPTS_START_DELAY=60, D1_AH_SCRIPTS_READY_ON_SENSE=0 (the hosted values of d1-activity-env)
+  - the sensor phase, sensor clients, world table and distinct host ids (orbit.env has them already; set explicitly so
+    a template change cannot drop them)
+  - D1_SCRIPTS_DIR_FOR = world=folder for EVERY world folder under ps4/scripts/56578 (the project's own scripts only);
+    D1_SCRIPTS_DIR stays unset, as the picker sets run (their folder is the world's own); a world in the private override
+    (D1H_SCRIPTS_OVERRIDE_DIR/<world>/, dev keys, or everyone with <world>/.testers) replaces or adds its folder
+  - never D1_AH_SCRIPTS_ASSIST (testers play it themselves); no D1_AH_ACTIVITY_REMAP (the Director picks the activity)
+  - D1_AH_SCRIPTS_ACTIVITIES = RUN/activities-repo.txt: the release's scripts/activities.txt cut to the rows whose
+    world (column 2) has a folder under ps4/scripts/56578 (a world with no folder and D1_SCRIPTS_DIR empty gets the
+    sidecar's FATAL "no script folder")
+  - D1_UNLOCK_FLAGS from progression/orbit-unlock-flags.txt (its first non-comment line) when the release has it
+Anything missing refuses the set (exit 2; exit 4 when an input you bring is missing) instead of serving a
+half-configured orbit."""
+import os, re, sys
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import d1h_overlay as o
+
+WHO = 'd1-orbit-env'
+TAKE = re.compile(r'^(D1_AH_SCRIPTS[A-Z0-9_]*)=(.*)$')
+UNSET = ('D1_AH_SCRIPTS_START_PHASE', 'D1_AH_SCRIPTS_START_POINT', 'D1_AH_SCRIPTS_ASSIST', 'D1_AH_SCRIPTS_ASSIST_KINDS', 'D1_AH_ACTIVITY_REMAP',
+         'D1_SCRIPTS_DIR')
+
+
+def main():
+    if len(sys.argv) != 4:
+        o.die(WHO, 'usage: d1-orbit-env CUR RUN RENDERED')
+    cur, run, _rendered = sys.argv[1:]
+    repo = os.path.join(cur, 'repo')
+    fixtures = os.path.join(repo, 'ps4', 'fixtures', '56578')
+    names = {'FIXTURES': fixtures, 'RUN': run, 'NODE': o.NODE, 'REPO': repo}
+    root = os.path.join(repo, 'ps4', 'scripts', '56578')
+    if not os.path.exists(root):
+        o.die(WHO, f'missing {root}')
+    o.check_inputs(WHO, repo)
+
+    out = o.server_knobs(WHO, repo, names, TAKE)
+    worlds = []
+    for w in sorted(os.listdir(root)):
+        d = os.path.join(root, w)
+        if not os.path.isdir(d):
+            continue
+        if not re.fullmatch(r'[A-Za-z0-9_]{1,64}', w):
+            o.die(WHO, f'odd world folder name {w!r}')
+        worlds.append(f'{w}={d}')
+    # The private override (D1H_SCRIPTS_OVERRIDE_DIR/<world>/, as d1-activity-env): it replaces or adds that world's folder
+    # for dev keys, and for everyone once <world>/.testers exists. Nothing from it is in the repo.
+    override = os.environ.get('D1H_SCRIPTS_OVERRIDE_DIR', '')
+    if override and os.path.isdir(override):
+        dev = o.is_dev(os.environ.get('D1R_TESTER', ''))
+        for w in sorted(os.listdir(override)):
+            d = os.path.join(override, w)
+            if (os.path.isdir(d) and re.fullmatch(r'[A-Za-z0-9_]{1,64}', w)
+                    and (dev or os.path.exists(os.path.join(d, '.testers')))):
+                worlds = [x for x in worlds if x.split('=', 1)[0] != w] + [f'{w}={d}']
+    if not worlds:
+        o.die(WHO, f'no world folders under {root}')
+
+    folders = {w.split('=', 1)[0] for w in worlds}
+    table = os.path.join(fixtures, 'scripts', 'activities.txt')
+    if not os.path.exists(table):
+        o.die(WHO, f'missing {table}')
+    kept = total = 0
+    lines = []
+    with open(table, encoding='utf-8') as f:
+        for raw in f:
+            if raw.startswith('#') or not raw.strip():
+                lines.append(raw)
+                continue
+            total += 1
+            cols = raw.split()
+            # Column 2 is the @activity; world= names the world folder when they differ (a Prison of Elders level), and the
+            # activity then gets its own D1_SCRIPTS_DIR_FOR entry for that folder.
+            world = next((c[len('world='):] for c in cols[2:] if c.startswith('world=')), cols[1] if len(cols) >= 2 else '')
+            if len(cols) >= 2 and world in folders:
+                lines.append(raw)
+                kept += 1
+                if cols[1] != world and cols[1] not in folders and re.fullmatch(r'[A-Za-z0-9_]{1,64}', cols[1]):
+                    alias = f'{cols[1]}={os.path.join(root, world)}'
+                    if alias not in worlds:
+                        worlds.append(alias)
+    if kept == 0:
+        o.die(WHO, f'{table}: no row has a script folder')
+    filtered = os.path.join(run, 'activities-repo.txt')
+    with open(filtered, 'w', encoding='utf-8') as f:
+        f.write(f'# d1-orbit-env: {kept} of {total} rows of {table} (worlds with a folder under {root})\n')
+        f.writelines(lines)
+
+    for k in UNSET:
+        out[k] = ''
+    tower_table = os.path.join(o.PRIVATE, 'tower-areas', 'world-table-cine-live-tower-all-areas.txt')
+    out.update({
+        'D1_AH_SCRIPTS_READY_ON_SENSE': '0',
+        'D1_AH_SCRIPTS_START_DELAY': '60',
+        'D1_AH_SENSOR_PHASE': '3',
+        'D1_AH_SENSOR_CLIENTS': os.path.join(fixtures, 'mission', 'sensor-clients-pvp_moonbase-bundle7-team0.txt'),
+        # The Tower rows on the all-areas list (d1-tower-areas) when it exists, else the release's own table.
+        'D1_AH_WORLD_TABLE': tower_table if os.path.exists(tower_table)
+                             else os.path.join(fixtures, 'mission', 'world-table-cine-live.txt'),
+        'D1_AH_DISTINCT_HOST_IDS': '1',
+        'D1_SCRIPTS_DIR_FOR': ';'.join(worlds),
+        'D1_AH_SCRIPTS_ACTIVITIES': filtered,
+        'D1_TIGER_DIR': o.TIGER,
+        'D1_RESPONDER_LOG_TIME': '1',  # reply latencies: a late reply is a known cause of an empty Director
+        'D1_BUNDLES_DIR': o.BUNDLES,
+    })
+    # The hosted orbit and the local one share one unlock list: when the release has progression/orbit-unlock-flags.txt,
+    # its first non-comment line is D1_UNLOCK_FLAGS; before that (or if the line is not a plain comma list) orbit.env's
+    # own list stays.
+    flags_file = os.path.join(fixtures, 'progression', 'orbit-unlock-flags.txt')
+    if os.path.exists(flags_file):
+        with open(flags_file, encoding='utf-8') as f:
+            first = next((l.strip() for l in f if l.strip() and not l.lstrip().startswith('#')), '')
+        if re.fullmatch(r'[0-9]+(,[0-9]+)*', first):
+            out['D1_UNLOCK_FLAGS'] = first
+        else:
+            print(f'{WHO}: {flags_file}: first line is not a flag list; orbit.env keeps its own', file=sys.stderr)
+    o.emit(WHO, out)
+
+
+main()

@@ -4,7 +4,7 @@
 //! ⭐ Stream O3: **which player a piece of work is for**, so one responder serves several players
 //! (integration review, finding 4).
 //!
-//! With `D1_MP=1` every BAP connection signs on as its own player (`mp::translate`). Before this,
+//! With `D1_MP=1` every BAP connection signs on as its own player (`mp::note_request`). Before this,
 //! every connection was still served the knobs' SOIDs (`D1_ACCOUNT_SOID`, `D1_CHARACTER_SOID`,
 //! `D1_PROFILE_SOID`) and the one player store's profile, so two players were the same player to
 //! the client and to the grants. Now:
@@ -21,13 +21,13 @@
 //! * **Off by default.** With `D1_MP` unset nothing is registered, [`current`] is always `None`,
 //!   and every answer is the knobs' as before.
 //!
-//! `[I]`: a connection is known only once it signed on, at its first BAP 23 (the client translates
-//! itself first; no other message names its online id on this connection). Anything served before
-//! that is the knobs'. A second BAP connection of one client that never sends 23 is served the
+//! `[I]`: a connection is known only once it signed on, at its account sign-in (world
+//! server request 503, `mp::note_request`). Anything served before
+//! that is the knobs'. A second BAP connection of one client that never sends 503 is served the
 //! knobs too.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, OnceLock};
 
 use crate::player_store::Identity;
@@ -60,7 +60,7 @@ pub fn primary() -> Identity {
     Identity::from_env()
 }
 
-/// `conn` signed on as `identity` (`mp::translate`).
+/// `conn` signed on as `identity` (`mp::note_request`).
 pub fn register(conn: u64, identity: Identity) {
     if let Ok(mut r) = registry().lock() {
         r.insert(conn, identity);
@@ -75,11 +75,70 @@ pub fn forget(conn: u64) {
     if let Ok(mut r) = registered().lock() {
         r.retain(|c| *c != conn);
     }
+    if let Ok(mut f) = followed().lock() {
+        f.retain(|(viewer, _), _| *viewer != conn);
+    }
+}
+
+/// The peer cards (family 0) each connection's game follows for other players, by (connection,
+/// account): the version of the last update it was sent, and whether the card has changed since.
+fn followed() -> &'static Mutex<BTreeMap<(u64, u64), (u32, bool)>> {
+    static F: OnceLock<Mutex<BTreeMap<(u64, u64), (u32, bool)>>> = OnceLock::new();
+    F.get_or_init(Default::default)
+}
+
+/// This connection was sent `account`'s peer card (the answer to its subscription): updates to it
+/// count from here. The player's own card is pushed with its loadout, not here.
+pub fn follow_card(account: u64) {
+    let Ok(conn) = CONNECTION.try_with(|c| *c) else { return };
+    if of_account(account).is_some() && of_connection(conn).is_some_and(|i| i.account != account) {
+        if let Ok(mut f) = followed().lock() {
+            f.insert((conn, account), (0, false));
+        }
+    }
+}
+
+/// This connection's game unsubscribed from `account`'s peer card.
+pub fn unfollow_card(account: u64) {
+    if let (Ok(conn), Ok(mut f)) = (CONNECTION.try_with(|c| *c), followed().lock()) {
+        f.remove(&(conn, account));
+    }
+}
+
+/// The current player's peer card changed: every game that follows it is due the new one. Without
+/// it the others keep the gear it signed on with, and a gun equipped since does 1 damage to them.
+pub fn card_changed() {
+    let account = current().unwrap_or_else(primary).account;
+    if let Ok(mut f) = followed().lock() {
+        f.iter_mut().filter(|((_, a), _)| *a == account).for_each(|(_, (_, due))| *due = true);
+    }
+}
+
+/// Whether this connection's game is due another player's card.
+pub fn card_due() -> bool {
+    CONNECTION.try_with(|c| *c).is_ok_and(|conn| {
+        followed().lock().is_ok_and(|f| f.iter().any(|((v, _), (_, due))| *v == conn && *due))
+    })
+}
+
+/// The next card this connection's game is due: the account and the update's version.
+pub fn take_due_card() -> Option<(u64, u32)> {
+    let conn = CONNECTION.try_with(|c| *c).ok()?;
+    let mut f = followed().lock().ok()?;
+    let ((_, account), (version, due)) = f.iter_mut().find(|((v, _), (_, due))| *v == conn && *due)?;
+    *due = false;
+    *version += 1;
+    Some((*account, *version))
 }
 
 /// The identity `conn` signed on as, if it did.
 pub fn of_connection(conn: u64) -> Option<Identity> {
     registry().lock().ok()?.get(&conn).copied()
+}
+
+/// The signed-on player whose account this is.
+pub fn of_account(account: u64) -> Option<Identity> {
+    registry().lock().ok()?.values().find(|i| i.account == account).copied()
 }
 
 /// The connections of the player with this identity (several when a client opens more than one).
@@ -226,5 +285,44 @@ mod tests {
             forget(c);
         }
         assert!(is_primary(7, 7), "an unknown connection: the single-player primary");
+    }
+
+    /// Two players in a fireteam: a gear change of one is due to the other, once, in version order.
+    #[test]
+    fn a_changed_card_is_due_to_the_games_that_follow_it() {
+        let (a, b) = (Identity::allocated(51), Identity::allocated(52));
+        register(9101, a);
+        register(9102, b);
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let on_b = |f: &dyn Fn() -> Option<(u64, u32)>| rt.block_on(CONNECTION.scope(9102, async { f() }));
+        let changed = || run_as(Some(a), card_changed);
+        changed();
+        on_b(&|| {
+            follow_card(b.account); // its own card: pushed with its loadout
+            follow_card(a.account); // the answer carries the card as it is
+            assert!(!card_due());
+            None
+        });
+        run_as(Some(b), card_changed);
+        assert!(on_b(&|| { assert!(!card_due()); take_due_card() }).is_none());
+        changed();
+        changed();
+        assert_eq!(on_b(&|| { assert!(card_due()); take_due_card() }), Some((a.account, 1)));
+        assert_eq!(on_b(&take_due_card), None);
+        changed();
+        assert_eq!(on_b(&take_due_card), Some((a.account, 2)));
+        changed();
+        on_b(&|| { follow_card(a.account); None }); // subscribed again: counts from its new answer
+        assert_eq!(on_b(&take_due_card), None);
+        changed();
+        assert_eq!(on_b(&take_due_card), Some((a.account, 1)));
+        on_b(&|| { unfollow_card(a.account); None });
+        changed();
+        assert_eq!(on_b(&take_due_card), None);
+        on_b(&|| { follow_card(a.account); None });
+        forget(9102);
+        changed();
+        assert_eq!(on_b(&take_due_card), None, "a closed connection follows nothing");
+        forget(9101);
     }
 }

@@ -13,14 +13,20 @@ squad pit_inf01_squad
 squad pit_captain01_squad
 squad pit_vandal_drop01_squad
 squad pit_vandal_drop02_squad
+objective grotto_objective
+
+def arm_squad(sq):
+    sq.set_objective(grotto_objective)
 
 def place_group(squads):
     for sq in squads:
+        arm_squad(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            arm_squad(sq)
             sq.place()
 
 def place_squads(squads, groups):

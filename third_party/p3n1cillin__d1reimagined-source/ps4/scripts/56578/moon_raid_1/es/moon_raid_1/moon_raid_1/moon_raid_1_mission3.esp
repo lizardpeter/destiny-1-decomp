@@ -25,5 +25,6 @@ script main():
     no_exit_door.create()
     raid1_lens_bridge.begin()
     sleep_until(raid1_lens_bridge.cleared())
+    pt_raid1_lens_bridge_complete.reset()
     sleep_until(pt_raid1_lens_bridge_complete.is_triggered())
     raid1_lens_bridge_obj.finish()

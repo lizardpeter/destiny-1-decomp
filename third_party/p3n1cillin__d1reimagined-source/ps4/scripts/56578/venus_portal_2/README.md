@@ -4,7 +4,7 @@
 
 BullShcript source for the strike Winter's Run (world `venus_portal_2`; activity 86 and the weekly strike activities that name the same world). It is **ours**: written for this
 project from the rows of the content export and the order of the triggers in a live capture. It is not
-Bungie's script and nothing here is copied from the restored scripts (their `venus_portal_2` is a start-only
+Bungie's script and nothing here is copied from one (the existing `venus_portal_2` is a start-only
 stub that names the world and its start slice and nothing else). It is the strike's own folder: load it
 with `D1_SCRIPTS_DIR_FOR=venus_portal_2=<this folder>`.
 
@@ -26,7 +26,7 @@ The world's own group (`0x4786c0e0`, the FNV-1 of `story_common`) holds the life
 timer, the scoreboard, `players[0..15]` and `hard_wipe_globals`. No script of this folder is its script.
 The script host writes the binder in memory from the rows (`synthesiseLifetimeBinders` in
 `tools/script-host/src/scripts.mjs`); the sidecar logs `synthesised a lifetime binder for bundle
-0x4786c0e0`. Nothing about the binder is stored in this repository, and no restored file is needed to
+0x4786c0e0`. Nothing about the binder is stored in this repository, and no other file is needed to
 load this folder (the shared binders of `D1_SCRIPTS_DIR` are not required, but harmless when set).
 
 ## Provenance of each thing
@@ -62,7 +62,7 @@ export's 56 bundle hashes; 33 match a name, and the rest (ambient, public-event 
 | `enc_technogod_portal2` | `0xb51c3dae` | the Technogod: the Fallen, the Archon's squads, the soul coffin (135 rows) |
 | `0x989f44bc` | no name found | 27 rows (sequences, one trigger `pt_vns02_010_40`, volumes, locations): by analogy with the other worlds' `_audio` bundles, the strike's dialogue; not scripted |
 
-`portal_2_activity` is the only phase-bundle name that does not follow the restored scripts' `<world>_activity`
+`portal_2_activity` is the only phase-bundle name that does not follow the reference notes' `<world>_activity`
 pattern for the other portal strikes; it is the bundle that holds exactly the phase rows, and the FNV-1 of that
 name is its group id. The encounter names follow the pattern `enc_<region>_portal2`, with the region the name
 the export's slice sets carry (`baby_dock`, `thieves_den`, `technogod` are the FNV-1 of the names whose hashes
@@ -84,10 +84,10 @@ do not number them): the phase rows' own triggers fire in this order (`phase_thi
 | # | Phase row | Region (slice set) | Encounter bundle | The phase |
 |---|---|---|---|---|
 | 1 | `phase_thieves_den_goto` | `baby_shat` (24) | none | a goto bound to the `thieves_den` location |
-| 2 | `phase_dock_goto` | `dock` (48) | `enc_thieves_den_portal2` | the party fights through the den; a goto bound to the `dock` location |
+| 2 | `phase_dock_goto` | `dock` (48) | `enc_thieves_den_portal2` | the party fights through the den; a goto bound to the `dock` location; ends at its trigger, not at the den's end |
 | 3 | `phase_dock_objective01` | `dock` (48) | `enc_fallen_dock_portal2` | clear the dock (Fallen, then Vex) |
 | 4 | `phase_dock_defend` | `dock` (48) | `enc_fallen_dock_portal2` | the door terminal, then the Ghost's defence (three waves, a second tier, clouds) |
-| 5 | `phase_technogod_goto` | `technogod` (176) | `enc_baby_dock_portal2` | the back of the dock; a goto bound to the `technogod` location |
+| 5 | `phase_technogod_goto` | `technogod` (176) | `enc_baby_dock_portal2` | the back of the dock; a goto bound to the `technogod` location; ends at its trigger, not at the fight's end |
 | 6 | `phase_technogod_objective02` | `technogod` (176) | `enc_technogod_portal2` | kill the Fallen (ledges, shock squads, skiffs) |
 | 7 | `phase_technogod_boss` | `technogod` (176) | `enc_technogod_portal2` | summon (the coffin, `pt_summon_boss`), then kill the Archon |
 | 8 | `phase_technogod_outro` | `technogod` (176) | none | `set_activity_complete()`; `end_game(30)` |
@@ -102,6 +102,8 @@ are 24 from 20 s, 72 (`fallen_caldera`) from 63 s, 184 (`thieves_den`) from 184 
 no phase trigger) is part of `phase_technogod_goto` are **inferred**; slice set 72 (`fallen_caldera`) holds no
 encounter of the strike and no phase trigger.
 
+A phase whose objective ends at a place (a player trigger row) ends when the party reaches that place and does not also wait for the fight beside it (the fight keeps running on its own thread); the rule is ours, inferred from the objective ending in a trigger row and from a tester's run of this strike. The figures below predate it (the goto phases now end earlier, so the later times are shorter) and are not recomputed.
+
 Replay (script seconds, from the test): `phase_dock_goto` begins at 23 s, `phase_dock_objective01` 224,
 `phase_dock_defend` 289, `phase_technogod_goto` 474, `phase_technogod_objective02` 578, `phase_technogod_boss`
 721, `phase_technogod_outro` 847, `activity_complete` at about 850 s with 39 assists; nearly all of it assist
@@ -113,7 +115,7 @@ waits (20 s each) where a player would be the real wait.
   placeholder of ours.
 - 30 s: how long a boss's `is_alive()` (the clouds, the Archon) is waited on before its death is. Ours.
 - 3 s: the pause before the last phase completes the activity. Ours.
-- `end_game(30)`: follows the restored scripts' usage, unverified.
+- `end_game(30)`: follows the #506 scripts' usage, unverified.
 - Test budgets (assist 20 s, 7200 s limit) are ours.
 - The order of the squads within a phase and which dock squads answer the first objective and which the second:
   ours (the rows say neither). That `tg_boss_fight_respawn` is armed for the fight is our reading of its name.
@@ -125,7 +127,7 @@ waits (20 s each) where a player would be the real wait.
 - The three `goto` triggers have no volume row; each is bound to the phase's location row (`thieves_den`,
   `dock`, `technogod`) in the phase file. `tv_clear_dock`, `tv_kill_fallen`, `tv_kill_archon` and
   `sv_boss_fight_respawn` are volumes with no trigger or monitor row and are not used.
-- The objectives' objects and nav points, the skiffs' flight (their members and enter and exit paths), the
+- The objectives' objects (their nav points are shown: an objective whose bundle has a `_nav_point` row uses the `*_nav.esu` class of its kind, which shows the waypoint while the objective is active and clears it when it is done), the skiffs' flight (their members and enter and exit paths), the
   soul coffin's seat (a passenger row), the invincible hop-on, the filters, the explosive and dynamic props
   (about twenty per encounter), the kill volumes, the squad groups (`sqg_*`: the rows list no children) and
   the AI objectives (`obj_*` rows).

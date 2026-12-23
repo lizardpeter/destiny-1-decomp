@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=Pull friend pairs for the servers and push who is online to the website
+[Service]
+Type=oneshot
+# D1_SITE_INTERNAL_API=<site>/api/internal/
+EnvironmentFile=/etc/d1-relay/site.env
+ExecStart=/srv/d1/slots/d1-friends-sync

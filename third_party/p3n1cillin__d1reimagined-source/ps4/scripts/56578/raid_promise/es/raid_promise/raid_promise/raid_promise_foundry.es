@@ -69,6 +69,7 @@ def shanks():
     return [sq_shank_center, sq_shank_right, sq_shank_left]
 
 script sc_foundry():
+    pt_engagement.reset()
     sleep_until(pt_engagement.is_triggered())
     place_group([sq_machine], obj_machine)
     for round in range(0, 4):

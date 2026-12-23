@@ -4,15 +4,32 @@
 # es\act_moon_m5_strength\act_moon_m5_strength_anomaly.esu
 #
 # The ritual's anomaly prefab as the bundle keeps it (rows specops_moon_anomaly.o_darkness,
-# .o_traveler_shard and .o_wizard_aura, with a wizard-cast hop-on and its filter): the three
-# objects one run of the live capture shows change during the ritual. The script places them; the
-# hop-on and the filter are not written. Our name for the class.
+# .o_traveler_shard and .o_wizard_aura, a wizard-cast hop-on and its object filter): the three
+# objects the live capture shows change during the ritual, the filter naming the wizards casting
+# and the hop-on that takes it. The device position the objects are moved to (0.5 when the first
+# wizard falls, 1 when the shard is used) is extrapolated from another mission's reading of a
+# device (the Breach tripwires and lights), not read from these objects: open value. Our name for
+# the class.
 
 object o_darkness
 object o_traveler_shard
 object o_wizard_aura
+object_filter ofi_anomaly_wizard_cast
+hop_on ho_anomaly_wizard_cast
 
 def arm():
     o_darkness.create()
     o_traveler_shard.create()
     o_wizard_aura.create()
+
+def cast_by(sq):
+    ofi_anomaly_wizard_cast.add(sq)
+    ho_anomaly_wizard_cast.set_filter(ofi_anomaly_wizard_cast)
+
+def break_cast():
+    ofi_anomaly_wizard_cast.clear()
+
+def set_position(position):
+    o_darkness.set_device_position(position)
+    o_traveler_shard.set_device_position(position)
+    o_wizard_aura.set_device_position(position)

@@ -12,14 +12,24 @@
 @activity_bundle("enc_strength_m7")
 squad sq_m7_exploder1
 squad sq_m7_exploder2
+objective obj_strength_m7
+object o_gate_intro
+object o_gate_selection
+object o_gate_selection_b
+object o_gate_rush
+
+def arm_squad(sq):
+    sq.set_objective(obj_strength_m7)
 
 def place_group(squads):
     for sq in squads:
+        arm_squad(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            arm_squad(sq)
             sq.place()
 
 def place_squads(squads, groups):
@@ -52,6 +62,17 @@ def fight(squads, groups):
 def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
+
+# stand-in (ours): opened when the area's objective starts; the trigger is not in the rows
+def open_doors():
+    o_gate_intro.create()
+    o_gate_intro.set_device_position(1)
+    o_gate_selection.create()
+    o_gate_selection.set_device_position(1)
+    o_gate_selection_b.create()
+    o_gate_selection_b.set_device_position(1)
+    o_gate_rush.create()
+    o_gate_rush.set_device_position(1)
 
 def place_exploders():
     place_squads([sq_m7_exploder1, sq_m7_exploder2], [])

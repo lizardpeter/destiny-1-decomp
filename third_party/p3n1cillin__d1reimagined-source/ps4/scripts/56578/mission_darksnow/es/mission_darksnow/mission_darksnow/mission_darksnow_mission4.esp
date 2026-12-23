@@ -23,8 +23,13 @@ script init(): pass
 script complete(): pass
 
 script main():
+    reveal_trigger.reset()
     sleep_until(reveal_trigger.is_triggered())
+    sleep(1)
+    bundle_0e747941.begin_reveal()
+    sleep_until(bundle_0e747941.knight_arrived())
+    sleep(2)
     kill_taken_objective.announce()
-    bundle_0e747941.place_reveal()
     sleep_until(bundle_0e747941.knight_dead())
+    sleep(2)
     kill_taken_objective.finish()

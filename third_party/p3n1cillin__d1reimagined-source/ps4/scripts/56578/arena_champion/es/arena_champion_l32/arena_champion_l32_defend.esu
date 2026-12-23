@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\arena_champion_l32\arena_champion_l32_defend.esu
+#
+# The defend twist (rows twist_disarm_<faction>._player_objective, .o_twist_disarm_a..c and
+# .o_capture_radius_a..c). The capture shows the three disarm points appear one after the other
+# (c, b, a), each with its capture radius. Ours, a stand-in: the points appear 10 s apart in that
+# order, and the twist holds 60 s after the last one (open values: how a point is disarmed is not
+# in the data). The wipe hop-on is not written. Our name for the class.
+
+player_objective _player_objective
+object o_twist_disarm_a
+object o_capture_radius_a
+object o_twist_disarm_b
+object o_capture_radius_b
+object o_twist_disarm_c
+object o_capture_radius_c
+
+def begin():
+    _player_objective.set_active()
+    o_twist_disarm_c.create()
+    o_capture_radius_c.create()
+    sleep(10)  # open value: ours
+    o_twist_disarm_b.create()
+    o_capture_radius_b.create()
+    sleep(10)  # open value: ours
+    o_twist_disarm_a.create()
+    o_capture_radius_a.create()
+    sleep(60)  # open value: ours
+
+def finish():
+    _player_objective.set_complete()
+    _player_objective.clear()

@@ -32,4 +32,5 @@ script main():
     bundle_f93d2241.begin_waves()
     sleep_until(bundle_f93d2241.waves_cleared())
     destroy_taken_objective.finish()
+    gate_trigger.reset()
     sleep_until(gate_trigger.is_triggered())

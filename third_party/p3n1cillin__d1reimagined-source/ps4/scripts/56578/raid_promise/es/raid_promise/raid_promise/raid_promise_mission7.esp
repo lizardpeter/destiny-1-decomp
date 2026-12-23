@@ -17,5 +17,6 @@ script complete(): pass
 
 script main():
     po_horizon_trench.announce()
+    pt_complete_phase.reset()
     sleep_until(pt_complete_phase.is_triggered())
     po_horizon_trench.finish()

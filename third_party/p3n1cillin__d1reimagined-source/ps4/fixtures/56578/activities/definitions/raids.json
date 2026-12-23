@@ -120,6 +120,9 @@
        "script_phase": "bridge_phase03"
       }
      ],
+     "ends_on": {
+      "script_phase": "pit_phase01"
+     },
      "checkpoint": true,
      "darkness": true,
      "boss": "The Templar",
@@ -290,6 +293,207 @@
      "evidence": {
       "kind": "manifest",
       "source": "DestinyActivityDefinition.rewards"
+     }
+    }
+   ],
+   "chests": [
+    {
+     "id": "chest-entrance",
+     "incident": 2731,
+     "rewards": [
+      {
+       "label": "chest-entrance",
+       "items": [
+        1898539128,
+        100312097,
+        3253433517,
+        3107297018,
+        2512322824,
+        1288233773,
+        3307602312,
+        1620583065,
+        3974974481,
+        17215187,
+        2399369391,
+        1456315384,
+        1370460719,
+        306958364,
+        3008445140,
+        1444401177,
+        3895707031,
+        1458926430,
+        905185492,
+        1151347422,
+        3534727768,
+        1569892242,
+        1477614333,
+        3801766431
+       ],
+       "evidence": {
+        "kind": "stand-in",
+        "source": "what a raid chest drew from is not known: the list of confluxes, templar (ours)"
+       }
+      }
+     ],
+     "evidence": {
+      "kind": "inferred",
+      "source": "the client sent this incident as the chest was opened (56578); its name here is ours"
+     }
+    },
+    {
+     "id": "chest-hidden",
+     "incident": 2732,
+     "rewards": [
+      {
+       "label": "chest-hidden",
+       "items": [
+        2512322824,
+        1288233773,
+        3307602312,
+        1620583065,
+        3974974481,
+        17215187,
+        2399369391,
+        1456315384,
+        1370460719,
+        306958364,
+        3008445140,
+        1444401177,
+        3895707031,
+        1458926430,
+        905185492,
+        1151347422,
+        3534727768,
+        1569892242,
+        1477614333,
+        3801766431
+       ],
+       "evidence": {
+        "kind": "stand-in",
+        "source": "what a raid chest drew from is not known: the list of templar (ours)"
+       }
+      }
+     ],
+     "evidence": {
+      "kind": "inferred",
+      "source": "NOT seen from the client: read from its place in 56578's incident catalogue, next to the first chest's; its name here is ours"
+     }
+    },
+    {
+     "id": "chest-obvious",
+     "incident": 2733,
+     "rewards": [
+      {
+       "label": "chest-obvious",
+       "items": [
+        2512322824,
+        1288233773,
+        3307602312,
+        1620583065,
+        3974974481,
+        17215187,
+        2399369391,
+        1456315384,
+        1370460719,
+        306958364,
+        3008445140,
+        1444401177,
+        3895707031,
+        1458926430,
+        905185492,
+        1151347422,
+        3534727768,
+        1569892242,
+        1477614333,
+        3801766431
+       ],
+       "evidence": {
+        "kind": "stand-in",
+        "source": "what a raid chest drew from is not known: the list of templar (ours)"
+       }
+      }
+     ],
+     "evidence": {
+      "kind": "inferred",
+      "source": "NOT seen from the client: read from its place in 56578's incident catalogue, next to the first chest's; its name here is ours"
+     }
+    },
+    {
+     "id": "chest-vault",
+     "incident": 2734,
+     "rewards": [
+      {
+       "label": "chest-vault",
+       "items": [
+        2512322824,
+        1288233773,
+        3307602312,
+        1620583065,
+        3974974481,
+        17215187,
+        2399369391,
+        1456315384,
+        1370460719,
+        306958364,
+        3008445140,
+        1444401177,
+        3895707031,
+        1458926430,
+        905185492,
+        1151347422,
+        3534727768,
+        1569892242,
+        1477614333,
+        3801766431
+       ],
+       "evidence": {
+        "kind": "stand-in",
+        "source": "what a raid chest drew from is not known: the list of templar (ours)"
+       }
+      }
+     ],
+     "evidence": {
+      "kind": "inferred",
+      "source": "NOT seen from the client: read from its place in 56578's incident catalogue, next to the first chest's; its name here is ours"
+     }
+    },
+    {
+     "id": "chest-templar",
+     "incident": 2402,
+     "rewards": [
+      {
+       "label": "chest-templar",
+       "items": [
+        2512322824,
+        1288233773,
+        3307602312,
+        1620583065,
+        3974974481,
+        17215187,
+        2399369391,
+        1456315384,
+        1370460719,
+        306958364,
+        3008445140,
+        1444401177,
+        3895707031,
+        1458926430,
+        905185492,
+        1151347422,
+        3534727768,
+        1569892242,
+        1477614333,
+        3801766431
+       ],
+       "evidence": {
+        "kind": "stand-in",
+        "source": "what a raid chest drew from is not known: the list of templar (ours)"
+       }
+      }
+     ],
+     "evidence": {
+      "kind": "inferred",
+      "source": "the client sent this incident as the chest was opened (56578); its name here is ours"
      }
     }
    ],

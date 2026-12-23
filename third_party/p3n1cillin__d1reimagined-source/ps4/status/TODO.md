@@ -1,21 +1,55 @@
 # TODO - the cross-cutting queue
 
+Updated: 20 December 2026
+
+> **20 December 2026 (PS4, build 56578).** Details and claim levels are in [docs/STATUS.md](../../docs/STATUS.md).
+> - Decided, in progress (#1255): Our servers are multiplayer only with one shared set and one Guardian; a separate test server carries tester features with its own Guardian; the launcher moves to one Play button for "Our servers" and "Our servers, hosted on this PC", plus a test-server entry.
+> - [x] Kill credit goes to the player who made the kill (#1252, closes #1250); a join gets the activity it launched (#1247); friends found by shortened name (#1248); a purchase delivers the whole bundle (#1253); a strike playlist plays one of its strikes (#1251, closes #1249). Offline tests; not yet seen with several players.
+> - [x] Sandbox commands for a running mission (#1244, `D1_SANDBOX=1`, lab only).
+> - [ ] Open and unmerged: engram pools (#1220), kill XP (#1254).
+> - [ ] Strangers do not meet in the Tower (#1246); keep the fireteam privacy setting between sessions (#1242).
+
 The queue below is the supplied upstream **11 August 2026** research checkpoint.
-For this installation's **12 October 2026** state and contribution priorities,
+For the current state and contribution priorities,
 read [the current contributor checkpoint](../../docs/STATUS.md). The exact
 01.29 executable is missing here; these historical native observations are not
 a local boot acceptance result.
 
-> **5 December 2026 (PS4, build 56578).** In game, synthetic lab assist (nobody played the encounters):
-> King's Fall (kfh3) and Vault of Glass (vogh3) ran whole, nine and ten phases respectively, to CONTINUE; The Nexus (wh85)
-> ran whole. The earlier raid silent exits were the lab launcher's 25-minute session limit. Open: The Coming
-> War (235) needs flag 435, wh235b ended on a Vulkan device loss, retry pending; Siege of the Warmind (209)
-> crashes at eboot+0x4cd7ea. Twelve activities have only a 9-line start-only stub in the restored 56578 set
-> (coverage register, [`coverage.tsv`](coverage.tsv)); offline replay of a locally used third-party
-> restoration of the July 2014 live scripts reaches completion for five of them.
-> - [x] Run the four authored strikes (79, 80, 81, 86) whole in game (done 5 December with the lab assist, synthetic: st79, st80, st81, st86).
-> - [ ] Run 178, 187, 191, 198 and 209 whole in game on the locally loaded restored scripts.
-> - [ ] Rerun The Coming War whole with flag 435; root-cause the eboot+0x4cd7ea crash.
+> **15 December 2026 (PS4, build 56578).** Details and claim levels are in [docs/STATUS.md](../../docs/STATUS.md).
+> - Merged since the last release: saved Guardians get ship and primary weapon at sign-in (#1041; ship seen in the game on 15 December, primary weapon only in a server log); Setup checks the game's modules and stops without `libc.prx` or `libSceFios2.prx` (#1042, #1047); the local servers kit `ps4/hosting/` and the launcher's `D1_LOCAL_RELAY_URL` (#1043 to #1046; kit run under Linux, no game client; launcher unit tests only); the item manager's hosted mode, Items button and per-session manager (#1035, #1040, #1044; offline only, not switched on at Our servers); The Sword of Crota's last-fight wait (#1048; offline replays).
+> - [x] Restoration waits for the player instead of timers (#1049 merged; offline replays).
+> - [ ] Verify the second scan and hangar in a full Restoration run after #1140.
+> - [x] The rolling release did not publish on 15 December: its CI gate could not start CI (fixed, #1050 merged).
+> - [x] Moon mission in `act_moon_m3_lowercitadel` can complete when one rear squad falls (fix merged, #1053; not yet seen in game).
+> - [x] Script host distinguishes squads the client never reported from those it reported alive (#1052).
+> - [ ] Audit the remaining mission waits and run them against client reports.
+> - [ ] Wipe handling for 56578: after "every player dead" nothing restarts the encounter (`D1_AH_HARD_WIPE` off, contract from another build, untested).
+> - [ ] Story missions left early with no logged reason: `act_moon_m7_selection` (objective trigger not sent in two sessions), `act_venus_m01_engineering` (entrance phases).
+> - [ ] Tester-reported, unverified by us: Chamber of Night final room, doors not opening in some missions, padlocked slots, Sparrows, "it's invisible".
+> - [ ] Item manager on Our servers: switch on and see it in game.
+
+> **14 December 2026 (PS4, build 56578).** The status word for every mission, and the table of what the testers
+> found, are in [docs/STATUS.md](../../docs/STATUS.md). In short: Fist of Crota and The Wakening have been finished by a
+> tester; most other missions stall at an early objective; the rest of the story missions that ran whole did so with lab
+> assist only (not played missions).
+> - Live on Our servers, not yet seen in game: doors open and enemies get orders (#862); the Restoration start position (#876);
+>   a host teleport request held until the client arrives (#880, #883). Squad tracking for The Dark Within and The Warmind (#868)
+>   ran in a lab run with assist only; a real kill is not yet seen in game. Last Rites and Lost to Light are not covered by #868.
+> - The eight missions that crashed on load (184, 187, 189, 193, 214, 218, 223, 235; #805) now start without waypoint markers on
+>   Our servers. The testers' notes (14 December) show seven of them played to a stall, with "go to" steps still finishing in the
+>   two newest notes (Queen's Ransom, The Archive); The Coming War still crashes after a short walk. The cause is not found: "the marker's
+>   map area is not in the set the server announces" was checked against eleven worlds and does not hold. The stopgap
+>   (no markers in the affected missions) stays.
+> - 14 December, later: kills are now passed on to mission steps (#891, #894, #897). Testers saw The Dark Within end after the
+>   Wizard and The World's Grave move past the Knight. Chamber of Night has a rebuilt flow (#898), not yet played by a tester.
+>   Enemies that stand at their spawn: cause seen in the lab, fix written and off (#896).
+> - Testers' notes of 14 December (earlier): The Dark Within still does not end after the wizard dies; Chamber of Night's chamber enemies
+>   stay short of the room, the Ogre's door opens late and no objective follows; Restoration starts in A Guardian Rises' boss area
+>   and shows "Mission Complete" after a few minutes on its own; Fist of Crota and The Wakening are still the two finished by a tester.
+> - [x] Run the four authored strikes (79, 80, 81, 86) whole in the lab (done 5 December, lab assist only, not played: st79, st80, st81, st86).
+> - [ ] A played run of each mission that only ran with lab assist; a played run of the strikes and raids.
+> - [ ] Rerun The Coming War whole with flag 435 (it still crashes after a short walk in the testers' notes).
+> - [x] The eight "start-only stub" activities now have scripts of the project's own (#515 to #526).
 
 > ## ⭐⭐⭐ 2026-08-11 HEAD OF THE ITEM/VISUALS LANE ⇒ `design/geared-visuals-run-1.md` §7
 > ⛔⛔ **RETRACTED same day: "the fixtures were never DELIVERED" is FALSE.** The push fired

@@ -100,9 +100,12 @@ def wait_fall(boss):
     sleep_until(not boss.is_alive())
 
 def begin_lower():
+    # Armed before anything waits on it: nothing else resets this trigger, and a trigger nobody armed is never reported (ours).
+    pt_gate.reset()
     sc_lower.wake()
 
 script sc_lower():
+    pt_lower_approach.reset()
     sleep_until(pt_lower_approach.is_triggered())
     fight([sq_initial_vex_left_1, sq_initial_vex_left_2, sq_initial_vex_right_1, sq_initial_vex_right_2, sq_initial_vex_sniper])
     fight([sq_harpy_right, sq_harpy_left, sq_sniper_right, sq_sniper_left])
@@ -119,6 +122,11 @@ def begin_taken_kill():
     sc_taken_kill.wake()
 
 script sc_taken_kill():
+    # Armed when the scene starts, not after the fights before it: a trigger the party passed during an
+    # earlier fight stays fired, so a group that waits on it is placed. Ours, inferred from the tester's run
+    # (a phase that never ended behind a fight); the trigger rows say nothing about the order.
+    pt_lower_entrance_1.reset()
+    pt_lower_entrance_2.reset()
     sleep_until(pt_lower_entrance_1.is_triggered())
     fight([sq_initial_taken_base, sq_initial_taken_sniper, sq_initial_taken_center, sq_taken_turret_center])
     sleep_until(pt_lower_entrance_2.is_triggered())
@@ -132,6 +140,7 @@ def begin_taken_polyps():
     sc_taken_polyps.wake()
 
 script sc_taken_polyps():
+    pt_lower_center.reset()
     sleep_until(pt_lower_center.is_triggered())
     fight([sq_taken_polyp_a_1])
     fight([sq_taken_polyp_b_1, sq_taken_turret_b_1, sq_taken_polyp_b_2, sq_taken_turret_b_2, sq_taken_polyp_b_3, sq_taken_turret_b_3])
@@ -145,6 +154,11 @@ def begin_taken_boss():
     sc_taken_boss.wake()
 
 script sc_taken_boss():
+    # Armed when the scene starts, not after the fights before it: a trigger the party passed during an
+    # earlier fight stays fired, so a group that waits on it is placed. Ours, inferred from the tester's run
+    # (a phase that never ended behind a fight); the trigger rows say nothing about the order.
+    pt_lower_exit_1.reset()
+    pt_lower_exit_2.reset()
     sleep_until(pt_lower_exit_1.is_triggered())
     fight([sq_taken_blight_boss_1, sq_taken_blight_boss_2])
     fight([sq_taken_exit_c_1, sq_taken_exit_c_2, sq_taken_exit_c_3])

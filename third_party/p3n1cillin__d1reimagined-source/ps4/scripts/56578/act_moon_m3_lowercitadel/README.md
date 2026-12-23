@@ -4,7 +4,7 @@
 
 BullShcript source for the story mission The World's Grave (world `act_moon_m3_lowercitadel`; activity 176 and the activities that name the same world). It is **ours**: written for this
 project from the rows of the content export, with its start slice, phase and objective order and slice sequence taken from one run of the live capture (Xbox 360, build 51539) of this
-same world. It is not Bungie's script: the repo holds no script for this world; the restored sets were not read for this folder. The activity host starts it with its own start-only
+same world. It is not Bungie's script: the repo holds no script for this world; the restored sets were read for the values, order and timings named in the paragraph on the community source below, and nothing of their structure, wording or code is copied. The activity host starts it with its own start-only
 stub otherwise. It is the mission's own folder: load it with `D1_SCRIPTS_DIR_FOR=act_moon_m3_lowercitadel=<this folder>`. It is written the way the strikes were (#506,
 `tools/script-host/tools/strike-gen`) and the way the other story missions were (#515, #519); the generator is `tools/script-host/tools/story-gen` (`moon_m3.mjs`).
 
@@ -24,7 +24,7 @@ client and no player. Nothing here says the mission works in game.
 
 The world's own group (`0x4786c0e0`, 21 rows: the lifetime, its timer, the scoreboard, `players[0..15]` and `hard_wipe_globals`; its name was not found among the names tried) is
 not in this folder. The script host writes the binder in memory from the rows (`synthesiseLifetimeBinders` in
-`tools/script-host/src/scripts.mjs`); the sidecar logs `synthesised a lifetime binder for bundle 0x4786c0e0`. No restored file is needed to load this folder.
+`tools/script-host/src/scripts.mjs`); the sidecar logs `synthesised a lifetime binder for bundle 0x4786c0e0`. No other file is needed to load this folder.
 
 ## Provenance of each thing
 
@@ -41,7 +41,7 @@ its values are test targets, not constants, and no timing is taken from it (phas
 
 **The squads are the ones one run of the live capture shows activate; which objective each belongs to is ours.** The bridge's thrall, then wizard, squads (slice 104); the Lower Citadel's eight steps in the order that run shows (the Wisdom drop's cutter with its pilot, the Strength transport, the Wisdom drop, the Strength drop, the arena with its minions, the Wisdom transport, the second arena minions, the second Strength wave; slice 40); and the Strength bundle's squads on the entry to 88 (the cave, guards, stairs, pushes and the first two exploders), with its four objects and `sq_m3_rear` during the interaction and the defence. Where and when each is placed, and what must die, is ours.
 
-**No community source was consulted.** Every flow below is read from row names and is labelled ours or inferred.
+**One community source:** the Strength chamber's squads, tasks, delays and the scan's timeline (the 56578 script), and the Hall of Wisdom's and the Lower Citadel's squads, tasks, volumes and order (the older 41375 script, the only one of the two that has them) follow the reference notes (credited in CREDITS.md; see THIRD_PARTY.md) as values, order and timings in our own words; the structure, the helper scripts and the wording are ours, and the ships of the four Moon worlds fly through one shared helper (`moon_ship.mjs`). Those timings come from one retail capture. Where the reference has a wait on a volume or on a squad it is uncapped here too. Stand-ins (ours): the task of the strength cutter's Knights (the reference writes the name `deck`, which is not one of the bundle's nine tasks in the export, so they take the task the reference gives the strength side's waves and hall, `0xE60B0F71`), and the kill objective's end by the objective volume `pt_obj`. Every other flow below is read from row names and is labelled ours or inferred.
 
 ## Bundle names
 
@@ -63,35 +63,37 @@ Order is `capture` except the last phase, which is inferred (above). The objecti
 | # | Phase row | Region (slice set) | Objectives (row group) | Encounter | The phase |
 |---|---|---|---|---|---|
 | 1 | `phase_wisdom` | `accelerator` (8, the start) | goto the Lower Citadel | `enc_wisdom_amb1` | ready, the bridge squads, then the goto |
-| 2 | `phase_lowercitadel` | `lowercitadel` (40) | ultra trigger, loot | `enc_lowercitadel_amb1` | the trigger, then the loot once the eight steps are dead (ours) |
-| 3 | `phase_strength` | `lowercitadel` (40) | goto Strength, kill | `enc_strength_m3` | the goto, then the kill once the squads are dead (ours); two music triggers declared |
-| 4 | `phase_strength_b` | `strength` (88) | interact, defend | `enc_strength_m3` | the placement object, used once; then the rear squad (ours) |
-| 5 | `phase_strength_complete` | `strength` (88) | none (inferred) | none | a 3 s wait (open value, ours), then `set_activity_complete()` and the lifetime's `end_game(30)` |
+| 2 | `phase_lowercitadel` | `lowercitadel` (40) | ultra trigger, loot | `enc_lowercitadel_amb1` | the trigger, then the loot once the key is picked up, or 30 s after the arena is dead (stand-in, ours) |
+| 3 | `phase_strength` | `lowercitadel` (40) | goto Strength, kill | `enc_strength_m3` | the goto, then the kill once the squads are dead or a player has reached the objective volume `pt_obj` (stand-in, ours); two music triggers declared |
+| 4 | `phase_strength_b` | `strength` (88) | interact, defend | `enc_strength_m3` | the placement object, used once; then the defence, a timed scan that ends when the console's device position reaches 1 (the 56578 reference; only its 90 s length is ours), which completes the activity |
+| 5 | `phase_strength_complete` | `strength` (88) | none (inferred) | none | nothing (the activity is completed by the defence phase, as in the 56578 reference); the lifetime's `end_game(30)` |
 
 Regions: a phase's region is the slice its first objective is served in in that run.
 
 ## Offline replay against the content export (synthetic, the lab assist's 20 s release; script seconds)
 
-`phase_wisdom` begins at 0 s, `phase_lowercitadel` 23, `phase_strength` 69, `phase_strength_b` 116, `phase_strength_complete` 143, `activity_complete` at about 146 s with 7 assists. Most of it is assist waits where a player would be the real wait. This is a unit test on the content export, not a play.
+`phase_wisdom` begins at 0 s, `phase_lowercitadel` 23, `phase_strength` 69, `phase_strength_b` 115, `phase_strength_complete` 233, `activity_complete` at about 232 s with 8 assists. Most of it is assist waits where a player would be the real wait. This is a unit test on the content export, not a play.
 The test also checks that every declared member (65 of them) is a row of its bundle with the row type of its native type, that the phases begin once each in the order above, that the start region holds the start slice, and that the objectives are announced in the order one run of the live capture shows.
 
 ## Values that are not content rows
 
 - 15 s: how long an objective's incoming and completion lines may hold it (`*_objective*.esu`, `*_goto*.esu`). Open value, placeholder of ours.
 - 30 s: how long a boss's `is_alive()` is waited on before its death is (so a boss killed before it is seen standing does not hang a phase). Ours.
-- 3 s: the wait before the activity completes. Open value, ours.
+- The defence is the reference's timed scan: its steps, waves and gaps are the 56578 script's, the console reaches 1 about 77 s after the use and the objective ends when it does (the reference's own end condition, a device position); no squad is waited on.
+- The route doors and gates (`o_door*`, `o_gate*`) go to device position 1 when the first phase that lists their encounter starts its objective (`open_doors`), and each encounter's squads are pointed at its one AI objective (`set_objective`), with a task when one task of that objective is named for the squad (`set_task`, FNV-1 of the squad's name without `sq_`). Stand-ins, ours: what opens a door and what gives a squad its objective is not in the rows.
+- `o_m3_doors` is opened with the four gates (a route door by its row; ours). The scan console `o_m3_console_scan` is created with the interaction and moved by the scan script once a player has used the placement object, through the reference's own positions (0.3, then 1).
 - Which squads each objective counts, and where and when each is placed, are ours (one run of the live capture shows them activate and says no more).
 
 ## Not observable (open)
 
 Sequences, music and cinematic playback, trigger conditions, what causes a transition, counters, the objectives one run of the live capture never shows, failure and retry, checkpoints and rewards are in neither the rows nor the capture.
-Open: what completes the loot objective (its loot row and binding are not written); what the interaction's console does; the squads that run does not show change; the music and the wave announcements.
+Open: whether the client drops the key and reports its pickup (not yet seen in game); what the interaction's console does; the squads that run does not show change; the music and the wave announcements.
 Everything the scripts do about them is ours and labelled so above.
 
 ## Not written
 
 - The mission's dialogue and music sequences (the sequence bundle `e2388efa`, the music triggers' effect) and the objectives' own incoming and completion lines beyond waiting on them.
-- The loot objective's loot row and its squad binding, the interaction's encounter binding, the climax trigger group and its volume, the wave announcement sequence and every nav point.
+- The interaction's encounter binding, the climax trigger group and its volume, the wave announcement sequence and every nav point.
 - The squads that run does not show change: the landing, hub and reactor squads, the rest of the bridge, the cutter, the wormway, the halls and first waves, the cave ledge, hall, annex, tower and bridge squads, the exploders 3 and 4, the shrieker and the remaining pushes.
 - The gate and door objects beyond the four placed, the spawn and despawn triggers and monitors, the firing areas and the squad groups (the rows list no children).
 - Checkpoints and rewards: not in the rows.
@@ -105,3 +107,14 @@ D1_BUNDLES_DIR=<content export> node tools/story-gen/gen.mjs        # regenerate
 ```
 
 The compile tests need only BullShcript; the replays skip, saying so, without `D1_BUNDLES_DIR`.
+
+## The wait on a squad (ours)
+
+**Ours, a stand-in: how long to wait on a squad the client never senses is not in the game's data.** The waits on squads in this world's encounter scripts (`squads_dead()` and `fight()`) go through one shared rule, written in `act_moon_m3_lowercitadel_squadwait.esu` and in the `carry_clock` thread of each script that waits on squads.
+- A squad counts as fallen only after the client reported it alive (`was_reported_alive()`: a count above 0 for this placement; the placed roster does not count, and a 0 reported before the squad spawned is not a kill) and its count (`alive_count()`, or `count_at_firing_area()` when a named member keeps the roster up) has then held at 0 for 3 s (`held_down()`, measured by the host from the client's own reports; a count above 0 in that time starts the 3 s again). A squad reported alive has no cap.
+- A squad the client has not reported alive (never reported, or reported only at 0) more than 60 s after ITS OWN placement is carried on: the wait ends and the script writes one line, `act_moon_m3_lowercitadel: the client never reported <squad> alive within 60 s of placing it, carrying on`, never earlier, never for a squad that is not placed, never twice; a new placement (after a hard wipe) starts the 60 s again. No squad is carried on until the client has reported at least one squad alive in this world (`reports_flowing()`); until then every wait holds and one line per 60 s says "no squad report from the game yet in this world: waits hold".
+- Never carried on: a boss (a one-member squad whose row name ends in `boss`, `boss_squad`, `miniboss` or `ultra`, with none of cloud, trash, add, minion or wave in it; ours, the export has no boss flag) and the squads of the world's last kill wait before its end (computed by the generator from the phase scripts). They log what they wait for every 60 s. Also never carried on: the squads of the world's last kill wait(s) before its end (and, for a phase that ends on an interaction, the fight before it), and the named bosses of the footage of the original (carry.mjs NAMED_TARGETS; The Coming War's Taken knight, Syrok).
+- Not waited on: a squad whose members are all transport archetypes (dropship, pilot, skiff, cloud) AND that is a vehicle (its archetypes include a dropship, skiff or cloud, or its name holds dropship, drop, skiff, cutter, hawk or cloud; a name with pike, tank, cyclops, minion or anchor never is, nor is a boss that is not a skiff). It is placed as before; the script says "not waited on (transport)" once per run. A squad with no member archetype in the export is not tracked: it keeps the plain count, released at once.
+- Open, not seen: a squad re-placed after a hard wipe at the same count may not be re-reported by the client; a never-carried squad would then hold.
+- Open, not changed: footage of the original shows a mission-end countdown of about 30 s after the complete banner (one observation); ours waits 3 s before set_activity_complete().
+- Every wait writes a line when it starts and one naming what released it. The 3 s, 60 s and 60 s, the boss and transport rules and the carry-on itself are open values of ours. No clock completes a mission or an objective. A squad of this world that the scripts wait on in another way (a hand-written wait) is not covered. Offline results only: nothing here says how it plays in game.

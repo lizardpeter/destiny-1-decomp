@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# A Linux box to run ps4/hosting/up in, for Windows and macOS (see compose.yaml). NOT YET RUN: nobody has built
+# this image. It carries the build tools and nothing of the project: the repository is mounted at /repo.
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      bash ca-certificates curl git openssl python3 util-linux coreutils procps \
+      build-essential cmake pkg-config clang libclang-dev \
+    && rm -rf /var/lib/apt/lists/*
+# Rust toolchain for building the servers: the current stable release (the workspace pins no toolchain file).
+# d1-oracle builds the unicorn engine, which is why cmake, clang and libclang are installed.
+ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+# Cargo's output lives in a volume, not in the mounted repository (compose.yaml).
+ENV CARGO_TARGET_DIR=/target D1H_HOME=/state
+WORKDIR /repo
+# The sets bind 127.77.<slot>.x inside the container, which needs no setup on Linux; the relay is the only thing
+# published (compose.yaml: 127.0.0.1 only). Running as root also lets the responder bind ports 80 and 443.
+ENTRYPOINT ["/repo/ps4/hosting/up"]
+CMD ["--listen", "0.0.0.0:8475"]

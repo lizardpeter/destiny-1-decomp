@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# The only knobs the project's server may switch on a tester's PC (GET /api/client-knobs, src/remote_knobs.h). One name per line, then
+# "# #NNN reason". A knob that is not listed is dropped and logged as "not allowed"; a missing file allows nothing. The file ships in each
+# release, so a new emulator switch becomes remotely flippable in the release that adds it.
+#
+# Only emulator crash-guard and fix switches that take on/off or a number (fork d1/README.md). Never a path, host, port, name, file,
+# tracing, upload, account or hosting-mode knob. tests/remote_knobs_tests.cpp and tests/test_launcher_live_updates.py check this file.
+D1_GROUND_CAST_INLINE        # #73 fork: a character's ground probe casts at once (the Reef crash family); 0 keeps the background jobs
+D1_CAST_OUT_GUARD            # #666 #662 fork: zeroes a corrupted cast-job result pointer instead of crashing; 0 keeps the crash
+D1_STALE_NODE_GUARD          # fork d1/README.md: the cull loop's dangling node pointer reads a zeroed sink; 0 keeps the crash
+D1_HANDLE_UNHOOK_GUARD       # fork d1/README.md: the handle-unhook id array read after a world change; 0 keeps the crash
+D1_SPARROW_NULL_GUARD        # fork d1/README.md: a null component write on Sparrow summon goes to a scratch sink; 0 keeps the write
+D1_ENTITY_BUCKET_NULL_GUARD  # fork d1/README.md: a null entity-bucket pointer skips the update; 0 keeps the read
+D1_HANDLE_SLOT_NULL_GUARD    # fork d1/README.md: two handle-to-slot lookups with a null page or object; 0 keeps the crashes
+D1_STACKWALK_GUARD           # fork d1/README.md: an unreadable saved-rbp link ends the crash-report stack walk; 0 leaves those faults alone

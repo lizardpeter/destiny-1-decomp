@@ -316,9 +316,11 @@ pub fn resolve_target(t: &GrantTarget, own: &crate::player_store::Identity, stri
 /// item table (#322, `content::item_index`, 8,609 items), and the progression ordinals from the
 /// exported progression table. Glimmer's is the one the account's slot 308 holds when it holds
 /// one (the client's bucket table puts Glimmer at slot 308, account scope); the export agrees
-/// (869). Grid indices, curve levels and stat positions are still open (`ExportedIndex`).
+/// (869). Curve levels and stat positions are still open (`ExportedIndex`).
 pub struct ResponderIndex {
     pub glimmer: Option<u16>,
+    /// `D1_DROP_LIGHT`: a created item's level is the one whose curve-0 value is its Light.
+    pub drop_light: bool,
 }
 
 /// The account slot that holds Glimmer (the client's bucket table, slot 308, scope 1).
@@ -326,7 +328,7 @@ pub const GLIMMER_SLOT: u16 = 308;
 
 impl ResponderIndex {
     pub fn from_slots(slots: &std::collections::BTreeMap<u16, (u16, u32)>) -> Self {
-        Self { glimmer: slots.get(&GLIMMER_SLOT).map(|(c, _)| *c) }
+        Self { glimmer: slots.get(&GLIMMER_SLOT).map(|(c, _)| *c), drop_light: crate::content::drop_light_enabled() }
     }
 }
 
@@ -341,11 +343,16 @@ impl ClientIndex for ResponderIndex {
     fn progression_ordinal(&self, progression: u32) -> Option<u16> {
         crate::content::progression_index(progression)
     }
-    fn grid_index(&self, _: u32) -> Option<u16> {
-        None
+    fn grid_index(&self, grid: u32) -> Option<u16> {
+        crate::content::grid_index(grid)
     }
-    fn level_for_primary(&self, _: u32, _: u32) -> Option<i32> {
-        None
+    /// With `D1_DROP_LIGHT`, the smallest level whose curve-0 value reaches `primary` (the Light
+    /// the grant chose; the item's own base and quality offset are not modelled). Off: open.
+    fn level_for_primary(&self, _: u32, primary: u32) -> Option<i32> {
+        if self.drop_light { crate::content::level_for_drop_light(primary) } else { None }
+    }
+    fn zero_curve_offset(&self) -> bool {
+        self.drop_light
     }
     fn stat_position(&self, _: u32, _: u32) -> Option<usize> {
         None
@@ -545,6 +552,50 @@ pub fn execute(store: &mut dyn PlayerStore, cmd: &GrantCommand, index: &dyn Clie
     execute_with(store, cmd, index, class_type, strict, None)
 }
 
+/// The lot one Guardian draws a raid encounter's loot with (`D1_RAID_LOOT_DRAWS`); `None` for every other `items=` list (an
+/// arena's chest, a line written by hand), which is given whole. The encounter, the activity, the character and the reset week
+/// make it, not the time of day: two Guardians draw for themselves, a line that is applied again gives the same pieces, and
+/// the next week's clear gives others.
+fn raid_lot(cmd: &GrantCommand, character: u64, now: u64) -> Option<u64> {
+    let encounter = cmd.source.as_deref()?.strip_prefix("encounter:")?;
+    if !super::tables::tables().activities.get(&cmd.activity_hash)?.is_raid() {
+        return None;
+    }
+    let mix = |lot: u64, v: u64| super::Rng::new(lot ^ v).next_u64();
+    let week = super::store::period_index(Period::Weekly, now);
+    let start = cmd.seed.unwrap_or_else(|| super::seed_from_env(week));
+    let lot = encounter.bytes().fold(start, |lot, b| mix(lot, u64::from(b)));
+    Some(mix(mix(lot, u64::from(cmd.activity_hash)), character))
+}
+
+/// What a Guardian of `class_type` gets of a raid encounter's list: `draws` pieces of the gear the class can use, one of the
+/// other pieces (a ship, a Sparrow, a shader, an emblem), each by lot and never one twice, and every stack as it is listed.
+/// Both numbers are ours. An item the manifest table does not know stays in: [`place_items`] skips and notes it.
+fn drawn(items: &[u32], class_type: u32, draws: usize, rng: &mut super::Rng) -> Vec<u32> {
+    let t = super::tables::tables();
+    let (mut gear, mut other, mut rest) = (Vec::new(), Vec::new(), Vec::new());
+    for &h in items {
+        match t.items.get(&h) {
+            Some(d) if d.instanced => {
+                let pieces = if d.is_gear() { &mut gear } else { &mut other };
+                if d.fits_class(class_type) && !pieces.contains(&h) {
+                    pieces.push(h);
+                }
+            }
+            _ => rest.push(h),
+        }
+    }
+    let mut out = Vec::new();
+    for (mut left, draws) in [(gear, draws), (other, 1)] {
+        for _ in 0..draws.min(left.len()) {
+            let at = rng.range(0, left.len() as u32 - 1) as usize;
+            out.push(left.swap_remove(at));
+        }
+    }
+    out.extend(rest);
+    out
+}
+
 /// Place a raid's loot list for `character`: an instanced item becomes a new instance
 /// ([`super::loot::grant_item`], the path `item=` takes), any other known item one more in its
 /// stack ([`super::currencies::grant`], capped by the item's stack size). An item the manifest
@@ -611,9 +662,19 @@ pub fn execute_with(store: &mut dyn PlayerStore, cmd: &GrantCommand, index: &dyn
         a.element_template = template.map(<[u8]>::to_vec);
         restore_overlay(&mut a, own, &kept);
         a.deliver_kept_stacks();
-        let g = match &cmd.item {
+        let mut g = match &cmd.item {
             Some(NamedItem::Hash(h)) => super::loot::grant_item(&mut a, own, *h, cmd.seed)?,
-            Some(NamedItem::List(items)) => place_items(&mut a, own, items, cmd.outcome == GrantOutcome::Completed, cmd.seed),
+            Some(NamedItem::List(items)) => {
+                let completed = cmd.outcome == GrantOutcome::Completed;
+                match (super::raid_loot_draws(), raid_lot(cmd, own, a.now())) {
+                    (draws @ 1.., Some(lot)) => {
+                        let mut rng = super::Rng::new(lot);
+                        let items = drawn(items, class_type, draws, &mut rng);
+                        place_items(&mut a, own, &items, completed, Some(rng.next_u64()))
+                    }
+                    _ => place_items(&mut a, own, items, completed, cmd.seed),
+                }
+            }
             Some(NamedItem::TutorialSpecial) => {
                 let h = super::loot::tutorial_special_weapon(class_type)
                     .ok_or_else(|| anyhow!("class {class_type} has no tutorial special weapon"))?;
@@ -621,6 +682,39 @@ pub fn execute_with(store: &mut dyn PlayerStore, cmd: &GrantCommand, index: &dyn
             }
             None => super::grant_activity_rewards(&mut a, own, cmd.activity_hash, &outcome)?,
         };
+        // Opt-in (`D1_MISSION1_SHIP_GRANT=1`, default off): award Arcadia Class Jumpship
+        // (hash 2390487995 / 0x8e7bf3bb, bucket 284967655) once per character on A Guardian Rises
+        // (`0x6e0dae89`) completion. Fails closed if any existing store item cannot be decoded so
+        // an unreadable element never causes a duplicate grant, and skips if the post-game watch
+        // fixture SOID (`0xd1000000000003f1`) is already present.
+        use super::{ARCADIA_CLASS_JUMPSHIP, arcadia_already_held};
+        if super::mission1_ship_grant_enabled()
+            && cmd.item.is_none()
+            && cmd.activity_hash == 0x6e0dae89
+            && outcome.completed
+        {
+            match crate::content::item_index(ARCADIA_CLASS_JUMPSHIP) {
+                None => {
+                    tracing::warn!("mission1 ship grant: Arcadia ({ARCADIA_CLASS_JUMPSHIP}) has no content index; skipping");
+                }
+                Some(ship_ci) => {
+                    let skip = arcadia_already_held(
+                        ship_ci,
+                        a.overlay.instances.values().map(|inst| inst.item_hash),
+                        a.store.items().iter().map(|it| (it.soid, it.element.as_slice())),
+                    );
+                    if !skip {
+                        match super::loot::grant_item(&mut a, own, ARCADIA_CLASS_JUMPSHIP, cmd.seed) {
+                            Ok(ship) => {
+                                g.items.extend(ship.items);
+                                g.rules.extend(ship.rules);
+                            }
+                            Err(err) => tracing::warn!("mission1 ship grant: the Arcadia grant failed ({err:#}); no ship given"),
+                        }
+                    }
+                }
+            }
+        }
         a.finish(&format!("rewards: {line}"))?;
         (g, a.notes.clone(), overlay_attributes(&a, own), a.delivered.clone())
     };
@@ -656,6 +750,29 @@ pub fn execute_with(store: &mut dyn PlayerStore, cmd: &GrantCommand, index: &dyn
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_grant_with_a_light_writes_its_level_under_the_knob() {
+        use crate::rewards::item_instance::{write_element, ItemInstance, ELEMENT_BYTES};
+        let hash = 0xC941_04A0;
+        let mut inst = ItemInstance { id: 1, item_hash: hash, primary: 330, quantity: 1, grid: None, stats: Vec::new() };
+        let mut tpl = vec![0u8; ELEMENT_BYTES];
+        tpl[0x18..0x1C].copy_from_slice(&40i32.to_le_bytes());
+        tpl[0x20..0x22].copy_from_slice(&7i16.to_le_bytes());
+        let level = |e: &[u8]| i32::from_le_bytes(e[0x18..0x1C].try_into().unwrap());
+        let on = ResponderIndex { glimmer: None, drop_light: true };
+        let (e, _) = write_element(&tpl, &inst, &on).unwrap();
+        let want = crate::content::level_for_drop_light(330).unwrap();
+        assert_eq!(level(&e), want);
+        let curve = crate::content::stat_curves().iter().find(|c| c.index == 0).unwrap();
+        assert!(curve.primary(want, 0).unwrap() >= 330);
+        assert_eq!(&e[0x20..0x22], &[0, 0], "curve offset 0");
+        let off = ResponderIndex { glimmer: None, drop_light: false };
+        let (e, _) = write_element(&tpl, &inst, &off).unwrap();
+        assert_eq!((level(&e), &e[0x20..0x22]), (40, &7i16.to_le_bytes()[..]), "knob off: the template's");
+        inst.primary = 280;
+        assert_eq!(on.level_for_primary(hash, 280), crate::content::level_for_drop_light(280));
+    }
+
+    #[test]
     fn an_item_grant_line_round_trips() {
         let c = parse(&["0xd100000000000101", "0", "completed", "item=tutorial-special", "source=chest"]).unwrap();
         assert_eq!((c.item.clone(), c.source.as_deref()), (Some(NamedItem::TutorialSpecial), Some("chest")));
@@ -687,6 +804,7 @@ mod tests {
     use super::*;
     use crate::player_store::{Identity, Sources, Store};
     use crate::rewards::tables::tables;
+    use crate::rewards::Rng;
 
     const IDENTITY: &str = "0102030405060708\
                             1112131415161718\
@@ -1074,10 +1192,8 @@ mod tests {
         let me = s.identity().character;
         let index = ResponderIndex::from_slots(&s.record.account.slots);
         let t = tables();
-        let character_bucket = |h: u32| {
-            crate::content::item_index(h).and_then(crate::content::bucket_of).and_then(crate::vendor::bucket).is_some_and(|b| b.2 == 0)
-        };
-        let mut hashes: Vec<u32> = t.items.values().filter(|d| d.instanced && character_bucket(d.hash)).map(|d| d.hash).collect();
+        let gear = |h: u32| crate::content::item_index(h).is_some_and(crate::vendor::takes_perks);
+        let mut hashes: Vec<u32> = t.items.values().filter(|d| d.instanced && d.talent_grid != 0 && gear(d.hash)).map(|d| d.hash).collect();
         hashes.sort_unstable();
         let inst = crate::rewards::item_instance::ItemInstance::roll(0xD100_0000_0000_7002, hashes[0], 300, &mut crate::rewards::Rng::new(5)).unwrap();
         let delivered = {
@@ -1095,6 +1211,7 @@ mod tests {
         assert!((first..first + n).contains(&slot));
         let e = &s.chr().items.iter().find(|i| i.soid == inst.id).unwrap().element;
         assert_eq!(u16::from_le_bytes([e[0x24], e[0x25]]), c, "the element names the content index");
+        assert_eq!(Some(u16::from_le_bytes([e[0x58], e[0x59]])), crate::content::grid_index(t.items[&inst.item_hash].talent_grid), "and its own talent grid");
     }
 
     /// `D1_RAID_LOOT_PUSH`: an `items=` grant places an instance per instanced item (delivered
@@ -1137,6 +1254,144 @@ mod tests {
         assert!(s.chr().profile_stale, "the profile is marked for the push the responder sends");
     }
 
+    /// The loot lists of the activity host's definitions: `(activity hash, encounter id or "" for its chest, items)`.
+    fn host_lists(file: &str) -> Vec<(u32, String, Vec<u32>)> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures/56578/activities/definitions").join(file);
+        let defs: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let items = |v: &Value| -> Vec<u32> {
+            v["rewards"].as_array().into_iter().flatten().flat_map(|r| r["items"].as_array().unwrap()).map(|h| h.as_u64().unwrap() as u32).collect()
+        };
+        let mut out = Vec::new();
+        for a in defs["activities"].as_array().unwrap() {
+            let hash = a["activity_hashes"][0].as_u64().unwrap() as u32;
+            out.extend(a["encounters"].as_array().unwrap().iter().map(|e| (hash, e["id"].as_str().unwrap().to_string(), items(e))));
+            out.push((hash, String::new(), items(a)));
+        }
+        out.retain(|(_, _, items)| !items.is_empty());
+        out
+    }
+
+    fn loot_command(who: u64, activity: u32, encounter: &str, items: &[u32]) -> GrantCommand {
+        GrantCommand {
+            target: GrantTarget::Key(who),
+            activity_hash: activity,
+            outcome: GrantOutcome::Completed,
+            page: None,
+            engrams: false,
+            seed: None,
+            source: Some(if encounter.is_empty() { "chest".into() } else { format!("encounter:{encounter}") }),
+            reputation: Vec::new(),
+            item: Some(NamedItem::List(items.to_vec())),
+        }
+    }
+
+    /// `D1_RAID_LOOT_DRAWS`, on every raid encounter's own list: so many pieces of gear and one of the others, each once and none
+    /// another class wears, and all of its stacks.
+    #[test]
+    fn a_raid_draw_gives_gear_one_other_piece_and_every_stack() {
+        let t = tables();
+        let lists: Vec<_> = host_lists("raids.json").into_iter().filter(|(_, encounter, _)| !encounter.is_empty()).collect();
+        assert!(lists.len() > 15, "the four raids' encounters: {}", lists.len());
+        for (activity, encounter, list) in &lists {
+            for class in 0..3 {
+                let of = |gear: bool| -> std::collections::BTreeSet<u32> {
+                    list.iter().copied().filter(|h| t.items.get(h).is_some_and(|d| d.instanced && d.is_gear() == gear && d.fits_class(class))).collect()
+                };
+                let (gear, other) = (of(true), of(false));
+                let stacks: Vec<u32> = list.iter().copied().filter(|h| !t.items.get(h).is_some_and(|d| d.instanced)).collect();
+                let mut seen = std::collections::BTreeSet::new();
+                for seed in 0..400 {
+                    let got = drawn(list, class, 2, &mut Rng::new(seed));
+                    let pieces: Vec<u32> = got.iter().copied().filter(|h| !stacks.contains(h)).collect();
+                    let once: std::collections::BTreeSet<u32> = pieces.iter().copied().collect();
+                    assert_eq!(once.len(), pieces.len(), "{activity} {encounter}: each piece once: {got:?}");
+                    assert_eq!(once.intersection(&gear).count(), gear.len().min(2), "{activity} {encounter}: {got:?}");
+                    assert_eq!(once.intersection(&other).count(), other.len().min(1), "{activity} {encounter}: {got:?}");
+                    assert_eq!(pieces.len(), gear.len().min(2) + other.len().min(1), "nothing else: {got:?}");
+                    assert_eq!(got[pieces.len()..], stacks, "every stack");
+                    seen.extend(pieces);
+                }
+                assert_eq!(seen.len(), gear.len() + other.len(), "{activity} {encounter}: every piece the class can use comes up");
+            }
+        }
+        assert_eq!(drawn(&[0xDEAD_BEEF], 1, 2, &mut Rng::new(7)), [0xDEAD_BEEF], "an unknown item is place_items' to note");
+        // A piece that is listed twice is one piece (Aksis's list has one), a stack that is listed twice is two.
+        let piece = |gear: bool| t.items.values().filter(|d| d.instanced && d.is_gear() == gear && d.class_type == 3).map(|d| d.hash).min().unwrap();
+        let stack = t.items.values().filter(|d| !d.instanced).map(|d| d.hash).min().unwrap();
+        let (gear, other) = (piece(true), piece(false));
+        for seed in 0..20 {
+            assert_eq!(drawn(&[gear, other, gear, stack, other, stack], 1, 2, &mut Rng::new(seed)), [gear, other, stack, stack]);
+        }
+    }
+
+    /// Through the grant itself: two Guardians of one class draw for themselves, a line applied again gives the same pieces, and a
+    /// list that is no raid encounter's (an arena's chest, a raid's last chest) is given whole.
+    #[test]
+    fn two_guardians_of_a_class_draw_their_own_raid_loot() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let saved = std::env::var_os("D1_RAID_LOOT_DRAWS");
+        std::env::set_var("D1_RAID_LOOT_DRAWS", "2");
+        let src = Sources { vendor_account_slots: Some("308:869:100,309:873:500".into()), ..Sources::default() };
+        let (first, second) = (Identity::from_env(), Identity::allocated(1));
+        assert_ne!(first.character, second.character);
+        // The instances and the stacks one line gives a Guardian who has nothing yet.
+        let given = |who: Identity, activity: u32, encounter: &str, list: &[u32]| -> (Vec<u32>, Vec<u32>) {
+            let mut s = Store::in_memory(who, &src);
+            let index = ResponderIndex::from_slots(&s.record.account.slots);
+            // (a seed of the line's own: without one the week decides, and the test would be another one every week)
+            let line = GrantCommand { seed: Some(1), ..loot_command(who.character, activity, encounter, list) };
+            let g = execute_with(&mut s, &line, &index, 1, true, None).unwrap();
+            let kept = s.character_attribute(ATTR_INSTANCES).and_then(Value::as_array).cloned().unwrap_or_default();
+            let mut pieces: Vec<u32> = kept.iter().map(|i| i["item"]["item_hash"].as_u64().unwrap() as u32).collect();
+            pieces.sort_unstable();
+            assert_eq!(pieces.len(), g.items);
+            (pieces, g.currencies.iter().map(|c| c.0).collect())
+        };
+        let t = tables();
+        let (mut raids, mut differ) = (0, 0);
+        for (activity, encounter, list) in host_lists("raids.json").iter().chain(&host_lists("arenas.json")) {
+            let known = |instanced: bool| list.iter().copied().filter(|h| t.items.get(h).is_some_and(|d| d.instanced == instanced)).collect::<Vec<_>>();
+            let (a, b) = (given(first, *activity, encounter, list), given(second, *activity, encounter, list));
+            assert_eq!((&a.1, &b.1), (&known(false), &known(false)), "{activity} {encounter}: every stack, for both");
+            if encounter.is_empty() {
+                assert_eq!((a.0.len(), b.0.len()), (known(true).len(), known(true).len()), "{activity}: a chest is given whole");
+                continue;
+            }
+            assert!(a.0.len() <= 3 && b.0.len() <= 3, "{activity} {encounter}: {a:?} {b:?}");
+            assert_eq!(a, given(first, *activity, encounter, list), "{activity} {encounter}: the same line again");
+            raids += 1;
+            differ += usize::from(a.0 != b.0);
+        }
+        // Lists with one or two pieces a class can use leave nothing to differ in.
+        assert!(differ * 2 > raids, "{differ} of {raids} encounters gave the two different pieces");
+        match saved {
+            Some(v) => std::env::set_var("D1_RAID_LOOT_DRAWS", v),
+            None => std::env::remove_var("D1_RAID_LOOT_DRAWS"),
+        }
+    }
+
+    /// The lot is the week's, the encounter's and the character's, not the second's; and only a raid encounter's line has one.
+    #[test]
+    fn a_raid_lot_holds_for_the_week() {
+        let raid = tables().activities.values().filter(|a| a.is_raid()).map(|a| a.hash).min().unwrap();
+        let cmd = loot_command(1, raid, "templar", &[1]);
+        let (reset, week) = (5 * 86_400 + 9 * 3600 + 2900 * 604_800, 604_800);
+        let lot = raid_lot(&cmd, 1, reset).unwrap();
+        assert_eq!(Some(lot), raid_lot(&cmd, 1, reset + week - 1), "to the week's last second");
+        let others = [
+            raid_lot(&cmd, 1, reset + week),
+            raid_lot(&cmd, 2, reset),
+            raid_lot(&loot_command(1, raid, "atheon", &[1]), 1, reset),
+            raid_lot(&GrantCommand { seed: Some(1), ..cmd.clone() }, 1, reset),
+        ];
+        assert!(others.iter().all(|o| o.is_some_and(|o| o != lot)), "{others:?}");
+        assert_ne!(raid_lot(&GrantCommand { seed: Some(1), ..cmd.clone() }, 1, reset), raid_lot(&GrantCommand { seed: Some(1), ..cmd.clone() }, 2, reset), "a line's seed is not one lot for everybody");
+        let arena = host_lists("arenas.json")[0].0;
+        for no_raid_encounter in [loot_command(1, raid, "", &[1]), loot_command(1, arena, "round", &[1]), GrantCommand { source: None, ..cmd }] {
+            assert_eq!(raid_lot(&no_raid_encounter, 1, reset), None, "{no_raid_encounter:?}");
+        }
+    }
+
     #[test]
     fn an_incomplete_grant_gives_nothing_and_another_players_is_refused_with_mp() {
         let mut s = lab_store();
@@ -1173,5 +1428,117 @@ mod tests {
         let counters = s.character_attribute(ATTR_COUNTERS).and_then(Value::as_array).cloned().unwrap();
         let used = counters.iter().find(|r| r[1].as_str().is_some_and(|k| k.ends_with(".bonus"))).and_then(|r| r[4].as_u64());
         assert_eq!(used, Some(u64::from(limit)), "the counter stops at the limit and is kept");
+    }
+
+    #[test]
+    fn mission1_completion_grants_arcadia_ship_once_across_repeat_and_existing_save() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let saved = std::env::var_os("D1_MISSION1_SHIP_GRANT");
+        const ARCADIA: u32 = 2390487995;
+        let ship_ci = crate::content::item_index(ARCADIA).expect("Arcadia Class Jumpship content index");
+        let tpl = fixture("vendor-item-template.obj");
+
+        let make_cmd = |me, outcome| GrantCommand {
+            target: GrantTarget::Key(me),
+            activity_hash: 0x6e0dae89,
+            outcome,
+            page: None,
+            engrams: false,
+            seed: Some(11),
+            source: Some("mission:a-guardian-rises".into()),
+            reputation: Vec::new(),
+            item: None,
+        };
+
+        // 0. Default off: D1_MISSION1_SHIP_GRANT unset grants nothing.
+        std::env::remove_var("D1_MISSION1_SHIP_GRANT");
+        {
+            let mut s_off = lab_store_with_profile();
+            let me = s_off.identity().character;
+            let index = ResponderIndex::from_slots(&s_off.record.account.slots);
+            let off = execute_with(&mut s_off, &make_cmd(me, GrantOutcome::Completed), &index, 0, false, Some(&tpl)).unwrap();
+            assert_eq!(off.items, 0, "default-off knob must not grant Arcadia");
+        }
+
+        // Enable opt-in knob for the remaining cases.
+        std::env::set_var("D1_MISSION1_SHIP_GRANT", "1");
+
+        // 1. Fresh character: incomplete grants nothing; first completion grants exactly one ship;
+        //    repeat completion grants zero additional ships.
+        let mut s = lab_store_with_profile();
+        let me = s.identity().character;
+        let index = ResponderIndex::from_slots(&s.record.account.slots);
+        let inc = execute_with(&mut s, &make_cmd(me, GrantOutcome::Incomplete), &index, 0, false, Some(&tpl)).unwrap();
+        assert_eq!(inc.items, 0, "incomplete Mission 1 must not grant Arcadia");
+        assert!(inc.delivered.is_empty());
+
+        let first = execute_with(&mut s, &make_cmd(me, GrantOutcome::Completed), &index, 0, false, Some(&tpl)).unwrap();
+        assert_eq!(first.items, 1, "first Mission 1 completion grants Arcadia once");
+        assert_eq!(first.delivered.len(), 1, "Arcadia delivered into Ships bucket");
+        assert!(s.chr().profile_stale);
+
+        let repeat = execute_with(&mut s, &make_cmd(me, GrantOutcome::Completed), &index, 0, false, Some(&tpl)).unwrap();
+        assert_eq!(repeat.items, 0, "repeat Mission 1 completion must not grant a duplicate Arcadia");
+        assert!(repeat.delivered.is_empty());
+
+        // 2. Existing save that already owns Arcadia (decoded 184B element): 0 duplicate grants.
+        let mut s_raw = lab_store_with_profile();
+        let me_raw = s_raw.identity().character;
+        let mut ship_el = tpl.clone();
+        ship_el[0..8].copy_from_slice(&0xD100_0000_0000_0777u64.to_le_bytes());
+        ship_el[0x24..0x26].copy_from_slice(&ship_ci.to_le_bytes());
+        s_raw.chr_mut().items.push(crate::player_store::Item {
+            soid: 0xD100_0000_0000_0777,
+            element: ship_el,
+            attributes: Default::default(),
+        });
+        let again_raw = execute_with(&mut s_raw, &make_cmd(me_raw, GrantOutcome::Completed), &index, 0, false, Some(&tpl)).unwrap();
+        assert_eq!(again_raw.items, 0, "existing save with decoded Arcadia must not get a second ship");
+
+        // 3. Existing save carrying d1-agr-postgame-watch.ps1's Arcadia SOID: 0 duplicate grants.
+        let mut s_watch = lab_store_with_profile();
+        let me_watch = s_watch.identity().character;
+        s_watch.chr_mut().items.push(crate::player_store::Item {
+            soid: 0xD100_0000_0000_03F1,
+            element: vec![0xDE, 0xAD],
+            attributes: Default::default(),
+        });
+        let again_watch = execute_with(&mut s_watch, &make_cmd(me_watch, GrantOutcome::Completed), &index, 0, false, Some(&tpl)).unwrap();
+        assert_eq!(again_watch.items, 0, "existing save with postgame-watch Arcadia SOID must not get a second ship");
+
+        // 4. Existing save with an undecodable wire item: fail closed (log and skip grant).
+        let mut s_bad = lab_store_with_profile();
+        let me_bad = s_bad.identity().character;
+        s_bad.chr_mut().items.push(crate::player_store::Item {
+            soid: 0xD100_0000_0000_0779,
+            element: vec![0xFF, 0x00, 0xAA],
+            attributes: Default::default(),
+        });
+        let bad_res = execute_with(&mut s_bad, &make_cmd(me_bad, GrantOutcome::Completed), &index, 0, false, Some(&tpl)).unwrap();
+        assert_eq!(bad_res.items, 0, "undecodable store item must skip grant rather than risking a duplicate");
+
+        // 5. Existing save with wire-encoded RSAT element (when D1_EBOOT is available): 0 duplicate grants.
+        if std::env::var_os("D1_EBOOT").is_some_and(|p| std::path::Path::new(&p).is_file()) {
+            let mut clean = vec![0u8; crate::rewards::item_instance::ELEMENT_BYTES];
+            clean[0..8].copy_from_slice(&0xD100_0000_0000_0778u64.to_le_bytes());
+            clean[0x24..0x26].copy_from_slice(&ship_ci.to_le_bytes());
+            clean[0x44..0x46].copy_from_slice(&0xFFFFu16.to_le_bytes());
+            clean[0x58..0x5A].copy_from_slice(&0xFFFFu16.to_le_bytes());
+            let wire = d1_rsat::encode(0x8080_1732, &clean).unwrap().payload;
+            let mut s_wire = lab_store_with_profile();
+            let me_wire = s_wire.identity().character;
+            s_wire.chr_mut().items.push(crate::player_store::Item {
+                soid: 0xD100_0000_0000_0778,
+                element: wire,
+                attributes: Default::default(),
+            });
+            let again_wire = execute_with(&mut s_wire, &make_cmd(me_wire, GrantOutcome::Completed), &index, 0, false, Some(&tpl)).unwrap();
+            assert_eq!(again_wire.items, 0, "existing save with wire-encoded Arcadia must not get a second ship");
+        }
+
+        match saved {
+            Some(v) => std::env::set_var("D1_MISSION1_SHIP_GRANT", v),
+            None => std::env::remove_var("D1_MISSION1_SHIP_GRANT"),
+        }
     }
 }

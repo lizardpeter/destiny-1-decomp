@@ -5,15 +5,20 @@
 // event records (a sample written for this test, with made-up names), the summary, the allow-list, the run folders and the order in which
 // a too-large report is shortened. Synthetic text only: no key, address or name below is real. Run: build.ps1 -Test.
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
+#ifdef _WIN32
+#include <share.h>
+#endif
 
 #include "d1l/diag.h"
 #include "d1l/hosted.h"
 #include "d1l/report.h"
+#include "d1l/ui_bridge.h"
 #include "d1l/upload.h"
 
 namespace {
@@ -27,24 +32,155 @@ void expect(bool ok, const char* what, int line) {
 #define EXPECT(cond) expect((cond), #cond, __LINE__)
 bool has(const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; }
 
-// Numbered lines of about 60 bytes until the text has at least `bytes`.
+// Log-shaped text that deflate cannot shrink (random printable characters, 63 to a line), so a size limit still means about the same number of
+// bytes before and after compression. Only the first line carries the tag.
 std::string bigLog(const char* tag, std::size_t bytes) {
-    std::string t;
-    for (int i = 0; t.size() < bytes; ++i) {
-        char line[96];
-        std::snprintf(line, sizeof line, "%s line %07d xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n", tag, i);
-        t += line;
+    std::string t = std::string(tag) + " log\n";
+    std::uint32_t x = 2463534242u;
+    for (const char* p = tag; *p; ++p) x = x * 31u + static_cast<unsigned char>(*p);
+    while (t.size() < bytes) {
+        for (int i = 0; i < 63; ++i) {
+            x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+            t.push_back(static_cast<char>(33 + x % 90));
+        }
+        t.push_back('\n');
     }
+    return t;
+}
+
+// What a reader of the zip would find in the files, uncompressed: names and bytes, joined (the privacy checks look here, not in the deflated zip).
+std::string plainOf(const std::vector<d1l::ReportFile>& files) {
+    std::string t;
+    for (const d1l::ReportFile& f : files) t += f.name + "\n" + f.bytes + "\n";
     return t;
 }
 
 // A tester key shape and a server address, made up (the key is d1t_ and 32 letters or digits).
 const std::string kKey = "d1t_" "0123456789abcdefghijklmnopqrstuv";
 const std::string kAddress = "wss://relay.example.test/session/abc123";
+
+// A synthetic dump folder: eboot.bin and a param.sfo with CATEGORY and TITLE_ID (the public SFO layout), no game bytes.
+void writeDump(const std::filesystem::path& dir, const std::string& titleId, const std::string& category) {
+    namespace fs = std::filesystem;
+    const std::pair<std::string, std::string> rows[] = {{"CATEGORY", category}, {"TITLE_ID", titleId}};
+    std::string keys, data, ents;
+    const auto le = [](std::string& o, unsigned v, int n) { for (int i = 0; i < n; ++i) o += static_cast<char>((v >> (8 * i)) & 0xFF); };
+    for (const auto& [k, v] : rows) {
+        le(ents, static_cast<unsigned>(keys.size()), 2);
+        le(ents, 0x0204, 2);
+        le(ents, static_cast<unsigned>(v.size() + 1), 4);
+        le(ents, static_cast<unsigned>(v.size() + 1), 4);
+        le(ents, static_cast<unsigned>(data.size()), 4);
+        keys += k + '\0';
+        data += v + '\0';
+    }
+    std::string head("\0PSF", 4);
+    le(head, 0x101, 4);
+    le(head, static_cast<unsigned>(20 + ents.size()), 4);
+    le(head, static_cast<unsigned>(20 + ents.size() + keys.size()), 4);
+    le(head, 2, 4);
+    fs::create_directories(dir / "sce_sys");
+    std::ofstream(dir / "sce_sys" / "param.sfo", std::ios::binary) << head << ents << keys << data;
+    std::ofstream(dir / "eboot.bin", std::ios::binary) << "x";
+}
+void writeFiles(const std::filesystem::path& dir, const std::string& prefix, int count) {
+    std::filesystem::create_directories(dir);
+    for (int i = 0; i < count; ++i) std::ofstream(dir / (prefix + std::to_string(i) + ".pkg"), std::ios::binary) << "x";
+}
+// Test attributes: a folder, an ordinary file, or (a name starting "online") a file with the recall-on-data-access bit.
+unsigned long fakeAttributes(const std::filesystem::path& p) {
+    std::error_code ec;
+    if (std::filesystem::is_directory(p, ec)) return 0x10ul;
+    return p.filename().string().rfind("online", 0) == 0 ? 0x20ul | 0x00400000ul : 0x20ul;
+}
+
+// A synthetic package: only the header's locale field is filled.
+void pkg(const std::filesystem::path& file, int locale, std::size_t size = 0x140) {
+    std::filesystem::create_directories(file.parent_path());
+    std::string bytes(size, '\0');
+    if (size >= 0x24) bytes[0x22] = static_cast<char>(locale);
+    std::ofstream(file, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+}
+
+void gameLanguageTests() {
+    using namespace d1l;
+    namespace fs = std::filesystem;
+    using Ids = std::vector<int>;
+    const fs::path root = fs::temp_directory_path() / ("d1l-languages-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const fs::path game = root / "s" / "CUSA00219", update = root / "s" / "CUSA00219-UPDATE";
+    const auto scan = [](const fs::path& g) { return scanGameLanguages(g, {}, fakeAttributes).languages; };
+
+    EXPECT(!scanGameLanguages({}, {}, fakeAttributes).dirs && !scan(root / "none"));
+    writeDump(game, "CUSA00219", "gd");
+    writeDump(update, "CUSA00219", "gp");
+    pkg(update / "packages" / "u.pkg", 7);
+    EXPECT(!scan(game));  // no base packages folder, whatever the update has
+    pkg(game / "packages" / "short.pkg", 0, 10);
+    pkg(game / "packages" / "note.txt", 1);
+    fs::create_directories(game / "packages" / "dir.pkg");
+    EXPECT(!scan(game));  // no whole header in the base
+    pkg(game / "packages" / "neutral.pkg", 0);
+    pkg(game / "packages" / "odd.pkg", 99);
+    EXPECT(scan(game) == Ids{17});  // neutral and unknown locales add nothing; the update counts
+    EXPECT(scan(update) == Ids{17});  // the game folder set to the update: its base is found beside it
+    pkg(game / "packages" / "a_fr.pkg", 2);
+    EXPECT((scan(update) == Ids{2, 17}));
+
+    // <game>-patch is the update when there is no <game>-UPDATE.
+    writeDump(root / "p" / "CUSA00219", "CUSA00219", "gd");
+    writeDump(root / "p" / "CUSA00219-patch", "CUSA00219", "gp");
+    pkg(root / "p" / "CUSA00219" / "packages" / "a.pkg", 1);
+    pkg(root / "p" / "CUSA00219-patch" / "packages" / "b.pkg", 4);
+    EXPECT((scan(root / "p" / "CUSA00219") == Ids{1, 4}));
+
+    // An online-only package is never opened: none in the base gives no list, one in the update only adds nothing.
+    pkg(update / "packages" / "online_de.pkg", 4);
+    EXPECT((scan(game) == Ids{2, 17}));
+    pkg(game / "packages" / "online_it.pkg", 5);
+    EXPECT(!scan(game));
+    fs::remove(game / "packages" / "online_it.pkg");
+
+    // Every locale of the header to the launcher's id (a folder that is not a dump is scanned as given).
+    const int ids[] = {1, 2, 5, 4, 3, 0, 17};
+    for (int locale = 1; locale <= 7; ++locale) {
+        const fs::path one = root / std::to_string(locale);
+        pkg(one / "packages" / "a.PKG", locale);
+        EXPECT(scan(one) == Ids{ids[locale - 1]});
+    }
+
+#ifdef _WIN32
+    {  // a package held open without sharing cannot be read: no list from the base, nothing more from the update
+        std::filebuf held;
+        EXPECT(held.open((update / "packages" / "u.pkg").c_str(), std::ios::in | std::ios::binary, _SH_DENYRW) != nullptr);
+        EXPECT(scan(game) == Ids{2});
+        held.close();
+        EXPECT(held.open((game / "packages" / "a_fr.pkg").c_str(), std::ios::in | std::ios::binary, _SH_DENYRW) != nullptr);
+        EXPECT(!scan(game));
+    }
+#endif
+
+    // The same folders are not read again, also after a failed scan; a changed folder is.
+    const LanguageScan first = scanGameLanguages(game, {}, fakeAttributes);
+    LanguageScan last{first.dirs, std::nullopt};
+    EXPECT(!scanGameLanguages(game, last, fakeAttributes).languages);
+    last.dirs->updateTime.reset();
+    EXPECT((scanGameLanguages(game, last, fakeAttributes).languages == Ids{2, 17}));
+
+    InfoSnapshot info;
+    EXPECT(!has(encodeInfoMessage(info), "languages"));
+    info.languages = Ids{};
+    EXPECT(has(encodeInfoMessage(info), "\"languages\":[]"));
+    info.languages = Ids{1, 99, 17};
+    EXPECT(has(encodeInfoMessage(info), "\"languages\":[1,17]"));
+
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
 }  // namespace
 
 int main() {
     using namespace d1l;
+    gameLanguageTests();
 
     // --- the timeline: line format, exit codes, command line, rotation.
     {
@@ -67,6 +203,9 @@ int main() {
         EXPECT(args == "--orbit --size 1920x1080 --snapshot <path> (other) (other) --report <path> --size (other)");
         EXPECT(!has(args, "relay") && !has(args, "d1t_") && !has(args, "some-folder") && !has(args, "out.zip"));
         EXPECT(safeLaunchArgs({}) == "(none)");
+        EXPECT(safeLaunchArgs({"--test", "--orbit"}) == "--test --orbit");
+        EXPECT(safeLaunchArgs({"--mission1", "--activity", "168"}) == "--mission1 --activity 168");
+        EXPECT(safeLaunchArgs({"--activity", "wss://relay.example/x"}) == "--activity (other)");
         EXPECT(safeLaunchArgs({"--orbit", "--updated-from", "0.1.7", "--updated-from", "bad;val"}) ==
                "--orbit --updated-from 0.1.7 --updated-from (other)");
         // rotation: the log never passes 1 MB, the older half is kept as .prev, and an empty log never rotates
@@ -98,6 +237,11 @@ int main() {
         EXPECT(cpuFeatureText(b) == "AVX yes, AVX2 no, BMI1 no, BMI2 no, F16C no, FMA yes, SSE4.2 yes");
         EXPECT(formatBytes(700) == "700 B" && formatBytes(512ull << 20) == "512.0 MB" && formatBytes(3ull << 30) == "3.0 GB" && formatBytes(1536) == "1.5 KB");
         EXPECT(isRecallAttribute(0x00400000) && isRecallAttribute(0x00040000) && isRecallAttribute(0x1000) && !isRecallAttribute(0x20) && !isRecallAttribute(0));
+        // The warning before a start for online-only game files: nothing for none, singular and plural, the fix named.
+        EXPECT(onlineGameWarningText(0).empty() && onlineGameWarningText(-3).empty());
+        EXPECT(onlineGameWarningText(2100) == "2100 game files are stored online only in OneDrive. The game can fail to start (or stop with a package error) while Windows downloads them. "
+                                             "Right-click the game folder in File Explorer and choose \"Always keep on this device\", or move it out of OneDrive.");
+        EXPECT(onlineGameWarningText(1).rfind("1 game file is stored online only", 0) == 0 && onlineGameWarningText(1).find("downloads it.") != std::string::npos);
         EXPECT(hasNonAscii("E:\\caf\xC3\xA9") && !hasNonAscii("E:\\cafe"));
         EXPECT(pathInOneDrive("X:\\Cloud\\OneDrive\\game", {"X:\\Cloud\\OneDrive"}) && pathInOneDrive("x:/cloud/onedrive/game", {"X:\\Cloud\\OneDrive\\"}));
         EXPECT(pathInOneDrive("X:\\OneDrive - Example\\game", {}) && !pathInOneDrive("X:\\data\\game", {"X:\\Cloud\\OneDrive"}));
@@ -162,6 +306,108 @@ int main() {
         EXPECT(has(t, "online-only files (data fetched when opened), among 40 programs and libraries: 1\n  shadPS4.exe") && has(t, "D1_FPS=60"));
         EXPECT(has(t, "session: not readable: no session was started") && has(t, "mode: our servers"));
         EXPECT(!has(t, "COMPUTERNAME") && !has(t, "USERNAME"));
+    }
+
+    // The game folder's package count is the real total, not the 30 names kept for the list.
+    {
+        SystemFacts f;
+        FolderFacts game;
+        game.label = "game";
+        game.checked = "2100 package files (the packages folder of the game dump)";
+        for (int i = 0; i < 30; ++i) game.onlineOnly.push_back("p" + std::to_string(i) + ".pkg");
+        game.onlineOnlyTotal = 42;
+        f.folders.push_back(game);
+        const std::string t = formatSystemText(f);
+        EXPECT(has(t, "[folder: game]") && has(t, "among 2100 package files (the packages folder of the game dump): 42\n  p0.pkg") && has(t, "  ... and 12 more\n"));
+        f.folders[0].onlineOnly.clear();
+        f.folders[0].onlineOnlyTotal = 0;
+        EXPECT(has(formatSystemText(f), "game dump): none\n"));
+        // A layout that was not found is not "0 files: none".
+        f.folders[0].checked.clear();
+        f.folders[0].notChecked = "packages folder not found";
+        const std::string nf = formatSystemText(f);
+        EXPECT(has(nf, "not checked: packages folder not found\n") && !has(nf, "among"));
+    }
+
+    // The scan of the game dump's packages folders, on a temporary tree (the attributes are the test's own).
+    {
+        namespace fs = std::filesystem;
+        const fs::path tmp = fs::temp_directory_path() / ("d1l-pkgscan-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        fs::create_directories(tmp);
+        // Not there, and empty: nothing found / nothing counted.
+        EXPECT(gamePackageDirs(tmp / "nothing").empty() && gamePackageDirs(tmp).empty());
+        PackageScan s = scanPackageDirs({tmp / "nothing"}, 100, fakeAttributes);
+        EXPECT(s.checked == 0 && s.onlineTotal == 0 && !s.budgetHit);
+        fs::create_directories(tmp / "empty" / "packages");
+        EXPECT(gamePackageDirs(tmp / "empty").size() == 1);
+        s = scanPackageDirs(gamePackageDirs(tmp / "empty"), 100, fakeAttributes);
+        EXPECT(s.checked == 0 && s.onlineTotal == 0 && !s.budgetHit && packageScanText(s, 1) == "0 package files in 1 packages folder");
+        // Plain files count, online-only ones too (the total is the full one, the names the first 30); subfolders are looked into.
+        writeFiles(tmp / "one" / "packages", "p", 12);
+        writeFiles(tmp / "one" / "packages", "online", 35);
+        writeFiles(tmp / "one" / "packages" / "sub", "q", 3);
+        s = scanPackageDirs(gamePackageDirs(tmp / "one"), 1000, fakeAttributes);
+        EXPECT(s.checked == 50 && s.onlineTotal == 35 && s.names.size() == kOnlineNamesKept && !s.budgetHit);
+        // The budget runs out: a lower bound, and it says so.
+        s = scanPackageDirs(gamePackageDirs(tmp / "one"), 10, fakeAttributes);
+        EXPECT(s.budgetHit && s.checked <= 10 && has(packageScanText(s, 1), "stopped after the first " + std::to_string(kPackageScanBudget) + " entries"));
+        // An unreadable file is skipped.
+        s = scanPackageDirs(gamePackageDirs(tmp / "one"), 1000, [](const fs::path&) -> unsigned long { return 0xFFFFFFFFul; });
+        EXPECT(s.checked == 0);
+
+        // Layouts: a merged dump, a base with its update beside it (named or not), the update itself, a parent holding both.
+        writeDump(tmp / "m" / "CUSA00219", "CUSA00219", "gd");
+        writeFiles(tmp / "m" / "CUSA00219" / "packages", "b", 2);
+        EXPECT(gamePackageDirs(tmp / "m" / "CUSA00219") == std::vector<fs::path>{tmp / "m" / "CUSA00219" / "packages"});
+        writeDump(tmp / "s" / "CUSA00219", "CUSA00219", "gd");
+        writeDump(tmp / "s" / "CUSA00219-UPDATE", "CUSA00219", "gp");
+        writeFiles(tmp / "s" / "CUSA00219" / "packages", "b", 2);
+        writeFiles(tmp / "s" / "CUSA00219-UPDATE" / "packages", "u", 3);
+        const std::vector<fs::path> both = {tmp / "s" / "CUSA00219" / "packages", tmp / "s" / "CUSA00219-UPDATE" / "packages"};
+        for (const fs::path& given : {tmp / "s" / "CUSA00219", tmp / "s" / "CUSA00219-UPDATE", tmp / "s"}) {
+            const std::vector<fs::path> got = gamePackageDirs(given);
+            EXPECT(got.size() == 2 && got[0] == both[0] && got[1] == both[1]);
+        }
+        EXPECT(scanPackageDirs(gamePackageDirs(tmp / "s"), 100, fakeAttributes).checked == 5);
+        // Two dump folders of any names, packages only under the first: only that one. Any names for the pair (a parent holding exactly one of each).
+        writeDump(tmp / "a" / "dumpA", "CUSA00568", "gd");
+        writeDump(tmp / "a" / "dumpB", "CUSA00568", "gp");
+        writeFiles(tmp / "a" / "dumpA" / "packages", "b", 1);
+        EXPECT(gamePackageDirs(tmp / "a").size() == 1);
+
+        // packages.txt: a synthetic split dump with fake .pkg files of known sizes (names out of order, one upper-case extension, one non-package).
+        const auto put = [](const fs::path& f, size_t n) { fs::create_directories(f.parent_path()); std::ofstream(f, std::ios::binary) << std::string(n, 'x'); };
+        writeDump(tmp / "L" / "CUSA00219", "CUSA00219", "gd");
+        writeDump(tmp / "L" / "CUSA00219-UPDATE", "CUSA00219", "gp");
+        put(tmp / "L" / "CUSA00219" / "packages" / "b.pkg", 1234);
+        put(tmp / "L" / "CUSA00219" / "packages" / "a.pkg", 7);
+        put(tmp / "L" / "CUSA00219" / "packages" / "readme.txt", 99);
+        put(tmp / "L" / "CUSA00219-UPDATE" / "packages" / "U.PKG", 55);
+        put(tmp / "L" / "CUSA00219-UPDATE" / "packages" / "sub" / "c.pkg", 0);
+        const std::string listed = packageListingText(tmp / "L");
+        EXPECT(has(listed, "base packages: 2 files, 1241 bytes\n") && has(listed, "update packages: 2 files, 55 bytes\n"));
+        EXPECT(has(listed, "\nbase a.pkg 7\nbase b.pkg 1234\nupdate U.PKG 55\nupdate sub/c.pkg 0\n") && !has(listed, "readme"));
+        EXPECT(has(listed, "base folder: ") && has(listed, "update folder: ") && has(listed, "CUSA00219-UPDATE"));
+        EXPECT(packageListingText(tmp / "L" / "CUSA00219") == listed && packageListingText(tmp / "L" / "CUSA00219-UPDATE") == listed);
+        // -patch alone is the update; with both -patch and -UPDATE the listing follows -UPDATE (as the setup check does).
+        writeDump(tmp / "P" / "CUSA00219", "CUSA00219", "gd");
+        writeDump(tmp / "P" / "CUSA00219-patch", "CUSA00219", "gp");
+        put(tmp / "P" / "CUSA00219" / "packages" / "a.pkg", 1);
+        put(tmp / "P" / "CUSA00219-patch" / "packages" / "p.pkg", 2);
+        const std::string patchOnly = packageListingText(tmp / "P" / "CUSA00219");
+        EXPECT(has(patchOnly, "\nupdate p.pkg 2\n") && has(patchOnly, "CUSA00219-patch"));
+        writeDump(tmp / "P" / "CUSA00219-UPDATE", "CUSA00219", "gp");
+        put(tmp / "P" / "CUSA00219-UPDATE" / "packages" / "u.pkg", 3);
+        const std::string bothNamed = packageListingText(tmp / "P" / "CUSA00219");
+        EXPECT(has(bothNamed, "\nupdate u.pkg 3\n") && !has(bothNamed, "p.pkg") && has(bothNamed, "CUSA00219-UPDATE"));
+        // One folder only; a game folder that is not set or has no packages says so and does not throw.
+        EXPECT(has(packageListingText(tmp / "m" / "CUSA00219"), "update folder: none\n") && has(packageListingText(tmp / "m" / "CUSA00219"), "base packages: 2 files, 2 bytes\n"));
+        EXPECT(has(packageListingText({}), "no game folder is set") && has(packageListingText(tmp / "nothing"), "no packages folder was found"));
+        // 2,000 entries: names and sizes only.
+        for (int i = 0; i < 2000; ++i) put(tmp / "big" / "packages" / ("p" + std::to_string(i) + ".pkg"), 3);
+        const std::string big = packageListingText(tmp / "big");
+        EXPECT(has(big, "base packages: 2000 files, 6000 bytes\n"));
+        fs::remove_all(tmp);
     }
 
     // --- Windows' event records: a sample of the XML Windows renders (made-up names), parsed and filtered.
@@ -236,6 +482,9 @@ int main() {
         EXPECT(x.afterSeconds > 45.1 && x.afterSeconds < 45.3 && x.haveCode && x.code == 3221225477ul && x.window == "no" && x.meaning == "access violation in the emulator");
         const EmulatorExit dash = parseEmulatorExitLog("exited 2026-12-07T10:00:45Z pid=1 after=3s code=0 hex=0x00000000 window=yes meaning=-\n");
         EXPECT(dash.exited && dash.haveCode && dash.code == 0 && dash.window == "yes" && dash.meaning.empty() && !dash.started);
+        EXPECT(!endedAtTimeLimit(x) && !endedAtTimeLimit(dash));
+        EXPECT(endedAtTimeLimit(parseEmulatorExitLog("exited 2026-12-07T10:00:03Z pid=5 after=14400s code=-1 hex=0xFFFFFFFF window=yes meaning=stopped by the session at its time limit\n")));
+        EXPECT(!endedAtTimeLimit(parseEmulatorExitLog("exited 2026-12-07T10:00:03Z pid=5 after=3s code=1 hex=0x00000001 window=yes meaning=stopped by the session\n")));
         const EmulatorExit running = parseEmulatorExitLog("started 2026-12-07T10:00:00Z pid=9\n");
         EXPECT(running.started && !running.exited && !running.haveCode);
         const EmulatorExit empty = parseEmulatorExitLog("");
@@ -386,6 +635,66 @@ int main() {
         EXPECT(none.dropped.size() == 1 && none.files.size() == 1 && none.files[0].name == "run/emulator.log");
     }
 
+    // --- the play trace (playtrace.txt): on the allow-list, and the first thing cut when the report is too large: its first 2 MB and last 8 MB stay.
+    {
+        // the item manager's address file (a loopback port) is not on the allow-list: never in a report
+        for (const char* bad : {"relay-items.txt", "boot/relay-items.txt", "run\\boot\\relay-items.txt"}) EXPECT(!reportFileAllowed(bad));
+        for (const char* ok : {"playtrace.txt", "boot/playtrace.txt", "run\\boot\\PLAYTRACE.TXT"}) EXPECT(reportFileAllowed(ok));
+        for (const char* bad : {"playtrace.txt.bak", "old-playtrace.txt", "playtrace.bin", "frames/playtrace.txt"}) EXPECT(!reportFileAllowed(bad));
+        EXPECT(isPlaytraceName("run/playtrace.txt") && isPlaytraceName("playtrace.txt") && isPlaytraceName("run-sibling/play-1/playtrace.txt"));
+        EXPECT(!isPlaytraceName("run/playtrace.txt.bak") && !isPlaytraceName("run/emulator.log"));
+
+        // cutPlaytrace: the marker line, at line breaks, counting what was left out.
+        const std::string small = "a\nb\nc\nd\ne\n";
+        EXPECT(cutPlaytrace(small, 100, 100) == small && cutPlaytrace(small, 5, 5) == small);  // not longer than head + tail
+        EXPECT(cutPlaytrace(small, 4, 4) == "a\nb\nE 0 note trimmed 2 bytes\nd\ne\n");
+        EXPECT(cutPlaytrace("a\nb\nc\nd\ne\nf\n", 5, 5) == "a\nb\nE 0 note trimmed 4 bytes\ne\nf\n");  // a line cut in two at either end goes ("c", "d")
+        EXPECT(joinPlaytraceEnds("a\nb", "x\ny\n", 100, false) == "a\nE 0 note trimmed 96 bytes\ny\n");  // the tail piece began inside a line
+        EXPECT(joinPlaytraceEnds("a\n", "x\ny\n", 10, true) == "a\nE 0 note trimmed 4 bytes\nx\ny\n");
+
+        // The marker carries the last time of the kept start (S or E line), so the trace never goes back in time.
+        EXPECT(joinPlaytraceEnds("# h\nS 100 1\nE 250 state x\nS 300 2\n", "S 900 9\n", 500, true) == "# h\nS 100 1\nE 250 state x\nS 300 2\nE 300 note trimmed 458 bytes\nS 900 9\n");
+        EXPECT(joinPlaytraceEnds("S 12 1\nS 4", "S 900 9\n", 100, true) == "S 12 1\nE 12 note trimmed 85 bytes\nS 900 9\n");  // a partial last line goes first
+        EXPECT(joinPlaytraceEnds("# h\nS x 1\nS 1x 2\n", "S 9\n", 100, true) == "# h\nS x 1\nS 1x 2\nE 0 note trimmed 79 bytes\nS 9\n");  // no usable time: 0
+
+        const std::size_t mb = 1024 * 1024;
+        const std::string header = "# d1-playtrace 1\n# start_utc 2030-01-01T00:00:00.000Z\n";
+        const std::string last = "E 123456 stop clean\n";
+        const std::string trace = header + bigLog("S", 12 * mb) + last;
+        const std::string cut = cutPlaytrace(trace);
+        const std::string marker = "E 0 note trimmed ";
+        EXPECT(cut.size() < 10 * mb + 4096 && cut.size() > 10 * mb - 4096);
+        EXPECT(cut.rfind(header, 0) == 0 && cut.size() > last.size() && cut.compare(cut.size() - last.size(), last.size(), last) == 0);  // the start and the end of the run
+        const std::size_t at = cut.find(marker);
+        EXPECT(at != std::string::npos && at > 2 * mb - 4096 && at <= 2 * mb && cut[at - 1] == '\n');
+        if (at != std::string::npos) {
+            const std::size_t lineEnd = cut.find('\n', at);
+            const std::string line = cut.substr(at, lineEnd - at + 1);
+            EXPECT(line.size() > marker.size() + 7 && line.compare(line.size() - 7, 7, " bytes\n") == 0);
+            const std::size_t n = static_cast<std::size_t>(std::stoull(line.substr(marker.size())));
+            EXPECT(n + (cut.size() - line.size()) == trace.size());  // the number is exactly what is missing
+        }
+
+        // In the staged trim it is stage 0: nothing else is touched while cutting the trace is enough.
+        const std::vector<ReportFile> start = {{"report.txt", "the report\n"},
+                                               {"previous-1/launcher.log", bigLog("prev1", mb)},
+                                               {"run/d1-responder.log", bigLog("server", mb)},
+                                               {"run/playtrace.txt", trace},
+                                               {"run/emulator.log", bigLog("emu", mb)}};
+        const std::size_t total = zipSize(start);
+        const StagedTrim same = trimReportFilesStaged(start, total);
+        EXPECT(same.fits && same.dropped.empty() && same.shortened.empty() && same.files[3].bytes == trace);  // fits: the trace is whole
+        const StagedTrim t = trimReportFilesStaged(start, total - mb);
+        EXPECT(t.fits && t.dropped.empty() && t.shortened.size() == 1 && has(t.shortened[0], "run/playtrace.txt"));
+        EXPECT(t.files.size() == start.size() && t.files[1].bytes == start[1].bytes && t.files[2].bytes == start[2].bytes && t.files[4].bytes == start[4].bytes);
+        EXPECT(t.files[3].bytes == cut && zipSize(t.files) <= total - mb);
+        EXPECT(has(t.files[0].bytes, "Shortened to keep the report") && has(t.files[0].bytes, "run/playtrace.txt"));
+        // A trace that is already within 10 MB is not touched; the other cuts then follow in their order.
+        const std::vector<ReportFile> modest = {{"report.txt", "r\n"}, {"previous-1/launcher.log", bigLog("prev1", mb)}, {"run/playtrace.txt", header + bigLog("S", 3 * mb) + last}};
+        const StagedTrim m = trimReportFilesStaged(modest, zipSize(modest) - mb / 2);
+        EXPECT(m.fits && m.dropped == std::vector<std::string>{"previous-1/launcher.log"} && m.shortened.empty() && m.files.size() == 2 && m.files[1].name == "run/playtrace.txt" && m.files[1].bytes == modest[2].bytes);
+    }
+
     // --- nothing secret reaches the zip: a key and an address planted in every new source are hidden by the redaction every file goes through.
     {
         Redaction hide;
@@ -398,7 +707,7 @@ int main() {
                                  "run/emulator.env", "run/server.env", "run/boot/server-environment.txt", "run/boot/relay-session.txt", "run/boot/guest-files/x/crash_info.txt",
                                  "run/boot/emulator-exit.log", "run/emulator.log", "run-sibling/play-1/launcher.log", "run-sibling/play-1.console",
                                  "previous-1/launcher.log", "previous-1/boot/boot.err", "previous-2/emulator.log", "run/settings-play-1.env", "launcher/destiny-launcher-events.log",
-                                 "launcher/destiny-launcher-events.prev.log", "launcher/destiny-launcher.log"}) {
+                                 "launcher/destiny-launcher-events.prev.log", "launcher/destiny-launcher.log", "run/playtrace.txt", "run-sibling/play-1/playtrace.txt"}) {
             EXPECT(reportFileAllowed(std::string(name).substr(std::string(name).find('/') + 1)));  // every new source is on the allow-list
             sources.push_back({name, plant});
         }
@@ -429,10 +738,10 @@ int main() {
         files.push_back({"report.txt", buildReportText("L " + kKey, "release " + kAddress, {}, names, hide, {"note " + kAddress}, summary)});
         for (ReportFile& h : hidden) files.push_back(std::move(h));
         const StagedTrim trimmed = trimReportFilesStaged(files, 40 * 1024);  // the cut report is hidden too
-        const std::string zip = makeZip(trimmed.files);
+        const std::string zip = plainOf(trimmed.files);  // (the zip itself is deflated)
         EXPECT(!zip.empty() && !has(zip, kKey) && !has(zip, kAddress) && !has(zip, "relay.example.test") && !has(zip, "a-secret-that-has-no-shape") && !has(zip, "someone"));
         EXPECT(has(zip, "(hidden)") && has(zip, "%USERPROFILE%"));
-        const std::string whole = makeZip(files);
+        const std::string whole = plainOf(files);
         EXPECT(!has(whole, kKey) && !has(whole, kAddress) && !has(whole, "a-secret-that-has-no-shape") && has(whole, "summary:"));
     }
 
@@ -444,17 +753,17 @@ int main() {
         EXPECT(fatalLinesText("").empty() && fatalLinesText(other + other).empty());
 
         const std::string one = fatalLinesText(other + sku + other);
-        EXPECT(has(one, "could not validate sku_config.txt in your game folder and closed itself") && has(one, "Copy it again from your original dump."));
-        EXPECT(has(one, "log line: [Lib.Kernel] <Error> networking:sku_manager: failed to validate signature") && !has(one, "fatal error of its own"));
+        EXPECT(has(one, "sku_config.txt in your game folder is damaged or missing (the game checks its signature and closes itself about 6 seconds in).") && has(one, "in binary mode.") && !has(one, "processor"));
+        EXPECT(has(one, "log line: [Lib.Kernel] <Error> networking:sku_manager: failed to validate signature") && !has(one, "stopped itself after an error"));
 
         const std::string two = fatalLinesText(other + ud2);
-        EXPECT(has(two, "The game closed itself after a fatal error of its own (not an emulator crash).") && has(two, "log line: [Core] <Critical> the guest's own fatal-error ud2"));
+        EXPECT(has(two, "The game stopped itself after an error.") && !has(two, "closed itself after a fatal error of its own") && has(two, "log line: [Core] <Critical> the guest's own fatal-error ud2"));
         EXPECT(!has(two, "sku_config.txt"));
 
         // both present, in either order in the log: the specific one first, the generic one second
         for (const std::string& log : {other + ud2 + sku, other + sku + ud2}) {
             const std::string both = fatalLinesText(log);
-            const std::size_t a = both.find("sku_config.txt"), b = both.find("fatal error of its own");
+            const std::size_t a = both.find("sku_config.txt"), b = both.find("stopped itself after an error");
             EXPECT(a != std::string::npos && b != std::string::npos && a < b);
             EXPECT(both.size() > 2 && both.compare(both.size() - 2, 2, "\n\n") == 0);  // ends with a blank line
         }
@@ -471,7 +780,7 @@ int main() {
 
         // it sits in the summary block of report.txt, under what the script and the emulator said
         const std::string report = buildReportText("L", "release", {}, {"system.txt"}, hide, {}, buildSummaryText("L", SessionFacts{}, EmulatorExit{}) + fatalLinesText(sku + ud2));
-        EXPECT(has(report, "known fatal line:") && report.find("sku_config.txt") < report.find("fatal error of its own"));
+        EXPECT(has(report, "known fatal line:") && report.find("sku_config.txt") < report.find("stopped itself after an error"));
     }
 
     // --- the failure dialog says the real reason: the table's words (never the log line), a hosted emulator refusal, and today's texts otherwise.
@@ -514,14 +823,19 @@ int main() {
         const std::string noisy = "[Lib.Kernel] " + kKey + " " + kAddress + " D:\\Fake" "Home\\someone\\g networking:sku_manager: failed to validate signature\n";
         for (const bool hostedMode : {true, false}) {
             const std::string t = windowFailureText(refusal, "", "disk full", "log.txt", true, hostedMode, none, noisy);
-            EXPECT(t == fatalExplanation(noisy) && has(t, "sku_config.txt") && has(t, "set the transfer type to Binary"));
+            EXPECT(t == fatalExplanation(noisy) && has(t, "sku_config.txt") && has(t, "Copy it again from your own dump in binary mode"));
             EXPECT(!has(t, kKey) && !has(t, kAddress) && !has(t, "someone") && !has(t, "Kernel") && !has(t, "disk full"));
         }
+        // the emulator could not get the game's memory: told as such, for both of Windows' reasons
+        for (const char* reason : {"Insufficient system resources exist to complete the requested service.", "The paging file is too small for this operation to complete."})
+            EXPECT(has(fatalExplanation(std::string("[Debug] <Critical> (shadPS4:Main) address_space.cpp:205 Impl: Assertion Failed!\n") + reason + "\r\n", true), "Close other programs"));
         // specific before generic, in either order in the log
         for (const std::string& log : {ud2 + sku, sku + ud2}) EXPECT(windowFailureText("", "", "", "log.txt", true, true, none, log) == fatalExplanation(log) && has(fatalExplanation(log), "sku_config.txt"));
-        EXPECT(has(windowFailureText("", "", "", "log.txt", true, false, none, ud2), "fatal error of its own"));
+        EXPECT(has(windowFailureText("", "", "", "log.txt", true, false, none, ud2), "The game stopped itself after an error."));
         // specific only: the generic entry alone gives nothing, the specific one still does
-        EXPECT(fatalExplanation(ud2, true).empty() && fatalExplanation(sku + ud2, true) == fatalExplanation(sku) && fatalExplanation(ud2) == "The game closed itself after a fatal error of its own (not an emulator crash).");
+        EXPECT(fatalExplanation(ud2, true).empty() && fatalExplanation(sku + ud2, true) == fatalExplanation(sku) && fatalExplanation(ud2) == "The game stopped itself after an error.");
+        EXPECT(fatalExplanation("[Core] <Critical> crash: mnemonic: ud2 at 0x0\n") == "The game stopped itself after an error.");
+        EXPECT(fatalExplanation("[Core] <Critical> illegal instruction, mnemonic: vpermd\n").empty());
 
         // the game's window opened and the emulator ended on its own: "The game closed unexpectedly"
         EXPECT(unexpectedCloseText(true, 0, 30, "").empty());                    // a normal close
@@ -536,7 +850,7 @@ int main() {
         EXPECT(has(unexpectedCloseText(true, 3, -1, ""), "The game closed by itself (exit code 0x00000003).") && !has(unexpectedCloseText(true, 3, -1, ""), " s "));
         // the generic fatal line's sentence is added before the advice
         const std::string withLine = unexpectedCloseText(true, 0xFFFFFFFFul, 13, fatalExplanation(ud2));
-        EXPECT(has(withLine, "(exit code 0xFFFFFFFF).\nThe game closed itself after a fatal error of its own (not an emulator crash).\nIf you closed it yourself"));
+        EXPECT(has(withLine, "(exit code 0xFFFFFFFF).\nThe game stopped itself after an error.\nIf you closed it yourself"));
         EXPECT(unexpectedCloseText(true, 0, 13, fatalExplanation(ud2)).empty());  // code 0: nothing, whatever the log says
 
         // nothing found: today's texts, unchanged
@@ -688,7 +1002,6 @@ int main() {
             {"emulator/shad_log.txt", "connect relay.example.test and https://game.example.test/x and 203.0.113.9:443\n"},
             {"previous-1/emulator.log", "https://game.example.test/y relay.example.test\n"},
         };
-        const std::string emulatorBefore = files[3].bytes + files[4].bytes;
         hideServerAddresses(files);
         const std::string& relayErr = files[0].bytes;
         EXPECT(!has(relayErr, "relay.example.test") && !has(relayErr, "8443") && !has(relayErr, "203.0.113.9") && !has(relayErr, "elsewhere") && !has(relayErr, "bob") && !has(relayErr, "other.example"));
@@ -698,8 +1011,9 @@ int main() {
         EXPECT(has(relayErr, "(hidden)") && has(relayErr, "relay connect failed: "));
         EXPECT(files[1].bytes == "resolving (hidden) ... host (hidden) again; relay.example.testing is another; ((hidden))\n");
         EXPECT(!has(files[2].bytes, "203.0.113.9 ") && has(files[2].bytes, "203.0.113.99"));
-        EXPECT(files[3].bytes + files[4].bytes == emulatorBefore);  // the game's own host names stay in the emulator's logs
-        EXPECT(!serverAddressesApplyTo("run/emulator.log") && !serverAddressesApplyTo("previous-1/boot/emulator.log") && !serverAddressesApplyTo("emulator/shad_log.txt") &&
+        // the emulator's logs are hidden like the others: hosts and addresses
+        EXPECT(files[3].bytes == "connect (hidden) and (hidden) and (hidden)\n" && files[4].bytes == "(hidden) (hidden)\n");
+        EXPECT(serverAddressesApplyTo("run/emulator.log") && serverAddressesApplyTo("previous-1/boot/emulator.log") && serverAddressesApplyTo("emulator/shad_log.txt") &&
                serverAddressesApplyTo("run/relay.log") && serverAddressesApplyTo("run/boot.console") && serverAddressesApplyTo("launcher/destiny-launcher.log"));
         // nothing to hide: nothing changes
         std::vector<ReportFile> calm = {{"run/relay.log", "d1-relay: ready session=s-1 slot=2 from http://localhost:8080\n"}};
@@ -726,6 +1040,59 @@ int main() {
         EXPECT(!mayOpenForReport(0x1000) && !mayOpenForReport(0x40000) && !mayOpenForReport(0x400000) && !mayOpenForReport(0x400020) && !mayOpenForReport(0x1020));
         EXPECT(!mayOpenForReport(0xFFFFFFFFul));  // not readable at all (missing)
         EXPECT(onlineOnlyNote("previous-1/emulator.log") == "previous-1/emulator.log: online only (stored in the cloud, not on this PC), not read");
+    }
+
+    // --- a mixed install: the emulator or the relay from another release than the launcher (synthetic folder names only).
+    {
+        const std::string root = "fixture\\rel-a";
+        // Everything inside the launcher's folder with the same version: no warning (case, slash type and spelling of the folder do not matter).
+        EXPECT(releaseMixWarnings(root, "0.1.20", {{"emulator", "FIXTURE/rel-a/bin/shadPS4", "0.1.20"}, {"relay", root + "\\bin", "0.1.20"}}).empty());
+        EXPECT(releaseMixWarnings(root, "0.1.20", {{"emulator", root + "\\", ""}}).empty());  // no RELEASE.txt found: no version claim
+        EXPECT(releaseMixWarnings(root, "0.1.20", {{"emulator", "fixture\\rel-a\\bin\\..\\bin\\.\\shadPS4", ""}}).empty());  // "." and ".."
+        EXPECT(releaseMixWarnings(root, "0.1.20", {{"emulator", "fixture\\\\rel-a\\\\bin\\", ""}}).empty());  // doubled and trailing separators
+        EXPECT(releaseMixWarnings(root, "0.1.20", {{"emulator", std::string("\\\\?\\") + "fixture\\rel-a\\bin", ""}}).empty());  // extended-length prefix
+        EXPECT(releaseMixWarnings(std::string("\\\\?\\") + root, "0.1.20", {{"emulator", "fixture/rel-a/bin", ""}}).empty());
+        // Outside by "..": still one warning. The resolved path, when the caller gives one, decides (a link into the folder is inside).
+        EXPECT(releaseMixWarnings(root, "0.1.20", {{"emulator", "fixture\\rel-a\\..\\rel-b\\bin", ""}}).size() == 1);
+        EXPECT(releaseMixWarnings(root, "0.1.20", {{"emulator", "fixture\\link", "", "fixture\\rel-a\\bin"}}).empty());
+        EXPECT(releaseMixWarnings(root, "0.1.20", {{"emulator", "fixture\\rel-a\\bin", "", "fixture\\rel-b\\bin"}}).size() == 1);
+        // Outside the folder: one named warning (a sibling folder with a longer name is not inside).
+        const auto outside = releaseMixWarnings(root, "0.1.20", {{"emulator", "fixture\\rel-b\\bin\\shadPS4", ""}});
+        EXPECT(outside.size() == 1 && has(outside[0], "The emulator is not from this launcher's release folder") && has(outside[0], "rel-b"));
+        EXPECT(releaseMixWarnings(root, "0.1.20", {{"relay", root + "-old\\bin", ""}}).size() == 1);
+        // Another folder with another version: both warnings; the same version elsewhere: only the folder one.
+        const auto both = releaseMixWarnings(root, "0.1.20", {{"emulator", "fixture\\old\\shadPS4", "0.1.19"}, {"relay", "fixture\\old\\bin", "0.1.19"}});
+        EXPECT(both.size() == 4 && has(both[1], "release 0.1.19") && has(both[1], "this launcher is release 0.1.20") && has(both[2], "The relay"));
+        EXPECT(releaseMixWarnings(root, "0.1.20", {{"emulator", "fixture\\copy\\shadPS4", "0.1.20"}}).size() == 1);
+        // Same folder but a different version in its RELEASE.txt: the version warning alone.
+        const auto ver = releaseMixWarnings(root, "0.1.20", {{"emulator", root + "\\bin\\shadPS4", "0.1.19"}});
+        EXPECT(ver.size() == 1 && has(ver[0], "release 0.1.19"));
+        // Unknown launcher version or no path configured: no mix to name.
+        EXPECT(releaseMixWarnings(root, "", {{"emulator", root + "\\bin", "0.1.19"}}).empty());
+        EXPECT(releaseMixWarnings(root, "0.1.20", {{"emulator", "", "0.1.19"}}).empty());
+        // The lines of the check: an unknown folder is "not checked yet", never "no mix".
+        const auto unknown = releaseCheckLines(root, "0.1.20", {{"emulator", "", ""}, {"relay", root + "\\bin", "0.1.20"}});
+        EXPECT(unknown.size() == 1 && has(unknown[0], "emulator not checked yet") && !has(unknown[0], "no mix"));
+        EXPECT(releaseCheckLines(root, "0.1.20", {{"emulator", "", ""}, {"relay", "", ""}}).size() == 2);
+        const auto fine = releaseCheckLines(root, "0.1.20", {{"emulator", root + "\\bin", "0.1.20"}, {"relay", root + "\\bin", ""}});
+        EXPECT(fine.size() == 1 && has(fine[0], "no mix of releases found"));
+        const auto warned = releaseCheckLines(root, "0.1.20", {{"emulator", "fixture\\rel-b", ""}, {"relay", "", ""}});
+        EXPECT(warned.size() == 2 && has(warned[0], "relay not checked yet") && has(warned[1], "WARNING: The emulator is not from"));
+        // The report's section: the lines, "not checked" for a non-tester layout, "timed out" when the check ran out of time. It is no part of
+        // the PC facts, so a slow check cannot take them away.
+        EXPECT(releaseSectionText(fine, false) == "\n[release folders]\nemulator and relay: no mix of releases found\n");
+        EXPECT(has(releaseSectionText(warned, false), "WARNING: The emulator is not from this launcher's release folder"));
+        EXPECT(releaseSectionText({}, false) == "\n[release folders]\nnot checked: this is not a tester release\n");
+        EXPECT(releaseSectionText(fine, true) == "\n[release folders]\nnot checked (timed out)\n");
+        EXPECT(!has(formatSystemText(SystemFacts{}), "[release folders]"));
+        // What a path resolver may print: one absolute path only (a drive path or a share), else nothing.
+        EXPECT(singleAbsolutePath("X:\\fixture\\rel-a\\bin\\shadPS4\r\n") == "X:\\fixture\\rel-a\\bin\\shadPS4");
+        EXPECT(singleAbsolutePath("\n  \"X:/fixture/bin\"  \n\n") == "X:/fixture/bin");
+        EXPECT(singleAbsolutePath("\\\\fixture-host\\share\\bin") == "\\\\fixture-host\\share\\bin");
+        EXPECT(singleAbsolutePath("").empty() && singleAbsolutePath("\r\n").empty());
+        EXPECT(singleAbsolutePath("fixture\\rel-a\\bin").empty() && singleAbsolutePath(".\\bin").empty());  // not absolute
+        EXPECT(singleAbsolutePath("warning: something\nX:\\fixture\\bin").empty());                        // two lines
+        EXPECT(singleAbsolutePath("D1Paths: ShadPS4 is not set").empty() && singleAbsolutePath("\\\\").empty() && singleAbsolutePath("X:").empty());
     }
 
     if (failures) {

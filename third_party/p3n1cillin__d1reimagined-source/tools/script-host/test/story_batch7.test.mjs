@@ -23,6 +23,7 @@ import { IncidentTable } from "../src/incidents.mjs";
 import { ScriptSet, scriptsDirFromEnv, synthesiseLifetimeBinders } from "../src/scripts.mjs";
 import { ActivitySession, bundlesPathFor, readBundlesFile } from "../src/session.mjs";
 import { NATIVE_ROW_TYPE, STAND_IN_ROW_TYPE, types56578 } from "../src/types56578.mjs";
+import { clientReporter } from "../tools/test-support/client_reports.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPTS = resolve(HERE, "../../../ps4/scripts/56578");
@@ -77,7 +78,7 @@ const STRIKES = [
       "phase_tower_cross.pf_ascend_tower", "phase_tower_cross.pf_cross_chasm", "phase_tower_find.pf_find_boss", "phase_tower_kill.pf_kill_boss",
     ],
     // a trigger and its volume whose rows carry no phase prefix: the host binds a phase member under the phase's name and then bare
-    bare: ["pt_venus_m09_cue1_alt2", "tv_venus_m09_cue1_alt2"],
+    bare: ["pt_venus_m09_cue1_alt2", "tv_venus_m09_cue1_alt2", "tower_done_dialog"],
     encounters: { bundle_253d3c66: 0x253d3c66, bundle_8a595800: 0x8a595800 },
     regions: { warp_ruins: [224], lower_tower: [96], tower: [192] },
     minMembers: 10,
@@ -182,6 +183,8 @@ function declaredMembersProblems(bs, scripts, activity, content, phaseBundle, ba
         }
         // an interactable (or device, capturable) is a host-side handle bound to an object row by the script
         if (STAND_IN_ROW_TYPE[type]) continue;
+        // an activity flag is on the players, bound by identifier: no row
+        if (type === "activity_flag") continue;
         const want = NATIVE_ROW_TYPE[type] ? types[NATIVE_ROW_TYPE[type]] : undefined;
         if (want === undefined) {
           problems.push(`${where}: ${name} has the type ${type}, which has no row type`);
@@ -321,9 +324,11 @@ for (const strike of STRIKES) {
 
       let completeAt;
       const phaseAt = [];
+      const reporter = clientReporter(session, bundles);
       for (let tick = 1; tick <= LIMIT_SECONDS * session.tickHz; tick++) {
         const out = session.handle({ now: tick, type: "tick" });
         take(out);
+        reporter.observe(out);
         for (const m of out) if (m.type === "phase") phaseAt.push(`${m.name} ${Math.round(session.runtime.now)}`);
         if (completeAt === undefined && out.some((m) => m.type === "activity_complete")) {
           completeAt = session.runtime.now;

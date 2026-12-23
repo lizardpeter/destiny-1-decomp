@@ -8,7 +8,7 @@
 # when the party walks into the objective's volume. The live capture has the
 # client in the Dry Sea (slice set 88) for 39 s before it enters Dome C.
 
-cosmo_portal_2_goto obj_r1_s2_strike2_phase00_m1
+cosmo_portal_2_goto_nav obj_r1_s2_strike2_phase00_m1
 
 script init(): pass
 

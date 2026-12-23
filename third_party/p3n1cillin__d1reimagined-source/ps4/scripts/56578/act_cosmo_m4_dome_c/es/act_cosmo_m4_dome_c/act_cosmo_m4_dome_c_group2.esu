@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\act_cosmo_m4_dome_c\act_cosmo_m4_dome_c_group2.esu
+#
+# One of the array's squad groups (rows <group>._squad[0..1] and <group>._objective). The wait on
+# each squad is the world's shared one (act_cosmo_m4_dome_c_squadwait.esu, ours). Our name for the
+# class.
+
+static_array<squad, 2> _squad
+objective _objective
+act_cosmo_m4_dome_c_squadwait cw_0
+act_cosmo_m4_dome_c_squadwait cw_1
+
+def place_all():
+    cw_0.mark()
+    _squad[0].set_objective(_objective)
+    _squad[0].place()
+    cw_1.mark()
+    _squad[1].set_objective(_objective)
+    _squad[1].place()
+
+@startup()
+script carry_clock():
+    while true:
+        sleep(1)
+        cw_0.observe(_squad[0], "act_cosmo_m4_dome_c_group2._squad[0]", false, "")
+        cw_1.observe(_squad[1], "act_cosmo_m4_dome_c_group2._squad[1]", false, "")
+
+# how many of the group's squads have fallen; a squad the wait has carried on is not one, also if it shows up later
+def fallen():
+    n = 0
+    if cw_0.gone(_squad[0], "act_cosmo_m4_dome_c_group2._squad[0]", false, "") and _squad[0].was_reported_alive() and _squad[0].alive_count() == 0:
+        n = n + 1
+    if cw_1.gone(_squad[1], "act_cosmo_m4_dome_c_group2._squad[1]", false, "") and _squad[1].was_reported_alive() and _squad[1].alive_count() == 0:
+        n = n + 1
+    return n
+
+# nobody of the group is left: every squad has fallen or was carried on
+def all_gone():
+    return cw_0.gone(_squad[0], "act_cosmo_m4_dome_c_group2._squad[0]", false, "") and cw_1.gone(_squad[1], "act_cosmo_m4_dome_c_group2._squad[1]", false, "")

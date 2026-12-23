@@ -3,32 +3,139 @@
 #
 # es\act_venus_m01_engineering\act_venus_m01_engineering\act_venus_m01_engineering_mission4.esp
 #
-# Phase 4, phase_entrance_vex_conflux: the academy entrance, slice 64. Two objectives in the order
-# one run of the live capture shows them: the Vex block and kill the Vex. The block's object and
-# filter (pf_vex_block of enc_entrance_m01; one run of the live capture shows its object change
-# with the objective) are placed as the objective starts (ours). The target dummies, the first
-# cloud and the three marching squads (the order one run of the live capture shows them activate,
-# with the block) are placed with it and the objective is done once the cloud and the marching
-# squads are dead (ours: that the dummies need not die, and what the block asks, are not
-# observed). Kill the Vex places the middle snipers and goblins, the fifth cloud, the anchor, the
-# centre squad and the second cloud (the same order) and is done once they are dead (ours). The
-# phase's kill volume and action point are not written.
+# Phase 4, phase_entrance_vex_conflux: The scan completes on interaction, two lines play, the
+# fight starts with the second, and Kill the Vex is announced before the wait for conflux
+# clearance. Ours: the activity-flag filter and model, dummies during the scan, no Vex until use.
+# Sequential gates are ours: the encounter's clearance rules are not in our data. We use the
+# captured order, with march and middle for conflux and three defence groups for entrance (ours).
+# Open value, ours: clouds still spawn but never gate. In one observation (session ending 0041),
+# sq_cloud02 stayed alive at the middle wait. Ours: require 3 s at zero after a positive report to
+# filter brief dips. Allow 60 s per placement for the first positive, including zero-only reports.
+# Require a real defence fall to finish (ours, so silence alone cannot win). The 15 s limits
+# (ours) only bound objective lines.
 
-act_venus_m01_engineering_objective pf_vex_block
+@hard_wipe()
+act_venus_m01_engineering_objective_nav pf_vex_block
 act_venus_m01_engineering_objective pf_kill_vex
+act_venus_m01_engineering_watch watch_sq_march01
+act_venus_m01_engineering_watch watch_sq_march02
+act_venus_m01_engineering_watch watch_sq_march03
+act_venus_m01_engineering_watch watch_sq_mid_snipers
+act_venus_m01_engineering_watch watch_sq_mid_goblins
+act_venus_m01_engineering_watch watch_sq_anchor
+act_venus_m01_engineering_watch watch_sq_center01
 encounter_handle enc_entrance_m01
+encounter_handle bundle_529d4bdc
 
 script init(): pass
 
 script complete(): pass
 
+def cleared_march1():
+    ready = true
+    if not watch_sq_march01.ready(enc_entrance_m01.sq_march01, "sq_march01"):
+        ready = false
+    return ready
+
+script wait_march1():
+    sleep_until(cleared_march1(), 0)
+
+def cleared_march2():
+    ready = true
+    if not watch_sq_march02.ready(enc_entrance_m01.sq_march02, "sq_march02"):
+        ready = false
+    return ready
+
+script wait_march2():
+    sleep_until(cleared_march2(), 0)
+
+def cleared_march3():
+    ready = true
+    if not watch_sq_march03.ready(enc_entrance_m01.sq_march03, "sq_march03"):
+        ready = false
+    return ready
+
+script wait_march3():
+    sleep_until(cleared_march3(), 0)
+
+def cleared_middle():
+    ready = true
+    if not watch_sq_mid_snipers.ready(enc_entrance_m01.sq_mid_snipers, "sq_mid_snipers"):
+        ready = false
+    if not watch_sq_mid_goblins.ready(enc_entrance_m01.sq_mid_goblins, "sq_mid_goblins"):
+        ready = false
+    if not watch_sq_anchor.ready(enc_entrance_m01.sq_anchor, "sq_anchor"):
+        ready = false
+    if not watch_sq_center01.ready(enc_entrance_m01.sq_center01, "sq_center01"):
+        ready = false
+    return ready
+
+script wait_middle():
+    sleep_until(cleared_middle(), 0)
+
 script main():
+    print("venus: waiting pf_vex_block incoming line")
     pf_vex_block.announce()
+    if pf_vex_block._incoming_sequence.is_done():
+        print("venus: released pf_vex_block incoming line done")
+    else:
+        print("venus: released pf_vex_block incoming line at 15 s limit")
     enc_entrance_m01.arm_block()
-    enc_entrance_m01.begin_march()
-    sleep_until(enc_entrance_m01.march_cleared())
+    enc_entrance_m01.begin_dummies()
+    print("venus: waiting for pf_vex_block interaction")
+    sleep_until(enc_entrance_m01.block_used())
+    enc_entrance_m01.block_disarm()
+    print("venus: released pf_vex_block by interaction")
+    print("venus: waiting pf_vex_block completion line")
     pf_vex_block.finish()
+    if pf_vex_block._completion_sequence.is_done():
+        print("venus: released pf_vex_block completion line done")
+    else:
+        print("venus: released pf_vex_block completion line at 15 s limit")
+    print("venus: waiting md_vn01_020_60")
+    bundle_529d4bdc.line_starts(bundle_529d4bdc.md_vn01_020_60)
+    bundle_529d4bdc.line_ends(bundle_529d4bdc.md_vn01_020_60)
+    print("venus: released md_vn01_020_60 done")
+    print("venus: waiting md_vn01_020_70")
+    bundle_529d4bdc.line_starts(bundle_529d4bdc.md_vn01_020_70)
+    enc_entrance_m01.place_march1()
+    print("venus: waiting march1 for sq_march01")
+    wait_march1.restart()
+    bundle_529d4bdc.music_step(7)
+    bundle_529d4bdc.line_ends(bundle_529d4bdc.md_vn01_020_70)
+    print("venus: released md_vn01_020_70 done")
+    print("venus: waiting pf_kill_vex incoming line")
     pf_kill_vex.announce()
-    enc_entrance_m01.begin_mid()
-    sleep_until(enc_entrance_m01.mid_cleared())
-    pf_kill_vex.finish()
+    if pf_kill_vex._incoming_sequence.is_done():
+        print("venus: released pf_kill_vex incoming line done")
+    else:
+        print("venus: released pf_kill_vex incoming line at 15 s limit")
+    sleep_until(wait_march1.is_finished(), 0)
+    print("venus: released march1 after sq_march01")
+    if enc_entrance_m01.sq_cloud01.has_report() and enc_entrance_m01.sq_cloud01.count_at_firing_area() > 0:
+        print("venus: march1 released with sq_cloud01 still standing")
+    enc_entrance_m01.place_march2()
+    print("venus: waiting march2 for sq_march02")
+    wait_march2.restart()
+    sleep_until(wait_march2.is_finished(), 0)
+    print("venus: released march2 after sq_march02")
+    if enc_entrance_m01.sq_cloud01.has_report() and enc_entrance_m01.sq_cloud01.count_at_firing_area() > 0:
+        print("venus: march2 released with sq_cloud01 still standing")
+    enc_entrance_m01.place_march3()
+    print("venus: waiting march3 for sq_march03")
+    wait_march3.restart()
+    sleep_until(wait_march3.is_finished(), 0)
+    print("venus: released march3 after sq_march03")
+    if enc_entrance_m01.sq_cloud01.has_report() and enc_entrance_m01.sq_cloud01.count_at_firing_area() > 0:
+        print("venus: march3 released with sq_cloud01 still standing")
+    enc_entrance_m01.place_middle()
+    print("venus: waiting middle for sq_mid_snipers, sq_mid_goblins, sq_anchor, sq_center01")
+    wait_middle.restart()
+    sleep_until(wait_middle.is_finished(), 0)
+    print("venus: released middle after sq_mid_snipers, sq_mid_goblins, sq_anchor, sq_center01")
+    if enc_entrance_m01.sq_cloud01.has_report() and enc_entrance_m01.sq_cloud01.count_at_firing_area() > 0:
+        print("venus: middle released with sq_cloud01 still standing")
+    if enc_entrance_m01.sq_cloud05.has_report() and enc_entrance_m01.sq_cloud05.count_at_firing_area() > 0:
+        print("venus: middle released with sq_cloud05 still standing")
+    if enc_entrance_m01.sq_cloud02.has_report() and enc_entrance_m01.sq_cloud02.count_at_firing_area() > 0:
+        print("venus: middle released with sq_cloud02 still standing")

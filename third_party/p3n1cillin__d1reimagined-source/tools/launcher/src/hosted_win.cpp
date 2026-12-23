@@ -10,9 +10,11 @@
 #include <winhttp.h>
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 
 #include "d1l/session.h"
+#include "d1l/ui_bridge.h"
 #include "win_util.h"
 
 #ifndef D1L_VERSION
@@ -20,6 +22,7 @@
 #endif
 
 namespace d1_hosted {
+bool localServersChosen();
 namespace {
 
 using d1lw::narrow;
@@ -106,6 +109,11 @@ void wipe(std::string& secret) {
     secret.clear();
 }
 
+namespace {
+std::atomic<unsigned> keyChangeCount{0};
+}
+unsigned keyChanges() { return keyChangeCount.load(); }
+
 bool saveKey(const std::string& key, std::string& error) {
     if (!d1l::parseTesterKey(key).ok || d1l::parseTesterKey(key).key != key) {
         error = "That is not a tester key.";
@@ -116,6 +124,9 @@ bool saveKey(const std::string& key, std::string& error) {
         error = "Destiny cannot tell where to keep your key on this PC.";
         return false;
     }
+    std::string before = loadKey();
+    const bool another = before != key;
+    wipe(before);
     d1lw::makeDirs(keyFolder());
     SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), nullptr, FALSE};
     PSECURITY_DESCRIPTOR sd = ownerOnlyDescriptor();
@@ -140,6 +151,10 @@ bool saveKey(const std::string& key, std::string& error) {
         error = "Destiny could not keep your key on this PC.";
         return false;
     }
+    if (another) {
+        ++keyChangeCount;
+        forgetAccount();
+    }
     return true;
 }
 
@@ -152,6 +167,37 @@ d1l::Servers servers(bool testerMode) {
     }
     return d1l::serversFor(value, testerMode);
 }
+
+d1l::LocalRelay localRelay() {
+    const std::wstring appdata = d1lw::envVar(L"APPDATA");
+    if (appdata.empty()) return {};
+    const std::wstring file = appdata + L"\\d1reimagined\\launcher.env";
+    const DWORD attrs = GetFileAttributesW(file.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        const DWORD e = GetLastError();
+        // Not there is "not set"; a file that is there and cannot be looked at is not.
+        return d1l::localRelayFromEnvFile({}, e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND ? d1l::EnvFile::Absent : d1l::EnvFile::Unreadable);
+    }
+    HANDLE f = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE || (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+        if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+        return d1l::localRelayFromEnvFile({}, d1l::EnvFile::Unreadable);
+    }
+    std::string text;
+    char buf[65536];
+    DWORD got = 0;
+    BOOL ok = TRUE;
+    while ((ok = ReadFile(f, buf, sizeof buf, &got, nullptr)) && got) text.append(buf, got);
+    CloseHandle(f);
+    return d1l::localRelayFromEnvFile(text, ok ? d1l::EnvFile::Read : d1l::EnvFile::Unreadable);
+}
+
+std::string testRelay() {
+    const std::wstring appdata = d1lw::envVar(L"APPDATA");
+    return appdata.empty() ? std::string() : d1l::testRelayFromEnvText(d1lw::readFile(appdata + L"\\d1reimagined\\launcher.env"));
+}
+
+bool localServersChosen() { return servers(true) == d1l::Servers::Hosted && localRelay().state != d1l::LocalRelay::State::Off; }
 
 bool saveServers(d1l::Servers mode, std::string& error) {
     const std::wstring appdata = d1lw::envVar(L"APPDATA");
@@ -179,6 +225,7 @@ struct HttpAnswer {
 };
 HttpAnswer siteRequest(const wchar_t* method, const char* endpoint, const std::string& key, const std::string& sendBody) {
     HttpAnswer fail;  // status 0
+    if (localServersChosen()) return fail;  // D1_LOCAL_RELAY_URL is set: no request to the website with the key, whatever the caller
     URL_COMPONENTSW u{};
     u.dwStructSize = sizeof u;
     u.dwSchemeLength = u.dwHostNameLength = u.dwUrlPathLength = u.dwExtraInfoLength = static_cast<DWORD>(-1);
@@ -204,7 +251,7 @@ HttpAnswer siteRequest(const wchar_t* method, const char* endpoint, const std::s
     if (!WinHttpSetOption(request.h, WINHTTP_OPTION_DISABLE_FEATURE, &noRedirects, sizeof noRedirects)) return fail;
     std::wstring header = L"Accept: application/json\r\n";
     if (!sendBody.empty()) header += L"Content-Type: application/json\r\n";
-    header += L"Authorization: Bearer " + widen(key);
+    if (!key.empty()) header += L"Authorization: Bearer " + widen(key);  // none for the sign-in start (POST, no body, no auth)
     const BOOL sent = WinHttpSendRequest(request.h, header.c_str(), static_cast<DWORD>(-1),
                                          sendBody.empty() ? WINHTTP_NO_REQUEST_DATA : const_cast<char*>(sendBody.data()), static_cast<DWORD>(sendBody.size()),
                                          static_cast<DWORD>(sendBody.size()), 0);
@@ -241,6 +288,34 @@ d1l::RelayAnswer fetchRelay(const std::string& key) {
     return answer;
 }
 
+d1l::LinkStart startLink() {
+    HttpAnswer a = siteRequest(L"POST", d1l::kLinkEndpoint, {}, {});
+    d1l::LinkStart answer = d1l::parseLinkStart(a.status, a.body, a.retryAfter);
+    wipe(a.body);
+    return answer;
+}
+
+d1l::LinkPoll pollLink(const std::string& poll) {
+    HttpAnswer a = siteRequest(L"GET", d1l::kLinkPollEndpoint, poll, {});
+    d1l::LinkPoll answer = d1l::parseLinkPoll(a.status, a.body, a.retryAfter);
+    wipe(a.body);
+    return answer;
+}
+
+bool openLink(const std::string& link) {
+    if (!d1l::linkUrlOk(link)) return false;
+    return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", widen(link).c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32;
+}
+
+std::string friendsMessage(const std::string& key, const std::string& op, const std::string& name) {
+    const bool get = op == "refresh";
+    HttpAnswer a = siteRequest(get ? L"GET" : L"POST", (std::string(d1l::kFriendsEndpoint) + (get ? "" : "/" + op)).c_str(), key,
+                               get ? std::string() : d1l::friendsRequestBody(name));
+    std::string message = d1l::encodeFriendsMessage(a.status, a.body);
+    wipe(a.body);
+    return message;
+}
+
 d1l::AccountAnswer fetchAccount(const std::string& key) {
     HttpAnswer a = siteRequest(L"GET", d1l::kAccountEndpoint, key, {});
     d1l::AccountAnswer answer = d1l::parseAccountAnswer(a.status, a.body, a.retryAfter, false);
@@ -269,11 +344,21 @@ std::wstring accountFilePath() {
     return dir.empty() ? std::wstring() : dir + L"\\account.json";
 }
 
+std::wstring accountBeforePath() {
+    const std::wstring dir = keyFolder();
+    return dir.empty() ? std::wstring() : dir + L"\\account-before.json";
+}
+
 bool loadAccountCache(d1l::Account& out) {
     out = {};
     const std::wstring file = accountFilePath();
     if (file.empty()) return false;
     return d1l::parseAccountCache(d1lw::readFile(file), out);
+}
+
+void forgetAccount() {
+    d1l::Account a;
+    if (loadAccountCache(a)) MoveFileExW(accountFilePath().c_str(), accountBeforePath().c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 }
 
 void saveAccountCache(const d1l::Account& a) {
@@ -303,9 +388,10 @@ std::vector<std::string> secretsForRedaction() {
         if (!rememberedUrlRef().empty()) out.push_back(rememberedUrlRef());
         if (!rememberedNameRef().empty()) out.push_back(rememberedNameRef());
     }
-    {   // the Guardian name of the saved account (also when this run never asked): a report must not carry it
+    {   // the Guardian name of the saved account (also when this run never asked) and of the key before it: a report must not carry them
         d1l::Account saved;
         if (loadAccountCache(saved)) out.push_back(saved.name);
+        if (d1l::parseAccountCache(d1lw::readFile(accountBeforePath()), saved)) out.push_back(saved.name);
     }
     std::string key = loadKey();
     if (!key.empty()) out.push_back(key);

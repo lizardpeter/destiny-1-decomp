@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_radium\quest_radium\quest_radium_mission3.esp
+#
+# Phase 3, phase_radium_boss: Rasputin and the end of the mission (inferred last: nothing follows
+# it by name; the export has no end phase row). One objective, sp_objective_kill (an incoming and
+# a completion line, no trigger of its own). The Rasputin bundle (bundle_c2348fd9, slice set 136)
+# places the minion squads in five waves (a, b, c, d and e, in the order of their letters, ours),
+# each after the one before is dead. The objective is done when the last wave is dead. The phase's
+# volume tv_core, nav point, action point and the Rasputin location are not written. The activity
+# is completed after it: the phase waits a short time and completes the activity, and the lifetime
+# then ends the game after the results (30 follows the #506 scripts' usage, unverified).
+
+quest_radium_objective sp_objective_kill
+encounter_handle bundle_c2348fd9
+
+script init(): pass
+
+script complete():
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
+
+script main():
+    sp_objective_kill.announce()
+    bundle_c2348fd9.open_doors()  # stand-in (ours): opened when the area's objective starts
+    bundle_c2348fd9.begin_minions()
+    sleep_until(bundle_c2348fd9.minions_cleared())
+    sp_objective_kill.finish()
+    sleep(3)  # open value: ours
+    set_activity_complete()

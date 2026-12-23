@@ -19,6 +19,7 @@ def announce():
     _player_objective.set_incoming()
     sleep_until_timeout(_incoming_sequence.is_done(), 15)  # open value (see cosmo_portal_2_objective.esu)
     _player_objective.set_active()
+    _player_trigger.reset()
 
 def reached():
     return _player_trigger.is_triggered()

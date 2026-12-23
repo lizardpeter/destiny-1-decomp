@@ -3,10 +3,15 @@
 //
 // Unit tests for "Send report" (d1l/upload.h): the multipart body byte for byte, the meta JSON, the 25 MB trimming, the send
 // outcomes and the pending queue's retry and drop rules. Synthetic text only. Run: build.ps1 -Test.
+#include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 
 #include "d1l/json.h"
+#include "d1l/report_reply.h"
 #include "d1l/tester_id.h"
 #include "d1l/upload.h"
 
@@ -23,6 +28,24 @@ bool has(const std::string& s, const char* part) { return s.find(part) != std::s
 }  // namespace
 
 int main() {
+    // An endless reply stops exactly at the cap, even with fragmented reads.
+    std::size_t consumed = 0;
+    auto endless = [&](char* dst, std::size_t wanted, std::size_t& got) {
+        got = std::min<std::size_t>(3000, wanted);
+        if (consumed >= 16384) { EXPECT(false); return false; }
+        consumed += got;
+        std::fill_n(dst, got, 'x');
+        return true;
+    };
+    EXPECT(d1l::readReportReply(endless).empty() && consumed == 16384);
+    for (bool finish : {true, false}) {
+        bool first = true;
+        auto shortReply = [&](char* dst, std::size_t, std::size_t& got) {
+            if (first) { first = false; dst[0] = 'x'; got = 1; return true; }
+            got = 0; return finish;
+        };
+        EXPECT(d1l::readReportReply(shortReply) == (finish ? "x" : ""));
+    }
     using namespace d1l;
 
     // --- multipart: boundary and part headers, byte for byte.
@@ -68,6 +91,12 @@ int main() {
                     "\"os\":\"Windows 11\",\"cpu\":\"CPU\",\"gpu\":\"GPU\",\"ram_gb\":16,\"activity\":null,"
                     "\"occurred_at\":\"2026-12-07T10:20:30Z\",\"install_id\":\"00000000-0000-4000-8000-000000000000\","
                     "\"description\":\"x\",\"contact\":null,\"relay_session\":null}");
+        // the GPU is the emulator log's GPU_Model line (synthetic text here)
+        EXPECT(gpuFromEmulatorLog("[Render.Vulkan] <Info> (x:Main) vk_instance.cpp:1 f: GPU_Model: Test Card 9000 XT\r\nnext line\n") == "Test Card 9000 XT");
+        EXPECT(gpuFromEmulatorLog("a\nGPU_Model:   Spaced Card  \n") == "Spaced Card");
+        EXPECT(gpuFromEmulatorLog("GPU_Model: First\nGPU_Model: Second\n") == "First");
+        EXPECT(gpuFromEmulatorLog("GPU_Model: Last, no newline") == "Last, no newline");
+        EXPECT(gpuFromEmulatorLog("no such line\nGPU_Model:\n").empty() && gpuFromEmulatorLog("").empty());
         // it parses back, with the optional fields set
         m.activity = "orbit";
         m.contact = "me@example.invalid";
@@ -118,8 +147,8 @@ int main() {
         EXPECT(!isUuid4("") && !isUuid4("00000000-0000-1000-8000-000000000000") && !isUuid4("00000000-0000-4000-c000-000000000000") &&
                !isUuid4("0000000000004000800000000000000000000") && !isUuid4("FFFFFFFF-FFFF-4FFF-BFFF-FFFFFFFFFFFF"));
         EXPECT(formatIsoUtc(2026, 1, 2, 3, 4, 5) == "2026-01-02T03:04:05Z");
-        const ReleaseFacts f = parseReleaseText("D1 Reimagined tester release 0.1.4\r\n\r\nSource commit (x): aaa\r\n"
-                                                "Emulator commit (d1reimagined-shadps4, branch d1): bbb222\r\nBuild date\n");
+        const ReleaseFacts f = parseReleaseText("Project Tiger tester release 0.1.4\r\n\r\nSource commit (x): aaa\r\n"
+                                                "Emulator commit (project-tiger-shadps4, branch d1): bbb222\r\nBuild date\n");
         EXPECT(f.version == "0.1.4" && f.emulatorRev == "bbb222");
         const ReleaseFacts none = parseReleaseText("nothing here\n");
         EXPECT(none.version.empty() && none.emulatorRev.empty());
@@ -127,7 +156,16 @@ int main() {
 
     // --- trimming over the limit.
     {
-        const auto file = [](const char* name, std::size_t n) { return ReportFile{name, std::string(n, 'x')}; };
+        // random printable text: deflate cannot shrink it, so sizes stay close to the byte counts below
+        const auto file = [](const char* name, std::size_t n) {
+            std::string t;
+            std::uint32_t x = 88172645u + static_cast<std::uint32_t>(n);
+            while (t.size() < n) {
+                x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+                t.push_back(static_cast<char>(33 + x % 90));
+            }
+            return ReportFile{name, t};
+        };
         std::vector<ReportFile> files = {{"report.txt", "report\n"}, file("run/a.log", 1000), file("run/b.err", 5000), file("launcher/c.log", 3000)};
         EXPECT(zipSize(files) == makeZip(files).size());
         EXPECT(zipSize({}) == 22 && zipSize({{"", "zzz"}}) == 22);  // an empty name is not written
@@ -167,6 +205,14 @@ int main() {
         EXPECT(outcomeRetryable(SendOutcome::NetworkError) && outcomeRetryable(SendOutcome::Unavailable) && outcomeRetryable(SendOutcome::RateLimited));
         EXPECT(!outcomeRetryable(SendOutcome::BadRequest) && !outcomeRetryable(SendOutcome::TooLarge) && !outcomeRetryable(SendOutcome::Other) &&
                !outcomeRetryable(SendOutcome::Created));
+        EXPECT(!outcomeRetryable(SendOutcome::LocalOnly) && has(outcomeText(SendOutcome::LocalOnly, ""), "local servers"));
+        {   // a local report says so in its meta (last key), and a hosted one never does
+            ReportMeta m;
+            m.localServers = true;
+            EXPECT(isLocalServersMeta(buildMetaJson(m)) && has(buildMetaJson(m), "\"servers\":\"local\""));
+            EXPECT(!isLocalServersMeta(buildMetaJson(ReportMeta{})) && !has(buildMetaJson(ReportMeta{}), "servers"));
+            EXPECT(!isLocalServersMeta("not json") && !isLocalServersMeta("{\"servers\":\"hosted\"}"));
+        }
         EXPECT(has(outcomeText(SendOutcome::BadRequest, "description missing"), "description missing"));
         EXPECT(has(outcomeText(SendOutcome::RateLimited, ""), "later"));
         EXPECT(parseReportId("{\"id\":\"R-ab12cd34\"}") == "R-ab12cd34");
@@ -254,6 +300,9 @@ int main() {
         EXPECT(pendingAfterAttempt(0, SendOutcome::TooLarge).action == PendingAction::DropRejected);
         EXPECT(pendingAfterAttempt(0, SendOutcome::Other).action == PendingAction::DropRejected);
         EXPECT(pendingAfterAttempt(-5, SendOutcome::NetworkError).attempts == 1);
+        // queue first: an entry written with attempts 0 that then fails once is kept at 1, the same count as a report saved after a failed Send
+        EXPECT(pendingAfterAttempt(0, SendOutcome::NetworkError).action == PendingAction::Keep && pendingAfterAttempt(0, SendOutcome::NetworkError).attempts == 1);
+        EXPECT(pendingAfterAttempt(0, SendOutcome::Created).action == PendingAction::Sent);
         EXPECT(writePendingState(2) == "attempts=2\n" && parsePendingState("attempts=2\n") == 2 && parsePendingState("") == 0 &&
                parsePendingState("attempts=x") == 0 && writePendingState(-1) == "attempts=0\n");
         EXPECT(isPendingStem("0123456789abcdef0123456789abcdef") && !isPendingStem("0123456789ABCDEF0123456789ABCDEF") && !isPendingStem("../x") &&
@@ -276,7 +325,87 @@ int main() {
         EXPECT(autoReportsEnabled({{kKnobAutoReports, "0"}}, "1"));
         EXPECT(autoReportDescription("run ended", "orbit", "the game closed") == "[auto] run ended (orbit): the game closed");
         EXPECT(autoReportDescription("", "", "") == "[auto] session ended");
+        // A queued report and the tester terms: not accepted, an automatic report or one holding a play trace may not be sent (and is what Decline deletes).
+        {
+            ReportMeta am, mm;
+            am.description = autoReportDescription("crash", "orbit", "");
+            mm.description = "my bug, by hand";
+            const std::string autoMeta = buildMetaJson(am), manualMeta = buildMetaJson(mm);
+            EXPECT(isAutoReportMeta(autoMeta) && !isAutoReportMeta(manualMeta) && !isAutoReportMeta("") && !isAutoReportMeta("not json"));
+            const std::string withTrace = std::string("PK\x03\x04" "..run/playtrace.txt..PK"), without = std::string("PK\x03\x04" "..report.txt..PK");
+            EXPECT(zipHoldsPlaytrace(withTrace) && !zipHoldsPlaytrace(without) && !zipHoldsPlaytrace(""));
+            EXPECT(pendingMaySend(autoMeta, without, true) && pendingMaySend(autoMeta, withTrace, true) && pendingMaySend(manualMeta, withTrace, true));  // in force: all
+            EXPECT(!pendingMaySend(autoMeta, without, false) && !pendingMaySend(autoMeta, withTrace, false));  // automatic: never without the terms
+            EXPECT(!pendingMaySend(autoMeta, without, true, false) && !pendingMaySend(autoMeta, withTrace, true, false));  // switch off: automatic stays queued
+            EXPECT(pendingMaySend(manualMeta, without, true, false) && pendingMaySend(manualMeta, withTrace, true, false));  // a manual one still goes
+            EXPECT(pendingMaySend(autoMeta, without, true, true));
+            EXPECT(!pendingMaySend(manualMeta, withTrace, false));                                              // a trace: never without the terms
+            EXPECT(pendingMaySend(manualMeta, without, false));                                                 // by hand, no trace: still sent
+        }
         EXPECT(autoReportDescription("crash", "mission1", std::string(5000, 'x')).size() == kDescriptionMax);
+    }
+
+    // --- upload_uid: optional, a UUIDv4, after "tester", left out when empty or malformed, kept as is by a queued meta.
+    {
+        ReportMeta m;
+        m.release = "0.1.7";
+        const std::string without = buildMetaJson(m);
+        EXPECT(!has(without, "upload_uid"));
+        m.uploadUid = "3f2b8c1e-9a4d-4e6f-8b7a-0123456789ab";
+        EXPECT(isUuid4(m.uploadUid));
+        const std::string with = buildMetaJson(m);
+        EXPECT(with == without.substr(0, without.size() - 1) + ",\"upload_uid\":\"3f2b8c1e-9a4d-4e6f-8b7a-0123456789ab\"}");
+        m.tester = "t0abc1234";
+        const std::string both = buildMetaJson(m);
+        EXPECT(has(both, ",\"tester\":\"t0abc1234\",\"upload_uid\":\"3f2b8c1e-"));
+        Json parsed;
+        std::string err;
+        EXPECT(Json::parse(both, parsed, err) && parsed.find("upload_uid") && parsed.find("upload_uid")->asString() == m.uploadUid);
+        for (const char* bad : {"", "3F2B8C1E-9A4D-4E6F-8B7A-0123456789AB", "3f2b8c1e-9a4d-1e6f-8b7a-0123456789ab", "3f2b8c1e-9a4d-4e6f-cb7a-0123456789ab",
+                                "3f2b8c1e9a4d4e6f8b7a0123456789ab", "x"}) {
+            m.uploadUid = bad;
+            EXPECT(!has(buildMetaJson(m), "upload_uid"));
+        }
+        // a uid made by uuid4FromBytes always passes the Worker's pattern
+        std::array<std::uint8_t, 16> rnd{};
+        for (int i = 0; i < 64; ++i) {
+            for (std::size_t k = 0; k < rnd.size(); ++k) rnd[k] = static_cast<std::uint8_t>(i * 37 + k * 11 + (i >> 2));
+            EXPECT(isUuid4(uuid4FromBytes(rnd)));
+        }
+        EXPECT(kSendUploadUid);
+    }
+
+    // --- the pending entry on disk: whole files, .json last, the meta (with its upload_uid) kept byte for byte, removed once stored.
+    {
+        namespace fs = std::filesystem;
+        const fs::path dir = fs::temp_directory_path() / "d1l-pending-entry-test";
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        const std::string stem(32, 'a');
+        ReportMeta m;
+        m.uploadUid = "3f2b8c1e-9a4d-4e6f-8b7a-0123456789ab";
+        const std::string meta = buildMetaJson(m);
+        const auto read = [](const fs::path& p) {
+            std::ifstream f(p, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(f), {});
+        };
+        // bad inputs write nothing
+        EXPECT(savePendingEntry(dir, "not-a-stem", meta, "zip", 0).empty() && savePendingEntry(dir, stem, "", "zip", 0).empty() && savePendingEntry(dir, stem, meta, "", 0).empty());
+        EXPECT(!fs::exists(dir / (stem + ".json")));
+        const fs::path base = savePendingEntry(dir, stem, meta, std::string("PK\0zip", 6), 0);
+        EXPECT(base == dir / stem);
+        EXPECT(read(dir / (stem + ".json")) == meta && has(read(dir / (stem + ".json")), "3f2b8c1e-9a4d-4e6f-8b7a-0123456789ab"));
+        EXPECT(read(dir / (stem + ".zip")) == std::string("PK\0zip", 6) && parsePendingState(read(dir / (stem + ".state"))) == 0);
+        EXPECT(!fs::exists(dir / (stem + ".json.tmp")) && !fs::exists(dir / (stem + ".zip.tmp")) && !fs::exists(dir / (stem + ".state.tmp")));
+        // a crash between files: zip and state without the .json is not an entry (the queue lists .json files only)
+        const std::string half(32, 'b');
+        std::ofstream(dir / (half + ".zip"), std::ios::binary) << "x";
+        std::ofstream(dir / (half + ".state"), std::ios::binary) << writePendingState(0);
+        EXPECT(!fs::exists(dir / (half + ".json")));
+        removePendingEntry(dir / half);
+        removePendingEntry(base);  // stored (201): the entry goes
+        EXPECT(!fs::exists(dir / (stem + ".json")) && !fs::exists(dir / (stem + ".zip")) && !fs::exists(dir / (stem + ".state")) && !fs::exists(dir / (half + ".zip")));
+        fs::remove_all(dir, ec);
     }
 
     if (failures) {

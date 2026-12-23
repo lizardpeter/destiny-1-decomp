@@ -27,5 +27,6 @@ script main():
     raid_promise_nest_boss.begin()
     sleep_until(raid_promise_nest_boss.cleared())
     chest_rewards.reveal()
+    pt_complete_phase.reset()
     sleep_until(pt_complete_phase.is_triggered())
     po_nest_boss.finish()

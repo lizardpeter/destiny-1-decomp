@@ -49,7 +49,10 @@ in this repository. The settings generator is project code derived from the nati
   (Blam Network; **no licence**): the restored mission scripts the sidecar runs, read from a
   local checkout through `D1_SCRIPTS_DIR` under the owner's exception in
   `ps4/design/licensing.md` (rule 2). Never copied, quoted or redistributed here; the repository
-  holds only activity names and counts derived from running them.
+  holds only activity names and counts derived from running them, and, for selected steps in
+  generated worlds (`act_venus_m01_engineering`, `act_venus_m07_northern_tides`, `mission_pursuit`, `mission_traitor`, `quest_safari`, `act_cosmo_m1_dome_a`, `act_cosmo_m0_5_hangar`, `act_cosmo_m4_dome_c`, `act_cosmo_m2_dome_c`, `act_mars_m01_valley`, `act_mars_m07_lowergarden`, `act_moon_m1_launchtubes`, `act_moon_m3_lowercitadel`, `act_moon_m5_strength`, `act_moon_m6_reactor`), the order and timing
+  values its scripts give (from one retail capture), reproduced in our own code and words.
+  The Buried City (`act_mars_m03_penthouse`) is the exception: its steps take their values from the 2014 build's scripts (v41375, the sibling `v41375_14_07_03_1501_live` folder's penthouse and atrium), not the 56578 build's; its tasks are checked against the 56578 content export.
 
 ## Activity framework sources (strikes, raids, arenas, the Crucible)
 
@@ -73,7 +76,7 @@ in this repository. The settings generator is project code derived from the nati
 [xpbeats00-sudo](https://github.com/xpbeats00-sudo): an add-on to this project. The
 window, job object, game-window watch, Settings window, key-binding writer, JSON reader and the
 PowerShell session logic come from it (`SPDX-FileCopyrightText: Copyright 2026 xpbeats00-sudo (Platinum Banner)` in
-each file). Its parts derived from D1 Reimagined are GPL-2.0-or-later, and so is the adaptation. What it dropped:
+each file). Its parts derived from Project Tiger are GPL-2.0-or-later, and so is the adaptation. What it dropped:
 its own copy of the lab's start-up, its hosts-file check and its administrator helper scripts; the contained boot
 and the documented lab network setup do that work here. Platinum Banner's other source (its native-port
 experiments and emulator patches) is not part of this repository.
@@ -86,6 +89,36 @@ experiments and emulator patches) is not part of this repository.
   `7c74e03b20a75b59715847439d046a6214b1863ee79b187872980f139bb4a05f`). The zip is not in this repository: the release
   builder is given it and refuses any other file. `bin/pwsh/LICENSE.txt` and `bin/pwsh/ThirdPartyNotices.txt` from
   that zip ship beside it, and `RELEASE.txt` names the version, licence and source.
+
+### Bundled in the macOS tester zip (`bin/macos/moltenvk/`)
+
+- [MoltenVK](https://github.com/KhronosGroup/MoltenVK) v1.4.2 (Apache-2.0, The Brenwill Workshop Ltd. and contributors): the
+  `libMoltenVK.dylib` and `MoltenVK_icd.json` of the project's own `MoltenVK-macos.tar` release asset, unmodified, as the Vulkan driver
+  of an Intel Mac (experimental). The workflow `.github/workflows/macos-release.yml` pins the version and the asset's SHA-256 and
+  refuses any other file; the zip carries MoltenVK's `LICENSE` beside it. It is not in this repository.
+
+### Bundled in the tester release (`bin/python/`)
+
+- [Python](https://www.python.org/) 3.14.11 (Python Software Foundation License): the official Windows embeddable
+  package `python-3.14.11-embed-amd64.zip` from python.org, unmodified, so testers need not install Python. It runs
+  only `tools/item_manager` (the launcher's "Items (This PC)" button); the tool uses the standard library alone.
+  python.org publishes sigstore files for the package, not a SHA-256: the pinned SHA-256 in
+  `tools/release/New-TesterRelease.ps1` (`52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964`) is of the
+  file downloaded from `https://www.python.org/ftp/python/3.14.11/`, and its `python.exe` carries a valid Python
+  Software Foundation Authenticode signature. The zip is not in this repository: the release builder is given it and
+  refuses any other file. `bin/python/LICENSE.txt` from that zip ships beside it, and `RELEASE.txt` names the version,
+  licence and source.
+
+### Downloaded by the item manager at runtime (never shipped)
+
+- [Destiny Item Manager](https://github.com/DestinyItemManager/DIM) (MIT), its archive of Bungie's final Destiny 1
+  manifest (`src/data/d1/manifests/d1-manifest-base.json.gz` and `d1-manifest-strings-en.json.gz`, from a pinned DIM
+  commit): on first start `tools/item_manager/manifest_fetch.py` downloads these two files, checks their pinned
+  SHA-256, and keeps them in the tester's own data folder (`%LOCALAPPDATA%/d1reimagined/item-manager/manifest`) so the
+  page can show item names, descriptions and icon filenames. The data is Bungie's, DIM's code is MIT: neither is
+  copied into this repository or a release; they are fetched on the tester's PC only.
+- Item icons come from Bungie's public site (`www.bungie.net/common/destiny_content/icons/`), one at a time when the
+  page first shows an item, and are cached in the same data folder. Never shipped.
 
 ### What the launcher's window is drawn with (`tools/launcher/third_party/`)
 

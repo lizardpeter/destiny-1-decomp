@@ -124,7 +124,7 @@ inline std::wstring findPwsh() {
 // False when it could not be started or did not end within `timeoutMs` (it is then terminated).
 // When `job` is given the process is put in that job object (kill-on-close, so it ends with the launcher).
 inline bool runCapture(const std::wstring& commandLine, const std::wstring& workDir, DWORD timeoutMs, std::string& output,
-                       DWORD& exitCode, HANDLE job = nullptr, const std::wstring* environment = nullptr) {
+                       DWORD& exitCode, HANDLE job = nullptr, const std::wstring* environment = nullptr, bool stdoutOnly = false) {
     SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
     HANDLE readEnd = nullptr, writeEnd = nullptr;
     if (!CreatePipe(&readEnd, &writeEnd, &inherit, 0)) return false;
@@ -135,7 +135,9 @@ inline bool runCapture(const std::wstring& commandLine, const std::wstring& work
     si.dwFlags = STARTF_USESTDHANDLES;
     si.hStdInput = nul;
     si.hStdOutput = writeEnd;
-    si.hStdError = writeEnd;
+    // stdoutOnly: stderr is thrown away instead of being mixed into the output.
+    HANDLE nulErr = stdoutOnly ? CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING, 0, nullptr) : INVALID_HANDLE_VALUE;
+    si.hStdError = nulErr != INVALID_HANDLE_VALUE ? nulErr : writeEnd;
     PROCESS_INFORMATION pi{};
     std::wstring mutableLine = commandLine;
     // `environment` (an environment block as for CreateProcess) is this child's alone; null: it inherits this process' environment.
@@ -144,6 +146,7 @@ inline bool runCapture(const std::wstring& commandLine, const std::wstring& work
                                    environment ? const_cast<wchar_t*>(environment->data()) : nullptr, workDir.empty() ? nullptr : workDir.c_str(), &si, &pi);
     CloseHandle(writeEnd);
     if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+    if (nulErr != INVALID_HANDLE_VALUE) CloseHandle(nulErr);
     if (!ok) {
         CloseHandle(readEnd);
         return false;

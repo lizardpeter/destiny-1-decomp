@@ -80,6 +80,10 @@ enum Cmd {
         /// Also hash every block's stored bytes. Slow: reads the entire corpus.
         #[arg(long)]
         blocks: bool,
+        /// Tables plus the first, middle and last stored block of every package. Lists each
+        /// damaged package as `DAMAGED <file name>`; an unparsable file counts as damaged.
+        #[arg(long, conflicts_with = "blocks")]
+        sample: bool,
     },
     /// Corpus-wide statistics, including the compressed-block share.
     Stats,
@@ -263,7 +267,34 @@ fn main() -> Result<ExitCode> {
             }
         }
 
-        Cmd::Verify { blocks } => {
+        Cmd::Verify { sample: true, .. } => {
+            let (est, mut damaged) = Estate::load_dirs_lenient(&dirs)?;
+            let total = est.packages.len() + damaged.len();
+            for p in &est.packages {
+                let bl: Vec<_> = p.blocks().collect();
+                let picks: Vec<usize> = match bl.len() {
+                    0 => vec![],
+                    n => vec![0, n / 2, n - 1],
+                };
+                let ok = p.verify_tables().all_ok()
+                    && p.layout_ok()
+                    && picks.iter().all(|&i| est.read_block_stored(p, &bl[i]).is_ok());
+                if !ok {
+                    damaged.push(p.name.clone());
+                }
+            }
+            damaged.sort();
+            damaged.dedup();
+            for d in &damaged {
+                println!("DAMAGED {d}");
+            }
+            println!("packages: {total} checked, {} damaged", damaged.len());
+            if !damaged.is_empty() {
+                anyhow::bail!("{} damaged packages", damaged.len());
+            }
+        }
+
+        Cmd::Verify { blocks, .. } => {
             let est = Estate::load_dirs(&dirs)?;
             let (mut ok, mut bad) = (0usize, 0usize);
             let (mut bok, mut bbad) = (0usize, 0usize);

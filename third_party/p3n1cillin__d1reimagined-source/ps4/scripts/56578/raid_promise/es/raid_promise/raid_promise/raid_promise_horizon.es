@@ -115,6 +115,7 @@ script sc_war_rig():
     sleep_until(group_dead(second_stage_large()))
     place_group(second_stage_last(), obj_p2)
     sleep_until(group_dead(second_stage_last()))
+    pt_encounter_complete.reset()
     sleep_until(pt_encounter_complete.is_triggered())
     encounter_done = true
 

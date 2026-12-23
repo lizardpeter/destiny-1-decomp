@@ -13,6 +13,7 @@
 
 act_venus_m07_northern_tides_objective pf_ascend_steps
 encounter_handle enc_north_tides_m07
+encounter_handle bundle_3854b365
 trigger_volume tv_top_stairs
 player_trigger pt_top_stairs bind(tv_top_stairs)
 
@@ -21,7 +22,10 @@ script init(): pass
 script complete(): pass
 
 script main():
+    bundle_3854b365.ascent_music()
     pf_ascend_steps.announce()
     enc_north_tides_m07.begin_ascent()
+    pt_top_stairs.reset()
     sleep_until(pt_top_stairs.is_triggered())
     pf_ascend_steps.finish()
+    bundle_3854b365.top_of_steps_line()

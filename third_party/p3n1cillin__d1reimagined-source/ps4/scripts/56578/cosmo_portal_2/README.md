@@ -4,7 +4,7 @@
 
 BullShcript source for the strike The Will of Crota (world `cosmo_portal_2`; activity 79 and the weekly and nightfall strike activities that name the same world). It is **ours**: written for this
 project from the rows of the content export and the order of the triggers in a live capture. It is not
-Bungie's script and nothing here is copied from the restored scripts (their `cosmo_portal_2` is a start-only
+Bungie's script and nothing here is copied from one (the existing `cosmo_portal_2` is a start-only
 stub that names the world and its start slice and nothing else). It is the strike's own folder: load it
 with `D1_SCRIPTS_DIR_FOR=cosmo_portal_2=<this folder>`.
 
@@ -26,7 +26,7 @@ The world's own group (`0x4786c0e0`, the FNV-1 of `story_common`) holds the life
 timer, the scoreboard, `players[0..15]` and `hard_wipe_globals`. No script of this folder is its script.
 The script host writes the binder in memory from the rows (`synthesiseLifetimeBinders` in
 `tools/script-host/src/scripts.mjs`); the sidecar logs `synthesised a lifetime binder for bundle
-0x4786c0e0`. Nothing about the binder is stored in this repository, and no restored file is needed to
+0x4786c0e0`. Nothing about the binder is stored in this repository, and no other file is needed to
 load this folder (the shared binders of `D1_SCRIPTS_DIR` are not required, but harmless when set).
 
 ## Provenance of each thing
@@ -60,7 +60,7 @@ export's 53 bundle hashes; 33 match a name, and the rest (ambient, public-event 
 | `enc_dome_hive_portal2` | `0x74d68dd5` | the Hive dome: hillside, the witch and her doppelgangers, the last boss (297 rows) |
 | `cosmo_portal2_audio` | `0x63a7c9c8` | dialogue and audio sequences and their triggers (not scripted) |
 
-The names follow the restored scripts' own pattern (`cosmo_portal1_activity` / `_audio`, `enc_<region>_portal3`):
+The names follow the reference notes' own pattern (`cosmo_portal1_activity` / `_audio`, `enc_<region>_portal3`):
 the number is the strike's portal number, and the region is the slice set's region name (cracked the same way:
 `dry_sea`, `dome_c`, `dome_hive` are the FNV-1 of the names whose hashes the export gives as regions of slice
 sets 88, 72 and 80). Each encounter bundle sits in the slice set of the region its name carries, which is the
@@ -103,7 +103,10 @@ of it assist waits (20 s each) where a player would be the real wait.
 - 30 s: how long a boss's `is_alive()` is waited on before its death is (so a boss killed before it is seen
   standing does not hang a phase). Ours.
 - 3 s: the pause before the last phase completes the activity. Ours.
-- `end_game(30)`: follows the restored scripts' usage, unverified.
+- The doors: `o_auto_door02` opens at the scan-code volume or after 60 s; `o_basement_door01`,
+  opens when the last Dome C squad is down, or 180 s after it is placed; `o_dome_hive_gate01` and
+  `o_arena_door01/02` open at the start. Stand-ins: neither the times nor which door stands where is in any row or source we have.
+- `end_game(30)`: follows the #506 scripts' usage, unverified.
 - Test budgets (assist 20 s, 7200 s limit) are ours.
 - The order of the squads within a phase and which squads belong to which phase: ours (the rows say neither).
 - No hard wipe is armed (`@hard_wipe()` appears nowhere): retail's flags for this strike are unknown, and a
@@ -117,10 +120,10 @@ of it assist waits (20 s each) where a player would be the real wait.
   the kill volumes and the Ghost prefabs (`pf_strike_ghost01`, `pf_strike_ghost02`).
 - The flame sequences and their nav points, the fog horn and laugh cues, the reinforcement timer, the dialogue
   prefab (`pf_md_020_30`), the dialogue-volume triggers of the audio bundle.
-- The scan: `phase01`'s objective has an object and a nav point; we only announce it and wait for the central
+- The scan: `phase01`'s objective has an object (its nav point is shown while it is active); we only announce it and wait for the central
   console's volume.
 - `phase03`'s second objective has a player trigger and no volume row: it is bound to the phase's `array`
-  location row from the phase's `user_import` (our reading; the Nexus's restored script binds a monitor to a
+  location row from the phase's `user_import` (our reading; the reference notes for the Nexus bind a monitor to a
   location the same way).
 - Whether `phase04` plays in Dome C or already in the Hive dome (above).
 
@@ -139,3 +142,10 @@ three strikes (`mars_portal_1`, `mars_portal_2`, `venus_portal_2`).
 In the lab, the sidecar knob `D1_SCRIPTS_DIR_FOR=cosmo_portal_2=<this folder>` (one world per run, set in the profile's `[sidecar]` section; the lab's extra-settings list is itself split on `;`, so pass one entry) and
 `D1_AH_SCRIPTS_ASSIST=15` run the strike's own scripts for activity 79, the same way King's Fall and the Vault of
 Glass are loaded; no profile knob names it.
+
+## The Ghost's consoles (ours)
+
+The objectives of phase01 and phase04 that end at a place have a console each (rows `pf_strike_ghost01` in dome C,
+`pf_strike_ghost02` in the Hive dome) whose object carries the identifier of the objective's own object. The script offers it
+with the objective, and the scan finishes it. A stand-in (ours), so neither step is a
+dead end: once the place is reached, the scan is waited on for 45 s at most. Nothing finishes before the place or the scan.

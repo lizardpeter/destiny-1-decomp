@@ -141,6 +141,34 @@ pub fn target_of(character: &crate::rewards::CharacterRef) -> GrantTarget {
     }
 }
 
+/// `D1_KILL_XP`: XP per enemy kill; unset, empty or 0 is off. The responder reads it too.
+pub const KILL_XP_KNOB: &str = "D1_KILL_XP";
+
+pub fn kill_xp_on(var: impl Fn(&str) -> Option<String>) -> bool {
+    var(KILL_XP_KNOB).and_then(|v| v.trim().parse::<u32>().ok()).is_some_and(|n| n > 0)
+}
+
+/// `D1_ENEMY_DROPS`: kills are offered for a drop (`1`, or `all` in the lab). The responder reads it too.
+pub const ENEMY_DROPS_KNOB: &str = "D1_ENEMY_DROPS";
+
+pub fn enemy_drops_on(var: impl Fn(&str) -> Option<String>) -> bool {
+    var(ENEMY_DROPS_KNOB).is_some_and(|v| matches!(v.trim(), "1" | "all"))
+}
+
+/// `drop CHARACTER SERIAL ID`: one kill's report serial and the killer's u64 in it.
+pub fn drop_line(target: &GrantTarget, serial: u32, id: u64) -> Result<String, String> {
+    Ok(format!("drop {} {serial:#010x} {id:#018x}", target_word(target)?))
+}
+
+/// `kill CHARACTER [count=N]`: the responder pays `D1_KILL_XP` for N (1..=100) enemy kills.
+pub fn kill_line(target: &GrantTarget, count: u32) -> Result<String, String> {
+    if !(1..=100).contains(&count) {
+        return Err(format!("a kill line takes 1 to 100 kills, got {count}"));
+    }
+    let who = target_word(target)?;
+    Ok(if count == 1 { format!("kill {who}") } else { format!("kill {who} count={count}") })
+}
+
 pub fn handoff_line(target: &GrantTarget, next_index: u16, from_hash: u32, next_hash: u32) -> Result<String, String> {
     Ok(format!("handoff {} {next_index} from={from_hash:#010x} hash={next_hash:#010x}", target_word(target)?))
 }
@@ -181,6 +209,22 @@ pub fn grant_line(target: &GrantTarget, activity_hash: u32, outcome: GrantOutcom
         line += &format!(" rep={name}:{n}");
     }
     Ok(line)
+}
+
+/// `D1_ACTIVITY_ENGRAMS`: on with `1` (unset, empty or anything else: off).
+fn activity_engrams_on() -> bool {
+    std::env::var("D1_ACTIVITY_ENGRAMS").is_ok_and(|v| v.trim() == "1")
+}
+
+/// Whether a grant asks the responder to roll its end-of-activity engrams (`engrams=1`, the
+/// responder's `loot.drop_chance` placeholder): with `D1_ACTIVITY_ENGRAMS` on, for a completed
+/// activity, public event or patrol mission and a Crucible match played to its results (Private
+/// Matches included: the host does not tell them apart yet). An activity ended incomplete or
+/// abandoned rolls none, and a chest and a resource node keep their own loot. Off, no grant asks
+/// (as before).
+pub fn rolls_engrams(on: bool, outcome: &crate::rewards::ActivityOutcome) -> bool {
+    use crate::rewards::ActivityOutcome as O;
+    on && outcome.completed() && !matches!(outcome, O::Chest { .. } | O::ResourceNode { .. })
 }
 
 /// ── stream R ── A Crucible outcome as one log word: `crucible:won` / `crucible:lost`, then
@@ -227,10 +271,40 @@ pub fn crucible_reputation(c: &crate::pvp_driver::CrucibleOutcome) -> Vec<(Strin
     v
 }
 
-/// Append `line` (plus a newline) to the control file in one write.
+fn open_append(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new().create(true).append(true).open(path)
+}
+
+/// Append one newline-terminated record without retrying delivery.
 pub fn append_line(path: &Path, line: &str) -> std::io::Result<()> {
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
-    f.write_all(format!("{line}\n").as_bytes())
+    open_append(path)?.write_all(format!("{line}\n").as_bytes())
+}
+
+// Local worker policy, not a guarantee of store delivery. Never replay after opening.
+const OPEN_ATTEMPTS: usize = 3;
+const OPEN_DELAY: std::time::Duration = std::time::Duration::from_millis(25);
+
+#[derive(Debug)]
+enum AppendFailure {
+    NotOpened(std::io::Error),
+    DeliveryUnknown(std::io::Error),
+}
+
+fn append_reward<W: Write>(
+    line: &str,
+    mut open: impl FnMut() -> std::io::Result<W>,
+    mut wait: impl FnMut(),
+) -> Result<(), AppendFailure> {
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        match open() {
+            Ok(mut file) => return file.write_all(format!("{line}\n").as_bytes())
+                .map_err(AppendFailure::DeliveryUnknown),
+            Err(e) if attempts == OPEN_ATTEMPTS => return Err(AppendFailure::NotOpened(e)),
+            Err(_) => wait(),
+        }
+    }
 }
 
 /// ⭐ Forwards grants to the responder's store, off the caller's thread.
@@ -238,6 +312,10 @@ pub fn append_line(path: &Path, line: &str) -> std::io::Result<()> {
 pub struct GrantForwarder {
     path: PathBuf,
     tx: Arc<Mutex<Sender<String>>>,
+    /// `D1_KILL_XP` is on: enemy kills are forwarded.
+    kill_xp: bool,
+    /// `D1_ENEMY_DROPS` is on: kills are offered for a drop.
+    drops: bool,
 }
 
 impl std::fmt::Debug for GrantForwarder {
@@ -256,14 +334,15 @@ impl GrantForwarder {
             .name("grant-forward".into())
             .spawn(move || {
                 for line in rx {
-                    match append_line(&at, &line) {
+                    match append_reward(&line, || open_append(&at), || std::thread::sleep(OPEN_DELAY)) {
                         Ok(()) => tracing::info!("⭐ rewards: forwarded to the store: {line}"),
-                        Err(e) => tracing::warn!("⛔ rewards: {}: {e} - not forwarded: {line}", at.display()),
+                        Err(AppendFailure::NotOpened(e)) => tracing::warn!("⛔ rewards: command file not opened after {OPEN_ATTEMPTS} attempts: {e} - grant not written: {line}"),
+                        Err(AppendFailure::DeliveryUnknown(e)) => tracing::warn!("⛔ rewards: command write failed: {e}; delivery unknown, not retrying: {line}"),
                     }
                 }
             })
             .expect("spawn the grant writer");
-        Self { path, tx: Arc::new(Mutex::new(tx)) }
+        Self { path, tx: Arc::new(Mutex::new(tx)), kill_xp: kill_xp_on(|k| std::env::var(k).ok()), drops: enemy_drops_on(|k| std::env::var(k).ok()) }
     }
 
     /// `D1_REWARDS=1` with the store on (`D1_STORE=1`) and its command file (`D1_STORE_CONTROL`):
@@ -306,6 +385,18 @@ impl GrantForwarder {
             GrantOutcome::Completed,
             GrantDetails { page, items: items.to_vec(), source: Some(source), ..GrantDetails::default() },
         )
+    }
+
+    /// Tests: replaces the `D1_ENEMY_DROPS` knob.
+    pub fn with_enemy_drops(mut self, on: bool) -> Self {
+        self.drops = on;
+        self
+    }
+
+    /// Tests: replaces the `D1_KILL_XP` knob.
+    pub fn with_kill_xp(mut self, on: bool) -> Self {
+        self.kill_xp = on;
+        self
     }
 
     pub fn path(&self) -> &Path {
@@ -354,7 +445,8 @@ impl crate::rewards::ActivityRewards for GrantForwarder {
         } else {
             GrantTarget::Key(character.key())
         };
-        self.forward(target, activity_hash, (*outcome).into(), GrantDetails { source: Some(source), reputation, ..GrantDetails::default() })
+        let engrams = rolls_engrams(activity_engrams_on(), outcome);
+        self.forward(target, activity_hash, (*outcome).into(), GrantDetails { source: Some(source), reputation, engrams, ..GrantDetails::default() })
     }
 
     /// ⭐ Stream O2: the hand-off goes out as a `handoff` line, after the activity's grant (the
@@ -407,6 +499,18 @@ impl crate::rewards::ActivityRewards for GrantForwarder {
         tracing::info!("rewards: the loot cache: {character:?}'s class special weapon (F49)");
         self.send(special_weapon_line(&target_of(character))?)
     }
+    fn enemy_killed(&mut self, character: &crate::rewards::CharacterRef, count: u32) -> Result<(), String> {
+        if !self.kill_xp {
+            return Ok(());
+        }
+        self.send(kill_line(&target_of(character), count.clamp(1, 100))?)
+    }
+    fn enemy_drop(&mut self, character: &crate::rewards::CharacterRef, serial: u32, id: u64) -> Result<(), String> {
+        if !self.drops {
+            return Ok(());
+        }
+        self.send(drop_line(&target_of(character), serial, id)?)
+    }
 }
 
 /// F49: the loot cache's grant, `grant CHARACTER 0x00000000 completed source=chest
@@ -418,7 +522,67 @@ pub fn special_weapon_line(target: &GrantTarget) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_failure_retries_before_writing_one_complete_record() {
+        let (mut opens, mut waits, mut bytes) = (0, 0, Vec::new());
+        let mut sink = Some(&mut bytes);
+        append_reward("fixture", || {
+            opens += 1;
+            if opens == 1 { Err(std::io::ErrorKind::PermissionDenied.into()) }
+            else { Ok(sink.take().expect("writer should be opened only once")) }
+        }, || waits += 1).unwrap();
+        assert_eq!((opens, waits), (2, 1));
+        assert_eq!(bytes, b"fixture\n");
+    }
+
+    #[test]
+    fn persistent_open_failure_is_bounded_and_never_writes() {
+        let (mut opens, mut waits) = (0, 0);
+        let result = append_reward::<Vec<u8>>("fixture", || {
+            opens += 1;
+            Err(std::io::ErrorKind::NotFound.into())
+        }, || waits += 1);
+        assert!(matches!(result, Err(AppendFailure::NotOpened(_))));
+        assert_eq!((opens, waits), (OPEN_ATTEMPTS, OPEN_ATTEMPTS - 1));
+    }
+
+    #[test]
+    fn partial_write_is_unknown_and_never_reopened() {
+        struct Partial(bool);
+        impl Write for Partial {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                if self.0 { return Err(std::io::ErrorKind::BrokenPipe.into()); }
+                self.0 = true;
+                Ok(1)
+            }
+            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+        }
+        let mut opens = 0;
+        let result = append_reward("fixture", || { opens += 1; Ok(Partial(false)) },
+            || panic!("must not retry a write error"));
+        assert!(matches!(result, Err(AppendFailure::DeliveryUnknown(_))));
+        assert_eq!(opens, 1);
+    }
+
     use crate::rewards::{ActivityOutcome, ActivityRewards, CharacterRef, EventTier};
+
+    #[test]
+    fn end_of_activity_engrams_follow_the_switch_and_skip_chests_nodes_and_unfinished_runs() {
+        let crucible = ActivityOutcome::Crucible(crate::pvp_driver::CrucibleOutcome {
+            playlist: 0, won: false, mercy: false, place: 4, faction: crate::pvp_driver::Faction::Crucible,
+            reputation: 0, level_advantages: false, trials: None,
+        });
+        for o in [ActivityOutcome::Completed, ActivityOutcome::PatrolMission { beacon: 1 }, crucible,
+                  ActivityOutcome::PublicEvent { event_id: 1, completed: true, tier: None }] {
+            assert!(rolls_engrams(true, &o), "{o:?}");
+            assert!(!rolls_engrams(false, &o), "off: {o:?}");
+        }
+        for o in [ActivityOutcome::EndedIncomplete, ActivityOutcome::Abandoned, ActivityOutcome::Chest { bundle: 1, index: 0 },
+                  ActivityOutcome::ResourceNode { bundle: 1, index: 0 }, ActivityOutcome::PublicEvent { event_id: 1, completed: false, tier: None }] {
+            assert!(!rolls_engrams(true, &o), "{o:?}");
+        }
+    }
 
     fn identity() -> Vec<u8> {
         let mut b = vec![0u8; 40];
@@ -490,6 +654,46 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         std::fs::read_to_string(path).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_kill_is_one_line_and_only_with_the_knob() {
+        let dir = std::env::temp_dir().join(format!("d1-kill-fwd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("store-control.txt");
+        let _ = std::fs::remove_file(&path);
+        let c = CharacterRef { identity: identity() };
+        let mut off = GrantForwarder::new(&path).with_kill_xp(false);
+        off.enemy_killed(&c, 1).unwrap();
+        let mut on = GrantForwarder::new(&path).with_kill_xp(true);
+        on.enemy_killed(&c, 1).unwrap();
+        on.enemy_killed(&c, 3).unwrap();
+        let text = wait_for(&path, 2);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "knob off writes nothing: {text}");
+        assert!(lines[0].starts_with("kill id:") && !lines[0].contains("count="), "{}", lines[0]);
+        assert!(lines[1].starts_with("kill id:") && lines[1].ends_with(" count=3"), "{}", lines[1]);
+        assert!(kill_line(&GrantTarget::Key(1), 0).is_err() && kill_line(&GrantTarget::Key(1), 101).is_err());
+        let vars = |v: &'static str| move |k: &str| (k == KILL_XP_KNOB).then(|| v.to_string());
+        assert!(kill_xp_on(vars("20")) && !kill_xp_on(vars("0")) && !kill_xp_on(vars("")) && !kill_xp_on(vars("x")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_drop_is_one_line_and_only_with_the_knob() {
+        let dir = std::env::temp_dir().join(format!("d1-drop-fwd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("store-control.txt");
+        let _ = std::fs::remove_file(&path);
+        let c = CharacterRef { identity: identity() };
+        GrantForwarder::new(&path).with_enemy_drops(false).enemy_drop(&c, 1, 2).unwrap();
+        GrantForwarder::new(&path).with_enemy_drops(true).enemy_drop(&c, 0xAB, 0xD100_0000_0000_0101).unwrap();
+        let text = wait_for(&path, 1);
+        assert_eq!(text.lines().count(), 1, "knob off writes nothing: {text}");
+        assert!(text.starts_with("drop id:") && text.trim_end().ends_with(" 0x000000ab 0xd100000000000101"), "{text}");
+        let vars = |v: &'static str| move |k: &str| (k == ENEMY_DROPS_KNOB).then(|| v.to_string());
+        assert!(enemy_drops_on(vars("1")) && enemy_drops_on(vars("all")) && !enemy_drops_on(vars("0")) && !enemy_drops_on(vars("")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

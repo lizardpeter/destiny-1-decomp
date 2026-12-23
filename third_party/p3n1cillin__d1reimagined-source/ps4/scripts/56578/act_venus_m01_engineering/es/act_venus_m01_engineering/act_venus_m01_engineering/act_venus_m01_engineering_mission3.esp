@@ -6,9 +6,12 @@
 # Phase 3, phase_entrance_goto: the way into the academy. One objective (it has no trigger of its
 # own): active in slice 160 and done after the party enters 64. The phase's own trigger
 # (pt_entrance, volume tv_entrance) is what the script waits on (ours, read from the names: that
-# the trigger completes the objective is not observed).
+# the trigger completes the objective is not observed). The voice bundle's music helper sets the
+# first cue to section 2 and moves it on to section 3 at its trigger or after 20 s; the Ghost's
+# line plays at the entrance and is waited for.
 
 act_venus_m01_engineering_objective pf_enter_academy
+encounter_handle bundle_529d4bdc
 trigger_volume tv_entrance
 player_trigger pt_entrance bind(tv_entrance)
 
@@ -16,7 +19,17 @@ script init(): pass
 
 script complete(): pass
 
+script cue_one_arrives():
+    sleep_until_timeout(bundle_529d4bdc.pt_venus_m01_cue1_start.is_triggered(), 20)
+    bundle_529d4bdc.venus_m01_music_cue1.start()
+    bundle_529d4bdc.music_step(3)
+
 script main():
+    bundle_529d4bdc.music_step(2)
+    cue_one_arrives.wake()
     pf_enter_academy.announce()
+    pt_entrance.reset()
     sleep_until(pt_entrance.is_triggered())
     pf_enter_academy.finish()
+    bundle_529d4bdc.line_starts(bundle_529d4bdc.md_vn01_020_50)
+    bundle_529d4bdc.line_ends(bundle_529d4bdc.md_vn01_020_50)

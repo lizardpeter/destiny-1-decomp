@@ -19,7 +19,11 @@ script init(): pass
 
 script complete(): pass
 
+# Place triggers are armed first, not after the fights before them: a trigger the party passed earlier stays fired (ours,
+# inferred from tester runs). The waits stay in their order.
 script main():
+    pt_bridge01.reset()
+    pt_enter_bosspit.reset()
     pf_generic_cell_intro.announce()
     enc_cell_pandora.begin_guard()
     sleep_until(enc_cell_pandora.guard_cleared())

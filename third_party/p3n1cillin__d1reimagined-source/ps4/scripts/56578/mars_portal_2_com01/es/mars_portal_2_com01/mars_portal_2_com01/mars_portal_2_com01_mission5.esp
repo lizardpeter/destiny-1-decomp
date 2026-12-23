@@ -4,7 +4,7 @@
 # Phase 5, phase04_tank_goto: to the tank. Like phase01 the objective's trigger is
 # bound to the phase's location row (tank).
 
-mars_portal_2_com01_goto_area pf_obj_tank_goto
+mars_portal_2_com01_goto_area_nav pf_obj_tank_goto
 location tank
 
 script init(): pass

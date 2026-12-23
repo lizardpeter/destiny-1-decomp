@@ -3,23 +3,18 @@
 #
 # es\quest_safari\quest_safari\quest_safari_mission3.esp
 #
-# Phase 3, phase_raid_bridge: the bridge. Three objectives in the order one run of the live
-# capture shows them (that is not the order of their indices in the rows: the vault objective is
-# shown before the trough objective): vault_trigger_volume_objective and
-# trough_trigger_volume_objective (each a volume with its own trigger; done when its trigger has
-# fired is inferred from the row names, and trigger firing is never on the wire, so in game these
-# waits would stall if the triggers never fire) and kill_captain_generic_objective. The bridge
-# bundle (bundle_f300fb1f, served on the entry to slice 128) places its squads in the order that
-# run shows them change, split over the objectives by our reading of the names (ours): the intro
-# waves and snipers and the Fallen guards of the four outposts as the vault objective starts; the
-# spear captain and the three captains' adds as the trough objective starts; the left, right and
-# intro captains with their rush squads as the kill-captain objective starts, which is done once
-# the three captains' squads are dead (ours: what counts is not observed). The squads are not
-# waited on until then. The phase's player monitor, the Oracle navigation points and its other
-# volumes are not written.
+# Phase 3, phase_raid_bridge: the bridge. Three objectives: the vault goto, the trough goto and
+# kill_captain_generic_objective (volumes with their own triggers: done when the trigger has fired
+# is inferred from the row names, and trigger firing is never on the wire, so in game these waits
+# stall if a trigger never fires; the trough wait also ends when the intro wave and snipe are dead
+# (ours: a hosted run on 21 Dec reported the vault trigger and never the bridge's trough trigger,
+# so the trigger alone stalled the phase)). The bridge bundle's intro table (bundle_f300fb1f) is
+# started first: it places the ambush a second after the outer volume is crossed. The kill-captain
+# objective runs the guard table: the oracle nodes are not written, so the objective is done once
+# the guards are dead (ours), and the captains are the next phase's.
 
-quest_safari_goto vault_trigger_volume_objective
-quest_safari_goto trough_trigger_volume_objective
+quest_safari_goto_nav vault_trigger_volume_objective
+quest_safari_goto_nav trough_trigger_volume_objective
 quest_safari_objective kill_captain_generic_objective
 encounter_handle bundle_f300fb1f
 
@@ -28,15 +23,14 @@ script init(): pass
 script complete(): pass
 
 script main():
+    bundle_f300fb1f.begin_intro()
     vault_trigger_volume_objective.announce()
-    bundle_f300fb1f.begin_approach()
-    sleep_until(vault_trigger_volume_objective.reached())
+    sleep_until(vault_trigger_volume_objective.reached() or trough_trigger_volume_objective.reached())
     vault_trigger_volume_objective.finish()
     trough_trigger_volume_objective.announce()
-    bundle_f300fb1f.begin_spear()
-    sleep_until(trough_trigger_volume_objective.reached())
+    sleep_until(trough_trigger_volume_objective.reached() or bundle_f300fb1f.is_intro_cleared())
     trough_trigger_volume_objective.finish()
     kill_captain_generic_objective.announce()
-    bundle_f300fb1f.begin_captains()
-    sleep_until(bundle_f300fb1f.captains_cleared())
+    bundle_f300fb1f.begin_oracles()
+    sleep_until(bundle_f300fb1f.is_oracles_cleared())
     kill_captain_generic_objective.finish()

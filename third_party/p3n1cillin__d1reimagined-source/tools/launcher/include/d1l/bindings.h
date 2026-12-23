@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 xpbeats00-sudo (Platinum Banner)
 // SPDX-License-Identifier: GPL-2.0-or-later
-// D1 Reimagined launcher - keyboard bindings for the PC layout (portable, unit tested).
+// Project Tiger launcher - keyboard bindings for the PC layout (portable, unit tested).
 // The fork reads user\input_config\d1-pc.ini: lines "<pad control> = <key name>". This module
 // owns the list of game actions, writes that file from a key per action, and reads it back.
 #pragma once
@@ -34,9 +34,13 @@ std::string writeBindingsIni(const std::map<std::string, std::string>& keys);
 // following the bindings (reload, switch weapon, grenade, melee, character screen).
 std::string writePromptLabelsIni(const std::map<std::string, std::string>& keys);
 
-// The fork's key name for a Windows virtual-key code ("" = cannot be bound: the mouse, Esc, and the
+// The fork's key name for a Windows virtual-key code ("" = cannot be bound: Esc and the
 // emulator's hotkeys F2-F12, Delete and keypad + and -). `extended` is the key message's extended-key flag.
 std::string keyNameFromVirtualKey(unsigned vk, bool extended);
+
+// The fork's key name for a Windows side-button or wheel message (WM_XBUTTONDOWN/DBLCLK, WM_MOUSEWHEEL, WM_MOUSEHWHEEL); "" for
+// anything else: left, right and middle belong to the game layer.
+std::string keyNameFromMouse(unsigned message, unsigned long long wParam);
 
 // A readable label for a key name: "lshift" -> "Left Shift", "q" -> "Q".
 std::string keyLabel(std::string_view keyName);

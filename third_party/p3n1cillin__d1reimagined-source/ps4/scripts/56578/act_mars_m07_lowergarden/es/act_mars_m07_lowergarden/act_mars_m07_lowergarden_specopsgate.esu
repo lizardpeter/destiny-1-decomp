@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\act_mars_m07_lowergarden\act_mars_m07_lowergarden_specopsgate.esu
+#
+# The sunken Vex gate as the valley bundle keeps it (row scp_specops_gate.o_sunken_warpgate). The
+# script raises it (device position 1) once the gate's defenders have fallen; its own animation is
+# not written. Our name for the class.
+
+object o_sunken_warpgate
+
+# the valley's props stand at load, the gate shut (the 56578 reference notes' valley props)
+def stand():
+    o_sunken_warpgate.create()
+    o_sunken_warpgate.set_device_position(0)
+
+def rise():
+    o_sunken_warpgate.set_device_position(1)

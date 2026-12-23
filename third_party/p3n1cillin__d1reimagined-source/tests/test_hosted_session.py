@@ -46,6 +46,9 @@ if ($env:D1_TEST_PATHS) { . $env:D1_TEST_PATHS }
 FAKE_RELAY = r'''@echo off
 echo %*> "%FAKE_ARGS%"
 if "%FAKE_MODE%"=="ready" (echo d1-relay: ready session=s-4242 slot=3& echo d1-relay: reconnecting& (for /L %%i in (1,1,60) do ping -n 2 127.0.0.1 >nul)& exit /b 0)
+if "%FAKE_MODE%"=="items" (echo d1-relay: ready session=s-4242 slot=3& echo d1-relay: items port=%FAKE_ITEMS_PORT%& (for /L %%i in (1,1,60) do ping -n 2 127.0.0.1 >nul)& exit /b 0)
+if "%FAKE_MODE%"=="noitems" (echo d1-relay: ready session=s-4242 slot=3& echo d1-relay: items not offered& (for /L %%i in (1,1,60) do ping -n 2 127.0.0.1 >nul)& exit /b 0)
+if "%FAKE_MODE%"=="nobind" (echo d1-relay: ready session=s-4242 slot=3& echo d1-relay: items cannot bind& (for /L %%i in (1,1,60) do ping -n 2 127.0.0.1 >nul)& exit /b 0)
 if "%FAKE_MODE%"=="refused" (echo d1-relay: refused: tester key not accepted& exit /b 3)
 if "%FAKE_MODE%"=="bind" (echo d1-relay: cannot bind 10.77.0.2:443: address in use 1>&2& exit /b 2)
 if "%FAKE_MODE%"=="denied" (echo d1-relay: cannot bind 127.77.0.2:80: Access denied. ^(os error 10013^) 1>&2& exit /b 2)
@@ -113,12 +116,31 @@ class Functions(unittest.TestCase):
 
     def test_the_release_version_comes_from_release_txt_or_is_empty(self):
         rel = self.tmp / 'RELEASE.txt'
-        rel.write_text('D1 Reimagined tester release 0.1.4\nmore\n')
+        rel.write_text('Project Tiger tester release 0.1.4\nmore\n')
         drv = self.driver('"[" + (Get-D1ReleaseVersion $env:REL_FILE) + "]"')
         env = {'D1_TEST_SRC': str(SESSION), 'D1_TEST_FUNCS': 'Get-D1ReleaseVersion', 'REL_FILE': str(rel)}
         self.assertEqual(run_pwsh(['-File', drv], env).stdout.strip(), '[0.1.4]')
         env['REL_FILE'] = str(self.tmp / 'missing.txt')
         self.assertEqual(run_pwsh(['-File', drv], env).stdout.strip(), '[]')
+
+
+def cleanup_when_released(tmp, seconds=10.0):
+    """Remove a TemporaryDirectory whose files a stopped process may still hold for a moment.
+
+    On Windows a process stopped with Stop-Process can keep its redirected log open for a short
+    time after it is gone, and removing the folder then fails with WinError 32. Retry until the
+    handle is released, then give up quietly: a leftover temporary folder fails no test."""
+    import time
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            tmp.cleanup()
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                shutil.rmtree(tmp.name, ignore_errors=True)
+                return
+            time.sleep(0.2)
 
 
 @unittest.skipUnless(PWSH and WINDOWS, 'the relay double is a .cmd file and the scripts are Windows scripts')
@@ -128,7 +150,7 @@ class FakeRelay(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
-        self.addCleanup(self._tmp.cleanup)
+        self.addCleanup(cleanup_when_released, self._tmp)
         self.exe = self.tmp / 'd1-relay.cmd'
         self.exe.write_text(FAKE_RELAY)
         self.key = self.tmp / 'tester-key.txt'
@@ -145,9 +167,9 @@ class FakeRelay(unittest.TestCase):
             "$p = [int](Get-Content (Join-Path $env:RUN_DIR 'relay.pid')); \"ALIVE=$([bool](Get-Process -Id $p -ErrorAction SilentlyContinue))\"")
         drv = self.tmp / 'driver.ps1'
         drv.write_text(EXTRACT + body, encoding='utf-8')
-        env = {'D1_TEST_SRC': str(BOOT), 'D1_TEST_FUNCS': 'Start-D1Relay,Format-RelayArg,Get-D1BindHint,Test-D1Wine', 'D1_TEST_PATHS': str(PATHS), 'FAKE_EXE': str(self.exe),
+        env = {'D1_TEST_SRC': str(BOOT), 'D1_TEST_FUNCS': 'Start-D1Relay,Get-D1RelayLabWords,Format-RelayArg,Get-D1BindHint,Test-D1Wine,Get-D1RelayItemsResult,Sync-D1RelayItems', 'D1_TEST_PATHS': str(PATHS), 'FAKE_EXE': str(self.exe),
                'KEY_FILE': str(self.key), 'REL': release, 'RUN_DIR': str(self.run_dir), 'FAKE_MODE': mode,
-               'FAKE_ARGS': str(self.args)}
+               'FAKE_ARGS': str(self.args), 'FAKE_ITEMS_PORT': '50123'}
         r = run_pwsh(['-File', str(drv)], env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         return r.stdout
@@ -182,6 +204,74 @@ class FakeRelay(unittest.TestCase):
             self.start('ready', release='0.1.4', more=more)
             self.assertNotIn('--low-port-offset', self.args.read_text(), more)
 
+    def test_the_activity_is_passed_to_the_relay_only_when_given(self):
+        self.start('ready', release='0.1.4', more=" '' 0 168")
+        line = self.args.read_text().strip()
+        self.assertTrue(line.endswith('--release 0.1.4 --session orbit --activity 168'), line)
+        for more in ("", " '' 0 0", " '127.77.0.2' 20000"):
+            self.start('ready', release='0.1.4', more=more)
+            self.assertNotIn('--activity', self.args.read_text(), more)
+        self.start('ready', release='0.1.4', more=" '127.77.0.2' 20000 12")
+        self.assertTrue(self.args.read_text().strip().endswith('--low-port-offset 20000 --activity 12'))
+
+    def test_the_items_port_is_passed_to_the_relay_only_when_given(self):
+        self.start('items', release='0.1.4', more=" '' 0 0 50123")
+        line = self.args.read_text().strip()
+        self.assertTrue(line.endswith('--release 0.1.4 --session orbit --items-port 50123'), line)
+        (self.run_dir / 'relay-items.txt').unlink()
+        for more in ("", " '' 0 0 0", " '' 0 168"):
+            self.start('ready', release='0.1.4', more=more)
+            self.assertNotIn('--items-port', self.args.read_text(), more)
+            self.assertFalse((self.run_dir / 'relay-items.txt').exists(), more)
+        self.start('items', release='0.1.4', more=" '127.77.0.2' 20000 12 50123")
+        self.assertTrue(self.args.read_text().strip().endswith('--low-port-offset 20000 --activity 12 --items-port 50123'))
+
+    def test_the_items_result_is_the_port_or_none_in_relay_items_txt(self):
+        items = self.run_dir / 'relay-items.txt'
+        self.start('items', more=" '' 0 0 50123")
+        self.assertEqual(items.read_bytes(), b'50123\n')
+        items.unlink()
+        self.start('noitems', more=" '' 0 0 50123")
+        self.assertEqual(items.read_bytes(), b'none\n')
+        items.unlink()
+        self.start('nobind', more=" '' 0 0 50123")
+        self.assertEqual(items.read_bytes(), b'cannot-bind\n')
+        # a relay that says nothing about items (an older one): none, after the wait
+        items.unlink()
+        self.start('ready', more=" '' 0 0 50123")
+        self.assertEqual(items.read_bytes(), b'none\n')
+
+    def test_an_old_relay_answer_is_deleted_before_the_relay_starts(self):
+        items = self.run_dir / 'relay-items.txt'
+        items.write_text('50123\n')
+        self.start('refused', more=" '' 0 0 50123")   # the relay never says anything about items
+        self.assertFalse(items.exists())
+        items.write_text('50123\n')
+        self.start('ready', more=" '' 0 0 50123")
+        self.assertEqual(items.read_bytes(), b'none\n')   # not the old 50123
+
+    def test_the_wait_for_the_items_line_is_two_seconds_at_most(self):
+        import time
+        t = time.time()
+        self.start('ready', more=" '' 0 0 50123")
+        took = time.time() - t
+        self.assertLess(took, 12, took)   # the pwsh start itself is slow; the old 5 s wait plus it was longer
+        self.assertIn('AddSeconds(2)', BOOT.read_text(encoding='utf-8').split('function Start-D1Relay')[1].split('return [pscustomobject]')[0])
+
+    def test_the_last_items_line_wins_after_a_reconnect(self):
+        self.run_dir.joinpath('relay.log').write_text('d1-relay: ready session=s-1 slot=2\nd1-relay: items port=50123\nd1-relay: reconnecting\n'
+                                                      'd1-relay: items not offered\n')
+        body = "\"$(Sync-D1RelayItems $env:RUN_DIR)\"; (Get-Content -Raw (Join-Path $env:RUN_DIR 'relay-items.txt')).Trim()"
+        drv = self.tmp / 'driver2.ps1'
+        drv.write_text(EXTRACT + body, encoding='utf-8')
+        env = {'D1_TEST_SRC': str(BOOT), 'D1_TEST_FUNCS': 'Get-D1RelayItemsResult,Sync-D1RelayItems', 'RUN_DIR': str(self.run_dir)}
+        r = run_pwsh(['-File', str(drv)], env)
+        self.assertEqual(r.stdout.split(), ['none', 'none'], r.stdout + r.stderr)
+        self.run_dir.joinpath('relay.log').write_text('d1-relay: ready session=s-1 slot=2\nd1-relay: items port=50123\nd1-relay: reconnecting\n'
+                                                      'd1-relay: items cannot bind\n')
+        r = run_pwsh(['-File', str(drv)], env)
+        self.assertEqual(r.stdout.split(), ['cannot-bind', 'cannot-bind'], r.stdout + r.stderr)
+
     def test_the_low_port_offset_is_20000_under_wine_and_0_on_windows_and_the_emulator_env_follows(self):
         body = (
             "function Test-D1Wine { $true }\n"
@@ -207,6 +297,9 @@ class FakeRelay(unittest.TestCase):
         self.assertIn("$(if ($Contained) { $ContainedHost } else { '' }) $LowPortOffset", text)
         self.assertIn('$_.LocalPort -eq (443 + $LowPortOffset)', text)
         self.assertEqual(text.count('20000'), 1)
+        # Windows: a program already on 80 or 443 (the system's HTTP service) moves them too, named in the log
+        self.assertIn('$heldLow = @(Get-D1TcpListen | Where-Object { $_.LocalPort -in 80,443 })', text)
+        self.assertIn('Get-D1LowPortOffset -Force', text)
 
     def test_an_empty_release_is_passed_as_an_empty_argument(self):
         self.start('ready', release='')
@@ -278,6 +371,24 @@ class FakeRelay(unittest.TestCase):
 
 class Structure(unittest.TestCase):
     """What the scripts say, read as text."""
+
+    def test_the_items_port_is_forwarded_by_every_script(self):
+        boot = BOOT.read_text(encoding='utf-8')
+        self.assertRegex(boot, r'\[ValidateRange\(0, 65535\)\]\[int\]\$RelayItemsPort = 0')
+        self.assertIn("-RelayItemsPort needs -Hosted", boot)
+        self.assertIn("$relayWords += @('--items-port', [string]$ItemsPort)", boot)
+        self.assertRegex(boot, r'\$relayRun = Start-D1Relay [^\n]*\$RelayActivity \$RelayItemsPort')
+        self.assertIn("Remove-Item Env:D1_ITEMS_URL", boot)   # no items on this server: the game is not told an address
+        base = REPO / 'tools' / 'ps4_setup'
+        agr = (base / 'd1-agr-run.ps1').read_text(encoding='utf-8')
+        served = (base / 'd1-lab-served.ps1').read_text(encoding='utf-8')
+        self.assertIn("if ($RelayItemsPort -gt 0) { $served += @('-RelayItemsPort', \"$RelayItemsPort\") }", agr)
+        self.assertIn('if ($RelayItemsPort -gt 0) { $relayBoot.RelayItemsPort = $RelayItemsPort }', served)
+        self.assertIn("if ($ItemsPort -gt 0) { $agr += @('-RelayItemsPort', \"$ItemsPort\") }", SESSION.read_text(encoding='utf-8'))
+        self.assertIn('launch:RELAY_ITEMS_PORT=$ItemsPort', SESSION.read_text(encoding='utf-8'))   # orbit and tower go through d1-full-game.ps1
+        self.assertIn("(L 'RELAY_ITEMS_PORT')", FULL_GAME.read_text(encoding='utf-8'))
+        # the variable is the launcher's, not one a lab shell passes on: it stays out of the emulator.env listing
+        self.assertIn("'D1_ITEMS_URL'", FULL_GAME.read_text(encoding='utf-8'))
 
     def test_the_hosted_branch_starts_no_server(self):
         text = BOOT.read_text(encoding='utf-8')
@@ -361,7 +472,10 @@ class SessionDryRun(unittest.TestCase):
         (self.appdata / 'd1reimagined' / 'tester-key.txt').write_text(text)
 
     def dry(self, session, settings, env=None):
-        env = {'D1_ROOT': str(self.lab), 'LOCALAPPDATA': str(self.appdata), **(env or {})}
+        # Tester mode comes from either D1_GAME or the user's saved paths. Only the
+        # cases explicitly supplying a game directory should exercise tester mode.
+        env = {'D1_ROOT': str(self.lab), 'LOCALAPPDATA': str(self.appdata),
+               'D1_PATHS_CONFIG': str(self.tmp / 'paths.json'), 'D1_GAME': '', **(env or {})}
         (self.tmp / 'launcher.env').write_text(settings, encoding='utf-8')
         return run_pwsh(['-File', str(SESSION), '-Session', session, '-Name', 't-hosted', '-Settings',
                          str(self.tmp / 'launcher.env'), '-DryRun'], env, timeout=300)
@@ -378,6 +492,33 @@ class SessionDryRun(unittest.TestCase):
         self.assertIn('-ActivityHost', base.stdout)   # d1-full-game's own boot line: the servers start as before
         self.assertNotIn('D1_SERVERS', base.stdout)    # not handed on as an emulator knob
         self.assertNotIn('D1_RELAY_URL', base.stdout)
+
+    def test_together_is_orbit_on_the_shared_set_and_needs_our_servers(self):
+        self.key()
+        hosted = 'D1_SERVERS=hosted\nD1_RELAY_URL=wss://relay.example/ws\n'
+        r = self.dry('together', hosted)
+        out = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, out)
+        self.assertIn('--session together', out)
+        self.assertIn('-RelaySession together', out)
+        base = self.dry('orbit', hosted)
+        uuid = lambda s: re.sub(r'[0-9a-f]{8}-[0-9a-f-]{27}', 'ID', s)   # the dry run's install id is new each time
+        self.assertEqual(uuid(stable(base.stdout)), re.sub(r'(--session |-Session |RelaySession |RELAY_SESSION *= *|would run \()together\b(?!\\)', r'\1orbit', uuid(stable(r.stdout))))   # nothing else differs from orbit
+        r = self.dry('together', 'D1_SERVERS=local\n')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('-Session together needs hosted servers', r.stdout + r.stderr)
+
+    def test_test_together_starts_as_together_does_under_its_own_name(self):
+        self.key()
+        hosted = 'D1_SERVERS=hosted\nD1_RELAY_URL=wss://relay.example/ws\n'
+        ours, test = self.dry('together', hosted), self.dry('test-together', hosted)
+        self.assertEqual(test.returncode, 0, test.stdout + test.stderr)
+        self.assertIn('-RelaySession test-together', test.stdout)
+        uuid = lambda s: re.sub(r'[0-9a-f]{8}-[0-9a-f-]{27}', 'ID', s)
+        self.assertEqual(uuid(stable(test.stdout)).replace('test-together', 'together'), uuid(stable(ours.stdout)))
+        r = self.dry('test-together', 'D1_SERVERS=local\n')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('-Session test-together needs hosted servers', r.stdout + r.stderr)
 
     def test_an_unknown_mode_stops_before_launch(self):
         r = self.dry('orbit', 'D1_SERVERS=cloud\n')
@@ -447,6 +588,23 @@ class SessionDryRun(unittest.TestCase):
         lab = self.dry('tower', 'D1_SERVERS=hosted\nD1_RELAY_URL=wss://relay.example/ws\n')
         self.assertIn('d1-full-game.ps1', lab.stdout + lab.stderr)
         self.assertNotIn('session mission1', lab.stdout + lab.stderr)
+        # #660 A tester release on This PC servers: the same route as our servers' tower session, with no relay. Mission 1 skipped
+        # to its completion (the quick schedule), steps held in slice loads, the post-game watch started here.
+        pc = self.dry('tower', 'D1_SERVERS=local\n', env={'D1_GAME': str(game)})
+        pc_out = pc.stdout + pc.stderr
+        self.assertEqual(pc.returncode, 0, pc_out)
+        self.assertIn('session mission1', pc_out)
+        self.assertIn('the Tower on This PC', pc_out)
+        self.assertIn('lab-agr-quick-only-steps.txt', pc_out)
+        self.assertNotIn('agr-steps-hand-played.txt', pc_out)
+        self.assertIn('D1_AH_HOLD_STEPS_IN_SLICE_LOAD=1', pc_out)
+        self.assertIn('d1-agr-postgame-watch.ps1', pc_out)
+        self.assertNotIn('d1-full-game.ps1', pc_out)
+        self.assertNotIn('-RelaySession', pc_out)
+        # Mission 1 itself stays hand-played
+        m1 = self.dry('mission1', 'D1_SERVERS=local\n', env={'D1_GAME': str(game)})
+        self.assertIn('agr-steps-hand-played.txt', m1.stdout + m1.stderr)
+        self.assertNotIn('D1_AH_HOLD_STEPS_IN_SLICE_LOAD', m1.stdout + m1.stderr)
 
     def test_the_hand_played_session_starts_the_relay_through_its_own_scripts(self):
         self.key()
@@ -478,12 +636,16 @@ class SessionDryRun(unittest.TestCase):
 
     def test_a_this_pc_session_drops_an_ambient_player_name_and_a_hosted_one_keeps_it(self):
         # Static: the dry run does not print the environment. The removal sits after $Hosted is decided and is conditional on it.
+        # Since #818 a This PC session may then set launcher.env's own D1_PLAYER_NAME (a valid name only), inside the same block;
+        # the ambient value is still never kept.
         src = SESSION.read_text(encoding='utf-8')
         decided = src.index('$Hosted = (Resolve-D1ServersMode')
-        m = re.search(r'if \(-not \$Hosted\) \{ Remove-Item -Path env:D1_PLAYER_NAME', src)
+        m = re.search(r'if \(-not \$Hosted\) \{\s*Remove-Item -Path env:D1_PLAYER_NAME[^\n]*\n'
+                      r'\s*if \(\$localPlayerName -cmatch [^\n]*\) \{ \$env:D1_PLAYER_NAME = \$localPlayerName \}\s*\n\s*\}', src)
         self.assertIsNotNone(m)
         self.assertGreater(m.start(), decided)
-        self.assertEqual(src.count('env:D1_PLAYER_NAME'), 1)
+        self.assertEqual(src.count('env:D1_PLAYER_NAME'), 2)
+        self.assertEqual(src.count('$env:D1_PLAYER_NAME'), 1)
 
     def test_the_hand_played_hosted_session_passes_the_relay_down_as_parameters_and_starts_no_post_game_watch(self):
         self.key()
@@ -617,16 +779,16 @@ class ListenerScope(unittest.TestCase):
             drv = Path(tmp) / 'driver.ps1'
             drv.write_text(EXTRACT + r'''
 function L($a, $p) { [pscustomobject]@{ LocalAddress = $a; LocalPort = $p; OwningProcess = 4242 } }
-function Get-NetUDPEndpoint { param($ErrorAction) @(L '10.77.0.2' 3075) }
+function Get-NetUDPEndpoint { param($ErrorAction) @((L '10.77.0.2' 3075), (L '127.78.0.12' 3074)) }
 $tcp = @((L '127.0.0.1' 31313), (L '10.77.0.2' 443))
 $ok = Get-D1ListenerScope @(4242) '10.77.0.2' $tcp
 "OK outside=$($ok.Outside.Count) lines=$($ok.Lines -join ';')"
 $bad = Get-D1ListenerScope @(4242) '10.77.0.2' @($tcp + (L '0.0.0.0' 80))
 "BAD outside=$(($bad.Outside | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort)" }) -join ' ')"
 ''', encoding='utf-8')
-            r = run_pwsh(['-File', str(drv)], {'D1_TEST_SRC': str(BOOT), 'D1_TEST_FUNCS': 'Get-D1ListenerScope'})
+            r = run_pwsh(['-File', str(drv)], {'D1_TEST_SRC': str(BOOT), 'D1_TEST_FUNCS': 'Get-D1ListenerScope,Get-D1UdpEndpoint,Test-D1Cmdlet'})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn('OK outside=0 lines=tcp 127.0.0.1:31313;tcp 10.77.0.2:443;udp 10.77.0.2:3075', r.stdout)
+        self.assertIn('OK outside=0 lines=tcp 127.0.0.1:31313;tcp 10.77.0.2:443;udp 10.77.0.2:3075;udp 127.78.0.12:3074', r.stdout)
         self.assertIn('BAD outside=0.0.0.0:80', r.stdout)
 
 

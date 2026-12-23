@@ -100,7 +100,10 @@ class Rules(unittest.TestCase):
         self.assertEqual([l[6] for l in lines], [True, False])
         rendered = M.render(lines, skipped)
         self.assertIn('# Somewhere (ACTIVITY_TYPE_STORY, world generated; no script: a start-only stub)', rendered)
-        self.assertIn('# 1 of them name a world no restored script starts', rendered)
+        self.assertIn('# 1 of them name a world that neither a restored script nor ps4/scripts/56578 starts', rendered)
+        # a world the repository scripts itself (ps4/scripts/56578/<world>/) is not a stub
+        for w in ('mission_darksnow', 'strike_reliquary'):
+            self.assertTrue((M.OWN_SCRIPTS / w).is_dir(), w)
         self.assertNotIn('start-only', M.render(self.lines, self.skipped), 'no marks without the scripts')
 
     def test_the_rendered_table_lists_what_has_no_world(self):
@@ -118,7 +121,11 @@ class Committed(unittest.TestCase):
             self.assertEqual(f[3], '@generated', l)
             self.assertTrue(f[0].isdigit() and f[2].startswith('0x'), l)
             for t in f[4:]:
-                self.assertRegex(t, r'^(start=\d+|hash=0x[0-9a-f]{8}|kind=cinematic|type2?=0x[0-9a-f]{8}|place=0x[0-9a-f]{8}|next=\d+:0x[0-9a-f]{8})$', l)
+                self.assertRegex(t, r'^(start=\d+|hash=0x[0-9a-f]{8}|kind=cinematic|type2?=0x[0-9a-f]{8}|place=0x[0-9a-f]{8}|next=\d+:0x[0-9a-f]{8}|world=[a-z0-9_]+|team=0)$', l)
+        # the arenas (and only they) name the spawn team of the bundle the bridge writes for the joining player
+        arenas = [l for l in rows if l.split()[1].startswith('arena_')]
+        self.assertTrue(arenas and all(l.endswith(' team=0') for l in arenas), arenas)
+        self.assertEqual([l for l in rows if 'team=' in l], arenas)
         reveal = next(l for l in rows if l.startswith('165 '))
         self.assertIn('next=0:0x8ae8da69', reveal)
 
@@ -128,6 +135,42 @@ class Committed(unittest.TestCase):
             self.assertEqual(rows[i].split()[1], world, i)
         for i in (0, 1, 93, 424):   # the Tower, patrols: the open world and the public host serve them
             self.assertNotIn(i, rows)
+
+    def test_each_captured_arena_level_runs_its_own_activity(self):
+        # ps4/scripts/56578/arena_champion/activity-rows.tsv (the arena generator's) names a level's own @activity for its row;
+        # the world stays arena_champion (world=), and a row without its own level says it borrows the default's flow.
+        names = M.own_activity_names()
+        rows = {int(l.split()[0]): l for l in COMMITTED.read_text(encoding='utf-8').splitlines() if l[:1].isdigit()}
+        for index, line in rows.items():
+            f = line.split()
+            h = int(next(x for x in f if x.startswith('hash=')).split('=')[1], 16)
+            if h in names and names[h] != f[1]:
+                self.fail(f'row {index}: {f[1]} but its own scripts run {names[h]}')
+            if f[1] != 'arena_champion' and f[1].startswith('arena_champion'):
+                self.assertIn('world=arena_champion', f, index)
+        self.assertEqual(sorted(n for n in names.values() if n != 'arena_champion'),
+                         ['arena_champion_l32', 'arena_champion_l34', 'arena_champion_l35'])
+        text = COMMITTED.read_text(encoding='utf-8')
+        self.assertIn("Broken Legion (ARENA_CHALLENGE, world generated; no script of its own", text)
+
+    def test_committed_starts_follow_the_world_table(self):
+        """No local inputs: each committed row's start= is the world table's start_region for that index."""
+        starts = {int(r['index']): r['start_region'] for r in M.tsv(ROOT / 'ps4/fixtures/56578/worlds/activities.tsv')}
+        checked, absent, bad = 0, 0, []
+        for line in COMMITTED.read_text(encoding='utf-8').splitlines():
+            parts = line.split()
+            if not parts or not parts[0].isdigit():
+                continue
+            idx = int(parts[0])
+            if idx not in starts:
+                absent += 1
+                continue
+            checked += 1
+            start = next(p[len('start='):] for p in parts if p.startswith('start='))
+            if start != starts[idx]:
+                bad.append(f'{idx}: table start={start}, worlds/activities.tsv start_region={starts[idx]}')
+        self.assertGreater(checked, 0)
+        self.assertEqual(bad, [], 'regenerate with tools/ps4_setup/d1-scripts-table.py (%d rows absent from the world table)' % absent)
 
     @unittest.skipUnless(os.environ.get('D1_MANIFEST_DIR') and os.environ.get('D1_TABLE_2014') and os.environ.get('D1_SCRIPTS_DIR'),
                          'set D1_MANIFEST_DIR, D1_TABLE_2014 and D1_SCRIPTS_DIR (local inputs) to regenerate')

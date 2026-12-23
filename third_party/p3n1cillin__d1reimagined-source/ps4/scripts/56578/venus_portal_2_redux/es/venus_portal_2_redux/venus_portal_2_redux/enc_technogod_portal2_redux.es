@@ -97,8 +97,8 @@ script sc_fallen():
     fight([sq_fallen_init, sq_vex, sq_ledge_sniper01])
     fight([sq_ledge_sniper02, sq_shock_daggers01, sq_shock_daggers02])
     fight([sq_shock_shanks01, sq_shock_shanks02])
-    fight([sq_skiff01])
-    fight([sq_skiff02])
+    place_group([sq_skiff01])  # ours: a transport squad is placed, not waited on (it may never die or be reported; same rule as carry.mjs transportTest)
+    place_group([sq_skiff02])  # ours: a transport squad is placed, not waited on (it may never die or be reported; same rule as carry.mjs transportTest)
     fallen_done = true
 
 def fallen_cleared():
@@ -119,6 +119,8 @@ def taken_cleared():
     return taken_done
 
 def raise_coffin():
+    # Armed before anything waits on it: nothing else resets this trigger, and a trigger nobody armed is never reported (ours).
+    pt_summon_boss.reset()
     soul_coffin_prefab.raise()
 
 def at_coffin():

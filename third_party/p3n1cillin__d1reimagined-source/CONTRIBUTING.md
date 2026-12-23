@@ -6,6 +6,9 @@ inputs are described in [ps4/README.md](ps4/README.md), and the retained PS3 che
 use the help and ideas forums on the [community Discord](https://d1reimagined.com/discord). Issues are for
 build failures, protocol investigations and proposed experiments.
 
+Contributor guides: [mission scripts](docs/dev/mission-scripts.md), [offline tests](docs/dev/offline-tests.md),
+[reading a log](docs/dev/read-a-log.md), and [settings](docs/dev/settings.md).
+
 ## Already working in a fork or your own project?
 
 Anyone who wants to help is welcome, including people who have started a project of their own: the
@@ -24,12 +27,18 @@ quiet. Everything merged is credited in [CREDITS.md](CREDITS.md) and the release
   The inputs check keeps game files, keys and large binaries out of every pull request, so nothing private
   can slip in by accident.
 
+With PowerShell, run `./tiger.ps1 doctor` for a path-free readiness summary and tool availability.
+Run `./tiger.ps1 check` for contributor checks; run `./tiger.ps1 check --scripts` separately for mission scripts.
+
 ## Opening a pull request
 
 1. Fork, branch from `main`, and keep the change small and focused.
 2. Title it `area: summary`, for example `d1-bap: cover loot claim round trips`.
 3. Run the tests on your machine, including the ones that need your game inputs, from `ps4/d1-server`:
-   `D1_EBOOT=<eboot.elf> D1_REPO=<repo root> cargo test --workspace`. CI has no game files, so those
+   `D1_EBOOT=<eboot.elf> D1_REPO=<repo root> cargo test --locked --workspace --exclude d1-live`.
+   For 56578 the oracle round trips use that executable. Only the reference image checks the exact 01.29 sizes.
+   Run the optional d1-live process tests separately with matching `D1_GUEST_SYMBOLS` and permission for the
+   tracing helper to trace its sibling fixture. See [the CI split](docs/TESTING.md). CI has no game files, so those
    tests skip there.
 4. Run the conventions check, `python3 .github/scripts/check_pr.py --title "area: summary"`, then fill in
    the template: the change, what you ran (skips and failures included), and what you saw in the game, if
@@ -40,6 +49,32 @@ Never include game files, extracted assets, firmware, credentials, keys, account
 or raw private traces. Share only your own work, or material you may redistribute, and keep licence and
 attribution notices. Keep the exact executable and manifest pins, and one implementation per format.
 Report security issues privately.
+
+## Merge requests on the GitLab standby
+
+GitHub is the main home. A mirror at [git.d1reimagined.com](https://git.d1reimagined.com/project-tiger/project-tiger-source) is kept in sync and runs the same checks, so the project can move there at once if GitHub is ever unavailable. If that happens, "pull request" above means a merge request there:
+
+1. **Fork** the project (or, if you have access, branch inside it) and branch from `main`.
+2. Push the branch and open a **merge request** to `main`. The description template
+   ([.gitlab/merge_request_templates/Default.md](.gitlab/merge_request_templates/Default.md)) loads by itself:
+   fill in every section, including `AI-assisted`. Tick "Allow commits from members who can merge to the
+   target branch" so a maintainer can fix a title or a conflict for you.
+3. **Pipelines** run on every push to the merge request ([.gitlab-ci.yml](.gitlab-ci.yml)): the Python and
+   Rust tests on Linux and Windows, the Node checks, `inputs`, `conventions` and `lint`. Merging needs the
+   pipeline to succeed. Open the failed job's log, push a fix, and the pipeline runs again; a new push
+   cancels the older pipeline. `lint` only gives hints. To run the checks yourself first, see
+   [docs/TESTING.md](docs/TESTING.md#running-the-repositorys-checks-yourself).
+   Editing the merge request's title or description does not start a pipeline: after fixing a title that
+   `conventions` rejected, press "Run pipeline" on the merge request. The "a maintainer merges this by hand"
+   notice is based on who started the pipeline (GitLab has no variable for the merge request's author), so
+   it can name the person who pushed or pressed the button rather than the author.
+4. **Review and merge:** code owners ([.gitlab/CODEOWNERS](.gitlab/CODEOWNERS)) are asked to review. A
+   maintainer squash-merges once the pipeline is green. Large or unusual files need the `inputs-reviewed`
+   label from a maintainer and a new pipeline.
+
+Issues have templates for build failures, investigations, region reports, tasks and tester reports. The
+review labels and bot comments described below are GitHub-only; on GitLab a maintainer reviews
+by hand.
 
 ## What happens next
 

@@ -23,6 +23,7 @@
 
 #include "d1l/diag.h"
 #include "d1l/session.h"
+#include "update.h"
 #include "win_util.h"
 
 namespace d1_diag {
@@ -65,6 +66,50 @@ std::string hex4(unsigned v) {
 
 // A small file as bytes, but never an online-only one (opening it would make Windows download it): "" for those and for a missing file.
 std::string readLocalFile(const std::wstring& path) { return d1l::mayOpenForReport(GetFileAttributesW(path.c_str())) ? d1lw::readFile(path) : std::string(); }
+
+// The release root of a program folder: the folder above its "bin" folder (<release>\bin\shadPS4, <release>\bin\servers), "" when it has
+// no "bin" above it (within 6 levels). Only a RELEASE.txt there says which release the folder belongs to.
+fs::path releaseRootOf(const std::wstring& folder) {
+    fs::path p(folder);
+    for (int i = 0; i < 6 && !p.empty(); ++i) {
+        const fs::path up = p.parent_path();
+        if (up == p) break;
+        std::wstring name = p.filename().wstring();
+        for (wchar_t& c : name) c = static_cast<wchar_t>(std::towlower(c));
+        if (name == L"bin") return up;
+        p = up;
+    }
+    return {};
+}
+
+// The folder with "..", links, subst drives, short names and a \\?\ prefix resolved, when it exists; else the full path as text; "" for "".
+std::wstring canonicalFolder(const std::wstring& folder) {
+    if (folder.empty()) return {};
+    std::wstring full(folder);
+    wchar_t buf[32768];
+    const DWORD n = GetFullPathNameW(folder.c_str(), static_cast<DWORD>(std::size(buf)), buf, nullptr);
+    if (n > 0 && n < std::size(buf)) full.assign(buf, n);
+    HANDLE h = CreateFileW(full.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return full;
+    const DWORD m = GetFinalPathNameByHandleW(h, buf, static_cast<DWORD>(std::size(buf)), FILE_NAME_NORMALIZED);
+    CloseHandle(h);
+    if (m == 0 || m >= std::size(buf)) return full;
+    std::wstring out(buf, m);
+    if (out.rfind(L"\\\\?\\UNC\\", 0) == 0) out = L"\\\\" + out.substr(8);
+    else if (out.rfind(L"\\\\?\\", 0) == 0) out = out.substr(4);
+    return out;
+}
+
+// What the start path uses: the last line the lab's resolver prints for `name` (ShadPS4, ServerBin); "" when it fails or the location is not set.
+std::wstring resolvedFolder(const std::wstring& pwsh, const std::wstring& release, const wchar_t* name) {
+    if (pwsh.empty() || release.empty()) return {};
+    const std::wstring cmd = L"\"" + pwsh + L"\" -NoProfile -ExecutionPolicy Bypass -File \"" + release + L"\\tools\\ps4_setup\\D1Paths.ps1\" " + name;
+    std::string out;
+    DWORD code = 0;
+    // Stdout only, a short bound (a start check must not wait on this), and only a single absolute path counts.
+    if (!d1lw::runCapture(cmd, release, 3000, out, code, nullptr, nullptr, true) || code != 0) return {};
+    return d1lw::widen(d1l::singleAbsolutePath(out));
+}
 
 // The file version "a.b.c.d" of a file, or false.
 bool fileVersion(const std::wstring& path, std::string& out) {
@@ -351,6 +396,20 @@ void scanForOnlineOnly(const fs::path& dir, int depth, int maxDepth, int* budget
     }
 }
 
+// The game dump's package files (the base's and the update's "packages" folders, see d1l::gamePackageDirs) are looked at as well: a package
+// OneDrive fetches while the game reads it can fail the game's own header check. Attributes only.
+void scanGamePackages(const std::wstring& game, d1l::FolderFacts& f) {
+    const std::vector<fs::path> dirs = d1l::gamePackageDirs(fs::path(game));
+    if (dirs.empty()) {
+        f.notChecked = "packages folder not found";
+        return;
+    }
+    const d1l::PackageScan scan = d1l::scanPackageDirs(dirs, d1l::kPackageScanBudget, [](const fs::path& p) -> unsigned long { return GetFileAttributesW(p.c_str()); });
+    f.onlineOnly = scan.names;
+    f.onlineOnlyTotal = scan.onlineTotal;
+    f.checked = d1l::packageScanText(scan, dirs.size());
+}
+
 d1l::FolderFacts folderFacts(const std::string& label, const std::wstring& path, const std::vector<std::string>& oneDrive) {
     d1l::FolderFacts f;
     f.label = label;
@@ -449,7 +508,11 @@ d1l::SystemFacts gatherSystemFacts(const Inputs& in) {
         }
         f.folders.push_back(std::move(data));
     }
-    f.folders.push_back(folderFacts("game", in.game, oneDrive));
+    {
+        d1l::FolderFacts game = folderFacts("game", in.game, oneDrive);
+        if (!in.game.empty()) scanGamePackages(in.game, game);
+        f.folders.push_back(std::move(game));
+    }
 
     const std::wstring appdata = d1lw::envVar(L"APPDATA");
     if (!appdata.empty()) f.settings = d1l::knownKnobLines(d1l::parseKnobs(readLocalFile(appdata + L"\\d1reimagined\\launcher.env")));
@@ -461,7 +524,91 @@ d1l::SystemFacts gatherSystemFacts(const Inputs& in) {
     return f;
 }
 
+std::vector<std::string> releaseCheck(const Inputs& in) {
+    try {
+        if (in.release.empty()) return {};
+        if (d1l::releaseVersionText(readLocalFile(in.release + L"\\RELEASE.txt")).empty() && readLocalFile(in.release + L"\\RELEASE.txt").empty()) return {};  // not a tester release
+        const std::string launcherVersion = d1l::releaseVersionText(readLocalFile(in.release + L"\\RELEASE.txt"));
+        const auto part = [&](const char* label, const std::wstring& folder) {
+            d1l::ReleasePart p;
+            p.label = label;
+            if (folder.empty()) return p;
+            p.path = narrow(folder);
+            p.resolved = narrow(canonicalFolder(folder));
+            const fs::path root = releaseRootOf(canonicalFolder(folder));
+            if (!root.empty()) p.version = d1l::releaseVersionText(readLocalFile((root / L"RELEASE.txt").wstring()));
+            return p;
+        };
+        const std::wstring emulator = !in.checkEmulator.empty() ? in.checkEmulator : resolvedFolder(in.pwsh, in.release, L"ShadPS4");
+        const std::wstring relay = resolvedFolder(in.pwsh, in.release, L"ServerBin");
+        return d1l::releaseCheckLines(narrow(canonicalFolder(in.release)), launcherVersion, {part("emulator", emulator), part("relay", relay)});
+    } catch (...) {
+        return {};
+    }
+}
+
+std::string releaseCheckSection(const Inputs& in) { return d1l::releaseSectionText(releaseCheck(in), false); }
+
+std::vector<std::string> releaseCheckWarnings(const std::vector<std::string>& lines) {
+    std::vector<std::string> out;
+    for (const std::string& l : lines)
+        if (l.rfind("WARNING: ", 0) == 0) out.push_back(l.substr(9));
+    return out;
+}
+
+int gameOnlineOnlyCount(const std::wstring& game) {
+    if (game.empty()) return 0;
+    d1l::FolderFacts f;
+    scanGamePackages(game, f);
+    return f.onlineOnlyTotal;
+}
+
 std::string systemText(const Inputs& in) { return d1l::formatSystemText(gatherSystemFacts(in)); }
+
+bool probeCommit(unsigned long long bytes, std::string& error) {
+    HANDLE h = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE | SEC_COMMIT, static_cast<DWORD>(bytes >> 32), static_cast<DWORD>(bytes), nullptr);
+    if (!h) {
+        error = "Windows error " + std::to_string(GetLastError());
+        return false;
+    }
+    CloseHandle(h);
+    return true;
+}
+
+CommitReading readCommit() {
+    CommitReading r;
+    MEMORYSTATUSEX m{};
+    m.dwLength = sizeof m;
+    if (!GlobalMemoryStatusEx(&m)) {
+        r.error = "the memory status could not be read (Windows error " + std::to_string(GetLastError()) + ")";
+        return r;
+    }
+    r.ok = true;
+    r.availBytes = m.ullAvailPageFile;
+    // The page files from the registry (REG_MULTI_SZ). Unreadable = growth not known (the caller warns and does not refuse).
+    const wchar_t* key = L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management";
+    std::vector<std::string> lines;
+    bool listRead = false;
+    DWORD size = 0;
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, key, L"PagingFiles", RRF_RT_REG_MULTI_SZ, nullptr, nullptr, &size) == ERROR_SUCCESS && size >= sizeof(wchar_t)) {
+        std::vector<wchar_t> buf(size / sizeof(wchar_t) + 2, L'\0');
+        DWORD got = size;
+        if (RegGetValueW(HKEY_LOCAL_MACHINE, key, L"PagingFiles", RRF_RT_REG_MULTI_SZ, nullptr, buf.data(), &got) == ERROR_SUCCESS) {
+            listRead = true;
+            for (const wchar_t* p = buf.data(); *p; p += wcslen(p) + 1) lines.push_back(narrow(p));
+        }
+    }
+    wchar_t sys[MAX_PATH + 2] = L"";
+    const char systemDrive = (GetWindowsDirectoryW(sys, static_cast<UINT>(std::size(sys))) && sys[0] && sys[1] == L':') ? static_cast<char>(sys[0]) : 'C';
+    r.growth = d1l::pageFileGrowth(listRead, d1l::parsePagingFiles(lines), systemDrive, [](char drive, unsigned long long& out) {
+        const wchar_t root[4] = {static_cast<wchar_t>(drive), L':', L'\\', L'\0'};
+        ULARGE_INTEGER freeToCaller{}, total{}, totalFree{};
+        if (!GetDiskFreeSpaceExW(root, &freeToCaller, &total, &totalFree)) return false;
+        out = freeToCaller.QuadPart;
+        return true;
+    });
+    return r;
+}
 
 // --- Windows' event log -------------------------------------------------------------------------------------------------------------
 

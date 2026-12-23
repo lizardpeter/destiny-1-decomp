@@ -1,0 +1,247 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\arena_champion\arena_champion\arena_champion_mission2.esp
+#
+# Phase 2, phase_prison_main: the 5 rounds of Prison of Elders in the order the capture of level
+# 28 shows, then the last airlock. Each round: from round 2 on the airlock objective and
+# seq_airlock and a wait for the players (ours: a stand-in for the wait for the players at the
+# airlock (the captures show 10 to 26 s); it ends when a player is inside the airlock volume);
+# then the round's objective; 8.2 s later the round's opening line, the faction's line and the
+# salutation, the door, the music cue, and about 10 s after the cue wave 1. Waits on squads are
+# the shared rule (carry.mjs: a squad counts as fallen once reported and held at 0 for 3 s; a
+# squad never reported is carried on after 60 s, never a boss or the last fight). Then
+# seq_wave_start_<faction>, wave 2 4 s later together with the round's twist (destroy, defend or
+# vip; each ends with seq_success), then wave 3, then seq_round_end. Round 1 has no twist. A boss
+# round places the boss squad 4.5 s after the cue and its adds about 11 s after it. Which squads
+# come in which wave is the capture's; every offset and wait threshold here is ours. A hard wipe
+# resets this phase (the same annotation the strikes' phases carry) and its squads: the phase
+# starts again from its first line, so each round is guarded by where the party was (a counter in
+# the sequences script, which the reset does not rebuild) and the party resumes in the same round
+# with the same faction, twist and squads, without the airlock (ours). Not written: the step-start
+# incidents and the lifetime value between rounds (client and host details), the airlock's nav
+# point, the hop-ons and the field volumes.
+
+@hard_wipe()
+arena_champion_objective round_1_objective
+arena_champion_objective round_2_objective
+arena_champion_objective round_3_objective
+arena_champion_objective round_4_objective
+arena_champion_objective round_5_objective
+arena_champion_objective airlock_objective
+trigger_volume airlock_trigger_volume
+player_monitor airlock_player_monitor bind(airlock_trigger_volume)
+encounter_handle arena_champion_hive
+encounter_handle arena_champion_vex
+encounter_handle arena_champion_cabal
+encounter_handle arena_champion_fallen
+encounter_handle arena_champion_sequences
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    # the intro ran in pregame (see the intro phase): the rounds run active, and going active spawns the party
+    c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
+    arena_champion_cabal.world_up()
+    arena_champion_fallen.world_up()
+    arena_champion_hive.world_up()
+    arena_champion_vex.world_up()
+    # ---- round 1: hive
+    if arena_champion_sequences.round_at() <= 1:
+        arena_champion_sequences.enter(1)
+        round_1_objective.announce()
+        insertion_point()
+        sleep(8.2)  # open value: ours (the capture shows 7 to 8 s after the round objective)
+        arena_champion_sequences.start_seq_round_1()
+        arena_champion_hive.r1_round_start()
+        sleep_until(arena_champion_sequences.done_seq_round_1())
+        arena_champion_sequences.start_seq_hive()
+        sleep_until(arena_champion_sequences.done_seq_hive())
+        arena_champion_sequences.start_seq_salutation()
+        sleep_until(arena_champion_sequences.done_seq_salutation())
+        sleep(7)  # open value: ours
+        arena_champion_hive.r1_door()
+        sleep(1)  # open value: ours
+        arena_champion_sequences.start_music_cue()
+        sleep(10)
+        arena_champion_hive.r1_wave1()
+        sleep_until(arena_champion_hive.r1_wave1_down())
+        arena_champion_sequences.start_seq_wave_start_hive()
+        sleep(4)
+        arena_champion_hive.r1_wave2()
+        sleep_until(arena_champion_hive.r1_wave2_down())
+        arena_champion_hive.r1_wave3()
+        sleep_until(arena_champion_hive.r1_wave3_down())
+        arena_champion_hive.r1_exit()
+        round_1_objective.finish()
+        arena_champion_hive.r1_round_end()
+        arena_champion_sequences.start_seq_round_end()
+        sleep_until(arena_champion_sequences.done_seq_round_end())
+    # ---- round 2: vex with the vip twist
+    if arena_champion_sequences.round_at() <= 2:
+        if arena_champion_sequences.round_at() < 2:
+            airlock_objective.announce()
+            arena_champion_sequences.start_seq_airlock()
+            sleep_until(airlock_player_monitor.test_any_inside())  # ours: a stand-in for the wait for the players at the airlock (the captures show 10 to 26 s); it ends when a player is inside the airlock volume
+            airlock_objective.finish()
+            arena_champion_hive.r1_airlock_close()
+        arena_champion_sequences.enter(2)
+        round_2_objective.announce()
+        sleep(8.2)  # open value: ours (the capture shows 7 to 8 s after the round objective)
+        arena_champion_sequences.start_seq_round_2()
+        arena_champion_vex.r2_round_start()
+        sleep_until(arena_champion_sequences.done_seq_round_2())
+        arena_champion_sequences.start_seq_vex()
+        sleep_until(arena_champion_sequences.done_seq_vex())
+        arena_champion_sequences.start_seq_salutation()
+        sleep_until(arena_champion_sequences.done_seq_salutation())
+        sleep(7)  # open value: ours
+        arena_champion_vex.r2_door()
+        sleep(1)  # open value: ours
+        arena_champion_sequences.start_music_cue()
+        sleep(2.5)
+        arena_champion_vex.r2_pre()
+        sleep(7.5)
+        arena_champion_vex.r2_wave1()
+        sleep_until(arena_champion_vex.r2_wave1_down())
+        arena_champion_sequences.start_seq_wave_start_vex()
+        sleep(4)
+        arena_champion_vex.r2_wave2()
+        arena_champion_sequences.start_seq_vip_twist()
+        arena_champion_vex.r2_twist_begin()
+        sleep_until(arena_champion_vex.r2_twist_done())
+        arena_champion_sequences.start_seq_success()
+        sleep_until(arena_champion_vex.r2_wave2_down())
+        arena_champion_vex.r2_wave3()
+        sleep_until(arena_champion_vex.r2_wave3_down())
+        arena_champion_vex.r2_exit()
+        round_2_objective.finish()
+        arena_champion_vex.r2_round_end()
+        arena_champion_sequences.start_seq_round_end()
+        sleep_until(arena_champion_sequences.done_seq_round_end())
+    # ---- round 3: cabal with the destroy twist
+    if arena_champion_sequences.round_at() <= 3:
+        if arena_champion_sequences.round_at() < 3:
+            airlock_objective.announce()
+            arena_champion_sequences.start_seq_airlock()
+            sleep_until(airlock_player_monitor.test_any_inside())  # ours: a stand-in for the wait for the players at the airlock (the captures show 10 to 26 s); it ends when a player is inside the airlock volume
+            airlock_objective.finish()
+            arena_champion_vex.r2_airlock_close()
+        arena_champion_sequences.enter(3)
+        round_3_objective.announce()
+        sleep(8.2)  # open value: ours (the capture shows 7 to 8 s after the round objective)
+        arena_champion_sequences.start_seq_round_3()
+        arena_champion_cabal.r3_round_start()
+        sleep_until(arena_champion_sequences.done_seq_round_3())
+        arena_champion_sequences.start_seq_cabal()
+        sleep_until(arena_champion_sequences.done_seq_cabal())
+        arena_champion_sequences.start_seq_salutation()
+        sleep_until(arena_champion_sequences.done_seq_salutation())
+        sleep(7)  # open value: ours
+        arena_champion_cabal.r3_door()
+        sleep(1)  # open value: ours
+        arena_champion_sequences.start_music_cue()
+        sleep(2.5)
+        arena_champion_cabal.r3_pre()
+        sleep(7.5)
+        arena_champion_cabal.r3_wave1()
+        sleep_until(arena_champion_cabal.r3_wave1_down())
+        arena_champion_sequences.start_seq_wave_start_cabal()
+        sleep(4)
+        arena_champion_cabal.r3_wave2()
+        arena_champion_sequences.start_seq_destroy_twist()
+        arena_champion_cabal.r3_twist_begin()
+        sleep_until(arena_champion_cabal.r3_twist_done())
+        arena_champion_sequences.start_seq_success()
+        sleep_until(arena_champion_cabal.r3_wave2_down())
+        arena_champion_cabal.r3_wave3()
+        sleep_until(arena_champion_cabal.r3_wave3_down())
+        arena_champion_cabal.r3_exit()
+        round_3_objective.finish()
+        arena_champion_cabal.r3_round_end()
+        arena_champion_sequences.start_seq_round_end()
+        sleep_until(arena_champion_sequences.done_seq_round_end())
+    # ---- round 4: fallen with the defend twist
+    if arena_champion_sequences.round_at() <= 4:
+        if arena_champion_sequences.round_at() < 4:
+            airlock_objective.announce()
+            arena_champion_sequences.start_seq_airlock()
+            sleep_until(airlock_player_monitor.test_any_inside())  # ours: a stand-in for the wait for the players at the airlock (the captures show 10 to 26 s); it ends when a player is inside the airlock volume
+            airlock_objective.finish()
+            arena_champion_cabal.r3_airlock_close()
+        arena_champion_sequences.enter(4)
+        round_4_objective.announce()
+        sleep(8.2)  # open value: ours (the capture shows 7 to 8 s after the round objective)
+        arena_champion_sequences.start_seq_round_4()
+        arena_champion_fallen.r4_round_start()
+        sleep_until(arena_champion_sequences.done_seq_round_4())
+        arena_champion_sequences.start_seq_fallen()
+        sleep_until(arena_champion_sequences.done_seq_fallen())
+        arena_champion_sequences.start_seq_salutation()
+        sleep_until(arena_champion_sequences.done_seq_salutation())
+        sleep(7)  # open value: ours
+        arena_champion_fallen.r4_door()
+        sleep(1)  # open value: ours
+        arena_champion_sequences.start_music_cue()
+        sleep(10)
+        arena_champion_fallen.r4_wave1()
+        sleep_until(arena_champion_fallen.r4_wave1_down())
+        arena_champion_sequences.start_seq_wave_start_fallen()
+        sleep(4)
+        arena_champion_fallen.r4_wave2()
+        arena_champion_sequences.start_seq_defend_twist()
+        arena_champion_fallen.r4_twist_begin()
+        sleep_until(arena_champion_fallen.r4_twist_done())
+        arena_champion_sequences.start_seq_success()
+        sleep_until(arena_champion_fallen.r4_wave2_down())
+        arena_champion_fallen.r4_wave3()
+        sleep_until(arena_champion_fallen.r4_wave3_down())
+        arena_champion_fallen.r4_exit()
+        round_4_objective.finish()
+        arena_champion_fallen.r4_round_end()
+        arena_champion_sequences.start_seq_round_end()
+        sleep_until(arena_champion_sequences.done_seq_round_end())
+    # ---- round 5: cabal boss (sq_boss), the last round
+    if arena_champion_sequences.round_at() <= 5:
+        if arena_champion_sequences.round_at() < 5:
+            airlock_objective.announce()
+            arena_champion_sequences.start_seq_airlock()
+            sleep_until(airlock_player_monitor.test_any_inside())  # ours: a stand-in for the wait for the players at the airlock (the captures show 10 to 26 s); it ends when a player is inside the airlock volume
+            airlock_objective.finish()
+            arena_champion_fallen.r4_airlock_close()
+        arena_champion_sequences.enter(5)
+        round_5_objective.announce()
+        sleep(8.2)  # open value: ours (the capture shows 7 to 8 s after the round objective)
+        arena_champion_sequences.start_seq_round_final()
+        arena_champion_cabal.r5_round_start()
+        arena_champion_cabal.dome_down()
+        sleep_until(arena_champion_sequences.done_seq_round_final())
+        arena_champion_cabal.r5_door()
+        arena_champion_sequences.start_music_cue()
+        arena_champion_cabal.r5_cinematic()
+        arena_champion_cabal.dome_up()
+        arena_champion_sequences.start_seq_cabal_boss()
+        sleep(4.5)
+        arena_champion_cabal.r5_boss()
+        sleep(6.5)
+        arena_champion_cabal.r5_fade()
+        arena_champion_cabal.r5_adds()
+        sleep_until(arena_champion_cabal.r5_boss_down())
+        arena_champion_cabal.r5_adds_kill()
+        sleep_until_timeout(arena_champion_cabal.r5_adds_down(), 120)  # open value: ours, for a kill() that does not reach the client
+        sleep(0.8)  # ours
+        arena_champion_cabal.r5_exit()
+        round_5_objective.finish()
+        arena_champion_cabal.r5_round_end()
+        arena_champion_sequences.start_seq_round_end()
+        sleep_until(arena_champion_sequences.done_seq_round_end())
+    # ---- the last airlock and the victory line
+    airlock_objective.announce()
+    arena_champion_sequences.start_seq_airlock()
+    sleep_until(airlock_player_monitor.test_any_inside())  # ours: a stand-in for the wait for the players at the airlock (the captures show 10 to 26 s); it ends when a player is inside the airlock volume
+    airlock_objective.finish()
+    arena_champion_cabal.r5_airlock_close()
+    arena_champion_sequences.start_seq_victory()
+    sleep_until(arena_champion_sequences.done_seq_victory())

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "d1l/session.h"
 
+#include "d1l/upload.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -154,6 +156,21 @@ std::vector<TrackedProc> growSessionProcesses(std::vector<TrackedProc>& known, c
     return added;
 }
 
+bool pathIsInside(std::wstring_view path, std::wstring_view folder) {
+    const auto norm = [](std::wstring_view in) {
+        std::wstring out(in);
+        for (wchar_t& c : out) {
+            if (c == L'/') c = L'\\';
+            if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+        }
+        while (!out.empty() && out.back() == L'\\') out.pop_back();
+        return out;
+    };
+    const std::wstring f = norm(folder), p = norm(path);
+    if (f.empty() || p.size() <= f.size() + 1) return false;
+    return p.compare(0, f.size(), f) == 0 && p[f.size()] == L'\\';
+}
+
 bool isSessionEmulator(bool inJob, std::wstring_view imagePath, std::wstring_view emulatorExe, unsigned long long createdAt,
                        unsigned long long sessionStart) {
     if (inJob) return true;
@@ -207,13 +224,23 @@ std::string Command::line() const {
 }
 
 Command sessionCommand(Session s, std::string_view pwsh, std::string_view script, std::string_view name,
-                       std::string_view settingsFile, bool dryRun) {
+                       std::string_view settingsFile, bool dryRun, int activity, bool playTrace, int itemsPort, bool together, bool testTogether) {
     Command c;
     c.words = {std::string(pwsh), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", std::string(script),
-               "-Session", sessionId(s), "-Name", std::string(name)};
+               "-Session", s != Session::Orbit ? sessionId(s) : testTogether ? "test-together" : together ? "together" : "orbit",
+               "-Name", std::string(name)};
     if (!settingsFile.empty()) {
         c.words.push_back("-Settings");
         c.words.emplace_back(settingsFile);
+    }
+    if (activity > 0) {
+        c.words.push_back("-Activity");
+        c.words.push_back(std::to_string(activity));
+    }
+    if (playTrace) c.words.push_back("-PlayTrace");
+    if (itemsPort > 0) {
+        c.words.push_back("-ItemsPort");
+        c.words.push_back(std::to_string(itemsPort));
     }
     if (dryRun) c.words.push_back("-DryRun");
     return c;
@@ -241,7 +268,41 @@ bool parseLastSession(std::string_view text, Session& out) {
     return false;
 }
 
-std::string formatLastSession(Session s) { return std::string("last_session=") + sessionId(s) + "\n"; }
+namespace {
+// The value of "<key>=<digits>" in the state file (the last such line), as a positive number up to 65535.
+bool parseStateNumber(std::string_view text, std::string_view key, int& out) {
+    bool found = false;
+    std::size_t pos = 0;
+    while (pos <= text.size()) {
+        std::size_t end = text.find('\n', pos);
+        if (end == std::string_view::npos) end = text.size();
+        std::string_view line = text.substr(pos, end - pos);
+        pos = end + 1;
+        if (line.substr(0, 3) == "\xEF\xBB\xBF") line.remove_prefix(3);
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.remove_suffix(1);
+        if (line.size() > key.size() + 1 && line.substr(0, key.size()) == key && line[key.size()] == '=') {
+            const std::string v(line.substr(key.size() + 1));
+            char* stop = nullptr;
+            const long n = std::strtol(v.c_str(), &stop, 10);
+            if (*stop == '\0' && n >= 1 && n <= 65535) {
+                out = static_cast<int>(n);
+                found = true;
+            }
+        }
+    }
+    return found;
+}
+}  // namespace
+
+bool parseLastActivity(std::string_view text, int& out) { return parseStateNumber(text, "last_activity", out); }
+bool parseLastPick(std::string_view text, int& out) { return parseStateNumber(text, "last_pick", out); }
+
+std::string formatLastSession(Session s, int activity, int lastPick) {
+    std::string t = std::string("last_session=") + sessionId(s) + "\n";
+    if (activity > 0) t += "last_activity=" + std::to_string(activity) + "\n";
+    if (lastPick > 0) t += "last_pick=" + std::to_string(lastPick) + "\n";
+    return t;
+}
 
 std::string runName(int year, int month, int day, int hour, int minute, int second) {
     char buf[40];
@@ -260,7 +321,7 @@ std::string knobProblem(const std::string& key, const std::string& value) {
         }
         return n < lo || n > hi ? "is out of range " + std::to_string(lo) + "-" + std::to_string(hi) : "";
     };
-    if (key == "D1_FPS") return whole(10, 1000, true, {0});
+    if (key == "D1_FPS") return value == kFpsMonitor ? "" : whole(10, 1000, true, {0});
     if (key == "D1_FPS_FLOOR") return whole(10, 60, true);
     if (key == "D1_FPS_FAST_GUARD") return value.empty() || value == "1" || value == "2" ? "" : "must be 1, 2 or empty";
     if (key == kKnobWidth) return whole(640, 7680, false);
@@ -304,7 +365,7 @@ std::map<std::string, std::string> parseKnobs(std::string_view text, std::vector
 
 std::string writeKnobs(const std::map<std::string, std::string>& knobs) {
     std::string out =
-        "# D1 Reimagined launcher settings. Written by Destiny.exe (Settings); each line is an emulator knob\n"
+        "# Project Tiger launcher settings. Written by Destiny.exe (Settings); each line is an emulator knob\n"
         "# (the fork's d1/README.md has the table). An empty value unsets the knob. Applied at the next start.\n";
     for (const auto& [k, v] : knobs) out += k + "=" + v + "\n";
     return out;
@@ -317,10 +378,17 @@ bool validSensitivity(const std::string& v) {
     return end && *end == '\0' && d > 0.0 && d <= 100.0;
 }
 
+bool languageOk(int id) {
+    for (const int ok : {0, 1, 2, 3, 4, 5, 17}) {
+        if (id == ok) return true;
+    }
+    return false;
+}
+
 LauncherSettings settingsFromKnobs(const std::map<std::string, std::string>& knobs) {
     LauncherSettings s;
     if (const char* f = get(knobs, "D1_FULLSCREEN")) s.fullscreen = f;
-    if (const char* f = get(knobs, "D1_FPS"); f && *f) s.fps = std::atoi(f) < 0 ? -1 : std::atoi(f);
+    if (const char* f = get(knobs, "D1_FPS"); f && *f) s.fps = std::string_view(f) == kFpsMonitor ? kFpsMatchMonitor : std::atoi(f) < 0 ? -1 : std::atoi(f);
     s.showFps = isOn(knobs, "D1_OVERLAY");
     if (const char* g = get(knobs, "D1_FPS_FAST_GUARD")) s.guard = std::string_view(g) == "2" ? 2 : std::string_view(g) == "1" ? 1 : 0;
     if (const char* f = get(knobs, "D1_FPS_FLOOR"); f && *f) s.floorFps = std::atoi(f);
@@ -330,19 +398,32 @@ LauncherSettings settingsFromKnobs(const std::map<std::string, std::string>& kno
     if (const char* v = get(knobs, "D1_MOUSE_LOOK_SENS")) s.lookSens = v;
     if (const char* v = get(knobs, "D1_MOUSE_ADS_SENS")) s.adsSens = v;
     s.invertY = isOn(knobs, "D1_MOUSE_INVERT_Y");
+    s.teleport = isOn(knobs, "D1_TELEPORT");
+    if (const char* v = get(knobs, kKnobLanguage); v && *v && std::atoi(v) >= 0 && languageOk(std::atoi(v))) s.language = std::atoi(v);
     if (const char* v = get(knobs, kKnobWidth); v && knobProblem(kKnobWidth, v).empty()) s.width = std::atoi(v);
     if (const char* v = get(knobs, kKnobHeight); v && knobProblem(kKnobHeight, v).empty()) s.height = std::atoi(v);
-    s.towerNpcs = isOn(knobs, kKnobTowerNpcs);
+    // On unless the file says "0" (#1091): a file from before wrote an empty value for the old default.
+    { const char* t = get(knobs, kKnobTowerNpcs); s.towerNpcs = !(t && std::string_view(t) == "0"); }
+    s.fps60 = isOn(knobs, kKnobFps60);
+    s.native = isOn(knobs, kKnobNative);
+    s.startItems = isOn(knobs, kKnobStartItems);
+    s.autoReports = autoReportsEnabled(knobs);
+    {
+        const char* a = get(knobs, kKnobDiscord);
+        const char* b = get(knobs, "D1_DISCORD");
+        s.discord = !(a && std::string_view(a) == "0") && !(b && std::string_view(b) == "0");
+    }
     return s;
 }
 
 std::map<std::string, std::string> settingsToKnobs(const LauncherSettings& s) {
     std::map<std::string, std::string> k;
     const auto flag = [](bool on) { return std::string(on ? "1" : ""); };
-    // The D1 Video controls (which apply the resolution) stay off at the lab's default size.
-    k["D1_VIDEO"] = (s.width != 1920 || s.height != 1080) ? "1" : "0";
+    // The D1 Video controls (the F10 panel) are on at every size, 1920x1080 included. D1_FPS still sets the rate (the emulator
+    // takes it over a rate saved in config.json), and the size is written to config.json for the session (applyVideoSize).
+    k["D1_VIDEO"] = "1";
     k["D1_FULLSCREEN"] = s.fullscreen;
-    k["D1_FPS"] = s.fps < 0 ? "" : std::to_string(s.fps);
+    k["D1_FPS"] = s.fps == kFpsMatchMonitor ? kFpsMonitor : s.fps < 0 ? "" : std::to_string(s.fps);
     k["D1_OVERLAY"] = flag(s.showFps);
     k["D1_FPS_FAST_GUARD"] = s.guard == 1 ? "1" : s.guard == 2 ? "2" : "";
     k["D1_FPS_FLOOR"] = s.guard != 0 && s.floorFps > 0 ? std::to_string(s.floorFps) : "";
@@ -356,10 +437,73 @@ std::map<std::string, std::string> settingsToKnobs(const LauncherSettings& s) {
     k["D1_MOUSE_LOOK_SENS"] = s.lookSens;
     k["D1_MOUSE_ADS_SENS"] = s.adsSens;
     k["D1_MOUSE_INVERT_Y"] = flag(s.invertY);
+    k["D1_TELEPORT"] = flag(s.teleport);
+    k[kKnobLanguage] = s.language >= 0 ? std::to_string(s.language) : "";
     k[kKnobWidth] = std::to_string(s.width);
     k[kKnobHeight] = std::to_string(s.height);
-    k[kKnobTowerNpcs] = flag(s.towerNpcs);
+    k[kKnobTowerNpcs] = s.towerNpcs ? "" : "0";
+    k[kKnobFps60] = flag(s.fps60);
+    k[kKnobNative] = flag(s.native);
+    k[kKnobStartItems] = flag(s.startItems);
+    // On is the default and is written as an empty value (read as on); "0" is the player's choice to turn it off.
+    k[kKnobAutoReports] = s.autoReports ? "" : "0";
+    k[kKnobDiscord] = s.discord ? "" : "0";
     return k;
+}
+
+void setDisplayKnobs(std::map<std::string, std::string>& knobs, const LauncherSettings& s) {
+    const auto all = settingsToKnobs(s);
+    for (const char* key : {"D1_VIDEO", "D1_FULLSCREEN", "D1_FPS", "D1_OVERLAY", "D1_FPS_FAST_GUARD", "D1_FPS_FLOOR", kKnobWidth, kKnobHeight, kKnobFps60}) {
+        knobs[key] = all.at(key);
+    }
+    if (s.fps == -1) knobs.erase("D1_FPS");
+}
+
+void setControlsKnobs(std::map<std::string, std::string>& knobs, const LauncherSettings& s) {
+    const auto all = settingsToKnobs(s);
+    for (const char* key : {"D1_PC_LAYOUT", "D1_MOUSE_CURSOR", "D1_MOUSE_BUTTONS", "D1_MOUSE_LOOK", "D1_PAD_KEEP_KEYBOARD", "D1_KBM_PROMPTS",
+                            "D1_MOUSE_LOOK_SENS", "D1_MOUSE_ADS_SENS", "D1_MOUSE_INVERT_Y"}) {
+        knobs[key] = all.at(key);
+    }
+}
+
+void setGameKnobs(std::map<std::string, std::string>& knobs, const LauncherSettings& s) {
+    const auto all = settingsToKnobs(s);
+    for (const char* key : {kKnobDiscord, kKnobNative, kKnobTowerNpcs, kKnobStartItems}) knobs[key] = all.at(key);
+    if (const auto old = knobs.find("D1_DISCORD"); old != knobs.end() && (old->second.empty() || (s.discord && old->second == "0"))) knobs.erase(old);
+}
+
+int monitorFpsCap(int refreshHz) {
+    return refreshHz <= 1 ? -1 : std::clamp(refreshHz - 3, 30, 1000);  // 0 and 1 are what Windows reports for "hardware default"
+}
+
+std::string resolveMonitorFps(std::string_view text, int refreshHz) {
+    std::string out;
+    bool found = false;
+    std::size_t pos = 0;
+    while (pos < text.size()) {
+        std::size_t end = text.find('\n', pos);
+        if (end == std::string_view::npos) end = text.size();
+        const std::string_view line = text.substr(pos, end - pos);
+        pos = end + 1;
+        const std::size_t eq = line.find('=');
+        if (eq != std::string_view::npos && trim(line.substr(0, eq)) == "D1_FPS" && trim(line.substr(eq + 1)) == kFpsMonitor) {
+            found = true;
+            continue;
+        }
+        out.append(line).push_back('\n');
+    }
+    if (!found) return std::string(text);
+    if (const int cap = monitorFpsCap(refreshHz); cap > 0) out += "D1_FPS=" + std::to_string(cap) + "\n";
+    return out;
+}
+
+void setKnobsFromPanel(std::map<std::string, std::string>& knobs, int width, int height, int fps) {
+    if (width > 0 && height > 0) {
+        knobs[kKnobWidth] = std::to_string(width);
+        knobs[kKnobHeight] = std::to_string(height);
+    }
+    if (fps >= 0) knobs["D1_FPS"] = std::to_string(fps);
 }
 
 }  // namespace d1l

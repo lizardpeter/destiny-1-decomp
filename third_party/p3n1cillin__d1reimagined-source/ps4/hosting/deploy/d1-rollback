@@ -1,0 +1,11 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# d1-rollback [rev]: point /srv/d1/current at the previous release (or <rev>). Running sets are untouched. Logs to the deploy feed.
+set -euo pipefail
+cur=$(basename $(readlink -f /srv/d1/current))
+to=${1:-$(ls -1dt /srv/d1/releases/*/ | xargs -n1 basename | grep -v -x "$cur" | head -1)}
+[[ -d /srv/d1/releases/$to ]] || { echo "no release $to"; exit 1; }
+ln -sfn /srv/d1/releases/$to /srv/d1/current.new && mv -T /srv/d1/current.new /srv/d1/current
+mkdir -p /var/lib/d1-autodeploy
+printf "{\"result\": \"rolled_back\", \"commit\": \"%s\", \"back_to\": \"%s\", \"reason\": \"manual d1-rollback\", \"at\": \"%s\"}\n" $cur $to $(date -u +%FT%TZ) >> /var/lib/d1-autodeploy/deploys.jsonl
+echo "current: $cur -> $to"

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// D1 Reimagined launcher - playing on the project's hosted servers (the VPS): which servers a start uses, the tester key (its shape,
+// Project Tiger launcher - playing on the project's hosted servers (the VPS): which servers a start uses, the tester key (its shape,
 // its masking, its file), the answer of GET https://d1reimagined.com/api/tester/relay, the retry rules of the session script's exit
 // codes 75 and 76, and the child environment block that carries the relay address. Portable (std only, no Windows calls), unit tested.
 // The WinHTTP call, the key file and the dialogs are src/hosted_win.cpp and the screens.
@@ -70,6 +70,86 @@ bool relayUrlOk(std::string_view url);
 // kServerMessageMax characters (with "..." when it was longer).
 std::string cleanServerMessage(std::string_view raw);
 
+// --- sign in with Discord (the tester key without copy and paste) ----------------------------------------------------------------
+// POST kLinkEndpoint (no body) starts a link; the launcher opens `link` in the browser and polls kLinkPollEndpoint with the poll token as a
+// Bearer token. The poll token and the key are secrets: never logged, shown, written (but the key into tester-key.txt) or put in a report.
+constexpr const char* kLinkEndpoint = "https://d1reimagined.com/api/tester/link";
+constexpr const char* kLinkPollEndpoint = "https://d1reimagined.com/api/tester/link/poll";
+constexpr const char* kLinkOpenPrefix = "https://d1reimagined.com/api/tester/link/open?c=";
+constexpr std::size_t kLinkUrlMax = 300;
+constexpr int kLinkMinIntervalSeconds = 2;
+constexpr int kLinkMaxIntervalSeconds = 60;
+constexpr int kLinkMaxExpiresSeconds = 900;
+constexpr int kLinkMaxRetryAfterSeconds = 300;
+// The exact prefix, at most kLinkUrlMax characters, something after the prefix, only printable ASCII without blanks, quotes or backslash.
+bool linkUrlOk(std::string_view link);
+// 4 + "-" + 4 characters of 0-9 A-Z without I, L, O, U.
+bool linkCodeOk(std::string_view code);
+// 43 characters of A-Z a-z 0-9 _ -.
+bool linkPollTokenOk(std::string_view token);
+enum class LinkStartResult { Ok, RateLimited, Paused, Unreachable, Unknown };
+struct LinkStart {
+    LinkStartResult result = LinkStartResult::Unreachable;
+    int status = 0;
+    std::string code, link, poll;  // Ok only; poll is a secret
+    int intervalSeconds = 0;       // Ok: clamped to kLinkMinIntervalSeconds..kLinkMaxIntervalSeconds
+    int expiresSeconds = 0;        // Ok: at most kLinkMaxExpiresSeconds
+    int retryAfterSeconds = 0;     // RateLimited: Retry-After (0 when none)
+    std::string message;           // the server's "message", cleaned
+};
+// `status` 0 = no connection. 200 needs valid code, link, poll, interval and expires_in (else Unknown).
+LinkStart parseLinkStart(int status, std::string_view body, std::string_view retryAfter);
+enum class LinkPollResult { Pending, Key, RoleMissing, Declined, Expired, Limited, RateLimited, Paused, Unreachable, Unknown };
+struct LinkPoll {
+    LinkPollResult result = LinkPollResult::Unreachable;
+    int status = 0;
+    std::string key;            // Key only: as parseTesterKey stores it; a secret
+    int retryAfterSeconds = 0;  // RateLimited: seconds to wait (Retry-After, at most kLinkMaxRetryAfterSeconds; 0 when none)
+    std::string message;
+};
+LinkPoll parseLinkPoll(int status, std::string_view body, std::string_view retryAfter);
+// One plain sentence for a start that did not give a link, and for a poll that ended without a key. Fixed words (the server's message,
+// when there is one, is added by the caller); "" for Ok, Pending, Key and RateLimited of a poll.
+std::string linkStartText(const LinkStart& s);
+std::string linkStopText(const LinkPoll& p);
+
+// --- your own local servers (D1_LOCAL_RELAY_URL) ------------------------------------------------------------------------------
+// launcher.env D1_LOCAL_RELAY_URL=<address> points Play at a relay the tester runs on this PC (the local servers kit) instead of the
+// hosted one: the launcher then does not ask the website for an address, and uses this one exactly as it uses the website's. Accepted:
+// ws:// or wss:// (any letter case), a host that is exactly 127.0.0.1, localhost or [::1], an optional :port of 1 to 5 digits with a value of
+// 1 to 65535 (leading zeros allowed; the default is 80 for ws and 443 for wss), then nothing or a path starting with /; no user info, '?' or
+// '#' before the path. Printable ASCII only, no blanks, quotes or backslash, at most 512 bytes. A plain ws:// to any other host is never
+// accepted (the tester key would cross the network in clear). d1-relay's url_allowed and the session scripts hold the same rule for ws://.
+constexpr const char* kKnobLocalRelay = "D1_LOCAL_RELAY_URL";
+struct LocalRelay {
+    enum class State { Off, Active, Rejected };
+    State state = State::Off;  // Off: no value (missing, empty or blanks)
+    std::string url;           // Active: the address, scheme and host in lower case, the rest as given
+    std::string hostPort;      // Active: "host:port" for the Home label ("[::1]:8475"; the default port filled in)
+    std::string reason;        // Rejected: plain words, never the address
+};
+LocalRelay parseLocalRelay(std::string_view knobValue);
+// The whole launcher.env: Absent (no file) is Off; Unreadable (the file exists and cannot be read) and a file that is UTF-16 (a byte order
+// mark, or NUL bytes) are Rejected, as is a line whose key is D1_LOCAL_RELAY_URL in any other letter case (also with blanks around the =):
+// a setting that is there but would be missed is never taken for "not set". Otherwise the last D1_LOCAL_RELAY_URL line goes to parseLocalRelay.
+enum class EnvFile { Absent, Unreadable, Read };
+LocalRelay localRelayFromEnvFile(std::string_view text, EnvFile file);
+// The Home line for a rejected value.
+std::string localServersRejectedBanner(std::string_view reason);
+// "Servers: your own local servers (<host:port>)": shown on Home whenever a local address is active.
+std::string localServersLabel(std::string_view hostPort);
+// The Play error for a rejected value: "D1_LOCAL_RELAY_URL in launcher.env is not a local address: <reason>".
+std::string localRelayRejectedText(std::string_view reason);
+
+// --- the test server (D1_TEST_RELAY_URL) -------------------------------------------------------------------------------------
+// launcher.env D1_TEST_RELAY_URL=wss://... is the separate endpoint of the "Test server" choice: Play connects like Our servers but to this
+// address, with no request to the website for one. Never hardcoded; "" when missing, empty or not a valid relay address (relayUrlOk).
+constexpr const char* kKnobTestRelay = "D1_TEST_RELAY_URL";
+std::string testRelayFromEnvText(std::string_view envText);
+
+// --- friends (GET/POST <site>/api/friends, the tester key as the Bearer token) ----------------------------------------------------
+constexpr const char* kFriendsEndpoint = "https://d1reimagined.com/api/friends";
+
 // A Retry-After header (seconds) as whole minutes, rounded up, at least 1; 0 for no number (a date, empty, too long).
 int retryAfterMinutesOf(std::string_view header);
 
@@ -114,6 +194,11 @@ std::string retryTitle(RetryKind kind);
 std::string retryText(RetryKind kind, int secondsLeft);
 // Shown when a new key is still not known after kKeyNewMaxSeconds.
 std::string keyNewGaveUpText();
+// A hosted start that has run this long with no emulator yet is waiting on our servers (the connection program waits up to about 5 minutes
+// for the servers to set up the session); the detail line then says so in plain words instead of leaving a bare counter. "" before that,
+// and once the emulator has started.
+constexpr int kHostedSlowSeconds = 20;
+std::string hostedWaitDetail(long long secondsSinceStart, bool emulatorStarted);
 
 // --- the child's environment -----------------------------------------------------------------------------------------------
 constexpr const wchar_t* kRelayUrlEnv = L"D1_LAUNCHER_RELAY_URL";
@@ -137,6 +222,9 @@ bool setupOpensAfterFailure(bool tester, std::string_view refused, std::string_v
 // asking for a bug report, or else one plain sentence and no log text; otherwise startFailureText with the secrets hidden.
 std::string windowFailureText(std::string_view refused, std::string_view bootErr, std::string_view logTail, std::string_view logPath,
                               bool tester, bool hostedMode, const std::vector<std::string>& secrets, std::string_view emulatorLog = {});
+// Whether the start script's log tail holds its refusal for a game or servers of this install that are still running (the fixed wording of
+// Start-D1Session.ps1). That is the player's own situation, not a crash: the window says one fixed sentence (no paths) and no crash report is filed.
+bool installStillRunningRefusal(std::string_view logTail);
 // The dry-run problem lines of the preflight dialog: secrets hidden; in hosted mode also without a line that names the servers.
 std::string windowProblemLines(std::string_view lines, bool hostedMode, const std::vector<std::string>& secrets);
 

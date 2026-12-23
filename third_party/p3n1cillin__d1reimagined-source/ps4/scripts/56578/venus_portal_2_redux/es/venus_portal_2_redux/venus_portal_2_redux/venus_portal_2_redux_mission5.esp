@@ -15,9 +15,13 @@ script init(): pass
 
 script complete(): pass
 
+# Ends at its place (ours: inferred from the objective ending in a trigger row and from a tester's
+# run, where the fight beside it was never reported cleared and the phase never ended): the place
+# trigger is armed first and the phase ends on it alone; the encounter keeps running on its own thread.
 script main():
+    pt_technogod_obj.reset()
     pf_goto_technogod.announce()
     enc_baby_dock_portal2_redux.begin_back()
-    sleep_until(enc_baby_dock_portal2_redux.back_cleared())
-    sleep_until(pt_technogod_obj.is_triggered())
+    # Ends at the place or when the encounter's squads are dead (ours): the place trigger may never be reported.
+    sleep_until(pt_technogod_obj.is_triggered() or enc_baby_dock_portal2_redux.back_cleared())
     pf_goto_technogod.finish()

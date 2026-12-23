@@ -18,6 +18,23 @@
 @activity_bundle("enc_warbase_m05")
 bool bridge_done = false
 bool boss_done = false
+bool placed_sq_bridge_a_a = false
+bool placed_sq_bridge_b_a = false
+bool placed_sq_lastline = false
+bool placed_sq_dropship = false
+bool placed_sq_bridge_a_b = false
+bool placed_sq_lastline_top_a = false
+bool placed_sq_bridge_b_b = false
+bool placed_sq_bridge_b_c = false
+bool placed_sq_preboss1 = false
+bool placed_sq_preboss2 = false
+bool placed_sq_boss_intro = false
+bool placed_sq_boss = false
+bool placed_sq_boss_reinforce = false
+bool placed_sq_boss_wave_a = false
+bool placed_sq_dropship_c2 = false
+bool placed_sq_boss_wave_b = false
+bool placed_sq_dropship_c1 = false
 trigger_volume tv_hardpoint
 player_trigger pt_hardpoint bind(tv_hardpoint)
 trigger_volume tv_bridge_spawn
@@ -34,6 +51,7 @@ trigger_volume tv_legionary_sq2
 player_trigger pt_legionary_sq2 bind(tv_legionary_sq2)
 trigger_volume tv_phalanx_trench
 player_trigger pt_phalanx_trench bind(tv_phalanx_trench)
+objective obj_warbase_ch3
 squad sq_bridge_a_a
 squad sq_bridge_b_a
 squad sq_lastline
@@ -51,14 +69,88 @@ squad sq_dropship_c2
 squad sq_boss_wave_a
 squad sq_dropship_c1
 squad sq_boss_wave_b
+act_mars_m05_warbase_squadwait cw_0
+act_mars_m05_warbase_squadwait cw_1
+act_mars_m05_warbase_squadwait cw_2
+act_mars_m05_warbase_squadwait cw_3
+act_mars_m05_warbase_squadwait cw_4
+act_mars_m05_warbase_squadwait cw_5
+act_mars_m05_warbase_squadwait cw_6
+act_mars_m05_warbase_squadwait cw_7
+act_mars_m05_warbase_squadwait cw_8
+
+# The wait on a squad (ours, see act_mars_m05_warbase_squadwait.esu): a squad named in a squads_dead() list has a wait instance; any other squad keeps the plain count.
+def carry_mark(sq):
+    if sq == sq_bridge_a_a:
+        cw_0.mark()
+    if sq == sq_bridge_b_a:
+        cw_1.mark()
+    if sq == sq_lastline:
+        cw_2.mark()
+    if sq == sq_dropship:
+        cw_3.mark()
+    if sq == sq_lastline_top_a:
+        cw_4.mark()
+    if sq == sq_bridge_a_b:
+        cw_5.mark()
+    if sq == sq_bridge_b_b:
+        cw_6.mark()
+    if sq == sq_bridge_b_c:
+        cw_7.mark()
+    if sq == sq_boss:
+        cw_8.mark()
+    pass
+
+def squad_gone(sq):
+    if sq == sq_bridge_a_a:
+        return cw_0.gone(sq_bridge_a_a, "sq_bridge_a_a", false, "")
+    if sq == sq_bridge_b_a:
+        return cw_1.gone(sq_bridge_b_a, "sq_bridge_b_a", false, "")
+    if sq == sq_lastline:
+        return cw_2.gone(sq_lastline, "sq_lastline", false, "")
+    if sq == sq_dropship:
+        return cw_3.skip("sq_dropship")
+    if sq == sq_lastline_top_a:
+        return cw_4.gone(sq_lastline_top_a, "sq_lastline_top_a", false, "")
+    if sq == sq_bridge_a_b:
+        return cw_5.gone(sq_bridge_a_b, "sq_bridge_a_b", false, "")
+    if sq == sq_bridge_b_b:
+        return cw_6.gone(sq_bridge_b_b, "sq_bridge_b_b", false, "")
+    if sq == sq_bridge_b_c:
+        return cw_7.gone(sq_bridge_b_c, "sq_bridge_b_c", false, "")
+    if sq == sq_boss:
+        return cw_8.gone(sq_boss, "sq_boss", true, "in the last fight of this world, before its end")
+    return sq.alive_count() == 0
+
+@startup()
+script carry_clock():
+    n = 0
+    while true:
+        sleep(1)
+        held = false
+        held = cw_0.observe(sq_bridge_a_a, "sq_bridge_a_a", false, "") or held
+        held = cw_1.observe(sq_bridge_b_a, "sq_bridge_b_a", false, "") or held
+        held = cw_2.observe(sq_lastline, "sq_lastline", false, "") or held
+        held = cw_4.observe(sq_lastline_top_a, "sq_lastline_top_a", false, "") or held
+        held = cw_5.observe(sq_bridge_a_b, "sq_bridge_a_b", false, "") or held
+        held = cw_6.observe(sq_bridge_b_b, "sq_bridge_b_b", false, "") or held
+        held = cw_7.observe(sq_bridge_b_c, "sq_bridge_b_c", false, "") or held
+        held = cw_8.observe(sq_boss, "sq_boss", true, "in the last fight of this world, before its end") or held
+        if held:
+            n = n + 1
+            if n >= 60:
+                n = 0
+                print("act_mars_m05_warbase: no squad report from the game yet in this world: waits hold")
 
 def place_group(squads):
     for sq in squads:
+        carry_mark(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            carry_mark(sq)
             sq.place()
 
 def place_squads(squads, groups):
@@ -66,20 +158,24 @@ def place_squads(squads, groups):
     place_arrays(groups)
 
 def group_dead(squads):
+    ok = true
     for sq in squads:
-        if sq.alive_count() > 0:
-            return false
-    return true
+        if not squad_gone(sq):
+            ok = false
+    return ok
 
 def arrays_dead(groups):
+    ok = true
     for group in groups:
         for sq in group:
-            if sq.alive_count() > 0:
-                return false
-    return true
+            if not squad_gone(sq):
+                ok = false
+    return ok
 
 def squads_dead(squads, groups):
-    return group_dead(squads) and arrays_dead(groups)
+    a = group_dead(squads)
+    b = arrays_dead(groups)
+    return a and b
 
 # Place a group (single squads and arrays of squads) and wait for it to be dead.
 def fight(squads, groups):
@@ -92,39 +188,109 @@ def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
 
-def begin_bridge():
-    sc_bridge.wake()
+# A squad down by n of its size (ours: counted only once the client reported it alive).
+def thinned(sq, size, n):
+    return sq.was_reported_alive() and sq.alive_count() <= size - n
 
-# The squads in the order one run of the live capture shows them activate; the triggers are read from the names (ours).
-script sc_bridge():
-    sleep_until(pt_bridge_spawn.is_triggered())
-    place_squads([sq_bridge_a_a, sq_bridge_b_a, sq_lastline, sq_dropship], [])
-    sleep_until(pt_bridge_approach.is_triggered())
-    place_squads([sq_lastline_top_a], [])
-    place_squads([sq_bridge_a_b], [])
-    place_squads([sq_bridge_b_b], [])
-    place_squads([sq_bridge_b_c], [])
-    sleep_until(squads_dead([sq_bridge_a_a, sq_bridge_b_a, sq_lastline, sq_dropship, sq_lastline_top_a, sq_bridge_a_b, sq_bridge_b_b, sq_bridge_b_c], []))
+# the squads of the bundle are pointed at its objective; the bridge's front squads come when the party is close to the bridge
+def begin_bridge():
+    for sq in [sq_bridge_a_a, sq_bridge_b_a, sq_lastline, sq_dropship, sq_lastline_top_a, sq_bridge_a_b, sq_bridge_b_b, sq_bridge_b_c, sq_preboss1, sq_preboss2, sq_boss_intro, sq_boss, sq_boss_reinforce, sq_dropship_c2, sq_boss_wave_a, sq_dropship_c1, sq_boss_wave_b]:
+        sq.set_objective(obj_warbase_ch3)
+    lane_front.wake()
+    lane_rear.wake()
+    lane_preboss.wake()
+
+# The bridge as lanes of beats (see beats.mjs; the 56578 reference notes' tasks, triggers and gaps; the dropship is only placed, its flight is not written).
+script lane_front():
+    pt_bridge_spawn_close.reset()
+    sleep_until(pt_bridge_spawn_close.is_triggered())
+    sleep(1)
+    sq_bridge_a_a.set_task("0xAA177D62")
+    carry_mark(sq_bridge_a_a)
+    sq_bridge_a_a.place()
+    placed_sq_bridge_a_a = true
+    sq_bridge_b_a.set_task("0xAA177D61")
+    carry_mark(sq_bridge_b_a)
+    sq_bridge_b_a.place()
+    placed_sq_bridge_b_a = true
+    sq_lastline.set_task("0x14D4C3BE")
+    carry_mark(sq_lastline)
+    sq_lastline.place()
+    placed_sq_lastline = true
+    carry_mark(sq_dropship)
+    sq_dropship.place()
+    placed_sq_dropship = true
+    sleep(2)
+    sleep_until(placed_sq_bridge_a_a and squads_dead([sq_bridge_a_a], []))
+    sleep(2)
+    sq_bridge_a_b.set_task("0xAA177D62")
+    carry_mark(sq_bridge_a_b)
+    sq_bridge_a_b.place()
+    placed_sq_bridge_a_b = true
+    sleep(1)
+    sq_lastline_top_a.set_task("0x4970B3CA")
+    carry_mark(sq_lastline_top_a)
+    sq_lastline_top_a.place()
+    placed_sq_lastline_top_a = true
+    sleep_until(placed_sq_bridge_a_a and squads_dead([sq_bridge_a_a], []) and placed_sq_bridge_b_a and squads_dead([sq_bridge_b_a], []) and placed_sq_lastline and squads_dead([sq_lastline], []) and placed_sq_dropship and squads_dead([sq_dropship], []) and placed_sq_lastline_top_a and squads_dead([sq_lastline_top_a], []) and placed_sq_bridge_a_b and squads_dead([sq_bridge_a_b], []) and placed_sq_bridge_b_b and squads_dead([sq_bridge_b_b], []) and placed_sq_bridge_b_c and squads_dead([sq_bridge_b_c], []))
     bridge_done = true
+
+script lane_rear():
+    sleep_until(pt_bridge_spawn_close.is_triggered())
+    sleep(3)
+    sleep_until(placed_sq_bridge_b_a and squads_dead([sq_bridge_b_a], []))
+    sq_bridge_b_b.set_task("0xAA177D61")
+    carry_mark(sq_bridge_b_b)
+    sq_bridge_b_b.place()
+    placed_sq_bridge_b_b = true
+    sleep(2)
+    sleep_until(placed_sq_bridge_b_b and squads_dead([sq_bridge_b_b], []))
+    sleep(1)
+    sq_bridge_b_c.set_task("0xAA177D61")
+    carry_mark(sq_bridge_b_c)
+    sq_bridge_b_c.place()
+    placed_sq_bridge_b_c = true
+
+script lane_preboss():
+    pt_preboss.reset()
+    sleep_until(pt_preboss.is_triggered())
+    sleep(1.4)
+    sq_preboss1.set_task("0x9AFB7BE3")
+    sq_preboss1.place()
+    placed_sq_preboss1 = true
+    sq_preboss2.set_task("0x9AFB7BE3")
+    sq_preboss2.place()
+    placed_sq_preboss2 = true
 
 def bridge_cleared():
     return bridge_done
 
+# The boss comes about 40 s after the first button, once the key's own show has run (its objects are not written, so the wait stands for them); the intro
+# squad, the boss and its reinforcement 5 s later, then the two dropships with the waves they carry (the waves and the reinforcement are the capture's).
 def begin_boss():
-    sc_boss.wake()
+    lane_boss.wake()
 
-script sc_boss():
-    sleep_until(pt_preboss.is_triggered())
-    place_squads([sq_preboss1, sq_preboss2], [])
-    sleep_until(pt_boss.is_triggered())
-    place_squads([sq_boss_intro], [])
-    place_squads([sq_boss], [])
-    place_squads([sq_boss_reinforce], [])
-    place_squads([sq_dropship_c2], [])
-    place_squads([sq_boss_wave_a], [])
-    place_squads([sq_dropship_c1], [])
-    place_squads([sq_boss_wave_b], [])
-    sleep_until(squads_dead([sq_boss], []))
+script lane_boss():
+    sleep(39.7)
+    sq_boss_intro.place()
+    placed_sq_boss_intro = true
+    sleep(5)
+    carry_mark(sq_boss)
+    sq_boss.place()
+    placed_sq_boss = true
+    sq_boss_reinforce.place()
+    placed_sq_boss_reinforce = true
+    sleep(10)
+    sq_boss_wave_a.place()
+    placed_sq_boss_wave_a = true
+    sq_dropship_c2.place()
+    placed_sq_dropship_c2 = true
+    sleep(3)
+    sq_boss_wave_b.place()
+    placed_sq_boss_wave_b = true
+    sq_dropship_c1.place()
+    placed_sq_dropship_c1 = true
+    sleep_until(placed_sq_boss and squads_dead([sq_boss], []))
     boss_done = true
 
 def boss_cleared():

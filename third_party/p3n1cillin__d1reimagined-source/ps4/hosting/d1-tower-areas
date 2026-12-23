@@ -1,0 +1,28 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# d1-tower-areas [OUT_DIR]: the world tables that serve ALL the Tower's areas (the sessions' D1_AH_WORLD_TABLE points
+# at ${PRIVATE}/tower-areas/...). Built from the current release's own fixtures with tools/ps4_setup/d1-tower-npcs.py
+# (a diagnostic stand-in list: see that tool). Writes into OUT_DIR (default <D1H_PRIVATE>/tower-areas):
+#   sensor-clients-city_tower_all-areas.txt           the extended Tower list
+#   world-table-tower-all-areas.txt                   tower sessions (world-table-tower.txt, Tower rows retargeted)
+#   world-table-cine-live-tower-all-areas.txt         orbit and mission1 sessions (world-table-cine-live.txt, Tower rows retargeted)
+#   <every other mission fixture>                     a symlink into the current release, so a deploy updates them
+# Needs no game files: only the repo's fixtures. D1H_SRC is the checkout the tool is taken from.
+set -euo pipefail
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/d1h-common.sh"
+SRC=${D1H_SRC:-$(cd "$D1H_HERE/../.." && pwd)}
+out=${1:-$D1H_PRIVATE/tower-areas}
+fx=$D1H_CURRENT/repo/ps4/fixtures/56578
+[[ -d $fx/mission ]] || { echo "d1-tower-areas: no release at $D1H_CURRENT (run d1-release first)" >&2; exit 1; }
+tool=$SRC/tools/ps4_setup/d1-tower-npcs.py
+[[ -f $tool ]] || { echo "d1-tower-areas: missing $tool" >&2; exit 1; }
+list=sensor-clients-city_tower_all-areas.txt
+mkdir -p "$out"
+python3 -I "$tool" --out "$out/$list" --world-table "$out/world-table-tower-all-areas.txt" \
+  --orbit-table "$out/world-table-cine-live-tower-all-areas.txt" --fixtures "$fx"
+for f in "$fx"/mission/*; do
+  b=$(basename "$f")
+  [[ -e $out/$b && ! -L $out/$b ]] && continue
+  ln -sfn "$D1H_CURRENT/repo/ps4/fixtures/56578/mission/$b" "$out/$b"
+done
+echo "d1-tower-areas: wrote $out"

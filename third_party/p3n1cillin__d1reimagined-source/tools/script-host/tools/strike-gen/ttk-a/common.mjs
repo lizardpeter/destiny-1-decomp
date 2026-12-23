@@ -1,9 +1,50 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
-import { HDR, OUT, write, wrapComment, HELPERS, WAIT_FALL } from "./lib.mjs";
+import { bundleKit, className, finalSquads, hasMembers, registerWorld, slotMode, NAMED_TARGETS, waitClass, waitedSquads } from "../carry.mjs";
+import { fnv1 } from "../h.mjs";
+import { HDR, OUT, loadWorld, write, wrapComment, HELPERS, WAIT_FALL } from "./lib.mjs";
 const BS = String.fromCharCode(92);
+
+// The three objective classes are written when the script ends: a class is written only if a phase uses it, and an
+// objective whose export holds <phase>.<objective>._nav_point uses the class's _nav variant (the same text plus the nav
+// point member, its activation before set_active() and its clearing in finish()).
+const classes = new Map(); // path -> text
+const used = new Set(); // paths of the classes a phase instantiates
+const worlds = new Map();
+const names = (W) => {
+  if (!worlds.has(W)) worlds.set(W, new Set(loadWorld(W).j.bundles.flatMap((b) => b.rows.map((r) => r.name))));
+  return worlds.get(W);
+};
+const NAV_NOTE = "# The objective also has a navigation point (row <phase>.<objective>._nav_point): the waypoint it shows while it is active,\n# set before the objective goes active and cleared when it is finished.\n";
+function navVariant(text, W, base) {
+  const head = `es${BS}${W}${BS}${W}_${base}.esu`;
+  if (!text.includes(head)) throw new Error(`class text has no ${head}`);
+  let out = text.replace(head, `es${BS}${W}${BS}${W}_${base}_nav.esu`);
+  out = out.replace("\nplayer_objective _player_objective\n", `\n${NAV_NOTE}\nplayer_objective _player_objective\n`);
+  const at = out.indexOf("\n\ndef ");
+  out = `${out.slice(0, at)}\nnav_point _nav_point${out.slice(at)}`;
+  out = out.replace("    _player_objective.set_active()", "    _player_objective.nav_point_activate(_nav_point)\n    _player_objective.set_active()");
+  return out.replace("    _player_objective.set_complete()\n", "    _player_objective.set_complete()\n    _player_objective.nav_point_clear()\n");
+}
+function useClasses(W, row, text) {
+  const dir = `${OUT}/${W}/es/${W}`;
+  const wired = text.replace(new RegExp(`^${W}_(objective|goto_area|goto) ([A-Za-z0-9_]+)$`, "gm"), (line, base, name) => {
+    if (!names(W).has(`${row}.${name}._nav_point`) || !names(W).has(`${row}.${name}._player_objective`)) return line;
+    const path = `${dir}/${W}_${base}_nav.esu`;
+    if (!classes.has(path)) classes.set(path, navVariant(classes.get(`${dir}/${W}_${base}.esu`), W, base));
+    used.add(path);
+    return `${W}_${base}_nav ${name}`;
+  });
+  for (const m of wired.matchAll(new RegExp(`^${W}_(objective|goto_area|goto)(_nav)? [A-Za-z0-9_]+$`, "gm"))) used.add(`${dir}/${W}_${m[1]}${m[2] ?? ""}.esu`);
+  return wired;
+}
+process.on("exit", () => {
+  for (const [path, text] of classes) if (used.has(path)) write(path, text);
+});
+
 export function esus(W) {
   const dir = `${OUT}/${W}/es/${W}`;
+  const write = (path, text) => classes.set(path, text);
   write(`${dir}/${W}_objective.esu`, HDR + `#
 # es${BS}${W}${BS}${W}_objective.esu
 #
@@ -54,6 +95,7 @@ def announce():
     _player_objective.set_incoming()
     sleep_until_timeout(_incoming_sequence.is_done(), 15)  # open value (see ${W}_objective.esu)
     _player_objective.set_active()
+    _player_trigger.reset()
 
 def reached():
     return _player_trigger.is_triggered()
@@ -86,6 +128,7 @@ def announce():
     _player_objective.set_incoming()
     sleep_until_timeout(_incoming_sequence.is_done(), 15)  # open value (see ${W}_objective.esu)
     _player_objective.set_active()
+    _player_trigger.reset()
 
 def reached():
     return _player_trigger.is_triggered()
@@ -127,6 +170,8 @@ script ss_${W}():
   write(`${dir}/${W}.es`, body);
 }
 export function mission(W, n, total, row, comment, decls, body, extra = "", end = false) {
+  decls = useClasses(W, row, decls);
+  phaseTexts.set(W, [...(phaseTexts.get(W) ?? []), { n, body }]);
   write(`${OUT}/${W}/es/${W}/${W}/${W}_mission${n}.esp`, HDR + `#
 # es${BS}${W}${BS}${W}${BS}${W}_mission${n}.esp
 #
@@ -136,12 +181,44 @@ ${decls.trim()}
 script init(): pass
 
 ${end ? `script complete():
-    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # convention from the restored scripts, unverified` : "script complete(): pass"}
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # convention from the #506 scripts, unverified` : "script complete(): pass"}
 ${extra}
 ${body.trim()}
 `);
 }
+const pending = []; // the encounters, written when the script ends (their last kill wait is known once every phase is)
+const phaseTexts = new Map(); // world -> [{ n, body }]
 export function encounter(W, file, bundleExpr, comment, decls, body, { waitFall = false } = {}) {
+  pending.push({ W, file, bundleExpr, comment, decls, body, waitFall });
+}
+process.on("exit", () => {
+  const byWorld = new Map();
+  for (const e of pending) byWorld.set(e.W, [...(byWorld.get(e.W) ?? []), e]);
+  for (const [W, list] of byWorld) {
+    const arraysOf = (decls) => new Map([...decls.matchAll(/^static_array<squad, (\d+)> (\w+)$/gm)].map((m) => [m[2], Number(m[1])]));
+    const phases = (phaseTexts.get(W) ?? []).sort((x, y) => x.n - y.n);
+    const finals = finalSquads(phases, new Map(list.map((e) => [e.file, { body: e.body, arrays: arraysOf(e.decls) }])));
+    for (const e of list) writeEncounter(e, finals.get(e.file));
+  }
+});
+function writeEncounter({ W, file, bundleExpr, comment, decls, body, waitFall }, finals) {
+  // The shared wait on a squad (../carry.mjs): every squad a fight([...]) names has a wait instance, and its placement is marked.
+  const id = bundleExpr.startsWith('"') ? fnv1(bundleExpr.slice(1, -1)) : Number(bundleExpr) >>> 0;
+  const rows = new Map(loadWorld(W).by.get(id)?.rows.map((r) => [r.name, r]) ?? []);
+  const declared = new Set([...decls.matchAll(/^(?:squad|static_array<squad, \d+>) (\w+)$/gm)].map((m) => m[1]));
+  const arrays = new Map([...decls.matchAll(/^static_array<squad, (\d+)> (\w+)$/gm)].map((m) => [m[2], Number(m[1])]));
+  const slots = waitedSquads(body, arrays).filter((ref) => declared.has(ref.replace(/\[\d+\]$/, "")) && rows.has(ref)).map((ref) => ({ ref, row: rows.get(ref) }))
+    .filter((x) => hasMembers(x.row)).map((x) => ({ ...x, ...slotMode(x, finals, NAMED_TARGETS[W]) }));
+  const kit = slots.length ? bundleKit(W, slots) : null;
+  let helpers = HELPERS;
+  if (kit) {
+    registerWorld(W);
+    write(`${OUT}/${W}/es/${W}/${className(W)}.esu`, waitClass(W));
+    helpers = `${kit.defs}\n\n${HELPERS}`
+      .replace("        sq.place()", "        carry_mark(sq)\n        sq.place()")
+      .replace(/def group_dead\(squads\):[\s\S]*?return true/, "def group_dead(squads):\n    ok = true\n    for sq in squads:\n        if not squad_gone(sq):\n            ok = false\n    return ok");
+    decls = `${decls.trim()}\n${kit.decls}`;
+  }
   write(`${OUT}/${W}/es/${W}/${W}/${file}.es`, HDR + `#
 # es${BS}${W}${BS}${W}${BS}${file}.es
 #
@@ -149,7 +226,7 @@ export function encounter(W, file, bundleExpr, comment, decls, body, { waitFall 
 @activity_bundle(${bundleExpr})
 ${decls.trim()}
 
-${HELPERS}${waitFall ? WAIT_FALL : ""}
+${helpers}${waitFall ? WAIT_FALL : ""}
 ${body.trim()}
 `);
 }

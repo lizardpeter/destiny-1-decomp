@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 xpbeats00-sudo (Platinum Banner)
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// D1 Reimagined launcher - portable helpers (no OS calls), unit tested.
+// Project Tiger launcher - portable helpers (no OS calls), unit tested.
 // Adapted from the Platinum Banner launcher (xpbeats00-sudo): the quoting, log-tail and settings-file
 // helpers are theirs; the session commands and the settings-to-knob mapping are written for this repository.
 #pragma once
@@ -55,6 +55,11 @@ const std::vector<std::string>& relaySessionFiles();
 bool isSessionEmulator(bool inJob, std::wstring_view imagePath, std::wstring_view emulatorExe, unsigned long long createdAt,
                        unsigned long long sessionStart);
 
+// Whether `path` (a full image path) is inside `folder`: `folder` followed by a separator is a prefix of `path`. Slash style and case
+// are ignored; a trailing separator on `folder` does not matter; `folder` itself is not "inside" and a sibling that only shares the
+// start of the name (C:\\x\\rel2 against C:\\x\\rel) is not either. Both sides must already be normalised the same way by the caller.
+bool pathIsInside(std::wstring_view path, std::wstring_view folder);
+
 // The processes of a session that may sit outside its job (Windows lets a Microsoft Store PowerShell's children leave the job).
 // `known` are processes the launcher already holds (id and FILETIME creation time); `snapshot` is every process with its parent id.
 // A snapshot process joins `known` when its parent is a known entry with that id, it was created no earlier than that parent and no
@@ -87,7 +92,23 @@ const char* sessionId(Session s);  // "orbit", "mission1", "tower": the script's
 // The launcher remembers the last session started, to pick its tile next time: a one-line file "last_session=<id>". A
 // missing, unreadable or unknown value is "no choice" (false), never an error.
 bool parseLastSession(std::string_view text, Session& out);
-std::string formatLastSession(Session s);
+// `activity` is the activity index of that start (0: none), `lastPick` the last one picked in the Missions & strikes list (0: none), kept
+// across starts so that the list opens on it ("last_activity=<n>", "last_pick=<n>"). Both are lines of the same file.
+std::string formatLastSession(Session s, int activity = 0, int lastPick = 0);
+bool parseLastActivity(std::string_view text, int& out);  // the activity of the last start; false when none
+bool parseLastPick(std::string_view text, int& out);
+
+// The Playing screen once the game window is seen. The launcher never hides on any route: it is minimised without being activated
+// (SW_SHOWMINNOACTIVE; the taskbar and Alt+Tab keep it reachable) and the game takes the foreground. Items works only while a session runs
+// on Our servers, so only a hosted start names it.
+inline const char* playingTitle(bool missionRoute) { return missionRoute ? "Your mission is running" : "The game is running"; }
+inline std::string playingDetail(bool missionRoute, bool hosted) {
+    if (missionRoute)
+        return "Finished, or stuck on the Activity Rewards screen? Missions & strikes has no Orbit to hold triangle for. Press Alt+Tab to "
+               "this window and choose End session: the game stops and you are back at the menu.";
+    return hosted ? "This window stays on the taskbar. Press Alt+Tab to it for Items or End session: the game stops and you are back at the menu."
+                  : "This window stays on the taskbar. Press Alt+Tab to it and choose End session: the game stops and you are back at the menu.";
+}
 
 // A command to run: the program and its arguments (not yet quoted).
 struct Command {
@@ -96,9 +117,14 @@ struct Command {
 };
 
 // `<pwsh> -NoProfile -ExecutionPolicy Bypass -File <script> -Session <id> -Name <name> [-Settings <file>] [-DryRun]`.
-// `script` is tools/launcher/Start-D1Session.ps1, which runs this repository's own lab scripts.
+// `script` is tools/launcher/Start-D1Session.ps1, which runs this repository's own lab scripts. A nonzero `activity` adds `-Activity <n>`
+// (the Missions & strikes list; only with the mission1 session on our servers). `playTrace` adds `-PlayTrace` (before -DryRun): the session sets
+// D1_PLAYTRACE for the emulator. The launcher passes it exactly while the tester terms are accepted (d1l/terms.h). A nonzero `itemsPort` adds
+// `-ItemsPort <n>` (after -PlayTrace): the local port the launcher chose for the item manager on our servers (the relay client's --items-port).
+// `together` (our servers, Play together): the Orbit session is then started as -Session together; no other session changes.
+// `testTogether` (the Test servers' "Play together"): the same, as -Session test-together.
 Command sessionCommand(Session s, std::string_view pwsh, std::string_view script, std::string_view name,
-                       std::string_view settingsFile, bool dryRun);
+                       std::string_view settingsFile, bool dryRun, int activity = 0, bool playTrace = false, int itemsPort = 0, bool together = false, bool testTogether = false);
 
 // A run name the lab scripts accept (letters, digits, '_' and '-'): "play-YYYYMMDD-HHMMSS".
 std::string runName(int year, int month, int day, int hour, int minute, int second);
@@ -112,9 +138,9 @@ std::string writeKnobs(const std::map<std::string, std::string>& knobs);
 // What the Settings window edits, as the knobs the fork and the lab tools read.
 struct LauncherSettings {
     int width = 1920, height = 1080;  // D1Video size, applied to config.json for one session; not 1920x1080 turns D1_VIDEO on
-    bool towerNpcs = false;           // the Tower session places the characters of all three areas (experimental)
+    bool towerNpcs = true;            // This PC servers place the characters of all three Tower areas (orbit and tower sessions)
     std::string fullscreen;           // D1_FULLSCREEN: "", "off", "borderless", "exclusive"
-    int fps = -1;                     // D1_FPS: -1 = unset (the session's default, 60), 0 = uncapped, else 10..1000
+    int fps = -1;                     // D1_FPS: -2 = match the monitor, -1 = unset (the session's default, 60), 0 = uncapped, else 10..1000
     bool showFps = false;             // D1_OVERLAY=1
     int guard = 0;                    // D1_FPS_FAST_GUARD: 0 = off, 1 or 2
     int floorFps = 0;                 // D1_FPS_FLOOR: 0 = unset, else 10..60
@@ -122,20 +148,56 @@ struct LauncherSettings {
     bool kbmPrompts = false;          // D1_KBM_PROMPTS=1
     std::string lookSens, adsSens;    // D1_MOUSE_LOOK_SENS, D1_MOUSE_ADS_SENS: empty or a number above 0
     bool invertY = false;             // D1_MOUSE_INVERT_Y=1
+    bool teleport = false;            // D1_TELEPORT=1
+    int language = -1;                // D1_LAUNCHER_LANGUAGE: a game language id (languageOk), -1 = none saved: the emulator's own setting stays
+    bool fps60 = false;               // D1_LAUNCHER_FPS60=1: the 60 Hz engine clock patch instead of the stock 30 Hz one (experimental, #662)
+    bool native = false;              // D1_LAUNCHER_NATIVE=1: Play runs d1native (bin/native) instead of the emulator, on the hosted servers (experimental; off by default)
+    bool startItems = false;          // D1_LAUNCHER_START_ITEMS=1: the item manager starts with the launcher (This PC only; off by default)
+    bool autoReports = true;          // D1_LAUNCHER_AUTO_REPORTS: automatic crash and run reports while the tester terms are accepted ("0" = off; on by default)
+    bool discord = true;              // D1_LAUNCHER_DISCORD: Discord rich presence ("0" = off; on by default). A legacy D1_DISCORD=0 also reads as off
 };
 LauncherSettings settingsFromKnobs(const std::map<std::string, std::string>& knobs);
+// The Display group of `s` (size, window mode, frame rate, guard, floor, counter, 60 Hz clock) written into `knobs`; every other key stays as
+// it is. The default frame rate leaves no D1_FPS line (an empty one would unset the session profile's own 60).
+void setDisplayKnobs(std::map<std::string, std::string>& knobs, const LauncherSettings& s);
+// The same for the Controls group (the PC layout with the mouse layers it brings, key prompts, sensitivities, invert Y).
+void setControlsKnobs(std::map<std::string, std::string>& knobs, const LauncherSettings& s);
+// The same for the Game group (Discord, without the emulator, Tower characters, the item manager). Discord turned on drops an older D1_DISCORD=0.
+void setGameKnobs(std::map<std::string, std::string>& knobs, const LauncherSettings& s);
 // Launcher-only keys in the settings file (not emulator knobs; Start-D1Session.ps1 leaves them out).
 constexpr const char* kKnobWidth = "D1_LAUNCHER_WIDTH";
 constexpr const char* kKnobHeight = "D1_LAUNCHER_HEIGHT";
 constexpr const char* kKnobTowerNpcs = "D1_LAUNCHER_TOWER_NPCS";
+constexpr const char* kKnobFps60 = "D1_LAUNCHER_FPS60";
+constexpr const char* kKnobNative = "D1_LAUNCHER_NATIVE";
+constexpr const char* kKnobStartItems = "D1_LAUNCHER_START_ITEMS";
+constexpr const char* kKnobDiscord = "D1_LAUNCHER_DISCORD";  // the automatic-reports key is kKnobAutoReports (d1l/upload.h)
+constexpr const char* kKnobLanguage = "D1_LAUNCHER_LANGUAGE";  // the game language id (languageOk); written to the emulator's config.json for each session
 
 // Why a knob's value cannot be used ("" = fine): D1_FPS (0 or 10-1000), D1_FPS_FLOOR (10-60), D1_FPS_FAST_GUARD
 // (1, 2), the sensitivities (above 0, up to 100), D1_FULLSCREEN, and the size keys (width 640-7680, height 360-4320).
 std::string knobProblem(const std::string& key, const std::string& value);
 
+// The PS4 system language ids Destiny 1 shipped (emulator General console_language): Japanese 0, English 1, French 2, Spanish 3,
+// German 4, Italian 5, Portuguese (Brazil) 17.
+bool languageOk(int id);
+
+// D1_FPS=monitor in launcher.env (LauncherSettings::fps == kFpsMatchMonitor): at each start the cap becomes the monitor's refresh rate
+// minus 3, so the present queue stays empty. The emulator only ever sees a number.
+constexpr const char* kFpsMonitor = "monitor";
+constexpr int kFpsMatchMonitor = -2;
+// The cap for a refresh rate in Hz: 30..1000, or -1 (leave the session's default) when the rate is unknown (0 or 1).
+int monitorFpsCap(int refreshHz);
+// The settings text with its D1_FPS=monitor line replaced by D1_FPS=<cap> (no line when the rate is unknown); unchanged without one.
+std::string resolveMonitorFps(std::string_view text, int refreshHz);
+
 // Every knob the window owns, with an empty value for the ones that are off, so that a saved file
 // states them all. Keys outside that set (anything else already in the file) are kept by the caller.
 std::map<std::string, std::string> settingsToKnobs(const LauncherSettings& s);
+
+// The Settings the F10 panel's changes become for the next start: width and height (0 = leave) as the render size, fps
+// (-1 = leave; 0 = uncapped) as D1_FPS. The same keys and formats the Settings screen writes.
+void setKnobsFromPanel(std::map<std::string, std::string>& knobs, int width, int height, int fps);
 
 // A sensitivity box: empty, or a number above 0 and up to 100.
 bool validSensitivity(const std::string& v);

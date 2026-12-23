@@ -35,6 +35,7 @@ import argparse
 import collections
 import csv
 import json
+import re
 import os
 import sqlite3
 import subprocess
@@ -170,6 +171,44 @@ def read_captured(path):
 
 
 # ---------------------------------------------------------------- content model
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+def script_start(world, repo=REPO):
+    """The slice set whose scenario state is named for the first phase of the repository's own script for
+    `world`, or None. Every captured start whose world has such a state is that set (11 activities, 6 worlds),
+    so it is taken before a stand-in. An opening cutscene lives only there: a client started elsewhere waits
+    on it for good (King of the Mountain, 17 Dec)."""
+    root = next((repo / 'ps4/scripts/56578' / world / 'es').rglob(f'{world}.es'), None)
+    phase = root and re.search(r'^@phase\("([^"]+)"', root.read_text(encoding='utf-8'), re.M)
+    if not phase:
+        return None
+    state = 0x811C9DC5
+    for byte in phase[1].encode():
+        state = (state * 0x01000193 & 0xFFFFFFFF) ^ byte
+    table = (repo / 'ps4/fixtures/56578/scripts/slice-states.tsv').read_text(encoding='utf-8')
+    rows = [x.split('\t') for x in table.splitlines() if x.startswith(world + '\t')]
+    sets = [int(r[1]) for r in rows if int(r[4], 16) == state]
+    return sets[0] if len(sets) == 1 else None
+
+
+def script_slice(world, repo=REPO):
+    """The slice set the repository's own script for `world` starts in (`@start_slice`: a region's name, its hash or
+    the number), or None. Better than a stand-in: that is where the script's first phase is played."""
+    root = next((repo / 'ps4/scripts/56578' / world / 'es').rglob(f'{world}.es'), None)
+    named = root and re.search(r'^@start_slice\("?([^",)]+)"?', root.read_text(encoding='utf-8'), re.M)
+    if not named:
+        return None
+    region = int(named[1], 16) if named[1].lower().startswith('0x') else 0x811C9DC5
+    if region == 0x811C9DC5:
+        for byte in named[1].encode():
+            region = (region * 0x01000193 & 0xFFFFFFFF) ^ byte
+    table = (repo / 'ps4/fixtures/56578/worlds/slice-sets.tsv').read_text(encoding='utf-8')
+    rows = [x.split('\t') for x in table.splitlines() if x.startswith(world + '\t')]
+    sets = [int(r[1]) for r in rows if r[3] == '1' and (int(r[5], 16) == region or r[1] == named[1])]
+    return sets[0] if len(sets) == 1 else None
+
 
 class Content:
     """The worlds JSON, indexed."""
@@ -429,6 +468,10 @@ def bind(content, activities, manifest, legacy, hosts, captured=None):
                 private = content.first_private(w)
                 if len(sets) == 1:
                     row['start_region'], row['start_source'] = sets[0], 'only slice set'
+                elif (first := script_start(w)) in sets:
+                    row['start_region'], row['start_source'] = first, 'first phase state'
+                elif (first := script_slice(w)) in sets:
+                    row['start_region'], row['start_source'] = first, "the script's start slice set"
                 elif private is not None:
                     row['start_region'], row['start_source'] = private, 'stand-in: first private slice set'
                 elif sets:

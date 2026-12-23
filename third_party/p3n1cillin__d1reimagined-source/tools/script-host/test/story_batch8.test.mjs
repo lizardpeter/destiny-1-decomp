@@ -23,6 +23,7 @@ import { IncidentTable } from "../src/incidents.mjs";
 import { ScriptSet, scriptsDirFromEnv, synthesiseLifetimeBinders } from "../src/scripts.mjs";
 import { ActivitySession, bundlesPathFor, readBundlesFile } from "../src/session.mjs";
 import { NATIVE_ROW_TYPE, STAND_IN_ROW_TYPE, types56578 } from "../src/types56578.mjs";
+import { clientReporter } from "../tools/test-support/client_reports.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPTS = resolve(HERE, "../../../ps4/scripts/56578");
@@ -179,6 +180,8 @@ function declaredMembersProblems(bs, scripts, activity, content, phaseBundle, ba
         }
         // an interactable (or device, capturable) is a host-side handle bound to an object row by the script
         if (STAND_IN_ROW_TYPE[type]) continue;
+        // an activity flag is on the players, bound by identifier: no row
+        if (type === "activity_flag") continue;
         const want = NATIVE_ROW_TYPE[type] ? types[NATIVE_ROW_TYPE[type]] : undefined;
         if (want === undefined) {
           problems.push(`${where}: ${name} has the type ${type}, which has no row type`);
@@ -318,9 +321,11 @@ for (const strike of STRIKES) {
 
       let completeAt;
       const phaseAt = [];
+      const reporter = clientReporter(session, bundles);
       for (let tick = 1; tick <= LIMIT_SECONDS * session.tickHz; tick++) {
         const out = session.handle({ now: tick, type: "tick" });
         take(out);
+        reporter.observe(out);
         for (const m of out) if (m.type === "phase") phaseAt.push(`${m.name} ${Math.round(session.runtime.now)}`);
         if (completeAt === undefined && out.some((m) => m.type === "activity_complete")) {
           completeAt = session.runtime.now;
@@ -364,7 +369,7 @@ for (const strike of STRIKES) {
         for (const line of head.split(/\r?\n/)) {
           const one = /^(?:squad|object) (\S+)$/.exec(line);
           const many = /^static_array<(?:squad|object), (\d+)> (\S+)$/.exec(line);
-          const prefab = /^(?:mission_\w+) (\S+)$/.exec(line);
+          const prefab = /^(?:mission_(?!\w+_squadwait )\w+) (\S+)$/.exec(line);
           if (one) assert.ok(rows.includes(one[1]), `${name}: ${one[1]} is placed`);
           // an array is placed whole: every element changes (a prefab instance is checked by any of its rows: the patrol prefabs
           // hold rows the script does not place on purpose)
@@ -385,3 +390,50 @@ for (const strike of STRIKES) {
     });
   });
 }
+
+describe("Regicide: the wall gateway", () => {
+  it("waits for its trigger, activates the gateway prefab, then waits for the party to enter", () => {
+    const text = readFileSync(join(SCRIPTS, "mission_topknot/es/mission_topknot/mission_topknot/mission_topknot_mission2.esp"), "utf8");
+    assert.match(text, /^player_trigger gateway_activate_trigger bind\(gateway_activate_volume\)$/m);
+    assert.match(text, /sleep_until\(gateway_activate_trigger\.is_triggered\(\) or enter_gateway\.reached\(\)\)[^\n]*\n +bundle_71a2d9c5\.activate_gateway\(\)\n +sleep_until\(enter_gateway\.reached\(\)\)/);
+  });
+});
+
+const topknotBundles = bundlesPathFor("mission_topknot");
+describe("Regicide: the wall gateway on the content export", { skip: skipCompile || (topknotBundles ? false : "D1_BUNDLES_DIR is not set") }, () => {
+  it("arms the gateway trigger and sets the gateway object's device position to 1 when it is reported", async () => {
+    const bs = await loadBullshcript();
+    const bundles = readBundlesFile(topknotBundles);
+    const find = (name) => {
+      for (const b of bundles.bundles) {
+        const row = b.rows.find((r) => r.name === name);
+        if (row) return { bundle: b.bundle >>> 0, typeIndex: row.typeIndex };
+      }
+    };
+    const trigger = find("phase_topknot_assault_wall.gateway_activate_trigger");
+    const gateway = find("wall_gateway.gateway_object");
+    const session = await ActivitySession.create({
+      activity: "mission_topknot",
+      bs,
+      bundles,
+      emit: () => undefined,
+      incidents: IncidentTable.load(),
+      phaseIndex: 1,
+      scripts: synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, join(SCRIPTS, "mission_topknot")), bundles).scripts,
+      assist: { kinds: new Set(["squad", "ready"]), seconds: 2 },
+    });
+    let now = 0;
+    const out = [...session.handle({ type: "start" }), ...session.handle({ key: "0", type: "player_spawned" })];
+    const run = (seconds) => {
+      for (let i = 0; i < seconds * session.tickHz; i++) out.push(...session.handle({ now: ++now, type: "tick" }));
+    };
+    const of = (row) => out.filter((m) => m.type === "rows").flatMap((m) => m.changes).filter((c) => c.item.bundle >>> 0 === row.bundle && c.item.typeIndex === row.typeIndex);
+    const opened = () => of(gateway).some((c) => c.state.device?.position === 1);
+    run(200);
+    assert.ok(of(trigger).some((c) => c.state.enabled), "the gateway trigger row is armed");
+    assert.ok(!opened());
+    session.handle({ bundle: trigger.bundle, type: "trigger", type_index: trigger.typeIndex });
+    run(5);
+    assert.ok(opened(), "the report activates the gateway");
+  });
+});

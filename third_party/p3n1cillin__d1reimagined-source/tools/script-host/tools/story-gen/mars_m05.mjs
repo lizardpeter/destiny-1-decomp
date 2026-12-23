@@ -1,12 +1,14 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { READY, build } from "../strike-gen/build.mjs";
-import { INTERACT_CLASS } from "./common.mjs";
+import { INTERACT_CLASS, consoleEncounter, consoleWait, listenerBind } from "./common.mjs";
+import { PRELUDE, beats, lane } from "./beats.mjs";
 
 export const W = "act_mars_m05_warbase";
 const RUB = "enc_rubicon_amb1";
 const GATE = "enc_gatehouse_m05";
 const WAR = "enc_warbase_m05";
+const MESA = "bundle_77e0c26a"; // the mesa's bundle (shared by the mars worlds; no name found for it)
 
 // The squads of the Rubicon bundle, in the order one run of the live capture shows them activate on the entry to slice 160.
 const SECOND_FLOOR = ["sq_second_floor_rear", "sq_second_floor_cover"];
@@ -25,7 +27,7 @@ export const spec = {
   phaseBundle: W,
   start: ["plains", "phase_1_rubicon_goto"],
   pad: 28,
-  extraClasses: [[`${W}_interact`, INTERACT_CLASS(W, "Used by the gatehouse door button and the two warbase buttons.")]],
+  extraClasses: [[`${W}_interact`, INTERACT_CLASS(W, "Used by the mesa console, the gatehouse door button and the two warbase buttons.", { listener: true })]],
   encountersComment: `The encounters are the mission's own bundles, each in the file named for its bundle (the FNV-1 of the file name is the bundle's group id; the names were recovered by hashing candidates against the export's group ids, see the README). Which phase and objective a squad belongs to is ours; that one run of the live capture serves it, and in which order, is capture (see the README).`,
   rootComment: `The Garden's Spire (world ${W}; activity 200 and the activities that name the same world). The root starts nothing of its own: it declares the nine phase rows of its bundle (named ${W}: the FNV-1 of that name is the bundle's group id) in the order they are played, and each phase is the mission file beside it. Authored for this project from the rows of the content export; the start slice, the objective order and the slice sequence come from one run of the live capture (Xbox 360, build 51539) of this same world (provenance label capture); the place of the last phase (phase_warbase_complete) is inferred; the flow inside a phase is read from row names and is ours or inferred wherever it says so. It is not Bungie's script (see the README beside the scripts). The bundle lists the phases in no order. The mission's dialogue and music sequences and checkpoints are not written.`,
   regionsComment: `The regions are the slice sets' own (FNV-1 of the names equals the region hashes: plains is slice set 144, rubicon 160, mesa 112, gatehouse 72 and warbase 224). One run of the live capture (Xbox 360, build 51539; label capture) shows the party start in slice 144 and move 144, 8, 160, 112, 72, 224 (slice 8 is passed through). A phase's region here is the slice its first objective is served in in that run. The capture is of one run: it gives the order and the slices, not timings, and no timing is taken from it.`,
@@ -62,10 +64,11 @@ pf_objective_goto.finish()`,
       name: "phase_4_mesa",
       region: "mesa",
       short: "the mesa button",
-      comment: `the mesa. One objective, the button (no trigger, and no placement row of its own in the phase): one run of the live capture shows it served in slice 112. What completes it is not observed: the 10 s wait is an open value, a placeholder of ours.`,
+      comment: `the mesa. One objective, the button (no trigger, and no placement row of its own in the phase): one run of the live capture shows it served in slice 112. Its console is pf_placement_button in the mesa's bundle ${MESA}: the objective is done once a player has used it, or after 180 s (ours).`,
       objectives: ["pf_objective_button"],
+      encs: [MESA],
       body: `pf_objective_button.announce()
-sleep(10)  # open value: ours, nothing observed says what the button needs
+${consoleWait(MESA)}
 pf_objective_button.finish()`,
     },
     {
@@ -87,8 +90,10 @@ pf_objective_goto.finish()`,
       comment: `the gatehouse, slice 72. Three objectives in the order one run of the live capture shows them: the wall (a volume with its own trigger), the ambush and the door button (its placement, pf_placement_button_door, is an object with its filter in this phase). The three waves and the mini-boss of ${GATE} (served in that run on the entry to 72, in that order) are placed as the ambush starts, each once the one before is dead (ours), and the ambush is done once they are dead; the button's placement is placed as it starts and the objective is done once a player has used it (ours). What using it does in the world is not written.`,
       objectives: ["pf_trigger_wall", "pf_gen_obj_ambush", "pf_objective_button_door"],
       instances: [[`${W}_interact`, "pf_placement_button_door"]],
+      userImport: [listenerBind(W, W, "phase_6_gatehouse", "pf_placement_button_door", "pf_objective_button_door")].map((b) => b.line),
       encs: [GATE],
-      body: `pf_trigger_wall.announce()
+      body: `${GATE}.place_doors()
+pf_trigger_wall.announce()
 sleep_until(pf_trigger_wall.reached())
 pf_trigger_wall.finish()
 pf_gen_obj_ambush.announce()
@@ -98,6 +103,9 @@ pf_gen_obj_ambush.finish()
 pf_objective_button_door.announce()
 pf_placement_button_door.arm()
 sleep_until(pf_placement_button_door.used())
+pf_placement_button_door.disarm()
+${GATE}.begin_ambush_door()
+sleep_until(${GATE}.ambush_door_opened())
 pf_objective_button_door.finish()`,
     },
     {
@@ -134,10 +142,12 @@ pf_gen_obj_clear.finish()`,
       comment: `the warbase's top. Three objectives in the order one run of the live capture shows them: button b (placement pf_placement_button_b), kill the boss and button c (placement pf_placement_button_c); the placements are objects with their filters in this phase. Each button's placement is placed as its objective starts and the objective is done once a player has used it (ours). The boss steps of ${WAR} (served in that run, in that order: the two pre-boss squads, the boss intro, the boss, its reinforcement, the second dropship, the first boss wave, the first dropship and the second boss wave) are placed as the kill starts, behind pt_preboss and pt_boss (read from the names, ours); the kill is done once the boss is dead (ours). The invulnerability hop-on (ho_ultra_invuln) is not written: no verb of its type is known.`,
       objectives: ["pf_objective_button_b", "pf_kill_boss", "pf_objective_button_c"],
       instances: [[`${W}_interact`, "pf_placement_button_b"], [`${W}_interact`, "pf_placement_button_c"]],
+      userImport: [["pf_placement_button_b", "pf_objective_button_b"], ["pf_placement_button_c", "pf_objective_button_c"]].map(([p, l]) => listenerBind(W, W, "phase_8_warbase", p, l)).map((b) => b.line),
       encs: [WAR],
       body: `pf_objective_button_b.announce()
 pf_placement_button_b.arm()
 sleep_until(pf_placement_button_b.used())
+pf_placement_button_b.disarm()
 pf_objective_button_b.finish()
 pf_kill_boss.announce()
 ${WAR}.begin_boss()
@@ -146,6 +156,7 @@ pf_kill_boss.finish()
 pf_objective_button_c.announce()
 pf_placement_button_c.arm()
 sleep_until(pf_placement_button_c.used())
+pf_placement_button_c.disarm()
 pf_objective_button_c.finish()`,
     },
     {
@@ -153,13 +164,13 @@ pf_objective_button_c.finish()`,
       region: "warbase",
       short: "the end (inferred last)",
       outro: true,
-      comment: `the end of the mission. Inferred: the phase row has no objective and no other row; it is placed last (one run of the live capture shows the activity completing after the last button). The phase waits a short time and completes the activity. The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder).`,
+      comment: `the end of the mission. Inferred: the phase row has no objective and no other row; it is placed last (one run of the live capture shows the activity completing after the last button). The phase completes the activity at once (the last mission in the 56578 reference notes does). The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: [],
-      body: `sleep(3)  # open value: ours
-set_activity_complete()`,
+      body: `set_activity_complete()`,
     },
   ],
   encounters: [
+    consoleEncounter(W, MESA, 0x77e0c26a, "pf_placement_button", `The mesa: the bundle 0x77e0c26a (slice set 112). Written: the console's placement only, an object with its filter. The script offers it and waits for its use, 180 s at most (ours), so an unreported use never stops the mission. That the console is this objective's is read from the identifier its object shares with the objective's own object (rows).`),
     {
       bundle: RUB,
       header: `The Rubicon: the bundle ${RUB} (slice set 160). Written: the squads one run of the live capture shows activate on the entry to 160, in that order (the second floor's rear and cover squads, then the three countdown squads), and the three triggers (pt_bubble, pt_countdown, pt_psions, each behind a volume; the countdown trigger starts the countdown squads, read from the name, ours; the other two are declared and not waited on). The other squads of the bundle never changed in that run and are not placed; the dynamics, sequences, firing areas, drop assault paths and squad groups are not written.`,
@@ -177,20 +188,54 @@ script sc_rubicon():
     },
     {
       bundle: GATE,
-      header: `The gatehouse: the bundle ${GATE} (slice set 72). Written: the three waves and the mini-boss with its backup, the squads one run of the live capture shows activate on the entry to 72, in that order, and the bubble trigger (declared and not waited on). The exit squads, the doors, the dynamics, the wave announcement sequences and nav points are not written. Each group is placed once the one before is dead (ours).`,
+      header: `The gatehouse: the bundle ${GATE} (slice set 72). Written: the three waves and the mini-boss with its backup, the squads one run of the live capture shows activate on the entry to 72, in that order, and the bubble trigger (declared and not waited on). The exit squads, the doors, the dynamics, the wave announcement sequences and nav points are not written. Each group is placed once the one before is dead (ours). Written besides (the 56578 reference notes' values and order): the side doors (mc_door_left and mc_door_right) and the invisible ambush device start at device position 0; the side doors and the device go to 1 and two more doors (mc_door_a, mc_door_b) are created as the first wave is placed; the side doors go back to 0 as the second is placed; the ambush door goes to 1 0.7 s after the door button is used (the reference does it as the mini-boss is placed after the button) and the two extra doors are deleted. The mini-boss's eye cage (o_minoeye_cage) and the warbase's cable, laser and eye key animation are cosmetic and not written.`,
       body(e) {
-        e.bools.push("waves_done = false");
+        e.bools.push("waves_done = false", "ambush_door_done = false");
+        e.obj("o_device_invis_ambush", "ambush_door", "mc_door_left", "mc_door_right", "mc_door_a", "mc_door_b");
         e.trig("pt_bubble");
-        const all = WAVES.flat();
-        const steps = WAVES.map((w) => `    ${e.F(...w)}`).join("\n");
-        return `def begin_waves():
-    sc_waves.wake()
+        e.decl("objective", "obj_gatehouse_m05");
+        e.sq(...WAVES.flat());
+        return `${PRELUDE}
 
-# The groups in the order one run of the live capture shows them activate; each is placed once the one before is dead (ours).
-script sc_waves():
-${steps}
-    sleep_until(${e.D(...all)})
-    waves_done = true
+# every squad of the bundle is pointed at its objective as the doors are made
+def place_doors():
+    for sq in ${e.list(WAVES.flat())}:
+        sq.set_objective(obj_gatehouse_m05)
+    mc_door_left.create()
+    mc_door_left.set_device_position(0)
+    mc_door_right.create()
+    mc_door_right.set_device_position(0)
+    ambush_door.create()
+    ambush_door.set_device_position(0)
+    o_device_invis_ambush.create()
+    o_device_invis_ambush.set_device_position(0)
+
+def begin_waves():
+    ${beats(e, [["wake", "lane_waves"]])}
+
+# Three waves as a lane of beats (see beats.mjs): each is placed once the one before is down, with the side doors and the gaps between them (the 56578
+# reference notes' tasks, values and order). The first squad of the first two waves is told to press on once it is down to one member.
+${lane(e, "lane_waves", [
+  ["place", ["sq_wave_1_a", "0xD15FEA85"], ["sq_wave_1_b", "0xD15FEA85"]],
+  ["prop", "mc_door_left", 1], ["prop", "mc_door_right", 1], ["prop", "mc_door_a", "create"], ["prop", "mc_door_b", "create"], ["prop", "o_device_invis_ambush", 1], 2,
+  ["thin", "sq_wave_1_a", 2, 1], ["tasks", ["sq_wave_1_a", "0xFD3EEAFD"]], ["down", ...WAVES[0]], 5,
+  ["place", ["sq_wave_2_a", "0xFD3EEAFE"], ["sq_wave_2_b", "0xFD3EEAFE"]], ["prop", "mc_door_left", 0], ["prop", "mc_door_right", 0], 2,
+  ["thin", "sq_wave_2_a", 2, 1], ["tasks", ["sq_wave_2_a", "0x73A5C503"]], ["down", ...WAVES[1]], 4,
+  ["place", ["sq_wave_3_a", "0x73A5C500"], ["sq_wave_3_b", "0x73A5C500"]], 18,
+  ["tasks", ["sq_wave_3_a", "0xB9BB1408"], ["sq_wave_3_b", "0xB9BB1408"]], ["down", ...WAVES[2]], 4, ["flag", "waves_done"],
+])}
+
+# The door button opens the way: the mini-boss and its backup come 0.7 s later and the ambush door goes to 1, with the two doors the first wave made removed.
+def begin_ambush_door():
+    ${beats(e, [["wake", "lane_ambush"]])}
+
+${lane(e, "lane_ambush", [
+  0.7, ["place", ["sq_miniboss", "0xFD3EEAFF"], ["sq_miniboss_backup", "0xFD3EEAFF"]],
+  ["prop", "ambush_door", 1], ["prop", "mc_door_a", "delete"], ["prop", "mc_door_b", "delete"], ["flag", "ambush_door_done"],
+])}
+
+def ambush_door_opened():
+    return ambush_door_done
 
 def waves_cleared():
     return waves_done`;
@@ -203,34 +248,43 @@ def waves_cleared():
         e.bools.push("bridge_done = false", "boss_done = false");
         e.trig("pt_hardpoint", "pt_bridge_spawn", "pt_bridge_spawn_close", "pt_preboss", "pt_boss", "pt_bridge_approach", "pt_legionary_sq2", "pt_phalanx_trench");
         const bridge = [...BRIDGE_FIRST, ...BRIDGE_LATER];
-        return `def begin_bridge():
-    sc_bridge.wake()
+        e.decl("objective", "obj_warbase_ch3");
+        e.sq(...bridge, ...BOSS_STEPS.flat());
+        return `${PRELUDE}
 
-# The squads in the order one run of the live capture shows them activate; the triggers are read from the names (ours).
-script sc_bridge():
-    sleep_until(pt_bridge_spawn.is_triggered())
-    ${e.P(...BRIDGE_FIRST)}
-    sleep_until(pt_bridge_approach.is_triggered())
-    ${e.P(...BRIDGE_LATER.slice(0, 1))}
-    ${e.P(...BRIDGE_LATER.slice(1, 2))}
-    ${e.P(...BRIDGE_LATER.slice(2, 3))}
-    ${e.P(...BRIDGE_LATER.slice(3))}
-    sleep_until(${e.D(...bridge)})
-    bridge_done = true
+# the squads of the bundle are pointed at its objective; the bridge's front squads come when the party is close to the bridge
+def begin_bridge():
+    for sq in ${e.list([...bridge, ...BOSS_STEPS.flat()])}:
+        sq.set_objective(obj_warbase_ch3)
+    ${beats(e, [["wake", "lane_front"], ["wake", "lane_rear"], ["wake", "lane_preboss"]])}
+
+# The bridge as lanes of beats (see beats.mjs; the 56578 reference notes' tasks, triggers and gaps; the dropship is only placed, its flight is not written).
+${lane(e, "lane_front", [
+  ["trig", "pt_bridge_spawn_close"], 1,
+  ["place", ["sq_bridge_a_a", "0xAA177D62"], ["sq_bridge_b_a", "0xAA177D61"], ["sq_lastline", "0x14D4C3BE"], "sq_dropship"], 2,
+  ["down", "sq_bridge_a_a"], 2, ["place", ["sq_bridge_a_b", "0xAA177D62"]], 1, ["place", ["sq_lastline_top_a", "0x4970B3CA"]],
+  ["down", ...bridge], ["flag", "bridge_done"],
+])}
+
+${lane(e, "lane_rear", [
+  ["trig", "pt_bridge_spawn_close"], 3, ["down", "sq_bridge_b_a"], ["place", ["sq_bridge_b_b", "0xAA177D61"]], 2,
+  ["down", "sq_bridge_b_b"], 1, ["place", ["sq_bridge_b_c", "0xAA177D61"]],
+])}
+
+${lane(e, "lane_preboss", [["trig", "pt_preboss"], 1.4, ["place", ["sq_preboss1", "0x9AFB7BE3"], ["sq_preboss2", "0x9AFB7BE3"]]])}
 
 def bridge_cleared():
     return bridge_done
 
+# The boss comes about 40 s after the first button, once the key's own show has run (its objects are not written, so the wait stands for them); the intro
+# squad, the boss and its reinforcement 5 s later, then the two dropships with the waves they carry (the waves and the reinforcement are the capture's).
 def begin_boss():
-    sc_boss.wake()
+    ${beats(e, [["wake", "lane_boss"]])}
 
-script sc_boss():
-    sleep_until(pt_preboss.is_triggered())
-    ${e.P(...BOSS_STEPS[0])}
-    sleep_until(pt_boss.is_triggered())
-${BOSS_STEPS.slice(1).map((s) => `    ${e.P(...s)}`).join("\n")}
-    sleep_until(${e.D("sq_boss")})
-    boss_done = true
+${lane(e, "lane_boss", [
+  39.7, ["place", "sq_boss_intro"], 5, ["place", "sq_boss", "sq_boss_reinforce"], 10, ["place", "sq_dropship_c2", "sq_boss_wave_a"], 3,
+  ["place", "sq_dropship_c1", "sq_boss_wave_b"], ["down", "sq_boss"], ["flag", "boss_done"],
+])}
 
 def boss_cleared():
     return boss_done`;
@@ -238,5 +292,12 @@ def boss_cleared():
     },
   ],
 };
+
+// A placement line is written place(squad, task) in the bodies above and expands here to the task and the placement.
+const expand = (text) => text.replace(/^( *)place\((\w+), ("[^"]*")\)$/gm, "$1$2.set_task($3)\n$1$2.place()");
+for (const enc of spec.encounters) {
+  const body = enc.body;
+  enc.body = (e) => expand(body(e));
+}
 
 if (process.argv[1]?.endsWith("mars_m05.mjs")) console.log(JSON.stringify(build(spec)));

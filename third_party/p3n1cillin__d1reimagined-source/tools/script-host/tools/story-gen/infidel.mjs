@@ -68,7 +68,7 @@ final_wave.finish()`,
       region: "highway",
       short: "the end (inferred last)",
       outro: true,
-      comment: `the end of the mission. Inferred: the phase row has no objective and no other row, and one run of the live capture shows the activity complete after the final wave; it is placed last. The phase waits a short time and completes the activity. The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder).`,
+      comment: `the end of the mission. Inferred: the phase row has no objective and no other row, and one run of the live capture shows the activity complete after the final wave; it is placed last. The phase waits a short time and completes the activity. The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: [],
       body: `sleep(3)  # open value: ours
 set_activity_complete()`,
@@ -110,6 +110,8 @@ def begin_final():
     sc_final.wake()
 
 script sc_final():
+    enc_fa_drop_b.set_final()
+    enc_fa_drop_c.set_final()
 ${step("enc_fa_drop_b")}
 ${step("enc_fa_drop_c")}
     final_done = true

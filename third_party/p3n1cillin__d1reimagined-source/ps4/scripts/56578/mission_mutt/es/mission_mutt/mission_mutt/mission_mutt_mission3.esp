@@ -31,5 +31,6 @@ script main():
     bundle_87934d52.begin_fortress()
     bundle_e1dfab35.begin_pit()
     bundle_d13d9c8f.begin_dome()
+    mutt_fortress_goto_trigger.reset()
     sleep_until(mutt_fortress_goto_trigger.is_triggered())
     mutt_fortress_goto_generic_objective.finish()

@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""d1-geared-profile BIN FIXTURES OUT — port of tools/ps4_setup/d1-geared-profile-flags.ps1 (orbit's geared profile).
+
+Decodes the geared profile and the completed-route profile (both repo fixtures) with d1-oracle, copies the
+route's completion-flag bytes (value 2) into the geared object in the flag span, re-encodes, and checks the
+round trip. Since #706 (f7677e8) it also sets the character screen's padlock completions (one byte per sub
+from +0x53C0, 2 = completed; the subs tools/item_manager/dress_guardian.py lists), so every weapon slot opens.
+Needs D1_EBOOT (the 56578 eboot; it runs only as the codec; nothing is copied out of it). Exits non-zero and
+writes nothing on any check failure."""
+import os, subprocess, sys, tempfile
+
+TAG = '0x80801743'
+bin_dir, fx, out = sys.argv[1], sys.argv[2], sys.argv[3]
+oracle = os.path.join(bin_dir, 'd1-oracle')
+if not os.environ.get('D1_EBOOT'):
+    sys.exit('D1_EBOOT is not set')
+
+
+def run(*args):
+    subprocess.run([oracle, 'object', '--tag', TAG, *args], check=True, stdout=subprocess.DEVNULL)
+
+
+with tempfile.TemporaryDirectory() as d:
+    p = lambda n: os.path.join(d, n)
+    run('--decode-file', os.path.join(fx, 'characters', 'profile-geared-385-director-c.bin'), '--out-obj', p('geared.obj'))
+    run('--decode-file', os.path.join(fx, 'postgame', 'arcadia-profile-xp900-owned.draft.bin'), '--out-obj', p('route.obj'))
+    geared = bytearray(open(p('geared.obj'), 'rb').read())
+    route = open(p('route.obj'), 'rb').read()
+    if len(geared) != len(route):
+        sys.exit(f'object lengths differ: geared {len(geared)}, route {len(route)}')
+    n = len(geared)
+    start = (n * 2) // 3
+    hits = [i for i in range(start, n) if geared[i] == 2 or route[i] == 2]
+    if not hits:
+        sys.exit('no flag byte (2) in the last third of either object')
+    first, last = hits[0], hits[-1]
+    changed = 0
+    for i in range(first, last + 1):
+        if geared[i] > 2 or route[i] > 2:
+            sys.exit(f'byte {i} outside the flag range (geared {geared[i]}, route {route[i]})')
+        if route[i] == 2 and geared[i] != 2:
+            geared[i] = 2
+            changed += 1
+    # The character screen's padlocks (#706): the route profile opens only the primary slot.
+    COMPLETIONS = 0x53C0
+    SLOT_SUBS = {614: 'heavy slot (flag 2502)', 615: 'primary slot (flag 2503)', 616: 'special slot (flag 2504)',
+                 1182: 'bottom-right slot (flag 4998)', 609: 'flag 2497', 610: 'flag 2498', 613: 'flag 2501'}
+    slots = 0
+    for sub in SLOT_SUBS:
+        at = COMPLETIONS + sub
+        if at >= n or geared[at] > 2:
+            sys.exit(f'completion {sub} (+0x{at:x}) is outside the flag array')
+        if geared[at] != 2:
+            geared[at] = 2
+            slots += 1
+    open(p('geared-unlocked.obj'), 'wb').write(geared)
+    run('--obj-file', p('geared-unlocked.obj'), '--out', p('profile-geared-unlocked.bin'))
+    run('--decode-file', p('profile-geared-unlocked.bin'), '--out-obj', p('check.obj'))
+    if open(p('check.obj'), 'rb').read() != bytes(geared):
+        sys.exit('round trip differs: check.obj is not geared-unlocked.obj')
+    data = open(p('profile-geared-unlocked.bin'), 'rb').read()
+os.makedirs(os.path.dirname(out), exist_ok=True)
+with open(out + '.tmp', 'wb') as f:
+    f.write(data)
+os.replace(out + '.tmp', out)
+print(f'profile-geared-unlocked.bin: {len(data)} bytes, span {first}..{last} of {n}; {changed} completion flags added, {slots} slot padlocks opened')

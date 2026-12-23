@@ -48,6 +48,26 @@ void removeStaleFolders(const std::wstring& root, const d1l::Version& installed,
 // Deletes <root>\.update at once (after an update). Worker thread.
 void removeAfterUpdate(const std::wstring& root, const LogFn& log);
 
+// --- staged updates: downloaded in the background while the launcher runs, applied at the next start ------------------------
+enum class StagedOutcome { None, Ready, Discarded };
+// What is in <root>\update-staging: nothing (None); a release newer than `installed` whose files are verified (Ready, `ready` is set);
+// or something that is not (Discarded: the folder is deleted and the log says why). Installs nothing.
+StagedOutcome checkStaged(const std::wstring& root, const d1l::Version& installed, d1l::ReadyInfo& ready, const LogFn& log);
+// Writes <root>\update-staging\ready.json (a temporary file renamed over, so a partial file is never read).
+bool writeReady(const std::wstring& root, const d1l::ReadyInfo& ready);
+// Deletes <root>\update-staging.
+void discardStaging(const std::wstring& root);
+
+// --- client knobs (d1l/remote_knobs.h) --------------------------------------------------------------------------------------
+// GET with a time budget for the whole call (a 3 s budget also sets the connect and receive timeouts). False with `error`.
+// `followRedirects` false: a redirect is an error (the mission status fetch, which must stay on its own address).
+bool fetchSmallText(const std::string& url, size_t cap, DWORD budgetMs, std::string& body, std::string& error, bool followRedirects = true);
+// The knobs to add to this start: the server's document (cached in <root>\client-knobs.cache.json as the last good copy), else the cache,
+// else nothing; the tester's own knobs (process environment, `launcherEnvText`) are left alone. Never throws, never blocks longer than 3 s; every step goes to `log` (keys only, never values). `root` may be empty (no cache).
+// `allowText` is the release's remote-knobs.allow ("" or missing: nothing is allowed). The fetch is held to 3 s in all, on a thread of its own.
+std::vector<std::pair<std::string, std::string>> clientKnobsForStart(const std::wstring& root, const std::string& launcherEnvText,
+                                                                    const std::string& allowText, const LogFn& log);
+
 // Another Destiny.exe of this very file is running.
 bool anotherInstanceRunning();
 
@@ -72,6 +92,11 @@ struct Config {
 // Starts the check (and, when a newer release exists, the whole update). The state changes are posted as kMsgUpdate.
 void start(const Config& config);
 State state();
+// While the launcher runs: every d1l::kBackgroundCheckMinutes look for a newer release and stage it (update-staging\<tag>, ready.json
+// last) without touching the install; the next start applies it. Honours D1_NO_UPDATE_CHECK=1. Takes `config` (root, installed, log).
+void startBackground(const Config& config);
+// One such look, on the calling thread (also used by the loop). True when a newer release is now staged.
+bool stageLatest(const Config& config);
 // "Try again" on a failed update.
 void retry();
 // False while the files are being swapped: closing then would leave a half-done install.

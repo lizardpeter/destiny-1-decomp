@@ -10,8 +10,19 @@
 #include <WebView2.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <urlmon.h>
+#include <wincrypt.h>
+#include <softpub.h>
+#include <wintrust.h>
+
+#pragma comment(lib, "urlmon.lib")
+#pragma comment(lib, "wintrust.lib")
+#pragma comment(lib, "crypt32.lib")
 
 #include <atomic>
+#include <chrono>
+#include <memory>
+#include <thread>
 #include <cwchar>
 #include <filesystem>
 #include <fstream>
@@ -118,6 +129,127 @@ bool loadAssetBytes(HINSTANCE instance, const std::wstring& relative, std::vecto
     return false;
 }
 
+constexpr wchar_t kBootstrapperUrl[] = L"https://go.microsoft.com/fwlink/p/?LinkId=2124703";  // Microsoft's Evergreen bootstrapper
+
+bool runtimeInstalled() {
+    LPWSTR version = nullptr;
+    const bool ok = SUCCEEDED(GetAvailableCoreWebView2BrowserVersionString(nullptr, &version)) && version;
+    if (version) CoTaskMemFree(version);
+    return ok;
+}
+
+// True when WinVerifyTrust accepts the file's Authenticode signature and chain and the signer is Microsoft Corporation.
+bool signedByMicrosoft(const std::wstring& file) {
+    WINTRUST_FILE_INFO info{};
+    info.cbStruct = sizeof(info);
+    info.pcwszFilePath = file.c_str();
+    WINTRUST_DATA data{};
+    data.cbStruct = sizeof(data);
+    data.dwUIChoice = WTD_UI_NONE;
+    data.fdwRevocationChecks = WTD_REVOKE_NONE;
+    data.dwUnionChoice = WTD_CHOICE_FILE;
+    data.pFile = &info;
+    data.dwStateAction = WTD_STATEACTION_VERIFY;
+    GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    bool ok = WinVerifyTrust(static_cast<HWND>(INVALID_HANDLE_VALUE), &action, &data) == ERROR_SUCCESS;
+    if (ok) {
+        wchar_t name[128]{};
+        CRYPT_PROVIDER_DATA* provider = WTHelperProvDataFromStateData(data.hWVTStateData);
+        CRYPT_PROVIDER_SGNR* signer = provider ? WTHelperGetProvSignerFromChain(provider, 0, FALSE, 0) : nullptr;
+        CRYPT_PROVIDER_CERT* cert = signer ? WTHelperGetProvCertFromChain(signer, 0) : nullptr;
+        ok = cert && cert->pCert &&
+             CertGetNameStringW(cert->pCert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, nullptr, name, 128) > 1 &&
+             wcscmp(name, L"Microsoft Corporation") == 0;
+    }
+    data.dwStateAction = WTD_STATEACTION_CLOSE;
+    WinVerifyTrust(static_cast<HWND>(INVALID_HANDLE_VALUE), &action, &data);
+    return ok;
+}
+
+// Installing the runtime happens on a worker thread; the UI thread keeps a small window up and pumps messages until it is done.
+struct InstallState {
+    std::atomic<bool> abandoned{false};   // the UI side gave up waiting: the worker cleans up and runs nothing more
+    std::atomic<bool> downloaded{false};
+    std::atomic<bool> done{false};
+};
+
+// Downloads Microsoft's bootstrapper into a folder of its own, runs it only if it is signed by Microsoft, and waits for it.
+void installWorker(std::shared_ptr<InstallState> state) {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    wchar_t temp[MAX_PATH]{};
+    const std::wstring dir = GetTempPathW(MAX_PATH, temp) ? std::wstring(temp) + L"Destiny-WebView2-" + std::to_wstring(GetCurrentProcessId()) : L"";
+    if (!dir.empty() && CreateDirectoryW(dir.c_str(), nullptr)) {
+        const std::wstring file = dir + L"\\MicrosoftEdgeWebview2Setup.exe";
+        if (URLDownloadToFileW(nullptr, kBootstrapperUrl, file.c_str(), 0, nullptr) == S_OK) {
+            state->downloaded = true;
+            if (!state->abandoned && signedByMicrosoft(file)) {
+                std::wstring command = L"\"" + file + L"\" /silent /install";
+                STARTUPINFOW startup{};
+                startup.cb = sizeof(startup);
+                PROCESS_INFORMATION process{};
+                if (CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, dir.c_str(), &startup,
+                                   &process)) {
+                    WaitForSingleObject(process.hProcess, 5 * 60 * 1000);
+                    CloseHandle(process.hThread);
+                    CloseHandle(process.hProcess);
+                }
+            }
+        }
+        DeleteFileW(file.c_str());
+        RemoveDirectoryW(dir.c_str());
+    }
+    state->done = true;
+    CoUninitialize();
+}
+
+// True when the runtime is there afterwards. The download gets 120 s; the whole install 6 minutes.
+bool installRuntime() {
+    auto state = std::make_shared<InstallState>();
+    std::thread(installWorker, state).detach();
+    const int width = 520, height = 70;
+    HWND notice = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"STATIC", L"\nInstalling Microsoft Edge WebView2, needed for the launcher...",
+                                  WS_POPUP | WS_BORDER | WS_VISIBLE | SS_CENTER, (GetSystemMetrics(SM_CXSCREEN) - width) / 2,
+                                  (GetSystemMetrics(SM_CYSCREEN) - height) / 2, width, height, nullptr, nullptr, nullptr, nullptr);
+    const ULONGLONG start = GetTickCount64();
+    while (!state->done) {
+        const ULONGLONG waited = GetTickCount64() - start;
+        if ((!state->downloaded && waited > 120 * 1000) || waited > 6 * 60 * 1000) {
+            state->abandoned = true;
+            break;
+        }
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 200, QS_ALLINPUT);
+        MSG message;
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+    if (notice) DestroyWindow(notice);
+    return state->done && runtimeInstalled();
+}
+
+// A failed or declined install is remembered for 7 days (a stamp beside the WebView2 data): the launcher uses its ImGui screens meanwhile.
+std::filesystem::path declinedStamp() {
+    const std::wstring folder = userDataFolder();
+    return folder.empty() ? std::filesystem::path() : std::filesystem::path(folder).parent_path() / L"webview2-install-declined.txt";
+}
+
+bool declinedRecently() {
+    const auto stamp = declinedStamp();
+    std::error_code ec;
+    if (stamp.empty()) return false;
+    const auto written = std::filesystem::last_write_time(stamp, ec);
+    return !ec && std::filesystem::file_time_type::clock::now() - written < std::chrono::hours(24 * 7);
+}
+
+void rememberDeclined() {
+    const auto stamp = declinedStamp();
+    if (stamp.empty()) return;
+    std::error_code ec;
+    std::filesystem::create_directories(stamp.parent_path(), ec);
+    std::ofstream(stamp) << "the WebView2 runtime could not be installed; the launcher's ImGui screens are used for 7 days\n";
+}
+
 void showMissingRuntimeDialog(HWND hwnd) {
     MessageBoxW(hwnd,
                 L"Microsoft Edge WebView2 Runtime is required for the new Destiny launcher UI. "
@@ -152,6 +284,19 @@ bool WebViewHost::create(HWND hwnd, HINSTANCE instance, WebMessageCallback onMes
     ready_ = false;
 
     const std::wstring dataFolder = userDataFolder();
+    if (!runtimeInstalled()) {
+        // Play installs it by itself; when that fails (or was declined at the permission prompt) the ImGui screens are used and nothing asks again for 7 days.
+        if (declinedRecently()) {
+            impl->failed = true;
+            return false;
+        }
+        if (!installRuntime()) {
+            rememberDeclined();
+            impl->failed = true;
+            showMissingRuntimeDialog(hwnd);
+            return false;
+        }
+    }
     using EnvHandler = ComHandler<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler, HRESULT,
                                   ICoreWebView2Environment*>;
     auto* envHandler = new EnvHandler([impl](HRESULT result, ICoreWebView2Environment* environment) -> HRESULT {

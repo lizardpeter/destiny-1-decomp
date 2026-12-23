@@ -22,7 +22,9 @@ script complete(): pass
 
 script main():
     pf_go_ogre.announce()
+    pt_chamber_entrance01.reset()
     sleep_until(pt_chamber_entrance01.is_triggered())
+    pt_loadboss01.reset()
     sleep_until(pt_loadboss01.is_triggered())
     enc_turtle_wormway_dlc03.begin_boss()
     sleep_until(enc_turtle_wormway_dlc03.boss_cleared())

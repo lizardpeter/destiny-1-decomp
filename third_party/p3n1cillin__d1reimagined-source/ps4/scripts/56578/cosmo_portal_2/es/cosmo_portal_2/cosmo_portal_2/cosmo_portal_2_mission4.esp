@@ -7,7 +7,7 @@
 # own location row, array). The capture shows no trigger of this phase.
 
 cosmo_portal_2_objective obj_r1_s2_strike2_phase03_m1
-cosmo_portal_2_goto_area obj_r1_s2_strike2_phase03_m2
+cosmo_portal_2_goto_area_nav obj_r1_s2_strike2_phase03_m2
 location array
 encounter_handle enc_dome_c_portal2
 

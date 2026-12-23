@@ -1,0 +1,86 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\act_mars_m07_lowergarden\act_mars_m07_lowergarden_vexgate.esu
+#
+# The Vex gate's defenders as the valley bundle keeps them (rows scp_vexcloud_gate._squad[0] to
+# [5], six one-member squads; the bundle's rows scp_vexcloud_gate._dropship_squad, its pilot and
+# its objective are not written). The name of the pattern says gate and Vex; the data does not say
+# which of the valley bundle's patterns is the fight of this mission's kill, so that choice is
+# ours. Each squad has a wait instance of the shared squad wait
+# (act_mars_m07_lowergarden_squadwait.esu). Our name for the class.
+
+static_array<squad, 6> _squad
+objective _objective
+act_mars_m07_lowergarden_squadwait _w0
+act_mars_m07_lowergarden_squadwait _w1
+act_mars_m07_lowergarden_squadwait _w2
+act_mars_m07_lowergarden_squadwait _w3
+act_mars_m07_lowergarden_squadwait _w4
+act_mars_m07_lowergarden_squadwait _w5
+
+# every squad is pointed at the pattern's objective and its task as the 56578 reference notes do (the hydra, the 0xB4009D19 member's squad, then four minotaur squads); with no task a squad stands at its spawn
+def place_all():
+    _squad[0].set_objective(_objective)
+    _squad[0].set_task("hydra")
+    _w0.mark()
+    _squad[0].place()
+    _squad[1].set_objective(_objective)
+    _squad[1].set_task("0xB4009D19")
+    _w1.mark()
+    _squad[1].place()
+    _squad[2].set_objective(_objective)
+    _squad[2].set_task("minotaurs")
+    _w2.mark()
+    _squad[2].place()
+    _squad[3].set_objective(_objective)
+    _squad[3].set_task("minotaurs")
+    _w3.mark()
+    _squad[3].place()
+    _squad[4].set_objective(_objective)
+    _squad[4].set_task("minotaurs")
+    _w4.mark()
+    _squad[4].place()
+    _squad[5].set_objective(_objective)
+    _squad[5].set_task("minotaurs")
+    _w5.mark()
+    _squad[5].place()
+
+# true once the client has reported any of them alive
+def reported():
+    r = false
+    r = _squad[0].was_reported_alive() or r
+    r = _squad[1].was_reported_alive() or r
+    r = _squad[2].was_reported_alive() or r
+    r = _squad[3].was_reported_alive() or r
+    r = _squad[4].was_reported_alive() or r
+    r = _squad[5].was_reported_alive() or r
+    return r
+
+# true once every one of them has fallen by the shared rule (every wait is asked, none is skipped by an earlier one)
+def fallen():
+    ok = true
+    if not _w0.gone(_squad[0], "scp_vexcloud_gate._squad[0]", false, ""):
+        ok = false
+    if not _w1.gone(_squad[1], "scp_vexcloud_gate._squad[1]", false, ""):
+        ok = false
+    if not _w2.gone(_squad[2], "scp_vexcloud_gate._squad[2]", false, ""):
+        ok = false
+    if not _w3.gone(_squad[3], "scp_vexcloud_gate._squad[3]", false, ""):
+        ok = false
+    if not _w4.gone(_squad[4], "scp_vexcloud_gate._squad[4]", false, ""):
+        ok = false
+    if not _w5.gone(_squad[5], "scp_vexcloud_gate._squad[5]", false, ""):
+        ok = false
+    return ok
+
+# one step of the clock (called once a second by the bundle); true while a carry-on is held back for want of any squad report
+def observe():
+    held = false
+    held = _w0.observe(_squad[0], "scp_vexcloud_gate._squad[0]", false, "") or held
+    held = _w1.observe(_squad[1], "scp_vexcloud_gate._squad[1]", false, "") or held
+    held = _w2.observe(_squad[2], "scp_vexcloud_gate._squad[2]", false, "") or held
+    held = _w3.observe(_squad[3], "scp_vexcloud_gate._squad[3]", false, "") or held
+    held = _w4.observe(_squad[4], "scp_vexcloud_gate._squad[4]", false, "") or held
+    held = _w5.observe(_squad[5], "scp_vexcloud_gate._squad[5]", false, "") or held
+    return held

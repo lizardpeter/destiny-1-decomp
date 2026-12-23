@@ -1,0 +1,144 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\venus_portal_1\venus_portal_1\venus_portal_1_mission4.esp
+#
+# Phase 4, ruins_phase: the ruins. Go to the ruins (the ledge's Vex at their volume), then kill:
+# three waves, then the boss with its guards and the enforcer. The phase ends when the boss is
+# dead. The warpstorms, the boss's invincibility hop-on and the volume monitors are not written.
+
+venus_portal_1_goto_nav trigger_volume_ruins
+venus_portal_1_objective_nav kill_squad_ruins
+objective obj_ruins_strike
+squad sq_strike01_4
+squad sq_strike02_4
+squad sq_strike03_4
+squad sq_strike01_6
+squad sq_strike02_6
+squad sq_strike03_6
+squad sq_strike01_8
+squad sq_strike02_8
+squad sq_strike03_8
+squad sq_boss
+squad sq_boss_guard01
+squad sq_boss_guard02
+squad sq_boss_guard03
+squad sq_boss_guard04
+squad sq_boss_guard05
+squad sq_boss_guard06
+squad sq_boss_enforcer
+venus_portal_1_squadwait cw_0
+venus_portal_1_squadwait cw_1
+venus_portal_1_squadwait cw_2
+venus_portal_1_squadwait cw_3
+venus_portal_1_squadwait cw_4
+venus_portal_1_squadwait cw_5
+venus_portal_1_squadwait cw_6
+venus_portal_1_squadwait cw_7
+venus_portal_1_squadwait cw_8
+venus_portal_1_squadwait cw_9
+encounter_handle enc_ruins_strike1
+
+script init(): pass
+
+script complete(): pass
+
+# The wait on a squad (ours, see venus_portal_1_squadwait.esu): a squad named in a squads_dead() list has a wait instance; any other squad keeps the plain count.
+def carry_mark(sq):
+    if sq == sq_strike01_4:
+        cw_0.mark()
+    if sq == sq_strike02_4:
+        cw_1.mark()
+    if sq == sq_strike03_4:
+        cw_2.mark()
+    if sq == sq_strike01_6:
+        cw_3.mark()
+    if sq == sq_strike02_6:
+        cw_4.mark()
+    if sq == sq_strike03_6:
+        cw_5.mark()
+    if sq == sq_strike01_8:
+        cw_6.mark()
+    if sq == sq_strike02_8:
+        cw_7.mark()
+    if sq == sq_strike03_8:
+        cw_8.mark()
+    if sq == sq_boss:
+        cw_9.mark()
+    pass
+
+def squad_gone(sq):
+    if sq == sq_strike01_4:
+        return cw_0.gone(sq_strike01_4, "sq_strike01_4", false, "")
+    if sq == sq_strike02_4:
+        return cw_1.gone(sq_strike02_4, "sq_strike02_4", false, "")
+    if sq == sq_strike03_4:
+        return cw_2.gone(sq_strike03_4, "sq_strike03_4", false, "")
+    if sq == sq_strike01_6:
+        return cw_3.gone(sq_strike01_6, "sq_strike01_6", false, "")
+    if sq == sq_strike02_6:
+        return cw_4.gone(sq_strike02_6, "sq_strike02_6", false, "")
+    if sq == sq_strike03_6:
+        return cw_5.gone(sq_strike03_6, "sq_strike03_6", false, "")
+    if sq == sq_strike01_8:
+        return cw_6.gone(sq_strike01_8, "sq_strike01_8", false, "")
+    if sq == sq_strike02_8:
+        return cw_7.gone(sq_strike02_8, "sq_strike02_8", false, "")
+    if sq == sq_strike03_8:
+        return cw_8.gone(sq_strike03_8, "sq_strike03_8", false, "")
+    if sq == sq_boss:
+        return cw_9.gone(sq_boss, "sq_boss", true, "in the last fight of this world, before its end")
+    return sq.alive_count() == 0
+
+@startup()
+script carry_clock():
+    n = 0
+    while true:
+        sleep(1)
+        held = false
+        held = cw_0.observe(sq_strike01_4, "sq_strike01_4", false, "") or held
+        held = cw_1.observe(sq_strike02_4, "sq_strike02_4", false, "") or held
+        held = cw_2.observe(sq_strike03_4, "sq_strike03_4", false, "") or held
+        held = cw_3.observe(sq_strike01_6, "sq_strike01_6", false, "") or held
+        held = cw_4.observe(sq_strike02_6, "sq_strike02_6", false, "") or held
+        held = cw_5.observe(sq_strike03_6, "sq_strike03_6", false, "") or held
+        held = cw_6.observe(sq_strike01_8, "sq_strike01_8", false, "") or held
+        held = cw_7.observe(sq_strike02_8, "sq_strike02_8", false, "") or held
+        held = cw_8.observe(sq_strike03_8, "sq_strike03_8", false, "") or held
+        held = cw_9.observe(sq_boss, "sq_boss", true, "in the last fight of this world, before its end") or held
+        if held:
+            n = n + 1
+            if n >= 60:
+                n = 0
+                print("venus_portal_1: no squad report from the game yet in this world: waits hold")
+
+def place_all(squads):
+    for sq in squads:
+        sq.set_objective(obj_ruins_strike)
+        carry_mark(sq)
+        sq.place()
+
+def all_dead(squads):
+    for sq in squads:
+        if not squad_gone(sq):
+            return false
+    return true
+
+def fight(squads):
+    place_all(squads)
+    sleep(8)
+    sleep_until(all_dead(squads))
+
+script main():
+    trigger_volume_ruins.announce()
+    enc_ruins_strike1.begin_ledge()
+    sleep_until(trigger_volume_ruins.reached())
+    trigger_volume_ruins.finish()
+    kill_squad_ruins.announce()
+    fight([sq_strike01_4, sq_strike02_4, sq_strike03_4])
+    fight([sq_strike01_6, sq_strike02_6, sq_strike03_6])
+    fight([sq_strike01_8, sq_strike02_8, sq_strike03_8])
+    place_all([sq_boss, sq_boss_guard01, sq_boss_guard02, sq_boss_guard03, sq_boss_guard04, sq_boss_guard05, sq_boss_guard06, sq_boss_enforcer])
+    # The final squad needs a live report and sustained fall; missing reports do not award the kill.
+    sleep_until(squad_gone(sq_boss))
+    kill_squad_ruins.finish()

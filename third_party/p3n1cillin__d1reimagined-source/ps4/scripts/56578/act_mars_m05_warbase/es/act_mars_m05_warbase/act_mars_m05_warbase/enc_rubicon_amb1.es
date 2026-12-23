@@ -70,5 +70,6 @@ def begin_rubicon():
 # The squads in the order one run of the live capture shows them activate; the countdown trigger is read from the name (ours).
 script sc_rubicon():
     place_squads([sq_second_floor_rear, sq_second_floor_cover], [])
+    pt_countdown.reset()
     sleep_until(pt_countdown.is_triggered())
     place_squads([sq_countdown_1_a, sq_countdown_1_b, sq_countdown_1_c], [])

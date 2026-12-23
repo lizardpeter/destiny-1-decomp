@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_helium\quest_helium\quest_helium_mission1.esp
+#
+# Phase 1, helium_ball_main_phase: the whole mission (the export has one phase row), so once the
+# party is ready the activity goes live here. One objective, helium_main_ball_objective (an
+# incoming and a completion line, no trigger of its own). The ball bundle (bundle_45b25feb, slice
+# set 8) places the Taken and Hive squads in six groups in the order of their names (ours: which
+# squad belongs to which floor, and the order, is not in our data), each group after the one
+# before is dead; the last holds the two bosses (sq_taken_thrall_boss and
+# sq_hive_major_wizard_boss, ours: inferred from the names). The objective is done when the last
+# group is dead. None of the bundle's floor triggers (pt_floor*) is waited on, so no wait here
+# depends on a trigger that may never fire; the squads are all that is waited on. The phase's
+# object o_gantry_arm, its hop-on ho_marked_void and the bundle's chest are not written. The
+# activity is completed after it: the phase waits a short time and completes the activity, and the
+# lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).
+
+quest_helium_objective helium_main_ball_objective
+encounter_handle bundle_45b25feb
+
+script init(): pass
+
+script complete():
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
+
+script main():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
+    helium_main_ball_objective.announce()
+    bundle_45b25feb.begin_ball()
+    sleep_until(bundle_45b25feb.ball_cleared())
+    helium_main_ball_objective.finish()
+    sleep(3)  # open value: ours
+    set_activity_complete()

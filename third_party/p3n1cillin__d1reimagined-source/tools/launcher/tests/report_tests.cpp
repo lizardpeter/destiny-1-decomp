@@ -91,6 +91,56 @@ int main(int argc, char** argv) {
         EXPECT(has(t, "%USERPROFILE%\\dump on %COMPUTERNAME%") && !has(t, "Jane") && has(t, "notes:") && has(t, "not inside the data folder"));
     }
 
+    {
+        Redaction r;
+        r.names = {{"PC", "%COMPUTERNAME%"}, {"servers", "%USERNAME%"}};
+        const std::string local = buildReportText("L", "", {}, {}, r, {},
+            "summary:\n  mode: This PC\n  last outcome: PC\n\n");
+        EXPECT(has(local, "  mode: This PC\n"));
+        EXPECT(has(local, "  last outcome: %COMPUTERNAME%\n"));
+        const std::string hosted = buildReportText("L", "", {}, {}, r, {},
+            "summary:\n  mode: our servers\n  last outcome: servers\n\n");
+        EXPECT(has(hosted, "  mode: our servers\n"));
+        EXPECT(has(hosted, "  last outcome: %USERNAME%\n"));
+        EXPECT(redactReportFacts("[session]\nmode: This PC\nhost: PC\n", r) ==
+               "[session]\nmode: This PC\nhost: %COMPUTERNAME%\n");
+        EXPECT(redactReportFacts("[session]\nmode: PC\n", r) == "[session]\nmode: %COMPUTERNAME%\n");
+        EXPECT(redactUserPaths("[log]\nmode: This PC\n", r) == "[log]\nmode: This %COMPUTERNAME%\n");
+    }
+
+    // --- short names, Wine paths, a truncated computer name, login tickets.
+    {
+        Redaction r;
+        r.names = {{"ab", "%USERNAME%"}, {"X1", "%COMPUTERNAME%"}, {"my-long-hostname-01", "%COMPUTERNAME%"}, {"MY-LONG-HOSTNA", "%COMPUTERNAME%"}};
+        // a 2-character user: as a path segment only
+        EXPECT(redactUserPaths("C:\\Programs\\ab\\x and /srv/ab/y and D:\\Dumps\\AB", r) == "C:\\Programs\\%USERNAME%\\x and /srv/%USERNAME%/y and D:\\Dumps\\%USERNAME%");
+        EXPECT(redactUserPaths("ab and cab and abc and tab/ab2 and lab\\x and a.b", r) == "ab and cab and abc and tab/ab2 and lab\\x and a.b");
+        EXPECT(redactUserPaths("C:\\Us" "ers\\ab\\AppData and C%3A%5CUs" "ers%5Cab%5Cx", r) == "%USERPROFILE%\\AppData and %USERPROFILE%%5Cx");
+        // a 2-character computer name: the exact token, in its own case
+        EXPECT(redactUserPaths("host X1 (X1) x1 X12 AX1", r) == "host %COMPUTERNAME% (%COMPUTERNAME%) x1 X12 AX1");
+        // the full host name and the 15-character one Wine reports, both
+        EXPECT(redactUserPaths("on my-long-hostname-01 / MY-LONG-HOSTNA", r) == "on %COMPUTERNAME% / %COMPUTERNAME%");
+        // Wine: the Unix user from Z:\home\<user>\ and /home/<user>/ (no name given), also JSON-escaped and %5C
+        const Redaction none;
+        EXPECT(redactUserPaths("Z:\\home\\ab2\\.wine\\x.log", none) == "Z:\\home\\%USERNAME%\\.wine\\x.log");
+        EXPECT(redactUserPaths("/ho" "me/zz/.local/share and \"/ho" "me/zz\"", none) == "/ho" "me/%USERNAME%/.local/share and \"/home/%USERNAME%\"");
+        EXPECT(redactUserPaths("{\"p\":\"Z:\\\\home\\\\jo\\\\a\"}", none) == "{\"p\":\"Z:\\\\home\\\\%USERNAME%\\\\a\"}");
+        EXPECT(redactUserPaths("Z%3A%5Chome%5Cqq%5Cf", none) == "Z%3A%5Chome%5C%USERNAME%%5Cf");
+        EXPECT(redactUserPaths("homesick /homework/x home/ not-a-home/x", none) == "homesick /homework/x home/ not-a-home/x");
+        EXPECT(redactUserPaths("/home/%USERNAME%/x", none) == "/home/%USERNAME%/x");
+        // a short user name ends at a line end, a blank, a comma or a closing bracket too
+        EXPECT(redactUserPaths("D:\\Games\\ab\r\nx D:\\Games\\ab\nD:\\Games\\ab, (D:\\Games\\ab) [D:\\Games\\ab] D:\\Games\\ab z", r) ==
+               "D:\\Games\\%USERNAME%\r\nx D:\\Games\\%USERNAME%\nD:\\Games\\%USERNAME%, (D:\\Games\\%USERNAME%) [D:\\Games\\%USERNAME%] D:\\Games\\%USERNAME% z");
+        // generic host and home names are never registered (bug_report.cpp skips them), so "localhost" and "root" stay readable
+        for (const char* g : {"localhost", "LocalHost.LocalDomain", "root", "TMP", "temp", "home", "user", "Users", "wine", "Public", "default", "admin"}) EXPECT(isGenericName(g));
+        EXPECT(!isGenericName("my-long-hostname-01") && !isGenericName("ab") && !isGenericName("roots"));
+        EXPECT(redactUserPaths("http://localhost:8080 as root", none) == "http://localhost:8080 as root");
+        // login tickets are never collected
+        EXPECT(!reportFileAllowed("uploads/ticket_drop-0001.bin") && !reportFileAllowed("uploads\\ticket_drop-0001.log") && !reportFileAllowed("run/ticket_drop.log"));
+        EXPECT(!reportFileAllowed("run/uploads/ticket-abc.log") && !reportFileAllowed("run\\boot\\uploads\\Ticket.err"));
+        EXPECT(reportFileAllowed("run/uploads/other.log") && reportFileAllowed("run/ticketing.log"));
+    }
+
     // --- pathInside: below, not equal, not a sibling that shares a prefix; case, "." and ".." do not matter.
     {
         namespace fs = std::filesystem;
@@ -169,12 +219,40 @@ int main(int argc, char** argv) {
     EXPECT(reportFileAllowed("d1_crash.txt"));
     EXPECT(reportFileAllowed("user\\log\\d1_crash.txt"));
     EXPECT(std::string(kEmulatorCrashName) == "emulator/d1_crash.txt");
+    // the set-aside copy is never in a report, whatever folder it is in
+    EXPECT(!reportFileAllowed("d1_crash.previous.txt"));
+    EXPECT(!reportFileAllowed("user\\log\\d1_crash.previous.txt"));
+    EXPECT(!reportFileAllowed("emulator/d1_crash.previous.txt"));
+
+    // --- a session start sets the earlier run's d1_crash.txt aside (d1_crash.previous.txt), never deleting it.
+    {
+        namespace fs = std::filesystem;
+        const fs::path dir = fs::temp_directory_path() / "d1l-crash-rotate-test";
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir / "user" / "log");
+        const auto put = [&](const char* name, const char* text) { std::ofstream(dir / "user" / "log" / name, std::ios::binary) << text; };
+        const auto get = [&](const char* name) {
+            std::ifstream f(dir / "user" / "log" / name, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(f), {});
+        };
+        EXPECT(!rotateEmulatorCrash(dir));  // nothing to set aside
+        EXPECT(!rotateEmulatorCrash(fs::path()));
+        put("d1_crash.txt", "old run");
+        EXPECT(rotateEmulatorCrash(dir));
+        EXPECT(!fs::exists(dir / "user" / "log" / "d1_crash.txt") && get("d1_crash.previous.txt") == "old run");
+        put("d1_crash.txt", "newer run");  // an older .previous is overwritten
+        EXPECT(rotateEmulatorCrash(dir));
+        EXPECT(!fs::exists(dir / "user" / "log" / "d1_crash.txt") && get("d1_crash.previous.txt") == "newer run");
+        EXPECT(!rotateEmulatorCrash(dir) && get("d1_crash.previous.txt") == "newer run");  // a clean session keeps the previous one
+        fs::remove_all(dir, ec);
+    }
 
     // --- the report text.
     {
         std::vector<CheckResult> checks = {{"pwsh", true, "PowerShell 7.5", ""},
                                            {"game", false, "not a folder: C:\\Us" "ers\\Jane Doe\\dump", "Choose it"}};
-        const std::string t = buildReportText("Tester release 0.1.0", "D1 Reimagined tester release 0.1.0\ncommit abc123\n", checks,
+        const std::string t = buildReportText("Tester release 0.1.0", "Project Tiger tester release 0.1.0\ncommit abc123\n", checks,
                                               {"run/a.err", "launcher/b.log"}, Redaction::forProfile("C:\\Us" "ers\\Jane Doe"));
         EXPECT(has(t, "Tester release 0.1.0") && has(t, "commit abc123"));
         EXPECT(has(t, "1 of 2 passed") && has(t, "FAIL game") && has(t, "ok   pwsh") && has(t, "fix: Choose it"));
@@ -184,7 +262,7 @@ int main(int argc, char** argv) {
         EXPECT(has(none, "not checked yet") && has(none, "(none found)") && has(none, "not found: a developer checkout"));
     }
 
-    // --- crc32 and the zip layout (stored entries; the sample file written below is read back by Python).
+    // --- crc32 and the zip layout (small entries stay stored, see deflate_tests; the sample file written below is read back by Python).
     EXPECT(crc32("123456789") == 0xCBF43926u);
     EXPECT(crc32("") == 0);
     {

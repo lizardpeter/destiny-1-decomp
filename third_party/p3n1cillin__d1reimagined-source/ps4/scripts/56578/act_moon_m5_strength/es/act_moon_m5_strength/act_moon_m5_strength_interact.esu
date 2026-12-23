@@ -3,21 +3,32 @@
 #
 # es\act_moon_m5_strength\act_moon_m5_strength_interact.esu
 #
-# An interaction as the bundle keeps it (rows <name>._object and <name>._object_filter): an object
-# with an interactable bound to it, used once a player has used it. Used by the button placement
-# at the end of the mission. What using it does in the world (a door, a panel, a console) is not
-# written. Our name for the class.
+# The button's placement as the bundle keeps it (rows <name>._object and <name>._object_filter):
+# an object with an interactable bound to it, usable by the players holding the activity flag. The
+# object and the flag are bound by the import identifier the export gives the button objective's
+# binding row (the placement object row has none of its own). What using it does in the world is
+# not written. Our name for the class.
 
 object _object
 object_filter _object_filter
+activity_flag _activity_flag
 interactable _use
 
 def user_import():
     _use.import_only_bind(_object)
 
+def bind_button(identifier):
+    _object.import_only_bind(identifier)
+    _activity_flag.import_only_bind(identifier)
+
 def arm():
     _object.create()
-    _use.enable_all_players()
+    _object_filter.add_players_with_activity_flag(_activity_flag)
+    _use.set_enabled_player_filter(_object_filter)
+    _activity_flag.activate()
+
+def disarm():
+    _activity_flag.clear()
 
 def used():
     return _use.is_active()

@@ -72,6 +72,8 @@ For a person at the controls the whole way, two pieces replace the unattended on
   player has passed the trigger volume. The file's header lists the changes.
 - `d1-agr-postgame-watch.ps1 -Name <the same name>` makes `postgame5.sh`'s pushes from the host log (the
   Divide, Dock 13, the outro), so the post-game screens fill and CONTINUE leaves for the Tower.
+- `d1-postgame-watch.py RUN LOGS FIXTURES AH_PID` is the store-aware twin of that watcher (the hosted sets and This PC's Orbit on every system). With `D1_STORE=1` it sends the
+  same three states through the store's `D1_STORE_CONTROL` file instead of fixture profiles, so a created Guardian is kept.
 
 ## 56578 tutorial replay to the Divide
 
@@ -158,6 +160,24 @@ position fallback. This does not detect every death before the unit link changes
 python -u -I tools/ps4_setup/d1-walk.py --native-unit --memory-facing --route <private-route.json> --turn-sign 1 --turn-rate 2.26 --max-seconds 120
 ```
 
+Against a tester release build, set `D1_SHADPS4` to the release's `bin/shadPS4` folder so the
+eboot base comes from that emulator's own log. The release key map (`user/input_config/d1-pc.ini`)
+leaves look to the mouse, so the walker's J/L turns do nothing there: for a lab run, add
+`axis_right_x_minus = j` and `axis_right_x_plus = l` to the lab copy, press F8 to reload it, and
+restore the file afterwards. The keys go to the window owned by `shadPS4.exe`, whatever its title
+(a release build titles it "Destiny"). With these settings lab run agrsplit1 (12 December, tester
+release 0.1.16, hosted mission1) walked
+`enter_the_wall`, `breach`, `breach_platform` and `breach_rifle` in turn and reached the rifle spot.
+
+### Walking a tester route
+
+A tester's play trace can become a route file. `python -m tools.playtrace harvest <reports_dir>
+<corpus_dir>` collects the traces from report zips, `best <corpus_dir> --near X,Y,Z` finds the
+fastest human pass through an area, and `route <trace> --out <route.json> --segment <index>` (or
+`--from-t/--to-t` with the window `best` printed) writes the `[[x, y, z], ...]` file that
+`d1-walk.py --route` reads. It writes one file per sub-route when the trace jumps or loses position.
+Keep traces, the corpus and routes private; see `tools/playtrace/README.md`.
+
 No scanned `--tracked` file is required. `--scan` and `--retrack` are refused in
 this mode. With `--memory-facing`, heading comes from two agreeing native unit
 forward vectors, rather than vectors adjacent to heuristic position copies.
@@ -188,6 +208,32 @@ servers.
 
 ```sh
 python tools/ps4_setup/d1-run-report.py <run-folder>
+```
+
+## Capture traces: names, order and gap classes
+
+`d1_capture_trace.py` turns a live activity-host capture (the private SRCP pcaps, decoded with the 56578 codec
+through `d1-oracle`, `D1_EBOOT` and `D1_ORACLE`) into one named event trace, and compares traces of the same
+mission to tell script timers from player waits. `trace` writes TSV `t_rel host dir kind name detail` for the
+mission host (the first one serving a group of the world's bundle export): its changed objective, sequence,
+lifetime and trigger rows, the incidents either side reported, and the slice sets the client walked. `t_rel` is
+seconds at 0.1 s resolution from the host's first `activity_join`. Rows are named from the bundle export
+(`D1_BUNDLES_DIR`-style folder, `<world>.json`), incidents from the name-hash join in
+`ps4/fixtures/56578/incidents-51539-to-56578.tsv` (never a position); anything unnamed reads `kind:<k>/<group>/<index>`
+or `incident:<id>`. An objective's `detail` is its state: announce, active, update, complete or idle.
+
+`align` matches two or more traces by event name (longest common subsequence, never by time) and writes each
+consecutive matched pair's gap per run with a class: `constant` when the runs agree within `--tolerance` (default
+0.3 s, a candidate script timer), `variable` when they do not (a player wait), `single` with one run. `intra` does
+the same inside one trace, taking each repeated identical pair as a sample. `--skip GLOB` leaves noisy events out
+(`kill`, `player_trigger`, `incident:*`); the captures are one or two solo players on the 51539 Xbox 360 build, so a
+`constant` is evidence, not proof. The traces come from account-bearing captures: write them outside the repository.
+Tests use synthetic traces only (`tests/test_capture_trace.py`).
+
+```sh
+python -I tools/ps4_setup/d1_capture_trace.py trace CAPTURE.pcap --bundles DIR --world WORLD --out run1.tsv
+python -I tools/ps4_setup/d1_capture_trace.py align run1.tsv run2.tsv --skip kill --skip 'incident:*'
+python -I tools/ps4_setup/d1_capture_trace.py intra run1.tsv
 ```
 
 ## Mission object table

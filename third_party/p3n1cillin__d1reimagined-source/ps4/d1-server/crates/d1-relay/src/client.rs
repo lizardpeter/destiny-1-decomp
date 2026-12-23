@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Client mode: bind the game's local ports, then carry everything over one WebSocket.
 
-use crate::mux::{out_queue, End, Mux, Side};
+use crate::mux::{out_queue, End, Limits, Mux, Side};
+use crate::peer::{PeerLink, PeerSockets, MAX_PEERS, PEER_PORTS};
 use crate::ports::Allowlist;
 use crate::ws::{pump, Ack, BoxSink, BoxStream, Hello, WsIn, WsOut, MAX_MESSAGE, SUBPROTOCOL};
 use futures_util::{SinkExt, StreamExt};
 use std::fmt;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, UdpSocket};
@@ -46,6 +47,25 @@ pub struct ClientConfig {
     pub loop_ports: Option<Vec<u16>>,
     /// An activity index to ask the server for (only with the `mission1` session).
     pub activity: Option<u16>,
+    /// Listen on 127.0.0.1:<port> for the item manager and carry each connection as an OPEN_ITEMS
+    /// stream, but only once the server's Ack advertises items. None: off.
+    pub items_port: Option<u16>,
+    /// First two octets of the addresses the game uses between players (`<net>.0.N`); only with the
+    /// `together` session. Another value lets two games share one PC (lab).
+    pub peer_net: [u8; 2],
+}
+
+/// The address block the fork emulator's games talk to each other on.
+pub const DEFAULT_PEER_NET: [u8; 2] = [127, 78];
+
+/// `--peer-net` is `127.<n>`: loopback only.
+pub fn parse_peer_net(s: &str) -> Result<[u8; 2], String> {
+    let bad = || format!("--peer-net: {s:?} is not 127.<0-255>");
+    let (a, b) = s.split_once('.').ok_or_else(bad)?;
+    match (a.parse::<u8>(), b.parse::<u8>()) {
+        (Ok(127), Ok(b)) => Ok([127, b]),
+        _ => Err(bad()),
+    }
 }
 
 /// First port the system may reserve for privileged programs.
@@ -85,6 +105,35 @@ fn check_loop_ports(ports: &[u16], allow: &Allowlist) -> Result<(), String> {
 pub enum ClientEvent {
     Ready { session: String, slot: u32 },
     Reconnecting,
+    /// The items listener is up on 127.0.0.1 at this port (the real one, also when `--items-port 0` asked for any).
+    Items { port: u16 },
+    /// This PC's game is player `n` of the shared set; the launcher starts it with D1_NET_SELF=10.78.0.<n>.
+    PeerAddress { n: u8, player: String },
+    /// The server does not offer the items stream (said once, and again when it stops offering it after a reconnect).
+    ItemsNotOffered,
+    /// The server offers items but the local port could not be bound; the session goes on without them.
+    ItemsCannotBind,
+}
+
+impl ClientEvent {
+    /// The stdout line for this event (the launcher's scripts match these exactly).
+    pub fn line(&self) -> String {
+        match self {
+            ClientEvent::Ready { session, slot } => format!("d1-relay: ready session={session} slot={slot}"),
+            ClientEvent::Reconnecting => "d1-relay: reconnecting".to_string(),
+            ClientEvent::PeerAddress { n, player } => format!("d1-relay: peer address=10.78.0.{n} player={player}"),
+            ClientEvent::Items { port } => format!("d1-relay: items port={port}"),
+            ClientEvent::ItemsNotOffered => "d1-relay: items not offered".to_string(),
+            ClientEvent::ItemsCannotBind => "d1-relay: items cannot bind".to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ItemsState {
+    Listening(u16),
+    NotOffered,
+    CannotBind,
 }
 
 #[derive(Debug)]
@@ -202,9 +251,85 @@ fn bind_all(cfg: &ClientConfig, cur: &Current) -> Result<Guard, ClientError> {
     Ok(guard)
 }
 
+/// Stand in for every other player: bind `<net>.0.M:p` for each M but `me` and each peer port. A
+/// datagram from the game's own address becomes a PEER frame for player M. A bind that fails is a
+/// warning, not an end of the client.
+fn bind_peers(cfg: &ClientConfig, me: u8, cur: &Current) -> Arc<PeerSockets> {
+    let mut ps = PeerSockets { me, net: cfg.peer_net, socks: Default::default(), tasks: Vec::new() };
+    let game = ps.game_addr();
+    for m in (1..=MAX_PEERS).filter(|m| *m != me) {
+        for port in PEER_PORTS {
+            let addr = SocketAddr::new(Ipv4Addr::new(cfg.peer_net[0], cfg.peer_net[1], 0, m).into(), port);
+            let sock = std::net::UdpSocket::bind(addr)
+                .and_then(|s| s.set_nonblocking(true).map(|_| s))
+                .and_then(UdpSocket::from_std);
+            let sock = match sock {
+                Ok(s) => Arc::new(s),
+                Err(e) => {
+                    tracing::warn!(peer = m, port, "cannot bind a peer address: {}", e.kind());
+                    continue;
+                }
+            };
+            ps.socks.insert((m, port), sock.clone());
+            let cur = cur.clone();
+            ps.tasks.push(
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    loop {
+                        match sock.recv_from(&mut buf).await {
+                            Ok((n, SocketAddr::V4(src))) if *src.ip() == game && PEER_PORTS.contains(&src.port()) => {
+                                let mux = cur.borrow().clone();
+                                if let Some(mux) = mux {
+                                    mux.client_peer(m, src.port(), port, &buf[..n]);
+                                }
+                            }
+                            Ok(_) => {} // not from the game: dropped
+                            // Windows reports ICMP port-unreachable as a recv error.
+                            Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+                        }
+                    }
+                })
+                .abort_handle(),
+            );
+        }
+    }
+    Arc::new(ps)
+}
+
+/// The items listener: loopback only, whatever else the client binds.
+pub(crate) fn bind_items(port: u16) -> std::io::Result<TcpListener> {
+    let std_l = std::net::TcpListener::bind(SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), port))?;
+    std_l.set_nonblocking(true)?;
+    TcpListener::from_std(std_l)
+}
+
+/// Accept items connections for as long as the client runs; each goes to the current session, which
+/// drops it unless that session's server advertised items.
+fn spawn_items_listener(l: TcpListener, cur: Current) -> AbortHandle {
+    tokio::spawn(async move {
+        loop {
+            match l.accept().await {
+                Ok((sock, _)) => {
+                    let m = cur.borrow().clone();
+                    if let Some(m) = m {
+                        m.client_open_items(sock);
+                    }
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+    })
+    .abort_handle()
+}
+
 fn tls_config() -> Arc<rustls::ClientConfig> {
     let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-    let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    // rustls 0.23.48 deprecated the ring provider ("no support for post-quantum algorithms"). We keep it
+    // on purpose: the workspace pins one provider (ring), and aws-lc-rs would add the X25519MLKEM768 key
+    // share to every handshake, a TLS behaviour change. Move when we choose to take that.
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()
         .expect("rustls protocol versions")
         .with_root_certificates(roots)
@@ -212,7 +337,45 @@ fn tls_config() -> Arc<rustls::ClientConfig> {
     Arc::new(cfg)
 }
 
+/// Whether the relay address may be used: `wss://` (any letter case) as before, or plain `ws://` only to this PC's own loopback
+/// address, so the tester key never crosses a network in clear. The `ws://` grammar (the launcher and the session scripts hold the same):
+/// host exactly `127.0.0.1`, `localhost` (any case) or `[::1]`; an optional `:port` of 1 to 5 digits with a value of 1 to 65535; then
+/// nothing or a path starting with `/` (no user info, `?` or `#` before it); printable ASCII, no blanks, quotes or backslash; at most 512
+/// bytes. Anything that is not `wss://` or `ws://` is refused.
+pub fn url_allowed(url: &str) -> bool {
+    let b = url.as_bytes();
+    if b.len() >= 6 && b[..6].eq_ignore_ascii_case(b"wss://") {
+        return true;
+    }
+    if b.len() < 5 || !b[..5].eq_ignore_ascii_case(b"ws://") {
+        return false;
+    }
+    if b.len() > 512 || b.iter().any(|&c| c <= 0x20 || c >= 0x7F || matches!(c, b'"' | b'\'' | b'`' | b'\\')) {
+        return false;
+    }
+    let rest = &url[5..];
+    let authority = rest.split('/').next().unwrap_or("");
+    let (host, tail) = if authority.len() >= 5 && authority[..5].eq_ignore_ascii_case("[::1]") {
+        ("[::1]", &authority[5..])
+    } else {
+        match authority.find(':') {
+            Some(i) => (&authority[..i], &authority[i..]),
+            None => (authority, ""),
+        }
+    };
+    if !(host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost") || host == "[::1]") {
+        return false;
+    }
+    match tail.strip_prefix(':') {
+        None => tail.is_empty(),
+        Some(p) => p.len() <= 5 && !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit()) && matches!(p.parse::<u32>(), Ok(1..=65535)),
+    }
+}
+
 async fn connect(url: &str) -> Result<(BoxSink, BoxStream), String> {
+    if !url_allowed(url) {
+        return Err("plain ws:// is only for this PC's own address".to_string());
+    }
     let mut req = url.into_client_request().map_err(|_| "bad url".to_string())?;
     req.headers_mut().insert(
         "Sec-WebSocket-Protocol",
@@ -258,13 +421,13 @@ async fn connect(url: &str) -> Result<(BoxSink, BoxStream), String> {
 }
 
 enum Attempt {
-    Up(BoxSink, BoxStream, String, u32),
+    Up(BoxSink, BoxStream, String, u32, bool, Option<u8>, String),
     Refused(String),
     Failed(String),
 }
 
 enum Handshake {
-    Ok { session: String, slot: u32 },
+    Ok { session: String, slot: u32, items: bool, peer: Option<u8>, player: String },
     Refused(String),
     Failed(String),
 }
@@ -289,8 +452,8 @@ async fn handshake(cfg: &ClientConfig, sink: &mut BoxSink, stream: &mut BoxStrea
             Ok(Ack { ok: true, activity, .. }) if activity != cfg.activity => {
                 Handshake::Refused("the server did not take the chosen activity (it may be older)".into())
             }
-            Ok(Ack { ok: true, session: Some(session), slot: Some(slot), .. }) => {
-                Handshake::Ok { session, slot }
+            Ok(Ack { ok: true, session: Some(session), slot: Some(slot), items, peer, player, .. }) => {
+                Handshake::Ok { session, slot, items, peer, player: player.unwrap_or_default() }
             }
             Ok(Ack { ok: false, error, .. }) => Handshake::Refused(error.unwrap_or_else(|| "refused".into())),
             _ => Handshake::Failed("malformed handshake reply".into()),
@@ -317,10 +480,16 @@ fn terminal(end: &End) -> Option<&'static str> {
 /// Dropping the future releases the listeners.
 pub async fn run(cfg: ClientConfig, events: mpsc::UnboundedSender<ClientEvent>) -> ClientError {
     let (cur_tx, cur_rx) = watch::channel::<Option<Arc<Mux>>>(None);
-    let _guard = match bind_all(&cfg, &cur_rx) {
+    let mut _guard = match bind_all(&cfg, &cur_rx) {
         Ok(g) => g,
         Err(e) => return e,
     };
+    let mut items_bound: Option<u16> = None;
+    let mut items_bind_failed = false;
+    let mut items_state: Option<ItemsState> = None;
+    // the stand-in sockets live across reconnects; rebound only when the number changes
+    let mut peers: Option<Arc<PeerSockets>> = None;
+    let mut peer_told: Option<u8> = None;
     let mut backoff = 1u64;
     let mut announced = false;
     let mut busy_since: Option<tokio::time::Instant> = None;
@@ -331,24 +500,82 @@ pub async fn run(cfg: ClientConfig, events: mpsc::UnboundedSender<ClientEvent>) 
                 Err(e) => return Attempt::Failed(e),
             };
             match handshake(&cfg, &mut sink, &mut stream).await {
-                Handshake::Ok { session, slot } => Attempt::Up(sink, stream, session, slot),
+                Handshake::Ok { session, slot, items, peer, player } => Attempt::Up(sink, stream, session, slot, items, peer, player),
                 Handshake::Refused(e) => Attempt::Refused(e),
                 Handshake::Failed(e) => Attempt::Failed(e),
             }
         }
         .await;
         match attempt {
-            Attempt::Up(sink, stream, session, slot) => {
+            Attempt::Up(sink, stream, session, slot, items, peer, player) => {
                 backoff = 1;
                 busy_since = None;
                 tracing::info!(%session, slot, "relay session up");
                 let (out, out_rx) = out_queue();
-                let mux = Mux::new(Side::Client, out, cfg.ports.clone(), session.clone());
+                // The listener opens only once the server has said it carries items, and stays up across
+                // reconnects; a session whose server no longer offers items drops its connections.
+                let advertised = cfg.items_port.is_some() && items;
+                // What the launcher is told about items, sent after Ready and only when it changed.
+                let mut item_event: Option<ClientEvent> = None;
+                if let Some(port) = cfg.items_port {
+                    if !items {
+                        if items_state != Some(ItemsState::NotOffered) {
+                            items_state = Some(ItemsState::NotOffered);
+                            item_event = Some(ClientEvent::ItemsNotOffered);
+                            tracing::info!("the server does not offer the items stream; not listening for it");
+                        }
+                    } else {
+                        if items_bound.is_none() && !items_bind_failed {
+                            match bind_items(port) {
+                                Ok(l) => {
+                                    let real = l.local_addr().map(|a| a.port()).unwrap_or(port);
+                                    items_bound = Some(real);
+                                    _guard.0.push(spawn_items_listener(l, cur_rx.clone()));
+                                    tracing::info!(port = real, "items stream listening on 127.0.0.1");
+                                }
+                                Err(e) => {
+                                    items_bind_failed = true;
+                                    tracing::warn!(port, "cannot listen for the items stream: {}", e.kind());
+                                }
+                            }
+                        }
+                        let now = match items_bound {
+                            Some(p) => ItemsState::Listening(p),
+                            None => ItemsState::CannotBind,
+                        };
+                        if items_state != Some(now) {
+                            items_state = Some(now);
+                            item_event = Some(match now {
+                                ItemsState::Listening(p) => ClientEvent::Items { port: p },
+                                _ => ClientEvent::ItemsCannotBind,
+                            });
+                        }
+                    }
+                }
+                if peers.as_ref().map(|p| p.me) != peer {
+                    peers = peer.map(|n| bind_peers(&cfg, n, &cur_rx));
+                }
+                let mux = Mux::with_peer(
+                    Side::Client,
+                    out,
+                    cfg.ports.clone(),
+                    session.clone(),
+                    Limits::default(),
+                    advertised.then_some(0),
+                    peers.clone().map(PeerLink::Client),
+                );
                 // install the session before announcing it: a connection accepted after Ready must find it
                 let _ = cur_tx.send(Some(mux.clone()));
+                if peer.is_some() && peer != peer_told {
+                    peer_told = peer;
+                    let _ = events.send(ClientEvent::PeerAddress { n: peer.unwrap_or_default(), player: player.clone() });
+                }
                 if !announced {
                     announced = true;
                     let _ = events.send(ClientEvent::Ready { session: session.clone(), slot });
+                }
+                if let Some(ev) = item_event {
+                    let _ = events.send(ev);
                 }
                 let end = pump(mux, stream, sink, out_rx, None).await;
                 let _ = cur_tx.send(None);
@@ -370,5 +597,87 @@ pub async fn run(cfg: ClientConfig, events: mpsc::UnboundedSender<ClientEvent>) 
         let _ = events.send(ClientEvent::Reconnecting);
         tokio::time::sleep(Duration::from_secs(backoff)).await;
         backoff = (backoff * 2).min(30);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_ws_is_loopback_only() {
+        // The same vectors, with the same results, are in the launcher's hosted_tests.cpp and tests/test_hosted_contained.py.
+        let long = format!("ws://127.0.0.1/{}", "a".repeat(498));
+        assert_eq!(long.len(), 513);
+        let ok = [
+            "ws://127.0.0.1:8475/relay/v1",
+            "ws://127.0.0.1:8475",
+            "ws://localhost/relay/v1",
+            "ws://[::1]:8475/relay/v1",
+            "WS://LOCALHOST/x",
+            "ws://[::1]:80/x",
+            "ws://127.0.0.1:00080/x",
+            "ws://127.0.0.1:65535/x",
+            "wss://relay.example/relay/v1",
+        ];
+        for u in ok {
+            assert!(url_allowed(u), "{u}");
+        }
+        let bad = [
+            "ws://localhost?x@evil",
+            "ws://127.0.0.1:0/x",
+            "ws://127.0.0.1:65536/x",
+            "ws://127.0.0.1:99999/x",
+            "ws://127.0.0.1:+80/x",
+            "ws://127.0.0.1:/x",
+            "ws://127.0.0.1/a b",
+            " ws://127.0.0.1/x",
+            "ws://127.0.0.1@evil.example/",
+            "ws://127.0.0.1.evil.example/x",
+            "ws://[::ffff:127.0.0.1]/x",
+            "ws://2130706433/x",
+            "ws://127.0.0.2/x",
+            "ws://10.11.12.5:8475/relay/v1",
+            "ws://relay.example/relay/v1",
+            "ws://0.0.0.0:8475/relay/v1",
+            "ws://127.0.0.1/a\\b",
+            "ws://[::1/x",
+            "http://127.0.0.1/x",
+            "",
+        ];
+        for u in bad {
+            assert!(!url_allowed(u), "{u}");
+        }
+        assert!(!url_allowed(&long));
+        assert!(url_allowed(&long[..512]));
+    }
+
+    #[tokio::test]
+    async fn items_listener_binds_127_0_0_1_only() {
+        let l = bind_items(0).unwrap();
+        let a = l.local_addr().unwrap();
+        assert_eq!(a.ip(), IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+        assert!(!a.ip().is_unspecified());
+    }
+
+    #[tokio::test]
+    async fn port_zero_reports_the_real_port() {
+        let l = bind_items(0).unwrap();
+        let real = l.local_addr().unwrap().port();
+        assert_ne!(real, 0);
+        assert_eq!(ClientEvent::Items { port: real }.line(), format!("d1-relay: items port={real}"));
+    }
+
+    #[test]
+    fn event_lines_are_exact() {
+        assert_eq!(ClientEvent::PeerAddress { n: 3, player: "Ada".into() }.line(), "d1-relay: peer address=10.78.0.3 player=Ada");
+        assert_eq!(parse_peer_net("127.79"), Ok([127, 79]));
+        for bad in ["10.78", "127", "127.256", "127.x", ""] {
+            assert!(parse_peer_net(bad).is_err(), "{bad}");
+        }
+        assert_eq!(ClientEvent::ItemsNotOffered.line(), "d1-relay: items not offered");
+        assert_eq!(ClientEvent::ItemsCannotBind.line(), "d1-relay: items cannot bind");
+        assert_eq!(ClientEvent::Reconnecting.line(), "d1-relay: reconnecting");
+        assert_eq!(ClientEvent::Ready { session: "s-1".into(), slot: 2 }.line(), "d1-relay: ready session=s-1 slot=2");
     }
 }

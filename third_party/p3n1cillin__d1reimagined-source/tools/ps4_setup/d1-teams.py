@@ -50,6 +50,11 @@ def players(p, m):
     return out
 
 
+def team_byte(m, player):
+    """The address of a player's team byte (signed, -1 = no team) in membership m."""
+    return m + player * 0xE8 + 0x1D08
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--set', type=int, help='team index to write for every assigned player')
@@ -63,7 +68,7 @@ def main():
         for peer, state, idx in players(p, m):
             if idx < 0:
                 print(f'  peer {peer} state {state} no player'); continue
-            t = m + idx * 0xE8 + 0x1D08
+            t = team_byte(m, idx)
             team = struct.unpack('<b', p.read(t, 1))[0]
             line = f'  peer {peer} state {state} player {idx} team {team} @ {t:#x}'
             if a.set is not None and team != a.set:

@@ -5,8 +5,8 @@
 BullShcript source for the reworked Dust Palace (world `mars_portal_1_com01`; activity 75 and the playlist and
 Nightfall activities that name the same world). It is **ours**, written for this project the way the folders
 beside it were (`cosmo_portal_2`, `mars_portal_1`, `mars_portal_2`, `venus_portal_2`; read
-`../cosmo_portal_2/README.md` for the method). It is not Bungie's script and nothing here is copied from the
-restored scripts (there is no restored script for `mars_portal_1_com01`; the activity host starts it with its own start-only stub, the "start-only stub; the scripts do not drive the lifetime" path in tools/script-host; the restored scripts were not read for this folder). Load it with
+`../cosmo_portal_2/README.md` for the method). It is not Bungie's script and nothing here is copied from
+one (the activity host starts it with its own start-only stub, the "start-only stub; the scripts do not drive the lifetime" path in tools/script-host). Load it with
 `D1_SCRIPTS_DIR_FOR=mars_portal_1_com01=<this folder>`.
 
 Offline results only: the replay below is a unit test on the content export, with no emulator, no client and no
@@ -25,7 +25,7 @@ The reworked world's phase bundle holds the same nine phase rows (`phase00`..`ph
 every row of the base world's phase and encounter bundles is also a row here (the rework only adds; the diff is
 by row name and type). So the root, the nine phases, the objective, goto and door classes and the three
 encounters' structure and flow are `../mars_portal_1/`'s, renamed (reuse of our own script). What the rework adds
-is written on top of that:
+is written on top of that (the objectives that have a `_nav_point` row use the `*_nav.esu` classes, and `phase00` announces `pf_tv_entrance` at once, as in `mars_portal_1`):
 
 | What the rows add | Where it is written |
 |---|---|
@@ -64,7 +64,7 @@ their bundle with the row's type; "is not a row" count: 0.
 ## Values that are not content rows
 
 - 15 s: how long an objective's lines may hold it (open value, placeholder of ours).
-- `end_game(30)`: follows the restored scripts' usage, unverified (the label of the #506 scripts, e.g. cosmo_portal_2, which this folder follows; the restored scripts were not read for this folder).
+- `end_game(30)`: follows the #506 scripts' usage, unverified (e.g. cosmo_portal_2, which this folder follows).
 - Test budgets (assist 20 s, 7200 s limit) are ours.
 - The order of squads within a phase and which squads go with which objective: ours (the rows say neither).
 - No hard wipe is armed (`@hard_wipe()` appears nowhere): retail's flags are unknown.
@@ -94,3 +94,15 @@ thread and every assist logged. The same file runs the other three worlds of thi
 
 In the lab, `D1_SCRIPTS_DIR_FOR=mars_portal_1_com01=<this folder>` (one world per run, in the profile's
 `[sidecar]` section) and `D1_AH_SCRIPTS_ASSIST=15` run the strike's own scripts for activity 75.
+
+## The door consoles (ours)
+
+Each of the four doors has a console (rows `pf_io_door<n>` in its encounter's bundle) whose object carries the identifier
+of the door objective's own object (rows). The script offers it, then starts the door's fight (doors 1 and 2: the fight
+follows the use; doors 3 and 4: the use follows the fight before it). That order, and what a use starts, are our reading.
+What shuts and opens the ways is **not known**: after doors 1, 2 and 4 the script removes only the console's object; the
+atrium's `o_dummy_door1` and `o_dummy_door2` rows are never created, and door 4 has no such row. For door 3 the script
+creates and deletes `o_dummy_door3`, which is read as that door from its name alone (ours). A tester's
+run saw a shutter closed in phase00 and the first door's volume never reached, so phase00 does not wait on it.
+Stand-ins (ours), so that no console is a dead end: a console counts as used after 180 s, and phase00's two arrival volumes
+are waited on 30 s each once the party is at the entrance. Fights and walks have no limit.

@@ -18,19 +18,25 @@
 bool assault_done = false
 bool final_done = false
 squad sq_skiffs
+objective main_objective
 quest_infidel_prefab2 enc_fa_intro_a
 quest_infidel_prefab4_ship enc_fa_drop_a
 quest_infidel_prefab2_ship enc_fa_drop_bounce
 quest_infidel_prefab5_ship enc_fa_drop_b
 quest_infidel_prefab3_ship enc_fa_drop_c
 
+def arm_squad(sq):
+    sq.set_objective(main_objective)
+
 def place_group(squads):
     for sq in squads:
+        arm_squad(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            arm_squad(sq)
             sq.place()
 
 def place_squads(squads, groups):
@@ -84,6 +90,8 @@ def begin_final():
     sc_final.wake()
 
 script sc_final():
+    enc_fa_drop_b.set_final()
+    enc_fa_drop_c.set_final()
     enc_fa_drop_b.place_all()
     sleep_until(enc_fa_drop_b.dead())
     enc_fa_drop_c.place_all()

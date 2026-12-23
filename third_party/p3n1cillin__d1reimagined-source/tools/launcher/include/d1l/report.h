@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// D1 Reimagined launcher - the bug report: what may go in it, the redaction of user paths, the report text and the zip.
+// Project Tiger launcher - the bug report: what may go in it, the redaction of user paths, the report text and the zip.
 // Portable (std only, no Windows calls), unit tested. The Windows side (which files, the Desktop) is src/bug_report.cpp.
 #pragma once
 
@@ -48,6 +48,10 @@ std::string hideSecretsIn(std::string_view text, const std::vector<std::string>&
 // True when `child` is below `parent` (not equal), after making both absolute and removing . and .. , ignoring case.
 bool pathInside(const std::filesystem::path& child, const std::filesystem::path& parent);
 
+// A name too generic to hide as a word (localhost, root, tmp, home, user, wine, public, default, admin ...), case-insensitive. The host name
+// and the Unix home folder name are never registered when they are one of these.
+bool isGenericName(std::string_view name);
+
 // Whether a file of the last run folder (a path relative to it, '/' or '\') may be put in a report. Only log files
 // (.log, .err, .console) and a fixed list of the small files a run leaves (plan.txt, receipt.json, listeners.txt, servers-stopped.txt,
 // boot-refused.txt, emulator.env, server.env, server-environment.txt, relay-session.txt, crash_info.txt, settings-<name>.env) are, and
@@ -64,6 +68,10 @@ constexpr const char* kLiveEmulatorLogName = "emulator/shad_log.txt";
 // Windows unhandled fault summary written directly by the emulator beside shad_log.txt.
 constexpr const char* kEmulatorCrashRel = "user\\log\\d1_crash.txt";
 constexpr const char* kEmulatorCrashName = "emulator/d1_crash.txt";
+// At the start of a session the previous run's d1_crash.txt is renamed to d1_crash.previous.txt (an older one is overwritten), so a
+// clean run's report never carries an old crash site. The report never includes the .previous file (reportFileAllowed refuses it).
+// `emulatorDir` is the emulator's folder; true when there was a file and it was moved, false when there was none or it could not be.
+bool rotateEmulatorCrash(const std::filesystem::path& emulatorDir);
 // True when the live log should be added: none of the report's entries (names as in the zip) is a run's emulator.log.
 bool needsLiveEmulatorLog(const std::vector<std::string>& entryNames);
 
@@ -88,10 +96,9 @@ std::string toUtf8Text(std::string_view bytes, TextEncoding encoding = TextEncod
 // even offset.
 bool looksUtf16(std::string_view head);
 
-// Server addresses in logs other than the emulator's own: every ws, wss, http or https URL whose host is not d1reimagined.com,
+// Server addresses in every log, the emulator's own included: every ws, wss, http or https URL whose host is not d1reimagined.com,
 // github.com or this PC, and every non-loopback address:port, becomes (hidden); so does any bare host or host:port that stood in such
-// a URL anywhere in `files` (whole names only). The emulator's logs (emulator.log, shad_log.txt) are left alone: their host names are
-// the game's own.
+// a URL anywhere in `files` (whole names only).
 bool serverAddressesApplyTo(std::string_view name);
 void hideServerAddresses(std::vector<ReportFile>& files);
 
@@ -104,6 +111,9 @@ void orderReportFiles(std::vector<ReportFile>& files);
 // A name made safe for a zip entry: '\' to '/', no drive colon, no leading '/', no '.' or '..' parts.
 std::string zipEntryName(std::string_view name);
 
+// Redact generated report facts, preserving the launcher's fixed server-mode field.
+std::string redactReportFacts(std::string_view text, const Redaction& what);
+
 // The first file of the zip, report.txt: the launcher label, RELEASE.txt (with its commit), the check results, the logs
 // that follow and what is never included. User paths are redacted.
 // `notes` are lines that explain what was left out (a run folder outside the data folder, say). `summary` (d1l::buildSummaryText) goes
@@ -112,9 +122,12 @@ std::string buildReportText(std::string_view releaseLabel, std::string_view rele
                             const std::vector<std::string>& logNames, const Redaction& what, const std::vector<std::string>& notes = {},
                             std::string_view summary = {});
 
-// A zip (stored, no compression; UTF-8 names) of the files, in order. Entries are limited to 4 GB by the format; the caller keeps
+// A zip (each member deflated when that is smaller, else stored; UTF-8 names) of the files, in order. Entries are limited to 4 GB by the format; the caller keeps
 // reports small.
 std::string makeZip(const std::vector<ReportFile>& files);
 std::uint32_t crc32(std::string_view bytes);
+// The size of one member's data in the zip makeZip writes (deflated, or stored when deflate does not make it smaller). Remembered by crc and length,
+// so the trimming loops, which ask for the same unchanged files again and again, compress each file once.
+std::size_t zipMemberSize(std::string_view bytes);
 
 }  // namespace d1l

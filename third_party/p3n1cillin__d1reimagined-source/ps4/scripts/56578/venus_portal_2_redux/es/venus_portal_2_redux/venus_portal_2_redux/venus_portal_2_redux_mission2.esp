@@ -16,9 +16,13 @@ script init(): pass
 
 script complete(): pass
 
+# Ends at its place (ours: inferred from the objective ending in a trigger row and from a tester's
+# run, where the fight beside it was never reported cleared and the phase never ended): the place
+# trigger is armed first and the phase ends on it alone; the encounter keeps running on its own thread.
 script main():
+    pt_dock_obj.reset()
     pf_goto_dock.announce()
     enc_thieves_den_portal2_redux.begin_den()
-    sleep_until(enc_thieves_den_portal2_redux.den_cleared())
-    sleep_until(pt_dock_obj.is_triggered())
+    # Ends at the place or when the encounter's squads are dead (ours): the place trigger may never be reported.
+    sleep_until(pt_dock_obj.is_triggered() or enc_thieves_den_portal2_redux.den_cleared())
     pf_goto_dock.finish()

@@ -13,8 +13,8 @@
 # objective is done once a player has used it (ours). What using them does in the world is not
 # written.
 
-act_mars_m01_valley_objective sp_objective_vent
-act_mars_m01_valley_objective sp_objective_control
+act_mars_m01_valley_objective_nav sp_objective_vent
+act_mars_m01_valley_objective_nav sp_objective_control
 encounter_handle enc_plains_m01
 trigger_volume tv_dunes
 player_trigger pt_dunes bind(tv_dunes)
@@ -29,13 +29,18 @@ script complete(): pass
 
 script main():
     sp_objective_vent.announce()
+    pt_dunes.reset()
     sleep_until(pt_dunes.is_triggered())
     enc_plains_m01.begin_plains()
+    enc_plains_m01.place_garage()
     enc_plains_m01.arm_vent()
     sleep_until(enc_plains_m01.vent_used())
+    enc_plains_m01.vent_disarm()
     sp_objective_vent.finish()
     sp_objective_control.announce()
+    pt_control_near.reset()
     sleep_until(pt_control_near.is_triggered())
     enc_plains_m01.arm_control()
-    sleep_until(enc_plains_m01.control_used())
+    enc_plains_m01.begin_garage_control()
+    sleep_until(enc_plains_m01.garage_opened())
     sp_objective_control.finish()

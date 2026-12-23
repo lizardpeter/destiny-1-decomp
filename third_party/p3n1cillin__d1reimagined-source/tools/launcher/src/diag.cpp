@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// D1 Reimagined launcher - the detail of a bug report (see d1l/diag.h). Portable, unit tested.
+// Project Tiger launcher - the detail of a bug report (see d1l/diag.h). Portable, unit tested.
 #include "d1l/diag.h"
+
+#include "d1l/setup.h"
 
 #include <algorithm>
 #include <cctype>
@@ -120,8 +122,13 @@ std::string safeLaunchArgs(const std::vector<std::string>& args) {
     const auto add = [&](const std::string& w) { out += (out.empty() ? "" : " ") + w; };
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string a = lowered(args[i]);
-        if (a == "--dry-run" || a == "--orbit" || a == "--mission1" || a == "--tower") {
+        if (a == "--dry-run" || a == "--orbit" || a == "--mission1" || a == "--tower" || a == "--test") {
             add(a);
+        } else if (a == "--activity") {  // the activity index: digits only, else not copied
+            const std::string v = i + 1 < args.size() ? args[i + 1] : std::string();
+            const bool plain = !v.empty() && v.size() <= 5 && std::all_of(v.begin(), v.end(), [](char c) { return std::isdigit(static_cast<unsigned char>(c)); });
+            add(a + " " + (plain ? v : std::string("(other)")));
+            if (i + 1 < args.size()) ++i;
         } else if (a == "--snapshot" || a == "--report") {
             add(a + " <path>");
             if (i + 1 < args.size()) ++i;
@@ -135,6 +142,104 @@ std::string safeLaunchArgs(const std::vector<std::string>& args) {
         }
     }
     return out.empty() ? "(none)" : out;
+}
+
+// --- a mixed install ---------------------------------------------------------------------------------------------------------------
+
+namespace {
+// A folder as text for comparing two of them as Windows does: lower case, "/" for a backslash, a "\\?\" prefix dropped, repeated and
+// trailing separators and "." segments removed, ".." resolved against the segment before it. Text only: links and 8.3 names are the
+// caller's business (diag_win.cpp resolves them from the file system first).
+std::string folderKey(std::string_view p) {
+    std::string k = lowered(p);
+    for (char& c : k)
+        if (c == '\\') c = '/';
+    if (startsWith(k, "//?/unc/")) k = "//" + k.substr(8);
+    else if (startsWith(k, "//?/") || startsWith(k, "//./")) k = k.substr(4);
+    std::string lead;
+    if (startsWith(k, "//")) lead = "//";
+    std::vector<std::string> segs;
+    std::size_t i = 0;
+    while (i <= k.size()) {
+        std::size_t j = k.find('/', i);
+        if (j == std::string::npos) j = k.size();
+        const std::string seg = k.substr(i, j - i);
+        i = j + 1;
+        if (seg.empty() || seg == ".") continue;
+        if (seg == "..") {
+            if (!segs.empty() && segs.back() != "..") segs.pop_back();
+            continue;
+        }
+        segs.push_back(seg);
+    }
+    std::string out = lead;
+    if (lead.empty() && !k.empty() && k[0] == '/') out = "/";
+    for (std::size_t n = 0; n < segs.size(); ++n) out += (n ? "/" : "") + segs[n];
+    return out;
+}
+}  // namespace
+
+std::vector<std::string> releaseMixWarnings(std::string_view launcherRoot, std::string_view launcherVersion, const std::vector<ReleasePart>& parts) {
+    std::vector<std::string> out;
+    const std::string root = folderKey(launcherRoot);
+    for (const ReleasePart& p : parts) {
+        if (p.path.empty() || root.empty()) continue;
+        const std::string key = folderKey(p.resolved.empty() ? p.path : p.resolved);
+        const bool inside = key == root || startsWith(key, root + "/");
+        const std::string who = p.label == "relay" ? "The relay (the servers)" : "The emulator";
+        if (!inside) {
+            out.push_back(who + " is not from this launcher's release folder (" + p.path + "). A launcher and a " + p.label +
+                          " from different releases can crash the game. Start Destiny.exe from the release you want, or point the launcher back at that release's own folder.");
+        }
+        if (!p.version.empty() && !launcherVersion.empty() && p.version != launcherVersion) {
+            out.push_back(who + " comes from release " + p.version + ", but this launcher is release " + std::string(launcherVersion) +
+                          ". Mixed releases can crash the game: use the launcher and the " + p.label + " of the same release.");
+        }
+    }
+    return out;
+}
+
+std::vector<std::string> releaseCheckLines(std::string_view launcherRoot, std::string_view launcherVersion, const std::vector<ReleasePart>& parts) {
+    std::vector<std::string> out;
+    bool allKnown = true;
+    for (const ReleasePart& p : parts) {
+        if (p.path.empty()) {
+            allKnown = false;
+            out.push_back(p.label + " not checked yet: its folder is not known until a start has been checked");
+        }
+    }
+    for (const std::string& w : releaseMixWarnings(launcherRoot, launcherVersion, parts)) out.push_back("WARNING: " + w);
+    if (allKnown && out.empty()) out.push_back("emulator and relay: no mix of releases found");
+    return out;
+}
+
+std::string releaseSectionText(const std::vector<std::string>& lines, bool timedOut) {
+    std::string t = "\n[release folders]\n";
+    if (timedOut) return t + "not checked (timed out)\n";
+    if (lines.empty()) return t + "not checked: this is not a tester release\n";
+    for (const std::string& l : lines) t += l + "\n";
+    return t;
+}
+
+std::string singleAbsolutePath(std::string_view out) {
+    std::string found;
+    std::size_t i = 0;
+    while (i <= out.size()) {
+        std::size_t j = out.find('\n', i);
+        if (j == std::string_view::npos) j = out.size();
+        std::string line(out.substr(i, j - i));
+        i = j + 1;
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '"')) line.pop_back();
+        while (!line.empty() && (line.front() == ' ' || line.front() == '"')) line.erase(line.begin());
+        if (line.empty()) continue;
+        if (!found.empty()) return {};  // more than one line: not a plain answer
+        found = line;
+    }
+    for (const char c : found)
+        if (static_cast<unsigned char>(c) < 0x20) return {};
+    const bool drive = found.size() >= 3 && std::isalpha(static_cast<unsigned char>(found[0])) && found[1] == ':' && (found[2] == '\\' || found[2] == '/');
+    const bool unc = found.size() >= 3 && found[0] == '\\' && found[1] == '\\' && found[2] != '\\' && found[2] != '/';
+    return drive || unc ? found : std::string();
 }
 
 // --- PC facts ----------------------------------------------------------------------------------------------------------------------
@@ -169,6 +274,153 @@ bool isRecallAttribute(unsigned long attributes) {
 
 bool mayOpenForReport(unsigned long attributes) { return attributes != 0xFFFFFFFFul && !isRecallAttribute(attributes); }
 
+std::string onlineGameWarningText(int count) {
+    if (count <= 0) return {};
+    const std::string n = std::to_string(count);
+    return (count == 1 ? "1 game file is stored online only in OneDrive. " : n + " game files are stored online only in OneDrive. ") +
+           "The game can fail to start (or stop with a package error) while Windows downloads " + (count == 1 ? "it" : "them") +
+           ". Right-click the game folder in File Explorer and choose \"Always keep on this device\", or move it out of OneDrive.";
+}
+
+PackageFolders gamePackageFolders(const std::filesystem::path& game) {
+    namespace fs = std::filesystem;
+    PackageFolders out;
+    fs::path base, update;
+    const DumpPick pick = pickDumpFolder(game);
+    if (pick.ok) {
+        base = pathFromUtf8(pick.folder) / "packages";
+        if (!pick.update.empty()) update = pathFromUtf8(pick.update) / "packages";
+    } else {
+        base = game / "packages";  // not recognised as a dump: the folder as given
+    }
+    std::error_code ec;
+    if (fs::is_directory(base, ec)) out.base = base;
+    if (!update.empty() && fs::is_directory(update, ec)) out.update = update;
+    return out;
+}
+
+std::vector<std::filesystem::path> gamePackageDirs(const std::filesystem::path& game) {
+    const PackageFolders f = gamePackageFolders(game);
+    std::vector<std::filesystem::path> found;
+    if (!f.base.empty()) found.push_back(f.base);
+    if (!f.update.empty()) found.push_back(f.update);
+    return found;
+}
+
+namespace {
+
+void scanPackageDir(const std::filesystem::path& dir, int depth, int* budget, const AttributesFn& attributes, PackageScan& out) {
+    constexpr unsigned long kInvalid = 0xFFFFFFFFul, kDirectory = 0x10ul, kReparsePoint = 0x400ul;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(dir, std::filesystem::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
+        if (--*budget < 0) {
+            out.budgetHit = true;
+            return;
+        }
+        const unsigned long a = attributes(it->path());
+        if (a == kInvalid) continue;
+        if (a & kDirectory) {
+            if (depth < 2 && !(a & kReparsePoint)) scanPackageDir(it->path(), depth + 1, budget, attributes, out);
+            if (out.budgetHit) return;
+            continue;
+        }
+        ++out.checked;
+        if (!isRecallAttribute(a)) continue;
+        ++out.onlineTotal;
+        if (out.names.size() < kOnlineNamesKept) { const std::u8string n8 = it->path().filename().u8string(); out.names.emplace_back(n8.begin(), n8.end()); }  // u8string: string() throws on MSVC for a name the code page can't hold
+    }
+}
+
+}  // namespace
+
+PackageScan scanPackageDirs(const std::vector<std::filesystem::path>& dirs, int budget, const AttributesFn& attributes) {
+    PackageScan out;
+    for (const std::filesystem::path& d : dirs) {
+        scanPackageDir(d, 0, &budget, attributes, out);
+        if (out.budgetHit) break;
+    }
+    return out;
+}
+
+std::string packageScanText(const PackageScan& scan, std::size_t folderCount) {
+    std::string t = std::to_string(scan.checked) + " package files in " + std::to_string(folderCount) + (folderCount == 1 ? " packages folder" : " packages folders");
+    if (scan.budgetHit) t += " (stopped after the first " + std::to_string(kPackageScanBudget) + " entries)";
+    return t;
+}
+
+namespace {
+
+struct PkgEntry {
+    std::string name;
+    unsigned long long bytes = 0;
+};
+
+// The .pkg files under `dir` (subfolders to depth 2, links not followed), from directory entries only; `budget` counts entries as scanPackageDirs does.
+void listPackageDir(const std::filesystem::path& dir, const std::filesystem::path& root, int depth, int* budget, bool* budgetHit, std::vector<PkgEntry>& out) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    for (fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
+        if (--*budget < 0) {
+            *budgetHit = true;
+            return;
+        }
+        std::error_code e2;
+        const fs::file_status st = it->symlink_status(e2);
+        if (e2) continue;
+        if (fs::is_directory(st)) {
+            if (depth < 2) listPackageDir(it->path(), root, depth + 1, budget, budgetHit, out);
+            if (*budgetHit) return;
+            continue;
+        }
+        if (!fs::is_regular_file(st)) continue;
+        const std::u8string ext = it->path().extension().u8string();
+        if (lowered(std::string(ext.begin(), ext.end())) != ".pkg") continue;
+        const auto size = it->file_size(e2);
+        if (e2) continue;
+        const std::u8string rel = it->path().lexically_relative(root).generic_u8string();
+        out.push_back({std::string(rel.begin(), rel.end()), static_cast<unsigned long long>(size)});
+    }
+}
+
+std::string pkgFolderHeader(const char* role, const std::filesystem::path& dir, const std::vector<PkgEntry>& list) {
+    unsigned long long total = 0;
+    for (const PkgEntry& e : list) total += e.bytes;
+    const std::u8string shown = dir.u8string();
+    return std::string(role) + " folder: " + std::string(shown.begin(), shown.end()) + "\n" + role + " packages: " + std::to_string(list.size()) + " files, " + std::to_string(total) + " bytes\n";
+}
+
+}  // namespace
+
+std::string packageListingText(const std::filesystem::path& game) {
+    const std::string title = "packages.txt: the .pkg files in the game dump's packages folders (names and sizes in bytes only; no file was read)\n";
+    try {
+        if (game.empty()) return title + "no game folder is set (paths.json \"game\"), so no packages were listed\n";
+        const PackageFolders f = gamePackageFolders(game);
+        if (f.base.empty() && f.update.empty()) {
+            const std::u8string g = game.u8string();
+            return title + "no packages folder was found in the game folder " + std::string(g.begin(), g.end()) + "\n";
+        }
+        int budget = kPackageScanBudget;
+        bool budgetHit = false;
+        std::vector<PkgEntry> base, update;
+        if (!f.base.empty()) listPackageDir(f.base, f.base, 0, &budget, &budgetHit, base);
+        if (!f.update.empty() && !budgetHit) listPackageDir(f.update, f.update, 0, &budget, &budgetHit, update);
+        const auto byName = [](const PkgEntry& a, const PkgEntry& b) { return a.name < b.name; };
+        std::sort(base.begin(), base.end(), byName);
+        std::sort(update.begin(), update.end(), byName);
+        std::string t = title;
+        t += f.base.empty() ? "base folder: none\n" : pkgFolderHeader("base", f.base, base);
+        t += f.update.empty() ? "update folder: none\n" : pkgFolderHeader("update", f.update, update);
+        if (budgetHit) t += "stopped after the first " + std::to_string(kPackageScanBudget) + " entries: the lists below are incomplete\n";
+        t += "\n";
+        for (const PkgEntry& e : base) t += "base " + e.name + " " + std::to_string(e.bytes) + "\n";
+        for (const PkgEntry& e : update) t += "update " + e.name + " " + std::to_string(e.bytes) + "\n";
+        return t;
+    } catch (...) {
+        return "packages.txt: the package folders could not be listed\n";
+    }
+}
+
 std::string onlineOnlyNote(std::string_view name) { return std::string(name) + ": online only (stored in the cloud, not on this PC), not read"; }
 
 bool hasNonAscii(std::string_view path) {
@@ -201,8 +453,8 @@ bool pathInOneDrive(std::string_view path, const std::vector<std::string>& roots
 
 std::vector<std::string> knownKnobLines(const std::map<std::string, std::string>& knobs) {
     static const char* const known[] = {"D1_SERVERS", "D1_DISCORD", "D1_FPS", "D1_FPS_FLOOR", "D1_FPS_FAST_GUARD", "D1_FULLSCREEN", "D1_OVERLAY", "D1_PC_LAYOUT",
-                                        "D1_KBM_PROMPTS", "D1_MOUSE_LOOK", "D1_MOUSE_LOOK_SENS", "D1_MOUSE_ADS_SENS", "D1_MOUSE_INVERT_Y", "D1_MOUSE_CURSOR",
-                                        "D1_MOUSE_BUTTONS", "D1_PAD_KEEP_KEYBOARD", "D1_VIDEO", "D1_LAUNCHER_WIDTH", "D1_LAUNCHER_HEIGHT", "D1_LAUNCHER_TOWER_NPCS"};
+                                        "D1_KBM_PROMPTS", "D1_MOUSE_LOOK", "D1_MOUSE_LOOK_SENS", "D1_MOUSE_ADS_SENS", "D1_MOUSE_INVERT_Y", "D1_TELEPORT", "D1_MOUSE_CURSOR",
+                                        "D1_MOUSE_BUTTONS", "D1_PAD_KEEP_KEYBOARD", "D1_VIDEO", "D1_LAUNCHER_WIDTH", "D1_LAUNCHER_HEIGHT", "D1_LAUNCHER_TOWER_NPCS", "D1_LAUNCHER_FPS60", "D1_LAUNCHER_START_ITEMS"};
     std::vector<std::string> out;
     for (const auto& [name, value] : knobs) {
         if (std::none_of(std::begin(known), std::end(known), [&](const char* k) { return name == k; })) continue;
@@ -214,7 +466,7 @@ std::vector<std::string> knownKnobLines(const std::map<std::string, std::string>
 }
 
 std::string formatSystemText(const SystemFacts& f) {
-    std::string t = "D1 Reimagined: facts about this PC, read when the report was made\n";
+    std::string t = "Project Tiger: facts about this PC, read when the report was made\n";
     t += "Never read or written here: the computer name, the user name, e-mail, serial numbers, network addresses, the list of installed\n"
          "programs, window titles.\n\n";
     t += "[Windows]\n";
@@ -250,12 +502,16 @@ std::string formatSystemText(const SystemFacts& f) {
         t += "drive type: " + showVal(d.driveType) + ", file system: " + showVal(d.fileSystem) + "\n";
         t += "free space: " + showVal(d.freeSpace) + "\n";
         t += "inside OneDrive: " + yesNo(d.inOneDrive) + "\n";
-        if (!d.checked.empty()) {
+        if (!d.notChecked.empty()) {
+            t += "online-only files (data fetched when opened): not checked: " + d.notChecked + "\n";
+        } else if (!d.checked.empty()) {
             t += "online-only files (data fetched when opened), among " + d.checked + ": ";
-            if (d.onlineOnly.empty()) t += "none\n";
+            const std::size_t total = std::max<std::size_t>(d.onlineOnly.size(), d.onlineOnlyTotal > 0 ? static_cast<std::size_t>(d.onlineOnlyTotal) : 0);
+            if (total == 0) t += "none\n";
             else {
-                t += std::to_string(d.onlineOnly.size()) + "\n";
+                t += std::to_string(total) + "\n";
                 for (const std::string& n : d.onlineOnly) t += "  " + n + "\n";
+                if (total > d.onlineOnly.size()) t += "  ... and " + std::to_string(total - d.onlineOnly.size()) + " more\n";
             }
         }
     }
@@ -477,6 +733,8 @@ std::string formatWindowsEvents(const std::vector<WinEvent>& events, std::string
 
 // --- the summary ---------------------------------------------------------------------------------------------------------------------
 
+bool endedAtTimeLimit(const EmulatorExit& x) { return x.exited && x.meaning == "stopped by the session at its time limit"; }
+
 EmulatorExit parseEmulatorExitLog(std::string_view text) {
     EmulatorExit r;
     std::size_t pos = 0;
@@ -556,12 +814,19 @@ struct FatalEntry {
     bool specific;
 };
 // The specific entries first, the generic last. One table for the report's summary and for the player's dialogs.
+constexpr char kNoMemoryText[] =
+    "Windows did not give the game the memory it needs (about 8.5 GB at once), so it could not start. Close other programs, make sure the "
+    "drive with the page file has at least 10 GB free, then press Play again. If it keeps happening, restart the PC.";
 const FatalEntry kFatal[] = {
     {"networking:sku_manager: failed to validate signature",
-     "The game could not validate sku_config.txt in your game folder and closed itself. The file may be damaged, edited or from another copy of the game. "
-     "Copy it again from your original dump. If you copied the game by FTP, set the transfer type to Binary.",
+     kSkuConfigDamagedText,
      true},
-    {"the guest's own fatal-error ud2: it ended itself", "The game closed itself after a fatal error of its own (not an emulator crash).", false},
+    // The emulator could not reserve the game's memory (address_space.cpp). Windows writes its reason in its own language: the English
+    // ones are known here.
+    {"Assertion Failed!\nInsufficient system resources", kNoMemoryText, true},
+    {"Assertion Failed!\nThe paging file is too small", kNoMemoryText, true},
+    {"the guest's own fatal-error ud2: it ended itself", "The game stopped itself after an error.", false},
+    {"mnemonic: ud2", "The game stopped itself after an error.", false},
 };
 }  // namespace
 
@@ -659,6 +924,49 @@ std::string cutMiddle(std::string_view text, std::size_t head, std::size_t tail)
     return out;
 }
 
+bool isPlaytraceName(std::string_view entryName) {
+    const std::size_t slash = entryName.find_last_of("/\\");
+    const std::string_view base = slash == std::string_view::npos ? entryName : entryName.substr(slash + 1);
+    return base == "playtrace.txt";
+}
+
+// The time (ms) of the last "S <t> ..." or "E <t> ..." line of `text`; 0 when there is none. The marker carries it so the trace stays in time order.
+static long long lastPlaytraceTime(std::string_view text) {
+    while (!text.empty()) {
+        if (text.back() == '\n') text.remove_suffix(1);
+        const std::size_t nl = text.rfind('\n');
+        const std::string_view line = nl == std::string_view::npos ? text : text.substr(nl + 1);
+        if (line.size() > 2 && (line[0] == 'S' || line[0] == 'E') && line[1] == ' ') {
+            long long t = 0;
+            std::size_t i = 2, digits = 0;
+            for (; i < line.size() && line[i] >= '0' && line[i] <= '9' && digits < 18; ++i, ++digits) t = t * 10 + (line[i] - '0');
+            if (digits > 0 && (i == line.size() || line[i] == ' ')) return t;
+        }
+        if (nl == std::string_view::npos) break;
+        text = text.substr(0, nl);
+    }
+    return 0;
+}
+
+std::string joinPlaytraceEnds(std::string_view head, std::string_view tail, std::size_t totalBytes, bool tailStartsLine) {
+    if (const std::size_t nl = head.rfind('\n'); nl != std::string_view::npos) head = head.substr(0, nl + 1);
+    else head = std::string_view();
+    if (!tailStartsLine) {  // the cut fell inside a line: that partial line goes
+        if (const std::size_t nl = tail.find('\n'); nl != std::string_view::npos) tail.remove_prefix(nl + 1);
+        else tail = std::string_view();
+    }
+    const std::size_t kept = head.size() + tail.size();
+    std::string out(head);
+    out += "E " + std::to_string(lastPlaytraceTime(head)) + " note trimmed " + std::to_string(totalBytes > kept ? totalBytes - kept : 0) + " bytes\n";
+    out += tail;
+    return out;
+}
+
+std::string cutPlaytrace(std::string_view trace, std::size_t head, std::size_t tail) {
+    if (trace.size() <= head + tail) return std::string(trace);
+    return joinPlaytraceEnds(trace.substr(0, head), trace.substr(trace.size() - tail), trace.size(), trace[trace.size() - tail - 1] == '\n');
+}
+
 namespace {
 
 bool isEmulatorLogName(const std::string& n) { return n == "run/emulator.log" || n == kLiveEmulatorLogName; }
@@ -702,6 +1010,14 @@ StagedTrim trimReportFilesStaged(std::vector<ReportFile> files, std::size_t maxZ
         files.erase(files.begin() + static_cast<std::ptrdiff_t>(i));
         if (hasReport && i < reportAt) --reportAt;
     };
+
+    // 0. the play trace's middle, first of all: its start and its end (the last lines say how the run ended) stay.
+    for (ReportFile& f : files) {
+        if (fits()) break;
+        if (!isPlaytraceName(f.name) || f.bytes.size() <= kTraceKeepHead + kTraceKeepTail) continue;
+        f.bytes = cutPlaytrace(f.bytes);
+        r.shortened.push_back(f.name + " (the middle was left out; the start and the end are both kept)");
+    }
 
     // 1. the previous runs, the older first.
     for (const char* prefix : {"previous-2/", "previous-1/"}) {

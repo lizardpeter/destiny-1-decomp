@@ -20,5 +20,6 @@ script main():
     raid1_abyss_maze_obj.announce()
     raid1_abyss_maze.begin()
     sleep_until(raid1_abyss_maze.cleared())
+    pt_phase_complete.reset()
     sleep_until(pt_phase_complete.is_triggered())
     raid1_abyss_maze_obj.finish()

@@ -10,9 +10,9 @@
 # (o_m02_terminal_cage), the objectives' phase-side objects (row type 61) and the nav points are
 # not written.
 
-act_venus_m02_southern_tides_objective pf_po_analyze
+act_venus_m02_southern_tides_objective_nav pf_po_analyze
 act_venus_m02_southern_tides_objective pf_po_defend
-act_venus_m02_southern_tides_goto pf_po_return
+act_venus_m02_southern_tides_goto_nav pf_po_return
 act_venus_m02_southern_tides_interact pf_ia_analyze
 encounter_handle enc_southern_tides_m02
 trigger_volume tv_dome
@@ -22,11 +22,16 @@ script init(): pass
 
 script complete(): pass
 
+def user_import():
+    pf_ia_analyze.bind_listener("0x6F75442B")
+
 script main():
     pf_po_analyze.announce()
+    pt_dome.reset()
     sleep_until(pt_dome.is_triggered())
     pf_ia_analyze.arm()
     sleep_until(pf_ia_analyze.used())
+    pf_ia_analyze.disarm()
     pf_po_analyze.finish()
     pf_po_defend.announce()
     enc_southern_tides_m02.begin_defend()

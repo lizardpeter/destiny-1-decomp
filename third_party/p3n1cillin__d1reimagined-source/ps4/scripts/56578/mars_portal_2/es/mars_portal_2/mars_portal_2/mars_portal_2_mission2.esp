@@ -7,7 +7,7 @@
 # capture has the trigger fire 0.6 s after the slice change to the outer
 # gatehouse (414 s).
 
-mars_portal_2_goto_area pf_obj_gatehouse_outer_goto
+mars_portal_2_goto_area_nav pf_obj_gatehouse_outer_goto
 location gatehouse_outer
 encounter_handle enc_gatehouse_outer_portal2
 

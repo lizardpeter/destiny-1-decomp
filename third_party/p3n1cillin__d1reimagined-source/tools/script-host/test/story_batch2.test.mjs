@@ -159,6 +159,8 @@ function declaredMembersProblems(bs, scripts, activity, content, phaseBundle) {
         }
         // an interactable (or device, capturable) is a host-side handle bound to an object row by the script
         if (STAND_IN_ROW_TYPE[type]) continue;
+        // an activity flag is on the players, bound by identifier: no row
+        if (type === "activity_flag") continue;
         const want = NATIVE_ROW_TYPE[type] ? types[NATIVE_ROW_TYPE[type]] : undefined;
         if (want === undefined) {
           problems.push(`${where}: ${name} has the type ${type}, which has no row type`);
@@ -324,3 +326,56 @@ for (const strike of STRIKES) {
     });
   });
 }
+
+// The Promethean Code places the Rasputin hall's squads from its own bundle's startup thread and never places the vendor's (they run once
+// the bundle's slice is loaded: 144 and 136 in the capture), not from the phases at the start. Source text only: offline.
+describe("The Promethean Code places its squads when their slice is loaded", () => {
+  const dir = join(SCRIPTS, "mission_turing/es/mission_turing/mission_turing");
+  const read = (name) => readFileSync(join(dir, name), "utf8").replace(/\r/g, "");
+  const code = (text) => text.split("\n").filter((l) => !l.startsWith("#")).join("\n");
+
+  it("the phases no longer place the vendor or the hall", () => {
+    for (const name of ["mission_turing_mission1.esp", "mission_turing_mission2.esp"]) {
+      const text = code(read(name));
+      assert.doesNotMatch(text, /place_vendor|place_snipers|bundle_a21381dc|bundle_d6312be4/, name);
+    }
+  });
+
+  it("the vendor bundle places nothing (the capture serves its two squads at the slice 144 load and never spawns them)", () => {
+    const text = code(read("bundle_a21381dc.es"));
+    assert.doesNotMatch(text, /@startup|place_vendor|sq_rasputin_vendor|sq_fotc_repairing/);
+    assert.match(text, /^@activity_bundle\(0xa21381dc\)$/m);
+  });
+
+  it("the hall bundle places the six squads the capture spawns, then thrall 02 and 03, and never the front sniper", () => {
+    const text = code(read("bundle_d6312be4.es"));
+    const thread = text.slice(text.indexOf("@startup()"));
+    const placed = [...thread.matchAll(/place_squads\(\[([^\]]*)\]/g)].map((m) => m[1].split(", "));
+    assert.deepEqual(placed, [
+      ["sniper_mid_squad", "sniper_stairs_squad", "sniper_back_squad", "mid_anchor_squad", "back_anchor_squad", "thrall_squad01"],
+      ["thrall_squad02"],
+      ["thrall_squad03"],
+    ]);
+    assert.match(thread, /^script ss_place_hall\(\):\n    sleep\(7\)/m);
+    assert.doesNotMatch(text, /sniper_front_squad/);
+  });
+});
+
+// The Dreadnaught's two player steps wait on the player: the node triggers armed together, the link's placement used.
+describe("The Dreadnaught waits for the nodes and for the link", () => {
+  const dir = join(SCRIPTS, "mission_touchdown/es/mission_touchdown/mission_touchdown");
+  const read = (n) => readFileSync(join(dir, `mission_touchdown_mission${n}.esp`), "utf8").replace(/\r/g, "");
+
+  it("arms all three node triggers before the first wait and removes each shell", () => {
+    const text = read(3);
+    const first = text.indexOf("sleep_until(passage_node_capture_trigger.is_triggered())");
+    for (const node of ["passage", "wall", "breech"]) {
+      assert.ok(text.indexOf(`${node}_node_capture_trigger.reset()`) < first, `${node} is armed first`);
+      assert.match(text, new RegExp(`sleep_until\\(${node}_node_capture_trigger\\.is_triggered\\(\\)\\)[^]*${node}_shell\\.delete_object\\(\\)`));
+    }
+  });
+
+  it("finishes deploy_link once the placement is used, or after the cap", () => {
+    assert.match(read(4), /deploy_link_placement\.arm\(\)\n {4}sleep_until_timeout\(deploy_link_placement\.used\(\), 90\) {2}# open value: ours[^\n]*\n {4}deploy_link_placement\.disarm\(\)\n {4}deploy_link\.finish\(\)/);
+  });
+});

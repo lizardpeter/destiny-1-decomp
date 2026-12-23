@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\arena_champion_l35\arena_champion_l35_destroy.esu
+#
+# The destroy twist as the faction bundles keep it (rows <instance>._player_objective,
+# ._incoming_sequence, ._completion_sequence and ._objects[0..5]; the instance is hive_destroy,
+# vex_destroy_objects_twist, cabal_destroy_objects_twist, fallen_destroy_objects). Its six objects
+# stand and the party must destroy them; the objective ends when they are gone. Ours, a stand-in:
+# the wait for the objects ends on its own after 120 s (an open value), because nothing in the
+# captures or the rows says what the original waits on and an object's death is not always
+# reported. The wipe hop-on is not written. Our name for the class.
+
+player_objective _player_objective
+sequence _incoming_sequence
+sequence _completion_sequence
+static_array<object, 6> _objects
+
+def begin():
+    for o in _objects:
+        o.create()
+    _incoming_sequence.start()
+    _player_objective.set_incoming()
+    sleep_until_timeout(_incoming_sequence.is_done(), 15)  # open value: ours
+    _player_objective.set_active()
+
+def gone():
+    for o in _objects:
+        if o.is_alive():
+            return false
+    return true
+
+def finish():
+    _player_objective.set_complete()
+    _completion_sequence.start()
+    sleep_until_timeout(_completion_sequence.is_done(), 15)  # open value: ours
+    _player_objective.clear()

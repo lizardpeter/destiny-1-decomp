@@ -23,4 +23,5 @@ script complete(): pass
 script main():
     bundle_f3b33635.begin_d()
     sleep_until(bundle_f3b33635.d_cleared())
+    destination_trigger.reset()
     sleep_until(destination_trigger.is_triggered())

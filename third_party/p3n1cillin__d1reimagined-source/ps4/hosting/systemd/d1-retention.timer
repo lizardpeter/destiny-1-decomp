@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=Daily D1 tester data retention
+[Timer]
+OnCalendar=*-*-* 03:50
+Persistent=true
+[Install]
+WantedBy=timers.target

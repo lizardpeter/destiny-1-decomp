@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Rendered by install-systemd. One unit per relay slot: d1set@<slot>.service runs d1-set-run <slot>.
+[Unit]
+Description=D1 tester server set, relay slot %i
+Documentation=file://@SLOTS_DIR@/README.md
+After=network.target
+
+[Service]
+Type=simple
+User=d1srv
+Group=d1srv
+ExecStart=@SLOTS_DIR@/d1-set-run %i
+KillMode=control-group
+TimeoutStopSec=15
+Restart=no
+# The memory and CPU limits below are the hosted server's current settings, adjustable, not a measured requirement
+# (at the time they were set, mission1's activity host held about 1.1 GB in play and a 1 GB limit throttled it;
+# a long session of many missions reached the later 2.5 GB limit and was killed).
+# d1-slot raises the memory limits for activity sets (the script sidecar runs beside the activity host).
+MemoryHigh=4G
+MemoryMax=5G
+MemorySwapMax=0
+# No hard 1-CPU cap: the activity host's warm-up is single-threaded but long. Burst to the whole machine, and
+# share fairly between sets under load.
+CPUQuota=400%
+CPUWeight=100
+TasksMax=256
+# The responder binds 80 and 443 on its slot's 127.77.<slot>.x address.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=@RUN_ROOT@ @CACHE_ROOT@ @STORE_ROOT@ @LOG_ROOT@
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

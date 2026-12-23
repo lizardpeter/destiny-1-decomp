@@ -26,10 +26,12 @@ def user_import():
 
 script main():
     pf_goto_dock.announce()
+    pt_goto_dock.reset()
     sleep_until(pt_goto_dock.is_triggered())
     pf_goto_dock.finish()
     pf_infiltrate_ketch.announce()
     bundle_3a9ab084.begin_fight()
     sleep_until(bundle_3a9ab084.cleared())
+    pt_ketch.reset()
     sleep_until(pt_ketch.is_triggered())
     pf_infiltrate_ketch.finish()

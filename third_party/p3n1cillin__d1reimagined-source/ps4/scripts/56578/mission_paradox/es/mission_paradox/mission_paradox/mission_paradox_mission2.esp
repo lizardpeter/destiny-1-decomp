@@ -16,4 +16,5 @@ script init(): pass
 script complete(): pass
 
 script main():
+    destination_trigger.reset()
     sleep_until(destination_trigger.is_triggered())

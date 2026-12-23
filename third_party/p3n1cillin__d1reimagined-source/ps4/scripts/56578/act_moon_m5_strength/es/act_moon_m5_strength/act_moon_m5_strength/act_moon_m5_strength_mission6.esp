@@ -3,12 +3,14 @@
 #
 # es\act_moon_m5_strength\act_moon_m5_strength\act_moon_m5_strength_mission6.esp
 #
-# Phase 6, phase_strength_start: the entry to Strength. One objective, the ritual trigger (a
-# volume with its own trigger), active in slice 88. The two squads of enc_strength_m5 that one run
-# of the live capture serves on the entry to 88 (sq_cave_ledge and sq_hall) are placed as the
-# objective starts (ours; whether they must die is not observed).
+# Phase 6, phase_strength_start: the entry to Strength. A hard wipe resets this phase (the
+# annotation is the one the chamber phases carry). One objective, the ritual trigger (a volume
+# with its own trigger), active in slice 88. The two squads of enc_strength_m5 that one run of the
+# live capture serves on the entry to 88 (sq_cave_ledge and sq_hall) are placed as the objective
+# starts (ours; whether they must die is not observed).
 
-act_moon_m5_strength_goto pf_obj_ritual_trigger
+@hard_wipe()
+act_moon_m5_strength_goto_nav pf_obj_ritual_trigger
 encounter_handle enc_strength_m5
 
 script init(): pass
@@ -17,6 +19,7 @@ script complete(): pass
 
 script main():
     pf_obj_ritual_trigger.announce()
+    enc_strength_m5.open_doors()  # stand-in (ours): opened when the area's objective starts
     enc_strength_m5.place_entry()
     sleep_until(pf_obj_ritual_trigger.reached())
     pf_obj_ritual_trigger.finish()

@@ -15,9 +15,11 @@
 //!   offending stream. The session as a whole may hold `session_cap` inbound bytes, beyond which
 //!   it is closed.
 
-use crate::frame::{Frame, MAX_DATA, ST_FAILED, ST_NOT_ALLOWED, ST_OK, ST_TOO_MANY, T_DATA};
+use crate::frame::{Frame, MAX_DATA, MAX_PEER_DATA, ST_FAILED, ST_NOT_ALLOWED, ST_OK, ST_TOO_MANY, T_DATA};
+use crate::peer::{Dir, PeerCounts, PeerLink};
 use crate::ports::Allowlist;
-use std::collections::HashMap;
+
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -26,6 +28,33 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::{mpsc, Notify};
 use tokio::task::AbortHandle;
+
+/// How many of the program's first bytes an items stream keeps to tell HTTP from anything else.
+const SNIFF_LEN: usize = 16;
+
+const ITEMS_UNAVAILABLE_BODY: &str = "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\
+<title>Items is not available</title></head><body>\
+<h1>Items is not available in this session</h1>\
+<p>Items is not available in this session. Missions and strikes picked from the list use a shared Guardian, \
+which has no saved inventory to manage. Items works in Orbit and Mission 1, where your Guardian is saved.</p>\
+</body></html>\n";
+
+/// What a client items connection is answered with when the stream closed before any byte came back.
+fn items_unavailable_response() -> Vec<u8> {
+    format!(
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n\
+Connection: close\r\nContent-Length: {}\r\n\r\n{}",
+        ITEMS_UNAVAILABLE_BODY.len(),
+        ITEMS_UNAVAILABLE_BODY
+    )
+    .into_bytes()
+}
+
+/// True when `b` starts with an ASCII method token and a space ("GET ", "POST ", ...).
+fn looks_like_http(b: &[u8]) -> bool {
+    let n = b.iter().take_while(|c| c.is_ascii_uppercase()).count();
+    (3..=16).contains(&n) && b.get(n) == Some(&b' ')
+}
 
 /// Stop reading local sockets above this many queued outgoing bytes ...
 pub const HIGH_WATER: usize = 1 << 20;
@@ -40,6 +69,13 @@ pub const UDP_IDLE: Duration = Duration::from_secs(120);
 pub const PINGS_PER_SEC: u32 = 4;
 const TICK: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Per session: items streams open at once, and opens (refused ones included) per window. The page takes one
+/// connection per request and a browser opens six at a time, so this is two tabs loading at once; 2 and 8
+/// refused the page's own requests (12,000 in ten hours).
+pub const ITEMS_MAX_CONCURRENT: usize = 12;
+pub const ITEMS_OPENS_PER_WINDOW: usize = 60;
+pub const ITEMS_WINDOW: Duration = Duration::from_secs(10);
 
 pub const STREAM_CAP: usize = 4 << 20;
 pub const SESSION_CAP: usize = 64 << 20;
@@ -93,6 +129,8 @@ pub struct OutQueue {
     notify: Arc<Notify>,
     overflow: Arc<AtomicBool>,
     hard_cap: usize,
+    /// This session's PEER frame counts.
+    pub counts: Arc<PeerCounts>,
 }
 
 pub struct OutRx {
@@ -116,6 +154,7 @@ pub fn out_queue_with_cap(hard_cap: usize) -> (OutQueue, OutRx) {
             notify: notify.clone(),
             overflow: Arc::new(AtomicBool::new(false)),
             hard_cap,
+            counts: Arc::default(),
         },
         OutRx { rx, queued, notify },
     )
@@ -156,6 +195,11 @@ impl OutQueue {
 
     pub fn queued(&self) -> usize {
         self.queued.load(Ordering::Relaxed)
+    }
+
+    /// Whether a frame queued now would never be sent.
+    pub fn gone(&self) -> bool {
+        self.overflowed() || self.tx.is_closed()
     }
 
     pub fn overflowed(&self) -> bool {
@@ -251,6 +295,10 @@ struct State {
     tasks: HashMap<u32, AbortHandle>,
     flows: HashMap<u32, Flow>,
     flow_keys: HashMap<(u8, u16, SocketAddr), u32>,
+    /// Ids of the running items streams (a subset of `tasks`).
+    items: HashSet<u32>,
+    /// When the recent OPEN_ITEMS frames arrived (server side rate limit).
+    item_opens: VecDeque<Instant>,
 }
 
 pub struct Mux {
@@ -259,6 +307,11 @@ pub struct Mux {
     ports: Arc<Allowlist>,
     label: String,
     limits: Limits,
+    /// Server: the fixed port OPEN_ITEMS connects to on the session's loopback address (None: the
+    /// feature is off). Client: Some when the server advertised items (the value is unused).
+    items: Option<u16>,
+    /// The shared set's player-to-player UDP (None: PEER frames are dropped).
+    peer: Option<PeerLink>,
     inbound: Arc<AtomicUsize>,
     state: Mutex<State>,
 }
@@ -275,12 +328,40 @@ impl Mux {
         label: String,
         limits: Limits,
     ) -> Arc<Mux> {
-        Arc::new(Mux {
+        Mux::with_items(side, out, ports, label, limits, None)
+    }
+
+    /// As `with_limits`, with the items stream: on a server `items` is the port OPEN_ITEMS connects to,
+    /// on a client `Some(_)` means the server advertised items.
+    pub fn with_items(
+        side: Side,
+        out: OutQueue,
+        ports: Arc<Allowlist>,
+        label: String,
+        limits: Limits,
+        items: Option<u16>,
+    ) -> Arc<Mux> {
+        Mux::with_peer(side, out, ports, label, limits, items, None)
+    }
+
+    /// As `with_items`, with the shared set's peer link.
+    pub fn with_peer(
+        side: Side,
+        out: OutQueue,
+        ports: Arc<Allowlist>,
+        label: String,
+        limits: Limits,
+        items: Option<u16>,
+        peer: Option<PeerLink>,
+    ) -> Arc<Mux> {
+        let mux = Arc::new(Mux {
             side,
             out,
             ports,
             label,
             limits,
+            items,
+            peer,
             inbound: Arc::new(AtomicUsize::new(0)),
             state: Mutex::new(State {
                 closed: false,
@@ -291,8 +372,16 @@ impl Mux {
                 tasks: HashMap::new(),
                 flows: HashMap::new(),
                 flow_keys: HashMap::new(),
+                items: HashSet::new(),
+                item_opens: VecDeque::new(),
             }),
-        })
+        });
+        match &mux.peer {
+            Some(PeerLink::Server { n, .. }) => mux.out.counts.name(mux.short_id(), *n),
+            Some(PeerLink::Client(ps)) => mux.out.counts.name(mux.short_id(), ps.me),
+            None => {}
+        }
+        mux
     }
 
     pub fn open_streams(&self) -> usize {
@@ -306,6 +395,7 @@ impl Mux {
 
     /// Abort every stream task and flow and refuse new ones. Local sockets close as tasks drop.
     pub fn shutdown(&self) {
+        self.out.counts.end();
         let mut st = self.state.lock().unwrap();
         st.closed = true;
         st.streams.clear();
@@ -318,6 +408,12 @@ impl Mux {
             }
         }
         st.flow_keys.clear();
+        st.items.clear();
+    }
+
+    /// The session's short id for logs (the label is `tester/session` on a server).
+    fn short_id(&self) -> &str {
+        self.label.rsplit('/').next().unwrap_or(&self.label)
     }
 
     /// A stream task ended by itself.
@@ -325,57 +421,99 @@ impl Mux {
         let mut st = self.state.lock().unwrap();
         st.streams.remove(&id);
         st.tasks.remove(&id);
+        if st.items.remove(&id) {
+            drop(st);
+            tracing::info!(session = %self.short_id(), "items stream closed");
+        }
     }
 
-    /// Drop a stream now: forget it and abort its task.
-    fn kill_stream(st: &mut State, id: u32) {
+    /// Drop a stream now: forget it and abort its task. True when it was an items stream.
+    fn kill_stream(st: &mut State, id: u32) -> bool {
         st.streams.remove(&id);
         if let Some(a) = st.tasks.remove(&id) {
             a.abort();
         }
+        st.items.remove(&id)
     }
 
     // ----- one stream: a connected local/target TCP socket -----
 
+    /// `answer`: a client items stream. If the peer closes it before one byte came back and the local
+    /// program sent an HTTP request, the program gets `items_unavailable_response` before the close.
     async fn stream_task(
         self: Arc<Self>,
         id: u32,
         sock: TcpStream,
         mut rx: mpsc::UnboundedReceiver<StreamIn>,
+        answer: bool,
     ) {
         let _ = sock.set_nodelay(true);
         let (mut r, mut w) = sock.into_split();
         let out = self.out.clone();
+        let from_up = AtomicUsize::new(0);
+        let sniff = Mutex::new(Vec::<u8>::new());
         let reader = async {
             let mut buf = vec![0u8; MAX_DATA];
             loop {
                 out.wait_room().await;
                 match r.read(&mut buf).await {
                     Ok(0) | Err(_) => return,
-                    Ok(n) => out.send_data(id, &buf[..n]),
+                    Ok(n) => {
+                        if answer {
+                            let mut sn = sniff.lock().unwrap();
+                            let take = n.min(SNIFF_LEN.saturating_sub(sn.len()));
+                            sn.extend_from_slice(&buf[..take]);
+                        }
+                        out.send_data(id, &buf[..n]);
+                    }
                 }
             }
         };
-        // Returns true when the write side failed (so the peer still has to be told).
+        // Returns (the write side failed so the peer still has to be told, the peer closed the stream).
         let writer = async {
             loop {
                 match rx.recv().await {
                     Some(StreamIn::Data(c)) => {
+                        from_up.fetch_add(c.data.len(), Ordering::Relaxed);
                         if w.write_all(&c.data).await.is_err() {
-                            return true;
+                            return (true, false);
                         }
                     }
-                    Some(StreamIn::Close) => {
-                        let _ = w.shutdown().await;
-                        return false;
-                    }
-                    None => return false,
+                    Some(StreamIn::Close) => return (false, true),
+                    None => return (false, false),
                 }
             }
         };
         tokio::select! {
             _ = reader => self.out.send(&Frame::Close { id }),
-            failed = writer => if failed { self.out.send(&Frame::Close { id }) },
+            (failed, closed) = writer => {
+                if failed {
+                    self.out.send(&Frame::Close { id });
+                } else if closed {
+                    let mut answered = false;
+                    if answer && from_up.load(Ordering::Relaxed) == 0 {
+                        if sniff.lock().unwrap().is_empty() {
+                            // closed before the request arrived: give it a moment
+                            let mut b = [0u8; SNIFF_LEN];
+                            if let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(1), r.read(&mut b)).await {
+                                sniff.lock().unwrap().extend_from_slice(&b[..n]);
+                            }
+                        }
+                        if looks_like_http(&sniff.lock().unwrap()) {
+                            answered = w.write_all(&items_unavailable_response()).await.is_ok();
+                        }
+                    }
+                    let _ = w.shutdown().await;
+                    if answered {
+                        // let the program finish sending its request so closing does not reset the answer
+                        let mut b = [0u8; 4096];
+                        let _ = tokio::time::timeout(Duration::from_millis(500), async {
+                            while matches!(r.read(&mut b).await, Ok(n) if n > 0) {}
+                        })
+                        .await;
+                    }
+                }
+            }
         }
         self.finish(id);
     }
@@ -392,7 +530,7 @@ impl Mux {
         let (tx, rx) = mpsc::unbounded_channel();
         self.out.send(&Frame::OpenTcp { id, role, port });
         // the task's `finish` waits for this lock, so the entries below are in place first
-        let h = tokio::spawn(self.clone().stream_task(id, sock, rx));
+        let h = tokio::spawn(self.clone().stream_task(id, sock, rx, false));
         st.tasks.insert(id, h.abort_handle());
         st.streams.insert(id, StreamEntry { tx, queued: Arc::new(AtomicUsize::new(0)) });
     }
@@ -422,13 +560,22 @@ impl Mux {
             return Ok(());
         }
         let addr = targets.addr(role, port);
+        self.spawn_connect(&mut st, id, addr, false);
+        Ok(())
+    }
+
+    /// Connect to `addr` in a task and run the stream over it; the result goes back as OPEN_RESULT.
+    fn spawn_connect(self: &Arc<Self>, st: &mut State, id: u32, addr: SocketAddr, items: bool) {
         let (tx, rx) = mpsc::unbounded_channel();
         let me = self.clone();
         let h = tokio::spawn(async move {
             match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
                 Ok(Ok(s)) => {
+                    if items {
+                        tracing::info!(session = %me.short_id(), "items stream opened");
+                    }
                     me.out.send(&Frame::OpenResult { id, status: ST_OK });
-                    me.clone().stream_task(id, s, rx).await;
+                    me.clone().stream_task(id, s, rx, false).await;
                 }
                 _ => {
                     me.out.send(&Frame::OpenResult { id, status: ST_FAILED });
@@ -438,6 +585,60 @@ impl Mux {
         });
         st.tasks.insert(id, h.abort_handle());
         st.streams.insert(id, StreamEntry { tx, queued: Arc::new(AtomicUsize::new(0)) });
+        if items {
+            st.items.insert(id);
+        }
+    }
+
+    /// Client: a local connection was accepted on the items listener. Dropped unless the server
+    /// advertised items for this session.
+    pub fn client_open_items(self: &Arc<Self>, sock: TcpStream) {
+        let mut st = self.state.lock().unwrap();
+        if self.items.is_none() || st.closed || st.tasks.len() >= MAX_STREAMS {
+            tracing::warn!(session = %self.short_id(), "items connection dropped: not offered or session closed");
+            return;
+        }
+        let id = st.next_id;
+        st.next_id += 1;
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.out.send(&Frame::OpenItems { id });
+        let h = tokio::spawn(self.clone().stream_task(id, sock, rx, true));
+        st.tasks.insert(id, h.abort_handle());
+        st.streams.insert(id, StreamEntry { tx, queued: Arc::new(AtomicUsize::new(0)) });
+        st.items.insert(id);
+    }
+
+    /// Server: OPEN_ITEMS. The target is never taken from the client: it is the session's own
+    /// loopback address (the one its game streams use for role 1) at the configured items port.
+    /// Refusals (feature off, too many open, too many opens) leave the session up.
+    fn server_open_items(self: &Arc<Self>, targets: &Targets, id: u32) -> Result<(), End> {
+        let mut st = self.state.lock().unwrap();
+        if st.closed {
+            return Ok(());
+        }
+        if id <= st.last_open {
+            return Err(End::Protocol(format!("stream id {id} reused or out of order")));
+        }
+        st.last_open = id;
+        let Some(port) = self.items else {
+            self.out.send(&Frame::OpenResult { id, status: ST_NOT_ALLOWED });
+            return Ok(());
+        };
+        let now = Instant::now();
+        while st.item_opens.front().is_some_and(|t| now.duration_since(*t) >= ITEMS_WINDOW) {
+            st.item_opens.pop_front();
+        }
+        st.item_opens.push_back(now);
+        if st.item_opens.len() > ITEMS_OPENS_PER_WINDOW
+            || st.items.len() >= ITEMS_MAX_CONCURRENT
+            || st.tasks.len() >= MAX_STREAMS
+        {
+            tracing::warn!(session = %self.short_id(), "items stream refused: over the limit");
+            self.out.send(&Frame::OpenResult { id, status: ST_TOO_MANY });
+            return Ok(());
+        }
+        let addr = targets.addr(1, port);
+        self.spawn_connect(&mut st, id, addr, true);
         Ok(())
     }
 
@@ -477,6 +678,25 @@ impl Mux {
         }
         drop(st);
         self.out.send(&Frame::Udp { id, role, port, data: data.to_vec() });
+    }
+
+    /// Client: a datagram from this PC's game for player `dst`, sent from its port `sport` to `port`.
+    pub fn client_peer(&self, dst: u8, sport: u16, port: u16, data: &[u8]) {
+        // UDP is lossy: shed rather than wait
+        let kept = if data.len() > MAX_PEER_DATA {
+            Err("too big")
+        } else if self.out.queued() > HIGH_WATER {
+            Err("over high water")
+        } else if self.out.gone() {
+            Err("session closing")
+        } else {
+            Ok(())
+        };
+        self.out.counts.count(Dir::Sent, kept);
+        if kept.is_err() {
+            return;
+        }
+        self.out.send(&Frame::Peer { peer: dst, sport, port, data: data.to_vec() });
     }
 
     fn server_udp(self: &Arc<Self>, targets: &Targets, id: u32, role: u8, port: u16, data: Vec<u8>) {
@@ -587,9 +807,12 @@ impl Mux {
                     return Ok(());
                 }
                 if started.elapsed() >= self.limits.stall_grace {
-                    Self::kill_stream(&mut st, id);
+                    let was_items = Self::kill_stream(&mut st, id);
                     drop(st);
                     tracing::warn!(session = %self.label, id, "stream reset: local side not reading");
+                    if was_items {
+                        tracing::info!(session = %self.short_id(), "items stream closed");
+                    }
                     self.out.send(&Frame::Close { id });
                     return Ok(());
                 }
@@ -605,10 +828,23 @@ impl Mux {
             (Side::Server(t), Frame::OpenTcp { id, role, port }) => {
                 return self.server_open_tcp(t, id, role, port);
             }
+            (Side::Server(t), Frame::OpenItems { id }) => {
+                return self.server_open_items(t, id);
+            }
+            (Side::Client, Frame::OpenItems { .. }) => {
+                return Err(End::Protocol("OPEN_ITEMS sent to a client".into()))
+            }
             (Side::Client, Frame::OpenResult { id, status }) => {
                 if status != ST_OK {
                     let mut st = self.state.lock().unwrap();
-                    Self::kill_stream(&mut st, id);
+                    if st.items.contains(&id) {
+                        // an items stream: end it like a CLOSE so the program is told why
+                        if let Some(e) = st.streams.remove(&id) {
+                            let _ = e.tx.send(StreamIn::Close);
+                        }
+                    } else {
+                        Self::kill_stream(&mut st, id);
+                    }
                 }
             }
             (_, Frame::Close { id }) => {
@@ -636,6 +872,11 @@ impl Mux {
                     }
                 }
             }
+            (_, Frame::Peer { peer, sport, port, data }) => match (&self.side, &self.peer) {
+                (Side::Server(_), Some(PeerLink::Server { hub, n, token })) => hub.route(*n, *token, peer, sport, port, data),
+                (Side::Client, Some(PeerLink::Client(ps))) => self.out.counts.count(Dir::Received, ps.deliver(peer, sport, port, &data)),
+                _ => {}
+            },
             (Side::Client, Frame::OpenTcp { .. }) => {
                 return Err(End::Protocol("OPEN_TCP sent to a client".into()))
             }
@@ -696,5 +937,106 @@ impl Mux {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn loopback_pair() -> (TcpStream, TcpStream) {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let (a, b) = tokio::join!(TcpStream::connect(addr), l.accept());
+        (a.unwrap(), b.unwrap().0)
+    }
+
+    /// A client mux that was told the server offers items, with one items stream (id 1) open to a fake program.
+    async fn items_stream() -> (Arc<Mux>, OutRx, TcpStream) {
+        let (out, rx) = out_queue();
+        let m = Mux::with_items(Side::Client, out, Arc::new(Allowlist::standard()), "t".into(), Limits::default(), Some(0));
+        let (app, app_far) = loopback_pair().await;
+        m.client_open_items(app_far);
+        (m, rx, app)
+    }
+
+    async fn read_all(s: &mut TcpStream) -> Vec<u8> {
+        let mut v = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut v)).await.unwrap().unwrap();
+        v
+    }
+
+    #[test]
+    fn unavailable_response_is_well_formed() {
+        let r = String::from_utf8(items_unavailable_response()).unwrap();
+        let (head, body) = r.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("HTTP/1.1 503 Service Unavailable\r\n"));
+        assert!(head.contains("\r\nContent-Type: text/html; charset=utf-8"));
+        assert!(head.contains("\r\nCache-Control: no-store"));
+        assert!(head.contains("\r\nConnection: close"));
+        assert!(head.contains(&format!("\r\nContent-Length: {}", body.len())));
+        assert!(body.contains("Items is not available in this session."));
+        assert!(body.contains("Items works in Orbit and Mission 1, where your Guardian is saved."));
+        assert!(!body.contains("<script") && !body.contains("http"));
+    }
+
+    #[test]
+    fn http_sniff() {
+        assert!(looks_like_http(b"GET / HTTP/1.1\r\n"));
+        assert!(looks_like_http(b"POST /x"));
+        assert!(!looks_like_http(b""));
+        assert!(!looks_like_http(b"GE"));
+        assert!(!looks_like_http(b"\x16\x03\x01\x02"));
+        assert!(!looks_like_http(b"get / HTTP/1.1"));
+        assert!(!looks_like_http(b"GET"));
+    }
+
+    #[tokio::test]
+    async fn closed_with_no_bytes_after_http_request_gets_503() {
+        let (m, _rx, mut app) = items_stream().await;
+        app.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        m.handle(Frame::Close { id: 1 }).unwrap();
+        assert_eq!(read_all(&mut app).await, items_unavailable_response());
+    }
+
+    #[tokio::test]
+    async fn refused_open_gets_503_and_close_before_request_still_does() {
+        let (m, _rx, mut app) = items_stream().await;
+        m.handle(Frame::OpenResult { id: 1, status: ST_FAILED }).unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        app.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
+        assert_eq!(read_all(&mut app).await, items_unavailable_response());
+    }
+
+    #[tokio::test]
+    async fn closed_after_upstream_bytes_adds_nothing() {
+        let (m, _rx, mut app) = items_stream().await;
+        app.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        m.data_frame(1, b"HTTP/1.1 200 OK\r\n".to_vec()).await.unwrap();
+        m.handle(Frame::Close { id: 1 }).unwrap();
+        assert_eq!(read_all(&mut app).await, b"HTTP/1.1 200 OK\r\n");
+    }
+
+    #[tokio::test]
+    async fn closed_after_non_http_bytes_adds_nothing() {
+        let (m, _rx, mut app) = items_stream().await;
+        app.write_all(&[0x16, 0x03, 0x01, 0x02, 0x00]).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        m.handle(Frame::Close { id: 1 }).unwrap();
+        assert!(read_all(&mut app).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn game_streams_are_never_answered() {
+        let (out, _rx) = out_queue();
+        let m = Mux::new(Side::Client, out, Arc::new(Allowlist::standard()), "t".into());
+        let (mut app, app_far) = loopback_pair().await;
+        m.client_open_tcp(0, 80, app_far);
+        app.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        m.handle(Frame::Close { id: 1 }).unwrap();
+        assert!(read_all(&mut app).await.is_empty());
     }
 }

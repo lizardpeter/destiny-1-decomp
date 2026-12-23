@@ -22,13 +22,18 @@ mission_topknot_patrol1_ship sp_enc_ca_ribs_a
 mission_topknot_patrol1 sp_pow_ca_ent_b
 mission_topknot_patrol3 sp_enc_ca_plateau_a
 
+def arm_squad(sq):
+    pass
+
 def place_group(squads):
     for sq in squads:
+        arm_squad(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            arm_squad(sq)
             sq.place()
 
 def place_squads(squads, groups):

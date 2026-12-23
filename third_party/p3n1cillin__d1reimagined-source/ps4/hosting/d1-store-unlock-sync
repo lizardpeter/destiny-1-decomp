@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""d1-store-unlock-sync STORE_DIR CONTROL_FILE TARGET_LIST: bring the saved account's unlock flags to TARGET_LIST (comma list).
+
+Run by d1-set-run at the start of a store-on set, before the responder starts. Only the account of the store's own player
+is looked at: the control line is taken by the account that signs on, and a store also holds the accounts of other
+players who joined (seen on the hosted server: their files made this queue the same line, and take a backup, at every
+set). The owner's account comes from identities.json (players[<store folder name>].account); with no such entry and
+exactly one account file, that file; otherwise nothing is done. When its unlock_flags differ from the target it backs the
+store folder up once (<store root>/.sync-backups/, where the store root is the folder holding STORE_DIR) and writes one
+line `unlock -a -b +c +d` to CONTROL_FILE, which the store takes at its first poll. Prints one line for the set log.
+
+The control file goes to the service user (D1H_SRV_USER, set by d1h-common.sh's callers) when this runs as root.
+"""
+import glob, json, os, shutil, subprocess, sys, time
+
+
+def plan(have, target):
+    """The control line that turns `have` into `target`, or None when they already hold the same flags."""
+    drop = [x for x in have if x not in target]
+    add = [x for x in target if x not in have]
+    if not (drop or add):
+        return None
+    return ' '.join(['unlock'] + [f'-{x}' for x in drop] + [f'+{x}' for x in add])
+
+
+def owner_account(store):
+    """The account file of the store's own player, or None when it cannot be told. identities.json names it
+    (players[<store folder name>].account, a hex id); without that entry a store with exactly one account file is its
+    owner's."""
+    try:
+        with open(os.path.join(store, 'identities.json'), encoding='utf-8') as fh:
+            acct = ((json.load(fh).get('players') or {}).get(os.path.basename(store)) or {}).get('account')
+        if acct:
+            return os.path.join(store, f'account-{int(str(acct), 16):016x}.json')
+    except (OSError, ValueError, AttributeError):
+        pass
+    files = sorted(glob.glob(store + '/account-*.json'))
+    return files[0] if len(files) == 1 else None
+
+
+def main(argv):
+    store, control = argv[1].rstrip('/'), argv[2]
+    target = [int(x) for x in argv[3].split(',') if x.strip()]
+    own = owner_account(store)
+    if own is None:
+        n = len(glob.glob(store + '/account-*.json'))
+        print('unlock sync: no account yet' if n == 0 else f'unlock sync: {n} accounts and no owner entry; left alone')
+        return 0
+    if not os.path.isfile(own):
+        print('unlock sync: no account yet')
+        return 0
+    try:
+        with open(own, encoding='utf-8') as fh:
+            have = (json.load(fh).get('account') or {}).get('unlock_flags') or []
+    except Exception as e:  # a half-written or foreign file: never guess, never block the set
+        print(f'unlock sync: unreadable {os.path.basename(own)} ({type(e).__name__}); left alone')
+        return 0
+    line = plan(have, target)
+    if not line:
+        print('unlock sync: flags already match')
+        return 0
+    lines = [line]
+    backups = os.path.join(os.path.dirname(store), '.sync-backups')
+    os.makedirs(backups, mode=0o700, exist_ok=True)
+    name = os.path.basename(store)
+    bak = os.path.join(backups, f'{name}-{time.strftime("%Y%m%dT%H%M%S", time.gmtime())}.tgz')
+    subprocess.run(['tar', '-C', os.path.dirname(store), '-czf', bak, name], check=True)
+    with open(control, 'w', encoding='utf-8') as c:  # a fresh set: never append to a file an earlier set left
+        c.write(''.join(l + '\n' for l in lines))
+    user = os.environ.get('D1H_SRV_USER', '')
+    if user and os.geteuid() == 0:
+        try:
+            shutil.chown(control, user=user)
+        except (LookupError, OSError):
+            pass
+    os.chmod(control, 0o640)
+    print(f'unlock sync: queued {"; ".join(lines)} (backup {os.path.basename(bak)})')
+    return 0
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 4:
+        print('usage: d1-store-unlock-sync STORE_DIR CONTROL_FILE TARGET_LIST', file=sys.stderr)
+        sys.exit(2)
+    sys.exit(main(sys.argv))

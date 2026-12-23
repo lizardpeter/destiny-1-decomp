@@ -6,7 +6,7 @@
 # after the slice change to the tank (1117 s), after the valley drive (slice
 # set 208, 110 s).
 
-mars_portal_2_goto_area pf_obj_tank_goto
+mars_portal_2_goto_area_nav pf_obj_tank_goto
 location tank
 
 script init(): pass

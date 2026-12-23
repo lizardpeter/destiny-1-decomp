@@ -14,14 +14,21 @@
 @activity_bundle("enc_rasputin_m6_hall")
 squad sq_hall_trooper_a
 squad sq_hall_trooper_b
+objective obj_rasputin_m6_hall
+object o_door_core
+
+def arm_squad(sq):
+    sq.set_objective(obj_rasputin_m6_hall)
 
 def place_group(squads):
     for sq in squads:
+        arm_squad(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            arm_squad(sq)
             sq.place()
 
 def place_squads(squads, groups):
@@ -54,6 +61,11 @@ def fight(squads, groups):
 def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
+
+# stand-in (ours): opened when the area's objective starts; the trigger is not in the rows
+def open_doors():
+    o_door_core.create()
+    o_door_core.set_device_position(1)
 
 def place_hall():
     place_squads([sq_hall_trooper_a, sq_hall_trooper_b], [])

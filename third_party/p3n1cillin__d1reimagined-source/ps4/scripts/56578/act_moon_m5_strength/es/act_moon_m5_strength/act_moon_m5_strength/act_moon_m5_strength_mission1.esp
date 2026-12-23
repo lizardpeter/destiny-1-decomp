@@ -5,11 +5,17 @@
 #
 # Phase 1, phase_2_hellmouth: the start, so once the party is ready the activity goes live here.
 # One objective, a multiple interaction (four binding rows of its own, not written; it has no
-# trigger): active in slice 16. What the four interactions are and what completes the objective
-# are not observed: the 10 s wait is an open value, a placeholder of ours.
+# trigger): active in slice 16 a pause after the party is ready, while the Ghost's lines run (the
+# audio bundle bundle_f385d0ca). What the four interactions are and what completes the objective
+# are not observed. The project's own capture-timed run clears it by the clock; this script does
+# not copy that clock: it waits for the Ghost's last Hellmouth line (a game condition, the end of
+# the audio bundle's chain) and then the pause that run shows, with a cap in case the audio bundle
+# never runs. No player condition is known for this objective: that is open. The pauses are open
+# values, from one capture run.
 
-act_moon_m5_strength_objective obj_m5_multi_interact
+act_moon_m5_strength_objective_nav obj_m5_multi_interact
 location hellmouth
+encounter_handle bundle_f385d0ca
 
 script init(): pass
 
@@ -18,6 +24,8 @@ script complete(): pass
 script main():
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
+    sleep(10)  # open value: from one capture run
     obj_m5_multi_interact.announce()
-    sleep(10)  # open value: ours, nothing observed says what the interactions are
+    sleep_until_timeout(bundle_f385d0ca.hellmouth_lines_done(), 120)  # the cap is an open value, ours
+    sleep(2)  # open value: from one capture run
     obj_m5_multi_interact.finish()

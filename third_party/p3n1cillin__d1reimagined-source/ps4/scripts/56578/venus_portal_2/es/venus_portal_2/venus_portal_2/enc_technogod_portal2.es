@@ -83,14 +83,18 @@ script sc_fallen():
     fight([sq_ledge03, sq_lower01, sq_ledge_sniper02])
     fight([sq_shock_daggers01, sq_shock_daggers02])
     fight([sq_shock_shanks01, sq_shock_shanks02])
-    fight([sq_skiff01, sq_drop01])
-    fight([sq_skiff02, sq_drop02])
+    place_group([sq_skiff01])  # ours: a transport squad is placed, not waited on (it may never die or be reported; same rule as carry.mjs transportTest)
+    fight([sq_drop01])
+    place_group([sq_skiff02])  # ours: a transport squad is placed, not waited on (it may never die or be reported; same rule as carry.mjs transportTest)
+    fight([sq_drop02])
     fallen_done = true
 
 def fallen_cleared():
     return fallen_done
 
 def raise_coffin():
+    # Armed before anything waits on it: nothing else resets this trigger, and a trigger nobody armed is never reported (ours).
+    pt_summon_boss.reset()
     soul_coffin_prefab.raise()
 
 def at_coffin():
@@ -99,16 +103,21 @@ def at_coffin():
 def begin_boss():
     sc_boss.wake()
 
-# The servitors, shanks and vandals come first, the captains with them, then the Archon.
+# The Archon appears at the coffin release and fights beside his support waves, as in gameplay videos of the original.
+# His death ends the fight, whatever is left of the waves; no new wave comes after it.
 script sc_boss():
+    place_group([sq_boss])
+    sc_boss_waves.wake()
+    wait_fall(sq_boss__ultra_captain)
+    sc_boss_waves.kill()
+    soul_coffin_prefab.drop()
+    boss_done = true
+
+script sc_boss_waves():
     fight([sq_boss_servitor, sq_boss_shanks_top01, sq_boss_shanks_top02])
     fight([sq_boss_tier2_servitor, sq_boss_shanks_btm01, sq_boss_shanks_btm02])
     fight([sq_boss_invis_vandals_top, sq_boss_invis_vandals_btm01, sq_boss_invis_vandals_btm02])
     fight([sq_boss_tier2_captains01, sq_boss_tier2_captains02])
-    place_group([sq_boss])
-    wait_fall(sq_boss__ultra_captain)
-    soul_coffin_prefab.drop()
-    boss_done = true
 
 def boss_dead():
     return boss_done

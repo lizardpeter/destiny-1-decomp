@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""d1-render-env <session> NAME=value... -> the server environment on stdout (KEY=VALUE, empty = unset).
+
+base.env, then sessions/<session>.env, then the forced values. Unknown ${NAME}s, keys that are not
+D1_*/D1R_AH_ARGS/D1R_POSTGAME, and values with control characters or a backslash are refused, so a template
+mistake stops the set instead of serving something else.
+
+Names the templates may use: RUN STAGING LOGS STORE REPO FIXTURES BIN PRIVATE (all required) and CACHE (the
+activity host's sensor-cache parent; default D1H_CACHE_ROOT, else D1H_ROOT/cache).
+
+Forced last: D1_IP, D1_BAP_IP and D1_CLIENT_IP (what the client is told: its relay listens there; only bind
+addresses change), D1_MANIFEST_FILE and D1_EBOOT (your own derived inputs: D1H_MANIFEST and D1H_EBOOT), and
+for sets with the activity host its token, text and port."""
+import os, re, sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+SESSIONS = os.environ.get('D1H_SESSIONS_DIR', os.path.join(HERE, 'sessions'))
+ROOT = os.environ.get('D1H_ROOT', '/srv/d1')
+KEY = re.compile(r'^(D1_[A-Z0-9_]+|D1R_AH_ARGS|D1R_POSTGAME)$')
+VAR = re.compile(r'\$\{([A-Z]+)\}')
+LAB_IP = '10.77.0.2'   # what the client is told: its relay listens there (only bind addresses change)
+REQUIRED = ('RUN', 'STAGING', 'LOGS', 'STORE', 'REPO', 'FIXTURES', 'BIN', 'PRIVATE')
+
+
+def load(path, names, env):
+    with open(path, encoding='utf-8') as f:
+        for n, raw in enumerate(f, 1):
+            line = raw.rstrip('\n').rstrip('\r')
+            if not line.strip() or line.lstrip().startswith('#'):
+                continue
+            if '=' not in line:
+                sys.exit(f'{path}:{n}: not KEY=VALUE')
+            k, v = line.split('=', 1)
+            k = k.strip()
+            if not KEY.match(k):
+                sys.exit(f'{path}:{n}: {k} is not a D1_ knob')
+
+            def sub(m):
+                if m.group(1) not in names:
+                    sys.exit(f'{path}:{n}: unknown ${{{m.group(1)}}}')
+                return names[m.group(1)]
+            v = VAR.sub(sub, v)
+            if re.search(r'[\x00-\x1f\x7f]', v) or '\\' in v:
+                sys.exit(f'{path}:{n}: {k} has a control character or a Windows path')
+            env.pop(k, None)
+            env[k] = v
+
+
+def render(session, names):
+    if not re.fullmatch(r'[a-z0-9]{1,16}|test-together', session):
+        sys.exit('bad session name')
+    names = dict(names)
+    names.setdefault('CACHE', os.environ.get('D1H_CACHE_ROOT') or ROOT + '/cache')
+    env = {}
+    load(os.path.join(SESSIONS, 'base.env'), names, env)
+    load(os.path.join(SESSIONS, session + '.env'), names, env)
+    forced = {
+        'D1_IP': LAB_IP, 'D1_BAP_IP': LAB_IP, 'D1_CLIENT_IP': LAB_IP,
+        # The only game-derived inputs: your own files, never in git, a backup that leaves the machine or a log.
+        'D1_MANIFEST_FILE': os.environ.get('D1H_MANIFEST') or ROOT + '/manifests/later-56578-full_en.bin',
+        'D1_EBOOT': os.environ.get('D1H_EBOOT') or ROOT + '/eboot/later-56578-eboot.elf',
+    }
+    if env.get('D1_ACTIVITY_HOST') == '1':
+        forced.update({'D1_AH_HOST_TOKEN': '0xD1A0000000000001', 'D1_AH_HOST_TEXT': 'd1ah-d1a0000000000001', 'D1_AH_PORT': '4110'})
+    for k, v in forced.items():
+        env.pop(k, None)
+        env[k] = v
+    return env
+
+
+if __name__ == '__main__':
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    names = {}
+    for a in sys.argv[2:]:
+        k, _, v = a.partition('=')
+        names[k] = v
+    for need in REQUIRED:
+        if not names.get(need):
+            sys.exit(f'missing {need}=')
+    for k, v in render(sys.argv[1], names).items():
+        print(f'{k}={v}')

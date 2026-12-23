@@ -27,19 +27,25 @@ player_trigger pt_railyard bind(tv_railyard)
 trigger_volume tv_knights
 player_trigger pt_knights bind(tv_knights)
 squad sq_wave01
+objective oj_main
 squad sq_wave02
 squad sq_wave03
 squad sq_wave04
 squad sq_wave05
 quest_bonzo_dlc01_ritual ritual_spawn_of_crota_prefab
 
+def arm_squad(sq):
+    sq.set_objective(oj_main)
+
 def place_group(squads):
     for sq in squads:
+        arm_squad(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            arm_squad(sq)
             sq.place()
 
 def place_squads(squads, groups):

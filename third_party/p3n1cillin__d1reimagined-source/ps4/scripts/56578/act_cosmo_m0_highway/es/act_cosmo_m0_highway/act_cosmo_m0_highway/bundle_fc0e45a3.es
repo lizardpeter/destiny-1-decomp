@@ -31,14 +31,20 @@ squad sq_fallen_garage_vandals_2
 squad sq_fallen_garage_vandals_3
 squad sq_fallen_garage_melee
 squad sq_fallen_garage_exit
+objective obj_breach_fallen01
+
+def arm_squad(sq):
+    sq.set_objective(obj_breach_fallen01)
 
 def place_group(squads):
     for sq in squads:
+        arm_squad(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            arm_squad(sq)
             sq.place()
 
 def place_squads(squads, groups):

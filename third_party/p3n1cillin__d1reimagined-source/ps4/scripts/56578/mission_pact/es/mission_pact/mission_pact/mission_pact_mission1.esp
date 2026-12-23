@@ -15,9 +15,10 @@
 # fallback monitor (pm_obj_m7_o1a_fallback) is declared; the o1a fallback volume and the o1b
 # volume and action point are not written.
 
-mission_pact_goto obj_m7_o1a
+mission_pact_goto_nav obj_m7_o1a
 mission_pact_objective obj_m7_o1b
 encounter_handle bundle_99f4fbfa
+encounter_handle bundle_61b048de
 player_monitor pm_obj_m7_o1a_fallback
 
 script init(): pass
@@ -33,5 +34,7 @@ script main():
     obj_m7_o1a.finish()
     obj_m7_o1b.announce()
     bundle_99f4fbfa.begin_cave()
-    sleep_until(bundle_99f4fbfa.cave_cleared())
+    # A party can leave cave squads standing and walk on (a tester's run, 21 Dec: one of seven reported dead, then the
+    # refinery's triggers fired with nothing placed there). The refinery's own spawn triggers end the cave phase too.
+    sleep_until(bundle_99f4fbfa.cave_cleared() or bundle_61b048de.party_arrived())
     obj_m7_o1b.finish()

@@ -209,17 +209,156 @@ pub fn knob_on() -> bool {
 
 /// Read `worlds_dir` (the `D1_AH_WORLDS` folder) and the playlist table and resolve every world-less row.
 pub fn resolve_from(worlds_dir: &Path, playlists_path: &Path) -> Result<Vec<Resolution>> {
+    let (rows, playlists) = load(worlds_dir, playlists_path)?;
+    Ok(resolve(&rows, &playlists))
+}
+
+fn load(worlds_dir: &Path, playlists_path: &Path) -> Result<(Vec<ActivityRow>, Playlists)> {
     let generated = GeneratedWorlds::load(worlds_dir).map_err(|e| anyhow!("{e:#}"))?;
     let tsv = std::fs::read_to_string(worlds_dir.join("activities.tsv")).context("activities.tsv")?;
     let playlists = Playlists::parse(
         &std::fs::read_to_string(playlists_path).with_context(|| format!("{}", playlists_path.display()))?,
     )?;
-    Ok(resolve(&rows_from(&generated, &tsv), &playlists))
+    Ok((rows_from(&generated, &tsv), playlists))
+}
+
+/// `D1_AH_STRIKE_PLAYLISTS=1`: a strike playlist is served as one of its strikes.
+pub fn strike_playlists_on() -> bool {
+    std::env::var("D1_AH_STRIKE_PLAYLISTS").is_ok_and(|v| v.trim() == "1")
+}
+
+/// Each strike playlist of `table` -> the activities it can be served as: one per world, in the playlist's
+/// order, only worlds in `scripted` unless the playlist has none. Where a strike has several versions the
+/// first is taken (which one a playlist used is not in our data).
+pub fn strike_playlists(table: &[ActivityRow], playlists: &Playlists, scripted: &HashSet<String>) -> HashMap<u32, Vec<u16>> {
+    let by_hash: HashMap<u32, &ActivityRow> = table.iter().map(|r| (r.hash, r)).collect();
+    playlists
+        .by_hash
+        .iter()
+        .filter(|(h, p)| p.kind == "coop" && by_hash.get(h).is_some_and(|r| r.world.is_none()))
+        .filter_map(|(&h, p)| {
+            let mut seen = HashSet::new();
+            let all: Vec<(&str, u16)> = p
+                .members
+                .iter()
+                .filter_map(|m| by_hash.get(m).and_then(|r| r.world.as_deref().map(|w| (w, r.index))))
+                .filter(|(w, _)| seen.insert(*w))
+                .collect();
+            let ours: Vec<u16> = all.iter().filter(|(w, _)| scripted.contains(*w)).map(|m| m.1).collect();
+            let members = if ours.is_empty() { all.iter().map(|m| m.1).collect() } else { ours };
+            (!members.is_empty()).then_some((h, members))
+        })
+        .collect()
+}
+
+/// [`strike_playlists`] from the folder of `D1_AH_WORLDS`, the playlist table and the worlds
+/// `D1_SCRIPTS_DIR_FOR` (`world=folder;...`) has scripts for.
+pub fn strike_playlists_from(worlds_dir: &Path, playlists_path: &Path, scripts_for: &str) -> Result<HashMap<u32, Vec<u16>>> {
+    let (rows, playlists) = load(worlds_dir, playlists_path)?;
+    let scripted = scripts_for.split(';').filter_map(|e| e.split_once('=')).map(|(w, _)| w.trim().to_string()).collect();
+    Ok(strike_playlists(&rows, &playlists, &scripted))
+}
+
+/// The five Weekly Story playlists (`story-playlists.tsv`: `hash name member-hashes`) -> the story missions each
+/// can be served as, filtered to `scripted` worlds like [`strike_playlists`].
+pub fn story_playlists(table: &[ActivityRow], text: &str, scripted: &HashSet<String>) -> Result<HashMap<u32, Vec<u16>>> {
+    let by_hash: HashMap<u32, &ActivityRow> = table.iter().map(|r| (r.hash, r)).collect();
+    let mut out = HashMap::new();
+    for line in text.lines().map(|l| l.trim_end_matches('\r')).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() < 3 {
+            return Err(anyhow!("story playlist row has {} columns, want 3: {line:?}", f.len()));
+        }
+        let mut all = Vec::new();
+        for m in f[2].split(',') {
+            let r = by_hash.get(&hash_of(m)?).ok_or_else(|| anyhow!("story playlist member {m} is not an activity"))?;
+            if let Some(w) = &r.world {
+                all.push((w.as_str(), r.index));
+            }
+        }
+        let ours: Vec<u16> = all.iter().filter(|(w, _)| scripted.contains(*w)).map(|m| m.1).collect();
+        let members: Vec<u16> = if ours.is_empty() { all.iter().map(|m| m.1).collect() } else { ours };
+        if members.is_empty() {
+            tracing::warn!("story playlist {} ({}): none of its missions has a world here; not served", f[0], f[1]);
+        } else {
+            out.insert(hash_of(f[0])?, members);
+        }
+    }
+    Ok(out)
+}
+
+/// [`story_playlists`] from the folder of `D1_AH_WORLDS`, the fixture and the worlds `D1_SCRIPTS_DIR_FOR` has scripts for.
+pub fn story_playlists_from(worlds_dir: &Path, path: &Path, scripts_for: &str) -> Result<HashMap<u32, Vec<u16>>> {
+    let generated = GeneratedWorlds::load(worlds_dir).map_err(|e| anyhow!("{e:#}"))?;
+    let tsv = std::fs::read_to_string(worlds_dir.join("activities.tsv")).context("activities.tsv")?;
+    let text = std::fs::read_to_string(path).with_context(|| format!("{}", path.display()))?;
+    let scripted = scripts_for.split(';').filter_map(|e| e.split_once('=')).map(|(w, _)| w.trim().to_string()).collect();
+    story_playlists(&rows_from(&generated, &tsv), &text, &scripted)
+}
+
+/// The member instance `host` plays: the same for everyone who joins it, another one for the next.
+pub fn pick_member(members: &[u16], host: u64) -> Option<u16> {
+    let spread = host.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32;
+    members.get((spread % members.len().max(1) as u64) as usize).copied()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_strike_playlist_lists_each_scripted_strike_once() {
+        let (table, playlists) = (
+            vec![
+                row(280, 0xA0, "Vanguard Legacy", "", None),
+                row(343, 0xC0, "Clash", "", None),
+                row(1, 1, "S", "", Some("strike_a")),
+                row(2, 2, "S, harder", "", Some("strike_a")),
+                row(3, 3, "T", "", Some("strike_b")),
+                row(4, 4, "U", "", Some("strike_c")),
+            ],
+            Playlists::parse("0xa0\tcoop\t3\t-\t-\t1,2,3,4\tVanguard Legacy\n0xc0\tversus\t2\t6\t6\t1,3\tClash\n").unwrap(),
+        );
+        let scripts = |w: &[&str]| w.iter().map(|w| w.to_string()).collect();
+        assert_eq!(strike_playlists(&table, &playlists, &scripts(&["strike_a", "strike_c"])), HashMap::from([(0xA0, vec![1, 4])]));
+        assert_eq!(strike_playlists(&table, &playlists, &scripts(&[])), HashMap::from([(0xA0, vec![1, 3, 4])]), "none scripted: every strike");
+    }
+
+    #[test]
+    fn a_story_playlist_lists_its_worlded_missions() {
+        let table = vec![row(1, 1, "A", "", Some("m_a")), row(2, 2, "B", "", Some("m_b")), row(3, 0x50, "Weekly", "", None)];
+        let none = HashSet::new();
+        let got = story_playlists(&table, "# c\n0x50\tWeekly\t0x1,0x2\n", &none).unwrap();
+        assert_eq!(got, HashMap::from([(0x50, vec![1, 2])]));
+        assert_eq!(story_playlists(&table, "0x50\tW\t1,2\n", &HashSet::from(["m_b".to_string()])).unwrap()[&0x50], vec![2]);
+        assert!(story_playlists(&table, "0x50\tW\t0x99\n", &none).is_err());
+    }
+
+    #[test]
+    fn the_committed_story_playlists_are_the_five_with_worlded_members() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures/56578");
+        let tsv = std::fs::read_to_string(root.join("worlds/activities.tsv")).unwrap();
+        let by_hash: HashMap<u32, Vec<&str>> = tsv.lines().filter(|l| !l.starts_with('#')).skip(1).map(|l| l.split('\t').collect::<Vec<_>>()).map(|f| (hash_of(f[1]).unwrap(), f)).collect();
+        let text = std::fs::read_to_string(root.join("activities/story-playlists.tsv")).unwrap();
+        let five: HashSet<u32> = [0x0175695b, 0x01756958, 0x173ba7d1, 0x4298416e, 0x195e5ac9].into();
+        let rows: Vec<Vec<&str>> = text.lines().filter(|l| !l.starts_with('#')).map(|l| l.split('\t').collect()).collect();
+        assert_eq!(rows.iter().map(|r| hash_of(r[0]).unwrap()).collect::<HashSet<_>>(), five);
+        for r in &rows {
+            for m in r[2].split(',') {
+                let a = &by_hash[&hash_of(m).unwrap()];
+                assert!(a[3].contains("STORY") && a[4] != "-", "{m} in {}", r[1]);
+            }
+        }
+    }
+
+    #[test]
+    fn an_instance_keeps_its_strike_and_the_next_ones_vary() {
+        let m = [1u16, 3, 4, 9];
+        let picks: HashSet<_> = (0..40u64).map(|i| pick_member(&m, 0xD1A0_0000_0000_0107 + i).unwrap()).collect();
+        assert_eq!(picks.len(), 4);
+        assert_eq!(pick_member(&m, 0xD1A0_0000_0000_0107), pick_member(&m, 0xD1A0_0000_0000_0107));
+        assert_eq!(pick_member(&[], 7), None);
+    }
 
     fn row(index: u16, hash: u32, name: &str, ty: &str, world: Option<&str>) -> ActivityRow {
         ActivityRow { index, hash, name: name.into(), ty: ty.into(), world: world.map(String::from) }

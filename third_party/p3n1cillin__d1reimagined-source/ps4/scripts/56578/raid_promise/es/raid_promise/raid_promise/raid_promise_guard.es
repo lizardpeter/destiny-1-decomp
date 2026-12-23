@@ -53,6 +53,7 @@ def shank_squads():
     return [sq_shanks[0], sq_shanks[1], sq_shanks[2], sq_shanks[3]]
 
 script sc_guard():
+    pt_intro.reset()
     sleep_until(pt_intro.is_triggered())
     s_roar.start()
     place_group([sq_fallen_spawn_points, sq_intro], obj_infantry)

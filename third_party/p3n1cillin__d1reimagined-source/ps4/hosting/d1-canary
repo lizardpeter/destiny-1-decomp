@@ -1,0 +1,75 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# d1-canary RELEASE_DIR [--dry-run]: the headless check a staged release passes before D1H_CURRENT points at it.
+#   1. the four binaries exec and have no missing library;
+#   2. the tower session renders from the release's own templates, and an activity host with that environment listens
+#      on a private loopback address (127.77.99.2:4110) and does not panic;
+#   3. when the activity host has `check-scripts`: the scripts of three key activities (A Guardian Rises 164, Chamber
+#      of Night 180, a Venus mission 193) load the way a join loads them, with the mission1 environment and that
+#      activity's overlay (#849). Skipped, with a note, when the script inputs you bring are missing.
+# Prints "canary passed" and exits 0, or "canary failed: <why>" and exits 1. --dry-run renders and checks the
+# inputs but starts nothing.
+set -uo pipefail
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/d1h-common.sh"
+rel=${1:?usage: d1-canary RELEASE_DIR [--dry-run]}
+rel=$(readlink -f "$rel")
+dry=0; [[ ${2:-} == --dry-run ]] && dry=1
+rev=$(basename "$rel")
+can=$D1H_RUN_ROOT/canary-$rev
+fail() { echo "canary failed: $*"; exit 1; }
+[[ -d $rel/bin && -d $rel/repo ]] || fail "$rel is not a release folder"
+rm -rf "$can"; mkdir -p "$can/staging"
+as=(); if [[ $EUID -eq 0 && -n $D1H_SRV_USER ]]; then chown -R "$D1H_SRV_USER:$D1H_SRV_GROUP" "$can"; as=(runuser -u "$D1H_SRV_USER" --); fi
+render() {   # render SESSION OUT
+  python3 "$D1H_SLOTS_DIR/d1-render-env" "$1" RUN="$can" STAGING="$can/staging" LOGS="$can" STORE="$can/store" \
+    CACHE="$D1H_CACHE_ROOT" REPO="$rel/repo" FIXTURES="$rel/repo/ps4/fixtures/56578" BIN="$rel/bin" PRIVATE="$D1H_PRIVATE" > "$2" 2>> "$can/env.err"
+}
+# run_with_env ENVFILE COMMAND...: the command with ONLY the D1_ lines of ENVFILE (empty values left out) as its environment.
+run_with_env() {
+  local f=$1; shift
+  "${as[@]}" python3 -c '
+import os, sys
+env = {"PATH": "/usr/bin:/bin", "HOME": os.environ.get("HOME", "/")}
+for l in open(sys.argv[1]):
+    k, _, v = l.rstrip("\n").partition("=")
+    if k.startswith("D1_") and v: env[k] = v
+os.execve(sys.argv[2], sys.argv[2:], env)' "$f" "$@"
+}
+for b in d1-responder d1-activity-host shadnet-server d1-oracle; do
+  [[ -x $rel/bin/$b ]] || fail "$b is missing from $rel/bin"
+  if ldd "$rel/bin/$b" 2>&1 | grep -q 'not found'; then fail "$b: missing library"; fi
+  [[ $dry == 1 ]] && continue
+  timeout 10 "${as[@]}" "$rel/bin/$b" --help > "$can/$b.help" 2>&1; rc=$?
+  [[ $rc == 126 || $rc == 127 ]] && fail "$b: does not exec"
+done
+render tower "$can/env.txt" || fail "render-env failed: $(head -c 200 "$can/env.err")"
+render mission1 "$can/env-m1.txt" || fail "render-env mission1 failed: $(head -c 200 "$can/env.err")"
+if [[ $dry == 1 ]]; then echo "canary dry run: binaries present, tower and mission1 render ($(grep -c . "$can/env.txt") knobs); nothing started"; exit 0; fi
+
+args=$(grep -m1 '^D1R_AH_ARGS=' "$can/env.txt" | cut -d= -f2-)
+# shellcheck disable=SC2086
+( cd "$can" && run_with_env "$can/env.txt" "$rel/bin/d1-activity-host" serve --bind 127.77.99.2:4110 $args > "$can/ah.log" 2> "$can/ah.err.log" ) &
+ahp=$!
+for _ in $(seq 1 150); do (exec 3<>/dev/tcp/127.77.99.2/4110) 2>/dev/null && break; sleep 1; done
+(exec 3<>/dev/tcp/127.77.99.2/4110) 2>/dev/null || { kill "$ahp" 2>/dev/null; fail "activity host not listening after 150 s"; }
+sleep 5
+grep -aq panicked "$can/ah.log" "$can/ah.err.log" && { kill "$ahp" 2>/dev/null; fail "activity host panicked"; }
+kill "$ahp" 2>/dev/null; wait "$ahp" 2>/dev/null
+if grep -q check-scripts "$can/d1-activity-host.help" 2>/dev/null; then
+  for act in 164 180 193; do
+    { cat "$can/env-m1.txt"; D1H_SCRIPTS_OVERRIDE_DIR= python3 "$D1H_SLOTS_DIR/d1-activity-env" "$rel" "$can/act-$act" "$act" "$can/env-m1.txt" 2> "$can/act-$act.err"; } > "$can/env-act-$act.txt"
+    arc=$?
+    if [[ $arc == 4 || $(grep -c 'missing .* (an input you bring' "$can/act-$act.err") != 0 ]]; then echo "canary note: check-scripts $act skipped: $(head -c 200 "$can/act-$act.err")"; continue; fi
+    [[ -s $can/act-$act.err ]] && fail "d1-activity-env $act: $(head -c 200 "$can/act-$act.err")"
+    ( cd "$can" && timeout 120 "${as[@]}" python3 -c '
+import os, sys
+env = {"PATH": "/usr/bin:/bin", "HOME": os.environ.get("HOME", "/")}
+for l in open(sys.argv[1]):
+    k, _, v = l.rstrip("\n").partition("=")
+    if k.startswith("D1_") and v: env[k] = v
+os.execve(sys.argv[2], [sys.argv[2], "check-scripts", "--activity", sys.argv[3]], env)' "$can/env-act-$act.txt" "$rel/bin/d1-activity-host" "$act" > "$can/check-$act.log" 2>&1 )
+    crc=$?
+    (( crc )) && fail "check-scripts --activity $act exit $crc: $(sed -E 's/\x1b\[[0-9;]*m//g' "$can/check-$act.log" | grep -a -m2 -E 'FAIL|error' | tr '\n' ' ' | cut -c1-200)"
+  done
+fi
+echo "canary passed"

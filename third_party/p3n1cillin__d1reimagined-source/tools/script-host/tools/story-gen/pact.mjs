@@ -38,7 +38,7 @@ export const spec = {
       comment: `the start, so once the party is ready the activity goes live here. Two objectives in the order one run of the live capture shows them, both active in slice 120: obj_m7_o1a (a volume with its own trigger; that it is done when the party is in the volume is inferred from the row names) and obj_m7_o1b (no trigger of its own). The shore's bundle (${SHORE}, served on the entry to slice 120) holds the fights: its first squad (sq_hive_entrance_thrall01) is placed as the first objective starts, and the cave squads in the order that run shows them change (the Fallen servitor and cave squads, the two Hive cave squads, then the two last Fallen cave squads) as the second starts, which is done once they are dead (ours: which objective a squad belongs to and what counts are not observed). The phase's fallback monitor (pm_obj_m7_o1a_fallback) is declared; the o1a fallback volume and the o1b volume and action point are not written.`,
       objectives: ["obj_m7_o1a", "obj_m7_o1b"],
       monitors: ["pm_obj_m7_o1a_fallback"],
-      encs: [SHORE],
+      encs: [SHORE, REFINERY],
       body: `${READY}
 obj_m7_o1a.announce()
 ${SHORE}.place_entrance()
@@ -46,7 +46,9 @@ sleep_until(obj_m7_o1a.reached())
 obj_m7_o1a.finish()
 obj_m7_o1b.announce()
 ${SHORE}.begin_cave()
-sleep_until(${SHORE}.cave_cleared())
+# A party can leave cave squads standing and walk on (a tester's run, 21 Dec: one of seven reported dead, then the
+# refinery's triggers fired with nothing placed there). The refinery's own spawn triggers end the cave phase too.
+sleep_until(${SHORE}.cave_cleared() or ${REFINERY}.party_arrived())
 obj_m7_o1b.finish()`,
     },
     {
@@ -93,7 +95,7 @@ kill_generic_objective.finish()`,
       region: "command",
       short: "the end (inferred last)",
       outro: true,
-      comment: `the end of the mission. Inferred: the phase row has no objective and no other row; it is placed last by its name (one run of the live capture shows the activity completing after the captains). The phase waits a short time and completes the activity. The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder).`,
+      comment: `the end of the mission. Inferred: the phase row has no objective and no other row; it is placed last by its name (one run of the live capture shows the activity completing after the captains). The phase waits a short time and completes the activity. The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: [],
       body: `sleep(3)  # open value: ours
 set_activity_complete()`,
@@ -117,6 +119,9 @@ def begin_cave():
     sc_cave.wake()
 
 # The squads in the order one run of the live capture shows them change; the placement is ours, the order is capture.
+# OPEN: in the live capture (51539) the last two (04a, then 04b) change about 33 s after the first cave squads and 7 to 9 s BEFORE the client reports
+# pt_fallen_cave_04_spawn, so that trigger is not what places them (gating on it can strand a player). What does place them is not known; they are
+# placed with the others, as before, and no timer is guessed.
 script sc_cave():
 ${cave.map((n) => `    ${e.P(n)}`).join("\n")}
     sleep_until(${e.D(...cave)})
@@ -144,7 +149,10 @@ ${all.map((n) => `    ${e.P(n)}`).join("\n")}
     fight_done = true
 
 def fight_cleared():
-    return fight_done`;
+    return fight_done
+
+def party_arrived():
+    return pt_hive_faction_spawn.is_triggered() or pt_servitor_spawn.is_triggered()`;
       },
     },
     {

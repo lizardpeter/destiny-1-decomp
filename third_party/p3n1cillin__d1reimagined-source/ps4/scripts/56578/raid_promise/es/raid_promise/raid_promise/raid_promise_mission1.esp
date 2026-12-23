@@ -25,5 +25,6 @@ script main():
     po_foundry.announce()
     raid_promise_foundry.begin()
     sleep_until(raid_promise_foundry.cleared())
+    pt_complete_phase.reset()
     sleep_until(pt_complete_phase.is_triggered())
     po_foundry.finish()

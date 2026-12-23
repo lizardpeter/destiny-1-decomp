@@ -3,30 +3,28 @@
 #
 # es\act_moon_m3_lowercitadel\act_moon_m3_lowercitadel\enc_strength_m3.es
 #
-# Strength: the bundle enc_strength_m3 (slice set 88). Written: the squads one run of the live
-# capture lists on the entry to slice 88, in that order (the cave, the guards, the stairs, the
-# pushes, the two first exploders and sq_m3_rear), and the four objects it shows during the
-# interaction and the defence (o_m3_console_scan, o_m3_doors, o_m3_console_cage, o_m3_spec_ops).
-# Not written: the squads that run does not list (sq_cave_ledge, sq_hall, sq_annex_ogre,
-# sq_annex_troopers, sq_tower, sq_bridge, sq_m3_push_b_c, the exploders 3 and 4 and the shrieker),
-# the gate objects, the bubble, intro, guard-entry, objective and rush triggers, the firing areas
-# and squad groups: what places them is not in the rows.
+# Strength: the bundle enc_strength_m3 (slice set 88). The squads, tasks, delays and order are
+# taken from the 56578 reference notes' encounter (every task named is a task of obj_strength_m3
+# in the export), written here from tables. begin_kill() is the bubble: a second on and again a
+# second the console is created, the two guard squads go in on their task and the doors are
+# created and set to 1; the thrall and the entry guards go in a second after pt_intro_thrall, the
+# stairs squads three and six seconds after pt_guard_entry. The reference starts on the bubble
+# volume; the party has crossed it when the kill starts, so this starts at once (ours). The kill
+# is the two guards' deaths or pt_obj (the reference counts eight deaths). begin_interact() is the
+# guards being dead: the volume reset, the console created and, a second on, the doors.
+# begin_defend() is the console used, a table of waits and steps (the cage, the console at 0.3,
+# the spec ops marker, the doors, the squads in waves, the console at 1 at 77 s after the use, the
+# cage going a second later). The reference's cave squads are not placed.
 
 @activity_bundle("enc_strength_m3")
 bool kill_done = false
-bool rear_done = false
-object o_m3_console_scan
-object o_m3_doors
-object o_m3_console_cage
-object o_m3_spec_ops
-squad sq_cave_thrall
-squad sq_cave_floor
 squad sq_m3_guard_front
 squad sq_m3_guard_rear
 squad sq_m3_thrall_intro
 squad sq_m3_guard_entry
 squad sq_m3_thrall_stairs
 squad sq_m3_trooper_stairs
+squad sq_m3_rear
 squad sq_m3_thrall_a
 squad sq_m3_push_a_a
 squad sq_m3_push_a_b
@@ -35,15 +33,69 @@ squad sq_m3_exploder1
 squad sq_m3_exploder2
 squad sq_m3_push_b_a
 squad sq_m3_push_b_b
-squad sq_m3_rear
+trigger_volume tv_bubble
+player_trigger pt_bubble bind(tv_bubble)
+trigger_volume tv_intro_thrall
+player_trigger pt_intro_thrall bind(tv_intro_thrall)
+trigger_volume tv_guard_entry
+player_trigger pt_guard_entry bind(tv_guard_entry)
+trigger_volume tv_obj
+player_trigger pt_obj bind(tv_obj)
+objective obj_strength_m3
+object o_m3_doors
+object o_m3_console_scan
+object o_m3_console_cage
+object o_m3_spec_ops
+object o_gate_rush
+object o_gate_intro
+object o_gate_selection
+object o_gate_selection_b
+act_moon_m3_lowercitadel_squadwait cw_0
+act_moon_m3_lowercitadel_squadwait cw_1
+
+def arm_squad(sq):
+    pass
+
+# The wait on a squad (ours, see act_moon_m3_lowercitadel_squadwait.esu): a squad named in a squads_dead() list has a wait instance; any other squad keeps the plain count.
+def carry_mark(sq):
+    if sq == sq_m3_guard_front:
+        cw_0.mark()
+    if sq == sq_m3_guard_rear:
+        cw_1.mark()
+    pass
+
+def squad_gone(sq):
+    if sq == sq_m3_guard_front:
+        return cw_0.gone(sq_m3_guard_front, "sq_m3_guard_front", false, "")
+    if sq == sq_m3_guard_rear:
+        return cw_1.gone(sq_m3_guard_rear, "sq_m3_guard_rear", false, "")
+    return sq.alive_count() == 0
+
+@startup()
+script carry_clock():
+    n = 0
+    while true:
+        sleep(1)
+        held = false
+        held = cw_0.observe(sq_m3_guard_front, "sq_m3_guard_front", false, "") or held
+        held = cw_1.observe(sq_m3_guard_rear, "sq_m3_guard_rear", false, "") or held
+        if held:
+            n = n + 1
+            if n >= 60:
+                n = 0
+                print("act_moon_m3_lowercitadel: no squad report from the game yet in this world: waits hold")
 
 def place_group(squads):
     for sq in squads:
+        arm_squad(sq)
+        carry_mark(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            arm_squad(sq)
+            carry_mark(sq)
             sq.place()
 
 def place_squads(squads, groups):
@@ -51,20 +103,24 @@ def place_squads(squads, groups):
     place_arrays(groups)
 
 def group_dead(squads):
+    ok = true
     for sq in squads:
-        if sq.alive_count() > 0:
-            return false
-    return true
+        if not squad_gone(sq):
+            ok = false
+    return ok
 
 def arrays_dead(groups):
+    ok = true
     for group in groups:
         for sq in group:
-            if sq.alive_count() > 0:
-                return false
-    return true
+            if not squad_gone(sq):
+                ok = false
+    return ok
 
 def squads_dead(squads, groups):
-    return group_dead(squads) and arrays_dead(groups)
+    a = group_dead(squads)
+    b = arrays_dead(groups)
+    return a and b
 
 # Place a group (single squads and arrays of squads) and wait for it to be dead.
 def fight(squads, groups):
@@ -77,43 +133,109 @@ def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
 
-def begin_kill():
-    sc_kill.wake()
+# stand-in (ours): opened when the area's objective starts; the trigger is not in the rows
+def open_doors():
+    o_gate_rush.create()
+    o_gate_rush.set_device_position(1)
+    o_gate_intro.create()
+    o_gate_intro.set_device_position(1)
+    o_gate_selection.create()
+    o_gate_selection.set_device_position(1)
+    o_gate_selection_b.create()
+    o_gate_selection_b.set_device_position(1)
 
-# The squads in the order one run of the live capture lists them; the placement is ours, the order is capture.
-script sc_kill():
-    place_squads([sq_cave_thrall], [])
-    place_squads([sq_cave_floor], [])
-    place_squads([sq_m3_guard_front], [])
-    place_squads([sq_m3_guard_rear], [])
-    place_squads([sq_m3_thrall_intro], [])
-    place_squads([sq_m3_guard_entry], [])
-    place_squads([sq_m3_thrall_stairs], [])
-    place_squads([sq_m3_trooper_stairs], [])
-    place_squads([sq_m3_thrall_a], [])
-    place_squads([sq_m3_push_a_a], [])
-    place_squads([sq_m3_push_a_b], [])
-    place_squads([sq_m3_push_a_c], [])
-    place_squads([sq_m3_exploder1], [])
-    place_squads([sq_m3_exploder2], [])
-    place_squads([sq_m3_push_b_a], [])
-    place_squads([sq_m3_push_b_b], [])
-    sleep_until(squads_dead([sq_cave_thrall, sq_cave_floor, sq_m3_guard_front, sq_m3_guard_rear, sq_m3_thrall_intro, sq_m3_guard_entry, sq_m3_thrall_stairs, sq_m3_trooper_stairs, sq_m3_thrall_a, sq_m3_push_a_a, sq_m3_push_a_b, sq_m3_push_a_c, sq_m3_exploder1, sq_m3_exploder2, sq_m3_push_b_a, sq_m3_push_b_b], []))
+def field(sq, task):
+    sq.set_objective(obj_strength_m3)
+    sq.set_task(task)
+    carry_mark(sq)
+    sq.place()
+
+def begin_kill():
+    open_fight.wake()
+
+script open_fight():
+    sleep(1)
+    pt_bubble.reset()
+    sleep(1)
+    o_m3_console_scan.create()
+    field(sq_m3_guard_front, "0xE44052CC")
+    field(sq_m3_guard_rear, "0xE44052CC")
+    pt_obj.reset()
+    o_m3_doors.create()
+    o_m3_doors.set_device_position(1)
+    at_intro.wake()
+    at_stairs.wake()
+    sleep_until(squads_dead([sq_m3_guard_front, sq_m3_guard_rear], []))
     kill_done = true
+
+script at_intro():
+    pt_intro_thrall.reset()
+    sleep_until(pt_intro_thrall.is_triggered())
+    sleep(1)
+    field(sq_m3_thrall_intro, "0x384EF6E2")
+    field(sq_m3_guard_entry, "0x90642075")
+
+script at_stairs():
+    pt_guard_entry.reset()
+    sleep_until(pt_guard_entry.is_triggered())
+    sleep(3)
+    field(sq_m3_thrall_stairs, "0xC951DCDD")
+    sleep(3)
+    field(sq_m3_trooper_stairs, "0x36135323")
 
 def kill_cleared():
     return kill_done
 
+# Stand-in (ours): the kill is over when the guards are dead or a player has reached the objective volume (pt_obj); a tester found the scan held back by enemies that stayed standing.
+def kill_gate_open():
+    return kill_done or pt_obj.is_triggered()
+
 def begin_interact():
+    wake_console.wake()
+
+script wake_console():
+    pt_bubble.reset()
     o_m3_console_scan.create()
+    sleep(1)
     o_m3_doors.create()
+
+def begin_defend():
+    scan_run.wake()
+
+script scan_run():
     o_m3_console_cage.create()
+    sleep(1)
+    o_m3_console_scan.set_device_position(0.3)
+    sleep(5)
     o_m3_spec_ops.create()
-    sc_rear.wake()
+    o_m3_spec_ops.set_device_position(1)
+    sleep(1)
+    pt_bubble.reset()
+    sleep(2)
+    o_m3_doors.create()
+    sleep(2)
+    field(sq_m3_rear, "0x4EA73E1E")
+    field(sq_m3_thrall_a, "0xF705539D")
+    sleep(9)
+    field(sq_m3_push_a_a, "0x07FDAD6B")
+    field(sq_m3_push_a_b, "0x07FDAD6B")
+    field(sq_m3_push_a_c, "0x07FDAD6B")
+    sleep(22)
+    field(sq_m3_exploder1, "0xF705539D")
+    sleep(3)
+    field(sq_m3_exploder2, "0xF705539D")
+    sleep(13)
+    field(sq_m3_push_b_a, "0x07FDAD6B")
+    field(sq_m3_push_b_b, "0x07FDAD6B")
+    sleep(19)
+    o_m3_console_scan.create()
+    o_m3_console_scan.set_device_position(1)
+    o_m3_console_cage.set_device_position(1)
+    sleep(1)
+    o_m3_console_cage.delete_object()
 
-script sc_rear():
-    fight([sq_m3_rear], [])
-    rear_done = true
+def spec_ops_up():
+    return o_m3_spec_ops.is_alive()
 
-def rear_cleared():
-    return rear_done
+def scan_done():
+    return o_m3_console_scan.get_device_position() >= 1

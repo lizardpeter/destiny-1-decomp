@@ -75,6 +75,7 @@ const STRIKES = [
       `${C2}03_dome_c.obj_m2_o4a`,
       `${C2}04_dome_c.obj_m2_o4b`,
     ],
+    lastPhaseCap: 30, // the Fallen tap: its destruction is never reported here
     encounters: { enc_dome_c_m2: 0x85639451, bundle_51f665ba: 0x51f665ba, bundle_6071a5f0: 0x6071a5f0, bundle_96268dc5: 0x96268dc5 },
     regions: { delta_s: 56, delta_n: 48, dry_sea: 88, dome_c: 72 },
     minMembers: 8,
@@ -93,7 +94,7 @@ const STRIKES = [
       [`${C4}_end`, "dome_c"],
     ],
     objectives: [`${C4}00_array.obj_m4_o1a`, `${C4}00_array.obj_m4_o1b`, `${C4}01_dome_c.obj_m4_o2`, `${C4}02_dome_c.obj_m4_o3a`, `${C4}_end.obj_m4_finish`],
-    encounters: { enc_dome_a_m4: 0x41d61611, enc_dome_c_m4: 0x85639457 },
+    encounters: { bundle_34e80eed: 0x34e80eed, enc_dome_a_m4: 0x41d61611, enc_dome_c_m4: 0x85639457, bundle_f9e600a7: 0xf9e600a7 },
     regions: { delta_n: 48, dome_a: 64, dome_c: 72 },
     minMembers: 8,
   },
@@ -110,8 +111,8 @@ const STRIKES = [
       ["phase_moonbase", "accelerator"],
       ["phase_goto_launchtubes", "moonbase"],
       ["phase_3_launchtubes", "launchtubes"],
-      ["phase_door_launchtubes", "launchtubes"],
       ["phase_4_launchtubes", "launchtubes"],
+      ["phase_door_launchtubes", "launchtubes"],
       ["phase_5_launchtubes", "launchtubes"],
       ["phase_launchtubes_complete", "launchtubes"],
     ],
@@ -177,6 +178,9 @@ function declaredMembersProblems(bs, scripts, activity, content, phaseBundle) {
         }
         // an interactable (or device, capturable) is a host-side handle bound to an object row by the script
         if (STAND_IN_ROW_TYPE[type]) continue;
+        // an activity flag is on the players, bound by identifier: no row
+        if (type === "activity_flag") continue;
+        if (type === "c_command_script") continue;
         const want = NATIVE_ROW_TYPE[type] ? types[NATIVE_ROW_TYPE[type]] : undefined;
         if (want === undefined) {
           problems.push(`${where}: ${name} has the type ${type}, which has no row type`);
@@ -289,7 +293,7 @@ for (const strike of STRIKES) {
       assert.deepEqual(synth.notes, [`synthesised a lifetime binder for bundle 0x${strike.binder.toString(16)}`], "only the world's group needs one");
       const session = await ActivitySession.create({
         activity: world,
-        assist: { kinds: new Set(["squad", "trigger", "interactable", "cinematic", "ready"]), seconds: ASSIST_SECONDS },
+        assist: { kinds: new Set(["squad", "trigger", "interactable", "cinematic", "ready", "destructible"]), seconds: ASSIST_SECONDS },
         bs,
         bundles,
         emit: () => undefined,
@@ -309,11 +313,16 @@ for (const strike of STRIKES) {
       assert.deepEqual(ready.unresolved, [], "every member binds to a row of the content");
 
       let completeAt;
+      let lastPhaseAt;
       const phaseAt = [];
       for (let tick = 1; tick <= LIMIT_SECONDS * session.tickHz; tick++) {
         const out = session.handle({ now: tick, type: "tick" });
         take(out);
-        for (const m of out) if (m.type === "phase") phaseAt.push(`${m.name} ${Math.round(session.runtime.now)}`);
+        for (const m of out) {
+          if (m.type !== "phase") continue;
+          lastPhaseAt = session.runtime.now;
+          phaseAt.push(`${m.name} ${Math.round(lastPhaseAt)}`);
+        }
         if (completeAt === undefined && out.some((m) => m.type === "activity_complete")) {
           completeAt = session.runtime.now;
         }
@@ -328,6 +337,11 @@ for (const strike of STRIKES) {
       assert.ok(completeAt !== undefined, "activity_complete");
       assert.ok(completeAt <= LIMIT_SECONDS, `activity_complete within ${LIMIT_SECONDS} script seconds (at ${completeAt})`);
       assert.ok(messages.some((m) => m.type === "ended"), "the lifetime ends the game");
+      if (strike.lastPhaseCap) {
+        // the last step is a timed wait: the assist releases it at ASSIST_SECONDS, before the script's own cap
+        const took = completeAt - lastPhaseAt;
+        assert.ok(took >= ASSIST_SECONDS && took < strike.lastPhaseCap, `the assist ended the last phase before its cap (${took} s)`);
+      }
       console.log(`# ${world}: phases began at (script s) ${phaseAt.join(", ")}; activity_complete at ${Math.round(completeAt)} s, ${session.assistList().length} assists`);
 
       const logs = messages.filter((m) => m.type === "log").map((m) => m.text);

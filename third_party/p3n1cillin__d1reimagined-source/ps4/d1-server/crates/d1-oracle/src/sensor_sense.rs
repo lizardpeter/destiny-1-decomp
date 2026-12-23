@@ -62,15 +62,25 @@ trait SenseCodec {
 struct NativeCodec {
     name: ObjectOracle,
     bodies: HashMap<u32, ObjectOracle>,
+    /// `D1_AH_SENSE_ALL_TYPES=1`: resolve every descriptor, not just the narrow typed-value list.
+    all_types: bool,
+}
+
+/// The knob's reading: only `1` turns it on.
+pub fn all_types_knob(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim() == "1")
 }
 
 impl NativeCodec {
     fn oracle(&mut self, tag: u32) -> Result<&mut ObjectOracle> {
         if let std::collections::hash_map::Entry::Vacant(entry) = self.bodies.entry(tag) {
-            entry.insert(ObjectOracle::with_types(
-                tag,
-                crate::sensor::TYPED_VALUE_TYPES,
-            )?);
+            // #804: typed-value types are chosen by the data. With the knob every descriptor
+            // resolves; without it only `TYPED_VALUE_TYPES` do, exactly as before.
+            entry.insert(if self.all_types {
+                ObjectOracle::with_all_types(tag)?
+            } else {
+                ObjectOracle::with_types(tag, crate::sensor::TYPED_VALUE_TYPES)?
+            });
         }
         Ok(self.bodies.get_mut(&tag).unwrap())
     }
@@ -113,6 +123,7 @@ impl SenseDecoder {
             codec: NativeCodec {
                 name: ObjectOracle::new(crate::sensor::TAG_NAME_REF)?,
                 bodies: HashMap::new(),
+                all_types: all_types_knob(std::env::var("D1_AH_SENSE_ALL_TYPES").ok().as_deref()),
             },
             observations: Observations::default(),
         })
@@ -173,6 +184,21 @@ impl Bits<'_> {
     }
 }
 
+/// Say which entry a codec failure belongs to. A guest fault alone ("memset with length
+/// 0xffffffffffffff5c") does not name the kind or tag whose body the client's codec could not walk,
+/// and that is the one fact needed to register the missing type (`sensor::TYPED_VALUE_TYPES`).
+fn with_entry_context(e: OracleError, name: SenseName, tag: u32, bit: usize) -> OracleError {
+    let ctx = format!(
+        "udt 6 entry {:#x}/{}/{} (kind {:#x}, B tag {tag:#010x}, body at bit {bit})",
+        name.group, name.kind, name.index, name.kind
+    );
+    match e {
+        OracleError::Fault(m) => OracleError::Fault(format!("{ctx}: {m}")),
+        OracleError::Shape(m) => OracleError::Shape(format!("{ctx}: {m}")),
+        other => OracleError::Shape(format!("{ctx}: {other}")),
+    }
+}
+
 fn decode_frame<C: SenseCodec>(
     payload: &[u8],
     schemas: &HashMap<u8, u32>,
@@ -217,14 +243,16 @@ fn decode_frame<C: SenseCodec>(
                 name.kind, name.group, name.index
             ))
         })?;
-        let size = codec.size(tag)?;
+        let at = bits.position;
+        let context = |e: OracleError| with_entry_context(e, name, tag, at);
+        let size = codec.size(tag).map_err(context)?;
         let reused_observation = pending.images.contains_key(&name);
         let seed = pending
             .images
             .get(&name)
             .cloned()
             .unwrap_or_else(|| vec![0; size]);
-        let decoded = codec.body(tag, &bits.remainder(), &seed)?;
+        let decoded = codec.body(tag, &bits.remainder(), &seed).map_err(context)?;
         if decoded.bits == 0 || decoded.object.len() != size {
             return Err(OracleError::Shape(
                 "invalid udt 6 replicated body shape".into(),
@@ -373,6 +401,152 @@ mod tests {
         *dirty.last_mut().unwrap() |= 1;
         assert!(decode(&dirty, &mut state).is_err());
     }
+    #[test]
+    fn codec_failure_names_the_entry_kind_and_tag() {
+        struct Faulting;
+        impl SenseCodec for Faulting {
+            fn name(&mut self, p: &[u8]) -> Result<Decoded> {
+                FakeCodec.name(p)
+            }
+            fn size(&mut self, _: u32) -> Result<usize> {
+                Ok(2)
+            }
+            fn body(&mut self, _: u32, _: &[u8], _: &[u8]) -> Result<Decoded> {
+                Err(OracleError::Fault("memset with length 0xffffffffffffff5c".into()))
+            }
+        }
+        let mut state = Observations::default();
+        let bytes = frame(0, &[(8, Some(12), 1)]);
+        let e = decode_frame(&bytes, &HashMap::from([(1, 0x8080_0357)]), &mut Faulting, &mut state)
+            .unwrap_err();
+        assert!(matches!(e, OracleError::Fault(_)), "stays a guest fault: {e:?}");
+        let m = e.to_string();
+        assert!(m.contains("0x8/1/0"), "{m}");
+        assert!(m.contains("kind 0x1"), "{m}");
+        assert!(m.contains("0x80800357"), "{m}");
+        assert!(m.contains("memset with length 0xffffffffffffff5c"), "{m}");
+    }
+    /// The kind -> B tag map of `D1_AH_SENSE_SCHEMAS` in lab-base.env (every kind the content gives a
+    /// tag; tests/test_sense_schemas.py keeps the profiles and the content equal to it).
+    const LAB_KINDS: [(u8, u32); 17] = [
+        (0x01, 0x8080_0357),
+        (0x02, 0x8080_05D9),
+        (0x03, 0x8080_0830),
+        (0x04, 0x8080_0387),
+        (0x08, 0x8080_2068),
+        (0x0C, 0x8080_2C30),
+        (0x0E, 0x8080_2884),
+        (0x13, 0x8080_0F32),
+        (0x16, 0x8080_3167),
+        (0x18, 0x8080_048A),
+        (0x19, 0x8080_10CB),
+        (0x1A, 0x8080_29A9),
+        (0x1B, 0x8080_077E),
+        (0x1C, 0x8080_05C3),
+        (0x25, 0x8080_228D),
+        (0x27, 0x8080_2B18),
+        (0x3F, 0x8080_315E),
+    ];
+    /// (all_types, tag) pairs `size` refuses on this executable: only that tag's own frames fail.
+    /// Kind 0x1A's tag 0x808029A9: the registry object cannot be recovered from the executable
+    /// ("not uniquely recoverable"), in the narrow and the all-types registry alike. The lazy codec
+    /// fails only that kind's frames; the decoder itself still constructs.
+    const UNSUPPORTED: [(bool, u32); 2] = [(false, 0x8080_29A9), (true, 0x8080_29A9)];
+    const LAB_SCHEMAS: [u32; 17] = {
+        let mut tags = [0; 17];
+        let mut i = 0;
+        while i < 17 {
+            tags[i] = LAB_KINDS[i].1;
+            i += 1;
+        }
+        tags
+    };
+
+    /// The decoder is built from the whole map, and the codec places every tag's descriptor in both
+    /// the narrow registry and the all-types one (`D1_AH_SENSE_ALL_TYPES`). Needs the owned 56578
+    /// executable (D1_EBOOT); skips without it.
+    #[test]
+    fn native_decoder_constructs_and_sizes_every_kind_in_both_registries() {
+        if !crate::test_inputs::selected_eboot() || d1_build::selected().id != "later-56578" {
+            return;
+        }
+        let schemas: HashMap<u8, u32> = LAB_KINDS.into_iter().collect();
+        assert_eq!(schemas.len(), LAB_KINDS.len(), "a kind twice");
+        assert!(SenseDecoder::new(schemas).is_ok());
+        let mut failed = Vec::new();
+        for all_types in [false, true] {
+            let mut codec = NativeCodec {
+                name: ObjectOracle::new(crate::sensor::TAG_NAME_REF).unwrap(),
+                bodies: HashMap::new(),
+                all_types,
+            };
+            for (kind, tag) in LAB_KINDS {
+                match codec.size(tag) {
+                    Ok(size) => {
+                        assert!(size > 0, "all_types={all_types}: kind {kind:#x}: size 0");
+                        eprintln!("all_types={all_types} kind {kind:#04x} tag {tag:#010x}: size {size}");
+                    }
+                    Err(e) => {
+                        eprintln!("all_types={all_types} kind {kind:#04x} tag {tag:#010x}: {e}");
+                        failed.push((all_types, tag));
+                    }
+                }
+            }
+        }
+        assert_eq!(failed, UNSUPPORTED, "the tags the codec cannot place changed");
+    }
+
+    /// #804: the all-types registry places (nearly) every descriptor, and a body decodes exactly
+    /// as with the narrow registry when no unregistered type is involved. Needs the owned 56578
+    /// executable (D1_EBOOT); skips without it.
+    #[test]
+    fn native_all_types_registry_matches_the_narrow_one() {
+        if !crate::test_inputs::selected_eboot() || d1_build::selected().id != "later-56578" {
+            return;
+        }
+        // Deterministic pseudo-random bytes: most decode as a refusal, some as a body. Both
+        // oracles must agree on every one of them.
+        let mut x = 0x1234_5678_u32;
+        let mut next = || {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (x >> 24) as u8
+        };
+        let payloads: Vec<Vec<u8>> = (0..24)
+            .map(|i| (0..8 + i * 3).map(|_| next()).collect())
+            .chain([vec![0; 32]])
+            .collect();
+        for tag in LAB_SCHEMAS.into_iter().filter(|t| !UNSUPPORTED.iter().any(|(_, u)| u == t)) {
+            let mut narrow =
+                ObjectOracle::with_types(tag, crate::sensor::TYPED_VALUE_TYPES).unwrap();
+            let mut wide = ObjectOracle::with_all_types(tag).unwrap();
+            let total = d1_eboot::descriptors::index(&d1_eboot::image::Image::open_default().unwrap())
+                .unwrap()
+                .len();
+            // Every type a typed value is known to carry must resolve; the skipped remainder is
+            // the descriptors whose registry object is ambiguous (reported, never guessed).
+            for want in crate::sensor::TYPED_VALUE_TYPES {
+                assert!(wide.registry_tags().contains(want), "{tag:#x}: {want:#x} not placed");
+            }
+            assert!(wide.registry_tags().len() + wide.registry_skipped() >= total - 1);
+            for p in &payloads {
+                let seed = vec![0; narrow.struct_size()];
+                let a = narrow.decode_replicated(p, &seed).map(|d| (d.bits, d.object));
+                let b = wide.decode_replicated(p, &seed).map(|d| (d.bits, d.object));
+                if a.is_ok() {
+                    assert_eq!(a, b, "{tag:#x}: the wider registry changed a decode");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn all_types_knob_is_off_unless_one() {
+        assert!(!all_types_knob(None));
+        assert!(!all_types_knob(Some("")));
+        assert!(!all_types_knob(Some("0")));
+        assert!(all_types_knob(Some("1")));
+    }
+
     #[test]
     fn rejects_every_truncated_prefix() {
         let packet = frame(0, &[(8, Some(12), 1)]);

@@ -23,5 +23,6 @@ script complete(): pass
 script main():
     goto_selection_objective.announce()
     bundle_72133705.begin_ambient()
+    destination_trigger.reset()
     sleep_until(destination_trigger.is_triggered())
     goto_selection_objective.finish()

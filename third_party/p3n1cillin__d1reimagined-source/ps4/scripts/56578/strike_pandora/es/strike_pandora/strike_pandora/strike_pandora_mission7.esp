@@ -22,6 +22,7 @@ script complete(): pass
 
 script main():
     pf_generic_pandora_boss.announce()
+    pt_descended_into_pit01.reset()
     sleep_until(pt_descended_into_pit01.is_triggered())
     pf_generic_pandora_boss.finish()
     pf_generic_kill_watcher.announce()

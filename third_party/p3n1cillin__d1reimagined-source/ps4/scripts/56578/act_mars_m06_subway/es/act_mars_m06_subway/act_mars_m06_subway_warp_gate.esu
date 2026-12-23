@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es${world}${name}.esu
+#
+# A Vex warp gate as the bundle keeps it (row <name>._squad; its gate member is not written). The
+# script places the gate's squad as the subway starts and waits for it to fall. Our name for the
+# class.
+
+squad _squad
+
+def place_gate():
+    _squad.place()
+
+def destroyed():
+    return _squad.was_reported_alive() and _squad.alive_count() == 0

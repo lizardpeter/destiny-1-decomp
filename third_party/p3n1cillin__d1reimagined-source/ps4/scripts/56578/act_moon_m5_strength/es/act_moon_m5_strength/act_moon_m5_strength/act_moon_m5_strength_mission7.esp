@@ -3,36 +3,67 @@
 #
 # es\act_moon_m5_strength\act_moon_m5_strength\act_moon_m5_strength_mission7.esp
 #
-# Phase 7, phase_4_strength: the ritual. Two objectives that one run of the live capture shows
-# overlapping: kill (announced first) and the jammer (it appears while the kill is still
-# counting); here the jammer is announced after the first wave is dead and both are done once the
-# ritual's squads are dead (ours: how the two end is not observed). The phase's own trigger
-# (pt_obj_4) is declared and waited on before the fight (ours: what it is for is not observed).
-# The ritual bundle bundle_d53aaa20 (no name found) is placed in the order one run of the live
-# capture shows it change: the rush gate, the dark ritual squad, the anomaly, the intro and
-# selection gates, the waves, the swords gate (the Void hop-on and the anomaly's wizard-cast
-# hop-on are not written). The later squads of enc_strength_m5 (the Strength thralls, then the
-# annex troopers, the cave floor, the tower and the bridge) are placed after the first wave
-# (ours). The damage action point and the climax trigger group are not written.
+# Phase 7, phase_4_strength: the ritual. A hard wipe resets this phase. The ritual wakes at the
+# start of the phase (the chamber bundle bundle_d53aaa20: three wizards placed on their casting
+# task, the anomaly objects created, the first wizard to fall moving the anomaly). The kill
+# objective counts 3 deaths of the squad whose import identifier the export gives (0x27C686D5, the
+# identifier of sq_dark_ritual and of the objective's binding row), with a progress counter from
+# 0, and the climax trigger group is on while it counts. When it is complete the waves start and
+# the jammer objective goes up (its nav point is the phase's damage action point); the jammer is
+# done a pause after the last wave. The kill needs the client's kills, which the activity host
+# does not send (see the script host's README), and fewer than 3 credited kills never complete it:
+# the phase also goes on once the wizards were seen standing and their raw count reads 0 (ours).
+# The second wave's troopers are retasked by the clock like the first's (ours), and the waits on
+# the wave squads (sq_troopers_a, sq_knights_b, sq_troopers_b) end only after the client reported
+# the squad alive (was_reported_alive()): when credited kills took its alive count to 0, or its
+# raw count read 0 for 3 s (either held for that long). A squad reported alive has no cap; a squad
+# the client has not reported alive 60 s after its placement (neverReported: never reported, or
+# reported only at 0) is carried on with a script line. The ogre's wait has no cap and no
+# carry-on, so the mission does not complete without the ogre having been reported alive and
+# fallen, and it counts as fallen once its count has read 0 for 3 s after it was reported alive
+# (ours), and its script lines name it every minute while it waits. Each wait of the last fight
+# writes a script line when it starts and when it ends, naming what released it (kill objective,
+# wizards down, count at 0, credited kills, never reported). The wave pauses and the tasks of the
+# waves' squads are open values from one capture-timed run; the gates move as the chamber script
+# says.
 
-act_moon_m5_strength_objective pf_objective_kill
+@hard_wipe()
 act_moon_m5_strength_objective pf_gen_obj_jammer
+trigger_group tg_moon_m5_climax_so
+nav_point ap_obj_4_damage
+act_moon_m5_strength_kill_nav pf_objective_kill
 encounter_handle enc_strength_m5
 encounter_handle bundle_d53aaa20
-trigger_volume tv_obj_4
-player_trigger pt_obj_4 bind(tv_obj_4)
 
 script init(): pass
 
 script complete(): pass
 
+def user_import():
+    pf_objective_kill.bind_kill("0x27C686D5", 3)
+
 script main():
-    pf_objective_kill.announce()
-    sleep_until(pt_obj_4.is_triggered())
+    bundle_d53aaa20.reset_waves()
     bundle_d53aaa20.begin_ritual()
-    sleep_until(bundle_d53aaa20.first_wave_cleared())
-    pf_gen_obj_jammer.announce()
-    enc_strength_m5.begin_later()
-    sleep_until(bundle_d53aaa20.ritual_cleared() and enc_strength_m5.later_cleared())
-    pf_gen_obj_jammer.finish()
+    pf_objective_kill.announce()
+    tg_moon_m5_climax_so.activate()
+    print("chamber: waiting for the wizards: the kill objective complete or the wizards down")
+    sleep_until(pf_objective_kill.is_complete() or bundle_d53aaa20.wizards_down())
+    if pf_objective_kill.is_complete():
+        print("chamber: the ritual wait released by the kill objective")
+    else:
+        print("chamber: the ritual wait released by the wizards down (seen standing, count at 0)")
     pf_objective_kill.finish()
+    bundle_d53aaa20.begin_waves()
+    pf_gen_obj_jammer.announce()
+    pf_gen_obj_jammer._player_objective.nav_point_activate(ap_obj_4_damage)
+    print("chamber: waiting for the first wave (sq_troopers_a) to fall")
+    sleep_until(bundle_d53aaa20.first_wave_cleared())
+    print("chamber: the first wave wait released (see the line for sq_troopers_a: count at 0, credited kills or never reported)")
+    print("chamber: waiting for the second wave, the ogre and the last troopers")
+    sleep_until(bundle_d53aaa20.all_waves_done())
+    print("chamber: the last fight wait released, the ogre has fallen")
+    sleep(1)  # open value: from one capture run
+    pf_gen_obj_jammer._player_objective.nav_point_clear()
+    pf_gen_obj_jammer.finish()
+    tg_moon_m5_climax_so.deactivate()

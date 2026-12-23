@@ -5,16 +5,21 @@
 #
 # Phase 3, phase_wisdom: the Hall of Wisdom. Two objectives in the capture's order: goto (its
 # trigger has no volume row and is bound to the phase's location row, wisdom; active in slice 40
-# and then 104) and exit (a volume with its own trigger). The Fallen of the way (hub, ledge,
-# bridge anchor and neck) are placed once the party has gone to Wisdom; the slope's dregs and the
-# reactor's squads, which the capture serves only between Wisdom and the reactor, are placed after
-# the exit is done. The phase's monitor pm_wisdom is declared; its fallen trigger
-# (pt_wisdom_fallen) is a row outside any phase and is not written.
+# and then 104) and exit (a volume with its own trigger). The Wisdom side of the Lower Citadel's
+# ambush (the bundle enc_lowercitadel_amb1, slice set 40: the Wisdom transport, hall, waves and
+# drop) is woken as the goto starts, in slice 40 where the capture has the party (ours: that these
+# squads belong here is not observed): each group goes in at its own volume on the task the 56578
+# reference names, not together. The Fallen of the way (hub, ledge, bridge anchor and neck) are
+# placed once the party has gone to Wisdom; the slope's dregs and the reactor's squads, which the
+# capture serves only between Wisdom and the reactor, are placed after the exit is done. The
+# phase's monitor pm_wisdom is declared; its fallen trigger (pt_wisdom_fallen) is a row outside
+# any phase and is not written.
 
-act_moon_m6_reactor_goto_area sp_objective_goto
-act_moon_m6_reactor_goto sp_objective_exit
+act_moon_m6_reactor_goto_area_nav sp_objective_goto
+act_moon_m6_reactor_goto_nav sp_objective_exit
 location wisdom
 encounter_handle enc_wisdom_m6
+encounter_handle enc_lowercitadel_amb1
 player_monitor pm_wisdom
 
 script init(): pass
@@ -26,12 +31,12 @@ def user_import():
 
 script main():
     sp_objective_goto.announce()
+    enc_wisdom_m6.open_doors()  # stand-in (ours): opened when the area's objective starts
+    enc_lowercitadel_amb1.begin_wisdom_side()
+    enc_wisdom_m6.watch_way()
     sleep_until(sp_objective_goto.reached())
     sp_objective_goto.finish()
     sp_objective_exit.announce()
     enc_wisdom_m6.begin_way()
-    sleep_until(enc_wisdom_m6.way_cleared())
-    sleep_until(sp_objective_exit.reached())
+    sleep_until(sp_objective_exit.reached())  # a place to reach: no kill is waited on
     sp_objective_exit.finish()
-    enc_wisdom_m6.begin_stretch()
-    sleep_until(enc_wisdom_m6.stretch_cleared())

@@ -7,9 +7,11 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string>
 
 #include "d1l/file_guard.h"
+#include "d1l/session.h"
 
 namespace fs = std::filesystem;
 namespace {
@@ -46,12 +48,66 @@ int main() {
     std::string err;
     bool recovered = false;
 
+    {  // "Start over on This PC"
+        const fs::path store = dir / "player-store";
+        fs::path aside;
+        EXPECT(setFolderAside(store, "20261222-210501", aside) == SetAside::Nothing && aside.empty());
+        fs::create_directories(store / "guardians");
+        put(store / "account-1.json", "{}");
+        EXPECT(setFolderAside(store, "20261222-210501", aside) == SetAside::Done && aside == dir / "player-store.20261222-210501");
+        EXPECT(!fs::exists(store) && fs::exists(aside / "account-1.json") && fs::exists(aside / "guardians"));  // all of it, nothing deleted
+        fs::create_directories(store);
+        EXPECT(setFolderAside(store, "20261222-210502", aside) == SetAside::Nothing && fs::exists(store));  // empty: no Guardian yet
+        put(store / "account-1.json", "new");
+        EXPECT(setFolderAside(store, "20261222-210501", aside) == SetAside::Failed && fs::exists(store / "account-1.json"));  // the first one is not touched
+        fs::remove_all(store);
+        fs::remove_all(dir / "player-store.20261222-210501");
+    }
+
     // config.json: no change needed leaves the file and writes nothing.
     put(cfg, original);
     {
         FileGuard g(cfg);
         EXPECT(!g.applyVideoSize(1920, 1080, err) && err.empty() && !g.active() && slurp(cfg) == original);
         EXPECT(!fs::exists(g.backupPath()) && !fs::exists(g.metaPath()));
+    }
+    // A config.json that does not parse (empty, cut short, not an object): an error, nothing written and no backup, so the
+    // launcher can leave the file as it is at the default size and still start the game.
+    for (const std::string bad : {std::string(), std::string("{\"D1Video\":{\"width\":25"), std::string("[1920, 1080]")}) {
+        put(cfg, bad);
+        FileGuard g(cfg);
+        EXPECT(!g.applyVideoSize(1920, 1080, err) && !err.empty() && !g.active() && slurp(cfg) == bad);
+        EXPECT(!fs::exists(g.backupPath()) && !fs::exists(g.metaPath()) && noTemps(dir));
+    }
+    put(cfg, original);
+    // A size the F10 panel saved earlier does not beat the chosen default 1920x1080: it is set for the session and restored.
+    {
+        const std::string saved = "{\"D1Video\":{\"fps\":60,\"width\":2560,\"height\":1440}}";
+        put(cfg, saved);
+        FileGuard g(cfg);
+        EXPECT(g.applyVideoSize(1920, 1080, err) && g.active() && slurp(cfg).find("1920") != std::string::npos && slurp(cfg).find("2560") == std::string::npos);
+        EXPECT(g.restore(err) && slurp(cfg) == saved && noTemps(dir));
+        put(cfg, original);
+    }
+    // The game language (General.console_language) is set for the session next to the size, and put back; none (-1) leaves the file alone.
+    {
+        const std::string saved = "{\"General\":{\"console_language\":1,\"volume_slider\":50}}";
+        put(cfg, saved);
+        FileGuard g(cfg);
+        EXPECT(!g.applyVideo(1920, 1080, {}, err, 1) && !g.active() && slurp(cfg) == saved);  // already English: nothing to write
+        EXPECT(g.applyVideo(1920, 1080, {}, err, 5) && g.active());
+        EXPECT(slurp(cfg).find("\"console_language\": 5") != std::string::npos || slurp(cfg).find("\"console_language\":5") != std::string::npos);
+        EXPECT(slurp(cfg).find("volume_slider") != std::string::npos);
+        EXPECT(g.restore(err) && slurp(cfg) == saved && noTemps(dir));
+        put(cfg, original);
+    }
+    // A General section that is not an object: an error, nothing written and no backup.
+    {
+        const std::string odd = "{\"General\":5}";
+        put(cfg, odd);
+        FileGuard g(cfg);
+        EXPECT(!g.applyVideo(1920, 1080, {}, err, 5) && !err.empty() && !g.active() && slurp(cfg) == odd && !fs::exists(g.backupPath()));
+        put(cfg, original);
     }
     // A size is applied for the session; the emulator rewrites the file at exit; restore brings the original back.
     {
@@ -148,6 +204,96 @@ int main() {
         const fs::path f = dir / "durable.txt";
         EXPECT(writeDurable(f, "abc") && slurp(f) == "abc" && noTemps(dir));
         EXPECT(writeDurable(f, "") && slurp(f).empty() && writeDurable(f, "longer text") && slurp(f) == "longer text" && noTemps(dir));
+    }
+
+    // The F10 panel's saves are carried to the next start (synthetic config.json text only).
+    {
+        const std::string start = "{\"keep\": 7, \"D1Video\": {\"width\": 1920, \"height\": 1080, \"fps\": 60, \"fov\": 0}}";
+        PanelKept k;
+        std::string err;
+        // A changed size, rate and field of view.
+        const std::string live =
+            "{\"keep\": 7, \"D1Video\": {\"width\": 2560, \"height\": 1440, \"fps\": 120, \"fov\": 85, \"look_sensitivity\": 1.5, "
+            "\"ads_sensitivity\": 0.75, \"invert_y\": true, \"stats\": 2}}";
+        EXPECT(panelKept(live, start, k, err) && k.any() && k.width == 2560 && k.height == 1440 && k.fps == 120);
+        EXPECT(k.summary.find("size 2560x1440") != std::string::npos && k.summary.find("fps 120") != std::string::npos &&
+               k.summary.find("fov 85") != std::string::npos);
+        EXPECT(k.extras.find("\"fov\"") != std::string::npos && k.extras.find("1.5") != std::string::npos &&
+               k.extras.find("\"invert_y\":true") != std::string::npos && k.extras.find("width") == std::string::npos &&
+               k.extras.find("fps") == std::string::npos);
+        // Uncapped is 0 (D1_FPS=0).
+        EXPECT(panelKept("{\"D1Video\": {\"fps\": 0}}", start, k, err) && k.fps == 0 && k.width == 0 && k.extras.empty());
+        // The knobs the Settings screen owns.
+        std::map<std::string, std::string> knobs = {{"D1_FPS", "60"}, {"D1_OVERLAY", "1"}};
+        setKnobsFromPanel(knobs, 2560, 1440, 120);
+        EXPECT(knobs["D1_LAUNCHER_WIDTH"] == "2560" && knobs["D1_LAUNCHER_HEIGHT"] == "1440" && knobs["D1_FPS"] == "120" && knobs["D1_OVERLAY"] == "1");
+        std::map<std::string, std::string> untouched = {{"D1_FPS", "60"}};
+        setKnobsFromPanel(untouched, 0, 0, -1);
+        EXPECT(untouched.size() == 1 && untouched["D1_FPS"] == "60");
+        // A size that is not one of the three is ignored; so is an unchanged one.
+        EXPECT(panelKept("{\"D1Video\": {\"width\": 1280, \"height\": 720}}", start, k, err) && k.width == 0 && !k.any());
+        EXPECT(panelKept(start, start, k, err) && !k.any() && k.summary.empty());
+        // Invalid values (fps, sensitivity out of range, stats 5) are not carried.
+        EXPECT(panelKept("{\"D1Video\": {\"fps\": 5, \"look_sensitivity\": 50, \"stats\": 5}}", start, k, err) && !k.any());
+        // An unparsable live config carries nothing.
+        EXPECT(!panelKept("{\"D1Video\": {\"width\": 25", start, k, err) && !err.empty() && !k.any());
+        EXPECT(!panelKept("", start, k, err) && !k.any());
+
+        // The Settings screen changing a mouse value drops the kept one (the emulator would otherwise take the kept value back).
+        {
+            const std::string kept = "{\"fov\":85,\"look_sensitivity\":1.5,\"ads_sensitivity\":0.75,\"invert_y\":true}";
+            const std::string noInvert = withoutMouseKeys(kept, false, false, true);
+            EXPECT(noInvert.find("invert_y") == std::string::npos && noInvert.find("fov") != std::string::npos &&
+                   noInvert.find("look_sensitivity") != std::string::npos && noInvert.find("ads_sensitivity") != std::string::npos);
+            const std::string noLook = withoutMouseKeys(kept, true, true, false);
+            EXPECT(noLook.find("look_sensitivity") == std::string::npos && noLook.find("ads_sensitivity") == std::string::npos &&
+                   noLook.find("invert_y") != std::string::npos && noLook.find("fov") != std::string::npos);
+            EXPECT(withoutMouseKeys(kept, false, false, false).find("invert_y") != std::string::npos);
+            EXPECT(withoutMouseKeys("not json", true, true, true) == "not json");
+            bool ch = false;
+            std::string e2;
+            EXPECT(withPanelSettings("{}", noInvert, ch, e2).find("invert_y") == std::string::npos);
+        }
+
+        // The merge at start keeps every other member, and only the five keys are taken.
+        bool changed = false;
+        const std::string extras = "{\"fov\": 85, \"look_sensitivity\": 1.5, \"invert_y\": true, \"stats\": 1, \"width\": 3840, \"fps\": 240, \"x\": 1}";
+        const std::string merged = withPanelSettings(start, extras, changed, err);
+        EXPECT(changed && err.empty() && merged.find("\"keep\": 7") != std::string::npos && merged.find("\"fov\": 85") != std::string::npos &&
+               merged.find("\"look_sensitivity\": 1.5") != std::string::npos && merged.find("\"fps\": 60") != std::string::npos &&
+               merged.find("\"width\": 1920") != std::string::npos && merged.find("3840") == std::string::npos && merged.find("\"x\"") == std::string::npos);
+        EXPECT(withPanelSettings(merged, extras, changed, err) == merged && !changed);
+        EXPECT(withPanelSettings(start, "", changed, err) == start && !changed);
+        EXPECT(withPanelSettings(start, "not json", changed, err) == start && !changed);
+        EXPECT(withPanelSettings("not json", extras, changed, err).empty() && !err.empty());
+
+        // On disk: the merge rides the size write, the session restores config.json byte for byte, and the carry-over was read first.
+        const fs::path cfg = dir / "keep-config.json";
+        put(cfg, start);
+        FileGuard g(cfg);
+        EXPECT(g.applyVideo(2560, 1440, extras, err) && g.active());
+        const std::string during = slurp(cfg);
+        EXPECT(during.find("\"fov\": 85") != std::string::npos && during.find("2560") != std::string::npos && during.find("\"keep\": 7") != std::string::npos);
+        // The panel saves while the session runs; the launcher reads it before the restore.
+        std::string moved = live;
+        moved.replace(moved.find("85"), 2, "95");  // the panel changed the field of view again
+        put(cfg, moved);
+        std::string liveNow = slurp(cfg);
+        EXPECT(panelKept(liveNow, during, k, err) && k.width == 0 && k.fps == 120 && k.extras.find("95") != std::string::npos);
+        EXPECT(g.restore(err) && slurp(cfg) == start);
+        // No d1video.json (no extras): the size alone, as before; nothing to merge leaves a file at its size untouched.
+        FileGuard plain(cfg);
+        EXPECT(!plain.applyVideo(1920, 1080, "", err) && err.empty() && !plain.active() && slurp(cfg) == start);
+        // An unparsable config.json: nothing merged, left as it is.
+        const fs::path badCfg = dir / "keep-bad.json";
+        put(badCfg, "not json");
+        FileGuard bad(badCfg);
+        EXPECT(!bad.applyVideo(1920, 1080, extras, err) && !err.empty() && !bad.active() && slurp(badCfg) == "not json");
+        // A missing config.json with kept settings: written for the session, removed at its end.
+        const fs::path none = dir / "keep-none.json";
+        FileGuard fresh(none);
+        EXPECT(fresh.applyVideo(1920, 1080, extras, err) && fresh.active() && slurp(none).find("\"fov\": 85") != std::string::npos);
+        EXPECT(fresh.restore(err) && !fs::exists(none));
     }
 
     fs::remove_all(dir);

@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_apollo\quest_apollo\quest_apollo_mission1.esp
+#
+# Phase 1, transit_phase: the start (the capture's start slice is transit), so once the party is
+# ready the activity goes live here. One objective, track_taken_objective (its rows carry no phase
+# prefix, so placing it here is ours; an incoming and a completion line). The transit bundle
+# (bundle_4e9dfa65) places its two forward squads and then the rear squad, each group after the
+# one before is dead (ours). The objective is done when the phase's trigger lobby_trigger (bound
+# to the phase's lobby location; inferred) has fired or the squads are dead, whichever is first
+# (ours: so the wait cannot stall on a trigger that never fires).
+
+location lobby
+player_trigger lobby_trigger
+quest_apollo_objective track_taken_objective
+encounter_handle bundle_4e9dfa65
+
+script init(): pass
+
+script complete(): pass
+
+def user_import():
+    lobby_trigger.import_only_bind(lobby)
+
+script main():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
+    track_taken_objective.announce()
+    bundle_4e9dfa65.begin_transit()
+    lobby_trigger.reset()
+    sleep_until(lobby_trigger.is_triggered() or bundle_4e9dfa65.transit_cleared())
+    track_taken_objective.finish()

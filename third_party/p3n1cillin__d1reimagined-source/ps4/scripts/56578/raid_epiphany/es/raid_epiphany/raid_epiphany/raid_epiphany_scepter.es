@@ -57,6 +57,7 @@ def twin_dead(n):
     return not sq_twin2__twin2.is_alive()
 
 script sc_daughters():
+    pt_encounter_start.reset()
     sleep_until(pt_encounter_start.is_triggered())
     sq_twin1.place()
     sq_twin2.place()

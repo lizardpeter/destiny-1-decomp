@@ -3,18 +3,13 @@
 #
 # es\act_cosmo_m0_5_hangar\act_cosmo_m0_5_hangar\bundle_d7f68da0.es
 #
-# The placements: the bundle 0xd7f68da0 (slice set 56; no name found for it). Written: the
-# mission's own placements, obj_placement_m0_5_o1 and obj_placement_m0_5_o2 (one object each) and
-# the map marker o_m0_5_map_marker, which one run of the live capture shows served by the public
-# instance of slice 56 (labelled: not the mission host). Not written: everything else of the
-# bundle (the ambient encounters, the patrols, the dropships, the beacons and candy objects, the
-# cable placement, the hive spawner and the volumes): not mission content and not shown to change
-# on the mission host.
+# The crash and beacon interactions use the placements and filters served by the public Steppes
+# instance. The mission arms each in turn.
 
 @activity_bundle(0xd7f68da0)
 object o_m0_5_map_marker
-act_cosmo_m0_5_hangar_placement obj_placement_m0_5_o1
-act_cosmo_m0_5_hangar_placement obj_placement_m0_5_o2
+act_cosmo_m0_5_hangar_interact obj_placement_m0_5_o1
+act_cosmo_m0_5_hangar_interact obj_placement_m0_5_o2
 
 def place_group(squads):
     for sq in squads:
@@ -56,9 +51,40 @@ def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
 
-def place_o1():
-    obj_placement_m0_5_o1.place()
-    o_m0_5_map_marker.create()
+def arm_first():
+    obj_placement_m0_5_o1.arm()
 
-def place_o2():
-    obj_placement_m0_5_o2.place()
+def first_used():
+    return obj_placement_m0_5_o1.used()
+
+def disarm_first():
+    obj_placement_m0_5_o1.disarm()
+    sc_first_console.wake()
+
+# The console's own position ends its use: 1 releases the player's Ghost, without which the next console
+# cannot be used. Positions and times after the use: the Restoration capture.
+script sc_first_console():
+    sleep(28.5)
+    obj_placement_m0_5_o1._object.set_device_position(1)
+    sleep(8)
+    obj_placement_m0_5_o1._object.set_device_position(0)
+
+def arm_second():
+    obj_placement_m0_5_o2.arm()
+
+def second_used():
+    return obj_placement_m0_5_o2.used()
+
+def disarm_second():
+    obj_placement_m0_5_o2.disarm()
+    # The live server sends the map marker only after the second scan (Restoration capture, 1 s after the use).
+    o_m0_5_map_marker.create()
+    sc_second_console.wake()
+
+script sc_second_console():
+    sleep(1.1)
+    obj_placement_m0_5_o2._object.set_device_position(0.1)
+    sleep(9.5)
+    obj_placement_m0_5_o2._object.set_device_position(1)
+    sleep(15)
+    obj_placement_m0_5_o2._object.set_device_position(0)

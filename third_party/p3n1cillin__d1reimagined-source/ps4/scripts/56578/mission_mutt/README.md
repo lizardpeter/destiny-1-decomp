@@ -3,7 +3,7 @@
 # mission_mutt: the project's own The Iron Tomb script (build 56578)
 
 BullShcript source for the story mission The Iron Tomb (world `mission_mutt`; activity 395 and 396 and the activities that name the same world). It is **ours**: written for this
-project from the rows of the content export, with no live capture behind it: its phase and objective order and its slices are inferred from the row names. It is not Bungie's script: the repo holds no script for this world; the restored sets were not read for this folder. The activity host starts it with its own start-only
+project from the rows of the content export, with no live capture behind it: its phase and objective order and its slices are inferred from the row names. It is not Bungie's script: the repo holds no script for this world. The activity host starts it with its own start-only
 stub otherwise. It is the mission's own folder: load it with `D1_SCRIPTS_DIR_FOR=mission_mutt=<this folder>`. It is written the way the strikes were (#506,
 `tools/script-host/tools/strike-gen`) and the way the other story missions were (#515, #519); the generator is `tools/script-host/tools/story-gen` (`mutt.mjs`).
 
@@ -23,7 +23,7 @@ client and no player. Nothing here says the mission works in game.
 
 The world's own group (`0x4786c0e0`, 21 rows: the lifetime, its timer, the scoreboard, `players[0..15]` and `hard_wipe_globals`; its name was not found among the names tried) is
 not in this folder. The script host writes the binder in memory from the rows (`synthesiseLifetimeBinders` in
-`tools/script-host/src/scripts.mjs`); the sidecar logs `synthesised a lifetime binder for bundle 0x4786c0e0`. No restored file is needed to load this folder.
+`tools/script-host/src/scripts.mjs`); the sidecar logs `synthesised a lifetime binder for bundle 0x4786c0e0`. No other file is needed to load this folder.
 
 ## Provenance of each thing
 
@@ -67,7 +67,7 @@ Order is inferred (above): the phase names. The objectives of a phase are listed
 | 5 | `mission_mutt_tomb_enter_elevator_phase` | `tomb` (152) | `mutt_tomb_enter_elevator_trigger_objective` | `bundle_eff29b22` | the elevator squads; the objective's trigger (inferred) |
 | 6 | `mission_mutt_tomb_enter_chamber_phase` | `tomb` (152) | `mutt_tomb_enter_chamber_trigger_objective`, `mutt_tomb_find_button_objective` | `bundle_eff29b22` | the chamber squads; the objective's trigger (inferred); done once dead (ours) |
 | 7 | `mission_mutt_tomb_boss_phase` | `tomb` (152) | `mutt_tomb_press_button_objective`, `mutt_tomb_pick_up_axe_objective`, `mutt_tomb_boss_generic_objective` | `bundle_eff29b22` | 10 s waits (open values, ours); the axe objects; the three Iron Lords and three waves in steps (ours) |
-| 8 | `mission_mutt_tomb_escape_phase` | `tomb` (152) | `mutt_tomb_start_destruct_objective`, `mutt_tomb_escape_objective` | `bundle_eff29b22` | a 10 s wait (open value, ours); the escape squads (ours) |
+| 8 | `mission_mutt_tomb_escape_phase` | `tomb` (152) | `mutt_tomb_start_destruct_objective`, `mutt_tomb_escape_objective` | `bundle_eff29b22` | the destruct console used (180 s at most, ours); the escape squads (ours) |
 | 9 | `mission_mutt_tomb_end_phase` | `tomb` (152) | none (inferred) | none | `set_activity_complete()`, the cinematic `black_screen_cinematic`, the lifetime's `end_game(30)` |
 
 Regions: a phase's region is the slice set the bundle of its objectives is served in (inferred).
@@ -81,14 +81,15 @@ The test also checks that every declared member (138 of them) is a row of its bu
 
 - 15 s: how long an objective's incoming and completion lines may hold it (`*_objective*.esu`, `*_goto*.esu`). Open value, placeholder of ours.
 - 30 s: how long a boss's `is_alive()` is waited on before its death is (so a boss killed before it is seen standing does not hang a phase). Ours.
-- 10 s (four times): what completes the elevator interaction, the button, the pick-up of the axe and the start of the destruct. Open value, placeholder of ours.
+- 10 s (three times): what completes the elevator interaction, the button and the pick-up of the axe. Open value, placeholder of ours.
+- 180 s: how long the destruct console's use is waited on before the script goes on (ours).
 - 3 s: the wait before the activity completes. Open value, ours.
 - Which phase and objective each squad belongs to, that the pit and thunderdome squads belong to the fortress phase and the grouping and the steps are ours.
 
 ## Not observable (open)
 
 Sequences, music and cinematic playback, trigger conditions, what causes a transition, counters, the objectives (nothing shows any of them), failure and retry, checkpoints and rewards are in neither the rows nor any capture.
-Open: everything about the order and the slices (the way to confirm it is a lab run); what completes the interaction, button, axe and destruct objectives; the conditions of every trigger; the bundles' own triggers; the region names of two slice sets.
+Open: everything about the order and the slices (the way to confirm it is a lab run); what completes the interaction, button and axe objectives; the conditions of every trigger; the bundles' own triggers; the region names of two slice sets.
 Everything the scripts do about them is ours and labelled so above. Where a section waits on a trigger whose condition is inferred, it would stall in game if the trigger never fires.
 
 ## Not written
@@ -108,3 +109,14 @@ D1_BUNDLES_DIR=<content export> node tools/story-gen/gen.mjs        # regenerate
 ```
 
 The compile tests need only BullShcript; the replays skip, saying so, without `D1_BUNDLES_DIR`.
+
+## The wait on a squad (ours)
+
+**Ours, a stand-in: how long to wait on a squad the client never senses is not in the game's data.** The waits on squads in this world's encounter scripts (`squads_dead()` and `fight()`) go through one shared rule, written in `mission_mutt_squadwait.esu` and in the `carry_clock` thread of each script that waits on squads.
+- A squad counts as fallen only after the client reported it alive (`was_reported_alive()`: a count above 0 for this placement; the placed roster does not count, and a 0 reported before the squad spawned is not a kill) and its count (`alive_count()`, or `count_at_firing_area()` when a named member keeps the roster up) has then held at 0 for 3 s (`held_down()`, measured by the host from the client's own reports; a count above 0 in that time starts the 3 s again). A squad reported alive has no cap.
+- A squad the client has not reported alive (never reported, or reported only at 0) more than 60 s after ITS OWN placement is carried on: the wait ends and the script writes one line, `mission_mutt: the client never reported <squad> alive within 60 s of placing it, carrying on`, never earlier, never for a squad that is not placed, never twice; a new placement (after a hard wipe) starts the 60 s again. No squad is carried on until the client has reported at least one squad alive in this world (`reports_flowing()`); until then every wait holds and one line per 60 s says "no squad report from the game yet in this world: waits hold".
+- Never carried on: a boss (a one-member squad whose row name ends in `boss`, `boss_squad`, `miniboss` or `ultra`, with none of cloud, trash, add, minion or wave in it; ours, the export has no boss flag) and the squads of the world's last kill wait before its end (computed by the generator from the phase scripts). They log what they wait for every 60 s. Also never carried on: the squads of the world's last kill wait(s) before its end (and, for a phase that ends on an interaction, the fight before it), and the named bosses of the footage of the original (carry.mjs NAMED_TARGETS; The Coming War's Taken knight, Syrok).
+- Not waited on: a squad whose members are all transport archetypes (dropship, pilot, skiff, cloud) AND that is a vehicle (its archetypes include a dropship, skiff or cloud, or its name holds dropship, drop, skiff, cutter, hawk or cloud; a name with pike, tank, cyclops, minion or anchor never is, nor is a boss that is not a skiff). It is placed as before; the script says "not waited on (transport)" once per run. A squad with no member archetype in the export is not tracked: it keeps the plain count, released at once.
+- Open, not seen: a squad re-placed after a hard wipe at the same count may not be re-reported by the client; a never-carried squad would then hold.
+- Open, not changed: footage of the original shows a mission-end countdown of about 30 s after the complete banner (one observation); ours waits 3 s before set_activity_complete().
+- Every wait writes a line when it starts and one naming what released it. The 3 s, 60 s and 60 s, the boss and transport rules and the carry-on itself are open values of ours. No clock completes a mission or an objective. A squad of this world that the scripts wait on in another way (a hand-written wait) is not covered. Offline results only: nothing here says how it plays in game.

@@ -400,6 +400,23 @@ pub fn encode_notification(kind: Notification, proto: &[u8]) -> Vec<u8> {
     framed(PacketType::Notification, kind as u16, 0, &length_prefixed(proto))
 }
 
+/// Build a `WebApiPushEvent`: the one notification whose fields follow the header directly, with no outer
+/// length and no protobuf (shadPS4 `client.cpp`, `case NotificationType::WebApiPushEvent`).
+#[allow(clippy::too_many_arguments)]
+pub fn encode_web_api_push(service: &str, data_type: &str, data: &str, from: &str, to: &str, extended: &[(&str, &str)]) -> Vec<u8> {
+    let mut p = length_prefixed(service.as_bytes());
+    p.extend_from_slice(&0u32.to_le_bytes()); // npServiceLabel
+    for field in [data_type, data, from, to] {
+        p.extend_from_slice(&length_prefixed(field.as_bytes()));
+    }
+    p.extend_from_slice(&(extended.len() as u32).to_le_bytes());
+    for (k, v) in extended {
+        p.extend_from_slice(&length_prefixed(k.as_bytes()));
+        p.extend_from_slice(&length_prefixed(v.as_bytes()));
+    }
+    framed(PacketType::Notification, Notification::WebApiPushEvent as u16, 0, &p)
+}
+
 /// Build the `ServerInfo` handshake - **the server must send this first, before the client says
 /// anything.** shadPS4 blocks on it right after `connect()` and drops the socket if it doesn't
 /// arrive within `SHAD_CONNECT_TIMEOUT_MS`, so a server that waits to be spoken to never gets a
@@ -439,12 +456,48 @@ impl std::fmt::Display for ReadError {
 impl std::error::Error for ReadError {}
 
 /// Read exactly one packet. Returns [`ReadError::Eof`] on a clean close at a frame boundary.
+/// No timeouts: see [`read_packet_timed`].
 pub async fn read_packet<R>(reader: &mut R) -> Result<Packet, ReadError>
 where
     R: AsyncReadExt + Unpin,
 {
+    read_packet_timed(reader, None, None).await
+}
+
+/// Body bytes are pulled in chunks of this size, so memory follows the data that has actually
+/// arrived rather than the length the header claims.
+const BODY_CHUNK: usize = 64 * 1024;
+
+async fn within<T>(
+    limit: Option<std::time::Duration>,
+    fut: impl std::future::Future<Output = std::io::Result<T>>,
+) -> std::io::Result<T> {
+    match limit {
+        None => fut.await,
+        Some(d) => tokio::time::timeout(d, fut)
+            .await
+            .unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into())),
+    }
+}
+
+/// [`read_packet`] with time limits. `header_timeout` bounds the wait for a whole header (the idle
+/// time between packets; `None` waits forever). `body_timeout` bounds each 64 KiB chunk of the packet once
+/// its header has arrived (progress based: a slow but moving peer is not cut). A timeout is reported as `ReadError::Io` with `ErrorKind::TimedOut`.
+///
+/// The payload buffer grows as bytes arrive (at most `BODY_CHUNK` ahead), so a header that claims
+/// 8 MiB and then stalls costs 64 KiB, not 8 MiB. [`MAX_PACKET_SIZE`] is unchanged: it is the
+/// client's own fatal limit, and the largest request the protocol can carry (`RecordScoreData`)
+/// has to fit under it.
+pub async fn read_packet_timed<R>(
+    reader: &mut R,
+    header_timeout: Option<std::time::Duration>,
+    body_timeout: Option<std::time::Duration>,
+) -> Result<Packet, ReadError>
+where
+    R: AsyncReadExt + Unpin,
+{
     let mut header = [0u8; HEADER_SIZE];
-    match reader.read_exact(&mut header).await {
+    match within(header_timeout, reader.read_exact(&mut header)).await {
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Err(ReadError::Eof),
         Err(e) => return Err(ReadError::Io(e)),
@@ -460,10 +513,14 @@ where
     }
 
     let payload_len = total as usize - HEADER_SIZE;
-    let mut payload = vec![0u8; payload_len];
-    if payload_len > 0 {
-        reader
-            .read_exact(&mut payload)
+    let mut payload: Vec<u8> = Vec::with_capacity(payload_len.min(BODY_CHUNK));
+    // The timeout is per chunk (progress based), not per packet: a large body on a slow link keeps
+    // going as long as every 64 KiB chunk completes within `body_timeout`.
+    while payload.len() < payload_len {
+        let start = payload.len();
+        let n = (payload_len - start).min(BODY_CHUNK);
+        payload.resize(start + n, 0);
+        within(body_timeout, reader.read_exact(&mut payload[start..]))
             .await
             .map_err(ReadError::Io)?;
     }
@@ -484,6 +541,22 @@ where
 {
     writer.write_all(bytes).await?;
     writer.flush().await
+}
+
+/// [`write_all`] where every 64 KiB piece must be accepted within `timeout` (progress based; a
+/// peer that keeps reading slowly is not cut, one that stops is). A timeout is `ErrorKind::TimedOut`.
+pub async fn write_all_timed<W>(
+    writer: &mut W,
+    bytes: &[u8],
+    timeout: std::time::Duration,
+) -> std::io::Result<()>
+where
+    W: AsyncWriteExt + Unpin,
+{
+    for piece in bytes.chunks(BODY_CHUNK) {
+        within(Some(timeout), writer.write_all(piece)).await?;
+    }
+    within(Some(timeout), writer.flush()).await
 }
 
 #[cfg(test)]
@@ -542,5 +615,95 @@ mod tests {
             assert_eq!(Command::from_u16(v).unwrap().as_str(), name);
         }
         assert!(Command::from_u16(9999).is_none());
+    }
+
+    use std::time::Duration;
+    use tokio::io::AsyncWriteExt;
+
+    fn header(total: u32) -> Vec<u8> {
+        let mut h = vec![0u8; HEADER_SIZE];
+        h[3..7].copy_from_slice(&total.to_le_bytes());
+        h
+    }
+
+    #[tokio::test]
+    async fn a_header_claiming_the_maximum_then_stalling_times_out() {
+        let (mut client, mut server) = tokio::io::duplex(64 * 1024);
+        client.write_all(&header(MAX_PACKET_SIZE)).await.unwrap();
+        client.write_all(&[7u8; 1000]).await.unwrap();
+        let started = std::time::Instant::now();
+        let r = read_packet_timed(&mut server, None, Some(Duration::from_millis(150))).await;
+        match r {
+            Err(ReadError::Io(e)) => assert_eq!(e.kind(), std::io::ErrorKind::TimedOut),
+            other => panic!("expected a timeout, got {other:?}"),
+        }
+        assert!(started.elapsed() < Duration::from_secs(5));
+        drop(client);
+    }
+
+    #[tokio::test]
+    async fn a_silent_peer_times_out_on_the_header() {
+        let (_client, mut server) = tokio::io::duplex(1024);
+        let r = read_packet_timed(&mut server, Some(Duration::from_millis(100)), None).await;
+        assert!(matches!(r, Err(ReadError::Io(ref e)) if e.kind() == std::io::ErrorKind::TimedOut));
+    }
+
+    #[tokio::test]
+    async fn a_large_legitimate_packet_still_reads_whole() {
+        // 3 MiB payload: bigger than one chunk, well under the limit.
+        let payload: Vec<u8> = (0..3 * 1024 * 1024u32).map(|i| (i % 251) as u8).collect();
+        let bytes = framed(PacketType::Request, 32, 9, &payload);
+        let (mut client, mut server) = tokio::io::duplex(256 * 1024);
+        let send = tokio::spawn(async move {
+            client.write_all(&bytes).await.unwrap();
+            client
+        });
+        let p = read_packet_timed(&mut server, Some(Duration::from_secs(10)), Some(Duration::from_secs(10)))
+            .await
+            .unwrap();
+        assert_eq!(p.command, 32);
+        assert_eq!(p.packet_id, 9);
+        assert_eq!(p.payload, payload);
+        let _ = send.await;
+    }
+
+    #[tokio::test]
+    async fn oversize_and_undersize_totals_are_still_corrupt() {
+        for total in [HEADER_SIZE as u32 - 1, MAX_PACKET_SIZE + 1] {
+            let (mut client, mut server) = tokio::io::duplex(1024);
+            client.write_all(&header(total)).await.unwrap();
+            assert!(matches!(read_packet(&mut server).await, Err(ReadError::Corrupt(t)) if t == total));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slow_but_moving_body_longer_than_the_timeout_reads_whole() {
+        let payload: Vec<u8> = (0..1024 * 1024u32).map(|i| (i % 241) as u8).collect();
+        let bytes = framed(PacketType::Request, 32, 5, &payload);
+        let (mut client, mut server) = tokio::io::duplex(256 * 1024);
+        let send = tokio::spawn(async move {
+            // 8 pieces, 120 ms apart: each gap is under the 300 ms timeout, the total (~1 s) is over.
+            let piece = bytes.len() / 8 + 1;
+            for part in bytes.chunks(piece) {
+                client.write_all(part).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(120)).await;
+            }
+            client
+        });
+        let started = std::time::Instant::now();
+        let p = read_packet_timed(&mut server, Some(Duration::from_secs(10)), Some(Duration::from_millis(300)))
+            .await
+            .unwrap();
+        assert!(started.elapsed() > Duration::from_millis(300));
+        assert_eq!(p.payload, payload);
+        let _ = send.await;
+    }
+
+    #[tokio::test]
+    async fn a_writer_that_stops_taking_data_times_out() {
+        let (mut client, _server) = tokio::io::duplex(1024);
+        let big = vec![1u8; 256 * 1024];
+        let r = write_all_timed(&mut client, &big, Duration::from_millis(100)).await;
+        assert_eq!(r.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
     }
 }

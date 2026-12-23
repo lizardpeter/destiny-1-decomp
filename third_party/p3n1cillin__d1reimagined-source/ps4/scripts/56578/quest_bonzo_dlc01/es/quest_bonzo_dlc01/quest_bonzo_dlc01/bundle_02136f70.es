@@ -25,14 +25,47 @@ squad sq_shooters
 squad sq_lake_thrall
 squad sq_boomer1
 squad sq_boomer2
+objective obj_bonzo
+quest_bonzo_dlc01_squadwait cw_0
+
+def arm_squad(sq):
+    sq.set_objective(obj_bonzo)
+
+# The wait on a squad (ours, see quest_bonzo_dlc01_squadwait.esu): a squad named in a squads_dead() list has a wait instance; any other squad keeps the plain count.
+def carry_mark(sq):
+    if sq == sq_knight_boss:
+        cw_0.mark()
+    pass
+
+def squad_gone(sq):
+    if sq == sq_knight_boss:
+        return cw_0.gone(sq_knight_boss, "sq_knight_boss", true, "in the last fight of this world, before its end")
+    return sq.alive_count() == 0
+
+@startup()
+script carry_clock():
+    n = 0
+    while true:
+        sleep(1)
+        held = false
+        held = cw_0.observe(sq_knight_boss, "sq_knight_boss", true, "in the last fight of this world, before its end") or held
+        if held:
+            n = n + 1
+            if n >= 60:
+                n = 0
+                print("quest_bonzo_dlc01: no squad report from the game yet in this world: waits hold")
 
 def place_group(squads):
     for sq in squads:
+        arm_squad(sq)
+        carry_mark(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            arm_squad(sq)
+            carry_mark(sq)
             sq.place()
 
 def place_squads(squads, groups):
@@ -40,20 +73,24 @@ def place_squads(squads, groups):
     place_arrays(groups)
 
 def group_dead(squads):
+    ok = true
     for sq in squads:
-        if sq.alive_count() > 0:
-            return false
-    return true
+        if not squad_gone(sq):
+            ok = false
+    return ok
 
 def arrays_dead(groups):
+    ok = true
     for group in groups:
         for sq in group:
-            if sq.alive_count() > 0:
-                return false
-    return true
+            if not squad_gone(sq):
+                ok = false
+    return ok
 
 def squads_dead(squads, groups):
-    return group_dead(squads) and arrays_dead(groups)
+    a = group_dead(squads)
+    b = arrays_dead(groups)
+    return a and b
 
 # Place a group (single squads and arrays of squads) and wait for it to be dead.
 def fight(squads, groups):

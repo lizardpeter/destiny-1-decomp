@@ -23,6 +23,7 @@ import { IncidentTable } from "../src/incidents.mjs";
 import { ScriptSet, scriptsDirFromEnv, synthesiseLifetimeBinders } from "../src/scripts.mjs";
 import { ActivitySession, bundlesPathFor, readBundlesFile } from "../src/session.mjs";
 import { NATIVE_ROW_TYPE, STAND_IN_ROW_TYPE, types56578 } from "../src/types56578.mjs";
+import { clientReporter } from "../tools/test-support/client_reports.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPTS = resolve(HERE, "../../../ps4/scripts/56578");
@@ -101,7 +102,7 @@ const STRIKES = [
       "phase_shattered_coast_sensors.pf_sensor01", "phase_shattered_coast_sensors.pf_sensor02", "phase_entrance_goto.pf_enter_academy",
       "phase_entrance_vex_conflux.pf_vex_block", "phase_entrance_vex_conflux.pf_kill_vex", "phase_entrance_resist_vex.pf_resist_vex",
     ],
-    encounters: { enc_entrance_m01: 0x288128f1 },
+    encounters: { enc_entrance_m01: 0x288128f1, bundle_529d4bdc: 0x529d4bdc },
     regions: { shattered_coast: [160, 161], entrance: [64, 65], "0x8E80D8BE": [24] },
     minMembers: 10,
   },
@@ -173,6 +174,12 @@ function declaredMembersProblems(bs, scripts, activity, content, phaseBundle) {
         }
         // an interactable (or device, capturable) is a host-side handle bound to an object row by the script
         if (STAND_IN_ROW_TYPE[type]) continue;
+        // an activity flag is on the players, bound by identifier: no row
+        if (type === "activity_flag") continue;
+        // the host's command-script builder (the field __cs, a cutter's flight): no row
+        if (type === "c_command_script") continue;
+        // a value (a hash) is no row, and an incident listener is host-side bookkeeping (BullShcript's own rule: no row in any bundle)
+        if (type === "string_hash" || /(?:^|\.)_incident_listener$/.test(name)) continue;
         const want = NATIVE_ROW_TYPE[type] ? types[NATIVE_ROW_TYPE[type]] : undefined;
         if (want === undefined) {
           problems.push(`${where}: ${name} has the type ${type}, which has no row type`);
@@ -262,6 +269,82 @@ for (const strike of STRIKES) {
   });
 
   describe(`the replay of ${strike.title} on the content export`, { skip: skipReplay }, () => {
+    if (world === "act_moon_m3_lowercitadel") {
+      it("advances past the Knight on the key pickup, or 30 s after the combat squads are cleared", async () => {
+        const bs = await loadBullshcript();
+        const bundles = readBundlesFile(bundlesFile);
+        const { scripts } = synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, FOLDER), bundles);
+        const root = bundles.bundles.find((b) => b.bundle === (bs.api.fnv1(strike.phaseBundle) >>> 0));
+        const trigger = root.rows.find((r) => r.name === "phase_lowercitadel.pf_obj_ultra_trigger._player_trigger");
+        const encounter = bundles.bundles.find((b) => b.bundle === strike.encounters.enc_lowercitadel_amb1);
+        // The arena only (the 56578 reference): the ultra and its first minions go in as the loot objective starts, the second minions once the first are dead.
+        // The drops and waves go in at their own volumes, which this replay does not cross.
+        const waited = new Set(["sq_arena", "sq_arena_minions", "sq_arena_minions_2"]);
+        const phasesWith = async (killsFromAlive, pickup = false) => {
+          const session = await ActivitySession.create({
+            activity: world, bs, bundles, emit: () => undefined,
+            incidents: IncidentTable.load(), killsFromAlive, phaseIndex: 1, scripts,
+          });
+          const messages = [];
+          const send = (message) => messages.push(...session.handle(message));
+          let tick = 0;
+          const advance = (seconds) => {
+            for (let i = 0; i < seconds * session.tickHz; i += 1) send({ now: ++tick, type: "tick" });
+          };
+          const phases = () => messages.filter((m) => m.type === "phase").map((m) => m.name);
+          send({ bundles: bundles.slices.find((s) => s.slice_set === 40).bundles, type: "active_bundles" });
+          send({ type: "start" });
+          send({ key: "0", type: "player_spawned" });
+          advance(20);
+          send({ bundle: root.bundle, type: "trigger", type_index: trigger.typeIndex });
+          advance(30);
+          // The key: the loot row is enabled before the arena goes in, and names its material to the host.
+          const changes = messages.filter((m) => m.type === "rows").flatMap((m) => m.changes);
+          const lootAt = changes.findIndex((c) => c.kind === "loot" && c.state.enabled);
+          assert.deepEqual(changes[lootAt]?.wire, { material: 0x9737bf52 });
+          assert.ok(lootAt < changes.findIndex((c) => c.kind === "squad" && c.item.bundle === encounter.bundle && c.state.placedAt !== undefined && encounter.rows.some((r) => r.name === "sq_arena" && r.typeIndex === c.item.typeIndex)), "enabled before the Knight");
+          if (pickup) {
+            send({ materials: [1], type: "loot" });
+            advance(30);
+            assert.deepEqual(phases(), ["phase_lowercitadel"], "another material, the arena standing");
+            send({ materials: [0x9737bf52], type: "loot" });
+            advance(30);
+            return phases();
+          }
+          const squadRows = new Map(encounter.rows.filter((r) => waited.has(r.name)).map((r) => [r.name, r.typeIndex]));
+          const placedBodies = (name) => messages.filter((m) => m.type === "rows").flatMap((m) => m.changes)
+            .filter((c) => c.kind === "squad" && c.item.bundle === encounter.bundle && c.item.typeIndex === squadRows.get(name) && c.state.placedAt !== undefined)
+            .map((c) => c.state.bodies).at(-1);
+          const alive = (name, count) => send({ bundle: encounter.bundle, count, type: "squad_alive", type_index: squadRows.get(name) });
+          for (const name of ["sq_arena", "sq_arena_minions"]) {
+            assert.ok(placedBodies(name) > 0, `${name} has been placed`);
+            alive(name, placedBodies(name));
+          }
+          assert.equal(placedBodies("sq_arena_minions_2"), undefined, "the second minions wait for the first");
+          advance(2);
+          alive("sq_arena_minions", 0);
+          advance(8);
+          assert.ok(placedBodies("sq_arena_minions_2") > 0, "the second minions go in once the first are dead");
+          alive("sq_arena_minions_2", placedBodies("sq_arena_minions_2"));
+          advance(2);
+          alive("sq_arena", 0);
+          advance(20);
+          assert.deepEqual(phases(), ["phase_lowercitadel"], "one combat squad still stands");
+          alive("sq_arena_minions_2", 0);
+          advance(20);
+          assert.deepEqual(phases(), ["phase_lowercitadel"], "no pickup reported: the 30 s stand-in runs");
+          advance(40);
+          return phases();
+        };
+        // The kill credit is no longer what ends this step: the shared squad wait (carry.mjs) counts a squad the client reported alive as fallen once its
+        // REPORTED count (count_at_firing_area()) has held at 0 for 3 s (held_down(3)), and the credit only lowers alive_count(), the other branch of
+        // that `or`. So both runs end the step on the client's counts; the credit's own effect is pinned in kills_from_alive_shared.test.mjs.
+        assert.deepEqual(await phasesWith(false), ["phase_lowercitadel", "phase_strength"]);
+        assert.deepEqual(await phasesWith(true), ["phase_lowercitadel", "phase_strength"]);
+        assert.deepEqual(await phasesWith(false, true), ["phase_lowercitadel", "phase_strength"]);
+      });
+    }
+
     it("binds every declared member to a row of its bundle, with the row's type", async () => {
       const bs = await loadBullshcript();
       const scripts = ScriptSet.fromDir(bs.api, FOLDER);
@@ -309,9 +392,27 @@ for (const strike of STRIKES) {
 
       let completeAt;
       const phaseAt = [];
+      // Chamber of Night's ogre is a boss: its wait needs the client to have reported it alive (was_reported_alive(), which no assist override
+      // answers: assist reports are not the client's), so this replay sends that one report as the client would, once the ogre is placed.
+      const ogre = world === "act_moon_m5_strength" ? bundles.bundles.flatMap(({ bundle, rows }) => rows.filter((r) => r.name === "sq_minibosses").map((r) => ({ bundle, typeIndex: r.typeIndex })))[0] : undefined;
+      let ogreReported = ogre === undefined;
+      const reporter = clientReporter(session, bundles);
       for (let tick = 1; tick <= LIMIT_SECONDS * session.tickHz; tick++) {
         const out = session.handle({ now: tick, type: "tick" });
         take(out);
+        reporter.observe(out);
+        // Only client reports establish a Venus fall. The assist cannot supply one.
+        if (world === "act_venus_m01_engineering") {
+          for (const m of out) for (const c of m.changes ?? []) {
+            if (c.kind !== "squad" || !c.state?.bodies || c.state.placedAt === undefined) continue;
+            const { bundle, typeIndex: type_index } = c.item;
+            for (const count of [1, 0]) take(session.handle({ type: "squad_alive", bundle, type_index, count }));
+          }
+        }
+        if (!ogreReported && out.some((m) => m.type === "rows" && m.changes.some((c) => c.kind === "squad" && c.item.bundle >>> 0 === ogre.bundle >>> 0 && c.item.typeIndex === ogre.typeIndex && c.state.bodies > 0))) {
+          ogreReported = true;
+          take(session.handle({ type: "squad_alive", bundle: ogre.bundle, type_index: ogre.typeIndex, count: 1 }));
+        }
         for (const m of out) if (m.type === "phase") phaseAt.push(`${m.name} ${Math.round(session.runtime.now)}`);
         if (completeAt === undefined && out.some((m) => m.type === "activity_complete")) {
           completeAt = session.runtime.now;

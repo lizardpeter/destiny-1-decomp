@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_apollo\quest_apollo\quest_apollo_mission2.esp
+#
+# Phase 2, lobby_a_phase: the first fight in the lobby (inferred from the name). No objective of
+# its own. The lobby bundle (bundle_c9515940) places the first encounter (four primary squads,
+# three anchors and the spawn owner squad). The phase is done when its end trigger (end_trigger,
+# bound to end_volume; inferred) has fired or the squads are dead, whichever is first (ours).
+
+trigger_volume end_volume
+player_trigger end_trigger bind(end_volume)
+encounter_handle bundle_c9515940
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    bundle_c9515940.begin_a()
+    end_trigger.reset()
+    sleep_until(end_trigger.is_triggered() or bundle_c9515940.a_cleared())

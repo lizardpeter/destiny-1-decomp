@@ -18,6 +18,7 @@ script complete(): pass
 
 script main():
     pf_destroy_tank.announce()
+    pt_tank.reset()
     sleep_until(pt_tank.is_triggered())
     enc_hold_overlord.begin_tank()
     sleep_until(enc_hold_overlord.tank_dead())

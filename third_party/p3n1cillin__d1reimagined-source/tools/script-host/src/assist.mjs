@@ -3,7 +3,7 @@
 //
 // LAB ONLY, SYNTHETIC. D1_AH_SCRIPTS_ASSIST=SECONDS lets a mission's scripts run from
 // phase 0 to completion with no player: a script thread that has waited longer than
-// SECONDS in a `sleep_until` whose condition reads something only a player can change
+// SECONDS in a `sleep_until` (or a `sleep_until_timeout` with a longer timeout) whose condition reads something only a player can change
 // has that condition treated as met, and the sidecar says so in a log line starting
 // "⚠ ASSIST (lab, synthetic):". A run that used it is a test of the scripts and the
 // host's plumbing, never a played mission. Off unless the knob is set; with it unset
@@ -14,7 +14,7 @@
 //                 kill listener's get_count() reads; a named squad member's is_alive() and
 //                 get_health_fraction() (a fraction, tried as 0, 0.25, 0.5, 0.75, 1)
 //   trigger       PlayerTrigger.is_triggered(), a trigger/volume's test_any_inside() /
-//                 any_objects_are_inside(), a PlayerMonitor's get_count()
+//                 was_entered() / any_objects_are_inside(), a PlayerMonitor's get_count()
 //   interactable  Object.is_active() / get_active() (an interactable used since clear(); get_active
 //                 also on the encounter_binding of a countdown_objective), and the use count of
 //                 an interactable_incident_listener bound by import_only_bind (no incident
@@ -119,6 +119,7 @@ export function classifyRead(self, method) {
       return typeId === types.Actor || typeId === types.Health ? { kind: "squad", count: "fraction" } : undefined;
     case "is_triggered":
     case "test_any_inside":
+    case "was_entered":
     case "any_objects_are_inside":
       return { kind: "trigger", count: false };
     case "is_complete":
@@ -157,21 +158,17 @@ export function classifyRead(self, method) {
   }
 }
 
-// sleep_until_timeout is never assisted: its own timeout is the branch the script takes.
-// Gates it makes are tagged here (the timeout is a closure variable, so the gate cannot say).
-const timeoutGates = new WeakSet();
-let timeoutCalls = 0;
-const timeoutPatched = new WeakSet();
-function patchTimeoutCalls(LuaHostObject) {
-  if (timeoutPatched.has(LuaHostObject)) return;
-  timeoutPatched.add(LuaHostObject);
+// all_players_are_ready() is not a BoundInstance verb, so it is wrapped on the host object.
+const readyPatched = new WeakSet();
+function patchReadyCall(LuaHostObject) {
+  if (readyPatched.has(LuaHostObject)) return;
+  readyPatched.add(LuaHostObject);
   const method = LuaHostObject.prototype.method;
   LuaHostObject.prototype.method = function patchedMethod(name) {
     const fn = method.call(this, name);
     if (!fn.assistTagged) {
       fn.assistTagged = true;
       const callback = fn.callback;
-      const timeout = name === "sleep_until_timeout";
       const ready = name === "all_players_are_ready";
       fn.callback = (...args) => {
         const watching = current;
@@ -183,18 +180,18 @@ function patchTimeoutCalls(LuaHostObject) {
           }
           if (watching.probe) watching.probe.read = true;
         }
-        if (!timeout) return callback(...args);
-        timeoutCalls += 1;
-        try {
-          return callback(...args);
-        } finally {
-          timeoutCalls -= 1;
-        }
+        return callback(...args);
       };
     }
     return fn;
   };
 }
+
+// The squad calls the client answers from its own reports; the assist stands in for them.
+const REPORT_CALLS = new Set(["has_report", "was_reported_alive"]);
+// held_down(): the generated waits' "its reported count held at 0" (tools/strike-gen/carry.mjs), read from the client's reports. The assist
+// forces it like the count it comes from, whether or not the client reported the squad.
+const HELD_CALLS = new Set(["held_down"]);
 
 // How long a gate no override could release waits before the overrides are tried again.
 const RETRY_SECONDS = 30;
@@ -209,6 +206,27 @@ function patchBoundInstance(BoundInstance) {
   const original = BoundInstance.prototype.invoke;
   BoundInstance.prototype.invoke = function invoke(invocation) {
     const forcing = current;
+    if (forcing && REPORT_CALLS.has(invocation.method) && forcing.kinds.has("squad") && this.row?.typeId === this.types.Squad) {
+      // the client's report calls: a real report for the squad wins and is read as it is
+      const key = forcing.session.api.itemKey(this.row.bundle, this.row.typeIndex);
+      if (forcing.session.squadReports.get(key) === undefined) {
+        if (!forcing.mode) {
+          if (forcing.probe) forcing.probe.read = true;
+        } else {
+          forcing.touched.add("squad");
+          if (forcing.mode.bool !== false) forcing.reported.add(key);
+          return [forcing.mode.bool];
+        }
+      }
+    }
+    if (forcing && HELD_CALLS.has(invocation.method) && forcing.kinds.has("squad") && this.row?.typeId === this.types.Squad) {
+      if (!forcing.mode) {
+        if (forcing.probe) forcing.probe.read = true;
+      } else {
+        forcing.touched.add("squad");
+        return [forcing.mode.bool];
+      }
+    }
     if (forcing) {
       const read = classifyRead(this, invocation.method);
       if (read && forcing.kinds.has(read.kind)) {
@@ -218,6 +236,7 @@ function patchBoundInstance(BoundInstance) {
         } else {
           forcing.touched.add(read.kind);
           if (read.kind === "squad" && forcing.mode.num === 0) forcing.reads.push({ method: invocation.method, self: this });
+          if (read.kind === "squad" && forcing.mode.num > 0 && read.count === true) forcing.alives.push(this);
           if (this.row?.typeId === this.types.PlayerMonitor && invocation.method === "get_count") forcing.monitors.push(this);
           return [read.count === "fraction" ? forcing.mode.frac : read.count ? forcing.mode.num : forcing.mode.bool];
         }
@@ -268,17 +287,14 @@ export class Assist {
     this.mode = undefined;
     this.touched = new Set();
     this.reads = [];
+    this.alives = []; // squads read at a count above 0 under the released override
+    this.reported = new Set(); // squads whose report calls the override answered
     this.monitors = [];
     this.monitorMarks = new Map(); // monitor row key -> the count the assist reported
     this.probe = undefined;
     patchBoundInstance(session.bs.BoundInstance);
-    patchTimeoutCalls(session.bs.LuaHostObject);
+    patchReadyCall(session.bs.LuaHostObject);
     const runtime = session.runtime;
-    const suspend = runtime.scheduler.suspend;
-    runtime.scheduler.suspend = (gate) => {
-      if (timeoutCalls > 0 && gate) timeoutGates.add(gate);
-      return suspend.call(runtime.scheduler, gate);
-    };
     const call = runtime.vm.call;
     runtime.vm.call = (...args) => {
       if (this.probe && !this.probe.evaluated) {
@@ -294,8 +310,8 @@ export class Assist {
     const now = this.session.runtime.now;
     for (const thread of this.session.runtime.scheduler.threads) {
       const gate = thread.gate;
-      // a plain time gate has a deadline: never assisted
-      if (!gate || gate.deadline !== undefined || !("phantomOnly" in gate) || timeoutGates.has(gate) || this.gates.has(gate)) {
+      // a plain time gate (sleep) has a deadline: never assisted. A sleep_until_timeout is assisted as a sleep_until is.
+      if (!gate || gate.deadline !== undefined || !("phantomOnly" in gate) || this.gates.has(gate)) {
         continue;
       }
       this.gates.set(gate, { since: now });
@@ -374,6 +390,7 @@ export class Assist {
         t: this.session.runtime.now,
       };
       // A cleared squad is cleared for every later read too (the plain `if` after the wait).
+      this.noteReports(forced);
       const cleared = this.clearSquads(forced);
       entry.cleared = cleared;
       const occupied = this.reportMonitors(forced);
@@ -387,6 +404,23 @@ export class Assist {
       );
       return true;
     };
+  }
+
+  // LAB ONLY: the assist's own report history (session.assistReports, apart from the client's):
+  // a squad it answered the report calls for, or read as alive, has_report() and was_reported_alive()
+  // true from then on, and stays so when it later reports the squad fallen. A real client report
+  // for the squad wins at the call. The history resets on the squad's next placement and a hard wipe.
+  noteReports(forced) {
+    const itemKey = this.session.api.itemKey;
+    for (const key of forced.reported) this.session.assistReports.set(key, true);
+    for (const self of forced.alives) {
+      for (const leaf of leavesOf(self)) {
+        const row = leaf.row;
+        if (!row || row.typeId === leaf.types.Actor) continue;
+        const target = row.typeId === leaf.types.Squad ? row : leaf.rows.owningSquad?.(row);
+        if (target) this.session.assistReports.set(itemKey(target.bundle, target.typeIndex), true);
+      }
+    }
   }
 
   // The squads (and named members) a released condition read at count 0 / not alive are reported
@@ -501,6 +535,7 @@ export class Assist {
       wroteTally = true;
     }
     r.reportSquadAlive(item, 0);
+    this.session.assistReports.set(this.session.api.itemKey(squad.bundle, squad.typeIndex), true);
     for (const m of standing) this.spendMember(r, marks, m);
     const wrote = { alive: r.world.at(key).squadAlive, tally: r.world.at(key).tally };
     marks.set(key, () => {
@@ -817,6 +852,8 @@ export class Assist {
       this.mode = mode;
       this.touched = new Set();
       this.reads = [];
+      this.alives = [];
+      this.reported = new Set();
       this.monitors = [];
       current = this;
       let results = [];
@@ -829,7 +866,7 @@ export class Assist {
         this.mode = undefined;
       }
       if (this.touched.size > 0 && truthy(results[0])) {
-        return { mode, monitors: this.monitors, reads: this.reads, touched: this.touched };
+        return { alives: this.alives, mode, monitors: this.monitors, reads: this.reads, reported: this.reported, touched: this.touched };
       }
     }
     return undefined;

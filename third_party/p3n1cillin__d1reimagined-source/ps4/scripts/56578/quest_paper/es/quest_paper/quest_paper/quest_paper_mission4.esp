@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_paper\quest_paper\quest_paper_mission4.esp
+#
+# Phase 4, subway_action_phase: the subway (inferred from its name). One objective,
+# pf_obj_find_vekron (an incoming and a completion line, no trigger of its own). The subway bundle
+# (bundle_d1806916, slice set 176) places its first encounter (the hydra, the goblins, the
+# hobgoblins and the rear minotaur) and then the second (the warp gate, the front hobgoblins, the
+# goblins and the fodder, with their three dropship squads placed and not waited on), each group
+# after the one before is dead (ours). The objective is done when the phase's trigger
+# pt_complete_subway_action_phase (bound to its volume _tr_complete_subway_action_phase; inferred)
+# has fired or the squads are dead, whichever is first (ours). The phase's sequence, action point
+# and the bundle's three monitors are not written.
+
+quest_paper_objective pf_obj_find_vekron
+trigger_volume _tr_complete_subway_action_phase
+player_trigger pt_complete_subway_action_phase bind(_tr_complete_subway_action_phase)
+encounter_handle bundle_d1806916
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    pf_obj_find_vekron.announce()
+    bundle_d1806916.begin_action()
+    pt_complete_subway_action_phase.reset()
+    sleep_until(pt_complete_subway_action_phase.is_triggered() or bundle_d1806916.action_cleared())
+    pf_obj_find_vekron.finish()

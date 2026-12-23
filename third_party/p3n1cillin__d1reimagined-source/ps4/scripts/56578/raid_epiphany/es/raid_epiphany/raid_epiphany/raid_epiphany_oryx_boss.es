@@ -67,6 +67,7 @@ def cycle(n, again, aura_again):
     cycles_done = cycles_done + 1
 
 script sc_oryx():
+    pt_start_encounter.reset()
     sleep_until(pt_start_encounter.is_triggered())
     o_test_relic.create()
     oryx.stand()

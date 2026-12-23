@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// D1 Reimagined launcher - playing on the hosted servers (see d1l/hosted.h).
+// Project Tiger launcher - playing on the hosted servers (see d1l/hosted.h).
 #include "d1l/hosted.h"
 
 #include <algorithm>
@@ -49,11 +49,17 @@ bool setupOpensAfterFailure(bool tester, std::string_view refused, std::string_v
     return refused.substr(0, 20) != "The game's emulator ";
 }
 
+bool installStillRunningRefusal(std::string_view logTail) {
+    return logTail.find("This install's own game or servers are still running") != std::string_view::npos ||
+           logTail.find("so any program with these names counts as running") != std::string_view::npos;
+}
+
 std::string windowFailureText(std::string_view refused, std::string_view bootErr, std::string_view logTail, std::string_view logPath,
                               bool tester, bool hostedMode, const std::vector<std::string>& secrets, std::string_view emulatorLog) {
     // The emulator log's known fatal line: only the table's own words, never the log line.
     if (const std::string why = fatalExplanation(emulatorLog); !why.empty()) return why;
     if (hostedMode) {
+        if (installStillRunningRefusal(logTail)) return "This install's game or servers are still running. Close the game window, wait a few seconds and try again.";
         if (const std::string line = emulatorRefusalLine(refused, secrets); !line.empty()) return line + "\nPlease send us a bug report, so we can see why.";
         return "Destiny could not start on our servers. Please send us a crash report, so we can see why.";
     }
@@ -260,15 +266,183 @@ bool shouldTakeClipboardKey(bool keyBoxShowing, bool keySaved, unsigned long seq
 
 // --- the answer ------------------------------------------------------------------------------------------------------------
 
-bool relayUrlOk(std::string_view url) {
-    constexpr std::string_view scheme = "wss://";
-    if (url.size() <= scheme.size() || url.size() > kRelayUrlMax || !startsWith(url, scheme)) return false;
-    if (url[scheme.size()] == '/') return false;  // no host
+namespace {
+// The length and character rules every relay address answers to (the hosted address and the local one alike).
+bool relayCharsOk(std::string_view url) {
+    if (url.size() > kRelayUrlMax) return false;
     for (const char ch : url) {
         const unsigned char c = static_cast<unsigned char>(ch);
         if (c <= 0x20 || c >= 0x7F || c == '"' || c == '\'' || c == '`') return false;
     }
     return true;
+}
+}  // namespace
+
+bool relayUrlOk(std::string_view url) {
+    constexpr std::string_view scheme = "wss://";
+    if (url.size() <= scheme.size() || !startsWith(url, scheme)) return false;
+    if (url[scheme.size()] == '/') return false;  // no host
+    return relayCharsOk(url);
+}
+
+LocalRelay parseLocalRelay(std::string_view v) {
+    LocalRelay r;
+    if (v.empty()) return r;  // launcher.env values are trimmed by the reader; a blank or a leading blank here is a bad character
+    r.state = LocalRelay::State::Rejected;
+    if (!relayCharsOk(v) || v.find('\\') != std::string_view::npos) {
+        r.reason = v.size() > kRelayUrlMax ? "the address is too long" : "the address has a character that is not allowed";
+        return r;
+    }
+    std::string lowerHead;  // the part before the path, lower case
+    std::string_view rest;
+    std::string scheme;
+    {
+        std::string low;
+        for (const char c : v.substr(0, std::min<std::size_t>(v.size(), 6))) low += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (low.compare(0, 6, "wss://") == 0) scheme = "wss";
+        else if (low.compare(0, 5, "ws://") == 0) scheme = "ws";
+        else {
+            r.reason = "it must start with ws:// or wss://";
+            return r;
+        }
+        rest = v.substr(scheme.size() + 3);
+    }
+    // The authority ends at the first '/' (or the end): a '?', '#' or '@' before it makes the host wrong. The path is optional.
+    const std::size_t slash = rest.find('/');
+    const std::string_view authority = slash == std::string_view::npos ? rest : rest.substr(0, slash);
+    const std::string_view path = slash == std::string_view::npos ? std::string_view() : rest.substr(slash);
+    std::string_view host = authority, port;
+    if (!authority.empty() && authority.front() == '[') {
+        const std::size_t close = authority.find(']');
+        if (close == std::string_view::npos) {
+            r.reason = "the host is not valid";
+            return r;
+        }
+        host = authority.substr(0, close + 1);
+        const std::string_view tail = authority.substr(close + 1);
+        if (!tail.empty()) {
+            if (tail.front() != ':') {
+                r.reason = "the host is not valid";
+                return r;
+            }
+            port = tail.substr(1);
+            if (port.empty()) {
+                r.reason = "the port is not valid";
+                return r;
+            }
+        }
+    } else if (const std::size_t colon = authority.rfind(':'); colon != std::string_view::npos) {
+        host = authority.substr(0, colon);
+        port = authority.substr(colon + 1);
+        if (port.empty()) {
+            r.reason = "the port is not valid";
+            return r;
+        }
+    }
+    std::string lowHost;
+    for (const char c : host) lowHost += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (lowHost != "127.0.0.1" && lowHost != "localhost" && lowHost != "[::1]") {
+        r.reason = "the host must be 127.0.0.1, localhost or [::1]";
+        return r;
+    }
+    std::string portText = scheme == "wss" ? "443" : "80";
+    if (!port.empty()) {
+        long n = 0;
+        for (const char c : port) {
+            if (c < '0' || c > '9' || port.size() > 5) {
+                n = -1;
+                break;
+            }
+            n = n * 10 + (c - '0');
+        }
+        if (n < 1 || n > 65535) {
+            r.reason = "the port is not valid";
+            return r;
+        }
+        portText = std::to_string(n);
+    }
+    r.state = LocalRelay::State::Active;
+    r.url = scheme + "://" + lowHost + (port.empty() ? std::string() : ":" + std::string(port)) + std::string(path);
+    r.hostPort = lowHost + ":" + portText;
+    return r;
+}
+
+LocalRelay localRelayFromEnvFile(std::string_view text, EnvFile file) {
+    LocalRelay r;
+    const auto reject = [&](const char* why) {
+        r.state = LocalRelay::State::Rejected;
+        r.reason = why;
+        return r;
+    };
+    if (file == EnvFile::Absent) return r;
+    if (file == EnvFile::Unreadable) return reject("launcher.env could not be read");
+    if ((text.size() >= 2 && ((text[0] == '\xFF' && text[1] == '\xFE') || (text[0] == '\xFE' && text[1] == '\xFF'))) ||
+        text.find('\0') != std::string_view::npos) {
+        return reject("launcher.env is not saved as UTF-8");
+    }
+    if (text.size() >= 3 && text.substr(0, 3) == "\xEF\xBB\xBF") text.remove_prefix(3);
+    const auto trimmed = [](std::string_view s) {
+        while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r')) s.remove_prefix(1);
+        while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) s.remove_suffix(1);
+        return s;
+    };
+    std::string value;
+    bool wrongCase = false;
+    std::size_t pos = 0;
+    while (pos <= text.size()) {
+        std::size_t end = text.find('\n', pos);
+        if (end == std::string_view::npos) end = text.size();
+        const std::string_view line = trimmed(text.substr(pos, end - pos));
+        pos = end + 1;
+        if (!line.empty() && line.front() != '#') {
+            if (const std::size_t eq = line.find('='); eq != std::string_view::npos) {
+                const std::string_view key = trimmed(line.substr(0, eq));
+                std::string low;
+                for (const char c : key) low += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (low == "d1_local_relay_url") {
+                    if (key != kKnobLocalRelay) wrongCase = true;
+                    else value = std::string(trimmed(line.substr(eq + 1)));  // the last line wins, as for every launcher.env key
+                }
+            }
+        }
+        if (end == text.size()) break;
+    }
+    if (wrongCase) return reject("the key must be written D1_LOCAL_RELAY_URL in capitals");
+    return parseLocalRelay(value);
+}
+
+std::string testRelayFromEnvText(std::string_view text) {
+    const auto trimmed = [](std::string_view s) {
+        while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r')) s.remove_prefix(1);
+        while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) s.remove_suffix(1);
+        return s;
+    };
+    if (text.size() >= 3 && text.substr(0, 3) == "\xEF\xBB\xBF") text.remove_prefix(3);
+    std::string value;
+    std::size_t pos = 0;
+    while (pos <= text.size()) {
+        std::size_t end = text.find('\n', pos);
+        if (end == std::string_view::npos) end = text.size();
+        const std::string_view line = trimmed(text.substr(pos, end - pos));
+        pos = end + 1;
+        if (line.size() > 0 && line.front() != '#') {
+            const std::size_t eq = line.find('=');
+            if (eq != std::string_view::npos && trimmed(line.substr(0, eq)) == kKnobTestRelay) value = std::string(trimmed(line.substr(eq + 1)));  // the last line wins
+        }
+        if (end == text.size()) break;
+    }
+    return relayUrlOk(value) ? value : std::string();
+}
+
+std::string localServersRejectedBanner(std::string_view reason) {
+    return "Servers: D1_LOCAL_RELAY_URL in launcher.env is not a local address (" + std::string(reason) +
+           "). Play will not start until it is fixed or removed.";
+}
+
+std::string localServersLabel(std::string_view hostPort) { return "Servers: your own local servers (" + std::string(hostPort) + ")"; }
+
+std::string localRelayRejectedText(std::string_view reason) {
+    return "D1_LOCAL_RELAY_URL in launcher.env is not a local address: " + std::string(reason);
 }
 
 std::string cleanServerMessage(std::string_view raw) {
@@ -363,6 +537,162 @@ RelayAnswer parseRelayAnswer(int status, std::string_view body, std::string_view
     }
 }
 
+// --- sign in with Discord ---------------------------------------------------------------------------------------------------------
+bool linkUrlOk(std::string_view link) {
+    const std::string_view prefix = kLinkOpenPrefix;
+    if (link.size() <= prefix.size() || link.size() > kLinkUrlMax || link.substr(0, prefix.size()) != prefix) return false;
+    for (const char c : link) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (u <= 0x20 || u >= 0x7F || c == '"' || c == '\'' || c == '`' || c == '\\') return false;
+    }
+    return true;
+}
+
+bool linkCodeOk(std::string_view code) {
+    if (code.size() != 9 || code[4] != '-') return false;
+    for (std::size_t i = 0; i < 9; ++i) {
+        if (i == 4) continue;
+        const char c = code[i];
+        const bool ok = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z' && c != 'I' && c != 'L' && c != 'O' && c != 'U');
+        if (!ok) return false;
+    }
+    return true;
+}
+
+bool linkPollTokenOk(std::string_view token) {
+    if (token.size() != 43) return false;
+    for (const char c : token) {
+        if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-')) return false;
+    }
+    return true;
+}
+
+namespace {
+int retryAfterSecondsOf(std::string_view header) {
+    header = trimBlanks(header);
+    if (header.empty() || header.size() > 7) return 0;
+    long long seconds = 0;
+    for (const char c : header) {
+        if (c < '0' || c > '9') return 0;
+        seconds = seconds * 10 + (c - '0');
+    }
+    return static_cast<int>(std::min<long long>(seconds, kLinkMaxRetryAfterSeconds));
+}
+bool linkJson(std::string_view body, Json& json) {
+    std::string err;
+    return body.size() <= kRelayBodyMax && Json::parse(body, json, err) && json.isObject();
+}
+std::string jsonText(const Json& json, const char* name) {
+    const Json* v = json.find(name);
+    return v && v->isString() ? v->asString() : std::string();
+}
+// A JSON number's whole value; -1 when it is missing or not a number.
+long long jsonWhole(const Json& json, const char* name) {
+    const Json* v = json.find(name);
+    if (!v || v->type() != Json::Type::Number) return -1;
+    return v->asInt(-1);
+}
+}  // namespace
+
+LinkStart parseLinkStart(int status, std::string_view body, std::string_view retryAfter) {
+    LinkStart a;
+    a.status = status;
+    if (status <= 0) return a;
+    Json json;
+    const bool parsed = linkJson(body, json);
+    if (parsed && status != 200) a.message = cleanServerMessage(jsonText(json, "message"));
+    a.result = LinkStartResult::Unknown;
+    switch (status) {
+    case 200: {
+        if (!parsed) return a;
+        const std::string code = jsonText(json, "code"), link = jsonText(json, "link"), poll = jsonText(json, "poll");
+        const long long interval = jsonWhole(json, "interval"), expires = jsonWhole(json, "expires_in");
+        if (!linkCodeOk(code) || !linkUrlOk(link) || !linkPollTokenOk(poll) || interval < 1 || expires < 1) return a;
+        a.result = LinkStartResult::Ok;
+        a.code = code;
+        a.link = link;
+        a.poll = poll;
+        a.intervalSeconds = static_cast<int>(std::clamp<long long>(interval, kLinkMinIntervalSeconds, kLinkMaxIntervalSeconds));
+        a.expiresSeconds = static_cast<int>(std::min<long long>(expires, kLinkMaxExpiresSeconds));
+        return a;
+    }
+    case 429:
+        a.result = LinkStartResult::RateLimited;
+        a.retryAfterSeconds = retryAfterSecondsOf(retryAfter);
+        return a;
+    case 503: a.result = LinkStartResult::Paused; return a;
+    default: return a;
+    }
+}
+
+LinkPoll parseLinkPoll(int status, std::string_view body, std::string_view retryAfter) {
+    LinkPoll a;
+    a.status = status;
+    if (status <= 0) return a;
+    Json json;
+    const bool parsed = linkJson(body, json);
+    if (parsed && status != 200 && status != 202) a.message = cleanServerMessage(jsonText(json, "message"));
+    a.result = LinkPollResult::Unknown;
+    const std::string error = parsed ? jsonText(json, "error") : std::string();
+    switch (status) {
+    case 202:
+        if (parsed && jsonText(json, "status") == "pending") a.result = LinkPollResult::Pending;
+        return a;
+    case 200: {
+        if (!parsed) return a;
+        const KeyParse p = parseTesterKey(jsonText(json, "key"));
+        if (p.ok) {
+            a.result = LinkPollResult::Key;
+            a.key = p.key;
+        }
+        return a;
+    }
+    case 403:
+        if (error == "role_missing") a.result = LinkPollResult::RoleMissing;
+        else if (error == "declined") a.result = LinkPollResult::Declined;
+        return a;
+    case 410:
+        if (error == "expired") a.result = LinkPollResult::Expired;
+        return a;
+    case 429:
+        if (error == "limited") {
+            a.result = LinkPollResult::Limited;
+        } else if (error == "rate_limited") {
+            a.result = LinkPollResult::RateLimited;
+            a.retryAfterSeconds = retryAfterSecondsOf(retryAfter);
+        }
+        return a;
+    case 503:
+        if (error == "paused") a.result = LinkPollResult::Paused;
+        return a;
+    default: return a;
+    }
+}
+
+std::string linkStartText(const LinkStart& s) {
+    switch (s.result) {
+    case LinkStartResult::Ok: return {};
+    case LinkStartResult::RateLimited: return "Too many sign-in attempts just now. Wait a minute and try again, or paste a key instead.";
+    case LinkStartResult::Paused: return "Signing in with Discord is switched off right now. Paste your key instead: type /tester-key in our Discord.";
+    case LinkStartResult::Unreachable: return "Destiny could not reach the website. Check your internet connection, or paste your key instead.";
+    case LinkStartResult::Unknown: return "The website did not give a sign-in link. Try again, or paste your key instead.";
+    }
+    return {};
+}
+
+std::string linkStopText(const LinkPoll& p) {
+    switch (p.result) {
+    case LinkPollResult::RoleMissing: return "Your Discord account does not have the tester role yet, so no key was given.";
+    case LinkPollResult::Declined: return "You pressed \"Not me\" on the website, so no key was given.";
+    case LinkPollResult::Expired: return "The sign-in ran out of time. Press Sign in with Discord to start again.";
+    case LinkPollResult::Limited: return "You have already had 3 keys in the last 24 hours. Try again tomorrow, or paste the key you have.";
+    case LinkPollResult::Paused: return "Signing in with Discord is switched off right now. Paste your key instead: type /tester-key in our Discord.";
+    case LinkPollResult::Unknown: return "The website gave an answer Destiny did not understand. Try again, or paste your key instead.";
+    case LinkPollResult::Unreachable: return "Destiny lost the connection to the website. Try again, or paste your key instead.";
+    default: return {};
+    }
+}
+
 RelayDialog relayDialog(const RelayAnswer& a) {
     RelayDialog d;
     switch (a.result) {
@@ -427,6 +757,11 @@ std::string retryText(RetryKind kind, int left) {
     const std::string tail = " Trying again in " + std::to_string(std::max(0, left)) + " s" + kEllipsis;
     if (kind == RetryKind::KeyNew) return "Your key is new, and the servers need about a minute to learn it." + tail;
     return "The servers are full right now." + tail;
+}
+
+std::string hostedWaitDetail(long long secondsSinceStart, bool emulatorStarted) {
+    if (emulatorStarted || secondsSinceStart < kHostedSlowSeconds) return "";
+    return "Waiting for our servers to get your session ready. When they are busy this can take up to 5 minutes. If they are full, Destiny says so and tries again by itself.";
 }
 
 std::string keyNewGaveUpText() {
@@ -536,7 +871,7 @@ const char* sessionEndWord(SessionEnd kind) {
 std::string sessionEndedText(SessionEnd kind) {
     switch (kind) {
         case SessionEnd::StaffEnded:
-            return "Your session was ended by the D1 Reimagined team. You can press Play to start again. If this keeps happening, please ask in the Discord.";
+            return "Your session was ended by the Project Tiger team. You can press Play to start again. If this keeps happening, please ask in the Discord.";
         case SessionEnd::Replaced:
             return "Your tester key was used to start a newer session from this PC, and that session took over from this one. Press Play to start again.";
         case SessionEnd::UnknownKey:

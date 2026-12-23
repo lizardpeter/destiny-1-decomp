@@ -255,6 +255,9 @@ int main() {
     EXPECT(retryText(RetryKind::KeyNew, 15) ==
            "Your key is new, and the servers need about a minute to learn it. Trying again in 15 s\xE2\x80\xA6");
     EXPECT(has(retryText(RetryKind::Full, -3), "in 0 s"));
+    EXPECT(hostedWaitDetail(5, false).empty() && hostedWaitDetail(kHostedSlowSeconds - 1, false).empty());
+    EXPECT(has(hostedWaitDetail(kHostedSlowSeconds, false), "up to 5 minutes") && has(hostedWaitDetail(200, false), "Waiting for our servers"));
+    EXPECT(hostedWaitDetail(200, true).empty());
     EXPECT(!retryTitle(RetryKind::Full).empty() && !keyNewGaveUpText().empty());
     EXPECT(!has(retryText(RetryKind::Full, 5) + retryText(RetryKind::KeyNew, 5) + keyNewGaveUpText(), "!"));
 
@@ -404,7 +407,7 @@ int main() {
         EXPECT(sessionEndedText("", "").empty());
         EXPECT(sessionEndedText(ready, "").empty());  // a normal end
         EXPECT(sessionEndKind(ready + staff, "") == SessionEnd::StaffEnded);
-        EXPECT(has(sessionEndedText(ready + staff, ""), "D1 Reimagined team") && has(sessionEndedText(ready + staff, ""), "press Play"));
+        EXPECT(has(sessionEndedText(ready + staff, ""), "Project Tiger team") && has(sessionEndedText(ready + staff, ""), "press Play"));
         EXPECT(has(sessionEndedText(ready + staff, ""), "Discord"));
         EXPECT(sessionEndKind(ready + newer, "") == SessionEnd::Replaced);
         EXPECT(has(sessionEndedText(ready + newer, ""), "newer session from this PC"));
@@ -460,6 +463,160 @@ int main() {
         EXPECT(!shouldTakeClipboardKey(true, false, 8, 7, kKey.substr(0, 20)));
         EXPECT(!shouldTakeClipboardKey(true, true, 8, 7, kKey));                   // a key is already saved
         EXPECT(!shouldTakeClipboardKey(false, false, 8, 7, kKey));                 // the key box is not showing
+    }
+
+    // --- your own local servers (D1_LOCAL_RELAY_URL): no value changes nothing; a loopback address is used as it is; anything else is refused.
+    {
+        using S = LocalRelay::State;
+        EXPECT(std::string(kKnobLocalRelay) == "D1_LOCAL_RELAY_URL");
+        EXPECT(parseLocalRelay("").state == S::Off);  // Off: the website is asked, as before
+
+        // The vectors shared with client.rs (url_allowed) and tests/test_hosted_contained.py (both scripts): the same list, the same results.
+        const std::string longest = "ws://127.0.0.1/" + std::string(497, 'a');
+        const char* const accept[] = {"ws://127.0.0.1:8475/relay/v1", "ws://127.0.0.1:8475", "ws://localhost/relay/v1", "ws://[::1]:8475/relay/v1",
+                                      "WS://LOCALHOST/x", "ws://[::1]:80/x", "ws://127.0.0.1:00080/x", "ws://127.0.0.1:65535/x"};
+        for (const char* v : accept) EXPECT(parseLocalRelay(v).state == S::Active);
+        EXPECT(parseLocalRelay(longest).state == S::Active);
+        const std::string tooLong = "ws://127.0.0.1/" + std::string(498, 'a');
+        const char* const reject[] = {"ws://localhost?x@evil", "ws://127.0.0.1:0/x", "ws://127.0.0.1:65536/x", "ws://127.0.0.1:99999/x",
+                                      "ws://127.0.0.1:+80/x", "ws://127.0.0.1:/x", "ws://127.0.0.1/a b", " ws://127.0.0.1/x", "ws://127.0.0.1@evil.example/",
+                                      "ws://127.0.0.1.evil.example/x", "ws://[::ffff:127.0.0.1]/x", "ws://2130706433/x", "ws://127.0.0.2/x",
+                                      "ws://10.11.12.5:8475/relay/v1", "ws://relay.example/relay/v1", "ws://0.0.0.0:8475/relay/v1", "ws://127.0.0.1/a\\b",
+                                      "ws://[::1/x", "http://127.0.0.1/x", "   ", "\t"};
+        for (const char* v : reject) {
+            const LocalRelay r = parseLocalRelay(v);
+            EXPECT(r.state == S::Rejected && r.url.empty() && !r.reason.empty());
+            EXPECT(r.reason.find("evil") == std::string::npos && r.reason.find("10.11") == std::string::npos && r.reason.find("relay.example") == std::string::npos &&
+                   r.reason.find("2130706433") == std::string::npos);
+        }
+        EXPECT(parseLocalRelay(tooLong).state == S::Rejected && parseLocalRelay(tooLong).reason == "the address is too long");
+
+        // What the label and the address look like.
+        const LocalRelay a = parseLocalRelay("ws://127.0.0.1:8475/relay/v1");
+        EXPECT(a.url == "ws://127.0.0.1:8475/relay/v1" && a.hostPort == "127.0.0.1:8475" && a.reason.empty());
+        const LocalRelay b = parseLocalRelay("ws://LocalHost/relay/v1");
+        EXPECT(b.url == "ws://localhost/relay/v1" && b.hostPort == "localhost:80");
+        EXPECT(parseLocalRelay("ws://[::1]:9000/relay/v1").hostPort == "[::1]:9000");
+        EXPECT(parseLocalRelay("wss://127.0.0.1/relay/v1").hostPort == "127.0.0.1:443");
+        EXPECT(parseLocalRelay("ws://127.0.0.1:00080/x").hostPort == "127.0.0.1:80");
+        EXPECT(parseLocalRelay("wss://relay.example.test/relay/v1").state == S::Rejected);  // wss to a non-loopback host is the hosted way, not this setting
+        EXPECT(parseLocalRelay("ws://10.11.12.20/x").reason == "the host must be 127.0.0.1, localhost or [::1]");
+
+        EXPECT(localServersLabel("127.0.0.1:8475") == "Servers: your own local servers (127.0.0.1:8475)");
+        EXPECT(localRelayRejectedText("the host must be 127.0.0.1, localhost or [::1]") ==
+               "D1_LOCAL_RELAY_URL in launcher.env is not a local address: the host must be 127.0.0.1, localhost or [::1]");
+        EXPECT(localServersRejectedBanner("the port is not valid") ==
+               "Servers: D1_LOCAL_RELAY_URL in launcher.env is not a local address (the port is not valid). Play will not start until it is fixed or removed.");
+
+        // The whole file: a setting that is there is never taken for "not set".
+        const auto env = [](const std::string& text) { return localRelayFromEnvFile(text, EnvFile::Read); };
+        EXPECT(localRelayFromEnvFile({}, EnvFile::Absent).state == S::Off);
+        EXPECT(env("").state == S::Off && env("D1_FPS=60\n# D1_LOCAL_RELAY_URL=ws://10.11.12.2/x\n").state == S::Off);
+        EXPECT(env("D1_LOCAL_RELAY_URL=\n").state == S::Off);  // an empty value unsets
+        EXPECT(env("D1_FPS=60\r\nD1_LOCAL_RELAY_URL = ws://127.0.0.1:8475/relay/v1 \r\n").url == "ws://127.0.0.1:8475/relay/v1");
+        EXPECT(env("\xEF\xBB\xBF" "D1_LOCAL_RELAY_URL=ws://localhost/x\n").state == S::Active);
+        EXPECT(env("D1_LOCAL_RELAY_URL=ws://10.11.12.2/x\nD1_LOCAL_RELAY_URL=ws://127.0.0.1/x\n").state == S::Active);  // the last line wins
+        for (const char* t : {"d1_local_relay_url=ws://127.0.0.1/x\n", "D1_Local_Relay_Url=ws://127.0.0.1/x\n", "  d1_local_relay_url = \n",
+                              "D1_LOCAL_RELAY_URL=ws://127.0.0.1/x\nd1_local_relay_url=ws://127.0.0.1/y\n"}) {
+            const LocalRelay r = env(t);
+            EXPECT(r.state == S::Rejected && r.reason == "the key must be written D1_LOCAL_RELAY_URL in capitals");
+        }
+        for (const std::string t : {std::string("\xFF\xFE" "D\0" "1\0", 6), std::string("\xFE\xFF\0D", 4), std::string("D\0" "1\0_\0", 6)}) {
+            const LocalRelay r = env(t);
+            EXPECT(r.state == S::Rejected && r.reason == "launcher.env is not saved as UTF-8");
+        }
+        const LocalRelay unreadable = localRelayFromEnvFile({}, EnvFile::Unreadable);
+        EXPECT(unreadable.state == S::Rejected && unreadable.reason == "launcher.env could not be read");
+        EXPECT(env("D1_LOCAL_RELAY_URL=ws://10.11.12.2/x\n").state == S::Rejected);
+
+        // The hosted check is unchanged: wss only.
+        EXPECT(!relayUrlOk(a.url) && relayUrlOk(kUrl));
+        // The address goes down the same way as the website's: the child environment block under D1_LAUNCHER_RELAY_URL.
+        const std::vector<std::wstring> cur = {L"PATH=x", L"D1_LAUNCHER_RELAY_URL=old"};
+        const std::wstring wa = L"ws://127.0.0.1:8475/relay/v1";
+        EXPECT(childEnvironmentBlock(cur, kRelayUrlEnv, wa).find(L"D1_LAUNCHER_RELAY_URL=" + wa) != std::wstring::npos);
+        EXPECT(childEnvironmentBlock(cur, kRelayUrlEnv, wa).find(L"=old") == std::wstring::npos);
+    }
+
+    {  // Sign in with Discord: the link, the start answer and the poll answers (made-up values only).
+        using namespace d1l;
+        const std::string pre = kLinkOpenPrefix;
+        EXPECT(linkUrlOk(pre + "abc_DEF-123"));
+        EXPECT(!linkUrlOk(pre) && !linkUrlOk(""));
+        EXPECT(!linkUrlOk("https://d1reimagined.com.evil/api/tester/link/open?c=abc"));
+        EXPECT(!linkUrlOk("https://d1reimagined.com@evil.example/api/tester/link/open?c=abc"));
+        EXPECT(!linkUrlOk("http://d1reimagined.com/api/tester/link/open?c=abc"));
+        EXPECT(!linkUrlOk(" " + pre + "abc") && !linkUrlOk(pre + "ab c") && !linkUrlOk(pre + "ab\tc") && !linkUrlOk(pre + "ab\nc"));
+        EXPECT(!linkUrlOk(pre + "a\"b") && !linkUrlOk(pre + "a'b") && !linkUrlOk(pre + "a`b") && !linkUrlOk(pre + "a\\b"));
+        EXPECT(!linkUrlOk(pre + std::string(1, '\x7f')) && !linkUrlOk(pre + "caf\xC3\xA9"));
+        EXPECT(linkUrlOk(pre + std::string(kLinkUrlMax - pre.size(), 'a')) && !linkUrlOk(pre + std::string(kLinkUrlMax - pre.size() + 1, 'a')));
+        EXPECT(linkCodeOk("ABCD-1234") && linkCodeOk("0Z9K-VWXY"));
+        for (const char* bad : {"", "ABCD1234", "ABCD-123", "ABCD-12345", "abcd-1234", "ABCI-1234", "ABCD-12L4", "ABCO-1234", "ABCU-1234", "ABC--1234", "ABCD_1234"})
+            EXPECT(!linkCodeOk(bad));
+        const std::string tok(43, 'a');
+        EXPECT(linkPollTokenOk(tok) && linkPollTokenOk(std::string(41, 'A') + "_-") && !linkPollTokenOk(std::string(42, 'a')) &&
+               !linkPollTokenOk(std::string(44, 'a')) && !linkPollTokenOk(std::string(42, 'a') + "+") && !linkPollTokenOk(std::string(42, 'a') + " "));
+
+        const std::string good = "{\"code\":\"ABCD-1234\",\"link\":\"" + pre + "xyz\",\"poll\":\"" + tok + "\",\"interval\":3,\"expires_in\":600}";
+        LinkStart s = parseLinkStart(200, good, "");
+        EXPECT(s.result == LinkStartResult::Ok && s.code == "ABCD-1234" && s.link == pre + "xyz" && s.poll == tok && s.intervalSeconds == 3 && s.expiresSeconds == 600);
+        EXPECT(linkStartText(s).empty());
+        auto with = [&](const char* from, const char* to) {
+            std::string b = good;
+            b.replace(b.find(from), std::string(from).size(), to);
+            return b;
+        };
+        EXPECT(parseLinkStart(200, with("\"interval\":3", "\"interval\":0"), "").result == LinkStartResult::Unknown);
+        EXPECT(parseLinkStart(200, with("\"interval\":3", "\"interval\":1"), "").intervalSeconds == kLinkMinIntervalSeconds);
+        EXPECT(parseLinkStart(200, with("\"interval\":3", "\"interval\":9999"), "").intervalSeconds == kLinkMaxIntervalSeconds);
+        EXPECT(parseLinkStart(200, with("\"expires_in\":600", "\"expires_in\":99999"), "").expiresSeconds == kLinkMaxExpiresSeconds);
+        EXPECT(parseLinkStart(200, with("\"expires_in\":600", "\"expires_in\":0"), "").result == LinkStartResult::Unknown);
+        EXPECT(parseLinkStart(200, with("\"interval\":3", "\"interval\":\"3\""), "").result == LinkStartResult::Unknown);
+        EXPECT(parseLinkStart(200, with("ABCD-1234", "ABCD-123I"), "").result == LinkStartResult::Unknown);
+        EXPECT(parseLinkStart(200, with("https://d1reimagined.com/", "https://d1reimagined.com.evil/"), "").result == LinkStartResult::Unknown);
+        EXPECT(parseLinkStart(200, with("=xyz\"", "=x z\""), "").result == LinkStartResult::Unknown);
+        EXPECT(parseLinkStart(200, with(tok.c_str(), "short"), "").result == LinkStartResult::Unknown);
+        for (const char* body : {"", "not json", "[]", "{}", "{\"code\":1}", "null"}) EXPECT(parseLinkStart(200, body, "").result == LinkStartResult::Unknown);
+        EXPECT(parseLinkStart(200, good + std::string(kRelayBodyMax, ' '), "").result == LinkStartResult::Unknown);
+        EXPECT(parseLinkStart(0, "", "").result == LinkStartResult::Unreachable);
+        EXPECT(parseLinkStart(302, good, "").result == LinkStartResult::Unknown && parseLinkStart(302, good, "").poll.empty());
+        s = parseLinkStart(429, "{\"error\":\"rate_limited\"}", "30");
+        EXPECT(s.result == LinkStartResult::RateLimited && s.retryAfterSeconds == 30 && s.poll.empty());
+        EXPECT(parseLinkStart(429, "{}", "Wed, 21 Oct 2026 07:28:00 GMT").retryAfterSeconds == 0);
+        EXPECT(parseLinkStart(429, "{}", "99999").retryAfterSeconds == kLinkMaxRetryAfterSeconds);
+        s = parseLinkStart(503, "{\"error\":\"paused\",\"message\":\"Back\\nsoon\"}", "");
+        EXPECT(s.result == LinkStartResult::Paused && has(s.message, "soon") && s.message.find('\n') == std::string::npos);
+        EXPECT(!linkStartText(s).empty() && !linkStartText(parseLinkStart(0, "", "")).empty() && !linkStartText(parseLinkStart(500, "", "")).empty());
+
+        const std::string key = "d1t_0123456789ABCDEFGHJKMNPQRSTVWXYZ";  // made up
+        EXPECT(key.size() == kKeyLength);
+        LinkPoll p = parseLinkPoll(202, "{\"status\":\"pending\"}", "");
+        EXPECT(p.result == LinkPollResult::Pending && linkStopText(p).empty());
+        EXPECT(parseLinkPoll(202, "{\"status\":\"other\"}", "").result == LinkPollResult::Unknown && parseLinkPoll(202, "", "").result == LinkPollResult::Unknown);
+        p = parseLinkPoll(200, "{\"key\":\"" + key + "\"}", "");
+        EXPECT(p.result == LinkPollResult::Key && p.key == key);
+        EXPECT(parseLinkPoll(200, "{\"key\":\"d1t_" + std::string(31, 'A') + "\"}", "").result == LinkPollResult::Unknown);
+        EXPECT(parseLinkPoll(200, "{\"key\":\"x\"}", "").result == LinkPollResult::Unknown && parseLinkPoll(200, "{\"key\":5}", "").result == LinkPollResult::Unknown);
+        EXPECT(parseLinkPoll(200, "{\"status\":\"pending\"}", "").result == LinkPollResult::Unknown && parseLinkPoll(200, "oops", "").key.empty());
+        EXPECT(parseLinkPoll(403, "{\"error\":\"role_missing\",\"message\":\"No role\"}", "").result == LinkPollResult::RoleMissing);
+        EXPECT(parseLinkPoll(403, "{\"error\":\"role_missing\",\"message\":\"No role\"}", "").message == "No role");
+        EXPECT(parseLinkPoll(403, "{\"error\":\"declined\"}", "").result == LinkPollResult::Declined);
+        EXPECT(parseLinkPoll(403, "{\"error\":\"other\"}", "").result == LinkPollResult::Unknown && parseLinkPoll(403, "", "").result == LinkPollResult::Unknown);
+        EXPECT(parseLinkPoll(410, "{\"error\":\"expired\"}", "").result == LinkPollResult::Expired);
+        EXPECT(parseLinkPoll(410, "{}", "").result == LinkPollResult::Unknown);
+        EXPECT(parseLinkPoll(429, "{\"error\":\"limited\"}", "").result == LinkPollResult::Limited);
+        p = parseLinkPoll(429, "{\"error\":\"rate_limited\"}", "7");
+        EXPECT(p.result == LinkPollResult::RateLimited && p.retryAfterSeconds == 7);
+        EXPECT(parseLinkPoll(429, "{\"error\":\"rate_limited\"}", "soon").retryAfterSeconds == 0);
+        EXPECT(parseLinkPoll(503, "{\"error\":\"paused\"}", "").result == LinkPollResult::Paused);
+        EXPECT(parseLinkPoll(500, "{}", "").result == LinkPollResult::Unknown && parseLinkPoll(302, "{}", "").result == LinkPollResult::Unknown);
+        EXPECT(parseLinkPoll(0, "", "").result == LinkPollResult::Unreachable);
+        for (const LinkPollResult r : {LinkPollResult::RoleMissing, LinkPollResult::Declined, LinkPollResult::Expired, LinkPollResult::Limited,
+                                       LinkPollResult::Paused, LinkPollResult::Unknown, LinkPollResult::Unreachable}) {
+            LinkPoll q;
+            q.result = r;
+            EXPECT(!linkStopText(q).empty());
+        }
     }
 
     if (failures) {

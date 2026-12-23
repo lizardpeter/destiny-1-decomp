@@ -33,5 +33,6 @@ script main():
     show(pobj_gotobunker)
     enc_oath_bridge.begin_bridge()
     sleep_until(enc_oath_bridge.bridge_cleared())
+    pt_talkytalky.reset()
     sleep_until(pt_talkytalky.is_triggered())
     done(pobj_gotobunker)

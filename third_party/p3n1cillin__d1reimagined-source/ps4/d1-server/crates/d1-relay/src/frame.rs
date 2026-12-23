@@ -8,12 +8,20 @@ pub const T_OPEN_TCP: u8 = 0x01;
 pub const T_DATA: u8 = 0x02;
 pub const T_CLOSE: u8 = 0x03;
 pub const T_OPEN_RESULT: u8 = 0x04;
+/// Opens an items stream: no payload; the server alone decides where it connects. Only valid when
+/// the server's Ack advertised `items`.
+pub const T_OPEN_ITEMS: u8 = 0x05;
 pub const T_UDP: u8 = 0x10;
+/// Game-to-game UDP between two players of the shared set: `u8 peer | u16 sport | u16 port | data`
+/// (ports big-endian). Client to server `peer` is the destination, server to client the sender.
+pub const T_PEER: u8 = 0x11;
 pub const T_PING: u8 = 0x20;
 pub const T_PONG: u8 = 0x21;
 
 /// Largest DATA payload in one frame.
 pub const MAX_DATA: usize = 65536;
+/// Largest PEER payload.
+pub const MAX_PEER_DATA: usize = 2048;
 
 /// OPEN_RESULT status codes.
 pub const ST_OK: u8 = 0;
@@ -25,9 +33,11 @@ pub const ST_TOO_MANY: u8 = 3;
 pub enum Frame {
     OpenTcp { id: u32, role: u8, port: u16 },
     OpenResult { id: u32, status: u8 },
+    OpenItems { id: u32 },
     Data { id: u32, data: Vec<u8> },
     Close { id: u32 },
     Udp { id: u32, role: u8, port: u16, data: Vec<u8> },
+    Peer { peer: u8, sport: u16, port: u16, data: Vec<u8> },
     Ping(u64),
     Pong(u64),
 }
@@ -72,6 +82,7 @@ impl Frame {
                 v.push(*status);
                 v
             }
+            Frame::OpenItems { id } => head(T_OPEN_ITEMS, *id, 0),
             Frame::Data { id, data } => {
                 let mut v = head(T_DATA, *id, data.len());
                 v.extend_from_slice(data);
@@ -81,6 +92,14 @@ impl Frame {
             Frame::Udp { id, role, port, data } => {
                 let mut v = head(T_UDP, *id, 3 + data.len());
                 v.push(*role);
+                v.extend_from_slice(&port.to_be_bytes());
+                v.extend_from_slice(data);
+                v
+            }
+            Frame::Peer { peer, sport, port, data } => {
+                let mut v = head(T_PEER, 0, 5 + data.len());
+                v.push(*peer);
+                v.extend_from_slice(&sport.to_be_bytes());
                 v.extend_from_slice(&port.to_be_bytes());
                 v.extend_from_slice(data);
                 v
@@ -118,6 +137,12 @@ impl Frame {
                 }
                 Ok(Frame::OpenResult { id, status: p[0] })
             }
+            T_OPEN_ITEMS => {
+                if !p.is_empty() {
+                    return Err(FrameError::BadLength("OPEN_ITEMS"));
+                }
+                Ok(Frame::OpenItems { id })
+            }
             T_DATA => {
                 if p.len() > MAX_DATA {
                     return Err(FrameError::BadLength("DATA over 65536"));
@@ -139,6 +164,17 @@ impl Frame {
                     role: p[0],
                     port: u16::from_be_bytes([p[1], p[2]]),
                     data: p[3..].to_vec(),
+                })
+            }
+            T_PEER => {
+                if p.len() < 5 || p.len() - 5 > MAX_PEER_DATA {
+                    return Err(FrameError::BadLength("PEER"));
+                }
+                Ok(Frame::Peer {
+                    peer: p[0],
+                    sport: u16::from_be_bytes([p[1], p[2]]),
+                    port: u16::from_be_bytes([p[3], p[4]]),
+                    data: p[5..].to_vec(),
                 })
             }
             T_PING | T_PONG => {
@@ -169,8 +205,11 @@ mod tests {
         rt(Frame::Data { id: 7, data: vec![1, 2, 3] });
         rt(Frame::Data { id: 7, data: vec![9; MAX_DATA] });
         rt(Frame::Close { id: 9 });
+        rt(Frame::OpenItems { id: 11 });
         rt(Frame::Udp { id: 3, role: 0, port: 3075, data: vec![0xaa; 100] });
         rt(Frame::Udp { id: 3, role: 0, port: 3075, data: vec![] });
+        rt(Frame::Peer { peer: 3, sport: 2001, port: 3074, data: vec![7; MAX_PEER_DATA] });
+        rt(Frame::Peer { peer: 3, sport: 2001, port: 3074, data: vec![] });
         rt(Frame::Ping(u64::MAX));
         rt(Frame::Pong(5));
     }
@@ -184,6 +223,14 @@ mod tests {
     }
 
     #[test]
+    fn open_items_carries_no_address_or_port() {
+        assert_eq!(Frame::OpenItems { id: 0x0102_0304 }.encode(), [0x05, 1, 2, 3, 4]);
+        // any payload (a client trying to name a target) is a bad frame
+        assert!(Frame::decode(&[T_OPEN_ITEMS, 0, 0, 0, 1, 127, 0, 0, 1, 0, 80]).is_err());
+        assert!(Frame::decode(&[T_OPEN_ITEMS, 0, 0, 0, 1, 0]).is_err());
+    }
+
+    #[test]
     fn rejects_bad_frames() {
         assert_eq!(Frame::decode(&[1, 0, 0]), Err(FrameError::Short));
         assert_eq!(Frame::decode(&[0x77, 0, 0, 0, 1]), Err(FrameError::UnknownType(0x77)));
@@ -192,6 +239,14 @@ mod tests {
         assert_eq!(Frame::decode(&[T_PING, 0, 0, 0, 0]), Ok(Frame::Ping(0)));
         assert!(Frame::decode(&[T_OPEN_TCP, 0, 0, 0, 1, 0]).is_err());
         assert!(Frame::decode(&[T_UDP, 0, 0, 0, 1, 0, 0]).is_err());
+        assert_eq!(
+            Frame::Peer { peer: 2, sport: 0x07d1, port: 0x0bf2, data: vec![9] }.encode(),
+            [0x11, 0, 0, 0, 0, 2, 0x07, 0xd1, 0x0b, 0xf2, 9]
+        );
+        assert!(Frame::decode(&[T_PEER, 0, 0, 0, 0, 1, 7, 0xd1, 7]).is_err());
+        let mut big_peer = vec![T_PEER, 0, 0, 0, 0, 1, 7, 0xd1, 7, 0xd1];
+        big_peer.extend(vec![0u8; MAX_PEER_DATA + 1]);
+        assert!(Frame::decode(&big_peer).is_err());
         let mut big = vec![T_DATA, 0, 0, 0, 1];
         big.extend(vec![0u8; MAX_DATA + 1]);
         assert!(Frame::decode(&big).is_err());

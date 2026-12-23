@@ -26,4 +26,5 @@ script main():
     sleep_until(enc_blast_starfish.blast_cleared())
     o_cosmo_strike01_door01.delete_object()
     obj_s1_phase04_m1.finish()
+    pt_d9_ship_entry.reset()
     sleep_until(pt_d9_ship_entry.is_triggered())

@@ -90,10 +90,14 @@ def items_table(m):
             r = (v.get('stats') or {}).get(str(h))
             if r and r.get('maximum', 0) > 0:
                 rolls.append(f"{h}:{r.get('minimum', 0)}:{r['maximum']}")
+        # requiredLevel: the lowest minLevelRequired of its sources (0 = none states one). The manifest has no equip field,
+        # so taking it as the equip level is an assumption: it matches the vendors' requiredLevel on nearly all Exotic
+        # sales, but Legendary gear stating 30 mostly sells at 40.
+        level = min((s['minLevelRequired'] for s in v.get('sources') or [] if s.get('minLevelRequired')), default=0)
         rows.append((
             v['itemHash'], v.get('tierType', 0), bucket, v.get('itemType', 0), v.get('classType', 3),
             int(bool(v.get('instanced'))), int(bool(v.get('equippable'))), v.get('talentGridHash', 0) or 0,
-            v.get('maxStackSize', 1), prim, stat.get('minimum', 0), stat.get('maximum', 0), joined(rolls),
+            v.get('maxStackSize', 1), prim, stat.get('minimum', 0), stat.get('maximum', 0), joined(rolls), level,
         ))
     rows.sort()
     return rows
@@ -109,9 +113,28 @@ def progressions_table(m):
     return rows
 
 
-def grids_table(m, wanted):
+WEAPON_BUCKETS = {1498876634, 2465295065, 953998645}  # primary, special, heavy
+ARMOR_BUCKETS = {3448274439, 3551918588, 14239492, 20886954, 1585787867}  # helmet to class item
+
+
+def lit_from_start(n):
+    """A weapon or armour node the item comes with: an intrinsic perk (an exotic's own perk, a
+    frame, a sword's guard, the element) that the manifest does not mark autoUnlocks. In the first
+    column, one step, level 0, free, and no choice or roll about it."""
+    steps = n.get('steps') or []
+    if n.get('column', 0) > 0 or len(steps) != 1:
+        return False
+    need = steps[0]['activationRequirement']
+    return not (need.get('gridLevel') or need.get('materialRequirementHashes') or n.get('prerequisiteNodeIndexes')
+                or n.get('exlusiveWithNodes') or n.get('isRandom') or n.get('isRandomRepurchasable')
+                or n.get('lastStepRepeats'))
+
+
+def grids_table(m, wanted, weapons, armour):
     """One row per talent grid; nodes as `index:row:column:gridLevel:flags:steps:prereqs:exclusiveWith`,
-    `;`-separated. flags: 1 autoUnlocks, 2 isRandom, 4 lastStepRepeats, 8 isRandomRepurchasable."""
+    `;`-separated. flags: 1 autoUnlocks, 2 isRandom, 4 lastStepRepeats, 8 isRandomRepurchasable,
+    16 a weapon's damage node (a step gives Arc, Solar or Void; subclass grids are not marked),
+    32 lit from the start (`lit_from_start`; such a node also gets flag 1)."""
     rows = []
     for v in m['DestinyTalentGridDefinition'].values():
         if v['gridHash'] not in wanted:
@@ -122,6 +145,11 @@ def grids_table(m, wanted):
             level = steps[0]['activationRequirement']['gridLevel'] if steps else 0
             flags = (1 if n.get('autoUnlocks') else 0) | (2 if n.get('isRandom') else 0) \
                 | (4 if n.get('lastStepRepeats') else 0) | (8 if n.get('isRandomRepurchasable') else 0)
+            if v['gridHash'] in weapons and any(s.get('damageType', 0) > 1 for s in steps):
+                flags |= 16
+            if (v['gridHash'] in weapons or v['gridHash'] in armour) and not n.get('autoUnlocks') \
+                    and lit_from_start(n):
+                flags |= 1 | 32
             nodes.append(':'.join(str(x) for x in (
                 n['nodeIndex'], n.get('row', 0), n.get('column', 0), level, flags, len(steps),
                 joined(n.get('prerequisiteNodeIndexes') or [], '.'),
@@ -246,15 +274,33 @@ SILVER_DUST_BOXES = {'dusty-iron-engram', 'triad-engram', 'arena-engram', 'exodu
                      'unity-engram', 'icy-engram'}
 
 
+# The item type names of the engrams of each armour and weapon slot (manifest itemTypeName).
+ENGRAM_TYPES = {
+    'Helmet Engram': 3448274439, 'Gauntlet Engram': 3551918588, 'Body Armor Engram': 14239492,
+    'Leg Armor Engram': 20886954, 'Class Item Engram': 1585787867, 'Primary Weapon Engram': 1498876634,
+    'Special Weapon Engram': 2465295065, 'Heavy Weapon Engram': 953998645,
+}
+
+
 def engram_pools(data):
     """Community decrypt pools: `<tier>-<slot>-engram` pages (and their legacy- variants), and the
     Silver Dust engrams' contents as tier-0, bucket-0 rows."""
     box = json.load(open(os.path.join(data, 'rewardBoxData.json'), encoding='utf-8'))
+    items = json.load(open(os.path.join(data, 'd1_manifest', 'DestinyInventoryItemDefinition.clean.json'), encoding='utf-8'))
+    items = items.values() if isinstance(items, dict) else items
+    # The engrams with a pool of their own, by name; every other engram opens its tier's and slot's pool.
+    named = {}
+    for v in items:
+        bucket = ENGRAM_TYPES.get(v.get('itemTypeName'))
+        if bucket and v.get('itemName') in ('Legacy Engram', 'Sublime Engram'):
+            named.setdefault(v['itemName'], []).append((bucket, int(v['itemHash'])))
     rows = []
     for slug, page in box.items():
         mm = re.fullmatch(r'(legacy-)?(legendary|exotic)-(.+)-engram', slug)
         if slug in SILVER_DUST_BOXES:
             tier, bucket, legacy = 0, 0, 0
+        elif slug == 'sublime-engrams':
+            tier, bucket, legacy = 5, 0, 0
         elif mm and mm.group(3) in ENGRAM_SLOTS:
             tier = 5 if mm.group(2) == 'legendary' else 6
             bucket, legacy = ENGRAM_SLOTS[mm.group(3)], int(bool(mm.group(1)))
@@ -267,7 +313,9 @@ def engram_pools(data):
                 for s in disp.get('sets') or []:
                     hashes.update(int(h) for h in s.get('setItems') or [] if h and h != '0')
                 hashes.update(int(h) for h in disp.get('items') or [] if h and h != '0')
-        rows.append((slug, tier, bucket, legacy, joined(sorted(hashes))))
+        own = [h for b, h in named.get('Sublime Engram', [])] if slug == 'sublime-engrams' else \
+            [h for b, h in named.get('Legacy Engram', []) if legacy and tier == 6 and b == bucket]
+        rows.append((slug, tier, bucket, legacy, joined(sorted(hashes)), joined(sorted(own))))
     rows.sort()
     return rows
 
@@ -313,12 +361,14 @@ def main():
 
     items = items_table(m)
     write(a.out, 'items.tsv', [src, gen, 'hash\ttier\tbucket\titemType\tclassType\tinstanced\tequippable'
-                               '\ttalentGrid\tmaxStack\tprimaryStat\tprimaryMin\tprimaryMax\trolledStats (hash:min:max)'], items)
+                               '\ttalentGrid\tmaxStack\tprimaryStat\tprimaryMin\tprimaryMax\trolledStats (hash:min:max)\trequiredLevel'], items)
     write(a.out, 'progressions.tsv', [src, gen, 'hash\tscope\trepeatLastStep\tstepCosts'], progressions_table(m))
     wanted = {r[7] for r in items if r[7]}
     write(a.out, 'talent_grids.tsv', [src, gen, 'grid\tprogression\tmaxGridLevel\tnodes (index:row:column:'
                                       'gridLevel:flags:steps:prereqs:exclusiveWith; flags 1 auto 2 random '
-                                      '4 lastStepRepeats 8 randomRepurchasable)'], grids_table(m, wanted))
+                                      '4 lastStepRepeats 8 randomRepurchasable 16 damage 32 lit from the start)'],
+          grids_table(m, wanted, {r[7] for r in items if r[2] in WEAPON_BUCKETS},
+                      {r[7] for r in items if r[2] in ARMOR_BUCKETS}))
     write(a.out, 'activities.tsv', [src, gen, 'hash\tactivityLevel\tactivityPower\ttier\tactivityType'
                                     '\trewards (displayItem:value)'], activities_table(m))
     write(a.out, 'reward_display.tsv', [src, 'strings: d1-manifest-strings-en.json.gz sha256 ' + sha256(strings),
@@ -344,7 +394,7 @@ def main():
         csrc = ('COMMUNITY STAND-IN: nruble/cryptarch-guide (GPL-3.0) rewardBoxData.json sha256 '
                 + sha256(os.path.join(a.cryptarch, 'rewardBoxData.json')))
         write(a.out, 'engram_pools.tsv', [csrc, gen.replace('Bungie data', 'community data'),
-                                          'slug\ttier\tbucket\tlegacy\titems'], engram_pools(a.cryptarch))
+                                          'slug\ttier\tbucket\tlegacy\titems\tengrams (the only ones that open this pool; - = the rule by tier and slot)'], engram_pools(a.cryptarch))
         msrc = ('COMMUNITY STAND-IN: nruble/cryptarch-guide (GPL-3.0) activityPageData.json sha256 '
                 + sha256(os.path.join(a.cryptarch, 'activityPageData.json')))
         write(a.out, 'mark_limits.tsv', [msrc, gen.replace('Bungie data', 'community data'),

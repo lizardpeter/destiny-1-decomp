@@ -29,6 +29,14 @@ struct KeyEntry {
     name: Option<serde_json::Value>,
     #[serde(default)]
     start: Option<serde_json::Value>,
+    /// `public` or `tester`; absent means `tester`. Anything else, null included, skips the record.
+    #[serde(default, deserialize_with = "present")]
+    tier: Option<serde_json::Value>,
+}
+
+/// Some(value) for any present field, null included (a plain `Option` would turn null into None).
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<serde_json::Value>, D::Error> {
+    serde_json::Value::deserialize(d).map(Some)
 }
 
 /// The tester's game account, passed to their server set (`D1R_NPID`, `D1R_ACCOUNT`, `D1R_START`).
@@ -47,6 +55,8 @@ pub struct Account {
 pub struct KeyHit {
     pub tester: String,
     pub account: Option<Account>,
+    /// tier=public: a keyless Our servers player (orbit and together only, one session).
+    pub public: bool,
 }
 
 pub fn valid_account_id(a: &str) -> bool {
@@ -112,14 +122,39 @@ pub fn sha256_hex(key: &str) -> String {
 }
 
 struct Loaded {
-    content_hash: [u8; 32],
+    /// Hash of the last file content seen (good or bad). None after a read failure, so a file that
+    /// comes back with the previous content is parsed again.
+    content_hash: Option<[u8; 32]>,
     entries: Vec<(String, KeyHit)>, // (hex digest, hit)
     checked: Instant,
+    /// Since when the file has been missing or unparseable; None while it is healthy.
+    failing_since: Option<Instant>,
+    /// Consecutive reload checks that found the file missing or unparseable.
+    failures: u64,
+    /// The "grace expired" error was already logged for this failure run.
+    expiry_logged: bool,
 }
 
 pub struct KeyStore {
     path: PathBuf,
+    /// How long a missing or unparseable file keeps the last good keys for NEW connections.
+    grace: Duration,
+    /// Serialises whole refreshes (read + parse + swap) so a stale read cannot overwrite a newer
+    /// one. Never held by lookups; they only take `cur`, briefly and never across file IO.
+    refresh_gate: Mutex<()>,
     cur: Mutex<Loaded>,
+}
+
+/// Default grace before a missing or unparseable keys file stops admitting new connections.
+pub const DEFAULT_KEYS_GRACE: Duration = Duration::from_secs(60);
+
+/// `D1R_KEYS_GRACE_SECS`: seconds (0 = fail closed at once); invalid or unset means the default.
+fn grace_from_env() -> Duration {
+    std::env::var("D1R_KEYS_GRACE_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(Duration::from_secs)
+        .unwrap_or(DEFAULT_KEYS_GRACE)
 }
 
 fn parse(bytes: &[u8]) -> anyhow::Result<Vec<(String, KeyHit)>> {
@@ -130,7 +165,26 @@ fn parse(bytes: &[u8]) -> anyhow::Result<Vec<(String, KeyHit)>> {
             tracing::warn!("keys file: skipping an entry with an invalid tester id");
             continue;
         }
-        let account = parse_account(&e);
+        let public = match &e.tier {
+            None => false,
+            Some(serde_json::Value::String(t)) if t == "tester" => false,
+            Some(serde_json::Value::String(t)) if t == "public" => true,
+            _ => {
+                tracing::warn!("keys file: skipping an entry with an unknown tier");
+                continue;
+            }
+        };
+        let mut account = parse_account(&e);
+        // One Guardian name, one account: a name already held by another account (case aside) is refused
+        // for this key, which keeps working without the account.
+        if let Some(a) = &account {
+            let taken = entries.iter().filter_map(|(_, h): &(String, KeyHit)| h.account.as_ref())
+                .any(|o| o.name.eq_ignore_ascii_case(&a.name) && o.account != a.account);
+            if taken {
+                tracing::warn!(tester = %e.tester, "keys file: the Guardian name is already another account's; this key gets no account");
+                account = None;
+            }
+        }
         if account.is_none() && (e.account.is_some() || e.name.is_some() || e.start.is_some()) {
             let any = e.account.is_some()
                 || e.name.is_some()
@@ -147,6 +201,7 @@ fn parse(bytes: &[u8]) -> anyhow::Result<Vec<(String, KeyHit)>> {
             KeyHit {
                 tester: e.tester,
                 account,
+                public,
             },
         ));
     }
@@ -155,42 +210,114 @@ fn parse(bytes: &[u8]) -> anyhow::Result<Vec<(String, KeyHit)>> {
 
 impl KeyStore {
     pub fn open(path: PathBuf) -> anyhow::Result<Self> {
+        Self::open_with_grace(path, grace_from_env())
+    }
+
+    pub fn open_with_grace(path: PathBuf, grace: Duration) -> anyhow::Result<Self> {
         let bytes = std::fs::read(&path)?;
         let entries = parse(&bytes)?;
         Ok(KeyStore {
             path,
+            grace,
+            refresh_gate: Mutex::new(()),
             cur: Mutex::new(Loaded {
-                content_hash: Sha256::digest(&bytes).into(),
+                content_hash: Some(Sha256::digest(&bytes).into()),
                 entries,
                 checked: Instant::now(),
+                failing_since: None,
+                failures: 0,
+                expiry_logged: false,
             }),
         })
     }
 
-    /// Re-read when the content changed. A file that cannot be read or parsed keeps the previous
-    /// keys.
+    /// Consecutive reload checks that found the keys file missing or unparseable (0 = healthy).
+    pub fn failures(&self) -> u64 {
+        self.cur.lock().unwrap().failures
+    }
+
+    /// True while the failure has lasted longer than the grace: new connections get no keys.
+    fn closed(&self, cur: &Loaded) -> bool {
+        cur.failing_since.is_some_and(|t| t.elapsed() > self.grace)
+    }
+
+    /// Re-read when the content changed. The file IO and parse happen outside the lock; only the
+    /// swap is under it. A file that cannot be read or parsed keeps the previous keys for
+    /// established connections and, after the grace, admits no new ones (one log line per change).
+    ///
+    /// A handshake lookup (`force == false`) that finds another refresh already running skips its
+    /// own and goes on with the current set, so it waits only for the brief `cur` lock. `poll`
+    /// (`force == true`) waits its turn.
     fn refresh(&self, force: bool) {
+        let _gate = if force {
+            self.refresh_gate.lock().unwrap_or_else(|e| e.into_inner())
+        } else {
+            match self.refresh_gate.try_lock() {
+                Ok(g) => g,
+                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => return,
+            }
+        };
+        {
+            let mut cur = self.cur.lock().unwrap();
+            if !force && cur.checked.elapsed() < LOOKUP_THROTTLE {
+                return;
+            }
+            cur.checked = Instant::now();
+        }
+        let (hash, parsed) = match std::fs::read(&self.path) {
+            Ok(bytes) => {
+                let h: [u8; 32] = Sha256::digest(&bytes).into();
+                let mut cur = self.cur.lock().unwrap();
+                if cur.content_hash == Some(h) {
+                    // unchanged: a bad file stays a failure, a good one stays healthy
+                    if cur.failing_since.is_some() {
+                        cur.failures += 1;
+                    }
+                    self.note_expiry(&mut cur);
+                    return;
+                }
+                drop(cur);
+                (Some(h), parse(&bytes))
+            }
+            Err(e) => (None, Err(anyhow::Error::from(e))),
+        };
         let mut cur = self.cur.lock().unwrap();
-        if !force && cur.checked.elapsed() < LOOKUP_THROTTLE {
-            return;
-        }
-        cur.checked = Instant::now();
-        let Ok(bytes) = std::fs::read(&self.path) else { return };
-        let h: [u8; 32] = Sha256::digest(&bytes).into();
-        if h == cur.content_hash {
-            return;
-        }
-        cur.content_hash = h; // also for a bad file, so it is not retried and re-logged
-        match parse(&bytes) {
+        cur.content_hash = hash;
+        match parsed {
             Ok(entries) => {
                 tracing::info!("keys file reloaded: {} entries", entries.len());
                 cur.entries = entries;
+                if cur.failing_since.take().is_some() {
+                    tracing::info!("keys file is readable again");
+                }
+                cur.failures = 0;
+                cur.expiry_logged = false;
             }
-            Err(e) => tracing::warn!("keys file reload failed, keeping old keys: {e}"),
+            Err(e) => {
+                cur.failures += 1;
+                if cur.failing_since.is_none() {
+                    cur.failing_since = Some(Instant::now());
+                    cur.expiry_logged = false;
+                    tracing::error!(
+                        "keys file missing or unparseable ({e}): keeping the last good keys for {} s, then refusing new connections",
+                        self.grace.as_secs()
+                    );
+                }
+            }
+        }
+        self.note_expiry(&mut cur);
+    }
+
+    fn note_expiry(&self, cur: &mut Loaded) {
+        if self.closed(cur) && !cur.expiry_logged {
+            cur.expiry_logged = true;
+            tracing::error!("keys file still unusable after the grace: no new connections are admitted");
         }
     }
 
-    /// Re-check the file now and return every tester that still has a key.
+    /// Re-check the file now and return every tester that still has a key. During a failure the
+    /// last good set is returned, so established connections are not cut off by a bad file.
     pub fn poll(&self) -> HashSet<String> {
         self.refresh(true);
         self.cur
@@ -212,6 +339,9 @@ impl KeyStore {
         self.refresh(false);
         let h = sha256_hex(key);
         let cur = self.cur.lock().unwrap();
+        if self.closed(&cur) {
+            return None; // fail closed for new connections
+        }
         let mut found = None;
         for (digest, hit) in &cur.entries {
             // Compare every entry, without early exit on the first differing byte.
@@ -257,12 +387,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[test]
+    fn tier_parses_and_unknown_fields_are_tolerated() {
+        let body = r#"{"keys":[
+            {"key_sha256":"a1","tester":"alice"},
+            {"key_sha256":"a2","tester":"bobby","tier":"tester","future":{"x":1}},
+            {"key_sha256":"a3","tester":"carol","tier":"public","extra":7},
+            {"key_sha256":"a4","tester":"dave","tier":"admin"},
+            {"key_sha256":"a5","tester":"erin","tier":5},
+            {"key_sha256":"a6","tester":"fred","tier":null}]}"#;
+        let v = parse(body.as_bytes()).unwrap();
+        let got: Vec<(&str, bool)> = v.iter().map(|(_, h)| (h.tester.as_str(), h.public)).collect();
+        assert_eq!(got, [("alice", false), ("bobby", false), ("carol", true)]);
+    }
+
     fn parse_one(extra: &str) -> Option<Account> {
         let body = format!(r#"{{"keys":[{{"key_sha256":"ab","tester":"alice"{extra}}}]}}"#);
         let v = parse(body.as_bytes()).unwrap();
         assert_eq!(v.len(), 1, "the key stays usable");
         assert_eq!(v[0].1.tester, "alice");
         v[0].1.account.clone()
+    }
+
+    #[test]
+    fn a_guardian_name_belongs_to_one_account() {
+        let body = r#"{"keys":[
+            {"key_sha256":"a1","tester":"alice","account":"a000000000001","name":"Ghost","start":"fresh"},
+            {"key_sha256":"a2","tester":"alice","account":"a000000000001","name":"Ghost","start":"fresh"},
+            {"key_sha256":"b1","tester":"bob","account":"a000000000002","name":"gHOST","start":"fresh"}]}"#;
+        let v = parse(body.as_bytes()).unwrap();
+        assert_eq!(v.len(), 3, "every key stays usable");
+        assert!(v[0].1.account.is_some() && v[1].1.account.is_some(), "the same account may hold several keys");
+        assert_eq!(v[2].1.account, None, "another account may not take the name");
     }
 
     #[test]
@@ -355,5 +511,65 @@ mod tests {
         }
         assert!(valid_tester_id("console"));
         assert!(valid_tester_id("com10"));
+    }
+
+    fn key_body(k: &str, t: &str) -> String {
+        format!(r#"{{"keys":[{{"key_sha256":"{}","tester":"{}"}}]}}"#, sha256_hex(k), t)
+    }
+
+    #[test]
+    fn broken_file_keeps_established_then_fails_closed_after_grace() {
+        let dir = std::env::temp_dir().join(format!("d1relay-keys-bad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("keys.json");
+        std::fs::write(&p, key_body("k1", "alice")).unwrap();
+        let ks = KeyStore::open_with_grace(p.clone(), Duration::from_millis(150)).unwrap();
+        std::fs::write(&p, "{ not json").unwrap();
+        // inside the grace: old keys still admit, poll keeps established testers
+        assert!(ks.poll().contains("alice"));
+        assert_eq!(ks.failures(), 1);
+        assert_eq!(ks.lookup("k1").as_deref(), Some("alice"));
+        std::thread::sleep(Duration::from_millis(250));
+        // after the grace: new connections get nothing, established testers are not revoked
+        assert!(ks.poll().contains("alice"));
+        assert_eq!(ks.lookup("k1"), None);
+        assert!(ks.failures() >= 2);
+        // recovery
+        std::fs::write(&p, key_body("k1", "alice")).unwrap();
+        ks.poll();
+        assert_eq!(ks.failures(), 0);
+        assert_eq!(ks.lookup("k1").as_deref(), Some("alice"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn deleted_file_fails_closed_and_same_content_recovers() {
+        let dir = std::env::temp_dir().join(format!("d1relay-keys-del-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("keys.json");
+        std::fs::write(&p, key_body("k1", "alice")).unwrap();
+        let ks = KeyStore::open_with_grace(p.clone(), Duration::ZERO).unwrap();
+        std::fs::remove_file(&p).unwrap();
+        ks.poll();
+        std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(ks.lookup("k1"), None);
+        // the very same content coming back must recover
+        std::fs::write(&p, key_body("k1", "alice")).unwrap();
+        ks.poll();
+        assert_eq!(ks.lookup("k1").as_deref(), Some("alice"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn parsed_file_that_drops_a_key_still_revokes() {
+        let dir = std::env::temp_dir().join(format!("d1relay-keys-rev-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("keys.json");
+        std::fs::write(&p, key_body("k1", "alice")).unwrap();
+        let ks = KeyStore::open_with_grace(p.clone(), DEFAULT_KEYS_GRACE).unwrap();
+        std::fs::write(&p, r#"{"keys":[]}"#).unwrap();
+        assert!(ks.poll().is_empty());
+        assert_eq!(ks.lookup("k1"), None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -874,7 +874,9 @@ class TeleportCompletion(unittest.TestCase):
         report = ({"target": [112, 0x811C9DC5], "state": 4} if delay
                   else {"current": [112, 0x811C9DC5], "state": 0})
         reported, worlds = False, []
-        deadline = time.monotonic() + 2
+        # Wait for the condition asserted below (finish, drop, then the next teleport), bounded
+        # generously: a loaded CI runner can take far longer than the 0.12 s settle period.
+        deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             c.notify(bap.AH_CLIENT_STATE if reported and repeat_report else 15,
                      json.dumps(report).encode() if reported and repeat_report else b"\0")
@@ -886,7 +888,10 @@ class TeleportCompletion(unittest.TestCase):
                 if world.get("teleport") == [1, 112, 0x811C9DC5] and not reported:
                     c.notify(bap.AH_CLIENT_STATE, json.dumps(report).encode())
                     reported = True
-            if any(w.get("teleport") == [1, 24, 0x68935472] for _, w in worlds):
+            seen_finish = next((t for t, w in worlds if w.get("teleport") == [3, 112, 0x811C9DC5]), None)
+            if (seen_finish is not None
+                    and any(t > seen_finish and w.get("teleport") is None for t, w in worlds)
+                    and any(w.get("teleport") == [1, 24, 0x68935472] for _, w in worlds)):
                 break
 
         finished = [(t, w) for t, w in worlds if w.get("teleport") == [3, 112, 0x811C9DC5]]

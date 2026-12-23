@@ -25,5 +25,6 @@ script main():
     o_scan_body.create()
     o_invisible_ghost_hack.create()
     bundle_2abcc44b.begin_cutters()
+    pt_scan_body.reset()
     sleep_until(pt_scan_body.is_triggered())
     obj_scannables.finish()

@@ -28,21 +28,21 @@
 //! | row `+0x110` | rewards count (i32, 3 bits) | 0: rewards reach the client through the profile |
 //! | `+0x4A10` | team count (i32, 4 bits), rows at `+0x4A14`, stride 56 (`0x808008A2`) | the teams, at most 12 |
 //! | team `+0` | team (i8, 6 bits) | the team id |
-//! | team `+1` | a bool, meaning open | 0 |
+//! | team `+1` | active (bool): the UI store copy `0x8005C0` skips a team whose `+1` is 0 | 0; stream R sets 1 ([`TEAM_ACTIVE`]) |
 //! | team `+4` | stat count (i32, 4 bits), stats (f32) at `+8` | the team column table |
 //! | `+0x4CB4` | global count (i32, 5 bits), values (f32) at `+0x4CB8` | the global column table |
 //! | `+0x4D18` | notification count (i32, 2 bits), rows at `+0x4D1C`, stride 16 (`0x8080099A`) | the notifications, at most 2 |
 //! | note `+0` / `+4` / `+0xC` | name hash (u32) / identity (8 bytes) / team (i8) | |
 //! | `+0x4D3C` | the display category (raw u32) | FNV-1 of nothing, as the post-game run served it |
-//! | `+0x4D40` | `0x8080055B` (i32, raw u64), meaning open | 0 |
+//! | `+0x4D40` | `0x8080055B`: the match clock, i32 world ticks elapsed in play ([`CLOCK_TICKS`]) and the u64 activity-host id ([`CLOCK_HOST`]) | 0; stream R fills it once play starts |
 //!
-//! **The columns are content, and only three are known.** A stat block is a list of f32 slots in
-//! the order of the activity mode's scoreboard definition. The post-game run read definition
-//! `0x80AA3EE6`'s list (23 stats: `kills` at 0, `precision_kills` at 18, `deaths` at 22, each the
-//! FNV-1 of its name). [`Columns::default`] is that list with the 20 unnamed slots left empty;
-//! `D1_AH_CRUCIBLE_COLUMNS` replaces it. Which definition each Crucible mode uses, and the team and
-//! global lists, are not in the exported content (the strikes/raids/Crucible note): the team list
-//! defaults to `score` in slot 0, a **stand-in**, and the global list to nothing.
+//! **The columns are content.** A stat block is a list of f32 slots in the order of the activity
+//! mode's scoreboard definition. The post-game run read definition `0x80AA3EE6`'s list (23 stats:
+//! `kills` at 0, `precision_kills` at 18, `deaths` at 22, each the FNV-1 of its name):
+//! [`Columns::default`], for missions. Every Crucible mode's definition starts with the same 30
+//! stats instead ([`Columns::crucible`]): `deaths` is at 19 and `score` at 20, where the mission
+//! list has a death counter. Their team lists start with `score`; the global list is unknown and
+//! left empty. `D1_AH_CRUCIBLE_COLUMNS` replaces them.
 //!
 //! ## The lifetime's named values (`score_to_win`)
 //!
@@ -88,6 +88,14 @@ pub const TEAM_ID: usize = 0x0;
 pub const TEAM_STAT_COUNT: usize = 0x4;
 pub const TEAM_STATS: usize = 0x8;
 pub const TEAM_STAT_CAPACITY: usize = 12;
+/// Team `+1`: the team row is active. 56578 eboot address, unverified: the UI store copy
+/// `0x8005C0` reads the rows at `+0x4A14` with stride `0x38` and skips a row whose `+1` is 0
+/// (`0x8005F4..0x800608`). Read from the code, not from a run.
+pub const TEAM_ACTIVE: usize = 0x1;
+/// Crucible team ids start at 16. 56578 eboot address, unverified: the store passes the team id
+/// to `0x801470` (`0x8006C8`), which resolves it through `0x51E9A0`; that it maps `id - 16` to the
+/// team slot was read once (10 Dec) and has not been traced again. The single reading here.
+pub const CRUCIBLE_TEAM_BASE: i8 = 16;
 
 pub const GLOBAL_COUNT: usize = 0x4CB4;
 pub const GLOBAL_VALUES: usize = 0x4CB8;
@@ -97,6 +105,14 @@ pub const NOTE_COUNT: usize = 0x4D18;
 pub const NOTE_ROWS: usize = 0x4D1C;
 pub const NOTE_STRIDE: usize = 16;
 pub const NOTE_CAPACITY: usize = 2;
+
+/// The match clock (`0x8080055B`). 56578 eboot address, unverified: the HUD store fill (`0x7FF9B0`)
+/// passes the scoreboard's copy of this field to `0x533360` (`0x7FFD0B..0x7FFD1D`), which resolves
+/// the host id and turns the ticks into seconds at store `+0x47E8`; at lifetime 3 it adds the time
+/// since the row arrived (`0x7FFD22..0x7FFD43`). With host id 0 the lookup fails and the HUD clock
+/// stays at 0:01 (one native run, 13 Dec, hooked at `0x7FFD22`).
+pub const CLOCK_TICKS: usize = 0x4D40;
+pub const CLOCK_HOST: usize = 0x4D48;
 
 pub const CATEGORY: usize = 0x4D3C;
 
@@ -120,18 +136,39 @@ pub struct Columns {
 }
 
 impl Default for Columns {
-    /// Definition `0x80AA3EE6`'s 23 player stats as far as they are named (kills 0, precision
-    /// kills 18, deaths 22); the team score in team slot 0 (**stand-in**); no global stats.
+    /// Definition `0x80AA3EE6`'s 23 player stats, in the order of its stat array (`+0x40`), named
+    /// by their hashes. The `*_ratio` slots are the definition's derived stats (a counter over
+    /// kills). Slot 20 counts the same incident as `deaths` (`player_died`), so it is filled from
+    /// the host's `deaths`. A stat the host does not track is sent as 0. The team score in team
+    /// slot 0 is a **stand-in**; no global stats.
     fn default() -> Self {
-        let mut player = vec![None; 23];
-        player[0] = Some(fnv1("kills"));
-        player[18] = Some(fnv1("precision_kills"));
-        player[22] = Some(fnv1("deaths"));
+        const PLAYER: [&str; 23] = [
+            "kills", "assists", "orbs_gathered", "melee_kills", "precision_kill_ratio", "melee_kill_ratio",
+            "super_kills", "super_kill_ratio", "grenade_kills", "grenade_kill_ratio", "primary_kills",
+            "primary_kill_ratio", "special_kills", "special_kill_ratio", "heavy_kills", "heavy_kill_ratio",
+            "close_calls", "rescues", "precision_kills", "resurrections", "deaths", "orbs_created", "deaths",
+        ];
+        let player = PLAYER.iter().map(|n| Some(fnv1(n))).collect();
         Self { player, team: vec![Some(fnv1("score"))], global: Vec::new() }
     }
 }
 
 impl Columns {
+    /// The Crucible's list: the 30 player stats every mode's definition starts with, in order (read from the running
+    /// game, 56578, in a Rumble match; what follows them differs per mode and is not sent). `None`: a stat with no
+    /// known name. `damage_assists` and `player_deaths` are filled from the host's `assists` and `deaths`.
+    pub fn crucible() -> Self {
+        const PLAYER: [Option<&str>; 30] = [
+            Some("kills"), Some("melee_kills"), Some("precision_kill_ratio"), Some("melee_kill_ratio"), Some("super_kills"),
+            Some("super_kill_ratio"), Some("grenade_kills"), Some("grenade_kill_ratio"), Some("primary_kills"),
+            Some("primary_kill_ratio"), Some("special_kills"), Some("special_kill_ratio"), Some("heavy_kills"),
+            Some("heavy_kill_ratio"), Some("close_calls"), Some("rescues"), Some("precision_kills"), Some("deaths"),
+            Some("orbs_created"), Some("deaths"), Some("score"), Some("assists"), None, None, Some("kd_ratio"), None, None,
+            Some("time_alive"), Some("time_alive_rate"), Some("longest_life"),
+        ];
+        Self { player: PLAYER.iter().map(|n| n.map(fnv1)).collect(), ..Self::default() }
+    }
+
     /// Parse a column file: three sections `player:`, `team:` and `global:` (a bare list is the
     /// player section), one column per line in order, each a stat name, an FNV-1 hash (`0x…`) or
     /// `-` for an unnamed slot. `#` starts a comment.
@@ -183,15 +220,69 @@ impl Columns {
         Ok(c)
     }
 
-    /// `D1_AH_CRUCIBLE_COLUMNS` (a file), else the default.
+    /// `D1_AH_CRUCIBLE_COLUMNS` (a file), else the Crucible's list.
     pub fn from_env() -> Result<Self, String> {
         match std::env::var("D1_AH_CRUCIBLE_COLUMNS") {
             Ok(p) if !p.trim().is_empty() => {
                 let text = std::fs::read_to_string(p.trim()).map_err(|e| format!("{}: {e}", p.trim()))?;
                 Self::parse(&text)
             }
-            _ => Ok(Self::default()),
+            _ => Ok(Self::crucible()),
         }
+    }
+}
+
+/// Per-player PvE totals. The wire order comes from Columns, as in Crucible.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MissionScore {
+    pub kills: u32,
+    pub deaths: u32,
+    pub orbs_created: u32,
+}
+
+impl MissionScore {
+    pub(crate) fn stats(self) -> Vec<crate::pvp::StatEntry> {
+        [("kills", self.kills), ("deaths", self.deaths), ("orbs_created", self.orbs_created)]
+            .into_iter()
+            .map(|(name, value)| crate::pvp::StatEntry { name_hash: fnv1(name), value: f64::from(value) })
+            .collect()
+    }
+}
+
+/// One scheduled mission belongs to one connection. Only the display reward
+/// comes from the list. The join, incident chains and mission clock own the rest.
+#[derive(Clone, Copy, Debug)]
+pub struct MissionResult {
+    pub player: [u8; 8],
+    pub score: MissionScore,
+    pub ticks: i32,
+    pub host: u64,
+}
+
+impl MissionResult {
+    pub fn apply(self, params: &mut d1_oracle::sensor::SensorPhaseUpdate) -> Result<(), String> {
+        use crate::pvp::PlayerStatsEntry;
+        let mut boards = params.clients.iter_mut().filter_map(|c| c.a_value.as_mut())
+            .filter(|(tag, _)| *tag == TAG);
+        let (_, template) = boards.next().ok_or("missing scoreboard")?;
+        if boards.next().is_some() || template.len() != SIZE || template[..4] != 1i32.to_le_bytes() {
+            return Err("expected a single-player scoreboard".into());
+        }
+        let state = ScoreboardState {
+            players: vec![PlayerStatsEntry {
+                character_key: String::new(), team: None,
+                stats: self.score.stats(),
+            }],
+            global: Vec::new(), notifications: Vec::new(), teams: Vec::new(),
+        };
+        let mut row = image(&state, &Columns::default(), &|_| Some(self.player));
+        let rewards = PLAYER_ROWS + ROW_REWARD_COUNT..PLAYER_ROWS + PLAYER_STRIDE;
+        row[rewards.clone()].copy_from_slice(&template[rewards]);
+        put_i32(&mut row, CLOCK_TICKS, self.ticks);
+        row[CLOCK_HOST..CLOCK_HOST + 8].copy_from_slice(&self.host.to_le_bytes());
+        *template = row;
+        crate::generated::rename_player_bundles(params, self.player);
+        Ok(())
     }
 }
 
@@ -486,5 +577,33 @@ mod tests {
         assert_eq!(id, [0xD1, 0, 0, 0, 0, 0, 0x02, 0x01]);
         assert_eq!(Some(id), crate::row_encoders::player_key_of_identity(&identity));
         assert_eq!(native_identity(&identity[..0x1F]), None, "a short identity names nobody");
+    }
+
+    #[test]
+    fn the_player_columns_carry_the_definitions_stat_hashes_in_order() {
+        // Definition 0x80AA3EE6's stat array (+0x40), read from the 56578 content.
+        let want: [u32; 23] = [
+            0x232708fc, 0xdad09fcf, 0xb184cd9c, 0xafb554ad, 0x8f6f8162, 0xc4dd4512, 0xe30c1684, 0x4cdadc39, 0xd044ef93,
+            0x54e5f1d4, 0xd0c749b3, 0x3ae1f134, 0x0dc48030, 0xda2ecc05, 0xf1367c24, 0xe1c8c219, 0x208fb8e1, 0x98a3d131,
+            0x0ea6079d, 0x5a4ac67f, 0x66d62ad4, 0xab04a796, 0xcfc7f8d0,
+        ];
+        let got = Columns::default().player;
+        for (i, (g, w)) in got.iter().zip(want).enumerate() {
+            // Slot 20 is a second deaths counter, filled from the host's `deaths`.
+            let w = if i == 20 { 0xcfc7f8d0 } else { w };
+            assert_eq!(*g, Some(w), "slot {i}");
+        }
+        assert_eq!(got.len(), 23);
+    }
+
+    #[test]
+    fn a_crucible_row_shows_the_score_where_the_mission_list_has_deaths() {
+        // The stat hashes at 19-21 of the Crucible definitions: deaths, score, damage_assists.
+        let c = Columns::crucible();
+        assert_eq!((c.player.len(), c.player[19], c.player[20], c.player[21]), (30, Some(0xcfc7f8d0), Some(fnv1("score")), Some(fnv1("assists"))));
+        let b = image(&state(), &c, &ids);
+        let f = |row: usize, col: usize| f32::from_le_bytes(b[PLAYER_ROWS + PLAYER_STRIDE * row + ROW_STATS + 4 * col..][..4].try_into().unwrap());
+        assert_eq!((f(0, 0), f(0, 19), f(0, 20)), (3.0, 1.0, 300.0));
+        assert_eq!((f(1, 0), f(1, 19), f(1, 20)), (0.0, 3.0, 0.0), "three deaths are not a score");
     }
 }

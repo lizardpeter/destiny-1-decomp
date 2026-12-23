@@ -18,7 +18,7 @@ script init(): pass
 script complete(): pass
 
 script main():
+    bundle_0c6ea3a4.begin_counterattack()
     eliminate_cabal.announce()
-    bundle_0c6ea3a4.begin_assault()
     sleep_until(bundle_0c6ea3a4.assault_cleared())
     eliminate_cabal.finish()

@@ -7,13 +7,19 @@
 # one run of the live capture shows them: goto (the trigger has no volume row and is bound to the
 # phase's location row, strength; active in slice 40 and again in 88) and kill (active in 88). The
 # two music triggers (pt_music_str_start, pt_music_str_alt) are declared; the music is not
-# written. The Strength bundle's squads (enc_strength_m3: the cave, the guards, the stairs, the
-# pushes and the exploders, placed in the order one run of the live capture lists them, served on
-# the entry to slice 88) are placed as the kill starts and it is done once they are dead (ours:
-# which squads it counts is not observed).
+# written. The Strength bundle (enc_strength_m3) follows the 56578 reference as the kill starts
+# (the reference starts it on the bubble volume, which the party has crossed by then): the two
+# guard squads go in on their task, the thrall and the entry guards at their own volumes, the
+# stairs squads a few seconds after the stairs volume. The reference's kill objective counts eight
+# deaths of the guards; here it is done once the two guard squads are dead OR a player has entered
+# the objective volume (pt_obj with tv_obj), whichever comes first (stand-in, ours: a tester found
+# the scan held back by enemies that stayed standing; the reference resets pt_obj as the guards
+# are placed and does not read it). The reference's cave squads are not placed (the reference does
+# not place them).
 
-act_moon_m3_lowercitadel_goto_area pf_objective_goto
-act_moon_m3_lowercitadel_objective pf_objective_kill
+@hard_wipe()
+act_moon_m3_lowercitadel_goto_area_nav pf_objective_goto
+act_moon_m3_lowercitadel_objective_nav pf_objective_kill
 location strength
 encounter_handle enc_strength_m3
 trigger_volume tv_music_str_start
@@ -30,9 +36,10 @@ def user_import():
 
 script main():
     pf_objective_goto.announce()
+    enc_strength_m3.open_doors()  # stand-in (ours): opened when the area's objective starts
     sleep_until(pf_objective_goto.reached())
     pf_objective_goto.finish()
     pf_objective_kill.announce()
     enc_strength_m3.begin_kill()
-    sleep_until(enc_strength_m3.kill_cleared())
+    sleep_until(enc_strength_m3.kill_gate_open())
     pf_objective_kill.finish()

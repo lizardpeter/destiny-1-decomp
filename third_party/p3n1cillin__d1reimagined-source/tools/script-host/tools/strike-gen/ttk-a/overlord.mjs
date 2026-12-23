@@ -12,17 +12,25 @@ const LIVE = `    sleep_until(c_player_script_utilities.all_players_are_ready())
 write(`${OUT}/${W}/es/${W}/${W}_placement.esu`, HDR + `#
 # es${BS}${W}${BS}${W}_placement.esu
 #
-` + wrapComment(`The interaction that opens the boss fight (rows overlord_crux_boss_phase.pf_interact_boss_placement._object and ._object_filter in the phase bundle). The object is an interactable bound to the object row, used once a player has used it; the filter is declared and not used. Our name for the class.`) + `
+` + wrapComment(`The interaction that opens the boss fight (rows overlord_crux_boss_phase.pf_interact_boss_placement._object and ._object_filter in the phase bundle). The object is an interactable bound to the object row, usable by the players holding an activity flag the class raises when it arms (the filter lets those players use it), and used once a player has used it. Our name for the class.`) + `
 object _object
 object_filter _object_filter
+activity_flag _activity_flag
 interactable _use
 
 def user_import():
     _use.import_only_bind(_object)
+    _activity_flag.import_only_bind("${W}_interact")
+    _activity_flag.import_only_bind(_object.import_identifier())
 
 def arm():
     _object.create()
-    _use.enable_all_players()
+    _object_filter.add_players_with_activity_flag(_activity_flag)
+    _use.set_enabled_player_filter(_object_filter)
+    _activity_flag.activate()
+
+def disarm():
+    _activity_flag.clear()
 
 def used():
     return _use.is_active()
@@ -41,13 +49,15 @@ def used():
   const tank = B.sq("sq_tank");
   const tankMember = B.pick(2, "sq_tank__tank")[0];
   B.one("pt_anchor_back");
+  const door = "objective_overlord_door_to_tank";
+  const bayOrders = B.orders(door, bay), hallOrders = B.orders(door, hall);
   encounter(W, "enc_hold_overlord", "0xEFF1B0C8", `The hold: the encounter of hold_goto, hold_door and hold_tank, in the bundle whose group id is 0xeff1b0c8 (slice set 96, region hold; its name was not found, so the file name is ours and the bundle is written as its hash). The engine bay squads, the hall squads and the firing line, then the tank with its guards, its three rounds of adds and the two named squads. The Taken variants (names ending in _taken) and the Taken turrets and goto-deck squads are not placed. Authored from the row names (the bundle's objectives are objective_overlord_hold, _door_to_tank and _goto_deck, in this order); the order of the squads is ours. Not written: the vents, the mines, the ammo crates, the fx objects and the volumes pt_deck and tv_deck (the walk to the deck is the deck phase's own).`,
     B.decls().replace(/^/, "bool bay_done = false\nbool hall_done = false\nbool tank_done = false\n"), `
 def begin_bay():
     sc_bay.wake()
 
 script sc_bay():
-    fight(${L(bay)})
+${bayOrders}    fight(${L(bay)})
     bay_done = true
 
 def bay_cleared():
@@ -57,7 +67,7 @@ def begin_hall():
     sc_hall.wake()
 
 script sc_hall():
-    fight(${L(hall)})
+${hallOrders}    fight(${L(hall)})
     fight(${L(line)})
     hall_done = true
 
@@ -248,7 +258,7 @@ script main():
     sleep_until(enc_crux_overlord.bosses_dead())
     pf_kill_bosses.finish()
 `);
-mission(W, 7, 7, phases[6][0], "the end of the strike. The phase row carries nothing but its utilities: when the bosses are down the strike is complete and the lifetime ends the game after the results (30 follows the restored scripts' usage, unverified).",
+mission(W, 7, 7, phases[6][0], "the end of the strike. The phase row carries nothing but its utilities: when the bosses are down the strike is complete and the lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified).",
   ``, `
 script main():
     sleep(3)

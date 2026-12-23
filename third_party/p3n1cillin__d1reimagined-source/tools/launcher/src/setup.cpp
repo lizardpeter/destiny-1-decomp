@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// D1 Reimagined launcher - first-run setup logic (see d1l/setup.h).
+// Project Tiger launcher - first-run setup logic (see d1l/setup.h).
 #include "d1l/setup.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cctype>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <system_error>
@@ -61,7 +63,11 @@ const KnownTitle* knownTitle(const std::string& name) {
 // A text value of sce_sys/param.sfo ("" when the file or key is missing or malformed): the public SFO layout, as in
 // tools/ps4_setup/D1Sfo.ps1 (header 20 bytes: "\0PSF", version, key table, data table, count; entries of 16 bytes
 // { key offset u16, format u16, length u32, max length u32, data offset u32 }). Only text formats 0x0004 and 0x0204.
+constexpr std::uintmax_t kMaxSfoBytes = 1u << 20;
 std::string sfoText(const fs::path& dir, std::string_view key) {
+    std::error_code sizeEc;
+    const auto size = fs::file_size(dir / "sce_sys" / "param.sfo", sizeEc);
+    if (sizeEc || size > kMaxSfoBytes) return {};  // a real param.sfo is a few KB: anything big is not one, and is not read
     std::ifstream in(dir / "sce_sys" / "param.sfo", std::ios::binary);
     if (!in) return {};
     const std::string b((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -128,14 +134,66 @@ bool findUpdateOf(const fs::path& base, fs::path& update) {
     const std::string bn = forward(base.filename());
     const std::string title = sfoText(base, "TITLE_ID");
     std::vector<fs::path> same;
+    fs::path patchNamed;  // a <base>-patch folder: used only when no <base>-UPDATE exists (as Resolve-D1Dump: the emulator probes -UPDATE first)
     for (const fs::path& s : siblingDumps(base)) {
         if (sfoText(s, "CATEGORY") != "gp") continue;
-        if (isUpdateNameFor(forward(s.filename()), bn)) { update = s; return true; }
+        const std::string sn = forward(s.filename());
+        if (equalsNoCase(sn, bn + "-UPDATE")) { update = s; return true; }
+        if (isUpdateNameFor(sn, bn)) { patchNamed = s; continue; }
         if (!title.empty() && sfoText(s, "TITLE_ID") == title) same.push_back(s);
     }
+    if (!patchNamed.empty()) { update = patchNamed; return true; }
     if (same.size() != 1) return false;
     update = same.front();
     return true;
+}
+
+// The limits of the one-level-out search (nearbyDumps): no drive scan, however the folders around the pick are laid out.
+constexpr int kNearbyFolderCap = 200;      // folders whose param.sfo is looked at, in all
+constexpr int kNearbyEntryCap = 2000;      // directory entries visited, in all (files count too)
+constexpr int kNearbyChildFolderCap = 32;  // folders read inside any one neighbour, so one crowded folder cannot starve the others
+constexpr int kNearbyChildEntryCap = 64;   // entries visited inside any one neighbour
+
+std::string nearbyMoveBase(const fs::path& base, const fs::path& update) {
+    const std::string bn = forward(base.filename());
+    return "The update folder '" + forward(update.filename()) + "' (" + forward(update) + ") is not next to the base folder '" + bn +
+           "'. The emulator only uses an update that is in the same folder as the base and named '" + bn + "-UPDATE'. Move it into " +
+           forward(base.parent_path()) + " and name it '" + bn + "-UPDATE'; nothing was moved for you.";
+}
+
+std::string nearbyPartly(const fs::path& base) {
+    const std::string bn = forward(base.filename());
+    return "The folders around '" + bn + "' were only partly searched (too many to check). If you have the 1.33 update, put it in the same folder as '" +
+           bn + "' and name it '" + bn + "-UPDATE'.";
+}
+
+// What Setup says about a base folder with no update beside it (DumpPick::warning); "" when there is nothing to say. Only the choice made
+// at save time runs this (pickDumpFolderNearby): it lists folders and reads files, so it never runs per frame. A merged 1.33 base needs none.
+std::string nearbyBaseWarning(const fs::path& base) {
+    try {
+        const std::string version = sfoText(base, "VERSION");
+        if (version == "01.33") return {};
+        const std::string bn = forward(base.filename());
+        NearbyStats st;
+        const std::vector<fs::path> near = nearbyDumps(base, sfoText(base, "TITLE_ID"), "gp", &st);
+        if (near.size() == 1) return nearbyMoveBase(base, near.front());
+        if (near.size() > 1) {
+            return std::to_string(near.size()) + " update folders for " + sfoText(base, "TITLE_ID") + " were found near the base folder '" + bn +
+                   "', so none was chosen. Keep only the update you want, put it in the same folder as '" + bn + "' and name it '" + bn +
+                   "-UPDATE'; nothing was moved for you.";
+        }
+        if (version == "01.00" && st.capped) {
+            return "This is the 1.00 base game. The 1.33 update was not found next to it, and the folders around it were only partly searched (too many to check). Put the 1.33 update folder in the same folder as '" +
+                   bn + "' and name it '" + bn + "-UPDATE'.";
+        }
+        if (st.capped) return nearbyPartly(base);
+        if (version == "01.00") {
+            return "This is the 1.00 base game. The 1.33 update was not found next to it. Put the 1.33 update folder (the same CUSA number, category patch) in the same folder as '" +
+                   bn + "' and name it '" + bn + "-UPDATE', or choose the folder that holds both; nothing was moved for you.";
+        }
+    } catch (...) {  // a folder name that cannot be turned into text: say nothing rather than fail the pick
+    }
+    return {};
 }
 
 }  // namespace
@@ -223,7 +281,16 @@ DumpPick pickDumpFolderText(std::string_view text) {
     return pickDumpFolder(pathFromUtf8(cleaned));
 }
 
-DumpPick pickDumpFolder(const fs::path& chosen) {
+DumpPick pickDumpFolderTextNearby(std::string_view text) {
+    const std::string cleaned = cleanPathInput(text);
+    if (cleaned.empty()) return pickDumpFolderText(text);
+    return pickDumpFolderNearby(pathFromUtf8(cleaned));
+}
+
+namespace {
+// The pick itself (cheap: only the chosen folder and its siblings are read). `orphanUpdate` gets the update folder when the pick was an update
+// whose base is not beside it (pickDumpFolderNearby then looks one level out).
+DumpPick pickImpl(const fs::path& chosen, fs::path* orphanUpdate) {
     DumpPick r;
     std::error_code ec;
     if (chosen.empty() || !chosen.is_absolute()) {
@@ -276,6 +343,7 @@ DumpPick pickDumpFolder(const fs::path& chosen) {
     if (pairUpdate.empty() && sfoText(dump, "CATEGORY") == "gp") {
         fs::path base;
         if (!findBaseOf(dump, base)) {
+            if (orphanUpdate) *orphanUpdate = dump;
             r.error = "The " + forward(dump.filename()) + " folder is a game update (category gp) and its base folder was not found next to it. Keep the base and the update dump folders side by side and pick the base.";
             return r;
         }
@@ -292,6 +360,102 @@ DumpPick pickDumpFolder(const fs::path& chosen) {
         if (!isUpdateNameFor(un, bn)) {
             r.note = "The update folder '" + un + "' is not named for the emulator to overlay it. Rename it to '" + bn + "-UPDATE' (next to '" + bn + "'); nothing was renamed for you.";
         }
+    }
+    return r;
+}
+
+}  // namespace
+
+DumpPick pickDumpFolder(const fs::path& chosen) { return pickImpl(chosen, nullptr); }
+
+std::vector<fs::path> nearbyDumps(const fs::path& dir, std::string_view title, std::string_view category, NearbyStats* statsOut, int budgetMs) {
+    NearbyStats st;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budgetMs);
+    const auto outOfTime = [&] { return std::chrono::steady_clock::now() >= deadline; };
+    std::vector<fs::path> found;
+    const fs::path parent = dir.parent_path(), grand = parent.parent_path();
+    if (!title.empty() && !parent.empty() && !grand.empty() && grand != parent) {
+        const auto consider = [&](const fs::path& d) {
+            ++st.folders;
+            if (isDumpDir(d) && sfoText(d, "CATEGORY") == category && sfoText(d, "TITLE_ID") == title) found.push_back(d);
+        };
+        std::vector<fs::path> neighbours;  // the grandparent's direct folders are all looked at first, then each one's children
+        std::error_code ec;
+        fs::directory_iterator it(grand, ec), end;
+        for (; !ec && it != end; it.increment(ec)) {
+            if (st.entries >= kNearbyEntryCap || st.folders >= kNearbyFolderCap || outOfTime()) {
+                st.capped = true;
+                break;
+            }
+            ++st.entries;
+            try {
+                std::error_code e2;
+                if (!it->is_directory(e2) || it->path() == parent) continue;
+                neighbours.push_back(it->path());
+                consider(it->path());
+            } catch (...) {  // a name that cannot be handled: skipped
+            }
+        }
+        for (const fs::path& n : neighbours) {
+            if (st.entries >= kNearbyEntryCap || st.folders >= kNearbyFolderCap || outOfTime()) {  // no budget left for any neighbour
+                st.capped = true;
+                break;
+            }
+            int entries = 0, folders = 0;
+            std::error_code e3;
+            fs::directory_iterator sub(n, e3), subEnd;
+            for (; !e3 && sub != subEnd; sub.increment(e3)) {
+                if (st.entries >= kNearbyEntryCap || st.folders >= kNearbyFolderCap || folders >= kNearbyChildFolderCap || outOfTime()) {
+                    st.capped = true;  // more folders may be left that could hold a game folder
+                    break;
+                }
+                if (entries >= kNearbyChildEntryCap) break;  // a neighbour full of files: its first entries were enough, and that is not "too many folders to check"
+                ++st.entries;
+                ++entries;
+                try {
+                    std::error_code e4;
+                    if (!sub->is_directory(e4)) continue;
+                    ++folders;
+                    consider(sub->path());
+                } catch (...) {
+                }
+            }
+        }
+    }
+    if (statsOut) *statsOut = st;
+    return found;
+}
+
+DumpPick pickDumpFolderNearby(const fs::path& chosen) {
+    fs::path orphan;
+    DumpPick r = pickImpl(chosen, &orphan);
+    try {
+        if (r.ok && r.update.empty() && !r.folder.empty()) {
+            const fs::path base = pathFromUtf8(r.folder);
+            if (sfoText(base, "CATEGORY") == "gd") r.warning = nearbyBaseWarning(base);
+        } else if (!r.ok && !orphan.empty()) {  // an update picked whose base is not beside it
+            NearbyStats st;
+            const std::vector<fs::path> bases = nearbyDumps(orphan, sfoText(orphan, "TITLE_ID"), "gd", &st);
+            const std::string un = forward(orphan.filename());
+            std::string missingFile;
+            if (bases.size() == 1 && !hasDumpFiles(bases.front(), missingFile)) {  // the same file tests as a base picked by hand
+                r.error += " A base folder near it, '" + forward(bases.front().filename()) + "', is incomplete: " + missingFile + " was not found.";
+            } else if (bases.size() == 1) {
+                const std::string bn = forward(bases.front().filename());
+                r.ok = true;
+                r.error.clear();
+                r.folder = forward(bases.front());
+                r.warning = "The base folder '" + bn + "' (" + r.folder + ") is not next to the update folder '" + un +
+                            "'. The emulator only uses an update that is in the same folder as the base and named '" + bn + "-UPDATE'. Move '" + un +
+                            "' (" + forward(orphan) + ") into " + forward(bases.front().parent_path()) + " and name it '" + bn + "-UPDATE'; nothing was moved for you.";
+            } else if (bases.size() > 1) {
+                r.error = std::to_string(bases.size()) + " base folders for " + sfoText(orphan, "TITLE_ID") + " were found near the update folder '" + un +
+                          "', so none was chosen. Pick the base folder you want directly.";
+            } else if (st.capped) {
+                r.error += " The folders around it were only partly searched (too many to check).";
+            }
+        }
+    } catch (...) {  // a folder name that cannot be turned into text: the plain pick stands
     }
     return r;
 }
@@ -316,6 +480,26 @@ bool mergePathsJson(std::string_view existing, std::string_view root, std::strin
     doc["game"] = Json::string(std::string(game));
     doc["shadps4"] = Json::string(std::string(shadps4));
     doc["server_bin"] = Json::string(std::string(serverBin));
+    out = doc.dump() + "\n";
+    return true;
+}
+
+bool refreshReleasePathsJson(std::string_view existing, std::string_view shadps4, std::string_view serverBin, std::string& out) {
+    if (std::all_of(existing.begin(), existing.end(), [](char c) { return std::isspace(static_cast<unsigned char>(c)) != 0; })) return false;
+    if (existing.substr(0, 3) == "\xEF\xBB\xBF") existing.remove_prefix(3);
+    Json doc;
+    std::string error;
+    if (!Json::parse(existing, doc, error) || !doc.isObject()) return false;
+    bool changed = false;
+    const auto point = [&](const char* key, std::string_view value) {
+        const Json* now = doc.find(key);
+        if (!now || !now->isString() || value.empty() || now->asString() == value) return;
+        doc[key] = Json::string(std::string(value));
+        changed = true;
+    };
+    point("shadps4", shadps4);
+    point("server_bin", serverBin);
+    if (!changed) return false;
     out = doc.dump() + "\n";
     return true;
 }
@@ -377,7 +561,7 @@ std::vector<CheckResult> parseCheckOutput(std::string_view text) {
 
 bool allChecksPassed(const std::vector<CheckResult>& checks, unsigned long exitCode) {
     // sku_config is a warning: it is shown as a failed row but never keeps the setup from being ready.
-    return exitCode == 0 && !checks.empty() && std::all_of(checks.begin(), checks.end(), [](const CheckResult& c) { return c.ok || c.id == "sku_config"; });
+    return exitCode == 0 && !checks.empty() && std::all_of(checks.begin(), checks.end(), [](const CheckResult& c) { return c.ok || isWarningCheckId(c.id); });
 }
 
 bool checkFailed(const std::vector<CheckResult>& checks, std::string_view id) {
@@ -408,6 +592,39 @@ std::string describeCheck(const CheckResult& c) {
     return s;
 }
 
+bool isWarningCheckId(std::string_view id) { return id == "sku_config" || id == "old_network" || id == "modules_other" || id == "modules_unread" || id == "packages_missing" || id == kSkuSizeCheckId; }
+
+bool skuConfigHeaderGood(std::string_view firstBytes) {
+    static const char kHead[8] = {1, 0, 0, 0, 0, 0, 0, 0};
+    return firstBytes.size() >= 8 && std::memcmp(firstBytes.data(), kHead, 8) == 0;
+}
+
+bool skuConfigGood(bool exists, unsigned long long size, std::string_view firstBytes) {
+    return exists && skuConfigSizeGood(size) && skuConfigHeaderGood(firstBytes);
+}
+
+CheckResult skuConfigCheck(bool exists, bool readable, unsigned long long size, std::string_view firstBytes) {
+    CheckResult c;
+    c.id = kSkuFileCheckId;
+    if (!exists || (readable && !skuConfigHeaderGood(firstBytes))) {  // missing, or the game's own two header words are wrong: it ends itself, so the start is refused
+        c.detail = kSkuConfigDamagedText;
+        return c;
+    }
+    if (!readable) {  // there, but this check could not read it: a note, not a refusal
+        c.id = kSkuSizeCheckId;
+        c.detail = kSkuConfigUnreadableText;
+        return c;
+    }
+    if (!skuConfigSizeGood(size)) {  // the header is right: a note, not a refusal
+        c.id = kSkuSizeCheckId;
+        c.detail = kSkuConfigSizeText;
+        return c;
+    }
+    c.ok = true;
+    c.detail = "sku_config.txt has a possible size and the expected start";
+    return c;
+}
+
 std::string plainCheckLabel(std::string_view id) {
     static const struct {
         std::string_view id, label;
@@ -416,13 +633,20 @@ std::string plainCheckLabel(std::string_view id) {
                    {"eboot_pin", "Game executable"},
                    {"param_sfo", "Game info (param.sfo)"},
                    {"packages", "Game packages"},
+                   {"packages_missing", "Game packages"},
+                   {"modules", "Game libraries (sce_module)"},
+                   {"modules_other", "Game libraries (sce_module)"},
+                   {"modules_unread", "Game libraries (sce_module)"},
                    {"sku_config", "Game file sku_config.txt"},
+                   {kSkuFileCheckId, "Game file sku_config.txt (present, header)"},
+                   {kSkuSizeCheckId, "Game file sku_config.txt (size)"},
                    {"manifest", "Served manifest"},
                    {"eboot_elf", "Server executable image"},
                    {"emulator", "Emulator"},
                    {"emulator_config", "Emulator settings"},
                    {"servers", "Servers"},
                    {"network", "Network"},
+                   {"old_network", "Old network setup"},
                    {"relay", "Server connection program"},
                    {kKeyCheckId, "Your tester key"}};
     for (const auto& l : kLabels) {
@@ -440,7 +664,7 @@ std::size_t passedCount(const std::vector<CheckResult>& checks) {
 std::string blockingChecksText(const std::vector<CheckResult>& checks) {
     std::string out;
     for (const CheckResult& c : checks) {
-        if (c.ok || c.id == "emulator_config" || c.id == "sku_config") continue;
+        if (c.ok || c.id == "emulator_config" || isWarningCheckId(c.id)) continue;
         if (!out.empty()) out += "\n";
         out += describeCheck(c);
     }
@@ -448,7 +672,7 @@ std::string blockingChecksText(const std::vector<CheckResult>& checks) {
 }
 
 bool hasWarning(const std::vector<CheckResult>& checks) {
-    return std::any_of(checks.begin(), checks.end(), [](const CheckResult& c) { return !c.ok && c.id == "sku_config"; });
+    return std::any_of(checks.begin(), checks.end(), [](const CheckResult& c) { return !c.ok && isWarningCheckId(c.id); });
 }
 
 Offers offersFor(const std::vector<CheckResult>& checks, bool pwshFound) {
@@ -542,7 +766,7 @@ std::vector<GameCandidate> supportedCandidates(const FindResult& r) {
 NextStep nextStepFor(const std::vector<CheckResult>& checks, bool pwshFound) {
     if (!pwshFound || checkFailed(checks, "pwsh")) return NextStep::InstallPowerShell;
     if (checks.empty()) return NextStep::Unknown;
-    for (const char* id : {"game", "eboot_pin", "param_sfo", "packages"}) {
+    for (const char* id : {"game", "eboot_pin", "param_sfo", "packages", "modules", kSkuFileCheckId}) {
         if (checkFailed(checks, id)) return NextStep::FindGame;
     }
     if (checkFailed(checks, "manifest") || checkFailed(checks, "eboot_elf")) return NextStep::PrepareData;
@@ -551,7 +775,7 @@ NextStep nextStepFor(const std::vector<CheckResult>& checks, bool pwshFound) {
     if (checkFailed(checks, "emulator") || checkFailed(checks, "servers")) return NextStep::FixRelease;
     for (const CheckResult& c : checks) {
         // sku_config is a warning (a text-mode copy of the file looks the same as a valid one by chance): it shows, it never blocks.
-        if (!c.ok && c.id != "emulator_config" && c.id != "sku_config") return NextStep::FixRelease;
+        if (!c.ok && c.id != "emulator_config" && !isWarningCheckId(c.id)) return NextStep::FixRelease;
     }
     return NextStep::Play;
 }
@@ -606,9 +830,10 @@ std::string nextStepHint(NextStep s) {
 FixAction fixActionFor(std::string_view id) {
     if (id == "pwsh") return FixAction::InstallPowerShell;
     if (id == "game") return FixAction::FindGame;
-    if (id == "eboot_pin" || id == "param_sfo" || id == "packages") return FixAction::ChooseFolder;
+    if (id == "eboot_pin" || id == "param_sfo" || id == "packages" || id == "modules" || id == kSkuFileCheckId) return FixAction::ChooseFolder;
     if (id == "manifest" || id == "eboot_elf") return FixAction::PrepareData;
     if (id == "network") return FixAction::SetupNetwork;
+    if (id == "old_network") return FixAction::RemoveOldNetwork;
     return FixAction::None;
 }
 
@@ -619,6 +844,7 @@ std::string fixActionLabel(FixAction a) {
     case FixAction::ChooseFolder: return "Choose folder";
     case FixAction::PrepareData: return "Prepare";
     case FixAction::SetupNetwork: return "Set up";
+    case FixAction::RemoveOldNetwork: return "Remove it";
     case FixAction::RenameUpdate: return "Rename update folder";
     case FixAction::None: break;
     }
@@ -634,6 +860,9 @@ std::string plainProblem(std::string_view id) {
         {"eboot_pin", "This copy of the game is not the supported version (update 01.33)."},
         {"param_sfo", "The folder you chose does not look like a Destiny dump."},
         {"packages", "The dump has no packages folder with the game files."},
+        {kSkuFileCheckId, kSkuConfigDamagedText},
+        {kSkuSizeCheckId, kSkuConfigSizeText},
+        {"modules", "Some of the game's library files (the sce_module folder) are missing, not decrypted or damaged, so the game would close a few seconds after starting. Make a full decrypted copy of your own game again, including the sce_module folder."},
         {"sku_config", "sku_config.txt looks changed by a text-mode copy (FTP programs do this to .txt files). If the game closes right after it starts, copy sku_config.txt again with the transfer type set to Binary."},
         {"manifest", "The game data has not been prepared yet."},
         {"eboot_elf", "The game's executable has not been prepared yet."},
@@ -641,6 +870,7 @@ std::string plainProblem(std::string_view id) {
         {"emulator_config", "The emulator's settings file is not ready."},
         {"servers", "The local game servers that come with this release are missing."},
         {"network", "The private game network is not set up yet."},
+        {"old_network", "The old network setup is still on this PC. Destiny no longer needs it: it now uses its own private network and changes nothing in Windows. The old setup can stop other games from signing in. Press Remove it (Windows asks for permission once) to take it away."},
         {"relay", "The program that connects Destiny to our servers is missing from this release."},
         {kKeyCheckId, "Destiny needs your tester key to connect to our servers."}};
     for (const auto& s : kSentences) {
@@ -657,6 +887,10 @@ FixAction fixActionFor(const CheckResult& c) { return needsUpdateRename(c) ? Fix
 
 std::string plainProblem(const CheckResult& c) {
     if (needsUpdateRename(c)) return "Your game update folder needs a new name before the emulator will use it.";
+    if (c.id == "packages" && c.detail.find("damaged") != std::string::npos)
+        return "Some of the game's package files are damaged (their contents do not match their own checksums), so the game would stop while loading. Copy or dump the game again.";
+    if (c.id == "packages" && c.detail.find("missing from the packages folder") != std::string::npos)
+        return "Some of the game's files are missing, so the game would close a few seconds after starting. Copy the missing files from your own copy of the game.";
     return plainProblem(c.id);
 }
 

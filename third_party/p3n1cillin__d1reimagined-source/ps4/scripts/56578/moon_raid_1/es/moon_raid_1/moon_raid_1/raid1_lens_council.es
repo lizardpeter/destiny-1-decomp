@@ -124,6 +124,7 @@ def boss_room_squads():
     return [sq_boss_knight_1, sq_boss_knight_2, sq_turret_left, sq_turret_right, sq_red_knight]
 
 script sc_council():
+    pt_start_encounter.reset()
     sleep_until(pt_start_encounter.is_triggered())
     # The intro: the kneeling knights stand, the acolytes, knights and boomers
     # come in.
@@ -141,8 +142,10 @@ script sc_council():
     place_group([sq_thrall_right_1, sq_thrall_right_2, sq_thrall_right_3], obj_right_side)
     sleep_until(group_dead(left_side_squads()) and group_dead(right_side_squads()) and group_dead(thrall_squads()))
     # The halls open as the party reaches them.
+    pt_left_hall.reset()
     sleep_until(pt_left_hall.is_triggered())
     place_group(left_hall_squads(), obj_left_hall)
+    pt_right_hall.reset()
     sleep_until(pt_right_hall.is_triggered())
     place_group(right_hall_squads(), obj_right_hall)
     sleep_until(group_dead(left_hall_squads()) and group_dead(right_hall_squads()))

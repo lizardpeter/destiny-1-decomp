@@ -7,13 +7,12 @@
 # The hub's and ledge's dregs, the bridge anchor (with its knight), the neck's knight and
 # troopers, the slope's dregs and the reactor's anchor, knight and troopers. Authored from the row
 # names; the order is ours. The capture serves the slope's squads only during the stretch from
-# Wisdom to the reactor, so the slope and the reactor squads are placed after the exit. Not
-# written: the door (object), the kill volumes, the squad groups (the rows list no children) and
-# the pt_wisdom trigger (no volume row).
+# Wisdom to the reactor, so the slope and the reactor squads are placed after the exit. Opened,
+# stand-in (ours): the door (o_door), as the phase's objective starts; the squads are pointed at
+# the encounter's AI objective (obj_wisdom_m6). Not written: the kill volumes, the squad groups
+# (the rows list no children) and the pt_wisdom trigger (no volume row).
 
 @activity_bundle("enc_wisdom_m6")
-bool way_done = false
-bool stretch_done = false
 trigger_volume tv_bridge
 player_trigger pt_bridge bind(tv_bridge)
 trigger_volume tv_neck
@@ -24,6 +23,7 @@ squad_member sq_bridge_anchor__knight
 squad sq_hub_dreg
 squad sq_ledge_dreg_a
 squad sq_ledge_dreg_b
+objective obj_wisdom_m6
 squad sq_bridge_anchor
 squad sq_neck_trooper_a
 squad sq_neck_trooper_b
@@ -36,14 +36,20 @@ squad sq_reactor_trooper_a
 squad sq_reactor_trooper_b
 squad sq_reactor_trooper_c
 squad sq_reactor_anchor
+object o_door
+
+def arm_squad(sq):
+    sq.set_objective(obj_wisdom_m6)
 
 def place_group(squads):
     for sq in squads:
+        arm_squad(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            arm_squad(sq)
             sq.place()
 
 def place_squads(squads, groups):
@@ -77,28 +83,40 @@ def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
 
+# stand-in (ours): opened when the area's objective starts; the trigger is not in the rows
+def open_doors():
+    o_door.create()
+    o_door.set_device_position(1)
+
 def begin_way():
-    sc_way.wake()
+    place_squads([sq_hub_dreg, sq_ledge_dreg_a, sq_ledge_dreg_b], [])
 
-script sc_way():
-    fight([sq_hub_dreg, sq_ledge_dreg_a, sq_ledge_dreg_b], [])
+# Each group at its own volume, on its own thread: no group waits for another's deaths, and
+# nothing the mission waits on does either (ours; a party that runs on leaves them behind).
+def watch_way():
+    sc_bridge.wake()
+    sc_neck.wake()
+    sc_reactor.wake()
+
+script sc_bridge():
+    pt_bridge.reset()
     sleep_until(pt_bridge.is_triggered())
-    fight([sq_bridge_anchor], [])
+    arm_squad(sq_bridge_anchor)
+    sq_bridge_anchor.set_task("0xB59BA6DE")  # ours (name match)
+    sq_bridge_anchor.place()
+
+script sc_neck():
+    pt_neck.reset()
     sleep_until(pt_neck.is_triggered())
-    fight([sq_neck_trooper_a, sq_neck_trooper_b, sq_neck_knight], [])
-    way_done = true
+    place_squads([sq_neck_trooper_a, sq_neck_trooper_b, sq_neck_knight, sq_slope_dreg_a, sq_slope_dreg_b, sq_slope_dreg_c], [])
 
-def way_cleared():
-    return way_done
-
-def begin_stretch():
-    sc_stretch.wake()
-
-script sc_stretch():
-    fight([sq_slope_dreg_a, sq_slope_dreg_b, sq_slope_dreg_c], [])
+script sc_reactor():
+    pt_reactor.reset()
     sleep_until(pt_reactor.is_triggered())
-    fight([sq_reactor_knight, sq_reactor_trooper_a, sq_reactor_trooper_b, sq_reactor_trooper_c, sq_reactor_anchor], [])
-    stretch_done = true
-
-def stretch_cleared():
-    return stretch_done
+    place_squads([sq_reactor_trooper_a, sq_reactor_trooper_b, sq_reactor_trooper_c], [])
+    arm_squad(sq_reactor_knight)
+    sq_reactor_knight.set_task("0xAD74F9CF")  # ours (name match)
+    sq_reactor_knight.place()
+    arm_squad(sq_reactor_anchor)
+    sq_reactor_anchor.set_task("0x7AA0FECB")  # ours (name match)
+    sq_reactor_anchor.place()

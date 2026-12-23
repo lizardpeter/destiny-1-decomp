@@ -8,7 +8,7 @@
 #            d1-activity-host, shadnet-server and the hosted-servers relay d1-relay) inbound on the lab address, by exact program path, in the
 #            firewall group "D1 Reimagined servers", and removes the block rules Windows creates when its
 #            prompt for those exact programs is cancelled (Block beats Allow). Every removed rule is logged.
-#   remove : restore 127.0.0.1 redirects and the full outbound block; remove the lab address and the
+#   remove : delete every D1 block from the hosts file (any install folder) and restore the full outbound block; remove the lab address and the
 #            firewall group "D1 Reimagined servers".
 # The game rejects a loopback-only transport (error marionberry / transport_method_invalid), which
 # is why it needs a real-looking interface. The adapter is virtual: nothing on it leaves this PC.
@@ -210,15 +210,60 @@ function Resolve-D1OwnServerBin([string]$ScriptRoot, [string]$Requested = '') {
     }
     [pscustomobject]@{ Path = $long; Refused = $false; Messages = $msg.ToArray() }
 }
+# -- what the player is told (plain words): shared by this script, the setup check and the boot ----------------------
+# The line this script's hosts block begins with (Write-Hosts below; a block written by an install in another folder begins the same way).
+# Read only: this never writes the hosts file.
+function Test-D1HostsBlock([string]$HostsPath) {
+    try {
+        # Only a whole block counts (a begin line and, after it, the end line): that is what the undo takes away, so the offer always works.
+        $begun = $false
+        foreach ($line in [IO.File]::ReadLines($HostsPath)) {
+            if ($line.StartsWith('# >>> D1 local redirects', [StringComparison]::Ordinal)) { $begun = $true }
+            elseif ($begun -and $line -ceq '# <<< D1 local redirects') { return $true }
+        }
+    } catch { }
+    $false
+}
+function Get-D1OldNetworkNotice {
+    'The old network setup is still on this PC. Destiny no longer needs it: it now uses its own private network and changes nothing in Windows. ' +
+    'The old setup can stop other games from signing in. To remove it, right-click d1-lab-net-remove.cmd (in the tools\ps4_setup folder of this release) and choose Run as administrator.'
+}
+# Windows without the network classes its adapter commands read (Get-NetAdapter and the others) says "Invalid class" and the like.
+function Test-D1CimClassError([string]$Message) { [bool]($Message -match 'Invalid class|Invalid namespace|Cannot connect to CIM server|Provider load failure') }
+function Get-D1NetworkErrorText([string]$Message) {
+    if (-not (Test-D1CimClassError $Message)) { return $Message }
+    'This Windows cannot read its network adapters, so the old network setup cannot run here. You do not need it: update to the current release, which uses its own private network and needs no network setup.'
+}
 if ($MyInvocation.InvocationName -eq '.') { return }
-function Write-Hosts([string]$target) {
-    $lines = @(Get-Content -LiteralPath $hosts)
-    $keep = New-Object System.Collections.Generic.List[string]; $skip = $false
-    foreach ($l in $lines) { if ($l -eq $begin) { $skip = $true; continue }; if ($l -eq $end) { $skip = $false; continue }; if (-not $skip) { $keep.Add($l) } }
+# The hosts file as text with one char per byte (Latin-1), so every line we do not own is written back byte for byte.
+# Returns the text without any D1 block: from a line starting '# >>> D1 local redirects' (whatever follows, so a block written by
+# an install in another folder goes too) to the next '# <<< D1 local redirects'. A begin line with no end line is left alone.
+function Remove-D1HostsBlocks([string]$text) {
+    $keep = New-Object System.Text.StringBuilder; $held = New-Object System.Text.StringBuilder; $inBlock = $false
+    foreach ($seg in [regex]::Split($text, '(?<=\n)')) {
+        if ($seg.Length -eq 0) { continue }
+        $t = $seg.TrimEnd("`r", "`n")
+        if (-not $inBlock) {
+            if ($t.StartsWith('# >>> D1 local redirects', [StringComparison]::Ordinal)) { $inBlock = $true; [void]$held.Append($seg) } else { [void]$keep.Append($seg) }
+        } elseif ($t -ceq $end) { $inBlock = $false; [void]$held.Clear() }
+        elseif ($t.StartsWith('# >>> D1 local redirects', [StringComparison]::Ordinal)) { [void]$keep.Append($held.ToString()); [void]$held.Clear(); [void]$held.Append($seg) }
+        else { [void]$held.Append($seg) }
+    }
+    [void]$keep.Append($held.ToString())
+    $keep.ToString()
+}
+function Write-Hosts([string]$target, [switch]$Remove) {
+    $latin1 = [Text.Encoding]::GetEncoding(28591)
+    $old = $latin1.GetString([IO.File]::ReadAllBytes($hosts))
+    $text = Remove-D1HostsBlocks $old
+    if ($Remove) { if ($text -ceq $old) { return } }
+    else {
+        if ($text.Length -and -not $text.EndsWith("`n")) { $text += "`r`n" }
+        $text += "$begin`r`n"; foreach ($n in $names) { $text += ('{0,-11} {1}' -f $target, $n) + "`r`n" }; $text += "$end`r`n"
+    }
     Copy-Item -LiteralPath $hosts -Destination "$hosts.d1-backup-$(Get-Date -Format yyyyMMdd-HHmmss)"
-    $keep.Add($begin); $names | ForEach-Object { $keep.Add(('{0,-11} {1}' -f $target, $_)) }; $keep.Add($end)
     $tmp = Join-Path $env:TEMP "hosts.d1.$PID.tmp"
-    [IO.File]::WriteAllLines($tmp, [string[]]$keep, [Text.Encoding]::ASCII)
+    [IO.File]::WriteAllBytes($tmp, $latin1.GetBytes($text))
     for ($i = 1; $i -le 10; $i++) { try { Copy-Item -LiteralPath $tmp -Destination $hosts -Force -ErrorAction Stop; Remove-Item -LiteralPath $tmp; return } catch { Start-Sleep -Milliseconds 500 } }
     throw "Could not write $hosts; previous content is in $tmp"
 }
@@ -304,7 +349,9 @@ $names   = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'd1-hosts.txt') | W
 
 if ($Mode -eq 'apply') {
     Set-D1LabNetStep 'find the virtual network adapter'
-    $nic = Get-NetAdapter -IncludeHidden | Where-Object { ($_.ComponentID -eq '*msloop' -or $_.InterfaceDescription -like 'Microsoft KM-TEST Loopback Adapter*') } | Select-Object -First 1
+    # A Windows without the adapter classes says "Invalid class": the reason shown says what that means (the raw text stays in the log).
+    try { $nic = Get-NetAdapter -IncludeHidden | Where-Object { ($_.ComponentID -eq '*msloop' -or $_.InterfaceDescription -like 'Microsoft KM-TEST Loopback Adapter*') } | Select-Object -First 1 }
+    catch { Add-D1LabNetLog "Get-NetAdapter failed: $($_.Exception.Message)"; throw (Get-D1NetworkErrorText $_.Exception.Message) }
     if (-not $nic) {
         # Add the virtual adapter ourselves (D1Loopback.ps1); only when that fails, fall back to the hardware wizard.
         Write-Host 'Adding the virtual network adapter (Microsoft KM-TEST Loopback Adapter)...' -ForegroundColor Yellow
@@ -405,13 +452,13 @@ if ($Mode -eq 'apply') {
     Set-D1LabNetStep 'remove the lab address'
     Get-NetIPAddress -InterfaceAlias $alias -AddressFamily IPv4 -ErrorAction SilentlyContinue | Remove-NetIPAddress -Confirm:$false -ErrorAction SilentlyContinue
     Set-D1LabNetStep 'write the hosts redirects'
-    Write-Hosts '127.0.0.1'
+    Write-Hosts $null -Remove
     Set-D1LabNetStep 'set the emulator outbound block'
     Set-Block @('Any')
     Set-D1LabNetStep 'remove the server firewall rules'
     $mine = @(Get-NetFirewallRule -Group $D1ServerGroup -ErrorAction SilentlyContinue)
     if ($mine.Count) { Write-Host "Removing the firewall group '$D1ServerGroup': $(($mine | ForEach-Object DisplayName) -join ', ')"; $mine | Remove-NetFirewallRule }
-    Write-Host "Removed the lab address; redirects back to 127.0.0.1; full shadPS4 outbound block restored." -ForegroundColor Green
+    Write-Host "Removed the lab address; the hosts redirects removed; full shadPS4 outbound block restored." -ForegroundColor Green
 }
 Set-D1LabNetStep 'flush the DNS cache'
 ipconfig /flushdns | Out-Null
@@ -421,7 +468,7 @@ ipconfig /flushdns | Out-Null
     Add-D1LabNetLog "$($_.InvocationInfo.PositionMessage)"
     Add-D1LabNetLog "$($_.ScriptStackTrace)"
     Write-Host "The network setup failed in this step: $script:labNetStep" -ForegroundColor Red
-    Write-Host "Reason: $why" -ForegroundColor Red
+    Write-Host "Reason: $(Get-D1NetworkErrorText $why)" -ForegroundColor Red
     if ($script:labNetLog) { Write-Host "The same text is saved in $script:labNetLog" -ForegroundColor Red }
     Write-Host 'The emulator''s outbound block is never removed before its new rule exists. Fix the reason above, then run this again.' -ForegroundColor Yellow
     Exit-D1LabNet 3

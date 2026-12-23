@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\act_moon_m5_strength\act_moon_m5_strength_button_nav.esu
+#
+# The button objective as the bundle keeps it (rows <phase>.<objective>._player_objective,
+# ._incoming_sequence, ._completion_sequence, ._nav_point and ._object): done once a player has
+# used the object. The object's binding row, the activity flag that lets the players use it and
+# the interaction listener are all bound by the one import identifier the export gives that
+# binding row, which is also the identifier of the placement object (see
+# act_moon_m5_strength_interact). Open values: how long the incoming line may hold the objective
+# is not known; 15 s is our placeholder. Our name for the class.
+
+player_objective _player_objective
+sequence _incoming_sequence
+sequence _completion_sequence
+nav_point _nav_point
+encounter_binding _object
+activity_flag _activity_flag
+interactable_incident_listener _incident_listener
+
+def bind_button(identifier):
+    _object.import_only_bind_object(identifier)
+    _activity_flag.import_only_bind(identifier)
+    _incident_listener.import_only_bind(identifier)
+
+def is_complete():
+    return _incident_listener.get_count() > 0
+
+def announce():
+    _incoming_sequence.start()
+    _player_objective.set_incoming()
+    sleep_until_timeout(_incoming_sequence.is_done(), 15)  # open value (see above)
+    _player_objective.nav_point_activate_with_fallback(_object, _nav_point)
+    _player_objective.set_active()
+    _incident_listener.reset()
+    _activity_flag.activate()
+
+def finish():
+    _activity_flag.clear()
+    _player_objective.set_complete()
+    _player_objective.nav_point_clear()
+    _completion_sequence.start()
+    sleep_until_timeout(_completion_sequence.is_done(), 15)  # open value (see above)
+    _player_objective.clear()

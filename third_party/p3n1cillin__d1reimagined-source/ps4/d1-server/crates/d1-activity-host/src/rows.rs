@@ -138,6 +138,9 @@ pub struct RowTable {
     in_flight: bool,
     send_unlisted: bool,
     delta_init: bool,
+    split_authority: bool,
+    /// Worlds loaded so far: each starts the authority table over.
+    pub world_loads: u64,
     t0: Option<Instant>,
     last_sent: Option<Instant>,
     held_logged: BTreeSet<RowKey>,
@@ -162,6 +165,8 @@ impl RowTable {
             in_flight: false,
             send_unlisted: false,
             delta_init: false,
+            split_authority: false,
+            world_loads: 0,
             t0: None,
             last_sent: None,
             held_logged: BTreeSet::new(),
@@ -182,11 +187,31 @@ impl RowTable {
         self.delta_init = on;
     }
 
+    /// Several clients share the instance: full lists go out without the authority table, which
+    /// each member gets in frames of its own ([`Self::plan_grant`]).
+    pub fn set_split_authority(&mut self) {
+        self.split_authority = true;
+    }
+
+    /// The world's authority table, as its list or the join grant gave it.
+    pub fn authority(&self) -> Option<&SensorAuthority> {
+        self.authority.as_ref()
+    }
+
+    /// A frame of authority alone, as the live hosts moved an area from one machine to another.
+    pub fn plan_grant(&mut self, authority: SensorAuthority) -> Option<FramePlan> {
+        (!self.in_flight).then(|| {
+            self.in_flight = true;
+            FramePlan { gen: self.gen, full: false, init: false, authority: Some(authority), entries: Vec::new() }
+        })
+    }
+
     /// A world loaded: these are all its rows. The next frame is a full list.
     pub fn load_world(&mut self, rows: Vec<(RowKey, Row)>, authority: Option<SensorAuthority>) {
         self.listed = rows.iter().map(|(k, _)| *k).collect();
         self.rows = rows.into_iter().collect();
         self.authority = authority;
+        self.world_loads += 1;
         self.dirty.clear();
         self.held_logged.clear();
         self.full_wanted = true;
@@ -323,20 +348,7 @@ impl RowTable {
         if self.full_wanted {
             self.full_wanted = false;
             self.dirty.clear();
-            self.in_flight = true;
-            let entries = self
-                .rows
-                .iter()
-                .filter(|(k, _)| self.send_unlisted || self.listed.contains(k))
-                .map(|(k, r)| (*k, r.clone()))
-                .collect();
-            return Some(FramePlan {
-                gen: self.gen,
-                full: true,
-                init: true,
-                authority: self.authority.clone(),
-                entries,
-            });
+            return Some(self.full_plan());
         }
         if !self.full_delivered || self.dirty.is_empty() {
             return None;
@@ -350,6 +362,28 @@ impl RowTable {
             authority: None,
             entries: keys.into_iter().filter_map(|k| Some((k, self.rows.get(&k)?.clone()))).collect(),
         })
+    }
+
+    /// The full list as it stands now, for one member of a shared instance: what the others are
+    /// owed is untouched. None while a frame is being encoded or a full list for everyone is due.
+    pub fn plan_copy(&mut self) -> Option<FramePlan> {
+        (!self.in_flight && !self.full_wanted).then(|| self.full_plan())
+    }
+
+    fn full_plan(&mut self) -> FramePlan {
+        self.in_flight = true;
+        let entries = self
+            .rows
+            .iter()
+            .filter(|(k, _)| self.send_unlisted || self.listed.contains(k))
+            .map(|(k, r)| (*k, r.clone()))
+            .collect();
+        FramePlan { gen: self.gen, full: true, init: true, authority: self.authority.clone().filter(|_| !self.split_authority), entries }
+    }
+
+    /// Whether a full list for everyone is waiting to go out.
+    pub fn full_wanted(&self) -> bool {
+        self.full_wanted
     }
 
     /// The planned frame went out at `now`.
@@ -371,6 +405,17 @@ impl RowTable {
             self.full_wanted = true;
         } else {
             self.dirty.extend(plan.entries.into_iter().map(|(k, _)| k));
+        }
+    }
+
+    /// count the stamp from another clock's origin (`tick` read at `at`), when it is off by
+    /// more than a second.
+    pub fn align_to(&mut self, tick: u32, at: Instant) {
+        let Some(origin) = at.checked_sub(std::time::Duration::from_millis(u64::from(tick) * 100)) else { return };
+        let off = self.t0.map(|t| if t > origin { t - origin } else { origin - t });
+        if off.is_none_or(|d| d > std::time::Duration::from_secs(1)) {
+            tracing::info!("crucible: udt 5 stamps now count from the session's origin (was off by {off:?})");
+            self.t0 = Some(origin);
         }
     }
 
@@ -613,5 +658,20 @@ mod tests {
         let mut want = d1_oracle::sensor::heartbeat_frame(1, 20);
         want[5] |= 0x40; // init is bit 41
         assert_eq!(f, want);
+    }
+
+    #[test]
+    fn aligned_stamps_continue_the_sessions_clock() {
+        // The Crucible list starts ~30 s after the join; its stamps must continue the plain frames' (the session's
+        // stamp origin), or the match clock reads 30 s too much.
+        let t0 = Instant::now();
+        let mut t = RowTable::new(1);
+        let now = t0 + Duration::from_secs(31);
+        t.tick(now);
+        assert_eq!(t.tick(now), 0, "unaligned: counts from its own first call");
+        t.align_to(310, now);
+        assert_eq!(t.tick(now + Duration::from_secs(1)), 320);
+        t.align_to(321, now + Duration::from_secs(1)); // within a second: left alone
+        assert_eq!(t.tick(now + Duration::from_secs(1)), 320);
     }
 }

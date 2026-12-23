@@ -22,7 +22,7 @@ struct Cli {
 enum Mode {
     /// Listen on the game's local ports and relay them to a relay server.
     Client {
-        /// ws:// or wss:// URL of the relay, e.g. wss://host/relay/v1
+        /// wss:// URL of the relay, e.g. wss://host/relay/v1 (ws:// only for 127.0.0.1, localhost or [::1])
         #[arg(long)]
         url: String,
         /// File holding the tester key (or set D1_RELAY_KEY).
@@ -56,6 +56,12 @@ enum Mode {
         /// Ask the server for this activity (56578 activity index); only with --session mission1.
         #[arg(long)]
         activity: Option<u16>,
+        /// Listen on 127.0.0.1:<port> for the item manager (needs a server that offers it). Default: off.
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+        items_port: Option<u16>,
+        /// First two octets of the game-to-game addresses (lab: two games on one PC). Loopback only.
+        #[arg(long, hide = true, default_value = "127.78")]
+        peer_net: String,
     },
     /// Accept relay sessions and connect them to each tester's server set.
     Server {
@@ -117,6 +123,10 @@ enum Mode {
         /// or set D1R_ACTIVITIES. Read once at start. Without it every activity request is refused.
         #[arg(long)]
         activities: Option<PathBuf>,
+        /// Carry the item manager's streams to this port on each tester's own set (loopback address
+        /// of their slot); the Ack then advertises it. Default: off.
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+        items_port: Option<u16>,
     },
 }
 
@@ -150,9 +160,13 @@ fn main() {
 async fn real_main(cli: Cli) -> anyhow::Result<i32> {
     match cli.mode {
         Mode::Client {
-            url, key_file, install_id, release, session, launcher_version, lab_addr, loop_addr, ports, port_offset, low_port_offset, loop_ports, activity,
+            url, key_file, install_id, release, session, launcher_version, lab_addr, loop_addr, ports, port_offset, low_port_offset, loop_ports, activity, items_port, peer_net,
         } => {
+            if !client::url_allowed(&url) {
+                anyhow::bail!("--url: plain ws:// is only for this PC's own address (127.0.0.1, localhost or [::1]); use wss://");
+            }
             let allow = load_ports(&ports)?;
+            let peer_net = client::parse_peer_net(&peer_net).map_err(anyhow::Error::msg)?;
             let key = match (key_file, std::env::var("D1_RELAY_KEY")) {
                 (Some(p), _) => std::fs::read_to_string(p)?,
                 (None, Ok(k)) => k,
@@ -173,16 +187,13 @@ async fn real_main(cli: Cli) -> anyhow::Result<i32> {
                 low_port_offset,
                 loop_ports,
                 activity,
+                items_port,
+                peer_net,
             };
-            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ClientEvent>();
             tokio::spawn(async move {
                 while let Some(ev) = rx.recv().await {
-                    match ev {
-                        ClientEvent::Ready { session, slot } => {
-                            println!("d1-relay: ready session={session} slot={slot}")
-                        }
-                        ClientEvent::Reconnecting => println!("d1-relay: reconnecting"),
-                    }
+                    println!("{}", ev.line());
                 }
             });
             tokio::select! {
@@ -202,7 +213,7 @@ async fn real_main(cli: Cli) -> anyhow::Result<i32> {
         Mode::Server {
             listen, keys, ports, max_sets, max_conns, max_sessions_per_tester, busy_wait, sentinel_addr, launch_cmd, stop_cmd, store_root, log_root, ready_timeout,
             idle_stop, addr_template, loop_template, target_port_offset, admin_listen, admin_token_file,
-            session_map, activities,
+            session_map, activities, items_port,
         } => {
             let admin_cfg = match (admin_listen, admin_token_file) {
                 (None, None) => None,
@@ -256,10 +267,14 @@ async fn real_main(cli: Cli) -> anyhow::Result<i32> {
             }
             let activities = activities.or_else(|| std::env::var_os("D1R_ACTIVITIES").filter(|v| !v.is_empty()).map(PathBuf::from));
             if let Some(f) = activities {
-                let text = std::fs::read_to_string(&f).map_err(|e| anyhow::anyhow!("activities file: {e}"))?;
-                let set = server::parse_activities(&text).map_err(anyhow::Error::msg)?;
-                tracing::info!(count = set.len(), "activities offered");
-                state = state.with_activities(set);
+                state = state.with_activities_file(f).map_err(anyhow::Error::msg)?;
+            }
+            if let Some(p) = std::env::var_os("D1R_PAUSE_FILE").filter(|v| !v.is_empty()) {
+                state = state.with_pause_file(p.into());
+            }
+            if let Some(port) = items_port {
+                tracing::info!(port, "items stream offered");
+                state = state.with_items_port(port);
             }
             let state = Arc::new(state);
             let listener = tokio::net::TcpListener::bind(listen).await?;

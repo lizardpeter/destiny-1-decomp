@@ -153,6 +153,7 @@ impl Sets {
     /// a half-started set (shutdown would then not know to stop it).
     pub fn acquire_detached(
         &self,
+        public: bool,
         tester: &str,
         account: Option<&Account>,
         session: &str,
@@ -178,7 +179,7 @@ impl Sets {
             Sets::Managed(m) => {
                 let m = m.clone();
                 tokio::spawn(async move {
-                    m.acquire(&tester, account.as_ref(), &session, &set_session, activity)
+                    m.acquire_as(public, &tester, account.as_ref(), &session, &set_session, activity)
                         .await
                 })
             }
@@ -189,6 +190,10 @@ impl Sets {
     /// slot. Returns (sessions ended, a set was stopped). While it runs the set is marked dying, so
     /// no new session can use it.
     pub async fn end_tester(&self, tester: &str, ender: &dyn SessionEnder, why: End) -> (usize, bool) {
+        // the shared set belongs to nobody: staff end a tester, never the set under the others
+        if crate::ws::shared_set(tester).is_some() {
+            return (0, false);
+        }
         match self {
             Sets::Static { .. } => (end_and_wait(ender, tester, why).await, false),
             Sets::Managed(m) => m.end_tester(tester, ender, why).await,
@@ -339,6 +344,19 @@ impl Manager {
         set_session: &str,
         activity: Option<u16>,
     ) -> Result<Lease, String> {
+        self.acquire_as(false, tester, account, session, set_session, activity).await
+    }
+
+    /// `public`: the key is tier=public (`D1R_TIER=public` in the set's environment).
+    pub async fn acquire_as(
+        self: &Arc<Self>,
+        public: bool,
+        tester: &str,
+        account: Option<&Account>,
+        session: &str,
+        set_session: &str,
+        activity: Option<u16>,
+    ) -> Result<Lease, String> {
         let busy_deadline = tokio::time::Instant::now() + self.cfg.busy_wait;
         let want_account = account.map(|a| {
             format!(
@@ -428,7 +446,13 @@ impl Manager {
                     }
                 }
             }
-            if st.running && (st.set_session != set_session || st.set_account != want_account || st.set_activity != activity)
+            // A set whose hook left `no-reuse` in its log folder is not reused once its sessions are gone:
+            // what it was started as no longer matches the request (a pick the hook held back, since played).
+            let marked = st.running && st.refs == 0 && no_reuse_marked(&st.env);
+            if marked {
+                tracing::info!(tester = %ts.tester, slot = ts.slot, "the set is marked no-reuse; restarting set");
+            }
+            if st.running && (marked || st.set_session != set_session || st.set_account != want_account || st.set_activity != activity)
             {
                 // the tester switched session, account or activity: the old set goes, a new one starts in the same slot
                 if st.refs > 0 {
@@ -446,6 +470,7 @@ impl Manager {
             if !st.running {
                 let env = hook_env(
                     &self.cfg,
+                    public,
                     &ts.tester,
                     account,
                     ts.slot,
@@ -650,6 +675,15 @@ impl Manager {
                         return Err(e);
                     }
                 }
+                // d1-slot refuses a port another program holds: let it say so before believing the answer
+                if !exited {
+                    if let Ok(Ok(status)) = tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
+                        if !status.success() {
+                            return Err(format!("launch command exited with {status}"));
+                        }
+                        exited = true;
+                    }
+                }
                 break;
             }
             if tokio::time::Instant::now() >= deadline {
@@ -743,8 +777,16 @@ impl Manager {
 /// `D1R_START` (empty for the lab account) and keys the store by account; without one those three
 /// are absent and the store is keyed by tester.
 #[allow(clippy::too_many_arguments)]
+/// Whether the set's hook marked it not to be reused: a file `no-reuse` in its `D1R_LOG_DIR`.
+fn no_reuse_marked(env: &[(String, String)]) -> bool {
+    env.iter()
+        .find(|(k, _)| k == "D1R_LOG_DIR")
+        .is_some_and(|(_, d)| std::path::Path::new(d).join("no-reuse").exists())
+}
+
 fn hook_env(
     cfg: &SetConfig,
+    public: bool,
     tester: &str,
     account: Option<&Account>,
     slot: u32,
@@ -763,6 +805,7 @@ fn hook_env(
         // always present: the chosen activity index, or empty
         ("D1R_ACTIVITY".to_string(), activity.map(|a| a.to_string()).unwrap_or_default()),
     ];
+    env.push(("D1R_TIER".to_string(), if public { "public" } else { "tester" }.to_string()));
     if let Some(a) = account {
         env.push(("D1R_NPID".to_string(), a.name.clone()));
         env.push(("D1R_ACCOUNT".to_string(), a.account.clone()));
@@ -810,7 +853,7 @@ mod env_tests {
             start: Some("geared".into()),
         };
         let ip: IpAddr = "127.0.0.2".parse().unwrap();
-        let env = hook_env(&cfg(), "alice", Some(&a), 3, "orbit", "s1", ip, ip, None);
+        let env = hook_env(&cfg(), false, "alice", Some(&a), 3, "orbit", "s1", ip, ip, None);
         assert_eq!(get(&env, "D1R_NPID"), Some("Some_Name"));
         assert_eq!(get(&env, "D1R_ACCOUNT"), Some("a8c1925cfb72e"));
         assert_eq!(get(&env, "D1R_START"), Some("geared"));
@@ -824,23 +867,53 @@ mod env_tests {
             name: "D1Lab".into(),
             start: None,
         };
-        let env = hook_env(&cfg(), "lab", Some(&lab), 1, "orbit", "s1", ip, ip, None);
+        let env = hook_env(&cfg(), false, "lab", Some(&lab), 1, "orbit", "s1", ip, ip, None);
         assert_eq!(get(&env, "D1R_START"), Some(""));
+    }
+
+    #[test]
+    fn env_carries_the_tier() {
+        let ip: IpAddr = "127.0.0.2".parse().unwrap();
+        let env = hook_env(&cfg(), true, "alice", None, 3, "orbit", "s1", ip, ip, None);
+        assert_eq!(get(&env, "D1R_TIER"), Some("public"));
+        let env = hook_env(&cfg(), false, "alice", None, 3, "orbit", "s1", ip, ip, None);
+        assert_eq!(get(&env, "D1R_TIER"), Some("tester"));
     }
 
     #[test]
     fn env_carries_the_activity_or_an_empty_string() {
         let ip: IpAddr = "127.0.0.2".parse().unwrap();
-        let env = hook_env(&cfg(), "alice", None, 3, "mission1", "s1", ip, ip, Some(164));
+        let env = hook_env(&cfg(), false, "alice", None, 3, "mission1", "s1", ip, ip, Some(164));
         assert_eq!(get(&env, "D1R_ACTIVITY"), Some("164"));
-        let env = hook_env(&cfg(), "alice", None, 3, "mission1", "s1", ip, ip, None);
+        let env = hook_env(&cfg(), false, "alice", None, 3, "mission1", "s1", ip, ip, None);
         assert_eq!(get(&env, "D1R_ACTIVITY"), Some(""));
+    }
+
+    #[test]
+    fn env_for_the_shared_set_is_keyed_by_its_name() {
+        let ip: IpAddr = "127.0.0.2".parse().unwrap();
+        let env = hook_env(&cfg(), false, "together", None, 2, "together", "s1", ip, ip, None);
+        assert_eq!(get(&env, "D1R_TESTER"), Some("together"));
+        assert_eq!(get(&env, "D1R_SESSION"), Some("together"));
+        assert_eq!(get(&env, "D1R_STORE_DIR").map(PathBuf::from), Some(PathBuf::from("store").join("together")));
+        assert_eq!(
+            get(&env, "D1R_LOG_DIR").map(PathBuf::from),
+            Some(PathBuf::from("logs").join("together").join("s1"))
+        );
+        // the Test servers' shared set has a store and logs of its own
+        let env = hook_env(&cfg(), false, "test-together", None, 3, "test-together", "s2", ip, ip, None);
+        assert_eq!(get(&env, "D1R_SESSION"), Some("test-together"));
+        assert_eq!(get(&env, "D1R_STORE_DIR").map(PathBuf::from), Some(PathBuf::from("store").join("test-together")));
+        assert_eq!(
+            get(&env, "D1R_LOG_DIR").map(PathBuf::from),
+            Some(PathBuf::from("logs").join("test-together").join("s2"))
+        );
     }
 
     #[test]
     fn env_for_account_less_key_unchanged() {
         let ip: IpAddr = "127.0.0.2".parse().unwrap();
-        let env = hook_env(&cfg(), "alice", None, 3, "orbit", "s1", ip, ip, None);
+        let env = hook_env(&cfg(), false, "alice", None, 3, "orbit", "s1", ip, ip, None);
         for k in ["D1R_NPID", "D1R_ACCOUNT", "D1R_START"] {
             assert_eq!(get(&env, k), None, "{k}");
         }

@@ -7,10 +7,8 @@
 //!
 //! Writes go through `PlayerStore` trait methods (`deliver_stack`, `put_item`, `remove_item`,
 //! `set_character_attribute`, `add_reputation`, `remove_bounty`, `mint_item_soid`, `save_now`).
-//! The profile is the one exception: the trait has no slot writer, so the edited profile object is
-//! encoded, pushed, and handed back as delivered (`player_store::note_profile_delivered`), the way
-//! every other profile push reaches the store. ⚠ The store adopts it when its decode finishes (a
-//! second or two): an op on the same player inside that window starts from the profile before.
+//! The trait has no slot writer, so the edited profile object is encoded and handed back whole with it
+//! (`PlayerStore::keep_objects`), in the same save as everything else the request changed.
 
 use std::collections::BTreeMap;
 
@@ -42,7 +40,7 @@ pub fn load(instances: &[u64], mint: usize) -> anyhow::Result<Snapshot> {
             account_soid: s.record.account_soid,
             character: crate::env_soid("D1_CHARACTER_SOID", 0xD100_0000_0000_0101),
             profile_soid: c.profile_soid,
-            class_type: crate::social_hooks::served_character().class.into(),
+            class_type: crate::player_store::guardian_class(c.profile_object.as_deref()).unwrap_or(0).into(),
             profile: c.profile_object.clone().unwrap_or_default(),
             account: a.slots.clone(),
             account_instances: a.slot_instances.clone(),
@@ -84,11 +82,11 @@ pub fn curves() -> Option<crate::progression::Curves> {
 pub struct Committed {
     pub changes: Vec<Change>,
     pub profile: Option<Vec<u8>>,
-    pub account: Option<Vec<u8>>,
 }
 
 /// Write `after` (a handler's result on `before`) to the store; encode the objects it touched,
-/// in its log's order.
+/// in its log's order. The edited objects go in whole, so the caller holds the save turn from [`load`] on
+/// (`vendor::save_turn`): a change made meanwhile would be undone.
 pub fn commit(before: &Snapshot, after: &Snapshot, what: &str) -> anyhow::Result<Committed> {
     let oracle = crate::vendor::oracle_path();
     let mut changes = Vec::new();
@@ -153,18 +151,25 @@ pub fn commit(before: &Snapshot, after: &Snapshot, what: &str) -> anyhow::Result
         for h in &after.bounties_done {
             s.remove_bounty(*h);
         }
+        // Saved with what was paid for it: a push that fails must not leave the old step or bounty to be turned in again.
+        s.keep_objects(profile.as_deref().map(|p| (p, after.profile.clone())), account.as_deref())?;
         s.save_now(what)
     }).ok_or_else(|| anyhow::anyhow!("the player store is off"))??;
-    Ok(Committed { changes, profile, account })
+    if let Some(p) = &profile {
+        crate::vendor::note_profile_pushed(p.clone());
+    }
+    Ok(Committed { changes, profile })
 }
 
-/// After the push was written: the store and the vendor state follow the delivered objects.
+/// After the push was written: reputation the profile lacked was folded in when it was kept, so push that too.
+/// Off this thread: the caller is the connection that takes the push files, and the push waits (up to 120 s) for
+/// the one before it to be taken.
 pub fn delivered(c: &Committed) {
-    if let Some(p) = &c.profile {
-        crate::vendor::note_profile_pushed(p.clone());
-        crate::player_store::note_profile_delivered(p, None);
-    }
-    if let Some(a) = &c.account {
-        crate::player_store::note_account_delivered(a);
+    if c.profile.is_some() {
+        crate::vendor::spawn_as_player(|| {
+            if let Err(e) = crate::player_store::push_profile("investment delivered: reputation folded in") {
+                tracing::warn!("      ⛔ player store: the reputation push failed ({e:#})");
+            }
+        });
     }
 }

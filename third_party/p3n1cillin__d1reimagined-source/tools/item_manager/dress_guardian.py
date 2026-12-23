@@ -290,6 +290,27 @@ def level_xp(level):
     raise m.Refused("no character_level curve")
 
 
+def ensure_progressions_present(obj):
+    """Add each REQUIRED_PROGRESSIONS id the table lacks, with zero progress. Existing entries and
+    values are never touched; a full table is left as it is. Returns the ids added."""
+    n = struct.unpack_from("<I", obj, PROG_COUNT)[0] & 0x7F
+    have = {struct.unpack_from("<H", obj, PROG_AT + PROG_STRIDE * k + 12)[0] for k in range(n)}
+    added = []
+    for idx in REQUIRED_PROGRESSIONS:
+        if idx in have or n >= PROG_SLOTS:
+            continue
+        o = PROG_AT + PROG_STRIDE * n
+        obj[o:o + PROG_STRIDE] = bytes(PROG_STRIDE)
+        struct.pack_into("<H", obj, o + 12, idx)
+        have.add(idx)
+        n += 1
+        added.append(idx)
+    if added:
+        word = struct.unpack_from("<I", obj, PROG_COUNT)[0]
+        struct.pack_into("<I", obj, PROG_COUNT, (word & ~0x7F) | n)
+    return added
+
+
 def progressions(obj):
     """Ensure the required progressions exist and character level is LEVEL. Returns what changed."""
     n = struct.unpack_from("<I", obj, PROG_COUNT)[0] & 0x7F
@@ -343,6 +364,7 @@ def defense(peer, card, c):
         el = decode_any(m.ITEM_TAG, base64.b64decode(item["element"]), "def-el")
         struct.pack_into("<H", el, 0x58, NONE16)
         el[0x5A:0x5A + 36] = bytes(36)
+        el[0x7E:0x86] = bytes(8)  # D1: the roll bytes are talent state too (best_rolls)
         # Its progression too (now maxed, max_items): the base calculation refuses an instance whose
         # progression rank it cannot derive ("native progression rank must be derived", 14 Nov).
         struct.pack_into("<I", el, ITEM_PROGRESS, 0)
@@ -460,37 +482,20 @@ def subclass_abilities(peer, c, worn):
     return changes + [f"ability rows and perks from grid {grid}"]
 
 
-# The clan the game shows: the family-2/0 roster card 0x808018B7 (80 B, "f2t0-"): +0x10 struct
-# 0x80805AF2 = 27 UTF-16 units (26 characters + NUL), +0x46 struct 0x80804712 = 5 UTF-16 units.
-# In game (56578, 7 Dec) the +0x10 text shows as the clan name, not the player's name; the player's
-# name is the sign-in name (users.json shadnet_npid, the responder's --npid), not touched here.
-# The item manager writes player-store/guardian-name.json {"name": clan name, "clan": clan tag}.
-NAME_FILE = m.NAME_FILE
-NAME_AT, NAME_UNITS, CLAN_AT, CLAN_UNITS = 0x10, 27, 0x46, 5
+# The clan the game shows is the family-2/0 roster card; item_manager.py (clan_roster_change) writes it, the
+# same way when the item manager applies a saved clan itself. This applies guardian-name.json
+# {"name": clan name, "clan": clan tag} to one stored character, for the launch-time run of this script.
+NAME_FILE = m.NAME_FILE  # kept for older callers; the file in use is m.name_file()
 
 
 def display_name(c):
     """Apply guardian-name.json to the roster card. Returns (changes, (index, payload) or None)."""
     try:
-        with open(NAME_FILE, encoding="utf-8") as f:
+        with open(m.name_file(), encoding="utf-8") as f:
             want = json.load(f)
     except (OSError, ValueError):
         return [], None
-    i = next((k for k, r in enumerate(c.get("roster", [])) if r["name"].startswith("f2t0-")), None)
-    if i is None:
-        return [], None
-    card = decode_any("0x808018B7", base64.b64decode(c["roster"][i]["payload"]), "dress-name")
-    changes = []
-    for at, units, text in ((NAME_AT, NAME_UNITS, want.get("name")), (CLAN_AT, CLAN_UNITS, want.get("clan"))):
-        if text is None:
-            continue
-        raw = text[:units - 1].encode("utf-16-le").ljust(units * 2, b"\0")
-        if bytes(card[at:at + units * 2]) != raw:
-            card[at:at + units * 2] = raw
-            changes.append(f"clan {'name' if at == NAME_AT else 'tag'}: {text[:units - 1]!r}")
-    if not changes:
-        return [], None
-    return changes, (i, m.encode("0x808018B7", bytes(card), "dress-name"))
+    return m.clan_roster_change(c, want)
 
 
 def weapon_tables(peer, card, worn):
@@ -642,6 +647,19 @@ def item_light(c):
     return [f"item Light: {n} items given their primary stat {value}"] if n else []
 
 
+# D1 stat rolls: every carried item with a talent grid gets level 60 (Light 400 on the stat curves)
+# and the best roll that keeps its random nodes' options (item_manager.best_roll).
+def best_rolls(c):
+    n = 0
+    for it in c.get("items", []):
+        el = m.decode(m.ITEM_TAG, base64.b64decode(it["element"]), "roll-el", m.ELEMENT_BYTES)
+        content = struct.unpack_from("<H", el, 0x24)[0]
+        if m.best_roll(el, int(m.ITEMS.get(content, {}).get("hash") or "0", 16)):
+            it["element"] = base64.b64encode(m.encode(m.ITEM_TAG, bytes(el), "roll-el")).decode()
+            n += 1
+    return [f"stat rolls: {n} items at level {m.MAX_LIGHT_LEVEL} with their best roll (Year 1 upgrade nodes off)"] if n else []
+
+
 def put_back_saved_guardian(path, rec):
     """The item manager's "bring back" (player-store/guardian-swap.json): the chosen Guardian from
     player-store/guardians/ replaces the stored one, which is kept there in its place. The store
@@ -740,6 +758,7 @@ def main():
                 struct.pack_into("<H", buf, o + 0x0A, NONE16)
         name = m.ITEMS.get(content, {}).get("name") or f"item {content}"
         changes.append(f"entry {index}: {name} (arrangement {arrangement}, weapon object {weapon_object})")
+    changes += best_rolls(c)
     changes += weapon_tables(peer, card, worn)
     changes += level_and_light(peer, card)
     changes += write_dyes(peer, card, elements, cls)

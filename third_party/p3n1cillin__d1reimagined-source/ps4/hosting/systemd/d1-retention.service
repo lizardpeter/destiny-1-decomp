@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=D1 tester logs (30 days) and player stores (90 days after last play)
+[Service]
+Type=oneshot
+ExecStart=/srv/d1/slots/d1-retention

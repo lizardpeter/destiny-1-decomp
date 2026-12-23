@@ -46,6 +46,8 @@ pub struct HostInstance {
     pub destination: Option<String>,
     /// Its members' accounts (each identity's `+0x10`).
     pub accounts: Vec<u64>,
+    /// Slots held per requester account (`holds`); `instance.reserved` includes them all.
+    pub holds: Vec<(u64, usize)>,
     pub instance: PublicInstance,
 }
 
@@ -58,18 +60,26 @@ pub struct FilePublicInstances {
     /// Place only among this destination's instances (the searcher's), when set.
     pub destination: Option<String>,
     reserve: PathBuf,
+    /// The searcher's account (0 = unknown): its reservation replaces its earlier one at the host.
+    requester: u64,
 }
 
 impl FilePublicInstances {
     /// Read the snapshot at `path` (an unreadable or missing file is no instances).
     pub fn read(path: &Path) -> Self {
         let text = std::fs::read_to_string(path).unwrap_or_default();
-        Self { instances: parse_snapshot(&text), missions: parse_missions(&text), destination: None, reserve: reservations_file_for(path) }
+        Self { instances: parse_snapshot(&text), missions: parse_missions(&text), destination: None, reserve: reservations_file_for(path), requester: 0 }
     }
 
     /// The destination the host last saw `account` on a mission host in.
     pub fn destination_of(&self, account: u64) -> Option<&str> {
         self.missions.iter().rev().find(|(a, _)| *a == account).map(|(_, d)| d.as_str())
+    }
+
+    /// `i` as this searcher sees it: its own earlier hold is not taken from the room.
+    fn without_own_hold(&self, i: &HostInstance) -> PublicInstance {
+        let own: usize = i.holds.iter().filter(|(w, _)| *w == self.requester && *w != 0).map(|(_, n)| *n).sum();
+        PublicInstance { reserved: i.instance.reserved.saturating_sub(own), ..i.instance }
     }
 
     /// The members of instance `host`.
@@ -110,6 +120,13 @@ pub fn parse_snapshot(text: &str) -> Vec<HostInstance> {
             Some(HostInstance {
                 region: num(r, "region").map(|x| x as u32),
                 destination: r.get("destination").and_then(serde_json::Value::as_str).map(str::to_string),
+                holds: r
+                    .get("holds")
+                    .and_then(serde_json::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|h| Some((hex_u64(h.get("who")?)?, h.get("slots")?.as_u64()? as usize)))
+                    .collect(),
                 accounts: r.get("accounts").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(hex_u64).collect(),
                 instance: PublicInstance {
                     host,
@@ -133,16 +150,21 @@ impl PublicInstances for FilePublicInstances {
             .iter()
             .filter(|i| i.region == Some(region))
             .filter(|i| self.destination.as_ref().is_none_or(|d| i.destination.as_ref() == Some(d)))
-            .map(|i| i.instance)
+            .map(|i| self.without_own_hold(i))
             .collect()
     }
 
     fn reserve(&mut self, host: u64, slots: usize) -> bool {
-        let Some(i) = self.instances.iter_mut().find(|i| i.instance.host == host) else { return false };
-        if i.instance.room() < slots {
+        let Some(at) = self.instances.iter().position(|i| i.instance.host == host) else { return false };
+        if self.without_own_hold(&self.instances[at]).room() < slots {
             return false;
         }
-        let line = format!("reserve {host:#x} {slots}\n");
+        let requester = self.requester;
+        let i = &mut self.instances[at];
+        let line = match self.requester {
+            0 => format!("reserve {host:#x} {slots}\n"),
+            who => format!("reserve {host:#x} {slots} {who:#x}\n"),
+        };
         let wrote = std::fs::OpenOptions::new().create(true).append(true).open(&self.reserve).and_then(|mut f| {
             use std::io::Write;
             f.write_all(line.as_bytes())
@@ -151,7 +173,11 @@ impl PublicInstances for FilePublicInstances {
             tracing::warn!("⚠ public placement: {}: {e}", self.reserve.display());
             return false;
         }
-        i.instance.reserved += slots;
+        // The new hold replaces the requester's old one here.
+        let own: usize = i.holds.iter().filter(|(w, _)| *w == requester && *w != 0).map(|(_, n)| *n).sum();
+        i.holds.retain(|(w, _)| *w != requester);
+        i.holds.push((requester, slots));
+        i.instance.reserved = i.instance.reserved.saturating_sub(own) + slots;
         true
     }
 }
@@ -174,6 +200,7 @@ pub fn on_bubble_search_by(bubble: u32, slots: usize, account: Option<u64>) -> O
 
 /// The placement and the accounts that answer it, on `feed`.
 pub fn place_feed(feed: &mut FilePublicInstances, bubble: u32, slots: usize, account: Option<u64>) -> (PublicPlacement, Vec<u64>) {
+    feed.requester = account.unwrap_or(0);
     feed.destination = account.and_then(|a| feed.destination_of(a)).map(str::to_string);
     let placement = place_in_public(bubble, slots, feed);
     let owners = match placement {
@@ -249,6 +276,28 @@ mod tests {
         assert_eq!(place_in_public(0x8001_0038, 3, &mut feed), PublicPlacement::StartNew);
         assert_eq!(place_in_public(0x8001_0030, 1, &mut feed), PublicPlacement::StartNew, "no instance of region 48");
         assert!(parse_snapshot("not json").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_requester_searching_twice_keeps_its_instance() {
+        let dir = std::env::temp_dir().join(format!("d1-resp-feed-twice-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("public-instances.json");
+        std::fs::write(&path, SNAPSHOT).unwrap();
+        let _ = std::fs::remove_file(reservations_file_for(&path));
+        let me = 0xD101_0000_0000_9001;
+        let mut feed = FilePublicInstances::read(&path);
+        let first = place_feed(&mut feed, 0x8001_0038, 3, Some(me)).0;
+        assert_eq!(first, PublicPlacement::Join { host: 0xD1A0_0000_0000_0101 });
+        // The host applies the hold and writes it back per requester.
+        let snap = SNAPSHOT.replace(
+            r#""players": 1, "reserved": 0,"#,
+            &format!(r#""players": 1, "reserved": 3, "holds": [{{"who": "{me:#x}", "slots": 3}}],"#),
+        );
+        std::fs::write(&path, snap).unwrap();
+        let mut feed = FilePublicInstances::read(&path);
+        assert_eq!(place_feed(&mut feed, 0x8001_0038, 3, Some(me)).0, first, "its own hold is not taken from its room");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

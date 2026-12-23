@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_radium\quest_radium\quest_radium_mission2.esp
+#
+# Phase 2, phase_radium_main: the way to Rasputin through the ball (inferred from its name and its
+# objective's, goto). One objective, sp_objective_goto (an incoming and a completion line, a
+# trigger with its volume and a nav point). The ball bundle (bundle_8cde803a, slice set 8) places
+# the gantry and staging squads and then the ball's anchor and support squads, each group after
+# the one before is dead (ours). The objective is done when its trigger has fired or the squads
+# are dead, whichever is first (ours: so the wait cannot stall on a trigger that never fires).
+
+quest_radium_goto_nav sp_objective_goto
+encounter_handle bundle_8cde803a
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    sp_objective_goto.announce()
+    bundle_8cde803a.begin_ball()
+    sleep_until(sp_objective_goto.reached() or bundle_8cde803a.ball_cleared())
+    sp_objective_goto.finish()

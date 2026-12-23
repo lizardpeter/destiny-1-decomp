@@ -50,19 +50,37 @@ Build `d1-oracle` in a suitable local target directory, and select the owned 565
 image through `D1_BUILD=later-56578` and `D1_BUILDS`. No game image or capture is
 provided by the repository.
 
-First obtain native B tags with `d1-winguest.py sensor-clients --all --types`.
-The observed mappings for this build include:
+Each kind's B tag is data in the game's own content: every sensor host definition
+carries its kind (the sensor head's type) and its `sense_schema`, the B tag. Reading them
+with `tools/ps4_setup/d1-worlds.mjs` over all 224 worlds of the owned 56578 content gives
+exactly one B tag per kind for the 17 kinds that have one (the other kinds have none and
+send no B image); `tests/test_sense_schemas.py` derives the table again whenever the owned
+packages are present and compares it with the `D1_AH_SENSE_SCHEMAS` line. The native
+listing (`d1-winguest.py sensor-clients --all --types`) agrees with the content for the
+eight kinds it was run on.
 
-| Kind | B tag |
-| --- | --- |
-| `0x01` | `0x80800357` |
-| `0x02` | `0x808005D9` |
-| `0x03` | `0x80800830` |
-| `0x04` | `0x80800387` |
-| `0x0C` | `0x80802C30` |
-| `0x18` | `0x8080048A` |
-| `0x1C` | `0x808005C3` |
-| `0x27` | `0x80802B18` |
+| Kind | B tag | Evidence |
+| --- | --- | --- |
+| `0x01` | `0x80800357` | content; seen in the running game |
+| `0x02` | `0x808005D9` | content; seen in the running game |
+| `0x03` | `0x80800830` | content; seen in the running game |
+| `0x04` | `0x80800387` | content; seen in the running game |
+| `0x08` | `0x80802068` | content only |
+| `0x0C` | `0x80802C30` | content; seen in the running game |
+| `0x0E` | `0x80802884` | content only |
+| `0x13` | `0x80800F32` | content only |
+| `0x16` | `0x80803167` | content, and one real record from a tester session that decoded exactly with this tag and failed with seven others |
+| `0x18` | `0x8080048A` | content; seen in the running game |
+| `0x19` | `0x808010CB` | content only |
+| `0x1A` | `0x808029A9` | content only |
+| `0x1B` | `0x8080077E` | content only |
+| `0x1C` | `0x808005C3` | content; seen in the running game |
+| `0x25` | `0x8080228D` | content only |
+| `0x27` | `0x80802B18` | content; seen in the running game |
+| `0x3F` | `0x8080315E` | content only |
+
+A kind with no entry stops the frame ("no native-observed B tag for kind ..."), which holds
+the squad counts of that epoch, so the setting carries every kind the content gives a tag.
 
 These are explicit inputs, not inferred from packet bytes. Verify the mappings
 for the target run and refuse a conflicting kind mapping. Use one decoder per
@@ -167,7 +185,7 @@ insufficient. No listener timer cadence or world-clock behavior changes.
 The decoder needs a B tag for every kind the world sends. For the Divide:
 
 ```text
-D1_AH_SENSE_SCHEMAS=1:0x80800357,2:0x808005D9,3:0x80800830,4:0x80800387,0xC:0x80802C30,0x18:0x8080048A,0x1C:0x808005C3,0x27:0x80802B18
+D1_AH_SENSE_SCHEMAS=1:0x80800357,2:0x808005D9,3:0x80800830,4:0x80800387,8:0x80802068,0xC:0x80802C30,0xE:0x80802884,0x13:0x80800F32,0x16:0x80803167,0x18:0x8080048A,0x19:0x808010CB,0x1A:0x808029A9,0x1B:0x8080077E,0x1C:0x808005C3,0x25:0x8080228D,0x27:0x80802B18,0x3F:0x8080315E
 ```
 
 One Breach packet in sense36 (packet 24) was refused inside the client's codec

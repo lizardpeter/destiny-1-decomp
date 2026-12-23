@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""d1-activity-env CUR RUN INDEX RENDERED: the activity overlay for a mission1 set that plays activity INDEX.
+
+Prints KEY=VALUE lines (an empty value unsets the knob) that d1-set-run lays over the rendered set environment.
+Built from the full-game profile (ps4/profiles/full-game.env of the release): its [server] D1_AH_WORLDS*,
+D1_AH_PUBLIC_* and D1_AH_SCRIPTS* lines, then the hosted overrides:
+  - D1_AH_ACTIVITY_REMAP=164:<index> (164 is Mission 1's own activity; the remap plays any other)
+  - D1_AH_SCRIPTS_READY_ON_SENSE=0, D1_AH_SCRIPTS_START_DELAY=60 (hold the scripts while the first slices load:
+    phase-0 squads going live during slice loading crash the client at eboot+0x4cd7ea)
+  - D1_UNLOCK_FLAGS = the rendered mission1 list + 435 (Taken King) + 128 (Vault of Glass access)
+  - D1_AH_SENSOR_PHASE=3, the bundle7-team0 sensor clients and world-table-cine-live (the activity host reads its
+    script config only in the sensor-phase arm; without them no sidecar ever starts)
+  - the mission1/tower-only knobs unset; never D1_AH_SCRIPTS_ASSIST (testers play it themselves)
+  - the sidecar's inputs: Node 22 (D1H_NODE), the built BullShcript (D1H_TIGER, MIT), the content-bundle export
+    (D1H_BUNDLES), and the project's own scripts for this activity's world (ps4/scripts/56578/<world> of the release;
+    with D1_AH_PUBLIC_AMBIENT=1 also the ambient_* worlds a public instance runs)
+Dev override: with D1H_SCRIPTS_OVERRIDE_DIR set, <dir>/<world>/ replaces the release's scripts for that world, for dev
+keys (D1H_DEV_TESTERS) and for everyone once <dir>/<world>/.testers exists.
+Anything missing refuses the set (exit 2; exit 4 when an input you bring is missing) instead of serving a
+half-configured activity."""
+import os, re, sys
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import d1h_overlay as o
+
+WHO = 'd1-activity-env'
+TAKE = re.compile(r'^(D1_AH_WORLDS[A-Z0-9_]*|D1_AH_PUBLIC_[A-Z0-9_]+|D1_AH_SCRIPTS[A-Z0-9_]*)=(.*)$')
+UNSET = ('D1_AH_SENSOR_AUTHORITY', 'D1_AH_MISSION_STEPS',
+         'D1_AH_TEAM0_ACTIVITIES', 'D1R_POSTGAME', 'D1_LOOT_GRANT', 'D1_LOOT_GRANT_ROSTER',
+         'D1_AH_SCRIPTS_START_PHASE', 'D1_AH_SCRIPTS_START_POINT', 'D1_AH_HOLD_STEPS_IN_SLICE_LOAD', 'D1_AH_SCRIPTS_ASSIST',
+         'D1_AH_SCRIPTS_ASSIST_KINDS')
+
+
+def main():
+    if len(sys.argv) != 5:
+        o.die(WHO, 'usage: d1-activity-env CUR RUN INDEX RENDERED')
+    cur, run, index, rendered = sys.argv[1:]
+    if not re.fullmatch(r'[0-9]{1,5}', index):
+        o.die(WHO, 'INDEX must be a decimal activity index')
+    repo = os.path.join(cur, 'repo')
+    fixtures = os.path.join(repo, 'ps4', 'fixtures', '56578')
+    names = {'FIXTURES': fixtures, 'RUN': run, 'NODE': o.NODE, 'REPO': repo}
+
+    # This activity's world: the identifier column of the committed scripts table.
+    table = os.path.join(fixtures, 'scripts', 'activities.txt')
+    world = activity = None
+    with open(table, encoding='utf-8') as f:
+        for line in f:
+            p = line.split()
+            if p and not p[0].startswith('#') and p[0] == index:
+                # Column 2 is the @activity the sidecar runs; world= names the world when they differ (a Prison of Elders level).
+                activity = p[1]
+                world = next((c[len('world='):] for c in p[2:] if c.startswith('world=')), p[1])
+                break
+    if not world or not re.fullmatch(r'[A-Za-z0-9_]{1,64}', world) or not re.fullmatch(r'[A-Za-z0-9_]{1,64}', activity):
+        o.die(WHO, f'activity {index} is not in {table}')
+    root = os.path.join(repo, 'ps4', 'scripts', '56578')
+    override = os.environ.get('D1H_SCRIPTS_OVERRIDE_DIR', '')
+
+    def folder(w):
+        if override:
+            priv = os.path.join(override, w)
+            if os.path.isdir(priv) and (o.is_dev(os.environ.get('D1R_TESTER', '')) or os.path.exists(os.path.join(priv, '.testers'))):
+                return priv
+        return os.path.join(root, w)
+
+    scripts = folder(world)
+    if not os.path.exists(scripts):
+        o.die(WHO, f'missing {scripts}')
+    o.check_inputs(WHO, repo)
+
+    out = o.server_knobs(WHO, repo, names, TAKE)
+    unlocks = ''
+    with open(rendered, encoding='utf-8') as f:
+        for line in f:
+            if line.startswith('D1_UNLOCK_FLAGS='):
+                unlocks = line.rstrip('\n').split('=', 1)[1]
+    flags = [x for x in unlocks.split(',') if x]
+    for x in ('435', '128'):
+        if x not in flags:
+            flags.append(x)
+    if len(flags) > 50:
+        o.die(WHO, f'{len(flags)} unlock flags; the responder takes at most 50')
+
+    for k in UNSET:
+        out[k] = ''
+    out.update({
+        'D1_AH_ACTIVITY_REMAP': f'164:{index}',
+        # The activity host builds its script config only inside its D1_AH_SENSOR_PHASE arm: without these three,
+        # D1_AH_SCRIPTS=1 is never read and no sidecar starts. Set explicitly: mission1.env carries a Tower world table.
+        'D1_AH_SENSOR_PHASE': '3',
+        'D1_AH_SENSOR_CLIENTS': os.path.join(fixtures, 'mission', 'sensor-clients-pvp_moonbase-bundle7-team0.txt'),
+        'D1_AH_WORLD_TABLE': os.path.join(fixtures, 'mission', 'world-table-cine-live.txt'),
+        # Picker sets keep mission1's tutorial roster, profile and inventory: only the tutorial client auto-launches 164,
+        # which the remap swaps for the chosen activity; a geared Guardian just sits in Orbit.
+        'D1_AH_DISTINCT_HOST_IDS': '1',  # with the public host, as full-game.env and the script runs
+        'D1_AH_SCRIPTS_READY_ON_SENSE': '0',
+        'D1_AH_SCRIPTS_START_DELAY': '60',
+        'D1_UNLOCK_FLAGS': ','.join(flags),
+        'D1_SCRIPTS_DIR': scripts,
+        'D1_SCRIPTS_DIR_FOR': f'{activity}={scripts}',
+        'D1_TIGER_DIR': o.TIGER,
+        'D1_BUNDLES_DIR': o.BUNDLES,
+    })
+    # A public instance's ambient run loads its own world (ambient_*), whatever activity the set plays.
+    if out.get('D1_AH_PUBLIC_AMBIENT') == '1':
+        out['D1_SCRIPTS_DIR_FOR'] += ''.join(
+            f';{w}={folder(w)}' for w in sorted(os.listdir(root)) if w.startswith('ambient_') and w != activity)
+    o.emit(WHO, out)
+
+
+main()

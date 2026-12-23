@@ -12,8 +12,22 @@
 # in the rows.
 
 @activity_bundle(0xb38f4748)
+bool placed_back_anchor_squad = false
+bool placed_running_cabal_squad = false
+objective mission_darksnow_impactsite_objective
 squad back_anchor_squad
 squad running_cabal_squad
+object takeoff_object
+object stronghold_strobelight_object
+object buzzby_object
+trigger_volume flyover_volume
+player_trigger flyover_trigger bind(flyover_volume)
+trigger_volume mid_anchor_volume
+player_trigger mid_anchor_trigger bind(mid_anchor_volume)
+trigger_volume buzzby_volume
+player_trigger buzzby_trigger bind(buzzby_volume)
+trigger_volume tv_cabal_crawler3
+player_trigger pt_cabal_crawler3 bind(tv_cabal_crawler3)
 
 def place_group(squads):
     for sq in squads:
@@ -55,6 +69,48 @@ def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
 
-def place_stronghold():
-    place_squads([back_anchor_squad], [])
-    place_squads([running_cabal_squad], [])
+# A squad down by n of its size (ours: counted only once the client reported it alive).
+def thinned(sq, size, n):
+    return sq.was_reported_alive() and sq.alive_count() <= size - n
+
+# The stronghold as lanes of beats (see beats.mjs; the 56578 reference notes' triggers, tasks and gaps): the strobe light and the takeoff pad stand at the
+# start, the two squads come at the flyover trigger, the pad and the strobe change at the mid anchor trigger, and the buzzby ship comes and goes.
+def begin_stronghold():
+    back_anchor_squad.set_objective(mission_darksnow_impactsite_objective)
+    running_cabal_squad.set_objective(mission_darksnow_impactsite_objective)
+    stronghold_strobelight_object.create()
+    stronghold_strobelight_object.set_device_position(0)
+    takeoff_object.create()
+    takeoff_object.set_device_position(0)
+    lane_flyover.wake()
+    lane_anchor.wake()
+    lane_buzzby.wake()
+
+script lane_flyover():
+    flyover_trigger.reset()
+    sleep_until(flyover_trigger.is_triggered())
+    sleep(0.4)
+    back_anchor_squad.set_task("fallback")
+    back_anchor_squad.place()
+    placed_back_anchor_squad = true
+    running_cabal_squad.set_task("fallback")
+    running_cabal_squad.place()
+    placed_running_cabal_squad = true
+
+script lane_anchor():
+    mid_anchor_trigger.reset()
+    sleep_until(mid_anchor_trigger.is_triggered())
+    sleep(1.1)
+    takeoff_object.set_device_position(1)
+    sleep(0.5)
+    stronghold_strobelight_object.set_device_position(1)
+
+script lane_buzzby():
+    buzzby_trigger.reset()
+    sleep_until(buzzby_trigger.is_triggered())
+    sleep(1.5)
+    buzzby_object.create()
+    pt_cabal_crawler3.reset()
+    sleep_until(pt_cabal_crawler3.is_triggered())
+    sleep(1.4)
+    buzzby_object.delete_object()

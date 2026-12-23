@@ -7,7 +7,7 @@
 # and is bound to the phase's location row (deck); the deck's squads (enc_deck_overlord) are
 # fought while it is shown.
 
-strike_overlord_goto_area pf_enter_deck
+strike_overlord_goto_area_nav pf_enter_deck
 location deck
 encounter_handle enc_deck_overlord
 
@@ -18,9 +18,12 @@ script complete(): pass
 def user_import():
     pf_enter_deck.bind_area(deck)
 
+# Ends at its place (ours: inferred from the objective ending in a trigger row and from tester runs, where
+# the fight beside it was never reported cleared and the phase never ended): the place trigger is armed
+# first and the phase ends on it alone; the encounter keeps running on its own thread.
 script main():
     pf_enter_deck.announce()
     enc_deck_overlord.begin_deck()
-    sleep_until(enc_deck_overlord.deck_cleared())
-    sleep_until(pf_enter_deck.reached())
+    # Ends at the place or when the encounter's squads are dead (ours): the place trigger may never be reported.
+    sleep_until(pf_enter_deck.reached() or enc_deck_overlord.deck_cleared())
     pf_enter_deck.finish()

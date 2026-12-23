@@ -3,21 +3,17 @@
 #
 # es\mission_traitor\mission_traitor\mission_traitor_mission2.esp
 #
-# Phase 2, phase_lower_tower_elevator: the lower tower. Two objectives, active in slice 96 in the
-# order one run of the live capture shows them: pf_eliminate_vanguard first, then
-# pf_tower_elevator (the latter has the lower index in the rows). Neither has a trigger of its
-# own. The lower tower's bundle (bundle_253d3c66, served on the entry to slice 96) holds the
-# squads, in the order that run shows them: the first Vex squad; the Fallen sniper and the two
-# Fallen reinforcement squads, the second Vex squad and the cloud squad; the major Vandal blade
-# squad. The first Vex squad and the three Fallen squads are placed as the vanguard objective
-# starts and it is done once they are dead (ours: that the Fallen are the vanguard is inferred
-# from the phase's kill-Fallen volume); the second Vex squad and the cloud squad are placed as the
-# elevator objective starts and it is done once they are dead (ours: nothing observed says what
-# completes the elevator). The elevator's object and device, the kill-Fallen action point and the
-# bundle's other rows are not written.
+# Phase 2, phase_lower_tower_elevator: the lower tower. Two objectives, in the order one run of
+# the live capture shows them: pf_eliminate_vanguard, then pf_tower_elevator. The phase makes its
+# invisible networked device at position 0, runs the vanguard fight (the squads of the lower
+# tower's bundle) and ends the first objective when the table's last step has the vanguard dead.
+# The second objective arms the lift console; the lift sequence starts once the console is used,
+# or after 300 s (ours: a console nobody uses must not hold the objective), and the objective ends
+# when the lift is up. The elevator's object and device are driven from the bundle's table.
 
 mission_traitor_objective pf_eliminate_vanguard
-mission_traitor_objective pf_tower_elevator
+mission_traitor_objective_nav pf_tower_elevator
+object invisible_device_networked
 encounter_handle bundle_253d3c66
 
 script init(): pass
@@ -25,11 +21,16 @@ script init(): pass
 script complete(): pass
 
 script main():
+    invisible_device_networked.create()
+    invisible_device_networked.set_device_position(0)
     pf_eliminate_vanguard.announce()
     bundle_253d3c66.begin_vanguard()
-    sleep_until(bundle_253d3c66.vanguard_cleared())
+    sleep_until(bundle_253d3c66.is_vanguard_cleared())
     pf_eliminate_vanguard.finish()
     pf_tower_elevator.announce()
-    bundle_253d3c66.begin_elevator()
-    sleep_until(bundle_253d3c66.elevator_cleared())
+    bundle_253d3c66.arm_elevator()
+    sleep_until(bundle_253d3c66.elevator_used())
+    bundle_253d3c66.disarm_elevator()
+    bundle_253d3c66.begin_lift()
+    sleep_until(bundle_253d3c66.is_lift_up())
     pf_tower_elevator.finish()

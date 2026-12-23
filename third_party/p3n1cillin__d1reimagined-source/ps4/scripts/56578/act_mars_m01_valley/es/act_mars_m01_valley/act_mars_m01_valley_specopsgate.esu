@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\act_mars_m01_valley\act_mars_m01_valley_specopsgate.esu
+#
+# The sunken Vex gate as the valley bundle keeps it (row scp_specops_gate.o_sunken_warpgate). The
+# valley's props put it out at rest (device position 0) as the bundle loads, as the 56578
+# reference notes do. Our name for the class.
+
+object o_sunken_warpgate
+
+def stand():
+    o_sunken_warpgate.create()
+    o_sunken_warpgate.set_device_position(0)

@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Rendered by install-systemd (the placeholders between at-signs come from the install's settings). The hosted server runs this unit.
+[Unit]
+Description=D1 tester relay (WebSocket /relay/v1 behind the front on 8443)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=d1relay
+Group=d1relay
+# d1relayadmin: may read the admin token file (root:d1relayadmin 640), shared only with the dashboard.
+SupplementaryGroups=d1relayadmin
+# Player capacity. A test override goes in a drop-in (Environment=D1R_MAX_SETS=1), never an edit here.
+Environment=D1R_MAX_SETS=5
+# RUST_LOG stays at info: only info-level output was audited to carry no peer address, key or key hash.
+Environment=RUST_LOG=info
+ExecStart=@RELAY_BIN@ server --listen 127.0.0.1:8475 --keys @KEYS_FILE@ \
+  --launch-cmd "sudo @SLOTS_DIR@/d1-slot start" --stop-cmd "sudo @SLOTS_DIR@/d1-slot stop" \
+  --max-sets ${D1R_MAX_SETS} --ready-timeout 300 --idle-stop 120 --store-root @STORE_ROOT@ --log-root @LOG_ROOT@ \
+  --admin-listen 127.0.0.1:7001 --admin-token-file @ADMIN_TOKEN_FILE@ \
+  --session-map @SESSION_MAP@ --activities @SLOTS_DIR@/activities.allow@ITEMS_ARGS@
+# Second line of defence after BindsTo in d1set@.service.d/relay.conf: no set outlives the relay.
+ExecStopPost=+/bin/systemctl stop d1set@*.service
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=no
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+# d1-slot runs under sudo inside this unit's mount namespace: it writes the env dir and the store/log roots.
+ReadWritePaths=@RELAY_STATE_DIR@ @ENV_DIR@
+
+[Install]
+WantedBy=multi-user.target

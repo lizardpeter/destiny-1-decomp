@@ -3,12 +3,19 @@
 #
 # es${W}${W}_altar.esu
 #
-# The boss pillar's altar as the phase keeps it (row pf_boss_pillar.o_altar; the pillar's AI
-# objective, volume, firing area and monitor are not written): the altar object, which one run of
-# the live capture shows change with the summon objective. The script places it. Our name for the
-# class.
+# The boss pillar as the phase keeps it (rows pf_boss_pillar.o_altar, pf_boss_pillar._volume and
+# pf_boss_pillar.pm_volume; the pillar's AI objective and firing area are not written): the altar
+# object, the volume the party stands in and the monitor over it, as the Black Garden raid's
+# switch pillars keep theirs. The charge is 7 s of standing in the volume: the phase waits for
+# held() and then 7 s (shortcut: a player who steps out meanwhile does not reset the charge;
+# whether the original resets it is not known). Our name for the class.
 
 object o_altar
+trigger_volume _volume
+player_monitor pm_volume bind(_volume)
 
 def arm():
     o_altar.create()
+
+def held():
+    return pm_volume.test_any_inside()

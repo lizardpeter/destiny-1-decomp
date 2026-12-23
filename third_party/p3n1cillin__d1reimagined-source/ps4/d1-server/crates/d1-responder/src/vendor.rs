@@ -45,6 +45,8 @@ pub struct Sale {
     pub bucket: u8,
     pub instanced: bool,
     pub costs: Vec<(u16, u32, u8)>,
+    /// The level the vendor sells it at; 0 = the item's own.
+    pub item_level: i32,
 }
 
 /// Parse `vendor-sales.tsv` (the bucket-column format).
@@ -55,7 +57,7 @@ pub fn parse_sales(text: &str) -> HashMap<(u8, u16), Sale> {
             continue;
         }
         let f: Vec<&str> = line.split('\t').collect();
-        if f.len() != 7 {
+        if f.len() < 7 {
             continue;
         }
         let hex = |s: &str| u8::from_str_radix(s.trim_start_matches("0x"), 16).ok();
@@ -71,7 +73,8 @@ pub fn parse_sales(text: &str) -> HashMap<(u8, u16), Sale> {
             }).collect()
         };
         let vendor_hash = u32::from_str_radix(f[2].trim_start_matches("0x"), 16).unwrap_or(0);
-        out.insert((v, s), Sale { vendor_hash, item, bucket, instanced: f[5] == "1", costs });
+        let item_level = f.get(7).and_then(|l| l.parse().ok()).unwrap_or(0);
+        out.insert((v, s), Sale { vendor_hash, item, bucket, instanced: f[5] == "1", costs, item_level });
     }
     out
 }
@@ -86,6 +89,7 @@ pub(crate) fn bucket(ordinal: u8) -> Option<(u16, u16, u8)> {
     BUCKETS.iter().find(|b| b.0 == ordinal).map(|b| (b.1, b.2, b.3))
 }
 
+#[derive(Clone)]
 struct State {
     sales: HashMap<(u8, u16), Sale>,
     account: BTreeMap<u16, (u16, u32)>,
@@ -139,9 +143,105 @@ fn refund_object(records: &[RefundRecord]) -> Vec<u8> {
     o
 }
 
+/// The current player's own: an op holds it while it waits for the client to take the push, and one player's slow
+/// client must not hold up the others' purchases. Each starts as a copy of the first; every op reads the store first.
 fn state() -> &'static Mutex<Option<State>> {
-    static S: OnceLock<Mutex<Option<State>>> = OnceLock::new();
-    S.get_or_init(|| Mutex::new(load().map_err(|e| tracing::warn!("      vendor purchases off: {e}")).ok()))
+    static FIRST: OnceLock<Option<State>> = OnceLock::new();
+    static OWN: Mutex<BTreeMap<u64, &'static Mutex<Option<State>>>> = Mutex::new(BTreeMap::new());
+    let first = FIRST.get_or_init(|| load().map_err(|e| tracing::warn!("      vendor purchases off: {e}")).ok());
+    let mut own = OWN.lock().unwrap_or_else(|e| e.into_inner());
+    own.entry(account_ids()[0]).or_insert_with(|| Box::leak(Box::new(Mutex::new(first.clone()))))
+}
+
+/// Whether there is no vendor state, for the connection's own thread. Never waits: a publish holds the
+/// lock while it waits for this connection to deliver, so waiting here froze both (17 Dec, a reward of
+/// two items). A held lock counts as on: the op's own thread takes the lock and looks again.
+fn off() -> bool {
+    state().try_lock().is_ok_and(|s| s.is_none())
+}
+
+/// One lock per player, kept for the life of the process.
+type Locks = Mutex<BTreeMap<u64, &'static Mutex<()>>>;
+
+fn lock_of(locks: &Locks, player: u64) -> &'static Mutex<()> {
+    locks.lock().unwrap_or_else(|e| e.into_inner()).entry(player).or_insert_with(|| Box::leak(Box::new(Mutex::new(()))))
+}
+
+/// The turn to change a player's save: whoever works on a copy of it and writes the copy back holds this from the
+/// read to the save, or a change made meanwhile would be undone. Never held while waiting for the client to take a
+/// push: the connection's own thread takes it too ([`save_turn`]).
+static SAVES: Locks = Mutex::new(BTreeMap::new());
+
+thread_local! {
+    /// The save turns this thread holds, so that a step inside an op does not wait for itself.
+    static HELD: std::cell::RefCell<BTreeMap<u64, std::sync::MutexGuard<'static, ()>>> = const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
+/// Gives the save turn back when it goes, if this thread still has it.
+pub(crate) struct SaveTurn(Option<u64>);
+
+impl Drop for SaveTurn {
+    fn drop(&mut self) {
+        if let Some(player) = self.0 {
+            HELD.with(|h| h.borrow_mut().remove(&player));
+        }
+    }
+}
+
+/// The save turn, for the connection's own thread: the holder is a few encodes from its save. It can also be behind
+/// a push this very thread has to take, so after five seconds the caller is told instead, and changes nothing.
+pub(crate) fn save_turn() -> anyhow::Result<SaveTurn> {
+    let player = account_ids()[0];
+    if HELD.with(|h| h.borrow().contains_key(&player)) {
+        return Ok(SaveTurn(None));
+    }
+    let lock = lock_of(&SAVES, player);
+    for _ in 0..250 {
+        match lock.try_lock() {
+            Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            got => {
+                HELD.with(|h| h.borrow_mut().insert(player, got.unwrap_or_else(|e| match e {
+                    std::sync::TryLockError::Poisoned(p) => p.into_inner(),
+                    std::sync::TryLockError::WouldBlock => unreachable!(),
+                })));
+                return Ok(SaveTurn(Some(player)));
+            }
+        }
+    }
+    anyhow::bail!("another change to this Guardian is still being saved")
+}
+
+/// Take the save turn back into this op, for a second read and save.
+fn retake_save_turn() {
+    let player = account_ids()[0];
+    if !HELD.with(|h| h.borrow().contains_key(&player)) {
+        let g = lock_of(&SAVES, player).lock().unwrap_or_else(|e| e.into_inner());
+        HELD.with(|h| h.borrow_mut().insert(player, g));
+    }
+}
+
+/// The save turn for a thread that may wait for it as long as it takes (never the connection's own).
+pub(crate) fn wait_save_turn() -> SaveTurn {
+    let player = account_ids()[0];
+    let held = HELD.with(|h| h.borrow().contains_key(&player));
+    retake_save_turn();
+    SaveTurn((!held).then_some(player))
+}
+
+/// This op's change is saved; what is left is the push, which waits for the client.
+pub(crate) fn save_turn_over() {
+    HELD.with(|h| h.borrow_mut().remove(&account_ids()[0]));
+}
+
+/// Held by each vendor op, and by each change of the store outside one: the ops of one player run one after
+/// another, each with the save turn until it has saved. Take it before the vendor state's and the store's lock,
+/// never on the connection's own thread (an op's push waits for that thread: [`save_turn`] there).
+pub(crate) fn between_ops() -> impl Sized {
+    static OPS: Locks = Mutex::new(BTreeMap::new());
+    let own = lock_of(&OPS, account_ids()[0]).lock().unwrap_or_else(|e| e.into_inner());
+    retake_save_turn();
+    // In this order: the save turn goes back first.
+    (SaveTurn(Some(account_ids()[0])), own)
 }
 
 /// The first item instance a purchase mints, when the player store has no later one.
@@ -222,7 +322,7 @@ pub(crate) fn decode_object(oracle: &str, tag: &str, payload: &[u8], name: &str)
     let obj = dir.join(format!("{name}.obj"));
     std::fs::write(&src, payload)?;
     let _ = std::fs::remove_file(&obj);
-    std::process::Command::new(oracle).args(["object", "--tag", tag, "--decode-file"]).arg(&src)
+    crate::oracle_proc::Command::new(oracle).args(["object", "--tag", tag, "--decode-file"]).arg(&src)
         .arg("--out-obj").arg(&obj).output()?;
     let o = std::fs::read(&obj).map_err(|e| anyhow::anyhow!("{tag}: the client's codec wrote no object: {e}"));
     let _ = std::fs::remove_file(&src);
@@ -235,32 +335,43 @@ pub(crate) fn encode(oracle: &str, tag: &str, obj: &[u8], name: &str) -> anyhow:
     if native_codec() {
         if let Some(t) = tag_u32(tag) {
             match d1_rsat::encode(t, obj) {
-                Ok(e) => return Ok((e.payload, e.bits as usize)),
+                // An empty payload is no encoding: the oracle tries it instead.
+                Ok(e) if e.bits > 0 && !e.payload.is_empty() => return Ok((e.payload, e.bits as usize)),
+                Ok(_) => tracing::warn!("      ⚠ native codec: encode {tag} wrote an empty payload; the oracle encodes it"),
                 Err(e) => native_fallback("encode", tag, &e),
             }
         }
     }
     let dir = std::env::temp_dir().join("d1-vendor");
     std::fs::create_dir_all(&dir)?;
-    let src = dir.join(format!("{name}.obj"));
-    let out = dir.join(format!("{name}.bin"));
+    // Two players' ops can run at once.
+    let file = unique_name(name);
+    let src = dir.join(format!("{file}.obj"));
+    let out = dir.join(format!("{file}.bin"));
     std::fs::write(&src, obj)?;
+    let o = crate::oracle_proc::Command::new(oracle)
+        .args(["object", "--tag", tag, "--obj-file"]).arg(&src).arg("--out").arg(&out).output();
+    let written = std::fs::read(&out);
+    let _ = std::fs::remove_file(&src);
     let _ = std::fs::remove_file(&out);
-    let o = std::process::Command::new(oracle)
-        .args(["object", "--tag", tag, "--obj-file"]).arg(&src).arg("--out").arg(&out).output()?;
+    let o = o?;
     let text = String::from_utf8_lossy(&o.stdout);
     if !text.contains("IDENTICAL") {
         anyhow::bail!("{name}: the client's codec refused it: {}", text.lines().last().unwrap_or(""));
     }
     let bits = text.split("/ ").nth(1).and_then(|t| t.split(' ').next()).and_then(|n| n.parse().ok())
         .ok_or_else(|| anyhow::anyhow!("{name}: no bit count in the oracle's output"))?;
-    Ok((std::fs::read(&out)?, bits))
+    let payload = written?;
+    if payload.is_empty() || bits == 0 {
+        anyhow::bail!("{name}: the client's codec wrote an empty payload");
+    }
+    Ok((payload, bits))
 }
 
 /// Decode the 901 request with the client's codec: (vendor, sale, the client's time stamp at +8).
 fn decode_request(oracle: &str, req: &[u8]) -> anyhow::Result<(u8, u16, u64)> {
     let hex: String = req.iter().map(|b| format!("{b:02x}")).collect();
-    let o = std::process::Command::new(oracle).args(["object", "--tag", "0x80801777", "--decode", &hex]).output()?;
+    let o = crate::oracle_proc::Command::new(oracle).args(["object", "--tag", "0x80801777", "--decode", &hex]).output()?;
     let text = String::from_utf8_lossy(&o.stdout);
     let w0 = text.lines().find_map(|l| {
         let l = l.trim();
@@ -317,7 +428,7 @@ pub fn on_sell(req: Vec<u8>) {
             let obj = dir.join("sell-request.obj");
             std::fs::write(&src, &req)?;
             let _ = std::fs::remove_file(&obj);
-            std::process::Command::new(&oracle)
+            crate::oracle_proc::Command::new(&oracle)
                 .args(["object", "--tag", "0x80801734", "--decode-file"]).arg(&src)
                 .arg("--out-obj").arg(&obj).output()?;
             sell_request(&std::fs::read(&obj)?).ok_or_else(|| anyhow::anyhow!("short object"))
@@ -465,9 +576,10 @@ fn apply(st: &mut State, vendor: u8, sale_index: u16) -> anyhow::Result<(String,
 /// last publish), so an op never publishes a profile that lacks them, and an instance SOID the
 /// rewards minted is never minted again. The store's profile object is used when it is decoded.
 fn sync_from_store(st: &mut State) -> anyhow::Result<()> {
-    let Some((object, slots, instances, next, refunds)) = crate::player_store::view(|s| {
+    retake_save_turn();
+    let Some((object, payload, slots, instances, next, refunds)) = crate::player_store::view(|s| {
         let a = &s.record.account;
-        (s.chr().profile_object.clone(), a.slots.clone(), a.slot_instances.clone(), a.next_item_soid, a.refunds.clone())
+        (s.chr().profile_object.clone(), s.chr().profile.clone(), a.slots.clone(), a.slot_instances.clone(), a.next_item_soid, a.refunds.clone())
     }) else {
         anyhow::ensure!(
             !crate::players::current_is_other(),
@@ -484,6 +596,12 @@ fn sync_from_store(st: &mut State) -> anyhow::Result<()> {
                 .and_then(|v| v.profile)
                 .ok_or_else(|| anyhow::anyhow!("this player's profile is not decoded yet"))?,
         ),
+        // A profile just delivered (a grant) is decoded in the background; an op now must not
+        // start from the state's older profile, so decode the store's current one here.
+        None => match payload {
+            Some(p) => Some(decode_object(&st.oracle, "0x80801743", &p, "sync-profile")?),
+            None => None,
+        },
         o => o,
     };
     if let Some(o) = object.filter(|o| o.len() == st.profile.len()) {
@@ -500,7 +618,7 @@ fn sync_from_store(st: &mut State) -> anyhow::Result<()> {
 
 /// Stream O3: run `f` on a thread as the current player (the connection's own under `D1_MP=1`,
 /// `players.rs`), so the op reads, edits and pushes that player's record.
-fn spawn_as_player(f: impl FnOnce() + Send + 'static) {
+pub(crate) fn spawn_as_player(f: impl FnOnce() + Send + 'static) {
     let who = crate::players::current();
     std::thread::spawn(move || crate::players::run_as(who, f));
 }
@@ -510,22 +628,19 @@ fn spawn_as_player(f: impl FnOnce() + Send + 'static) {
 /// destroyed instance.
 fn publish(st: &State, sidecar: Option<(u64, Vec<u8>)>, what: &str, removed: Option<u64>) -> anyhow::Result<()> {
     let account = account_payload(&st.oracle, &st.account, &st.account_instances, &st.refunds)?;
-    let (profile, _) = encode(&st.oracle, "0x80801743", &st.profile, "profile")?;
+    // D1_LIGHT_FROM_GEAR: the pushed profile carries no stat override (Light follows the gear).
+    let mut object = st.profile.clone();
+    if crate::player_store::light_from_gear() {
+        crate::player_store::clear_stat_override(&mut object);
+    }
+    let (profile, _) = encode(&st.oracle, "0x80801743", &object, "profile")?;
     // Stream O3: the player's own push files (player_store::player_file).
     if let Some(p) = crate::player_store::account_push_file() {
-        std::fs::write(&p, &account)?;
+        static LAST: Mutex<BTreeMap<u64, Vec<u8>>> = Mutex::new(BTreeMap::new());
+        let mut last = LAST.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
+        write_account_if_changed(&mut last, account_ids()[0], &p, &account)?;
     }
-    if let Some(p) = crate::player_store::profile_push_file() {
-        // One profile push at a time: a store push not yet delivered is not overwritten
-        // (integration review, finding 3).
-        crate::player_store::wait_for_push_taken();
-        if let Some((soid, element)) = &sidecar {
-            std::fs::write(p.with_extension("item"), element)?;
-            std::fs::write(p.with_extension("soid"), format!("{soid:#x}"))?;
-        }
-        std::fs::write(&p, &profile)?;
-    }
-    crate::player_store::note_vendor(crate::player_store::VendorCommit {
+    crate::player_store::commit_and_push(crate::player_store::VendorCommit {
         profile_payload: profile,
         profile_object: st.profile.clone(),
         account_payload: account,
@@ -537,6 +652,17 @@ fn publish(st: &State, sidecar: Option<(u64, Vec<u8>)>, what: &str, removed: Opt
         removed,
         what: what.to_string(),
     });
+    Ok(())
+}
+
+/// An equip changes no account field: a payload equal to the last one written for this account
+/// (`last`, by account SOID) is not written again (it cost a push per swap). Per account, so one
+/// player's push never stands in for another's.
+fn write_account_if_changed(last: &mut BTreeMap<u64, Vec<u8>>, account: u64, path: &std::path::Path, payload: &[u8]) -> std::io::Result<()> {
+    if last.get(&account).map(Vec::as_slice) != Some(payload) {
+        crate::player_store::write_push_file(path, payload)?;
+        last.insert(account, payload.to_vec());
+    }
     Ok(())
 }
 
@@ -566,10 +692,37 @@ pub(crate) fn account_inventory(slots: &BTreeMap<u16, (u16, u32)>, instances: &B
 /// [`publish`] and the player store's own account push (`player_store::push_account`, stream O2:
 /// the store on, the vendor state off) both build it here.
 pub(crate) fn account_payload(oracle: &str, slots: &BTreeMap<u16, (u16, u32)>, instances: &BTreeMap<u16, u64>, refunds: &[RefundRecord]) -> anyhow::Result<Vec<u8>> {
+    // The same player's same wallet encodes to the same payload: keep the last one (a codec run is seconds).
+    static LAST: Mutex<Option<(String, Vec<u8>)>> = Mutex::new(None);
+    let key = account_key(slots, instances, refunds);
+    if let Some((k, payload)) = LAST.lock().map_err(|_| anyhow::anyhow!("poisoned"))?.as_ref() {
+        if *k == key {
+            return Ok(payload.clone());
+        }
+    }
+    let payload = account_payload_uncached(oracle, slots, instances, refunds)?;
+    *LAST.lock().map_err(|_| anyhow::anyhow!("poisoned"))? = Some((key, payload.clone()));
+    Ok(payload)
+}
+
+/// The payload's account, character and profile SOIDs.
+fn account_ids() -> [u64; 3] {
+    [
+        crate::env_soid("D1_ACCOUNT_SOID", 0xD100_0000_0000_0001),
+        crate::env_soid("D1_CHARACTER_SOID", 0xD100_0000_0000_0101),
+        crate::env_soid("D1_PROFILE_SOID", 0xD100_0000_0000_0201),
+    ]
+}
+
+/// Everything [`account_payload`] encodes. The ids are part of it: new players hold the same wallet, and
+/// a client that is sent another player's account drops the connection at every sign-in.
+fn account_key(slots: &BTreeMap<u16, (u16, u32)>, instances: &BTreeMap<u16, u64>, refunds: &[RefundRecord]) -> String {
+    format!("{:x?}|{slots:?}|{instances:?}|{refunds:?}", account_ids())
+}
+
+fn account_payload_uncached(oracle: &str, slots: &BTreeMap<u16, (u16, u32)>, instances: &BTreeMap<u16, u64>, refunds: &[RefundRecord]) -> anyhow::Result<Vec<u8>> {
     let (bits, n) = encode(oracle, "0x80800fe6", &account_inventory(slots, instances), &unique_name("account-inventory"))?;
-    let acct = crate::env_soid("D1_ACCOUNT_SOID", 0xD100_0000_0000_0001);
-    let chr = crate::env_soid("D1_CHARACTER_SOID", 0xD100_0000_0000_0101);
-    let prof = crate::env_soid("D1_PROFILE_SOID", 0xD100_0000_0000_0201);
+    let [acct, chr, prof] = account_ids();
     let refunds = if refunds.is_empty() {
         None
     } else {
@@ -596,7 +749,7 @@ pub fn current_profile() -> Option<Vec<u8>> {
 /// pushed profile payload (`D1_PROFILE_PUSH_FILE`, e.g. the post-mission completion) with the client's
 /// codec and adopt it, so `D1_VENDOR_PROFILE_OBJ` only has to match the profile served at boot.
 pub fn note_profile_pushed(payload: Vec<u8>) {
-    if state().lock().map(|s| s.is_none()).unwrap_or(true) {
+    if off() {
         return;
     }
     spawn_as_player(move || {
@@ -617,47 +770,46 @@ pub fn note_profile_pushed(payload: Vec<u8>) {
     });
 }
 
-/// The player store's wallet changed outside a vendor request (a reward grant from the activity
-/// host, `player_store::run_grant`): take its slots and vault instances, its edited profile object
-/// (stacks and items a grant put in character buckets, stream O2) and the new instances' decoded
+/// The player store's wallet or profile changed outside a vendor request (a reward grant from the
+/// activity host, `player_store::run_grant`): take both from the store, and the new instances' encoded
 /// elements, and publish the account and profile the way a purchase does, so the client receives
 /// them and the next purchase starts from them. Each instance goes out as its own push (a push
 /// carries one item, `D1_PROFILE_PUSH_FILE`'s `.item` / `.soid`), the next once the client took the
 /// last. Returns false when the vendor state is off (`D1_VENDOR_SALES` unset): the caller pushes
 /// through the player store instead (`player_store::push_account`).
-pub fn adopt_store_state(slots: BTreeMap<u16, (u16, u32)>, instances: BTreeMap<u16, u64>, profile: Option<Vec<u8>>, items: Vec<(u64, Vec<u8>)>, what: &str) -> bool {
+pub fn adopt_store_state(items: Vec<u64>, what: &str) -> bool {
+    let _own = between_ops();
     let Ok(mut guard) = state().lock() else { return false };
     let Some(st) = guard.as_mut() else {
         return false;
     };
-    // Stream O3: start from this player's own record (a grant for another player runs as them),
-    // so an unchanged profile is theirs, not the state's last one.
+    // Stream O3: this player's own record (a grant for another player runs as them), as it is now:
+    // another vendor op may have changed it since the grant.
     if let Err(e) = sync_from_store(st) {
         tracing::warn!("      ⛔ {what}: {e:#}; the store pushes instead");
         return false;
     }
-    st.account = slots;
-    st.account_instances = instances;
-    if let Some(p) = profile.filter(|p| p.len() == st.profile.len()) {
-        st.profile = p;
-    }
-    if let Some(max) = items.iter().map(|(soid, _)| *soid + 1).max() {
+    if let Some(max) = items.iter().map(|soid| *soid + 1).max() {
         st.next_soid = st.next_soid.max(max);
     }
-    let mut sidecars: Vec<Option<(u64, Vec<u8>)>> = Vec::new();
-    for (soid, element) in items {
-        match encode(&st.oracle, "0x80801732", &element, &unique_name("grant-item")) {
-            Ok((e, _)) => sidecars.push(Some((soid, e))),
-            Err(e) => tracing::warn!("      ⛔ {what}: item {soid:#x} did not encode ({e:#}); it reaches the client with the next profile only"),
-        }
+    let mut soids: Vec<Option<u64>> = items.into_iter().map(Some).collect();
+    if soids.is_empty() {
+        soids.push(None);
     }
-    if sidecars.is_empty() {
-        sidecars.push(None);
-    }
-    for (i, sidecar) in sidecars.into_iter().enumerate() {
+    for (i, soid) in soids.into_iter().enumerate() {
         if i > 0 {
+            save_turn_over(); // a publish that failed kept it
             crate::player_store::wait_for_push_taken();
+            // The save turn was free meanwhile.
+            if let Err(e) = sync_from_store(st) {
+                tracing::warn!("      ⛔ {what}: {e:#}; the items left reach the client at the next sign-on");
+                break;
+            }
         }
+        // As the store holds it now: an item that left meanwhile is not written back.
+        let sidecar = soid.and_then(|soid| {
+            crate::player_store::view(|s| s.chr().items.iter().find(|i| i.soid == soid).map(|i| (soid, i.element.clone()))).flatten()
+        });
         let soid = sidecar.as_ref().map(|s| s.0);
         match publish(st, sidecar, what, None) {
             Ok(()) => tracing::warn!("      ⭐ {what}: account and profile pushed{}", soid.map(|s| format!(" with item {s:#x}")).unwrap_or_default()),
@@ -669,10 +821,11 @@ pub fn adopt_store_state(slots: BTreeMap<u16, (u16, u32)>, instances: BTreeMap<u
 
 /// Handle a 901 request body off the conversation's task: the oracle calls take seconds.
 pub fn on_buy(req: Vec<u8>) {
-    if state().lock().map(|s| s.is_none()).unwrap_or(true) {
+    if off() {
         return;
     }
     spawn_as_player(move || {
+        let _own = between_ops();
         let mut guard = match state().lock() {
             Ok(g) => g,
             Err(_) => return,
@@ -782,7 +935,15 @@ pub(crate) fn equipped_index(ordinal: u8) -> Option<usize> {
         0x02..=0x04 => 6 + (ordinal - 0x02) as usize,
         0x0D => 10,
         0x0E => 11,
+        // The items' own definitions name these (the `equip_slot` column of `d1-oracle
+        // art-arrangement write`, which is also the peer card's equipment entry): every ship
+        // tested reads 9, emblem 12, shader 13, emote 14, horn 15, artifact 16 (13 Nov, 56578).
+        0x0C => 9,
         0x19 => 12,
+        0x1B => 13,
+        0x1C => 14,
+        0x1E => 15,
+        0x24 => 16,
         _ => return None,
     })
 }
@@ -805,59 +966,145 @@ fn apply_equip(profile: &mut [u8], instance: u64) -> anyhow::Result<String> {
 /// Decode a 403 request (`0x80801942`, one u64) with the client's codec.
 fn decode_instance(oracle: &str, req: &[u8]) -> anyhow::Result<u64> {
     let hex: String = req.iter().map(|b| format!("{b:02x}")).collect();
-    let o = std::process::Command::new(oracle).args(["object", "--tag", "0x80801942", "--decode", &hex]).output()?;
+    let o = crate::oracle_proc::Command::new(oracle).args(["object", "--tag", "0x80801942", "--decode", &hex]).output()?;
     let text = String::from_utf8_lossy(&o.stdout);
     text.lines().find_map(|l| l.trim().strip_prefix("+0x0000").map(|v| u64::from_str_radix(v.trim().trim_start_matches("0x"), 16)))
         .ok_or_else(|| anyhow::anyhow!("no +0x0000 in the decoded 403 request"))?
         .map_err(Into::into)
 }
 
+/// A 403 body read without the codec: the requests seen carry the instance as the first 8 bytes,
+/// big-endian, then one zero byte (`d10000000001000a00` = `0xd10000000001000a`). Taken only when
+/// that instance is in one of `profile`'s slots, so a body of another shape falls back to the codec.
+fn quick_instance(req: &[u8], profile: &[u8]) -> Option<u64> {
+    if req.len() != 9 || req[8] != 0 {
+        return None;
+    }
+    let instance = u64::from_be_bytes(req[..8].try_into().ok()?);
+    (instance != 0 && (0..340u16).any(|s| {
+        let e = PROFILE_SLOTS + 32 * s as usize;
+        profile.get(e + 8..e + 16).is_some_and(|b| u64::from_le_bytes(b.try_into().unwrap()) == instance)
+    }))
+    .then_some(instance)
+}
+
+/// One player's 403s: the newest taken and the newest applied. An equip that a newer one overtook while
+/// it waited is applied to the profile but not pushed, so rapid swaps push once (the newest), not each in
+/// turn. An older one that reaches the state after a newer was applied is dropped, so a late equip never
+/// puts back the weapon the player swapped away from.
+#[derive(Clone, Copy, Default)]
+struct Equips {
+    latest: u64,
+    done: u64,
+}
+
+/// `f` on `account`'s [`Equips`]: one player's swaps never overtake another's.
+fn equips<T>(account: u64, f: impl FnOnce(&mut Equips) -> T) -> T {
+    static EQUIPS: Mutex<BTreeMap<u64, Equips>> = Mutex::new(BTreeMap::new());
+    f(EQUIPS.lock().unwrap_or_else(|e| e.into_inner()).entry(account).or_default())
+}
+
+/// Takes the next ticket for an equip of `account`.
+fn take_equip(account: u64) -> u64 {
+    equips(account, |e| {
+        e.latest += 1;
+        e.latest
+    })
+}
+
+/// Marks an equip (account, ticket) applied however its handler ends.
+struct DoneOnDrop(u64, u64);
+impl Drop for DoneOnDrop {
+    fn drop(&mut self) {
+        equips(self.0, |e| e.done = e.done.max(self.1));
+    }
+}
+
 /// Handle a 403 request body: equip the item in the purchase state's profile and push it.
 pub fn on_equip(req: Vec<u8>) {
-    if state().lock().map(|s| s.is_none()).unwrap_or(true) {
+    if off() {
         return;
     }
+    let account = crate::env_soid("D1_ACCOUNT_SOID", 0xD100_0000_0000_0001);
+    let ticket = take_equip(account);
     spawn_as_player(move || {
+        // A profile push already waiting for the client (e.g. the item manager's grant) goes first:
+        // reading the store before it lands would push a profile without it after it (a grant that
+        // appeared and then vanished, 13 November).
+        crate::player_store::wait_for_push_taken();
+        let _own = between_ops();
         let Ok(mut guard) = state().lock() else { return };
         let Some(st) = guard.as_mut() else { return };
         if let Err(e) = sync_from_store(st) {
             tracing::warn!("      ⛔ vendor op NOT applied: {e:#}");
             return;
         }
-        let result = (|| -> anyhow::Result<String> {
-            let instance = decode_instance(&st.oracle, &req)?;
+        let superseded = || equips(account, |e| e.latest) != ticket;
+        if equips(account, |e| e.done) > ticket {
+            tracing::warn!("      equip #{ticket} dropped: a newer equip was applied first");
+            return;
+        }
+        let _done = DoneOnDrop(account, ticket);
+        let result = (|| -> anyhow::Result<(String, u64)> {
+            let instance = match quick_instance(&req, &st.profile) {
+                Some(i) => i,
+                None => decode_instance(&st.oracle, &req)?,
+            };
+            if superseded() && !crate::social_hooks::enabled() {
+                let mut profile = st.profile.clone();
+                let what = apply_equip(&mut profile, instance)?;
+                st.profile = profile;
+                anyhow::bail!("{what}: overtaken by a newer equip, which pushes the profile");
+            }
             // ⭐ Stream I (D1_SOCIAL=1): the game's equip rules (one exotic, class gear).
             if crate::social_hooks::enabled() {
                 let what = with_wire_store(st, |w, _| { let chr = w.character.id; crate::inventory_ops::equip(w, crate::tables::tables(), chr, instance).map_err(|e| e.to_string()) })?;
                 publish(st, None, &format!("equip: {what}"), None)?;
-                return Ok(what);
+                return Ok((what, instance));
             }
             let mut profile = st.profile.clone();
             let what = apply_equip(&mut profile, instance)?;
             st.profile = profile;
             publish(st, None, &format!("equip: {what}"), None)?;
-            Ok(what)
+            Ok((what, instance))
         })();
         match result {
-            Ok(what) => tracing::warn!("      ⭐⭐ EQUIP APPLIED: {what}; profile push written"),
+            Ok((what, instance)) => {
+                tracing::warn!("      ⭐⭐ EQUIP APPLIED: {what}; profile push written");
+                // The Guardian in the world follows the peer card and character object, not the
+                // profile: with the store on, they follow the equip too (pushed on the next echo).
+                if crate::player_store::enabled() && !superseded() {
+                    if let Some((content, index)) = equipped_entry(&st.profile, instance) {
+                        spawn_as_player(move || match crate::player_store::follow_equip(instance, content, index) {
+                            Ok(w) => tracing::warn!("      ⭐⭐ EQUIP LOADOUT: {w}"),
+                            Err(e) => tracing::warn!("      ⛔ equip: the in-world loadout did not follow ({e:#}); it follows at the next sign-on"),
+                        });
+                    }
+                }
+            }
             Err(e) => tracing::warn!("      ⛔ equip NOT applied: {e}"),
         }
     });
 }
 
-/// Decode a 402 `inventory_perform_item_action` request (`0x80801767`: {bool, u64 instance, i16
-/// content index} + i32) with the client's codec: `(instanced, instance, content, quantity)`.
-/// Holding Square on an unequipped Khvostov in the character screen (sense118, 2 November) sent
-/// `e880000000000185c7074000000000` = {1, 0xd10000000000030b, 3598} + 0.
-fn decode_item_action(oracle: &str, req: &[u8]) -> anyhow::Result<(bool, u64, u16, u32)> {
-    let hex: String = req.iter().map(|b| format!("{b:02x}")).collect();
-    let o = std::process::Command::new(oracle).args(["object", "--tag", "0x80801767", "--decode", &hex]).output()?;
-    let text = String::from_utf8_lossy(&o.stdout);
-    let field = |at: &str| text.lines().find_map(|l| l.trim().strip_prefix(at).map(|v| u64::from_str_radix(v.trim().trim_start_matches("0x"), 16)));
-    let first = field("+0x0000").ok_or_else(|| anyhow::anyhow!("no +0x0000 in the decoded 402 request"))??;
-    let instance = field("+0x0008").ok_or_else(|| anyhow::anyhow!("no +0x0008 in the decoded 402 request"))??;
-    let third = field("+0x0010").ok_or_else(|| anyhow::anyhow!("no +0x0010 in the decoded 402 request"))??;
-    Ok((first & 1 == 1, instance, (third & 0xFFFF) as u16, (third >> 32) as u32))
+/// The content index and equipped-array entry of `instance` in a decoded profile, when it sits in a
+/// character bucket with a known entry.
+pub(crate) fn equipped_entry(profile: &[u8], instance: u64) -> Option<(u16, usize)> {
+    if instance == 0 {
+        return None;
+    }
+    let slot = (0..340u16).find(|s| {
+        let e = PROFILE_SLOTS + 32 * *s as usize;
+        profile.get(e + 8..e + 16).is_some_and(|b| u64::from_le_bytes(b.try_into().unwrap()) == instance)
+    })?;
+    let ordinal = BUCKETS.iter().find(|b| b.3 == 0 && b.1 <= slot && slot < b.1 + b.2).map(|b| b.0)?;
+    Some((profile_entry(profile, slot).0, equipped_index(ordinal)?))
+}
+
+/// A 402's `(instanced, instance, content index, action)`, by the codec the investment services use.
+fn decode_item_action(req: &[u8]) -> anyhow::Result<(bool, u64, u16, i32)> {
+    let (item, action) = d1_bap::investment_ops::decode_item_action(req).ok_or_else(|| anyhow::anyhow!("a short 402 request"))?;
+    Ok((item.instanced, item.instance, item.index as u16, action))
 }
 
 /// What dismantling one item gives back: `content_index -> [(content, quantity, bucket)]`, from
@@ -897,6 +1144,8 @@ fn apply_dismantle(st: &mut State, instance: u64, content: u16, yields: &[(u16, 
     let equipped = (0..20).any(|i| u64::from_le_bytes(profile[EQUIPPED + 8 * i..EQUIPPED + 8 * i + 8].try_into().unwrap()) == instance);
     anyhow::ensure!(!equipped, "{instance:#x} is equipped");
     let e = PROFILE_SLOTS + 32 * slot as usize;
+    // The lock service 406 sets (`investment::item_lock`).
+    anyhow::ensure!(profile[e + 0x18] & 1 == 0, "{instance:#x} is locked");
     profile[e..e + 2].copy_from_slice(&[0xFF, 0xFF]);
     profile[e + 8..e + 16].fill(0);
     profile[e + 0x10..e + 0x14].fill(0);
@@ -925,12 +1174,34 @@ fn apply_dismantle(st: &mut State, instance: u64, content: u16, yields: &[(u16, 
     Ok(format!("{instance:#x} (content {content}, slot {slot}) dismantled; yields {yields:?}"))
 }
 
+/// The dismantle a 402 asks for, applied to `st`: what happened and the instance that went.
+fn dismantle_request(st: &mut State, req: &[u8]) -> anyhow::Result<(String, u64)> {
+    // Live dismantles send 0 or 1.
+    let (instanced, instance, content, action) = decode_item_action(req)?;
+    anyhow::ensure!(instanced, "only an instanced item's dismantle is handled (content {content}, action {action})");
+    anyhow::ensure!(matches!(action, 0 | 1), "action {action} on content {content} is not a dismantle");
+    // Action 1 on a bounty or quest step is its turn-in: one `investment` did not serve must not cost its reward.
+    anyhow::ensure!(action == 0 || !crate::investment::bounties::is_bounty(content), "content {content} is a bounty or quest step's turn-in: not dismantled");
+    let table = dismantle_yields();
+    let yields = table.get(&content).cloned()
+        .or_else(|| crate::social_hooks::placeholder_yields(content)) // Stream I, labelled stand-ins
+        .unwrap_or_default();
+    let mut what = apply_dismantle(st, instance, content, &yields)?;
+    if !table.contains_key(&content) && !yields.is_empty() {
+        what.push_str(" (PLACEHOLDER yields, D1_DISMANTLE_PLACEHOLDER=1: not sourced)");
+    } else if !table.contains_key(&content) {
+        what.push_str(" (no D1_DISMANTLE_YIELDS row for this item: nothing given back)");
+    }
+    Ok((what, instance))
+}
+
 /// Handle a 402 request body: dismantle the item in the purchase state's profile and push it.
 pub fn on_item_action(req: Vec<u8>) {
-    if state().lock().map(|s| s.is_none()).unwrap_or(true) {
+    if off() {
         return;
     }
     spawn_as_player(move || {
+        let _own = between_ops();
         let Ok(mut guard) = state().lock() else { return };
         let Some(st) = guard.as_mut() else { return };
         if let Err(e) = sync_from_store(st) {
@@ -938,18 +1209,7 @@ pub fn on_item_action(req: Vec<u8>) {
             return;
         }
         let result = (|| -> anyhow::Result<String> {
-            let (instanced, instance, content, quantity) = decode_item_action(&st.oracle, &req)?;
-            anyhow::ensure!(instanced && quantity == 0, "only an instanced item's dismantle is handled (instanced {instanced}, quantity {quantity})");
-            let table = dismantle_yields();
-            let yields = table.get(&content).cloned()
-                .or_else(|| crate::social_hooks::placeholder_yields(content)) // Stream I, labelled stand-ins
-                .unwrap_or_default();
-            let mut what = apply_dismantle(st, instance, content, &yields)?;
-            if !table.contains_key(&content) && !yields.is_empty() {
-                what.push_str(" (PLACEHOLDER yields, D1_DISMANTLE_PLACEHOLDER=1: not sourced)");
-            } else if !table.contains_key(&content) {
-                what.push_str(" (no D1_DISMANTLE_YIELDS row for this item: nothing given back)");
-            }
+            let (what, instance) = dismantle_request(st, &req)?;
             publish(st, None, &format!("dismantle: {what}"), Some(instance))?;
             Ok(what)
         })();
@@ -1010,6 +1270,22 @@ fn social_buy(st: &mut State, vendor: u8, sale: u16, stamp: u64) -> anyhow::Resu
     r
 }
 
+/// Weapons and armour: the kinds seen in game with a grid (decoded engrams). A ship, Sparrow or emblem
+/// is delivered without one, as before.
+pub(crate) fn takes_perks(content: u16) -> bool {
+    crate::content::bucket_of(content).is_some_and(|b| crate::investment::packages::GEAR_BUCKETS.contains(&b))
+}
+
+/// A decoded, bought or given weapon or armour piece comes with its perks (the grid's auto-unlocked
+/// nodes) under D1_ENGRAM_SOURCES.
+fn with_perks(content: u16, (soid, wire): (u64, Vec<u8>)) -> (u64, Vec<u8>) {
+    if crate::vendors::cryptarch::engram_sources_on() && takes_perks(content) {
+        (soid, crate::rewards::item_instance::with_grid(wire))
+    } else {
+        (soid, wire)
+    }
+}
+
 fn social_buy_apply(st: &mut State, vendor: u8, sale: u16, stamp: u64, opts: crate::vendors::purchase::BuyOptions) -> anyhow::Result<String> {
     let p = with_wire_store(st, |w, sales| {
         let m = crate::social_hooks::market(sales);
@@ -1017,11 +1293,25 @@ fn social_buy_apply(st: &mut State, vendor: u8, sale: u16, stamp: u64, opts: cra
         crate::vendors::purchase::buy(w, &m, chr, vendor, sale, crate::social_hooks::clock(stamp), opts).map_err(|e| e.to_string())
     })?;
     let sidecar = if p.item.instance != 0 {
-        Some(item_sidecar(&st.template, p.item.instance, p.item.content, |item| Ok(encode(&st.oracle, "0x80801732", item, "item")?.0))?)
+        let drop_light = crate::content::drop_light_enabled();
+        let light = if drop_light {
+            let level = crate::player_store::level_now().unwrap_or(40);
+            crate::content::band_drop_light(p.item.content, p.item.light, level, crate::player_store::gear_light_now)
+        } else {
+            p.item.light
+        };
+        // The level the vendor shows; an engram opened into another item keeps the Light rule above.
+        let sold = st.sales.get(&(vendor, sale)).filter(|s| drop_light && s.item == p.item.content).map_or(0, |s| s.item_level);
+        let enc = |item: &[u8]| Ok(encode(&st.oracle, "0x80801732", item, "item")?.0);
+        Some(if sold > 0 {
+            item_sidecar_sold(&st.template, p.item.instance, p.item.content, sold, enc)?
+        } else {
+            item_sidecar_lit(&st.template, p.item.instance, p.item.content, light, drop_light, enc)?
+        })
     } else {
         None
     };
-    publish(st, sidecar, &format!("purchase: {}", p.what), None)?;
+    publish(st, sidecar.map(|s| with_perks(p.item.content, s)), &format!("purchase: {}", p.what), None)?;
     crate::social_hooks::bridge_progressions();
     Ok(p.what)
 }
@@ -1067,11 +1357,36 @@ impl Snapshot {
 /// The item element a new instance is pushed with: the item template with its SOID and content
 /// index, through `enc` (the client's codec). `enc` is injected so a failure can be tested.
 pub(crate) fn item_sidecar(template: &[u8], soid: u64, content: u16, enc: impl FnOnce(&[u8]) -> anyhow::Result<Vec<u8>>) -> anyhow::Result<(u64, Vec<u8>)> {
+    item_sidecar_lit(template, soid, content, 0, false, enc)
+}
+
+/// [`item_sidecar`] for an item created at `light` (`D1_DROP_LIGHT`, passed as `drop_light`): when
+/// on and the Light is known (non-zero), the element's level (`+0x18`) is the smallest level whose
+/// curve-0 value reaches it ([`crate::content::level_for_drop_light`]) and its curve offset (`+0x20`)
+/// is 0. Off, or Light 0: byte-identical to [`item_sidecar`].
+pub(crate) fn item_sidecar_lit(template: &[u8], soid: u64, content: u16, light: u32, drop_light: bool, enc: impl FnOnce(&[u8]) -> anyhow::Result<Vec<u8>>) -> anyhow::Result<(u64, Vec<u8>)> {
     let mut item = template.to_vec();
     anyhow::ensure!(item.len() >= 0x26, "the item template is {} bytes", item.len());
     item[0..8].copy_from_slice(&soid.to_le_bytes());
     item[0x24..0x26].copy_from_slice(&content.to_le_bytes());
+    if drop_light {
+        if let Some(level) = crate::content::level_for_drop_light(light) {
+            item[0x18..0x1C].copy_from_slice(&level.to_le_bytes());
+            item[0x20..0x22].copy_from_slice(&0i16.to_le_bytes());
+        }
+    }
     Ok((soid, enc(&item)?))
+}
+
+/// [`item_sidecar`] for an item sold at `level`: the element the vendor screen previews, the sale's level
+/// (`+0x18`) with the item's own curve offset (`+0x20`).
+fn item_sidecar_sold(template: &[u8], soid: u64, content: u16, level: i32, enc: impl FnOnce(&[u8]) -> anyhow::Result<Vec<u8>>) -> anyhow::Result<(u64, Vec<u8>)> {
+    item_sidecar(template, soid, content, |item| {
+        let mut item = item.to_vec();
+        item[0x18..0x1C].copy_from_slice(&level.to_le_bytes());
+        item[0x20..0x22].copy_from_slice(&crate::content::curve_offset(content).to_le_bytes());
+        enc(&item)
+    })
 }
 
 /// [`apply_give`] and its element, all or nothing: on any error the state is as it was.
@@ -1079,7 +1394,7 @@ fn build_give(st: &mut State, hash: u32, quantity: u32, enc: impl FnOnce(&[u8]) 
     let before = Snapshot::of(st);
     let built = (|| {
         let (what, instance) = apply_give(st, hash, quantity)?;
-        let sidecar = instance.map(|(soid, content)| item_sidecar(&st.template, soid, content, enc)).transpose()?;
+        let sidecar = instance.map(|(soid, content)| item_sidecar(&st.template, soid, content, enc).map(|s| with_perks(content, s))).transpose()?;
         Ok((what, sidecar))
     })();
     if built.is_err() {
@@ -1091,8 +1406,9 @@ fn build_give(st: &mut State, hash: u32, quantity: u32, enc: impl FnOnce(&[u8]) 
 /// The `give` control command (`player_store`, `D1_STORE=1`): [`build_give`], then the push a
 /// purchase queues ([`publish`]: the profile and account push files, and the store's save, whose
 /// history entry is `give HASH`). Needs the purchase state (`D1_VENDOR_SALES`). Nothing is kept in
-/// the state unless the element encoded and the push was written.
+/// the state unless the element encoded.
 pub fn give_item(hash: u32, quantity: u32) -> anyhow::Result<String> {
+    let _own = between_ops();
     let mut guard = state().lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
     let st = guard.as_mut().ok_or_else(|| anyhow::anyhow!("the purchase state is off (D1_VENDOR_SALES): give delivers the way a purchase does"))?;
     sync_from_store(st)?;
@@ -1106,12 +1422,302 @@ pub fn give_item(hash: u32, quantity: u32) -> anyhow::Result<String> {
     Ok(what)
 }
 
+/// `D1_SIGNON_LOADOUT_REPAIR`: unset, empty or anything but "0" is on.
+pub fn signon_loadout_repair_enabled() -> bool {
+    std::env::var("D1_SIGNON_LOADOUT_REPAIR").map(|v| v.trim() != "0").unwrap_or(true)
+}
+
+/// The buckets the sign-on repair equips: the ship (0x0C, entry 9) and the primary weapon (0x02,
+/// entry 6). Special, heavy and armour are never touched.
+const REPAIR_BUCKETS: [u8; 2] = [0x0C, 0x02];
+
+/// The buckets whose worn item the Guardian others see must match at sign-on: the subclass, the two above and the
+/// five armour pieces (0x07..=0x0B, entries 1-5). Records saved before a created Guardian's own card
+/// was used hold the stand-in's armour there (#1391).
+const FOLLOW_BUCKETS: [u8; 8] = [0x06, 0x0C, 0x02, 0x07, 0x08, 0x09, 0x0A, 0x0B];
+
+/// The first instance a character bucket holds (content set, instance non-zero), as `(instance, content)`.
+fn first_held(profile: &[u8], ordinal: u8) -> Option<(u64, u16)> {
+    let (first, count, _) = bucket(ordinal)?;
+    (first..first + count).find_map(|s| {
+        let e = PROFILE_SLOTS + 32 * s as usize;
+        let entry = profile.get(e..e + 16)?;
+        let content = u16::from_le_bytes([entry[0], entry[1]]);
+        let instance = u64::from_le_bytes(entry[8..16].try_into().ok()?);
+        (content != 0xFFFF && instance != 0).then_some((instance, content))
+    })
+}
+
+/// Whether the ship bucket holds an instance.
+fn holds_ship(profile: &[u8]) -> bool {
+    first_held(profile, 0x0C).is_some()
+}
+
+/// Sign-on repair, step 2: for the ship and primary buckets whose equipped entry is empty (8 zero
+/// bytes) while a slot holds an instance, equip the first one ([`apply_equip`]). A filled entry or an
+/// empty bucket is left alone. Returns `(instance, content, equipped index)` for each one equipped.
+fn equip_held_unequipped(profile: &mut [u8]) -> Vec<(u64, u16, usize)> {
+    let mut done = Vec::new();
+    for ordinal in REPAIR_BUCKETS {
+        let Some(index) = equipped_index(ordinal) else { continue };
+        let at = EQUIPPED + 8 * index;
+        if profile.get(at..at + 8).is_none_or(|b| b.iter().any(|x| *x != 0)) {
+            continue;
+        }
+        let Some((instance, content)) = first_held(profile, ordinal) else { continue };
+        if apply_equip(profile, instance).is_ok() {
+            done.push((instance, content, index));
+        }
+    }
+    done
+}
+
+/// What [`repair_state`] changed, to publish: the summary and the new item's sidecar (the ship backfill).
+#[derive(Debug)]
+struct Repair {
+    what: String,
+    sidecar: Option<(u64, Vec<u8>)>,
+    /// Instances the repair took out of the profile: their stored elements go too.
+    dropped: Vec<u64>,
+}
+
+/// What the player store holds that the repair decides on, read under the state lock right before
+/// [`repair_state`] (never before the wait for a pending push: a live award or a grant during that wait
+/// must be seen, or the Arcadia could be given twice).
+#[derive(Debug, Default, Clone)]
+struct Record {
+    /// The record shows A Guardian Rises (activity 164) completed.
+    completed: bool,
+    /// The stored items, `(instance, element)`.
+    stored: Vec<(u64, Vec<u8>)>,
+}
+
+/// The sign-on repair on the purchase state, all or nothing: the Arcadia backfill (when `backfill`:
+/// the knob is on and the record shows A Guardian Rises completed; only when the ship bucket is empty
+/// and [`crate::rewards::arcadia_already_held`] says the store has none), then
+/// [`equip_held_unequipped`]. None when nothing needed repair; on an error the state is as it was.
+fn repair_state(
+    st: &mut State,
+    backfill: bool,
+    record: &Record,
+    enc: impl FnOnce(&[u8]) -> anyhow::Result<Vec<u8>>,
+) -> anyhow::Result<Option<Repair>> {
+    let before = Snapshot::of(st);
+    let built = (|| -> anyhow::Result<Option<Repair>> {
+        let mut parts: Vec<String> = Vec::new();
+        let mut sidecar = None;
+        if backfill && record.completed && !holds_ship(&st.profile) {
+            let hash = crate::rewards::ARCADIA_CLASS_JUMPSHIP;
+            let ci = crate::content::item_index(hash).ok_or_else(|| anyhow::anyhow!("Arcadia ({hash}) has no content index"))?;
+            if !crate::rewards::arcadia_already_held(ci, [], record.stored.iter().map(|(soid, e)| (*soid, e.as_slice()))) {
+                let (what, sc) = build_give(st, hash, 1, enc)?;
+                parts.push(format!("Arcadia given ({what})"));
+                sidecar = sc;
+            }
+        }
+        // A subclass of another class (a Guardian re-created as another class kept the earlier one's
+        // second subclass) is removed only when the class is corroborated by the equipped gear;
+        // otherwise nothing changes. Nothing is equipped or given here.
+        let mut dropped_instances = Vec::new();
+        match crate::player_store::repair_foreign_subclasses(&mut st.profile) {
+            crate::player_store::SubclassRepair::Clean => {}
+            crate::player_store::SubclassRepair::Uncertain(line) => tracing::warn!("      {line}"),
+            crate::player_store::SubclassRepair::Dropped(class, items) => {
+                for d in &items {
+                    tracing::warn!("      ⭐⭐ SIGN-ON REPAIR SUBCLASS: content {} is class {}'s, the Guardian is class {}: removed", d.content, d.item_class, class);
+                    parts.push(format!("subclass {} (class {}) removed from a class {} Guardian", d.content, d.item_class, class));
+                    if d.instance != 0 {
+                        dropped_instances.push(d.instance);
+                    }
+                }
+            }
+        }
+        for (instance, content, index) in equip_held_unequipped(&mut st.profile) {
+            parts.push(format!("{instance:#x} (content {content}) equipped at index {index}"));
+        }
+        Ok((!parts.is_empty()).then(|| Repair { what: parts.join("; "), sidecar, dropped: dropped_instances }))
+    })();
+    if !matches!(built, Ok(Some(_))) {
+        before.restore(st);
+    }
+    built
+}
+
+/// The entries the in-world loadout must follow: for [`FOLLOW_BUCKETS`], an equipped entry
+/// that names an instance while the stored peer card's entry at that index is empty, unreadable or
+/// names another instance or content (a class kit changes an instance's content). With `reclass` (the
+/// card had another look) each of them follows, whatever the card names. `peer(index)` reads the peer card's `(instance, content)` at that equipped index. A
+/// profile equip whose follow failed earlier (no peer card yet, a codec failure) is found again here,
+/// so the repair is idempotent on the loadout too. Returns `(instance, content, index)`.
+fn loadout_to_follow(profile: &[u8], reclass: bool, peer: impl Fn(usize) -> Option<(u64, u16)>) -> Vec<(u64, u16, usize)> {
+    FOLLOW_BUCKETS
+        .iter()
+        .filter_map(|&ordinal| {
+            let index = equipped_index(ordinal)?;
+            let at = EQUIPPED + 8 * index;
+            let instance = u64::from_le_bytes(profile.get(at..at + 8)?.try_into().ok()?);
+            if instance == 0 {
+                return None;
+            }
+            let (content, _) = equipped_entry(profile, instance)?;
+            (reclass || peer(index) != Some((instance, content))).then_some((instance, content, index))
+        })
+        .collect()
+}
+
+/// The result of one attempt of the repair.
+#[derive(Debug)]
+enum Outcome {
+    /// Nothing needed repair, or the store is off.
+    Nothing,
+    /// The store has no profile yet or the purchase state is not up: try again shortly.
+    NotReady(String),
+    /// What the in-world loadout must now follow, `(instance, content, index)`, and the look to give a
+    /// peer card of another class.
+    Done(Vec<(u64, u16, usize)>, Option<[u8; d1_bap::character_lifecycle::LOOK_BYTES]>),
+}
+
+/// How often and how many times the repair waits for the store's profile and the purchase state.
+const REPAIR_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+const REPAIR_ATTEMPTS: u32 = 24;
+
+/// `D1_SIGNON_LOADOUT_REPAIR` (on unless "0"; on by design, it repairs saved records): a saved Guardian
+/// that finished A Guardian Rises before the first-ship award existed has no ship, and one whose primary
+/// was never equipped shows no ship in orbit and the Ghost in hand in the world. Called from the store's
+/// initialisation, so it runs once per store open: on the hosted server every session starts a fresh
+/// responder, so that is every sign-in there; elsewhere it is once per responder start, not per
+/// sign-on. Returns at once; a background thread, as the store's own player (the knobs' one, not
+/// whoever's connection opened the store), waits for the store (its first read waits for that
+/// initialisation to return) and retries every 5 s up to 2 min until the store holds a profile and
+/// the purchase state (`D1_VENDOR_SALES`) is up, then, under the locks and publish a `give` and a live
+/// equip use: backfills the Arcadia once (`D1_MISSION1_SHIP_GRANT`, activity 164 completed, no ship
+/// held), equips a held-but-unequipped ship and primary in the profile and publishes once. Whatever the
+/// profile then equips for them is followed into the in-world loadout
+/// ([`crate::player_store::follow_equips`]) when the stored peer card does not already name it, so a
+/// follow that failed earlier is retried by the next run. A card of another class gets the Guardian's
+/// look first ([`crate::player_store::peer_card_look_fix`]), in the same write.
+///
+/// Also run for `who` when the first ship is given, so it shows in orbit without a new sign-in.
+pub fn repair_loadout_after_signon(who: Option<crate::player_store::Identity>) {
+    if !signon_loadout_repair_enabled() {
+        return;
+    }
+    std::thread::spawn(move || {
+        crate::players::run_as(who, || {
+            let mut why = String::new();
+            for attempt in 0..REPAIR_ATTEMPTS {
+                if attempt > 0 {
+                    std::thread::sleep(REPAIR_RETRY);
+                }
+                match repair_loadout() {
+                    Ok(Outcome::Nothing) => return,
+                    Ok(Outcome::NotReady(w)) => why = w,
+                    Ok(Outcome::Done(follow, look)) => {
+                        match crate::player_store::follow_equips(&follow, look) {
+                            Ok(w) => tracing::warn!("      ⭐⭐ SIGN-ON REPAIR LOADOUT: {w}"),
+                            Err(e) => tracing::warn!("      ⛔ sign-on repair: the in-world loadout did not follow ({e:#}); the next store open tries again"),
+                        }
+                        return;
+                    }
+                    Err(e) => {
+                        tracing::warn!("      ⛔ sign-on loadout repair failed: {e:#}");
+                        return;
+                    }
+                }
+            }
+            tracing::warn!("      sign-on loadout repair not run: {why}");
+        })
+    });
+}
+
+/// One attempt of [`repair_loadout_after_signon`], under the state lock.
+fn repair_loadout() -> anyhow::Result<Outcome> {
+    // The first store read waits for the store's initialisation and is None when the store is off.
+    let Some(has_profile) = crate::player_store::view(|s| s.chr().profile_object.is_some() || s.chr().profile.is_some()) else {
+        tracing::warn!("      sign-on loadout repair not run: the player store is off (D1_STORE)");
+        return Ok(Outcome::Nothing);
+    };
+    if !has_profile {
+        return Ok(Outcome::NotReady("the store holds no profile yet".into()));
+    }
+    // A profile push already waiting for the client goes first, as for an equip.
+    crate::player_store::wait_for_push_taken();
+    let _own = between_ops();
+    let mut guard = state().lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
+    let Some(st) = guard.as_mut() else {
+        return Ok(Outcome::NotReady("the purchase state is off (D1_VENDOR_SALES)".into()));
+    };
+    sync_from_store(st)?;
+    // Read the record only now, with the state lock held and the push taken: a live award or a grant
+    // that landed during the wait is seen, so the Arcadia is never given twice.
+    let record = crate::player_store::view(|s| Record {
+        completed: s.chr().completions.contains_key(&SIGNON_BACKFILL_ACTIVITY),
+        stored: s.chr().items.iter().map(|i| (i.soid, i.element.clone())).collect(),
+    })
+    .ok_or_else(|| anyhow::anyhow!("the player store went away"))?;
+    let backfill = crate::rewards::mission1_ship_grant_enabled();
+    let oracle = st.oracle.clone();
+    let before = Snapshot::of(st);
+    if let Some(r) = repair_state(st, backfill, &record, |item| Ok(encode(&oracle, "0x80801732", item, "item")?.0))? {
+        let what = format!("sign-on repair: {}", r.what);
+        if let Err(e) = publish(st, r.sidecar, &what, None) {
+            before.restore(st);
+            return Err(e);
+        }
+        if !r.dropped.is_empty() {
+            crate::player_store::remove_stored_items(&r.dropped);
+        }
+        tracing::warn!("      ⭐⭐ {what}; profile push written");
+    }
+    // Opened engrams handed out until December 2026 become the sealed ones, which a Cryptarch takes.
+    for (at, soid, sealed) in opened_engrams(&st.profile) {
+        // A publish gave the save turn back: start from the store again, and only if the engram is still there.
+        sync_from_store(st)?;
+        if !opened_engrams(&st.profile).contains(&(at, soid, sealed)) {
+            continue;
+        }
+        let before = Snapshot::of(st);
+        st.profile[at..at + 2].copy_from_slice(&sealed.to_le_bytes());
+        let done = item_sidecar(&st.template, soid, sealed, |item| Ok(encode(&oracle, "0x80801732", item, "item")?.0))
+            .and_then(|sc| publish(st, Some(sc), &format!("sign-on repair: engram {soid:#x} sealed again ({sealed})"), None));
+        if let Err(e) = done {
+            before.restore(st);
+            return Err(e);
+        }
+        tracing::warn!("      ⭐⭐ SIGN-ON REPAIR ENGRAM: {soid:#x} is content {sealed} now, which a Cryptarch takes");
+    }
+    let profile = st.profile.clone();
+    drop(guard);
+    // Outside the locks: which entries the stored peer card does not name yet.
+    let look = crate::player_store::peer_card_look_fix(&profile);
+    let follow = loadout_to_follow(&profile, look.is_some(), crate::player_store::peer_equipped_entry);
+    Ok(if follow.is_empty() && look.is_none() { Outcome::Nothing } else { Outcome::Done(follow, look) })
+}
+
+
+/// The held opened engrams ([`crate::tables::Tables::sealed_engrams`]): `(offset of the slot, instance, the sealed engram)`.
+fn opened_engrams(profile: &[u8]) -> Vec<(usize, u64, u16)> {
+    (0..340usize)
+        .filter_map(|s| {
+            let at = crate::store::PROFILE_SLOTS + 32 * s;
+            let x = profile.get(at..at + 16)?;
+            let soid = u64::from_le_bytes(x[8..16].try_into().ok()?);
+            let sealed = *crate::tables::tables().sealed_engrams.get(&u16::from_le_bytes([x[0], x[1]]))?;
+            (soid != 0).then_some((at, soid, sealed))
+        })
+        .collect()
+}
+
+/// The activity index of A Guardian Rises (hash 0x6e0dae89) in the record's completions.
+const SIGNON_BACKFILL_ACTIVITY: u16 = 164;
+
 /// The 404/405/902/903/905 services: decode, apply, publish.
 pub(crate) fn on_social(id: u16, req: Vec<u8>) {
-    if state().lock().map(|s| s.is_none()).unwrap_or(true) {
+    if off() {
         return;
     }
     spawn_as_player(move || {
+        let _own = between_ops();
         let Ok(mut guard) = state().lock() else { return };
         let Some(st) = guard.as_mut() else { return };
         if let Err(e) = sync_from_store(st) {
@@ -1135,7 +1741,134 @@ pub(crate) fn on_social(id: u16, req: Vec<u8>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_account_push_is_skipped_only_for_the_same_account() {
+        let dir = std::env::temp_dir().join(format!("d1-account-dedup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.bin"), dir.join("b.bin"));
+        let mut last = Default::default();
+        let mut push = |account, path: &std::path::Path| {
+            super::write_account_if_changed(&mut last, account, path, b"same").unwrap();
+            std::fs::remove_file(path).is_ok()
+        };
+        assert!(push(1, &a));
+        assert!(push(2, &b), "another player's equal payload is still pushed");
+        assert!(!push(1, &a), "the same account twice: once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_402_decodes_with_and_without_an_instance() {
+        let hex = |h: &str| (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap()).collect::<Vec<u8>>();
+        // Native: a Khvostov's dismantle, then two ammo synthesis uses (no instance, one held).
+        assert_eq!(decode_item_action(&hex("e880000000000185c7074000000000")).unwrap(), (true, 0xd100_0000_0000_030b, 3598, 0));
+        assert_eq!(decode_item_action(&hex("e880000000000185c7074000000080")).unwrap(), (true, 0xd100_0000_0000_030b, 3598, 1));
+        assert_eq!(decode_item_action(&hex("000000000000000041674000000080")).unwrap(), (false, 0, 718, 1));
+        assert_eq!(decode_item_action(&hex("000000000000000041654000000080")).unwrap(), (false, 0, 714, 1));
+    }
+
+    #[test]
+    fn weapons_and_armour_take_perks_and_a_ship_does_not() {
+        assert!(takes_perks(2034), "a primary weapon a vendor sells");
+        assert!(takes_perks(5902), "a helmet");
+        assert!(!takes_perks(3518), "a ship");
+    }
+
+    #[test]
+    fn one_players_equip_does_not_overtake_anothers() {
+        let (a, b) = (0xD101_0000_0EE0_1001, 0xD101_0000_0EE0_2001);
+        let first = take_equip(a);
+        let other = take_equip(b);
+        drop(DoneOnDrop(b, other));
+        assert_eq!(equips(a, |e| (e.latest, e.done)), (first, 0), "b's equip leaves a's the newest, and not done");
+        let second = take_equip(a);
+        assert_ne!(equips(a, |e| e.latest), first, "a's own newer equip overtakes");
+        drop(DoneOnDrop(a, second));
+        drop(DoneOnDrop(a, first));
+        assert_eq!(equips(a, |e| e.done), second, "a late older one does not move it back");
+    }
+
+    #[test]
+    fn two_players_with_the_same_wallet_do_not_share_an_account_payload() {
+        let who = |n: u64| crate::player_store::Identity { account: 0xD101_0000_0000_0001 + n, character: 0xD101_0000_0000_0101 + n, profile: 0xD101_0000_0000_0201 + n };
+        let slots = BTreeMap::from([(308, (869, 25_000))]);
+        let key = |n| crate::players::run_as(Some(who(n)), || account_key(&slots, &BTreeMap::new(), &[]));
+        assert_eq!(key(0x4000), key(0x4000));
+        assert_ne!(key(0x4000), key(0x6000));
+    }
+
+    #[test]
+    fn a_created_item_carries_its_light_only_with_the_knob() {
+        let mut tpl = vec![0u8; 0xB8];
+        tpl[0x18..0x1C].copy_from_slice(&40i32.to_le_bytes());
+        tpl[0x20..0x22].copy_from_slice(&7i16.to_le_bytes());
+        let id = |i: &[u8]| Ok(i.to_vec());
+        let level = |v: &[u8]| i32::from_le_bytes(v[0x18..0x1C].try_into().unwrap());
+        let (_, off) = item_sidecar_lit(&tpl, 9, 5, 330, false, id).unwrap();
+        assert_eq!(off, item_sidecar(&tpl, 9, 5, id).unwrap().1, "knob off: as today");
+        assert_eq!(level(&off), 40);
+        let (_, zero) = item_sidecar_lit(&tpl, 9, 5, 0, true, id).unwrap();
+        assert_eq!(zero, off, "Light unknown: as today");
+        let (_, on) = item_sidecar_lit(&tpl, 9, 5, 330, true, id).unwrap();
+        assert_eq!(level(&on), crate::content::level_for_drop_light(330).unwrap());
+        assert!(level(&on) > 40);
+        assert_eq!(&on[0x20..0x22], &[0, 0]);
+        assert_eq!(&on[0x24..0x26], &5u16.to_le_bytes());
+    }
+
+    /// Vanguard armour as reported in game: sale 18 shows 23 defence and sale 24 shows 33. The base is 22 and 32;
+    /// the client adds the last point itself.
+    #[test]
+    fn a_sold_item_has_the_level_its_vendor_shows() {
+        let defense = crate::content::stat_curves().iter().find(|c| c.hash == 3_897_883_278).unwrap();
+        for (sale, content, level, base) in [(18, 233, 4, 22), (19, 224, 4, 22), (24, 228, 6, 32), (25, 237, 6, 32)] {
+            let s = &crate::tables::fixture_sales()[&(9, sale)];
+            assert_eq!((s.item, s.item_level), (content, level));
+            let (_, e) = item_sidecar_sold(&[0u8; 0xB8], 9, content, s.item_level, |i| Ok(i.to_vec())).unwrap();
+            let offset = i16::from_le_bytes([e[0x20], e[0x21]]);
+            assert_eq!(offset, 5);
+            assert_eq!(defense.primary(i32::from_le_bytes(e[0x18..0x1C].try_into().unwrap()), offset), Some(base));
+        }
+    }
+
     use super::*;
+
+    /// A publish holds the state while it waits for the connection to deliver: the connection's calls
+    /// must come back meanwhile.
+    #[test]
+    fn the_connection_never_waits_for_a_publish() {
+        let held = state().lock().unwrap_or_else(|e| e.into_inner());
+        let (done, back) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            note_profile_pushed(Vec::new());
+            done.send(()).unwrap();
+        });
+        let came_back = back.recv_timeout(std::time::Duration::from_secs(5));
+        drop(held);
+        came_back.expect("note_profile_pushed waited for the state");
+    }
+
+    #[test]
+    fn one_players_op_does_not_hold_up_anothers() {
+        let _held = state().lock().unwrap_or_else(|e| e.into_inner());
+        let other = Some(crate::player_store::Identity { account: 0xD101_0000_0BBB_D001, character: 0xD101_0000_0BBB_D101, profile: 0xD101_0000_0BBB_D201 });
+        crate::players::run_as(other, || assert!(state().try_lock().is_ok()));
+    }
+
+    #[test]
+    fn an_equip_request_is_read_without_the_codec_only_when_it_names_a_carried_item() {
+        // The 403 of the Khvostov swap (the responder log of 12 November): `d10000000001000a00`.
+        let req = [0xD1, 0, 0, 0, 0, 0x01, 0, 0x0A, 0];
+        let mut profile = vec![0u8; PROFILE_SLOTS + 32 * 340];
+        let e = PROFILE_SLOTS + 32 * 94;
+        profile[e + 8..e + 16].copy_from_slice(&0xD100_0000_0001_000Au64.to_le_bytes());
+        assert_eq!(quick_instance(&req, &profile), Some(0xD100_0000_0001_000A));
+        assert_eq!(quick_instance(&req, &vec![0u8; PROFILE_SLOTS + 32 * 340]), None, "not carried: the codec decides");
+        assert_eq!(quick_instance(&req[..8], &profile), None, "another shape: the codec decides");
+        let mut odd = req;
+        odd[8] = 1;
+        assert_eq!(quick_instance(&odd, &profile), None);
+    }
 
     const TSV: &str = "# x\n# y\n# z\nvendor\tsale\tvendor_hash\tcontent_index\tbucket\tinstanced\tcosts\n\
                        6\t23\t0x080760b4\t840\t0x19\t1\t869:570:0x1f\n";
@@ -1195,6 +1928,45 @@ mod tests {
     }
 
     #[test]
+    fn a_dismantle_with_action_1_is_applied() {
+        let mut s = st(100);
+        with_rifle(&mut s, 94, 0xd100_0000_0000_030b, false);
+        let req = [0xe8, 0x80, 0, 0, 0, 0, 0x01, 0x85, 0xc7, 0x07, 0x40, 0, 0, 0, 0x80];
+        assert_eq!(dismantle_request(&mut s, &req).unwrap().1, 0xd100_0000_0000_030b);
+        assert_eq!(profile_entry(&s.profile, 94).0, 0xFFFF);
+    }
+
+    #[test]
+    fn a_locked_item_is_not_dismantled() {
+        let mut s = st(100);
+        with_rifle(&mut s, 94, 0x401, false);
+        s.profile[PROFILE_SLOTS + 32 * 94 + 0x18] = 1;
+        let before = s.profile.clone();
+        assert!(apply_dismantle(&mut s, 0x401, 3598, &[]).unwrap_err().to_string().contains("locked"));
+        assert_eq!(s.profile, before);
+    }
+
+    #[test]
+    fn a_bounty_turn_in_and_an_unknown_action_are_not_dismantled() {
+        let mut s = st(100);
+        with_rifle(&mut s, 94, 0xd100_0000_0000_030b, false);
+        let bounty = *crate::tables::tables().bounties.keys().next().unwrap();
+        s.profile[PROFILE_SLOTS + 32 * 95..PROFILE_SLOTS + 32 * 95 + 2].copy_from_slice(&bounty.to_le_bytes());
+        s.profile[PROFILE_SLOTS + 32 * 95 + 8..PROFILE_SLOTS + 32 * 95 + 16].copy_from_slice(&0x402u64.to_le_bytes());
+        let before = s.profile.clone();
+        // A 402 has 406's layout.
+        let req = |instance, content: u16, action| {
+            use d1_bap::investment_ops::{encode, ItemSelector, Request};
+            encode(&Request::ItemFlags { item: ItemSelector { instanced: true, instance, index: content as i16 }, flags: action }).1
+        };
+        for r in [req(0x402, bounty, 1), req(0xd100_0000_0000_030b, 3598, 2)] {
+            assert!(dismantle_request(&mut s, &r).is_err());
+        }
+        assert_eq!(s.profile, before);
+        assert!(dismantle_request(&mut s, &req(0x402, bounty, 0)).is_ok(), "a bounty can be dropped");
+    }
+
+    #[test]
     fn a_dismantle_empties_the_slot_and_credits_its_yields() {
         let mut s = st(100);
         with_rifle(&mut s, 94, 0xd100_0000_0000_030b, false);
@@ -1234,7 +2006,7 @@ mod tests {
     #[test]
     fn the_table_parses() {
         let s = parse_sales(TSV);
-        assert_eq!(s[&(6, 23)], Sale { vendor_hash: 0x080760b4, item: 840, bucket: 0x19, instanced: true, costs: vec![(869, 570, 0x1F)] });
+        assert_eq!(s[&(6, 23)], Sale { vendor_hash: 0x080760b4, item: 840, bucket: 0x19, instanced: true, costs: vec![(869, 570, 0x1F)], item_level: 0 });
     }
 
     /// With the store on, D1's rule: Tess's purchases are refundable for 15 minutes, Eva's are not.
@@ -1320,7 +2092,7 @@ mod tests {
     #[test]
     fn a_profile_held_cost_is_taken_from_its_stacks() {
         let mut s = st(0);
-        s.sales.insert((5, 0), Sale { vendor_hash: 0, item: 900, bucket: 0x05, instanced: false, costs: vec![(872, 30, 0x05)] });
+        s.sales.insert((5, 0), Sale { vendor_hash: 0, item: 900, bucket: 0x05, instanced: false, costs: vec![(872, 30, 0x05)], item_level: 0 });
         let put = |p: &mut Vec<u8>, slot: usize, ci: u16, q: u32| {
             let e = PROFILE_SLOTS + 32 * slot;
             p[e..e + 2].copy_from_slice(&ci.to_le_bytes());
@@ -1414,6 +2186,297 @@ mod tests {
         p[e + 8..e + 16].copy_from_slice(&0xD100_0000_0000_0601u64.to_le_bytes());
         apply_equip(&mut p, 0xD100_0000_0000_0601).unwrap();
         assert_eq!(&p[0x2B80 + 96..0x2B80 + 104], &0xD100_0000_0000_0601u64.to_le_bytes());
+    }
+
+    fn put_item(p: &mut [u8], slot: usize, ci: u16, soid: u64) {
+        let e = PROFILE_SLOTS + 32 * slot;
+        p[e..e + 2].copy_from_slice(&ci.to_le_bytes());
+        p[e + 8..e + 16].copy_from_slice(&soid.to_le_bytes());
+    }
+
+    fn entry(p: &[u8], index: usize) -> u64 {
+        u64::from_le_bytes(p[EQUIPPED + 8 * index..EQUIPPED + 8 * index + 8].try_into().unwrap())
+    }
+
+    /// An empty equipped entry with a held instance is equipped; both buckets in one pass; the first
+    /// held slot wins.
+    #[test]
+    fn the_repair_equips_a_held_ship_and_primary_in_one_pass() {
+        let mut p = st(0).profile;
+        put_item(&mut p, 124, 111, 0xD100_0000_0000_0701);
+        put_item(&mut p, 125, 112, 0xD100_0000_0000_0702);
+        put_item(&mut p, 95, 3598, 0xD100_0000_0000_0703);
+        let done = equip_held_unequipped(&mut p);
+        assert_eq!(done, vec![(0xD100_0000_0000_0701, 111, 9), (0xD100_0000_0000_0703, 3598, 6)]);
+        assert_eq!(entry(&p, 9), 0xD100_0000_0000_0701);
+        assert_eq!(entry(&p, 6), 0xD100_0000_0000_0703);
+        // Idempotent: nothing more to do the second time.
+        let after = p.clone();
+        assert!(equip_held_unequipped(&mut p).is_empty());
+        assert_eq!(p, after);
+    }
+
+    /// A filled entry is never replaced, an empty bucket is left alone, and special, heavy and armour
+    /// are never touched.
+    #[test]
+    fn the_repair_leaves_filled_entries_empty_buckets_and_other_buckets_alone() {
+        let mut p = st(0).profile;
+        put_item(&mut p, 93, 3598, 0xD100_0000_0000_0801);
+        put_item(&mut p, 94, 3598, 0xD100_0000_0000_0802);
+        p[EQUIPPED + 48..EQUIPPED + 56].copy_from_slice(&0xD100_0000_0000_0802u64.to_le_bytes());
+        // Special (0x03, entry 7), heavy (0x04, entry 8) and a helmet (0x07, entry 1) held, none equipped.
+        put_item(&mut p, 103, 3598, 0xD100_0000_0000_0803);
+        put_item(&mut p, 113, 3598, 0xD100_0000_0000_0804);
+        put_item(&mut p, 43, 3598, 0xD100_0000_0000_0805);
+        let before = p.clone();
+        assert!(equip_held_unequipped(&mut p).is_empty(), "no ship held, primary entry filled");
+        assert_eq!(p, before);
+    }
+
+    #[test]
+    fn a_held_ship_is_seen_in_the_ship_bucket_only() {
+        let mut p = st(0).profile;
+        assert!(!holds_ship(&p));
+        put_item(&mut p, 93, 3598, 0xD100_0000_0000_0901);
+        assert!(!holds_ship(&p), "a primary is not a ship");
+        put_item(&mut p, 130, 111, 0xD100_0000_0000_0902);
+        assert!(holds_ship(&p));
+    }
+
+    fn arcadia() -> (u32, u16) {
+        let hash = crate::rewards::ARCADIA_CLASS_JUMPSHIP;
+        (hash, crate::content::item_index(hash).expect("the Arcadia has a content index"))
+    }
+
+    fn raw_element(ci: u16, soid: u64) -> Vec<u8> {
+        let mut e = vec![0u8; crate::rewards::item_instance::ELEMENT_BYTES];
+        e[0..8].copy_from_slice(&soid.to_le_bytes());
+        e[0x24..0x26].copy_from_slice(&ci.to_le_bytes());
+        e
+    }
+
+    /// The shared "holds the Arcadia" rule: holds, does not hold, undecodable (fail closed), the
+    /// post-game fixture SOID, and an overlay instance.
+    #[test]
+    fn the_shared_arcadia_rule_fails_closed() {
+        let (hash, ci) = arcadia();
+        let other = raw_element(ci.wrapping_add(1), 0xD100_0000_0000_0A01);
+        let ship = raw_element(ci, 0xD100_0000_0000_0A02);
+        let held = |items: &[(u64, Vec<u8>)], overlay: &[u32]| {
+            crate::rewards::arcadia_already_held(ci, overlay.iter().copied(), items.iter().map(|(s, e)| (*s, e.as_slice())))
+        };
+        assert!(!held(&[], &[]));
+        assert!(!held(&[(1, other.clone())], &[]), "another item is not the Arcadia");
+        assert!(held(&[(1, other.clone()), (2, ship)], &[]), "a stored Arcadia");
+        assert!(held(&[(1, other.clone()), (2, vec![1, 2, 3])], &[]), "an undecodable element means do not grant");
+        assert!(held(&[(0xD100_0000_0000_03F1, other)], &[]), "the post-game fixture's SOID");
+        assert!(held(&[], &[hash]), "an overlay instance");
+    }
+
+    /// The backfill: a completed character with no ship gets the Arcadia and it is equipped, in one
+    /// state change with one sidecar; a second pass changes nothing.
+    #[test]
+    fn the_repair_backfills_the_arcadia_and_equips_it() {
+        let (hash, ci) = arcadia();
+        let mut s = st(0);
+        let r = repair_state(&mut s, true, &done(&[]), |i| Ok(i.to_vec())).unwrap().expect("a repair");
+        let (soid, _) = r.sidecar.clone().expect("the Arcadia's element");
+        assert_eq!(soid, 0x601);
+        let _ = (ci, hash);
+        assert_eq!(entry(&s.profile, 9), 0x601);
+        assert!(r.what.contains("Arcadia given") && r.what.contains("equipped at index 9"), "{}", r.what);
+        let after = (s.profile.clone(), s.next_soid);
+        assert!(repair_state(&mut s, true, &done(&[]), |i| Ok(i.to_vec())).unwrap().is_none(), "a second pass changes nothing");
+        assert_eq!((s.profile, s.next_soid), after);
+    }
+
+    fn slot_content(s: &State, slot: usize) -> u16 {
+        profile_entry(&s.profile, slot as u16).0
+    }
+
+    fn put(s: &mut State, slot: usize, content: u16, instance: u64) {
+        let e = PROFILE_SLOTS + 32 * slot;
+        s.profile[e..e + 2].copy_from_slice(&content.to_le_bytes());
+        s.profile[e + 8..e + 16].copy_from_slice(&instance.to_le_bytes());
+    }
+
+    fn wear(s: &mut State, index: usize, instance: u64) {
+        s.profile[EQUIPPED + 8 * index..EQUIPPED + 8 * index + 8].copy_from_slice(&instance.to_le_bytes());
+    }
+
+    /// A store: subclasses (content, equipped?) in bucket 0x06, and the class's helmet worn (armour
+    /// content from the item table by class), with the record's class byte `record`.
+    fn class_store(record: u8, subclasses: &[u16], worn_sub: u16, helm_class: u8) -> State {
+        let t = crate::tables::tables();
+        let helm = *t.items.iter().filter(|(_, r)| r.bucket == 0x07 && r.class == helm_class && r.instanced()).map(|(c, _)| c).min().unwrap();
+        let mut s = st(0);
+        for (n, c) in subclasses.iter().enumerate() {
+            put(&mut s, 40 + n, *c, 0xD100_0000_0000_0300 + n as u64);
+            if *c == worn_sub {
+                wear(&mut s, 0, 0xD100_0000_0000_0300 + n as u64);
+            }
+        }
+        put(&mut s, 43, helm, 0xD100_0000_0000_0400);
+        wear(&mut s, 1, 0xD100_0000_0000_0400);
+        s.profile[d1_bap::character_lifecycle::LOOK_AT + 2] = record;
+        s
+    }
+
+    fn repaired(s: &mut State) -> Option<Repair> {
+        repair_state(s, false, &done(&[]), |i| Ok(i.to_vec())).unwrap()
+    }
+
+    /// The reported store (Titan byte, Striker equipped, Titan armour, a held Bladedancer) loses it
+    /// and only it, names the instance for its element to be dropped, and a second run changes nothing.
+    #[test]
+    fn the_repair_removes_another_classes_subclass_when_the_gear_agrees() {
+        let mut s = class_store(0, &[710, 708, 711], 710, 0);
+        let r = repaired(&mut s).expect("a repair");
+        assert!(r.what.contains("subclass 708 (class 1) removed from a class 0 Guardian"), "{}", r.what);
+        assert_eq!(r.dropped, vec![0xD100_0000_0000_0301]);
+        assert_eq!((slot_content(&s, 40), slot_content(&s, 41), slot_content(&s, 42)), (710, 0xFFFF, 711));
+        assert_eq!(entry(&s.profile, 0), 0xD100_0000_0000_0300, "Striker stays equipped");
+        let after = (s.profile.clone(), s.next_soid);
+        assert!(repaired(&mut s).is_none());
+        assert_eq!((s.profile, s.next_soid), after, "the second run is byte-identical");
+    }
+
+    /// An older store whose record byte is the fixture's 0 but whose Guardian is a correct Hunter or
+    /// Warlock (its own two subclasses, its armour) is not touched at all.
+    #[test]
+    fn the_repair_leaves_a_correct_hunter_or_warlock_with_a_stale_class_byte_alone() {
+        for (own, worn, class) in [([709u16, 708], 709u16, 1u8), ([713, 712], 713, 2)] {
+            let mut s = class_store(0, &own, worn, class);
+            let before = s.profile.clone();
+            assert!(repaired(&mut s).is_none());
+            assert_eq!(s.profile, before);
+        }
+    }
+
+    /// The byte says Titan but the equipped subclass is a Hunter's: not certain, nothing changes.
+    /// The same when the subclass agrees but a worn armour piece is another class's.
+    #[test]
+    fn the_repair_does_nothing_when_the_class_is_not_certain() {
+        let mut s = class_store(0, &[709, 708, 711], 709, 1);
+        let before = s.profile.clone();
+        assert!(repaired(&mut s).is_none());
+        assert_eq!(s.profile, before);
+        let mut mixed = class_store(0, &[710, 708, 711], 710, 1); // Striker worn, Hunter helmet worn
+        let before = mixed.profile.clone();
+        assert!(repaired(&mut mixed).is_none());
+        assert_eq!(mixed.profile, before);
+        let mut out_of_range = class_store(9, &[710, 708, 711], 710, 0);
+        let before = out_of_range.profile.clone();
+        assert!(repaired(&mut out_of_range).is_none());
+        assert_eq!(out_of_range.profile, before);
+    }
+
+    /// No backfill when the knob or the completion is missing, when any ship is held, when the store
+    /// holds the Arcadia, or when a stored element is undecodable; a codec failure changes nothing.
+    #[test]
+    fn the_repair_does_not_give_when_it_should_not() {
+        let (_, ci) = arcadia();
+        let mut s = st(0);
+        assert!(repair_state(&mut s, false, &done(&[]), |i| Ok(i.to_vec())).unwrap().is_none(), "the backfill knob is off");
+        let not_done = Record { completed: false, stored: Vec::new() };
+        assert!(repair_state(&mut s, true, &not_done, |i| Ok(i.to_vec())).unwrap().is_none(), "A Guardian Rises is not completed");
+        assert_eq!(s.next_soid, 0x601);
+        let stored = vec![(0xD100_0000_0000_0B01u64, raw_element(ci, 0xD100_0000_0000_0B01))];
+        assert!(repair_state(&mut s, true, &done(&stored), |i| Ok(i.to_vec())).unwrap().is_none(), "the store holds the Arcadia");
+        let junk = vec![(0xD100_0000_0000_0B02u64, vec![9u8; 5])];
+        assert!(repair_state(&mut s, true, &done(&junk), |i| Ok(i.to_vec())).unwrap().is_none(), "undecodable: do not grant");
+        let before = (s.profile.clone(), s.next_soid);
+        let e = repair_state(&mut s, true, &done(&[]), |_| anyhow::bail!("codec refused")).unwrap_err();
+        assert!(e.to_string().contains("codec refused"));
+        assert_eq!((s.profile.clone(), s.next_soid), before, "a failed repair changes nothing");
+        // Any held ship: no Arcadia, and an unequipped one is just equipped.
+        put_item(&mut s.profile, 123, 111, 0xD100_0000_0000_0C01);
+        let r = repair_state(&mut s, true, &done(&[]), |i| Ok(i.to_vec())).unwrap().expect("equip only");
+        assert!(r.sidecar.is_none() && s.next_soid == 0x601);
+        assert_eq!(entry(&s.profile, 9), 0xD100_0000_0000_0C01);
+    }
+
+    fn done(stored: &[(u64, Vec<u8>)]) -> Record {
+        Record { completed: true, stored: stored.to_vec() }
+    }
+
+    /// The record is read late (after the wait for a pending push): an Arcadia a live award stored in
+    /// the meantime is seen, and nothing is given a second time.
+    #[test]
+    fn a_record_read_after_the_wait_stops_a_second_arcadia() {
+        let (_, ci) = arcadia();
+        let early = done(&[]);
+        let late = done(&[(0xD100_0000_0000_0D01, raw_element(ci, 0xD100_0000_0000_0D01))]);
+        let mut s = st(0);
+        assert!(repair_state(&mut s, true, &late, |i| Ok(i.to_vec())).unwrap().is_none(), "the late record holds the Arcadia");
+        assert_eq!((s.next_soid, holds_ship(&s.profile)), (0x601, false));
+        assert!(repair_state(&mut s, true, &early, |i| Ok(i.to_vec())).unwrap().is_some(), "the early record would have given one");
+    }
+
+    /// The in-world loadout follows when the profile names an instance or content the peer card does
+    /// not (empty, unreadable or another one), for the ship, primary and armour; equal entries ask for nothing.
+    #[test]
+    fn the_loadout_follows_when_the_peer_card_lags_the_profile() {
+        let mut p = st(0).profile;
+        put_item(&mut p, 123, 111, 0xD100_0000_0000_0E01);
+        put_item(&mut p, 93, 3598, 0xD100_0000_0000_0E02);
+        put_item(&mut p, 103, 3598, 0xD100_0000_0000_0E03);
+        for (i, inst) in [(9, 0xD100_0000_0000_0E01u64), (6, 0xD100_0000_0000_0E02), (7, 0xD100_0000_0000_0E03)] {
+            p[EQUIPPED + 8 * i..EQUIPPED + 8 * i + 8].copy_from_slice(&inst.to_le_bytes());
+        }
+        let both = vec![(0xD100_0000_0000_0E02, 3598, 6), (0xD100_0000_0000_0E01, 111, 9)];
+        let mut got = loadout_to_follow(&p, false, |_| Some((0, 0)));
+        got.sort_by_key(|g| g.2);
+        assert_eq!(got, both, "empty peer entries (special at 7 is never followed)");
+        assert_eq!(loadout_to_follow(&p, false, |_| None).len(), 2, "an unreadable card asks for a follow");
+        let only_ship = loadout_to_follow(&p, false, |i| Some(if i == 6 { (0xD100_0000_0000_0E02, 3598) } else { (0xD100_0000_0000_0999, 111) }));
+        assert_eq!(only_ship, vec![(0xD100_0000_0000_0E01, 111, 9)], "a different instance follows, an equal one does not");
+        let same = |i| Some((entry(&p, i), if i == 6 { 3598 } else { 111 }));
+        assert!(loadout_to_follow(&p, false, same).is_empty(), "equal entries: nothing");
+        let kit = loadout_to_follow(&p, false, |i| same(i).map(|(s, c)| (s, if i == 6 { 1 } else { c })));
+        assert_eq!(kit, vec![(0xD100_0000_0000_0E02, 3598, 6)], "the same instance with another content follows");
+        assert_eq!(loadout_to_follow(&p, true, same).len(), 2, "a reclassed card takes every worn entry");
+        // The stand-in's subclass (a created Titan's card, or an earlier follow that failed) follows by content.
+        let mut q = p.clone();
+        let at = equipped_index(0x06).unwrap();
+        put_item(&mut q, bucket(0x06).unwrap().0 as usize, 711, 0xD100_0000_0000_0E06);
+        q[EQUIPPED + 8 * at..EQUIPPED + 8 * at + 8].copy_from_slice(&0xD100_0000_0000_0E06u64.to_le_bytes());
+        let striker = |i| if i == at { Some((0xD100_0000_0000_0E06, 710)) } else { same(i) };
+        assert_eq!(loadout_to_follow(&q, false, striker), vec![(0xD100_0000_0000_0E06, 711, at)], "the subclass");
+        // Worn armour the card does not name (a stand-in's look) follows too, one entry a piece.
+        for ordinal in 0x07..=0x0Bu8 {
+            let (index, instance) = (equipped_index(ordinal).unwrap(), 0xD100_0000_0000_0F00 + ordinal as u64);
+            put_item(&mut p, bucket(ordinal).unwrap().0 as usize, 3598, instance);
+            p[EQUIPPED + 8 * index..EQUIPPED + 8 * index + 8].copy_from_slice(&instance.to_le_bytes());
+        }
+        let mut armour: Vec<usize> = loadout_to_follow(&p, false, |i| Some(if (1..=5).contains(&i) { (1, 1) } else { (entry(&p, i), if i == 6 { 3598 } else { 111 }) })).iter().map(|g| g.2).collect();
+        armour.sort();
+        assert_eq!(armour, [1, 2, 3, 4, 5]);
+        assert!(loadout_to_follow(&st(0).profile, false, |_| Some((0, 0))).is_empty(), "nothing equipped, nothing to follow");
+    }
+
+    /// Restores `D1_SIGNON_LOADOUT_REPAIR` however the test ends.
+    struct KnobGuard(Option<std::ffi::OsString>);
+    impl Drop for KnobGuard {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(v) => std::env::set_var("D1_SIGNON_LOADOUT_REPAIR", v),
+                None => std::env::remove_var("D1_SIGNON_LOADOUT_REPAIR"),
+            }
+        }
+    }
+
+    #[test]
+    fn the_knob_off_does_nothing() {
+        // Default on; "0" off. (Process-wide env: this is the only test that sets it.)
+        let _guard = KnobGuard(std::env::var_os("D1_SIGNON_LOADOUT_REPAIR"));
+        std::env::set_var("D1_SIGNON_LOADOUT_REPAIR", "0");
+        assert!(!signon_loadout_repair_enabled());
+        repair_loadout_after_signon(None); // returns without spawning: no store is needed
+        std::env::set_var("D1_SIGNON_LOADOUT_REPAIR", "1");
+        assert!(signon_loadout_repair_enabled());
+        std::env::remove_var("D1_SIGNON_LOADOUT_REPAIR");
+        assert!(signon_loadout_repair_enabled());
     }
 
     /// A refund record lands where the client's refund screen reads it: type 2 at +0x98, the item at

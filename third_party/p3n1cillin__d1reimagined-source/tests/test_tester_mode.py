@@ -35,7 +35,7 @@ TESTER_SETUP = SETUP / 'd1-tester-setup.ps1'
 BOOT = SETUP / 'Start-D1ContainedBoot.ps1'
 SESSION_PROFILE = REPO / 'tools' / 'launcher' / 'session-base.env'
 SERVERS = ('d1-responder', 'd1-activity-host', 'shadnet-server', 'd1-oracle', 'd1-pkg')
-IDS = ['pwsh', 'game', 'eboot_pin', 'param_sfo', 'packages', 'manifest', 'eboot_elf', 'emulator', 'emulator_config', 'servers', 'network']
+IDS = ['pwsh', 'game', 'eboot_pin', 'param_sfo', 'packages', 'modules', 'manifest', 'eboot_elf', 'emulator', 'emulator_config', 'servers', 'network']
 EXE = '.exe' if os.name == 'nt' else ''
 
 
@@ -144,6 +144,25 @@ def make_sfo(title_id='CUSA00219', version='01.33', app_ver='01.00', category='g
     return head + ents + keys + data
 
 
+def synthetic_elf(e_type=0xFE18, machine=0x3E, phentsize=56, shentsize=0, osabi=9):
+    """The 64-byte header of a 64-bit little-endian PS4 module, made up here (no game bytes); the rest is zeros."""
+    ident = b'\x7fELF' + bytes([2, 1, 1, osabi, 0]) + bytes(7)
+    head = ident + e_type.to_bytes(2, 'little') + machine.to_bytes(2, 'little') + (1).to_bytes(4, 'little') + bytes(8 * 3)
+    head += bytes(4) + (64).to_bytes(2, 'little') + phentsize.to_bytes(2, 'little') + (0).to_bytes(2, 'little') + shentsize.to_bytes(2, 'little') + bytes(4)
+    return head + bytes(64)
+
+
+def synthetic_self(segments=2, **elf):
+    """A SELF wrapper header of the form the emulator accepts, with `segments` empty segment entries, then the ELF header."""
+    head = (0x1D3D154F).to_bytes(4, 'little') + bytes([0, 1, 1, 0x12, 1, 1]) + bytes(2) + bytes(2) + bytes(2) + bytes(4) + bytes(4)
+    head += segments.to_bytes(2, 'little') + (0x22).to_bytes(2, 'little') + bytes(4)
+    assert len(head) == 32
+    return head + bytes(32 * segments) + synthetic_elf(**elf)
+
+
+START_PKGS = tuple('ps4_%s_unp4_0.pkg' % n for n in ('client_bootstrap', 'ui_startup', 'ui_bootflow'))
+
+
 class Layout:
     """A fake tester install under a temp dir; .env() is a clean environment pointing at it."""
 
@@ -154,7 +173,11 @@ class Layout:
         (self.game / 'packages').mkdir()
         (self.game / 'eboot.bin').write_bytes(eboot)
         (self.game / 'sce_sys' / 'param.sfo').write_bytes(make_sfo() if sfo is None else sfo)
-        (self.game / 'packages' / 'x.pkg').write_bytes(b'pkg')
+        for name in START_PKGS:
+            (self.game / 'packages' / name).write_bytes(b'pkg')
+        (self.game / 'sce_module').mkdir()
+        for lib in ('libSceFios2.prx', 'libc.prx'):   # the two libraries the modules row requires
+            (self.game / 'sce_module' / lib).write_bytes(synthetic_elf())   # a made-up module header: the modules row passes
         self.bin = self.tmp / 'servers'
         self.bin.mkdir()
         if with_servers:
@@ -262,7 +285,7 @@ class PythonPaths(unittest.TestCase):
         rel = Path(self.tmp.name) / 'rel-0.1.8'
         (rel / 'tools' / 'ps4_setup').mkdir(parents=True)
         shutil.copy(SETUP / 'd1paths.py', rel / 'tools' / 'ps4_setup' / 'd1paths.py')
-        (rel / 'RELEASE.txt').write_text('D1 Reimagined tester release 0.1.8\n', encoding='utf-8')
+        (rel / 'RELEASE.txt').write_text('Project Tiger tester release 0.1.8\n', encoding='utf-8')
         bundled_emu = rel / 'bin' / 'shadPS4'
         bundled_srv = rel / 'bin' / 'servers'
         bundled_emu.mkdir(parents=True)
@@ -343,7 +366,7 @@ class PowerShellPaths(unittest.TestCase):
             rel = t / 'rel-0.1.8'
             (rel / 'tools' / 'ps4_setup').mkdir(parents=True)
             shutil.copy(SETUP / 'D1Paths.ps1', rel / 'tools' / 'ps4_setup' / 'D1Paths.ps1')
-            (rel / 'RELEASE.txt').write_text('D1 Reimagined tester release 0.1.8\n', encoding='utf-8')
+            (rel / 'RELEASE.txt').write_text('Project Tiger tester release 0.1.8\n', encoding='utf-8')
             bundled_emu = rel / 'bin' / 'shadPS4'
             bundled_srv = rel / 'bin' / 'servers'
             bundled_emu.mkdir(parents=True)
@@ -524,12 +547,161 @@ class OrbitDryRun(unittest.TestCase):
 
 
 @unittest.skipUnless(PWSH, 'pwsh is not installed')
+class OrbitProfileParity(unittest.TestCase):
+    """The This PC orbit profile (tools/launcher/session-base.env) gives the servers the full-game gameplay knobs.
+
+    It includes full-game.env, so a new full-game key reaches testers by default; this test makes a key that is
+    left out say so. Offline: it resolves both profiles with d1-full-game.ps1 -DryRun -Json, it starts nothing.
+    """
+
+    FULL_GAME_PROFILE = REPO / 'ps4' / 'profiles' / 'full-game.env'
+    # Keys a This PC session must resolve to exactly full-game.env's value (parity: lab = This PC = VPS).
+    GAMEPLAY = ('D1_MP', 'D1_MM_CONFIG_FILE', 'D1_AH_SHARED_INSTANCES', 'D1_AH_ACTIVITY_FRAMEWORK', 'D1_SOCIAL', 'D1_SOCIAL_STOCK',
+                'D1_DISMANTLE_PLACEHOLDER', 'D1_REWARDS', 'D1_ACTIVITY_ENGRAMS', 'D1_DECODE_AT_GUARDIAN_LIGHT', 'D1_STARTING_KIT', 'D1_CREATE_IF_NEW', 'D1_TALENT_NODE_TOOL', 'D1_CREATION_FLAGS',
+                'D1_PROGRESSION_CURVES', 'D1_VENDOR_RESETS', 'D1_REFUND_POLICIES', 'D1_ACTIVITY_REWARDS', 'D1_ACCOUNT_USER_DATA', 'D1_CHARACTER_USER_DATA',
+                'D1_UNLOCK_CLOCK', 'D1_STORE', 'D1_STORE_CONTROL')
+    # Every other full-game key that is NOT inherited, with the reason. A new full-game key must be inherited or named here.
+    LAB_ONLY = {
+        'D1_STORE_DIR': "full-game's lab staging folder; This PC keeps the store's own default (the player's %LOCALAPPDATA%)",
+        'D1_STORE_PLAYER': "the store's own default (local)",
+        'D1_AH_OBJECTIVE_INCOMING_MODE': 'script bridge: the incoming objective mode',
+        'D1_AH_HARD_WIPE': 'script bridge: the timed hard wipe, kept to the activities of D1_AH_SCRIPTS_ROWS_ACTIVITIES',
+        'D1_SCRIPTS_DIR': 'script sidecar: private restored scripts',
+        'D1_TIGER_DIR': 'script sidecar: the tiger checkout',
+        'D1_BUNDLES_DIR': 'script sidecar: the private bundle export',
+        'D1_DRAW_STATS': 'emulator measurement knob',
+        'D1_GPU_WAIT_YIELD': 'emulator experimental knob',
+    }
+    # Full-game keys This PC sets to another value: a new Guardian plays A Guardian Rises, with Our servers' values.
+    NEW_GUARDIAN = ('D1_AH_MISSION_STEPS', 'D1_AH_SENSOR_AUTHORITY_ACTIVITIES')
+    LAB_ONLY_PREFIXES = ('D1_AH_SCRIPTS',)   # the script bridge needs node, the tiger checkout and the bundle export
+
+    def resolve(self, lay, profile):
+        r = pwsh(['-File', str(FULL_GAME), '-DryRun', '-Json', '-Profile', str(profile), '-Name', 'tester1'], lay.env())
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        out = {}
+        for k in json.loads(r.stdout)['knobs']:
+            if k['section'] == 'launch' or k['state'] in ('unset', 'dropped'):
+                continue
+            # The run folder carries a UTC stamp, so two resolves differ there only.
+            out[k['section'], k['key']] = re.sub(r'\d{8}-\d{6}', 'STAMP', k['value'] or '')
+        return out
+
+    def lab_only(self, key):
+        return key in self.LAB_ONLY or key.startswith(self.LAB_ONLY_PREFIXES)
+
+    def test_orbit_resolves_the_full_game_gameplay_knobs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lay = Layout(tmp)
+            full = self.resolve(lay, self.FULL_GAME_PROFILE)
+            orbit = self.resolve(lay, SESSION_PROFILE)
+        for key in self.GAMEPLAY:
+            with self.subTest(key=key):
+                self.assertIn(('server', key), full, f'{key} is not set by full-game.env')
+                self.assertTrue(full['server', key], f'{key} is empty in full-game.env')
+                self.assertEqual(orbit.get(('server', key)), full['server', key])
+        # Everything full-game sets is inherited with its value, or listed as lab-only and absent here.
+        for (section, key), value in sorted(full.items()):
+            with self.subTest(key=key):
+                if self.lab_only(key):
+                    self.assertNotIn((section, key), orbit, f'{key} is lab-only but set in the orbit profile')
+                elif key not in self.NEW_GUARDIAN:
+                    self.assertEqual(orbit.get((section, key)), value,
+                                     f'{key} (full-game.env) is neither inherited by session-base.env nor in LAB_ONLY')
+
+    def test_orbit_gives_a_new_guardian_the_hosted_mission_values(self):
+        hosting = REPO / 'ps4' / 'hosting'
+        mission = dict(re.findall(r'^(D1_\w+)=(.*)$', (hosting / 'sessions' / 'mission1.env').read_text(encoding='utf-8'), re.M))
+        (authority,) = re.findall(r'D1_AH_SENSOR_AUTHORITY_ACTIVITIES=([\d,]+)', (hosting / 'd1-set-run').read_text(encoding='utf-8'))
+        with tempfile.TemporaryDirectory() as tmp:
+            lay = Layout(tmp)
+            orbit = self.resolve(lay, SESSION_PROFILE)
+        self.assertEqual(orbit['server', 'D1_AH_SENSOR_AUTHORITY_ACTIVITIES'], authority)
+        for key in ('D1_LOOT_GRANT', 'D1_LOOT_GRANT_ROSTER', 'D1_AH_MISSION_STEPS', 'D1_AH_SENSOR_AUTHORITY'):
+            with self.subTest(key=key):
+                # the values are paths below the fixtures: compare what follows that folder, whatever the separators
+                tail = lambda v: re.sub(r'(?:[A-Za-z]:)?[^=:|;]*/fixtures/56578/|\$\{FIXTURES\}/', '', v.replace('\\', '/'))
+                self.assertEqual(tail(orbit['server', key]), tail(mission[key]))
+
+    def test_orbit_never_sets_the_script_bridge(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            orbit = self.resolve(Layout(tmp), SESSION_PROFILE)
+        keys = {k for _, k in orbit}
+        self.assertFalse({k for k in keys if k.startswith('D1_AH_SCRIPTS')}, 'the script bridge needs inputs a release lacks')
+        for key in ('D1_SCRIPTS_DIR', 'D1_TIGER_DIR', 'D1_BUNDLES_DIR', 'D1_AH_OBJECTIVE_INCOMING_MODE'):
+            self.assertNotIn(key, keys)
+
+    def test_orbit_values_are_resolved_and_not_lab_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lay = Layout(tmp)
+            orbit = self.resolve(lay, SESSION_PROFILE)
+            self.assertEqual(self.unresolved(orbit, [REPO, REPO.resolve(), Path(tmp), Path(tmp).resolve(), Path(norm(tmp))]), [])
+
+    def unresolved(self, orbit, roots):
+        """Set [server]/[sidecar] values that are an unresolved placeholder or a lab path (the checkout and run folders are the player's own)."""
+        bad = []
+        for (section, key), value in sorted(orbit.items()):
+            if section not in ('server', 'sidecar'):
+                continue
+            rest = value
+            for root in roots:
+                for form in {str(root), str(root).replace('\\', '/'), str(root).replace('/', '\\')}:
+                    rest = re.sub(re.escape(form), '', rest, flags=re.I)
+            if '<unresolved' in rest or re.search(r'[A-Za-z]:[\\/]', rest) or re.search(r'(?i)d1preservation|public-work', rest):
+                bad.append(f'{key}={value}')
+        return bad
+
+    def test_the_resolved_check_bites(self):
+        self.assertEqual(self.unresolved({('server', 'D1_OK'): 'plain', ('launch', 'NODE'): 'C:\\x'}, []), [])
+        for value in ('<unresolved Root>\\x', 'Z:\\lab\\x', 'a/public-work/b', 'x/d1preservation/y'):
+            self.assertEqual(self.unresolved({('sidecar', 'D1_X'): value}, []), [f'D1_X={value}'])
+        self.assertEqual(self.unresolved({('server', 'D1_X'): 'C:\\repo\\f.tsv'}, [Path('C:\\repo')]), [])
+
+
+    def test_lab_only_names_are_full_game_keys(self):
+        text = self.FULL_GAME_PROFILE.read_text(encoding='utf-8')
+        listed = set(re.findall(r'^\??(D1_[A-Z0-9_]+)=', text, re.M))
+        self.assertEqual(sorted(k for k in self.LAB_ONLY if k not in listed), [], 'LAB_ONLY names a key full-game.env no longer has')
+
+
+@unittest.skipUnless(PWSH, 'pwsh is not installed')
 class TesterSetup(unittest.TestCase):
     def run_setup(self, lay, *args, env=None):
         return pwsh(['-File', str(TESTER_SETUP), *args], env or lay.env())
 
     def checks(self, r):
         return {c['check']: c for c in (j for j in (json.loads(l) for l in r.stdout.splitlines() if l.strip()) if 'check' in j)}
+
+    @unittest.skipUnless(sys.platform == 'win32', 'the adapter check runs only on Windows')
+    def test_adapter_provider_error_is_distinct_from_missing_address(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lay = Layout(tmp)
+            wrapper = Path(tmp) / 'setup-wrapper.ps1'
+            wrapper.write_text(r"""
+function Get-NetFirewallProfile { [pscustomobject]@{ Enabled = $true } }
+function Get-NetFirewallRule { }
+function Get-NetIPAddress {
+    [CmdletBinding()] param($AddressFamily)
+    if ($env:T_ADAPTER_ERROR) { [pscustomobject]@{ InterfaceIndex = 42; IPAddress = '10.77.0.2' } }
+}
+function Get-NetAdapter {
+    [CmdletBinding()] param($InterfaceIndex, [switch]$IncludeHidden)
+    Write-Error 'Invalid class'
+}
+& $env:T_SETUP -Json
+exit $LASTEXITCODE
+""", encoding='utf-8')
+            args = ['-File', str(wrapper)]
+            r = pwsh(args, lay.env(T_SETUP=str(TESTER_SETUP), T_ADAPTER_ERROR='1'))
+            net = self.checks(r)['network']
+            self.assertFalse(net['ok'])
+            self.assertIn('could not read its network adapter', net['detail'])
+            self.assertIn('Our servers', net['fix'])
+            self.assertIn('Invalid class', r.stderr)
+            r = pwsh(args, lay.env(T_SETUP=str(TESTER_SETUP), T_ADAPTER_ERROR=''))
+            net = self.checks(r)['network']
+            self.assertFalse(net['ok'])
+            self.assertIn('on the virtual KM-TEST adapter', net['detail'])
 
     def test_eleven_checks_as_json_lines(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -554,7 +726,8 @@ class TesterSetup(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             lay = Layout(tmp, with_servers=False, eboot=b'other', manifest=None, elf=None)
             (lay.game / 'sce_sys' / 'param.sfo').unlink()
-            (lay.game / 'packages' / 'x.pkg').unlink()
+            for name in START_PKGS:
+                (lay.game / 'packages' / name).unlink()
             r = self.run_setup(lay, '-Json')
             self.assertEqual(r.returncode, 1)
             checks = self.checks(r)
@@ -589,6 +762,79 @@ class TesterSetup(unittest.TestCase):
         payload_file = Path(tmp) / 'payload.bin'
         payload_file.write_bytes(payload)
         return stub, payload_file
+
+    def test_packages_check_reports_damaged_files_and_caches_only_a_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lay = Layout(tmp)
+            stub = Path(tmp) / 'stub-verify.ps1'
+            stub.write_text("Add-Content -LiteralPath $env:D1_STUB_LOG -Value 'run'\n"
+                            "if ($env:D1_STUB_DAMAGED) { 'DAMAGED a.pkg'; 'DAMAGED b.pkg'; 'DAMAGED c.pkg'; 'DAMAGED d.pkg'; exit 1 }\n"
+                            "'packages: 1 checked, 0 damaged'; exit 0\n", encoding='utf-8')
+            log = Path(tmp) / 'runs.txt'
+            log.write_text('')
+            env = lay.env(D1_STUB_LOG=str(log), D1_STUB_DAMAGED='1')
+            c = self.checks(self.run_setup(lay, '-Json', '-PkgExe', str(stub), env=env))['packages']
+            self.assertFalse(c['ok'])
+            self.assertIn('are damaged: a.pkg, b.pkg, c.pkg...', c['detail'])
+            self.assertIn('checksums', c['fix'])
+            env = lay.env(D1_STUB_LOG=str(log))
+            for _ in range(2):
+                c = self.checks(self.run_setup(lay, '-Json', '-PkgExe', str(stub), env=env))['packages']
+                self.assertTrue(c['ok'], c)
+            self.assertEqual(len(log.read_text().split()), 2, 'the failure ran again, the pass ran once and was cached')
+
+    def test_packages_check_names_a_missing_start_file_and_looks_in_both_folders(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lay = Layout(tmp)
+            base, upd = lay.game / 'packages', lay.game.parent / (lay.game.name + '-UPDATE')
+            (upd / 'sce_sys').mkdir(parents=True)
+            (upd / 'packages').mkdir()
+            (upd / 'sce_sys' / 'param.sfo').write_bytes(make_sfo(**SplitDump.UPDATE))
+            (upd / 'eboot.bin').write_bytes(EBOOT)
+            (lay.game / 'sce_sys' / 'param.sfo').write_bytes(make_sfo(**SplitDump.BASE))
+            (base / 'x.pkg').write_bytes(b'pkg')
+            for in_update in (1, 2, 3):   # all present: split between base and update, then all in the update
+                name = START_PKGS[in_update - 1]
+                (base / name).rename(upd / 'packages' / name)
+                c = self.checks(self.run_setup(lay, '-Json'))['packages']
+                self.assertTrue(c['ok'], (in_update, c))
+            (upd / 'packages' / START_PKGS[1]).unlink()
+            (upd / 'packages' / START_PKGS[2]).rename(upd / 'packages' / START_PKGS[2].upper())
+            c = self.checks(self.run_setup(lay, '-Json'))['packages']
+            self.assertFalse(c['ok'], c)
+            self.assertEqual(c['detail'], START_PKGS[1] + ' missing from the packages folder; the game would close a few seconds after starting.')
+            self.assertIn('the number of files must match', c['fix'])
+
+    def test_packages_cut_off_partway_warn_without_blocking(self):
+        table = REPO / 'ps4' / 'fixtures' / '56578' / 'package-generations.txt'
+        names = ['ps4_x_%s_%s.pkg' % (i, g) for line in table.read_text().splitlines() if not line.startswith('#')
+                 for i, gens in [line.split()] for g in gens]
+        with tempfile.TemporaryDirectory() as tmp:
+            lay = Layout(tmp)   # its registry's label is not 56578's, so the other tests never see this row
+            for n in names + ['ps4_x_0059_en_0.pkg']:
+                (lay.game / 'packages' / n).write_bytes(b'')
+            registry = lay.registry.read_text(encoding='utf-8')
+            lay.registry.write_text(registry.replace('test-build', '56578.test'), encoding='utf-8')
+            full = self.run_setup(lay, '-Json')
+            self.assertNotIn('packages_missing', self.checks(full))
+            for n in names[1000:]:
+                (lay.game / 'packages' / n).unlink()
+            cut = self.run_setup(lay, '-Json')
+            c = self.checks(cut)
+            self.assertTrue(c['packages']['ok'], c['packages'])
+            self.assertFalse(c['packages_missing']['ok'])
+            self.assertTrue(c['packages_missing']['detail'].startswith("%d of the game's package files are missing." % (len(names) - 1000)), c)
+            self.assertEqual(cut.returncode, full.returncode, 'a warning never changes the result')
+            self.assertRegex(self.run_setup(lay).stdout, r'(?m)^WARN\s+packages_missing\b')
+            # no table beside the scripts: no row
+            bare = Path(tmp) / 'bare' / 'tools' / 'ps4_setup'
+            shutil.copytree(SETUP, bare)
+            r = pwsh(['-File', str(bare / TESTER_SETUP.name), '-Json'], lay.env())
+            self.assertTrue(self.checks(r)['packages']['ok'], r.stdout + r.stderr)
+            self.assertNotIn('packages_missing', self.checks(r))
+            # another build: no row
+            lay.registry.write_text(registry, encoding='utf-8')
+            self.assertNotIn('packages_missing', self.checks(self.run_setup(lay, '-Json')))
 
     def test_make_manifest_keeps_a_pinned_file(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1060,6 +1306,166 @@ class SkuConfigTextModeCopy(unittest.TestCase):
             self.assertNotIn('-UPDATE', self.row(lay)['detail'])
 
 
+@unittest.skipUnless(PWSH, 'pwsh is not installed')
+class ModulesCheck(unittest.TestCase):
+    """The modules row: every *.prx / *.sprx in sce_module must pass the emulator loader's header tests. Made-up bytes only."""
+
+    def rows(self, lay):
+        r = pwsh(['-File', str(TESTER_SETUP), '-Json'], lay.env())
+        found = [json.loads(l) for l in r.stdout.splitlines() if l.startswith('{')]
+        return {c['check']: c for c in found if 'check' in c}
+
+    def layout(self, files, where=None):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        lay = Layout(tmp.name)
+        mod = (where or lay.game) / 'sce_module'
+        shutil.rmtree(mod, ignore_errors=True)   # the layout's own module out of the way
+        mod.mkdir(parents=True)
+        for name, data in {**{'libSceFios2.prx': synthetic_elf(), 'libc.prx': synthetic_elf()}, **files}.items():   # both required libraries unless a test replaces them
+            if data is not None:
+                (mod / name).write_bytes(data)
+        return lay
+
+    def test_plain_elf_and_self_wrapped_modules_pass(self):
+        rows = self.rows(self.layout({'libSceFios2.prx': synthetic_elf(), 'libB.sprx': synthetic_self(), 'libD.prx': synthetic_elf(e_type=0xFE10, shentsize=64),
+                                      'notes.txt': b'not a module'}))
+        self.assertTrue(rows['modules']['ok'], rows['modules'])
+        self.assertIn('4 file(s)', rows['modules']['detail'])
+        for extra in ('modules_other', 'modules_unread'):
+            self.assertNotIn(extra, rows)
+
+    def test_garbage_empty_short_and_wrong_header_fields_fail_in_a_library_the_game_loads(self):
+        rows = self.rows(self.layout({'libSceFios2.prx': bytes(range(256)) * 4, 'libSceFace.prx': b'', 'libSceSmart.prx': b'\x7fELF' + bytes(20),
+                                      'libSceHand.prx': synthetic_elf(machine=0x28), 'libc.prx': synthetic_elf(phentsize=32), 'libGood.prx': synthetic_elf(),
+                                      'libSceJobManager.prx': synthetic_self()[:40]}))
+        c = rows['modules']
+        self.assertFalse(c['ok'])
+        self.assertTrue(c['detail'].startswith('6 of 7 files in sce_module are not in a form the emulator can load (first: libc.prx).'), c['detail'])
+        self.assertIn('would close a few seconds after starting', c['detail'])
+        self.assertIn('including the sce_module folder', c['fix'])
+        self.assertNotIn('modules_other', rows)
+
+    def test_a_bad_header_in_any_other_module_is_only_a_warning_row(self):
+        rows = self.rows(self.layout({'libSceFios2.prx': synthetic_elf(), 'libSceUnused.prx': b'junk', 'libSceOther.sprx': b'', 'libSceFios2Extra.prx': synthetic_elf()}))
+        self.assertTrue(rows['modules']['ok'], rows['modules'])
+        self.assertIn('3 file(s)', rows['modules']['detail'])   # only the files that passed are counted
+        o = rows['modules_other']
+        self.assertFalse(o['ok'])
+        self.assertTrue(o['detail'].startswith('2 other file(s) in sce_module are not in a form the emulator can load (first: libSceOther.sprx). The game may still start;'), o['detail'])
+        self.assertIn('make a full decrypted copy again', o['detail'])
+
+    def test_a_hidden_bad_game_library_is_still_found(self):
+        lay = self.layout({'libSceFios2.prx': b'junk'})
+        subprocess.run(['attrib', '+h', str(lay.game / 'sce_module' / 'libSceFios2.prx')], check=True, capture_output=True)
+        self.assertFalse(self.rows(lay)['modules']['ok'])
+
+    @unittest.skipUnless(sys.platform == 'win32', 'holds a file open without sharing (Windows only)')
+    def test_a_file_that_cannot_be_read_is_a_warning_row_and_never_fails_the_row(self):
+        import ctypes
+        lay = self.layout({'libSceFios2.prx': synthetic_elf(), 'libSceFace.prx': synthetic_elf(), 'libSceOther.prx': b'junk'})
+        locked = str(lay.game / 'sce_module' / 'libSceFace.prx')
+        k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        k32.CreateFileW.restype = ctypes.c_void_p
+        k32.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+        h = k32.CreateFileW(locked, 0x80000000, 0, None, 3, 0x80, None)   # GENERIC_READ, no sharing, OPEN_EXISTING
+        self.assertNotEqual(h, ctypes.c_void_p(-1).value)
+        self.addCleanup(k32.CloseHandle, ctypes.c_void_p(h))
+        rows = self.rows(lay)
+        self.assertTrue(rows['modules']['ok'], rows['modules'])
+        self.assertIn('2 file(s)', rows['modules']['detail'])
+        u = rows['modules_unread']
+        self.assertFalse(u['ok'])
+        self.assertEqual(u['detail'], '1 file(s) in sce_module could not be read just now (first: libSceFace.prx); they were not checked.')
+        self.assertIn('modules_other', rows)
+
+    def test_a_locked_game_library_alone_never_fails_the_run(self):
+        import ctypes
+        lay = self.layout({'libSceFios2.prx': synthetic_elf()})
+        k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        k32.CreateFileW.restype = ctypes.c_void_p
+        k32.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+        h = k32.CreateFileW(str(lay.game / 'sce_module' / 'libSceFios2.prx'), 0x80000000, 0, None, 3, 0x80, None)
+        self.addCleanup(k32.CloseHandle, ctypes.c_void_p(h))
+        rows = self.rows(lay)
+        self.assertTrue(rows['modules']['ok'])
+        self.assertIn('1 file(s)', rows['modules']['detail'])
+        self.assertFalse(rows['modules_unread']['ok'])
+
+    def test_a_self_header_with_a_wrong_field_is_read_as_a_plain_elf_and_fails(self):
+        bad = bytearray(synthetic_self())
+        bad[7] = 0x11                                              # attributes: not the accepted 0x12
+        self.assertFalse(self.rows(self.layout({'libSceFios2.prx': bytes(bad)}))['modules']['ok'])
+
+    def test_a_missing_sce_module_folder_fails_the_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lay = Layout(tmp)
+            shutil.rmtree(lay.game / 'sce_module')
+            r = pwsh(['-File', str(TESTER_SETUP)], lay.env())
+            rows = self.rows(lay)
+            c = rows['modules']
+            self.assertFalse(c['ok'])
+            self.assertIn('the game copy has no sce_module folder', c['detail'])
+            self.assertIn('including the sce_module folder', c['fix'])
+            self.assertNotIn('modules_missing', rows)
+            self.assertRegex(r.stdout, r'FAIL\s+modules')
+            self.assertEqual(r.returncode, 1)
+
+    def test_a_missing_required_library_fails_the_row_naming_the_file(self):
+        for gone in ('libc.prx', 'libSceFios2.prx'):
+            keep = {'libc.prx': synthetic_elf(), 'libSceFios2.prx': synthetic_elf(), gone: None}
+            c = self.rows(self.layout({**keep, 'libSceFace.prx': synthetic_elf()}))['modules']
+            self.assertFalse(c['ok'], gone)
+            self.assertTrue(c['detail'].startswith(gone + ' is missing from sce_module'), c['detail'])
+            self.assertIn('including the sce_module folder', c['fix'])
+
+    def test_required_library_names_are_compared_without_case(self):
+        rows = self.rows(self.layout({'libSceFios2.prx': None, 'libc.prx': None, 'LIBSCEFIOS2.PRX': synthetic_elf(), 'LIBC.PRX': synthetic_self()}))
+        self.assertTrue(rows['modules']['ok'], rows['modules'])
+
+    def test_a_required_library_only_in_the_update_folder_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lay = Layout(tmp, eboot=b'an older build', sfo=make_sfo(**SplitDump.BASE))
+            upd = lay.game.parent / (lay.game.name + '-UPDATE')
+            (upd / 'sce_sys').mkdir(parents=True)
+            (upd / 'eboot.bin').write_bytes(EBOOT)
+            (upd / 'sce_sys' / 'param.sfo').write_bytes(make_sfo(**SplitDump.UPDATE))
+            (lay.game / 'sce_module' / 'libc.prx').unlink()
+            self.assertFalse(self.rows(lay)['modules']['ok'])
+            (upd / 'sce_module').mkdir()
+            (upd / 'sce_module' / 'libc.prx').write_bytes(synthetic_elf())
+            self.assertTrue(self.rows(lay)['modules']['ok'])
+
+    def test_a_bad_module_fails_the_run_and_a_warning_alone_does_not_change_the_exit_code(self):
+        bad = pwsh(['-File', str(TESTER_SETUP), '-Json'], self.layout({'libSceFios2.prx': b'junk'}).env())
+        good = pwsh(['-File', str(TESTER_SETUP), '-Json'], self.layout({'libSceFios2.prx': synthetic_elf()}).env())
+        self.assertEqual(bad.returncode, 1)
+        self.assertRegex(pwsh(['-File', str(TESTER_SETUP)], self.layout({'libSceFios2.prx': b'junk'}).env()).stdout, r'FAIL\s+modules')
+        other = self.layout({'libSceFace.prx': b'junk', 'libSceOther.prx': b'junk'})   # bad files outside the game's list are warnings only
+        self.assertEqual(good.returncode, pwsh(['-File', str(TESTER_SETUP), '-Json'], other.env()).returncode)   # the warning rows alone change nothing
+
+    def test_the_update_folders_file_wins_over_a_bad_base_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lay = Layout(tmp, eboot=b'an older build', sfo=make_sfo(**SplitDump.BASE))
+            upd = lay.game.parent / (lay.game.name + '-UPDATE')
+            (upd / 'sce_sys').mkdir(parents=True)
+            (upd / 'eboot.bin').write_bytes(EBOOT)
+            (upd / 'sce_sys' / 'param.sfo').write_bytes(make_sfo(**SplitDump.UPDATE))
+            (lay.game / 'sce_module' / 'libSceFios2.prx').write_bytes(b'damaged')
+            (lay.game / 'sce_module' / 'libOther.prx').write_bytes(synthetic_elf())
+            self.assertFalse(self.rows(lay)['modules']['ok'])      # only the base has it: the damaged file is what the game gets
+            (upd / 'sce_module').mkdir()
+            (upd / 'sce_module' / 'LIBSCEFIOS2.PRX').write_bytes(synthetic_self())
+            c = self.rows(lay)['modules']
+            self.assertTrue(c['ok'], c)                            # the update's copy replaces it (names compared without case)
+            self.assertIn('3 file(s)', c['detail'])
+            (upd / 'sce_module' / 'LIBSCEFIOS2.PRX').write_bytes(b'damaged too')
+            self.assertFalse(self.rows(lay)['modules']['ok'])      # and a bad update file fails even if the base's is good
+            (lay.game / 'sce_module' / 'libSceFios2.prx').write_bytes(synthetic_elf())
+            self.assertFalse(self.rows(lay)['modules']['ok'])
+
+
+@unittest.skipUnless(PWSH, 'pwsh is not installed')
 class SplitDump(unittest.TestCase):
     """A dump that came as a base folder and an update (patch) folder: base category gd at VERSION 01.01 / APP_VER 01.00,
     update category gp at APP_VER 01.33 (the shape of a console dump; synthetic files)."""
@@ -1278,7 +1684,7 @@ class SplitDump(unittest.TestCase):
             # compare long forms: the script expands an 8.3 TEMP (RUNNER~1) that the test's tmp path still carries
             self.assertEqual([os.path.realpath(d) for d in dirs], [os.path.realpath(base / 'packages'), os.path.realpath(upd / 'packages')])   # base first, the update last (it wins a name clash)
             c = self.checks(lay)
-            self.assertIn('1 in base + 1 in update', c['packages']['detail'])
+            self.assertIn('3 in base + 1 in update', c['packages']['detail'])
 
     def test_make_manifest_reads_the_update_eboot_and_the_base_packages(self):
         with tempfile.TemporaryDirectory() as tmp:

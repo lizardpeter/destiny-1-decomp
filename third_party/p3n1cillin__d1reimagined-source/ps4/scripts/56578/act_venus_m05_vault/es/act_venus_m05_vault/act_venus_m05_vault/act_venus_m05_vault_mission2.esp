@@ -4,13 +4,19 @@
 # es\act_venus_m05_vault\act_venus_m05_vault\act_venus_m05_vault_mission2.esp
 #
 # Phase 2, phase_archive_objective01: the Archive's interior. Two objectives in the capture's
-# order: kill the Fallen (the downstairs squads, the upper sniper and the vault's anchors, in the
-# encounter's bundle) and open the door (the open-door interaction, an object with an interactable
+# order: kill the Fallen (wait for the downstairs squads, the vault's anchors and the back squad;
+# place the upper sniper without gating progress on it, our stand-in for a sniper the party may be
+# unable to reach) and open the door (the open-door interaction, an object with an interactable
 # bound to it). The vault door object (o_vault_door) changes in the capture when the door is
-# opened: what it does is not written. The phase's two action points are not written.
+# opened: the script creates it and moves it to device position 1 once the open-door interaction
+# has been used (stand-in, ours: the position is the sibling missions' value for a door that is
+# open; what the original moves, and how far, is not in our data). The script clears the
+# interaction's flag (disarm) once it has seen the use, so the Ghost's scan ends. The phase's two
+# action points are not written.
 
 act_venus_m05_vault_objective pf_po_kill_fallen
-act_venus_m05_vault_objective pf_po_open_door
+act_venus_m05_vault_objective_nav pf_po_open_door
+object o_vault_door
 act_venus_m05_vault_interact pf_ia_open_door
 encounter_handle enc_archive_m05
 
@@ -26,4 +32,7 @@ script main():
     pf_po_open_door.announce()
     pf_ia_open_door.arm()
     sleep_until(pf_ia_open_door.used())
+    pf_ia_open_door.disarm()
+    o_vault_door.create()
+    o_vault_door.set_device_position(1)  # stand-in (ours): open, the sibling missions' value
     pf_po_open_door.finish()

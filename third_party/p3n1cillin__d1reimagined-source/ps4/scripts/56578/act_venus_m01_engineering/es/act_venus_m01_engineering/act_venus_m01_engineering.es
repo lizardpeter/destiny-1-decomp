@@ -12,20 +12,21 @@
 # label capture); the places of the intro phase (phase_shattered_coast_intro, the cinematic of the
 # start slice) and the outro phase (phase_engineering_outro) are inferred; the flow inside a phase
 # is read from row names and is ours or inferred wherever it says so. It is not Bungie's script
-# (see the README beside the scripts). The bundle lists the phases in no order. The mission's
-# dialogue and music sequences and checkpoints are not written.
+# (see the README beside the scripts). The bundle lists the phases in no order. Only the three
+# entrance dialogue sequences are written. Music and checkpoints are open.
 #
 #   act_venus_m01_engineering_mission1.esp  phase_shattered_coast_intro      the intro cinematic (inferred first)
 #   act_venus_m01_engineering_mission2.esp  phase_shattered_coast_sensors    the two sensors
 #   act_venus_m01_engineering_mission3.esp  phase_entrance_goto              enter the academy
-#   act_venus_m01_engineering_mission4.esp  phase_entrance_vex_conflux       the Vex block, kill the Vex
+#   act_venus_m01_engineering_mission4.esp  phase_entrance_vex_conflux       scan the conflux and kill the Vex
 #   act_venus_m01_engineering_mission5.esp  phase_entrance_resist_vex        resist the Vex
 #   act_venus_m01_engineering_mission6.esp  phase_engineering_outro          the outro cinematic (inferred last)
 #
-# The encounter is the mission's own bundle, in the file named for its bundle (the FNV-1 of the
-# file name is the bundle's group id; the name was recovered by hashing candidates against the
-# export's group ids, see the README). Which phase and objective a squad belongs to is ours; that
-# one run of the live capture serves it, and in which order, is capture (see the README).
+# The encounters are the mission's own bundles: the entrance, in the file named for its bundle
+# (the FNV-1 of the file name is the bundle's group id; the name was recovered by hashing
+# candidates against the export's group ids, see the README), and the sensor and dialogue bundles,
+# named here by group id. Which phase and objective a squad belongs to is ours; that one run of
+# the live capture serves it, and in which order, is capture (see the README).
 
 @activity_bundle("act_venus_m01_engineering")
 # The regions are the slice sets' own (FNV-1 of the names equals the region hashes:

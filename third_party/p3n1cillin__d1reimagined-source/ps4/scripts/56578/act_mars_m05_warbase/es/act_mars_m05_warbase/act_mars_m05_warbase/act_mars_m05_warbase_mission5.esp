@@ -12,9 +12,9 @@
 # objective is done once a player has used it (ours). What using it does in the world is not
 # written.
 
-act_mars_m05_warbase_goto pf_trigger_wall
+act_mars_m05_warbase_goto_nav pf_trigger_wall
 act_mars_m05_warbase_objective pf_gen_obj_ambush
-act_mars_m05_warbase_objective pf_objective_button_door
+act_mars_m05_warbase_objective_nav pf_objective_button_door
 act_mars_m05_warbase_interact pf_placement_button_door
 encounter_handle enc_gatehouse_m05
 
@@ -22,7 +22,11 @@ script init(): pass
 
 script complete(): pass
 
+def user_import():
+    pf_placement_button_door.bind_listener("0x5B54C09C")
+
 script main():
+    enc_gatehouse_m05.place_doors()
     pf_trigger_wall.announce()
     sleep_until(pf_trigger_wall.reached())
     pf_trigger_wall.finish()
@@ -33,4 +37,7 @@ script main():
     pf_objective_button_door.announce()
     pf_placement_button_door.arm()
     sleep_until(pf_placement_button_door.used())
+    pf_placement_button_door.disarm()
+    enc_gatehouse_m05.begin_ambush_door()
+    sleep_until(enc_gatehouse_m05.ambush_door_opened())
     pf_objective_button_door.finish()

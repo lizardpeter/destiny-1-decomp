@@ -7,13 +7,19 @@
 # shows them: goto (a volume with its own trigger; served in slice 144 and then 208), kill and the
 # gate (a volume with its own trigger; both served in 208). The two psions of enc_checkpoint_amb1
 # (served in that run on the entry to slice 24, which the party passes through during the goto)
-# are placed as the goto starts, and the kill is done once they are dead (ours: the squads the
-# kill counts are not written).
+# are placed as the goto starts and stay ambient enemies: the kill does not count them. The kill
+# is the Vex gate's defenders, the six squads scp_vexcloud_gate._squad[0] to [5] of the valley
+# bundle (bundle_866b68df, listed in slice set 208; the pattern is chosen by its name, ours): they
+# are placed once the goto's trigger has fired (ours; one wave, the rows show no waves), and the
+# kill is done once they are dead by the shared squad wait (ours). If the client never reports any
+# of them alive the kill is let go after 90 s (open value: ours), so the mission cannot hang on a
+# public area whose enemies the client may not load.
 
-act_mars_m07_lowergarden_goto sp_objective_goto
+act_mars_m07_lowergarden_goto_nav sp_objective_goto
 act_mars_m07_lowergarden_objective sp_objective_kill
-act_mars_m07_lowergarden_goto sp_objective_gate
+act_mars_m07_lowergarden_goto_nav sp_objective_gate
 encounter_handle enc_checkpoint_amb1
+encounter_handle bundle_866b68df
 
 script init(): pass
 
@@ -23,9 +29,10 @@ script main():
     sp_objective_goto.announce()
     enc_checkpoint_amb1.begin_bunker()
     sleep_until(sp_objective_goto.reached())
+    bundle_866b68df.begin_gate()
     sp_objective_goto.finish()
     sp_objective_kill.announce()
-    sleep_until(enc_checkpoint_amb1.bunker_cleared())
+    sleep_until(bundle_866b68df.gate_cleared())
     sp_objective_kill.finish()
     sp_objective_gate.announce()
     sleep_until(sp_objective_gate.reached())

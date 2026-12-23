@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_paper\quest_paper\quest_paper_mission3.esp
+#
+# Phase 3, goto_subway_phase: the lobby fight and the way to the subway (inferred from its name,
+# goto, and its sequence _seq_disciples_spawn: the lobby's disciples are placed here, ours). One
+# objective, pf_obj_goto_subway (an incoming and a completion line, no trigger of its own). The
+# lobby bundle places the main fight in groups: the snipers and phalanxes, then the assault, the
+# minotaur and goblin cores, the centurion and the psions, then the disciples, then the punish
+# squads, each after the one before is dead (ours); the two dropship squads are placed with the
+# first group and not waited on. The objective is done when the phase's trigger pt_subway (bound
+# to the phase's subway location; inferred) has fired or the squads are dead, whichever is first
+# (ours). The phase's disciples sequence and action point are not written.
+
+quest_paper_objective pf_obj_goto_subway
+location subway
+player_trigger pt_subway
+encounter_handle bundle_65f8d907
+
+script init(): pass
+
+script complete(): pass
+
+def user_import():
+    pt_subway.import_only_bind(subway)
+
+script main():
+    pf_obj_goto_subway.announce()
+    bundle_65f8d907.begin_main()
+    pt_subway.reset()
+    sleep_until(pt_subway.is_triggered() or bundle_65f8d907.main_cleared())
+    pf_obj_goto_subway.finish()

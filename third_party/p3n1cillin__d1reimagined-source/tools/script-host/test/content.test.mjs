@@ -40,6 +40,38 @@ describe("the exporter's helpers", () => {
     assert.ok(tasks.every((t) => t.capacity === -1 && t.parent === -1));
   });
 
+  it("exports each task's options and set squad refs", () => {
+    const opt = (m, d, n, b) => ({ max_live: m, death_limit: d, min_live: n, firing_area_set: { bundle: b, type: 42, index: 3 } });
+    const def = {
+      task_names: [{ hash: 0x811c9dc5 }, { hash: 10 }, { hash: 11 }],
+      tasks: [{ unknown0c: 1, options: [opt(4, 12, 1, 0xabc), opt(-1, -1, 0, 0xffffffff)] }, { unknown0c: 2, options: [] }],
+      squads: [{ bundle: 0xffffffff, type: 0, index: 0 }, { bundle: 0xffffffff, type: 0, index: 0 }, { bundle: 7, type: 6, index: 9 }],
+    };
+    const [a, b] = objectiveTasks(def);
+    assert.deepEqual(a.options, [
+      { max_live: 4, min_live: 1, death_limit: 12, firing_area: { bundle: 0xabc, type: 42, index: 3 } },
+      { max_live: -1, min_live: 0, death_limit: -1 },
+    ]);
+    assert.deepEqual(a.squads, []);
+    assert.deepEqual(b.squads, [{ bundle: 7, type: 6, index: 9 }]);
+    assert.deepEqual(b.options, []);
+  });
+
+  it("a later tag of the same bundle fills in the rows the first has no definition for", () => {
+    const row = (extra) => ({ name: "sq_a", typeId: 1, typeIndex: 0, ...extra });
+    const tags = {
+      1: { bundle: 9, tag: 1, rows: [row(), { name: "b", typeId: 5, typeIndex: 1, sequenceHasBlueprint: true }] },
+      2: { bundle: 9, tag: 2, rows: [row({ cells: [2], memberNames: [7] }), { name: "b", typeId: 5, typeIndex: 1, sequenceHasBlueprint: false }] },
+    };
+    const { bundles, conflicts } = worldBundles({ bundle: (t) => tags[t] }, { slices: [{ tags: [1] }, { tags: [2] }] });
+    assert.equal(conflicts, 0);
+    assert.equal(bundles.length, 1);
+    assert.equal(bundles[0].tag, 1);
+    assert.deepEqual(bundles[0].rows[0], row({ cells: [2], memberNames: [7] }));
+    assert.equal(bundles[0].rows[1].sequenceHasBlueprint, true, "what the first tag says stays");
+    assert.equal(tags[1].rows[0].cells, undefined, "the reader's own copy is not changed");
+  });
+
   it("keeps one tag per bundle hash, first in slice-set order, and counts conflicts", () => {
     const tags = {
       1: { bundle: 0xa, rows: [{ name: "x", typeId: 4 }], tag: 1 },

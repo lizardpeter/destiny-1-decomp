@@ -15,18 +15,34 @@
 #
 # Run:  python item_manager.py     (then open http://127.0.0.1:8777)
 import base64
+import gzip
+import ipaddress
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+# Hosted mode (D1_ITEMS_HOSTED=1): one item manager per tester session on a shared Linux host, reached only
+# through the relay. It is told every location, never looks for one, makes no outbound connection and
+# writes only inside the session's own store folder, its own data folder and its two named files.
+HOSTED = os.environ.get("D1_ITEMS_HOSTED") == "1"
+if HOSTED:
+    sys.dont_write_bytecode = True  # the repository stays untouched, imports included
+    # d1paths must not read the user's config folder: point it at a file that is not there
+    os.environ["D1_PATHS_CONFIG"] = os.path.join(os.environ.get("D1_ITEM_MANAGER_DATA") or os.path.join(os.sep, "d1-item-manager-none"),
+                                                 "no-paths-config.json")
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))  # tools/item_manager -> the repository
+# HERE too: the embeddable Python the release bundles does not put the script's folder on the path.
+sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(REPO, "tools", "ps4_setup"))
 import d1paths  # noqa: E402
 
@@ -46,12 +62,12 @@ def _location(name, default=""):
 
 
 SELF_MAGIC = bytes([0x4F, 0x15, 0x3D, 0x1D])  # first bytes of an encrypted SELF, as the dump's eboot.bin is
-RUN_KEYS = ("D1_STORE_DIR", "D1_STORE_CONTROL", "D1_PROFILE_PUSH_FILE", "D1_ACCOUNT_PUSH_FILE", "D1_EBOOT", "D1_ORACLE")
+RUN_KEYS = ("D1_STORE", "D1_STORE_DIR", "D1_STORE_CONTROL", "D1_PROFILE_PUSH_FILE", "D1_ACCOUNT_PUSH_FILE", "D1_EBOOT", "D1_ORACLE")
 
 
 # Everything this tool downloads or caches: the item database, icons, codec work files, backups.
 DATA = os.environ.get("D1_ITEM_MANAGER_DATA", _local("item-manager"))
-STAGING = _location("staging", os.path.join(DATA, "staging"))
+STAGING = os.path.join(DATA, "staging") if HOSTED else _location("staging", os.path.join(DATA, "staging"))
 
 
 def _read_env_file(path):
@@ -126,6 +142,11 @@ def _discover_run_files(staging=None):
     return found
 
 
+def _run_files():
+    """What the newest run folder says; nothing in hosted mode, which is told every location."""
+    return {} if HOSTED else _discover_run_files()
+
+
 def is_self(path):
     """True when the file is an encrypted SELF (the dump's eboot.bin), which the oracle cannot read."""
     try:
@@ -144,7 +165,7 @@ def _eboot_choice(run=None):
     <game>/eboot.bin. The first three count only when the file exists (the env one always counts)."""
     if os.environ.get("D1_EBOOT"):
         return os.environ["D1_EBOOT"], "env D1_EBOOT"
-    run = _discover_run_files() if run is None else run
+    run = _run_files() if run is None else run
     if run.get("D1_EBOOT") and os.path.isfile(run["D1_EBOOT"]):
         return run["D1_EBOOT"], "run D1_EBOOT"
     elf = _location("eboot")
@@ -160,7 +181,7 @@ def _eboot():
 def _oracle_path(run=None):
     if os.environ.get("D1_ORACLE"):
         return os.environ["D1_ORACLE"]
-    run = _discover_run_files() if run is None else run
+    run = _run_files() if run is None else run
     if run.get("D1_ORACLE") and os.path.isfile(run["D1_ORACLE"]):
         return run["D1_ORACLE"]
     exe = "d1-oracle.exe" if os.name == "nt" else "d1-oracle"
@@ -188,19 +209,19 @@ _INITIAL_STORE_DIR, _INITIAL_CONTROL, _INITIAL_PUSH = STORE_DIR, CONTROL, PUSH
 def _store_dir():
     if os.environ.get("D1_STORE_DIR") or STORE_DIR != _INITIAL_STORE_DIR:
         return STORE_DIR
-    return _discover_run_files().get("D1_STORE_DIR") or STORE_DIR
+    return _run_files().get("D1_STORE_DIR") or STORE_DIR
 
 
 def _control_path():
     if CONTROL != _INITIAL_CONTROL or os.environ.get("D1_STORE_CONTROL"):
         return CONTROL
-    return _discover_run_files().get("D1_STORE_CONTROL") or CONTROL
+    return _run_files().get("D1_STORE_CONTROL") or CONTROL
 
 
 def _push_path():
     if PUSH != _INITIAL_PUSH or os.environ.get("D1_PROFILE_PUSH_FILE"):
         return PUSH
-    return _discover_run_files().get("D1_PROFILE_PUSH_FILE") or PUSH
+    return _run_files().get("D1_PROFILE_PUSH_FILE") or PUSH
 
 
 def _state_path():
@@ -219,7 +240,177 @@ BACKUPS = os.path.join(DATA, "saved-guardian-backups")
 NAMES = os.path.join(REPO, "ps4", "fixtures", "56578", "items", "item-content-index.tsv")
 SOCIAL = os.path.join(REPO, "ps4", "d1-server", "crates", "d1-responder", "data", "social")
 WORK = os.path.join(DATA, "work")
-PORT = int(os.environ.get("D1_ITEM_MANAGER_PORT", "8777"))
+
+
+def _hosted_port():
+    try:
+        return int(os.environ.get("D1_ITEM_MANAGER_PORT", ""))
+    except ValueError:
+        return 0  # hosted_problem() names it
+
+
+PORT = _hosted_port() if HOSTED else int(os.environ.get("D1_ITEM_MANAGER_PORT", "8777"))
+MAX_BODY = 256 * 1024  # a request body is at most this many bytes (413 beyond), in every mode
+BACKUP_KEEP = 3 if HOSTED else 10
+ORACLE_TIMEOUT = 30 if HOSTED else None  # seconds a codec call may take (hosted)
+CONTROL_MAX = 64 * 1024  # hosted: a control file this big is not being read: "server busy"
+NOT_AVAILABLE = {"ok": False, "error": "not available on Our servers"}
+HOSTED_DISABLED = ["names-download", "icons", "player-name", "clan"]  # what hosted mode switches off (the page hides these)
+
+def _roots():
+    return [os.path.realpath(p) for p in (_store_dir(), DATA)]
+
+
+def _exact_files():
+    """The files hosted mode may write outside its two folders: the control file, the push file and the
+    three names the push writes beside it (a temporary, the new item, its SOID)."""
+    push = _push_path()
+    out = [_control_path(), push]
+    if push:
+        out += [push + ".tmp", os.path.splitext(push)[0] + ".item", os.path.splitext(push)[0] + ".soid"]
+    return [p for p in out if p]
+
+
+def W(path):
+    """`path`, to be written. In hosted mode it must lie inside the store folder or the data folder (symlinks
+    resolved, so none can lead out), or be exactly one of the control and push files; anything else is refused."""
+    if not HOSTED:
+        return path
+    real = os.path.normcase(os.path.realpath(path))
+    for root in _roots():
+        root = os.path.normcase(root)
+        if real == root or real.startswith(root.rstrip(os.sep) + os.sep):
+            return path
+    for exact in _exact_files():
+        parent = os.path.realpath(os.path.dirname(os.path.abspath(exact)))
+        if real == os.path.normcase(os.path.join(parent, os.path.basename(exact))):
+            return path
+    raise Refused("hosted: that path is outside this session's own files, nothing was written")
+
+
+def _write_atomic(path, data, tmp=None, binary=False):
+    """Write `data` to a temporary file and rename it over `path`, both through W()."""
+    tmp = tmp or path + ".tmp"
+    with (open(W(tmp), "wb") if binary else open(W(tmp), "w", encoding="utf-8")) as f:
+        f.write(data)
+    os.replace(W(tmp), W(path))
+
+
+def _store_jsons(store_dir):
+    names = [f for f in os.listdir(store_dir) if f.endswith(".json")]
+    if HOSTED:  # a link in the store folder is not followed out of it
+        names = [f for f in names if os.path.isfile(os.path.join(store_dir, f)) and not os.path.islink(os.path.join(store_dir, f))]
+    return names
+
+
+_STAMP = re.compile(r"^(.*?)-?(\d{8}-\d{6})(.*)$")
+
+
+def _prune_backups(root, keep):
+    """Hosted mode: of each kind of backup folder (its name before the timestamp), the newest `keep` by the
+    timestamp in the name; the folder's own modified time is a copy of the source's and says nothing."""
+    real_root = os.path.realpath(root)
+    kinds = {}
+    for d in os.listdir(root) if os.path.isdir(root) else []:
+        m = _STAMP.match(d)
+        if m and os.path.isdir(os.path.join(root, d)) and not os.path.islink(os.path.join(root, d)):
+            kinds.setdefault(m.group(1), []).append((m.group(2), len(m.group(3)), m.group(3), d))
+    for rows in kinds.values():
+        for row in sorted(rows)[:-keep]:
+            p = os.path.join(root, row[-1])
+            if os.path.dirname(os.path.realpath(p)) == real_root:
+                shutil.rmtree(p, ignore_errors=True)
+
+
+def _harden_children():
+    """Hosted start: a Python child never writes bytecode (-B) and no child runs longer than the codec timeout."""
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+    real = subprocess.run
+
+    def run(args, *a, **k):
+        if isinstance(args, (list, tuple)) and args and args[0] == sys.executable and "-B" not in args[1:3]:
+            args = [args[0], "-B", *args[1:]]
+        k.setdefault("timeout", ORACLE_TIMEOUT)
+        return real(args, *a, **k)
+    subprocess.run = run
+
+
+def bind_address():
+    """The address to listen on: D1_ITEM_MANAGER_BIND, an IPv4 address inside 127.0.0.0/8; unset is 127.0.0.1.
+    Raises ValueError for anything else (a name, IPv6, a wider address)."""
+    raw = os.environ.get("D1_ITEM_MANAGER_BIND")
+    if raw is None:
+        return "127.0.0.1"
+    try:
+        addr = ipaddress.IPv4Address(raw)
+    except ValueError:
+        raise ValueError(f"D1_ITEM_MANAGER_BIND {raw!r} is not an IPv4 address")
+    if addr not in ipaddress.IPv4Network("127.0.0.0/8"):
+        raise ValueError(f"D1_ITEM_MANAGER_BIND {raw} is not inside 127.0.0.0/8")
+    return str(addr)
+
+
+HOSTED_ENV = ("D1_STORE_DIR", "D1_STORE_CONTROL", "D1_PROFILE_PUSH_FILE", "D1_ITEM_MANAGER_DATA",
+              "D1_ITEM_MANAGER_BIND", "D1_ITEM_MANAGER_PORT", "D1_ORACLE", "D1_EBOOT")
+
+
+_LOCAL_HOST = re.compile(r"(?:127\.0\.0\.1|localhost):([1-9][0-9]{0,4})")
+
+
+def _local_host_port(host):
+    """The port of a Host value that is exactly 127.0.0.1:<port> or localhost:<port> (port 1-65535, no leading zero), else None.
+    Nothing else passes: no other name, no bare host, no IPv6, no trailing dot."""
+    m = _LOCAL_HOST.fullmatch(host)
+    if not m:
+        return None
+    port = int(m.group(1))
+    return port if port <= 65535 else None
+
+
+def hosted_problem():
+    """One line saying what a hosted start lacks, or None when every required setting is there and valid."""
+    for name in HOSTED_ENV:
+        if not os.environ.get(name):
+            return f"hosted mode needs {name}"
+    for name in ("D1_STORE_DIR", "D1_STORE_CONTROL", "D1_PROFILE_PUSH_FILE", "D1_ITEM_MANAGER_DATA", "D1_ORACLE", "D1_EBOOT"):
+        if not os.path.isabs(os.environ[name]):
+            return f"{name} must be an absolute path"
+    for name in ("D1_ORACLE", "D1_EBOOT"):
+        if not os.path.isfile(os.environ[name]):
+            return f"{name} is not an existing file"
+    if not os.path.isdir(os.environ["D1_STORE_DIR"]):
+        return "D1_STORE_DIR is not an existing folder"
+    for name in ("D1_STORE_CONTROL", "D1_PROFILE_PUSH_FILE"):
+        p = os.environ[name]
+        if os.path.isdir(p) or os.path.islink(p) or not os.path.isdir(os.path.dirname(p)):
+            return f"{name} must be a file in an existing folder (not a folder or a link)"
+        if os.path.normcase(os.path.realpath(p)) != os.path.normcase(os.path.abspath(p)):
+            return f"{name} has a link in its path"
+    if os.path.normcase(os.environ["D1_STORE_CONTROL"]) == os.path.normcase(os.environ["D1_PROFILE_PUSH_FILE"]):
+        return "D1_STORE_CONTROL and D1_PROFILE_PUSH_FILE must be different files"
+    if os.path.exists(os.environ["D1_ITEM_MANAGER_DATA"]) and not os.path.isdir(os.environ["D1_ITEM_MANAGER_DATA"]):
+        return "D1_ITEM_MANAGER_DATA is not a folder"
+    if not os.environ["D1_ITEM_MANAGER_PORT"].isdigit() or not 1 <= PORT <= 65535:
+        return "D1_ITEM_MANAGER_PORT is not a port number (1-65535)"
+    try:
+        bind_address()
+    except ValueError as e:
+        return str(e)
+    return None
+
+
+def data_tree_problem():
+    """Hosted mode: a link under the data folder that leads out of it (the codec and grid helpers write there)."""
+    root = os.path.realpath(DATA)
+    for here, dirs, files in os.walk(DATA, followlinks=False):
+        for n in dirs + files:
+            p = os.path.join(here, n)
+            if os.path.islink(p):
+                real = os.path.realpath(p)
+                if real != root and not real.startswith(root.rstrip(os.sep) + os.sep):
+                    return f"the data folder holds a link that leads out of it ({n})"
+    return None
+
 
 PROFILE_TAG, ITEM_TAG = "0x80801743", "0x80801732"
 PROFILE_BYTES, ELEMENT_BYTES = 29560, 184
@@ -242,6 +433,29 @@ BUCKET_NAMES = {
     27: "Shaders", 28: "Emotes", 29: "Ornaments", 30: "Horns",
     31: "Glimmer", 32: "Vanguard Marks", 33: "Crucible Marks", 34: "Silver", 35: "Legendary Marks", 36: "Artifacts", 37: "Ornaments",
 }
+# D1: the weapon buckets' padlocks, profile completion subs from +0x53C0 (2 = completed; the
+# responder's D1_UNLOCK_SLOTS sets them at sign-in): primary 615 (flag 2503), special 616 (2504),
+# heavy 614 (2502). An item equipped in a padlocked slot is never in hand and the screen hides it,
+# yet a hidden exotic there still blocks equipping another exotic.
+PADLOCK_SUBS = {2: 615, 3: 616, 4: 614}
+PADLOCK_COMPLETIONS = 0x53C0
+
+
+def open_held_slots(obj):
+    """The game's own rule, as the responder applies it at sign-in (D1_UNLOCK_SLOTS): a weapon slot whose
+    bucket holds an item is open (completion sub 2). A given or kept special or heavy weapon would
+    otherwise sit behind a padlock and could not be equipped (tester reports, 0.1.18). Returns the
+    buckets opened (2 primary, 3 special, 4 heavy); an empty bucket keeps its padlock."""
+    opened = []
+    if len(obj) < PADLOCK_COMPLETIONS + 1 + max(PADLOCK_SUBS.values()) or len(obj) < SLOTS + 32 * 340:
+        return opened  # not a whole profile object
+    for bucket, sub in PADLOCK_SUBS.items():
+        first, count, _ = BUCKETS[bucket]
+        held = any(struct.unpack_from("<H", obj, SLOTS + 32 * s)[0] != 0xFFFF for s in range(first, first + count))
+        if held and obj[PADLOCK_COMPLETIONS + sub] != 2:
+            obj[PADLOCK_COMPLETIONS + sub] = 2
+            opened.append(bucket)
+    return opened
 TIERS = {2: "Basic", 3: "Common", 4: "Rare", 5: "Legendary", 6: "Exotic"}
 CLASSES = {0: "Titan", 1: "Hunter", 2: "Warlock", 3: "Any"}
 
@@ -313,7 +527,16 @@ def place_of(item):
     if t in QUESTS_TYPES or b in ("BUCKET_BOUNTIES", "BUCKET_MISSION", "BUCKET_TEMPORARY",
                                   "BUCKET_BOOK_SMALL", "BUCKET_BOOK_LARGE"):
         return "quests"
-    return "gear"
+    # No manifest entry to go by (an unnamed item): the game's own bucket still says what it is.
+    return BUCKET_PLACES.get(item.get("bucket"), "gear")
+
+
+BUCKET_PLACES = {
+    1: "consumables", 2: "weapons", 3: "weapons", 4: "weapons", 5: "consumables",
+    7: "armour", 8: "armour", 9: "armour", 10: "armour", 11: "armour",
+    12: "ships", 13: "sparrows", 14: "ghosts", 15: "quests", 25: "emblems", 26: "quests", 27: "shaders",
+    28: "emotes", 29: "ornaments", 30: "sparrows", 36: "artifacts", 37: "ornaments",
+}
 
 
 # Bucket -> index in the profile's 20 x u64 equipped array. This is the responder's measured
@@ -335,6 +558,29 @@ LOCK = threading.Lock()
 
 class Refused(Exception):
     pass
+
+
+class BadRequest(Exception):
+    """A value outside what the route takes (answered 400)."""
+
+
+class Busy(Exception):
+    """The responder is not keeping up (answered 503)."""
+
+
+_PATHY = re.compile(r"(?<![\w.])(?:[A-Za-z]:)?[\\/][\w.\-]+(?:[\\/][\w.\-]+)+")
+
+
+def _say(text):
+    """Text for a response. Hosted mode removes every location from it (the known ones, then anything shaped like a path)."""
+    text = str(text)
+    if not HOSTED:
+        return text
+    known = {STORE_DIR, DATA, CONTROL, PUSH, REPO, HERE, ORACLE, EBOOT, PKGDIR, os.environ.get("D1_RESPONDER_ALIVE_FILE", "")}
+    known |= {os.path.realpath(k) for k in known if k}
+    for k in sorted((k for k in known if k), key=len, reverse=True):
+        text = text.replace(k, "<path>")
+    return _PATHY.sub("<path>", text)
 
 
 # ── the codec ───────────────────────────────────────────────────────────────────────────────
@@ -362,6 +608,7 @@ def _served(argv):
     eboot = _plain_eboot()
     with _SERVE_LOCK:
         p = _SERVE["proc"]
+        timed_out, timer = [], None
         try:
             if p is None or p.poll() is not None or _SERVE.get("eboot") != eboot:
                 if p is not None and p.poll() is None:
@@ -372,6 +619,13 @@ def _served(argv):
                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 _SERVE["proc"] = p
                 _SERVE["eboot"] = eboot
+            if ORACLE_TIMEOUT:  # a stuck codec is killed, which ends the read below
+                def stop(proc=p):
+                    timed_out.append(True)
+                    proc.kill()
+                timer = threading.Timer(ORACLE_TIMEOUT, stop)
+                timer.daemon = True
+                timer.start()
             p.stdin.write(json.dumps({"args": argv, "cwd": os.getcwd()}) + "\n")
             p.stdin.flush()
             out = []
@@ -389,7 +643,12 @@ def _served(argv):
                 out.append(line)
         except (OSError, ValueError):
             _SERVE["proc"] = None
+            if timed_out:
+                raise Refused("the game's codec took too long")
             return None
+        finally:
+            if timer is not None:
+                timer.cancel()
 
 
 def _oracle(args):
@@ -397,8 +656,11 @@ def _oracle(args):
     if ran is not None:
         return ran
     env = dict(os.environ, D1_EBOOT=_plain_eboot())
-    return subprocess.run([_oracle_path(), "object"] + args, capture_output=True, text=True, env=env,
-                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    try:
+        return subprocess.run([_oracle_path(), "object"] + args, capture_output=True, text=True, env=env, timeout=ORACLE_TIMEOUT,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired:
+        raise Refused("the game's codec took too long")
 
 
 CACHE = {}
@@ -416,10 +678,10 @@ def decode(tag, payload, name, size):
 
 def _decode(tag, payload, name, size):
     src, obj = os.path.join(WORK, name + ".bin"), os.path.join(WORK, name + ".obj")
-    with open(src, "wb") as f:
+    with open(W(src), "wb") as f:
         f.write(payload)
     if os.path.exists(obj):
-        os.remove(obj)
+        os.remove(W(obj))
     _oracle(["--tag", tag, "--decode-file", src, "--out-obj", obj])
     if not os.path.exists(obj):
         raise Refused(f"the game's codec could not read the {name}")
@@ -432,10 +694,10 @@ def _decode(tag, payload, name, size):
 
 def encode(tag, obj, name):
     src, out = os.path.join(WORK, name + "-new.obj"), os.path.join(WORK, name + "-new.bin")
-    with open(src, "wb") as f:
+    with open(W(src), "wb") as f:
         f.write(obj)
     if os.path.exists(out):
-        os.remove(out)
+        os.remove(W(out))
     r = _oracle(["--tag", tag, "--obj-file", src, "--out", out])
     # The oracle decodes its own output again and says IDENTICAL when it gives the same object.
     if "IDENTICAL" not in r.stdout or not os.path.exists(out):
@@ -458,12 +720,15 @@ SHOWN_STATS = ["Attack", "Defense", "Light", "Impact", "Rate of Fire", "Range", 
 def load_manifest():
     """Bungie's public Destiny 1 item database (DIM's archive), when it has been downloaded: by item hash."""
     import gzip
+    import zlib
     try:
         with gzip.open(os.path.join(MANIFEST, "d1-manifest-base.json.gz")) as f:
             base = json.load(f)
         with gzip.open(os.path.join(MANIFEST, "d1-manifest-strings-en.json.gz")) as f:
             text = json.load(f)
-    except OSError:
+    except (OSError, ValueError, EOFError, zlib.error):  # missing, or a download that did not finish
+        return {}
+    if "DestinyInventoryItemDefinition" not in base or "DestinyInventoryItemDefinition" not in text:
         return {}
     stat_names = {int(k): v.get("statName", "") for k, v in text.get("DestinyStatDefinition", {}).items()}
     buckets = {int(k): v.get("bucketIdentifier") or ""
@@ -481,9 +746,15 @@ def load_manifest():
         banner = os.path.basename(d.get("secondaryIcon") or "")  # an emblem's full banner
         if banner == "missing_icon.png":  # Bungie's placeholder for items that have no banner
             banner = ""
+        # The English file leaves out names that are the same in every language (the shader Blacksmith);
+        # the base file has them, and "###..." where the game hides one.
+        base_name = d.get("itemName") or ""
+        if base_name.startswith("###"):
+            base_name = ""
         out[int(key)] = {
             "banner": banner,
-            "name": (t.get("itemName") or "").strip(), "type": t.get("itemTypeName") or "",
+            "name": (t.get("itemName") or base_name).strip(),
+            "type": t.get("itemTypeName") or d.get("itemTypeName") or "",
             "about": t.get("itemDescription") or "", "icon": icon,
             "damage": next((DAMAGE[x] for x in d.get("damageTypes") or [] if x in DAMAGE), ""),
             "stats": [[n, stats[n]] for n in SHOWN_STATS if n in stats],
@@ -493,6 +764,78 @@ def load_manifest():
             "bucket_hash": d.get("bucketTypeHash") or 0,
         }
     return out
+
+
+# Whether the public names are there, and what to tell the page when they are not.
+NAMES_STATUS = {"names": False, "message": ""}
+NO_FETCH = lambda: HOSTED or os.environ.get("D1_ITEM_MANAGER_NO_FETCH") == "1"  # offline: never touch the network (hosted mode: always)
+
+
+def ensure_names(say=print):
+    """Make sure the public item names are in the manifest folder: download them once when missing
+    (manifest_fetch.py: DIM's archive, checksum-checked). Never raises; the outcome is in NAMES_STATUS."""
+    import manifest_fetch
+    if manifest_fetch.missing(MANIFEST):
+        if NO_FETCH():
+            NAMES_STATUS["message"] = ("Item names are not downloaded on Our servers." if HOSTED else
+                                       "Item names are not downloaded (downloads are switched off by D1_ITEM_MANAGER_NO_FETCH).")
+            return False
+        ok, message = manifest_fetch.fetch(MANIFEST, say=say)
+        NAMES_STATUS["message"] = "" if ok else message
+        if not ok:
+            say(message)
+        return ok
+    NAMES_STATUS["message"] = ""
+    return True
+
+
+def reload_items():
+    """Read the item list again (after the names were downloaded)."""
+    ITEMS.clear()
+    ITEMS.update(load_items())
+    NAMES_STATUS["names"] = any(i["name"] for i in ITEMS.values())
+    return {"items": len(ITEMS), "named": sum(1 for i in ITEMS.values() if i["name"])}
+
+
+# Icons come from Bungie's public site on first use and are kept in ICONS. With no internet the page shows
+# the letters it always showed; a failed name or an unreachable site is not asked again for a while.
+ICON_NAME = re.compile(r"^[A-Za-z0-9_.\-]{1,80}\.(png|jpg)$")
+_ICON_NET = {"ip": None, "down_until": 0.0, "missing": {}, "lock": threading.Lock(), "slots": threading.BoundedSemaphore(4)}
+ICON_RETRY_SECONDS = 300
+ICON_OFFLINE_SECONDS = 60
+
+
+def lazy_icon(name):
+    """Download one icon into ICONS if it is not there. True when it is there afterwards."""
+    path = os.path.join(ICONS, name)
+    if os.path.isfile(path):
+        return True
+    if HOSTED or NO_FETCH() or not ICON_NAME.match(name):
+        return False
+    import http.client
+    import icon_net
+    now = time.time()
+    net = _ICON_NET
+    if now < net["down_until"] or now < net["missing"].get(name, 0.0):
+        return False
+    with net["slots"]:
+        try:
+            with net["lock"]:
+                if net["ip"] is None:
+                    net["ip"] = icon_net.real_address()
+            os.makedirs(ICONS, exist_ok=True)
+            conn = icon_net.Connection(net["ip"], timeout=15)
+            try:
+                status = icon_net.get_icon(conn, icon_net.ICON_DIR + name, path)
+            finally:
+                conn.close()
+        except (OSError, http.client.HTTPException):
+            net["ip"] = None
+            net["down_until"] = time.time() + ICON_OFFLINE_SECONDS
+            return False
+    if status != 200:
+        net["missing"][name] = time.time() + ICON_RETRY_SECONDS
+    return status == 200
 
 
 FIXTURES = os.path.join(REPO, "ps4", "fixtures", "56578")
@@ -511,7 +854,7 @@ def client_buckets(names, manifest):
             if line.startswith("#") or line.startswith("vendor"):
                 continue
             p = line.rstrip("\n").split("\t")
-            if len(p) != 7:
+            if len(p) < 7:
                 continue
             try:
                 by_content[int(p[3])] = int(p[4], 16)
@@ -564,7 +907,12 @@ def load_items():
             m = manifest.get(int(h, 16), {}) if h else {}
             bucket = bucket_of(c, m.get("bucket_hash"))  # None: the game's bucket is not known
             first, count, scope = BUCKETS.get(bucket, (0, 0, -1))
-            icon = m.get("icon", "")
+            # A "Classified" item's manifest entry is blanked, so its class 0 is no answer, not Titan. Armour and
+            # subclasses keep it: they do belong to one class, and which one is not known.
+            if (m.get("name") or name).lower() == "classified" and cls == 0 and bucket not in (6, 7, 8, 9, 10, 11):
+                cls = 3
+            # Hosted: pictures are refused there, and asking for each one used up the relay's connection limit.
+            icon, banner = ("", "") if HOSTED else (m.get("icon", ""), m.get("banner", ""))
             items[c] = {
                 "content": c, "hash": h, "name": m.get("name") or name, "bucket": bucket,
                 "slot": BUCKET_NAMES.get(bucket, "Unknown slot" if bucket is None else f"Other ({bucket})"), "tier": tier,
@@ -572,7 +920,7 @@ def load_items():
                 "instanced": bool(flags & 4), "equippable": bool(flags & 2), "stack": stack,
                 "kind": kind, "givable": (scope == 0 and bucket in BUCKET_NAMES) or bucket in (31, 34, 35),
                 "type": m.get("type", ""), "about": m.get("about", ""), "damage": m.get("damage", ""),
-                "stats": m.get("stats", []), "icon_file": icon, "banner_file": m.get("banner", ""),
+                "stats": m.get("stats", []), "icon_file": icon, "banner_file": banner,
                 "item_bucket": m.get("bucket", ""),
             }
             items[c]["place"] = place_of(items[c])
@@ -611,6 +959,8 @@ ITEMS = {}
 def store_file():
     store_dir = _store_dir()
     files = [f for f in os.listdir(store_dir) if f.startswith("account-") and f.endswith(".json")] if os.path.isdir(store_dir) else []
+    if not files and HOSTED:
+        raise Refused("No Guardian is saved for this session yet: sign in to the game once first.")
     if not files:
         raise Refused(
             f"No local Guardian store found yet in {store_dir}. In Destiny.exe Settings -> Servers choose 'This PC', "
@@ -687,17 +1037,28 @@ def characters():
             out.append(row)
             continue
         try:
-            card = d.decode_any(d.CARD_TAG, base64.b64decode(c["character"]), "pick-card")
+            # D1: a Guardian made by character creation has no character record yet; its peer card
+            # (roster "f0t1-") holds the same identity at +0x08, its level at +0x30 and its
+            # equipment list at +0x218 (the record's +0x250 less 0x38).
+            peer = next((r for r in c.get("roster", []) if r.get("name", "").startswith("f0t1-")), None)
+            if c.get("character"):
+                card = d.decode_any(d.CARD_TAG, base64.b64decode(c["character"]), "pick-card")
+                level_at, equipment_at = 0x68, 0x250
+            elif peer is not None:
+                card = d.decode_any(d.PEER_TAG, base64.b64decode(peer["payload"]), "pick-peer")
+                level_at, equipment_at = 0x30, 0x218
+            else:
+                raise ValueError("no character record or peer card yet")
             race, gender, cls = card[0x08], card[0x09], card[0x0A]
             row.update(race=RACES.get(race, f"race {race}"), gender=GENDERS.get(gender, ""), cls=CLASSES.get(cls, f"class {cls}"),
-                       level=struct.unpack_from("<I", card, 0x68)[0])
-            light = next((struct.unpack_from("<I", card, 0x870 + 8 * i + 4)[0] for i in range(16) if card[0x870 + 8 * i] == 0), None)
-            row["light"] = light
-            emblem = struct.unpack_from("<H", card, 0x250 + 64 * 12 + 8)[0]
+                       level=struct.unpack_from("<I", card, level_at)[0])
+            if level_at == 0x68:
+                row["light"] = next((struct.unpack_from("<I", card, 0x870 + 8 * i + 4)[0] for i in range(16) if card[0x870 + 8 * i] == 0), None)
+            emblem = struct.unpack_from("<H", card, equipment_at + 64 * 12 + 8)[0]
             e = ITEMS.get(emblem, {})
             row.update(emblem=emblem, emblem_name=e.get("name", ""), emblem_icon=e.get("icon_file", ""), emblem_banner=e.get("banner_file", ""))
         except Exception as ex:  # a character without a record yet still shows
-            row["error"] = str(ex)[:120]
+            row["error"] = _say(ex)[:120]
         out.append(row)
     return {"characters": out, "signed_in": on}
 
@@ -730,7 +1091,7 @@ def saved_guardians():
                        level=struct.unpack_from("<I", card, 0x68)[0],
                        saved=time.strftime("%d %b %H:%M", time.localtime(int(name.split("-")[0]))))
         except Exception as ex:
-            row["error"] = str(ex)[:120]
+            row["error"] = _say(ex)[:120]
         out.append(row)
     return {"guardians": out}
 
@@ -739,10 +1100,16 @@ def choose_saved_guardian(name):
     store_dir = _store_dir()
     guardians_dir = os.path.join(store_dir, "guardians")
     swap_file = os.path.join(store_dir, "guardian-swap.json")
+    if HOSTED and not isinstance(name, str):
+        raise Refused("no such saved Guardian")
     if not name or os.path.basename(name) != name or not os.path.exists(os.path.join(guardians_dir, name)):
         raise Refused("no such saved Guardian")
-    with open(swap_file, "w", encoding="utf-8") as f:
-        json.dump({"file": name}, f)
+    if HOSTED:  # a plain file name of the folder's own: no dots-only names, no link, nothing from outside
+        one = os.path.join(guardians_dir, name)
+        if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.json", name) or not os.path.isfile(one)
+                or os.path.islink(one) or os.path.dirname(os.path.realpath(one)) != os.path.realpath(guardians_dir)):
+            raise Refused("no such saved Guardian")
+    _write_atomic(swap_file, json.dumps({"file": name}))
     return {"ok": True, "message": "That Guardian comes back at the next launch; the current one is kept in the saved list."}
 
 
@@ -753,7 +1120,9 @@ def control(command):
         raise Refused("D1_STORE_CONTROL is not set: launch the game with This PC servers or set D1_STORE_CONTROL")
     if not responder_running():
         raise Refused("the game's servers are not running: launch the game first")
-    with open(ctrl, "a", encoding="utf-8") as f:
+    if HOSTED and os.path.exists(ctrl) and os.path.getsize(ctrl) > CONTROL_MAX:
+        raise Busy("server busy")
+    with open(W(ctrl), "a", encoding="utf-8") as f:
         f.write(command + "\n")
     for _ in range(20):
         time.sleep(0.25)
@@ -762,28 +1131,233 @@ def control(command):
     return {"ok": True, "message": f"{command}: written; the servers will apply it within a few seconds"}
 
 
+def name_file():
+    return os.path.join(_store_dir(), "guardian-name.json")
+
+
 def get_name():
     try:
-        with open(os.path.join(_store_dir(), "guardian-name.json"), encoding="utf-8") as f:
+        with open(name_file(), encoding="utf-8") as f:
             return json.load(f)
     except (OSError, ValueError):
         return {"name": "", "clan": ""}
 
 
+# The clan the game shows is in the contact cards (0x808018B7, 80 B, stored as "f0t0-<soid>" and "f2t0-<soid>"): +0x10 is
+# 27 UTF-16 units (26 and a NUL), +0x46 is 5 (4 and a NUL). Layout: d1-oracle/src/roster.rs OFF_CONTACT_NAME (0x10) and
+# OFF_CONTACT_CLAN (0x46), build 56578. The responder keeps the roster inside
+# the player store and has no store command for it, so the card is written into the store file itself, which
+# is only safe while the responder is stopped (it holds the store in memory and saves it over the file).
+CLAN_CARD_TAG, CLAN_CARD_BYTES = "0x808018B7", 0x50
+CLAN_NAME_AT, CLAN_NAME_UNITS, CLAN_TAG_AT, CLAN_TAG_UNITS = 0x10, 27, 0x46, 5
+
+
+def clip_utf16(text, max_units, what="text"):
+    """`text` cut to at most `max_units` UTF-16 code units, never inside a surrogate pair. A lone surrogate
+    (not valid text) is refused with a plain message."""
+    out, used = [], 0
+    for ch in text:
+        try:
+            n = len(ch.encode("utf-16-le")) // 2
+        except UnicodeEncodeError:
+            raise Refused(f"the clan {what} holds a character that is not valid text (a lone surrogate): remove it")
+        if used + n > max_units:
+            break
+        out.append(ch)
+        used += n
+    return "".join(out)
+
+
+def patch_clan_card(card, want):
+    """Write {"name": clan name, "clan": tag} into a decoded roster card. Returns what changed (labels)."""
+    changes = []
+    for at, units, text, label in ((CLAN_NAME_AT, CLAN_NAME_UNITS, want.get("name"), "name"),
+                                   (CLAN_TAG_AT, CLAN_TAG_UNITS, want.get("clan"), "tag")):
+        if text is None:
+            continue
+        text = clip_utf16(text, units - 1, label)  # units, not characters; the last unit stays the NUL
+        raw = text.encode("utf-16-le").ljust(units * 2, b"\0")
+        if bytes(card[at:at + units * 2]) != raw:
+            card[at:at + units * 2] = raw
+            changes.append(f"clan {label}: {text!r}")
+    if len(card) != CLAN_CARD_BYTES:
+        raise Refused(f"the roster card is {len(card)} bytes after the clan was written, expected {CLAN_CARD_BYTES}: not saved")
+    return changes
+
+
+# D1: both contact cards carry the clan line: family 0/0 (f0t0, what the character screen's nameplate reads; it
+# showed D1Guardian while f2t0 had the saved clan, 10 Dec) and family 2/0 (f2t0). Every one is written so they match.
+CLAN_CARD_PREFIXES = ("f0t0-", "f2t0-")
+
+
+def clan_roster_changes(c, want):
+    """(changes, [(roster index, new payload)]) for one stored character: every contact card that differs."""
+    changes, new = [], []
+    for i, r in enumerate(c.get("roster", [])):
+        if not r["name"].startswith(CLAN_CARD_PREFIXES):
+            continue
+        card = decode(CLAN_CARD_TAG, base64.b64decode(r["payload"]), "clan-card", CLAN_CARD_BYTES)
+        got = patch_clan_card(card, want)
+        if got:
+            changes += [f"{r['name'][:4]} {g}" for g in got]
+            new.append((i, encode(CLAN_CARD_TAG, bytes(card), "clan-card")))
+    return changes, new
+
+
+def clan_roster_change(c, want):
+    """The first changed contact card (kept for callers that write one): (changes, (index, payload) or None)."""
+    changes, new = clan_roster_changes(c, want)
+    return changes, (new[0] if new else None)
+
+
+def apply_clan():
+    """Put the saved clan name and tag into the stored Guardian's roster card. Only while the servers are
+    stopped. Returns (applied, message)."""
+    if HOSTED:  # the store file is the responder's: nothing here writes it
+        return False, NOT_AVAILABLE["error"]
+    want = get_name()
+    if not (want.get("name") or want.get("clan")):
+        return False, "no clan saved"
+    if servers_may_run():
+        return False, "the servers are running (or could not be checked)"
+    try:
+        path = store_file()
+    except Refused as e:
+        return False, str(e)
+    with open(path, encoding="utf-8") as f:
+        rec = json.load(f)
+    changed = False
+    for c in rec.get("characters", {}).values():
+        changes, new = clan_roster_changes(c, want)
+        for i, payload in new:
+            c["roster"][i]["payload"] = base64.b64encode(payload).decode()
+            changed = True
+    if not changed:
+        return True, "the stored Guardian already has this clan"
+    backup_store("pre-clan")
+    rec["history"] = (rec.get("history", []) + [{"revision": rec.get("revision", 0) + 1, "at": int(time.time()),
+                                                  "what": "item manager: clan name and tag"}])[-200:]
+    rec["revision"] = rec.get("revision", 0) + 1
+    tmp = path + ".tmp"
+    with open(W(tmp), "w", encoding="utf-8") as f:
+        json.dump(rec, f, indent=2)
+    if servers_may_run():  # the game started while the card was being built: leave the store alone
+        os.remove(W(tmp))
+        return False, "the servers started meanwhile"
+    shutil.copy2(path, W(path + ".prev"))
+    os.replace(W(tmp), W(path))
+    return True, "written into the stored Guardian"
+
+
+CLAN_SEEN = {"applied": None}  # the (name, tag) last written or checked while the servers were stopped
+
+
+def watch_clan():
+    """A saved clan reaches the store once the servers are stopped, whenever that is: at once if they are
+    already stopped, else when the game ends (the page can stay open). Safe to call every few seconds."""
+    if responder_running():
+        CLAN_SEEN["applied"] = None  # a session may have rewritten the roster: look again after it
+        return
+    want = get_name()
+    key = (want.get("name"), want.get("clan"))
+    if key == CLAN_SEEN["applied"] or not any(key):
+        return
+    try:
+        ok, _ = apply_clan()
+    except Exception as e:  # keep trying at the next look; the saved file is untouched
+        print(f"clan: {type(e).__name__}: {e}")
+        return
+    if ok:
+        CLAN_SEEN["applied"] = key
+
+
 def set_name(name, clan):
-    """The clan name and clan tag (roster card), applied by the launch setup. The game shows the
-    card's 27-unit name field as the clan name; the player's own name is the sign-in name
-    (users.json shadnet_npid), which this does not change. The file keeps the keys "name"
-    (clan name) and "clan" (clan tag) so files saved before stay valid."""
-    name, clan = (name or "").strip()[:26], (clan or "").strip()[:4]
+    """The clan name and clan tag (roster card). Saved to guardian-name.json in the store folder, then
+    written into the stored Guardian at once when the servers are stopped, or as soon as they stop (the
+    responder keeps the store in memory while the game runs). The player's own name is the sign-in name
+    (users.json shadnet_npid), which this does not change. The file keeps the keys "name" (clan name)
+    and "clan" (clan tag) so files saved before stay valid."""
+    if HOSTED:
+        raise Refused(NOT_AVAILABLE["error"])
+    name, clan = clip_utf16((name or "").strip(), CLAN_NAME_UNITS - 1, "name"), clip_utf16((clan or "").strip(), CLAN_TAG_UNITS - 1, "tag")
     store_dir = _store_dir()
-    os.makedirs(store_dir, exist_ok=True)
-    with open(os.path.join(store_dir, "guardian-name.json"), "w", encoding="utf-8") as f:
+    os.makedirs(W(store_dir), exist_ok=True)
+    tmp = name_file() + ".tmp"
+    with open(W(tmp), "w", encoding="utf-8") as f:
         json.dump({"name": name, "clan": clan}, f)
-    return {"ok": True, "message": f"Clan saved as {name or '(no name)'}" + (f" [{clan}]" if clan else "") + ": it shows from the next launch."}
+    os.replace(W(tmp), W(name_file()))
+    CLAN_SEEN["applied"] = None
+    what = f"Clan saved as {name or '(no name)'}" + (f" [{clan}]" if clan else "")
+    if responder_running():
+        return {"ok": True, "applied": False, "message": what + ". The game is running, so it is written into your Guardian "
+                "when the servers stop (keep this page open) and shows at the next launch."}
+    try:
+        ok, why = apply_clan()
+    except Refused as e:
+        return {"ok": False, "error": what + f", but it could not be written into the Guardian: {e}"}
+    if not ok:
+        return {"ok": True, "applied": False, "message": what + f". Not written into a Guardian yet: {why}."}
+    return {"ok": True, "applied": True, "message": what + ": written into your Guardian; it shows at the next launch."}
+
+
+# The player's own name is the name the emulator signs in with (D1_PLAYER_NAME; the local servers are told the same
+# with --npid). The launcher keeps it in launcher.env, beside its Settings window's keys, and a This PC session takes it
+# from there (Start-D1Session.ps1). The same rule as the boot: 3-16 letters, digits, _ or -.
+PLAYER_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{3,16}$")
+
+
+def launcher_env():
+    base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "d1reimagined", "launcher.env")
+
+
+def get_player_name():
+    if HOSTED:  # a shared host's user config is not this session's to read
+        return ""
+    try:
+        with open(launcher_env(), encoding="utf-8-sig") as f:
+            for line in f:
+                k, _, v = line.strip().partition("=")
+                if k.strip() == "D1_PLAYER_NAME":
+                    return v.strip()
+    except OSError:
+        pass
+    return ""
+
+
+def set_player_name(name):
+    if HOSTED:
+        raise Refused(NOT_AVAILABLE["error"])
+    name = (name or "").strip()
+    if name and not PLAYER_NAME_RE.match(name):
+        return {"ok": False, "error": "A player name is 3-16 letters, digits, _ or - (no spaces)."}
+    path = launcher_env()
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        lines = []
+    lines = [l for l in lines if l.strip().partition("=")[0].strip() != "D1_PLAYER_NAME"]
+    if name:
+        lines.append(f"D1_PLAYER_NAME={name}")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w", encoding="utf-8", newline="\r\n") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(path + ".tmp", path)
+    shown = name or "D1Guardian (the default)"
+    return {"ok": True, "message": f"Player name saved as {shown}; it shows from the next launch."}
 
 
 def set_xp(kind, value):
+    if HOSTED:  # a whole number the game's 32-bit field holds
+        try:
+            if isinstance(value, bool) or not isinstance(value, (int, str)):
+                raise ValueError
+            value = int(value)
+        except ValueError:
+            raise BadRequest("bad value")
+        if not 0 <= value <= 2 ** 32 - 1:
+            raise BadRequest("bad value")
     rec = read_store()
     require_signed_in(rec)
     value = max(0, int(value))
@@ -855,8 +1429,14 @@ def instance_slot(obj, inst):
     return None
 
 
-def guardian_class(obj):
-    """The Guardian's class from an equipped class-locked piece (subclass first, then armour)."""
+CLASS_NAMES = ("Titan", "Hunter", "Warlock")
+# The class byte of the character record (the profile's identity {race, gender, class} at +0x08, the
+# same look the roster cards carry).
+LOOK_CLASS_AT = 0x0A
+
+
+def _gear_class(obj):
+    """The class of the first equipped class-locked piece (subclass first, then armour), or None."""
     for inst in equipped(obj)[:6]:
         if not inst:
             continue
@@ -864,8 +1444,24 @@ def guardian_class(obj):
         if s is None:
             continue
         cls = ITEMS.get(entry(obj, s)[0], {}).get("cls")
-        if cls in ("Titan", "Hunter", "Warlock"):
+        if cls in CLASS_NAMES:
             return cls
+    return None
+
+
+def guardian_class(obj):
+    """The Guardian's class. What it wears decides when it wears any class-locked piece (subclass
+    first, then armour): the record's class byte is only written by a created look, so on an older or
+    seeded store it can be the fixture's, and a legitimate Hunter must not be refused Hunter items.
+    With nothing class-locked worn, the record's byte counts only when it was provably written (a
+    class other than 0, or a customization that is not all zero); otherwise None: unknown."""
+    gear = _gear_class(obj)
+    if gear:
+        return gear
+    if len(obj) > LOOK_CLASS_AT and obj[LOOK_CLASS_AT] < len(CLASS_NAMES):
+        written = obj[LOOK_CLASS_AT] != 0 or any(obj[LOOK_CLASS_AT + 2:LOOK_CLASS_AT + 0x1E])
+        if written:
+            return CLASS_NAMES[obj[LOOK_CLASS_AT]]
     return None
 
 
@@ -917,15 +1513,49 @@ def check_equip(obj, slot, mine=None):
     return index, inst, d
 
 
+TASKLIST_FAILED = [False]  # the last tasklist call (Linux: the /proc read) failed, so "not running" was not known
+
+
+def _proc_responder(proc="/proc"):
+    """True when a process called d1-responder runs (/proc/<pid>/comm, Linux); None when /proc cannot be read, which is not an answer."""
+    try:
+        pids = [n for n in os.listdir(proc) if n.isdigit()]
+    except OSError:
+        return None
+    for pid in pids:
+        try:
+            with open(os.path.join(proc, pid, "comm"), encoding="utf-8", errors="replace") as f:
+                if f.read().strip() == "d1-responder":
+                    return True
+        except OSError:
+            continue  # the process ended meanwhile
+    return False
+
+
 def responder_running():
+    if HOSTED:  # no /proc scan: the host's alive file says it, and without one the set runs as long as this does
+        TASKLIST_FAILED[0] = False
+        alive = os.environ.get("D1_RESPONDER_ALIVE_FILE")
+        return True if not alive else os.path.exists(alive)
     if os.name != "nt":
-        return False
+        if not sys.platform.startswith("linux"):
+            return False
+        found = _proc_responder()
+        TASKLIST_FAILED[0] = found is None  # the same rule as a failed tasklist: not knowing counts as running
+        return bool(found)
     try:
         r = subprocess.run(["tasklist", "/FI", "IMAGENAME eq d1-responder.exe", "/NH"], capture_output=True, text=True,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except OSError:
+        TASKLIST_FAILED[0] = True
         return False
+    TASKLIST_FAILED[0] = r.returncode != 0
     return "d1-responder.exe" in r.stdout
+
+
+def servers_may_run():
+    """True when the responder runs or tasklist (Linux: /proc) could not say: a store write then waits."""
+    return responder_running() or TASKLIST_FAILED[0]
 
 
 def guardian():
@@ -934,10 +1564,13 @@ def guardian():
     obj = current_profile(rec)
     worn = set(equipped(obj)) - {0}
     levels = {}
+    has_grid = set()  # D1: items with perks to choose (a talent grid)
     for it in c.get("items", []):
         try:
             el = decode(ITEM_TAG, base64.b64decode(it["element"]), "item", ELEMENT_BYTES)
             levels[int(it["soid"], 16)] = struct.unpack_from("<i", el, 0x18)[0]
+            if struct.unpack_from("<H", el, 0x58)[0] != 0xFFFF:
+                has_grid.add(int(it["soid"], 16))
         except Refused:
             pass
     mine = guardian_class(obj)
@@ -955,20 +1588,23 @@ def guardian():
                 can, why = True, ""
             except Refused as e:
                 can, why = False, str(e)
+            sub = PADLOCK_SUBS.get(bucket)
+            padlocked = sub is not None and obj[PADLOCK_COMPLETIONS + sub] != 2
             held.append({
+                "padlocked": padlocked,
                 "slot": slot, "content": content, "name": d.get("name") or f"Item #{content}",
                 "where": BUCKET_NAMES.get(bucket, f"Bucket {bucket}"), "rarity": d.get("rarity", "None"),
                 "instance": f"{inst:#x}" if inst else "", "quantity": qty, "equipped": inst in worn,
-                "level": levels.get(inst), "can_equip": can, "equip_reason": why,
+                "level": levels.get(inst), "can_equip": can, "equip_reason": why, "perks": inst in has_grid and has_choices(content),
             })
     held.sort(key=lambda h: h["slot"])
     try:
         xp = xp_state(rec, obj)
     except Exception as e:
-        xp = {"error": str(e)[:160]}
+        xp = {"error": _say(e)[:160]}
     on = signed_in()
     push_path = _push_path()
-    return {"character": key, "signed_in": on, "editable": not on or key.lower() == on, "xp": xp, "display": get_name(),
+    return {"character": key, "signed_in": on, "editable": not on or key.lower() == on, "xp": xp, "display": get_name(), "player_name": get_player_name(),
             "revision": rec.get("revision"), "held": held, "running": responder_running(),
             "pending": bool(push_path) and os.path.exists(push_path), "saved": os.path.isdir(SAVED_DIR)}
 
@@ -984,9 +1620,10 @@ def next_soid(rec, obj):
         with open(state, encoding="utf-8") as f:
             last = int(json.load(f).get("last_soid", "0"), 16)
     soid = max([FIRST_SOID - 1, last] + [s for s in seen if s >= FIRST_SOID]) + 1
-    os.makedirs(DATA, exist_ok=True)
-    with open(state, "w", encoding="utf-8") as f:
-        json.dump({"last_soid": f"{soid:#x}"}, f)
+    if soid > (1 << 64) - 1:  # packed into an unsigned 64-bit instance field
+        raise Refused("no more item instance IDs are available; nothing was written")
+    os.makedirs(W(DATA), exist_ok=True)
+    _write_atomic(state, json.dumps({"last_soid": f"{soid:#x}"}))
     return soid
 
 
@@ -1018,6 +1655,18 @@ def element_template(rec):
     raise Refused("the Guardian has no item to model a new one on")
 
 
+def session_has_store():
+    """True when the running responder keeps a player store (D1_STORE=1, as the responder reads it).
+
+    Read from this process's environment, else from the newest run folder's server env. Without the
+    store the responder records nothing, so the store file on disk is not the live profile and a push
+    built from it would replace the game's own. Not found means not on."""
+    if HOSTED:  # the host runs the responder with its store (D1_STORE_DIR is required)
+        return os.environ.get("D1_STORE", "1").strip() == "1"
+    v = os.environ.get("D1_STORE") or _run_files().get("D1_STORE") or ""
+    return v.strip() == "1"
+
+
 def push(profile_obj, item, what):
     """Encode and hand to the responder; wait for the game to take it."""
     push_path = _push_path()
@@ -1025,20 +1674,24 @@ def push(profile_obj, item, what):
         raise Refused("D1_PROFILE_PUSH_FILE is not set: launch the game with This PC servers or set D1_PROFILE_PUSH_FILE")
     if not responder_running():
         raise Refused("the game's servers are not running: launch the game first")
+    if not session_has_store():
+        # A session without a player store (This PC from the first mission) serves the game's own
+        # profile and records nothing: a profile built from the stored Guardian would replace it
+        # (tester crash 0.1.12: no progressions, the post-game collector looked one up and faulted).
+        raise Refused("this session has no saved Guardian, so items cannot be changed live and nothing was changed. "
+                      "Items work in a session started from orbit with a saved Guardian")
     if os.path.exists(push_path):
         raise Refused("the last change is still waiting for the game (is it signed in?). Try again in a moment")
+    import dress_guardian
+    dress_guardian.ensure_progressions_present(profile_obj)
+    open_held_slots(profile_obj)
     profile = encode(PROFILE_TAG, profile_obj, "profile")
     base = os.path.splitext(push_path)[0]
     if item:
         soid, el = item
-        with open(base + ".item", "wb") as f:
-            f.write(encode(ITEM_TAG, el, "item"))
-        with open(base + ".soid", "w") as f:
-            f.write(f"{soid:#x}")
-    tmp = push_path + ".tmp"
-    with open(tmp, "wb") as f:
-        f.write(profile)
-    os.replace(tmp, push_path)
+        _write_atomic(base + ".item", encode(ITEM_TAG, el, "item"), tmp=push_path + ".tmp", binary=True)
+        _write_atomic(base + ".soid", f"{soid:#x}", tmp=push_path + ".tmp")
+    _write_atomic(push_path, profile, tmp=push_path + ".tmp", binary=True)
     for _ in range(40):  # the game's keep-alive comes every few seconds
         if not os.path.exists(push_path):
             return {"ok": True, "delivered": True, "message": what + ": sent to the game"}
@@ -1047,18 +1700,264 @@ def push(profile_obj, item, what):
             "message": what + ": written, but the game has not picked it up yet (it will when it next talks to the server)"}
 
 
+# ── stat rolls and item Light ───────────────────────────────────────────────────────────────
+# D1: an item's stats are not stored numbers. The client derives them from the element's level
+# (+0x18) through the stat curves (ps4/fixtures/56578/items/stat-curves.json: Light/Defense/Attack
+# 200 at level 40, 400 at level 60) and from its talent grid: random nodes pick their option and
+# their stat records' weight from the 8 roll bytes at +0x7E. 0x285924: option = byte % options;
+# 0x286D77: weight = lerp(min, max, byte / 255). (The +0x88/+0x98 lists are the definition's own
+# stat list, def+0x68, copied by the client's constructor; armour definitions have none.)
+# A given item gets level 60 and roll bytes as near 255 as keeps every random node on the option
+# it shows now (all bytes 0 = option 0, so a multiple of every option count: 252 for 3 and 4).
+MAX_LIGHT_LEVEL = 60  # D1: 400 Attack/Defense, the cap; nothing here makes an item higher
+
+
+def item_quality(offset):
+    """The stat curves' quality bonus at curve offset +0x20 (every curve: -100 -> -10, 250 -> 25)."""
+    return max(-10.0, min(25.0, offset / 10.0))
+
+
+# D1: a Year 1 item's "Upgrade Damage" / "Upgrade Defense" nodes add a talent quality on top of its
+# level (0x286890, the active nodes' share of its value, 0x26F400): 25, 30 or 40 on our Year 1 gear,
+# so 400 showed as 425, 430 or 440 (the emulator's D1_QUALITY_PROBE=1, 11 Dec). Light leaves that
+# term out, so cancelling it with the curve offset dropped Light instead (349). Those nodes carry no
+# perk and no stat (manifest: every step affectsQuality, no perkHashes, no statHashes), so they are
+# switched off: 400 Attack/Defense and 400 Light, every perk kept.
+_UPGRADE_NODES = None
+
+
+def upgrade_nodes(item_hash):
+    """The item's pure quality nodes (Upgrade Damage / Upgrade Defense) by node index, from the manifest."""
+    global _UPGRADE_NODES
+    if _UPGRADE_NODES is None:
+        with gzip.open(os.path.join(MANIFEST, "d1-manifest-base.json.gz")) as f:
+            base = json.load(f)
+        grids = {}
+        for k, g in base["DestinyTalentGridDefinition"].items():
+            grids[int(k)] = {n["nodeIndex"] for n in g.get("nodes", [])
+                             if n.get("steps") and all(st.get("affectsQuality") and not st.get("perkHashes")
+                                                       and not st.get("statHashes") for st in n["steps"])}
+        _UPGRADE_NODES = {int(k): grids.get(d.get("talentGridHash") or 0, set())
+                          for k, d in base["DestinyInventoryItemDefinition"].items()}
+    return _UPGRADE_NODES.get(item_hash, set())
+
+
+def cap_item_level(el):
+    """An item above 400 (level +0x18 plus the quality at +0x20 over 60) becomes exactly 400:
+    level 60, curve offset 0. True if changed. Same rule as the responder's cap_item_level."""
+    level, offset = struct.unpack_from("<i", el, 0x18)[0], struct.unpack_from("<h", el, 0x20)[0]
+    if level + item_quality(offset) <= MAX_LIGHT_LEVEL:
+        return False
+    struct.pack_into("<i", el, 0x18, MAX_LIGHT_LEVEL)
+    struct.pack_into("<h", el, 0x20, 0)
+    return True
+ROLL_AT, ROLL_BYTES = 0x7E, 8
+_RANDOM_OPTIONS = None
+
+
+def random_options(item_hash):
+    """The option counts of the item's random talent nodes (manifest), [] when it has none."""
+    global _RANDOM_OPTIONS
+    if _RANDOM_OPTIONS is None:
+        with gzip.open(os.path.join(MANIFEST, "d1-manifest-base.json.gz")) as f:
+            base = json.load(f)
+        grids = {int(k): sorted({len(n.get("steps") or []) for n in g.get("nodes", []) if n.get("isRandom") and len(n.get("steps") or []) > 1})
+                 for k, g in base["DestinyTalentGridDefinition"].items()}
+        _RANDOM_OPTIONS = {int(k): grids.get(d.get("talentGridHash") or 0, []) for k, d in base["DestinyInventoryItemDefinition"].items()}
+    return _RANDOM_OPTIONS.get(item_hash, [])
+
+
+def best_roll(el, item_hash, level=MAX_LIGHT_LEVEL):
+    """The given level (60) and a best-but-same-options roll for a decoded element with a talent grid. True if changed."""
+    changed = cap_item_level(el)
+    if struct.unpack_from("<H", el, 0x58)[0] == 0xFFFF:
+        return changed
+    # Exactly the level's value (60 is 400): no curve offset, and the Year 1 upgrade nodes off (upgrade_nodes).
+    if struct.unpack_from("<i", el, 0x18)[0] != level or struct.unpack_from("<h", el, 0x20)[0] != 0:
+        struct.pack_into("<i", el, 0x18, level)
+        struct.pack_into("<h", el, 0x20, 0)
+        changed = True
+    for node in upgrade_nodes(item_hash):
+        if node < 36 and el[0x5A + node] != 0:
+            el[0x5A + node] = 0
+            changed = True
+    # Undo an earlier experiment (10 Dec) that put Intellect/Discipline/Strength (keys 5, 6, 7) into
+    # the definition stat lists at +0x88/+0x98: keep only the other entries.
+    count = struct.unpack_from("<H", el, 0x88)[0]
+    if 0 < count <= 7 and struct.unpack_from("<I", el, 0x98)[0] == count:
+        pairs = [(struct.unpack_from("<H", el, 0x8A + 2 * i)[0], struct.unpack_from("<I", el, 0x9C + 4 * i)[0]) for i in range(count)]
+        kept = [p for p in pairs if p[0] not in (5, 6, 7)]
+        if len(kept) != len(pairs):
+            el[0x88:0x98] = bytes(16)
+            el[0x98:0xB8] = bytes(32)
+            struct.pack_into("<H", el, 0x88, len(kept))
+            struct.pack_into("<I", el, 0x98, len(kept))
+            for i, (k, v) in enumerate(kept):
+                struct.pack_into("<H", el, 0x8A + 2 * i, k)
+                struct.pack_into("<I", el, 0x9C + 4 * i, v)
+            changed = True
+    if not any(el[ROLL_AT:ROLL_AT + ROLL_BYTES]):
+        step = 1
+        for n in random_options(item_hash):
+            step = step * n // __import__("math").gcd(step, n)
+        best = 255 - 255 % step
+        if best >= 200:  # else a middling roll: leave the bytes alone
+            el[ROLL_AT:ROLL_AT + ROLL_BYTES] = bytes([best]) * ROLL_BYTES
+            changed = True
+    return changed
+
+
+# ── perks (talent grids) ────────────────────────────────────────────────────────────────────
+# D1: a held item's sights, scopes, perks (or a subclass's abilities) are its talent grid's nodes.
+# The page lists them by column; a pick goes to the responder as `talent SOID NODE`, which runs the
+# same code as a pick in game (802: player_store::apply_talent_node) and pushes the item. Node order
+# is the manifest's nodeIndex: checked on Hawkmoon (grid 949), whose 16 manifest nodes fall into the
+# game's exclusive sets column by column (sights 6-8, perks 3-5).
+_TALENT_MANIFEST = None
+CHOICE_GRIDS = {}  # grid hash -> True when an exclusive set offers two or more shown nodes
+
+
+def has_choices(content):
+    """True when the item's talent grid offers a choice (sights, perks, abilities): the Perks button."""
+    try:
+        _, items = talent_manifest()
+    except (OSError, ValueError, KeyError):
+        return False
+    return CHOICE_GRIDS.get(items.get(int(ITEMS.get(content, {}).get("hash") or "0", 16), 0), False)
+
+
+def talent_manifest():
+    """{grid hash: [node, ...]} with names, and {item hash: grid hash}, kept after the first read."""
+    global _TALENT_MANIFEST
+    if _TALENT_MANIFEST is None:
+        with gzip.open(os.path.join(MANIFEST, "d1-manifest-base.json.gz")) as f:
+            base = json.load(f)
+        with gzip.open(os.path.join(MANIFEST, "d1-manifest-strings-en.json.gz")) as f:
+            strings = json.load(f).get("DestinyTalentGridDefinition", {})
+        grids = {}
+        for gh, g in base["DestinyTalentGridDefinition"].items():
+            named = strings.get(gh, {}).get("nodes", [])
+            nodes = []
+            for i, n in enumerate(g.get("nodes", [])):
+                step = (n.get("steps") or [{}])[0]
+                text = (((named[i] or {}).get("steps") or [{}])[0] or {}) if i < len(named) else {}
+                nodes.append({"node": n.get("nodeIndex", i), "column": n.get("column", -1), "row": n.get("row", 0),
+                              "name": text.get("nodeStepName") or "", "about": text.get("nodeStepDescription") or "",
+                              "icon": "" if HOSTED else os.path.basename(step.get("icon") or "")})
+            shown = {n["node"] for n in nodes if n["column"] >= 0}
+            choices = any(len([i for i in e.get("nodeIndexes", []) if i in shown]) > 1 for e in g.get("exclusiveSets", []))
+            grids[int(gh)] = nodes
+            CHOICE_GRIDS[int(gh)] = choices
+        items = {int(k): d.get("talentGridHash") or 0 for k, d in base["DestinyInventoryItemDefinition"].items()}
+        _TALENT_MANIFEST = (grids, items)
+    return _TALENT_MANIFEST
+
+
+def held_element(rec, obj, slot):
+    """(instance, decoded element, item definition) of the held item in `slot`."""
+    content, inst, _ = entry(obj, slot)
+    if content == 0xFFFF or not inst:
+        raise Refused("that slot holds no single item")
+    _, c = character(rec)
+    it = next((i for i in c.get("items", []) if int(i["soid"], 16) == inst), None)
+    if it is None:
+        raise Refused("the store has no copy of that item yet (pick it up in game first)")
+    return inst, decode(ITEM_TAG, base64.b64decode(it["element"]), "item", ELEMENT_BYTES), ITEMS.get(content, {})
+
+
+def _slot_in_range(slot):
+    if HOSTED and not 0 <= slot < 340:  # the range remove() takes
+        raise Refused("no such slot")
+
+
+def talent_grid(slot):
+    _slot_in_range(slot)
+    rec = read_store()
+    obj = current_profile(rec)
+    inst, el, d = held_element(rec, obj, slot)
+    grid = struct.unpack_from("<H", el, 0x58)[0]
+    if grid == 0xFFFF:
+        raise Refused(f"{d.get('name') or 'this item'} has no perks to choose")
+    active = el[0x5A:0x5A + 36]
+    grids_, items = talent_manifest()
+    nodes = grids_.get(items.get(int(d.get("hash") or "0", 16), 0), [])
+    import talent_node
+    sets = talent_node.sets_of(grid)
+    no_set, set_of = sets["no_set"], sets["sets"]
+    columns = {}
+    for n in nodes:
+        i = n["node"]
+        if n["column"] < 0 or not 0 <= i < min(36, len(set_of)):
+            continue
+        choice = set_of[i] != no_set and sum(1 for x in set_of if x == set_of[i]) > 1
+        columns.setdefault(n["column"], []).append(dict(n, active=bool(active[i]), choice=choice,
+                                                        name=n["name"] or f"Node {i}"))
+    return {"slot": slot, "instance": f"{inst:#x}", "name": d.get("name") or "", "grid": grid,
+            "columns": [sorted(columns[k], key=lambda n: n["row"]) for k in sorted(columns)]}
+
+
+def choose_talent(slot, node):
+    _slot_in_range(slot)
+    rec = read_store()
+    require_signed_in(rec)
+    obj = current_profile(rec)
+    inst, el, d = held_element(rec, obj, slot)
+    grid = struct.unpack_from("<H", el, 0x58)[0]
+    if grid == 0xFFFF:
+        raise Refused(f"{d.get('name') or 'this item'} has no perks to choose")
+    if not 0 <= node < 36:
+        raise Refused("no such perk")
+    if el[0x5A + node] != 0:
+        return {"ok": True, "message": "already active"}
+    backup_store("pre-talent")
+    r = control(f"talent {inst:#x} {node}")
+    r["message"] = f"{d.get('name') or 'Item'}: perk chosen, sent to the game"
+    return r
+
+
+def _move_to_backup(source, stamp):
+    """Publish a generation after the newest same-second name, never into a pruned gap.
+    Manager requests run under LOCK; a store directory is not shared between manager processes.
+    """
+    os.makedirs(W(BACKUPS), exist_ok=True)
+    pattern = re.compile(re.escape(stamp) + r"(?:-([0-9]+))?")
+    newest = -1
+    for name in os.listdir(BACKUPS):
+        match = pattern.fullmatch(name)
+        if match:
+            newest = max(newest, int(match[1] or 0))
+    index = newest + 1
+    name = stamp if index == 0 else f"{stamp}-{index:08d}"
+    dest = os.path.join(BACKUPS, name)
+    if os.path.lexists(dest):
+        raise FileExistsError("backup generation already exists")
+    os.rename(W(source), W(dest))
+    return dest
+
+
+def _stage_store(dest):
+    os.mkdir(W(dest))
+    source = _store_dir()
+    names = sorted(_store_jsons(source))
+    for name in names:
+        shutil.copy2(os.path.join(source, name), W(os.path.join(dest, name)))
+    if sorted(os.listdir(dest)) != names or sorted(_store_jsons(source)) != names:
+        raise Refused("the store changed while it was being copied; try again")
+
+
 def backup_store(tag):
-    """Copy the player store before a write, keeping the ten most recent copies of this kind."""
+    """Make a complete, distinct snapshot before pruning older generations."""
     root = BACKUPS
-    dest = os.path.join(root, time.strftime(f"{tag}-%Y%m%d-%H%M%S"))
-    os.makedirs(dest, exist_ok=True)
-    store_dir = _store_dir()
-    for f in os.listdir(store_dir):
-        if f.endswith(".json"):
-            shutil.copy2(os.path.join(store_dir, f), os.path.join(dest, f))
-    old = sorted(d for d in (os.listdir(root) if os.path.isdir(root) else []) if d.startswith(tag + "-"))
-    for d in old[:-10]:
-        shutil.rmtree(os.path.join(root, d), ignore_errors=True)
+    os.makedirs(W(root), exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=W(root), prefix=".staging-") as stage:
+        copy = os.path.join(stage, "copy")
+        _stage_store(copy)
+        dest = _move_to_backup(copy, time.strftime(f"{tag}-%Y%m%d-%H%M%S"))
+    old = sorted(d for d in os.listdir(root) if d.startswith(tag + "-"))
+    for d in old[:-BACKUP_KEEP]:
+        shutil.rmtree(W(os.path.join(root, d)), ignore_errors=True)
+    if HOSTED:
+        _prune_backups(root, BACKUP_KEEP)
     return dest
 
 
@@ -1127,8 +2026,10 @@ def give(content, quantity, level):
     cls = d.get("cls")
     if cls in ("Titan", "Hunter", "Warlock"):
         mine = guardian_class(obj)
-        if mine and mine != cls:
-            what = "subclass" if d["slot"] == "Subclass" else "gear"
+        what = "subclass" if d["slot"] == "Subclass" else "gear"
+        if mine is None:
+            raise Refused(f"{label} is {cls} {what}, and your Guardian's class is not known yet: nothing class-locked is given until it is")
+        if mine != cls:
             raise Refused(f"{label} is {cls} {what}; your Guardian is a {mine}")
     if d["instanced"]:
         slot = next((s for s in slots if entry(obj, s)[0] == 0xFFFF), None)
@@ -1138,6 +2039,7 @@ def give(content, quantity, level):
         el = element_template(rec)
         struct.pack_into("<Q", el, 0x00, soid)
         struct.pack_into("<i", el, 0x18, level)
+        cap_item_level(el)
         struct.pack_into("<H", el, 0x24, content)
         # Its talent grid with the default nodes: sights, scope, intrinsic trait (grids.py).
         g = grid_for(d.get("hash"))
@@ -1156,6 +2058,7 @@ def give(content, quantity, level):
             if got:
                 struct.pack_into("<I", el, 0x38, got[1])
                 struct.pack_into("<H", el, 0x44, got[0])
+        best_roll(el, int(d.get("hash") or "0", 16), level)  # the asked level and the best stat roll
         e = SLOTS + 32 * slot
         struct.pack_into("<H", obj, e, content)
         struct.pack_into("<Q", obj, e + 8, soid)
@@ -1205,19 +2108,124 @@ def keep():
     if push_path and os.path.exists(push_path):
         raise Refused("a change is still waiting for the game: keep it once it has been delivered")
     read_store()
-    if os.path.isdir(SAVED_DIR):
-        backup = os.path.join(BACKUPS, time.strftime("%Y%m%d-%H%M%S"))
-        shutil.copytree(SAVED_DIR, backup)
-    os.makedirs(SAVED_DIR, exist_ok=True)
-    store_dir = _store_dir()
-    for f in os.listdir(store_dir):
-        if f.endswith(".json"):
-            shutil.copy2(os.path.join(store_dir, f), os.path.join(SAVED_DIR, f))
+    parent = os.path.dirname(SAVED_DIR)
+    os.makedirs(W(parent), exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=W(parent), prefix=".saving-") as stage:
+        copy = os.path.join(stage, "copy")
+        _stage_store(copy)
+        previous = _move_to_backup(SAVED_DIR, time.strftime("%Y%m%d-%H%M%S")) if os.path.isdir(SAVED_DIR) else None
+        try:
+            os.rename(W(copy), W(SAVED_DIR))
+        except OSError:
+            if previous is not None and not os.path.lexists(SAVED_DIR):
+                os.rename(W(previous), W(SAVED_DIR))
+            raise
+    if HOSTED and os.path.isdir(BACKUPS):
+        _prune_backups(BACKUPS, BACKUP_KEEP)
     return {"ok": True, "message": "Kept: this Guardian is copied to saved-guardian (the previous copy is in saved-guardian-backups)"}
 
 
 # ── the page ────────────────────────────────────────────────────────────────────────────────
+def select_key(key):
+    """The character the page picked. Hosted mode takes only a name the store already has."""
+    if not HOSTED:
+        return key or None
+    if not key:
+        return None
+    if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", key):
+        raise Refused("no such character")
+    if key.lower() not in {k.lower() for k in read_store().get("characters", {})}:
+        raise Refused("no such character")
+    return key
+
+
+# ── audit log ───────────────────────────────────────────────────────────────────────────────
+def audit(action, key, item, result, now=None):
+    """One line on stdout for a give / equip / delete request: UTC time, action, character key, item,
+    result. The session's stdout is kept per session on the server. No names, no account ids."""
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+    line = " ".join(f"ITEM-AUDIT {stamp} action={action} character={key or '-'} item={item or '-'} result={result}".split())
+    print(line[:300], flush=True)
+    return line
+
+
+def _audit_key():
+    try:
+        return character(read_store())[0]
+    except Exception:
+        return None
+
+
+def _audit_slot_item(slot):
+    """`content:N hash:H` of what a slot holds, or `slot:N` when it cannot be read."""
+    try:
+        content = entry(current_profile(read_store()), int(slot))[0]
+        h = ITEMS.get(content, {}).get("hash")
+        return f"content:{content}" + (f" hash:{h}" if h else "")
+    except Exception:
+        return f"slot:{slot}"
+
+
+def audited(action, item, fn, *args):
+    """Run `fn(*args)` and log the request with its result: ok, or refused with the reason."""
+    key = _audit_key()
+    try:
+        out = fn(*args)
+    except (Refused, BadRequest, Busy) as e:
+        audit(action, key, item, f"refused: {e}")
+        raise
+    except Exception as e:
+        audit(action, key, item, f"error: {type(e).__name__}")
+        raise
+    if isinstance(out, dict) and out.get("ok") is False:
+        audit(action, key, item, f"refused: {out.get('error', '')}")
+    else:
+        audit(action, key, item, "ok")
+    return out
+
+
+# Required and optional JSON fields. Keep and name-fetch deliberately take an empty object.
+_POST_FIELDS = {
+    "/api/give": ({"content": int}, {"quantity": int, "level": int}),
+    "/api/remove": ({"slot": int}, {}), "/api/equip": ({"slot": int}, {}),
+    "/api/talent": ({"slot": int, "node": int}, {}),
+    "/api/keep": ({}, {}), "/api/names/fetch": ({}, {}),
+    "/api/guardians/restore": ({"file": str}, {}),
+    "/api/select": ({}, {"key": (str, type(None))}),  # an empty selection clears the picker
+    "/api/player-name": ({"name": str}, {}),
+    "/api/name": ({"name": str, "clan": str}, {}),
+    "/api/xp": ({"kind": str, "value": int}, {}),
+}
+
+
+def validate_post(path, body):
+    if not isinstance(body, dict):
+        raise BadRequest("expected a JSON object")
+    if path not in _POST_FIELDS:
+        return
+    required, optional = _POST_FIELDS[path]
+    if not required.keys() <= body.keys() or body.keys() - required.keys() - optional.keys():
+        raise BadRequest("unexpected or missing field")
+    for key, value in body.items():
+        expected = required.get(key) or optional[key]
+        if expected is int:
+            # Keep decimal-string compatibility, but do not coerce booleans or fractions.
+            if type(value) is int:
+                continue
+            if isinstance(value, str):
+                try:
+                    int(value, 10)
+                    continue
+                except ValueError:
+                    pass
+        elif isinstance(value, expected):
+            continue
+        raise BadRequest("bad " + key)
+
+
 class Handler(BaseHTTPRequestHandler):
+    timeout = 60 if HOSTED else None  # a stalled client does not hold a hosted thread for ever
+
     def log_message(self, *a):
         pass
 
@@ -1230,8 +2238,57 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _refuse(self, code, body):
+        """Answer a request that is refused before its body was read. What was sent is read and dropped first (up to
+        MAX_BODY, for at most a second): closing with it unread resets the connection, and the client can lose the answer."""
+        self.close_connection = True
+        try:
+            left = min(int(self.headers.get("Content-Length", "0")), MAX_BODY)
+        except ValueError:
+            left = 0
+        before = self.connection.gettimeout()
+        until = time.monotonic() + 1
+        try:
+            while left > 0 and time.monotonic() < until:
+                self.connection.settimeout(max(until - time.monotonic(), 0.01))
+                got = self.rfile.read1(min(left, 65536))
+                if not got:
+                    break
+                left -= len(got)
+        except OSError:
+            pass  # nothing more came: answer anyway
+        finally:
+            self.connection.settimeout(before)
+        return self._send(code, body)
+
     def _local(self):
+        if HOSTED:  # the browser reaches this through the relay client's own local port, which is not the port this one listens on
+            return _local_host_port(self.headers.get("Host", "")) is not None
         return self.headers.get("Host", "") in (f"127.0.0.1:{PORT}", f"localhost:{PORT}")
+
+    def _origin_ok(self):
+        origin = self.headers.get("Origin", "")
+        if HOSTED:  # a page on any other local port than the one this request came to cannot drive it
+            port = _local_host_port(self.headers.get("Host", ""))
+            return not origin or (port is not None and origin in (f"http://127.0.0.1:{port}", f"http://localhost:{port}"))
+        return not origin or origin in (f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}")
+
+    def _refuse_method(self):
+        """PUT, PATCH, DELETE: nothing here changes state that way. Hosted: the same Host and Origin checks first."""
+        if HOSTED:
+            if not self._local() or not self._origin_ok():
+                return self._refuse(403, {"error": "local only"})
+            return self._refuse(405, {"ok": False, "error": "method not allowed"})
+        self.send_error(501, "Unsupported method (%r)" % self.command)
+
+    do_PUT = do_PATCH = do_DELETE = _refuse_method
+
+    def _fail(self, e, plain):
+        """An error nobody planned for. Hosted: a bare answer and the detail on stderr only."""
+        if HOSTED:
+            print(f"item manager: {self.command} {self.path.split('?')[0]}: {type(e).__name__}: {e}", file=sys.stderr)
+            return self._send(500, {"ok": False, "error": "internal error"})
+        return self._send(500, plain)
 
     def do_GET(self):
         if not self._local():
@@ -1241,66 +2298,129 @@ class Handler(BaseHTTPRequestHandler):
                 with open(os.path.join(HERE, "index.html"), "rb") as f:
                     return self._send(200, f.read(), "text/html; charset=utf-8")
             if self.path.startswith("/icon/"):
+                if HOSTED:  # no download, and nothing from a name in the request
+                    return self._send(403, NOT_AVAILABLE)
                 name = os.path.basename(self.path)
                 path = os.path.join(ICONS, name)
-                if not os.path.isfile(path):
+                if not os.path.isfile(path) and not lazy_icon(name):
                     return self._send(404, {"error": "no icon"})
                 with open(path, "rb") as f:
                     return self._send(200, f.read(), "image/png" if name.endswith(".png") else "image/jpeg")
             if self.path == "/api/items":
-                have = set(os.listdir(ICONS)) if os.path.isdir(ICONS) else set()  # icons downloaded since the start show on a refresh
-                rows = [dict(i, icon=i["icon_file"] if i["icon_file"] in have else "",
-                             banner=i.get("banner_file", "") if i.get("banner_file", "") in have else "") for i in ITEMS.values()]
+                # An icon not yet on disk is fetched when the page asks for it (lazy_icon); the page
+                # shows the item's letters if that fails.
+                rows = [dict(i, icon=i["icon_file"], banner=i.get("banner_file", "")) for i in ITEMS.values()]
                 return self._send(200, sorted(rows, key=lambda i: (999 if i["bucket"] is None else i["bucket"], -i["tier"], i["name"])))
             if self.path == "/api/guardian":
                 with LOCK:
-                    return self._send(200, guardian())
+                    out = guardian()
+                return self._send(200, out)
+            if self.path.startswith("/api/talents?slot="):
+                try:
+                    slot = int(self.path.split("=", 1)[1])
+                except ValueError:
+                    if not HOSTED:
+                        raise
+                    raise Refused("no such slot")
+                with LOCK:
+                    out = talent_grid(slot)
+                return self._send(200, out)
+            if self.path == "/api/status":
+                return self._send(200, dict(NAMES_STATUS, items=len(ITEMS), hosted=HOSTED,
+                                            disabled=list(HOSTED_DISABLED) if HOSTED else []))
             if self.path == "/api/guardians":
                 return self._send(200, saved_guardians())
             if self.path == "/api/characters":
                 with LOCK:
-                    return self._send(200, characters())
+                    out = characters()
+                return self._send(200, out)
             self._send(404, {"error": "not found"})
         except Refused as e:
-            self._send(200, {"error": str(e), "running": responder_running()})
+            self._send(200, {"error": _say(e), "running": responder_running()})
         except Exception as e:  # shown on the page rather than lost in a console
-            self._send(500, {"error": f"{type(e).__name__}: {e}"})
+            self._fail(e, {"error": f"{type(e).__name__}: {e}"})
 
     def do_POST(self):
-        origin = self.headers.get("Origin", "")
-        if not self._local() or (origin and origin not in (f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}")):
-            return self._send(403, {"error": "local only"})
+        if not self._local() or not self._origin_ok():
+            return self._refuse(403, {"error": "local only"})
+        if HOSTED and self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+            # defence in depth: a plain form or text post (what a page on another site can send without a preflight) is never looked at
+            return self._refuse(415, {"ok": False, "error": "unsupported media type"})
         try:
-            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                size = -1
+            if size < 0:
+                return self._send(400, {"ok": False, "error": "bad Content-Length"})
+            if size > MAX_BODY:
+                left = min(size, 4 * MAX_BODY * 4)  # read what is sent and drop it, so the client gets the answer
+                while left > 0:
+                    got = self.rfile.read(min(left, 65536))
+                    if not got:
+                        break
+                    left -= len(got)
+                self.close_connection = True
+                return self._send(413, {"ok": False, "error": "request too large"})
+            raw = self.rfile.read(size)
+            if HOSTED and self.path in ("/api/names/fetch", "/api/player-name", "/api/name"):
+                return self._send(403, NOT_AVAILABLE)
+            try:
+                body = json.loads(raw)
+            except ValueError:
+                return self._send(400, {"ok": False, "error": "bad request"})
             with LOCK:
-                if self.path == "/api/give":
-                    level = max(1, min(80, int(body.get("level", 40))))
-                    return self._send(200, give(int(body["content"]), int(body.get("quantity", 1)), level))
-                if self.path == "/api/remove":
-                    return self._send(200, remove(int(body["slot"])))
-                if self.path == "/api/equip":
-                    return self._send(200, equip(int(body["slot"])))
-                if self.path == "/api/keep":
-                    return self._send(200, keep())
-                if self.path == "/api/guardians/restore":
-                    return self._send(200, choose_saved_guardian(body.get("file")))
-                if self.path == "/api/select":
-                    SELECTED["key"] = body.get("key") or None
-                    return self._send(200, {"ok": True, "selected": SELECTED["key"]})
-                if self.path == "/api/name":
-                    return self._send(200, set_name(body.get("name"), body.get("clan")))
-                if self.path == "/api/xp":
-                    return self._send(200, set_xp(body.get("kind"), body.get("value", 0)))
-            self._send(404, {"error": "not found"})
+                out = self._route(body)
+            if out is None:
+                return self._send(404, {"error": "not found"})
+            self._send(200, out)
         except Refused as e:
-            self._send(200, {"ok": False, "error": str(e)})
+            self._send(200, {"ok": False, "error": _say(e)})
+        except BadRequest as e:
+            self._send(400, {"ok": False, "error": str(e)})
+        except Busy as e:
+            self._send(503, {"ok": False, "error": str(e)})
         except Exception as e:
-            self._send(500, {"ok": False, "error": f"{type(e).__name__}: {e}"})
+            self._fail(e, {"ok": False, "error": f"{type(e).__name__}: {e}"})
+
+    def _route(self, body):
+        """The answer for one POST, or None for a path that is not a route. Runs under LOCK; the caller sends it."""
+        validate_post(self.path, body)
+        if self.path == "/api/give":
+            level = max(1, min(MAX_LIGHT_LEVEL, int(body.get("level", 60))))
+            content = int(body["content"])
+            h = ITEMS.get(content, {}).get("hash")
+            return audited("give", f"content:{content}" + (f" hash:{h}" if h else ""), give, content, int(body.get("quantity", 1)), level)
+        if self.path == "/api/remove":
+            return audited("delete", _audit_slot_item(body["slot"]), remove, int(body["slot"]))
+        if self.path == "/api/talent":
+            return choose_talent(int(body["slot"]), int(body["node"]))
+        if self.path == "/api/equip":
+            return audited("equip", _audit_slot_item(body["slot"]), equip, int(body["slot"]))
+        if self.path == "/api/keep":
+            return keep()
+        if self.path == "/api/guardians/restore":
+            return choose_saved_guardian(body.get("file"))
+        if self.path == "/api/select":
+            SELECTED["key"] = select_key(body.get("key"))
+            return {"ok": True, "selected": SELECTED["key"]}
+        if self.path == "/api/names/fetch":
+            if not ensure_names(say=lambda *_: None):
+                return {"ok": False, "error": NAMES_STATUS["message"] or "the download did not finish"}
+            got = reload_items()
+            return {"ok": True, "message": f"{got['named']} items named. Reloading...", **got}
+        if self.path == "/api/player-name":
+            return set_player_name(body.get("name"))
+        if self.path == "/api/name":
+            return set_name(body.get("name"), body.get("clan"))
+        if self.path == "/api/xp":
+            return set_xp(body.get("kind"), body.get("value", 0))
+        return None
 
 
 def check_report():
     """--check: what was found, one line each, then the item count. No traceback for an expected miss."""
-    run = _discover_run_files()
+    run = _run_files()
     explicit = lambda k: bool(os.environ.get(k))
     print(f"staging folder: {STAGING}")
     print(f"run folder: {run.get('RUN_DIR') or 'none found'}")
@@ -1314,6 +2434,13 @@ def check_report():
     if status.startswith("SELF"):
         print(SELF_MESSAGE)
     print(f"items: {len(ITEMS)}, {sum(1 for i in ITEMS.values() if i['name'])} named")
+    import manifest_fetch
+    gone = manifest_fetch.missing(MANIFEST)
+    print(f"item names: {'downloaded' if not gone else 'not downloaded (' + ', '.join(gone) + ')'} in {MANIFEST}")
+    store_dir = _store_dir()
+    accounts = [f for f in os.listdir(store_dir) if f.startswith("account-") and f.endswith(".json")] if os.path.isdir(store_dir) else []
+    print(f"player store: {store_dir} ({len(accounts)} Guardian file{'s' if len(accounts) != 1 else ''})" +
+          ("" if accounts else ": none yet; choose This PC, launch Orbit and sign in once"))
     if status == "ELF" and os.path.isfile(_oracle_path(run)):
         try:
             print(f"profile: {len(json.dumps(guardian()))} bytes decoded")
@@ -1324,14 +2451,33 @@ def check_report():
 
 
 def main():
-    os.makedirs(WORK, exist_ok=True)
+    problem = hosted_problem() if HOSTED else None
+    if not problem:
+        try:
+            bind = bind_address()
+        except ValueError as e:
+            problem = str(e)
+    if problem:
+        sys.exit(f"D1 item manager: {problem}")
+    if HOSTED:
+        os.makedirs(DATA, exist_ok=True)
+        problem = data_tree_problem()
+        if problem:
+            sys.exit(f"D1 item manager: {problem}")
+    if HOSTED:
+        _harden_children()
+    os.makedirs(W(WORK), exist_ok=True)
+    # Names and descriptions are downloaded once, on the first start (--check only with --fetch).
+    if "--check" not in sys.argv or "--fetch" in sys.argv:
+        ensure_names()
     ITEMS.update(load_items())
+    NAMES_STATUS["names"] = any(i["name"] for i in ITEMS.values())
     if "--check" not in sys.argv:
         print(f"{len(ITEMS)} items, {sum(1 for i in ITEMS.values() if i['name'])} named")
     if "--check" in sys.argv:
         check_report()
         return
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    server = ThreadingHTTPServer((bind, PORT), Handler)
 
     def warm():  # the first read of the Guardian decodes every item once
         try:
@@ -1340,8 +2486,19 @@ def main():
         except Exception:
             pass
     threading.Thread(target=warm, daemon=True).start()
+
+    def watch():  # a saved clan reaches the Guardian once the servers are stopped
+        while True:
+            try:
+                with LOCK:
+                    watch_clan()
+            except Exception:
+                pass
+            time.sleep(5)
+    if not HOSTED:  # hosted mode writes no clan into the store
+        threading.Thread(target=watch, daemon=True).start()
     print(f"D1 item manager: http://127.0.0.1:{PORT}  (close this window to stop)")
-    if "--no-browser" not in sys.argv:
+    if "--no-browser" not in sys.argv and not HOSTED:
         import webbrowser
         webbrowser.open(f"http://127.0.0.1:{PORT}")
     server.serve_forever()

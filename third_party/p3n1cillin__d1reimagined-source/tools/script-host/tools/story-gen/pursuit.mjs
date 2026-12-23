@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { READY } from "../strike-gen/build.mjs";
-import { buildBatch7, el, sections } from "./batch7_common.mjs";
+import { buildBatch7 } from "./batch7_common.mjs";
+import { arr, flow } from "./ref_flow.mjs";
 
 export const W = "mission_pursuit";
 // The regions are slice sets' own names (baby_dock 8, dock 48, thieves_den 184). No name was found for the mission's three encounter
@@ -11,6 +12,7 @@ const POOL = "bundle_6d57825c";
 const CLIFF = "bundle_53a9d3d7";
 const DEN = "bundle_a4930efa";
 
+const MAIN = "main_objective";
 const G = (o) => `${o}.announce()\nsleep_until(${o}.reached())\n${o}.finish()`;
 
 export const spec = {
@@ -35,27 +37,30 @@ ${G("pike_trigger_volume_objective")}
 ${G("pool_trigger_volume_objective")}
 kill_tank_generic_objective.announce()
 ${POOL}.begin_pool()
-sleep_until(${POOL}.pool_cleared())
+sleep_until(${POOL}.is_tank_done())
 kill_tank_generic_objective.finish()`,
     },
     {
       name: "phase_dock_main",
       region: START,
       short: "Skolas, the summit",
-      comment: `the dock. Four objectives in the order one run of the live capture shows them: skolas_trigger_volume_objective (a goto, active in slice 8 and then 48), damage_skolas_generic_objective, summit_trigger_volume_objective (a goto) and kill_summit_generic_objective, the last three in slice 48. The cliff's bundle (${CLIFF}, served on the entry to slice 48) holds the squads, in the order that run shows them: the flat Dregs, then the cliff Shank exploders, the skiff, the first cliff Dreg and the servitors (the exploders and the skiff once their bundle triggers have fired: inferred from the row names), placed as the damage-Skolas objective starts and counted by it once dead (ours: nothing observed says what damages Skolas); the second and third cliff Dregs and the laser web objects are placed as the kill-summit objective starts and it is done once the Dregs are dead (ours). The flee performance of Skolas is declared; what it does is not in the rows. The phase's fallen door object is not written.`,
+      comment: `the dock. Four objectives: the Skolas goto, damage Skolas, the summit goto and kill the summit. The phase makes its fallen door shut (device position 0) and starts the dock table of the cliff bundle (${CLIFF}); reaching Skolas opens the door (position 1) and starts the chase table, and once Skolas is counted as gone the summit objectives follow; kill-summit ends when the summit's captain is dead, which takes the laser web down. The Ghost's lines, the music and Skolas's performances are not written (the performance rows are declared only). Skolas counts as gone once his flee trigger fires or he is dead.`,
       objectives: ["skolas_trigger_volume_objective", "damage_skolas_generic_objective", "summit_trigger_volume_objective", "kill_summit_generic_objective"],
+      decls: [["object", "fallen_door_object"]],
       encs: [CLIFF],
-      body: `${G("skolas_trigger_volume_objective")}
+      body: `fallen_door_object.create()
+${CLIFF}.begin_dock()
+skolas_trigger_volume_objective.announce()
+sleep_until(skolas_trigger_volume_objective.reached())
+skolas_trigger_volume_objective.finish()
+fallen_door_object.set_device_position(1)
 damage_skolas_generic_objective.announce()
-${CLIFF}.begin_flat()
-sleep_until(${CLIFF}.flat_cleared())
-${CLIFF}.begin_cliff()
-sleep_until(${CLIFF}.cliff_cleared())
+${CLIFF}.begin_skolas()
+sleep_until(${CLIFF}.is_skolas_fled())
 damage_skolas_generic_objective.finish()
 ${G("summit_trigger_volume_objective")}
 kill_summit_generic_objective.announce()
-${CLIFF}.begin_summit()
-sleep_until(${CLIFF}.summit_cleared())
+sleep_until(${CLIFF}.is_summit_cleared())
 kill_summit_generic_objective.finish()`,
     },
     {
@@ -65,9 +70,9 @@ kill_summit_generic_objective.finish()`,
       comment: `the ledge. One objective, ledge_trigger_volume_objective (a goto), active in slice 48 and then 184. The den's bundle (${DEN}, served on the entry to slice 184) holds the ledge squads, in the order that run shows them: Skolas's squad, the ledge skiff and the first ledge Dreg. They are placed once the bundle's intro-spawn trigger has fired (inferred from the row name); the phase waits for the skiff and the Dreg to be dead (ours), then for the bundle's ledge trigger and Skolas's flee trigger (inferred from the row names; trigger firing is never on the wire). Skolas's squad is not waited on: Skolas flees (inferred from the trigger's name). The flee performance and the skiff's entry and exit points are not written.`,
       objectives: ["ledge_trigger_volume_objective"],
       encs: [DEN],
-      body: `${G("ledge_trigger_volume_objective")}
-${DEN}.begin_ledge()
-sleep_until(${DEN}.ledge_cleared())`,
+      body: `${DEN}.begin_den()
+${G("ledge_trigger_volume_objective")}
+`,
     },
     {
       name: "phase_thieves_den_boss",
@@ -77,12 +82,10 @@ sleep_until(${DEN}.ledge_cleared())`,
       objectives: ["kill_mesa_generic_objective", "kill_pit_generic_objective"],
       encs: [DEN],
       body: `kill_mesa_generic_objective.announce()
-${DEN}.begin_mesa()
-sleep_until(${DEN}.mesa_cleared())
+sleep_until(${DEN}.is_mesa_cleared())
 kill_mesa_generic_objective.finish()
 kill_pit_generic_objective.announce()
-${DEN}.begin_pit()
-sleep_until(${DEN}.pit_cleared())
+sleep_until(${DEN}.is_pit_cleared())
 kill_pit_generic_objective.finish()`,
     },
     {
@@ -90,9 +93,9 @@ kill_pit_generic_objective.finish()`,
       region: "thieves_den",
       short: "the end (inferred last)",
       outro: true,
-      comment: `the end of the mission. Inferred: the phase row has no objective and no other row, and nothing observable says what it does; it is placed last because its name says so (the order of the other four is what one run of the live capture shows). The phase waits a short time and completes the activity. The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder).`,
+      comment: `the end of the mission. Inferred: the phase row has no objective and no other row, and nothing observable says what it does; it is placed last because its name says so. It waits five seconds and completes the activity. The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: [],
-      body: `sleep(3)  # open value: ours
+      body: `sleep(5)
 set_activity_complete()`,
     },
   ],
@@ -100,17 +103,22 @@ set_activity_complete()`,
     {
       bundle: POOL,
       id: 0x6d57825c,
-      header: `The baby dock: the bundle 0x6d57825c (slice set 8; no name found for it). Written: the squads one run of the live capture shows change, in that order: the pool skiff, the first-wave Dreg squads 0 and 1 then 2 and 3, the second-wave Shank squads 0 and 1 then 2 and 3, the deck servitor, the two deck Shank shock-turret squads. Not written: the tunnel Dregs, the spider tank, the third pool wave (never change in that run), the skiff's entry and exit points, the firing areas and the squad groups: what places them is not in the rows.`,
+      header: `The baby dock: the bundle 0x6d57825c (slice set 8; no name found for it). begin_pool() runs two lanes from one table: the standing squads (tunnel dregs, the deck's servitor and turret shanks, the spider tank) and the two skiff runs at the pool (the skiff squad is placed, its flight is not written). The phase is done once the spider tank is dead. Not written: the deck's change of task when a turret pack loses a shank. The second-wave shank squads of one run of the live capture are not placed.`,
       body(e) {
-        return sections(e, {
-          pool: [
-            { pw: ["pool_skiff_squad"] },
-            { pw: el(e, "pool_wave1_dreg_squads", 0, 1) },
-            { pw: el(e, "pool_wave1_dreg_squads", 2, 3) },
-            { pw: el(e, "pool_wave2_shank_squads", 0, 1) },
-            { pw: el(e, "pool_wave2_shank_squads", 2, 3) },
-            { pw: el(e, "deck_servitor_major_squads", 0) },
-            { pw: el(e, "deck_shank_shock_turret_squads", 0, 1) },
+        e.decl("objective", MAIN);
+        const w1 = arr(e, "pool_wave1_dreg_squads");
+        const vandals = arr(e, "pool_wave3_vandal_squads");
+        const captains = arr(e, "pool_wave3_captain_squads");
+        e.sq("pool_spider_tank_squad", "deck_servitor_major_squads", "pool_skiff_squad");
+        return flow(e, {
+          entry: "begin_pool",
+          objective: MAIN,
+          lanes: [
+            [{ put: arr(e, "tunnel_dreg_squads"), task: "tunnel_dreg_task" }, { put: ["pool_spider_tank_squad"], task: "pool_spider_tank_task" },
+              { put: ["deck_servitor_major_squads[0]"], task: 0xE94F0FDF }, { put: arr(e, "deck_shank_shock_turret_squads"), task: "deck_shank_shock_turret_task" },
+              { dead: ["pool_spider_tank_squad"] }, { mark: "tank_done" }],
+            [9, { put: ["pool_skiff_squad"], task: null }, 6, { put: w1.slice(0, 2), task: "pool_wave1_dreg_task" }, 5, { put: w1.slice(2), task: "pool_wave1_dreg_task" },
+              5, 5.6, 6.3, { put: vandals.slice(0, 2), task: "pool_wave3_vandal_task" }, 3.9, { put: vandals.slice(2), task: "pool_wave3_vandal_task" }, 4.3, { put: [captains[1]], task: "pool_wave3_captain_task" }],
           ],
         });
       },
@@ -118,54 +126,72 @@ set_activity_complete()`,
     {
       bundle: CLIFF,
       id: 0x53a9d3d7,
-      header: `The cliff: the bundle 0x53a9d3d7 (slice set 48; no name found for it). Written: the squads one run of the live capture shows change, in that order: the flat Dregs 0 to 2, the cliff Shank exploders 0 to 3, the cliff skiff, the cliff Dreg 0, the cliff servitors 0 and 1, the cliff Dregs 1 and 2, then the nine laser web objects; the two cliff triggers with volumes it crosses (cliff_shank_exploder_player_trigger and cliff_skiff_player_trigger); and the flee performance of Skolas, declared and not driven (its verbs are not in the rows). Not written: Skolas's squad and the flee trigger of this bundle, the cliff Shank snipers, the summit Vandals and captain, the skiff's entry and exit points, the teleport point, the kill volumes, the dock monitor, the firing areas and the squad groups: one run of the live capture does not show them change and what places them is not in the rows.`,
+      header: `The cliff: the bundle 0x53a9d3d7 (slice set 48; no name found for it). begin_dock() puts Skolas, the flat's dregs, the cliff snipers and the summit's vandals and captain on their tasks, makes the laser web and takes it down once the summit's captain is dead; the exploder volume and the skiff volume each have a lane of their own. The flee trigger is armed there too, so a party that crosses it early still counts. begin_skolas() is the chase: the pushers go, and once the flee trigger has fired (inferred from its name) or Skolas is dead, whichever is first, his squad is removed and he counts as gone. Unknown: the cue the flee performance is started with (the export holds only the row's name, so it is not driven), and whether the client takes a standing Skolas out of the world on the removal (not seen in game). Not written: the teleport point sequence, the skiff's flight.`,
       body(e) {
         e.trig(
           "cliff_shank_exploder_player_trigger:cliff_shank_exploder_trigger_volume",
-          "cliff_skiff_player_trigger:cliff_skiff_trigger_volume"
+          "cliff_skiff_player_trigger:cliff_skiff_trigger_volume",
+          "skolas_flee_player_trigger:skolas_flee_trigger_volume"
         );
         e.decl("performance", "skolas_flee_performance");
+        e.decl("objective", MAIN);
         const web = ["laserweb_object", "laserweb_pusher_1_object", "laserweb_pusher_2_object", ...[1, 2, 3, 4, 5, 6].map((n) => `laserweb_nutblock_${n}_object`)];
-        return sections(e, {
-          flat: [{ pw: el(e, "flat_dreg_squads", 0, 1, 2) }],
-          cliff: [
-            { g: "cliff_shank_exploder_player_trigger" },
-            { p: el(e, "cliff_shank_exploder_squads", 0, 1, 2, 3) },
-            { g: "cliff_skiff_player_trigger" },
-            { p: ["cliff_skiff_squad"] },
-            { p: el(e, "cliff_dreg_squads", 0) },
-            { p: el(e, "cliff_servitor_squads", 0, 1) },
-            { w: [...el(e, "cliff_shank_exploder_squads", 0, 1, 2, 3), "cliff_skiff_squad", ...el(e, "cliff_dreg_squads", 0), ...el(e, "cliff_servitor_squads", 0, 1)] },
+        e.obj(...web);
+        const dregs = arr(e, "cliff_dreg_squads");
+        e.sq("skolas_squad", "cliff_skiff_squad", "summit_captain_major_squads");
+        const dock = flow(e, {
+          entry: "begin_dock",
+          objective: MAIN,
+          lanes: [
+            [...web.map((o) => `${o}.create()`),
+              { put: ["skolas_squad"], task: null }, { put: arr(e, "flat_dreg_squads"), task: "flat_dreg_task" }, { put: arr(e, "cliff_shank_sniper_squads"), task: "cliff_shank_sniper_task" },
+              { put: arr(e, "summit_vandal_squads"), task: "summit_vandal_task" }, { put: ["summit_captain_major_squads[0]"], task: "summit_captain_major_task" },
+              { dead: ["summit_captain_major_squads[0]"] }, "laserweb_object.set_device_position(1)", ...web.slice(1).map((o) => `${o}.delete_object()`), { mark: "summit_cleared" }],
+            [{ on: "skolas_flee_player_trigger" }, { mark: "skolas_flee_crossed" }],
+            [{ on: "cliff_shank_exploder_player_trigger" }, { put: arr(e, "cliff_shank_exploder_squads"), task: "cliff_shank_exploder_task" }],
+            [{ on: "cliff_skiff_player_trigger" }, { put: ["cliff_skiff_squad"], task: null }, 4.2, { put: [dregs[0]], task: "cliff_dreg_task" }, 5.2, { put: arr(e, "cliff_servitor_squads"), task: "cliff_servitor_task" },
+              3.8, { put: [dregs[1]], task: "cliff_dreg_task" }, 5.2, { put: [dregs[2]], task: "cliff_dreg_task" }],
           ],
-          summit: [{ pw: el(e, "cliff_dreg_squads", 1) }, { pw: el(e, "cliff_dreg_squads", 2) }, { c: web }],
         });
+        const chase = flow(e, {
+          entry: "begin_skolas",
+          objective: MAIN,
+          lanes: [["laserweb_pusher_1_object.delete_object()", "laserweb_pusher_2_object.delete_object()", 
+            "sleep_until(skolas_flee_crossed or squads_dead([skolas_squad], []))", "skolas_squad.remove()", { mark: "skolas_fled" }]],
+        });
+        return `${dock}\n\n${chase}`;
       },
     },
     {
       bundle: DEN,
       id: 0xa4930efa,
-      header: `The thieves' den: the bundle 0xa4930efa (slice set 184; no name found for it). Written: the squads one run of the live capture shows change, in that order: Skolas's squad, the ledge skiff, the ledge Dreg 0; the pit's first wave (Shank snipers 0 and 1, Dregs 0 and 1, Vandals 0 and 1, the blade captain, major captains 0 and 1), second wave (Shank exploders 0 and 1, the stealth Vandal, the major servitor) and third wave (Shank turrets 0 and 1, major Vandals 0 and 1, the spear captain); the mesa captain and Dregs 0 and 1; and the three triggers with volumes it crosses (intro_spawn_player_trigger, ledge_player_trigger, skolas_flee_player_trigger). Not written: the flee performance, the pit announce audio and nav point, the skiff's entry and exit points, the firing areas and the squad groups: one run of the live capture does not show them change and what places them is not in the rows.`,
+      header: `The thieves' den: the bundle 0xa4930efa (slice set 184; no name found for it). begin_den() runs three lanes: the mesa's standing squads, the ledge arrival (Skolas, the ledge skiff and dreg) at the intro trigger, and the pit, which opens in three rounds once the mesa's captain is dead. A round is sent as a group and the next one starts two seconds after the last of it is dead; the dregs and majors that come in more than one round are re-placed.`,
       body(e) {
-        e.trig(
-          "intro_spawn_player_trigger:intro_spawn_trigger_volume",
-          "ledge_player_trigger:ledge_trigger_volume",
-          "skolas_flee_player_trigger:skolas_flee_trigger_volume"
-        );
-        return `${sections(e, {
-          ledge: [
-            { g: "intro_spawn_player_trigger" },
-            { p: ["skolas_squad", "ledge_skiff_squad", ...el(e, "ledge_dreg_squads", 0)] },
-            { w: ["ledge_skiff_squad", ...el(e, "ledge_dreg_squads", 0)] },
-            { g: "ledge_player_trigger" },
-            { g: "skolas_flee_player_trigger" },
+        e.trig("intro_spawn_player_trigger:intro_spawn_trigger_volume");
+        e.decl("objective", MAIN);
+        e.sq("skolas_squad", "ledge_skiff_squad", "mesa_captain_spear_squad");
+        const A = (b) => arr(e, b);
+        const dregsP = A("pit_dreg_squads");
+        const majors = A("pit_captain_major_squads");
+        const servitor = A("pit_servitor_major_squads");
+        const sniper = A("pit_shank_sniper_squads"), vandal = A("pit_vandal_squads"), blade = A("pit_captain_blade_squads");
+        const exploder = A("pit_shank_exploder_squads"), stealth = A("pit_vandal_stealth_squads");
+        const turret = A("pit_shank_turret_squads"), vmajor = A("pit_vandal_major_squads"), spear = A("pit_captain_spear_squads");
+        return flow(e, {
+          entry: "begin_den",
+          objective: MAIN,
+          lanes: [
+            [{ put: ["mesa_captain_spear_squad"], task: "mesa_captain_spear_task" }, { put: A("mesa_dreg_squads"), task: "mesa_dreg_task" }],
+            [{ on: "intro_spawn_player_trigger" }, { put: ["skolas_squad"], task: "skolas_task" }, { put: ["ledge_skiff_squad"], task: null }, { put: A("ledge_dreg_squads"), task: "ledge_dreg_task" }],
+            [{ dead: ["mesa_captain_spear_squad"] }, { mark: "mesa_cleared" }, 2,
+              { put: [...sniper, ...dregsP, ...vandal], task: "pit_fodder_task" }, { put: blade, task: "pit_melee_task" }, { put: majors, task: "pit_anchor_task" },
+              { dead: [...sniper, ...dregsP, ...vandal, ...blade, ...majors] }, 2,
+              { put: exploder, task: "pit_melee_task" }, { put: dregsP, task: "pit_fodder_task", verb: "respawn" }, { put: stealth, task: "pit_melee_task" }, { put: servitor, task: "pit_anchor_task" }, { put: majors, task: "pit_anchor_task", verb: "respawn" },
+              { dead: [...exploder, ...dregsP, ...stealth, ...servitor, ...majors] }, 2,
+              { put: [...turret, ...vmajor], task: "pit_fodder_task" }, { put: dregsP, task: "pit_fodder_task", verb: "respawn" }, { put: [...servitor, ...majors], task: "pit_anchor_task", verb: "respawn" }, { put: spear, task: "pit_anchor_task" },
+              { dead: [...turret, ...dregsP, ...vmajor, ...servitor, ...majors, ...spear] }, { mark: "pit_cleared" }],
           ],
-          mesa: [{ pw: ["mesa_captain_spear_squad", ...el(e, "mesa_dreg_squads", 0, 1)] }],
-          pit: [
-            { pw: [...el(e, "pit_shank_sniper_squads", 0, 1), ...el(e, "pit_dreg_squads", 0, 1), ...el(e, "pit_vandal_squads", 0, 1), ...el(e, "pit_captain_blade_squads", 0), ...el(e, "pit_captain_major_squads", 0, 1)] },
-            { pw: [...el(e, "pit_shank_exploder_squads", 0, 1), ...el(e, "pit_vandal_stealth_squads", 0), ...el(e, "pit_servitor_major_squads", 0)] },
-            { pw: [...el(e, "pit_shank_turret_squads", 0, 1), ...el(e, "pit_vandal_major_squads", 0, 1), ...el(e, "pit_captain_spear_squads", 0)] },
-          ],
-        })}`;
+        });
       },
     },
   ],

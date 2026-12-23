@@ -11,14 +11,20 @@
 @activity_bundle(0xbf1d6e1a)
 bool landing_done = false
 squad sq_landing
+objective main_objective
+
+def arm_squad(sq):
+    sq.set_objective(main_objective)
 
 def place_group(squads):
     for sq in squads:
+        arm_squad(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            arm_squad(sq)
             sq.place()
 
 def place_squads(squads, groups):

@@ -75,6 +75,15 @@ pub fn parse_stun_ping(buf: &[u8]) -> Option<StunPing> {
     })
 }
 
+/// Recv errors that do not mean the socket is broken.
+fn is_transient_recv_error(kind: std::io::ErrorKind) -> bool {
+    use std::io::ErrorKind::*;
+    matches!(kind, ConnectionReset | ConnectionAborted | Interrupted | WouldBlock | TimedOut)
+}
+
+/// Other errors are retried (with a pause) this many times in a row before the listener stops.
+const MAX_CONSECUTIVE_RECV_ERRORS: u32 = 20;
+
 /// Bind `bind` and record every well-formed ping. Never answers: the client reads no reply.
 pub async fn serve(bind: SocketAddr, state: Arc<ServerState>) {
     let socket = match UdpSocket::bind(bind).await {
@@ -93,9 +102,12 @@ pub async fn serve(bind: SocketAddr, state: Arc<ServerState>) {
     );
 
     let mut buf = [0u8; 64];
+    let mut consecutive_errors = 0u32;
     loop {
         match socket.recv_from(&mut buf).await {
-            Ok((n, from)) => match parse_stun_ping(&buf[..n]) {
+            Ok((n, from)) => {
+                consecutive_errors = 0;
+                match parse_stun_ping(&buf[..n]) {
                 Some(ping) => {
                     let first = state.signaling_observation(&ping.npid).is_none();
                     state.observe_signaling(&ping.npid, from);
@@ -114,10 +126,24 @@ pub async fn serve(bind: SocketAddr, state: Arc<ServerState>) {
                     }
                 }
                 None => debug!(from = %from, bytes = n, "ignored non-StunPing datagram"),
-            },
+                }
+            }
             Err(e) => {
-                warn!("signaling recv failed: {e}");
-                return;
+                // On Windows an ICMP port-unreachable for an earlier send surfaces here as a recv
+                // error; it says nothing about the socket. Keep listening.
+                if is_transient_recv_error(e.kind()) {
+                    debug!("signaling recv: transient error ignored: {e}");
+                    // never spin hot if the error repeats
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    continue;
+                }
+                consecutive_errors += 1;
+                warn!("signaling recv failed ({consecutive_errors}/{MAX_CONSECUTIVE_RECV_ERRORS}): {e}");
+                if consecutive_errors >= MAX_CONSECUTIVE_RECV_ERRORS {
+                    warn!("signaling listener giving up after repeated recv errors");
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
             }
         }
     }
@@ -133,6 +159,17 @@ mod tests {
         v[1..1 + npid.len()].copy_from_slice(npid.as_bytes());
         v[17..21].copy_from_slice(&ip);
         v
+    }
+
+    #[test]
+    fn a_connection_reset_does_not_end_the_listener() {
+        use std::io::ErrorKind::*;
+        for k in [ConnectionReset, ConnectionAborted, Interrupted, WouldBlock, TimedOut] {
+            assert!(is_transient_recv_error(k), "{k:?}");
+        }
+        for k in [PermissionDenied, InvalidInput, NotConnected] {
+            assert!(!is_transient_recv_error(k), "{k:?}");
+        }
     }
 
     #[test]

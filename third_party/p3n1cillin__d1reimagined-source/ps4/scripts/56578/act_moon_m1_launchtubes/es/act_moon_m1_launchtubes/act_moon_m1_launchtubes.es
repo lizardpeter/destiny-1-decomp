@@ -21,8 +21,8 @@
 #   act_moon_m1_launchtubes_mission3.esp  phase_moonbase               the moonbase terminal
 #   act_moon_m1_launchtubes_mission4.esp  phase_goto_launchtubes       go to the launch tubes
 #   act_moon_m1_launchtubes_mission5.esp  phase_3_launchtubes          find the Guardian, the button
-#   act_moon_m1_launchtubes_mission6.esp  phase_door_launchtubes       kill them all at the gate
-#   act_moon_m1_launchtubes_mission7.esp  phase_4_launchtubes          the cinematic (inferred here)
+#   act_moon_m1_launchtubes_mission6.esp  phase_4_launchtubes          the cinematic
+#   act_moon_m1_launchtubes_mission7.esp  phase_door_launchtubes       kill them all at the gate
 #   act_moon_m1_launchtubes_mission8.esp  phase_5_launchtubes          the ghost trigger, the kill
 #   act_moon_m1_launchtubes_mission9.esp  phase_launchtubes_complete   the ghost button, the end
 #
@@ -49,8 +49,8 @@
 @phase("phase_moonbase", "accelerator")
 @phase("phase_goto_launchtubes", "moonbase")
 @phase("phase_3_launchtubes", "launchtubes")
-@phase("phase_door_launchtubes", "launchtubes")
 @phase("phase_4_launchtubes", "launchtubes")
+@phase("phase_door_launchtubes", "launchtubes")
 @phase("phase_5_launchtubes", "launchtubes")
 @phase("phase_launchtubes_complete", "launchtubes")
 
@@ -59,8 +59,8 @@ act_moon_m1_launchtubes_mission2 phase_1_accelerator
 act_moon_m1_launchtubes_mission3 phase_moonbase
 act_moon_m1_launchtubes_mission4 phase_goto_launchtubes
 act_moon_m1_launchtubes_mission5 phase_3_launchtubes
-act_moon_m1_launchtubes_mission6 phase_door_launchtubes
-act_moon_m1_launchtubes_mission7 phase_4_launchtubes
+act_moon_m1_launchtubes_mission6 phase_4_launchtubes
+act_moon_m1_launchtubes_mission7 phase_door_launchtubes
 act_moon_m1_launchtubes_mission8 phase_5_launchtubes
 act_moon_m1_launchtubes_mission9 phase_launchtubes_complete
 

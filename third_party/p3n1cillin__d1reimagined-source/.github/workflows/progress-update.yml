@@ -1,0 +1,71 @@
+# Daily: the progress map follows what testers finish on Our servers.
+# Reads the hosted completions table (counts per activity, no player data) and the testers' mission notes table
+# (counts per mission, from the notes behind #mission-status) from the URLs in the repository variables
+# COMPLETIONS_URL and MISSION_NOTES_URL,
+# moves every activity that testers played to its script's completion (or whose notes all pass) to "works in
+# game" (tools/progress/d1-coverage-hosted.py; never demotes), regenerates the charts and opens a PR that
+# merges itself once the required checks pass. A PR opened with this token starts no workflows, so the job
+# starts CI and the conventions check itself, as rolling-release does for its gate.
+name: Progress update
+
+on:
+  schedule:
+    - cron: "40 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: progress-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    if: github.repository == 'p3n1cillin/project-tiger-source'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      URL: ${{ vars.COMPLETIONS_URL }}
+      NOTES_URL: ${{ vars.MISSION_NOTES_URL }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - name: Update the register and the charts
+        id: up
+        run: |
+          if [ -z "$URL" ]; then echo "::notice::COMPLETIONS_URL is not set; nothing to do"; exit 0; fi
+          python3 -I tools/progress/d1-coverage-hosted.py "$URL" ${NOTES_URL:+"$NOTES_URL"}
+          today="$(date -u +%F)"
+          python3 -I tools/progress/d1-progress.py --record --source "Our servers" --date "$today"
+          python3 -I tools/progress/d1-progress.py
+          if git diff --quiet; then echo "No change."; exit 0; fi
+          python3 -m unittest -q tests.test_coverage_register tests.test_progress_charts tests.test_coverage_hosted
+          echo "date=$today" >> "$GITHUB_OUTPUT"
+      - name: Open the PR and start its checks
+        if: steps.up.outputs.date != ''
+        env:
+          DAY: ${{ steps.up.outputs.date }}
+        run: |
+          branch="auto/progress-$DAY-$GITHUB_RUN_ID"
+          title="status: progress from Our servers, $DAY"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add -A ps4/status docs
+          git commit -qm "$title"
+          git push -f origin "$branch"
+          printf '%s\n' "## What" \
+            "Daily update of the coverage register and the progress charts from the hosted completions table: every activity that testers played to its script's completion on Our servers is now works in game. Made by .github/workflows/progress-update.yml." \
+            "" "## Tested" "pytest coverage register, progress charts, coverage hosted." \
+            "" "## Seen in the game" "By testers on Our servers (hosted logs, private)." \
+            "" "## Checklist" "- [x] No game material" "- [x] AI-assisted: no (automation)" > body.md
+          gh pr create --base main --head "$branch" --title "$title" --body-file body.md
+          pr="$(gh pr view "$branch" --json number --jq .number)"
+          gh workflow run ci.yml --ref "$branch"
+          gh workflow run conventions.yml --ref "$branch" -f pr="$pr"
+          gh pr merge "$pr" --squash --auto

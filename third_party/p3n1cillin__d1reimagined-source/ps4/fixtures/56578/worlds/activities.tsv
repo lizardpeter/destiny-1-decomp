@@ -75,9 +75,9 @@ index	hash	name	type	world	start_region	start_source	start_public	private_start	
 72	0xb70aca6c	Fallen S.A.B.E.R.	Strike	strike_reliquary	88	capture of 288	1	8	0xf29221f5	generated	client's activity definition names it
 73	0xab4b382b	The Sunless Cell	Strike	strike_pandora	152	capture of 291	1	0	0xf29221f5	generated	client's activity definition names it
 74	0x152bedd1	Shield Brothers	Strike	strike_overlord	152	capture of 294	1	0	0xf29221f5	generated	client's activity definition names it
-75	0x494032b9	Dust Palace	Strike	mars_portal_1_com01	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said mars_portal_1
-76	0x6e03eeee	Cerberus Vae III	Strike	mars_portal_2_com01	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name and description said mars_portal_2
-77	0xb2367e7f	The Undying Mind	Strike	mars_portal_3_com01	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it
+75	0x494032b9	Dust Palace	Strike	mars_portal_1_com01	48	the script's start slice set	1	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said mars_portal_1
+76	0x6e03eeee	Cerberus Vae III	Strike	mars_portal_2_com01	112	the script's start slice set	1	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name and description said mars_portal_2
+77	0xb2367e7f	The Undying Mind	Strike	mars_portal_3_com01	88	the script's start slice set	0	0	0xf29221f5	generated	client's activity definition names it
 78	0xcc01ce00	The Devils' Lair	Strike	cosmo_portal_1	160	capture of 302	1	8	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name
 79	0xcc01ce03	The Will of Crota	Strike	cosmo_portal_2	88	capture of 303	1	8	0x4786c0e0	generated	client's activity definition names it
 80	0x3b4a9696	Dust Palace	Strike	mars_portal_1	48	capture of 304	1	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name
@@ -88,11 +88,11 @@ index	hash	name	type	world	start_region	start_source	start_public	private_start	
 85	0xaca2e82a	The Nexus	Strike	venus_portal_1	120	capture of 309	1	0	0xf29221f5	generated	client's activity definition names it; 2014 table, same name and description
 86	0xaca2e829	Winter's Run	Strike	venus_portal_2	24	capture of 310	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name
 87	0x75aaf5c8	Blighted Chalice	Strike	strike_kingpin	112	capture of 340	0	24	0x4786c0e0	generated	client's activity definition names it
-88	0xaa934392	Winter's Run	Strike	venus_portal_2_redux	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said venus_portal_2
+88	0xaa934392	Winter's Run	Strike	venus_portal_2_redux	24	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said venus_portal_2
 89	0xbc7afc7a	Echo Chamber	Strike	strike_tracker	224	capture of 297	1	0	0x4786c0e0	generated	client's activity definition names it
-90	0x3148876e	The Wretched Eye	Strike	strike_oath	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
-91	0xe61f08e8	Sepiks Perfected	Strike	strike_starfish	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it
-92	0xf648fc81	The Abomination Heist	Strike	strike_turtle_dlc03	24	stand-in: first private slice set	0	24	0xf29221f5	generated	client's activity definition names it
+90	0x3148876e	The Wretched Eye	Strike	strike_oath	24	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it
+91	0xe61f08e8	Sepiks Perfected	Strike	strike_starfish	112	the script's start slice set	1	0	0xf29221f5	generated	client's activity definition names it
+92	0xf648fc81	The Abomination Heist	Strike	strike_turtle_dlc03	24	the script's start slice set	0	24	0xf29221f5	generated	client's activity definition names it
 93	0x09fa9d74	Patrol the Cosmodrome	ACTIVITY_TYPE_EXPLORE	patrol_deltas_com01	56	capture	1	8	0x0ec11855	cross-checked	live capture Patrol-Cosmodrome; client's activity definition agrees
 94	0xbf5654df	Patrol the Dreadnaught	ACTIVITY_TYPE_EXPLORE	hiveship_patrols_1	8	capture	1	0	0x78708b21	cross-checked	live capture Patrol.Silent-Scream; client's activity definition agrees
 95	0x8ef59712	Patrol Mars	ACTIVITY_TYPE_EXPLORE	patrol_plains_com01	144	capture	1	0	0xed129a7d	cross-checked	live capture batch 2026-11 (51539); client's activity definition agrees
@@ -160,8 +160,8 @@ index	hash	name	type	world	start_region	start_source	start_public	private_start	
 157	0xcb6532d1	Cathedral of Dusk	ACTIVITY_TYPE_PVP_FFA	pvp_tomb	0	only slice set	0	0	0xc2dacaf7	generated	client's activity definition names it
 158	0x581dcccc	Campus Martius	ACTIVITY_TYPE_PVP_FFA	pvp_srl_mars01	0	only slice set	0	0	0xc2dacaf7	generated	client's activity definition names it
 159	0x85b52306	Infinite Descent	ACTIVITY_TYPE_PVP_FFA	pvp_srl_venus01	0	only slice set	0	0	0xc2dacaf7	generated	client's activity definition names it
-160	0x6753fa21	King's Fall	ACTIVITY_TYPE_RAID	raid_epiphany	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
-161	0xd2ad6ded	King's Fall	ACTIVITY_TYPE_RAID	raid_epiphany	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
+160	0x6753fa21	King's Fall	ACTIVITY_TYPE_RAID	raid_epiphany	72	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it
+161	0xd2ad6ded	King's Fall	ACTIVITY_TYPE_RAID	raid_epiphany	72	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it
 162	0xc77330e9	The Lighthouse	ACTIVITY_TYPE_SOCIAL	mercury_social	0	stand-in: first slice set (all public)	1	-	0x40aebf90	generated	client's activity definition names it
 163	0xd6375334	Destiny Credits	CREDITS	-	-	-	-	-	-	missing evidence	client's activity definition names no world
 164	0x6e0dae89	A Guardian Rises	ACTIVITY_TYPE_STORY	act_cosmo_m0_highway	113	capture	0	0	0x4786c0e0	cross-checked	live capture A-Guardian-Rises; 2014 table, same name and description; client's activity definition agrees
@@ -213,7 +213,7 @@ index	hash	name	type	world	start_region	start_source	start_public	private_start	
 210	0xd39684a1	Siege of the Warmind	ACTIVITY_TYPE_STORY	act_cosmo_m6_rasputin	48	capture of 209	1	8	0x4786c0e0	generated	client's activity definition names it
 211	0xdd37b122	The Wakening	ACTIVITY_TYPE_STORY	act_moon_m7_selection	8	capture	1	24	0x4786c0e0	cross-checked	live capture The-Wakening; client's activity definition agrees
 212	0x1b1fb7e0	The Wakening	ACTIVITY_TYPE_STORY	act_moon_m7_selection	8	capture of 211	1	24	0x4786c0e0	generated	client's activity definition names it
-213	0x66365eb8	Ritual of Sacrifice	QUEST	quest_screw_dlc01	24	stand-in: first private slice set	0	24	0x4786c0e0	generated	client's activity definition names it
+213	0x66365eb8	Ritual of Sacrifice	QUEST	quest_screw_dlc01	88	the script's start slice set	0	24	0x4786c0e0	generated	client's activity definition names it
 214	0xaec1f80e	A Kell Rising	ACTIVITY_TYPE_STORY	mission_pursuit	8	capture	0	0	0x4786c0e0	cross-checked	live capture A-Kell-Rising; client's activity definition agrees
 215	0x057b90ac	A Kell Rising	ACTIVITY_TYPE_STORY	mission_pursuit	8	capture of 214	0	0	0x4786c0e0	generated	client's activity definition names it
 216	0xa64dc3f8	The Ruling House	ACTIVITY_TYPE_STORY	mission_pact	120	capture	0	8	0x4786c0e0	cross-checked	live capture The-Ruling-House; client's activity definition agrees
@@ -222,7 +222,7 @@ index	hash	name	type	world	start_region	start_source	start_public	private_start	
 219	0xd335e95f	Queen's Ransom	ACTIVITY_TYPE_STORY	mission_traitor	224	capture of 218	1	0	0x4786c0e0	generated	client's activity definition names it
 220	0x22915411	The Silent Fang	ACTIVITY_TYPE_STORY	quest_infidel	96	capture	1	8	0x4786c0e0	cross-checked	live capture The-Silent-Fang; client's activity definition agrees
 221	0x9369a39d	The Silent Fang	ACTIVITY_TYPE_STORY	quest_infidel	96	capture of 220	1	8	0x4786c0e0	generated	client's activity definition names it
-222	0xb4541f42	The Archon-Slayer	QUEST	quest_nightcrawler	24	stand-in: first private slice set	0	24	0x4786c0e0	generated	client's activity definition names it
+222	0xb4541f42	The Archon-Slayer	QUEST	quest_nightcrawler	112	the script's start slice set	0	24	0x4786c0e0	generated	client's activity definition names it
 223	0xd5230014	Wolves' Gambit	ACTIVITY_TYPE_STORY	quest_safari	80	capture	1	0	0x4786c0e0	cross-checked	live capture Wolves-Gambit; client's activity definition agrees
 224	0x4e0d9a1e	Wolves' Gambit	ACTIVITY_TYPE_STORY	quest_safari	80	capture of 223	1	0	0x4786c0e0	generated	client's activity definition names it
 225	0x69ab63e9	Tenebrous Tunnels	QUEST	quest_apollo	192	capture	1	0	0x4786c0e0	cross-checked	live capture batch 2026-11 (51539); client's activity definition agrees
@@ -250,22 +250,22 @@ index	hash	name	type	world	start_region	start_source	start_public	private_start	
 247	0xdcdb0713	A Ranger Found	QUEST_SOLO	mission_marathon_hunter	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
 248	0x3a82b685	Bound by Fire	QUEST_SOLO	mission_marathon_titan	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
 249	0x9eb5b770	Bottle the Arc	QUEST_SOLO	mission_marathon_warlock	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
-250	0x8b1a7813	Fear's Embrace	QUEST	mission_microwave	8	capture	0	0	0x4786c0e0	cross-checked	live capture batch 2026-11 (51539); client's activity definition agrees
-251	0x9bf38b3d	Fear's Embrace	QUEST	mission_microwave	8	capture of 250	0	0	0x4786c0e0	generated	client's activity definition names it
-252	0xf12e5790	Fear's Embrace	QUEST	mission_microwave	8	capture of 250	0	0	0x4786c0e0	generated	client's activity definition names it
+250	0x8b1a7813	Fear's Embrace	QUEST	mission_microwave	0	capture	0	0	0x4786c0e0	cross-checked	live capture batch 2026-11 (51539): the capturing client reports slice set 0 from the start and 8 only after about 225 s; client's activity definition agrees
+251	0x9bf38b3d	Fear's Embrace	QUEST	mission_microwave	0	capture of 250	0	0	0x4786c0e0	generated	client's activity definition names it
+252	0xf12e5790	Fear's Embrace	QUEST	mission_microwave	0	capture of 250	0	0	0x4786c0e0	generated	client's activity definition names it
 253	0x3fac5eaa	Blood in the Garden	QUEST	quest_nitrogen	200	capture	0	0	0x4786c0e0	cross-checked	live capture batch 2026-12a (51539); client's activity definition agrees
 254	0xece80ead	Enemy of My Enemy	ACTIVITY_TYPE_STORY	mission_omen	8	capture	0	0	0x4786c0e0	cross-checked	live capture Enemy-of-My-Enemy; client's activity definition agrees
 255	0xbec09a19	Enemy of My Enemy	ACTIVITY_TYPE_STORY	mission_omen	8	capture of 254	0	0	0x4786c0e0	generated	client's activity definition names it
 256	0x64834dbc	A New Den	QUEST	quest_oxygen	208	capture	1	0	0x4786c0e0	cross-checked	live capture batch 2026-11b (51539); client's activity definition agrees
 257	0x224a73f6	A New Den	QUEST	quest_oxygen	208	capture of 256	1	0	0x4786c0e0	generated	client's activity definition names it
-258	0xc5994c42	A Spark in Shadow	QUEST_SOLO	quest_paper	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
+258	0xc5994c42	A Spark in Shadow	QUEST_SOLO	quest_paper	97	first phase state	0	0	0x4786c0e0	generated	client's activity definition names it
 259	0x999ad287	Paradox	ACTIVITY_TYPE_STORY	mission_paradox	224	capture	0	0	0x4786c0e0	cross-checked	live capture batch 2026-11 (51539); client's activity definition agrees
 260	0x884b2e37	Paradox	ACTIVITY_TYPE_STORY	mission_paradox	224	capture	0	0	0x4786c0e0	cross-checked	live capture batch 2026-11b (51539); client's activity definition agrees
 261	0xcc05aeb6	Blighted Coven	QUEST	quest_peekaboo	56	capture	0	8	0x4786c0e0	cross-checked	live capture batch 2026-11b (51539); client's activity definition agrees
 262	0x9c71a784	Blighted Coven	QUEST	quest_peekaboo	56	capture of 261	0	8	0x4786c0e0	generated	client's activity definition names it
 263	0x3bf1dac0	The First Firewall	QUEST	quest_radium	88	capture	1	8	0x4786c0e0	cross-checked	live capture batch 2026-11b (51539); client's activity definition agrees
-264	0xa17126d7	A March of Fire	QUEST_SOLO	quest_rock	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
-265	0x549b33c5	A Ranger Lost	QUEST_SOLO	quest_scissors	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
+264	0xa17126d7	A March of Fire	QUEST_SOLO	quest_rock	121	first phase state	0	0	0x4786c0e0	generated	client's activity definition names it
+265	0x549b33c5	A Ranger Lost	QUEST_SOLO	quest_scissors	169	first phase state	0	0	0x4786c0e0	generated	client's activity definition names it
 266	0x77b7b95d	Kings of Decay	QUEST	quest_sightline	160	capture	1	8	0x4786c0e0	cross-checked	live capture batch 2026-11 (51539); client's activity definition agrees
 267	0x82fdf349	Kings of Decay	QUEST	quest_sightline	160	capture of 266	1	8	0x4786c0e0	generated	client's activity definition names it
 268	0x953d15fb	Last Rites	ACTIVITY_TYPE_STORY	mission_souvenir	32	capture	0	0	0x4786c0e0	cross-checked	live capture Last-Rites; client's activity definition agrees
@@ -298,10 +298,10 @@ index	hash	name	type	world	start_region	start_source	start_public	private_start	
 295	0xd51e1dca	Shield Brothers	ACTIVITY_TYPE_STRIKE	strike_overlord	152	capture of 294	1	0	0xf29221f5	generated	client's activity definition names it
 296	0x60dabc09	Shield Brothers	ACTIVITY_TYPE_STRIKE	strike_overlord	152	capture of 294	1	0	0xf29221f5	generated	client's activity definition names it
 297	0x4328fcca	Echo Chamber	ACTIVITY_TYPE_STRIKE	strike_tracker	224	capture	1	0	0x4786c0e0	cross-checked	live capture batch 2026-11 (51539); client's activity definition agrees
-298	0xa218af73	Dust Palace	ACTIVITY_TYPE_STRIKE_PLAYLIST	mars_portal_1_com01	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said mars_portal_1
-299	0xdadaa926	Cerberus Vae III	ACTIVITY_TYPE_STRIKE_PLAYLIST	mars_portal_2_com01	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name and description said mars_portal_2
-300	0xf9988d64	The Undying Mind	ACTIVITY_TYPE_STRIKE	mars_portal_3_com01	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it
-301	0x31b3e49d	The Undying Mind	ACTIVITY_TYPE_STRIKE_PLAYLIST	mars_portal_3_com01	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it
+298	0xa218af73	Dust Palace	ACTIVITY_TYPE_STRIKE_PLAYLIST	mars_portal_1_com01	48	the script's start slice set	1	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said mars_portal_1
+299	0xdadaa926	Cerberus Vae III	ACTIVITY_TYPE_STRIKE_PLAYLIST	mars_portal_2_com01	112	the script's start slice set	1	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name and description said mars_portal_2
+300	0xf9988d64	The Undying Mind	ACTIVITY_TYPE_STRIKE	mars_portal_3_com01	88	the script's start slice set	0	0	0xf29221f5	generated	client's activity definition names it
+301	0x31b3e49d	The Undying Mind	ACTIVITY_TYPE_STRIKE_PLAYLIST	mars_portal_3_com01	88	the script's start slice set	0	0	0xf29221f5	generated	client's activity definition names it
 302	0xfbfdf050	The Devils' Lair	ACTIVITY_TYPE_STRIKE	cosmo_portal_1	160	capture	1	8	0x4786c0e0	cross-checked	live capture The-Devils-Lair; 2014 table, same name; client's activity definition agrees
 303	0xfbfdf053	The Will of Crota	ACTIVITY_TYPE_STRIKE	cosmo_portal_2	88	capture	1	8	0x4786c0e0	cross-checked	live capture The-Will-of-Crota; client's activity definition agrees
 304	0x030ef566	Dust Palace	ACTIVITY_TYPE_STRIKE	mars_portal_1	48	capture	1	0	0x4786c0e0	cross-checked	live capture Dust-Palace; 2014 table, same name; client's activity definition agrees
@@ -326,12 +326,12 @@ index	hash	name	type	world	start_region	start_source	start_public	private_start	
 323	0xa9a7de7a	The Sunless Cell	ACTIVITY_TYPE_STRIKE_PLAYLIST	strike_pandora	152	capture of 291	1	0	0xf29221f5	generated	client's activity definition names it
 324	0xb47b3ff6	Shield Brothers	ACTIVITY_TYPE_STRIKE_PLAYLIST	strike_overlord	152	capture of 294	1	0	0xf29221f5	generated	client's activity definition names it
 325	0x9ce51d2b	Echo Chamber	ACTIVITY_TYPE_STRIKE_PLAYLIST	strike_tracker	224	capture of 297	1	0	0x4786c0e0	generated	client's activity definition names it
-326	0x0961959c	Dust Palace	ACTIVITY_TYPE_STRIKE_PLAYLIST	mars_portal_1_com01	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said mars_portal_1
-327	0x823334e3	Cerberus Vae III	ACTIVITY_TYPE_STRIKE_PLAYLIST	mars_portal_2_com01	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name and description said mars_portal_2
-328	0x13c299a2	The Undying Mind	ACTIVITY_TYPE_STRIKE_PLAYLIST	mars_portal_3_com01	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it
+326	0x0961959c	Dust Palace	ACTIVITY_TYPE_STRIKE_PLAYLIST	mars_portal_1_com01	48	the script's start slice set	1	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said mars_portal_1
+327	0x823334e3	Cerberus Vae III	ACTIVITY_TYPE_STRIKE_PLAYLIST	mars_portal_2_com01	112	the script's start slice set	1	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name and description said mars_portal_2
+328	0x13c299a2	The Undying Mind	ACTIVITY_TYPE_STRIKE_PLAYLIST	mars_portal_3_com01	88	the script's start slice set	0	0	0xf29221f5	generated	client's activity definition names it
 329	0x8df84c41	The Shadow Thief	ACTIVITY_TYPE_STRIKE_PLAYLIST	strike_vampire	24	capture of 308	0	24	0xf29221f5	generated	client's activity definition names it
 330	0x7b8b5941	Blighted Chalice	ACTIVITY_TYPE_STRIKE_PLAYLIST	strike_kingpin	112	capture of 340	0	24	0x4786c0e0	generated	client's activity definition names it
-331	0x8258ae75	Winter's Run	ACTIVITY_TYPE_STRIKE_PLAYLIST	venus_portal_2_redux	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said venus_portal_2
+331	0x8258ae75	Winter's Run	ACTIVITY_TYPE_STRIKE_PLAYLIST	venus_portal_2_redux	24	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said venus_portal_2
 332	0x53b8cf38	Prison of Elders	ARENA	-	-	-	-	-	-	missing evidence	playlist: launches another activity
 333	0xf79034a8	Challenge of the Elders	ARENA_CHALLENGE	-	-	-	-	-	-	missing evidence	playlist: launches another activity
 334	0x63c62a1a	Challenge of the Elders	ARENA_CHALLENGE	-	-	-	-	-	-	missing evidence	playlist: launches another activity
@@ -342,7 +342,7 @@ index	hash	name	type	world	start_region	start_source	start_public	private_start	
 339	0x25b75587	Pretender to the Throne	QUEST	mission_rook	152	capture	1	0	0x4786c0e0	cross-checked	live capture batch 2026-11 (51539); client's activity definition agrees
 340	0x78882a7c	Blighted Chalice	ACTIVITY_TYPE_STRIKE	strike_kingpin	112	capture	0	24	0x4786c0e0	cross-checked	live capture batch 2026-11 (51539); client's activity definition agrees
 341	0xacb681d8	Blighted Chalice	ACTIVITY_TYPE_STRIKE	strike_kingpin	112	capture of 340	0	24	0x4786c0e0	generated	client's activity definition names it
-342	0xb9fa7e3e	Winter's Run	ACTIVITY_TYPE_STRIKE_PLAYLIST	venus_portal_2_redux	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said venus_portal_2
+342	0xb9fa7e3e	Winter's Run	ACTIVITY_TYPE_STRIKE_PLAYLIST	venus_portal_2_redux	24	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said venus_portal_2
 343	0x40cb1b93	Clash	ACTIVITY_TYPE_PVP_TEAM	-	-	-	-	-	-	missing evidence	playlist: launches another activity
 344	0x8431e527	Control	ACTIVITY_TYPE_PVP_DOM	-	-	-	-	-	-	missing evidence	playlist: launches another activity
 345	0x24a4f762	Supremacy	PVP_SUPREMACY	-	-	-	-	-	-	missing evidence	playlist: launches another activity
@@ -380,23 +380,23 @@ index	hash	name	type	world	start_region	start_source	start_public	private_start	
 377	0xb5fd7d07	Floating Gardens	ACTIVITY_TYPE_PVP_FFA	pvp_well	0	only slice set	0	0	0xc2dacaf7	generated	client's activity definition names it
 378	0x77cf07c4	Haakon Precipice	ACTIVITY_TYPE_PVP_FFA	pvp_srl_cosmo01	0	only slice set	0	0	0xc2dacaf7	generated	client's activity definition names it
 379	0xa896d162	Shining Sands	ACTIVITY_TYPE_PVP_FFA	pvp_srl_mercury01	0	only slice set	0	0	0xc2dacaf7	generated	client's activity definition names it
-380	0x0f8af752	Wrath of the Machine	ACTIVITY_TYPE_RAID	raid_promise	0	stand-in: first private slice set	0	0	0x24c67333	generated	client's activity definition names it
-381	0x52bb19d0	Wrath of the Machine	ACTIVITY_TYPE_RAID	raid_promise	0	stand-in: first private slice set	0	0	0x24c67333	generated	client's activity definition names it
+380	0x0f8af752	Wrath of the Machine	ACTIVITY_TYPE_RAID	raid_promise	168	the script's start slice set	0	0	0x24c67333	generated	client's activity definition names it
+381	0x52bb19d0	Wrath of the Machine	ACTIVITY_TYPE_RAID	raid_promise	168	the script's start slice set	0	0	0x24c67333	generated	client's activity definition names it
 382	0xa938696a	-	STORY_CINEMATIC	cinematic_peace	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
 383	0xfa8621da	Iron Temple	ACTIVITY_TYPE_SOCIAL	cinematic_efrideet	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
 384	0x29866189	-	STORY_CINEMATIC	cinematic_fall	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
 385	0x6af5e479	Rise of Iron: Prelude	CREDITS	-	-	-	-	-	-	missing evidence	client's activity definition names no world
 386	0x011d9448	King of the Mountain	STORY_CINEMATIC	-	-	-	-	-	-	missing evidence	client's activity definition names no world
-387	0x062b2eb8	King of the Mountain	ACTIVITY_TYPE_STORY	mission_pug	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
-388	0x10a30d52	King of the Mountain	ACTIVITY_TYPE_STORY	mission_pug	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
-389	0xbff1ca66	The Walls Come Down	ACTIVITY_TYPE_STORY	mission_beagle	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
-390	0x983a7534	The Walls Come Down	ACTIVITY_TYPE_STORY	mission_beagle	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
-391	0x91d27fae	The Plaguelands	ACTIVITY_TYPE_STORY	mission_hound	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
-392	0x0cfe824c	The Plaguelands	ACTIVITY_TYPE_STORY	mission_hound	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
-393	0x6a480e60	Download Complete	ACTIVITY_TYPE_STORY	mission_pitbull	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
-394	0xe13119ca	Download Complete	ACTIVITY_TYPE_STORY	mission_pitbull	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
-395	0x096a9722	The Iron Tomb	ACTIVITY_TYPE_STORY	mission_mutt	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
-396	0x19af39e0	The Iron Tomb	ACTIVITY_TYPE_STORY	mission_mutt	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
+387	0x062b2eb8	King of the Mountain	ACTIVITY_TYPE_STORY	mission_pug	9	first phase state	0	0	0x4786c0e0	generated	client's activity definition names it
+388	0x10a30d52	King of the Mountain	ACTIVITY_TYPE_STORY	mission_pug	9	first phase state	0	0	0x4786c0e0	generated	client's activity definition names it
+389	0xbff1ca66	The Walls Come Down	ACTIVITY_TYPE_STORY	mission_beagle	88	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it
+390	0x983a7534	The Walls Come Down	ACTIVITY_TYPE_STORY	mission_beagle	88	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it
+391	0x91d27fae	The Plaguelands	ACTIVITY_TYPE_STORY	mission_hound	112	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it
+392	0x0cfe824c	The Plaguelands	ACTIVITY_TYPE_STORY	mission_hound	112	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it
+393	0x6a480e60	Download Complete	ACTIVITY_TYPE_STORY	mission_pitbull	40	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it
+394	0xe13119ca	Download Complete	ACTIVITY_TYPE_STORY	mission_pitbull	40	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it
+395	0x096a9722	The Iron Tomb	ACTIVITY_TYPE_STORY	mission_mutt	40	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it
+396	0x19af39e0	The Iron Tomb	ACTIVITY_TYPE_STORY	mission_mutt	40	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it
 397	0xd1290de0	Iron Temple	ACTIVITY_TYPE_SOCIAL	-	-	-	-	-	-	missing evidence	playlist: launches another activity
 398	0x8a43dba2	Iron Temple	ACTIVITY_TYPE_SOCIAL	social_observatory	0	stand-in: first private slice set	0	0	0x40aebf90	generated	client's activity definition names it
 399	0x9509068e	Iron Temple	ACTIVITY_TYPE_SOCIAL	social_observatory_iron_banner	0	stand-in: first private slice set	0	0	0x40aebf90	generated	client's activity definition names it
@@ -426,15 +426,15 @@ index	hash	name	type	world	start_region	start_source	start_public	private_start	
 423	0x52292e6e	Inferno Elimination	Inferno Elimination	-	-	-	-	-	-	missing evidence	client's activity definition names no world
 424	0x15321d54	Patrol the Plaguelands	ACTIVITY_TYPE_EXPLORE	plaguelands_patrol	0	stand-in: first private slice set	0	0	0x3e8f7a4c	generated	client's activity definition names it
 425	0x5a75f57d	SIVA Crisis	Strike	-	-	-	-	-	-	missing evidence	playlist: launches another activity
-426	0xb8e131b2	The Wretched Eye	ACTIVITY_TYPE_STRIKE	strike_oath	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
-427	0x9ecc94c2	The Wretched Eye	Strike	strike_oath	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
-428	0xf47550b0	The Wretched Eye	ACTIVITY_TYPE_STRIKE	strike_oath	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
-429	0xcb0da88c	Sepiks Perfected	ACTIVITY_TYPE_STRIKE	strike_starfish	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it
-430	0x1cbaff48	Sepiks Perfected	Strike	strike_starfish	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it
-431	0x8e8461c6	Sepiks Perfected	ACTIVITY_TYPE_STRIKE	strike_starfish	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it
-432	0x1841e965	The Abomination Heist	ACTIVITY_TYPE_STRIKE	strike_turtle_dlc03	24	stand-in: first private slice set	0	24	0xf29221f5	generated	client's activity definition names it
-433	0x9fa911c7	The Abomination Heist	Strike	strike_turtle_dlc03	24	stand-in: first private slice set	0	24	0xf29221f5	generated	client's activity definition names it
-434	0xca38a541	The Abomination Heist	ACTIVITY_TYPE_STRIKE	strike_turtle_dlc03	24	stand-in: first private slice set	0	24	0xf29221f5	generated	client's activity definition names it
+426	0xb8e131b2	The Wretched Eye	ACTIVITY_TYPE_STRIKE	strike_oath	24	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it
+427	0x9ecc94c2	The Wretched Eye	Strike	strike_oath	24	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it
+428	0xf47550b0	The Wretched Eye	ACTIVITY_TYPE_STRIKE	strike_oath	24	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it
+429	0xcb0da88c	Sepiks Perfected	ACTIVITY_TYPE_STRIKE	strike_starfish	112	the script's start slice set	1	0	0xf29221f5	generated	client's activity definition names it
+430	0x1cbaff48	Sepiks Perfected	Strike	strike_starfish	112	the script's start slice set	1	0	0xf29221f5	generated	client's activity definition names it
+431	0x8e8461c6	Sepiks Perfected	ACTIVITY_TYPE_STRIKE	strike_starfish	112	the script's start slice set	1	0	0xf29221f5	generated	client's activity definition names it
+432	0x1841e965	The Abomination Heist	ACTIVITY_TYPE_STRIKE	strike_turtle_dlc03	24	the script's start slice set	0	24	0xf29221f5	generated	client's activity definition names it
+433	0x9fa911c7	The Abomination Heist	Strike	strike_turtle_dlc03	24	the script's start slice set	0	24	0xf29221f5	generated	client's activity definition names it
+434	0xca38a541	The Abomination Heist	ACTIVITY_TYPE_STRIKE	strike_turtle_dlc03	24	the script's start slice set	0	24	0xf29221f5	generated	client's activity definition names it
 435	0x7ce8254d	The Will of Crota	Strike	cosmo_portal_2	88	capture of 303	1	8	0x4786c0e0	generated	client's activity definition names it
 436	0x64773cdf	The Will of Crota	ACTIVITY_TYPE_STRIKE	cosmo_portal_2	88	capture of 303	1	8	0x4786c0e0	generated	client's activity definition names it
 437	0x5b011a54	Fallen S.A.B.E.R.	Strike	strike_reliquary	88	capture of 288	1	8	0xf29221f5	generated	client's activity definition names it
@@ -447,27 +447,27 @@ index	hash	name	type	world	start_region	start_source	start_public	private_start	
 444	0x075eca24	Echo Chamber	ACTIVITY_TYPE_STRIKE	strike_tracker	224	capture of 297	1	0	0x4786c0e0	generated	client's activity definition names it
 445	0x06f66688	The Shadow Thief	Strike	strike_vampire	24	capture of 308	0	24	0xf29221f5	generated	client's activity definition names it
 446	0x8d8e1806	The Shadow Thief	ACTIVITY_TYPE_STRIKE	strike_vampire	24	capture of 308	0	24	0xf29221f5	generated	client's activity definition names it
-447	0x0b9487ff	Dust Palace	Strike	mars_portal_1_com01	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said mars_portal_1
-448	0xca52b829	Dust Palace	ACTIVITY_TYPE_STRIKE	mars_portal_1_com01	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said mars_portal_1
-449	0x67b76e22	Cerberus Vae III	Strike	mars_portal_2_com01	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name and description said mars_portal_2
-450	0xeaf62110	Cerberus Vae III	ACTIVITY_TYPE_STRIKE	mars_portal_2_com01	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name and description said mars_portal_2
-451	0x725eed89	The Undying Mind	Strike	mars_portal_3_com01	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it
-452	0x09e2abb3	The Undying Mind	ACTIVITY_TYPE_STRIKE	mars_portal_3_com01	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it
+447	0x0b9487ff	Dust Palace	Strike	mars_portal_1_com01	48	the script's start slice set	1	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said mars_portal_1
+448	0xca52b829	Dust Palace	ACTIVITY_TYPE_STRIKE	mars_portal_1_com01	48	the script's start slice set	1	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said mars_portal_1
+449	0x67b76e22	Cerberus Vae III	Strike	mars_portal_2_com01	112	the script's start slice set	1	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name and description said mars_portal_2
+450	0xeaf62110	Cerberus Vae III	ACTIVITY_TYPE_STRIKE	mars_portal_2_com01	112	the script's start slice set	1	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name and description said mars_portal_2
+451	0x725eed89	The Undying Mind	Strike	mars_portal_3_com01	88	the script's start slice set	0	0	0xf29221f5	generated	client's activity definition names it
+452	0x09e2abb3	The Undying Mind	ACTIVITY_TYPE_STRIKE	mars_portal_3_com01	88	the script's start slice set	0	0	0xf29221f5	generated	client's activity definition names it
 453	0xc749d1a8	Blighted Chalice	Strike	strike_kingpin	112	capture of 340	0	24	0x4786c0e0	generated	client's activity definition names it
 454	0x85d13126	Blighted Chalice	ACTIVITY_TYPE_STRIKE	strike_kingpin	112	capture of 340	0	24	0x4786c0e0	generated	client's activity definition names it
-455	0xe842eb0e	Winter's Run	Strike	venus_portal_2_redux	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said venus_portal_2
-456	0xca94d794	Winter's Run	ACTIVITY_TYPE_STRIKE	venus_portal_2_redux	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said venus_portal_2
-457	0x1e5d00f1	Bad Blood	QUEST	mission_word	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
-458	0x85cf1f3c	A Khvostov Rising	QUEST	mission_memory	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
+455	0xe842eb0e	Winter's Run	Strike	venus_portal_2_redux	24	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said venus_portal_2
+456	0xca94d794	Winter's Run	ACTIVITY_TYPE_STRIKE	venus_portal_2_redux	24	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said venus_portal_2
+457	0x1e5d00f1	Bad Blood	QUEST	mission_word	8	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it
+458	0x85cf1f3c	A Khvostov Rising	QUEST	mission_memory	80	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it
 459	0xa350e5b6	A Symbol of Honor	QUEST	mission_research	0	only slice set	0	0	0x4786c0e0	generated	client's activity definition names it
 460	0xa32ec731	Beauty in Delivery	QUEST	mission_fireworks	0	only slice set	0	0	0x4786c0e0	generated	client's activity definition names it
 461	0xdc066134	Vanguard Nightfall	Strike	-	-	-	-	-	-	missing evidence	playlist: launches another activity
 462	0x22287890	Fallen S.A.B.E.R.	Strike	strike_reliquary	88	capture of 288	1	8	0xf29221f5	generated	client's activity definition names it
 463	0x643a5a4f	The Sunless Cell	Strike	strike_pandora	152	capture of 291	1	0	0xf29221f5	generated	client's activity definition names it
 464	0x17044d35	Shield Brothers	Strike	strike_overlord	152	capture of 294	1	0	0xf29221f5	generated	client's activity definition names it
-465	0x9f1899ed	Dust Palace	Strike	mars_portal_1_com01	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said mars_portal_1
-466	0xb544b582	Cerberus Vae III	Strike	mars_portal_2_com01	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name and description said mars_portal_2
-467	0x3d0205c3	The Undying Mind	Strike	mars_portal_3_com01	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it
+465	0x9f1899ed	Dust Palace	Strike	mars_portal_1_com01	48	the script's start slice set	1	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said mars_portal_1
+466	0xb544b582	Cerberus Vae III	Strike	mars_portal_2_com01	112	the script's start slice set	1	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name and description said mars_portal_2
+467	0x3d0205c3	The Undying Mind	Strike	mars_portal_3_com01	88	the script's start slice set	0	0	0xf29221f5	generated	client's activity definition names it
 468	0x894a6b4c	The Devils' Lair	Strike	cosmo_portal_1	160	capture of 302	1	8	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name
 469	0x894a6b4f	The Will of Crota	Strike	cosmo_portal_2	88	capture of 303	1	8	0x4786c0e0	generated	client's activity definition names it
 470	0xaf20211a	Dust Palace	Strike	mars_portal_1	48	capture of 304	1	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name
@@ -478,18 +478,18 @@ index	hash	name	type	world	start_region	start_source	start_public	private_start	
 475	0x26f1ccbe	The Nexus	Strike	venus_portal_1	120	capture of 309	1	0	0xf29221f5	generated	client's activity definition names it; 2014 table, same name and description
 476	0x26f1ccbd	Winter's Run	Strike	venus_portal_2	24	capture of 310	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name
 477	0xa0a761dc	Blighted Chalice	Strike	strike_kingpin	112	capture of 340	0	24	0x4786c0e0	generated	client's activity definition names it
-478	0xdf091676	Winter's Run	Strike	venus_portal_2_redux	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said venus_portal_2
+478	0xdf091676	Winter's Run	Strike	venus_portal_2_redux	24	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said venus_portal_2
 479	0x267ff846	Echo Chamber	Strike	strike_tracker	224	capture of 297	1	0	0x4786c0e0	generated	client's activity definition names it
-480	0xd3e6bb02	The Wretched Eye	Strike	strike_oath	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
-481	0x3e47a9fc	Sepiks Perfected	Strike	strike_starfish	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it
-482	0x62efe275	The Abomination Heist	Strike	strike_turtle_dlc03	24	stand-in: first private slice set	0	24	0xf29221f5	generated	client's activity definition names it
+480	0xd3e6bb02	The Wretched Eye	Strike	strike_oath	24	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it
+481	0x3e47a9fc	Sepiks Perfected	Strike	strike_starfish	112	the script's start slice set	1	0	0xf29221f5	generated	client's activity definition names it
+482	0x62efe275	The Abomination Heist	Strike	strike_turtle_dlc03	24	the script's start slice set	0	24	0xf29221f5	generated	client's activity definition names it
 483	0x4d11b2e4	Vanguard Nightfall	ACTIVITY_TYPE_NIGHTFALL	-	-	-	-	-	-	missing evidence	playlist: launches another activity
 484	0x0f7d7140	Fallen S.A.B.E.R.	ACTIVITY_TYPE_NIGHTFALL	strike_reliquary	88	capture of 288	1	8	0xf29221f5	generated	client's activity definition names it
 485	0x5b6aea9f	The Sunless Cell	ACTIVITY_TYPE_NIGHTFALL	strike_pandora	152	capture of 291	1	0	0xf29221f5	generated	client's activity definition names it
 486	0x5d5c5b85	Shield Brothers	ACTIVITY_TYPE_NIGHTFALL	strike_overlord	152	capture of 294	1	0	0xf29221f5	generated	client's activity definition names it
-487	0x0c0cd45d	Dust Palace	ACTIVITY_TYPE_NIGHTFALL	mars_portal_1_com01	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said mars_portal_1
-488	0x9c750d32	Cerberus Vae III	ACTIVITY_TYPE_NIGHTFALL	mars_portal_2_com01	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name and description said mars_portal_2
-489	0x91475c73	The Undying Mind	ACTIVITY_TYPE_NIGHTFALL	mars_portal_3_com01	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it
+487	0x0c0cd45d	Dust Palace	ACTIVITY_TYPE_NIGHTFALL	mars_portal_1_com01	48	the script's start slice set	1	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said mars_portal_1
+488	0x9c750d32	Cerberus Vae III	ACTIVITY_TYPE_NIGHTFALL	mars_portal_2_com01	112	the script's start slice set	1	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name and description said mars_portal_2
+489	0x91475c73	The Undying Mind	ACTIVITY_TYPE_NIGHTFALL	mars_portal_3_com01	88	the script's start slice set	0	0	0xf29221f5	generated	client's activity definition names it
 490	0xb7746e3c	The Devils' Lair	ACTIVITY_TYPE_NIGHTFALL	cosmo_portal_1	160	capture of 302	1	8	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name
 491	0xb7746e3f	The Will of Crota	ACTIVITY_TYPE_NIGHTFALL	cosmo_portal_2	88	capture of 303	1	8	0x4786c0e0	generated	client's activity definition names it
 492	0x0aff4e8a	Dust Palace	ACTIVITY_TYPE_NIGHTFALL	mars_portal_1	48	capture of 304	1	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name
@@ -500,26 +500,26 @@ index	hash	name	type	world	start_region	start_source	start_public	private_start	
 497	0x6184a42e	The Nexus	ACTIVITY_TYPE_NIGHTFALL	venus_portal_1	120	capture of 309	1	0	0xf29221f5	generated	client's activity definition names it; 2014 table, same name and description
 498	0x6184a42d	Winter's Run	ACTIVITY_TYPE_NIGHTFALL	venus_portal_2	24	capture of 310	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name
 499	0xbab6abcc	Blighted Chalice	ACTIVITY_TYPE_NIGHTFALL	strike_kingpin	112	capture of 340	0	24	0x4786c0e0	generated	client's activity definition names it
-500	0x0c7a54e6	Winter's Run	ACTIVITY_TYPE_NIGHTFALL	venus_portal_2_redux	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said venus_portal_2
+500	0x0c7a54e6	Winter's Run	ACTIVITY_TYPE_NIGHTFALL	venus_portal_2_redux	24	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said venus_portal_2
 501	0xcadc5836	Echo Chamber	ACTIVITY_TYPE_NIGHTFALL	strike_tracker	224	capture of 297	1	0	0x4786c0e0	generated	client's activity definition names it
-502	0x4f43c012	The Wretched Eye	ACTIVITY_TYPE_NIGHTFALL	strike_oath	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
-503	0x846759ec	Sepiks Perfected	ACTIVITY_TYPE_NIGHTFALL	strike_starfish	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it
-504	0x3ab23c85	The Abomination Heist	ACTIVITY_TYPE_NIGHTFALL	strike_turtle_dlc03	24	stand-in: first private slice set	0	24	0xf29221f5	generated	client's activity definition names it
+502	0x4f43c012	The Wretched Eye	ACTIVITY_TYPE_NIGHTFALL	strike_oath	24	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it
+503	0x846759ec	Sepiks Perfected	ACTIVITY_TYPE_NIGHTFALL	strike_starfish	112	the script's start slice set	1	0	0xf29221f5	generated	client's activity definition names it
+504	0x3ab23c85	The Abomination Heist	ACTIVITY_TYPE_NIGHTFALL	strike_turtle_dlc03	24	the script's start slice set	0	24	0xf29221f5	generated	client's activity definition names it
 505	0x33e4854f	SIVA Crisis Heroic	Strike	-	-	-	-	-	-	missing evidence	playlist: launches another activity
 506	0xf45afe84	The Will of Crota	Strike	cosmo_portal_2	88	capture of 303	1	8	0x4786c0e0	generated	client's activity definition names it
 507	0x59860e81	Fallen S.A.B.E.R.	Strike	strike_reliquary	88	capture of 288	1	8	0xf29221f5	generated	client's activity definition names it
 508	0xe50f2b06	The Sunless Cell	Strike	strike_pandora	152	capture of 291	1	0	0xf29221f5	generated	client's activity definition names it
 509	0x14706342	Shield Brothers	Strike	strike_overlord	152	capture of 294	1	0	0xf29221f5	generated	client's activity definition names it
 510	0x62205d5f	Echo Chamber	Strike	strike_tracker	224	capture of 297	1	0	0x4786c0e0	generated	client's activity definition names it
-511	0xfd7bdb98	Dust Palace	Strike	mars_portal_1_com01	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said mars_portal_1
-512	0x8edb60df	Cerberus Vae III	Strike	mars_portal_2_com01	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name and description said mars_portal_2
-513	0x3c90b5ce	The Undying Mind	Strike	mars_portal_3_com01	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it
+511	0xfd7bdb98	Dust Palace	Strike	mars_portal_1_com01	48	the script's start slice set	1	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said mars_portal_1
+512	0x8edb60df	Cerberus Vae III	Strike	mars_portal_2_com01	112	the script's start slice set	1	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name and description said mars_portal_2
+513	0x3c90b5ce	The Undying Mind	Strike	mars_portal_3_com01	88	the script's start slice set	0	0	0xf29221f5	generated	client's activity definition names it
 514	0xd587e05d	The Shadow Thief	Strike	strike_vampire	24	capture of 308	0	24	0xf29221f5	generated	client's activity definition names it
 515	0xc90c912d	Blighted Chalice	Strike	strike_kingpin	112	capture of 340	0	24	0x4786c0e0	generated	client's activity definition names it
-516	0xdb245fb1	Winter's Run	Strike	venus_portal_2_redux	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said venus_portal_2
-517	0x81e06b41	The Wretched Eye	Strike	strike_oath	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
-518	0x87331a7f	Sepiks Perfected	Strike	strike_starfish	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it
-519	0x55527e02	The Abomination Heist	Strike	strike_turtle_dlc03	24	stand-in: first private slice set	0	24	0xf29221f5	generated	client's activity definition names it
+516	0xdb245fb1	Winter's Run	Strike	venus_portal_2_redux	24	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said venus_portal_2
+517	0x81e06b41	The Wretched Eye	Strike	strike_oath	24	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it
+518	0x87331a7f	Sepiks Perfected	Strike	strike_starfish	112	the script's start slice set	1	0	0xf29221f5	generated	client's activity definition names it
+519	0x55527e02	The Abomination Heist	Strike	strike_turtle_dlc03	24	the script's start slice set	0	24	0xf29221f5	generated	client's activity definition names it
 520	0xa28a5f0a	The Last Array	ACTIVITY_TYPE_STORY	act_cosmo_m4_dome_c	48	capture of 172	1	8	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name and description
 521	0xeb58f18e	The Sword of Crota	ACTIVITY_TYPE_STORY	act_moon_m4_uppercitadel	8	capture of 178	1	24	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name and description
 522	0xccb2e361	Chamber of Night	ACTIVITY_TYPE_STORY	act_moon_m5_strength	16	capture of 180	1	24	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name and description
@@ -555,21 +555,21 @@ index	hash	name	type	world	start_region	start_source	start_public	private_start	
 552	0xeb28ee6c	Iron Temple	ACTIVITY_TYPE_SOCIAL	fotl_observatory	0	stand-in: first private slice set	0	0	0x40aebf90	generated	client's activity definition names it
 553	0xd0265862	Vestian Outpost	ACTIVITY_TYPE_SOCIAL	social_fotl	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
 554	0x8a12be13	The Lighthouse	ACTIVITY_TYPE_SOCIAL	fotl_mercury_social	0	stand-in: first slice set (all public)	1	-	0x40aebf90	generated	client's activity definition names it
-555	0x1583d946	The Shadow Thief	ACTIVITY_TYPE_STRIKE	strike_oyster	24	stand-in: first private slice set	0	24	0xf29221f5	generated	client's activity definition names it
-556	0x87a5870e	The Shadow Thief	Strike	strike_oyster	24	stand-in: first private slice set	0	24	0xf29221f5	generated	client's activity definition names it
-557	0xb5771394	The Shadow Thief	ACTIVITY_TYPE_STRIKE	strike_oyster	24	stand-in: first private slice set	0	24	0xf29221f5	generated	client's activity definition names it
-558	0xd5067d71	The Nexus	ACTIVITY_TYPE_STRIKE	strike_lobster	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it; 2014 table, same name said venus_portal_1
-559	0x0e787bfb	The Nexus	Strike	strike_lobster	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it; 2014 table, same name said venus_portal_1
-560	0xcb9b417d	The Nexus	ACTIVITY_TYPE_STRIKE	strike_lobster	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it; 2014 table, same name said venus_portal_1
-561	0xa1fe3482	The Will of Crota	ACTIVITY_TYPE_STRIKE	strike_dolphin_dlc03	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it
-562	0xfb3e5c72	The Will of Crota	Strike	strike_dolphin_dlc03	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it
-563	0xe27544c0	The Will of Crota	ACTIVITY_TYPE_STRIKE	strike_dolphin_dlc03	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it
-564	0xfd912996	The Shadow Thief	ACTIVITY_TYPE_NIGHTFALL	strike_oyster	24	stand-in: first private slice set	0	24	0xf29221f5	generated	client's activity definition names it
-565	0x45b061c1	The Nexus	ACTIVITY_TYPE_NIGHTFALL	strike_lobster	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it; 2014 table, same name said venus_portal_1
-566	0x5abe52d2	The Will of Crota	ACTIVITY_TYPE_NIGHTFALL	strike_dolphin_dlc03	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it
-567	0x6c4402c9	The Shadow Thief	Strike	strike_oyster	24	stand-in: first private slice set	0	24	0xf29221f5	generated	client's activity definition names it
-568	0xa6d7368c	The Nexus	Strike	strike_lobster	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it; 2014 table, same name said venus_portal_1
-569	0xdace87cf	The Will of Crota	Strike	strike_dolphin_dlc03	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it
+555	0x1583d946	The Shadow Thief	ACTIVITY_TYPE_STRIKE	strike_oyster	24	the script's start slice set	0	24	0xf29221f5	generated	client's activity definition names it
+556	0x87a5870e	The Shadow Thief	Strike	strike_oyster	24	the script's start slice set	0	24	0xf29221f5	generated	client's activity definition names it
+557	0xb5771394	The Shadow Thief	ACTIVITY_TYPE_STRIKE	strike_oyster	24	the script's start slice set	0	24	0xf29221f5	generated	client's activity definition names it
+558	0xd5067d71	The Nexus	ACTIVITY_TYPE_STRIKE	strike_lobster	120	the script's start slice set	1	0	0xf29221f5	generated	client's activity definition names it; 2014 table, same name said venus_portal_1
+559	0x0e787bfb	The Nexus	Strike	strike_lobster	120	the script's start slice set	1	0	0xf29221f5	generated	client's activity definition names it; 2014 table, same name said venus_portal_1
+560	0xcb9b417d	The Nexus	ACTIVITY_TYPE_STRIKE	strike_lobster	120	the script's start slice set	1	0	0xf29221f5	generated	client's activity definition names it; 2014 table, same name said venus_portal_1
+561	0xa1fe3482	The Will of Crota	ACTIVITY_TYPE_STRIKE	strike_dolphin_dlc03	88	the script's start slice set	1	0	0xf29221f5	generated	client's activity definition names it
+562	0xfb3e5c72	The Will of Crota	Strike	strike_dolphin_dlc03	88	the script's start slice set	1	0	0xf29221f5	generated	client's activity definition names it
+563	0xe27544c0	The Will of Crota	ACTIVITY_TYPE_STRIKE	strike_dolphin_dlc03	88	the script's start slice set	1	0	0xf29221f5	generated	client's activity definition names it
+564	0xfd912996	The Shadow Thief	ACTIVITY_TYPE_NIGHTFALL	strike_oyster	24	the script's start slice set	0	24	0xf29221f5	generated	client's activity definition names it
+565	0x45b061c1	The Nexus	ACTIVITY_TYPE_NIGHTFALL	strike_lobster	120	the script's start slice set	1	0	0xf29221f5	generated	client's activity definition names it; 2014 table, same name said venus_portal_1
+566	0x5abe52d2	The Will of Crota	ACTIVITY_TYPE_NIGHTFALL	strike_dolphin_dlc03	88	the script's start slice set	1	0	0xf29221f5	generated	client's activity definition names it
+567	0x6c4402c9	The Shadow Thief	Strike	strike_oyster	24	the script's start slice set	0	24	0xf29221f5	generated	client's activity definition names it
+568	0xa6d7368c	The Nexus	Strike	strike_lobster	120	the script's start slice set	1	0	0xf29221f5	generated	client's activity definition names it; 2014 table, same name said venus_portal_1
+569	0xdace87cf	The Will of Crota	Strike	strike_dolphin_dlc03	88	the script's start slice set	1	0	0xf29221f5	generated	client's activity definition names it
 570	0x22ae733b	The Dawning	CREDITS	-	-	-	-	-	-	missing evidence	client's activity definition names no world
 571	0x401882b6	Age of Triumph	CREDITS	-	-	-	-	-	-	missing evidence	client's activity definition names no world
 572	0xa0c368fa	Age of Triumph	CREDITS	-	-	-	-	-	-	missing evidence	client's activity definition names no world
@@ -601,18 +601,18 @@ index	hash	name	type	world	start_region	start_source	start_public	private_start	
 598	0x42871811	Regicide	ACTIVITY_TYPE_STORY	mission_topknot	8	capture of 273	0	0	0x4786c0e0	generated	client's activity definition names it
 599	0x8de700af	The Dreadnaught	ACTIVITY_TYPE_STORY	mission_touchdown	129	capture of 275	0	0	0x4786c0e0	generated	client's activity definition names it
 600	0xb3240d9d	The Promethean Code	ACTIVITY_TYPE_STORY	mission_turing	88	capture of 277	1	8	0x4786c0e0	generated	client's activity definition names it
-601	0x00a10294	King of the Mountain	ACTIVITY_TYPE_STORY	mission_pug	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
-602	0x007aeaf6	The Walls Come Down	ACTIVITY_TYPE_STORY	mission_beagle	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
-603	0x4d411d52	The Plaguelands	ACTIVITY_TYPE_STORY	mission_hound	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
-604	0xb386c864	Download Complete	ACTIVITY_TYPE_STORY	mission_pitbull	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
-605	0x42ec4fd2	The Iron Tomb	ACTIVITY_TYPE_STORY	mission_mutt	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
+601	0x00a10294	King of the Mountain	ACTIVITY_TYPE_STORY	mission_pug	9	first phase state	0	0	0x4786c0e0	generated	client's activity definition names it
+602	0x007aeaf6	The Walls Come Down	ACTIVITY_TYPE_STORY	mission_beagle	88	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it
+603	0x4d411d52	The Plaguelands	ACTIVITY_TYPE_STORY	mission_hound	112	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it
+604	0xb386c864	Download Complete	ACTIVITY_TYPE_STORY	mission_pitbull	40	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it
+605	0x42ec4fd2	The Iron Tomb	ACTIVITY_TYPE_STORY	mission_mutt	40	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it
 606	0x720526ed	Restoration	ACTIVITY_TYPE_STORY	act_cosmo_m0_5_hangar	56	capture of 166	1	8	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name and description
 607	0x38100426	The Dark Within	ACTIVITY_TYPE_STORY	act_cosmo_m1_dome_a	56	capture of 168	1	8	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name and description
 608	0xab4c70af	The Warmind	ACTIVITY_TYPE_STORY	act_cosmo_m2_dome_c	56	capture of 170	1	8	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name and description
 609	0xbe47d4b4	The Dark Beyond	ACTIVITY_TYPE_STORY	act_moon_m1_launchtubes	9	capture of 174	0	8	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name and description
 610	0xe4b693ee	The World's Grave	ACTIVITY_TYPE_STORY	act_moon_m3_lowercitadel	8	capture of 176	1	24	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name and description
 611	0xdf88df28	Fist of Crota	ACTIVITY_TYPE_STORY	quest_bonzo_dlc01	16	capture of 207	0	8	0x4786c0e0	generated	client's activity definition names it
-612	0xc7660915	Ritual of Sacrifice	ACTIVITY_TYPE_STORY	quest_screw_dlc01	24	stand-in: first private slice set	0	24	0x4786c0e0	generated	client's activity definition names it
+612	0xc7660915	Ritual of Sacrifice	ACTIVITY_TYPE_STORY	quest_screw_dlc01	88	the script's start slice set	0	24	0x4786c0e0	generated	client's activity definition names it
 613	0x20cb2e43	A Kell Rising	ACTIVITY_TYPE_STORY	mission_pursuit	8	capture of 214	0	0	0x4786c0e0	generated	client's activity definition names it
 614	0xd589cc70	The Silent Fang	ACTIVITY_TYPE_STORY	quest_infidel	96	capture of 220	1	8	0x4786c0e0	generated	client's activity definition names it
 615	0xd996e8f7	Wolves' Gambit	ACTIVITY_TYPE_STORY	quest_safari	80	capture of 223	1	0	0x4786c0e0	generated	client's activity definition names it
@@ -621,19 +621,19 @@ index	hash	name	type	world	start_region	start_source	start_public	private_start	
 618	0xac92c9b6	Exclusion Zone	ACTIVITY_TYPE_STORY	act_mars_m01_valley	145	capture of 196	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name and description
 619	0xf0b9a0dd	Vault of Glass	ACTIVITY_TYPE_RAID	venus_raid_1	224	capture of 12	1	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name and description
 620	0x8a903625	Crota's End	RAID_MOON1	moon_raid_1	16	capture of 15	0	0	0x24c67333	generated	client's activity definition names it
-621	0x3c98ff0b	King's Fall	ACTIVITY_TYPE_RAID	raid_epiphany	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
-622	0x19a3bc56	Wrath of the Machine	ACTIVITY_TYPE_RAID	raid_promise	0	stand-in: first private slice set	0	0	0x24c67333	generated	client's activity definition names it
+621	0x3c98ff0b	King's Fall	ACTIVITY_TYPE_RAID	raid_epiphany	72	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it
+622	0x19a3bc56	Wrath of the Machine	ACTIVITY_TYPE_RAID	raid_promise	168	the script's start slice set	0	0	0x24c67333	generated	client's activity definition names it
 623	0x33133b22	Vault of Glass	ACTIVITY_TYPE_RAID	venus_raid_1	224	capture of 12	1	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name and description
 624	0xee787c8a	Crota's End	RAID_MOON1	moon_raid_1	16	capture of 15	0	0	0x24c67333	generated	client's activity definition names it
-625	0xed28f628	King's Fall	ACTIVITY_TYPE_RAID	raid_epiphany	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
-626	0xc80c4bbf	Wrath of the Machine	ACTIVITY_TYPE_RAID	raid_promise	0	stand-in: first private slice set	0	0	0x24c67333	generated	client's activity definition names it
+625	0xed28f628	King's Fall	ACTIVITY_TYPE_RAID	raid_epiphany	72	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it
+626	0xc80c4bbf	Wrath of the Machine	ACTIVITY_TYPE_RAID	raid_promise	168	the script's start slice set	0	0	0x24c67333	generated	client's activity definition names it
 627	0xa08518f5	Vanguard Nightfall	ACTIVITY_TYPE_NIGHTFALL	-	-	-	-	-	-	missing evidence	playlist: launches another activity
 628	0xf9392a87	Fallen S.A.B.E.R.	ACTIVITY_TYPE_NIGHTFALL	strike_reliquary	88	capture of 288	1	8	0xf29221f5	generated	client's activity definition names it
 629	0xb5e29f18	The Sunless Cell	ACTIVITY_TYPE_NIGHTFALL	strike_pandora	152	capture of 291	1	0	0xf29221f5	generated	client's activity definition names it
 630	0xc3613d78	Shield Brothers	ACTIVITY_TYPE_NIGHTFALL	strike_overlord	152	capture of 294	1	0	0xf29221f5	generated	client's activity definition names it
-631	0x109d97c6	Dust Palace	ACTIVITY_TYPE_NIGHTFALL	mars_portal_1_com01	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said mars_portal_1
-632	0x23ffd531	Cerberus Vae III	ACTIVITY_TYPE_NIGHTFALL	mars_portal_2_com01	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name and description said mars_portal_2
-633	0xbdff06b0	The Undying Mind	ACTIVITY_TYPE_NIGHTFALL	mars_portal_3_com01	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it
+631	0x109d97c6	Dust Palace	ACTIVITY_TYPE_NIGHTFALL	mars_portal_1_com01	48	the script's start slice set	1	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said mars_portal_1
+632	0x23ffd531	Cerberus Vae III	ACTIVITY_TYPE_NIGHTFALL	mars_portal_2_com01	112	the script's start slice set	1	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name and description said mars_portal_2
+633	0xbdff06b0	The Undying Mind	ACTIVITY_TYPE_NIGHTFALL	mars_portal_3_com01	88	the script's start slice set	0	0	0xf29221f5	generated	client's activity definition names it
 634	0x5356fa31	The Devils' Lair	ACTIVITY_TYPE_NIGHTFALL	cosmo_portal_1	160	capture of 302	1	8	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name
 635	0x5356fa32	The Will of Crota	ACTIVITY_TYPE_NIGHTFALL	cosmo_portal_2	88	capture of 303	1	8	0x4786c0e0	generated	client's activity definition names it
 636	0xb5a98fcd	Dust Palace	ACTIVITY_TYPE_NIGHTFALL	mars_portal_1	48	capture of 304	1	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name
@@ -644,12 +644,12 @@ index	hash	name	type	world	start_region	start_source	start_public	private_start	
 641	0x2ade06cb	The Nexus	ACTIVITY_TYPE_NIGHTFALL	venus_portal_1	120	capture of 309	1	0	0xf29221f5	generated	client's activity definition names it; 2014 table, same name and description
 642	0x2ade06c8	Winter's Run	ACTIVITY_TYPE_NIGHTFALL	venus_portal_2	24	capture of 310	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name
 643	0xc9b5f003	Blighted Chalice	ACTIVITY_TYPE_NIGHTFALL	strike_kingpin	112	capture of 340	0	24	0x4786c0e0	generated	client's activity definition names it
-644	0x724e51b3	Winter's Run	ACTIVITY_TYPE_NIGHTFALL	venus_portal_2_redux	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said venus_portal_2
+644	0x724e51b3	Winter's Run	ACTIVITY_TYPE_NIGHTFALL	venus_portal_2_redux	24	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it; 2014 table, same name said venus_portal_2
 645	0x7d782e65	Echo Chamber	ACTIVITY_TYPE_NIGHTFALL	strike_tracker	224	capture of 297	1	0	0x4786c0e0	generated	client's activity definition names it
-646	0xb4a78e87	The Wretched Eye	ACTIVITY_TYPE_NIGHTFALL	strike_oath	0	stand-in: first private slice set	0	0	0x4786c0e0	generated	client's activity definition names it
-647	0x30eab551	Sepiks Perfected	ACTIVITY_TYPE_NIGHTFALL	strike_starfish	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it
-648	0xbe8d466c	The Abomination Heist	ACTIVITY_TYPE_NIGHTFALL	strike_turtle_dlc03	24	stand-in: first private slice set	0	24	0xf29221f5	generated	client's activity definition names it
-649	0x187567f3	The Shadow Thief	ACTIVITY_TYPE_NIGHTFALL	strike_oyster	24	stand-in: first private slice set	0	24	0xf29221f5	generated	client's activity definition names it
-650	0x0209ee76	The Nexus	ACTIVITY_TYPE_NIGHTFALL	strike_lobster	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it; 2014 table, same name said venus_portal_1
-651	0xc144c4a1	The Will of Crota	ACTIVITY_TYPE_NIGHTFALL	strike_dolphin_dlc03	0	stand-in: first private slice set	0	0	0xf29221f5	generated	client's activity definition names it
+646	0xb4a78e87	The Wretched Eye	ACTIVITY_TYPE_NIGHTFALL	strike_oath	24	the script's start slice set	0	0	0x4786c0e0	generated	client's activity definition names it
+647	0x30eab551	Sepiks Perfected	ACTIVITY_TYPE_NIGHTFALL	strike_starfish	112	the script's start slice set	1	0	0xf29221f5	generated	client's activity definition names it
+648	0xbe8d466c	The Abomination Heist	ACTIVITY_TYPE_NIGHTFALL	strike_turtle_dlc03	24	the script's start slice set	0	24	0xf29221f5	generated	client's activity definition names it
+649	0x187567f3	The Shadow Thief	ACTIVITY_TYPE_NIGHTFALL	strike_oyster	24	the script's start slice set	0	24	0xf29221f5	generated	client's activity definition names it
+650	0x0209ee76	The Nexus	ACTIVITY_TYPE_NIGHTFALL	strike_lobster	120	the script's start slice set	1	0	0xf29221f5	generated	client's activity definition names it; 2014 table, same name said venus_portal_1
+651	0xc144c4a1	The Will of Crota	ACTIVITY_TYPE_NIGHTFALL	strike_dolphin_dlc03	88	the script's start slice set	1	0	0xf29221f5	generated	client's activity definition names it
 652	0xf1c5af6f	Destiny 2 Pre-Order	CREDITS	-	-	-	-	-	-	missing evidence	client's activity definition names no world

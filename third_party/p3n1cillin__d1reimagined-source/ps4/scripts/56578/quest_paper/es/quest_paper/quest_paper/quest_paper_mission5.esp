@@ -1,0 +1,81 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_paper\quest_paper\quest_paper_mission5.esp
+#
+# Phase 5, subway_boss_phase: the boss and the end of the mission (inferred last: nothing follows
+# it by name; the export has no end phase row). One objective, pf_obj_kill_vekron (an incoming and
+# a completion line, no trigger of its own). The boss's squads are rows of this phase: Vekron
+# (_sq_boss), his three fodder squads and the exploit minotaur are placed together with the three
+# cloud squads (not waited on), and the objective is done when the boss has fallen (its member is
+# waited on: it is waited for briefly to stand, then to fall) and the other squads are dead (ours:
+# nothing starts the fight in the rows but the trigger pt_boss_encounter_start_trigger, which is
+# not waited on, so the squads are placed as the phase starts). The activity is completed after
+# it: the phase waits a short time and completes the activity, and the lifetime then ends the game
+# after the results (30 follows the #506 scripts' usage, unverified). The phase's arc objects,
+# teleport checks, sequence and the AI sequence are not written.
+
+quest_paper_objective pf_obj_kill_vekron
+squad _sq_boss
+squad _sq_boss_left_fodder
+squad _sq_boss_center_fodder
+squad _sq_boss_right_fodder
+squad _sq_boss_exploit_minotaur
+squad _sq_cloud_squad_exploit_minotaur
+squad _sq_cloud_squad_boss_reinforcement
+squad _sq_cloud_squad_boss
+squad_member _sq_boss__boss
+
+script init(): pass
+
+script complete():
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
+
+def place_group(squads):
+    for sq in squads:
+        sq.place()
+
+def place_arrays(groups):
+    for group in groups:
+        for sq in group:
+            sq.place()
+
+def place_squads(squads, groups):
+    place_group(squads)
+    place_arrays(groups)
+
+def group_dead(squads):
+    for sq in squads:
+        if sq.alive_count() > 0:
+            return false
+    return true
+
+def arrays_dead(groups):
+    for group in groups:
+        for sq in group:
+            if sq.alive_count() > 0:
+                return false
+    return true
+
+def squads_dead(squads, groups):
+    return group_dead(squads) and arrays_dead(groups)
+
+# Place a group (single squads and arrays of squads) and wait for it to be dead.
+def fight(squads, groups):
+    place_squads(squads, groups)
+    sleep_until(squads_dead(squads, groups))
+
+# A boss killed before it is seen standing must not hang the phase: wait
+# briefly for it to stand, then for it to fall.
+def wait_fall(boss):
+    sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
+    sleep_until(not boss.is_alive())
+
+script main():
+    pf_obj_kill_vekron.announce()
+    place_group([_sq_boss, _sq_boss_left_fodder, _sq_boss_center_fodder, _sq_boss_right_fodder, _sq_boss_exploit_minotaur, _sq_cloud_squad_exploit_minotaur, _sq_cloud_squad_boss_reinforcement, _sq_cloud_squad_boss])
+    wait_fall(_sq_boss__boss)
+    sleep_until(squads_dead([_sq_boss_left_fodder, _sq_boss_center_fodder, _sq_boss_right_fodder, _sq_boss_exploit_minotaur], []))
+    pf_obj_kill_vekron.finish()
+    sleep(3)  # open value: ours
+    set_activity_complete()

@@ -20,7 +20,7 @@ use std::net::SocketAddr;
 
 use prost::Message;
 use shadnet_wire::{
-    encode_notification, encode_reply, read_packet, write_all, Command, ErrorType, Notification,
+    encode_notification, encode_reply, read_packet_timed, write_all_timed, Command, ErrorType, Notification,
     Packet, PacketType, ReadError,
 };
 use tokio::net::TcpStream;
@@ -50,12 +50,29 @@ impl Session {
         }
         let (mut reader, mut writer) = stream.into_split();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+        let limits = state.limits;
 
-        let writer_task = tokio::spawn(async move {
+        // The outbox stays an unbounded channel (other sessions push notifications into it from
+        // sync code, so back-pressure would stall them). The writer enforces the bound instead:
+        // a peer that lets more than `outbox_frames` frames pile up, or that does not take a 64 KiB
+        // write piece within `io_timeout`, is disconnected. Known limit: memory can still grow at the
+        // producers' rate until the stall timeout fires. The reader loop below ends when this task does.
+        let mut writer_task = tokio::spawn(async move {
             while let Some(bytes) = rx.recv().await {
-                if let Err(e) = write_all(&mut writer, &bytes).await {
-                    warn!("write failed: {e}");
+                if rx.len() > limits.outbox_frames {
+                    warn!(peer = %peer, "outbox over {} frames - disconnecting a peer that does not read", limits.outbox_frames);
                     return;
+                }
+                match write_all_timed(&mut writer, &bytes, limits.io_timeout).await {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+                        warn!(peer = %peer, "write stalled for {:?} - disconnecting", limits.io_timeout);
+                        return;
+                    }
+                    Err(e) => {
+                        warn!("write failed: {e}");
+                        return;
+                    }
                 }
             }
         });
@@ -83,24 +100,46 @@ impl Session {
         // The server speaks first. shadPS4 blocks on this immediately after connect() and drops the
         // socket if it doesn't arrive, so nothing else can happen until it's sent.
         let hello = shadnet_wire::encode_server_info(shadnet_wire::PROTOCOL_VERSION);
+        // No early `return` from here on: the cleanup below must always run, or the handle stays in
+        // `ServerState.sessions` forever.
+        let mut open = true;
         if session.send(hello).is_err() {
             warn!(peer = %peer, "failed to queue ServerInfo handshake");
-            return;
+            open = false;
+        } else {
+            debug!(
+                peer = %peer,
+                protocol_version = shadnet_wire::PROTOCOL_VERSION,
+                "--> ServerInfo handshake sent"
+            );
         }
-        debug!(
-            peer = %peer,
-            protocol_version = shadnet_wire::PROTOCOL_VERSION,
-            "--> ServerInfo handshake sent"
-        );
 
+        let mut writer_done = false;
         loop {
-            match read_packet(&mut reader).await {
+            if !open {
+                break;
+            }
+            // Before Login the peer gets `preauth_timeout` to say something; afterwards the idle
+            // limit applies (none by default).
+            let wait = if session.authenticated { limits.idle_timeout } else { Some(limits.preauth_timeout) };
+            let read = tokio::select! {
+                r = read_packet_timed(&mut reader, wait, Some(limits.io_timeout)) => r,
+                _ = &mut writer_task => {
+                    writer_done = true;
+                    break;
+                }
+            };
+            match read {
                 Ok(packet) => {
                     if session.dispatch(packet).is_err() {
                         break;
                     }
                 }
                 Err(ReadError::Eof) => break,
+                Err(ReadError::Io(e)) if e.kind() == std::io::ErrorKind::TimedOut => {
+                    info!(peer = %peer, authenticated = session.authenticated, "read timed out - closing");
+                    break;
+                }
                 Err(e) => {
                     warn!(peer = %peer, "read failed: {e}");
                     break;
@@ -121,7 +160,9 @@ impl Session {
             deliver(&state, &outcome);
         }
         drop(session.outbox);
-        let _ = writer_task.await;
+        if !writer_done {
+            let _ = writer_task.await;
+        }
 
         if session.ledger.is_empty() {
             info!(peer = %peer, "client disconnected without sending a request");
@@ -215,6 +256,7 @@ impl Session {
 
         let (npid, identity) = match self.state.login(self.conn_id, &reported) {
             Ok(v) => v,
+            Err(LoginRefusal::ConnectionGone) => return self.reply(packet, ErrorType::Invalid, &[]),
             Err(LoginRefusal::AlreadyLoggedIn) => {
                 // ⭐ Not a nuisance error: in a two-instance run this is the fixture telling you
                 // both instances were handed the same identity, which §4 of the plan calls the
@@ -231,7 +273,6 @@ impl Session {
         };
 
         self.npid = npid.clone();
-        self.state.set_npid(self.conn_id, &npid);
 
         // Must carry at least one populated field: shadPS4 rejects an empty blob as malformed.
         let reply = shadnet_proto::LoginReply {
@@ -879,5 +920,81 @@ mod tests {
         let in_block: Vec<u16> =
             Command::ALL.iter().filter(|(_, v)| (100..=115).contains(v)).map(|(_, v)| *v).collect();
         assert_eq!(in_block.len(), 16);
+    }
+
+    use crate::identity::{Identity, IdentityMode, ServerConfig};
+    use crate::registry::Limits;
+    use std::time::Duration;
+    use tokio::io::AsyncReadExt;
+
+    fn test_state(limits: Limits) -> Arc<ServerState> {
+        let mut st = ServerState::new(ServerConfig {
+            identity: Identity {
+                npid: "D1Guardian".into(),
+                user_id: 1,
+                token: "d1-local-token".into(),
+                avatar_url: "http://127.0.0.1/avatar.png".into(),
+            },
+            matching2_enabled: false,
+            rooms_enabled: false,
+            identity_mode: IdentityMode::Fixed,
+            peer_port: 3074,
+            signaling_udp: false,
+        });
+        st.limits = limits;
+        Arc::new(st)
+    }
+
+    #[tokio::test]
+    async fn a_silent_connection_is_closed_after_the_preauth_timeout_and_unregistered() {
+        let limits = Limits { preauth_timeout: Duration::from_millis(200), ..Limits::default() };
+        let state = test_state(limits);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let st = state.clone();
+        tokio::spawn(async move {
+            let (s, peer) = listener.accept().await.unwrap();
+            Session::run(s, peer, st).await;
+        });
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        // ServerInfo arrives, then the server must hang up on the stalled peer.
+        let mut buf = Vec::new();
+        let r = tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut buf)).await;
+        assert!(r.is_ok(), "server never closed the stalled connection");
+        assert_eq!(buf.len(), shadnet_wire::HEADER_SIZE + 4, "only the ServerInfo handshake");
+        for _ in 0..50 {
+            if state.session_count() == 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("session handle leaked");
+    }
+
+    #[tokio::test]
+    async fn a_stalled_body_is_closed_after_the_io_timeout() {
+        let limits = Limits { io_timeout: Duration::from_millis(200), ..Limits::default() };
+        let state = test_state(limits);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let st = state.clone();
+        tokio::spawn(async move {
+            let (s, peer) = listener.accept().await.unwrap();
+            Session::run(s, peer, st).await;
+        });
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let mut hdr = vec![0u8; shadnet_wire::HEADER_SIZE];
+        hdr[3..7].copy_from_slice(&shadnet_wire::MAX_PACKET_SIZE.to_le_bytes());
+        tokio::io::AsyncWriteExt::write_all(&mut client, &hdr).await.unwrap();
+        let mut buf = Vec::new();
+        let r = tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut buf)).await;
+        assert!(r.is_ok(), "server never closed the stalled connection");
+        for _ in 0..50 {
+            if state.session_count() == 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("session handle leaked");
     }
 }

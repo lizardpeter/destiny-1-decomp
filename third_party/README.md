@@ -1,7 +1,7 @@
 # Third-party copies
 
 Snapshots of other people's Destiny 1 projects, kept here so they can't disappear the way Blam Network's
-`tiger` did (private since 2026-11-22). Taken 2026-12-09. `MANIFEST.tsv` gives each one's source commit.
+`tiger` did (private since 2026-11-22). Taken 2026-12-09, `p3n1cillin__d1reimagined-source` again on 2026-12-23. `MANIFEST.tsv` gives each source commit.
 What each project is and what we use it for: [docs/related-projects.md](../docs/related-projects.md).
 
 - These are references. Nothing here is built, run or tested by CI.

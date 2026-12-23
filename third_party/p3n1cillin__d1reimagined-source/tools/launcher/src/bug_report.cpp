@@ -9,6 +9,7 @@
 #include <shlobj.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstring>
 #include <filesystem>
@@ -22,6 +23,7 @@
 #include "diag_win.h"
 #include "event_log.h"
 #include "hosted_win.h"
+#include "notice.h"
 #include "win_util.h"
 
 namespace d1_report {
@@ -39,7 +41,12 @@ constexpr size_t kPreviousEmulatorTail = 256 * 1024;  // the previous runs' emul
 constexpr size_t kTotal = 48 * 1024 * 1024;           // everything read; the zip is then cut to the upload limit (d1l::trimReportFilesStaged)
 constexpr size_t kMaxFiles = 120;
 constexpr size_t kMaxVisited = 20000;                 // directory entries looked at in one run folder
+constexpr DWORD kReleaseCheckSeconds = 5;              // how long the release-folders section of system.txt may take
 constexpr DWORD kFactsSeconds = 10;                   // how long system.txt and windows-events.txt may take
+
+// Whether a report may hold the play trace: only while the tester terms are accepted (setIncludePlayTrace). A trace left by an earlier
+// session stays out of a report made after the terms were withdrawn.
+std::atomic<bool> includeTrace{false};
 
 // A file to read: its name in the zip, where it is, how much of its end to keep.
 struct Source {
@@ -81,6 +88,42 @@ std::string readTail(const fs::path& p, size_t maxBytes) {
     std::string text = d1l::toUtf8Text(raw, encoding);
     if (began) text = d1l::dropFirstPartialLine(text);
     return d1l::tailBytes(text, maxBytes);
+}
+
+// The play trace (playtrace.txt) as read for a report: the whole file up to kTraceReadMax (10 MB), else (the cap is 200 MB) its first and last
+// bytes with the marker line "E <t> note trimmed <n> bytes" between them (d1l::cutPlaytrace), so the start and the end of the run both
+// survive. A trace is UTF-8 text with LF ends; it is read as it is. "" for an online-only or unreadable file.
+constexpr size_t kTraceReadMax = d1l::kTraceKeepHead + d1l::kTraceKeepTail;  // a trace over 10 MB is always cut, whatever the zip size
+std::string readTrace(const fs::path& p) {
+    if (!d1l::mayOpenForReport(GetFileAttributesW(p.c_str()))) return {};
+    HANDLE f = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return {};
+    LARGE_INTEGER size{};
+    GetFileSizeEx(f, &size);
+    const unsigned long long total = static_cast<unsigned long long>(size.QuadPart);
+    const auto readN = [&](unsigned long long want) {
+        std::string out;
+        char buf[65536];
+        DWORD got = 0;
+        while (want && ReadFile(f, buf, static_cast<DWORD>(std::min<unsigned long long>(want, sizeof buf)), &got, nullptr) && got) {
+            out.append(buf, got);
+            want -= got;
+        }
+        return out;
+    };
+    std::string text;
+    if (total <= kTraceReadMax) {
+        text = readN(total);
+    } else {
+        const std::string head = readN(d1l::kTraceKeepHead);
+        LARGE_INTEGER to{};
+        to.QuadPart = static_cast<long long>(total - d1l::kTraceKeepTail);
+        SetFilePointerEx(f, to, nullptr, FILE_BEGIN);
+        const std::string tail = readN(d1l::kTraceKeepTail);
+        text = d1l::joinPlaytraceEnds(head, tail, static_cast<size_t>(total), false);
+    }
+    CloseHandle(f);
+    return text;
 }
 
 std::wstring desktopFolder() {
@@ -228,10 +271,16 @@ void addPath(d1l::Redaction& r, const std::wstring& path, const char* replacemen
 }
 
 void addName(d1l::Redaction& r, const std::wstring& name, const char* replacement) {
-    if (name.size() < 3) return;
+    if (name.empty()) return;  // a short name (under 3 characters) is kept: redactUserPaths matches it only as a path segment (or the computer-name token)
     r.names.push_back({narrow(name), replacement});
     const std::string ansi = ansiBytes(name);
     if (!ansi.empty() && ansi != r.names.back().first) r.names.push_back({ansi, replacement});
+}
+
+// A name from the host name or the Unix home folder: never a generic one (localhost, root, tmp ...), which would blank ordinary words.
+void addHostOrHomeName(d1l::Redaction& r, const std::wstring& name, const char* replacement) {
+    if (name.empty() || d1l::isGenericName(narrow(name))) return;
+    addName(r, name, replacement);
 }
 
 std::wstring knownFolder(const KNOWNFOLDERID& id) {
@@ -242,7 +291,10 @@ std::wstring knownFolder(const KNOWNFOLDERID& id) {
     return out;
 }
 
+}  // namespace
+
 // The same file tools/ps4_setup/D1Paths.ps1 reads. Only its "game" folder is used (as a place to ask about, never its text).
+// packages.txt follows this "game" value, like system.txt, and not the D1_GAME environment variable.
 std::wstring gameFolderFromPathsJson() {
     std::wstring file = d1lw::envVar(L"D1_PATHS_CONFIG");
     if (file.empty()) {
@@ -257,6 +309,8 @@ std::wstring gameFolderFromPathsJson() {
     const d1l::Json* g = j.find("game");
     return g && g->isString() ? widen(g->asString()) : std::wstring();
 }
+
+namespace {
 
 unsigned long long fileTimeOf(const fs::path& p, bool creationTime) {
     WIN32_FILE_ATTRIBUTE_DATA info{};
@@ -280,7 +334,7 @@ void addPreviousRun(const fs::path& dir, int n, std::vector<Source>& sources) {
         const fs::path base = *sub ? dir / sub : dir;
         if (*sub && !isPlainFolder(base)) continue;
         const std::string shown = *sub ? narrow(sub) + "/" : std::string();
-        for (const wchar_t* name : {L"launcher.log", L"boot.err", L"boot.console", L"emulator-exit.log", L"receipt.json"}) {
+        for (const wchar_t* name : {L"launcher.log", L"boot.err", L"boot.console", L"emulator-exit.log", L"receipt.json", L"boot-refused.txt"}) {
             if (isPlainFile(base / name)) sources.push_back({prefix + shown + narrow(name), base / name, kSmallMax});
         }
         if (isPlainFile(base / L"emulator.log")) sources.push_back({prefix + shown + "emulator.log", base / L"emulator.log", kPreviousEmulatorTail});
@@ -314,7 +368,23 @@ d1l::Redaction thisPcRedaction() {
         if (!p.empty() && (profile.empty() || !d1l::pathInside(fs::path(p), fs::path(profile)))) addPath(r, p, f.repl);
     }
     addName(r, d1lw::envVar(L"USERNAME"), "%USERNAME%");
-    addName(r, d1lw::envVar(L"COMPUTERNAME"), "%COMPUTERNAME%");
+    addName(r, d1lw::envVar(L"COMPUTERNAME"), "%COMPUTERNAME%");  // under Wine this is cut to 15 characters: the full host name follows
+    addHostOrHomeName(r, d1lw::envVar(L"HOSTNAME"), "%COMPUTERNAME%");
+    for (const COMPUTER_NAME_FORMAT format : {ComputerNameDnsHostname, ComputerNamePhysicalDnsHostname}) {
+        wchar_t host[256] = {};
+        DWORD size = static_cast<DWORD>(sizeof(host) / sizeof(host[0]));
+        if (GetComputerNameExW(format, host, &size)) addHostOrHomeName(r, std::wstring(host, size), "%COMPUTERNAME%");
+    }
+    // Under Wine the account is a Unix one: $HOME (/home/<user>) and its last folder name. (Z:\home\<user>\ and /home/<user>/ in the text
+    // are also caught by the rule in redactUserPaths.)
+    const std::wstring unixHome = d1lw::envVar(L"HOME");
+    if (!unixHome.empty() && unixHome != profile) {
+        addPath(r, unixHome, "%USERPROFILE%");
+        std::wstring last = unixHome;
+        while (!last.empty() && (last.back() == L'/' || last.back() == L'\\')) last.pop_back();
+        const size_t cut = last.find_last_of(L"/\\");
+        if (cut != std::wstring::npos && cut + 1 < last.size()) addHostOrHomeName(r, last.substr(cut + 1), "%USERNAME%");
+    }
     r.secrets = d1_hosted::secretsForRedaction();  // the tester key and the relay address, as this process knows them
     return r;
 }
@@ -428,6 +498,8 @@ void setEmulatorFolder(const std::wstring& folder) {
     emulatorFolderStore() = folder;
 }
 
+void setIncludePlayTrace(bool include) { includeTrace = include; }
+
 void openFolder(const std::wstring& folder) {
     if (folder.empty()) return;
     ShellExecuteW(nullptr, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
@@ -446,10 +518,17 @@ std::wstring collect(const std::wstring& root, const std::string& releaseLabel, 
     facts.game = gameFolderFromPathsJson();
     const std::wstring emulatorDir = knownEmulatorFolder(root);
     facts.emulator = emulatorDir;
+    facts.checkEmulator = emulatorFolder();  // what a start check resolved; else the release check asks the lab resolver, as a start does
+    facts.pwsh = d1lw::findPwsh();
     facts.session = sf;
     const ULONGLONG deadline = GetTickCount64() + kFactsSeconds * 1000ull;
     const d1_diag::Async systemFacts([facts] { return d1_diag::systemText(facts); });
+    // The release check starts pwsh, so it has its own thread and a short limit: a slow one costs only its own section.
+    const ULONGLONG releaseDeadline = GetTickCount64() + kReleaseCheckSeconds * 1000ull;
+    const d1_diag::Async releaseCheck([facts] { return d1_diag::releaseCheckSection(facts); });
     const std::vector<std::string> releaseRoots = {narrow(root), narrow(d1lw::ownExeDir())};
+    const std::wstring gameFolder = facts.game;
+    const d1_diag::Async packageListing([gameFolder] { return d1l::packageListingText(fs::path(gameFolder)); });
     const d1_diag::Async windowsEvents([releaseRoots] { return d1_diag::windowsEventsText(releaseRoots); });
 
     std::vector<Source> sources;
@@ -481,6 +560,9 @@ std::wstring collect(const std::wstring& root, const std::string& releaseLabel, 
                 if (isPlainFolder(c.dir) && insideRoots(c.dir) && isPlainFile(c.dir / L"launcher.log")) {
                     sources.push_back({"run-sibling/" + c.name + "/launcher.log", c.dir / L"launcher.log", kLogMax});
                     any = true;
+                    // A mission1 session records its play trace in this folder (Start-D1Session.ps1: the contained boot's own folder is not known when
+                    // the emulator's environment is set); the orbit and tower sessions record into the run folder, collected above.
+                    if (isPlainFile(c.dir / L"playtrace.txt")) sources.push_back({"run-sibling/" + c.name + "/playtrace.txt", c.dir / L"playtrace.txt", kSmallMax});
                 }
                 if (isPlainFile(c.console) && insideRoots(c.console) && d1l::reportFileAllowed(narrow(c.console.filename().wstring()))) {
                     sources.push_back({"run-sibling/" + c.name + ".console", c.console, kLogMax});
@@ -500,6 +582,15 @@ std::wstring collect(const std::wstring& root, const std::string& releaseLabel, 
             }
             const std::vector<std::string> previous = d1l::pickPreviousRuns(dirs, runName, 2);
             for (size_t i = 0; i < previous.size(); ++i) addPreviousRun(parent / widen(previous[i]), static_cast<int>(i) + 1, sources);
+            // The newest refused start is kept even when later starts pushed it out of the two above: that folder says why Play did nothing.
+            if (!isPlainFile(runPath / L"boot-refused.txt")) {
+                const d1l::DirInfo* refused = nullptr;
+                for (const d1l::DirInfo& d : dirs) {
+                    if (d.name == runName || std::find(previous.begin(), previous.end(), d.name) != previous.end()) continue;
+                    if (isPlainFile(parent / widen(d.name) / L"boot-refused.txt") && (!refused || d.created > refused->created)) refused = &d;
+                }
+                if (refused) addPreviousRun(parent / widen(refused->name), 3, sources);
+            }
             if (previous.size() < 2) notes.push_back(previous.empty() ? "no earlier run was found beside this one" : "only one earlier run was found beside this one");
         }
     }
@@ -532,6 +623,21 @@ std::wstring collect(const std::wstring& root, const std::string& releaseLabel, 
         std::error_code ec;
         if (!launcherLogFolder().empty() && fs::is_regular_file(p, ec)) sources.push_back({"launcher/" + narrow(name), p, kLogMax});
     }
+    // The newest mark file the emulator wrote (marks-<UTC yyyymmdd-hhmmss>.tsv, D1_MARK_FILE), when it is a plain file under 256 KiB.
+    if (!launcherLogFolder().empty()) {
+        std::vector<std::string> names;
+        std::error_code ec;
+        for (fs::directory_iterator it(fs::path(launcherLogFolder()), ec), end; !ec && it != end; it.increment(ec)) {
+            const std::string name = narrow(it->path().filename().wstring());
+            if (d1l::isMarkFileName(name)) names.push_back(name);
+        }
+        const std::string newest = d1l::newestMarkFile(names);
+        if (!newest.empty()) {
+            const fs::path p = fs::path(launcherLogFolder()) / widen(newest);
+            std::error_code sizeEc;
+            if (isPlainFile(p) && fs::file_size(p, sizeEc) <= d1l::kMarkFileMaxBytes && !sizeEc) sources.push_back({"launcher/" + newest, p, kSmallMax});
+        }
+    }
     // The network setup's own logs (d1-lab-net.ps1): the newest of each, from the staging folder or the temp folder.
     {
         bool any = false;
@@ -558,13 +664,15 @@ std::wstring collect(const std::wstring& root, const std::string& releaseLabel, 
             notes.push_back(d1l::onlineOnlyNote(d1l::redactUserPaths(s.name, hide)));
             continue;
         }
-        std::string bytes = readTail(s.path, s.maxBytes);
+        std::string bytes = d1l::isPlaytraceName(s.name) ? readTrace(s.path) : readTail(s.path, s.maxBytes);
         if (bytes.empty()) continue;  // missing or empty: nothing to say
-        if (total + bytes.size() > kTotal) {
+        if (d1l::isPlaytraceName(s.name) && !includeTrace) continue;
+        const bool trace = d1l::isPlaytraceName(s.name);  // the play trace has its own cut (d1l::cutPlaytrace) and does not use up the logs' share
+        if (!trace && total + bytes.size() > kTotal) {
             notes.push_back(s.name + " was left out: the report already holds " + std::to_string(total / (1024 * 1024)) + " MB of logs, which is as much as is read");
             continue;
         }
-        total += bytes.size();
+        if (!trace) total += bytes.size();
         if (!fromPrevious && s.name.size() >= 17 && s.name.compare(0, 4, "run/") == 0 && s.name.compare(s.name.size() - 17, 17, "emulator-exit.log") == 0 && exitLogText.empty()) exitLogText = bytes;
         if (!fromPrevious && (s.name == "run/emulator.log" || s.name == d1l::kLiveEmulatorLogName) && emulatorLogText.empty()) emulatorLogText = bytes;
         logs.push_back({d1l::redactUserPaths(s.name, hide), d1l::redactUserPaths(bytes, hide)});  // the entry's name is redacted like its text
@@ -574,12 +682,19 @@ std::wstring collect(const std::wstring& root, const std::string& releaseLabel, 
     // The two fact files; a reader that ran out of time says so instead of being left out silently.
     std::string systemText, eventsText;
     if (!systemFacts.wait(deadline, systemText)) systemText = "system.txt: the PC's facts could not be read in " + std::to_string(kFactsSeconds) + " seconds, so they were left out.\n";
+    std::string releaseText;
+    if (!releaseCheck.wait(releaseDeadline, releaseText)) releaseText = d1l::releaseSectionText({}, true);
+    systemText += releaseText;
     if (!windowsEvents.wait(deadline, eventsText)) {
         eventsText = "windows-events.txt: Windows' event log could not be read in " + std::to_string(kFactsSeconds) + " seconds, so its records were left out.\n";
     }
     std::vector<d1l::ReportFile> files;
-    files.push_back({"system.txt", d1l::redactUserPaths(systemText, hide)});
+    files.push_back({"system.txt", d1l::redactReportFacts(systemText, hide)});
     files.push_back({"windows-events.txt", d1l::redactUserPaths(eventsText, hide)});
+    // The package folders' names and sizes (directory entries only), so a package error can be compared with a good copy without asking.
+    std::string packagesText;
+    if (!packageListing.wait(deadline, packagesText)) packagesText = "packages.txt: the package folders could not be listed within " + std::to_string(kFactsSeconds) + " s\n";
+    files.push_back({"packages.txt", d1l::redactUserPaths(packagesText, hide)});
     for (d1l::ReportFile& f : logs) files.push_back(std::move(f));
 
     std::vector<std::string> names;
@@ -587,7 +702,7 @@ std::wstring collect(const std::wstring& root, const std::string& releaseLabel, 
     const std::string summary =
         d1l::buildSummaryText(releaseLabel, sf, d1l::parseEmulatorExitLog(exitLogText)) + d1l::fatalLinesText(emulatorLogText, hide);
     all.clear();
-    all.push_back({"report.txt", d1l::buildReportText(releaseLabel, readLocal(root + L"\\RELEASE.txt"), checks, names, hide, notes, d1l::redactUserPaths(summary, hide))});
+    all.push_back({"report.txt", d1l::buildReportText(releaseLabel, readLocal(root + L"\\RELEASE.txt"), checks, names, hide, notes, summary)});
     for (d1l::ReportFile& f : files) all.push_back(std::move(f));
     // Server addresses the exact-value hiding could not know (a URL in a PowerShell error, a resolved address), then the names of the
     // entries once more, whatever put them there.
@@ -669,7 +784,7 @@ std::wstring write(const std::wstring& root, const std::string& releaseLabel, co
     GetLocalTime(&t);
     wchar_t stamp[40];
     swprintf(stamp, std::size(stamp), L"%04d%02d%02d-%02d%02d%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
-    const std::wstring file = desktop + L"\\D1Reimagined-report-" + stamp + L".zip";
+    const std::wstring file = desktop + L"\\ProjectTiger-report-" + stamp + L".zip";
     const std::string zip = d1l::makeZip(all);
     if (!d1lw::writeFile(file, zip)) {
         d1_events::write(L"bug report not written: the zip could not be written to the Desktop");

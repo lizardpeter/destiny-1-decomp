@@ -33,14 +33,129 @@ squad sq_hive_center_reinforcements
 squad sq_cabal_miniboss
 squad sq_cabal_advance_fodder_left
 squad sq_cabal_advance_fodder_right
+mission_omen_squadwait cw_0
+mission_omen_squadwait cw_1
+mission_omen_squadwait cw_2
+mission_omen_squadwait cw_3
+mission_omen_squadwait cw_4
+mission_omen_squadwait cw_5
+mission_omen_squadwait cw_6
+mission_omen_squadwait cw_7
+mission_omen_squadwait cw_8
+mission_omen_squadwait cw_9
+mission_omen_squadwait cw_10
+mission_omen_squadwait cw_11
+mission_omen_squadwait cw_12
+mission_omen_squadwait cw_13
+mission_omen_squadwait cw_14
+
+def arm_squad(sq):
+    pass
+
+# The wait on a squad (ours, see mission_omen_squadwait.esu): a squad named in a squads_dead() list has a wait instance; any other squad keeps the plain count.
+def carry_mark(sq):
+    if sq == sq_cabal_initial_center:
+        cw_0.mark()
+    if sq == sq_cabal_initial_center_deep:
+        cw_1.mark()
+    if sq == sq_cabal_initial_left:
+        cw_2.mark()
+    if sq == sq_cabal_initial_right:
+        cw_3.mark()
+    if sq == sq_hive_initial_center_left:
+        cw_4.mark()
+    if sq == sq_hive_initial_center_right:
+        cw_5.mark()
+    if sq == sq_hive_initial_left:
+        cw_6.mark()
+    if sq == sq_hive_initial_right:
+        cw_7.mark()
+    if sq == sq_hive_initial_rear_anchor:
+        cw_8.mark()
+    if sq == sq_hive_thrall_left:
+        cw_9.mark()
+    if sq == sq_hive_thrall_center:
+        cw_10.mark()
+    if sq == sq_hive_thrall_right:
+        cw_11.mark()
+    if sq == sq_cabal_drop_troops:
+        cw_12.mark()
+    if sq == sq_cabal_dropship:
+        cw_13.mark()
+    if sq == sq_hive_center_reinforcements:
+        cw_14.mark()
+    pass
+
+def squad_gone(sq):
+    if sq == sq_cabal_initial_center:
+        return cw_0.gone(sq_cabal_initial_center, "sq_cabal_initial_center", false, "")
+    if sq == sq_cabal_initial_center_deep:
+        return cw_1.gone(sq_cabal_initial_center_deep, "sq_cabal_initial_center_deep", false, "")
+    if sq == sq_cabal_initial_left:
+        return cw_2.gone(sq_cabal_initial_left, "sq_cabal_initial_left", false, "")
+    if sq == sq_cabal_initial_right:
+        return cw_3.gone(sq_cabal_initial_right, "sq_cabal_initial_right", false, "")
+    if sq == sq_hive_initial_center_left:
+        return cw_4.gone(sq_hive_initial_center_left, "sq_hive_initial_center_left", false, "")
+    if sq == sq_hive_initial_center_right:
+        return cw_5.gone(sq_hive_initial_center_right, "sq_hive_initial_center_right", false, "")
+    if sq == sq_hive_initial_left:
+        return cw_6.gone(sq_hive_initial_left, "sq_hive_initial_left", false, "")
+    if sq == sq_hive_initial_right:
+        return cw_7.gone(sq_hive_initial_right, "sq_hive_initial_right", false, "")
+    if sq == sq_hive_initial_rear_anchor:
+        return cw_8.gone(sq_hive_initial_rear_anchor, "sq_hive_initial_rear_anchor", false, "")
+    if sq == sq_hive_thrall_left:
+        return cw_9.gone(sq_hive_thrall_left, "sq_hive_thrall_left", false, "")
+    if sq == sq_hive_thrall_center:
+        return cw_10.gone(sq_hive_thrall_center, "sq_hive_thrall_center", false, "")
+    if sq == sq_hive_thrall_right:
+        return cw_11.gone(sq_hive_thrall_right, "sq_hive_thrall_right", false, "")
+    if sq == sq_cabal_drop_troops:
+        return cw_12.gone(sq_cabal_drop_troops, "sq_cabal_drop_troops", false, "")
+    if sq == sq_cabal_dropship:
+        return cw_13.skip("sq_cabal_dropship")
+    if sq == sq_hive_center_reinforcements:
+        return cw_14.gone(sq_hive_center_reinforcements, "sq_hive_center_reinforcements", false, "")
+    return sq.alive_count() == 0
+
+@startup()
+script carry_clock():
+    n = 0
+    while true:
+        sleep(1)
+        held = false
+        held = cw_0.observe(sq_cabal_initial_center, "sq_cabal_initial_center", false, "") or held
+        held = cw_1.observe(sq_cabal_initial_center_deep, "sq_cabal_initial_center_deep", false, "") or held
+        held = cw_2.observe(sq_cabal_initial_left, "sq_cabal_initial_left", false, "") or held
+        held = cw_3.observe(sq_cabal_initial_right, "sq_cabal_initial_right", false, "") or held
+        held = cw_4.observe(sq_hive_initial_center_left, "sq_hive_initial_center_left", false, "") or held
+        held = cw_5.observe(sq_hive_initial_center_right, "sq_hive_initial_center_right", false, "") or held
+        held = cw_6.observe(sq_hive_initial_left, "sq_hive_initial_left", false, "") or held
+        held = cw_7.observe(sq_hive_initial_right, "sq_hive_initial_right", false, "") or held
+        held = cw_8.observe(sq_hive_initial_rear_anchor, "sq_hive_initial_rear_anchor", false, "") or held
+        held = cw_9.observe(sq_hive_thrall_left, "sq_hive_thrall_left", false, "") or held
+        held = cw_10.observe(sq_hive_thrall_center, "sq_hive_thrall_center", false, "") or held
+        held = cw_11.observe(sq_hive_thrall_right, "sq_hive_thrall_right", false, "") or held
+        held = cw_12.observe(sq_cabal_drop_troops, "sq_cabal_drop_troops", false, "") or held
+        held = cw_14.observe(sq_hive_center_reinforcements, "sq_hive_center_reinforcements", false, "") or held
+        if held:
+            n = n + 1
+            if n >= 60:
+                n = 0
+                print("mission_omen: no squad report from the game yet in this world: waits hold")
 
 def place_group(squads):
     for sq in squads:
+        arm_squad(sq)
+        carry_mark(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            arm_squad(sq)
+            carry_mark(sq)
             sq.place()
 
 def place_squads(squads, groups):
@@ -48,20 +163,24 @@ def place_squads(squads, groups):
     place_arrays(groups)
 
 def group_dead(squads):
+    ok = true
     for sq in squads:
-        if sq.alive_count() > 0:
-            return false
-    return true
+        if not squad_gone(sq):
+            ok = false
+    return ok
 
 def arrays_dead(groups):
+    ok = true
     for group in groups:
         for sq in group:
-            if sq.alive_count() > 0:
-                return false
-    return true
+            if not squad_gone(sq):
+                ok = false
+    return ok
 
 def squads_dead(squads, groups):
-    return group_dead(squads) and arrays_dead(groups)
+    a = group_dead(squads)
+    b = arrays_dead(groups)
+    return a and b
 
 # Place a group (single squads and arrays of squads) and wait for it to be dead.
 def fight(squads, groups):

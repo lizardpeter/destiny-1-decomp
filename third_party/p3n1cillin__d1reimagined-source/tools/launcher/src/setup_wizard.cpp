@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -46,7 +47,7 @@ using d1lw::exists;
 using d1lw::narrow;
 using d1lw::widen;
 
-enum class Job { Check, Prepare, Network, Find, InstallPwsh, RenameUpdate };
+enum class Job { Check, Prepare, Network, RemoveNetwork, Find, InstallPwsh, RenameUpdate };
 enum class View { Checks, Found };  // what the right-hand panel lists
 
 // What one worker produces. Owned by shared_ptr so a worker never touches memory the screen has dropped.
@@ -194,8 +195,8 @@ std::wstring toBackslashes(std::wstring s) {
 }
 
 void setStatus(const std::wstring& s) { w.status = narrow(s); }
-// Everything else is ready but the sku_config warning row must be read: Setup stays open, Go to Play is the player's choice.
-const wchar_t* const kWarnStatus = L"You can play, but sku_config.txt looks damaged. Read the note next to it, or press Go to Play.";
+// Everything else is ready but a warning row (sku_config, or the old network setup) must be read: Setup stays open, Go to Play is the player's choice.
+const wchar_t* const kWarnStatus = L"You can play, but there is a note to read first. Read the note next to the warning, or press Go to Play.";
 
 // --- the hosted servers' tester key ------------------------------------------------------------------------------
 
@@ -216,25 +217,146 @@ void refreshHosted() {
 
 void wipeKeyBox() { SecureZeroMemory(w.keyBox, sizeof w.keyBox); }
 
+// --- "Sign in with Discord": the tester key without copy and paste -----------------------------------------------------------------
+// A worker thread asks the website for a link, opens the browser and polls until a key, a stop answer, Cancel or the time limit. Nothing
+// but the code (shown for the tester to compare) and plain sentences reach the screen; the poll token never leaves the worker, and the key
+// is handed to the UI thread in memory and saved exactly as a pasted one (takeKeyText). Leaked on purpose: a worker may outlive the window.
+struct SignIn {
+    enum class Phase { Idle, Starting, Waiting, Stopped, Got };
+    std::mutex lock;
+    Phase phase = Phase::Idle;
+    std::string code, text, key;
+    std::atomic<unsigned> gen{0};  // the worker that holds the current value is the live one; Cancel and a new start change it
+};
+SignIn& signIn() {
+    static SignIn* s = new SignIn;
+    return *s;
+}
+std::atomic<bool> g_signInRequested{false};  // Settings asked for sign-in: the key box starts it when it first shows
+
+bool signInActive() {
+    SignIn& s = signIn();
+    std::lock_guard<std::mutex> g(s.lock);
+    return s.phase == SignIn::Phase::Starting || s.phase == SignIn::Phase::Waiting;
+}
+
+void cancelSignIn() {
+    SignIn& s = signIn();
+    ++s.gen;
+    std::lock_guard<std::mutex> g(s.lock);
+    d1_hosted::wipe(s.key);
+    s.phase = SignIn::Phase::Idle;
+    s.code.clear();
+    s.text.clear();
+}
+
+void signInWorker(unsigned gen) {
+    SignIn& s = signIn();
+    const auto live = [&] { return s.gen.load() == gen; };
+    // Under the lock, only while this worker is still the live one.
+    const auto set = [&](SignIn::Phase p, std::string text, std::string code = {}, std::string key = {}) {
+        std::lock_guard<std::mutex> g(s.lock);
+        if (!live()) {
+            d1_hosted::wipe(key);
+            return;
+        }
+        s.phase = p;
+        s.text = std::move(text);
+        s.code = std::move(code);
+        d1_hosted::wipe(s.key);
+        s.key = std::move(key);
+    };
+    const auto withMessage = [](std::string sentence, const std::string& message) {
+        return message.empty() ? sentence : sentence + " " + message;
+    };
+    const d1l::LinkStart start = d1_hosted::startLink();
+    if (!live()) return;
+    if (start.result != d1l::LinkStartResult::Ok) {
+        set(SignIn::Phase::Stopped, withMessage(d1l::linkStartText(start), start.message));
+        return;
+    }
+    std::string poll = start.poll;
+    if (!d1_hosted::openLink(start.link)) {
+        d1_hosted::wipe(poll);
+        set(SignIn::Phase::Stopped, "Destiny could not open your browser. Paste your key instead: type /tester-key in our Discord.");
+        return;
+    }
+    set(SignIn::Phase::Waiting, {}, start.code);
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() + std::chrono::seconds(start.expiresSeconds);
+    const auto pause = [&](int seconds) {  // in slices, so Cancel is quick
+        const auto until = Clock::now() + std::chrono::seconds(seconds);
+        while (live() && Clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    };
+    int lost = 0;
+    int wait = start.intervalSeconds;
+    while (live()) {
+        pause(wait);
+        if (!live()) break;
+        if (Clock::now() >= deadline) {
+            d1l::LinkPoll over;
+            over.result = d1l::LinkPollResult::Expired;
+            set(SignIn::Phase::Stopped, d1l::linkStopText(over));
+            break;
+        }
+        d1l::LinkPoll p = d1_hosted::pollLink(poll);
+        wait = start.intervalSeconds;
+        if (p.result == d1l::LinkPollResult::Pending) {
+            lost = 0;
+        } else if (p.result == d1l::LinkPollResult::RateLimited) {
+            lost = 0;
+            wait = std::max(wait, p.retryAfterSeconds);
+        } else if (p.result == d1l::LinkPollResult::Unreachable && ++lost < 3) {
+            // a dropped connection or two: try again at the next interval
+        } else if (p.result == d1l::LinkPollResult::Key) {
+            set(SignIn::Phase::Got, {}, {}, std::move(p.key));
+            break;
+        } else {
+            set(SignIn::Phase::Stopped, withMessage(d1l::linkStopText(p), p.message));
+            break;
+        }
+    }
+    d1_hosted::wipe(poll);
+}
+
+void startSignIn() {
+    if (signInActive() || w.busy) return;
+    SignIn& s = signIn();
+    const unsigned gen = ++s.gen;
+    {
+        std::lock_guard<std::mutex> g(s.lock);
+        d1_hosted::wipe(s.key);
+        s.phase = SignIn::Phase::Starting;
+        s.code.clear();
+        s.text.clear();
+    }
+    std::thread(signInWorker, gen).detach();
+}
+
+bool takeKeyText(const std::string& text);
+
+// On the UI thread, every frame while Setup is open: a key the worker got is saved like a pasted one.
+void takeSignInKey() {
+    SignIn& s = signIn();
+    std::string key;
+    {
+        std::lock_guard<std::mutex> g(s.lock);
+        if (s.phase != SignIn::Phase::Got) return;
+        key = std::move(s.key);
+        s.key.clear();
+        s.phase = SignIn::Phase::Idle;
+    }
+    if (takeKeyText(key)) w.keyFromClipboard = false;
+    d1_hosted::wipe(key);
+}
+
 // The pasted or typed text is taken: refused at once (nothing is sent anywhere) or kept. Returns true when the key was saved.
 bool takeKeyText(const std::string& text) {
-    const d1l::KeyParse p = d1l::parseTesterKey(text);
-    if (!p.ok) {
-        setStatus(widen(d1l::keyProblemText(p.problem)));
+    std::string why;
+    if (!keepKey(text, why)) {
+        setStatus(widen(why));
         return false;
     }
-    std::string key = p.key, error;
-    const bool saved = d1_hosted::saveKey(key, error);
-    d1_hosted::wipe(key);
-    if (!saved) {
-        setStatus(widen(error));
-        return false;
-    }
-    wipeKeyBox();
-    w.keySaved = true;
-    w.keyEditing = false;
-    w.keyMasked = d1_hosted::keyState().masked;
-    g_keyOk = true;
     setStatus(L"Your key is saved.");
     if (d1l::allChecksPassed(w.checks, 0)) {
         if (d1l::hasWarning(w.checks)) {
@@ -307,15 +429,33 @@ void loadBoxes() {
 
 // The rename fix of the last picked split dump whose update folder is not named for the emulator (empty otherwise); shown as the message.
 std::string g_pickNote;
+// What the last save found about the update folder (d1l::DumpPick::warning: one found elsewhere, several, or none for a 1.00 base). Unlike the note
+// it is added again after every job, so it stays on screen next to the check results.
+std::string g_pickWarning;
+
+// The text of the game box when they were set; once the box says something else (or a save fails) they are void and never shown again.
+std::wstring g_pickBoxText;
+
+void forgetPick() {
+    g_pickNote.clear();
+    g_pickWarning.clear();
+    g_pickBoxText.clear();
+}
+
+// The message the checks start with: the rename fix and the update warning.
+std::string pickMessage() { return g_pickWarning.empty() ? g_pickNote : g_pickNote.empty() ? g_pickWarning : g_pickNote + "\n" + g_pickWarning; }
 
 // Validates the boxes and writes paths.json. Returns "" on success, else what is wrong.
 std::wstring savePaths() {
+    forgetPick();  // before any early return: a note about an earlier folder never outlives this save
     const std::wstring dataRoot = widen(d1l::cleanPathInput(narrow(boxText(w.data))));
     if (dataRoot.empty()) return L"Choose a data folder.";
-    if (!std::filesystem::path(dataRoot).is_absolute()) return L"Give the full path of the data folder (for example D:/D1Reimagined), not a relative one.";
-    const d1l::DumpPick pick = d1l::pickDumpFolderText(narrow(boxText(w.game)));
+    if (!std::filesystem::path(dataRoot).is_absolute()) return L"Give the full path of the data folder (for example D:/ProjectTiger), not a relative one.";
+    // The one place that looks one folder level out for an update (it lists folders and reads files): here, when the tester saves, never while drawing.
+    const d1l::DumpPick pick = d1l::pickDumpFolderTextNearby(narrow(boxText(w.game)));
     if (!pick.ok) return widen(pick.error);
     g_pickNote = pick.note;
+    g_pickWarning = pick.warning;
     const std::wstring file = pathsJsonFile();
     if (file.empty()) return L"%APPDATA% is not set, so paths.json cannot be written.";
     std::string existing;
@@ -340,13 +480,69 @@ std::wstring savePaths() {
     }
     setBox(w.data, toBackslashes(dataRoot));
     setBox(w.game, toBackslashes(widen(pick.folder)));  // the CUSA00219 folder itself
+    g_pickBoxText = boxText(w.game);
     return {};
 }
 
 // --- workers (they touch only their JobState) ------------------------------------------------------------
 
+// A release that was updated or moved: paths.json (written only when Setup saves) still names the old folder's emulator and servers, so the
+// checks and the network setup would name files of a release that may be gone. Points them at the running release first (d1l::refreshReleasePathsJson;
+// best effort, a file that cannot be read or written is left as it is).
+void refreshReleasePaths() {
+    if (!testerMode()) return;
+    const std::wstring file = pathsJsonFile();
+    if (file.empty()) return;
+    std::string existing, updated;
+    bool present = false;
+    if (!readExisting(file, existing, present) || !present) return;
+    const d1l::ReleasePaths rel = d1l::releasePaths(std::filesystem::path(exeDir()));
+    if (!d1l::refreshReleasePathsJson(existing, rel.shadps4, rel.serverBin, updated)) return;
+    const std::wstring tmp = file + L".tmp";
+    if (!d1lw::writeFile(tmp, updated) || !MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) DeleteFileW(tmp.c_str());
+}
+
+// The launcher's own check of sku_config.txt (the setup script has only the text-mode warning): in the chosen game folder (the update folder's copy
+// when the dump has one, else the base folder's, as the script picks it) the file must be there, of a possible size, and start with 01 00 00 00 00 00 00 00
+// (d1l::skuConfigCheck). Added as one more row of the check results when the game folder is set and is a usable dump; sizes and 8 bytes are read,
+// never kept.
+void appendSkuCheck(std::vector<d1l::CheckResult>& checks) {
+    if (d1l::checkFailed(checks, "game") || checks.empty()) return;
+    d1l::Json j;
+    std::string err;
+    const std::string text = d1lw::readFile(pathsJsonFile());
+    if (text.empty() || !d1l::Json::parse(text, j, err) || !j.isObject()) return;
+    const d1l::Json* g = j.find("game");
+    if (!g || !g->isString() || g->asString().empty()) return;
+    const d1l::DumpPick pick = d1l::pickDumpFolderText(g->asString());
+    if (!pick.ok) return;
+    bool exists = false, readable = true;
+    unsigned long long size = 0;
+    std::string head;
+    for (const std::string& dir : {pick.update, pick.folder}) {
+        if (dir.empty()) continue;
+        const std::filesystem::path file = d1l::pathFromUtf8(dir) / L"sku_config.txt";
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(file, ec)) continue;
+        exists = true;
+        size = std::filesystem::file_size(file, ec);
+        std::ifstream in(file, std::ios::binary);
+        char buf[8] = {};
+        if (ec || !in) {  // it is there but cannot be read: the check says so as a note
+            readable = false;
+            break;
+        }
+        in.read(buf, sizeof buf);
+        head.assign(buf, static_cast<size_t>(in.gcount()));
+        if (head.size() < 8 && size >= 8) readable = false;  // a short read of a longer file
+        break;
+    }
+    checks.push_back(d1l::skuConfigCheck(exists, readable, size, head));
+}
+
 void workCheck(JobState& j) {
     CheckingScope counting;
+    refreshReleasePaths();
     j.checks.clear();
     j.exitCode = 1;
     const std::wstring script = j.root + L"\\tools\\ps4_setup\\d1-tester-setup.ps1";
@@ -365,16 +561,19 @@ void workCheck(JobState& j) {
     std::string out;
     DWORD code = 1;
     const d1l::Command cmd = d1l::setupCheckCommand(narrow(j.pwsh), narrow(script));
-    const bool finished = d1lw::runCapture(widen(cmd.line()), j.root, 240000, out, code, checkJob());
+    // 15 min: the first check reads a sample of every game package (d1-pkg verify --sample), which on a cold hard disk took
+    // over 4 min in the lab; the pass is remembered, so later checks take seconds (#1363).
+    const bool finished = d1lw::runCapture(widen(cmd.line()), j.root, 900000, out, code, checkJob());
     out = utf8Output(out);
     if (!finished) {
-        j.note = L"The checks did not finish in four minutes.\n" + widen(d1l::lastLines(out, 8));
+        j.note = L"The checks did not finish in fifteen minutes.\n" + widen(d1l::lastLines(out, 8));
         j.problem = Summary::Problem::TimedOut;
         recordLast(j);
         return;
     }
     j.exitCode = code;
     j.checks = d1l::parseCheckOutput(out);
+    if (!j.checks.empty()) appendSkuCheck(j.checks);
     j.servers = d1l::serversFromCheckOutput(out);
     if (j.checks.empty()) {
         j.note = L"The setup script printed no check results.\n" + widen(d1l::lastLines(out, 8));
@@ -466,10 +665,13 @@ void workRenameUpdate(JobState& j) {
     if (j.note.empty()) workCheck(j);
 }
 
+// Job::Network runs the old administrator network setup (an emulator without its own network); Job::RemoveNetwork runs its undo, which takes
+// the redirects it wrote out of the Windows hosts file. Both ask Windows for permission (UAC) when the player presses the button.
 void workNetwork(JobState& j) {
-    const std::wstring cmd = j.root + L"\\tools\\ps4_setup\\d1-lab-net.cmd";
+    const bool remove = j.job == Job::RemoveNetwork;
+    const std::wstring cmd = j.root + (remove ? L"\\tools\\ps4_setup\\d1-lab-net-remove.cmd" : L"\\tools\\ps4_setup\\d1-lab-net.cmd");
     if (!exists(cmd)) {
-        j.note = L"The network setup script is missing: " + cmd;
+        j.note = (remove ? L"The script that removes the old network setup is missing: " : L"The network setup script is missing: ") + cmd;
         return;
     }
     const bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE));
@@ -485,9 +687,10 @@ void workNetwork(JobState& j) {
     const unsigned long long notBefore = (static_cast<unsigned long long>(startedAt.dwHighDateTime) << 32) | startedAt.dwLowDateTime;
     if (!ShellExecuteExW(&sei) || !sei.hProcess) {
         const DWORD e = GetLastError();
-        j.networkFailed = true;
-        j.note = e == ERROR_CANCELLED ? L"The administrator prompt was declined, so the network was not set up. Press \"Set up network\" to try again."
-                                      : L"The network setup could not be started (Windows error " + std::to_wstring(e) + L").";
+        j.networkFailed = !remove;
+        j.note = e == ERROR_CANCELLED ? (remove ? L"The administrator prompt was declined, so the old network setup was not removed. Press \"Remove it\" to try again."
+                                                : L"The administrator prompt was declined, so the network was not set up. Press \"Set up network\" to try again.")
+                                      : (remove ? L"The removal could not be started (Windows error " : L"The network setup could not be started (Windows error ") + std::to_wstring(e) + L").";
     } else {
         // Waits up to ten minutes; a longer run is left alone (never killed) and reported.
         const DWORD waited = WaitForSingleObject(sei.hProcess, 10 * 60 * 1000);
@@ -500,8 +703,12 @@ void workNetwork(JobState& j) {
                      L"When it has finished, press Check again. To run it again, restart Destiny.";
         } else {
             workCheck(j);
-            if (code != 0) j.networkFailed = true;
-            if (code != 0 && j.note.empty()) {
+            if (code != 0 && !remove) j.networkFailed = true;
+            if (code != 0 && remove && j.note.empty()) {
+                j.note = L"The old network setup could not be removed (exit code " + std::to_wstring(code) +
+                         L"). Right-click d1-lab-net-remove.cmd in the tools\\ps4_setup folder and choose Run as administrator.";
+            }
+            if (code != 0 && !remove && j.note.empty()) {
                 bool fresh = false;
                 const std::string log = d1_report::networkSetupLogText(notBefore, fresh);
                 j.note = widen(d1l::networkSetupNote(code, log, fresh));
@@ -566,7 +773,7 @@ void run(Job job, const std::wstring& status) {
     std::thread([job, hwnd, st] {
         if (job == Job::Check) workCheck(*st);
         if (job == Job::Prepare) workPrepare(*st);
-        if (job == Job::Network) workNetwork(*st);
+        if (job == Job::Network || job == Job::RemoveNetwork) workNetwork(*st);
         if (job == Job::RenameUpdate) workRenameUpdate(*st);
         if (job == Job::Find) workFind(*st);
         if (job == Job::InstallPwsh) workInstallPwsh(*st);
@@ -581,7 +788,7 @@ void checkNow() {
         setStatus(L"Fix the folder, then press Check again.");
         return;
     }
-    w.message = g_pickNote;
+    w.message = pickMessage();
     run(Job::Check, L"Checking\x2026");
 }
 
@@ -598,7 +805,7 @@ void startPrepare(const wchar_t* status) {
         setStatus(L"Fix the folder, then try again.");
         return;
     }
-    w.message = g_pickNote;
+    w.message = pickMessage();
     run(Job::Prepare, status);
 }
 
@@ -756,6 +963,23 @@ d1l::NextStep takeFirstRunStep() {
 
 void reloadServers() { refreshHosted(); }
 
+bool keepKey(const std::string& text, std::string& why) {
+    d1l::KeyParse p = d1l::parseTesterKey(text);
+    if (!p.ok) {
+        why = d1l::keyProblemText(p.problem);
+        return false;
+    }
+    const bool saved = d1_hosted::saveKey(p.key, why);
+    d1_hosted::wipe(p.key);
+    if (!saved) return false;
+    wipeKeyBox();
+    w.keySaved = true;
+    w.keyEditing = false;
+    w.keyMasked = d1_hosted::keyState().masked;
+    g_keyOk = true;
+    return true;
+}
+
 void setReleaseLabel(const std::string& label) { releaseLabelText = label; }
 
 // Where run folders live: the data folder (paths.json "root", else the default) and the folder of paths.json (tester runs are
@@ -855,6 +1079,8 @@ d1_upload::Inputs reportInputs(const std::wstring& root) {
     return in;
 }
 
+d1_upload::Inputs currentReportInputs(const std::wstring& root) { return reportInputs(root); }
+
 void sendReport(HWND, const std::wstring& root, const char* kind) {
     d1_upload::open(reportInputs(root), kind);
 }
@@ -911,6 +1137,7 @@ void preview(const Preview& p) {
 
 bool hostedServers() { return g_hosted.load(); }
 bool keySaved() { return g_keyOk.load(); }
+void requestDiscordSignIn() { g_signInRequested = true; }
 
 bool isOpen() { return w.open; }
 bool busy() { return w.open && w.busy; }
@@ -1000,6 +1227,8 @@ void onWorkerDone() {
     }
     w.view = View::Checks;
     if (!j.warning.empty()) w.message += std::string(w.message.empty() ? "" : "\n") + narrow(j.warning);
+    if (g_pickBoxText != boxText(w.game)) forgetPick();  // the game folder was changed since: the old text is about another folder
+    if (!g_pickWarning.empty() && w.message.find(g_pickWarning) == std::string::npos) w.message += std::string(w.message.empty() ? "" : "\n") + g_pickWarning;
     if (j.networkLeftRunning) w.networkLeftRunning = true;
     if (j.job == Job::Network) w.networkFailed = j.networkFailed;
     if (w.guided && !j.note.empty()) w.prog.failed = true;  // timeout, no results, declined UAC, script error: the guided run stops and shows the note
@@ -1029,6 +1258,7 @@ bool requestClose(HWND) {
     w.open = false;
     w.state.reset();
     wipeKeyBox();
+    cancelSignIn();
     return true;
 }
 
@@ -1089,6 +1319,7 @@ void open(HWND notify, const std::wstring& root, const std::wstring& pwsh, bool 
 
 bool afterFrame(HWND parent) {
     bool did = false;
+    if (w.open) takeSignInKey();
     if (w.pendingClose) {
         w.pendingClose = false;
         requestClose(parent);
@@ -1170,7 +1401,8 @@ int stepOfJob(Job j) {
     case Job::RenameUpdate:
     case Job::InstallPwsh: return 0;
     case Job::Prepare: return 1;
-    case Job::Network: return 2;
+    case Job::Network:
+    case Job::RemoveNetwork: return 2;
     case Job::Check: return 3;
     }
     return 3;
@@ -1226,6 +1458,47 @@ void clipboardKey() {
     d1_hosted::wipe(text);
 }
 
+// The sign-in row under the key box: the button; while it runs the code to compare, what it is waiting for and Cancel; after a stop one
+// plain sentence. Returns the y of the next row.
+float signInRow(ImDrawList* dl, float x, float y, float width, float rowH) {
+    SignIn& si = signIn();
+    SignIn::Phase phase;
+    std::string code, text;
+    {
+        std::lock_guard<std::mutex> g(si.lock);
+        phase = si.phase;
+        code = si.code;
+        text = si.text;
+    }
+    if (phase == SignIn::Phase::Starting) {
+        drawTextMid(dl, fonts.inter400, ds::caption, x, y + rowH * 0.5f, colour::muted, "Asking the website for a sign-in link\xE2\x80\xA6");
+        const float bw = buttonWidth("Cancel", rowH);
+        if (button("##signincancel", ImVec2(x + width - bw, y), ImVec2(bw, rowH), "Cancel", ButtonKind::Outline, true).pressed) cancelSignIn();
+        return y + rowH + S(8);
+    }
+    if (phase == SignIn::Phase::Waiting) {
+        drawTextMid(dl, fonts.inter400, ds::caption, x, y + S(10), colour::muted, "Check that the website shows the same code:");
+        const float codeCy = y + S(44);
+        drawTextMid(dl, fonts.sg700, 32, x, codeCy, colour::text, code.c_str());
+        const float bw = buttonWidth("Cancel", rowH);
+        const float bx = std::min(x + textWidth(fonts.sg700, 32, code.c_str()) + S(20), x + width - bw);
+        if (button("##signincancel", ImVec2(bx, codeCy - rowH * 0.5f), ImVec2(bw, rowH), "Cancel", ButtonKind::Outline, true).pressed) cancelSignIn();
+        return codeCy + rowH * 0.5f + S(10);
+    }
+    const float bw = buttonWidth("Sign in with Discord", rowH);
+    if (button("##signin", ImVec2(x, y), ImVec2(bw, rowH), "Sign in with Discord", ButtonKind::Primary, !w.busy).pressed) startSignIn();
+    if (phase == SignIn::Phase::Stopped && !text.empty()) {
+        std::vector<std::string> lines = wrapText(fonts.inter400, ds::caption, text.c_str(), std::max(S(120), width - bw - S(12)));
+        float ty = y + rowH * 0.5f - static_cast<float>(lines.size()) * S(8);
+        for (const std::string& l : lines) {
+            drawTextMid(dl, fonts.inter400, ds::caption, x + bw + S(12), ty + S(8), colour::warnText, l.c_str());
+            ty += S(16);
+        }
+        return y + std::max(rowH, static_cast<float>(lines.size()) * S(16)) + S(8);
+    }
+    return y + rowH + S(8);
+}
+
 // The tester key (hosted servers): a masked entry box with Paste while there is no key (or Change key was pressed), else the saved key with
 // all but its last four characters hidden and Change key. Under the entry box one line says where the key comes from. What is wrong with a
 // pasted text is said at once, in the status line, without any request. Returns the y under it.
@@ -1256,7 +1529,11 @@ float keyBlock(ImDrawList* dl, float x, float y, float width) {
             takeKeyText(text);  // wipes the box when the key was kept; a refused text stays to be corrected
             d1_hosted::wipe(text);
         }
-        const float ry = y + h + S(8), rowH = S(ds::compact), cy = ry + rowH * 0.5f;
+        const float rowH = S(ds::compact);
+        float ry = y + h + S(8);
+        if (g_signInRequested.exchange(false)) startSignIn();
+        ry = signInRow(dl, x, ry, width, rowH);
+        const float cy = ry + rowH * 0.5f;
         const char* line = "Get your key: type /tester-key in our Discord.";
         drawTextMid(dl, fonts.inter400, ds::caption, x, cy, colour::muted, line);
         const float bx = x + textWidth(fonts.inter400, ds::caption, line) + S(12);
@@ -1331,6 +1608,7 @@ void runFix(d1l::FixAction a) {
     case d1l::FixAction::ChooseFolder: w.pendingBrowse = 2; break;
     case d1l::FixAction::PrepareData: startPrepare(L"Preparing the game data: this can take a while. Keep this window open\x2026"); break;
     case d1l::FixAction::SetupNetwork: run(Job::Network, L"Waiting for the administrator network setup to finish\x2026"); break;
+    case d1l::FixAction::RemoveOldNetwork: run(Job::RemoveNetwork, L"Waiting for the administrator step that removes the old network setup\x2026"); break;
     case d1l::FixAction::RenameUpdate: run(Job::RenameUpdate, L"Renaming the update folder\x2026"); break;
     case d1l::FixAction::None: break;
     }
@@ -1516,7 +1794,7 @@ void checksPanel(ImDrawList* dl, ImVec2 min, ImVec2 max) {
             if (r.action != d1l::FixAction::None) {
                 const std::string fixLabel = d1l::fixActionLabel(r.action);
                 btnW = buttonWidth(fixLabel.c_str(), S(ds::compact));
-                const bool allowed = !w.busy && !(r.action == d1l::FixAction::SetupNetwork && w.networkLeftRunning);
+                const bool allowed = !w.busy && !((r.action == d1l::FixAction::SetupNetwork || r.action == d1l::FixAction::RemoveOldNetwork) && w.networkLeftRunning);
                 if (button(("##fix" + r.c->id).c_str(), ImVec2(max.x - pad - btnW, line1 - S(ds::compact) * 0.5f), ImVec2(btnW, S(ds::compact)), fixLabel.c_str(),
                            ButtonKind::GoldOutline, allowed).pressed) {
                     runFix(r.action);

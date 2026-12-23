@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es${world}${name}.esu
+#
+# A prefab as the bundle keeps it (rows <name>._squad[0..0] and <name>._dropship_squad). The
+# script places the squads and waits for them; the prefab's objective, monitor, trigger volume,
+# the dropship's pilot and its entry and exit paths are not written. Our name for the class.
+
+static_array<squad, 1> _squad
+squad _dropship_squad
+quest_nightcrawler_squadwait cw_0
+quest_nightcrawler_squadwait cw_1
+bool last_fight = false
+
+# The wait on each squad is the world's shared one (quest_nightcrawler_squadwait.esu, ours: a squad the client reported alive is fallen once its count has held at 0
+# for 3 s, and one it never reported alive is carried on 60 s after its placement (once the game has reported a squad), with a script line; this class has no row for the prefab's instance
+# name, so the line names the squad as <class>.<member>). The dropship squad is a transport: it is placed and never waited on.
+# The world's last fight: the script calls set_final() on the instances it closes on, and their squads are never carried on (carry.mjs).
+def set_final():
+    last_fight = true
+
+def place_all():
+    cw_0.mark()
+    _squad[0].place()
+    cw_1.mark()
+    _dropship_squad.place()
+
+@startup()
+script carry_clock():
+    while true:
+        sleep(1)
+        cw_0.observe(_squad[0], "quest_nightcrawler_prefab1_ship._squad[0]", last_fight, "in the last fight of this world, before its end")
+
+def dead():
+    ok = true
+    if not cw_0.gone(_squad[0], "quest_nightcrawler_prefab1_ship._squad[0]", last_fight, "in the last fight of this world, before its end"):
+        ok = false
+    cw_1.skip("quest_nightcrawler_prefab1_ship._dropship_squad")
+    return ok

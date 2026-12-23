@@ -32,6 +32,15 @@ PWSH = shutil.which('pwsh')
 WINDOWS = sys.platform == 'win32'
 CSC = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'Microsoft.NET' / 'Framework64' / 'v4.0.30319' / 'csc.exe'
 SENTINEL = 'wss://sentinel-relay.example/ws-9f3a1c'
+
+# The plain ws:// grammar (loopback only), the same list and results as hosted_tests.cpp (parseLocalRelay) and client.rs (url_allowed).
+WS_ACCEPT = ['ws://127.0.0.1:8475/relay/v1', 'ws://127.0.0.1:8475', 'ws://localhost/relay/v1', 'ws://[::1]:8475/relay/v1', 'WS://LOCALHOST/x',
+             'ws://[::1]:80/x', 'ws://127.0.0.1:00080/x', 'ws://127.0.0.1:65535/x']
+WS_REJECT = ['ws://localhost?x@evil', 'ws://127.0.0.1:0/x', 'ws://127.0.0.1:65536/x', 'ws://127.0.0.1:99999/x', 'ws://127.0.0.1:+80/x',
+             'ws://127.0.0.1:/x', 'ws://127.0.0.1/a b', ' ws://127.0.0.1/x', 'ws://127.0.0.1@evil.example/', 'ws://127.0.0.1.evil.example/x',
+             'ws://[::ffff:127.0.0.1]/x', 'ws://2130706433/x', 'ws://127.0.0.2/x', 'ws://10.11.12.5:8475/relay/v1', 'ws://relay.example/relay/v1',
+             'ws://0.0.0.0:8475/relay/v1', 'ws://127.0.0.1/a\\b', 'ws://[::1/x', 'http://127.0.0.1/x', '', 'ws://127.0.0.1/' + 'a' * 498]
+WS_LONGEST_OK = 'ws://127.0.0.1/' + 'a' * 497
 KEY = 'd1t_0123456789ABCDEFGHJKMNPQRSTV'   # placeholder shape only; the tests write it to a throwaway file
 NEEDLE = b'D1_NET_CONTAINED'
 EMU_REFS = ('System.Windows.Forms.dll', 'System.Drawing.dll')
@@ -47,6 +56,9 @@ class P { static int Main(string[] a) {
   if (mode == "full") { Console.WriteLine("d1-relay: refused: server full"); return 3; }
   if (mode == "key") { Console.WriteLine("d1-relay: refused: unknown key"); return 3; }
   if (mode == "other") { Console.WriteLine("d1-relay: refused: tester key not accepted"); return 3; }
+  if (mode == "unknownsession") { Console.WriteLine("d1-relay: refused: unknown session"); return 3; }
+  string peer = Environment.GetEnvironmentVariable("FAKE_PEER");
+  if (!string.IsNullOrEmpty(peer)) Console.WriteLine(peer);
   Console.WriteLine("d1-relay: ready session=s-4242 slot=3");
   Thread.Sleep(120000); return 0; } }
 '''
@@ -67,7 +79,7 @@ class P { [STAThread] static int Main(string[] a) {
   string seen = Environment.GetEnvironmentVariable("FAKE_EMU_SEEN");
   if (!string.IsNullOrEmpty(seen)) {
     string t = "pid=" + System.Diagnostics.Process.GetCurrentProcess().Id + "\n";
-    foreach (string k in new string[] { "D1_NET_CONTAINED", "D1_NET_HOSTS", "D1_GUEST_IP", "D1_LAUNCHER_RELAY_URL", "D1_LAUNCHER_STATUS_FILE" })
+    foreach (string k in new string[] { "D1_NET_CONTAINED", "D1_NET_HOSTS", "D1_GUEST_IP", "D1_LAUNCHER_RELAY_URL", "D1_LAUNCHER_STATUS_FILE", "D1_NET_SELF" })
       t += k + "=" + (Environment.GetEnvironmentVariable(k) ?? "<unset>") + "\n";
     File.WriteAllText(seen, t);
   }
@@ -270,6 +282,14 @@ class ModeRule(unittest.TestCase):
         r = self.dry('', False, env={'D1_SERVERS': 'hosted'})
         self.assertFalse(self.hosted(r))
 
+    def test_the_video_controls_are_on_whatever_launcher_env_says(self):
+        # F10 opens the D1 Video panel at every render size; a D1_VIDEO=0 an older Settings save wrote at 1920x1080 is ignored.
+        for settings in (None, '', 'D1_VIDEO=0\n', 'D1_VIDEO=1\n'):
+            r = self.dry(settings, True)
+            self.assertEqual(r.returncode, 0, (settings, r.stdout + r.stderr))
+            self.assertRegex(r.stdout, r'(?m)^\s+\w+\s+D1_VIDEO\s+= 1$', settings)
+            self.assertNotRegex(r.stdout, r'(?m)^\s+\w+\s+D1_VIDEO\s+= 0$', settings)
+
     def test_the_address_is_hidden_everywhere_in_a_dry_run(self):
         for session in ('orbit', 'mission1', 'tower'):
             r = self.dry('D1_SERVERS=hosted\nD1_RELAY_URL=wss://older-way.example/ws\n', True, session)
@@ -289,6 +309,67 @@ class ModeRule(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn('Hosted servers: no relay address set.', r.stdout + r.stderr)
 
+    def test_own_local_relay_address_is_used_hidden_and_checked(self):
+        # launcher.env D1_LOCAL_RELAY_URL: a loopback address is the relay's address (hidden like any other), whatever the launcher passed.
+        for good in ('ws://127.0.0.1:8475/relay/v1', 'ws://localhost/relay/v1', 'ws://[::1]:8475/relay/v1', 'wss://127.0.0.1:8443/relay/v1'):
+            r = self.dry('D1_SERVERS=hosted\nD1_LOCAL_RELAY_URL=' + good + '\n', True)
+            out = r.stdout + r.stderr
+            self.assertEqual(r.returncode, 0, (good, out))
+            self.assertIn('d1-relay.exe client --url (hidden) --key-file', out)
+            self.assertNotIn(good, out)
+            self.assertNotIn(SENTINEL, out)
+        # Anything that is not a loopback address stops the start with the one sentence; it never falls back to another relay.
+        for bad in ('ws://10.11.12.20:8475/relay/v1', 'ws://relay.example.test/relay/v1', 'wss://relay.example.test/relay/v1',
+                    'ws://127.0.0.1@relay.example.test/relay/v1', 'ws://127.0.0.1:99999/relay/v1', 'http://127.0.0.1/relay/v1'):
+            r = self.dry('D1_SERVERS=hosted\nD1_LOCAL_RELAY_URL=' + bad + '\n', True)
+            out = r.stdout + r.stderr
+            self.assertNotEqual(r.returncode, 0, bad)
+            self.assertIn('D1_LOCAL_RELAY_URL in launcher.env is not a local address:', out)
+            self.assertNotIn('relay.example.test', out)
+            self.assertNotIn('10.11.12.20', out)
+        # It is the hosted path's setting: a This PC session ignores it.
+        r = self.dry('D1_SERVERS=local\nD1_LOCAL_RELAY_URL=ws://10.11.12.20/x\n', True, env={'D1_LAUNCHER_RELAY_URL': ''})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def _function_text(self, path, name):
+        m = re.search(r'(?ms)^function ' + re.escape(name) + r'\b.*?^}\r?$', path.read_text(encoding='utf-8'))
+        self.assertTrue(m, name)
+        return m.group(0)
+
+    def _run_vectors(self, path, name, urls):
+        script = self._function_text(path, name) + (
+            "\n$urls = ConvertFrom-Json $env:D1_TEST_URLS\n"
+            "$out = foreach ($u in $urls) { $r = & '" + name + "' $u; if ($r -is [bool]) { [string]$r } else { [string]$r } }\n"
+            "ConvertTo-Json -InputObject @($out) -Compress")
+        e = {k: v for k, v in os.environ.items() if not k.startswith('D1_')}
+        e['D1_TEST_URLS'] = json.dumps(urls)
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / 'vectors.ps1'
+            f.write_text(script, encoding='utf-8')
+            r = run_pwsh(['-File', str(f)], e, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return json.loads(r.stdout)
+
+    def test_the_plain_ws_grammar_is_the_same_in_both_scripts(self):
+        urls = WS_ACCEPT + [WS_LONGEST_OK] + WS_REJECT
+        good = len(WS_ACCEPT) + 1
+        got = self._run_vectors(BOOT, 'Test-D1PlainWsAllowed', urls)
+        self.assertEqual(got[:good], ['True'] * good, got)
+        self.assertEqual(got[good:], ['False'] * len(WS_REJECT), got)
+        got = self._run_vectors(SESSION, 'Get-D1LocalRelayProblem', urls)  # '' = fine, else the reason
+        self.assertEqual(got[:good], [''] * good, got)
+        self.assertTrue(all(g for g in got[good:]), got)
+
+    def test_plain_ws_from_the_older_ways_is_loopback_only(self):
+        r = self.dry('D1_SERVERS=hosted\nD1_RELAY_URL=ws://10.11.12.20:8475/relay/v1\n', True, env={'D1_LAUNCHER_RELAY_URL': ''})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('a plain ws:// relay address must be 127.0.0.1, localhost or [::1]', r.stdout + r.stderr)
+        self.assertNotIn('10.11.12.20', r.stdout + r.stderr)
+        r = self.dry('D1_SERVERS=hosted\n', True, env={'D1_LAUNCHER_RELAY_URL': 'ws://relay.example.test/x'})
+        self.assertNotEqual(r.returncode, 0)
+        r = self.dry('D1_SERVERS=hosted\nD1_RELAY_URL=ws://127.0.0.1:8475/relay/v1\n', True, env={'D1_LAUNCHER_RELAY_URL': ''})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_local_dry_run_does_not_see_the_address(self):
         a = self.dry('D1_SERVERS=local\n', True, env={'D1_LAUNCHER_RELAY_URL': ''})
         b = self.dry('D1_SERVERS=local\n', True)
@@ -307,7 +388,7 @@ class ReleaseDefault(unittest.TestCase):
         (root / 'ps4' / 'capture-rig').mkdir(parents=True)
         shutil.copy(REPO / 'ps4' / 'capture-rig' / 'builds.json', root / 'ps4' / 'capture-rig' / 'builds.json')
         if release:
-            (root / 'RELEASE.txt').write_text('D1 Reimagined tester release 0.1.5' + chr(10))
+            (root / 'RELEASE.txt').write_text('Project Tiger tester release 0.1.5' + chr(10))
         return root
 
     def env(self, tmp):
@@ -584,6 +665,57 @@ class BootProgressStatic(unittest.TestCase):
         self.assertIn('ConnectAsync($target, 443 + $LowPortOffset).Wait(5000)', text)
 
 
+class PlayTogether(BootBase):
+    """Session 'together': the relay's peer line gives the game its address (D1_NET_SELF) and its Guardian name (users.json)."""
+    PEER = 'd1-relay: peer address=10.78.0.7 player=Peer-One_2'
+    NOT_YET = "Our servers can't do Play together yet. Try again later."
+
+    def users(self):
+        return json.loads((self.lay.emu / 'user' / 'users.json').read_text(encoding='utf-8-sig'))['Users']['user'][0]['shadnet_npid']
+
+    def test_the_peer_line_is_parsed_and_passed_on(self):
+        r, out = self.boot(self.emu_capable, session='together', extra_env={'FAKE_PEER': self.PEER})
+        self.assertEqual(r.returncode, 0, out)
+        self.assertIn('--session together ', self.args_file.read_text())
+        self.assertIn('D1_NET_SELF=10.78.0.7', self.seen.read_text())
+        self.assertEqual(self.users(), 'Peer-One_2')
+
+    def test_the_test_servers_set_takes_the_peer_line_and_an_older_relay_says_the_same(self):
+        r, out = self.boot(self.emu_capable, session='test-together', extra_env={'FAKE_PEER': self.PEER})
+        self.assertEqual(r.returncode, 0, out)
+        self.assertIn('--session test-together ', self.args_file.read_text())
+        self.assertIn('D1_NET_SELF=10.78.0.7', self.seen.read_text())
+        self.assertEqual(self.users(), 'Peer-One_2')
+        self.setUp()
+        r, out = self.boot(self.emu_capable, session='test-together', relay_mode='unknownsession')
+        self.assertNotEqual(r.returncode, 0, out)
+        self.assertIn(self.NOT_YET, out)
+
+    def test_other_sessions_never_set_the_address_or_change_the_name(self):
+        r, out = self.boot(self.emu_capable, extra_env={'FAKE_PEER': self.PEER, 'D1_PLAYER_NAME': 'Usual-Name'})
+        self.assertEqual(r.returncode, 0, out)
+        self.assertIn('D1_NET_SELF=<unset>', self.seen.read_text())
+        self.assertEqual(self.users(), 'Usual-Name')
+
+    def test_a_missing_or_malformed_peer_line_stops_the_start(self):
+        for peer in ('', 'd1-relay: peer address=10.78.0.13 player=abc', 'd1-relay: peer address=10.78.0.3 player=bad name',
+                     'd1-relay: peer address=10.78.0.3 player=' + 'a' * 17, 'd1-relay: peer address=10.78.1.3 player=abc'):
+            with self.subTest(peer=peer):
+                self.setUp()
+                r, out = self.boot(self.emu_capable, session='together', extra_env={'FAKE_PEER': peer})
+                self.assertNotEqual(r.returncode, 0, out)
+                self.assertIn(self.NOT_YET, out)
+                self.assertFalse(self.seen.exists(), 'the emulator started')
+                self.assertFalse(alive(int((self.out / 'relay.pid').read_text())))
+
+    def test_unknown_session_says_the_same_for_together_only(self):
+        r, out = self.boot(self.emu_capable, session='together', relay_mode='unknownsession')
+        self.assertIn(self.NOT_YET, out)
+        self.setUp()
+        r, out = self.boot(self.emu_capable, relay_mode='unknownsession')
+        self.assertIn('Hosted servers: d1-relay: refused: unknown session', out)
+
+
 class Refusals(BootBase):
     """The relay's exact refusals end the boot with a status word; any other refusal is plain 'failed'."""
 
@@ -652,7 +784,7 @@ class SessionExitCodes(unittest.TestCase):
         self.game.mkdir()
         self.fix = self.tmp / 'fixtures'
         (self.fix / 'mission').mkdir(parents=True)
-        for f in ('agr-steps-hand-played.txt', 'world-table-tower.txt'):
+        for f in ('agr-steps-hand-played.txt', 'lab-agr-quick-only-steps.txt', 'world-table-tower.txt'):
             (self.fix / 'mission' / f).write_text('x\n')
         (self.fix / 'scripts').mkdir()
         (self.fix / 'scripts' / 'activities.txt').write_text('164 act_cosmo_m0_highway start=113\n')
@@ -738,10 +870,10 @@ class Structure(unittest.TestCase):
 
 @unittest.skipUnless(PWSH and WINDOWS, 'pwsh on Windows')
 class TesterSetupLists(unittest.TestCase):
-    HOSTED = ['pwsh', 'game', 'eboot_pin', 'param_sfo', 'packages', 'emulator', 'emulator_config', 'relay']
-    LOCAL = ['pwsh', 'game', 'eboot_pin', 'param_sfo', 'packages', 'manifest', 'eboot_elf', 'emulator', 'emulator_config', 'servers', 'network']
+    HOSTED = ['pwsh', 'game', 'eboot_pin', 'param_sfo', 'packages', 'modules', 'emulator', 'emulator_config', 'relay']
+    LOCAL = ['pwsh', 'game', 'eboot_pin', 'param_sfo', 'packages', 'modules', 'manifest', 'eboot_elf', 'emulator', 'emulator_config', 'servers', 'network']
 
-    def run_setup(self, lay, settings, capable, with_relay=True):
+    def run_setup(self, lay, settings, capable, with_relay=True, hosts_text=''):
         exe = lay.emu / 'shadPS4.exe'
         exe.write_bytes(b'MZ' + (b'\0' + NEEDLE + b'\0' if capable else b'\0'))
         if with_relay:
@@ -749,7 +881,9 @@ class TesterSetupLists(unittest.TestCase):
         f = lay.tmp / 'launcher.env'
         if settings is not None:
             f.write_text(settings)
-        r = run_pwsh(['-File', str(TESTER_SETUP), '-Json', '-Settings', str(f)], lay.env())
+        hosts = lay.tmp / 'hosts-standin'
+        hosts.write_text(hosts_text)
+        r = run_pwsh(['-File', str(TESTER_SETUP), '-Json', '-Settings', str(f), '-SystemHosts', str(hosts)], lay.env())
         lines = [json.loads(l) for l in r.stdout.splitlines() if l.strip()]
         return r, lines
 
@@ -767,6 +901,34 @@ class TesterSetupLists(unittest.TestCase):
             lay = Layout(tmp)
             r, lines = self.run_setup(lay, 'D1_SERVERS=hosted\n', capable=False)
             self.assertEqual([l['check'] for l in lines[1:]], self.HOSTED + ['network'])
+
+    BLOCK = '127.0.0.1 localhost\r\n# >>> D1 local redirects (x)\r\n10.77.0.2   signon.deadorbit.net\r\n# <<< D1 local redirects\r\n'
+
+    def test_the_old_hosts_block_is_a_warning_row_that_never_blocks(self):
+        from test_tester_mode import Layout
+        with tempfile.TemporaryDirectory() as tmp:
+            lay = Layout(tmp)
+            r, lines = self.run_setup(lay, 'D1_SERVERS=hosted\n', capable=True, hosts_text=self.BLOCK)
+            old = next(l for l in lines[1:] if l['check'] == 'old_network')
+            self.assertFalse(old['ok'])
+            self.assertIn('no longer needs it', old['detail'])
+            self.assertIn('can stop other games from signing in', old['detail'])
+            self.assertIn('d1-lab-net-remove.cmd', old['fix'])
+            self.assertEqual([l['check'] for l in lines[1:] if l['check'] != 'old_network'], self.HOSTED)
+            self.assertEqual([l['check'] for l in lines[1:] if not l['ok']], ['old_network'])
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)   # a warning: the exit code keeps its meaning
+
+    def test_no_old_network_row_without_the_block_or_with_an_older_emulator(self):
+        from test_tester_mode import Layout
+        with tempfile.TemporaryDirectory() as tmp:
+            r, lines = self.run_setup(Layout(tmp), 'D1_SERVERS=hosted\n', capable=True)
+            self.assertEqual([l['check'] for l in lines[1:]], self.HOSTED)
+        with tempfile.TemporaryDirectory() as tmp:   # the old emulator needs that block
+            r, lines = self.run_setup(Layout(tmp), 'D1_SERVERS=hosted\n', capable=False, hosts_text=self.BLOCK)
+            self.assertNotIn('old_network', [l['check'] for l in lines[1:]])
+        with tempfile.TemporaryDirectory() as tmp:   # This PC takes the lab network: its block is still needed
+            r, lines = self.run_setup(Layout(tmp), 'D1_SERVERS=local\n', capable=True, hosts_text=self.BLOCK)
+            self.assertNotIn('old_network', [l['check'] for l in lines[1:]])
 
     def test_a_missing_relay_fails_its_check_with_a_fix(self):
         from test_tester_mode import Layout
@@ -787,12 +949,53 @@ class TesterSetupLists(unittest.TestCase):
             self.assertEqual([l['check'] for l in lines[1:]], self.LOCAL)
 
 
+class OldNetworkSetup(BootBase):
+    """The old network setup's hosts block (d1-lab-net.ps1) and a Windows without the adapter classes, on the boot. Read only: the hosts file
+    is a stand-in (-SystemHosts), the cmdlets are the file's doubles, nothing real is changed or started."""
+
+    BLOCK = '127.0.0.1 localhost\r\n# >>> D1 local redirects (tools/contain-d1.ps1)\r\n10.77.0.2   signon.deadorbit.net\r\n# <<< D1 local redirects\r\n'
+
+    def test_the_hosts_block_is_named_never_changed_with_the_contained_network(self):
+        self.hosts.write_bytes(self.BLOCK.encode('ascii'))
+        before = self.hosts.read_bytes()
+        r, out = self.boot(self.emu_capable)
+        self.assertEqual(r.returncode, 0, out)
+        self.assertIn('The old network setup is still on this PC. Destiny no longer needs it', out)
+        self.assertIn('can stop other games from signing in', out)
+        self.assertIn('d1-lab-net-remove.cmd', out)
+        self.assertIn('Run as administrator', out)
+        self.assertTrue(self.receipt()['oldNetworkSetupInHosts'])
+        self.assertEqual(self.hosts.read_bytes(), before)   # never edited
+
+    def test_no_notice_without_the_block_or_with_the_old_emulator_that_needs_it(self):
+        self.hosts.write_text('127.0.0.1 localhost\r\n')
+        r, out = self.boot(self.emu_capable)
+        self.assertNotIn('old network setup', out)
+        self.assertNotIn('oldNetworkSetupInHosts', self.receipt())
+        self.setUp()
+        self.hosts.write_text(self.BLOCK)
+        r, out = self.boot(self.emu_plain)
+        self.assertNotIn('no longer needs it', out)
+
+    def test_invalid_class_is_said_in_plain_words_on_the_lab_path(self):
+        stub = STUBS.replace("Log 'Get-NetAdapter'; [pscustomobject]", "Log 'Get-NetAdapter'; throw 'Invalid class'; [pscustomobject]")
+        self.assertNotEqual(stub, STUBS)
+        self.driver.write_text(stub, encoding='utf-8')
+        r, out = self.boot(self.emu_plain)
+        self.assertNotEqual(r.returncode, 0, out)
+        self.assertIn('This Windows cannot read its network adapters', out)
+        self.assertIn('update to the current release', out)
+        self.assertNotIn('Invalid class', out)
+        self.assertFalse(self.seen.exists(), 'the emulator started')
+        self.assertFalse(self.args_file.exists(), 'the relay started')
+
+
 class RealChain(BootBase):
     """Start-D1Session.ps1 -Session mission1 through the REAL d1-agr-run.ps1 -> d1-lab-served.ps1 -> Start-D1ContainedBoot.ps1, with the
     stand-in relay refusing and the stand-in contained-capable emulator (the Windows network cmdlets are the machine's own: a contained
     boot only reads listeners). Nothing may be left running, the emulator never starts, and it must not take a minute."""
 
-    def chain(self, mode, session='mission1'):
+    def chain(self, mode, session='mission1', activity=0):
         import time
         (self.tmp / 'launcher.env').write_text('D1_SERVERS=hosted' + chr(10))
         appdata = self.tmp / 'localappdata'
@@ -803,7 +1006,8 @@ class RealChain(BootBase):
         env.update(LOCALAPPDATA=str(appdata), D1_STAGING=str(self.tmp / 'staging'), D1_LAUNCHER_RELAY_URL=SENTINEL, FAKE_MODE=mode,
                    FAKE_ARGS=str(self.args_file), FAKE_EMU_SEEN=str(self.seen), FAKE_RELAY_ENV=str(self.relay_env))
         started = time.time()
-        r = run_pwsh(['-File', str(SESSION), '-Session', session, '-Name', 't-chain', '-Settings', str(self.tmp / 'launcher.env')], env, timeout=300)
+        r = run_pwsh(['-File', str(SESSION), '-Session', session, '-Name', 't-chain', '-Settings', str(self.tmp / 'launcher.env'),
+                         *(['-Activity', str(activity)] if activity else [])], env, timeout=300)
         return r, r.stdout + r.stderr, time.time() - started
 
     def busy(self):
@@ -829,6 +1033,20 @@ class RealChain(BootBase):
                 self.assertNotIn(SENTINEL, out)
                 self.assert_address_only_in_relay_args(out)
                 self.assertIn('boot-refused.txt', ' '.join(p.name for p in folders[0].iterdir()))
+
+    def test_an_activity_reaches_the_relay_client_through_the_whole_chain(self):
+        if self.busy():
+            self.skipTest('a real emulator or server is running (pids %s): the real scripts refuse to start' % ' '.join(self.busy()))
+        r, out, secs = self.chain('full', activity=168)
+        self.assertEqual(r.returncode, 75, out)   # the stand-in relay says the server is full: the start ends there, after the relay was started
+        args = self.args_file.read_text()
+        self.assertIn('--session mission1 ', args)
+        self.assertTrue(args.strip().endswith('--activity 168'), args)
+        self.assertNotIn(SENTINEL, out)
+        self.setUp()
+        r, out, secs = self.chain('full')
+        self.assertEqual(r.returncode, 75, out)
+        self.assertNotIn('--activity', self.args_file.read_text())
 
 
 class FailurePaths(unittest.TestCase):

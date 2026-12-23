@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_lithium\quest_lithium\quest_lithium_mission1.esp
+#
+# Phase 1, lithium_rubicon_goto_phase: the start (inferred from its name: goto, rubicon; the
+# capture's start slice is 8), so once the party is ready the activity goes live here. One
+# objective, lithium_goto_rubicon_objective (an incoming and a completion line, a trigger with its
+# volume and a nav point): done when its trigger has fired (inferred from the names; trigger
+# firing is never on the wire, so in game this wait would stall if the trigger never fires). The
+# rubicon bundle's encounter and boss are not placed: no phase row names them (ours).
+
+quest_lithium_goto_nav lithium_goto_rubicon_objective
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
+    lithium_goto_rubicon_objective.announce()
+    sleep_until(lithium_goto_rubicon_objective.reached())
+    lithium_goto_rubicon_objective.finish()

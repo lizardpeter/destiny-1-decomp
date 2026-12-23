@@ -233,22 +233,22 @@ class Posted(unittest.TestCase):
         u_def.PostMessageW.assert_not_called()
 
 
+class SettleFollowsPostedEnv(unittest.TestCase):
+    def test_settle_follows_the_posted_env_at_call_time(self):
+        # `combat2.py --post` sets D1_KEYS_POST in main(), after import: the settle must follow it.
+        here = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'lab', 'tower-route', 'combat2.py')
+        spec = importlib.util.spec_from_file_location('combat2_settle', here)
+        try:
+            c = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(c)
+        except Exception as e:  # the module needs Windows; skip elsewhere
+            self.skipTest(f'combat2 not importable here: {e}')
+        with mock.patch.dict(os.environ):
+            os.environ.pop('D1_KEYS_POST', None)
+            self.assertEqual(c.settle(), 0.0)
+            os.environ['D1_KEYS_POST'] = '1'
+            self.assertEqual(c.settle(), 0.12)
+
+
 if __name__ == '__main__':
     unittest.main()
-
-
-def test_settle_follows_the_posted_env_at_call_time(monkeypatch):
-    # `combat2.py --post` sets D1_KEYS_POST in main(), after import: the settle must follow it.
-    import importlib.util, os
-    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'lab', 'tower-route', 'combat2.py')
-    spec = importlib.util.spec_from_file_location('combat2_settle', here)
-    try:
-        c = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(c)
-    except Exception as e:  # the module needs Windows; skip elsewhere
-        import pytest
-        pytest.skip(f'combat2 not importable here: {e}')
-    monkeypatch.delenv('D1_KEYS_POST', raising=False)
-    assert c.settle() == 0.0
-    monkeypatch.setenv('D1_KEYS_POST', '1')
-    assert c.settle() == 0.12

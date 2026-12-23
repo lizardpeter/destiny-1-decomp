@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// D1 Reimagined launcher - "Send report": meta JSON, multipart body, size trimming, send outcomes and the pending queue
+// Project Tiger launcher - "Send report": meta JSON, multipart body, size trimming, send outcomes and the pending queue
 // (d1l/upload.h). Portable and unit tested.
 #include "d1l/upload.h"
 
@@ -9,6 +9,7 @@
 #include <cctype>
 #include <cstdio>
 
+#include "d1l/file_guard.h"
 #include "d1l/json.h"
 #include "d1l/tester_id.h"
 
@@ -65,6 +66,21 @@ bool autoReportsEnabled(const std::map<std::string, std::string>& knobs, std::st
     return true;
 }
 
+bool isAutoReportMeta(std::string_view metaJson) {
+    Json j;
+    std::string err;
+    if (!Json::parse(metaJson, j, err)) return false;
+    const Json* d = j.find("description");
+    return d && d->asString().rfind("[auto] ", 0) == 0;
+}
+
+bool zipHoldsPlaytrace(std::string_view zipBytes) { return zipBytes.find("playtrace.txt") != std::string_view::npos; }  // names are stored plain in a zip's headers
+
+bool pendingMaySend(std::string_view metaJson, std::string_view zipBytes, bool termsInForce, bool autoReportsOn) {
+    if (!autoReportsOn && isAutoReportMeta(metaJson)) return false;
+    return termsInForce || !(isAutoReportMeta(metaJson) || zipHoldsPlaytrace(zipBytes));
+}
+
 std::string autoReportDescription(std::string_view reason, std::string_view session, std::string_view outcome) {
     std::string s = "[auto] ";
     s.append(reason.empty() ? "session ended" : reason);
@@ -93,6 +109,17 @@ std::string truncateChars(std::string_view text, std::size_t maxChars) {
     return std::string(text.substr(0, i));
 }
 
+std::string gpuFromEmulatorLog(std::string_view log) {
+    constexpr std::string_view key = "GPU_Model: ";
+    const std::size_t at = log.find(key);
+    if (at == std::string_view::npos) return {};
+    std::string_view rest = log.substr(at + key.size());
+    rest = rest.substr(0, rest.find_first_of("\r\n"));
+    while (!rest.empty() && (rest.back() == ' ' || rest.back() == '\t')) rest.remove_suffix(1);
+    while (!rest.empty() && (rest.front() == ' ' || rest.front() == '\t')) rest.remove_prefix(1);
+    return truncateChars(rest, 200);
+}
+
 std::string buildMetaJson(const ReportMeta& m) {
     const bool kindOk = m.kind == "crash" || m.kind == "log" || m.kind == "bug";
     Json j = Json::object();
@@ -112,7 +139,17 @@ std::string buildMetaJson(const ReportMeta& m) {
     j["contact"] = maybe(m.contact);
     j["relay_session"] = maybe(m.relaySession);
     if (testerIdOk(m.tester)) j["tester"] = Json::string(m.tester);  // never null or empty: the site rejects the whole report
+    if (kSendUploadUid && isUuid4(m.uploadUid)) j["upload_uid"] = Json::string(m.uploadUid);  // optional; left out when empty
+    if (m.localServers) j["servers"] = Json::string("local");  // last; only on a report that is never uploaded
     return j.dump(0);
+}
+
+bool isLocalServersMeta(std::string_view metaJson) {
+    Json j;
+    std::string err;
+    if (!Json::parse(metaJson, j, err)) return false;
+    const Json* s = j.find("servers");
+    return s && s->isString() && s->asString() == "local";
 }
 
 std::string formatIsoUtc(int year, int month, int day, int hour, int minute, int second) {
@@ -151,7 +188,7 @@ ReleaseFacts parseReleaseText(std::string_view text) {
         const std::string_view line = trimView(text.substr(pos, end - pos));
         pos = end + 1;
         const std::string_view key = "tester release ";
-        if (f.version.empty() && line.rfind("D1 Reimagined ", 0) == 0) {
+        if (f.version.empty() && line.rfind("Project Tiger ", 0) == 0) {
             if (const std::size_t at = line.find(key); at != std::string_view::npos) f.version = std::string(trimView(line.substr(at + key.size())));
         }
         if (f.emulatorRev.empty() && line.rfind("Emulator commit", 0) == 0) {
@@ -192,7 +229,7 @@ std::size_t zipSize(const std::vector<ReportFile>& files) {
     for (const ReportFile& f : files) {
         const std::size_t name = zipEntryName(f.name).size();
         if (name == 0) continue;
-        n += 30 + name + f.bytes.size() + 46 + name;
+        n += 30 + name + zipMemberSize(f.bytes) + 46 + name;
     }
     return n;
 }
@@ -252,6 +289,8 @@ std::string outcomeText(SendOutcome o, std::string_view serverError) {
     case SendOutcome::RateLimited: return "Too many reports were sent just now. Try again later.";
     case SendOutcome::Unavailable: return "The report server is not available right now.";
     case SendOutcome::NetworkError: return "Destiny could not reach the report server. Check the internet connection.";
+    case SendOutcome::LocalOnly:
+        return "This report comes from your own local servers, so it is not sent to the project.";
     case SendOutcome::Other: break;
     }
     return "The report server gave an answer Destiny does not know. The report was not sent.";
@@ -309,6 +348,31 @@ int parsePendingState(std::string_view text) {
 bool isPendingStem(std::string_view stem) {
     if (stem.size() != 32) return false;
     return std::all_of(stem.begin(), stem.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+}
+
+std::filesystem::path savePendingEntry(const std::filesystem::path& dir, std::string_view stem, const std::string& metaJson, const std::string& zipBytes, int attempts) {
+    if (dir.empty() || !isPendingStem(stem) || metaJson.empty() || zipBytes.empty()) return {};
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    const std::filesystem::path base = dir / std::string(stem);
+    const auto ext = [&](const char* e) {
+        std::filesystem::path p = base;
+        p += e;
+        return p;
+    };
+    // The .json is the "complete" marker and goes last; each file is written whole (temp file, flush, rename).
+    if (writeDurable(ext(".zip"), zipBytes) && writeDurable(ext(".state"), writePendingState(attempts)) && writeDurable(ext(".json"), metaJson)) return base;
+    removePendingEntry(base);
+    return {};
+}
+
+void removePendingEntry(const std::filesystem::path& base) {
+    std::error_code ec;
+    for (const char* e : {".json", ".zip", ".state", ".json.tmp", ".zip.tmp", ".state.tmp"}) {
+        std::filesystem::path p = base;
+        p += e;
+        std::filesystem::remove(p, ec);
+    }
 }
 
 std::string droppedNotice(int rejected, int gaveUp) {

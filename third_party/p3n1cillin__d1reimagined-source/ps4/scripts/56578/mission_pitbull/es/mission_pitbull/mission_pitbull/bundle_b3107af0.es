@@ -18,14 +18,20 @@ squad first_contact2_squad
 squad transition_entrance_squad
 squad transition_entrance_anchor_squad
 squad transition_phalanx_squad
+objective courtyard_objective
+
+def arm_squad(sq):
+    sq.set_objective(courtyard_objective)
 
 def place_group(squads):
     for sq in squads:
+        arm_squad(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            arm_squad(sq)
             sq.place()
 
 def place_squads(squads, groups):

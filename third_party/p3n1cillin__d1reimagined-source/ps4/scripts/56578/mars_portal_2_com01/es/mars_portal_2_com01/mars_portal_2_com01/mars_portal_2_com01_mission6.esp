@@ -6,7 +6,7 @@
 # gladiator, with the resident squads and the reinforcements. The party's
 # damage zones (the left and right hop-ons and objects) are not written.
 
-mars_portal_2_com01_objective pf_obj_tank_commander
+mars_portal_2_com01_objective_nav pf_obj_tank_commander
 mars_portal_2_com01_objective pf_obj_kill_commander
 encounter_handle enc_tank_portal2_com01
 

@@ -10,14 +10,20 @@
 bool coast_done = false
 squad coast_front_inf01_squad
 squad coast_back_inf01_squad
+objective coast_objective
+
+def arm_squad(sq):
+    sq.set_objective(coast_objective)
 
 def place_group(squads):
     for sq in squads:
+        arm_squad(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            arm_squad(sq)
             sq.place()
 
 def place_squads(squads, groups):

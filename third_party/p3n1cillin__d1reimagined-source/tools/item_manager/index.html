@@ -60,6 +60,7 @@
   .charname { font-size: 17px; font-weight: 700; line-height: 1.2; letter-spacing: .01em; text-shadow: 0 1px 4px #000; }
   .charsub { margin-top: 2px; font-size: 11.5px; color: #c8d6e6; text-shadow: 0 1px 4px #000; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .charbadges { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 6px; }
+  .lockpill { margin-left: 6px; padding: 1px 8px; border: 1px solid rgba(230,120,90,.6); border-radius: 99px; background: rgba(230,120,90,.15); color: #f6c2b0; font-size: 11px; font-weight: 600; }
   .cbadge { padding: 1px 8px; border: 1px solid rgba(255,255,255,.22); border-radius: 99px; background: rgba(10,14,20,.55); color: #e6eef8; font-size: 10.5px; font-weight: 600; letter-spacing: .02em; }
   .cbadge.light { color: #f4e0a0; border-color: rgba(217,184,60,.55); background: rgba(217,184,60,.14); }
   .cbadge.playing { color: #bce8cb; border-color: rgba(126,214,155,.55); background: rgba(126,214,155,.14); }
@@ -249,6 +250,10 @@
   .give { width: 100%; margin-top: 11px; padding: 10px 12px; font-size: 14.5px; }
   .hint { margin-top: 9px; color: var(--dim); font-size: 12px; line-height: 1.45; }
   .note { color: var(--dim); font-size: 13px; line-height: 1.5; }
+  .namesbanner[hidden] { display: none; }
+  /* hosted (Our servers): what /api/status lists as disabled is hidden */
+  .off-names-download #namesFetch, .off-player-name .f-player-name, .off-clan .f-clan { display: none !important; }
+  .namesbanner { flex: none; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 8px 0; padding: 9px 14px; border: 1px solid var(--line); border-radius: 8px; background: rgba(255,200,80,.08); font-size: 13px; line-height: 1.45; }
   .banner { display: block; width: 100%; max-width: 100%; margin: 8px 0; border: 1px solid var(--line); border-radius: 7px; }
   .lockednote { padding: 9px 11px; margin: 0 0 12px; background: rgba(239,154,154,.12); border: 1px solid rgba(239,154,154,.45); border-radius: 9px; font-size: 12.5px; line-height: 1.5; }
   .equipbox { margin-bottom: 10px; padding: 11px 12px; background: var(--panel2); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 9px; font-size: 13px; }
@@ -293,6 +298,15 @@
   .held .acts input { width: 56px; padding: 4px 6px; font-size: 12px; }
   .held button { flex: none; padding: 4px 9px; border-radius: 6px; font-size: 12px; }
   .held button.equip { color: var(--accent); border-color: rgba(108,192,230,.45); background: rgba(108,192,230,.08); }
+  .held button.perks { color: #e6c36c; border-color: rgba(230,195,108,.45); background: rgba(230,195,108,.08); }
+  .perkgrid { display: flex; gap: 6px; padding: 8px 6px 12px 46px; overflow-x: auto; color: var(--dim); font-size: 12px; }
+  .perkgrid .pcol { display: flex; flex-direction: column; gap: 4px; min-width: 104px; }
+  .perkgrid .pnode { display: flex; align-items: center; gap: 5px; padding: 4px 6px; font-size: 11.5px; text-align: left;
+    border: 1px solid rgba(255,255,255,.12); background: rgba(255,255,255,.03); color: var(--dim); cursor: pointer; }
+  .perkgrid .pnode img { width: 22px; height: 22px; flex: none; }
+  .perkgrid .pnode.on { border-color: rgba(108,192,230,.7); background: rgba(108,192,230,.16); color: #fff; }
+  .perkgrid .pnode.fixed:not(.on) { opacity: .45; }
+  .perkgrid .pnode:disabled { cursor: default; }
   .held button.rm { color: var(--dimmer); border-color: transparent; background: transparent; }
   .held button.rm:hover:not(:disabled) { color: var(--bad); border-color: rgba(239,154,154,.4); background: rgba(239,154,154,.08); }
   .held.eq { background: rgba(108,192,230,.055); box-shadow: inset 3px 0 0 var(--accent); }
@@ -359,6 +373,10 @@
     <span id="status">checking…</span>
   </div>
 </header>
+<div id="namesBanner" class="namesbanner" hidden>
+  <span id="namesText"></span>
+  <button id="namesFetch">Download item names</button>
+</div>
 
 <div class="body">
   <nav id="places" aria-label="Library">
@@ -565,9 +583,17 @@ const ammoClass = s => { const k = ammoKey(s); return k ? " a-" + k : ""; };
 // Class-locked gear that the selected Guardian cannot use.
 const wrongClass = i => !!myClass && ["Titan", "Hunter", "Warlock"].includes(i.cls) && i.cls !== myClass;
 
+// An icon that could not be fetched (no internet, or Bungie has no such file) shows its letters instead.
+function iconFail(img) {
+  const s = document.createElement("span");
+  s.className = img.className;
+  s.textContent = img.dataset.l || "";
+  img.replaceWith(s);
+}
+
 function icon(i, slot) {
   return i && i.icon
-    ? `<img class="icon ${i.rarity}" src="/icon/${esc(i.icon)}" alt="" loading="lazy">`
+    ? `<img class="icon ${i.rarity}" src="/icon/${esc(i.icon)}" alt="" loading="lazy" data-l="${esc(letters(slot))}" onerror="iconFail(this)">`
     : `<span class="icon ${i ? i.rarity : "None"}">${esc(letters(slot))}</span>`;
 }
 
@@ -685,7 +711,7 @@ function render(resetScroll) {
     const seen = new Map();
     deduped = [];
     for (const i of ordered) {
-      if (!i.name) { deduped.push(i); continue; }
+      if (!i.name || isClassified(i)) { deduped.push(i); continue; }
       const key = i.name + "\u0001" + (i.type || "");
       if (seen.has(key)) {
         const kept = seen.get(key);
@@ -838,10 +864,10 @@ function showDetail() {
     : i.givable
     ? `<div class="givebox">
         <div class="row">${i.instanced
-          ? `<label>Item level <input id="lvl" type="number" min="1" max="80" value="40"></label>`
+          ? `<label>Item level <input id="lvl" type="number" min="1" max="60" value="60"></label>`
           : `<label>Amount <input id="qty" type="number" min="1" max="${i.stack}" value="1"></label>`}</div>
         <button class="primary give" id="give">Give to my Guardian</button>
-        ${i.instanced ? `<div class="hint">Item level sets Attack / Defense. 40 matches the project’s geared Guardian.</div>` : ""}
+        ${i.instanced ? `<div class="hint">Item level sets Attack / Defense: 40 is 200, 60 is 400 (the cap).</div>` : ""}
       </div>`
     : `<div class="note">${esc(i.slot)} items cannot be given yet.</div>`;
 
@@ -849,7 +875,7 @@ function showDetail() {
     <div class="dhead">${icon(i, i.slot)}
       <div><div class="name">${esc(label(i))}</div><div class="pills">${pills}</div></div>
     </div>
-    ${i.banner ? `<img class="banner" src="/icon/${esc(i.banner)}" alt="${esc(label(i))} banner">` : ""}
+    ${i.banner ? `<img class="banner" src="/icon/${esc(i.banner)}" alt="${esc(label(i))} banner" onerror="this.remove()">` : ""}
     ${i.about ? `<p class="desc">${esc(i.about)}</p>` : ""}
     ${i.blocked ? `<div class="equipbox warn">${esc(i.blocked)}</div>` : ""}
     ${i.works === false && !i.blocked ? `<div class="equipbox warn">May not work properly in game (from the game's own data):<br>${i.problems.map(esc).join("<br>")}</div>` : ""}
@@ -866,7 +892,7 @@ function showDetail() {
   if (i.givable && !xc) {
     $("give").onclick = () => post("/api/give", {
       content: i.content,
-      level: +($("lvl") || {}).value || 40,
+      level: +($("lvl") || {}).value || 60,
       quantity: +($("qty") || {}).value || 1
     });
   }
@@ -962,7 +988,7 @@ function renderXp(g) {
   const x = g.xp || {};
   const nm = g.display || {};
   const dis = g.editable === false ? " disabled" : "";
-  const sig = JSON.stringify([x, nm, g.editable, g.character]);
+  const sig = JSON.stringify([x, nm, g.player_name, g.editable, g.character]);
   // Do not rebuild while the user is typing in the panel, and skip identical polls.
   if (sig === xpSig) return;
   const el = document.activeElement;
@@ -992,13 +1018,20 @@ function renderXp(g) {
       ${!x.guardian && !x.subclass ? `<div class="note">No progress data for this Guardian.</div>` : ""}
     </div>
     <div class="gcard">
-      <h3>Clan</h3>
-      <div class="grow">
-        <span class="glabel"><b>Clan name &amp; tag</b><small>shows from the next launch; the player name is the sign-in name</small></span>
+      <h3>Names</h3>
+      <div class="grow f-player-name">
+        <span class="glabel"><b>Player name</b><small>the name you sign in with · 3-16 letters, digits, _ or - · from the next launch</small></span>
         <span class="gctl">
-          <input id="dispName" maxlength="26" placeholder="clan name" value="${esc(nm.name || "")}" style="width:118px">
-          <input id="dispClan" maxlength="4" placeholder="tag" value="${esc(nm.clan || "")}" style="width:54px">
-          <button id="dispSave">Save</button>
+          <input id="playerName" maxlength="16" placeholder="D1Guardian" value="${esc(g.player_name || "")}" style="width:180px">
+          <button id="playerSave">Save</button>
+        </span>
+      </div>
+      <div class="grow">
+        <span class="glabel f-clan"><b>Clan name &amp; tag</b><small>shows from the next launch</small></span>
+        <span class="gctl">
+          <input class="f-clan" id="dispName" maxlength="26" placeholder="clan name" value="${esc(nm.name || "")}" style="width:118px">
+          <input class="f-clan" id="dispClan" maxlength="4" placeholder="tag" value="${esc(nm.clan || "")}" style="width:54px">
+          <button class="f-clan" id="dispSave">Save</button>
         </span>
       </div>
     </div>
@@ -1016,7 +1049,7 @@ function renderXp(g) {
     </div>
     <div id="savedCard"></div>`;
 
-  const giveCur = qty => post("/api/give", { content: Number($("curPick").value), quantity: qty, level: 40 });
+  const giveCur = qty => post("/api/give", { content: Number($("curPick").value), quantity: qty, level: 60 });
   $("curGive").onclick = () => giveCur(Number($("curQty").value));
   $("curMax").onclick = () => giveCur(money.find(m => m[0] === Number($("curPick").value))[2]);
   // Guardians kept aside (a new Guardian replaces the stored one; the old one is saved first).
@@ -1039,6 +1072,7 @@ function renderXp(g) {
     $("savedBack").onclick = () => post("/api/guardians/restore", { file: $("savedPick").value });
   }).catch(() => {});
   $("dispSave").onclick = () => post("/api/name", { name: $("dispName").value, clan: $("dispClan").value });
+  $("playerSave").onclick = () => post("/api/player-name", { name: $("playerName").value });
   box.querySelectorAll("[data-xp]").forEach(b => b.onclick = () =>
     post("/api/xp", { kind: b.dataset.xp, value: Number($("xp_" + b.dataset.xp).value) }));
   box.querySelectorAll("[data-xpmax]").forEach(b => b.onclick = () =>
@@ -1061,12 +1095,29 @@ function heldRow(h) {
       <small><span class="ammo${ammoClass(h.where)}">${esc(h.where)}</span>${h.level != null ? " · Lv " + h.level : ""}</small>
     </span>
     <span class="acts">
+      ${h.perks ? `<button class="perks" data-perks="${h.slot}" title="Choose sights, scopes and perks">Perks</button>` : ""}
       ${h.equipped
-        ? `<span class="eqpill">✔ Equipped</span>`
+        ? `<span class="eqpill">✔ Equipped</span>${h.padlocked ? `<span class="lockpill" title="This slot is still padlocked in game, so the item is hidden and not in hand. A hidden exotic here blocks equipping another exotic. The padlock opens at your next sign-in.">🔒 Padlocked slot</span>` : ""}`
         : `${h.can_equip ? `<button class="equip" data-equip="${h.slot}" title="Equip in ${esc(h.where)}">Equip</button>` : ""}
            <button class="rm" data-slot="${h.slot}" title="Remove from Guardian">Remove</button>`}
     </span>
-  </div>`;
+  </div>${perksOpen === h.slot ? `<div class="perkgrid" id="perkgrid">Loading perks…</div>` : ""}`;
+}
+
+/* D1: a held item's talent grid, one column per row of choices; a click picks the node in game. */
+let perksOpen = null;
+async function showPerks(slot) {
+  const box = $("perkgrid");
+  if (!box) return;
+  try {
+    const g = await (await fetch("/api/talents?slot=" + slot)).json();
+    if (g.error) { box.textContent = g.error; return; }
+    box.innerHTML = g.columns.map(col => `<div class="pcol">${col.map(n =>
+      `<button class="pnode${n.active ? " on" : ""}${n.choice ? "" : " fixed"}" data-node="${n.node}" data-pslot="${slot}"
+         ${n.choice && !n.active ? "" : "disabled"} title="${esc(n.name)}${n.about ? "\n" + esc(n.about) : ""}">
+         ${n.icon ? `<img src="/icon/${esc(n.icon)}" alt="" onerror="this.remove()">` : ""}<span>${esc(n.name)}</span></button>`
+    ).join("")}</div>`).join("") || "No perks.";
+  } catch (e) { box.textContent = "The item manager is not answering: " + e; }
 }
 
 function heldGroupsHtml(held) {
@@ -1128,10 +1179,11 @@ async function loadGuardian() {
     if (JSON.stringify(counts) !== JSON.stringify(heldCounts)) { heldCounts = counts; patchOwned(); }
 
     $("heldCount").textContent = held.length;
-    const sig = JSON.stringify(held.map(h => [h.slot, h.content, h.name, h.where, h.quantity, h.level, h.equipped, h.can_equip]));
+    const sig = JSON.stringify(held.map(h => [h.slot, h.content, h.name, h.where, h.quantity, h.level, h.equipped, h.can_equip, h.perks, h.padlocked]));
     if (sig !== heldSig) {
       heldSig = sig;
       $("held").innerHTML = heldGroupsHtml(held);
+      if (perksOpen !== null) showPerks(perksOpen);
     }
     renderEquipBox();
   } catch (e) {
@@ -1300,7 +1352,7 @@ $("giveAll").onclick = async () => {
     if (!i) continue;
     $("msg").textContent = `Giving ${++done} of ${entries.length}: ${label(i)}…`;
     try {
-      const r = await (await fetch("/api/give", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: c, level: s.level || 40, quantity: s.qty || 1 }) })).json();
+      const r = await (await fetch("/api/give", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: c, level: s.level || 60, quantity: s.qty || 1 }) })).json();
       if (r.error) say(r.error, false);
       else selected.delete(c);
     } catch (e) { say("Item manager not answering: " + e, false); }
@@ -1323,7 +1375,7 @@ function renderSelected() {
     const name = i ? label(i) : "Item #" + c;
     const iconHtml = i ? icon(i, i.slot) : "";
     const input = i && i.instanced
-      ? `<label>lvl <input type="number" min="1" max="80" value="${s.level || 40}" data-lvl="${c}"></label>`
+      ? `<label>lvl <input type="number" min="1" max="80" value="${s.level || 60}" data-lvl="${c}"></label>`
       : `<label>qty <input type="number" min="1" max="${i ? i.stack : 99}" value="${s.qty || 1}" data-qty="${c}"></label>`;
     return `<div class="held">
       ${iconHtml}
@@ -1332,7 +1384,7 @@ function renderSelected() {
     </div>`;
   }).join("");
   $("selected").querySelectorAll("input[data-lvl]").forEach(inp => {
-    inp.onchange = () => { const s = selected.get(+inp.dataset.lvl); if (s) s.level = +inp.value || 40; };
+    inp.onchange = () => { const s = selected.get(+inp.dataset.lvl); if (s) s.level = +inp.value || 60; };
   });
   $("selected").querySelectorAll("input[data-qty]").forEach(inp => {
     inp.onchange = () => { const s = selected.get(+inp.dataset.qty); if (s) s.qty = +inp.value || 1; };
@@ -1367,6 +1419,7 @@ $("fsortdir").onclick = () => {
   $("fsortdir").title = f.dir > 0 ? "Ascending (click to reverse)" : "Descending (click to reverse)";
   draw(true);
 };
+$("funnamed").onchange = () => { f.unnamed = $("funnamed").checked; draw(true); };
 $("fgroup").onchange = () => { f.group = $("fgroup").checked; draw(true); };
 $("fdedupe").onchange = () => { f.dedupe = $("fdedupe").checked; try { localStorage.setItem("d1im-dedupe", f.dedupe ? "1" : "0"); } catch (e) {} draw(true); };
 $("resetfilters").onclick = clearFilters;
@@ -1380,7 +1433,7 @@ $("grid").onclick = e => {
     if (selected.has(c)) selected.delete(c);
     else {
       const it = items.find(i => i.content === c);
-      selected.set(c, { level: it && it.instanced ? 40 : null, qty: it && !it.instanced ? 1 : null });
+      selected.set(c, { level: it && it.instanced ? 60 : null, qty: it && !it.instanced ? 1 : null });
       showPanel("queue");
     }
     // Repaint just this tile: a full redraw rebuilds every tile on screen.
@@ -1396,6 +1449,21 @@ $("grid").onclick = e => {
 };
 
 $("held").onclick = e => {
+  const pk = e.target.closest("button[data-perks]");
+  if (pk) {
+    perksOpen = perksOpen === +pk.dataset.perks ? null : +pk.dataset.perks;
+    $("held").innerHTML = heldGroupsHtml(heldNow);
+    if (perksOpen !== null) showPerks(perksOpen);
+    return;
+  }
+  const pn = e.target.closest("button[data-node]");
+  if (pn) {
+    post("/api/talent", { slot: +pn.dataset.pslot, node: +pn.dataset.node }).then(() => {
+      $("held").innerHTML = heldGroupsHtml(heldNow);
+      showPerks(+pn.dataset.pslot);
+    });
+    return;
+  }
   const q = e.target.closest("button[data-equip]");
   if (q) {
     const h = heldNow.find(x => x.slot === +q.dataset.equip);
@@ -1470,6 +1538,31 @@ document.addEventListener("keydown", e => {
   renderSelected();
   loadCharacters();
   loadGuardian();
+  // Names and descriptions are downloaded once; say so when they are not there.
+  fetch("/api/status").then(r => r.json()).then(st => {
+    if (st.hosted) {
+      (st.disabled || []).forEach(f => document.body.classList.add("off-" + f));
+      $("namesText").textContent = "Playing on Our servers: names and icons download are off";
+      $("namesBanner").hidden = false;
+      return;
+    }
+    if (st.names) return;
+    $("namesText").textContent = (st.message || "The item names and descriptions are not downloaded yet.") +
+      " Items show as numbers until they are.";
+    $("namesBanner").hidden = false;
+    $("namesFetch").onclick = async () => {
+      $("namesFetch").disabled = true;
+      $("namesText").textContent = "Downloading the item names (about 3 MB)...";
+      try {
+        const r = await (await fetch("/api/names/fetch", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).json();
+        if (r.ok) { location.reload(); return; }
+        $("namesText").textContent = r.error || "The download did not finish.";
+      } catch (e) {
+        $("namesText").textContent = "The item manager is not answering: " + e;
+      }
+      $("namesFetch").disabled = false;
+    };
+  }).catch(() => {});
   setInterval(loadGuardian, 5000);
   setInterval(loadCharacters, 15000);
 })();

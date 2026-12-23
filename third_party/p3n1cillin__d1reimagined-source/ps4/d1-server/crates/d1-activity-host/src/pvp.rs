@@ -664,6 +664,11 @@ impl CrucibleMatch {
         self.result.as_ref()
     }
 
+    /// The team `p` scores on when the match has none (free-for-all); the driver sets it.
+    pub fn set_score_team(&mut self, p: CharacterId, team: i32) {
+        self.scoreboard.set_team(p, Some(team));
+    }
+
     pub fn team_of(&self, p: CharacterId) -> Option<i32> {
         self.players.get(&p).and_then(|s| s.team)
     }

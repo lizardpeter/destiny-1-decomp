@@ -18,7 +18,9 @@ The plan:
     and custom_modules. The deployed emulator folder is only read, never written; its config.json and
     users.json hashes are checked before and after.
   * Both instances run the SAME emulator executable (the lab's outbound firewall block is keyed to that
-    exact path), each with its own working folder, its own D1_GUEST_IP and window.
+    exact path), each with its own working folder, its own D1_NET_CONTAINED address
+    (both games see 10.77.0.2, but bind and connect on different loopback addresses, so their ports do not
+    collide; d1-two-clients-forward.py carries each to the servers) and window.
   * ONE server set, started by d1-full-game.ps1 -Only servers with D1_MP=1: d1-responder serves every BAP
     connection its own account, character and profile SOID (stream O3, players.rs), so two responders are
     not needed. shadnet-server runs in the contained boot's fixed identity mode (that launcher does not
@@ -64,6 +66,8 @@ param(
     [string]$RunRoot = '',
     [int]$StaggerSeconds = 60,
     [int]$OrbitTimeoutMinutes = 25,
+    # Keep both games up this long once both are in orbit (end it sooner with RUN\boot\stop), to try fireteams by hand.
+    [int]$HoldMinutes = 0,
     [int]$TitleTaps = 6,
     [int]$TapIntervalSeconds = 12
 )
@@ -94,8 +98,8 @@ $runRootDir = if ($RunRoot) { $RunRoot } elseif ($staging -like '<unresolved*') 
 $labIp = '10.77.0.2'   # the only address the contained boot accepts for -LabIp
 
 $instances = @(
-    [ordered]@{ id = 'a'; npid = $NpidA; p2pPort = $P2pPortA; userId = 1000 }
-    [ordered]@{ id = 'b'; npid = $NpidB; p2pPort = $P2pPortB; userId = 1000 }
+    [ordered]@{ id = 'a'; npid = $NpidA; p2pPort = $P2pPortA; userId = 1000; host = '127.77.0.2'; self = '10.78.0.1' }
+    [ordered]@{ id = 'b'; npid = $NpidB; p2pPort = $P2pPortB; userId = 1000; host = '127.77.1.2'; self = '10.78.0.2' }
 )
 
 # -- guards that need no machine state --------------------------------------------------------------
@@ -116,7 +120,7 @@ if ($Arm -and $busy.Count) { Stop-Run 2 "d1-two-clients: a lab process is runnin
 
 # -- the plan ---------------------------------------------------------------------------------------
 $fullGame = Join-Path $PSScriptRoot 'd1-full-game.ps1'
-$serverSets = @("server:D1_MP=1", 'server:D1_STORE_DIR=${RUN}/player-store', "launch:MINUTES=$($OrbitTimeoutMinutes + 15)", "launch:OPERATOR_INPUT=1") + $Set
+$serverSets = @("server:D1_MP=1", "server:D1_CREATE_IF_NEW=0", 'server:D1_STORE_DIR=${RUN}/player-store', "launch:MINUTES=$($OrbitTimeoutMinutes + $HoldMinutes + 15)", "launch:OPERATOR_INPUT=1") + $Set
 $plan = [ordered]@{
     schema = 1; tool = 'tools/ps4_setup/d1-two-clients.ps1'; name = $Name
     mode = if ($dry) { 'dry-run' } else { 'armed' }
@@ -179,6 +183,8 @@ if ($dry) {
 if (-not $IsWin) { Stop-Run 2 'd1-two-clients: Windows only' }
 foreach ($p in @($emuExe, $deployedUser, $BaseConfig)) { if ($p -like '<unresolved*' -or -not (Test-Path -LiteralPath $p)) { Stop-Run 2 "d1-two-clients: missing input: $p" } }
 
+if (-not (Test-D1ContainedCapable $emuExe)) { Stop-Run 2 "d1-two-clients: $emuExe has no contained network (D1_NET_CONTAINED); both games would fight over the same ports" }
+
 # Containment, the same checks the contained boot makes for the lab address (it is not called, because it
 # starts the emulator itself, once).
 $fw = Get-NetFirewallProfile
@@ -229,10 +235,18 @@ try {
     # -- servers: one set -----------------------------------------------------------------------------
     $pre = New-Item -ItemType Directory -Force -Path $runRootDir
     # d1-full-game expands ${RUN} itself, so the store lands in the run folder it creates.
-    $setArgs = @($serverSets)
+    # One comma-joined argument: through pwsh -File an array arrives as separate words, and only the
+    # first binds to -Set (d1-full-game splits the entries again on the comma before each name=).
+    $setArgs = @($serverSets) -join ','
     $launchedAt = Get-Date
     $serversStarted = $true   # from here the servers may exist even if d1-full-game fails
-    $out = & pwsh -NoProfile -File $fullGame -Only servers -Name $Name -Profile $Profile -RunRoot $runRootDir -Set $setArgs 2>&1 | ForEach-Object { "$_" }
+    # Output to a file and wait for d1-full-game alone: its servers inherit a pipe's handle, so reading
+    # its output through a pipe would block until they stop.
+    $fgOut = Join-Path $runRootDir "$Name-full-game.out.txt"
+    $fg = Start-Process pwsh -NoNewWindow -PassThru -RedirectStandardOutput $fgOut -RedirectStandardError "$fgOut.err" `
+        -ArgumentList @('-NoProfile', '-File', $fullGame, '-Only', 'servers', '-Name', $Name, '-Profile', $Profile, '-RunRoot', $runRootDir, '-Set', $setArgs)
+    $fg.WaitForExit()
+    $out = @(Get-Content $fgOut, "$fgOut.err" -ErrorAction SilentlyContinue)
     $line = $out | Where-Object { $_ -match 'run folder: ' } | Select-Object -Last 1
     if (-not $line -or $line -notmatch 'run folder: (.+?) \(manifest') { throw "d1-two-clients: could not find the server run folder in d1-full-game's output:`n$($out -join "`n")" }
     $runDir = $Matches[1]
@@ -246,7 +260,8 @@ try {
     $patch = ($manifest.knobs | Where-Object { $_.section -eq 'launch' -and $_.key -eq 'CLIENT_PATCH' } | Select-Object -First 1).value
     $reg = Get-D1BuildRegistry
     $launch = Join-Path (Get-D1Path Workspace) $reg.Entry.launch
-    $emuEnv = @{ D1_GUEST_IP = $labIp }
+    # Only one window has the focus, and the taps are posted to both.
+    $emuEnv = @{ D1_FOCUS_INPUT_GATE = '0'; D1_GUEST_IP = $labIp; D1_NET_HOSTS = Get-D1AsciiPath (Join-Path $PSScriptRoot 'd1-hosts.txt') }
     $emuEnvFile = Join-Path $runDir 'emulator.env'
     if (Test-Path -LiteralPath $emuEnvFile) {
         foreach ($l in Get-Content -LiteralPath $emuEnvFile) { if ($l -match '^([A-Za-z_][A-Za-z0-9_]*)=(.*)$') { $emuEnv[$Matches[1]] = $Matches[2] } }
@@ -259,6 +274,8 @@ try {
         $ud = Join-Path $dir 'user'
         if (Test-Path -LiteralPath $dir) { throw "refusing an existing instance folder: $dir" }
         New-Item -ItemType Directory -Path (Join-Path $ud 'log') | Out-Null
+        # With user 1000's folders there, the emulator does not open its Save Migration dialog (it would block the boot).
+        foreach ($d in 'savedata', 'trophy', 'inputs') { New-Item -ItemType Directory -Path (Join-Path $ud "home/1000/$d") | Out-Null }
         $cfg = Get-Content -LiteralPath $BaseConfig -Raw | ConvertFrom-Json
         $cfg.Network.p2p_port = $i.p2pPort
         $cfg | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $ud 'config.json') -Encoding utf8
@@ -283,6 +300,14 @@ try {
 
     # -- emulators ------------------------------------------------------------------------------------
     foreach ($kv in $emuEnv.GetEnumerator()) { if ($kv.Value -eq '') { Remove-Item "env:$($kv.Key)" -ErrorAction SilentlyContinue } else { Set-Item "env:$($kv.Key)" $kv.Value } }
+    $fwOut = Join-Path $runDir 'forward.txt'
+    $forward = Start-Process python -NoNewWindow -PassThru -RedirectStandardOutput $fwOut -RedirectStandardError "$fwOut.err" `
+        -ArgumentList (@("`"$(Join-Path $PSScriptRoot 'd1-two-clients-forward.py')`"", $labIp) + @($instances | ForEach-Object { $_.host }))
+    $w = (Get-Date).AddSeconds(20)
+    while (-not (Select-String -LiteralPath $fwOut -Pattern '^ready' -Quiet -ErrorAction SilentlyContinue)) {
+        if ($forward.HasExited -or (Get-Date) -gt $w) { throw "the forwarder did not start: $(Get-Content "$fwOut.err" -Tail 1)" }
+        Start-Sleep -Milliseconds 300
+    }
     $emuArgs = @($(if ($patch) { @('-p', "`"$((Get-Item -LiteralPath $patch).FullName)`"") } else { @('-i') }) + @('-g', "`"$launch`""))
     $t0 = Get-Date
     $end = $t0.AddMinutes($OrbitTimeoutMinutes)
@@ -291,6 +316,8 @@ try {
     while ((Get-Date) -lt $end) {
         foreach ($i in $instances) {
             if (-not $i.proc -and ((Get-Date) -ge $t0.AddSeconds($(if ($i.id -eq 'a') { 0 } else { $StaggerSeconds })))) {
+                $env:D1_NET_CONTAINED = $i.host
+                $env:D1_NET_SELF = $i.self   # its own address, where the other game reaches it
                 $i.proc = Start-Process -FilePath $emuExe -WorkingDirectory $i.dir -PassThru -ArgumentList $emuArgs
                 $emuProcs += $i.proc
                 "$([DateTime]::UtcNow.ToString('o')) started emulator $($i.id) pid $($i.proc.Id) cwd $($i.dir)" | Add-Content -LiteralPath (Join-Path $runDir 'two-clients.log')
@@ -316,7 +343,12 @@ try {
         $dead = @($instances | Where-Object { $_.proc -and $_.proc.HasExited })
         if ($dead.Count) { break }
         $need = if ($NegativeControl) { @($instances | Where-Object { $_.id -eq 'a' }) } else { $instances }
-        if (@($need | Where-Object { -not $_.orbit }).Count -eq 0) { Start-Sleep -Seconds 20; break }   # let the second sign-on land in the responder log
+        if (@($need | Where-Object { -not $_.orbit }).Count -eq 0) {
+            Start-Sleep -Seconds 20   # let the second sign-on land in the responder log
+            $hold = (Get-Date).AddMinutes($HoldMinutes)
+            while ((Get-Date) -lt $hold -and -not (Test-Path -LiteralPath $stop) -and -not @($emuProcs | Where-Object { $_.HasExited }).Count) { Start-Sleep -Seconds 2 }
+            break
+        }
         if (Test-Path -LiteralPath $stop) { $summary.notes += 'stopped early: stop file'; break }
         Start-Sleep -Seconds 2
     }
@@ -350,7 +382,7 @@ try {
 } catch {
     $summary.notes += "FAILED: $($_.Exception.Message)"
 } finally {
-    foreach ($p in $emuProcs) { try { if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force; $p.WaitForExit(15000) | Out-Null } } catch { } }
+    foreach ($p in @($emuProcs) + $forward) { try { if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force; $p.WaitForExit(15000) | Out-Null } } catch { } }
     if ($serversStarted -and -not $runDir) {
         # d1-full-game may have started servers and then failed or printed differently: find its folder.
         $cand = @(Get-ChildItem -LiteralPath $runRootDir -Directory -Filter "*-$Name" -ErrorAction SilentlyContinue |

@@ -13,6 +13,23 @@
 # encounter rows.
 
 @activity_bundle("enc_lobby_m06")
+bool placed_sq_s_cloud1 = false
+bool placed_sq_s_cloud2_support2 = false
+bool placed_sq_s_cloud1_support1 = false
+bool placed_sq_s_cloud2 = false
+bool placed_sq_s_cloud2_support1 = false
+bool placed_sq_s_back_support1 = false
+bool placed_sq_s_back_support2 = false
+bool placed_sq_n_plat_support1 = false
+bool placed_sq_n_mezz_support1 = false
+bool placed_sq_n_pit_turret = false
+bool placed_sq_n_cloud1 = false
+bool placed_sq_n_cloud1_support1 = false
+bool placed_sq_n_cloud1_support2 = false
+bool placed_sq_n_cloud1_support3 = false
+bool placed_sq_n_cloud2 = false
+bool placed_sq_n_cloud2_support3 = false
+bool placed_sq_n_cloud2_support4 = false
 trigger_volume tv_s_cloud_spawn
 player_trigger pt_s_cloud_spawn bind(tv_s_cloud_spawn)
 trigger_volume tv_s_mid_spawn
@@ -27,31 +44,81 @@ trigger_volume tv_n_pit_approach
 player_trigger pt_n_pit_approach bind(tv_n_pit_approach)
 trigger_volume tv_n_pit_mid
 player_trigger pt_n_pit_mid bind(tv_n_pit_mid)
+objective obj_lobby_m06_s
+objective obj_lobby_m06_n
 squad sq_s_cloud1_support1
-squad sq_s_cloud2
+squad sq_s_cloud1_support2
 squad sq_s_cloud2_support1
+squad sq_s_cloud2_support2
+squad sq_s_cloud3_support1
+squad sq_s_back_support1
+squad sq_s_back_support2
+squad sq_s_back_support3
 squad sq_n_plat_support1
 squad sq_n_mezz_support1
-squad sq_n_pit_turret
-squad sq_n_cloud1
 squad sq_n_cloud1_support1
 squad sq_n_cloud1_support2
 squad sq_n_cloud1_support3
-squad sq_n_cloud2
+squad sq_n_cloud2_support1
+squad sq_n_cloud2_support2
 squad sq_n_cloud2_support3
 squad sq_n_cloud2_support4
+squad sq_n_pit_turret_support1
 squad sq_s_cloud1
-squad sq_s_cloud2_support2
-squad sq_s_back_support1
-squad sq_s_back_support2
+squad sq_s_cloud2
+squad sq_n_pit_turret
+squad sq_n_cloud1
+squad sq_n_cloud2
+squad_member sq_s_cloud1__vex_cloud
+squad_member sq_s_cloud2__vex_cloud
+squad_member sq_n_cloud1__vex_cloud
+squad_member sq_n_cloud2__vex_cloud
+act_mars_m06_subway_squadwait cw_0
+act_mars_m06_subway_squadwait cw_1
+act_mars_m06_subway_squadwait cw_2
+
+# The wait on a squad (ours, see act_mars_m06_subway_squadwait.esu): a squad named in a squads_dead() list has a wait instance; any other squad keeps the plain count.
+def carry_mark(sq):
+    if sq == sq_s_back_support1:
+        cw_0.mark()
+    if sq == sq_s_back_support2:
+        cw_1.mark()
+    if sq == sq_n_cloud2:
+        cw_2.mark()
+    pass
+
+def squad_gone(sq):
+    if sq == sq_s_back_support1:
+        return cw_0.gone(sq_s_back_support1, "sq_s_back_support1", false, "")
+    if sq == sq_s_back_support2:
+        return cw_1.gone(sq_s_back_support2, "sq_s_back_support2", false, "")
+    if sq == sq_n_cloud2:
+        return cw_2.skip("sq_n_cloud2")
+    return sq.alive_count() == 0
+
+@startup()
+script carry_clock():
+    n = 0
+    while true:
+        sleep(1)
+        held = false
+        held = cw_0.observe(sq_s_back_support1, "sq_s_back_support1", false, "") or held
+        held = cw_1.observe(sq_s_back_support2, "sq_s_back_support2", false, "") or held
+        if held:
+            n = n + 1
+            if n >= 60:
+                n = 0
+                print("act_mars_m06_subway: no squad report from the game yet in this world: waits hold")
 
 def place_group(squads):
     for sq in squads:
+        carry_mark(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            carry_mark(sq)
             sq.place()
 
 def place_squads(squads, groups):
@@ -59,20 +126,24 @@ def place_squads(squads, groups):
     place_arrays(groups)
 
 def group_dead(squads):
+    ok = true
     for sq in squads:
-        if sq.alive_count() > 0:
-            return false
-    return true
+        if not squad_gone(sq):
+            ok = false
+    return ok
 
 def arrays_dead(groups):
+    ok = true
     for group in groups:
         for sq in group:
-            if sq.alive_count() > 0:
-                return false
-    return true
+            if not squad_gone(sq):
+                ok = false
+    return ok
 
 def squads_dead(squads, groups):
-    return group_dead(squads) and arrays_dead(groups)
+    a = group_dead(squads)
+    b = arrays_dead(groups)
+    return a and b
 
 # Place a group (single squads and arrays of squads) and wait for it to be dead.
 def fight(squads, groups):
@@ -85,27 +156,149 @@ def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
 
-def begin_south():
-    sc_south.wake()
+# A squad down by n of its size (ours: counted only once the client reported it alive).
+def thinned(sq, size, n):
+    return sq.was_reported_alive() and sq.alive_count() <= size - n
 
-# The squads in the order one run of the live capture shows them activate; the triggers are read from the names (ours).
-script sc_south():
+# The lobby as lanes of beats (see beats.mjs): tasks, triggers and gaps are the 56578 reference notes' values. A cloud is placed, a second later lowers its
+# squads (the drop is a squad's placement) and leaves;
+def begin_south():
+    for sq in [sq_s_cloud1_support1, sq_s_cloud1_support2, sq_s_cloud2_support1, sq_s_cloud2_support2, sq_s_cloud3_support1, sq_s_back_support1, sq_s_back_support2, sq_s_back_support3]:
+        sq.set_objective(obj_lobby_m06_s)
+    lane_s_one.wake()
+    lane_s_two.wake()
+    lane_s_press.wake()
+    lane_s_rear.wake()
+
+script lane_s_one():
+    pt_s_cloud_spawn.reset()
     sleep_until(pt_s_cloud_spawn.is_triggered())
-    place_squads([sq_s_cloud1, sq_s_cloud2_support2], [])
-    place_squads([sq_s_cloud1_support1], [])
-    place_squads([sq_s_cloud2], [])
-    place_squads([sq_s_cloud2_support1], [])
+    sleep(1)
+    sq_s_cloud1.place()
+    placed_sq_s_cloud1 = true
+    sq_s_cloud2_support2.set_task("0x7860D8AB")
+    sq_s_cloud2_support2.place()
+    placed_sq_s_cloud2_support2 = true
+    sleep(1)
+    sq_s_cloud1_support1.set_task("0x2257CE64")
+    sq_s_cloud1__vex_cloud.drop_squad(sq_s_cloud1_support1)
+    sleep_until(not sq_s_cloud1__vex_cloud.is_dropping())
+    placed_sq_s_cloud1_support1 = true
+    sq_s_cloud1.remove()
+
+script lane_s_two():
+    sleep_until(pt_s_cloud_spawn.is_triggered())
+    sleep(3)
+    sq_s_cloud2.place()
+    placed_sq_s_cloud2 = true
+    sleep(1)
+    sq_s_cloud2_support1.set_task("0xBCF82E06")
+    sq_s_cloud2__vex_cloud.drop_squad(sq_s_cloud2_support1)
+    sleep_until(not sq_s_cloud2__vex_cloud.is_dropping())
+    placed_sq_s_cloud2_support1 = true
+    sq_s_cloud2.remove()
+
+script lane_s_press():
+    sleep_until(placed_sq_s_cloud1_support1)
+    sleep_until(thinned(sq_s_cloud1_support1, 2, 1))
+    sq_s_cloud1_support1.set_task("0xE312E136")
+    sleep(1)
+    sq_s_cloud1_support1.set_task("0xFD1E9768")
+    sq_s_cloud2_support1.set_task("0xFD1E9768")
+    sleep_until(placed_sq_s_cloud2_support2)
+    sleep_until(thinned(sq_s_cloud2_support2, 2, 1))
+    sq_s_cloud2_support2.set_task("0x9D29E053")
+    pt_s_mid_spawn.reset()
+    sleep_until(pt_s_mid_spawn.is_triggered())
+    sq_s_cloud2_support2.set_task("0xB357694F")
+
+script lane_s_rear():
+    pt_s_back_spawn.reset()
     sleep_until(pt_s_back_spawn.is_triggered())
-    place_squads([sq_s_back_support1, sq_s_back_support2], [])
+    sleep(1)
+    sq_s_back_support1.set_task("0xD1A64DC8")
+    carry_mark(sq_s_back_support1)
+    sq_s_back_support1.place()
+    placed_sq_s_back_support1 = true
+    sq_s_back_support2.set_task("0xD1A64DC8")
+    carry_mark(sq_s_back_support2)
+    sq_s_back_support2.place()
+    placed_sq_s_back_support2 = true
+    pt_n_plat_spawn.reset()
+    sleep_until(pt_n_plat_spawn.is_triggered())
+    sq_s_back_support1.set_task("0x2B95E7DD")
+    sq_s_back_support2.set_task("0x2B95E7DD")
 
 def begin_north():
-    sc_north.wake()
+    for sq in [sq_n_plat_support1, sq_n_mezz_support1, sq_n_cloud1_support1, sq_n_cloud1_support2, sq_n_cloud1_support3, sq_n_cloud2_support1, sq_n_cloud2_support2, sq_n_cloud2_support3, sq_n_cloud2_support4, sq_n_pit_turret_support1]:
+        sq.set_objective(obj_lobby_m06_n)
+    lane_n_plat.wake()
+    lane_n_one.wake()
+    lane_n_two.wake()
+    lane_n_press.wake()
 
-script sc_north():
+script lane_n_plat():
     sleep_until(pt_n_plat_spawn.is_triggered())
-    place_squads([sq_n_plat_support1], [])
-    place_squads([sq_n_mezz_support1], [])
+    sleep(2)
+    sq_n_plat_support1.set_task("0xED68DC31")
+    sq_n_plat_support1.place()
+    placed_sq_n_plat_support1 = true
+    sq_n_mezz_support1.set_task("0xED68DC31")
+    sq_n_mezz_support1.place()
+    placed_sq_n_mezz_support1 = true
+    sq_n_pit_turret.place()
+    placed_sq_n_pit_turret = true
+    sleep_until(placed_sq_s_back_support1 and squads_dead([sq_s_back_support1], []) and placed_sq_s_back_support2 and squads_dead([sq_s_back_support2], []))
+    sq_n_plat_support1.set_task("0x2305F0E6")
+    sq_n_mezz_support1.set_task("0x2305F0E6")
+
+script lane_n_one():
+    pt_n_pit_approach.reset()
     sleep_until(pt_n_pit_approach.is_triggered())
-    place_squads([sq_n_pit_turret], [])
-    place_squads([sq_n_cloud1, sq_n_cloud1_support1, sq_n_cloud1_support2, sq_n_cloud1_support3], [])
-    place_squads([sq_n_cloud2, sq_n_cloud2_support3, sq_n_cloud2_support4], [])
+    sleep(1)
+    sq_n_cloud1.place()
+    placed_sq_n_cloud1 = true
+    sleep(1)
+    sq_n_cloud1_support1.set_task("0x473E6AE2")
+    sq_n_cloud1__vex_cloud.drop_squad(sq_n_cloud1_support1)
+    sleep_until(not sq_n_cloud1__vex_cloud.is_dropping())
+    placed_sq_n_cloud1_support1 = true
+    sq_n_cloud1_support2.set_task("0xFCE82AE8")
+    sq_n_cloud1__vex_cloud.drop_squad(sq_n_cloud1_support2)
+    sleep_until(not sq_n_cloud1__vex_cloud.is_dropping())
+    placed_sq_n_cloud1_support2 = true
+    sq_n_cloud1_support3.set_task("0x8680E5C4")
+    sq_n_cloud1__vex_cloud.drop_squad(sq_n_cloud1_support3)
+    sleep_until(not sq_n_cloud1__vex_cloud.is_dropping())
+    placed_sq_n_cloud1_support3 = true
+    sq_n_cloud1.remove()
+
+script lane_n_two():
+    sleep_until(pt_n_pit_approach.is_triggered())
+    sleep(6)
+    carry_mark(sq_n_cloud2)
+    sq_n_cloud2.place()
+    placed_sq_n_cloud2 = true
+    sleep(1)
+    sq_n_cloud2_support3.set_task("0x63D77DA2")
+    sq_n_cloud2__vex_cloud.drop_squad(sq_n_cloud2_support3)
+    sleep_until(not sq_n_cloud2__vex_cloud.is_dropping())
+    placed_sq_n_cloud2_support3 = true
+    sq_n_cloud2_support4.set_task("0x63D77DA2")
+    sq_n_cloud2__vex_cloud.drop_squad(sq_n_cloud2_support4)
+    sleep_until(not sq_n_cloud2__vex_cloud.is_dropping())
+    placed_sq_n_cloud2_support4 = true
+    sq_n_cloud2.remove()
+
+script lane_n_press():
+    sleep_until(placed_sq_n_cloud2 and squads_dead([sq_n_cloud2], []))
+    sleep(2)
+    sq_n_cloud1_support1.set_task("0x29B58723")
+    sleep_until(placed_sq_n_cloud1_support1)
+    sleep_until(thinned(sq_n_cloud1_support1, 2, 1))
+    sq_n_cloud1_support1.set_task("0x04E91DB2")
+    sq_n_cloud1_support2.set_task("0x04E91DB2")
+    sq_n_cloud1_support3.set_task("0x04E91DB2")
+    sleep(10)
+    sq_n_cloud2_support3.set_task("0x6D75A9E7")
+    sq_n_cloud2_support4.set_task("0x6D75A9E7")

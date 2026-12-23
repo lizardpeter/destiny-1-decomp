@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# D1R_ACTIVITIES: the activities testers may pick on mission1 (relay Hello activity). One per line:
+# the decimal index first; the rest is a note. Scripts: ps4/scripts/56578/<world> (the project's own).
+168
+170
+172
+174
+176
+178
+180
+184
+187
+191
+193
+198
+209
+211
+275
+277
+79
+80
+81
+86
+288
+291
+294
+297
+555
+561
+12
+160
+# Normal-difficulty story missions, all scripted. The launcher's activity list follows this file.
+164 A Guardian Rises
+166 Restoration
+182 Shrine of Oryx
+189 The Archive
+196 Exclusion Zone
+200 The Garden's Spire
+202 A Rising Tide
+204 The Black Garden
+207 Fist of Crota
+214 A Kell Rising
+216 The Ruling House
+218 Queen's Ransom
+220 The Silent Fang
+223 Wolves' Gambit
+225 Tenebrous Tunnels
+235 The Coming War
+238 Lost to Light
+240 Summoner's Circle
+241 Cayde's Stash
+244 The Prime's Path
+246 Knock Knock
+254 Enemy of My Enemy
+256 A New Den
+259 Paradox
+261 Blighted Coven
+268 Last Rites
+270 Outbound Signal
+273 Regicide
+387 King of the Mountain (start position is a placeholder)
+389 The Walls Come Down (start position is a placeholder)
+391 The Plaguelands (start position is a placeholder)
+393 Download Complete (start position is a placeholder)
+395 The Iron Tomb (start position is a placeholder)
+250 Fear's Embrace (The Taken War questline; generated scripts)
+457 Bad Blood (Plaguelands; start position is a stand-in)
+302  # the level-8 strike (cosmo_portal_1): lab checks only for now; it has no launcher entry yet, so testers are not offered it

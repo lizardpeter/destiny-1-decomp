@@ -32,5 +32,6 @@ script main():
     goto_selection_objective.announce()
     bundle_f9ce1750.begin_ambient()
     bundle_63e75cfa.begin_ambient()
+    selection_trigger.reset()
     sleep_until(selection_trigger.is_triggered())
     goto_selection_objective.finish()

@@ -25,5 +25,6 @@ script complete(): pass
 script main():
     pick_up_key_objective.announce()
     bundle_63e75cfa.begin_ambush()
+    quarantine_trigger.reset()
     sleep_until(quarantine_trigger.is_triggered())
     pick_up_key_objective.finish()

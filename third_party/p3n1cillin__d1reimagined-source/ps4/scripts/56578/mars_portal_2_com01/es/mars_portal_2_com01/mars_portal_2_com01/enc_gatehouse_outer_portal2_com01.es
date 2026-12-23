@@ -14,7 +14,7 @@
 # rows list no children), the placement's filter and the shared strike prefab.
 
 @activity_bundle("enc_gatehouse_outer_portal2_com01")
-mars_portal_2_com01_placement pf_obj_gatehouse_outer_outpost_placement
+mars_portal_2_com01_interact pf_obj_gatehouse_outer_outpost_placement
 bool outpost_done = false
 bool drop_done = false
 bool push_done = false
@@ -121,6 +121,9 @@ def outpost_cleared():
 def arm_placement():
     pf_obj_gatehouse_outer_outpost_placement.arm()
 
+def disarm_placement():
+    pf_obj_gatehouse_outer_outpost_placement.disarm()
+
 def placement_used():
     return pf_obj_gatehouse_outer_outpost_placement.used()
 
@@ -187,6 +190,12 @@ def begin_scan():
     sc_scan.wake()
 
 script sc_scan():
+    # Armed when the scene starts, not after the fights before it: a trigger the party passed during an
+    # earlier fight stays fired, so a group that waits on it is placed. Ours, inferred from the tester's run
+    # (a phase that never ended behind a fight); the trigger rows say nothing about the order.
+    pt_lure_gatehouse_arena_1.reset()
+    pt_lure_gatehouse_arena_2.reset()
+    pt_lure_gatehouse_arena_3.reset()
     sleep_until(pt_lure_gatehouse_arena_1.is_triggered())
     fight([sq_taken_gatehouse_arena_stage1[0], sq_taken_gatehouse_arena_stage1[1], sq_taken_gatehouse_arena_stage1[2], sq_taken_gatehouse_arena_stage1[3]])
     sleep_until(pt_lure_gatehouse_arena_2.is_triggered())

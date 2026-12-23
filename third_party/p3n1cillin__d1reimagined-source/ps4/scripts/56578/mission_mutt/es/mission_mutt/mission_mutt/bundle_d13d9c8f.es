@@ -13,14 +13,20 @@ squad thunderdome_int_top_inf01_squad
 squad thunderdome_int_bowl_inf01_squad
 squad thunderdome_int_bowl_inf02_squad
 squad thunderdome_int_bowl_anchor01_squad
+objective thunderdome_int_objective
+
+def arm_squad(sq):
+    sq.set_objective(thunderdome_int_objective)
 
 def place_group(squads):
     for sq in squads:
+        arm_squad(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            arm_squad(sq)
             sq.place()
 
 def place_squads(squads, groups):

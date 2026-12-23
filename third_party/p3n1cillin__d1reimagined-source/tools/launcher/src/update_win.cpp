@@ -10,10 +10,19 @@
 #include <winhttp.h>
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <exception>
+#include <map>
+#include <memory>
+#include <set>
 #include <mutex>
+#include <random>
 #include <thread>
 #include <unordered_set>
 
+#include "d1l/session.h"
+#include "remote_knobs.h"
 #include "win_util.h"
 
 #ifndef D1L_VERSION
@@ -162,20 +171,25 @@ using Sink = std::function<bool(const char*, DWORD)>;  // false: stop (error alr
 using LengthFn = std::function<void(std::uint64_t)>;
 
 std::string statusWords(int status) {
-    if (status == 403 || status == 429) return "GitHub is limiting requests from this connection (HTTP " + std::to_string(status) + ")";
+    if (status == 403 || status == 429) return "The update server is limiting requests from this connection (HTTP " + std::to_string(status) + ")";
     if (status == 404) return "the file was not found (HTTP 404)";
     return "the server answered HTTP " + std::to_string(status);
 }
 
 // GET with redirects followed (WinHTTP never follows https to http). `budgetMs` > 0: the whole call must end within it.
-bool httpGet(const std::string& url, const wchar_t* accept, bool quick, DWORD budgetMs, const Sink& sink, const LengthFn& onLength, std::string& error) {
+// `releaseHostsOnly`: the address (and the one a redirect ends at) must be on the release hosts (update.h assetUrlAllowed).
+// With `releaseHostsOnly` redirects are not left to WinHTTP: each one is read here and its address checked against the allowlist before it
+// is requested (at most kMaxHops of them); the final address is checked once more before any of the body is read.
+constexpr int kMaxHops = 5;
+bool httpGet(const std::string& url, const wchar_t* accept, bool quick, DWORD budgetMs, const Sink& sink, const LengthFn& onLength, std::string& error, bool followRedirects = true,
+             bool releaseHostsOnly = false, int hops = 0) {
     const ULONGLONG began = GetTickCount64();
     URL_COMPONENTSW u{};
     u.dwStructSize = sizeof u;
     u.dwSchemeLength = u.dwHostNameLength = u.dwUrlPathLength = u.dwExtraInfoLength = static_cast<DWORD>(-1);
     const std::wstring wurl = widen(url);
-    if (!d1l::urlAllowed(url) || !WinHttpCrackUrl(wurl.c_str(), 0, 0, &u)) {
-        error = "the address is not allowed";
+    if (!(releaseHostsOnly ? d1l::assetUrlAllowed(url) : d1l::urlAllowed(url)) || !WinHttpCrackUrl(wurl.c_str(), 0, 0, &u)) {
+        error = releaseHostsOnly ? "the address is not one of the release hosts" : "the address is not allowed";
         return false;
     }
     const bool secure = u.nScheme == INTERNET_SCHEME_HTTPS;
@@ -187,7 +201,10 @@ bool httpGet(const std::string& url, const wchar_t* accept, bool quick, DWORD bu
         error = "no connection could be opened";
         return false;
     }
-    if (quick) WinHttpSetTimeouts(session.h, 4000, 4000, 5000, 5000);
+    if (budgetMs && budgetMs <= 3000) {
+        const int ms = static_cast<int>(budgetMs);
+        WinHttpSetTimeouts(session.h, ms, ms, ms, ms);
+    } else if (quick) WinHttpSetTimeouts(session.h, 4000, 4000, 5000, 5000);
     else WinHttpSetTimeouts(session.h, 10000, 10000, 30000, 30000);
     if (secure) {
         DWORD protocols = 0x00000800 /* TLS 1.2 */ | 0x00002000 /* TLS 1.3 */;
@@ -209,16 +226,58 @@ bool httpGet(const std::string& url, const wchar_t* accept, bool quick, DWORD bu
         error = "no request could be made";
         return false;
     }
+    if (!followRedirects || releaseHostsOnly) {  // a redirect is then an HTTP 3xx answer, which is an error here
+        DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+        WinHttpSetOption(request.h, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof policy);
+    }
     const std::wstring header = std::wstring(L"Accept: ") + accept;
     if (!WinHttpSendRequest(request.h, header.c_str(), static_cast<DWORD>(-1), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) || !WinHttpReceiveResponse(request.h, nullptr)) {
         const DWORD e = GetLastError();
         error = e == ERROR_WINHTTP_TIMEOUT ? "the server did not answer in time" : "the server could not be reached (" + errorText(e) + ")";
         return false;
     }
+    if (releaseHostsOnly) {  // where the redirects ended: checked before any of the body is read
+        DWORD finalSize = 0;
+        WinHttpQueryOption(request.h, WINHTTP_OPTION_URL, nullptr, &finalSize);  // the needed size, in bytes: signed asset addresses are long
+        std::wstring finalUrl(finalSize / sizeof(wchar_t) + 1, L'\0');
+        finalSize = static_cast<DWORD>(finalUrl.size() * sizeof(wchar_t));
+        if (finalSize <= sizeof(wchar_t) || !WinHttpQueryOption(request.h, WINHTTP_OPTION_URL, finalUrl.data(), &finalSize)) {
+            error = "the download was refused because the address it ended at could not be read (" + errorText(GetLastError()) + ")";
+            return false;
+        }
+        finalUrl.resize(wcslen(finalUrl.c_str()));
+        if (!d1l::assetUrlAllowed(narrow(finalUrl))) {
+            error = "the download was sent to an address that is not one of the release hosts";
+            return false;
+        }
+    }
     DWORD status = 0, size = sizeof status;
     if (!WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX)) {
         error = "the server's answer could not be read";
         return false;
+    }
+    if (releaseHostsOnly && (status == 301 || status == 302 || status == 303 || status == 307 || status == 308)) {
+        DWORD locSize = 0;
+        WinHttpQueryHeaders(request.h, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, nullptr, &locSize, WINHTTP_NO_HEADER_INDEX);
+        std::wstring loc(locSize / sizeof(wchar_t) + 1, L'\0');
+        locSize = static_cast<DWORD>(loc.size() * sizeof(wchar_t));
+        if (locSize <= sizeof(wchar_t) || !WinHttpQueryHeaders(request.h, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, loc.data(), &locSize, WINHTTP_NO_HEADER_INDEX)) {
+            error = "the download was refused because a redirect did not say where to";
+            return false;
+        }
+        loc.resize(wcslen(loc.c_str()));
+        std::string next = narrow(loc);
+        if (!next.empty() && next[0] == '/') next = std::string(secure ? "https://" : "http://") + narrow(host) + (u.nPort != (secure ? 443 : 80) ? ":" + std::to_string(u.nPort) : std::string()) + next;
+        if (hops >= kMaxHops) {
+            error = "the download was refused because it was redirected too many times";
+            return false;
+        }
+        if (!d1l::assetUrlAllowed(next)) {
+            error = "the download was redirected to an address that is not one of the release hosts";
+            return false;
+        }
+        return httpGet(next, accept, quick, budgetMs ? (budgetMs > GetTickCount64() - began ? static_cast<DWORD>(budgetMs - (GetTickCount64() - began)) : 1) : 0, sink, onLength, error,
+                       followRedirects, releaseHostsOnly, hops + 1);
     }
     if (status != 200) {
         error = statusWords(static_cast<int>(status));
@@ -254,7 +313,7 @@ bool httpGet(const std::string& url, const wchar_t* accept, bool quick, DWORD bu
     }
 }
 
-bool fetchText(const std::string& url, size_t cap, bool quick, DWORD budgetMs, std::string& body, std::string& error) {
+bool fetchText(const std::string& url, size_t cap, bool quick, DWORD budgetMs, std::string& body, std::string& error, bool releaseHostsOnly = false) {
     body.clear();
     return httpGet(url, L"application/vnd.github+json, text/plain, */*", quick, budgetMs,
                    [&](const char* p, DWORD n) {
@@ -265,7 +324,7 @@ bool fetchText(const std::string& url, size_t cap, bool quick, DWORD budgetMs, s
                        }
                        return true;
                    },
-                   nullptr, error);
+                   nullptr, error, true, releaseHostsOnly);
 }
 
 // --- the run ----------------------------------------------------------------------------------------------------------------
@@ -284,7 +343,11 @@ Shared& shared() {
     return *s;
 }
 
+// True on the background staging thread: it must not change what the update screen shows or post to the window.
+thread_local bool tlQuiet = false;
+
 void post() {
+    if (tlQuiet) return;
     HWND w;
     {
         std::lock_guard<std::mutex> g(shared().lock);
@@ -304,6 +367,7 @@ void log(const std::wstring& line) {
 void log(const std::string& line) { log(widen(line)); }
 
 void setPhase(Phase p, const std::string& failure = {}) {
+    if (tlQuiet) return;
     {
         std::lock_guard<std::mutex> g(shared().lock);
         shared().state.phase = p;
@@ -312,6 +376,7 @@ void setPhase(Phase p, const std::string& failure = {}) {
     post();
 }
 void setStep(Step s) {
+    if (tlQuiet) return;
     {
         std::lock_guard<std::mutex> g(shared().lock);
         shared().state.step = s;
@@ -322,6 +387,7 @@ void setStep(Step s) {
     post();
 }
 void setProgress(std::uint64_t done, std::uint64_t total, bool force) {
+    if (tlQuiet) return;
     bool send;
     {
         std::lock_guard<std::mutex> g(shared().lock);
@@ -392,7 +458,7 @@ bool download(const std::string& url, const std::wstring& to, std::uint64_t expe
             announced = n;
             setProgress(0, std::max(announced, expectSize), true);
         },
-        error);
+        error, true, true);
     CloseHandle(f);
     if (!ok) {
         DeleteFileW(lp(part).c_str());
@@ -433,33 +499,9 @@ bool runTar(const std::wstring& args, const std::wstring& workDir, DWORD timeout
     return true;
 }
 
-// The whole update from a known newer release. False with `why` in plain words; the install is then as it was.
-bool doUpdate(const d1l::ReleaseInfo& info, std::string& why) {
-    Config cfg;
-    {
-        std::lock_guard<std::mutex> g(shared().lock);
-        cfg = shared().config;
-    }
-    Run r;
-    r.root = cfg.root;
-    r.target = d1l::versionText(info.version);
-    r.dir = updateFolder(r.root) + L"\\" + widen(r.target);
-    r.unpacked = r.dir + L"\\unpacked";
-    r.backup = updateFolder(r.root) + L"\\backup-" + widen(d1l::versionText(cfg.installed));
-    r.zipPath = r.dir + L"\\" + widen(info.zipName);
-
-    if (hasMarker(r.root)) {
-        why = "An earlier update could not be put back completely (.update\\ROLLBACK-FAILED.txt). Download the latest release zip fresh.";
-        return false;
-    }
-    if (hasSwapJournal(r.root)) {
-        why = "An earlier update did not finish cleanly (.update\\SWAP-IN-PROGRESS.txt). Restart Destiny to recover.";
-        return false;
-    }
-    if (hasReparsePointInTree(r.root, r.dir, why) || hasReparsePointInTree(r.root, r.backup, why)) {
-        return false;
-    }
-
+// Download, verify (SHA256SUMS.txt and the release's digest) and unpack the release into r.dir. The install is not touched.
+// `rels` gets the unpacked files, `zipSha` the zip's verified SHA-256.
+bool stageRelease(const d1l::ReleaseInfo& info, const Run& r, std::vector<std::string>& rels, std::string& zipSha, std::string& why) {
     setStep(Step::Download);
     if (!freeSpaceOk(r.root, info.zipSize, why)) return false;
     if (!ensureDir(r.dir)) {
@@ -467,7 +509,7 @@ bool doUpdate(const d1l::ReleaseInfo& info, std::string& why) {
         return false;
     }
     std::string sums, error;
-    if (!fetchText(info.sumsUrl, 64 * 1024, false, 60000, sums, error)) {
+    if (!fetchText(info.sumsUrl, 64 * 1024, false, 60000, sums, error, true)) {
         why = "The checksum list could not be downloaded: " + error;
         return false;
     }
@@ -522,7 +564,6 @@ bool doUpdate(const d1l::ReleaseInfo& info, std::string& why) {
         why = "The update could not be unpacked: " + error;
         return false;
     }
-    std::vector<std::string> rels;
     if (!listFiles(r.unpacked, rels, error)) {
         why = "The unpacked update was refused: " + error;
         return false;
@@ -536,6 +577,13 @@ bool doUpdate(const d1l::ReleaseInfo& info, std::string& why) {
         why = "The unpacked update has no Destiny.exe.";
         return false;
     }
+    zipSha = expected;
+    return true;
+}
+
+// The swap of the unpacked files into the install, and the restart. False with `why`: the install is then as it was.
+bool installUnpacked(const Run& r, const Config& cfg, const std::vector<std::string>& rels, std::string& why) {
+    std::string error;
     const d1l::SwapPlan plan = d1l::planSwap(rels, [&](const std::string& rel) { return existsIn(r.root, rel); });
     if (!plan.ok) {
         why = "The update was refused: " + plan.problem + ".";
@@ -592,6 +640,39 @@ bool doUpdate(const d1l::ReleaseInfo& info, std::string& why) {
     return true;
 }
 
+// The whole update from a known newer release. False with `why` in plain words; the install is then as it was.
+bool doUpdate(const d1l::ReleaseInfo& info, std::string& why) {
+    Config cfg;
+    {
+        std::lock_guard<std::mutex> g(shared().lock);
+        cfg = shared().config;
+    }
+    Run r;
+    r.root = cfg.root;
+    r.target = d1l::versionText(info.version);
+    r.dir = updateFolder(r.root) + L"\\" + widen(r.target);
+    r.unpacked = r.dir + L"\\unpacked";
+    r.backup = updateFolder(r.root) + L"\\backup-" + widen(d1l::versionText(cfg.installed));
+    r.zipPath = r.dir + L"\\" + widen(info.zipName);
+
+    if (hasMarker(r.root)) {
+        why = "An earlier update could not be put back completely (.update\\ROLLBACK-FAILED.txt). Download the latest release zip fresh.";
+        return false;
+    }
+    if (hasSwapJournal(r.root)) {
+        why = "An earlier update did not finish cleanly (.update\\SWAP-IN-PROGRESS.txt). Restart Destiny to recover.";
+        return false;
+    }
+    if (hasReparsePointInTree(r.root, r.dir, why) || hasReparsePointInTree(r.root, r.backup, why)) {
+        return false;
+    }
+
+    std::vector<std::string> rels;
+    std::string zipSha;
+    if (!stageRelease(info, r, rels, zipSha, why)) return false;
+    return installUnpacked(r, cfg, rels, why);
+}
+
 void runUpdateWorker() {
     d1l::ReleaseInfo info;
     {
@@ -614,6 +695,179 @@ void runUpdateWorker() {
     }
 }
 
+// --- staged updates -----------------------------------------------------------------------------------------------------------
+bool noUpdateCheck() { return d1lw::envVar(widen(d1l::kNoUpdateCheckEnv).c_str()) == L"1"; }
+
+std::wstring stagingRoot(const std::wstring& root) { return root + L"\\" + widen(d1l::kStagingFolder); }
+std::wstring readyPath(const std::wstring& root) { return stagingRoot(root) + L"\\" + widen(d1l::kReadyName); }
+
+// Size and SHA-256 of every file of `rels` below `base`.
+bool hashFiles(const std::wstring& base, const std::vector<std::string>& rels, std::vector<d1l::ManifestEntry>& out, std::string& why) {
+    out.clear();
+    for (const std::string& rel : rels) {
+        const std::wstring path = join(base, rel);
+        HANDLE f = CreateFileW(lp(path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        LARGE_INTEGER size{};
+        const bool sized = f != INVALID_HANDLE_VALUE && GetFileSizeEx(f, &size);
+        if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+        d1l::ManifestEntry e;
+        if (!sized || !sha256File(path, e.sha256)) {
+            why = "a staged file could not be read: " + rel;
+            return false;
+        }
+        e.size = static_cast<std::uint64_t>(size.QuadPart);
+        e.rel = rel;
+        out.push_back(std::move(e));
+    }
+    return true;
+}
+
+// The staged files of `r` are the release they say: the zip still has the SHA-256 that was verified, RELEASE.txt names the tag, Destiny.exe is
+// there, the unpacked tree holds no link and its paths are all ones an update may write.
+bool verifyStagedFiles(const std::wstring& root, const d1l::ReadyInfo& r, std::string& why) {
+    d1l::Version v;
+    d1l::parseReleaseTag(r.tag, v);
+    const std::wstring dir = stagingRoot(root) + L"\\" + widen(r.tag);
+    const std::wstring unpacked = dir + L"\\unpacked";
+    if (hasReparsePointInTree(root, dir, why)) return false;
+    std::string actual;
+    if (!sha256File(dir + L"\\" + widen(d1l::zipNameFor(v)), actual)) {
+        why = "the staged zip could not be read";
+        return false;
+    }
+    if (actual != r.sha256) {
+        why = "the staged zip no longer matches its SHA-256";
+        return false;
+    }
+    d1l::Version inZip;
+    if (!d1l::installedVersion(d1lw::readFile(lp(unpacked + L"\\RELEASE.txt")), inZip) || d1l::compareVersions(inZip, v) != 0) {
+        why = "the staged files do not say they are " + r.tag + " (RELEASE.txt)";
+        return false;
+    }
+    if (!d1lw::exists(lp(unpacked + L"\\Destiny.exe"))) {
+        why = "the staged files have no Destiny.exe";
+        return false;
+    }
+    std::vector<std::string> rels;
+    if (!listFiles(unpacked, rels, why)) return false;
+    for (const std::string& rel : rels) {
+        std::string norm, bad;
+        if (!d1l::checkRelPath(rel, norm, bad)) {
+            why = "the staged files hold " + bad;
+            return false;
+        }
+    }
+    // Every file, as the background download left it: the manifest written at stage time before ready.json.
+    std::vector<d1l::ManifestEntry> manifest, onDisk;
+    if (!d1l::parseManifest(d1lw::readFile(lp(dir + L"\\" + widen(d1l::kManifestName))), manifest, why)) return false;
+    if (!hashFiles(unpacked, rels, onDisk, why)) return false;
+    return d1l::manifestMatches(manifest, onDisk, why);
+}
+
+// Moves the verified staged release to .update\<version> (the place the swap journal and its recovery expect) and installs it.
+bool installStaged(const Config& cfg, const d1l::ReadyInfo& ready, std::string& why) {
+    d1l::Version v;
+    d1l::parseReleaseTag(ready.tag, v);
+    Run r;
+    r.root = cfg.root;
+    r.target = d1l::versionText(v);
+    r.dir = updateFolder(r.root) + L"\\" + widen(r.target);
+    r.unpacked = r.dir + L"\\unpacked";
+    r.backup = updateFolder(r.root) + L"\\backup-" + widen(d1l::versionText(cfg.installed));
+    if (hasMarker(r.root) || hasSwapJournal(r.root)) {
+        why = "an earlier update needs attention (.update folder)";
+        return false;
+    }
+    if (hasReparsePointInTree(r.root, r.dir, why) || hasReparsePointInTree(r.root, r.backup, why)) return false;
+    if (!deleteTree(r.dir) || !ensureDir(updateFolder(r.root))) {
+        why = "the update folder could not be prepared";
+        return false;
+    }
+    if (!MoveFileExW(lp(stagingRoot(r.root) + L"\\" + widen(ready.tag)).c_str(), lp(r.dir).c_str(), 0)) {
+        why = "the staged files could not be moved (" + errorText(GetLastError()) + ")";
+        return false;
+    }
+    DeleteFileW(lp(readyPath(r.root)).c_str());  // from here the staged copy is spent whatever happens: no endless retry
+    deleteTree(stagingRoot(r.root));
+    std::vector<std::string> rels;
+    if (!listFiles(r.unpacked, rels, why)) return false;
+    return installUnpacked(r, cfg, rels, why);
+}
+
+// One background look: a release newer than the running one is downloaded, verified and unpacked into update-staging\<tag>; ready.json is
+// written last. Never touches the live install. Runs on a thread of its own: tlQuiet keeps the update screen's state as it is.
+bool stageLatestOnce(const Config& cfg) {
+    tlQuiet = true;
+    struct Reset {
+        ~Reset() { tlQuiet = false; }
+    } reset;
+    if (noUpdateCheck()) return false;
+    if (hasMarker(cfg.root) || hasSwapJournal(cfg.root)) return false;
+    std::string url = d1l::kLatestReleaseUrl;
+    if (const std::wstring over = d1lw::envVar(widen(d1l::kApiOverrideEnv).c_str()); !over.empty()) url = narrow(over);
+    std::string body, error;
+    if (!d1l::urlAllowed(url) || !fetchText(url, 1024 * 1024, true, 10000, body, error)) return false;
+    d1l::ReleaseInfo info;
+    if (!d1l::parseLatestRelease(body, info, error) || !d1l::isNewer(info.version, cfg.installed)) return false;
+    d1l::ReadyInfo have;
+    std::string why;
+    if (d1l::parseReady(d1lw::readFile(lp(readyPath(cfg.root))), have, why) && have.tag == info.tag) return false;  // already staged
+    log("update: staging " + info.tag + " in the background (the install is not touched)");
+    deleteTree(stagingRoot(cfg.root));
+    Run r;
+    r.root = cfg.root;
+    r.target = d1l::versionText(info.version);
+    r.dir = stagingRoot(cfg.root) + L"\\" + widen(info.tag);
+    r.unpacked = r.dir + L"\\unpacked";
+    r.zipPath = r.dir + L"\\" + widen(info.zipName);
+    std::vector<std::string> rels;
+    std::string zipSha;
+    if (hasReparsePointInTree(r.root, r.dir, why) || !stageRelease(info, r, rels, zipSha, why) ||
+        !d1l::planSwap(rels, [&](const std::string& rel) { return existsIn(r.root, rel); }).ok) {
+        log("update: background staging of " + info.tag + " failed: " + (why.empty() ? std::string("the files cannot be installed") : why));
+        deleteTree(stagingRoot(cfg.root));
+        return false;
+    }
+    {   // the manifest first: apply checks every file against it
+        std::vector<d1l::ManifestEntry> entries;
+        if (!hashFiles(r.unpacked, rels, entries, why) ||
+            !writeFileDurable(r.dir + L"\\" + widen(d1l::kManifestName), d1l::formatManifest(entries))) {
+            log("update: the manifest of " + info.tag + " could not be written; the staged files were removed");
+            deleteTree(stagingRoot(cfg.root));
+            return false;
+        }
+    }
+    if (!writeReady(cfg.root, {info.tag, d1l::stagedDirFor(info.tag), zipSha})) {
+        log("update: ready.json could not be written; the staged files were removed");
+        deleteTree(stagingRoot(cfg.root));
+        return false;
+    }
+    log("update: " + info.tag + " ready: applies next time you start");
+    return true;
+}
+
+void backgroundLoop() {
+    for (;;) {
+        static std::mt19937 rng{std::random_device{}()};
+        std::this_thread::sleep_for(std::chrono::seconds(d1l::backgroundIntervalSeconds(static_cast<unsigned>(rng()))));
+        Config cfg;
+        bool idle;
+        {
+            std::lock_guard<std::mutex> g(shared().lock);
+            cfg = shared().config;
+            idle = !shared().busy && (shared().state.phase == Phase::Done || shared().state.phase == Phase::Idle);
+        }
+        if (!idle) continue;
+        try {
+            stageLatestOnce(cfg);
+        } catch (const std::exception& e) {
+            log(std::string("update: the background look failed (") + e.what() + "); trying again later");
+        } catch (...) {
+            log("update: the background look failed; trying again later");
+        }
+    }
+}
+
 void runCheckWorker() {
     setPhase(Phase::Checking);
     Config cfg;
@@ -633,6 +887,35 @@ void runCheckWorker() {
         return finish("update: previous swap could not be recovered; continuing without an update");
     }
     removeStaleFolders(cfg.root, cfg.installed, cfg.log);
+    if (noUpdateCheck()) return finish("update check: switched off (D1_NO_UPDATE_CHECK=1); continuing without an update");
+    // An update the last run downloaded in the background goes first, before any look at the server.
+    d1l::ReadyInfo staged;
+    if (checkStaged(cfg.root, cfg.installed, staged, cfg.log) == StagedOutcome::Ready) {
+        d1l::Version stagedVersion;
+        d1l::parseReleaseTag(staged.tag, stagedVersion);
+        {
+            std::lock_guard<std::mutex> g(shared().lock);
+            shared().state.target = d1l::versionText(stagedVersion);
+        }
+        setPhase(Phase::Updating);
+        log("update: applying the staged " + staged.tag);
+        std::string why;
+        const bool ok = installStaged(cfg, staged, why);
+        {
+            std::lock_guard<std::mutex> g(shared().lock);
+            shared().swapping = false;
+        }
+        if (ok) {
+            {
+                std::lock_guard<std::mutex> g(shared().lock);
+                shared().busy = false;
+            }
+            return setPhase(Phase::Restarting);
+        }
+        log("update: the staged " + staged.tag + " could not be installed (" + why + "); continuing with the normal check");
+        deleteTree(stagingRoot(cfg.root));
+        setPhase(Phase::Checking);
+    }
     std::string url = d1l::kLatestReleaseUrl;
     if (const std::wstring over = d1lw::envVar(widen(d1l::kApiOverrideEnv).c_str()); !over.empty()) url = narrow(over);
     if (!d1l::urlAllowed(url)) return finish("update check: the release address is not allowed (https only); continuing without an update");
@@ -911,6 +1194,141 @@ void removeAfterUpdate(const std::wstring& root, const LogFn& logFn) {
     if (logFn) logFn(gone ? L"update: removed the .update folder (download and backup)" : L"update: the .update folder could not be removed completely");
 }
 
+// --- staged updates (public) --------------------------------------------------------------------------------------------------
+bool writeReady(const std::wstring& root, const d1l::ReadyInfo& ready) {
+    if (!ensureDir(stagingRoot(root))) return false;
+    const std::wstring tmp = readyPath(root) + L".tmp";
+    if (!writeFileDurable(tmp, d1l::formatReady(ready))) return false;
+    return MoveFileExW(lp(tmp).c_str(), lp(readyPath(root)).c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+}
+
+void discardStaging(const std::wstring& root) { deleteTree(stagingRoot(root)); }
+
+StagedOutcome checkStaged(const std::wstring& root, const d1l::Version& installed, d1l::ReadyInfo& ready, const LogFn& logFn) {
+    const std::wstring stage = stagingRoot(root);
+    const bool folder = isFolder(stage);
+    const std::string text = folder ? d1lw::readFile(lp(readyPath(root))) : std::string();
+    std::string why;
+    const d1l::StagedAction act = d1l::decideStaged(
+        text, folder, installed, [&](const d1l::ReadyInfo& r, std::string& w) { return verifyStagedFiles(root, r, w); }, ready, why);
+    if (act == d1l::StagedAction::None) return StagedOutcome::None;
+    if (act == d1l::StagedAction::Apply) return StagedOutcome::Ready;
+    const bool gone = deleteTree(stage);
+    if (logFn) logFn(widen("update: staged update discarded (" + why + ")" + (gone ? "" : "; not completely removed")));
+    return StagedOutcome::Discarded;
+}
+
+bool stageLatest(const Config& config) { return stageLatestOnce(config); }
+
+void startBackground(const Config& config) {
+    {
+        std::lock_guard<std::mutex> g(shared().lock);
+        shared().config = config;
+    }
+    std::thread(backgroundLoop).detach();
+}
+
+// --- client knobs -----------------------------------------------------------------------------------------------------------
+bool fetchSmallText(const std::string& url, size_t cap, DWORD budgetMs, std::string& body, std::string& error, bool followRedirects) {
+    body.clear();
+    return httpGet(url, L"application/json, */*", true, budgetMs,
+                   [&](const char* p, DWORD n) {
+                       body.append(p, n);
+                       if (body.size() > cap) {
+                           error = "the answer is larger than expected";
+                           return false;
+                       }
+                       return true;
+                   },
+                   nullptr, error, followRedirects);
+}
+
+// fetchSmallText on a thread of its own, held to `budgetMs` in all: on a timeout the thread is left to finish by itself. It owns copies of
+// everything it uses and touches no shared state after the caller has given up.
+bool fetchWithDeadline(const std::string& url, size_t cap, DWORD budgetMs, std::string& body, std::string& error) {
+    struct Box {
+        std::mutex m;
+        std::condition_variable cv;
+        bool done = false, ok = false;
+        std::string body, error;
+    };
+    const auto box = std::make_shared<Box>();
+    try {
+        std::thread([box, url, cap, budgetMs] {
+            std::string b, e;
+            bool ok = false;
+            try {
+                ok = fetchSmallText(url, cap, budgetMs, b, e);
+            } catch (...) {
+                e = "the fetch failed";
+            }
+            std::lock_guard<std::mutex> g(box->m);
+            box->ok = ok;
+            box->body = std::move(b);
+            box->error = std::move(e);
+            box->done = true;
+            box->cv.notify_all();
+        }).detach();
+    } catch (...) {
+        error = "the fetch could not be started";
+        return false;
+    }
+    std::unique_lock<std::mutex> lk(box->m);
+    if (!box->cv.wait_for(lk, std::chrono::milliseconds(budgetMs), [&] { return box->done; })) {
+        error = "no answer within " + std::to_string(budgetMs / 1000) + " s";
+        return false;
+    }
+    body = box->body;
+    error = box->error;
+    return box->ok;
+}
+
+std::vector<std::pair<std::string, std::string>> clientKnobsImpl(const std::wstring& root, const std::string& launcherEnvText, const std::string& allowText, const LogFn& logFn) {
+    const auto say = [&](const std::string& line) {
+        if (logFn) logFn(widen("client knobs: " + line));
+    };
+    if (d1lw::envVar(widen(d1l::kNoRemoteKnobsEnv).c_str()) == L"1") {
+        say("switched off (D1_NO_REMOTE_KNOBS=1)");
+        return {};
+    }
+    std::string releaseUrl = d1l::kLatestReleaseUrl;
+    if (const std::wstring over = d1lw::envVar(widen(d1l::kApiOverrideEnv).c_str()); !over.empty()) releaseUrl = narrow(over);
+    const std::string url = d1l::clientKnobsUrl(releaseUrl, narrow(d1lw::envVar(widen(d1l::kClientKnobsUrlEnv).c_str())));
+    const std::wstring cache = root.empty() ? std::wstring() : root + L"\\" + widen(d1l::kClientKnobsCacheName);
+    std::string fetched, error;
+    if (url.empty()) {
+        error = "no allowed address";
+    } else if (!fetchWithDeadline(url, d1l::kClientKnobsMaxBytes, d1l::kClientKnobsTimeoutMs, fetched, error)) {
+        fetched.clear();
+    }
+    if (fetched.empty() && !error.empty()) say("the server's document could not be fetched (" + error + ")");
+    const std::set<std::string> allowed = d1l::parseAllowList(allowText);
+    if (allowed.empty()) say("the release's remote-knobs.allow is missing or empty: no knob is allowed");
+    const d1l::ResolvedKnobs got = d1l::resolveClientKnobs(fetched, cache.empty() ? std::string() : d1lw::readFile(lp(cache)), allowed);
+    for (const std::string& n : got.notes) say(n.rfind("client knobs: ", 0) == 0 ? n.substr(14) : n);
+    if (!got.cacheToWrite.empty() && !cache.empty() && !writeFileDurable(cache, got.cacheToWrite)) say("the cache could not be written");
+    for (const std::string& d : got.knobs.dropped) say(d);
+    // The tester's own knobs win: the process environment and launcher.env.
+    const std::map<std::string, std::string> own = d1l::parseKnobs(launcherEnvText);
+    const auto isSet = [&](const std::string& key) {
+        if (own.find(key) != own.end()) return true;
+        SetLastError(0);
+        const DWORD n = GetEnvironmentVariableW(widen(key).c_str(), nullptr, 0);
+        return n > 0 || GetLastError() != ERROR_ENVVAR_NOT_FOUND;
+    };
+    std::vector<std::string> skipped;
+    const auto applied = d1l::applyPrecedence(got.knobs.accepted, isSet, &skipped);
+    std::string keys;
+    for (const auto& kv : applied) keys += (keys.empty() ? "" : ", ") + kv.first;
+    say("from the " + got.source + ": " + std::to_string(applied.size()) + " applied" + (keys.empty() ? "" : " (" + keys + ")"));
+    if (!skipped.empty()) {
+        std::string list;
+        for (const std::string& k : skipped) list += (list.empty() ? "" : ", ") + k;
+        say("left as the tester set them: " + list);
+    }
+    return applied;
+}
+
 bool anotherInstanceRunning() {
     wchar_t self[MAX_PATH * 2];
     const DWORD n = GetModuleFileNameW(nullptr, self, static_cast<DWORD>(std::size(self)));
@@ -965,6 +1383,16 @@ void retry() {
 bool closeAllowed() {
     std::lock_guard<std::mutex> g(shared().lock);
     return !shared().swapping;
+}
+
+std::vector<std::pair<std::string, std::string>> clientKnobsForStart(const std::wstring& root, const std::string& launcherEnvText,
+                                                                    const std::string& allowText, const LogFn& logFn) {
+    try {
+        return clientKnobsImpl(root, launcherEnvText, allowText, logFn);
+    } catch (...) {
+        if (logFn) logFn(L"client knobs: skipped (an error); the start goes on without them");
+        return {};
+    }
 }
 
 }  // namespace d1_update

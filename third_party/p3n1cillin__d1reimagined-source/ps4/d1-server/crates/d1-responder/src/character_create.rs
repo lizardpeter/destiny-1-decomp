@@ -143,21 +143,21 @@ mod tests {
         assert!(store::find_content(&s, Owner::Character(c.character.id), 0x07, titan_helm).is_none());
     }
 
-    /// The retail kit grants an emblem (content 829, the A Guardian Rises capture's new Warlock) in
-    /// every class row; the created Guardian wears it at equipped index 12. (That retail equipped it
+    /// The retail kit grants each class its own emblem from the content list (the Warlock's 829 is the
+    /// A Guardian Rises capture's too); the created Guardian wears it at equipped index 12. (That retail equipped it
     /// at creation is inferred.)
     #[test]
     fn the_retail_kit_equips_its_emblem() {
         let kit = parse_kit(include_str!("../../../../fixtures/56578/characters/starting-kit-retail.tsv"));
         assert_eq!(kit.len(), 3);
-        for class in 0..3u8 {
-            assert!(kit[&class].contains(&(0x19, 829)), "class {class}'s row names the emblem");
+        for (class, emblem) in [(0u8, 826u16), (1, 823), (2, 829)] {
+            assert!(kit[&class].contains(&(0x19, emblem)), "class {class}'s row names the emblem");
             let mut s = MemoryStore::new();
             let made = create(&mut s, crate::tables::tables(), &kit, 0, 0, class, vec![]).unwrap();
             let (_, _, soid) = *made.kit.iter().find(|(b, _, _)| *b == 0x19).expect("the emblem is in the kit");
             assert_ne!(soid, 0);
             assert_eq!(s.equipped(made.character.id)[12], soid, "the emblem is equipped at index 12");
-            let (_, held) = store::find_content(&s, Owner::Character(made.character.id), 0x19, 829).expect("the emblem bucket holds 829");
+            let (_, held) = store::find_content(&s, Owner::Character(made.character.id), 0x19, emblem).expect("the emblem bucket holds it");
             assert_eq!(held.instance, soid);
         }
     }

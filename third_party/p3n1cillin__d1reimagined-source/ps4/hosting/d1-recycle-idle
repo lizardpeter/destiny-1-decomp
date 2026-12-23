@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Recycle any d1set@N still on a release older than /srv/d1/current once it is empty
+# (0 open sessions + 0 relay connections for 80 s). After the first 04:00Z following the flip,
+# if still busy: 10-minute notice in #tester-chat, then recycle anyway.
+# shortcut: "older" = set started before the current symlink flipped; a rollback flip also counts.
+import os,sys,json,time,sqlite3,subprocess,urllib.request,calendar,datetime
+ST='/run/d1-recycle'; os.makedirs(ST,exist_ok=True)
+HOOK='/etc/d1-relay/tester-notice.webhook'
+NOTICE='Our servers restart in 10 minutes for the latest update.'
+now=time.time(); flip=os.lstat('/srv/d1/current').st_mtime
+def log(m): print(time.strftime('%FT%TZ',time.gmtime()),m,flush=True)
+def sh(*a): return subprocess.run(a,capture_output=True,text=True)
+def busy(slot):
+    c=sqlite3.connect('file:/var/lib/d1-dashboard/metrics.db?mode=ro',uri=True,timeout=5)
+    n=c.execute('SELECT COUNT(*) FROM sessions WHERE slot=? AND ended IS NULL AND started>?',(slot,now-86400)).fetchone()[0]; c.close()
+    if n: return True
+    D='/srv/d1-relay/sessions'
+    for f in os.listdir(D):
+        try:
+            if now-os.path.getmtime(D+'/'+f)<90 and json.load(open(D+'/'+f)).get('slot')==slot: return True
+        except Exception: pass
+    return False
+def deadline():
+    d=datetime.datetime.fromtimestamp(flip,datetime.timezone.utc).replace(hour=4,minute=0,second=0,microsecond=0)
+    if d.timestamp()<=flip: d+=datetime.timedelta(days=1)
+    return d.timestamp()
+def rd(p):
+    try: return float(open(p).read())
+    except Exception: return None
+def wr(p,v): open(p+'.new','w').write(str(v)); os.replace(p+'.new',p)
+def rm(p):
+    try: os.remove(p)
+    except FileNotFoundError: pass
+for u in sh('systemctl','list-units','--no-legend','--plain','d1set@*.service').stdout.splitlines():
+    name=u.split()[0]; slot=int(name.split('@')[1].split('.')[0])
+    ts=sh('systemctl','show',name,'-p','ActiveEnterTimestamp','--value').stdout.strip()
+    start=time.mktime(time.strptime(ts.rsplit(' ',1)[0],'%a %Y-%m-%d %H:%M:%S'))-time.timezone if ts else now
+    idle,note=f'{ST}/idle{slot}',f'{ST}/notice{slot}'
+    if start>=flip: rm(idle); rm(note); continue
+    if not busy(slot):
+        t=rd(idle)
+        if t is None: wr(idle,now); continue
+        if now-t>=80: log(f'slot {slot} empty, recycling {name}'); sh('systemctl','restart',name); rm(idle); rm(note)
+        continue
+    rm(idle)
+    if now>=deadline():
+        t=rd(note)
+        if t is None or t<flip:   # a notice for a release that was replaced before its restart does not count
+            try:
+                req=urllib.request.Request(open(HOOK).read().strip(),json.dumps({'content':NOTICE,'allowed_mentions':{'parse':[]}}).encode(),{'Content-Type':'application/json','User-Agent':'DiscordBot (d1, 1.0)'})
+                urllib.request.urlopen(req,timeout=20); log(f'slot {slot} still busy past 04:00Z, notice posted'); wr(note,now)
+            except Exception as e: log(f'notice failed: {e}')
+        elif now-t>=600: log(f'slot {slot} notice expired, recycling {name}'); sh('systemctl','restart',name); rm(note)

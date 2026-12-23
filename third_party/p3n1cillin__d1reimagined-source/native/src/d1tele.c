@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// d1native: the Guardian's position and "teleport forward" (testing; F1 or F10 > Tester).
+//
+// The structures come from Project Tiger's findings for build 56578 (d1_teleport.cpp): the local
+// player is [[eboot+0x273EA80]+8]; its unit handle is at +0x644, resolved through the object table
+// at eboot+0x26897F0 (entries +8, stride 32 at +0x10, link mask at +0x28; the object's own handle
+// at +0x24). The unit's facing is the unit vectors at +0x230 and +0x3A0; its transform handle at
+// +0x2C indexes the transform table ([eboot+0x2692228], stride [eboot+0x2692230]: positions at
+// +0xC0 and +0xE0) and the physics body handles ([eboot+0x2647B88], 4 bytes each). The physics
+// entry (an object, owner +0x2C, flag +0x220 = 0) holds its rigid bodies at [+0x180], index +0x1F0,
+// count +0x188, 0x40 bytes each, the body at +0x20: position +0x1C0, velocity +0x230. Moving the
+// Guardian takes the body position and both transform positions together (either alone is undone
+// within milliseconds), with the velocity cleared. The code is our own.
+#define _GNU_SOURCE
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "d1.h"
+
+#define EB 0x400000ull
+
+static int rd(u64 a, void* out, u32 n) {
+    if (!d1_mem_valid(a, n)) return 0;
+    memcpy(out, (void*)a, n);
+    return 1;
+}
+#define RD(a, v) rd((a), &(v), sizeof(v))
+
+static int object(u32 handle, u64* out) {
+    u64 t = EB + 0x26897F0, entries, link;
+    u32 stride, check;
+    s32 mask;
+    if (!RD(t + 8, entries) || !RD(t + 0x10, stride) || stride != 32 || !RD(t + 0x28, mask)) return 0;
+    u64 e = entries + (u64)(handle & 0x1FFF) * stride;
+    if (!RD(e + 8, link)) return 0;
+    u64 o = e - ((u64)(s64)mask & link);
+    if (!o || !RD(o + 0x24, check) || check != handle) return 0;
+    *out = o;
+    return 1;
+}
+
+typedef struct { float x, y, z; } V3;
+static int unit_vec(V3 v) {
+    if (!isfinite(v.x) || !isfinite(v.y) || !isfinite(v.z)) return 0;
+    float l = sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
+    return fabsf(l - 1) < 0.02f && hypotf(v.x, v.y) > 0.01f;
+}
+
+// the unit, its transform record and its rigid body; 0 and a reason if any link is missing
+static const char* find(u64* unit_out, u64* tr_out, u64* rb_out) {
+    u64 pool, player, unit, tbase, handles, pe, ents, rb;
+    u32 uh, th, tstride, peh, owner;
+    u8 flag;
+    s32 idx, count;
+    if (!RD(EB + 0x273EA80, pool) || !RD(pool + 8, player) || !player) return "no player (loading?)";
+    if (!RD(player + 0x644, uh) || !uh || uh == 0xFFFFFFFF) return "no unit (loading?)";
+    if (!object(uh, &unit)) return "the unit's handle is stale";
+    if (!RD(unit + 0x2C, th)) return "no transform handle";
+    if (!RD(EB + 0x2692228, tbase) || !RD(EB + 0x2692230, tstride) || !tbase || !tstride || tstride > 0x1000) return "no transform table";
+    if (!RD(EB + 0x2647B88, handles) || !handles || !RD(handles + (u64)(th & 0x1FFF) * 4, peh) || peh == 0xFFFFFFFF) return "no physics body";
+    if (!object(peh, &pe) || !RD(pe + 0x2C, owner) || owner != th || !RD(pe + 0x220, flag) || flag) return "the physics entry doesn't match";
+    if (!RD(pe + 0x180, ents) || !RD(pe + 0x1F0, idx) || !RD(pe + 0x188, count) || !ents || idx < 0 || idx >= count ||
+        !RD(ents + 0x20 + (u64)idx * 0x40, rb) || !rb)
+        return "no rigid body";
+    *unit_out = unit;
+    *tr_out = tbase + (u64)(th & 0x1FFF) * tstride;
+    *rb_out = rb;
+    return NULL;
+}
+
+int d1_player_pos(float pos[3]) {
+    u64 unit, tr, rb;
+    V3 p;
+    if (find(&unit, &tr, &rb) || !RD(rb + 0x1C0, p)) return 0;
+    pos[0] = p.x; pos[1] = p.y; pos[2] = p.z;
+    return 1;
+}
+
+static int add3(u64 a, V3 d) {
+    V3 v;
+    if (!RD(a, v) || !d1_mem_valid(a, 12)) return 0;
+    v.x += d.x; v.y += d.y; v.z += d.z;
+    memcpy((void*)a, &v, 12);
+    return 1;
+}
+
+// moves the Guardian `metres` along its facing; writes what happened to status
+void d1_teleport(float metres, char* status, int n) {
+    u64 unit, tr, rb;
+    const char* why = find(&unit, &tr, &rb);
+    V3 f1, f2, from;
+    if (!why && (!RD(unit + 0x230, f1) || !RD(unit + 0x3A0, f2) || !unit_vec(f1) || !unit_vec(f2))) why = "facing unreadable";
+    float yaw = 0;
+    if (!why) {
+        yaw = atan2f(f1.y, f1.x);
+        float d = fabsf(yaw - atan2f(f2.y, f2.x));
+        if (d > 3.14159265f) d = 6.2831853f - d;
+        if (d > 0.1f) why = "facing inconsistent";
+    }
+    if (!why && !RD(rb + 0x1C0, from)) why = "position unreadable";
+    if (!why && (!d1_mem_valid(tr + 0xC0, 12) || !d1_mem_valid(tr + 0xE0, 12) || !d1_mem_valid(rb + 0x230, 12))) why = "not writable";
+    if (why) {
+        snprintf(status, n, "Not moved: %s", why);
+        d1_log("[teleport] refused: %s", why);
+        return;
+    }
+    V3 d = {metres * cosf(yaw), metres * sinf(yaw), 0.3f}, zero = {0, 0, 0};
+    add3(rb + 0x1C0, d);
+    add3(tr + 0xC0, d);
+    add3(tr + 0xE0, d);
+    memcpy((void*)(rb + 0x230), &zero, 12);
+    snprintf(status, n, "Moved %.0f m to (%.1f, %.1f, %.1f)", metres, from.x + d.x, from.y + d.y, from.z + d.z);
+    d1_log("[teleport] %.0f m from (%.2f, %.2f, %.2f)", metres, from.x, from.y, from.z);
+}

@@ -11,14 +11,20 @@ bool rocketyard_done = false
 squad hound_rocketyard_dreg_2_squad
 squad hound_rocketyard_vandal_1_squad
 squad hound_rocketyard_exterior_squad
+objective hound_rocketyard_enemy_obj
+
+def arm_squad(sq):
+    sq.set_objective(hound_rocketyard_enemy_obj)
 
 def place_group(squads):
     for sq in squads:
+        arm_squad(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            arm_squad(sq)
             sq.place()
 
 def place_squads(squads, groups):

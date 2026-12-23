@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es${world}${name}.esu
+#
+# A Vex cloud as the bundle keeps it (rows vex_cloud[i]._cloud_squad). The script places the
+# squad; the cloud's own members are not written. The squad's one member is a cloud (a transport
+# archetype for the shared squad wait, carry.mjs): placed, never waited on, and the client is not
+# asked about it, so dead() is true and says so once. Our name for the class.
+
+squad _cloud_squad
+
+bool said = false
+
+def place_all():
+    _cloud_squad.place()
+
+def dead():
+    if not said:
+        said = true
+        print("quest_rock: a Vex cloud (_cloud_squad) not waited on (transport)")
+    return true

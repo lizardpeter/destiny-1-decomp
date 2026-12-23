@@ -11,7 +11,7 @@
 # starts (ours: that they belong to it is not observed). The phase's two ghost links, its other
 # cinematic (ci_154a_sto) and the stronghold's objects, sequences and triggers are not written.
 
-mission_darksnow_goto enter_base_trigger_volume_objective
+mission_darksnow_goto_nav enter_base_trigger_volume_objective
 encounter_handle bundle_b38f4748
 
 script init(): pass
@@ -19,7 +19,9 @@ script init(): pass
 script complete(): pass
 
 script main():
+    bundle_b38f4748.begin_stronghold()
+    sleep(2)  # the 56578 reference notes: 1 s, the takeoff, 1 s, then the objective
     enter_base_trigger_volume_objective.announce()
-    bundle_b38f4748.place_stronghold()
     sleep_until(enter_base_trigger_volume_objective.reached())
+    sleep(3)
     enter_base_trigger_volume_objective.finish()

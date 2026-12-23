@@ -19,4 +19,5 @@ def user_import():
     raid_pit_trigger.import_only_bind(raid_pit)
 
 script main():
+    raid_pit_trigger.reset()
     sleep_until(raid_pit_trigger.is_triggered())

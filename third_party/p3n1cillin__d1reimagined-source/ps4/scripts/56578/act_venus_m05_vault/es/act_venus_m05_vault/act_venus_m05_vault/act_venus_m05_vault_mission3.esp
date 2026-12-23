@@ -6,17 +6,24 @@
 # Phase 3, phase_goto_vault: the vault. One objective, the vault core, with an interaction on the
 # core (an object with an interactable; that the objective is done by using it is inferred from
 # the rows, the capture shows the objective active in the vault slice). The objective's phase-side
-# object (row type 61) is not written.
+# object (row type 61) is not written. The interactions' objects have no import identifier in the
+# export: each is bound to the identifier of its objective's listener (ours: the pairing is read
+# from the row names, pf_ia_x with pf_po_x), so its flag and its interaction carry that
+# identifier, and the script clears the flag once it has seen the use (disarm).
 
-act_venus_m05_vault_objective pf_po_vault_core
+act_venus_m05_vault_objective_nav pf_po_vault_core
 act_venus_m05_vault_interact pf_ia_vault_core
 
 script init(): pass
 
 script complete(): pass
 
+def user_import():
+    pf_ia_vault_core.bind_listener("0x54B8D9F7")
+
 script main():
     pf_po_vault_core.announce()
     pf_ia_vault_core.arm()
     sleep_until(pf_ia_vault_core.used())
+    pf_ia_vault_core.disarm()
     pf_po_vault_core.finish()

@@ -1,0 +1,401 @@
+# Tester releases: build the Windows tester zip here and publish it as the next patch release (vX.Y.Z -> vX.Y.(Z+1)).
+# The launcher's updater and the VPS-side ops pickup take it from there. Started by hand only: nothing reaches players
+# that nobody chose to release (it ran every 6 h until 22 December 2026).
+#   workflow_dispatch: dry_run=true (the default) builds the zip and uploads it as a workflow artifact, publishing nothing,
+#                      whether or not anything changed.
+# The release is a normal one (not draft, not pre-release, and not marked "Latest" on GitHub: the site publishes it after its checks, and the launcher follows the site). Its body first says "rolling-pending"; once the Linux and macOS
+# zip workflows have been started it is edited to start with "rolling", the line ops looks for. Releases made with the
+# workflow token do not start other workflows, so linux-release and macos-release are started here by workflow_dispatch.
+# Build-time downloads (the pinned PowerShell, Python and SDL3 zips, whose SHA-256 New-TesterRelease checks; the pinned MinGW zip, checked here;
+# the Vulkan headers at a pinned commit; chocolatey packages;
+# the emulator release asset) are fetch-only: nothing is uploaded anywhere but GitHub.
+# A release is only published for a commit whose CI workflow concluded success (job ci-gate; it waits a bounded time for a CI run
+# that is still going and fails closed when CI failed, was cancelled or never ran). A manual run with dry_run=false may set
+# skip_ci_gate for an emergency: that is written into the release notes. Dry runs only report the CI state.
+# Secrets: none beyond the workflow's own token.
+name: rolling-release
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run: { description: "Build only: publish nothing", type: boolean, default: true }
+      skip_ci_gate: { description: "EMERGENCY ONLY: publish even though CI has not passed on this commit (recorded in the release notes)", type: boolean, default: false }
+permissions:
+  contents: read
+concurrency:
+  group: rolling-release
+  cancel-in-progress: false
+env:
+  EMULATOR_REPO: p3n1cillin/project-tiger-shadps4
+  # gh needs a repository where a job has no checkout (the CI gate starts ci.yml, publish starts the Linux and macOS zips):
+  # without it "gh workflow run" fails with "not a git repository". An explicit --repo still wins.
+  GH_REPO: ${{ github.repository }}
+  DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      reason: ${{ steps.plan.outputs.reason }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      range: ${{ steps.plan.outputs.range }}
+      emulator: ${{ steps.plan.outputs.emulator }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-python@v7
+        with: { python-version: '3.14' }
+      - name: Decide
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The emulator build to ship is the one the fork published as d1-latest; it must name its commit.
+          emu="$(gh release view d1-latest --repo "$EMULATOR_REPO" --json targetCommitish --jq .targetCommitish)"
+          [[ "$emu" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::d1-latest names no emulator commit"; exit 1; }
+          # The release everything is compared with is the highest vX.Y.Z tag, the one the next version counts from.
+          tag="$(python3 -I tools/release/rolling_plan.py max-tag)"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json publishedAt,body > last.json
+          published="$(jq -r .publishedAt last.json)"
+          jq -r .body last.json > last-notes.txt
+          : > last-RELEASE.txt
+          # Cheap path first: the notes of rolling releases carry both commits. Only an older release makes us read its zip.
+          if ! { grep -q '^Source commit (' last-notes.txt && grep -q '^Emulator commit (' last-notes.txt; }; then
+            if gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern 'ProjectTiger-tester-*.zip' --output last.zip 2>/dev/null; then
+              unzip -p last.zip RELEASE.txt > last-RELEASE.txt 2>/dev/null || : > last-RELEASE.txt
+              rm -f last.zip
+            else
+              echo "::warning::$tag has no ProjectTiger-tester zip; treating the client side as changed"
+            fi
+          fi
+          python3 -I tools/release/rolling_plan.py plan --last-published "$published" --notes-file last-notes.txt \
+            --release-txt last-RELEASE.txt --emulator-head "$emu" --min-hours 0 > plan.txt
+          cat plan.txt
+          grep -E '^(build|reason|version|tag|range)=' plan.txt >> "$GITHUB_OUTPUT"
+          echo "emulator=$emu" >> "$GITHUB_OUTPUT"
+          # a dry run builds whether or not anything changed
+          if [ "$DRY_RUN" = true ]; then echo "build=true" >> "$GITHUB_OUTPUT"; fi
+          echo "compared with $tag" >> "$GITHUB_STEP_SUMMARY"
+          cat plan.txt >> "$GITHUB_STEP_SUMMARY"
+
+  ci-gate:
+    # fail closed: only a commit whose CI workflow (ci.yml) concluded success may be built for release
+    needs: plan
+    if: ${{ needs.plan.outputs.build == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90   # a short look, the dispatch of CI when main's push did not start one, then a full CI run (about 25 min, up to 60 waited)
+    permissions:
+      contents: read
+      actions: write   # only to start ci.yml (workflow_dispatch) for a commit that has no CI run at all
+    outputs:
+      state: ${{ steps.ci.outputs.state }}
+      overridden: ${{ steps.ci.outputs.overridden }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      OVERRIDE: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_ci_gate && 'true' || 'false' }}
+      # a CI run that is still going is waited for; a commit with no CI run at all gets a short grace period (a push run may be
+      # about to appear), then CI is started by workflow_dispatch and its run looked for
+      CI_GATE_POLL_SECONDS: "60"
+      CI_GATE_MAX_WAIT_MINUTES: "60"
+      CI_GATE_NO_RUN_WAIT_SECONDS: "60"
+      CI_GATE_DISPATCH_WAIT_SECONDS: "180"
+    steps:
+      - name: CI must have passed on this exact commit
+        id: ci
+        run: |
+          # newest ci.yml run for this exact commit that is not a pull_request run (those are for the PR head, not the merge)
+          lookup() {
+            local line
+            line="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&per_page=30" \
+              --jq '[.workflow_runs[] | select(.event != "pull_request")] | sort_by(.created_at) | (last // empty) | [.status, (.conclusion // ""), .html_url] | join("|")')" || line=""
+            [ -n "$line" ] || return 1
+            IFS='|' read -r status conclusion url <<< "$line"
+          }
+          # state of that run: its conclusion once completed, running while it goes (waited for up to $1 seconds), none when absent
+          wait_for_ci() {
+            local limit=$1 begin=$SECONDS
+            while :; do
+              if lookup; then
+                if [ "$status" = completed ]; then state="${conclusion:-unknown}"; return; fi
+                state=running
+              else
+                state=none
+              fi
+              if [ $((SECONDS - begin)) -ge "$limit" ]; then return; fi
+              echo "CI on $GITHUB_SHA is $state; checking again in ${CI_GATE_POLL_SECONDS} s"
+              sleep "$CI_GATE_POLL_SECONDS"
+            done
+          }
+          finish() { echo "state=$state" >> "$GITHUB_OUTPUT"; echo "overridden=${overridden:-false}" >> "$GITHUB_OUTPUT"; }
+          overridden=false
+          quick=false
+          if [ "$DRY_RUN" = true ] || [ "$OVERRIDE" = true ]; then quick=true; fi   # report only; never wait or start CI
+          state=none
+          # 1. a short grace period for a push run that is about to appear
+          begin=$SECONDS
+          found=false
+          while :; do
+            if lookup; then found=true; break; fi
+            if [ "$quick" = true ] || [ $((SECONDS - begin)) -ge "$CI_GATE_NO_RUN_WAIT_SECONDS" ]; then break; fi
+            sleep "$CI_GATE_POLL_SECONDS"
+          done
+          # 2. still no run of any status (auto-merged PRs do not fire push workflows): start CI for this commit. Only ever when no
+          #    run exists, because ci.yml cancels an earlier run of the same commit's concurrency group.
+          if [ "$found" = false ] && [ "$quick" = false ]; then
+            since="$(date -u -d '30 seconds ago' +%Y-%m-%dT%H:%M:%SZ)"
+            echo "No CI run for $GITHUB_SHA: starting ci.yml on $GITHUB_REF_NAME"
+            if ! gh workflow run ci.yml --ref "$GITHUB_REF_NAME"; then
+              state=dispatch-failed
+            else
+              begin=$SECONDS
+              dispatched=""
+              while [ -z "$dispatched" ] && [ $((SECONDS - begin)) -lt "$CI_GATE_DISPATCH_WAIT_SECONDS" ]; do
+                sleep "$CI_GATE_POLL_SECONDS"
+                dispatched="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=workflow_dispatch&branch=$GITHUB_REF_NAME&per_page=10" \
+                  --jq '[.workflow_runs[] | select(.created_at >= "'"$since"'")] | sort_by(.created_at) | (last // empty) | .head_sha')" || dispatched=""
+              done
+              if [ -z "$dispatched" ]; then
+                state=dispatch-not-seen
+              elif [ "$dispatched" != "$GITHUB_SHA" ]; then
+                state=moved
+                finish
+                echo "::error::No release: $GITHUB_REF_NAME moved to $dispatched while CI was being started for $GITHUB_SHA, so the CI run is for another commit. Start the release again for the new head."
+                exit 1
+              fi
+            fi
+          fi
+          # 3. wait for that run
+          if [ "$state" = none ]; then
+            if [ "$quick" = true ]; then limit=0; else limit=$((CI_GATE_MAX_WAIT_MINUTES * 60)); fi
+            wait_for_ci "$limit"
+          fi
+          echo "CI workflow on $GITHUB_SHA: $state ${url:-}" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$state" = success ]; then finish; exit 0; fi
+          if [ "$DRY_RUN" = true ]; then
+            finish
+            echo "::warning::CI on $GITHUB_SHA is '$state', not success. This dry run publishes nothing, so it carries on."
+            exit 0
+          fi
+          if [ "$OVERRIDE" = true ]; then
+            overridden=true
+            finish
+            echo "::warning::CI GATE OVERRIDDEN (skip_ci_gate): CI on $GITHUB_SHA is '$state', not success. The release notes will say so."
+            exit 0
+          fi
+          finish
+          echo "::error::No release: the CI workflow on $GITHUB_SHA is '$state', not success (none = never ran, running = still going after the wait, dispatch-failed / dispatch-not-seen = starting CI did not work). Fix or re-run CI, then run rolling-release again; for a real emergency run it by hand with dry_run=false and skip_ci_gate=true."
+          exit 1
+
+  build:
+    needs: [plan, ci-gate]
+    if: ${{ needs.plan.outputs.build == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      EMULATOR_COMMIT: ${{ needs.plan.outputs.emulator }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: { python-version: '3.14' }
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ps4/d1-server/target
+          key: rolling-release-${{ hashFiles('ps4/d1-server/Cargo.lock') }}
+          restore-keys: rolling-release-
+      - name: Native build dependencies for shadnet-proto and d1-oracle
+        shell: pwsh
+        run: |
+          if (-not (Get-Command protoc -ErrorAction SilentlyContinue)) { choco install protoc -y --no-progress }
+          protoc --version
+          $llvmBin = 'C:\Program Files\LLVM\bin'
+          if (-not (Test-Path "$llvmBin\libclang.dll")) { choco install llvm -y --no-progress }
+          if (-not (Test-Path "$llvmBin\libclang.dll")) { throw "libclang.dll not found under $llvmBin" }
+          "LIBCLANG_PATH=$llvmBin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Build the six servers
+        working-directory: ps4/d1-server
+        shell: pwsh
+        run: |
+          # Only the six shipped servers: a bare build takes the whole workspace, and d1-live is Linux-only.
+          cargo build --locked --release -p d1-responder -p d1-activity-host -p shadnet-server -p d1-oracle -p d1-pkg -p d1-relay
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path ../../ci-servers | Out-Null
+          foreach ($b in 'd1-responder','d1-activity-host','shadnet-server','d1-oracle','d1-pkg','d1-relay') {
+            Copy-Item -LiteralPath "target/release/$b.exe" -Destination ../../ci-servers/
+          }
+      # The home screen is the WebView2 UI (tools/launcher/ui, built with npm by build.ps1): without -WebViewUi the
+      # launcher has only the fallback home, which has no Test server choice (#1365; 0.1.33 and 0.1.34 shipped so).
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Build the launcher, stamped with the version
+        shell: pwsh
+        run: |
+          pwsh tools/launcher/build.ps1 -Version $env:VERSION -WebViewUi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item tools/launcher/build/Release/bin/Destiny.exe ci-Destiny.exe
+      - name: Fetch the emulator build of that commit
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download d1-latest --repo $env:EMULATOR_REPO --pattern 'shadps4-d1-win64.zip' --output emu.zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # d1-latest is replaced by every push: it must still be the commit the plan chose
+          $target = gh release view d1-latest --repo $env:EMULATOR_REPO --json targetCommitish --jq .targetCommitish
+          if ($target -ne $env:EMULATOR_COMMIT) { throw "d1-latest moved to $target during the run; it was $env:EMULATOR_COMMIT. The next run picks it up." }
+          Expand-Archive emu.zip -DestinationPath ci-emulator
+          Get-ChildItem ci-emulator | Select-Object Name, Length
+      - name: Fetch the pinned PowerShell and Python (New-TesterRelease checks their hashes)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/PowerShell/PowerShell/releases/download/v7.7.0/PowerShell-7.7.0-win-x64.zip -OutFile ci-pwsh.zip
+          Invoke-WebRequest https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip -OutFile ci-python.zip
+      - name: Build d1native (the launcher's "Run without the emulator" files) with a pinned MinGW and Vulkan headers
+        shell: pwsh
+        run: |
+          # winlibs GCC 15.2.0 (UCRT, POSIX threads, SEH), the compiler the native build is developed with. The zip's SHA-256 is checked
+          # before it is unpacked. The Vulkan headers are the KhronosGroup/Vulkan-Headers commit of tag vulkan-sdk-1.4.341.0 (a commit
+          # in the URL is a content address). Bumping either means changing the pin here.
+          $mingwUrl = 'https://github.com/brechtsanders/winlibs_mingw/releases/download/15.2.0posix-14.0.0-ucrt-r7/winlibs-x86_64-posix-seh-gcc-15.2.0-mingw-w64ucrt-14.0.0-r7.zip'
+          $mingwSha = 'cb2fbad6162540cdf5e1facdce08d4dac359e8cf64f7f696a99274291763b815'
+          $vkCommit = 'b5c8f996196ba4aa6d8f97e52b5d3b6e70f7e4e2'
+          Invoke-WebRequest $mingwUrl -OutFile ci-mingw.zip
+          $got = (Get-FileHash ci-mingw.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($got -ne $mingwSha) { throw "MinGW zip SHA-256 $got is not the pinned $mingwSha" }
+          New-Item -ItemType Directory -Force -Path ci-mingw | Out-Null
+          tar -xf ci-mingw.zip -C ci-mingw
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Invoke-WebRequest "https://github.com/KhronosGroup/Vulkan-Headers/archive/$vkCommit.zip" -OutFile ci-vulkan.zip
+          Expand-Archive ci-vulkan.zip -DestinationPath ci-vulkan
+          $vkInclude = Join-Path $PWD "ci-vulkan/Vulkan-Headers-$vkCommit/include"
+          if (-not (Test-Path (Join-Path $vkInclude 'vulkan/vulkan.h'))) { throw "no vulkan/vulkan.h under $vkInclude" }
+          pwsh native/build-win.ps1 -Mingw (Join-Path $PWD 'ci-mingw/mingw64/bin') -VulkanInclude $vkInclude
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item native/d1native.exe ci-d1native.exe
+      - name: Fetch the pinned SDL3 (New-TesterRelease checks its hash)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/libsdl-org/SDL/releases/download/release-3.4.8/SDL3-3.4.8-win32-x64.zip -OutFile ci-sdl3.zip
+      - name: Assemble the tester zip
+        shell: pwsh
+        run: |
+          pwsh tools/release/New-TesterRelease.ps1 -Version $env:VERSION -LauncherExe ci-Destiny.exe -EmulatorDir ci-emulator `
+            -ServerDir ci-servers -PwshZip ci-pwsh.zip -PythonZip ci-python.zip -NativeExe ci-d1native.exe -SdlZip ci-sdl3.zip -ForkCommit $env:EMULATOR_COMMIT -Out dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check the result
+        shell: pwsh
+        run: |
+          $zip = "dist/ProjectTiger-tester-$env:VERSION.zip"
+          $line = (Get-Content dist/SHA256SUMS.txt) | Where-Object { $_ -match [regex]::Escape("ProjectTiger-tester-$env:VERSION.zip") }
+          $want = ($line -split '\s+')[0]
+          $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($want -ne $got) { throw "SHA256SUMS.txt does not match the zip" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $z = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip))
+          try { $names = $z.Entries.FullName } finally { $z.Dispose() }
+          foreach ($n in 'RELEASE.txt','Destiny.exe','bin/shadPS4/shadPS4.exe','bin/servers/d1-responder.exe','bin/native/shadPS4.exe','bin/native/SDL3.dll','bin/native/libssl-3.dll','bin/native/libcrypto-3.dll') { if ($names -notcontains $n) { throw "zip has no $n" } }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rolling-tester-zip
+          path: |
+            dist/ProjectTiger-tester-${{ needs.plan.outputs.version }}.zip
+            dist/SHA256SUMS.txt
+          retention-days: 7
+
+  publish:
+    # the only job that can write; never runs for a dry run, and only after every build step passed
+    needs: [plan, ci-gate, build]
+    if: ${{ github.ref == 'refs/heads/main' && needs.plan.outputs.build == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+      issues: write
+    env:
+      CI_STATE: ${{ needs.ci-gate.outputs.state }}
+      CI_OVERRIDDEN: ${{ needs.ci-gate.outputs.overridden }}
+      ACTOR: ${{ github.actor }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      RANGE: ${{ needs.plan.outputs.range }}
+      EMULATOR_COMMIT: ${{ needs.plan.outputs.emulator }}
+      REASON: ${{ needs.plan.outputs.reason }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - uses: actions/download-artifact@v8
+        with: { name: rolling-tester-zip }
+      - name: Notes
+        run: |
+          # an @ in a commit subject would notify someone: put a zero-width space after it
+          zw=$'\xe2\x80\x8b'
+          {
+            echo "rolling-pending"
+            echo
+            echo "Built by CI because: $REASON."
+            echo
+            if [ "$CI_OVERRIDDEN" = true ]; then
+              echo "CI GATE OVERRIDDEN: published although the CI workflow on this commit was '$CI_STATE' (skip_ci_gate, started by $ACTOR)."
+            else
+              echo "CI on this commit: $CI_STATE."
+            fi
+            echo
+            echo "Emulator commit (project-tiger-shadps4, branch d1): $EMULATOR_COMMIT"
+            echo "Source commit (project-tiger-source): $GITHUB_SHA"
+            echo
+            echo "Commits since the last release (\`$RANGE\`):"
+            if [ -n "$RANGE" ]; then git log --no-merges --format='%h %s' "$RANGE" | python3 -I tools/release/rolling_plan.py filter-commits | sed "s/@/@$zw/g"; else echo "- (no earlier range)"; fi
+          } > notes.md
+          cat notes.md
+      - name: Check, then create the release (not yet marked rolling)
+        run: |
+          sha256sum -c SHA256SUMS.txt
+          gh release create "$TAG" "ProjectTiger-tester-$VERSION.zip" SHA256SUMS.txt --target "$GITHUB_SHA" \
+            --title "$TAG" --notes-file notes.md --latest=false
+      - name: Start the Linux and macOS zips for the new release
+        run: |
+          # no macOS emulator build on d1-latest: the macOS zip workflow would only fail, so it is not started and the notes say so
+          : > mac-note.txt
+          mac=start
+          # the same order the macOS zip job uses: the d1-<commit> release if it exists, else d1-latest
+          mactag="d1-${EMULATOR_COMMIT:0:7}"
+          gh release view "$mactag" --repo "$EMULATOR_REPO" > /dev/null 2>&1 || mactag=d1-latest
+          assets="$(gh release view "$mactag" --repo "$EMULATOR_REPO" --json assets --jq '[.assets[].name] | join(" ")' 2>/dev/null || true)"
+          case " $assets " in
+            *" shadps4-d1-macos.zip "*) ;;
+            *) mac=skip; echo "macOS: not built (the emulator release $mactag has no shadps4-d1-macos.zip), so there is no macOS zip for this release." > mac-note.txt
+               echo "::notice::macOS leg skipped: $mactag has no shadps4-d1-macos.zip" ;;
+          esac
+          start() {
+            for i in 1 2 3; do
+              gh workflow run "$1" -f release_tag="$TAG" -f upload=true && return 0
+              echo "attempt $i to start $1 failed"; sleep 20
+            done
+            echo "::error::could not start $1; the release stays rolling-pending until it is started by hand"
+            return 1
+          }
+          start linux-release.yml
+          if [ "$mac" = start ]; then start macos-release.yml; fi
+      - name: Mark the release rolling
+        run: |
+          # ops picks up only releases whose notes start with "rolling"
+          sed -i '1s/.*/rolling/' notes.md
+          if [ -s mac-note.txt ]; then { echo; cat mac-note.txt; } >> notes.md; fi
+          gh release edit "$TAG" --notes-file notes.md
+          gh release view "$TAG" --json body --jq .body | head -n 1
+      - name: Say so when the release is left half done
+        if: ${{ failure() }}
+        run: |
+          # the release exists and may already be what testers update to: make the state visible
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release view "$TAG" --json body --jq .body > failed-notes.md || : > failed-notes.md
+            { echo "INCOMPLETE: rolling-release failed after this release was created (run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). Check the Linux and macOS zips before relying on it."; echo; cat failed-notes.md; } > incomplete-notes.md
+            gh release edit "$TAG" --notes-file incomplete-notes.md || true
+            gh issue create --title "rolling-release $TAG is incomplete" \
+              --body "rolling-release failed after creating $TAG. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. The notes now start with INCOMPLETE; finish or fix the release by hand." || true
+          fi

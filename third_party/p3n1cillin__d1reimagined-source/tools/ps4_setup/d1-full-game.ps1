@@ -434,13 +434,13 @@ if ($Only -ne 'emulator' -and -not $wantBuild) {
     foreach ($b in $Servers) { Need "server $b" $serverState[$b].path $serverState[$b].exists }
 }
 
-# Paths the knobs name. Under RUN or STAGING they are outputs (created as needed); else inputs.
+# Paths the knobs name. The player store and those under RUN or STAGING are outputs (created as needed); else inputs.
 $pathRoots = @('REPO', 'ROOT', 'TOOLS', 'WORKSPACE', 'FIXTURES', 'PROFILES', 'SHADPS4') | ForEach-Object { $loc[$_] } | Where-Object { $_ -notmatch '^<' }
 foreach ($k in @($knobs.Keys)) {
     $e = $knobs[$k]
     if ($e.section -eq 'launch' -or $e.state -in @('unset', 'dropped') -or $k -eq 'D1_AH_SCRIPTS_SIDECAR') { continue }
     $v = $e.value
-    if ($e.raw -match '^\$\{(RUN|BIN|STAGING)\}') {
+    if ($k -eq 'D1_STORE_DIR' -or $e.raw -match '^\$\{(RUN|BIN|STAGING)\}') {
         if ($k -eq 'D1_STORE_DIR') {
             $records = @(Get-ChildItem -LiteralPath $v -Filter 'account-*.json' -ErrorAction SilentlyContinue)
             $parent = Split-Path $v
@@ -453,7 +453,10 @@ foreach ($k in @($knobs.Keys)) {
     }
     if ($v -match '^[A-Za-z]:[\\/]|^/' -or @($pathRoots | Where-Object { $v.StartsWith($_) }).Count) {
         $sideKnob = $e.section -eq 'sidecar' -and -not (On 'D1_AH_SCRIPTS')
-        Need $k $v (Test-Path -LiteralPath $v) $(if ($sideKnob) { 'not needed: D1_AH_SCRIPTS is off or not in this host' } else { '' }) -Soft:$sideKnob
+        # D1_AH_MISSION_STEPS takes several files joined by `;`: each one is checked.
+        foreach ($f in @(if ($k -eq 'D1_AH_MISSION_STEPS') { $v -split ';' | Where-Object { $_ } } else { $v })) {
+            Need $k $f (Test-Path -LiteralPath $f) $(if ($sideKnob) { 'not needed: D1_AH_SCRIPTS is off or not in this host' } else { '' }) -Soft:$sideKnob
+        }
     }
 }
 
@@ -465,8 +468,11 @@ if ($knobs.Contains('D1_AH_SCRIPTS_SIDECAR') -and $knobs['D1_AH_SCRIPTS_SIDECAR'
     $parts = @($cmd -split '\s+' | Where-Object { $_ })
     $soft = -not $sidecar.needed
     if ($parts.Count -ge 1) {
-        $nodeOk = (Test-Path -LiteralPath $parts[0] -PathType Leaf) -or [bool](Get-Command $parts[0] -ErrorAction SilentlyContinue)
-        $ver = if ($nodeOk) { try { (& $parts[0] --version 2>$null) -join '' } catch { '' } } else { '' }
+        # Only a real program is run for its version. A script (sidecar.mjs when no node was found, or any other non-program
+        # path) is never invoked: PowerShell would hand it to Windows, which asks the person how to open it.
+        $nodeCmd = Get-Command -Name $parts[0] -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        $nodeOk = [bool]$nodeCmd -and ($env:OS -ne 'Windows_NT' -or [System.IO.Path]::GetExtension($nodeCmd.Source) -ieq '.exe')
+        $ver = if ($nodeOk) { try { (& $nodeCmd.Source --version 2>$null) -join '' } catch { '' } } else { '' }
         $sidecar.node = $ver
         $major = if ($ver -match '^v(\d+)') { [int]$Matches[1] } else { 0 }
         Need 'node 22+ for the script sidecar' $parts[0] ($nodeOk -and $major -ge 22) $(if ($ver) { $ver } else { 'not found' }) -Soft:$soft
@@ -512,7 +518,8 @@ foreach ($k in @($knobs.Keys)) {
 # Variables inherited from this shell that the profile does not set reach the servers and emulator.
 $pathVars = @('D1_GAME', 'D1_SERVER_BIN', 'D1_MANIFEST', 'D1_EBOOT', 'D1_ROOT', 'D1_TOOLS', 'D1_SHADPS4', 'D1_LIBORBISPKG', 'D1_WORKSPACE', 'D1_STAGING', 'D1_PKG_DIR', 'D1_FIXTURES', 'D1_PATHS_CONFIG')
 # D1_LAUNCHER_* are the session script's own (the hosted relay's address, the status file): never listed, never passed on.
-$inherited = @(Get-ChildItem env: | Where-Object { $_.Name -like 'D1_*' -and $_.Name -notlike 'D1_LAUNCHER_*' -and -not ($knobs.Values | Where-Object key -eq $_.Name) -and $pathVars -notcontains $_.Name } | ForEach-Object { "$($_.Name)=$($_.Value)" })
+# D1_NOTICE_FILE, D1_MARK_FILE and D1_ITEMS_URL are set by the launcher for the emulator (maintenance notice, marks, the item manager): not listed either.
+$inherited = @(Get-ChildItem env: | Where-Object { $_.Name -like 'D1_*' -and $_.Name -notlike 'D1_LAUNCHER_*' -and @('D1_NOTICE_FILE', 'D1_MARK_FILE', 'D1_ITEMS_URL') -notcontains $_.Name -and -not ($knobs.Values | Where-Object key -eq $_.Name) -and $pathVars -notcontains $_.Name } | ForEach-Object { "$($_.Name)=$($_.Value)" })
 foreach ($i in $inherited) { Warn "inherited from this shell, not in the profile: $i" }
 
 # -- git ------------------------------------------------------------------------------------------
@@ -529,6 +536,7 @@ if ($Only -ne 'emulator' -and $Hosted) {
     $bootArgs += @('-Hosted', '-ServerBin', $loc.BIN, '-RelayKeyFile', (L 'RELAY_KEY_FILE'),
         '-RelayInstallId', (L 'RELAY_INSTALL_ID'), '-RelaySession', (L 'RELAY_SESSION'))
     if (L 'RELAY_RELEASE') { $bootArgs += @('-RelayRelease', (L 'RELAY_RELEASE')) }   # empty (a developer checkout): the boot's default, ""
+    if (L 'RELAY_ITEMS_PORT') { $bootArgs += @('-RelayItemsPort', (L 'RELAY_ITEMS_PORT')) }   # the relay client's --items-port (our servers' item manager)
 }
 elseif ($Only -ne 'emulator') {
     $bootArgs += @('-ActivityHost', '-ServerBin', $loc.BIN, '-ServerEnvFile', (Join-Path $loc.RUN 'server.env'))
@@ -661,7 +669,7 @@ if ($Record) {
         $rec = Join-Path $loc.RUN 'rec'
         New-Item -ItemType Directory -Force $rec | Out-Null
         $recArgs = @((Join-Path $PSScriptRoot 'd1-record.py'), '--out', (Join-Path $rec 'run.mp4'), '--fps', '30',
-            '--seconds', "$($Minutes * 60)", '--stop-file', (Join-Path $loc.RUN 'boot\stop'),
+            '--seconds', "$(if ($Minutes -gt 0) { $Minutes * 60 } else { 7 * 86400 })", '--stop-file', (Join-Path $loc.RUN 'boot\stop'),
             '--wait-log', (Join-Path $loc.SHADPS4 'user\log\shad_log.txt'), '--wait-lines', '200',
             '--wait-since', "$recSince")  # 200: a heuristic (booted passes it in seconds, a hung one stays under ~60; 12 Nov 2026), not a boot marker
         $null = Start-Process python -WindowStyle Hidden -PassThru -ArgumentList (($recArgs | ForEach-Object { Q $_ }) -join ' ') `
@@ -670,4 +678,4 @@ if ($Record) {
     }
 }
 Say "run folder: $($loc.RUN) (manifest.json, server.env, emulator.env, boot\ with every server and emulator log)"
-if ($Only -eq 'servers') { Say "servers only: create $($loc.RUN)\boot\stop to stop them (or wait $Minutes minutes)" }
+if ($Only -eq 'servers') { Say "servers only: create $($loc.RUN)\boot\stop to stop them $(if ($Minutes -gt 0) { "(or wait $Minutes minutes)" } else { '(no time limit)' })" }

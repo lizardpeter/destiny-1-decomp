@@ -21,10 +21,20 @@ void open();
 bool isOpen();
 // True once after "Change key" (Servers tab) was pressed: the caller opens Setup at the key box.
 bool takeKeyRequest();
+// The tester terms (Servers tab, tester release): the caller tells the screen whether they are accepted (and which version) before it opens and
+// after every change; the screen shows Read and Withdraw (Withdraw only while accepted). Each take...() is true once after its button was pressed:
+// Read: the caller shows the terms (with Accept when they are not accepted); Withdraw: the caller asks to confirm (d1l::kTermsWithdrawEffect).
+void setTermsStatus(bool accepted, const std::string& version);
+bool takeTermsReadRequest();
+bool takeTermsWithdrawRequest();
 // True once after "Change name..." (Servers tab) was pressed: the caller opens the Guardian name dialog.
 bool takeRenameRequest();
 // The name now shown (account.json), for the dialog's box; "" when there is none.
 std::string guardianName();
+// True once after "Start over on This PC": the caller asks to confirm, then sets the saved Guardian aside.
+bool takeStartOverRequest();
+// The Guardian name the servers gave this key (account.json cache); "" when none is saved. Settings need not be open.
+std::string savedGuardianName();
 // Reads the saved account again (after a rename went through).
 void refreshAccount();
 
@@ -36,6 +46,6 @@ bool preTranslate(const MSG& msg);
 
 // Snapshot mode only (snapshot.cpp): the screen with the default settings and sample PC details, on a tab (0 Display, 1 Controls,
 // 2 Keys), optionally with one key waiting for a press (-1 none). Reads and writes nothing.
-void preview(int tab, int capturing);
+void preview(int tab, int capturing, bool scrolledToEnd = false);  // scrolledToEnd: the page card scrolled to its last row (the real wheel does the same)
 
 }  // namespace d1l_settings

@@ -1,0 +1,247 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# up: run "Our servers" on your own machine, the way the hosted server runs them.
+#
+#   ./up [--home DIR] [--tester ID] [--listen ADDR:PORT] [--max-sets N] [--build | --no-build] [--release]
+#        [--dev] [--dry-run] [--stop-sets]
+#
+# What it does, in order (each step says what it did; --dry-run says what it WOULD do and writes nothing):
+#   1. checks the tools and the loopback setup the sets need;
+#   2. builds the four servers and the relay with cargo (when a binary is missing, or with --build);
+#   3. assembles a release copy the way d1-release does and points <home>/root/current at it;
+#   4. makes the Tower's all-areas world tables (d1-release runs d1-tower-areas);
+#   5. makes ONE tester key (once: <home>/tester-key.txt, mode 0600, never printed) and the relay's keys file;
+#   6. writes <home>/hosting.env (the settings every script reads; see d1h-common.sh) and the rollout flags;
+#   7. prints what to give the client, then runs the relay in the foreground on 127.0.0.1 with d1-slot as its
+#      launch and stop command. Ctrl-C stops the relay, which stops every set it started.
+# Inputs of your own (README.md, "Inputs you bring"), by environment variable: D1_EBOOT, D1_MANIFEST, D1_NODE,
+# D1_TIGER_DIR, D1_BUNDLES_DIR. Without them the sets that do not need them still run; --dry-run lists what is missing.
+set -euo pipefail
+# This script's folder, following its own symlinks by hand (older macOS has no GNU readlink, and the macOS
+# message below has to be reachable).
+src=${BASH_SOURCE[0]}
+while [[ -L $src ]]; do
+  d=$(cd "$(dirname "$src")" && pwd -P); src=$(readlink "$src"); [[ $src == /* ]] || src=$d/$src
+done
+HERE=$(cd "$(dirname "$src")" && pwd -P)
+# The trust rule for the settings file (d1h_trusted_file): functions only, no settings are read here.
+unset D1H_ENV_FILE
+D1H_FUNCS_ONLY=1 . "$HERE/d1h-common.sh"
+REPO=$(cd "$HERE/../.." && pwd)
+home=${D1H_HOME:-${XDG_STATE_HOME:-${HOME:-/tmp}/.local/state}/d1-hosting}
+tester=tlocal; listen=127.0.0.1:8475; max_sets=2; build=auto; release=0; dev=0; dry=0; stop_sets=0
+usage() { sed -n '3,20p' "$0" | sed 's/^# \{0,1\}//'; }
+while (( $# )); do
+  case $1 in
+    --home) home=${2:?--home DIR}; shift;;
+    --tester) tester=${2:?--tester ID}; shift;;
+    --listen) listen=${2:?--listen ADDR:PORT}; shift;;
+    --max-sets) max_sets=${2:?--max-sets N}; shift;;
+    --build) build=yes;;
+    --no-build) build=no;;
+    --release) release=1;;
+    --dev) dev=1;;
+    --dry-run) dry=1;;
+    --stop-sets) stop_sets=1;;
+    -h|--help) usage; exit 0;;
+    *) echo "up: unknown option $1" >&2; usage >&2; exit 2;;
+  esac
+  shift
+done
+[[ $tester =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]] || { echo "up: --tester must match [a-z0-9][a-z0-9_-]{0,31}" >&2; exit 2; }
+[[ $max_sets =~ ^[0-9]{1,2}$ && $max_sets -ge 1 ]] || { echo "up: --max-sets must be 1 to 32" >&2; exit 2; }
+port=${listen##*:}
+items_port=${D1H_ITEMS_PORT:-8777}
+[[ $items_port =~ ^[0-9]{1,5}$ && $items_port -ge 1 && $items_port -le 65535 ]] || { echo "up: D1H_ITEMS_PORT must be a port number" >&2; exit 2; }
+[[ $port =~ ^[0-9]{1,5}$ ]] || { echo "up: --listen must be ADDR:PORT" >&2; exit 2; }
+# abspath PATH: an absolute path with . and .. folded away, without needing the folder to exist (GNU readlink's
+# -m is not portable). Symlinks inside are left as they are.
+abspath() {
+  local p=$1 part out=() parts
+  [[ $p =~ ^[A-Za-z]:[/\\] ]] && { echo "$p"; return; }   # a Windows drive path (Git Bash): already absolute
+  [[ $p == /* ]] || p=$PWD/$p
+  IFS=/ read -ra parts <<< "$p"
+  for part in "${parts[@]}"; do
+    case $part in
+      ''|.) ;;
+      ..) (( ${#out[@]} )) && unset 'out[${#out[@]}-1]';;
+      *) out+=("$part");;
+    esac
+  done
+  local IFS=/; echo "/${out[*]}"
+}
+home=$(abspath "$home")
+say() { echo "up: $*"; }
+step() { say "step $1: $2"; }
+warn() { echo "up: WARNING: $*" >&2; }
+case ${listen%:*} in
+  127.*|localhost) ;;
+  *) warn "--listen ${listen%:*} is not loopback: the relay speaks plain WebSocket. Use it only inside the container, whose published port is 127.0.0.1 (compose.yaml)";;
+esac
+problems=0
+need() { say "MISSING: $*"; problems=$((problems + 1)); }   # a blocker; the run stops before it starts anything
+# act MSG: in a dry run say what would happen and return 0 (the caller skips the step); otherwise return 1 (do it).
+act() { if [[ $dry == 1 ]]; then say "would: $*"; return 0; fi; return 1; }
+
+root=$home/root; relaydir=$home/relay; flags=$home/flags; envfile=$home/hosting.env
+keyfile=$home/tester-key.txt; keys=$relaydir/keys.json
+TARGET=${CARGO_TARGET_DIR:-$REPO/ps4/d1-server/target}/release
+BINS=(d1-responder d1-activity-host shadnet-server d1-oracle)
+
+# write_settings: write the settings file the way that stays trusted. It goes to a temporary name in the same folder
+# (mode 0600, owned by whoever runs this) and is renamed over the old file, so the new file's owner is the writer even
+# when an earlier run left one owned by someone else (a first ./up as you, a later sudo ./up). Then the same trust
+# rule every script applies is checked here, and a file that fails stops the run with the reason.
+write_settings() {
+  local tmp
+  tmp=$(umask 077; mktemp "$home/.hosting.env.XXXXXX") || { echo "up: cannot write in $home" >&2; exit 1; }
+  { echo "# Written by ps4/hosting/up; read by every hosting script (d1h-common.sh). Safe to edit; up rewrites it."
+    for kv in "D1H_ROOT=$root" "D1H_SLOTS_DIR=$HERE" "D1H_FLAGS_DIR=$flags" "D1H_STORE_ROOT=$relaydir/store" \
+              "D1H_LOG_ROOT=$relaydir/logs" "D1H_SESSION_MAP=$relaydir/sessions" "D1H_ENV_DIR=$relaydir/set-env" \
+              "D1H_SUPERVISOR=process" "D1H_SCRIPTS_OPTIONAL=1" "D1H_SRC=$REPO" "D1H_TARGET_DIR=$TARGET" \
+              "D1H_ITEMS_PORT=$items_port" \
+              "D1H_DEV_TESTERS=$([[ $dev == 1 ]] && echo "$tester")" "D1H_MAX_SLOTS=$max_sets"; do
+      printf '%s=%q\n' "${kv%%=*}" "${kv#*=}"
+    done
+    [[ -n $eboot ]] && printf 'D1H_EBOOT=%q\n' "$eboot" || echo "D1H_RELEASE_NEEDS_EBOOT=0"
+    [[ -n $manifest ]] && printf 'D1H_MANIFEST=%q\n' "$manifest"
+    [[ -n $node ]] && printf 'D1H_NODE=%q\n' "$node"
+    [[ -n $tiger ]] && printf 'D1H_TIGER=%q\n' "$tiger"
+    [[ -n $bundles ]] && printf 'D1H_BUNDLES=%q\n' "$bundles"
+  } > "$tmp"
+  mv -f "$tmp" "$envfile" || { rm -f "$tmp"; echo "up: cannot replace $envfile" >&2; exit 1; }
+  d1h_trusted_file "$envfile" || { echo "up: $envfile was written but does not pass the trust rule (a plain file owned by root or you, not writable by group or others, not a symlink): the scripts would refuse it. Check who owns $home and the umask" >&2; exit 1; }
+}
+
+# --stop-sets: stop whatever sets an earlier run left (it reads that run's settings).
+if [[ $stop_sets == 1 ]]; then
+  [[ -r $envfile ]] || { say "no settings at $envfile: nothing to stop"; exit 0; }
+  d1h_trusted_file "$envfile" || { echo "up: $envfile is not trusted (a plain file owned by root or you, not writable by group or others, not a symlink): not reading it. Run up once more as the user who owns $home, or fix the owner and mode" >&2; exit 1; }
+  . "$envfile"
+  for f in "$D1H_ENV_DIR"/*.env; do
+    [[ -e $f ]] || continue
+    slot=$(basename "$f" .env)
+    if [[ $dry == 1 ]]; then say "would: stop slot $slot (checked against its pid file's start time and command line)"; continue; fi
+    D1H_ENV_FILE=$envfile D1R_SLOT=$slot "$HERE/d1-slot" stop && say "stopped slot $slot"
+  done
+  exit 0
+fi
+
+# ---- 1. tools and loopback
+step 1 "check the tools and the loopback setup"
+for t in python3 openssl setsid sha256sum awk sed; do command -v "$t" >/dev/null 2>&1 || need "$t is not installed"; done
+(( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )) || need "bash 4.4 or newer"
+case $(uname -s) in
+  Linux) ;;
+  Darwin) need "macOS has only 127.0.0.1: run this in the container (Containerfile) or add the aliases: for n in 1..$max_sets: sudo ifconfig lo0 alias 127.77.<n>.1 up; sudo ifconfig lo0 alias 127.77.<n>.2 up";;
+  *) need "$(uname -s): use Linux, WSL2 or the container (Containerfile)";;
+esac
+if [[ $EUID -ne 0 && -r /proc/sys/net/ipv4/ip_unprivileged_port_start ]] && (( $(cat /proc/sys/net/ipv4/ip_unprivileged_port_start) > 80 )); then
+  need "the responder binds ports 80 and 443: run as root, or once: sudo sysctl -w net.ipv4.ip_unprivileged_port_start=80"
+fi
+# ---- the inputs you bring (what each one switches on is in README.md)
+eboot=${D1_EBOOT:-}; manifest=${D1_MANIFEST:-}; node=${D1_NODE:-$(command -v node || true)}
+tiger=${D1_TIGER_DIR:-}; bundles=${D1_BUNDLES_DIR:-}
+[[ -n $eboot && -r $eboot ]] || { eboot=; need "D1_EBOOT is not set or not readable: the activity host builds its message codec from the game's own executable and stops without it, so no session would start (README.md, 'Inputs you bring')"; }
+[[ -n $manifest && -r $manifest ]] || { manifest=; warn "D1_MANIFEST is not set: the client cannot boot against these servers (it is served the 2-byte manifest)"; }
+scripts_ok=1
+[[ -n $node && -x $node ]] || { node=; scripts_ok=0; }
+[[ -n $tiger && -d $tiger/packages/bullshcript/dist ]] || { tiger=; scripts_ok=0; }
+[[ -n $bundles && -d $bundles ]] || { bundles=; scripts_ok=0; }
+[[ $scripts_ok == 1 ]] || warn "the script sidecar's inputs (D1_NODE, D1_TIGER_DIR, D1_BUNDLES_DIR) are not all set: missions and the Director's worlds run without their scripts (D1H_SCRIPTS_OPTIONAL=1)"
+
+# Test seam (D1H_TEST=1 only): write the settings file and stop, so the trust check can be tried without a build.
+if [[ ${D1H_TEST:-} == 1 && ${D1H_UP_ONLY:-} == settings ]]; then
+  mkdir -p "$home" "$flags" && chmod 700 "$home" && write_settings && say "settings written: $envfile"; exit 0
+fi
+
+# ---- 2. build
+step 2 "build the four servers and the relay"
+missing=0; for b in "${BINS[@]}" d1-relay; do [[ -x $TARGET/$b ]] || missing=1; done
+if [[ $build == auto ]]; then [[ $missing == 1 ]] && build=yes || build=no; fi
+if [[ $build == no && $missing == 1 ]]; then need "built servers in $TARGET (drop --no-build, or build them: ps4/BOOTSTRAP.md section 2)"; fi
+if [[ $build == yes ]]; then
+  command -v cargo >/dev/null 2>&1 || need "cargo (a Rust toolchain) to build the servers"
+fi
+if (( problems )); then
+  if [[ $dry == 1 ]]; then say "dry run: $problems blocker(s) above; a real run would stop before step 3 (the steps below are still listed)"
+  else echo "up: $problems blocker(s) above; nothing was started." >&2; exit 1; fi
+fi
+rev=$(git -C "$REPO" rev-parse --short=7 HEAD 2>/dev/null || echo local)
+if [[ $build == yes ]]; then
+  if act "build: cargo build --release -p d1-responder -p d1-activity-host -p shadnet-server -p d1-oracle, then -p d1-relay (D1_BUILD_COMMIT=$rev)"; then :; else
+    say "building (this takes a while the first time; d1-oracle needs libclang: set LIBCLANG_PATH if it cannot find it)"
+    ( cd "$REPO/ps4/d1-server"
+      D1_BUILD_COMMIT=$rev cargo build --release -p d1-responder -p d1-activity-host -p shadnet-server -p d1-oracle
+      cargo build --release -p d1-relay )
+  fi
+else
+  say "using the servers in $TARGET"
+fi
+
+# ---- 3-6. layout, settings, release, tower areas, key
+step 3 "create $home and write the settings ($envfile) and the rollout flags"
+if act "create $home (root/ with cache/item-manager/, relay/{store,logs,sessions,set-env}, flags/) and $envfile"; then :; else
+  umask 077
+  mkdir -p "$home" "$root" "$relaydir"/{store,logs,sessions,set-env} "$flags" "$root/cache/item-manager"
+  chmod 700 "$home"; umask 022
+  write_settings
+  # Rollout flags (d1-set-run explains them): the player store for mission1 sets, as the hosted server offers it.
+  touch "$flags/store-lab.on"
+  # The item manager of every set that has a store (the launcher's Items button reaches it through the relay).
+  touch "$flags/items.on"
+fi
+export D1H_ENV_FILE=$envfile
+step 4 "assemble the release copy and the Tower tables"
+if [[ $dry == 1 ]]; then
+  say "would: publish a release copy of the build with its Tower tables (d1-release), when the build or fixtures are newer than <home>/root/current"
+else
+  . "$envfile"
+  cur_rev=${D1H_CURRENT:-$D1H_ROOT/current}/REVISION
+  geared=${D1H_CURRENT:-$D1H_ROOT/current}/repo/ps4/generated/profile-geared-unlocked.bin
+  if [[ $release == 1 || ! -e $cur_rev || ! -e $geared ]] \
+     || [[ -n $(find "${BINS[@]/#/$TARGET/}" "$REPO/ps4/fixtures" "$REPO/ps4/scripts" "$REPO/ps4/profiles" "$REPO/tools/script-host" \
+                     "$REPO/tools/ps4_setup/d1-postgame-watch.py" "$REPO/tools/ps4_setup/d1-tower-npcs.py" "$REPO/tools/item_manager" -newer "$cur_rev" -print -quit 2>/dev/null) ]]; then
+    say "assembling the release copy"
+    D1H_RELEASE_REV=$rev D1H_RELEASE_FORCE=1 "$HERE/d1-release"
+    [[ -s ${D1H_PRIVATE:-$D1H_ROOT/private}/tower-areas/world-table-tower-all-areas.txt ]] || { echo "up: the Tower tables are missing: run d1-tower-areas" >&2; exit 1; }
+  else
+    say "the release copy is current ($(basename "$(readlink "${D1H_CURRENT:-$D1H_ROOT/current}")"))"
+  fi
+fi
+step 5 "make the tester key and the relay's keys file"
+if act "make the tester key ($keyfile, mode 0600; printed nowhere) and $keys for tester '$tester'"; then :; else
+  if [[ ! -s $keyfile ]]; then
+    ( umask 077
+      python3 -c 'import secrets; a="0123456789ABCDEFGHJKMNPQRSTVWXYZ"; print("d1t_" + "".join(secrets.choice(a) for _ in range(32)))' > "$keyfile" )
+    chmod 600 "$keyfile"
+  fi
+  hash=$(head -n1 "$keyfile" | tr -d '\r\n' | sha256sum | cut -d' ' -f1)
+  printf '{"keys":[{"key_sha256":"%s","tester":"%s"}]}\n' "$hash" "$tester" > "$keys"
+fi
+
+# ---- 7. say what to use, then run the relay
+step 6 "say what to give the client, then run the relay in the foreground"
+url="ws://${listen/0.0.0.0/127.0.0.1}/relay/v1"
+cat <<MSG
+
+up: the relay will listen on $listen (plain HTTP/WebSocket; nothing else is published)
+    tester key file : $keyfile   (mode 0600; the key is not printed here)
+    relay address   : $url
+    logs of a set   : $relaydir/logs/$tester/<session id>/ (set.log, responder.log, activity-host.log, server-environment.txt)
+    dev key         : $([[ $dev == 1 ]] && echo "$tester is a dev key (D1H_DEV_TESTERS)" || echo "none (every key behaves like a hosted tester; --dev makes '$tester' a dev key)")
+
+To play against it today (the launcher window cannot be pointed at it yet: README.md, "Connecting the launcher"):
+  - on Windows, tools/launcher/Start-D1Session.ps1 reads launcher.env's D1_SERVERS=hosted and D1_RELAY_URL=$url
+    and the key file named tester-key.txt in the launcher's data folder: copy $keyfile there (it is a secret);
+  - or run the relay client yourself: d1-relay client --url $url --key-file $keyfile --install-id <uuid> --release local --session orbit
+    (sessions: orbit, mission1, tower; --activity N for a mission1 pick listed in activities.allow).
+MSG
+if [[ $dry == 1 ]]; then say "would: exec the relay on $listen with d1-slot as its launch and stop command"; say "dry run: nothing was written or started ($problems blocker(s))"; exit 0; fi
+printf -v launch '%q start' "$HERE/d1-slot"; printf -v stop '%q stop' "$HERE/d1-slot"
+say "starting the relay (Ctrl-C stops it and every set)"
+export RUST_LOG=${RUST_LOG:-info}
+items_args=(); [[ -e $flags/items.on ]] && items_args=(--items-port "$items_port")
+exec "$TARGET/d1-relay" server --listen "$listen" --keys "$keys" --launch-cmd "$launch" --stop-cmd "$stop" \
+  --max-sets "$max_sets" --ready-timeout 300 --idle-stop 120 --store-root "$relaydir/store" --log-root "$relaydir/logs" \
+  --session-map "$relaydir/sessions" --activities "$HERE/activities.allow" "${items_args[@]}"

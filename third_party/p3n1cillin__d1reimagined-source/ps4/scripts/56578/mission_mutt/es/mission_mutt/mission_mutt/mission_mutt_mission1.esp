@@ -24,5 +24,6 @@ script main():
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
     mutt_tanker_goto_generic_objective.announce()
     bundle_71eb65ee.begin_coast()
+    mutt_tanker_goto_trigger.reset()
     sleep_until(mutt_tanker_goto_trigger.is_triggered())
     mutt_tanker_goto_generic_objective.finish()

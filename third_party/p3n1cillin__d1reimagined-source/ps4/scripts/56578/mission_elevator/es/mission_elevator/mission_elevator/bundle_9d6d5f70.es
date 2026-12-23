@@ -72,14 +72,82 @@ squad psion_boss_squad03
 squad sniper_boss_center_squad
 squad sniper_boss_left_squad
 squad sniper_boss_right_squad
+mission_elevator_squadwait cw_0
+mission_elevator_squadwait cw_1
+mission_elevator_squadwait cw_2
+mission_elevator_squadwait cw_3
+mission_elevator_squadwait cw_4
+mission_elevator_squadwait cw_5
+mission_elevator_squadwait cw_6
+
+def arm_squad(sq):
+    pass
+
+# The wait on a squad (ours, see mission_elevator_squadwait.esu): a squad named in a squads_dead() list has a wait instance; any other squad keeps the plain count.
+def carry_mark(sq):
+    if sq == taken_mid_squad01:
+        cw_0.mark()
+    if sq == taken_mid_squad02:
+        cw_1.mark()
+    if sq == sniper_mid_lower_squad:
+        cw_2.mark()
+    if sq == sniper_mid_upper_squad:
+        cw_3.mark()
+    if sq == anchor_mid_squad:
+        cw_4.mark()
+    if sq == fallen_mid_squad:
+        cw_5.mark()
+    if sq == boss_squad:
+        cw_6.mark()
+    pass
+
+def squad_gone(sq):
+    if sq == taken_mid_squad01:
+        return cw_0.gone(taken_mid_squad01, "taken_mid_squad01", false, "")
+    if sq == taken_mid_squad02:
+        return cw_1.gone(taken_mid_squad02, "taken_mid_squad02", false, "")
+    if sq == sniper_mid_lower_squad:
+        return cw_2.gone(sniper_mid_lower_squad, "sniper_mid_lower_squad", false, "")
+    if sq == sniper_mid_upper_squad:
+        return cw_3.gone(sniper_mid_upper_squad, "sniper_mid_upper_squad", false, "")
+    if sq == anchor_mid_squad:
+        return cw_4.gone(anchor_mid_squad, "anchor_mid_squad", false, "")
+    if sq == fallen_mid_squad:
+        return cw_5.gone(fallen_mid_squad, "fallen_mid_squad", false, "")
+    if sq == boss_squad:
+        return cw_6.gone(boss_squad, "boss_squad", true, "in the last fight of this world, before its end")
+    return sq.alive_count() == 0
+
+@startup()
+script carry_clock():
+    n = 0
+    while true:
+        sleep(1)
+        held = false
+        held = cw_0.observe(taken_mid_squad01, "taken_mid_squad01", false, "") or held
+        held = cw_1.observe(taken_mid_squad02, "taken_mid_squad02", false, "") or held
+        held = cw_2.observe(sniper_mid_lower_squad, "sniper_mid_lower_squad", false, "") or held
+        held = cw_3.observe(sniper_mid_upper_squad, "sniper_mid_upper_squad", false, "") or held
+        held = cw_4.observe(anchor_mid_squad, "anchor_mid_squad", false, "") or held
+        held = cw_5.observe(fallen_mid_squad, "fallen_mid_squad", false, "") or held
+        held = cw_6.observe(boss_squad, "boss_squad", true, "in the last fight of this world, before its end") or held
+        if held:
+            n = n + 1
+            if n >= 60:
+                n = 0
+                print("mission_elevator: no squad report from the game yet in this world: waits hold")
 
 def place_group(squads):
     for sq in squads:
+        arm_squad(sq)
+        carry_mark(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            arm_squad(sq)
+            carry_mark(sq)
             sq.place()
 
 def place_squads(squads, groups):
@@ -87,20 +155,24 @@ def place_squads(squads, groups):
     place_arrays(groups)
 
 def group_dead(squads):
+    ok = true
     for sq in squads:
-        if sq.alive_count() > 0:
-            return false
-    return true
+        if not squad_gone(sq):
+            ok = false
+    return ok
 
 def arrays_dead(groups):
+    ok = true
     for group in groups:
         for sq in group:
-            if sq.alive_count() > 0:
-                return false
-    return true
+            if not squad_gone(sq):
+                ok = false
+    return ok
 
 def squads_dead(squads, groups):
-    return group_dead(squads) and arrays_dead(groups)
+    a = group_dead(squads)
+    b = arrays_dead(groups)
+    return a and b
 
 # Place a group (single squads and arrays of squads) and wait for it to be dead.
 def fight(squads, groups):
@@ -117,8 +189,10 @@ def begin_bridge():
     sc_bridge.wake()
 
 script sc_bridge():
+    elevator_spawn_trigger.reset()
     sleep_until(elevator_spawn_trigger.is_triggered())
     place_squads([elevator_squad], [])
+    ambush_trigger.reset()
     sleep_until(ambush_trigger.is_triggered())
     place_squads([sniper_ambush_squad02, lower_ambush_squad], [])
     place_squads([sniper_ambush_squad03, anchor_ambush_squad], [])
@@ -131,6 +205,7 @@ def begin_gantry():
     sc_gantry.wake()
 
 script sc_gantry():
+    midsecton_spawn_trigger.reset()
     sleep_until(midsecton_spawn_trigger.is_triggered())
     place_squads([taken_mid_squad01, taken_mid_squad02, sniper_mid_lower_squad, sniper_mid_upper_squad, anchor_mid_squad, fallen_mid_squad], [])
     sleep_until(squads_dead([taken_mid_squad01, taken_mid_squad02, sniper_mid_lower_squad, sniper_mid_upper_squad, anchor_mid_squad, fallen_mid_squad], []))
@@ -143,12 +218,16 @@ def begin_ring():
     sc_ring.wake()
 
 script sc_ring():
+    spawn_ring_trigger.reset()
     sleep_until(spawn_ring_trigger.is_triggered())
     place_squads([fallen_ring_squad01, fallen_ring_squad02, sniper_ring_squad], [])
+    knight_ring_spawn_trigger.reset()
     sleep_until(knight_ring_spawn_trigger.is_triggered())
     place_squads([phalanx_ring_squad01], [])
+    taken_ring_spawn_trigger.reset()
     sleep_until(taken_ring_spawn_trigger.is_triggered())
     place_squads([phalanx_ring_squad02], [])
+    lift_spawn_trigger.reset()
     sleep_until(lift_spawn_trigger.is_triggered())
     place_squads([lift_sniper_squad, lift_squad, lift_anchor_squad, boss_kill_squad], [])
     ring_done = true
@@ -160,6 +239,7 @@ def begin_boss():
     sc_boss.wake()
 
 script sc_boss():
+    boss_trigger.reset()
     sleep_until(boss_trigger.is_triggered())
     place_squads([boss_squad], [])
     place_squads([psion_boss_squad01, psion_boss_squad02, psion_boss_squad03], [])

@@ -7,11 +7,15 @@ name: Conventions
 on:
   pull_request:
     types: [opened, reopened, synchronize, edited, ready_for_review]
+  # Started by progress-update.yml for its own PR: a PR opened with the workflow token starts no workflows.
+  workflow_dispatch:
+    inputs:
+      pr: { description: "Pull request number (auto/progress-* PRs only)", required: true }
 
 permissions: {}
 
 concurrency:
-  group: conventions-${{ github.event.pull_request.number }}
+  group: conventions-${{ github.event.pull_request.number || inputs.pr }}
   cancel-in-progress: true
 
 jobs:
@@ -20,6 +24,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      pull-requests: read
     steps:
       # Current main, not the PR's recorded base, so a PR opened before a check landed still gets it.
       - uses: actions/checkout@v7
@@ -28,12 +33,25 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - env:
-          NUMBER: ${{ github.event.pull_request.number }}
+          NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           TITLE: ${{ github.event.pull_request.title }}
           AUTHOR: ${{ github.event.pull_request.user.login }}
           OWNER: ${{ github.repository_owner }}
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
+          if [ "$EVENT" = workflow_dispatch ]; then
+            # Only the progress automation's PRs, checked on their own branch head.
+            pr="$(gh pr view "$NUMBER" --json headRefName,headRefOid,title,author,files)"
+            ref="$(jq -r .headRefName <<<"$pr")"
+            if [ "$ref" != "$GITHUB_REF_NAME" ] || [[ "$ref" != auto/progress-* ]]; then echo "dispatch is only for auto/progress-* PRs, on their own branch"; exit 1; fi
+            HEAD_SHA="$(jq -r .headRefOid <<<"$pr")"; TITLE="$(jq -r .title <<<"$pr")"; AUTHOR="$(jq -r .author.login <<<"$pr")"
+            if [ "$HEAD_SHA" != "$GITHUB_SHA" ]; then echo "the branch moved since the dispatch"; exit 1; fi
+            case "$AUTHOR" in app/github-actions|github-actions\[bot\]) ;; *) echo "dispatch is only for the progress workflow's own PRs"; exit 1 ;; esac
+            if jq -r '.files[].path' <<<"$pr" | grep -vE '^(ps4/status/(coverage|progress-history)\.tsv|docs/COVERAGE\.md|docs/PROGRESS\.md|docs/progress/[^/]+\.svg)$'; then echo "files outside the progress outputs"; exit 1; fi
+          fi
           git fetch --no-tags origin "+refs/pull/$NUMBER/head:refs/pr/head"
           python3 -I .github/scripts/check_pr.py --base HEAD --head "$HEAD_SHA" --title "$TITLE" --author "$AUTHOR" --owner "$OWNER"
 

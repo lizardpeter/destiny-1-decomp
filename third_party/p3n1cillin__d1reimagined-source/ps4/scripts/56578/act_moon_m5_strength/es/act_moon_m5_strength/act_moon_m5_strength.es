@@ -9,10 +9,11 @@
 # are played, and each phase is the mission file beside it. Authored for this project from the
 # rows of the content export; the start slice, the objective order and the slice sequence come
 # from one run of the live capture (Xbox 360, build 51539) of this same world (provenance label
-# capture); the place of the cinematic phase (phase_cinematic) is inferred from the slice that run
-# shows; the flow inside a phase is read from row names and is ours or inferred wherever it says
-# so. It is not Bungie's script (see the README beside the scripts). The bundle lists the phases
-# in no order. The mission's dialogue and music sequences and checkpoints are not written.
+# capture); the chamber's flow, its waves, its gates, the Ghost's lines and the music follow one
+# capture-timed run of the project's own (every timing from it is an open value, marked so); the
+# place of the cinematic phase (phase_cinematic) is inferred from the slice that run shows. It is
+# not Bungie's script (see the README beside the scripts). The bundle lists the phases in no
+# order. Checkpoints are not written.
 #
 #   act_moon_m5_strength_mission1.esp  phase_2_hellmouth          the Hellmouth interactions (the start)
 #   act_moon_m5_strength_mission2.esp  phase_goto_launchtubes     goto the launch tubes
@@ -25,17 +26,20 @@
 #
 # The encounters are the mission's own bundles: enc_strength_m5 in the file named for its bundle
 # (the FNV-1 of the file name is the bundle's group id; the name was recovered by hashing
-# candidates against the export's group ids, see the README) and two without a name found, each a
-# file named for its group id. Which phase and objective a squad belongs to is ours; that one run
-# of the live capture serves it, and in which order, is capture (see the README).
+# candidates against the export's group ids, see the README) and three without a name found, each
+# a file named for its group id (the launch tubes, the chamber and the sequence bundle with the
+# Ghost's lines and the music). Which phase and objective a squad belongs to is ours, except where
+# the README says the order is capture-timed; every pause that comes from one run is marked open
+# in the scripts.
 
 @activity_bundle("act_moon_m5_strength")
 # The regions are the slice sets' own (FNV-1 of the names equals the region hashes: accelerator is
 # slice set 8, hellmouth 16, launchtubes 24 and 25 (one hash for both), strength 88). One run of
 # the live capture (Xbox 360, build 51539; label capture) shows the party start in slice 16 and
 # move 16, 48, 24, 25 (the cinematic), 24, 88. A phase's region here is the slice its first
-# objective is served in in that run. The capture is of one run: it gives the order and the
-# slices, not timings, and no timing is taken from it.
+# objective is served in in that run (the goto to Strength stays in launchtubes: the party walks
+# on to 88 as that run shows). The capture is of one run: it gives the order and the slices, not
+# timings.
 # slices: one run of the live capture (Xbox 360, build 51539); test targets, not constants
 @activity("act_moon_m5_strength")
 @start_slice("hellmouth", "phase_2_hellmouth")

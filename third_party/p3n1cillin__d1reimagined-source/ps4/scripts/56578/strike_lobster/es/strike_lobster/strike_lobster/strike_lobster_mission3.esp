@@ -10,10 +10,11 @@
 # encounter release the waves. The pad's altar, volume and monitor, the pad's action point and the
 # door device are not written.
 
-strike_lobster_goto trigger_volume_dig_site
+strike_lobster_goto_nav trigger_volume_dig_site
 strike_lobster_objective carry_objective
 strike_lobster_objective pad_objective
 encounter_handle enc_dig_site_lobster
+encounter_handle enc_ruins_lobster
 
 script init(): pass
 
@@ -22,7 +23,8 @@ script complete(): pass
 script main():
     trigger_volume_dig_site.announce()
     enc_dig_site_lobster.begin_approach()
-    sleep_until(trigger_volume_dig_site.reached())
+    # Ends at the place or when the encounter's squads are dead (ours): the place trigger may never be reported.
+    sleep_until(trigger_volume_dig_site.reached() or enc_dig_site_lobster.approach_cleared())
     trigger_volume_dig_site.finish()
     carry_objective.announce()
     enc_dig_site_lobster.arm_carry()
@@ -32,4 +34,4 @@ script main():
     enc_dig_site_lobster.begin_pad()
     sleep_until(enc_dig_site_lobster.pad_cleared())
     pad_objective.finish()
-    sleep_until(enc_dig_site_lobster.approach_cleared())
+    sleep_until(enc_dig_site_lobster.approach_cleared() or enc_ruins_lobster.entered())

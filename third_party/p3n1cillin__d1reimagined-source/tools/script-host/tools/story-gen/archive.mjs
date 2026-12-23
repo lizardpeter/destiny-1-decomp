@@ -1,19 +1,27 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { READY, build } from "../strike-gen/build.mjs";
-import { INTERACT_CLASS } from "./common.mjs";
+import { INTERACT_CLASS, listenerBind } from "./common.mjs";
 
 export const W = "act_venus_m05_vault";
 const AR = "enc_archive_m05";
 const VA = "enc_vault_m05";
 const START = "0x8E80D8BE"; // the region hash of slice set 24, a public slice whose name was not found
 
+// Each interaction's placement and the objective listener the export pairs it with (ours: read from the row names, pf_ia_<x> with
+// pf_po_<x>). The open door is not in the list: its object has an identifier of its own in every export.
+const PAIRS = {
+  phase_goto_vault: [["pf_ia_vault_core", "pf_po_vault_core"]],
+  phase_vault_objective02: [["pf_ia_vault_repair1", "pf_po_vault_repair1"], ["pf_ia_vault_repair2", "pf_po_vault_repair2"], ["pf_ia_vault_terminal", "pf_po_vault_terminal"]],
+};
+const bound = (phase) => PAIRS[phase].map(([p, l]) => listenerBind(W, W, phase, p, l)).map((b) => b.line);
+
 export const spec = {
   world: W,
   phaseBundle: W,
   start: [START, "phase_goto_archive"],
   pad: 28,
-  extraClasses: [[`${W}_interact`, INTERACT_CLASS(W, "Used by the open-door, vault-core, repair and terminal interactions.")]],
+  extraClasses: [[`${W}_interact`, INTERACT_CLASS(W, "Used by the open-door, vault-core, repair and terminal interactions.", { listener: true })]],
   encountersComment: `The encounters are the mission's own bundles, each in the file named for its bundle (the FNV-1 of the file name is the bundle's group id; the names were recovered by hashing candidates against the export's group ids, see the README).`,
   rootComment: `The Archive (world ${W}; activity 189 and the activities that name the same world). The root starts nothing of its own: it declares the five phase rows of its bundle (named ${W}: the FNV-1 of that name is the bundle's group id) in the order they are played, and each phase is the mission file beside it. Authored for this project from the rows of the content export; the start slice, the objective order and the slice sequence come from the live capture (Xbox 360, build 51539) of this same world (provenance label capture); the place of the last phase (phase_vault_outro) is inferred; the flow inside a phase is read from row names and is ours or inferred wherever it says so. It is not Bungie's script (see the README beside the scripts). The bundle lists the phases in no order. The mission's dialogue and music sequences, its cinematics and checkpoints are not written.`,
   regionsComment: `The regions are the slice sets' own (FNV-1 of the names equals the region hashes: archive is slice set 0, vault 208; the public slice set 24 the mission starts in has no name found, so the script writes its region hash). The live capture (Xbox 360, build 51539; label capture) shows the party start in slice 24 (agreeing with the activity table) and move 24, 160, 64, 120 (a public walk across Venus), 0 (the interior) and 208 (the vault). The first phase plays in the start slice (its goto is done when the party enters slice 0, by its trigger); the other phases play in the slice their own name carries. The capture is of one run: it gives the order and the slices, not timings, and no timing is taken from it.`,
@@ -35,9 +43,10 @@ pf_po_enter_bubble.finish()`,
       name: "phase_archive_objective01",
       region: "archive",
       short: "kill the Fallen, open the door",
-      comment: `the Archive's interior. Two objectives in the capture's order: kill the Fallen (the downstairs squads, the upper sniper and the vault's anchors, in the encounter's bundle) and open the door (the open-door interaction, an object with an interactable bound to it). The vault door object (o_vault_door) changes in the capture when the door is opened: what it does is not written. The phase's two action points are not written.`,
+      comment: `the Archive's interior. Two objectives in the capture's order: kill the Fallen (wait for the downstairs squads, the vault's anchors and the back squad; place the upper sniper without gating progress on it, our stand-in for a sniper the party may be unable to reach) and open the door (the open-door interaction, an object with an interactable bound to it). The vault door object (o_vault_door) changes in the capture when the door is opened: the script creates it and moves it to device position 1 once the open-door interaction has been used (stand-in, ours: the position is the sibling missions' value for a door that is open; what the original moves, and how far, is not in our data). The script clears the interaction's flag (disarm) once it has seen the use, so the Ghost's scan ends. The phase's two action points are not written.`,
       objectives: ["pf_po_kill_fallen", "pf_po_open_door"],
       instances: [[`${W}_interact`, "pf_ia_open_door"]],
+      decls: [["object", "o_vault_door"]],
       encs: [AR],
       body: `pf_po_kill_fallen.announce()
 ${AR}.begin_fight()
@@ -46,27 +55,33 @@ pf_po_kill_fallen.finish()
 pf_po_open_door.announce()
 pf_ia_open_door.arm()
 sleep_until(pf_ia_open_door.used())
+pf_ia_open_door.disarm()
+o_vault_door.create()
+o_vault_door.set_device_position(1)  # stand-in (ours): open, the sibling missions' value
 pf_po_open_door.finish()`,
     },
     {
       name: "phase_goto_vault",
       region: "vault",
       short: "go to the vault core",
-      comment: `the vault. One objective, the vault core, with an interaction on the core (an object with an interactable; that the objective is done by using it is inferred from the rows, the capture shows the objective active in the vault slice). The objective's phase-side object (row type 61) is not written.`,
+      comment: `the vault. One objective, the vault core, with an interaction on the core (an object with an interactable; that the objective is done by using it is inferred from the rows, the capture shows the objective active in the vault slice). The objective's phase-side object (row type 61) is not written. The interactions' objects have no import identifier in the export: each is bound to the identifier of its objective's listener (ours: the pairing is read from the row names, pf_ia_x with pf_po_x), so its flag and its interaction carry that identifier, and the script clears the flag once it has seen the use (disarm).`,
       objectives: ["pf_po_vault_core"],
       instances: [[`${W}_interact`, "pf_ia_vault_core"]],
+      userImport: bound("phase_goto_vault"),
       body: `pf_po_vault_core.announce()
 pf_ia_vault_core.arm()
 sleep_until(pf_ia_vault_core.used())
+pf_ia_vault_core.disarm()
 pf_po_vault_core.finish()`,
     },
     {
       name: "phase_vault_objective02",
       region: "vault",
       short: "defend the terminal, repair twice, kill, use the terminal",
-      comment: `the vault's defence. Five objectives in the capture's order: defend the terminal (the encounter's five waves, ours), the two repairs and the terminal (each an interaction) and the kill (the interior squads and the follow squads; the ambush volumes and the follow-up monitor of the encounter). Which objective each squad belongs to, and that the repairs and the terminal are done by their interactions, are inferred from the row names; no count, kill or timer is observed. The sparks sequence and its two action points, the core volume (tv_core) and the objectives' phase-side objects (row type 61) are not written.`,
+      comment: `the vault's defence. Five objectives in the capture's order: defend the terminal (the encounter's five waves, ours), the two repairs and the terminal (each an interaction) and the kill (the interior squads and the follow squads; the ambush volumes and the follow-up monitor of the encounter). Which objective each squad belongs to, and that the repairs and the terminal are done by their interactions, are inferred from the row names; no count, kill or timer is observed. The sparks sequence and its two action points, the core volume (tv_core) and the objectives' phase-side objects (row type 61) are not written. The interactions' objects have no import identifier in the export: each is bound to the identifier of its objective's listener (ours: the pairing is read from the row names, pf_ia_x with pf_po_x), so its flag and its interaction carry that identifier, and the script clears the flag once it has seen the use (disarm).`,
       objectives: ["pf_defend_terminal", "pf_po_vault_repair1", "pf_po_vault_repair2", "pf_po_kill", "pf_po_vault_terminal"],
       instances: [[`${W}_interact`, "pf_ia_vault_repair1"], [`${W}_interact`, "pf_ia_vault_repair2"], [`${W}_interact`, "pf_ia_vault_terminal"]],
+      userImport: bound("phase_vault_objective02"),
       encs: [VA],
       body: `pf_defend_terminal.announce()
 ${VA}.begin_defend()
@@ -75,10 +90,12 @@ pf_defend_terminal.finish()
 pf_po_vault_repair1.announce()
 pf_ia_vault_repair1.arm()
 sleep_until(pf_ia_vault_repair1.used())
+pf_ia_vault_repair1.disarm()
 pf_po_vault_repair1.finish()
 pf_po_vault_repair2.announce()
 pf_ia_vault_repair2.arm()
 sleep_until(pf_ia_vault_repair2.used())
+pf_ia_vault_repair2.disarm()
 pf_po_vault_repair2.finish()
 pf_po_kill.announce()
 ${VA}.begin_kill()
@@ -87,6 +104,7 @@ pf_po_kill.finish()
 pf_po_vault_terminal.announce()
 pf_ia_vault_terminal.arm()
 sleep_until(pf_ia_vault_terminal.used())
+pf_ia_vault_terminal.disarm()
 pf_po_vault_terminal.finish()`,
     },
     {
@@ -94,7 +112,7 @@ pf_po_vault_terminal.finish()`,
       region: "vault",
       short: "the end (inferred: the outro)",
       outro: true,
-      comment: `the end of the mission. The phase row carries no objective; its place (last) is inferred from that and from the outro music sequence of the audio bundle (seq_act_venus_m5_outro_music, not written). What it does beyond ending the mission is not observed. The lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder).`,
+      comment: `the end of the mission. The phase row carries no objective; its place (last) is inferred from that and from the outro music sequence of the audio bundle (seq_act_venus_m5_outro_music, not written). What it does beyond ending the mission is not observed. The lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: [],
       body: `sleep(3)
 set_activity_complete()`,
@@ -111,11 +129,12 @@ set_activity_complete()`,
     sc_fight.wake()
 
 # The downstairs squads when the party is in the archive, then the upper sniper,
-# the vault's anchors and the back squad.
+# the vault's anchors and the back squad. Our stand-in: the sniper still spawns,
+# but an inaccessible sniper does not hold the objective.
 script sc_fight():
     sleep_until(pt_archive01.is_triggered())
     ${e.F(/^sq_downstairs/)}
-    ${e.F("sq_upper_sniper")}
+    ${e.P("sq_upper_sniper")}
     ${e.F(/^sq_anchor_vault/, "sq_back_mc")}
     fight_done = true
 

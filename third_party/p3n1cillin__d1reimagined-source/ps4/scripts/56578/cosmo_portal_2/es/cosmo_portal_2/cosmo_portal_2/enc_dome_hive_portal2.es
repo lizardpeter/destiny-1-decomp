@@ -16,6 +16,7 @@
 # children), the AI objectives, the firing areas.
 
 @activity_bundle("enc_dome_hive_portal2")
+cosmo_portal_2_interact pf_strike_ghost02
 bool boss_done = false
 bool hillside_done = false
 trigger_volume tv_spawn_boss_init
@@ -100,6 +101,15 @@ squad sq_bossbattle_boss04
 squad sq_bossbattle_boss05
 squad sq_bossbattle_boss06
 
+def arm_console():
+    pf_strike_ghost02.arm()
+
+def console_used():
+    return pf_strike_ghost02.used()
+
+def disarm_console():
+    pf_strike_ghost02.disarm()
+
 def place_group(squads):
     for sq in squads:
         sq.place()
@@ -115,6 +125,11 @@ def group_dead(squads):
 def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
+
+def arm_arrival():
+    # Armed before anything waits on it: nothing else resets this trigger, and a trigger nobody armed is never reported (ours).
+    pt_spawn_boss_init.reset()
+    pt_boss_fight.reset()
 
 def arrived():
     return pt_spawn_boss_init.is_triggered()
@@ -137,6 +152,13 @@ def begin_hillside():
     sc_hillside.wake()
 
 script sc_hillside():
+    # Armed when the scene starts, not after the fights before it: a trigger the party passed during an
+    # earlier fight stays fired, so a group that waits on it is placed. Ours, inferred from the tester's run
+    # (a phase that never ended behind a fight); the trigger rows say nothing about the order.
+    pt_spawn_boss_attack01.reset()
+    pt_hill01.reset()
+    pt_spawn_boss_attack02.reset()
+    pt_final_hillside.reset()
     sleep_until(pt_spawn_boss_attack01.is_triggered())
     place_group([sq_hillside_hive01, sq_hillside_hive02])
     sleep_until(group_dead([sq_hillside_hive01, sq_hillside_hive02]))

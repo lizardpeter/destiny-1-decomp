@@ -182,6 +182,8 @@ pub struct AhConnection {
     /// Everything we wanted to push but could not. Kept rather than dropped: an Activity Host that
     /// silently discards its own output is indistinguishable from one that has nothing to say.
     pub blocked_pushes: Vec<(u32, String)>,
+    /// Every push ever blocked; `blocked_pushes` keeps only the first [`MAX_BLOCKED_PUSHES`].
+    pub blocked_push_total: u64,
     /// ⭐ Frames produced by a **push**, waiting to go out.
     ///
     /// A push is not a reply: `BapConversation::push_with_sequence` takes `&self` and parks
@@ -228,6 +230,7 @@ impl AhConnection {
             instance,
             codec,
             blocked_pushes: Vec::new(),
+            blocked_push_total: 0,
             pending_pushes: Vec::new(),
             // The endpoint here only feeds message 17, which `d1-responder` answers on the primary
             // channel; this connection never hands out an address. Placeholder, not a claim.
@@ -383,9 +386,20 @@ impl AhConnection {
                     match d1_bap::activity_host::ActivityHostManagerRequest::decode(body)
                         .map_err(|e| e.to_string())
                         .and_then(|req| {
-                            self.registry
+                            let answer = self.registry
                                 .answer_manager_request(&req)
-                                .map_err(|e| e.to_string())
+                                .map_err(|e| e.to_string())?;
+                            if let Some(link) = self.instance.group() {
+                                match crate::native::startup_request(&req.bitstream) {
+                                    Ok(s) => {
+                                        tracing::info!("startup request: activity {} map {}, places held for {} peer(s) on host {:#018x}", s.activity, s.map, s.peers.len(), answer.1.ah_id);
+                                        link.reserve_startup(answer.1.ah_id, &s.peers);
+                                        link.launch(answer.1.ah_id, s.activity, s.map);
+                                    }
+                                    Err(e) => tracing::warn!("startup request: reservations not read ({e})"),
+                                }
+                            }
+                            Ok(answer)
                         }) {
                         Ok((rsp, entry)) => {
                             match self.conv.park(ticket, rsp.encode()) {
@@ -648,6 +662,14 @@ impl AhConnection {
         }
     }
 
+    /// Count a blocked push and keep its detail while there is room (see [`MAX_BLOCKED_PUSHES`]).
+    fn record_blocked(&mut self, udt: u32, detail: String) {
+        self.blocked_push_total += 1;
+        if self.blocked_pushes.len() < MAX_BLOCKED_PUSHES {
+            self.blocked_pushes.push((udt, detail));
+        }
+    }
+
     /// Attempt one push. Failures are recorded, never swallowed.
     fn try_push(&mut self, push: AhPush) -> Vec<AhEvent> {
         let udt = push.message.user_defined_type();
@@ -661,7 +683,7 @@ impl AhConnection {
             }
             Err(blocked) => {
                 let detail = blocked.to_string();
-                self.blocked_pushes.push((udt, detail.clone()));
+                self.record_blocked(udt, detail.clone());
                 // ⭐⭐ A codec that BROKE is not a gate. See [`AhEvent::CodecFault`].
                 if blocked.is_host_defect() {
                     self.codec_faults += 1;
@@ -747,6 +769,51 @@ fn warn_if_slow(peer: &str, what: &str, took: Duration, events: &[AhEvent]) {
     );
 }
 
+/// How many blocked pushes a connection remembers in detail; the heartbeat re-offers a blocked push
+/// each period, so an unbounded list grows for as long as the gate holds.
+const MAX_BLOCKED_PUSHES: usize = 64;
+
+/// Largest inbound envelope payload (the u32be after the 6-byte envelope header) the read loop will
+/// buffer. Derived from the message definitions: the biggest body the client sends or the host
+/// decodes is a notification payload, `AH_NOTIFICATION_MAX_PAYLOAD` (0x1DF00, the client's own
+/// ceiling in `d1_bap::activity_host`); a message-6 manager request is 0x100F. Add the widest inner
+/// header (32 bytes, `d1_bap::tables::HEADER_LEN`) and the 16-byte channel tag, and the legitimate
+/// ceiling is 0x1DF30. The default is 1 MiB, over five times that, so no real frame is cut; it only
+/// stops a peer that declares up to 4 GiB and keeps the host buffering it.
+/// `D1_AH_MAX_FRAME_BYTES=<n>` overrides it (a value below the derived ceiling is raised to it).
+const DEFAULT_MAX_FRAME_BYTES: usize = 1 << 20;
+const LEGIT_FRAME_CEILING: usize = d1_bap::activity_host::AH_NOTIFICATION_MAX_PAYLOAD + 32 + d1_bap::GCM_TAG_LEN;
+const _: () = assert!(DEFAULT_MAX_FRAME_BYTES >= LEGIT_FRAME_CEILING);
+
+fn max_frame_bytes() -> usize {
+    std::env::var("D1_AH_MAX_FRAME_BYTES")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .map(|v| v.max(LEGIT_FRAME_CEILING))
+        .unwrap_or(DEFAULT_MAX_FRAME_BYTES)
+}
+
+/// Where the next frame in `buf` ends: `Ok(Some(total))` when it is whole (header plus payload),
+/// `Ok(None)` when more bytes are needed, `Err(declared)` when the envelope declares more than
+/// `max_payload` (the caller closes the connection).
+fn next_frame_len(buf: &[u8], max_payload: usize) -> Result<Option<usize>, usize> {
+    if buf.len() < 6 {
+        return Ok(None);
+    }
+    let size = u32::from_be_bytes([buf[2], buf[3], buf[4], buf[5]]) as usize;
+    if size > max_payload {
+        return Err(size);
+    }
+    let total = 6 + size; // size <= max_payload, so this cannot overflow
+    Ok((buf.len() >= total).then_some(total))
+}
+
+/// One span per AH connection: every line it logs carries `s=<n> p=<player>`. The host never learns a player name (only keys), so `p` stays `?`.
+/// `n` is the number the instance also gets as its connection id, so `clients@<n>` and the log's `s=<n>` name one connection.
+fn conn_span(n: u64) -> tracing::Span {
+    tracing::info_span!("conn", s = n, p = %"?")
+}
+
 async fn drive(
     mut sock: tokio::net::TcpStream,
     peer: String,
@@ -768,6 +835,7 @@ async fn drive(
         tracing::info!("AH client-update diagnostics: up to {} extra changed payloads, after {capture_after}s from first udt 21/47; private raw data, no protocol change",
             capture_count.min(CLIENT_UPDATE_CAPTURE_LIMIT));
     }
+    let max_frame = max_frame_bytes();
     let mut buf: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 8192];
     tracing::info!("AH connection from {peer}");
@@ -800,12 +868,18 @@ async fn drive(
         }
         buf.extend_from_slice(&chunk[..n]);
         // The envelope's own u32be length is the only framing there is.
-        while buf.len() >= 6 {
-            let size = u32::from_be_bytes([buf[2], buf[3], buf[4], buf[5]]) as usize;
-            if buf.len() < 6 + size {
-                break;
-            }
-            let frame: Vec<u8> = buf.drain(..6 + size).collect();
+        loop {
+            let total = match next_frame_len(&buf, max_frame) {
+                Ok(Some(total)) => total,
+                Ok(None) => break,
+                Err(declared) => {
+                    tracing::warn!(
+                        "AH connection from {peer} closed: its envelope declares {declared} payload bytes, over the {max_frame} cap (D1_AH_MAX_FRAME_BYTES)"
+                    );
+                    return Ok(());
+                }
+            };
+            let frame: Vec<u8> = buf.drain(..total).collect();
             let started = Instant::now();
             let (replies, events) = conn.on_frame(&frame, started);
             warn_if_slow(&peer, "frame", started.elapsed(), &events);
@@ -864,9 +938,9 @@ pub async fn serve(
     }
     // Stream O3 (integration review, finding 9): one script bridge per shared instance.
     let scripts = shared.is_some().then(crate::shared_scripts::SharedScripts::new);
-    let factory = Arc::new(move || {
+    let factory = Arc::new(move |n: u64| {
         let mut instance = factory();
-        let n = connections.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        instance.set_conn_id(n);
         if distinct_ids && n > 0 {
             let id = instance.ah_id().wrapping_add(n);
             tracing::info!("⭐ connection {n} presents activity host {id:#018x} (D1_AH_DISTINCT_HOST_IDS)");
@@ -906,11 +980,12 @@ pub async fn serve(
                 let (sock, peer) = listener.accept().await?;
                 let codec = codec.clone();
                 let factory = factory.clone();
-                tokio::spawn(async move {
-                    if let Err(e) = drive(sock, peer.to_string(), factory(), codec).await {
+                let n = connections.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                tokio::spawn(tracing::Instrument::instrument(async move {
+                    if let Err(e) = drive(sock, peer.to_string(), factory(n), codec).await {
                         tracing::warn!("AH connection from {peer} ended: {e}");
                     }
-                });
+                }, conn_span(n)));
             }
         }
         AhBind::Handoff(mut rx) => {
@@ -919,11 +994,12 @@ pub async fn serve(
                 let peer = sock.peer_addr().map(|a| a.to_string()).unwrap_or_default();
                 let codec = codec.clone();
                 let factory = factory.clone();
-                tokio::spawn(async move {
-                    if let Err(e) = drive(sock, peer.clone(), factory(), codec).await {
+                let n = connections.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                tokio::spawn(tracing::Instrument::instrument(async move {
+                    if let Err(e) = drive(sock, peer.clone(), factory(n), codec).await {
                         tracing::warn!("handed-off AH connection {peer} ended: {e}");
                     }
-                });
+                }, conn_span(n)));
             }
             Ok(())
         }
@@ -935,8 +1011,67 @@ mod tests {
     use super::*;
     use crate::codec::{RawStructCodec, SchemaCodec};
 
+    #[test]
+    fn connection_lines_carry_the_session_and_player_tag() {
+        use std::io::Write;
+        static OUT: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+        struct Sink;
+        impl Write for Sink {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                OUT.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+        }
+        let sub = tracing_subscriber::fmt().with_target(false).without_time().with_ansi(false).with_writer(|| Sink).finish();
+        tracing::subscriber::with_default(sub, || {
+            let span = conn_span(7);
+            let _g = span.enter();
+            span.record("p", tracing::field::display("Sethry_123"));
+            tracing::warn!("closed: signed off");
+        });
+        let line = String::from_utf8(OUT.lock().unwrap().clone()).unwrap();
+        assert!(line.contains("s=7 ") && line.contains("p=Sethry_123") && line.contains("closed: signed off"), "{line}");
+    }
+
     fn conn(codec: Arc<dyn AhWireCodec>) -> AhConnection {
         AhConnection::new(ActivityInstance::new(0xD1A0_0001, "d1ah-test", Instant::now()), codec)
+    }
+
+    #[test]
+    fn a_frame_length_over_the_cap_is_refused_before_anything_is_buffered() {
+        let hdr = |n: u32| {
+            let mut b = vec![1u8, 1];
+            b.extend_from_slice(&n.to_be_bytes());
+            b
+        };
+        assert_eq!(next_frame_len(&hdr(u32::MAX), DEFAULT_MAX_FRAME_BYTES), Err(u32::MAX as usize));
+        assert_eq!(
+            next_frame_len(&hdr(DEFAULT_MAX_FRAME_BYTES as u32 + 1), DEFAULT_MAX_FRAME_BYTES),
+            Err(DEFAULT_MAX_FRAME_BYTES + 1)
+        );
+        assert_eq!(next_frame_len(&hdr(8), DEFAULT_MAX_FRAME_BYTES), Ok(None), "header only: wait for the body");
+        assert_eq!(next_frame_len(&[1, 1, 0], DEFAULT_MAX_FRAME_BYTES), Ok(None), "short header: wait");
+    }
+
+    #[test]
+    fn the_largest_legitimate_frame_still_parses() {
+        let mut b = vec![1u8, 1];
+        b.extend_from_slice(&(LEGIT_FRAME_CEILING as u32).to_be_bytes());
+        b.resize(6 + LEGIT_FRAME_CEILING, 0);
+        assert_eq!(next_frame_len(&b, DEFAULT_MAX_FRAME_BYTES), Ok(Some(6 + LEGIT_FRAME_CEILING)));
+        // A message-6 manager request (body 0x100F plus the widest header and the tag) is far below it.
+        const _: () = assert!(d1_bap::activity_host::AH_MANAGER_REQUEST_BODY_LEN + 32 + d1_bap::GCM_TAG_LEN < LEGIT_FRAME_CEILING);
+    }
+
+    #[test]
+    fn blocked_pushes_are_capped_but_still_counted() {
+        let mut c = conn(Arc::new(RawStructCodec));
+        for _ in 0..(MAX_BLOCKED_PUSHES + 10) {
+            c.record_blocked(1, "x".into());
+        }
+        assert_eq!(c.blocked_pushes.len(), MAX_BLOCKED_PUSHES);
+        assert_eq!(c.blocked_push_total, MAX_BLOCKED_PUSHES as u64 + 10);
     }
 
     #[test]

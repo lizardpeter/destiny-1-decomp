@@ -22,7 +22,12 @@
 //                                          cell, 0 for a named actor) and each cell's archetype hash
 //   tasks                                  an Objective row: its task names, flat (BullShcript's TU0
 //                                          shape: tasks[i] is task_names[i + 1])
-//   sequenceDurationSeconds, sequenceHasBlueprint   a Sequence row
+//                                          Each task also has `options` (gibbon s_objective_task_option:
+//                                          max_live, min_live, death_limit, firing_area = its
+//                                          firing_area_set row ref, omitted when unset) and `squads`
+//                                          (the objective's squads[i + 1] row ref when set). capacity
+//                                          stays -1: the struct defines no task capacity.
+//   sequenceDurationSeconds,sequenceHasBlueprint   a Sequence row
 //
 // Reads packages with gibbon (tiger, MIT) through tools/ps4_setup/d1-worlds.mjs's loader, so
 // there is one reader of the world chain. D1_TIGER (or D1_TIGER_DIR) names the tiger checkout.
@@ -57,17 +62,42 @@ export function squadCells(definition) {
   };
 }
 
-// An objective host definition's tasks in BullShcript's flat TU0 shape.
+// A row reference (bundle hash, row type, row index), or undefined when unset.
+export function rowRef(r) {
+  if (!r) return undefined;
+  const bundle = r.bundle >>> 0;
+  if (bundle === 0 || bundle === EMPTY || bundle === 0x811c9dc5) return undefined;
+  return { bundle, type: r.type, index: r.index };
+}
+
+// One AI objective task option (gibbon s_objective_task_option, 0x24 bytes): max_live is the live
+// bodies the option takes (-1 no limit), death_limit closes the option once its death count reaches
+// it (-1 never), min_live. Fields gibbon leaves unnamed are not exported.
+export function taskOption(o) {
+  const out = { max_live: o.max_live | 0, min_live: o.min_live | 0, death_limit: o.death_limit | 0 };
+  const fa = rowRef(o.firing_area_set);
+  if (fa) out.firing_area = fa;
+  return out;
+}
+
+// An objective host definition's tasks in BullShcript's flat TU0 shape, each with its options. The
+// definition's `squads` block holds one row reference per task NAME (squads[i + 1] for tasks[i]); the
+// set ones ride on the task as `squads` (empty for nearly all).
 export function objectiveTasks(definition) {
-  return definition.tasks.map((task, i) => ({
-    capacity: -1,
-    firstChild: -1,
-    influencer: task.unknown0c >>> 0,
-    name: (definition.task_names[i + 1]?.hash ?? 0x811c9dc5) >>> 0,
-    nextSibling: -1,
-    parent: -1,
-    priority: 0,
-  }));
+  return definition.tasks.map((task, i) => {
+    const squad = rowRef(definition.squads?.[i + 1]);
+    return {
+      capacity: -1,
+      firstChild: -1,
+      influencer: task.unknown0c >>> 0,
+      name: (definition.task_names[i + 1]?.hash ?? 0x811c9dc5) >>> 0,
+      nextSibling: -1,
+      parent: -1,
+      priority: 0,
+      options: (task.options ?? []).map(taskOption),
+      squads: squad ? [squad] : [],
+    };
+  });
 }
 
 export class BundleReader {
@@ -78,44 +108,51 @@ export class BundleReader {
     this.problems = [];
   }
 
-  // The extras a row's host definition gives, keyed by row index.
-  extras(bundle) {
+  // Every host tag a bundle's lookups name, with its definition offsets (at least `size` bytes of definition).
+  *hosts(bundle, size = this.g.k_sensor_host_definition_size) {
     const { g, set } = this;
-    const out = new Map();
     for (const lg of bundle.lookup_groups) {
       for (const l of lg.lookups) {
         const ld = set.try_read_tag(l.tag);
         if (!ld) continue;
         const host = set.try_read_tag(g.read_definition(ld, g.s_activity_lookup).host_tag);
         if (!host) continue;
-        const off = g.checked_host_offsets(host, g.k_sensor_host_definition_size);
-        if (!off) continue;
-        const at = host.subarray(off.definition);
-        const head = g.read_definition(at, g.s_sensor_host_definition);
-        if (head.sensor.bundle >>> 0 !== bundle.bundle >>> 0 || out.has(head.sensor.index)) continue;
-        const extra = {};
-        if (head.identifier >>> 0 !== 0x811c9dc5 && head.identifier >>> 0 !== EMPTY) {
-          extra.importIdent = head.identifier >>> 0;
-        }
-        const kind = host.readUInt32LE(off.definition - 4) >>> 0;
-        try {
-          if (kind === DEFINITION.squad) {
-            const d = g.read_definition(at, g.s_squad_sensor_host_definition);
-            const sd = set.try_read_tag(d.squad);
-            if (sd) Object.assign(extra, squadCells(g.read_definition(sd, g.s_squad_definition)));
-          } else if (kind === DEFINITION.objective) {
-            const d = g.read_definition(at, g.s_objective_sensor_host_definition);
-            if (d.tasks.length > 0) extra.tasks = objectiveTasks(d);
-          } else if (kind === DEFINITION.sequence) {
-            const d = g.read_definition(at, g.s_sequence_sensor_host_definition);
-            extra.sequenceHasBlueprint = d.sequence >>> 0 !== EMPTY;
-            extra.sequenceDurationSeconds = d.duration;
-          }
-        } catch (e) {
-          this.problems.push(`bundle ${hex(bundle.bundle)} row ${head.sensor.index}: ${e.message}`);
-        }
-        out.set(head.sensor.index, extra);
+        const off = g.checked_host_offsets(host, size);
+        if (off) yield { host, off };
       }
+    }
+  }
+
+  // The extras a row's host definition gives, keyed by row index.
+  extras(bundle) {
+    const { g, set } = this;
+    const out = new Map();
+    for (const { host, off } of this.hosts(bundle)) {
+      const at = host.subarray(off.definition);
+      const head = g.read_definition(at, g.s_sensor_host_definition);
+      if (head.sensor.bundle >>> 0 !== bundle.bundle >>> 0 || out.has(head.sensor.index)) continue;
+      const extra = {};
+      if (head.identifier >>> 0 !== 0x811c9dc5 && head.identifier >>> 0 !== EMPTY) {
+        extra.importIdent = head.identifier >>> 0;
+      }
+      const kind = host.readUInt32LE(off.definition - 4) >>> 0;
+      try {
+        if (kind === DEFINITION.squad) {
+          const d = g.read_definition(at, g.s_squad_sensor_host_definition);
+          const sd = set.try_read_tag(d.squad);
+          if (sd) Object.assign(extra, squadCells(g.read_definition(sd, g.s_squad_definition)));
+        } else if (kind === DEFINITION.objective) {
+          const d = g.read_definition(at, g.s_objective_sensor_host_definition);
+          if (d.tasks.length > 0) extra.tasks = objectiveTasks(d);
+        } else if (kind === DEFINITION.sequence) {
+          const d = g.read_definition(at, g.s_sequence_sensor_host_definition);
+          extra.sequenceHasBlueprint = d.sequence >>> 0 !== EMPTY;
+          extra.sequenceDurationSeconds = d.duration;
+        }
+      } catch (e) {
+        this.problems.push(`bundle ${hex(bundle.bundle)} row ${head.sensor.index}: ${e.message}`);
+      }
+      out.set(head.sensor.index, extra);
     }
     return out;
   }
@@ -184,8 +221,12 @@ export function readScenarios(g, set, only = []) {
   return worlds;
 }
 
+const rowTable = (b) => b.rows.map((r) => `${r.typeId}:${r.name}`).join();
+
 // The bundles a world loads, one tag per bundle hash (BullShcript keys by hash): the first tag in
-// slice-set order wins; a later tag of the same bundle with a different row table is counted.
+// slice-set order wins; a later tag of the same bundle with a different row table is counted. A
+// later tag with the same table fills in the rows the first has no definition for: King of the
+// Mountain's start loads its bundles without their squads, the next slice set loads them whole.
 export function worldBundles(reader, world) {
   const byHash = new Map();
   let conflicts = 0;
@@ -196,8 +237,9 @@ export function worldBundles(reader, world) {
       const have = byHash.get(b.bundle);
       if (!have) {
         byHash.set(b.bundle, b);
-      } else if (have.tag !== b.tag && have.rows.map((r) => `${r.typeId}:${r.name}`).join() !== b.rows.map((r) => `${r.typeId}:${r.name}`).join()) {
-        conflicts += 1;
+      } else if (have.tag !== b.tag) {
+        if (rowTable(have) !== rowTable(b)) conflicts += 1;
+        else byHash.set(b.bundle, { ...have, rows: have.rows.map((r, i) => ({ ...b.rows[i], ...r })) });
       }
     }
   }

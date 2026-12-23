@@ -3,25 +3,48 @@
 #
 # es\act_moon_m5_strength\act_moon_m5_strength\act_moon_m5_strength_mission8.esp
 #
-# Phase 8, phase_strength_complete: the end. One objective, the button (the objective has no
-# trigger): the button's placement object (pf_placement_button_a, an object with its filter; one
-# run of the live capture shows its row change after the objective starts) is placed as it starts
-# (ours) and the objective is done once a player has used it. The phase waits a short time and
-# completes the activity. The lifetime then ends the game after the results (30 follows the #506
-# scripts' usage, unverified; the restored scripts were not read for this folder).
+# Phase 8, phase_strength_complete: the end. One objective, the button: the objective's binding
+# row, the placement object (pf_placement_button_a), the activity flag and the interaction
+# listener are all bound by the import identifier the export gives the objective's binding row
+# (0x0AA54CC0); it is done once a player has used it. Then the ending as one capture-timed run
+# shows it: the Ghost's line, the strength music stopped and its mask stepped to its last value,
+# the objective cleared, the shard sequence (the chamber bundle: the anomaly rises, the aura,
+# shard and darkness are deleted), the last line, the ascent music, and the activity completes.
+# Each pause is an open value from one capture run; the lines are waited on by their is_done().
+# The lifetime then ends the game after the results (30 is the 56578 reference's value, the one
+# the #506 scripts use too). Using the button needs D1_AH_SCRIPTS_INTERACTABLE on the activity
+# host.
 
-act_moon_m5_strength_objective pf_objective_button_a
+act_moon_m5_strength_button_nav pf_objective_button_a
 act_moon_m5_strength_interact pf_placement_button_a
+encounter_handle bundle_d53aaa20
+encounter_handle bundle_f385d0ca
 
 script init(): pass
 
 script complete():
-    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified; the restored scripts were not read
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
+
+def user_import():
+    pf_objective_button_a.bind_button("0x0AA54CC0")
+    pf_placement_button_a.bind_button("0x0AA54CC0")
 
 script main():
     pf_objective_button_a.announce()
     pf_placement_button_a.arm()
-    sleep_until(pf_placement_button_a.used())
+    sleep_until(pf_objective_button_a.is_complete())
+    sleep(4)  # open value: from one capture run
+    bundle_f385d0ca.ending_line()
+    sleep_until(bundle_f385d0ca.ending_line_done())
+    sleep(1)  # open value: from one capture run
+    bundle_f385d0ca.strength_music_stop()
+    bundle_f385d0ca.strength_music_mask(255)
+    sleep(1)  # open value: from one capture run
     pf_objective_button_a.finish()
-    sleep(3)  # open value: ours
+    bundle_d53aaa20.begin_shard()
+    sleep(6)  # open value: from one capture run
+    bundle_f385d0ca.shard_line()
+    sleep_until(bundle_f385d0ca.shard_line_done())
+    sleep(0.5)  # open value: from one capture run
+    bundle_f385d0ca.ascent_music()
     set_activity_complete()

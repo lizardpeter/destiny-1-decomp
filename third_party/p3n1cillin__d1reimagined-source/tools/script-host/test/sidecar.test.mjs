@@ -76,6 +76,16 @@ describe("sidecar process", { skip }, () => {
     assert.ok(on[0].text.startsWith("⚠ ASSIST (lab, synthetic): "), on[0].text);
   });
 
+  it("a sandbox answer goes out without log: lua", () => {
+    const out = run([
+      { activity: "test_cine", build: "56578", proto: 1, scripts_dir: dir.dir, type: "hello" },
+      { type: "start" },
+      { args: ["list"], type: "sandbox" },
+      { type: "end" },
+    ]);
+    assert.ok(out.some((m) => m.type === "log" && m.text.startsWith("sandbox: phases")), JSON.stringify(out));
+  });
+
   it("sends Lua notes when hello asks", () => {
     const out = run([
       { activity: "test_cine", log: "lua", scripts_dir: dir.dir, type: "hello" },

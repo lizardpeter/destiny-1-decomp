@@ -32,11 +32,23 @@ pub struct ItemDef {
     pub primary_max: u32,
     /// Armour stats an instance rolls: `(stat hash, minimum, maximum)`.
     pub rolled_stats: Vec<(u32, u32, u32)>,
+    /// The character level needed to equip it; 0 = the manifest states none.
+    pub required_level: u32,
 }
+
+/// The manifest's Attack and Defense: the primary stat of a weapon, and of a piece of armour.
+const GEAR_STATS: [u32; 2] = [368_428_387, 3_897_883_278];
+/// The manifest's two activity types of a raid: Crota's End has one of its own.
+const RAID_TYPES: [u32; 2] = [2_043_403_989, 837_773_392];
 
 impl ItemDef {
     pub fn is_engram(&self) -> bool {
         self.item_type == super::ITEM_TYPE_ENGRAM
+    }
+
+    /// A weapon or a piece of armour with a Light of its own: no ship, Sparrow, shader or emblem.
+    pub fn is_gear(&self) -> bool {
+        self.instanced && GEAR_STATS.contains(&self.primary_stat)
     }
 
     pub fn fits_class(&self, class_type: u32) -> bool {
@@ -66,9 +78,36 @@ pub struct NodeDef {
     pub is_random: bool,
     pub last_step_repeats: bool,
     pub random_repurchasable: bool,
+    /// A weapon's damage node: the step it has active is the weapon's element.
+    pub damage: bool,
+    /// A weapon or armour perk the item comes with, free; the manifest does not mark it `autoUnlocks`
+    /// (the generator sets that too).
+    pub lit_from_start: bool,
+    /// What the client's content rolls on this node; `None` for a fixed one.
+    pub roll: Option<NodeRoll>,
     pub steps: u16,
     pub prerequisites: Vec<u16>,
     pub exclusive_with: Vec<u16>,
+}
+
+/// A node the element rolls (`talent-grid-nodes.tsv`, from the client's content). `byte` is which of
+/// the element's 8 bytes at `+0x7E` it reads; nodes may share one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NodeRoll {
+    /// An option node shows option `byte % steps`, active or not, and its state byte is only ever 1
+    /// (the client walks past the steps on more). Else a multi-step node: state byte = step + 1.
+    pub option: bool,
+    pub byte: Option<u8>,
+}
+
+impl NodeDef {
+    /// The state byte of this node active at `step`.
+    pub fn state_byte(&self, step: u16) -> u8 {
+        match self.roll {
+            Some(r) if !r.option => step as u8 + 1,
+            _ => 1,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +129,12 @@ pub struct ActivityDef {
     pub activity_type: u32,
     /// `(display item hash, value)` from the activity's reward list.
     pub rewards: Vec<(u32, u32)>,
+}
+
+impl ActivityDef {
+    pub fn is_raid(&self) -> bool {
+        RAID_TYPES.contains(&self.activity_type)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,6 +183,8 @@ pub struct EngramPool {
     pub bucket: u32,
     pub legacy: bool,
     pub items: Vec<u32>,
+    /// The engrams that open this pool and no other does; empty = the engrams of its tier and bucket.
+    pub engrams: Vec<u32>,
 }
 
 /// COMMUNITY STAND-IN: a Legendary Mark grant and its limit, by the guide's activity page.
@@ -174,6 +221,7 @@ pub struct Tables {
 const ITEMS: &str = include_str!("tables/items.tsv");
 const PROGRESSIONS: &str = include_str!("tables/progressions.tsv");
 const GRIDS: &str = include_str!("tables/talent_grids.tsv");
+const ROLLS: &str = include_str!("../../../../../fixtures/56578/items/talent-grid-nodes.tsv");
 const ACTIVITIES: &str = include_str!("tables/activities.tsv");
 const REWARD_DISPLAY: &str = include_str!("tables/reward_display.tsv");
 const WEEKLY_BONUS: &str = include_str!("tables/weekly_bonus.tsv");
@@ -212,7 +260,7 @@ fn list<T: std::str::FromStr>(name: &str, line: usize, s: &str, sep: char) -> Ve
 
 fn parse_all() -> Tables {
     let mut items = HashMap::new();
-    for (n, f) in rows("items.tsv", ITEMS, 13) {
+    for (n, f) in rows("items.tsv", ITEMS, 14) {
         let p = |i: usize| -> u32 { num("items.tsv", n, f[i]) };
         let d = ItemDef {
             hash: p(0),
@@ -238,6 +286,7 @@ fn parse_all() -> Tables {
                     })
                     .collect()
             },
+            required_level: p(13),
         };
         items.insert(d.hash, d);
     }
@@ -252,6 +301,17 @@ fn parse_all() -> Tables {
             step_costs: list("progressions.tsv", n, f[4], ','),
         };
         progressions.insert(d.hash, d);
+    }
+
+    // Grid -> node -> roll; a grid with nothing to roll has a `-` row.
+    let mut rolls: HashMap<u32, HashMap<u16, NodeRoll>> = HashMap::new();
+    for (n, f) in rows("talent-grid-nodes.tsv", ROLLS, 4).filter(|(_, f)| f[0] != "grid") {
+        let grid = rolls.entry(num("talent-grid-nodes.tsv", n, f[0])).or_default();
+        if f[1] != "-" {
+            let byte: i8 = num("talent-grid-nodes.tsv", n, f[2]);
+            let roll = NodeRoll { option: f[3] == "option", byte: u8::try_from(byte).ok().filter(|b| *b < 8) };
+            grid.insert(num("talent-grid-nodes.tsv", n, f[1]), roll);
+        }
     }
 
     let mut grids = HashMap::new();
@@ -273,6 +333,9 @@ fn parse_all() -> Tables {
                         is_random: flags & 2 != 0,
                         last_step_repeats: flags & 4 != 0,
                         random_repurchasable: flags & 8 != 0,
+                        damage: flags & 16 != 0,
+                        lit_from_start: flags & 32 != 0,
+                        roll: None,
                         steps: num("talent_grids.tsv", n, p[5]),
                         prerequisites: list("talent_grids.tsv", n, p[6], '.'),
                         exclusive_with: list("talent_grids.tsv", n, p[7], '.'),
@@ -280,8 +343,17 @@ fn parse_all() -> Tables {
                 })
                 .collect()
         };
+        let mut nodes: Vec<NodeDef> = nodes;
+        let hash = num("talent_grids.tsv", n, f[0]);
+        match rolls.get(&hash) {
+            Some(r) => nodes.iter_mut().for_each(|node| node.roll = r.get(&node.index).copied()),
+            None => {
+                // Not exported: nothing is rolled, so every active node is state 1.
+                tracing::warn!("talent grid {hash} is not in talent-grid-nodes.tsv; its nodes roll nothing");
+            }
+        }
         let d = GridDef {
-            hash: num("talent_grids.tsv", n, f[0]),
+            hash,
             progression: num("talent_grids.tsv", n, f[1]),
             max_grid_level: num("talent_grids.tsv", n, f[2]),
             nodes,
@@ -406,13 +478,14 @@ fn parse_all() -> Tables {
         .map(|v| num("grimoire.tsv", 0, v.trim()))
         .expect("grimoire.tsv: no manifest total header");
 
-    let engram_pools = rows("engram_pools.tsv", ENGRAM_POOLS, 5)
+    let engram_pools = rows("engram_pools.tsv", ENGRAM_POOLS, 6)
         .map(|(n, f)| EngramPool {
             slug: f[0].to_string(),
             tier: Tier::from_tier_type(num("engram_pools.tsv", n, f[1])),
             bucket: num("engram_pools.tsv", n, f[2]),
             legacy: f[3] == "1",
             items: list("engram_pools.tsv", n, f[4], ','),
+            engrams: list("engram_pools.tsv", n, f[5], ','),
         })
         .collect();
 
@@ -448,6 +521,17 @@ fn parse_all() -> Tables {
 mod tests {
     use super::*;
 
+    /// The raids of the activity host's definitions are the activities these tables call a raid, all of them and no other.
+    #[test]
+    fn the_raids_are_the_activity_hosts() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures/56578/activities/definitions/raids.json");
+        let defs: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let hashes = defs["activities"].as_array().unwrap().iter().flat_map(|a| a["activity_hashes"].as_array().unwrap());
+        let host: std::collections::BTreeSet<u32> = hashes.map(|h| h.as_u64().unwrap() as u32).collect();
+        let here: std::collections::BTreeSet<u32> = tables().activities.values().filter(|a| a.is_raid()).map(|a| a.hash).collect();
+        assert_eq!(here, host);
+    }
+
     #[test]
     fn every_table_parses_and_is_not_empty() {
         let t = tables();
@@ -466,8 +550,13 @@ mod tests {
     #[test]
     fn every_item_grid_is_in_the_grid_table() {
         let t = tables();
+        let exported: std::collections::HashSet<u32> = ROLLS.lines().filter_map(|l| l.split('\t').next()?.parse().ok()).collect();
         for d in t.items.values().filter(|d| d.talent_grid != 0) {
+            assert!(exported.contains(&d.talent_grid), "grid {} is not in talent-grid-nodes.tsv", d.talent_grid);
             assert!(t.grids.contains_key(&d.talent_grid), "item {} grid {}", d.hash, d.talent_grid);
+            let g = &t.grids[&d.talent_grid];
+            // Every random multi-step node has its roll from the content.
+            assert!(g.nodes.iter().all(|n| n.roll.is_some() == (n.is_random && n.steps > 1)), "grid {}", g.hash);
         }
     }
 

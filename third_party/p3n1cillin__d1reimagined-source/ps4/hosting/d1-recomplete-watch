@@ -1,0 +1,23 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Lab experiment (dev keys, recomplete): after a pick set's client has launched (AH "the client launched activity"), queue the
+# pending `recompleted` lines into the set's store control, then drop the pending file once the store reports taking them.
+# If the set stops first, the pending file stays and the next store-on set for that store queues it (d1-set-run).
+RUN=$1 LOGS=$2 STORE=$3
+pend=$STORE/.recomplete-pending
+for i in $(seq 1 180); do
+  sed -E 's/\x1b\[[0-9;]*m//g' "$LOGS/activity-host.log" 2>/dev/null | grep -q 'the client launched activity' && break
+  grep -q ' stopped$' "$LOGS/set.log" 2>/dev/null && exit 0
+  sleep 5
+done
+[[ -s $pend ]] || exit 0
+cat "$pend" >> "$RUN/store-control.txt"
+echo "$(date -u +%FT%TZ) recomplete-watch: client launched; queued $(wc -l < "$pend") recompleted line(s)" >> "$LOGS/set.log"
+for i in $(seq 1 60); do
+  if sed -E 's/\x1b\[[0-9;]*m//g' "$LOGS/responder.log" | grep -q -E 'control "recompleted'; then
+    mv "$pend" "$LOGS/recomplete-done.txt"
+    echo "$(date -u +%FT%TZ) recomplete-watch: store took the recompleted line(s)" >> "$LOGS/set.log"; exit 0
+  fi
+  grep -q ' stopped$' "$LOGS/set.log" 2>/dev/null && exit 0
+  sleep 5
+done

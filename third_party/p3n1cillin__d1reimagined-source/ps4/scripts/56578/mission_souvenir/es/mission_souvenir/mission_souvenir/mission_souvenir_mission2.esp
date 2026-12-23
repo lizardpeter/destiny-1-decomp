@@ -20,5 +20,6 @@ script complete(): pass
 
 script main():
     lens_goto_funeral_objective.announce()
+    end_trigger.reset()
     sleep_until(end_trigger.is_triggered())
     lens_goto_funeral_objective.finish()

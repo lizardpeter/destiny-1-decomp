@@ -13,7 +13,7 @@
 
 namespace d1_report {
 
-// Writes %DESKTOP%\D1Reimagined-report-<time>.zip holding report.txt (a summary, launcher version, RELEASE.txt, `checks`), system.txt
+// Writes %DESKTOP%\ProjectTiger-report-<time>.zip holding report.txt (a summary, launcher version, RELEASE.txt, `checks`), system.txt
 // (the PC's facts), windows-events.txt (Windows' records of our programs), the logs and small files of the last run and its sibling,
 // the previous two runs' logs, and the launcher's own logs and timeline, .err files first, with user paths redacted and the tester
 // key and server address hidden. Never game files, frames, the manifest, the ELF,
@@ -38,6 +38,10 @@ std::wstring writeTo(const std::wstring& root, const std::string& releaseLabel, 
 // What the launcher knows of the last session: its mode, session, start time, last outcome and what it saw of the emulator. Destiny.exe
 // fills it as a session goes; the report's summary and system.txt read it. UI thread only.
 d1l::SessionFacts& sessionFacts();
+
+// Whether a report holds the session's play trace (playtrace.txt, from the run folder or, for a mission1 session, its sibling folder). The
+// launcher sets it from the tester terms: true exactly while they are accepted. Off at start.
+void setIncludePlayTrace(bool include);
 
 // What the report hides on this PC: the user's folders (%USERPROFILE%, %LOCALAPPDATA%, %APPDATA%, %HOMESHARE%, OneDrive, and
 // Desktop, Documents and Downloads when they are elsewhere), the user name and the computer name, each also in the ANSI code page.
@@ -66,9 +70,11 @@ std::string networkSetupLogText(unsigned long long notBefore, bool& fresh);
 // emulator.log (or boot\emulator.log); with none there, the emulator's live log if it was written within `maxLiveAgeSeconds` (the caller passes the session's age, so an earlier start's error is never read). "" when none.
 // One read per call: the caller reads it once per failure, on the thread that already does the failure work.
 std::string emulatorLogForFailure(const std::wstring& runFolder, const std::wstring& root, unsigned long long maxLiveAgeSeconds);
-
 // The previous start log's path for a start log's path: destiny-launcher.log -> destiny-launcher.prev.log.
 std::wstring previousLogPath(const std::wstring& launcherLog);
+
+// The "game" folder of paths.json ("" without one).
+std::wstring gameFolderFromPathsJson();
 
 // The folder that holds the launcher's own logs (%LOCALAPPDATA%\d1reimagined).
 std::wstring launcherLogFolder();

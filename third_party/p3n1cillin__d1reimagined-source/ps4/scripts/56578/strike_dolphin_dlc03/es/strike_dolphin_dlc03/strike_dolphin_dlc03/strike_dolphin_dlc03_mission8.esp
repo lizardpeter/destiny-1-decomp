@@ -20,6 +20,7 @@ script complete(): pass
 
 script main():
     obj_r1_s2_strike2_phase05_m2.announce()
+    pt_awaken_boss01.reset()
     sleep_until(pt_awaken_boss01.is_triggered())
     enc_dolphin_dome_hive_dlc03.begin_boss()
     sleep_until(enc_dolphin_dome_hive_dlc03.boss_dead())

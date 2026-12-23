@@ -49,7 +49,7 @@ const STRIKES = [
       ["phase_m4_uppercitadel_close", "uppercitadel"],
     ],
     objectives: ["phase_m4_hellmouth_goto.pf_objective_hellmouth_goto", "phase_m4_hellmouth.pf_objective_hellmouth_henge_goto", "phase_m4_hellmouth.pf_objective_hellmouth_henge_kill", "phase_m4_uppercitadel_goto.pf_objective_uppercitadel_goto", "phase_m4_uppercitadel.pf_objective_uppercitadel_trigger", "phase_m4_uppercitadel.pf_objective_uppercitadel_clear", "phase_m4_uppercitadel.pf_objective_uppercitadel_relic", "phase_m4_uppercitadel_darkness.pf_objective_uppercitadel_kill"],
-    encounters: { enc_uppercitadel_m4: 0x502ef696 },
+    encounters: { enc_hellmouth_amb1: 0xbb01bfea, enc_uppercitadel_m4: 0x502ef696 },
     regions: { accelerator: 8, hellmouth: 16, uppercitadel: 96 },
     minMembers: 40,
   },
@@ -158,6 +158,8 @@ function declaredMembersProblems(bs, scripts, activity, content, phaseBundle) {
         }
         // an interactable (or device, capturable) is a host-side handle bound to an object row by the script
         if (STAND_IN_ROW_TYPE[type]) continue;
+        // an activity flag is on the players, bound by identifier: no row
+        if (type === "activity_flag") continue;
         const want = NATIVE_ROW_TYPE[type] ? types[NATIVE_ROW_TYPE[type]] : undefined;
         if (want === undefined) {
           problems.push(`${where}: ${name} has the type ${type}, which has no row type`);

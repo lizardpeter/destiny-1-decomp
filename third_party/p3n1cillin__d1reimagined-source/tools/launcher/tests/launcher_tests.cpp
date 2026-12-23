@@ -7,6 +7,7 @@
 #include <string>
 
 #include "d1l/bindings.h"
+#include "d1l/hosted.h"
 #include "d1l/json.h"
 #include "d1l/pwsh_path.h"
 #include "d1l/session.h"
@@ -131,6 +132,15 @@ int main() {
     const Command tower = sessionCommand(Session::Tower, "pwsh.exe", "s.ps1", "n", "my dir/launcher.env", true);
     EXPECT(tower.line() == "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File s.ps1 -Session tower -Name n -Settings \"my dir/launcher.env\" -DryRun");
     EXPECT(std::string(sessionId(Session::Mission1)) == "mission1");
+    // Play together: only the Orbit session becomes "together"; off, every command is as it was.
+    EXPECT(sessionCommand(Session::Orbit, "pwsh.exe", "s.ps1", "n", "", false, 0, false, 0, true).line() ==
+           "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File s.ps1 -Session together -Name n");
+    EXPECT(sessionCommand(Session::Tower, "pwsh.exe", "s.ps1", "n", "", false, 0, false, 0, true).line() == sessionCommand(Session::Tower, "pwsh.exe", "s.ps1", "n", "", false).line());
+    EXPECT(sessionCommand(Session::Orbit, "pwsh.exe", "s.ps1", "n", "", false, 0, false, 0, false).line() == sessionCommand(Session::Orbit, "pwsh.exe", "s.ps1", "n", "", false).line());
+    // The Test servers' shared set, likewise only the Orbit session.
+    EXPECT(sessionCommand(Session::Orbit, "pwsh.exe", "s.ps1", "n", "", false, 0, false, 0, false, true).line() ==
+           "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File s.ps1 -Session test-together -Name n");
+    EXPECT(sessionCommand(Session::Tower, "pwsh.exe", "s.ps1", "n", "", false, 0, false, 0, false, true).line() == sessionCommand(Session::Tower, "pwsh.exe", "s.ps1", "n", "", false).line());
     EXPECT(runName(2026, 12, 3, 4, 5, 6) == "play-20261203-040506");
 
     // The settings file.
@@ -177,13 +187,47 @@ int main() {
     EXPECT(k.at("D1_FPS") == "144" && k.at("D1_FPS_FAST_GUARD") == "2" && k.at("D1_FPS_FLOOR") == "24");
     EXPECT(k.at("D1_FULLSCREEN") == "borderless" && k.at("D1_OVERLAY") == "1" && k.at("D1_VIDEO") == "1");
     EXPECT(k.at("D1_PC_LAYOUT") == "1" && k.at("D1_MOUSE_LOOK") == "1" && k.at("D1_MOUSE_LOOK_SENS") == "0.8");
-    EXPECT(k.at("D1_KBM_PROMPTS").empty() && k.at("D1_MOUSE_INVERT_Y").empty());
+    EXPECT(k.at("D1_KBM_PROMPTS").empty() && k.at("D1_MOUSE_INVERT_Y").empty() && k.at("D1_TELEPORT").empty());
     const LauncherSettings back = settingsFromKnobs(k);
     EXPECT(back.fps == 144 && back.guard == 2 && back.floorFps == 24 && back.fullscreen == "borderless" && back.showFps);
-    EXPECT(back.pcLayout && !back.kbmPrompts && back.lookSens == "0.8");
-    // Defaults: the lab's own (video controls off, the title's rate, no guard) and the layout on.
+    EXPECT(back.pcLayout && !back.kbmPrompts && !back.teleport && back.lookSens == "0.8");
+    LauncherSettings tp;
+    tp.teleport = true;
+    EXPECT(settingsToKnobs(tp).at("D1_TELEPORT") == "1" && settingsFromKnobs(settingsToKnobs(tp)).teleport);
+    // The game language: none saved stays none; a shipped id round-trips; an id the game does not ship is ignored.
+    EXPECT(settingsFromKnobs({}).language == -1 && settingsToKnobs(settingsFromKnobs({})).at("D1_LAUNCHER_LANGUAGE").empty());
+    EXPECT(settingsFromKnobs({{"D1_LAUNCHER_LANGUAGE", "5"}}).language == 5 && settingsFromKnobs({{"D1_LAUNCHER_LANGUAGE", "0"}}).language == 0);
+    EXPECT(settingsFromKnobs({{"D1_LAUNCHER_LANGUAGE", "17"}}).language == 17 && settingsFromKnobs({{"D1_LAUNCHER_LANGUAGE", "99"}}).language == -1);
+    { LauncherSettings it; it.language = 5; EXPECT(settingsToKnobs(it).at("D1_LAUNCHER_LANGUAGE") == "5" && settingsFromKnobs(settingsToKnobs(it)).language == 5); }
+    // "Frame rate above 30" (the 60 Hz clock patch): off by default, saved as the launcher-only key, read back.
+    EXPECT(!settingsFromKnobs({}).fps60 && settingsToKnobs(LauncherSettings{}).at("D1_LAUNCHER_FPS60").empty());
+    LauncherSettings f60;
+    f60.fps60 = true;
+    EXPECT(settingsToKnobs(f60).at("D1_LAUNCHER_FPS60") == "1" && settingsFromKnobs(settingsToKnobs(f60)).fps60);
+    // "Run without the emulator": off by default, the launcher-only key, read back.
+    EXPECT(!settingsFromKnobs({}).native && settingsToKnobs(LauncherSettings{}).at("D1_LAUNCHER_NATIVE").empty());
+    LauncherSettings nat;
+    nat.native = true;
+    EXPECT(settingsToKnobs(nat).at("D1_LAUNCHER_NATIVE") == "1" && settingsFromKnobs(settingsToKnobs(nat)).native);
+    // "Start the item manager with the launcher": off by default, the launcher-only key, read back.
+    EXPECT(!settingsFromKnobs({}).startItems && settingsToKnobs(LauncherSettings{}).at("D1_LAUNCHER_START_ITEMS").empty());
+    LauncherSettings si;
+    si.startItems = true;
+    EXPECT(settingsToKnobs(si).at("D1_LAUNCHER_START_ITEMS") == "1" && settingsFromKnobs(settingsToKnobs(si)).startItems);
+    EXPECT(!settingsFromKnobs({{"D1_LAUNCHER_START_ITEMS", "0"}}).startItems);
+    // "Automatic reports" and "Show what I'm playing in Discord": on by default (empty value), "0" when off, read back; an older D1_DISCORD=0 reads as off.
+    EXPECT(settingsFromKnobs({}).autoReports && settingsFromKnobs({}).discord);
+    EXPECT(settingsToKnobs(LauncherSettings{}).at("D1_LAUNCHER_AUTO_REPORTS").empty() && settingsToKnobs(LauncherSettings{}).at("D1_LAUNCHER_DISCORD").empty());
+    LauncherSettings quiet;
+    quiet.autoReports = false;
+    quiet.discord = false;
+    EXPECT(settingsToKnobs(quiet).at("D1_LAUNCHER_AUTO_REPORTS") == "0" && settingsToKnobs(quiet).at("D1_LAUNCHER_DISCORD") == "0");
+    EXPECT(!settingsFromKnobs(settingsToKnobs(quiet)).autoReports && !settingsFromKnobs(settingsToKnobs(quiet)).discord);
+    EXPECT(settingsFromKnobs(settingsToKnobs(LauncherSettings{})).autoReports && settingsFromKnobs(settingsToKnobs(LauncherSettings{})).discord);
+    EXPECT(!settingsFromKnobs({{"D1_DISCORD", "0"}}).discord && settingsFromKnobs({{"D1_DISCORD", "1"}}).discord);
+    // Defaults: the video controls on at 1920x1080 too, the title's rate, no guard, and the layout on.
     const auto d = settingsToKnobs(LauncherSettings{});
-    EXPECT(d.at("D1_VIDEO") == "0" && d.at("D1_FPS").empty() && d.at("D1_FPS_FAST_GUARD").empty());
+    EXPECT(d.at("D1_VIDEO") == "1" && d.at("D1_FPS").empty() && d.at("D1_FPS_FAST_GUARD").empty());
     EXPECT(settingsFromKnobs({}).pcLayout && settingsFromKnobs({}).fps == -1);
     // Layout off unsets everything it brings, and uncapped is 0 (not unset).
     LauncherSettings off;
@@ -213,6 +257,14 @@ int main() {
     EXPECT(keyNameFromVirtualKey(0x1B, false).empty() && keyNameFromVirtualKey(0x73, false).empty());
     EXPECT(keyNameFromVirtualKey(0x2E, false).empty() && keyNameFromVirtualKey(0x6B, false).empty());
     EXPECT(keyLabel("lshift") == "Left Shift" && keyLabel("q") == "Q");
+    // Side buttons and the wheel (#1369), by the names the emulator's input config reads.
+    EXPECT(keyNameFromMouse(0x020B, 1u << 16) == "sidebuttonback" && keyNameFromMouse(0x020D, 2u << 16) == "sidebuttonforward");
+    EXPECT(keyNameFromMouse(0x020A, 120u << 16) == "mousewheelup" && keyNameFromMouse(0x020A, 0xFF88u << 16) == "mousewheeldown");
+    EXPECT(keyNameFromMouse(0x020E, 120u << 16) == "mousewheelright" && keyNameFromMouse(0x0207, 0).empty());
+    EXPECT(keyLabel("sidebuttonback") == "Mouse 4" && keyLabel("mousewheeldown") == "Wheel Down");
+    keys["jump"] = "mousewheelup";
+    EXPECT(parseBindings(writeBindingsIni(keys)) == keys);
+    EXPECT(writeBindingsIni(keys).find("triangle = mousewheelup") == std::string::npos);
 
     // JSON: a config.json read, edited and written back keeps its other members and number text.
     Json cfg;
@@ -292,10 +344,99 @@ int main() {
         EXPECT(pathWithFirst(L"C:\\Windows", L"") == L"C:\\Windows");
     }
 
+    {
+        using namespace d1l;
+        EXPECT(pathIsInside(L"C:\\x\\rel\\bin\\shadPS4\\shadPS4.exe", L"C:\\x\\rel\\bin\\shadPS4"));
+        EXPECT(pathIsInside(L"c:/X/Rel/bin/shadps4/ShadPS4.exe", L"C:\\x\\rel\\bin\\shadPS4\\"));  // slash style, case, trailing separator
+        EXPECT(pathIsInside(L"C:\\x\\rel\\bin\\servers\\d1-relay.exe", L"C:\\x\\rel"));
+        EXPECT(!pathIsInside(L"C:\\x\\rel2\\shadPS4.exe", L"C:\\x\\rel"));              // a sibling that shares the start of the name
+        EXPECT(!pathIsInside(L"C:\\x\\rel", L"C:\\x\\rel"));                             // the folder itself
+        EXPECT(!pathIsInside(L"C:\\x\\rel\\", L"C:\\x\\rel"));
+        EXPECT(!pathIsInside(L"D:\\Other\\shadPS4.exe", L"C:\\x\\rel"));
+        EXPECT(!pathIsInside(L"C:\\x\\rel\\a.exe", L""));
+        EXPECT(!pathIsInside(L"", L"C:\\x\\rel"));
+    }
+
+    {
+        using namespace d1l;
+        const std::string refusal = "Start-D1Session.ps1: This install's own game or servers are still running: shadPS4 (process id 7, C:\\x\\shadPS4.exe). Close the game window.";
+        EXPECT(installStillRunningRefusal(refusal));
+        EXPECT(installStillRunningRefusal("x\nThe install's emulator and server folders could not be read, so any program with these names counts as running: shadPS4 (process id 7)"));
+        EXPECT(!installStillRunningRefusal("Refusing to start: something else"));
+        EXPECT(!installStillRunningRefusal(""));
+        const std::string said = windowFailureText("", "", refusal, "log.txt", true, true, {});
+        EXPECT(said.find("still running") != std::string::npos && said.find("crash report") == std::string::npos);
+        EXPECT(said.find("C:") == std::string::npos && said.find("process id") == std::string::npos);  // no path, no id
+        EXPECT(windowFailureText("", "", "disk full", "log.txt", true, true, {}).find("crash report") != std::string::npos);
+    }
+
+    {
+        using namespace d1l;
+        EXPECT(monitorFpsCap(100) == 97 && monitorFpsCap(144) == 141 && monitorFpsCap(60) == 57 && monitorFpsCap(0) == -1 && monitorFpsCap(1) == -1);
+        EXPECT(monitorFpsCap(20) == 30 && monitorFpsCap(5000) == 1000);
+        EXPECT(resolveMonitorFps("D1_FPS=monitor\nD1_OVERLAY=1\n", 100) == "D1_OVERLAY=1\nD1_FPS=97\n");
+        EXPECT(resolveMonitorFps("D1_FPS=monitor\n", 0).empty() && resolveMonitorFps("D1_FPS=60\n", 100) == "D1_FPS=60\n");
+        LauncherSettings m;
+        m.fps = kFpsMatchMonitor;
+        {  // the Controls page saves its own keys only; the layout off takes its mouse layers and the prompts with it
+            std::map<std::string, std::string> file = {{"D1_LAUNCHER_LANGUAGE", "4"}, {"D1_FPS", "120"}, {"D1_LAUNCHER_WIDTH", "2560"}};
+            LauncherSettings c;
+            c.kbmPrompts = true;
+            c.lookSens = "0.6";
+            setControlsKnobs(file, c);
+            EXPECT(file.at("D1_LAUNCHER_LANGUAGE") == "4" && file.at("D1_FPS") == "120" && file.at("D1_LAUNCHER_WIDTH") == "2560" && !file.count("D1_FULLSCREEN"));
+            EXPECT(file.at("D1_PC_LAYOUT") == "1" && file.at("D1_MOUSE_LOOK") == "1" && file.at("D1_KBM_PROMPTS") == "1" && file.at("D1_MOUSE_LOOK_SENS") == "0.6");
+            c.pcLayout = false;
+            setControlsKnobs(file, c);
+            EXPECT(file.at("D1_PC_LAYOUT").empty() && file.at("D1_MOUSE_LOOK").empty() && file.at("D1_KBM_PROMPTS").empty() && !settingsFromKnobs(file).pcLayout);
+        }
+        {  // the Game page saves its own keys only; Discord turned on drops an older D1_DISCORD=0, another value of the tester's own stays
+            std::map<std::string, std::string> file = {{"D1_LAUNCHER_LANGUAGE", "4"}, {"D1_FPS", "120"}, {"D1_DISCORD", "0"}};
+            LauncherSettings g = settingsFromKnobs(file);
+            EXPECT(!g.discord);
+            g.discord = true;
+            g.native = true;
+            setGameKnobs(file, g);
+            EXPECT(settingsFromKnobs(file).discord && settingsFromKnobs(file).native && settingsFromKnobs(file).towerNpcs && !file.count("D1_DISCORD"));
+            EXPECT(file.at("D1_LAUNCHER_LANGUAGE") == "4" && file.at("D1_FPS") == "120" && !file.count("D1_PC_LAYOUT") && !file.count("D1_LAUNCHER_WIDTH"));
+            file["D1_DISCORD"] = "1";
+            setGameKnobs(file, g);
+            EXPECT(file.at("D1_DISCORD") == "1");
+            g.discord = false;
+            setGameKnobs(file, g);
+            EXPECT(!settingsFromKnobs(file).discord);
+        }
+        {  // the Display page saves its own keys only
+            std::map<std::string, std::string> file = {{"D1_LAUNCHER_LANGUAGE", "4"}, {"D1_MOUSE_LOOK_SENS", "0.6"}, {"D1_LAUNCHER_DISCORD", "0"}, {"D1_FPS", "60"}};
+            LauncherSettings d;
+            d.width = 2560;
+            d.height = 1440;
+            d.fps60 = true;
+            setDisplayKnobs(file, d);
+            EXPECT(file.at("D1_LAUNCHER_LANGUAGE") == "4" && file.at("D1_MOUSE_LOOK_SENS") == "0.6" && file.at("D1_LAUNCHER_DISCORD") == "0");
+            EXPECT(file.at("D1_LAUNCHER_WIDTH") == "2560" && file.at("D1_LAUNCHER_FPS60") == "1" && file.count("D1_FPS") == 0 && file.count("D1_PC_LAYOUT") == 0);
+            d.fps = kFpsMatchMonitor;
+            setDisplayKnobs(file, d);
+            EXPECT(file.at("D1_FPS") == "monitor" && settingsFromKnobs(file).fps == kFpsMatchMonitor && settingsFromKnobs(file).language == 4);
+        }
+        EXPECT(settingsToKnobs(m).at("D1_FPS") == "monitor" && settingsFromKnobs(settingsToKnobs(m)).fps == kFpsMatchMonitor);
+        EXPECT(parseKnobs("D1_FPS=monitor\n").count("D1_FPS") == 1);
+    }
+
     if (failures) {
         std::fprintf(stderr, "%d failure(s)\n", failures);
         return 1;
     }
     std::puts("launcher_tests: all passed");
+    // The Playing screen text: every route says to Alt+Tab to End session; Items is named only on Our servers (not on the mission text).
+    for (const bool mission : {false, true}) {
+        for (const bool hostedStart : {false, true}) {
+            const std::string d = playingDetail(mission, hostedStart);
+            EXPECT(d.find("Alt+Tab") != std::string::npos && d.find("End session") != std::string::npos);
+            EXPECT((d.find("Items") != std::string::npos) == (hostedStart && !mission));
+        }
+    }
+    EXPECT(std::string(playingTitle(true)) == "Your mission is running" && std::string(playingTitle(false)) == "The game is running");
+
     return 0;
 }

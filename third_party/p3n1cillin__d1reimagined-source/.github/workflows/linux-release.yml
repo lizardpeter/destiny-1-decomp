@@ -1,0 +1,180 @@
+# Builds the Linux release zip from a published (Windows) tester release.
+# It runs by itself when a tester release is published (the tag comes from the release and the zip is attached to it). A tester
+# release is a non-pre-release whose tag is vX.Y.Z, the tags rolling-release.yml creates; any other published release (a
+# deps-* build input, a pre-release, a weekly progress release) is skipped by the gate job with a notice, not failed.
+# To redo one by hand: Actions > linux-release > Run workflow.
+#   release_tag:   tag of the project-tiger-source release whose zip is the base, e.g. v0.1.12
+#   emulator_repo: where the shadPS4 AppImage was published (its release asset)
+#   emulator_tag:  the emulator release to take the AppImage from. Empty: d1-<commit> if it exists, else d1-latest.
+#                  Either way the release must be of the emulator commit the base zip's RELEASE.txt names, or the run fails.
+# The result (ProjectTiger-linux-<version>.zip + SHA256SUMS-linux.txt) is uploaded as a workflow artifact and,
+# if upload=true, attached to the same release by a second job (the only one that can write).
+name: linux-release
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:   { description: "Source release tag (base zip)", required: true }
+      emulator_repo: { description: "Emulator repo", required: true, default: "p3n1cillin/project-tiger-shadps4" }
+      emulator_tag:  { description: "Emulator release tag with the Linux AppImage zip (empty: d1-<commit>, else d1-latest)", required: false, default: "" }
+      upload:        { description: "Attach the Linux zip to the source release", type: boolean, default: false }
+permissions:
+  contents: read
+jobs:
+  gate:
+    runs-on: ubuntu-22.04
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    env:
+      EVENT_NAME: ${{ github.event_name }}
+      RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+      PRERELEASE: ${{ github.event.release.prerelease }}
+    steps:
+      - name: Only tester releases get a Linux zip
+        id: gate
+        run: |
+          if [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$PRERELEASE" != true ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT_NAME" = workflow_dispatch ]; then
+            echo "::error::release_tag '$RELEASE_TAG' is not a tester release tag (vX.Y.Z)"
+            exit 1
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipped: release '$RELEASE_TAG' (pre-release: ${PRERELEASE:-false}) is not a tester release (tag vX.Y.Z, not a pre-release); there is no Linux zip to build."
+          fi
+
+  linux-zip:
+    needs: gate
+    if: ${{ needs.gate.outputs.run == 'true' }}
+    # an older Ubuntu keeps the servers runnable on older distros (glibc is forward-compatible only)
+    runs-on: ubuntu-22.04
+    env:
+      # inputs reach the scripts only through the environment, never pasted into them
+      RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+      EMULATOR_REPO: ${{ inputs.emulator_repo || 'p3n1cillin/project-tiger-shadps4' }}
+      EMULATOR_TAG: ${{ inputs.emulator_tag }}
+    outputs:
+      version: ${{ steps.base.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: "${{ inputs.release_tag || github.event.release.tag_name }}" }
+      - name: Tools
+        run: (sudo apt-get -o Acquire::Retries=3 update || echo "::warning::apt-get update reported an error; installing from the index that was fetched") && sudo apt-get -o Acquire::Retries=3 install -y protobuf-compiler libatomic1 uuid-dev pkg-config zip unzip
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: tools/launcher/ui/package-lock.json
+      - name: Build the launcher UI (the React screen the Windows launcher shows)
+        working-directory: tools/launcher/ui
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+          npm run build
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the servers
+        working-directory: ps4/d1-server
+        env:
+          RUSTFLAGS: "-C link-arg=-latomic"
+        run: cargo build --locked --release -p d1-activity-host -p d1-oracle -p d1-pkg -p d1-relay -p d1-responder -p shadnet-server
+      - name: Collect server binaries
+        run: |
+          mkdir -p linux-servers
+          for b in d1-activity-host d1-oracle d1-pkg d1-relay d1-responder shadnet-server; do
+            install -m 755 "ps4/d1-server/target/release/$b" linux-servers/
+          done
+      - name: Fetch the Windows base zip; read its version and emulator commit
+        id: base
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            # Releases before the rename carry only the D1Reimagined-tester zip; newer ones carry both names (identical bytes).
+            gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern 'ProjectTiger-tester-*.zip' --output base.zip --clobber && break
+            gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern 'D1Reimagined-tester-*.zip' --output base.zip --clobber && break
+            [ "$i" = 10 ] && { echo "::error::no ProjectTiger-tester zip on release $RELEASE_TAG"; exit 1; }
+            echo "base zip not there yet, retrying in 60 s"; sleep 60
+          done
+          rel="$(unzip -Z1 base.zip | grep -E '(^|/)RELEASE\.txt$' | head -n 1)"
+          test -n "$rel" || { echo "::error::the base zip has no RELEASE.txt"; exit 1; }
+          unzip -p base.zip "$rel" > base-RELEASE.txt
+          version="$(head -n 1 base-RELEASE.txt | sed -E 's/^(Project Tiger|D1 Reimagined) tester release //')"
+          commit="$(sed -n 's/^Emulator commit ([^)]*): *\([0-9a-f]\{7,40\}\).*/\1/p' base-RELEASE.txt | head -n 1)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::no release version in RELEASE.txt line 1"; exit 1; }
+          test -n "$commit" || { echo "::error::RELEASE.txt names no emulator commit"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "base: $version, emulator commit $commit"
+      - name: Fetch the AppImage of that emulator commit
+        id: emu
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ steps.base.outputs.commit }}
+        run: |
+          short="${COMMIT:0:7}"
+          tag="$EMULATOR_TAG"
+          if [[ -z "$tag" ]]; then
+            if gh release view "d1-$short" --repo "$EMULATOR_REPO" > /dev/null 2>&1; then tag="d1-$short"; else tag="d1-latest"; fi
+          fi
+          # the release must be of the base's emulator commit: its target commit, or its name (d1-latest's is "d1 latest (<sha7>, <date>)")
+          target="$(gh release view "$tag" --repo "$EMULATOR_REPO" --json targetCommitish --jq .targetCommitish)"
+          title="$(gh release view "$tag" --repo "$EMULATOR_REPO" --json name --jq .name)"
+          if [[ "$target" != "$COMMIT"* && "$title" != *"$short"* ]]; then
+            echo "::error::emulator release $tag is $title (target $target), not the release's emulator commit $COMMIT. Publish a d1-$short release of that commit's Linux AppImage, or pass its tag."
+            exit 1
+          fi
+          # the emulator's CI publishes shadps4-d1-linux-appimage.zip (built on Ubuntu 24.04, so it runs on older systems than a rolling distro's build)
+          gh release download "$tag" --repo "$EMULATOR_REPO" --pattern 'shadps4-d1-linux-appimage.zip' --output emu.zip
+          unzip -q -o emu.zip -d emu
+          app="$(find emu -name '*.AppImage' | head -n 1)"
+          test -n "$app" && cp "$app" shadPS4.AppImage && chmod +x shadPS4.AppImage
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Assemble
+        env:
+          VERSION: ${{ steps.base.outputs.version }}
+          COMMIT: ${{ steps.base.outputs.commit }}
+          EMU_TAG: ${{ steps.emu.outputs.tag }}
+        run: |
+          bash linux/make-linux-release.sh --base base.zip --servers linux-servers \
+            --appimage shadPS4.AppImage --linux-src linux --ui-dist tools/launcher/ui/dist --emulator-commit "$COMMIT" \
+            --emulator-note "AppImage from $EMULATOR_REPO release $EMU_TAG" --out "ProjectTiger-linux-$VERSION.zip"
+          sha256sum "ProjectTiger-linux-$VERSION.zip" > SHA256SUMS-linux.txt
+          cat SHA256SUMS-linux.txt
+      - name: Smoke test
+        env:
+          VERSION: ${{ steps.base.outputs.version }}
+        run: |
+          sha256sum -c SHA256SUMS-linux.txt
+          unzip -q "ProjectTiger-linux-$VERSION.zip" -d out && d=$(ls -d out/*/)
+          bash -n "$d/linux/d1-linux.sh" && bash -n "$d/linux/d1-bootstrap.sh" && python3 -I -m py_compile "$d/linux/d1-launcher.py" "$d/linux/d1_ui_bridge.py"
+          test -f "$d/linux/ui/index.html"
+          test -x "$d/bin/linux/shadPS4.AppImage" && test -x "$d/bin/linux/servers/d1-relay"
+          grep -q "^Linux build: .*emulator commit $(sed -n 's/^Emulator commit ([^)]*): *\([0-9a-f]*\).*/\1/p' base-RELEASE.txt)" "$d/RELEASE.txt"
+          (cd "$d" && sha256sum -c SHA256SUMS.txt --quiet)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ProjectTiger-linux
+          path: |
+            ProjectTiger-linux-${{ steps.base.outputs.version }}.zip
+            SHA256SUMS-linux.txt
+
+  attach:
+    # the only job that can write: it attaches what linux-zip built to the source release
+    if: ${{ github.event_name == 'release' || inputs.upload }}
+    needs: linux-zip
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+      VERSION: ${{ needs.linux-zip.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { name: ProjectTiger-linux }
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c SHA256SUMS-linux.txt
+          gh release upload "$RELEASE_TAG" "ProjectTiger-linux-$VERSION.zip" SHA256SUMS-linux.txt --clobber --repo "$GITHUB_REPOSITORY"

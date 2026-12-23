@@ -22,8 +22,11 @@
 #include <thread>
 
 #include "bug_report.h"
+#include "d1l/file_guard.h"
+#include "d1l/ingame_report.h"
 #include "d1l/json.h"
 #include "d1l/report.h"
+#include "d1l/report_reply.h"
 #include "d1l/session.h"
 #include "d1l/tester_id.h"
 #include "d1l/diag.h"
@@ -127,8 +130,9 @@ std::optional<std::string> lastActivity() {
     const std::wstring appdata = d1lw::envVar(L"APPDATA");
     if (appdata.empty()) return std::nullopt;
     d1l::Session s = d1l::Session::Orbit;
-    if (!d1l::parseLastSession(d1lw::readFile(appdata + L"\\d1reimagined\\launcher-state.txt"), s)) return std::nullopt;
-    return std::string(d1l::sessionId(s));
+    const std::string state = d1lw::readFile(appdata + L"\\d1reimagined\\launcher-state.txt");
+    if (!d1l::parseLastSession(state, s)) return std::nullopt;
+    return std::string(d1l::sessionId(s));  // the bare session id: the report site may validate it (the activity index is in report.txt's session line)
 }
 
 std::string nowIsoUtc() {
@@ -153,6 +157,7 @@ std::string testerId;      // set by setTesterId (the UI thread)
 struct Result {
     d1l::SendOutcome outcome = d1l::SendOutcome::NetworkError;
     std::string id, serverError;
+    int status = 0;  // the HTTP status (0: no answer, or nothing was sent)
 };
 
 struct Handle {
@@ -199,21 +204,29 @@ int httpPost(const std::wstring& url, const std::wstring& contentType, const std
     if (!WinHttpReceiveResponse(request.h, nullptr)) return 0;
     DWORD status = 0, size = sizeof status;
     if (!WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX)) return 0;
-    response.clear();
-    for (;;) {
-        DWORD avail = 0;
-        if (!WinHttpQueryDataAvailable(request.h, &avail) || avail == 0) break;
-        char buf[4096];
+    response = d1l::readReportReply([&](char* buf, size_t wanted, size_t& sizeRead) {
         DWORD got = 0;
-        if (!WinHttpReadData(request.h, buf, std::min<DWORD>(avail, sizeof buf), &got) || got == 0) break;
-        if (response.size() < 16 * 1024) response.append(buf, got);
-    }
+        const bool ok = WinHttpReadData(request.h, buf, static_cast<DWORD>(wanted), &got) != FALSE;
+        sizeRead = got;
+        return ok;
+    });
     return static_cast<int>(status);
+}
+
+// Whether the player is on their own local servers right now (the probe is set once at start): a report made now is local.
+std::atomic<bool (*)()> localServersProbe{nullptr};
+bool onLocalServers() {
+    const auto probe = localServersProbe.load();
+    return probe && probe();
 }
 
 // One attempt: builds the request and sends it.
 Result sendOnce(const std::string& metaJson, const std::string& zipName, const std::string& zipBytes, int timeoutMs = 60000) {
     Result r;
+    if (onLocalServers() || d1l::isLocalServersMeta(metaJson)) {  // a local report never reaches the hosted report endpoint (the callers save it instead)
+        r.outcome = d1l::SendOutcome::LocalOnly;
+        return r;
+    }
     std::string boundary, body;
     bool unique = false;
     for (int i = 0; i < 16 && !unique; ++i) {  // a boundary that occurs nowhere in the body
@@ -234,6 +247,7 @@ Result sendOnce(const std::string& metaJson, const std::string& zipName, const s
     std::string response;
     const int status = httpPost(widen(d1l::kReportEndpoint), widen(d1l::multipartContentType(boundary)), body, response, timeoutMs);
     r.outcome = d1l::outcomeFromStatus(status);
+    r.status = status;
     if (r.outcome == d1l::SendOutcome::Created) {
         r.id = d1l::parseReportId(response);  // may be empty: a 201 is still a sent report
     } else if (r.outcome == d1l::SendOutcome::BadRequest) {
@@ -254,23 +268,28 @@ fs::path pendingDir() {
 }
 
 // Keeps a report for later, with the attempts already made (1: the Send that failed; the cap of 3 counts it). <stem>.zip, <stem>.json (written last: it marks the report as complete) and <stem>.state.
-bool savePending(const std::string& metaJson, const std::string& zipBytes, int attempts) {
+// Returns the entry's base path (<dir>\<stem>), or an empty path when it could not be kept. The writing is d1l::savePendingEntry (whole files, .json last).
+fs::path savePending(const std::string& metaJson, const std::string& zipBytes, int attempts) {
     const fs::path dir = pendingDir();
     std::array<std::uint8_t, 16> rnd{};
-    if (dir.empty() || !randomBytes(rnd)) return false;
+    if (dir.empty() || !randomBytes(rnd)) return {};
     std::string stem = d1l::uuid4FromBytes(rnd);
     stem.erase(std::remove(stem.begin(), stem.end(), '-'), stem.end());
-    d1lw::makeDirs(dir.wstring());
-    const std::wstring base = (dir / widen(stem)).wstring();
-    return d1lw::writeFile(base + L".zip", zipBytes) && d1lw::writeFile(base + L".state", d1l::writePendingState(attempts)) && d1lw::writeFile(base + L".json", metaJson);
+    return d1l::savePendingEntry(dir, stem, metaJson, zipBytes, attempts);
 }
 
-void removePending(const fs::path& base) {
-    for (const wchar_t* ext : {L".json", L".zip", L".state"}) DeleteFileW((base.wstring() + ext).c_str());
+void removePending(const fs::path& base) { d1l::removePendingEntry(base); }
+
+// A fresh upload_uid (UUIDv4, CSPRNG: BCryptGenRandom); "" when the system has no random bytes.
+std::string newUploadUid() {
+    std::array<std::uint8_t, 16> rnd{};
+    return randomBytes(rnd) ? d1l::uuid4FromBytes(rnd) : std::string();
 }
 
 std::mutex noticeLock;
 std::string noticeText;
+std::string autoSentText;
+HWND noticeWindow = nullptr;
 std::atomic<bool> retryRunning{false};
 std::mutex autoLock;
 std::condition_variable autoCv;
@@ -294,7 +313,7 @@ d1l::ReportMeta buildMetaBase(const Inputs& in, const std::string& kind, const d
     m.launcherVersion = D1L_VERSION;
     m.os = osText();
     m.cpu = cpuText();
-    m.gpu = gpuText();
+    m.gpu = gpuText();  // the Windows primary adapter (report.txt lists every adapter); replaced below by the emulator log's GPU_Model
     m.ramGb = ramGb();
     m.activity = lastActivity();
     m.occurredAt = nowIsoUtc();
@@ -304,18 +323,58 @@ d1l::ReportMeta buildMetaBase(const Inputs& in, const std::string& kind, const d
     // (beside the logs, or in boot\: see d1l::relaySessionFiles)
     // Only the current start log's run counts: a previous run's id goes into report.txt's notes instead (bug_report.cpp).
     bool fromPrevious = false;
-    if (const std::wstring run = d1_report::lastRunFolder(in.launcherLog, &fromPrevious, sessionSnapshot.startedFileTime); !run.empty()) {
+    const std::wstring run = d1_report::lastRunFolder(in.launcherLog, &fromPrevious, sessionSnapshot.startedFileTime);
+    if (!run.empty()) {
         relay = d1l::chooseRelaySession(fromPrevious, d1_report::relaySessionOf(run)).meta;
     }
+    // gpu: the card the emulator really rendered on (the GPU_Model line of its log); on a laptop it is not always the Windows primary adapter.
+    // An older run on this PC names the same card, so the run folder's log counts even when it is the previous start's.
+    if (const std::string model = d1l::gpuFromEmulatorLog(d1_report::emulatorLogForFailure(run, in.root, 24ull * 3600)); !model.empty()) m.gpu = model;
     if (relay.empty()) relay = relaySession;
     if (!relay.empty()) m.relaySession = d1l::truncateChars(relay, 200);
+    m.localServers = sessionSnapshot.mode == "local servers" || onLocalServers();  // the last start, or right now, was on the player's own servers
     // tester: the id of the latest hosted start (a This PC start clears it). Not sent for a run folder that is the previous start's.
     if (!fromPrevious && d1l::testerIdOk(testerId)) m.tester = testerId;
     return m;
 }
 
+// The one way the three senders (the dialog, the automatic report, the in-game report) make the zip: RELEASE.txt read (never an online-only
+// file), the files collected, trimmed to the upload limit, zipped. `extra` (the in-game screenshot) is added after the trim, which is given
+// room for it, so a picture that does not shrink is never the "largest file" that gets dropped.
+enum class Pack { Ok, GatherFailed, TooLarge };
+struct Packed {
+    Pack stage = Pack::Ok;
+    std::string problem;                                // GatherFailed: collect's words
+    std::vector<std::pair<std::string, size_t>> shown;  // what the zip holds
+    std::string zip;                                    // filled for Ok and TooLarge
+    d1l::ReleaseFacts release;
+};
+Packed packReport(const Inputs& in, const d1l::SessionFacts& snapshot, const d1l::ReportFile* extra = nullptr) {
+    Packed p;
+    const std::wstring releaseFile = in.root + L"\\RELEASE.txt";
+    p.release = d1l::parseReleaseText(d1l::mayOpenForReport(GetFileAttributesW(releaseFile.c_str())) ? d1lw::readFile(releaseFile) : std::string());
+    std::vector<d1l::ReportFile> files;
+    p.problem = narrow(d1_report::collect(in.root, in.releaseLabel, in.checks, in.launcherLog, in.runRoots, files, &snapshot));
+    if (!p.problem.empty()) {
+        p.stage = Pack::GatherFailed;
+        return p;
+    }
+    const size_t budget = d1l::kReportMaxBytes - d1l::kMetaReserve;
+    const size_t room = extra ? extra->bytes.size() + 512 : 0;
+    d1l::StagedTrim t = d1l::trimReportFilesStaged(std::move(files), budget > room ? budget - room : 0);  // (collect already did: a safety)
+    if (!t.fits) p.stage = Pack::TooLarge;
+    if (extra) t.files.push_back(*extra);
+    for (const d1l::ReportFile& f : t.files) p.shown.push_back({f.name, f.bytes.size()});
+    p.zip = d1l::makeZip(t.files);
+    return p;
+}
+
+std::atomic<bool> termsInForce{false};
+std::atomic<bool> autoReportsSwitch{true};  // Settings > Automatic reports
+
 // Each saved report once; a report that was sent, rejected or given up on is removed.
 void retryPending(HWND notify) {
+    if (onLocalServers()) return;  // nothing at all is sent while playing on local servers; the saved reports wait, their attempts are not spent
     const fs::path dir = pendingDir();
     std::error_code ec;
     std::vector<fs::path> stems;
@@ -334,6 +393,8 @@ void retryPending(HWND notify) {
             ++rejected;
             continue;
         }
+        if (d1l::isLocalServersMeta(meta)) continue;  // from the player's own local servers: stays as files for them to hand over, never uploaded, never counted
+        if (!d1l::pendingMaySend(meta, zip, termsInForce, autoReportsSwitch)) continue;  // automatic, or holding a play trace, while the tester terms are not accepted: stays unsent
         // The count goes to disk before the send: a crash or a full disk cannot make a report retry for ever.
         if (before >= d1l::kPendingMaxAttempts || !d1lw::writeFile(base.wstring() + L".state", d1l::writePendingState(before + 1))) {
             removePending(base);
@@ -341,10 +402,19 @@ void retryPending(HWND notify) {
             continue;
         }
         const std::string stem = narrow(base.filename().wstring());
-        const Result r = sendOnce(meta, "D1Reimagined-report-" + stem.substr(0, 8) + ".zip", zip);
+        const Result r = sendOnce(meta, "ProjectTiger-report-" + stem.substr(0, 8) + ".zip", zip);
         const d1l::PendingStep step = d1l::pendingAfterAttempt(before, r.outcome);
         switch (step.action) {
-        case d1l::PendingAction::Sent: removePending(base); break;
+        case d1l::PendingAction::Sent:
+            removePending(base);
+            if (d1l::isAutoReportMeta(meta)) {
+                {
+                    std::lock_guard<std::mutex> g(noticeLock);
+                    autoSentText = r.id.empty() ? std::string("Report sent") : "Report sent (" + r.id + ")";
+                }
+                if (notify) PostMessageW(notify, kMsgAutoSent, 0, 0);
+            }
+            break;
         case d1l::PendingAction::Keep: break;  // its count (before + 1) is already written
         case d1l::PendingAction::DropRejected: removePending(base); ++rejected; break;
         case d1l::PendingAction::DropGaveUp: removePending(base); ++gaveUp; break;
@@ -433,6 +503,7 @@ std::string sizeText(size_t n) {
 // The meta for what is typed now, every text in it redacted like the logs.
 std::string currentMetaJson() {
     d1l::ReportMeta m = s.meta;
+    m.localServers = m.localServers || onLocalServers();
     m.description = s.description;
     const std::string c = trimmed(s.contact);
     if (!c.empty()) m.contact = c;
@@ -442,6 +513,19 @@ std::string currentMetaJson() {
 void beginSend() {
     d1_events::write(L"Send pressed in the report dialog");
     s.metaJson = currentMetaJson();
+    if (d1l::isLocalServersMeta(s.metaJson)) {  // a local report is saved on this PC (attempts 0: nothing will try it) and never sent
+        if (!savePending(s.metaJson, s.zipBytes, 0).empty()) {
+            d1_events::write(L"report saved on this PC (own local servers); not sent");
+            s.phase = Phase::Queued;
+        } else {
+            d1_events::write(L"report could not be saved (own local servers); not sent");
+            s.retryable = false;
+            s.savedForLater = false;
+            s.message = "The report could not be saved on this PC, so it was not kept. Nothing was sent.";
+            s.phase = Phase::Failed;
+        }
+        return;
+    }
     s.phase = Phase::Sending;
     s.async = std::make_shared<Async>();
     std::thread([a = s.async, meta = s.metaJson, name = s.zipName, zip = s.zipBytes] {
@@ -461,6 +545,7 @@ const wchar_t* outcomeWord(d1l::SendOutcome o) {
     case d1l::SendOutcome::RateLimited: return L"rate limited (429)";
     case d1l::SendOutcome::Unavailable: return L"server unavailable (5xx)";
     case d1l::SendOutcome::NetworkError: return L"no answer (network error)";
+    case d1l::SendOutcome::LocalOnly: return L"not sent (own local servers)";
     case d1l::SendOutcome::Other: break;
     }
     return L"an answer that is not known";
@@ -478,7 +563,7 @@ void finishSend(const Result& r) {
     }
     s.message = d1l::outcomeText(r.outcome, r.serverError);
     if (r.outcome == d1l::SendOutcome::RateLimited) {  // keep it pending: the next start tries again
-        if (savePending(s.metaJson, s.zipBytes, 1)) {
+        if (!savePending(s.metaJson, s.zipBytes, 1).empty()) {  // the meta keeps its upload_uid: the retry sends the same one
             s.savedForLater = true;
             s.message += " The report was saved, and Destiny tries again the next time it starts.";
         }
@@ -504,16 +589,43 @@ void showZip() {
 
 const char* const kIncluded =
     "The report holds facts about your PC (Windows version, processor, memory, graphics card and driver, monitors, the folders the game uses), "
-    "Windows' own crash records of our programs from the last 14 days, and the logs of the last three runs.";
+    "Windows' own crash records of our programs from the last 14 days, the logs of the last three runs, the play trace of your latest session "
+    "(your input, where your Guardian is and which screen you are in; only while the tester terms are accepted), and your install identifier "
+    "(a random number made once on this PC, not from your hardware or account).";
 
 const char* const kPrivacy =
-    "Logs can contain details about your PC. User folders and the PC name are replaced before sending. Reports are kept for 90 days; "
+    "Logs can contain details about your PC. User folders and the PC name are replaced before sending. Reports are kept for 90 days, then deleted; "
     "quote the report id to have one deleted.";
 
 }  // namespace
 
 void setRelaySession(const std::string& id) { relaySession = id; }
 void setTesterId(const std::string& id) { testerId = id; }
+
+void setTermsInForce(bool inForce) { termsInForce = inForce; }
+void setAutoReportsSwitch(bool on) { autoReportsSwitch = on; }
+
+int purgePendingForDecline() {
+    const fs::path dir = pendingDir();
+    std::error_code ec;
+    std::vector<fs::path> stems;
+    if (!dir.empty()) {
+        for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+            if (it->path().extension() == L".json" && d1l::isPendingStem(narrow(it->path().stem().wstring()))) stems.push_back(it->path().parent_path() / it->path().stem());
+        }
+    }
+    int removed = 0;
+    for (const fs::path& base : stems) {
+        const std::string meta = d1lw::readFile(base.wstring() + L".json");
+        const std::string zip = d1lw::readFile(base.wstring() + L".zip");
+        if (d1l::pendingMaySend(meta, zip, false)) continue;  // a report sent by hand without a trace stays queued
+        removePending(base);
+        ++removed;
+    }
+    return removed;
+}
+
+void setLocalServersProbe(bool (*probe)()) { localServersProbe.store(probe); }
 
 void startQuietRetry(HWND notify) {
     if (retryRunning.exchange(true)) return;
@@ -527,6 +639,18 @@ void startQuietRetry(HWND notify) {
         retryPending(notify);
         retryRunning = false;
     }).detach();
+}
+
+void setNoticeWindow(HWND notify) {
+    std::lock_guard<std::mutex> g(noticeLock);
+    noticeWindow = notify;
+}
+
+std::string takeAutoSentNote() {
+    std::lock_guard<std::mutex> g(noticeLock);
+    std::string t;
+    t.swap(autoSentText);
+    return t;
 }
 
 std::string takeNotice() {
@@ -543,25 +667,17 @@ void open(const Inputs& in, const char* kind) {
 
     // The files, as the "Save bug report" zip has them, trimmed to the size limit: gathered on a worker thread (the window keeps
     // drawing; Send is disabled until they are ready). The worker gets copies of everything it reads, taken here on the UI thread.
-    s.zipName = "D1Reimagined-report-" + stampLocal() + ".zip";
+    s.zipName = "ProjectTiger-report-" + stampLocal() + ".zip";
     s.gathering = true;
     s.gather = std::make_shared<Gather>();
     const d1l::SessionFacts sessionSnapshot = d1_report::sessionFacts();
     std::thread([g = s.gather, in, sessionSnapshot] {
-        // RELEASE.txt is read here, not on the window's thread, and never when Windows marks it online-only.
-        const std::wstring releaseFile = in.root + L"\\RELEASE.txt";
-        const d1l::ReleaseFacts release =
-            d1l::parseReleaseText(d1l::mayOpenForReport(GetFileAttributesW(releaseFile.c_str())) ? d1lw::readFile(releaseFile) : std::string());
-        std::vector<d1l::ReportFile> files;
-        std::string problem = narrow(d1_report::collect(in.root, in.releaseLabel, in.checks, in.launcherLog, in.runRoots, files, &sessionSnapshot));
-        std::vector<std::pair<std::string, size_t>> shown;
-        std::string zip;
-        if (problem.empty()) {
-            d1l::StagedTrim t = d1l::trimReportFilesStaged(std::move(files), d1l::kReportMaxBytes - d1l::kMetaReserve);  // (collect already did: a safety)
-            if (!t.fits) problem = "The report is too large to send.";
-            for (const d1l::ReportFile& f : t.files) shown.push_back({f.name, f.bytes.size()});
-            zip = d1l::makeZip(t.files);
-        }
+        // The files, the release and the zip: the shared packer (packReport), here on the worker, never the window's thread.
+        Packed packed = packReport(in, sessionSnapshot);
+        std::string problem = packed.stage == Pack::GatherFailed ? packed.problem : packed.stage == Pack::TooLarge ? "The report is too large to send." : std::string();
+        const d1l::ReleaseFacts release = packed.release;
+        std::vector<std::pair<std::string, size_t>> shown = std::move(packed.shown);
+        std::string zip = std::move(packed.zip);
         std::lock_guard<std::mutex> guard(g->lock);
         g->problem = std::move(problem);
         g->files = std::move(shown);
@@ -573,6 +689,7 @@ void open(const Inputs& in, const char* kind) {
     // The facts of this PC; the whole meta is redacted when it is built for sending (currentMetaJson).
     // (release and emulator_rev come from the worker's RELEASE.txt read: pollGather)
     s.meta = buildMetaBase(in, s.kind, sessionSnapshot);
+    s.meta.uploadUid = newUploadUid();  // once for this report: every Send press in this dialog, and the queued copy, carry it
     if (s.meta.installId.empty()) s.installProblem = "Destiny could not make or keep its install id, so a report cannot be sent.";
     d1_events::write(L"dialog opened: send a report (" + widen(s.kind) + L"), gathering the files");
 }
@@ -586,8 +703,9 @@ void submitAuto(const Inputs& in, const char* kind, const std::string& descripti
         return;
     }
     meta.description = description;
-    const std::string zipName = "D1Reimagined-report-" + stampLocal() + ".zip";
-    const int timeoutMs = blocking ? 10000 : 30000;
+    meta.uploadUid = newUploadUid();  // made once, before the report is first queued; the queued meta keeps it for every retry
+    const std::string zipName = "ProjectTiger-report-" + stampLocal() + ".zip";
+    const int timeoutMs = 30000;  // a closing launcher gets the same send budget (the entry is queued first, so a cut-off send is only retried)
     {
         std::lock_guard<std::mutex> g(autoLock);
         ++autoInFlight;
@@ -600,35 +718,113 @@ void submitAuto(const Inputs& in, const char* kind, const std::string& descripti
                 autoCv.notify_all();
             }
         } guard;
-        const std::wstring releaseFile = in.root + L"\\RELEASE.txt";
-        const d1l::ReleaseFacts release =
-            d1l::parseReleaseText(d1l::mayOpenForReport(GetFileAttributesW(releaseFile.c_str())) ? d1lw::readFile(releaseFile) : std::string());
-        meta.release = release.version;
-        meta.emulatorRev = release.emulatorRev;
-        std::vector<d1l::ReportFile> files;
-        const std::string problem = narrow(d1_report::collect(in.root, in.releaseLabel, in.checks, in.launcherLog, in.runRoots, files, &sessionSnapshot));
-        if (!problem.empty()) {
+        const Packed packed = packReport(in, sessionSnapshot);
+        meta.release = packed.release.version;
+        meta.emulatorRev = packed.release.emulatorRev;
+        if (packed.stage == Pack::GatherFailed) {
             d1_events::write(L"auto-report skipped: files could not be gathered");
             return;
         }
-        d1l::StagedTrim t = d1l::trimReportFilesStaged(std::move(files), d1l::kReportMaxBytes - d1l::kMetaReserve);
-        if (!t.fits) {
+        if (packed.stage == Pack::TooLarge) {
             d1_events::write(L"auto-report skipped: report too large");
             return;
         }
-        const std::string zipBytes = d1l::makeZip(t.files);
+        const std::string& zipBytes = packed.zip;
         const std::string metaJson = d1l::buildMetaJson(d1l::redactMeta(std::move(meta), d1_report::thisPcRedaction()));
-        const Result r = sendOnce(metaJson, zipName, zipBytes, timeoutMs);
-        if (r.outcome == d1l::SendOutcome::Created) {
-            d1_events::write(L"auto-report sent (" + widen(k) + L"): " + (r.id.empty() ? std::wstring(L"ok") : widen(r.id)));
-        } else if (d1l::outcomeRetryable(r.outcome) && pendingCount() < static_cast<size_t>(d1l::kAutoPendingCap)) {
-            if (savePending(metaJson, zipBytes, 1)) d1_events::write(L"auto-report queued for retry (" + widen(k) + L"): " + outcomeWord(r.outcome));
-            else d1_events::write(L"auto-report not sent (" + widen(k) + L"): " + outcomeWord(r.outcome));
+        if (d1l::isLocalServersMeta(metaJson)) {  // own local servers: saved on this PC with no attempt spent, never sent
+            fs::path saved;
+            if (pendingCount() < static_cast<size_t>(d1l::kAutoPendingCap)) saved = savePending(metaJson, zipBytes, 0);
+            d1_events::write(saved.empty() ? L"auto-report (" + widen(k) + L") could not be saved (own local servers); not sent"
+                                           : L"auto-report (" + widen(k) + L") saved on this PC (own local servers); not sent");
+            HWND notify = nullptr;
+            {
+                std::lock_guard<std::mutex> g(noticeLock);
+                autoSentText = saved.empty() ? "The report could not be saved (it is not sent while you play on your own local servers)"
+                                             : "Report saved on this PC; not sent while you play on your own local servers";
+                notify = noticeWindow;
+            }
+            if (notify) PostMessageW(notify, kMsgAutoSent, 0, 0);
+            return;
+        }
+        // Queue first: the entry is on disk (attempts 0) before the send starts, so a launcher that exits mid-send loses nothing; the
+        // next start's retry sends it (same upload_uid). Over the cap, or when it cannot be written: sent once, not kept.
+        fs::path queued;
+        if (pendingCount() < static_cast<size_t>(d1l::kAutoPendingCap)) {
+            queued = savePending(metaJson, zipBytes, 0);
+            if (queued.empty()) d1_events::write(L"auto-report (" + widen(k) + L") could not be queued: sent once without a copy kept");
         } else {
+            d1_events::write(L"auto-report (" + widen(k) + L") not queued: the pending folder is full; sent once without a copy kept");
+        }
+        const Result r = sendOnce(metaJson, zipName, zipBytes, timeoutMs);
+        const d1l::PendingStep step = d1l::pendingAfterAttempt(0, r.outcome);
+        if (r.outcome == d1l::SendOutcome::Created) {
+            if (!queued.empty()) removePending(queued);  // stored (201): only now is the copy deleted
+            d1_events::write(L"auto-report sent (" + widen(k) + L"): " + (r.id.empty() ? std::wstring(L"ok") : widen(r.id)));
+            HWND notify = nullptr;
+            {
+                std::lock_guard<std::mutex> g(noticeLock);
+                autoSentText = r.id.empty() ? std::string("Report sent") : "Report sent (" + r.id + ")";
+                notify = noticeWindow;
+            }
+            if (notify) PostMessageW(notify, kMsgAutoSent, 0, 0);
+        } else if (step.action == d1l::PendingAction::Keep && !queued.empty()) {
+            // kept for the next start's retry, with the attempt counted
+            if (!d1l::writeDurable(fs::path(queued.wstring() + L".state"), d1l::writePendingState(step.attempts))) removePending(queued);
+            d1_events::write(L"auto-report queued for retry (" + widen(k) + L"): " + outcomeWord(r.outcome));
+        } else {
+            if (!queued.empty()) removePending(queued);  // rejected (or out of tries): dropped
             d1_events::write(L"auto-report not sent (" + widen(k) + L"): " + outcomeWord(r.outcome));
         }
     }).detach();
-    if (blocking) waitForAutoSubmit(15000);
+    if (blocking) waitForAutoSubmit(35000);
+}
+
+InGameOutcome submitInGame(const Inputs& in, const d1l::SessionFacts& sessionSnapshot, const std::string& description, const std::string& screenshotPng) {
+    // Called on a worker thread. The in-game press of Report is the confirmation the dialog's Send button would be.
+    InGameOutcome out;
+    d1l::ReportMeta meta = buildMetaBase(in, "bug", sessionSnapshot);
+    if (meta.installId.empty()) {
+        out.message = "no install id";
+        return out;
+    }
+    meta.description = description;
+    meta.uploadUid = newUploadUid();
+    const d1l::ReportFile shot{d1l::kInGameScreenshotName, screenshotPng};
+    const Packed packed = packReport(in, sessionSnapshot, screenshotPng.empty() ? nullptr : &shot);
+    if (packed.stage != Pack::Ok) {
+        out.message = packed.stage == Pack::GatherFailed ? "the report files could not be gathered" : "the report is too large";
+        return out;
+    }
+    meta.release = packed.release.version;
+    meta.emulatorRev = packed.release.emulatorRev;
+    const std::string metaJson = d1l::buildMetaJson(d1l::redactMeta(std::move(meta), d1_report::thisPcRedaction()));
+    // Queue first, as the automatic report does (kAutoPendingCap bounds the folder): a launcher that exits mid-send loses nothing, and a
+    // failure that can be retried is tried again at the next start with the same upload_uid.
+    const bool room = pendingCount() < static_cast<size_t>(d1l::kAutoPendingCap);
+    if (d1l::isLocalServersMeta(metaJson)) {  // own local servers: kept on this PC with no attempt spent, never sent
+        if (room) savePending(metaJson, packed.zip, 0);
+        out.message = d1l::inGameFailureMessage(d1l::SendOutcome::LocalOnly, 0);
+        return out;
+    }
+    fs::path queued;
+    if (room) queued = savePending(metaJson, packed.zip, 0);
+    const Result r = sendOnce(metaJson, "ProjectTiger-report-" + stampLocal() + ".zip", packed.zip, 30000);
+    const d1l::PendingStep step = d1l::pendingAfterAttempt(0, r.outcome);
+    if (r.outcome == d1l::SendOutcome::Created) {
+        if (!queued.empty()) removePending(queued);
+        out.ok = true;
+        out.id = r.id;
+        return out;
+    }
+    if (!queued.empty()) {
+        if (step.action == d1l::PendingAction::Keep) {
+            if (!d1l::writeDurable(fs::path(queued.wstring() + L".state"), d1l::writePendingState(step.attempts))) removePending(queued);
+        } else {
+            removePending(queued);
+        }
+    }
+    out.message = d1l::inGameFailureMessage(r.outcome, r.status);
+    return out;
 }
 
 void waitForAutoSubmit(int maxWaitMs) {
@@ -692,7 +888,15 @@ bool draw(ImVec2 size) {
         // Right: the files, the zip to look at, and the privacy sentence.
         drawTextMid(dl, fonts.inter600, ds::bodySm, rx, ry + S(10), colour::secondary, "Files that will be sent (one zip)");
         ry += S(32);
-        constexpr size_t kShown = 9;
+        // How many file names fit: what is below the list (Open the zip, the two sentences, the tester id, a problem) has its height, the
+        // rest of the card is the list's. Never fewer than 2 rows (one name and the "and N more" line), never more than 9.
+        const std::string testerLine = d1l::testerIdLine(s.meta.tester);
+        float belowH = S(12) + S(ds::compact) + S(16) + paragraphHeight(fonts.inter400, ds::caption, kIncluded, rw, 1.45f) + S(8) +
+                       paragraphHeight(fonts.inter400, ds::caption, kPrivacy, rw, 1.45f);
+        if (!testerLine.empty()) belowH += S(8) + paragraphHeight(fonts.inter400, ds::caption, testerLine.c_str(), rw, 1.45f);
+        if (!s.problem.empty()) belowH += S(10) + paragraphHeight(fonts.inter500, ds::bodySm, s.problem.c_str(), rw, 1.45f);
+        const float room = pmax.y - pad - ry - belowH - (s.gathering ? S(20) : 0.0f);
+        const size_t kShown = static_cast<size_t>(std::clamp(room / S(20), 2.0f, 9.0f));
         if (s.gathering) {  // the worker is still reading the logs: the window keeps drawing, Send waits
             drawSpinner(dl, ImVec2(rx + S(10), ry + S(9)), S(8), colour::gold, S(1.8f));
             drawTextMid(dl, fonts.inter400, ds::caption, rx + S(28), ry + S(9), colour::muted, "Gathering the files...");
@@ -744,14 +948,17 @@ bool draw(ImVec2 size) {
                     s.copied = true;
                 }
                 drawParagraph(dl, fonts.inter400, ds::caption, ImVec2(cx, cy + S(222)), colour::muted,
-                              "Keep this id. Reports are kept for 90 days; quote the id to have one deleted.", wrap, Align::Centre, 1.45f);
+                              "Keep this id. Reports are kept for 90 days, then deleted; quote the id to have one deleted.", wrap, Align::Centre, 1.45f);
             }
         } else if (s.phase == Phase::Queued) {
             drawBadge(dl, ImVec2(cx, cy), S(22), Badge::Ok);
-            drawTextCentre(dl, fonts.sg700, ds::heading, ImVec2(cx, cy + S(56)), colour::text, "The report is saved.");
+            const bool local = d1l::isLocalServersMeta(s.metaJson);
+            drawTextCentre(dl, fonts.sg700, ds::heading, ImVec2(cx, cy + S(56)), colour::text, local ? "The report is saved on this PC." : "The report is saved.");
             drawParagraph(dl, fonts.inter400, ds::body, ImVec2(cx, cy + S(86)), colour::secondary,
-                          "Destiny tries to send it again the next time it starts (3 tries in all, counting this one), and then deletes it. Nothing is sent before that.", wrap,
-                          Align::Centre, 1.5f);
+                          local ? "It is not sent while you play on your own local servers, and Destiny never sends it later. It stays in "
+                                  "%LOCALAPPDATA%/d1reimagined/pending-reports/ for you to hand over yourself."
+                                : "Destiny tries to send it again the next time it starts (3 tries in all, counting this one), and then deletes it. Nothing is sent before that.",
+                          wrap, Align::Centre, 1.5f);
         } else {  // Failed
             drawBadge(dl, ImVec2(cx, cy), S(22), Badge::Warn);
             drawTextCentre(dl, fonts.sg700, ds::heading, ImVec2(cx, cy + S(56)), colour::text, "The report was not sent.");
@@ -777,7 +984,7 @@ bool draw(ImVec2 size) {
     } else if (s.phase == Phase::Failed) {
         if (s.retryable && !s.savedForLater && place("##again", "Try again", ButtonKind::Primary)) beginSend();
         if (s.retryable && !s.savedForLater && place("##later", "Send later", ButtonKind::Outline)) {
-            if (savePending(s.metaJson, s.zipBytes, 1)) s.phase = Phase::Queued;
+            if (!savePending(s.metaJson, s.zipBytes, 1).empty()) s.phase = Phase::Queued;
             else modalShow("Send report", "The report could not be saved for later.", {{"OK", 1, true}}, ModalKind::Problem);
         }
         if (place("##close", "Close", ButtonKind::Outline)) closeIt = true;
@@ -788,6 +995,18 @@ bool draw(ImVec2 size) {
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !io.WantTextInput && !sending && !modalOpen()) closeIt = true;
     if (closeIt && !sending) s.open = false;
     return sending || s.gathering || io.WantTextInput;
+}
+
+void preview(bool crash, int stage) {
+    s = State{};
+    s.open = true;
+    s.kind = crash ? "crash" : "bug";
+    s.phase = stage == 1 ? Phase::Sent : Phase::Form;
+    s.reportId = "SAMPLE-0001";
+    s.files = {{"report.txt", 3100},      {"setup-checks.txt", 1400},   {"launcher-log.txt", 52000}, {"run-1/boot.log", 210000},
+               {"run-1/relay.log", 8100}, {"run-1/relay.err.log", 700}, {"run-1/emulator.log", 480000}, {"run-1/d1_crash.txt", 9000},
+               {"run-1/events.txt", 15000}, {"run-1/servers.log", 41000}, {"run-0/boot.log", 120000}};
+    if (stage == 2) s.problem = "The files could not be gathered (sample text).";
 }
 
 }  // namespace d1_upload

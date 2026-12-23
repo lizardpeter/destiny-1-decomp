@@ -20,14 +20,24 @@ squad sq_strength_entrance
 squad sq_strength_entrance2
 squad sq_strength_mid_trooper
 squad sq_strength_mid_anchor
+object o_gate_rush
+object o_gate_intro
+object o_gate_selection
+object o_gate_swords
+object o_gate_swords_b
+
+def arm_squad(sq):
+    pass
 
 def place_group(squads):
     for sq in squads:
+        arm_squad(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            arm_squad(sq)
             sq.place()
 
 def place_squads(squads, groups):
@@ -60,6 +70,19 @@ def fight(squads, groups):
 def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
+
+# stand-in (ours): opened when the area's objective starts; the trigger is not in the rows
+def open_doors():
+    o_gate_rush.create()
+    o_gate_rush.set_device_position(1)
+    o_gate_intro.create()
+    o_gate_intro.set_device_position(1)
+    o_gate_selection.create()
+    o_gate_selection.set_device_position(1)
+    o_gate_swords.create()
+    o_gate_swords.set_device_position(1)
+    o_gate_swords_b.create()
+    o_gate_swords_b.set_device_position(1)
 
 def begin_entrance():
     sc_entrance.wake()

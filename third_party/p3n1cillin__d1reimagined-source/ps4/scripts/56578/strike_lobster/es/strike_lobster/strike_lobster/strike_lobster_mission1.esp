@@ -11,10 +11,11 @@
 # (pt_engineering_entrance01) releases the floors' Fallen. The portal's end door (an object of the
 # phase) and the nav points are not written.
 
-strike_lobster_goto_area engineering_bubble_objective
-strike_lobster_objective kill_squad_engineering
+strike_lobster_goto_area_nav engineering_bubble_objective
+strike_lobster_objective_nav kill_squad_engineering
 location engineering
 encounter_handle enc_engineering_lobster
+encounter_handle enc_dig_site_lobster
 trigger_volume tv_engineering_entrance01
 player_trigger pt_engineering_entrance01 bind(tv_engineering_entrance01)
 
@@ -37,12 +38,14 @@ script main():
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
     engineering_bubble_objective.announce()
+    pt_engineering_entrance01.reset()
     sleep_until(pt_engineering_entrance01.is_triggered())
     enc_engineering_lobster.begin_floors()
-    sleep_until(engineering_bubble_objective.reached())
+    # Ends at the place or when the encounter's squads are dead (ours): the place trigger may never be reported.
+    sleep_until(engineering_bubble_objective.reached() or enc_engineering_lobster.floors_cleared())
     engineering_bubble_objective.finish()
     kill_squad_engineering.announce()
     enc_engineering_lobster.begin_objective()
-    sleep_until(enc_engineering_lobster.objective_cleared())
+    sleep_until(enc_engineering_lobster.objective_cleared() or enc_dig_site_lobster.entered())  # a party already at the dig site is not held up by what it left alive
     kill_squad_engineering.finish()
-    sleep_until(enc_engineering_lobster.floors_cleared())
+    sleep_until(enc_engineering_lobster.floors_cleared() or enc_dig_site_lobster.entered())

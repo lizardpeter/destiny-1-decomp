@@ -18,10 +18,21 @@ One check per line; -Json prints each as {"check","ok","detail","fix"}, after on
 all checks pass, else 1.
 Where the servers run (rule A, the same as the launcher's): launcher.env's D1_SERVERS (-Settings; default
 %APPDATA%\d1reimagined\launcher.env) if it says local or hosted, otherwise hosted in tester mode and local in the lab.
-Local: the eleven checks pwsh, game, eboot_pin, param_sfo, packages, manifest, eboot_elf, emulator, emulator_config, servers, network.
+Local: the twelve checks pwsh, game, eboot_pin, param_sfo, packages, modules, manifest, eboot_elf, emulator, emulator_config, servers, network.
 Hosted servers need no prepared game data, no local servers and (with an emulator that carries its own contained network: the exe holds
-the string D1_NET_CONTAINED) no network setup. Their checks are pwsh, game, eboot_pin, param_sfo, packages, emulator, emulator_config
+the string D1_NET_CONTAINED) no network setup. Their checks are pwsh, game, eboot_pin, param_sfo, packages, modules, emulator, emulator_config
 and relay (d1-relay.exe in the server folder); with an older emulator, network as well.
+One more row, old_network (ok false, a warning that never blocks a start), appears only on the hosted servers with an emulator that carries its own
+contained network, and only when the Windows hosts file still holds the redirect block the old network setup (d1-lab-net.ps1) wrote: it says
+the setup is no longer needed and how to remove it.
+One more row, modules, fails when a *.prx or *.sprx file in the game's sce_module folder is not in a form the emulator can load (its loader's own
+header tests: a SELF wrapper it accepts, or a plain 64-bit PS4 ELF); the folder the emulator mounts is read, with the update's file winning where it
+has one. The same row also fails when there is no sce_module folder, or when libc.prx or libSceFios2.prx is missing from it (the emulator cannot start the game
+without them). Only files the emulator certainly
+loads from the game folder (the IsGame entries of its sysmodule table) can fail the row; a bad header in any other module file is the warning row modules_other,
+and files that could not be read are the warning row modules_unread.
+One more row, packages_missing (ok false, a warning that never blocks a start), appears only for build 56578 when the three start files are there but
+other packages of ps4\fixtures\56578\package-generations.txt are in neither packages folder.
 One more row, sku_config, appears (ok false, a warning that never blocks a start) only when the dump's sku_config.txt looks changed by a
 text-mode FTP copy: at most 64 KB, at least one LF byte, every LF byte directly after a CR byte.
 Nothing on the system is changed, except by -MakeManifest, which writes the manifest file and the ELF, and by
@@ -58,7 +69,9 @@ param(
     # The d1-pkg to run for -MakeManifest (default: ServerBin\d1-pkg.exe).
     [string]$PkgExe = '',
     # launcher.env, the launcher's settings file: its D1_SERVERS (local or hosted) decides which checks are made.
-    [string]$Settings = $(if ($env:APPDATA) { Join-Path $env:APPDATA 'd1reimagined\launcher.env' } else { '' })
+    [string]$Settings = $(if ($env:APPDATA) { Join-Path $env:APPDATA 'd1reimagined\launcher.env' } else { '' }),
+    # The hosts file read (never written) for the lab network's redirects and for the old network setup's block. Tests point it at a stand-in.
+    [string]$SystemHosts = "$env:SystemRoot\System32\drivers\etc\hosts"
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)   # piped -Json output is UTF-8
@@ -290,8 +303,145 @@ $pkgDir = if ($haveGame) { Join-Path $baseDir 'packages' } else { $null }
 $pkgs = @(if ($pkgDir -and (Test-Path -LiteralPath $pkgDir -PathType Container)) { Get-ChildItem -LiteralPath $pkgDir -Filter '*.pkg' -File -ErrorAction SilentlyContinue })
 $updPkgDir = if ($haveGame -and $dump -and $dump.Kind -eq 'split' -and $dump.Update) { Join-Path $dump.Update 'packages' } else { $null }
 $updPkgs = @(if ($updPkgDir -and (Test-Path -LiteralPath $updPkgDir -PathType Container)) { Get-ChildItem -LiteralPath $updPkgDir -Filter '*.pkg' -File -ErrorAction SilentlyContinue })
-Add-Check 'packages' (($pkgs.Count + $updPkgs.Count) -gt 0) $(if ($updPkgDir -and ($pkgs.Count -or $updPkgs.Count)) { "$($pkgs.Count) in base + $($updPkgs.Count) in update (split dump; $pkgDir$(if ($updPkgs.Count) { " and $updPkgDir" }))" } elseif ($pkgs.Count) { "$($pkgs.Count) package file(s) in $pkgDir" } elseif ($pkgDir) { "no .pkg files in $pkgDir" } else { 'no D1_GAME folder' }) `
+# The count says nothing about damaged contents (the game later stops with error -65). d1-pkg checks each file's own checksums on its header tables and
+# a first, middle and last block (--sample); a pass is remembered beside the manifest, keyed by the files' count, total size and newest write time.
+$pkgNote = ''
+$pkgDamaged = @()
+$allPkgs = @($pkgs) + @($updPkgs)
+$pkgTool = if ($PkgExe) { $PkgExe } elseif ($serverBin) { Join-Path $serverBin "d1-pkg$Exe" } else { $null }
+if ($allPkgs.Count -gt 0 -and $pkgTool -and (Test-Path -LiteralPath $pkgTool -PathType Leaf)) {
+    $pkgKey = '{0}|{1}|{2}' -f $allPkgs.Count, ($allPkgs | Measure-Object Length -Sum).Sum, ($allPkgs | ForEach-Object { $_.LastWriteTimeUtc.Ticks } | Measure-Object -Maximum).Maximum
+    $pkgCache = if ($manifestPath) { Join-Path (Split-Path $manifestPath -Parent) 'package-check.json' } else { $null }
+    $cached = $false
+    if ($pkgCache -and (Test-Path -LiteralPath $pkgCache -PathType Leaf)) { try { $cached = (Get-Content -LiteralPath $pkgCache -Raw | ConvertFrom-Json).passed -eq $pkgKey } catch { } }
+    if ($cached) { $pkgNote = '; contents checked before, nothing changed since' }
+    else {
+        $dirArgs = @('--dir', $pkgDir); if ($updPkgs.Count) { $dirArgs += @('--dir', $updPkgDir) }
+        $pkgOut = $null; $pkgCode = $null
+        try { $pkgOut = @(& $pkgTool @dirArgs verify --sample 2>&1 | ForEach-Object { "$_" }); $pkgCode = $LASTEXITCODE } catch { }
+        $pkgDamaged = @($pkgOut | Where-Object { $_ -match '^DAMAGED ' } | ForEach-Object { $_.Substring(8).Trim() })
+        if ($pkgDamaged.Count -eq 0) {
+            if ($null -eq $pkgCode -or $pkgCode -ne 0) { $pkgNote = '; contents not checked (this d1-pkg could not run the check)' }
+            else {
+                $pkgNote = '; contents checked against their own checksums'
+                if ($pkgCache) { try { [IO.File]::WriteAllText($pkgCache, (@{ passed = $pkgKey } | ConvertTo-Json)) } catch { } }
+            }
+        }
+    }
+}
+elseif ($allPkgs.Count -gt 0) { $pkgNote = '; contents not checked (d1-pkg not found)' }
+# The three packages build 56578 names in its own program and opens first; without one it closes with "could not open the file" (-84).
+$startNames = @($allPkgs | ForEach-Object Name)
+$startMissing = @('client_bootstrap', 'ui_startup', 'ui_bootflow' | ForEach-Object { "ps4_${_}_unp4_0.pkg" } | Where-Object { $startNames -notcontains $_ })
+if ($pkgDamaged.Count -gt 0) {
+    Add-Check 'packages' $false "$($pkgDamaged.Count) of $($allPkgs.Count) game package files are damaged: $((@($pkgDamaged | Select-Object -First 3)) -join ', ')$(if ($pkgDamaged.Count -gt 3) { '...' })" `
+        'Copy or dump the game again: these files do not match their own checksums.'
+}
+elseif ($allPkgs.Count -gt 0 -and $startMissing.Count -gt 0) {
+    Add-Check 'packages' $false "$($startMissing -join ', ') missing from the packages folder; the game would close a few seconds after starting." `
+        'These files belong to the game''s update. Copy the missing files from your own copy of the game, or copy it again; the number of files must match.'
+}
+else {
+Add-Check 'packages' (($pkgs.Count + $updPkgs.Count) -gt 0) "$(if ($updPkgDir -and ($pkgs.Count -or $updPkgs.Count)) { "$($pkgs.Count) in base + $($updPkgs.Count) in update (split dump; $pkgDir$(if ($updPkgs.Count) { " and $updPkgDir" }))" } elseif ($pkgs.Count) { "$($pkgs.Count) package file(s) in $pkgDir" } elseif ($pkgDir) { "no .pkg files in $pkgDir" } else { 'no D1_GAME folder' })$pkgNote" `
     'The dump must include its packages folder (the game''s .pkg content files) beside eboot.bin.'
+# A copy that stopped partway still has the three start files. A warning only; the table is build 56578's.
+$genTable = Join-Path $script:D1RepoRoot 'ps4/fixtures/56578/package-generations.txt'
+if ($allPkgs.Count -gt 0 -and $entry -and $entry.build_label -like '56578.*' -and @($results | Where-Object { $_.check -eq 'eboot_pin' -and $_.ok }).Count -and (Test-Path -LiteralPath $genTable -PathType Leaf)) {
+    $have = @{}
+    foreach ($n in $startNames) { if ($n -match '_([0-9a-f]{4})_(\d+)\.pkg$') { $have["$($Matches[1])_$($Matches[2])"] = $true } }
+    $want = @(foreach ($line in Get-Content -LiteralPath $genTable) {
+        if ($line -match '^([0-9a-f]{4}) (\d+)$') { $id = $Matches[1]; foreach ($g in $Matches[2].ToCharArray()) { "${id}_$g" } }
+    })
+    $gone = @($want | Where-Object { -not $have.ContainsKey($_) }).Count
+    if ($gone) { Add-Check 'packages_missing' $false "$gone of the game's package files are missing. The copy probably stopped partway: copy the packages folders of the game and its update again from your own copy." }
+}
+}
+
+# -- modules ------------------------------------------------------------------------------------------
+# The game loads its libraries (sce_module\*.prx) from /app0. A copy that is not fully decrypted, or is damaged, makes the emulator stop a few seconds
+# after the start ("... is not valid ELF file. This usually indicated a corrupted dump."), which the other checks do not see. Each file's first bytes are
+# tested the way the emulator's loader tests them (shadPS4 fork src/core/loader/elf.cpp, Elf::Open / IsSelfFile / IsElfFile; only its constants are
+# reproduced here): a 32-byte SELF header with version 0, mode 1, endian 1, attributes 0x12, category 1, program type 1 puts the ELF header after
+# 32 + 32 * segment count bytes, else the ELF header is at offset 0; the ELF header must be 7F 'ELF', class 2, little endian, version 1, OS/ABI 9, ABI
+# version 0, type 0xFE10 / 0xFE18 / 0xFE00, machine 0x3E, version 1, program header size 56, section header size 0 or 64. Only those bytes are read.
+function Read-D1At([IO.FileStream]$Fs, [long]$Offset, [int]$Count) {
+    if ($Offset + $Count -gt $Fs.Length) { return $null }
+    $null = $Fs.Seek($Offset, [IO.SeekOrigin]::Begin)
+    $buf = New-Object byte[] $Count
+    $got = 0
+    while ($got -lt $Count) { $n = $Fs.Read($buf, $got, $Count - $got); if ($n -le 0) { return $null }; $got += $n }
+    , $buf
+}
+# Returns 'ok', 'bad' (the bytes read fail the loader's tests, or the file is too short for them) or 'unread' (the file could not be read just now: access denied,
+# a sharing violation, a cloud placeholder... any IO error; that says nothing about the file, so it is never held against the dump).
+function Test-D1ModuleFile([string]$Path) {
+    $fs = $null
+    try {
+        $fs = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+        $self = Read-D1At $fs 0 32
+        if (-not $self) { return 'bad' }
+        $offset = 0
+        if ([BitConverter]::ToUInt32($self, 0) -eq 0x1D3D154F -and $self[4] -eq 0 -and $self[5] -eq 1 -and $self[6] -eq 1 -and $self[7] -eq 0x12 -and $self[8] -eq 1 -and $self[9] -eq 1) {
+            $offset = 32 + 32 * [BitConverter]::ToUInt16($self, 24)
+        }
+        $h = Read-D1At $fs $offset 64
+        if (-not $h) { return 'bad' }
+        $good = ($h[0] -eq 0x7F -and $h[1] -eq 0x45 -and $h[2] -eq 0x4C -and $h[3] -eq 0x46 -and $h[4] -eq 2 -and $h[5] -eq 1 -and $h[6] -eq 1 -and $h[7] -eq 9 -and $h[8] -eq 0 -and
+            @(0xFE10, 0xFE18, 0xFE00) -contains [int][BitConverter]::ToUInt16($h, 16) -and [BitConverter]::ToUInt16($h, 18) -eq 0x3E -and [BitConverter]::ToUInt32($h, 20) -eq 1 -and
+            [BitConverter]::ToUInt16($h, 54) -eq 56 -and ([BitConverter]::ToUInt16($h, 58) -eq 0 -or [BitConverter]::ToUInt16($h, 58) -eq 64))
+        return $(if ($good) { 'ok' } else { 'bad' })
+    } catch { return 'unread' }
+    finally { if ($fs) { $fs.Dispose() } }
+}
+# The libraries the emulator certainly loads from the game folder (as /app0/sce_module/<name>.prx): the entries with the IsGame flag (4) in its sysmodule table,
+# shadPS4 fork src/core/libraries/sysmodule/sysmodule_table.h; a bad file with one of these names fails the row. Any other module file with a bad header is only
+# a warning (the game may never load it).
+$script:D1GameModules = @('libSceFios2', 'libc', 'libSceFace', 'libSceSmart', 'libSceHand', 'libSceS3DConversion', 'libSceHeadTracker', 'libSceFaceTracker', 'libSceHandTracker',
+    'libSceAudioLatencyEstimation', 'libSceNpToolkit', 'libSceJobManager', 'libSceNpToolkit2', 'libSceNpCppWebApi', 'libSceFontGsm') | ForEach-Object { "$_.prx".ToLowerInvariant() }
+# The two libraries the emulator cannot start the game without: shadPS4 fork src/core/libraries/sysmodule/sysmodule_internal.cpp, preloadModulesForLibkernel, asserts
+# ("cannot be loaded, but the guest attempted to use it") when exactly these two fail to load; for the other IsGame libraries it only logs. Names compared without case.
+$script:D1RequiredModules = @('libc.prx', 'libSceFios2.prx')
+$modFixText = 'Make a full decrypted copy of your own game again, including the sce_module folder.'
+if ($haveGame) {
+    # The files the emulator sees under /app0/sce_module: the base's, with the update's file in their place where it has one (by name). Hidden files count.
+    $modDirs = @($baseDir) + @($(if ($dump -and $dump.Kind -eq 'split' -and $dump.Update) { $dump.Update }))
+    $modFiles = @{}
+    $anyModDir = $false
+    foreach ($d in $modDirs) {
+        $md = if ($d) { Join-Path $d 'sce_module' } else { $null }
+        if ($md -and (Test-Path -LiteralPath $md -PathType Container)) {
+            $anyModDir = $true
+            foreach ($f in @(Get-ChildItem -LiteralPath $md -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Extension -ieq '.prx' -or $_.Extension -ieq '.sprx' })) { $modFiles[$f.Name.ToLowerInvariant()] = $f }
+        }
+    }
+    if (-not $anyModDir) {
+        Add-Check 'modules' $false "the game copy has no sce_module folder; the game would close a few seconds after starting." $modFixText
+    } else {
+        $badGame = @(); $badOther = @(); $unread = @(); $okCount = 0
+        foreach ($k in @($modFiles.Keys | Sort-Object)) {
+            switch (Test-D1ModuleFile $modFiles[$k].FullName) {
+                'ok' { $okCount++ }
+                'unread' { $unread += $k }
+                default { if ($script:D1GameModules -contains $k) { $badGame += $k } else { $badOther += $k } }
+            }
+        }
+        $missingReq = @($script:D1RequiredModules | Where-Object { -not $modFiles.ContainsKey($_.ToLowerInvariant()) })
+        if ($missingReq.Count) {
+            Add-Check 'modules' $false "$($missingReq[0]) is missing from sce_module; the game would close a few seconds after starting." $modFixText
+        } elseif ($badGame.Count) {
+            Add-Check 'modules' $false "$($badGame.Count) of $($modFiles.Count) files in sce_module are not in a form the emulator can load (first: $($modFiles[$badGame[0]].Name)). The game copy is not fully decrypted or is damaged; the game would close a few seconds after starting." `
+                $modFixText
+        } else { Add-Check 'modules' $true "$okCount file(s) in sce_module can be loaded by the emulator" }
+        if ($badOther.Count) {
+            Add-Check 'modules_other' $false "$($badOther.Count) other file(s) in sce_module are not in a form the emulator can load (first: $($modFiles[$badOther[0]].Name)). The game may still start; if it closes right after starting, make a full decrypted copy again." `
+                'If the game closes right after starting, make a full decrypted copy of your own game again, including the sce_module folder.'
+        }
+        if ($unread.Count) {
+            Add-Check 'modules_unread' $false "$($unread.Count) file(s) in sce_module could not be read just now (first: $($modFiles[$unread[0]].Name)); they were not checked." `
+                'Close programs that may be using the folder (or wait for a cloud-storage program to finish) and run the check again.'
+        }
+    }
+} else { Add-Check 'modules' $false 'no D1_GAME folder to read sce_module from' $setGame }
 
 # sku_config.txt is a small signed binary file despite its name. A text-mode (ASCII) FTP copy turns every LF byte into CR LF,
 # one extra byte per LF, and the game then ends itself at its signature check. A warning only: a valid file can match by chance
@@ -401,8 +551,9 @@ function Get-NetworkProblems {
             Where-Object { $_.Profile -eq 'Any' -and (($_ | Get-NetFirewallApplicationFilter).Program -eq $exeFull) })
     }
     if (-not $blocks.Count) { $p.Add('enabled outbound block for the exact emulator, all profiles') }
-    $labAddr = Get-NetIPAddress -IPAddress $LabIp -AddressFamily IPv4 -ErrorAction SilentlyContinue
-    $nic = if ($labAddr) { Get-NetAdapter -InterfaceIndex $labAddr.InterfaceIndex -IncludeHidden -ErrorAction SilentlyContinue } else { $null }
+    # A missing address is a failed check. A provider error belongs in the diagnostic below.
+    $labAddr = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop | Where-Object { $_.IPAddress -eq $LabIp } | Select-Object -First 1
+    $nic = if ($labAddr) { Get-NetAdapter -InterfaceIndex $labAddr.InterfaceIndex -IncludeHidden -ErrorAction Stop } else { $null }
     if (-not ($nic -and ($nic.ComponentID -eq '*msloop' -or $nic.InterfaceDescription -like 'Microsoft KM-TEST Loopback Adapter*'))) { $p.Add("lab address $LabIp on the virtual KM-TEST adapter") }
     if ($labAddr -and @(Get-NetRoute -InterfaceIndex $labAddr.InterfaceIndex -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue).Count) { $p.Add('lab adapter has no default route') }
     if ($blocks.Count) {
@@ -418,7 +569,7 @@ function Get-NetworkProblems {
         foreach ($m in @(Get-D1ServerFirewallProblems @(Get-D1ServerFirewallRules $programs) $programs $LabIp)) { $p.Add($m) }
     }
     $hostsFile = Join-Path $PSScriptRoot 'd1-hosts.txt'
-    $hostsText = Get-Content -LiteralPath "$env:SystemRoot\System32\drivers\etc\hosts" -ErrorAction SilentlyContinue
+    $hostsText = Get-Content -LiteralPath $SystemHosts -ErrorAction SilentlyContinue
     $wanted = @(Get-Content -LiteralPath $hostsFile | Where-Object { $_ -match '^\s*127\.0\.0\.1\s+(\S+)' } | ForEach-Object { ($_ -split '\s+')[1] })
     $missing = @($wanted | Where-Object { $n = $_; -not ($hostsText | Where-Object { $_ -match "^\s*$([regex]::Escape($LabIp))\s+$([regex]::Escape($n))\s*$" }) })
     if ($missing.Count) { $p.Add("hosts redirects applied ($($missing.Count) of $($wanted.Count) missing)") }
@@ -435,7 +586,24 @@ if ($needNetwork) {
     try {
         $netProblems = @(Get-NetworkProblems)
         Add-Check 'network' ($netProblems.Count -eq 0) $(if ($netProblems.Count) { "failing: $($netProblems -join '; ')" } else { "lab network ready ($LabIp, firewall block, hosts)" }) $netFix
-    } catch { Add-Check 'network' $false "could not check: $($_.Exception.Message)" $netFix }
+    } catch {
+        # The raw reason goes to the log (stderr); the row says what it means. "Invalid class": this Windows lacks the adapter classes the old setup reads.
+        [Console]::Error.WriteLine("d1-tester-setup: network: could not check: $($_.Exception.Message)")
+        $cimError = Test-D1CimClassError $_.Exception.Message
+        $netFixText = if ($cimError -and -not $Hosted) {
+            'This PC needs working Windows network adapter services. Try Our servers with a current emulator, or restore the Windows network provider and press Check again.'
+        } elseif ($cimError) {
+            'Update the emulator to a release with contained networking, then press Check again.'
+        } else { $netFix }
+        $detail = if ($cimError) { 'Windows could not read its network adapter information' } else { $_.Exception.Message }
+        Add-Check 'network' $false "could not check: $detail" $netFixText
+    }
+}
+# The old network setup's redirects, still in the Windows hosts file while the emulator's own contained network is used (hosted servers): no
+# longer needed, and they can stop other games from signing in. A warning (never blocks); the fix is the old setup's own undo, run by the
+# player as administrator. Only said here: nothing is written.
+if ($Hosted -and $emuExe -and (Test-Path -LiteralPath $emuExe -PathType Leaf) -and -not $needNetwork -and (Test-D1HostsBlock $SystemHosts)) {
+    Add-Check 'old_network' $false (Get-D1OldNetworkNotice) 'Right-click tools\ps4_setup\d1-lab-net-remove.cmd and choose Run as administrator (the Remove it button in Setup does this), then press Check again.'
 }
 
 # -- report ---------------------------------------------------------------------------------------------
@@ -445,12 +613,12 @@ elseif ($Hosted) { 'servers: hosted (the checks of the hosted servers)' }
 foreach ($r in $results) {
     if ($Json) { $r | ConvertTo-Json -Compress }
     else {
-        '{0,-4} {1,-10} {2}' -f $(if ($r.ok) { 'ok' } elseif ($r.check -eq 'sku_config') { 'WARN' } else { 'FAIL' }), $r.check, $r.detail
+        '{0,-4} {1,-10} {2}' -f $(if ($r.ok) { 'ok' } elseif ($r.check -eq 'sku_config' -or $r.check -eq 'old_network' -or $r.check -eq 'modules_other' -or $r.check -eq 'modules_unread' -or $r.check -eq 'packages_missing') { 'WARN' } else { 'FAIL' }), $r.check, $r.detail
         if ($r.fix) { '     fix: ' + $r.fix }
     }
 }
 # -MakeManifest's exit code is its own job's (it only reaches here with the ELF and manifest written and
 # pinned; refusals exit 2 and missing prerequisites exit 1 above): the summary may still show other failing
 # checks (the network, say), which the Prepare step is not about.
-# sku_config is a warning (a damaged-looking file can be valid by chance), so it alone never makes the exit code 1.
-exit $(if ($MakeManifest) { 0 } elseif (@($results | Where-Object { -not $_.ok -and $_.check -ne 'sku_config' }).Count) { 1 } else { 0 })
+# sku_config, old_network, modules_other, modules_unread and packages_missing are warnings (a damaged-looking file can be valid by chance; the old redirects are only in the way), so they alone never make the exit code 1.
+exit $(if ($MakeManifest) { 0 } elseif (@($results | Where-Object { -not $_.ok -and $_.check -ne 'sku_config' -and $_.check -ne 'old_network' -and $_.check -ne 'modules_other' -and $_.check -ne 'modules_unread' -and $_.check -ne 'packages_missing' }).Count) { 1 } else { 0 })

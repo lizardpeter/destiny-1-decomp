@@ -65,7 +65,7 @@ if (-not $env:D1_VIDEO) { $env:D1_VIDEO = '0' }
 foreach ($f in "$C\profile-push.bin", "$C\profile-push.item", "$C\profile-push.soid", "$env:D1_AUDIO_TAP\rec.flag") { if (Test-Path $f) { Remove-Item -LiteralPath $f -Force } }
 New-Item -ItemType Directory -Force "$C\$Name" | Out-Null
 Copy-Item "$Fix\mission\breach-prop3-only.txt" "$C\$Name\"
-$extra = "D1_LOOT_GRANT_ROSTER=$LootRoster,D1_AH_CAPTURE_CLIENT_UPDATES=2048,D1_AH_CAPTURE_CLIENT_UPDATES_AFTER_S=900,D1_AH_WORLD_PERIOD_MS=33.333333,D1_AH_SENSE_SCHEMAS=1:0x80800357,2:0x808005D9,3:0x80800830,4:0x80800387,0xC:0x80802C30,0x18:0x8080048A,0x1C:0x808005C3,0x27:0x80802B18,D1_PROFILE_PUSH_FILE=$C\profile-push.bin"
+$extra = "D1_LOOT_GRANT_ROSTER=$LootRoster,D1_AH_CAPTURE_CLIENT_UPDATES=2048,D1_AH_CAPTURE_CLIENT_UPDATES_AFTER_S=900,D1_AH_WORLD_PERIOD_MS=33.333333,D1_AH_SENSE_SCHEMAS=1:0x80800357,2:0x808005D9,3:0x80800830,4:0x80800387,8:0x80802068,0xC:0x80802C30,0xE:0x80802884,0x13:0x80800F32,0x16:0x80803167,0x18:0x8080048A,0x19:0x808010CB,0x1A:0x808029A9,0x1B:0x8080077E,0x1C:0x808005C3,0x25:0x8080228D,0x27:0x80802B18,0x3F:0x8080315E,D1_PROFILE_PUSH_FILE=$C\profile-push.bin"
 if ($WorldTable) { $extra += ",D1_AH_WORLD_TABLE=$WorldTable" }
 if (-not $NoVendors) {
     # Glimmer 25,000 (slot 308), Silver 500 (309) and Legendary Marks 200 (310) in the account; the

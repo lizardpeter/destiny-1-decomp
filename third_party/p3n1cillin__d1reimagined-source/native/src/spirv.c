@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// d1native: SPIR-V module builder.
+#include "spirv.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+static void push(SpvWords* s, uint32_t w) {
+    if (s->n == s->cap) {
+        s->cap = s->cap ? s->cap * 2 : 256;
+        s->w = realloc(s->w, s->cap * 4);
+    }
+    s->w[s->n++] = w;
+}
+
+void spv_emit(SpvWords* s, uint32_t op, const uint32_t* operands, int n) {
+    push(s, ((uint32_t)(n + 1) << 16) | op);
+    for (int i = 0; i < n; i++) push(s, operands[i]);
+}
+void spv_emit0(SpvWords* s, uint32_t op) { push(s, (1u << 16) | op); }
+
+void spv_string_op(SpvWords* s, uint32_t op, const uint32_t* pre, int npre, const char* str,
+                   const uint32_t* post, int npost) {
+    size_t len = strlen(str), sw = len / 4 + 1;
+    push(s, ((uint32_t)(1 + npre + sw + npost) << 16) | op);
+    for (int i = 0; i < npre; i++) push(s, pre[i]);
+    for (size_t i = 0; i < sw; i++) {
+        uint32_t w = 0;
+        for (int b = 0; b < 4; b++) {
+            size_t k = i * 4 + b;
+            if (k < len) w |= (uint32_t)(uint8_t)str[k] << (b * 8);
+        }
+        push(s, w);
+    }
+    for (int i = 0; i < npost; i++) push(s, post[i]);
+}
+
+SpvId spv_id(Spv* m) { return m->next_id++; }
+
+void spv_name(Spv* m, SpvId id, const char* name) {
+    spv_string_op(&m->names, SpvOpName, &id, 1, name, NULL, 0);
+}
+
+void spv_init(Spv* m) {
+    memset(m, 0, sizeof *m);
+    m->next_id = 1;
+    m->glsl = spv_id(m);
+    spv_string_op(&m->imports, SpvOpExtInstImport, &m->glsl, 1, "GLSL.std.450", NULL, 0);
+}
+
+void spv_free(Spv* m) {
+    SpvWords* all[] = {&m->caps, &m->exts, &m->imports, &m->memmodel, &m->entries, &m->modes,
+                       &m->names, &m->decos, &m->globals, &m->funcs};
+    for (size_t i = 0; i < sizeof all / sizeof *all; i++) free(all[i]->w);
+    memset(m, 0, sizeof *m);
+}
+
+uint32_t* spv_finish(Spv* m, size_t* nwords) {
+    SpvWords* all[] = {&m->caps, &m->exts, &m->imports, &m->memmodel, &m->entries, &m->modes,
+                       &m->names, &m->decos, &m->globals, &m->funcs};
+    size_t total = 5;
+    for (size_t i = 0; i < sizeof all / sizeof *all; i++) total += all[i]->n;
+    uint32_t* out = malloc(total * 4);
+    out[0] = 0x07230203;
+    out[1] = 0x00010500; // SPIR-V 1.5 (Vulkan 1.2)
+    out[2] = 0x00D1D100; // generator: d1native
+    out[3] = m->next_id;
+    out[4] = 0;
+    size_t k = 5;
+    for (size_t i = 0; i < sizeof all / sizeof *all; i++) {
+        memcpy(out + k, all[i]->w, all[i]->n * 4);
+        k += all[i]->n;
+    }
+    *nwords = total;
+    return out;
+}
+
+// cache keyed by the defining instruction's opcode and operands (minus the result id)
+static SpvId cached(Spv* m, uint32_t op, const uint32_t* ops, int n, int result_first) {
+    uint32_t key[8] = {op};
+    for (int i = 0; i < n && i < 7; i++) key[i + 1] = ops[i];
+    for (int i = 0; i < m->ncache; i++)
+        if (m->cache[i].nkey == n + 1 && !memcmp(m->cache[i].key, key, (n + 1) * 4)) return m->cache[i].id;
+    SpvId id = spv_id(m);
+    uint32_t w[10];
+    int k = 0;
+    if (result_first) { w[k++] = id; for (int i = 0; i < n; i++) w[k++] = ops[i]; }
+    else { w[k++] = ops[0]; w[k++] = id; for (int i = 1; i < n; i++) w[k++] = ops[i]; }
+    spv_emit(&m->globals, op, w, k);
+    if (m->ncache < (int)(sizeof m->cache / sizeof *m->cache)) {
+        memcpy(m->cache[m->ncache].key, key, sizeof key);
+        m->cache[m->ncache].nkey = n + 1;
+        m->cache[m->ncache].id = id;
+        m->ncache++;
+    }
+    return id;
+}
+
+SpvId spv_void(Spv* m) { return cached(m, SpvOpTypeVoid, NULL, 0, 1); }
+SpvId spv_bool(Spv* m) { return cached(m, SpvOpTypeBool, NULL, 0, 1); }
+SpvId spv_uint(Spv* m, int bits) { return cached(m, SpvOpTypeInt, (uint32_t[]){bits, 0}, 2, 1); }
+SpvId spv_int(Spv* m, int bits) { return cached(m, SpvOpTypeInt, (uint32_t[]){bits, 1}, 2, 1); }
+SpvId spv_float(Spv* m, int bits) { return cached(m, SpvOpTypeFloat, (uint32_t[]){bits}, 1, 1); }
+SpvId spv_vec(Spv* m, SpvId c, int n) { return cached(m, SpvOpTypeVector, (uint32_t[]){c, n}, 2, 1); }
+SpvId spv_ptr(Spv* m, uint32_t sc, SpvId t) { return cached(m, SpvOpTypePointer, (uint32_t[]){sc, t}, 2, 1); }
+SpvId spv_func_type0(Spv* m, SpvId ret) { return cached(m, SpvOpTypeFunction, (uint32_t[]){ret}, 1, 1); }
+SpvId spv_array(Spv* m, SpvId e, uint32_t len) {
+    return cached(m, SpvOpTypeArray, (uint32_t[]){e, spv_const_u32(m, len)}, 2, 1);
+}
+
+SpvId spv_const_u32(Spv* m, uint32_t v) { return cached(m, SpvOpConstant, (uint32_t[]){spv_uint(m, 32), v}, 2, 0); }
+SpvId spv_const_i32(Spv* m, int32_t v) { return cached(m, SpvOpConstant, (uint32_t[]){spv_int(m, 32), (uint32_t)v}, 2, 0); }
+SpvId spv_const_f32(Spv* m, float v) {
+    uint32_t b;
+    memcpy(&b, &v, 4);
+    return cached(m, SpvOpConstant, (uint32_t[]){spv_float(m, 32), b}, 2, 0);
+}
+SpvId spv_const_u64(Spv* m, uint64_t v) {
+    return cached(m, SpvOpConstant, (uint32_t[]){spv_uint(m, 64), (uint32_t)v, (uint32_t)(v >> 32)}, 3, 0);
+}
+SpvId spv_const_bool(Spv* m, int v) {
+    return cached(m, v ? SpvOpConstantTrue : SpvOpConstantFalse, (uint32_t[]){spv_bool(m)}, 1, 0);
+}
+
+SpvId spv_type(Spv* m, uint32_t op, const uint32_t* ops, int n) { return cached(m, op, ops, n, 1); }

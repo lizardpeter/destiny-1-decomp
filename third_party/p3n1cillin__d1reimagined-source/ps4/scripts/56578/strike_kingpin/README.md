@@ -4,7 +4,7 @@
 
 BullShcript source for the strike Blighted Chalice (world `strike_kingpin`; activity 87 and the strike
 activities that name the same world). It is **ours**: written for this project from the rows of the content
-export. It is not Bungie's script and nothing here is copied from the restored scripts (their
+export. It is not Bungie's script and nothing here is copied from one (the existing
 `strike_kingpin` is a start-only stub that names the world and its start slice and nothing else). It is the
 strike's own folder: load it with `D1_SCRIPTS_DIR_FOR=strike_kingpin=<this folder>`. It is written the way
 the four strikes of `cosmo_portal_2`, `mars_portal_1`, `mars_portal_2` and `venus_portal_2` were (see
@@ -34,7 +34,7 @@ The world's own group (`0x4786c0e0`, the FNV-1 of `story_common`) holds the life
 the scoreboard, `players[0..15]` and `hard_wipe_globals`. No script of this folder is its script. The script
 host writes the binder in memory from the rows (`synthesiseLifetimeBinders` in
 `tools/script-host/src/scripts.mjs`); the sidecar logs `synthesised a lifetime binder for bundle
-0x4786c0e0`. No restored file is needed to load this folder.
+0x4786c0e0`. No other file is needed to load this folder.
 
 ## Provenance of each thing
 
@@ -86,8 +86,8 @@ capture does not settle it. Then `goto_lowercitadel` with `pf_obj_fight_taken` i
 
 | # | Phase row | Region (slice set) | Encounter bundle | The phase |
 |---|---|---|---|---|
-| 1 | `locked_wormway_phase` | `wormway` (112) | `strike_kingpin_wormway` | the knight boss, then a goto ending in its volume |
-| 2 | `scan_wormway_phase` | `wormway` (112) | `strike_kingpin_wormway` | the beacon, the scan, the Cabal, the goliath |
+| 1 | `locked_wormway_phase` | `wormway` (112) | `strike_kingpin_wormway` | a goto ending in its volume (no fight: about 21 s in the capture) |
+| 2 | `scan_wormway_phase` | `wormway` (112) | `strike_kingpin_wormway` | the beacon, the scan, the Cabal, the goliath, then the knight boss (ours) |
 | 3 | `goto_lowercitadel_phase` | `lowercitadel` (40) | `strike_kingpin_lowercitadel` | a goto bound to the `lowercitadel` location, then the fight with the Taken, ending in its volume |
 | 4 | `goto_wisdom_phase` | `wisdom` (104) | `strike_kingpin_wisdom` | a goto bound to the `wisdom` location, then the fight (three volumes), ending in its volume |
 | 5 | `goto_reactor_phase` | `reactor` (72) | none | a goto bound to the `reactor` location |
@@ -108,12 +108,13 @@ the row's type; no member is "not a row".
 
 ## Values that are not content rows
 
+- Place triggers and phase ends: a scene script arms its place triggers when it starts, not after the fights before it; a trigger that is only polled and that nothing else resets is armed where its encounter begins; a phase whose only objective ends at its own place trigger ends on that trigger alone (the encounter keeps running on its own thread; the phases are marked in their `.esp`). All ours, inferred from the objective ending in a trigger row and from tester runs of 16 Dec (Winter's Run, The Sunless Cell).
 - 15 s: how long an objective's incoming and completion lines may hold it (`*_objective.esu`, `*_goto.esu`,
   `*_goto_area.esu`). Open value, placeholder of ours.
 - 30 s: how long a boss's `is_alive()` is waited on before its death is. Ours.
 - 3 s: the pause before the last phase completes the activity. Ours.
-- `end_game(30)`: follows the restored scripts' usage, unverified (the label of the #506 scripts, e.g.
-  `cosmo_portal_2`, which this folder follows; the restored scripts were not read for this folder).
+- `end_game(30)`: follows the #506 scripts' usage, unverified (e.g.
+  `cosmo_portal_2`, which this folder follows).
 - Test budgets (assist 20 s, 7200 s limit) are ours.
 - The squads of each wave and their order, which squads answer which objective, and that the Taken squads
   are the ones placed (the Hive twins `sq_hive*` are not): ours (the rows say none of it).
@@ -146,3 +147,7 @@ phase 0 with an assist of 20 s and expects the eight phases once each, in order,
 
 In the lab, the sidecar knob `D1_SCRIPTS_DIR_FOR=strike_kingpin=<this folder>` (one world per run, set in the
 profile's `[sidecar]` section) and `D1_AH_SCRIPTS_ASSIST=15` run the strike's own scripts for activity 87.
+
+## The wait on a squad (ours)
+
+**Ours, a stand-in: how long to wait on a squad the client never senses is not in the game's data.** The waits on squads in this world's encounter scripts (`squads_dead()` and `fight()`) go through one shared rule, written in `strike_kingpin_squadwait.esu` and in the `carry_clock` thread of each encounter script that waits on squads. A squad counts as fallen only after the client reported it alive (`was_reported_alive()`: a count above 0 for this placement; the placed roster does not count, and a 0 reported before the squad spawned is not a kill) and its count (`alive_count()` or `count_at_firing_area()`) has then read 0 for 3 s; a count above 0 in that time starts the 3 s again. A squad reported alive has no cap. A squad the client has not reported alive (never reported, or reported only at 0) more than 60 s after ITS OWN placement is carried on: the wait ends and the script writes one line, `strike_kingpin: the client never reported <squad> alive within 60 s of placing it, carrying on`, never earlier, never for a squad that is not placed, never twice; a new placement (after a hard wipe) starts the 60 s again. A boss (a one-member squad whose row name ends in `boss`, `boss_squad` or `miniboss`; ours, the export has no boss flag) is never carried on: the script says what it waits for every 60 s. Every wait writes a line when it starts and one naming what released it. The 3 s, 60 s and 60 s, the boss rule and the carry-on itself are open values of ours. A squad of this world that the scripts wait on in another way (a prefab class, a hand-written wait) is not covered. Offline results only: nothing here says how it plays in game.

@@ -27,12 +27,30 @@
 //! * The JSON reply bodies beyond `sessionId` and `invitationId` follow PSN's published shapes and
 //!   are `[I]`: the client's parsers for them were not disassembled.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use base64::Engine as _;
 use serde_json::{json, Value};
 
 /// The record a session carries (`0x4E` bytes, `ps4/design/peer-and-platform.md` §3.2).
 pub const SESSION_DATA_LEN: usize = 0x4E;
+/// Where the record holds its session's id, packed.
+const SESSION_ID_AT: usize = 0x3C;
+
+/// `NNN-XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX` as the record holds it: the first four groups little-endian, the
+/// last two byte by byte.
+fn packed_session_id(id: &str) -> Option<[u8; SESSION_DATA_LEN - SESSION_ID_AT]> {
+    let g: Vec<&str> = id.split('-').collect();
+    let [n, a, b, c, d, e] = g[..] else { return None };
+    let mut out = Vec::new();
+    out.extend_from_slice(&u16::from_str_radix(n, 16).ok()?.to_le_bytes());
+    out.extend_from_slice(&u32::from_str_radix(a, 16).ok()?.to_le_bytes());
+    out.extend_from_slice(&u16::from_str_radix(b, 16).ok()?.to_le_bytes());
+    out.extend_from_slice(&u16::from_str_radix(c, 16).ok()?.to_le_bytes());
+    out.extend_from_slice(&u16::from_str_radix(d, 16).ok()?.to_be_bytes());
+    out.extend_from_slice(u64::from_str_radix(e, 16).ok()?.to_be_bytes().get(2..)?);
+    out.try_into().ok()
+}
 
 /// One part of a `multipart/mixed` body.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,8 +154,9 @@ pub struct Session {
     pub changeable_data: Vec<u8>,
     /// The `session-request` JSON, as sent (`sessionPrivacy`, `sessionType`, `sessionMaxUser`...).
     pub request: Value,
-    /// Online ids that joined (`POST .../members`), in order.
+    /// Online ids in it, in order: the creator, then each that joined (`POST .../members`).
     pub members: Vec<String>,
+    pub created_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,6 +168,7 @@ pub struct Invitation {
     /// The `invitation-data` part, verbatim: the host's session record.
     pub data: Vec<u8>,
     pub used: bool,
+    pub sent_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,13 +201,59 @@ pub struct PlatformSessions {
     invitations: BTreeMap<String, Invitation>,
     /// `PUT /v1/users/{npid}/presence/gameData`, per online id.
     game_data: BTreeMap<String, Vec<u8>>,
+    /// Every online id whose client has used this service.
+    seen: BTreeSet<String>,
     next_session: u64,
     next_invitation: u64,
+}
+
+/// `D1_MP_FRIENDS`: a TSV of accepted friend pairs, `<name>\t<name>` (`#` comments), that Our servers' friends
+/// list keeps. Unset: every player of this server set is a friend. A file that cannot be read lists nobody.
+fn are_friends(a: &str, b: &str) -> bool {
+    let Some(path) = std::env::var_os("D1_MP_FRIENDS").filter(|p| !p.is_empty()) else { return true };
+    std::fs::read_to_string(path).is_ok_and(|t| friends_in(&t, a, b))
+}
+
+/// Whether `text` pairs online ids `a` and `b`. An id may carry the shared set's `-2`, `-3` for a tester's other PCs.
+fn friends_in(text: &str, a: &str, b: &str) -> bool {
+    let is = |name: &str, id: &str| {
+        name.eq_ignore_ascii_case(id)
+            || id.rsplit_once('-').is_some_and(|(base, n)| n.parse::<u8>().is_ok() && name.eq_ignore_ascii_case(base))
+    };
+    text.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split_once('\t')).any(|(x, y)| {
+        let (x, y) = (x.trim(), y.trim());
+        (is(x, a) && is(y, b)) || (is(x, b) && is(y, a))
+    })
+}
+
+/// The `gameData` text of a `{"gameData":"..."}` put.
+fn game_data_text(body: &[u8]) -> Option<String> {
+    let end = body.iter().rposition(|b| *b != 0)? + 1;
+    let v: Value = serde_json::from_slice(&body[..end]).ok()?;
+    v.get("gameData")?.as_str().map(str::to_owned)
 }
 
 /// The `n`th session id (1-based): the responder's original constant, then onwards.
 pub fn session_id(n: u64) -> String {
     format!("000-d1000000-0000-4000-8000-{n:012x}")
+}
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// `2012-01-01T23:59:59Z`, the form the invitation dates take.
+fn date_text(ms: u64) -> String {
+    let (days, secs) = ((ms / 86_400_000) as i64, ms / 1000 % 86_400);
+    // Days to a date, with the year counted from 1 March.
+    let z = days + 719_468;
+    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", secs / 3600, secs / 60 % 60, secs % 60)
 }
 
 impl PlatformSessions {
@@ -220,7 +286,8 @@ impl PlatformSessions {
             data: data.body.clone(),
             changeable_data: Vec::new(),
             request,
-            members: Vec::new(),
+            members: vec![owner.to_owned()],
+            created_ms: unix_ms(),
         });
         Ok((id.clone(), json!({ "sessionId": id })))
     }
@@ -277,16 +344,34 @@ impl PlatformSessions {
         Ok(ended)
     }
 
-    /// `GET /v1/sessions/{id}`.
+    /// The session `npid` is in now and its record, as the game itself would hold it: the creator cannot know the
+    /// id when it posts the record, so the id field is empty there and every reader fills it in (`0x2E9B10`).
+    pub fn party_of(&self, npid: &str) -> Option<(&Session, Vec<u8>)> {
+        let s = self.sessions.values().filter(|s| s.members.iter().any(|m| m == npid)).max_by_key(|s| s.created_ms)?;
+        let mut record = s.data.clone();
+        record.get_mut(SESSION_ID_AT..SESSION_DATA_LEN)?.copy_from_slice(&packed_session_id(&s.id)?);
+        (record.len() == SESSION_DATA_LEN).then_some((s, record))
+    }
+
+    /// `GET /v1/sessions/{id}`. The keys are those of the sample reply in the game's own Web API self-test
+    /// (`webapi_test_get_session`), as are the invitation's.
     pub fn describe(&self, id: &str) -> Result<Value, SessionError> {
         let s = self.sessions.get(id).ok_or_else(|| SessionError::NoSuchSession(id.into()))?;
         let field = |k: &str| s.request.get(k).cloned().unwrap_or(Value::Null);
+        // The name and status as sent, or the first of the localized ones.
+        let text = |k: &str, list: &str| s.request.get(k).or_else(|| s.request.get(list)?.get(0)?.get(k)).and_then(Value::as_str).unwrap_or_default();
         Ok(json!({
             "sessionId": s.id,
             "sessionType": field("sessionType"),
             "sessionPrivacy": field("sessionPrivacy"),
             "sessionMaxUser": field("sessionMaxUser"),
-            "members": s.members.iter().map(|m| json!({ "onlineId": m })).collect::<Vec<_>>(),
+            "npTitleType": "game",
+            "sessionName": text("sessionName", "localizedSessionNames"),
+            "sessionStatus": text("sessionStatus", "localizedSessionStatus"),
+            "sessionCreator": s.owner,
+            "sessionCreateTimestamp": s.created_ms,
+            "availablePlatforms": ["PS4"],
+            "members": s.members.iter().map(|m| json!({ "onlineId": m, "platform": "PS4" })).collect::<Vec<_>>(),
         }))
     }
 
@@ -296,14 +381,14 @@ impl PlatformSessions {
             .sessions
             .values()
             .filter(|s| s.owner == npid || s.members.iter().any(|m| m == npid))
-            .map(|s| json!({ "sessionId": s.id }))
+            .map(|s| json!({ "sessionId": s.id, "platform": "PS4" }))
             .collect();
         json!({ "start": 0, "size": list.len(), "totalResults": list.len(), "sessions": list })
     }
 
     /// `POST /v1/sessions/{id}/invitations`: an `invitation-request` JSON (`{"to": [online ids],
-    /// ...}`) and an `invitation-data` part. One invitation per invitee.
-    pub fn invite(&mut self, id: &str, from: &str, content_type: Option<&str>, body: &[u8]) -> Result<Vec<String>, SessionError> {
+    /// ...}`) and an `invitation-data` part. One invitation per invitee: `(invitation id, invitee)`.
+    pub fn invite(&mut self, id: &str, from: &str, content_type: Option<&str>, body: &[u8]) -> Result<Vec<(String, String)>, SessionError> {
         if !self.sessions.contains_key(id) {
             return Err(SessionError::NoSuchSession(id.into()));
         }
@@ -325,8 +410,8 @@ impl PlatformSessions {
         for t in to {
             let inv_id = format!("{:016X}", 0xD1A1_0000_0000_0000u64 | self.next_invitation);
             self.next_invitation += 1;
-            self.invitations.insert(inv_id.clone(), Invitation { id: inv_id.clone(), session: id.to_owned(), from: from.to_owned(), to: t, data: data.clone(), used: false });
-            ids.push(inv_id);
+            self.invitations.insert(inv_id.clone(), Invitation { id: inv_id.clone(), session: id.to_owned(), from: from.to_owned(), to: t.clone(), data: data.clone(), used: false, sent_ms: unix_ms() });
+            ids.push((inv_id, t));
         }
         Ok(ids)
     }
@@ -337,9 +422,26 @@ impl PlatformSessions {
             .invitations
             .values()
             .filter(|i| i.to == npid)
-            .map(|i| json!({ "invitationId": i.id, "sessionId": i.session, "fromUser": { "onlineId": i.from }, "usedFlag": i.used, "expired": false }))
+            .map(|i| json!({ "invitationId": i.id, "sessionId": i.session, "receivedDate": date_text(i.sent_ms), "updateDate": date_text(i.sent_ms), "fromUser": { "onlineId": i.from }, "usedFlag": i.used, "expired": false }))
             .collect();
         json!({ "start": 0, "size": list.len(), "totalResults": list.len(), "invitations": list })
+    }
+
+    /// `GET /v1/users/{npid}/invitations/{id}?fields=@default,session,members`: what the game reads first when
+    /// its player accepts. Without it the game dropped the accepted invitation.
+    pub fn invitation(&self, npid: &str, invitation: &str) -> Result<Value, SessionError> {
+        let i = self.invitations.get(invitation).filter(|i| i.to == npid).ok_or_else(|| SessionError::NoSuchInvitation(invitation.into()))?;
+        Ok(json!({
+            "invitationId": i.id, "receivedDate": date_text(i.sent_ms), "expired": false, "usedFlag": i.used, "message": "",
+            "availablePlatforms": ["PS4"], "fromUser": { "onlineId": i.from }, "session": self.describe(&i.session)?,
+        }))
+    }
+
+    /// `PUT /v1/users/{npid}/invitations/{id}` (`{"usedFlag":true}`).
+    pub fn mark_used(&mut self, npid: &str, invitation: &str) -> Result<(), SessionError> {
+        let i = self.invitations.get_mut(invitation).filter(|i| i.to == npid).ok_or_else(|| SessionError::NoSuchInvitation(invitation.into()))?;
+        i.used = true;
+        Ok(())
     }
 
     /// `GET /v1/users/{npid}/invitations/{id}/invitationData`: the record the inviter attached.
@@ -350,7 +452,65 @@ impl PlatformSessions {
         Ok(inv.data.clone())
     }
 
+    /// `GET /v1/users/{npid}/friendList`: every other player this server has seen is a friend (ours: there is
+    /// no friends service). The keys are the ones the game's NP toolkit reads (its string table); `gameData`
+    /// is what that friend's own client last put, verbatim. A friend without one is listed as offline, and
+    /// not at all in the `incontext` list (players in this game).
+    pub fn friend_list(&mut self, npid: &str, query: &str) -> Value {
+        self.seen.insert(npid.to_owned());
+        let arg = |k: &str| query.split('&').find_map(|p| p.strip_prefix(k)?.strip_prefix('='));
+        let incontext = arg("presenceType") == Some("incontext");
+        let online_only = incontext || arg("filter") == Some("online");
+        let all: Vec<Value> = self
+            .seen
+            .iter()
+            .filter(|id| *id != npid && are_friends(npid, id))
+            .filter(|id| !online_only || self.game_data.get(*id).is_some_and(|b| game_data_text(b).is_some()))
+            .map(|id| self.person(id, incontext))
+            .collect();
+        let start = arg("offset").and_then(|v| v.parse().ok()).unwrap_or(0usize);
+        let limit = arg("limit").and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
+        let list: Vec<&Value> = all.iter().skip(start).take(limit).collect();
+        json!({ "friendList": list, "start": start, "size": list.len(), "totalResults": all.len() })
+    }
+
+    /// Everyone who has `npid` in their friend list: the players of this server set.
+    pub fn friends_of<'a>(&'a self, npid: &'a str) -> impl Iterator<Item = &'a str> {
+        self.seen.iter().map(String::as_str).filter(move |id| *id != npid && are_friends(npid, id))
+    }
+
+    /// `GET /v1/users/{npid}/profile?fields=@default,presence,personalDetail`: a friend's roster entry asks for
+    /// it, presence included. `None` for a name that never connected.
+    pub fn profile(&self, npid: &str) -> Option<Value> {
+        let id = self.resolve(npid)?;
+        Some(self.person(id, false))
+    }
+
+    /// The player `name` stands for: an online id, or what the game makes of a friend's `npId`. It takes
+    /// the first 16 characters of that field as the online id (hosted logs, 20 December), which are the
+    /// start of our base64.
+    pub fn resolve(&self, name: &str) -> Option<&str> {
+        self.seen
+            .get(name)
+            .or_else(|| self.seen.iter().find(|id| name.len() == 16 && np_id(id).starts_with(name)))
+            .map(String::as_str)
+    }
+
+    fn person(&self, id: &str, incontext: bool) -> Value {
+        let data = self.game_data.get(id).and_then(|b| game_data_text(b));
+        let status = if data.is_some() { "online" } else { "offline" };
+        let mut info = json!({ "onlineStatus": status, "platform": "PS4" });
+        if let Some(d) = data {
+            info["gameTitleInfo"] = json!({ "npTitleId": "CUSA00219_00", "titleName": "Destiny" });
+            info["gameStatus"] = json!("");
+            info["gameData"] = json!(d);
+        }
+        let presence = if incontext { json!({ "incontextInfoList": [info] }) } else { json!({ "primaryInfo": info }) };
+        json!({ "onlineId": id, "region": "us", "npId": np_id(id), "presence": presence })
+    }
+
     pub fn put_game_data(&mut self, npid: &str, body: &[u8]) {
+        self.seen.insert(npid.to_owned());
         self.game_data.insert(npid.to_owned(), body.to_vec());
     }
 
@@ -363,9 +523,27 @@ impl PlatformSessions {
     }
 }
 
+/// A player's `npId` in the web API's form.
+fn np_id(id: &str) -> String {
+    base64::engine::general_purpose::STANDARD.encode(format!("{id}@a1.us.np.playstation.net"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_friend_is_found_by_the_start_of_the_np_id() {
+        let mut s = PlatformSessions::new();
+        for id in ["Explorer", "A_Sixteen_Letter", "B"] {
+            s.put_game_data(id, b"{}");
+            let cut = &np_id(id)[..16];
+            assert_eq!(s.resolve(cut), Some(id));
+            assert_eq!(s.profile(cut), s.profile(id));
+        }
+        assert_eq!(s.resolve("Nobody"), None);
+        assert_eq!(s.resolve(""), None);
+    }
 
     const CT: &str = "multipart/mixed; boundary=BUNGIEr0x0rz";
 
@@ -397,6 +575,21 @@ mod tests {
         s.create(owner, Some(CT), &body).unwrap().0
     }
 
+    /// The record a reader gets names its session, packed as the game packs it.
+    #[test]
+    fn a_players_party_is_the_session_it_is_in() {
+        let mut s = PlatformSessions::new();
+        assert!(s.party_of("HostA").is_none());
+        let a = create(&mut s, "HostA", 0xAA);
+        s.join(&a, "Friend").unwrap();
+        let (party, record) = s.party_of("Friend").unwrap();
+        assert_eq!(party.id, a);
+        assert_eq!(record[..SESSION_ID_AT], host_record(0xAA)[..SESSION_ID_AT]);
+        assert_eq!(record[SESSION_ID_AT..], [0, 0, 0, 0, 0, 0xD1, 0, 0, 0, 0x40, 0x80, 0, 0, 0, 0, 0, 0, 1]);
+        s.leave(&a, "Friend").unwrap();
+        assert!(s.party_of("Friend").is_none());
+    }
+
     #[test]
     fn two_hosts_get_two_sessions_with_their_own_records() {
         let mut s = PlatformSessions::new();
@@ -421,11 +614,20 @@ mod tests {
         ]);
         let ids = s.invite(&a, "HostA", Some(CT), &body).unwrap();
         assert_eq!(ids.len(), 1);
+        assert_eq!(ids[0].1, "Friend");
         let listed = s.invitations_for("Friend");
         assert_eq!(listed["totalResults"], 1);
         assert_eq!(listed["invitations"][0]["sessionId"], a.as_str());
-        assert!(s.invitation_data("Stranger", &ids[0]).is_err(), "only the invitee reads it");
-        assert_eq!(s.invitation_data("Friend", &ids[0]).unwrap(), host_record(0xAA));
+        assert!(s.invitation_data("Stranger", &ids[0].0).is_err(), "only the invitee reads it");
+        assert!(s.invitation("Stranger", &ids[0].0).is_err());
+        let one = s.invitation("Friend", &ids[0].0).unwrap();
+        assert_eq!((&one["usedFlag"], &one["fromUser"]["onlineId"]), (&json!(false), &json!("HostA")));
+        assert_eq!(one["session"]["sessionId"], a.as_str());
+        assert_eq!(one["session"]["members"], json!([{ "onlineId": "HostA", "platform": "PS4" }]), "the creator is in it");
+        s.mark_used("Friend", &ids[0].0).unwrap();
+        assert_eq!(s.invitation("Friend", &ids[0].0).unwrap()["usedFlag"], true);
+        assert_eq!(date_text(1_325_462_399_000), "2012-01-01T23:59:59Z");
+        assert_eq!(s.invitation_data("Friend", &ids[0].0).unwrap(), host_record(0xAA));
         assert_eq!(s.invitations_for("Friend")["invitations"][0]["usedFlag"], true);
         // The invitee joins the host's session.
         s.join(&a, "Friend").unwrap();
@@ -435,6 +637,27 @@ mod tests {
         assert!(s.leave(&a, "HostA").unwrap(), "the owner leaving last ends it");
         assert!(s.session(&a).is_none());
         assert!(s.invitations_for("Friend")["invitations"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn friends_are_the_other_players_with_their_own_game_data() {
+        const IN_GAME: &str = "friendStatus=friend&presenceType=incontext&filter=incontext&limit=100&offset=0";
+        const ALL: &str = "friendStatus=friend&fields=onlineId,region,npId&presenceType=primary&limit=100&offset=0";
+        let mut s = PlatformSessions::new();
+        assert_eq!(s.friend_list("A", ALL)["totalResults"], 0, "never yourself");
+        let b = s.friend_list("B", ALL);
+        assert_eq!(b["friendList"][0]["onlineId"], "A");
+        assert_eq!(b["friendList"][0]["presence"]["primaryInfo"]["onlineStatus"], "offline");
+        assert_eq!(s.friend_list("B", IN_GAME)["totalResults"], 0, "A has put nothing yet");
+        s.put_game_data("A", br#"{"gameData":"AAEC"}"#);
+        let b = s.friend_list("B", IN_GAME);
+        assert_eq!(b["friendList"][0]["presence"]["incontextInfoList"][0]["gameData"], "AAEC");
+        assert_eq!(s.friend_list("B", ALL)["friendList"][0]["presence"]["primaryInfo"]["onlineStatus"], "online");
+        assert_eq!(s.profile("A").unwrap(), s.friend_list("B", ALL)["friendList"][0], "the profile says the same");
+        assert!(s.profile("Nobody").is_none());
+        s.clear_game_status("A");
+        assert_eq!(s.friend_list("B", IN_GAME)["totalResults"], 0);
+        assert_eq!(s.friend_list("B", "limit=100&offset=1")["size"], 0);
     }
 
     #[test]
@@ -471,5 +694,13 @@ mod tests {
         s.clear_game_status("A");
         assert_eq!(s.game_data("A"), None);
         assert_eq!(s.game_data("B"), Some(&b"tower"[..]));
+    }
+
+    #[test]
+    fn friends_are_the_pairs_the_list_holds() {
+        let t = "# pairs\nGhost\tHunter-X\n";
+        assert!(friends_in(t, "ghost", "Hunter-X") && friends_in(t, "Hunter-X", "Ghost"));
+        assert!(friends_in(t, "Ghost-2", "Hunter-X"), "a tester's second PC is the same Guardian");
+        assert!(!friends_in(t, "Ghost", "Warlock") && !friends_in(t, "Hunter", "Ghost"));
     }
 }

@@ -10,12 +10,18 @@
 //
 // Environment: D1_SCRIPTS_DIR (the script folder, unless `hello` names one),
 // D1_BULLSHCRIPT_DIR or D1_TIGER_DIR (the BullShcript checkout),
-// D1_SCRIPT_HOST_LOG=quiet|lua (stderr detail; default: no Lua notes).
+// D1_SCRIPT_HOST_LOG=quiet|lua (stderr detail; default: no Lua notes),
+// D1_SCRIPTS_TRACE_CALLS=1 (a short trace of object, interact and squad calls on stderr; off when unset).
 
 import { createInterface } from "node:readline";
 import { assistFromEnv } from "./assist.mjs";
+import { CallTrace, callTraceEnv } from "./call_trace.mjs";
 import { loadBullshcript } from "./bullshcript.mjs";
 import { IncidentTable } from "./incidents.mjs";
+import { defaultObjectiveEnv } from "./default_objective.mjs";
+import { defaultTaskEnv, knownOrdersEnv, nearestOrdersEnv, readOrders } from "./default_task.mjs";
+import { killsFromAliveEnv, killsGateEnv } from "./kills_from_alive.mjs";
+import { earlyTriggersEnv } from "./early_triggers.mjs";
 import { guessAreaBundles, ScriptSet, scriptsDirFromEnv, synthesiseLifetimeBinders } from "./scripts.mjs";
 import {
   ActivitySession,
@@ -32,14 +38,19 @@ export class Sidecar {
     this.write = write;
     this.env = env;
     this.logLua = logLua;
+    // OPT-IN (D1_SCRIPTS_TRACE_CALLS), read once: undefined when off, so nothing is picked or sent.
+    this.trace = callTraceEnv(env) ? new CallTrace() : undefined;
     this.session = undefined;
     this.scriptSets = new Map();
   }
 
   send(msg) {
     // Lua notes only when asked; stub calls and unanswered natives always.
-    // The assist's lines (lab, synthetic) always go out so the host can count them.
-    const assisted = msg.type === "log" && typeof msg.text === "string" && /^(?:⚠ ASSIST|assist \(lab)/.test(msg.text);
+    // The assist's lines (lab, synthetic) always go out so the host can count them, and the orders' lines, which say who was sent where.
+    const assisted = msg.type === "log" && typeof msg.text === "string" && /^(?:⚠ ASSIST|assist \(lab|sandbox: |default-(?:task|objective): )/.test(msg.text);
+    // The call trace goes out as its own message type, which the process prints on stderr and never puts on the wire.
+    const traced = msg.type === "log" ? this.trace?.pick(msg.text) : undefined;
+    if (traced !== undefined) this.write({ text: traced, type: "trace" });
     if (msg.type === "log" && !this.logLua && !msg.stub && !msg.missing && !assisted) {
       return;
     }
@@ -84,11 +95,16 @@ export class Sidecar {
     const sharedDir = !msg.scripts_dir && main && main !== dir ? main : undefined;
     if (!msg.scripts_dir && !main && env.D1_SCRIPTS_DIR_FOR) {
       // An activity's own folder may rely on the shared binders (bs/activities/common) of the main
-      // folder; without D1_SCRIPTS_DIR they are missing and rows such as the lifetime never bind.
-      this.error(
-        `D1_SCRIPTS_DIR_FOR loads ${msg.activity} from ${dir} but D1_SCRIPTS_DIR is unset: ` +
-          "the shared binders (bs/activities/common, es/utility_scripts) it may need are not loaded",
-      );
+      // folder; without D1_SCRIPTS_DIR they are not loaded. This is a log line, not an error: the
+      // generated world folders carry no shared folder to point at, a server that hosts many worlds
+      // from one environment cannot name one, and the lifetime binders are synthesised below when
+      // missing. Reporting it as an error made every such set look failed in tester reports.
+      this.write({
+        text:
+          `D1_SCRIPTS_DIR_FOR loads ${msg.activity} from ${dir} without D1_SCRIPTS_DIR: ` +
+          "no shared binders (bs/activities/common, es/utility_scripts) are added",
+        type: "log",
+      });
     }
     let scripts = await this.scriptSet(bs, dir, sharedDir);
     const incidents = IncidentTable.load(msg.incidents_path);
@@ -110,14 +126,35 @@ export class Sidecar {
     // LAB ONLY: D1_AH_SCRIPTS_ASSIST=SECONDS (empty = off); see assist.mjs.
     const { assist, problems } = assistFromEnv(env);
     for (const text of problems) this.error(text);
+    let nearestOrders;
+    const table = nearestOrdersEnv(env);
+    try {
+      nearestOrders = table && readOrders(table);
+    } catch (error) {
+      this.error(`D1_SCRIPTS_NEAREST_ORDERS: ${error.message}`);
+    }
+    let knownOrders;
+    const knownTable = knownOrdersEnv(env);
+    try {
+      knownOrders = knownTable && readOrders(knownTable);
+    } catch (error) {
+      this.error(`D1_SCRIPTS_KNOWN_ORDERS: ${error.message}`);
+    }
     this.session = await ActivitySession.create({
       activity: msg.activity,
       assist,
       bs,
       bundles,
+      defaultObjective: defaultObjectiveEnv(env),
+      defaultTask: defaultTaskEnv(env),
+      nearestOrders,
       emit: (m) => this.send(m),
       extraBundles,
       incidents,
+      knownOrders,
+      earlyTriggers: earlyTriggersEnv(env),
+      killsFromAlive: killsFromAliveEnv(env),
+      killsGate: killsGateEnv(env),
       phaseIndex: msg.phase_index,
       scripts,
       seed: msg.seed,
@@ -174,6 +211,10 @@ async function main() {
   const sidecar = new Sidecar({
     logLua: mode === "lua",
     write: (msg) => {
+      if (msg.type === "trace") {
+        process.stderr.write(`script-host: ${msg.text}\n`);
+        return;
+      }
       process.stdout.write(`${JSON.stringify(msg)}\n`);
       if (mode !== "quiet" && (msg.type === "error" || msg.type === "phase" || msg.type === "ended")) {
         process.stderr.write(`script-host: ${msg.type} ${msg.text ?? msg.name ?? ""}\n`);

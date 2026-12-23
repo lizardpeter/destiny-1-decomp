@@ -1,5 +1,6 @@
 # Python 3.14 packages for the loopback stand-ins (server/) and analysis scripts (scripts/).
 cryptography>=46
-numpy>=2
+numpy>=2.5.5
 pillow>=11
-capstone>=5  # scripts/d1_eboot.py disasm only
+capstone>=5.0.9  # scripts/d1_eboot.py disasm only
+pyyaml>=6.0.4  # tests/test_gitlab_ci.py, tests/test_macos_release.py and tests/test_ci_collects_tests.py read the workflows

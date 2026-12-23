@@ -1,0 +1,418 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// d1native: AMD FidelityFX Super Resolution 1 (EASU upscale + RCAS sharpen) as two compute
+// shaders, built here as SPIR-V with our own builder (no shader compiler needed). Written from
+// the algorithm as AMD published it (MIT licence); the math follows ffx_fsr1.h's FsrEasuF and
+// FsrRcasF in their full-precision, no-denoise form.
+//
+// The FSR 1 algorithm and constants are from AMD FidelityFX ffx_fsr1.h:
+//   Copyright (c) 2021 Advanced Micro Devices, Inc. All rights reserved.
+//   Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+//   associated documentation files (the "Software"), to deal in the Software without restriction,
+//   including without limitation the rights to use, copy, modify, merge, publish, distribute,
+//   sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
+//   furnished to do so, subject to the following conditions: The above copyright notice and this
+//   permission notice shall be included in all copies or substantial portions of the Software.
+//   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
+//   NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+//   NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+//   DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT
+//   OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+//
+// Both shaders: binding 0 = the input (sampled image, read with texelFetch), binding 1 = the
+// output (rgba16f storage image), push constants = 3 vec4 (see fsr.h). Work groups are 8x8.
+#include "fsr.h"
+
+#include <stdlib.h>
+#include <math.h>
+#include <string.h>
+
+typedef struct {
+    Spv* m;
+    SpvWords* f;
+    SpvId tf, tv2, tv3, tv4, ti, tiv2, tu, tuv3, tb;
+} B;
+
+static SpvId op1(B* b, uint32_t op, SpvId t, SpvId x) { SpvId r = spv_id(b->m); SPV_OP(b->f, op, t, r, x); return r; }
+static SpvId op2(B* b, uint32_t op, SpvId t, SpvId x, SpvId y) { SpvId r = spv_id(b->m); SPV_OP(b->f, op, t, r, x, y); return r; }
+static SpvId ext1(B* b, SpvId t, uint32_t i, SpvId x) { SpvId r = spv_id(b->m); SPV_OP(b->f, SpvOpExtInst, t, r, b->m->glsl, i, x); return r; }
+static SpvId ext2(B* b, SpvId t, uint32_t i, SpvId x, SpvId y) { SpvId r = spv_id(b->m); SPV_OP(b->f, SpvOpExtInst, t, r, b->m->glsl, i, x, y); return r; }
+static SpvId ext3(B* b, SpvId t, uint32_t i, SpvId x, SpvId y, SpvId z) {
+    SpvId r = spv_id(b->m); SPV_OP(b->f, SpvOpExtInst, t, r, b->m->glsl, i, x, y, z); return r;
+}
+enum { GLSL_Pow = 26, GLSL_FMin = 37, GLSL_FMax = 40, GLSL_SClamp = 45 };
+
+// scalar float helpers
+static SpvId C(B* b, float v) { return spv_const_f32(b->m, v); }
+static SpvId add(B* b, SpvId x, SpvId y) { return op2(b, SpvOpFAdd, b->tf, x, y); }
+static SpvId sub(B* b, SpvId x, SpvId y) { return op2(b, SpvOpFSub, b->tf, x, y); }
+static SpvId mul(B* b, SpvId x, SpvId y) { return op2(b, SpvOpFMul, b->tf, x, y); }
+static SpvId fdiv(B* b, SpvId x, SpvId y) { return op2(b, SpvOpFDiv, b->tf, x, y); }
+static SpvId fmin_(B* b, SpvId x, SpvId y) { return ext2(b, b->tf, GLSL_FMin, x, y); }
+static SpvId fmax_(B* b, SpvId x, SpvId y) { return ext2(b, b->tf, GLSL_FMax, x, y); }
+static SpvId fabs_(B* b, SpvId x) { return ext1(b, b->tf, GLSLFAbs, x); }
+static SpvId sat(B* b, SpvId x) { return ext3(b, b->tf, GLSLFClamp, x, C(b, 0), C(b, 1)); }
+static SpvId rcp(B* b, SpvId x) { return fdiv(b, C(b, 1), x); }
+static SpvId sel(B* b, SpvId t, SpvId c, SpvId x, SpvId y) { SpvId r = spv_id(b->m); SPV_OP(b->f, SpvOpSelect, t, r, c, x, y); return r; }
+// vec3 helpers
+static SpvId vadd(B* b, SpvId x, SpvId y) { return op2(b, SpvOpFAdd, b->tv3, x, y); }
+static SpvId vsub(B* b, SpvId x, SpvId y) { return op2(b, SpvOpFSub, b->tv3, x, y); }
+static SpvId vmul(B* b, SpvId x, SpvId y) { return op2(b, SpvOpFMul, b->tv3, x, y); }
+static SpvId vdiv(B* b, SpvId x, SpvId y) { return op2(b, SpvOpFDiv, b->tv3, x, y); }
+static SpvId vscale(B* b, SpvId v, SpvId s) { return op2(b, 142 /*OpVectorTimesScalar*/, b->tv3, v, s); }
+static SpvId vmin(B* b, SpvId x, SpvId y) { return ext2(b, b->tv3, GLSL_FMin, x, y); }
+static SpvId vmax(B* b, SpvId x, SpvId y) { return ext2(b, b->tv3, GLSL_FMax, x, y); }
+static SpvId splat(B* b, SpvId s) { SpvId r = spv_id(b->m); SPV_OP(b->f, SpvOpCompositeConstruct, b->tv3, r, s, s, s); return r; }
+static SpvId ext(B* b, SpvId t, SpvId v, uint32_t i) { SpvId r = spv_id(b->m); SPV_OP(b->f, SpvOpCompositeExtract, t, r, v, i); return r; }
+
+// common module setup: types, the two bindings, push constants, the invocation id, and main's
+// prologue up to the bounds check. Returns the output pixel (ix, iy as int) inside the "in range"
+// block; fsr_end closes it.
+typedef struct {
+    Spv m;
+    B b;
+    SpvId fn, v_in, v_out, v_pc, v_gid, t_img_in, t_img_out, lbl_body, lbl_merge;
+    SpvId con[3];  // the three push-constant vec4s, loaded
+    SpvId ox, oy;  // output pixel, int
+    SpvId in_w1, in_h1;  // input size - 1, int
+} Mod;
+
+static void fsr_begin(Mod* d) {
+    Spv* m = &d->m;
+    spv_init(m);
+    B* b = &d->b;
+    b->m = m;
+    b->f = &m->funcs;
+    b->tf = spv_float(m, 32);
+    b->tv2 = spv_vec(m, b->tf, 2);
+    b->tv3 = spv_vec(m, b->tf, 3);
+    b->tv4 = spv_vec(m, b->tf, 4);
+    b->ti = spv_int(m, 32);
+    b->tiv2 = spv_vec(m, b->ti, 2);
+    b->tu = spv_uint(m, 32);
+    b->tuv3 = spv_vec(m, b->tu, 3);
+    b->tb = spv_bool(m);
+    SpvId t_void = spv_void(m);
+    // images: OpTypeImage sampled type, dim 2D(1), depth 0, arrayed 0, ms 0, sampled 1/2, format
+    d->t_img_in = spv_type(m, SpvOpTypeImage, (uint32_t[]){b->tf, 1, 0, 0, 0, 1, 0 /*Unknown*/}, 7);
+    d->t_img_out = spv_type(m, SpvOpTypeImage, (uint32_t[]){b->tf, 1, 0, 0, 0, 2, 2 /*Rgba16f*/}, 7);
+    d->v_in = spv_id(m);
+    d->v_out = spv_id(m);
+    SPV_OP(&m->globals, SpvOpVariable, spv_ptr(m, SpvStorageUniformConstant, d->t_img_in), d->v_in, SpvStorageUniformConstant);
+    SPV_OP(&m->globals, SpvOpVariable, spv_ptr(m, SpvStorageUniformConstant, d->t_img_out), d->v_out, SpvStorageUniformConstant);
+    SPV_OP(&m->decos, SpvOpDecorate, d->v_in, SpvDecorationDescriptorSet, 0);
+    SPV_OP(&m->decos, SpvOpDecorate, d->v_in, SpvDecorationBinding, 0);
+    SPV_OP(&m->decos, SpvOpDecorate, d->v_out, SpvDecorationDescriptorSet, 0);
+    SPV_OP(&m->decos, SpvOpDecorate, d->v_out, SpvDecorationBinding, 1);
+    SPV_OP(&m->decos, SpvOpDecorate, d->v_out, 25 /*NonReadable*/);
+    // push constants: struct { vec4 c0, c1, c2; }
+    SpvId t_pc = spv_id(m);
+    SPV_OP(&m->globals, SpvOpTypeStruct, t_pc, b->tv4, b->tv4, b->tv4);
+    SPV_OP(&m->decos, SpvOpDecorate, t_pc, SpvDecorationBlock);
+    for (int i = 0; i < 3; i++) SPV_OP(&m->decos, SpvOpMemberDecorate, t_pc, i, SpvDecorationOffset, i * 16);
+    d->v_pc = spv_id(m);
+    SPV_OP(&m->globals, SpvOpVariable, spv_ptr(m, SpvStoragePushConstant, t_pc), d->v_pc, SpvStoragePushConstant);
+    d->v_gid = spv_id(m);
+    SPV_OP(&m->globals, SpvOpVariable, spv_ptr(m, SpvStorageInput, b->tuv3), d->v_gid, SpvStorageInput);
+    SPV_OP(&m->decos, SpvOpDecorate, d->v_gid, SpvDecorationBuiltIn, 28 /*GlobalInvocationId*/);
+
+    d->fn = spv_id(m);
+    SpvWords* f = b->f;
+    SPV_OP(f, SpvOpFunction, t_void, d->fn, 0, spv_func_type0(m, t_void));
+    SPV_OP(f, SpvOpLabel, spv_id(m));
+    for (int i = 0; i < 3; i++) {
+        SpvId p = spv_id(m);
+        SPV_OP(f, SpvOpAccessChain, spv_ptr(m, SpvStoragePushConstant, b->tv4), p, d->v_pc, spv_const_i32(m, i));
+        d->con[i] = op1(b, SpvOpLoad, b->tv4, p);
+    }
+    SpvId gid = op1(b, SpvOpLoad, b->tuv3, d->v_gid);
+    SpvId gx = ext(b, b->tu, gid, 0), gy = ext(b, b->tu, gid, 1);
+    d->ox = op1(b, SpvOpBitcast, b->ti, gx);
+    d->oy = op1(b, SpvOpBitcast, b->ti, gy);
+    // con[2] = (in_w, in_h, out_w, out_h)
+    SpvId ow = op1(b, SpvOpConvertFToS, b->ti, ext(b, b->tf, d->con[2], 2));
+    SpvId oh = op1(b, SpvOpConvertFToS, b->ti, ext(b, b->tf, d->con[2], 3));
+    SpvId iw = op1(b, SpvOpConvertFToS, b->ti, ext(b, b->tf, d->con[2], 0));
+    SpvId ih = op1(b, SpvOpConvertFToS, b->ti, ext(b, b->tf, d->con[2], 1));
+    d->in_w1 = op2(b, SpvOpISub, b->ti, iw, spv_const_i32(m, 1));
+    d->in_h1 = op2(b, SpvOpISub, b->ti, ih, spv_const_i32(m, 1));
+    SpvId inx = op2(b, SpvOpULessThan, b->tb, gx, op1(b, SpvOpBitcast, b->tu, ow));
+    SpvId iny = op2(b, SpvOpULessThan, b->tb, gy, op1(b, SpvOpBitcast, b->tu, oh));
+    SpvId in = op2(b, SpvOpLogicalAnd, b->tb, inx, iny);
+    d->lbl_body = spv_id(m);
+    d->lbl_merge = spv_id(m);
+    SPV_OP(f, SpvOpSelectionMerge, d->lbl_merge, 0);
+    SPV_OP(f, SpvOpBranchConditional, in, d->lbl_body, d->lbl_merge);
+    SPV_OP(f, SpvOpLabel, d->lbl_body);
+}
+
+// the input pixel (x + dx, y + dy), clamped to the image, as rgb
+static SpvId fetch(Mod* d, SpvId img, SpvId x, SpvId y, int dx, int dy) {
+    B* b = &d->b;
+    Spv* m = &d->m;
+    if (dx) x = op2(b, SpvOpIAdd, b->ti, x, spv_const_i32(m, dx));
+    if (dy) y = op2(b, SpvOpIAdd, b->ti, y, spv_const_i32(m, dy));
+    x = ext3(b, b->ti, GLSL_SClamp, x, spv_const_i32(m, 0), d->in_w1);
+    y = ext3(b, b->ti, GLSL_SClamp, y, spv_const_i32(m, 0), d->in_h1);
+    SpvId xy = op2(b, SpvOpCompositeConstruct, b->tiv2, x, y);
+    SpvId r = spv_id(m);
+    SPV_OP(b->f, SpvOpImageFetch, b->tv4, r, img, xy, 2 /*Lod*/, spv_const_i32(m, 0));
+    SpvId rgb = spv_id(m);
+    SPV_OP(b->f, SpvOpVectorShuffle, b->tv3, rgb, r, r, 0, 1, 2);
+    return rgb;
+}
+
+static uint32_t* fsr_end(Mod* d, SpvId rgb, size_t* nwords) {
+    B* b = &d->b;
+    Spv* m = &d->m;
+    SpvWords* f = b->f;
+    SpvId px = spv_id(m);
+    SPV_OP(f, SpvOpCompositeConstruct, b->tv4, px, ext(b, b->tf, rgb, 0), ext(b, b->tf, rgb, 1), ext(b, b->tf, rgb, 2), C(b, 1));
+    SpvId out = op1(b, SpvOpLoad, d->t_img_out, d->v_out);
+    SpvId xy = op2(b, SpvOpCompositeConstruct, b->tiv2, d->ox, d->oy);
+    SPV_OP(f, 99 /*OpImageWrite*/, out, xy, px);
+    SPV_OP(f, SpvOpBranch, d->lbl_merge);
+    SPV_OP(f, SpvOpLabel, d->lbl_merge);
+    spv_emit0(f, SpvOpReturn);
+    spv_emit0(f, SpvOpFunctionEnd);
+    SPV_OP(&m->caps, SpvOpCapability, SpvCapabilityShader);
+    SPV_OP(&m->memmodel, SpvOpMemoryModel, 0, 1);
+    uint32_t iface[4] = {d->v_in, d->v_out, d->v_pc, d->v_gid};
+    uint32_t pre[2] = {5 /*GLCompute*/, d->fn};
+    spv_string_op(&m->entries, SpvOpEntryPoint, pre, 2, "main", iface, 4);
+    SPV_OP(&m->modes, SpvOpExecutionMode, d->fn, 17 /*LocalSize*/, 8, 8, 1);
+    uint32_t* w = spv_finish(m, nwords);
+    spv_free(m);
+    return w;
+}
+
+static SpvId luma(B* b, SpvId c) {  // FSR's cheap luma: 0.5 r + 0.5 b + g
+    SpvId r = ext(b, b->tf, c, 0), g = ext(b, b->tf, c, 1), bl = ext(b, b->tf, c, 2);
+    return add(b, mul(b, add(b, r, bl), C(b, 0.5f)), g);
+}
+
+// FsrEasuSetF: one bilinear quadrant's contribution to the direction and length
+static void easu_set(B* b, SpvId* dirx, SpvId* diry, SpvId* len, SpvId w, SpvId lA, SpvId lB, SpvId lC, SpvId lD, SpvId lE) {
+    SpvId dc = sub(b, lD, lC), cb = sub(b, lC, lB);
+    SpvId lenX = rcp(b, fmax_(b, fmax_(b, fabs_(b, dc), fabs_(b, cb)), C(b, 1e-8f)));
+    SpvId dX = sub(b, lD, lB);
+    lenX = sat(b, mul(b, fabs_(b, dX), lenX));
+    lenX = mul(b, lenX, lenX);
+    *dirx = add(b, *dirx, mul(b, dX, w));
+    *len = add(b, *len, mul(b, lenX, w));
+    SpvId ec = sub(b, lE, lC), ca = sub(b, lC, lA);
+    SpvId lenY = rcp(b, fmax_(b, fmax_(b, fabs_(b, ec), fabs_(b, ca)), C(b, 1e-8f)));
+    SpvId dY = sub(b, lE, lA);
+    lenY = sat(b, mul(b, fabs_(b, dY), lenY));
+    lenY = mul(b, lenY, lenY);
+    *diry = add(b, *diry, mul(b, dY, w));
+    *len = add(b, *len, mul(b, lenY, w));
+}
+
+// FsrEasuTapF: one tap of the lanczos-like kernel, stretched along the edge direction
+static void easu_tap(B* b, SpvId* aC, SpvId* aW, SpvId offx, SpvId offy, SpvId dirx, SpvId diry, SpvId len2x, SpvId len2y,
+                     SpvId lob, SpvId clp, SpvId c) {
+    SpvId vx = add(b, mul(b, offx, dirx), mul(b, offy, diry));
+    SpvId vy = sub(b, mul(b, offy, dirx), mul(b, offx, diry));
+    vx = mul(b, vx, len2x);
+    vy = mul(b, vy, len2y);
+    SpvId d2 = add(b, mul(b, vx, vx), mul(b, vy, vy));
+    d2 = fmin_(b, d2, clp);
+    SpvId wB = sub(b, mul(b, C(b, 2.0f / 5.0f), d2), C(b, 1));
+    SpvId wA = sub(b, mul(b, lob, d2), C(b, 1));
+    wB = mul(b, wB, wB);
+    wA = mul(b, wA, wA);
+    wB = sub(b, mul(b, C(b, 25.0f / 16.0f), wB), C(b, 25.0f / 16.0f - 1.0f));
+    SpvId w = mul(b, wB, wA);
+    *aC = vadd(b, *aC, vscale(b, c, w));
+    *aW = add(b, *aW, w);
+}
+
+// EASU. con0 = (scale x, scale y, offset x, offset y): input position = output pixel * scale + offset
+uint32_t* fsr_easu_spirv(size_t* nwords) {
+    Mod d;
+    memset(&d, 0, sizeof d);
+    fsr_begin(&d);
+    B* b = &d.b;
+    Spv* m = &d.m;
+    SpvId img = op1(b, SpvOpLoad, d.t_img_in, d.v_in);
+    SpvId fx = op1(b, SpvOpConvertSToF, b->tf, d.ox), fy = op1(b, SpvOpConvertSToF, b->tf, d.oy);
+    SpvId ppx = add(b, mul(b, fx, ext(b, b->tf, d.con[0], 0)), ext(b, b->tf, d.con[0], 2));
+    SpvId ppy = add(b, mul(b, fy, ext(b, b->tf, d.con[0], 1)), ext(b, b->tf, d.con[0], 3));
+    SpvId fpx = ext1(b, b->tf, GLSLFloor, ppx), fpy = ext1(b, b->tf, GLSLFloor, ppy);
+    ppx = sub(b, ppx, fpx);
+    ppy = sub(b, ppy, fpy);
+    SpvId ix = op1(b, SpvOpConvertFToS, b->ti, fpx), iy = op1(b, SpvOpConvertFToS, b->ti, fpy);
+    // 12 taps:   b c
+    //          e f g h
+    //          i j k l
+    //            n o
+    SpvId cb = fetch(&d, img, ix, iy, 0, -1), cc = fetch(&d, img, ix, iy, 1, -1);
+    SpvId ce = fetch(&d, img, ix, iy, -1, 0), cf = fetch(&d, img, ix, iy, 0, 0), cg = fetch(&d, img, ix, iy, 1, 0), ch = fetch(&d, img, ix, iy, 2, 0);
+    SpvId ci = fetch(&d, img, ix, iy, -1, 1), cj = fetch(&d, img, ix, iy, 0, 1), ck = fetch(&d, img, ix, iy, 1, 1), cl = fetch(&d, img, ix, iy, 2, 1);
+    SpvId cn = fetch(&d, img, ix, iy, 0, 2), co = fetch(&d, img, ix, iy, 1, 2);
+    SpvId bL = luma(b, cb), cL = luma(b, cc), eL = luma(b, ce), fL = luma(b, cf), gL = luma(b, cg), hL = luma(b, ch);
+    SpvId iL = luma(b, ci), jL = luma(b, cj), kL = luma(b, ck), lL = luma(b, cl), nL = luma(b, cn), oL = luma(b, co);
+    SpvId one = C(b, 1);
+    SpvId nx = sub(b, one, ppx), ny = sub(b, one, ppy);
+    SpvId dirx = C(b, 0), diry = C(b, 0), len = C(b, 0);
+    easu_set(b, &dirx, &diry, &len, mul(b, nx, ny), bL, eL, fL, gL, jL);
+    easu_set(b, &dirx, &diry, &len, mul(b, ppx, ny), cL, fL, gL, hL, kL);
+    easu_set(b, &dirx, &diry, &len, mul(b, nx, ppy), fL, iL, jL, kL, nL);
+    easu_set(b, &dirx, &diry, &len, mul(b, ppx, ppy), gL, jL, kL, lL, oL);
+    // normalise the direction (a zero direction becomes (1, 0))
+    SpvId dirR = add(b, mul(b, dirx, dirx), mul(b, diry, diry));
+    SpvId zro = op2(b, SpvOpFOrdLessThan, b->tb, dirR, C(b, 1.0f / 32768.0f));
+    dirR = ext1(b, b->tf, GLSLInverseSqrt, fmax_(b, dirR, C(b, 1.0f / 32768.0f)));
+    dirR = sel(b, b->tf, zro, one, dirR);
+    dirx = sel(b, b->tf, zro, one, dirx);
+    dirx = mul(b, dirx, dirR);
+    diry = mul(b, diry, dirR);
+    len = mul(b, len, C(b, 0.5f));
+    len = mul(b, len, len);
+    SpvId stretch = fdiv(b, add(b, mul(b, dirx, dirx), mul(b, diry, diry)), fmax_(b, fabs_(b, dirx), fabs_(b, diry)));
+    SpvId len2x = add(b, one, mul(b, sub(b, stretch, one), len));
+    SpvId len2y = sub(b, one, mul(b, C(b, 0.5f), len));
+    SpvId lob = add(b, C(b, 0.5f), mul(b, C(b, (1.0f / 4.0f - 0.04f) - 0.5f), len));
+    SpvId clp = rcp(b, lob);
+    // deringing limits: the 2x2 around the position
+    SpvId mn = vmin(b, vmin(b, cf, cg), vmin(b, cj, ck));
+    SpvId mx = vmax(b, vmax(b, cf, cg), vmax(b, cj, ck));
+    SpvId aC = splat(b, C(b, 0)), aW = C(b, 0);
+    struct { int dx, dy; SpvId c; } taps[12] = {{0, -1, cb}, {1, -1, cc}, {-1, 1, ci}, {0, 1, cj}, {0, 0, cf}, {-1, 0, ce},
+                                                {1, 1, ck}, {2, 1, cl}, {2, 0, ch}, {1, 0, cg}, {1, 2, co}, {0, 2, cn}};
+    for (int t = 0; t < 12; t++) {
+        SpvId offx = sub(b, C(b, (float)taps[t].dx), ppx), offy = sub(b, C(b, (float)taps[t].dy), ppy);
+        easu_tap(b, &aC, &aW, offx, offy, dirx, diry, len2x, len2y, lob, clp, taps[t].c);
+    }
+    SpvId pix = vdiv(b, aC, splat(b, aW));
+    pix = vmin(b, mx, vmax(b, mn, pix));
+    (void)m;
+    return fsr_end(&d, pix, nwords);
+}
+
+// One static threshold per pixel, shared by RGB. Odd strides permute all
+// 256 bins along either axis. The low byte permutes the columns, so a
+// 256 x 256 tile visits every 16-bit midpoint exactly once. Dyadic steps
+// keep the phase exact even near the far corner of a 4K display.
+static SpvId display_dither(Mod* d, SpvId rgb) {
+    B* b = &d->b;
+    SpvId x = op1(b, SpvOpConvertSToF, b->tf, d->ox);
+    SpvId y = op1(b, SpvOpConvertSToF, b->tf, d->oy);
+    // Choose strides with low discrepancy in small square neighborhoods.
+    SpvId dx = C(b, 143.0f / 256), dy = C(b, 81.0f / 256);
+    SpvId bin = ext1(b, b->tf, GLSLFract, add(b, mul(b, x, dx), mul(b, y, dy)));
+    SpvId fine = ext1(b, b->tf, GLSLFract, mul(b, x, dy));
+    SpvId noise = add(b, bin, mul(b, add(b, fine, C(b, 0.5f / 256)), C(b, 1.0f / 256)));
+
+    // Mix adjacent codes in proportion to their linear light. For sRGB
+    // decode L, the upper share is (L(n+f)-L(n))/(L(n+1)-L(n)). Expand
+    // about the interval midpoint to avoid three extra powers per channel:
+    // f - f(1-f) L''/(2 L'). Below the sRGB knee L is linear.
+    const float max_code = 255.0f;
+    SpvId codes = vscale(b, rgb, C(b, max_code));
+    SpvId n = ext1(b, b->tv3, GLSLFloor, codes);
+    SpvId f = vsub(b, codes, n), one = splat(b, C(b, 1));
+    SpvId mid = vadd(b, n, splat(b, C(b, 0.5f + 0.055f * max_code)));
+    SpvId weight = vscale(b, vmul(b, f, vsub(b, one, f)), C(b, (2.4f - 1) / 2));
+    SpvId bool3 = spv_vec(b->m, b->tb, 3);
+    SpvId linear = op2(b, SpvOpFOrdLessThan, bool3, n, splat(b, C(b, floorf(0.04045f * max_code))));
+    SpvId share = sel(b, b->tv3, linear, f, vsub(b, f, vdiv(b, weight, mid)));
+    SpvId up = op2(b, SpvOpFOrdGreaterThan, bool3, share, splat(b, noise));
+    return vscale(b, sel(b, b->tv3, up, vadd(b, n, one), n), C(b, 1.0f / max_code));
+}
+
+// The display image holds sRGB codes. The adjustment is a power curve on linear light.
+static SpvId display_gamma(Mod* d, SpvId rgb) {
+    B* b = &d->b;
+    SpvId power = ext(b, b->tf, d->con[0], 1);
+    SpvId adjust = op2(b, SpvOpFOrdNotEqual, b->tb, power, C(b, 1));
+    SpvId apply = spv_id(b->m), done = spv_id(b->m), result = spv_id(b->m);
+    SPV_OP(b->f, SpvOpSelectionMerge, done, 0);
+    SPV_OP(b->f, SpvOpBranchConditional, adjust, apply, done);
+    SPV_OP(b->f, SpvOpLabel, apply);
+
+    SpvId bool3 = spv_vec(b->m, b->tb, 3);
+    SpvId a = splat(b, C(b, 1.055f)), bias = splat(b, C(b, 0.055f));
+    SpvId in_low = op2(b, SpvOpFOrdLessThan, bool3, rgb, splat(b, C(b, 0.04045f)));
+    SpvId base = sel(b, b->tv3, in_low, vscale(b, rgb, C(b, 1.0f / 12.92f)), vdiv(b, vadd(b, rgb, bias), a));
+    SpvId decode = sel(b, b->tv3, in_low, splat(b, C(b, 1)), splat(b, C(b, 2.4f)));
+
+    // Both cutoffs are expressed in input codes. Collapse the decode,
+    // adjustment and encode powers into one pow per channel.
+    SpvId cutoff = ext(b, b->tf, d->con[0], 2);
+    SpvId out_low = op2(b, SpvOpFOrdLessThan, bool3, rgb, splat(b, cutoff));
+    SpvId encode = sel(b, b->tv3, out_low, splat(b, power), splat(b, ext(b, b->tf, d->con[0], 3)));
+    SpvId v = ext2(b, b->tv3, GLSL_Pow, base, vmul(b, decode, encode));
+    // Anchor at white to keep 1.0 exact even at a zero dither threshold.
+    SpvId one = splat(b, C(b, 1));
+    SpvId high = vadd(b, one, vmul(b, a, vsub(b, v, one)));
+    SpvId encoded = sel(b, b->tv3, out_low, vscale(b, v, C(b, 12.92f)), high);
+    SpvId corrected = display_dither(d, encoded);
+
+    SPV_OP(b->f, SpvOpBranch, done);
+    SPV_OP(b->f, SpvOpLabel, done);
+    SPV_OP(b->f, SpvOpPhi, b->tv3, result, rgb, d->lbl_body, corrected, apply);
+    return result;
+}
+
+// No FSR: read just the corresponding display texel. Scaling stays with the blit.
+uint32_t* display_gamma_spirv(size_t* nwords) {
+    Mod d = {0};
+    fsr_begin(&d);
+    SpvId img = op1(&d.b, SpvOpLoad, d.t_img_in, d.v_in);
+    SpvId rgb = fetch(&d, img, d.ox, d.oy, 0, 0);
+    return fsr_end(&d, display_gamma(&d, rgb), nwords);
+}
+
+// RCAS. con0.x = sharpness as a linear factor (exp2(-stops)); same size in and out
+uint32_t* fsr_rcas_spirv(size_t* nwords) {
+    Mod d;
+    memset(&d, 0, sizeof d);
+    fsr_begin(&d);
+    B* b = &d.b;
+    SpvId img = op1(b, SpvOpLoad, d.t_img_in, d.v_in);
+    //    b
+    //  d e f
+    //    h
+    SpvId cb = fetch(&d, img, d.ox, d.oy, 0, -1), cd = fetch(&d, img, d.ox, d.oy, -1, 0), ce = fetch(&d, img, d.ox, d.oy, 0, 0);
+    SpvId cf = fetch(&d, img, d.ox, d.oy, 1, 0), ch = fetch(&d, img, d.ox, d.oy, 0, 1);
+    SpvId mn4 = vmin(b, vmin(b, cb, cd), vmin(b, cf, ch));
+    SpvId mx4 = vmax(b, vmax(b, cb, cd), vmax(b, cf, ch));
+    // hitMin = min(mn4, e) / (4 mx4); hitMax = (1 - max(mx4, e)) / (4 mn4 - 4)
+    SpvId four = splat(b, C(b, 4)), onev = splat(b, C(b, 1));
+    SpvId hitMin = vdiv(b, vmin(b, mn4, ce), vmul(b, four, vmax(b, mx4, splat(b, C(b, 1.0f / 65536.0f)))));
+    SpvId hitMax = vdiv(b, vsub(b, onev, vmax(b, mx4, ce)), vsub(b, vmul(b, four, mn4), four));
+    SpvId negMin = op1(b, SpvOpFNegate, b->tv3, hitMin);
+    SpvId lobeRGB = vmax(b, negMin, hitMax);
+    SpvId lobe = fmax_(b, fmax_(b, ext(b, b->tf, lobeRGB, 0), ext(b, b->tf, lobeRGB, 1)), ext(b, b->tf, lobeRGB, 2));
+    lobe = fmax_(b, C(b, -(0.25f - 1.0f / 16.0f)), fmin_(b, lobe, C(b, 0)));
+    lobe = mul(b, lobe, ext(b, b->tf, d.con[0], 0));
+    SpvId rcpL = rcp(b, add(b, mul(b, C(b, 4), lobe), C(b, 1)));
+    SpvId sum = vadd(b, vadd(b, cb, cd), vadd(b, cf, ch));
+    SpvId pix = vscale(b, vadd(b, vscale(b, sum, lobe), ce), rcpL);
+    pix = vmin(b, onev, vmax(b, splat(b, C(b, 0)), pix));
+    return fsr_end(&d, display_gamma(&d, pix), nwords);
+}
+
+// The push constants for a w x h -> W x H upscale (EASU) and for sharpening (RCAS)
+void fsr_easu_consts(float c[12], uint32_t w, uint32_t h, uint32_t W, uint32_t H) {
+    float sx = (float)w / (float)W, sy = (float)h / (float)H;
+    c[0] = sx; c[1] = sy; c[2] = 0.5f * sx - 0.5f; c[3] = 0.5f * sy - 0.5f;
+    c[4] = c[5] = c[6] = c[7] = 0;
+    c[8] = (float)w; c[9] = (float)h; c[10] = (float)W; c[11] = (float)H;
+}
+void display_gamma_consts(float c[12], uint32_t w, uint32_t h, float gamma) {
+    memset(c, 0, 12 * sizeof(float));
+    // The exponent is the one shadPS4's post_process.frag applies (GPL-2.0-or-later).
+    c[1] = 2.4f / (3.4f - gamma);
+    c[3] = c[1] / 2.4f;
+    // c[2]: the input code whose adjusted light is sRGB's linear/power split.
+    float split = powf(0.0031308f, 1.0f / c[1]);
+    c[2] = split <= 0.0031308f ? 12.92f * split : 1.055f * powf(split, 1.0f / 2.4f) - 0.055f;
+    c[8] = c[10] = (float)w;
+    c[9] = c[11] = (float)h;
+}
+void fsr_rcas_consts(float c[12], uint32_t W, uint32_t H, float sharp_stops, float gamma) {
+    display_gamma_consts(c, W, H, gamma);
+    c[0] = exp2f(-sharp_stops);
+}

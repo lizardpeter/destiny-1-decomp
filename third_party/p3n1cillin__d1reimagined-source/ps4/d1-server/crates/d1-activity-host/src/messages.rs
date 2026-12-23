@@ -397,6 +397,17 @@ impl GlobalActivityState {
             .copy_from_slice(&index.to_le_bytes());
     }
 
+    /// The u16 at +0x682 (the activity the client takes the match mode from) and the i32 at +0x684
+    /// (the entry of that activity's list). 56578 eboot address, unverified: the client's copy of
+    /// this state keeps them at `+0x191A` / `+0x191C`, read at `0x817841` and passed to `0x7DD170`
+    /// (the mode, and with it the scoreboard definition). Only `state.rs`'s `name_playlist` calls
+    /// it, and only for an activity `D1_AH_PLAYLIST_ACTIVITIES` lists.
+    pub fn set_playlist(&mut self, index: u16, entry: i32) {
+        let at = Self::ACTIVITY_INDEX + 2;
+        self.blob[at..at + 2].copy_from_slice(&index.to_le_bytes());
+        self.blob[at + 2..at + 6].copy_from_slice(&entry.to_le_bytes());
+    }
+
     /// ⭐⭐ The **activity CHECKSUM** at `blob+0x5C` - the field that aborts rung 33's world
     /// transition when it disagrees with the client's own content.
     ///
@@ -729,6 +740,8 @@ impl ReplicateMembership {
         d1_oracle::activity_host::replicate_membership::SIMULATION_OCCUPANCY_MASK;
     pub const OCCUPANCY_MASK: usize =
         d1_oracle::activity_host::replicate_membership::OCCUPANCY_MASK;
+    pub const IN_WORLD_MASK: usize =
+        d1_oracle::activity_host::replicate_membership::IN_WORLD_MASK;
 
     /// ⭐⭐ The peer-session host identity acknowledged by the Activity Host.
     ///
@@ -1247,6 +1260,17 @@ impl ClientMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_playlist_follows_the_activity_index() {
+        let mut s = GlobalActivityState::empty();
+        s.set_activity_index(401);
+        s.set_playlist(401, 0);
+        let at = GlobalActivityState::ACTIVITY_INDEX;
+        assert_eq!(u16::from_le_bytes([s.blob[at], s.blob[at + 1]]), 401);
+        assert_eq!(u16::from_le_bytes([s.blob[at + 2], s.blob[at + 3]]), 401, "+0x682: the activity the mode comes from");
+        assert_eq!(i32::from_le_bytes(s.blob[at + 4..at + 8].try_into().unwrap()), 0, "+0x684: its list entry");
+    }
 
     /// The region record's flags as the live host set them.
     #[test]

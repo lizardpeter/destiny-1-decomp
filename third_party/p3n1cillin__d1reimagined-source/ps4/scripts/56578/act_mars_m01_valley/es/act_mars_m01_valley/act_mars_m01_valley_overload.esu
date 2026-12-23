@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\act_mars_m01_valley\act_mars_m01_valley_overload.esu
+#
+# The valley's cable as the valley bundle keeps it (row scp_specops_overload.o_valley_cable). The
+# valley's props put it out at rest (device position 0) as the bundle loads, as the 56578
+# reference notes do. Our name for the class.
+
+object o_valley_cable
+
+def stand():
+    o_valley_cable.create()
+    o_valley_cable.set_device_position(0)

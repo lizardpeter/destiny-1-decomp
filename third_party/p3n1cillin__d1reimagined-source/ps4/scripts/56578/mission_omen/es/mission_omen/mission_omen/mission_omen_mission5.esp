@@ -27,6 +27,7 @@ script complete(): pass
 
 script main():
     pf_obj_approach_rupture.announce()
+    pt_gate.reset()
     sleep_until(pt_gate.is_triggered())
     pf_obj_approach_rupture.finish()
     pf_obj_contain_rupture.announce()
@@ -34,5 +35,6 @@ script main():
     sleep_until(bundle_14d44d70.contain_cleared())
     pf_obj_contain_rupture.finish()
     pf_obj_enter_rupture.announce()
+    pt_enter_gate.reset()
     sleep_until(pt_enter_gate.is_triggered())
     pf_obj_enter_rupture.finish()

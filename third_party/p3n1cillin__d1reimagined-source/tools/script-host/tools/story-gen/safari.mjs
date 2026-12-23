@@ -2,13 +2,19 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { READY } from "../strike-gen/build.mjs";
 import { buildBatch9, prefabClass } from "./batch9_common.mjs";
+import { flow, taskHash } from "./ref_flow.mjs";
 
 export const W = "quest_safari";
 // No name was found for the mission's encounter bundle: it is a file named for its group id (ours).
 const BRIDGE = "bundle_f300fb1f"; // slice 128 (raid_bridge)
 
-const P2 = prefabClass(W, 2, false);
-const P6 = prefabClass(W, 6, false);
+// The two ambush prefabs get an objective row of their own and an arm(i, task) that sends squad i to a task once it is placed.
+const withArm = ([name, text]) => [name, `${text.replace("bool last_fight = false", "objective _objective\nbool last_fight = false").trimEnd()}\n\ndef arm(i, task):\n    _squad[i].set_objective(_objective)\n    _squad[i].set_task(task)\n`];
+const P2 = withArm(prefabClass(W, 2, false));
+const P6 = withArm(prefabClass(W, 6, false));
+
+const MAIN = "main_objective";
+const FINALE = "objective_finale";
 
 export const spec = {
   world: W,
@@ -43,32 +49,33 @@ trough_trigger_volume_objective.finish()`,
       name: "phase_raid_bridge",
       region: "raid_bridge",
       short: "the vault, the trough, kill the captain",
-      comment: `the bridge. Three objectives in the order one run of the live capture shows them (that is not the order of their indices in the rows: the vault objective is shown before the trough objective): vault_trigger_volume_objective and trough_trigger_volume_objective (each a volume with its own trigger; done when its trigger has fired is inferred from the row names, and trigger firing is never on the wire, so in game these waits would stall if the triggers never fire) and kill_captain_generic_objective. The bridge bundle (${BRIDGE}, served on the entry to slice 128) places its squads in the order that run shows them change, split over the objectives by our reading of the names (ours): the intro waves and snipers and the Fallen guards of the four outposts as the vault objective starts; the spear captain and the three captains' adds as the trough objective starts; the left, right and intro captains with their rush squads as the kill-captain objective starts, which is done once the three captains' squads are dead (ours: what counts is not observed). The squads are not waited on until then. The phase's player monitor, the Oracle navigation points and its other volumes are not written.`,
+      comment: `the bridge. Three objectives: the vault goto, the trough goto and kill_captain_generic_objective (volumes with their own triggers: done when the trigger has fired is inferred from the row names, and trigger firing is never on the wire, so in game these waits stall if a trigger never fires; the trough wait also ends when the intro wave and snipe are dead (ours: a hosted run on 21 Dec reported the vault trigger and never the bridge's trough trigger, so the trigger alone stalled the phase)). The bridge bundle's intro table (${BRIDGE}) is started first: it places the ambush a second after the outer volume is crossed. The kill-captain objective runs the guard table: the oracle nodes are not written, so the objective is done once the guards are dead (ours), and the captains are the next phase's.`,
       objectives: ["vault_trigger_volume_objective", "trough_trigger_volume_objective", "kill_captain_generic_objective"],
       encs: [BRIDGE],
-      body: `vault_trigger_volume_objective.announce()
-${BRIDGE}.begin_approach()
-sleep_until(vault_trigger_volume_objective.reached())
+      body: `${BRIDGE}.begin_intro()
+vault_trigger_volume_objective.announce()
+sleep_until(vault_trigger_volume_objective.reached() or trough_trigger_volume_objective.reached())
 vault_trigger_volume_objective.finish()
 trough_trigger_volume_objective.announce()
-${BRIDGE}.begin_spear()
-sleep_until(trough_trigger_volume_objective.reached())
+sleep_until(trough_trigger_volume_objective.reached() or ${BRIDGE}.is_intro_cleared())
 trough_trigger_volume_objective.finish()
 kill_captain_generic_objective.announce()
-${BRIDGE}.begin_captains()
-sleep_until(${BRIDGE}.captains_cleared())
+${BRIDGE}.begin_oracles()
+sleep_until(${BRIDGE}.is_oracles_cleared())
 kill_captain_generic_objective.finish()`,
     },
     {
       name: "phase_raid_bridge_boss",
       region: "raid_bridge",
       short: "kill them all",
-      comment: `the end of the bridge. One objective, kill_all_generic_objective (no trigger of its own), active in slice 128. The last three squads the bridge bundle shows change in that run (the second squads of the intro, left and right captains) are placed as it starts and it is done once they are dead (ours: what counts is not observed). The phase's bridge volume and nav point are not written.`,
+      comment: `the end of the bridge. One objective, kill_all_generic_objective (no trigger of its own), active in slice 128. It starts the captain table of the bridge bundle after a short pause and ends a few seconds after the last captain is down. The last three squads the bridge bundle shows change in that run are placed from that table.`,
       objectives: ["kill_all_generic_objective"],
       encs: [BRIDGE],
-      body: `kill_all_generic_objective.announce()
-${BRIDGE}.begin_last()
-sleep_until(${BRIDGE}.last_cleared())
+      body: `sleep(5)
+kill_all_generic_objective.announce()
+${BRIDGE}.begin_captains()
+sleep_until(${BRIDGE}.is_captains_cleared())
+sleep(5)
 kill_all_generic_objective.finish()`,
     },
     {
@@ -76,9 +83,9 @@ kill_all_generic_objective.finish()`,
       region: "raid_bridge",
       short: "the end (inferred last)",
       outro: true,
-      comment: `the end of the mission. Inferred: the phase row has no objective and no other row, and one run of the live capture shows the activity complete after the kill-all objective; it is placed last. The phase waits a short time and completes the activity. The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder).`,
+      comment: `the end of the mission. Inferred: the phase row has no objective and no other row, and one run of the live capture shows the activity complete after the kill-all objective; it is placed last. It waits two seconds and completes the activity. The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: [],
-      body: `sleep(3)  # open value: ours
+      body: `sleep(2)
 set_activity_complete()`,
     },
   ],
@@ -90,56 +97,43 @@ set_activity_complete()`,
       extraDecls: [`${W}_prefab6 enc_intro_wave`, `${W}_prefab2 enc_intro_snipe`],
       body(e) {
         e.trig("pt_outer");
-        e.bools.push("captains_done = false", "last_done = false");
-        const P = (...n) => `    ${e.P(...n)}`;
-        return `def begin_approach():
-    sc_approach.wake()
-
-# The order is the one run of the live capture shows; that the squads are not waited on is ours.
-script sc_approach():
-    enc_intro_wave.place_all()
-    enc_intro_snipe.place_all()
-${P("sq_or_1_guard_a")}
-${P("sq_or_1_guard_b")}
-${P("sq_or_2_guard_a")}
-${P("sq_or_2_guard_b")}
-${P("sq_or_3_guard_a")}
-${P("sq_or_3_guard_b")}
-${P("sq_or_4_guard_a")}
-
-def begin_spear():
-    sc_spear.wake()
-
-script sc_spear():
-${P("sq_spear_cap")}
-${P("sq_spear_cap_a")}
-${P("sq_cap_add_1_a", "sq_cap_add_1_b")}
-${P("sq_cap_add_2_a", "sq_cap_add_2_b")}
-${P("sq_cap_add_3_a", "sq_cap_add_3_b")}
-
-def begin_captains():
-    sc_captains.wake()
-
-script sc_captains():
-${P("sq_cap_left", "sq_cap_add_1_rush")}
-${P("sq_cap_right", "sq_cap_add_2_rush")}
-${P("sq_intro_cap", "sq_cap_add_3_rush")}
-    sleep_until(${e.D("sq_cap_left", "sq_cap_right", "sq_intro_cap")})
-    captains_done = true
-
-def captains_cleared():
-    return captains_done
-
-def begin_last():
-    sc_last.wake()
-
-script sc_last():
-${P("sq_intro_cap_a", "sq_cap_left_a", "sq_cap_right_a")}
-    sleep_until(${e.D("sq_intro_cap_a", "sq_cap_left_a", "sq_cap_right_a")})
-    last_done = true
-
-def last_cleared():
-    return last_done`;
+        e.decl("objective", MAIN);
+        e.decl("objective", FINALE);
+        const guards = [...[1, 2, 3, 4].map((n) => `sq_or_${n}_guard_a`), ...[1, 2, 3].map((n) => `sq_or_${n}_guard_b`)];
+        e.sq(...guards, "sq_spear_cap", "sq_spear_cap_a", "sq_cap_left", "sq_cap_right", "sq_intro_cap", "sq_cap_add_1_a", "sq_cap_add_1_b", "sq_cap_add_2_a", "sq_cap_add_2_b", "sq_cap_add_3_a", "sq_cap_add_3_b", "sq_cap_add_1_rush", "sq_cap_add_2_rush", "sq_cap_add_3_rush");
+        const armAmbush = (ambush, tasks) => tasks.map((t, i) => `${ambush}.arm(${i}, "${taskHash(e, MAIN, t)}")`).join("\n    ");
+        const M = (sq, task) => ({ put: [sq], task });
+        const F = (sq, task) => ({ put: [sq], task, objective: FINALE });
+        const guardTasks = ["task_3", "task_4", "task_5", "task_6", "task_7", "task_8", "task_9"];
+        const intro = flow(e, {
+          entry: "begin_intro",
+          objective: MAIN,
+          lanes: [[{ on: "pt_outer" }, 1, "enc_intro_wave.place_all()", "enc_intro_snipe.place_all()",
+            armAmbush("enc_intro_wave", ["task_1", "task_3", "task_5", "task_7", "task_9", "task_11"]), armAmbush("enc_intro_snipe", ["task", "task_2"]),
+            "sleep_until(enc_intro_wave.dead() and enc_intro_snipe.dead())", { mark: "intro_cleared" }]],
+        });
+        // the guards land in pairs: the gaps are the ones the oracle nodes would give (the nodes are not written)
+        const oracles = flow(e, {
+          entry: "begin_oracles",
+          objective: MAIN,
+          lanes: [[M(guards[0], guardTasks[0]), 5, M(guards[1], guardTasks[1]), M(guards[2], guardTasks[2]), 5, M(guards[3], guardTasks[3]), M(guards[4], guardTasks[4]), 4,
+            M(guards[5], guardTasks[5]), 4, M(guards[6], guardTasks[6]), { dead: guards }, { mark: "oracles_cleared" }]],
+        });
+        // the captains: one table, each captain's add pair (and the next captain's rush) sent once the one before is down; the add pairs run on a lane of their own
+        const captains = flow(e, {
+          entry: "begin_captains",
+          objective: MAIN,
+          lanes: [
+            [F("sq_spear_cap", "task_5"), F("sq_spear_cap_a", "task_11"), F("sq_cap_add_1_a", "task"), F("sq_cap_add_1_b", "task_6"),
+              { dead: ["sq_spear_cap"] }, F("sq_cap_add_1_rush", "task_16"), M("sq_cap_left", "task"),
+              { dead: ["sq_cap_left"] }, F("sq_cap_add_2_rush", "task_16"), M("sq_cap_right", "task_1"),
+              { dead: ["sq_cap_right"] }, 3.5, F("sq_cap_add_3_rush", "task_16"), M("sq_intro_cap", "task_2"),
+              { dead: ["sq_intro_cap"] }, 1, { mark: "captains_cleared" }],
+            [{ dead: ["sq_cap_add_1_a", "sq_cap_add_1_b"] }, F("sq_cap_add_2_a", "task_7"), F("sq_cap_add_2_b", "task_14"),
+              { dead: ["sq_cap_add_2_a", "sq_cap_add_2_b"] }, F("sq_cap_add_3_a", "task_13"), F("sq_cap_add_3_b", "task_15")],
+          ],
+        });
+        return `${intro}\n\n${oracles}\n\n${captains}`;
       },
     },
   ],

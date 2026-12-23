@@ -31,6 +31,7 @@ use tracing_subscriber::EnvFilter;
 #[derive(Parser, Debug)]
 #[command(
     name = "shadnet-server",
+    version = concat!(env!("CARGO_PKG_VERSION"), " ", env!("BUILD_GIT_COMMIT")),
     about = "Local ShadNet server (Layer A) for Destiny 1 preservation",
     long_about = None
 )]
@@ -96,6 +97,11 @@ struct ServeArgs {
     /// How to answer Login/GetToken when more than one participant connects.
     #[arg(long, value_enum, default_value_t = IdentityModeArg::Fixed)]
     identity_mode: IdentityModeArg,
+    /// UDP address the session WebAPI (d1-responder, `D1_SHADNET_PUSH`) sends push events to, as
+    /// `[u32 LE length][npid][frame]`; the frame goes to that player. Not a player-facing port: keep it on
+    /// loopback.
+    #[arg(long)]
+    push_bind: Option<SocketAddr>,
 
     /// Host-order UDP port published for every room member.
     ///
@@ -116,6 +122,27 @@ struct ServeArgs {
     /// Never bind the signaling UDP port, even with `--matching2`.
     #[arg(long)]
     no_signaling_udp: bool,
+
+    /// Most connections served at once; extra ones are closed at accept.
+    #[arg(long, default_value_t = 64)]
+    max_conns: usize,
+
+    /// Seconds a connection may stay silent before Login completes.
+    #[arg(long, default_value_t = 120)]
+    preauth_timeout_secs: u64,
+
+    /// Seconds of silence allowed between packets after login; 0 = unlimited.
+    #[arg(long, default_value_t = 0)]
+    idle_timeout_secs: u64,
+
+    /// Seconds a packet body may take to arrive after its header, and a write may take to be
+    /// accepted by the peer.
+    #[arg(long, default_value_t = 30)]
+    io_timeout_secs: u64,
+
+    /// Frames that may queue for one peer before it is disconnected.
+    #[arg(long, default_value_t = 4096)]
+    outbox_frames: usize,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,7 +218,16 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         signaling_udp,
     };
 
-    let state = Arc::new(ServerState::new(config));
+    let mut state = ServerState::new(config);
+    state.limits = shadnet_server::registry::Limits {
+        max_conns: args.max_conns.max(1),
+        preauth_timeout: std::time::Duration::from_secs(args.preauth_timeout_secs.max(1)),
+        idle_timeout: (args.idle_timeout_secs > 0).then(|| std::time::Duration::from_secs(args.idle_timeout_secs)),
+        io_timeout: std::time::Duration::from_secs(args.io_timeout_secs.max(1)),
+        outbox_frames: args.outbox_frames.max(1),
+    };
+    let state = Arc::new(state);
+    let conn_slots = Arc::new(tokio::sync::Semaphore::new(state.limits.max_conns));
 
     let listener = TcpListener::bind(args.bind)
         .await
@@ -228,14 +264,43 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         tokio::spawn(async move { shadnet_server::signaling::serve(udp_bind, st).await });
     }
 
+    if let Some(addr) = args.push_bind {
+        anyhow::ensure!(addr.ip().is_loopback(), "--push-bind must be a loopback address");
+        let socket = tokio::net::UdpSocket::bind(addr).await.with_context(|| format!("failed to bind push {addr}"))?;
+        let st = state.clone();
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 65536];
+            loop {
+                let Ok((n, _)) = socket.recv_from(&mut buf).await else { continue };
+                let Some(npid) = shadnet_wire::extract_blob(&buf[..n], 0).and_then(|b| std::str::from_utf8(b).ok()) else {
+                    warn!(bytes = n, "push event without a recipient - dropped");
+                    continue;
+                };
+                let sent = st.push_to(npid, buf[4 + npid.len()..n].to_vec());
+                info!(to = npid, sent, "web api push event");
+            }
+        });
+    }
+
     loop {
         tokio::select! {
             accepted = listener.accept() => match accepted {
                 Ok((stream, peer)) => {
+                    let Ok(permit) = conn_slots.clone().try_acquire_owned() else {
+                        warn!(peer = %peer, max = state.limits.max_conns, "connection limit reached - closing");
+                        continue; // dropping the stream closes it
+                    };
                     let st = state.clone();
-                    tokio::spawn(async move { Session::run(stream, peer, st).await });
+                    tokio::spawn(async move {
+                        Session::run(stream, peer, st).await;
+                        drop(permit);
+                    });
                 }
-                Err(e) => warn!("accept failed: {e}"),
+                Err(e) => {
+                    warn!("accept failed: {e}");
+                    // e.g. out of file descriptors: do not spin.
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
             },
             _ = tokio::signal::ctrl_c() => {
                 info!(

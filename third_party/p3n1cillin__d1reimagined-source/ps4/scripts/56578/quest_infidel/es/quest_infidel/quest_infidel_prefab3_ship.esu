@@ -9,16 +9,44 @@
 
 static_array<squad, 3> _squad
 squad _dropship_squad
+quest_infidel_squadwait cw_0
+quest_infidel_squadwait cw_1
+quest_infidel_squadwait cw_2
+quest_infidel_squadwait cw_3
+bool last_fight = false
+
+# The wait on each squad is the world's shared one (quest_infidel_squadwait.esu, ours: a squad the client reported alive is fallen once its count has held at 0
+# for 3 s, and one it never reported alive is carried on 60 s after its placement (once the game has reported a squad), with a script line; this class has no row for the prefab's instance
+# name, so the line names the squad as <class>.<member>). The dropship squad is a transport: it is placed and never waited on.
+# The world's last fight: the script calls set_final() on the instances it closes on, and their squads are never carried on (carry.mjs).
+def set_final():
+    last_fight = true
 
 def place_all():
-    for sq in _squad:
-        sq.place()
+    cw_0.mark()
+    _squad[0].place()
+    cw_1.mark()
+    _squad[1].place()
+    cw_2.mark()
+    _squad[2].place()
+    cw_3.mark()
     _dropship_squad.place()
 
+@startup()
+script carry_clock():
+    while true:
+        sleep(1)
+        cw_0.observe(_squad[0], "quest_infidel_prefab3_ship._squad[0]", last_fight, "in the last fight of this world, before its end")
+        cw_1.observe(_squad[1], "quest_infidel_prefab3_ship._squad[1]", last_fight, "in the last fight of this world, before its end")
+        cw_2.observe(_squad[2], "quest_infidel_prefab3_ship._squad[2]", last_fight, "in the last fight of this world, before its end")
+
 def dead():
-    for sq in _squad:
-        if sq.alive_count() > 0:
-            return false
-    if _dropship_squad.alive_count() > 0:
-        return false
-    return true
+    ok = true
+    if not cw_0.gone(_squad[0], "quest_infidel_prefab3_ship._squad[0]", last_fight, "in the last fight of this world, before its end"):
+        ok = false
+    if not cw_1.gone(_squad[1], "quest_infidel_prefab3_ship._squad[1]", last_fight, "in the last fight of this world, before its end"):
+        ok = false
+    if not cw_2.gone(_squad[2], "quest_infidel_prefab3_ship._squad[2]", last_fight, "in the last fight of this world, before its end"):
+        ok = false
+    cw_3.skip("quest_infidel_prefab3_ship._dropship_squad")
+    return ok

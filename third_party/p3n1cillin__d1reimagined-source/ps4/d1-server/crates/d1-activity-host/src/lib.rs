@@ -87,6 +87,8 @@ pub mod generated;
 pub mod group; // MP(H): several clients in one instance
 pub mod incident_catalog;
 pub mod listener;
+#[cfg(feature = "lua")]
+pub mod lua_content; // D1_AH_LUA: per-activity content.lua loaded into a typed plan (spike, offline only)
 pub mod noworld; // D1_AH_NOWORLD_RESOLVE: a stub path for activities whose row names no world
 pub mod messages;
 pub mod native;
@@ -108,8 +110,10 @@ pub mod scoreboard_rows; // stream R: the whole kind-15 scoreboard and the lifet
 pub mod script_bridge;
 pub mod sense;
 pub mod sensor_list;
+pub mod social_ambient; // D1: the Reef's ambient life (idles, patrols, flybys, the servitor)
 pub mod shared_scripts; // stream O3: one script bridge per shared instance
 pub mod discord_status; // D1_DISCORD_STATUS_FILE: what the player is doing, for the emulator's Discord presence
+pub mod spawn_transitions; // D1_AH_SPAWN_TRANSITIONS: the spawn point a start or an area move names
 pub mod state;
 pub mod status_file; // D1_AH_STATUS_FILE: the live mission state as JSON, for the lab bot
 pub mod worlds;

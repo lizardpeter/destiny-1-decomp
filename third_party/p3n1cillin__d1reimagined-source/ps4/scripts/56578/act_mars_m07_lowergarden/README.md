@@ -4,7 +4,7 @@
 
 BullShcript source for the story mission The Black Garden (world `act_mars_m07_lowergarden`; activity 204 and the activities that name the same world). It is **ours**: written for this
 project from the rows of the content export, with its start slice, phase and objective order and slice sequence taken from one run of the live capture (Xbox 360, build 51539) of this
-same world. It is not Bungie's script: the repo holds no script for this world; the restored sets were not read for this folder. The activity host starts it with its own start-only
+same world. It is not Bungie's script: the repo holds no script for this world. The activity host starts it with its own start-only
 stub otherwise. It is the mission's own folder: load it with `D1_SCRIPTS_DIR_FOR=act_mars_m07_lowergarden=<this folder>`. It is written the way the strikes were (#506,
 `tools/script-host/tools/strike-gen`) and the way the other story missions were (#515, #519, #522); the generator is `tools/script-host/tools/story-gen` (`mars_m07.mjs`).
 
@@ -18,13 +18,14 @@ client and no player. Nothing here says the mission works in game.
 | `es/act_mars_m07_lowergarden/act_mars_m07_lowergarden.es` | the root: the phases in order, their slice regions, the lifetime start |
 | `es/act_mars_m07_lowergarden/act_mars_m07_lowergarden/act_mars_m07_lowergarden_missionN.esp` | one file per phase (objectives, triggers, the flow of the phase) |
 | `es/act_mars_m07_lowergarden/act_mars_m07_lowergarden/enc_*.es` | one file per encounter bundle, named for its bundle |
+| `es/act_mars_m07_lowergarden/act_mars_m07_lowergarden/bundle_866b68df.es` | the valley bundle (no name found; shared by the mars valley worlds): the Vex gate's defenders only |
 | `es/act_mars_m07_lowergarden/*.esu` | small classes for rows that come in groups (the phase objective and its variants, the cutscene, the kiosk placement, the heart prefab) |
 
 ## The binder is written from the rows
 
 The world's own group (`0x4786c0e0`, 21 rows: the lifetime, its timer, the scoreboard, `players[0..15]` and `hard_wipe_globals`; its name was not found among the names tried) is
 not in this folder. The script host writes the binder in memory from the rows (`synthesiseLifetimeBinders` in
-`tools/script-host/src/scripts.mjs`); the sidecar logs `synthesised a lifetime binder for bundle 0x4786c0e0`. No restored file is needed to load this folder.
+`tools/script-host/src/scripts.mjs`); the sidecar logs `synthesised a lifetime binder for bundle 0x4786c0e0`. No other file is needed to load this folder.
 
 ## Provenance of each thing
 
@@ -39,13 +40,13 @@ its values are test targets, not constants, and no timing is taken from it (phas
 
 **Three phases are inferred.** `phase_plains` (no objective, slice 144) is placed first; `phase_lowergarden_cinematic` (the 105 detour) is placed after the lower garden; `phase_lowergarden_final` is placed last. **The activation of the three final kills is inferred**: they are scripted in the order hopdown, darkness, climax (ours).
 
-**The squads are the ones one run of the live capture shows activate; which objective each belongs to is ours.** The checkpoint ambush's two psions (served on the entry to 24); the catacombs' hall, pit and foyer squads (served on the entry to 32); the upper garden's squads, the boss among them (served on the entry to 200); and the lower garden's foyer, glyph, centre and nexus squads (served on the entry to 104), its five minion waves (served in 105) and the three heart minotaurs of the heart prefab, which also appears in the phase bundle under the cinematic phase. Which trigger starts which group is read from the names (ours). The follow-on cinematic, A Hero's Return (activity 206), is a separate activity and is not part of this script.
+**The squads are the ones one run of the live capture shows activate; which objective each belongs to is ours.** The checkpoint ambush's two psions (served on the entry to 24; ambient, the valley kill does not count them); the Vex gate's defenders, the six squads `scp_vexcloud_gate._squad[0]` to `[5]` of the valley bundle `0x866b68df` (listed in slice set 208; picked by the pattern's name, ours: the rows give no objective for them; its dropship squad and pilot are not placed, and its respawn timer is not written; they are placed together, one wave, when the valley goto's trigger fires, and the kill is done once they are dead, or let go 90 s after placing them if the client reported none of them alive, open value: ours); the catacombs' hall, pit and foyer squads (served on the entry to 32); the upper garden's squads, the boss among them (served on the entry to 200); and the lower garden's foyer, glyph, centre and nexus squads (served on the entry to 104), its five minion waves (served in 105) and the three heart minotaurs of the heart prefab, which also appears in the phase bundle under the cinematic phase. Which trigger starts which group is read from the names (ours). The follow-on cinematic, A Hero's Return (activity 206), is a separate activity and is not part of this script.
 
-**No community source was consulted.** Every flow below is read from row names and is labelled ours or inferred.
+**One community source:** the upper garden's door to the lower garden (device position 1, 1 s after the boss is dead) and the lower garden's devices (the two controls and ghost cages, the spire's scaffolding, eye and tower, the block, the kiosk's positions, the key and its lasers and the door to the heart, 27 s after the lasers appear; ours: the glyph and kiosk steps wait for the party reaching the glyph and the kiosk placement's use, where the reference waits for objects we do not write) follow Blam Network's restored 56578 mission scripts (Fukugen Daihon, read from a local checkout; see THIRD_PARTY.md), as values, order and timing in our own words. Every other flow below is read from row names and is labelled ours or inferred.
 
 ## Bundle names
 
-Every group id of the export is the FNV-1 of a file name. The phase bundle is the world's own name; all four encounters matched a name (`enc_checkpoint_amb1`, `enc_catacombs_m07`, `enc_uppergarden_m07` and `enc_lowergarden_m07`); the other bundles of the world hold no name found. `0xe44359c7` holds the mission's music sequences (46 rows) and is not written.
+Every group id of the export is the FNV-1 of a file name. The phase bundle is the world's own name; all four encounters matched a name (`enc_checkpoint_amb1`, `enc_catacombs_m07`, `enc_uppergarden_m07` and `enc_lowergarden_m07`); the other bundles of the world hold no name found (`0x866b68df`, the valley bundle, is written by its id for the gate's defenders only). `0xe44359c7` holds the mission's music sequences (46 rows) and is not written.
 
 | Bundle | Group id | What it holds |
 |---|---|---|
@@ -64,7 +65,7 @@ Order is `capture` except the three phases marked inferred (above). The objectiv
 | # | Phase row | Region (slice set) | Objectives (row group) | Encounter | The phase |
 |---|---|---|---|---|---|
 | 1 | `phase_plains` | `plains` (144, the start) | none (inferred) | none | ready, then a wait (open value, ours) |
-| 2 | `phase_valley` | `plains` (144, then 208) | goto, kill, gate | `enc_checkpoint_amb1` | the psions as the goto starts; the kill once they are dead (ours); the gate trigger |
+| 2 | `phase_valley` | `plains` (144, then 208) | goto, kill, gate | `enc_checkpoint_amb1`, `0x866b68df` | the psions as the goto starts (ambient); the gate's six defenders (`0x866b68df`) once the goto's trigger fires, the kill once they are dead or 90 s after placing them with none reported (ours); the gate trigger |
 | 3 | `phase_catacombs` | `valley` (208, then 32) | goto the catacombs | none | the goto |
 | 4 | `phase_uppergarden` | `catacombs` (32, then 200) | pit, kill | `enc_catacombs_m07`, `enc_uppergarden_m07` | the start trigger; the catacombs' squads behind their triggers and the pit; the upper garden's squads, dead (ours) |
 | 5 | `phase_lowergarden` | `uppergarden` (200, then 104) | goto, glyphs, kiosk, heart goto | `enc_lowergarden_m07` | the goto; the foyer and glyph squads behind their triggers; the kiosk placement, used once; the heart goto |
@@ -78,13 +79,14 @@ Regions: a phase's region is the slice its first objective is served in in that 
 
 ## Offline replay against the content export (synthetic, the lab assist's 20 s release; script seconds)
 
-`phase_plains` begins at 0 s, `phase_valley` 4, `phase_catacombs` 53, `phase_uppergarden` 76, `phase_lowergarden` 228, `phase_lowergarden_cinematic` 379, `phase_lowergarden_hopdown` 399, `phase_lowergarden_darkness` 500, `phase_lowergarden_climax` 542, `phase_lowergarden_final` 564, `activity_complete` at about 567 s with 33 assists. Most of it is assist waits where a player would be the real wait. This is a unit test on the content export, not a play.
-The test also checks that every declared member (168 of them) is a row of its bundle with the row type of its native type, that the phases begin once each in the order above, that the start region holds the start slice, and that the objectives are announced in the order one run of the live capture shows.
+`phase_plains` begins at 0 s, `phase_valley` 4, `phase_catacombs` 72, `phase_uppergarden` 96, `phase_lowergarden` 248, `phase_lowergarden_cinematic` 413, `phase_lowergarden_hopdown` 433, `phase_lowergarden_darkness` 534, `phase_lowergarden_climax` 576, `phase_lowergarden_final` 598, `activity_complete` at about 601 s with 38 assists. Most of it is assist waits where a player would be the real wait. This is a unit test on the content export, not a play.
+The test also checks that every declared member (194 of them) is a row of its bundle with the row type of its native type, that the phases begin once each in the order above, that the start region holds the start slice, and that the objectives are announced in the order one run of the live capture shows.
 
 ## Values that are not content rows
 
 - 15 s: how long an objective's incoming and completion lines may hold it (`*_objective*.esu`, `*_goto*.esu`). Open value, placeholder of ours.
 - 30 s: how long a boss's `is_alive()` is waited on before its death is (so a boss killed before it is seen standing does not hang a phase). Ours.
+- Squad tasks, their triggers and the gaps between steps follow the 56578 reference notes (values and order only; the code and words are ours). A wait on a trigger or a health reading that could hang is capped (the caps are ours). Not seen in game yet.
 - 3 s (twice): the first phase's wait and the wait before the activity completes. Open value, ours.
 - Which squads each objective counts, which trigger starts which group, which wave and heart squad belongs to which final kill, and how the phase's heart squads relate to the bundle's are ours.
 
@@ -112,3 +114,14 @@ D1_BUNDLES_DIR=<content export> node tools/story-gen/gen.mjs        # regenerate
 ```
 
 The compile tests need only BullShcript; the replays skip, saying so, without `D1_BUNDLES_DIR`.
+
+## The wait on a squad (ours)
+
+**Ours, a stand-in: how long to wait on a squad the client never senses is not in the game's data.** The waits on squads in this world's encounter scripts (`squads_dead()` and `fight()`) go through one shared rule, written in `act_mars_m07_lowergarden_squadwait.esu` and in the `carry_clock` thread of each script that waits on squads.
+- A squad counts as fallen only after the client reported it alive (`was_reported_alive()`: a count above 0 for this placement; the placed roster does not count, and a 0 reported before the squad spawned is not a kill) and its count (`alive_count()`, or `count_at_firing_area()` when a named member keeps the roster up) has then held at 0 for 3 s (`held_down()`, measured by the host from the client's own reports; a count above 0 in that time starts the 3 s again). A squad reported alive has no cap.
+- A squad the client has not reported alive (never reported, or reported only at 0) more than 60 s after ITS OWN placement is carried on: the wait ends and the script writes one line, `act_mars_m07_lowergarden: the client never reported <squad> alive within 60 s of placing it, carrying on`, never earlier, never for a squad that is not placed, never twice; a new placement (after a hard wipe) starts the 60 s again. No squad is carried on until the client has reported at least one squad alive in this world (`reports_flowing()`); until then every wait holds and one line per 60 s says "no squad report from the game yet in this world: waits hold".
+- Never carried on: a boss (a one-member squad whose row name ends in `boss`, `boss_squad`, `miniboss` or `ultra`, with none of cloud, trash, add, minion or wave in it; ours, the export has no boss flag) and the squads of the world's last kill wait before its end (computed by the generator from the phase scripts). They log what they wait for every 60 s. Also never carried on: the squads of the world's last kill wait(s) before its end (and, for a phase that ends on an interaction, the fight before it), and the named bosses of the footage of the original (carry.mjs NAMED_TARGETS; The Coming War's Taken knight, Syrok).
+- Not waited on: a squad whose members are all transport archetypes (dropship, pilot, skiff, cloud) AND that is a vehicle (its archetypes include a dropship, skiff or cloud, or its name holds dropship, drop, skiff, cutter, hawk or cloud; a name with pike, tank, cyclops, minion or anchor never is, nor is a boss that is not a skiff). It is placed as before; the script says "not waited on (transport)" once per run. A squad with no member archetype in the export is not tracked: it keeps the plain count, released at once.
+- Open, not seen: a squad re-placed after a hard wipe at the same count may not be re-reported by the client; a never-carried squad would then hold.
+- Open, not changed: footage of the original shows a mission-end countdown of about 30 s after the complete banner (one observation); ours waits 3 s before set_activity_complete().
+- Every wait writes a line when it starts and one naming what released it. The 3 s, 60 s and 60 s, the boss and transport rules and the carry-on itself are open values of ours. No clock completes a mission or an objective. A squad of this world that the scripts wait on in another way (a hand-written wait) is not covered. Offline results only: nothing here says how it plays in game.

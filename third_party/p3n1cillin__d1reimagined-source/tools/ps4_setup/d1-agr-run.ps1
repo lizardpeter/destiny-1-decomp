@@ -21,7 +21,7 @@ param(
     # Unlock-flag indices served on the 503/205 pair list. Not 308 or 3391 by default: the Tower's own
     # activity (index 0) requires both CLEAR (notes/ps4-56578-tower-social-vendors-2026-10-30.md).
     # lab/tower-route serves both, as run sense73 did (it reaches the Tower through 165).
-    [string]$UnlockFlags = '98,419,440,834,2668,5021,5998,6029,433,2539,2549,3558,3587,3520,3527,3531,3533,3534,3535,3536,3544,3568,3594,3595,305,2669,2670,3389',
+    [string]$UnlockFlags = '98,419,433,440,830,832,833,834,1761,2480,2539,2549,2667,2668,2669,2670,3520,3527,3531,3533,3534,3535,3536,3544,3558,3568,3587,3594,3595,3912,5015,5021,5436,5987,5998,6018,6029',
     # A cold shader/content load can take longer than the old 200-second world wait.
     [ValidateRange(1, 3600)][int]$WorldTimeoutSeconds = 900,
     # The host encodes every mission-step list before it listens; a long schedule (25 steps with
@@ -38,7 +38,11 @@ param(
     [string]$RelayKeyFile = '',
     [string]$RelayInstallId = '',
     [string]$RelayRelease = '',
-    [string]$RelaySession = ''
+    [string]$RelaySession = '',
+    # A story mission, strike or raid (its 56578 index) for the hosted set to play: the relay client's --activity (mission1 only).
+    [ValidateRange(0, 65535)][int]$RelayActivity = 0,
+    # A local port for the relay client's --items-port (the item manager of Our servers); 0 = off.
+    [ValidateRange(0, 65535)][int]$RelayItemsPort = 0
 )
 # A Guardian Rises tutorial lab boot: title (X), skip the opening Mars
 # cinematic in character:prologue (X, then O - left playing it can trip the BLOCK_DETECT watchdog),
@@ -89,6 +93,7 @@ if (-not $Geared) {
     $x += ",D1_LOOT_GRANT_ROSTER=$B\roster-def1200-helm-saint14"
 }
 if ($Extra) { $x += ",$Extra" }
+if ($RelayActivity -gt 0 -and (-not $Hosted -or $RelaySession -ne 'mission1')) { throw '-RelayActivity needs -Hosted and -RelaySession mission1' }
 $served = @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'd1-lab-served.ps1'), '-Name', $Name,
     '-Profile', $Profile, '-Minutes', "$Minutes",
     '-UnlockFlags', $UnlockFlags,
@@ -96,6 +101,8 @@ $served = @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'd1-lab-served.ps1')
 if ($ClientPatch) { $served += '-ClientPatch', $ClientPatch }
 if ($Hosted) {
     $served += @('-Hosted', '-RelayKeyFile', $RelayKeyFile, '-RelayInstallId', $RelayInstallId, '-RelaySession', $RelaySession)
+    if ($RelayActivity -gt 0) { $served += @('-RelayActivity', "$RelayActivity") }
+    if ($RelayItemsPort -gt 0) { $served += @('-RelayItemsPort', "$RelayItemsPort") }
     if ($RelayRelease) { $served += @('-RelayRelease', $RelayRelease) }
 }
 # Start-Process joins an argument list with blanks and adds no quotes: each argument (the script, the profile, the key file, the
@@ -129,7 +136,7 @@ function Get-D1EmulatorExitText([string]$Line) {
     if ($Line -notmatch '^exited \S+ pid=\d+ after=(\d+)s code=(-?\d+|\?) hex=(0x[0-9A-Fa-f]{8}|\?) window=(yes|no) meaning=(.*)$') { return $null }
     $seconds = $Matches[1]; $hex = $Matches[3]; $window = $Matches[4]; $meaning = $Matches[5].Trim()
     $seen = if ($window -eq 'yes') { 'It had opened a window.' } else { 'It did not open a window.' }
-    if ($meaning -eq 'stopped by the session') { return "The game's emulator was stopped $seconds s after it started (by the session). $seen" }
+    if ($meaning -like 'stopped by the session*') { return "The game's emulator was stopped $seconds s after it started (by the session). $seen" }
     $what = if ($hex -eq '?') { 'its exit code could not be read' } elseif ($meaning -and $meaning -ne '-') { "exit code ${hex}: $meaning" } else { "exit code $hex" }
     "The game's emulator closed $seconds s after it started ($what). $seen"
 }

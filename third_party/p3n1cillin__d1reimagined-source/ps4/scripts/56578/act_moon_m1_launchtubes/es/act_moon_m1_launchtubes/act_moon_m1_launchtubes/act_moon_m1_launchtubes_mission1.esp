@@ -18,5 +18,6 @@ script complete(): pass
 script main():
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
+    sleep(1)
     pf_cine_109_mnr.play()
     sleep_until(pf_cine_109_mnr.done())

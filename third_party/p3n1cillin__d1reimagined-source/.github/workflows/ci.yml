@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -26,18 +26,43 @@ jobs:
         with:
           python-version: '3.14'
       - run: python -m pip install -r requirements.txt
+      # tests/test_ci_collects_tests.py fails when a test file is in no command below: add a directory here
+      # and in the Windows job together.
       - name: Unit tests
         run: |
-          for dir in server scripts tests tools/content_capture; do
+          : > "$RUNNER_TEMP/unittest.log"
+          for dir in server scripts tests tools/content_capture tools/ps4_setup; do
             echo "::group::$dir"
-            python -m unittest discover -s "$dir" -p 'test_*.py'
+            python -m unittest discover -v -s "$dir" -p 'test_*.py' 2>&1 | tee -a "$RUNNER_TEMP/unittest.log"
             echo "::endgroup::"
           done
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Node unit tests (tests/*.mjs)
+        run: node --test tests/test_d1_worlds.mjs
+      # Tests that need private inputs (the eboot, the game packages) skip here by design: show how many.
+      - name: Skipped tests
+        if: always()
+        run: |
+          {
+            echo "### Python tests"
+            echo
+            echo "Ran $(grep -hoE '^Ran [0-9]+ test' "$RUNNER_TEMP/unittest.log" | awk '{s+=$2} END {print s+0}') tests, $(grep -cE ' \.\.\. skipped ' "$RUNNER_TEMP/unittest.log" || true) skipped."
+            echo
+            echo '```'
+            grep -E ' \.\.\. skipped ' "$RUNNER_TEMP/unittest.log" | sed -E "s/^.* \.\.\. skipped //" | sort | uniq -c | sort -rn || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   # Keep the existing required Linux 'python' check context unchanged.
-  python-windows:
+  # Four parts side by side: in one job these tests take over 20 minutes.
+  python-windows-part:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
     runs-on: windows-latest
-    # The pwsh-driven tests/ suite alone takes about 14 minutes on a desktop; 15 cancelled every run from 7 Dec.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -47,13 +72,29 @@ jobs:
       - run: python -m pip install -r requirements.txt
       - name: Windows unit tests
         shell: pwsh
+        env:
+          PART: ${{ matrix.part }}
         run: |
-          foreach ($dir in @('server', 'scripts', 'tests', 'tools/content_capture')) {
-            Write-Host "::group::$dir"
-            python -m unittest discover -s $dir -p 'test_*.py'
+          $n = 0
+          foreach ($dir in @('server', 'scripts', 'tests', 'tools/content_capture', 'tools/ps4_setup')) {
+            $files = @(Get-ChildItem $dir -Filter 'test_*.py' -File | Sort-Object Name)
+            if (-not $files) { throw "no tests in $dir" }
+            $mine = @($files | Where-Object { ($script:n++) % 4 -eq [int]$env:PART } | ForEach-Object BaseName)
+            if (-not $mine) { continue }
+            Write-Host "::group::$dir ($($mine.Count) of $($files.Count) files)"
+            $env:PYTHONPATH = (Resolve-Path $dir).Path
+            python -m unittest @mine
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             Write-Host "::endgroup::"
           }
+
+  # The one required check for the parts; always() because a skipped check would count as passed.
+  python-windows:
+    needs: python-windows-part
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.python-windows-part.result }}" = success
 
   rust-package-tools:
     strategy:
@@ -78,6 +119,8 @@ jobs:
   # Left out: d1-activity-host (needs private game inputs), d1-pkg (covered above),
   # and d1-live live-process tests (a fixture process and ptrace debug registers).
   rust-workspace:
+    needs: inputs
+    if: always() && !cancelled() && needs.inputs.outputs.skip_rust != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -94,7 +137,7 @@ jobs:
           key: rust-workspace-${{ hashFiles('ps4/d1-server/Cargo.lock') }}
           restore-keys: rust-workspace-
       - name: Native build dependencies for shadnet-proto and d1-oracle
-        run: sudo apt-get update -q && sudo apt-get install -y -q protobuf-compiler libclang-dev ninja-build
+        run: (sudo apt-get -o Acquire::Retries=3 update -q || echo "::warning::apt-get update reported an error; installing from the index that was fetched") && sudo apt-get -o Acquire::Retries=3 install -y -q protobuf-compiler libclang-dev ninja-build
       - name: Workspace tests
         run: >-
           cargo test --locked --no-fail-fast --workspace
@@ -106,6 +149,8 @@ jobs:
 
   # Keep the existing required Linux 'rust-workspace' check context unchanged.
   rust-workspace-windows:
+    needs: inputs
+    if: always() && !cancelled() && needs.inputs.outputs.skip_rust != 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -152,6 +197,8 @@ jobs:
   # skips instead of failing every pull request. Run the tests locally against your own copy:
   # D1_TIGER_DIR=<your tiger checkout> node --test (in tools/script-host).
   script-host:
+    needs: inputs
+    if: always() && !cancelled() && needs.inputs.outputs.skip_scripts != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -184,6 +231,8 @@ jobs:
         run: node --test
 
   launcher-ui:
+    needs: inputs
+    if: always() && !cancelled() && needs.inputs.outputs.skip_launcher != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -204,6 +253,10 @@ jobs:
   # No game files, firmware, keys or large binaries. After reviewing an exception, a maintainer labels
   # the PR "inputs-reviewed" and re-runs this job.
   inputs:
+    outputs:
+      skip_rust: ${{ steps.scope.outputs.skip_rust }}
+      skip_scripts: ${{ steps.scope.outputs.skip_scripts }}
+      skip_launcher: ${{ steps.scope.outputs.skip_launcher }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -212,6 +265,15 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
+      # Jobs this pull request cannot affect are skipped. No output means that everything runs. The script comes
+      # from the base commit: this job never runs code from the pull request.
+      - name: Find the jobs these files cannot affect
+        id: scope
+        if: github.event_name == 'pull_request'
+        run: |
+          if git show HEAD^1:.github/scripts/ci_scope.py > "$RUNNER_TEMP/ci_scope.py"; then
+            python3 -I "$RUNNER_TEMP/ci_scope.py" | tee -a "$GITHUB_OUTPUT"
+          fi
       - if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'inputs-reviewed')
         name: Reject game files, keys and large binaries
         env:
@@ -234,7 +296,8 @@ jobs:
           exit $status
 
   # Lint findings on the lines a pull request adds, as inline warnings (.github/scripts/new_findings.py).
-  # Not a required check: existing code has warnings of its own, and these are review hints.
+  # Not a required check: existing code has warnings of its own, and these are review hints. Clippy is
+  # not one of them any more: the "clippy" job below blocks.
   lint:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -267,27 +330,115 @@ jobs:
         run: |
           read -ra changed <<< "$FILES"
           rustfmt --check --edition 2021 "${changed[@]}" 2>&1 | python3 .github/scripts/new_findings.py --base "$BASE" --tool rustfmt || true
+
+  # Clippy over the whole Rust workspace, d1-oracle and d1-activity-host included, blocking. The lints below
+  # are the ones the existing code already trips (212 findings on 14 Dec 2026, 51 lints, 27 of them in wire-format
+  # files that are not reformatted for style): they are allowed here, in this one place, so that a lint
+  # that is NOT in the list fails the build. Remove a name once its last finding is fixed; do not add one without
+  # saying why in the pull request. A newer stable clippy can add lints: that fails here by design.
+  clippy:
+    needs: inputs
+    if: always() && !cancelled() && needs.inputs.outputs.skip_rust != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CLIPPY_ALLOW: >-
+        -A clippy::assertions_on_constants -A clippy::bool_assert_comparison
+        -A clippy::chunks_exact_to_as_chunks -A clippy::cloned_ref_to_slice_refs -A clippy::collapsible_if
+        -A clippy::derivable_impls -A clippy::doc_lazy_continuation -A clippy::double_ended_iterator_last
+        -A clippy::drain_collect -A clippy::err_expect -A clippy::extend_with_drain
+        -A clippy::field_reassign_with_default -A clippy::for_kv_map -A clippy::identity_op
+        -A clippy::int_plus_one -A clippy::items_after_test_module -A clippy::large_enum_variant
+        -A clippy::manual_clamp -A clippy::manual_contains -A clippy::manual_div_ceil
+        -A clippy::manual_is_multiple_of -A clippy::manual_range_contains -A clippy::manual_try_fold
+        -A clippy::map_entry -A clippy::match_result_ok -A clippy::multiple_bound_locations
+        -A clippy::needless_borrow -A clippy::needless_borrows_for_generic_args -A clippy::needless_lifetimes
+        -A clippy::needless_range_loop -A clippy::needless_return -A clippy::print_literal -A clippy::ptr_arg
+        -A clippy::question_mark -A clippy::redundant_pattern_matching -A clippy::result_large_err
+        -A clippy::same_item_push -A clippy::sliced_string_as_bytes -A clippy::to_string_in_format_args
+        -A clippy::too_many_arguments -A clippy::type_complexity -A clippy::unnecessary_cast
+        -A clippy::unnecessary_filter_map -A clippy::unnecessary_get_then_check -A clippy::unnecessary_map_or
+        -A clippy::unnecessary_sort_by -A clippy::unnecessary_unwrap -A clippy::unwrap_or_default
+        -A clippy::useless_conversion -A clippy::useless_format -A clippy::useless_vec
+    defaults:
+      run:
+        working-directory: ps4/d1-server
+    steps:
+      - uses: actions/checkout@v7
       - uses: actions/cache@v6
-        if: steps.files.outputs.rs != ''
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             ps4/d1-server/target
-          key: lint-${{ hashFiles('ps4/d1-server/Cargo.lock') }}
+          key: clippy-${{ hashFiles('ps4/d1-server/Cargo.lock') }}
           restore-keys: |
-            lint-
+            clippy-
             rust-workspace-
-      - name: protoc for shadnet-proto
-        if: steps.files.outputs.rs != ''
-        run: sudo apt-get update -q && sudo apt-get install -y -q protobuf-compiler
-      - name: Rust lints (clippy)
-        if: steps.files.outputs.rs != ''
-        working-directory: ps4/d1-server
+      - name: Native build dependencies for shadnet-proto and d1-oracle
+        run: (sudo apt-get -o Acquire::Retries=3 update -q || echo "::warning::apt-get update reported an error; installing from the index that was fetched") && sudo apt-get -o Acquire::Retries=3 install -y -q protobuf-compiler libclang-dev ninja-build
+      - name: Clippy, warnings are errors
         run: |
-          cargo clippy --locked --workspace --exclude d1-oracle --exclude d1-activity-host --all-targets \
-            --message-format=short 2>&1 |
-            python3 ../../.github/scripts/new_findings.py --base "$BASE" --tool clippy --prefix ps4/d1-server || true
+          read -ra allow <<< "$CLIPPY_ALLOW"
+          cargo clippy --locked --workspace --all-targets --message-format=short -- -D warnings "${allow[@]}"
+
+  # The launcher's C++ unit tests (tools/launcher/tests, wired in its CMakeLists.txt) with the toolchain the
+  # release build uses (build.ps1 on the runner's Visual Studio). Not a required check yet. The second step
+  # also compiles the opt-in WebView2 host and runs webview_host_tests, which opens a WebView2 window: if
+  # a runner cannot, exclude that test by name here with the reason, do not make the step optional.
+  launcher-cpp:
+    needs: inputs
+    if: always() && !cancelled() && needs.inputs.outputs.skip_launcher != 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the launcher and run its unit tests
+        shell: pwsh
+        run: |
+          pwsh tools/launcher/build.ps1 -Test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Build the WebView2 host and run its test
+        shell: pwsh
+        run: |
+          pwsh tools/launcher/build.ps1 -Test -WebViewUi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  # Syntax of the shell scripts that ship (linux/, macos/) and the lab setup ones, before a release zip
+  # exists. shellcheck at error severity only: the style warnings it finds today (16, mostly SC1090, SC2155,
+  # SC2024) are left alone. Archived scripts under lab/history are not checked.
+  shell-scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: bash -n and shellcheck (errors)
+        run: |
+          files=(linux/*.sh macos/*.sh macos/Play-macOS.command tools/ps4_setup/*.sh)
+          for f in "${files[@]}"; do bash -n "$f"; done
+          shellcheck -S error "${files[@]}"
+
+  # Every shipped PowerShell script must parse. Archived scripts under lab/history are not checked.
+  powershell-syntax:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Parse every .ps1, .psm1 and .psd1
+        shell: pwsh
+        run: |
+          $bad = 0
+          $files = git ls-files '*.ps1' '*.psm1' '*.psd1' | Where-Object { $_ -notlike 'lab/history/*' }
+          foreach ($f in $files) {
+            $errs = $null; $tokens = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f).Path, [ref]$tokens, [ref]$errs)
+            foreach ($e in $errs) { $bad++; Write-Host "::error file=$f,line=$($e.Extent.StartLineNumber)::$($e.Message)" }
+          }
+          "Parsed $($files.Count) files, $bad errors" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          if ($bad -gt 0) { exit 1 }
 
   # Lints the workflows themselves (expressions, permissions, shell). Not a required check.
   workflows:

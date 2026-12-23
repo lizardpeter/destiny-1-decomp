@@ -25,10 +25,8 @@ script complete(): pass
 
 script main():
     kill_mesa_generic_objective.announce()
-    bundle_a4930efa.begin_mesa()
-    sleep_until(bundle_a4930efa.mesa_cleared())
+    sleep_until(bundle_a4930efa.is_mesa_cleared())
     kill_mesa_generic_objective.finish()
     kill_pit_generic_objective.announce()
-    bundle_a4930efa.begin_pit()
-    sleep_until(bundle_a4930efa.pit_cleared())
+    sleep_until(bundle_a4930efa.is_pit_cleared())
     kill_pit_generic_objective.finish()

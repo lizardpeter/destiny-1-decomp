@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+# Sequential gates are ours: the encounter's clearance rules are not in our data. We use the
+# captured order, with march and middle for conflux and three defence groups for entrance (ours).
+# Open value, ours: clouds still spawn but never gate. In one observation (session ending 0041),
+# sq_cloud02 stayed alive at the middle wait. Ours: require 3 s at zero after a positive report to
+# filter brief dips. Allow 60 s per placement for the first positive, including zero-only reports.
+# Require a real defence fall to finish (ours, so silence alone cannot win). The 15 s limits
+# (ours) only bound objective lines.
+
+int age = 0
+int zero_ticks = 0
+bool carried = false
+bool fell = false
+
+# One call per script tick (10 Hz), beginning one tick after placement.
+def ready(sq, name):
+    if not sq.was_reported_alive():
+        if carried:
+            return true
+        age = age + 1
+        if age < 600:
+            return false
+        if sq.has_report():
+            print("venus: " + name + " reported only zero")
+        print("venus: the client never reported " + name + " alive within 60 s of placing it, carrying on")
+        carried = true
+        return true
+    if sq.count_at_firing_area() != 0:
+        zero_ticks = 0
+        fell = false
+        return false
+    if fell:
+        return true
+    zero_ticks = zero_ticks + 1
+    # The first zero starts the hold. Require 30 more ticks at zero.
+    if zero_ticks <= 30:
+        return false
+    print("venus: " + name + " released by count at 0 for 3 s")
+    fell = true
+    return true

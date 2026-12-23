@@ -176,6 +176,7 @@ script sc_bridge():
     specops_lens_sigil_far.raise()
     sleep_until(specops_lens_sigil_far.occupied())
     # The finale: two waves on the wave checks, then the boss squads.
+    pt_wave_check_1.reset()
     sleep_until(pt_wave_check_1.is_triggered())
     for i in range(0, 3):
         sq_final_thrall[i].set_objective(obj_finale)
@@ -183,6 +184,7 @@ script sc_bridge():
         sq_final_normal_knight[i].set_objective(obj_finale)
         sq_final_normal_knight[i].place()
     sleep_until(group_dead([sq_final_thrall[0], sq_final_thrall[1], sq_final_thrall[2], sq_final_normal_knight[0], sq_final_normal_knight[1], sq_final_normal_knight[2]]))
+    pt_wave_check_2.reset()
     sleep_until(pt_wave_check_2.is_triggered())
     for i in range(3, 6):
         sq_final_thrall[i].set_objective(obj_finale)
@@ -195,6 +197,7 @@ script sc_bridge():
     sq_boss_left.place()
     sq_boss_right.place()
     sleep_until(not sq_boss_left__cell_1.is_alive() and not sq_boss_right__cell_1.is_alive())
+    pt_complete.reset()
     sleep_until(pt_complete.is_triggered())
     bridge_done = true
 

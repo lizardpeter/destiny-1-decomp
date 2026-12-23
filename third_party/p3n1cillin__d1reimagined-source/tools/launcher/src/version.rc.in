@@ -1,0 +1,35 @@
+// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Destiny.exe - the version details Windows shows under Properties > Details. CMakeLists.txt fills in the release version
+// (D1L_RELEASE_VERSION); an exe without them says nothing about what it is, to people and to virus scanners alike.
+#include <winver.h>
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION @D1L_RC_VERSION@
+PRODUCTVERSION @D1L_RC_VERSION@
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "Project Tiger"
+            VALUE "FileDescription", "Project Tiger launcher"
+            VALUE "FileVersion", "@D1L_VERSION_STRING@"
+            VALUE "InternalName", "Destiny"
+            VALUE "LegalCopyright", "Project Tiger contributors. Free software, GPL-2.0-or-later."
+            VALUE "OriginalFilename", "Destiny.exe"
+            VALUE "ProductName", "Project Tiger"
+            VALUE "ProductVersion", "@D1L_VERSION_STRING@"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

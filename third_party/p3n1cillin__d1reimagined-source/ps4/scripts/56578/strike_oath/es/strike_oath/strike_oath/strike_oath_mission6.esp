@@ -24,5 +24,6 @@ def done(o):
 
 script main():
     show(pobj_gotoboss)
+    pt_bossdoor.reset()
     sleep_until(pt_bossdoor.is_triggered())
     done(pobj_gotoboss)

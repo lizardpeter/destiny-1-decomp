@@ -133,32 +133,64 @@ impl Drop for ConnGuard {
         with(|s| {
             if let Some(who) = s.identity.session(conn).map(|w| w.online_id.clone()) {
                 s.sign_off(conn, now_ms());
+                s.sessions.clear_game_status(who.as_str());
+                tell_friends(&s.sessions, who.as_str(), true);
                 warn!("⭐ MP: BAP connection #{} closed: '{who}' signed off", self.0);
             }
         });
     }
 }
 
-/// BAP 23: `None` when MP is off (the caller keeps its single-account answer).
-pub fn translate(conn: u64, ids: &[[u8; 36]]) -> Option<Vec<([u8; 36], u64)>> {
+/// The online id a world server request 503 (the account sign-in) carries: `000a`, the sequence, `01f7`,
+/// then the client's own id, NUL-padded to 36 bytes.
+fn sign_in_id(plain: &[u8]) -> Option<OnlineId> {
+    if plain.get(..2)? != [0x00, 0x0A] || plain.get(6..8)? != [0x01, 0xF7] {
+        return None;
+    }
+    OnlineId::from_padded(plain.get(8..44)?)
+}
+
+/// Sign the connection on as the player its 503 names. BAP 23 can't say who a connection is: a client with
+/// friends translates them too, and may do that before itself.
+pub fn note_request(conn: u64, plain: &[u8]) {
+    let Some(me) = sign_in_id(plain) else { return };
     with(|s| {
         let c = ConnectionId(conn);
-        if s.identity.session(c).is_none() {
-            if let Some(me) = ids.first().and_then(|p| OnlineId::from_padded(p)) {
-                match s.sign_on(c, &me, now_ms()) {
-                    Ok((account, fireteam)) => {
-                        // Stream O3: the connection's whole identity (account, character, profile),
-                        // so everything it is served is its own (players.rs).
-                        let id = crate::players::identity_for(me.as_str(), account.0);
-                        crate::players::register(conn, id);
-                        warn!("⭐ MP: connection #{conn} is '{me}', {account}, in {fireteam}: character {:#018x}, profile {:#018x}",
-                              id.character, id.profile);
-                    }
-                    Err(e) => warn!("⚠ MP: connection #{conn} could not sign on as '{me}': {e}"),
-                }
-            }
+        if s.identity.session(c).is_some() {
+            return;
         }
-        let out = s.translate_accounts(ids);
+        // One tester's own server: whatever name their game reports (the launcher's default when it has none),
+        // the save is theirs, not a new empty one filed under that name.
+        if crate::env_flag("D1_MP_ONE_PLAYER", false) {
+            s.identity.alias(me.clone(), d1_mp::identity::AccountSoid(crate::players::primary().account));
+        }
+        match s.sign_on(c, &me, now_ms()) {
+            Ok((account, fireteam)) => {
+                // Stream O3: the connection's whole identity (account, character, profile), so everything
+                // it is served is its own (players.rs).
+                let id = crate::players::identity_for(me.as_str(), account.0);
+                crate::players::register(conn, id);
+                tracing::Span::current().record("p", tracing::field::display(&me)); // the connection span's player tag
+                warn!("⭐ MP: connection #{conn} is '{me}', {account}, in {fireteam}: character {:#018x}, profile {:#018x}",
+                      id.character, id.profile);
+            }
+            Err(e) => warn!("⚠ MP: connection #{conn} could not sign on as '{me}': {e}"),
+        }
+    });
+}
+
+/// BAP 23: `None` when MP is off (the caller keeps its single-account answer).
+pub fn translate(ids: &[[u8; 36]]) -> Option<Vec<([u8; 36], u64)>> {
+    with(|s| {
+        // A friend named by the start of the `npId` is that friend, not a new account. The reply keeps the
+        // name that was asked for.
+        let out: Vec<_> = ids
+            .iter()
+            .filter_map(|p| {
+                let name = OnlineId::from_padded(p).and_then(|i| s.sessions.resolve(i.as_str()).map(d1_bap::platform_identifier));
+                s.translate_accounts(&[name.unwrap_or(*p)]).first().map(|(_, soid)| (*p, *soid))
+            })
+            .collect();
         for (p, soid) in &out {
             info!("      MP: '{}' -> account {soid:#018x}", OnlineId::from_padded(p).map(|i| i.to_string()).unwrap_or_default());
         }
@@ -192,13 +224,14 @@ pub fn matchmaking_reply(conn: u64, body: &[u8]) -> Option<Vec<u8>> {
     .flatten()
 }
 
-/// Who a WebAPI request is from: the bearer token shadNet issued (one per participant). `[U]`
-/// whether the client also names its online id; the URL does on the per-user routes.
+/// Who a WebAPI request is from: the bearer token shadNet issued. With `--identity-mode per-client` it
+/// ends in `@<online id>`; otherwise every player has the same one and it names nobody.
 fn requester(headers: &HeaderMap) -> String {
     headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
-        .map(|v| v.trim_start_matches("Bearer ").trim().to_owned())
+        .map(|v| v.trim_start_matches("Bearer ").trim())
+        .map(|v| v.rsplit_once('@').map_or(v, |(_, npid)| npid).to_owned())
         .unwrap_or_else(|| "?".into())
 }
 
@@ -230,10 +263,21 @@ pub fn update_session(id: &str, body: &Bytes) -> Option<Response> {
     with(|s| (StatusCode::OK, Json(s.sessions.update(id, body))).into_response())
 }
 
+/// `GET /v1/users/{npid}/friendList`: `None` when MP is off.
+pub fn friend_list(npid: &str, query: &str) -> Option<Response> {
+    with(|s| {
+        let list = s.sessions.friend_list(npid, query);
+        info!("<-- 200 MP friendList: {} of {}", list["size"], list["totalResults"]);
+        (StatusCode::OK, Json(list)).into_response()
+    })
+}
+
 /// `PUT /v1/users/{npid}/presence/gameData`.
 pub fn put_game_data(npid: &str, body: &Bytes) -> Option<Response> {
     with(|s| {
+        let was_online = s.sessions.game_data(npid).is_some();
         s.sessions.put_game_data(npid, body);
+        tell_friends(&s.sessions, npid, !was_online);
         StatusCode::NO_CONTENT.into_response()
     })
 }
@@ -242,6 +286,7 @@ pub fn put_game_data(npid: &str, body: &Bytes) -> Option<Response> {
 pub fn delete_game_status(npid: &str) -> Option<Response> {
     with(|s| {
         s.sessions.clear_game_status(npid);
+        tell_friends(&s.sessions, npid, true);
         StatusCode::NO_CONTENT.into_response()
     })
 }
@@ -308,17 +353,151 @@ async fn leave_session(AxPath((id, npid)): AxPath<(String, String)>) -> Response
     .unwrap_or_else(|| not_found("D1_MP is off".into()))
 }
 
+/// The party objects' instance types and tags (56578): root `{account, party}`, body `{party, length, record, silo}`.
+const PARTY_ROOT: (u32, &str) = (0x3AE1_4227, "0x8080192C");
+const PARTY_BODY: (u32, &str) = (0xA795_2170, "0x80801899");
+
+/// The party family (7) of `account`: which party it is in and that party's session record. A player who accepts an
+/// invitation subscribes to the inviter's, and joins with what it says (`0x57AA70`); unanswered, the join ends in
+/// "You could not join the target Fireteam". A player in no party gets a root that names none.
+/// `None` when MP is off or the account is unknown.
+pub fn party_family(account: u64) -> Option<Vec<(u32, u64, Vec<u8>)>> {
+    let (party, record) = with(|s| {
+        let npid = s.identity.online_id_of(d1_mp::identity::AccountSoid(account))?.as_str().to_owned();
+        Some(s.sessions.party_of(&npid).map_or((0, Vec::new()), |(p, r)| (party_soid(p), r)))
+    })??;
+    let encode = |(instance, tag): (u32, &str), soid: u64, object: &[u8]| {
+        crate::vendor::encode(&crate::vendor::oracle_path(), tag, object, &crate::vendor::unique_name("party"))
+            .map(|(payload, _)| (instance, soid, payload))
+            .map_err(|e| warn!("      ⚠ MP: party object {tag} of {account:#018x}: {e}"))
+            .ok()
+    };
+    let mut objects = vec![encode(PARTY_ROOT, account, &[account.to_le_bytes(), party.to_le_bytes()].concat())?];
+    if party != 0 {
+        objects.push(encode(PARTY_BODY, party, &party_body(party, &record))?);
+    }
+    Some(objects)
+}
+
+/// The roster card's tag, and where it holds the fireteam's open slots (`0x956065`; `+0x25` is the same for a fireteam
+/// the reader already has a session with, `0x9560F2`) and its group (`0xA3F123`: an equal one is "in my fireteam").
+const CARD_TAG: &str = "0x80801810";
+const CARD_OPEN_SLOTS: std::ops::Range<usize> = 0x24..0x26;
+const CARD_GROUP: std::ops::Range<usize> = 0x28..0x2C;
+
+/// `account`'s roster card with its fireteam's state: the slots still open, and a group only its members share.
+/// The stored card has neither, so to every reader the fireteam is full and its own. Unchanged when MP is off.
+pub fn with_fireteam_state(account: u64, card: Vec<u8>) -> Vec<u8> {
+    let Some(Some((size, owner, cap))) = with(|s| {
+        let npid = s.identity.online_id_of(d1_mp::identity::AccountSoid(account))?.clone();
+        let cap = s.fireteams.rules().max_cap;
+        let Some((party, _)) = s.sessions.party_of(npid.as_str()) else { return Some((1, account, cap)) };
+        let (size, owner) = (party.members.len(), party.owner.clone());
+        let owner = d1_mp::identity::OnlineId::new(&owner).map_or(account, |o| s.identity.account_for(&o).0);
+        Some((size, owner, cap))
+    }) else { return card };
+    let patched = crate::vendor::decode_object(&crate::vendor::oracle_path(), CARD_TAG, &card, "fireteam-card").and_then(|mut o| {
+        set_fireteam_state(&mut o, cap.saturating_sub(size) as u8, owner as u32);
+        crate::vendor::encode(&crate::vendor::oracle_path(), CARD_TAG, &o, &crate::vendor::unique_name("fireteam-card"))
+    });
+    match patched {
+        Ok((payload, _)) => payload,
+        Err(e) => {
+            warn!("      ⚠ MP: the roster card of {account:#018x} goes out without its fireteam's state: {e}");
+            card
+        }
+    }
+}
+
+fn set_fireteam_state(card: &mut [u8], open: u8, group: u32) {
+    card[CARD_OPEN_SLOTS].fill(open);
+    card[CARD_GROUP].copy_from_slice(&group.to_le_bytes());
+}
+
+/// A party's id, from its session's number (`platform_session::session_id`): the same for every member.
+fn party_soid(s: &d1_mp::platform_session::Session) -> u64 {
+    let n = s.id.rsplit('-').next().and_then(|n| u64::from_str_radix(n, 16).ok()).unwrap_or(0);
+    0xD107_0000_0000_0000 | n
+}
+
+/// What the release executable adds to the silo id sign-on gave it ("Silo ID combined with executable type", `0x2AAAC7`, `0xAEBA00`).
+const RELEASE_EXECUTABLE: u64 = 0x5000;
+
+/// The joiner compares the silo with its own (`0x956303`): another one is "a different version of Destiny".
+fn party_body(party: u64, record: &[u8]) -> Vec<u8> {
+    let mut o = vec![0u8; 0x98];
+    o[..8].copy_from_slice(&party.to_le_bytes());
+    o[8..12].copy_from_slice(&(record.len() as u32).to_le_bytes());
+    o[12..12 + record.len()].copy_from_slice(record);
+    o[0x90..].copy_from_slice(&(crate::signon_silo() | RELEASE_EXECUTABLE).to_le_bytes());
+    o
+}
+
+/// How long an invitation stays valid, from the push to its `validUntil`. Ours.
+const INVITATION_TTL: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// Tell the invitee's console: PSN's `sessionInvitation` push event, through shadNet (`D1_SHADNET_PUSH`, its
+/// `--push-bind`), the only connection the server can reach a console on. The emulator shows the
+/// invitation from the extended data alone; `data` is an empty object, as what PSN put there is not known.
+fn push_invitation(session: &str, invitation: &str, from: &str, to: &str) {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let until = (now + INVITATION_TTL).as_millis().to_string(); // ms since the epoch
+    push("sessionInvitation", "np:service:invitation", from, to,
+        &[("sessionId", session), ("invitationId", invitation), ("validUntil", &until)]);
+}
+
+/// Tell the other players' consoles that `npid`'s presence changed, with the events the game listens for:
+/// without them its roster keeps what it read when it loaded, and a friend who signs in later stays offline.
+fn tell_friends(sessions: &d1_mp::platform_session::PlatformSessions, npid: &str, online_changed: bool) {
+    for to in sessions.friends_of(npid) {
+        if online_changed {
+            push("", "np:service:friendlist:friend", npid, to, &[]);
+            push("", "np:service:presence:onlineStatus", npid, to, &[]);
+        }
+        push("inGamePresence", "np:service:presence:gameData", npid, to, &[]);
+    }
+}
+
+fn push(service: &str, event: &str, from: &str, to: &str, extended: &[(&str, &str)]) {
+    let Some(addr) = std::env::var("D1_SHADNET_PUSH").ok().filter(|a| !a.trim().is_empty()) else {
+        warn!("      ⚠ MP: D1_SHADNET_PUSH is unset: {to} is not told {event} of {from}");
+        return;
+    };
+    let frame = shadnet_wire::encode_web_api_push(service, event, "{}", from, to, extended);
+    let mut datagram = (to.len() as u32).to_le_bytes().to_vec();
+    datagram.extend_from_slice(to.as_bytes());
+    datagram.extend_from_slice(&frame);
+    match std::net::UdpSocket::bind("127.0.0.1:0").and_then(|s| s.send_to(&datagram, addr.trim())) {
+        Ok(_) => info!("      MP: told {to} {event} of {from}"),
+        Err(e) => warn!("      ⚠ MP: could not tell {to} {event} of {from}: {e}"),
+    }
+}
+
 async fn invite(AxPath(id): AxPath<String>, headers: HeaderMap, body: Bytes) -> Response {
     let from = requester(&headers);
     let ct = content_type(&headers);
     with(|s| match s.sessions.invite(&id, &from, ct.as_deref(), &body) {
         Ok(ids) => {
             warn!("<-- 200 MP: invitation(s) {ids:?} for session {id}");
-            (StatusCode::OK, Json(serde_json::json!({"invitationId": ids.first()}))).into_response()
+            for (invitation, to) in &ids {
+                push_invitation(&id, invitation, &from, to);
+            }
+            (StatusCode::OK, Json(serde_json::json!({"invitationId": ids.first().map(|i| &i.0)}))).into_response()
         }
         Err(e) => not_found(e.to_string()),
     })
     .unwrap_or_else(|| not_found("D1_MP is off".into()))
+}
+
+async fn user_profile(AxPath(npid): AxPath<String>) -> Response {
+    with(|s| match s.sessions.profile(&npid) {
+        Some(p) => {
+            info!("<-- 200 MP profile of {npid}");
+            (StatusCode::OK, Json(p)).into_response()
+        }
+        None => not_found(format!("no profile for {npid}")),
+    })
+    .unwrap_or_else(|| not_found("MP is off".into()))
 }
 
 async fn user_sessions(AxPath(npid): AxPath<String>) -> Response {
@@ -327,6 +506,25 @@ async fn user_sessions(AxPath(npid): AxPath<String>) -> Response {
 
 async fn user_invitations(AxPath(npid): AxPath<String>) -> Response {
     with(|s| (StatusCode::OK, Json(s.sessions.invitations_for(&npid))).into_response()).unwrap_or_else(|| not_found("D1_MP is off".into()))
+}
+
+async fn user_invitation(AxPath((npid, inv)): AxPath<(String, String)>) -> Response {
+    with(|s| match s.sessions.invitation(&npid, &inv) {
+        Ok(v) => {
+            info!("<-- 200 MP invitation {inv} for {npid}");
+            (StatusCode::OK, Json(v)).into_response()
+        }
+        Err(e) => not_found(e.to_string()),
+    })
+    .unwrap_or_else(|| not_found("D1_MP is off".into()))
+}
+
+async fn mark_invitation(AxPath((npid, inv)): AxPath<(String, String)>) -> Response {
+    with(|s| match s.sessions.mark_used(&npid, &inv) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => not_found(e.to_string()),
+    })
+    .unwrap_or_else(|| not_found("D1_MP is off".into()))
 }
 
 async fn invitation_data(AxPath((npid, inv)): AxPath<(String, String)>) -> Response {
@@ -348,8 +546,10 @@ pub fn add_routes<S: Clone + Send + Sync + 'static>(r: Router<S>) -> Router<S> {
         .route("/v1/sessions/{id}/members", post(join_session))
         .route("/v1/sessions/{id}/members/{npid}", axum::routing::delete(leave_session))
         .route("/v1/sessions/{id}/invitations", post(invite))
+        .route("/v1/users/{npid}/profile", get(user_profile))
         .route("/v1/users/{npid}/sessions", get(user_sessions))
         .route("/v1/users/{npid}/invitations", get(user_invitations))
+        .route("/v1/users/{npid}/invitations/{inv}", get(user_invitation).put(mark_invitation))
         .route("/v1/users/{npid}/invitations/{inv}/invitationData", get(invitation_data))
         .route("/v1/sessions/{id}/sessionImage", put(|| async { StatusCode::NO_CONTENT }))
 }
@@ -380,9 +580,54 @@ mod tests {
     }
 
     #[test]
+    fn a_web_api_request_is_from_the_player_its_token_names() {
+        let mut h = HeaderMap::new();
+        assert_eq!(requester(&h), "?");
+        h.insert("authorization", "Bearer d1-local-token@D1GuardianB".parse().unwrap());
+        assert_eq!(requester(&h), "D1GuardianB");
+        h.insert("authorization", "Bearer d1-local-token".parse().unwrap());
+        assert_eq!(requester(&h), "d1-local-token", "the shared token names nobody");
+    }
+
+    #[test]
+    fn the_account_sign_in_names_its_own_player() {
+        let mut m = vec![0x00, 0x0A, 0, 0, 0, 4, 0x01, 0xF7];
+        m.extend_from_slice(b"D1GuardianB");
+        m.resize(53, 0);
+        assert_eq!(sign_in_id(&m).unwrap().as_str(), "D1GuardianB");
+        assert!(sign_in_id(&m[..40]).is_none(), "cut short");
+        m[7] = 0xCE;
+        assert!(sign_in_id(&m).is_none(), "another world server request");
+        m[7] = 0xF7;
+        m[1] = 0x17;
+        assert!(sign_in_id(&m).is_none(), "a translation request");
+    }
+
+    /// The game's own codec reads both party objects back as they were built.
+    #[test]
+    fn the_party_objects_read_back_as_built() {
+        if !std::env::var_os("D1_EBOOT").is_some_and(|p| std::path::Path::new(&p).exists()) {
+            eprintln!("SKIP: set D1_EBOOT to the owned build 56578 executable (the codec's schemas)");
+            return;
+        }
+        let record: Vec<u8> = (1..=0x4E).collect();
+        let body = party_body(0xD107_0000_0000_0001, &record);
+        let root = [0xD101_0000_0000_1001u64.to_le_bytes(), 0xD107_0000_0000_0001u64.to_le_bytes()].concat();
+        let mut card = vec![0u8; 0x30];
+        card[..8].copy_from_slice(&0xD101_0000_0000_1201u64.to_le_bytes());
+        set_fireteam_state(&mut card, 5, 0x1001);
+        for ((_, tag), object) in [(PARTY_ROOT, root), (PARTY_BODY, body), ((0, CARD_TAG), card)] {
+            let t = u32::from_str_radix(tag.trim_start_matches("0x"), 16).unwrap();
+            let payload = d1_rsat::encode(t, &object).unwrap().payload;
+            let back = crate::vendor::decode_object("", tag, &payload, "party").unwrap();
+            assert_eq!(back[..object.len()], object, "{tag}");
+        }
+    }
+
+    #[test]
     fn every_hook_declines_when_mp_is_off() {
         assert!(!enabled());
-        assert!(translate(1, &[[0u8; 36]]).is_none());
+        assert!(translate(&[[0u8; 36]]).is_none());
         assert!(matchmaking_reply(1, &[]).is_none());
         assert!(create_session(&HeaderMap::new(), &Bytes::new()).is_none());
         assert!(update_session("x", &Bytes::new()).is_none());

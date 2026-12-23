@@ -24,6 +24,7 @@ script complete(): pass
 
 script main():
     po_scepter.announce()
+    pt_quarantine_traps.reset()
     sleep_until(pt_quarantine_traps.is_triggered())
     raid_epiphany_scepter.begin()
     sleep_until(raid_epiphany_scepter.cleared())

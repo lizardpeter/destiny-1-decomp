@@ -20,7 +20,7 @@ The social spaces, patrols and Crucible maps are not in the table: the open worl
 and the Crucible's match state machine serve them (`open_world.rs`, `public_host.rs`, `pvp.rs`).
 
 Output, identifiers only: one line per activity,
-  `INDEX WORLD GROUP @generated start=N hash=H [kind=cinematic] type=H type2=H place=H [next=I:H]`
+  `INDEX WORLD GROUP @generated start=N hash=H [kind=cinematic] type=H type2=H place=H [next=I:H] [team=0]`
 with the activity's world as the `@activity` the sidecar runs (the script folder names each
 activity after its world). `@generated` makes the bridge take the world's sensor list for the start
 slice set from the world tables; GROUP is the group of that list's lifetime record.
@@ -47,6 +47,21 @@ STRIKES = {'Strike', 'ACTIVITY_TYPE_STRIKE', 'STRIKE_WEEKLY', 'ACTIVITY_TYPE_NIG
 RAIDS = {'ACTIVITY_TYPE_RAID', 'RAID_MOON1'}
 ARENAS = {'ARENA', 'ARENA_CHALLENGE'}
 KINDS = {STORY, 'QUEST', 'QUEST_SOLO'} | CINEMATIC_ONLY | STRIKES | RAIDS | ARENAS
+OWN_SCRIPTS = REPO / 'ps4/scripts/56578'
+
+
+def own_activity_names(root=OWN_SCRIPTS):
+    """Activity hash -> the @activity the repository's own scripts run for it, when a world has several (the Prison of Elders
+    levels): each ps4/scripts/56578/<world>/activity-rows.tsv, written by that world's generator, lists `HASH<TAB>ACTIVITY`."""
+    names = {}
+    for f in sorted(Path(root).glob('*/activity-rows.tsv')):
+        for line in f.read_text(encoding='utf-8').splitlines():
+            line = line.split('#', 1)[0].strip()
+            if not line:
+                continue
+            h, name = line.split('\t')
+            names[int(h, 16)] = name.strip()
+    return names
 ACTIVITY_DECORATOR = re.compile(r'@activity\(([^)]*)\)')
 LIFETIME = 0x10
 
@@ -138,6 +153,8 @@ def script_activities(scripts_dir):
 def generate(worlds_dir, manifest_dir, table_2014, scripts_dir=None):
     slices, bundles, activities = load_world_tables(worlds_dir)
     scripted = script_activities(scripts_dir)
+    own_names = own_activity_names()
+    own_worlds = {f.parent.name for f in OWN_SCRIPTS.glob('*/activity-rows.tsv')}
     acts, types, story = load_manifest(manifest_dir)
     nexts = next_activities(table_2014, activities)
     lines, skipped = [], []
@@ -154,7 +171,12 @@ def generate(worlds_dir, manifest_dir, table_2014, scripts_dir=None):
             skipped.append((index, a['name'], a['type'], f'{world} slice set {start} has no lifetime record'))
             continue
         m = acts.get(h)
-        fields = [str(index), world, f'{group:#010x}', '@generated', f'start={start}', f'hash={h:#010x}']
+        # A world whose own scripts run a different @activity for this activity (a Prison of Elders level) names it, and the world
+        # (the content export and the world tables) goes in world=.
+        name = own_names.get(h, world)
+        fields = [str(index), name, f'{group:#010x}', '@generated', f'start={start}', f'hash={h:#010x}']
+        if name != world:
+            fields.append(f'world={world}')
         if a['type'] in CINEMATIC_ONLY:
             fields.append('kind=cinematic')
         if m:
@@ -164,7 +186,18 @@ def generate(worlds_dir, manifest_dir, table_2014, scripts_dir=None):
         if world in nexts and a['type'] in CINEMATIC_ONLY | {STORY}:
             ni, nh = nexts[world]
             fields.append(f'next={ni}:{nh:#010x}')
-        script = None if scripted is None else world in scripted
+        # #1339: an arena's spawn points are team 0's: with the bundle's default team (-1) the client stayed unspawned on a
+        # black screen. A test target, seen in one world only (Prison of Elders, 56578); the other arenas share its static
+        # world. The bridge writes it only to the bundle it names for a joining player.
+        if a['type'] in ARENAS:
+            fields.append('team=0')
+        # A world counts as scripted when a restored script starts it OR the repository generates its own scripts for it
+        # (ps4/scripts/56578/<world>/, the authored strikes, raids and missions).
+        script = None if scripted is None else (world in scripted or (OWN_SCRIPTS / world).is_dir())
+        # A world whose own scripts list their activities (activity-rows.tsv) but not this one runs the world's default
+        # @activity, a different activity's flow: said in the note, not counted as this activity's own script.
+        if script and h not in own_names and world not in scripted and world in own_worlds:
+            script = 'shared'
         lines.append((index, a['name'], a['type'], a['status'], ' '.join(fields), m is not None, script))
     return lines, skipped
 
@@ -179,11 +212,12 @@ def render(lines, skipped):
     ]
     if any(l[6] is not None for l in lines):
         stubs = sum(1 for l in lines if l[6] is False)
-        out.append(f'# {stubs} of them name a world no restored script starts: the sidecar serves those as')
+        out.append(f'# {stubs} of them name a world that neither a restored script nor ps4/scripts/56578 starts: the sidecar serves those as')
         out.append('# start-only stubs on their content bundles ("no script" below).')
     for index, name, kind, status, line, has_manifest, script in lines:
         note = '' if has_manifest else '   # no manifest definition: no completion body'
-        stub = '; no script: a start-only stub' if script is False else ''
+        stub = '; no script: a start-only stub' if script is False else (
+            "; no script of its own: runs the world's default @activity (another level's flow)" if script == 'shared' else '')
         out.append(f'# {name} ({kind}, world {status}{stub})')
         out.append(line + note)
     out.append('#')

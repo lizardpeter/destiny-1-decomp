@@ -156,6 +156,18 @@ class ContentTest(unittest.TestCase):
                          ('social_test', 0, 'stand-in: first slice set (all public)'))
         self.assertEqual(rows[6]['world'], 'cine_test')
 
+    def test_a_scripted_world_starts_in_its_first_phases_slice_set(self):
+        checked = {}
+        for line in (TABLES / 'activities.tsv').read_text(encoding='utf-8').splitlines():
+            r = line.split(TAB)
+            start = M.script_start(r[4]) if len(r) > 6 and r[0].isdigit() else None
+            if start is not None:
+                self.assertEqual(int(r[5]), start, f'{r[0]} {r[2]} ({r[6]})')
+                checked[r[4]] = start
+        self.assertEqual({w: checked[w] for w in ('act_cosmo_m0_highway', 'mission_pug', 'quest_rock', 'quest_scissors')},
+                         {'act_cosmo_m0_highway': 113, 'mission_pug': 9, 'quest_rock': 121, 'quest_scissors': 169})
+        self.assertIsNone(M.script_start('no_such_world'))
+
     def test_captured_rows_read_back_from_a_table(self):
         rows = [M.ACTIVITY_COLUMNS.split(TAB),
                 ['1', '0x00000011', 'A', 'T', 'act_test_mission', '25', 'capture', '0', '8', '0x1', 'cross-checked',

@@ -47,14 +47,182 @@ squad sq_wave_rear04
 squad sq_wave_boss
 squad sq_wave_boss_ogre
 squad sq_wave_boss_ogre_1
+object o_gate_lock01
+object o_gate_lock02
+object o_gate_lock03
+strike_turtle_dlc03_interact pf_i_door_placement
+strike_turtle_dlc03_squadwait cw_0
+strike_turtle_dlc03_squadwait cw_1
+strike_turtle_dlc03_squadwait cw_2
+strike_turtle_dlc03_squadwait cw_3
+strike_turtle_dlc03_squadwait cw_4
+strike_turtle_dlc03_squadwait cw_5
+strike_turtle_dlc03_squadwait cw_6
+strike_turtle_dlc03_squadwait cw_7
+strike_turtle_dlc03_squadwait cw_8
+strike_turtle_dlc03_squadwait cw_9
+strike_turtle_dlc03_squadwait cw_10
+strike_turtle_dlc03_squadwait cw_11
+strike_turtle_dlc03_squadwait cw_12
+strike_turtle_dlc03_squadwait cw_13
+strike_turtle_dlc03_squadwait cw_14
+strike_turtle_dlc03_squadwait cw_15
+strike_turtle_dlc03_squadwait cw_16
+strike_turtle_dlc03_squadwait cw_17
+strike_turtle_dlc03_squadwait cw_18
+strike_turtle_dlc03_squadwait cw_19
+strike_turtle_dlc03_squadwait cw_20
+strike_turtle_dlc03_squadwait cw_21
+strike_turtle_dlc03_squadwait cw_22
+
+def arm_squad(sq):
+    pass
+
+# The wait on a squad (ours, see strike_turtle_dlc03_squadwait.esu): a squad named in a squads_dead() list has a wait instance; any other squad keeps the plain count.
+def carry_mark(sq):
+    if sq == sq_overlook_hive01a:
+        cw_0.mark()
+    if sq == sq_overlook_hive01b:
+        cw_1.mark()
+    if sq == sq_overlook_hive02:
+        cw_2.mark()
+    if sq == sq_lowerhall_bouncer01:
+        cw_3.mark()
+    if sq == sq_lowerhall_hive01:
+        cw_4.mark()
+    if sq == sq_lowerhall_hive03:
+        cw_5.mark()
+    if sq == sq_wave_left01:
+        cw_6.mark()
+    if sq == sq_wave_right01:
+        cw_7.mark()
+    if sq == sq_wave_rear01:
+        cw_8.mark()
+    if sq == sq_wave_rear02:
+        cw_9.mark()
+    if sq == sq_wave_left02:
+        cw_10.mark()
+    if sq == sq_wave_right02:
+        cw_11.mark()
+    if sq == sq_wave_left_sustain01:
+        cw_12.mark()
+    if sq == sq_wave_right_sustain01:
+        cw_13.mark()
+    if sq == sq_wave_rear03:
+        cw_14.mark()
+    if sq == sq_wave_left03:
+        cw_15.mark()
+    if sq == sq_wave_right03:
+        cw_16.mark()
+    if sq == sq_wave_left_sustain02:
+        cw_17.mark()
+    if sq == sq_wave_right_sustain02:
+        cw_18.mark()
+    if sq == sq_wave_rear04:
+        cw_19.mark()
+    if sq == sq_wave_boss:
+        cw_20.mark()
+    if sq == sq_wave_boss_ogre:
+        cw_21.mark()
+    if sq == sq_wave_boss_ogre_1:
+        cw_22.mark()
+    pass
+
+def squad_gone(sq):
+    if sq == sq_overlook_hive01a:
+        return cw_0.gone(sq_overlook_hive01a, "sq_overlook_hive01a", false, "")
+    if sq == sq_overlook_hive01b:
+        return cw_1.gone(sq_overlook_hive01b, "sq_overlook_hive01b", false, "")
+    if sq == sq_overlook_hive02:
+        return cw_2.gone(sq_overlook_hive02, "sq_overlook_hive02", false, "")
+    if sq == sq_lowerhall_bouncer01:
+        return cw_3.gone(sq_lowerhall_bouncer01, "sq_lowerhall_bouncer01", false, "")
+    if sq == sq_lowerhall_hive01:
+        return cw_4.gone(sq_lowerhall_hive01, "sq_lowerhall_hive01", false, "")
+    if sq == sq_lowerhall_hive03:
+        return cw_5.gone(sq_lowerhall_hive03, "sq_lowerhall_hive03", false, "")
+    if sq == sq_wave_left01:
+        return cw_6.gone(sq_wave_left01, "sq_wave_left01", false, "")
+    if sq == sq_wave_right01:
+        return cw_7.gone(sq_wave_right01, "sq_wave_right01", false, "")
+    if sq == sq_wave_rear01:
+        return cw_8.gone(sq_wave_rear01, "sq_wave_rear01", false, "")
+    if sq == sq_wave_rear02:
+        return cw_9.gone(sq_wave_rear02, "sq_wave_rear02", false, "")
+    if sq == sq_wave_left02:
+        return cw_10.gone(sq_wave_left02, "sq_wave_left02", false, "")
+    if sq == sq_wave_right02:
+        return cw_11.gone(sq_wave_right02, "sq_wave_right02", false, "")
+    if sq == sq_wave_left_sustain01:
+        return cw_12.gone(sq_wave_left_sustain01, "sq_wave_left_sustain01", false, "")
+    if sq == sq_wave_right_sustain01:
+        return cw_13.gone(sq_wave_right_sustain01, "sq_wave_right_sustain01", false, "")
+    if sq == sq_wave_rear03:
+        return cw_14.gone(sq_wave_rear03, "sq_wave_rear03", false, "")
+    if sq == sq_wave_left03:
+        return cw_15.gone(sq_wave_left03, "sq_wave_left03", false, "")
+    if sq == sq_wave_right03:
+        return cw_16.gone(sq_wave_right03, "sq_wave_right03", false, "")
+    if sq == sq_wave_left_sustain02:
+        return cw_17.gone(sq_wave_left_sustain02, "sq_wave_left_sustain02", false, "")
+    if sq == sq_wave_right_sustain02:
+        return cw_18.gone(sq_wave_right_sustain02, "sq_wave_right_sustain02", false, "")
+    if sq == sq_wave_rear04:
+        return cw_19.gone(sq_wave_rear04, "sq_wave_rear04", false, "")
+    if sq == sq_wave_boss:
+        return cw_20.gone(sq_wave_boss, "sq_wave_boss", false, "")
+    if sq == sq_wave_boss_ogre:
+        return cw_21.gone(sq_wave_boss_ogre, "sq_wave_boss_ogre", false, "")
+    if sq == sq_wave_boss_ogre_1:
+        return cw_22.gone(sq_wave_boss_ogre_1, "sq_wave_boss_ogre_1", false, "")
+    return sq.alive_count() == 0
+
+@startup()
+script carry_clock():
+    n = 0
+    while true:
+        sleep(1)
+        held = false
+        held = cw_0.observe(sq_overlook_hive01a, "sq_overlook_hive01a", false, "") or held
+        held = cw_1.observe(sq_overlook_hive01b, "sq_overlook_hive01b", false, "") or held
+        held = cw_2.observe(sq_overlook_hive02, "sq_overlook_hive02", false, "") or held
+        held = cw_3.observe(sq_lowerhall_bouncer01, "sq_lowerhall_bouncer01", false, "") or held
+        held = cw_4.observe(sq_lowerhall_hive01, "sq_lowerhall_hive01", false, "") or held
+        held = cw_5.observe(sq_lowerhall_hive03, "sq_lowerhall_hive03", false, "") or held
+        held = cw_6.observe(sq_wave_left01, "sq_wave_left01", false, "") or held
+        held = cw_7.observe(sq_wave_right01, "sq_wave_right01", false, "") or held
+        held = cw_8.observe(sq_wave_rear01, "sq_wave_rear01", false, "") or held
+        held = cw_9.observe(sq_wave_rear02, "sq_wave_rear02", false, "") or held
+        held = cw_10.observe(sq_wave_left02, "sq_wave_left02", false, "") or held
+        held = cw_11.observe(sq_wave_right02, "sq_wave_right02", false, "") or held
+        held = cw_12.observe(sq_wave_left_sustain01, "sq_wave_left_sustain01", false, "") or held
+        held = cw_13.observe(sq_wave_right_sustain01, "sq_wave_right_sustain01", false, "") or held
+        held = cw_14.observe(sq_wave_rear03, "sq_wave_rear03", false, "") or held
+        held = cw_15.observe(sq_wave_left03, "sq_wave_left03", false, "") or held
+        held = cw_16.observe(sq_wave_right03, "sq_wave_right03", false, "") or held
+        held = cw_17.observe(sq_wave_left_sustain02, "sq_wave_left_sustain02", false, "") or held
+        held = cw_18.observe(sq_wave_right_sustain02, "sq_wave_right_sustain02", false, "") or held
+        held = cw_19.observe(sq_wave_rear04, "sq_wave_rear04", false, "") or held
+        held = cw_20.observe(sq_wave_boss, "sq_wave_boss", false, "") or held
+        held = cw_21.observe(sq_wave_boss_ogre, "sq_wave_boss_ogre", false, "") or held
+        held = cw_22.observe(sq_wave_boss_ogre_1, "sq_wave_boss_ogre_1", false, "") or held
+        if held:
+            n = n + 1
+            if n >= 60:
+                n = 0
+                print("strike_turtle_dlc03: no squad report from the game yet in this world: waits hold")
 
 def place_group(squads):
     for sq in squads:
+        arm_squad(sq)
+        carry_mark(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            arm_squad(sq)
+            carry_mark(sq)
             sq.place()
 
 def place_squads(squads, groups):
@@ -62,20 +230,24 @@ def place_squads(squads, groups):
     place_arrays(groups)
 
 def group_dead(squads):
+    ok = true
     for sq in squads:
-        if sq.alive_count() > 0:
-            return false
-    return true
+        if not squad_gone(sq):
+            ok = false
+    return ok
 
 def arrays_dead(groups):
+    ok = true
     for group in groups:
         for sq in group:
-            if sq.alive_count() > 0:
-                return false
-    return true
+            if not squad_gone(sq):
+                ok = false
+    return ok
 
 def squads_dead(squads, groups):
-    return group_dead(squads) and arrays_dead(groups)
+    a = group_dead(squads)
+    b = arrays_dead(groups)
+    return a and b
 
 # Place a group (single squads and arrays of squads) and wait for it to be dead.
 def fight(squads, groups):
@@ -88,11 +260,34 @@ def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
 
+# stand-in (ours): opened when the area's objective starts; the trigger is not in the rows
+def open_doors():
+    o_gate_lock01.create()
+    o_gate_lock01.set_device_position(1)
+    o_gate_lock02.create()
+    o_gate_lock02.set_device_position(1)
+    o_gate_lock03.create()
+    o_gate_lock03.set_device_position(1)
+
+def arm_console():
+    pf_i_door_placement.arm()
+
+def console_used():
+    return pf_i_door_placement.used()
+
+def disarm_console():
+    pf_i_door_placement.disarm()
+
 def begin_hall():
     sc_hall.wake()
 
 # The overlook at its skirmish volume, then the lower hall at its own.
 script sc_hall():
+    # Armed when the scene starts, not after the fights before it: a trigger the party passed during an
+    # earlier fight stays fired, so a group that waits on it is placed. Ours, inferred from tester runs
+    # (a phase that never ended behind a fight); the trigger rows say nothing about the order.
+    pt_spawn_overlook_skirmish.reset()
+    pt_spawn_skirmish.reset()
     sleep_until(pt_spawn_overlook_skirmish.is_triggered())
     fight([sq_overlook_hive01a, sq_overlook_hive01b, sq_overlook_hive02], [])
     sleep_until(pt_spawn_skirmish.is_triggered())

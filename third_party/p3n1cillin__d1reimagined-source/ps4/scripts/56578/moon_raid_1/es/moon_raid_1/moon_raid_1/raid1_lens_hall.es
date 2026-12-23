@@ -58,6 +58,7 @@ def group_dead(squads):
 script sc_hall():
     no_wall_device_1.create()
     no_wall_device_2.create()
+    pt_enc_start.reset()
     sleep_until(pt_enc_start.is_triggered())
     sq_posed_thrall_1.place()
     sq_posed_thrall_2.place()
@@ -78,7 +79,9 @@ script sc_hall():
     no_wall_device_1.delete_object()
     no_wall_device_2.delete_object()
     no_door_device.create()
+    pt_door.reset()
     sleep_until(pt_door.is_triggered())
+    pt_enc_end.reset()
     sleep_until(pt_enc_end.is_triggered())
     no_chest.create()
     hall_done = true

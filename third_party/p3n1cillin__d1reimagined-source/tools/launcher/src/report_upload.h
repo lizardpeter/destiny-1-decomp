@@ -10,11 +10,13 @@
 #include <string>
 #include <vector>
 
+#include "d1l/diag.h"
 #include "d1l/setup.h"
 #include "imgui.h"
 
 namespace d1_upload {
 
+constexpr UINT kMsgAutoSent = WM_APP + 24;  // posted to the main window: an automatic report was stored (takeAutoSentNote())
 constexpr UINT kMsgNotice = WM_APP + 22;  // posted to the main window: the quiet retry has something to say (takeNotice())
 
 // What the report's files are built from (the same inputs as the "Save bug report" zip).
@@ -32,15 +34,32 @@ void open(const Inputs& in, const char* kind);
 bool isOpen();
 // Draws the dialog (between gfxBegin and gfxEnd, inside the full-window ImGui window). True when it needs animation frames.
 bool draw(ImVec2 size);
+// Snapshots only: fills the dialog with made-up files. stage 0: the form, 1: "The report was sent", 2: the form when the files could not be gathered.
+void preview(bool crash, int stage);
 
 // A hosted-server session id for the meta's relay_session (null until one is set; the hosted mode comes later).
 void setRelaySession(const std::string& id);
 // The tester id of the hosted session just started (from the relay answer); "" for a This PC start. Sent as meta.tester when valid.
 void setTesterId(const std::string& id);
 
+// The tester terms are accepted (true) or not: while not, the quiet retry leaves automatic reports and reports holding a play trace unsent.
+void setTermsInForce(bool inForce);
+// The Settings "Automatic reports" switch: off, the quiet retry leaves queued automatic reports unsent (they stay queued).
+void setAutoReportsSwitch(bool on);
+// Decline or Withdraw: deletes every queued report that is automatic or holds a play trace (d1l::pendingMaySend); a manual one without a trace stays.
+// Returns how many were deleted.
+int purgePendingForDecline();
+
+// `probe` says whether the player is on their own local servers (D1_LOCAL_RELAY_URL). While it does, no report is sent to the project
+// (every send ends as LocalOnly: the dialog offers Send later, automatic reports are queued) and the quiet retry waits. Set once at start.
+void setLocalServersProbe(bool (*probe)());
 // At start: tries the reports saved by "Send later" once each, in the background, at most 3 attempts per report over the starts.
 // Posts kMsgNotice to `notify` when a report was dropped.
 void startQuietRetry(HWND notify);
+// The window that gets kMsgAutoSent (the main window); set before the first automatic report.
+void setNoticeWindow(HWND notify);
+// The note for the report just stored ("Report sent (R-XXXXXXXX)"; "" when none).
+std::string takeAutoSentNote();
 // The one-time message about dropped reports ("" when none).
 std::string takeNotice();
 
@@ -48,6 +67,14 @@ std::string takeNotice();
 // When `blocking` is true (normal exit or cancel closing the window), waits up to a bounded timeout for the upload to finish and
 // saves to pending-reports on retryable failure (up to d1l::kAutoPendingCap).
 void submitAuto(const Inputs& in, const char* kind, const std::string& description, bool blocking = false);
+// What an in-game report (see src/ingame_report_win.cpp) came to: `id` when sent, else `message` says why not.
+struct InGameOutcome {
+    bool ok = false;
+    std::string id, message;
+};
+// Builds and sends a "bug" report like the dialog's Send, with `description` and, when not empty, `screenshotPng` as screenshot.png. Blocks
+// (up to the send timeout): call it from a worker thread, with `session` a snapshot taken on the UI thread.
+InGameOutcome submitInGame(const Inputs& in, const d1l::SessionFacts& session, const std::string& description, const std::string& screenshotPng);
 // Waits briefly on launcher shutdown for any in-flight async auto-report to finish.
 void waitForAutoSubmit(int maxWaitMs = 5000);
 

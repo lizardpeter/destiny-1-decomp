@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_apollo\quest_apollo\quest_apollo_mission3.esp
+#
+# Phase 3, lobby_b_phase: the second fight in the lobby (inferred from the name). No objective of
+# its own. The lobby bundle places the second encounter (three primary squads, an anchor and two
+# secondary squads). The phase is done when its subway trigger (subway_trigger, bound to the
+# phase's subway location; inferred) has fired or the squads are dead, whichever is first (ours).
+# The encounter's polyp (its squad and two objects) is not written.
+
+location subway
+player_trigger subway_trigger
+encounter_handle bundle_c9515940
+
+script init(): pass
+
+script complete(): pass
+
+def user_import():
+    subway_trigger.import_only_bind(subway)
+
+script main():
+    bundle_c9515940.begin_b()
+    subway_trigger.reset()
+    sleep_until(subway_trigger.is_triggered() or bundle_c9515940.b_cleared())

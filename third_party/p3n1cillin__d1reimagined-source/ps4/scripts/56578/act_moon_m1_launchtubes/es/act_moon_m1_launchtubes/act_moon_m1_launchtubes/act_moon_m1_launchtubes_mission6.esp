@@ -3,22 +3,17 @@
 #
 # es\act_moon_m1_launchtubes\act_moon_m1_launchtubes\act_moon_m1_launchtubes_mission6.esp
 #
-# Phase 6, phase_door_launchtubes: the gate. One objective, pf_gen_obj_kill_all (no trigger of its
-# own), with the phase's wave announce sequence and action points (not written). The gate squads
-# of the encounter bundle bundle_43f9e8c0 (sq_gate_*, served around this objective, capture) and
-# the gate's objects are placed as it starts (ours), and the objective is done once they are dead
-# (ours: what counts is not observed). The phase's trigger group and volume (tg_moon_m1_door_so,
-# sv_moon_m1_door_so) are not written.
+# Phase 6, phase_4_launchtubes: the cinematic pf_cine_110_mst, between the button phase and the
+# door phase as the 56578 reference notes order them (its mission file for it is the sixth): it
+# plays for the party and the phase ends when it is done (a player watching or skipping it). The
+# reference sets the lifetime sensor to active when it is done; the activity is live already here.
 
-act_moon_m1_launchtubes_objective pf_gen_obj_kill_all
-encounter_handle bundle_43f9e8c0
+act_moon_m1_launchtubes_cutscene pf_cine_110_mst
 
 script init(): pass
 
 script complete(): pass
 
 script main():
-    pf_gen_obj_kill_all.announce()
-    bundle_43f9e8c0.begin_gate()
-    sleep_until(bundle_43f9e8c0.gate_cleared())
-    pf_gen_obj_kill_all.finish()
+    pf_cine_110_mst.play()
+    sleep_until(pf_cine_110_mst.done())

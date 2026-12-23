@@ -8,15 +8,21 @@
 # with no volume row, bound to the phase's location row, array; active in the start slice 48; that
 # it is done when the party enters the area is inferred from the row names) and obj_m4_o1b (no
 # trigger of its own; the objective's loot row, type 35, and its squad row, type 61, are not
-# written). The dome's upper level (the bundle enc_dome_a_m4, served once slice 64 is entered)
-# belongs to obj_m4_o1b (ours): its Hive and Fallen squads are placed and the objective is done
-# once they are dead (nothing observed says what completes it). The phase's monitor pm_array is
-# declared.
+# written). obj_m4_o1b is the dead Ghosts: once the party is in the array the eight Fallen and
+# Hive groups of its bundle (bundle_34e80eed) are placed, each fallen Fallen squad counts as one
+# Ghost (ours; the pick-up is not written) and three finish the objective. The dome's upper level
+# (the bundle enc_dome_a_m4, served once slice 64 is entered) holds no objective (ours): its Hive
+# and Fallen squads are placed once the party is at the upper floor's monitor, and that wait is
+# armed before obj_m4_o1a is announced, because the party can cross the monitor before obj_m4_o1a
+# is done. The phase's monitor pm_array is declared.
 
-act_cosmo_m4_dome_c_goto_area obj_m4_o1a
-act_cosmo_m4_dome_c_objective obj_m4_o1b
+act_cosmo_m4_dome_c_goto_area_nav obj_m4_o1a
+act_cosmo_m4_dome_c_objective_nav obj_m4_o1b
 location array
 encounter_handle enc_dome_a_m4
+encounter_handle enc_dome_c_m4
+encounter_handle bundle_f9e600a7
+encounter_handle bundle_34e80eed
 player_monitor pm_array
 
 script init(): pass
@@ -29,10 +35,21 @@ def user_import():
 script main():
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
+    bundle_f9e600a7.begin_lines()
+    enc_dome_a_m4.open_gate()
+    enc_dome_c_m4.open_auto_door()
+    enc_dome_a_m4.begin_upper()
     obj_m4_o1a.announce()
     sleep_until(obj_m4_o1a.reached())
     obj_m4_o1a.finish()
     obj_m4_o1b.announce()
-    enc_dome_a_m4.begin_upper()
-    sleep_until(enc_dome_a_m4.upper_cleared())
+    bundle_34e80eed.place_all()
+    bundle_f9e600a7.array_line()
+    sleep_until(bundle_34e80eed.ghosts() >= 1)
+    bundle_f9e600a7.first_ghost_line()
+    sleep_until(bundle_34e80eed.ghosts() >= 2)
+    bundle_f9e600a7.second_ghost_line()
+    sleep_until(bundle_34e80eed.ghosts() >= 3)
+    bundle_f9e600a7.codes_lines()
     obj_m4_o1b.finish()
+    sleep(3)  # the 56578 reference notes' timing

@@ -5,7 +5,7 @@
 BullShcript source for the reworked Winter's Run (world `venus_portal_2_redux`; activity 88 and the playlist and
 Nightfall activities that name the same world). It is **ours**, written for this project the way the folders
 beside it were (read `../cosmo_portal_2/README.md` for the method). It is not Bungie's script and nothing here is
-copied from the restored scripts (there is no restored script for `venus_portal_2_redux`; the activity host starts it with its own start-only stub, the "start-only stub; the scripts do not drive the lifetime" path in tools/script-host; the restored scripts were not read for this folder). Load it with
+copied from one (the activity host starts it with its own start-only stub, the "start-only stub; the scripts do not drive the lifetime" path in tools/script-host). Load it with
 `D1_SCRIPTS_DIR_FOR=venus_portal_2_redux=<this folder>`.
 
 Offline results only: the replay below is a unit test on the content export, with no emulator, no client and no
@@ -70,6 +70,8 @@ Regions are the base world's: `baby_shat` (slice set 24), `dock` (48), `technogo
 Region per phase: the base world's reading, inferred. The start is `baby_shat`; the client's activity table gives this
 world a stand-in start (slice set 0), so the script's `@start_slice` is the base world's, inferred.
 
+A phase whose objective ends at a place (a player trigger row) ends when the party reaches that place and does not also wait for the fight beside it (the fight keeps running on its own thread); the rule is ours, inferred from the objective ending in a trigger row and from a tester's run of this strike. The figures below predate it (the goto phases now end earlier, so the later times are shorter) and are not recomputed.
+
 Replay (script seconds, from the test): `phase_dock_goto_redux` begins at 23, `phase_dock_objective1_redux` 214,
 `phase_dock_defend_redux` 299, `phase_technogod_goto_redux` 544, `phase_technogod_objective_redux` 648,
 `phase_technogod_boss_redux` 854, `phase_technogod_outro_redux` 1026, `activity_complete` at about 1029 s with
@@ -78,7 +80,7 @@ Replay (script seconds, from the test): `phase_dock_goto_redux` begins at 23, `p
 ## Values that are not content rows
 
 - 15 s: how long an objective's lines may hold it (open value, placeholder of ours); 30 s: how long a boss's
-  `is_alive()` is waited on before its death is (ours); `end_game(30)` follows the restored scripts' usage, unverified (the label of the #506 scripts, e.g. cosmo_portal_2, which this folder follows; the restored scripts were not read for this folder).
+  `is_alive()` is waited on before its death is (ours); `end_game(30)` follows the #506 scripts' usage, unverified (e.g. cosmo_portal_2, which this folder follows).
 - Test budgets (assist 20 s, 7200 s limit) are ours.
 - The order of squads within a phase and which squads go with which objective: ours (the rows say neither).
 - No hard wipe is armed (`@hard_wipe()` appears nowhere): retail's flags are unknown.

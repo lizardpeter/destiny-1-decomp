@@ -11,19 +11,22 @@
 # Omnigul's squad. The plain squads are placed one after the other and the spawners' squads
 # together by spawner (ours: the grouping is not observed). Omnigul's squad waits for the start
 # trigger (pt_omnigul_start, declared with its volume; that it gates her is inferred from the
-# name: in game this wait would stall if the trigger never fires); the leave trigger
-# (pt_omnigul_leave) is declared and not waited on. Not written: the first, second and third Hive
-# squads, the fifth and sixth Fallen squads, the first dropship squad, the spawners' other squads
-# (t03 to t05), their effect objects and sequences, the hive announce and laugh sequences, the
-# invulnerable hop-on and filter, the spawn object, the dropship paths and the kill volume: one
-# run of the live capture does not show them change and what places them is not in the rows.
+# name: in game this wait would stall if the trigger never fires); her laugh then plays, and the
+# leave trigger (pt_omnigul_leave) takes her out with remove() (a tester report: she never left).
+# Not written: the first, second and third Hive squads, the fifth and sixth Fallen squads, the
+# first dropship squad, the spawners' other squads (t03 to t05), their effect objects and
+# sequences, the hive announce sequence, the invulnerable hop-on and filter, the spawn object, the
+# dropship paths and the kill volume: one run of the live capture does not show them change and
+# what places them is not in the rows.
 
 @activity_bundle(0xb94fb2d7)
 trigger_volume tv_omnigul_start
 player_trigger pt_omnigul_start bind(tv_omnigul_start)
 trigger_volume tv_omnigul_leave
 player_trigger pt_omnigul_leave bind(tv_omnigul_leave)
+sequence seq_sfx_omnigul_laugh
 squad sq_bonzo_blast_fallen04
+objective obj_blast_dlc01
 squad sq_bonzo_blast_fallen03
 squad dropship_squad02
 squad sq_bonzo_blast_fallen01
@@ -34,13 +37,18 @@ quest_bonzo_dlc01_thrall hive_crota_thrall_spawn_1
 quest_bonzo_dlc01_thrall hive_crota_thrall_spawn_2
 quest_bonzo_dlc01_thrall hive_crota_thrall_spawn_3
 
+def arm_squad(sq):
+    sq.set_objective(obj_blast_dlc01)
+
 def place_group(squads):
     for sq in squads:
+        arm_squad(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            arm_squad(sq)
             sq.place()
 
 def place_squads(squads, groups):
@@ -91,5 +99,15 @@ script sc_blast():
     hive_crota_thrall_spawn_1.place_x()
     hive_crota_thrall_spawn_2.place_x()
     hive_crota_thrall_spawn_3.place_x()
+    pt_omnigul_start.reset()
     sleep_until(pt_omnigul_start.is_triggered())
-    place_squads([sq_omnigul], [])
+    arm_squad(sq_omnigul)
+    sq_omnigul.set_task("0x12D2AD5E")  # ours (name match)
+    sq_omnigul.place()
+    # The Witch (Omnigul) shows herself and leaves: the bundle names her laugh and a leave trigger, and testers
+    # report she never left. remove() takes her out of the game without a death (no kill, no drop). Her
+    # of_omnigul_invulnerable row is not applied: which verb sets it is not known.
+    seq_sfx_omnigul_laugh.start()
+    pt_omnigul_leave.reset()
+    sleep_until(pt_omnigul_leave.is_triggered())
+    sq_omnigul.remove()

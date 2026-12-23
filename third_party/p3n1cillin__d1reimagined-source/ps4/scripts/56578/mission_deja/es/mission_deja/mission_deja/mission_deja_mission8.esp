@@ -19,4 +19,5 @@ def user_import():
     launchtubes_trigger.import_only_bind(launchtubes)
 
 script main():
+    launchtubes_trigger.reset()
     sleep_until(launchtubes_trigger.is_triggered())

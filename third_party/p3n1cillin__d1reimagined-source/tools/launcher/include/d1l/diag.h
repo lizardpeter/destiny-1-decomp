@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// D1 Reimagined launcher - the detail of a bug report: the launcher's own timeline, the PC's facts (system.txt), Windows' crash records
+// Project Tiger launcher - the detail of a bug report: the launcher's own timeline, the PC's facts (system.txt), Windows' crash records
 // of our programs (windows-events.txt), the summary at the top of report.txt and the order in which a too-large report is shortened.
 // Portable (std only, no Windows calls), unit tested by tests/diag_tests.cpp. The Windows side that reads the facts is src/diag_win.cpp.
 #pragma once
@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <string>
 #include <string_view>
@@ -83,6 +84,10 @@ bool hasNonAscii(std::string_view path);
 // True when `path` is inside one of the OneDrive folders (`roots`), or one of its folders is named OneDrive (also "OneDrive - <name>").
 bool pathInOneDrive(std::string_view path, const std::vector<std::string>& roots);
 
+// The warning shown before a start when `count` files of the game folder are online-only (stored in OneDrive, fetched when opened).
+// "" for 0 or less. Plain words, no jargon; the one wording for the start path and the report.
+std::string onlineGameWarningText(int count);
+
 struct GpuFacts {
     std::string name, vendorId, deviceId;  // ids as "10DE"-style hex
     Val dedicatedMemory;                   // text, e.g. "8.0 GB"
@@ -99,9 +104,65 @@ struct FolderFacts {
     Val driveType, fileSystem, freeSpace;
     int pathLength = 0;
     bool nonAscii = false, inOneDrive = false;
-    std::vector<std::string> onlineOnly;  // names of the files checked that are online-only
+    std::vector<std::string> onlineOnly;  // names of the online-only files checked (a scan keeps only the first kOnlineNamesKept)
+    int onlineOnlyTotal = 0;              // how many were online-only in all (0: use onlineOnly.size())
     std::string checked;                  // what was checked for that, "shadPS4.exe and 5 server programs" ("" none)
+    std::string notChecked;               // why the check could not be made ("" when it was); then `checked` is not shown
 };
+
+// --- the game dump's package files, looked at for online-only (OneDrive) placeholders -----------------------------------------------
+
+constexpr std::size_t kOnlineNamesKept = 30;  // names listed in system.txt; the count is always the full one
+constexpr int kPackageScanBudget = 20000;     // directory entries looked at in all (a 56578 dump has about 2100 package files)
+// The attributes of a file (0xFFFFFFFF: not readable). Windows: GetFileAttributesW; a test passes its own. Never opens the file.
+using AttributesFn = std::function<unsigned long(const std::filesystem::path&)>;
+// The "packages" folders of the game dump that the emulator reads, base first: the layouts pickDumpFolder (setup.h, the C++ twin of
+// Resolve-D1Dump in tools/ps4_setup/D1Sfo.ps1) accepts give the base's packages and the update's packages (a split dump, an update
+// folder, a parent holding both). A folder that is not recognised as a dump is tried as it is (<game>/packages). Only those that
+// exist; empty when there is none.
+std::vector<std::filesystem::path> gamePackageDirs(const std::filesystem::path& game);
+// The same two folders by role: `base` and `update` (empty when that one is not there). gamePackageDirs is these two, base first.
+struct PackageFolders {
+    std::filesystem::path base, update;
+};
+PackageFolders gamePackageFolders(const std::filesystem::path& game);
+// packages.txt of a report: the folders (as given; the caller redacts the text), the count and total bytes of each, then one line per
+// .pkg file, `<base|update> <name> <bytes>`, sorted (base first, then by name). Reads directory entries and sizes only, never a file's
+// contents, and at most kPackageScanBudget entries. An empty `game` or one with no packages folder says so in one line. Never throws.
+std::string packageListingText(const std::filesystem::path& game);
+struct PackageScan {
+    int checked = 0;                    // files looked at
+    int onlineTotal = 0;                // of those, online-only
+    std::vector<std::string> names;     // the first kOnlineNamesKept online-only ones
+    bool budgetHit = false;             // the scan stopped at the budget: the numbers are lower bounds
+};
+// Looks at every file under `dirs` (subfolders to depth 2, links not followed), at most `budget` entries in all.
+PackageScan scanPackageDirs(const std::vector<std::filesystem::path>& dirs, int budget, const AttributesFn& attributes);
+// How the scan reads in system.txt's "among ..." text: "2100 package files in 2 packages folders (stopped after the first 20000 entries)".
+std::string packageScanText(const PackageScan& scan, std::size_t folderCount);
+
+// --- a mixed install: the emulator or the relay from another release than the launcher ---------------------------------------------
+
+// One program folder the launcher starts (label "emulator" or "relay") as the launcher is configured: `path` as configured, and `version`
+// from the RELEASE.txt at the root of the release it sits in ("" when none was found). `resolved` is the same folder with links, ".." and
+// short names resolved by the caller, when it could ("" : `path` is compared as text).
+struct ReleasePart {
+    std::string label, path, version, resolved;
+};
+// The plain warnings for a tester, empty when all is well: a part outside `launcherRoot` (the launcher's release folder), and a part whose
+// release version differs from `launcherVersion` (compared only when both are known). A part with no path is skipped. Never blocks Play.
+std::vector<std::string> releaseMixWarnings(std::string_view launcherRoot, std::string_view launcherVersion, const std::vector<ReleasePart>& parts);
+// What the check says, line by line: "WARNING: <warning>" for each mix, "<label> not checked yet: ..." for a part whose folder is not known
+// (never "no mix" for it), and "no mix of releases found" only when every part was known and none mixed.
+std::vector<std::string> releaseCheckLines(std::string_view launcherRoot, std::string_view launcherVersion, const std::vector<ReleasePart>& parts);
+
+// The "[release folders]" section of system.txt (starts with a blank line): the lines of releaseCheckLines, "not checked (timed out)" when
+// the check did not finish in time, "not checked: this is not a tester release" when there are no lines.
+std::string releaseSectionText(const std::vector<std::string>& lines, bool timedOut);
+// The folder a path resolver printed, or "": only when the output holds exactly one non-empty line and that is an absolute path (a drive
+// letter and a separator, or a \\server share), with surrounding blanks and quotes removed. Anything else (errors, several lines) gives "".
+std::string singleAbsolutePath(std::string_view resolverOutput);
+
 struct SystemFacts {
     Val windows, elevated;
     Val cpuName, cpuCount, cpuFeatures;
@@ -161,11 +222,14 @@ struct EmulatorExit {
 // Lines `started <UTC ISO time> pid=<n>` and `exited <UTC ISO time> pid=<n> after=<seconds>s code=<decimal> hex=0x<8 hex digits>
 // window=<yes|no> meaning=<short text or ->`. Anything else is ignored.
 EmulatorExit parseEmulatorExitLog(std::string_view text);
+// True when the run's script stopped the emulator because the session reached its time limit (meaning=stopped by the session at its
+// time limit). Launcher sessions have no limit; lab and scripted runs do.
+bool endedAtTimeLimit(const EmulatorExit& exitLog);
 
 // What the launcher itself knows of the last session (set by Destiny.exe while it runs).
 struct SessionFacts {
     std::string mode;          // "our servers" or "This PC"; "" before any start
-    std::string session;       // "orbit", "mission1", "tower"; ""
+    std::string session;       // "orbit", "mission1", "tower", with " activity <n>" for a mission, strike or raid; ""
     std::string startedUtc;    // ISO time; ""
     unsigned long long startedFileTime = 0;  // Play time for matching files to this attempt
     std::string lastOutcome;   // a short sentence; ""
@@ -217,11 +281,25 @@ struct StagedTrim {
     std::vector<std::string> shortened;  // cut but kept (a note in the file says where)
     bool fits = true;                    // false when report.txt alone is too large
 };
-// Makes the zip at most `maxZipBytes`, in this order: the previous runs' files (previous-2 first, then previous-1); the beginnings
+// Makes the zip at most `maxZipBytes`, in this order: the play trace's middle (cutPlaytrace: its start and end stay); the previous runs' files (previous-2 first, then previous-1); the beginnings
 // of the server logs (run/ files other than the emulator's); the middle of the emulator log (head and tail both kept, the gap marked
 // in the text); then, as trimReportFiles does, the largest remaining file whole. report.txt says what was cut or left out.
 StagedTrim trimReportFilesStaged(std::vector<ReportFile> files, std::size_t maxZipBytes);
 // A text with its middle left out: the first `head` and the last `tail` bytes at line breaks, with a marker line between them.
 std::string cutMiddle(std::string_view text, std::size_t head, std::size_t tail);
+
+// The play trace (playtrace.txt, tools/playtrace) is the first thing cut when a report is too large: its first kTraceKeepHead and last
+// kTraceKeepTail bytes stay, so the header and the end of the run (the "E <t> stop ..." line) survive.
+constexpr std::size_t kTraceKeepHead = 2u * 1024u * 1024u;
+constexpr std::size_t kTraceKeepTail = 8u * 1024u * 1024u;
+// True for the entry of a play trace (any folder, name "playtrace.txt").
+bool isPlaytraceName(std::string_view entryName);
+// `trace` with its middle left out, at line breaks: the first `head` and the last `tail` bytes, and between them the line
+// "E <t> note trimmed <n> bytes\n" (n = the bytes left out; t = the time of the last S or E line of the kept start, 0 if none, so the trace
+// never goes back in time). Unchanged when it is no longer than head + tail.
+std::string cutPlaytrace(std::string_view trace, std::size_t head = kTraceKeepHead, std::size_t tail = kTraceKeepTail);
+// The same for a trace read in two pieces (its first bytes and its last bytes, `totalBytes` long in all): used when the file is too large to hold.
+// `tailStartsLine`: the tail piece begins at a line start (else its partial first line is dropped).
+std::string joinPlaytraceEnds(std::string_view head, std::string_view tail, std::size_t totalBytes, bool tailStartsLine);
 
 }  // namespace d1l

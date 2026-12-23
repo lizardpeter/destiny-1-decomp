@@ -9,7 +9,7 @@
 # central volume (pt_refinery_central01). The two dialogue triggers (pt_play_s01_xx45,
 # pt_s01_xx40) are not used.
 
-strike_starfish_goto obj_s1_phase01_m1
+strike_starfish_goto_nav obj_s1_phase01_m1
 strike_starfish_objective obj_s1_phase01_m2
 encounter_handle enc_refinery_starfish
 trigger_volume tv_wake_trash01
@@ -25,14 +25,19 @@ script complete(): pass
 
 script main():
     obj_s1_phase01_m1.announce()
+    pt_wake_trash01.reset()
     sleep_until(pt_wake_trash01.is_triggered())
     enc_refinery_starfish.begin_trash()
-    sleep_until(obj_s1_phase01_m1.reached())
+    # Ends at the place or when the encounter's squads are dead (ours): the place trigger may never be reported.
+    sleep_until(obj_s1_phase01_m1.reached() or enc_refinery_starfish.trash_cleared())
     obj_s1_phase01_m1.finish()
     obj_s1_phase01_m2.announce()
-    sleep_until(pt_wake_playfight01.is_triggered())
+    pt_wake_playfight01.reset()
+    # Ends at the place or when the encounter's squads are dead (ours): the place trigger may never be reported.
+    sleep_until(pt_wake_playfight01.is_triggered() or enc_refinery_starfish.trash_cleared())
     enc_refinery_starfish.begin_playfight()
     sleep_until(enc_refinery_starfish.trash_cleared())
     sleep_until(enc_refinery_starfish.playfight_cleared())
+    pt_refinery_central01.reset()
     sleep_until(pt_refinery_central01.is_triggered())
     obj_s1_phase01_m2.finish()

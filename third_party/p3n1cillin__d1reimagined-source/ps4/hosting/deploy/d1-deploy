@@ -1,0 +1,51 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# d1-deploy <commit> [tag]: back up the live release + src HEAD, build the four servers at <commit>, publish with d1-release.
+# Replaces the per-PR copies (deploy741.sh, deploy748.sh, ...). Prints the publish time read from the `current` symlink
+# (never estimate it) and the sets that were running at publish, which keep their old binaries until they stop.
+# --from gitlab: fetch from the GitLab standby (remote "backup") instead of GitHub ("origin"); see FAILOVER.md (website repo).
+# --dry-run: fetch and resolve <commit>, print it, change nothing.
+# Rollback: ln -sfn /srv/d1/releases/<old> /srv/d1/current.new && mv -T /srv/d1/current.new /srv/d1/current
+set -euo pipefail
+REMOTE=origin; DRY=0
+while [[ ${1:-} == --* ]]; do
+  case $1 in
+    --from) case ${2:-} in gitlab) REMOTE=backup;; github) REMOTE=origin;; *) echo "--from github|gitlab" >&2; exit 2;; esac; shift 2;;
+    --dry-run) DRY=1; shift;;
+    *) echo "unknown option $1" >&2; exit 2;;
+  esac
+done
+C=${1:?usage: d1-deploy [--from github|gitlab] [--dry-run] <commit> [tag]}
+TAG=${2:-$(echo "$C" | cut -c1-7)}
+SRC=/srv/d1/home/src
+OLD=$(readlink -f /srv/d1/current)
+G() { runuser -u d1srv -- env HOME=/srv/d1/home git -c safe.directory=$SRC -C $SRC "$@"; }
+if (( DRY )); then
+  G fetch -q --depth 80 "$REMOTE" main
+  echo "$REMOTE ($(G remote get-url "$REMOTE")) resolves $C to $(G rev-parse --verify "$C^{commit}")"
+  exit 0
+fi
+echo "live release: $OLD ($(cut -c1-60 $OLD/REVISION))"
+tar -C /srv/d1/releases -czf /root/release-$(basename $OLD).bak-$TAG.tgz $(basename $OLD)
+G rev-parse HEAD > /root/src-head.bak-$TAG
+cp -p /srv/d1/slots/d1-release /root/d1-release.bak-$TAG
+echo "backups: /root/release-$(basename $OLD).bak-$TAG.tgz, src HEAD $(cut -c1-10 /root/src-head.bak-$TAG)"
+G fetch -q --depth 80 "$REMOTE" main
+echo "fetched from $REMOTE ($(G remote get-url "$REMOTE"))"
+G checkout -q --detach "$C"
+echo "src at $(G log -1 --format='%h %s' | cut -c1-100)"
+cd $SRC/ps4/d1-server
+runuser -u d1srv -- env HOME=/srv/d1/home PATH=/srv/d1/home/.cargo/bin:/usr/local/bin:/usr/bin:/bin \
+  cargo build --release -q -p d1-responder -p d1-activity-host -p shadnet-server -p d1-oracle 2>&1 \
+  | grep -v -E 'unused workspace|^ *\||^ *=|^ *-->|^help:|^$|\^' | tail -8 || true
+for b in d1-responder d1-activity-host shadnet-server d1-oracle; do
+  f=target/release/$b; [ -x $f ] || { echo "MISSING $b"; exit 1; }
+  new=$(sha256sum $f | cut -c1-16); old=$(sha256sum $OLD/bin/$b 2>/dev/null | cut -c1-16)
+  echo "$b $(stat -c %y $f | cut -c1-19) $new $([ "$new" = "$old" ] && echo unchanged || echo CHANGED)"
+done
+running=$(for d in /srv/d1-relay/logs/*/*/; do grep -aq ' stopped$' $d/set.log || echo -n "$(basename $d) "; done)
+/srv/d1/slots/d1-release
+echo "current -> $(readlink -f /srv/d1/current)"; cat /srv/d1/current/REVISION
+echo "PUBLISHED AT $(stat -c %y /srv/d1/current | cut -c1-19)Z (symlink mtime); running at publish: ${running:-none}"
+echo "rollback target: $OLD"
+ls /srv/d1/releases

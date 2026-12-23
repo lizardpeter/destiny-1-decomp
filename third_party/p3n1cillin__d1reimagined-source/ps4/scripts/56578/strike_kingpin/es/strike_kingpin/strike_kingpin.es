@@ -14,7 +14,7 @@
 # active and the slices the party moves through; the flow inside a phase is read from row names
 # and is ours.
 #
-#   strike_kingpin_mission1.esp  locked_wormway_phase     the wormway's boss, to its exit
+#   strike_kingpin_mission1.esp  locked_wormway_phase     to the wormway's exit
 #   strike_kingpin_mission2.esp  scan_wormway_phase       the wormway's beacon and its three fights
 #   strike_kingpin_mission3.esp  goto_lowercitadel_phase  to the lower citadel, the Taken there
 #   strike_kingpin_mission4.esp  goto_wisdom_phase        to the Hall of Wisdom, the Taken there

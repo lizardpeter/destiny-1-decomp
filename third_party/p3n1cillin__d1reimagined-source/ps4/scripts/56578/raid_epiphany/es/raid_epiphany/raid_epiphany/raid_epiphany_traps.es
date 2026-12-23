@@ -47,20 +47,25 @@ script sc_transept():
         o_platform[i].create()
         sleep_until(pm_spine[i].test_any_inside())
         if i == 1:
+            pt_start_ram_rod_a.reset()
             sleep_until(pt_start_ram_rod_a.is_triggered())
             no_ram_rod_a.create()
         elif i == 2:
+            pt_start_ram_rod_b.reset()
             sleep_until(pt_start_ram_rod_b.is_triggered())
             for rod in [no_ram_rod_b_a, no_ram_rod_b_b, no_ram_rod_b_c]:
                 rod.create()
         elif i == 3:
+            pt_start_ram_rod_c.reset()
             sleep_until(pt_start_ram_rod_c.is_triggered())
             for rod in [no_ram_rod_c_a, no_ram_rod_c_b, no_ram_rod_c_c]:
                 rod.create()
         elif i == 4:
+            pt_start_ram_rod_d.reset()
             sleep_until(pt_start_ram_rod_d.is_triggered())
             for rod in [no_ram_rod_d_a, no_ram_rod_d_b, no_ram_rod_d_c, no_ram_rod_d_d]:
                 rod.create()
+    pt_start_notch_boss.reset()
     sleep_until(pt_start_notch_boss.is_triggered())
     o_notch_boss.create()
     # Three plates (community (Destinypedia), unverified: three plates make the

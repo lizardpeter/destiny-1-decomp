@@ -1,0 +1,222 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# d1-autodeploy: deploy merged main to the VPS without waiting for a release.
+# Every 5 min (d1-autodeploy.timer): fetch main; if its head touches the servers/hosting/scripts/fixtures/profiles, its GitHub
+# check-runs are all green, and the last deploy is 15+ min old: build, stage /srv/d1/releases/<rev> (no flip), run a
+# headless canary (binaries exec + an activity host on a private loopback address with the tower env listens and does
+# not panic), then flip /srv/d1/current. Running sets are never touched (they keep their release until they stop).
+# After a flip the next 3 tester sets on the new release are watched; a panic / non-empty err log / AH that never
+# listened rolls back to the previous release and blocks that commit.
+# Mode: /etc/d1-autodeploy.mode = dry (build + stage + canary, no flip) | live | off.
+# Feed: /var/lib/d1-autodeploy/deploys.jsonl (mirrored to the private report inbox by the triage sync).
+# Manual: d1-rollback (flip back to the previous release).
+set -uo pipefail
+exec 9>/run/d1-autodeploy.lock; flock -n 9 || exit 0
+MODE=$(cat /etc/d1-autodeploy.mode 2>/dev/null || echo off); [[ $MODE == off ]] && exit 0
+ST=/var/lib/d1-autodeploy; mkdir -p $ST; FEED=$ST/deploys.jsonl; STATE=$ST/state
+SRC=/srv/d1/home/src; REPO=p3n1cillin/project-tiger-source
+G() { runuser -u d1srv -- env -u GITHUB_TOKEN HOME=/srv/d1/home git -c safe.directory=$SRC -C $SRC "$@"; }
+get() { grep -m1 "^$1=" $STATE 2>/dev/null | cut -d= -f2-; }
+put() { touch $STATE; grep -v "^$1=" $STATE > $STATE.n; echo "$1=$2" >> $STATE.n; mv $STATE.n $STATE; }
+feed() { python3 -c 'import json,sys,time; d=dict(a.split("=",1) for a in sys.argv[1:]); d["at"]=time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()); print(json.dumps(d))' "$@" >> $FEED; }
+live_rev() { basename "$(readlink -f /srv/d1/current)"; }
+
+# ---- 1. watch the last flip
+W=$(get watch)
+if [[ -n $W ]]; then
+  IFS=, read -r wrev wprev wat <<<"$W"; ok=0; bad=""
+  for d in $(find /srv/d1-relay/logs -mindepth 2 -maxdepth 2 -type d -newermt "@$wat" | grep -v /tlab); do
+    grep -aq "release=$wrev" $d/set.log 2>/dev/null || continue
+    if grep -aq 'panicked' $d/activity-host.log $d/responder.log 2>/dev/null || [[ -n $(cat $d/activity-host.err.log $d/responder.err.log 2>/dev/null | grep -av 'matchmaking test overrides') ]] \
+       || grep -aq -E 'activity host (exited before listening|not listening)' $d/set.log; then bad=$d; break; fi
+    grep -aq ' stopped$' $d/set.log && ok=$((ok+1))
+  done
+  if [[ -n $bad ]]; then
+    if [[ $MODE == live && -d /srv/d1/releases/$wprev ]]; then
+      ln -sfn /srv/d1/releases/$wprev /srv/d1/current.new && mv -T /srv/d1/current.new /srv/d1/current
+      feed result=rolled_back commit=$wrev back_to=$wprev reason="$(basename $(dirname $bad))/$(basename $bad) failed (panic, err log or AH not listening)"
+    fi
+    put blocked "$(get blocked) $wrev"; put watch ""
+  elif (( ok >= 3 )); then feed result=healthy commit=$wrev sets=$ok; put watch ""; fi
+fi
+
+# ---- 2. is there something to deploy?
+G fetch -q --depth 200 origin main 2>/dev/null || exit 0
+HEAD=$(G rev-parse origin/main); H7=${HEAD:0:7}
+LIVE=$(live_rev); [[ $H7 == "$LIVE" ]] && exit 0
+# deploy the NEWEST commit on main whose check-runs are all done and none failed (walk back up to 20 commits,
+# stop at the live one), not only the head, so a steady stream of merges cannot hold the deploy back. A commit with a
+# failure is skipped; the blocked list still applies. Final results are cached per sha ($ST/ci-cache) for the API limit.
+ci_of() {
+  local c=$1 r; r=$(grep -m1 "^$c " $ST/ci-cache 2>/dev/null | cut -d' ' -f2); [[ -n $r ]] && { echo $r; return; }
+  r=$(curl -s -m 20 -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$REPO/commits/$c/check-runs?per_page=100" | python3 -c '
+import json,sys
+try: r=json.load(sys.stdin)["check_runs"]
+except Exception: print("unknown"); sys.exit()
+if any(c["status"]!="completed" for c in r): print("pending")
+elif any(c["conclusion"] not in ("success","skipped","neutral") for c in r): print("failed")
+else: print("green" if r else "none")')
+  [[ $r == green || $r == failed ]] && echo "$c $r" >> $ST/ci-cache
+  echo $r
+}
+LIVEFULL0=$(cut -d' ' -f1 /srv/d1/current/REVISION); PICK=""
+for c in $(G rev-list --max-count=20 $HEAD); do
+  [[ $c == "$LIVEFULL0" ]] && break
+  [[ " $(get blocked) " == *" ${c:0:7} "* ]] && continue
+  case $(ci_of $c) in green|none) PICK=$c; break;; esac
+done
+[[ -n $PICK ]] || exit 0
+HEAD=$PICK; H7=${HEAD:0:7}
+[[ $HEAD-$MODE == "$(get last_seen)" ]] && exit 0  # a commit tried in dry mode is taken again in live mode
+[[ " $(get blocked) " == *" $H7 "* ]] && exit 0
+LIVEFULL=$(cut -d' ' -f1 /srv/d1/current/REVISION)
+SUBJ=$(G log -1 --format=%s $HEAD | cut -c1-120)
+if G cat-file -e "$LIVEFULL^{commit}" 2>/dev/null; then
+  if ! G diff --name-only "$LIVEFULL" "$HEAD" | grep -q -E '^(ps4/d1-server/|ps4/hosting/|ps4/scripts/|ps4/fixtures/|ps4/profiles/|ps4/capture-rig/|tools/script-host/)'; then
+    put last_seen $HEAD-$MODE; feed result=skipped commit=$H7 subject="$SUBJ" reason="no server, hosting, script, fixture or profile change since $LIVE"; exit 0
+  fi
+fi
+# CI: every check-run on the head completed, and none failed
+ci=$(curl -s -m 20 -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$REPO/commits/$HEAD/check-runs?per_page=100" | python3 -c '
+import json,sys
+try: r=json.load(sys.stdin)["check_runs"]
+except Exception: print("unknown"); sys.exit()
+if any(c["status"]!="completed" for c in r): print("pending")
+elif any(c["conclusion"] not in ("success","skipped","neutral") for c in r): print("failed")
+else: print("green" if r else "none")')
+case $ci in pending|unknown) exit 0;; failed) put last_seen $HEAD-$MODE; feed result=skipped commit=$H7 subject="$SUBJ" reason="CI not green"; exit 0;; esac
+last=$(get last_deploy_epoch); now=$(date +%s); [[ -n $last ]] && (( now - last < 900 )) && exit 0
+
+# ---- 3. build + stage
+put last_seen $HEAD-$MODE
+OLDSRC=$(G rev-parse HEAD)
+G checkout -q --detach $HEAD
+cd $SRC/ps4/d1-server
+blog=$ST/build-$H7.log
+runuser -u d1srv -- env HOME=/srv/d1/home D1_BUILD_COMMIT=$H7 PATH=/srv/d1/home/.cargo/bin:/usr/local/bin:/usr/bin:/bin nice \
+  cargo build --release -q -p d1-responder -p d1-activity-host -p shadnet-server -p d1-oracle > $blog 2>&1
+rc=$?
+if (( rc )); then feed result=build_failed commit=$H7 subject="$SUBJ" log=$blog; G checkout -q --detach $OLDSRC; exit 0; fi
+NEW=/srv/d1/releases/$H7
+# A release this run staged and did not promote goes again, however the run ends: d1-rollback takes the newest other
+# release, and the retention counts folders.
+[[ -e $NEW ]] || trap '[[ $H7 == "$(live_rev)" ]] || rm -rf -- "$NEW"' EXIT
+D1H_RELEASE_STAGE=1 /srv/d1/slots/d1-release > $ST/stage-$H7.log 2>&1 || { feed result=stage_failed commit=$H7 subject="$SUBJ"; exit 0; }
+
+# ---- 4. canary (headless): binaries exec, and an AH with the tower env listens on a private loopback without panicking
+can=$ST/canary-$H7; rm -rf $can; install -d -o d1srv -g d1srv $can
+why=""
+for b in d1-responder d1-activity-host shadnet-server d1-oracle; do
+  ldd $NEW/bin/$b 2>&1 | grep -q 'not found' && why="$b: missing library"
+  timeout 10 runuser -u d1srv -- $NEW/bin/$b --help > $can/$b.help 2>&1; hrc=$?; [[ $hrc == 126 || $hrc == 127 ]] && why="$b: does not exec"
+done
+if [[ -z $why ]]; then
+  python3 /srv/d1/slots/d1-render-env tower RUN=$can STAGING=$can/staging LOGS=$can STORE=$can/store REPO=$NEW/repo \
+    FIXTURES=$NEW/repo/ps4/fixtures/56578 BIN=$NEW/bin PRIVATE=/srv/d1/private CACHE=/srv/d1/cache > $can/env.txt 2>$can/env.err || why="render-env failed"
+fi
+if [[ -z $why ]]; then
+  args=$(grep -m1 '^D1R_AH_ARGS=' $can/env.txt | cut -d= -f2-)
+  ( cd $can && exec runuser -u d1srv -- python3 -c '
+import os,sys
+env={"PATH":"/usr/bin:/bin","HOME":sys.argv[1]}
+for l in open(sys.argv[1]+"/env.txt"):
+    k,_,v=l.rstrip("\n").partition("=")
+    if k.startswith("D1_") and v: env[k]=v
+os.execve(sys.argv[2],[sys.argv[2],"serve","--bind","127.77.99.2:4110"]+sys.argv[3].split(),env)' $can $NEW/bin/d1-activity-host "$args" > $can/ah.log 2> $can/ah.err.log ) &
+  for i in $(seq 1 150); do (exec 3<>/dev/tcp/127.77.99.2/4110) 2>/dev/null && break; sleep 1; done
+  (exec 3<>/dev/tcp/127.77.99.2/4110) 2>/dev/null || why="activity host not listening after 150 s"
+  sleep 5
+  grep -aq panicked $can/ah.log $can/ah.err.log && why="activity host panicked"
+  pkill -f "d1-activity-host serve --bind 127.77.99.2:4110" 2>/dev/null
+fi
+# #849: scripts load the way a join does, for key activities (AGR 164, Chamber of Night 180, a Venus mission 193), with the tester env
+if [[ -z $why ]] && grep -q check-scripts $can/d1-activity-host.help; then
+  python3 /srv/d1/slots/d1-render-env mission1 RUN=$can STAGING=$can/staging LOGS=$can STORE=$can/store REPO=$NEW/repo \
+    FIXTURES=$NEW/repo/ps4/fixtures/56578 BIN=$NEW/bin PRIVATE=/srv/d1/private CACHE=/srv/d1/cache > $can/env-m1.txt 2>>$can/env.err || why="render-env mission1 failed"
+  for act in 164 180 193; do
+    [[ -n $why ]] && break
+    # the per-activity env a join gets (D1_AH_SCRIPTS=1, the scripts dir, ...) on top of the session env
+    { cat $can/env-m1.txt; python3 /srv/d1/slots/d1-activity-env $NEW $can/act-$act $act $can/env-m1.txt 2>>$can/env.err; } > $can/env-act-$act.txt || { why="d1-activity-env $act failed"; break; }
+    ( cd $can && exec timeout 120 runuser -u d1srv -- python3 -c '
+import os,sys
+env={"PATH":"/usr/bin:/bin","HOME":sys.argv[1]}
+for l in open(sys.argv[1]+"/env-act-"+sys.argv[3]+".txt"):
+    k,_,v=l.rstrip("\n").partition("=")
+    if k.startswith("D1_") and v: env[k]=v
+os.execve(sys.argv[2],[sys.argv[2],"check-scripts","--activity",sys.argv[3]],env)' $can $NEW/bin/d1-activity-host $act > $can/check-$act.log 2>&1 )
+    crc=$?; (( crc )) && why="check-scripts --activity $act exit $crc: $(sed -E 's/\x1b\[[0-9;]*m//g' $can/check-$act.log | grep -a -m2 -E 'FAIL|error' | tr '\n' ' ' | cut -c1-200)"
+  done
+fi
+chown -R d1srv:d1srv $can 2>/dev/null
+if [[ -n $why ]]; then feed result=canary_failed commit=$H7 subject="$SUBJ" reason="$why"; put blocked "$(get blocked) $H7"; exit 0; fi
+
+# ---- 5. promote
+running=$(for d in /srv/d1-relay/logs/*/*/; do grep -aq ' stopped$' $d/set.log || echo -n "$(basename $(dirname $d))/$(basename $d) "; done)
+if [[ $MODE != live ]]; then
+  feed result=dry_run_ok commit=$H7 subject="$SUBJ" canary=passed would_replace=$LIVE running="${running:-none}"
+  exit 0
+fi
+# sync this commit's ps4/hosting/sessions/*.env into /srv/d1/slots/sessions: every session test-rendered first, backup
+# (.bak-<sha>) + write-new + mv, only files that differ. A render error skips the sync, never the deploy.
+SS=$NEW/repo/ps4/hosting/sessions
+if [[ -d $SS ]]; then
+  T=$(mktemp -d); cp $SS/*.env $T/; sy_ok=1; sy_why=""
+  for s in base orbit mission1 tower together test-together; do [[ -f $T/$s.env ]] || cp /srv/d1/slots/sessions/$s.env $T/; done
+  # test-together is left out here: an installed d1-render-env older than it would refuse the name and skip the whole sync.
+  for s in orbit mission1 tower together; do
+    D1_SESSIONS_DIR=$T D1H_SESSIONS_DIR=$T python3 /srv/d1/slots/d1-render-env $s RUN=$can STAGING=$can/staging LOGS=$can STORE=$can/store REPO=$NEW/repo \
+      FIXTURES=$NEW/repo/ps4/fixtures/56578 BIN=$NEW/bin PRIVATE=/srv/d1/private CACHE=/srv/d1/cache > /dev/null 2> $can/sync.err \
+      || { sy_ok=0; sy_why="$s: $(head -c 150 $can/sync.err)"; break; }
+  done
+  if (( sy_ok )); then
+    ch=""
+    for f in $SS/*.env; do b=$(basename $f); cmp -s $f /srv/d1/slots/sessions/$b && continue
+      cp -p /srv/d1/slots/sessions/$b /srv/d1/slots/sessions/$b.bak-$H7 2>/dev/null
+      cp $f /srv/d1/slots/sessions/$b.new && chmod 644 /srv/d1/slots/sessions/$b.new && mv /srv/d1/slots/sessions/$b.new /srv/d1/slots/sessions/$b && ch="$ch $b"
+    done
+    feed result=sessions_synced commit=$H7 files="${ch:-none}"
+  else feed result=sessions_sync_skipped commit=$H7 reason="$sy_why"; fi
+  rm -rf $T
+fi
+# Scripts, units and the allow list from this commit's ps4/hosting. Drift is always reported; files are installed only
+# while /etc/d1-autodeploy.scripts-sync exists. Every file is syntax-checked and every session test-rendered first; a
+# failure skips the sync, never the deploy. The autodeploy/deploy/rollback scripts need a "self" line in that file.
+HS=$NEW/repo/ps4/hosting
+if [[ -d $HS ]]; then
+  SL=/srv/d1/slots; SD=/etc/systemd/system; SB=/usr/local/sbin
+  pairs=""
+  for n in d1-activity-env d1-friends-sync d1-geared-profile d1-orbit-env d1-pick-gate d1-recomplete-watch d1-recycle-idle d1-release d1-render-env d1-retention d1-set-run d1-slot d1-store-new d1-store-unlock-sync d1-together-players d1h-common.sh d1h_overlay.py d1-tower-areas activities.allow; do
+    [[ -f $HS/$n ]] && pairs="$pairs $HS/$n:$SL/$n"; done
+  for n in d1-friends-sync.service d1-friends-sync.timer d1-retention.service d1-retention.timer; do [[ -f $HS/systemd/$n ]] && pairs="$pairs $HS/systemd/$n:$SD/$n"; done
+  selfp=""; for n in d1-deploy d1-rollback d1-autodeploy; do [[ -f $HS/deploy/$n ]] && selfp="$selfp $HS/deploy/$n:$SB/$n"; done
+  drift=""; for p in $pairs $selfp; do cmp -s ${p%%:*} ${p##*:} || drift="$drift $(basename ${p##*:})"; done
+  flag=/etc/d1-autodeploy.scripts-sync
+  if [[ ! -f $flag ]]; then feed result=scripts_drift commit=$H7 sync=off files="${drift:-none}"
+  elif [[ -z $drift ]]; then feed result=scripts_synced commit=$H7 files=none
+  else
+    ok=1; why=""; T2=$(mktemp -d)
+    for p in $pairs; do f=${p%%:*}; case $(head -c 64 $f) in '#!'*python*) python3 -m py_compile $f 2>$T2/e || { ok=0; why="py $(basename $f)"; };; '#!'*sh*) bash -n $f 2>$T2/e || { ok=0; why="sh $(basename $f)"; };; esac; done
+    if (( ok )) && [[ -f $HS/d1-render-env && -d $HS/sessions ]]; then
+      for s in orbit mission1 tower together test-together; do
+        D1_SESSIONS_DIR=$HS/sessions D1H_SESSIONS_DIR=$HS/sessions python3 $HS/d1-render-env $s RUN=$can STAGING=$can/staging LOGS=$can STORE=$can/store REPO=$NEW/repo \
+          FIXTURES=$NEW/repo/ps4/fixtures/56578 BIN=$NEW/bin PRIVATE=/srv/d1/private CACHE=/srv/d1/cache > /dev/null 2> $T2/e || { ok=0; why="render $s: $(head -c 120 $T2/e)"; break; }
+      done
+    fi
+    if (( ok )); then
+      ch=""; list="$pairs"; grep -qx self $flag && list="$pairs $selfp"; units=0
+      for p in $list; do f=${p%%:*}; d=${p##*:}; cmp -s $f $d && continue
+        [[ -e $d ]] && cp -p $d $d.bak-$H7
+        cp $f $d.new && chmod --reference=$f $d.new 2>/dev/null; [[ -e $d ]] && chmod --reference=$d $d.new 2>/dev/null; chmod a+rX $d.new
+        mv $d.new $d && ch="$ch $(basename $d)"; [[ $d == $SD/* ]] && units=1
+      done
+      (( units )) && systemctl daemon-reload
+      feed result=scripts_synced commit=$H7 files="${ch:-none}"
+    else feed result=scripts_sync_skipped commit=$H7 reason="$why"; fi
+    rm -rf $T2
+  fi
+fi
+ln -sfn $NEW /srv/d1/current.new && mv -T /srv/d1/current.new /srv/d1/current && trap - EXIT
+/srv/d1/slots/d1-tower-areas > $ST/tower-areas-$H7.log 2>&1 || feed result=tower_tables_not_rebuilt commit=$H7
+put last_deploy_epoch $(date +%s); put watch "$H7,$LIVE,$(date +%s)"
+feed result=deployed commit=$H7 subject="$SUBJ" canary=passed rollback_target=$LIVE running_at_publish="${running:-none}" published_at="$(stat -c %y /srv/d1/current | cut -c1-19)Z"
+ls -1dt /srv/d1/releases/*/ | tail -n +6 | xargs -r rm -rf

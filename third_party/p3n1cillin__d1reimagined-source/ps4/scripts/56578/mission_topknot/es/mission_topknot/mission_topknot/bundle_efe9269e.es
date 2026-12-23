@@ -13,14 +13,20 @@
 squad door_minion1_squad
 squad door_minion2_squad
 squad door_minion3_squad
+objective shroud_door_objective
+
+def arm_squad(sq):
+    sq.set_objective(shroud_door_objective)
 
 def place_group(squads):
     for sq in squads:
+        arm_squad(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            arm_squad(sq)
             sq.place()
 
 def place_squads(squads, groups):

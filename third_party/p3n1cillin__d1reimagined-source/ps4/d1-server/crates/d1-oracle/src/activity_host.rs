@@ -552,6 +552,20 @@ pub fn tag_for_udt(user_defined_type: u32) -> Result<u32> {
     }
 }
 
+/// The schema tag of BAP message 6's bitstream: the udt-8 `request_activity_host` struct, which the
+/// client rebuilds as message 6 and packs with its own descriptor (udt 8 itself carries none).
+pub fn startup_request_tag() -> Result<u32> {
+    static TAG: OnceLock<std::result::Result<u32, String>> = OnceLock::new();
+    TAG.get_or_init(|| {
+        let global = addrs().ah_startup_request.ok_or("this build's startup-request descriptor is not read")?;
+        let image = Image::open_default().map_err(|e| e.to_string())?;
+        let index = descriptors::index(&image).map_err(|e| e.to_string())?;
+        derive(&image, &index, 8, global, None).map(|s| s.tag).map_err(|e| e.to_string())
+    })
+    .clone()
+    .map_err(OracleError::Eboot)
+}
+
 /// The Activity-Host payload codec: one [`ObjectOracle`] per `user_defined_type`, built on demand.
 ///
 /// ⚠ **Not `Send`.** It owns a Unicorn instance. A server that wants one must give it a thread -
@@ -593,7 +607,7 @@ impl AhCodec {
             // udt 1 (global_activity_state) carries the activity option list, whose entries hold
             // typed values (bool `0x80800004`, int `0x80800007`): its codec must know those types.
             let mut o = if user_defined_type == 1 {
-                ObjectOracle::with_types(tag, crate::sensor::TYPED_VALUE_TYPES)?
+                ObjectOracle::with_types(tag, crate::sensor::typed_value_types())?
             } else {
                 ObjectOracle::new(tag)?
             };
@@ -974,6 +988,11 @@ pub mod replicate_membership {
     /// cache. Leaving this zero preserves the Activity Client membership but makes
     /// `FUN_00BA3D60` see no machine ids and emit no player-add record.
     pub const SIMULATION_OCCUPANCY_MASK: usize = 0x5028;
+    /// Field `[6]`, the third 20-bit leaf: **one bit per member that is in the world**. The
+    /// client's domain membership watcher (`0xBA32D0`) opens its simulation view to a peer for
+    /// entities only when the peer's bit is set (`0xBA3770` -> `0xBB3EA0`). Without it two games
+    /// connect, agree on a view and never send each other an object.
+    pub const IN_WORLD_MASK: usize = 0x5030;
 
     /// The struct image for a **solo fireteam: one member, the client itself**, built by echoing
     /// the identity and common properties prefix out of the `join_request` the client sent.

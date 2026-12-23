@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\arena_champion_l32\arena_champion_l32_vip.esu
+#
+# The vip twist (rows twist_vip_<faction>._player_objective_vip, .o_vip_target_a..c and
+# .o_capture_radius_a..c). The vip squad itself is a squad of the faction bundle
+# (vip_<faction>_major, and vip_vex_cloud in the Vex bundle) that the bundle script places. Ours:
+# the first target and its radius (a) stand while the objective runs; the second and third, the
+# three AI objectives, the nav points and the firing areas are not written. Our name for the
+# class.
+
+player_objective _player_objective_vip
+object o_vip_target_a
+object o_capture_radius_a
+
+def begin():
+    o_vip_target_a.create()
+    o_capture_radius_a.create()
+    _player_objective_vip.set_active()
+
+def finish():
+    _player_objective_vip.set_complete()
+    _player_objective_vip.clear()

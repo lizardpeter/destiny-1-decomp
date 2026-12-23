@@ -3,17 +3,17 @@
 #
 # es\act_moon_m1_launchtubes\act_moon_m1_launchtubes\act_moon_m1_launchtubes_mission5.esp
 #
-# Phase 5, phase_3_launchtubes: the launch tubes. Two objectives in the order one run of the live
-# capture shows them: pf_gen_obj_find_guardian and pf_objective_button_false (neither has a
-# trigger of its own). The encounter bundle bundle_43f9e8c0 wakes on entering slice 25 (capture);
-# its helipad squads (sq_hp_*) are placed as the first objective starts (ours), and the objective
-# is done when the phase's trigger pt_guardian_down has fired (inferred from the row name; trigger
-# firing is never on the wire). The second is an interaction (the phase's
-# pf_placement_button_false: an object with an interactable), done once used (ours). The phase's
-# music trigger pt_music_lt_alt and its volume are not written.
+# Phase 5, phase_3_launchtubes: the launch tubes. Two objectives in the order the 56578 reference
+# notes have them: pf_gen_obj_find_guardian (done a second after the party reaches the fallen
+# Guardian, pt_guardian_down) and pf_objective_button_false (the button does nothing; the phase
+# ends seven seconds after the press: a second, then the music's switch, then six more; the
+# reference's audio sequences are not written). The encounter bundle bundle_43f9e8c0 wakes on
+# entering slice 25 (capture); its helipad squads (sq_hp_*) are placed as the first objective
+# starts (ours: the reference does not script them). The nav point ap_find_guardian is not
+# written: the objective's own is.
 
 act_moon_m1_launchtubes_objective pf_gen_obj_find_guardian
-act_moon_m1_launchtubes_objective pf_objective_button_false
+act_moon_m1_launchtubes_objective_nav pf_objective_button_false
 act_moon_m1_launchtubes_interact pf_placement_button_false
 encounter_handle bundle_43f9e8c0
 trigger_volume tv_guardian_down
@@ -23,12 +23,21 @@ script init(): pass
 
 script complete(): pass
 
+def user_import():
+    pf_placement_button_false.bind_listener("0xB5C2FDD1")
+
 script main():
     pf_gen_obj_find_guardian.announce()
+    bundle_43f9e8c0.open_doors()  # stand-in (ours): opened when the area's objective starts
     bundle_43f9e8c0.begin_helipad()
+    pt_guardian_down.reset()
     sleep_until(pt_guardian_down.is_triggered())
+    sleep(1)
     pf_gen_obj_find_guardian.finish()
     pf_objective_button_false.announce()
     pf_placement_button_false.arm()
-    sleep_until(pf_placement_button_false.used())
+    sleep_until_timeout(pf_placement_button_false.used(), 180)  # stand-in, ours: an unreported use never stops the mission
+    pf_placement_button_false.disarm()
+    sleep(1)
+    sleep(6)
     pf_objective_button_false.finish()

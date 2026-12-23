@@ -91,7 +91,7 @@ fn buckets() -> &'static Buckets {
                 continue;
             }
             let f: Vec<&str> = l.split('\t').collect();
-            if f.len() != 7 {
+            if f.len() < 7 {
                 continue;
             }
             if let (Ok(c), Some(b)) = (f[3].parse::<u16>(), hex(f[4])) {
@@ -231,7 +231,7 @@ impl StatCurve {
     }
     /// The integer curve after quality has been added to the primary instance input. This is
     /// the primary, base-only part of 0x281A20, not a complete rolled/talented item calculation.
-    #[cfg(test)]
+    /// Also an equipped item's Light for `D1_LIGHT_FROM_GEAR` (player_store::gear_light, curve 0).
     pub fn primary(&self, input: i32, quality_index: i16) -> Option<u32> {
         if self.flags != 0 && !self.slot_weights.is_empty() {
             return None; // an equipment slot is required for a weighted stat
@@ -245,6 +245,120 @@ impl StatCurve {
         let v = sample(&points, input as f32 + quality)?;
         (v >= 0.0 && v <= u32::MAX as f32).then_some(v as u32)
     }
+}
+
+/// Invert the exported 56578 Light curve (`stat-curves.json` index 0, hash `2_391_494_160`) to the
+/// equivalent rating level `x` for a displayed Light value `y`: piecewise-linear over `points`
+/// (`[0, 3], [1, 5], [20, 100], [40, 200], [45, 250], [50, 300], [60, 400], [70, 500], [80, 600]`).
+pub fn level_for_light(light: u32) -> Option<f32> {
+    let curve = light_curve()?;
+    let pts = &curve.points;
+    let first = *pts.first()?;
+    let last = *pts.last()?;
+    let y = light as f32;
+    if y <= first[1] as f32 {
+        return Some(first[0] as f32);
+    }
+    if y >= last[1] as f32 {
+        return Some(last[0] as f32);
+    }
+    for w in pts.windows(2) {
+        let (x0, y0) = (w[0][0] as f32, w[0][1] as f32);
+        let (x1, y1) = (w[1][0] as f32, w[1][1] as f32);
+        if y <= y1 {
+            if (y1 - y0).abs() < f32::EPSILON {
+                return Some(x1);
+            }
+            return Some(x0 + (y - y0) / (y1 - y0) * (x1 - x0));
+        }
+    }
+    Some(last[0] as f32)
+}
+
+/// The exported 56578 Light curve: `stat-curves.json` index 0, hash `2_391_494_160`.
+fn light_curve() -> Option<&'static StatCurve> {
+    stat_curves().iter().find(|c| c.index == 0 || c.hash == 2_391_494_160)
+}
+
+/// The item definition's own curve offset, in tenths of a level (`item-art-arrangement.tsv`); 0 when it has none.
+pub fn curve_offset(content: u16) -> i16 {
+    static TABLE: OnceLock<BTreeMap<u16, i16>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        include_str!("../../../../fixtures/56578/items/item-art-arrangement.tsv")
+            .lines()
+            .filter_map(|l| {
+                let f: Vec<&str> = l.split('\t').collect();
+                Some((f.first()?.parse().ok()?, f.get(6)?.parse().ok()?))
+            })
+            .collect()
+    })
+    .get(&content)
+    .copied()
+    .unwrap_or(0)
+}
+
+/// `D1_DROP_LIGHT`: items Our servers create carry the Light they were given instead of the item
+/// template's fixed level. Unset, empty or `0`: off (the template's level, as before).
+pub fn drop_light_enabled() -> bool {
+    std::env::var("D1_DROP_LIGHT").map(|v| !matches!(v.trim(), "" | "0")).unwrap_or(false)
+}
+
+/// `D1_STARTER_ITEM_LEVEL` (1..=40): the item level of a new Guardian's gear. Unset or anything
+/// else: off (the item template's 40).
+pub fn starter_item_level() -> Option<i32> {
+    starter_level_value(std::env::var("D1_STARTER_ITEM_LEVEL").ok().as_deref())
+}
+
+fn starter_level_value(v: Option<&str>) -> Option<i32> {
+    v?.trim().parse().ok().filter(|n| (1..=40).contains(n))
+}
+
+/// The buckets whose items are a Guardian's gear: weapons, armour, Ghost and artifact.
+pub(crate) const STARTER_GEAR_BUCKETS: [u8; 10] = [0x02, 0x03, 0x04, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0E, 0x24];
+
+/// The Light of a dropped or bought item (`D1_DROP_LIGHT`). For a Guardian below level 40: held to the item's
+/// own primary band; gear with no band and no Light takes the Guardian's gear Light (at least 1),
+/// when known, instead of the item template's level 40. Level 40 and up: a known `light` is unchanged, an unknown
+/// one (0, as a vendor sells) is the least the item can have.
+pub fn band_drop_light(content: u16, light: u32, character_level: u32, gear_light: impl FnOnce() -> Option<u32>) -> u32 {
+    if character_level >= 40 && light != 0 {
+        return light;
+    }
+    let Some(d) = item_hash(content).and_then(|h| crate::rewards::tables::tables().items.get(&h)) else { return light };
+    if d.primary_max > 0 {
+        light.clamp(d.primary_min.min(d.primary_max), d.primary_max)
+    } else if light == 0 && character_level < 40 && bucket_of(content).is_some_and(|b| STARTER_GEAR_BUCKETS.contains(&b)) {
+        gear_light().map_or(light, |g| g.max(1))
+    } else {
+        light
+    }
+}
+
+/// The element level (`+0x18`, with curve offset `+0x20` = 0) for an item created at `light`: the
+/// smallest whole level whose Light-curve (index 0) value is at least `light`. This is the exact
+/// inverse of the curve's integer sampling ([`StatCurve::primary`]); [`level_for_light`] is the
+/// fractional rating level and is not what an element stores. A Light above the curve's last point
+/// gives that point's level (the highest the curve reaches); 0 (Light not known) gives `None`.
+pub fn level_for_drop_light(light: u32) -> Option<i32> {
+    if light == 0 {
+        return None;
+    }
+    let curve = light_curve()?;
+    let top = curve.points.last()?[0];
+    let mut level = level_for_light(light)?.ceil() as i32;
+    // The float inverse may land one step off; settle on the smallest level that reaches `light`.
+    while level > 0 && curve.primary(level - 1, 0).is_some_and(|v| v >= light) {
+        level -= 1;
+    }
+    while level < top && curve.primary(level, 0).is_none_or(|v| v < light) {
+        level += 1;
+    }
+    Some(level.min(top))
+}
+
+/// The Light-curve value of element level `level`: what [`level_for_drop_light`] inverts.
+pub fn level_primary(level: i32) -> Option<u32> {
+    light_curve()?.primary(level, 0)
 }
 
 /// Infusion in the client's pre-display primary-stat coordinates, not displayed Attack/Defense.
@@ -273,6 +387,29 @@ pub fn infusion_gain(tier_hash: u32, diff: f32) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_drop_below_level_40_stays_in_its_band() {
+        let at = |hash| item_index(hash).unwrap();
+        let gear = || Some(143);
+        // The Hunter's tutorial sniper (band 5..5) and the Warlock's fusion rifle (no band).
+        let (banded, free) = (at(0x3DDE_17F4), at(0x4C9E_B9C3));
+        assert_eq!(band_drop_light(banded, 200, 3, gear), 5);
+        assert_eq!(band_drop_light(banded, 0, 39, gear), 5);
+        assert_eq!(band_drop_light(free, 0, 3, gear), 143);
+        assert_eq!(band_drop_light(free, 0, 3, || None), 0);
+        assert_eq!(band_drop_light(free, 90, 3, gear), 90);
+        assert_eq!(band_drop_light(banded, 200, 40, gear), 200);
+        assert_eq!(band_drop_light(free, 0, 40, gear), 0);
+        assert_eq!(band_drop_light(banded, 0, 40, gear), 5, "a vendor's item, sold without a Light");
+        for level in 1..=40 {
+            assert_eq!(level_for_drop_light(level_primary(level).unwrap()), Some(level), "the tutorial grant's Light");
+        }
+        assert_eq!(starter_level_value(Some("1")), Some(1));
+        for off in [None, Some(""), Some("0"), Some("41"), Some("x")] {
+            assert_eq!(starter_level_value(off), None);
+        }
+    }
+
     #[test]
     fn every_exported_index_round_trips() {
         assert_eq!(indices().by_index.len(), 8609);
@@ -321,5 +458,40 @@ mod tests {
         let attack = stat_curves().iter().find(|c| c.hash == 368428387).unwrap();
         assert_eq!(attack.primary(40, 0), Some(200));
         assert_eq!(attack.primary(40, 10), Some(210));
+    }
+
+    #[test]
+    fn drop_light_level_round_trips_within_one_curve_step() {
+        let curve = stat_curves().iter().find(|c| c.index == 0).unwrap();
+        for light in [200u32, 280, 300, 330, 385, 400] {
+            let level = level_for_drop_light(light).expect("curve 0 present");
+            let got = curve.primary(level, 0).unwrap();
+            assert!(got >= light, "light={light}: level {level} gives {got}");
+            let below = curve.primary(level - 1, 0).unwrap();
+            assert!(below < light, "light={light}: level {} already gives {below}", level - 1);
+            assert!(got - light < 10, "light={light}: level {level} gives {got}");
+        }
+        assert_eq!(level_for_drop_light(200), Some(40));
+        assert_eq!(level_for_drop_light(0), None);
+        assert_eq!(level_for_drop_light(9999), Some(80), "above the curve: its top level");
+    }
+
+    #[test]
+    fn level_for_light_inverts_exported_light_curve() {
+        let cases = [
+            (3u32, 0.0f32),
+            (5, 1.0),
+            (100, 20.0),
+            (200, 40.0),
+            (260, 46.0),
+            (300, 50.0),
+            (332, 53.2),
+            (400, 60.0),
+            (600, 80.0),
+        ];
+        for (light, want) in cases {
+            let got = level_for_light(light).expect("curve 0 present");
+            assert!((got - want).abs() < 1e-4, "light={light}: got {got}, want {want}");
+        }
     }
 }

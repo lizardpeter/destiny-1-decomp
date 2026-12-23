@@ -6,16 +6,18 @@
 # Phase 6 of 8, outer_reactor_phase: the outer reactor. The objective ends in its volume (the
 # way to the boss); the outer squads (strike_kingpin_reactor) are fought first.
 
-strike_kingpin_goto pf_obj_goto_boss
+strike_kingpin_goto_nav pf_obj_goto_boss
 encounter_handle strike_kingpin_reactor
 
 script init(): pass
 
 script complete(): pass
 
+# Ends at its place (ours: inferred from the objective ending in a trigger row and from tester runs, where
+# the fight beside it was never reported cleared and the phase never ended): the place trigger is armed
+# first and the phase ends on it alone; the encounter keeps running on its own thread.
 script main():
     pf_obj_goto_boss.announce()
     strike_kingpin_reactor.begin_outer()
-    sleep_until(strike_kingpin_reactor.outer_cleared())
     sleep_until(pf_obj_goto_boss.reached())
     pf_obj_goto_boss.finish()

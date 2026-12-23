@@ -14,9 +14,9 @@
 # dead (ours). The invulnerability hop-on (ho_ultra_invuln) is not written: no verb of its type is
 # known.
 
-act_mars_m05_warbase_objective pf_objective_button_b
-act_mars_m05_warbase_objective pf_kill_boss
-act_mars_m05_warbase_objective pf_objective_button_c
+act_mars_m05_warbase_objective_nav pf_objective_button_b
+act_mars_m05_warbase_objective_nav pf_kill_boss
+act_mars_m05_warbase_objective_nav pf_objective_button_c
 act_mars_m05_warbase_interact pf_placement_button_b
 act_mars_m05_warbase_interact pf_placement_button_c
 encounter_handle enc_warbase_m05
@@ -25,10 +25,15 @@ script init(): pass
 
 script complete(): pass
 
+def user_import():
+    pf_placement_button_b.bind_listener("0x0882B95D")
+    pf_placement_button_c.bind_listener("0x0882B95C")
+
 script main():
     pf_objective_button_b.announce()
     pf_placement_button_b.arm()
     sleep_until(pf_placement_button_b.used())
+    pf_placement_button_b.disarm()
     pf_objective_button_b.finish()
     pf_kill_boss.announce()
     enc_warbase_m05.begin_boss()
@@ -37,4 +42,5 @@ script main():
     pf_objective_button_c.announce()
     pf_placement_button_c.arm()
     sleep_until(pf_placement_button_c.used())
+    pf_placement_button_c.disarm()
     pf_objective_button_c.finish()

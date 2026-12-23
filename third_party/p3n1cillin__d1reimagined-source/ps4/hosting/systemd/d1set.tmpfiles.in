@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+d @ENV_DIR@ 0755 root root -
+# The item tools' saved copies and icons (D1_ITEM_MANAGER_DATA): the set's sandbox writes only below its
+# ReadWritePaths, so this folder exists and belongs to the service user ("-" when none is configured).
+d @CACHE_ROOT@/item-manager 0755 @SRV_USER@ @SRV_GROUP@ -

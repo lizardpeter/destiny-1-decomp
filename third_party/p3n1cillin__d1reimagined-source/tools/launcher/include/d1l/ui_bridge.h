@@ -1,18 +1,23 @@
 // SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// D1 Reimagined launcher - typed JSON bridge contract between the Win32 C++ core and the
+// Project Tiger launcher - typed JSON bridge contract between the Win32 C++ core and the
 // WebView2 React UI (DESIGN-WEBVIEW2-UI.md §3). Portable (std only, no Windows calls), unit tested.
 //
 // Secrets: relay URLs (wss://) and unmasked tester keys (d1t_...) MUST NEVER cross this boundary
-// from C++ into JS. Incoming key submissions move one way (setup/save-key) and are never echoed.
+// from C++ into JS. Incoming key submissions move one way (settings/save-key) and are never echoed.
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
+#include "d1l/diag.h"
 #include "d1l/hosted.h"
+#include "d1l/session.h"
 
 namespace d1l {
 
@@ -35,12 +40,24 @@ struct InitSnapshot {
     Servers serversMode = Servers::Hosted;
 };
 
-enum class ActionType { Invalid, UiReady, UpdateRetry, WindowClose, OpenExternal };
+enum class ActionType { Invalid, UiReady, UpdateRetry, WindowClose, OpenExternal, Play, Friends, TestTool, SetLanguage, HomeOpen, GetDisplay, SaveDisplay, GetControls, SaveControls, GetGame, SaveGame, GetServers, SetServers, RenameGuardian, StartOver, SaveKey };
 
 struct BridgeAction {
     ActionType type = ActionType::Invalid;
-    std::string target;  // for OpenExternal ("discord" | "logs-folder" | "data-folder")
-    std::string error;   // non-empty when Invalid
+    std::string target;  // OpenExternal: "discord" | "logs-folder" | "data-folder"; Play: "ours" | "this-pc" | "test";
+                         // HomeOpen: "settings" | "setup" | "report-send" | "report-save" | "activities" | "known-issues";
+                         // TestTool: "teleport" (D1_TELEPORT) | "items" (open the item manager); Friends: "refresh" | "request" | "accept" | "decline" | "remove"
+    std::string session; // Play on "test" only: "orbit" | "mission1" | "tower", or "test-together" (hosted "test" only) (Our servers and This PC always start the shared set / Orbit)
+    int activity = 0;      // Play on "test" with session mission1: the activity index (1-65535), 0 for none
+    bool enabled = false;  // TestTool "teleport": the new state of the toggle
+    int language = 1;      // SetLanguage: a PS4 system language id (kLanguageIds)
+    LauncherSettings display;  // SaveDisplay: the Display group (setDisplayKnobs); the other fields are the defaults and are not to be saved
+    LauncherSettings controls;  // SaveControls: the Controls group (setControlsKnobs), as above
+    LauncherSettings game;      // SaveGame: the Game group (setGameKnobs), as above
+    Servers servers = Servers::Hosted;  // SetServers
+    std::string name;    // RenameGuardian: a valid Guardian name. Friends (not refresh): a valid Guardian name (accountNameOk)
+    std::string key;     // SaveKey: the text as pasted, not checked yet; a secret (wipe it after use, never log it)
+    std::string error;   // non-empty when Invalid; never the payload
 };
 
 // Map d1_update phase/step/state values into a redacted bridge UpdateSnapshot.
@@ -56,6 +73,74 @@ std::string sanitizeBridgeText(std::string_view raw);
 // Serialize HostMessage envelopes as UTF-8 JSON for CoreWebView2::PostWebMessageAsJson.
 std::string encodeInitMessage(const InitSnapshot& init);
 std::string encodeUpdateStateMessage(const UpdateSnapshot& state);
+
+// The game language ids this copy of the game has data for, ascending; nullopt: not known, and the page offers every shipped language.
+using GameLanguages = std::optional<std::vector<int>>;
+
+// The packages folders a scan read (d1l::gamePackageFolders), with their modification times: what tells that the scan is out of date.
+struct PackageDirs {
+    std::filesystem::path base, update;
+    std::optional<std::filesystem::file_time_type> baseTime, updateTime;
+    bool operator==(const PackageDirs&) const = default;
+};
+// The last scan: the folders it read (nullopt: no game folder) and its answer. A failed scan is an answer too.
+struct LanguageScan {
+    std::optional<PackageDirs> dirs;
+    GameLanguages languages;
+};
+// The languages of the copy in `game`, the folder as set: the dump is resolved as the play scripts do (d1l::gamePackageFolders), and
+// the locale in each .pkg file's header is read, as linux/d1_ui_bridge.py package_languages. `last` is returned as is while its folders
+// are unchanged. nullopt unless the base folder was fully read (missing, unlistable, no package in it, or one of its packages
+// unreadable or online-only); an unreadable update folder or file only adds no language. Lists folders and reads files: not on the UI thread.
+LanguageScan scanGameLanguages(const std::filesystem::path& game, const LanguageScan& last, const AttributesFn& attributes);
+
+// The home screen's info panels. An empty string is "not available": the UI says so and nothing is invented.
+struct InfoSnapshot {
+    std::string rotation, players, status, news;
+    bool teleport = false;  // D1_TELEPORT in the launcher settings (Test tools toggle)
+    int language = 1;       // D1_LAUNCHER_LANGUAGE in the launcher settings: the game language id (1 = English when none is saved)
+    std::string setup;          // the Setup button's text ("Setup", or "Setup  N of N" once the checks ran); "" outside a tester release
+    std::string setupState;     // the Setup status pill's text ("Setup needed", "Ready: our servers"...); ""
+    std::string setupNext;      // the Setup step Play runs first (d1l::nextStepLabel); "" when Play can start the game
+    std::string setupHint;      // that step's hint
+    std::string activitiesWhy;  // why Missions & strikes is off, in a sentence; "" when it is on
+    GameLanguages languages;    // left out of the message while unknown
+};
+std::string encodeInfoMessage(const InfoSnapshot& info);
+
+// The Display settings page ("state/display"): the saved values, whether this answers a save that worked, and why one did not ("" otherwise).
+std::string encodeDisplayMessage(const LauncherSettings& settings, bool saved, std::string_view error);
+// The same for the Controls page ("state/controls").
+std::string encodeControlsMessage(const LauncherSettings& settings, bool saved, std::string_view error);
+// The same for the Game page ("state/game"). `hasNative`: this install has the native files; without them the page leaves the switch out.
+std::string encodeGameMessage(const LauncherSettings& settings, bool hasNative, bool saved, std::string_view error);
+// The Servers page ("state/servers"); the fields are ServersState in messages.ts. There is no field for the tester key, on purpose:
+// only whether one is saved.
+struct ServersSnapshot {
+    Servers servers = Servers::Hosted;
+    bool keySaved = false;
+    std::string thisPcWhy, guardian, renameWhy, notice, error;
+};
+std::string encodeServersMessage(const ServersSnapshot& s);
+
+// The site's public info endpoints (same origin as /api/notice), polled at most once a minute. siteApiUrl is "" for an address that may not
+// be fetched (update.h urlAllowed).
+constexpr const char* kPlayersOnlinePath = "/api/players-online";
+constexpr const char* kRotationPath = "/api/rotation";
+constexpr std::size_t kInfoMaxBytes = 16 * 1024;
+std::string siteApiUrl(std::string_view releaseUrl, std::string_view path);
+// {"online":N,"in_activity":null|N} -> "N players online"; "" when the answer is not that shape (a missing/invalid "online").
+std::string playersOnlineText(std::string_view json);
+// {"week_start":"<iso>","items":[{"kind","name"}]} -> "Kind: Name; Kind: Name"; with no items "Rotation not published yet (week of YYYY-MM-DD)"
+// (the date part is left out when week_start has no leading date). "" when the answer is not that shape.
+std::string rotationText(std::string_view json);
+
+// The friends answer as a "state/friends" message: HTTP `status` and `body` of GET/POST <site>/api/friends (status 0: no connection). A 200 with
+// the documented shape gives {friends:[{name,online}],incoming:[],outgoing:[],error:""}; anything else gives {error:"<text>"} only (the UI keeps
+// the lists it has). Names that are not valid Guardian names are dropped; the error text is cleaned (cleanServerMessage) and redacted.
+std::string encodeFriendsMessage(int status, std::string_view body);
+// The JSON body of a friends POST: {"name":"<name>"}.
+std::string friendsRequestBody(std::string_view name);
 
 // Format byte count concisely ("12.4 MB", "850 KB", etc.) for bridge payloads.
 std::string formatBridgeBytes(std::uint64_t bytes);

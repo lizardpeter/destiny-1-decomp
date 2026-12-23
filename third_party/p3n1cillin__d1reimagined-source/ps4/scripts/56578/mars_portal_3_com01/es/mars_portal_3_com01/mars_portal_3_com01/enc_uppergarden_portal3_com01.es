@@ -132,10 +132,33 @@ def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
 
+object o_door_lowergarden
+object o_door_hypogeum
+object o_door_x1
+object o_door_y1
+
+# The way up and on stands open. Stand-in: when the original opened each door is not in the game's data, so all
+# four are opened as this encounter loads and never shut.
+@startup()
+script sc_doors():
+    o_door_lowergarden.create()
+    o_door_lowergarden.set_device_position(1)
+    o_door_hypogeum.create()
+    o_door_hypogeum.set_device_position(1)
+    o_door_x1.create()
+    o_door_x1.set_device_position(1)
+    o_door_y1.create()
+    o_door_y1.set_device_position(1)
+
 def begin_climb():
     sc_climb.wake()
 
 script sc_climb():
+    # Armed when the scene starts, not after the fights before it: a trigger the party passed during an
+    # earlier fight stays fired, so a group that waits on it is placed. Ours, inferred from the tester's run
+    # (a phase that never ended behind a fight); the trigger rows say nothing about the order.
+    pt_stair.reset()
+    pt_upper_stair.reset()
     fight([sq_initial_taken_1, sq_initial_taken_2, sq_initial_vex_1, sq_initial_vex_2])
     sleep_until(pt_stair.is_triggered())
     fight([sq_hypo, sq_ledge, sq_pit, sq_annex])
@@ -151,6 +174,11 @@ def begin_exterior():
     sc_exterior.wake()
 
 script sc_exterior():
+    # Armed when the scene starts, not after the fights before it: a trigger the party passed during an
+    # earlier fight stays fired, so a group that waits on it is placed. Ours, inferred from the tester's run
+    # (a phase that never ended behind a fight); the trigger rows say nothing about the order.
+    pt_ext_stair_start.reset()
+    pt_ext_stair_a.reset()
     sleep_until(pt_ext_stair_start.is_triggered())
     fight([sq_ext_sniper_1, sq_ext_support_1, sq_ext_turret_1])
     sleep_until(pt_ext_stair_a.is_triggered())
@@ -179,6 +207,11 @@ def begin_interior():
     sc_interior.wake()
 
 script sc_interior():
+    # Armed when the scene starts, not after the fights before it: a trigger the party passed during an
+    # earlier fight stays fired, so a group that waits on it is placed. Ours, inferred from the tester's run
+    # (a phase that never ended behind a fight); the trigger rows say nothing about the order.
+    pt_int_stair_start.reset()
+    pt_int_stair_exit.reset()
     sleep_until(pt_int_stair_start.is_triggered())
     fight([sq_int_shadow_summon, sq_int_shadow_1, sq_int_shadow_2, sq_int_shadow_3])
     fight([sq_int_sniper_1, sq_int_sniper_2, sq_int_sniper_3])

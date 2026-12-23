@@ -32,7 +32,7 @@ if ($env:T_STATE -and (Test-Path -LiteralPath $env:T_STATE)) { foreach ($l in @(
 function Test-D1Administrator { $env:T_ADMIN -ne '0' }
 if (-not $env:T_REAL_READ) { function Read-Host { param($Prompt) '' } }   # T_REAL_READ: the real Read-Host, which throws without a console
 function ipconfig { }
-function Get-NetAdapter { [pscustomobject]@{ Name = 'D1 Lab'; ComponentID = '*msloop'; InterfaceDescription = 'stand-in' } }
+function Get-NetAdapter { if ($env:T_NETADAPTER_ERROR) { throw $env:T_NETADAPTER_ERROR }; [pscustomobject]@{ Name = 'D1 Lab'; ComponentID = '*msloop'; InterfaceDescription = 'stand-in' } }
 function Rename-NetAdapter { }
 function Get-NetIPAddress { }
 function Remove-NetIPAddress { }
@@ -130,6 +130,20 @@ class LabNetErrors(unittest.TestCase):
         self.assertIn('Applied:', self.log)
         self.assertIn('10.77.0.2', (self.sysroot / 'System32' / 'drivers' / 'etc' / 'hosts').read_text())
 
+    def test_invalid_class_says_what_it_means_and_what_to_do(self):
+        # Some Windows PCs have no adapter class: "Invalid class" is not shown as it is; the raw text stays in the log.
+        code, out, rules = self.run_setup(T_NETADAPTER_ERROR='Invalid class')
+        self.assertEqual(code, 3, out)
+        self.assertIn('The network setup failed in this step: find the virtual network adapter', out)
+        self.assertIn('This Windows cannot read its network adapters', out)
+        self.assertIn('update to the current release', out)
+        self.assertNotIn('Reason: Invalid class', out)
+        self.assertIn('Get-NetAdapter failed: Invalid class', self.log)
+        # any other reason is shown as it was
+        code, out, rules = self.run_setup(T_NETADAPTER_ERROR='stand-in: some other failure')
+        self.assertEqual(code, 3, out)
+        self.assertIn('Reason: stand-in: some other failure', out)
+
     def test_log_is_in_the_staging_folder_when_it_exists_and_is_overwritten(self):
         staging = self.tmp / 'root' / 'd1preservation-main' / 'cfw-staging'
         staging.mkdir(parents=True)
@@ -175,6 +189,72 @@ class LabNetErrors(unittest.TestCase):
         self.assertEqual([r[3] for r in rules], ['old-1'])
         self.assertIn('Run as administrator', self.log)
         self.assertEqual((self.sysroot / 'System32' / 'drivers' / 'etc' / 'hosts').read_bytes(), b'127.0.0.1 localhost\r\n')
+
+    # -- the hosts block: undoing the setup deletes every D1 block and nothing else --
+    @property
+    def hosts_file(self):
+        return self.sysroot / 'System32' / 'drivers' / 'etc' / 'hosts'
+
+    OLD_BEGIN = b'# >>> D1 local redirects (C:\\old install\\tools\\contain-d1.ps1)'
+    END = b'# <<< D1 local redirects'
+
+    def old_block(self, ip=b'127.0.0.1', eol=b'\r\n'):
+        return eol.join([self.OLD_BEGIN, ip + b'    www.example-d1.test', ip + b'    api.example-d1.test', self.END]) + eol
+
+    def test_remove_deletes_the_block_and_keeps_the_other_lines_exactly(self):
+        before = b'# my notes\n127.0.0.1 localhost\r\n\r\n10.0.0.5 nas  # lan\n'
+        after = b'203.0.113.9 printer\r\nlast line, no newline'
+        self.hosts_file.write_bytes(before + self.old_block() + after)
+        code, out, _ = self.run_setup(mode='remove')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.hosts_file.read_bytes(), before + after)
+        self.assertTrue(list(self.hosts_file.parent.glob('hosts.d1-backup-*')), 'the backup is kept')
+
+    def test_remove_deletes_a_block_written_by_another_install_path(self):
+        # the block of this install (begin line with this folder) and one from an older folder, in one file
+        code, out, _ = self.run_setup(mode='apply')
+        self.assertEqual(code, 0, out)
+        mine = self.hosts_file.read_bytes()
+        self.assertIn(b'# >>> D1 local redirects (', mine)
+        self.hosts_file.write_bytes(mine + b'203.0.113.9 printer\r\n' + self.old_block(b'10.77.0.2'))
+        code, out, _ = self.run_setup(mode='remove')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.hosts_file.read_bytes(), b'127.0.0.1 localhost\r\n203.0.113.9 printer\r\n')
+
+    def test_apply_after_an_old_path_block_leaves_exactly_one_block(self):
+        self.hosts_file.write_bytes(b'127.0.0.1 localhost\r\n' + self.old_block() + b'203.0.113.9 printer\r\n')
+        code, out, _ = self.run_setup(mode='apply')
+        self.assertEqual(code, 0, out)
+        data = self.hosts_file.read_bytes()
+        self.assertEqual(data.count(b'# >>> D1 local redirects'), 1)
+        self.assertEqual(data.count(self.END), 1)
+        self.assertNotIn(b'old install', data)
+        self.assertNotIn(b'example-d1.test', data)
+        self.assertTrue(data.startswith(b'127.0.0.1 localhost\r\n203.0.113.9 printer\r\n# >>> D1 local redirects ('), data[:200])
+        self.assertIn(b'10.77.0.2', data)
+        self.assertNotIn(b'127.0.0.1 ', data.split(b'# >>> D1 local redirects')[1])
+
+    def test_remove_with_no_block_leaves_the_file_unchanged_and_makes_no_backup(self):
+        before = b'127.0.0.1 localhost\n# mine\r\n::1 localhost'
+        self.hosts_file.write_bytes(before)
+        code, out, _ = self.run_setup(mode='remove')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.hosts_file.read_bytes(), before)
+        self.assertFalse(list(self.hosts_file.parent.glob('hosts.d1-backup-*')))
+
+    def test_a_begin_line_with_no_end_line_deletes_nothing(self):
+        before = b'127.0.0.1 localhost\r\n' + self.OLD_BEGIN + b'\r\n1.2.3.4 keep-me\r\n'
+        self.hosts_file.write_bytes(before)
+        code, out, _ = self.run_setup(mode='remove')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.hosts_file.read_bytes(), before)
+
+    def test_not_administrator_leaves_a_hosts_block_in_place_in_remove_mode(self):
+        before = b'127.0.0.1 localhost\r\n' + self.old_block()
+        self.hosts_file.write_bytes(before)
+        code, out, _ = self.run_setup(mode='remove', T_ADMIN='0')
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.hosts_file.read_bytes(), before)
 
     def test_server_rule_problems_are_exit_4_and_the_block_is_in_place(self):
         servers = self.rel / 'bin' / 'servers'

@@ -87,10 +87,13 @@ def assault_squads():
 # The chambers' exits and the balcony wake their own squads as the party
 # passes (the pairing is ours).
 script sc_triggers():
+    pt_upper_balcony.reset()
     sleep_until(pt_upper_balcony.is_triggered())
     place_group([sq_knights_blue_upper_balcony], obj_blue_knights)
+    pt_left_chamber_exit.reset()
     sleep_until(pt_left_chamber_exit.is_triggered())
     place_group([sq_acolytes_left_hall], obj_initial_assault)
+    pt_right_chamber_exit.reset()
     sleep_until(pt_right_chamber_exit.is_triggered())
     place_group([sq_acolytes_right_hall], obj_initial_assault)
 

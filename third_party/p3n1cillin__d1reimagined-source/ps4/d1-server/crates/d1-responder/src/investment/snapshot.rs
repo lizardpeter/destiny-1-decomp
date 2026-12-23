@@ -256,6 +256,10 @@ impl Snapshot {
             element[0..8].copy_from_slice(&soid.to_le_bytes());
             element[element::CONTENT..element::CONTENT + 2].copy_from_slice(&content.to_le_bytes());
         }
+        // Packages and bounty rewards: perks and element as a bought item's (`vendor::with_perks`).
+        if crate::vendors::cryptarch::engram_sources_on() && crate::vendor::takes_perks(content) && element.len() == element::BYTES {
+            crate::rewards::item_instance::fill_absent_grid(&mut element, &crate::rewards::item_instance::ExportedIndex).map_err(|e| format!("{e:#}"))?;
+        }
         self.elements.insert(soid, element);
         self.touch(Touch::Item(soid));
         Ok(soid)
@@ -281,6 +285,12 @@ impl Snapshot {
         // A deletion goes first, as the live pushes put a consumed engram or a dismantled item.
         self.log.insert(0, Touch::Deleted(instance));
         Ok(())
+    }
+
+    /// The instances of `content` the character's own buckets hold, in slot order.
+    pub fn instances_of(&self, content: u16) -> Vec<u64> {
+        (0..PROFILE_SLOTS).filter(|s| self.slot_fits(*s)).map(|s| self.profile_slot(s))
+            .filter(|e| e.0 == content && e.1 != 0).map(|e| e.1).collect()
     }
 
     pub fn set_element(&mut self, instance: u64, element: Vec<u8>) {
@@ -310,6 +320,14 @@ pub mod element {
     /// 8 step bytes, read as `byte % steps` by a random node (`0x285050`).
     pub const STEPS: usize = 0x7E;
     pub const STEP_COUNT: usize = 8;
+    /// Which of a talent step's four requirement sets the item pays. The client reads it off the same element, both to
+    /// show the cost (`0x28546f`) and to spend it (`0x285b14`), without a bounds check; we refuse 4 and up.
+    pub const VARIANT: usize = 0x86;
+    /// A bounty's or quest step's 8 `i32` objective values, in the order of its definition's objectives
+    /// (gear keeps its stat values here). Seen in game on 56578, 22 Dec 2026: 7 of 30 fills the bounty's
+    /// bar by a quarter, 30 completes it (#1228).
+    pub const OBJECTIVES: usize = 0x98;
+    pub const OBJECTIVE_COUNT: usize = 8;
     pub const BYTES: usize = 0xB8;
 
     pub fn i32_at(e: &[u8], at: usize) -> i32 {
@@ -326,6 +344,34 @@ pub mod element {
     }
     pub fn set_i32(e: &mut [u8], at: usize, v: i32) {
         e[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+
+    /// D1 `D1_ITEM_LEVEL_CAP`: the highest item value (level `+0x18` plus the quality curve at
+    /// `+0x20`) an item may carry. Attack, Defense and Light all sample the same curve at that value.
+    /// Off unless the knob holds a positive level. stat-curves.json continues past level 60 (70 gives
+    /// 500, 80 gives 600), so the knob's `60` (400) is a cap we chose to opt in to, not a limit the game
+    /// has. Unset, `0`, negative or unparsable: no cap.
+    pub fn item_level_cap() -> Option<i32> {
+        std::env::var("D1_ITEM_LEVEL_CAP").ok().and_then(|v| v.trim().parse::<i32>().ok()).filter(|n| *n > 0)
+    }
+
+    /// D1 `D1_ITEM_LEVEL_CAP`: an item above [`item_level_cap`] becomes exactly the cap (level = cap, curve offset 0,
+    /// where the quality curve adds nothing). True when `e` was changed.
+    pub fn cap_item_level(e: &mut [u8]) -> bool {
+        let Some(cap) = item_level_cap() else { return false };
+        if e.len() < CURVE_OFFSET + 2 {
+            return false;
+        }
+        let quality = crate::content::stat_curves()
+            .first()
+            .and_then(|c| c.quality(f32::from(i16_at(e, CURVE_OFFSET))))
+            .unwrap_or(0.0);
+        if i32_at(e, LEVEL) as f32 + quality <= cap as f32 {
+            return false;
+        }
+        set_i32(e, LEVEL, cap);
+        e[CURVE_OFFSET..CURVE_OFFSET + 2].copy_from_slice(&0i16.to_le_bytes());
+        true
     }
 }
 
@@ -361,6 +407,46 @@ pub mod tests {
 
     pub fn equip(s: &mut Snapshot, index: usize, soid: u64) {
         s.profile[EQUIPPED + 8 * index..EQUIPPED + 8 * index + 8].copy_from_slice(&soid.to_le_bytes());
+    }
+
+    /// A packaged or bounty item (`give_instance` with the bare template) has its grid: perks, and a
+    /// weapon its element.
+    #[test]
+    fn a_given_item_has_its_grid_and_element() {
+        use crate::rewards::talent_grid::GridState;
+        use crate::rewards::tables::tables;
+        use crate::rewards::Rng;
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("D1_ENGRAM_SOURCES", "1");
+        let mut template = vec![0u8; element::BYTES];
+        template[element::GRID..element::GRID + 2].fill(0xFF);
+        // Event Horizon (Arc, Solar or Void on node 5), a kinetic Legendary, and a helmet.
+        let mut helmets: Vec<_> = tables().items.values()
+            .filter(|d| d.bucket == 3_448_274_439 && d.talent_grid != 0 && crate::content::item_index(d.hash).is_some())
+            .filter(|d| GridState::new(d.talent_grid, &mut Rng::new(0)).is_ok_and(|g| g.nodes.iter().any(|n| n.active)))
+            .map(|d| d.hash)
+            .collect();
+        helmets.sort_unstable();
+        for hash in [2_203_146_286, 23_851_077, helmets[0]] {
+            let mut s = snapshot();
+            s.minted = vec![0xD100_0000_0000_0701];
+            let soid = s.give_instance(crate::content::item_index(hash).unwrap(), template.clone()).unwrap();
+            let e = &s.elements[&soid];
+            assert_ne!(element::u16_at(e, element::GRID), 0xFFFF, "{hash}: no grid");
+            let want = GridState::new(tables().items[&hash].talent_grid, &mut Rng::new(soid)).unwrap();
+            assert!(want.nodes.iter().any(|n| n.active), "{hash}");
+            for (i, n) in want.nodes.iter().enumerate() {
+                assert_eq!(e[element::NODE_STATES + i] != 0, n.active, "{hash}: node {i}");
+            }
+            // Its roll bytes too.
+            for (i, b) in want.bytes.iter().enumerate() {
+                assert_eq!(e[element::STEPS + i], *b, "{hash}: byte {i}");
+            }
+            if hash == 2_203_146_286 {
+                assert_eq!(e[element::NODE_STATES + 5], want.nodes[5].step as u8 + 1);
+            }
+        }
+        std::env::remove_var("D1_ENGRAM_SOURCES");
     }
 
     #[test]

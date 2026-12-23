@@ -100,8 +100,13 @@ def main():
     for r in tsv_rows(os.path.join(a.build, 'item-actions.tsv')):
         if r[0] == 'content_index':
             continue
-        actions[int(r[0])] = {'bucket': int(r[3]), 'tier': int(r[4]), 'instanced': r[5] == '1',
+        # keyed by item hash (column 1): a content index shifts between builds of the item table
+        actions[int(r[1], 16)] = {'bucket': int(r[3]), 'tier': int(r[4]), 'instanced': r[5] == '1',
                               'action': r[6], 'reward_set': int(r[7]) if r[7].lstrip('-').isdigit() else -1}
+    missing = [h for h in content if h not in actions]
+    print(f'item-actions rows: {len(actions)}; index hashes without an action row: {len(missing)}')
+    check(len(missing) < len(content) // 10,
+          f'item-actions.tsv matches item-content-index.tsv by hash ({len(missing)} of {len(content)} index hashes have no action row; regenerate with d1-item-actions.py)')
     flags = {}
     for r in tsv_rows(os.path.join(a.build, 'unlock-flags.tsv')):
         if r[0] == 'index':
@@ -151,8 +156,9 @@ def main():
             fm = 0
             for fi in x.get('failureIndexes') or []:
                 fm |= 1 << fi
+            qty = x.get('quantityPurchased', 1)
             rules.append((vi, k, x['categoryIndex'], x.get('refundPolicy', 0), x.get('refundLimit', 0),
-                          x.get('requiredLevel', 0), fm))
+                          x.get('requiredLevel', 0), fm, *((qty,) if qty > 1 else ())))
         cstr = VS.get(str(vh), {}).get('categories') or []
         for ci, c in enumerate(v['categories']):
             title = ((cstr[ci] if ci < len(cstr) else None) or {}).get('displayTitle') or ''
@@ -170,40 +176,57 @@ def main():
     write(a.out, 'vendor-sale-rules.tsv',
           [f'sources: {src_manifest}, sales[] joined by position to the client vendor table (checked by content)',
            'refund_policy: 0 NotRefundable, 1 DeletesItem, 2 RevokesLicense; refund_limit in minutes;',
-           'failure_mask: bit n = failureStrings[n] of the vendor applies.'],
-          ['vendor', 'sale', 'category', 'refund_policy', 'refund_limit', 'required_level', 'failure_mask'], rules)
+           'failure_mask: bit n = failureStrings[n] of the vendor applies; optional quantity = quantityPurchased (default 1).'],
+          ['vendor', 'sale', 'category', 'refund_policy', 'refund_limit', 'required_level', 'failure_mask', 'quantity'], rules)
     write(a.out, 'vendor-categories.tsv',
           [f'sources: {src_manifest} (categories[], displayTitle)',
            'quantity: quantityAvailable, how many of the category\'s sales one refresh offers (0 = no limit).'],
           ['vendor', 'category', 'quantity', 'hide', 'overlay', 'title'], cats)
 
+    # --- inventory packages: the vendor whose sales a Mystery Bag (or a group inside one) previews ---
+    row_of = {vh: vi for vi, vh in joined.items()}
+    packs = []
+    for h, ci in sorted(content.items(), key=lambda kv: kv[1]):
+        vi = row_of.get((I.get(str(h)) or {}).get('derivedItemVendorHash'))
+        kind = IS.get(str(h), {}).get('itemTypeName')
+        if vi is not None and kind in (None, 'Mystery Bag'):
+            packs.append((ci, vi, int(kind == 'Mystery Bag')))
+    check(any(r[1] == 77 and r[2] for r in packs), 'the Treasure of Ages previews client vendor 77')
+    write(a.out, 'packages.tsv',
+          [f'sources: {src_manifest} (derivedItemVendorHash, itemTypeName), the client item and vendor tables.',
+           'vendor: the client vendor row whose sales are what the item can give;',
+           'bag: 1 a Mystery Bag opened from the inventory, 0 a group listed inside one.'],
+          ['content', 'vendor', 'bag'], packs)
+
     # --- items: what inventory rules need --------------------------------------------------------
     items = []
     for h, ci in sorted(content.items(), key=lambda kv: kv[1]):
         d = I.get(str(h))
-        act = actions.get(ci)
+        act = actions.get(h)
         if d is None or act is None:
             continue
         fl = (1 if d.get('nonTransferrable') else 0) | (2 if d.get('equippable') else 0) \
             | (4 if act['instanced'] else 0) | (8 if d.get('exclusive') else 0) \
             | (16 if d.get('uniquenessHash') else 0)
         items.append((ci, act['bucket'], d.get('tierType', 0), d.get('classType', 3), fl,
-                      d.get('maxStackSize', 1), d.get('itemType', 0), act['action'], act['reward_set']))
+                      d.get('maxStackSize', 1), d.get('itemType', 0), act['action'], act['reward_set'],
+                      ','.join(str(x) for x in sorted(d.get('sourceHashes') or [])) or '-'))
     check(any(r[0] == 3598 and r[1] == 2 for r in items), 'the Khvostov (3598) is in bucket 2 (Primary Weapons)')
     write(a.out, 'items.tsv',
           [f'sources: {src_manifest} (tierType, classType, nonTransferrable, equippable, exclusive, maxStackSize,',
            'itemType); the client item table (content index) and action blocks (bucket = item definition +0x88,',
            'instanced = +0x8B, action, reward_set) from d1-item-actions.py.',
            'tier (manifest tierType): 2 Basic, 3 Common, 4 Rare, 5 Legendary, 6 Exotic; class: 0 Titan, 1 Hunter, 2 Warlock, 3 any;',
-           'flags: 1 nonTransferrable, 2 equippable, 4 instanced, 8 exclusive, 16 uniquenessHash set (an equip-uniqueness group; set on 5,090 items, the Khvostov included).'],
-          ['content', 'bucket', 'tier', 'class', 'flags', 'max_stack', 'item_type', 'action', 'reward_set'], items)
+           'flags: 1 nonTransferrable, 2 equippable, 4 instanced, 8 exclusive, 16 uniquenessHash set (an equip-uniqueness group; set on 5,090 items, the Khvostov included).',
+           "sources: the item definition's sourceHashes, comma-separated (- = none); an engram decodes only into items sharing one of its sources."],
+          ['content', 'bucket', 'tier', 'class', 'flags', 'max_stack', 'item_type', 'action', 'reward_set', 'sources'], items)
 
     # --- buckets: the client's ordinal for each manifest bucket, by the items in both ----------
     B, BS = base['DestinyInventoryBucketDefinition'], strs['DestinyInventoryBucketDefinition']
     votes = collections.defaultdict(collections.Counter)
     for h, ci in content.items():
         d = I.get(str(h))
-        act = actions.get(ci)
+        act = actions.get(h)
         if d is None or act is None or act['bucket'] == 255:
             continue
         votes[act['bucket']][d.get('bucketTypeHash', 0)] += 1
@@ -285,7 +308,7 @@ def main():
                 continue
             d = I.get(str(x['itemHash']), {})
             ci = content.get(x['itemHash'])
-            act = actions.get(ci, {})
+            act = actions.get(x['itemHash'], {})
             if ci is None:
                 continue
             eng.append((vi, k, ci, d.get('tierType', 0), ordinal_of.get(d.get('bucketTypeHash'), -1), d.get('classType', 3)))

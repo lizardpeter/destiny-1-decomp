@@ -1,0 +1,39 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\act_moon_m4_uppercitadel\act_moon_m4_uppercitadel_henge_a.esu
+#
+# A henge wave of the Hellmouth bundle (enc_hellmouth_amb1): rows <name>._squad[0] and [1], and
+# <name>._objective with a task for each squad (the export's tasks, in its order). The script
+# places the squads with that objective and task and waits for them by the world's shared wait
+# (act_moon_m4_uppercitadel_squadwait.esu). Our name for the class.
+
+static_array<squad, 2> _squad
+objective _objective
+act_moon_m4_uppercitadel_squadwait _w0
+act_moon_m4_uppercitadel_squadwait _w1
+
+def place_all():
+    _w0.mark()
+    _squad[0].set_objective(_objective)
+    _squad[0].set_task("0x4AD88C04")  # the task of the squad's index in the prefab's objective
+    _squad[0].place()
+    _w1.mark()
+    _squad[1].set_objective(_objective)
+    _squad[1].set_task("0xD7B7CF31")  # the task of the squad's index in the prefab's objective
+    _squad[1].place()
+
+def fallen():
+    ok = true
+    if not _w0.gone(_squad[0], "enc_hellmouth_amb1.henge_a._squad[0]", false, ""):
+        ok = false
+    if not _w1.gone(_squad[1], "enc_hellmouth_amb1.henge_a._squad[1]", false, ""):
+        ok = false
+    return ok
+
+# one step of the clock (called once a second by the bundle); true while a carry-on is held back for want of any squad report
+def observe():
+    held = false
+    held = _w0.observe(_squad[0], "enc_hellmouth_amb1.henge_a._squad[0]", false, "") or held
+    held = _w1.observe(_squad[1], "enc_hellmouth_amb1.henge_a._squad[1]", false, "") or held
+    return held

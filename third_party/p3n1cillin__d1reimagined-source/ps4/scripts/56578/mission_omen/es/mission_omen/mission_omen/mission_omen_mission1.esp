@@ -40,5 +40,6 @@ script main():
     _pf_obj_weaken_cabal.finish()
     _pf_obj_enter_ship.announce()
     bundle_66bd8c9f.place_advance()
+    pt_start_next_phase_trigger.reset()
     sleep_until(pt_start_next_phase_trigger.is_triggered())
     _pf_obj_enter_ship.finish()

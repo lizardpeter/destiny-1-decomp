@@ -88,11 +88,11 @@ def begin_defend():
 script sc_defend():
     sleep_until(pm_engagement.test_any_inside())
     fight([sq_wave01_minotaur, sq_wave01_goblins01, sq_wave01_goblins02])
-    fight([sq_cloud01, sq_cloud02])
+    place_group([sq_cloud01, sq_cloud02])  # ours: a transport squad is placed, not waited on (it may never die or be reported; same rule as carry.mjs transportTest)
     fight([sq_wave02_goblins01, sq_wave02_goblins02, sq_wave02_hobgoblins, sq_wave02_snipers])
-    fight([sq_cloud03])
+    place_group([sq_cloud03])  # ours: a transport squad is placed, not waited on (it may never die or be reported; same rule as carry.mjs transportTest)
     fight([sq_wave03_hydra, sq_wave03_harpies01, sq_wave03_harpies02])
-    fight([sq_cloud04])
+    place_group([sq_cloud04])  # ours: a transport squad is placed, not waited on (it may never die or be reported; same rule as carry.mjs transportTest)
     fight([sq_tier2_hobgoblins, sq_tier2_hydra])
     defend_done = true
 

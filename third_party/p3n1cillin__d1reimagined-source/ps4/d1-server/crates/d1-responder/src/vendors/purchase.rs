@@ -62,7 +62,28 @@ pub fn character<S: PlayerStore + ?Sized>(s: &S, chr: CharacterId) -> Result<sto
         .ok_or_else(|| Refusal { status: Status::UnknownError, why: format!("no character {chr:#x}") })
 }
 
+/// Take a sale's price.
+fn pay<S: PlayerStore + Clone>(work: &mut S, chr: CharacterId, costs: &[(u16, u32, u8)]) -> Result<(), Refusal> {
+    for &(ci, q, b) in costs {
+        if q == 0 {
+            continue;
+        }
+        let o = store::owner_of(b, chr);
+        let have = store::count(&*work, o, b, ci);
+        if have < u64::from(q) {
+            return refuse(Status::NoFunds, format!("{ci} (bucket {b:#x}): have {have}, price {q}"));
+        }
+        store::take(work, o, b, ci, q).map_err(|e| Refusal { status: Status::NoFunds, why: e })?;
+    }
+    Ok(())
+}
+
 pub fn buy<S: PlayerStore + Clone>(s: &mut S, m: &Market, chr: CharacterId, vendor: u8, sale: u16, clock: Clock, opts: BuyOptions) -> Result<Purchase, Refusal> {
+    let bundle_quantity = std::env::var("D1_VENDOR_BUNDLE_QUANTITY").as_deref() == Ok("1");
+    buy_with_quantity(s, m, chr, vendor, sale, clock, opts, bundle_quantity)
+}
+
+fn buy_with_quantity<S: PlayerStore + Clone>(s: &mut S, m: &Market, chr: CharacterId, vendor: u8, sale: u16, clock: Clock, opts: BuyOptions, bundle_quantity: bool) -> Result<Purchase, Refusal> {
     let Some(sold) = m.sales.get(&(vendor, sale)).cloned() else {
         return refuse(Status::NotAvailable, format!("vendor {vendor} has no sale {sale}"));
     };
@@ -89,19 +110,15 @@ pub fn buy<S: PlayerStore + Clone>(s: &mut S, m: &Market, chr: CharacterId, vend
     if m.kind(vendor) == Kind::Gunsmith {
         armsday::check(&work, m, chr, vendor, sale, &title, clock)?;
     }
+    if let Some(&engram) = m.t.sealed_engrams.get(&sold.item) {
+        pay(&mut work, chr, &sold.costs)?;
+        let p = cryptarch::open(&mut work, m, &c, engram, sold.item, sold.bucket, None)?;
+        *s = work;
+        return Ok(Purchase { what: format!("vendor {vendor} sale {sale}: bought for {:?}, {}", sold.costs, p.what), ..p });
+    }
     let row = m.t.items.get(&sold.item).copied();
     check_collection(&work, chr, sold.bucket, sold.item, sold.instanced, row.map(|r| r.item_type))?;
-    for &(ci, q, b) in &sold.costs {
-        if q == 0 {
-            continue;
-        }
-        let o = store::owner_of(b, chr);
-        let have = store::count(&work, o, b, ci);
-        if have < u64::from(q) {
-            return refuse(Status::NoFunds, format!("{ci} (bucket {b:#x}): have {have}, price {q}"));
-        }
-        store::take(&mut work, o, b, ci, q).map_err(|e| Refusal { status: Status::NoFunds, why: e })?;
-    }
+    pay(&mut work, chr, &sold.costs)?;
     if sold.bucket == store::TEMPORARY {
         // A "Collect" sale: the price is a finished bounty or quest item, and the item is a
         // temporary reward pseudo-item (bucket 0x13 holds one slot). Nothing is stored: the rewards
@@ -124,7 +141,11 @@ pub fn buy<S: PlayerStore + Clone>(s: &mut S, m: &Market, chr: CharacterId, vend
                              what: format!("vendor {vendor} sale {sale}: handed in {:?}; rewards {granted}", sold.costs) });
     }
     let max = row.map(|r| r.max_stack).unwrap_or(0);
-    let (item, slot) = deliver(&mut work, chr, sold.item, sold.instanced, sold.bucket, 1, max)?;
+    let quantity = if bundle_quantity && !sold.instanced { rule.map_or(1, |r| r.quantity.max(1)) } else { 1 };
+    if max != 0 && quantity > max {
+        return refuse(Status::NoInventorySpace, format!("sale quantity {quantity} exceeds the stack cap {max}"));
+    }
+    let (item, slot) = deliver(&mut work, chr, sold.item, sold.instanced, sold.bucket, quantity, max)?;
     let receipt = match rule {
         Some(r) if r.refund_policy != 0 => {
             let window = opts.refund_window.unwrap_or(u64::from(r.refund_limit) * 60);
@@ -147,6 +168,23 @@ pub fn buy<S: PlayerStore + Clone>(s: &mut S, m: &Market, chr: CharacterId, vend
                       if receipt.is_some() { "; refundable" } else { "" }),
         item, bucket: sold.bucket, slot, receipt,
     })
+}
+
+#[cfg(test)]
+#[test]
+fn material_exchange_delivers_the_manifest_bundle_for_one_price() {
+    use crate::store::tests::CHR;
+    use crate::vendors::testing::{market, rich, WEDNESDAY};
+    let m = market();
+    let sold = &m.sales[&(16, 36)];
+    let (currency, price, bucket) = sold.costs[0];
+    let owner = store::owner_of(bucket, CHR);
+    let mut s = rich();
+    let before = store::count(&s, owner, bucket, currency);
+    let clock = Clock { unix: WEDNESDAY, stamp: 1 };
+    let p = buy_with_quantity(&mut s, &m, CHR, 16, 36, clock, BuyOptions::default(), true).unwrap();
+    assert_eq!(p.item.quantity, 20);
+    assert_eq!(store::count(&s, owner, bucket, currency), before - u64::from(price));
 }
 
 /// The one-at-a-time rules a new item meets, shared by a purchase and `give`: a bounty or quest
@@ -178,8 +216,58 @@ pub(crate) fn deliver<S: PlayerStore + ?Sized>(
     };
     let slot = store::give(work, owner, bucket, item.clone(), max_stack)
         .map_err(|e| Refusal { status: Status::NoInventorySpace, why: e })?;
+    if instanced && slot_unlock_enabled() {
+        open_weapon_slot(work, chr, bucket, content);
+    }
     Ok((item, slot))
 }
+
+/// `D1_SLOT_UNLOCK_ON_PICKUP` (default on, the game's own rule; `0` turns it off).
+pub(crate) fn slot_unlock_enabled() -> bool {
+    std::env::var("D1_SLOT_UNLOCK_ON_PICKUP").map(|v| v.trim() != "0").unwrap_or(true)
+}
+
+/// The completion sub the character screen reads for a weapon slot's padlock: primary 615 (flag
+/// 2503), special 616 (2504), heavy 614 (2502), by the weapon buckets 0x02, 0x03, 0x04. The flags are
+/// the ones the 56578 client's unlock evaluator queries when the character screen opens, each served
+/// alone to see which padlock it opens (runs lock1-lock4, loot5, loot6; notes/ps4-56578-blockers-2026-10-26.md); flag to
+/// sub is the client's unlock-flag table (tools/ps4_setup/d1-flagtable.py), the same subs
+/// tools/ps4_setup/d1-geared-profile-flags.ps1 sets.
+pub(crate) fn weapon_slot_sub(bucket: u8) -> Option<(u16, &'static str)> {
+    match bucket {
+        0x02 => Some((615, "primary")),
+        0x03 => Some((616, "special")),
+        0x04 => Some((614, "heavy")),
+        0x24 => Some((1182, "artifact")), // flag 4998 -> sub 1182 in the live client's flag table (d1-flagtable.py, 17 Dec)
+        // Each pushed alone to a live 56578 client: the padlock it opened (19 Dec, run twr2).
+        0x0C => Some((610, "ship")),
+        0x0D => Some((613, "vehicle")),
+        0x1B => Some((609, "shader")),
+        _ => None,
+    }
+}
+
+/// The first weapon a character gets for a slot opens that slot, as in the game: set the slot's
+/// completion sub to 2 (completed) when it is not already. Never clears or touches another sub.
+/// In the served store the sub lives in the profile (`+0x53C0`), so the push and the save carry it.
+/// Returns whether it opened the slot (one log line then, none when it was already open).
+pub(crate) fn open_weapon_slot<S: PlayerStore + ?Sized>(s: &mut S, chr: CharacterId, bucket: u8, by: u16) -> bool {
+    let Some((sub, name)) = weapon_slot_sub(bucket) else { return false };
+    if usize::from(sub) >= store::PROFILE_COMPLETION_COUNT {
+        tracing::warn!("      ⚠ weapon slot: {name} sub {sub} is outside the completion record; skipped");
+        return false;
+    }
+    if s.completion(chr, sub) == 2 {
+        return false;
+    }
+    s.set_completion(chr, sub, 2);
+    tracing::warn!("      ⭐ weapon slot: {name} opened (sub {sub}) by content {by}");
+    true
+}
+
+/// Held by the tests that set `D1_SLOT_UNLOCK_ON_PICKUP` or assert on the slots it opens.
+#[cfg(test)]
+pub(crate) static KNOB_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The most one `give` adds: the profile slot's quantity field (`+0x10`) is a u32 in the served layout,
 /// but the client's own limit is not known, so a stack stays far below it (9,999, under `u16::MAX`).
@@ -244,6 +332,41 @@ mod tests {
     use crate::store::tests::CHR;
     use crate::store::{count, Owner};
     use crate::vendors::testing::{market, rich, SATURDAY, WEDNESDAY};
+
+    #[test]
+    fn the_first_special_or_heavy_weapon_opens_its_slot_and_a_second_changes_nothing() {
+        let mut s = crate::store::tests::wire();
+        assert_eq!((s.completion(CHR, 616), s.completion(CHR, 614), s.completion(CHR, 615)), (0, 0, 0));
+        assert!(open_weapon_slot(&mut s, CHR, 0x03, 1));
+        assert_eq!((s.completion(CHR, 616), s.completion(CHR, 614), s.completion(CHR, 615)), (2, 0, 0));
+        assert_eq!(s.profile[crate::store::PROFILE_COMPLETIONS + 616], 2, "in the profile that is pushed and saved");
+        assert!(!open_weapon_slot(&mut s, CHR, 0x03, 2), "already open: no second log");
+        assert!(open_weapon_slot(&mut s, CHR, 0x04, 3));
+        assert_eq!((s.completion(CHR, 616), s.completion(CHR, 614), s.completion(CHR, 615)), (2, 2, 0));
+        assert!(open_weapon_slot(&mut s, CHR, 0x02, 4));
+        assert_eq!(s.completion(CHR, 615), 2);
+        assert!(!open_weapon_slot(&mut s, CHR, 0x05, 5), "not a weapon bucket");
+    }
+
+    #[test]
+    fn delivering_a_weapon_opens_the_slot_and_the_knob_off_leaves_it() {
+        // The knob is read from the environment: every test that sets it or asserts on what it
+        // opens holds KNOB_LOCK, so parallel tests never see it switched off.
+        let _knob = KNOB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = crate::store::tests::wire();
+        deliver(&mut s, CHR, 3598, true, 0x03, 1, 1).unwrap();
+        assert_eq!(s.completion(CHR, 616), 2);
+        deliver(&mut s, CHR, 3598, true, 0x04, 1, 1).unwrap();
+        assert_eq!(s.completion(CHR, 614), 2);
+        deliver(&mut s, CHR, 872, false, 0x05, 3, 200).unwrap();
+        assert_eq!(s.completion(CHR, 615), 0, "a stack opens nothing");
+        std::env::set_var("D1_SLOT_UNLOCK_ON_PICKUP", "0");
+        let mut off = crate::store::tests::wire();
+        deliver(&mut off, CHR, 3598, true, 0x03, 1, 1).unwrap();
+        deliver(&mut off, CHR, 3598, true, 0x04, 1, 1).unwrap();
+        std::env::remove_var("D1_SLOT_UNLOCK_ON_PICKUP");
+        assert_eq!((off.completion(CHR, 616), off.completion(CHR, 614)), (0, 0));
+    }
 
     fn at(unix: i64) -> Clock {
         Clock { unix, stamp: 0xB11 }

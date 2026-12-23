@@ -39,3 +39,5 @@ script main():
     strike_kingpin_wormway.begin_goliath()
     sleep_until(strike_kingpin_wormway.goliath_dead())
     pf_obj_destroy_goliath.finish()
+    strike_kingpin_wormway.begin_boss()
+    sleep_until(strike_kingpin_wormway.boss_dead())

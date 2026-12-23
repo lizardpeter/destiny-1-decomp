@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The relay (user d1relay) may start and stop server sets, nothing else. The D1R_* values are checked by d1-slot.
+# D1H_ENV_FILE is deliberately not kept: under sudo d1-slot reads /etc/d1-hosting.env only.
+Defaults!@SLOTS_DIR@/d1-slot env_keep += "D1R_SLOT D1R_TESTER D1R_SESSION D1R_LAB_ADDR D1R_LOOP_ADDR D1R_STORE_DIR D1R_LOG_DIR D1R_ACTIVITY D1R_TIER D1R_ACCOUNT D1R_NPID D1R_START"
+d1relay ALL=(root) NOPASSWD: @SLOTS_DIR@/d1-slot start, @SLOTS_DIR@/d1-slot stop

@@ -515,6 +515,15 @@ impl Estate {
     /// [`Estate::load`] over several directories (a split dump: base, then update). Union keyed
     /// by file name; the last directory wins a name clash; packages are ordered by file name.
     pub fn load_dirs(dirs: &[PathBuf]) -> anyhow::Result<Self> {
+        let (est, bad) = Self::load_dirs_lenient(dirs)?;
+        match bad.first() {
+            Some(b) => anyhow::bail!("cannot parse {b}"),
+            None => Ok(est),
+        }
+    }
+
+    /// Like `load_dirs`, but a file that cannot be parsed is returned by name instead of aborting.
+    pub fn load_dirs_lenient(dirs: &[PathBuf]) -> anyhow::Result<(Self, Vec<String>)> {
         // Keyed by the lowercased file name (Windows treats `Foo.pkg` and `foo.pkg` as one file).
         let mut by_name: BTreeMap<String, PathBuf> = BTreeMap::new();
         for dir in dirs {
@@ -529,14 +538,18 @@ impl Estate {
         let mut paths: Vec<PathBuf> = by_name.into_values().collect();
         paths.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
         let mut packages = Vec::new();
+        let mut unparsable = Vec::new();
         for p in paths {
-            packages.push(Package::open(&p)?);
+            match Package::open(&p) {
+                Ok(pkg) => packages.push(pkg),
+                Err(_) => unparsable.push(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+            }
         }
         let mut by_id: BTreeMap<(u16, u16), BTreeMap<u16, usize>> = BTreeMap::new();
         for (i, p) in packages.iter().enumerate() {
             by_id.entry((p.id(), p.locale())).or_default().insert(p.gen(), i);
         }
-        Ok(Self { packages, by_id })
+        Ok((Self { packages, by_id }, unparsable))
     }
 
     pub fn find(&self, name: &str) -> Option<&Package> {

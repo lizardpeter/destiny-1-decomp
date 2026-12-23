@@ -7,10 +7,14 @@
 # volume with its own trigger): active in slice 24 and then 88, strength (capture). The two
 # exploders of the strength bundle (sq_m7_exploder1 and sq_m7_exploder2), the squads one run of
 # the live capture serves on the load of slice 88, are placed as the objective starts (ours;
-# whether they must die is not observed). The phase's monitor pm_selection is declared; its
-# dialogue trigger (pt_selection_phase_dialog_a) is not written.
+# whether they must die is not observed). The route doors and gates of Strength open as the
+# objective starts (stand-in, ours: the trigger is not in the rows). The launch tubes (the bundle
+# enc_launchtubes_m7: their gates and their bowl, tube and floor squads) are not started here any
+# more: the party walks those rooms during the first phase's objective, so that phase starts them.
+# The phase's monitor pm_selection is declared; its dialogue trigger (pt_selection_phase_dialog_a)
+# is not written.
 
-act_moon_m7_selection_goto sp_objective_goto
+act_moon_m7_selection_goto_nav sp_objective_goto
 location selection
 encounter_handle enc_strength_m7
 player_monitor pm_selection
@@ -21,6 +25,7 @@ script complete(): pass
 
 script main():
     sp_objective_goto.announce()
+    enc_strength_m7.open_doors()  # stand-in (ours): opened when the area's objective starts
     enc_strength_m7.place_exploders()
     sleep_until(sp_objective_goto.reached())
     sp_objective_goto.finish()

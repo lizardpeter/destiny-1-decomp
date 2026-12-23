@@ -1,0 +1,20 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# d1-retention: daily: server logs older than 30 days, player stores 90 days after the tester's last play.
+set -euo pipefail
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/d1h-common.sh"
+LOG_ROOT=$D1H_LOG_ROOT; STORE_ROOT=$D1H_STORE_ROOT
+find "$LOG_ROOT" -mindepth 2 -maxdepth 2 -type d -mtime +30 -exec rm -rf {} + 2>/dev/null || true
+find "$LOG_ROOT" -mindepth 1 -maxdepth 1 -type d -empty -delete 2>/dev/null || true
+# The relay's session map (--session-map): one small file per session, kept as long as the logs.
+find "$D1H_SESSION_MAP" -maxdepth 1 -type f -mtime +30 -delete 2>/dev/null || true
+# Save backups taken before staff change a saved game (gives, set-xp, restores): 30 days.
+find "$STORE_ROOT/.sync-backups" -maxdepth 1 -type f -mtime +30 -delete 2>/dev/null || true
+for d in "$STORE_ROOT"/*/; do
+  [[ -d $d ]] || continue
+  if [[ -z $(find "$d" -maxdepth 1 -name .last-play -mtime -90) ]]; then
+    t=$(basename "$d")
+    grep -qsx "D1R_TESTER=$t" "$D1H_ENV_DIR"/*.env && continue   # playing now
+    rm -rf "$d"; echo "removed store of $t (no play for 90 days)"
+  fi
+done

@@ -29,6 +29,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use shadnet_wire::ErrorType;
 
@@ -38,6 +39,39 @@ use crate::rooms::{Endpoint, RoomTable};
 /// A connection's outbox. Replies and notifications both go through it, in order, so a
 /// `MEMBER_JOINED` can never overtake the `JoinRoomReply` that has to precede it.
 pub type Outbox = tokio::sync::mpsc::UnboundedSender<Vec<u8>>;
+
+/// Resource bounds for one server. The defaults are generous for the game's real traffic (small
+/// requests, nothing idle for long); each is a `shadnet-server serve` flag.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Connections served at once; further ones are closed at accept.
+    pub max_conns: usize,
+    /// How long a connection may stay silent before `Login` completes.
+    pub preauth_timeout: Duration,
+    /// Silence allowed between packets after login; `None` = unlimited.
+    pub idle_timeout: Option<Duration>,
+    /// Once a packet header has arrived the body must follow within this; a write that the peer
+    /// does not accept within it also ends the connection.
+    pub io_timeout: Duration,
+    /// Frames that may wait in a connection's outbox before the peer is disconnected.
+    pub outbox_frames: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            max_conns: 64,
+            preauth_timeout: Duration::from_secs(120),
+            idle_timeout: None,
+            io_timeout: Duration::from_secs(30),
+            outbox_frames: 4096,
+        }
+    }
+}
+
+/// Distinct npids the unauthenticated UDP registration channel may add; a known npid still updates.
+/// Known limit: nothing is evicted, so once full a new npid is ignored until restart.
+pub const MAX_SIGNALING_ENTRIES: usize = 1024;
 
 /// What the server knows about one live connection.
 #[derive(Debug, Clone)]
@@ -57,6 +91,7 @@ pub struct SessionHandle {
 #[derive(Debug)]
 pub struct ServerState {
     pub config: ServerConfig,
+    pub limits: Limits,
     sessions: Mutex<HashMap<u64, SessionHandle>>,
     /// npid → conn_id, for the login-collision check and for `RequestSignalingInfos` lookups.
     by_npid: Mutex<HashMap<String, u64>>,
@@ -80,12 +115,15 @@ pub enum LoginRefusal {
     /// This npid already has a live connection. **Not** an error to paper over: it is the
     /// two-instance fixture telling you both instances were configured the same.
     AlreadyLoggedIn,
+    /// The connection is no longer registered.
+    ConnectionGone,
 }
 
 impl LoginRefusal {
     pub fn as_error_type(self) -> ErrorType {
         match self {
             Self::AlreadyLoggedIn => ErrorType::LoginAlreadyLoggedIn,
+            Self::ConnectionGone => ErrorType::Invalid,
         }
     }
 }
@@ -95,6 +133,7 @@ impl ServerState {
         let first_user_id = config.identity.user_id;
         Self {
             config,
+            limits: Limits::default(),
             sessions: Mutex::new(HashMap::new()),
             by_npid: Mutex::new(HashMap::new()),
             identities: Mutex::new(HashMap::new()),
@@ -138,14 +177,6 @@ impl ServerState {
         self.sessions.lock().unwrap().get(&conn_id).and_then(|s| s.ctx_id)
     }
 
-    /// Attach the npid this connection claimed at `Login`, so `disconnect` can release it and
-    /// `RequestSignalingInfos` can find it.
-    pub fn set_npid(&self, conn_id: u64, npid: &str) {
-        if let Some(s) = self.sessions.lock().unwrap().get_mut(&conn_id) {
-            s.npid = npid.to_string();
-        }
-    }
-
     /// The identity minted for `npid`, or the configured one if that npid never logged in.
     pub fn identity_for(&self, npid: &str) -> Identity {
         self.identities
@@ -174,16 +205,20 @@ impl ServerState {
             reported_npid.to_string()
         };
 
-        // ⚠ Two locks, never nested: `disconnect` takes `sessions` then `by_npid`, so taking them
-        // the other way round here would be a lock-order inversion - a deadlock that would appear
-        // only when a login and a disconnect raced, i.e. only in the two-instance run.
-        let existing = self.by_npid.lock().unwrap().get(&npid).copied();
-        if let Some(other) = existing {
-            if other != conn_id && self.sessions.lock().unwrap().contains_key(&other) {
+        // Reserve the name and update the session together, always locking sessions first.
+        {
+            let mut sessions = self.sessions.lock().unwrap();
+            let session = sessions.get_mut(&conn_id).ok_or(LoginRefusal::ConnectionGone)?;
+            let mut names = self.by_npid.lock().unwrap();
+            if names.get(&npid).is_some_and(|owner| *owner != conn_id) {
                 return Err(LoginRefusal::AlreadyLoggedIn);
             }
+            if session.npid != npid && names.get(&session.npid) == Some(&conn_id) {
+                names.remove(&session.npid);
+            }
+            session.npid.clone_from(&npid);
+            names.insert(npid.clone(), conn_id);
         }
-        self.by_npid.lock().unwrap().insert(npid.clone(), conn_id);
 
         let mut identities = self.identities.lock().unwrap();
         let identity = identities
@@ -196,11 +231,8 @@ impl ServerState {
                     IdentityMode::PerClient => Identity {
                         npid: npid.clone(),
                         user_id,
-                        token: if user_id == base.user_id {
-                            base.token.clone()
-                        } else {
-                            format!("{}-{}", base.token, user_id)
-                        },
+                        // The WebAPI sees only this token, so it names its player.
+                        token: format!("{}@{npid}", base.token),
                         avatar_url: base.avatar_url.clone(),
                     },
                 }
@@ -209,15 +241,23 @@ impl ServerState {
         Ok((npid, identity))
     }
 
+    /// Send `frame` to the live connection of `npid`; false when that player is not connected.
+    pub fn push_to(&self, npid: &str, frame: Vec<u8>) -> bool {
+        let conn = self.by_npid.lock().unwrap().get(npid).copied();
+        conn.and_then(|c| self.session(c)).is_some_and(|s| s.outbox.send(frame).is_ok())
+    }
+
     /// Tear a connection down: drop its session, release its npid, and leave its room.
     ///
     /// Returns whatever the remaining members must be told.
     pub fn disconnect(&self, conn_id: u64) -> Option<crate::rooms::Outcome> {
-        let handle = self.sessions.lock().unwrap().remove(&conn_id);
-        if let Some(h) = &handle {
-            let mut by_npid = self.by_npid.lock().unwrap();
-            if by_npid.get(&h.npid) == Some(&conn_id) {
-                by_npid.remove(&h.npid);
+        {
+            let mut sessions = self.sessions.lock().unwrap();
+            if let Some(handle) = sessions.remove(&conn_id) {
+                let mut names = self.by_npid.lock().unwrap();
+                if names.get(&handle.npid) == Some(&conn_id) {
+                    names.remove(&handle.npid);
+                }
             }
         }
         self.rooms.lock().unwrap().drop_connection(conn_id)
@@ -227,7 +267,11 @@ impl ServerState {
 
     /// Record a `(npid → source addr:port)` observation from the UDP registration channel.
     pub fn observe_signaling(&self, npid: &str, from: SocketAddr) {
-        self.signaling.lock().unwrap().insert(npid.to_string(), from);
+        let mut map = self.signaling.lock().unwrap();
+        if map.len() >= MAX_SIGNALING_ENTRIES && !map.contains_key(npid) {
+            return; // unauthenticated UDP must not grow this without bound
+        }
+        map.insert(npid.to_string(), from);
     }
 
     pub fn signaling_observation(&self, npid: &str) -> Option<SocketAddr> {
@@ -364,6 +408,49 @@ mod tests {
         assert_eq!(ida.npid, "PlayerA");
         assert_eq!(idb.npid, "PlayerB");
         assert_ne!(ida.token, idb.token);
+        assert!(idb.token.ends_with("@PlayerB"), "the token names its player");
+    }
+
+    #[test]
+    fn a_push_reaches_only_the_player_it_is_for() {
+        let state = ServerState::new(cfg(IdentityMode::PerClient));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let conn = state.alloc_conn_id();
+        state.register(SessionHandle { conn_id: conn, npid: String::new(), peer: "127.0.0.1:2".parse().unwrap(), ctx_id: None, outbox: tx });
+        assert!(!state.push_to("PlayerA", vec![1]), "not signed in yet");
+        state.login(conn, "PlayerA").unwrap();
+        assert!(!state.push_to("PlayerB", vec![1]));
+        assert!(state.push_to("PlayerA", vec![1, 2]));
+        assert_eq!(rx.try_recv().unwrap(), vec![1, 2]);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn simultaneous_claim_has_one_owner_and_can_be_reused_after_disconnect() {
+        use std::{sync::Barrier, thread};
+        let state = ServerState::new(cfg(IdentityMode::Fixed));
+        let a = handle(&state, "", 2);
+        let b = handle(&state, "", 3);
+        let gate = Barrier::new(2);
+        let claim = |conn| {
+            gate.wait();
+            state.login(conn, "Same")
+        };
+        let (first, second) = thread::scope(|scope| {
+            let one = scope.spawn(|| claim(a));
+            let two = scope.spawn(|| claim(b));
+            (one.join().unwrap(), two.join().unwrap())
+        });
+        let (winner, loser, identity) = match (first, second) {
+            (Ok((_, id)), Err(LoginRefusal::AlreadyLoggedIn)) => (a, b, id),
+            (Err(LoginRefusal::AlreadyLoggedIn), Ok((_, id))) => (b, a, id),
+            _ => panic!("expected exactly one owner"),
+        };
+        assert_eq!(state.session(winner).unwrap().npid, "Same");
+        assert!(state.session(loser).unwrap().npid.is_empty());
+        state.disconnect(winner);
+        assert_eq!(state.login(winner, "Same"), Err(LoginRefusal::ConnectionGone));
+        assert_eq!(state.login(loser, "Same").unwrap().1, identity);
     }
 
     #[test]
@@ -491,5 +578,17 @@ mod tests {
         assert_eq!(state.session_count(), 0);
         let b = handle(&state, "PlayerA", 3);
         assert!(state.login(b, "PlayerA").is_ok());
+    }
+
+    #[test]
+    fn signaling_map_is_capped_but_known_npids_still_update() {
+        let state = ServerState::new(cfg(IdentityMode::Fixed));
+        for i in 0..MAX_SIGNALING_ENTRIES + 50 {
+            state.observe_signaling(&format!("p{i}"), addr(2));
+        }
+        assert_eq!(state.signaling_count(), MAX_SIGNALING_ENTRIES);
+        assert!(state.signaling_observation(&format!("p{}", MAX_SIGNALING_ENTRIES + 1)).is_none());
+        state.observe_signaling("p0", addr(9));
+        assert_eq!(state.signaling_observation("p0"), Some(addr(9)));
     }
 }

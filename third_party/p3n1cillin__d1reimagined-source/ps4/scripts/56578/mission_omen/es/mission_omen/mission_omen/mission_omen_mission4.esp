@@ -44,6 +44,7 @@ script main():
     sleep_until(bundle_14d44d70.retreat_started())
     pf_obj_scout_rupture.finish()
     pf_obj_scan_first_statue.announce()
+    pt_scan_first_statue.reset()
     sleep_until(pt_scan_first_statue.is_triggered())
     pf_obj_scan_first_statue.finish()
     pf_obj_scan_other_statues.announce()

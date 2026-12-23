@@ -9,7 +9,7 @@
 # (declared; the skiff's own dialogue is not written). The hall, ledge, temple and dropship squads
 # of the encounter are ours to order; when the kill is done is not observed.
 
-act_moon_m6_reactor_goto sp_objective_goto
+act_moon_m6_reactor_goto_nav sp_objective_goto
 act_moon_m6_reactor_objective sp_objective_kill
 location uppercitadel
 encounter_handle enc_uppercitadel_m6
@@ -22,10 +22,11 @@ script init(): pass
 script complete(): pass
 
 script main():
+    enc_uppercitadel_m6.begin_fight()  # before the goto: the party passes the entry, ledge and temple volumes on the way to it
     sp_objective_goto.announce()
+    enc_uppercitadel_m6.open_doors()  # stand-in (ours): opened when the area's objective starts
     sleep_until(sp_objective_goto.reached())
     sp_objective_goto.finish()
     sp_objective_kill.announce()
-    enc_uppercitadel_m6.begin_fight()
-    sleep_until(enc_uppercitadel_m6.cleared())
+    sleep_until(enc_uppercitadel_m6.baron_dead())
     sp_objective_kill.finish()

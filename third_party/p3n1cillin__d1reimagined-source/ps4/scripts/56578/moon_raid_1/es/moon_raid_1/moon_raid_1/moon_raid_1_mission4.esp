@@ -21,5 +21,6 @@ script main():
     raid1_lens_hall_obj.announce()
     raid1_lens_hall.begin()
     sleep_until(raid1_lens_hall.cleared())
+    pt_raid1_lens_hall_complete.reset()
     sleep_until(pt_raid1_lens_hall_complete.is_triggered())
     raid1_lens_hall_obj.finish()

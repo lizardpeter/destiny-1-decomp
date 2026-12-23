@@ -221,15 +221,13 @@ root(W, {
   bundle: "strike_kingpin", title: "Blighted Chalice", activityNote: "activity 87 and the strike activities that name the same world",
   orderNote: "# The order, the start and the slices are capture (Xbox 360, build 51539, this same world; one run), except the order of the two wormway phases: the party starts in the wormway (slice set 112, a private slice set with no public host) and moves 112, 40 (lowercitadel), 104 (wisdom), 72 (reactor); slice set 24, the launch tubes, is not visited. Earlier versions of this folder started in the launch tubes with the wormway in the middle, from row names. In the wormway the only objective seen going active is pf_obj_goto_wormway_exit (locked_wormway_phase), so that phase is placed first and scan_wormway_phase second: that order is inferred, the capture does not settle it. Each phase plays in the slice its capture shows it in.",
   start: ["wormway", phases[0][0]], phases,
-  descs: ["the wormway's boss, to its exit", "the wormway's beacon and its three fights", "to the lower citadel, the Taken there", "to the Hall of Wisdom, the Taken there", "to the reactor", "the outer reactor", "the blight and the boss", "the end of the strike"],
+  descs: ["to the wormway's exit", "the wormway's beacon and its three fights", "to the lower citadel, the Taken there", "to the Hall of Wisdom, the Taken there", "to the reactor", "the outer reactor", "the blight and the boss", "the end of the strike"],
 });
-mission(W, 1, 8, phases[0][0], "the wormway's exit, the first phase: once the party is ready the activity goes live. The objective (pf_obj_goto_wormway_exit) is the only wormway objective the capture (Xbox 360, build 51539) shows going active, and the first thing seen; it ends in its volume; the knight of the bundle's boss volume (pt_boss_intro) is fought first. That the boss belongs here and not to the scan phase is our reading, and with this phase first the fights of the two wormway phases are in an order of ours that nothing confirms.",
+mission(W, 1, 8, phases[0][0], "the wormway's exit, the first phase: once the party is ready the activity goes live. The objective (pf_obj_goto_wormway_exit) is the only wormway objective the capture (Xbox 360, build 51539) shows going active, and the first thing seen; it ends in its volume. The capture has this phase about 21 s long before the scan phase, so it places no fight; the knight of the bundle's boss volume (pt_boss_intro) is fought at the end of the scan phase instead (ours: the boss volume lies past the wormway's door, which nothing here opens, and waiting on it here stalled the strike on 21 Dec). Where the boss belongs is our reading, and with this phase first the fights of the two wormway phases are in an order of ours that nothing confirms.",
   `strike_kingpin_goto pf_obj_goto_wormway_exit
 encounter_handle strike_kingpin_wormway`, `
 script main():
 ${LIVE}    pf_obj_goto_wormway_exit.announce()
-    strike_kingpin_wormway.begin_boss()
-    sleep_until(strike_kingpin_wormway.boss_dead())
     sleep_until(pf_obj_goto_wormway_exit.reached())
     pf_obj_goto_wormway_exit.finish()
 `);
@@ -259,6 +257,8 @@ script main():
     strike_kingpin_wormway.begin_goliath()
     sleep_until(strike_kingpin_wormway.goliath_dead())
     pf_obj_destroy_goliath.finish()
+    strike_kingpin_wormway.begin_boss()
+    sleep_until(strike_kingpin_wormway.boss_dead())
 `);
 mission(W, 3, 8, phases[2][0], "to the lower citadel. The first objective's trigger has no volume row and is bound to the phase's location row (lowercitadel); the second (pf_obj_fight_taken) is the fight with the Taken (enc: strike_kingpin_lowercitadel) and ends in its volume. The phase plays in slice set 40 (capture, Xbox 360, build 51539).",
   `strike_kingpin_goto_area pf_obj_goto_lowercitadel
@@ -331,7 +331,7 @@ script main():
     sleep_until(strike_kingpin_reactor.boss_dead())
     pf_kill_boss.finish()
 `);
-mission(W, 8, 8, phases[7][0], "the end of the strike. The phase row carries nothing but its utilities: when the boss is down the strike is complete and the lifetime ends the game after the results (30 follows the restored scripts' usage, unverified).",
+mission(W, 8, 8, phases[7][0], "the end of the strike. The phase row carries nothing but its utilities: when the boss is down the strike is complete and the lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified).",
   ``, `
 script main():
     sleep(3)

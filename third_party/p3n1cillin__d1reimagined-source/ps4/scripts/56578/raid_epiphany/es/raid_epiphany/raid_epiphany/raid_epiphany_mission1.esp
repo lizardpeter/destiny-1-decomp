@@ -23,6 +23,7 @@ script main():
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
     po_ring_of_blood.announce()
+    pt_enc_start.reset()
     sleep_until(pt_enc_start.is_triggered())
     raid_epiphany_ring_of_blood.begin()
     sleep_until(raid_epiphany_ring_of_blood.cleared())

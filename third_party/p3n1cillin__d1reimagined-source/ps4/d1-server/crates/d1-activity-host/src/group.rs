@@ -83,6 +83,18 @@ pub fn requested_host(join_request_image: &[u8]) -> Option<u64> {
     Some(u64::from_le_bytes(b.try_into().ok()?)).filter(|&h| h != 0)
 }
 
+/// A peer's 40-byte identity; its first 8 bytes are the machine id the client matches peers by.
+pub type Identity = [u8; RM::IDENTITY_SIZE];
+
+/// The identities of a `{i32 count; identity[20]}` list in a decoded struct.
+pub fn identities(image: &[u8], count_at: usize, list_at: usize) -> Vec<Identity> {
+    let count = image.get(count_at..count_at + 4).map_or(0, |b| i32::from_le_bytes(b.try_into().unwrap()));
+    (0..count.clamp(0, MEMBER_CAPACITY as i32) as usize)
+        .filter_map(|i| image.get(list_at + i * RM::IDENTITY_SIZE..list_at + (i + 1) * RM::IDENTITY_SIZE))
+        .map(|b| b.try_into().unwrap())
+        .collect()
+}
+
 /// One member of a shared instance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Member {
@@ -92,6 +104,10 @@ pub struct Member {
     pub identity: [u8; RM::IDENTITY_SIZE],
     pub properties: Vec<u8>,
     joined: u64,
+    /// It has reported the area it is in ([`GroupLink::arrived`]).
+    in_world: bool,
+    /// Kill reports from this group's physics host, consumed by this connection.
+    step_kills: u32,
 }
 
 impl Member {
@@ -108,6 +124,31 @@ impl Member {
     }
 }
 
+/// What one member's connection knows of the area it is in or heading to: its part of the shared
+/// region table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegionView {
+    pub region: u32,
+    /// The client's own transition token for it; the record carries one per peer slot.
+    pub token: u8,
+    /// The area the client stands in while `region` is the one it is heading for, with the token it
+    /// entered with. The live host kept that record next to the target's (captures, 5 November).
+    pub standing: Option<(u32, u8)>,
+    pub public: bool,
+    pub threshold: bool,
+    /// `(region, session, host)`: the public sessions this client reported.
+    pub sessions: Vec<(u32, Vec<u8>, u64)>,
+}
+
+impl RegionView {
+    fn token_in(&self, region: u32) -> Option<u8> {
+        if self.region == region {
+            return Some(self.token);
+        }
+        self.standing.filter(|s| s.0 == region).map(|s| s.1)
+    }
+}
+
 /// A physics-host change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Migration {
@@ -119,9 +160,17 @@ pub struct Migration {
 #[derive(Debug, Clone, Default)]
 pub struct InstanceGroup {
     members: BTreeMap<usize, Member>,
+    /// Places held for peers the session host announced and that have not joined yet.
+    reserved: BTreeMap<usize, Identity>,
+    views: BTreeMap<usize, RegionView>,
     physics_host: Option<usize>,
     generation: u64,
     next_join: u64,
+    /// The activity its startup request launched and the one named beside it.
+    launched: Option<(u16, u16)>,
+    /// The cinematic activity played here and the last of its scene steps a member finished or
+    /// skipped: that scene is over for every member.
+    cinematic_over: Option<(u32, usize)>,
 }
 
 impl InstanceGroup {
@@ -146,6 +195,10 @@ impl InstanceGroup {
         self.generation
     }
 
+    fn free_slot(&self) -> Option<usize> {
+        (0..MEMBER_CAPACITY).find(|s| !self.members.contains_key(s) && !self.reserved.contains_key(s))
+    }
+
     fn elect_earliest(&mut self) -> Migration {
         let from = self.physics_host;
         self.physics_host = self.members.values().min_by_key(|m| m.joined).map(|m| m.slot);
@@ -161,22 +214,72 @@ impl InstanceGroup {
         }
         let array = RM::MEMBERS..RM::MEMBERS + MEMBER_CAPACITY * RM::MEMBER_STRIDE;
         image[array].fill(0);
-        let mut mask = 0u32;
+        let (mut mask, mut in_world) = (0u32, 0u32);
         for m in self.members.values() {
             let base = RM::MEMBERS + m.slot * RM::MEMBER_STRIDE;
             image[base..base + RM::IDENTITY_SIZE].copy_from_slice(&m.identity);
             let p = base + RM::MEMBER_PROPERTIES;
             image[p..p + m.properties.len()].copy_from_slice(&m.properties);
             mask |= 1 << m.slot;
+            in_world |= u32::from(m.in_world) << m.slot;
+        }
+        // A held place is listed by identity only: the session host lets a peer start its own
+        // join once it finds that identity here (`0x75A520`).
+        let mut listed = mask;
+        for (slot, id) in &self.reserved {
+            let base = RM::MEMBERS + slot * RM::MEMBER_STRIDE;
+            image[base..base + RM::IDENTITY_SIZE].copy_from_slice(id);
+            listed |= 1 << slot;
         }
         image[RM::SIMULATION_OCCUPANCY_MASK..RM::SIMULATION_OCCUPANCY_MASK + 4].copy_from_slice(&mask.to_le_bytes());
-        image[RM::OCCUPANCY_MASK..RM::OCCUPANCY_MASK + 4].copy_from_slice(&mask.to_le_bytes());
+        image[RM::OCCUPANCY_MASK..RM::OCCUPANCY_MASK + 4].copy_from_slice(&listed.to_le_bytes());
+        image[RM::IN_WORLD_MASK..RM::IN_WORLD_MASK + 4].copy_from_slice(&in_world.to_le_bytes());
         let ack = RM::ACKNOWLEDGED_SESSION_HOST;
         match self.physics_host.and_then(|s| self.members.get(&s)) {
             Some(h) => image[ack..ack + 8].copy_from_slice(&h.identity[..8]),
             None => image[ack..ack + 8].fill(0),
         }
         true
+    }
+}
+
+impl InstanceGroup {
+    /// The region table every member gets: one record per area any of them is in, each with the
+    /// transition token of every member there at that member's slot (`0x7775B0` compares its own),
+    /// one ambassador, and the public session whichever member reported. A single member in slot 0
+    /// keeps the record its connection built.
+    pub fn compose_regions(&self, image: &mut [u8], ambassadors: bool) {
+        if image.len() < RM::STRUCT_SIZE || self.views.is_empty() || (self.members.len() == 1 && self.members.contains_key(&0)) {
+            return;
+        }
+        crate::public_host::clear_region_records(image);
+        let mut regions: Vec<u32> = Vec::new();
+        for region in self.views.values().flat_map(|v| [Some(v.region), v.standing.map(|s| s.0)]).flatten() {
+            if !regions.contains(&region) {
+                regions.push(region);
+            }
+        }
+        for (i, region) in regions.into_iter().take(RM::PAH_REGION_CAPACITY).enumerate() {
+            let at = RM::PAH_REGIONS + i * RM::PAH_REGION_STRIDE;
+            let record = &mut image[at..at + RM::PAH_REGION_STRIDE];
+            record.fill(0);
+            record[RM::PAH_REGION_ID..RM::PAH_REGION_ID + 4].copy_from_slice(&region.to_le_bytes());
+            let here: Vec<(usize, &RegionView)> = self.views.iter().filter(|(_, v)| v.token_in(region).is_some()).map(|(s, v)| (*s, v)).collect();
+            for (slot, v) in &here {
+                record[RM::PAH_PEER_TOKENS + slot] = v.token_in(region).unwrap_or(0);
+            }
+            // The member that opened the public session stays its ambassador.
+            let opened = |v: &RegionView| v.sessions.iter().any(|s| s.0 == region);
+            let Some((ambassador, lead)) = here.iter().find(|(_, v)| opened(v)).or(here.first()) else { continue };
+            RM::apply_region_flags(record, *ambassador, ambassadors, here.iter().any(|(_, v)| v.public && v.region == region || opened(v)));
+            record[RM::PAH_REGION_THRESHOLD] = u8::from(lead.threshold && lead.region == region);
+            if let Some((_, session, host)) = self.views.values().flat_map(|v| &v.sessions).find(|s| s.0 == region) {
+                if session.len() == RM::PAH_ADVERTISED_SESSION_LEN {
+                    record[RM::PAH_ADVERTISED_SESSION..RM::PAH_ADVERTISED_SESSION + session.len()].copy_from_slice(session);
+                    record[RM::PAH_ADVERTISED_HOST..RM::PAH_ADVERTISED_HOST + 8].copy_from_slice(&host.to_le_bytes());
+                }
+            }
+        }
     }
 }
 
@@ -238,8 +341,15 @@ impl InstanceGroups {
         let g = self.groups.entry(host).or_default();
         let slot = match g.members.values().find(|m| m.conn == conn).map(|m| m.slot) {
             Some(s) => s,
-            None => (0..MEMBER_CAPACITY).find(|s| !g.members.contains_key(s)).ok_or(GroupError::Full { host })?,
+            None => g
+                .reserved
+                .iter()
+                .find(|(_, r)| r[..8] == id[..8])
+                .map(|(s, _)| *s)
+                .or_else(|| g.free_slot())
+                .ok_or(GroupError::Full { host })?,
         };
+        g.reserved.remove(&slot);
         let joined = match g.members.get(&slot) {
             Some(m) => m.joined,
             None => {
@@ -247,10 +357,35 @@ impl InstanceGroups {
                 g.next_join
             }
         };
-        g.members.insert(slot, Member { conn, slot, identity: id.try_into().unwrap(), properties: props.to_vec(), joined });
+        g.members.insert(slot, Member { conn, slot, identity: id.try_into().unwrap(), properties: props.to_vec(), joined, in_world: false, step_kills: 0 });
         let migration = if g.physics_host.is_none() { Some(g.elect_earliest()) } else { None };
         g.generation += 1;
         Ok(Joined { slot, physics_host: g.physics_host, generation: g.generation, migration })
+    }
+
+    /// Hold a place for each of `peers` that has none. `fresh` (a new startup of `host`) first drops
+    /// the places an earlier startup held.
+    pub fn reserve(&mut self, host: u64, peers: &[Identity], fresh: bool) {
+        let g = self.groups.entry(host).or_default();
+        if fresh {
+            g.reserved.clear();
+        }
+        for id in peers {
+            let known = g.members.values().any(|m| m.identity[..8] == id[..8]) || g.reserved.values().any(|r| r[..8] == id[..8]);
+            if let Some(slot) = (!known).then(|| g.free_slot()).flatten() {
+                g.reserved.insert(slot, *id);
+                g.generation += 1;
+            }
+        }
+    }
+
+    /// Give up the place held for the machine id `peer`. A peer that joined keeps its slot.
+    pub fn release(&mut self, host: u64, peer: [u8; 8]) {
+        if let Some(g) = self.groups.get_mut(&host) {
+            let before = g.reserved.len();
+            g.reserved.retain(|_, r| r[..8] != peer);
+            g.generation += u64::from(g.reserved.len() != before);
+        }
     }
 
     /// `conn` left `host`. Returns the migration if it was the physics host. An emptied instance
@@ -259,6 +394,7 @@ impl InstanceGroups {
         let g = self.groups.get_mut(&host)?;
         let slot = g.members.values().find(|m| m.conn == conn)?.slot;
         g.members.remove(&slot);
+        g.views.remove(&slot);
         g.generation += 1;
         let migration = (g.physics_host == Some(slot)).then(|| g.elect_earliest());
         if g.members.is_empty() {
@@ -347,6 +483,57 @@ impl GroupLink {
         self.host
     }
 
+    /// The startup request for `host` announced these peers ([`InstanceGroups::reserve`]).
+    pub fn reserve_startup(&self, host: u64, peers: &[Identity]) {
+        self.lock().reserve(host, peers, true);
+    }
+
+    /// What the startup request for `host` launched: an activity and the map named beside it.
+    pub fn launch(&self, host: u64, activity: u16, map: u16) {
+        let mut groups = self.lock();
+        let g = groups.groups.entry(host).or_default();
+        g.launched = Some((activity, map));
+        g.cinematic_over = None;
+    }
+
+    /// This member finished or skipped the scene that step `step` of the cinematic `activity` waits for.
+    pub fn end_cinematic(&self, activity: u32, step: usize) {
+        let Some(host) = self.host else { return };
+        if let Some(g) = self.lock().groups.get_mut(&host) {
+            if !matches!(g.cinematic_over, Some((a, s)) if a == activity && s >= step) {
+                g.cinematic_over = Some((activity, step));
+            }
+        }
+    }
+
+    /// Whether a member finished or skipped that scene, or a later one.
+    pub fn cinematic_over(&self, activity: u32, step: usize) -> bool {
+        self.host.is_some_and(|h| {
+            self.lock().get(h).and_then(|g| g.cinematic_over).is_some_and(|(a, s)| a == activity && s >= step)
+        })
+    }
+
+    /// The activity the startup request for `host` launched.
+    pub fn launched_activity(&self, host: u64) -> Option<u16> {
+        self.lock().get(host)?.launched.map(|l| l.0)
+    }
+
+    /// The map the startup request for `host` named beside `activity`.
+    pub fn launched_map(&self, host: u64, activity: u16) -> Option<u16> {
+        self.lock().get(host)?.launched.filter(|l| l.0 == activity).map(|l| l.1)
+    }
+
+    /// udt 12 `request_peer_reservation` (`{u32, u32, i32 count @8, identity[20] @0x10}`,
+    /// `0x29A760`) and udt 13 `release_peer_reservation` (the machine id at `+8`, `0x29A990`).
+    pub fn on_reservation_message(&self, udt: u32, image: &[u8]) {
+        let Some(host) = self.host else { return };
+        if udt == crate::protocol::UDT_REQUEST_PEER_RESERVATION {
+            self.lock().reserve(host, &identities(image, 8, 0x10), false);
+        } else if let Some(peer) = image.get(8..16) {
+            self.lock().release(host, peer.try_into().unwrap());
+        }
+    }
+
     pub fn slot(&self) -> Option<usize> {
         self.slot
     }
@@ -363,6 +550,81 @@ impl GroupLink {
         let changed = g != self.seen_generation;
         self.seen_generation = g;
         changed
+    }
+
+    /// udt 22 `client_identity_update`: this member's identity again. A game joins a shared area
+    /// before its fireteam id is known (zero in the join) and sends it here. The session host's
+    /// player watcher (56578 `0xBA6830`) takes back a fireteam member only once that id, at properties
+    /// `+0xA0`, is set (`0x75F210`); until then the member stays "left" there.
+    pub fn on_identity_update(&self, image: &[u8]) {
+        let (Some(host), Some(slot), Some(id)) = (self.host, self.slot, image.get(..RM::IDENTITY_SIZE)) else { return };
+        let mut groups = self.lock();
+        let Some(g) = groups.groups.get_mut(&host) else { return };
+        if let Some(m) = g.members.get_mut(&slot).filter(|m| m.identity[..8] == id[..8] && m.identity != *id) {
+            if m.identity[0x18..0x20] != id[0x18..0x20] {
+                m.step_kills = 0;
+            }
+            m.identity.copy_from_slice(id);
+            m.properties[0xA0..0xA8].copy_from_slice(&id[0x20..0x28]);
+            g.generation += 1;
+        }
+    }
+
+    /// This member reported an area it is in. The live hosts set its bit in the membership's
+    /// in-world mask with their next update after that report (nine joins in four captured
+    /// sessions, 0.4 to 1.7 s later); the games send each other entities only then.
+    pub fn arrived(&self) {
+        let (Some(host), Some(slot)) = (self.host, self.slot) else { return };
+        let mut groups = self.lock();
+        let Some(g) = groups.groups.get_mut(&host) else { return };
+        if let Some(m) = g.members.get_mut(&slot).filter(|m| !m.in_world) {
+            m.in_world = true;
+            g.generation += 1;
+        }
+    }
+
+    /// Share this member's area with the others, who re-publish when it changed.
+    pub fn share_region(&self, view: Option<RegionView>) {
+        let (Some(host), Some(slot)) = (self.host, self.slot) else { return };
+        let mut groups = self.lock();
+        let Some(g) = groups.groups.get_mut(&host) else { return };
+        if g.views.get(&slot) == view.as_ref() {
+            return;
+        }
+        match view {
+            Some(v) => g.views.insert(slot, v),
+            None => g.views.remove(&slot),
+        };
+        g.generation += u64::from(g.members.len() > 1);
+    }
+
+    pub fn compose_regions(&self, image: &mut [u8]) {
+        let ambassadors = std::env::var("D1_AH_PUBLIC_AMBASSADOR").is_ok_and(|v| v == "1");
+        let groups = self.lock();
+        if let Some(g) = self.host.and_then(|h| groups.get(h)) {
+            g.compose_regions(image, ambassadors);
+        }
+    }
+
+    /// Only the elected physics host reports another member's kills. Resolve
+    /// under the membership lock so a migration or slot reuse cannot redirect XP.
+    pub(crate) fn report_step_kills(&self, player: [u8; 8], kills: u32) {
+        let mut groups = self.lock();
+        let Some(g) = self.host.and_then(|h| groups.groups.get_mut(&h)) else { return };
+        if self.slot.is_none() || g.physics_host != self.slot { return; }
+        if let Some(m) = g.members.values_mut().find(|m| m.conn != self.conn
+            && crate::scoreboard_rows::native_identity(&m.identity) == Some(player))
+        {
+            m.step_kills = m.step_kills.saturating_add(kills);
+        }
+    }
+
+    pub(crate) fn take_step_kills(&self, player: [u8; 8]) -> u32 {
+        let mut groups = self.lock();
+        let Some(g) = self.host.and_then(|h| groups.groups.get_mut(&h)) else { return 0 };
+        self.slot.and_then(|s| g.members.get_mut(&s))
+            .filter(|m| m.conn == self.conn && crate::scoreboard_rows::native_identity(&m.identity) == Some(player))
+            .map_or(0, |m| std::mem::take(&mut m.step_kills))
     }
 
     pub fn is_physics_host(&self) -> bool {
@@ -449,6 +711,135 @@ mod tests {
         assert!(a.take_changed());
         assert!(!a.take_changed());
         assert_eq!(a.peers().len(), 2);
+    }
+
+    #[test]
+    fn an_identity_update_fills_in_the_fireteam_id_for_everyone() {
+        let groups = InstanceGroups::shared();
+        let (ra, rb) = (join_request(HOST, 0xA, 0), join_request(HOST, 0xB, 0));
+        let (mut a, mut b) = (GroupLink::new(groups.clone(), 1), GroupLink::new(groups.clone(), 2));
+        a.join(0, &ra).unwrap();
+        b.join(0, &rb).unwrap();
+        a.take_changed();
+        let update = join_request(HOST, 0xB, 0xF17E)[0x10..0x38].to_vec();
+        b.on_identity_update(&update);
+        let mut image = solo_image(&ra);
+        assert!(a.take_changed() && a.compose(&mut image));
+        let member = &image[RM::MEMBERS + RM::MEMBER_STRIDE..];
+        assert_eq!(member[..RM::IDENTITY_SIZE], update[..]);
+        let fo = RM::MEMBER_PROPERTIES + 0xA0;
+        assert_eq!(member[fo..fo + 8], 0xF17E_u64.to_le_bytes());
+        // Sent again, short, or naming another machine: nothing changes.
+        b.on_identity_update(&update);
+        b.on_identity_update(&update[..8]);
+        b.on_identity_update(&join_request(HOST, 0xC, 1)[0x10..0x38]);
+        assert!(!a.take_changed());
+    }
+
+    #[test]
+    fn a_member_is_in_the_world_once_it_reports_its_area() {
+        let groups = InstanceGroups::shared();
+        let (ra, rb) = (join_request(HOST, 0xA, 1), join_request(HOST, 0xB, 1));
+        let (mut a, mut b) = (GroupLink::new(groups.clone(), 1), GroupLink::new(groups.clone(), 2));
+        a.join(0, &ra).unwrap();
+        b.join(0, &rb).unwrap();
+        a.take_changed();
+        let mut image = solo_image(&ra);
+        a.arrived();
+        assert!(a.take_changed() && a.compose(&mut image));
+        assert_eq!(mask(&image, RM::IN_WORLD_MASK), 0b01);
+        a.arrived();
+        assert!(!a.take_changed(), "one report is enough");
+        b.arrived();
+        assert!(a.take_changed() && a.compose(&mut image));
+        assert_eq!(mask(&image, RM::IN_WORLD_MASK), 0b11);
+        // Joining again starts over.
+        b.join(0, &rb).unwrap();
+        assert!(a.compose(&mut image));
+        assert_eq!(mask(&image, RM::IN_WORLD_MASK), 0b01);
+    }
+
+    #[test]
+    fn an_announced_peer_is_listed_before_it_joins_and_takes_its_place() {
+        let groups = InstanceGroups::shared();
+        let (ra, rb) = (join_request(HOST, 0xA, 1), join_request(HOST, 0xB, 1));
+        let id = |r: &[u8]| -> Identity { r[0x10..0x38].try_into().unwrap() };
+        let mut a = GroupLink::new(groups.clone(), 1);
+        a.reserve_startup(HOST, &[id(&ra), id(&rb)]);
+        a.launch(HOST, 410, 131);
+        let other = GroupLink::new(groups.clone(), 9);
+        assert_eq!((other.launched_map(HOST, 410), other.launched_map(HOST, 401)), (Some(131), None), "every member learns the map");
+        assert_eq!(a.join(0, &ra).unwrap().1.slot, 0);
+        let mut image = solo_image(&ra);
+        assert!(a.compose(&mut image));
+        assert_eq!(mask(&image, RM::OCCUPANCY_MASK), 0b11, "B is listed");
+        assert_eq!(mask(&image, RM::SIMULATION_OCCUPANCY_MASK), 0b01, "and not simulated yet");
+        assert_eq!(member_account(&image, 1), 0xB);
+        // A stranger does not take B's place; B does.
+        let mut c = GroupLink::new(groups.clone(), 3);
+        assert_eq!(c.join(0, &join_request(HOST, 0xC, 2)).unwrap().1.slot, 2);
+        let mut b = GroupLink::new(groups.clone(), 2);
+        assert_eq!(b.join(0, &rb).unwrap().1.slot, 1);
+        // udt 12 holds another place, udt 13 gives it up again.
+        let d = id(&join_request(HOST, 0xD, 1));
+        let mut ask = vec![0u8; 0x330];
+        ask[8] = 1;
+        ask[0x10..0x38].copy_from_slice(&d);
+        a.on_reservation_message(12, &ask);
+        assert!(a.compose(&mut image));
+        assert_eq!(mask(&image, RM::OCCUPANCY_MASK), 0b1111);
+        let mut release = vec![0u8; 0x10];
+        release[8..].copy_from_slice(&d[..8]);
+        a.on_reservation_message(13, &release);
+        assert!(a.compose(&mut image));
+        assert_eq!(mask(&image, RM::OCCUPANCY_MASK), 0b111);
+    }
+
+    #[test]
+    fn members_share_one_region_table_with_a_token_each() {
+        let groups = InstanceGroups::shared();
+        let (mut a, mut b) = (GroupLink::new(groups.clone(), 1), GroupLink::new(groups.clone(), 2));
+        let ra = join_request(HOST, 0xA, 1);
+        a.join(0, &ra).unwrap();
+        let session = vec![7u8; RM::PAH_ADVERTISED_SESSION_LEN];
+        let mut view = RegionView { region: 56, token: 3, standing: None, public: true, threshold: true, sessions: vec![(56, session.clone(), 0x33)] };
+        a.share_region(Some(view.clone()));
+        let untouched = solo_image(&ra);
+        let mut image = untouched.clone();
+        a.compose_regions(&mut image);
+        assert_eq!(image, untouched, "a player alone keeps the record their connection built");
+
+        b.join(0, &join_request(HOST, 0xB, 1)).unwrap();
+        assert!(a.take_changed());
+        b.share_region(Some(RegionView { region: 56, token: 1, standing: None, public: true, threshold: false, sessions: vec![] }));
+        assert!(a.take_changed(), "A re-publishes when B's area changes");
+        groups.lock().unwrap().get(HOST).unwrap().compose_regions(&mut image, true);
+        let record = |image: &[u8], i: usize| image[RM::PAH_REGIONS + i * RM::PAH_REGION_STRIDE..][..RM::PAH_REGION_STRIDE].to_vec();
+        let id = |r: &[u8]| u32::from_le_bytes(r[..4].try_into().unwrap());
+        let r = record(&image, 0);
+        assert_eq!((id(&r), &r[RM::PAH_PEER_TOKENS..RM::PAH_PEER_TOKENS + 2]), (56, &[3u8, 1][..]));
+        assert_eq!((r[RM::PAH_AMBASSADOR_PEER], r[RM::PAH_REGION_PUBLIC], r[RM::PAH_REGION_THRESHOLD]), (0, 1, 1));
+        assert_eq!(r[RM::PAH_ADVERTISED_SESSION..][..session.len()], session[..], "B is told the session A opened");
+        assert_eq!(r[RM::PAH_ADVERTISED_HOST], 0x33);
+        assert_eq!(id(&record(&image, 1)), u32::MAX);
+
+        // A heads for 48 and still stands in 56: 56 keeps both tokens and the session.
+        a.share_region(Some(RegionView { region: 48, token: 4, standing: Some((56, 3)), ..view.clone() }));
+        groups.lock().unwrap().get(HOST).unwrap().compose_regions(&mut image, true);
+        let (first, second) = (record(&image, 0), record(&image, 1));
+        assert_eq!((id(&first), id(&second)), (48, 56));
+        assert_eq!((first[RM::PAH_PEER_TOKENS], first[RM::PAH_PEER_TOKENS + 1]), (4, 0));
+        assert_eq!(second[RM::PAH_PEER_TOKENS..][..2], [3, 1]);
+        assert_eq!((second[RM::PAH_REGION_PUBLIC], second[RM::PAH_ADVERTISED_HOST]), (1, 0x33));
+
+        // A moves on: two records, and B's area keeps the session A left open.
+        view.region = 48;
+        a.share_region(Some(view));
+        groups.lock().unwrap().get(HOST).unwrap().compose_regions(&mut image, true);
+        let (first, second) = (record(&image, 0), record(&image, 1));
+        assert_eq!((id(&first), id(&second), id(&record(&image, 2))), (48, 56, u32::MAX));
+        assert_eq!((second[RM::PAH_PEER_TOKENS], second[RM::PAH_PEER_TOKENS + 1], second[RM::PAH_AMBASSADOR_PEER]), (0, 1, 1));
+        assert_eq!(second[RM::PAH_ADVERTISED_HOST], 0x33);
     }
 
     #[test]

@@ -18,7 +18,17 @@ pub const MAX_MESSAGE: usize = 70_000;
 /// Largest handshake text frame.
 pub const MAX_HANDSHAKE: usize = 4096;
 /// The session names a tester may ask for; each has its own server settings.
-pub const SESSIONS: [&str; 3] = ["orbit", "mission1", "tower"];
+pub const SESSIONS: [&str; 5] = ["orbit", "mission1", "tower", SHARED_SESSION, TEST_SHARED_SESSION];
+/// The session every tester joins together: one server set (owned by this name, not by a tester)
+/// and a peer number per player.
+pub const SHARED_SESSION: &str = "together";
+/// The same for the Test servers: a second set with its own players and Guardians, for tester keys only.
+pub const TEST_SHARED_SESSION: &str = "test-together";
+
+/// The shared set this session (or set owner) name stands for; None for a tester's own.
+pub fn shared_set(name: &str) -> Option<&'static str> {
+    [SHARED_SESSION, TEST_SHARED_SESSION].into_iter().find(|s| *s == name)
+}
 
 pub enum WsIn {
     Text(String),
@@ -149,6 +159,16 @@ pub struct Ack {
     pub activity: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The server carries OPEN_ITEMS streams (`--items-port`). Absent from the JSON when false, and
+    /// an older client ignores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub items: bool,
+    /// This player's number in the shared set (1..=12); only a shared session has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer: Option<u8>,
+    /// The online name this player has in the shared set, where every player needs their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player: Option<String>,
 }
 
 /// If the session future is cancelled (server shutdown), its tasks must not outlive it.

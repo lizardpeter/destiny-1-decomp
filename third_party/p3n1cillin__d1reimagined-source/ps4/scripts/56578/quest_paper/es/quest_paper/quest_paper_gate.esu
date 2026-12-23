@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es${world}${name}.esu
+#
+# A warp gate as the bundle keeps it (row <name>._squad, with a member row of its own). The script
+# places the squad and does not wait on it; the gate's own member is not written. Our name for the
+# class.
+
+squad _squad
+
+def place_all():
+    _squad.place()

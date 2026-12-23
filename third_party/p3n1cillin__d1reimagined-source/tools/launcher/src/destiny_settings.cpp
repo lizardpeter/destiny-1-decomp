@@ -8,15 +8,18 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <string>
 #include <vector>
 
 #include "d1l/account.h"
 #include "d1l/bindings.h"
+#include "d1l/file_guard.h"
 #include "d1l/hosted.h"
 #include "d1l/json.h"
 #include "d1l/session.h"
+#include "d1l/terms.h"
 #include "d1l/upload.h"
 #include "hosted_win.h"
 #include "setup_wizard.h"
@@ -43,11 +46,15 @@ struct Mode {
     const char* label;
 };
 const Mode kModes[] = {{"", "Emulator default"}, {"off", "Windowed"}, {"borderless", "Borderless"}, {"exclusive", "Exclusive"}};
-// D1_FPS: -1 = unset (the session's default, 60), 0 = uncapped.
-const int kRates[] = {-1, 60, 90, 120, 144, 165, 240, 0};
+// D1_FPS: -2 = match the monitor (refresh - 3), -1 = unset (the session's default, 60), 0 = uncapped.
+const int kRates[] = {-1, d1l::kFpsMatchMonitor, 30, 60, 90, 100, 120, 144, 165, 240, 0};
 const char* const kGuards[] = {"Off", "Quick guard", "Keep game speed"};
 
 constexpr size_t kField = 32;
+
+// The tester terms as the caller last told (setTermsStatus); kept when the screen is opened again.
+bool termsAcceptedNow = false;
+std::string termsVersionNow;
 
 struct State {
     bool open = false;
@@ -55,19 +62,25 @@ struct State {
     int tab = 0;  // 0 Display, 1 Controls, 2 Keys, 3 Servers (tester release only)
     bool tester = false;       // a tester release: the Servers tab shows
     int servers = 0;           // 0 our servers (D1_SERVERS=hosted), 1 this PC (local)
-    bool autoReports = true;   // D1_LAUNCHER_AUTO_REPORTS (tester release): send crash and run reports automatically
+    bool termsReadRequest = false;      // "Read" on the Tester terms row was pressed
+    bool termsWithdrawRequest = false;  // "Withdraw" was pressed (the caller confirms first)
     bool keyRequest = false;   // "Change key" was pressed: Setup opens at the key box when this screen closes
     std::string keyMasked;     // the saved key as shown ("" when none)
     std::string guardian, started;  // the saved account as shown (account.json): the name and "Started: fresh" ("" when none)
     bool renameRequest = false;     // "Change name..." was pressed
+    bool startOverRequest = false;  // "Start over on This PC" was pressed (the caller confirms first)
     int resolution = 0, mode = 0, rate = 0, guard = 0;
+    // The mouse values as loaded: a change here beats what the F10 panel kept (d1video.json) for that value.
+    std::string loadedLook, loadedAim;
+    bool loadedInvert = false;
     char floorFps[kField] = "", lookSens[kField] = "", aimSens[kField] = "";
-    bool showFps = false, towerNpcs = false, pcLayout = false, prompts = false, invertY = false;
+    bool showFps = false, towerNpcs = false, pcLayout = false, prompts = false, invertY = false, teleport = false, fps60 = false, native = false, startItems = false, autoReports = true, discord = true;
     std::map<std::string, std::string> keys;   // action id -> key name
     std::map<std::string, std::string> knobs;  // the file as read: keys the window does not own are kept
     int capturing = -1;                        // index into bindActions(), or -1
     std::string hint, pcInfo;
-    float scroll = 0.0f;
+    float scroll = 0.0f;       // the page card's scroll (screen px)
+    float contentH = 0.0f;     // the height the current page drew last frame (screen px)
 } s;
 
 std::wstring settingsPath() {
@@ -135,9 +148,18 @@ void applyValues(const d1l::LauncherSettings& v) {
     s.pcLayout = v.pcLayout;
     s.invertY = v.invertY;
     s.towerNpcs = v.towerNpcs;
+    s.teleport = v.teleport;
+    s.fps60 = v.fps60;
+    s.native = v.native;
+    s.startItems = v.startItems;
+    s.autoReports = v.autoReports;
+    s.discord = v.discord;
     s.prompts = v.kbmPrompts;
     copyTo(s.lookSens, v.lookSens);
     copyTo(s.aimSens, v.adsSens);
+    s.loadedLook = v.lookSens;
+    s.loadedAim = v.adsSens;
+    s.loadedInvert = v.invertY;
 }
 
 void refreshAccountFields() {
@@ -162,7 +184,6 @@ void load() {
         s.servers = d1l::serversFor(it == s.knobs.end() ? std::string_view() : std::string_view(it->second), true) == d1l::Servers::Hosted ? 0 : 1;
         s.keyMasked = d1_hosted::keyState().masked;
         refreshAccountFields();
-        s.autoReports = d1l::autoReportsEnabled(s.knobs);
     }
 }
 
@@ -181,7 +202,7 @@ std::string save() {
         }
     }
     const Resolution r = kResolutions[std::clamp(s.resolution, 0, static_cast<int>(std::size(kResolutions)) - 1)];
-    d1l::LauncherSettings v;
+    d1l::LauncherSettings v = d1l::settingsFromKnobs(s.knobs);  // a setting with no row here (the game language) keeps its saved value
     v.width = r.w;
     v.height = r.h;
     v.fullscreen = kModes[std::clamp(s.mode, 0, static_cast<int>(std::size(kModes)) - 1)].knob;
@@ -193,19 +214,41 @@ std::string save() {
     v.kbmPrompts = s.prompts;
     v.invertY = s.invertY;
     v.towerNpcs = s.towerNpcs;
+    v.teleport = s.teleport;
+    v.fps60 = s.fps60;
+    v.native = s.native;
+    v.startItems = s.startItems;
+    v.autoReports = s.autoReports;
+    v.discord = s.discord;
     v.lookSens = look;
     v.adsSens = aim;
 
     std::string problems;
+    // The emulator uses the F10 panel's saved sensitivities and invert Y only when the knobs are unset, so a value changed
+    // here must not be put back by d1video.json at the next start: the kept value is dropped.
+    const bool dropLook = look != s.loadedLook, dropAim = aim != s.loadedAim, dropInvert = s.invertY != s.loadedInvert;
+    if ((dropLook || dropAim || dropInvert) && !settingsPath().empty()) {
+        const std::wstring base = settingsPath();
+        const std::wstring keep = base.substr(0, base.find_last_of(L'\\')) + L"\\d1video.json";
+        const std::string kept = d1lw::readFile(keep);
+        if (!kept.empty()) {
+            const std::string left = d1l::withoutMouseKeys(kept, dropLook, dropAim, dropInvert);
+            if (left != kept && !d1l::writeDurable(std::filesystem::path(keep), left)) problems += "The F10 panel's kept values could not be updated.\n";
+        }
+    }
+    s.loadedLook = look;
+    s.loadedAim = aim;
+    s.loadedInvert = s.invertY;
     // The knobs: what was in the file, with the ones this window owns replaced.
     std::map<std::string, std::string> knobs = s.knobs;
     for (const auto& [k, val] : d1l::settingsToKnobs(v)) knobs[k] = val;
+    // An empty line would read as "set" in the session script, and an older D1_DISCORD=0 would keep the switch off after it is turned on.
+    if (const auto it = knobs.find("D1_DISCORD"); it != knobs.end() && (it->second.empty() || (v.discord && it->second == "0"))) knobs.erase(it);
     // "Default" frame rate writes no D1_FPS line: an empty one would unset the session profile's own default (60).
-    if (v.fps < 0) knobs.erase("D1_FPS");
+    if (v.fps == -1) knobs.erase("D1_FPS");
     // Which servers (a tester release only): written whichever is chosen, so the choice stays when a later release changes the default.
     if (s.tester) {
         knobs[d1l::kKnobServers] = d1l::serversKnobValue(s.servers == 0 ? d1l::Servers::Hosted : d1l::Servers::Local);
-        knobs[d1l::kKnobAutoReports] = s.autoReports ? "1" : "0";
     }
     const std::wstring file = settingsPath();
     bool ok = !file.empty();
@@ -241,15 +284,17 @@ void assignKey(const std::string& key) {
     s.keys[id] = key;
 }
 
-constexpr const char* kKeysHint = "Click a key to change it, then press the new one.";
+constexpr const char* kKeysHint = "Click a key to change it, then press the new one, Mouse 4 or 5, or turn the wheel.";
 
 // --- drawing --------------------------------------------------------------------------------------------------
+// Every page draws from its top-left corner `min` downwards and returns the y of the bottom of what it drew; the card scrolls when that is
+// lower than the card (a short window, a long page), so no row ever spills out of it.
 
 constexpr float kRowH = 52.0f, kLabelW = 178.0f;
 
-// A labelled group of choice chips on one line. True when the choice changed.
+// A labelled group of choice chips on one line. True when the choice changed. `rightEdge` (when given) gets the x after the last chip.
 bool chipRow(const char* id, ImDrawList* dl, float x, float y, const char* label, const std::vector<std::string>& options, int& selected,
-             int disabledOption = -1) {
+             int disabledOption = -1, float* rightEdge = nullptr) {
     const float h = S(kRowH), cy = y + h * 0.5f;
     drawTextMid(dl, fonts.inter600, ds::body - 1, x, cy, colour::text, label);
     float cx = x + S(kLabelW);
@@ -263,88 +308,142 @@ bool chipRow(const char* id, ImDrawList* dl, float x, float y, const char* label
         }
         cx += cw + S(8);
     }
+    if (rightEdge) *rightEdge = std::max(*rightEdge, cx - S(8));
     return changed;
 }
 
-// A labelled text field with a note beside it.
-void fieldRow(const char* id, ImDrawList* dl, float x, float y, const char* label, char* buffer, const char* note, const char* hint) {
+// A labelled text field with a note beside it. `rightEdge` gets the x after the note.
+void fieldRow(const char* id, ImDrawList* dl, float x, float y, const char* label, char* buffer, const char* note, const char* hint, float* rightEdge = nullptr) {
     const float h = S(kRowH), cy = y + h * 0.5f;
     drawTextMid(dl, fonts.inter600, ds::body - 1, x, cy, colour::text, label);
     const float fw = S(112);
     textField(id, ImVec2(x + S(kLabelW), cy - S(ds::medium) * 0.5f), fw, buffer, kField, true, false, hint);
     drawTextMid(dl, fonts.inter400, ds::caption, x + S(kLabelW) + fw + S(14), cy, colour::muted, note);
+    if (rightEdge) *rightEdge = std::max(*rightEdge, x + S(kLabelW) + fw + S(14) + textWidth(fonts.inter400, ds::caption, note));
 }
 
-void displayPage(ImDrawList* dl, ImVec2 min, ImVec2 max) {
+// A value shown in a box shaped like a field but not one to type in (the saved key, the Guardian's name). It says so: the hand cursor and the
+// border on hover show it is pressed, and pressing it does what the button beside it does (opens the box that changes the value).
+bool valueBox(const char* id, ImVec2 pos, float width, const char* text, bool enabled) {
+    const float h = S(ds::medium);
+    ImGui::SetCursorScreenPos(pos);
+    const bool clicked = ImGui::InvisibleButton(id, ImVec2(width, h));
+    const bool hovered = ImGui::IsItemHovered() && enabled;
+    if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 max(pos.x + width, pos.y + h);
+    dl->AddRectFilled(pos, max, rgba(255, 255, 255, hovered ? 0.10f : 0.07f), S(ds::rInput));
+    dl->AddRect(pos, max, hovered ? colour::borderStrong : rgba(255, 255, 255, 0.18f), S(ds::rInput), 0, S(1));
+    const std::string shown = clipText(fonts.inter400, ds::body, text, width - S(32));
+    drawTextMid(dl, fonts.inter400, ds::body, pos.x + S(16), pos.y + h * 0.5f, colour::secondary, shown.c_str());
+    return clicked && enabled;
+}
+
+// The text under the choices of the Display tab (what the PC is, what the choices mean), as one block of `w` screen px at (x, y).
+// Returns the y after it.
+float displayNotes(ImDrawList* dl, float x, float y, float w) {
+    const float cardH = S(120);
+    drawPanel(dl, ImVec2(x, y), ImVec2(x + w, y + cardH), S(ds::rInput), 0.04f);
+    drawText(dl, fonts.inter600, 11.5f, ImVec2(x + S(16), y + S(14)), colour::gold, "THIS PC");
+    std::vector<std::string> lines = wrapText(fonts.inter400, ds::caption, s.pcInfo.c_str(), w - S(32));
+    float ly = y + S(38);
+    for (size_t i = 0; i < lines.size() && i < 4; ++i) {
+        drawTextClipped(dl, fonts.inter400, ds::caption, ImVec2(x + S(16), ly), colour::secondary, lines[i].c_str(), w - S(32));
+        ly += S(19);
+    }
+    y += cardH + S(16);
+    return y + drawParagraph(dl, fonts.inter400, ds::caption, ImVec2(x, y), colour::muted,
+                             "The game was made for 30 fps. A higher target uses the emulator's engine clock: \"Quick guard\" is recommended if the "
+                             "game runs in slow motion below your target, and \"Keep game speed\" keeps game time at real time. 1920 \xC3\x97 1080 is "
+                             "recommended; higher render sizes can misalign the Director UI and switch on the emulator's D1 Video controls. Everything "
+                             "applies at the next start.",
+                             w, Align::Left, 1.45f);
+}
+
+float displayPage(ImDrawList* dl, ImVec2 min, ImVec2 max) {
     const float pad = S(28), x = min.x + pad;
     float y = min.y + S(12);
     std::vector<std::string> sizes, modes, rates, guards;
     for (const Resolution& r : kResolutions) sizes.push_back(r.label);
     for (const Mode& m : kModes) modes.push_back(m.label);
-    for (const int r : kRates) rates.push_back(r < 0 ? "Default" : r == 0 ? "Uncapped" : std::to_string(r));
+    for (const int r : kRates) rates.push_back(r == -1 ? "Default" : r == d1l::kFpsMatchMonitor ? "Match my monitor" : r == 0 ? "Uncapped" : std::to_string(r));
     for (const char* g : kGuards) guards.push_back(g);
-    chipRow("##res", dl, x, y, "Render size", sizes, s.resolution);
+    float right = x + S(480);  // how far right the rows reach: the toggles' width, or a longer row of chips
+    chipRow("##res", dl, x, y, "Render size", sizes, s.resolution, -1, &right);
     y += S(kRowH);
-    chipRow("##mode", dl, x, y, "Window mode", modes, s.mode);
+    chipRow("##mode", dl, x, y, "Window mode", modes, s.mode, -1, &right);
     y += S(kRowH);
-    chipRow("##rate", dl, x, y, "Frame rate target", rates, s.rate);
+    chipRow("##rate", dl, x, y, "Frame rate target", rates, s.rate, -1, &right);
     y += S(kRowH);
-    chipRow("##guard", dl, x, y, "Keep game speed", guards, s.guard);
+    chipRow("##guard", dl, x, y, "Keep game speed", guards, s.guard, -1, &right);
     y += S(kRowH);
-    fieldRow("##floor", dl, x, y, "Lowest frame rate", s.floorFps, "10 to 60. Empty uses 30.", "30");
+    fieldRow("##floor", dl, x, y, "Lowest frame rate", s.floorFps, "10 to 60. Empty uses 30.", "30", &right);
     y += S(kRowH);
     const float rowW = S(480);
-    toggle("##showfps", ImVec2(x, y), rowW, "Show the frame rate", "A counter in the corner of the game", s.showFps);
-    y += S(60);
-    toggle("##towernpcs", ImVec2(x, y), rowW, "Tower characters (experimental)", "Places the characters of all three Tower areas", s.towerNpcs);
-
-    // Right: this PC, and what the choices mean.
-    const float cx = x + S(kLabelW + 650), cw = max.x - pad - cx;
-    if (cw > S(200)) {
-        const float top = min.y + S(20);
-        float ty = top;
-        const float cardH = S(120);
-        drawPanel(dl, ImVec2(cx, ty), ImVec2(cx + cw, ty + cardH), S(ds::rInput), 0.04f);
-        drawText(dl, fonts.inter600, 11.5f, ImVec2(cx + S(16), ty + S(14)), colour::gold, "THIS PC");
-        std::vector<std::string> lines = wrapText(fonts.inter400, ds::caption, s.pcInfo.c_str(), cw - S(32));
-        float ly = ty + S(38);
-        for (size_t i = 0; i < lines.size() && i < 4; ++i) {
-            drawTextClipped(dl, fonts.inter400, ds::caption, ImVec2(cx + S(16), ly), colour::secondary, lines[i].c_str(), cw - S(32));
-            ly += S(19);
-        }
-        ty += cardH + S(16);
-        drawParagraph(dl, fonts.inter400, ds::caption, ImVec2(cx, ty), colour::muted,
-                      "The game was made for 30 fps. A higher target uses the emulator's engine clock: \"Quick guard\" is recommended if the "
-                      "game runs in slow motion below your target, and \"Keep game speed\" keeps game time at real time. 1920 \xC3\x97 1080 is "
-                      "recommended; higher render sizes can misalign the Director UI and switch on the emulator's D1 Video controls. Everything "
-                      "applies at the next start.",
-                      cw, Align::Left, 1.45f);
+    struct Toggle {
+        const char* id;
+        const char* label;
+        const char* hint;
+        bool* value;
+    };
+    const Toggle toggles[] = {{"##showfps", "Show the frame rate", "A counter in the corner of the game", &s.showFps},
+                              {"##discord", "Show what I'm playing in Discord",
+                               "Discord rich presence: \"Playing Project Tiger\" with where you are (In orbit, The Tower, a mission). Discord's own activity sharing must be on too.",
+                               &s.discord},
+                              {"##towernpcs", "Tower characters (This PC servers)", "Places the characters of all three Tower areas", &s.towerNpcs},
+                              {"##fps60", "Frame rate above 30 (experimental)",
+                               "Uses the 60 Hz game clock so the in-game frame-rate setting can go above 30. Known issue: a crash in the first mission between the Breach and the Divide (#662).",
+                               &s.fps60},
+                              {"##native", "Run without the emulator (experimental)",
+                               "Plays on Our servers or the Test server with Project Tiger's own game runner instead of the emulator. It uses the 60 Hz game clock, as Frame rate above 30 does (the rate is set in the game's F10 panel). Needs this release's native files; without them Play uses the emulator.",
+                               &s.native},
+                              {"##startitems", "Start the item manager with the launcher (Test server only)",
+                               "On a Test server Play on This PC, the item manager starts and opens in your browser when you press Play.",
+                               &s.startItems},
+                              {"##teleport", "F10 test teleport (Test server only)",
+                               "Adds a Teleport forward button to the in-game F10 panel, for getting past stuck doors and checking load zones. It works on the Test server only; Our servers and This PC ignore it.", &s.teleport}};
+    // Only a release that has the native files (bin\\native) offers to run them.
+    static const bool hasNative = GetFileAttributesW((d1lw::ownExeDir() + L"\\bin\\native\\shadPS4.exe").c_str()) != INVALID_FILE_ATTRIBUTES;
+    for (const Toggle& t : toggles) {
+        if (t.value == &s.native && !hasNative) continue;
+        toggle(t.id, ImVec2(x, y), rowW, t.label, t.hint, *t.value);
+        y += toggleHeight(t.hint, rowW) + S(4);
     }
+
+    // This PC and what the choices mean: beside the rows when there is room to the right of the longest of them, else below them.
+    const float cx = right + S(32), cw = max.x - pad - cx;
+    if (cw >= S(260)) {
+        const float bottom = displayNotes(dl, cx, min.y + S(20), cw);
+        return std::max(y, bottom);
+    }
+    return displayNotes(dl, x, y + S(8), std::min(max.x - pad - x, S(760)));
 }
 
-void controlsPage(ImDrawList* dl, ImVec2 min, ImVec2 max) {
+float controlsPage(ImDrawList* dl, ImVec2 min, ImVec2 max) {
     const float pad = S(28), x = min.x + pad;
     float y = min.y + S(12);
     const float rowW = S(480);
     toggle("##pc", ImVec2(x, y), rowW, "The PC layout", "Keys, mouse look and the mouse in menus", s.pcLayout);
-    y += S(60);
+    y += toggleHeight("x", rowW) + S(4);
     toggle("##prompts", ImVec2(x, y), rowW, "Keyboard keys in the game's prompts", "Experimental: shows your keys instead of pad buttons", s.prompts);
-    y += S(60);
+    y += toggleHeight("x", rowW) + S(4);
     toggle("##invert", ImVec2(x, y), rowW, "Invert vertical look", nullptr, s.invertY);
-    y += S(52);
+    y += toggleHeight(nullptr, rowW) + S(8);
     fieldRow("##look", dl, x, y, "Look sensitivity", s.lookSens, "Empty uses the default.", "1");
     y += S(kRowH);
     fieldRow("##aim", dl, x, y, "Aim sensitivity", s.aimSens, "Empty uses the default.", "1");
+    y += S(kRowH);
+    const char* note =
+        "With the PC layout on, the mouse looks, fires and aims, and Esc opens the game's menu. Change the keys on the Keys tab. "
+        "Sensitivity is a number above 0 (for example 1 or 0.6).";
     const float cx = x + S(660), cw = max.x - pad - cx;
-    if (cw > S(200)) {
-        drawParagraph(dl, fonts.inter400, ds::caption, ImVec2(cx, min.y + S(20)), colour::muted,
-                      "With the PC layout on, the mouse looks, fires and aims, and Esc opens the game's menu. Change the keys on the Keys tab. "
-                      "Sensitivity is a number above 0 (for example 1 or 0.6).",
-                      cw, Align::Left, 1.45f);
+    if (cw >= S(260)) {
+        return std::max(y, min.y + S(20) + drawParagraph(dl, fonts.inter400, ds::caption, ImVec2(cx, min.y + S(20)), colour::muted, note, cw, Align::Left, 1.45f));
     }
+    return y + S(8) + drawParagraph(dl, fonts.inter400, ds::caption, ImVec2(x, y + S(8)), colour::muted, note, std::min(max.x - pad - x, S(760)), Align::Left, 1.45f);
 }
 
-void keysPage(ImDrawList* dl, ImVec2 min, ImVec2 max) {
+float keysPage(ImDrawList* dl, ImVec2 min, ImVec2 max) {
     const float pad = S(28);
     const auto& actions = d1l::bindActions();
     const int perCol = static_cast<int>((actions.size() + 1) / 2);
@@ -358,13 +457,14 @@ void keysPage(ImDrawList* dl, ImVec2 min, ImVec2 max) {
         const float kw = S(170);
         if (chip((std::string("##key") + std::to_string(i)).c_str(), ImVec2(x + colW - kw, cy - S(18)), ImVec2(kw, S(36)), key.c_str(), waiting)) {
             s.capturing = static_cast<int>(i);
-            s.hint = "Press the key for this action. Esc cancels.";
+            s.hint = "Press the key, Mouse 4 or 5, or turn the wheel. Esc cancels.";
         }
     }
+    return min.y + S(10) + static_cast<float>(perCol) * rowH;
 }
 
 // Servers (a tester release only): where the game's servers are, and the tester key.
-void serversPage(ImDrawList* dl, ImVec2 min, ImVec2) {
+float serversPage(ImDrawList* dl, ImVec2 min, ImVec2) {
     const float pad = S(28), x = min.x + pad;
     float y = min.y + S(12);
     const bool wine = d1_hosted::underWine();  // Linux: This PC cannot run, so its chip is off and the line says why
@@ -373,39 +473,79 @@ void serversPage(ImDrawList* dl, ImVec2 min, ImVec2) {
     drawTextMid(dl, fonts.inter400, ds::caption, x + S(kLabelW), y, colour::muted,
                 wine ? d1l::kThisPcNeedsWindows : "\"This PC\" needs the one-time network setup and prepared game data.");
     y += S(44);
-    // The key: its masked text, and the button that opens the key box.
+    // The key: its masked text, and the button that opens the key box. The box is a value, not a field (valueBox): pressing it opens the key box too.
     const float h = S(kRowH), cy = y + h * 0.5f;
     drawTextMid(dl, fonts.inter600, ds::body - 1, x, cy, colour::text, "Tester key");
     const std::string shown = s.keyMasked.empty() ? std::string("No key saved yet") : s.keyMasked;
     const float fx = x + S(kLabelW), fw = S(420);
-    char box[128];
-    std::snprintf(box, sizeof box, "%s", shown.c_str());
-    textField("##keyshown", ImVec2(fx, cy - S(ds::medium) * 0.5f), fw, box, sizeof box, true, true);
-    if (button("##changekey", ImVec2(fx + fw + S(12), cy - S(ds::medium) * 0.5f), ImVec2(S(140), S(ds::medium)), s.keyMasked.empty() ? "Add key" : "Change key",
+    const bool keyBoxPressed = valueBox("##keyshown", ImVec2(fx, cy - S(ds::medium) * 0.5f), fw, shown.c_str(), true);
+    if ((button("##changekey", ImVec2(fx + fw + S(12), cy - S(ds::medium) * 0.5f), ImVec2(S(140), S(ds::medium)), s.keyMasked.empty() ? "Add key" : "Change key",
+                ButtonKind::Outline).pressed || keyBoxPressed) && !s.preview) {
+        s.keyRequest = true;
+    }
+    if (button("##signindiscord", ImVec2(fx + fw + S(12 + 140 + 12), cy - S(ds::medium) * 0.5f), ImVec2(S(200), S(ds::medium)), "Sign in with Discord",
                ButtonKind::Outline).pressed && !s.preview) {
+        d1l_wizard::requestDiscordSignIn();  // Setup opens at the key box and starts the sign-in there
         s.keyRequest = true;
     }
     y += S(kRowH);
     if (s.servers == 0) {  // the Guardian of our servers: the name (read only here) and the button that opens the dialog
         const float gcy = y + h * 0.5f;
         drawTextMid(dl, fonts.inter600, ds::body - 1, x, gcy, colour::text, "Guardian");
-        char name[64];
-        std::snprintf(name, sizeof name, "%s", s.guardian.empty() ? "Not chosen yet" : s.guardian.c_str());
-        textField("##guardianshown", ImVec2(fx, gcy - S(ds::medium) * 0.5f), fw, name, sizeof name, true, true);
-        if (button("##renameguardian", ImVec2(fx + fw + S(12), gcy - S(ds::medium) * 0.5f), ImVec2(S(140), S(ds::medium)), "Change name\xE2\x80\xA6",
-                   ButtonKind::Outline, !s.guardian.empty()).pressed && !s.preview) {
+        const bool nameBoxPressed =
+            valueBox("##guardianshown", ImVec2(fx, gcy - S(ds::medium) * 0.5f), fw, s.guardian.empty() ? "Not chosen yet" : s.guardian.c_str(), !s.guardian.empty());
+        if ((button("##renameguardian", ImVec2(fx + fw + S(12), gcy - S(ds::medium) * 0.5f), ImVec2(S(140), S(ds::medium)), "Change name\xE2\x80\xA6",
+                    ButtonKind::Outline, !s.guardian.empty()).pressed || nameBoxPressed) && !s.preview) {
             s.renameRequest = true;
         }
         const std::string note = !s.started.empty() ? s.started : std::string("You choose a name the first time you play on our servers.");
         drawTextMid(dl, fonts.inter400, ds::caption, fx, gcy + S(36), colour::muted, note.c_str());
         y += S(kRowH) + S(16);
     }
-    y += S(20);
-    toggle("##autoreports", ImVec2(x, y), S(560), "Send crash and run reports automatically",
-           "Sends redacted logs when a session fails or ends (turn off to send only by hand)", s.autoReports);
+    // A new Guardian on This PC: the saved one is set aside (the caller asks first), so the next Play there opens character creation.
+    if (s.servers == 1) {
+        const float scy = y + h * 0.5f;
+        drawTextMid(dl, fonts.inter600, ds::body - 1, x, scy, colour::text, "New Guardian");
+        if (button("##startover", ImVec2(fx, scy - S(ds::medium) * 0.5f), ImVec2(S(250), S(ds::medium)), "Start over on This PC\xE2\x80\xA6", ButtonKind::Outline).pressed && !s.preview) {
+            s.startOverRequest = true;
+        }
+        drawTextMid(dl, fonts.inter400, ds::caption, fx, scy + S(36), colour::muted, "Sets the saved Guardian aside; the next Play on This PC opens character creation. Nothing is deleted.");
+        y += S(kRowH) + S(16);
+    }
+    // The tester terms: accepting them turns on the play trace and the automatic reports; withdrawing turns both off (Play is never locked).
+    // "Automatic reports" is a separate switch: off, nothing is sent by itself (the play trace is still recorded while the terms are accepted). Read opens them, with Accept when they are not accepted. The caller confirms a withdraw (takeTermsWithdrawRequest).
+    {
+        const float tcy = y + h * 0.5f;
+        drawTextMid(dl, fonts.inter600, ds::body - 1, x, tcy, colour::text, "Tester terms");
+        const float bw = S(140), bh = S(ds::medium), by = tcy - bh * 0.5f;
+        if (button("##readterms", ImVec2(fx, by), ImVec2(bw, bh), "Read", ButtonKind::Outline).pressed && !s.preview) s.termsReadRequest = true;
+        if (button("##withdrawterms", ImVec2(fx + bw + S(12), by), ImVec2(bw, bh), "Withdraw", ButtonKind::Outline, termsAcceptedNow).pressed && !s.preview) {
+            s.termsWithdrawRequest = true;
+        }
+        const std::string note = termsAcceptedNow ? "Accepted (version " + termsVersionNow + "). Play traces are on, and automatic reports unless switched off below."
+                                                  : std::string(d1l::kTermsNotAcceptedLine);
+        drawTextMid(dl, fonts.inter400, ds::caption, fx, tcy + S(36), colour::muted, note.c_str());
+        y += S(kRowH) + S(16);
+    }
+    // Automatic reports: on while the terms are accepted unless switched off here. Manual Send works either way.
+    const char* const autoHint = "Sends a redacted report (with the play trace) when a start fails, the game crashes, or a session ends. Only while the tester terms are accepted. Send report\xE2\x80\xA6 on the home screen always works.";
+    toggle("##autoreports", ImVec2(x, y), S(620), "Automatic reports", autoHint, s.autoReports, termsAcceptedNow);
+    y += toggleHeight(autoHint, S(620)) + S(8);
+    return y + S(4);
 }
 
 }  // namespace
+
+bool takeStartOverRequest() {
+    const bool asked = s.startOverRequest;
+    s.startOverRequest = false;
+    return asked;
+}
+
+std::string savedGuardianName() {
+    d1l::Account a;
+    return d1_hosted::loadAccountCache(a) ? a.name : std::string();
+}
 
 bool takeRenameRequest() {
     const bool asked = s.renameRequest;
@@ -416,6 +556,23 @@ bool takeRenameRequest() {
 std::string guardianName() { return s.guardian; }
 
 void refreshAccount() { refreshAccountFields(); }
+
+void setTermsStatus(bool accepted, const std::string& version) {
+    termsAcceptedNow = accepted;
+    termsVersionNow = version;
+}
+
+bool takeTermsReadRequest() {
+    const bool asked = s.termsReadRequest;
+    s.termsReadRequest = false;
+    return asked;
+}
+
+bool takeTermsWithdrawRequest() {
+    const bool asked = s.termsWithdrawRequest;
+    s.termsWithdrawRequest = false;
+    return asked;
+}
 
 bool takeKeyRequest() {
     const bool asked = s.keyRequest;
@@ -433,7 +590,7 @@ void open() {
     load();
 }
 
-void preview(int tab, int capturing) {
+void preview(int tab, int capturing, bool scrolledToEnd) {
     s = State{};
     s.open = true;
     s.preview = true;
@@ -446,30 +603,39 @@ void preview(int tab, int capturing) {
         s.keyMasked = d1l::maskKey("d1t_ABCDEFGHJKMNPQRSTVWXYZ0123456789");
         s.guardian = "SampleGuardian";
         s.started = "Started: fresh";
+        setTermsStatus(true, "2026-12-11");  // a made-up accepted state
     }
     s.pcInfo = "Sample CPU, 8 cores\nSample graphics card\nDisplay: 1920 \xC3\x97 1080 at 60 Hz";
     s.capturing = capturing;
-    if (capturing >= 0) s.hint = "Press the key for this action. Esc cancels.";
+    if (scrolledToEnd) s.scroll = 100000.0f;  // clamped to the end by draw()
+    if (capturing >= 0) s.hint = "Press the key, Mouse 4 or 5, or turn the wheel. Esc cancels.";
 }
 
 bool preTranslate(const MSG& msg) {
     if (!s.open || s.capturing < 0) return false;
-    if (msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN) return false;
+    const std::string mouse = d1l::keyNameFromMouse(msg.message, msg.wParam);  // consumed here, so the page does not scroll
+    if (mouse.empty() && msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN) return false;
     const bool extended = (msg.lParam & (1 << 24)) != 0;
     unsigned vk = static_cast<unsigned>(msg.wParam);
     if (vk == VK_SHIFT) vk = MapVirtualKeyW((msg.lParam >> 16) & 0xFF, MAPVK_VSC_TO_VK_EX);  // left or right
-    if (vk == VK_ESCAPE) {
+    if (mouse.empty() && vk == VK_ESCAPE) {
         s.capturing = -1;
         s.hint = kKeysHint;
     } else {
-        const std::string key = d1l::keyNameFromVirtualKey(vk, extended);
+        const std::string key = mouse.empty() ? d1l::keyNameFromVirtualKey(vk, extended) : mouse;
         if (key.empty()) {
-            s.hint = "That key cannot be used (Esc, the function keys, Delete, keypad + and - and the mouse are reserved). Press another.";
+            s.hint = "That key cannot be used (Esc, the function keys, Delete, keypad + and - and the left, right and middle mouse buttons are reserved). Press another.";
             return true;
         }
+        // The PC layout's game layer presses square for Mouse 4 and circle for Mouse 5 as well, whatever is bound here.
+        const std::string_view control = d1l::bindActions()[static_cast<size_t>(s.capturing)].control;
+        const bool alsoReload = s.pcLayout && key == "sidebuttonback" && control != "square";
+        const bool alsoCrouch = s.pcLayout && key == "sidebuttonforward" && control != "circle";
         assignKey(key);
         s.capturing = -1;
-        s.hint = kKeysHint;
+        s.hint = alsoReload   ? "Bound. In game, Mouse 4 also reloads / interacts (part of the PC layout)."
+                 : alsoCrouch ? "Bound. In game, Mouse 5 also crouches (part of the PC layout)."
+                              : kKeysHint;
     }
     return true;
 }
@@ -495,6 +661,8 @@ bool draw(ImVec2 size) {
         const float tw = std::max(S(104), textWidth(fonts.inter600, ds::bodySm, kTabs[i]) + S(44));
         if (chip((std::string("##tab") + std::to_string(i)).c_str(), ImVec2(tx, y), ImVec2(tw, S(ds::compact)), kTabs[i], s.tab == i)) {
             s.tab = i;
+            s.scroll = 0.0f;
+            s.contentH = 0.0f;
             s.capturing = -1;
             s.hint = kKeysHint;
         }
@@ -506,10 +674,42 @@ bool draw(ImVec2 size) {
     const float barH = S(ds::large), barY = size.y - top - barH;
     const ImVec2 pmin(x0, y), pmax(right, barY - S(18));
     drawPanel(dl, pmin, pmax, S(ds::rPanel));
-    if (s.tab == 0) displayPage(dl, pmin, pmax);
-    else if (s.tab == 1) controlsPage(dl, pmin, pmax);
-    else if (s.tab == 3 && s.tester) serversPage(dl, pmin, pmax);
-    else keysPage(dl, pmin, pmax);
+    {
+        // The page is drawn from the card's top, moved up by the scroll, and clipped to the card: a page longer than the card (a short window)
+        // scrolls with the wheel instead of spilling past the border into the Save row. Its height is known after it is drawn, so the scroll
+        // limit is the one of the last frame.
+        const ImVec2 vmin(pmin.x, pmin.y + S(4)), vmax(pmax.x, pmax.y - S(4));
+        const float view = vmax.y - vmin.y;
+        const auto page = [&](ImVec2 origin) {
+            if (s.tab == 0) return displayPage(dl, origin, pmax);
+            if (s.tab == 1) return controlsPage(dl, origin, pmax);
+            if (s.tab == 3 && s.tester) return serversPage(dl, origin, pmax);
+            return keysPage(dl, origin, pmax);
+        };
+        if (s.contentH <= 0.0f) {  // the first frame of a page: measured once with nothing visible (under its own ids), so the limit is right from the start
+            ImGui::PushID("measure");
+            ImGui::PushClipRect(vmin, vmin, false);
+            s.contentH = page(ImVec2(pmin.x, pmin.y)) - pmin.y + S(8);
+            ImGui::PopClipRect();
+            ImGui::PopID();
+        }
+        const float maxScroll = std::max(0.0f, s.contentH - view);
+        const ImGuiIO& wio = ImGui::GetIO();
+        if (!modalOpen() && wio.MousePos.x >= pmin.x && wio.MousePos.x <= pmax.x && wio.MousePos.y >= pmin.y && wio.MousePos.y <= pmax.y) {
+            s.scroll -= wio.MouseWheel * S(48);
+        }
+        if (s.contentH > 0.0f) s.scroll = std::clamp(s.scroll, 0.0f, maxScroll);  // (the first frame of a page does not know its height yet)
+        ImGui::PushClipRect(vmin, vmax, true);
+        const ImVec2 origin(pmin.x, pmin.y - s.scroll);
+        const float bottom = page(origin);
+        ImGui::PopClipRect();
+        s.contentH = bottom - origin.y + S(8);
+        if (maxScroll > 0.0f) {  // the scroll thumb, at the card's right edge
+            const float th = std::max(S(28), view * view / s.contentH);
+            const float ty = vmin.y + (view - th) * (s.scroll / maxScroll);
+            dl->AddRectFilled(ImVec2(pmax.x - S(12), ty), ImVec2(pmax.x - S(6), ty + th), rgba(255, 255, 255, 0.4f), S(3));
+        }
+    }
 
     // The bar: Reset keys at the left of the Keys tab, Cancel and Save at the right.
     bool closeIt = false, saveIt = false;

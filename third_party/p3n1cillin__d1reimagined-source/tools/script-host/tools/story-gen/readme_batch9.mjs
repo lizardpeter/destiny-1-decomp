@@ -19,7 +19,7 @@ function readme(m) {
 
 BullShcript source for the story mission ${title} (world \`${world}\`; activity ${activity} and the activities that name the same world). It is **ours**: written for this
 project from the rows of the content export, with its start slice, phase and objective order and slice sequence taken from one run of the live capture (Xbox 360, build 51539) of this
-same world. It is not Bungie's script: the repo holds no script for this world; the restored sets were not read for this folder. The activity host starts it with its own start-only
+same world. It is not Bungie's script: the repo holds no script for this world. The activity host starts it with its own start-only
 stub otherwise. It is the mission's own folder: load it with \`D1_SCRIPTS_DIR_FOR=${world}=<this folder>\`. It is written the way the strikes were (#506,
 \`tools/script-host/tools/strike-gen\`) and the way the other story missions were (#515, #519); the generator is \`tools/script-host/tools/story-gen\` (\`${m.spec}\`).
 
@@ -39,7 +39,7 @@ client and no player. Nothing here says the mission works in game.
 
 The world's own group (\`0x4786c0e0\`, 21 rows: the lifetime, its timer, the scoreboard, \`players[0..15]\` and \`hard_wipe_globals\`; its name was not found among the names tried) is
 not in this folder. The script host writes the binder in memory from the rows (\`synthesiseLifetimeBinders\` in
-\`tools/script-host/src/scripts.mjs\`); the sidecar logs \`synthesised a lifetime binder for bundle 0x4786c0e0\`. No restored file is needed to load this folder.
+\`tools/script-host/src/scripts.mjs\`); the sidecar logs \`synthesised a lifetime binder for bundle 0x4786c0e0\`. No other file is needed to load this folder.
 
 ## Provenance of each thing
 
@@ -100,47 +100,34 @@ The compile tests need only BullShcript; the replays skip, saying so, without \`
 
 const RESTORATION = {
   world: "act_cosmo_m0_5_hangar",
-  title: "Restoration",
-  activity: 166,
-  spec: "restoration.mjs",
-  extraClass: "the placement class",
-  provenance: `**One run of the live capture (Xbox 360, build 51539) shows slice set 56 as the start** (\`delta_s\`, public), which matches the fixture.
+  text: `${HEAD}# Restoration (activity 166, build 56578)
 
-**One run of the live capture (Xbox 360, build 51539) shows the slice sequence:** 56, then 104 (\`delta_s\` is slice set 56, \`hangar\` 104). The mission host serves the phase bundle and the slice-104 content. The objective order in that run is \`capture\`: the first and second opening objectives (slice 56); the go-to-the-hangar objective (56, then 104); the loot objective (104); then the activity completes. Never served in that run: the third opening objective (\`obj_m0_5_o3\`) and the last phase's only objective (\`obj_m0_5_generic\`); they are not scripted (open).
+The \`act_cosmo_m0_5_hangar\` export supplies the objective, trigger, placement, filter, squad, task and sequence rows. The live build 51539 capture shows the opening interactions, travel from slice 56 to 104 and the six hangar squads that changed. The local Fukugen Daihon reference supplies the phase order, combat gates and pacing for build 56578. See [THIRD_PARTY.md](../../../../THIRD_PARTY.md).
 
-**The phase order is \`capture\` for the first two phases; the last is inferred.** The type-60 rows are the opening phase (\`cosmo_m0_5_phase00_delta_s\`), the hangar phase and a last hangar phase (\`cosmo_m0_5_phase02_hangar\`), which is placed last because its one objective is never served and ends at once.
+| Phase | Progress required |
+| --- | --- |
+| \`cosmo_m0_5_phase00_delta_s\` | Use \`obj_placement_m0_5_o1\` at the crash, then \`obj_placement_m0_5_o2\` at the beacon. Each placement's exported object import identifier matches its captured activity flag. Use clears the corresponding flag. |
+| \`cosmo_m0_5_phase01_hangar\` | Travel to the hangar and fire the location trigger on \`obj_m0_5_goto_hangar\`. Kill \`sq_amb_fallen_north_2\` and \`sq_amb_fallen_south_1\` after each appears. The travel objective clears when \`sq_amb_fallen_ultra\` appears. Kill the Ultra to finish the loot objective. |
+| \`cosmo_m0_5_phase02_hangar\` | Clear \`sq_amb_fallen_vandal_1\`, \`sq_amb_fallen_vandal_2\` and \`sq_amb_fallen_vandal_3\`. Each squad must first register alive. After the last clear and the closing cue delay, the script calls \`set_activity_complete()\`. |
 
-**The slice-56 encounters and the mission's own placements were served by the public instance in that run, not by the mission host.** The placements (\`obj_placement_m0_5_o1._object\`, \`obj_placement_m0_5_o2._object\` and \`o_m0_5_map_marker\`) exist in this world's export (bundle \`0xd7f68da0\`) and are placed by the script anyway (ours, labelled: in that run a public instance served them). The public instance's ambient squads are not mission content and are not written.
+**Stand-in.** The reference finishes \`obj_m0_5_loot\` on the Ultra's loot pickup. The activity host has no Restoration pickup event for the sidecar, so the script uses the Ultra's death. The objective helpers retain a 15-second stand-in timeout for incoming and completion dialogue. Objective completion still requires the player actions above. The squad gates require a positive script-facing alive count before zero. The sidecar can initially answer from the requested roster, so the played check needs client squad reports to confirm the spawns and kills.
 
-**The squads are the ones one run of the live capture shows change on the mission host in slice 104; which phase and objective each belongs to is ours.** The north Fallen squad 2 and the south Fallen squad 1 of \`0x7556a7bb\`; the ultra and the first three Vandal squads of \`0xb41e2f1d\`. The other squads of both bundles never change in that run and are not placed.
+**Waits and what releases them (every stand-in is ours; no value is from the game).** The two placement uses and the hangar trigger are waited on until the player's own action releases them. The two ambient squads, the Ultra and the three Vandals are waited on until the client's reports release them. A squad counts as fallen only after the client reported it alive (\`was_reported_alive()\`: a count above 0 for this placement; the placed roster, which both \`alive_count()\` and \`count_at_firing_area()\` answer until a report replaces it, does not count, and a 0 reported before the squad spawned is not a kill). It has then fallen when credited kills took \`alive_count()\` to 0, or when the client's own raw count reads 0, and either has held for 3 s (a squad that spawns in stages dips to 0, and a count above 0 in that time starts the hold again; \`alive_count()\` also follows the client's report, so the two are told apart in the script line only by whether the raw count is still above 0). A squad the client reported alive is waited on for as long as it stands: it has no cap, for good. A squad the client has not reported alive within 60 s of its placement (never reported, or reported only at 0) is carried on: the wait ends and the script writes "restoration: the client never reported <squad> alive within 60 s of placing it, carrying on", so a squad the client never senses cannot hold the mission for ever. The Ultra is the exception: it is a boss and is never carried on. It holds the mission until the client has reported it alive and it has fallen, and the script says every 60 s what it waits on ("restoration: sq_amb_fallen_ultra has not been reported alive yet" or "was reported alive and has not fallen yet"). Each use of a placement is also forgotten when the placement is armed, so a use of the second placement that came before it was armed does not release its wait. The 60 s are counted from the squad's own placement: each carried-on squad has a watcher that counts them in 5 s steps against the placement it started on, and a hard wipe or a new placement starts them again from 0 (the new placement is the one the line names, and a squad that is not placed is never carried on). A squad reported alive before a wipe is waited on afresh after it, since the wipe clears its history. With the lab assist on and no real client reports, the Ultra's wait holds for ever: the assist does not answer \`was_reported_alive()\`, and the replay that exercises the assist sends one \`squad_alive\` report for the Ultra to get past it. The 3 s hold, the 60 s carry-on, the 5 s watcher step and the 60 s line interval are open values of ours.
 
-**The two triggers are not observed to fire (never on the wire).** The go-to-the-hangar objective's own trigger and the final fallback trigger are rows in that run's served set; the script waits on the first (inferred: it is the objective's) and only declares the second.`,
-  names: "The phase bundle is the world's own name; no name was found for the three encounter bundles, so each is a file named for its group id. The other slice bundles are not written.",
-  bundles: [
-    ["`act_cosmo_m0_5_hangar`", "`0x1200a031`", "the phase rows (type 60), their objectives, triggers and locations (51 rows)"],
-    ["`bundle_d7f68da0`", "`0xd7f68da0`", "slice 56: the mission's placements (and the ambient set, not written) (194 rows)"],
-    ["`bundle_7556a7bb`", "`0x7556a7bb`", "slice 104: the Fallen of the hangar and the final fallback trigger (42 rows)"],
-    ["`bundle_b41e2f1d`", "`0xb41e2f1d`", "slice 104: the ultra and the Vandals (42 rows)"],
-  ],
-  regionCheck: "The regions `delta_s` (slice set 56) and `hangar` (slice set 104) each equal the region hash of that slice set.",
-  orderLabel: "`capture` except the last phase's place, which is inferred (above)",
-  phases: [
-    ["1", "`cosmo_m0_5_phase00_delta_s`", "`delta_s` (56, the start)", "`obj_m0_5_o1`, `obj_m0_5_o2`", "`bundle_d7f68da0`", "ready; the placements and the map marker; a 10 s wait per objective (open value, ours)"],
-    ["2", "`cosmo_m0_5_phase01_hangar`", "`hangar` (104)", "`obj_m0_5_goto_hangar`, `obj_m0_5_loot`", "`bundle_7556a7bb`, `bundle_b41e2f1d`", "the objective's trigger (inferred); the hangar's Fallen squads; a 10 s wait (open value, ours)"],
-    ["3", "`cosmo_m0_5_phase02_hangar`", "`hangar` (104)", "none (inferred)", "none", "a 3 s wait (open value, ours), then `set_activity_complete()` and the lifetime's `end_game(30)`"],
-  ],
-  regionNote: "Regions: a phase's region is the slice its first objective is served in in that run.",
-  replay: "`cosmo_m0_5_phase01_hangar` begins at 26 s, `cosmo_m0_5_phase02_hangar` 60, `activity_complete` at about 63 s with 1 assist release in that replay (the placeholder assist's own output) (the first phase begins at 0 s)",
-  members: 25,
-  openValues: "- 10 s (three times): what completes the two opening objectives and the loot objective. Nothing in the rows or the live capture says. Open value, placeholder of ours.\n- 3 s: the wait before the activity completes. Open value, ours.\n- Which objective each placement and squad belongs to, and that the squads are not waited on, are ours.\n",
-  openList: "Open: the third opening objective and the last phase's objective; what completes the opening and loot objectives; the conditions of every trigger; the hangar's other squads; the cinematics.",
-  notWritten: [
-    "The dialogue sequences, the objectives' own incoming and completion lines beyond waiting on them.",
-    "The third opening objective (`obj_m0_5_o3`, its trigger, volume and nav point) and the last phase's objective (`obj_m0_5_generic`).",
-    "The loot row and squad row of the loot objective, the objectives' object rows and nav points, the phase monitors and volumes and the crashed ship's flare.",
-    "The public instance's ambient encounters of slice 56 (patrols, dropships, ambushes, the cable placement, beacons and candy objects) and the hangar bundle's other squads, firing areas and squad groups.",
-    COMMON_NOT_WRITTEN,
-  ],
+The opening scans use the reference's dialogue pacing (1.3 s to the first objective, another 1.3 s to the first line, 27.4 s after the first scan, and 7.8 s plus 2.9 s after the second). The Ultra arrives 2.2 s after the opening squads clear. The three Vandal placements follow at intervals of 5, 0.5 and 1.3 s. The reference also supplies the Ultra's task timing (1.8 and 0.1 s after the three Vandal placements), loot dialogue timing (2.1 plus 2.9 s after the Ultra appears), music masks (3, 7 and 15), ending cues (2.1 and 1.6 s) and 30 s results duration. The live capture corroborates the spawn order. The third opening objective and other ambient squads are outside this flow.
+
+## Load and verify
+
+Set \`D1_SCRIPTS_DIR_FOR=act_cosmo_m0_5_hangar=<this folder>\` in This PC's full-game profile or launcher configuration and have the operator set it on a test slot on the VPS. Both use \`D1_AH_SCRIPTS_INTERACTABLE=1\` for the opening placements. Leave \`D1_AH_SCRIPTS_ASSIST\` unset for played validation.
+
+The offline tests bind the declarations against the export and replay through \`activity_complete\`. The player-event replay feeds interaction, trigger and squad reports directly to the sidecar. A second replay exercises the synthetic assist. In-game verification is pending.
+
+\`\`\`sh
+cd tools/script-host
+D1_BUNDLES_DIR=<content export> node tools/story-gen/gen.mjs
+D1_BUNDLES_DIR=<content export> node --test test/story_batch9.test.mjs
+\`\`\`
+`,
 };
 
 const FIST = {
@@ -255,7 +242,7 @@ const WOLVES = {
   regionNote: "Regions: a phase's region is the slice set named like its phase; slice 224 (`warp_ruins`) has no phase of its own.",
   replay: "`phase_baby_ruins` begins at 1 s, `phase_raid_bridge` 24, `phase_raid_bridge_boss` 92, `phase_raid_bridge_end` 117, `activity_complete` at about 120 s with 5 assist releases in that replay (the placeholder assist's own output) (the first phase begins at 0 s)",
   members: 55,
-  openValues: "- 3 s: the wait before the activity completes. Open value, ours.\n- Which objective each squad belongs to and which squads an objective counts are ours.\n",
+  openValues: "- Squad tasks, their triggers and the gaps between steps follow the 56578 reference notes (values and order only; the code and words are ours). A wait on a trigger or a health reading that could hang is capped (the caps are ours). Not seen in game yet.\n- 3 s: the wait before the activity completes. Open value, ours.\n- Which objective each squad belongs to and which squads an objective counts are ours.\n",
   openList: "Open: the slice each objective is first served in outside slice 128; what the spear captain's squad is; the conditions of every trigger; the squads no run of the capture shows change; the cinematics.",
   notWritten: [
     "The dialogue and music sequences, the objectives' own incoming and completion lines beyond waiting on them, the headlands and warp ruins volumes.",
@@ -267,5 +254,5 @@ const WOLVES = {
 };
 
 export function readmesBatch9() {
-  for (const m of [RESTORATION, FIST, FANG, WOLVES]) write(path.join(OUT, m.world, "README.md"), readme(m));
+  for (const m of [RESTORATION, FIST, FANG, WOLVES]) write(path.join(OUT, m.world, "README.md"), m.text ?? readme(m));
 }

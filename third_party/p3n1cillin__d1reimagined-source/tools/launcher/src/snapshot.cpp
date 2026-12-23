@@ -18,7 +18,13 @@
 #include "d1l/hosted.h"
 #include "account_ui.h"
 #include "destiny_settings.h"
+#include "activity_picker.h"
+#include "d1l/activities.h"
+#include "d1l/terms.h"
+#include "d1l/what_works.h"
 #include "home_ui.h"
+#include "terms_ui.h"
+#include "report_upload.h"
 #include "setup_wizard.h"
 #include "ui_controls.h"
 #include "ui_draw.h"
@@ -122,6 +128,28 @@ d1l::FindResult foundTwo() {
 
 // --- screens ----------------------------------------------------------------------------------------------------
 
+// The text of tools/launcher/what-works.txt as shipped (a copy for the snapshots: they read no files); the panel's look is reviewed from it.
+const char* const kSampleWhatWorks =
+    "## Works\n"
+    "- A Guardian Rises (Mission 1), then the reveal and on to the Tower, on This PC. On our servers it can still stop on the way: please send a report when it does.\n"
+    "- Orbit on This PC: the Director's maps show their missions, and Patrol the Cosmodrome launches from it.\n"
+    "- The Tower: Tower North, the plaza and the hangar, on This PC.\n"
+    "## Experimental\n"
+    "- Orbit on our servers: you sign in and reach Orbit, but the Director shows the planets only, with nothing to launch yet. We are working on it.\n"
+    "- Missions & strikes (our servers): story missions, strikes and raids on the project's own scripts. Our lab played many to the end with a helper that does the fights; nobody has yet by hand, and on our servers some stop while loading.\n"
+    "## Not yet\n"
+    "- Crucible, public events, Prison of Elders.\n"
+    "- Activities from The Taken King, The Dark Below and House of Wolves can show \"Requirements Not Met\".\n";
+
+// The terms the terms screens are drawn from: --terms <file> (the shipped tools/launcher/terms.txt), else this short sample.
+const char* const kSampleTerms =
+    "version sample\n"
+    "## Sample terms\n"
+    "These are made-up terms for the design review: the snapshot was started without --terms <file>.\n"
+    "- A bullet line.\n"
+    "- Another bullet line.\n";
+d1l::Terms g_terms;
+
 struct Shot {
     std::string name;
     std::function<void(ImVec2 size)> draw;
@@ -135,6 +163,7 @@ d1ui::HomeModel homeModel(bool tester, const d1l_wizard::Summary& s, const std::
     m.setup = s;
     m.note = note;
     m.clockText = "09:41";
+    m.whatWorks = d1l::parseWhatWorks(kSampleWhatWorks);
     return m;
 }
 
@@ -145,20 +174,31 @@ std::vector<Shot> screens() {
         list.push_back({name, [=](ImVec2 size) {
                             d1ui::HomeState st;
                             st.selected = selected;
-                            for (int i = 0; i < 4; ++i) st.grow[i] = i == selected ? 1.0f : 0.0f;
+                            for (int i = 0; i < 5; ++i) st.grow[i] = i == selected ? 1.0f : 0.0f;
                             bool animating = false;
                             d1ui::drawHome(st, homeModel(tester, s, note), size, 0.016f, animating);
                         }});
     };
-    home("home-orbit", 0, true, summaryFor(ok));
-    home("home-mission1", 1, true, summaryFor(ok));
-    home("home-tower", 2, true, summaryFor(ok));
-    home("home-setup-tile", 3, true, summaryFor(part));
+    home("home-play", 0, true, summaryFor(ok));  // Play signs in to Orbit
     home("home-setup-needed", 0, true, summaryFor(part));
     home("home-setup-needed-nogame", 0, true, summaryFor(none), "Setup is not finished. The Setup screen shows what to fix");
     home("home-setup-complete", 0, true, summaryFor(ok));
     home("home-setup-unchecked", 0, true, summaryFor({}, false));
     home("home-developer", 0, false, summaryFor({}, false));
+    // The tester terms: the screen shown before Play, the same read again from Settings (accepted).
+    list.push_back({"terms-gate", [](ImVec2 size) {
+                        d1ui::TermsView view;
+                        d1ui::drawTerms(g_terms, view, true, size);
+                    }});
+    list.push_back({"terms-gate-end", [](ImVec2 size) {  // scrolled to the end
+                        d1ui::TermsView view;
+                        view.scroll = 100000.0f;
+                        d1ui::drawTerms(g_terms, view, true, size);
+                    }});
+    list.push_back({"terms-read", [](ImVec2 size) {
+                        d1ui::TermsView view;
+                        d1ui::drawTerms(g_terms, view, false, size);
+                    }});
 
     const auto setup = [&list](const std::string& name, d1l_wizard::Preview p) {
         list.push_back({name, [p](ImVec2 size) {
@@ -254,6 +294,17 @@ std::vector<Shot> screens() {
     // The hosted servers: made-up key and details only.
     home("home-hosted-nokey", 0, true, hostedSummary(hostedList(), false));
     home("home-hosted-ready", 0, true, hostedSummary(hostedList(), true));
+    list.push_back({"activity-picker", [](ImVec2 size) {
+                        const std::vector<d1l::Activity> sample = d1l::parseActivities(
+                            "index\tkind\tname\tidentifier\tunlock\tlab\n"
+                            "168\tstory\tSample mission\tsample_story\t-\twhole-assisted\n"
+                            "170\tstory\tSample mission two\tsample_story_2\t-\twhole-assisted\n"
+                            "79\tstrike\tSample strike\tsample_strike\t-\twhole-assisted\n"
+                            "12\traid\tSample raid\tsample_raid\t128\twhole-assisted\n");
+                        d1ui::PickerState st;
+                        st.selected = 170;
+                        d1ui::drawActivityPicker(st, sample, size);
+                    }});
     {
         d1l_wizard::Preview h;
         h.hosted = true;
@@ -328,9 +379,9 @@ std::vector<Shot> screens() {
                     }});
     list.push_back({"checking", [](ImVec2 size) { d1ui::drawProgress("Checking your files\xE2\x80\xA6", "Orbit, with the Director open", size); }});
 
-    const auto settings = [&list](const std::string& name, int tab, int capturing) {
+    const auto settings = [&list](const std::string& name, int tab, int capturing, bool end = false) {
         list.push_back({name, [=](ImVec2 size) {
-                            d1l_settings::preview(tab, capturing);
+                            d1l_settings::preview(tab, capturing, end);
                             d1l_settings::draw(size);
                         }});
     };
@@ -339,6 +390,21 @@ std::vector<Shot> screens() {
     settings("settings-keys", 2, -1);
     settings("settings-keys-capture", 2, 3);
     settings("settings-servers", 3, -1);
+    settings("settings-display-end", 0, -1, true);  // the card scrolled to its last row
+    settings("settings-controls-end", 1, -1, true);
+    settings("settings-servers-end", 3, -1, true);
+    list.push_back({"send-report", [](ImVec2 size) { d1_upload::preview(false, 0); d1_upload::draw(size); }});
+    list.push_back({"send-report-crash", [](ImVec2 size) { d1_upload::preview(true, 0); d1_upload::draw(size); }});
+    list.push_back({"send-report-problem", [](ImVec2 size) { d1_upload::preview(true, 2); d1_upload::draw(size); }});
+    list.push_back({"send-report-sent", [](ImVec2 size) { d1_upload::preview(false, 1); d1_upload::draw(size); }});
+    list.push_back({"home-no-panel", [](ImVec2 size) {  // what-works.txt missing or unreadable: no panel
+                        d1ui::HomeState st;
+                        for (int i = 0; i < 5; ++i) st.grow[i] = i == 0 ? 1.0f : 0.0f;
+                        d1ui::HomeModel m = homeModel(true, summaryFor(allPassing()));
+                        m.whatWorks.clear();
+                        bool animating = false;
+                        d1ui::drawHome(st, m, size, 0.016f, animating);
+                    }});
 
     // The message dialog, over the home screen as it appears in the real window.
     const auto modal = [&list, ok](const std::string& name, const std::string& title, const std::string& body, d1ui::ModalKind kind, bool copy) {
@@ -358,7 +424,7 @@ std::vector<Shot> screens() {
           "boot-refused.txt: Refusing to start: the lab adapter KM-TEST Loopback Adapter was not found.",
           d1ui::ModalKind::Problem, true);
     modal("modal-info", "Your bug report is on the Desktop",
-          "<Desktop>\\D1Reimagined-report-20261206-094100.zip\n\nIt holds the setup check results and the logs of the last run (errors first), with your home folder replaced by "
+          "<Desktop>\\ProjectTiger-report-20261206-094100.zip\n\nIt holds the setup check results and the logs of the last run (errors first), with your home folder replaced by "
           "%USERPROFILE%. It never holds game files, screenshots, the manifest or ELF, config.json or paths.json. Look through it, then attach it to your report.",
           d1ui::ModalKind::Info, false);
     return list;
@@ -447,6 +513,7 @@ bool parseSizes(const std::wstring& text, std::vector<Options::Size>& out) {
 int run(HINSTANCE instance, const Options& options, std::string& log) {
     if (options.outDir.empty()) return 2;
     d1lw::makeDirs(options.outDir);
+    g_terms = d1l::parseTerms(options.termsFile.empty() ? std::string(kSampleTerms) : d1lw::readFile(options.termsFile));
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     WNDCLASSW wc{};
     wc.lpfnWndProc = plainProc;

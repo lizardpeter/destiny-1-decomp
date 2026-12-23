@@ -5,7 +5,7 @@
 # has no volume row; the phase holds a location row (gatehouse_outer) and the
 # trigger is bound to it. The garage squads of the outer gatehouse stand on the way.
 
-mars_portal_2_com01_goto_area pf_obj_gatehouse_outer_goto
+mars_portal_2_com01_goto_area_nav pf_obj_gatehouse_outer_goto
 location gatehouse_outer
 encounter_handle enc_gatehouse_outer_portal2_com01
 

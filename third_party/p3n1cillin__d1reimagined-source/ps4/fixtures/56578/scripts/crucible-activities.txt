@@ -1,0 +1,73 @@
+# The Crucible maps (D1_AH_CRUCIBLE_ACTIVITIES) of build 56578.17.04.12.1251.evil: every map in worlds/ the client's own
+# activity table names. Identifiers only. A Private Match game type (400-423) has no line: it plays on
+# the world it is served, whose line is found by name.
+# The Anomaly
+131 pvp_anomaly 0xc2dacaf7 @generated start=0 hash=0x7c19dd6e
+# Firebase Delphi
+132 pvp_cabal_camp 0xc2dacaf7 @generated start=0 hash=0xb8dcc150
+# Twilight Gap
+133 pvp_city_defense 0xc2dacaf7 @generated start=0 hash=0xe3852bef
+# Exodus Blue
+134 pvp_colony_ship 0xc2dacaf7 @generated start=0 hash=0xff94b8d6
+# Rusted Lands
+135 pvp_factory 0xc2dacaf7 @generated start=0 hash=0xf4d09a37
+# Shores of Time
+136 pvp_greenhouse 0xc2dacaf7 @generated start=0 hash=0xf8263a18
+# Bastion
+137 pvp_marsbattle 0xc2dacaf7 @generated start=0 hash=0xfa5aeeae
+# First Light
+138 pvp_moonbase 0xc2dacaf7 @generated start=0 hash=0xe5df1e4f
+# Blind Watch
+139 pvp_rooftops 0xc2dacaf7 @generated start=0 hash=0x90d80735
+# Asylum
+140 pvp_venus_hcc 0xc2dacaf7 @generated start=0 hash=0xc4421fe5
+# The Burning Shrine
+141 pvp_vex_tube 0xc2dacaf7 @generated start=0 hash=0x10f73059
+# The Cauldron
+142 pvp_arena_hive 0xc2dacaf7 @generated start=0 hash=0x9fca17d9
+# Skyshock
+143 pvp_cosmobattle 0xc2dacaf7 @generated start=0 hash=0x1a688612
+# Pantheon
+144 pvp_longshot 0xc2dacaf7 @generated start=0 hash=0xfdec9059
+# Thieves' Den
+145 pvp_den 0xc2dacaf7 @generated start=0 hash=0x25f88ff4
+# The Timekeeper
+146 pvp_oasis 0xc2dacaf7 @generated start=0 hash=0xc35c8ad2
+# Black Shield
+147 pvp_refinery 0xc2dacaf7 @generated start=0 hash=0xe565d0ff
+# Widow's Court
+148 pvp_wilderness_town 0xc2dacaf7 @generated start=0 hash=0x8b0012e2
+# Sector 618
+149 pvp_breach 0xc2dacaf7 @generated start=0 hash=0xbc2264e0
+# The Drifter
+150 pvp_ketch 0xc2dacaf7 @generated start=0 hash=0x6e5a63a8
+# Crossroads
+151 pvp_eq 0xc2dacaf7 @generated start=0 hash=0x667bd8b9
+# Memento
+152 pvp_dos 0xc2dacaf7 @generated start=0 hash=0x1bf87faf
+# Bannerfall
+153 pvp_city_battleground 0xc2dacaf7 @generated start=0 hash=0xd6bd5d62
+# The Dungeons
+154 pvp_hive_cell 0xc2dacaf7 @generated start=0 hash=0x56502cf0
+# Frontier
+155 pvp_outskirts 0xc2dacaf7 @generated start=0 hash=0x95715071
+# Vertigo
+156 pvp_vertigo 0xc2dacaf7 @generated start=0 hash=0x796a7ea5
+# Cathedral of Dusk
+157 pvp_tomb 0xc2dacaf7 @generated start=0 hash=0xcb6532d1
+# Campus Martius
+158 pvp_srl_mars01 0xc2dacaf7 @generated start=0 hash=0x581dcccc
+# Infinite Descent
+159 pvp_srl_venus01 0xc2dacaf7 @generated start=0 hash=0x85b52306
+# Icarus
+374 pvp_icarus 0xc2dacaf7 @generated start=0 hash=0xe98d6b2a
+# Skyline
+375 pvp_rift 0xc2dacaf7 @generated start=0 hash=0x65e8b686
+# Last Exit
+376 pvp_subway 0xc2dacaf7 @generated start=0 hash=0xf4bb5760
+# Floating Gardens
+377 pvp_well 0xc2dacaf7 @generated start=0 hash=0xb5fd7d07
+# Haakon Precipice
+378 pvp_srl_cosmo01 0xc2dacaf7 @generated start=0 hash=0x77cf07c4
+# Shining Sands
+379 pvp_srl_mercury01 0xc2dacaf7 @generated start=0 hash=0xa896d162

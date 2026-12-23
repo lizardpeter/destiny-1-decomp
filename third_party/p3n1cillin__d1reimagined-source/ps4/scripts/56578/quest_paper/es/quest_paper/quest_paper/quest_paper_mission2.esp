@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_paper\quest_paper\quest_paper_mission2.esp
+#
+# Phase 2, goto_lobby_phase: the way into the lobby (inferred from its name, goto). One objective,
+# pf_obj_goto_lobby (an incoming and a completion line, no trigger of its own). The lobby bundle
+# (bundle_65f8d907, slice set 96) places the front fodder squads and then the front punish
+# minotaur, each group after the one before is dead (ours). The objective is done when the phase's
+# trigger pt_lobby (bound to the phase's lobby location; inferred) has fired or the front squads
+# are dead, whichever is first (ours: so the wait cannot stall on a trigger that never fires). The
+# phase's action point and its first-enter sequence are not written.
+
+quest_paper_objective pf_obj_goto_lobby
+location lobby
+player_trigger pt_lobby
+encounter_handle bundle_65f8d907
+
+script init(): pass
+
+script complete(): pass
+
+def user_import():
+    pt_lobby.import_only_bind(lobby)
+
+script main():
+    pf_obj_goto_lobby.announce()
+    bundle_65f8d907.begin_front()
+    pt_lobby.reset()
+    sleep_until(pt_lobby.is_triggered() or bundle_65f8d907.front_cleared())
+    pf_obj_goto_lobby.finish()

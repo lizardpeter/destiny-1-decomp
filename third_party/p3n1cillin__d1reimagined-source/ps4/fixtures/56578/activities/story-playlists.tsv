@@ -1,0 +1,17 @@
+# HAND-AUTHORED, no generator in the repo. The five Weekly Story playlists name no members in our data; the
+# public cryptarch guide names each list's campaign (Earth and Moon = A Guardian Rises, Mars and Venus = A
+# Stranger's Call, Dark Champions = The Dark Below + House of Wolves, The Taken War = The Taken King, The Iron
+# Lords = Rise of Iron) and says a launch starts one of its story missions. Members are that campaign's
+# ACTIVITY_TYPE_STORY worlds in worlds/activities.tsv (the act_cosmo/act_moon, act_venus/act_mars,
+# quest_*_dlc01 + House of Wolves, other mission_* and Rise of Iron families; the TTK-block
+# mission_destroyer/paradox/toaster are left out as unconfirmed). Each world contributes its Heroic row: in
+# Bungie's public final D1 manifest, the row with the playlist's own level (42), tier 2 and no skulls of its
+# own (the playlist carries Heroic and the burns; the level-42 rows that carry their own Heroic skull are the
+# daily). A Guardian Rises has no such row and is left out. Loaded with D1_AH_STRIKE_PLAYLISTS=1
+# (noworld::story_playlists).
+# hash	name	member hashes (comma separated)
+0x0175695b	Earth and Moon	0x720526ed,0x38100426,0xab4c70af,0x080b9e45,0xbe47d4b4,0xe4b693ee,0x5239ab83,0x0096d920,0xe9a7652d,0x832b05bb,0x7039cd4a
+0x01756958	Mars and Venus	0x4b0d28f2,0x32dee4e9,0xbf28ce08,0x8d8c56b5,0x384e0bf2,0xac92c9b6,0xf91111d2,0x35d0cadc,0x9b46c729,0x942e1376
+0x173ba7d1	Dark Champions	0xdf88df28,0x20cb2e43,0x72b9ca2c,0x8759e735,0xd589cc70,0xd996e8f7,0xc7660915
+0x4298416e	The Taken War	0xaf1fb473,0xe5de777e,0x379859fa,0xdacce5d7,0xad808ddd,0x42871811,0x8de700af,0xb3240d9d,0x00a10294
+0x195e5ac9	The Iron Lords	0x007aeaf6,0x4d411d52,0xb386c864,0x42ec4fd2

@@ -99,8 +99,6 @@ struct Rig {
     echo: u16,
     closer: u16,
     watch: u16,
-    #[allow(dead_code)]
-    mute: u16,
     loop_echo: u16,
     udp: u16,
     eof_rx: mpsc::UnboundedReceiver<()>,
@@ -159,15 +157,7 @@ async fn rig_with(limits: ServerLimits) -> Rig {
             });
         }
     });
-    // accepts and never reads, holding every connection open
-    let (mute_l, mute) = tcp_listener(TARGET_LAB).await;
-    tokio::spawn(async move {
-        let mut held = Vec::new();
-        loop {
-            let (s, _) = mute_l.accept().await.unwrap();
-            held.push(s);
-        }
-    });
+    let mute = mute_port().await;
     // UDP echo that reports the peer port it saw, so flow separation is visible.
     let (usock, udp) = loop {
         let p = free_port();
@@ -218,7 +208,6 @@ async fn rig_with(limits: ServerLimits) -> Rig {
         echo,
         closer,
         watch,
-        mute,
         loop_echo,
         udp,
         eof_rx,
@@ -244,6 +233,8 @@ fn client_cfg(r: &Rig, key: &str) -> ClientConfig {
         low_port_offset: 0,
         loop_ports: None,
         activity: None,
+        items_port: None,
+        peer_net: client::DEFAULT_PEER_NET,
     }
 }
 
@@ -890,6 +881,83 @@ async fn revoked_key_ends_the_live_session() {
     assert!(ended, "session survived key revocation");
 }
 
+// ---- tier=public keys ----
+
+/// A rig whose only key is `KEY` as a public-tier tester.
+async fn public_rig() -> Rig {
+    let r = rig_with(ServerLimits { max_sessions_per_tester: 4, ..Default::default() }).await;
+    std::fs::write(
+        &r.keys_path,
+        format!(r#"{{"keys":[{{"key_sha256":"{}","tester":"alice","tier":"public","future":1}}]}}"#, sha256_hex(KEY)),
+    )
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(1300)).await; // past the lookup throttle
+    r
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn public_key_is_refused_outside_orbit_and_together() {
+    let r = public_rig().await;
+    for session in ["mission1", "tower", "test-together"] {
+        let (mut s, mut st) = raw_connect(&r.url).await;
+        let a = raw_hello_as(&mut s, &mut st, KEY, session).await;
+        assert_eq!((a["ok"].clone(), a["error"].clone()), (false.into(), "not available on Our servers".into()), "{session}");
+    }
+    let (mut s, mut st) = raw_connect(&r.url).await;
+    assert_eq!(raw_hello(&mut s, &mut st, KEY).await["ok"], true, "orbit is allowed");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pause_file_holds_off_our_servers_only() {
+    let p = std::env::temp_dir().join(format!("d1relay-pause-{}", std::process::id()));
+    std::fs::write(&p, "").unwrap();
+    let keys = write_keys(&[(KEY, "alice")]);
+    std::fs::write(
+        &keys,
+        format!(
+            r#"{{"keys":[{{"key_sha256":"{}","tester":"alice"}},{{"key_sha256":"{}","tester":"bob","tier":"public"}}]}}"#,
+            sha256_hex(KEY),
+            sha256_hex("public-key")
+        ),
+    )
+    .unwrap();
+    let sets = Sets::Static { slot: 1, targets: Targets { lab: ip(TARGET_LAB), loopback: ip(TARGET_LOOP), port_offset: 0 } };
+    let state = ServerState::new(KeyStore::open(keys).unwrap(), Arc::new(Allowlist::standard()), sets, ServerLimits::default());
+    let state = Arc::new(state.with_pause_file(p.clone()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/relay/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = server::serve(listener, state, std::future::pending::<()>()).await;
+    });
+    let start = |key: &'static str, session: &'static str| {
+        let url = url.clone();
+        async move {
+            let (mut s, mut st) = raw_connect(&url).await;
+            raw_hello_as(&mut s, &mut st, key, session).await
+        }
+    };
+    assert_eq!(start("public-key", "orbit").await["error"], "server full");
+    assert_eq!(start(KEY, "together").await["error"], "server full");
+    assert_eq!(start(KEY, "orbit").await["ok"], true, "a tester's own set still starts");
+    std::fs::write(&p, "carol\nalice\n").unwrap();
+    assert_eq!(start(KEY, "together").await["ok"], true, "a tester named in the file gets in");
+    assert_eq!(start("public-key", "orbit").await["error"], "server full");
+    std::fs::remove_file(&p).unwrap();
+    assert_eq!(start("public-key", "orbit").await["ok"], true);
+    assert_eq!(start(KEY, "together").await["ok"], true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn public_key_holds_one_session() {
+    let r = public_rig().await;
+    let (mut s1, mut r1) = raw_connect(&r.url).await;
+    assert_eq!(raw_hello(&mut s1, &mut r1, KEY).await["ok"], true);
+    let (mut s2, mut r2) = raw_connect(&r.url).await;
+    let a = raw_hello_full(&mut s2, &mut r2, KEY, "orbit", "other-install").await;
+    assert_eq!(a["ok"], false);
+    assert_eq!(a["error"], "too many sessions");
+}
+
 // ---- tester sessions ----
 
 #[tokio::test(flavor = "multi_thread")]
@@ -905,6 +973,43 @@ async fn unknown_session_is_refused() {
         let (mut sink, mut stream) = raw_connect(&r.url).await;
         assert_eq!(raw_hello_as(&mut sink, &mut stream, KEY, good).await["ok"], true, "{good}");
     }
+}
+
+/// Another program answers on the set's port, and the launch command refuses the start a moment later.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_from_another_program_is_not_a_ready_set() {
+    let (ready_l, ready_port) = tcp_listener(TARGET_LAB).await;
+    tokio::spawn(async move {
+        loop {
+            let _ = ready_l.accept().await;
+        }
+    });
+    let launch = if cfg!(windows) { "ping -n 2 127.0.0.1 >nul & exit 2" } else { "sleep 0.7; exit 2" };
+    let mgr = Manager::new(SetConfig {
+        launch_cmd: Some(launch.into()),
+        store_root: std::env::temp_dir().join("d1relay-store-held"),
+        log_root: std::env::temp_dir().join("d1relay-log-held"),
+        ready_timeout: Duration::from_secs(10),
+        lab_template: TARGET_LAB.into(),
+        loop_template: TARGET_LOOP.into(),
+        ready_port,
+        exposure: None,
+        ..SetConfig::default()
+    })
+    .unwrap();
+    let state = Arc::new(ServerState::new(
+        KeyStore::open(write_keys(&[("key-a", "alice")])).unwrap(),
+        Arc::new(Allowlist::standard()),
+        Sets::Managed(mgr),
+        ServerLimits::default(),
+    ));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/relay/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = server::serve(listener, state, std::future::pending::<()>()).await;
+    });
+    let (mut sink, mut stream) = raw_connect(&url).await;
+    assert_eq!(raw_hello_as(&mut sink, &mut stream, "key-a", "orbit").await["ok"], false);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1025,10 +1130,9 @@ struct Managed {
 /// A relay server whose sets are started by a logging hook. The "ready" listener appears after
 /// `ready_after`, so a start can be made to take a while.
 async fn managed(busy_wait: Duration, ready_after: Duration, tag: &str) -> Managed {
-    let ready_port = {
-        let l = TcpListener::bind((ip(TARGET_LAB), 0)).await.unwrap();
-        l.local_addr().unwrap().port()
-    };
+    // A port from the counter, not bind-0-then-drop: an ephemeral port freed here can be taken by
+    // another test's outgoing connection before the listener below binds it.
+    let ready_port = free_port();
     tokio::spawn(async move {
         tokio::time::sleep(ready_after).await;
         let l = TcpListener::bind((ip(TARGET_LAB), ready_port)).await.unwrap();
@@ -1128,7 +1232,8 @@ fn hook_lines(log: &std::path::Path) -> Vec<String> {
 
 async fn wait_for_lines(log: &std::path::Path, n: usize) -> Vec<String> {
     let mut v = Vec::new();
-    for _ in 0..50 {
+    // up to 30 s: a slow CI machine takes seconds to run a hook
+    for _ in 0..300 {
         v = hook_lines(log);
         if v.len() >= n {
             break;
@@ -1201,6 +1306,8 @@ async fn other_install_gets_session_busy_after_the_wait_and_the_client_gives_up(
         low_port_offset: 0,
         loop_ports: None,
         activity: None,
+        items_port: None,
+        peer_net: client::DEFAULT_PEER_NET,
     };
     let (tx, mut rx) = mpsc::unbounded_channel();
     let err = tokio::time::timeout(Duration::from_secs(30), client::run(cfg, tx)).await.unwrap();
@@ -1497,6 +1604,9 @@ async fn a_dropped_admin_request_still_ends_the_tester() {
     let m = managed_with(Duration::from_secs(20), ready.port, host.port, NEVER, "admindrop").await;
     let (_s1, mut r1, a) = hello_ok(&m.url, "orbit").await;
     assert_eq!(a["ok"], true);
+    // the hello can be answered before the start hook has written its line (the ready port is
+    // already up), and the end kills a hook that is still running: wait for the line
+    assert_eq!(wait_for_lines(&m.log, 1).await, ["start-orbit-1"]);
     // the caller gives up right after sending: nobody reads the answer
     let mut s = TcpStream::connect(m.admin).await.unwrap();
     let body = r#"{"tester":"alice"}"#;
@@ -1624,6 +1734,8 @@ fn plain_client_cfg(url: &str, port: u16) -> ClientConfig {
         low_port_offset: 0,
         loop_ports: None,
         activity: None,
+        items_port: None,
+        peer_net: client::DEFAULT_PEER_NET,
     }
 }
 
@@ -1934,10 +2046,9 @@ async fn mapped(tag: &str) -> (Managed, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("d1relay-map-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let ready_port = {
-        let l = TcpListener::bind((ip(TARGET_LAB), 0)).await.unwrap();
-        l.local_addr().unwrap().port()
-    };
+    // A port from the counter, not bind-0-then-drop: an ephemeral port freed here can be taken by
+    // another test's outgoing connection before the listener below binds it.
+    let ready_port = free_port();
     tokio::spawn(async move {
         let l = TcpListener::bind((ip(TARGET_LAB), ready_port)).await.unwrap();
         loop {
@@ -1957,9 +2068,23 @@ async fn mapped(tag: &str) -> (Managed, std::path::PathBuf) {
     (m, dir)
 }
 
+/// A session's map entry. The relay can write the file a moment after it answers the hello (a
+/// slow runner shows it), so the read waits up to 5 s for a complete file.
 fn map_entry(dir: &std::path::Path, session: &str) -> serde_json::Value {
-    let text = std::fs::read_to_string(dir.join(session)).unwrap_or_else(|e| panic!("no map file for {session}: {e}"));
-    serde_json::from_str(&text).unwrap()
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let read = std::fs::read_to_string(dir.join(session));
+        if let Ok(v) = read.as_deref().map_err(|e| e.to_string()).and_then(|t| serde_json::from_str(t).map_err(|e| e.to_string())) {
+            return v;
+        }
+        if std::time::Instant::now() >= deadline {
+            match read {
+                Ok(text) => panic!("map file for {session} is not JSON: {text}"),
+                Err(e) => panic!("no map file for {session}: {e}"),
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn sid(ack: &serde_json::Value) -> String {
@@ -1978,6 +2103,62 @@ async fn a_fresh_set_maps_to_its_own_session() {
     assert_eq!(e["slot"], a["slot"]);
     let _ = std::fs::remove_file(&m.log);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_set_marked_no_reuse_restarts_for_the_next_session() {
+    let ready = Switch::new(true).await;
+    let host = Switch::new(false).await;
+    let log = std::env::temp_dir().join(format!("d1relay-noreuse-{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&log);
+    let log_root = std::env::temp_dir().join(format!("d1relay-log-noreuse-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&log_root);
+    let (launch, stop) = hook_cmds(&log);
+    let mgr = Manager::new(SetConfig {
+        max_sets: 2,
+        launch_cmd: Some(launch),
+        stop_cmd: Some(stop),
+        store_root: std::env::temp_dir().join("d1relay-store-noreuse"),
+        log_root: log_root.clone(),
+        ready_timeout: Duration::from_secs(30),
+        idle_stop: Duration::from_secs(600),
+        lab_template: TARGET_LAB.into(),
+        loop_template: TARGET_LOOP.into(),
+        ready_port: ready.port,
+        target_port_offset: 0,
+        busy_wait: Duration::from_millis(300),
+        exposure: None,
+        host_port: host.port,
+        check_interval: Duration::from_secs(600),
+        check_gap: Duration::from_millis(20),
+        check_failures: 1,
+        check_fail_delay: Duration::ZERO,
+    })
+    .unwrap();
+    let l1 = mgr.acquire("alice", None, "s1", "mission1", Some(187)).await.unwrap();
+    assert_eq!(wait_for_lines(&log, 1).await, ["start-mission1-1"]);
+    // the hook held the pick back and marks the set; while its session is open it is still reused
+    std::fs::write(log_root.join("alice").join("s1").join("no-reuse"), b"pick 187 held
+").unwrap();
+    let l2 = mgr.acquire("alice", None, "s2", "mission1", Some(187)).await.unwrap();
+    assert_eq!(l2.log_session, "s1", "reused while its session is open");
+    l1.finish().await;
+    l2.finish().await;
+    // the same request after the sessions closed: a fresh set, not the marked one
+    let l3 = mgr.acquire("alice", None, "s3", "mission1", Some(187)).await.unwrap();
+    assert_eq!(l3.log_session, "s3", "the fresh set logs to the new session");
+    l3.finish().await;
+    // an unmarked set is reused as before
+    let l4 = mgr.acquire("alice", None, "s4", "mission1", Some(187)).await.unwrap();
+    assert_eq!(l4.log_session, "s3");
+    assert_eq!(
+        wait_for_lines(&log, 3).await,
+        ["start-mission1-1", "stop-mission1", "start-mission1-1"]
+    );
+    drop(l4);
+    let _ = std::fs::remove_file(&log);
+    let _ = std::fs::remove_dir_all(&log_root);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2362,6 +2543,11 @@ async fn low_port_offset_that_overflows_is_a_config_error_before_any_bind() {
 
 /// A static-set server offering `offered` (None: no activities file).
 async fn activity_server(offered: Option<&str>) -> String {
+    activity_server_with(offered, None).await
+}
+
+/// Like `activity_server`, but offering the activities in `file` (re-read when it changes).
+async fn activity_server_with(offered: Option<&str>, file: Option<std::path::PathBuf>) -> String {
     let keys = write_keys(&[(KEY, "alice")]);
     let mut state = ServerState::new(
         KeyStore::open(keys).unwrap(),
@@ -2374,6 +2560,9 @@ async fn activity_server(offered: Option<&str>) -> String {
     );
     if let Some(text) = offered {
         state = state.with_activities(server::parse_activities(text).unwrap());
+    }
+    if let Some(f) = file {
+        state = state.with_activities_file(f).unwrap();
     }
     let state = Arc::new(state);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2427,6 +2616,36 @@ async fn offered_activity_is_accepted_and_echoed_and_others_are_refused() {
     let a = hello_activity(&url, "mission1", None).await;
     assert_eq!(a["ok"], true);
     assert!(a.get("activity").is_none(), "{a}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn activities_file_edits_apply_without_restart() {
+    let dir = std::env::temp_dir().join(format!("d1relay-acts-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("activities.txt");
+    std::fs::write(&p, "164\n300\n").unwrap();
+    let url = activity_server_with(None, Some(p.clone())).await;
+    let err = |a: serde_json::Value| a["error"].as_str().map(str::to_owned);
+    assert_eq!(err(hello_activity(&url, "mission1", Some(250)).await).as_deref(), Some("activity not offered"));
+    // an index added after start is accepted
+    std::fs::write(&p, "164\n300\n250 added later\n").unwrap();
+    let a = hello_activity(&url, "mission1", Some(250)).await;
+    assert_eq!(a["ok"], true, "{a}");
+    // a removed index is refused
+    std::fs::write(&p, "164\n250\n").unwrap();
+    assert_eq!(err(hello_activity(&url, "mission1", Some(300)).await).as_deref(), Some("activity not offered"));
+    // a broken edit keeps the old list
+    std::fs::write(&p, "164\nzzz\n").unwrap();
+    assert_eq!(hello_activity(&url, "mission1", Some(250)).await["ok"], true);
+    assert_eq!(err(hello_activity(&url, "mission1", Some(300)).await).as_deref(), Some("activity not offered"));
+    // a deleted file keeps it too
+    std::fs::remove_file(&p).unwrap();
+    assert_eq!(hello_activity(&url, "mission1", Some(250)).await["ok"], true);
+    // and a same-size edit is detected once the file is back
+    std::fs::write(&p, "164\n251\n").unwrap();
+    assert_eq!(hello_activity(&url, "mission1", Some(251)).await["ok"], true);
+    assert_eq!(err(hello_activity(&url, "mission1", Some(250)).await).as_deref(), Some("activity not offered"));
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2515,4 +2734,527 @@ async fn a_changed_activity_restarts_the_set_once_it_is_free() {
     );
     drop(l4);
     let _ = std::fs::remove_file(&log);
+}
+
+// ---- items stream (OPEN_ITEMS, --items-port) ----
+
+const OTHER_LOOP: &str = "127.0.0.5";
+
+/// A port free on every rig address and on 127.0.0.5.
+fn items_free_port() -> u16 {
+    loop {
+        let p = free_port();
+        if std::net::TcpListener::bind((ip(OTHER_LOOP), p)).is_ok() {
+            return p;
+        }
+    }
+}
+
+/// Tags every reply with `tag:`; counts accepted connections.
+async fn items_endpoint(addr: &str, port: u16, tag: &'static str) -> Arc<std::sync::atomic::AtomicUsize> {
+    let l = TcpListener::bind((ip(addr), port)).await.unwrap();
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let c = count.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut s, _) = l.accept().await.unwrap();
+            c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tokio::spawn(async move {
+                let mut b = vec![0u8; 4096];
+                while let Ok(n) = s.read(&mut b).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut out = format!("{tag}:").into_bytes();
+                    out.extend_from_slice(&b[..n]);
+                    if s.write_all(&out).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    count
+}
+
+/// Accepts and drops at once, so an items stream ends by itself.
+async fn dropping_endpoint(addr: &str, port: u16) {
+    let l = TcpListener::bind((ip(addr), port)).await.unwrap();
+    tokio::spawn(async move {
+        loop {
+            let _ = l.accept().await;
+        }
+    });
+}
+
+/// A static-set server whose slot has loopback address `loopback`, a TARGET_LAB echo as its one game
+/// port, and the items feature at `items` (None: off). Returns (url, echo port).
+async fn items_server(loopback: &str, items: Option<u16>) -> (String, u16) {
+    let (echo_l, echo) = tcp_listener(TARGET_LAB).await;
+    tokio::spawn(async move {
+        loop {
+            let (mut s, _) = echo_l.accept().await.unwrap();
+            tokio::spawn(async move {
+                let (mut r, mut w) = s.split();
+                let _ = tokio::io::copy(&mut r, &mut w).await;
+            });
+        }
+    });
+    let mut state = ServerState::new(
+        KeyStore::open(write_keys(&[(KEY, "alice")])).unwrap(),
+        Arc::new(Allowlist { role0: RolePorts { tcp: vec![echo], udp: vec![] }, role1: RolePorts::default() }),
+        Sets::Static { slot: 3, targets: Targets { lab: ip(TARGET_LAB), loopback: ip(loopback), port_offset: 0 } },
+        ServerLimits::default(),
+    );
+    if let Some(p) = items {
+        state = state.with_items_port(p);
+    }
+    let state = Arc::new(state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = server::serve(listener, state, std::future::pending::<()>()).await;
+    });
+    (format!("ws://{addr}/relay/v1"), echo)
+}
+
+fn items_client_cfg(url: &str, echo: u16, items_port: Option<u16>) -> ClientConfig {
+    let mut cfg = plain_client_cfg(url, echo);
+    cfg.key = KEY.into();
+    cfg.items_port = items_port;
+    cfg
+}
+
+async fn items_roundtrip(port: u16, msg: &[u8]) -> Vec<u8> {
+    let mut s = TcpStream::connect((ip(CLIENT_LAB), port)).await.unwrap();
+    s.write_all(msg).await.unwrap();
+    let mut got = Vec::new();
+    let mut b = [0u8; 256];
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while got.len() < msg.len() + 2 {
+            let n = s.read(&mut b).await.unwrap();
+            assert!(n > 0, "stream closed early");
+            got.extend_from_slice(&b[..n]);
+        }
+    })
+    .await
+    .expect("no reply");
+    got
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn items_stream_round_trips_to_the_tester_slot_address() {
+    let p = items_free_port();
+    let (url, echo) = items_server(TARGET_LOOP, Some(p)).await;
+    items_endpoint(TARGET_LOOP, p, "A").await;
+    let c = items_free_port();
+    let (h, _, _) = start_client_with_config(items_client_cfg(&url, echo, Some(c))).await;
+    assert_eq!(items_roundtrip(c, b"list").await, b"A:list");
+    assert_eq!(items_roundtrip(c, b"again").await, b"A:again");
+    // game streams are unaffected
+    let mut g = app_connect(CLIENT_LAB, echo).await;
+    g.write_all(b"game").await.unwrap();
+    let mut b = [0u8; 4];
+    tokio::time::timeout(Duration::from_secs(5), g.read_exact(&mut b)).await.unwrap().unwrap();
+    assert_eq!(&b, b"game");
+    h.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn items_stream_only_reaches_the_own_slot_address() {
+    let p = items_free_port();
+    // A's slot has an endpoint; B's slot (another address, same port) has none
+    let (url_a, echo_a) = items_server(TARGET_LOOP, Some(p)).await;
+    let a_count = items_endpoint(TARGET_LOOP, p, "A").await;
+    let (url_b, echo_b) = items_server(OTHER_LOOP, Some(p)).await;
+    let (ca, cb) = (items_free_port(), items_free_port());
+    let (ha, _, _) = start_client_with_config(items_client_cfg(&url_a, echo_a, Some(ca))).await;
+    let (hb, _, _) = start_client_with_config(items_client_cfg(&url_b, echo_b, Some(cb))).await;
+    // B reaches nothing: its stream ends with no data, and A's endpoint never sees a connection from it
+    let mut s = TcpStream::connect((ip(CLIENT_LAB), cb)).await.unwrap();
+    let _ = s.write_all(b"steal").await;
+    let mut b = [0u8; 16];
+    let n = tokio::time::timeout(Duration::from_secs(15), s.read(&mut b)).await.unwrap().unwrap_or(0);
+    assert_eq!(n, 0, "B got data it must not");
+    assert_eq!(a_count.load(std::sync::atomic::Ordering::SeqCst), 0);
+    // once B's slot has its own endpoint, B gets B's
+    items_endpoint(OTHER_LOOP, p, "B").await;
+    assert_eq!(items_roundtrip(cb, b"x").await, b"B:x");
+    assert_eq!(items_roundtrip(ca, b"x").await, b"A:x");
+    assert_eq!(a_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+    ha.abort();
+    hb.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn items_off_on_the_server_means_no_ack_field_no_listener_and_working_game_streams() {
+    let (url, echo) = items_server(TARGET_LOOP, None).await;
+    let (mut sink, mut stream) = raw_connect(&url).await;
+    let ack = raw_hello(&mut sink, &mut stream, KEY).await;
+    assert_eq!(ack["ok"], true);
+    assert!(ack.get("items").is_none(), "{ack}");
+    drop((sink, stream));
+    let c = items_free_port();
+    let (h, _, _) = start_client_with_config(items_client_cfg(&url, echo, Some(c))).await;
+    assert!(TcpStream::connect((ip(CLIENT_LAB), c)).await.is_err(), "client listens although the server has no items");
+    let mut g = app_connect(CLIENT_LAB, echo).await;
+    g.write_all(b"game").await.unwrap();
+    let mut b = [0u8; 4];
+    tokio::time::timeout(Duration::from_secs(5), g.read_exact(&mut b)).await.unwrap().unwrap();
+    assert_eq!(&b, b"game");
+    h.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ack_advertises_items_when_the_server_has_it() {
+    let (url, _) = items_server(TARGET_LOOP, Some(items_free_port())).await;
+    let (mut sink, mut stream) = raw_connect(&url).await;
+    let ack = raw_hello(&mut sink, &mut stream, KEY).await;
+    assert_eq!(ack["items"], true);
+    assert_eq!(ack["ok"], true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_client_never_sends_open_items_to_a_server_that_does_not_advertise_it() {
+    use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+    // an old server: acks without `items` and would end the session on an unknown frame type
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/relay/v1", l.local_addr().unwrap());
+    let types = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let t2 = types.clone();
+    let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let a2 = alive.clone();
+    tokio::spawn(async move {
+        let (sock, _) = l.accept().await.unwrap();
+        let cb = |_: &Request, mut resp: Response| {
+            resp.headers_mut().insert("Sec-WebSocket-Protocol", "d1-relay.v1".parse().unwrap());
+            Ok(resp)
+        };
+        let mut ws = tokio_tungstenite::accept_hdr_async(sock, cb).await.unwrap();
+        let _ = ws.next().await;
+        ws.send(Message::Text(r#"{"ok":true,"session":"s","slot":1}"#.into())).await.unwrap();
+        while let Some(Ok(m)) = ws.next().await {
+            if let Message::Binary(b) = m {
+                t2.lock().unwrap().push(b[0]);
+            }
+        }
+        a2.store(false, std::sync::atomic::Ordering::SeqCst);
+    });
+    let c = items_free_port();
+    let mut cfg = plain_client_cfg(&url, free_port());
+    cfg.items_port = Some(c);
+    let (h, _, _) = start_client_with_config(cfg).await;
+    // nothing listens, so there is nothing to map to a stream
+    assert!(TcpStream::connect((ip(CLIENT_LAB), c)).await.is_err());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!types.lock().unwrap().contains(&0x05), "OPEN_ITEMS sent: {:?}", types.lock().unwrap());
+    assert!(alive.load(std::sync::atomic::Ordering::SeqCst), "the session ended");
+    h.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_style_client_works_against_a_server_with_items() {
+    let p = items_free_port();
+    let (url, echo) = items_server(TARGET_LOOP, Some(p)).await;
+    let (h, _, _) = start_client_with_config(items_client_cfg(&url, echo, None)).await;
+    let mut g = app_connect(CLIENT_LAB, echo).await;
+    g.write_all(b"old").await.unwrap();
+    let mut b = [0u8; 3];
+    tokio::time::timeout(Duration::from_secs(5), g.read_exact(&mut b)).await.unwrap().unwrap();
+    assert_eq!(&b, b"old");
+    h.abort();
+}
+
+async fn raw_open_items(sink: &mut RawSink, id: u32) {
+    sink.send(Message::Binary(Frame::OpenItems { id }.encode().into())).await.unwrap();
+}
+
+async fn raw_open_result(stream: &mut RawStream, id: u32) -> u8 {
+    loop {
+        match raw_frame(stream).await {
+            Frame::OpenResult { id: i, status } if i == id => return status,
+            Frame::Ping(_) => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}
+
+async fn raw_ping_pong(sink: &mut RawSink, stream: &mut RawStream) {
+    sink.send(Message::Binary(Frame::Ping(42).encode().into())).await.unwrap();
+    loop {
+        match raw_frame(stream).await {
+            Frame::Pong(42) => return,
+            Frame::Ping(_) | Frame::Close { .. } => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn items_streams_at_once_are_limited_and_the_session_stays_up() {
+    let p = items_free_port();
+    let (url, _) = items_server(TARGET_LOOP, Some(p)).await;
+    items_endpoint(TARGET_LOOP, p, "A").await;
+    let (mut sink, mut stream) = raw_connect(&url).await;
+    assert_eq!(raw_hello(&mut sink, &mut stream, KEY).await["items"], true);
+    let max = d1_relay::mux::ITEMS_MAX_CONCURRENT as u32;
+    for id in 1..=max {
+        raw_open_items(&mut sink, id).await;
+        assert_eq!(raw_open_result(&mut stream, id).await, 0);
+    }
+    raw_open_items(&mut sink, max + 1).await;
+    assert_eq!(raw_open_result(&mut stream, max + 1).await, 3);
+    raw_ping_pong(&mut sink, &mut stream).await;
+    // closing one frees a place (the close reaches the endpoint, which ends the stream)
+    sink.send(Message::Binary(Frame::Close { id: 1 }.encode().into())).await.unwrap();
+    let mut ok = false;
+    for id in max + 2..max + 12 {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        raw_open_items(&mut sink, id).await;
+        if raw_open_result(&mut stream, id).await == 0 {
+            ok = true;
+            break;
+        }
+    }
+    assert!(ok, "no place freed after CLOSE");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn items_opens_per_window_are_limited_and_the_session_stays_up() {
+    let p = items_free_port();
+    let (url, _) = items_server(TARGET_LOOP, Some(p)).await;
+    dropping_endpoint(TARGET_LOOP, p).await;
+    let (mut sink, mut stream) = raw_connect(&url).await;
+    raw_hello(&mut sink, &mut stream, KEY).await;
+    let max = d1_relay::mux::ITEMS_OPENS_PER_WINDOW as u32;
+    for id in 1..=max {
+        raw_open_items(&mut sink, id).await;
+        assert_eq!(raw_open_result(&mut stream, id).await, 0, "open {id}");
+        // the endpoint drops the connection, which frees the concurrency place
+        loop {
+            match raw_frame(&mut stream).await {
+                Frame::Close { id: i } if i == id => break,
+                Frame::Ping(_) => {}
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+    raw_open_items(&mut sink, max + 1).await;
+    assert_eq!(raw_open_result(&mut stream, max + 1).await, 3);
+    raw_ping_pong(&mut sink, &mut stream).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_items_with_the_feature_off_is_refused_and_the_session_stays_up() {
+    let (url, _) = items_server(TARGET_LOOP, None).await;
+    let (mut sink, mut stream) = raw_connect(&url).await;
+    raw_hello(&mut sink, &mut stream, KEY).await;
+    raw_open_items(&mut sink, 1).await;
+    assert_eq!(raw_open_result(&mut stream, 1).await, 2);
+    raw_ping_pong(&mut sink, &mut stream).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_items_cannot_carry_a_target() {
+    let p = items_free_port();
+    let (url, _) = items_server(TARGET_LOOP, Some(p)).await;
+    let (mut sink, mut stream) = raw_connect(&url).await;
+    raw_hello(&mut sink, &mut stream, KEY).await;
+    // OPEN_ITEMS with an address and port after the id: a malformed frame, which ends the session
+    sink.send(Message::Binary(vec![0x05, 0, 0, 0, 1, 127, 0, 0, 1, 0, 80].into())).await.unwrap();
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match stream.next().await {
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return true,
+                Some(Ok(Message::Binary(b))) => {
+                    assert!(!matches!(Frame::decode(&b), Ok(Frame::OpenResult { status: 0, .. })))
+                }
+                Some(Ok(_)) => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(ended);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_items_listener_is_loopback_only() {
+    let p = items_free_port();
+    let (url, echo) = items_server(TARGET_LOOP, Some(p)).await;
+    items_endpoint(TARGET_LOOP, p, "A").await;
+    let c = items_free_port();
+    let (h, _, _) = start_client_with_config(items_client_cfg(&url, echo, Some(c))).await;
+    assert_eq!(items_roundtrip(c, b"q").await, b"A:q");
+    // 127.0.0.1 only: the other loopback addresses are not bound
+    assert!(TcpStream::connect((ip(CLIENT_LOOP), c)).await.is_err());
+    assert!(TcpStream::connect((ip(OTHER_LOOP), c)).await.is_err());
+    h.abort();
+}
+
+// ---- the shared `together` set and the traffic between games ----
+
+fn peer_cfg(url: &str, install: &str, net: [u8; 2]) -> ClientConfig {
+    ClientConfig {
+        url: url.into(),
+        key: "key-a".into(),
+        install_id: install.into(),
+        release: "t".into(),
+        launcher_version: "0".into(),
+        session_name: "together".into(),
+        busy_retry: Duration::from_secs(2),
+        lab_addr: ip(CLIENT_LAB),
+        loop_addr: ip(CLIENT_LOOP),
+        ports: Arc::new(Allowlist { role0: RolePorts::default(), role1: RolePorts::default() }),
+        port_offset: 0,
+        low_port_offset: 0,
+        loop_ports: None,
+        activity: None,
+        items_port: None,
+        peer_net: net,
+    }
+}
+
+/// Start a `together` client; its peer address event comes before Ready.
+async fn start_peer_client(cfg: ClientConfig) -> (tokio::task::JoinHandle<client::ClientError>, u8) {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let h = tokio::spawn(client::run(cfg, tx));
+    let n = match tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap().unwrap() {
+        ClientEvent::PeerAddress { n, player } => {
+            assert!((3..=16).contains(&player.len()), "{player:?}");
+            n
+        }
+        other => panic!("expected the peer address first, got {other:?}"),
+    };
+    assert!(matches!(rx.recv().await.unwrap(), ClientEvent::Ready { .. }));
+    (h, n)
+}
+
+async fn recv_dgram(s: &UdpSocket) -> (Vec<u8>, SocketAddr) {
+    let mut b = vec![0u8; 4096];
+    let (n, from) = tokio::time::timeout(Duration::from_secs(5), s.recv_from(&mut b)).await.expect("no datagram").unwrap();
+    b.truncate(n);
+    (b, from)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_players_share_one_set_and_exchange_datagrams() {
+    let mut m = managed(Duration::from_secs(5), Duration::ZERO, "together").await;
+    let (ha, na) = start_peer_client(peer_cfg(&m.url, "inst-1", [127, 79])).await;
+    let (hb, nb) = start_peer_client(peer_cfg(&m.url, "inst-2", [127, 80])).await;
+    assert_eq!((na, nb), (1, 2));
+    // each PC's game sits on its own address; the relay stands in for the other player
+    let game_a = UdpSocket::bind("127.79.0.1:2001").await.unwrap();
+    let game_b = UdpSocket::bind("127.80.0.2:2001").await.unwrap();
+    let stranger = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let bad_port = UdpSocket::bind("127.79.0.1:4000").await.unwrap();
+    stranger.send_to(b"spoofed", "127.79.0.2:2001").await.unwrap(); // not the game's address
+    bad_port.send_to(b"badport", "127.79.0.2:2001").await.unwrap(); // not a peer source port
+    game_a.send_to(b"nobody", "127.79.0.7:2001").await.unwrap(); // nobody holds 7
+    game_a.send_to(b"one", "127.79.0.2:2001").await.unwrap();
+    let (d, from) = recv_dgram(&game_b).await;
+    assert_eq!((d.as_slice(), from), (&b"one"[..], "127.80.0.1:2001".parse().unwrap()));
+    // the game's own port 2001 to 3074 of the other: the ports are carried as written
+    game_b.send_to(b"back", "127.80.0.1:2001").await.unwrap();
+    let (d, from) = recv_dgram(&game_a).await;
+    assert_eq!((d.as_slice(), from), (&b"back"[..], "127.79.0.2:2001".parse().unwrap()));
+    let (game_b2, game_a2) = (UdpSocket::bind("127.80.0.2:2002").await.unwrap(), UdpSocket::bind("127.79.0.1:3074").await.unwrap());
+    game_a2.send_to(b"p3074", "127.79.0.2:2002").await.unwrap();
+    let (d, from) = recv_dgram(&game_b2).await;
+    assert_eq!((d.as_slice(), from), (&b"p3074"[..], "127.80.0.1:3074".parse().unwrap()));
+
+    // one start for both, and the set outlives one of them
+    assert_eq!(wait_for_lines(&m.log, 1).await, ["start-together-1"]);
+    ha.abort();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    game_b.send_to(b"alone", "127.80.0.1:2001").await.unwrap();
+    assert_eq!(hook_lines(&m.log), ["start-together-1"]);
+    hb.abort();
+    // one stop, when the server shuts down
+    let _ = m.stop.take().unwrap().send(());
+    tokio::time::timeout(Duration::from_secs(30), &mut m.join).await.expect("serve did not return").unwrap();
+    assert_eq!(wait_for_lines(&m.log, 2).await, ["start-together-1", "stop-together"]);
+    let _ = std::fs::remove_file(&m.log);
+}
+
+async fn raw_peer(sink: &mut RawSink, peer: u8, sport: u16, port: u16, data: &[u8]) {
+    let f = Frame::Peer { peer, sport, port, data: data.to_vec() };
+    sink.send(Message::Binary(f.encode().into())).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn peer_numbers_senders_and_drops_on_the_wire() {
+    let r = rig().await;
+    // an ordinary session has no peer number, and its Ack is the old one
+    let r0rig = rig().await;
+    let (mut s0, mut r0) = raw_connect(&r0rig.url).await;
+    let o = raw_hello_as(&mut s0, &mut r0, KEY, "orbit").await;
+    let mut keys: Vec<&str> = o.as_object().unwrap().keys().map(|k| k.as_str()).collect();
+    keys.sort();
+    assert_eq!(keys, ["ok", "session", "slot"]);
+
+    let (mut sa, mut ra) = raw_connect(&r.url).await;
+    let a = raw_hello_full(&mut sa, &mut ra, KEY, "together", "ia").await;
+    let (mut sb, mut rb) = raw_connect(&r.url).await;
+    let b = raw_hello_full(&mut sb, &mut rb, KEY, "together", "ib").await;
+    assert_eq!((a["peer"].clone(), b["peer"].clone()), (1.into(), 2.into()));
+    // one key on two PCs is two players, each with a name of their own
+    assert_eq!(b["player"], format!("{}-2", a["player"].as_str().unwrap()));
+    for (to, sport, port) in [(1u8, 2001u16, 2001u16), (9, 2001, 2001), (0, 2001, 2001), (2, 80, 2001), (2, 2001, 80)] {
+        raw_peer(&mut sa, to, sport, port, b"drop").await;
+    }
+    raw_peer(&mut sa, 2, 2002, 3074, b"ok").await;
+    // the sender is the server's word, the rest is as sent; the dropped ones never arrive
+    assert_eq!(raw_frame(&mut rb).await, Frame::Peer { peer: 1, sport: 2002, port: 3074, data: b"ok".to_vec() });
+    // a reconnect of the same install gets the same number back
+    drop((sa, ra));
+    let (mut sa2, mut ra2) = raw_connect(&r.url).await;
+    let a2 = raw_hello_full(&mut sa2, &mut ra2, KEY, "together", "ia").await;
+    assert_eq!(a2["peer"], 1);
+}
+
+/// A server with these keys in front of one static set.
+async fn serve_static(keys: std::path::PathBuf) -> String {
+    let sets = Sets::Static { slot: 1, targets: Targets { lab: ip(TARGET_LAB), loopback: ip(TARGET_LOOP), port_offset: 0 } };
+    let state = ServerState::new(KeyStore::open(keys).unwrap(), Arc::new(Allowlist::standard()), sets, ServerLimits::default());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/relay/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = server::serve(listener, Arc::new(state), std::future::pending::<()>()).await;
+    });
+    url
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_two_shared_sets_keep_their_players_apart() {
+    // two testers: one key holds two sessions at most
+    let url = serve_static(write_keys(&[(KEY, "alice"), ("key-b", "bob")])).await;
+    let (mut sa, mut ra) = raw_connect(&url).await;
+    let a = raw_hello_full(&mut sa, &mut ra, KEY, "together", "ia").await;
+    let (mut sb, mut rb) = raw_connect(&url).await;
+    let b = raw_hello_full(&mut sb, &mut rb, KEY, "test-together", "ib").await;
+    let (mut sc, mut rc) = raw_connect(&url).await;
+    let c = raw_hello_full(&mut sc, &mut rc, "key-b", "test-together", "ic").await;
+    // each set numbers its own players
+    assert_eq!((a["peer"].clone(), b["peer"].clone(), c["peer"].clone()), (1.into(), 1.into(), 2.into()), "{a} {b} {c}");
+    // player 1 of `together` addresses number 2, which only the other set has: nothing arrives
+    raw_peer(&mut sa, 2, 2001, 2001, b"other set").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    raw_peer(&mut sb, 2, 2001, 2001, b"own set").await;
+    assert_eq!(raw_frame(&mut rc).await, Frame::Peer { peer: 1, sport: 2001, port: 2001, data: b"own set".to_vec() });
+    // and the other set's datagram does not turn up later either
+    let late = tokio::time::timeout(Duration::from_millis(300), raw_frame(&mut rc)).await;
+    assert!(late.is_err(), "a datagram crossed sets: {late:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tester_named_like_a_shared_set_is_refused() {
+    let keys = write_keys(&[("key-t", "together"), ("key-tt", "test-together")]);
+    let url = serve_static(keys).await;
+    for key in ["key-t", "key-tt"] {
+        for session in ["orbit", "together", "test-together"] {
+            let (mut s, mut st) = raw_connect(&url).await;
+            assert_eq!(raw_hello_as(&mut s, &mut st, key, session).await["error"], "unknown key", "{key} {session}");
+        }
+    }
 }

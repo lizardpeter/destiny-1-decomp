@@ -7,6 +7,7 @@ pub mod client;
 pub mod frame;
 pub mod keys;
 pub mod mux;
+pub mod peer;
 pub mod ports;
 pub mod server;
 pub mod sets;

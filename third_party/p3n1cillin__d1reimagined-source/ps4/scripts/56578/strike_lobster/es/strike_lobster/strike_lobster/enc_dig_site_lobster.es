@@ -38,14 +38,130 @@ squad sq_pad_counter1
 squad sq_pad_counter2
 squad sq_pad_counter3
 strike_lobster_carry pf_vex_carry_digsite
+strike_lobster_squadwait cw_0
+strike_lobster_squadwait cw_1
+strike_lobster_squadwait cw_2
+strike_lobster_squadwait cw_3
+strike_lobster_squadwait cw_4
+strike_lobster_squadwait cw_5
+strike_lobster_squadwait cw_6
+strike_lobster_squadwait cw_7
+strike_lobster_squadwait cw_8
+strike_lobster_squadwait cw_9
+strike_lobster_squadwait cw_10
+strike_lobster_squadwait cw_11
+strike_lobster_squadwait cw_12
+strike_lobster_squadwait cw_13
+strike_lobster_squadwait cw_14
+
+def arm_squad(sq):
+    pass
+
+# The wait on a squad (ours, see strike_lobster_squadwait.esu): a squad named in a squads_dead() list has a wait instance; any other squad keeps the plain count.
+def carry_mark(sq):
+    if sq == sq_strike01:
+        cw_0.mark()
+    if sq == sq_strike02:
+        cw_1.mark()
+    if sq == sq_strike03:
+        cw_2.mark()
+    if sq == sq_strike04:
+        cw_3.mark()
+    if sq == sq_strike05a:
+        cw_4.mark()
+    if sq == sq_strike05b:
+        cw_5.mark()
+    if sq == sq_strike05c:
+        cw_6.mark()
+    if sq == sq_strike06:
+        cw_7.mark()
+    if sq == sq_strike07:
+        cw_8.mark()
+    if sq == sq_strike08:
+        cw_9.mark()
+    if sq == sq_strike09:
+        cw_10.mark()
+    if sq == sq_strike10:
+        cw_11.mark()
+    if sq == sq_pad_counter1:
+        cw_12.mark()
+    if sq == sq_pad_counter2:
+        cw_13.mark()
+    if sq == sq_pad_counter3:
+        cw_14.mark()
+    pass
+
+def squad_gone(sq):
+    if sq == sq_strike01:
+        return cw_0.gone(sq_strike01, "sq_strike01", false, "")
+    if sq == sq_strike02:
+        return cw_1.gone(sq_strike02, "sq_strike02", false, "")
+    if sq == sq_strike03:
+        return cw_2.gone(sq_strike03, "sq_strike03", false, "")
+    if sq == sq_strike04:
+        return cw_3.gone(sq_strike04, "sq_strike04", false, "")
+    if sq == sq_strike05a:
+        return cw_4.gone(sq_strike05a, "sq_strike05a", false, "")
+    if sq == sq_strike05b:
+        return cw_5.gone(sq_strike05b, "sq_strike05b", false, "")
+    if sq == sq_strike05c:
+        return cw_6.gone(sq_strike05c, "sq_strike05c", false, "")
+    if sq == sq_strike06:
+        return cw_7.gone(sq_strike06, "sq_strike06", false, "")
+    if sq == sq_strike07:
+        return cw_8.gone(sq_strike07, "sq_strike07", false, "")
+    if sq == sq_strike08:
+        return cw_9.gone(sq_strike08, "sq_strike08", false, "")
+    if sq == sq_strike09:
+        return cw_10.gone(sq_strike09, "sq_strike09", false, "")
+    if sq == sq_strike10:
+        return cw_11.gone(sq_strike10, "sq_strike10", false, "")
+    if sq == sq_pad_counter1:
+        return cw_12.gone(sq_pad_counter1, "sq_pad_counter1", false, "")
+    if sq == sq_pad_counter2:
+        return cw_13.gone(sq_pad_counter2, "sq_pad_counter2", false, "")
+    if sq == sq_pad_counter3:
+        return cw_14.gone(sq_pad_counter3, "sq_pad_counter3", false, "")
+    return sq.alive_count() == 0
+
+@startup()
+script carry_clock():
+    n = 0
+    while true:
+        sleep(1)
+        held = false
+        held = cw_0.observe(sq_strike01, "sq_strike01", false, "") or held
+        held = cw_1.observe(sq_strike02, "sq_strike02", false, "") or held
+        held = cw_2.observe(sq_strike03, "sq_strike03", false, "") or held
+        held = cw_3.observe(sq_strike04, "sq_strike04", false, "") or held
+        held = cw_4.observe(sq_strike05a, "sq_strike05a", false, "") or held
+        held = cw_5.observe(sq_strike05b, "sq_strike05b", false, "") or held
+        held = cw_6.observe(sq_strike05c, "sq_strike05c", false, "") or held
+        held = cw_7.observe(sq_strike06, "sq_strike06", false, "") or held
+        held = cw_8.observe(sq_strike07, "sq_strike07", false, "") or held
+        held = cw_9.observe(sq_strike08, "sq_strike08", false, "") or held
+        held = cw_10.observe(sq_strike09, "sq_strike09", false, "") or held
+        held = cw_11.observe(sq_strike10, "sq_strike10", false, "") or held
+        held = cw_12.observe(sq_pad_counter1, "sq_pad_counter1", false, "") or held
+        held = cw_13.observe(sq_pad_counter2, "sq_pad_counter2", false, "") or held
+        held = cw_14.observe(sq_pad_counter3, "sq_pad_counter3", false, "") or held
+        if held:
+            n = n + 1
+            if n >= 60:
+                n = 0
+                print("strike_lobster: no squad report from the game yet in this world: waits hold")
 
 def place_group(squads):
     for sq in squads:
+        arm_squad(sq)
+        carry_mark(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            arm_squad(sq)
+            carry_mark(sq)
             sq.place()
 
 def place_squads(squads, groups):
@@ -53,20 +169,24 @@ def place_squads(squads, groups):
     place_arrays(groups)
 
 def group_dead(squads):
+    ok = true
     for sq in squads:
-        if sq.alive_count() > 0:
-            return false
-    return true
+        if not squad_gone(sq):
+            ok = false
+    return ok
 
 def arrays_dead(groups):
+    ok = true
     for group in groups:
         for sq in group:
-            if sq.alive_count() > 0:
-                return false
-    return true
+            if not squad_gone(sq):
+                ok = false
+    return ok
 
 def squads_dead(squads, groups):
-    return group_dead(squads) and arrays_dead(groups)
+    a = group_dead(squads)
+    b = arrays_dead(groups)
+    return a and b
 
 # Place a group (single squads and arrays of squads) and wait for it to be dead.
 def fight(squads, groups):
@@ -82,13 +202,23 @@ def wait_fall(boss):
 def begin_approach():
     sc_approach.wake()
 
-# The first waves, the suicide volume's, then the hydra volume's and the last ones.
+# The party is at the dig site: a tester's session (23 December 2026) reported this volume first, and not the suicide one.
+def entered():
+    return pt_dig_site_music.is_triggered()
+
+# The first waves, the suicide volume's, then the hydra volume's and the last ones. No group waits for another's deaths.
 script sc_approach():
-    fight([sq_strike01, sq_strike02, sq_strike03, sq_strike04], [])
-    sleep_until(pt_dig_site_suicide.is_triggered())
-    fight([sq_strike05a, sq_strike05b, sq_strike05c, sq_strike06, sq_strike07], [])
+    # Armed when the scene starts, not after the fights before it: a trigger the party passed during an
+    # earlier fight stays fired, so a group that waits on it is placed. Ours, inferred from tester runs
+    # (a phase that never ended behind a fight); the trigger rows say nothing about the order.
+    pt_dig_site_suicide.reset()
+    pt_dig_site_hydra.reset()
+    place_squads([sq_strike01, sq_strike02, sq_strike03, sq_strike04], [])
+    sleep_until(pt_dig_site_suicide.is_triggered() or pt_dig_site_hydra.is_triggered())
+    place_squads([sq_strike05a, sq_strike05b, sq_strike05c, sq_strike06, sq_strike07], [])
     sleep_until(pt_dig_site_hydra.is_triggered())
-    fight([sq_strike08, sq_strike09, sq_strike10], [])
+    place_squads([sq_strike08, sq_strike09, sq_strike10], [])
+    sleep_until(squads_dead([sq_strike01, sq_strike02, sq_strike03, sq_strike04, sq_strike05a, sq_strike05b, sq_strike05c, sq_strike06, sq_strike07, sq_strike08, sq_strike09, sq_strike10], []))
     approach_done = true
 
 def approach_cleared():

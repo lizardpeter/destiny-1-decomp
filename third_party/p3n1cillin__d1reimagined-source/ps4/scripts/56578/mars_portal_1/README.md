@@ -4,7 +4,7 @@
 
 BullShcript source for the strike Dust Palace (world `mars_portal_1`; activity 80 and the weekly strike activities that name the same world). It is **ours**: written for this
 project from the rows of the content export and the order of the triggers in a live capture. It is not
-Bungie's script and nothing here is copied from the restored scripts (their `mars_portal_1` is a start-only
+Bungie's script and nothing here is copied from one (the existing `mars_portal_1` is a start-only
 stub that names the world and its start slice and nothing else). It is the strike's own folder: load it
 with `D1_SCRIPTS_DIR_FOR=mars_portal_1=<this folder>`.
 
@@ -26,7 +26,7 @@ The world's own group (`0x4786c0e0`, the FNV-1 of `story_common`) holds the life
 timer, the scoreboard, `players[0..15]` and `hard_wipe_globals`. No script of this folder is its script.
 The script host writes the binder in memory from the rows (`synthesiseLifetimeBinders` in
 `tools/script-host/src/scripts.mjs`); the sidecar logs `synthesised a lifetime binder for bundle
-0x4786c0e0`. Nothing about the binder is stored in this repository, and no restored file is needed to
+0x4786c0e0`. Nothing about the binder is stored in this repository, and no other file is needed to
 load this folder (the shared binders of `D1_SCRIPTS_DIR` are not required, but harmless when set).
 
 ## Provenance of each thing
@@ -61,7 +61,7 @@ export's 59 bundle hashes; 32 match a name, and the rest (ambient, public-event 
 | `enc_courtyard_portal1` | `0x156b66c9` | the courtyard: Cabal, the fourth gate, bosses and three flayers, the psion AI, a door (172 rows) |
 | `mars_portal1_audio` | `0xedfb1e57` | dialogue and audio sequences and their triggers (not scripted) |
 
-The names follow the restored scripts' own pattern (`mars_portal3_activity` / `_audio`, `enc_<region>_portal3`):
+The names follow the reference notes' own pattern (`mars_portal3_activity` / `_audio`, `enc_<region>_portal3`):
 the number is the strike's portal number, and the region is the name the export's slice sets carry
 (`downtown`, `penthouse`, `courtyard`, `atrium` are the FNV-1 of the names whose hashes the export gives as
 regions). Each encounter bundle sits in the slice set of the region its name carries, which is the check that
@@ -78,8 +78,8 @@ the phase rows' own triggers fire in this order (`phase00.pt_atrium_initialize01
 
 | # | Phase row | Region (slice set) | Encounter bundle | The phase |
 |---|---|---|---|---|
-| 1 | `phase00` | `downtown` (48) | none | the arrival volumes, the entrance objective (`pf_tv_entrance`), the first door's volume |
-| 2 | `phase01` | `downtown` (48) | `enc_atrium_portal1` | the voice line, the first kill objective (office, first gate and mini-boss, first lower squads), the first door |
+| 1 | `phase00` | `downtown` (48) | none | the entrance objective (`pf_tv_entrance`, announced at once with its waypoint: all the phase's triggers are listed only in the atrium, slice set 0, and the party starts in 48; the order is ours, inferred), the arrival volumes (not the first door's volume: see the door consoles below) |
+| 2 | `phase01` | `downtown` (48) | `enc_atrium_portal1` | the voice line, the first kill objective (office, first gate and mini-boss, first lower squads); the first door's console comes before the fight (what opens the way is not known) |
 | 3 | `phase02` | `downtown` (48) | none | the second door's volume (the phase has no objective) |
 | 4 | `phase03` | `downtown` (48) | `enc_atrium_portal1` | the second kill objective (lower and upper atrium, second gate and mini-boss), the second door |
 | 5 | `phase04` | `penthouse` (136) | `enc_penthouse_portal1` | the penthouse entrance, the third door, the dialogue volume |
@@ -101,11 +101,11 @@ nearly all of it assist waits (20 s each) where a player would be the real wait.
 
 - 15 s: how long an objective's incoming and completion lines may hold it (`*_objective.esu`, `*_goto.esu`).
   Open value, placeholder of ours.
-- `end_game(30)`: follows the restored scripts' usage, unverified.
+- `end_game(30)`: follows the #506 scripts' usage, unverified.
 - Test budgets (assist 20 s, 7200 s limit) are ours.
 - The order of the squads within a phase and which squads belong to which kill objective: ours (the rows say
-  neither). That each door (`pf_io_doorN`) is used by a player once is our reading of the name (`io` for
-  interact object).
+  neither). That a player uses each door's console (`pf_io_doorN`) once is our reading of the name (`io` for
+  interact object) and of the object's identifier.
 - No hard wipe is armed (`@hard_wipe()` appears nowhere). The phase bundle has four rows of type 26
   (`phase01.hw_phase02`, `phase03.hw_phase04`, `phase05.hw_phase06`, `phase07.hw_phase08`) that look like hard
   wipe rows of the next phase; type 26 is not a row type BullShcript's table names, and the sidecar's hard wipe is the phase decorator, so
@@ -117,7 +117,7 @@ nearly all of it assist waits (20 s each) where a player would be the real wait.
   48, yet the capture has its trigger `pt_atrium` fire at 124 s while the client is in 48 and has all three
   encounter bundles served during the first stage. Offline this does not matter; in game the lab should show
   whether the host serves the atrium's squads in 48.
-- The objectives' objects and squads (encounter-binding rows, type 61, `_object` and `_squad`) and nav points, the Cabal drop path (`cps`), the squad groups
+- The objectives' objects and squads (encounter-binding rows, type 61, `_object` and `_squad`), the nav points that are not an objective's own (those are shown: an objective whose bundle has a `_nav_point` row uses the `*_nav.esu` class of its kind, which shows the waypoint while the objective is active and clears it when it is done), the Cabal drop path (`cps`), the squad groups
   (`sqg_*`: the rows list no children), the AI objectives (`obj_*` rows), the firing areas, the kill volumes and
   the scenery doors (`o_dummy_*`).
 - The psion AI (`pf_destroy_psionai`) is only placed: its destruction is not waited on (the lab assist answers
@@ -130,7 +130,7 @@ nearly all of it assist waits (20 s each) where a player would be the real wait.
 ## Run it
 
 ```sh
-node --test test/four_strikes.test.mjs     # in tools/script-host; the replay needs D1_BUNDLES_DIR
+node --test test/four_strikes.test.mjs test/dust_palace_doors.test.mjs     # in tools/script-host; the replays need D1_BUNDLES_DIR
 ```
 
 `D1_BUNDLES_DIR` is the content export folder holding `mars_portal_1.json`. The test compiles the folder (no
@@ -142,3 +142,15 @@ three strikes (`cosmo_portal_2`, `mars_portal_2`, `venus_portal_2`).
 In the lab, the sidecar knob `D1_SCRIPTS_DIR_FOR=mars_portal_1=<this folder>` (one world per run, set in the profile's `[sidecar]` section; the lab's extra-settings list is itself split on `;`, so pass one entry) and
 `D1_AH_SCRIPTS_ASSIST=15` run the strike's own scripts, the same way King's Fall and the Vault of Glass are
 loaded; no profile knob names it.
+
+## The door consoles (ours)
+
+Each of the four doors has a console (rows `pf_io_door<n>` in its encounter's bundle) whose object carries the identifier
+of the door objective's own object (rows). The script offers it, then starts the door's fight (doors 1 and 2: the fight
+follows the use; doors 3 and 4: the use follows the fight before it). That order, and what a use starts, are our reading.
+What shuts and opens the ways is **not known**: after doors 1, 2 and 4 the script removes only the console's object; the
+atrium's `o_dummy_door1` and `o_dummy_door2` rows are never created, and door 4 has no such row. For door 3 the script
+creates and deletes `o_dummy_door3`, which is read as that door from its name alone (ours). A tester's
+run saw a shutter closed in phase00 and the first door's volume never reached, so phase00 does not wait on it.
+Stand-ins (ours), so that no console is a dead end: a console counts as used after 180 s, and phase00's two arrival volumes
+are waited on 30 s each once the party is at the entrance. Fights and walks have no limit.

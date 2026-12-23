@@ -15,7 +15,7 @@ function readme(m) {
 
 BullShcript source for the story mission ${title} (world \`${world}\`; activity ${activity} and the activities that name the same world). It is **ours**: written for this
 project from the rows of the content export, with its start slice, objective order and slice sequence taken from the live capture (Xbox 360, build 51539) of this same world. It is not
-Bungie's script and nothing here is copied from the restored scripts (${m.restored ?? "the restored sets hold only a start-only stub for this world; they were not read for this folder"}). The activity
+Bungie's script and nothing here is copied from one${m.restored ? ` (${m.restored})` : ""}. The activity
 host starts it with its own start-only stub otherwise. It is the mission's own folder: load it with \`D1_SCRIPTS_DIR_FOR=${world}=<this folder>\`. It is written the way the strikes were (#506, \`tools/script-host/tools/strike-gen\`); the generator is \`tools/script-host/tools/story-gen\`.
 
 Offline results only: the replay below is a unit test (\`tools/script-host/test/${m.test ?? "story_oryx_archive.test.mjs"}\`) on the content export, with no emulator, no
@@ -34,7 +34,7 @@ client and no player. Nothing here says the mission works in game.
 
 The world's own group (\`0x4786c0e0\`, 21 rows: the lifetime, its timer, the scoreboard, \`players[0..15]\` and \`hard_wipe_globals\`; its name was not found among the names tried) is
 not in this folder. The script host writes the binder in memory from the rows (\`synthesiseLifetimeBinders\` in
-\`tools/script-host/src/scripts.mjs\`); the sidecar logs \`synthesised a lifetime binder for bundle 0x4786c0e0\`. No restored file is needed to load this folder.
+\`tools/script-host/src/scripts.mjs\`); the sidecar logs \`synthesised a lifetime binder for bundle 0x4786c0e0\`. No other file is needed to load this folder.
 
 ## Provenance of each thing
 
@@ -96,13 +96,14 @@ const ORYX = {
   activity: 182,
   extraClass: "the reactor prefab",
   captureRuns: "",
+  restored: "the 41375 reference notes of the Lower Citadel's ambush were read for the values named in the paragraph on the community source below",
   provenance: `**The start slice is \`capture\`: slice set 16 (\`hellmouth\`).** The activity table's \`private_start\` for this world is 24; one run of the live capture never shows it and starts in slice 16 (the table's public start agrees); the fixture is not edited and the script starts in \`hellmouth\`.
 
 **The slice sequence is \`capture\`:** one run of the live capture shows 16, 96, 40, 104, 72 (\`hellmouth\`, \`uppercitadel\`, \`lowercitadel\`, \`wisdom\`, \`reactor\`). The objective order in that run is \`capture\`: the first goto is active in 16 and is done after the party enters 96; the wisdom goto is active in 40 and then 104; the reactor goto is served on 72. The trigger rows served on each entry agree with the phases they belong to. The group \`fea07b4b\` (\`sq_slope_dreg_*\`) is served only during the stretch from Wisdom to the reactor; the script places the slope's dregs after the exit objective for that reason (inferred). In the boss fight the knight ultra's intro (\`per_knight_ultra_intro\`) turns on at the start of the boss and \`ho_invincible_boss\` shortly after (\`capture\`): neither is written (no verb for them is known here).
 
 **The first phase is inferred.** \`phase_hellmouth\` carries no objective row; its dialogue rows (\`seq_dialog_hellmouth_intro\`, \`seq_dialog_hellmouth_uppercitadel_transition\`) and the transition volume \`tv_hellmouth_uppercitadel_transition\` suggest the intro, so it is placed first. The five other phases are in the capture's order. The bundle lists the phases in no order.
 
-**No community source was consulted.** Every flow below is read from row names and is labelled ours or inferred.`,
+**One community source:** the Wisdom side of the Lower Citadel's ambush (the Wisdom transport, hall, two waves and the cutter's drop: their tasks, volumes, delays and order) follows the 41375 reference notes (credited in CREDITS.md; see THIRD_PARTY.md), as values, order and timings in our own words; the cutter flies through the Moon's one shared ship helper (\`moon_ship.mjs\`). Its waits are uncapped as the reference's are. Every other flow below is read from row names and is labelled ours or inferred.`,
   names: "the phase bundle, the audio bundle, three encounters and the ambient, loot and materials bundles of the slice sets matched; 15 of the world's 28 bundles have a name in all, the rest are empty, public or object bundles that hold no phase row or squad of this mission",
   bundles: [
     ["`act_moon_m6_reactor`", "`0x32f2a74a`", "the six phase rows (type 60), their objectives, triggers and volumes (72 rows)"],
@@ -115,21 +116,21 @@ const ORYX = {
   orderLabel: "`capture` except the first phase, which is inferred (above)",
   phases: [
     ["1", "`phase_hellmouth`", "`hellmouth` (16)", "none", "none", "the start: ready, then the lifetime goes live; ends at once (open)"],
-    ["2", "`phase_uppercitadel`", "`uppercitadel` (96)", "goto, kill", "`enc_uppercitadel_m6`", "goto (volume), then the entry, hall, ledge, dropship and temple squads"],
-    ["3", "`phase_wisdom`", "`wisdom` (104)", "goto, exit", "`enc_wisdom_m6`", "goto (bound to the phase's location row), then the way's squads, the exit volume, then the slope's and the reactor's squads"],
-    ["4", "`phase_reactor`", "`reactor` (72)", "goto, kill, button", "`enc_reactor_m6`", "goto (volume), the entry, foyer and storage squads, the button (an interaction)"],
+    ["2", "`phase_uppercitadel`", "`uppercitadel` (96)", "goto, kill", "`enc_uppercitadel_m6`", "goto (volume), kill: done when the hall's captain is dead (the baron, inferred: the only captain). Every group comes at its own volume from the phase's start, in any order"],
+    ["3", "`phase_wisdom`", "`wisdom` (104)", "goto, exit", "`enc_wisdom_m6`", "goto (bound to the phase's location row), then the exit volume. The squads come at their own volumes; no kill is waited on"],
+    ["4", "`phase_reactor`", "`reactor` (72)", "goto, kill, button", "`enc_reactor_m6`", "goto (volume), kill: the entry squads from the start, the foyer and storage squads each at its own volume in any order; the button (an interaction)"],
     ["5", "`phase_reactor_darkness`", "`reactor` (72)", "boss", "`enc_reactor_m6`", "the chamber's troopers, the minions and the knight ultra"],
     ["6", "`phase_reactor_final`", "`reactor` (72)", "destroy", "`enc_reactor_m6`", "the reactor prefab placed, a 10 s wait (open value), then \`set_activity_complete()\` and the lifetime's \`end_game(30)\`"],
   ],
   regionNote: "Regions: a phase's `@phase` region is the slice its name carries, `hellmouth` for the first phase (the start, slice 16) and `reactor` for the three reactor phases. A goto objective plays one slice before its destination in the capture (the first goto is active in 16, the wisdom goto in 40); the script does not model that, the phase's region is where the phase's main part plays.",
-  replay: "`phase_hellmouth` begins at 0 s, `phase_uppercitadel` 1, `phase_wisdom` 275, `phase_reactor` 481, `phase_reactor_darkness` 649, `phase_reactor_final` 753, `activity_complete` at about 768 s with 36 assists",
+  replay: "`phase_hellmouth` begins at 0 s, `phase_uppercitadel` 1, `phase_wisdom` 44, `phase_reactor` 89, `phase_reactor_darkness` 156, `phase_reactor_final` 232, `activity_complete` at about 248 s with 22 assists",
   members: 145,
-  openValues: "- 10 s: how long the destroy objective waits before it is done (`phase_reactor_final`): nothing in the rows or the capture says what destroys the reactor's core. Open value, placeholder of ours.\n- The order of the squads inside an encounter and the volume each comes at are ours (the rows list neither); the minions come with the boss.\n",
+  openValues: "- 30 s: the longest the boss phase waits for the chamber's volume; the party may already stand in it. Ours.\n- 10 s: how long the destroy objective waits before it is done (`phase_reactor_final`): nothing in the rows or the capture says what destroys the reactor's core. Open value, placeholder of ours.\n- The order of the squads inside an encounter and the volume each comes at are ours (the rows list neither); the minions come with the boss.\n- The route doors and gates (`o_door*`, `o_gate*`) go to device position 1 when the first phase that lists their encounter starts its objective (`open_doors`), and each encounter's squads are pointed at its one AI objective (`set_objective`), with a task when one task of that objective is named for the squad (`set_task`, FNV-1 of the squad's name without `sq_`). Stand-ins, ours: what opens a door and what gives a squad its objective is not in the rows.\n- The Wisdom side of `enc_lowercitadel_amb1` (the Wisdom transport, hall, waves and drop) is placed as the Wisdom goto starts: ours, the capture of this mission does not show it.\n",
   unobserved: "`phase_hellmouth` does",
   notWritten: [
     "The mission's dialogue and music sequences (the audio bundle's `seq_dialog_*` and `seq_music_*` rows) and the phase objectives' own incoming and completion lines beyond waiting on them.",
-    "The knight ultra's intro performance (`per_knight_ultra_intro`) and the invincible hop-ons and filters (`ho_invincible_boss`, `sp_specops_reactor.ho_invincible`, `ofi_invincible`); the reactor core's destruction object and what destroys the core; the capacitors and the doors (objects); the boss and clear object filters.",
-    "The squad groups (the rows list no children), the three minion attack objectives, the firing areas, the kill volumes, the action points and nav points of the phases, the phase-side object of the button (row type 61) and the fallen trigger of Wisdom (`pt_wisdom_fallen`, a row outside any phase).",
+    "The knight ultra's intro performance (`per_knight_ultra_intro`) and the invincible hop-ons and filters (`ho_invincible_boss`, `sp_specops_reactor.ho_invincible`, `ofi_invincible`); the reactor core's destruction object and what destroys the core; the capacitors; the boss and clear object filters.",
+    "The squad groups (the rows list no children), the three minion attack objectives (rows of the prefab, not of the encounters' AI objectives), the firing areas, the kill volumes, the action points and nav points of the phases, the phase-side object of the button (row type 61) and the fallen trigger of Wisdom (`pt_wisdom_fallen`, a row outside any phase).",
     "The ambient, loot and materials bundles of the slice sets and the public-event bundles.",
     "Checkpoints and rewards: not in the rows.",
   ],
@@ -161,19 +162,19 @@ const ARCHIVE = {
   orderLabel: "`capture` except the last phase, which is inferred (above)",
   phases: [
     ["1", "`phase_goto_archive`", "start slice (24)", "enter-bubble (goto)", "none", "ready, then the goto bound to the phase's location row (`archive`) until the party enters the interior"],
-    ["2", "`phase_archive_objective01`", "`archive` (0)", "kill-fallen, open-door", "`enc_archive_m05`", "the interior's Fallen, then the open-door interaction"],
+    ["2", "`phase_archive_objective01`", "`archive` (0)", "kill-fallen, open-door", "`enc_archive_m05`", "wait for the downstairs squads, vault anchors and back squad, then the open-door interaction. The upper sniper spawns and can survive the objective (ours, #1231)."],
     ["3", "`phase_goto_vault`", "`vault` (208)", "vault-core", "none", "the vault-core interaction"],
     ["4", "`phase_vault_objective02`", "`vault` (208)", "defend-terminal, repair1, repair2, kill, vault-terminal", "`enc_vault_m05`", "five waves, two repair interactions, the interior and follow squads, the terminal interaction"],
     ["5", "`phase_vault_outro`", "`vault` (208)", "none", "none", "`set_activity_complete()`; the lifetime's `end_game(30)`"],
   ],
   regionNote: "Regions: the first phase plays in the start slice (its goto is done on entering slice 0); the others in the slice their name carries. The capture's walk through slices 160, 64 and 120 is public space with no phase of its own: it is part of `phase_goto_archive`.",
-  replay: "`phase_goto_archive` begins at 0 s, `phase_archive_objective01` 23, `phase_goto_vault` 132, `phase_vault_objective02` 155, `phase_vault_outro` 451, `activity_complete` at about 455 s with 21 assists",
+  replay: "`phase_goto_archive` begins at 0 s, `phase_archive_objective01` 23, `phase_goto_vault` 111, `phase_vault_objective02` 134, `phase_vault_outro` 431, `activity_complete` at about 435 s with 20 assists",
   members: 91,
-  openValues: "- The five waves, the interior groups and the follow squads are placed in the order their names give; which come at which ambush volume, and how many waves the defence runs, are ours.\n",
+  openValues: "- The upper sniper spawns without holding the objective (ours, #1231). This change has not been seen in game.\n- The five waves, the interior groups and the follow squads are placed in the order their names give; which come at which ambush volume, and how many waves the defence runs, are ours.\n",
   unobserved: "`phase_vault_outro` does",
   notWritten: [
     "The mission's dialogue (`seq_vn05_*`), music (`seq_act_venus_m5_*`) and power sequences, and the audio bundle's entrance, archive and vault triggers.",
-    "The vault door object (`o_vault_door`) and what the interactions do to the world (doors, panels, the terminal); the sparks panel sequence and its action points; the core volume (`tv_core`); the candy objects (explosive, dynamic); `light_seq_event1`.",
+    "What the interactions do to the world beyond the vault door (`o_vault_door`, moved to position 1 once the open-door interaction is used: ours, a stand-in), the panels and the terminal; the sparks panel sequence and its action points; the core volume (`tv_core`); the candy objects (explosive, dynamic); `light_seq_event1`.",
     "The squad groups (the rows list no children), the firing areas and their influencers, the follow tasks, the kill volume, the back volumes' use (`pt_back_mc01`, `pt_back_mc02`), the phase-side objects of the objectives (row type 61) and their nav points and action points.",
     "The ambient, loot and materials bundles of the slice sets and the public-event bundles; the public walk's own content (slices 160, 64, 120).",
     "Checkpoints and rewards: not in the rows.",
@@ -184,7 +185,7 @@ const ARCHIVE = {
 const B1 = {
   test: "story_batch1.test.mjs",
   replayLead: "Offline replay against the content export (synthetic, the lab assist's 20 s release; script seconds):",
-  restored: "the repo holds no script for this world; the restored sets were not read for this folder",
+  restored: "the repo holds no script for this world",
   regen: "regenerates this folder and its five siblings, byte for byte",
   siblingLabel: "The sibling missions are",
   nameRule: "The phase bundle is the world's own name; the audio bundle is `seq_` plus the world's name (with or without its `act_` prefix); the encounters are `enc_<region>_<mission suffix>`.",
@@ -204,9 +205,9 @@ const SWORD = {
 
 **The last phase is inferred.** \`phase_m4_uppercitadel_close\` carries no objective row and the capture never shows it (no type-60 row is ever seen); it is placed last from its name. The first phase's order is the capture's.
 
-**What the capture does not show is open:** what the henge kill is made of (the only encounter group the capture serves is the Upper Citadel's, so the kill is a 10 s wait of ours), what completes the relic objective (also a 10 s wait of ours), the squad assignment (the overlook's squads for the clear objective, the chain room's for the darkness kill, ours), trigger conditions, counters, failure and retry, checkpoints and rewards.
+**What the capture does not show is open:** what the henge kill waits on in the original (the capture serves no Hellmouth group: the kill is the Hellmouth bundle's two henge waves, placed and waited on by us, the second wave's major knight standing for the first Blade Prince, ours), what completes the relic objective (also a 10 s wait of ours), the squad assignment (the overlook's squads for the clear objective, the chain room's for the darkness kill, ours), trigger conditions, counters, failure and retry, checkpoints and rewards.
 
-**No restored script was read for this folder.** Every flow below is read from row names and is labelled ours or inferred.`,
+Every flow below is read from row names and is labelled ours or inferred.`,
   names: "the phase bundle, the audio bundle and the one encounter matched; 3 of the world's 27 bundles have a name in all (the other encounter-sized bundles of the Moon's public slices were not matched by the names tried)",
   bundles: [
     ["`act_moon_m4_uppercitadel`", "`0xbd2ad5ae`", "the six phase rows (type 60), their objectives, triggers and volumes (60 rows)"],
@@ -217,7 +218,7 @@ const SWORD = {
   orderLabel: "`capture` except the last phase, which is inferred (above)",
   phases: [
     ["1", "`phase_m4_hellmouth_goto`", "`accelerator` (8)", "goto the Hellmouth", "none", "ready, then the goto bound to the phase's location row (`hellmouth`)"],
-    ["2", "`phase_m4_hellmouth`", "`hellmouth` (16)", "henge goto, henge kill", "none", "the henge goto (volume), then a 10 s wait (open value)"],
+    ["2", "`phase_m4_hellmouth`", "`hellmouth` (16)", "henge goto, henge kill", "`enc_hellmouth_amb1`", "the henge goto (volume), then the henge waves of `enc_hellmouth_amb1`, the kill done when both have fallen (the prince's wave is never carried on)"],
     ["3", "`phase_m4_uppercitadel_goto`", "`uppercitadel` (96)", "goto the Upper Citadel", "none", "the goto bound to the phase's location row (`uppercitadel`)"],
     ["4", "`phase_m4_uppercitadel`", "`uppercitadel` (96)", "trigger, clear, relic", "`enc_uppercitadel_m4`", "the trigger (volume), the overlook's squads, the sword placed and a 10 s wait (open value)"],
     ["5", "`phase_m4_uppercitadel_darkness`", "`uppercitadel` (96)", "kill", "`enc_uppercitadel_m4`", "the chain room's squads and four waves"],
@@ -226,7 +227,7 @@ const SWORD = {
   regionNote: "Regions: a phase's `@phase` region is the slice its name carries, `accelerator` for the first phase (the start, slice 8). A goto objective is active in the slice before its destination in the capture (the Upper Citadel goto in 16); the script does not model that.",
   replay: "`phase_m4_hellmouth_goto` begins at 0 s, `phase_m4_hellmouth` 23, `phase_m4_uppercitadel_goto` 58, `phase_m4_uppercitadel` 80, `phase_m4_uppercitadel_darkness` 140, `phase_m4_uppercitadel_close` 289, `activity_complete` at about 292 s with 12 assists",
   members: 74,
-  openValues: "- 10 s, twice: how long the henge kill and the relic objective wait before they are done (`phase_m4_hellmouth`, `phase_m4_uppercitadel`): nothing in the rows or the capture says what completes them. Open values, placeholders of ours.\n- The order of the squads inside the encounter and the volume each comes at are ours (the rows list neither).\n",
+  openValues: "- 10 s: how long the relic objective waits before it is done (`phase_m4_uppercitadel`): nothing in the rows or the capture says what completes it. Open value, placeholder of ours.\n- Which squad is the first Blade Prince (the major knight of the second henge wave) and the order of the two henge waves: ours.\n- The order of the squads inside the encounter and the volume each comes at are ours (the rows list neither).\n",
   unobserved: "`phase_m4_uppercitadel_close` does",
   notWritten: [
     "The mission's dialogue and music sequences (the audio bundle's `seq_d_*` and `seq_m_*` rows) and the phase objectives' own incoming and completion lines beyond waiting on them.",
@@ -253,7 +254,7 @@ const ISHTAR = {
 
 **What the capture does not show is open:** what completes the loot objective (a 10 s wait of ours), that the analyze objective is done by its interaction (inferred from the rows), which squads belong to secure, defend and objective01 (ours), what the dome trigger does (we wait on it before the interaction), trigger conditions, counters, failure and retry, checkpoints and rewards, and the transit slices' content.
 
-**No restored script was read for this folder.** Every flow below is read from row names and is labelled ours or inferred.`,
+Every flow below is read from row names and is labelled ours or inferred.`,
   names: "the phase bundle, the audio bundle and the one encounter matched; 3 of the world's 53 bundles have a name in all (the dig site's, and the other public bundles of the slice sets, were not matched by the names tried)",
   bundles: [
     ["`act_venus_m02_southern_tides`", "`0x6d4a34f4`", "the five phase rows (type 60), their objectives, interaction, triggers and volumes (62 rows)"],
@@ -299,7 +300,7 @@ const KETCH = {
 
 **What the capture does not show is open:** what completes the first goto (that phase has no trigger row: the script waits for the party at the encounter's bottom volume, ours), which squad is Kell (ours), the order of the squads, trigger conditions, counters, failure and retry, checkpoints and rewards, and the transit slice's content.
 
-**No restored script was read for this folder.** Every flow below is read from row names and is labelled ours or inferred.`,
+Every flow below is read from row names and is labelled ours or inferred.`,
   names: "the phase bundle, the audio bundle and two of the three encounters matched; 4 of the world's 51 bundles have a name in all (the dock's bundle, the Venus bundles shared with its siblings and the slice sets' ambient, loot and materials bundles were not matched by the names tried)",
   bundles: [
     ["`act_venus_m06_ketch`", "`0x21d6e12f`", "the five phase rows (type 60), their objectives, triggers and volumes (50 rows)"],
@@ -345,9 +346,9 @@ const BURIED = {
 
 **The end is ours.** The last phase carries an objective (the close interaction); the capture never shows what ends the mission, so the script ends it after the interaction by \`set_activity_complete()\` and the lifetime's \`end_game(30)\`.
 
-**What the capture does not show is open:** what completes the downtown interact objective (no interactable row is in the phase; a 10 s wait of ours), the phase of the atrium_trigger and penthouse_goto objectives (read from names), the squad order, trigger conditions, counters, failure and retry, checkpoints and rewards.
+**What the capture does not show is open:** the phase of the atrium_trigger and penthouse_goto objectives (read from names), the squad order, trigger conditions, counters, failure and retry, checkpoints and rewards.
 
-**No restored script was read for this folder.** Every flow below is read from row names and is labelled ours or inferred.`,
+Every flow below is read from row names and is labelled ours or inferred.`,
   names: "the phase bundle, the audio bundle and the two encounters matched; 4 of the world's 62 bundles have a name in all (the ambient, loot and materials bundles of the slice sets and the public bundles were not matched by the names tried)",
   bundles: [
     ["`act_mars_m03_penthouse`", "`0xd3b45b3e`", "the eight phase rows (type 60), their objectives, interaction, triggers and volumes (83 rows)"],
@@ -359,7 +360,7 @@ const BURIED = {
   orderLabel: "`capture`",
   phases: [
     ["1", "`phase_m03_downtown_goto`", "`plains` (144)", "downtown goto", "none", "ready, the goto bound to the phase's location row (`downtown`)"],
-    ["2", "`phase_m03_downtown`", "`downtown` (48)", "trigger, interact", "none", "the trigger (volume), then a 10 s wait (open value)"],
+    ["2", "`phase_m03_downtown`", "`downtown` (48)", "trigger, interact", "none", "the trigger (volume), then the console used (180 s at most, ours)"],
     ["3", "`phase_m03_atrium_goto`", "`atrium` (0)", "atrium goto", "`enc_atrium_m03`", "the goto bound to the phase's location row (`atrium`) and the office squads"],
     ["4", "`phase_m03_atrium`", "`atrium` (0)", "trigger", "`enc_atrium_m03`", "the atrium's squads, the trigger (volume)"],
     ["5", "`phase_m03_penthouse_goto`", "`penthouse` (136)", "penthouse goto", "none", "the goto bound to the phase's location row (`penthouse`)"],
@@ -370,7 +371,7 @@ const BURIED = {
   regionNote: "Regions: a phase's `@phase` region is the slice its name carries, `plains` for the first phase (the start, slice 144). The goto phases are active in the slice before their destination in the capture; the script does not model that.",
   replay: "`phase_m03_downtown_goto` begins at 0 s, `phase_m03_downtown` 23, `phase_m03_atrium_goto` 58, `phase_m03_atrium` 80, `phase_m03_penthouse_goto` 103, `phase_m03_penthouse` 127, `phase_m03_penthouse_darkness` 150, `phase_m03_penthouse_close` 280, `activity_complete` at about 305 s with 31 assists",
   members: 103,
-  openValues: "- 10 s: how long the downtown interact objective waits before it is done (`phase_m03_downtown`): nothing in the rows or the capture says what completes it. Open value, placeholder of ours.\n- The order of the squads inside the encounters and the volume each comes at are ours (the rows list neither).\n",
+  openValues: "- Squad tasks, their triggers and the gaps between steps of the Buried City's office, atrium and penthouse come from the reference notes of the 2014 build (v41375), not from the 56578 build's (whose scripts for these steps are not available to us); values and order only, the code and words are ours. The tasks are checked against the 56578 content export (each is a task of its objective row). Not seen in game yet.\n- 180 s: how long the script waits for the use of the downtown console `pf_placement_m03_button` (bundle `4b13d95c`) before it goes on. Ours, so an unreported use never stops the mission.\n- The order of the squads inside the encounters and the volume each comes at are ours (the rows list neither).\n",
   unobserved: "the close phase, beyond its interaction, does",
   notWritten: [
     "The mission's dialogue and music sequences (the audio bundle's `seq_d_*`, `seq_m_*` rows) and the phase objectives' own incoming and completion lines beyond waiting on them.",

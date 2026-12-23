@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
-import { HELPERS } from "../strike-gen/lib.mjs";
+import { bundleKit, slotMode } from "../strike-gen/carry.mjs";
+import { HELPERS, World, withKit } from "../strike-gen/lib.mjs";
 import { READY } from "../strike-gen/build.mjs";
 import { CUTSCENE_CLASS, NO_CAPTURE, buildBatch10, sections } from "./batch10_common.mjs";
 
@@ -11,6 +12,16 @@ const SET = "bundle_85519f31";
 
 const sq = (...names) => names.map((n) => ["squad", n]);
 const G = (...names) => `[${names.join(", ")}]`;
+
+// The phase's own squads that it waits on, through the shared wait of the encounters (carry.mjs): a dropship, whose only member is its
+// pilot, is not waited on, and a squad counts as dead only once the client has reported it alive.
+function waits(phase, ...refs) {
+  const rows = new Map(new World(W).bundle(W).rows.map((r) => [r.name, r]));
+  const slots = refs.map((ref) => ({ ref, ...slotMode({ ref, row: rows.get(`${phase}.${ref}`) }) }));
+  return { instances: slots.map((_, i) => [`${W}_squadwait`, `cw_${i}`]), defs: withKit(HELPERS, bundleKit(W, slots)) };
+}
+const CLEAR = ["sq_intro_stealth", "sq_intro_stealth_1", "sq_intro_stealth_2", "sq_intro_stealth_3", "sq_intro_stealth_4", "sq_intro_stealth_5", "sq_mountain_mid_1", "sq_mountain_mid_2", "sq_mountain_mid_3", "sq_mountain_mid_4"];
+const WORSHIP = ["sq_reinforce_intro", "sq_reinforce_intro_2", "sq_dropship_top_1", "sq_dropship_top_2", "sq_dropship_top_3", "sq_dropship_top_4", "sq_mountain_top_1", "sq_mountain_top_2"];
 
 export const spec = {
   world: W,
@@ -38,16 +49,16 @@ sleep_until(bookened_cine_220_lnd.done())`,
       name: "phase_intro_to_gondola",
       region: "peak",
       short: "go to the gondola",
-      comment: `the walk to the gondola. One objective, obj_goto_gondola (no trigger of its own); done when the phase's gondola trigger (pt_gondola) has fired (inferred from the names; trigger firing is never on the wire, so in game this wait would stall if the trigger never fires). The phase's shank squad and four study dreg squads are placed as the objective starts and its gondola defence squad once the approach trigger has fired (ours: inferred from the names). The phase's other triggers (intro, broken, fallback and the two dialogue triggers) are declared and not waited on. The gondola's AI objective and the gondola power box are not written.`,
+      comment: `the walk to the gondola. One objective, obj_goto_gondola (no trigger of its own); done when the phase's gondola trigger (pt_gondola) or its broken-gondola trigger (pt_gondola_broken) has fired, or the gondola defence squad is dead (ours: inferred from the names; hosted runs on 18-20 Dec reported the approach trigger at the gondola, the broken trigger only once and pt_gondola never, so a wait on pt_gondola alone stalled every run). The phase's shank squad and four study dreg squads are placed as the objective starts and its gondola defence squad once the approach trigger has fired (ours: inferred from the names). The phase's other triggers (intro, fallback and the two dialogue triggers) are declared and not waited on. The gondola's AI objective and the gondola power box are not written.`,
       objectives: ["obj_goto_gondola"],
       decls: sq("sq_intro_shanks", "sq_study_dreg01", "sq_study_dreg02", "sq_study_dreg03", "sq_study_dreg04", "sq_gondola_defense"),
       trigs: ["pt_gondola", "pt_intro", "pt_gondola_approach", "pt_gondola_broken", "pt_fallback", "pt_intro_dialog_030_10", "pt_intro_dialog_040_10"],
-      defs: HELPERS,
+      ...waits("phase_intro_to_gondola", "sq_gondola_defense"),
       body: `obj_goto_gondola.announce()
 place_group(${G("sq_intro_shanks", "sq_study_dreg01", "sq_study_dreg02", "sq_study_dreg03", "sq_study_dreg04")})
 sleep_until(pt_gondola_approach.is_triggered())
 place_group(${G("sq_gondola_defense")})
-sleep_until(pt_gondola.is_triggered())
+sleep_until(pt_gondola.is_triggered() or pt_gondola_broken.is_triggered() or group_dead(${G("sq_gondola_defense")}))
 obj_goto_gondola.finish()`,
     },
     {
@@ -109,11 +120,11 @@ obj_ascend_mountain.finish()`,
       ),
       trigs: ["pt_mountain", "pt_ambush", "pt_post_ambush", "pt_top_fallen_start", "pt_mountain_sepiks_intro", "pt_sepiks_event", "pt_mountain_top_cleanup", "pt_top_060_20", "pt_top_070_10"],
       encs: [SET],
-      defs: HELPERS,
+      ...waits("phase_mountain_top", ...CLEAR, ...WORSHIP),
       body: `obj_mountain_clear.announce()
 place_group(${G("sq_intro_stealth", "sq_intro_stealth_1", "sq_intro_stealth_2", "sq_intro_stealth_3", "sq_intro_stealth_4", "sq_intro_stealth_5")})
 place_group(${G("sq_mountain_mid_1", "sq_mountain_mid_2", "sq_mountain_mid_3", "sq_mountain_mid_4")})
-sleep_until(group_dead(${G("sq_intro_stealth", "sq_intro_stealth_1", "sq_intro_stealth_2", "sq_intro_stealth_3", "sq_intro_stealth_4", "sq_intro_stealth_5", "sq_mountain_mid_1", "sq_mountain_mid_2", "sq_mountain_mid_3", "sq_mountain_mid_4")}))
+sleep_until(group_dead(${G(...CLEAR)}))
 obj_mountain_clear.finish()
 obj_sepiks_investigate.announce()
 sleep_until(obj_sepiks_investigate.reached())
@@ -123,7 +134,7 @@ place_group(${G("sq_reinforce_intro", "sq_reinforce_intro_2")})
 place_group(${G("sq_dropship_top_1", "sq_dropship_top_2", "sq_dropship_top_3", "sq_dropship_top_4")})
 place_group(${G("sq_mountain_top_1", "sq_mountain_top_2")})
 ${SET}.begin_worshippers()
-sleep_until(group_dead(${G("sq_reinforce_intro", "sq_reinforce_intro_2", "sq_dropship_top_1", "sq_dropship_top_2", "sq_dropship_top_3", "sq_dropship_top_4", "sq_mountain_top_1", "sq_mountain_top_2")}))
+sleep_until(group_dead(${G(...WORSHIP)}))
 sleep_until(${SET}.worshippers_cleared())
 obj_kill_worshippers.finish()
 obj_sepiks_kill.announce()
@@ -149,7 +160,7 @@ obj_kill_sepiks.finish()`,
       region: "peak",
       short: "the cave cinematic, the end (inferred last)",
       outro: true,
-      comment: `the end of the mission. Inferred: the phase holds only a cinematic (bookend_cine_230_cav) and its name says it follows the mountain; it is placed last. The activity is completed as the phase starts and the cinematic then plays (the order the earlier outro phases use; ours), and the lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder). What the cinematic shows is not written.`,
+      comment: `the end of the mission. Inferred: the phase holds only a cinematic (bookend_cine_230_cav) and its name says it follows the mountain; it is placed last. The activity is completed as the phase starts and the cinematic then plays (the order the earlier outro phases use; ours), and the lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified). What the cinematic shows is not written.`,
       objectives: [],
       instances: [[`${W}_cutscene`, "bookend_cine_230_cav"]],
       body: `set_activity_complete()

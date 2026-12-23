@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_apollo\quest_apollo\quest_apollo_mission5.esp
+#
+# Phase 5, catacombs_phase: the chase (inferred: the catacombs bundle holds the Shade, its
+# teleport points and five groups of squads named chase_a to chase_e). One objective,
+# chase_shade_objective (its rows carry no phase prefix, so placing it here is ours; an incoming
+# and a completion line). The catacombs bundle (bundle_19c643d9) places the Shade (not waited on:
+# it teleports, so whether it dies is not known) and the five chase groups in the order of their
+# names, each after the one before is dead (ours; the chase triggers are not waited on). The
+# objective is done when the last group is dead.
+
+quest_apollo_objective chase_shade_objective
+encounter_handle bundle_19c643d9
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    chase_shade_objective.announce()
+    bundle_19c643d9.begin_chase()
+    sleep_until(bundle_19c643d9.chase_cleared())
+    chase_shade_objective.finish()

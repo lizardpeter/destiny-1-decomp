@@ -1,0 +1,49 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# install-systemd [--out DIR]: render the unit files in systemd/ with this install's settings (d1h-common.sh) and,
+# unless --out is given, install them: /etc/systemd/system, /etc/tmpfiles.d, /etc/sudoers.d (checked with visudo).
+# Needs root for the install; --out DIR writes the rendered files under DIR and touches nothing else.
+# The hosted server's layout (all defaults) renders to exactly the unit files it runs today.
+#
+# Extra settings (defaults in brackets): D1H_RELAY_BIN [<D1H_ROOT>/relay/d1-relay], D1H_KEYS_FILE
+# [<dir of D1H_STORE_ROOT>/keys.json], D1H_ADMIN_TOKEN_FILE [/etc/d1-relay/admin.token].
+set -euo pipefail
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/d1h-common.sh"
+out=
+[[ ${1:-} == --out ]] && { out=${2:?--out DIR}; }
+state=$(dirname "$D1H_STORE_ROOT")
+# The relay unit carries --items-port only when the rollout flag items.on exists in D1H_FLAGS_DIR at render time.
+items_args=; d1h_flag items.on && items_args=" --items-port $D1H_ITEMS_PORT"
+render() {   # render SRC DST
+  sed -e "s|@SLOTS_DIR@|$D1H_SLOTS_DIR|g" -e "s|@ENV_DIR@|$D1H_ENV_DIR|g" -e "s|@RUN_ROOT@|$D1H_RUN_ROOT|g" \
+      -e "s|@CACHE_ROOT@|$D1H_CACHE_ROOT|g" -e "s|@STORE_ROOT@|$D1H_STORE_ROOT|g" -e "s|@LOG_ROOT@|$D1H_LOG_ROOT|g" \
+      -e "s|@SRV_USER@|${D1H_SRV_USER:--}|g" -e "s|@SRV_GROUP@|${D1H_SRV_GROUP:--}|g" -e "s|@SESSION_MAP@|$D1H_SESSION_MAP|g" -e "s|@RELAY_STATE_DIR@|$state|g" \
+      -e "s|@RELAY_BIN@|${D1H_RELAY_BIN:-$D1H_ROOT/relay/d1-relay}|g" -e "s|@KEYS_FILE@|${D1H_KEYS_FILE:-$state/keys.json}|g" \
+      -e "s|@ITEMS_ARGS@|$items_args|g" \
+      -e "s|@ADMIN_TOKEN_FILE@|${D1H_ADMIN_TOKEN_FILE:-/etc/d1-relay/admin.token}|g" "$1" > "$2"
+}
+if [[ -n $out ]]; then
+  sys=$out/etc/systemd/system; tmpf=$out/etc/tmpfiles.d; sud=$out/etc/sudoers.d
+else
+  [[ $EUID -eq 0 ]] || { echo "install-systemd: run as root (or use --out DIR to only render)" >&2; exit 1; }
+  sys=/etc/systemd/system; tmpf=/etc/tmpfiles.d; sud=/etc/sudoers.d
+fi
+mkdir -p "$sys/d1set@.service.d" "$tmpf" "$sud"
+S=$D1H_HERE/systemd   # the templates next to this script (the installed copy of the scripts is D1H_SLOTS_DIR)
+render "$S/d1-relay.service.in" "$sys/d1-relay.service"
+render "$S/d1set@.service.in" "$sys/d1set@.service"
+render "$S/d1set@.service.d/relay.conf" "$sys/d1set@.service.d/relay.conf"
+render "$S/d1-retention.service.in" "$sys/d1-retention.service"
+render "$S/d1-retention.timer" "$sys/d1-retention.timer"
+render "$S/d1set.tmpfiles.in" "$tmpf/d1set.conf"
+render "$S/sudoers.d1-relay.in" "$sud/d1-relay"
+chmod 440 "$sud/d1-relay"
+if [[ -z $out ]]; then
+  visudo -cf "$sud/d1-relay" >/dev/null || { rm -f "$sud/d1-relay"; echo "install-systemd: the sudoers file did not validate; removed" >&2; exit 1; }
+  systemd-tmpfiles --create "$tmpf/d1set.conf"
+  systemctl daemon-reload
+  echo "installed. Accounts d1relay, d1srv (and the groups d1reports, d1relayadmin) must exist; see README.md."
+  echo "enable with: systemctl enable --now d1-relay.service d1-retention.timer"
+else
+  echo "rendered under $out"
+fi

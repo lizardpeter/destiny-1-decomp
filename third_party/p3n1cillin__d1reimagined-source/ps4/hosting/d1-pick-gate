@@ -1,0 +1,26 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""d1-pick-gate STORE_DIR: may a mission1 set apply a picked activity (D1_AH_ACTIVITY_REMAP=164:<pick>)?
+
+A brand-new Guardian's client always launches A Guardian Rises (164) first; remapping that launch drops a weaponless
+character into the picked world. The rule: apply the pick only when the store's mission1 character
+(0xd100000000000101) has completed 164 (characters.<soid>.completions has "164").
+Exit 0 = apply; exit 1 = hold (plain mission1, the prologue as built). Prints the reason for set.log."""
+import glob, json, os, sys
+
+SOID = '0xd100000000000101'
+d = sys.argv[1] if len(sys.argv) > 1 else ''
+files = sorted(glob.glob(os.path.join(d, 'account-*.json'))) if d and os.path.isdir(d) else []
+if not files:
+    print('held: no player store yet'); sys.exit(1)
+try:
+    with open(files[0], encoding='utf-8') as f:
+        chars = json.load(f).get('characters') or {}
+except Exception as e:
+    print(f'held: store unreadable ({type(e).__name__})'); sys.exit(1)
+c = chars.get(SOID) if isinstance(chars, dict) else None
+if not isinstance(c, dict):
+    print('held: no character yet'); sys.exit(1)
+if '164' in (c.get('completions') or {}):
+    print('applied (A Guardian Rises completed)'); sys.exit(0)
+print('held: prologue not completed'); sys.exit(1)

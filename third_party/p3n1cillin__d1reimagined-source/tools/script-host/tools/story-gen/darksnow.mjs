@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { READY } from "../strike-gen/build.mjs";
 import { CUTSCENE_CLASS, buildBatch6 } from "./batch6_common.mjs";
+import { PRELUDE, beats, lane } from "./beats.mjs";
 
 export const W = "mission_darksnow";
 // The phase bundle has no name found (0xc07cc82c): the root names it by its group id. The three encounter bundles have none either:
@@ -48,9 +49,11 @@ sleep_until(bookend_154_cop_cinematic.done())`,
       comment: `the stronghold. One objective, ${GOTO} (a volume with its own trigger; one run of the live capture shows it served in slice 24): that it is done when the party is in the volume is inferred from the row names. The stronghold's two squads that run shows change (back_anchor_squad, then running_cabal_squad; the bundle's other squads stay idle there) are placed as the objective starts (ours: that they belong to it is not observed). The phase's two ghost links, its other cinematic (ci_154a_sto) and the stronghold's objects, sequences and triggers are not written.`,
       objectives: [GOTO],
       encs: [STRONGHOLD],
-      body: `${GOTO}.announce()
-${STRONGHOLD}.place_stronghold()
+      body: `${STRONGHOLD}.begin_stronghold()
+sleep(2)  # the 56578 reference notes: 1 s, the takeoff, 1 s, then the objective
+${GOTO}.announce()
 sleep_until(${GOTO}.reached())
+sleep(3)
 ${GOTO}.finish()`,
     },
     {
@@ -60,9 +63,11 @@ ${GOTO}.finish()`,
       comment: `the way into the base. One objective, ${INVESTIGATE} (a volume with its own trigger; one run of the live capture shows it active in slice 24 and then in slice 8): that it is done when the party is in the volume is inferred from the row names. The base's bundle (${BASE}) is served on the entry to slice 8, with its squads in the order that run shows them change; the first group (the visage squad and the first two psion squads) is placed as the objective starts (ours: which objective a squad belongs to is not observed).`,
       objectives: [INVESTIGATE],
       encs: [BASE],
-      body: `${INVESTIGATE}.announce()
-${BASE}.place_entry()
+      body: `${BASE}.begin_base()
+sleep(2)
+${INVESTIGATE}.announce()
 sleep_until(${INVESTIGATE}.reached())
+sleep(3)
 ${INVESTIGATE}.finish()`,
     },
     {
@@ -74,9 +79,13 @@ ${INVESTIGATE}.finish()`,
       decls: [["trigger_volume", "reveal_volume"], ["player_trigger", "reveal_trigger"]],
       encs: [BASE],
       body: `sleep_until(reveal_trigger.is_triggered())
+sleep(1)
+${BASE}.begin_reveal()
+sleep_until(${BASE}.knight_arrived())
+sleep(2)
 ${KILL}.announce()
-${BASE}.place_reveal()
 sleep_until(${BASE}.knight_dead())
+sleep(2)
 ${KILL}.finish()`,
     },
     {
@@ -86,9 +95,12 @@ ${KILL}.finish()`,
       comment: `the way to the airfield. One objective, ${AIR} (a volume with its own trigger; one run of the live capture shows it active in slice 8 and then in slice 0): that it is done when the party is in the volume is inferred from the row names. The hall squads that run shows change last in the base bundle (hall_phalanx_squad01 to 03, hall_anchor_squad01 and 02, hall_anchor_phalanx_squad01) are placed as the objective starts (ours). The phase's return-to-orbit override is not written.`,
       objectives: [AIR],
       encs: [BASE],
-      body: `${AIR}.announce()
-${BASE}.place_hall()
+      body: `sleep(0.4)
+${BASE}.open_hall()
+sleep(11.6)  # 0.9 s, then 8.7 s of dialogue, then 2 s: the 56578 reference notes
+${AIR}.announce()
 sleep_until(${AIR}.reached())
+sleep(3)
 ${AIR}.finish()`,
     },
     {
@@ -99,24 +111,27 @@ ${AIR}.finish()`,
       objectives: [EXFIL],
       decls: [["trigger_volume", "ship_fly_in_volume"], ["player_trigger", "ship_fly_in_trigger"]],
       encs: [AIRFIELD],
-      body: `${EXFIL}.announce()
-${AIRFIELD}.place_airfield()
+      body: `${AIRFIELD}.begin_airfield()
+${AIRFIELD}.harvester_crash()
+${AIRFIELD}.exfil()
+sleep(2.8)
+${EXFIL}.announce()
 sleep_until(ship_fly_in_trigger.is_triggered())
 sleep_until(${EXFIL}.reached())
-${EXFIL}.finish()`,
+${EXFIL}.finish()
+${AIRFIELD}.ship_arrived()`,
     },
     {
       name: "outro_cine_airfield_phase",
       region: "airfield",
       short: "the outro cinematic (inferred last)",
       outro: true,
-      comment: `the end of the mission. One run of the live capture shows the activity complete once the exfil is done and one cinematic playing after it (in slice 1, the airfield's second slice); which cinematic it is is not observed, so that this phase is that one is inferred from its name and the type-60 order, and it is scripted last. The activity is completed as the phase starts (that run shows the completion before the cinematic), then the fade-out sequence plays (its order against the cinematic is inferred from the names), then the cinematic bookend_159_sep_exit_cinematic. The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder). What the cinematic shows is not written; playback is never on the wire.`,
+      comment: `the end of the mission. One run of the live capture shows the activity complete once the exfil is done and one cinematic playing after it (in slice 1, the airfield's second slice); which cinematic it is is not observed, so that this phase is that one is inferred from its name and the type-60 order, and it is scripted last. The activity is completed as the phase starts (that run shows the completion before the cinematic), then the fade-out sequence plays (its order against the cinematic is inferred from the names), then the cinematic bookend_159_sep_exit_cinematic. The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified). What the cinematic shows is not written; playback is never on the wire.`,
       objectives: [],
-      decls: [["sequence", "fade_out_sequence"]],
       instances: [[`${W}_cutscene`, "bookend_159_sep_exit_cinematic"]],
-      body: `set_activity_complete()
-fade_out_sequence.start()
-sleep_until_timeout(fade_out_sequence.is_done(), 15)  # open value: ours
+      body: `sleep(3.9)
+set_activity_complete()
+sleep(0.5)
 bookend_159_sep_exit_cinematic.play()
 sleep_until(bookend_159_sep_exit_cinematic.done())`,
     },
@@ -127,9 +142,27 @@ sleep_until(bookend_159_sep_exit_cinematic.done())`,
       id: 0xb38f4748,
       header: `The stronghold: the bundle 0xb38f4748 (slice set 24; no name found for it). Written: the two squads one run of the live capture shows change, in that order (back_anchor_squad, running_cabal_squad). Not written: the other squads (mid, anchor, ledge, below-ledge, dropship, scare-tactics and crawler squads, which stay idle in that run), the objects, the explosion and damage sequences, the triggers and their volumes, the command scripts, the firing areas and the squad groups: one run of the live capture does not show them change and what places them is not in the rows.`,
       body(e) {
-        return `def place_stronghold():
-    ${e.P("back_anchor_squad")}
-    ${e.P("running_cabal_squad")}`;
+        e.decl("objective", "mission_darksnow_impactsite_objective");
+        e.sq("back_anchor_squad", "running_cabal_squad");
+        e.obj("takeoff_object", "stronghold_strobelight_object", "buzzby_object");
+        e.trig("flyover_trigger:flyover_volume", "mid_anchor_trigger:mid_anchor_volume", "buzzby_trigger:buzzby_volume", "pt_cabal_crawler3:tv_cabal_crawler3");
+        return `${PRELUDE}
+
+# The stronghold as lanes of beats (see beats.mjs; the 56578 reference notes' triggers, tasks and gaps): the strobe light and the takeoff pad stand at the
+# start, the two squads come at the flyover trigger, the pad and the strobe change at the mid anchor trigger, and the buzzby ship comes and goes.
+def begin_stronghold():
+    back_anchor_squad.set_objective(mission_darksnow_impactsite_objective)
+    running_cabal_squad.set_objective(mission_darksnow_impactsite_objective)
+    ${beats(e, [
+      ["prop", "stronghold_strobelight_object", "create"], ["prop", "stronghold_strobelight_object", 0], ["prop", "takeoff_object", "create"], ["prop", "takeoff_object", 0],
+      ...["lane_flyover", "lane_anchor", "lane_buzzby"].map((n) => ["wake", n]),
+    ])}
+
+${lane(e, "lane_flyover", [["trig", "flyover_trigger"], 0.4, ["place", ["back_anchor_squad", "fallback"], ["running_cabal_squad", "fallback"]]])}
+
+${lane(e, "lane_anchor", [["trig", "mid_anchor_trigger"], 1.1, ["prop", "takeoff_object", 1], 0.5, ["prop", "stronghold_strobelight_object", 1]])}
+
+${lane(e, "lane_buzzby", [["trig", "buzzby_trigger"], 1.5, ["prop", "buzzby_object", "create"], ["trig", "pt_cabal_crawler3"], 1.4, ["prop", "buzzby_object", "delete"]])}`;
       },
     },
     {
@@ -137,30 +170,59 @@ sleep_until(bookend_159_sep_exit_cinematic.done())`,
       id: 0x0e747941,
       header: `The base: the bundle 0x0e747941 (slice set 8; no name found for it). Written: the squads one run of the live capture shows change after the party enters slice 8, in the order that run shows them: the visage squad and the four psion squads with the knight (visage_squad, init_psion_squad01, init_psion_squad02, taken_knight_squad, init_psion_squad03, init_psion_squad04), then door_phalanx_squad, hall_cabal_squad, hall_psion_squad and cabal_playfight_squad, then the hall phalanxes and anchors. Not written: the ambush, back-hall, portal and casualty squads, the lures and strobes, the objects, the triggers, the doors and the audio hop-on, the firing areas and the squad groups: one run of the live capture does not show them change and what places them is not in the rows. The split into the three groups the phases place is ours.`,
       body(e) {
-        return `def place_entry():
-    ${e.P("visage_squad")}
-    ${e.P("init_psion_squad01")}
-    ${e.P("init_psion_squad02")}
+        const psions = ["init_psion_squad01", "init_psion_squad02", "init_psion_squad03", "init_psion_squad04"];
+        const hall = ["door_phalanx_squad", "hall_cabal_squad", "hall_psion_squad", "cabal_playfight_squad", "hall_phalanx_squad01", "hall_phalanx_squad02", "hall_phalanx_squad03", "hall_anchor_squad01", "hall_anchor_squad02", "hall_anchor_phalanx_squad01"];
+        e.bools.push("knight_here = false");
+        e.decl("objective", "mission_darksnow_base_objective");
+        e.sq(...psions, "taken_knight_squad", ...hall, "taken_portal_squad01");
+        e.member("taken_portal_squad01__centurion");
+        e.decl("device", "taken_door_device");
+        e.decl("device", "post_taken_door_device");
+        e.trig("hall_spawn_trigger:hall_spawn_volume", "hall_phalanxes_trigger:hall_phalanxes_volume", "hall_anchor_trigger:hall_anchor_volume");
+        const T = (task, ...ns) => ns.map((n) => [n, task]);
+        return `${PRELUDE}
 
-def place_reveal():
-    ${e.P("taken_knight_squad")}
-    ${e.P("init_psion_squad03")}
-    ${e.P("init_psion_squad04")}
-    ${e.P("door_phalanx_squad")}
-    ${e.P("hall_cabal_squad")}
-    ${e.P("hall_psion_squad")}
-    ${e.P("cabal_playfight_squad")}
+# The base as lanes of beats (see beats.mjs; the 56578 reference notes' tasks, triggers and gaps; its lures, strobes, elevator cinematic, portal
+# performances and Taken effect are not written).
+def begin_base():
+    for sq in ${e.list([...psions, "taken_knight_squad", ...hall])}:
+        sq.set_objective(mission_darksnow_base_objective)
+    ${beats(e, [["member", "taken_portal_squad01__centurion"]])}
+
+# the reveal: the door opens, 10 s later the psion squads and the knight come, and the psions fall back in turn
+def begin_reveal():
+    ${beats(e, [["wake", "lane_reveal"]])}
+
+${lane(e, "lane_reveal", [
+  ["prop", "taken_door_device", 0], 10, ["place", ...T("psions", ...psions), ["taken_knight_squad", "0xBE3D4ABB"]], ["flag", "knight_here"], 3,
+  ["tasks", ["init_psion_squad02", "psions_upper_back"]], 1, ["tasks", ["init_psion_squad04", "psions_upper_back"]], 3, ["tasks", ["init_psion_squad01", "psions_upper_back"]],
+])}
+
+def knight_arrived():
+    return knight_here
 
 def knight_dead():
     return ${e.D("taken_knight_squad")}
 
-def place_hall():
-    ${e.P("hall_phalanx_squad01")}
-    ${e.P("hall_phalanx_squad02")}
-    ${e.P("hall_phalanx_squad03")}
-    ${e.P("hall_anchor_squad01")}
-    ${e.P("hall_anchor_squad02")}
-    ${e.P("hall_anchor_phalanx_squad01")}`;
+# the hall: the Cabal and the Taken fight on the way to the airfield; the phalanxes and the anchors come at their own triggers
+def open_hall():
+    ${beats(e, [["reset", "hall_spawn_trigger", "hall_phalanxes_trigger", "hall_anchor_trigger"], ...["lane_hall", "lane_hall_p", "lane_hall_a"].map((n) => ["wake", n])])}
+
+${lane(e, "lane_hall", [
+  ["trig", "hall_spawn_trigger"], 1.3,
+  ["place", ["door_phalanx_squad", "playfight_psions"], ["hall_cabal_squad", "psions_upper"], ["hall_psion_squad", "hall_cabal"], ["cabal_playfight_squad", "psions_center"]],
+  ["prop", "post_taken_door_device", 1],
+])}
+
+${lane(e, "lane_hall_p", [
+  ["trig", "hall_phalanxes_trigger"], 0.4, ["place", ["hall_phalanx_squad01", "hall_psions"]], 0.4, ["place", ["hall_phalanx_squad02", "hall_psions"]], 0.4,
+  ["place", ["hall_phalanx_squad03", "hall_psions"]],
+])}
+
+${lane(e, "lane_hall_a", [
+  ["trig", "hall_anchor_trigger"], 1,
+  ["place", ["hall_anchor_squad01", "hall_phalanxes"], ["hall_anchor_squad02", "hall_phalanxes"], ["hall_anchor_phalanx_squad01", "hall_psion_back"]],
+])}`;
       },
     },
     {
@@ -168,11 +230,48 @@ def place_hall():
       id: 0x15823806,
       header: `The airfield: the bundle 0x15823806 (slice set 0; no name found for it). Written: the squads one run of the live capture shows change after the party enters slice 0, in four groups in the order that run shows them: the playfight and upper phalanx squads, then the elevator phalanxes and psions, then the upper bridge psion, the two lower bridge phalanxes and the bridge anchor, then the two upper bridge phalanxes. Not written: the interior and the second bridge psion squads, the blight and carrier prefabs, the doors, the objects, the triggers, the firing areas and the squad groups: one run of the live capture does not show them change and what places them is not in the rows.`,
       body(e) {
-        return `def place_airfield():
-    ${e.P("taken_playfight_squad", "upper_phalanx_squad")}
-    ${e.P("elevator_phalanx_squad01", "elevator_phalanx_squad02", "elevator_psion_squad01", "elevator_psion_squad02", "elevator_psion_squad03")}
-    ${e.P("upper_bridge_psion_squad01", "lower_bridge_phalanx_squad01", "lower_bridge_phalanx_squad02", "bridge_anchor_squad")}
-    ${e.P("upper_bridge_phalanx_squad01", "upper_bridge_phalanx_squad02")}`;
+        const PSI = ["elevator_psion_squad01", "elevator_psion_squad02", "elevator_psion_squad03"];
+        const PHA = ["elevator_phalanx_squad01", "elevator_phalanx_squad02"];
+        const ALL = ["cabal_playfight_squad", "taken_playfight_squad", "upper_phalanx_squad", ...PSI, ...PHA, "upper_bridge_psion_squad01", "upper_bridge_phalanx_squad01", "upper_bridge_phalanx_squad02", "lower_bridge_phalanx_squad01", "lower_bridge_phalanx_squad02", "bridge_anchor_squad"];
+        e.decl("objective", "mission_darksnow_airfield_objective");
+        e.sq(...ALL);
+        e.decl("device", "airfield_door_device");
+        e.trig("upper_blight_trigger:upper_blight_volume", "bridge_blight_trigger:bridge_blight_volume", "phalanx_exfil_spawn_trigger:phalanx_exfil_spawn_volume", "elevator_blight_trigger:elevator_blight_volume");
+        const T = (task, ...ns) => ns.map((n) => [n, task]);
+        return `${PRELUDE}
+
+# The airfield as lanes of beats (see beats.mjs; the 56578 reference notes' tasks, triggers and gaps; its Taken effect, blights, schism objects and carrier
+# panels are not written). The elevator squads come at the elevator blight's trigger 4.6 s in (ours: the carrier panel's own trigger is a prefab row).
+def begin_airfield():
+    for sq in ${e.list(ALL)}:
+        sq.set_objective(mission_darksnow_airfield_objective)
+    ${beats(e, [["place", ["cabal_playfight_squad", "cabal_playfight"]]])}
+
+def harvester_crash():
+    pass
+
+def exfil():
+    ${beats(e, [["place", ["taken_playfight_squad", "taken_playfight"]], ["prop", "airfield_door_device", 0], ...["lane_upper", "lane_bridge", "lane_exfil", "lane_elevator"].map((n) => ["wake", n])])}
+
+${lane(e, "lane_upper", [["trig", "upper_blight_trigger"], 5, ["place", ["upper_phalanx_squad", "upper_phalanx"]]])}
+
+${lane(e, "lane_bridge", [
+  ["trig", "bridge_blight_trigger"], 4.9,
+  ["place", ["upper_bridge_psion_squad01", "upper_bridge_psion"], ["lower_bridge_phalanx_squad01", "lower_bridge_phalanx"], ["lower_bridge_phalanx_squad02", "lower_bridge_phalanx"], ["bridge_anchor_squad", "bridge_anchor"]],
+])}
+
+${lane(e, "lane_exfil", [["trig", "phalanx_exfil_spawn_trigger"], 0.6, ["place", ["upper_bridge_phalanx_squad01", "upper_bridge_phalanx"], ["upper_bridge_phalanx_squad02", "upper_bridge_phalanx"]]])}
+
+${lane(e, "lane_elevator", [
+  ["trig", "elevator_blight_trigger"], 4.6,
+  ["place", ...T("elevator_psion", ...PSI), ...T("elevator_phalanx", ...PHA)],
+])}
+
+# the ship arrives: everything still standing falls
+def ship_arrived():
+    sleep(0.1)
+    for sq in ${e.list(ALL)}:
+        sq.kill()`;
       },
     },
   ],

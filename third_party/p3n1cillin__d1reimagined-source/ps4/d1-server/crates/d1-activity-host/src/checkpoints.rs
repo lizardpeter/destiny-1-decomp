@@ -191,6 +191,14 @@ pub fn parse_step(step: &str) -> Option<(usize, String, u64)> {
     f.next().is_none().then_some((index, id, week))
 }
 
+/// The client's activity table, manifest hash → index: `D1_AH_ACTIVITY_TABLE`, else the one this server was built with.
+pub fn activity_table_from_env() -> Option<HashMap<u32, u16>> {
+    Some(match std::env::var("D1_AH_ACTIVITY_TABLE") {
+        Ok(path) => read_activity_table(&std::fs::read_to_string(path).ok()?),
+        Err(_) => read_activity_table(include_str!("../../../../fixtures/56578/characters/activity-table.tsv")),
+    })
+}
+
 /// `characters/activity-table.tsv` (`index<TAB>0xhash`): manifest hash → the client's index.
 /// The first index wins where a hash repeats.
 pub fn read_activity_table(text: &str) -> HashMap<u32, u16> {
@@ -275,10 +283,7 @@ impl ControlFileCheckpointStore {
                 .and_then(|v| u64::from_str_radix(v.trim().trim_start_matches("0x"), 16).ok())
                 .unwrap_or(0xD100_0000_0000_0101)
         });
-        let table = std::env::var("D1_AH_ACTIVITY_TABLE").unwrap_or_else(|_| {
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../../fixtures/56578/characters/activity-table.tsv").to_string()
-        });
-        let index_of = read_activity_table(&std::fs::read_to_string(&table).ok()?);
+        let index_of = activity_table_from_env()?;
         Some(Self::new(path, character, index_of))
     }
 

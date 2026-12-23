@@ -1,0 +1,2 @@
+# Shell scripts and unit files are read by Linux tools: keep LF endings on every checkout.
+* text eol=lf

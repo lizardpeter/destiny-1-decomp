@@ -1,12 +1,17 @@
 // SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// D1 Reimagined launcher - the bug report core (see d1l/report.h).
+// Project Tiger launcher - the bug report core (see d1l/report.h).
 #include "d1l/report.h"
+
+#include "d1l/deflate.h"
 
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <filesystem>
+#include <map>
+#include <mutex>
 #include <set>
 
 namespace d1l {
@@ -143,10 +148,15 @@ std::string redactUserPaths(std::string_view text, const Redaction& what) {
         if (!f.empty()) paths.push_back({std::string(f), repl});
     }
     std::stable_sort(paths.begin(), paths.end(), [](const auto& a, const auto& b) { return a.first.size() > b.first.size(); });
-    std::vector<std::pair<std::string, std::string>> names;
+    std::vector<std::pair<std::string, std::string>> names, shortNames;
     for (const auto& n : what.names) {
         if (n.first.size() >= 3) names.push_back(n);
+        else if (!n.first.empty()) shortNames.push_back(n);  // a 1-2 character name: only as a path segment or, for the computer name, the exact token
     }
+    // A path separator ends at `i` (plain, or written %5C / %2F): the text before `i` is a folder boundary.
+    const auto segmentBefore = [&](const std::string_view t, size_t i) {
+        return i == 0 ? false : isSlash(t[i - 1]) || (i >= 3 && (percentIs(t, i - 3, '5', 'C') || percentIs(t, i - 3, '2', 'F')));
+    };
     // A word character: a name only matches as a whole token (bytes of a multi-byte character count as word characters).
     const auto isWord = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || static_cast<unsigned char>(c) >= 0x80; };
 
@@ -161,7 +171,7 @@ std::string redactUserPaths(std::string_view text, const Redaction& what) {
         if (startsPath) {
             for (const auto& [folder, r] : paths) {
                 size_t e = matchAt(text, i, folder);
-                if (e == std::string_view::npos || (e < text.size() && isNameChar(text[e]))) continue;  // "...\lukem2" is not "...\lukem"
+                if (e == std::string_view::npos || (e < text.size() && isNameChar(text[e]))) continue;  // "...\name2" is not "...\name"
                 end = e;
                 repl = r;
                 break;
@@ -204,6 +214,37 @@ std::string redactUserPaths(std::string_view text, const Redaction& what) {
                 break;
             }
         }
+        // Short names (under 3 characters): a whole path segment (\ab\, /ab/, or at the end of the text), or, for the computer name, the
+        // exact token in its own case. Never a substring.
+        if (end == std::string_view::npos) {
+            for (const auto& [name, r] : shortNames) {
+                const size_t e = matchAt(text, i, name);
+                if (e == std::string_view::npos) continue;
+                const bool segment = segmentBefore(text, i) && (e == text.size() || slashLen(text, e) != 0 || text[e] == '"' || text[e] == '\'' || text[e] == '\r' || text[e] == '\n' || text[e] == ' ' || text[e] == ',' || text[e] == ')' || text[e] == ']');
+                const bool token = r == "%COMPUTERNAME%" && text.compare(i, name.size(), name) == 0 && (i == 0 || encodedBefore || !isWord(text[i - 1])) &&
+                                   (e >= text.size() || !isWord(text[e]));
+                if (!segment && !token) continue;
+                end = e;
+                repl = r;
+                break;
+            }
+        }
+        // Wine and Unix home folders: /home/<user>/ and Z:\home\<user>\ (the user is taken up to the next separator, a quote or a blank).
+        if (end == std::string_view::npos && segmentBefore(text, i) && (text[i] == 'h' || text[i] == 'H')) {
+            const size_t e = matchAt(text, i, "home/");
+            if (e != std::string_view::npos && slashLen(text, i + 4) != 0) {
+                size_t n = e;
+                while (n < text.size() && slashLen(text, n) == 0 && static_cast<unsigned char>(text[n]) > 0x20 && text[n] != '"' && text[n] != '\'' && text[n] != '<' && text[n] != '>' &&
+                       text[n] != '|' && text[n] != '*' && text[n] != '?')
+                    ++n;
+                if (n > e && text[e] != '%') {
+                    out.append(text.substr(i, e - i));  // "home/" as written
+                    out += "%USERNAME%";
+                    i = n;
+                    continue;
+                }
+            }
+        }
         if (end != std::string_view::npos) {
             out += repl;
             i = end;
@@ -212,6 +253,15 @@ std::string redactUserPaths(std::string_view text, const Redaction& what) {
         }
     }
     return hideSecrets(out, what.secrets);
+}
+
+bool isGenericName(std::string_view name) {
+    std::string n;
+    for (const char c : name) n.push_back(lower(c));
+    for (const char* g : {"localhost", "localhost.localdomain", "root", "tmp", "temp", "home", "user", "users", "wine", "public", "default", "admin"}) {
+        if (n == g) return true;
+    }
+    return false;
 }
 
 bool pathInside(const std::filesystem::path& child, const std::filesystem::path& parent) {
@@ -239,19 +289,35 @@ bool reportFileAllowed(std::string_view relativePath) {
     const std::string base = slash == std::string::npos ? p : p.substr(slash + 1);
     // The exclusion list first (every part of the path counts).
     static const char* const kNever[] = {"config.json", "paths.json", "manifest", "eboot", "param.sfo", "screenshot", "frame", "capture",
-                                         "secret", "token", "password", ".key", ".pem", "credential", "keystore", ".pkg", ".elf"};
+                                         "secret", "token", "password", ".key", ".pem", "credential", "keystore", ".pkg", ".elf",
+                                         "ticket_drop"};  // the login ticket a client uploads (it carries the account's id)
     for (const char* bad : kNever) {
         if (p.find(bad) != std::string::npos) return false;
     }
+    // Client uploads: any file under an uploads/ folder whose name starts with "ticket" is a login ticket.
+    if (base.rfind("ticket", 0) == 0 && (p.rfind("uploads/", 0) == 0 || p.find("/uploads/") != std::string::npos)) return false;
     const auto ends = [&](std::string_view suffix) { return base.size() > suffix.size() && base.compare(base.size() - suffix.size(), suffix.size(), suffix) == 0; };
     // An allow-list: the log kinds, and exact names of the small files a run leaves (an unknown name is never taken).
     if (ends(".log") || ends(".err") || ends(".console")) return true;
     static const char* const kExact[] = {"plan.txt",        "receipt.json",          "listeners.txt", "servers-stopped.txt", "boot-refused.txt", "emulator.env",
-                                         "server.env",      "server-environment.txt", "relay-session.txt", "crash_info.txt",     "d1_crash.txt"};
+                                         "server.env",      "server-environment.txt", "relay-session.txt", "crash_info.txt",     "d1_crash.txt",
+                                         "playtrace.txt"};  // the play trace the emulator writes once the terms are accepted (d1l/terms.h)
     for (const char* name : kExact) {
         if (base == name) return true;
     }
     return base.rfind("settings-", 0) == 0 && ends(".env");  // the settings a start was given (Start-D1Session.ps1 writes settings-<run name>.env)
+}
+
+bool rotateEmulatorCrash(const std::filesystem::path& emulatorDir) {
+    if (emulatorDir.empty()) return false;
+    const std::filesystem::path current = emulatorDir / "user" / "log" / "d1_crash.txt";
+    const std::filesystem::path previous = emulatorDir / "user" / "log" / "d1_crash.previous.txt";
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(current, ec)) return false;
+    std::filesystem::remove(previous, ec);  // rename over an existing file is not the same on every platform
+    ec.clear();
+    std::filesystem::rename(current, previous, ec);
+    return !ec;
 }
 
 bool needsLiveEmulatorLog(const std::vector<std::string>& entryNames) {
@@ -520,11 +586,8 @@ std::string hideKnownHosts(std::string_view t, const std::vector<std::string>& s
 }  // namespace
 
 bool serverAddressesApplyTo(std::string_view name) {
-    std::string p = lowerStr(name);
-    for (char& c : p) c = isSlash(c) ? '/' : c;
-    const size_t slash = p.rfind('/');
-    const std::string base = slash == std::string::npos ? p : p.substr(slash + 1);
-    return base != "emulator.log" && base != "shad_log.txt";  // the game's own host names stay in the emulator's logs
+    (void)name;
+    return true;  // every file, the emulator's logs too (streamed in one pass each, so a big log costs no more than another)
 }
 
 void hideServerAddresses(std::vector<ReportFile>& files) {
@@ -571,12 +634,24 @@ std::string zipEntryName(std::string_view name) {
     return out;
 }
 
+std::string redactReportFacts(std::string_view text, const Redaction& what) {
+    // A hostname can also be a word in a fixed launcher label (for example, PC).
+    // Protect the whole field only when it contains one of the launcher's two exact labels.
+    for (std::string_view line : {"\nmode: This PC\n", "\nmode: our servers\n",
+                                  "\n  mode: This PC\n", "\n  mode: our servers\n"}) {
+        const auto at = text.find(line);
+        if (at != std::string_view::npos) {
+            return redactUserPaths(text.substr(0, at + 1), what) + std::string(line.substr(1)) +
+                   redactUserPaths(text.substr(at + line.size()), what);
+        }
+    }
+    return redactUserPaths(text, what);
+}
+
 std::string buildReportText(std::string_view releaseLabel, std::string_view releaseTxt, const std::vector<CheckResult>& checks,
                             const std::vector<std::string>& logNames, const Redaction& what, const std::vector<std::string>& notes,
                             std::string_view summary) {
-    std::string t = "D1 Reimagined bug report\n\n";
-    t += summary;
-    t += "launcher: " + std::string(releaseLabel) + "\n";
+    std::string t = "launcher: " + std::string(releaseLabel) + "\n";
     t += "release file (RELEASE.txt):\n";
     if (releaseTxt.empty()) t += "  (not found: a developer checkout)\n";
     else {
@@ -610,7 +685,7 @@ std::string buildReportText(std::string_view releaseLabel, std::string_view rele
     }
     t += "\nNever included: game files, the manifest and ELF, frames, screenshots, config.json, paths.json, keys. Your home folder\n"
          "appears as %USERPROFILE%. Look through the logs before you share them.\n";
-    return redactUserPaths(t, what);
+    return "Project Tiger bug report\n\n" + redactReportFacts(summary, what) + redactUserPaths(t, what);
 }
 
 std::uint32_t crc32(std::string_view bytes) {
@@ -633,6 +708,21 @@ void put16(std::string& s, unsigned v) { s.push_back(static_cast<char>(v & 0xFF)
 void put32(std::string& s, std::uint32_t v) { put16(s, v & 0xFFFF); put16(s, v >> 16); }
 }  // namespace
 
+std::size_t zipMemberSize(std::string_view bytes) {
+    static std::mutex lock;
+    static std::map<std::pair<std::uint32_t, std::size_t>, std::size_t> seen;
+    const std::pair<std::uint32_t, std::size_t> key{crc32(bytes), bytes.size()};
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        if (const auto it = seen.find(key); it != seen.end()) return it->second;
+    }
+    const std::size_t size = std::min(bytes.size(), deflateRaw(bytes).size());
+    std::lock_guard<std::mutex> guard(lock);
+    if (seen.size() > 1024) seen.clear();
+    seen[key] = size;
+    return size;
+}
+
 std::string makeZip(const std::vector<ReportFile>& files) {
     constexpr unsigned kDosDate = ((2026 - 1980) << 9) | (1 << 5) | 1;  // a fixed date: the report names its own time
     std::string out, central;
@@ -642,16 +732,21 @@ std::string makeZip(const std::vector<ReportFile>& files) {
         if (name.empty()) continue;
         const std::uint32_t crc = crc32(f.bytes);
         const std::uint32_t size = static_cast<std::uint32_t>(f.bytes.size());
+        std::string packed = deflateRaw(f.bytes);
+        const bool deflated = packed.size() < f.bytes.size();  // else stored: the member is never larger than its bytes
+        const std::string_view data = deflated ? std::string_view(packed) : std::string_view(f.bytes);
+        const unsigned method = deflated ? 8 : 0;
+        const std::uint32_t csize = static_cast<std::uint32_t>(data.size());
         const std::uint32_t offset = static_cast<std::uint32_t>(out.size());
         put32(out, 0x04034B50);
-        put16(out, 20); put16(out, 0x0800); put16(out, 0); put16(out, 0); put16(out, kDosDate);
-        put32(out, crc); put32(out, size); put32(out, size);
+        put16(out, 20); put16(out, 0x0800); put16(out, method); put16(out, 0); put16(out, kDosDate);
+        put32(out, crc); put32(out, csize); put32(out, size);
         put16(out, static_cast<unsigned>(name.size())); put16(out, 0);
         out += name;
-        out += f.bytes;
+        out += data;
         put32(central, 0x02014B50);
-        put16(central, 20); put16(central, 20); put16(central, 0x0800); put16(central, 0); put16(central, 0); put16(central, kDosDate);
-        put32(central, crc); put32(central, size); put32(central, size);
+        put16(central, 20); put16(central, 20); put16(central, 0x0800); put16(central, method); put16(central, 0); put16(central, kDosDate);
+        put32(central, crc); put32(central, csize); put32(central, size);
         put16(central, static_cast<unsigned>(name.size())); put16(central, 0); put16(central, 0);
         put16(central, 0); put16(central, 0); put32(central, 0); put32(central, offset);
         central += name;

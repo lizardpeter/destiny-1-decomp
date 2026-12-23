@@ -29,5 +29,6 @@ script main():
     show(pobj_hubsilo)
     enc_oath_silo.begin_silo()
     sleep_until(enc_oath_silo.silo_cleared())
+    pt_oath_locked_boss.reset()
     sleep_until(pt_oath_locked_boss.is_triggered())
     done(pobj_hubsilo)

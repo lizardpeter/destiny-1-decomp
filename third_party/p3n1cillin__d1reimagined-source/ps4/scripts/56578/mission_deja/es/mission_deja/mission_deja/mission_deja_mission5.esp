@@ -31,5 +31,6 @@ def user_import():
 script main():
     escape_objective.announce()
     bundle_72133705.begin_escape()
+    strength_trigger.reset()
     sleep_until(strength_trigger.is_triggered())
     escape_objective.finish()

@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_apollo\quest_apollo\quest_apollo_mission6.esp
+#
+# Phase 6, uppergarden_phase: the upper garden fight (inferred from the name and the objective's).
+# One objective, kill_taken_objective (its rows carry no phase prefix, so placing it here is ours;
+# an incoming and a completion line). The uppergarden bundle (bundle_fa1c069f) places the Shade
+# (not waited on) and the three turrets (not waited on), then three waves (primary, assault and
+# sniper squads) and then the boss, each after the one before is dead (ours). The objective is
+# done when the boss is dead.
+
+quest_apollo_objective kill_taken_objective
+encounter_handle bundle_fa1c069f
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    kill_taken_objective.announce()
+    bundle_fa1c069f.begin_garden()
+    sleep_until(bundle_fa1c069f.garden_cleared())
+    kill_taken_objective.finish()

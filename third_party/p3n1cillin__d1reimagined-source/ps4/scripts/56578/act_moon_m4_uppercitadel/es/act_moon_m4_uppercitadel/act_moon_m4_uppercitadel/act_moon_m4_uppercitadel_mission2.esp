@@ -4,12 +4,17 @@
 # es\act_moon_m4_uppercitadel\act_moon_m4_uppercitadel\act_moon_m4_uppercitadel_mission2.esp
 #
 # Phase 2, phase_m4_hellmouth: the Hellmouth. Two objectives in the capture's order: goto the
-# henge (a volume with its own trigger) and kill. What the kill is made of is not in the capture
-# (the only group the capture serves in this mission, enc_uppercitadel_m4, is the Upper
-# Citadel's), so the kill is a wait of ours: 10 s, an open value, a placeholder.
+# henge (a volume with its own trigger) and kill. The kill is the henge's own two waves from the
+# Hellmouth bundle (enc_hellmouth_amb1): the first wave's two squads, then the second's, whose
+# second squad holds the Hive major knight, taken here as the first Blade Prince (ours: no row of
+# the export names a prince, the squad is the only major knight there). The objective finishes
+# once both waves have fallen; the prince's wave is never carried on, so a prince the game has not
+# reported alive, or one still alive, keeps it open. The waves come in that order (ours; the
+# capture does not serve this bundle).
 
-act_moon_m4_uppercitadel_goto pf_objective_hellmouth_henge_goto
-act_moon_m4_uppercitadel_objective pf_objective_hellmouth_henge_kill
+act_moon_m4_uppercitadel_goto_nav pf_objective_hellmouth_henge_goto
+act_moon_m4_uppercitadel_objective_nav pf_objective_hellmouth_henge_kill
+encounter_handle enc_hellmouth_amb1
 
 script init(): pass
 
@@ -20,5 +25,6 @@ script main():
     sleep_until(pf_objective_hellmouth_henge_goto.reached())
     pf_objective_hellmouth_henge_goto.finish()
     pf_objective_hellmouth_henge_kill.announce()
-    sleep(10)  # open value: ours, nothing observed says what the kill is
+    enc_hellmouth_amb1.begin_henge()
+    sleep_until(enc_hellmouth_amb1.henge_cleared())
     pf_objective_hellmouth_henge_kill.finish()

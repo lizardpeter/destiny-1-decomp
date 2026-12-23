@@ -3,19 +3,25 @@
 #
 # es\act_moon_m1_launchtubes\act_moon_m1_launchtubes\act_moon_m1_launchtubes_mission2.esp
 #
-# Phase 2, phase_1_accelerator: the accelerator. Three objectives in the order one run of the live
-# capture shows them: pf_gen_obj_explore, pf_objective_button_a and pf_gen_obj_defend (none has a
-# trigger of its own). The accelerator's squads (the bundle bundle_2495f541, active in slice 8,
-# capture) are split between them by our reading of the row names: the interior squads go with the
-# explore objective, the drop, north, east and pike squads with the defend objective. The button
-# is an interaction (the phase's pf_placement_button_a: an object with an interactable), done once
-# used (ours: nothing observed says what completes the objectives). The phase's trigger group and
-# volume (tg_m1_accel_combat, sv_m1_accel_combat), its volume tv_obj_defend and its action points
-# are not written.
+# Phase 2, phase_1_accelerator: the accelerator, in the order the 56578 reference notes have it.
+# The explore objective (pf_gen_obj_explore) comes up two seconds after the party reaches the
+# objective volume (pt_accel_obj) and is done a second after it enters the accelerator
+# (pt_accel_enter); then the button objective (pf_objective_button_a). The first press is a false
+# start: the encounter's false start runs from the press (the audio, the Fallen inside the room,
+# the west dropship; see the bundle bundle_2495f541). The button objective is done once the west
+# dropship is in (its pilot counts; the reference waits with no cap, and ours adds a safety net of
+# 120 s that cannot release before the ship could have been seen, for a host that never reports
+# it), two seconds on. Then the defend objective (pf_gen_obj_defend), the combat trigger group on,
+# and it is done two seconds after every squad of the accelerator is dead, once the last
+# dropship's troops (sq_drop_d) have been seen (the reference's wait; the dead wait is the shared
+# one, which carries on a squad the client never reports); the combat group goes off two seconds
+# before the objective is done, and the phase ends seven seconds after it. The reference's nav
+# points (ap_obj_1, ap_obj_2) are not written: the objectives' own nav points are.
 
 act_moon_m1_launchtubes_objective pf_gen_obj_explore
-act_moon_m1_launchtubes_objective pf_objective_button_a
+act_moon_m1_launchtubes_objective_nav pf_objective_button_a
 act_moon_m1_launchtubes_objective pf_gen_obj_defend
+trigger_group tg_m1_accel_combat
 act_moon_m1_launchtubes_interact pf_placement_button_a
 encounter_handle bundle_2495f541
 
@@ -24,15 +30,27 @@ script init(): pass
 script complete(): pass
 
 script main():
+    bundle_2495f541.begin_accel()
+    sleep_until(bundle_2495f541.objective_volume_reached())
+    sleep(2)
     pf_gen_obj_explore.announce()
-    bundle_2495f541.begin_interior()
-    sleep_until(bundle_2495f541.interior_cleared())
+    sleep_until(bundle_2495f541.accelerator_entered())
+    sleep(1)
     pf_gen_obj_explore.finish()
     pf_objective_button_a.announce()
     pf_placement_button_a.arm()
     sleep_until(pf_placement_button_a.used())
+    pf_placement_button_a.disarm()
+    bundle_2495f541.begin_false_start()
+    sleep_until_timeout(bundle_2495f541.west_ship_in(), 120)  # open value (ours): a safety net on the reference's wait for the dropship, which has no cap there; the ship is placed 13 s after the press and needs well under the rest to be seen
+    sleep(2)
     pf_objective_button_a.finish()
     pf_gen_obj_defend.announce()
-    bundle_2495f541.begin_defend()
+    tg_m1_accel_combat.activate()
+    sleep_until(bundle_2495f541.drop_d_seen())
     sleep_until(bundle_2495f541.defend_cleared())
+    sleep(2)
+    tg_m1_accel_combat.deactivate()
+    sleep(2)
     pf_gen_obj_defend.finish()
+    sleep(7)

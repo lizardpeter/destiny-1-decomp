@@ -124,6 +124,8 @@ impl Services {
     ///
     /// * `D1_MP_ACCOUNTS` — `<online id>=<soid>,...` explicit account bindings;
     /// * `D1_MM_CONFIG_FILE` — the matchmaking configurations (`ps4/fixtures/56578/matchmaking/configurations.json`);
+    /// * `D1_MM_MIN_PLAYERS` (1..16) / `D1_MM_START_WAIT_S` (0..600) — test servers: lower the configurations' min player count / set the start wait;
+    /// * `D1_MM_WAIT_FOR_LOADING=1` — a social space another player is still loading is waited for;
     /// * `D1_MP_FIRETEAM_CAP` — the cap with no activity selected (default 3);
     /// * `D1_MP_RECONNECT_GRACE_MS` — how long a dropped member keeps their slot (default 120000).
     ///
@@ -149,7 +151,26 @@ impl Services {
         }
         if let Some(path) = var("D1_MM_CONFIG_FILE") {
             let text = std::fs::read_to_string(&path).map_err(|e| MpError::Config(format!("D1_MM_CONFIG_FILE {path}: {e}")))?;
-            s.directory.configurations = ConfigTable::from_json(&text).map_err(|e| MpError::Config(e.to_string()))?;
+            // Test servers only: let a matchmade activity start with fewer players.
+            let ranged = |k: &str, lo: u32, hi: u32| {
+                let v = var(k)?;
+                match v.trim().parse::<u32>() {
+                    Ok(n) if (lo..=hi).contains(&n) => Some(n),
+                    _ => {
+                        eprintln!("warning: {k}={v} is not {lo}..{hi}; ignored");
+                        None
+                    }
+                }
+            };
+            let min = ranged("D1_MM_MIN_PLAYERS", 1, 16);
+            let wait = ranged("D1_MM_START_WAIT_S", 0, 600);
+            if min.is_some() || wait.is_some() {
+                println!("matchmaking test overrides: min players {min:?}, start wait {wait:?} s");
+            }
+            s.directory.configurations = ConfigTable::from_json_with(&text, min, wait).map_err(|e| MpError::Config(e.to_string()))?;
+            if var("D1_MM_WAIT_FOR_LOADING").as_deref() != Some("1") {
+                s.directory.configurations.social_loading = None;
+            }
         }
         Ok(s)
     }

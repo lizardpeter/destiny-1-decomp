@@ -39,7 +39,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use d1_oracle::sensor::SensorClientRef;
 
@@ -50,7 +50,7 @@ use crate::open_world::{
 use crate::public_events::{schedule_for, BubbleScriptBridge, EventNotice, EventResult, PublicEventRunner};
 use crate::public_registry::{InstanceKey, JoinKind, PublicRegistry};
 use crate::rows::{reshape, Row, RowKey};
-use crate::script_bridge::{public_row_links, PublicInbox, PublicInboxRef};
+use crate::script_bridge::{public_row_links, PublicInbox, PublicInboxRef, ScriptBridge};
 
 /// `join_request +0x38`: the session type (3 starts an instance, 2 joins one).
 pub const JOIN_SESSION_TYPE: usize = 0x38;
@@ -153,6 +153,9 @@ pub struct PublicRegionList {
     pub later: usize,
     /// Records whose kind no native list has yet, commented out of the fixture.
     pub unread_kinds: usize,
+    /// `D1_AH_PUBLIC_GROW`: the list the instance regenerates when the client's CURRENT slice set
+    /// becomes this region (empty until [`attach_grown`] fills it from the world tables).
+    pub grown: Vec<SensorClientRef>,
 }
 
 impl PublicRegionList {
@@ -169,7 +172,7 @@ impl PublicRegionList {
                 clients.push(c);
             }
         }
-        Self { key, file: file.to_string(), clients, later, unread_kinds }
+        Self { key, file: file.to_string(), clients, later, unread_kinds, grown: Vec::new() }
     }
 
     /// The sensor groups in order of first appearance, with their record counts.
@@ -213,6 +216,79 @@ pub fn load_public_table(path: &Path) -> Result<Vec<PublicRegionList>, String> {
         out.push(PublicRegionList::parse(key, file, &list));
     }
     Ok(out)
+}
+
+/// `D1_AH_PUBLIC_GROW=1`: when the client's CURRENT slice set becomes the instance's region, serve
+/// the region's grown full list (by our rule from the 56578 fixtures: Venus 224 17 -> 95 rows; Earth 48's
+/// fixture is already 341 rows, so nothing grows there).
+pub fn grow_knob() -> bool {
+    std::env::var("D1_AH_PUBLIC_GROW").is_ok_and(|v| v.trim() == "1")
+}
+
+/// The group of the mission's own rows, which a public instance never lists.
+pub const MISSION_GROUP: u32 = 0x4786_c0e0;
+
+/// The world a destination's public regions are slice sets of (`slice-sets.tsv`).
+pub fn ambient_world_of(d: Destination) -> Option<&'static str> {
+    match d {
+        Destination::Earth => Some("ambient_cosmo"),
+        Destination::Moon => Some("ambient_moon"),
+        Destination::Venus => Some("ambient_venus"),
+        Destination::Mars => Some("ambient_mars"),
+        Destination::Dreadnaught => Some("ambient_hiveship"),
+        Destination::Plaguelands => None,
+    }
+}
+
+/// The region's grown list: the first list's rows (their records unchanged), then the rows of the
+/// slice set's authoritative bundle tags (the tags after its global ones) that name this bubble or
+/// every bubble (`lookup_bubble` -1) and carry an A value type (`:10` or `:11`), the mission group
+/// left out, no row twice. `None` for a social space, a destination with no ambient world, or a
+/// region the tables do not have.
+pub fn grown_list(list: &PublicRegionList, worlds: &crate::generated::GeneratedWorlds) -> Option<Vec<SensorClientRef>> {
+    let InstanceKey::Bubble { destination, region } = list.key else { return None };
+    let world = ambient_world_of(destination)?;
+    let set = worlds.slices.get(&(world.to_string(), region))?;
+    let bubble = (region / 8) as i32;
+    let mut out = list.clients.clone();
+    let mut seen: BTreeSet<RowKey> = out.iter().map(key_of).collect();
+    for tag in set.bundles.iter().skip(set.global_count) {
+        for (group, lookup_bubble, clients) in worlds.bundles.get(tag).map(Vec::as_slice).unwrap_or_default() {
+            if *group == MISSION_GROUP || (*lookup_bubble != -1 && *lookup_bubble != bubble) {
+                continue;
+            }
+            for c in clients.iter().filter(|c| c.has_a) {
+                let key = RowKey { group: *group, kind: c.kind, index: c.index };
+                if seen.insert(key) {
+                    out.push(SensorClientRef {
+                        name_hash: key.group,
+                        name_i8: key.kind,
+                        name_sub: key.index,
+                        has_a: c.has_a,
+                        has_b: c.has_b,
+                        a_value: None,
+                        b_value: None,
+                    });
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Fill every bubble list's [`PublicRegionList::grown`] from the world tables. Returns how many
+/// lists got a grown list longer than their first one.
+pub fn attach_grown(lists: &mut [PublicRegionList], worlds: &crate::generated::GeneratedWorlds) -> usize {
+    let mut n = 0;
+    for l in lists.iter_mut() {
+        if let Some(g) = grown_list(l, worlds) {
+            if g.len() > l.clients.len() {
+                n += 1;
+            }
+            l.grown = g;
+        }
+    }
+    n
 }
 
 /// Builds a region's sensor frame from its list. The live public lists have no lifetime-phase
@@ -260,10 +336,15 @@ pub const PUBLIC_PLAYER_RECORDS: usize = 16;
 #[derive(Debug, Clone)]
 struct SlotRecord {
     image: Vec<u8>,
+    /// What the member's client last reported of it (B), when that is passed on.
+    sensed: Option<Vec<u8>>,
     version: u64,
     /// A member holds the slot (false: the record went back to its default when it left).
     present: bool,
 }
+
+/// A member's record for the others: its slot, the A image and, when passed on, its client's B.
+type MemberRecord = (usize, Vec<u8>, Option<Vec<u8>>);
 
 #[derive(Debug, Default)]
 struct HostRecords {
@@ -286,14 +367,14 @@ pub type SharedRecords = Arc<Mutex<PublicRecords>>;
 
 impl PublicRecords {
     /// Put `image` into record `slot` of `host`'s list. True when it changed.
-    fn set(&mut self, host: u64, slot: usize, image: Vec<u8>) -> bool {
+    fn set(&mut self, host: u64, slot: usize, image: Vec<u8>, sensed: Option<Vec<u8>>) -> bool {
         let h = self.hosts.entry(host).or_default();
-        if h.slots.get(&slot).is_some_and(|r| r.present && r.image == image) {
+        if h.slots.get(&slot).is_some_and(|r| r.present && r.image == image && r.sensed == sensed) {
             return false;
         }
         self.next_version += 1;
         let version = self.next_version;
-        self.hosts.entry(host).or_default().slots.insert(slot, SlotRecord { image, version, present: true });
+        self.hosts.entry(host).or_default().slots.insert(slot, SlotRecord { image, sensed, version, present: true });
         true
     }
 
@@ -311,7 +392,7 @@ impl PublicRecords {
         let version = self.next_version;
         let Some(h) = self.hosts.get_mut(&host) else { return false };
         let image = crate::row_encoders::player_bundle_image([0; 8], false);
-        h.slots.insert(slot, SlotRecord { image, version, present: false });
+        h.slots.insert(slot, SlotRecord { image, sensed: None, version, present: false });
         if h.slots.values().all(|r| !r.present) {
             self.hosts.remove(&host);
         }
@@ -320,26 +401,26 @@ impl PublicRecords {
 
     /// Every record a member holds except `own`'s: what a joiner's full list carries. Marks every
     /// record (the defaults too) as seen.
-    fn snapshot(&self, host: u64, own: Option<usize>, seen: &mut BTreeMap<usize, u64>) -> Vec<(usize, Vec<u8>)> {
+    fn snapshot(&self, host: u64, own: Option<usize>, seen: &mut BTreeMap<usize, u64>) -> Vec<MemberRecord> {
         let Some(h) = self.hosts.get(&host) else { return Vec::new() };
         let mut out = Vec::new();
         for (&slot, r) in &h.slots {
             seen.insert(slot, r.version);
             if r.present && Some(slot) != own {
-                out.push((slot, r.image.clone()));
+                out.push((slot, r.image.clone(), r.sensed.clone()));
             }
         }
         out
     }
 
     /// The records other than `own`'s that changed since `seen`, marked seen.
-    fn changed(&self, host: u64, own: Option<usize>, seen: &mut BTreeMap<usize, u64>) -> Vec<(usize, Vec<u8>)> {
+    fn changed(&self, host: u64, own: Option<usize>, seen: &mut BTreeMap<usize, u64>) -> Vec<MemberRecord> {
         let Some(h) = self.hosts.get(&host) else { return Vec::new() };
         let mut out = Vec::new();
         for (&slot, r) in &h.slots {
             if Some(slot) != own && seen.get(&slot).is_none_or(|&v| v < r.version) {
                 seen.insert(slot, r.version);
-                out.push((slot, r.image.clone()));
+                out.push((slot, r.image.clone(), r.sensed.clone()));
             }
         }
         out
@@ -369,11 +450,15 @@ fn is_player_record(c: &SensorClientRef, slot: usize) -> bool {
     c.name_hash == re::PUBLIC_PLAYERS_GROUP && c.name_i8 == re::KIND_PLAYER_BUNDLE && c.name_sub as usize == slot && c.has_a
 }
 
-/// Lay other members' player records over a joiner's list (their current A; B stays the list's).
-pub fn overlay_member_records(clients: &mut [SensorClientRef], others: &[(usize, Vec<u8>)]) {
-    for (slot, image) in others {
+/// Lay other members' player records over a joiner's list (their current A; B stays the list's
+/// unless it is passed on).
+fn overlay_member_records(clients: &mut [SensorClientRef], others: &[MemberRecord]) {
+    for (slot, image, sensed) in others {
         if let Some(c) = clients.iter_mut().find(|c| is_player_record(c, *slot)) {
             c.a_value = Some((crate::row_encoders::TAG_PLAYER_BUNDLE, image.clone()));
+            if let Some(b) = sensed {
+                c.b_value = Some((crate::row_encoders::TAG_PLAYER_BUNDLE_SENSED, b.clone()));
+            }
         }
     }
 }
@@ -420,6 +505,45 @@ impl RegionPlan {
         Self { bundles, loot }
     }
 }
+
+/// The ambient runs of the instances in this process. Each run has its own lock, so one's sidecar
+/// traffic never holds the map; `none` names instances whose region has no ambient script (not
+/// tried again until the instance is empty and joined anew).
+#[derive(Default)]
+struct AmbientRuns {
+    runs: HashMap<u64, Arc<Mutex<ScriptBridge>>>,
+    none: BTreeSet<u64>,
+    /// Each member's last squad and player-monitor counts: (instance, kind, group, index, identity).
+    counts: BTreeMap<(u64, u8, u32, i16, Vec<u8>), i32>,
+    /// The connection that last joined each instance as each identity: an older one's leave there does
+    /// not end its membership.
+    claims: HashMap<(Vec<u8>, u64), u64>,
+    last_claim: u64,
+    /// Squads whose only reporter left: (instance, group, index) -> when. See [`AMBIENT_SQUAD_GRACE`].
+    orphans: BTreeMap<(u64, u32, i16), Instant>,
+}
+
+/// How long a squad no remaining member reports keeps its last count before the run is told 0 (our own
+/// value): another member may take the enemies over and report them.
+const AMBIENT_SQUAD_GRACE: Duration = Duration::from_secs(20);
+
+impl AmbientRuns {
+    /// What the run is told: the players inside a monitor are summed over the members; a squad is as
+    /// alive as the member who reports the most. `None`: no member reports this squad any more.
+    fn total(&self, host_id: u64, kind: u8, group: u32, index: i16) -> Option<i32> {
+        let from = (host_id, kind, group, index, Vec::new());
+        let to = (host_id, kind, group, index.saturating_add(1), Vec::new());
+        let counts = self.counts.range(from..to).map(|(_, n)| *n);
+        if kind == crate::sense::PLAYER_MONITOR_KIND {
+            Some(counts.fold(0, i32::saturating_add))
+        } else {
+            counts.max()
+        }
+    }
+}
+
+/// `D1_AH_PUBLIC_AMBIENT`: builds the bridge an instance's ambient run uses.
+pub type AmbientFactory = Arc<dyn Fn() -> ScriptBridge + Send + Sync>;
 
 /// The services an instance's open world calls: stream A2's script bridge and stream M's rewards.
 #[derive(Clone)]
@@ -476,12 +600,34 @@ pub struct PublicRows {
     flags_pending: bool,
     /// The client's own player row: the players group's record at its membership peer slot.
     player: Option<RowKey>,
+    /// The client's own report of it (B), kept only to pass on (`D1_AH_PUBLIC_PLAYER_MIRROR=2`).
+    sensed: Option<Vec<u8>>,
     logged: BTreeSet<RowKey>,
+    /// `D1_AH_PUBLIC_GROW`: routed rows the served list did not name when they arrived; they are
+    /// taken again when a grown list names them.
+    unlisted: BTreeMap<RowKey, Row>,
+    /// `D1_AH_PUBLIC_AMBIENT` is on for this host: the instance's own ambient run's rows are served.
+    ambient: bool,
+    /// The inbox of the instance's ambient run (see [`ambient_route_key`]), and whether it is registered.
+    ambient_inbox: PublicInboxRef,
+    ambient_registered: bool,
+    /// Keys the mission bridge has routed here: the mission's rows win over the ambient run's.
+    mission_keys: BTreeSet<RowKey>,
+    /// `D1_AH_PUBLIC_GROW` is on: park unlisted routed rows (off: they are dropped, as before).
+    park: bool,
 }
 
 impl Clone for PublicRows {
     fn clone(&self) -> Self {
-        Self { on: self.on, ..Self::default() }
+        Self { on: self.on, park: self.park, ambient: self.ambient, ..Self::default() }
+    }
+}
+
+/// The region a bubble key names.
+fn region_of(key: InstanceKey) -> Option<u32> {
+    match key {
+        InstanceKey::Bubble { region, .. } => Some(region),
+        InstanceKey::Social(_) => None,
     }
 }
 
@@ -492,6 +638,7 @@ fn key_of(c: &SensorClientRef) -> RowKey {
 impl PublicRows {
     fn register(&mut self, mission_host: u64, list: &[SensorClientRef], slot: i16) {
         self.mission_host = mission_host;
+        self.unlisted.clear();
         self.shape = list.iter().map(|c| (key_of(c), (c.has_a, c.has_b))).collect();
         self.player = Some(RowKey { group: PUBLIC_PLAYERS_GROUP, kind: crate::row_encoders::KIND_PLAYER_BUNDLE, index: slot })
             .filter(|k| self.shape.contains_key(k));
@@ -499,7 +646,46 @@ impl PublicRows {
     }
 
     fn registered(&self) -> bool {
-        self.on && self.mission_host != 0
+        (self.on && self.mission_host != 0) || self.ambient_registered
+    }
+
+    /// `D1_AH_PUBLIC_AMBIENT`: this instance (`host_id`) serves the rows its own ambient run routes
+    /// ([`ambient_route_key`]); the shape is the served list's, as for the mission's rows.
+    fn register_ambient(&mut self, host_id: u64, list: &[SensorClientRef], slot: i16) {
+        self.shape = list.iter().map(|c| (key_of(c), (c.has_a, c.has_b))).collect();
+        if self.player.is_none() {
+            self.player = Some(RowKey { group: PUBLIC_PLAYERS_GROUP, kind: crate::row_encoders::KIND_PLAYER_BUNDLE, index: slot })
+                .filter(|k| self.shape.contains_key(k));
+        }
+        public_row_links().register(crate::script_bridge::ambient_route_key(host_id), &self.ambient_inbox);
+        self.ambient_registered = true;
+    }
+
+    /// `D1_AH_PUBLIC_GROW`: the served list changed (grown, or back to the first one): only its rows
+    /// are served. Routed rows it no longer names wait in `unlisted` for a list that names them.
+    fn set_shape(&mut self, list: &[SensorClientRef]) {
+        self.shape = list.iter().map(|c| (key_of(c), (c.has_a, c.has_b))).collect();
+        let gone: Vec<RowKey> = self.values.keys().filter(|k| !self.shape.contains_key(k)).copied().collect();
+        for k in gone {
+            if let Some(r) = self.values.remove(&k) {
+                if self.routed.remove(&k) {
+                    self.unlisted.insert(k, r);
+                }
+            }
+            self.dirty.remove(&k);
+        }
+    }
+
+    /// A grown list could not be built: back to `list`'s shape, with every routed row still listed due again.
+    fn rollback_shape(&mut self, list: &[SensorClientRef]) {
+        self.set_shape(list);
+        let due: Vec<RowKey> = self.routed.iter().filter(|k| self.values.contains_key(k)).copied().collect();
+        self.dirty.extend(due);
+        // The failed frame's overlay consumed a pending flag update: it is due again.
+        if !self.flags.is_empty() && self.player.is_some_and(|k| self.values.contains_key(&k)) {
+            self.flags_pending = true;
+            self.dirty.extend(self.player);
+        }
     }
 
     /// Take what the bridge routed since the last call.
@@ -509,8 +695,27 @@ impl PublicRows {
             let PublicInbox { rows, flags } = &mut *i;
             (std::mem::take(rows), flags.take())
         };
-        for (key, mut row) in rows {
-            let Some(&(has_a, has_b)) = self.shape.get(&key) else { continue };
+        // The instance's own ambient run's rows (never its flags: those are the mission's).
+        let ambient_rows = if self.ambient_registered {
+            std::mem::take(&mut self.ambient_inbox.lock().unwrap_or_else(|e| e.into_inner()).rows)
+        } else {
+            Vec::new()
+        };
+        // The mission's rows win on a key both name, and no lifetime record leaves the ambient run.
+        self.mission_keys.extend(rows.iter().map(|(k, _)| *k));
+        let ambient_rows: Vec<(RowKey, Row)> = ambient_rows
+            .into_iter()
+            .filter(|(k, _)| k.kind != crate::row_encoders::KIND_LIFETIME && !self.mission_keys.contains(k))
+            .collect();
+        let rows: Vec<(RowKey, Row)> = rows.into_iter().chain(ambient_rows).collect();
+        let held = std::mem::take(&mut self.unlisted);
+        for (key, mut row) in held.into_iter().chain(rows) {
+            let Some(&(has_a, has_b)) = self.shape.get(&key) else {
+                if self.park {
+                    self.unlisted.insert(key, row);
+                }
+                continue;
+            };
             reshape(&mut row, has_a, has_b);
             if self.values.get(&key) == Some(&row) {
                 continue;
@@ -567,6 +772,23 @@ impl PublicRows {
         self.dirty.clear();
     }
 
+    /// `D1_AH_PUBLIC_PLAYER_MIRROR`: the client reported its own player row; its record follows.
+    /// `pass_on`: keep the report too, for the other members.
+    fn sensed_own(&mut self, rows: &[crate::script_bridge::PlayerRowSense], pass_on: bool) {
+        let Some(key) = self.player else { return };
+        let Some(b) = rows.iter().rev().find(|r| (r.group, r.index) == (key.group, key.index)) else { return };
+        if pass_on {
+            self.sensed = Some(b.image.clone());
+        }
+        let Some((_, image)) = self.values.get_mut(&key).and_then(|r| r.a.as_mut()) else { return };
+        let before = image.clone();
+        crate::row_encoders::mirror_player_state(image, &b.image);
+        if *image != before {
+            tracing::info!("⭐ the client's player row {key} now says {:02x?} {:02x?} (D1_AH_PUBLIC_PLAYER_MIRROR)", &image[..4], &image[8..0x0D]);
+            self.dirty.insert(key);
+        }
+    }
+
     /// The client's own player record's A image as this connection holds it (flags applied).
     fn own_image(&self) -> Option<Vec<u8>> {
         let row = self.values.get(&self.player?)?;
@@ -601,6 +823,14 @@ impl PublicRows {
     }
 }
 
+/// A personal frame as served, with its authority table and entries (routed rows already laid).
+#[derive(Clone)]
+struct LastBuilt {
+    authority: Option<d1_oracle::sensor::SensorAuthority>,
+    clients: Vec<SensorClientRef>,
+    frame: Vec<u8>,
+}
+
 /// The public-host state one activity-host connection carries.
 #[derive(Clone)]
 pub struct PublicHost {
@@ -609,8 +839,14 @@ pub struct PublicHost {
     /// Shared by every connection (and, later, by matchmaking).
     registry: Arc<Mutex<PublicRegistry>>,
     role: Option<HostRole>,
+    /// `D1_AH_PUBLIC_AMBIENT`: makes a bridge for an instance's ambient run ([`Self::with_ambient_scripts`]).
+    ambient: Option<AmbientFactory>,
+    /// The ambient runs, by instance host id, shared by every connection to the instance.
+    ambient_runs: Arc<Mutex<AmbientRuns>>,
     /// The joined client's identity (the registry's key), and its 8-byte key (the open world's).
     identity: crate::rewards::CharacterRef,
+    /// This connection's number in [`AmbientRuns::claims`].
+    claim: u64,
     character: u64,
     selected: Option<InstanceKey>,
     /// The open-world layer, when the host was given one ([`Self::with_open_world`]).
@@ -630,17 +866,33 @@ pub struct PublicHost {
     /// them the prebuilt entry-only frame is served.
     lists: Arc<HashMap<InstanceKey, Vec<SensorClientRef>>>,
     personal: Option<PersonalEncoder>,
+    /// The last personal frame this connection built, with what it was built from: a repeat of
+    /// that same frame is built again from it with the routed rows as they stand now.
+    last_built: Option<LastBuilt>,
     /// `D1_AH_SCRIPTS_INTERACTABLE`: the mission bridge's rows and flags served here.
     routed: PublicRows,
     /// Every shared instance's player records, shared by every connection.
     records: SharedRecords,
     /// This connection's membership peer slot in the shared instance (None: not shared, slot 0).
     peer_slot: Option<usize>,
+    /// Another member of the shared instance runs its world, so this client is not granted it: a
+    /// game spawns what it is granted, whoever else has it too (`crate::shared_scripts`).
+    guest: bool,
+    /// The grant this client gets if the one who runs the world leaves.
+    grant_held_back: Option<d1_oracle::sensor::SensorAuthority>,
     /// The record versions this connection has sent or been given, by slot.
     seen: BTreeMap<usize, u64>,
     /// Whether this connection has joined the shared records (it sends and takes record deltas).
     record_held: bool,
     slot_overflow_logged: bool,
+    /// `D1_AH_PUBLIC_GROW`: each region's grown list ([`Self::with_grown`]); empty = knob off.
+    grown: Arc<HashMap<InstanceKey, Vec<SensorClientRef>>>,
+    /// The CURRENT region of the client's last udt 21 that named one.
+    last_current: Option<u32>,
+    /// The grown list is the one being served now.
+    serving_grown: bool,
+    /// The bubble count the join grant covers, kept for the re-sent lists.
+    join_bubbles: Option<usize>,
 }
 
 impl std::fmt::Debug for PublicHost {
@@ -665,10 +917,13 @@ impl PublicHost {
             registry,
             role: None,
             identity: crate::rewards::CharacterRef { identity: Vec::new() },
+            claim: 0,
             character: 0,
             selected: None,
             plans: Arc::new(HashMap::new()),
             services: None,
+            ambient: None,
+            ambient_runs: Arc::new(Mutex::new(AmbientRuns::default())),
             worlds: Arc::new(Mutex::new(HashMap::new())),
             host_id: 0,
             public_checksums: Arc::new(HashMap::new()),
@@ -676,12 +931,19 @@ impl PublicHost {
             completions_seen: 0,
             lists: Arc::new(HashMap::new()),
             personal: None,
+            last_built: None,
             routed: PublicRows { on: crate::script_bridge::interactable_knob(), ..PublicRows::default() },
             records: Arc::new(Mutex::new(PublicRecords::default())),
             peer_slot: None,
+            guest: false,
+            grant_held_back: None,
             seen: BTreeMap::new(),
             record_held: false,
             slot_overflow_logged: false,
+            grown: Arc::new(HashMap::new()),
+            last_current: None,
+            serving_grown: false,
+            join_bubbles: None,
         }
     }
 
@@ -689,6 +951,26 @@ impl PublicHost {
     /// (`group::GroupLink::slot`). Without shared instances it stays unset and the slot is 0.
     pub fn set_peer_slot(&mut self, slot: Option<usize>) {
         self.peer_slot = slot;
+    }
+
+    /// Whether another member runs this instance's world. Set before the join.
+    pub fn set_guest(&mut self, guest: bool) {
+        self.guest = guest;
+        self.grant_held_back = None;
+    }
+
+    /// The member who ran the world left and this one is elected: its grant, as a frame of
+    /// authority alone (the caller stamps it, `init = 0`). Once.
+    pub fn take_over(&mut self) -> Option<Result<Vec<u8>, String>> {
+        if !self.guest {
+            return None;
+        }
+        let grant = self.grant_held_back.take()?;
+        self.guest = false;
+        if let Some(b) = self.last_built.as_mut() {
+            b.authority = Some(grant.clone());
+        }
+        Some(self.personal.as_ref().ok_or("no encoder on this public host".to_string()).and_then(|encode| encode(Some(grant), &[])))
     }
 
     /// Put this connection's record back to the default and tell the shared list, once: a leave
@@ -715,7 +997,7 @@ impl PublicHost {
         }
         if let Some(image) = self.routed.own_image() {
             if let Ok(mut r) = self.records.lock() {
-                r.set(self.host_id, slot, image);
+                r.set(self.host_id, slot, image, self.routed.sensed.clone());
             }
         }
     }
@@ -730,12 +1012,12 @@ impl PublicHost {
             Err(_) => return Vec::new(),
         };
         let mut out = Vec::new();
-        for (slot, image) in changed {
+        for (slot, image, sensed) in changed {
             let Some(template) = list.iter().find(|c| is_player_record(c, slot)) else { continue };
             let named = image.get(0x40..0x48).is_some_and(|k| k.iter().any(|b| *b != 0));
             let mut c = template.clone();
             c.a_value = Some((crate::row_encoders::TAG_PLAYER_BUNDLE, image));
-            c.b_value = None;
+            c.b_value = sensed.map(|b| (crate::row_encoders::TAG_PLAYER_BUNDLE_SENSED, b));
             tracing::info!(
                 "⭐ public instance {:#018x}: player record {slot} {} (A-only delta to the member at peer slot {own})",
                 self.host_id,
@@ -777,6 +1059,29 @@ impl PublicHost {
         self.routed.mark_resend()
     }
 
+    /// A repeat of the full list `served` (the bytes this connection last built): the same list
+    /// and authority table with the mission's routed rows and the player row's flags as they stand
+    /// now, so the client's copy is not put back to the list's defaults. `None` when `served` is
+    /// not this connection's own frame (the shared one, a phase file's) or nothing is routed to
+    /// it; the caller then keeps the plain repeat and [`Self::mark_routed_resend`].
+    pub fn repeat_frame(&mut self, served: &[u8]) -> Option<Vec<u8>> {
+        if !self.routed.registered() {
+            return None;
+        }
+        let encode = self.personal.clone()?;
+        let built = self.last_built.as_ref().filter(|b| b.frame == served)?;
+        let (authority, mut clients) = (built.authority.clone(), built.clients.clone());
+        self.routed.overlay(self.host_id, &mut clients);
+        match encode(authority, &clients) {
+            Ok(frame) => Some(frame),
+            Err(e) => {
+                tracing::warn!("⚠ public instance {:#018x}: the repeat list was not rebuilt ({e}); the rows go out as a delta", self.host_id);
+                self.routed.mark_resend();
+                None
+            }
+        }
+    }
+
     /// A delta's entries that could not be built or sent: due again.
     pub fn requeue_routed(&mut self, clients: &[SensorClientRef]) {
         self.routed.requeue(clients);
@@ -790,6 +1095,12 @@ impl PublicHost {
     pub fn encode_routed_delta(&self, clients: &[SensorClientRef]) -> Result<Vec<u8>, String> {
         let encode = self.personal.as_ref().ok_or("no encoder on this public host")?;
         encode(None, clients)
+    }
+
+    /// A frame of `table` alone (a social space's shared cast); the caller stamps it, `init = 0`.
+    pub fn encode_authority(&self, table: d1_oracle::sensor::SensorAuthority) -> Result<Vec<u8>, String> {
+        let encode = self.personal.as_ref().ok_or("no encoder on this public host")?;
+        encode(Some(table), &[])
     }
 
     /// Serve each joining client its own frame (F32): the join grant and its player record, from
@@ -828,6 +1139,22 @@ impl PublicHost {
         self.worlds.lock().ok()?.get(&self.host_id).map(f)
     }
 
+    /// `D1_AH_PUBLIC_AMBIENT`: each instance runs its region's ambient bundles' scripts
+    /// ([`ScriptBridge::start_ambient_world`]) and serves the rows they change in its own udt 5
+    /// deltas. Without this nothing changes.
+    pub fn with_ambient_scripts(mut self, make: AmbientFactory) -> Self {
+        self.ambient = Some(make);
+        self.routed.ambient = true;
+        self
+    }
+
+    /// The ambient run of this connection's instance, for tests and the log.
+    pub fn ambient_started(&self) -> Option<bool> {
+        let run = self.ambient_runs.lock().ok()?.runs.get(&self.host_id)?.clone();
+        let started = run.lock().ok()?.ambient_started();
+        started
+    }
+
     fn world_mut<R>(&self, f: impl FnOnce(&mut InstanceWorld, &OpenWorldServices) -> Result<R, String>) -> Result<R, String> {
         let services = self.services.as_ref().ok_or("no open world on this host")?;
         let mut worlds = self.worlds.lock().map_err(|e| e.to_string())?;
@@ -843,10 +1170,12 @@ impl PublicHost {
         let Ok(mut worlds) = self.worlds.lock() else { return };
         // Stream O3: a connection that arrives later is sent only the events that end from now on.
         self.completions_seen = worlds.get(&host_id).map_or(0, |w| w.completions.len());
+        let bundles: Vec<u32> = plan.bundles.iter().map(|(h, _)| *h).collect();
+        // D1_AH_PUBLIC_AMBIENT: the instance's ambient run, started anew when the instance was emptied.
+        self.start_ambient(key, host_id, &bundles, now);
         if worlds.contains_key(&host_id) {
             return;
         }
-        let bundles: Vec<u32> = plan.bundles.iter().map(|(h, _)| *h).collect();
         if let Ok(mut b) = services.bridge.lock() {
             if let Err(e) = b.start_bundles(host_id, &bundles) {
                 tracing::warn!("⚠ public instance {host_id:#018x}: bundles not started: {e}");
@@ -871,10 +1200,163 @@ impl PublicHost {
         worlds.insert(host_id, InstanceWorld { key, events, loot, patrol, completions: Vec::new() });
     }
 
+    /// `D1_AH_PUBLIC_AMBIENT`: start the instance's ambient run, once (a run that is up, or that
+    /// found no script, is left as it is). The shared bridge's own bundle start is not touched. A
+    /// destination with no ambient world starts nothing and says so.
+    fn start_ambient(&self, key: InstanceKey, host_id: u64, bundles: &[u32], now: Instant) {
+        let Some(make) = self.ambient.clone() else { return };
+        let InstanceKey::Bubble { destination, region } = key else { return };
+        let Some(world) = ambient_world_of(destination) else {
+            tracing::info!("public ambient: {destination:?} region {region} has no ambient world; no ambient script started (D1_AH_PUBLIC_AMBIENT)");
+            return;
+        };
+        let Some(list) = self.lists.get(&key) else {
+            tracing::info!("public ambient: region {region} has no served list; no ambient script started (D1_AH_PUBLIC_AMBIENT)");
+            return;
+        };
+        // D1_AH_PUBLIC_GROW: the grown list adds bundles the client gets once it is in the region (Venus 72).
+        let list = self.grown.get(&key).unwrap_or(list);
+        let rows = list.iter().map(Row::from_client).collect();
+        let mut bundles = bundles.to_vec();
+        for c in list {
+            if c.name_hash != PUBLIC_PLAYERS_GROUP && !bundles.contains(&c.name_hash) {
+                bundles.push(c.name_hash);
+            }
+        }
+        let Ok(mut runs) = self.ambient_runs.lock() else { return };
+        if runs.runs.contains_key(&host_id) || runs.none.contains(&host_id) {
+            return;
+        }
+        let mut b = make();
+        b.start_ambient_world(world, rows, &bundles, host_id, &format!("{destination:?} region {region}"), now);
+        runs.runs.insert(host_id, Arc::new(Mutex::new(b)));
+    }
+
+    /// `D1_AH_PUBLIC_AMBIENT`: the last player left `host_id`: its ambient run goes (the bridge drops,
+    /// its sidecar with it and its routed rows are forgotten) and starts again at the next first join.
+    fn stop_ambient(&self, host_id: u64) {
+        let Ok(mut runs) = self.ambient_runs.lock() else { return };
+        runs.none.remove(&host_id);
+        runs.counts.retain(|k, _| k.0 != host_id);
+        runs.orphans.retain(|k, _| k.0 != host_id);
+        if runs.runs.remove(&host_id).is_some() {
+            tracing::info!("public ambient: instance {host_id:#018x} is empty; its ambient run stops (D1_AH_PUBLIC_AMBIENT)");
+        }
+    }
+
+    /// `D1_AH_PUBLIC_AMBIENT`: this member's udt 6 squad and player-monitor counts go to the
+    /// instance's ambient run, merged over the instance's members ([`AmbientRuns::total`]).
+    pub fn ambient_sense(&self, counts: &[crate::sense::SquadCount], squads: &[crate::script_bridge::SquadSense]) {
+        if self.ambient.is_none() || self.selected.is_none() || (counts.is_empty() && squads.is_empty()) {
+            return;
+        }
+        let Some(run) = self.ambient_runs.lock().ok().and_then(|r| r.runs.get(&self.host_id).cloned()) else { return };
+        // The run's lock is taken first and held to the send, so two members' sums arrive in order.
+        let Ok(mut b) = run.lock() else { return };
+        let Ok(mut runs) = self.ambient_runs.lock() else { return };
+        let mut counts = counts.to_vec();
+        // A negative squad count is not a count (the bridge skips it); a monitor's is taken as 0.
+        for c in counts.iter_mut().filter(|c| c.live >= 0 || c.kind == crate::sense::PLAYER_MONITOR_KIND) {
+            let key = (self.host_id, c.kind, c.group, c.index, self.identity.identity.clone());
+            runs.counts.insert(key, c.live.max(0));
+            if c.kind != crate::sense::PLAYER_MONITOR_KIND {
+                runs.orphans.remove(&(self.host_id, c.group, c.index));
+            }
+            c.live = runs.total(self.host_id, c.kind, c.group, c.index).unwrap_or(0);
+        }
+        drop(runs);
+        b.on_ambient_sense(&counts, squads);
+    }
+
+    /// The member leaves: its counts no longer hold a monitor's volume up; a squad only it reported
+    /// waits [`AMBIENT_SQUAD_GRACE`].
+    fn forget_counts(&self, now: Instant) {
+        let Some(run) = self.ambient_runs.lock().ok().and_then(|r| r.runs.get(&self.host_id).cloned()) else { return };
+        let Ok(mut b) = run.lock() else { return };
+        let Ok(mut runs) = self.ambient_runs.lock() else { return };
+        let gone: Vec<_> =
+            runs.counts.keys().filter(|k| k.0 == self.host_id && k.4 == self.identity.identity).cloned().collect();
+        let counts: Vec<_> = gone
+            .into_iter()
+            .filter_map(|k| {
+                runs.counts.remove(&k);
+                let Some(live) = runs.total(self.host_id, k.1, k.2, k.3) else {
+                    runs.orphans.insert((self.host_id, k.2, k.3), now);
+                    return None;
+                };
+                Some(crate::sense::SquadCount { group: k.2, kind: k.1, index: k.3, live })
+            })
+            .collect();
+        drop(runs);
+        b.on_ambient_sense(&counts, &[]);
+    }
+
+    /// This connection is the identity's newest in `host_id`: taken at every attach.
+    fn claim_membership(&mut self, host_id: u64) {
+        if let (true, Ok(mut runs)) = (self.ambient.is_some(), self.ambient_runs.lock()) {
+            runs.last_claim += 1;
+            self.claim = runs.last_claim;
+            runs.claims.insert((self.identity.identity.clone(), host_id), self.claim);
+        }
+    }
+
+    /// Squads nobody has reported for [`AMBIENT_SQUAD_GRACE`] are told to `run` as 0, so their group refills.
+    fn expire_orphans(&self, run: &mut ScriptBridge, now: Instant) {
+        let Ok(mut runs) = self.ambient_runs.lock() else { return };
+        let mut counts = Vec::new();
+        runs.orphans.retain(|&(host, group, index), since| {
+            let due = host == self.host_id && now.saturating_duration_since(*since) >= AMBIENT_SQUAD_GRACE;
+            if due {
+                counts.push(crate::sense::SquadCount { group, kind: 1, index, live: 0 });
+            }
+            !due
+        });
+        drop(runs);
+        if !counts.is_empty() {
+            run.on_ambient_sense(&counts, &[]);
+        }
+    }
+
     /// Advance the instance's event rotations. Called from the host's tick; any connection to the
     /// instance may call it, and a second call at the same time does nothing more.
     pub fn tick(&self, now: Instant) {
         let host = self.host_id;
+        if let Ok(mut r) = self.registry.lock() {
+            let expired = r.expire_holds(now);
+            let gone = r.retire_idle(now, crate::public_registry::EMPTY_INSTANCE_LINGER);
+            if !gone.is_empty() {
+                tracing::info!("public registry: retired {} empty instance(s): {gone:x?}", gone.len());
+            }
+            if expired > 0 || !gone.is_empty() || crate::public_registry::reservations_pending() {
+                crate::public_registry::sync_with_responder(&mut r);
+            }
+        }
+        // D1_AH_PUBLIC_AMBIENT: the ambient run's clock; its own frames are not the instance's.
+        if self.ambient.is_some() {
+            let run = self.ambient_runs.lock().ok().and_then(|r| r.runs.get(&host).cloned());
+            if let Some(run) = run {
+                let alive = match run.lock() {
+                    Ok(mut b) => {
+                        self.expire_orphans(&mut b, now);
+                        let _ = b.sensor_due(now);
+                        b.ambient_alive()
+                    }
+                    Err(_) => {
+                        tracing::warn!("⚠ public instance {host:#018x}: the ambient run's lock is poisoned; the run is dropped (D1_AH_PUBLIC_AMBIENT)");
+                        false
+                    }
+                };
+                if !alive {
+                    // No script, a halted sidecar or a poisoned run: it is gone; not started again until the instance empties.
+                    if let Ok(mut runs) = self.ambient_runs.lock() {
+                        if runs.runs.get(&host).is_some_and(|r| Arc::ptr_eq(r, &run)) {
+                            runs.runs.remove(&host);
+                            runs.none.insert(host);
+                        }
+                    }
+                }
+            }
+        }
         let _ = self.world_mut(|world, services| {
             let mut bridge = services.bridge.lock().map_err(|e| e.to_string())?;
             let mut rewards = services.rewards.lock().map_err(|e| e.to_string())?;
@@ -946,6 +1428,19 @@ impl PublicHost {
         self.role
     }
 
+    /// See [`PublicRows::sensed_own`]: `D1_AH_PUBLIC_PLAYER_MIRROR` 1 keeps the record current, 2
+    /// also passes the client's report on to the other members.
+    pub fn player_rows_sensed(&mut self, rows: &[crate::script_bridge::PlayerRowSense], mirror: u8) {
+        if mirror > 0 && self.is_public_instance() {
+            self.routed.sensed_own(rows, mirror > 1);
+        }
+    }
+
+    /// This connection's player key, from its join.
+    pub fn player_key(&self) -> Option<[u8; 8]> {
+        crate::row_encoders::player_key_of_identity(&self.identity.identity)
+    }
+
     /// The mission host this public instance's join named.
     pub fn mission_host(&self) -> Option<u64> {
         match self.role {
@@ -972,6 +1467,10 @@ impl PublicHost {
     /// space's shared instance: it is registered under [`InstanceKey::Social`] and its open world
     /// starts, while the world itself is still served by the world table (the Tower's lists).
     pub fn on_join(&mut self, join_request: &[u8], world: &str, host_id: u64, now: Instant) -> HostRole {
+        // D1_AH_PUBLIC_AMBIENT: a second join on this connection leaves where it was first.
+        if self.ambient.is_some() {
+            self.on_leave(now);
+        }
         let role = role_of_join(join_request);
         self.role = Some(role);
         self.character = character_of_join(join_request);
@@ -994,6 +1493,7 @@ impl PublicHost {
                 if let Some(space) = SocialSpace::from_world_name(world) {
                     let key = InstanceKey::Social(space);
                     self.selected = Some(key);
+                    self.claim_membership(host_id);
                     let joined = self.registry.lock().ok().map(|mut r| {
                         crate::public_registry::sync_with_responder(&mut r);
                         let j = r.attach(host_id, key, self.identity.clone(), now);
@@ -1006,6 +1506,79 @@ impl PublicHost {
             }
         }
         role
+    }
+
+    /// [`Self::personal_frame`], undone when it fails: the members' record cursor is put back and the
+    /// routed rows go back to `rollback_to`'s shape (the list the client still holds), due again.
+    fn try_frame(&mut self, list: &[SensorClientRef], host_id: u64, bubbles: Option<usize>, rollback_to: &[SensorClientRef]) -> Option<Vec<u8>> {
+        let seen = self.seen.clone();
+        let frame = self.personal_frame(list, host_id, bubbles);
+        if frame.is_none() {
+            self.seen = seen;
+            self.routed.rollback_shape(rollback_to);
+        }
+        frame
+    }
+
+    /// The joining client's own frame of `list`: the join grant, its key in its player record, the
+    /// other members' records as they stand and the mission's routed rows, through the personal
+    /// encoder. `None` without an encoder, or when the frame could not be built (the caller falls
+    /// back to the shared one).
+    fn personal_frame(&mut self, list: &[SensorClientRef], host_id: u64, bubbles: Option<usize>) -> Option<Vec<u8>> {
+        let encode = self.personal.clone()?;
+        self.last_built = None;
+        let identity = self.identity.identity.clone();
+        let authority = crate::row_encoders::machine_of_identity(&identity)
+            .zip(bubbles)
+            .map(|(m, n)| d1_oracle::sensor::SensorAuthority::join_grant(m, n));
+        let authority = if self.guest {
+            self.grant_held_back = authority;
+            None
+        } else {
+            authority
+        };
+        let record = record_slot_of(self.peer_slot, host_id, &mut self.slot_overflow_logged);
+        let slot = self.peer_slot.unwrap_or(0).min(i16::MAX as usize) as i16;
+        let mut clients = personal_clients(list, &identity, slot);
+        let own_image = record.and_then(|own| {
+            clients
+                .iter()
+                .find(|c| is_player_record(c, own))
+                .and_then(|c| c.a_value.as_ref().map(|(_, i)| i.clone()))
+                .filter(|_| crate::row_encoders::player_key_of_identity(&identity).is_some())
+        });
+        if let Ok(mut r) = self.records.lock() {
+            // The other members' records as they stand, also for a member with no record of its own.
+            let others = r.snapshot(host_id, record, &mut self.seen);
+            overlay_member_records(&mut clients, &others);
+            if let (Some(own), Some(image)) = (record, own_image) {
+                r.set(host_id, own, image, self.routed.sensed.clone());
+                tracing::info!(
+                    "⭐ public instance {host_id:#018x}: player record {own} names the client (peer slot {own}); {} other member record(s) in its list",
+                    others.len()
+                );
+            }
+            self.record_held = true;
+        }
+        if self.routed.registered() {
+            self.routed.overlay(host_id, &mut clients);
+        }
+        match encode(authority.clone(), &clients) {
+            Ok(frame) => {
+                if self.routed.registered() {
+                    self.last_built = Some(LastBuilt { authority: authority.clone(), clients: clients.clone(), frame: frame.clone() });
+                }
+                tracing::info!(
+                    "⭐ public instance {host_id:#018x}: the client's own frame: {}, and its player record (F32)",
+                    if authority.is_some() { "the join grant" } else if self.guest { "no grant (another member runs the world)" } else { "no grant (no bubble count)" }
+                );
+                Some(frame)
+            }
+            Err(e) => {
+                tracing::warn!("⚠ public instance {host_id:#018x}: the client's own frame not built ({e}); the shared one is served");
+                None
+            }
+        }
     }
 
     /// The client's udt 21 on a public instance: once it names a public region of `world`'s
@@ -1044,6 +1617,7 @@ impl PublicHost {
             return None;
         };
         self.selected = Some(key);
+        self.claim_membership(host_id);
         let joined = self.registry.lock().ok().map(|mut r| {
             crate::public_registry::sync_with_responder(&mut r);
             let j = r.attach(host_id, key, self.identity.clone(), now);
@@ -1052,57 +1626,46 @@ impl PublicHost {
         });
         tracing::info!("⭐ public instance {host_id:#018x} is {key:?} ({joined:?})");
         self.start_world(key, host_id, now);
+        self.join_bubbles = bubbles;
+        self.last_current = current;
+        // D1_AH_PUBLIC_GROW: the client's CURRENT is already this region, so its grown list is the
+        // first one served (one capture's live host did that, Siege's Earth 48).
+        let (grown_map, lists) = (self.grown.clone(), self.lists.clone());
+        let grown = grown_map.get(&key).filter(|_| region_of(key).is_some() && current == region_of(key));
+        self.serving_grown = grown.is_some();
+        let served = grown.or_else(|| lists.get(&key));
+        let first = lists.get(&key);
         // D1_AH_SCRIPTS_INTERACTABLE: the mission bridge's rows and flags for this instance's list.
-        if let (true, Some(mh), Some(list), true) =
-            (self.routed.on, self.mission_host(), self.lists.get(&key), self.personal.is_some())
-        {
+        if let (true, Some(mh), Some(list), true) = (self.routed.on, self.mission_host(), served, self.personal.is_some()) {
             self.routed.register(mh, list, self.peer_slot.unwrap_or(0).min(i16::MAX as usize) as i16);
+        }
+        // D1_AH_PUBLIC_AMBIENT: this instance's own ambient run's rows.
+        if let (true, Some(list), true) = (self.routed.ambient, served, self.personal.is_some()) {
+            self.routed.register_ambient(host_id, list, self.peer_slot.unwrap_or(0).min(i16::MAX as usize) as i16);
         }
         // F32: the joining client's own frame, as the live instance served it: the join grant
         // (blocks 0..bubbles and 64 to its machine, seq 1) and its key in the players group's
         // record at its membership peer slot (record 0 for the first or only member), with the
         // other members' records as they stand.
-        if let (Some(encode), Some(list)) = (self.personal.as_ref(), self.lists.get(&key)) {
-            let identity = self.identity.identity.clone();
-            let authority = crate::row_encoders::machine_of_identity(&identity)
-                .zip(bubbles)
-                .map(|(m, n)| d1_oracle::sensor::SensorAuthority::join_grant(m, n));
-            let record = record_slot_of(self.peer_slot, host_id, &mut self.slot_overflow_logged);
-            let slot = self.peer_slot.unwrap_or(0).min(i16::MAX as usize) as i16;
-            let mut clients = personal_clients(list, &identity, slot);
-            let own_image = record.and_then(|own| {
-                clients
-                    .iter()
-                    .find(|c| is_player_record(c, own))
-                    .and_then(|c| c.a_value.as_ref().map(|(_, i)| i.clone()))
-                    .filter(|_| crate::row_encoders::player_key_of_identity(&identity).is_some())
-            });
-            if let Ok(mut r) = self.records.lock() {
-                // The other members' records as they stand, also for a member with no record of its own.
-                let others = r.snapshot(host_id, record, &mut self.seen);
-                overlay_member_records(&mut clients, &others);
-                if let (Some(own), Some(image)) = (record, own_image) {
-                    r.set(host_id, own, image);
-                    tracing::info!(
-                        "⭐ public instance {host_id:#018x}: player record {own} names the client (peer slot {own}); {} other member record(s) in its list",
-                        others.len()
-                    );
-                }
-                self.record_held = true;
+        let built = match (served, grown.is_some()) {
+            (Some(list), true) => self.try_frame(list, host_id, bubbles, first.map_or(list.as_slice(), |f| f.as_slice())),
+            (Some(list), false) => self.personal_frame(list, host_id, bubbles),
+            (None, _) => None,
+        };
+        if grown.is_some() && built.is_none() {
+            // The shared frame below is the first list: the shape and the flag say so, and the next
+            // report with CURRENT in the region tries the grown list again.
+            self.serving_grown = false;
+            self.last_current = None;
+        }
+        if let Some(frame) = built {
+            if grown.is_some() {
+                tracing::info!(
+                    "⭐ public instance {host_id:#018x}: the client is already in region {}: its grown list is served first (D1_AH_PUBLIC_GROW)",
+                    region_of(key).unwrap_or_default()
+                );
             }
-            if self.routed.registered() {
-                self.routed.overlay(host_id, &mut clients);
-            }
-            match encode(authority.clone(), &clients) {
-                Ok(frame) => {
-                    tracing::info!(
-                        "⭐ public instance {host_id:#018x}: the client's own frame: {}, and its player record (F32)",
-                        if authority.is_some() { "the join grant" } else { "no grant (no bubble count)" }
-                    );
-                    return Some(Ok((key, frame)));
-                }
-                Err(e) => tracing::warn!("⚠ public instance {host_id:#018x}: the client's own frame not built ({e}); the shared one is served"),
-            }
+            return Some(Ok((key, frame)));
         }
         Some(match &self.frames[&key] {
             Ok(frame) => Ok((key, frame.clone())),
@@ -1110,14 +1673,138 @@ impl PublicHost {
         })
     }
 
+    /// `D1_AH_PUBLIC_GROW`: every bubble list's grown list ([`attach_grown`]), served once the
+    /// client's CURRENT slice set becomes the instance's region. Without it nothing grows.
+    pub fn with_grown(mut self, lists: &[PublicRegionList]) -> Self {
+        self.grown = Arc::new(lists.iter().filter(|l| l.grown.len() > l.clients.len()).map(|l| (l.key, l.grown.clone())).collect());
+        self.routed.park = !self.grown.is_empty();
+        self
+    }
+
+    /// The grown list is the one being served now.
+    pub fn serving_grown(&self) -> bool {
+        self.serving_grown
+    }
+
+    /// The selected instance's region, its grown list's length and its first list's length.
+    pub fn grow_counts(&self) -> Option<(u32, usize, usize)> {
+        let key = self.selected?;
+        Some((region_of(key)?, self.grown.get(&key)?.len(), self.lists.get(&key)?.len()))
+    }
+
+    /// `D1_AH_PUBLIC_GROW`: the client's udt 21 on a selected public instance. When its CURRENT slice
+    /// set becomes the instance's region (and was not before), the live host regenerated its full
+    /// list with the region's encounter rows: the grown list is returned as the client's own frame
+    /// (init set, the join grant, its player record, the other members'). When CURRENT leaves the
+    /// region, the first list comes back, as live. A report without a CURRENT record (a delta) changes
+    /// nothing. `None` when the knob is off ([`Self::with_grown`] not called) or nothing changes.
+    pub fn on_current_entered(&mut self, udt21: &[u8], _now: Instant) -> Option<Result<Vec<u8>, String>> {
+        let (current, _) = slice_regions(udt21);
+        let current = current?;
+        let before = self.last_current.replace(current);
+        let key = self.selected?;
+        let region = region_of(key)?;
+        if !self.is_public_instance() {
+            return None;
+        }
+        let grown = self.grown.get(&key)?.clone();
+        let host_id = self.host_id;
+        let bubbles = self.join_bubbles;
+        if current == region && before != Some(region) && !self.serving_grown {
+            // The shape and the flag change only once the frame is built: a failed one leaves the client
+            // with the first list, so no delta may name a row that list does not.
+            let first = self.lists.get(&key)?.clone();
+            self.routed.set_shape(&grown);
+            return Some(match self.try_frame(&grown, host_id, bubbles, &first) {
+                Some(frame) => {
+                    self.serving_grown = true;
+                    Ok(frame)
+                }
+                None => {
+                    self.last_current = before;
+                    Err(format!("{key:?}: the grown list's frame was not built"))
+                }
+            });
+        }
+        if current != region && self.serving_grown {
+            // Committed only once a frame is found: until then the client still holds the grown list.
+            let first = self.lists.get(&key)?.clone();
+            self.routed.set_shape(&first);
+            let frame = match self.try_frame(&first, host_id, bubbles, &grown) {
+                Some(frame) => Ok(frame),
+                None => match self.frames.get(&key) {
+                    Some(Ok(frame)) => {
+                        self.routed.set_shape(&first);
+                        Ok(frame.clone())
+                    }
+                    Some(Err(e)) => Err(format!("{key:?}: {e}")),
+                    None => Err(format!("{key:?}: no frame")),
+                },
+            };
+            if frame.is_ok() {
+                self.serving_grown = false;
+            } else {
+                self.last_current = before;
+            }
+            return Some(frame);
+        }
+        None
+    }
+
+    /// This connection leaves the registry. With `D1_AH_PUBLIC_AMBIENT` on, the instance's ambient run
+    /// stops in the same registry critical section if no one is left, so a join cannot slip in
+    /// between the count and the stop (lock order: registry, then the ambient map).
+    fn leave_registry(&mut self, now: Instant) {
+        let mut stale = false;
+        if let Ok(mut r) = self.registry.lock() {
+            if self.ambient.is_some() {
+                // A newer connection of this identity holds its membership here: this leave is stale.
+                let key = (self.identity.identity.clone(), self.host_id);
+                stale = self.ambient_runs.lock().is_ok_and(|a| a.claims.get(&key).is_some_and(|c| *c != self.claim));
+                if !stale {
+                    r.leave_from(self.host_id, self.identity.clone(), now);
+                }
+            } else {
+                r.leave(self.identity.clone(), now);
+            }
+            crate::public_registry::sync_with_responder(&mut r);
+            if self.ambient.is_some() {
+                self.stop_ambient_if_empty(&r, self.host_id);
+            }
+        }
+        // After the registry lock: the run's lock is never taken under it.
+        if self.ambient.is_some() && !stale {
+            self.forget_counts(now);
+        }
+        if self.ambient.is_some() {
+            self.routed.ambient_registered = false;
+            self.routed.mission_keys.clear();
+        }
+    }
+
+    /// `D1_AH_PUBLIC_AMBIENT`: stop `host_id`'s ambient run when `registry` holds no player there.
+    /// The caller holds the registry lock, so the count cannot change under it.
+    fn stop_ambient_if_empty(&self, registry: &PublicRegistry, host_id: u64) {
+        if registry.get(host_id).is_none_or(|i| i.player_count() == 0) {
+            self.stop_ambient(host_id);
+        }
+    }
+
+    /// `D1_AH_PUBLIC_AMBIENT`: the connection's lease lapsed (it spoke no more): as a leave.
+    pub fn on_lease_expired(&mut self, now: Instant) {
+        if self.ambient.is_some() {
+            self.on_leave(now);
+        }
+    }
+
     /// The client left this instance (peer leave or lost connection).
     pub fn on_leave(&mut self, now: Instant) {
         if self.selected.take().is_some() {
+            self.serving_grown = false;
+            self.last_current = None;
+            self.routed.unlisted.clear();
             self.release_record();
-            if let Ok(mut r) = self.registry.lock() {
-                r.leave(self.identity.clone(), now);
-                crate::public_registry::sync_with_responder(&mut r);
-            }
+            self.leave_registry(now);
             // The character's patrol ends with its visit; the instance's world runs on.
             let character = self.character;
             let _ = self.world_mut(|world, _| {
@@ -1133,6 +1820,10 @@ impl PublicHost {
 impl Drop for PublicHost {
     fn drop(&mut self) {
         self.release_record();
+        // D1_AH_PUBLIC_AMBIENT: a connection that ends without a leave still empties its instance.
+        if self.ambient.is_some() && self.selected.take().is_some() {
+            self.leave_registry(Instant::now());
+        }
     }
 }
 
@@ -1465,6 +2156,403 @@ mod tests {
     }
 
     #[test]
+    fn only_the_member_who_runs_the_world_is_granted_it() {
+        let key = InstanceKey::Bubble { destination: Destination::Earth, region: 56 };
+        let list = PublicRegionList::parse(key, "t", "0xeaaf16e2 0xc 0 1 1\n0xeaaf16e2 0xc 1 1 1\n");
+        let granted: Arc<Mutex<Vec<(bool, usize)>>> = Arc::default();
+        let g = granted.clone();
+        let encode: PersonalEncoder = Arc::new(move |authority, clients| {
+            g.lock().unwrap().push((authority.is_some(), clients.len()));
+            Ok(vec![0x56])
+        });
+        let template = host_with(&[(key, Ok(vec![0x56]))]).with_personal_frames(&[list.clone()], encode);
+        let (mut a, mut b) = (template.clone(), template);
+        for (p, guest) in [(&mut a, false), (&mut b, true)] {
+            p.set_guest(guest);
+            p.identity.identity = vec![7; 40];
+            assert!(p.personal_frame(&list.clients, 0xD1A0_0000_0000_0A00, Some(22)).is_some());
+        }
+        assert_eq!(*granted.lock().unwrap(), [(true, 2), (false, 2)]);
+        assert!(a.take_over().is_none(), "it has the world already");
+        assert!(b.take_over().is_some_and(|f| f.is_ok()) && b.take_over().is_none(), "once");
+        assert_eq!(granted.lock().unwrap().last(), Some(&(true, 0)), "a frame of authority alone");
+    }
+
+    // ---- D1_AH_PUBLIC_AMBIENT (offline: a fake sidecar, no client) ----
+
+    /// Region 56 of Earth with the player records and two squad rows of the ambient bundle, an open
+    /// world over a recording bridge, and (when `ambient`) the ambient run's factory.
+    fn ambient_template(ambient: bool) -> (PublicHost, Frames, Arc<Mutex<crate::public_events::RecordingBridge>>, Arc<Mutex<crate::script_bridge::ambient_test_support::Log>>) {
+        ambient_template_with(ambient, true)
+    }
+
+    fn ambient_template_with(
+        ambient: bool,
+        scripts: bool,
+    ) -> (PublicHost, Frames, Arc<Mutex<crate::public_events::RecordingBridge>>, Arc<Mutex<crate::script_bridge::ambient_test_support::Log>>) {
+        use crate::script_bridge::ambient_test_support as t;
+        let key = InstanceKey::Bubble { destination: Destination::Earth, region: 56 };
+        let mut text: String = (0..16).map(|i| format!("0xeaaf16e2 0xc {i} 1 1\n")).collect();
+        text.push_str(&format!("{:#x} 0x1 {} 1 1\n{:#x} 0x1 9 1 1\n", t::AMBIENT_BUNDLE, t::AMBIENT_SQUAD_INDEX, t::AMBIENT_BUNDLE));
+        let list = PublicRegionList::parse(key, "t", &text);
+        let log: Frames = Arc::default();
+        let l = log.clone();
+        let encode: PersonalEncoder = Arc::new(move |_, clients| {
+            l.lock().unwrap().push(clients.to_vec());
+            Ok(vec![0x56])
+        });
+        let bridge = Arc::new(Mutex::new(crate::public_events::RecordingBridge::default()));
+        let services = OpenWorldServices { bridge: bridge.clone(), rewards: Arc::new(Mutex::new(crate::open_world::LoggedRewards)) };
+        let mut p = host_with(&[(key, Ok(vec![0x56]))]).with_personal_frames(&[list.clone()], encode).with_open_world(&[list], services);
+        let sidecar = Arc::new(Mutex::new(t::Log::default()));
+        if ambient {
+            let s = sidecar.clone();
+            p = p.with_ambient_scripts(Arc::new(move || t::bridge(&s, scripts)));
+        }
+        (p, log, bridge, sidecar)
+    }
+
+    #[test]
+    fn with_the_ambient_knob_off_the_instance_starts_nothing_new() {
+        let (template, log, bridge, sidecar) = ambient_template(false);
+        let mut a = template.clone();
+        let host = 0xD1A0_0000_0000_0B01;
+        enter(&mut a, &log, 0xD1A0_0000_0000_0B02, 1, host, 0);
+        let mut t = Instant::now();
+        for _ in 0..40 {
+            t += std::time::Duration::from_millis(250);
+            a.tick(t);
+        }
+        assert_eq!(a.ambient_started(), None);
+        assert_eq!(sidecar.lock().unwrap().launches, 0, "no sidecar");
+        assert!(a.take_routed_delta().is_empty(), "no rows");
+        // The shared bridge was asked for the bundles, as before.
+        assert!(bridge.lock().unwrap().calls.iter().any(|c| matches!(c, crate::public_events::BridgeCall::StartBundles { .. })));
+    }
+
+    #[test]
+    fn with_the_ambient_knob_on_the_instance_runs_its_bundles_and_serves_their_rows() {
+        use crate::script_bridge::ambient_test_support as t;
+        let (template, log, bridge, sidecar) = ambient_template(true);
+        let host = 0xD1A0_0000_0000_0B11;
+        let (mut a, mut b) = (template.clone(), template.clone());
+        enter(&mut a, &log, 0xD1A0_0000_0000_0B12, 1, host, 0);
+        assert_eq!(a.ambient_started(), Some(false), "the run is up, its scripts not yet started");
+        assert!(
+            bridge.lock().unwrap().calls.iter().any(|c| matches!(c, crate::public_events::BridgeCall::StartBundles { .. })),
+            "the shared bridge's bundle start is as before"
+        );
+        let mut now = Instant::now();
+        let mut delta = Vec::new();
+        for _ in 0..40 {
+            now += std::time::Duration::from_millis(250);
+            a.tick(now);
+            delta.extend(a.take_routed_delta());
+        }
+        assert_eq!(a.ambient_started(), Some(true));
+        assert_eq!(sidecar.lock().unwrap().launches, 1);
+        let squad = delta.iter().find(|c| c.name_hash == t::AMBIENT_BUNDLE && c.name_sub == t::AMBIENT_SQUAD_INDEX).expect("the squad row goes out");
+        assert!(squad.a_value.is_some(), "with a value");
+        assert!(delta.iter().all(|c| c.name_sub != 9 || c.name_hash != t::AMBIENT_BUNDLE), "only the rows the scripts changed");
+        assert!(a.take_routed_delta().is_empty(), "once");
+        // A second connection to the same instance shares the run and is told the current value.
+        let (_, first) = enter(&mut b, &log, 0xD1A0_0000_0000_0B13, 2, host, 1);
+        b.tick(now);
+        assert_eq!(sidecar.lock().unwrap().launches, 1, "one run per instance");
+        let squad = first.iter().find(|c| c.name_hash == t::AMBIENT_BUNDLE && c.name_sub == t::AMBIENT_SQUAD_INDEX).expect("listed");
+        assert!(squad.a_value.is_some(), "its first full list carries the current value");
+    }
+
+    #[test]
+    fn an_ambient_run_that_finds_no_script_is_dropped_and_the_shared_bridge_is_unchanged() {
+        let (template, log, bridge, sidecar) = ambient_template_with(true, false);
+        let mut a = template.clone();
+        let host = 0xD1A0_0000_0000_0B21;
+        enter(&mut a, &log, 0xD1A0_0000_0000_0B22, 1, host, 0);
+        assert!(bridge.lock().unwrap().calls.iter().any(|c| matches!(c, crate::public_events::BridgeCall::StartBundles { .. })));
+        let mut now = Instant::now();
+        for _ in 0..40 {
+            now += std::time::Duration::from_millis(250);
+            a.tick(now);
+        }
+        assert_eq!(a.ambient_started(), None, "the dead run is not kept");
+        assert!(a.ambient_runs.lock().unwrap().runs.is_empty());
+        assert_eq!(sidecar.lock().unwrap().launches, 1);
+        // Another connection to the same instance does not try again.
+        let mut b = template.clone();
+        enter(&mut b, &log, 0xD1A0_0000_0000_0B23, 2, host, 1);
+        assert_eq!(sidecar.lock().unwrap().launches, 1);
+    }
+
+    #[test]
+    fn the_last_player_leaving_stops_the_ambient_run_and_the_next_join_starts_it_again() {
+        let (template, log, _bridge, sidecar) = ambient_template(true);
+        let host = 0xD1A0_0000_0000_0B31;
+        let (mut a, mut b) = (template.clone(), template.clone());
+        enter(&mut a, &log, 0xD1A0_0000_0000_0B32, 1, host, 0);
+        enter(&mut b, &log, 0xD1A0_0000_0000_0B33, 2, host, 1);
+        a.tick(Instant::now());
+        assert_eq!(sidecar.lock().unwrap().launches, 1);
+        a.on_leave(Instant::now());
+        assert!(a.ambient_runs.lock().unwrap().runs.contains_key(&host), "one member is still there");
+        b.on_leave(Instant::now());
+        assert!(a.ambient_runs.lock().unwrap().runs.is_empty(), "empty: the run is gone");
+        let mut c = template.clone();
+        enter(&mut c, &log, 0xD1A0_0000_0000_0B34, 3, host, 0);
+        c.tick(Instant::now());
+        assert_eq!(sidecar.lock().unwrap().launches, 2, "started again");
+        assert_eq!(c.ambient_started(), Some(false));
+    }
+
+    #[test]
+    fn a_join_between_the_leave_and_the_stop_keeps_the_ambient_run() {
+        let (template, log, _bridge, sidecar) = ambient_template(true);
+        let host = 0xD1A0_0000_0000_0B51;
+        let key = InstanceKey::Bubble { destination: Destination::Earth, region: 56 };
+        let mut a = template.clone();
+        enter(&mut a, &log, 0xD1A0_0000_0000_0B52, 1, host, 0);
+        a.tick(Instant::now());
+        let now = Instant::now();
+        let reg = a.registry();
+        {
+            // A's leave is in the registry, then B attaches, then A's stop decides: B is counted.
+            let mut r = reg.lock().unwrap();
+            r.leave(a.identity.clone(), now);
+            r.attach(host, key, crate::rewards::CharacterRef { identity: vec![0xB0; 40] }, now);
+            a.stop_ambient_if_empty(&r, host);
+        }
+        assert!(a.ambient_runs.lock().unwrap().runs.contains_key(&host), "B's session keeps its run");
+        {
+            let mut r = reg.lock().unwrap();
+            r.leave(crate::rewards::CharacterRef { identity: vec![0xB0; 40] }, now);
+            a.stop_ambient_if_empty(&r, host);
+        }
+        assert!(a.ambient_runs.lock().unwrap().runs.is_empty(), "empty: stopped");
+        assert_eq!(sidecar.lock().unwrap().launches, 1);
+    }
+
+    #[test]
+    fn a_connection_that_ends_without_a_leave_stops_the_run_when_it_was_the_last() {
+        let (template, log, _bridge, sidecar) = ambient_template(true);
+        let host = 0xD1A0_0000_0000_0B61;
+        let (mut a, mut b) = (template.clone(), template.clone());
+        enter(&mut a, &log, 0xD1A0_0000_0000_0B62, 1, host, 0);
+        enter(&mut b, &log, 0xD1A0_0000_0000_0B63, 2, host, 1);
+        a.tick(Instant::now());
+        drop(a);
+        assert!(template.ambient_runs.lock().unwrap().runs.contains_key(&host), "one connection is left");
+        // The last one's lease lapses (no leave message): the run stops.
+        b.on_lease_expired(Instant::now());
+        assert!(template.ambient_runs.lock().unwrap().runs.is_empty());
+        // Another that is dropped with no leave at all.
+        let mut c = template.clone();
+        enter(&mut c, &log, 0xD1A0_0000_0000_0B64, 3, host, 0);
+        c.tick(Instant::now());
+        assert_eq!(sidecar.lock().unwrap().launches, 2);
+        drop(c);
+        assert!(template.ambient_runs.lock().unwrap().runs.is_empty(), "dropped: the run stops");
+    }
+
+    #[test]
+    fn a_poisoned_ambient_run_is_dropped_not_polled_forever() {
+        let (template, log, _bridge, _sidecar) = ambient_template(true);
+        let host = 0xD1A0_0000_0000_0B71;
+        let mut a = template.clone();
+        enter(&mut a, &log, 0xD1A0_0000_0000_0B72, 1, host, 0);
+        let run = a.ambient_runs.lock().unwrap().runs.get(&host).unwrap().clone();
+        let r2 = run.clone();
+        let _ = std::thread::spawn(move || {
+            let _g = r2.lock().unwrap();
+            panic!("poison the run");
+        })
+        .join();
+        drop(run);
+        a.tick(Instant::now());
+        let runs = a.ambient_runs.lock().unwrap();
+        assert!(runs.runs.is_empty() && runs.none.contains(&host));
+    }
+
+    #[test]
+    fn the_ambient_run_hears_the_members_monitor_counts_summed_and_their_squad_reports() {
+        use crate::script_bridge::ambient_test_support as t;
+        use crate::script_bridge::HostMsg;
+        let (template, log, _bridge, sidecar) = ambient_template(true);
+        let host = 0xD1A0_0000_0000_0B81;
+        let (mut a, mut b) = (template.clone(), template.clone());
+        enter(&mut a, &log, 0xD1A0_0000_0000_0B82, 1, host, 0);
+        enter(&mut b, &log, 0xD1A0_0000_0000_0B83, 2, host, 1);
+        let mut now = Instant::now();
+        for _ in 0..40 {
+            now += std::time::Duration::from_millis(250);
+            a.tick(now);
+        }
+        let monitor = |live| crate::sense::SquadCount { group: t::AMBIENT_BUNDLE, kind: crate::sense::PLAYER_MONITOR_KIND, index: 7, live };
+        let dead = crate::sense::SquadCount { group: t::AMBIENT_BUNDLE, kind: 1, index: t::AMBIENT_SQUAD_INDEX, live: 0 };
+        sidecar.lock().unwrap().sent.clear();
+        a.ambient_sense(&[monitor(1)], &[]);
+        b.ambient_sense(&[monitor(1), dead], &[]);
+        b.on_leave(now);
+        let inside = |count| HostMsg::PlayerMonitor { bundle: t::AMBIENT_BUNDLE, type_index: 7, count };
+        let squad = HostMsg::SquadAlive { bundle: t::AMBIENT_BUNDLE, type_index: t::AMBIENT_SQUAD_INDEX, count: 0 };
+        let sent = sidecar.lock().unwrap().sent.clone(); // a panic under the lock would abort the run
+        assert_eq!(sent, [inside(1), squad, inside(2), inside(1)]);
+    }
+
+    #[test]
+    fn a_squad_is_down_only_when_no_member_reports_it_alive() {
+        use crate::script_bridge::ambient_test_support as t;
+        use crate::script_bridge::HostMsg;
+        let (template, log, _bridge, sidecar) = ambient_template(true);
+        let host = 0xD1A0_0000_0000_0BA1;
+        let (mut a, mut b) = (template.clone(), template.clone());
+        enter(&mut a, &log, 0xD1A0_0000_0000_0BA2, 1, host, 0);
+        enter(&mut b, &log, 0xD1A0_0000_0000_0BA3, 2, host, 1);
+        let mut now = Instant::now();
+        for _ in 0..40 {
+            now += std::time::Duration::from_millis(250);
+            a.tick(now);
+        }
+        let squad = |live| crate::sense::SquadCount { group: t::AMBIENT_BUNDLE, kind: 1, index: t::AMBIENT_SQUAD_INDEX, live };
+        sidecar.lock().unwrap().sent.clear();
+        a.ambient_sense(&[squad(3)], &[]);
+        b.ambient_sense(&[squad(0)], &[]);
+        a.ambient_sense(&[squad(0)], &[]);
+        a.on_leave(now);
+        let told = |count| HostMsg::SquadAlive { bundle: t::AMBIENT_BUNDLE, type_index: t::AMBIENT_SQUAD_INDEX, count };
+        assert_eq!(sidecar.lock().unwrap().sent, [told(3), told(3), told(0), told(0)]);
+        // `b` stays and never reports squad 9: its only reporter leaving does not kill it at once.
+        let other = |live| crate::sense::SquadCount { group: t::AMBIENT_BUNDLE, kind: 1, index: 9, live };
+        let nine = |count| HostMsg::SquadAlive { bundle: t::AMBIENT_BUNDLE, type_index: 9, count };
+        let told_of_nine = || {
+            let sent = sidecar.lock().unwrap().sent.clone();
+            sent.into_iter().filter(|m| matches!(m, HostMsg::SquadAlive { type_index: 9, .. })).collect::<Vec<_>>()
+        };
+        let secs = std::time::Duration::from_secs;
+        let mut c = template.clone();
+        enter(&mut c, &log, 0xD1A0_0000_0000_0BA4, 3, host, 0);
+        sidecar.lock().unwrap().sent.clear();
+        c.ambient_sense(&[other(2)], &[]);
+        c.on_leave(now);
+        b.tick(now + AMBIENT_SQUAD_GRACE - secs(1));
+        assert_eq!(told_of_nine(), [nine(2)]);
+        b.tick(now + AMBIENT_SQUAD_GRACE);
+        assert_eq!(told_of_nine(), [nine(2), nine(0)]);
+        // A report within the grace cancels it.
+        let mut d = template.clone();
+        enter(&mut d, &log, 0xD1A0_0000_0000_0BA5, 4, host, 0);
+        sidecar.lock().unwrap().sent.clear();
+        d.ambient_sense(&[other(2)], &[]);
+        d.on_leave(now);
+        b.ambient_sense(&[other(1)], &[]);
+        b.tick(now + AMBIENT_SQUAD_GRACE + secs(5));
+        assert_eq!(told_of_nine(), [nine(2), nine(1)]);
+    }
+
+    #[test]
+    fn an_old_connections_late_leave_keeps_the_rejoined_members_run() {
+        let (template, log, _bridge, sidecar) = ambient_template(true);
+        let host = 0xD1A0_0000_0000_0BB1;
+        let (mut old, mut new) = (template.clone(), template.clone());
+        enter(&mut old, &log, 0xD1A0_0000_0000_0BB2, 1, host, 0);
+        enter(&mut new, &log, 0xD1A0_0000_0000_0BB2, 1, host, 0);
+        new.tick(Instant::now());
+        old.on_lease_expired(Instant::now());
+        assert!(new.ambient_runs.lock().unwrap().runs.contains_key(&host), "the rejoined member keeps its run");
+        new.on_leave(Instant::now());
+        assert!(new.ambient_runs.lock().unwrap().runs.is_empty());
+        assert_eq!(sidecar.lock().unwrap().launches, 1);
+    }
+
+    #[test]
+    fn a_patrol_then_the_tower_on_a_new_connection_leaves_no_ghost_there() {
+        let (template, log, _bridge, _sidecar) = ambient_template(true);
+        let (patrol, tower) = (0xD1A0_0000_0000_0BD1, 0xD1A0_0000_0000_0BD2);
+        let (mut a, mut b) = (template.clone(), template.clone());
+        enter(&mut a, &log, 0xD1A0_0000_0000_0BD3, 1, patrol, 0);
+        a.on_leave(Instant::now());
+        let (img, _) = key_join(0, 1);
+        b.on_join(&img, "city_tower", tower, Instant::now());
+        let players = || template.registry().lock().unwrap().get(tower).map_or(0, |i| i.player_count());
+        assert_eq!(players(), 1);
+        // A second join on the same connection leaves the instance it was in.
+        b.on_join(&img, "city_tower", tower + 1, Instant::now());
+        assert_eq!(players(), 0);
+        b.on_leave(Instant::now());
+        assert_eq!(template.registry().lock().unwrap().get(tower + 1).map_or(0, |i| i.player_count()), 0);
+    }
+
+    #[test]
+    fn a_late_leave_after_joining_another_instance_still_empties_the_first() {
+        let (template, log, _bridge, _sidecar) = ambient_template(true);
+        let (first, second) = (0xD1A0_0000_0000_0BE1, 0xD1A0_0000_0000_0BE2);
+        let (mut a, mut other, mut z, mut moved) = (template.clone(), template.clone(), template.clone(), template.clone());
+        enter(&mut a, &log, 0xD1A0_0000_0000_0BE3, 1, first, 0);
+        enter(&mut other, &log, 0xD1A0_0000_0000_0BE4, 2, first, 1);
+        // The second instance exists already, so attaching to it does not leave the first.
+        enter(&mut z, &log, 0xD1A0_0000_0000_0BE5, 3, second, 0);
+        enter(&mut moved, &log, 0xD1A0_0000_0000_0BE3, 1, second, 1);
+        a.on_leave(Instant::now());
+        let players = |h| template.registry().lock().unwrap().get(h).map_or(0, |i| i.player_count());
+        assert_eq!((players(first), players(second)), (1, 2));
+        other.on_leave(Instant::now());
+        assert!(!a.ambient_runs.lock().unwrap().runs.contains_key(&first), "empty: its run stops");
+    }
+
+    #[test]
+    fn the_ambient_run_also_takes_the_grown_lists_bundles() {
+        use crate::script_bridge::HostMsg;
+        let (template, log, _bridge, sidecar) = ambient_template(true);
+        let key = InstanceKey::Bubble { destination: Destination::Earth, region: 56 };
+        let mut list = PublicRegionList::parse(key, "t", "0xeaaf16e2 0xc 0 1 1\n");
+        list.grown = PublicRegionList::parse(key, "t", "0xeaaf16e2 0xc 0 1 1\n0x1234 0x1 0 1 1\n").clients;
+        let mut a = template.with_grown(&[list]);
+        enter(&mut a, &log, 0xD1A0_0000_0000_0BC2, 1, 0xD1A0_0000_0000_0BC1, 0);
+        let mut now = Instant::now();
+        for _ in 0..40 {
+            now += std::time::Duration::from_millis(250);
+            a.tick(now);
+        }
+        let sent = sidecar.lock().unwrap().sent.clone();
+        assert!(sent.iter().any(|m| matches!(m, HostMsg::ActiveBundles { bundles } if bundles.contains(&0x1234))), "{sent:?}");
+    }
+
+    #[test]
+    fn with_the_ambient_knob_off_no_count_is_passed_on() {
+        let (template, log, _bridge, sidecar) = ambient_template(false);
+        let mut a = template.clone();
+        enter(&mut a, &log, 0xD1A0_0000_0000_0B92, 1, 0xD1A0_0000_0000_0B91, 0);
+        a.ambient_sense(&[crate::sense::SquadCount { group: 1, kind: 1, index: 0, live: 0 }], &[]);
+        a.on_leave(Instant::now());
+        assert!(sidecar.lock().unwrap().sent.is_empty());
+    }
+
+    #[test]
+    fn the_missions_row_wins_over_the_ambient_runs_on_the_same_key() {
+        use crate::script_bridge::ambient_test_support as t;
+        let (mut template, log, _bridge, _sidecar) = ambient_template(true);
+        template.set_interactable(true);
+        let host = 0xD1A0_0000_0000_0B41;
+        let mission = 0xD1A0_0000_0000_0B42;
+        let key = RowKey { group: t::AMBIENT_BUNDLE, kind: crate::row_encoders::KIND_SQUAD, index: t::AMBIENT_SQUAD_INDEX };
+        let routed = Row { has_a: true, has_b: true, a: Some((0x7777, vec![0xAB; 12])), b: None };
+        crate::script_bridge::public_row_links().route_row(mission, 41, key, &routed);
+        let mut a = template.clone();
+        let (_, first) = enter(&mut a, &log, mission, 1, host, 0);
+        let mut now = Instant::now();
+        let mut delta = Vec::new();
+        for _ in 0..40 {
+            now += std::time::Duration::from_millis(250);
+            a.tick(now);
+            delta.extend(a.take_routed_delta());
+        }
+        assert_eq!(a.ambient_started(), Some(true));
+        let served = |c: &&SensorClientRef| c.name_hash == key.group && c.name_sub == key.index;
+        assert_eq!(first.iter().find(served).unwrap().a_value, routed.a, "the mission's value in the full list");
+        assert!(delta.iter().find(served).is_none(), "the ambient run's value for it is not served");
+        crate::script_bridge::public_row_links().forget_if(mission, 41);
+    }
+
+    #[test]
     fn a_slot_beyond_the_sixteen_records_has_none() {
         let (template, log) = records_template(false);
         let host = 0xD1A0_0000_0000_0A10;
@@ -1606,5 +2694,333 @@ mod tests {
         enter(&mut b, &log, 0xD1A0_0000_0000_7E51, 2, 0xD1A0_0000_0000_0A51, 0);
         assert_eq!(b.mark_routed_resend(), 0, "knob off");
         assert!(b.take_routed_delta().is_empty());
+    }
+
+    /// The 10 s repeat of a public instance's own list carries the routed row and the player row's
+    /// flags as they stand, so no re-send follows it; a frame that is not this connection's own, and
+    /// a connection with nothing routed, get no rebuilt list (the plain repeat, as before).
+    #[test]
+    fn a_repeat_full_list_carries_the_routed_rows_and_flags() {
+        let (mut p, log, _) = grow_host(true, true);
+        let (host, now, mission) = (0xD1A0_0000_0000_0B60, Instant::now(), 0xD1A0_0000_0000_7E60);
+        join_public(&mut p, mission, host);
+        p.on_slice_report(VENUS, &udt21(Some(80), Some(224)), host, None, now).unwrap().unwrap();
+        p.on_current_entered(&udt21(Some(224), None), now).unwrap().unwrap();
+        let served = vec![0x56];
+        // Nothing routed yet: the repeat is the list as built (the entries are the first's).
+        let first = last(&log);
+        let n = log.lock().unwrap().len();
+        assert!(p.repeat_frame(&served).is_some());
+        assert_eq!(log.lock().unwrap().len(), n + 1);
+        assert_eq!(last(&log), first, "nothing routed: the same entries");
+        let altar = RowKey { group: 0x726e_51de, kind: 0x4, index: 24 };
+        let row = Row { has_a: true, has_b: true, a: Some((0x1234, vec![1, 2, 3])), b: None };
+        crate::script_bridge::public_row_links().route_row(mission, 11, altar, &row);
+        crate::script_bridge::public_row_links().route_flags(mission, 11, &[0x1234_0001]);
+        assert!(p.repeat_frame(&[0x11]).is_none(), "not this connection's own frame");
+        assert!(p.repeat_frame(&served).is_some());
+        let entries = last(&log);
+        let c = entries.iter().find(|c| key_of(c) == altar).expect("listed");
+        assert_eq!(c.a_value, row.a, "the routed value is in the list");
+        let image = &record(&entries, 0).a_value.as_ref().unwrap().1;
+        let flags = (u32::from_le_bytes(image[0x4C..0x50].try_into().unwrap()), u32::from_le_bytes(image[0x50..0x54].try_into().unwrap()));
+        assert_eq!(flags, (1, 0x1234_0001), "the player row's flag is in the list");
+        assert!(p.take_routed_delta().is_empty(), "no follow-up resend is due for them");
+        // Every repeat is the same, and only the routed rows differ from the first list.
+        assert!(p.repeat_frame(&served).is_some());
+        assert_eq!(last(&log), entries);
+        let differing: Vec<_> = entries.iter().zip(&first).filter(|(a, b)| a != b).map(|(a, _)| key_of(a)).collect();
+        assert_eq!(differing.len(), 2, "the altar row and the player row: {differing:?}");
+        crate::script_bridge::public_row_links().forget_if(mission, 11);
+    }
+
+    /// With the knob off nothing is routed to the connection, so its repeat is the plain one.
+    #[test]
+    fn a_repeat_for_a_connection_with_no_routed_rows_is_not_rebuilt() {
+        let (mut p, log, _) = grow_host(true, false);
+        let (host, now) = (0xD1A0_0000_0000_0B61, Instant::now());
+        join_public(&mut p, 0xD1A0_0000_0000_7E61, host);
+        p.on_slice_report(VENUS, &udt21(Some(80), Some(224)), host, None, now).unwrap().unwrap();
+        let n = log.lock().unwrap().len();
+        assert!(p.repeat_frame(&[0x56]).is_none());
+        assert_eq!(log.lock().unwrap().len(), n, "nothing encoded");
+    }
+
+    // ---- D1_AH_PUBLIC_GROW: the grown full list when CURRENT becomes the region (offline) ----
+
+    fn worlds_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures/56578/worlds")
+    }
+
+    /// A host over every fixture list; `grow` gives it the grown lists. Its encoder logs the
+    /// entries each frame was asked for, and answers with their count as the frame's one byte.
+    fn grow_host(grow: bool, interactable: bool) -> (PublicHost, Frames, Vec<PublicRegionList>) {
+        let mut lists = load_public_table(&fixtures().join("public-table.txt")).unwrap();
+        let worlds = crate::generated::GeneratedWorlds::load(&worlds_dir()).unwrap();
+        attach_grown(&mut lists, &worlds);
+        let log: Frames = Arc::default();
+        let l = log.clone();
+        let encode: PersonalEncoder = Arc::new(move |_, clients| {
+            l.lock().unwrap().push(clients.to_vec());
+            Ok(vec![0x56])
+        });
+        let frames: HashMap<_, _> = lists.iter().map(|l| (l.key, Ok(vec![0x11]))).collect();
+        let mut p = PublicHost::new(Arc::new(frames), Arc::new(Mutex::new(PublicRegistry::new(0xD1A0_0000_0000_0100))))
+            .with_personal_frames(&lists, encode);
+        if grow {
+            p = p.with_grown(&lists);
+        }
+        p.set_interactable(interactable);
+        (p, log, lists)
+    }
+
+    const VENUS: &str = "ambient_venus";
+
+    fn join_public(p: &mut PublicHost, mission: u64, host: u64) {
+        let (img, _) = key_join(mission, 1);
+        p.on_join(&img, VENUS, host, Instant::now());
+    }
+
+    fn last(log: &Frames) -> Vec<SensorClientRef> {
+        log.lock().unwrap().last().unwrap().clone()
+    }
+
+    #[test]
+    fn the_grown_lists_have_the_live_row_counts() {
+        let (_, _, lists) = grow_host(true, false);
+        let size = |d, r| {
+            let l = lists.iter().find(|l| l.key == InstanceKey::Bubble { destination: d, region: r }).unwrap();
+            (l.clients.len(), l.grown.len(), l.grown.iter().filter(|c| c.name_hash == PUBLIC_PLAYERS_GROUP).count())
+        };
+        // The sizes our rule derives from the 56578 fixtures: Venus 224 17 -> 95.
+        assert_eq!(size(Destination::Venus, 224), (17, 95, 16));
+        // Earth 48's fixture is the Siege capture's first list, which was already the 341-row one:
+        // the rule reproduces it exactly (no growth for this fixture).
+        assert_eq!(size(Destination::Earth, 48).0, 341);
+        assert_eq!(size(Destination::Earth, 48).1, 341);
+        let g = &lists.iter().find(|l| l.key == InstanceKey::Bubble { destination: Destination::Venus, region: 224 }).unwrap().grown;
+        assert!(g.iter().all(|c| c.name_hash != MISSION_GROUP), "no mission group");
+        let mut keys: Vec<_> = g.iter().map(key_of).collect();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), g.len(), "no duplicates");
+        let altar = RowKey { group: 0x726e_51de, kind: 0x4, index: 24 };
+        assert!(g.iter().any(|c| key_of(c) == altar));
+    }
+
+    #[test]
+    fn current_becoming_the_region_serves_the_grown_list_and_leaving_the_first() {
+        let (mut p, log, _) = grow_host(true, false);
+        let (host, now) = (0xD1A0_0000_0000_0B00, Instant::now());
+        join_public(&mut p, 0xD1A0_0000_0000_0B01, host);
+        let (key, _) = p.on_slice_report(VENUS, &udt21(Some(80), Some(224)), host, None, now).unwrap().unwrap();
+        assert_eq!(key, InstanceKey::Bubble { destination: Destination::Venus, region: 224 });
+        assert_eq!(last(&log).len(), 17, "the first list");
+        assert!(!p.serving_grown());
+        // The same report again, or one that still has CURRENT 80: nothing new.
+        assert!(p.on_current_entered(&udt21(Some(80), Some(224)), now).is_none());
+        // CURRENT becomes 224: the grown list, once.
+        let frame = p.on_current_entered(&udt21(Some(224), None), now).unwrap().unwrap();
+        assert_eq!(frame, vec![0x56]);
+        assert_eq!(last(&log).len(), 95);
+        assert_eq!(last(&log).iter().filter(|c| c.name_hash == PUBLIC_PLAYERS_GROUP).count(), 16);
+        assert_eq!(p.grow_counts(), Some((224, 95, 17)));
+        assert!(p.serving_grown());
+        assert!(p.on_current_entered(&udt21(Some(224), None), now).is_none(), "once");
+        // A delta with no CURRENT record changes nothing.
+        assert!(p.on_current_entered(&udt21(None, Some(224)), now).is_none());
+        // CURRENT leaves: the 17-row list comes back.
+        assert!(p.on_current_entered(&udt21(Some(80), None), now).unwrap().is_ok());
+        assert_eq!(last(&log).len(), 17);
+        assert!(!p.serving_grown());
+        // And it grows again on the way back.
+        assert!(p.on_current_entered(&udt21(Some(224), None), now).unwrap().is_ok());
+        assert_eq!(last(&log).len(), 95);
+    }
+
+    #[test]
+    fn a_first_report_already_in_the_region_serves_the_grown_list_directly() {
+        let (mut p, log, _) = grow_host(true, false);
+        let (host, now) = (0xD1A0_0000_0000_0B10, Instant::now());
+        join_public(&mut p, 0xD1A0_0000_0000_0B11, host);
+        p.on_slice_report(VENUS, &udt21(Some(224), Some(224)), host, None, now).unwrap().unwrap();
+        assert_eq!(last(&log).len(), 95);
+        assert!(p.serving_grown());
+        assert!(p.on_current_entered(&udt21(Some(224), None), now).is_none(), "already served");
+    }
+
+    #[test]
+    fn with_the_knob_off_nothing_grows() {
+        let (mut p, log, _) = grow_host(false, false);
+        let (host, now) = (0xD1A0_0000_0000_0B20, Instant::now());
+        join_public(&mut p, 0xD1A0_0000_0000_0B21, host);
+        p.on_slice_report(VENUS, &udt21(Some(80), Some(224)), host, None, now).unwrap().unwrap();
+        assert!(p.on_current_entered(&udt21(Some(224), None), now).is_none());
+        assert!(p.on_current_entered(&udt21(Some(80), None), now).is_none());
+        assert_eq!(log.lock().unwrap().len(), 1);
+        assert_eq!(last(&log).len(), 17);
+        // Joining already in the region serves the short list too.
+        let (mut q, log, _) = grow_host(false, false);
+        join_public(&mut q, 0xD1A0_0000_0000_0B22, host + 1);
+        q.on_slice_report(VENUS, &udt21(Some(224), Some(224)), host + 1, None, now).unwrap().unwrap();
+        assert_eq!(last(&log).len(), 17);
+    }
+
+    /// A routed mission row the first list does not name is dropped; the grown list names it, so it
+    /// is served with that full list.
+    #[test]
+    fn a_routed_row_is_served_once_the_grown_list_names_it() {
+        let (mut p, log, _) = grow_host(true, true);
+        let (host, now) = (0xD1A0_0000_0000_0B30, Instant::now());
+        let mission = 0xD1A0_0000_0000_7E30;
+        join_public(&mut p, mission, host);
+        p.on_slice_report(VENUS, &udt21(Some(80), Some(224)), host, None, now).unwrap().unwrap();
+        let altar = RowKey { group: 0x726e_51de, kind: 0x4, index: 24 };
+        let row = Row { has_a: true, has_b: true, a: Some((0x1234, vec![1, 2, 3])), b: None };
+        crate::script_bridge::public_row_links().route_row(mission, 7, altar, &row);
+        assert!(p.take_routed_delta().iter().all(|c| key_of(c) != altar), "not listed: dropped");
+        assert!(last(&log).iter().all(|c| key_of(c) != altar));
+        p.on_current_entered(&udt21(Some(224), None), now).unwrap().unwrap();
+        let served = last(&log);
+        let c = served.iter().find(|c| key_of(c) == altar).expect("listed now");
+        assert_eq!(c.a_value.as_ref().map(|(t, _)| *t), Some(0x1234), "carries the routed value");
+        assert!(p.mark_routed_resend() >= 1, "due again after the full list");
+        assert!(p.take_routed_delta().iter().any(|c| key_of(c) == altar));
+        crate::script_bridge::public_row_links().forget_if(mission, 7);
+    }
+
+    /// A grown list whose frame cannot be built changes nothing: the client keeps the first list, so
+    /// no delta may name a row only the grown list has, and the next report retries.
+    #[test]
+    fn a_grown_frame_that_fails_leaves_the_shape_and_the_flag_alone() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let lists = {
+            let mut l = load_public_table(&fixtures().join("public-table.txt")).unwrap();
+            attach_grown(&mut l, &crate::generated::GeneratedWorlds::load(&worlds_dir()).unwrap());
+            l
+        };
+        let fail = Arc::new(AtomicBool::new(false));
+        let f = fail.clone();
+        let encode: PersonalEncoder = Arc::new(move |_, clients| {
+            if f.load(Ordering::SeqCst) {
+                return Err("no frame".into());
+            }
+            Ok(vec![clients.len() as u8])
+        });
+        let frames: HashMap<_, _> = lists.iter().map(|l| (l.key, Ok(vec![0x11]))).collect();
+        let mut p = PublicHost::new(Arc::new(frames), Arc::new(Mutex::new(PublicRegistry::new(0xD1A0_0000_0000_0100))))
+            .with_personal_frames(&lists, encode)
+            .with_grown(&lists);
+        p.set_interactable(true);
+        let (host, now, mission) = (0xD1A0_0000_0000_0B40, Instant::now(), 0xD1A0_0000_0000_7E40);
+        join_public(&mut p, mission, host);
+        p.on_slice_report(VENUS, &udt21(Some(80), Some(224)), host, None, now).unwrap().unwrap();
+        let altar = RowKey { group: 0x726e_51de, kind: 0x4, index: 24 };
+        let row = Row { has_a: true, has_b: true, a: Some((0x1234, vec![1])), b: None };
+        crate::script_bridge::public_row_links().route_row(mission, 9, altar, &row);
+        fail.store(true, Ordering::SeqCst);
+        assert!(p.on_current_entered(&udt21(Some(224), None), now).unwrap().is_err());
+        assert!(!p.serving_grown());
+        assert!(p.take_routed_delta().iter().all(|c| key_of(c) != altar), "no delta names a row the client's list lacks");
+        assert!(p.mark_routed_resend() == 0 || p.take_routed_delta().iter().all(|c| key_of(c) != altar));
+        // The same report again retries, and the grown list then serves the row.
+        fail.store(false, Ordering::SeqCst);
+        assert!(p.on_current_entered(&udt21(Some(224), None), now).unwrap().is_ok());
+        assert!(p.serving_grown());
+        assert!(p.mark_routed_resend() >= 1);
+        assert!(p.take_routed_delta().iter().any(|c| key_of(c) == altar));
+        crate::script_bridge::public_row_links().forget_if(mission, 9);
+    }
+
+    /// With the knob off a routed row the list does not name is dropped, as before: nothing is parked
+    /// to be replayed by a later list. With it on, a leave clears what was parked.
+    #[test]
+    fn unlisted_rows_are_parked_only_with_the_knob_and_cleared_on_leave() {
+        let altar = RowKey { group: 0x726e_51de, kind: 0x4, index: 24 };
+        let row = Row { has_a: true, has_b: true, a: Some((0x1234, vec![1])), b: None };
+        let (host, now) = (0xD1A0_0000_0000_0B50, Instant::now());
+        let (mut off, _, _) = grow_host(false, true);
+        let mission = 0xD1A0_0000_0000_7E50;
+        join_public(&mut off, mission, host);
+        off.on_slice_report(VENUS, &udt21(Some(80), Some(224)), host, None, now).unwrap().unwrap();
+        crate::script_bridge::public_row_links().route_row(mission, 5, altar, &row);
+        assert!(off.take_routed_delta().iter().all(|c| key_of(c) != altar));
+        assert!(off.routed.unlisted.is_empty(), "dropped, not parked");
+        let (mut on, _, _) = grow_host(true, true);
+        join_public(&mut on, mission, host + 1);
+        on.on_slice_report(VENUS, &udt21(Some(80), Some(224)), host + 1, None, now).unwrap().unwrap();
+        let _ = on.take_routed_delta();
+        assert!(on.routed.unlisted.contains_key(&altar), "parked for the grown list");
+        on.on_leave(now);
+        assert!(on.routed.unlisted.is_empty(), "a leave clears it");
+        crate::script_bridge::public_row_links().forget_if(mission, 5);
+    }
+
+    /// Keeping only the rows with an A type loses nothing here: no authoritative row of these two regions is
+    /// B-only or typeless, so the `:10`/`:11` rule and "all kinds" give the same lists.
+    #[test]
+    fn no_authoritative_row_of_these_regions_is_b_only_or_typeless() {
+        let lists = load_public_table(&fixtures().join("public-table.txt")).unwrap();
+        let w = crate::generated::GeneratedWorlds::load(&worlds_dir()).unwrap();
+        for (d, r) in [(Destination::Venus, 224u32), (Destination::Earth, 48)] {
+            let l = lists.iter().find(|l| l.key == InstanceKey::Bubble { destination: d, region: r }).unwrap();
+            let set = w.slices.get(&(ambient_world_of(d).unwrap().to_string(), r)).unwrap();
+            let (mut a, mut bonly, mut none) = (0, 0, 0);
+            let mut seen: BTreeSet<RowKey> = l.clients.iter().map(key_of).collect();
+            for tag in set.bundles.iter().skip(set.global_count) {
+                for (g, lb, cs) in w.bundles.get(tag).map(Vec::as_slice).unwrap_or_default() {
+                    if *g == MISSION_GROUP || (*lb != -1 && *lb != (r / 8) as i32) { continue; }
+                    for c in cs {
+                        if !seen.insert(RowKey { group: *g, kind: c.kind, index: c.index }) { continue; }
+                        if c.has_a { a += 1 } else if c.has_b { bonly += 1 } else { none += 1 }
+                    }
+                }
+            }
+            assert_eq!((bonly, none), (0, 0), "{d:?} {r}: first {} a {a}", l.clients.len());
+        }
+    }
+
+    /// The same on the first report: CURRENT is already the region, the grown frame cannot be built,
+    /// the shared first-list frame is served, and no delta may name a grown-only row. The next report
+    /// tries the grown list again; a leave whose frames cannot be built keeps the grown flag.
+    #[test]
+    fn a_failed_grown_first_frame_serves_the_first_list_and_retries() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let mut lists = load_public_table(&fixtures().join("public-table.txt")).unwrap();
+        attach_grown(&mut lists, &crate::generated::GeneratedWorlds::load(&worlds_dir()).unwrap());
+        let fail = Arc::new(AtomicBool::new(true));
+        let f = fail.clone();
+        let encode: PersonalEncoder = Arc::new(move |_, clients| {
+            if f.load(Ordering::SeqCst) {
+                return Err("no frame".into());
+            }
+            Ok(vec![clients.len() as u8])
+        });
+        let frames: HashMap<_, _> = lists.iter().map(|l| (l.key, Ok(vec![0x11]))).collect();
+        let mut p = PublicHost::new(Arc::new(frames), Arc::new(Mutex::new(PublicRegistry::new(0xD1A0_0000_0000_0100))))
+            .with_personal_frames(&lists, encode)
+            .with_grown(&lists);
+        p.set_interactable(true);
+        let (host, now, mission) = (0xD1A0_0000_0000_0B60, Instant::now(), 0xD1A0_0000_0000_7E60);
+        join_public(&mut p, mission, host);
+        let (_, frame) = p.on_slice_report(VENUS, &udt21(Some(224), Some(224)), host, None, now).unwrap().unwrap();
+        assert_eq!(frame, vec![0x11], "the shared first-list frame");
+        assert!(!p.serving_grown());
+        let altar = RowKey { group: 0x726e_51de, kind: 0x4, index: 24 };
+        let row = Row { has_a: true, has_b: true, a: Some((0x1234, vec![1])), b: None };
+        crate::script_bridge::public_row_links().route_row(mission, 11, altar, &row);
+        assert!(p.take_routed_delta().iter().all(|c| key_of(c) != altar), "the client holds the first list");
+        fail.store(false, Ordering::SeqCst);
+        assert_eq!(p.on_current_entered(&udt21(Some(224), None), now).unwrap().unwrap(), vec![95]);
+        assert!(p.serving_grown());
+        assert!(p.mark_routed_resend() >= 1);
+        assert!(p.take_routed_delta().iter().any(|c| key_of(c) == altar));
+        // Leaving with no frame to give (encoder failing, no shared frame): the host still says "grown".
+        fail.store(true, Ordering::SeqCst);
+        let mut q = p.clone();
+        q.frames = Arc::new(HashMap::new());
+        assert!(q.on_current_entered(&udt21(Some(80), None), now).unwrap().is_err());
+        assert!(q.serving_grown(), "the client still holds the grown list");
+        crate::script_bridge::public_row_links().forget_if(mission, 11);
     }
 }

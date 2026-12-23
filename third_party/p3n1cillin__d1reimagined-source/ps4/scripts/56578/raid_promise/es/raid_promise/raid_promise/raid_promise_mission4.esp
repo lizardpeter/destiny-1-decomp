@@ -29,6 +29,7 @@ script init(): pass
 script complete(): pass
 
 script sc_exploders():
+    pt_spawn_exploders.reset()
     sleep_until(pt_spawn_exploders.is_triggered())
     sq_nest_exit_exploder.set_objective(obj_nest_exit_hallway)
     sq_nest_exit_exploder.place()
@@ -59,5 +60,6 @@ script main():
     sc_scare_shock_rifle.wake()
     sc_scare_drop.wake()
     sc_scare_exit.wake()
+    pt_complete_phase.reset()
     sleep_until(pt_complete_phase.is_triggered())
     po_nest_exit.finish()

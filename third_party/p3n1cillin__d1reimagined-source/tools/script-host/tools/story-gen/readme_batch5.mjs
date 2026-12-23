@@ -17,7 +17,7 @@ function readme(m) {
 
 BullShcript source for the story mission ${title} (world \`${world}\`; activity ${activity} and the activities that name the same world). It is **ours**: written for this
 project from the rows of the content export, with its start slice, phase and objective order and slice sequence taken from one run of the live capture (Xbox 360, build 51539) of this
-same world. It is not Bungie's script: the repo holds no script for this world; the restored sets were not read for this folder. The activity host starts it with its own start-only
+same world. It is not Bungie's script: the repo holds no script for this world. The activity host starts it with its own start-only
 stub otherwise. It is the mission's own folder: load it with \`D1_SCRIPTS_DIR_FOR=${world}=<this folder>\`. It is written the way the strikes were (#506,
 \`tools/script-host/tools/strike-gen\`) and the way the other story missions were (#515, #519, #522); the generator is \`tools/script-host/tools/story-gen\` (\`${m.spec}\`).
 
@@ -36,7 +36,7 @@ ${m.encLayout}| \`es/${world}/*.esu\` | small classes for rows that come in grou
 
 The world's own group (\`0x4786c0e0\`, 21 rows: the lifetime, its timer, the scoreboard, \`players[0..15]\` and \`hard_wipe_globals\`; its name was not found among the names tried) is
 not in this folder. The script host writes the binder in memory from the rows (\`synthesiseLifetimeBinders\` in
-\`tools/script-host/src/scripts.mjs\`); the sidecar logs \`synthesised a lifetime binder for bundle 0x4786c0e0\`. No restored file is needed to load this folder.
+\`tools/script-host/src/scripts.mjs\`); the sidecar logs \`synthesised a lifetime binder for bundle 0x4786c0e0\`. No other file is needed to load this folder.
 
 ## Provenance of each thing
 
@@ -47,7 +47,7 @@ its values are test targets, not constants, and no timing is taken from it (phas
 
 ${m.provenance}
 
-**No community source was consulted.** Every flow below is read from row names and is labelled ours or inferred.
+${m.sources ?? "**No community source was consulted.** Every flow below is read from row names and is labelled ours or inferred."}
 
 ## Bundle names
 
@@ -99,6 +99,7 @@ const SEQ_LINE = "The mission's dialogue and music sequences and the objectives'
 
 const EXCLUSION = {
   world: "act_mars_m01_valley",
+  sources: "**One community source:** the garage's doors and cages (the garage control, created 6 s after begin_garage_control, which runs after pt_control_near, and the Sparrow terminal's cage, created and set to 1, then the door and the lights set to 1; ours: once the control placement has been used, where the reference waits for the cage to be destroyed) and the checkpoint's Ghost cage (created and set to 1; ours: after the console is used, the reference times it from startup) follow Blam Network's restored 56578 mission scripts (Fukugen Daihon, read from a local checkout; see THIRD_PARTY.md), as values, order and timing in our own words. Every other flow below is read from row names and is labelled ours or inferred.",
   title: "Exclusion Zone",
   activity: 196,
   spec: "mars_m01.mjs",
@@ -114,8 +115,8 @@ const EXCLUSION = {
   names: "The phase bundle is the world's own name; both encounters matched a name (`enc_plains_m01` and `enc_checkpoint_m01`); the other bundles of the world hold no name found. `0x11b7a83e` holds the mission's music sequences (37 rows) and is not written.",
   bundles: [
     ["`act_mars_m01_valley`", "`0xc1799e02`", "the six phase rows (type 60), their objectives, triggers and volumes (68 rows)"],
-    ["`enc_plains_m01`", "`0x420903e4`", "the plains: the base and sand squads, the vent and control placements, the triggers (92 rows)"],
-    ["`enc_checkpoint_m01`", "`0x20e6676d`", "the Cabal checkpoint: the road, overlook and bunker squads, the boss part, the console placement (105 rows)"],
+    ["`enc_plains_m01`", "`0x420903e4`", "the plains: the base and sand squads, the vent and control placements, the triggers, the garage door, lights, control and cage (92 rows)"],
+    ["`enc_checkpoint_m01`", "`0x20e6676d`", "the Cabal checkpoint: the road, overlook and bunker squads, the boss part, the console placement, the Ghost's cage (105 rows)"],
   ],
   regionCheck: "The regions `plains` 144 and 145 (one hash for both), `cabal_checkpoint` 24 and `valley` 208 each equal the region hash of that slice set, which is the check that a match is not a hash coincidence.",
   orderLabel: "`capture` except the first phase, which is inferred (above)",
@@ -125,13 +126,13 @@ const EXCLUSION = {
     ["3", "`phase_plains_base`", "`plains` (144)", "kill", "`enc_plains_m01`", "done once the plains' squads are dead (ours)"],
     ["4", "`phase_checkpoint`", "`plains` (144, then 24)", "goto, console", "`enc_checkpoint_m01`", "the goto; the road squads behind their triggers and the console placement"],
     ["5", "`phase_checkpoint_boss`", "`cabal_checkpoint` (24)", "loot", "`enc_checkpoint_m01`", "the boss part, done once the boss is dead (ours)"],
-    ["6", "`phase_valley`", "`cabal_checkpoint` (24, then 208)", "monitor", "none", "the overlook trigger and a wait (open value, ours), then a 3 s wait, `set_activity_complete()` and the lifetime's `end_game(30)`"],
+    ["6", "`phase_valley`", "`cabal_checkpoint` (24, then 208)", "monitor", "none", "the monitor's console used (180 s at most, ours), then a 3 s wait, `set_activity_complete()` and the lifetime's `end_game(30)`"],
   ],
   regionNote: "Regions: a phase's region is the slice its first objective is served in in that run.",
   replay: "`phase_plains_cinematic` begins at 0 s, `phase_plains_intro` 21, `phase_plains_base` 107, `phase_checkpoint` 126, `phase_checkpoint_boss` 173, `phase_valley` 197, `activity_complete` at about 234 s with 16 assists",
   members: 81,
-  openValues: "- 10 s: the monitor objective: nothing in the rows or the capture says what completes it. Open value, placeholder of ours.\n- 3 s: the wait before the activity completes. Open value, ours.\n- Which squads each objective counts, which trigger starts which group, and what the vent, control and console placements need are ours.\n",
-  openList: "Open: what completes the monitor; the loot; what the placements do in the world; the squads that run does not show change.",
+  openValues: "- Squad tasks, their triggers and the gaps between steps follow the 56578 reference notes (values and order only; the code and words are ours). No wait on a trigger, a health reading or the party is capped; the reference's are not. Not seen in game yet.\n- 180 s: how long the script waits for the use of the monitor's console `scp_placement_monitor` (bundle `866b68df`) before it goes on. Ours, so an unreported use never stops the mission.\n- 3 s: the wait before the activity completes. Open value, ours.\n- Which squads each objective counts, which trigger starts which group, and what the vent, control and console placements need are ours.\n",
+  openList: "Open: the loot; what the placements do in the world; the squads that run does not show change.",
   notWritten: [
     "The mission's music sequences (the bundle `0x11b7a83e`), the alarm and ambience sequences and " + SEQ_LINE.replace("The mission's dialogue and music sequences and ", ""),
     "The music trigger `pt_checkpoint_music_start` and its volume (rows of the phase bundle outside every phase, which the generator does not declare), the objectives' nav points, encounter bindings and the loot row.",
@@ -143,6 +144,7 @@ const EXCLUSION = {
 
 const SPIRE = {
   world: "act_mars_m05_warbase",
+  sources: "**One community source:** the gatehouse's doors (the side doors, the ambush door and the invisible ambush device created at 0, the side doors and the device set to 1 as the first wave is placed and the side doors back to 0 with the second, the ambush door set to 1 0.7 s after the door button is used) follow Blam Network's restored 56578 mission scripts (Fukugen Daihon, read from a local checkout; see THIRD_PARTY.md), as values, order and timing in our own words. Every other flow below is read from row names and is labelled ours or inferred.",
   title: "The Garden's Spire",
   activity: 200,
   spec: "mars_m05.mjs",
@@ -167,7 +169,7 @@ const SPIRE = {
   phases: [
     ["1", "`phase_1_rubicon_goto`", "`plains` (144, the start)", "goto the Rubicon", "none", "ready, then the goto"],
     ["2", "`phase_3_mesa_goto`", "`rubicon` (160)", "goto the mesa", "`enc_rubicon_amb1`", "the Rubicon's squads, then the goto"],
-    ["3", "`phase_4_mesa`", "`mesa` (112)", "the button", "none", "a wait (open value, ours)"],
+    ["3", "`phase_4_mesa`", "`mesa` (112)", "the button", "none", "the console used (180 s at most, ours)"],
     ["4", "`phase_5_gatehouse_goto`", "`mesa` (112, then 72)", "goto the gatehouse", "none", "the goto"],
     ["5", "`phase_6_gatehouse`", "`gatehouse` (72)", "wall, ambush, door button", "`enc_gatehouse_m05`", "the wall trigger; the waves and mini-boss, dead (ours); the door placement, used once"],
     ["6", "`phase_7_warbase_goto`", "`gatehouse` (72, then 224)", "goto the warbase", "none", "the goto"],
@@ -178,8 +180,8 @@ const SPIRE = {
   regionNote: "Regions: a phase's region is the slice its first objective is served in in that run.",
   replay: "`phase_1_rubicon_goto` begins at 0 s, `phase_3_mesa_goto` 23, `phase_4_mesa` 46, `phase_5_gatehouse_goto` 58, `phase_6_gatehouse` 80, `phase_7_warbase_goto` 215, `phase_7_5_warbase` 238, `phase_8_warbase` 302, `phase_warbase_complete` 409, `activity_complete` at about 412 s with 20 assists",
   members: 111,
-  openValues: "- 10 s: the mesa button (it has no placement row of its own): nothing in the rows or the capture says what completes it. Open value, placeholder of ours.\n- 3 s: the wait before the activity completes. Open value, ours.\n- Which squads each objective counts, which trigger starts which group, and what the buttons do are ours.\n",
-  openList: "Open: what completes the mesa button; the invulnerability hop-on (`ho_ultra_invuln`: no verb of its type is known); the squads that run does not show change.",
+  openValues: "- Squad tasks, their triggers and the gaps between steps follow the 56578 reference notes (values and order only; the code and words are ours). A wait on a trigger or a health reading that could hang is capped (the caps are ours). Not seen in game yet.\n- 180 s: how long the script waits for the use of the mesa console `pf_placement_button` (bundle `77e0c26a`) before it goes on. Ours, so an unreported use never stops the mission.\n- 3 s: the wait before the activity completes. Open value, ours.\n- Which squads each objective counts, which trigger starts which group, and what the buttons do are ours.\n",
+  openList: "Open: the invulnerability hop-on (`ho_ultra_invuln`: no verb of its type is known); the squads that run does not show change.",
   notWritten: [
     "The mission's music sequences (the bundle `0x3d68033c`), the alarm and wave announcement sequences and " + SEQ_LINE.replace("The mission's dialogue and music sequences and ", ""),
     "The phases' climax trigger groups and their volumes, the ghost and Minotaur eye objects, the objectives' encounter bindings, nav points and action points.",
@@ -215,7 +217,7 @@ const TIDE = {
   orderLabel: "`capture`",
   phases: [
     ["1", "`phase_m06_battleground_goto`", "`plains` (144, the start)", "goto the battleground", "none", "ready, then the goto"],
-    ["2", "`phase_m06_battleground`", "`battleground` (8)", "the battleground interaction", "none", "a wait (open value, ours)"],
+    ["2", "`phase_m06_battleground`", "`battleground` (8)", "the battleground interaction", "none", "the console used (180 s at most, ours)"],
     ["3", "`phase_m06_lobby_goto`", "`battleground` (8, then 96)", "goto the lobby", "`enc_gatehouse_amb1`", "the goto; the lights trigger declared"],
     ["4", "`phase_m06_lobby_s`", "`lobby` (96)", "the south trigger", "`enc_lobby_m06`", "the south squads behind their triggers, the objective's own trigger"],
     ["5", "`phase_m06_lobby_n`", "`lobby` (96)", "the north trigger", "`enc_lobby_m06`", "the north squads behind their triggers, the objective's own trigger (after the south one: ours)"],
@@ -226,8 +228,8 @@ const TIDE = {
   regionNote: "Regions: a phase's region is the slice its first objective is served in in that run.",
   replay: "`phase_m06_battleground_goto` begins at 0 s, `phase_m06_battleground` 23, `phase_m06_lobby_goto` 36, `phase_m06_lobby_s` 58, `phase_m06_lobby_n` 80, `phase_m06_subway_goto` 104, `phase_m06_subway` 127, `phase_m06_subway_close` 279, `activity_complete` at about 304 s with 17 assists",
   members: 109,
-  openValues: "- 10 s: the battleground interaction (it has no placement row of its own): nothing in the rows or the capture says what completes it. Open value, placeholder of ours.\n- 3 s: the wait before the activity completes. Open value, ours.\n- Which squads each objective counts, which trigger starts which group, and what completes the warp gate kill are ours.\n",
-  openList: "Open: what completes the battleground interaction; the warp gates' own squads and the warp gate hop-on; what the closing interaction does in the world; the squads that run does not show change.",
+  openValues: "- Squad tasks, their triggers and the gaps between steps follow the 56578 reference notes (values and order only; the code and words are ours). No wait on a trigger, a health reading or the party is capped; the reference's are not. Not seen in game yet.\n- 180 s: how long the script waits for the use of the battleground console `pf_placement_m06_interact` (bundle `61f2c2cd`) before it goes on. Ours, so an unreported use never stops the mission.\n- 3 s: the wait before the activity completes. Open value, ours.\n- Which squads each objective counts, which trigger starts which group, and what completes the warp gate kill are ours.\n",
+  openList: "Open: the warp gates' own squads and the warp gate hop-on; what the closing interaction does in the world; the squads that run does not show change.",
   notWritten: [
     "The mission's sequences (the bundle `0x04e6ac69`) and " + SEQ_LINE.replace("The mission's dialogue and music sequences and ", ""),
     "`pt_bubble` (no volume of its own name in the gatehouse ambush bundle), the gatehouse ambush's squads, doors, lights device and dynamics, the lobby objectives' encounter rows and every nav point and action point.",
@@ -239,19 +241,20 @@ const TIDE = {
 
 const GARDEN = {
   world: "act_mars_m07_lowergarden",
+  sources: "**One community source:** the upper garden's door to the lower garden (device position 1, 1 s after the boss is dead) and the lower garden's devices (the two controls and ghost cages, the spire's scaffolding, eye and tower, the block, the kiosk's positions, the key and its lasers and the door to the heart, 27 s after the lasers appear; ours: the glyph and kiosk steps wait for the party reaching the glyph and the kiosk placement's use, where the reference waits for objects we do not write) follow Blam Network's restored 56578 mission scripts (Fukugen Daihon, read from a local checkout; see THIRD_PARTY.md), as values, order and timing in our own words. Every other flow below is read from row names and is labelled ours or inferred.",
   title: "The Black Garden",
   activity: 204,
   spec: "mars_m07.mjs",
   extraClass: "the cutscene, the kiosk placement, the heart prefab",
-  encLayout: "| `es/act_mars_m07_lowergarden/act_mars_m07_lowergarden/enc_*.es` | one file per encounter bundle, named for its bundle |\n",
+  encLayout: "| `es/act_mars_m07_lowergarden/act_mars_m07_lowergarden/enc_*.es` | one file per encounter bundle, named for its bundle |\n| `es/act_mars_m07_lowergarden/act_mars_m07_lowergarden/bundle_866b68df.es` | the valley bundle (no name found; shared by the mars valley worlds): the Vex gate's defenders only |\n",
   provenance: `**The start slice is \`capture\`: slice set 144** (\`plains\`).
 
 **The slice sequence is \`capture\`:** one run of the live capture shows 144, 8, 24, 208, 32, 200, 104, 105 and back to 104 (\`plains\`, \`battleground\`, \`cabal_checkpoint\`, \`valley\`, \`catacombs\`, \`uppergarden\`, \`lowergarden\`; 105 shares the lower garden's region hash and is the detour of the cinematic). The objective order in that run is \`capture\`: the valley goto (144 to 208), the kill and the gate (208), the catacombs goto (208 to 32), the pit (32 to 200), the upper garden kill (200), the lower garden goto (200 to 104), the glyphs, the kiosk and the heart goto (104). The three final kills (hopdown, darkness, climax) appear in that run and never show active. Phase membership comes from the row-name prefixes. The type-60 order valley, catacombs, uppergarden, lowergarden, then hopdown, darkness and climax is \`capture\`.
 
 **Three phases are inferred.** \`phase_plains\` (no objective, slice 144) is placed first; \`phase_lowergarden_cinematic\` (the 105 detour) is placed after the lower garden; \`phase_lowergarden_final\` is placed last. **The activation of the three final kills is inferred**: they are scripted in the order hopdown, darkness, climax (ours).
 
-**The squads are the ones one run of the live capture shows activate; which objective each belongs to is ours.** The checkpoint ambush's two psions (served on the entry to 24); the catacombs' hall, pit and foyer squads (served on the entry to 32); the upper garden's squads, the boss among them (served on the entry to 200); and the lower garden's foyer, glyph, centre and nexus squads (served on the entry to 104), its five minion waves (served in 105) and the three heart minotaurs of the heart prefab, which also appears in the phase bundle under the cinematic phase. Which trigger starts which group is read from the names (ours). The follow-on cinematic, A Hero's Return (activity 206), is a separate activity and is not part of this script.`,
-  names: "The phase bundle is the world's own name; all four encounters matched a name (`enc_checkpoint_amb1`, `enc_catacombs_m07`, `enc_uppergarden_m07` and `enc_lowergarden_m07`); the other bundles of the world hold no name found. `0xe44359c7` holds the mission's music sequences (46 rows) and is not written.",
+**The squads are the ones one run of the live capture shows activate; which objective each belongs to is ours.** The checkpoint ambush's two psions (served on the entry to 24; ambient, the valley kill does not count them); the Vex gate's defenders, the six squads \`scp_vexcloud_gate._squad[0]\` to \`[5]\` of the valley bundle \`0x866b68df\` (listed in slice set 208; picked by the pattern's name, ours: the rows give no objective for them; its dropship squad and pilot are not placed, and its respawn timer is not written; they are placed together, one wave, when the valley goto's trigger fires, and the kill is done once they are dead, or let go 90 s after placing them if the client reported none of them alive, open value: ours); the catacombs' hall, pit and foyer squads (served on the entry to 32); the upper garden's squads, the boss among them (served on the entry to 200); and the lower garden's foyer, glyph, centre and nexus squads (served on the entry to 104), its five minion waves (served in 105) and the three heart minotaurs of the heart prefab, which also appears in the phase bundle under the cinematic phase. Which trigger starts which group is read from the names (ours). The follow-on cinematic, A Hero's Return (activity 206), is a separate activity and is not part of this script.`,
+  names: "The phase bundle is the world's own name; all four encounters matched a name (`enc_checkpoint_amb1`, `enc_catacombs_m07`, `enc_uppergarden_m07` and `enc_lowergarden_m07`); the other bundles of the world hold no name found (`0x866b68df`, the valley bundle, is written by its id for the gate's defenders only). `0xe44359c7` holds the mission's music sequences (46 rows) and is not written.",
   bundles: [
     ["`act_mars_m07_lowergarden`", "`0xf937a69b`", "the ten phase rows (type 60), their objectives, triggers, the cutscene and the heart prefab (116 rows)"],
     ["`enc_checkpoint_amb1`", "`0xdfdd0e7e`", "the checkpoint ambush: the road, bunker and psion squads (51 rows)"],
@@ -263,7 +266,7 @@ const GARDEN = {
   orderLabel: "`capture` except the three phases marked inferred (above)",
   phases: [
     ["1", "`phase_plains`", "`plains` (144, the start)", "none (inferred)", "none", "ready, then a wait (open value, ours)"],
-    ["2", "`phase_valley`", "`plains` (144, then 208)", "goto, kill, gate", "`enc_checkpoint_amb1`", "the psions as the goto starts; the kill once they are dead (ours); the gate trigger"],
+    ["2", "`phase_valley`", "`plains` (144, then 208)", "goto, kill, gate", "`enc_checkpoint_amb1`, `0x866b68df`", "the psions as the goto starts (ambient); the gate's six defenders (`0x866b68df`) once the goto's trigger fires, the kill once they are dead or 90 s after placing them with none reported (ours); the gate trigger"],
     ["3", "`phase_catacombs`", "`valley` (208, then 32)", "goto the catacombs", "none", "the goto"],
     ["4", "`phase_uppergarden`", "`catacombs` (32, then 200)", "pit, kill", "`enc_catacombs_m07`, `enc_uppergarden_m07`", "the start trigger; the catacombs' squads behind their triggers and the pit; the upper garden's squads, dead (ours)"],
     ["5", "`phase_lowergarden`", "`uppergarden` (200, then 104)", "goto, glyphs, kiosk, heart goto", "`enc_lowergarden_m07`", "the goto; the foyer and glyph squads behind their triggers; the kiosk placement, used once; the heart goto"],
@@ -274,9 +277,9 @@ const GARDEN = {
     ["10", "`phase_lowergarden_final`", "`lowergarden` (104)", "none (inferred)", "none", "a 3 s wait (open value, ours), then `set_activity_complete()` and the lifetime's `end_game(30)`"],
   ],
   regionNote: "Regions: a phase's region is the slice its first objective is served in in that run; the three final kills never show active there, so their region is the lower garden's by inference.",
-  replay: "`phase_plains` begins at 0 s, `phase_valley` 4, `phase_catacombs` 53, `phase_uppergarden` 76, `phase_lowergarden` 228, `phase_lowergarden_cinematic` 379, `phase_lowergarden_hopdown` 399, `phase_lowergarden_darkness` 500, `phase_lowergarden_climax` 542, `phase_lowergarden_final` 564, `activity_complete` at about 567 s with 33 assists",
-  members: 168,
-  openValues: "- 3 s (twice): the first phase's wait and the wait before the activity completes. Open value, ours.\n- Which squads each objective counts, which trigger starts which group, which wave and heart squad belongs to which final kill, and how the phase's heart squads relate to the bundle's are ours.\n",
+  replay: "`phase_plains` begins at 0 s, `phase_valley` 4, `phase_catacombs` 72, `phase_uppergarden` 96, `phase_lowergarden` 248, `phase_lowergarden_cinematic` 413, `phase_lowergarden_hopdown` 433, `phase_lowergarden_darkness` 534, `phase_lowergarden_climax` 576, `phase_lowergarden_final` 598, `activity_complete` at about 601 s with 38 assists",
+  members: 194,
+  openValues: "- Squad tasks, their triggers and the gaps between steps follow the 56578 reference notes (values and order only; the code and words are ours). A wait on a trigger or a health reading that could hang is capped (the caps are ours). Not seen in game yet.\n- 3 s (twice): the first phase's wait and the wait before the activity completes. Open value, ours.\n- Which squads each objective counts, which trigger starts which group, which wave and heart squad belongs to which final kill, and how the phase's heart squads relate to the bundle's are ours.\n",
   openList: "Open: what the glyph placements and the heart do in the world; when the three final kills activate; the squads that run does not show change.",
   notWritten: [
     "The mission's music sequences (the bundle `0xe44359c7`), the vex announcement sequences and " + SEQ_LINE.replace("The mission's dialogue and music sequences and ", ""),

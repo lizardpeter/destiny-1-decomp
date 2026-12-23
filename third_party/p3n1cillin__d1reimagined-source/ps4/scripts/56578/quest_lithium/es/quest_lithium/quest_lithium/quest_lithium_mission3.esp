@@ -1,0 +1,38 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_lithium\quest_lithium\quest_lithium_mission3.esp
+#
+# Phase 3, lithium_mesa_main_phase: the fight on the mesa and the end of the mission (inferred
+# last: nothing follows it by name; the export has no end phase row). One objective,
+# lithium_main_mesa_objective (an incoming and a completion line, no trigger of its own). The mesa
+# bundle (bundle_75bb76f0, slice set 112) places the four waves of the quest encounter (wave00,
+# wave01, skirmish00, wave02), each once the one before is dead, and then the boss sq_spider_boss
+# (ours: the names; which actor is the boss of the mission is not in our data). The boss is placed
+# once the phase's boss trigger (pt_boss_trig_phase, bound to tv_boss_trig_phase) has fired or the
+# waves are dead, whichever is first (ours: so the phase cannot stall on a trigger that never
+# fires). The objective is done when the boss is dead. The phase's monitor pm_mesa, its location,
+# its action point and the door lock (pt_lock_door, mesa_prox_door) are not written. The activity
+# is completed after it: the phase waits a short time and completes the activity, and the lifetime
+# then ends the game after the results (30 follows the #506 scripts' usage, unverified).
+
+quest_lithium_objective lithium_main_mesa_objective
+encounter_handle bundle_75bb76f0
+trigger_volume tv_boss_trig_phase
+player_trigger pt_boss_trig_phase bind(tv_boss_trig_phase)
+
+script init(): pass
+
+script complete():
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
+
+script main():
+    lithium_main_mesa_objective.announce()
+    bundle_75bb76f0.begin_waves()
+    pt_boss_trig_phase.reset()
+    sleep_until(pt_boss_trig_phase.is_triggered() or bundle_75bb76f0.waves_cleared())
+    bundle_75bb76f0.begin_boss()
+    sleep_until(bundle_75bb76f0.boss_cleared())
+    lithium_main_mesa_objective.finish()
+    sleep(3)  # open value: ours
+    set_activity_complete()

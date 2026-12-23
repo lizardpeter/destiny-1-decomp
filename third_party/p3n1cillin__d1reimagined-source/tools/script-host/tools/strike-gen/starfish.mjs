@@ -1,11 +1,14 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { READY, build } from "./build.mjs";
+import { INTERACT_CLASS } from "../story-gen/common.mjs";
+import { lairOrders } from "./lair_orders.mjs";
 
 const W = "strike_starfish";
 const BL = "enc_blast_starfish";
 const RE = "enc_refinery_starfish";
 const SH = "enc_ship_starfish";
+const SCAN_WAIT = 180;
 const SHOW = `def show(o):
     o.set_incoming()
     o.set_active()
@@ -19,6 +22,7 @@ const spec = {
   phaseBundle: "strike_starfish",
   start: ["rocketyard", "phase00"],
   pad: 8,
+  extraClasses: [[`${W}_interact`, INTERACT_CLASS(W, "Used by the refinery's Ghost scan console (sp_placement_array).", { disarm: true })]],
   rootComment: `Sepiks Perfected (world strike_starfish; activity 91 and the weekly, nightfall and playlist strike activities that name the same world). The root starts nothing of its own: it declares the eight phase rows of its bundle (named strike_starfish: the FNV-1 of that name is the bundle's group id) in the order they are played, and each phase is the mission file beside it. Authored for this project from the row names of the content export alone: there is no live capture of this strike. The order is the number in the phase rows' names (phase00 to phase07); which region and encounter each phase plays in is read from the names of the volumes, triggers and objectives its rows carry (a refinery trigger sits in the refinery's phase, the ship entry volume ends the phase before the ship, and so on) and is ours or inferred wherever it says so, never captured. It is not Bungie's script (see the README beside the scripts). The bundle lists the phases in no order.`,
   regionsComment: `The regions are the slice sets' own (FNV-1 of the names equals the region hashes: rocketyard is slice set 112, refinery 104, blast 0, ship 120). The activity table's start for this strike is a stand-in (the first private slice set, blast); the start here is a reading of ours: the compiler wants the start slice to be the slice of the first phase, and the first phase's objective (phase00, "rocketyard_to_blast") goes from the rocket yard to the blast furnace. Which of the later phases plays in the refinery, the blast furnace or the ship is inferred from the names (see the README).`,
   phases: [
@@ -58,19 +62,23 @@ obj_s1_phase01_m2.finish()`,
       name: "phase02",
       region: "refinery",
       short: "repel the Fallen at the alarm",
-      comment: `the refinery's alarm. The alarm line (m02_alarm) plays, the player objective po_repel_fallen01 shows and the objective's kill squads come: three Fallen rounds with a captain major, then the Hive and the suppressors. The objective's encounter binding row (a countdown) and the five dialogue lines (m02_x20 to m02_x60) are not used.`,
+      comment: `the refinery's Ghost scan and alarm. Order as the sibling Devils' Lair refinery runs it (order only): the scan objective (obj_s1_phase02_m1) is shown, the Ghost scans at the console (sp_placement_array, an interactable placement in the refinery bundle, usable by players holding the flag of its import identifier) and only once it is used do the alarm line (m02_alarm), the player objective po_repel_fallen01 and the kill squads come: three Fallen rounds with a captain major, then the Hive and the suppressors. Before this the waves started at once and the console was never placed, so the scan could not be done. Stand-in (ours, open value): if no use of the console is reported within ${SCAN_WAIT} s the waves start anyway, so a use the game does not report cannot hold the strike. The objective's encounter binding row (a countdown) and the five dialogue lines (m02_x20 to m02_x60) are not used.`,
       objectives: ["obj_s1_phase02_m1"],
       bare: ["po_repel_fallen01"],
       seqs: ["m02_alarm"],
       encs: [RE],
       defs: SHOW,
-      body: `m02_alarm.start()
+      body: `obj_s1_phase02_m1.announce()
+${RE}.arm_scan()
+sleep_until_timeout(${RE}.scan_used(), ${SCAN_WAIT})  # open value: ours
+${RE}.start_scan()
+obj_s1_phase02_m1.finish()
+m02_alarm.start()
 show(po_repel_fallen01)
-obj_s1_phase02_m1.announce()
 ${RE}.begin_objective()
 sleep_until(${RE}.objective_cleared())
-done(po_repel_fallen01)
-obj_s1_phase02_m1.finish()`,
+${RE}.end_scan()
+done(po_repel_fallen01)`,
     },
     {
       name: "phase03",
@@ -131,7 +139,7 @@ obj_s1_phase06_m1.finish()`,
       region: "ship",
       short: "the end of the strike",
       outro: true,
-      comment: `the end of the strike. The phase's one objective is announced and finished and the strike is complete; the lifetime ends the game after the results (30 follows the restored scripts' usage, unverified: the label of the #506 scripts, e.g. cosmo_portal_2, which this folder follows; the restored scripts were not read for this folder).`,
+      comment: `the end of the strike. The phase's one objective is announced and finished and the strike is complete; the lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified, e.g. cosmo_portal_2, which this folder follows).`,
       objectives: ["obj_s1_phase07_m1"],
       body: `obj_s1_phase07_m1.announce()
 obj_s1_phase07_m1.finish()
@@ -142,11 +150,29 @@ set_activity_complete()`,
   encounters: [
     {
       bundle: RE,
-      header: `The refinery: the encounter of phase01 and phase02, in the bundle ${RE} (slice set 104). The playfight (two Fallen and two Hive squads), the trash (four squads at the first volume and three at the second) and the objective's rounds (fifteen Fallen squads in three rounds with a captain major, four Hive squads and five suppressor squads). Every squad also exists as an _althive variant (the same fight with the Hive standing in): which a run gets is not in the rows, and the variants are not written. Authored from the row names; the order, and which squads belong to which phase, are ours (the number in a name is the round). Not written: the laser webs, the ghost scan cage, the Hive objects and bone traps, the tendril clouds, the six seraph turrets, the doors (devices), the ammo drops, the AI objectives and the squad groups (the rows list no children).`,
+      orders: lairOrders,
+      extraDecls: [`${W}_interact sp_placement_array`, "object o_ghost_scan_cage_orb", "object o_ghost_scan_cage_cyln"],
+      header: `The refinery: the encounter of phase01 and phase02, in the bundle ${RE} (slice set 104). The playfight (two Fallen and two Hive squads), the trash (four squads at the first volume and three at the second) and the objective's rounds (fifteen Fallen squads in three rounds with a captain major, four Hive squads and five suppressor squads). Every squad also exists as an _althive variant (the same fight with the Hive standing in): which a run gets is not in the rows, and the variants are not written. Authored from the row names; the order, and which squads belong to which phase, are ours (the number in a name is the round). Written: the Ghost scan console (sp_placement_array) and its cage objects, and a task of the bundle's AI objectives for each squad (lair_orders.mjs: which squad takes which is ours). Not written: the laser webs, the Hive objects and bone traps, the tendril clouds, the six seraph turrets, the doors (devices), the ammo drops and the squad groups (the rows list no children).`,
       body(e) {
         e.bools.push("trash_done = false", "playfight_done = false", "objective_done = false");
         e.member("sq_objective_fallen03c__captain_major");
-        return `def begin_trash():
+        return `# The Ghost scan: the console is armed for the players and its use raises the cage (the two cage objects).
+def arm_scan():
+    sp_placement_array.arm()
+
+def scan_used():
+    return sp_placement_array.used()
+
+def start_scan():
+    o_ghost_scan_cage_orb.create()
+    o_ghost_scan_cage_cyln.create()
+
+def end_scan():
+    sp_placement_array.disarm()
+    o_ghost_scan_cage_orb.delete_object()
+    o_ghost_scan_cage_cyln.delete_object()
+
+def begin_trash():
     sc_trash.wake()
 
 script sc_trash():
@@ -186,7 +212,8 @@ def objective_cleared():
     },
     {
       bundle: BL,
-      header: `The blast furnace: the encounter of phase04, in the bundle ${BL} (slice set 0). The ground Fallen (left, right, middle, rear and door squads), two shank squads, the anti-cheese squad, the tank (squad sq_tank, member __tank) with its dropship and the turret dropship. Every squad also exists as an _althive variant (with three ogres, sq_ogre01 to 03): which a run gets is not in the rows, and the variants are not written. Authored from the row names; the order is ours. Not written: the eighty Hive objects, the bone traps, the tendril clouds, the turret prefabs (interact turret and seraph turret), the cheese-test monitor and volumes, the ammo drops, the AI objectives and the squad groups (the rows list no children).`,
+      orders: lairOrders,
+      header: `The blast furnace: the encounter of phase04, in the bundle ${BL} (slice set 0). The ground Fallen (left, right, middle, rear and door squads), two shank squads, the anti-cheese squad, the tank (squad sq_tank, member __tank) with its dropship and the turret dropship. Every squad also exists as an _althive variant (with three ogres, sq_ogre01 to 03): which a run gets is not in the rows, and the variants are not written. Authored from the row names; the order is ours, and so is which squad takes which task of the bundle's AI objectives (lair_orders.mjs). Not written: the eighty Hive objects, the bone traps, the tendril clouds, the turret prefabs (interact turret and seraph turret), the cheese-test monitor and volumes, the ammo drops and the squad groups (the rows list no children).`,
       body(e) {
         e.bools.push("blast_done = false");
         e.member("sq_tank__tank");
@@ -207,7 +234,8 @@ def blast_cleared():
     },
     {
       bundle: SH,
-      header: `The ship: the encounter of phase05 and phase06, in the bundle ${SH} (slice set 120). The ship's Fallen, the sweeper and two anti-cheese squads (the guards), and the boss fight: the servitor (squad sq_bossbattle_boss01, member __servitor), two reinforcement squads, a dropship with two drop squads, four shank squads and the three cannons (arc, solar, void) with their supports. Authored from the row names; which squads are the guards and which the boss's is ours (the rows say neither). Not written: the servitor's shield and invulnerability hop-ons, the soul effects, the teleport points, the arena entry volume, the pit and air kill volumes, the quarantine volume, the cheese-test monitors, the tendril clouds, the stim and ammo drops, the AI objectives and the squad groups (the rows list no children).`,
+      orders: lairOrders,
+      header: `The ship: the encounter of phase05 and phase06, in the bundle ${SH} (slice set 120). The ship's Fallen, the sweeper and two anti-cheese squads (the guards), and the boss fight: the servitor (squad sq_bossbattle_boss01, member __servitor), two reinforcement squads, a dropship with two drop squads, four shank squads and the three cannons (arc, solar, void) with their supports. Authored from the row names; which squads are the guards and which the boss's is ours (the rows say neither), and so is which squad takes which task of the bundle's AI objectives (lair_orders.mjs). Not written: the servitor's shield and invulnerability hop-ons, the soul effects, the teleport points, the arena entry volume, the pit and air kill volumes, the quarantine volume, the cheese-test monitors, the tendril clouds, the stim and ammo drops and the squad groups (the rows list no children).`,
       body(e) {
         e.bools.push("guards_done = false", "boss_done = false");
         e.member("sq_bossbattle_boss01__servitor");

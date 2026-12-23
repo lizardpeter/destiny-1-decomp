@@ -191,12 +191,52 @@ pub fn weapon_object(d: &[u8]) -> Result<Option<u16>> {
     if dc < 0 {
         return Err(OracleError::Shape(format!("def_client self-relative {rel:#x} is negative")));
     }
+    // D1: the weapon object is the u32 0x64 bytes after the client record's 0x80801020 block tag, as for
+    // sparrows and shells. In a 776 B weapon that is +0x1C8; swords (728 B: fewer stat blocks before it,
+    // e.g. Arc Edge 5140, block at +0x12C) and other short weapon definitions put it earlier, and +0x1C8
+    // there is a list header (2), a Ghost-type record. Their own value (93 for every sword) is a weapon record.
+    if matches!(d.get(dc as usize + 0x18), Some(6) | Some(7) | Some(8)) {
+        if let Some(o) = block_object(d, dc as usize)? {
+            return Ok(Some(o));
+        }
+    }
     // Armor and other non-weapon definitions are shorter (546 B against a weapon's 776 B): their
     // client record ends before +0x1C8, which means "no weapon object", not a malformed entry.
     if at > d.len() as i64 - 2 {
-        return Ok(None);
+        return vehicle_or_ghost_object(d, dc as usize);
     }
     Ok(Some(u16_at(d, at as usize)?))
+}
+
+/// The client record's list tag whose element carries a sparrow's or Ghost shell's object record.
+pub const DEF_CLIENT_OBJECT_BLOCK: u32 = 0x8080_1020;
+/// Offset of that record (u32, used as the element's u16) from the block's tag.
+pub const DEF_CLIENT_OBJECT_FROM_BLOCK: usize = 0x64;
+
+/// ⭐ A **sparrow's or Ghost shell's object record** (equipment element `+0x0A`), which their short
+/// client records do not hold at `+0x1C8`. It is the u32 0x64 bytes after the client record's
+/// `0x80801020` block tag (14 Nov 2026, build 56578). Checked over every vehicle and ghost shell
+/// definition: each sparrow names a record whose object (resolved in game by `0x33FC20`) is one of
+/// the seven vehicle-class objects (XV1 Usurper 206, S-20 Nomad 45, EV-38 Laurelbearer 128), and each
+/// shell a variant of the ghost object (Generalist 0, Exile 163). Serving 0 for every sparrow built
+/// record 0, not a vehicle, and summoning crashed; serving 0 for every shell gave the Generalist
+/// Shell whatever was equipped. Only equipment entries 10 (vehicle) and 11 (ghost) use it.
+fn vehicle_or_ghost_object(d: &[u8], dc: usize) -> Result<Option<u16>> {
+    if !matches!(d.get(dc + 0x18), Some(10) | Some(11)) {
+        return Ok(None);
+    }
+    block_object(d, dc)
+}
+
+/// The u32 [`DEF_CLIENT_OBJECT_FROM_BLOCK`] bytes after the client record's [`DEF_CLIENT_OBJECT_BLOCK`] tag, as a u16.
+fn block_object(d: &[u8], dc: usize) -> Result<Option<u16>> {
+    let tag = DEF_CLIENT_OBJECT_BLOCK.to_le_bytes();
+    let Some(at) = d.get(dc..).and_then(|t| t.windows(4).position(|w| w == tag)) else { return Ok(None) };
+    let o = dc + at + DEF_CLIENT_OBJECT_FROM_BLOCK;
+    if o + 4 > d.len() {
+        return Ok(None);
+    }
+    Ok(u16::try_from(u32_at(d, o)?).ok())
 }
 
 /// ⭐ The definition's **stat list** at `def+0x68` - the record `FUN_0028B6E0` (called by the
@@ -337,6 +377,13 @@ pub fn resolve(content: &mut Content, ci: u16, table: &IndexTable) -> Result<Ite
         OracleError::Shape(format!("content index {ci} is not in {}", table.path.display()))
     })?;
     let (_pkg, _idx, _class, d) = content.entry_bytes_for_tag(world_tag)?;
+    resolve_bytes(ci, item_hash, world_tag, &d)
+}
+
+/// [`resolve`] over definition bytes the caller already has, so a full-catalogue walk reads each
+/// entry once and can also take its dyes and base stats. Same identity check.
+pub fn resolve_bytes(ci: u16, item_hash: u32, world_tag: u32, d: &[u8]) -> Result<ItemDefinition> {
+    let d = d.to_vec();
     let got = u32_at(&d, DEF_IDENTITY_HASH)?;
     if got != item_hash {
         return Err(OracleError::Shape(format!(

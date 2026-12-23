@@ -56,15 +56,16 @@ void testVersions() {
     EXPECT(compareVersions({1, 0, 0}, {0, 99, 99}) > 0);
     EXPECT(isNewer({0, 1, 8}, {0, 1, 7}) && !isNewer({0, 1, 7}, {0, 1, 7}) && !isNewer({0, 1, 6}, {0, 1, 7}));
 
-    EXPECT(releaseVersionText("D1 Reimagined tester release 0.1.7  \r\nSource commit: abc\r\n") == "0.1.7");
+    EXPECT(releaseVersionText("Project Tiger tester release 0.1.7  \r\nSource commit: abc\r\n") == "0.1.7");
     EXPECT(releaseVersionText("nothing here").empty());
-    EXPECT(installedVersion("D1 Reimagined tester release 0.1.7\nSource commit: abc\n", v) && versionText(v) == "0.1.7");
-    EXPECT(!installedVersion("D1 Reimagined tester release 0.1.7-TESTPIN\n", v));
+    EXPECT(installedVersion("Project Tiger tester release 0.1.7\nSource commit: abc\n", v) && versionText(v) == "0.1.7");
+    EXPECT(!installedVersion("Project Tiger tester release 0.1.7-TESTPIN\n", v));
     EXPECT(!installedVersion("developer checkout", v));
 }
 
 void testUrlsAndReleaseJson() {
     using namespace d1l;
+    EXPECT(urlAllowed("https://d1reimagined.com/api/releases/latest"));
     EXPECT(urlAllowed("https://api.github.com/repos/p3n1cillin/d1reimagined-source/releases/latest"));
     EXPECT(urlAllowed("HTTPS://objects.githubusercontent.com/file.zip"));
     EXPECT(urlAllowed("http://127.0.0.1:8080/latest.json"));
@@ -76,13 +77,46 @@ void testUrlsAndReleaseJson() {
     EXPECT(!urlAllowed("https://git hub.com/a"));
     EXPECT(!urlAllowed("ftp://github.com/a"));
 
+    // Downloads come from the release hosts only.
+    EXPECT(assetUrlAllowed("https://github.com/p3n1cillin/d1reimagined-source/releases/download/v0.1.8/SHA256SUMS.txt"));
+    EXPECT(assetUrlAllowed("https://objects.githubusercontent.com/a/b.zip"));
+    EXPECT(assetUrlAllowed("https://release-assets.githubusercontent.com/a/b.zip"));
+    EXPECT(assetUrlAllowed("HTTPS://D1Reimagined.com/a.zip"));
+    EXPECT(assetUrlAllowed("https://github.com:443/a.zip"));
+    EXPECT(assetUrlAllowed("http://127.0.0.1:8080/a.zip"));
+    EXPECT(assetUrlAllowed("http://localhost/a.zip"));
+    EXPECT(assetUrlAllowed("https://git.d1reimagined.com/project-tiger/project-tiger-source/releases/download/v0.1.8/SHA256SUMS.txt"));
+    EXPECT(!assetUrlAllowed("https://evil.d1reimagined.com/a.zip"));  // no wildcard subdomains
+    EXPECT(!assetUrlAllowed("https://d1reimagined.com.evil.example/a.zip"));
+    EXPECT(!assetUrlAllowed("https://example.com/a.zip"));
+    EXPECT(!assetUrlAllowed("https://raw.githubusercontent.com/a/b.zip"));
+    EXPECT(!assetUrlAllowed("https://github.com.evil.example/a.zip"));
+    EXPECT(!assetUrlAllowed("https://evilgithub.com/a.zip"));
+    EXPECT(!assetUrlAllowed("https://github.com:8443/a.zip"));
+    EXPECT(!assetUrlAllowed("https://github.com@evil.example/a.zip"));
+    EXPECT(!assetUrlAllowed("http://github.com/a.zip"));
+    EXPECT(!assetUrlAllowed("http://example.com/a.zip"));
+    {
+        ReleaseInfo foreign;
+        std::string foreignWhy;
+        EXPECT(!parseLatestRelease(
+            "{\"tag_name\":\"v0.1.8\",\"assets\":[{\"name\":\"ProjectTiger-tester-0.1.8.zip\",\"browser_download_url\":\"https://example.com/ProjectTiger-tester-0.1.8.zip\"},"
+            "{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://github.com/a/SHA256SUMS.txt\"}]}",
+            foreign, foreignWhy));
+        EXPECT(foreignWhy.find("release hosts") != std::string::npos);
+        EXPECT(!parseLatestRelease(
+            "{\"tag_name\":\"v0.1.8\",\"assets\":[{\"name\":\"ProjectTiger-tester-0.1.8.zip\",\"browser_download_url\":\"https://github.com/a/ProjectTiger-tester-0.1.8.zip\"},"
+            "{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://example.com/SHA256SUMS.txt\"}]}",
+            foreign, foreignWhy));
+    }
+
     const std::string good =
         "{"
         "\"tag_name\":\"v0.1.8\","
         "\"draft\":false,"
         "\"prerelease\":false,"
         "\"assets\":["
-        "{\"name\":\"D1Reimagined-tester-0.1.8.zip\",\"size\":12345,\"browser_download_url\":\"https://github.com/a/D1Reimagined-tester-0.1.8.zip\"},"
+        "{\"name\":\"ProjectTiger-tester-0.1.8.zip\",\"size\":12345,\"browser_download_url\":\"https://github.com/a/ProjectTiger-tester-0.1.8.zip\"},"
         "{\"name\":\"SHA256SUMS.txt\",\"size\":128,\"browser_download_url\":\"https://github.com/a/SHA256SUMS.txt\"}"
         "]"
         "}";
@@ -90,8 +124,8 @@ void testUrlsAndReleaseJson() {
     std::string why;
     EXPECT(parseLatestRelease(good, info, why) && why.empty());
     EXPECT(info.tag == "v0.1.8" && versionText(info.version) == "0.1.8");
-    EXPECT(info.zipName == "D1Reimagined-tester-0.1.8.zip" && info.zipSize == 12345);
-    EXPECT(info.zipUrl == "https://github.com/a/D1Reimagined-tester-0.1.8.zip");
+    EXPECT(info.zipName == "ProjectTiger-tester-0.1.8.zip" && info.zipSize == 12345);
+    EXPECT(info.zipUrl == "https://github.com/a/ProjectTiger-tester-0.1.8.zip");
     EXPECT(info.sumsUrl == "https://github.com/a/SHA256SUMS.txt");
 
     const std::string goodWithDigest =
@@ -100,7 +134,7 @@ void testUrlsAndReleaseJson() {
         "\"draft\":false,"
         "\"prerelease\":false,"
         "\"assets\":["
-        "{\"name\":\"D1Reimagined-tester-0.1.8.zip\",\"size\":12345,\"digest\":\"sha256:0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF\",\"browser_download_url\":\"https://github.com/a/D1Reimagined-tester-0.1.8.zip\"},"
+        "{\"name\":\"ProjectTiger-tester-0.1.8.zip\",\"size\":12345,\"digest\":\"sha256:0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF\",\"browser_download_url\":\"https://github.com/a/ProjectTiger-tester-0.1.8.zip\"},"
         "{\"name\":\"SHA256SUMS.txt\",\"size\":128,\"browser_download_url\":\"https://github.com/a/SHA256SUMS.txt\"}"
         "]"
         "}";
@@ -111,7 +145,7 @@ void testUrlsAndReleaseJson() {
         "{"
         "\"tag_name\":\"v0.1.8\","
         "\"assets\":["
-        "{\"name\":\"D1Reimagined-tester-0.1.8.zip\",\"size\":12345,\"digest\":\"sha256:nothex\",\"browser_download_url\":\"https://github.com/a/D1Reimagined-tester-0.1.8.zip\"},"
+        "{\"name\":\"ProjectTiger-tester-0.1.8.zip\",\"size\":12345,\"digest\":\"sha256:nothex\",\"browser_download_url\":\"https://github.com/a/ProjectTiger-tester-0.1.8.zip\"},"
         "{\"name\":\"SHA256SUMS.txt\",\"size\":128,\"browser_download_url\":\"https://github.com/a/SHA256SUMS.txt\"}"
         "]"
         "}";
@@ -121,13 +155,28 @@ void testUrlsAndReleaseJson() {
     EXPECT(!parseLatestRelease("{\"draft\":true,\"tag_name\":\"v0.1.8\"}", info, why) && has(why, "draft"));
     EXPECT(!parseLatestRelease("{\"prerelease\":true,\"tag_name\":\"v0.1.8\"}", info, why) && has(why, "pre-release"));
     EXPECT(!parseLatestRelease("{\"tag_name\":\"v0.1.8-rc1\"}", info, why));
-    EXPECT(!parseLatestRelease("{\"tag_name\":\"v0.1.8\",\"assets\":[{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://x/s\"}]}", info, why));
-    EXPECT(!parseLatestRelease("{\"tag_name\":\"v0.1.8\",\"assets\":[{\"name\":\"D1Reimagined-tester-0.1.7.zip\",\"browser_download_url\":\"https://x/z\"},{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://x/s\"}]}", info, why));
-    EXPECT(!parseLatestRelease("{\"tag_name\":\"v0.1.8\",\"assets\":[{\"name\":\"D1Reimagined-tester-0.1.8.zip\",\"browser_download_url\":\"https://x/z1\"},{\"name\":\"D1Reimagined-tester-0.1.8.zip\",\"browser_download_url\":\"https://x/z2\"},{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://x/s\"}]}", info, why));
-    EXPECT(!parseLatestRelease("{\"tag_name\":\"v0.1.8\",\"assets\":[{\"name\":\"D1Reimagined-tester-0.1.8.zip\",\"browser_download_url\":\"https://x/z\"}]}", info, why));
-    EXPECT(!parseLatestRelease("{\"tag_name\":\"v0.1.8\",\"assets\":[{\"name\":\"D1Reimagined-tester-0.1.8.zip\",\"browser_download_url\":\"https://x/z\"},{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://x/s1\"},{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://x/s2\"}]}", info, why));
-    EXPECT(!parseLatestRelease("{\"tag_name\":\"v0.1.8\",\"assets\":[{\"name\":\"D1Reimagined-tester-0.1.8.zip\",\"browser_download_url\":\"http://evil.invalid/z\"},{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://x/s\"}]}", info, why));
-    EXPECT(!parseLatestRelease("{\"tag_name\":\"v0.1.8\",\"assets\":[{\"name\":\"D1Reimagined-tester-0.1.8.zip\",\"size\":999999999999,\"browser_download_url\":\"https://x/z\"},{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://x/s\"}]}", info, why));
+    EXPECT(!parseLatestRelease("{\"tag_name\":\"v0.1.8\",\"assets\":[{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://github.com/a/s\"}]}", info, why));
+    EXPECT(!parseLatestRelease("{\"tag_name\":\"v0.1.8\",\"assets\":[{\"name\":\"ProjectTiger-tester-0.1.7.zip\",\"browser_download_url\":\"https://github.com/a/z\"},{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://github.com/a/s\"}]}", info, why));
+    EXPECT(!parseLatestRelease("{\"tag_name\":\"v0.1.8\",\"assets\":[{\"name\":\"ProjectTiger-tester-0.1.8.zip\",\"browser_download_url\":\"https://github.com/a/z1\"},{\"name\":\"ProjectTiger-tester-0.1.8.zip\",\"browser_download_url\":\"https://github.com/a/z2\"},{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://github.com/a/s\"}]}", info, why));
+    EXPECT(!parseLatestRelease("{\"tag_name\":\"v0.1.8\",\"assets\":[{\"name\":\"ProjectTiger-tester-0.1.8.zip\",\"browser_download_url\":\"https://github.com/a/z\"}]}", info, why));
+    EXPECT(!parseLatestRelease("{\"tag_name\":\"v0.1.8\",\"assets\":[{\"name\":\"ProjectTiger-tester-0.1.8.zip\",\"browser_download_url\":\"https://github.com/a/z\"},{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://github.com/a/s1\"},{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://github.com/a/s2\"}]}", info, why));
+    EXPECT(!parseLatestRelease("{\"tag_name\":\"v0.1.8\",\"assets\":[{\"name\":\"ProjectTiger-tester-0.1.8.zip\",\"browser_download_url\":\"http://evil.invalid/z\"},{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://github.com/a/s\"}]}", info, why));
+    EXPECT(!parseLatestRelease("{\"tag_name\":\"v0.1.8\",\"assets\":[{\"name\":\"ProjectTiger-tester-0.1.8.zip\",\"size\":999999999999,\"browser_download_url\":\"https://github.com/a/z\"},{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://github.com/a/s\"}]}", info, why));
+
+    // A release that carries both names: the ProjectTiger- one wins. One that carries only the legacy name still updates.
+    const std::string both =
+        "{\"tag_name\":\"v0.1.8\",\"assets\":["
+        "{\"name\":\"D1Reimagined-tester-0.1.8.zip\",\"size\":12345,\"browser_download_url\":\"https://github.com/a/D1Reimagined-tester-0.1.8.zip\"},"
+        "{\"name\":\"ProjectTiger-tester-0.1.8.zip\",\"size\":12345,\"browser_download_url\":\"https://github.com/a/ProjectTiger-tester-0.1.8.zip\"},"
+        "{\"name\":\"SHA256SUMS.txt\",\"size\":128,\"browser_download_url\":\"https://github.com/a/SHA256SUMS.txt\"}]}";
+    EXPECT(parseLatestRelease(both, info, why) && info.zipName == "ProjectTiger-tester-0.1.8.zip" &&
+           info.zipUrl == "https://github.com/a/ProjectTiger-tester-0.1.8.zip");
+    const std::string legacyOnly =
+        "{\"tag_name\":\"v0.1.8\",\"assets\":["
+        "{\"name\":\"D1Reimagined-tester-0.1.8.zip\",\"size\":12345,\"browser_download_url\":\"https://github.com/a/D1Reimagined-tester-0.1.8.zip\"},"
+        "{\"name\":\"SHA256SUMS.txt\",\"size\":128,\"browser_download_url\":\"https://github.com/a/SHA256SUMS.txt\"}]}";
+    EXPECT(parseLatestRelease(legacyOnly, info, why) && info.zipName == "D1Reimagined-tester-0.1.8.zip" &&
+           info.zipUrl == "https://github.com/a/D1Reimagined-tester-0.1.8.zip" && info.sumsUrl == "https://github.com/a/SHA256SUMS.txt");
 }
 
 void testChecksums(const fs::path& dir) {
@@ -135,7 +184,7 @@ void testChecksums(const fs::path& dir) {
     const std::string hA = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const std::string hB = "FEDCBA9876543210FEDCBA9876543210FEDCBA9876543210FEDCBA9876543210";
     std::string hex;
-    EXPECT(findSha256(hA + "  other.txt\r\n" + hB + " *D1Reimagined-tester-0.1.8.zip\r\n", "D1Reimagined-tester-0.1.8.zip", hex));
+    EXPECT(findSha256(hA + "  other.txt\r\n" + hB + " *ProjectTiger-tester-0.1.8.zip\r\n", "ProjectTiger-tester-0.1.8.zip", hex));
     EXPECT(hex == lowerAscii(hB));
     EXPECT(findSha256(hA + "  a.zip\n" + hA + " *a.zip\n", "a.zip", hex) && hex == hA);
     EXPECT(!findSha256(hA + "  a.zip\n" + hB + "  a.zip\n", "a.zip", hex));
@@ -227,7 +276,7 @@ void testFilesystemSwapAndCleanup(const fs::path& base) {
     put(install / "bin" / "keep.txt", "keep-me");
     put(install / "user-config.txt", "user-kept");
     put(unpacked / "Destiny.exe", "new-exe");
-    put(unpacked / "RELEASE.txt", "D1 Reimagined tester release 0.1.8\n");
+    put(unpacked / "RELEASE.txt", "Project Tiger tester release 0.1.8\n");
 
     std::vector<std::string> rels;
     std::string why;
@@ -242,7 +291,7 @@ void testFilesystemSwapAndCleanup(const fs::path& base) {
     bool rolledBack = false;
     EXPECT(applySwap(install.wstring(), unpacked.wstring(), backup.wstring(), plan, why, rolledBack) && rolledBack);
     EXPECT(slurp(install / "Destiny.exe") == "new-exe");
-    EXPECT(slurp(install / "RELEASE.txt") == "D1 Reimagined tester release 0.1.8\n");
+    EXPECT(slurp(install / "RELEASE.txt") == "Project Tiger tester release 0.1.8\n");
     EXPECT(slurp(install / "bin" / "keep.txt") == "keep-me");
     EXPECT(slurp(backup / "Destiny.exe") == "old-exe");
     EXPECT(undoSwap(install.wstring(), unpacked.wstring(), backup.wstring(), plan, why));
@@ -329,11 +378,11 @@ void testFilesystemSwapAndCleanup(const fs::path& base) {
     const fs::path repoBackup = repoCrash / ".update" / "backup-0.1.8";
     put(repoCrash / "tools" / "launcher" / "Start-D1Session.ps1", "old-start");
     put(repoCrash / "tools" / "ps4_setup" / "d1-full-game.ps1", "old-full");
-    put(repoCrash / "RELEASE.txt", "D1 Reimagined tester release 0.1.8\n");
+    put(repoCrash / "RELEASE.txt", "Project Tiger tester release 0.1.8\n");
     put(repoCrash / "Destiny.exe", "old-exe");
     put(repoUnpacked / "tools" / "launcher" / "Start-D1Session.ps1", "new-start");
     put(repoUnpacked / "tools" / "ps4_setup" / "d1-full-game.ps1", "new-full");
-    put(repoUnpacked / "RELEASE.txt", "D1 Reimagined tester release 0.1.9\n");
+    put(repoUnpacked / "RELEASE.txt", "Project Tiger tester release 0.1.9\n");
     put(repoUnpacked / "Destiny.exe", "new-exe");
     const SwapPlan repoPlan = planSwap(
         {"tools/launcher/Start-D1Session.ps1", "tools/ps4_setup/d1-full-game.ps1", "RELEASE.txt", "Destiny.exe"},
@@ -350,7 +399,7 @@ void testFilesystemSwapAndCleanup(const fs::path& base) {
     EXPECT(!fs::exists(repoCrash / ".update" / "SWAP-IN-PROGRESS.txt"));
     EXPECT(slurp(repoCrash / "tools" / "launcher" / "Start-D1Session.ps1") == "old-start");
     EXPECT(slurp(repoCrash / "tools" / "ps4_setup" / "d1-full-game.ps1") == "old-full");
-    EXPECT(slurp(repoCrash / "RELEASE.txt") == "D1 Reimagined tester release 0.1.8\n");
+    EXPECT(slurp(repoCrash / "RELEASE.txt") == "Project Tiger tester release 0.1.8\n");
 
     // 5. Reparse point / junction in a target ancestor is refused before moving files.
     const fs::path jRoot = base / "junction-test" / "root";
@@ -409,8 +458,189 @@ void testFilesystemSwapAndCleanup(const fs::path& base) {
     }
 }
 
+// The manifest the background download writes before ready.json: every unpacked file with its size and SHA-256.
+void writeManifestFor(const fs::path& root, const std::string& tag) {
+    using namespace d1l;
+    using namespace d1_update;
+    const fs::path unpacked = root / kStagingFolder / tag / "unpacked";
+    std::vector<std::string> rels;
+    std::string why;
+    EXPECT(listFiles(unpacked.wstring(), rels, why));
+    std::vector<ManifestEntry> entries;
+    for (const std::string& rel : rels) {
+        ManifestEntry e;
+        EXPECT(sha256File((unpacked / rel).wstring(), e.sha256));
+        e.size = fs::file_size(unpacked / rel);
+        e.rel = rel;
+        entries.push_back(e);
+    }
+    put(root / kStagingFolder / tag / kManifestName, formatManifest(entries));
+}
+
+// A staged release as the background download leaves it: <root>\update-staging\<tag>\ with the zip and unpacked files, ready.json last.
+void makeStaged(const fs::path& root, const std::string& tag, const std::string& zipBytes, bool withReady, const std::string& releaseTxtVersion) {
+    using namespace d1l;
+    using namespace d1_update;
+    Version v;
+    parseReleaseTag(tag, v);
+    const fs::path dir = root / kStagingFolder / tag;
+    put(dir / zipNameFor(v), zipBytes);
+    put(dir / "unpacked" / "RELEASE.txt", "tester release " + releaseTxtVersion + "\n");
+    put(dir / "unpacked" / "Destiny.exe", "new exe");
+    put(dir / "unpacked" / "bin" / "tool.txt", "tool");
+    writeManifestFor(root, tag);
+    if (!withReady) return;
+    std::string hex;
+    sha256File((dir / zipNameFor(v)).wstring(), hex);
+    EXPECT(writeReady(root.wstring(), {tag, stagedDirFor(tag), hex}));
+}
+
+void testStagedUpdates(const fs::path& base) {
+    using namespace d1l;
+    using namespace d1_update;
+    const Version running{0, 1, 8};
+    ReadyInfo ready;
+
+    // ready.json: the exact text, and what is refused
+    {
+        std::string why;
+        const ReadyInfo r{"v0.1.9", stagedDirFor("v0.1.9"), std::string(64, 'a')};
+        ReadyInfo back;
+        EXPECT(parseReady(formatReady(r), back, why) && back.tag == r.tag && back.dir == "update-staging/v0.1.9" && back.sha256 == r.sha256);
+        EXPECT(!parseReady("{}", back, why));
+        EXPECT(!parseReady("nonsense", back, why));
+        EXPECT(!parseReady(formatReady({"v0.1.9-TESTPIN", "update-staging/v0.1.9-TESTPIN", std::string(64, 'a')}), back, why));
+        EXPECT(!parseReady(formatReady({"v0.1.9", "..\\..\\evil", std::string(64, 'a')}), back, why));  // the folder is always the tag's own
+        EXPECT(!parseReady(formatReady({"v0.1.9", stagedDirFor("v0.1.9"), "abc"}), back, why));
+    }
+    // the order of the decision: nothing, then ready.json, then "newer", and only then the files are looked at
+    {
+        int asked = 0;
+        const auto verify = [&](const ReadyInfo&, std::string&) { ++asked; return true; };
+        std::string why;
+        EXPECT(decideStaged("", false, running, verify, ready, why) == StagedAction::None && asked == 0);
+        EXPECT(decideStaged("", true, running, verify, ready, why) == StagedAction::Discard && asked == 0);  // a folder without ready.json
+        EXPECT(decideStaged("garbage", true, running, verify, ready, why) == StagedAction::Discard && asked == 0);
+        const std::string same = formatReady({"v0.1.8", stagedDirFor("v0.1.8"), std::string(64, 'b')});
+        EXPECT(decideStaged(same, true, running, verify, ready, why) == StagedAction::Discard && asked == 0);  // not newer: files not read
+        const std::string older = formatReady({"v0.1.7", stagedDirFor("v0.1.7"), std::string(64, 'b')});
+        EXPECT(decideStaged(older, true, running, verify, ready, why) == StagedAction::Discard && asked == 0);
+        const std::string newer = formatReady({"v0.1.9", stagedDirFor("v0.1.9"), std::string(64, 'b')});
+        EXPECT(decideStaged(newer, true, running, verify, ready, why) == StagedAction::Apply && asked == 1 && ready.tag == "v0.1.9");
+        EXPECT(decideStaged(newer, true, running, [](const ReadyInfo&, std::string& w) { w = "bad"; return false; }, ready, why) ==
+                   StagedAction::Discard &&
+               why == "bad");
+    }
+    // an update may never write its own staging folder or the knobs cache
+    {
+        std::string norm, why;
+        EXPECT(!checkRelPath("update-staging/v0.1.9/x", norm, why));
+        EXPECT(!checkRelPath("Update-Staging\\ready.json", norm, why));
+        EXPECT(!checkRelPath("client-knobs.cache.json", norm, why));
+    }
+    // on disk
+    const fs::path root = base / "staged-root";
+    fs::remove_all(root);
+    fs::create_directories(root);
+    const std::wstring wroot = root.wstring();
+    EXPECT(checkStaged(wroot, running, ready, nullptr) == StagedOutcome::None);
+
+    makeStaged(root, "v0.1.9", "zip-bytes", true, "0.1.9");
+    EXPECT(slurp(root / "update-staging" / "ready.json").find("\"tag\": \"v0.1.9\"") != std::string::npos);
+    EXPECT(checkStaged(wroot, running, ready, nullptr) == StagedOutcome::Ready && ready.tag == "v0.1.9");
+    EXPECT(fs::exists(root / "update-staging" / "v0.1.9" / "unpacked" / "Destiny.exe"));  // checking installs and deletes nothing
+    EXPECT(!fs::exists(root / "Destiny.exe"));
+
+    // the running version has caught up (the tester updated by hand): the staged copy is dropped
+    EXPECT(checkStaged(wroot, Version{0, 1, 9}, ready, nullptr) == StagedOutcome::Discarded);
+    EXPECT(!fs::exists(root / "update-staging"));
+
+    // verification failure: the zip changed after it was checked
+    makeStaged(root, "v0.1.9", "zip-bytes", true, "0.1.9");
+    put(root / "update-staging" / "v0.1.9" / "ProjectTiger-tester-0.1.9.zip", "tampered");
+    EXPECT(checkStaged(wroot, running, ready, nullptr) == StagedOutcome::Discarded);
+    EXPECT(!fs::exists(root / "update-staging"));
+
+    // the unpacked files say another version
+    makeStaged(root, "v0.1.9", "zip-bytes", true, "0.1.7");
+    EXPECT(checkStaged(wroot, running, ready, nullptr) == StagedOutcome::Discarded);
+    EXPECT(!fs::exists(root / "update-staging"));
+
+    // no Destiny.exe in the staged files
+    makeStaged(root, "v0.1.9", "zip-bytes", true, "0.1.9");
+    fs::remove(root / "update-staging" / "v0.1.9" / "unpacked" / "Destiny.exe");
+    EXPECT(checkStaged(wroot, running, ready, nullptr) == StagedOutcome::Discarded);
+    EXPECT(!fs::exists(root / "update-staging"));
+
+    // the manifest: any file that differs from it after staging, even by one byte, discards the staging
+    {
+        const char* names[] = {"changed content", "extra file", "missing file", "no manifest", "bad manifest"};
+        for (int i = 0; i < 5; ++i) {
+            makeStaged(root, "v0.1.9", "zip-bytes", true, "0.1.9");
+            const fs::path un = root / "update-staging" / "v0.1.9" / "unpacked";
+            if (i == 0) put(un / "bin" / "tool.txt", "t00l");  // same size, other bytes
+            if (i == 1) put(un / "bin" / "extra.txt", "x");
+            if (i == 2) fs::remove(un / "bin" / "tool.txt");
+            if (i == 3) fs::remove(root / "update-staging" / "v0.1.9" / "manifest.txt");
+            if (i == 4) put(root / "update-staging" / "v0.1.9" / "manifest.txt", "garbage\n");
+            std::wstring logged;
+            EXPECT(checkStaged(wroot, running, ready, [&](const std::wstring& l) { logged += l; }) == StagedOutcome::Discarded);
+            EXPECT(!fs::exists(root / "update-staging"));
+            if (!logged.empty() && i < 3) EXPECT(logged.find(L"discarded") != std::wstring::npos);
+            (void)names;
+        }
+    }
+    // a good manifest passes, and so does the pure comparison
+    {
+        using namespace d1l;
+        const std::string h(64, 'a');
+        std::vector<ManifestEntry> m, back;
+        m.push_back({h, 3, "a b/c.txt"});
+        std::string why;
+        EXPECT(parseManifest(formatManifest(m), back, why) && back.size() == 1 && back[0].rel == "a b/c.txt" && back[0].size == 3);
+        EXPECT(manifestMatches(m, back, why));
+        back[0].size = 4;
+        EXPECT(!manifestMatches(m, back, why));
+        EXPECT(!parseManifest("", back, why));
+        EXPECT(!parseManifest(h + " 3 ../x\n", back, why));
+        EXPECT(!parseManifest(h + " x y\n", back, why));
+        EXPECT(!parseManifest(h + " 3 a\n" + h + " 3 A\n", back, why));  // twice, any case
+    }
+
+    // an unfinished download (no ready.json) is discarded at the next start, never applied
+    makeStaged(root, "v0.1.9", "zip-bytes", false, "0.1.9");
+    EXPECT(checkStaged(wroot, running, ready, nullptr) == StagedOutcome::Discarded);
+    EXPECT(!fs::exists(root / "update-staging"));
+
+    // a staged path an update may not write
+    makeStaged(root, "v0.1.9", "zip-bytes", false, "0.1.9");
+    put(root / "update-staging" / "v0.1.9" / "unpacked" / "launcher.env", "D1_X=1");
+    writeManifestFor(root, "v0.1.9");  // the manifest is right: the path itself is what is refused
+    {
+        std::string hex;
+        sha256File((root / "update-staging" / "v0.1.9" / "ProjectTiger-tester-0.1.9.zip").wstring(), hex);
+        EXPECT(writeReady(wroot, {"v0.1.9", stagedDirFor("v0.1.9"), hex}));
+    }
+    EXPECT(checkStaged(wroot, running, ready, nullptr) == StagedOutcome::Discarded);
+    EXPECT(!fs::exists(root / "update-staging"));
+
+    // the log says what was dropped
+    {
+        std::wstring logged;
+        makeStaged(root, "v0.1.9", "zip-bytes", true, "0.1.7");
+        checkStaged(wroot, running, ready, [&](const std::wstring& line) { logged += line; });
+        EXPECT(logged.find(L"discarded") != std::wstring::npos);
+    }
+    fs::remove_all(root);
+}
+
 void testRestartArgs() {
     using namespace d1l;
+    for (unsigned r : {0u, 1u, 300u, 600u, 601u, 123456789u}) {
+        const int s = backgroundIntervalSeconds(r);
+        EXPECT(s >= 1500 && s <= 2100);
+    }
+    EXPECT(backgroundIntervalSeconds(0) == 1500 && backgroundIntervalSeconds(600) == 2100 && backgroundIntervalSeconds(300) == 1800);
     const std::vector<std::string> next = restartArgs({"--orbit", "--updated-from", "0.1.6", "--other"}, {0, 1, 7});
     EXPECT(next == std::vector<std::string>({"--orbit", "--other", "--updated-from", "0.1.7"}));
     Version old{};
@@ -432,6 +662,7 @@ int main() {
     testArchivePathsAndPlan();
     testFilesystemSwapAndCleanup(temp);
     testRestartArgs();
+    testStagedUpdates(temp);
 
     fs::remove_all(temp);
     if (failures) {

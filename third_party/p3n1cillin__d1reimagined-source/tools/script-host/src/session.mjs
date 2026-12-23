@@ -10,7 +10,16 @@ import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import { Assist } from "./assist.mjs";
-import { installNatives56578, missingNativeOf } from "./natives56578.mjs";
+import { DefaultTask } from "./default_task.mjs";
+import { KILLS_GATE, KillsFromAlive, creditRowKill, keyOf } from "./kills_from_alive.mjs";
+import { ArenaAssist } from "./arena_assist.mjs";
+import { namedCommandAtoms } from "./command_atoms.mjs";
+import { keepEarlyTriggers } from "./early_triggers.mjs";
+import { loadSandboxApi, runSandbox } from "./sandbox.mjs";
+import { bindSquadReports, installNatives56578, missingNativeOf } from "./natives56578.mjs";
+import { NamedMembers } from "./named_members.mjs";
+import { Carriers, carriersOn, dropsRunOn } from "./carriers.mjs";
+import { RowReports, installRowReportVerbs, rowsOn } from "./row_reports.mjs";
 import { aliasContent, annotateContent, parseBundles, standInBundles } from "./scripts.mjs";
 import {
   lifetimeWirePhase,
@@ -45,12 +54,42 @@ const item = (m) => ({
   typeIndex: Number(m.type_index ?? m.typeIndex),
 });
 
+// Off unless asked: both change what reaches the client. D1_AH_SCRIPTS_MEMBER_STATES (the host also sends its member
+// reports then): seat/release generations and actor command tracking. D1_AH_SCRIPTS_PROGRESS: a direct counter
+// {min,max} goes out as {current,total}, which full-game.env turns on (the HUD showed a counter with it on 56578).
+const memberStates = () => process.env.D1_AH_SCRIPTS_MEMBER_STATES === "1";
+const progressCounters = () => process.env.D1_AH_SCRIPTS_PROGRESS === "1";
+// D1_AH_SCRIPTS_NAMED_SQUADS: squads and their named members as named_members.mjs says (content names needed).
+const namedSquads = () => process.env.D1_AH_SCRIPTS_NAMED_SQUADS === "1";
+// D1_AH_SCRIPTS_SQUAD_COUNTS: squad counts follow the client's own reports (named members' counts as
+// named_members.mjs says; a squad with no count this placement that the client reports up, then state 1, is at 0).
+const squadCounts = () => process.env.D1_AH_SCRIPTS_SQUAD_COUNTS === "1";
+// OPT-IN: Prison of Elders' timed twist objects, their disarms and the follow counters (src/arena_assist.mjs).
+const arenaAssist = () => process.env.D1_AH_SCRIPTS_ARENA_ASSIST === "1";
+// D1_AH_SCRIPTS_SQUAD_CELLS: a squad of several cells goes out with its bodies split over them as the content has them, not
+// as a sum, which the activity host sends as bodies of the first cell (row_reports.mjs, overCells).
+const splitSquads = () => process.env.D1_AH_SCRIPTS_SQUAD_CELLS === "1";
+
+// A thread that another one kills in the same tick: BullShcript's scheduler goes through a copy of its list
+// (LuaScheduler.tick), so the killed one still ran once more when its own wait ended in that very tick (a squad came back
+// in the tick that took it away for good). Off the list, a thread waits for ever.
+export function stopKilledThreads(scheduler) {
+  if (typeof scheduler?.remove !== "function") return;
+  const remove = scheduler.remove.bind(scheduler);
+  scheduler.remove = (script) => {
+    remove(script);
+    if (script.state !== "done" && script.state !== "failed") script.gate = { describe: () => "killed", isReady: () => false };
+  };
+}
+
 export class ActivitySession {
   // options: { bs, scripts, incidents, activity, bundles?, extraBundles?,
   //   tickHz?, seed?, phaseIndex?, emit(msg), strict? }
   static async create(options) {
     const Runtime = await sharedRuntimeClass(options.bs);
-    return new ActivitySession(options, Runtime);
+    const session = new ActivitySession(options, Runtime);
+    session.sandboxApi = await loadSandboxApi(options.bs);
+    return session;
   }
 
   constructor(options, Runtime) {
@@ -62,6 +101,7 @@ export class ActivitySession {
     this.emit = options.emit;
     this.types = types56578(this.api.ActivityBundleItemType);
     this.stubs = installNatives56578(bs, (line) => this.log(line));
+    if (rowsOn()) installRowReportVerbs(bs);
     this.activity =
       scripts.activity(options.activity) ??
       (options.stub && options.bundles ? scripts.stubActivity(options.activity) : undefined);
@@ -76,6 +116,10 @@ export class ActivitySession {
     this.soloKey = undefined;
     this.skips = new Map();
     this.changes = [];
+    // Match acknowledgements to the command and incarnation this session actually issued.
+    this.actorCommands = new Map();
+    // Keep seat generations across wipes so a previously committed seat image cannot match a new action.
+    this.passengerCommands = new Map();
     this.out = [];
     this.missing = new Map();
     this.stubHits = new Map();
@@ -109,6 +153,8 @@ export class ActivitySession {
       this.standIn = true;
       this.bundleNotes = made.notes;
     }
+    this.namedMembers = namedSquads() && !this.standIn ? new NamedMembers(this.bundles, this.types) : undefined;
+    if (this.namedMembers) this.bundleNotes.push(`named members: ${this.namedMembers.size} members of squads in the content`);
     const scriptByTag = new Map();
     for (const tag of this.bundles) {
       const file = scripts.scriptForBundle(tag.bundle, this.activity.destination);
@@ -128,16 +174,119 @@ export class ActivitySession {
         .map((t) => scripts.scriptForBundle(t.bundle, this.activity.destination)?.path)
         .filter(Boolean),
     ]);
+    // OPT-IN (D1_SCRIPTS_KILLS_FROM_ALIVE): kills derived from squad_alive drops; undefined (nothing changes) unless asked for.
+    this.kills = options.killsFromAlive ? this.makeKills(options.killsGate) : undefined;
+    // OPT-IN (D1_AH_SCRIPTS_ARENA_ASSIST): undefined (nothing changes) unless asked for, and for a world with none of its rows.
+    this.arena = arenaAssist() && !this.standIn
+      ? new ArenaAssist({
+          bundles: this.bundles,
+          types: this.types,
+          itemKey: this.api.itemKey,
+          fnv1: this.api.fnv1,
+          reportObjectAlive: (row, alive) => this.runtime.reportObjectAlive(row, alive),
+          log: (line) => this.log(line),
+        })
+      : undefined;
+    if (this.arena && !this.arena.active) this.arena = undefined;
+    // OPT-IN (D1_SCRIPTS_DEFAULT_TASK): a default task for placed squads that have an objective and no task; undefined (nothing changes) unless asked for.
+    // OPT-IN (D1_SCRIPTS_DEFAULT_OBJECTIVE = "1" | "base"): the same hook also gives a placed squad with no objective one (and so a task, whether or not the task knob is on).
+    // OPT-IN (D1_SCRIPTS_NEAREST_ORDERS): precomputed nearest-area orders (tools/nearest-orders.mjs), through the same hook.
+    // OPT-IN (D1_SCRIPTS_KNOWN_ORDERS): the orders squads are known to be placed with, ahead of every rule above, through the same hook.
+    this.defaultTask = (options.defaultTask || options.defaultObjective || options.nearestOrders || options.knownOrders) && !this.standIn
+      ? new DefaultTask({
+          bundles: this.bundles,
+          first: false, // rule "first" is our guess and sent squads to the wrong room (src/default_task.mjs)
+          fnv1: this.api.fnv1,
+          log: (line) => this.log(line),
+          objectiveMode: options.defaultObjective || undefined,
+          known: options.knownOrders,
+          orders: options.nearestOrders,
+          tasks: Boolean(options.defaultTask),
+          types: this.types,
+        })
+      : undefined;
+    // Missing = no client count this placement. A value records whether any
+    // count was positive. Only incoming squad_alive messages populate this:
+    // assist also calls reportSquadAlive directly with synthetic counts.
+    this.squadReports = new Map();
+    // LAB ONLY: what the assist synthesised for a squad (item key -> true). Never the client's.
+    this.assistReports = new Map();
+    // What the generated waits read (natives56578.mjs held_down(), reports_flowing()): when a squad that was reported alive was
+    // reported at 0 (key -> script seconds; a count above 0 or a new placement drops it), and whether any squad has been reported alive since
+    // the world began (a hard wipe starts it again). Only incoming squad_alive messages set them, never the assist.
+    this.squadDown = new Map();
+    this.reportFlow = { on: false };
+    // Player monitors (item keys) the client has reported anyone in: what was_entered() answers. A hard wipe forgets them.
+    this.entered = new Set();
+    // Squads the client never gave a live count but whose record state it reported (squad_state): key -> "up" after a state 2 or 3,
+    // "down" after a later state 1. Only for squads with no squad_alive at all; a squad with counts is decided by its counts.
+    this.stateOnly = new Map();
+    // D1_AH_SCRIPTS_SQUAD_COUNTS: per squad, since its latest placedAt: did the client report it up (state 2 or 3), and
+    // did it send a count. Key -> {placedAt, up, counted}.
+    this.sincePlaced = new Map();
     this.runtime = new Runtime({
       bundles: this.bundles,
       clock: { activityTicks: () => this.now },
       log: (line) => this.log(line),
+      // The activity host encodes only the reference of navPoints[0]; the export has no positions, so none are given.
+      navPoints: this.bundles.flatMap((t) =>
+        t.rows.filter((r) => r.typeId === this.types.NavPoint).map((r) => ({ bundle: t.bundle, typeIndex: r.typeIndex }))
+      ),
       onActivityComplete: () => this.activityComplete(),
       onActivityFlag: (hash, active) =>
         this.out.push({ active, hash: hash >>> 0, type: "activity_flag" }),
-      onItemChange: (change) => this.changes.push(change),
-      onItemsCleared: (items) =>
-        this.out.push({ items: items.map((i) => ({ ...i })), type: "rows_cleared" }),
+      onItemChange: (change) => {
+        if (change.kind === "passenger" && memberStates()) change = this.passengerChange(change);
+        change = this.rowReports?.outgoing(change) ?? change;
+        this.changes.push(this.defaultTask ? this.defaultTask.apply(change) : change);
+        this.kills?.onChange(change, this.types.Squad);
+        this.rowReports?.changed(change);
+        if (change.kind === "squad" && squadCounts() && change.state?.placedAt != null) {
+          const key = this.api.itemKey(change.item.bundle, change.item.typeIndex);
+          if (this.sincePlaced.get(key)?.placedAt !== change.state.placedAt) {
+            this.sincePlaced.set(key, { placedAt: change.state.placedAt, up: false, counted: false });
+            this.namedMembers?.placed(change.item);
+          }
+        }
+        if (change.kind === "actor" && memberStates()) {
+          const key = this.api.itemKey(change.item.bundle, change.item.typeIndex);
+          const command = change.state.commandScript;
+          if (change.state.placed === false || change.state.enabled === false) {
+            this.actorCommands.delete(key);
+          } else if (command) {
+            const generation = change.state.incarnation ?? 1;
+            const previous = this.actorCommands.get(key);
+            if (previous && previous.generation !== generation) {
+              const record = this.runtime?.world.at(key);
+              if (record) delete record.actorCommandScript;
+            }
+            this.actorCommands.set(key, {
+              generation,
+              cookie: command.cookie,
+              wireCookie: command.cookie & 0x7fffffff,
+              length: command.atoms.length,
+              reportedPc: previous?.generation === generation && previous.cookie === command.cookie ? previous.reportedPc : undefined,
+            });
+          } else if (change.state.incarnation !== undefined && this.actorCommands.get(key)?.generation !== change.state.incarnation) {
+            this.actorCommands.delete(key);
+          }
+        }
+      },
+      onItemsCleared: (items) => {
+        for (const row of items) {
+          this.rowReports?.forget(row);
+          if (row.typeId === this.types.Actor) this.actorCommands.delete(this.api.itemKey(row.bundle, row.typeIndex));
+          if (row.typeId === this.types.Squad) {
+            this.squadReports.delete(this.api.itemKey(row.bundle, row.typeIndex));
+            this.assistReports.delete(this.api.itemKey(row.bundle, row.typeIndex));
+            this.squadDown.delete(this.api.itemKey(row.bundle, row.typeIndex));
+            this.stateOnly.delete(this.api.itemKey(row.bundle, row.typeIndex));
+          }
+        }
+        this.kills?.onCleared(items);
+        this.defaultTask?.reset();
+        this.out.push({ items: items.map((i) => ({ ...i })), type: "rows_cleared" });
+      },
       onPhaseStarted: (decl) => this.phaseStarted(decl),
       phaseProgress: {
         read: () => this.phaseIndex,
@@ -153,8 +302,58 @@ export class ActivitySession {
       tickSeconds: 1 / this.tickHz,
       types: this.types,
     });
+    if (carriersOn()) dropsRunOn(this.runtime);
+    bindSquadReports(this.runtime, this.squadReports, this.api.itemKey, this.assistReports, {
+      down: this.squadDown, entered: this.entered, flow: this.reportFlow, stateOnly: this.stateOnly,
+    });
+    // Only in the activities of D1_AH_SCRIPTS_ROWS_ACTIVITIES: what the client reports of a row beyond what BullShcript keeps,
+    // a killed thread that runs no more, and a player who lives again (lives()).
+    if (rowsOn()) {
+      stopKilledThreads(this.runtime.scheduler);
+      this.rowReports = new RowReports(this.runtime, this.types, this.api.itemKey, this.namedMembers, splitSquads() ? this.squadCells() : undefined);
+      // A member placed anew with its squad: what was reported of the one before says nothing of it.
+      if (this.namedMembers) this.namedMembers.onPlaced = (bundle, typeIndex) => this.rowReports.members.delete(this.api.itemKey(bundle, typeIndex));
+    }
+    // OPT-IN (D1_AH_SCRIPTS_CARRIERS): what a carrier drops is carried until the client says that the drop is done.
+    this.carriers = carriersOn() && this.namedMembers
+      ? new Carriers(this.types, this.namedMembers, { reset: (row) => this.runtime.reportActorDropAck(row, 0, false) })
+      : undefined;
+    if (this.carriers) this.rowReports.onPlacing = (row, verb) => this.carriers.placed(row, verb);
+    this.letGo = [];
+    // OPT-IN (D1_SCRIPTS_EARLY_TRIGGERS): unset, nothing is installed.
+    this.earlyTriggers = options.earlyTriggers ? keepEarlyTriggers(this.runtime, (line) => this.log(line)) : undefined;
     // LAB ONLY (D1_AH_SCRIPTS_ASSIST): unset, nothing is installed.
     this.assist = options.assist ? new Assist(this, options.assist) : undefined;
+  }
+
+  // The squad rows' import identifiers (the content export's importIdent), by item key.
+  makeKills(gate) {
+    const idents = new Map();
+    for (const tag of this.bundles) {
+      for (const row of tag.rows) {
+        if (row.typeId === this.types.Squad && row.importIdent !== undefined && row.importIdent !== 0) {
+          idents.set(keyOf({ bundle: tag.bundle, typeIndex: row.typeIndex }), Number(row.importIdent) >>> 0);
+        }
+      }
+    }
+    return new KillsFromAlive({
+      // If BullShcript's internals have changed, say so and fall back to its own route: a mission must not stop on this.
+      creditRow: (key, ident) => {
+        try {
+          creditRowKill(this.runtime, key, ident);
+        } catch (error) {
+          this.log(`kills-from-alive: ${key} not credited to its row (${error.message}); reported by identifier instead`);
+          this.runtime.reportSquadKill(ident);
+        }
+      },
+      identOf: (key) => idents.get(key),
+      kill: (details) => this.runtime.reportKill(details),
+      log: (text) => this.log(text),
+      // The host's own count of the rows carrying an identifier (the rows creditSharedKill chooses between).
+      sharedBy: (ident) => this.runtime.identSquads().get(ident)?.size ?? 0,
+      squadKill: (ident) => this.runtime.reportSquadKill(ident),
+      ...(gate ? { gate: KILLS_GATE } : {}),
+    });
   }
 
   log(line) {
@@ -288,10 +487,56 @@ export class ActivitySession {
     });
   }
 
+  // The runtime sends seat/release actions. Build 56578 applies a fresh generation for each.
+  passengerChange(change) {
+    const key = this.api.itemKey(change.item.bundle, change.item.typeIndex);
+    const generation = (this.passengerCommands.get(key)?.generation ?? 0) + 1;
+    const passenger = change.state.passenger ?? null;
+    this.passengerCommands.set(key, { generation, passenger, reported: false });
+    return {
+      ...change,
+      state: { generation, passenger },
+    };
+  }
+
+  // A carrier let these go: the scripts' own state of the squads no longer has them carried either.
+  land(changes) {
+    const { state } = this.runtime.context ?? {};
+    for (const { item, kind } of changes) {
+      const held = kind === "squad" ? state?.squad(item) : undefined;
+      if (held?.carried) state.setSquad(item, { ...held, carried: false });
+    }
+    this.letGo.push(...changes);
+  }
+
   // Item changes become one `rows` message; then the derived signals.
   collect() {
-    if (this.changes.length > 0) {
+    if (this.namedMembers) this.changes.push(...this.namedMembers.due(this.runtime.now));
+    if (this.carriers) this.land(this.carriers.overdue(this.now / this.tickHz));
+    if (this.changes.length > 0 || this.letGo.length > 0) {
+      this.arena?.apply(this.changes);
+      if (this.namedMembers) {
+        for (const line of this.namedMembers.apply(this.changes, this.runtime.now)) this.log(line);
+      }
+      if (this.carriers) this.changes = [...this.letGo.splice(0), ...this.carriers.apply(this.changes, this.now / this.tickHz)];
       const changes = this.changes.map((change) => {
+        if (change.kind === "playerObjective" && change.state.progress && progressCounters()) {
+          const { progress: { min, max }, ...state } = change.state;
+          if (!state.progressItem && Number.isInteger(min) && Number.isInteger(max)
+              && min >= -0x80000000 && min <= 0x7fffffff && max >= 0 && max <= 0x7fffffff) {
+            state.progress = { current: min, total: max };
+          }
+          return { ...change, state };
+        }
+        if (change.kind === "actor") {
+          return namedCommandAtoms(change);
+        }
+        if (change.kind === "loot") {
+          // The host matches pickup incidents against this; it is not part of the row.
+          const object = [...this.runtime.objects].find((o) => o.row && keyOf(o.row) === keyOf(change.item));
+          const material = object && (this.runtime.importIdentOf(object.row) ?? object.boundIdentifier);
+          return material === undefined ? change : { ...change, wire: { material } };
+        }
         if (change.kind !== "lifetime") {
           return change;
         }
@@ -324,7 +569,42 @@ export class ActivitySession {
     }
   }
 
+  // The squads of more than one cell: the bodies each cell has in the content.
+  squadCells() {
+    const cells = new Map();
+    for (const tag of this.bundles) {
+      for (const row of tag.rows ?? []) {
+        if (row.typeId === this.types.Squad && row.cells?.length > 1) cells.set(this.api.itemKey(tag.bundle, row.typeIndex), row.cells.map(Number));
+      }
+    }
+    return cells;
+  }
+
   // Runs one host message; returns the messages it produced, in order.
+  // The client's count for a squad (squad_alive), or one taken from its own reports (D1_AH_SCRIPTS_SQUAD_COUNTS).
+  squadAlive(row, rawCount) {
+    const r = this.runtime;
+    // A count of 0 does not hold while a named member of the squad last reported alive (named_members.mjs).
+    const count = this.namedMembers && squadCounts() ? this.namedMembers.squadCount(row, rawCount) : rawCount;
+    const key = this.api.itemKey(row.bundle, row.typeIndex);
+    const since = this.sincePlaced.get(key);
+    if (since) since.counted = true;
+    const wasAlive = this.squadReports.get(key) === true;
+    // A squad with a live count is decided by its counts from now on, even if its state came first (squad_state below).
+    this.stateOnly.delete(key);
+    // The report is written first: a count that rises from 0 reads as a new placement to the squad's body bookkeeping (natives56578.mjs
+    // drops the history then), and the client's own report must stay in it.
+    r.reportSquadAlive(row, count);
+    this.squadReports.set(key, count > 0 || wasAlive);
+    if (count > 0) {
+      this.reportFlow.on = true;
+      this.squadDown.delete(key);
+    } else if (wasAlive && !this.squadDown.has(key)) {
+      this.squadDown.set(key, this.runtime.now);
+    }
+    this.kills?.onAlive(keyOf(row), count, this.now / this.tickHz);
+  }
+
   handle(msg) {
     this.out = [];
     const r = this.runtime;
@@ -340,6 +620,8 @@ export class ActivitySession {
         this.assist?.scan();
         this.ticks += 1;
         this.collect();
+        const assisted = this.arena?.tick(r.now) ?? [];
+        if (assisted.length > 0) this.out.push({ changes: assisted, type: "rows" });
         const done = { now: this.now, ticks: this.ticks, time: r.now, type: "tick_done" };
         if (msg.threads) {
           done.threads = r.debugSnapshot().threads;
@@ -383,6 +665,7 @@ export class ActivitySession {
         r.reportPlayerRespawned(String(msg.key));
         break;
       case "trigger":
+        this.earlyTriggers?.fired(this.api.itemKey(item(msg).bundle, item(msg).typeIndex));
         r.reportTriggerFired(item(msg));
         break;
       case "cinematic_finished":
@@ -395,8 +678,53 @@ export class ActivitySession {
         this.incident(msg);
         break;
       case "squad_alive":
-        r.reportSquadAlive(item(msg), Number(msg.count));
+        this.arena?.squadAlive(item(msg), Number(msg.count));
+        this.squadAlive(item(msg), Number(msg.count));
         break;
+      case "squad_state": {
+        // A squad's record state (host: script_bridge.rs SquadState). In one tester run on Our servers (15 Dec) eight squads that
+        // also reported counts showed state 1 only at or just after their last count fell to 0, never while a member stood, and a
+        // boss squad that never reported a count went 2, 3, then 1 as it was killed. So, for a squad with NO count from the client:
+        // a state 1 after a state 2 or 3 is taken as "reported alive, then reported at 0", and held_down() then measures it as usual.
+        // A state 2 or 3 after that stands it back up. Squads with counts ignore this message.
+        const row = item(msg);
+        const key = this.api.itemKey(row.bundle, row.typeIndex);
+        const state = Number(msg.state);
+        // D1_AH_SCRIPTS_SQUAD_COUNTS: a squad placed again (Devil's Lair's second rushers, sq_objective_fallen02e) went
+        // state 2, 3, then 1 with no count at all for that placement, and the refinery waited on it at "2 of 3". The
+        // client's own state 1 after 2 or 3 is "was up, now none" (as below for squads that never had a count): with no
+        // count since the squad's latest placement it goes in as the client's count of 0.
+        const since = squadCounts() ? this.sincePlaced.get(key) : undefined;
+        if (since && (state === 2 || state === 3)) since.up = true;
+        const zero = Boolean(since && state === 1 && since.up && !since.counted);
+        // The state is taken as before, then (D1_AH_SCRIPTS_SQUAD_COUNTS) the client's count of 0 from it.
+        stateOnly: {
+          // squad_alive drops the stateOnly entry, so this leaves every squad that has a count (in any message order) to its counts.
+          if (this.squadReports.has(key) && !this.stateOnly.has(key)) break stateOnly;
+          if (state === 2 || state === 3) {
+            if (this.stateOnly.get(key) === "down") {
+              // Remove only the zero inferred below. Without a client count, reads fall back to the placed roster.
+              const record = r.world.at(key);
+              if (record?.squadAlive === 0) delete record.squadAlive;
+              this.log(`squad ${key}: state ${state} again after state 1 (no count from the client): standing`);
+            }
+            this.stateOnly.set(key, "up");
+            this.squadDown.delete(key);
+          } else if (state === 1 && this.stateOnly.get(key) === "up") {
+            this.stateOnly.set(key, "down");
+            r.reportSquadAlive(row, 0);
+            this.squadReports.set(key, true);
+            this.reportFlow.on = true;
+            if (!this.squadDown.has(key)) this.squadDown.set(key, this.runtime.now);
+            this.log(`squad ${key}: no live count from the client; its state went to 1 after 2 or 3: taken as down (squad_state)`);
+          }
+        }
+        if (zero) {
+          this.log(`squad ${key}: state 1 after 2 or 3 with no count since its placement: the client's count of 0 from it`);
+          this.squadAlive(row, 0);
+        }
+        break;
+      }
       case "squad_combat":
         r.reportSquadCombatCount(item(msg), Number(msg.count));
         break;
@@ -412,8 +740,16 @@ export class ActivitySession {
       case "object_alive":
         r.reportObjectAlive(item(msg), Boolean(msg.alive));
         break;
+      case "squad_at_area":
+      case "squad_engaged":
+      case "hop_on":
+      case "object_held":
+      case "monitor_all":
+        this.rowReports?.take(msg, item(msg));
+        break;
       case "player_monitor":
         r.reportPlayerMonitor(item(msg), Number(msg.count));
+        if (Number(msg.count) > 0) this.entered.add(this.api.itemKey(item(msg).bundle, item(msg).typeIndex));
         break;
       case "health":
         r.reportHealth(item(msg), Number(msg.current), Number(msg.max));
@@ -428,7 +764,9 @@ export class ActivitySession {
         r.reportActorHealth(item(msg), Number(msg.fraction));
         break;
       case "actor_drop_ack":
+        if (this.carriers) msg.drop_id = this.carriers.scriptsDrop(item(msg), msg.drop_id);
         r.reportActorDropAck(item(msg), msg.drop_id, Boolean(msg.in_progress));
+        if (this.carriers) this.land(this.carriers.ack(item(msg), msg.drop_id, Boolean(msg.in_progress)));
         break;
       case "actor_standing":
         r.reportActorStanding(item(msg), msg.epoch, Boolean(msg.standing));
@@ -440,6 +778,54 @@ export class ActivitySession {
           pcReached: msg.pc_reached,
         });
         break;
+      case "actor_state": {
+        const row = item(msg);
+        if (this.namedMembers) msg.generation = this.namedMembers.scriptsOwn(row, msg.generation);
+        // A named member's own report is also its bound state for is_bound(), which reads only actor_bound, a
+        // report the host does not send: failed set = no unit (flag7), not set = bound (flag8). The client set
+        // failed when Devil's Lair's captain and each of its shanks died (56578, emulator bec4647), and only then.
+        if (memberStates() && typeof msg.failed === "boolean" && Number.isInteger(msg.generation) && msg.generation > 0) {
+          r.reportActorBound(row, msg.failed, !msg.failed);
+        }
+        if (memberStates() && typeof msg.failed === "boolean" && Number.isInteger(msg.generation) && msg.generation > 0) {
+          this.rowReports?.member(row, !msg.failed);
+        }
+        if (this.namedMembers && typeof msg.failed === "boolean") {
+          const again = this.namedMembers.reportMember(row, Number.isInteger(msg.generation) && msg.generation > 0 && !msg.failed);
+          if (again && squadCounts()) {
+            // The member went down after its squad's client count of 0 (named_members.mjs): that count goes in again.
+            this.log(`squad ${again.bundle}:${again.typeIndex}: its member went down after its count of 0: counted again`);
+            this.squadAlive(again, 0);
+          }
+        }
+        const command = this.actorCommands.get(this.api.itemKey(row.bundle, row.typeIndex));
+        if (command && msg.generation === command.generation && msg.cookie === command.wireCookie
+            && msg.failed === false && Number.isInteger(msg.pc) && msg.pc >= 0 && msg.pc <= command.length
+            && msg.pc >= (command.reportedPc ?? 0)) {
+          command.reportedPc = msg.pc;
+          // The heartbeat goes up while an atom runs: without it BullShcript takes a script that stays 6 s on its first
+          // atom (a long flight, a cast) for one that never started, and starts it over. A host that sends none leaves
+          // the runtime's existing value as it was.
+          const heartbeat = Number.isInteger(msg.heartbeat) ? msg.heartbeat : undefined;
+          r.reportActorCommandScript(row, { cookieRunning: command.cookie, heartbeat, pcReached: msg.pc });
+        }
+        break;
+      }
+      case "passenger_state": {
+        const row = item(msg);
+        const key = this.api.itemKey(row.bundle, row.typeIndex);
+        const command = this.passengerCommands.get(key);
+        const passenger = msg.passenger;
+        const expected = command?.passenger;
+        const matches = expected === null ? passenger === null
+          : expected && passenger && expected.bundle === passenger.bundle
+            && expected.typeId === passenger.typeId && expected.typeIndex === passenger.typeIndex;
+        if (command && command.generation === msg.generation && matches && !command.reported) {
+          command.reported = true;
+          this.log(`passenger ${key}: generation ${msg.generation} reported ${msg.passenger === null ? "empty" : "occupied"}`);
+        }
+        break;
+      }
       case "device":
         r.reportDeviceSense(item(msg), {
           position: Number(msg.position),
@@ -472,7 +858,23 @@ export class ActivitySession {
         break;
       }
       case "hard_wipe":
+        this.actorCommands.clear();
+        for (const command of this.passengerCommands.values()) command.reported = true;
+        this.squadReports.clear();
+        this.assistReports.clear();
+        this.squadDown.clear();
+        this.stateOnly.clear();
+        this.reportFlow.on = false;
+        this.entered.clear();
+        this.namedMembers?.wiped();
+        this.earlyTriggers?.wiped();
         r.resetCurrentPhase();
+        this.kills?.reset();
+        this.arena?.reset();
+        break;
+      case "sandbox":
+        // D1_SANDBOX: the host only sends it with the knob on; runSandbox checks every word and never throws.
+        runSandbox(this, Array.isArray(msg.args) ? msg.args : []);
         break;
       case "snapshot":
         this.out.push({ snapshot: r.debugSnapshot(), type: "snapshot" });
@@ -522,6 +924,17 @@ export class ActivitySession {
       this.soloKey = key ?? "0";
     }
     this.runtime.reportPlayerSpawned();
+    this.lives(key);
+  }
+
+  // Who spawns is not dead any more. The host sends a respawn as `player_spawned` too, never as `player_respawned`;
+  // without this a player's first death counts for the rest of the run, and a second one is never seen. It changes when
+  // `all_dead` is said, so it is kept to the activities it was seen in (rowsOn).
+  lives(key) {
+    if (!this.rowReports) return;
+    for (const k of key === undefined ? this.playerList().map((p) => p.characterKey) : [key]) {
+      this.runtime.reportPlayerRespawned(k);
+    }
   }
 
   // A skip request ends the cinematic once every player present asked (one
@@ -550,6 +963,11 @@ export class ActivitySession {
       case "player_spawned":
         this.spawned(msg.key === undefined ? undefined : String(msg.key));
         return;
+      case "player_resurrected":
+      case "self_resurrection":
+        // the report names nobody: with one player it can only be that one
+        if (this.playerList().length === 1) this.lives(msg.key === undefined ? undefined : String(msg.key));
+        break;
       case "cinematic_finished":
         if (msg.bundle !== undefined) {
           this.runtime.reportCinematicFinished(item(msg));
@@ -565,6 +983,8 @@ export class ActivitySession {
       default:
         break;
     }
+    this.arena?.incident(found.name);
+    if (found.name === "kill") this.kills?.onKillIncident(this.now / this.tickHz);
     this.runtime.reportClientIncident(found.hash >>> 0);
   }
 

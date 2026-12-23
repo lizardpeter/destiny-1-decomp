@@ -13,10 +13,10 @@
 # (sp_placement_kiosk, an object with its filter in enc_lowergarden_m07) is placed as the kiosk
 # starts and the objective is done once a player has used it (ours).
 
-act_mars_m07_lowergarden_goto sp_objective_goto
-act_mars_m07_lowergarden_objective sp_objective_glyphs
-act_mars_m07_lowergarden_objective sp_objective_kiosk
-act_mars_m07_lowergarden_goto sp_objective_heart_goto
+act_mars_m07_lowergarden_goto_nav sp_objective_goto
+act_mars_m07_lowergarden_objective_nav sp_objective_glyphs
+act_mars_m07_lowergarden_objective_nav sp_objective_kiosk
+act_mars_m07_lowergarden_goto_nav sp_objective_heart_goto
 encounter_handle enc_lowergarden_m07
 
 script init(): pass
@@ -34,7 +34,9 @@ script main():
     sp_objective_kiosk.announce()
     enc_lowergarden_m07.arm_kiosk()
     sleep_until(enc_lowergarden_m07.kiosk_used())
+    enc_lowergarden_m07.kiosk_disarm()
     sp_objective_kiosk.finish()
     sp_objective_heart_goto.announce()
     sleep_until(sp_objective_heart_goto.reached())
+    sleep_until(enc_lowergarden_m07.heart_door_opened())
     sp_objective_heart_goto.finish()

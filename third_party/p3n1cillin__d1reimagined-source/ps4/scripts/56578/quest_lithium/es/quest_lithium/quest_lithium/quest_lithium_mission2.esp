@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_lithium\quest_lithium\quest_lithium_mission2.esp
+#
+# Phase 2, lithium_mesa_goto_phase: the way to the mesa (inferred from its name, goto, mesa). One
+# objective, lithium_goto_mesa_objective (an incoming and a completion line, a trigger with its
+# volume and a nav point): done when its trigger has fired (inferred; in game this wait would
+# stall if the trigger never fires).
+
+quest_lithium_goto_nav lithium_goto_mesa_objective
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    lithium_goto_mesa_objective.announce()
+    sleep_until(lithium_goto_mesa_objective.reached())
+    lithium_goto_mesa_objective.finish()

@@ -19,5 +19,6 @@ script complete(): pass
 script main():
     pf_goto_throne.announce()
     enc_ketch_m06.begin_approach()
+    pt_goto_throne.reset()
     sleep_until(pt_goto_throne.is_triggered())
     pf_goto_throne.finish()

@@ -34,6 +34,7 @@ pub struct SaleRule {
     pub refund_limit: u32,
     pub required_level: u32,
     pub failure_mask: u32,
+    pub quantity: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +74,13 @@ pub const FLAG_EXCLUSIVE: u8 = 8;
 
 pub const TIER_LEGENDARY: u8 = 5;
 pub const TIER_EXOTIC: u8 = 6;
+
+impl Tables {
+    /// Every source some engram has: the sources an engram can decode from.
+    pub fn engram_sources(&self) -> std::collections::HashSet<u32> {
+        self.items.iter().filter(|(_, r)| r.item_type == 8).filter_map(|(c, _)| self.sources.get(c)).flatten().copied().collect()
+    }
+}
 
 impl ItemRow {
     pub fn instanced(&self) -> bool {
@@ -138,7 +146,11 @@ pub struct Tables {
     pub vendors: BTreeMap<u8, VendorRow>,
     pub rules: HashMap<(u8, u16), SaleRule>,
     pub categories: HashMap<(u8, u16), Category>,
+    /// Inventory packages (`packages.tsv`): content -> (the vendor listing what it gives, opened from the inventory).
+    pub packages: HashMap<u16, (u8, bool)>,
     pub items: HashMap<u16, ItemRow>,
+    /// The manifest sourceHashes of an item (absent: none), by content index.
+    pub sources: HashMap<u16, Vec<u32>>,
     pub bounties: HashMap<u16, BountyRow>,
     /// Reward pseudo-item content -> (its hash, its name).
     pub reward_items: HashMap<u16, (u32, String)>,
@@ -146,6 +158,9 @@ pub struct Tables {
     /// By engram content index.
     pub engrams: HashMap<u16, EngramRow>,
     pub decode_sales: HashMap<(u8, u16), u16>,
+    /// An opened engram (what a decode sale gives, the manifest's "decrypt" items) -> the sealed one it takes.
+    /// Only a sealed engram can be held: the game offers no way to decrypt an opened one.
+    pub sealed_engrams: HashMap<u16, u16>,
     pub activities: BTreeMap<u16, ActivityRow>,
     /// reward set -> (items using it, client tier byte, bucket).
     pub dismantle_sets: HashMap<i32, (u32, u8, u8)>,
@@ -193,6 +208,7 @@ impl Tables {
             }
             t.rules.insert((n(r[0]), n(r[1])), SaleRule {
                 category: n(r[2]), refund_policy: n(r[3]), refund_limit: n(r[4]), required_level: n(r[5]), failure_mask: n(r[6]),
+                quantity: r.get(7).map_or(1, |v| n(v)),
             });
         }
         for r in rows(include_str!("../data/social/vendor-categories.tsv")) {
@@ -203,6 +219,11 @@ impl Tables {
                 quantity: n(r[2]), hide: r[3] == "1", title: r.get(5).copied().unwrap_or("").to_string(),
             });
         }
+        for r in rows(include_str!("../data/social/packages.tsv")) {
+            if r.len() >= 3 {
+                t.packages.insert(n(r[0]), (n(r[1]), r[2] == "1"));
+            }
+        }
         for r in rows(include_str!("../data/social/items.tsv")) {
             if r.len() < 9 {
                 continue;
@@ -212,6 +233,9 @@ impl Tables {
                 bucket: n(r[1]), tier: n(r[2]), class: n(r[3]), flags: n(r[4]), max_stack: n(r[5]), item_type: n(r[6]),
                 action, reward_set: r[8].parse().unwrap_or(-1),
             });
+            if let Some(src) = r.get(9).filter(|s| **s != "-") {
+                t.sources.insert(n(r[0]), src.split(',').filter_map(|h| h.parse().ok()).collect());
+            }
         }
         for r in rows(include_str!("../data/social/bounties.tsv")) {
             if r.len() < 6 {
@@ -238,6 +262,7 @@ impl Tables {
                 });
             }
         }
+        let sales = crate::vendor::parse_sales(include_str!("../../../../fixtures/56578/vendor/vendor-sales.tsv"));
         for r in rows(include_str!("../data/social/engrams.tsv")) {
             if r.len() < 6 {
                 continue;
@@ -246,6 +271,9 @@ impl Tables {
             let e = EngramRow { vendor: n(r[0]), sale: n(r[1]), engram: n(r[2]), tier: n(r[3]),
                                 bucket: (b >= 0).then_some(b as u8), class: n(r[5]) };
             t.decode_sales.insert((e.vendor, e.sale), e.engram);
+            if let Some(&(sealed, _, _)) = sales.get(&(e.vendor, e.sale)).and_then(|s| s.costs.first()) {
+                t.sealed_engrams.insert(e.engram, sealed);
+            }
             t.engrams.entry(e.engram).or_insert(e);
         }
         for r in rows(include_str!("../data/social/activities.tsv")) {
@@ -324,6 +352,8 @@ mod tests {
         assert_eq!(t.activities[&0].name, "Tower");
         assert!(t.bounties.values().any(|b| b.item_type == 4 && !b.objectives.is_empty()));
         assert!(!t.engrams.is_empty());
+        assert_eq!(t.sealed_engrams.len(), t.engrams.len(), "every opened engram has its sealed one");
+        assert!(t.sealed_engrams.values().all(|s| !t.sealed_engrams.contains_key(s)), "no engram is both");
         assert_eq!(t.reward_items.values().find(|r| r.1 == "Experience").map(|r| r.0), Some(3006793116));
     }
 

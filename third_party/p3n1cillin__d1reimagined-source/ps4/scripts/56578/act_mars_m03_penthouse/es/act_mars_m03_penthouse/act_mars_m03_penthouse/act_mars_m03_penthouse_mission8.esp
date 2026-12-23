@@ -8,21 +8,45 @@
 # the close touch the rows o_penthouse_ai_dummy, o_ghost_bottom_cage, o_ghost_top_cage and the
 # interaction's object: what that does is not written. The mission then ends, by our choice
 # (nothing observed says how the close ends it): the lifetime ends the game after the results (30
-# follows the #506 scripts' usage, unverified; the restored scripts were not read for this
-# folder).
+# follows the #506 scripts' usage, unverified).
 
-act_mars_m03_penthouse_objective pf_objective_penthouse_interact
+act_mars_m03_penthouse_objective_nav pf_objective_penthouse_interact
+object o_penthouse_ai_dummy
+object o_ghost_bottom_cage
+object o_ghost_top_cage
 act_mars_m03_penthouse_interact pf_placement_penthouse_interact
 
 script init(): pass
 
 script complete():
-    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified; the restored scripts were not read
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
+
+def user_import():
+    pf_placement_penthouse_interact.bind_listener("0x77AC10E6")
 
 script main():
+    o_penthouse_ai_dummy.create()
     pf_objective_penthouse_interact.announce()
     pf_placement_penthouse_interact.arm()
     sleep_until(pf_placement_penthouse_interact.used())
+    pf_placement_penthouse_interact.disarm()
+    # the node lights, the dummy and the Ghost's cages follow the use (the values, the order and the waits are the reference notes' of the 2014 build, v41375, not the 56578 build's)
+    sleep(0.8)
+    pf_placement_penthouse_interact._object.set_device_position(0.89)
+    sleep(0.9)
+    o_penthouse_ai_dummy.set_device_position(1)
+    o_ghost_bottom_cage.create()
+    o_ghost_bottom_cage.set_device_position(0)
+    sleep(6)
+    o_ghost_top_cage.create()
+    o_ghost_top_cage.set_device_position(0)
+    sleep(3.8)
+    o_ghost_bottom_cage.set_device_position(1)
+    o_ghost_top_cage.set_device_position(1)
+    pf_placement_penthouse_interact._object.set_device_position(1)
+    sleep(1)
+    o_ghost_bottom_cage.delete_object()
+    o_ghost_top_cage.delete_object()
+    sleep(3.4)
     pf_objective_penthouse_interact.finish()
-    sleep(3)  # open value: ours
     set_activity_complete()
