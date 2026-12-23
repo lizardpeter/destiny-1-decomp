@@ -33,9 +33,7 @@
 #include "backend/vertex_layouts.h"
 #include "engine/gfx/device_context.h"
 #include "settings.h"
-#ifdef D1_FRONTEND_SDL
 #include "frontend.h"
-#endif
 #include "hle.h"
 #include "os.h"
 #include "frame_telemetry.h"
