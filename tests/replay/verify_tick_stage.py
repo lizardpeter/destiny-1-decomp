@@ -1,0 +1,44 @@
+"""engine/frame/tick_stage.cpp (tick_end_stage, 0074ce50) against the original (native replay, replay.py), and its
+enhanced override (P0130: the tick's effects advance by a tick's length, not the frame's).
+
+All 61 functions it calls are recorders. Random frame times (none, not a number), flags, answers and a first call of
+its static: the same calls with the same arguments in the same order, and the same state after. The enhanced one: the
+same, but the four effects are given the game time's seconds per tick.
+"""
+import ctypes as C
+import struct
+import sys
+
+import replay
+
+FUNCTIONS = [("ps4-0133", "0074ce50", "tick_end_stage")]
+CASES = 40000
+
+
+def main(eboot):
+    with replay.tempdir() as tmp:
+        lib = replay.build("tick_stage_probe.cpp", tmp, [
+            "evil/shared/engine/source/engine/frame/tick_stage.cpp",
+            "../enhanced/evil/shared/engine/source/engine/frame/tick_stage.cpp"])
+        lib.probe_fn.restype = lib.probe_run.restype = C.c_uint64
+        lib.probe_va.restype = C.c_uint32
+        lib.probe_run.argtypes = [C.c_uint64, C.c_uint64, C.POINTER(C.c_uint64)]
+        lib.probe_report.restype = C.c_char_p
+        with replay.map_image(eboot) as mem:
+            for i in range(lib.probe_count()):
+                va = lib.probe_va(i)
+                mem[va:va + 12] = b"\x48\xb8" + struct.pack("<Q", lib.probe_fn(i)) + b"\xff\xe0"
+            guard = C.c_uint64(0x5151)
+            struct.pack_into("<Q", mem.view, 0x01a1f100, C.addressof(guard))
+            ticked = C.c_uint64()
+            bad = lib.probe_run(mem.addr + 0x74ce50, CASES, C.byref(ticked))
+            if bad:
+                raise AssertionError(f"tick_end_stage case {bad - 1}: " + lib.probe_report().decode())
+            if ticked.value < CASES // 20:
+                raise AssertionError(f"only {ticked.value} cases with a full tick")
+            print(f"tick_end_stage: {CASES} cases identical ({ticked.value} with the tick's effects), faithful and "
+                  "enhanced", flush=True)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])
