@@ -10,6 +10,7 @@
 #if D1_WINDOWS
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "crash_filter.h"
 #else
 #include <asm/prctl.h>
 #include <pthread.h>
@@ -40,7 +41,8 @@
 namespace d1 {
 
 // ------------------------------------------------------------------ logging
-static std::mutex g_log_mutex;
+// (recursive: the crash handler reports a fault that happened inside log, a bad %s, on the same thread)
+static std::recursive_mutex g_log_mutex;
 static FILE* g_log_file = nullptr;
 void log_to_file(const std::string& path) {
     std::lock_guard lk(g_log_mutex);
@@ -1092,6 +1094,13 @@ static LONG CALLBACK on_exception(EXCEPTION_POINTERS* ep) {
     const char* what = exception_name(code);
     if (!what) return EXCEPTION_CONTINUE_SEARCH;
     const CONTEXT* c = ep->ContextRecord;
+    if (const std::wstring module = foreign_module(reinterpret_cast<const void*>(c->Rip)); !module.empty()) {
+        // (a driver's or an overlay's own: most catch them. If this one doesn't, on_unhandled has the rest, or Windows ends
+        // the game and this is the log's last line.)
+        static std::atomic<int> told{0};
+        if (told.fetch_add(1) < 16) log("%s at %#llx in %ls (address %p), left to it", what, (unsigned long long)c->Rip, module.c_str(), addr);
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
     log("\n=== %s at %s (fault address %p) thread %u ===", what, describe_addr(c->Rip).c_str(), addr, gettid32());
     const uint64_t regs[16] = {c->R8, c->R9, c->R10, c->R11, c->R12, c->R13, c->R14, c->R15,
                                c->Rdi, c->Rsi, c->Rbp, c->Rbx, c->Rdx, c->Rax, c->Rcx, c->Rsp};

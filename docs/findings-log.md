@@ -2518,3 +2518,14 @@ scripts drive it.
 - **Friends on the backend** are the players it knows. A friend's presence holds the fireteam session's 78 bytes of keys.
 - **Two instances** (friends of each other through the backend): each lists the other, sessions are made, read, joined and left
   under the backend's ids, and the fireteam forms, with no toolkit in the process.
+
+## 2026-12-23: what could go wrong on Windows, looked for
+
+- The backend wrote account.json in place at every look at an account, and is killed with the game (job object): killed 25 times
+  while saving a 400 KB account, 11 times the file was cut short, read as an empty account at the next start and written over.
+  Now 0 of 25 (backend/src/saved.rs). Damaged files are kept as account.json.damaged<n>, a copy at most a minute old is account.json.bak.
+- VirtualFree(p, 0, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER) is refused (error 87) under Wine; the size must be given, as in
+  Microsoft's own example. Nothing the engine released was released.
+- pick_va only went on: after 16 GiB of pages in all it reached the executable at 0x800000000.
+- Wine 9 commits every thread's whole stack, so it hides missing stack probes: see "to look at" below.
+- Not confirmed, not changed: std::thread stacks on real Windows start with 4 KB committed; the game's code has no stack probes. Only FileDeviceCallback runs game code on such a thread (000f58d0, small frames today). If more is ever run there: commit the stack in enter_engine_thread.

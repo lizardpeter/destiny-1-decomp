@@ -1,6 +1,7 @@
 #include "settings.h"
 
 #include <cctype>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -10,6 +11,7 @@
 #include <sstream>
 
 #include "hle.h"
+#include "patient_file.h"
 
 namespace d1 {
 
@@ -269,12 +271,11 @@ static void read_lines(std::istream& in, F&& setting) {
 static std::mutex g_mouse_mutex;
 static MouseSettings g_mouse;
 static std::filesystem::file_time_type g_mouse_file_time;
-static void set_mouse_settings(const MouseSettings& m) {
-    std::error_code ec;
-    const auto time = std::filesystem::last_write_time(g_path, ec);
+// time: the file's before it was read (what is saved while it is read is read the next time)
+static void set_mouse_settings(const MouseSettings& m, std::filesystem::file_time_type time) {
     std::lock_guard lock(g_mouse_mutex);
     g_mouse = m;
-    if (!ec) g_mouse_file_time = time;
+    g_mouse_file_time = time;
 }
 MouseSettings mouse_settings() {
     std::lock_guard lock(g_mouse_mutex);
@@ -293,16 +294,23 @@ void reload_mouse_settings() {
     read_lines(in, [&](const std::string& k, const std::string& v) { apply_mouse_setting(m, k, v); });
     log("settings: %s changed, mouse settings read again", g_path.c_str());
     finish_mouse_settings(m);
-    set_mouse_settings(m);
+    set_mouse_settings(m, time);
 }
 
 void load_settings(const std::string& path) {
     g_path = path;
-    std::ifstream in(g_path);
-    if (!in) {
-        std::ofstream(g_path) << kDefaultFile;
-        in.open(g_path);
-    }
+    // (only where there is none: one that can't be read just now is the player's all the same)
+    std::error_code ec;
+    if (!std::filesystem::exists(g_path, ec) && !ec) std::ofstream(g_path) << kDefaultFile;
+    std::ifstream in;
+    patiently(ec, [&](std::error_code& why) {
+        errno = 0;
+        in.clear(), in.open(g_path);
+        why = in ? std::error_code() : std::error_code(errno ? errno : EIO, std::generic_category());
+        return 0;
+    });
+    if (!in) log("settings: %s can't be read (%s): it is left as it is, and the defaults are used", g_path.c_str(), ec.message().c_str());
+    const auto file_time = std::filesystem::last_write_time(g_path, ec);
     read_lines(in, apply_setting);
     auto& s = g_settings;
     if (const char* v = getenv("D1_GAME_DIR")) s.game_dir = v;
@@ -335,7 +343,7 @@ void load_settings(const std::string& path) {
     if (const char* v = getenv("D1_PROMPTS")) s.prompts = v;
     if (const char* v = getenv("D1_AIM")) s.aim_toggle = std::string(v) == "toggle";
     finish_mouse_settings(s.mouse);
-    set_mouse_settings(s.mouse);
+    set_mouse_settings(s.mouse, file_time);
     {
         bool ok = s.name.size() >= 3 && s.name.size() <= 16;
         for (char c : s.name) ok &= std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_';
