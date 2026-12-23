@@ -79,6 +79,10 @@ pub mod kind {
     pub const SEQUENCE: u8 = 5;
     /// An object (A 0x808007D9): a prop, a device, a pickup.
     pub const OBJECT: u8 = 4;
+    /// A named squad member (A 0x80800868, B 0x808005D9).
+    pub const ACTOR: u8 = 2;
+    /// Who is in a volume (A 0x808006EB: a player filter; B 0x808005C3: any, all, how many).
+    pub const PLAYER_MONITOR: u8 = 28;
     /// A squad (A 0x8080071E; B 0x80800357, whose +0x0C counts the members in the squad's firing area, not the
     /// living: squads::Sense).
     pub const SQUAD: u8 = 1;
@@ -103,6 +107,7 @@ pub fn a_tag(kind: u8) -> Option<&'static str> {
         kind::SQUAD => Some(SQUAD_TYPE),
         kind::OBJECTIVE => Some(crate::squads::OBJECTIVE_TYPE),
         kind::SEQUENCE => Some(SEQUENCE_TYPE),
+        kind::PLAYER_MONITOR => Some("0x808006eb"),
         _ => None,
     }
 }
@@ -110,9 +115,72 @@ pub fn a_tag(kind: u8) -> Option<&'static str> {
 /// An object's A type and the typed value of a device command in its command list.
 pub const OBJECT_TYPE: &str = "0x808007d9";
 pub const DEVICE_COMMAND_TYPE: u32 = 0x8080_279A;
+/// The typed value of an interactable's command in an object's command list, and of its latch in the
+/// object's sense.
+pub const INTERACTABLE_COMMAND_TYPE: u32 = 0x8080_2140;
+pub const INTERACTABLE_SENSE_TYPE: i64 = 0x8080_2021;
 
 pub const SQUAD_TYPE: &str = "0x8080071e";
 pub const SEQUENCE_TYPE: &str = "0x808029a1";
+
+/// The facts sequence and object rows' host definitions give a host (tools/packages/sensor_hosts.py).
+struct HostTables {
+    /// how long a sequence lasts in seconds: 0 has no end, None has nothing to play
+    sequences: BTreeMap<RowKey, Option<f32>>,
+    /// the object rows with each identifier the client's `interaction` incident can carry
+    identifiers: BTreeMap<u32, Vec<RowKey>>,
+    /// objects the client neither senses nor names: nothing it sends says one was used
+    silent: BTreeSet<RowKey>,
+}
+
+fn host_tables() -> &'static HostTables {
+    static T: std::sync::OnceLock<HostTables> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        let rows = |text: &'static str, kind| {
+            text.lines().filter(|l| l.starts_with("0x")).map(move |l| {
+                let f: Vec<&str> = l.split('\t').collect();
+                (RowKey { group: hex(f[0]).expect("group"), kind, index: f[1].parse().expect("index") }, f[2], f.get(3) == Some(&"1"))
+            })
+        };
+        let mut sequences = BTreeMap::new();
+        for (k, s, _) in rows(include_str!("../../analysis/ps4-0133/worlds/sequences.tsv"), kind::SEQUENCE) {
+            // where two tags of a group disagree, the longer: a script that waits for it hears all of it
+            let s: Option<f32> = (s != "-").then(|| s.parse().expect("seconds"));
+            let e = sequences.entry(k).or_insert(s);
+            if s > *e {
+                *e = s;
+            }
+        }
+        let mut identifiers: BTreeMap<u32, Vec<RowKey>> = BTreeMap::new();
+        let mut silent = BTreeSet::new();
+        let mut heard = BTreeSet::new();
+        for (k, id, sensed) in rows(include_str!("../../analysis/ps4-0133/worlds/objects.tsv"), kind::OBJECT) {
+            if id != "-" {
+                identifiers.entry(hex(id).expect("identifier")).or_default().push(k);
+            }
+            // (an object can have a line for each of its group's tags)
+            if id == "-" && !sensed { &mut silent } else { &mut heard }.insert(k);
+        }
+        silent.retain(|k| !heard.contains(k));
+        HostTables { sequences, identifiers, silent }
+    })
+}
+
+/// How long a sequence lasts, in seconds: None when the packages have no such row, Some(None) when it has
+/// nothing to play, Some(Some(0.0)) when it does not end by itself.
+pub fn sequence_length(k: RowKey) -> Option<Option<f32>> {
+    host_tables().sequences.get(&k).copied()
+}
+
+/// The object rows that go by this identifier.
+pub fn identified(id: u32) -> &'static [RowKey] {
+    host_tables().identifiers.get(&id).map_or(&[], Vec::as_slice)
+}
+
+/// Whether the client can say that a player used this object: in its sense or by its identifier.
+pub fn use_is_reported(object: RowKey) -> bool {
+    !host_tables().silent.contains(&object)
+}
 
 /// A sequence's A value (`0x808029A1`, 32 bytes): `+0` the start in host frame stamps, `+4` the
 /// step (0xFF never played; a new value plays the sequence), `+8` an empty pair list, `+0x18` the
@@ -143,6 +211,8 @@ pub struct ObjectState {
     pub present: bool,
     /// set_device_position: (revision, position)
     pub device: Option<(i64, f32)>,
+    /// enable_all_players: anyone may use it
+    pub enabled: bool,
 }
 
 /// An object's A value (`0x808007D9`): `+0` incarnation, `+4` device revision, `+8` present,
@@ -153,18 +223,24 @@ pub struct ObjectState {
 /// activation); channel 2 alone, their later reading of a live capture (F52), left it closed here
 /// (a run stood at the barrier, (408.6, -788.2)). Their note: with every channel set the client
 /// snaps the device rather than moving it.
+///
+/// An interactable carries `0x80802140` {i8 mode, a player filter's row, i32 latch stamp, latch}. The client
+/// (`003c67b0`) keeps mode == 1 as "closed" and the filter; who may use the object is (not closed) xor (the
+/// filter, where there is one, holds the player) (`003c5550`). So mode 2 without a filter is everyone, and
+/// only an object with this command reports its use (`003c6f50`).
 pub fn object_value(o: &ObjectState) -> Value {
     let int = |v: i64| Some(Value::Int(v));
     let none_ref = Value::Struct(vec![int(NONE_HASH), int(-1), int(-1)]);
-    let commands = match o.device {
-        Some((revision, position)) => {
-            let channel = [int(revision), int(position as i64), Some(Value::Float(position))];
-            let channels: Vec<Option<Value>> = channel.iter().cycle().take(9).cloned().collect();
-            let typed = Value::Struct(vec![int(DEVICE_COMMAND_TYPE as i64), Some(Value::Struct(channels))]);
-            Value::Struct(vec![int(1), Some(Value::Array(vec![Some(typed)]))])
-        }
-        None => Value::Struct(vec![int(0), Some(Value::Array(Vec::new()))]),
-    };
+    let typed = |ty: u32, fields: Vec<Option<Value>>| Some(Value::Struct(vec![int(ty as i64), Some(Value::Struct(fields))]));
+    let mut commands = Vec::new();
+    if o.enabled {
+        commands.push(typed(INTERACTABLE_COMMAND_TYPE, vec![int(2), Some(none_ref.clone()), int(0), Some(Value::Bool(false))]));
+    }
+    if let Some((revision, position)) = o.device {
+        let channel = [int(revision), int(position as i64), Some(Value::Float(position))];
+        commands.push(typed(DEVICE_COMMAND_TYPE, channel.iter().cycle().take(9).cloned().collect()));
+    }
+    let commands = Value::Struct(vec![int(commands.len() as i64), Some(Value::Array(commands))]);
     Value::Struct(vec![
         int(o.incarnation.max(1)),
         int(o.device.map_or(0, |d| d.0)),
@@ -195,6 +271,9 @@ pub fn idle_value(kind: u8) -> Option<Value> {
         ])),
         // enabled, arming 0
         kind::PLAYER_TRIGGER => Some(Value::Struct(vec![b(true), int(0)])),
+        // No player filter: every player counts (`00129a00`). A zero name is not "no row" (`001076c0`), and
+        // a filter the client cannot find makes everyone eligible, on teams that do not exist too.
+        kind::PLAYER_MONITOR => Some(Value::Struct(vec![Some(Value::Struct(vec![int(NONE_HASH), int(-1), int(-1)])), int(0)])),
         _ => None,
     }
 }
@@ -812,6 +891,33 @@ pub fn squad_senses(data: &[u8]) -> Vec<(RowKey, crate::squads::Sense)> {
         .collect()
 }
 
+/// A player monitor's sense (`0x808005C3`, written by `00129a00`): whether any player is in its volume
+/// (`+0`) and how many (`+4`).
+pub fn monitor_sense(image: &Value) -> Option<(bool, i64)> {
+    let Value::Struct(f) = image else { return None };
+    match (f.first()?, f.get(2)?) {
+        (Some(Value::Bool(any)), Some(n)) => Some((*any, n.int())),
+        _ => None,
+    }
+}
+
+/// Whether an object's sense (`0x80800387`) says a player has used it: its component list (`+0x20`) then
+/// holds the interactable's latch, `0x80802021` {used, stamp} (`003c6f50`, set by `003c6c10` on use).
+pub fn object_used(image: &Value) -> bool {
+    let Value::Struct(f) = image else { return false };
+    let Some(Some(Value::Struct(list))) = f.get(4) else { return false };
+    let Some(Some(Value::Array(items) | Value::Struct(items))) = list.get(1) else { return false };
+    items.iter().flatten().any(|i| match i {
+        Value::Struct(t) => match (t.first(), t.get(1)) {
+            (Some(Some(ty)), Some(Some(Value::Struct(v)))) => {
+                ty.int() == INTERACTABLE_SENSE_TYPE && matches!(v.first(), Some(Some(Value::Bool(true))))
+            }
+            _ => false,
+        },
+        _ => false,
+    })
+}
+
 /// Message 6 (writer 0x2D0640): initial bit, u8 gen, a reserved bit, then entries {present bit,
 /// name 0x808004B1, B image (present bit + value, 0x2C9D20), u32 revision}.
 pub fn parse_sense(data: &[u8]) -> Option<Sense> {
@@ -985,7 +1091,7 @@ pub fn world_tables() -> Option<&'static WorldTables> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Reads a frame the way 0x2A1C40/0x2D0CD0 do, for the kinds written here.
@@ -1296,7 +1402,7 @@ mod tests {
 
     #[test]
     fn a_moved_device_carries_its_command() {
-        let v = object_value(&ObjectState { incarnation: 1, present: true, device: Some((1, 1.0)) });
+        let v = object_value(&ObjectState { incarnation: 1, present: true, device: Some((1, 1.0)), enabled: false });
         let mut w = BitWriter::default();
         invest::encode(&mut w, OBJECT_TYPE, &v);
         let bytes = w.finish();
@@ -1310,18 +1416,114 @@ mod tests {
         let Some(Value::Struct(list)) = &f[4] else { panic!("{:?}", f[4]) };
         assert_eq!(list[0].as_ref().unwrap().int(), 1);
         let Some(Value::Array(cmds)) = &list[1] else { panic!() };
-        let Some(Value::Struct(ch)) = &cmds[0] else { panic!("{:?}", cmds[0]) };
+        let Some(Value::Struct(typed)) = &cmds[0] else { panic!("{:?}", cmds[0]) };
+        assert_eq!(typed[0], Some(Value::Int(DEVICE_COMMAND_TYPE as i64)));
+        let Some(Value::Struct(ch)) = &typed[1] else { panic!("{:?}", typed[1]) };
         for c in 0..3 {
             assert_eq!(ch[3 * c].as_ref().unwrap().int(), 1, "revision");
             assert_eq!(ch[3 * c + 1].as_ref().unwrap().int(), 1, "position");
             assert!(matches!(ch[3 * c + 2], Some(Value::Float(p)) if p == 1.0));
         }
         // a created object with no device: an empty command list, and nothing left over
-        let v = object_value(&ObjectState { incarnation: 1, present: true, device: None });
+        let v = object_value(&ObjectState { incarnation: 1, present: true, device: None, enabled: false });
         let mut w = BitWriter::default();
         invest::encode(&mut w, OBJECT_TYPE, &v);
         let n = w.finish().len();
         assert!(n < bytes.len());
+    }
+
+    /// An object's commands as the client reads them back: (type, value).
+    fn commands(o: &ObjectState) -> Vec<(i64, Value)> {
+        let mut w = BitWriter::default();
+        invest::encode(&mut w, OBJECT_TYPE, &object_value(o));
+        let bytes = w.finish();
+        let mut r = BitReader::new(&bytes);
+        let Value::Struct(f) = invest::decode(&mut r, OBJECT_TYPE) else { panic!() };
+        assert!(!r.overrun);
+        let Some(Value::Struct(list)) = &f[4] else { panic!("{:?}", f[4]) };
+        let Some(Value::Array(items)) = &list[1] else { panic!() };
+        items
+            .iter()
+            .flatten()
+            .map(|i| match i {
+                Value::Struct(t) => (t[0].as_ref().unwrap().int(), t[1].clone().unwrap()),
+                v => panic!("{v:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_enabled_object_is_for_everyone() {
+        let on = ObjectState { incarnation: 1, present: true, device: None, enabled: true };
+        let c = commands(&on);
+        // mode 2 (not closed), no player filter, the latch at rest
+        let none = Value::Struct(vec![Some(Value::Int(NONE_HASH as u32 as i32 as i64)), Some(Value::Int(-1)), Some(Value::Int(-1))]);
+        let want = Value::Struct(vec![Some(Value::Int(2)), Some(none), Some(Value::Int(0)), Some(Value::Bool(false))]);
+        assert_eq!(c, [(INTERACTABLE_COMMAND_TYPE as i64, want)]);
+        // with a device both commands go, and an object nobody enabled carries none
+        let types: Vec<i64> = commands(&ObjectState { device: Some((1, 1.0)), ..on }).iter().map(|c| c.0).collect();
+        assert_eq!(types, [INTERACTABLE_COMMAND_TYPE as i64, DEVICE_COMMAND_TYPE as i64]);
+        assert!(commands(&ObjectState { enabled: false, ..on }).is_empty());
+    }
+
+    /// A message 6 with these rows' images.
+    pub(crate) fn sense_of(rows: &[(RowKey, Value)]) -> Vec<u8> {
+        let mut w = BitWriter::default();
+        w.bit(false);
+        w.bits(0, 8);
+        w.bit(false);
+        for (k, v) in rows {
+            w.bit(true);
+            invest::encode(&mut w, TYPE_NAME, &name_value(*k));
+            w.bit(true);
+            invest::encode(&mut w, b_tag(k.kind).unwrap(), v);
+            w.bits(1, 32);
+        }
+        w.bit(false);
+        w.finish()
+    }
+
+    /// An object's sense with these components: (type, members).
+    pub(crate) fn object_sense(components: &[(i64, Vec<Option<Value>>)]) -> Value {
+        let int = |v: i64| Some(Value::Int(v));
+        let items = components.iter().map(|(ty, f)| Some(Value::Struct(vec![int(*ty), Some(Value::Struct(f.clone()))]))).collect();
+        let list = Value::Struct(vec![int(components.len() as i64), Some(Value::Array(items))]);
+        Value::Struct(vec![int(1), Some(Value::Bool(true)), int(0), Some(Value::Struct(vec![int(0), int(0)])), Some(list)])
+    }
+
+    #[test]
+    fn a_used_object_and_a_monitor_are_read() {
+        let int = |v: i64| Some(Value::Int(v));
+        let object = RowKey { group: 0x41D6_1614, kind: kind::OBJECT, index: 46 };
+        let monitor = RowKey { group: 0x41D6_1614, kind: kind::PLAYER_MONITOR, index: 58 };
+        let latch = |used| (INTERACTABLE_SENSE_TYPE, vec![Some(Value::Bool(used)), int(0)]);
+        let device = (DEVICE_COMMAND_TYPE as i64, vec![int(1), int(1), Some(Value::Float(1.0)), int(1), int(1), Some(Value::Float(1.0)), int(1), int(1), Some(Value::Float(1.0))]);
+        let inside = Value::Struct(vec![Some(Value::Bool(true)), Some(Value::Bool(false)), int(2), int(0)]);
+        let data = sense_of(&[(object, object_sense(&[device.clone(), latch(true)])), (monitor, inside)]);
+        let s = parse_sense(&data).unwrap().entries;
+        assert_eq!((s[0].0, s[1].0), (object, monitor));
+        assert!(object_used(s[0].1.as_ref().unwrap()));
+        assert_eq!(monitor_sense(s[1].1.as_ref().unwrap()), Some((true, 2)));
+        // not used yet; a device alone
+        assert!(!object_used(&object_sense(&[device.clone(), latch(false)])));
+        assert!(!object_used(&object_sense(&[device])));
+    }
+
+    #[test]
+    fn lengths_and_identifiers_from_the_packages() {
+        let seq = |index| sequence_length(RowKey { group: 0x0DE8_0B0D, kind: kind::SEQUENCE, index });
+        // the Ghost's first line in Restoration (5.96 s in D1 Reimagined's export too); music without an end
+        assert_eq!(seq(3), Some(Some(5.96)));
+        assert_eq!(seq(1), Some(Some(0.0)));
+        assert_eq!(seq(999), None);
+        // an objective's incoming sequence with nothing in it (A Guardian Rises, obj_m0_phase00_m1)
+        let empty = host_tables().sequences.iter().filter(|(k, v)| k.group == 0x992B_B471 && v.is_none()).count();
+        assert!(empty > 5, "{empty}");
+        assert_eq!(identified(0x67FB_6149), [RowKey { group: 0x7029_BD3D, kind: kind::OBJECT, index: 38 }]);
+        assert!(identified(0x1234).is_empty());
+        // that one is not sensed but named; Fallen S.A.B.E.R.'s pod door is neither
+        assert!(use_is_reported(RowKey { group: 0x7029_BD3D, kind: kind::OBJECT, index: 38 }));
+        assert!(!use_is_reported(RowKey { group: 0x3E36_929D, kind: kind::OBJECT, index: 0 }));
     }
 
     #[test]
@@ -1366,6 +1568,14 @@ mod tests {
         assert_eq!(b0[1].as_ref().map(Value::int), Some(1));
         let Some(Value::Struct(b30)) = &blocks[30] else { panic!() };
         assert!(b30[0].is_none());
+    }
+
+    #[test]
+    fn a_monitor_goes_out_without_a_player_filter() {
+        assert_eq!(a_tag(kind::PLAYER_MONITOR), Some("0x808006eb"));
+        let Some(Value::Struct(f)) = idle_value(kind::PLAYER_MONITOR) else { panic!() };
+        let Some(Value::Struct(filter)) = &f[0] else { panic!() };
+        assert_eq!(filter[1..], [Some(Value::Int(-1)), Some(Value::Int(-1))]);
     }
 
     #[test]

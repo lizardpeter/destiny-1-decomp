@@ -686,6 +686,9 @@ pub struct Host {
     /// what the scripts have made of each squad, and what the client's senses say of it
     squads: std::collections::HashMap<crate::sensor::RowKey, crate::squads::Squad>,
     squad_life: std::collections::HashMap<crate::sensor::RowKey, crate::squads::Life>,
+    squad_tally: std::collections::HashMap<crate::sensor::RowKey, crate::squads::Tally>,
+    /// when the activity ends after its results (end_game)
+    ends_at: Option<std::time::Instant>,
     /// the groups the mission's scripts run: a squad of theirs is there only when they place it
     script_groups: std::collections::HashSet<u32>,
     /// each sequence's last step
@@ -719,6 +722,8 @@ impl Default for Host {
             arming: 0,
             squads: Default::default(),
             squad_life: Default::default(),
+            squad_tally: Default::default(),
+            ends_at: None,
             script_groups: Default::default(),
             logged_squad_sense: false,
             objects: Default::default(),
@@ -838,7 +843,13 @@ impl Host {
                             o.incarnation += 1;
                             o.present = true;
                         }
-                        ObjectOp::Destroy => o.present = false,
+                        // The client deletes an object it senses only when a higher incarnation comes,
+                        // and makes none while the row says it is not present (`001238f0`).
+                        ObjectOp::Destroy => {
+                            o.incarnation += 1;
+                            o.present = false;
+                        }
+                        ObjectOp::Enable => o.enabled = true,
                         ObjectOp::DevicePosition(p) => {
                             let revision = o.device.map_or(0, |d| d.0) + 1;
                             o.device = Some((revision, p));
@@ -895,7 +906,13 @@ impl Host {
                     self.send_squad(k);
                 }
                 Command::Phase(p, region) => info!("activity host: script phase {p} (region {region:?})"),
-                Command::EndGame => self.complete(),
+                Command::Complete => self.complete(),
+                Command::EndGame(after) => {
+                    if let Some(t) = self.rows.as_mut() {
+                        t.set_lifetime(crate::sensor::lifetime::RESULTS);
+                    }
+                    self.ends_at = Some(std::time::Instant::now() + std::time::Duration::from_secs_f64(after.max(0.0)));
+                }
             }
         }
     }
@@ -946,8 +963,59 @@ impl Host {
         }
     }
 
+    /// What the client's senses say of the scripts' monitors, used objects and named squad members.
+    fn script_senses(&mut self, data: &[u8]) {
+        use crate::sensor::kind;
+        let Some(w) = self.script.clone() else { return };
+        let Some(sense) = crate::sensor::parse_sense(data) else { return };
+        for (k, image) in sense.entries {
+            let Some(image) = image else { continue };
+            match k.kind {
+                kind::PLAYER_MONITOR => {
+                    if let Some(m) = crate::sensor::monitor_sense(&image) {
+                        if w.lock().unwrap().monitors.insert(k, m) != Some(m) {
+                            info!("activity host: monitor {:08X}/28/{}: {} inside", k.group, k.index, m.1);
+                        }
+                    }
+                }
+                kind::OBJECT => {
+                    if crate::sensor::object_used(&image) && w.lock().unwrap().used.insert(k) {
+                        info!("activity host: object {:08X}/4/{} used", k.group, k.index);
+                    }
+                }
+                kind::SQUAD => {
+                    let tally = self.squad_tally.entry(k).or_default();
+                    tally.sense(&image);
+                    let Some(s) = self.squads.get(&k) else { continue };
+                    let mut w = w.lock().unwrap();
+                    // a placement the host has not taken up yet: this sense is of the squad before it
+                    if w.commands.iter().any(|c| matches!(c, crate::script::Command::Place(p) | crate::script::Command::Respawn(p) if *p == k)) {
+                        continue;
+                    }
+                    let cells = crate::squads::cells(k).unwrap_or(0);
+                    for (member, cell) in crate::squads::members(k) {
+                        match tally.cell_alive(s, cells, cell) {
+                            Some(alive) => w.members_alive.insert(member, alive),
+                            None => w.members_alive.remove(&member),
+                        };
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     pub fn sensor_tick(&mut self) -> Vec<(u32, Vec<u8>)> {
         self.script_tick();
+        // Live, a played activity's lifetime went from results (6) to ended (7) 30 to 31 s later, which is the
+        // scripts' end_game(30); 7 opens the post-game screens (docs/activity-host-sensors.md).
+        if self.ends_at.is_some_and(|t| std::time::Instant::now() >= t) {
+            self.ends_at = None;
+            if let Some(t) = self.rows.as_mut() {
+                t.set_lifetime(crate::sensor::lifetime::ENDED);
+            }
+            info!("activity host: the activity has ended");
+        }
         if let (Some(since), Some(after)) = (self.live_since, complete_after()) {
             if !self.completed && self.kind != INSTANCE_PUBLIC && since.elapsed() >= after {
                 info!("activity host: D1B_COMPLETE_AFTER: completing {:.0} s after going active (research)", after.as_secs_f32());
@@ -1272,6 +1340,7 @@ impl Host {
                         }
                     }
                 }
+                self.script_senses(m.data);
                 for (k, sense) in crate::sensor::squad_senses(m.data) {
                     let life = self.squad_life.entry(k).or_default();
                     let before = *life;
@@ -1431,6 +1500,15 @@ impl Host {
                     info!("activity host: the player killed something ({})", names.join(", "));
                     crate::rewards::activity_event(crate::rewards::ActivityEvent::Kill { combatant: 0 });
                 }
+                // The object's sense says the same (`script_senses`), but not every usable object is sensed.
+                if incidents.contains(&INCIDENT_INTERACTION) {
+                    let id = interaction_identifier(&envelope.body);
+                    let rows: Vec<_> = id.map_or(&[][..], crate::sensor::identified).iter().filter(|k| self.script_groups.contains(&k.group)).collect();
+                    info!("activity host: the player used {:08X} ({rows:?})", id.unwrap_or(0));
+                    if let Some(w) = &self.script {
+                        w.lock().unwrap().used.extend(rows);
+                    }
+                }
                 for &t in &incidents {
                     if t == INCIDENT_PLAYER_SPAWNED_INITIAL || t == INCIDENT_PLAYER_SPAWNED {
                         // the scripts' all_players_are_ready: the player is in the world with a body
@@ -1568,6 +1646,92 @@ mod tests {
         assert_eq!(incident_name(566), "player_spawned");
         assert_eq!(incident_name(734), "any_kill");
         assert_eq!(incident_name(0), "unnamed");
+    }
+
+    #[test]
+    fn an_interaction_names_the_object_used() {
+        // 0x80802F35: who (99 bits) and where (204) come first, so the identifier is at bit 303
+        let mut w = BitWriter::default();
+        for _ in 0..303 {
+            w.bit(false);
+        }
+        w.bits(0x67FB_6149, 32);
+        w.bits(0, 64);
+        w.bits(0, 64);
+        assert_eq!(interaction_identifier(&w.finish()), Some(0x67FB_6149));
+        assert_eq!(interaction_identifier(&[0; 60]), None);
+        assert_eq!(interaction_identifier(&[0xFF; 4]), None, "cut short");
+    }
+
+    /// A host with these rows and a mission's scripts beside it.
+    fn scripted(rows: &[crate::sensor::RowKey]) -> (Host, crate::script::Shared) {
+        let declared: Vec<_> = rows.iter().map(|&key| crate::sensor::Declared { key, has_a: true, has_b: true }).collect();
+        let shared: crate::script::Shared = Default::default();
+        let mut h = Host::default();
+        h.script = Some(shared.clone());
+        h.rows = Some(crate::sensor::RowTable::new(0, &declared, rows[0].group));
+        (h, shared)
+    }
+
+    #[test]
+    fn a_deleted_object_goes_out_as_a_new_incarnation_that_is_not_there() {
+        use crate::script::{Command, ObjectOp};
+        let k = crate::sensor::RowKey { group: 0x10, kind: crate::sensor::kind::OBJECT, index: 1 };
+        let (mut h, w) = scripted(&[k]);
+        w.lock().unwrap().commands.extend([Command::Object(k, ObjectOp::Create), Command::Object(k, ObjectOp::Enable)]);
+        h.script_tick();
+        assert_eq!((h.objects[&k].incarnation, h.objects[&k].present, h.objects[&k].enabled), (1, true, true));
+        w.lock().unwrap().commands.push(Command::Object(k, ObjectOp::Destroy));
+        h.script_tick();
+        assert_eq!((h.objects[&k].incarnation, h.objects[&k].present), (2, false));
+    }
+
+    #[test]
+    fn the_scripts_hear_what_the_client_senses() {
+        use crate::script::Command;
+        use crate::sensor::{kind, tests::*, RowKey};
+        let int = |v: i64| Some(Value::Int(v));
+        let row = |kind, index| RowKey { group: 0xFC0E_45A3, kind, index };
+        let (object, monitor, squad, member) = (row(kind::OBJECT, 1), row(kind::PLAYER_MONITOR, 2), row(kind::SQUAD, 24), row(kind::ACTOR, 25));
+        let (mut h, w) = scripted(&[object, monitor, squad]);
+        w.lock().unwrap().commands.push(Command::Place(squad));
+        let squad_sense = |generation, dead| {
+            let mut f: Vec<Option<Value>> = vec![None; 11];
+            f[0] = int(generation);
+            f[6] = int(0);
+            f[7] = Some(Value::Bool(false));
+            f[8] = Some(Value::Bool(false));
+            f[10] = Some(Value::Struct(vec![int(1), Some(Value::Array(vec![int(dead)]))]));
+            Value::Struct(f)
+        };
+        // a sense that came before the host took the placement up says nothing
+        h.script_senses(&sense_of(&[(squad, squad_sense(1, 0))]));
+        assert_eq!(w.lock().unwrap().members_alive.get(&member), None);
+        h.script_tick();
+        let inside = Value::Struct(vec![Some(Value::Bool(true)), Some(Value::Bool(true)), int(1), int(0)]);
+        let used = object_sense(&[(crate::sensor::INTERACTABLE_SENSE_TYPE, vec![Some(Value::Bool(true)), int(0)])]);
+        h.script_senses(&sense_of(&[(squad, squad_sense(1, 0)), (monitor, inside), (object, used)]));
+        {
+            let w = w.lock().unwrap();
+            assert_eq!(w.members_alive.get(&member), Some(&true));
+            assert_eq!(w.monitors.get(&monitor), Some(&(true, 1)));
+            assert!(w.used.contains(&object));
+        }
+        h.script_senses(&sense_of(&[(squad, squad_sense(1, 1))]));
+        assert_eq!(w.lock().unwrap().members_alive.get(&member), Some(&false));
+    }
+
+    #[test]
+    fn an_activity_ends_after_its_results() {
+        use crate::script::Command;
+        let life = crate::sensor::RowKey { group: 0x10, kind: crate::sensor::kind::LIFETIME, index: 0 };
+        let (mut h, w) = scripted(&[life]);
+        w.lock().unwrap().commands.extend([Command::Complete, Command::EndGame(0.2)]);
+        h.sensor_tick();
+        assert!(h.completed && h.ends_at.is_some());
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        h.sensor_tick();
+        assert!(h.ends_at.is_none());
     }
 
     #[test]
@@ -1749,6 +1913,8 @@ const INCIDENT_PLAYER_SPAWNED_INITIAL: u32 = 2014;
 const INCIDENT_PLAYER_SPAWNED: u32 = 566;
 const INCIDENT_KILL: u32 = 1825;
 const INCIDENT_PLAYER_DIED: u32 = 2079;
+/// `interaction`: a player used an object (`003c6c10`, `003c60c0`).
+const INCIDENT_INTERACTION: u32 = 3569;
 const INCIDENT_CINEMATIC_FINISHED: u32 = 891;
 const INCIDENT_CINEMATIC_SKIP: u32 = 1726;
 
@@ -1836,6 +2002,15 @@ fn parse_envelope(data: &[u8]) -> Option<Incidents> {
         }
     };
     Some(Incidents { incidents: list(0).into_iter().map(|t| t as u32).collect(), body: list(2).into_iter().map(|b| b as u8).collect() })
+}
+
+/// What an `interaction` incident's body (`0x80802F35`, filled by `003c60c0`) names: at `+0x40` the identifier
+/// of the used object's definition (`0010ae10`); None for the empty hash.
+fn interaction_identifier(body: &[u8]) -> Option<u32> {
+    let mut r = crate::invest::BitReader::new(body);
+    let Value::Struct(f) = crate::invest::decode(&mut r, "0x80802f35") else { return None };
+    let id = f.get(2)?.as_ref()?.int() as u32;
+    (!r.overrun && id as i64 != crate::sensor::NONE_HASH && id != 0).then_some(id)
 }
 
 /// The envelope for incidents the host sends (message 18), with one body.

@@ -35,6 +35,7 @@ import vendor_table  # noqa: E402
 import talent_grids  # noqa: E402
 import package_index  # noqa: E402
 import squads as squad_table  # noqa: E402
+import sensor_hosts as host_table  # noqa: E402
 import wire_schema  # noqa: E402
 
 ROOT = HERE.parents[1]
@@ -665,6 +666,46 @@ def squads_real(eboot):
     print(f"squads: {len(lines)} squads of 3 bundles read back from R2")
 
 
+def sensor_hosts():
+    """sensor_hosts.py on two host definitions written field by field, then the committed tables against rows.tsv."""
+    head, h = 0x18, bytearray(0x100)
+    struct.pack_into("<If", h, head + 0x28, 0x80CB932E, 5.96)
+    assert abs(host_table.sequence(bytes(h), head) - 5.96) < 1e-6
+    struct.pack_into("<I", h, head + 0x28, 0xFFFFFFFF)  # nothing to play
+    assert host_table.sequence(bytes(h), head) is None
+    struct.pack_into("<I", h, head + 0x10, 0x67FB6149)
+    h[head + 0x64] = 1
+    assert host_table.interactable(bytes(h), head) == (0x67FB6149, 1)
+    assert list(host_table.sequence_lines({(1, 2): {None, 5.96, 0.0}})) == [
+        "0x00000001\t2\t-", "0x00000001\t2\t0.000", "0x00000001\t2\t5.960"]
+
+    worlds = ROOT / "analysis/ps4-0133/worlds"
+    table = lambda n: [l.split("\t") for l in (worlds / n).read_text().splitlines()[2:]]  # noqa: E731
+    kinds = {}
+    for r in table("rows.tsv"):
+        kinds.setdefault((r[1], r[2]), set()).add(r[3])
+    sequences, objects = table("sequences.tsv"), table("objects.tsv")
+    assert all("5" in kinds.get((r[0], r[1]), ()) for r in sequences)
+    assert all("4" in kinds.get((r[0], r[1]), ()) and r[3] in "01" for r in objects)
+    print(f"sensor_hosts: synthetic definitions ok; {len(sequences)} committed sequence lines and {len(objects)} objects "
+          f"are sequence and object rows")
+
+
+def sensor_hosts_real(eboot):
+    """The dialogue of Restoration's bundle and The Dark Beyond's read again from the packages on R2."""
+    current = [v[0] for v in package_index.read_packages().values() if tiger._NAME.match(v[0])]
+    pkgs = tiger.Packages.remote(R2 + "destiny/CUSA00219_01.33/packages/", current, eboot)
+    rows = [l.split("\t") for l in (ROOT / "analysis/ps4-0133/worlds/rows.tsv").read_text().splitlines()[2:]]
+    tags = sorted({int(r[0], 16) for r in rows if r[1] in ("0x0de80b0d", "0x7029bd3d")})
+    sequences, objects = {}, {}
+    for tag in tags:
+        host_table.read_bundle(pkgs, tag, sequences, objects)
+    for name, lines in (("sequences.tsv", list(host_table.sequence_lines(sequences))), ("objects.tsv", list(host_table.object_lines(objects)))):
+        committed = (ROOT / "analysis/ps4-0133/worlds" / name).read_text().splitlines()
+        assert lines and set(lines) <= set(committed), [l for l in lines if l not in committed]
+    print(f"sensor_hosts: {len(sequences)} sequences and {len(objects)} objects of {len(tags)} bundles read back from R2")
+
+
 def packages_real():
     """The committed package index against the package headers on R2 (range requests)."""
     url = R2 + "destiny/CUSA00219_01.33/packages/"
@@ -685,9 +726,11 @@ if __name__ == "__main__":
     packages()
     activities()
     squads()
+    sensor_hosts()
     schema()
     if len(sys.argv) > 1:
         real(sys.argv[1])
         packages_real()
         activities_real(sys.argv[1])
         squads_real(sys.argv[1])
+        sensor_hosts_real(sys.argv[1])
