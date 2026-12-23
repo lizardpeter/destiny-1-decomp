@@ -1,0 +1,36 @@
+# Crota's End, raid1_hellmouth_descent_phase: across the Hellmouth, and down it. Ours; it has the name of
+# D1 Reimagined's file for this phase, so the loader takes it instead of theirs.
+#
+# Theirs leaves out the phase's own kill volume, kv_toggleable, and the trigger group beside it,
+# t_kill_volume. On, as the client has it when nobody says anything, it kills whoever jumps into the pit,
+# and that is the only way on. Seen in the game: it kills above the bridge-complete trigger, which lies in
+# the pit, so it has to be off before the jump. That it goes off when the bridge stands, and so only keeps
+# the party from going down too soon, is inferred from that and from the two names.
+moon_raid_1_objective raid1_hellmouth_descent_obj
+object invis_device_controller_sigil
+moon_raid_1_hellmouth_bridge hellmouth_bridge
+trigger_volume tv_raid1_hellmouth_descent
+player_trigger pt_raid1_hellmouth_descent bind(tv_raid1_hellmouth_descent)
+trigger_volume tv_bridge_complete
+player_trigger pt_bridge_complete bind(tv_bridge_complete)
+trigger_volume kv_toggleable
+trigger_group t_kill_volume bind(kv_toggleable)
+encounter_handle raid1_abyss_maze
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
+    t_kill_volume.activate()
+    raid1_hellmouth_descent_obj.announce()
+    pt_raid1_hellmouth_descent.reset()
+    sleep_until(pt_raid1_hellmouth_descent.is_triggered())
+    invis_device_controller_sigil.create()
+    hellmouth_bridge.build()
+    t_kill_volume.deactivate()
+    pt_bridge_complete.reset()
+    sleep_until(pt_bridge_complete.is_triggered() or raid1_abyss_maze.entered())
+    raid1_hellmouth_descent_obj.finish()

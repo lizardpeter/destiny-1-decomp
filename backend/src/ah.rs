@@ -387,6 +387,8 @@ pub struct Scenario {
     pub checksum: u32,
     pub checksum_public: u32,
     pub bubbles: u32,
+    /// the bubbles this scenario has no slice set for (tools/packages/activity_table.py)
+    pub absent_bubbles: Vec<u32>,
     /// the region (slice-set slot, bubble * 8 + set) named after the scenario's first phase
     /// (activity_table.py `start_region`), where a story mission starts
     pub start_region: Option<i32>,
@@ -441,6 +443,7 @@ fn parse_activities(text: &str) -> std::collections::HashMap<i32, ActivityRow> {
                 checksum_public: hex("checksum_public"),
                 bubbles: r["bubbles"].parse().expect("bubbles"),
                 start_region: (r["start_region"] != "-").then(|| r["start_region"].parse().expect("start_region")),
+                absent_bubbles: r["absent_bubbles"].split(',').filter(|v| *v != "-").map(|v| v.parse().expect("absent bubble")).collect(),
                 public_regions: r["public_regions"].split(',').filter(|v| *v != "-").map(|v| v.parse().expect("public region")).collect(),
                 capture_start: (r["capture_start"] != "-").then(|| r["capture_start"].parse().expect("capture_start")),
             });
@@ -473,7 +476,7 @@ const TYPE_INSTANCE: &str = "0x80800e76";
 /// @0x54 i32 is the region (slice-set slot) the client's initial slice-set transition goes to,
 /// @0x58 u32 the spawn group hash handed on with it (0x77FBF0 -> 0x77FD50: transition +0x130 /
 /// +0x134); 0x811C9DC5 ("", FNV-1) leaves the spawn to the client's default.
-pub fn instance(activity_name: &str, checksum: u32, bubbles: u32, activity_index: i32, insertion_point: i32, start_region: i32) -> Vec<u8> {
+pub fn instance(activity_name: &str, checksum: u32, bubbles: u32, absent: &[u32], activity_index: i32, insertion_point: i32, start_region: i32) -> Vec<u8> {
     let name: Vec<Option<Value>> = activity_name.bytes().take(39).map(|c| Some(Value::Int(c as i64))).collect();
     // @0x620 u16 activity index (read back by 0x78DF40), @0x622 u16 insertion point
     let mut details = vec![None; 10];
@@ -482,10 +485,11 @@ pub fn instance(activity_name: &str, checksum: u32, bubbles: u32, activity_index
     details.push(Some(Value::Struct(vec![Some(Value::Array(name))])));
     let mut fields = vec![Some(Value::Bool(true)), Some(Value::Bool(false)), Some(Value::Bool(false))];
     // @0x10 bubble count, @0x14 per-bubble state: index of the slice set to load in that
-    // bubble (0 = its first; -1 = none, leaving the bubble slot empty; 0x2A0D20)
+    // bubble (0 = its first; -1 = none, leaving the bubble slot empty; 0x2A0D20). A bubble the
+    // scenario has no set for must be -1: the client fails the load on one that is not there.
     fields.push(Some(Value::Int(0))); // @8
     fields.push(Some(Value::Int(bubbles as i64)));
-    fields.push(Some(Value::Array((0..bubbles).map(|_| Some(Value::Int(0))).collect())));
+    fields.push(Some(Value::Array((0..bubbles).map(|b| Some(Value::Int(if absent.contains(&b) { -1 } else { 0 }))).collect())));
     fields.push(Some(Value::Int(start_region as i64))); // @0x54
     fields.push(Some(Value::Int(0x811C_9DC5))); // @0x58
     fields.push(Some(Value::Int(checksum as i64))); // @0x5C
@@ -1953,11 +1957,11 @@ impl Host {
             Some(sc) => {
                 let checksum = if self.kind == INSTANCE_PUBLIC { sc.checksum_public } else { sc.checksum };
                 let start = instances().lock().unwrap().get(&self.instance).map_or(start_region(self.kind, index), |i| i.start_region());
-                instance(&sc.name, checksum, sc.bubbles, index, insertion, start)
+                instance(&sc.name, checksum, sc.bubbles, &sc.absent_bubbles, index, insertion, start)
             }
             None => {
                 warn!("activity host: no scenario known for activity index {index}");
-                instance("", 0, 0, index, insertion, 0)
+                instance("", 0, 0, &[], index, insertion, 0)
             }
         }
     }
@@ -2258,12 +2262,25 @@ mod instance_tests {
 
     #[test]
     fn instance_name_roundtrip() {
-        let bytes = instance("act_cosmo_m0_highway", 0x8FE0_7299, 22, 164, -1, 112);
+        let bytes = instance("act_cosmo_m0_highway", 0x8FE0_7299, 22, &[], 164, -1, 112);
         let v = invest::decode(&mut BitReader::new(&bytes), TYPE_INSTANCE);
         let s = invest::show(&v);
         // @0x54 the start region, @0x58 the spawn hash (FNV-1 of "": the default), then the checksum
         assert!(s.contains("], 112, -2128831035, -1881116007, {"), "{s}");
         assert!(s.contains("\"act_cosmo_m0_highway\""), "{s}");
+    }
+
+    /// Crota's End uses three of its world's fifteen bubbles: the others must be named as none, or the load fails.
+    #[test]
+    fn a_bubble_without_slice_sets_is_none() {
+        let sc = scenario_for(15).unwrap();
+        assert_eq!((sc.name.as_str(), sc.bubbles, sc.absent_bubbles.len()), ("moon_raid_1", 15, 12));
+        let bytes = instance(&sc.name, sc.checksum, sc.bubbles, &sc.absent_bubbles, 15, 0, 16);
+        let Value::Struct(v) = invest::decode(&mut BitReader::new(&bytes), TYPE_INSTANCE) else { panic!() };
+        let Some(Value::Struct(state)) = &v[0] else { panic!() };
+        let Some(Value::Array(sets)) = &state[5] else { panic!("{:?}", state[5]) };
+        let sets: Vec<i64> = sets.iter().take(15).map(|s| s.as_ref().unwrap().int()).collect();
+        assert_eq!(sets, [0, -1, 0, -1, 0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1]);
     }
 
     #[test]

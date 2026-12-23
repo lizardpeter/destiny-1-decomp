@@ -38,11 +38,11 @@ OUT = ROOT / "analysis" / "ps4-0133" / "activities"
 ACTIVITY_TABLE = 0x80A63A73
 PLAIN_CLASS = 0x808008BA
 COLUMNS = ["index", "hash", "type_tag", "activity_type", "name", "plain_tag", "scenario_tag", "checksum",
-           "checksum_public", "bubbles", "start_region", "public_regions", "capture_start"]
+           "checksum_public", "bubbles", "absent_bubbles", "start_region", "public_regions", "capture_start"]
 # Where Bungie's activity host started each activity, as D1 Reimagined read it from its private captures of the
 # live servers (third_party snapshot; see docs/related-projects.md). Only rows whose source is a capture are taken.
 CAPTURES = ROOT / "third_party" / "p3n1cillin__d1reimagined-source" / "ps4" / "fixtures" / "56578" / "worlds" / "activities.tsv"
-SLICE_SET = 0x3C   # a bubble's slice-set entry: +4 name hash (FNV-1), +0x30 bubble hash, +0x34 its tag
+SLICE_SET = 0x3C   # a bubble's slice-set entry: +0 valid, +4 name hash (FNV-1), +0x30 bubble hash, +0x34 its tag
 
 
 def definitions(table):
@@ -93,6 +93,23 @@ def start_region(client):
     return None
 
 
+def absent_bubbles(client):
+    """The bubbles of the world this scenario has no first slice set for: none at all, or one that is not valid (+0).
+    The activity host must name none (-1) for them: the client checks that byte of the set it is given and fails the
+    load if it is 0 ("activity client bubble state index was valid, but state itself was invalid"), and for a bubble
+    with no sets it reads whatever lies there."""
+    def array(at):
+        count, rel = struct.unpack_from("<qq", client, at)
+        return count, at + 8 + rel + 0x10
+    out = []
+    bubbles, at = array(0x48)
+    for b in range(bubbles):
+        sets, sat = array(at + 0x18 * b + 8)
+        if not sets or not client[sat]:
+            out.append(b)
+    return out
+
+
 def public_regions(client):
     """The scenario's public slice sets as regions: a slice-set entry's u32 at +0x0c is 1 (the client logs such a
     set as PUBnn.nn, a private one as PRVnn.nn; in patrol_deltas_com01 they are 0, 48, 56, 88, 96 and 160)."""
@@ -123,7 +140,7 @@ def table(activity_table, plain_by_name, read, captures=None):
     for index, (h, type_tag, mm, name) in enumerate(definitions(activity_table)):
         row = {"index": index, "hash": f"{h:08x}", "type_tag": f"{type_tag:08x}", "activity_type": f"{mm:08x}",
                "name": name or "-", "plain_tag": "-", "scenario_tag": "-", "checksum": "-", "checksum_public": "-",
-               "bubbles": "-", "start_region": "-", "public_regions": "-", "capture_start": "-"}
+               "bubbles": "-", "absent_bubbles": "-", "start_region": "-", "public_regions": "-", "capture_start": "-"}
         plain = plain_by_name.get(name)
         if plain is not None:
             tag = read(plain)
@@ -131,6 +148,7 @@ def table(activity_table, plain_by_name, read, captures=None):
             child, checksum, public, bubbles = scenario(tag, client)
             start = start_region(client)
             row.update(public_regions=",".join(map(str, public_regions(client))) or "-",
+                       absent_bubbles=",".join(map(str, absent_bubbles(client))) or "-",
                        capture_start=captures.get(index, "-"))
             row.update(plain_tag=f"{plain:08x}", scenario_tag=f"{child:08x}", checksum=f"{checksum:08x}",
                        checksum_public=f"{public:08x}", bubbles=bubbles, start_region="-" if start is None else start)
