@@ -278,8 +278,13 @@ fn parse_expr(toks: &[Tok]) -> Result<Expr, String> {
 enum Stmt {
     Expr(Expr),
     Assign(String, Expr),
+    /// `phase.field = value`: a field of another script object
+    AssignField(Expr, String, Expr),
+    /// `list[i] = value`
+    AssignItem(String, Expr, Expr),
     Return(Option<Expr>),
     Pass,
+    Break,
     If(Vec<(Expr, Vec<Stmt>)>, Vec<Stmt>),
     For(String, Expr, Vec<Stmt>),
     While(Expr, Vec<Stmt>),
@@ -293,6 +298,8 @@ pub struct Func {
     pub decorators: Vec<String>,
     /// declared with `script` (can be woken) rather than `def`
     pub is_script: bool,
+    /// declared with `command_script`: orders for a squad member (`execute`), which are not carried out here
+    is_orders: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -315,19 +322,36 @@ pub struct File {
     pub funcs: Vec<Func>,
 }
 
+/// Brackets opened less brackets closed.
+fn brackets(toks: &[Tok]) -> i32 {
+    toks.iter()
+        .map(|t| match t {
+            Tok::Op("(" | "[") => 1,
+            Tok::Op(")" | "]") => -1,
+            _ => 0,
+        })
+        .sum()
+}
+
 struct Line {
     indent: usize,
+    /// brackets still open at its end
+    open: i32,
     toks: Vec<Tok>,
     no: usize,
 }
 
 pub fn parse_file(stem: &str, text: &str) -> Result<File, String> {
-    let mut lines = Vec::new();
+    let mut lines: Vec<Line> = Vec::new();
     for (no, raw) in text.lines().enumerate() {
         let indent = raw.len() - raw.trim_start().len();
         let toks = lex(raw).map_err(|e| format!("{stem}:{}: {e}", no + 1))?;
-        if !toks.is_empty() {
-            lines.push(Line { indent, toks, no: no + 1 });
+        // a line goes on while a bracket is open
+        if let Some(last) = lines.last_mut().filter(|l| l.open > 0) {
+            last.open += brackets(&toks);
+            last.toks.extend(toks);
+        } else if !toks.is_empty() {
+            lines.push(Line { indent, open: brackets(&toks), toks, no: no + 1 });
         }
     }
     let mut f = File { stem: stem.to_string(), ..Default::default() };
@@ -336,7 +360,7 @@ pub fn parse_file(stem: &str, text: &str) -> Result<File, String> {
         let l = &lines[i];
         let err = |e: String| format!("{stem}:{}: {e}", l.no);
         if let [Tok::Name(kw), Tok::Name(name), Tok::Op("("), ..] = &l.toks[..] {
-            if kw == "def" || kw == "script" {
+            if matches!(kw.as_str(), "def" | "script" | "command_script") {
                 let colon = l.toks.iter().rposition(|t| *t == Tok::Op(":")).ok_or_else(|| err("no ':'".into()))?;
                 let mut p = P { t: &l.toks[3..colon], i: 0 };
                 let mut params = Vec::new();
@@ -352,7 +376,7 @@ pub fn parse_file(stem: &str, text: &str) -> Result<File, String> {
                 } else {
                     (vec![simple(inline).map_err(err)?], i + 1)
                 };
-                f.funcs.push(Func { name: name.clone(), params, body, decorators: Vec::new(), is_script: kw == "script" });
+                f.funcs.push(Func { name: name.clone(), params, body, decorators: Vec::new(), is_script: kw == "script", is_orders: kw == "command_script" });
                 i = next;
                 continue;
             }
@@ -406,7 +430,7 @@ pub fn parse_source(stem: &str, text: &str) -> Result<File, String> {
         .enumerate()
         .filter(|(_, l)| {
             let t = l.trim_start();
-            (t.starts_with("def ") || t.starts_with("script ")) && l.len() == t.len()
+            ["def ", "script ", "command_script "].iter().any(|k| t.starts_with(k)) && l.len() == t.len()
         })
         .map(|(n, _)| n)
         .collect();
@@ -416,7 +440,9 @@ pub fn parse_source(stem: &str, text: &str) -> Result<File, String> {
             // only blank or decorator lines between
             body.lines().skip(no + 1).take(func_lines[k] - no - 1).all(|l| l.trim().is_empty() || l.trim_start().starts_with('#'))
         });
-        match attached {
+        // these say something of the file, whatever comes next
+        let of_file = matches!(name.as_str(), "activity_bundle" | "activity" | "start_slice" | "phase");
+        match attached.filter(|_| !of_file) {
             Some(k) => f.funcs[k].decorators.push(name),
             None => f.decorators.push((name, args)),
         }
@@ -427,10 +453,31 @@ pub fn parse_source(stem: &str, text: &str) -> Result<File, String> {
 fn simple(toks: &[Tok]) -> Result<Stmt, String> {
     match toks {
         [Tok::Name(k)] if k == "pass" => Ok(Stmt::Pass),
+        [Tok::Name(k)] if k == "break" => Ok(Stmt::Break),
         [Tok::Name(k)] if k == "return" => Ok(Stmt::Return(None)),
         [Tok::Name(k), rest @ ..] if k == "return" => Ok(Stmt::Return(Some(parse_expr(rest)?))),
         [Tok::Name(n), Tok::Op("="), rest @ ..] => Ok(Stmt::Assign(n.clone(), parse_expr(rest)?)),
-        _ => Ok(Stmt::Expr(parse_expr(toks)?)),
+        _ => {
+            // an '=' outside brackets
+            let mut depth = 0;
+            let at = toks.iter().position(|t| {
+                match t {
+                    Tok::Op("(" | "[") => depth += 1,
+                    Tok::Op(")" | "]") => depth -= 1,
+                    _ => {}
+                }
+                depth == 0 && *t == Tok::Op("=")
+            });
+            let Some(at) = at else { return Ok(Stmt::Expr(parse_expr(toks)?)) };
+            match parse_expr(&toks[..at])? {
+                Expr::Attr(o, field) => Ok(Stmt::AssignField(*o, field, parse_expr(&toks[at + 1..])?)),
+                Expr::Index(l, i) => match *l {
+                    Expr::Name(list) => Ok(Stmt::AssignItem(list, *i, parse_expr(&toks[at + 1..])?)),
+                    l => Err(format!("assignment to an item of {l:?}")),
+                },
+                e => Err(format!("assignment to {e:?}")),
+            }
+        }
     }
 }
 
@@ -535,6 +582,13 @@ pub fn mission_dir(world: &str) -> Option<PathBuf> {
     d.join(format!("{world}.es")).is_file().then_some(d)
 }
 
+/// The region (its name hash) in which `world`'s scripts begin.
+pub fn start_region(world: &str) -> Option<u32> {
+    let root = read(&mission_dir(world)?.join(format!("{world}.es"))).ok()?;
+    let (_, args) = root.decorators.iter().find(|(d, _)| d == "start_slice")?;
+    Some(hash_of(args.first()?))
+}
+
 /// Our own script files for `world`, where there are any: data/missions/<world> beside the
 /// executable, else backend/missions/56578/<world> in the repository.
 pub fn overlay_dir(world: &str) -> Option<PathBuf> {
@@ -589,8 +643,13 @@ impl Mission {
         }
         let mut phases = Vec::new();
         for d in &root.decls {
-            let f = files.remove(&d.ty).ok_or_else(|| format!("phase {}: no {}.esp", d.name, d.ty))?;
-            phases.push((d.name.clone(), f));
+            // the root also declares rows and encounters of its own
+            if let Some(f) = files.remove(&d.ty) {
+                phases.push((d.name.clone(), f));
+            }
+        }
+        if phases.is_empty() {
+            return Err("no phases".to_string());
         }
         Ok(Mission { world: world.to_string(), group: hash_of(&name), root, phases, classes, encounters })
     }
@@ -674,8 +733,9 @@ pub enum ObjectOp {
     Create,
     Destroy,
     DevicePosition(f32),
-    /// everyone may use it (enable_all_players)
+    /// everyone may use it (enable_all_players); nobody may
     Enable,
+    Disable,
 }
 
 #[derive(Default)]
@@ -686,27 +746,98 @@ pub struct World {
     pub cinematics_done: HashSet<RowKey>,
     /// player trigger rows a client incident named (the player entered the volume)
     pub triggered: HashSet<RowKey>,
-    /// woken scripts still running: (object, function)
-    pub running: HashSet<(usize, String)>,
+    /// woken scripts, (object, function): how often each was started, and whether that run still goes on
+    pub scripts: HashMap<(usize, String), (u64, bool)>,
     /// squads' live-member counts, as the client senses them
     pub squad_alive: HashMap<RowKey, i64>,
+    /// squads the client has reported alive (or their dead) since they were last placed, and since when a
+    /// squad's living have been 0 (on the scripts' clock)
+    pub seen_alive: HashSet<RowKey>,
+    pub down_since: HashMap<RowKey, Duration>,
+    /// how many of a squad stand in its present firing area, as the client senses it
+    pub squad_in_area: HashMap<RowKey, i64>,
+    /// player monitors that ever had someone inside
+    pub entered: HashSet<RowKey>,
+    /// player triggers a script has armed (`reset`)
+    pub armed: HashSet<RowKey>,
+    /// by script path: the activity flag an object filter takes its players from, and the objects whose
+    /// use goes by that flag
+    pub filter_flags: HashMap<String, String>,
+    pub flag_objects: HashMap<String, Vec<RowKey>>,
+    pub flags_up: HashSet<String>,
+    /// where the scripts sent each object's device
+    pub device_positions: HashMap<RowKey, f32>,
     /// named squad members (actor rows): alive, or counted among their squad's dead
     pub members_alive: HashMap<RowKey, bool>,
+    /// the stage of each objective
+    pub objectives: HashMap<RowKey, u8>,
     /// squads the scripts have placed
     pub placed: HashSet<RowKey>,
-    /// squads whose objective or task a script gave
-    pub ordered: HashSet<RowKey>,
+    /// a squad's own bodies per cell, where a script gave them
+    pub counts: HashMap<RowKey, Vec<i16>>,
+    /// the objectives scripts gave each squad, in order, and the squads they gave a task
+    pub given: HashMap<RowKey, Vec<RowKey>>,
+    pub tasked: HashSet<RowKey>,
     /// player monitors, as the client senses them: anyone inside, and how many
     pub monitors: HashMap<RowKey, (bool, i64)>,
-    /// the scripts' timers: how long, and since when (on the scripts' clock)
-    pub timers: HashMap<RowKey, (Duration, Option<Duration>)>,
+    /// the scripts' timers, by script path: how long, and since when (on the scripts' clock)
+    pub timers: HashMap<String, (Duration, Option<Duration>)>,
     /// when each sequence was last started, and each objective last announced (on the scripts' clock)
     pub sequences: HashMap<RowKey, Duration>,
     pub incoming: HashMap<RowKey, Duration>,
+    /// objects, as the client senses them: there and not destroyed
+    pub objects_alive: HashMap<RowKey, bool>,
+    /// objects the scripts have made and not taken away
+    pub objects_made: HashSet<RowKey>,
     /// interactable objects a player has used
     pub used: HashSet<RowKey>,
+    /// the scripts' random numbers; 0 at first in the tests, so that they are the same each time
+    seed: u64,
+    /// when the scripts started, on real time (`start`)
+    pub started: Option<Instant>,
     pub stop: bool,
     pub finished: bool,
+}
+
+impl World {
+    /// The time on the scripts' clock, where that is real time.
+    pub fn now(&self) -> Duration {
+        self.started.map_or(Duration::ZERO, |t| t.elapsed())
+    }
+
+    /// A number below `n` (SplitMix64).
+    fn random(&mut self, n: u64) -> u64 {
+        self.seed = self.seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let z = (self.seed ^ self.seed >> 30).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        let z = (z ^ z >> 27).wrapping_mul(0x94D0_49BB_1331_11EB);
+        (z ^ z >> 31) % n
+    }
+
+    /// How many bodies a placement of the squad asks for.
+    fn asked_for(&self, k: RowKey) -> i64 {
+        let squad = crate::squads::Squad { counts: self.counts.get(&k).cloned(), generation: 1, ..Default::default() };
+        crate::squads::cells(k).map_or(0, |c| squad.wanted(c).iter().map(|n| *n as i64).sum())
+    }
+
+    /// The client's report of a squad: how many live (None: not known), at `now` on the scripts' clock.
+    pub fn report_squad(&mut self, k: RowKey, alive: Option<i64>, now: Duration) {
+        match alive {
+            Some(n) => {
+                self.squad_alive.insert(k, n);
+                // the count is the wanted less the dead, so 0 says that somebody was there and died
+                self.seen_alive.insert(k);
+                if n > 0 {
+                    self.down_since.remove(&k);
+                } else {
+                    self.down_since.entry(k).or_insert(now);
+                }
+            }
+            None => {
+                self.squad_alive.remove(&k);
+                self.down_since.remove(&k);
+            }
+        }
+    }
 }
 
 pub type Shared = Arc<Mutex<World>>;
@@ -718,6 +849,12 @@ pub trait Stage: Send + Sync {
     fn now(&self) -> Duration;
     /// A script thread waits for the next tick.
     fn tick(&self);
+    /// A script thread waits until `until`.
+    fn sleep(&self, until: Duration, stopped: &dyn Fn() -> bool) {
+        while self.now() < until && !stopped() {
+            self.tick();
+        }
+    }
     /// A script thread starts (called by the thread that starts it) and ends.
     fn enter(&self) {}
     fn leave(&self) {}
@@ -780,6 +917,8 @@ enum Hold {
 
 enum Flow {
     Next,
+    /// out of the loop
+    Break,
     Return(V),
     /// the condition being evaluated depends on something unknown
     Unknown,
@@ -799,6 +938,8 @@ pub struct Run {
     /// evaluating a wait's condition: an `if` on something unknown then makes the condition unknown
     /// (the wait asks again, and its timeout runs) instead of holding inside it
     asking: bool,
+    /// the woken script this thread runs, and which start of it: a later start or a kill ends it
+    me: Option<((usize, String), u64)>,
 }
 
 pub const TICK: Duration = Duration::from_millis(100);
@@ -860,18 +1001,24 @@ impl Run {
         id
     }
 
-    /// A type that is a phase's file: the root declares its phases like rows.
-    fn is_phase(&self, ty: &str) -> bool {
-        self.mission.phases.iter().any(|(_, f)| f.stem == ty)
-    }
-
     /// `x.import_only_bind(row)`: an interactable is the object it is bound to (its script calls act on
-    /// that object's row). Other types' rows have their own definition, which names what they bind.
+    /// that object's row). An activity flag and a use listener go by the identifier of an object's definition
+    /// (`0x0AA54CC0`), so that a button and its objective share one flag; a flag bound to a plain name stays its
+    /// own (all the buttons of a mission are given the same name). Other types' rows have their own definition,
+    /// which names what they bind.
     fn import_only_bind(&mut self, obj: usize, locals: &mut HashMap<String, V>, target: &Expr, to: V) -> Result<(), String> {
-        let V::Row(_, _, key) = to else { return Err(format!("import_only_bind({to:?})")) };
-        let bound = |v: V| match v {
-            V::Row(ty, path, _) if ty == "interactable" => V::Row(ty, path, key),
-            v => v,
+        let object = if let V::Row(_, _, key) = to { Some(key) } else { None };
+        let id = if let V::Str(s) = &to { Some(s.clone()) } else { None };
+        let bound = |v: V| match (v, object) {
+            (V::Row(ty, path, _), _) if ty == "activity_flag" => {
+                let shared = id.as_ref().filter(|s| s.starts_with("0x")).map(|s| s.to_lowercase());
+                V::Row(ty, shared.unwrap_or(path), None)
+            }
+            (V::Row(ty, path, _), _) if ty == "interactable_incident_listener" => {
+                V::Row(ty, id.as_ref().map_or(path, |s| format!("0x{:08x}", hash_of(s))), None)
+            }
+            (V::Row(ty, path, _), Some(key)) if ty == "interactable" => V::Row(ty, path, key),
+            (v, _) => v,
         };
         match target {
             Expr::Name(n) => {
@@ -897,7 +1044,9 @@ impl Run {
     fn bind_one(&mut self, ty: &str, path: &str, group: u32) -> V {
         {
             let d = Decl { ty: ty.to_string(), name: path.rsplit('.').next().unwrap_or(path).to_string(), bind: None, count: None, init: None };
-            let v = if self.mission.classes.contains_key(&d.ty) {
+            let v = if let Some(i) = self.mission.phases.iter().position(|(n, f)| n == path && f.stem == d.ty) {
+                V::Obj(self.instantiate((0, i.to_string()), group, path))
+            } else if self.mission.classes.contains_key(&d.ty) {
                 V::Obj(self.instantiate((1, d.ty.clone()), group, path))
             } else if d.ty == "encounter_handle" {
                 match self.mission.encounters.get(&d.name).map(|(g, _)| *g) {
@@ -919,8 +1068,9 @@ impl Run {
                         let (array, n) = path.rsplit_once('_').filter(|(_, n)| n.parse::<u8>().is_ok())?;
                         self.names.find(group, &format!("{array}[{n}]"))
                     });
-                // an interactable is bound to its object by the script (user_import)
-                if key.is_none() && !matches!(d.ty.as_str(), "trigger_volume" | "interactable") && !self.is_phase(&d.ty) {
+                // an interactable is bound to its object by the script (user_import); an activity flag is
+                // the script's own (players_with_flag)
+                if key.is_none() && !matches!(d.ty.as_str(), "trigger_volume" | "interactable" | "activity_flag" | "interactable_incident_listener" | "kill_incident_listener" | "string_hash" | "int" | "objective_timer" | "c_command_script" | "incident_listener") {
                     info!("script: {path} ({}) has no row", d.ty);
                     self.stage.noted(&format!("no row: {} {path}", d.ty));
                 }
@@ -937,6 +1087,14 @@ impl Run {
         found.unwrap_or_else(|| self.instantiate(file, group, ""))
     }
 
+    /// Start the @startup scripts of an object's file.
+    fn wake_startup(&mut self, o: usize) {
+        let starts: Vec<String> = self.file(o).funcs.iter().filter(|x| x.is_script && x.decorators.iter().any(|d| d == "startup")).map(|x| x.name.clone()).collect();
+        for s in starts {
+            self.script_method(o, &s, "wake");
+        }
+    }
+
     fn field(&self, o: usize, n: &str) -> Option<V> {
         self.objs.lock().unwrap()[o].fields.get(n).cloned()
     }
@@ -947,7 +1105,7 @@ impl Run {
 
     /// The same mission's runner for another thread: shared objects, its own notes.
     fn fork(&self) -> Run {
-        Run { mission: self.mission.clone(), names: self.names.clone(), world: self.world.clone(), objs: self.objs.clone(), holding: HashSet::new(), stage: self.stage.clone(), why: BTreeSet::new(), asking: false }
+        Run { mission: self.mission.clone(), names: self.names.clone(), world: self.world.clone(), objs: self.objs.clone(), holding: HashSet::new(), stage: self.stage.clone(), why: BTreeSet::new(), asking: false, me: None }
     }
 
     /// `script` functions of an object's file, by name.
@@ -956,7 +1114,8 @@ impl Run {
     }
 
     fn stopped(&self) -> bool {
-        self.world.lock().unwrap().stop
+        let w = self.world.lock().unwrap();
+        w.stop || self.me.as_ref().is_some_and(|(id, run)| w.scripts.get(id) != Some(&(*run, true)))
     }
 
     fn command(&self, c: Command) {
@@ -965,6 +1124,9 @@ impl Run {
 
     fn call_func(&mut self, obj: usize, name: &str, args: Vec<V>) -> Result<Option<V>, String> {
         let Some(f) = self.file(obj).funcs.iter().find(|f| f.name == name).cloned() else { return Ok(None) };
+        if f.is_orders {
+            return Ok(Some(V::Native("orders")));
+        }
         let mut locals: HashMap<String, V> = f.params.iter().cloned().zip(args).collect();
         match self.exec(obj, &mut locals, &f.body)? {
             Flow::Return(v) => Ok(Some(v)),
@@ -980,6 +1142,7 @@ impl Run {
             }
             match s {
                 Stmt::Pass => {}
+                Stmt::Break => return Ok(Flow::Break),
                 Stmt::Expr(e) => {
                     self.eval(obj, locals, e)?;
                 }
@@ -989,6 +1152,28 @@ impl Run {
                         self.set_field(obj, n.clone(), v);
                     } else {
                         locals.insert(n.clone(), v);
+                    }
+                }
+                Stmt::AssignField(o, field, e) => {
+                    let V::Obj(o) = self.eval(obj, locals, o)? else { return Err(format!("{field} of something that is no script object")) };
+                    let v = self.eval(obj, locals, e)?;
+                    self.set_field(o, field.clone(), v);
+                }
+                Stmt::AssignItem(list, i, e) => {
+                    let Some(V::List(mut items)) = self.lookup(obj, locals, list) else { return Err(format!("{list} is no list")) };
+                    let V::Num(i) = self.eval(obj, locals, i)? else { return Err(format!("item of {list}: not a number")) };
+                    let v = self.eval(obj, locals, e)?;
+                    let n = items.len();
+                    // one past the end adds an item (`sent = []`, then sent[0] = 0, sent[1] = 0, ...)
+                    match items.get_mut(i as usize) {
+                        Some(item) => *item = v,
+                        None if i as usize == n => items.push(v),
+                        None => return Err(format!("item {i} of {list}, which has {n}")),
+                    }
+                    if locals.contains_key(list) {
+                        locals.insert(list.clone(), V::List(items));
+                    } else {
+                        self.set_field(obj, list.clone(), V::List(items));
                     }
                 }
                 Stmt::Return(e) => {
@@ -1035,6 +1220,7 @@ impl Run {
                         locals.insert(v.clone(), x);
                         match self.exec(obj, locals, b)? {
                             Flow::Next => {}
+                            Flow::Break => break,
                             f => return Ok(f),
                         }
                     }
@@ -1043,6 +1229,7 @@ impl Run {
                     match self.truth(obj, locals, c)? {
                         Some(true) => match self.exec(obj, locals, b)? {
                             Flow::Next => {}
+                            Flow::Break => break,
                             f => return Ok(f),
                         },
                         Some(false) => break,
@@ -1105,8 +1292,14 @@ impl Run {
             "true" => Some(V::Bool(true)),
             "false" => Some(V::Bool(false)),
             "none" | "None" => Some(V::Nil),
+            // an encounter by its file's name, from a file that does not declare it
+            n if self.mission.encounters.contains_key(n) => {
+                let file = (2, n.to_string());
+                self.objs.lock().unwrap().iter().position(|o| o.file == file).map(V::Obj)
+            }
             "c_lifetime_script_utilities" => Some(V::Native("lifetime_utils")),
             "c_player_script_utilities" => Some(V::Native("player_utils")),
+            "mathlib" => Some(V::Native("mathlib")),
             "e_activity_lifetime_state" => Some(V::Native("e_activity_lifetime_state")),
             _ => None,
         }
@@ -1209,9 +1402,7 @@ impl Run {
                         "sleep" => {
                             if let Some(V::Num(s)) = args.first().map(|a| self.eval(obj, locals, a)).transpose()? {
                                 let until = self.stage.now() + Duration::from_secs_f64(s);
-                                while self.stage.now() < until && !self.stopped() {
-                                    self.stage.tick();
-                                }
+                                self.stage.sleep(until, &|| self.stopped());
                             }
                             return Ok(V::Nil);
                         }
@@ -1229,6 +1420,13 @@ impl Run {
                                 _ => return Err(format!("range({a:?})")),
                             };
                             return Ok(V::List((from..to).map(|i| V::Num(i as f64)).collect()));
+                        }
+                        // the root, which holds the phases
+                        "get_outer" => return Ok(self.objs.lock().unwrap().iter().position(|o| o.file.0 == 3).map_or(V::Nil, V::Obj)),
+                        // a checkpoint, kept by the original servers; there is none here
+                        "insertion_point" => {
+                            self.stage.noted("insertion_point");
+                            return Ok(V::Nil);
                         }
                         "set_activity_complete" => {
                             info!("script: the activity is complete");
@@ -1281,6 +1479,17 @@ impl Run {
                 self.command(Command::EndGame(after));
                 V::Nil
             }
+            // from the first number up to the second, with it or without it
+            ("mathlib", "random_int_inclusive" | "random_int_never_highest_value") => match a[..] {
+                [V::Num(from), V::Num(to)] => {
+                    let n = (to - from) as i64 + (method == "random_int_inclusive") as i64;
+                    V::Num(from + self.world.lock().unwrap().random(n.max(1) as u64) as f64)
+                }
+                _ => {
+                    self.note(&format!("{n}.{method}({a:?})"));
+                    V::Unknown
+                }
+            },
             ("player_utils", "all_players_are_ready") => V::Bool(self.world.lock().unwrap().ready),
             _ => {
                 self.note(&format!("{n}.{method}"));
@@ -1289,17 +1498,24 @@ impl Run {
         }
     }
 
-    /// A `script` function used as an object: `wake` starts it on its own thread (once while it
-    /// runs), `is_running` asks whether it still does.
+    /// A `script` function used as an object: `wake` starts it on its own thread (once while it runs), `restart`
+    /// from the beginning, `kill` ends it; `is_running` and `is_finished` (started, and over) ask.
     fn script_method(&mut self, o: usize, name: &str, method: &str) -> V {
         let id = (o, name.to_string());
         match method {
-            "wake" | "start" => {
-                if !self.world.lock().unwrap().running.insert(id.clone()) {
-                    return V::Nil;
-                }
+            "wake" | "start" | "restart" => {
+                let start = {
+                    let mut w = self.world.lock().unwrap();
+                    let s = w.scripts.entry(id.clone()).or_default();
+                    if s.1 && method != "restart" {
+                        return V::Nil;
+                    }
+                    *s = (s.0 + 1, true);
+                    s.0
+                };
                 info!("script: {name} wakes");
                 let mut run = self.fork();
+                run.me = Some((id, start));
                 self.stage.enter();
                 let name = name.to_string();
                 std::thread::Builder::new()
@@ -1311,13 +1527,22 @@ impl Run {
                         } else {
                             info!("script: {name} finished");
                         }
-                        run.world.lock().unwrap().running.remove(&(o, name));
+                        if let Some(s) = run.world.lock().unwrap().scripts.get_mut(&(o, name)).filter(|s| s.0 == start) {
+                            s.1 = false;
+                        }
                         run.stage.leave();
                     })
                     .expect("script thread");
                 V::Nil
             }
-            "is_running" => V::Bool(self.world.lock().unwrap().running.contains(&id)),
+            "kill" => {
+                if let Some(s) = self.world.lock().unwrap().scripts.get_mut(&id) {
+                    s.1 = false;
+                }
+                V::Nil
+            }
+            "is_running" => V::Bool(self.world.lock().unwrap().scripts.get(&id).is_some_and(|s| s.1)),
+            "is_finished" => V::Bool(self.world.lock().unwrap().scripts.get(&id).is_some_and(|s| !s.1)),
             m => {
                 self.note(&format!("script.{m}"));
                 V::Unknown
@@ -1336,6 +1561,7 @@ impl Run {
 
     fn row_method(&mut self, ty: &str, path: &str, key: Option<RowKey>, method: &str, a: &[V]) -> V {
         match (ty, method, key) {
+            ("player_objective", "is_active", Some(k)) => V::Bool(self.world.lock().unwrap().objectives.get(&k) == Some(&2)),
             ("player_objective", m, Some(k)) => {
                 let stage = match m {
                     "set_incoming" => 1,
@@ -1361,6 +1587,7 @@ impl Run {
                     _ => {}
                 }
                 info!("script: {path}.{m}");
+                self.world.lock().unwrap().objectives.insert(k, stage);
                 self.command(Command::Objective(k, stage));
                 V::Nil
             }
@@ -1377,6 +1604,21 @@ impl Run {
                     },
                 };
                 info!("script: {path}.{m}");
+                match op {
+                    ObjectOp::DevicePosition(p) => {
+                        self.world.lock().unwrap().device_positions.insert(k, p);
+                    }
+                    // made anew or taken away: what was sensed is of the object before
+                    _ => {
+                        let mut w = self.world.lock().unwrap();
+                        w.objects_alive.remove(&k);
+                        if op == ObjectOp::Create {
+                            w.objects_made.insert(k);
+                        } else {
+                            w.objects_made.remove(&k);
+                        }
+                    }
+                }
                 self.command(Command::Object(k, op));
                 V::Nil
             }
@@ -1384,6 +1626,96 @@ impl Run {
                 info!("script: {path}.enable_all_players");
                 self.command(Command::Object(k, ObjectOp::Enable));
                 V::Nil
+            }
+            // D1 Reimagined's interactables are for the players of a filter, the filter's are those with an activity
+            // flag, and raising the flag arms the object. The host keeps the flag: raised, the object is for
+            // everyone (the rows of filters and flags are not sent, and every player of a mission would have it).
+            ("object_filter", "add_players_with_activity_flag", _) => {
+                if let Some(V::Row(_, flag, _)) = a.first() {
+                    self.world.lock().unwrap().filter_flags.insert(path.to_string(), flag.clone());
+                }
+                V::Nil
+            }
+            ("interactable", "set_enabled_player_filter", Some(k)) => {
+                let mut w = self.world.lock().unwrap();
+                let flag = if let Some(V::Row(_, f, _)) = a.first() { w.filter_flags.get(f).cloned() } else { None };
+                let Some(flag) = flag else {
+                    warn!("script: {path}.set_enabled_player_filter({:?}): no filter by an activity flag", a.first());
+                    return V::Nil;
+                };
+                if w.flags_up.contains(&flag) {
+                    w.commands.push(Command::Object(k, ObjectOp::Enable));
+                }
+                let objects = w.flag_objects.entry(flag).or_default();
+                if !objects.contains(&k) {
+                    objects.push(k);
+                }
+                V::Nil
+            }
+            ("activity_flag", m @ ("activate" | "clear"), _) => {
+                let mut w = self.world.lock().unwrap();
+                let up = m == "activate";
+                let changed = if up { w.flags_up.insert(path.to_string()) } else { w.flags_up.remove(path) };
+                if changed {
+                    info!("script: {path}.{m}");
+                    let op = if up { ObjectOp::Enable } else { ObjectOp::Disable };
+                    for k in w.flag_objects.get(path).cloned().unwrap_or_default() {
+                        w.commands.push(Command::Object(k, op));
+                    }
+                }
+                V::Nil
+            }
+            // forget a use before now
+            ("interactable", "clear", Some(k)) => {
+                self.world.lock().unwrap().used.remove(&k);
+                V::Nil
+            }
+            // the identifier in the object's definition
+            ("object", "import_identifier", k) => k.and_then(crate::sensor::identifier_of).map_or(V::Nil, |id| V::Str(format!("0x{id:08x}"))),
+            // uses of the objects with the listener's identifier
+            ("interactable_incident_listener", m @ ("get_count" | "reset"), _) => {
+                let objects = crate::sensor::identified(hash_of(path));
+                if objects.is_empty() {
+                    self.why.insert(format!("{path}: no object has this identifier"));
+                    return V::Unknown;
+                }
+                for &k in objects {
+                    self.stage.asked(k);
+                }
+                let mut w = self.world.lock().unwrap();
+                if m == "reset" {
+                    w.used.retain(|k| !objects.contains(k));
+                    V::Nil
+                } else {
+                    V::Num(objects.iter().filter(|k| w.used.contains(k)).count() as f64)
+                }
+            }
+            // The client's sense of the object as the scripts last made it; not known before that.
+            ("object", "is_alive", Some(k)) => {
+                self.stage.asked(k);
+                let w = self.world.lock().unwrap();
+                match w.objects_alive.get(&k) {
+                    Some(&alive) => V::Bool(alive),
+                    None if !w.objects_made.contains(&k) => V::Bool(false),
+                    None => {
+                        drop(w);
+                        self.why.insert(format!("{path} not sensed"));
+                        V::Unknown
+                    }
+                }
+            }
+            // Kills credited to an identifier of the squads' definitions, which has not been read: none is counted.
+            // The one mission that asks (Chamber of Night) also goes on when its squads are dead.
+            ("kill_incident_listener", "get_count", _) => {
+                self.stage.noted("kill_incident_listener.get_count: counts nothing");
+                V::Num(0.0)
+            }
+            // An option of D1 Reimagined's host, off there by default: a boss captured rather than killed.
+            ("squad", "capture_enabled", _) => V::Bool(false),
+            // where the scripts last sent it: the client does not sense how far it has come
+            ("object", "get_device_position", Some(k)) => {
+                let w = self.world.lock().unwrap();
+                w.device_positions.get(&k).map_or(V::Num(0.0), |p| V::Num(*p as f64))
             }
             // used since it was enabled: the object's own latch, which the client senses
             ("interactable", "is_active", Some(k)) => {
@@ -1396,6 +1728,10 @@ impl Run {
                     self.why.insert(format!("{path}: the client does not report its use"));
                     V::Unknown
                 }
+            }
+            ("player_monitor", "was_entered", Some(k)) => {
+                self.stage.asked(k);
+                V::Bool(self.world.lock().unwrap().entered.contains(&k))
             }
             ("player_monitor", "test_any_inside" | "get_count", Some(k)) => {
                 self.stage.asked(k);
@@ -1410,33 +1746,34 @@ impl Run {
             }
             // Kept by the host alone: what its row would show on the client's screen is not known, so nothing
             // is sent.
-            ("timer", "reset", Some(k)) => {
+            ("timer" | "objective_timer", "reset", _) => {
                 let Some(V::Num(s)) = a.first() else {
                     warn!("script: {path}.reset({:?}): not a number", a.first());
                     return V::Nil;
                 };
-                self.world.lock().unwrap().timers.insert(k, (Duration::from_secs_f64(s.max(0.0)), None));
+                self.world.lock().unwrap().timers.insert(path.to_string(), (Duration::from_secs_f64(s.max(0.0)), None));
                 V::Nil
             }
-            ("timer", "start", Some(k)) => {
+            ("timer" | "objective_timer", "start", _) => {
                 let now = self.stage.now();
-                if let Some(t) = self.world.lock().unwrap().timers.get_mut(&k) {
+                if let Some(t) = self.world.lock().unwrap().timers.get_mut(path) {
                     t.1.get_or_insert(now);
                 }
                 V::Nil
             }
-            ("timer", "is_expired", Some(k)) => {
+            ("timer" | "objective_timer", "is_expired", _) => {
                 let now = self.stage.now();
-                let t = self.world.lock().unwrap().timers.get(&k).copied();
+                let t = self.world.lock().unwrap().timers.get(path).copied();
                 V::Bool(t.is_some_and(|(length, since)| since.is_some_and(|s| now >= s + length)))
             }
-            ("squad_member", "is_alive" | "is_dead", Some(k)) => match self.world.lock().unwrap().members_alive.get(&k) {
-                Some(&alive) => V::Bool(alive == (method == "is_alive")),
-                None => {
-                    self.why.insert(format!("{path} not sensed"));
-                    V::Unknown
-                }
-            },
+            // As its squad: before the client's report, there once the squad is placed.
+            ("squad_member", "is_alive" | "is_dead", Some(k)) => {
+                let w = self.world.lock().unwrap();
+                let alive = w.members_alive.get(&k).copied().unwrap_or_else(|| {
+                    crate::squads::member(k).is_some_and(|(squad, _)| w.placed.contains(&squad) && w.asked_for(squad) > 0)
+                });
+                V::Bool(alive == (method == "is_alive"))
+            }
             ("cinematic", "start" | "play", Some(k)) => {
                 info!("script: {path}.start");
                 self.command(Command::Cinematic(k));
@@ -1469,29 +1806,39 @@ impl Run {
                 // What was sensed of it before no longer says how many are alive. Placing a squad that is
                 // placed already changes nothing (its generation stays), so the client senses nothing new.
                 let first = w.placed.insert(k);
-                if first && !w.ordered.contains(&k) {
-                    if let Some((o, task)) = crate::squads::task_by_name(k, path, |o| self.names.name(o).map(String::from)) {
-                        w.commands.push(Command::SquadObjective(k, o));
+                // orders the scripts leave out: those its name says, unless a script gave it another objective
+                if first && !w.tasked.contains(&k) {
+                    let given = w.given.get(&k).and_then(|o| o.last()).copied();
+                    let named = crate::squads::task_by_name(k, path, |o| self.names.name(o).map(String::from));
+                    if let Some((o, task)) = named.filter(|(o, _)| given.is_none_or(|g| g == *o)) {
+                        if given.is_none() {
+                            w.commands.push(Command::SquadObjective(k, o));
+                        }
                         w.commands.push(Command::SquadTask(k, task));
                     }
                 }
                 if first || m == "respawn" {
                     w.squad_alive.remove(&k);
+                    w.seen_alive.remove(&k);
+                    w.down_since.remove(&k);
+                    w.squad_in_area.remove(&k);
                     w.members_alive.retain(|m, _| crate::squads::member(*m).is_none_or(|(s, _)| s != k));
                 }
                 w.commands.push(if m == "place" { Command::Place(k) } else { Command::Respawn(k) });
                 V::Nil
             }
             ("squad", "set_objective", Some(k)) => {
-                self.world.lock().unwrap().ordered.insert(k);
                 match a.first() {
-                    Some(V::Row(_, _, Some(o))) if o.kind == crate::sensor::kind::OBJECTIVE => self.command(Command::SquadObjective(k, *o)),
+                    Some(V::Row(_, _, Some(o))) if o.kind == crate::sensor::kind::OBJECTIVE => {
+                        self.world.lock().unwrap().given.entry(k).or_default().push(*o);
+                        self.command(Command::SquadObjective(k, *o))
+                    }
                     other => warn!("script: {path}.set_objective({other:?}): not an objective row"),
                 }
                 V::Nil
             }
             ("squad", "set_task", Some(k)) => {
-                self.world.lock().unwrap().ordered.insert(k);
+                self.world.lock().unwrap().tasked.insert(k);
                 match a.first() {
                     Some(V::Str(t)) => self.command(Command::SquadTask(k, t.clone())),
                     other => warn!("script: {path}.set_task({other:?}): not a name"),
@@ -1504,21 +1851,55 @@ impl Run {
                     _ => None,
                 };
                 match counts {
-                    Some(c) => self.command(Command::SquadCounts(k, c)),
+                    Some(c) => {
+                        let mut w = self.world.lock().unwrap();
+                        w.counts.insert(k, c.clone());
+                        w.commands.push(Command::SquadCounts(k, c));
+                    }
                     None => warn!("script: {path}.set_member_counts({:?}): not a list of numbers", a.first()),
                 }
                 V::Nil
             }
             ("squad", "alive_count" | "is_alive" | "is_dead", Some(k)) => {
-                // known once the client has sensed the squad; until then a predicate holds
-                match self.world.lock().unwrap().squad_alive.get(&k) {
-                    Some(&n) if method == "alive_count" => V::Num(n as f64),
-                    Some(&n) => V::Bool((n > 0) == (method == "is_alive")),
-                    None => {
-                        self.why.insert(format!("{path} not sensed"));
-                        V::Unknown
-                    }
+                // The client's report; before it, everyone a placement asked for, and nobody of a squad not placed.
+                // (`was_reported_alive` tells the two apart.)
+                let w = self.world.lock().unwrap();
+                let n = w.squad_alive.get(&k).copied().unwrap_or_else(|| if w.placed.contains(&k) { w.asked_for(k) } else { 0 });
+                match method {
+                    "alive_count" => V::Num(n as f64),
+                    m => V::Bool((n > 0) == (m == "is_alive")),
                 }
+            }
+            // The client's reports of it: what the host knows of the squad since it was last placed, never unknown.
+            ("squad", "was_reported_alive", Some(k)) => V::Bool(self.world.lock().unwrap().seen_alive.contains(&k)),
+            ("squad", "has_report", Some(k)) => V::Bool(self.world.lock().unwrap().squad_alive.contains_key(&k)),
+            ("squad", "reports_flowing", _) => V::Bool(!self.world.lock().unwrap().seen_alive.is_empty()),
+            // Nobody of it has been alive for so many seconds. By the dead, so a squad walking to another area
+            // (`count_at_firing_area` 0) is never taken for a dead one.
+            ("squad", "held_down", Some(k)) => {
+                let s = if let Some(V::Num(s)) = a.first() { *s } else { 0.0 };
+                let since = self.world.lock().unwrap().down_since.get(&k).copied();
+                V::Bool(since.is_some_and(|t| self.stage.now() >= t + Duration::from_secs_f64(s.max(0.0))))
+            }
+            ("squad", "count_at_firing_area", Some(k)) => V::Num(self.world.lock().unwrap().squad_in_area.get(&k).copied().unwrap_or(0) as f64),
+            // A carrier (a dropship, a storm) letting a squad go. No carrier is driven here, so the squad is placed
+            // where it spawns, and no drop is ever in progress.
+            ("squad_member", "drop_squad", _) => match a.first() {
+                Some(V::Row(ty, squad, key)) if ty == "squad" => self.row_method("squad", &squad.clone(), *key, "place", &[]),
+                other => {
+                    warn!("script: {path}.drop_squad({other:?}): not a squad");
+                    V::Nil
+                }
+            },
+            ("squad_member", "is_dropping", _) => V::Bool(false),
+            // Arms the trigger. The client reports a volume when a player enters it, armed or not: the first arming
+            // keeps what came before (a player who ran ahead), a later one asks for a new entry.
+            ("player_trigger", "reset", Some(k)) => {
+                let mut w = self.world.lock().unwrap();
+                if !w.armed.insert(k) {
+                    w.triggered.remove(&k);
+                }
+                V::Nil
             }
             ("player_trigger", "is_triggered", Some(k)) => {
                 self.stage.asked(k);
@@ -1567,8 +1948,19 @@ fn binary(o: &str, x: &V, y: &V) -> V {
             _ => V::Unknown,
         },
         (V::Unknown, _) | (_, V::Unknown) => V::Unknown,
-        (V::Bool(a), V::Bool(b)) if o == "==" => V::Bool(a == b),
-        (V::Bool(a), V::Bool(b)) if o == "!=" => V::Bool(a != b),
+        _ if matches!(o, "==" | "!=") => {
+            let same = match (x, y) {
+                (V::Bool(a), V::Bool(b)) => a == b,
+                (V::Str(a), V::Str(b)) => a == b,
+                (V::Obj(a), V::Obj(b)) => a == b,
+                (V::Nil, V::Nil) => true,
+                // a row is itself, by its place in the scripts where it has no row
+                (V::Row(_, p, a), V::Row(_, q, b)) => a == b && (a.is_some() || p == q),
+                (V::List(_), _) | (_, V::List(_)) | (V::Enum(..), _) | (_, V::Enum(..)) => return V::Unknown,
+                _ => false,
+            };
+            V::Bool(same == (o == "=="))
+        }
         _ => V::Unknown,
     }
 }
@@ -1585,7 +1977,13 @@ fn show(v: &V) -> String {
 /// init, main and complete in order. `from` (research, D1B_START_SLICE): after the first phase, go on
 /// with the first one of the region with that name hash.
 pub fn start(mission: Arc<Mission>, names: Arc<RowNames>, world: Shared, from: Option<u32>) {
-    start_on(mission, names, world, from, Arc::new(Live(Instant::now())))
+    let now = Instant::now();
+    {
+        let mut w = world.lock().unwrap();
+        w.started = Some(now);
+        w.seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |t| t.as_nanos() as u64);
+    }
+    start_on(mission, names, world, from, Arc::new(Live(now)))
 }
 
 /// `start` on a stage of the caller's.
@@ -1603,6 +2001,7 @@ pub fn start_on(mission: Arc<Mission>, names: Arc<RowNames>, world: Shared, from
                 stage: stage.clone(),
                 why: BTreeSet::new(),
                 asking: false,
+                me: None,
             };
             let group = mission.group;
             let root = run.instantiate((3, String::new()), group, "");
@@ -1615,22 +2014,18 @@ pub fn start_on(mission: Arc<Mission>, names: Arc<RowNames>, world: Shared, from
                 .map(|(_, a)| (a[0].clone(), a[1].clone()))
                 .collect();
             let result = (|| -> Result<(), String> {
-                for s in &startup {
-                    run.call_func(root, s, Vec::new())?;
+                for (name, (g, _)) in mission.encounters.iter().collect::<std::collections::BTreeMap<_, _>>() {
+                    run.encounter(name, *g);
                 }
-                // encounters' own @startup scripts, each on its own thread, on the encounter's object
-                let mut names: Vec<&String> = mission.encounters.keys().collect();
-                names.sort();
-                for name in names {
-                    let (g, f) = &mission.encounters[name];
-                    let starts: Vec<String> = f.funcs.iter().filter(|x| x.is_script && x.decorators.iter().any(|d| d == "startup")).map(|x| x.name.clone()).collect();
-                    if starts.is_empty() {
-                        continue;
-                    }
-                    let o = run.encounter(name, *g);
-                    for s in starts {
-                        run.script_method(o, &s, "wake");
-                    }
+                // Every file's own @startup scripts, each on its own thread and object: the root's first (they set
+                // the lifetime), a phase's when it begins. A script that belongs to no object has run before.
+                for s in startup {
+                    run.script_method(root, &s, "wake");
+                }
+                run.stage.tick();
+                let files: Vec<(usize, u8)> = run.objs.lock().unwrap().iter().enumerate().map(|(i, o)| (i, o.file.0)).collect();
+                for (o, _) in files.into_iter().filter(|(_, k)| matches!(k, 1 | 2)) {
+                    run.wake_startup(o);
                 }
                 // (a region the mission begins in and comes back to is its beginning)
                 let at = from.and_then(|h| mission.phases.iter().position(|(p, _)| regions.get(p).is_some_and(|r| hash_of(r) == h)));
@@ -1645,7 +2040,8 @@ pub fn start_on(mission: Arc<Mission>, names: Arc<RowNames>, world: Shared, from
                     }
                     info!("script: phase {phase} begins");
                     run.command(Command::Phase(phase.clone(), regions.get(phase).cloned()));
-                    let o = run.instantiate((0, i.to_string()), group, phase);
+                    let Some(V::Obj(o)) = run.field(root, phase) else { return Err(format!("no phase object {phase}")) };
+                    run.wake_startup(o);
                     for f in ["init", "main", "complete"] {
                         run.call_func(o, f, Vec::new())?;
                         if run.stopped() {
@@ -1706,7 +2102,8 @@ mod tests {
         let mut failed = Vec::new();
         for e in std::fs::read_dir(&base).unwrap().flatten() {
             let world = e.file_name().to_string_lossy().to_string();
-            if let Some(dir) = mission_dir(&world) {
+            // (the ambient squads of the patrol areas have no phases: they are no missions)
+            if let Some(dir) = mission_dir(&world).filter(|_| !world.starts_with("ambient_")) {
                 match Mission::load(&world, &dir) {
                     Ok(m) => {
                         assert!(!m.phases.is_empty(), "{world}: no phases");
@@ -1717,7 +2114,7 @@ mod tests {
             }
         }
         assert!(failed.is_empty(), "{loaded} loaded; failed: {failed:#?}");
-        assert!(loaded > 20, "{loaded}");
+        assert_eq!(loaded, 95);
     }
 
     #[test]
@@ -1792,6 +2189,106 @@ mod tests {
         std::thread::sleep(Duration::from_millis(wait));
         let c = world.lock().unwrap().commands.iter().filter(|c| !matches!(c, Command::Phase(..))).cloned().collect();
         (c, world)
+    }
+
+    /// A mission of one phase with these declarations and this body, and its encounter `e` (group 0x10).
+    const ROOT: &str = "@activity_bundle(0x10)\n@phase(\"p1\", \"r\")\nm_mission1 p1\n";
+
+    #[test]
+    fn the_languages_newer_parts() {
+        let c = parse_source("e", "@activity_bundle(0x10)\n\ndef f(): pass\n").unwrap();
+        assert_eq!((c.decorators.len(), c.funcs[0].decorators.len()), (1, 0), "the group is the file's, not the function's");
+        // every step moves the object's device, so the numbers say what the script worked out
+        let root = "@activity_bundle(0x10)\n@phase(\"p1\", \"r\")\nm_mission1 p1\nobject o\nsquad a\nsquad b\n\n@startup()\nscript one():\n    p1.n = 5\n    while true:\n        sleep(1)\n\n@startup()\nscript two():\n    sleep_until(p1.told)\n    o.set_device_position(p1.n)\n";
+        let phase = "bool told = false\nint n = 0\nencounter_handle e\n\nscript main():\n    sleep(0.3)\n    told = true\n    sleep(0.3)\n    e.go([\n        [1, 2],\n        [3, 4]])\n";
+        let e = "@activity_bundle(0x10)\nobject o\nsquad a\nsquad b\n\ncommand_script orders(x):\n    teleport_somewhere(x)\n\nscript side():\n    sleep(60)\n\ndef go(l):\n    sent = []\n    for i in range(0, 9):\n        if i == 2:\n            break\n        sent[i] = l[i][1]\n    sent[0] = sent[0] + 10\n    o.set_device_position(sent[0])\n    o.set_device_position(sent[1])\n    orders(1)\n    if a == a and a != b:\n        o.set_device_position(6)\n    if get_outer().p1.told and not side.is_finished():\n        side.wake()\n        side.kill()\n        if side.is_finished():\n            o.set_device_position(7)\n";
+        let (c, w) = asked("newer", &[("m.es", root), ("m_mission1.esp", phase), ("e.es", e)], &[("o", 4, 0), ("a", 1, 1), ("b", 1, 2)], |_| {}, 1500);
+        let moved: Vec<f32> = c.iter().filter_map(|c| if let Command::Object(_, ObjectOp::DevicePosition(p)) = c { Some(*p) } else { None }).collect();
+        assert_eq!(moved, [5.0, 12.0, 4.0, 6.0, 7.0]);
+        w.lock().unwrap().stop = true;
+    }
+
+    #[test]
+    fn a_squad_is_down_only_after_it_stood() {
+        // squad 7 of the hangar, which has a definition; the wait is the one the newer scripts share
+        let (g, k) = (0x062D_D95Du32, RowKey { group: 0x062D_D95D, kind: 1, index: 7 });
+        let mut w = World::default();
+        assert_eq!(w.asked_for(k), 3);
+        let at = Duration::from_secs;
+        let mut dice: Vec<u64> = (0..200).map(|_| w.random(6)).collect();
+        dice.sort();
+        dice.dedup();
+        assert_eq!(dice, [0, 1, 2, 3, 4, 5]);
+        w.placed.insert(k);
+        w.report_squad(k, Some(3), at(1));
+        assert!(w.seen_alive.contains(&k) && !w.down_since.contains_key(&k));
+        w.report_squad(k, Some(0), at(5));
+        w.report_squad(k, Some(0), at(6));
+        assert_eq!(w.down_since.get(&k), Some(&at(5)), "since the first 0");
+        w.report_squad(k, None, at(7));
+        assert!(!w.down_since.contains_key(&k) && w.squad_alive.is_empty());
+        assert_eq!(g, k.group);
+
+        let e = "@activity_bundle(0x062dd95d)\nobject o\nsquad s\n\n@startup()\nscript go():\n    o.set_device_position(s.alive_count())\n    s.place()\n    o.set_device_position(s.alive_count())\n    if not s.was_reported_alive():\n        o.set_device_position(10)\n    sleep_until(s.was_reported_alive())\n    if s.count_at_firing_area() == 0 and not s.held_down(0):\n        o.set_device_position(11)\n    sleep_until(s.held_down(0.5))\n    o.set_device_position(12)\n    s.respawn()\n    if not s.was_reported_alive() and s.alive_count() == 3:\n        o.set_device_position(13)\n";
+        let dir = std::env::temp_dir().join(format!("d1b-down-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (f, t) in [("m.es", ROOT), ("m_mission1.esp", "script main():\n    sleep(60)\n"), ("e.es", e)] {
+            std::fs::write(dir.join(f), t).unwrap();
+        }
+        let m = Arc::new(Mission::load("m", &dir).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+        let names = RowNames(HashMap::from([((g, "s".to_string()), (1, 7)), ((g, "o".to_string()), (4, 0))]));
+        let world: Shared = Default::default();
+        start(m, Arc::new(names), world.clone(), None);
+        let moved = || -> Vec<f32> {
+            std::thread::sleep(Duration::from_millis(400));
+            world.lock().unwrap().commands.iter().filter_map(|c| if let Command::Object(_, ObjectOp::DevicePosition(p)) = c { Some(*p) } else { None }).collect()
+        };
+        let report = |n| {
+            let mut w = world.lock().unwrap();
+            let now = w.now();
+            w.report_squad(k, Some(n), now);
+        };
+        assert_eq!(moved(), [0.0, 3.0, 10.0], "nobody before it is placed, all it was asked for after");
+        report(3);
+        assert_eq!(moved(), [0.0, 3.0, 10.0, 11.0], "nobody in the firing area is not nobody alive");
+        report(0);
+        assert_eq!(moved().len(), 4, "down for less than 0.5 s");
+        assert_eq!(moved()[4..], [12.0, 13.0]);
+        world.lock().unwrap().stop = true;
+    }
+
+    #[test]
+    fn a_trigger_armed_again_asks_for_a_new_entry() {
+        let e = "@activity_bundle(0x10)\nobject o\nplayer_trigger t\n\n@startup()\nscript go():\n    t.reset()\n    sleep_until(t.is_triggered())\n    o.create()\n    t.reset()\n    sleep_until(t.is_triggered())\n    o.destroy()\n";
+        let t = RowKey { group: 0x10, kind: 29, index: 3 };
+        let files = [("m.es", ROOT), ("m_mission1.esp", "script main():\n    sleep(60)\n"), ("e.es", e)];
+        // the player was through it before the script armed it
+        let (c, w) = asked("rearm", &files, &[("o", 4, 0), ("t", 29, 3)], |w| drop(w.triggered.insert(t)), 700);
+        let o = RowKey { group: 0x10, kind: 4, index: 0 };
+        assert_eq!(c, [Command::Object(o, ObjectOp::Create)]);
+        w.lock().unwrap().triggered.insert(t);
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(w.lock().unwrap().commands.last(), Some(&Command::Object(o, ObjectOp::Destroy)));
+        w.lock().unwrap().stop = true;
+    }
+
+    #[test]
+    fn a_flag_opens_and_closes_its_button() {
+        let button = "object _object\nobject_filter _object_filter\nactivity_flag _activity_flag\ninteractable _use\n\ndef user_import():\n    _use.import_only_bind(_object)\n    _activity_flag.import_only_bind(\"m_interact\")\n    _activity_flag.import_only_bind(_object.import_identifier())\n\ndef arm():\n    _use.clear()\n    _object.create()\n    _object_filter.add_players_with_activity_flag(_activity_flag)\n    _use.set_enabled_player_filter(_object_filter)\n    _activity_flag.activate()\n\ndef disarm():\n    _activity_flag.clear()\n\ndef used():\n    return _use.is_active()\n";
+        let phase = "button a\nbutton b\n\nscript main():\n    a.arm()\n    b.arm()\n    sleep_until(a.used())\n    a.disarm()\n    sleep(60)\n";
+        let rows = [("p1.a._object", 4, 1), ("p1.b._object", 4, 2)];
+        let (a, b) = (RowKey { group: 0x10, kind: 4, index: 1 }, RowKey { group: 0x10, kind: 4, index: 2 });
+        // a use from before it was armed does not count
+        let (c, w) = asked("flag", &[("m.es", ROOT), ("m_mission1.esp", phase), ("button.esu", button)], &rows, |w| drop(w.used.insert(a)), 500);
+        use ObjectOp::{Create, Disable, Enable};
+        let made = [Command::Object(a, Create), Command::Object(a, Enable), Command::Object(b, Create), Command::Object(b, Enable)];
+        assert_eq!(c, made);
+        w.lock().unwrap().used.insert(a);
+        std::thread::sleep(Duration::from_millis(400));
+        // one name for both flags, and yet only the first button closes
+        assert_eq!(w.lock().unwrap().commands[made.len() + 1..], [Command::Object(a, Disable)]);
+        w.lock().unwrap().stop = true;
     }
 
     #[test]
@@ -1943,7 +2440,9 @@ mod tests {
             self.0.lock().unwrap().triggered.insert(Breach::row(name));
         }
         fn alive(&self, squad: &str, n: i64) {
-            self.0.lock().unwrap().squad_alive.insert(Breach::row(squad), n);
+            let mut w = self.0.lock().unwrap();
+            let now = w.now();
+            w.report_squad(Breach::row(squad), Some(n), now);
         }
         /// The squads placed and the objects moved since the last call, once the scripts have had
         /// time for several ticks; sorted, since each wave is a script of its own.
@@ -1988,7 +2487,7 @@ mod tests {
         let b = Breach::start(|t| t);
         assert_eq!(b.news(), [""; 0], "nothing before the first trigger");
         // the phase's own call no longer places anything
-        let mut run = Run { mission: b.1.clone(), names: Breach::names(), world: b.0.clone(), objs: Default::default(), holding: HashSet::new(), stage: Arc::new(Live(Instant::now())), why: BTreeSet::new(), asking: false };
+        let mut run = Run { mission: b.1.clone(), names: Breach::names(), world: b.0.clone(), objs: Default::default(), holding: HashSet::new(), stage: Arc::new(Live(Instant::now())), why: BTreeSet::new(), asking: false, me: None };
         let o = run.instantiate((2, "bundle_fc0e45a3".to_string()), BREACH, "");
         assert!(run.call_func(o, "begin_breach", Vec::new()).unwrap().is_some());
         assert_eq!(b.news(), [""; 0]);

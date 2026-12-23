@@ -177,6 +177,11 @@ pub fn identified(id: u32) -> &'static [RowKey] {
     host_tables().identifiers.get(&id).map_or(&[], Vec::as_slice)
 }
 
+/// The identifier of an object row's definition, where it has one.
+pub fn identifier_of(object: RowKey) -> Option<u32> {
+    host_tables().identifiers.iter().find(|(_, rows)| rows.contains(&object)).map(|(id, _)| *id)
+}
+
 /// Whether the client can say that a player used this object: in its sense or by its identifier.
 pub fn use_is_reported(object: RowKey) -> bool {
     !host_tables().silent.contains(&object)
@@ -211,8 +216,8 @@ pub struct ObjectState {
     pub present: bool,
     /// set_device_position: (revision, position)
     pub device: Option<(i64, f32)>,
-    /// enable_all_players: anyone may use it
-    pub enabled: bool,
+    /// whether players may use it: everyone (enable_all_players) or nobody; None: the scripts never said
+    pub enabled: Option<bool>,
 }
 
 /// An object's A value (`0x808007D9`): `+0` incarnation, `+4` device revision, `+8` present,
@@ -233,8 +238,8 @@ pub fn object_value(o: &ObjectState) -> Value {
     let none_ref = Value::Struct(vec![int(NONE_HASH), int(-1), int(-1)]);
     let typed = |ty: u32, fields: Vec<Option<Value>>| Some(Value::Struct(vec![int(ty as i64), Some(Value::Struct(fields))]));
     let mut commands = Vec::new();
-    if o.enabled {
-        commands.push(typed(INTERACTABLE_COMMAND_TYPE, vec![int(2), Some(none_ref.clone()), int(0), Some(Value::Bool(false))]));
+    if let Some(open) = o.enabled {
+        commands.push(typed(INTERACTABLE_COMMAND_TYPE, vec![int(if open { 2 } else { 1 }), Some(none_ref.clone()), int(0), Some(Value::Bool(false))]));
     }
     if let Some((revision, position)) = o.device {
         let channel = [int(revision), int(position as i64), Some(Value::Float(position))];
@@ -901,6 +906,16 @@ pub fn monitor_sense(image: &Value) -> Option<(bool, i64)> {
     }
 }
 
+/// An object's sense (`0x80800387`): the incarnation it is of (`+0`), and whether that object is there and not
+/// destroyed (`+4`: `00123db0` writes it as "it exists, and not `00240100`").
+pub fn object_alive(image: &Value) -> Option<(i64, bool)> {
+    let Value::Struct(f) = image else { return None };
+    match (f.first(), f.get(1)) {
+        (Some(Some(incarnation)), Some(Some(Value::Bool(alive)))) => Some((incarnation.int(), *alive)),
+        _ => None,
+    }
+}
+
 /// Whether an object's sense (`0x80800387`) says a player has used it: its component list (`+0x20`) then
 /// holds the interactable's latch, `0x80802021` {used, stamp} (`003c6f50`, set by `003c6c10` on use).
 pub fn object_used(image: &Value) -> bool {
@@ -1037,6 +1052,11 @@ impl WorldTables {
     /// The name hash (FNV-1) of a slice set's region.
     pub fn region(&self, world: &str, slice_set: i32) -> Option<u32> {
         self.regions.get(&(world.to_string(), slice_set)).copied()
+    }
+
+    /// The first slice set of a world whose region has this name hash.
+    pub fn slice_set_of(&self, world: &str, region: u32) -> Option<i32> {
+        self.regions.iter().filter(|((w, _), r)| w == world && **r == region).map(|((_, set), _)| *set).min()
     }
 
     /// The activity's world, start slice set and sensor group.
@@ -1402,7 +1422,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_moved_device_carries_its_command() {
-        let v = object_value(&ObjectState { incarnation: 1, present: true, device: Some((1, 1.0)), enabled: false });
+        let v = object_value(&ObjectState { incarnation: 1, present: true, device: Some((1, 1.0)), enabled: None });
         let mut w = BitWriter::default();
         invest::encode(&mut w, OBJECT_TYPE, &v);
         let bytes = w.finish();
@@ -1425,7 +1445,7 @@ pub(crate) mod tests {
             assert!(matches!(ch[3 * c + 2], Some(Value::Float(p)) if p == 1.0));
         }
         // a created object with no device: an empty command list, and nothing left over
-        let v = object_value(&ObjectState { incarnation: 1, present: true, device: None, enabled: false });
+        let v = object_value(&ObjectState { incarnation: 1, present: true, device: None, enabled: None });
         let mut w = BitWriter::default();
         invest::encode(&mut w, OBJECT_TYPE, &v);
         let n = w.finish().len();
@@ -1454,7 +1474,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_enabled_object_is_for_everyone() {
-        let on = ObjectState { incarnation: 1, present: true, device: None, enabled: true };
+        let on = ObjectState { incarnation: 1, present: true, device: None, enabled: Some(true) };
         let c = commands(&on);
         // mode 2 (not closed), no player filter, the latch at rest
         let none = Value::Struct(vec![Some(Value::Int(NONE_HASH as u32 as i32 as i64)), Some(Value::Int(-1)), Some(Value::Int(-1))]);
@@ -1463,7 +1483,11 @@ pub(crate) mod tests {
         // with a device both commands go, and an object nobody enabled carries none
         let types: Vec<i64> = commands(&ObjectState { device: Some((1, 1.0)), ..on }).iter().map(|c| c.0).collect();
         assert_eq!(types, [INTERACTABLE_COMMAND_TYPE as i64, DEVICE_COMMAND_TYPE as i64]);
-        assert!(commands(&ObjectState { enabled: false, ..on }).is_empty());
+        assert!(commands(&ObjectState { enabled: None, ..on }).is_empty());
+        // closed: mode 1, the rest the same
+        let shut = commands(&ObjectState { enabled: Some(false), ..on });
+        let (Value::Struct(open), Value::Struct(shut)) = (&c[0].1, &shut[0].1) else { panic!() };
+        assert_eq!((&shut[0], &shut[1..]), (&Some(Value::Int(1)), &open[1..]));
     }
 
     /// A message 6 with these rows' images.

@@ -402,12 +402,20 @@ impl Scenario {
     /// host plays the phase's cinematic through its sensor rows, which places the player
     /// (docs/activity-host-sensors.md). Until this host sends those rows the instance starts
     /// in the bubble's base set instead (the prologue: 112, the highway among the cars).
+    ///
+    /// With scripts on, where neither says: the slice set the mission's script begins in.
     pub fn mission_start(&self) -> i32 {
         if let Some(r) = start_slice().filter(|_| crate::script::mission_dir(&self.name).is_some()) {
             return r;
         }
-        let live = self.capture_start.or(self.start_region).unwrap_or(0);
+        let live = self.capture_start.or(self.start_region).or_else(|| if scripts_on() { self.script_start() } else { None }).unwrap_or(0);
         if self.public_regions.contains(&live) || phase_start() { live } else { live & !7 }
+    }
+}
+
+impl Scenario {
+    fn script_start(&self) -> Option<i32> {
+        crate::sensor::world_tables()?.slice_set_of(&self.name, crate::script::start_region(&self.name)?)
     }
 }
 
@@ -849,7 +857,8 @@ impl Host {
                             o.incarnation += 1;
                             o.present = false;
                         }
-                        ObjectOp::Enable => o.enabled = true,
+                        ObjectOp::Enable => o.enabled = Some(true),
+                        ObjectOp::Disable => o.enabled = Some(false),
                         ObjectOp::DevicePosition(p) => {
                             let revision = o.device.map_or(0, |d| d.0) + 1;
                             o.device = Some((revision, p));
@@ -877,12 +886,9 @@ impl Host {
                     self.send_squad(k);
                 }
                 Command::Respawn(k) => {
-                    // only a squad that was placed can come back
-                    let s = self.squad(k);
-                    if s.generation > 0 {
-                        s.generation += 1;
-                        self.send_squad(k);
-                    }
+                    // a squad nobody placed before is placed by it (the Vault of Glass's scripts bring theirs so)
+                    self.squad(k).generation += 1;
+                    self.send_squad(k);
                 }
                 Command::SquadObjective(k, o) => {
                     let s = self.squad(k);
@@ -973,12 +979,24 @@ impl Host {
             match k.kind {
                 kind::PLAYER_MONITOR => {
                     if let Some(m) = crate::sensor::monitor_sense(&image) {
-                        if w.lock().unwrap().monitors.insert(k, m) != Some(m) {
+                        let mut w = w.lock().unwrap();
+                        if m.0 {
+                            w.entered.insert(k);
+                        }
+                        if w.monitors.insert(k, m) != Some(m) {
                             info!("activity host: monitor {:08X}/28/{}: {} inside", k.group, k.index, m.1);
                         }
                     }
                 }
                 kind::OBJECT => {
+                    if let Some((incarnation, alive)) = crate::sensor::object_alive(&image) {
+                        let mut w = w.lock().unwrap();
+                        // of the object the scripts made last, and nothing they have asked for since
+                        let pending = w.commands.iter().any(|c| matches!(c, crate::script::Command::Object(o, _) if *o == k));
+                        if !pending && self.objects.get(&k).is_some_and(|o| o.present && o.incarnation == incarnation) && w.objects_alive.insert(k, alive) != Some(alive) {
+                            info!("activity host: object {:08X}/4/{}: {}", k.group, k.index, if alive { "alive" } else { "gone" });
+                        }
+                    }
                     if crate::sensor::object_used(&image) && w.lock().unwrap().used.insert(k) {
                         info!("activity host: object {:08X}/4/{} used", k.group, k.index);
                     }
@@ -1354,9 +1372,11 @@ impl Host {
                     if w.commands.iter().any(|c| matches!(c, crate::script::Command::Place(p) | crate::script::Command::Respawn(p) if *p == k)) {
                         continue;
                     }
-                    match life.of(s, crate::squads::cells(k).unwrap_or(0)) {
-                        Some(n) => w.squad_alive.insert(k, n),
-                        None => w.squad_alive.remove(&k),
+                    let now = w.now();
+                    w.report_squad(k, life.of(s, crate::squads::cells(k).unwrap_or(0)), now);
+                    match life.in_area() {
+                        Some(n) => w.squad_in_area.insert(k, n),
+                        None => w.squad_in_area.remove(&k),
                     };
                 }
                 if let Some(t) = self.rows.as_mut() {
@@ -1664,6 +1684,16 @@ mod tests {
     }
 
     /// A host with these rows and a mission's scripts beside it.
+    /// Where neither a capture nor the packages say where a mission starts, its script does.
+    #[test]
+    fn a_missions_script_says_where_it_starts() {
+        let said: Vec<(i32, Option<i32>)> = [612, 556, 251, 164].map(|i| (i, scenario_for(i).unwrap().script_start())).to_vec();
+        // Ritual of Sacrifice, The Shadow Thief; two whose start is known too: a capture has 0 and 112
+        assert_eq!(said, [(612, Some(88)), (556, Some(24)), (251, Some(0)), (164, Some(112))]);
+        let unknown = |i: i32| scenario_for(i).is_some_and(|s| s.capture_start.or(s.start_region).is_none());
+        assert!(unknown(612) && unknown(556) && !unknown(251) && !unknown(164));
+    }
+
     fn scripted(rows: &[crate::sensor::RowKey]) -> (Host, crate::script::Shared) {
         let declared: Vec<_> = rows.iter().map(|&key| crate::sensor::Declared { key, has_a: true, has_b: true }).collect();
         let shared: crate::script::Shared = Default::default();
@@ -1680,7 +1710,7 @@ mod tests {
         let (mut h, w) = scripted(&[k]);
         w.lock().unwrap().commands.extend([Command::Object(k, ObjectOp::Create), Command::Object(k, ObjectOp::Enable)]);
         h.script_tick();
-        assert_eq!((h.objects[&k].incarnation, h.objects[&k].present, h.objects[&k].enabled), (1, true, true));
+        assert_eq!((h.objects[&k].incarnation, h.objects[&k].present, h.objects[&k].enabled), (1, true, Some(true)));
         w.lock().unwrap().commands.push(Command::Object(k, ObjectOp::Destroy));
         h.script_tick();
         assert_eq!((h.objects[&k].incarnation, h.objects[&k].present), (2, false));

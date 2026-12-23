@@ -99,7 +99,7 @@ host-only package (`360_hostonly_venus_00dc`), not script; reading those is next
 D1 Reimagined's `ps4/scripts/56578/<world>/es/<world>/` folders (third_party, GPL) are their own
 scripts for build 56578, written from the content's row names and one live capture of each world
 (their READMEs say what each part rests on): not Bungie's. `backend/src/script.rs` is our interpreter
-for the subset of BullShcript those 68 folders use (every one loads; a test checks it): indentation
+for the subset of BullShcript those 101 folders use (every one loads; a test checks it): indentation
 blocks, decorators, declarations (`<type> <name> [bind(...)]`, `static_array<type, n> name`, `bool name
 = false`), `def`/`script` functions, `if`/`elif`/`else`, `for`, `while`, assignment, `and`/`or`/`not`,
 comparisons, arithmetic, calls, attributes, indexing and lists; `sleep`, `sleep_until` and
@@ -403,13 +403,13 @@ What the Breach still lacks, and what each needs:
 
 ### Audit: every mission's scripts without the game (`backend/src/audit.rs`)
 
-All 68 script folders (68, not 69) run in a test, in 3 s, against a simulated client: the player is ready after a
+The 95 missions among the 101 script folders (six are the ambient squads of patrol areas) run in a test, in half a minute, against a simulated client: the player is ready after a
 second, enters every trigger and volume a script asks about, uses every object that is there, enabled and able to
 report it, sees each placed squad and kills it, and watches each cinematic. The simulation tells the scripts only what
 the host can learn from the client; what the host cannot know stays unknown. Time is simulated by a `Stage` under the
 interpreter; the backend runs the same code on real time.
 
-- `cargo test --release` runs `every_mission_runs_to_its_end_but_the_known_ones`: 63 missions must end, and the five below
+- `cargo test --release` runs `every_mission_runs_to_its_end_but_the_known_ones`: 89 missions must end, and the six below
   must be the only ones that do not.
 - `cargo test --release audit_of -- --ignored --nocapture` prints the tables. Each mission also runs a second time with
   unknown waits taken as met after 10 s, only to list what it would need later.
@@ -418,7 +418,26 @@ interpreter; the backend runs the same code on real time.
 **This is a test of the scripts and the interpreter, not of the game.** It says that nothing in the host stops a mission.
 It does not say that the player can walk the route, that a squad has room to spawn, or that a door opens.
 
-**What was missing.** Before: 0 of 68 ended (28 reached their last phase). After: 63. "Uses" is the number of missions
+**The snapshot of 2026-12-23.** D1 Reimagined's scripts had grown from 68 folders to 101 and nearly every old one had
+changed. With the interpreter as it was, 5 of the 101 ended; now 89 of the 95 missions do. What the newer scripts needed:
+
+| New in the scripts | Now | Evidence |
+|---|---|---|
+| A shared wait on squads: `was_reported_alive`, `held_down(s)`, `count_at_firing_area`, `has_report`, `reports_flowing` | from the client's senses. Alive and dead go by the dead (`squads::Life`), so a squad walking to another area is not taken for a dead one, which their count of `+0x0C` can do | "Squads that seem to vanish" |
+| `alive_count()` before the client's report | all the bodies a placement asks for; 0 for a squad nobody placed. It was unknown | D1 Reimagined's "placed roster" |
+| Buttons for "the players with an activity flag" | raising the flag opens the object for everyone, clearing it closes it (mode 1). The filter's and the flag's rows are not sent. A flag bound to an object's identifier is shared by every script that binds that identifier | `003c67b0`, `003c5550` for the modes; the flag's meaning from the scripts |
+| `player_trigger.reset()` | the first keeps an entry from before it, a later one asks for a new entry | D1 Reimagined: the client reports a volume on entry, armed or not |
+| `object.is_alive()` | the object's sense, `+4`, for the incarnation last made | `00123db0`: it exists, and not `00240100` |
+| `respawn()` of a squad never placed | places it | the Vault of Glass's scripts bring squads so |
+| `drop_squad()` by a dropship or a storm; `is_dropping()` | the squad is placed where it spawns; never dropping | **stand-in**: no carrier is driven |
+| Uses counted by identifier (`interactable_incident_listener`) | the used objects with that identifier | `objects.tsv` |
+| The root's own rows, several root scripts, fields of other phases, `restart`, `kill`, `is_finished`, `break`, list items, lines continued in brackets, comparing rows, `mathlib`, timers without a row | as written | the scripts |
+
+Asked for and not done: waypoints (`nav_point_activate`, 73 missions), an objective's progress bar, dropships and other members
+flown by command scripts, `squad.remove` and `squad.kill`, effects (`hop_on`), trigger groups, checkpoints (`insertion_point`).
+None of these holds a mission that ends here, but a player will see that they are missing.
+
+**What was missing in the first snapshot (68 folders).** Before: 0 of 68 ended (28 reached their last phase). After: 63. "Uses" is the number of missions
 whose scripts have it; "stops" the number that stopped at it before (68 in all), then those that did once the rest was fixed.
 
 | Missing | Uses | Stops | Now | Evidence |
@@ -458,88 +477,115 @@ cell with the named `vandal_blade`. `squads.tsv` has each actor row's squad and 
 play its sequence and wait for that. D1 Reimagined's classes leave the sleep out and wait up to 15 s for a sequence
 that in 1,495 of 1,502 cases has nothing to play. With `is_done` right, the host keeps the 2 s itself.
 
-**Which task a squad has.** The packages do not say: no squad definition names an objective. Of 4,314 placed squads
-about 70% are in groups with several. A squad's own name does where it is also a task's (`sq_base_legionary_c`,
-`base_legionary`), a 32-bit hash match, in one objective only: 417 squads. This is an **inference**. Checked against the 631
-squads whose objective the raids' scripts name, it answers for 40 and is right for all 40. Choosing the objective by
-words the names share was wrong for 27 of 171, so it is not done: the other squads get no objective in a group with
-several, and stay where they spawn.
+**Which task a squad has.** The packages do not say: no squad definition names an objective. The scripts now give 2,284
+squads an objective, most without a task. A squad's own name says one where it is also a task's (`sq_base_legionary_c`,
+`base_legionary`), a 32-bit hash match, in one objective only; the host uses it where the scripts give no task, unless they
+gave another objective. This is an **inference**. For 213 of those squads the name says an objective, and for 212 it is the one the
+script gives (the other: `sq_pike_b` in The Dark Beyond). That shows two readings of the packages agreeing: D1 Reimagined's
+objectives are mostly their generator's, not the original scripts'.
 
-**Per mission.** Slice sets in the phases' order, `*` for a public bubble; what the scripts place and ask about.
+**Per mission.** Phases begun, and how it goes.
 
-| World | Activity | Index | Slice sets | Phases | Squads | Triggers | Uses | Monitors | Result |
-|---|---|---|---|---|---|---|---|---|---|
-| act_cosmo_m0_5_hangar | Restoration | 166 | *56 104 | 3/3 | 6 | 1 | 0 | 0 | ends |
-| act_cosmo_m0_highway | A Guardian Rises | 164 | 112 24 96 104 | 7/7 | 30 | 5 | 0 | 0 | ends |
-| act_cosmo_m1_dome_a | The Dark Within | 168 | *56 64 | 3/3 | 25 | 2 | 1 | 0 | ends |
-| act_cosmo_m2_dome_c | The Warmind | 170 | *56 *88 72 | 5/5 | 33 | 1 | 2 | 1 | ends |
-| act_cosmo_m4_dome_c | The Last Array | 172 | *48 72 | 4/4 | 34 | 2 | 1 | 0 | ends |
-| act_cosmo_m6_rasputin | Siege of the Warmind | 209 | *48 144 136 | 4/4 | 8 | 2 | 0 | 0 | ends |
-| act_mars_m01_valley | Exclusion Zone | 196 | 144 24 | 6/6 | 31 | 10 | 3 | 0 | ends |
-| act_mars_m03_penthouse | The Buried City | 198 | *144 *48 0 136 | 8/8 | 39 | 17 | 1 | 0 | ends |
-| act_mars_m05_warbase | The Garden's Spire | 200 | *144 160 *112 72 224 | 9/9 | 30 | 11 | 3 | 0 | ends |
-| act_mars_m06_subway | A Rising Tide | 202 | *144 *8 96 176 | 8/8 | 39 | 14 | 1 | 0 | ends |
-| act_mars_m07_lowergarden | The Black Garden | 204 | *144 *208 32 200 104 | 10/10 | 84 | 19 | 1 | 0 | ends |
-| act_moon_m1_launchtubes | The Dark Beyond | 174 | 8 *48 24 | 9/9 | 48 | 3 | 3 | 0 | ends |
-| act_moon_m3_lowercitadel | The World's Grave | 176 | *8 40 88 | 5/5 | 28 | 3 | 1 | 0 | ends |
-| act_moon_m4_uppercitadel | The Sword of Crota | 178 | *8 *16 96 | 6/6 | 35 | 6 | 0 | 0 | ends |
-| act_moon_m5_strength | Chamber of Night | 180 | *16 24 88 | 8/8 | 30 | 5 | 1 | 0 | ends |
-| act_moon_m6_reactor | Shrine of Oryx | 182 | *16 96 104 72 | 6/6 | 71 | 18 | 1 | 0 | ends |
-| act_moon_m7_selection | The Wakening | 211 | *8 80 | 5/5 | 4 | 4 | 0 | 0 | ends |
-| act_venus_m01_engineering | A Stranger's Call | 184 | *160 24 *160 64 | 6/6 | 21 | 1 | 0 | 0 | ends |
-| act_venus_m02_southern_tides | Ishtar Collective | 187 | 24 168 | 5/5 | 46 | 7 | 1 | 0 | ends |
-| act_venus_m05_vault | The Archive | 189 | 24 0 208 | 5/5 | 45 | 4 | 5 | 1 | ends |
-| act_venus_m06_ketch | Scourge of Winter | 191 | 24 48 88 | 5/5 | 53 | 16 | 0 | 0 | ends |
-| act_venus_m07_northern_tides | Eye of a Gate Lord | 193 | 24 *32 168 104 | 5/5 | 31 | 8 | 0 | 0 | ends |
-| cosmo_portal_2 | The Will of Crota | 79 | *88 72 80 | 8/8 | 122 | 20 | 0 | 0 | ends |
-| mars_portal_1 | Dust Palace | 80 | *48 136 40 | 9/9 | 66 | 11 | 4 | 0 | ends |
-| mars_portal_1_com01 | Dust Palace | 75 | *48 136 40 | 9/9 | 125 | 11 | 4 | 0 | ends |
-| mars_portal_2 | Cerberus Vae III | 81 | *112 80 184 | 3/7 | 58 | 5 | 1 | 0 | `loot.get_count` |
-| mars_portal_2_com01 | Cerberus Vae III | 76 | *112 80 184 | 3/7 | 128 | 8 | 1 | 0 | `loot.get_count` |
-| mars_portal_3_com01 | The Undying Mind | 77 | 88 104 200 88 | 6/6 | 130 | 20 | 0 | 0 | ends |
-| mission_beagle | The Walls Come Down | 389 | 88 16 56 112 | 7/7 | 36 | 4 | 0 | 0 | ends |
-| mission_darksnow | The Coming War | 234 | 24 8 0 | 7/7 | 31 | 6 | 0 | 0 | ends |
-| mission_deja | Lost to Light | 230 | 40 80 88 24 | 11/11 | 102 | 8 | 0 | 0 | ends |
-| mission_destroyer | Summoner's Circle | 240 | *8 0 | 5/5 | 46 | 2 | 0 | 0 | ends |
-| mission_elevator | Cayde's Stash | 241 | 16 8 | 5/5 | 35 | 12 | 0 | 0 | ends |
-| mission_hound | The Plaguelands | 391 | 112 168 8 32 160 | 6/6 | 81 | 6 | 0 | 0 | ends |
-| mission_mutt | The Iron Tomb | 395 | 40 136 48 152 | 9/9 | 84 | 4 | 0 | 0 | ends |
-| mission_omen | Enemy of My Enemy | 254 | 8 96 152 | 6/6 | 54 | 6 | 0 | 1 | ends |
-| mission_pact | The Ruling House | 216 | 120 152 32 | 5/5 | 36 | 2 | 0 | 0 | ends |
-| mission_paradox | Paradox | 259 | 224 16 128 136 | 8/8 | 46 | 5 | 0 | 0 | ends |
-| mission_pitbull | Download Complete | 393 | 40 136 0 | 6/6 | 39 | 1 | 0 | 1 | ends |
-| mission_pug | King of the Mountain | 387 | 8 | 7/7 | 65 | 6 | 0 | 0 | ends |
-| mission_pursuit | A Kell Rising | 214 | 8 48 184 | 5/5 | 49 | 10 | 0 | 0 | ends |
-| mission_souvenir | Last Rites | 268 | 32 | 5/5 | 33 | 4 | 1 | 0 | ends |
-| mission_toaster | Outbound Signal | 270 | *8 96 88 | 5/5 | 39 | 2 | 0 | 0 | ends |
-| mission_topknot | Regicide | 273 | 8 152 0 136 104 | 10/10 | 62 | 6 | 0 | 0 | ends |
-| mission_touchdown | The Dreadnaught | 275 | 128 72 8 | 6/6 | 23 | 8 | 0 | 0 | ends |
-| mission_traitor | Queen's Ransom | 218 | *224 96 192 | 6/6 | 29 | 4 | 0 | 0 | ends |
-| mission_turing | The Promethean Code | 277 | *88 128 | 6/6 | 8 | 5 | 0 | 0 | ends |
-| moon_raid_1 | Crota's End | 15 | 16 0 32 | 6/6 | 188 | 29 | 0 | 16 | ends |
-| quest_bonzo_dlc01 | Fist of Crota | 207 | 16 120 | 2/2 | 40 | 3 | 0 | 0 | ends |
-| quest_infidel | The Silent Fang | 220 | *96 112 | 4/4 | 22 | 2 | 0 | 0 | ends |
-| quest_safari | Wolves' Gambit | 223 | *80 16 128 | 5/5 | 32 | 3 | 0 | 0 | ends |
-| quest_screw_dlc01 | Ritual of Sacrifice | 213 | 88 | 4/4 | 26 | 2 | 0 | 0 | ends |
-| raid_epiphany | King's Fall | 160 | 72 16 64 32 144 120 | 1/9 | 6 | 1 | 1 | 0 | an interactable its script never enables |
-| raid_promise | Wrath of the Machine | 380 | 168 192 184 176 72 | 3/10 | 147 | 28 | 0 | 11 | `squad_member.get_health_fraction` |
-| strike_dolphin_dlc03 | The Will of Crota | 561 | *88 72 0 72 80 | 9/9 | 242 | 25 | 0 | 0 | ends |
-| strike_kingpin | Blighted Chalice | 87 | 112 40 104 72 | 8/8 | 91 | 13 | 1 | 0 | ends |
-| strike_lobster | The Nexus | 558 | *120 56 40 216 | 5/5 | 62 | 8 | 1 | 1 | ends |
-| strike_oath | The Wretched Eye | 90 | 24 32 128 | 8/8 | 87 | 9 | 1 | 2 | ends |
-| strike_overlord | Shield Brothers | 74 | *152 96 88 80 | 7/7 | 54 | 9 | 7 | 0 | ends |
-| strike_oyster | The Shadow Thief | 555 | 24 64 56 | 8/8 | 119 | 21 | 0 | 0 | ends |
-| strike_pandora | The Sunless Cell | 73 | *152 0 136 24 | 8/8 | 107 | 17 | 2 | 0 | ends |
-| strike_reliquary | Fallen S.A.B.E.R. | 72 | *88 120 128 40 | 3/7 | 96 | 10 | 1 | 0 | the pod door: the client does not report its use |
-| strike_starfish | Sepiks Perfected | 91 | *112 104 0 120 | 8/8 | 79 | 8 | 0 | 0 | ends |
-| strike_tracker | Echo Chamber | 89 | *224 168 104 200 | 6/6 | 112 | 9 | 16 | 0 | ends |
-| strike_turtle_dlc03 | The Abomination Heist | 92 | 24 96 40 112 | 6/6 | 92 | 16 | 0 | 0 | ends |
-| venus_portal_2 | Winter's Run | 86 | 24 48 176 | 8/8 | 74 | 5 | 1 | 1 | ends |
-| venus_portal_2_redux | Winter's Run | 88 | 24 48 176 | 8/8 | 131 | 6 | 1 | 1 | ends |
-| venus_raid_1 | Vault of Glass | 12 | *224 16 128 136 144 | 10/10 | 209 | 11 | 0 | 25 | ends |
+| World | Phases | Result |
+|---|---|---|
+| act_cosmo_m0_5_hangar | 3/3 | ends |
+| act_cosmo_m0_highway | 7/7 | ends |
+| act_cosmo_m1_dome_a | 3/3 | ends |
+| act_cosmo_m2_dome_c | 5/5 | ends |
+| act_cosmo_m4_dome_c | 4/4 | ends |
+| act_cosmo_m6_rasputin | 4/4 | ends |
+| act_mars_m01_valley | 6/6 | ends |
+| act_mars_m03_penthouse | 8/8 | ends |
+| act_mars_m05_warbase | 9/9 | ends |
+| act_mars_m06_subway | 8/8 | ends |
+| act_mars_m07_lowergarden | 10/10 | ends |
+| act_moon_m1_launchtubes | 2/9 | waits 120 s for a dropship nobody flies; the last wave can be dead before it looks for it |
+| act_moon_m3_lowercitadel | 5/5 | ends |
+| act_moon_m4_uppercitadel | 6/6 | ends |
+| act_moon_m5_strength | 8/8 | ends |
+| act_moon_m6_reactor | 6/6 | ends |
+| act_moon_m7_selection | 5/5 | ends |
+| act_venus_m01_engineering | 6/6 | ends |
+| act_venus_m02_southern_tides | 5/5 | ends |
+| act_venus_m05_vault | 5/5 | ends |
+| act_venus_m06_ketch | 5/5 | ends |
+| act_venus_m07_northern_tides | 5/5 | ends |
+| arena_champion | 3/3 | ends |
+| cosmo_portal_1 | 8/8 | ends |
+| cosmo_portal_2 | 8/8 | ends |
+| mars_portal_1 | 9/9 | ends |
+| mars_portal_1_com01 | 9/9 | ends |
+| mars_portal_2 | 7/7 | ends |
+| mars_portal_2_com01 | 7/7 | ends |
+| mars_portal_3 | 6/6 | ends |
+| mars_portal_3_com01 | 6/6 | ends |
+| mission_beagle | 7/7 | ends |
+| mission_darksnow | 7/7 | ends |
+| mission_deja | 11/11 | ends |
+| mission_destroyer | 5/5 | ends |
+| mission_elevator | 5/5 | ends |
+| mission_fireworks | 3/3 | ends |
+| mission_hound | 6/6 | ends |
+| mission_marathon_hunter | 4/4 | ends |
+| mission_marathon_titan | 5/5 | ends |
+| mission_marathon_warlock | 4/4 | ends |
+| mission_memory | 5/5 | ends |
+| mission_microwave | 3/3 | ends |
+| mission_mutt | 9/9 | ends |
+| mission_omen | 6/6 | ends |
+| mission_pact | 5/5 | ends |
+| mission_paradox | 8/8 | ends |
+| mission_pitbull | 6/6 | ends |
+| mission_pug | 7/7 | ends |
+| mission_pursuit | 5/5 | ends |
+| mission_research | 4/4 | ends |
+| mission_souvenir | 5/5 | ends |
+| mission_toaster | 5/5 | ends |
+| mission_topknot | 10/10 | ends |
+| mission_touchdown | 6/6 | ends |
+| mission_traitor | 5/6 | a boss's health (`get_health_fraction`) |
+| mission_turing | 6/6 | ends |
+| mission_word | 6/6 | ends |
+| moon_portal_2 | 6/6 | ends |
+| moon_raid_1 | 6/6 | ends |
+| pvp_city_defense_carbon | 1/1 | ends |
+| quest_apollo | 7/7 | ends |
+| quest_bonzo_dlc01 | 2/2 | ends |
+| quest_helium | 1/1 | ends |
+| quest_hydrogen | 4/4 | ends |
+| quest_infidel | 4/4 | ends |
+| quest_lithium | 3/3 | ends |
+| quest_nightcrawler | 3/3 | ends |
+| quest_nitrogen | 2/2 | ends |
+| quest_oxygen | 4/4 | ends |
+| quest_paper | 5/5 | ends |
+| quest_peekaboo | 3/3 | ends |
+| quest_radium | 3/3 | ends |
+| quest_rock | 6/6 | ends |
+| quest_safari | 5/5 | ends |
+| quest_scissors | 5/5 | ends |
+| quest_screw_dlc01 | 4/4 | ends |
+| raid_epiphany | 1/9 | the opening waits for the statues, which its script never lets anyone use |
+| raid_promise | 3/10 | a member's health (`get_health_fraction`) |
+| strike_dolphin_dlc03 | 9/9 | ends |
+| strike_kingpin | 8/8 | ends |
+| strike_lobster | 5/5 | ends |
+| strike_oath | 8/8 | ends |
+| strike_overlord | 7/7 | ends |
+| strike_oyster | 8/8 | ends |
+| strike_pandora | 8/8 | ends |
+| strike_reliquary | 3/7 | the pod door: the client does not report its use |
+| strike_starfish | 8/8 | ends |
+| strike_tracker | 6/6 | ends |
+| strike_turtle_dlc03 | 6/6 | ends |
+| strike_vampire | 8/8 | ends |
+| venus_portal_1 | 5/5 | ends |
+| venus_portal_2 | 8/8 | ends |
+| venus_portal_2_redux | 8/8 | ends |
+| venus_raid_1 | 1/10 | the opening: plates and countdowns (`objective_timer` rates) are not kept |
 
-Every one of these rows is declared by the client in some slice set of its world, and every trigger's definition names a
-volume (504) or a location (66). Not known: 43 placed squads have neither a spawn rule nor a spawn point in their definition
+Of the first snapshot: every row its scripts ask about is declared by the client in some slice set of its world, and every
+trigger's definition names a volume (504) or a location (66). Not known: 43 placed squads have neither a spawn rule nor a spawn point in their definition
 (32 in Paradox, 7 in the later Cerberus Vae III, 4 in Lost to Light), and where the client puts them was not read.
 The two Cerberus Vae III scripts also wait for a named Phalanx before they place its squad; the Winter's Run one never placed
 the cloud it waits for, which `missions/56578/venus_portal_2/bottom_cloud.es` does.
@@ -552,10 +598,12 @@ client by D1 Reimagined with every wait released by hand. None but the first has
 |---|---|---|---|
 | A Guardian Rises | 164 | none; 24, 96, 104 | its squads and triggers are seen working; 104 is the shortest way to a mission's end |
 | Fist of Crota | 207 | none (16); 120 | two phases, squads and three triggers, nothing to use; D1 Reimagined ran it whole |
-| Ritual of Sacrifice | 612 | 88 (needed: our table has no start) | one bubble, two triggers, 26 squads |
+| Ritual of Sacrifice | 612 | none (88, from its script) | one bubble, two triggers, 26 squads |
 | The Ruling House | 216 | none (120); 152, 32 | three bubbles, two triggers, 36 squads |
 | Exclusion Zone | 196 | none (144); 24 | the first with objects to use (three); D1 Reimagined ran it whole |
-| The Shadow Thief (strike) | 556 | 24 (needed); 64, 56 | nothing to use; 21 triggers, 119 squads; D1 Reimagined ran its scripts whole |
+| The Shadow Thief (strike) | 556 | none (24, from its script); 64, 56 | nothing to use; 21 triggers, 119 squads; D1 Reimagined ran its scripts whole |
+
+Where neither a capture nor the packages say where a mission starts, the host now takes the script's own `@start_slice`.
 
 `D1B_START_SLICE` at the region a mission begins in now starts at its first phase, also where a later phase comes back to
 that region (The Undying Mind). It used to skip to that one.

@@ -7,8 +7,12 @@ squad sq_bottom_hydra
 squad sq_bottom_anchor02
 squad sq_bottom_cloud
 
+# Dead, and not merely not there yet: a squad nobody has placed has nobody alive either.
+def fell(sq):
+    return sq.was_reported_alive() and sq.alive_count() == 0
+
 @startup()
 script sc_bottom_cloud():
     sleep_until(pt_bottom_hydra.is_triggered())
-    sleep_until(sq_bottom_hydra.alive_count() == 0 and sq_bottom_anchor02.alive_count() == 0)
+    sleep_until(fell(sq_bottom_hydra) and fell(sq_bottom_anchor02))
     sq_bottom_cloud.place()

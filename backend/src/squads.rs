@@ -272,6 +272,11 @@ impl Life {
         self.dead = s.dead.unwrap_or(self.dead);
     }
 
+    /// Members in the squad's firing area, once the client runs a generation (`Sense::in_area`).
+    pub fn in_area(&self) -> Option<i64> {
+        self.in_area.filter(|_| self.generation > 0)
+    }
+
     /// The live count of `squad`, where it is known: the bodies wanted less the dead, once the client runs the
     /// squad's own generation. The client's own rule makes that the count: each frame it makes whoever is wanted,
     /// not dead and not there (`00102c10`), and a member that dies or is deleted is counted dead (`001053f0`).
