@@ -135,6 +135,7 @@ add_executable(d1-native
   src/hle_services.cpp
   src/native_system.cpp
   src/native_trophies.cpp
+  src/native_identity.cpp
   src/stats_overlay.cpp
   src/native_controller.cpp
   src/native_input.cpp

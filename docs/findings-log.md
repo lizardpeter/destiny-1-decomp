@@ -2457,3 +2457,33 @@ scripts drive it.
   down to 16 kbit/s; when the games ran faster while an Earth patrol loaded, player A heard B 60% of the time (B speaks 75% of
   it), at B's pitch: 3,472 frames in the minute the patrol began. Then B stood still for 127 s for want of memory and was dropped by the
   session. Voice at full speed in the world has not been run.
+
+## 2026-12-23: who plays, and what still holds the NP Toolkit
+- The sign-on token: 02655ce8 is a small state machine (002a6820; states named by the executable's type names: initializing, checking
+  cache, sending request, updating cache, complete). "Sending request" fetched a PSN authorization code and traded it for a token at
+  `/2.0/oauth/token`. The sign-on request carries the reply's JSON verbatim; the backend reads only `"access_token":"d1b-D1NATIVE-<name>"`.
+  The backend's OAuth route (psn.rs) is no longer called by the enhanced build. Players were also registered there; the friend
+  list request and the BAP hello do the same, through the same slot_of, so slots don't change.
+- 02651a38 asks every so often whether the online service lets the player in; 02651af0 holds the answer, read only by
+  002467a0 and 00247470.
+- A user's rights (+0x50): bit 0 signed in, 0x70 not restricted, 0xc000 subscription, 0xc0000 restricted content, 0x100000 came
+  online, 0x1000000 checked, 0x2000000 the check failed.
+- 002c2350..002c4ec0 are Bungie's web API tests (webapi_test_suite_setup, webapi_test_json_request, ...), registered by a static
+  initialiser (002c5160) in a list (01ac80a0) that nothing in the executable reads. (002b7e90 / 002b7f40 register the json tests
+  in the same list.) So 002c1010 has one real caller, the network tick 00ae3a40, and imports called from there are dead code.
+- The toolkit's API that the engine still calls, besides start and stop (00294bb0, 00295430) and its JSON and future classes:
+  00f8f840 <- 002b5930 (c_marketplace_product_info_async_task; service 9), 00f91610 <- 002b92a0 (c_platform_friends_platform_async_task;
+  service 7), 00f91870 <- 002b8c40 (from 002b3030 <- 00ae3a40, each network tick; service 0xb), 00f91d00 <- 002bc390
+  (c_platform_player_properties_platform_profile_async_task; service 10). The toolkit's own send (00f9a590) is service 2, function 0x40.
+  The start is 00294bb0 (called by 00294610), not 002a6a00, which is the sign-on's token.
+- The toolkit's callback (00294e40) raises network events for the engine: network down / up (0, 1), sign-in state (2, 3 -> 0xc) and
+  others. What replaces the toolkit must raise the ones that still mean something on a PC.
+
+## 2026-12-23: what the game asks about its installation
+
+- **Content manager** (`*01afab00`, tick `000b8b20`): five pools of containers: cache, CDN, marketplace (keys 0xB.......), patch, entitlement (0xE.......). The content check (`0079bda0`) asks for all five lists (`000b9350`), then compares them with the server's manifest (`001e3720`); a container that is missing counts as something to download (`001e8c80`).
+- **Ownership** (`0059f520`): in its states 4 and 5 the game makes its own list of offers: the entitlements, 0xE0000002 (paid tier) and 0xE0000001 (full game, when `00296990` says it isn't the trial).
+- **PlayGo** is only a count of chunks left. With 0, `001e58e0` makes nothing and no installation is shown.
+- **Erasing downloads**: `000b9130(1)` asks, `000bb170` does it once no container is in use: after a failed install (`001e35f0`, `001eb050`), on the start screen when a sentinel file is found (`007a0950`) or two buttons are held for 5 s (`007a0c20`).
+- A compiler trap: `engine/tag/tag_object.h`'s `tag_object` added to a pointer, so clang dropped a null check on its
+  result (the replay test caught it). It computes with numbers now, as `tag_data` (tag_handle.h) did.

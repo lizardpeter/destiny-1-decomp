@@ -22,7 +22,8 @@ inline uint8_t* tag_object(uint32_t tag) {
     const uint64_t at = uint64_t(uint32_t((tag & 0x1FFF) * uint32_t(size)));
     uint64_t gen;
     std::memcpy(&gen, base + at + 8, 8);
-    return base + at - (uint64_t(int64_t(mask)) & gen);
+    // (as numbers: from pointer arithmetic a compiler may conclude that the result is never null)
+    return reinterpret_cast<uint8_t*>(uintptr_t(base) + at - (uint64_t(int64_t(mask)) & gen));
 }
 
 // tag_object_free (000cd9e0): a tag's object storage freed, three frames after the tag's release (000cefa0)
