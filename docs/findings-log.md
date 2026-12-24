@@ -2868,6 +2868,7 @@ The slots (slot, offset, functions):
   without a gap, at its own level.
 - The movie's clock is the sound's: how many samples Wwise has taken (`007bc2b0`), so the frame rate doesn't change its speed. A frame moves it
   by two pictures at most: below 15 frames a second it falls behind and the sound breaks up. That is the game's own, and only met by software rendering.
+- The Windows build shows the opening under Wine too (picture looked at; its sound was not recorded).
 - To hear a movie on a machine too slow for it: SDL_AUDIODRIVER=disk with SDL_DISKAUDIODELAY at a multiple of the period slows the sound, and the movie with it.
 - `game_state()` knew 37 of the 38 states: the last, activity:watch_video, had no name, so Discord showed nothing during a movie. Fixed.
 - Neither state's code looks at a button to skip activity:watch_video; character:prologue does (buttons 10, 11), when `0078c3a0` allows it.
