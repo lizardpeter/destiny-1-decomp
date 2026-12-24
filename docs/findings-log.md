@@ -2855,3 +2855,20 @@ The slots (slot, offset, functions):
   at the wrong moment: the waiting job never runs). B0280 is the kind of hang that comes with more cores.
 - The check of the shaders on the first start (for the log only) runs as a background thread: it gets the processor and the disk only when nothing
   else wants them.
+
+## 2026-12-24: the movies play
+
+- The game has 18 movies, CRI's .usm files (package entries of type 8, subtype 0): 14 in ps4_orbit, two in venus_activities, one each in hiveship_activities and
+  mars_activities. MPEG-1 video in software (1920x1080, about 30 a second; the credits 1024x624), ADX sound (48 kHz, mostly 5.1 and a voice track for each language).
+- They are played by `0033df20` / `0033d700` / `0033d2d0` (one update a frame), started by the states activity:watch_video (`007982a0`..`007987e0`)
+  and character:prologue (`007a1380`..`007a1470`). `D1_LAUNCH_ACTIVITY=233` plays the opening, 234 another; both ran from start to picture here, 233
+  to its end and on into the next activity.
+- Checked against ffmpeg's decoding of the same file: five pictures of 233 differ by 1.4 to 1.9 of 255 on average (scaling, dithering), no
+  colour shift. The sound recorded from the port matches the movie's (correlation 0.90 to 0.995 for each second looked at after the first ten), in place,
+  without a gap, at its own level.
+- The movie's clock is the sound's: how many samples Wwise has taken (`007bc2b0`), so the frame rate doesn't change its speed. A frame moves it
+  by two pictures at most: below 15 frames a second it falls behind and the sound breaks up. That is the game's own, and only met by software rendering.
+- To hear a movie on a machine too slow for it: SDL_AUDIODRIVER=disk with SDL_DISKAUDIODELAY at a multiple of the period slows the sound, and the movie with it.
+- `game_state()` knew 37 of the 38 states: the last, activity:watch_video, had no name, so Discord showed nothing during a movie. Fixed.
+- Neither state's code looks at a button to skip activity:watch_video; character:prologue does (buttons 10, 11), when `0078c3a0` allows it.
+- In a movie no thread of the game's waits by sleeping but its stall watchdog (BLOCK_DETECT, 200 times a second).

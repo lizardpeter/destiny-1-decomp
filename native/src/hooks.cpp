@@ -2663,7 +2663,7 @@ static D1_SYSV void state_step_hook(void* sm) {
 }
 const char* game_state() {
     int s = g_state.load(std::memory_order_relaxed);
-    if (s < 0 || s >= 37) return nullptr;
+    if (s < 0 || s > 37) return nullptr;  // (the last: activity:watch_video)
     auto* names = reinterpret_cast<const char* const*>(rt().modules[0].base + 0x1945340);
     return names[s];
 }
