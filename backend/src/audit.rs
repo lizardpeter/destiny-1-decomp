@@ -512,8 +512,8 @@ fn squad_names_agree_with_the_scripts_objectives() {
 }
 
 /// The task a script gives a squad is one of the objective's it gave it before: by name, by the hash of one (`"0x81B1F773"`)
-/// or by number. 87 of 1408 are not: at least The Dark Beyond's are names the objective has that belong to no task of
-/// it (an influencer alone), and what the client would do with one of those was not read, so none is sent.
+/// or by number. 11 are not, all plain names. (87 were not when a hash was only read as the task's own name:
+/// `squads::task_meant`.)
 #[test]
 fn tasks_are_the_objectives_own() {
     let names = names();
@@ -538,8 +538,40 @@ fn tasks_are_the_objectives_own() {
             }
         }
     }
-    assert!(told > 1400 && unknown.len() <= 87, "{told} tasks, {} unknown: {unknown:#?}", unknown.len());
+    assert!(told > 1400 && unknown.len() <= 11, "{told} tasks, {} unknown: {unknown:#?}", unknown.len());
 }
+
+/// A squad that is placed with an objective has one of its tasks: without one, members may never leave the closet they
+/// are made in (`squads::task_by_place`). Those that still have none come into being inside a station, or their
+/// definition has no spawn point to judge by.
+#[test]
+fn placed_squads_have_a_station() {
+    let names = names();
+    let (mut placed, mut ruled, mut without) = (0, 0, BTreeSet::new());
+    for w in worlds() {
+        let mut orders: HashMap<RowKey, (Option<RowKey>, bool)> = HashMap::new();
+        for c in run(load(&w).unwrap(), names.clone(), true).commands {
+            match c {
+                Command::SquadObjective(k, o) => *orders.entry(k).or_default() = (Some(o), false),
+                Command::SquadTask(k, _) | Command::SquadTaskAt(k, _) => orders.entry(k).or_insert((squads::only_objective(k.group), false)).1 = true,
+                Command::Place(k) => {
+                    placed += 1;
+                    let (o, task) = *orders.entry(k).or_insert((squads::only_objective(k.group), false));
+                    if let Some(o) = o.filter(|o| !task && squads::task_at(*o, 0).is_some()) {
+                        if without.insert(format!("{w}: {} of {:?}", names.name(k).unwrap_or("?"), names.name(o))) && !squads::has_spawn_point(k) {
+                            ruled += 1;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    println!("{placed} placements, {} squads without a task, {ruled} of them placed by a rule: {without:#?}", without.len());
+    assert!(placed > 5000 && without.len() <= WITHOUT_TASK, "{placed} placements, {} squads without a task", without.len());
+}
+/// 1170 when measured; the scripts of a mission run side by side, so a few placements differ from run to run
+const WITHOUT_TASK: usize = 1180;
 
 /// One mission's commands, for looking into it: D1B_AUDIT_WORLD=<world>, D1B_AUDIT_HOLDS=1 for the party that holds, and the scripts' log on stdout.
 #[test]

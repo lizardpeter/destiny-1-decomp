@@ -35,6 +35,7 @@ import vendor_table  # noqa: E402
 import talent_grids  # noqa: E402
 import package_index  # noqa: E402
 import squads as squad_table  # noqa: E402
+import stations as station_table  # noqa: E402
 import nav_points as nav_table  # noqa: E402
 import sensor_hosts as host_table  # noqa: E402
 import wire_schema  # noqa: E402
@@ -636,6 +637,9 @@ def squads():
     struct.pack_into("<I", h, 0x90 + 0x0C, 2)
     struct.pack_into("<I", h, 0xB8 + 0x0C, 1)
     assert squad_table.objective_tasks(bytes(h), head) == ((0xAAAA0002, 2), (0xAAAA0001, 1))
+    assert squad_table.unused_names(bytes(h), head) == ()
+    struct.pack_into("<I", h, 0xB8 + 0x0C, 2)
+    assert squad_table.unused_names(bytes(h), head) == ((0xAAAA0001, 1),)
     struct.pack_into("<I", h, 0xB8 + 0x0C, 3)  # past the names
     try:
         squad_table.objective_tasks(bytes(h), head)
@@ -658,6 +662,41 @@ def squads():
     assert all("3" in kinds.get((r[0], r[1]), ()) for r in objectives)
     print(f"squads: synthetic definition and tasks ok; {len(rows)} committed squad lines and {len(objectives)} "
           f"objectives are squad and objective rows")
+
+
+def stations():
+    """stations.py on a definition of two areas and a set, and a task that has it; then the committed tables against
+    the squad and objective tables."""
+    h = bytearray(0x300)
+    struct.pack_into("<QII", h, 0x10, 2, station_table.AREAS, 0)
+    for i in range(2):
+        struct.pack_into("<QII4f4f", h, 0x20 + 0x80 * i, 0, 5 + i, 0, i, 0, 0, 1, i + 1, 2, 3, 1)
+    struct.pack_into("<QII", h, 0x130, 1, station_table.SETS, 0)
+    struct.pack_into("<QII", h, 0x140, 0, 77, 0)
+    h[0x150:0x160] = tag_array(0x200, 0x150, bytes(8), 8)
+    struct.pack_into("<II", h, 0x200, 0, 1)
+    assert list(station_table.firing_area_sets(bytes(h))) == [(77, [[(1, 0, 0), (2, 2, 3)]])]
+    head, o = 0x10, bytearray(0x100)
+    o[head + 0x38:head + 0x48] = tag_array(0x70, head + 0x38, bytes(0x28), 0x28)
+    o[0x80:0x90] = tag_array(0xB0, 0x80, bytes(0x24), 0x24)
+    struct.pack_into("<IBBH", o, 0xB0 + 0x1C, 0xCBF226C5, 42, 0, 77)
+    assert list(station_table.task_sets(bytes(o), head)) == [[(0xCBF226C5, 77)]]
+
+    worlds = ROOT / "analysis/ps4-0133/worlds"
+    table = lambda n: [l.split("\t") for l in (worlds / n).read_text().splitlines()[2:]]  # noqa: E731
+    tasks = {(r[0], r[1]): 0 if r[2] == "-" else len(r[2].split()) for r in table("objectives.tsv")}
+    points = {}
+    for r in table("squads.tsv"):
+        points.setdefault((r[0], r[1]), set()).add(int(r[6]))
+    seen, rows, spawns = {}, table("stations.tsv"), table("spawns.tsv")
+    for r in rows:
+        assert int(r[2]) == seen.get((r[0], r[1]), 0), r[:3]
+        seen[(r[0], r[1])] = int(r[2]) + 1
+        assert r[3] == "-" or all(len(a.split()) == 6 for a in r[3].split(";")), r
+    assert seen == {k: n for k, n in tasks.items() if n}
+    for r in spawns:
+        assert len(r[2].split(";")) <= max(points[(r[0], r[1])]), r[:2]
+    print(f"stations: synthetic set and task ok; {len(rows)} committed tasks are the objectives' own, {len(spawns)} squads with spawn points")
 
 
 def squads_real(eboot):
@@ -752,6 +791,7 @@ if __name__ == "__main__":
     packages()
     activities()
     squads()
+    stations()
     sensor_hosts()
     nav_points()
     schema()

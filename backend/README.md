@@ -83,7 +83,8 @@ count, public regions, the first phase's start region and the live host's start)
 
 `squads.rs` reads the squad and AI objective tables (`analysis/ps4-0133/worlds/squads.tsv`, `objectives.tsv`,
 tools/packages/squads.py) and writes a placed squad's row from them: a body per member cell, its objective and task
-(docs/mission-scripts.md, "Squads"). With `D1B_SCRIPTS=1` the mission's scripts place them; `D1B_START_SLICE=<slice
+(docs/mission-scripts.md, "Squads"); which task, where a script does not say, also from `stations.tsv` and `spawns.tsv`
+(tools/packages/stations.py; "Stations" there). With `D1B_SCRIPTS=1` the mission's scripts place them; `D1B_START_SLICE=<slice
 set>` starts a mission further on (A Guardian Rises: 24 the Breach, 96 the graveyard, 104 the hangar). `audit.rs` (tests
 only) runs every mission's scripts against a simulated client (docs/mission-scripts.md, "Audit"). `sensor.rs` reads how
 long sequences last and which objects say they were used from `sequences.tsv` and `objects.tsv`

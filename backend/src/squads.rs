@@ -28,8 +28,20 @@ struct Tables {
     cells: HashMap<(u32, u16), usize>,
     /// (group, objective index) -> its tasks: (name hash, influencer)
     objectives: HashMap<(u32, u16), Vec<(u32, i64)>>,
+    /// (group, objective index) -> the names of its list that no task has: (hash, place in the list)
+    unused: HashMap<(u32, u16), Vec<(u32, i64)>>,
     /// (group, actor row index) -> the squad it is a member of (its index) and the cell it fills
     actors: HashMap<(u32, u16), (u16, usize)>,
+    /// (group, objective index) -> per task, the areas it sends its squads to: lowest corner, highest corner
+    stations: HashMap<(u32, u16), Vec<Vec<[f32; 6]>>>,
+    /// (group, squad index) -> where its members come into being
+    spawns: HashMap<(u32, u16), Vec<[f32; 3]>>,
+}
+
+/// `x y z;x y z`: what the station tables write.
+fn places<const N: usize>(text: &str) -> Vec<[f32; N]> {
+    let one = |p: &str| p.split(' ').map(|v| v.parse().expect("a number")).collect::<Vec<f32>>().try_into().expect("a place");
+    text.split(';').filter(|p| *p != "-").map(one).collect()
 }
 
 fn hex(s: &str) -> u32 {
@@ -50,16 +62,21 @@ fn tables() -> &'static Tables {
                 actors.insert((hex(f[0]), actor.parse().expect("actor")), (f[1].parse().expect("index"), cell.parse().expect("cell")));
             }
         }
-        let mut objectives = HashMap::new();
+        let (mut objectives, mut unused) = (HashMap::new(), HashMap::new());
         for f in rows(include_str!("../../analysis/ps4-0133/worlds/objectives.tsv")) {
-            let tasks = f[2]
-                .split(' ')
-                .filter_map(|t| t.split_once(':'))
-                .map(|(n, i)| (hex(n), i.parse().expect("influencer")))
-                .collect();
-            objectives.insert((hex(f[0]), f[1].parse().expect("index")), tasks);
+            let names = |f: &str| f.split(' ').filter_map(|t| t.split_once(':')).map(|(n, i)| (hex(n), i.parse().expect("influencer"))).collect();
+            let row = (hex(f[0]), f[1].parse().expect("index"));
+            objectives.insert(row, names(f[2]));
+            unused.insert(row, names(f[3]));
         }
-        Tables { cells, objectives, actors }
+        let mut stations: HashMap<_, Vec<_>> = HashMap::new();
+        for f in rows(include_str!("../../analysis/ps4-0133/worlds/stations.tsv")) {
+            stations.entry((hex(f[0]), f[1].parse().expect("index"))).or_default().push(places(f[3]));
+        }
+        let spawns = rows(include_str!("../../analysis/ps4-0133/worlds/spawns.tsv"))
+            .map(|f| ((hex(f[0]), f[1].parse().expect("index")), places(f[2])))
+            .collect();
+        Tables { cells, objectives, unused, actors, stations, spawns }
     })
 }
 
@@ -158,6 +175,114 @@ pub fn task_by_name(squad: RowKey, name: &str, objective_name: impl Fn(RowKey) -
         }
     }
     None
+}
+
+/// The task of `objective` that the words of a squad's name make, taken in their order and any left out:
+/// `sq_acolytes_right_hall_initial` has `right_hall` in it, `sq_ogre_left` has `ogres` (one word more or less an s).
+/// The most words win. None where two tasks have as many.
+pub fn task_in_name(name: &str, objective: RowKey) -> Option<(i64, i64)> {
+    let own = name.rsplit_once('.').map_or(name, |(_, n)| n);
+    let words: Vec<&str> = own.split(['_', '[', ']']).filter(|w| !w.is_empty() && *w != "sq").collect();
+    let tasks = tables().objectives.get(&(objective.group, objective.index))?;
+    if words.is_empty() || words.len() > 10 {
+        return None;
+    }
+    let mut best: (u32, Vec<usize>) = (0, Vec::new());
+    for set in 1u32..1 << words.len() {
+        let n = set.count_ones();
+        let of: Vec<&str> = words.iter().enumerate().filter(|(i, _)| set >> i & 1 == 1).map(|(_, w)| *w).collect();
+        // a number or a letter alone says nothing
+        if n < best.0 || of.iter().all(|w| w.len() < 2 || w.bytes().all(|b| b.is_ascii_digit())) {
+            continue;
+        }
+        let whole = of.join("_");
+        let forms = [Some(whole.clone()), Some(format!("{whole}s")), whole.strip_suffix('s').map(String::from)];
+        for h in forms.iter().flatten().map(|f| crate::script::fnv1(f)) {
+            if let Some(i) = tasks.iter().position(|(t, _)| *t == h) {
+                if n > best.0 {
+                    best = (n, Vec::new());
+                }
+                if !best.1.contains(&i) {
+                    best.1.push(i);
+                }
+            }
+        }
+    }
+    match best.1[..] {
+        [i] => task_at(objective, i),
+        _ => None,
+    }
+}
+
+/// How far (squared) `squad` comes into being from the areas of a task, and how much ground those have. None without
+/// a spawn point (a squad can have a rule instead) or without areas.
+fn away(squad: RowKey, objective: RowKey, task: usize) -> Option<(f32, f32)> {
+    let t = tables();
+    let from = t.spawns.get(&(squad.group, squad.index))?;
+    let areas = t.stations.get(&(objective.group, objective.index))?.get(task)?;
+    let between = |p: &[f32; 3], a: &[f32; 6]| (0..3).map(|i| (a[i] - p[i]).max(p[i] - a[i + 3]).max(0.0).powi(2)).sum::<f32>();
+    let d = from.iter().flat_map(|p| areas.iter().map(|a| between(p, a))).min_by(f32::total_cmp)?;
+    Some((d, areas.iter().map(|a| (a[3] - a[0]) * (a[4] - a[1])).sum()))
+}
+
+/// Whether a squad's definition has spawn points (it can have a rule instead).
+#[cfg(test)]
+pub fn has_spawn_point(squad: RowKey) -> bool {
+    tables().spawns.contains_key(&(squad.group, squad.index))
+}
+
+/// The task for a squad that nobody and nothing gives one: the nearest to where it comes into being, if that is outside
+/// all of them (squares of 1 m are inside). Of tasks equally near, the one with the least ground, then the first.
+///
+/// Without a task a squad has no firing area, and members may never leave the place they were made in. Those places are
+/// often closets behind a curtain that lets no shot in: Crota's End's `sq_acolytes_center` stood in one for good, and
+/// kept the spawn point taken from the Swordbearer, who comes from the same one. It is a guess: where scripts name the
+/// task, the nearest is theirs in 28 of 100 (audit.rs), so everything else goes before it.
+pub fn task_by_place(squad: RowKey, objective: RowKey) -> Option<(i64, i64)> {
+    let tasks = tables().objectives.get(&(objective.group, objective.index))?.len();
+    let near = (0..tasks).filter_map(|i| away(squad, objective, i).map(|(d, ground)| (i, d, ground)));
+    let (i, d, _) = near.min_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)))?;
+    task_at(objective, i).filter(|_| d > 1.0)
+}
+
+/// The task of `objective` that has the squad's whole name, with or without its number.
+pub fn task_of_its_name(name: &str, objective: RowKey) -> Option<(i64, i64)> {
+    let own = name.rsplit_once('.').map_or(name, |(_, n)| n);
+    let own = own.strip_prefix("sq_").unwrap_or(own);
+    let bare = own.trim_end_matches(|c: char| c.is_ascii_digit());
+    [own, bare, bare.trim_end_matches('_')].into_iter().find_map(|n| task(objective, n))
+}
+
+/// The task a script means by the hash of a name (`set_task("0x9375DEA0")`).
+///
+/// D1 Reimagined's scripts got many of these hashes from a task's index, as the name at index + 1 of the objective's
+/// list. That is the task's name only as long as every name before it has a task; past an unused one it is the name of
+/// the task before, or of none: their `sq_gate02_sniper02` is told `gate02_sniper01`. The other hashes are the task's own.
+/// So, for a squad not yet placed (`first`): the task with the squad's own name; else, of the two readings, the one
+/// nearer to where it comes into being. A hash that no task has can only be the first kind.
+///
+/// Checked (the 45 where the readings differ and a task has the squad's name): 32 are of the first kind, 10 of the
+/// second, 3 neither. Of the 44 hashes without a task, 42 lead within 20 m of the squad's spawn point.
+pub fn task_meant(squad: RowKey, name: &str, objective: RowKey, said: &str, first: bool) -> Option<(i64, i64)> {
+    let written = task(objective, said);
+    if !said.starts_with("0x") {
+        return written;
+    }
+    if let Some(own) = task_of_its_name(name, objective).filter(|_| first) {
+        return Some(own);
+    }
+    let t = tables();
+    let row = (objective.group, objective.index);
+    let h = crate::script::hash_of(said);
+    let place = t.objectives.get(&row)?.iter().chain(t.unused.get(&row)?).find(|(n, _)| *n == h)?.1;
+    let by_index = usize::try_from(place - 1).ok().and_then(|i| task_at(objective, i));
+    match (written, by_index) {
+        (Some(w), Some(i)) if first && w != i => {
+            let d = |t: (i64, i64)| away(squad, objective, t.0 as usize).map(|(d, _)| d.sqrt());
+            Some(if d(w).zip(d(i)).is_some_and(|(w, i)| i + 1.0 < w) { i } else { w })
+        }
+        (w, i) => w.or(i),
+    }
 }
 
 /// An objective row's value as the live host sent it when an area's first squad was placed: 28 zero bytes.
@@ -514,6 +639,26 @@ mod tests {
 
     /// The hangar's `sq_m0_fallen_gating` as sensed on 08:05:21 to 08:06:48: its objective gave it another firing
     /// area and the three walked there. Nobody died and nobody went away.
+    #[test]
+    fn a_task_is_told_by_name_by_hash_and_by_place() {
+        // Crota's hall: a name's words, one with an s more, and no word of one
+        let crota = |kind, index| RowKey { group: 0xcbf2_26c5, kind, index };
+        let (assault, enraged) = (crota(kind::OBJECTIVE, 4), crota(kind::OBJECTIVE, 8));
+        assert_eq!(task_in_name("sq_acolytes_right_hall_initial", assault), task(assault, "right_hall"));
+        assert_eq!(task_in_name("sq_ogre_left", enraged), task(enraged, "ogres"));
+        assert_eq!(task_in_name("sq_acolytes_center", assault), None);
+        // that one is made in a closet under the platform
+        assert_eq!(task_by_place(crota(kind::SQUAD, 18), assault), task(assault, "center_fallback"));
+        assert_eq!(task_by_place(crota(kind::SQUAD, 9), assault), None, "Crota comes by a rule: no spawn point");
+        // Northern Tides: the script's hash is the name before the squad's own
+        let tides = RowKey { group: 0x0b22_07ec, kind: kind::OBJECTIVE, index: 0 };
+        let sniper = RowKey { group: tides.group, kind: kind::SQUAD, index: 0 };
+        let own = task(tides, "gate02_sniper02");
+        assert!(own.is_some() && task(tides, "0xEF2A3799") == task(tides, "gate02_sniper01"));
+        assert_eq!(task_meant(sniper, "sq_gate02_sniper02", tides, "0xEF2A3799", true), own);
+        assert_eq!(task_meant(sniper, "sq_gate02_sniper02", tides, "gate02_sniper01", true), task(tides, "gate02_sniper01"), "a plain name is one");
+    }
+
     #[test]
     fn a_squad_on_its_way_to_another_area_is_alive() {
         let s = Squad { generation: 1, ..Squad::default() };

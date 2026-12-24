@@ -1,0 +1,22 @@
+# Crota's End, raid1_lens_finale_phase: Crota. Ours; it has the name of D1 Reimagined's file for this phase, so the
+# loader takes it instead of theirs.
+#
+# Theirs ends with their encounter's cleared(), which asks after Crota only once every wave of Thrall is dead. Here
+# his death is enough. finale_crota (ours) has the Swordbearer who comes back.
+@hard_wipe()
+moon_raid_1_objective raid1_lens_finale_obj
+encounter_handle raid1_lens_finale
+encounter_handle finale_crota
+
+script init(): pass
+
+script complete():
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)
+
+script main():
+    raid1_lens_finale_obj.announce()
+    raid1_lens_finale.begin()
+    finale_crota.begin()
+    sleep_until(finale_crota.crota_fell())
+    raid1_lens_finale_obj.finish()
+    set_activity_complete()

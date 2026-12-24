@@ -176,8 +176,8 @@ ever appeared: `place` sent no cells, on the reading that the authored counts wo
   name list, and the live host's three pairs for the hangar, (2, 1), (6, 7) and (7, 5), are in it. The names are
   FNV-1 hashes; of the 38 in this mission's three objectives 29 were found by trying words. A group with one
   objective gives it to all its squads; `set_objective` and `set_task(name)` override. Most scripts write the name's hash
-  (`"0x81B1F773"`), which the host used to hash again, so those tasks were never sent. Of 1,408 tasks in the audit 87 still name
-  none: at least The Dark Beyond's are names in the objective's list that belong to no task of it. Our overlay scripts
+  (`"0x81B1F773"`), which the host used to hash again, so those tasks were never sent, and many of
+  those hashes are of another task ("Stations", below). Our overlay scripts
   `breach_squads.es`, `graveyard_squads.es` and `hangar_squads.es` give this mission's squads their tasks (by name:
   `sq_fallen_garage_exit` and `garage_exit`) and the two hangar squads the live host's counts, [3] and [1, 2].
 - **Not placed.** Squads of the groups the mission's scripts run go out as the live host sent them, with their cells
@@ -661,6 +661,69 @@ Where neither a capture nor the packages say where a mission starts, the host no
 `D1B_START_SLICE` at the region a mission begins in now starts at its first phase, also where a later phase comes back to
 that region (The Undying Mind). It used to skip to that one.
 
+### Stations: where a squad's task sends it
+
+A task holds firing area sets (kind 42), a set holds areas (kind 41), and an area has two corners and an outline.
+`tools/packages/stations.py` reads them all: `stations.tsv` has the areas of each of the 8,182 tasks (28 have none) and
+`spawns.tsv` the spawn points of 7,380 squads (the others come by a rule). The names of tasks are words that the names of
+squads share, so they can be found by trying: all 31 of Crota's hall were (`right_knights_engaged`, `center_stage_initial`).
+
+**Without a task** a squad has no firing area and its members may never leave the place they were made in. Crota's
+`sq_acolytes_center` stood in its closet, behind a curtain that lets no shot in; and since a spawn point takes one body
+within 2 m (`001772a0`, `00177320`), the Swordbearer, who comes from the same point, could not come back either. So a
+squad now gets, in this order (`squads.rs`):
+
+1. the task that has its whole name (`task_of_its_name`), where a script gives a hash;
+2. what the script says (`task_meant`);
+3. the words of its name in their order, some left out: `sq_acolytes_right_hall_initial` has `right_hall`
+   (`task_in_name`). Where scripts name the task too, 459 of 557 agree;
+4. the nearest task, if the squad comes into being outside all of them (`task_by_place`). That is a guess: it is the
+   script's own in only 28 of 100.
+
+Of 5,580 placements in the audit 1,170 still have none (1,829 before): 584 come by a rule, the rest inside a station.
+
+**The hashes in D1 Reimagined's scripts are often the name before.** `sq_gate02_sniper02` is told `0xEF2A3799`, which is
+`gate02_sniper01`. Such a hash is the name at the task's index + 1 of the objective's list; that is the task's own name
+only until the first name that no task has (`objectives.tsv`, `unused`: 265 objectives have such). Others of their hashes
+are the task's own. The evidence, where the two readings differ: a task with the squad's own name says the first in 32
+cases, the second in 10 and neither in 3; the squad's spawn point is nearer to the first in 102 and to the second in 49.
+Of the 44 hashes that no task has, the first reading leads within 20 m of the spawn point in 42. So for a squad not yet
+placed its own name decides, then the nearer of the two. The tasks nobody could send went from 87 to 11.
+
+**Seen in the game** (Crota's hall): the two hall acolytes walked from their closets to (-687, 759) and (-682, 810), inside
+`right_hall` and `left_hall`; the center one came out; the Swordbearer waits by the chalice until somebody comes in.
+
+### Crota's End, seen in the game
+
+Activity 15, one player, on a bench that draws about two pictures a second. Not one run: the first two parts from the
+start, the last from its own slice set (32) with scripts cut down to it.
+
+- **The world did not load** before: the host gave slice set 0 to all 15 bubbles, and only 0, 2 and 4 have one. Bubbles
+  without slice sets are -1 now (`absent_bubbles` in `activities.tsv`; 47 of 165 worlds have some).
+- **The Hellmouth.** The bridge builds and carries. The jump killed the player ("Misadventure") until the phase's own kill
+  volume was switched off with the bridge (`moon_raid_1_mission1.esp`, ours).
+- **The Abyss** loads during the fall; its triggers bring Thrall, and who dies there comes back there. Not crossed: the test
+  program cannot walk a maze. **The bridge, the hall after it and Ir Yut were not run.**
+- **Crota's hall.** The glyph on the balcony starts it. Crota and all eight squads stand; he has his name, bar and shield,
+  and kills with his sword. The ogres came when the (stand-in) enrage timer ended.
+- **The client has the sword fight itself.** The squad `sq_knights_red_center` is the Swordbearer. Killed, he drops the relic
+  ("Pick Up Relic", a marker, "has picked up the Sword"), it is held in third person with its timer, triangle drops it.
+  Their script places him once; ours brings him back 60 s after his death (`finale_crota.es`; the time is a stand-in), and
+  a second one came out of the closet and fought.
+- **Only the relic can kill Crota.** His health is 22,500 and his shield 750. Shots take from the shield (2.2 at 90 m),
+  which fills again. Broken, it stays down a while and comes back full. With the shield held at 0 by the test program,
+  shots took nothing from his health.
+- **Not working: the relic does not swing.** Neither trigger nor either shoulder button makes the holder attack. So Crota
+  cannot be killed yet, and the end of the raid has not been seen; in the simulated client his death completes it.
+- **Not in the backend: wipes and respawn points.** 51 phases of the scripts are `@hard_wipe` (everybody dead starts the phase
+  again) and seven set a respawn point; the host does neither. Dying in Crota's hall can put the player at the far side of
+  the bridge, where slice set 32 begins.
+- Not known: what moves Crota to the windows (`position_1`, `position_2`), and whether he kneels when the shield breaks (he did
+  not when one shot broke what was left of it).
+
+A body's damage component is found through `026897f8` (stride `02689800`): its sections' fractions from `+0x2F8`, their
+largest values in the definition, health at `+0x310` (`004f61b0`, `0050e800`, `0050eb70`).
+
 ### Waypoints and the progress counter
 
 `backend/src/objectives.rs`. Seen in our game: the marker of "find the ship" on the radar (A Guardian Rises, 104). "Proven" here means read in this executable or in the packages.
@@ -801,6 +864,8 @@ that draws about one picture a second. Not seen: the later ships, and the missio
   mission's own rows, idle.
 
 ## Not yet done
+
+- Wipes (`@hard_wipe`), `set_respawn_point`, and the relic's attack: "Crota's End, seen in the game".
 
 - The engine side: the native libraries the scripts import (`native.activitylib`, `native.bundlelib`,
   `native.spasahalib`) and the binding of `*_d_execute_impl` functions are in the executable; none of it is

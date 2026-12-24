@@ -2125,17 +2125,34 @@ impl Run {
             ("squad", "set_objective", Some(k)) => {
                 match a.first() {
                     Some(V::Row(_, _, Some(o))) if o.kind == crate::sensor::kind::OBJECTIVE => {
-                        self.world.lock().unwrap().given.entry(k).or_default().push(*o);
-                        self.command(Command::SquadObjective(k, *o))
+                        let mut w = self.world.lock().unwrap();
+                        let was = w.given.entry(k).or_default().last().copied();
+                        w.given.entry(k).or_default().push(*o);
+                        w.commands.push(Command::SquadObjective(k, *o));
+                        // another objective has other tasks (a squad nobody placed gets its task as it is placed)
+                        if was != Some(*o) {
+                            w.tasked.remove(&k);
+                            if w.placed.contains(&k) {
+                                Self::task_unsaid(&mut w, path, k, *o);
+                            }
+                        }
                     }
                     other => warn!("script: {path}.set_objective({other:?}): not an objective row"),
                 }
                 V::Nil
             }
             ("squad", "set_task", Some(k)) => {
-                self.world.lock().unwrap().tasked.insert(k);
+                let (of, first) = {
+                    let mut w = self.world.lock().unwrap();
+                    w.tasked.insert(k);
+                    let of = w.given.get(&k).and_then(|o| o.last()).copied().or_else(|| crate::squads::only_objective(k.group));
+                    (of, !w.placed.contains(&k))
+                };
                 match a.first() {
-                    Some(V::Str(t)) => self.command(Command::SquadTask(k, t.clone())),
+                    Some(V::Str(t)) => match of.filter(|_| t.starts_with("0x")).and_then(|o| crate::squads::task_meant(k, path, o, t, first)) {
+                        Some((i, _)) => self.command(Command::SquadTaskAt(k, i as usize)),
+                        None => self.command(Command::SquadTask(k, t.clone())),
+                    },
                     Some(V::Num(n)) if *n >= 0.0 => self.command(Command::SquadTaskAt(k, *n as usize)),
                     other => warn!("script: {path}.set_task({other:?}): neither a name nor a number"),
                 }
@@ -2336,6 +2353,14 @@ impl Run {
         }
     }
 
+    /// A squad with an objective and no task: the one words of its name make, or the nearest.
+    fn task_unsaid(w: &mut World, path: &str, k: RowKey, objective: RowKey) {
+        use crate::squads::{task_by_place, task_in_name};
+        if let Some((i, _)) = task_in_name(path, objective).or_else(|| task_by_place(k, objective)) {
+            w.commands.push(Command::SquadTaskAt(k, i as usize));
+        }
+    }
+
     /// Place a squad or bring it back.
     fn place_squad(&self, w: &mut World, path: &str, k: RowKey, again: bool) {
         // What was sensed of it before no longer says how many are alive. Placing a squad that is
@@ -2350,6 +2375,8 @@ impl Run {
                     w.commands.push(Command::SquadObjective(k, o));
                 }
                 w.commands.push(Command::SquadTask(k, task));
+            } else if let Some(o) = given.or_else(|| crate::squads::only_objective(k.group)) {
+                Self::task_unsaid(w, path, k, o);
             }
         }
         let own = w.own_of(k);
