@@ -70,6 +70,8 @@ pub struct RowKey {
 pub mod kind {
     /// The activity's scoreboard (0x808008D0): crate::scoreboard.
     pub const SCOREBOARD: u8 = 15;
+    /// `hard_wipe_globals`: whether the party is in a darkness zone, and the countdown to a wipe
+    pub const HARD_WIPE: u8 = 34;
     /// A cinematic (0x8080254D).
     pub const CINEMATIC: u8 = 6;
     /// A player trigger volume (0x80800463 {bool enabled, i32 arming}).
@@ -121,9 +123,54 @@ pub fn a_tag(kind: u8) -> Option<&'static str> {
         kind::PLAYER_OBJECTIVE => Some(crate::objectives::TYPE),
         kind::TRIGGER_GROUP => Some(TRIGGER_GROUP_TYPE),
         kind::SCOREBOARD => Some(crate::scoreboard::TYPE),
+        kind::HARD_WIPE => Some(HARD_WIPE_TYPE),
         _ => None,
     }
 }
+
+/// The hard-wipe globals' A type.
+pub const HARD_WIPE_TYPE: &str = "0x808004a4";
+
+/// The hard-wipe globals: `+0` a darkness zone (nobody comes back by themselves in the bubble the lifetime names,
+/// `003d5f90`), `+1` set with it, as the live host's row had it; from `+4` the countdown on the client's screen, which
+/// runs while its first byte is set (`0010bcb0`): what is left is the length at `+0x14` less the time since the start
+/// at `+0x18` (`0012d360`), both in the frame stamp's tenths of a second. `countdown`: (start, length).
+pub fn hard_wipe_value(dark: bool, countdown: Option<(u32, i64)>) -> Value {
+    let int = |v: i64| Some(Value::Int(v));
+    let (start, length) = countdown.unwrap_or_default();
+    Value::Struct(vec![
+        Some(Value::Bool(dark)),
+        Some(Value::Bool(dark)),
+        int(0),
+        Some(Value::Struct(vec![
+            Some(Value::Bool(countdown.is_some())),
+            int(i32::MIN as i64),
+            int(i32::MAX as i64),
+            int(0),
+            int(length),
+            int(start as i64),
+            Some(Value::Float(1.0)),
+        ])),
+    ])
+}
+
+/// What the lifetime says besides its state: the running phase and where players come back.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LifetimeNotes {
+    /// the running phase: its place among the mission's, its name's hash and its bubble. The bubble is what a darkness
+    /// zone holds in (`003d5f90`)
+    pub phase: Option<(usize, u32, i32)>,
+    /// the slice set and the name of the spawn points to come back at (`0010cb60`)
+    pub respawn: Option<(i32, u32)>,
+    /// the phase is a darkness zone: the rule that nobody comes back by themselves in one is on
+    pub dark: bool,
+}
+
+/// The activity rule that nobody respawns in a darkness zone (`00412800` asks for it before `003d5f90`). The raids' game
+/// mode has it on; a story mission's leaves it to the activity host, which gives rules with the lifetime.
+const DARKNESS_RESTRICTS_RESPAWN: u32 = 0x7005_EBAE;
+/// A yes-or-no rule's value.
+const RULE_SWITCH_TYPE: i64 = 0x8080_0004;
 
 /// An object's A type and the typed value of a device command in its command list.
 pub const OBJECT_TYPE: &str = "0x808007d9";
@@ -354,6 +401,8 @@ pub fn idle_value(kind: u8) -> Option<Value> {
 
 /// Lifetime states (the decoded value at +0 of 0x808008A3; the wire adds the bias of one).
 pub mod lifetime {
+    /// nothing yet; also while a wipe puts the world back
+    pub const NONE: i64 = 0;
     pub const PREGAME: i64 = 1;
     pub const ACTIVE: i64 = 3;
     pub const CINEMATIC: i64 = 4;
@@ -421,6 +470,8 @@ pub struct RowTable {
     /// The client's first sense of this world arrived: deltas from now on.
     in_world: bool,
     lifetime_row: Option<RowKey>,
+    lifetime: i64,
+    notes: LifetimeNotes,
     /// The activity bundle's group key in the tables. The client names every row by its own
     /// bundle's group, as the tables do: rows are never renamed.
     activity_group: u32,
@@ -483,6 +534,8 @@ impl RowTable {
             in_world: false,
             grants: 1,
             lifetime_row,
+            lifetime: 0,
+            notes: LifetimeNotes::default(),
             activity_group,
             authority: None,
             full_again: false,
@@ -566,11 +619,36 @@ impl RowTable {
     /// Set the activity lifetime state. Returns false if the world has no lifetime row.
     pub fn set_lifetime(&mut self, state: i64) -> bool {
         let Some(k) = self.lifetime_row else { return false };
-        let row = self.rows.get_mut(&k).expect("lifetime row is in the table");
-        row.a = Some(lifetime_value(state));
-        row.dirty = true;
+        self.lifetime = state;
+        self.send_lifetime(k);
         info!("sensor: lifetime {:#010x}/{}/{} -> {state}", k.group, k.kind, k.index);
         true
+    }
+
+    fn send_lifetime(&mut self, k: RowKey) {
+        let row = self.rows.get_mut(&k).expect("lifetime row is in the table");
+        row.a = Some(lifetime_value(self.lifetime, self.notes));
+        row.dirty = true;
+    }
+
+    pub fn lifetime(&self) -> i64 {
+        self.lifetime
+    }
+
+    /// Change what the lifetime says besides its state.
+    pub fn note_lifetime(&mut self, change: impl FnOnce(&mut LifetimeNotes)) {
+        let was = self.notes;
+        change(&mut self.notes);
+        if let Some(k) = self.lifetime_row.filter(|_| self.notes != was) {
+            self.send_lifetime(k);
+        }
+    }
+
+    /// Set the world's hard-wipe globals (`hard_wipe_value`), whose countdown starts now. False when it has none.
+    pub fn set_hard_wipe(&mut self, dark: bool, countdown: Option<i64>, now: Instant) -> bool {
+        let start = self.stamp(now);
+        let Some(k) = self.rows.keys().find(|k| k.kind == kind::HARD_WIPE).copied() else { return false };
+        self.set_value(k, hard_wipe_value(dark, countdown.map(|length| (start, length))))
     }
 
     /// Whether a row has a value, or one is waiting for it.
@@ -850,19 +928,28 @@ pub fn encode_frame<'a>(gen: u8, authority: Option<&Authority>, stamp: u32, init
 /// (D1 Reimagined's audited images; layout from the type here): +1 -1, +2 true, no id or name
 /// at +4/+8/+0xC, the tail id (+0x4C8) and hash, +0x4D8 -1, an empty name ref at +0x4DC and an
 /// empty hash at +0x4E4. A zero image is not the idle one: +2 false, ids 0.
-pub fn lifetime_value(state: i64) -> Value {
+///
+/// `+0x10`: the rules it changes, each a name's hash and a typed value; the client reads its rules again when they change
+/// (`0011de50`, `00417b00`). `+4`, `+8`, `+0xC`: the running phase; `+0x4C8`, `+0x4CC`: the spawn points to come back at.
+pub fn lifetime_value(state: i64, notes: LifetimeNotes) -> Value {
     let int = |v: i64| Some(Value::Int(v));
+    let (index, name, bubble) = notes.phase.map_or((-1, NONE_HASH, -1), |(i, n, b)| (i as i64, n as i64, b as i64));
+    let (set, point) = notes.respawn.map_or((-1, NONE_HASH), |(s, p)| (s as i64, p as i64));
     Value::Struct(vec![
         int(state),
         int(-1),
         Some(Value::Bool(true)),
-        int(-1),
-        int(NONE_HASH),
-        int(-1),
-        None,
+        int(index),
+        int(name),
+        int(bubble),
+        notes.dark.then(|| {
+            let on = Value::Struct(vec![int(RULE_SWITCH_TYPE), Some(Value::Struct(vec![Some(Value::Bool(true))]))]);
+            let rule = Value::Struct(vec![int(DARKNESS_RESTRICTS_RESPAWN as i64), Some(on)]);
+            Value::Struct(vec![int(1), Some(Value::Array(vec![Some(rule)]))])
+        }),
         int(0),
-        int(-1),
-        int(NONE_HASH),
+        int(set),
+        int(point),
         Some(Value::Bool(false)),
         Some(Value::Float(0.0)),
         int(-1),
@@ -1543,7 +1630,7 @@ pub(crate) mod tests {
             w.finish()
         };
         let from = invest::from_image("0x808008a3", &b);
-        let mut ours = lifetime_value(3);
+        let mut ours = lifetime_value(3, LifetimeNotes::default());
         // ours leaves the optional members after +0x4E4 (and the block at +0x10) absent; the
         // image has them all present with zero values, so compare the decoded fields instead
         let Value::Struct(f) = &from else { panic!() };
@@ -1551,6 +1638,12 @@ pub(crate) mod tests {
         for i in [0usize, 1, 2, 3, 4, 5, 8, 9, 12, 14] {
             assert_eq!(f[i].as_ref().map(|v| v.int() as u32), o[i].as_ref().map(|v| v.int() as u32), "member {i}");
         }
+        // a darkness zone's rule, the phase and the point to come back at, as the wire has them
+        let dark = lifetime_value(3, LifetimeNotes { phase: Some((5, 0x85F2_C86D, 4)), respawn: Some((32, 0x10BE_84B5)), dark: true });
+        let bytes = enc(&dark);
+        let Value::Struct(d) = invest::decode(&mut BitReader::new(&bytes), "0x808008a3") else { panic!() };
+        assert_eq!([3, 4, 5, 8, 9].map(|i: usize| d[i].as_ref().map(|v| v.int() as u32)), [5, 0x85F2_C86D, 4, 32, 0x10BE_84B5].map(Some));
+        assert_eq!(invest::show(d[6].as_ref().unwrap()), invest::show(match &dark { Value::Struct(f) => f[6].as_ref().unwrap(), _ => panic!() }));
         let name = |v: &Option<Value>| match v {
             Some(Value::Struct(n)) => n.iter().map(|x| x.as_ref().map_or(0, |v| v.int() as u32)).collect::<Vec<_>>(),
             _ => Vec::new(),

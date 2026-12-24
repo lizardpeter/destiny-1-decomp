@@ -1,0 +1,28 @@
+# Crota's End, raid1_lens_bridge_phase: the Bridge. Ours; it has the name of D1 Reimagined's file for this phase, so the
+# loader takes it instead of theirs. bridge_crossing (ours) runs it. Why it is a darkness zone: moon_raid_1_mission2.esp.
+@hard_wipe()
+moon_raid_1_objective raid1_lens_bridge_obj
+object o_transition_fx
+object no_exit_door
+trigger_volume tv_raid1_lens_bridge_complete
+player_trigger pt_raid1_lens_bridge_complete bind(tv_raid1_lens_bridge_complete)
+encounter_handle bridge_crossing
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    # the game's own points before the near plate; their name is not known
+    c_lifetime_script_utilities.get_lifetime_sensor().set_respawn_point(32, "0xdc84314b")
+    # no way in the world leads here from the light at the end of the Abyss
+    c_lifetime_script_utilities.get_lifetime_sensor().move_party(32)
+    raid1_lens_bridge_obj.announce()
+    o_transition_fx.create()
+    no_exit_door.create()
+    bridge_crossing.begin()
+    sleep_until(bridge_crossing.cleared())
+    # the way on lies behind it
+    no_exit_door.set_device_position(1)
+    sleep_until(pt_raid1_lens_bridge_complete.is_triggered())
+    raid1_lens_bridge_obj.finish()

@@ -746,6 +746,46 @@ pub fn new_character(creation: String) -> i64 {
     })
 }
 
+/// Dress character number `n` (from 0) in an item the backend makes, instead of what it wears there (headless tests):
+/// a new instance (gear::make_instance) at the replaced item's level, with every step active that can be. Of an exclusive
+/// set, whose nodes are the choices of a subclass's column, that is the first, or the one in `nodes`.
+pub fn dress(n: usize, hash: u32, nodes: &[usize]) -> Result<i64, String> {
+    let offset = crate::account::id_offset();
+    crate::account::with(|a| {
+        let row = crate::gear::by_hash(hash).ok_or("no such item")?;
+        let ch = a.characters.get(n).ok_or("no such character")?;
+        let class = ["titan", "hunter", "warlock"].get(creation_class(&ch.creation) as usize).copied();
+        if row.slot.is_none() || row.class.is_some() && row.class.as_deref() != class {
+            return Err(format!("item {hash} (slot {:?}, class {:?}) is not for this character ({class:?})", row.slot, row.class));
+        }
+        let account: Vec<(i32, i64)> = a.flags.iter().map(|(&f, &v)| (f, v)).collect();
+        let state = crate::rewards::unlock_state(&flag_settings_of(account, Some(ch)), server_time());
+        let mut item = crate::account::new_item(a, offset, hash);
+        crate::gear::make_instance(&mut item, &state)?;
+        let items = &mut a.characters[n].items;
+        if let Some(i) = items.iter().position(|i| i.equipped && crate::gear::by_hash(i.hash).is_some_and(|r| r.slot == row.slot)) {
+            let old = items.remove(i);
+            item.primary = old.primary;
+            if let (Some(new), Some(old)) = (item.reported.as_mut(), old.reported) {
+                (new.item_level, new.quality_level, new.equip_level) = (old.item_level, old.quality_level, old.equip_level);
+            }
+        }
+        item.equipped = true;
+        // (a step can wait for others: again until nothing more goes)
+        for _ in 0..8 {
+            for node in 0..row.talent_grid.and_then(|g| crate::gear::grids().get(g as usize)).map_or(0, |g| g.nodes.len()) {
+                let _ = crate::gear::grid_request(&mut item, 0x321, node);
+            }
+        }
+        for &node in nodes {
+            crate::gear::grid_request(&mut item, 0x322, node)?;
+        }
+        let id = item.id;
+        items.insert(0, item);
+        Ok(id)
+    })
+}
+
 /// What a new character starts with: its class's starting subclass, equipped
 /// (gear::starting_subclass), a level record at 0 (level 1: the level progression's first step
 /// costs nothing) and flag 2838 true (a new character: the prologue holds it; it also gates

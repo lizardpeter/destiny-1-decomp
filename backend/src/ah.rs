@@ -109,7 +109,8 @@ const TYPE_MEMBERSHIP: &str = "0x808009ed";
 /// transition token (1 for the initial transition) in that player's byte.
 /// `regions`: each region a player is in, with every slot's transition token there (0: not in it);
 /// `sessions`: the public regions' sessions; `public`: the scenario's public regions.
-fn region_table(regions: &[(i64, Vec<i64>)], players: usize, sessions: &[RegionSession], public: &[i32], teleport: Option<(u8, i64)>) -> Value {
+/// `wipe`: the host's side of a wipe (@0x21C0, 0x80800C93: crate::wipe).
+fn region_table(regions: &[(i64, Vec<i64>)], players: usize, sessions: &[RegionSession], public: &[i32], teleport: Option<(u8, i64)>, wipe: (u8, i64)) -> Value {
     use Value::*;
     let peers = (1i64 << players) - 1;
     let mut entries: Vec<Option<Value>> = regions
@@ -156,7 +157,8 @@ fn region_table(regions: &[(i64, Vec<i64>)], players: usize, sessions: &[RegionS
     let request = teleport.map(|(state, region)| {
         Struct(vec![Some(Int(state as i64)), Some(Struct(vec![Some(Int(0)), Some(Int(region)), Some(Int(0x811c_9dc5))]))])
     });
-    Struct(vec![Some(Array(entries)), None, request])
+    let wipe = (wipe != (0, 0)).then(|| Struct(vec![Some(Int(wipe.0 as i64)), Some(Int(wipe.1)), Some(Int(0))]));
+    Struct(vec![Some(Array(entries)), wipe, request])
 }
 
 /// A region's public session, as its ambassador reported it.
@@ -202,6 +204,8 @@ pub struct SliceSetReport {
     pub token: Option<i64>,
     /// the region of the slot that carries a region session (its ambassador's report)
     pub session_region: Option<i64>,
+    /// how far the client is in a wipe (`0x80800C21`: crate::wipe)
+    pub wipe: Option<i64>,
 }
 
 pub fn slice_set_report(data: &[u8]) -> SliceSetReport {
@@ -227,6 +231,7 @@ pub fn slice_set_report(data: &[u8]) -> SliceSetReport {
         }
         out.token = member(&sets, 2).map(|x| x.int());
     }
+    out.wipe = member(&v, 2).and_then(|w| member(&w, 0)).map(|x| x.int());
     out
 }
 
@@ -294,7 +299,7 @@ fn region_entries(slots: &[Option<(i64, i64)>], start: i64) -> Vec<(i64, Vec<i64
 }
 
 /// `regions`: the host-tabulated region table (`region_entries`); none for a public instance.
-pub fn membership_with(players: &[Player], sessions: &[RegionSession], regions: &[(i64, Vec<i64>)], public: &[i32], teleport: Option<(u8, i64)>) -> Vec<u8> {
+pub fn membership_with(players: &[Player], sessions: &[RegionSession], regions: &[(i64, Vec<i64>)], public: &[i32], teleport: Option<(u8, i64)>, wipe: (u8, i64)) -> Vec<u8> {
     let slots: Vec<Option<Value>> = players
         .iter()
         .enumerate()
@@ -317,7 +322,7 @@ pub fn membership_with(players: &[Player], sessions: &[RegionSession], regions: 
         Some(Value::Int(change)),
         Some(Value::Int(1)),
         Some(Value::Array(slots)),
-        Some(region_table(regions, players.len(), sessions, public, teleport)),
+        Some(region_table(regions, players.len(), sessions, public, teleport, wipe)),
         Some(Value::Int(mask)),
         Some(Value::Int(mask)),
         // @0x5030: players whose machines replicate to each other: the simulation's domain
@@ -600,13 +605,14 @@ struct Instance {
     /// the host's slice-set request for the whole group (the host teleport): (state, region);
     /// state 1 asks, 3 finishes, then it is dropped
     teleport: Option<(u8, i64)>,
+    wipe: crate::wipe::Wipe,
 }
 
 impl Instance {
     fn membership(&self) -> Vec<u8> {
         let players: Vec<Player> = self.members.iter().map(|(_, p, _)| p.clone()).collect();
         let public = scenario_for(self.activity.0).map(|s| s.public_regions).unwrap_or_default();
-        membership_with(&players, &self.sessions, &self.regions(), &public, self.teleport)
+        membership_with(&players, &self.sessions, &self.regions(), &public, self.teleport, self.wipe.host_state())
     }
     /// The host-tabulated regions. Only the mission host keeps them: a live public instance's
     /// membership had no region record at all (docs/activity-host-sensors.md).
@@ -728,6 +734,9 @@ pub struct Host {
     cinematic_there: Option<(crate::sensor::RowKey, i32)>,
     /// the slice set the group left for a cinematic, to go back to
     left_for_cinematic: Option<i32>,
+    /// how far this connection has followed the instance's wipe, and the slice set the running phase is in
+    wiping: crate::wipe::Step,
+    phase_set: Option<i32>,
     /// messages for the client that wait for the next tick
     outbox: Vec<(u32, Vec<u8>)>,
 }
@@ -770,6 +779,8 @@ impl Default for Host {
             script_cinematic: None,
             cinematic_there: None,
             left_for_cinematic: None,
+            wiping: Default::default(),
+            phase_set: None,
             outbox: Vec::new(),
         }
     }
@@ -986,7 +997,34 @@ impl Host {
                     self.squad(k).counts = Some(counts);
                     self.send_squad(k);
                 }
-                Command::Phase(p, region) => info!("activity host: script phase {p} (region {region:?})"),
+                Command::Phase { index, name, region, hard_wipe } => self.phase_begins(index, &name, region.as_deref(), hard_wipe),
+                Command::RespawnPoint(point) => {
+                    info!("activity host: players come back at {point:x?}");
+                    if let Some(t) = self.rows.as_mut() {
+                        t.note_lifetime(|n| n.respawn = point);
+                    }
+                }
+                Command::MoveParty(set) => {
+                    // The request moves the whole group, so only when nobody is in that bubble or on the way there; and
+                    // while nobody is anywhere yet the mission begins there by itself.
+                    let away = instances().lock().unwrap().get(&self.instance).is_some_and(|i| {
+                        let mut of = i.slice_sets.values().flat_map(|s| s.regions).filter(|r| *r >= 0).peekable();
+                        of.peek().is_some() && of.all(|r| r >> 3 != set as i64 >> 3)
+                    });
+                    if away {
+                        info!("activity host: the party moves on to slice set {set}; teleport request (1)");
+                        self.move_group(set);
+                    }
+                }
+                Command::Reset(k) => self.reset_row(k),
+                Command::Rearm(k) => {
+                    self.rearm(k);
+                }
+                Command::Restarted => {
+                    if let Some(i) = instances().lock().unwrap().get_mut(&self.instance) {
+                        i.wipe.begun(self.connection);
+                    }
+                }
                 Command::Complete => self.complete(),
                 Command::EndGame(after) => {
                     self.send_scoreboard();
@@ -997,6 +1035,138 @@ impl Host {
                 }
             }
         }
+    }
+
+    fn phase_begins(&mut self, index: usize, name: &str, region: Option<&str>, hard_wipe: bool) {
+        self.phase_set = region.and_then(|r| {
+            let t = crate::sensor::world_tables()?;
+            t.slice_set_of(t.activity(self.activity?.0)?.0, crate::script::hash_of(r))
+        });
+        let bubble = self.phase_set.or(self.slice_set()).map_or(-1, |s| s >> 3);
+        info!("activity host: script phase {name} (region {region:?}, slice set {:?}){}", self.phase_set, if hard_wipe { "; a darkness zone" } else { "" });
+        let Some(t) = self.rows.as_mut() else { return };
+        t.note_lifetime(|n| (n.phase, n.dark) = (Some((index, crate::script::fnv1(name), bubble)), hard_wipe));
+        if !t.set_hard_wipe(hard_wipe, None, std::time::Instant::now()) && hard_wipe {
+            warn!("activity host: this world has no hard-wipe globals: players come back by themselves");
+        }
+        if let Some(i) = instances().lock().unwrap().get_mut(&self.instance) {
+            i.wipe.dark = hard_wipe.then_some(bubble);
+        }
+    }
+
+    /// Follow the instance's wipe (crate::wipe): each connection does its own part of every step.
+    fn wipe_tick(&mut self) {
+        use crate::wipe::Step;
+        let now = std::time::Instant::now();
+        if self.script.is_none() {
+            return;
+        }
+        let (step, dark) = {
+            let mut all = instances().lock().unwrap();
+            let Some(i) = all.get_mut(&self.instance) else { return };
+            let players: Vec<u64> = i.members.iter().map(|m| m.0).filter(|c| *c != 0).collect();
+            let there = i.wipe.dark.is_none_or(|b| b < 0 || players.iter().all(|c| i.slice_sets.get(c).is_none_or(|s| s.regions[0] >> 3 == b as i64 && s.regions[1] == -1)));
+            if i.wipe.advance(&players, there, now) {
+                i.push_membership(0);
+            }
+            (i.wipe.step(), i.wipe.dark)
+        };
+        if step == std::mem::replace(&mut self.wiping, step) {
+            return;
+        }
+        info!("activity host: wipe: {step:?}");
+        match step {
+            Step::Countdown => {
+                if let Some(t) = self.rows.as_mut() {
+                    t.set_hard_wipe(true, Some(crate::wipe::COUNTDOWN.as_millis() as i64 / 100), now);
+                }
+            }
+            Step::PuttingBack => {
+                if let Some(t) = self.rows.as_mut() {
+                    t.set_lifetime(crate::sensor::lifetime::NONE);
+                    t.set_hard_wipe(true, None, now);
+                }
+                if let Some(w) = &self.script {
+                    w.lock().unwrap().wipes += 1;
+                }
+                // back to where the phase begins, if that is another bubble
+                if let Some(set) = self.phase_set.filter(|s| dark.is_some() && self.slice_set().is_some_and(|now| now >> 3 != s >> 3)) {
+                    info!("activity host: the phase begins in slice set {set}; teleport request (1)");
+                    self.move_group(set);
+                }
+            }
+            Step::Returning => {
+                if let Some(t) = self.rows.as_mut() {
+                    t.set_lifetime(crate::sensor::lifetime::ACTIVE);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Take back what the scripts did to a row (after a wipe). An object they made is gone, one that only moved is where
+    /// it was; an objective keeps what it shows until the phase says otherwise, as after the live host's wipes.
+    fn reset_row(&mut self, k: crate::sensor::RowKey) {
+        use crate::sensor::kind;
+        match k.kind {
+            kind::SQUAD => {
+                let s = self.squad(k);
+                if s.generation > 0 {
+                    (s.generation, s.none) = (s.generation + 1, Some(crate::squads::NoBodies::Removed));
+                }
+                (s.objective, s.task, s.counts) = (crate::squads::only_objective(k.group), None, None);
+                self.send_squad(k);
+                for (m, _) in crate::squads::members(k) {
+                    self.reset_row(m);
+                }
+            }
+            kind::ACTOR => {
+                if self.members.get(&k).is_some_and(|m| m.up) {
+                    self.member_command(k, crate::script::MemberOp::Away(false));
+                }
+            }
+            kind::OBJECT => {
+                let Some(o) = self.objects.get_mut(&k) else { return };
+                *o = if o.present {
+                    crate::sensor::ObjectState { incarnation: o.incarnation + 1, ..Default::default() }
+                } else {
+                    let device = o.device.map(|d| crate::sensor::Device { moves: d.moves + 1, snaps: d.snaps + 1, position: 0.0 });
+                    crate::sensor::ObjectState { incarnation: o.incarnation, device, ..Default::default() }
+                };
+                let v = crate::sensor::object_value(o);
+                if let Some(t) = self.rows.as_mut() {
+                    t.set_value(k, v);
+                }
+            }
+            kind::SEQUENCE => {
+                let Some(s) = self.sequences.get_mut(&k) else { return };
+                s.stop();
+                let v = s.value();
+                if let Some(t) = self.rows.as_mut() {
+                    t.set_value(k, v);
+                }
+            }
+            kind::TRIGGER_GROUP => {
+                let volume = self.script.as_ref().and_then(|w| w.lock().unwrap().volumes.get(&k).copied());
+                if let (Some(v), Some(t)) = (volume, self.rows.as_mut()) {
+                    t.set_value(k, crate::sensor::trigger_group_value(v, false));
+                }
+            }
+            kind::CINEMATIC => {
+                if let Some(t) = self.rows.as_mut() {
+                    t.play_cinematic(k, false, std::time::Instant::now());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Give a player trigger a new arming: it reports once more, when somebody is in it.
+    fn rearm(&mut self, k: crate::sensor::RowKey) -> bool {
+        self.named_rows.remove(&k);
+        self.arming = self.arming.wrapping_add(0x0101).max(1);
+        let armed = Value::Struct(vec![Some(Value::Bool(true)), Some(Value::Int(self.arming as i64))]);
+        self.rows.as_mut().is_some_and(|t| t.set_value(k, armed))
     }
 
     fn play_script_cinematic(&mut self, k: crate::sensor::RowKey) -> bool {
@@ -1319,6 +1489,7 @@ impl Host {
 
     pub fn sensor_tick(&mut self) -> Vec<(u32, Vec<u8>)> {
         self.script_tick();
+        self.wipe_tick();
         self.cinematic_when_there();
         let late: Vec<_> = self.drops.iter().filter(|(_, t)| t.elapsed() > DROP_LIMIT).map(|(k, _)| *k).collect();
         for k in late {
@@ -1520,7 +1691,7 @@ impl Host {
     pub fn register(&mut self, id: u64) {
         self.instance = id;
         if let Some(a) = self.activity {
-            instances().lock().unwrap().insert(id, Instance { activity: a, kind: self.kind, members: Vec::new(), sessions: Vec::new(), public_region: None, slice_sets: Default::default(), teleport: None });
+            instances().lock().unwrap().insert(id, Instance { activity: a, kind: self.kind, members: Vec::new(), sessions: Vec::new(), public_region: None, slice_sets: Default::default(), teleport: None, wipe: Default::default() });
         }
     }
 
@@ -1658,7 +1829,7 @@ impl Host {
                             Some(i) => i.membership(),
                             None => {
                                 let start = start_region(self.kind, self.activity.map_or(-1, |a| a.0)) as i64;
-                                membership_with(&players, &[], &region_entries(&vec![None; players.len()], start), &[], None)
+                                membership_with(&players, &[], &region_entries(&vec![None; players.len()], start), &[], None, (0, 0))
                             }
                         }
                     }),
@@ -1725,6 +1896,10 @@ impl Host {
                 let mut loading: Vec<i32> = Vec::new();
                 let mut from = -1;
                 if let Some(inst) = all.get_mut(&self.instance) {
+                    if let Some(state) = report.wipe {
+                        info!("activity host: instance {:#x}: connection {} is at {state} in the wipe", self.instance, self.connection);
+                        inst.wipe.client(self.connection, state);
+                    }
                     if report != SliceSetReport::default() {
                         let start = SliceSets::start(inst.start_region() as i64);
                         let old = inst.slice_sets.get(&self.connection).copied().unwrap_or(start);
@@ -1841,7 +2016,14 @@ impl Host {
                 if self.logged_bodies.insert((incidents.first().copied().unwrap_or(0), format!("{incidents:?}"))) {
                     info!("activity host: client incidents [{}]; {}-byte body {}", names.join(", "), envelope.body.len(), crate::pb::hex(&envelope.body));
                 }
-                if incidents.contains(&INCIDENT_PLAYER_DIED) {
+                let back = [INCIDENT_PLAYER_SPAWNED, INCIDENT_PLAYER_SPAWNED_INITIAL, INCIDENT_PLAYER_RESURRECTED].iter().any(|i| incidents.contains(i));
+                let died = incidents.contains(&INCIDENT_PLAYER_DIED);
+                if died || back {
+                    if let Some(i) = instances().lock().unwrap().get_mut(&self.instance) {
+                        if died { i.wipe.died(self.connection) } else { i.wipe.came_back(self.connection) }
+                    }
+                }
+                if died {
                     self.score.deaths += 1;
                 }
                 if incidents.contains(&crate::loot::INCIDENT_TUTORIAL_CHEST) && !std::mem::replace(&mut self.chest_opened, true) {
@@ -2285,7 +2467,7 @@ mod instance_tests {
 
     #[test]
     fn the_teleport_request_is_in_the_region_table() {
-        let m = membership_with(&[], &[], &[], &[], Some((1, 112)));
+        let m = membership_with(&[], &[], &[], &[], Some((1, 112)), (3, 4));
         let mut r = BitReader::new(&m);
         assert!(r.bit());
         let Value::Struct(f) = invest::decode(&mut r, TYPE_MEMBERSHIP) else { panic!() };
@@ -2294,7 +2476,10 @@ mod instance_tests {
         assert_eq!(req[0].as_ref().map(Value::int), Some(1));
         let Some(Value::Struct(to)) = &req[1] else { panic!() };
         assert_eq!(to[1].as_ref().map(Value::int), Some(112));
-        let none = membership_with(&[], &[], &[], &[], None);
+        // the wipe's number and state stand before it
+        let Some(Value::Struct(wipe)) = &table[1] else { panic!("no wipe") };
+        assert_eq!((wipe[0].as_ref().map(Value::int), wipe[1].as_ref().map(Value::int)), (Some(3), Some(4)));
+        let none = membership_with(&[], &[], &[], &[], None, (0, 0));
         let mut r = BitReader::new(&none);
         r.bit();
         let Value::Struct(f) = invest::decode(&mut r, TYPE_MEMBERSHIP) else { panic!() };
@@ -2310,16 +2495,16 @@ mod instance_tests {
         // the captured update below: the target slot (region 0, with the ambassador's region
         // report), no token
         let p = crate::pb::unhex("a802000000010000000128049d1079a265f15910061400041e041801fe01fe000001fe01fe00001400041e041805a23f89fd8e0400000000005881226e3b7eac11bd58eccabcc14e24000000000000000000000000000000");
-        assert_eq!(slice_set_report(&p), SliceSetReport { regions: [None, Some(0)], token: None, session_region: Some(0) });
+        assert_eq!(slice_set_report(&p), SliceSetReport { regions: [None, Some(0)], token: None, session_region: Some(0), wipe: None });
         // captured in patrol_deltas_com01: the initial transition (target region 0, token 1),
         // its completion (current 0, target -1), then a z-leg to the private set PRV64.64 with
         // token 2: only the target and the token are sent
         let initial = slice_set_report(&crate::pb::unhex("a80302393b8b0000000128040000000000000000010158"));
-        assert_eq!(initial, SliceSetReport { regions: [None, Some(0)], token: Some(1), session_region: None });
+        assert_eq!(initial, SliceSetReport { regions: [None, Some(0)], token: Some(1), session_region: None, wipe: None });
         let done = slice_set_report(&crate::pb::unhex("b0060472771600000002500d398160814dc5f12e282800083c083003fc03fc000003fc03fc00002800083c08300b448883eccc080000000002d6ee51a08c85803454874ca20e0853c000000000000000000000000000000000000134c505200000000a00408e4ee2bfffffffaa008000000000000000001200"));
         assert_eq!((done.regions, done.session_region), ([Some(0), Some(-1)], Some(0)));
         let z_leg = slice_set_report(&crate::pb::unhex("a882a149b53500000080a40980"));
-        assert_eq!(z_leg, SliceSetReport { regions: [None, Some(64)], token: Some(2), session_region: None });
+        assert_eq!(z_leg, SliceSetReport { regions: [None, Some(64)], token: Some(2), session_region: None, wipe: None });
         let s = SliceSets::start(0);
         assert_eq!(s.apply(&initial).table_entry(), (0, 1));
         let s = s.apply(&initial).apply(&done);
@@ -2331,7 +2516,7 @@ mod instance_tests {
         assert_eq!(region_entries(&[None], 112), vec![(112, vec![1])]);
         // the public region's session goes with its own entry only, not the private one's
         let sessions = [RegionSession { data: vec![7; 78], host: 5, region: 0 }, RegionSession { data: vec![9; 78], host: 6, region: 48 }];
-        let table = invest::show(&region_table(&[(0, vec![0]), (64, vec![2]), (48, vec![3])], 1, &sessions, &[0, 48], None));
+        let table = invest::show(&region_table(&[(0, vec![0]), (64, vec![2]), (48, vec![3])], 1, &sessions, &[0, 48], None, (0, 0)));
         assert_eq!((table.matches("78, [7, 7").count(), table.matches("78, [9, 9").count()), (1, 1), "{table}");
         // a private region: @4 0, no session; a public one: @4 1, its own session and host
         assert!(table.contains("{64, 0, {0, 1, 0, true}, 1, {0, 0, [2], {0, []}, 0}}"), "{table}");
@@ -2339,7 +2524,7 @@ mod instance_tests {
         assert!(table.contains("9]}, 6}}"), "{table}");
         // a public instance keeps no region records; it starts in the region it hosts
         let mut inst = Instance { activity: (93, -1), kind: INSTANCE_PUBLIC, members: Vec::new(), sessions: Vec::new(),
-                                  public_region: None, slice_sets: Default::default(), teleport: None };
+                                  public_region: None, slice_sets: Default::default(), teleport: None, wipe: Default::default() };
         inst.slice_sets.insert(1, SliceSets::start(56));
         assert!(inst.regions().is_empty());
         assert_eq!(inst.start_region(), 0);
@@ -2354,7 +2539,7 @@ mod instance_tests {
         assert_eq!(inst.region_of(1), 48);
         // a second public instance is linked to the mission host, not to the first public one
         let member = |kind| Instance { activity: (93, 0), kind, members: inst.members.clone(), sessions: Vec::new(), public_region: None,
-                                       slice_sets: Default::default(), teleport: None };
+                                       slice_sets: Default::default(), teleport: None, wipe: Default::default() };
         let all: std::collections::HashMap<u64, Instance> =
             [(1, member(INSTANCE_PRIVATE)), (2, member(INSTANCE_PUBLIC)), (3, member(INSTANCE_PUBLIC))].into_iter().collect();
         let machine = machine_of(&Value::Int(0));
@@ -2392,6 +2577,7 @@ const INCIDENT_PLAYER_TRIGGER: u32 = 3403;
 // (the registry: 566 is player_spawned, 2014 player_spawned_initial)
 const INCIDENT_PLAYER_SPAWNED_INITIAL: u32 = 2014;
 const INCIDENT_PLAYER_SPAWNED: u32 = 566;
+const INCIDENT_PLAYER_RESURRECTED: u32 = 3615;
 const INCIDENT_KILL: u32 = 1825;
 const INCIDENT_PLAYER_DIED: u32 = 2079;
 /// `interaction`: a player used an object (`003c6c10`, `003c60c0`).

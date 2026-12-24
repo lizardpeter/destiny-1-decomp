@@ -243,7 +243,7 @@ mod tests {
     use super::*;
     use crate::gear::grids;
 
-    /// Grid 888 (Stormcaller): the options of the active steps, each with the ability it is for.
+    /// Grid 888 (Nightstalker): the options of the active steps, each with the ability it is for.
     #[test]
     fn options_name_their_ability() {
         let grid = &grids()[888];

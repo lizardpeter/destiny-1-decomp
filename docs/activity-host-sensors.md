@@ -111,13 +111,14 @@ there are still unknown.
 
 | Kind (type id) | Fields | Evidence there |
 |---|---|---|
-| lifetime (16) | state `+0`; mission-phase tuple `+4/+8/+0xC` (meaning unverified) | client readers, 52 live captures |
+| lifetime (16) | state `+0`; the running phase: its index `+4`, name hash `+8`, bubble `+0xC`; rules it changes `+0x10`; where players come back `+0x4C8/+0x4CC` | client readers, 52 live captures; [mission-scripts.md](mission-scripts.md), "Wipes and respawn points" |
 | cinematic (6) | start `+0` (= stamp − 1), change counter `+4`, playing `+8` | setter **`0x403140`** applies only when the counter changes; it copies the 0xD4-byte record to `+0x1AC`. Every live start was stamp − 1 |
 | player trigger (29) | enabled `+0`, arming `+4` (16 bits, nonzero while enabled) | lab and live |
 | squad (1) | objective ref `+0`, count `+0x2C/+0x30`, generation `+0x44` = wave + 1 (wave 0 = client default) | proven at generation 2; the cells, counts, objective and task are worked out since: [mission-scripts.md](mission-scripts.md), "Squads" |
 | named member (2) | generation `+0`, disposal `+4`, spawn mode `+5`, enabled `+6`, command script `+0xB0`, drop `+0x8C0` | [mission-scripts.md](mission-scripts.md), "Named members and carriers" |
 | player objective (32) | mode `+0` (1 incoming with the NEW MISSION banner, 3 active), nav point `+0x60`, its **bubble** `+0x4C` (D1R sends the machine id), count `+0x30`, total `+0x34` | lab; the client's readers: [mission-scripts.md](mission-scripts.md), "Waypoints and the progress counter" |
 | object (4) | incarnation `+0`, created `+8` | lab |
+| hard-wipe globals (34) | darkness zone `+0`, countdown from `+4` | [mission-scripts.md](mission-scripts.md), "Wipes and respawn points" |
 | scoreboard (15) | player row 0's stats, f32 at `+0x20 + 4 × column` (kills 0, precision 18, deaths 22) | post-game |
 
 **Lifetime values** (live captures):

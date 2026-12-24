@@ -443,7 +443,7 @@ pub fn parse_source(stem: &str, text: &str) -> Result<File, String> {
             body.lines().skip(no + 1).take(func_lines[k] - no - 1).all(|l| l.trim().is_empty() || l.trim_start().starts_with('#'))
         });
         // these say something of the file, whatever comes next
-        let of_file = matches!(name.as_str(), "activity_bundle" | "activity" | "start_slice" | "phase");
+        let of_file = matches!(name.as_str(), "activity_bundle" | "activity" | "start_slice" | "phase" | "hard_wipe");
         match attached.filter(|_| !of_file) {
             Some(k) => f.funcs[k].decorators.push(name),
             None => f.decorators.push((name, args)),
@@ -733,12 +733,52 @@ pub enum Command {
     SquadAway(RowKey, bool),
     /// a named squad member with a row of its own
     Member(RowKey, MemberOp),
-    /// the phase now running and the slice region the root gives it
-    Phase(String, Option<String>),
+    /// a script's change to a row taken back, after a wipe: as if nobody had touched it
+    Reset(RowKey),
+    /// a player trigger armed again: it reports the next time somebody is in it
+    Rearm(RowKey),
+    /// the phase now running: its place among the mission's, its name, the slice region the root gives it, and whether
+    /// it is a darkness zone (`@hard_wipe`): nobody comes back by themselves, and all dead is a wipe
+    Phase { index: usize, name: String, region: Option<String>, hard_wipe: bool },
+    /// the named spawn points players come back at, in this slice set (set_respawn_point); None: the game's own choice
+    RespawnPoint(Option<(i32, u32)>),
+    /// the party goes to this slice set together, where no way in the world leads there (move_party)
+    MoveParty(i32),
+    /// the running phase begins again after a wipe; what it had made is taken back by the commands before this one
+    Restarted,
     /// the activity is complete (set_activity_complete): its rewards
     Complete,
     /// the results now, the end of the activity after this many seconds (end_game)
     EndGame(f64),
+}
+
+impl Command {
+    /// The row a command changes.
+    fn row(&self) -> Option<RowKey> {
+        match self {
+            Command::Objective(k, _)
+            | Command::Cinematic(k)
+            | Command::Object(k, _)
+            | Command::Place(k)
+            | Command::Respawn(k)
+            | Command::SquadObjective(k, _)
+            | Command::SquadTask(k, _)
+            | Command::SquadTaskAt(k, _)
+            | Command::SquadCounts(k, _)
+            | Command::Sequence(k, _)
+            | Command::TriggerGroup(k, ..)
+            | Command::SquadAway(k, _)
+            | Command::Member(k, _)
+            | Command::Reset(k)
+            | Command::Rearm(k) => Some(*k),
+            _ => None,
+        }
+    }
+}
+
+thread_local! {
+    /// The encounter or the phase whose script this thread runs (`Obj::home`); none outside the scripts.
+    static WRITER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -814,7 +854,7 @@ pub struct World {
     pub cinematics_done: HashSet<RowKey>,
     /// player trigger rows a client incident named (the player entered the volume)
     pub triggered: HashSet<RowKey>,
-    /// woken scripts, (object, function): how often each was started, and whether that run still goes on
+    /// woken scripts, (object, function): the number of its last start, and whether that run still goes on
     pub scripts: HashMap<(usize, String), (u64, bool)>,
     /// squads' live-member counts, as the client senses them
     pub squad_alive: HashMap<RowKey, i64>,
@@ -881,6 +921,14 @@ pub struct World {
     seed: u64,
     /// when the scripts started, on real time (`start`)
     pub started: Option<Instant>,
+    /// how often the party has been wiped out (the host's word): the running phase begins again at each
+    pub wipes: u64,
+    /// scripts started so far: each start has a number of its own
+    starts: u64,
+    /// since the running phase began: the rows changed, and by which scripts (an encounter's or a phase's object,
+    /// `Obj::home`), and the scripts woken
+    written: HashMap<RowKey, HashSet<usize>>,
+    woken: HashSet<usize>,
     pub stop: bool,
     pub finished: bool,
 }
@@ -889,6 +937,37 @@ impl World {
     /// The time on the scripts' clock, where that is real time.
     pub fn now(&self) -> Duration {
         self.started.map_or(Duration::ZERO, |t| t.elapsed())
+    }
+
+    /// Ask the host for something, on behalf of the script this thread runs.
+    fn push(&mut self, c: Command) {
+        if let (Some(k), Some(by)) = (c.row(), WRITER.get()) {
+            self.written.entry(k).or_default().insert(by);
+        }
+        self.commands.push(c);
+    }
+
+    /// Nothing the scripts did to a row, nor what the client said of it, holds any longer (the row itself is put back
+    /// by `Command::Reset`).
+    fn forget_row(&mut self, k: RowKey) {
+        self.forget_squad(k);
+        self.placed.remove(&k);
+        self.counts.remove(&k);
+        self.given.remove(&k);
+        self.tasked.remove(&k);
+        self.standing.remove(&k);
+        self.members_alive.remove(&k);
+        self.member_health.remove(&k);
+        self.member_busy.remove(&k);
+        self.dropping.remove(&k);
+        self.sequences.remove(&k);
+        self.stopped_sequences.remove(&k);
+        self.objects_made.remove(&k);
+        self.objects_alive.remove(&k);
+        self.device_positions.remove(&k);
+        self.held.remove(&k);
+        self.used.remove(&k);
+        self.cinematics_done.remove(&k);
     }
 
     /// A number below `n` (SplitMix64).
@@ -929,7 +1008,7 @@ impl World {
         if let Some((squad, _)) = crate::squads::member(m) {
             self.forget_squad(squad);
         }
-        self.commands.push(Command::Member(m, MemberOp::Place));
+        self.push(Command::Member(m, MemberOp::Place));
     }
 
     /// A member's body is put away.
@@ -998,6 +1077,32 @@ pub trait Stage: Send + Sync {
     fn noted(&self, _what: &str) {}
 }
 
+/// What the scripts knew when a phase began, to begin it again with.
+struct Before {
+    triggered: HashSet<RowKey>,
+    armed: HashSet<RowKey>,
+    entered: HashSet<RowKey>,
+    timers: HashMap<String, Timer>,
+    listeners: HashMap<String, (u32, u64)>,
+    flags_up: HashSet<String>,
+}
+
+impl Before {
+    /// The phase begins now: what is changed from here on is its own.
+    fn of(w: &mut World) -> Before {
+        w.written.clear();
+        w.woken.clear();
+        Before {
+            triggered: w.triggered.clone(),
+            armed: w.armed.clone(),
+            entered: w.entered.clone(),
+            timers: w.timers.clone(),
+            listeners: w.listeners.clone(),
+            flags_up: w.flags_up.clone(),
+        }
+    }
+}
+
 /// Real time.
 struct Live(Instant);
 
@@ -1037,6 +1142,8 @@ struct Obj {
     /// the file whose functions it has: "phase:<i>", "class:<name>", "enc:<name>"
     file: (u8, String),
     fields: HashMap<String, V>,
+    /// the encounter or the phase it belongs to: itself, or what declares it
+    home: usize,
 }
 
 /// What a script held on something unknown does next.
@@ -1071,6 +1178,10 @@ pub struct Run {
     asking: bool,
     /// the woken script this thread runs, and which start of it: a later start or a kill ends it
     me: Option<((usize, String), u64)>,
+    /// the wipes when the mission's own thread began the phase it runs: one more ends it
+    wipes: u64,
+    /// the encounter or the phase whose objects are being made
+    building: Option<usize>,
     /// the orders in this thread's `c_command_script` objects, by script path, and those of the `command_script`
     /// function now running
     orders: HashMap<String, Vec<Order>>,
@@ -1112,9 +1223,11 @@ impl Run {
         };
         let id = {
             let mut objs = self.objs.lock().unwrap();
-            objs.push(Obj { file, fields: HashMap::new() });
-            objs.len() - 1
+            let id = objs.len();
+            objs.push(Obj { file, fields: HashMap::new(), home: self.building.unwrap_or(id) });
+            id
         };
+        let outer = self.building.replace(self.building.unwrap_or(id));
         for d in decls {
             let path = if prefix.is_empty() { d.name.clone() } else { format!("{prefix}.{}", d.name) };
             if let Some(e) = &d.init {
@@ -1145,7 +1258,71 @@ impl Run {
             warn!("script: {prefix}: user_import: {e}");
             self.stage.noted(&format!("stopped: {prefix}: user_import: {e}"));
         }
+        self.building = outer;
         id
+    }
+
+    /// Make an encounter's or a phase's object anew, in its own place: others hold it by that.
+    fn rebuild(&mut self, o: usize, group: u32, prefix: &str) {
+        let file = self.objs.lock().unwrap()[o].file.clone();
+        let outer = self.building.replace(o);
+        let new = self.instantiate(file, group, prefix);
+        self.building = outer;
+        let mut objs = self.objs.lock().unwrap();
+        objs[o].fields = std::mem::take(&mut objs[new].fields);
+    }
+
+    /// The party was wiped out: the running phase, and every encounter whose scripts were woken or changed anything since
+    /// it began, begin again from nothing. What those made since is taken back. The root and the encounters that only
+    /// answered (their functions called by others) keep what they know, by which scripts count their tries: so D1
+    /// Reimagined's scripts expect it (`enc_raid_bridge.es`, `arena_champion_l35_sequences.es`).
+    fn begin_again(&mut self, root: usize, phase: usize, name: &str, before: &Before) {
+        let homes: Vec<usize> = self.objs.lock().unwrap().iter().map(|o| o.home).collect();
+        let used: BTreeSet<usize> = {
+            let mut w = self.world.lock().unwrap();
+            let used = w.written.values().flatten().chain(&w.woken).copied().chain([phase]).filter(|h| *h != root).collect::<BTreeSet<_>>();
+            w.scripts.retain(|(o, _), _| !used.contains(&homes[*o]));
+            used
+        };
+        // (a script notices that it is over at its next line)
+        self.stage.tick();
+        self.stage.tick();
+        {
+            let mut w = self.world.lock().unwrap();
+            let mut rows: Vec<RowKey> = w.written.iter().filter(|(_, by)| by.iter().any(|b| used.contains(b))).map(|(k, _)| *k).collect();
+            rows.sort();
+            for k in rows {
+                w.forget_row(k);
+                w.commands.push(Command::Reset(k));
+            }
+            let mut fired: Vec<RowKey> = w.triggered.difference(&before.triggered).copied().collect();
+            fired.sort();
+            for k in fired {
+                w.commands.push(Command::Rearm(k));
+            }
+            w.triggered.clone_from(&before.triggered);
+            w.armed.clone_from(&before.armed);
+            w.entered.clone_from(&before.entered);
+            w.timers.clone_from(&before.timers);
+            w.listeners.clone_from(&before.listeners);
+            w.flags_up.clone_from(&before.flags_up);
+            w.written.clear();
+            w.woken.clear();
+        }
+        info!("script: phase {name} begins again after a wipe, with {} encounters", used.len() - 1);
+        let mission = self.mission.clone();
+        for &o in &used {
+            let file = self.objs.lock().unwrap()[o].file.clone();
+            if file.0 != 2 {
+                self.rebuild(o, mission.group, name);
+                continue;
+            }
+            self.rebuild(o, mission.encounters[&file.1].0, "");
+            let inside: Vec<usize> = self.objs.lock().unwrap().iter().enumerate().skip(homes.len()).filter(|(_, x)| x.home == o && x.file.0 == 1).map(|(i, _)| i).collect();
+            for i in [o].into_iter().chain(inside) {
+                self.wake_startup(i);
+            }
+        }
     }
 
     /// `x.import_only_bind(row)`: an interactable is the object it is bound to (its script calls act on
@@ -1234,7 +1411,12 @@ impl Run {
     fn encounter(&mut self, name: &str, group: u32) -> usize {
         let file = (2, name.to_string());
         let found = self.objs.lock().unwrap().iter().position(|o| o.file == file);
-        found.unwrap_or_else(|| self.instantiate(file, group, ""))
+        found.unwrap_or_else(|| {
+            let outer = self.building.take();
+            let o = self.instantiate(file, group, "");
+            self.building = outer;
+            o
+        })
     }
 
     /// Start the @startup scripts of an object's file.
@@ -1253,9 +1435,48 @@ impl Run {
         self.objs.lock().unwrap()[o].fields.insert(n, v);
     }
 
+    /// Statements typed while the mission runs (research, D1B_SCRIPT_CONSOLE=<file>): each line that is added to the file,
+    /// `<encounter or phase>: <statement>`, runs as one of that file's own, and what it gives is logged. So a test can
+    /// place, kill or move what it cannot get to, and nothing else in the scripts has to change for it.
+    fn console(mut self, path: PathBuf, root: usize) {
+        let mut read = std::fs::read_to_string(&path).map_or(0, |t| t.len());
+        loop {
+            std::thread::sleep(Duration::from_millis(300));
+            if self.world.lock().unwrap().stop {
+                return;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            // (up to the last whole line)
+            let end = text.rfind('\n').map_or(0, |i| i + 1);
+            let new = text.get(read..end).unwrap_or("").to_string();
+            read = end;
+            for line in new.lines() {
+                let Some((name, statement)) = line.split_once(':') else { continue };
+                let object = match self.mission.encounters.get(name).map(|(g, _)| *g) {
+                    Some(g) => Some(self.encounter(name, g)),
+                    None => match self.field(root, name) {
+                        Some(V::Obj(o)) => Some(o),
+                        _ => (name == "root").then_some(root),
+                    },
+                };
+                let Some(o) = object else {
+                    warn!("script console: no encounter or phase {name}");
+                    continue;
+                };
+                self.wipes = self.world.lock().unwrap().wipes;
+                WRITER.set(Some(self.objs.lock().unwrap()[o].home));
+                let said = lex(statement.trim()).and_then(|t| match simple(&t)? {
+                    Stmt::Expr(e) => self.eval(o, &mut HashMap::new(), &e).map(|v| show(&v)),
+                    st => self.exec(o, &mut HashMap::new(), &[st]).map(|_| "done".into()),
+                });
+                info!("script console: {line} -> {said:?}");
+            }
+        }
+    }
+
     /// The same mission's runner for another thread: shared objects, its own notes.
     fn fork(&self) -> Run {
-        Run { mission: self.mission.clone(), names: self.names.clone(), world: self.world.clone(), objs: self.objs.clone(), holding: HashSet::new(), stage: self.stage.clone(), why: BTreeSet::new(), asking: false, me: None, orders: HashMap::new(), writing: None }
+        Run { mission: self.mission.clone(), names: self.names.clone(), world: self.world.clone(), objs: self.objs.clone(), holding: HashSet::new(), stage: self.stage.clone(), why: BTreeSet::new(), asking: false, me: None, wipes: 0, building: None, orders: HashMap::new(), writing: None }
     }
 
     /// `script` functions of an object's file, by name.
@@ -1265,11 +1486,15 @@ impl Run {
 
     fn stopped(&self) -> bool {
         let w = self.world.lock().unwrap();
-        w.stop || self.me.as_ref().is_some_and(|(id, run)| w.scripts.get(id) != Some(&(*run, true)))
+        w.stop
+            || match &self.me {
+                Some((id, run)) => w.scripts.get(id) != Some(&(*run, true)),
+                None => w.wipes != self.wipes,
+            }
     }
 
     fn command(&self, c: Command) {
-        self.world.lock().unwrap().commands.push(c);
+        self.world.lock().unwrap().push(c);
     }
 
     fn call_func(&mut self, obj: usize, name: &str, args: Vec<V>) -> Result<Option<V>, String> {
@@ -1648,6 +1873,25 @@ impl Run {
                 }
                 V::Nil
             }
+            // the slice set, and the name the game's own spawn points there have (or its hash)
+            ("lifetime_sensor", "set_respawn_point") => {
+                match a {
+                    [V::Num(set), V::Str(name)] => self.command(Command::RespawnPoint(Some((*set as i32, hash_of(name))))),
+                    _ => self.note(&format!("{n}.{method}({a:?})")),
+                }
+                V::Nil
+            }
+            ("lifetime_sensor", "move_party") => {
+                match a {
+                    [V::Num(set)] => self.command(Command::MoveParty(*set as i32)),
+                    _ => self.note(&format!("{n}.{method}({a:?})")),
+                }
+                V::Nil
+            }
+            ("lifetime_sensor", "clear_respawn_point") => {
+                self.command(Command::RespawnPoint(None));
+                V::Nil
+            }
             ("lifetime_sensor", "end_game") => {
                 let after = if let Some(V::Num(s)) = a.first() { *s } else { 0.0 };
                 self.command(Command::EndGame(after));
@@ -1678,14 +1922,17 @@ impl Run {
         let id = (o, name.to_string());
         match method {
             "wake" | "start" | "restart" => {
+                let home = self.objs.lock().unwrap()[o].home;
                 let start = {
                     let mut w = self.world.lock().unwrap();
-                    let s = w.scripts.entry(id.clone()).or_default();
-                    if s.1 && method != "restart" {
+                    if method != "restart" && w.scripts.get(&id).is_some_and(|s| s.1) {
                         return V::Nil;
                     }
-                    *s = (s.0 + 1, true);
-                    s.0
+                    w.starts += 1;
+                    let start = w.starts;
+                    w.scripts.insert(id.clone(), (start, true));
+                    w.woken.insert(home);
+                    start
                 };
                 info!("script: {name} wakes");
                 let mut run = self.fork();
@@ -1695,6 +1942,7 @@ impl Run {
                 std::thread::Builder::new()
                     .name(format!("script {name}"))
                     .spawn(move || {
+                        WRITER.set(Some(home));
                         if let Err(e) = run.call_func(o, &name, Vec::new()) {
                             warn!("script: {name} stopped: {e}");
                             run.stage.noted(&format!("stopped: {name}: {e}"));
@@ -1897,7 +2145,7 @@ impl Run {
                     return V::Nil;
                 };
                 if w.flags_up.contains(&flag) {
-                    w.commands.push(Command::Object(k, ObjectOp::Enable));
+                    w.push(Command::Object(k, ObjectOp::Enable));
                 }
                 let objects = w.flag_objects.entry(flag).or_default();
                 if !objects.contains(&k) {
@@ -1913,7 +2161,7 @@ impl Run {
                     info!("script: {path}.{m}");
                     let op = if up { ObjectOp::Enable } else { ObjectOp::Disable };
                     for k in w.flag_objects.get(path).cloned().unwrap_or_default() {
-                        w.commands.push(Command::Object(k, op));
+                        w.push(Command::Object(k, op));
                     }
                 }
                 V::Nil
@@ -2128,7 +2376,7 @@ impl Run {
                         let mut w = self.world.lock().unwrap();
                         let was = w.given.entry(k).or_default().last().copied();
                         w.given.entry(k).or_default().push(*o);
-                        w.commands.push(Command::SquadObjective(k, *o));
+                        w.push(Command::SquadObjective(k, *o));
                         // another objective has other tasks (a squad nobody placed gets its task as it is placed)
                         if was != Some(*o) {
                             w.tasked.remove(&k);
@@ -2167,7 +2415,7 @@ impl Run {
                     Some(c) => {
                         let mut w = self.world.lock().unwrap();
                         w.counts.insert(k, c.clone());
-                        w.commands.push(Command::SquadCounts(k, c));
+                        w.push(Command::SquadCounts(k, c));
                     }
                     None => warn!("script: {path}.set_member_counts({:?}): not a list of numbers", a.first()),
                 }
@@ -2212,7 +2460,7 @@ impl Run {
                     w.squad_alive.insert(k, 0);
                     w.squad_in_area.remove(&k);
                     w.down_since.entry(k).or_insert(now);
-                    w.commands.push(Command::SquadAway(k, m == "kill"));
+                    w.push(Command::SquadAway(k, m == "kill"));
                 }
                 V::Nil
             }
@@ -2235,8 +2483,8 @@ impl Run {
             // keeps what came before (a player who ran ahead), a later one asks for a new entry.
             ("player_trigger", "reset", Some(k)) => {
                 let mut w = self.world.lock().unwrap();
-                if !w.armed.insert(k) {
-                    w.triggered.remove(&k);
+                if !w.armed.insert(k) && w.triggered.remove(&k) {
+                    w.push(Command::Rearm(k));
                 }
                 V::Nil
             }
@@ -2304,7 +2552,7 @@ impl Run {
                     if let Some((squad, _)) = crate::squads::member(k) {
                         w.squad_alive.remove(&squad);
                     }
-                    w.commands.push(Command::Member(k, MemberOp::Away(method == "kill")));
+                    w.push(Command::Member(k, MemberOp::Away(method == "kill")));
                 }
                 V::Nil
             }
@@ -2321,7 +2569,7 @@ impl Run {
                 let mut w = self.world.lock().unwrap();
                 let busy = w.standing.contains(&k) && !orders.is_empty();
                 w.member_busy.insert(k, busy);
-                w.commands.push(Command::Member(k, MemberOp::Execute(orders)));
+                w.push(Command::Member(k, MemberOp::Execute(orders)));
                 V::Nil
             }
             // Over once the client says that all of them are done, or its body is gone. The name of the state after
@@ -2357,7 +2605,7 @@ impl Run {
     fn task_unsaid(w: &mut World, path: &str, k: RowKey, objective: RowKey) {
         use crate::squads::{task_by_place, task_in_name};
         if let Some((i, _)) = task_in_name(path, objective).or_else(|| task_by_place(k, objective)) {
-            w.commands.push(Command::SquadTaskAt(k, i as usize));
+            w.push(Command::SquadTaskAt(k, i as usize));
         }
     }
 
@@ -2372,9 +2620,9 @@ impl Run {
             let named = crate::squads::task_by_name(k, path, |o| self.names.name(o).map(String::from));
             if let Some((o, task)) = named.filter(|(o, _)| given.is_none_or(|g| g == *o)) {
                 if given.is_none() {
-                    w.commands.push(Command::SquadObjective(k, o));
+                    w.push(Command::SquadObjective(k, o));
                 }
-                w.commands.push(Command::SquadTask(k, task));
+                w.push(Command::SquadTask(k, task));
             } else if let Some(o) = given.or_else(|| crate::squads::only_objective(k.group)) {
                 Self::task_unsaid(w, path, k, o);
             }
@@ -2387,7 +2635,7 @@ impl Run {
         for o in own {
             w.place_member(o, again);
         }
-        w.commands.push(if again { Command::Respawn(k) } else { Command::Place(k) });
+        w.push(if again { Command::Respawn(k) } else { Command::Place(k) });
     }
 
     /// A carrier (a dropship, a storm) lets a squad go. Without one that stands the squad comes as if placed. A squad let
@@ -2404,7 +2652,7 @@ impl Run {
         self.place_squad(&mut w, name, *squad, again);
         if let Some(c) = carrier.filter(|c| w.standing.contains(c) && w.members_alive.get(c) != Some(&false)) {
             w.dropping.insert(c);
-            w.commands.push(Command::Member(c, MemberOp::Drop(*squad)));
+            w.push(Command::Member(c, MemberOp::Drop(*squad)));
         }
         V::Nil
     }
@@ -2567,6 +2815,8 @@ pub fn start_on(mission: Arc<Mission>, names: Arc<RowNames>, world: Shared, from
                 why: BTreeSet::new(),
                 asking: false,
                 me: None,
+                wipes: 0,
+                building: None,
                 orders: HashMap::new(),
                 writing: None,
             };
@@ -2584,6 +2834,10 @@ pub fn start_on(mission: Arc<Mission>, names: Arc<RowNames>, world: Shared, from
                 for (name, (g, _)) in mission.encounters.iter().collect::<std::collections::BTreeMap<_, _>>() {
                     run.encounter(name, *g);
                 }
+                if let Some(path) = std::env::var_os("D1B_SCRIPT_CONSOLE").filter(|_| run.world.lock().unwrap().started.is_some()) {
+                    let console = run.fork();
+                    std::thread::spawn(move || console.console(path.into(), root));
+                }
                 // Every file's own @startup scripts, each on its own thread and object: the root's first (they set
                 // the lifetime), a phase's when it begins. A script that belongs to no object has run before.
                 for s in startup {
@@ -2597,8 +2851,8 @@ pub fn start_on(mission: Arc<Mission>, names: Arc<RowNames>, world: Shared, from
                 // (a region the mission begins in and comes back to is its beginning)
                 let at = from.and_then(|h| mission.phases.iter().position(|(p, _)| regions.get(p).is_some_and(|r| hash_of(r) == h)));
                 let skipped = at.unwrap_or(0).saturating_sub(1);
-                for (i, (phase, _)) in mission.phases.iter().enumerate() {
-                    if run.stopped() {
+                for (i, (phase, file)) in mission.phases.iter().enumerate() {
+                    if run.world.lock().unwrap().stop {
                         return Ok(());
                     }
                     if (1..=skipped).contains(&i) {
@@ -2606,14 +2860,31 @@ pub fn start_on(mission: Arc<Mission>, names: Arc<RowNames>, world: Shared, from
                         continue;
                     }
                     info!("script: phase {phase} begins");
-                    run.command(Command::Phase(phase.clone(), regions.get(phase).cloned()));
+                    let hard_wipe = file.decorators.iter().any(|(d, _)| d == "hard_wipe");
+                    run.command(Command::Phase { index: i, name: phase.clone(), region: regions.get(phase).cloned(), hard_wipe });
                     let Some(V::Obj(o)) = run.field(root, phase) else { return Err(format!("no phase object {phase}")) };
-                    run.wake_startup(o);
-                    for f in ["init", "main", "complete"] {
-                        run.call_func(o, f, Vec::new())?;
-                        if run.stopped() {
+                    let before = Before::of(&mut run.world.lock().unwrap());
+                    WRITER.set(Some(o));
+                    loop {
+                        run.wake_startup(o);
+                        for f in ["init", "main", "complete"] {
+                            if !run.stopped() {
+                                run.call_func(o, f, Vec::new())?;
+                            }
+                        }
+                        if !run.stopped() {
+                            break;
+                        }
+                        let (stop, wipes) = {
+                            let w = run.world.lock().unwrap();
+                            (w.stop, w.wipes)
+                        };
+                        if stop {
                             return Ok(());
                         }
+                        run.wipes = wipes;
+                        run.begin_again(root, o, phase, &before);
+                        run.command(Command::Restarted);
                     }
                     info!("script: phase {phase} ends");
                 }
@@ -2694,7 +2965,7 @@ mod tests {
         let world: Shared = Default::default();
         start(m.clone(), Arc::new(RowNames(names)), world.clone(), None);
         std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(world.lock().unwrap().commands, vec![Command::Lifetime(crate::sensor::lifetime::PREGAME), Command::Phase("p1".into(), Some("r".into()))]);
+        assert_eq!(world.lock().unwrap().commands, vec![Command::Lifetime(crate::sensor::lifetime::PREGAME), Command::Phase { index: 0, name: "p1".into(), region: Some("r".into()), hard_wipe: false }]);
         world.lock().unwrap().ready = true;
         std::thread::sleep(Duration::from_millis(1000));
         let obj = RowKey { group: m.group, kind: 32, index: 3 };
@@ -2843,7 +3114,7 @@ mod tests {
         ready(&mut world.lock().unwrap());
         start(m, Arc::new(RowNames(names)), world.clone(), None);
         std::thread::sleep(Duration::from_millis(wait));
-        let c = world.lock().unwrap().commands.iter().filter(|c| !matches!(c, Command::Phase(..))).cloned().collect();
+        let c = world.lock().unwrap().commands.iter().filter(|c| !matches!(c, Command::Phase { .. })).cloned().collect();
         (c, world)
     }
 
@@ -2902,7 +3173,7 @@ mod tests {
         start(m, Arc::new(names), world.clone(), None);
         let news = || -> Vec<Command> {
             std::thread::sleep(Duration::from_millis(400));
-            std::mem::take(&mut world.lock().unwrap().commands).into_iter().filter(|c| !matches!(c, Command::Phase(..) | Command::SquadTask(..) | Command::SquadObjective(..))).collect()
+            std::mem::take(&mut world.lock().unwrap().commands).into_iter().filter(|c| !matches!(c, Command::Phase { .. } | Command::SquadTask(..) | Command::SquadObjective(..))).collect()
         };
         let member = |op| Command::Member(pilot, op);
         let doors = Order::Channel(fnv1("doors"), [1.0; 4]);
@@ -2986,7 +3257,7 @@ mod tests {
         // the player was through it before the script armed it
         let (c, w) = asked("rearm", &files, &[("o", 4, 0), ("t", 29, 3)], |w| drop(w.triggered.insert(t)), 700);
         let o = RowKey { group: 0x10, kind: 4, index: 0 };
-        assert_eq!(c, [Command::Object(o, ObjectOp::Create)]);
+        assert_eq!(c, [Command::Object(o, ObjectOp::Create), Command::Rearm(t)]);
         w.lock().unwrap().triggered.insert(t);
         std::thread::sleep(Duration::from_millis(400));
         assert_eq!(w.lock().unwrap().commands.last(), Some(&Command::Object(o, ObjectOp::Destroy)));
@@ -3040,6 +3311,41 @@ mod tests {
         assert_eq!(c, [o(3), o(4)]);
     }
 
+    /// After a wipe the phase and the encounter it used begin again from nothing; one that was only asked keeps its
+    /// count, and the phase before it stays done.
+    #[test]
+    fn a_wipe_begins_the_phase_again() {
+        let fight = "@activity_bundle(0x10)\nbool open = false\nobject door\nsquad boss\nplayer_trigger t\n\n@startup()\nscript ready():\n    door.create()\n\ndef begin():\n    if open:\n        return\n    open = true\n    go.wake()\n\nscript go():\n    boss.place()\n    sleep_until(t.is_triggered())\n    sleep(60)\n";
+        let count = "@activity_bundle(0x10)\nint tries = 0\nobject mark\n";
+        let p1 = "encounter_handle count\nobject o\n\ndef main():\n    sleep(0.2)\n    o.create()\n";
+        let p2 = "@hard_wipe()\nencounter_handle fight\nencounter_handle count\nobject o\nobject again\n\ndef main():\n    count.tries = count.tries + 1\n    if count.tries > 1:\n        again.create()\n        return\n    fight.begin()\n    sleep_until(fight.t.is_triggered())\n    o.create()\n    sleep(60)\n";
+        let files = [("m.es", "@activity_bundle(0x10)\nm_mission1 p1\nm_mission2 p2\n"), ("fight.es", fight), ("count.es", count), ("m_mission1.esp", p1), ("m_mission2.esp", p2)];
+        let rows = [("door", 4, 0), ("boss", 1, 1), ("t", 29, 2), ("p1.o", 4, 3), ("p2.o", 4, 4), ("p2.again", 4, 5)];
+        let row = |kind, index| RowKey { group: 0x10, kind, index };
+        let (c, w) = asked("wipe", &files, &rows, |_| {}, 900);
+        let placed = |c: &Command| matches!(c, Command::Place(k) if *k == row(1, 1));
+        assert!(c.contains(&Command::Object(row(4, 3), ObjectOp::Create)) && c.iter().any(placed), "{c:?}");
+        w.lock().unwrap().triggered.insert(row(29, 2));
+        std::thread::sleep(Duration::from_millis(400));
+        {
+            let mut w = w.lock().unwrap();
+            assert!(w.objects_made.contains(&row(4, 4)) && w.placed.contains(&row(1, 1)));
+            w.commands.clear();
+            w.wipes += 1;
+        }
+        std::thread::sleep(Duration::from_millis(900));
+        let w = w.lock().unwrap();
+        // what the phase and its fight had made is taken back
+        assert_eq!(w.commands[..3], [Command::Reset(row(1, 1)), Command::Reset(row(4, 4)), Command::Rearm(row(29, 2))], "{:?}", w.commands);
+        // the door is the fight's from before: its own startup makes it again, beside the phase
+        for index in [0, 5] {
+            assert!(w.commands[3..].contains(&Command::Object(row(4, index), ObjectOp::Create)), "{:?}", w.commands);
+        }
+        assert_eq!(w.commands.len(), 6);
+        assert!(w.commands.contains(&Command::Restarted) && w.triggered.is_empty() && !w.placed.contains(&row(1, 1)));
+        assert!(w.finished, "the phase ended this time");
+    }
+
     #[test]
     fn a_timer_runs_from_its_start() {
         let p = "timer t\nobject o\n\ndef main():\n    t.reset(0.5)\n    sleep(0.7)\n    if t.is_expired():\n        return\n    t.start()\n    sleep_until(t.is_expired())\n    o.create()\n";
@@ -3060,7 +3366,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1000));
         let mut w = world.lock().unwrap();
         w.stop = true;
-        let phases: Vec<_> = w.commands.iter().filter_map(|c| if let Command::Phase(p, _) = c { Some(p.as_str()) } else { None }).collect();
+        let phases: Vec<_> = w.commands.iter().filter_map(|c| if let Command::Phase { name: p, .. } = c { Some(p.as_str()) } else { None }).collect();
         assert_eq!(phases, ["cosmo_m0_phase00_highway_intro", "cosmo_m0_phase02_graveyard"]);
     }
 
@@ -3081,7 +3387,7 @@ mod tests {
             start(m.clone(), Arc::new(RowNames(HashMap::new())), world.clone(), Some(from));
             std::thread::sleep(Duration::from_millis(200));
             let w = world.lock().unwrap();
-            w.commands.iter().filter_map(|c| if let Command::Phase(p, _) = c { Some(p.clone()) } else { None }).collect::<Vec<_>>()
+            w.commands.iter().filter_map(|c| if let Command::Phase { name: p, .. } = c { Some(p.clone()) } else { None }).collect::<Vec<_>>()
         };
         assert_eq!(phases(fnv1("a")), ["p1", "p2", "p3"]);
         assert_eq!(phases(0x99), ["p1", "p2", "p3"], "the first phase waits for the player, then the second");
@@ -3211,7 +3517,7 @@ mod tests {
         let b = Breach::start(|t| t);
         assert_eq!(b.news(), [""; 0], "nothing before the first trigger");
         // the phase's own call no longer places anything
-        let mut run = Run { mission: b.1.clone(), names: Breach::names(), world: b.0.clone(), objs: Default::default(), holding: HashSet::new(), stage: Arc::new(Live(Instant::now())), why: BTreeSet::new(), asking: false, me: None, orders: HashMap::new(), writing: None };
+        let mut run = Run { mission: b.1.clone(), names: Breach::names(), world: b.0.clone(), objs: Default::default(), holding: HashSet::new(), stage: Arc::new(Live(Instant::now())), why: BTreeSet::new(), asking: false, me: None, wipes: 0, building: None, orders: HashMap::new(), writing: None };
         let o = run.instantiate((2, "bundle_fc0e45a3".to_string()), BREACH, "");
         assert!(run.call_func(o, "begin_breach", Vec::new()).unwrap().is_some());
         assert_eq!(b.news(), [""; 0]);

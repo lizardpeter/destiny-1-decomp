@@ -1,0 +1,22 @@
+# Crota's End, raid1_lens_hall_phase: the hall behind the Bridge. Ours; it has the name of D1 Reimagined's file for this
+# phase, so the loader takes it instead of theirs, and adds to it where the party comes back. Why it is a darkness zone:
+# moon_raid_1_mission2.esp.
+@hard_wipe()
+moon_raid_1_objective raid1_lens_hall_obj
+trigger_volume tv_raid1_lens_hall_complete
+player_trigger pt_raid1_lens_hall_complete bind(tv_raid1_lens_hall_complete)
+encounter_handle bridge_crossing
+encounter_handle raid1_lens_hall
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    bridge_crossing.lift_the_bane()
+    c_lifetime_script_utilities.get_lifetime_sensor().set_respawn_point(32, "hall_spawn1")
+    raid1_lens_hall_obj.announce()
+    raid1_lens_hall.begin()
+    sleep_until(raid1_lens_hall.cleared())
+    sleep_until(pt_raid1_lens_hall_complete.is_triggered())
+    raid1_lens_hall_obj.finish()

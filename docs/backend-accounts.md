@@ -216,9 +216,15 @@ their steps as in the slots' walk (iterator `0190fef0`, filter `00282f70`). `gea
 
 Without them every Guardian on this backend had no grenade, melee or super, in every activity: the screen showed no
 icons, and a press on R1 or L1 asked for no action at all (seen by breaking on the start of each `c_action_impl_*`).
-A relic in the hands did not strike either. **Seen in the game** with them (activity 15, the Stormcaller of grid 888):
-both icons, a grenade thrown, a melee, and Crota's sword swung ([mission-scripts.md](mission-scripts.md), "Crota's End").
-Not tried: the super, jumps, the other eight subclasses, an exotic's option.
+A relic in the hands did not strike either. **Seen in the game** with them (activity 15): Crota's sword swung
+([mission-scripts.md](mission-scripts.md), "Crota's End"), and the grenade, melee and super of all nine subclasses, each put
+on a test character. Their jumps too, but for the Stormcaller's, which was not measured.
+An exotic's option works too: a Hunter jumps 1.9, 3.7 and 5.5 m high with one, two and three presses, and with the Bones of
+Eao (option `a24c3bcc` for ability 3, "an additional jump") a fourth press takes her to 7.3 m.
+
+For such tests `d1-backend dress --character <n> --item <hash> [--node <n>]` puts an item the backend makes on a character,
+with every step active that can be. A super charges in minutes; the test program sets the energy to just under full (the
+ability object's `+0x1FC`, `005b2400`) and lets the game do the rest.
 
 Still left out: member 7 (`+0x6E8`, 8 x `{i8 progression, i64}`: records that run out at a time) and members 1 to 3.
 

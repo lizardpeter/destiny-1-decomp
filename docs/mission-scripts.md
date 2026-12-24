@@ -334,6 +334,14 @@ D1 Reimagined's route needed hand alignment too.
 set, and the scripts go from their first phase, which waits for the player, to the first phase of that region: 24 the
 Breach, 96 the graveyard, 104 the hangar. The walk from the highway to the Breach took 45 minutes on the bench.
 
+**The script console.** `D1B_SCRIPT_CONSOLE=<file>` (research, with `D1B_SCRIPTS=1`): each line added to the file while a mission
+runs, `<encounter or phase>: <statement>`, runs there as if the script had it, and the log has what came of it: `abyss_crossing:
+sq_ogres.kill()`, `bridge_crossing: segment_seconds = 1`.
+
+**The mode of a launch.** `D1_LAUNCH_ACTIVITY` used to hand the game a selection of zeros, so every activity ran in the mode of
+activity 0 ("social") and without its own mode's rules. It now fills the selection with the type's own defaults (`000e6730`),
+as the game's menus do, and a raid runs in the raid's mode.
+
 **Kills.** An envelope whose chain names `kill` (1825; it follows `any_kill`, 734) and not
 `player_died` (2079) is the reporting player's kill, as D1 Reimagined read a PvE capture. The host
 calls `rewards::activity_event(Kill { combatant: 0 })` for it; the body that names the victim
@@ -695,15 +703,34 @@ placed its own name decides, then the nearer of the two. The tasks nobody could 
 
 ### Crota's End, seen in the game
 
-Activity 15, one player, on a bench that draws about two pictures a second. Not one run: the first two parts from the
-start, the last from its own slice set (32) with scripts cut down to it.
+Activity 15, one player, on a bench that draws about two pictures a second. All six parts, but not in one run: from the
+start to the Abyss, from the Abyss to the hall behind the Bridge, and from the hall, Ir Yut and Crota on, each begun with
+scripts cut down to it. The test program is jumped to places it cannot walk to and kept alive, and most enemies fell to
+the script console (below), not to shots.
 
 - **The world did not load** before: the host gave slice set 0 to all 15 bubbles, and only 0, 2 and 4 have one. Bubbles
   without slice sets are -1 now (`absent_bubbles` in `activities.tsv`; 47 of 165 worlds have some).
 - **The Hellmouth.** The bridge builds and carries. The jump killed the player ("Misadventure") until the phase's own kill
   volume was switched off with the bridge (`moon_raid_1_mission1.esp`, ours).
-- **The Abyss** loads during the fall; its triggers bring Thrall, and who dies there comes back there. Not crossed: the test
-  program cannot walk a maze. **The bridge, the hall after it and Ir Yut were not run.**
+- **The Abyss** loads during the fall, and the party lands by the torches. Its triggers bring Thrall; the ground around the
+  plate, held, grows the bridge a piece at a time; over it the gate opens, and in the light behind it the next part begins.
+  D1 Reimagined's encounter could not be finished: it wants somebody on the bridge before it raises the plate that builds
+  it. `abyss_crossing.es` is ours.
+- **A piece of a light bridge has no floor** until its device is at 1: created alone it shows, and one falls through it. The
+  Abyss's gate and the door behind the Bridge are devices too (`no_exit_door`, `o_door_device_controller`: 1 is open).
+- **From the light to the Bridge** no way in the world leads: the host moves the party with the client's own teleport request
+  (`move_party(32)`, ours; it does nothing for a party that is there or is not anywhere yet).
+- **The Bridge** (`bridge_crossing.es`, ours; theirs wants crystals on the far side before the bridge). The plate builds it, the
+  Swordbearer comes down the steps, his sword carries one over, and the far side's waves and the two Gatekeepers end it.
+- **"Bane of the Swordless".** Who goes over the edge of the far side without the sword dies of it, by the name of Crota. It is
+  the map's: the volume `tv_far_side_hop_on` has that effect from the start, and its far edge lies in the hall behind (y 733),
+  where it killed too. So the script switches it off when the Gatekeepers are dead (`to_far_side_hop_on.deactivate`), and
+  the later phases again, for a party that starts there.
+- **The hall and Ir Yut.** The hall is D1 Reimagined's. Ir Yut stands in the room above the way in with a Shrieker at each side
+  ("Ir Yut, the Deathsinger", 2,500 health), fights once she is shot, and died of a shot (her health brought down by the test
+  program). `council_deathsinger.es` is ours: theirs wants the left hall entered before the right one. She did not sing in
+  the two minutes she was watched, and nothing of ours ends her song (the Liturgy of Ruin).
+- A Shrieker's death blast kills who stands near, also when the console killed it.
 - **Crota's hall.** The glyph on the balcony starts it. Crota and all eight squads stand; he has his name, bar and shield,
   and kills with his sword. The ogres came when the (stand-in) enrage timer ended.
 - **The client has the sword fight itself.** The squad `sq_knights_red_center` is the Swordbearer. Killed, he drops the relic
@@ -718,14 +745,57 @@ start, the last from its own slice set (32) with scripts cut down to it.
 - **The end.** Crota was killed with the sword (his health brought to 10% and his shield held at 0 by the test program):
   he broke apart, "Mission Complete, Crota's End" came up, the activity paid (an item, 250 Glimmer, 2,500 XP) and after
   30 s the game went to the rewards screens.
-- **Not in the backend: wipes and respawn points.** 51 phases of the scripts are `@hard_wipe` (everybody dead starts the phase
-  again) and seven set a respawn point; the host does neither. Dying in Crota's hall can put the player at the far side of
-  the bridge, where slice set 32 begins.
+- **A wipe** starts the fight again, above the hall ("Wipes and respawn points", below).
 - Not known: what moves Crota to the windows (`position_1`, `position_2`), and whether he kneels when the shield breaks (he did
   not when one shot broke what was left of it).
 
 A body's damage component is found through `026897f8` (stride `02689800`): its sections' fractions from `+0x2F8`, their
 largest values in the definition, health at `+0x310` (`004f61b0`, `0050e800`, `0050eb70`).
+
+### Wipes and respawn points
+
+A phase marked `@hard_wipe` is a darkness zone (32 phase files): nobody comes back by themselves, and when all are dead the
+phase begins again. **Seen in the game** in Crota's phase, activity 15, one player: the death ("Waiting for ally to revive
+you..."), 7 s later the game's own screen ("The Darkness Consumed You. Restarting From Last Checkpoint..."), then back above
+the hall by the crystal; Crota, at half his health, and all his squads were gone, and the crystal brought them back whole.
+Seen too in the Abyss, on the Bridge, in the hall behind it and with Ir Yut, each back at its own points.
+
+**What the client does** (this executable; D1 Reimagined's tester and live captures agree):
+
+- The membership's region table block has the host's side of a wipe at `+0x21C0` (`0x80800C93`: `{u8 number, i3 state,
+  i32}`), the client's authoritative data the client's at `+0x200` (`0x80800C21`: `{i3 state, u8 number, i32 since}`).
+  `003d5b10` runs each frame. Any host state but 0 and 4 starts it: the screen fades (the effect `hard_wipe`), 1, 2, 3, and
+  at 4 it waits for the host's 4 and a lifetime of 3 or 4. Then the rules are read again, the player is made, and it is at 0.
+- Nobody spawns while either side is not at 0 (`003d5f30`). After 120 s the client gives up and goes to orbit (`002a2990`).
+- `hard_wipe_globals` (kind 34, A `0x808004A4`): `+0` a darkness zone; it holds only in the bubble that the lifetime names at
+  `+0xC` (`003d5f90`). The countdown is a timer from `+4` on: running, least, most, base, length, start, rate; what is left is
+  `length - ceil((now - start) * rate)` in host ticks (`0012d360`).
+- That one may not respawn there is a **rule** (`7005ebae`, `00412800`). A game mode has 40 to 60 of them (63 modes, tag
+  `80b1a070`): the raids' has this one on, others do not. The lifetime can change rules (`+0x10`, a list of `{name hash,
+  typed value}`), and the client reads them all again when that list changes (`0011de50`). The host turns it on with the zone,
+  or a player in a story mission would be back before the wipe.
+- Where a player comes back: the spawn points with the name at the lifetime's `+0x4CC`, if he is in the slice set at `+0x4C8`
+  (`0010cb60`); else the ones his last way into the set named (`+0x580`). The list of named points is at `*025d7678`.
+
+**What the host does** (`wipe.rs`, one per instance; `ah.rs`, `wipe_tick`): the last death, 0.6 s, the countdown (7 s, the
+live host's), state 1; when every client is black the lifetime goes to 0 and the scripts begin the phase again; then lifetime
+3 and state 4; when every client is back at 0, so is the host. If the phase is in another bubble the group is moved first.
+
+**What begins again** (`script.rs`, `begin_again`): the phase, and every encounter whose own scripts were woken or changed
+anything since the phase began, with their first values and their `@startup` scripts. Everything those changed since is taken
+back: squads, members and objects go, sequences and trigger groups stop, triggers are armed anew. The root's scripts and the
+encounters that were only called keep what they know: the scripts are written for that (`enc_raid_bridge.es` counts tries so).
+The audit wipes the party out in every darkness zone, 4 s, 30 s and 120 s into it: 39 wipes in nine missions, and every
+mission that got to its end without them does with them (`every_mission_goes_on_after_wipes`).
+
+`set_respawn_point(slice set, name)` and `clear_respawn_point()` are done. The names in Crota's hall, found by hashing likely
+ones: `lens_finale_spawn` (by the crystal), `lens_council_spawn1` (the hall's west end), `hall_spawn1` (behind the bridge);
+a hash does as well (`"0x17c888d2"`, the foot of the Hellmouth). Without a name the game takes the points nearest to where one
+died: in the Abyss that was the same place again;
+eight sets have none yet.
+
+Not done: a wipe in a Nightfall goes to orbit; the live host's incidents `hard_wipe` (3026) and `insertion_point` (3732), whose
+bodies are not decoded. Not tried: more than one player, and a wipe that moves the group to another bubble.
 
 ### Waypoints and the progress counter
 
@@ -868,8 +938,7 @@ that draws about one picture a second. Not seen: the later ships, and the missio
 
 ## Not yet done
 
-- Wipes (`@hard_wipe`) and `set_respawn_point`: "Crota's End, seen in the game".
-
+- What is left of wipes: "Wipes and respawn points".
 - The engine side: the native libraries the scripts import (`native.activitylib`, `native.bundlelib`,
   `native.spasahalib`) and the binding of `*_d_execute_impl` functions are in the executable; none of it is
   reconstructed.

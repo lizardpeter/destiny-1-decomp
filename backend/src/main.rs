@@ -34,6 +34,7 @@ mod psn;
 mod sensor;
 mod signon;
 mod squads;
+mod wipe;
 mod members;
 
 use axum::{extract::Request, http::StatusCode, response::IntoResponse, routing::any, Router};
@@ -112,6 +113,19 @@ enum Command {
         #[arg(long, default_value = "")]
         player: String,
     },
+    /// Dress a character in an item without the game's screens (headless tests): a new instance with every step active
+    /// that can be; `--node` picks another node of an exclusive set (a subclass's grenade, jump, ...).
+    Dress {
+        /// the character's place in the account, from 0
+        #[arg(long, default_value_t = 0)]
+        character: usize,
+        #[arg(long)]
+        item: u32,
+        #[arg(long)]
+        node: Vec<usize>,
+        #[arg(long, default_value = "")]
+        player: String,
+    },
 }
 
 fn run(command: Command) -> Result<(), String> {
@@ -139,6 +153,16 @@ fn run(command: Command) -> Result<(), String> {
                 id
             });
             println!("character {id}");
+        }
+        Command::Dress { character, item, node, player } => {
+            let id = account::as_player(&player, || {
+                let id = invest::dress(character, item, &node)?;
+                let worn = account::with(|a| a.characters[character].items.clone());
+                let (abilities, own) = gear::abilities(&worn);
+                println!("abilities {abilities:x?}, the character's own {own:x?}");
+                Ok::<i64, String>(id)
+            })?;
+            println!("item {id}");
         }
     }
     Ok(())

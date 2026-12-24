@@ -5,6 +5,7 @@
 # his death is enough. finale_crota (ours) has the Swordbearer who comes back.
 @hard_wipe()
 moon_raid_1_objective raid1_lens_finale_obj
+encounter_handle bridge_crossing
 encounter_handle raid1_lens_finale
 encounter_handle finale_crota
 
@@ -14,6 +15,9 @@ script complete():
     c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)
 
 script main():
+    bridge_crossing.lift_the_bane()
+    # after a wipe the party stands above the hall again, by the crystal: the game's own points for it
+    c_lifetime_script_utilities.get_lifetime_sensor().set_respawn_point(32, "lens_finale_spawn")
     raid1_lens_finale_obj.announce()
     raid1_lens_finale.begin()
     finale_crota.begin()

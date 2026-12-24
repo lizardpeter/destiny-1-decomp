@@ -152,6 +152,8 @@ enum Party {
     Passes,
     /// it stays in every volume the scripts ask about, and nobody it fights gets to where he is sent (plates to hold)
     Holds,
+    /// as `Passes`, but it dies once in each darkness zone (`@hard_wipe`), this many ticks after the phase begins
+    Dies(u64),
 }
 
 fn run(mission: Arc<Mission>, names: Arc<RowNames>, assume: bool) -> Outcome {
@@ -175,6 +177,7 @@ fn run_as(mission: Arc<Mission>, names: Arc<RowNames>, assume: bool, party: Part
     let mut members: HashMap<RowKey, Body> = HashMap::new();
     let mut bodies: HashMap<RowKey, i64> = HashMap::new();
     let mut seen: HashSet<String> = HashSet::new();
+    let mut dies: Option<u64> = None;
     let tick = loop {
         // every script thread waits for the next tick
         let mut s = lab.s.lock().unwrap();
@@ -220,6 +223,24 @@ fn run_as(mission: Arc<Mission>, names: Arc<RowNames>, assume: bool, party: Part
                             carryable.insert(*k);
                         }
                         ObjectOp::DevicePosition(_) | ObjectOp::SnapDevice(_) => {}
+                    }
+                }
+                Command::Phase { hard_wipe, .. } => {
+                    dies = if let (true, Party::Dies(after)) = (*hard_wipe, party) { Some(t + after) } else { None };
+                }
+                Command::Reset(k) => {
+                    objects.remove(k);
+                    carryable.remove(k);
+                    standing.remove(k);
+                    coming.remove(k);
+                    bodies.remove(k);
+                    if let Some(q) = placed.get_mut(k) {
+                        *q = Squad { generation: q.generation + 1, none: Some(squads::NoBodies::Removed), ..Default::default() };
+                    }
+                    for m in squads::members(*k).into_iter().map(|(m, _)| m).chain([*k]) {
+                        if let Some(m) = members.get_mut(&m) {
+                            m.next(false);
+                        }
                     }
                 }
                 Command::SquadCounts(k, n) => placed.entry(*k).or_default().counts = Some(n.clone()),
@@ -306,7 +327,7 @@ fn run_as(mission: Arc<Mission>, names: Arc<RowNames>, assume: bool, party: Part
                     if inside {
                         w.entered.insert(k);
                     }
-                    if inside && party == Party::Passes {
+                    if inside && party != Party::Holds {
                         due.entry(t + LEAVE).or_default().push(Event::Inside(k, false));
                     } else if !inside {
                         coming.remove(&k);
@@ -356,6 +377,12 @@ fn run_as(mission: Arc<Mission>, names: Arc<RowNames>, assume: bool, party: Part
                 }
             }
         }
+        if dies == Some(t) {
+            // everything it does and all it meets is news again
+            (dies, news) = (None, t);
+            seen.clear();
+            w.wipes += 1;
+        }
         if w.finished || t > news + STUCK {
             w.stop = true;
             break t;
@@ -380,7 +407,7 @@ fn run_as(mission: Arc<Mission>, names: Arc<RowNames>, assume: bool, party: Part
     }
     lab.turn.notify_all();
     drop(s);
-    let phases_begun = commands.iter().filter(|c| matches!(c, Command::Phase(..))).count();
+    let phases_begun = commands.iter().filter(|c| matches!(c, Command::Phase { .. })).count();
     let completed = commands.iter().any(|c| matches!(c, Command::EndGame(_))) && !notes.iter().any(|n| n.starts_with("stopped: "));
     let given = std::mem::take(&mut world.lock().unwrap().given);
     Outcome { phases, phases_begun, completed, blocked, notes, assumed, seconds: tick / 10, commands, asked, given }
@@ -484,6 +511,33 @@ fn every_mission_runs_to_its_end_but_the_known_ones() {
         }
     }
     assert_eq!(unfinished, UNFINISHED);
+}
+
+/// A party that is wiped out in each darkness zone, soon or late in the fight, still gets to the end: the phase begins
+/// again with everything it needs, and what it had made before is taken back.
+#[test]
+fn every_mission_goes_on_after_wipes() {
+    let (mut wiped, mut unfinished) = (0, Vec::new());
+    for w in worlds() {
+        let mission = load(&w).unwrap();
+        for after in [40, 300, 1200] {
+            let o = run_as(mission.clone(), names(), false, Party::Dies(after));
+            let again = o.commands.iter().filter(|c| matches!(c, Command::Restarted)).count();
+            if again == 0 {
+                // no darkness zone, or none that lasts so long
+                break;
+            }
+            wiped += again;
+            let stopped: Vec<_> = o.notes.iter().filter(|n| n.starts_with("stopped: ")).collect();
+            assert!(stopped.is_empty(), "{w}, wiped after {after}: {stopped:?}");
+            if !o.completed {
+                unfinished.push(format!("{w} after {after}: {:?}", o.blocked));
+            }
+        }
+    }
+    assert!(wiped >= 39, "{wiped} wipes");
+    let known: Vec<_> = unfinished.iter().filter(|u| !UNFINISHED.iter().any(|k| u.starts_with(k))).collect();
+    assert!(known.is_empty(), "{known:#?}");
 }
 
 /// Where a script names a squad's objective itself, the squad's name (`squads::task_by_name`) must not say another.

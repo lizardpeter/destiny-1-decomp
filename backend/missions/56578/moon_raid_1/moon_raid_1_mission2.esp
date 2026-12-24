@@ -1,0 +1,24 @@
+# Crota's End, raid1_abyss_maze_phase: the Abyss. Ours; it has the name of D1 Reimagined's file for this phase, so the
+# loader takes it instead of theirs. abyss_crossing (ours) runs it.
+#
+# A darkness zone, and so are the bridge and the hall after it: players tell of all of the raid that who dies waits to be
+# revived, and a dead party begins at the last part again. The packages do not say it in a place we know.
+@hard_wipe()
+moon_raid_1_objective raid1_abyss_maze_obj
+trigger_volume tv_phase_complete
+player_trigger pt_phase_complete bind(tv_phase_complete)
+encounter_handle abyss_crossing
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    # the game's own points at the foot of the pit; their name is not known. Without it a wiped party comes back where it
+    # died, which the game takes for the nearest place
+    c_lifetime_script_utilities.get_lifetime_sensor().set_respawn_point(0, "0x17c888d2")
+    raid1_abyss_maze_obj.announce()
+    abyss_crossing.begin()
+    sleep_until(abyss_crossing.cleared())
+    sleep_until(pt_phase_complete.is_triggered())
+    raid1_abyss_maze_obj.finish()
