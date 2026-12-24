@@ -1,4 +1,4 @@
-// game_time_advance (00591710) and set_current_tick (00591700), include/engine/frame/game_time.h. Verified by tests/replay/verify_game_time.py.
+// game_time_advance (00591710) and set_current_tick (00591700) and count_tick (00591ba0), include/engine/frame/game_time.h. Verified by tests/replay/verify_game_time.py.
 // The file path is a proposal (docs/source-tree.md); the names are made up (records/names.tsv).
 #include "engine/frame/game_time.h"
 
@@ -95,6 +95,14 @@ void game_time_advance_as(float elapsed, float* seconds, int32_t* ticks, float* 
 
 D1_GAME_ABI void set_current_tick(int32_t tick) { game_time()->ticks = uint32_t(tick); }
 D1_FAITHFUL(00591700, set_current_tick);
+
+D1_GAME_ABI void count_tick(const TickInput* input) {
+    GameTime* const time = game_time();
+    time->unknown_10[0] = input->values[0];
+    time->unknown_10[1] = input->values[1];
+    ++time->ticks;
+}
+D1_FAITHFUL(00591ba0, count_tick);
 
 D1_GAME_ABI void game_time_advance(float elapsed, float* seconds, int32_t* ticks, float* real_seconds,
                                    int32_t* real_ticks) {

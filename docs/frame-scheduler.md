@@ -148,7 +148,8 @@ Windows.
 With P0140 the Earth patrol loads and runs at `tick_rate` 30, 60 and 120 (Linux, software rendering, 640x360): in the world
 100, 106 and 105 s after the start, the first frames there within 7.3% and 7.0% of the pixels (more than 16 of 255 off) of the
 build before it at 30 and 60. Fights, Sparrows, melee and dying were not played at 60 or 120, and what a tick costs the
-processor was not measured on a PC.
+processor was not measured on a PC. In the game at 120, 5,318 ticks had 1,327 steps of 1/30 s; a further tick of a frame
+(a pass that neither reads input nor draws) took 4.0 ms on two processor cores that were also rendering.
 
 ## Systems that assume 30 ticks a second
 
@@ -221,7 +222,7 @@ P0140 is one table (`omaha/main/tick_constants.h`): for each constant where it i
 how it scales. A number of ticks N becomes N x rate / 30 (a limit that includes N: (N + 1) x rate / 30 - 1), what is left
 after an update k becomes k^(30 / rate). An 8-bit number that no longer fits moves out with its instruction. Times kept in
 a byte stay in 1/30 s: the calls that convert seconds are redirected, and what counts them down does so on the ticks that
-begin another 1/30 s (`authored_steps`, set by `00591700` when the simulation begins a tick). The two waits of the world
+begin another 1/30 s (`authored_steps`, set where the current tick moves on, `00591ba0`). The two waits of the world
 controller go by the frame's time the same way, at any tick rate. Nothing else is touched at 30.
 
 Weapons: at 30 ticks a weapon tuned to `r` shots a second fires `30 / ceil(30 / r)`. The original at both rates,

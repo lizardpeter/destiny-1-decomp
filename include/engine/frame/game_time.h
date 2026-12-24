@@ -15,8 +15,9 @@ struct GameTime {
     int32_t tick_rate;      // +0x04 ticks a second (30; less of the world's time per tick under slow motion)
     float tick_seconds;     // +0x08 1 / tick_rate
     uint32_t ticks;         // +0x0c the ticks run so far (00591ba0)
+    uint32_t unknown_10[2]; // +0x10 what 00591ba0 is given with each
 };
-static_assert(offsetof(GameTime, ticks) == 0x0c);
+static_assert(offsetof(GameTime, unknown_10) == 0x10);
 
 // *026bc888
 struct GameTimeControl {
@@ -35,7 +36,13 @@ static_assert(offsetof(GameTimeControl, change_to) == 0x18);
 inline GameTime* game_time() { return image_global<GameTime*>(0x026bc880); }
 inline GameTimeControl* game_time_control() { return image_global<GameTimeControl*>(0x026bc888); }
 
-// 00591700: the simulation begins a tick (006e78a0).
+// 00591ba0: one more tick (0074be60, once in every tick it runs), with two values of the caller's.
+struct TickInput {
+    uint32_t unknown_00[2];
+    uint32_t values[2];  // +0x08
+};
+D1_GAME_ABI void count_tick(const TickInput* input);
+// 00591700: makes `tick` the current one (006e78a0, reached only through a table; not seen in a patrol).
 D1_GAME_ABI void set_current_tick(int32_t tick);
 
 // 00591710: elapsed real seconds to the frame's ticks. Two pairs of seconds and ticks come out: what the frame runs, and

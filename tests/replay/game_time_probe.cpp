@@ -121,7 +121,7 @@ extern "C" uint64_t probe_faithful(uint64_t original, uint64_t cases, uint64_t* 
 extern "C" int64_t probe_minute(uint64_t original, float fps, int enhanced, int64_t* empty) {
     g_a = {false, {true, true}, false, false, 1.0f, 1.0f / 30.0f, 30.0f, 30, 0x7fffffff, 0};  // (as online)
     g_state = {};
-    g_state.time = {1, {}, 30, 1.0f / 30.0f, 0};
+    g_state.time = {1, {}, 30, 1.0f / 30.0f, 0, {}};
     g_state.control.speed = 1.0f;
     image_global<uint8_t>(0x018dcaa4) = 1, image_global<uint8_t>(0x026bc890) = 0;
     int64_t ticks = 0;

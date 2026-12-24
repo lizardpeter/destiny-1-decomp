@@ -22,7 +22,7 @@ uint64_t next() { return g_seed = g_seed * 6364136223846793005ull + 144269504088
 uint64_t below(uint64_t n) { return next() % n; }
 float real(float lo, float hi) { return lo + (hi - lo) * float(below(1u << 20)) / float(1u << 20); }
 
-engine::GameTime g_time{1, {}, 30, 1.0f / 30.0f, 0};
+engine::GameTime g_time{1, {}, 30, 1.0f / 30.0f, 0, {}};
 std::string g_log;
 int32_t g_player, g_views, g_on_ticks;
 float g_speed;

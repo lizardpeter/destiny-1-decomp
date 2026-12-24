@@ -74,7 +74,7 @@ uint64_t recorder_at(size_t i, std::index_sequence<I...>) {
 }
 
 struct { FrameTime time[2]; } g_time;
-GameTime g_game_time{1, {}, 30, 1.0f / 30.0f, 0};
+GameTime g_game_time{1, {}, 30, 1.0f / 30.0f, 0, {}};
 struct Bytes { FrameTime time[2]; uint32_t flags; int32_t event; uint64_t guard; };
 Bytes bytes() {
     Bytes b;

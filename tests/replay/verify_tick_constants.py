@@ -1,5 +1,5 @@
 """omaha/main/tick_constants.h (P0140): the shipped code's constants for 30 ticks a second at other tick rates, on the original's
-machine code (native replay, replay.py). Also set_current_tick (00591700).
+machine code (native replay, replay.py). Also count_tick (00591ba0) and set_current_tick (00591700).
 
 The table is put into the mapped image as d1-native does. At 30 nothing changes but the two waits that count frames. At 60, 90,
 120, 240 and 960 (where the 8-bit numbers no longer fit and their blocks move out):
@@ -16,7 +16,7 @@ import sys
 
 import replay
 
-FUNCTIONS = [("ps4-0133", "00591700", "set_current_tick")]
+FUNCTIONS = [("ps4-0133", "00591ba0", "count_tick"), ("ps4-0133", "00591700", "set_current_tick")]
 MOST = 320
 BELOW, AT_MOST = 1, 2
 
@@ -51,6 +51,14 @@ def main(eboot):
                 mem.function(0x591700, None, C.c_int32)(tick)
                 if list(time) != [0, 0, 0, tick & 0xffffffff, 0, 0, 0, 0]:
                     raise AssertionError("00591700 isn't what set_current_tick says")
+                given = (C.c_uint32 * 4)(1, 2, 0x3d088889, 7)
+                mem.function(0x591ba0, None, C.c_void_p)(C.addressof(given))
+                original = list(time)
+                time[3], time[4], time[5] = tick & 0xffffffff, 0, 0
+                lib.probe_count_tick(given)
+                if original != list(time) or original != [0, 0, 0, (tick + 1) & 0xffffffff, 0x3d088889, 7, 0, 0]:
+                    raise AssertionError("00591ba0 isn't what count_tick says")
+                time[4], time[5] = 0, 0
             console = answers(1)
             for i in range(counts):  # the table's reading of a comparison is the jump that follows it
                 end = lib.probe_count_block(i) + lib.probe_count_size(i)

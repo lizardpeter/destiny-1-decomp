@@ -11,7 +11,7 @@
 #include "engine/frame/game_time.h"
 #include "omaha/main/tick_constants.h"
 
-namespace d1::omaha { D1_GAME_ABI void set_current_tick_enhanced(int32_t); }
+namespace d1::omaha { D1_GAME_ABI void set_current_tick_enhanced(int32_t); D1_GAME_ABI void count_tick_enhanced(const engine::TickInput*); }
 using namespace d1;
 using namespace d1::omaha;
 
@@ -29,6 +29,7 @@ uint8_t* near_alloc(size_t n) {
     g_used += (n + 15) & ~size_t(15);
     return p;
 }
+const engine::TickInput kInput{};
 uint8_t* at(uint64_t va) { return &image_global<uint8_t>(va); }
 uint64_t g_seed = 9;
 uint32_t next() { return uint32_t((g_seed = g_seed * 6364136223846793005ull + 1442695040888963407ull) >> 33); }
@@ -149,6 +150,7 @@ const char* probe_install(int32_t rate) {
     g_used = 0, authored_steps = nullptr;
     return install_tick_constants(rate, near_alloc);
 }
+void probe_count_tick(const engine::TickInput* input) { engine::count_tick(input); }
 uint64_t probe_lrintf() { return reinterpret_cast<uint64_t>(+[](float v) { return int32_t(std::lrintf(v)); }); }
 
 // The answers of all blocks for 0 to `most` 1/30 s, in ticks of `rate`; out[entry][elapsed].
@@ -217,9 +219,8 @@ int probe_timer(uint64_t fn, float seconds, int32_t rate, int32_t start) {
     set_current_tick_enhanced(start);
     reinterpret_cast<D1_GAME_ABI void (*)(float, float, uint16_t)>(fn)(seconds, 0.0f, 0);
     int ticks = 0;
-    int32_t tick = start;
     while (int8_t(players[0x674]) > 0 && ticks < 100000) {
-        set_current_tick_enhanced(++tick);
+        count_tick_enhanced(&kInput);
         if (rate == 30 || authored_steps->tick) --players[0x674];
         ++ticks;
     }
@@ -228,11 +229,14 @@ int probe_timer(uint64_t fn, float seconds, int32_t rate, int32_t start) {
 
 // 1/30 s steps a second of `rate` ticks has, and frames of `fps`.
 int probe_steps(int32_t rate, float fps, int frames) {
+    static engine::GameTime time;
+    if (!frames) image_global<void*>(0x026bc880) = &time;  // (no image is mapped for the frames)
     int n = 0;
     if (frames) {
         for (int i = 0; i < int(fps) * 10; ++i) authored_frame(1.0f / fps), n += authored_steps->frame;
     } else {
-        for (int32_t t = 1; t <= rate * 10; ++t) set_current_tick_enhanced(t), n += authored_steps->tick;
+        set_current_tick_enhanced(0);
+        for (int32_t t = 1; t <= rate * 10; ++t) count_tick_enhanced(&kInput), n += authored_steps->tick;
     }
     return n;
 }
@@ -244,11 +248,12 @@ int probe_elapsed(uint32_t site, int32_t total) {
     const auto fn = reinterpret_cast<D1_GAME_ABI int32_t (*)(const void*)>(at(site) + 5 + rel);
     static engine::GameTime time;
     image_global<void*>(0x026bc880) = &time;
+    set_current_tick_enhanced(0);
     int32_t steps = 0;
     for (int32_t t = 0; t < total;) {
         const int32_t n = std::min<int32_t>(1 + int32_t(next() % 9), total - t);
         t += n;
-        set_current_tick_enhanced(t);
+        for (int32_t i = 0; i < n; ++i) count_tick_enhanced(&kInput);
         uint8_t update[0x40] = {};
         std::memcpy(update + 0x28, &n, 4);
         steps += fn(update);

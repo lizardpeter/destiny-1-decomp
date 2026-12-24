@@ -251,11 +251,16 @@ const char* install_tick_constants(int32_t rate, uint8_t* (*near_alloc)(size_t))
     return ok ? nullptr : "no memory near the code";
 }
 
-// 00591700 sets the current tick: once for every tick the simulation runs, before anything of it.
-D1_GAME_ABI void set_current_tick_enhanced(int32_t tick) {
-    engine::set_current_tick(tick);
-    if (AuthoredSteps* const s = authored_steps) s->tick = authored_tick(tick, s->rate) != authored_tick(int64_t(tick) - 1, s->rate);
+// The current tick moves on by one (00591ba0) in every tick the world runs, or is set (00591700).
+static void note_tick() {
+    AuthoredSteps* const s = authored_steps;
+    if (!s) return;
+    const int64_t tick = engine::game_time()->ticks;
+    s->tick = authored_tick(tick, s->rate) != authored_tick(tick - 1, s->rate);
 }
+D1_GAME_ABI void count_tick_enhanced(const engine::TickInput* input) { engine::count_tick(input), note_tick(); }
+D1_ENHANCED(00591ba0, count_tick_enhanced);
+D1_GAME_ABI void set_current_tick_enhanced(int32_t tick) { engine::set_current_tick(tick), note_tick(); }
 D1_ENHANCED(00591700, set_current_tick_enhanced);
 
 }  // namespace d1::omaha
