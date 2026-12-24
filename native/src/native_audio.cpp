@@ -10,6 +10,7 @@
 
 #include "audio_device.h"
 #include "audio_schedule.h"
+#include "external_libraries/wwise/frame_size.h"
 #include "port.h"
 #include "os.h"
 #include "pc_audio_mix.h"
@@ -22,7 +23,7 @@ double ms(Clock::time_point t) { return std::chrono::duration<double, std::milli
 struct Output {
     std::mutex mutex;
     Mix mix;
-    Schedule schedule;
+    Schedule schedule{wwise::kPcFrameSamples};
     uint32_t channels = 0;  // the open device's; 0: none
     Clock::time_point last_taken{}, last_silent{}, next_try{};
     bool open = false;

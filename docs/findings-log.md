@@ -2873,3 +2873,11 @@ The slots (slot, offset, functions):
 - `game_state()` knew 37 of the 38 states: the last, activity:watch_video, had no name, so Discord showed nothing during a movie. Fixed.
 - Neither state's code looks at a button to skip activity:watch_video; character:prologue does (buttons 10, 11), when `0078c3a0` allows it.
 - In a movie no thread of the game's waits by sleeping but its stall watchdog (BLOCK_DETECT, 200 times a second).
+
+## 2026-12-24: Wwise's frame of 256 samples (P0144)
+
+- Where 1024 is compiled in: 44 instructions and two floats of 25 functions (`enhanced/external_libraries/wwise/frame_size.cpp` lists them, and what else is
+  1024 and stays). Four functions turn ms into frames as (ms + 20) / 21; at 256 it is ms * 3 / 16 rounded up, by the same instructions with other numbers.
+- The audio thread mixes 187.5 times a second in place of 46.9. In the Earth patrol it takes 4.0% of a core (two cores, both busy drawing).
+- No sound of a motion device exists on the PC (`0294d0b8` is 0), so the voices of 8 samples a frame aren't used; they are patched to 2 all the same.
+- `00e9e950` puts a piece of music on the nearest frame only when it is ahead; one that is late stays where it is.

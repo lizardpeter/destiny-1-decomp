@@ -4,6 +4,7 @@
 // frame. The console's hardware decoder is not started and its codec not registered, as in Wwise for Windows: no
 // sound in the game uses it, and a bank that named it would get Wwise's own answer for a codec it doesn't have.
 #include "external_libraries/wwise/audio_output.h"
+#include "external_libraries/wwise/frame_size.h"
 
 #include <xmmintrin.h>
 
@@ -28,7 +29,10 @@ uint32_t device_mask() {
 }
 }  // namespace
 
-D1_GAME_ABI uint32_t sound_engine_start_enhanced() { return call<D1_GAME_ABI uint32_t()>(0x00ef5630)(); }
+D1_GAME_ABI uint32_t sound_engine_start_enhanced() {
+    set_look_ahead();
+    return call<D1_GAME_ABI uint32_t()>(0x00ef5630)();
+}
 D1_ENHANCED(00f034a0, sound_engine_start_enhanced);
 
 D1_GAME_ABI void sound_engine_stop_enhanced() { call<D1_GAME_ABI void()>(0x00ef5700)(); }
@@ -37,7 +41,7 @@ D1_ENHANCED(00f034e0, sound_engine_stop_enhanced);
 D1_GAME_ABI AudioSink* sink_create_enhanced(SinkSettings* settings, uint32_t kind, int32_t user) {
     const bool main = kind <= 1 || kind == 5 || kind == 6;
     if (main && settings->channel_mask == 0) settings->channel_mask = device_mask();
-    return sink_create(settings, kind, user);
+    return sink_create_for(settings, kind, user, kPcFrameSamples);
 }
 D1_ENHANCED(00f036f0, sink_create_enhanced);
 
@@ -79,7 +83,7 @@ D1_GAME_ABI void audio_frame_enhanced() {
     const OutputDevices& devices = image_global<OutputDevices>(kOutputDevices);
     for (uint32_t i = 0; i < devices.count; ++i) {
         const AudioSink* s = devices.entries[i].sink;
-        if (s->current) audio::write(s->port, reinterpret_cast<const float*>(s->current), kFrameSamples);
+        if (s->current) audio::write(s->port, reinterpret_cast<const float*>(s->current), kPcFrameSamples);
     }
     // Wwise's global lock, let go until the device needs more
     HostMutex* lock = host_mutex_at(&image_global<HostMutex*>(0x0294cfe0));

@@ -74,6 +74,7 @@ constexpr uint64_t kOutputDevices = 0x0294d0c0;
 D1_GAME_ABI uint32_t sound_engine_start();
 D1_GAME_ABI void sound_engine_stop();
 D1_GAME_ABI AudioSink* sink_create(SinkSettings* settings, uint32_t kind, int32_t user);
+AudioSink* sink_create_for(SinkSettings* settings, uint32_t kind, int32_t user, uint32_t frame);  // its buffers for that many samples
 D1_GAME_ABI uint32_t sink_open(AudioSink* s, bool recordable);
 D1_GAME_ABI void sink_close(AudioSink* s);
 D1_GAME_ABI void audio_frame();

@@ -46,7 +46,7 @@ D1_FAITHFUL(00f034e0, sound_engine_stop);
 
 // kind: 0 main, 1 main without recording, 2 voice, 3 personal, 4 controller speaker, 5 music, 6 music without
 // recording.
-D1_GAME_ABI AudioSink* sink_create(SinkSettings* settings, uint32_t kind, int32_t user) {
+AudioSink* sink_create_for(SinkSettings* settings, uint32_t kind, int32_t user, uint32_t frame) {
     int32_t type = 0;
     bool recordable = true;
     switch (kind) {
@@ -70,7 +70,7 @@ D1_GAME_ABI AudioSink* sink_create(SinkSettings* settings, uint32_t kind, int32_
     const uint32_t mask = settings->channel_mask;
     s->channel_mask = mask;
     s->channels = uint32_t(__builtin_popcount(mask));
-    s->samples = s->channels == 6 ? 8 * kFrameSamples : s->channels * kFrameSamples;
+    s->samples = s->channels == 6 ? 8 * frame : s->channels * frame;
     s->capture = nullptr;
     s->current = nullptr;
     s->mixed_samples = 0;
@@ -94,6 +94,9 @@ D1_GAME_ABI AudioSink* sink_create(SinkSettings* settings, uint32_t kind, int32_
     virtual_call<void>(s, 0x00);
     call<D1_GAME_ABI void(int32_t, void*)>(kFree)(pool, s);
     return nullptr;
+}
+D1_GAME_ABI AudioSink* sink_create(SinkSettings* settings, uint32_t kind, int32_t user) {
+    return sink_create_for(settings, kind, user, kFrameSamples);
 }
 D1_FAITHFUL(00f036f0, sink_create);
 

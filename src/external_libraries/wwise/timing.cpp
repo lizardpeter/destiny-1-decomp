@@ -1,12 +1,14 @@
 // Where Wwise reads the clock, and the interactive music's event (include/external_libraries/wwise/timing.h; the
 // functions themselves are in timing_body.h). Verified by tests/replay/verify_wwise_timing.py. The names are made up
 // (records/names.tsv).
+#include "external_libraries/wwise/audio_output.h"
 #include "external_libraries/wwise/timing_body.h"
 
 namespace d1::wwise {
 namespace {
 struct Console {
     static constexpr bool kLooksUpLocked = false;
+    static constexpr uint16_t kFrame = kFrameSamples;
     static int64_t now_us() {
         struct {
             int64_t seconds, nanoseconds;

@@ -5,6 +5,7 @@
 // - A sound's position is looked up under the list's lock (B0250).
 // - The bank manager with a thread of its own is not in the PC version: the game's settings never ask for it, and if
 //   they did, banks would be loaded by the thread that asks, as they are.
+#include "external_libraries/wwise/frame_size.h"
 #include "external_libraries/wwise/timing_body.h"
 
 #include "host_sync.h"
@@ -14,6 +15,7 @@ namespace d1::wwise {
 namespace {
 struct Pc {
     static constexpr bool kLooksUpLocked = true;
+    static constexpr uint16_t kFrame = kPcFrameSamples;
     static int64_t now_us() {
         const uint64_t t = os::clock_ticks(), f = os::clock_frequency();
         return int64_t(t / f * 1000000 + t % f * 1000000 / f);

@@ -128,7 +128,7 @@ template <class Os>
 D1_GAME_ABI void mix_frame_body() {
     auto* positions = image_global<SourcePositions*>(kSourcePositions);
     if (positions->count) positions->frame_time = Os::now_us();
-    call<D1_GAME_ABI void(uint32_t)>(0x00ecef60)(0x400);
+    call<D1_GAME_ABI void(uint32_t)>(0x00ecef60)(Os::kFrame);
     call<D1_GAME_ABI void()>(0x00ef7bc0)();
     VoiceList& voices = image_global<VoiceList>(kVoices);
     Voice* before = nullptr;
@@ -137,12 +137,12 @@ D1_GAME_ABI void mix_frame_body() {
         m.data = 0;
         m.offset = 0;
         m.markers = 0;
-        m.max_samples = 0x400;
+        m.max_samples = Os::kFrame;
         m.zero_34 = m.zero_35 = 0;
         m.result = 0x2b;
         m.low_latency = v->settings[3][0x196] >> 7;
         m.zero_40 = 0;
-        if (m.low_latency) m.max_samples = 8;
+        if (m.low_latency) m.max_samples = Os::kFrame / 128;
         if (v->state == 1 && call<D1_GAME_ABI bool(Voice*, MixState*)>(0x00efcb80)(v, &m)) {
             m.voice = v;
             m.valid = 0;

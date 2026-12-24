@@ -32,6 +32,7 @@
 #include "settings.h"
 #include "frame_time_contract.h"
 #include "omaha/main/tick_constants.h"
+#include "external_libraries/wwise/frame_size.h"
 
 namespace d1 {
 
@@ -3037,6 +3038,7 @@ static void install_reconstructed(const Module& exe) {
         log("hooks: tick constants FAILED (%s)", failed);
     else
         log("hooks: tick constants for %d ticks a second", settings().tick_rate);
+    if (!d1::wwise::install_frame_size()) throw std::runtime_error("the executable isn't PS4 01.33's: Wwise's frame");  // (P0144)
 #endif
 }
 

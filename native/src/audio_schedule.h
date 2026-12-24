@@ -15,6 +15,8 @@ class Schedule {  // (times in ms, of any clock)
 public:
     static constexpr double kLeastMargin = 3, kStep = 16 / 3., kMostMargin = 80, kSettle = 30000, kSlowestMix = 60;
 
+    explicit Schedule(uint32_t frame) : frame_(frame), fade_(1 - 0.0005 * frame / 1024) {}  // the samples of one mix
+
     // A device was opened at `now`. Until it takes its first samples, which can be a while, one frame waits for it.
     void set_device(double now, uint32_t period, uint32_t rate) {
         period_ = std::max(period, 1u), rate_ = rate / 1000., known_ = mixing_ = false, spare_ = kNone, last_ = settled_ = now;
@@ -27,10 +29,11 @@ public:
         else last_ = due + (late > 0 ? late * 0.05 : late);
         known_ = true;
     }
-    // When the next mix is to begin, with so many frames queued.
+    // When the next mix is to begin, with so many frames queued. (A period longer than a mix's frame can take several:
+    // one of them may be the slowest, not all.)
     double begin_at(uint32_t queued) const {
         if (!known_) return queued < period_ ? last_ : last_ + kNotYet;
-        return short_at(queued) - budget();
+        return short_at(queued) - slowest_ - usual_ * (mixes(queued) - 1) - margin_;
     }
     void begun(double now, uint32_t queued) { begun_ = now, needed_ = short_at(queued), mixing_ = true; }
     void done(double now) {
@@ -38,7 +41,8 @@ public:
         mixing_ = false;
         // (half in 30 s. Longer than kSlowestMix isn't a mix but a thread held up, by a sleeping PC for one: to begin that
         // much earlier from then on would queue as much sound.)
-        slowest_ = std::max(std::min(now - begun_, kSlowestMix), slowest_ * 0.9995);
+        const double took = std::min(now - begun_, kSlowestMix);
+        slowest_ = std::max(took, slowest_ * fade_), usual_ += (took - usual_) * 0.05;
         spare_ = std::min(spare_, needed_ - now);
         if (now - settled_ < kSettle) return;
         if (spare_ != kNone && spare_ > kStep + kLeastMargin / 2) margin_ = std::max(margin_ - kStep, kLeastMargin);
@@ -51,8 +55,10 @@ private:
     static constexpr double kNone = 1e9, kNotYet = 1000;
     double length() const { return period_ / rate_; }
     double short_at(uint32_t queued) const { return last_ + (queued / period_ + 1) * length(); }
-    uint32_t period_ = 480;
-    double rate_ = 48, last_ = 0, margin_ = kLeastMargin, slowest_ = 2, begun_ = 0, needed_ = 0, spare_ = kNone, settled_ = 0;
+    // The mixes it takes until the device's next period that isn't there yet is whole.
+    uint32_t mixes(uint32_t queued) const { return (period_ - queued % period_ + frame_ - 1) / frame_; }
+    uint32_t period_ = 480, frame_;
+    double fade_, rate_ = 48, last_ = 0, margin_ = kLeastMargin, slowest_ = 2, usual_ = 1, begun_ = 0, needed_ = 0, spare_ = kNone, settled_ = 0;
     bool known_ = false, mixing_ = false;
 };
 

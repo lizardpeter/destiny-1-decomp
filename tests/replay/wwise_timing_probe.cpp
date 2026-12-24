@@ -139,11 +139,13 @@ D1_GAME_ABI void pool_free(int32_t pool, void* p) {
 }
 
 // --- the mixer ---
-D1_GAME_ABI void busses_begin(uint32_t n) { put("busses begin %x", n); }
+// (the PC's frame is a quarter as long: P0144)
+uint32_t samples(uint32_t n) { return g_side == 2 ? n * 4 : n; }
+D1_GAME_ABI void busses_begin(uint32_t n) { put("busses begin %x", samples(n)); }
 D1_GAME_ABI void busses_update() { put("busses update"); }
 void mix_state(const char* what, const Voice* v, const MixState* m, bool all) {
     put("%s %s data %llx max %x offset %x markers %llx result %x zero %x %x %llx low %x", what, place(v).c_str(), ull(m->data),
-        m->max_samples, m->offset, ull(m->markers), m->result, m->zero_34, m->zero_35, ull(m->zero_40), m->low_latency);
+        samples(m->max_samples), m->offset, ull(m->markers), m->result, m->zero_34, m->zero_35, ull(m->zero_40), m->low_latency);
     if (all) put("  valid %x position %x voice %s", m->valid, m->position, place(m->voice).c_str());
 }
 D1_GAME_ABI uint32_t voice_ready(Voice* v, MixState* m) {

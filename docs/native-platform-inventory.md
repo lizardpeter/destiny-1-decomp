@@ -63,13 +63,13 @@ is on the PC audio device (P0085, `pc_audio.h`, `native_audio.cpp`, `audio_devic
 - **Device.** Windows: WASAPI directly (`audio_wasapi.cpp`): shared mode, event-driven, the thread under MMCSS. A 48 kHz
   device gets the shortest period its driver has (IAudioClient3; 2.7 ms at best, 10 ms is usual), any other the
   system's converter at the default period. The stream moves when the default device changes. Elsewhere: SDL.
-- **Delay** (`audio_schedule.h`). A sound the game starts is in the next frame of 1024 samples, from its front. A frame is
-  begun as late as it can be: the device takes its periods at even times, so the time it will come up short is known, and
-  the mix starts that much earlier: the slowest mix of late and 3 ms, more after the output ran dry. The device's own buffer is kept at two
-  periods, and at one (never under 5 ms) once its thread has been punctual for ten seconds; a late wake puts it back for
-  good. From the game's call to the device's end of its buffer, on average: 30 ms with the usual 10 ms period (it was 46),
-  21 ms with 2.7 ms (it was 24). 10.7 ms of either is the wait for the next frame, 1024 samples (21.3 ms), a constant in 27 of Wwise's
-  functions; 256 would take 8 ms off (not 16, as said here before: a frame costs the wait for it, not its own length too).
+- **Delay** (`audio_schedule.h`). A sound the game starts is in Wwise's next frame, from its front. A frame is 256 samples (5.3 ms;
+  P0144, `wwise/frame_size.h`); on the console 1024, a constant in 25 of Wwise's functions. It is begun as late as it can be: the
+  device takes its periods at even times, so the time it will come up short is known, and the mix starts that much earlier: the
+  slowest mix of late, the usual one for each frame more that the period still needs, and 3 ms, more after the output ran dry. The device's own buffer
+  is kept at two periods, and at one (never under 5 ms) once its thread has been punctual for ten seconds; a late wake puts it back
+  for good. From the game's call to the device's end of its buffer, on average: 22 ms with the usual 10 ms period (it was 46), 12 ms
+  with 2.7 ms (it was 24), by `pc-audio-test`'s simulation. 2.7 ms of either is the wait for the next frame.
 - **Its threads** (P0115, P0116). Two in the game: the audio thread ("AK::EventManager", `00f03290`) and one I/O thread
   ("AK::IOThread", `00f27f10`). They, the audio thread's command queue and the I/O thread's wake-ups are host threads, mutexes and
   condition variables held in Wwise's own objects; its clock is the time-stamp counter. The bank manager's thread
@@ -307,8 +307,8 @@ them in `data/trophies/<account>.txt` and show a new one over the frame (`gfx/di
 imports went with NP Toolkit (P0106). Rarity, progress and a list to look at are not there.
 
 The stats overlay (F3, `stats_overlay.h`) shows what the platform side measures: the frames' times and delay
-(`frame_latency`, to the GPU's end, not the display's), the mouse's reports, the sound output's buffer (the game's mixer
-adds its frame of 21 ms before it).
+(`frame_latency`, to the GPU's end, not the display's), the mouse's reports, the sound output's buffer (the wait for
+the mixer's next frame, 5.3 ms at most, comes before it).
 
 No service is answered behind the console's imports any more.
 

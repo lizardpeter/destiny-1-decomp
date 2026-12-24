@@ -29,7 +29,8 @@ def main(eboot):
     with replay.tempdir() as tmp:
         lib = replay.build("audio_output_probe.cpp", tmp, [
             "external_libraries/wwise/audio_output.cpp",
-            "../enhanced/external_libraries/wwise/audio_output.cpp"], trap_native=True)
+            "../enhanced/external_libraries/wwise/audio_output.cpp",
+            "../enhanced/external_libraries/wwise/frame_size.cpp"], trap_native=True)
         lib.probe_fn.restype = C.c_uint64
         lib.probe_fn.argtypes = [C.c_int]
         lib.probe_set_original.argtypes = [C.c_int, C.c_uint64]

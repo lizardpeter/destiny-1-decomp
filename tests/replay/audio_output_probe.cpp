@@ -6,7 +6,8 @@
 // log every call. Faithful side: the same calls with the same arguments in the same order, the same results, sinks
 // and settings. Enhanced side: the original's calls as what they mean (a port's layout, the frames that reach it,
 // its end) must be the PC output's: the same streams with the same samples, unlocked while waiting, and the same
-// sinks and memory; an unset layout becomes the device's.
+// sinks and memory; an unset layout becomes the device's. The PC's frame is a quarter of the console's (P0144): sinks a quarter as
+// large, a quarter of the samples, a look ahead of as long.
 #include <xmmintrin.h>
 
 #include <cstdint>
@@ -16,6 +17,7 @@
 #include <string>
 
 #include "external_libraries/wwise/audio_output.h"
+#include "external_libraries/wwise/frame_size.h"
 #include "host_sync.h"
 #include "pc_audio.h"
 
@@ -97,7 +99,7 @@ D1_GAME_ABI int32_t out_close(int32_t port) { return C("close %d", port), S("clo
 struct OutParam { int32_t port; int32_t pad; const uint8_t* p; };
 AudioSink g_sinks[3];
 void S_frame(int32_t port, const void* p, uint32_t channels) {
-    S("write %d %llx", port, (unsigned long long)hash(p, size_t(channels) * 4 * kFrameSamples));
+    S("write %d %llx", port, (unsigned long long)hash(p, size_t(channels) * 4 * (g_semantic ? kPcFrameSamples : kFrameSamples)));
 }
 uint32_t channels_of(int32_t port) {
     for (AudioSink& s : g_sinks)
@@ -166,8 +168,10 @@ void run(int which, int side) {  // side: 0 original, 1 faithful, 2 enhanced
     switch (which) {
     case 0: {
         g_start_result = uint32_t(below(4));
+        uint32_t& ahead = image_global<uint32_t>(0x018fb8ec);
+        ahead = uint32_t(below(6));
         const uint32_t r = PICK(sound_engine_start)();
-        C("= %u", r), S("= %u", r);
+        C("= %u, ahead %u", r, ahead), S("= %u, ahead %u samples", r, (ahead + 1) * (side == 2 ? kPcFrameSamples : kFrameSamples));
         break;
     }
     case 1: PICK(sound_engine_stop)(); break;
@@ -182,6 +186,7 @@ void run(int which, int side) {  // side: 0 original, 1 faithful, 2 enhanced
         const uint32_t device_mask = g_device == 8 ? 0x63f : g_device == 6 ? 0x3f : 3;
         if (g_semantic && side == 0 && unset) g_settings.channel_mask = device_mask;
         AudioSink* r = PICK(sink_create)(&g_settings, kind, user);
+        if (auto* made = reinterpret_cast<AudioSink*>(g_memory[0]); side == 2 && g_blocks) made->samples *= 4, made->buffer_bytes *= 4;  // (also one that failed)
         C("= %p, settings %x %x", (void*)r, g_settings.unknown_00, g_settings.channel_mask);
         S("= %p, settings %x %x", (void*)r, g_settings.unknown_00, g_settings.channel_mask);
         break;
@@ -244,7 +249,7 @@ uint32_t device_channels() { return g_device; }
 int open_stream(uint32_t channels) { return S("open %u", channels), g_open_result > 0 ? g_open_result : 0; }
 void close_stream(int stream) { S("close %d", stream); }
 void write(int stream, const float* samples, uint32_t frames) {
-    if (frames != kFrameSamples) S("another length");
+    if (frames != kPcFrameSamples) S("another length");
     S_frame(stream, samples, channels_of(stream));
 }
 void wait() { S("wait"); }

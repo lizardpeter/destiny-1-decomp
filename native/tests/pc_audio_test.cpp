@@ -114,11 +114,11 @@ struct Run {
     double average, most;
 };
 template <class F>
-static Run run(uint32_t period, double late, double seconds, F&& mix, Schedule& s) {
+static Run run(uint32_t period, double late, double seconds, F&& mix, Schedule& s, uint32_t frame = 1024) {
     Mix m;
     s.set_device(0, period, 48000);
     const int id = m.open(1);
-    const std::vector<float> block(1024);
+    const std::vector<float> block(frame);
     std::vector<float> out(period);
     unsigned seed = 7;
     const auto random = [&] { return seed = seed * 1103515245 + 12345, ((seed >> 16) & 0x7fff) / 32768.; };
@@ -138,7 +138,7 @@ static Run run(uint32_t period, double late, double seconds, F&& mix, Schedule& 
         if (next < begin) { now = next, take(); continue; }
         now = begin;
         if (mixing) {
-            m.write(id, block.data(), 1024), written += 1024, s.done(now), mixing = false;
+            m.write(id, block.data(), frame), written += frame, s.done(now), mixing = false;
             continue;
         }
         // a call since the last mix is heard with this frame's first sample, behind what is queued
@@ -151,30 +151,41 @@ static Run run(uint32_t period, double late, double seconds, F&& mix, Schedule& 
 }
 static void schedule() {
     for (const uint32_t period : {128u, 144u, 256u, 441u, 480u, 1024u}) {
-        Schedule s;
+        Schedule s(1024);
         const Run r = run(period, 0.3, 120, [](int n) { return 1 + n % 5 * 0.2; }, s);
         std::printf("period %4u: %.1f ms on average from call to device, %.1f at most, %u dry\n", period, r.average, r.most, r.dry);
         CHECK(r.dry == 0 && r.average < 21.4 / 2 + s.budget() + period / 48. + 0.5);
+        Schedule quarter(256);  // the game's frames now (P0144)
+        const Run q = run(period, 0.3, 120, [](int n) { return 0.5 + n % 5 * 0.1; }, quarter, 256);
+        std::printf("  in frames of 256: %.1f ms on average, %.1f at most, %u dry\n", q.average, q.most, q.dry);
+        CHECK(q.dry == 0);
+    }
+    {  // the same in the game's frames, two or three to a period
+        Schedule s(256);
+        const Run r = run(480, 0.3, 300, [](int n) { return n % 600 == 599 ? 14. : 0.6; }, s, 256);
+        CHECK(r.dry >= 1 && r.dry <= 4);
+        const Run calm = run(480, 0.3, 600, [](int) { return 0.6; }, s, 256);
+        CHECK(calm.dry == 0 && s.budget() < 5);
     }
     {  // a slow mix now and then: the margin grows until it fits, and goes back when they end
-        Schedule s;
+        Schedule s(1024);
         const Run r = run(480, 0.3, 300, [](int n) { return n % 150 == 149 ? 14. : 1.; }, s);
         CHECK(r.dry >= 1 && r.dry <= 3 && s.budget() > 14);
         const Run calm = run(480, 0.3, 600, [](int) { return 1.; }, s);
         CHECK(calm.dry == 0 && s.budget() < 5);
     }
     {  // always slow, but in time
-        Schedule s;
+        Schedule s(1024);
         const Run r = run(480, 0.3, 120, [](int) { return 17.; }, s);
         CHECK(r.dry <= 4);
     }
     {  // too slow: no end to the gaps, but the margin has one
-        Schedule s;
+        Schedule s(1024);
         run(480, 0.3, 120, [](int) { return 25.; }, s);
         CHECK(s.budget() <= Schedule::kMostMargin + 26);
     }
     {  // a device that stopped for a while: its times are learned again
-        Schedule s;
+        Schedule s(1024);
         s.set_device(-10, 480, 48000);
         for (int i = 0; i < 100; ++i) s.taken(i * 10, 480);
         CHECK(near(float(s.begin_at(0)), float(990 + 10 - s.budget())) && near(float(s.begin_at(1024)), float(990 + 30 - s.budget())));
@@ -182,7 +193,7 @@ static void schedule() {
         CHECK(near(float(s.begin_at(479)), float(5010 - s.budget())));
     }
     {  // a device that takes its first samples late: one frame waits for it, whatever the clock says
-        Schedule s;
+        Schedule s(1024);
         s.set_device(2e6, 256, 48000);
         CHECK(s.begin_at(0) == 2e6 && s.begin_at(1024) > 2e6 + 250);
         s.begun(2e6, 0), s.done(2e6 + 1);
@@ -192,7 +203,7 @@ static void schedule() {
         CHECK(s.begin_at(0) == 3e6 && s.begin_at(1024) > 3e6 + 250);
     }
     {  // a mix during which the PC slept for ten minutes: not a mix that takes so long
-        Schedule s;
+        Schedule s(1024);
         s.set_device(0, 480, 48000);
         s.taken(0, 480), s.begun(1, 480), s.done(600000), s.taken(600000, 480);
         CHECK(s.budget() <= Schedule::kSlowestMix + 3 && s.begin_at(4800) > 600000 + 40);
