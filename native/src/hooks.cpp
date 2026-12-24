@@ -1223,7 +1223,13 @@ static void launch_tick() {
         done = true;
         index = atoi(spec);
     }
+    // The selection's defaults are the type's own (0xE6730 on its reflection record, as the handler does it), not
+    // zeros: the second activity (+6) and the modifiers are -1. With +6 = 0 the game took activity 0's game mode,
+    // "social", for whatever was launched (0x3DD170).
     alignas(8) uint8_t sel[0x8C] = {};
+    using InitFn = D1_SYSV void (*)(const void*, void*, int64_t, uint32_t, int64_t);
+    const uint8_t* record = *reinterpret_cast<const uint8_t* const*>(b + 0x197E288);
+    reinterpret_cast<InitFn>(b + 0xE6730)(*reinterpret_cast<const void* const*>(record + 8), sel, 0, 0xFFFFFFFFu, 0);
     sel[0] = 1;
     *reinterpret_cast<int16_t*>(sel + 2) = int16_t(index);
     sel[4] = 0xFF;
