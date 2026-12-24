@@ -151,6 +151,21 @@ const char* probe_install(int32_t rate) {
     return install_tick_constants(rate, near_alloc, near_alloc);
 }
 void probe_count_tick(const engine::TickInput* input) { engine::count_tick(input); }
+// The cloth's step in a frame of `seconds`, as the code at 0084dc76 is told.
+float probe_frame_length(float seconds) {
+    frame_length(seconds);
+    int32_t rel;
+    std::memcpy(&rel, at(0x0084dc77), 4);
+    return reinterpret_cast<D1_GAME_ABI float (*)()>(at(0x0084dc7b) + rel)();
+}
+// What the instruction at a frame length's place loads.
+float probe_loaded_length(int i) {
+    const uint8_t* const site = at(kFrameLengths[i].site);
+    int32_t from;
+    float v;
+    std::memcpy(&from, site + 4, 4), std::memcpy(&v, site + 8 + from, 4);
+    return v;
+}
 uint64_t probe_lrintf() { return reinterpret_cast<uint64_t>(+[](float v) { return int32_t(std::lrintf(v)); }); }
 
 // The answers of all blocks for 0 to `most` 1/30 s, in ticks of `rate`; out[entry][elapsed].

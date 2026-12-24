@@ -186,7 +186,11 @@ second into one per tick, `1 - pow(1 - p, seconds)`.
 | `008f8a10` | the saved film's director: 1/30 only while there is no rate | a | |
 | `004b81a0`, `004b8400`, `004b8670` | a spring: 30 x seconds | a | |
 | `001c57a0`, `001c57e0`, `003a3200`, `003a3220`, `003a4450`, `003a45f0`, `003ab920`, `00370d30`, `0037d250`, `00384640`, `00386350`, `003ad760`, `003b4770`, `00680c50` | animations are 30 key frames a second in the data | c | |
-| `00807750`, `00876080`, `00876130`, `0082f460`, `0082f610`, `007f24d0`, `007f3560`, `007f9590`, `0089b1f0`, `008c3c10`, `008c5700` | the renderer: shader constants, frames counted at 30 a second, longest steps. By drawn frame, not by tick; what each is for was not followed up | c | |
+| `007f24d0`, `0084dc40`, `007f9590` | the cloth and an effect step 0.0333 s in every drawn frame | a | four times too fast at 120 frames a second | `B0277`, P0142 |
+| `0082f460` | the shaders' time, by the current tick | c | they move 30 times a second | `B0278`, P0141 |
+| `008c3c10`, `008c5700` | the longest step of that effect | c | |
+| `00807750`, `00876080`, `00876130` | 1/30 and 1/60 as shader constants | c | what reads them was not followed up |
+| `0082f610`, `007f3560`, `0089b1f0` | the renderer: frames counted at 30 a second. By drawn frame; not followed up | c | |
 | `00af9890`, `00e5d140`, `0052f130`, `001ce6c0`, `007c9940`, `00c44680`, `00c9f4e0`, `0034e620` | packets measured in 1/30 s, video frames, loading ahead, a smallest opacity, a debug colour, library and configuration defaults | c | |
 | the other uses of 30.0 and 60.0 | angles, distances, scales; judged from the instructions around each | c | |
 
@@ -217,6 +221,11 @@ second into one per tick, `1 - pow(1 - p, seconds)`.
 | `007376f0`, `0073d0e0`, `0072e340` | 2 ticks of waiting for an answer | b | half the time | `B0275`, P0140 |
 | `00920b90` | aiming, called from player control every frame: turning limits of so much a second x the tick's length | b (frame) | limits too loose by frames / ticks; when they apply was not established | `B0273`, P0138 |
 | `0091ee90` | player control: the look's strength fades in or out over seconds, a tick's length a frame | b (frame) | the fade is too short by frames / ticks | `B0273`, P0138 |
+
+Who asks for a tick's length (`00591b80`) in frames without a tick was recorded in the Earth patrol, walking, shooting and
+jumping, at 60 frames and 30 ticks a second: 41 places asked, 34 only when a tick ran. The others: player control (P0138), the
+shaders' time (P0141), the cloth's bodies (P0142), and `0048d0c0`, `0052e9a0`, `0052d380`, `0033a6d0`, `0033a840`, which pass it
+on with the current tick or use it once, so nothing runs fast; objects' own shader times (`0048d0c0`) still move by ticks.
 
 P0140 is one table (`omaha/main/tick_constants.h`): for each constant where it is, the original's bytes, what it means and so
 how it scales. A number of ticks N becomes N x rate / 30 (a limit that includes N: (N + 1) x rate / 30 - 1), what is left
@@ -251,7 +260,7 @@ several shots a tick (`006fe1c0`); at 60 ticks a rate between 30 and 60 would co
 | `00120ff0`, `00121430` | an effect's distances, every 31 and 16 ticks | b | refreshed twice as often | harmless |
 | `004d72f0`, `004d7b60` | the ground under a character: the last three samples, dropped after 14 ticks | b | samples half as far apart: steps smoothed over half the distance | the 14 ticks fixed (`B0275`, P0140); the samples are still taken every tick |
 | `00221710`, `00339d20`, `00426450`, `00441780`, `005885d0`, `0068c400`, `006befb0`, `008df570`, `00917670` | work spread over every 3rd to 16th tick | b | twice as often: more processor time; `00917670` also sends a dead player's camera twice as often | open, no change in play expected |
-| `005ed270`, `005ac850`, `005acac0`, `005acd00`, `00653140`, `0065ae40`, `006beba0`, `006bfad0`, `005d8e80`, `005d92e0` | go by the tick's length, and are reached only through tables of component events. `005ac850`, `006beba0` and `006bfad0` check the simulation's ownership bits (`0267fe58`), so probably once a tick; `005d8e80` and `005d92e0` are general interpolators that may also be driven by a frame | a if per tick | | needs a trace |
+| `005ed270`, `005ac850`, `005acac0`, `005acd00`, `00653140`, `0065ae40`, `006beba0`, `006bfad0`, `005d8e80`, `005d92e0` | go by the tick's length, and are reached only through tables of component events. `005ac850`, `006beba0` and `006bfad0` check the simulation's ownership bits (`0267fe58`), so probably once a tick; `005d8e80` and `005d92e0` are general interpolators that may also be driven by a frame | a if per tick | | `006beba0`, `006bfad0`: right, only in frames with a tick; the others weren't reached (below) |
 | `00911c50` | uses the length of two ticks; reached from the tick (`00914a80`) | a | | |
 
 Functions of the camera stage's list that do not use the tick's length: `008fe9b0`, `008ffd80`, `00908220`,

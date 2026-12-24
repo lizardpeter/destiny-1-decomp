@@ -322,6 +322,7 @@ static std::wstring widen(const std::string& s) {
     return w;
 }
 
+void background_thread() { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN); }
 void set_thread_name(const char* name) {
     using SetDescFn = HRESULT(WINAPI*)(HANDLE, PCWSTR);
     static auto fn = reinterpret_cast<SetDescFn>(GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "SetThreadDescription"));

@@ -77,6 +77,25 @@ is on the PC audio device (P0085, `pc_audio.h`, `native_audio.cpp`, `audio_devic
 - The mutex lock and unlock inlined at 313 and 368 places in 238 functions, the mutexes made and destroyed by about 25 functions
   and the condition variable of its playing callbacks are the PC's, called directly (P0123). Its files are read through the engine's file queue (`00083c40`), not by itself.
 
+## Jobs
+
+The engine cuts a frame's work into jobs and hands them to worker threads (`000faac0`..`001005c0`, include/engine/platform/jobs.h).
+P0143: the ready jobs, the free slots and the sleeping workers are the PC's (native/src/job_queues.h), called at the engine's own
+queueing, taking, waiting and finishing functions. Not left: the lock-free queues with 10,000 tries, the eight semaphores with their wake
+flags, the 1 ms polls, waits that spin.
+
+| | the console's | now |
+|---|---|---|
+| a job is queued | all eight workers are woken | one that may run it |
+| a worker without work | looks again every millisecond | sleeps until it is called |
+| a thread waits for a job | tries without end | runs others, or sleeps until it is done |
+| workers for ordinary jobs | 3 | 5 with six or more hardware threads (4 with five, 3 below) |
+
+Still the engine's: the table of 511 slots, the lists of jobs that wait for others (`000ff370`, `000ff610`), what a job is made of. Six workers
+for ordinary jobs is the most its tables by worker number hold: six graphics devices (`007e33e0`) and six threads in Havok's job queue
+(`00c33310`); physics has 12, cloth 16. `job_run_pending` (`000fb860`) still tries again at once in the 12 places that wait for something else
+than a job.
+
 ## Stalls
 
 The game watched its own main loop and stopped itself after 20 s without a tick (`0092a3d0`, docs/findings-log.md,

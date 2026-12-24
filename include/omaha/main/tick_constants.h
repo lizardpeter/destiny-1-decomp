@@ -35,9 +35,10 @@ struct TickFactor {
     const char* what;
 };
 
+// (kFrame: the tick's length where the frame's is meant, at any tick rate.)
 // A call that turns seconds into ticks, or asks for a number of ticks, where the result has to stay in 1/30 s: it is kept
 // in a byte.
-enum class Convert : uint8_t { kSeconds, kHold, kElapsed };
+enum class Convert : uint8_t { kSeconds, kHold, kElapsed, kFrame };
 struct TickCall {
     uint32_t site, target;
     Convert convert;
@@ -53,6 +54,21 @@ struct Countdown {
     bool frame;               // by the frame's time, not the simulation's: installed at any tick rate
     const char* what;
 };
+
+// A frame's length as a constant: what steps by it does so in every drawn frame, at 120 a second four times as fast. The
+// instruction that loads it reads the frame's own instead (of the game's time), at most the constant.
+struct FrameLength {
+    uint32_t site, va;  // vmovss xmm0, [va]
+    float most;
+};
+inline constexpr FrameLength kFrameLengths[] = {
+    {0x007f2585, 0x01660790, 0.0333f},        // the cloth and the bodies it touches (0084e180, 0084de70)
+    {0x007f258f, 0x01660790, 0.0333f},        // the same
+    {0x007f98ec, 0x016607dc, 0.0333333351f},  // an effect's own particles (008c12c0)
+};
+// 007f24d0 stops the cloth in a frame shorter than this, a millisecond: for a paused game, not for 1000 frames a second.
+// (A float no other code reads.)
+inline constexpr uint32_t kShortestClothFrame = 0x01660794;
 
 std::span<const TickCount> tick_counts();
 std::span<const TickFactor> tick_factors();
@@ -70,11 +86,19 @@ struct AuthoredSteps {
     uint8_t frame;
     int32_t rate;
     float frame_left;  // seconds of frames not counted yet
+    float length[3];   // kFrameLengths, of this frame
 };
 inline AuthoredSteps* authored_steps = nullptr;
 
 // The 1/30 s steps in the ticks before `tick`.
 inline int64_t authored_tick(int64_t tick, int32_t rate) { return tick * 30 / rate; }
+// How long a step the cloth takes in this frame.
+inline float cloth_step() { return authored_steps->length[0]; }
+// The frame's length, of the game's seconds.
+inline void frame_length(float seconds) {
+    if (AuthoredSteps* const s = authored_steps)
+        for (size_t i = 0; i < 3; ++i) s->length[i] = std::clamp(seconds, 1e-4f, kFrameLengths[i].most);
+}
 // A drawn frame of `seconds`: at most one step, as every frame was one on the console.
 inline void authored_frame(float seconds) {
     if (!authored_steps) return;
