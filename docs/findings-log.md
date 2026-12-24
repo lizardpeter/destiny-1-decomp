@@ -2815,3 +2815,13 @@ The slots (slot, offset, functions):
   allocated. The slot is set in a TLS callback (.CRT$XLB), before anything else runs on a thread.
 - Every thread used to leak its block (0x2100 bytes) at its end. Any PC thread can enter the game's code now without being set up.
 - FS is read by those 2,542 places and nowhere else in the executable's text.
+
+## 2026-12-23: no stand-ins, and the code is sealed
+
+- The last 22 imports that weren't the C runtime's or retired (video out, Gnm, event queues) had no live caller left: retired. With them went
+  the registry of stand-ins (HLE), the thunk of every import with its call log (`D1_TRACE`, `D1_CALL_STATS`, `D1_ABORT_ON_UNIMPL`), zeroed
+  placeholders and stubs that answered 0. The executable's import table holds the PC functions' own addresses. `hle.h`, `hle_kernel.cpp` and
+  `hle_gpu.cpp` are `port.h`, `engine_memory.cpp` and `presenter.cpp` now.
+- The executable was mapped readable, writable and executable as a whole. Sealing it found one writer at once: the counter of the 30-a-second
+  steps (P0140) lay among the hooks' code stubs and was written every tick. Data that changes has an area of its own (`near_data`):
+  a write beside code that runs also makes the CPU drop what it has decoded.

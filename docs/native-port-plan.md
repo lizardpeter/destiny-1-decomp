@@ -816,7 +816,7 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    for them. Still replaced at the library: texture construction and surface tiling (above), whose
    callers (ten engine functions, most outside the device layer) build the T#s the engine keeps.
    Flip and video out (`native_gfx_flip`, the event queues in
-   `native/src/hle_gpu.cpp`) go when the frame loop's present path (`present_prepare` `007e5590` is
+   `native/src/presenter.cpp`) go when the frame loop's present path (`present_prepare` `007e5590` is
    already overridden) presents directly.
    Progress (P0040): the per-frame half of that path is native. `wait_for_flip` (`007e5450`) and
    `frame_submit_done` (`007e56c0`) have faithful sources, replay tests and overrides. The flip wait

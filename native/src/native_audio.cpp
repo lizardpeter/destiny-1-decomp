@@ -10,7 +10,7 @@
 
 #include "audio_device.h"
 #include "audio_schedule.h"
-#include "hle.h"
+#include "port.h"
 #include "os.h"
 #include "pc_audio_mix.h"
 

@@ -1,4 +1,4 @@
-// Linker, import thunks, call tracing and crash reporting.
+// The linker, calls into the game, and crash reporting.
 #include "runtime.h"
 #include "guest_call4_asm.h"
 #include "host_heap.h"
@@ -32,7 +32,7 @@
 #include <unordered_map>
 
 #include "game_tls.h"
-#include "hle.h"
+#include "port.h"
 #include "pc_libc_process.h"
 #include "nid.h"
 
@@ -63,17 +63,12 @@ void log(const char* fmt, ...) {
     std::fputc('\n', stderr);
 }
 
-std::vector<HleEntry>& hle_registry() {
-    static std::vector<HleEntry> r;
-    return r;
-}
-
 Runtime& rt() {
     static Runtime r;
     return r;
 }
 
-// Names for NIDs we do not implement (generated from records/import_names.tsv).
+// Names for import NIDs, for messages (generated from records/import_names.tsv).
 static const std::pair<const char*, const char*> kImportNames[] = {
 #include "import_names.inc"
 };
@@ -101,133 +96,7 @@ std::string describe_addr(uint64_t a) {
     return b;
 }
 
-// ------------------------------------------------------------------ import thunks + tracing
-struct ImportInfo {
-    std::string name;     // symbol name (or NID when unknown)
-    std::string library;  // importing library name
-    std::string importer; // module that imports it
-    void* target;         // HLE function (traced) or nullptr (unimplemented)
-    std::atomic<uint64_t> calls{0};
-};
-static std::vector<ImportInfo*> g_imports;
-
-static std::atomic<uint64_t> g_seq{0};
-struct TraceRec { uint64_t seq; uint32_t idx; uint32_t tid; uint64_t a0, a1, a2; };
-static constexpr int kRing = 256;
-static TraceRec g_ring[kRing];
-static bool g_trace_all = false;
-static bool g_abort_on_unimpl = false;
-
 static uint32_t gettid32() { return os::thread_id(); }
-
-// Called from d1_import_entry with the System V convention.
-extern "C" D1_SYSV void d1_log_call(uint64_t idx, uint64_t* regs) {
-    // regs: rdi, rsi, rdx, rcx, r8, r9
-    ImportInfo* ii = g_imports[idx];
-    uint64_t n = ii->calls.fetch_add(1);
-    uint64_t s = g_seq.fetch_add(1);
-    g_ring[s % kRing] = {s, uint32_t(idx), gettid32(), regs[0], regs[1], regs[2]};
-    if (g_trace_all || (!ii->target && n < 3))
-        log("[%u] %s %s(%#llx, %#llx, %#llx)%s", gettid32(), ii->target ? "call" : "UNIMPL",
-            ii->name.c_str(), regs[0], regs[1], regs[2], ii->target ? "" : " -> 0");
-    if (!ii->target && g_abort_on_unimpl) {
-        log("aborting on first unimplemented import %s (%s)", ii->name.c_str(), ii->library.c_str());
-        _exit(3);
-    }
-}
-
-// Common entry for all import thunks. r11 = import index, r10 = target (0 = unimplemented).
-// Saves integer + vector argument registers and AL (vararg count), logs, then tail-jumps.
-extern "C" void d1_import_entry();
-asm(R"(
-    .text
-    .globl d1_import_entry
-d1_import_entry:
-    push %rbp
-    mov %rsp, %rbp
-    and $-16, %rsp
-    sub $208, %rsp
-    mov %rdi, 0(%rsp)
-    mov %rsi, 8(%rsp)
-    mov %rdx, 16(%rsp)
-    mov %rcx, 24(%rsp)
-    mov %r8, 32(%rsp)
-    mov %r9, 40(%rsp)
-    mov %rax, 48(%rsp)
-    mov %r10, 56(%rsp)
-    movdqu %xmm0, 64(%rsp)
-    movdqu %xmm1, 80(%rsp)
-    movdqu %xmm2, 96(%rsp)
-    movdqu %xmm3, 112(%rsp)
-    movdqu %xmm4, 128(%rsp)
-    movdqu %xmm5, 144(%rsp)
-    movdqu %xmm6, 160(%rsp)
-    movdqu %xmm7, 176(%rsp)
-    mov %r11, %rdi
-    mov %rsp, %rsi
-    call d1_log_call
-    mov 0(%rsp), %rdi
-    mov 8(%rsp), %rsi
-    mov 16(%rsp), %rdx
-    mov 24(%rsp), %rcx
-    mov 32(%rsp), %r8
-    mov 40(%rsp), %r9
-    mov 48(%rsp), %rax
-    mov 56(%rsp), %r10
-    movdqu 64(%rsp), %xmm0
-    movdqu 80(%rsp), %xmm1
-    movdqu 96(%rsp), %xmm2
-    movdqu 112(%rsp), %xmm3
-    movdqu 128(%rsp), %xmm4
-    movdqu 144(%rsp), %xmm5
-    movdqu 160(%rsp), %xmm6
-    movdqu 176(%rsp), %xmm7
-    mov %rbp, %rsp
-    pop %rbp
-    test %r10, %r10
-    jz 1f
-    jmp *%r10
-1:
-    xor %eax, %eax
-    ret
-)");
-
-static uint8_t* g_thunk_mem = nullptr;
-static size_t g_thunk_used = 0;
-static constexpr size_t kThunkArea = 4 << 20;
-
-static void* make_thunk(uint64_t idx, void* target, bool force_trace = false) {
-    if (!g_thunk_mem) {
-        g_thunk_mem = static_cast<uint8_t*>(os::alloc(0, kThunkArea, os::kRead | os::kWrite | os::kExec, false));
-        if (!g_thunk_mem) throw std::runtime_error("cannot allocate import thunks");
-    }
-    if (g_thunk_used > kThunkArea - 48) throw std::runtime_error("import thunk area exhausted");
-    uint8_t* p = g_thunk_mem + g_thunk_used;
-    // Implemented imports jump straight to their implementation: the logging entry (register
-    // save, two shared atomic counters, the crash-report ring) costs on every one of the
-    // hundreds of thousands of import calls a second (semaphores, clocks, memory) and bounces
-    // a cache line between all game threads. D1_TRACE / D1_CALL_STATS=1 keep the logging
-    // entry (call ring in crash reports, import call counts).
-    static const bool slow = getenv("D1_TRACE") || getenv("D1_CALL_STATS") || getenv("D1_ABORT_ON_UNIMPL");
-    if (target && !slow && !force_trace) {
-        uint8_t code[] = {0xFF, 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};  // jmp [rip+0] ; dq target
-        uint64_t t = reinterpret_cast<uint64_t>(target);
-        std::memcpy(code + 6, &t, 8);
-        std::memcpy(p, code, sizeof code);
-        g_thunk_used += 16;
-        return p;
-    }
-    // mov r11, imm64 ; mov r10, imm64 ; jmp [rip+0] ; dq d1_import_entry
-    uint8_t code[] = {0x49, 0xBB, 0, 0, 0, 0, 0, 0, 0, 0, 0x49, 0xBA, 0, 0, 0, 0, 0, 0, 0, 0,
-                      0xFF, 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-    uint64_t t = reinterpret_cast<uint64_t>(target), e = reinterpret_cast<uint64_t>(&d1_import_entry);
-    std::memcpy(code + 2, &idx, 8);
-    std::memcpy(code + 12, &t, 8);
-    std::memcpy(code + 26, &e, 8);
-    std::memcpy(p, code, sizeof code);
-    g_thunk_used += 48;
-    return p;
-}
 
 // ------------------------------------------------------------------ guest calls
 // Guest code walks frame-pointer chains (callstack capture for allocation tracking) several
@@ -858,6 +727,32 @@ static constexpr RetiredImport kRetired[] = {
     {"libSceSysmodule", "sceSysmoduleLoadModule", "P0106", {0x2120, 0x8a040, 0x2a6a00, 0x294bb0}},
     {"libSceSysmodule", "sceSysmoduleUnloadModule", "P0106", {0x22c0, 0x294bb0}},
     {"libkernel", "__tls_get_addr", "P0122", {}},  // nobody's: every thread_local is the executable's own (game_tls.h)
+    // The display and the GPU: the device setup, the frame's submission and wait, and the shutdown are the presenter's.
+    {"libSceVideoOut", "sceVideoOutOpen", "P0042", {0x7e40a0}},
+    {"libSceVideoOut", "sceVideoOutSetBufferAttribute", "P0042", {0x7e40a0}},
+    {"libSceVideoOut", "sceVideoOutRegisterBuffers", "P0042", {0x7e40a0}},
+    {"libSceVideoOut", "sceVideoOutAddFlipEvent", "P0042", {0x7e40a0}},
+    {"libSceVideoOut", "sceVideoOutSetFlipRate", "P0042, P0023", {0x7e40a0, 0x7dd060}},
+    {"libSceVideoOut", "sceVideoOutGetFlipStatus", "P0023, P0040", {0x7dcb50, 0x7dd060, 0x7e5450}},
+    {"libSceVideoOut", "sceVideoOutIsFlipPending", "P0041", {0x7e5330}},
+    {"libSceVideoOut", "sceVideoOutClose", "P0041", {0x7e5330}},
+    {"libkernel_exception", "sceKernelAddGpuExceptionEvent", "P0041", {0x8061a0}},
+    // (through the SDK's own one-call wrappers, whose callers these are)
+    {"libSceGnmDriver", "sceGnmAddEqEvent", "P0042", {0x7e40a0}},
+    {"libSceGnmDriver", "sceGnmDrawInitDefaultHardwareState", "P0023", {0x7dcaf0, 0x7dcb50, 0x7dd060}},
+    {"libSceGnmDriver", "sceGnmDispatchInitDefaultHardwareState", "P0023", {0x7dcaf0, 0x7dcb50, 0x7dd060}},
+    {"libSceGnmDriver", "sceGnmSubmitCommandBuffers", "P0023", {0x7dd060}},
+    {"libSceGnmDriver", "sceGnmSubmitAndFlipCommandBuffers", "P0023", {0x7dd060}},
+    {"libSceGnmDriver", "sceGnmInsertWaitFlipDone", "P0061", {0x7e5590}},
+    {"libSceGnmDriver", "sceGnmIsUserPaEnabled", "P0055", {0x7dc7b0}},  // (and 00f7f260, 00f7f320, 00f7f4a0, which nothing calls)
+    // (called by the SDK's 00f8df60 and 00f8e680 alone, which nothing calls: tools/live_imports.py)
+    {"libSceGnmDriver", "sceGnmSetPsShader", "P0024", {}},
+    {"libSceGnmDriver", "sceGnmSetVsShader", "P0024", {}},
+    {"libSceGnmDriver", "sceGnmSetEsShader", "P0024", {}},
+    {"libSceGnmDriver", "sceGnmSetGsShader", "P0024", {}},
+    {"libSceGnmDriver", "sceGnmSetHsShader", "P0024", {}},
+    {"libSceGnmDriver", "sceGnmSetLsShader", "P0024", {}},
+    {"libSceGnmDriver", "sceGnmSetCsShader", "P0024", {}},
     // The locks middleware takes inline: no caller replaced, but every call of these is made the PC's when the game is loaded
     // (lock_sites.h).
     {"libScePosix", "pthread_mutex_destroy", "P0123", {}},
@@ -911,114 +806,44 @@ void link_all() {
     if (mods.size() != 1 || exe.tls_memsz != kGameTlsBytes || exe.tls_filesz || exe.tls_align > 64)
         throw std::runtime_error("the executable isn't PS4 01.33's: other thread_local variables");
 
-    // Exports from game-shipped modules: (nid, library) -> address
-    std::map<std::pair<std::string, std::string>, uint64_t> exports;
-    for (auto& m : mods)
-        for (auto& s : m.syms) {
-            if (!s.value || !s.shndx) continue;
-            auto h1 = s.name.find('#');
-            if (h1 == std::string::npos) continue;
-            auto h2 = s.name.find('#', h1 + 1);
-            int lib = decode_sce_id(s.name.substr(h1 + 1, h2 - h1 - 1));
-            auto it = m.export_libs.find(lib);
-            if (it == m.export_libs.end()) continue;
-            exports[{s.name.substr(0, h1), it->second}] = m.base + s.value;
-        }
-
-    std::unordered_map<std::string, const HleEntry*> hle;
-    for (auto& e : hle_registry()) hle[nid_of(e.name)] = &e;
     std::unordered_map<std::string, const char*> names;
     for (auto& [nid, name] : kImportNames) names[nid] = name;
 
-    std::map<std::string, void*> thunk_cache;  // key importer|nid|lib
-    size_t n_game = 0, n_hle = 0, n_unimpl = 0, n_obj = 0, n_crt = 0, n_retired = 0;
+    // Every import is a function or object of the C and C++ runtime, given directly, or one that nothing calls any more.
+    std::map<std::string, std::pair<void*, bool>> known;  // key nid|lib: where it is, and whether it is retired
+    size_t n_crt = 0, n_retired = 0;
     for (auto& m : mods) {
         for (auto& r : m.relas) {
             auto* where = reinterpret_cast<uint64_t*>(m.base + r.offset);
-            switch (r.type) {
-            case 8:  // R_X86_64_RELATIVE
+            if (r.type == 8) {  // R_X86_64_RELATIVE
                 *where = m.base + r.addend;
                 continue;
-            case 1: case 6: case 7: break;  // 64, GLOB_DAT, JUMP_SLOT
-            default:
-                log("%s: unsupported relocation type %u at +%#llx", m.name.c_str(), r.type, r.offset);
-                continue;
             }
+            if (r.type != 1 && r.type != 6 && r.type != 7)  // 64, GLOB_DAT, JUMP_SLOT
+                throw std::runtime_error("the executable isn't PS4 01.33's: relocation type " + std::to_string(r.type));
             const auto& s = m.syms[r.sym];
             uint64_t value = 0;
             if (s.value && s.shndx) {
                 value = m.base + s.value;
             } else {
-                auto h1 = s.name.find('#');
-                std::string nid = s.name.substr(0, h1);
-                std::string lib;
-                if (h1 != std::string::npos) {
-                    auto h2 = s.name.find('#', h1 + 1);
-                    lib = m.import_libs[decode_sce_id(s.name.substr(h1 + 1, h2 - h1 - 1))];
-                }
+                const auto h1 = s.name.find('#'), h2 = h1 == std::string::npos ? h1 : s.name.find('#', h1 + 1);
+                const std::string nid = s.name.substr(0, h1);
+                const std::string lib = h1 == std::string::npos ? "" : m.import_libs[decode_sce_id(s.name.substr(h1 + 1, h2 - h1 - 1))];
                 const bool is_object = (s.info & 0xF) == 1;
-                std::string key = m.name + "|" + nid + "|" + lib;
-                // (the executable's own imports only: another module's callers are not the executable's)
-                void* retired = &m == &mods.front() && !is_object ? retired_import_entry(lib, nid) : nullptr;
-                void* crt = retired              ? nullptr
-                            : lib == "libc"      ? native_c_runtime(nid, is_object)
-                            : lib == "libkernel" ? native_process_import(nid, is_object)  // (the compiler's stack guard)
-                                                 : nullptr;
-                if (lib == "libc" && !retired && !crt) {
-                    auto nm = names.find(nid);
-                    throw std::runtime_error("C runtime import without a native function: " + (nm != names.end() ? std::string(nm->second) : nid));
+                const auto [it, unseen] = known.try_emplace(nid + "|" + lib);
+                auto& [target, retired] = it->second;
+                if (unseen) {
+                    target = is_object ? nullptr : retired_import_entry(lib, nid);
+                    retired = target != nullptr;
+                    if (!target && lib == "libc") target = native_c_runtime(nid, is_object);
+                    if (!target && lib == "libkernel") target = native_process_import(nid, is_object);  // (the stack guard)
+                    if (!target) {
+                        const auto nm = names.find(nid);
+                        throw std::runtime_error("nothing on the PC for the import " + lib + " " + (nm != names.end() ? nm->second : nid));
+                    }
                 }
-                if (crt && is_object) {
-                    value = reinterpret_cast<uint64_t>(crt);
-                    ++n_crt;
-                } else if (crt || retired) {
-                    void* target = crt ? crt : retired;
-                    auto& t = thunk_cache[key];
-                    if (!t) {
-                        auto nm = names.find(nid);
-                        auto* ii = new ImportInfo{nm != names.end() ? nm->second : nid, lib, m.name, target};
-                        g_imports.push_back(ii);
-                        t = make_thunk(g_imports.size() - 1, target);
-                    }
-                    value = reinterpret_cast<uint64_t>(t);
-                    ++(crt ? n_crt : n_retired);
-                } else if (auto ex = exports.find({nid, lib}); ex != exports.end()) {
-                    value = ex->second;
-                    ++n_game;
-                } else if (auto h = hle.find(nid); h != hle.end()) {
-                    if (h->second->object) {
-                        value = reinterpret_cast<uint64_t>(h->second->addr);
-                    } else {
-                        auto& t = thunk_cache[key];
-                        if (!t) {
-                            auto* ii = new ImportInfo{h->second->name, lib, m.name, h->second->addr};
-                            g_imports.push_back(ii);
-                            t = make_thunk(g_imports.size() - 1, h->second->addr);
-                        }
-                        value = reinterpret_cast<uint64_t>(t);
-                    }
-                    ++n_hle;
-                } else if (is_object) {
-                    auto& t = thunk_cache[key];
-                    if (!t) {
-                        t = calloc(1, 0x1000);
-                        auto nm = names.find(nid);
-                        log("data import %s (%s) -> zeroed placeholder", nm != names.end() ? nm->second : nid.c_str(),
-                            lib.c_str());
-                    }
-                    value = reinterpret_cast<uint64_t>(t);
-                    ++n_obj;
-                } else {
-                    auto& t = thunk_cache[key];
-                    if (!t) {
-                        auto nm = names.find(nid);
-                        auto* ii = new ImportInfo{nm != names.end() ? nm->second : nid, lib, m.name, nullptr};
-                        g_imports.push_back(ii);
-                        t = make_thunk(g_imports.size() - 1, nullptr);
-                    }
-                    value = reinterpret_cast<uint64_t>(t);
-                    ++n_unimpl;
-                }
+                value = reinterpret_cast<uint64_t>(target);
+                ++(retired ? n_retired : n_crt);
             }
             *where = (r.type == 1) ? value + r.addend : value;
         }
@@ -1031,23 +856,10 @@ void link_all() {
         log("%-18s base %#llx size %#llx entry %s init %s, %zu thread_locals", m.name.c_str(), m.base, m.size,
             m.entry ? describe_addr(m.entry).c_str() : "-", m.init ? describe_addr(m.init).c_str() : "-", kGameTlsSlotCount);
     }
-    log("imports: %zu native C and C++ runtime, %zu retired (callers replaced), %zu HLE, %zu unimplemented (logging stubs), "
-        "%zu data placeholders, %zu game-module", n_crt, n_retired, n_hle, n_unimpl, n_obj, n_game);
+    log("imports: %zu native C and C++ runtime, %zu retired (callers replaced)", n_crt, n_retired);
 }
 
 // ------------------------------------------------------------------ crash reporting
-static void dump_ring() {
-    uint64_t s = g_seq.load();
-    uint64_t from = s > 48 ? s - 48 : 0;
-    log("last %llu import calls:", s - from);
-    for (uint64_t i = from; i < s; ++i) {
-        auto& r = g_ring[i % kRing];
-        if (r.seq != i) continue;
-        log("  #%llu [%u] %s%s(%#llx, %#llx, %#llx)", r.seq, r.tid, g_imports[r.idx]->target ? "" : "UNIMPL ",
-            g_imports[r.idx]->name.c_str(), r.a0, r.a1, r.a2);
-    }
-}
-
 #if D1_WINDOWS
 // Windows: a vectored handler sees faults first. Write faults on pages the renderer
 // tracks are resumed; anything else from the CPU (access violation, illegal instruction,
@@ -1124,7 +936,6 @@ static LONG CALLBACK on_exception(EXCEPTION_POINTERS* ep) {
             (unsigned long long)regs[i + 3]);
     log("guest call stack (frame pointers):");
     walk(c->Rip, c->Rbp);
-    dump_ring();
     std::fflush(nullptr);
     TerminateProcess(GetCurrentProcess(), 128 + 11);
     return EXCEPTION_CONTINUE_SEARCH;
@@ -1147,7 +958,6 @@ void dump_all_threads() {
         log("--- %s (%u)", ts[i].name.c_str(), ts[i].tid);
         if (regs[i].first) walk(regs[i].first, regs[i].second);
     }
-    dump_ring();
 }
 
 // Last chance: an exception nothing handled, whatever its code (heap corruption, an unhandled
@@ -1158,7 +968,6 @@ static LONG WINAPI on_unhandled(EXCEPTION_POINTERS* ep) {
     log("\n=== unhandled exception %#lx at %s thread %u ===", (unsigned long)ep->ExceptionRecord->ExceptionCode,
         describe_addr(c->Rip).c_str(), gettid32());
     walk(c->Rip, c->Rbp);
-    dump_ring();
     std::fflush(nullptr);
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -1178,14 +987,12 @@ static void on_terminate() {
         what = "no exception";
     }
     log("\n=== std::terminate (%s) thread %u ===", what, gettid32());
-    dump_ring();
     std::fflush(nullptr);
     std::abort();
 }
 
 static void on_abort(int) {
     log("\n=== abort() thread %u ===", gettid32());
-    dump_ring();
     std::fflush(nullptr);
 }
 
@@ -1194,8 +1001,6 @@ void install_crash_handler() {
     SetUnhandledExceptionFilter(on_unhandled);
     std::set_terminate(on_terminate);
     std::signal(SIGABRT, on_abort);
-    g_trace_all = getenv("D1_TRACE") != nullptr;
-    g_abort_on_unimpl = getenv("D1_ABORT_ON_UNIMPL") != nullptr;
 }
 
 #else
@@ -1217,7 +1022,6 @@ static void on_fault(int sig, siginfo_t* si, void* uc_) {
         if (f[0] <= rbp) break;
         rbp = f[0];
     }
-    dump_ring();
     _exit(128 + sig);
 }
 
@@ -1254,7 +1058,6 @@ void dump_all_threads() {
         syscall(SYS_tgkill, getpid(), tid, SIGUSR2);
         usleep(100000);
     }
-    dump_ring();
 }
 
 void install_crash_handler() {
@@ -1273,18 +1076,8 @@ void install_crash_handler() {
     sa.sa_sigaction = on_fault;
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
     for (int s : {SIGSEGV, SIGILL, SIGBUS, SIGFPE, SIGTRAP}) sigaction(s, &sa, nullptr);
-    g_trace_all = getenv("D1_TRACE") != nullptr;
-    g_abort_on_unimpl = getenv("D1_ABORT_ON_UNIMPL") != nullptr;
 }
 
 #endif
-
-void print_import_summary() {
-    log("import call counts (top 40):");
-    std::vector<ImportInfo*> v(g_imports.begin(), g_imports.end());
-    std::sort(v.begin(), v.end(), [](auto* a, auto* b) { return a->calls > b->calls; });
-    for (size_t i = 0; i < v.size() && i < 40 && v[i]->calls; ++i)
-        log("  %8llu  %s%s", (unsigned long long)v[i]->calls.load(), v[i]->target ? "" : "UNIMPL ", v[i]->name.c_str());
-}
 
 }  // namespace d1

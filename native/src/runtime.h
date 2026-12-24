@@ -26,6 +26,10 @@ extern "C" D1_SYSV uint64_t d1_call_guest4(const void* fn, uint64_t a0, uint64_t
 extern "C" D1_SYSV uint64_t d1_call_guest_exitable(const void* fn, uint64_t arg, uint64_t* slot);
 extern "C" D1_SYSV [[noreturn]] void d1_guest_exit(uint64_t saved_sp, uint64_t value);
 
+// Everything that writes to the game's code has: from here on the code, the constants beside it and the hooks' stubs can't be
+// written, and its data can't be run. A stray write there is a crash report, not a game that goes on with other code.
+void seal_code();
+
 // Resolve an address to "module+0xoff".
 std::string describe_addr(uint64_t a);
 

@@ -28,7 +28,7 @@
 #include "net_compat.h"
 #include "os.h"
 
-#include "hle.h"
+#include "port.h"
 #include "discord.h"
 #include "pc_frontend.h"
 #include "settings.h"
@@ -42,7 +42,6 @@
 namespace d1 {
 void link_all();
 void install_crash_handler();
-void print_import_summary();
 void register_guest_thread(const char* name);
 void dump_all_threads();
 void print_gpu_summary();
@@ -66,7 +65,6 @@ EntryParams g_params{};
 
 extern "C" D1_SYSV void d1_program_exit() {
     log("guest exit function called");
-    print_import_summary();
     _exit(0);
 }
 
@@ -224,6 +222,7 @@ int main(int argc, char** argv) {
         file_device::prepare(rt().app0, rt().data_root);
         install_game_hooks();
         if (!native_gfx_install()) throw std::runtime_error("Native Vulkan device initialization or required device hooks failed");
+        seal_code();
     } catch (const std::exception& e) {
         log("load failed: %s", e.what());
         os::error_box(std::string("Could not load the game: ") + e.what() +
@@ -287,7 +286,6 @@ int main(int argc, char** argv) {
             }
             dump_all_threads();
             print_call_counts();
-            print_import_summary();
             print_gpu_summary();
             _exit(0);
         }).detach();
@@ -324,6 +322,5 @@ int main(int argc, char** argv) {
         _exit(0);
     }
     pthread_join(t, nullptr);
-    print_import_summary();
     return 0;
 }

@@ -5,7 +5,7 @@
 #include <cstring>
 #include <string>
 
-#include "hle.h"
+#include "port.h"
 #include "net_compat.h"
 #include "settings.h"
 

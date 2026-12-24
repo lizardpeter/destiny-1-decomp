@@ -138,7 +138,7 @@ add_executable(d1-native
   src/pc_libc_wprintf.cpp
   src/pc_cxx_runtime.cpp
   src/file_device.cpp
-  src/hle_kernel.cpp
+  src/engine_memory.cpp
   src/lock_sites.cpp
   src/native_system.cpp
   src/native_trophies.cpp
@@ -152,7 +152,7 @@ add_executable(d1-native
   src/stats_overlay.cpp
   src/native_controller.cpp
   src/native_input.cpp
-  src/hle_gpu.cpp
+  src/presenter.cpp
   src/native_audio.cpp
   src/native_voice.cpp
   src/frame_latency.cpp
@@ -352,7 +352,7 @@ if(WIN32)
 endif()
 add_test(NAME patient-file COMMAND patient-file-test "${CMAKE_CURRENT_BINARY_DIR}/patient-file-test-dir")
 if(WIN32)
-  add_executable(native-memory-test tests/native_memory_test.cpp src/hle_kernel.cpp src/os_win.cpp)
+  add_executable(native-memory-test tests/native_memory_test.cpp src/engine_memory.cpp src/os_win.cpp)
   target_compile_definitions(native-memory-test PRIVATE _FILE_OFFSET_BITS=64)
   target_link_libraries(native-memory-test PRIVATE ws2_32 winmm Threads::Threads -static)
   add_executable(os-thread-test tests/os_thread_test.cpp src/os_win.cpp)
@@ -368,7 +368,7 @@ if(WIN32)
   target_link_libraries(settings-file-test PRIVATE -static)
   add_test(NAME settings-file COMMAND settings-file-test)
 else()
-  add_executable(native-memory-test tests/native_memory_test.cpp src/hle_kernel.cpp src/os_posix.cpp)
+  add_executable(native-memory-test tests/native_memory_test.cpp src/engine_memory.cpp src/os_posix.cpp)
   target_link_libraries(native-memory-test PRIVATE Threads::Threads)
 endif()
 target_include_directories(native-memory-test PRIVATE src)

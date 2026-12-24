@@ -28,7 +28,8 @@ struct Module {
     uint64_t entry = 0;          // e_entry (exec) — absolute after load
     uint64_t init = 0, fini = 0; // DT_INIT / DT_FINI — absolute (module_start for prx)
     uint64_t proc_param = 0, proc_param_size = 0;
-    uint64_t text_lo = 0, text_hi = 0;
+    uint64_t text_lo = 0, text_hi = 0;  // the code and constants
+    uint64_t data_lo = 0;               // from here to the end: data
     uint64_t eh_frame_hdr = 0;
     // TLS image
     uint64_t tls_filesz = 0, tls_memsz = 0, tls_align = 1;

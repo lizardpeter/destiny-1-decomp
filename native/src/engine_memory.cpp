@@ -25,7 +25,7 @@
 #include <string_view>
 #include <mutex>
 
-#include "hle.h"
+#include "port.h"
 #include "host_memory.h"
 #include "native_mapping_contract.h"
 #include "native_asset_region.h"

@@ -2,18 +2,19 @@
 // all, with something of the executable's in the middle of the range, which must come to no harm.
 #include "host_memory.h"
 
+#include <cstring>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <vector>
 
-#include "hle.h"
+#include "port.h"
 #include "os.h"
 #include "runtime.h"
 
 namespace d1 {
 void log(const char*, ...) {}
-std::vector<HleEntry>& hle_registry() { static std::vector<HleEntry> r; return r; }
+
 Runtime& rt() { static Runtime r; return r; }
 bool gpu_active() { return false; }
 }  // namespace d1
@@ -35,6 +36,17 @@ int main() {
             if (exe[i] != (i ^ 0x1234)) return false;
         return true;
     };
+    {  // the hooks' area behind it: code sealed (hooks.cpp, seal_code), the data after it still written, by that code too
+        constexpr uint64_t kCode = kMiB, kData = 0x10000;
+        auto* near = static_cast<uint8_t*>(os::alloc(kExe + 48 * kMiB, kCode + kData, os::kRead | os::kWrite | os::kExec, false));
+        check(uint64_t(near) == kExe + 48 * kMiB, "near the executable");
+        const uint8_t count[] = {0xFF, 0x05, 0xFA, 0xFF, 0x0F, 0x00, 0x8B, 0x05, 0xF4, 0xFF, 0x0F, 0x00, 0xC3};  // inc [data]; mov eax, [data]; ret
+        std::memcpy(near, count, sizeof count);
+        check(os::protect(near, kCode, os::kRead | os::kExec) && os::protect(near + kCode, kData, os::kRead | os::kWrite), "sealed");
+        const auto run = reinterpret_cast<int (*)()>(near);
+        check(run() == 1 && run() == 2 && *reinterpret_cast<int*>(near + kCode) == 2, "sealed code runs");
+        check(os::protect(near, kCode, os::kRead | os::kWrite) && (near[0] = 0xC3, true), "opened again");
+    }
     // some that stay, some that go, of several sizes: 96 GiB in all, at most 1 GiB at a time
     struct Page { uint64_t* p; uint64_t size, mark; };
     std::vector<Page> held;

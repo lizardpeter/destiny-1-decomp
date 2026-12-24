@@ -12,7 +12,7 @@
 #include "../gfx/nrender.h"
 #include "frame_latency.h"
 #include "frontend.h"
-#include "hle.h"
+#include "port.h"
 #include "native_input.h"
 #include "os.h"
 #include "pc_audio.h"

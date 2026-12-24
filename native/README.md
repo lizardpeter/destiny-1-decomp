@@ -56,10 +56,10 @@ and the C++ runtime are linked in. Vulkan is loaded at run time from the GPU dri
 
 How the Windows port works (`src/os_win.cpp`, `src/os.h`):
 - **Calling convention**: the game's code is System V (FreeBSD). Every host function it
-  calls is registered through a System V entry point (`HLE()`/`D1_SYSV`), and every game
+  calls has a System V entry point (`guest_entry`/`D1_SYSV`), and every game
   function the host calls is typed `D1_SYSV`; the compiler converts.
-- **Thread-local storage**: `mov r64, fs:[0]` (read the TCB) is rewritten in place to
-  `mov r64, gs:[TEB TlsSlots + 8*slot]`, a `TlsAlloc` slot that holds the TCB.
+- **Thread-local storage**: `mov r64, fs:[0]` (the thread pointer) is rewritten in place to
+  `mov r64, gs:[TEB TlsSlots + 8*slot]`, a `TlsAlloc` slot (`game_tls.h`). On Linux it runs as it is.
 - **Guest memory**: one placeholder reservation for the guest range (VirtualAlloc2 /
   MapViewOfFile3), so mappings land at exact addresses; direct memory is a pagefile-backed
   section mapped as aliasing views.
@@ -101,17 +101,14 @@ engine-side patch (not done yet).
 
 | env | effect |
 |---|---|
-| `D1_TRACE=1` | log every firmware call with its first three arguments |
 | `D1_TIMING_TRACE=1` | (research) in the world, log every frame's game time outputs (elapsed, tick dt, tick count) and the player update's dt / nominal / facing and camera kicks |
 | `D1_SEMA_BROADCAST=1` | (research) semaphore signals wake every waiter (the old behaviour) instead of only as many as the count allows |
-| `D1_CALL_STATS=1` | route every implemented import through the logging entry (call counts at exit, the last calls in crash reports); off by default, implemented imports jump straight to their code |
 | `D1_TRACE_CALLS=off[:n][/a[+bytes]],...` | (research) log the first n calls (default 20) of up to 16 eboot functions (hex offsets): six integer arguments, return value and caller; `/a` also dumps the memory argument a (0-5) points at before the call (default 0x80 bytes). Only for functions with at most six integer / pointer arguments |
 | `D1_GAME_LOG=1` or `=<substring>` | re-enable the engine's own logging (stripped thresholds in release) and print it |
 | `D1_FOV=<degrees>` (`fov` in `d1-native.cfg`) | field of view; 72 is the console's. Applied at the game camera before culling, so the wider view is filled in; aiming down sights zooms by the same ratio as before |
 | `D1_AUTOPRESS=<s>` | tap Cross for 100 ms every `<s>` seconds (no host input yet) |
 | `D1_PAD_FILE=<path>` | (testing) a controller another program holds: seven 32-bit words read at every poll (button bits, left stick x y, right stick x y, left and right trigger as floats; `native_controller.cpp`) |
 | `D1_WATCHDOG=<s>` | after `<s>` seconds dump every guest thread's call stack, call counts and GPU stats, then exit |
-| `D1_ABORT_ON_UNIMPL=1` | stop at the first call to an unimplemented firmware function |
 | `D1_BYPASS=prereq,transport` | research hooks: report failed bootflow prerequisites as satisfied; report the DemonWare transport as started |
 | `D1_NET=link` | report a connected interface, give the game real host sockets and a signed-in PSN user; DNS is refused |
 | `D1_BACKEND=<host>` | replacement backend server (implies `D1_NET=link`): Bungie, DemonWare and PSN hostnames resolve to it, all others are refused; HTTP(S) requests to those services go to it as plain HTTP on `D1_BACKEND_HTTP_PORT` (default 8080) with the original `Host` header |
@@ -151,8 +148,8 @@ Native renderer (`native/gfx`): the native asset loader is mandatory; engine obj
 | linker | `src/runtime.cpp` | resolves imports to game-module exports, host functions (by NID), or logging stubs that return 0; applies RELATIVE / 64 / GLOB_DAT / JUMP_SLOT / DTPMOD64 relocations |
 | TLS | `src/runtime.cpp` | PS4 code reads its TCB with `mov r64, fs:[0]` (2,542 sites); the loader rewrites the prefix to GS and each guest thread gets its own TCB with the static TLS block below it |
 | guest frames | `src/runtime.cpp` | guest code walks frame-pointer chains (allocation call-stack capture); calls into the guest start from a terminal frame |
-| kernel | `src/hle_kernel.cpp`, `src/host_sync.cpp`, `src/lock_sites.cpp` | memory (direct memory is a sparse memfd so aliases share pages), time, files (`/app0` → `--app0`), modules, threads, mutex/cond/rwlock, semaphores, event flags |
-| GPU | `src/hle_gpu.cpp` | Retail event/flip ABI adapter; native Vulkan only. No PM4 interpreter or external renderer bridge. |
+| kernel | `src/engine_memory.cpp`, `src/host_sync.cpp`, `src/lock_sites.cpp` | memory (direct memory is a sparse memfd so aliases share pages), time, files (`/app0` → `--app0`), modules, threads, mutex/cond/rwlock, semaphores, event flags |
+| GPU | `src/presenter.cpp` | Retail event/flip ABI adapter; native Vulkan only. No PM4 interpreter or external renderer bridge. |
 | audio | `src/native_audio.cpp`, `src/pc_audio_mix.h`, `src/audio_wasapi.cpp`, `src/audio_sdl.cpp` | the PC audio device under Wwise's sinks (P0085); `D1_AUDIO=0`: no sound, `D1_AUDIO_DUMP=<file>`: the game's mix as raw floats. |
 | voice chat | `src/native_voice.cpp`, `src/voice_chat.h`, `src/voice_wasapi.cpp`, `src/voice_sdl.cpp` | microphone, Opus and headset under the engine's voice functions (P0098). Tests: `D1_VOICE_MIC=<file>` is the microphone (raw 32-bit float, 48 kHz mono, over and over, the key held), `D1_VOICE_DUMP=<file>` gets what the headset would play |
 | input / services / net | `src/hle_input.cpp`, `src/hle_services.cpp`, `src/hle_net.cpp` | one connected pad, user/system services, libSceLibcInternal subset, network reported as unavailable |

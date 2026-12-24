@@ -83,6 +83,8 @@ Module load_module(const std::string& path, uint64_t base) {
                 m.text_lo = base + p.va;
                 m.text_hi = base + p.va + p.ms;
                 text_set = true;
+            } else if (!(p.flags & 1)) {
+                m.data_lo = base + p.va;
             }
         } else if (p.type == PT_DYNAMIC) {
             dyn_off = p.off; dyn_size = p.fs;

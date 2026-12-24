@@ -4,7 +4,7 @@
 #if D1_FRONTEND_SDL
 #include <SDL.h>
 
-#include "hle.h"
+#include "port.h"
 #include "voice_chat.h"
 #endif
 
