@@ -234,6 +234,9 @@ add_test(NAME native-record-registry COMMAND native-record-registry-test)
 
 add_executable(frame-time-contract-test tests/frame_time_contract_test.cpp)
 target_include_directories(frame-time-contract-test PRIVATE src)
+add_executable(settings-update-test tests/settings_update_test.cpp src/settings.cpp)
+target_include_directories(settings-update-test PRIVATE src)
+add_test(NAME settings-update COMMAND settings-update-test)
 add_test(NAME frame-time-contract COMMAND frame-time-contract-test)
 
 add_executable(shader-cache-test tests/shader_cache_test.cpp gfx/recompile.cpp gfx/spirv.cpp gfx/gcn_decode.cpp)

@@ -53,7 +53,7 @@ struct Settings {
     // frame-rate cap (the enhanced main loop's frame pacing); 0 = unlimited
     int fps = 0;
     // simulation ticks per second (the console's 30 until the systems tuned for 30 are fixed)
-    int tick_rate = 30;
+    int tick_rate = 120;
     // Discord Rich Presence
     bool discord = true;
     std::string discord_app_id = "1559335126528426075";  // the "Destiny" Discord application

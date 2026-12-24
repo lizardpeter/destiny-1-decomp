@@ -42,7 +42,7 @@ the next frame one tick period after the last.
 ## What the port does
 
 - `time_init_hook` (`native/src/hooks.cpp`) sets the time control's period and rate once, after `00593f00`
-  builds them, from the `tick_rate` setting (default 30, the console's). Everything that derives from them
+  builds them, from the `tick_rate` setting (default 120; the console's is 30). Everything that derives from them
   (the tick, the nominal tick, the game-time globals) agrees and nothing changes per frame. (A per-frame tick
   rate was the cause of the shaking in orbit and the world; it is gone.)
 - The enhanced main loop (P0021, `enhanced/.../engine/frame/main_loop.cpp`) paces frames by the `fps`
@@ -147,7 +147,8 @@ Windows.
 
 With P0140 the Earth patrol loads and runs at `tick_rate` 30, 60 and 120 (Linux, software rendering, 640x360): in the world
 100, 106 and 105 s after the start, the first frames there within 7.3% and 7.0% of the pixels (more than 16 of 255 off) of the
-build before it at 30 and 60. Fights and dying were not played at 60 or 120, and what a tick costs the
+build before it at 30 and 60. A fight at 120 in the Breach (activity 164, slice set 24): the Fallen come, shoot
+and kill, shots land, the respawn counts from 4 to 1 in three seconds, and the Guardian comes back whole. What a tick costs the
 processor was not measured on a PC. In the game at 120, 5,318 ticks had 1,327 steps of 1/30 s; a further tick of a frame
 (a pass that neither reads input nor draws) took 4.0 ms on two processor cores that were also rendering.
 

@@ -266,7 +266,7 @@ Where to pick up. Keep this list current, and remove a step when it's done.
    their animation and the view are drawn between its last two ticks (P0131, P0137). Next:
    - a run on a real GPU: none of this has had one
    - what isn't drawn between ticks yet: effects, lights on objects, cloth, name plates, cameras of other types
-   - a higher tick rate: the table of what assumes 30 (frames that carry several ticks work, P0139)
+   - what a tick costs: the default is 120 a second (P0139, P0140); not measured on a PC
 2. **Renderer: no translation layer.** Agreed with the project owner: nothing between the engine and
    Vulkan translates at runtime. Three parts, done together:
    - **Draws.** The engine's device-context calls record Vulkan directly on the engine's own contexts,
@@ -1273,8 +1273,8 @@ always clamped to 30.
 
 The fix is piece 4, not another timing patch. Chosen design: a fixed simulation tick at the frame
 rate, one tick per frame, with no interpolation. The tick rate is now configured once at its source
-and the per-frame rewrite is gone; see [frame-scheduler.md](frame-scheduler.md). What remains is
-fixing the systems that assume 30 ticks a second; until they are, the default stays `fps = 30`.
+and the per-frame rewrite is gone; see [frame-scheduler.md](frame-scheduler.md). The
+systems that assume 30 ticks a second are fixed (P0140), and the default is 120.
 
 ## Acceptance for each piece
 

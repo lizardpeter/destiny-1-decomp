@@ -70,10 +70,10 @@ overlay = false                # [D1_OVERLAY=1]
 # mouse every frame, the world advances on its own fixed tick (tick_rate).
 fps = 0                        # [D1_FPS]
 
-# Simulation ticks per second. 30 is the console's rate. The game's constants for 30 ticks are
-# scaled to this one, so 60 and 120 keep its speeds and times; they cost more processor time and
-# have been played less (docs/frame-scheduler.md).
-tick_rate = 30                 # [D1_TICK_RATE]
+# Simulation ticks per second: how often the world moves on. The console's is 30; the game's
+# speeds and times are the same at any rate, and actions start sooner at a higher one. Lower it
+# (60, 30) if the processor can't keep up. In a fireteam, use the same rate.
+tick_rate = 120                # [D1_TICK_RATE]
 
 # Voice chat with your fireteam: push_to_talk (hold bind_push_to_talk's key, V), open (you are heard whenever you
 # speak), or off (you neither speak nor hear). It uses the microphone and headset Windows has as the default
@@ -269,6 +269,34 @@ static void read_lines(std::istream& in, F&& setting) {
     }
 }
 
+// What this program wrote into the file as its default, and no longer is: replaced by today's, so a new default reaches
+// a file from before it. Only the text it wrote itself, comment and all; what the player set stays.
+static const char* const kOldTickRate[] = {
+    "# Simulation ticks per second. 30 is the console's rate; higher rates wait on the game's\n"
+    "# systems tuned for 30 ticks a second being fixed (docs/frame-scheduler.md).\n"
+    "tick_rate = 30                 # [D1_TICK_RATE]\n",
+    "# Simulation ticks per second. 30 is the console's rate. The game's constants for 30 ticks are\n"
+    "# scaled to this one, so 60 and 120 keep its speeds and times; they cost more processor time and\n"
+    "# have been played less (docs/frame-scheduler.md).\n"
+    "tick_rate = 30                 # [D1_TICK_RATE]\n",
+};
+static std::string today(const std::string& file) {
+    const std::string now = kDefaultFile;
+    const size_t begin = now.find("# Simulation ticks per second"), end = now.find('\n', now.find("tick_rate =", begin)) + 1;
+    for (const char* const old : kOldTickRate)
+        for (const bool crlf : {false, true}) {
+            const auto lines = [crlf](const std::string& text) {
+                std::string out;
+                for (const char c : text) out += c == '\n' && crlf ? "\r\n" : std::string(1, c);
+                return out;
+            };
+            const std::string from = lines(old);
+            if (const size_t at = file.find(from); at != std::string::npos)
+                return std::string(file).replace(at, from.size(), lines(now.substr(begin, end - begin)));
+        }
+    return file;
+}
+
 static std::mutex g_mouse_mutex;
 static MouseSettings g_mouse;
 static std::filesystem::file_time_type g_mouse_file_time;
@@ -306,13 +334,27 @@ void load_settings(const std::string& path) {
     std::ifstream in;
     patiently(ec, [&](std::error_code& why) {
         errno = 0;
-        in.clear(), in.open(g_path);
+        in.clear(), in.open(g_path, std::ios::binary);
         why = in ? std::error_code() : std::error_code(errno ? errno : EIO, std::generic_category());
         return 0;
     });
     if (!in) log("settings: %s can't be read (%s): it is left as it is, and the defaults are used", g_path.c_str(), ec.message().c_str());
+    std::string text(std::istreambuf_iterator<char>(in), {});
+    in.close();
+    if (std::string now = today(text); in && now != text) {
+        // (beside it first: a write that fails leaves the player's file whole)
+        const std::string beside = g_path + ".new";
+        if (std::ofstream out(beside, std::ios::binary); out << now << std::flush) {
+            out.close();
+            std::filesystem::rename(beside, g_path, ec);
+        }
+        if (std::error_code none; ec) std::filesystem::remove(beside, none);
+        log("settings: tick_rate was the old default, 30; it is today's now");
+        text = std::move(now);
+    }
+    std::istringstream lines(text);
     const auto file_time = std::filesystem::last_write_time(g_path, ec);
-    read_lines(in, apply_setting);
+    read_lines(lines, apply_setting);
     auto& s = g_settings;
     if (const char* v = getenv("D1_GAME_DIR")) s.game_dir = v;
     if (const char* v = getenv("D1_BACKEND")) s.backend = v;
@@ -330,8 +372,8 @@ void load_settings(const std::string& path) {
     if (const char* v = getenv("D1_TICK_RATE")) s.tick_rate = std::atoi(v);
     if (s.fps < 0) s.fps = 0;
     if (s.tick_rate < 30 || s.tick_rate > 1000) {
-        log("settings: tick_rate %d out of range (30-1000); using 30", s.tick_rate);
-        s.tick_rate = 30;
+        log("settings: tick_rate %d out of range (30-1000); using 120", s.tick_rate);
+        s.tick_rate = 120;
     }
     if (const char* v = getenv("D1_FOV")) s.fov = static_cast<float>(std::atof(v));
     if (const char* v = getenv("D1_OVERLAY")) s.overlay = truthy(v);

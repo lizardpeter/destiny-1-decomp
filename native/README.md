@@ -89,7 +89,7 @@ with commented defaults. Environment variables override it:
 | `render_resolution` | `D1_RENDER_RESOLUTION=2560x1440` | the game's own internal resolution (1920x1080 on the console): display buffers and UI at this size; the 3D scene follows it up to 1920x1080 (above that the game crashes in a job at the title screen; `D1_SCENE_RESOLUTION=0` keeps the scene at 1920x1080) |
 | `vsync` | `D1_VSYNC` | `off-tearing` (default: Immediate, lowest latency, may tear), `off` (Mailbox: newest frame at the next refresh, no tearing), `on` (Fifo) |
 | `fps` | `D1_FPS` | frame-rate cap: 0 = unlimited (default). Frames are paced apart from the simulation: look and the camera follow the mouse every frame, the world advances on its own tick |
-| `tick_rate` | `D1_TICK_RATE` | simulation ticks per second (default 30, the console's; 30-1000). Higher rates wait on the game's systems tuned for 30 ticks a second being fixed. Below it the game slows down rather than skipping time |
+| `tick_rate` | `D1_TICK_RATE` | simulation ticks per second (default 120; the console's is 30; 30-1000). Speeds and times are the same at any rate ([frame-scheduler.md](../docs/frame-scheduler.md)). Lower it if the processor can't keep up; the same for everyone in a fireteam |
 | `aim` | `D1_AIM=toggle` | aim down sights: `hold` (default) or `toggle` (press to aim, press again to stop) |
 | `discord`, `discord_app_id` | `D1_DISCORD=0`, `D1_DISCORD_APP_ID` | Discord Rich Presence over Discord's local IPC socket; needs the Discord desktop app and an application id |
 
