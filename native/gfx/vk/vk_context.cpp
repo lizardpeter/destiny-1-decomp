@@ -250,6 +250,8 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
     if (num_inst_exts && has_extension(exts, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) dev_exts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
     // Out-of-bounds buffer reads return 0, as on GCN (see the check above).
     VkPhysicalDeviceRobustness2FeaturesEXT erb{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT};
+    // (Vulkan 1.4's own: a layer older than that, e.g. Wine's, only has it by its extension's name, and only if that is enabled)
+    if (has_extension(exts, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME)) dev_exts.push_back(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
     if (!has_extension(exts, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME)) return fail("%s lacks VK_EXT_robustness2", ctx.name);
     dev_exts.push_back(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
     erb.robustBufferAccess2 = VK_TRUE;

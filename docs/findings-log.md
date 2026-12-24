@@ -2825,3 +2825,18 @@ The slots (slot, offset, functions):
 - The executable was mapped readable, writable and executable as a whole. Sealing it found one writer at once: the counter of the 30-a-second
   steps (P0140) lay among the hooks' code stubs and was written every tick. Data that changes has an area of its own (`near_data`):
   a write beside code that runs also makes the CPU drop what it has decoded.
+
+## 2026-12-23: the Windows build plays, under Wine; the heap checked
+
+- `d1-native.exe` runs from its start to the Earth patrol under Wine 9 with Mesa's lavapipe (a CPU as the GPU: about 1 frame a second in the world),
+  Xvfb and PulseAudio, with the Linux `d1-backend` beside it (`backend = 127.0.0.1`). Seen to work: the start with everything installed and
+  sealed, WASAPI sound, the window, raw keyboard and mouse input, walking, the F3 overlay. It is Windows code on Windows' interfaces, not Windows
+  itself: no real driver, scheduler or display.
+- Vulkan functions that 1.4 took over from an extension are looked up by the extension's name too, but that finds nothing unless the
+  extension is enabled: `VK_KHR_push_descriptor` is, now. Without it the renderer didn't start where a layer is older than 1.4.
+- Wine's raw mouse input isn't a mouse's: it reports a program's SetCursorPos and ClipCursor as motion (a program that only prints WM_INPUT shows it).
+  With the game's captured cursor every burst carries some 600 counts too many. Don't measure sensitivity there; the turn was exactly 0.0099
+  degrees for each count that arrived.
+- A build whose malloc family has canaries around every block, a pattern in new ones, and freed ones kept, filled and looked at again ran from the start into
+  the world: no write past an end, no write after a free, no double free, and nothing that depends on fresh memory being zero.
+  (The engine's arenas and pools within larger blocks aren't covered by that.)
