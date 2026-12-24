@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 
 #include "engine/frame/game_time.h"
 
@@ -75,6 +76,8 @@ constexpr TickCall kCalls[] = {
     {0x00918878, kSecondsToTicks, Convert::kHold, "player timer"},
     {0x0091a646, kSecondsToTicks, Convert::kHold, "player timer"},
     {0x005f5818, 0x002411a0, Convert::kSeconds, "a component's movement to a point (+0x1050)"},
+    // where the bodies the cloth touches were a step before
+    {0x0084dc76, 0x0023fd10, Convert::kFrame, "the cloth's bodies"},
 };
 
 constexpr Countdown kCountdowns[] = {
@@ -190,9 +193,12 @@ D1_GAME_ABI int32_t elapsed_authored_ticks(const uint8_t* update) {
     return int32_t(authored_tick(now, authored_steps->rate) - authored_tick(now - ticks, authored_steps->rate));
 }
 
+D1_GAME_ABI float cloth_step_seconds() { return cloth_step(); }
+
 const uint8_t* converter(Convert convert, uint8_t* (*near_alloc)(size_t)) {
     const void* const fn = convert == Convert::kSeconds ? reinterpret_cast<const void*>(&seconds_to_authored_ticks)
                            : convert == Convert::kHold  ? reinterpret_cast<const void*>(&seconds_to_authored_hold)
+                           : convert == Convert::kFrame ? reinterpret_cast<const void*>(&cloth_step_seconds)
                                                         : reinterpret_cast<const void*>(&elapsed_authored_ticks);
     uint8_t* const stub = near_alloc(16);
     if (!stub) return nullptr;
@@ -233,20 +239,34 @@ const char* install_tick_constants(int32_t rate, uint8_t* (*near_alloc)(size_t),
         std::memcpy(&target, at + 1, 4);
         if (at[0] != 0xe8 || at + 5 + target != image(e.target)) return e.what;
     }
+    if (image_global<float>(kShortestClothFrame) != 0.001f) return "the shortest frame for the cloth";
+    for (const auto& e : kFrameLengths) {
+        const uint8_t* const at = image(e.site);  // vmovss xmm0, [rip + n]
+        int32_t from;
+        std::memcpy(&from, at + 4, 4);
+        if (std::memcmp(at, "\xc5\xfa\x10\x05", 4) || at + 8 + from != image(e.va) || image_global<float>(e.va) != e.most) return "a frame's length";
+    }
     auto* const steps = reinterpret_cast<AuthoredSteps*>(near_data(sizeof(AuthoredSteps)));
     if (!steps) return "no memory near the code";
-    *steps = {1, 1, rate, 0.0f};
+    *steps = {1, 1, rate, 0.0f, {}};
+    for (size_t i = 0; i < std::size(kFrameLengths); ++i) {
+        steps->length[i] = kFrameLengths[i].most;
+        uint8_t* const at = image(kFrameLengths[i].site);
+        put32(at + 4, relative(at + 8, reinterpret_cast<const uint8_t*>(&steps->length[i])));
+    }
     authored_steps = steps;
     bool ok = true;
     for (const auto& e : kCountdowns)
         if (e.frame || rate != 30) ok &= install_countdown(e, near_alloc);
+    image_global<float>(kShortestClothFrame) = 1e-6f;
+    const uint8_t* to[4];
+    for (const auto c : {Convert::kSeconds, Convert::kHold, Convert::kElapsed, Convert::kFrame}) ok &= !!(to[int(c)] = converter(c, near_alloc));
+    for (const auto& e : kCalls)
+        if (const uint8_t* const fn = to[int(e.convert)]; fn && (e.convert == Convert::kFrame || rate != 30))
+            put32(image(e.site) + 1, relative(image(e.site) + 5, fn));
     if (rate != 30) {
         for (const auto& e : kCounts) ok &= install_count(e, rate, near_alloc);
         for (const auto& e : kFactors) image_global<float>(e.va) = scaled_factor(e.value, e.factor, rate);
-        const uint8_t* to[3];
-        for (const auto c : {Convert::kSeconds, Convert::kHold, Convert::kElapsed}) ok &= !!(to[int(c)] = converter(c, near_alloc));
-        for (const auto& e : kCalls)
-            if (const uint8_t* const fn = to[int(e.convert)]) put32(image(e.site) + 1, relative(image(e.site) + 5, fn));
     }
     return ok ? nullptr : "no memory near the code";
 }

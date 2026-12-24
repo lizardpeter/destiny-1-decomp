@@ -1,7 +1,9 @@
 """omaha/main/tick_constants.h (P0140): the shipped code's constants for 30 ticks a second at other tick rates, on the original's
 machine code (native replay, replay.py). Also count_tick (00591ba0) and set_current_tick (00591700).
 
-The table is put into the mapped image as d1-native does. At 30 nothing changes but the two waits that count frames. At 60, 90,
+The table is put into the mapped image as d1-native does. At 30 nothing changes but the two waits that count frames and what steps by a
+fixed length in every drawn frame (P0142: the cloth, an effect): that is the frame's, at most the original's; the code that asks
+for the cloth's step gets the same. At 60, 90,
 120, 240 and 960 (where the 8-bit numbers no longer fit and their blocks move out):
 - every block with a number runs, before and after, for 0 to 320 thirtieths of a second: the same comparison's answer for the
   same time, the same time added;
@@ -28,6 +30,8 @@ def main(eboot):
             "../enhanced/evil/shared/engine/source/omaha/main/tick_constants.cpp"])
         lib.probe_install.restype = lib.probe_report.restype = C.c_char_p
         lib.probe_lrintf.restype = C.c_uint64
+        lib.probe_frame_length.restype = lib.probe_loaded_length.restype = C.c_float
+        lib.probe_frame_length.argtypes = [C.c_float]
         lib.probe_factor.restype = C.c_double
         lib.probe_value.restype = C.c_float
         lib.probe_steps.argtypes = [C.c_int, C.c_float, C.c_int]
@@ -76,8 +80,14 @@ def main(eboot):
                 raise AssertionError("not installed at 30")
             now = bytes(mem[0:0x18d4394])
             changed = {i & ~15 for i in range(len(now)) if now[i] != clean[i]} if now != clean else set()
-            if changed != {0x796440, 0x797f50, 0x797f60}:
+            if changed != {0x796440, 0x797f50, 0x797f60, 0x84dc70, 0x1660790, 0x7f2580, 0x7f2590, 0x7f98f0}:
                 raise AssertionError(f"at 30 ticks something else changed: {sorted(map(hex, changed))}")
+
+            for frame, cloth in ((1 / 30, 0.0333), (1 / 60, 1 / 60), (1 / 144, 1 / 144), (0.1, 0.0333), (0, 1e-4)):
+                got = lib.probe_frame_length(frame)
+                if abs(got - cloth) > 1e-7 or any(lib.probe_loaded_length(i) != got for i in (0, 1)) or not (
+                        abs(lib.probe_loaded_length(2) - got) < 5e-5):
+                    raise AssertionError(f"a frame of {frame} s: the cloth steps {got} s")
 
         for rate in (60, 90, 120, 240, 960):
             k = rate // 30
