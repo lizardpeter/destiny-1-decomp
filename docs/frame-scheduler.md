@@ -147,9 +147,26 @@ Windows.
 
 With P0140 the Earth patrol loads and runs at `tick_rate` 30, 60 and 120 (Linux, software rendering, 640x360): in the world
 100, 106 and 105 s after the start, the first frames there within 7.3% and 7.0% of the pixels (more than 16 of 255 off) of the
-build before it at 30 and 60. Fights, Sparrows, melee and dying were not played at 60 or 120, and what a tick costs the
+build before it at 30 and 60. Fights and dying were not played at 60 or 120, and what a tick costs the
 processor was not measured on a PC. In the game at 120, 5,318 ticks had 1,327 steps of 1/30 s; a further tick of a frame
 (a pass that neither reads input nor draws) took 4.0 ms on two processor cores that were also rendering.
+
+The same input in the same frames (`D1_STATE_PRESS=clock:...`, 1/30 s a frame) at 30, 60 and 120 ticks:
+
+| | 30 | 60 | 120 |
+|---|---|---|---|
+| walking, units a second | 5.8 to 5.9 | the same | not measured in this run |
+| a jump with the button held: height, time in the air | 2.38, 1.23 s | 2.42, 1.23 s | 2.46, 1.23 s |
+| a double jump | 4.43, 2.20 s | 4.48, 2.23 s | 4.50, 2.27 s |
+| grenade, a class's melee, a shot, a reload: compared by eye at the same moments | | the same, up to a frame sooner | the same, up to a frame sooner |
+| a Sparrow, moved sideways: how far, fastest | 2.32, 4.5 | 2.32, 4.2 | 2.32, 4.2 |
+
+What is left of the difference in a jump's height is the smaller steps. A jump begins three ticks after the press, so sooner at a
+higher rate; a button let go within 0.1 s is then still held for part of the jump, and it goes higher (0.1 s: 1.93 at 30, 2.20 at 60).
+
+On getting on a Sparrow the view takes its direction, once, in the first frame drawn after (`009205f0`), and its direction
+changes in its third tick. With three or more ticks in that frame (90 and 120 ticks at 30 frames a second) the view starts level instead of
+along the slope; at 120 ticks and 120 frames it is the console's.
 
 ## Systems that assume 30 ticks a second
 
@@ -258,7 +275,7 @@ several shots a tick (`006fe1c0`); at 60 ticks a rate between 30 and 60 would co
 | `008ded40` | a camera cut lasts 5 frames | b (frame) | shorter; probably harmless | open |
 | `006f8250`, `0070a7c0` | ticks left until a time, at most 255 | b | 4.3 s instead of 8.5 | `0070a7c0`: harmless, its one caller (`006fc940`) only asks whether any are left; `006f8250`: open, no caller found |
 | `00120ff0`, `00121430` | an effect's distances, every 31 and 16 ticks | b | refreshed twice as often | harmless |
-| `004d72f0`, `004d7b60` | the ground under a character: the last three samples, dropped after 14 ticks | b | samples half as far apart: steps smoothed over half the distance | the 14 ticks fixed (`B0275`, P0140); the samples are still taken every tick |
+| `004d72f0`, `004d7b60` | a hovering vehicle's look-ahead: three rays, each a third of the look-ahead time past where the last one hit, one a tick; dropped after 14 ticks | b | none: the distance doesn't depend on the ticks, the samples are only fresher | the 14 ticks keep their time (P0140) |
 | `00221710`, `00339d20`, `00426450`, `00441780`, `005885d0`, `0068c400`, `006befb0`, `008df570`, `00917670` | work spread over every 3rd to 16th tick | b | twice as often: more processor time; `00917670` also sends a dead player's camera twice as often | open, no change in play expected |
 | `005ed270`, `005ac850`, `005acac0`, `005acd00`, `00653140`, `0065ae40`, `006beba0`, `006bfad0`, `005d8e80`, `005d92e0` | go by the tick's length, and are reached only through tables of component events. `005ac850`, `006beba0` and `006bfad0` check the simulation's ownership bits (`0267fe58`), so probably once a tick; `005d8e80` and `005d92e0` are general interpolators that may also be driven by a frame | a if per tick | | `006beba0`, `006bfad0`: right, only in frames with a tick; the others weren't reached (below) |
 | `00911c50` | uses the length of two ticks; reached from the tick (`00914a80`) | a | | |

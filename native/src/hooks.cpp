@@ -1999,12 +1999,14 @@ static std::atomic<int> g_state{-1};  // (the world controller's state, state_st
 // call 0x591710. This distinguishes accumulator loss from stage stalls.
 using PublishFrameTimeFn = D1_SYSV void (*)(uint32_t, uint32_t);
 static PublishFrameTimeFn g_publish_frame_time_orig = nullptr;
+static std::atomic<uint64_t> g_test_clock_us{0};
+uint64_t hooks_test_clock_us() { return g_test_clock_us; }
 static D1_SYSV void publish_frame_time_hook(uint32_t previous, uint32_t next) {
     const uint64_t b = rt().modules[0].base;
     // D1_FRAME_STEP_US=<us>[@<secs>] (test runs): in the world, from that many real seconds after it began, every frame is
     // that long to the engine, however long it took, so frames between ticks can be tested where rendering is slower
     // than the tick (software rendering). Network timers stay on real time: when a few ticks take 20 seconds of it, the
-    // game loses its activity host and leaves the world.
+    // game loses its activity host and leaves the world. Every frame logs the player's position.
     struct Step { int64_t us = 0; double after = 0; };
     static const Step step = [] {
         Step s;
@@ -2014,8 +2016,9 @@ static D1_SYSV void publish_frame_time_hook(uint32_t previous, uint32_t next) {
     static auto world_since = std::chrono::steady_clock::time_point::max();
     if (g_state.load(std::memory_order_relaxed) != 0x24) world_since = std::chrono::steady_clock::time_point::max();
     else world_since = std::min(world_since, std::chrono::steady_clock::now());
-    if (step.us > 0 && world_since != std::chrono::steady_clock::time_point::max() &&
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - world_since).count() >= step.after) {
+    const bool stepping = step.us > 0 && world_since != std::chrono::steady_clock::time_point::max() &&
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - world_since).count() >= step.after;
+    if (stepping) {
         auto* pool = *reinterpret_cast<uint8_t**>(b + 0x26BCD58);
         const uint32_t stride = *reinterpret_cast<uint32_t*>(b + 0x26BCD60);
         auto info = [&](uint32_t handle) { return reinterpret_cast<frame_time::FiberFrameTimeInfo*>(pool + uint64_t((handle & 0x1FFF) * stride)); };
@@ -2037,6 +2040,15 @@ static D1_SYSV void publish_frame_time_hook(uint32_t previous, uint32_t next) {
     negative += state.current_step < 0;
     if (state.first_step) {
         ++first;
+        if (stepping) {  // the frame's input (D1_STATE_PRESS=clock:...) goes by this clock, the same in every run
+            const uint64_t now = g_test_clock_us.fetch_add(uint64_t(step.us)) + uint64_t(step.us);
+            float at[3] = {};
+            hooks_player_position(at);
+            const auto* pc = *reinterpret_cast<uint8_t* const*>(b + 0x273EB28);
+            const float* look = pc ? reinterpret_cast<const float*>(pc + 0x38) : at;  // yaw, pitch
+            log("test clock %.4f s: tick %d, player %.4f %.4f %.4f, look %.4f %.4f", double(now) / 1e6, ticks_now, at[0], at[1], at[2],
+                look[0], look[1]);
+        }
         elapsed_sum += state.elapsed;
         aggregate_sum += state.primary_aggregate;
         secondary_sum += state.secondary_aggregate;
@@ -2635,8 +2647,10 @@ static D1_SYSV void state_step_hook(void* sm) {
             ints(0x688 + 0x2D8, 16).c_str(), ints(0x9A8 + 0x2D8, 16).c_str());
         // the gear table 0x54C7B0 indexes (0x54C7F0: {i32 count, i64 rel}, 0x20 rows) and the
         // loaded definitions of D1_GEAR_ITEMS=<i>,... (definitions vtable +0x410)
+        // (it is given a handle to find the table by until the game has; then it has the table's owner, 026b9730, at hand)
         using TblFn = D1_SYSV const int32_t* (*)();
-        if (const int32_t* t = reinterpret_cast<TblFn>(b + 0x54C7F0)()) {
+        const bool found = *reinterpret_cast<void* const*>(b + 0x26B95A0) && *reinterpret_cast<void* const*>(b + 0x26B9730);
+        if (const int32_t* t = found ? reinterpret_cast<TblFn>(b + 0x54C7F0)() : nullptr) {
             const auto* r = reinterpret_cast<const uint8_t*>(t) + 8 + *reinterpret_cast<const int64_t*>(t + 2) + 0x10;
             log("gear: table 0x54C7F0 has %d rows; row 0: %08x %08x %08x %08x", t[0], *reinterpret_cast<const uint32_t*>(r),
                 *reinterpret_cast<const uint32_t*>(r + 4), *reinterpret_cast<const uint32_t*>(r + 8), *reinterpret_cast<const uint32_t*>(r + 12));

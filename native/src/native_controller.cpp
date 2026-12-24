@@ -20,6 +20,7 @@
 namespace d1 {
 float hooks_player_yaw();
 bool hooks_player_position(float out[3]);
+uint64_t hooks_test_clock_us();
 }  // namespace d1
 
 namespace d1::controller {
@@ -41,6 +42,7 @@ uint32_t letter_button(char c) {
 }
 using d1::game_state;
 using d1::hooks_player_position;
+using d1::hooks_test_clock_us;
 using d1::hooks_player_yaw;
 using d1::log;
 
@@ -73,7 +75,8 @@ uint32_t scripted_buttons(uint64_t now_us) {
 // y / g push the right stick right / up; Y@<secs>+<yaw> pushes it right until the player faces
 // that yaw (radians, 0 to 6.28). Several scripts, separated by ';', each start the first time
 // the game reaches their state. E.g. setup:orbit:h@5+1.5,j@7+0.8,x@9 moves the orbit cursor
-// down-left onto a button and presses Cross.
+// down-left onto a button and presses Cross. The state "clock" is the test clock (D1_FRAME_STEP_US): times are its
+// seconds, so runs get the same input in the same frames.
 struct StickPush { int8_t x = 0, y = 0, rx = 0, ry = 0; bool fire = false, aim = false; };
 namespace {
 struct Press { char c; uint64_t at, hold; bool announced = false, reached = false; float tx = 0, ty = 0; };
@@ -119,11 +122,13 @@ uint32_t state_buttons(uint64_t now_us, StickPush& stick) {
     const char* gs = game_state();
     uint32_t b = 0;
     for (auto& s : scripts) {
-        if (!s.since) {
+        const bool clocked = s.state == "clock";
+        if (!clocked && !s.since) {
             if (gs && s.state == gs) s.since = now_us;  // exact: setup:orbit is not setup:orbit_loading
             continue;
         }
-        const uint64_t t = now_us - s.since;
+        const uint64_t t = clocked ? hooks_test_clock_us() : now_us - s.since;
+        if (clocked && !t) continue;
         bool walking = false;
         for (auto& p : s.presses) {
             if (p.c == 'W') {  // face the point (turning with the right stick), walk while facing it
