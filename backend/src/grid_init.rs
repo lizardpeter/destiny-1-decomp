@@ -245,6 +245,7 @@ mod tests {
             slots: n.slots.iter().filter(|(_, _, e)| !e.is_empty()).map(|(k, v, e)| {
                 ((*k, *v), e.iter().map(|&(id, slot, a, b, c)| SlotEntry { id, slot, refers: [a, b, c] }).collect())
             }).collect(),
+            options: Default::default(),
             auto: n.auto.as_ref().map(|a| Auto {
                 levels: a.levels.clone(),
                 lists: a.lists.iter().map(|l| ops(l)).collect(),
@@ -295,6 +296,13 @@ mod tests {
             let crate::invest::Value::Struct(m) = &values[0].1 else { panic!() };
             let Some(crate::invest::Value::Struct(data)) = &m[5] else { panic!("no instance data") };
             assert!(data[0].is_some() && data[1].is_some() && data[2].is_some() && data[3].is_some() && data[5].is_some());
+            // and the loadout tells the game what the Guardian can do
+            let (each, _) = crate::gear::abilities(std::slice::from_ref(&item));
+            let slots = rep.slots.unwrap();
+            assert!(each.iter().zip(slots).all(|((id, _), p)| (*id >= 0) == (p[0] >= 0)), "class {class}: {each:?} for {slots:?}");
+            let crate::invest::Value::Struct(l) = crate::gear::loadout_value(std::slice::from_ref(&item), 1, &[]) else { panic!() };
+            assert!(matches!(&l[4], Some(crate::invest::Value::Array(a)) if a.len() == 5));
+            assert!(matches!(&l[5], Some(crate::invest::Value::Array(a)) if a.len() == 32));
         }
     }
 

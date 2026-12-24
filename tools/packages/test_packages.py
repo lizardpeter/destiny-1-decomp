@@ -390,6 +390,7 @@ def grids():
     struct.pack_into("<qq", grid, 0xF0 + 0x20, 2, 0x4D8)          # node 0 step 0 costs set 641 or 642 (at 0x600)
     struct.pack_into("<HH", grid, 0x600, 641, 642)
     struct.pack_into("<qq", grid, 0x2C0, 1, 0x368)                # one slot entry (at 0x640): id 3, slot 2
+    struct.pack_into("<Ib", grid, 0x640, 0x11223344, 3)            # it carries an option for ability 3
     struct.pack_into("<bbbbb", grid, 0x640 + 8, -1, -1, -1, 3, 2)
     struct.pack_into("<qq", grid, 0x20, 2, 0x628)                 # roll table: two rows at 0x660
     struct.pack_into("<BB", grid, 0x660 + 4, 7, 0)
@@ -407,7 +408,7 @@ def grids():
     rows = talent_grids.table(bytes(glist), lambda h: (talent_grids.GRID_CLASS, bytes(grid)))
     assert rows == [{"index": 0, "hash": 0xFEEDF00D, "tag": "80a66151", "nodes": "1:-:1a:1:- 2:5:0:3/4:0badcafe",
                      "stats": "0.0.0:62:7,0,0.5,0.6,0;18,-10,1,1,-1:850", "choices": 4, "costs": "0.0:641/642",
-                     "slots": "0.0.0:3,2,-1,-1,-1", "rolls": "7/255", "progression": 117,
+                     "slots": "0.0.0:3,2,-1,-1,-1", "options": "0.0.0:11223344,3", "rolls": "7/255", "progression": 117,
                      "activation": "0:3:1,2544;-2,0:9@5,7", "blob": bytes(grid)}], rows
     struct.pack_into("<q", grid, 0x690, 0)                        # an empty expression has no text
     try:
@@ -417,6 +418,8 @@ def grids():
     else:
         raise AssertionError("an empty unlock expression was written")
     struct.pack_into("<q", grid, 0x690, 2)
+    struct.pack_into("<I", grid, 0x640, 0x811C9DC5)                # no option
+    assert talent_grids.table(bytes(glist), lambda h: (talent_grids.GRID_CLASS, bytes(grid)))[0]["options"] == ""
     struct.pack_into("<b", grid, 0x640 + 0xB, -1)                 # nothing named: no slots, no tag kept
     assert [(r["slots"], r["blob"]) for r in talent_grids.table(bytes(glist), lambda h: (talent_grids.GRID_CLASS, bytes(grid)))] == [("", None)]
     assert [talent_grids.number(x) for x in (0.25, struct.unpack("<f", struct.pack("<f", 0.1))[0], 1.0)] == ["0.25", "0.1", "1"]

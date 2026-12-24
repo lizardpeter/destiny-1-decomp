@@ -62,8 +62,8 @@ fn entries(node: &GridNode, step: usize, variant: i64) -> &[SlotEntry] {
     node.slots.get(&(step, variant as usize)).map_or(&[], Vec::as_slice)
 }
 
-/// The active steps' places with what the filter keeps (00282790 with the iterator's filter).
-fn walk(grid: &Grid, bytes: &[u8; 36], rolls: &[u8; 8], mut keep: impl FnMut(&SlotEntry) -> bool) -> Result<Vec<Place>, String> {
+/// The active steps as {node, step, variant the node picked}, in order (00282790).
+fn active(grid: &Grid, bytes: &[u8; 36], rolls: &[u8; 8]) -> Result<Vec<(usize, usize, i64)>, String> {
     let mut out = vec![];
     for (n, node) in grid.nodes.iter().enumerate() {
         let byte = *bytes.get(n).ok_or("a grid with more than 36 nodes")? as usize;
@@ -75,15 +75,35 @@ fn walk(grid: &Grid, bytes: &[u8; 36], rolls: &[u8; 8], mut keep: impl FnMut(&Sl
         }
         let variant = picked(node, rolls)?;
         let steps = if node.roll.is_none() || node.steps < 2 { 0..byte } else { byte - 1..byte };
-        for step in steps {
-            for (e, entry) in entries(node, step, variant).iter().enumerate() {
-                if keep(entry) {
-                    out.push([n as i8, step as i8, e as i8]);
-                }
+        out.extend(steps.map(|step| (n, step, variant)));
+    }
+    Ok(out)
+}
+
+/// The active steps' places with what the filter keeps (00282790 with the iterator's filter).
+fn walk(grid: &Grid, bytes: &[u8; 36], rolls: &[u8; 8], mut keep: impl FnMut(&SlotEntry) -> bool) -> Result<Vec<Place>, String> {
+    let mut out = vec![];
+    for (n, step, variant) in active(grid, bytes, rolls)? {
+        for (e, entry) in entries(&grid.nodes[n], step, variant).iter().enumerate() {
+            if keep(entry) {
+                out.push([n as i8, step as i8, e as i8]);
             }
         }
     }
     Ok(out)
+}
+
+/// What an instance's active steps change about the abilities: (option hash, the ability's id or -1 for the
+/// character's own), in the order the character build goes through them (00288500 with the iterator 0190fef0,
+/// whose filter 00282f70 leaves out the entries without an option).
+pub fn options(grid: &Grid, bytes: &[u8; 36], rolls: &[u8; 8]) -> Result<Vec<(u32, i8)>, String> {
+    let steps = active(grid, bytes, rolls)?;
+    let of = |&(n, step, variant): &(usize, usize, i64)| {
+        let node = &grid.nodes[n];
+        let there = variant >= 0 && node.variants.get(step).is_some_and(|c| variant < *c);
+        there.then(|| node.options.get(&(step, variant as usize))).flatten()
+    };
+    Ok(steps.iter().filter_map(of).flatten().copied().collect())
 }
 
 /// The entry a place names, in the variant its node picked (00285fd0).
@@ -223,6 +243,18 @@ mod tests {
     use super::*;
     use crate::gear::grids;
 
+    /// Grid 888 (Stormcaller): the options of the active steps, each with the ability it is for.
+    #[test]
+    fn options_name_their_ability() {
+        let grid = &grids()[888];
+        let mut bytes = [0u8; 36];
+        assert_eq!(options(grid, &bytes, &[0; 8]).unwrap(), vec![]);
+        (bytes[2], bytes[3], bytes[1]) = (1, 1, 1);
+        assert_eq!(options(grid, &bytes, &[0; 8]).unwrap(), vec![(0x6669df9f, 13), (0x863afaa0, 2), (0x9118dea8, 8)]);
+        // an exotic's: 234 grids have some, the subclasses' nine among them
+        assert_eq!(grids().iter().filter(|g| g.nodes.iter().any(|n| !n.options.is_empty())).count(), 234);
+    }
+
     /// The cases tests/replay/verify_backend_slots.py ran through the original 00284290
     /// (D1_SLOTS_REPLAY: a directory with cases.json; results.json is written there).
     #[test]
@@ -259,6 +291,7 @@ mod tests {
                     variants: n.variants.clone(),
                     gives: Default::default(),
                     costs: Default::default(),
+                    options: Default::default(),
                     auto: None,
                     set: None,
                     slots: n.slots.iter().filter(|(_, _, e)| !e.is_empty()).map(|(k, v, e)| {

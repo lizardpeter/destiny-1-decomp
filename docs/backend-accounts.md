@@ -198,8 +198,29 @@ profile's own equipment once, as the item screens do for a comparison (`0054fcc0
 and the build read the ability ids `37 2 8 3 13` from the active character's subclass (grid 888), the ones the
 backend computed; the client's empty slot (`0295b53c`) holds `{-1, -1, -1}`. With the slots served the client
 also spawns into the Earth patrol (`D1_LAUNCH_ACTIVITY=93`). The build does not run in orbit or in the patrol on
-its own (its callers are the item comparison `005539f0` and `00a98fe0`), so where a spawned Guardian's abilities
-come from is not traced.
+its own (its callers are the item comparison `005539f0` and `00a98fe0`): **a spawned Guardian's abilities are the
+loadout's**, which the server fills ("The loadout's abilities", below).
+
+### The loadout's abilities
+
+The build that `00288500` writes is a loadout (`0x80801855`), so it is also the rule for the one the server sends in
+the peer character. Two of its members used to be left out:
+
+- member 4 (`+0x10`, 5 x `{i8 ability id, 16 x u32 option}`, 0x44 bytes each): the ids of the equipped subclass's
+  five slots, each with the options of all worn items' active steps that are for that ability;
+- member 5 (`+0x164`, 32 x u32): the options for no ability (-1), the character's own.
+
+An option is a slot entry's u32 at `+0` (`811c9dc5` none), the ability it is for the i8 at `+4` (`talent_grids.tsv`,
+`options`; 234 of 1,405 grids have some, so an exotic can change an ability). The items go in equipment slot order and
+their steps as in the slots' walk (iterator `0190fef0`, filter `00282f70`). `gear::abilities` does this.
+
+Without them every Guardian on this backend had no grenade, melee or super, in every activity: the screen showed no
+icons, and a press on R1 or L1 asked for no action at all (seen by breaking on the start of each `c_action_impl_*`).
+A relic in the hands did not strike either. **Seen in the game** with them (activity 15, the Stormcaller of grid 888):
+both icons, a grenade thrown, a melee, and Crota's sword swung ([mission-scripts.md](mission-scripts.md), "Crota's End").
+Not tried: the super, jumps, the other eight subclasses, an exotic's option.
+
+Still left out: member 7 (`+0x6E8`, 8 x `{i8 progression, i64}`: records that run out at a time) and members 1 to 3.
 
 ## Items the backend makes
 

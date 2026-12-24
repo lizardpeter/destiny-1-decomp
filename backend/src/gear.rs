@@ -75,6 +75,9 @@ pub struct GridNode {
     /// the slot entries of a step's variants, by (step, variant), for the grids whose entries
     /// name anything (grid_slots: what fills an item's ability slots)
     pub slots: HashMap<(usize, usize), Vec<crate::grid_slots::SlotEntry>>,
+    /// what a step's variants change about the abilities, by (step, variant): (option hash, the ability's
+    /// id or -1) (grid_slots::options)
+    pub options: HashMap<(usize, usize), Vec<(u32, i8)>>,
     /// for a node that activates by itself (flags bits 0-2), what it needs (grid_init)
     pub auto: Option<crate::grid_init::Auto>,
 }
@@ -132,6 +135,7 @@ pub fn grids() -> &'static [Grid] {
                         costs: HashMap::new(),
                         set: f.get(4).filter(|&&x| x != "-").map(|x| u32::from_str_radix(x, 16).expect("set")),
                         slots: HashMap::new(),
+                        options: HashMap::new(),
                         auto: None,
                     }
                 });
@@ -169,6 +173,16 @@ pub fn grids() -> &'static [Grid] {
                         crate::grid_slots::SlotEntry { id: v[0], slot: v[1], refers: [v[2], v[3], v[4]] }
                     });
                     nodes[at[0]].slots.insert((at[1], at[2]), entries.collect());
+                }
+                // `node.step.variant:option,ability;...`
+                for cell in r.get("options").copied().unwrap_or_default().split_whitespace() {
+                    let (at, options) = cell.split_once(':').expect("options");
+                    let at: Vec<usize> = at.split('.').map(|x| x.parse().expect("place")).collect();
+                    let options = options.split(';').map(|o| {
+                        let (hash, ability) = o.split_once(',').expect("option");
+                        (u32::from_str_radix(hash, 16).expect("option hash"), ability.parse().expect("ability"))
+                    });
+                    nodes[at[0]].options.insert((at[1], at[2]), options.collect());
                 }
                 // `node:levels:lists:block`
                 for cell in r.get("activation").copied().unwrap_or_default().split_whitespace() {
@@ -642,6 +656,48 @@ fn equipped(items: &[crate::account::Item]) -> impl Iterator<Item = (&crate::acc
     items.iter().filter(|i| i.equipped).filter_map(|i| by_hash(i.hash).map(|row| (i, row)))
 }
 
+/// The equipped subclass's five abilities (their ids, -1: none) with up to 16 options each, and up to 32 options
+/// that are the character's own: what the character build (00288500) works out from the worn items' talent grids.
+/// The game never runs that for the player it spawns; it takes the loadout's word (members 4 and 5).
+type Abilities = ([(i8, Vec<u32>); 5], Vec<u32>);
+
+pub fn abilities(items: &[crate::account::Item]) -> Abilities {
+    let mut worn: Vec<(usize, &Grid, [u8; 36], [u8; 8], Option<[crate::grid_slots::Place; 5]>)> = equipped(items)
+        .filter_map(|(inst, row)| {
+            let slot = EQUIPMENT_SLOTS.iter().position(|s| row.slot == Some(*s))?;
+            let grid = grids().get(row.talent_grid? as usize)?;
+            let rep = inst.reported.as_ref()?;
+            let (nodes, rolls) = instance_of(row, grid, rep).ok()?;
+            Some((slot, grid, nodes, rolls, rep.slots))
+        })
+        .collect();
+    worn.sort_by_key(|w| w.0);
+    let mut ids = [-1i8; 5];
+    // (the subclass is the first equipment slot)
+    if let Some((_, grid, nodes, rolls, had)) = worn.iter().find(|w| w.0 == 0) {
+        match ability_slots(grid, nodes, rolls, *had) {
+            Ok(slots) => ids = crate::grid_slots::ids(grid, rolls, &slots),
+            Err(e) => tracing::warn!("the equipped subclass has no abilities: {e}"),
+        }
+    }
+    let mut each = ids.map(|id| (id, Vec::new()));
+    let mut own = Vec::new();
+    for (_, grid, nodes, rolls, _) in &worn {
+        for (option, ability) in crate::grid_slots::options(grid, nodes, rolls).unwrap_or_default() {
+            if ability == -1 {
+                own.push(option);
+                continue;
+            }
+            for (_, options) in each.iter_mut().filter(|(id, _)| *id == ability) {
+                options.push(option);
+            }
+        }
+    }
+    each.iter_mut().for_each(|(_, o)| o.truncate(16));
+    own.truncate(32);
+    (each, own)
+}
+
 /// A loadout value (0x80801855) with the character's equipped items, in equipment slot order;
 /// each entry names its inventory item by instance id (item_values).
 pub fn loadout_value(items: &[crate::account::Item], level: i64, stats: &[(u32, i32)]) -> Value {
@@ -681,6 +737,15 @@ pub fn loadout_value(items: &[crate::account::Item], level: i64, stats: &[(u32, 
     // member 0 (i32): the character's level, as the character screen's list shows it (checked
     // on screen with a distinct value)
     m[0] = Some(Int(level));
+    // members 4 (+0x10, 5 x {i8 ability, 16 x u32 option}) and 5 (+0x164, 32 x u32 option): what the Guardian can
+    // do. Without them it had no grenade, melee or super, and a relic in its hands did not strike.
+    let options = |of: &[u32], len: usize| {
+        let hash = |i: usize| of.get(i).copied().unwrap_or(crate::sensor::NONE_HASH as u32);
+        Some(Array((0..len).map(|i| Some(Int(hash(i) as i64))).collect()))
+    };
+    let (each, own) = abilities(items);
+    m[4] = Some(Array(each.iter().map(|(id, of)| Some(Struct(vec![Some(Int(*id as i64)), options(of, 16)]))).collect()));
+    m[5] = options(&own, 32);
     m[6] = Some(Array(entries));
     // member 12 (+0x808, 0x80804703: 16 x {i8 stat index, i32 value}, -1 = unused): the
     // character's own stats (Light, defense, armor, ...), by their row in the stat table
@@ -892,7 +957,7 @@ mod tests {
     /// two of one exclusive set.
     #[test]
     fn node_requests() {
-        let node = |steps, roll, flags, set| GridNode { steps, roll, flags, variants: vec![1; steps], gives: HashMap::new(), costs: HashMap::new(), set, slots: HashMap::new(), auto: None };
+        let node = |steps, roll, flags, set| GridNode { steps, roll, flags, variants: vec![1; steps], gives: HashMap::new(), costs: HashMap::new(), set, slots: HashMap::new(), options: HashMap::new(), auto: None };
         let grid = Grid {
             hash: 9,
             nodes: vec![node(1, None, 0, None), node(3, Some(0), 0, None), node(3, None, 0, None), node(1, None, 4, None),
@@ -977,7 +1042,7 @@ mod stat_tests {
 
     #[test]
     fn grid_bytes() {
-        let node = |steps, roll, variants: &[i64]| GridNode { steps, roll, flags: 0, variants: variants.to_vec(), gives: HashMap::new(), costs: HashMap::new(), set: None, slots: HashMap::new(), auto: None };
+        let node = |steps, roll, variants: &[i64]| GridNode { steps, roll, flags: 0, variants: variants.to_vec(), gives: HashMap::new(), costs: HashMap::new(), set: None, slots: HashMap::new(), options: HashMap::new(), auto: None };
         let grid = Grid {
             hash: 7,
             nodes: vec![

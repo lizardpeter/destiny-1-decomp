@@ -418,6 +418,12 @@ pub mod tests {
             assert!(matches!(&data[1], Some(Value::Array(l)) if l.len() == 5));
         }
         assert_eq!(abilities, vec![(true, 133, [28, 15, 7, 9, 13]), (true, 135, [22, 10, 16, 6, 13]), (true, 888, [37, 2, 8, 3, 13])]);
+        // the same abilities go into each character's loadout, and the subclass's upgrades with them
+        for (c, want) in a.characters.iter().zip([[28, 15, 7, 9, 13], [22, 10, 16, 6, 13], [37, 2, 8, 3, 13]]) {
+            let (each, _) = crate::gear::abilities(&c.items);
+            assert_eq!(each.each_ref().map(|e| e.0), want);
+            assert!(each.iter().filter(|e| !e.1.is_empty()).count() >= 3, "{each:?}");
+        }
         // the loadout's perk lists: the active perks the game simulates, by perk table row
         let Value::Struct(m) = crate::gear::loadout_value(&a.characters[0].items, 40, &[]) else { panic!() };
         let rows = |i: usize| match &m[i] {

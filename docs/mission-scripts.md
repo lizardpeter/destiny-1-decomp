@@ -712,9 +712,12 @@ start, the last from its own slice set (32) with scripts cut down to it.
   a second one came out of the closet and fought.
 - **Only the relic can kill Crota.** His health is 22,500 and his shield 750. Shots take from the shield (2.2 at 90 m),
   which fills again. Broken, it stays down a while and comes back full. With the shield held at 0 by the test program,
-  shots took nothing from his health.
-- **Not working: the relic does not swing.** Neither trigger nor either shoulder button makes the holder attack. So Crota
-  cannot be killed yet, and the end of the raid has not been seen; in the simulated client his death completes it.
+  shots took nothing from his health; one slam of the sword took 12.3% of it.
+- **The relic did not strike** at first: the loadout named no abilities, so the Guardian had no melee, grenade or super
+  either ([backend-accounts.md](backend-accounts.md), "The loadout's abilities"). It does now (R2 is the slam).
+- **The end.** Crota was killed with the sword (his health brought to 10% and his shield held at 0 by the test program):
+  he broke apart, "Mission Complete, Crota's End" came up, the activity paid (an item, 250 Glimmer, 2,500 XP) and after
+  30 s the game went to the rewards screens.
 - **Not in the backend: wipes and respawn points.** 51 phases of the scripts are `@hard_wipe` (everybody dead starts the phase
   again) and seven set a respawn point; the host does neither. Dying in Crota's hall can put the player at the far side of
   the bridge, where slice set 32 begins.
@@ -865,7 +868,7 @@ that draws about one picture a second. Not seen: the later ships, and the missio
 
 ## Not yet done
 
-- Wipes (`@hard_wipe`), `set_respawn_point`, and the relic's attack: "Crota's End, seen in the game".
+- Wipes (`@hard_wipe`) and `set_respawn_point`: "Crota's End, seen in the game".
 
 - The engine side: the native libraries the scripts import (`native.activitylib`, `native.bundlelib`,
   `native.spasahalib`) and the binding of `*_d_execute_impl` functions are in the executable; none of it is

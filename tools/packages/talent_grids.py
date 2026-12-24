@@ -47,6 +47,10 @@ docs/investment.md, "Talent grids"):
                      +0x00, 0x10 bytes each): i8 id at +0xb (-1: none), i8 slot at +0xc, and the i8 node / step /
                      entry at +8 / +9 / +10 of the entry this one refers to (-1: none). The ids of the entries on
                      an item's active steps fill its five ability slots (instance member 1, 00284290)
+    options          what the variants change about the abilities, for every grid (an exotic's perk on a grenade, say),
+                     one cell per variant with any: `node.step.variant:options`, `;`-separated `option,ability`:
+                     the same slot entries' u32 hash at +0 (hex) and the i8 at +4, the id of the ability it is for,
+                     -1 for one that is the character's. The character build (00288500) lists them by ability
     rolls            the grid's roll table (TagArray at +0x20, 8 bytes each), `/`-separated: the byte at +4 of each
                      row, the largest value grid instance init (00283b20) rolls for that roll byte
     progression      the grid's i16 at +0x30: the progression of the instance's own record (instance +0xc)
@@ -76,7 +80,7 @@ INVESTMENT = ROOT / "analysis" / "ps4-0133" / "investment"
 GRID_LIST = 0x80a5e227
 GRID_CLASS = 0x80801963
 NO_SET = 0x811C9DC5
-COLUMNS = ["index", "hash", "tag", "nodes", "stats", "choices", "costs", "slots", "rolls", "progression",
+COLUMNS = ["index", "hash", "tag", "nodes", "stats", "choices", "costs", "slots", "options", "rolls", "progression",
            "activation"]
 
 
@@ -175,6 +179,24 @@ def slots(data):
     return out if named else []
 
 
+def options(data):
+    """[(node, step, variant, [(option hash, ability)])] for the variants with slot entries that carry an option: the
+    u32 at +0 (811c9dc5: none) and the i8 at +4, the id of the ability it is for (-1: the character itself)."""
+    count, start = tag_array(data, 0x10)
+    out = []
+    for i in range(count):
+        steps, first = tag_array(data, start + 0x40 * i + 0x18)
+        for k in range(steps):
+            variants, v0 = tag_array(data, first + 0x90 * k)
+            for v in range(variants):
+                n, e0 = tag_array(data, v0 + 0x58 * v)
+                found = [struct.unpack_from("<Ib", data, e0 + 0x10 * e) for e in range(n)]
+                found = [e for e in found if e[0] != 0x811C9DC5]
+                if found:
+                    out.append((i, k, v, found))
+    return out
+
+
 def expressions(data, at):
     """The unlock expressions of the TagArray at `at` (0x10 each), each [(opcode, operand)] (8 bytes per op)."""
     n, s = tag_array(data, at)
@@ -225,6 +247,7 @@ def table(list_data, read):
         named = [f"{i}.{k}.{v}:" + ";".join(",".join(map(str, e)) for e in entries) for i, k, v, entries in slots(blob)]
         rows.append({"index": index, "hash": h, "tag": f"{tag:08x}", "nodes": " ".join(cells), "stats": " ".join(gives),
                      "choices": blob[0x32], "costs": " ".join(paid), "slots": " ".join(named),
+                     "options": " ".join(f"{i}.{k}.{v}:" + ";".join(f"{o:08x},{a}" for o, a in e) for i, k, v, e in options(blob)),
                      "rolls": "/".join(str(blob[o + 4]) for o in [tag_array(blob, 0x20)[1] + 8 * k
                                                                   for k in range(tag_array(blob, 0x20)[0])]),
                      "progression": struct.unpack_from("<h", blob, 0x30)[0],
