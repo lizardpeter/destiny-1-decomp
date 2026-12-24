@@ -218,7 +218,6 @@ struct HostThread {
     std::string name;
     ThreadEntry entry = nullptr;
     void* arg = nullptr;
-    void* tcb = nullptr;
     int priority = 700;
     uint64_t affinity = 0x7F;
     void* ret = nullptr;
@@ -234,8 +233,6 @@ static void* thread_start(void* p) {
     auto* t = static_cast<HostThread*>(p);
     t_self = t;
     register_guest_thread(t->name.c_str());
-    t->tcb = tls_create_thread_block();
-    tls_set_current(t->tcb);
     if (!t->name.empty()) os::set_thread_name(t->name.c_str());
     t->ret = reinterpret_cast<void*>(d1_call_guest_exitable(reinterpret_cast<const void*>(t->entry),
                                                             reinterpret_cast<uint64_t>(t->arg), &t_exit_sp));

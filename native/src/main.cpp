@@ -91,8 +91,6 @@ extern "C" D1_SYSV void d1_program_exit() {
 using ModuleStart = int (*)(uint64_t args, const void* argp, void* param);
 
 void* main_thread(void*) {
-    void* tcb = tls_create_thread_block();
-    tls_set_current(tcb);
     host_thread_self_named("main");
     register_guest_thread("main");
     auto& mods = rt().modules;

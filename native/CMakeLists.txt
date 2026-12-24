@@ -123,6 +123,7 @@ add_executable(d1-native
   src/main.cpp
   src/loader.cpp
   src/runtime.cpp
+  src/game_tls.cpp
   src/pc_libc_imports.cpp
   src/pc_libc_printf.cpp
   src/pc_libc_strtod.cpp
@@ -481,11 +482,11 @@ add_executable(pc-libc-wide-test tests/pc_libc_wide_test.cpp)
 target_include_directories(pc-libc-wide-test PRIVATE src)
 add_test(NAME pc-libc-wide COMMAND pc-libc-wide-test)
 
-add_executable(pc-guest-tls-test tests/pc_guest_tls_test.cpp)
-target_include_directories(pc-guest-tls-test PRIVATE src)
-target_link_libraries(pc-guest-tls-test PRIVATE Threads::Threads)
-add_test(NAME pc-guest-tls COMMAND pc-guest-tls-test)
-set_tests_properties(pc-guest-tls PROPERTIES TIMEOUT 60)
+add_executable(game-tls-test tests/game_tls_test.cpp src/game_tls.cpp)
+target_include_directories(game-tls-test PRIVATE src ../include)
+target_link_libraries(game-tls-test PRIVATE Threads::Threads)
+add_test(NAME game-tls COMMAND game-tls-test)
+set_tests_properties(game-tls PROPERTIES TIMEOUT 60)
 
 add_executable(pc-thread-keys-test tests/pc_thread_keys_test.cpp)
 target_include_directories(pc-thread-keys-test PRIVATE src)

@@ -35,8 +35,6 @@ Runtime& rt() { static Runtime r; return r; }
 struct HostThread {};
 HostThread* host_thread_self_named(const char*) { static HostThread t; return &t; }
 void register_guest_thread(const char*) {}
-void* tls_create_thread_block() { return nullptr; }
-void tls_set_current(void*) {}
 void log(const char*, ...) {}
 namespace os { void set_thread_name(const char*) {} }
 int to_ps4_errno(int e) { return pc_io::freebsd_errno({e, std::generic_category()}); }

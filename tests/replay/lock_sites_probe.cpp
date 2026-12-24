@@ -8,8 +8,6 @@
 
 namespace d1 {
 void log(const char*, ...) {}
-void* tls_create_thread_block() { return nullptr; }
-void tls_set_current(void*) {}
 void register_guest_thread(const char*) {}
 std::string describe_addr(uint64_t) { return {}; }
 extern "C" D1_SYSV uint64_t d1_call_guest_exitable(const void*, uint64_t, uint64_t*) { return 0; }

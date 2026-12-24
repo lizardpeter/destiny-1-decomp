@@ -145,7 +145,6 @@ static PrereqFn g_prereq_orig = nullptr;
 static D1_SYSV uint32_t prereq_bypass(void* state, uint32_t prereq, void* ctx, int32_t* reason) {
     uint32_t r = g_prereq_orig(state, prereq, ctx, reason);
     // 1 = still waiting: log which prerequisite a state is stuck on (once per change)
-    // (no thread_local here: game threads run with the guest's TLS)
     static std::atomic<uint32_t> last_waiting{~0u};
     if (r == 1 && last_waiting.exchange(prereq) != prereq) log("prerequisite %u waiting", prereq);
     if (r == 2) {

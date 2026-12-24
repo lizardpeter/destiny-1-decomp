@@ -18,6 +18,7 @@ extern "C" D1_SYSV uint64_t d1_call_guest(const void* fn, uint64_t a0, uint64_t,
     return 0;
 }
 namespace d1 {
+std::string describe_addr(uint64_t) { return "?"; }
 void log(const char* fmt, ...) {
     va_list a;
     va_start(a, fmt);
@@ -113,6 +114,11 @@ int main() {
     CHECK(import("setjmp") && import("longjmp") && !import("fopen"));
     auto* need = static_cast<uint32_t*>(native_process_import(nid_of("Need_sceLibc"), true));
     CHECK(need && *need == 1 && !native_process_import(nid_of("exit"), true));
+
+    auto* guard = static_cast<uint64_t*>(native_process_import(nid_of("__stack_chk_guard"), true));
+    CHECK(guard && *guard && !(*guard & 0xff) && import("__stack_chk_fail"));
+    const uint64_t first = *guard;
+    CHECK(native_process_import(nid_of("__stack_chk_guard"), true) == guard && *guard == first);
 
     for (uint64_t i = 0; i < 1000; ++i) CHECK(cxa(reinterpret_cast<const void*>(&record), i, nullptr) == 0);
     CHECK(g_at_exit(reinterpret_cast<const void*>(&adds_another)) == 0);

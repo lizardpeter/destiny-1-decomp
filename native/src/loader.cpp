@@ -89,7 +89,7 @@ Module load_module(const std::string& path, uint64_t base) {
         } else if (p.type == PT_SCE_DYNLIBDATA) {
             dlib = p.off;
         } else if (p.type == PT_TLS) {
-            m.tls_init = base + p.va; m.tls_filesz = p.fs; m.tls_memsz = p.ms;
+            m.tls_filesz = p.fs; m.tls_memsz = p.ms;
             m.tls_align = p.align ? p.align : 1;
         } else if (p.type == PT_SCE_PROCPARAM) {
             m.proc_param = base + p.va; m.proc_param_size = p.fs;

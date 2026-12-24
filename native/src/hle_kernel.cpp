@@ -1,4 +1,4 @@
-// The host memory the port hands to the engine and what the renderer asks of it, and the stack guard the original code checks.
+// The host memory the port hands to the engine and what the renderer asks of it.
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -232,15 +232,5 @@ uint64_t guest_region_extent(uint64_t addr) {
     static thread_local RegionExtentCache cache;
     return cache.lookup(addr, g_regions_gen, g_mem_mutex, g_regions);
 }
-
-// ------------------------------------------------------------------ the stack guard
-static uint64_t g_stack_chk_guard = 0x2B992DDFA23249D6ull;
-HLE_OBJ("__stack_chk_guard", g_stack_chk_guard)
-
-[[noreturn]] static void ps4_stack_chk_fail() {
-    log("__stack_chk_fail called from guest: stack corruption");
-    _exit(134);
-}
-HLE("__stack_chk_fail", ps4_stack_chk_fail)
 
 }  // namespace d1

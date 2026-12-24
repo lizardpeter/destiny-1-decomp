@@ -12,9 +12,9 @@ Sony handle tables) is an emulation layer, however thin, and is counted as such.
 
 | | relocations | what it is |
 |---|---|---|
-| native C and C++ runtime | 3,250 | everything the executable imports as `libc`, none of it from `libc.prx`: see "libc and the C++ runtime". 2,633 rows are type_info vtables, 487 pure-virtual slots |
-| retired | 513 | imports whose only callers are replaced (or, for the last 15, the locks', whose every call is pointed elsewhere: P0123), bound to entries that stop the game with the import's name: the sceLibcMspace* API (P0066), the kernel's direct-memory, virtual-range and memory-query calls (P0063, P0066, P0072), its clock and thread-naming calls (P0075, P0076), nine FIOS and three temporary-storage imports of the engine's platform file layer (P0077), the kernel's write, lseek, truncate and rmdir of the descriptor file API (P0079), the eight scePad imports of the gamepad module (P0081), Wwise's six sceAudioOut and eleven sceAjm imports (P0085), video out's two colour calls (P0088), eleven of the system software's: four message dialog, five system service, common dialog, and sceGnmSubmitDone, whose last caller was the crash screen (P0095), the keyboard dialog's five (P0096), one of the trophy library's (P0097), 24 of the sign-in's (P0101, P0105), all of AppContent and PlayGo (P0104), the core dump's and the exception handlers' (P0108), the sockets: 14 of POSIX's and 27 of libSceNet's (P0103, P0107), and all that only NP Toolkit, the store and the console's screens used: 171, among them all of NpMatching2, NpScore, NpTus, NpTrophy, NpUtility, NpWebApi and NpCommerce (P0102, P0106), web requests (P0109, P0110), the last 13 of FIOS, Havok's (P0111), the kernel's files, semaphores, event flags, threads and clocks (P0113 to P0120) |
-| HLE (Sony APIs reimplemented) | 23 | the thread-local lookup, the compiler's stack check, and two of the Gnm driver's |
+| native C and C++ runtime | 3,252 | everything the executable imports as `libc`, none of it from `libc.prx`: see "libc and the C++ runtime". 2,633 rows are type_info vtables, 487 pure-virtual slots |
+| retired | 514 | imports whose only callers are replaced (or, for the 15 of the locks, whose every call is pointed elsewhere: P0123; `__tls_get_addr` has none), bound to entries that stop the game with the import's name: the sceLibcMspace* API (P0066), the kernel's direct-memory, virtual-range and memory-query calls (P0063, P0066, P0072), its clock and thread-naming calls (P0075, P0076), nine FIOS and three temporary-storage imports of the engine's platform file layer (P0077), the kernel's write, lseek, truncate and rmdir of the descriptor file API (P0079), the eight scePad imports of the gamepad module (P0081), Wwise's six sceAudioOut and eleven sceAjm imports (P0085), video out's two colour calls (P0088), eleven of the system software's: four message dialog, five system service, common dialog, and sceGnmSubmitDone, whose last caller was the crash screen (P0095), the keyboard dialog's five (P0096), one of the trophy library's (P0097), 24 of the sign-in's (P0101, P0105), all of AppContent and PlayGo (P0104), the core dump's and the exception handlers' (P0108), the sockets: 14 of POSIX's and 27 of libSceNet's (P0103, P0107), and all that only NP Toolkit, the store and the console's screens used: 171, among them all of NpMatching2, NpScore, NpTus, NpTrophy, NpUtility, NpWebApi and NpCommerce (P0102, P0106), web requests (P0109, P0110), the last 13 of FIOS, Havok's (P0111), the kernel's files, semaphores, event flags, threads and clocks (P0113 to P0120) |
+| HLE (Sony APIs reimplemented) | 20 | Gnm and event queues: the renderer's |
 | logging stubs | 2 | not called |
 
 Relocations into libc.prx over time: 3,223 before the allocator step (P0066); 3,204 after it; 2,707 after the C++ ABI and math entries; 2,692 after rand, qsort, the conversions, the string formatters and strtod; 0 now.
@@ -181,7 +181,10 @@ Wwise's (238) and 54 of Havok's (`00c35xxx`..`00c3dxxx` and the cloth), which st
 1,120 calls and jumps to a mutex or condition variable of the console's becomes a direct call of the PC's (P0123, `lock_sites.cpp`;
 the table is `tools/lock_sites.py`'s, checked against the executable's bytes). A mutex's kind is fixed at the call that makes it, where
 the code sets it in plain sight; the console's attribute objects are gone. The results those calls give are 0 or -1: nobody in the
-code looks at more. The TLS emulation (`pc_guest_tls.h`: 2,542 accesses to 45 slots, all the same 16 bytes) has a plan there too.
+code looks at more. The game's 45 thread_local
+variables are thread_locals of this program (P0122, `game_tls.h`): on Linux the original's 2,542 accesses run as they are, on the
+offsets a linker would have given them; on Windows, whose threads have no such pointer in FS, each reads one of the system's own
+thread slots instead. The compiler's stack guard is random at every start, and a smashed stack goes to the crash report.
 
 ## Files and IO
 
@@ -291,7 +294,7 @@ No service is answered behind the console's imports any more.
    the direct-memory and memory-query emulation deleted.
 2. libc.prx removed (done): the C and C++ runtime is native, no Sony module is loaded.
 3. Threads, locks, events and clocks: the engine's (P0075, P0076) and the middleware's (P0113 to P0119) are done. The locks
-   inlined in Wwise and Havok (P0123): done. Left: the TLS emulation.
+   inlined in Wwise and Havok (P0123); the thread_locals (P0122): done.
 4. Files: the engine's platform file layer (P0077), descriptor file API (P0079), directory walker and
    storage roots (P0080) on the PC file device (done), the add-on content and PlayGo (P0104), the
    middleware's (P0111, P0113): done.

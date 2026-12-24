@@ -1,6 +1,5 @@
-// Linker, import thunks, call tracing, TLS and crash reporting.
+// Linker, import thunks, call tracing and crash reporting.
 #include "runtime.h"
-#include "pc_guest_tls.h"
 #include "guest_call4_asm.h"
 #include "host_heap.h"
 #include "d1/image.h"
@@ -11,7 +10,6 @@
 #include <windows.h>
 #include "crash_filter.h"
 #else
-#include <asm/prctl.h>
 #include <pthread.h>
 #include <dlfcn.h>
 #include <signal.h>
@@ -33,6 +31,7 @@
 #include <stdexcept>
 #include <unordered_map>
 
+#include "game_tls.h"
 #include "hle.h"
 #include "pc_libc_process.h"
 #include "nid.h"
@@ -296,110 +295,6 @@ d1_guest_exit:
     mov %rsi, %rax
     jmp 1b
 )");
-
-// ------------------------------------------------------------------ TLS
-// PS4 (FreeBSD amd64, TLS variant II): fs:[0] is the TCB self-pointer and the main
-// executable's static TLS block sits immediately below the TCB. Guest code reads the
-// TCB with `mov r64, fs:[0]`. On Linux the loader rewrites that prefix to GS (glibc keeps
-// FS) and GS points at the TCB. On Windows GS is the thread environment block, so the
-// instruction becomes `mov r64, gs:[TlsSlots + 8*slot]`, a TlsAlloc slot holding the TCB:
-// same length, no call, no stack use.
-struct Tcb {
-    Tcb* self;
-    void* dtv;
-    uint64_t reserved[30];
-};
-static uint64_t g_static_tls_size = 0;
-static pc_tls::Image tls_image(const Module& m) {
-    return {reinterpret_cast<const void*>(m.tls_init), m.tls_filesz, m.tls_memsz, m.tls_align};
-}
-#if D1_WINDOWS
-static DWORD g_tls_slot = TLS_OUT_OF_INDEXES;
-static uint32_t tls_slot_disp() {  // gs-relative offset of the slot in the TEB
-    if (g_tls_slot == TLS_OUT_OF_INDEXES) {
-        g_tls_slot = TlsAlloc();
-        if (g_tls_slot >= 64) {
-            if (g_tls_slot != TLS_OUT_OF_INDEXES) TlsFree(g_tls_slot);
-            g_tls_slot = TLS_OUT_OF_INDEXES;
-            throw std::runtime_error("no low TLS slot free for the guest TCB");
-        }
-    }
-    return 0x1480 + g_tls_slot * 8;
-}
-#endif
-static thread_local pc_tls::DynamicBlocks* t_dtv = nullptr;
-static thread_local Tcb* t_tcb = nullptr;
-
-void* tls_create_thread_block() {
-    const Module& exe = rt().modules[0];
-    // Static TLS size is published once by link_all, before guest threads start.
-    auto block = std::make_unique<pc_tls::StaticBlock>(tls_image(exe), sizeof(Tcb));
-    if (block->extent() != g_static_tls_size) throw std::logic_error("TLS layout mismatch");
-    auto* tcb = new (block->tcb()) Tcb{};
-    tcb->self = tcb;
-    // Preserve the transitional process lifetime: host pthread-key destructors
-    // can enter guest code after the thread trampoline has returned.
-    (void)block.release();
-    return tcb;
-}
-
-void tls_set_current(void* tcb) {
-#if D1_WINDOWS
-    if (!TlsSetValue(g_tls_slot, tcb)) throw std::runtime_error("TlsSetValue failed");
-#else
-    if (syscall(SYS_arch_prctl, ARCH_SET_GS, reinterpret_cast<uint64_t>(tcb)) != 0)
-        throw std::runtime_error("arch_prctl(ARCH_SET_GS) failed");
-#endif
-    t_tcb = static_cast<Tcb*>(tcb);
-}
-
-// include/d1/image.h: the current guest thread's TCB (what the game reads at fs:[0]).
-void* guest_thread_pointer() { return t_tcb; }
-
-void tls_destroy_thread_block(void*) { /* leaked deliberately in the prototype */ }
-
-// __tls_get_addr(tls_index*): dynamic TLS for modules loaded after the executable.
-struct TlsIndex { uint64_t modid; uint64_t offset; };
-static void* tls_get_addr(TlsIndex* ti) {
-    if (!ti || !t_tcb || !ti->modid) return nullptr;
-    const auto& modules = rt().modules;
-    if (!modules.empty() && ti->modid == uint64_t(modules.front().tls_modid)) {
-        if (ti->offset >= modules.front().tls_memsz) return nullptr;
-        return reinterpret_cast<uint8_t*>(t_tcb) - g_static_tls_size + ti->offset;
-    }
-    for (const auto& m : modules) {
-        if (uint64_t(m.tls_modid) != ti->modid) continue;
-        try {
-            if (!t_dtv) t_dtv = new pc_tls::DynamicBlocks;
-            return t_dtv->get(ti->modid, ti->offset, tls_image(m));
-        } catch (const std::bad_alloc&) {
-            log("__tls_get_addr: allocation failed for module %llu", (unsigned long long)ti->modid);
-            return nullptr;
-        }
-    }
-    log("__tls_get_addr: unknown module id %llu", (unsigned long long)ti->modid);
-    return nullptr;
-}
-HLE("__tls_get_addr", tls_get_addr)
-
-static size_t patch_fs_tcb(Module& m) {
-    // 64 [48|4C] 8B <modrm mod=00 rm=100> 25 00 00 00 00   mov r64, qword ptr fs:[0]
-    size_t n = 0;
-    auto* p = reinterpret_cast<uint8_t*>(m.text_lo);
-    const size_t len = m.text_hi - m.text_lo;
-    for (size_t i = 0; i + 9 <= len; ++i) {
-        if (p[i] == 0x64 && (p[i + 1] == 0x48 || p[i + 1] == 0x4C) && p[i + 2] == 0x8B &&
-            (p[i + 3] & 0xC7) == 0x04 && p[i + 4] == 0x25 && !p[i + 5] && !p[i + 6] && !p[i + 7] && !p[i + 8]) {
-            p[i] = 0x65;  // FS -> GS
-#if D1_WINDOWS
-            const uint32_t disp = tls_slot_disp();
-            std::memcpy(p + i + 5, &disp, 4);
-#endif
-            ++n;
-        }
-    }
-    return n;
-}
 
 // ------------------------------------------------------------------ linker
 void* native_libc_leaf(const std::string& nid, bool include_math); // pc_libc_imports.cpp
@@ -962,6 +857,7 @@ static constexpr RetiredImport kRetired[] = {
     {"libSceSysmodule", "sceSysmoduleIsLoaded", "P0106", {0x22c0, 0x294bb0}},
     {"libSceSysmodule", "sceSysmoduleLoadModule", "P0106", {0x2120, 0x8a040, 0x2a6a00, 0x294bb0}},
     {"libSceSysmodule", "sceSysmoduleUnloadModule", "P0106", {0x22c0, 0x294bb0}},
+    {"libkernel", "__tls_get_addr", "P0122", {}},  // nobody's: every thread_local is the executable's own (game_tls.h)
     // The locks middleware takes inline: no caller replaced, but every call of these is made the PC's when the game is loaded
     // (lock_sites.h).
     {"libScePosix", "pthread_mutex_destroy", "P0123", {}},
@@ -1012,12 +908,8 @@ void link_all() {
     auto& mods = rt().modules;
     if (mods.empty()) throw std::runtime_error("no executable for TLS layout");
     const auto& exe = mods.front();
-    for (const auto& m : mods) tls_image(m).validate();
-    const uint64_t tls_align = std::max<uint64_t>(exe.tls_align, 16);
-    g_static_tls_size = pc_tls::round_up(exe.tls_memsz, tls_align);
-    int next_modid = 1;
-    for (auto& m : mods)
-        if (m.tls_memsz) m.tls_modid = next_modid++;
+    if (mods.size() != 1 || exe.tls_memsz != kGameTlsBytes || exe.tls_filesz || exe.tls_align > 64)
+        throw std::runtime_error("the executable isn't PS4 01.33's: other thread_local variables");
 
     // Exports from game-shipped modules: (nid, library) -> address
     std::map<std::pair<std::string, std::string>, uint64_t> exports;
@@ -1047,12 +939,6 @@ void link_all() {
             case 8:  // R_X86_64_RELATIVE
                 *where = m.base + r.addend;
                 continue;
-            case 16:  // R_X86_64_DTPMOD64
-                *where = uint64_t(m.tls_modid);
-                continue;
-            case 17:  // R_X86_64_DTPOFF64
-                *where = m.syms[r.sym].value + r.addend;
-                continue;
             case 1: case 6: case 7: break;  // 64, GLOB_DAT, JUMP_SLOT
             default:
                 log("%s: unsupported relocation type %u at +%#llx", m.name.c_str(), r.type, r.offset);
@@ -1074,7 +960,10 @@ void link_all() {
                 std::string key = m.name + "|" + nid + "|" + lib;
                 // (the executable's own imports only: another module's callers are not the executable's)
                 void* retired = &m == &mods.front() && !is_object ? retired_import_entry(lib, nid) : nullptr;
-                void* crt = lib == "libc" && !retired ? native_c_runtime(nid, is_object) : nullptr;
+                void* crt = retired              ? nullptr
+                            : lib == "libc"      ? native_c_runtime(nid, is_object)
+                            : lib == "libkernel" ? native_process_import(nid, is_object)  // (the compiler's stack guard)
+                                                 : nullptr;
                 if (lib == "libc" && !retired && !crt) {
                     auto nm = names.find(nid);
                     throw std::runtime_error("C runtime import without a native function: " + (nm != names.end() ? std::string(nm->second) : nid));
@@ -1135,10 +1024,12 @@ void link_all() {
         }
     }
     for (auto& m : mods) {
-        size_t p = patch_fs_tcb(m);
-        log("%-18s base %#llx size %#llx entry %s init %s tls(mod %d, %#llx bytes) fs:[0] patched %zu",
-            m.name.c_str(), m.base, m.size, m.entry ? describe_addr(m.entry).c_str() : "-",
-            m.init ? describe_addr(m.init).c_str() : "-", m.tls_modid, m.tls_memsz, p);
+        const char* why = "";
+        if (!game_tls_bind(reinterpret_cast<uint8_t*>(m.base), reinterpret_cast<const uint8_t*>(m.text_lo),
+                           reinterpret_cast<const uint8_t*>(m.text_hi), &why))
+            throw std::runtime_error(std::string("the executable isn't PS4 01.33's: ") + why);
+        log("%-18s base %#llx size %#llx entry %s init %s, %zu thread_locals", m.name.c_str(), m.base, m.size,
+            m.entry ? describe_addr(m.entry).c_str() : "-", m.init ? describe_addr(m.init).c_str() : "-", kGameTlsSlotCount);
     }
     log("imports: %zu native C and C++ runtime, %zu retired (callers replaced), %zu HLE, %zu unimplemented (logging stubs), "
         "%zu data placeholders, %zu game-module", n_crt, n_retired, n_hle, n_unimpl, n_obj, n_game);

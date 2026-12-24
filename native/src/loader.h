@@ -31,8 +31,7 @@ struct Module {
     uint64_t text_lo = 0, text_hi = 0;
     uint64_t eh_frame_hdr = 0;
     // TLS image
-    int tls_modid = 0;
-    uint64_t tls_init = 0, tls_filesz = 0, tls_memsz = 0, tls_align = 1;
+    uint64_t tls_filesz = 0, tls_memsz = 0, tls_align = 1;
     // SCE dynamic tables
     std::map<int, std::string> needed_modules, import_libs, export_libs;
     std::vector<Sym> syms;
