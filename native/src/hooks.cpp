@@ -1950,22 +1950,6 @@ static D1_SYSV bool can_spawn_hook(int32_t entity) {
 static D1_SYSV bool transport_started() { return true; }
 static D1_SYSV bool transport_failed() { return false; }
 
-// ---- job steal outside the job system (eboot+0xFAAC0)
-// Threads that wait for the GPU (Graphics Heartbeat's frame-counter wait at 0x7DD1CA) spin
-// through 0xFB860, which tries to run a pending job via 0xFAAC0. That dereferences the
-// calling thread's job context (TLS slot read by 0xFC520), which only job-system threads
-// have (set by 0xFAD30). On a console the GPU is usually done before the wait starts; with
-// a slower GPU the heartbeat crashes there (shadPS4 users see the same 0xFAAF4 fault).
-// Without a context, report "no job run" so the caller sleeps and polls again.
-using StealFn = D1_SYSV bool (*)();
-static StealFn g_steal_orig = nullptr;
-using JobContextFn = D1_SYSV void* (*)();
-static JobContextFn g_job_context = nullptr;
-static D1_SYSV bool steal_guard() {
-    if (!g_job_context()) return false;
-    return g_steal_orig();
-}
-
 // ---- world controller selection (eboot+0x52C020 -> 0x751EE0)
 // Modes: 0 SWC, 1 DWC, 2 EWC (c_editor_world_controller), 3 OWC (c_online_world_controller),
 // 4 AHWC (activity host; not built into the retail client). Retail picks EWC when the flag
@@ -3067,9 +3051,6 @@ void install_game_hooks() {
     const Module& exe = rt().modules[0];
     install_locks(exe);
     install_reconstructed(exe);
-    g_job_context = reinterpret_cast<JobContextFn>(exe.base + 0xFC520);
-    g_steal_orig = reinterpret_cast<StealFn>(hook_function(exe.base + 0xFAAC0, reinterpret_cast<const void*>(&steal_guard)));
-    if (!g_steal_orig) log("hooks: job-steal guard FAILED");
     if (const char* b = getenv("D1_BYPASS"); b && std::strstr(b, "prereq")) {
         g_prereq_orig = reinterpret_cast<PrereqFn>(hook_function(exe.base + 0x792ED0, reinterpret_cast<const void*>(&prereq_bypass)));
         log("hooks: bootflow prerequisite bypass %s", g_prereq_orig ? "on" : "FAILED");

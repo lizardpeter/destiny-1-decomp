@@ -8,6 +8,7 @@
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -121,6 +122,7 @@ void sleep_us(uint64_t us) {
     while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {}
 }
 
+void background_thread() { setpriority(PRIO_PROCESS, id_t(syscall(SYS_gettid)), 19); }
 void set_thread_name(const char* name) {
     char n[16];
     std::strncpy(n, name, 15);

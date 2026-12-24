@@ -2840,3 +2840,18 @@ The slots (slot, offset, functions):
 - A build whose malloc family has canaries around every block, a pattern in new ones, and freed ones kept, filled and looked at again ran from the start into
   the world: no write past an end, no write after a free, no double free, and nothing that depends on fresh memory being zero.
   (The engine's arenas and pools within larger blocks aren't covered by that.)
+
+## 2026-12-23: the job system
+
+- Eight workers: "job #0" takes only the two queues of urgent jobs, #1 to #3 the eight ordinary ones, "async_job" #0/#1 and #2/#3 two of their own each.
+  So at most three ordinary jobs ran at a time, whatever the CPU. Every worker woke 1000 times a second, and every job woke all eight.
+- Measured in the Earth patrol on two cores (at 0.6 frames a second, so mostly at rest): the workers slept and woke 7,900 times a second and took 8.4% of a
+  core; with P0143 390 times and 3.5%. A job for a sleeping worker is done and its maker awake again in 25 us (Linux), 5 to 10 us
+  while a worker is still looking. What five workers in place of three are worth in frames is not measured: two cores can't show it.
+- A job gets its worker's number (+0x40 of what it is given) and tables are indexed by it. With seven workers for ordinary jobs the game crashed at
+  the character screen: a view was drawn on the seventh of six graphics devices. Who uses the number: `007e3a20` (graphics devices, 6), `00232b30`
+  (physics, 12), `0083c0e0` (visibility: only a mark), `000fc4e0`'s callers (physics; cloth, 16), Havok's hkThreadNumber (its job queue's list of 6, `00c3b950`).
+- Two faults of the console's, both rare: B0279 (a full table is written past its end) and B0280 (a dependency lost when the other job ends
+  at the wrong moment: the waiting job never runs). B0280 is the kind of hang that comes with more cores.
+- The check of the shaders on the first start (for the log only) runs as a background thread: it gets the processor and the disk only when nothing
+  else wants them.

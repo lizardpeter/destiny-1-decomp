@@ -281,6 +281,7 @@ bool build_object(const ShaderEntry& e, BuiltShader& b) {
 }  // namespace d1::pkg
 
 #include "../gfx/check/shader_check.h"
+#include "os.h"
 #include "../gfx/nrender.h"
 #include "../gfx/recompile.h"
 #include <atomic>
@@ -316,6 +317,7 @@ void check_shaders(const std::string& app0, const std::string& cache_dir) {
             return;
         }
     }
+    os::background_thread();  // (a check for the log: the game does not wait for it, nor share its cores with it)
     log("shader check: every shader against the original on %s, in the background", ck.device().c_str());
     const auto t0 = std::chrono::steady_clock::now();
     uint64_t n[3] = {}, by_stage[2][3] = {};

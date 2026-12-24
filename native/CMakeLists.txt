@@ -129,6 +129,7 @@ add_executable(d1-native
   src/pc_libc_strtod.cpp
   src/host_sync.cpp
   src/host_condition.cpp
+  src/job_queues.cpp
   src/host_heap.cpp
   src/pc_cxxabi.cpp
   src/pc_libc_process.cpp
@@ -325,6 +326,10 @@ if(NOT WIN32)
   target_include_directories(wwise-threads-test PRIVATE src ../include)
   target_link_libraries(wwise-threads-test PRIVATE Threads::Threads)
   add_test(NAME wwise-threads COMMAND wwise-threads-test)
+  add_executable(job-system-test tests/job_system_test.cpp ../enhanced/evil/shared/engine/source/engine/platform/jobs.cpp src/job_queues.cpp)
+  target_include_directories(job-system-test PRIVATE src ../include)
+  target_link_libraries(job-system-test PRIVATE Threads::Threads)
+  add_test(NAME job-system COMMAND job-system-test)
 endif()
 add_executable(session-test tests/session_test.cpp)
 target_include_directories(session-test PRIVATE src)

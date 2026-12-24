@@ -48,6 +48,8 @@ int64_t realtime_us();
 uint32_t thread_id();
 void sleep_us(uint64_t us);  // precise (sub-millisecond) on both systems
 void set_thread_name(const char* name);
+// The calling thread only gets the processor and the disk while nothing else wants them, from here on.
+void background_thread();
 
 // ---- files
 std::string exe_dir();  // folder of the running executable, no trailing separator
