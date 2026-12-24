@@ -282,7 +282,6 @@ uint64_t free_kib() {
 
 void enter_engine_thread(const char* name) {
     if (g_engine_thread) return;
-    tls_set_current(tls_create_thread_block());
     host_thread_self_named(name);
     register_guest_thread(name);
     os::set_thread_name(name);

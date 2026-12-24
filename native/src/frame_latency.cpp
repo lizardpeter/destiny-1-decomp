@@ -12,7 +12,7 @@
 
 #include "../gfx/nrender.h"
 #include "frame_pace.h"
-#include "hle.h"
+#include "port.h"
 #include "os.h"
 
 namespace d1::frame_latency {

@@ -145,7 +145,7 @@ So the ring order is main, workers, main.
 
 **What a native layer must do on each flip:**
 - **Present** the frame.
-- **Run the HLE flip bookkeeping.** This is our `do_flip(index, arg)` in `hle_gpu.cpp`:
+- **Run the HLE flip bookkeeping.** This is our `do_flip(index, arg)` in `presenter.cpp`:
   - FlipStatus count, `flip_arg`, `tsc`, `current_buffer`
   - `gc_queue_num` / `flip_pending_num` decrement
   - trigger `kFilterVideoOut` event 6 on `flip_eqs`

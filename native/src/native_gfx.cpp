@@ -34,7 +34,7 @@
 #include "engine/gfx/device_context.h"
 #include "settings.h"
 #include "frontend.h"
-#include "hle.h"
+#include "port.h"
 #include "os.h"
 #include "frame_telemetry.h"
 #include "host_memory.h"
@@ -63,8 +63,8 @@ namespace d1 {
 
 void* hook_eboot_function(uint64_t off, const void* host);  // hooks.cpp
 bool replace_eboot_function(uint64_t off, const void* host);  // hooks.cpp
-uint64_t gpu_flip_count();                                  // hle_gpu.cpp
-uint64_t gpu_queue_wait_ns();                               // hle_gpu.cpp
+uint64_t gpu_flip_count();                                  // presenter.cpp
+uint64_t gpu_queue_wait_ns();                               // presenter.cpp
 
 namespace {
 
@@ -972,7 +972,7 @@ bool native_gfx_install() {
 }
 
 bool native_device_active() { return nd::g_on; }
-void gnm_signal_eop();  // hle_gpu.cpp
+void gnm_signal_eop();  // presenter.cpp
 // The queue owns detached native lists, not pointers into the engine's
 // reusable console-shaped command buffers. The retail record address is the boundary key.
 struct NativeSubmission {
@@ -1327,12 +1327,12 @@ void native_gfx_flip(void* addr, uint32_t width, uint32_t height) {
                 log("native gfx: %.1f fps | per frame: record %.1f ms, present+wait %.1f ms",
                     fps, double(nr::g_exec_ns) / 1e6 / frames, double(nr::g_flip_ns) / 1e6 / frames);
                 auto& gp = render::perf();
-                static uint64_t gf0 = 0, gn0 = 0, gw0 = 0, qw0 = 0;
-                const uint64_t gf = gp.guest_frames, gn = gp.guest_ns, gw = gp.guest_wait_ns, qw = gpu_queue_wait_ns();
+                static uint64_t gf0 = 0, gn0 = 0, qw0 = 0;
+                const uint64_t gf = gp.guest_frames, gn = gp.guest_ns, qw = gpu_queue_wait_ns();
                 const double gfr = double(std::max<uint64_t>(1, gf - gf0));
-                log("native gfx: game frame %.1f ms (waiting for GPU events %.1f ms, for the GPU queue %.1f ms)",
-                    double(gn - gn0) / 1e6 / gfr, double(gw - gw0) / 1e6 / gfr, double(qw - qw0) / 1e6 / gfr);
-                gf0 = gf, gn0 = gn, gw0 = gw, qw0 = qw;
+                log("native gfx: game frame %.1f ms (waiting for the GPU queue %.1f ms)",
+                    double(gn - gn0) / 1e6 / gfr, double(qw - qw0) / 1e6 / gfr);
+                gf0 = gf, gn0 = gn, qw0 = qw;
                 ng::print_stats();
                 {
                     const uint64_t calls = nd::g_draw_calls.exchange(0), ns = nd::g_draw_call_ns.exchange(0);

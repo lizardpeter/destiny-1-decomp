@@ -220,7 +220,7 @@ float scaled_factor(float value, Factor factor, int32_t rate) {
     return float(factor == Factor::kKeep ? keep : 1.0 - keep);
 }
 
-const char* install_tick_constants(int32_t rate, uint8_t* (*near_alloc)(size_t)) {
+const char* install_tick_constants(int32_t rate, uint8_t* (*near_alloc)(size_t), uint8_t* (*near_data)(size_t)) {
     for (const auto& e : kCounts)
         if (!there(e.block, e.bytes)) return e.what;
     for (const auto& e : kCountdowns)
@@ -233,7 +233,7 @@ const char* install_tick_constants(int32_t rate, uint8_t* (*near_alloc)(size_t))
         std::memcpy(&target, at + 1, 4);
         if (at[0] != 0xe8 || at + 5 + target != image(e.target)) return e.what;
     }
-    auto* const steps = reinterpret_cast<AuthoredSteps*>(near_alloc(sizeof(AuthoredSteps)));
+    auto* const steps = reinterpret_cast<AuthoredSteps*>(near_data(sizeof(AuthoredSteps)));
     if (!steps) return "no memory near the code";
     *steps = {1, 1, rate, 0.0f};
     authored_steps = steps;

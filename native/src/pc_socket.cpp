@@ -5,7 +5,7 @@
 #include <cstdio>
 #include <cstring>
 
-#include "hle.h"
+#include "port.h"
 #include "net_compat.h"
 #include "pc_network.h"
 #if D1_WINDOWS

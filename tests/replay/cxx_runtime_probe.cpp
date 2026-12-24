@@ -115,7 +115,7 @@ void* map_memory(void*, size_t size, int, int, int, long) {
     return mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 }
 struct Module { uint64_t base, size, text_size, eh_frame_hdr; } g_modules[2];
-int module_info(uint64_t address, int, uint8_t* o) {  // (ModuleInfoEx, native/src/hle_kernel.cpp)
+int module_info(uint64_t address, int, uint8_t* o) {  // (ModuleInfoEx, native/src/engine_memory.cpp)
     for (const auto& m : g_modules) {
         if (address - m.base >= m.size) continue;
         std::memset(o, 0, 424);

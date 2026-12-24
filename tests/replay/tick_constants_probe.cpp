@@ -148,7 +148,7 @@ extern "C" {
 const char* probe_report() { return g_report; }
 const char* probe_install(int32_t rate) {
     g_used = 0, authored_steps = nullptr;
-    return install_tick_constants(rate, near_alloc);
+    return install_tick_constants(rate, near_alloc, near_alloc);
 }
 void probe_count_tick(const engine::TickInput* input) { engine::count_tick(input); }
 uint64_t probe_lrintf() { return reinterpret_cast<uint64_t>(+[](float v) { return int32_t(std::lrintf(v)); }); }

@@ -2677,7 +2677,7 @@ unlock calls (57 of them tail jumps) in 238 functions, two locks and two unlocks
 - Size: about 13 creators and as many destroyers to reconstruct (small, one pattern), the table and a loader step of some 60
   lines. The posix pair is used by the I/O thread's lock only (00f27dc0's), 23 functions.
 
-## 2026-12-23: a plan for the TLS emulation (not done)
+## 2026-12-23: a plan for the TLS emulation (step 1 and the stack guard done the same day, P0122)
 
 **What there is** (measured on the 01.33 executable, every one of them):
 - PT_TLS: 0x1ff0 bytes, alignment 8, no initial data (all zero).
@@ -2807,3 +2807,21 @@ The slots (slot, offset, functions):
   frames of silence at once (0.7 GB); then it waited for them to play, Wwise's command queue filled, and a job that wrote to it stood
   still: signing in never ended. Windows' device starts at once, so there it would have been a few frames at most. Until the first take one
   frame waits now. A mix held up for long (a PC that slept) no longer counts as a mix that takes that long: it would have queued as much sound.
+
+## 2026-12-23: the game's thread_locals are this program's (P0122)
+
+- As planned above. The one open question of the plan, the order of things at the end of a thread on Windows, doesn't arise: the variables
+  are in the program's own TLS section, which the system frees after every callback; clang makes real TLS for Windows, so nothing is
+  allocated. The slot is set in a TLS callback (.CRT$XLB), before anything else runs on a thread.
+- Every thread used to leak its block (0x2100 bytes) at its end. Any PC thread can enter the game's code now without being set up.
+- FS is read by those 2,542 places and nowhere else in the executable's text.
+
+## 2026-12-23: no stand-ins, and the code is sealed
+
+- The last 22 imports that weren't the C runtime's or retired (video out, Gnm, event queues) had no live caller left: retired. With them went
+  the registry of stand-ins (HLE), the thunk of every import with its call log (`D1_TRACE`, `D1_CALL_STATS`, `D1_ABORT_ON_UNIMPL`), zeroed
+  placeholders and stubs that answered 0. The executable's import table holds the PC functions' own addresses. `hle.h`, `hle_kernel.cpp` and
+  `hle_gpu.cpp` are `port.h`, `engine_memory.cpp` and `presenter.cpp` now.
+- The executable was mapped readable, writable and executable as a whole. Sealing it found one writer at once: the counter of the 30-a-second
+  steps (P0140) lay among the hooks' code stubs and was written every tick. Data that changes has an area of its own (`near_data`):
+  a write beside code that runs also makes the CPU drop what it has decoded.

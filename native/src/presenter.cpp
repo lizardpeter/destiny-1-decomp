@@ -1,4 +1,4 @@
-// Retail graphics/event ABI adapter. All rendering and GPU work are native Vulkan.
+// The presenter: the display's buffers, the queue of submissions and frames, and what the engine waits for.
 #include <time.h>
 #include <x86intrin.h>
 
@@ -11,7 +11,7 @@
 #include <thread>
 #include <vector>
 
-#include "hle.h"
+#include "port.h"
 #include "os.h"
 #include "../gfx/nrender.h"
 #include "frame_latency.h"
@@ -23,80 +23,18 @@
 
 namespace d1 {
 
-// ------------------------------------------------------------------ kernel event queues
-struct KEvent {
-    uint64_t ident;
-    int16_t filter;
-    uint16_t flags;
-    uint32_t fflags;
-    uint64_t data;
-    void* udata;
-};
-static_assert(sizeof(KEvent) == 32);
-
-constexpr int16_t kFilterUser = -11;
-
-struct Equeue {
-    std::mutex m;
-    std::condition_variable cv;
-    struct Entry { KEvent ev; bool triggered; };
-    std::vector<Entry> events;
-    std::string name;
-
-    void add(const KEvent& e) {
-        std::lock_guard lk(m);
-        for (auto& x : events)
-            if (x.ev.ident == e.ident && x.ev.filter == e.filter) { x.ev = e; return; }
-        events.push_back({e, false});
-    }
-    bool trigger(uint64_t ident, int16_t filter, uint64_t data, bool display = false) {
-        bool found = false;
-        {
-            std::lock_guard lk(m);
-            for (auto& x : events)
-                if (x.ev.ident == ident && x.ev.filter == filter) {
-                    if (display) {
-                        uint64_t counter = (x.ev.data >> 12) & 0xF;
-                        if (counter != 0xF) ++counter;
-                        x.ev.data = (os::clock_ticks() & 0xFFF) | (counter << 12) | (data & 0xFFFFFFFFFFFF0000ull);
-                    } else {
-                        x.ev.data = data;
-                    }
-                    x.triggered = true;
-                    found = true;
-                }
-        }
-        cv.notify_all();
-        return found;
-    }
-};
-
-static std::mutex g_eq_mutex;
-static std::vector<Equeue*> g_equeues;
-
-static int32_t sceKernelCreateEqueue(Equeue** out, const char* name) {
-    auto* q = new Equeue;
-    if (name) q->name = name;
-    { std::lock_guard lk(g_eq_mutex); g_equeues.push_back(q); }
-    *out = q;
-    return SCE_OK;
-}
-HLE("sceKernelCreateEqueue", sceKernelCreateEqueue)
-
 namespace render {
 Perf& perf() {
     static Perf p;
     return p;
 }
 }  // namespace render
-static thread_local bool t_flip_thread = false;  // the game's thread that submits frames
 static uint64_t now_ns() {
     return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
                         std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 static void note_guest_frame() {
     static std::atomic<uint64_t> last{0};
-    t_flip_thread = true;
     const uint64_t t = now_ns(), prev = last.exchange(t);
     if (prev && t - prev < 2'000'000'000ull) {
         auto& p = render::perf();
@@ -105,38 +43,7 @@ static void note_guest_frame() {
     }
 }
 
-static int32_t sceKernelWaitEqueue(Equeue* q, KEvent* ev, int num, int* out, uint32_t* timeout_us) {
-    struct WaitTimer {
-        uint64_t t0 = t_flip_thread ? now_ns() : 0;
-        ~WaitTimer() { if (t0) render::perf().guest_wait_ns += now_ns() - t0; }
-    } wait_timer;
-    std::unique_lock lk(q->m);
-    auto any = [&] { for (auto& x : q->events) if (x.triggered) return true; return false; };
-    if (timeout_us) {
-        if (!q->cv.wait_for(lk, std::chrono::microseconds(*timeout_us), any)) {
-            if (out) *out = 0;
-            return sce_err(60);
-        }
-    } else {
-        q->cv.wait(lk, any);
-    }
-    int n = 0;
-    for (auto& x : q->events)
-        if (x.triggered && n < num) {
-            ev[n++] = x.ev;
-            x.triggered = false;
-        }
-    if (out) *out = n;
-    return SCE_OK;
-}
-HLE("sceKernelWaitEqueue", sceKernelWaitEqueue)
-
-static uint64_t sceKernelGetEventData(const KEvent* e) { return e->data; }
-HLE("sceKernelGetEventData", sceKernelGetEventData)
-
 bool native_gfx_active();
-bool gpu_active() { return native_gfx_active(); }
-
 void native_gfx_flip(void* addr, uint32_t width, uint32_t height);
 void native_gfx_display_buffers(int start, void* const* addrs, int n);
 
@@ -148,7 +55,6 @@ struct FlipStatus {
     int32_t gc_queue_num, flip_pending_num, current_buffer;
     uint32_t reserved1;
 };
-// Retail ABI layout; translated here, never exposed to the native frontend.
 // The presenter's display: the buffers the engine registered and the flip status the engine's flip wait
 // and shutdown read (native_flip_completion).
 static struct VideoOutPort {
@@ -188,40 +94,6 @@ void native_display_gamma(float gamma) {
     log("display: gamma %.3f (the brightness setting)", gamma);
     ng::set_display_gamma(gamma);
 }
-
-// The console's video-out and Gnm entry points the engine no longer reaches: its device setup, flip wait,
-// frame end and shutdown are overridden (P0040-P0042) and go to the presenter. Reaching one is a BLOCKER.
-#define D1_GPU_BLOCKER(NAME)                                                                           \
-    static int32_t D1_CAT(blocked_, NAME)() {                                                            \
-        log("nd: BLOCKER: the console's " #NAME " was called; the engine reaches the presenter natively"); \
-        std::abort();                                                                                    \
-    }                                                                                                    \
-    HLE(#NAME, D1_CAT(blocked_, NAME))
-D1_GPU_BLOCKER(sceVideoOutOpen)
-D1_GPU_BLOCKER(sceVideoOutClose)
-D1_GPU_BLOCKER(sceVideoOutSetBufferAttribute)
-D1_GPU_BLOCKER(sceVideoOutRegisterBuffers)
-D1_GPU_BLOCKER(sceVideoOutSetFlipRate)
-D1_GPU_BLOCKER(sceVideoOutGetFlipStatus)
-D1_GPU_BLOCKER(sceVideoOutIsFlipPending)
-D1_GPU_BLOCKER(sceVideoOutGetBufferLabelAddress)
-D1_GPU_BLOCKER(sceVideoOutAddFlipEvent)
-D1_GPU_BLOCKER(sceVideoOutAddVblankEvent)
-D1_GPU_BLOCKER(sceVideoOutGetResolutionStatus)
-D1_GPU_BLOCKER(sceVideoOutSubmitFlip)
-D1_GPU_BLOCKER(sceKernelAddGpuExceptionEvent)
-D1_GPU_BLOCKER(sceGnmAddEqEvent)
-D1_GPU_BLOCKER(sceGnmDrawInitDefaultHardwareState)
-D1_GPU_BLOCKER(sceGnmDispatchInitDefaultHardwareState)
-D1_GPU_BLOCKER(sceGnmSetPsShader)
-D1_GPU_BLOCKER(sceGnmSetVsShader)
-D1_GPU_BLOCKER(sceGnmSetCsShader)
-D1_GPU_BLOCKER(sceGnmSetEsShader)
-D1_GPU_BLOCKER(sceGnmSetGsShader)
-D1_GPU_BLOCKER(sceGnmSetHsShader)
-D1_GPU_BLOCKER(sceGnmSetLsShader)
-D1_GPU_BLOCKER(sceGnmInsertWaitFlipDone)
-#undef D1_GPU_BLOCKER
 
 // The display events the engine's flip wait (wait_for_flip, 007e5450) blocks on, natively: an end-of-pipe
 // (a submission finished) and a flip. Each is pending until consumed, the oldest first.
@@ -417,9 +289,6 @@ void native_queue_submit(NativeSubmission* batch,bool flip,int32_t buffer,int64_
         gpuq::push(std::move(j));
     } else gpuq::run(j);
 }
-
-static int32_t sceGnmIsUserPaEnabled() { return 0; }
-HLE("sceGnmIsUserPaEnabled", sceGnmIsUserPaEnabled)
 
 void print_gpu_summary() {
     log("native GPU: %llu presented frames", (unsigned long long)g_frames.load());

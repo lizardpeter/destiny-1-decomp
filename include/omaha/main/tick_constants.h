@@ -85,8 +85,9 @@ inline void authored_frame(float seconds) {
     authored_steps->frame_left = authored_steps->frame ? std::clamp(time - kStep, 0.0f, kStep) : std::max(time, 0.0f);
 }
 
-// Puts the table into the code. near_alloc: executable memory within 2 GB of all of it. Null, or the first entry whose
+// Puts the table into the code. near_alloc: executable memory within 2 GB of all of it, which isn't written afterwards;
+// near_data: the same for what is. Null, or the first entry whose
 // code isn't the original's (nothing is changed then).
-const char* install_tick_constants(int32_t rate, uint8_t* (*near_alloc)(size_t));
+const char* install_tick_constants(int32_t rate, uint8_t* (*near_alloc)(size_t), uint8_t* (*near_data)(size_t));
 
 }  // namespace d1::omaha

@@ -1,4 +1,5 @@
-// The process side of the C library the executable calls: exit handlers, exit, main's return, setjmp / longjmp.
+// The process side of the C library the executable calls: exit handlers, exit, main's return, setjmp / longjmp, and
+// the compiler's stack guard.
 #pragma once
 #include <cstdint>
 #include <string>

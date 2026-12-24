@@ -22,7 +22,7 @@
 #include <set>
 #include <tuple>
 #include <mutex>
-#include "hle.h"
+#include "port.h"
 #include "native_system.h"
 #include "os.h"
 #include "pc_frontend.h"
@@ -48,17 +48,28 @@ static void replace_function(uint64_t guest, const void* host) {
 // instructions are relocated (push/mov rbp,rsp/sub rsp,imm), never RIP-relative ones.
 static uint8_t* g_near = nullptr;
 static size_t g_near_used = 0;
+static bool g_sealed = false;
+constexpr uint64_t kNearCode = 1 << 20, kNearData = 1 << 16;  // the area: code, then the data that some of it changes
 static uint8_t* near_alloc(size_t n) {
+    if (g_sealed) return nullptr;
     if (!g_near) {
         const Module& exe = rt().modules[0];
         void* want = reinterpret_cast<void*>((exe.base + exe.size + 0x100000 + 0xFFFF) & ~uint64_t(0xFFFF));
-        g_near = static_cast<uint8_t*>(os::alloc(reinterpret_cast<uint64_t>(want), 1 << 20,
+        g_near = static_cast<uint8_t*>(os::alloc(reinterpret_cast<uint64_t>(want), kNearCode + kNearData,
                                                  os::kRead | os::kWrite | os::kExec, false));
         if (g_near != want) { g_near = nullptr; return nullptr; }
     }
     uint8_t* p = g_near + g_near_used;
     g_near_used += (n + 15) & ~size_t(15);
-    return p;
+    return g_near_used <= kNearCode ? p : nullptr;
+}
+// Zeroed, for what is written while the game runs: a write next to code that runs costs the CPU all it has decoded.
+static uint8_t* near_data(size_t n) {
+    static size_t used = 0;
+    if (!g_near && !near_alloc(0)) return nullptr;
+    uint8_t* p = g_near + kNearCode + used;
+    used += (n + 63) & ~size_t(63);
+    return used <= kNearData ? p : nullptr;
 }
 static size_t prologue_len(const uint8_t* p) {
     if (p[0] >= 0x50 && p[0] <= 0x57) return 1;                                  // push r64
@@ -145,7 +156,6 @@ static PrereqFn g_prereq_orig = nullptr;
 static D1_SYSV uint32_t prereq_bypass(void* state, uint32_t prereq, void* ctx, int32_t* reason) {
     uint32_t r = g_prereq_orig(state, prereq, ctx, reason);
     // 1 = still waiting: log which prerequisite a state is stuck on (once per change)
-    // (no thread_local here: game threads run with the guest's TLS)
     static std::atomic<uint32_t> last_waiting{~0u};
     if (r == 1 && last_waiting.exchange(prereq) != prereq) log("prerequisite %u waiting", prereq);
     if (r == 2) {
@@ -2858,10 +2868,9 @@ static void install_call_counters(const char* list) {
             if (end == p) break;
             continue;
         }
-        uint8_t* stub = near_alloc(48);
-        if (!stub) break;
-        auto* counter = reinterpret_cast<uint64_t*>(stub + 32);
-        *counter = 0;
+        uint8_t* stub = near_alloc(32);
+        auto* counter = reinterpret_cast<uint64_t*>(near_data(8));
+        if (!stub || !counter) break;
         // lock inc qword ptr [rip + disp]   (disp from the end of this 8-byte instruction)
         const int32_t disp = int32_t(reinterpret_cast<uint8_t*>(counter) - (stub + 8));
         stub[0] = 0xF0; stub[1] = 0x48; stub[2] = 0xFF; stub[3] = 0x05;
@@ -3020,11 +3029,24 @@ static void install_reconstructed(const Module& exe) {
     log("reconstructed: %zu faithful and %zu enhanced functions in place of the original", faithful, enhanced);
 #ifdef D1_ENHANCED_BUILD
     // P0140: the game's own constants for 30 ticks a second, at the tick rate set.
-    if (const char* failed = d1::omaha::install_tick_constants(settings().tick_rate, near_alloc))
+    if (const char* failed = d1::omaha::install_tick_constants(settings().tick_rate, near_alloc, near_data))
         log("hooks: tick constants FAILED (%s)", failed);
     else
         log("hooks: tick constants for %d ticks a second", settings().tick_rate);
 #endif
+}
+
+void seal_code() {
+    const Module& exe = rt().modules[0];
+    constexpr uint64_t kPage = 0x1000;
+    const uint64_t code_end = (exe.text_hi + kPage - 1) & ~(kPage - 1);
+    if (code_end > exe.data_lo || exe.data_lo & (kPage - 1)) throw std::runtime_error("the game's code and data share a page");
+    const auto set = [](uint64_t from, uint64_t to, int prot) { return os::protect(reinterpret_cast<void*>(from), to - from, prot); };
+    g_sealed = true;
+    if (!set(exe.text_lo, code_end, os::kRead | os::kExec) || !set(exe.data_lo, exe.base + exe.size, os::kRead | os::kWrite) ||
+        (g_near && (!os::protect(g_near, kNearCode, os::kRead | os::kExec) ||
+                    !os::protect(g_near + kNearCode, kNearData, os::kRead | os::kWrite))))
+        throw std::runtime_error("the game's code can't be protected");
 }
 
 // The locks middleware takes inline, on the PC's (lock_sites.h). Before any replacement is installed: the table is of

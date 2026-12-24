@@ -4,10 +4,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
+#include <random>
 #include <unordered_map>
 #include <vector>
 
-#include "hle.h"
+#include "port.h"
 #include "nid.h"
 #include "pc_libc_stdio.h"
 #include "runtime.h"
@@ -92,6 +93,22 @@ void main_returned(int code) { log("the game's main returned %d", code); }
 // 0x30150: nothing
 void init_env() {}
 
+// The compiler's stack protector: every function with an array on the stack puts this value behind it and looks, before
+// it returns, whether it is still there. Random at each start, so that no input can bring it along; the lowest byte 0,
+// so that a string that runs over ends in it.
+uint64_t* stack_guard() {
+    static uint64_t value = [] {
+        std::random_device random;
+        return (uint64_t(random()) << 32 | random()) & ~uint64_t(0xff);
+    }();
+    return &value;
+}
+[[noreturn]] void stack_smashed() {
+    log("a function wrote past the end of an array on its stack: %s",
+        describe_addr(reinterpret_cast<uint64_t>(__builtin_return_address(0))).c_str());
+    __builtin_trap();  // (to the crash report)
+}
+
 const uint32_t g_need_libc = 1;  // Need_sceLibc: only its presence is asked for
 
 }  // namespace
@@ -113,13 +130,15 @@ void run_exit_handlers() {
 
 void* native_process_import(const std::string& nid, bool is_object) {
     static const std::string need = nid_of("Need_sceLibc");
-    if (is_object) return nid == need ? const_cast<uint32_t*>(&g_need_libc) : nullptr;
+    static const std::string guard = nid_of("__stack_chk_guard");
+    if (is_object) return nid == need ? const_cast<uint32_t*>(&g_need_libc) : nid == guard ? static_cast<void*>(stack_guard()) : nullptr;
     static const std::unordered_map<std::string, void*> entries{
         {nid_of("atexit"), guest_entry<&at_exit>()},
         {nid_of("__cxa_atexit"), guest_entry<&cxa_at_exit>()},
         {nid_of("exit"), guest_entry<&exit_process>()},
         {nid_of("catchReturnFromMain"), guest_entry<&main_returned>()},
         {nid_of("_init_env"), guest_entry<&init_env>()},
+        {nid_of("__stack_chk_fail"), guest_entry<&stack_smashed>()},
         {nid_of("setjmp"), reinterpret_cast<void*>(&pc_libc::d1_setjmp)},
         {nid_of("longjmp"), reinterpret_cast<void*>(&pc_libc::d1_longjmp)},
     };
