@@ -150,7 +150,9 @@ With P0140 the Earth patrol loads and runs at `tick_rate` 30, 60 and 120 (Linux,
 build before it at 30 and 60. A fight at 120 in the Breach (activity 164, slice set 24): the Fallen come, shoot
 and kill, shots land, the respawn counts from 4 to 1 in three seconds, and the Guardian comes back whole. What a tick costs the
 processor was not measured on a PC. In the game at 120, 5,318 ticks had 1,327 steps of 1/30 s; a further tick of a frame
-(a pass that neither reads input nor draws) took 4.0 ms on two processor cores that were also rendering.
+(a pass that neither reads input nor draws) took 4.0 ms on two processor cores that were also rendering. That is time
+passed, not work: profiled over 105 frames of 12 ticks each (Earth patrol, standing still), the tick itself (`0074be60`)
+used 2.3 ms of CPU a frame, 0.2 ms a tick, the other stages of a pass not counted. A fight has not been profiled.
 
 The same input in the same frames (`D1_STATE_PRESS=clock:...`, 1/30 s a frame) at 30, 60 and 120 ticks:
 

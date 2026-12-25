@@ -174,8 +174,6 @@ inline uint64_t engine_texture_build_mip_bytes(uint32_t block_bytes, uint32_t wi
 uint64_t texture_bytes(uint32_t format, uint32_t width, uint32_t height, uint32_t mips);  // (native_texture_bytes)
 // The texture's size (its native texture made now if it has none, with the publication gate held).
 bool engine_texture_size(void* obj, uint32_t handle, uint32_t* width, uint32_t* height);
-// That texture's current view: id | (dim | kind << 2) << 32 | filterable << 40 | 1 << 41 (0: none)
-uint64_t engine_texture_view(uint32_t id);
 // Works out, on the engine's thread, the shaders a context has bound, the texture slots they read and those slots'
 // native views, and where its vertex and index buffers are. `parts` limits it to what changed:
 // shader identities and textures, the vertex streams' buffers, the index buffer.
@@ -247,7 +245,6 @@ void set_display_gamma(float gamma);
 // lock (frame_latency.cpp).
 uint64_t last_frame_serial();
 bool wait_frame_serial(uint64_t serial);
-uint64_t presented_frames();
 struct Counters {
     uint64_t pipelines, shaders, textures, tex_bytes, draws;
     uint64_t translate_ns, pipeline_ns, texture_ns;  // CPU time translating shaders, building pipelines, loading textures

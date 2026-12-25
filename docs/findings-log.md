@@ -2427,6 +2427,17 @@ scripts drive it.
   freed while a frame still read it would look like this, and on a GPU would lose the device. If it is seen again: the
   registers, and /proc/<pid>/maps from just before.
 
+- **A second crash, 2026-12-24** (Breach, 30 ticks, as the world began): on the driver's queue thread, replaying a command
+  buffer (libvulkan_lvp.so+0xfda20, called from +0x10bfd2 and +0xf8c2a). The code there drops a reference of the object at
+  +0x60 of what looks like a pushed descriptor set, made for that replay; the pointer was 0xf3e45ad8. Looked for a cause of
+  ours on 2026-12-25: the same scene under a heap checker (freed blocks filled with a pattern and looked at every 5 s, about
+  760,000 at a time) loaded and ran 16 s of world without a write to freed memory or past a block's end. Making and
+  dropping descriptor sets goes through one context of the driver's (device+0x1978), and no lock was seen around it, while
+  the renderer's own threads reset descriptor pools: a race in lavapipe would explain it. Not proven, not reproduced.
+- Validation here needs `VK_LAYER_DISABLES=VK_VALIDATION_FEATURE_DISABLE_UNIQUE_HANDLES_EXT` beside `D1_VK_VALIDATION=1`: the
+  layer Ubuntu 24.04 ships (1.3.275) doesn't know Vulkan 1.4's `vkCmdPushDescriptorSet` and passes its own handles on to the
+  driver, which crashes. 08600, 08718, 08719 and 06061 are then its not knowing push descriptors and local reads.
+
 ## 2026-12-22: voice chat
 
 - **Two layers.** `voice_globals` (`0282eda0`; tick `00b43660`) decides who hears whom: it mutes and unmutes talkers by

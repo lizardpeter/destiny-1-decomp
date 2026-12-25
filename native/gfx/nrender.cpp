@@ -200,8 +200,7 @@ using nb::ViewHandle; using nb::is_int_format; using nb::is_sint_format;
 struct Image : nb::Image {
     uint32_t swap = 0;  // render target COMP_SWAP
     uint64_t base = 0;
-    std::atomic<uint64_t> last_used{0};  // (latest submission that used it; recording threads raise it: touch_image)
-    uint32_t torn = 0;
+    std::atomic<uint64_t> last_used{0};  // (latest submission that used it; recording threads raise it)
     std::atomic<uint64_t> last_frame{0};  // st.frames when last used (frame-based eviction horizon)
 };
 
@@ -275,6 +274,9 @@ struct Sub {
     std::vector<uint64_t> lt_refs;  // (D1_NG_CHECK_LIFETIME) geometry allocations its draws bind: block << 40 | offset
     std::vector<VkDescriptorPool> pools;            // descriptor sets of this submission's draws
     size_t pool = 0;                                // the pool being allocated from
+    // its command and descriptor memory is empty: the completion thread empties it once the GPU is done (clean_slot),
+    // so that a list starting has nothing to free while it holds the renderer's lock
+    bool clean = true;
     // occlusion counting (ZPASS_DONE dumps): one query per stretch of draws between two dumps
     // (and render pass boundaries); a dump's counter is the sum of the stretches before it
     VkQueryPool qpool = VK_NULL_HANDLE;
@@ -289,9 +291,6 @@ struct Sub {
     // targets copied for the CPU (recording_read_back): from the buffer to its memory when the submission is done
     struct ReadBack { const uint8_t* from; uint64_t memory, mapping; uint32_t row, pitch, rows; };
     std::vector<ReadBack> read_backs;
-    // dynamic textures (CPU-written memory, no resource) the list samples: their T# and the
-    // hash of the memory when copied; checked again at submission (the CPU may still write
-    // them between the list's end and its submission - the console reads them even later)
 };
 
 struct GeoBlock {
@@ -317,21 +316,13 @@ struct Swapchain {
     uint32_t want_w = 0, want_h = 0;
     DisplayOutput output;        // the frame's copy into the window
     std::unique_ptr<Image> raw;  // UNORM copy of an sRGB video-out image (blit without decoding)
-    uint64_t presented = 0;
 };
-
-// Raise an image's last use (several recording threads may touch it; never lowered).
-inline void touch_image(Image* img, uint64_t submit, uint64_t frame) {
-    for (uint64_t v = img->last_used.load(std::memory_order_relaxed); v < submit && !img->last_used.compare_exchange_weak(v, submit, std::memory_order_relaxed);) {}
-    for (uint64_t v = img->last_frame.load(std::memory_order_relaxed); v < frame && !img->last_frame.compare_exchange_weak(v, frame, std::memory_order_relaxed);) {}
-}
 
 struct Renderer {
     Options opt;
     Context ctx;
     std::mutex m;
     std::condition_variable submitted;  // [m] recorded lists went to the GPU (their slots come free next)
-    VkCommandPool pool = VK_NULL_HANDLE;
     Buffer ring;
     // The game's constant memory: the device contexts' command-buffer arena, where the engine writes
     // constants. As on the console the GPU reads it where it is: the arena is imported as Vulkan memory
@@ -784,6 +775,8 @@ struct Renderer {
     void completion_loop();
     std::deque<std::pair<uint64_t, uint32_t>> done_subs;   // (serial, slot) submitted, results not taken yet [done_m]
     std::atomic<uint64_t> results_done{0};                 // the last submission whose results the completion thread wrote
+    std::atomic<uint64_t> cleaned{0};                      // the last one whose slot it emptied after that
+    void clean_slot(Sub& sb);
     // images and geometry regions dropped while recordings that may use them are in progress
     struct Dead { uint64_t tag; std::unique_ptr<Image> img; std::array<uint64_t, 3> geo; };
     std::mutex grave_m;
@@ -956,7 +949,7 @@ struct Renderer {
         uint64_t since(uint64_t t0) const { return timed ? (now_ns() - t0) * kTimed : 0; }
         uint64_t chunk_pos = 0, chunk_end = 0, chunk_reserved = 0, chunk_payload = 0;
     };
-    std::mutex pipe_m, tex_m, skip_m;
+    std::mutex pipe_m, skip_m;
     // Pipeline compiles run on their own threads, never on a thread that records draws or holds pipe_m:
     // a draw whose pipeline is not built yet builds it itself (st.waiting_pipeline), never skips.
     struct PipelineJob;
@@ -1063,10 +1056,6 @@ bool Renderer::init(const Options& o) {
         log("native renderer: %s", err);
         return false;
     }
-    VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
-    pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-    pci.queueFamilyIndex = ctx.queue_family;
-    vkCreateCommandPool(ctx.device, &pci, nullptr, &pool);
     if (const char* v = std::getenv("D1_NG_GPU_TIMING"); v && std::atoi(v)) {
         uint32_t n = 0;
         vkGetPhysicalDeviceQueueFamilyProperties(ctx.gpu, &n, nullptr);
@@ -1234,6 +1223,12 @@ bool Renderer::init(const Options& o) {
 }
 
 // ---------------------------------------------------------------------------- submissions
+void Renderer::clean_slot(Sub& sb) {
+    for (VkDescriptorPool p : sb.pools) vkResetDescriptorPool(ctx.device, p, 0);
+    sb.pool = 0;
+    vkResetCommandPool(ctx.device, sb.cpool, 0);
+    sb.clean = true;
+}
 void Renderer::begin_record() {
     if (rc().cur != UINT32_MAX) return;
     // (a list leaves the last slot to the upload list, which goes ahead of every recorded one)
@@ -1247,10 +1242,9 @@ void Renderer::begin_record() {
     sb.state = Sub::Recording;
     sb.completion_fence=sb.fence;
     sb.submit_no = rc().submit_no;
-    for (VkDescriptorPool p : sb.pools) vkResetDescriptorPool(ctx.device, p, 0);
-    sb.pool = 0;
+    if (!sb.clean) clean_slot(sb);  // (one recorded and never submitted)
+    sb.clean = false;
     vkResetFences(ctx.device, 1, &sb.fence);
-    vkResetCommandPool(ctx.device, sb.cpool, 0);
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(sb.cmd, &bi);
@@ -1430,8 +1424,8 @@ void Renderer::retire_one(bool known_complete,bool reclaim) {
         }
         sb.passes.clear();
     }
-    // (its results: written by the completion thread, which a slot in use waits for)
-    for (uint64_t v; (v = results_done.load(std::memory_order_acquire)) < sb.serial;) results_done.wait(v, std::memory_order_acquire);
+    // (its results are written and its memory emptied by the completion thread, which a slot in use waits for)
+    for (uint64_t v; (v = cleaned.load(std::memory_order_acquire)) < sb.serial;) cleaned.wait(v, std::memory_order_acquire);
     for (auto& b : sb.staging) free_buffer(b);
     sb.staging.clear();
     serial_done = std::max(serial_done, sb.serial);
@@ -1540,9 +1534,9 @@ void Renderer::retire_completed() {
             }
             completed=fence;
         }
-        // (its results not written yet: retired at the next look. Waiting here would hold the renderer's lock, and every
+        // (its results not written or its memory not emptied yet: retired at the next look. Waiting here would hold the renderer's lock, and every
         // recording thread, for as long as the driver takes to give them)
-        if(results_done.load(std::memory_order_acquire)<subs[inflight.front()].serial)break;
+        if(cleaned.load(std::memory_order_acquire)<subs[inflight.front()].serial)break;
         retire_one(true,false);retired=true;
     }
     if(retired)reap();
@@ -1928,11 +1922,7 @@ void Renderer::target_written(uint32_t id, const uint8_t* rows, uint32_t pitch) 
     flush_uploads();
     ++source_writes;
 }
-// Mip levels the game never wrote (all zero) while level 0 has data: the console fills them on
-// the GPU (the 256x256 environment cube maps have only level 0 in memory), so sampling a
-// coarser level here read black - the speckled snow, whose sparkle cube is blended by LOD.
-// Rebuild them from the level above: 2x2 averages for 8-bit RGBA, every other block for BCn
-// (point-sampled, but the right colours), every other texel otherwise.
+
 // The first mip level the game never wrote (all zero) while level 0 has data, or sf.levels.
 // Read from guest memory (the tiled bytes): a few spread samples per level decide quickly that
 // a level has data; only levels whose samples are all zero are scanned in full (small ones) or
@@ -5046,7 +5036,6 @@ void Renderer::present(uint64_t addr) {
         static int logged = 0;
         if (logged++ < 5) log("native renderer: vkQueuePresentKHR failed (%d)", int(r));
     }
-    ++sc.presented;
 }
 
 // Written next to the game's data whenever enough new pipelines were built (the process ends
@@ -5374,11 +5363,6 @@ bool engine_texture_size(void* obj, uint32_t handle, uint32_t* width, uint32_t* 
     *width = e->full_w, *height = e->full_h;
     return true;
 }
-uint64_t engine_texture_view(uint32_t id) {
-    if (!g || !id || id >= Renderer::kMaxEngineTextures) return 0;
-    const auto* e = g->ntex[id].load(std::memory_order_acquire);
-    return e ? e->view.load(std::memory_order_acquire) : 0;
-}
 void resolve_material(Bound& d, unsigned parts, uint32_t slots) {
     if (g) g->resolve_material(d, parts, slots);
 }
@@ -5457,15 +5441,25 @@ void after_gpu(std::function<void()> fn) {
 // order, and the end-of-pipe work of each: without the renderer's lock, so recording goes on.
 void Renderer::completion_loop() {
     uint64_t finished = 0;  // (the timeline's value, as last seen)
+    std::pair<uint64_t, uint32_t> used{0, 0};  // the submission whose slot is still to be emptied (serial, slot)
     std::unique_lock dl(done_m);
     for (;;) {
-        done_cv.wait(dl, [&] { return !done_subs.empty() || !done_q.empty(); });
+        if (!used.first) done_cv.wait(dl, [&] { return !done_subs.empty() || !done_q.empty(); });
         if (!done_q.empty() && done_q.front().serial <= results_done.load(std::memory_order_relaxed)) {
             const auto fn = std::move(done_q.front().fn);
             dl.unlock();
             fn();
             dl.lock();
             done_q.pop_front();  // (only now: after_gpu runs nothing ahead of it)
+            continue;
+        }
+        if (used.first) {  // (after the work that waited for it, before the next submission)
+            dl.unlock();
+            clean_slot(subs[used.second]);
+            cleaned.store(used.first, std::memory_order_release);
+            cleaned.notify_all();
+            used.first = 0;
+            dl.lock();
             continue;
         }
         const auto [serial, slot] = done_subs.front();  // (work that waits for a submission comes after it)
@@ -5485,6 +5479,7 @@ void Renderer::completion_loop() {
         write_read_backs(subs[slot]);
         results_done.store(serial, std::memory_order_release);
         results_done.notify_all();
+        used = {serial, slot};
         dl.lock();
     }
 }
@@ -5539,7 +5534,6 @@ Counters counters() {
             g->st.t_pipeline_build.load(), g->st.t_tex_load};
 }
 
-uint64_t presented_frames() { return g ? g->sc.presented : 0; }
 const char* gpu_name() { return g ? g->ctx.name : ""; }
 
 void print_stats() {

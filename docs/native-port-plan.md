@@ -1400,6 +1400,14 @@ its draw was the first to need, looked every texture up again and marked all sta
   loop, with the renderer's lock held. Now only the completion thread writes them (`completion_loop`), a submission is
   retired once they are written, and what has to wait sleeps (`std::atomic::wait`). The job threads' CPU went from 548 to
   196 ms a frame.
+- A list starting emptied its submission slot's command and descriptor memory (`vkResetCommandPool`) on the job thread,
+  with the renderer's lock held. The completion thread does it now (`clean_slot`), as soon as the GPU is done with the
+  slot and what waited for its results has run; a slot is used again once it is empty (`cleaned`). Earth patrol on
+  lavapipe, 640x360, 12 ticks a frame, about 100 frames profiled, one run each: the game's, job and async threads' CPU
+  78.8 -> 61.9 ms a frame (`begin_record` 10.5 ms of it before, under 1 ms after), median wait for the lock 13.8 -> 2.7 ms.
+  The driver's work moved to a thread nothing waits for; it did not get less. A GPU driver's reset costs less than
+  lavapipe's, which frees every recorded command by itself, so expect less from this there.
+  Checked with the validation layer in the patrol: no command or descriptor memory reset while in use.
 - What is left of long holds of the renderer's lock on lavapipe (up to 1.8 s, with no CPU used) is that driver making an
   image view, which waits for its queue. Not expected of a GPU driver; to be looked at in a real run's statistics
   ("waiting for the renderer lock").

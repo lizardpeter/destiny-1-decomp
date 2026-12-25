@@ -275,8 +275,11 @@ static D1_SYSV void player_control_hook(float dt, float f2, int32_t slot, uint32
     trace_references();
     trace_slice_sets();
     trace_weapon();
-    if (getenv("D1_TRACE_GEARCACHE")) trace_gear_states();
-    if (getenv("D1_TRACE_SPAWN")) {  // research: why the local player gets no unit
+    // (read once: this runs every frame, and a look through the environment is not free)
+    static const bool gearcache = getenv("D1_TRACE_GEARCACHE"), spawn = getenv("D1_TRACE_SPAWN"), fade = getenv("D1_TRACE_FADE"),
+                      cine = getenv("D1_TRACE_CINE");
+    if (gearcache) trace_gear_states();
+    if (spawn) {  // research: why the local player gets no unit
         static auto next = std::chrono::steady_clock::now();
         if (std::chrono::steady_clock::now() >= next) {
             next = std::chrono::steady_clock::now() + std::chrono::seconds(10);
@@ -446,7 +449,7 @@ static D1_SYSV void player_control_hook(float dt, float f2, int32_t slot, uint32
                 (unsigned long long)pa, (unsigned long long)pb, refs0c);
         }
     }
-    if (getenv("D1_TRACE_FADE")) {  // research: find a held screen-fade block {count, .., mode @0x14, alpha @0x18}
+    if (fade) {  // research: find a held screen-fade block {count, .., mode @0x14, alpha @0x18}
         static auto next = std::chrono::steady_clock::now();
         if (std::chrono::steady_clock::now() >= next) {
             next = std::chrono::steady_clock::now() + std::chrono::seconds(10);
@@ -466,7 +469,7 @@ static D1_SYSV void player_control_hook(float dt, float f2, int32_t slot, uint32
             }
         }
     }
-    if (getenv("D1_TRACE_CINE")) {  // research: why loading cinematics are suppressed
+    if (cine) {  // research: why loading cinematics are suppressed
         static int n = 0;
         if (n++ == 0) {
             const uint64_t b = rt().modules[0].base;
@@ -1177,7 +1180,8 @@ static D1_SYSV bool equip_hook(void* a, void* b, void* c, void* d, const uint8_t
 static std::atomic<int> g_prereq_activity{-1};  // set while prereq_dump runs a check
 static void prereq_dump(uint64_t b) {
     static bool done = false;
-    if (done || !getenv("D1_DUMP_PREREQS")) return;
+    static const bool wanted = getenv("D1_DUMP_PREREQS");
+    if (done || !wanted) return;
     done = true;
     using PrereqFn = D1_SYSV int32_t (*)(int32_t);
     auto check = reinterpret_cast<PrereqFn>(b + 0x5505C0);
@@ -1197,11 +1201,12 @@ static void prereq_dump(uint64_t b) {
 }
 
 static void launch_tick() {
-    static const char* spec = getenv("D1_LAUNCH_ACTIVITY");
+    static const char* const spec = getenv("D1_LAUNCH_ACTIVITY");
+    static const bool dump_prereqs = getenv("D1_DUMP_PREREQS");
     static bool done = false;
     static std::chrono::steady_clock::time_point since{};
     const bool key = g_launch_key.load();
-    if ((!spec || done) && !key && !getenv("D1_DUMP_PREREQS")) return;
+    if ((!spec || done) && !key && !dump_prereqs) return;
     const uint64_t b = rt().modules[0].base;
     const uint64_t st = *reinterpret_cast<const uint64_t*>(b + 0x26CA078);
     if (!st || *reinterpret_cast<const int32_t*>(st + 0x1B0) != 0x1B) {
