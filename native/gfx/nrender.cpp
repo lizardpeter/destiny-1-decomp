@@ -17,6 +17,7 @@
 #include "backend/engine_shaders.h"
 #include "backend/gpu_memory.h"
 #include "backend/descriptors.h"
+#include "backend/dynamic_state.h"
 #include "backend/samplers.h"
 #include "backend/displays.h"
 #include "backend/camera_latch.h"
@@ -182,21 +183,36 @@ struct Shader {
     uint64_t key = 0;  // its key in Renderer::shaders
 };
 
-struct Pipeline {
+// alignas: what a draw reads of its pipeline, first and together (two cache lines, not one here and four in its shaders).
+struct alignas(64) Pipeline {
     // Built on a compile thread (pipeline_resolve queues it): draws use it once `ready` is set.
     enum : uint8_t { Pending, Ready, Failed };
     std::atomic<uint8_t> status{Pending};
     // the fast-linked pipeline, replaced by the link-time-optimised one once that is built (both stay alive)
     std::atomic<VkPipeline> pipeline{VK_NULL_HANDLE};
     bool ready() const { return status.load(std::memory_order_acquire) == Ready; }
+    uint32_t cb_read = 0;       // constant bindings its shaders read (bit stage * 16 + slot)
+    uint32_t words_read = 0;    // slot words they read: a texture's or a sampler's slot (the same bits)
+    uint16_t vertex_slots = 0;
+    bool branchy = false;       // (its pixel shader branches: statistics)
+    uint16_t sampler_textures[32] = {};  // per word: the texture slots of its stage its sampler reads
+    void read_shaders();
     // Whoever claims a pending pipeline builds it: a compile thread (warm-up, ahead of the draws) or the
     // draw that needs it now, which never waits for the queue. `job` is the create call (Renderer::PipelineJob).
     std::atomic<bool> claimed{false};
     std::shared_ptr<void> job;
     Shader* vs = nullptr;
     Shader* ps = nullptr;
-    uint16_t vertex_slots=0;
 };
+void Pipeline::read_shaders() {
+    for (int s = 0; s < 2; ++s)
+        if (const Shader* const sh = s ? ps : vs) {
+            cb_read |= uint32_t(sh->res.cb_mask) << (s * 16), words_read |= uint32_t(sh->res.tex_mask | sh->res.samp_mask) << (s * 16);
+            std::copy_n(sh->res.sampler_textures, 16, sampler_textures + s * 16);
+        }
+    for (const auto& a : vs->res.attribs) vertex_slots |= uint16_t(1u << (a.vb_slot & 15));
+    branchy = ps && ps->res.uses_branches;
+}
 
 struct Buffer {
     VkBuffer buf = VK_NULL_HANDLE;
@@ -395,12 +411,13 @@ struct Renderer {
         VkViewport vp{};
         VkRect2D sc{};
         uint64_t dyn_key = ~0ull;  // render state + depth/stencil presence the dynamic depth/raster state was set for
-        uint32_t stencil = ~0u;    // the reference and masks set (Bound::stencil_ref)
-        float bias[2]{-1.0f, -1.0f};
+        nb::DynamicState dynamic;  // and what is set
+        uint32_t writes = 0, writes_state = ~0u, writes_stencil = 0;  // run_writes, and the state it is of
         VkBuffer ib = VK_NULL_HANDLE;
         VkDeviceSize ioff = 0;
         VkIndexType itype = VK_INDEX_TYPE_UINT16;
         uint32_t slot_words[32]{};  // push constants: each stage's texture slots (recompile.h)
+        bool words_set = false;     // (all of them, once, in this command buffer)
         uint32_t cb_valid = 0;      // constant bindings set (bit stage * 16 + slot)
         Bound::Cb cb[2][16]{};
     };
@@ -475,7 +492,7 @@ struct Renderer {
     // draws whose samples of an attachment they write are reads of their own pixel (local reads), and why the others are not
     std::atomic<uint64_t> local_reads{0}, local_read_no[7]{};
     // what these draws may write: bit i color target i, bit 8 depth, bit 9 stencil
-    static uint32_t run_writes(const Bound& dr);
+    uint32_t run_writes(const Bound& dr);
     // Shared images (render targets, snapshots) are set up - layout, first clear - in the upload
     // slot when lists are recorded on engine threads: it is submitted before every list
     // recorded after this one, while lists run in the engine's submission order, not the order
@@ -2167,8 +2184,8 @@ uint64_t Renderer::shader_tex_mask64(const uint8_t* obj, bool vs, uint64_t res) 
     // Avoid contending on a shared mutex twice per draw. Only cache published
     // masks; a missing entry may become known during shader translation.
     struct Entry { const Renderer* owner = nullptr; uint64_t key = 0, epoch = 0, mask = 0; };
-    static thread_local std::array<Entry, 256> local{};
-    Entry& e = local[(ok ^ (ok >> 8) ^ (ok >> 16)) & (local.size() - 1)];
+    static thread_local std::array<Entry, 1024> local{};  // (a patrol frame draws with some hundred shaders)
+    Entry& e = local[ok * 0x9E3779B97F4A7C15ull >> 54];
     const uint64_t epoch = shader_mask_epoch.load(std::memory_order_acquire);
     if (e.owner == this && e.key == ok && e.epoch == epoch) return e.mask;
     std::shared_lock lk(shader_mask_m);
@@ -2535,11 +2552,7 @@ Pipeline* Renderer::pipeline_resolve(const Bound& dr, Image* const* colors, Imag
     if (it != pipelines.end()) return it->second.get();  // ready, compiling or failed: the caller checks
 
     auto p = std::make_unique<Pipeline>();
-    p->vs = vs, p->ps = ps;
-    for(const auto& a:vs->res.attribs){
-        const uint16_t bit=uint16_t(1u<<(a.vb_slot&15));
-        p->vertex_slots|=bit;
-    }
+    p->vs = vs, p->ps = ps, p->read_shaders();
 
     VkPipelineShaderStageCreateInfo stages[3]{{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO},
                                               {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO},
@@ -3415,6 +3428,8 @@ void Renderer::snapshot_attachments(ListRecording& L, const Bound& d, Attachment
 }
 
 uint32_t Renderer::run_writes(const Bound& dr) {
+    DrawState& b = rc().dstate;  // (the same for the draws of a state)
+    if (b.writes_state == dr.state && b.writes_stencil == dr.stencil_ref) return b.writes;
     uint32_t w = 0;
     const RenderState& rs = render_state_of(dr.state);
     for (int i = 0; i < 8; ++i)
@@ -3422,7 +3437,8 @@ uint32_t Renderer::run_writes(const Bound& dr) {
     if (rs.depth_write) w |= 1u << 8;  // (z write; conservatively even without the z test)
     if (rs.stencil_test && rs.stencil_writes && (dr.stencil_ref >> 16 & 0xFF))  // written unless every op keeps or nothing is writable
         w |= 1u << 9;
-    return w;
+    b.writes_state = dr.state, b.writes_stencil = dr.stencil_ref;
+    return b.writes = w;
 }
 
 // The render pass of a list's targets, gone on with if it is the open one.
@@ -3673,8 +3689,7 @@ void Renderer::emit(ListRecording& L, const Bound& d) {
     DrawState& b = R.dstate;
     const VkCommandBuffer cmd = R.cmd;
     const uint64_t t0 = L.run.clock();
-    const uint32_t cb_read = (b.p->vs ? b.p->vs->res.cb_mask : 0u) | (b.p->ps ? uint32_t(b.p->ps->res.cb_mask) << 16 : 0u);
-    const uint32_t cbs = b.due_cb & cb_read;
+    const uint32_t cbs = b.due_cb & b.p->cb_read;
     const unsigned what = b.due | (cbs ? kBindConstants : 0u);
     b.due = 0, b.due_cb &= ~cbs;
     ++L.run.binds;
@@ -3756,48 +3771,25 @@ void Renderer::emit(ListRecording& L, const Bound& d) {
     if (what & kBindTextures) {
         // per slot: the texture's bindless view | its sampler << 16, the sampler forced to nearest filtering
         // when a texture it reads (as the bound pipeline's shader pairs them) cannot be filtered
-        uint32_t words[32];
-        for (int s = 0; s < 2; ++s) {
-            const Shader* sh = s ? b.p->ps : b.p->vs;
-            for (uint32_t i = 0; i < 16; ++i) {
-                const uint16_t used = sh ? uint16_t(sh->res.sampler_textures[i]) & d.tex_mask[s] : 0;
-                words[s * 16 + i] = d.tex_view[s][i] | uint32_t((used & ~d.tex_filter_mask[s]) ? d.smp_near[s][i] : d.smp_lin[s][i]) << 16;
-            }
+        // (only the words the pipeline's shaders read: another's are worked out when it is bound)
+        uint32_t lo = 32, hi = 0;  // (the words that changed)
+        for (uint32_t m = b.words_set ? b.p->words_read : ~0u; m; m &= m - 1) {
+            const uint32_t k = __builtin_ctz(m), s = k >> 4, i = k & 15;
+            const uint32_t nearest = b.p->sampler_textures[k] & d.tex_mask[s] & ~d.tex_filter_mask[s];
+            const uint32_t word = d.tex_view[s][i] | uint32_t(nearest ? d.smp_near[s][i] : d.smp_lin[s][i]) << 16;
+            if (word != b.slot_words[k]) b.slot_words[k] = word, lo = std::min(lo, k), hi = k + 1;
         }
-        uint32_t lo = 0, hi = 32;  // (the words that changed)
-        while (lo < 32 && words[lo] == b.slot_words[lo]) ++lo;
-        while (hi > lo && words[hi - 1] == b.slot_words[hi - 1]) --hi;
-        if (lo < hi) {
-            std::memcpy(b.slot_words + lo, words + lo, (hi - lo) * 4);
-            vkCmdPushConstants(cmd, pipe_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, lo * 4, (hi - lo) * 4, words + lo);
-        }
+        if (!b.words_set) lo = 0, hi = 32, b.words_set = true;
+        if (lo < hi) vkCmdPushConstants(cmd, pipe_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, lo * 4, (hi - lo) * 4, b.slot_words + lo);
     }
     if (what & kBindFixed) {
         // the render state pipelines leave dynamic (VK_EXT_graphics_pipeline_library parts), for the pass's depth target
         if (const uint64_t k = uint64_t(d.state) << 2 | (L.depth ? 1 : 0) | (L.depth && L.depth->stencil ? 2 : 0); b.dyn_key != k) {
-            const RenderState& rs = render_state_of(d.state);
-            const bool z = L.depth != nullptr, s = z && L.depth->stencil;
-            vkCmdSetCullMode(cmd, opt.no_cull ? VK_CULL_MODE_NONE : VkCullModeFlags(rs.cull));
-            vkCmdSetFrontFace(cmd, VkFrontFace(rs.front_face));
-            vkCmdSetDepthBiasEnable(cmd, rs.depth_bias);
-            vkCmdSetDepthTestEnable(cmd, z && rs.depth_test);
-            vkCmdSetDepthWriteEnable(cmd, z && rs.depth_write);
-            vkCmdSetDepthCompareOp(cmd, VkCompareOp(rs.depth_compare));
-            vkCmdSetStencilTestEnable(cmd, s && rs.stencil_test);
-            vkCmdSetStencilOp(cmd, VK_STENCIL_FACE_FRONT_BIT, VkStencilOp(rs.front.fail), VkStencilOp(rs.front.pass),
-                              VkStencilOp(rs.front.depth_fail), VkCompareOp(rs.front.compare));
-            vkCmdSetStencilOp(cmd, VK_STENCIL_FACE_BACK_BIT, VkStencilOp(rs.back.fail), VkStencilOp(rs.back.pass),
-                              VkStencilOp(rs.back.depth_fail), VkCompareOp(rs.back.compare));
+            b.dynamic.set(cmd, render_state_of(d.state), L.depth != nullptr, L.depth && L.depth->stencil, opt.no_cull);
             b.dyn_key = k;
         }
-        if (b.stencil != d.stencil_ref) {  // (the reference, compare mask << 8, write mask << 16)
-            vkCmdSetStencilReference(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, d.stencil_ref & 0xFF);
-            vkCmdSetStencilCompareMask(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, d.stencil_ref >> 8 & 0xFF);
-            vkCmdSetStencilWriteMask(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, d.stencil_ref >> 16 & 0xFF);
-            b.stencil = d.stencil_ref;
-        }
-        if (b.bias[0] != d.poly_offset || b.bias[1] != d.poly_scale)
-            vkCmdSetDepthBias(cmd, d.poly_offset, 0.0f, d.poly_scale), b.bias[0] = d.poly_offset, b.bias[1] = d.poly_scale;
+        b.dynamic.set_stencil(cmd, d.stencil_ref);
+        b.dynamic.set_bias(cmd, d.poly_offset, d.poly_scale);
     }
     if (what & kBindViewport) {  // (in the pass's extent: a zero size is the whole pass)
         const uint32_t pw = R.pass_w, ph = R.pass_h;
@@ -3841,7 +3833,6 @@ bool Renderer::draw_call(ListRecording& L, const Bound& d, const DrawCall& call)
     if (!L.depth && std::none_of(L.colors, L.colors + 8, [](Image* x) { return x != nullptr; })) return skip("no target");
     if (!b.valid) {  // (a new command buffer: nothing is bound, every word of the push constants too)
         b = DrawState{}, b.valid = true, b.due = kBindAll & ~kBindConstants, b.due_vb = 0xFFFF, b.due_cb = ~0u;
-        std::fill(std::begin(b.slot_words), std::end(b.slot_words), ~0u);
     }
     uint64_t t0 = r.clock();
     if (b.pipe_dirty || b.prim != d.prim || !b.p || b.state != d.state || b.vb_sig != d.vb_sig || b.tex_sig[0] != d.tex_sig[0] ||
@@ -3946,7 +3937,7 @@ bool Renderer::draw_call(ListRecording& L, const Bound& d, const DrawCall& call)
     if (R.pass_meta >= 0 && R.cur != UINT32_MAX) {
         Sub::PassMeta& m = subs[R.cur].passes[size_t(R.pass_meta)];
         ++m.draws;
-        if (p->ps && p->ps->res.uses_branches) ++m.branchy;
+        m.branchy += p->branchy;
     }
     r.t_cmd += r.since(t0);
     return true;
@@ -4062,7 +4053,7 @@ void Renderer::resolve_material(Bound& d, unsigned parts, uint32_t slots) {
             const uint32_t slot = __builtin_ctz(m);
             VertexStream& v = d.vb[slot];
             if (!v.buffer.object) continue;
-            if (last && last->object == v.buffer.object && last->ref == v.buffer.ref) v.buffer = *last, d.ready |= 1u << slot;
+            if (last && last->object == v.buffer.object && last->ref == v.buffer.ref) v.buffer.buffer = last->buffer, v.buffer.at = last->at, d.ready |= 1u << slot;
             else if (native_buffer(v.buffer)) last = &v.buffer, d.ready |= 1u << slot;
         }
     }

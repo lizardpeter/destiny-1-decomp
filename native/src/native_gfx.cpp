@@ -91,12 +91,16 @@ uint64_t mix(uint64_t h, uint64_t v) {
 // ---- hooked device API (System V signatures as decompiled)
 namespace nd {
 void* ctx_alloc(uint64_t ctx, uint32_t bytes, uint32_t align_log2);
+void* ctx_alloc_at(int c, uint32_t bytes, uint32_t align_log2);  // (the same, by the context's number)
+void bind_constants_at(int c, nb::ContextState& cx, uint32_t stage, uint32_t slot, uint64_t addr, uint32_t bytes);
+int index_of(nb::ContextState& cx, uint64_t dev);
+int ctx_of_cb(uint64_t cb);
+uint64_t dev_addr(int i);
 void ctx_eop_label(uint64_t ctx, uint64_t addr, uint32_t data_sel, uint64_t data, bool interrupt);
 void bind_constants(uint64_t ctx, uint32_t stage, uint32_t slot, uint64_t addr, uint32_t bytes);
 }
 
-ng::ListRecording* nd_recording(uint64_t dev);       // (the same, begun if it has recorded nothing yet)
-ng::ListRecording* nd_open_recording(uint64_t dev);  // (the context's list being recorded; null: none)
+ng::ListRecording* nd_recording(nb::ContextState& cx, uint64_t dev);  // the context's list being recorded, begun if it has recorded nothing yet
 
 namespace nr {
 int device_index(uint64_t dev);  // (the targets its setters named: nb::device_colour, nb::device_depth)
@@ -192,16 +196,21 @@ bool vertex_streams(const nb::ContextState& cx, ng::Bound& d, const nb::VertexLa
     const uint32_t count = l ? std::min(l->count, 16u) : 0;
     for (uint32_t m = elements; m; m &= m - 1) {
         const uint32_t i = __builtin_ctz(m);
-        ng::VertexStream v{};
+        ng::VertexStream& v = d.vb[i];
         if (i < count) {  // the buffer the engine's set_vertex_stream bound to its stream, with the vertices it gave it
             const nb::VertexLayout::Attribute a = l->attribute[i];
             const uint32_t stride = a.stream < 4 ? l->stride[a.stream] & 0x3FFF : 0;
             const nb::ContextState::Stream& bound = cx.stream[a.stream];
-            const auto* vb = static_cast<const engine::gfx::VertexBufferData*>(bound.buffer);
-            if (stride && vb) v = {{uint64_t(vb), vb->bytes, vb->native_buffer}, bound.offset + a.offset, stride, bound.vertices, a.dfmt, a.nfmt};
+            if (const auto* vb = static_cast<const engine::gfx::VertexBufferData*>(bound.buffer); stride && vb) {
+                formats |= v.stride != stride || v.dfmt != a.dfmt || v.nfmt != a.nfmt;
+                // (field by field, where they are read: a copy of the whole waits for the parts it is made of)
+                v.buffer.object = uint64_t(vb), v.buffer.size = vb->bytes, v.buffer.ref = vb->native_buffer;
+                v.offset = bound.offset + a.offset, v.stride = stride, v.records = bound.vertices, v.dfmt = a.dfmt, v.nfmt = a.nfmt;
+                continue;
+            }
         }
-        formats |= v.stride != d.vb[i].stride || v.dfmt != d.vb[i].dfmt || v.nfmt != d.vb[i].nfmt;
-        d.vb[i] = v;
+        formats |= v.stride || v.dfmt || v.nfmt;
+        v = {};
     }
     return formats;
 }
@@ -283,19 +292,20 @@ uint8_t primitive(uint32_t engine_prim) { return uint8_t(eb<uint32_t>(0x15D13C0 
 
 // The engine's draws: each the state its context has bound and what the call says, recorded here into the context's
 // list. (With a primitive of its own for a draw the engine makes without its primitive table.)
-void draw(uint64_t dev, uint8_t prim, ng::DrawCall call, uint64_t caller) {
-    ng::ListRecording* const list = nd_recording(dev);
-    if (!list) return;
+// (call: by reference, a copy of it waits for the fields just written; caller: the engine's call site)
+void draw(uint64_t dev, uint8_t prim, const ng::DrawCall& call) {
     nb::ContextState& cx = nb::context(dev);
-    call.caller = caller ? caller - nr::g_base : 0;
+    ng::ListRecording* const list = cx.draws_on ? nd_recording(cx, dev) : nullptr;
+    if (!list) return;
     nr::catch_up(cx, list, prim);
     ng::recording_draw(list, cx.bound, call);
 }
+uint64_t call_site(uint64_t caller) { return caller ? caller - nr::g_base : 0; }
 void draw_indexed(uint64_t dev, uint32_t prim, int32_t first, uint32_t count, uint32_t instances, uint64_t caller) {
-    if (nb::context(dev).draws_on) draw(dev, nr::primitive(prim), {.count = count, .instances = instances, .first = uint32_t(first), .indexed = true}, caller);
+    draw(dev, nr::primitive(prim), {.count = count, .instances = instances, .first = uint32_t(first), .indexed = true, .caller = call_site(caller)});
 }
 void draw_vertices(uint64_t dev, uint8_t prim, uint32_t count, uint32_t instances, uint64_t caller) {
-    if (nb::context(dev).draws_on) draw(dev, prim, {.count = count, .instances = instances}, caller);
+    draw(dev, prim, {.count = count, .instances = instances, .caller = call_site(caller)});
 }
 // draw_quads draws through the engine's shared index list, which gfx_device_init fills with the
 // identity (entry i is i): index first + k names vertex first + k. That is a draw of vertices
@@ -311,13 +321,13 @@ void draw_quads(uint64_t dev, uint32_t prim, uint32_t first, int32_t prims, uint
                 first, count, (unsigned long long)caller);
         return;
     }
-    draw(dev, nr::primitive(prim), {.count = count, .first = first}, caller);
+    draw(dev, nr::primitive(prim), {.count = count, .first = first, .caller = call_site(caller)});
 }
 // draw_inline: the call's own vertices, as the bound layout reads them, in place of the bound streams.
 void draw_inline(uint64_t dev, uint32_t prim, int32_t prims, const void* data, int32_t stride, uint64_t caller) {
     nb::ContextState& cx = nb::context(dev);
     const nb::VertexLayout* l = nr::native_layout(cx.layout);
-    ng::ListRecording* const list = nd_recording(dev);
+    ng::ListRecording* const list = nd_recording(cx, dev);
     if (!l || !data || !list) return;
     nr::catch_up(cx, list, nr::primitive(prim));  // (before the streams are replaced)
     ng::Bound& d = cx.bound;
@@ -328,19 +338,21 @@ void draw_inline(uint64_t dev, uint32_t prim, int32_t prims, const void* data, i
     }
     ng::resolve_material(d, ng::kMaterialVertices | ng::kMaterialFormats);
     ng::recording_draw(list, d, {.count = count, .inline_data = static_cast<const uint8_t*>(data), .inline_bytes = count * uint32_t(stride),
-                                 .caller = caller ? caller - nr::g_base : 0});
+                                 .caller = call_site(caller)});
     cx.changed(ng::kBindStreams);  // (the context's own streams again)
 }
 uint64_t r_alloc_constants(uint64_t dev, uint32_t stage, uint32_t slot, uint32_t bytes) {
     // The original body only allocates aligned storage, constructs a
     // constant descriptor and calls the already-native binding entry.
-    const uint64_t ctx=nb::context(dev).engine_context;
-    const uint64_t p=uint64_t(nd::ctx_alloc(ctx,bytes,4));
+    nb::ContextState& cx=nb::context(dev);
+    const uint64_t ctx=cx.engine_context;
+    const int c=ctx==dev+0x60||ctx==dev+0xEC0?nd::index_of(cx,dev):nd::ctx_of_cb(ctx);
+    const uint64_t p=uint64_t(nd::ctx_alloc_at(c,bytes,4));
     if(!p){log("nd: native constant allocation failed (%u bytes)",bytes);std::abort();}
     // (the original builds a V#: stride 16, (bytes + 15) / 16 records)
-    nd::bind_constants(ctx, stage, slot, p, (bytes + 15) & ~15u);
+    if (c >= 0) nd::bind_constants_at(c, c == cx.index ? cx : nb::context(nd::dev_addr(c)), stage, slot, p, (bytes + 15) & ~15u);
     const int s = nr::gnm_stage_index(stage);
-    if (!ctx && s >= 0 && slot < 16) nb::context(dev).bound.cb[s][slot] = {p, bytes};  // (bind_constants binds it on a context)
+    if (!ctx && s >= 0 && slot < 16) cx.bound.cb[s][slot] = {p, bytes};  // (bind_constants binds it on a context)
     return p;
 }
 template <class Fn>
@@ -418,6 +430,7 @@ std::atomic<uint64_t> g_lists_made{0}, g_lists_run{0}, g_orphans{0};
 
 uint64_t dev_addr(int i) { return g_devs[i].load(std::memory_order_acquire); }
 int ctx_of_dev(uint64_t dev);
+int index_of(nb::ContextState& cx, uint64_t dev) { return cx.index >= 0 ? cx.index : cx.index = ctx_of_dev(dev); }  // (the same, kept)
 }  // namespace nd
 namespace nr { int device_index(uint64_t dev) { return nd::ctx_of_dev(dev); } }
 namespace nd {
@@ -723,10 +736,10 @@ void arena_free(uint8_t* p) {
 }
 std::mutex g_global_alloc_m;
 std::vector<uint8_t*> g_global_alloc;
-void* ctx_alloc(uint64_t cb, uint32_t bytes, uint32_t align_log2) {
+void* ctx_alloc(uint64_t cb, uint32_t bytes, uint32_t align_log2) { return ctx_alloc_at(ctx_of_cb(cb), bytes, align_log2); }
+void* ctx_alloc_at(int c, uint32_t bytes, uint32_t align_log2) {
     // (at least the GPU's uniform-buffer alignment: the GPU binds the constants where the engine wrote them)
     const uint64_t align = std::max<uint64_t>(uint64_t(1) << std::min(align_log2, 12u), ng::constant_alignment());
-    const int c = ctx_of_cb(cb);
     List* l = list_of(c);
     const size_t need = size_t(bytes) + align;
     if (need > kArenaChunk) return nullptr;
@@ -787,18 +800,19 @@ void ctx_pred_off(uint64_t cb) {
     ng::recording_predicate(recording(c), 0, false);
 }
 // A constant buffer bound on a context (the engine's own calls: native_bind_constants). addr 0: unbound.
-void bind_constants(uint64_t ctx, uint32_t stage, uint32_t slot, uint64_t addr, uint32_t bytes) {
+void bind_constants_at(int c, nb::ContextState& cx, uint32_t stage, uint32_t slot, uint64_t addr, uint32_t bytes) {
     const int s = nr::gnm_stage_index(stage);
-    if (s < 0 || slot >= 16 || !ctx) return;
+    if (s < 0 || slot >= 16) return;
     const ng::Bound::Cb cbv = addr ? ng::Bound::Cb{addr, std::min<uint32_t>(bytes, 1u << 20)} : ng::Bound::Cb{};
     // (the device context's draw reads it from now on)
-    if (const int cc = ctx_of_cb(ctx); cc >= 0) {
-        ng::Bound::Cb& was = nb::context(dev_addr(cc)).bound.cb[s][slot];
-        g_ctx_cb[cc][s][slot] = cbv;
-        if (was.addr == cbv.addr && was.size == cbv.size) return;
-        was = cbv;
-        if (ng::ListRecording* r = nd_open_recording(dev_addr(cc))) ng::recording_bind(r, ng::kBindConstants, 1u << (s * 16 + slot));
-    }
+    ng::Bound::Cb& was = cx.bound.cb[s][slot];
+    g_ctx_cb[c][s][slot] = cbv;
+    if (was.addr == cbv.addr && was.size == cbv.size) return;
+    was = cbv;
+    if (const List* l = g_ctx[c].cur.load(std::memory_order_relaxed); l && l->rec) ng::recording_bind(l->rec, ng::kBindConstants, 1u << (s * 16 + slot));
+}
+void bind_constants(uint64_t ctx, uint32_t stage, uint32_t slot, uint64_t addr, uint32_t bytes) {
+    if (const int c = ctx_of_cb(ctx); c >= 0) bind_constants_at(c, nb::context(dev_addr(c)), stage, slot, addr, bytes);
 }
 // The console library's context functions the device layer used to reach (constant memory 00f7feb0,
 // end-of-pipe label 00f80c90 and interrupt 00f80d70, occlusion counters 00f80ae0, predication 00f809f0 /
@@ -901,12 +915,7 @@ bool install() {
 }
 }  // namespace nd
 
-ng::ListRecording* nd_open_recording(uint64_t dev) {
-    const int c = nd::ctx_of_dev(dev);
-    const nd::List* l = c >= 0 ? nd::g_ctx[c].cur.load(std::memory_order_relaxed) : nullptr;
-    return l ? l->rec : nullptr;
-}
-ng::ListRecording* nd_recording(uint64_t dev) { return nd::g_on ? nd::recording(nd::ctx_of_dev(dev)) : nullptr; }
+ng::ListRecording* nd_recording(nb::ContextState& cx, uint64_t dev) { return nd::g_on ? nd::recording(nd::index_of(cx, dev)) : nullptr; }
 
 }  // namespace
 
@@ -1109,7 +1118,7 @@ void native_draw_inline(uint64_t device, uint32_t prim, int32_t prims, const voi
     draw_inline(device, prim, prims, data, stride, caller);
 }
 void native_clear(uint64_t device, uint32_t mask, const NativeClearValues& v) {
-    if (ng::ListRecording* l = mask & 0xFC ? nd_recording(device) : nullptr) ng::recording_clear(l, nb::context(device).bound, mask, v);
+    if (ng::ListRecording* l = mask & 0xFC ? nd_recording(nb::context(device), device) : nullptr) ng::recording_clear(l, nb::context(device).bound, mask, v);
 }
 void* native_alloc_constants_raw(uint64_t device, uint32_t bytes, uint32_t align_log2) {
     return nd::ctx_alloc(field<uint64_t>(device, 0x50), bytes, align_log2);
@@ -1126,7 +1135,7 @@ void native_bind_constants(uint64_t device, uint32_t stage, uint32_t slot, const
     nd::bind_constants(field<uint64_t>(device, 0x50), stage, slot, uint64_t(addr), bytes);
 }
 nb::LatchRow* native_latch_rows(uint64_t device, uint32_t scene, uint32_t n, const float* const* addresses) {
-    ng::ListRecording* const list = nd_recording(device);
+    ng::ListRecording* const list = nd_recording(nb::context(device), device);
     return list ? nb::camera_latch().rows(scene, list, n, addresses) : nullptr;
 }
 uint64_t native_alloc_constants(uint64_t device, uint32_t stage, uint32_t slot, uint32_t bytes) {

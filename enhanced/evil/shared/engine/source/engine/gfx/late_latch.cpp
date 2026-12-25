@@ -74,7 +74,7 @@ struct Scene {
 };
 std::mutex g_mutex;
 std::shared_ptr<Scene> g_scenes[4];  // (frames overlap)
-uint32_t g_made = 0;
+std::atomic<uint32_t> g_made{0};
 
 // The world as the camera sees it, turned: yaw about the world's z through the eye, then pitch about the camera's x.
 void turned(const Matrix& from, double yaw, double pitch, Matrix& out) {
@@ -93,12 +93,17 @@ void turned(const Matrix& from, double yaw, double pitch, Matrix& out) {
     }
 }
 
-std::shared_ptr<Scene> scene_of(const void* renderer, const float* view_block) {
-    std::lock_guard l(g_mutex);
-    for (uint32_t i = 1; i <= 4 && i <= g_made; ++i) {
-        const auto& s = g_scenes[(g_made - i) % 4];
-        if (s && s->renderer == renderer && !std::memcmp(view_block + kViewCamera, s->matrices[0].world_to_camera, sizeof(Matrix))) return s;
+// The scene a View block is of (null: none; most aren't). Asked for every stage bound, so a thread keeps its own list and
+// takes the lock when a scene was made since.
+Scene* scene_of(const void* renderer, const float* view_block) {
+    thread_local std::shared_ptr<Scene> scenes[4];
+    thread_local uint32_t made = 0;
+    if (made != g_made.load(std::memory_order_acquire)) {
+        std::lock_guard l(g_mutex);
+        std::copy(std::begin(g_scenes), std::end(g_scenes), scenes), made = g_made.load(std::memory_order_relaxed);
     }
+    for (uint32_t i = 1; i <= 4; ++i)  // (the newest first)
+        if (const auto& s = scenes[(made - i) % 4]; s && s->renderer == renderer && !std::memcmp(view_block + kViewCamera, s->matrices[0].world_to_camera, sizeof(Matrix))) return s.get();
     return nullptr;
 }
 // The scene's blocks for the target size of this one; null if it isn't that camera's as 00831810 fills it.
@@ -168,7 +173,8 @@ bool scene(const RenderView& view, const void* renderer, float& most) {
         multiply(s->clip[k], projection, s->clip[k]);
     }
     std::lock_guard l(g_mutex);
-    g_scenes[g_made++ % 4] = std::move(s);
+    g_scenes[g_made.load(std::memory_order_relaxed) % 4] = std::move(s);
+    g_made.fetch_add(1, std::memory_order_release);
     return true;
 }
 
@@ -188,10 +194,10 @@ void widen(Matrix& projection, float most) {
 void constants(RenderContext* context, const StageProgram* program, float* out) {
     const float* const view_block = context->block[kViewBlock];
     if (!view_block || !out) return;
+    Scene* const s = scene_of(context->renderer, view_block);
+    if (!s || render::late_latch() != render::LateLatch::Gpu) return;
     const uint32_t read = reads(program->code.data(), program->code.count);
-    if (!read || render::late_latch() != render::LateLatch::Gpu) return;
-    const std::shared_ptr<Scene> s = scene_of(context->renderer, view_block);
-    if (!s) return;
+    if (!read) return;
     const Blocks* const b = blocks_of(*s, view_block);
     if (!b) return;
     const size_t n = size_t(int32_t(program->constants.count));
@@ -240,14 +246,14 @@ void constants(RenderContext* context, const StageProgram* program, float* out) 
     std::call_once(s->begun, [&] { s->slot = native_latch_scene(s->frame); });
     nb::LatchRow* const row = native_latch_rows(uint64_t(context->device), s->slot, rows, which);
     if (!row) return;
-    const double h = s->most;
+    const double h = s->most, first = 1 / (2 * h), second = 1 / (h * h);
     for (uint32_t j = 0; j < rows; ++j) {
         const size_t at = size_t(which[j] - out);
         for (size_t c = 0; c < 4; ++c) {
             const auto r = [&](int k) { return double(results[size_t(k) * n * 4 + at + c]); };
-            const double f = which[j][c], yaw = (r(0) - r(1)) / (2 * h), pitch = (r(2) - r(3)) / (2 * h);
-            const double yaw2 = ((r(0) + r(1)) / 2 - f) / (h * h), pitch2 = ((r(2) + r(3)) / 2 - f) / (h * h);
-            const double both = (r(4) - f) / (h * h) - (yaw + pitch) / h - yaw2 - pitch2;
+            const double f = which[j][c], yaw = (r(0) - r(1)) * first, pitch = (r(2) - r(3)) * first;
+            const double yaw2 = ((r(0) + r(1)) / 2 - f) * second, pitch2 = ((r(2) + r(3)) / 2 - f) * second;
+            const double both = (r(4) - f) * second - (yaw + pitch) * (2 * first) - yaw2 - pitch2;
             const double all[6] = {f, yaw, pitch, yaw2, pitch2, both};
             for (int p = 0; p < 6; ++p) row[j].c[p][c] = float(all[p]);
         }

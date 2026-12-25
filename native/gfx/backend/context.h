@@ -12,6 +12,7 @@ namespace d1::nb {
 struct alignas(64) ContextState {
     // (first what every draw reads, together)
     uint8_t draws_on = 0;
+    int index = -1;                     // the device layer's number for it (native_gfx.cpp: nd::index_of)
     uint64_t gen = 0, desc_gen = 0;     // ng::material_generation / nb::generation its resources were taken at
     // What setters changed since the last draw (ng::kBind*), and of streams (engine streams) and textures (bit
     // stage * 16 + slot) which: worked out into the state once, by the next draw. The engine sets a material slot by

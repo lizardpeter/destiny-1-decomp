@@ -1412,6 +1412,28 @@ its draw was the first to need, looked every texture up again and marked all sta
   image view, which waits for its queue. Not expected of a GPU driver; to be looked at in a real run's statistics
   ("waiting for the renderer lock").
 
+### What it costs with a GPU that takes no time (measured 2026-12-25)
+
+lavapipe hides the renderer's own cost: three quarters of what a draw took here was that driver. So Earth patrol was run on a
+stand-in Vulkan library that records nothing and completes submissions at once (outside the repo), 1/120 s a frame, 8,700
+draws, two slow cores. A frame is then what the CPU takes: 20 to 21 ms of CPU time over all threads, 46% of it the
+engine's own code, 30% ours, 17% the kernel's (threads put to sleep and woken).
+
+- What a draw reads of its pipeline is in two cache lines (`Pipeline::cb_read`, `words_read`...), not in its shaders' results.
+- A draw's parameters and a vertex stream are written where they are read. A struct written field by field and then copied
+  whole stalls until the writes are done; that was most of `native_draw_indexed` and of `catch_up`.
+- The device's context and number are looked up once a draw, not five times.
+- Dynamic state is set value by value where it differs, stencil operations only for a stencil test; push constants only
+  for the slots the pipeline's shaders read. About 30,000 driver calls a frame before, 26,500 after (from their totals).
+- The late latch asks first whether a stage's camera is a scene's (one in nine is), without a lock.
+
+| | before | after |
+|---|---|---|
+| `native_draw_indexed`, all of it, CPU time a frame | 3.46 ms | 2.63 ms |
+| Frame time (before: 2 runs; after: 4) | 12.0 and 12.4 ms | 10.9 to 11.5 ms |
+
+What a real driver takes for its calls is not measured, nor what a frame waits for with more cores than two.
+
 ## No console surface layout (P0093)
 
 The console library's texture layout was still computed in three places, and nothing read the results but a memory size:
