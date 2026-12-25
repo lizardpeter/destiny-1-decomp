@@ -274,6 +274,26 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
     erb.pNext = e14.pNext;
     e14.pNext = &erb;
 
+    // The vendors' low latency modes (backend/low_latency.h).
+    VkPhysicalDevicePresentIdFeaturesKHR present_id{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR};
+    VkPhysicalDeviceAntiLagFeaturesAMD anti_lag{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD};
+    if (num_inst_exts) {
+        const auto asked = [&](void* feature) {
+            VkPhysicalDeviceFeatures2 q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, feature};
+            vkGetPhysicalDeviceFeatures2(pick, &q);
+        };
+        if (has_extension(exts, VK_NV_LOW_LATENCY_2_EXTENSION_NAME) && has_extension(exts, VK_KHR_PRESENT_ID_EXTENSION_NAME)) asked(&present_id);
+        if (has_extension(exts, VK_AMD_ANTI_LAG_EXTENSION_NAME)) asked(&anti_lag);
+    }
+    if (present_id.presentId) {
+        dev_exts.push_back(VK_NV_LOW_LATENCY_2_EXTENSION_NAME), dev_exts.push_back(VK_KHR_PRESENT_ID_EXTENSION_NAME);
+        present_id.pNext = e14.pNext, e14.pNext = &present_id, ctx.reflex = true;
+    }
+    if (anti_lag.antiLag) {
+        dev_exts.push_back(VK_AMD_ANTI_LAG_EXTENSION_NAME);
+        anti_lag.pNext = e14.pNext, e14.pNext = &anti_lag, ctx.anti_lag = true;
+    }
+
     // The game's constant memory is read by the GPU in place (imported host memory).
     if (has_extension(exts, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME)) {
         dev_exts.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
@@ -349,13 +369,15 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
     if (!vkCmdBeginConditionalRenderingEXT || !vkCmdEndConditionalRenderingEXT) ctx.conditional_rendering = false;
     if (!vkGetMemoryHostPointerPropertiesEXT) ctx.host_memory_import = false;
     if (!vkAcquireFullScreenExclusiveModeEXT || !vkReleaseFullScreenExclusiveModeEXT) ctx.exclusive_fullscreen = false;
+    if (!vkSetLatencySleepModeNV || !vkLatencySleepNV || !vkSetLatencyMarkerNV) ctx.reflex = false;
+    if (!vkAntiLagUpdateAMD) ctx.anti_lag = false;
     if (!missing_fns.empty()) return fail("%s: the driver lacks %s", ctx.name, missing_fns.c_str());
     vkGetDeviceQueue(ctx.device, ctx.queue_family, 0, &ctx.queue);
     return true;
 }
 
 uint32_t surface_instance_extensions(WindowSystem ws, const char** out) {
-    if (ws == WindowSystem::None || !open_loader()) return 0;
+    if (ws == WindowSystem::Headless || !open_loader()) return 0;
     uint32_t n = 0;
     vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr);
     std::vector<VkExtensionProperties> exts(n);
@@ -381,7 +403,7 @@ bool exclusive_supported(const Context& ctx, VkSurfaceKHR surface, uint64_t moni
         VkBool32 yes;
     } supported{VkStructureType(1000255002) /* SURFACE_CAPABILITIES_FULL_SCREEN_EXCLUSIVE_EXT */, nullptr, VK_FALSE};
     const auto ask = reinterpret_cast<PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR>(g_gipa(ctx.instance, "vkGetPhysicalDeviceSurfaceCapabilities2KHR"));
-    const ExclusiveRequest request(monitor);
+    ExclusiveRequest request(monitor);
     VkPhysicalDeviceSurfaceInfo2KHR info{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SURFACE_INFO_2_KHR, request.chain(), surface};
     VkSurfaceCapabilities2KHR caps{VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_2_KHR, &supported};
     return ask && ask(ctx.gpu, &info, &caps) == VK_SUCCESS && supported.yes;

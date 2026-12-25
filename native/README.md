@@ -89,13 +89,14 @@ with commented defaults. Environment variables override it:
 | `overlay` | `D1_OVERLAY=1` | stats overlay (FPS, frame time, where a frame's time goes, render and window resolution, v-sync, GPU, game state); F3 toggles it while running. The same breakdown is logged every 10 s as a `perf:` line |
 | `render_resolution` | `D1_RENDER_RESOLUTION=2560x1440` | the game's own internal resolution (1920x1080 on the console): the display buffers, the UI and the 3D scene, whatever the size (P0145) |
 | `vsync` | `D1_VSYNC` | `off-tearing` (default: Immediate, lowest latency, may tear), `off` (Mailbox: newest frame at the next refresh, no tearing), `on` (Fifo) |
+| `low_latency` | `D1_LOW_LATENCY=reflex` | what keeps frames from waiting in line for the GPU with old input: `auto` (default: NVIDIA Reflex or AMD Anti-Lag 2 where the GPU has it, else `built-in`), `reflex`, `reflex-boost`, `anti-lag`, `built-in`, `off` ([low-latency.md](../docs/low-latency.md)) |
 | `fps` | `D1_FPS` | frame-rate cap: 0 = unlimited (default). Frames are paced apart from the simulation: look and the camera follow the mouse every frame, the world advances on its own tick |
 | `tick_rate` | `D1_TICK_RATE` | simulation ticks per second (default 120; the console's is 30; 30-1000). Speeds and times are the same at any rate ([frame-scheduler.md](../docs/frame-scheduler.md)). Lower it if the processor can't keep up; the same for everyone in a fireteam |
 | `aim` | `D1_AIM=toggle` | aim down sights: `hold` (default) or `toggle` (press to aim, press again to stop) |
 | `discord`, `discord_app_id` | `D1_DISCORD=0`, `D1_DISCORD_APP_ID` | Discord Rich Presence over Discord's local IPC socket; needs the Discord desktop app and an application id |
 
-F1 opens a settings panel over the picture (`settings_menu.h`): the screen mode, refresh rate, render resolution, v-sync,
-frame limit, field of view, mouse and aiming, world updates and the stats overlay, with the arrow keys or the mouse.
+F1 opens a settings panel over the picture (`settings_menu.h`): the screen mode, refresh rate, render resolution, v-sync, low
+latency mode, frame limit, field of view, mouse and aiming, world updates and the stats overlay, with the arrow keys or the mouse.
 Changes apply at once and are written to `d1-native.cfg` with its comments kept; F1, Esc or the controller's B close it. The render
 resolution and world updates say that they need a restart. An environment variable still wins over the file at the next
 start. The game's own Settings screen is unchanged.

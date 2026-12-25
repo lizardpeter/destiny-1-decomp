@@ -71,6 +71,13 @@ vsync = off-tearing            # [D1_VSYNC]
 # Stats overlay: frame rate and times, delays, mouse reports, resolution. F3 switches it on and off in the game.
 overlay = false                # [D1_OVERLAY=1]
 
+# Low latency mode: keeps the frames you see made from your newest input by not letting them wait in line for the GPU.
+#   auto         NVIDIA Reflex or AMD Anti-Lag 2 where your graphics card has it, else built-in (the default)
+#   reflex | reflex-boost | anti-lag    one of those; boost also keeps an NVIDIA card's clocks up
+#   built-in     this program's own, on any card
+#   off
+low_latency = auto             # [D1_LOW_LATENCY]
+
 # Frame-rate cap: 0 = unlimited (the default), e.g. 141 to stay under a 144 Hz G-Sync/FreeSync
 # display. Frames are paced apart from the simulation: your look and the camera follow the
 # mouse every frame, the world advances on its own fixed tick (tick_rate).
@@ -238,6 +245,7 @@ static void apply_setting(const std::string& key, const std::string& v) {
     else if (key == "vsync") s.vsync = v;
     else if (key == "overlay") s.overlay = truthy(v);
     else if (key == "voice_chat") s.voice_chat = v;
+    else if (key == "low_latency") s.low_latency = v;
     else if (key == "fps") s.fps = std::atoi(v.c_str());
     else if (key == "tick_rate") s.tick_rate = std::atoi(v.c_str());
     else if (key == "fov") s.fov = static_cast<float>(std::atof(v.c_str()));
@@ -378,6 +386,7 @@ void load_settings(const std::string& path) {
     if (const char* v = getenv("D1_FULLSCREEN")) s.screen = screen_of(v);
     if (const char* v = getenv("D1_REFRESH_RATE")) s.refresh_rate = std::max(0, std::atoi(v));
     if (const char* v = getenv("D1_VSYNC")) s.vsync = v;
+    if (const char* v = getenv("D1_LOW_LATENCY")) s.low_latency = v;
     if (const char* v = getenv("D1_FPS")) s.fps = std::atoi(v);
     if (const char* v = getenv("D1_TICK_RATE")) s.tick_rate = std::atoi(v);
     if (s.fps < 0) s.fps = 0;
@@ -431,6 +440,7 @@ std::string running_setting_text(const std::string& key) {
     if (key == "refresh_rate") return std::to_string(s.refresh_rate);
     if (key == "render_resolution") return std::to_string(s.render_width) + "x" + std::to_string(s.render_height);
     if (key == "vsync") return s.vsync;
+    if (key == "low_latency") return s.low_latency;
     if (key == "fps") return std::to_string(s.fps);
     if (key == "fov") return number_text(double(s.fov));
     if (key == "sensitivity") return number_text(m.sensitivity);

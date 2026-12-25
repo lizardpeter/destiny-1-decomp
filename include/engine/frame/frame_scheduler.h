@@ -65,8 +65,9 @@ inline FrameScheduler* frame_scheduler() { return image_global<FrameScheduler*>(
 // 00594460: the main loop (returns when the game shuts down).
 D1_GAME_ABI void main_loop();
 // The main loop with the time the next frame is due given by next_frame (the faithful one: next_frame_time).
+// starting, if there is one, is called right before a frame starts; true: it took a while, and the frame starts later.
 // Shared with the enhanced override, which paces frames apart from the tick.
-void main_loop_paced(int64_t (*next_frame)(int64_t now));
+void main_loop_paced(int64_t (*next_frame)(int64_t now), bool (*starting)() = nullptr);
 // When the next frame is due on the console: a tick period after the last frame started (or the next
 // vertical-blank window in mode 2; at once when 007e9a10 is off or the frame-info datum says so). period >= 0
 // replaces the tick period (the enhanced loop's frame pacing); -1 is the console's.

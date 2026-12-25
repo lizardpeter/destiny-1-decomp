@@ -13,6 +13,7 @@
 
 #include "port.h"
 #include "os.h"
+#include "../gfx/backend/low_latency.h"
 #include "../gfx/nrender.h"
 #include "frame_latency.h"
 #include "frame_telemetry.h"
@@ -211,6 +212,7 @@ bool enabled() {
     return on && native_gfx_active();
 }
 void run(Job& j) {
+    nb::low_latency().draws(frame_latency::drawing());
     if (j.native) {
         native_device_execute_submit(j.native);
         j.native = nullptr;

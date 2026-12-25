@@ -9,6 +9,7 @@
 #include <string>
 #include <thread>
 
+#include "../gfx/backend/low_latency.h"
 #include "../gfx/backend/window_wish.h"
 #include "../gfx/nrender.h"
 #include "frame_latency.h"
@@ -63,7 +64,7 @@ void run() {
             char output[128];
             std::snprintf(output, sizeof output, "%dx%d in %ux%u", st.render_width, st.render_height, w, h);
             const FrameSummary f = frame_latency::recent();
-            ng::notices().panel(stats_panel(stats_text(f, *std::max_element(recent, recent + 4), audio::output_delay_ms(), output, vsync, ng::gpu_name()), f.times,
+            ng::notices().panel(stats_panel(stats_text(f, *std::max_element(recent, recent + 4), audio::output_delay_ms(), output, vsync, nb::LowLatencyModes::name(nb::low_latency().mode()), ng::gpu_name()), f.times,
                                             std::clamp(ng::notice_scale(w, h), 0.5, 4.0)));
         }
         std::unique_lock l(s.m);

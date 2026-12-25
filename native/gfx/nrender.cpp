@@ -19,6 +19,7 @@
 #include "backend/descriptors.h"
 #include "backend/samplers.h"
 #include "backend/displays.h"
+#include "backend/low_latency.h"
 #include "backend/window_chain.h"
 #include "backend/images.h"
 #include "gcn.h"
@@ -1049,6 +1050,7 @@ bool Renderer::init(const Options& o) {
         log("native renderer: %s", err);
         return false;
     }
+    nb::low_latency().open(ctx);
     if (const char* v = std::getenv("D1_NG_GPU_TIMING"); v && std::atoi(v)) {
         uint32_t n = 0;
         vkGetPhysicalDeviceQueueFamilyProperties(ctx.gpu, &n, nullptr);
@@ -1286,7 +1288,8 @@ void Renderer::submit_sub(uint32_t i, const VkSemaphoreSubmitInfo* wait, const V
     Sub& sb = subs[i];
     VkCommandBufferSubmitInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
     cbi.commandBuffer = sb.cmd;
-    VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+    VkLatencySubmissionPresentIdNV frame;
+    VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2, nb::low_latency().submission(frame)};
     si.commandBufferInfoCount = 1;
     si.pCommandBufferInfos = &cbi;
     si.waitSemaphoreInfoCount = wait ? 1 : 0;
@@ -1335,6 +1338,8 @@ void Renderer::submit_recorded_group(const uint32_t* slots,size_t count){
     std::array<VkCommandBufferSubmitInfo,cap> commands{};
     std::array<VkSemaphoreSubmitInfo,cap> signals{};
     std::array<VkSubmitInfo2,cap> infos{};
+    VkLatencySubmissionPresentIdNV frame;
+    const void* const named=nb::low_latency().submission(frame);
     const auto fence=subs[slots[count-1]].fence;
     {
         std::lock_guard dl(done_m);
@@ -1344,7 +1349,7 @@ void Renderer::submit_recorded_group(const uint32_t* slots,size_t count){
             const uint64_t serial=serial_next+j;
             commands[j]={VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
             commands[j].commandBuffer=sb.cmd;
-            infos[j]={VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+            infos[j]={VK_STRUCTURE_TYPE_SUBMIT_INFO_2,named};
             infos[j].commandBufferInfoCount=1;
             infos[j].pCommandBufferInfos=&commands[j];
             signals[j]={VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
@@ -4850,15 +4855,6 @@ void Renderer::destroy_swapchain(bool keep_surface) {
     else sc.close(ctx);
 }
 
-VkFormat unorm_of(VkFormat f) {
-    switch (f) {
-    case VK_FORMAT_R8G8B8A8_SRGB: return VK_FORMAT_R8G8B8A8_UNORM;
-    case VK_FORMAT_B8G8R8A8_SRGB: return VK_FORMAT_B8G8R8A8_UNORM;
-    case VK_FORMAT_A8B8G8R8_SRGB_PACK32: return VK_FORMAT_A8B8G8R8_UNORM_PACK32;
-    default: return VK_FORMAT_UNDEFINED;
-    }
-}
-
 // Blit the flipped video-out image into the window, letterboxed to keep its aspect ratio.
 void Renderer::present(uint64_t addr) {
     if (sc.failed || !opt.window_size) return;
@@ -4894,7 +4890,7 @@ void Renderer::present(uint64_t addr) {
     order_attachments(&src, 1);  // (what rendered it, before the copy or blit reads it)
     // sRGB-format sources: copy the bytes into a UNORM image first (a blit would decode them)
     Image* from = src;
-    if (const VkFormat uf = unorm_of(src->format); uf != VK_FORMAT_UNDEFINED) {
+    if (const VkFormat uf = fmt::unorm_of(src->format); uf != VK_FORMAT_UNDEFINED) {
         if (!sc.raw || sc.raw->w != src->w || sc.raw->h != src->h || sc.raw->format != uf) {
             bury(std::move(sc.raw));
             sc.raw = make_image(uf, src->w, src->h, 1, 1, 1, false, false, false, false);
@@ -4923,7 +4919,8 @@ void Renderer::present(uint64_t addr) {
     signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     submit(&wait, &signal);
     sc.acquire_serial[slot] = serial_next - 1;
-    VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+    nb::LowLatencyModes::Present named;
+    VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, nb::low_latency().before_present(named)};
     pi.waitSemaphoreCount = 1;
     pi.pWaitSemaphores = &sc.ready[index];
     pi.swapchainCount = 1;
@@ -4932,6 +4929,7 @@ void Renderer::present(uint64_t addr) {
     const uint64_t present_begin = now_ns();
     m.unlock();
     r = vkQueuePresentKHR(ctx.queue, &pi);
+    nb::low_latency().after_present();
     const uint64_t present_ns = now_ns() - present_begin;
     m.lock();
     st.t_present_call += present_ns;

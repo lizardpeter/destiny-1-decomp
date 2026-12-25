@@ -52,6 +52,8 @@ struct Settings {
     std::string voice_chat = "push_to_talk";
     // stats overlay (stats_overlay.h) shown at start; F3 switches it in the game
     bool overlay = false;
+    // what keeps frames from waiting in line for the GPU: "auto", "off", "built-in", "reflex", "reflex-boost", "anti-lag"
+    std::string low_latency = "auto";
     // frame-rate cap (the enhanced main loop's frame pacing); 0 = unlimited
     int fps = 0;
     // simulation ticks per second (the console's 30 until the systems tuned for 30 are fixed)

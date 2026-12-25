@@ -56,6 +56,9 @@ the next frame one tick period after the last.
 
 ## When a frame starts (P0087)
 
+NVIDIA Reflex and AMD Anti-Lag 2 take this over on GPUs that have them ([low-latency.md](low-latency.md)).
+
+
 The engine works on up to four frames at once: game, render, submission, GPU. It submits a frame only when the GPU
 has finished the one before (`device_submit_queued` waits for its label, because what that frame read is written
 again). Started as early as possible, frames therefore wait in line whenever the GPU is the slowest, each with the

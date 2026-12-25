@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "../gfx/backend/low_latency.h"
 #include "../gfx/nrender.h"
 #include "frame_pace.h"
 #include "port.h"
@@ -18,6 +19,10 @@
 namespace d1::frame_latency {
 namespace {
 using Clock = std::chrono::steady_clock;
+struct Started {
+    Clock::time_point start;
+    uint64_t number;  // from 1
+};
 struct Submitted {
     Clock::time_point start, ready;  // ready: the GPU could have begun
     uint64_t serial;                 // its last submission
@@ -25,7 +30,8 @@ struct Submitted {
 struct State {
     std::mutex m;
     std::condition_variable cv;
-    std::deque<Clock::time_point> frames;  // started, not submitted
+    std::deque<Started> frames;            // started, not submitted
+    uint64_t number = 0;                   // the last started
     std::deque<Submitted> gpu;                 // submitted, not finished
     bool finishing = false;                // the watching thread waits for one it took from gpu
     size_t most_frames = 0;
@@ -92,16 +98,19 @@ void watch() {
 }
 }  // namespace
 
-void started(int64_t ago_us) {
+bool start() {
     State& s = state();
+    const bool held = nb::low_latency().start(++s.number);
     std::lock_guard lk(s.m);
     // (a start without a flip, as while loading, would be counted for every later frame)
     if (s.frames.size() >= 8) s.frames.clear();
-    s.frames.push_back(Clock::now() - std::chrono::microseconds(ago_us));
+    s.frames.push_back({Clock::now(), s.number});
     s.most_frames = std::max(s.most_frames, s.frames.size() + s.gpu.size());
+    return held;
 }
 
 int64_t next_start(int64_t last_start_us) {
+    if (nb::low_latency().mode() != nb::LowLatency::BuiltIn) return last_start_us;
     State& s = state();
     {
         std::lock_guard lk(s.m);
@@ -113,7 +122,9 @@ int64_t next_start(int64_t last_start_us) {
 void ready() {
     State& s = state();
     std::lock_guard lk(s.m);
-    if (s.ready == Clock::time_point{}) s.ready = Clock::now();
+    if (s.ready != Clock::time_point{}) return;
+    s.ready = Clock::now();
+    if (s.handed.size() < s.frames.size()) nb::low_latency().built(s.frames[s.handed.size()].number);
 }
 
 void handed_over() {
@@ -121,6 +132,12 @@ void handed_over() {
     std::lock_guard lk(s.m);
     s.handed.push_back(s.ready == Clock::time_point{} ? Clock::now() : s.ready);
     s.ready = {};
+}
+
+uint64_t drawing() {
+    State& s = state();
+    std::lock_guard lk(s.m);
+    return s.frames.empty() ? 0 : s.frames.front().number;
 }
 
 void submitted() {
@@ -136,7 +153,7 @@ void submitted() {
         const Clock::time_point ready = s.handed.front();
         s.handed.pop_front();
         if (s.frames.empty()) return;
-        if (serial) s.gpu.push_back({s.frames.front(), ready, serial});
+        if (serial) s.gpu.push_back({s.frames.front().start, ready, serial});
         s.frames.pop_front();
     }
     s.cv.notify_one();

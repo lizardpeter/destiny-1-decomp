@@ -8,7 +8,8 @@
 // the default, for as fast as the renderer and display allow, or 1 / fps), while the time control's period
 // stays the tick period. Look and camera then follow the latest input every frame; the world ticks at its
 // fixed rate. P0087: nor is a frame started before the GPU can take it: started earlier it would wait in line,
-// up to three frames long, and its input with it (native/src/frame_pace.h). Everything else is the faithful loop
+// up to three frames long, and its input with it (native/src/frame_pace.h). P0146: or NVIDIA Reflex or AMD
+// Anti-Lag 2 holds it back (native/gfx/backend/low_latency.h). Everything else is the faithful loop
 // (include/engine/frame/frame_scheduler.h).
 #include <algorithm>
 
@@ -19,21 +20,18 @@
 namespace d1::engine {
 
 D1_GAME_ABI void main_loop_enhanced() {
-    main_loop_paced([](int64_t now) {
-        // (the loop asks again after each frame it starts)
-        static int64_t last = 0;
-        static bool passes = false;
-        const int64_t start = frame_scheduler()->frame_start_us;
-        // The input of a frame is read in its first pass; the passes after it, one for each further tick, belong to it.
-        if (start != last && !passes) frame_latency::started(now - start);
-        last = start, passes = passes_left() != 0;
-        const int64_t due = next_frame_time(now, render::frame_period_us());  // P0021
-        if (passes) return due;  // (at once: they draw nothing but the last, so there is no GPU to wait for)
-        const int64_t paced = frame_latency::next_start(start);                 // P0087
-        if (paced <= due) return due;
-        // (waited in pieces of 4 ms, asked again after each: the GPU may run out of work sooner than expected)
-        return std::min(paced, std::max(due, now + 4000));
-    });
+    main_loop_paced(
+        [](int64_t now) {
+            const int64_t due = next_frame_time(now, render::frame_period_us());  // P0021
+            // A frame that owes several ticks runs in passes; those after the first read no input and draw nothing but the
+            // last, so there is no GPU to wait for.
+            if (passes_left() != 0) return due;
+            const int64_t paced = frame_latency::next_start(frame_scheduler()->frame_start_us);  // P0087
+            if (paced <= due) return due;
+            // (waited in pieces of 4 ms, asked again after each: the GPU may run out of work sooner than expected)
+            return std::min(paced, std::max(due, now + 4000));
+        },
+        [] { return passes_left() == 0 && frame_latency::start(); });  // P0146
 }
 D1_ENHANCED(00594460, main_loop_enhanced);
 

@@ -91,6 +91,7 @@ add_library(d1_gfx STATIC
   gfx/backend/shader_library.cpp
   gfx/backend/displays.cpp
   gfx/backend/window_chain.cpp
+  gfx/backend/low_latency.cpp
   gfx/backend/context.cpp
   gfx/backend/vertex_layouts.cpp
   gfx/check/gcn_interp.cpp
@@ -329,6 +330,10 @@ add_test(NAME pc-language COMMAND pc-language-test)
 add_executable(frame-pace-test tests/frame_pace_test.cpp)
 target_include_directories(frame-pace-test PRIVATE src)
 add_test(NAME frame-pace COMMAND frame-pace-test)
+
+add_executable(low-latency-test tests/low_latency_test.cpp gfx/backend/low_latency.cpp)
+target_include_directories(low-latency-test PRIVATE gfx ${vulkan_headers_SOURCE_DIR}/include)
+add_test(NAME low-latency COMMAND low-latency-test)
 add_executable(pc-audio-test tests/pc_audio_test.cpp)
 target_include_directories(pc-audio-test PRIVATE src)
 add_test(NAME pc-audio COMMAND pc-audio-test)

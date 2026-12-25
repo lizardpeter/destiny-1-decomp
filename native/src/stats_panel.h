@@ -19,7 +19,7 @@ struct StatsText {
 };
 // What the numbers are called. mouse: reports a second (0: it doesn't move); audio: ms, negative: none.
 inline StatsText stats_text(const FrameSummary& f, double mouse, double audio, const std::string& output, const std::string& vsync,
-                            const std::string& gpu) {
+                            const std::string& latency, const std::string& gpu) {
     const auto say = [](const char* format, auto... v) {
         char b[96];
         std::snprintf(b, sizeof b, format, v...);
@@ -35,6 +35,7 @@ inline StatsText stats_text(const FrameSummary& f, double mouse, double audio, c
         {"Sound output", audio >= 0 ? say("%.1f ms", audio) : "none"},
         {"Picture", output},
         {"V-sync", vsync},
+        {"Low latency", latency},
         {"GPU", gpu.size() > 34 ? gpu.substr(0, 33) + "." : gpu},
     };
     return t;
@@ -48,7 +49,7 @@ inline float stats_graph_top(const std::vector<float>& times) {
 // Always the same size for a scale (ng::notice_scale).
 inline std::shared_ptr<ng::Notice> stats_panel(const StatsText& t, const std::vector<float>& times, double scale) {
     const auto px = [&](double v) { return std::max(1, int(v * scale + 0.5)); };
-    constexpr double kWidth = 400, kHeight = 310, kEdge = 14, kGraph = 64;
+    constexpr double kWidth = 400, kHeight = 332, kEdge = 14, kGraph = 64;
     auto n = std::make_shared<ng::Notice>();
     const int w = px(kWidth), h = px(kHeight);
     n->w = uint32_t(kWidth), n->h = uint32_t(kHeight), n->pixels_w = uint32_t(w), n->pixels_h = uint32_t(h);

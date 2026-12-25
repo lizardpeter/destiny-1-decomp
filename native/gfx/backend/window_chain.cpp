@@ -3,6 +3,8 @@
 
 #include <algorithm>
 
+#include "low_latency.h"
+
 namespace d1 { void log(const char* fmt, ...); }
 
 namespace d1::nb {
@@ -93,12 +95,15 @@ VkSwapchainKHR WindowChain::make(const Context& ctx, uint32_t w, uint32_t h) {
         } else made_exclusive_ = true;
     }
     ExclusiveRequest request(monitor);
-    if (made_exclusive_) ci.pNext = request.chain();
+    // (Reflex can be switched on in a chain made for it alone)
+    const VkSwapchainLatencyCreateInfoNV latency{VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV, nullptr, VK_TRUE};
+    const void* const others = ctx.reflex ? &latency : nullptr;
+    ci.pNext = made_exclusive_ ? request.chain(others) : others;
     VkSwapchainKHR made = VK_NULL_HANDLE;
     VkResult r = vkCreateSwapchainKHR(ctx.device, &ci, nullptr, &made);
     if (r != VK_SUCCESS && made_exclusive_) {
         log("native renderer: exclusive fullscreen: no swapchain for it (%d); a window over all of the display instead", int(r));
-        refused_monitor_ = monitor, made_exclusive_ = false, ci.pNext = nullptr;
+        refused_monitor_ = monitor, made_exclusive_ = false, ci.pNext = others;
         ci.oldSwapchain = VK_NULL_HANDLE;  // (retired by the call that failed)
         retire(ctx);
         r = vkCreateSwapchainKHR(ctx.device, &ci, nullptr, &made);
@@ -125,11 +130,13 @@ void WindowChain::adopt(const Context& ctx, VkSwapchainKHR made) {
         if (exclusive || told_) told_ = !exclusive;
         else told_ = true, log("native renderer: exclusive fullscreen: the display is not given yet (%d); asked for every second", int(r));
     }
+    low_latency().swapchain(chain);
     log("native renderer: presenting %s%s, format %d, %ux%u, %u images", present_mode_name(mode), exclusive ? ", exclusive fullscreen" : "",
         int(format.format), extent.width, extent.height, n);
 }
 
 void WindowChain::retire(const Context& ctx) {
+    low_latency().swapchain(VK_NULL_HANDLE);
     if (exclusive) vkReleaseFullScreenExclusiveModeEXT(ctx.device, chain);
     exclusive = false;
     if (chain) vkDestroySwapchainKHR(ctx.device, chain, nullptr);

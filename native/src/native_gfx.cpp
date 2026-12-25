@@ -29,6 +29,7 @@
 #include "nrender.h"
 #include "backend/render_targets.h"
 #include "backend/displays.h"
+#include "backend/low_latency.h"
 #include "backend/window_wish.h"
 #include "backend/context.h"
 #include "backend/vertex_layouts.h"
@@ -925,6 +926,7 @@ bool native_gfx_install() {
     opt.no_cull = getenv("D1_NG_NOCULL") != nullptr;
     opt.dump_targets = getenv("D1_NG_TARGETS") != nullptr;
     const Settings& st = settings();
+    nb::low_latency().wish(nb::low_latency_wish(st.low_latency));
     nb::window_wish().mode = st.vsync == "on" ? nb::PresentMode::Fifo : st.vsync == "off-tearing" ? nb::PresentMode::Immediate : nb::PresentMode::Mailbox;
     static std::string cache_file;
     cache_file = rt().data_root + "/shader_cache";

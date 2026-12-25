@@ -87,7 +87,7 @@ int64_t next_frame_time(int64_t now, int64_t period) {
     return tc->vblank_period + vblank - phase + tc->vblank_early + from;
 }
 
-void main_loop_paced(int64_t (*next_frame)(int64_t now)) {
+void main_loop_paced(int64_t (*next_frame)(int64_t now), bool (*starting)()) {
     store(0x026bcd30, 1);
     set_main_loop_thread_flag(1);
     for (;;) {
@@ -120,6 +120,7 @@ void main_loop_paced(int64_t (*next_frame)(int64_t now)) {
             ready = ready && job;
             if (until <= 13) {
                 if (ready) {
+                    if (starting && starting()) now = scheduler_now(frame_scheduler());
                     s->frame_start_us = now;
                     fn<D1_GAME_ABI void(int64_t)>(0x00593970)(now);
                     fn<D1_GAME_ABI void()>(0x0023ab00)();

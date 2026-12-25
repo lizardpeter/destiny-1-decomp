@@ -152,9 +152,10 @@ private:
 };
 
 // The panel's rows. rates: the display's refresh rates, highest first; desktop: its size ("2560x1440", empty: unknown);
-// value: a setting's text, as in the file; running: as the game runs with it.
+// value: a setting's text, as in the file; running: as the game runs with it; reflex, anti_lag: whether the GPU has them.
 inline SettingsMenu settings_menu(const std::vector<int>& rates, const std::string& desktop, const std::function<std::string(const std::string&)>& value,
-                                  const std::function<std::string(const std::string&)>& running) {
+                                  const std::function<std::string(const std::string&)>& running,
+                                  bool reflex = false, bool anti_lag = false) {
     SettingsMenu menu;
     const auto choice = [&](const char* key, const char* label, const char* help, std::vector<std::pair<std::string, std::string>> choices, bool restart = false) {
         MenuItem m;
@@ -188,6 +189,10 @@ inline SettingsMenu settings_menu(const std::vector<int>& rates, const std::stri
     choice("render_resolution", "Render resolution", "The size the game draws at. Higher is sharper and harder on the graphics card.", list, true);
     choice("vsync", "V-sync", "Off is the fastest to respond. Without tearing shows the newest frame at each refresh.",
            {{"off-tearing", "Off"}, {"off", "Off, without tearing"}, {"on", "On"}});
+    list = {{"auto", reflex ? "Automatic (NVIDIA Reflex)" : anti_lag ? "Automatic (Anti-Lag 2)" : "Automatic (built in)"}, {"off", "Off"}, {"built-in", "Built in"}};
+    if (reflex) list.push_back({"reflex", "NVIDIA Reflex"}), list.push_back({"reflex-boost", "NVIDIA Reflex + Boost"});
+    if (anti_lag) list.push_back({"anti-lag", "AMD Anti-Lag 2"});
+    choice("low_latency", "Low latency mode", "Keeps frames from waiting in line for the graphics card with old input.", list);
     list = {{"0", "Unlimited"}};
     for (int f : {30, 60, 72, 90, 117, 120, 138, 141, 144, 160, 165, 180, 224, 237, 240, 300, 354, 360, 480}) list.push_back({std::to_string(f), std::to_string(f)});
     choice("fps", "Frame rate limit", "With G-Sync or FreeSync, a few below the refresh rate avoids tearing.", list);

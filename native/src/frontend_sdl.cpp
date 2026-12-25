@@ -26,6 +26,7 @@
 #include "settings_menu.h"
 #include "stats_overlay.h"
 #include "pc_frontend.h"
+#include "../gfx/backend/low_latency.h"
 #include "../gfx/backend/window_wish.h"
 #include "../gfx/nrender.h"
 
@@ -644,7 +645,7 @@ void open_menu() {
         return d1::running_setting_text(key);
     };
     const auto saved = [&](const std::string& key) { return key == "overlay" || key == "fullscreen" ? running(key) : d1::setting_text(key); };
-    g_menu = std::make_unique<d1::SettingsMenu>(d1::settings_menu(d1::frontend::refresh_rates(), size, saved, running));
+    g_menu = std::make_unique<d1::SettingsMenu>(d1::settings_menu(d1::frontend::refresh_rates(), size, saved, running, d1::nb::low_latency().has_reflex(), d1::nb::low_latency().has_anti_lag()));
     g_menu_gives_back = g_captured;
     set_capture(false);
     d1::input::set_focus(false, false);  // (every key goes up for the game)
@@ -662,6 +663,7 @@ void menu_changed(const std::string& key, const std::string& value) {
     }
     if (key == "vsync")
         d1::nb::window_wish().mode = value == "on" ? d1::nb::PresentMode::Fifo : value == "off" ? d1::nb::PresentMode::Mailbox : d1::nb::PresentMode::Immediate;
+    if (key == "low_latency") d1::nb::low_latency().wish(d1::nb::low_latency_wish(value));
     if (key == "overlay") d1::stats_overlay::show(value == "true");
 }
 // An event while the panel is open. True: it was the panel's.

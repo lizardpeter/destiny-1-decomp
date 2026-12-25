@@ -16,7 +16,7 @@ int64_t d1::render::frame_period_us() {
 int64_t g_pace = 0;
 int32_t g_started = 0;
 namespace d1::frame_latency {
-void started(int64_t) { ++g_started; }
+bool start() { return ++g_started, false; }
 int64_t next_start(int64_t last) { return last + g_pace; }
 }
 namespace d1::engine {
