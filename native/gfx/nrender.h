@@ -102,8 +102,7 @@ struct Options {
     bool no_cull = false;
     bool dump_targets = false;         // with each written frame, every render target the frame used
     bool (*window_handles)(WindowHandles& out) = nullptr;
-    void (*window_size)(uint32_t& w, uint32_t& h) = nullptr;
-    const char* present_mode = "Immediate";  // "Fifo", "Mailbox" or "Immediate"
+    void (*window_size)(uint32_t& w, uint32_t& h) = nullptr;  // (its present mode and display: backend/window_chain.h)
     uint32_t frames_in_flight = 2;           // frames the CPU may record ahead of the GPU
     const char* pipeline_cache = nullptr;    // file for the Vulkan pipeline cache (kept between runs)
 };

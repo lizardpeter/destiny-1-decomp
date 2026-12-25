@@ -1,0 +1,159 @@
+// The window's swapchain (window_chain.h).
+#include "window_chain.h"
+
+#include <algorithm>
+
+namespace d1 { void log(const char* fmt, ...); }
+
+namespace d1::nb {
+using namespace vk;
+
+WindowWish& window_wish() {
+    static WindowWish& w = *new WindowWish;
+    return w;
+}
+const char* present_mode_name(VkPresentModeKHR mode) {
+    return mode == VK_PRESENT_MODE_IMMEDIATE_KHR ? "Immediate" : mode == VK_PRESENT_MODE_MAILBOX_KHR ? "Mailbox" : "Fifo";
+}
+
+bool WindowChain::open(const Context& ctx, WindowSystem system, void* display, uint64_t window) {
+    if (!create_surface(ctx, system, display, window, &surface)) {
+        log("native renderer: could not create a window surface; not presenting");
+        return false;
+    }
+    VkBool32 ok = VK_FALSE;
+    vkGetPhysicalDeviceSurfaceSupportKHR(ctx.gpu, ctx.queue_family, surface, &ok);
+    if (!ok || !vkCreateSwapchainKHR) {
+        log("native renderer: %s cannot present to this window", ctx.name);
+        return false;
+    }
+    // format: 8-bit UNORM (the video-out bytes are already sRGB-encoded; no conversion)
+    uint32_t n = 0;
+    vkGetPhysicalDeviceSurfaceFormatsKHR(ctx.gpu, surface, &n, nullptr);
+    std::vector<VkSurfaceFormatKHR> formats(n);
+    vkGetPhysicalDeviceSurfaceFormatsKHR(ctx.gpu, surface, &n, formats.data());
+    format = formats.empty() ? VkSurfaceFormatKHR{VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR} : formats[0];
+    for (const auto& f : formats)
+        if ((f.format == VK_FORMAT_B8G8R8A8_UNORM || f.format == VK_FORMAT_R8G8B8A8_UNORM) && f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+            format = f;
+            break;
+        }
+    return true;
+}
+
+bool WindowChain::stale(uint32_t w, uint32_t h) const {
+    const WindowWish& wish = window_wish();
+    return !chain || outdated_ || std::chrono::steady_clock::now() >= again_ || w != want_w_ || h != want_h_ || wish.mode.load() != want_mode_ || wish.monitor.load() != want_monitor_;
+}
+
+VkSwapchainKHR WindowChain::make(const Context& ctx, uint32_t w, uint32_t h) {
+    const PresentMode wish = window_wish().mode.load();
+    const uint64_t monitor = window_wish().monitor.load();
+    // present mode: the wished one if offered, else the one with the next least latency, else FIFO (always available)
+    uint32_t n = 0;
+    vkGetPhysicalDeviceSurfacePresentModesKHR(ctx.gpu, surface, &n, nullptr);
+    std::vector<VkPresentModeKHR> modes(n);
+    vkGetPhysicalDeviceSurfacePresentModesKHR(ctx.gpu, surface, &n, modes.data());
+    const auto offered = [&](VkPresentModeKHR m) { return std::find(modes.begin(), modes.end(), m) != modes.end(); };
+    mode = wish == PresentMode::Immediate && offered(VK_PRESENT_MODE_IMMEDIATE_KHR) ? VK_PRESENT_MODE_IMMEDIATE_KHR
+         : wish != PresentMode::Fifo && offered(VK_PRESENT_MODE_MAILBOX_KHR)        ? VK_PRESENT_MODE_MAILBOX_KHR
+                                                                                    : VK_PRESENT_MODE_FIFO_KHR;
+    VkSurfaceCapabilitiesKHR caps{};
+    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(ctx.gpu, surface, &caps);
+    VkExtent2D size{w, h};
+    if (caps.currentExtent.width != UINT32_MAX) size = caps.currentExtent;
+    size.width = std::clamp(size.width, caps.minImageExtent.width, std::max(caps.minImageExtent.width, caps.maxImageExtent.width));
+    size.height = std::clamp(size.height, caps.minImageExtent.height, std::max(caps.minImageExtent.height, caps.maxImageExtent.height));
+    if (!size.width || !size.height) return VK_NULL_HANDLE;  // minimised
+    uint32_t count = std::max(caps.minImageCount, mode == VK_PRESENT_MODE_MAILBOX_KHR ? 3u : 2u);
+    if (caps.maxImageCount) count = std::min(count, caps.maxImageCount);
+    VkSwapchainCreateInfoKHR ci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
+    ci.surface = surface;
+    ci.minImageCount = count;
+    ci.imageFormat = format.format;
+    ci.imageColorSpace = format.colorSpace;
+    ci.imageExtent = size;
+    ci.imageArrayLayers = 1;
+    ci.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    ci.preTransform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : caps.currentTransform;
+    ci.compositeAlpha = (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)
+                            ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
+                            : VkCompositeAlphaFlagBitsKHR(caps.supportedCompositeAlpha & -caps.supportedCompositeAlpha);
+    ci.presentMode = mode;
+    ci.clipped = VK_TRUE;
+    ci.oldSwapchain = chain;
+    // Exclusive fullscreen: the display is this swapchain's alone (adopt takes it). A driver that refuses gets the same
+    // window, in the display mode it asked for, without that.
+    made_exclusive_ = false;
+    if (monitor && monitor != refused_monitor_) {
+        if (!exclusive_supported(ctx, surface, monitor)) {
+            log("native renderer: exclusive fullscreen: %s has none for this display; a window over all of it instead", ctx.name);
+            refused_monitor_ = monitor;
+        } else made_exclusive_ = true;
+    }
+    ExclusiveRequest request(monitor);
+    if (made_exclusive_) ci.pNext = request.chain();
+    VkSwapchainKHR made = VK_NULL_HANDLE;
+    VkResult r = vkCreateSwapchainKHR(ctx.device, &ci, nullptr, &made);
+    if (r != VK_SUCCESS && made_exclusive_) {
+        log("native renderer: exclusive fullscreen: no swapchain for it (%d); a window over all of the display instead", int(r));
+        refused_monitor_ = monitor, made_exclusive_ = false, ci.pNext = nullptr;
+        ci.oldSwapchain = VK_NULL_HANDLE;  // (retired by the call that failed)
+        retire(ctx);
+        r = vkCreateSwapchainKHR(ctx.device, &ci, nullptr, &made);
+    }
+    if (r != VK_SUCCESS) {
+        log("native renderer: vkCreateSwapchainKHR failed (%d)", int(r));
+        return VK_NULL_HANDLE;
+    }
+    extent = size, want_w_ = w, want_h_ = h, want_mode_ = wish, want_monitor_ = monitor, outdated_ = false;
+    return made;
+}
+
+void WindowChain::adopt(const Context& ctx, VkSwapchainKHR made) {
+    chain = made;
+    uint32_t n = 0;
+    vkGetSwapchainImagesKHR(ctx.device, chain, &n, nullptr);
+    images.resize(n);
+    vkGetSwapchainImagesKHR(ctx.device, chain, &n, images.data());
+    exclusive = false, again_ = std::chrono::steady_clock::time_point::max();
+    if (made_exclusive_) {
+        const VkResult r = vkAcquireFullScreenExclusiveModeEXT(ctx.device, chain);
+        exclusive = r == VK_SUCCESS;
+        if (!exclusive) again_ = std::chrono::steady_clock::now() + std::chrono::seconds(1);  // (the window hasn't the focus yet)
+        if (exclusive || told_) told_ = !exclusive;
+        else told_ = true, log("native renderer: exclusive fullscreen: the display is not given yet (%d); asked for every second", int(r));
+    }
+    log("native renderer: presenting %s%s, format %d, %ux%u, %u images", present_mode_name(mode), exclusive ? ", exclusive fullscreen" : "",
+        int(format.format), extent.width, extent.height, n);
+}
+
+void WindowChain::retire(const Context& ctx) {
+    if (exclusive) vkReleaseFullScreenExclusiveModeEXT(ctx.device, chain);
+    exclusive = false;
+    if (chain) vkDestroySwapchainKHR(ctx.device, chain, nullptr);
+    chain = VK_NULL_HANDLE;
+    images.clear();
+}
+void WindowChain::close(const Context& ctx) {
+    retire(ctx);
+    if (surface) vkDestroySurfaceKHR(ctx.instance, surface, nullptr);
+    surface = VK_NULL_HANDLE, surface_lost = false;
+}
+
+bool WindowChain::shown(VkResult r, const char* call) {
+    if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) return true;
+    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) {
+        // (another program took the display, or the window lost the focus: taken again with the next chain)
+        if (r == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) exclusive = false;
+        outdated_ = true;
+        return false;
+    }
+    static int logged = 0;
+    if (logged++ < 5) log("native renderer: %s failed (%d)", call, int(r));
+    surface_lost |= r == VK_ERROR_SURFACE_LOST_KHR;
+    return false;
+}
+
+}  // namespace d1::nb

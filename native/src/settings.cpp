@@ -49,11 +49,14 @@ account =                      # [D1_ACCOUNT]
 # console), e.g. 2560x1440 or 3840x2160. Not an upscale: every render target is this size.
 render_resolution = 1920x1080  # [D1_RENDER_RESOLUTION=2560x1440]
 
-# Fullscreen (borderless, the desktop's resolution) or a window of the size below; F11 or
-# Alt+Enter toggles while running.
+# The screen: borderless (fullscreen at the desktop's resolution and refresh rate), exclusive (fullscreen with the
+# display to itself, at refresh_rate) or window (of the size below). F11 or Alt+Enter goes between a window and
+# fullscreen while running.
 window_width = 1280            # [D1_WINDOW_SIZE=1920x1080]
 window_height = 720
-fullscreen = true              # [D1_FULLSCREEN=0]
+fullscreen = borderless        # [D1_FULLSCREEN=exclusive]
+# Exclusive fullscreen's refresh rate in Hz; 0 = the highest your display has at the desktop's resolution.
+refresh_rate = 0               # [D1_REFRESH_RATE=240]
 
 # V-sync: on | off | off-tearing
 #   on          wait for the display refresh (smoothest, adds latency)
@@ -168,6 +171,12 @@ bypass = prereq,transport,localres,profile   # [D1_BYPASS]
 
 static bool truthy(const std::string& v) { return v == "1" || v == "true" || v == "on" || v == "yes"; }
 
+// (true and false: what older files say)
+static Settings::Screen screen_of(const std::string& v) {
+    if (v == "exclusive") return Settings::Screen::kExclusive;
+    return v == "borderless" || truthy(v) ? Settings::Screen::kBorderless : Settings::Screen::kWindow;
+}
+
 static bool apply_mouse_setting(MouseSettings& m, const std::string& key, const std::string& v) {
     const double n = std::atof(v.c_str());
     if (key == "sensitivity") m.sensitivity = n;
@@ -221,7 +230,8 @@ static void apply_setting(const std::string& key, const std::string& v) {
     else if (key == "render_resolution") std::sscanf(v.c_str(), "%dx%d", &s.render_width, &s.render_height);
     else if (key == "window_width") s.window_width = std::atoi(v.c_str());
     else if (key == "window_height") s.window_height = std::atoi(v.c_str());
-    else if (key == "fullscreen") s.fullscreen = truthy(v);
+    else if (key == "fullscreen") s.screen = screen_of(v);
+    else if (key == "refresh_rate") s.refresh_rate = std::max(0, std::atoi(v.c_str()));
     else if (key == "vsync") s.vsync = v;
     else if (key == "overlay") s.overlay = truthy(v);
     else if (key == "voice_chat") s.voice_chat = v;
@@ -366,7 +376,8 @@ void load_settings(const std::string& path) {
         s.render_width = 1920, s.render_height = 1080;
     }
     if (const char* v = getenv("D1_WINDOW_SIZE")) std::sscanf(v, "%dx%d", &s.window_width, &s.window_height);
-    if (const char* v = getenv("D1_FULLSCREEN")) s.fullscreen = truthy(v);
+    if (const char* v = getenv("D1_FULLSCREEN")) s.screen = screen_of(v);
+    if (const char* v = getenv("D1_REFRESH_RATE")) s.refresh_rate = std::max(0, std::atoi(v));
     if (const char* v = getenv("D1_VSYNC")) s.vsync = v;
     if (const char* v = getenv("D1_FPS")) s.fps = std::atoi(v);
     if (const char* v = getenv("D1_TICK_RATE")) s.tick_rate = std::atoi(v);
@@ -398,7 +409,7 @@ void load_settings(const std::string& path) {
     log("settings: name %s", s.name.c_str());
     log("settings: render resolution %dx%d", s.render_width, s.render_height);
     log("settings: %s (game %s, backend %s, window %dx%d%s, vsync %s, fps %s, tick %d, fov %.1f, discord %s)", g_path.c_str(), s.game_dir.c_str(), s.backend.c_str(), s.window_width,
-        s.window_height, s.fullscreen ? " fullscreen" : "", s.vsync.c_str(),
+        s.window_height, s.screen == Settings::Screen::kExclusive ? " exclusive fullscreen" : s.screen == Settings::Screen::kBorderless ? " borderless" : "", s.vsync.c_str(),
         s.fps ? std::to_string(s.fps).c_str() : "unlimited", s.tick_rate, s.fov,
         !s.discord ? "off" : s.discord_app_id.empty() ? "no app id" : "on");
 }

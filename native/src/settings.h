@@ -43,7 +43,9 @@ struct Settings {
     // window
     int window_width = 1280;
     int window_height = 720;
-    bool fullscreen = true;
+    // the screen: a window, all of the desktop without a mode change (borderless), or the display to itself (exclusive)
+    enum class Screen { kWindow, kBorderless, kExclusive } screen = Screen::kBorderless;
+    int refresh_rate = 0;  // exclusive fullscreen's, in Hz; 0: the highest at the desktop's resolution
     // "on" (vsync, Fifo), "off" (Mailbox: no vsync wait, no tearing), "off-tearing" (Immediate)
     std::string vsync = "off-tearing";
     // voice chat: "push_to_talk" (bind_push_to_talk), "open" (the microphone is always heard) or "off"

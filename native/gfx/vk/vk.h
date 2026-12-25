@@ -7,6 +7,10 @@
 #include <string>
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
+#ifndef VULKAN_WIN32_H_  // (its functions the renderer uses; the header needs windows.h)
+typedef VkResult(VKAPI_PTR* PFN_vkAcquireFullScreenExclusiveModeEXT)(VkDevice, VkSwapchainKHR);
+typedef VkResult(VKAPI_PTR* PFN_vkReleaseFullScreenExclusiveModeEXT)(VkDevice, VkSwapchainKHR);
+#endif
 
 #define D1_VK_GLOBAL_FUNCS(X) \
     X(vkCreateInstance) X(vkEnumerateInstanceVersion) X(vkEnumerateInstanceExtensionProperties) \
@@ -48,9 +52,9 @@
     X(vkGetQueryPoolResults) X(vkCmdCopyQueryPoolResults) X(vkCmdFillBuffer) X(vkCmdWriteTimestamp2)
 
 // optional (VK_EXT_conditional_rendering: GCN draw predication; VK_EXT_external_memory_host: the GPU reads
-// the game's constant memory in place)
+// the game's constant memory in place; VK_EXT_full_screen_exclusive: Windows' exclusive fullscreen)
 #define D1_VK_OPTIONAL_DEVICE_FUNCS(X) X(vkCmdBeginConditionalRenderingEXT) X(vkCmdEndConditionalRenderingEXT) \
-    X(vkGetMemoryHostPointerPropertiesEXT)
+    X(vkGetMemoryHostPointerPropertiesEXT) X(vkAcquireFullScreenExclusiveModeEXT) X(vkReleaseFullScreenExclusiveModeEXT)
 
 // The functions belong to one instance and one device: whoever opens another beside the game's (the shader check,
 // check/vk_check.cpp) needs a set of its own, in a namespace of its own.
@@ -80,6 +84,7 @@ struct Context {
     float max_anisotropy = 0;         // samplerAnisotropy's maxSamplerAnisotropy; 0 without the feature
     bool conditional_rendering = false;  // VK_EXT_conditional_rendering
     bool host_memory_import = false;     // VK_EXT_external_memory_host
+    bool exclusive_fullscreen = false;   // VK_EXT_full_screen_exclusive (Windows)
     uint64_t robust_uniform_alignment = 0;  // VK_EXT_robustness2: the size reads past a uniform range return 0 beyond
     uint64_t host_import_alignment = 0;  // minImportedHostPointerAlignment
     std::string pipeline_caps;  // what this GPU offers for building pipelines (logged; decides the shader-compile design)
@@ -101,9 +106,31 @@ uint32_t find_memory_type(const Context& ctx, uint32_t type_bits, VkMemoryProper
 
 // Window surfaces. The instance must have been created with surface_instance_extensions().
 enum class WindowSystem { None, Win32, Xlib };
-// VK_KHR_surface plus the platform's surface extension, if the loader offers them (else 0).
-uint32_t surface_instance_extensions(WindowSystem ws, const char** out /* 2 entries */);
+// VK_KHR_surface plus the platform's surface extension, if the loader offers them (else 0), and on Windows, if there,
+// what exclusive fullscreen is asked about with.
+uint32_t surface_instance_extensions(WindowSystem ws, const char** out /* 3 entries */);
 // display: HINSTANCE (Win32) or Display* (Xlib); window: HWND or X11 Window.
 bool create_surface(const Context& ctx, WindowSystem ws, void* display, uint64_t window, VkSurfaceKHR* out);
+
+// Exclusive fullscreen (Windows): whether a window of this surface can have the display (an HMONITOR) to itself, and what
+// says so when its swapchain is made (lives as long as that call's pNext needs it).
+bool exclusive_supported(const Context& ctx, VkSurfaceKHR surface, uint64_t monitor);
+class ExclusiveRequest {
+public:
+    explicit ExclusiveRequest(uint64_t monitor);
+    const void* chain() const { return &info_; }
+
+private:
+    struct Win32Info {  // (VkSurfaceFullScreenExclusiveWin32InfoEXT, vulkan_win32.h)
+        VkStructureType sType;
+        const void* pNext;
+        void* hmonitor;
+    } win32_;
+    struct Info {  // (VkSurfaceFullScreenExclusiveInfoEXT)
+        VkStructureType sType;
+        void* pNext;
+        int32_t exclusive;
+    } info_;
+};
 
 }  // namespace d1::D1_VK_SPACE

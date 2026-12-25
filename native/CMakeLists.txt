@@ -90,6 +90,7 @@ add_library(d1_gfx STATIC
   gfx/backend/samplers.cpp
   gfx/backend/shader_library.cpp
   gfx/backend/displays.cpp
+  gfx/backend/window_chain.cpp
   gfx/backend/context.cpp
   gfx/backend/vertex_layouts.cpp
   gfx/check/gcn_interp.cpp

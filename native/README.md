@@ -84,7 +84,8 @@ with commented defaults. Environment variables override it:
 | setting | env | values |
 |---|---|---|
 | `window_width`, `window_height` | `D1_WINDOW_SIZE=1920x1080` | window size in pixels (default 1280x720); the picture is scaled to fit, letterboxed |
-| `fullscreen` | `D1_FULLSCREEN=0` | borderless fullscreen (default `true`); `false` opens a window of `window_width` x `window_height`. F11 or Alt+Enter toggles while running |
+| `fullscreen` | `D1_FULLSCREEN=exclusive` | `borderless` (default): fullscreen at the desktop's resolution and refresh rate; `exclusive`: the display to itself (VK_EXT_full_screen_exclusive), at `refresh_rate`; `window`: `window_width` x `window_height`. F11 or Alt+Enter goes between a window and fullscreen while running |
+| `refresh_rate` | `D1_REFRESH_RATE=240` | exclusive fullscreen's refresh rate; 0 (default): the highest the display has at the desktop's resolution |
 | `overlay` | `D1_OVERLAY=1` | stats overlay (FPS, frame time, where a frame's time goes, render and window resolution, v-sync, GPU, game state); F3 toggles it while running. The same breakdown is logged every 10 s as a `perf:` line |
 | `render_resolution` | `D1_RENDER_RESOLUTION=2560x1440` | the game's own internal resolution (1920x1080 on the console): the display buffers, the UI and the 3D scene, whatever the size (P0145) |
 | `vsync` | `D1_VSYNC` | `off-tearing` (default: Immediate, lowest latency, may tear), `off` (Mailbox: newest frame at the next refresh, no tearing), `on` (Fifo) |

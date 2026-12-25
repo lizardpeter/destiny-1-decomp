@@ -3,7 +3,7 @@
 // event loop; they reach the game's abstract buttons through the bindings (bind_* in d1-native.cfg,
 // kActions below; bound_input) and never become pad input. Raw mouse look goes straight into the
 // game's aim (hooks.cpp). Clicking in the window captures the mouse; F2 or losing focus releases it.
-// F11 or Alt+Enter toggles borderless fullscreen. Controllers use SDL's game-controller mapping.
+// F11 or Alt+Enter goes between a window and fullscreen (borderless or exclusive). Controllers use SDL's game-controller mapping.
 #include <SDL.h>
 #include <SDL_syswm.h>
 
@@ -24,6 +24,7 @@
 #include "settings.h"
 #include "stats_overlay.h"
 #include "pc_frontend.h"
+#include "../gfx/backend/window_wish.h"
 #include "../gfx/nrender.h"
 
 #ifdef _WIN32
@@ -38,6 +39,11 @@ void hooks_request_join();
 void native_invitation_answer(bool accept);
 const char* game_state();
 }
+
+namespace d1::frontend {
+void apply_wanted_mode();  // [window thread]
+void toggle_fullscreen();
+}  // namespace d1::frontend
 
 namespace d1::render {
 
@@ -670,10 +676,7 @@ void run_window_loop() {
                 if (!e.key.repeat && e.key.keysym.sym == SDLK_F10) d1::hooks_request_join();
                 if (!e.key.repeat && (e.key.keysym.sym == SDLK_F11 ||
                                       (e.key.keysym.sym == SDLK_RETURN && (e.key.keysym.mod & KMOD_ALT)))) {
-                    const bool fs = SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN_DESKTOP;
-                    SDL_SetWindowFullscreen(g_window, fs ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
-                    update_drawable_size();
-                    d1::log("window: %s, %ux%u", fs ? "windowed" : "fullscreen", g_w.load(), g_h.load());
+                    d1::frontend::toggle_fullscreen();
                 }
                 break;
             case SDL_CONTROLLERDEVICEADDED:
@@ -690,6 +693,7 @@ void run_window_loop() {
                 break;
             }
         }
+        d1::frontend::apply_wanted_mode();
         poll_input();
         scripted_keys();
         {
@@ -707,8 +711,78 @@ void run_window_loop() {
 
 namespace d1::frontend {
 using namespace d1::render;
+namespace {
+std::atomic<int> g_mode{0}, g_want_mode{-1}, g_want_rate{0};  // (Mode; -1: nothing asked)
+int g_full = int(Mode::kBorderless), g_rate = 0;              // [window thread] what F11 goes to, and its refresh rate
 
-bool open(int width, int height, bool fullscreen) {
+// The display's mode at the desktop's size and the rate asked for (0 or one it doesn't have: its highest).
+bool display_mode(int display, int rate, SDL_DisplayMode& out) {
+    SDL_DisplayMode desktop, best{}, asked{};
+    if (SDL_GetDesktopDisplayMode(display, &desktop) != 0) return false;
+    for (int i = 0, n = SDL_GetNumDisplayModes(display); i < n; ++i) {
+        SDL_DisplayMode m;
+        if (SDL_GetDisplayMode(display, i, &m) != 0 || m.w != desktop.w || m.h != desktop.h || SDL_BITSPERPIXEL(m.format) < 24) continue;
+        if (m.refresh_rate > best.refresh_rate) best = m;
+        if (rate > 0 && m.refresh_rate == rate && !asked.w) asked = m;
+    }
+    out = asked.w ? asked : best.w ? best : desktop;
+    return true;
+}
+uint64_t monitor_of_window() {  // (HMONITOR; 0 elsewhere)
+#ifdef _WIN32
+    Handles h;
+    if (handles(h)) return uint64_t(uintptr_t(MonitorFromWindow(reinterpret_cast<HWND>(h.window), MONITOR_DEFAULTTONEAREST)));
+#endif
+    return 0;
+}
+void apply_mode(Mode mode, int rate) {  // [window thread]
+    nb::window_wish().monitor = 0;     // (the swapchain gives the display back first)
+    if (mode == Mode::kExclusive) {
+        SDL_DisplayMode m;
+        if (!display_mode(std::max(0, SDL_GetWindowDisplayIndex(g_window)), rate, m)) mode = Mode::kBorderless;
+        else {
+            // (from borderless SDL keeps the desktop's mode: through a window)
+            if (SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN) SDL_SetWindowFullscreen(g_window, 0);
+            SDL_SetWindowDisplayMode(g_window, &m);
+            if (SDL_SetWindowFullscreen(g_window, SDL_WINDOW_FULLSCREEN) != 0) {
+                d1::log("window: exclusive fullscreen at %dx%d, %d Hz: %s; borderless instead", m.w, m.h, m.refresh_rate, SDL_GetError());
+                mode = Mode::kBorderless;
+            }
+        }
+    }
+    if (mode != Mode::kExclusive) SDL_SetWindowFullscreen(g_window, mode == Mode::kBorderless ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+    else nb::window_wish().monitor = monitor_of_window();
+    if (mode != Mode::kWindow) g_full = int(mode), g_rate = rate;
+    g_mode = int(mode);
+    update_drawable_size();
+    SDL_DisplayMode now{};
+    SDL_GetCurrentDisplayMode(std::max(0, SDL_GetWindowDisplayIndex(g_window)), &now);
+    d1::log("window: %s, %ux%u, the display at %dx%d, %d Hz", mode == Mode::kWindow ? "a window" : mode == Mode::kBorderless ? "borderless fullscreen" : "exclusive fullscreen",
+            g_w.load(), g_h.load(), now.w, now.h, now.refresh_rate);
+}
+}  // namespace
+
+void apply_wanted_mode() {
+    if (const int want = g_want_mode.exchange(-1); want >= 0) apply_mode(Mode(want), g_want_rate);
+}
+void toggle_fullscreen() { apply_mode(Mode(g_mode.load()) == Mode::kWindow ? Mode(g_full) : Mode::kWindow, g_rate); }
+void set_mode(Mode mode, int refresh_rate) { g_want_rate = refresh_rate, g_want_mode = int(mode); }
+Mode mode() { return Mode(g_mode.load()); }
+std::vector<int> refresh_rates() {
+    std::vector<int> rates;
+    SDL_DisplayMode desktop;
+    const int display = g_window ? std::max(0, SDL_GetWindowDisplayIndex(g_window)) : 0;
+    if (SDL_GetDesktopDisplayMode(display, &desktop) != 0) return rates;
+    for (int i = 0, n = SDL_GetNumDisplayModes(display); i < n; ++i) {
+        SDL_DisplayMode m;
+        if (SDL_GetDisplayMode(display, i, &m) == 0 && m.w == desktop.w && m.h == desktop.h && m.refresh_rate > 0) rates.push_back(m.refresh_rate);
+    }
+    std::sort(rates.rbegin(), rates.rend());
+    rates.erase(std::unique(rates.begin(), rates.end()), rates.end());
+    return rates;
+}
+
+bool open(int width, int height, Mode mode, int refresh_rate) {
     if (const char* v = std::getenv("D1_WINDOW"); v && v[0] == '0') return false;
 #ifndef _WIN32
     if (!std::getenv("DISPLAY")) return false;  // Xlib surfaces only
@@ -728,7 +802,7 @@ bool open(int width, int height, bool fullscreen) {
     g_window = SDL_CreateWindow("Destiny (d1-native)", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                 width > 0 ? width : 1280, height > 0 ? height : 720,
                                 SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI |
-                                    (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0));
+                                    (mode != Mode::kWindow ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0));
     if (!g_window) {
         d1::log("window: SDL_CreateWindow failed: %s", SDL_GetError());
         return false;
@@ -757,7 +831,8 @@ bool open(int width, int height, bool fullscreen) {
         DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
     }
 #endif
-    update_drawable_size();
+    if (mode == Mode::kWindow) update_drawable_size();
+    else apply_mode(mode, refresh_rate);
     open_first_controller();
     d1::log("window: %s, %ux%u", h.type == Handles::kWin32 ? "Windows" : "X11", g_w.load(), g_h.load());
     return true;

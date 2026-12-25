@@ -248,6 +248,8 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
         ctx.pipeline_caps = b;
     }
     if (num_inst_exts && has_extension(exts, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) dev_exts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    if (num_inst_exts > 2 && has_extension(exts, "VK_EXT_full_screen_exclusive"))
+        dev_exts.push_back("VK_EXT_full_screen_exclusive"), ctx.exclusive_fullscreen = true;
     // Out-of-bounds buffer reads return 0, as on GCN (see the check above).
     VkPhysicalDeviceRobustness2FeaturesEXT erb{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT};
     // (Vulkan 1.4's own: a layer older than that, e.g. Wine's, only has it by its extension's name, and only if that is enabled)
@@ -346,6 +348,7 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
 #undef D1_VK_LOAD_OPT
     if (!vkCmdBeginConditionalRenderingEXT || !vkCmdEndConditionalRenderingEXT) ctx.conditional_rendering = false;
     if (!vkGetMemoryHostPointerPropertiesEXT) ctx.host_memory_import = false;
+    if (!vkAcquireFullScreenExclusiveModeEXT || !vkReleaseFullScreenExclusiveModeEXT) ctx.exclusive_fullscreen = false;
     if (!missing_fns.empty()) return fail("%s: the driver lacks %s", ctx.name, missing_fns.c_str());
     vkGetDeviceQueue(ctx.device, ctx.queue_family, 0, &ctx.queue);
     return true;
@@ -361,7 +364,27 @@ uint32_t surface_instance_extensions(WindowSystem ws, const char** out) {
     if (!has_extension(exts, VK_KHR_SURFACE_EXTENSION_NAME) || !has_extension(exts, platform)) return 0;
     out[0] = VK_KHR_SURFACE_EXTENSION_NAME;
     out[1] = platform;
-    return 2;
+    if (ws != WindowSystem::Win32 || !has_extension(exts, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME)) return 2;
+    out[2] = VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME;
+    return 3;
+}
+
+// (values of vulkan_win32.h, which needs windows.h)
+ExclusiveRequest::ExclusiveRequest(uint64_t monitor)
+    : win32_{VkStructureType(1000255001) /* SURFACE_FULL_SCREEN_EXCLUSIVE_WIN32_INFO_EXT */, nullptr, reinterpret_cast<void*>(uintptr_t(monitor))},
+      info_{VkStructureType(1000255000) /* SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT */, &win32_, 3 /* APPLICATION_CONTROLLED */} {}
+bool exclusive_supported(const Context& ctx, VkSurfaceKHR surface, uint64_t monitor) {
+    if (!ctx.exclusive_fullscreen) return false;
+    struct Supported {
+        VkStructureType sType;
+        void* pNext;
+        VkBool32 yes;
+    } supported{VkStructureType(1000255002) /* SURFACE_CAPABILITIES_FULL_SCREEN_EXCLUSIVE_EXT */, nullptr, VK_FALSE};
+    const auto ask = reinterpret_cast<PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR>(g_gipa(ctx.instance, "vkGetPhysicalDeviceSurfaceCapabilities2KHR"));
+    const ExclusiveRequest request(monitor);
+    VkPhysicalDeviceSurfaceInfo2KHR info{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SURFACE_INFO_2_KHR, request.chain(), surface};
+    VkSurfaceCapabilities2KHR caps{VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_2_KHR, &supported};
+    return ask && ask(ctx.gpu, &info, &caps) == VK_SUCCESS && supported.yes;
 }
 
 bool create_surface(const Context& ctx, WindowSystem ws, void* display, uint64_t window, VkSurfaceKHR* out) {

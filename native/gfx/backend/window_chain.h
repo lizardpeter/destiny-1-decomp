@@ -1,0 +1,47 @@
+// The window's swapchain: its surface, format, present mode and images, and the display it has to itself in exclusive
+// fullscreen. Used on the presenting thread alone; what semaphores a frame waits on is the renderer's.
+#pragma once
+#include <chrono>
+#include <cstdint>
+#include <vector>
+
+#include "../vk/vk.h"
+#include "window_wish.h"
+
+namespace d1::nb {
+
+const char* present_mode_name(VkPresentModeKHR mode);
+
+struct WindowChain {
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+    VkSwapchainKHR chain = VK_NULL_HANDLE;
+    VkSurfaceFormatKHR format{};
+    VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
+    VkExtent2D extent{};
+    std::vector<VkImage> images;
+    bool exclusive = false;  // this chain has the display to itself
+
+    // The surface (ctx: made with its window system's extensions) and its format. False: this GPU can't show in it.
+    bool open(const vk::Context& ctx, vk::WindowSystem system, void* display, uint64_t window);
+    // Whether the wish, a size or a lost display calls for another chain.
+    bool stale(uint32_t w, uint32_t h) const;
+    // A chain for a window of w x h; the old one is left to the caller (made: the new one, null while the window has no
+    // size or on failure, which is logged).
+    VkSwapchainKHR make(const vk::Context& ctx, uint32_t w, uint32_t h);
+    void adopt(const vk::Context& ctx, VkSwapchainKHR made);  // (after the old one is gone)
+    void retire(const vk::Context& ctx);                      // the chain
+    void close(const vk::Context& ctx);                       // the chain and the surface
+    // The result of an acquire or a present: true if the frame is on its way, else what to do is noted (a new chain, a new
+    // surface).
+    bool shown(VkResult r, const char* call);
+    bool surface_lost = false;
+
+private:
+    uint32_t want_w_ = 0, want_h_ = 0;
+    PresentMode want_mode_ = PresentMode::Immediate;
+    uint64_t want_monitor_ = 0, refused_monitor_ = 0;
+    bool outdated_ = false, made_exclusive_ = false, told_ = false;
+    std::chrono::steady_clock::time_point again_ = std::chrono::steady_clock::time_point::max();  // the display wasn't given: asked for again then
+};
+
+}  // namespace d1::nb

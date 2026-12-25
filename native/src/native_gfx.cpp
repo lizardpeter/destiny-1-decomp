@@ -29,6 +29,7 @@
 #include "nrender.h"
 #include "backend/render_targets.h"
 #include "backend/displays.h"
+#include "backend/window_wish.h"
 #include "backend/context.h"
 #include "backend/vertex_layouts.h"
 #include "engine/gfx/device_context.h"
@@ -924,7 +925,7 @@ bool native_gfx_install() {
     opt.no_cull = getenv("D1_NG_NOCULL") != nullptr;
     opt.dump_targets = getenv("D1_NG_TARGETS") != nullptr;
     const Settings& st = settings();
-    opt.present_mode = st.vsync == "on" ? "Fifo" : st.vsync == "off-tearing" ? "Immediate" : "Mailbox";
+    nb::window_wish().mode = st.vsync == "on" ? nb::PresentMode::Fifo : st.vsync == "off-tearing" ? nb::PresentMode::Immediate : nb::PresentMode::Mailbox;
     static std::string cache_file;
     cache_file = rt().data_root + "/shader_cache";
     {
@@ -935,7 +936,7 @@ bool native_gfx_install() {
     opt.pipeline_cache = cache_file.c_str();
     if (const char* v = getenv("D1_NG_FRAMES_IN_FLIGHT")) opt.frames_in_flight = uint32_t(std::max(1, std::atoi(v)));
 #ifdef D1_FRONTEND_SDL
-    if (frontend::open(st.window_width, st.window_height, st.fullscreen)) {
+    if (frontend::open(st.window_width, st.window_height, frontend::Mode(st.screen), st.refresh_rate)) {
         opt.window_handles = [](ng::WindowHandles& out) {
             frontend::Handles h;
             if (!frontend::handles(h)) return false;

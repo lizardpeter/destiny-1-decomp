@@ -19,6 +19,7 @@
 #include "backend/descriptors.h"
 #include "backend/samplers.h"
 #include "backend/displays.h"
+#include "backend/window_chain.h"
 #include "backend/images.h"
 #include "gcn.h"
 #include "native_memory_policy.h"
@@ -300,20 +301,12 @@ struct GeoBlock {
 };
 
 // Window presentation.
-struct Swapchain {
-    VkSurfaceKHR surface = VK_NULL_HANDLE;
-    VkSwapchainKHR chain = VK_NULL_HANDLE;
-    VkSurfaceFormatKHR format{};
-    VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
-    VkExtent2D extent{};
-    std::vector<VkImage> images;
+struct Swapchain : nb::WindowChain {
     std::vector<VkSemaphore> acquired;  // per frame slot
     std::vector<uint64_t> acquire_serial; // last submission consuming each acquire semaphore
     std::vector<VkSemaphore> ready;     // per swapchain image
     uint32_t slot = 0;
     bool failed = false;     // no surface / no swapchain support: stop trying
-    bool stale = false;      // out of date or resized: rebuild before the next acquire
-    uint32_t want_w = 0, want_h = 0;
     DisplayOutput output;        // the frame's copy into the window
     std::unique_ptr<Image> raw;  // UNORM copy of an sRGB video-out image (blit without decoding)
 };
@@ -1040,7 +1033,7 @@ bool Renderer::init(const Options& o) {
     if (const char* v = std::getenv("D1_GPU")) gpu = std::atoi(v);
     // window surface extensions when there is a window to present to
     WindowHandles wh;
-    const char* inst_exts[2];
+    const char* inst_exts[3];
     uint32_t n_inst = 0;
     if (opt.window_handles && opt.window_handles(wh))
         n_inst = surface_instance_extensions(wh.type == WindowHandles::kWin32 ? WindowSystem::Win32 : WindowSystem::Xlib,
@@ -4827,98 +4820,22 @@ bool Renderer::make_swapchain(uint32_t w, uint32_t h) {
     if (!sc.surface) {
         WindowHandles wh;
         if (!opt.window_handles || !opt.window_handles(wh) ||
-            !create_surface(ctx, wh.type == WindowHandles::kWin32 ? WindowSystem::Win32 : WindowSystem::Xlib, wh.display,
-                            wh.window, &sc.surface)) {
-            log("native renderer: could not create a window surface; not presenting");
+            !sc.open(ctx, wh.type == WindowHandles::kWin32 ? WindowSystem::Win32 : WindowSystem::Xlib, wh.display, wh.window)) {
             sc.failed = true;
             return false;
         }
-        VkBool32 ok = VK_FALSE;
-        vkGetPhysicalDeviceSurfaceSupportKHR(ctx.gpu, ctx.queue_family, sc.surface, &ok);
-        if (!ok || !vkCreateSwapchainKHR) {
-            log("native renderer: %s cannot present to this window", ctx.name);
-            sc.failed = true;
-            return false;
-        }
-        // format: 8-bit UNORM (the video-out bytes are already sRGB-encoded; no conversion)
-        uint32_t n = 0;
-        vkGetPhysicalDeviceSurfaceFormatsKHR(ctx.gpu, sc.surface, &n, nullptr);
-        std::vector<VkSurfaceFormatKHR> fmts(n);
-        vkGetPhysicalDeviceSurfaceFormatsKHR(ctx.gpu, sc.surface, &n, fmts.data());
-        sc.format = fmts.empty() ? VkSurfaceFormatKHR{VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR} : fmts[0];
-        for (auto& f : fmts)
-            if ((f.format == VK_FORMAT_B8G8R8A8_UNORM || f.format == VK_FORMAT_R8G8B8A8_UNORM) &&
-                f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
-                sc.format = f;
-                break;
-            }
-        // present mode: the requested one if offered, else FIFO (always available)
-        vkGetPhysicalDeviceSurfacePresentModesKHR(ctx.gpu, sc.surface, &n, nullptr);
-        std::vector<VkPresentModeKHR> modes(n);
-        vkGetPhysicalDeviceSurfacePresentModesKHR(ctx.gpu, sc.surface, &n, modes.data());
-        const std::string want = opt.present_mode ? opt.present_mode : "Fifo";
-        const VkPresentModeKHR wm = want == "Immediate" ? VK_PRESENT_MODE_IMMEDIATE_KHR
-                                  : want == "Mailbox"   ? VK_PRESENT_MODE_MAILBOX_KHR
-                                                        : VK_PRESENT_MODE_FIFO_KHR;
-        sc.mode = VK_PRESENT_MODE_FIFO_KHR;
-        for (auto m : modes)
-            if (m == wm) sc.mode = wm;
-        if (sc.mode != wm && wm == VK_PRESENT_MODE_IMMEDIATE_KHR)  // no tearing mode: the next least latency
-            for (auto m : modes)
-                if (m == VK_PRESENT_MODE_MAILBOX_KHR) sc.mode = m;
-        log("native renderer: presenting %s (%s), format %d", sc.mode == VK_PRESENT_MODE_IMMEDIATE_KHR ? "Immediate"
-                                                              : sc.mode == VK_PRESENT_MODE_MAILBOX_KHR ? "Mailbox"
-                                                                                                       : "Fifo",
-            want.c_str(), int(sc.format.format));
     }
-    VkSurfaceCapabilitiesKHR caps{};
-    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(ctx.gpu, sc.surface, &caps);
-    VkExtent2D ext{w, h};
-    if (caps.currentExtent.width != UINT32_MAX) ext = caps.currentExtent;
-    ext.width = std::clamp(ext.width, caps.minImageExtent.width, std::max(caps.minImageExtent.width, caps.maxImageExtent.width));
-    ext.height = std::clamp(ext.height, caps.minImageExtent.height, std::max(caps.minImageExtent.height, caps.maxImageExtent.height));
-    if (!ext.width || !ext.height) return false;  // minimised
-    uint32_t count = std::max(caps.minImageCount, sc.mode == VK_PRESENT_MODE_MAILBOX_KHR ? 3u : 2u);
-    if (caps.maxImageCount) count = std::min(count, caps.maxImageCount);
-    VkSwapchainCreateInfoKHR ci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
-    ci.surface = sc.surface;
-    ci.minImageCount = count;
-    ci.imageFormat = sc.format.format;
-    ci.imageColorSpace = sc.format.colorSpace;
-    ci.imageExtent = ext;
-    ci.imageArrayLayers = 1;
-    ci.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-    ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    ci.preTransform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
-                                                                                         : caps.currentTransform;
-    ci.compositeAlpha = (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)
-                            ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
-                            : VkCompositeAlphaFlagBitsKHR(caps.supportedCompositeAlpha & -caps.supportedCompositeAlpha);
-    ci.presentMode = sc.mode;
-    ci.clipped = VK_TRUE;
-    ci.oldSwapchain = sc.chain;
-    VkSwapchainKHR chain = VK_NULL_HANDLE;
-    const VkResult r = vkCreateSwapchainKHR(ctx.device, &ci, nullptr, &chain);
+    if (sc.exclusive) destroy_swapchain(true);  // (gives the display back before it is asked for again)
+    const VkSwapchainKHR made = sc.make(ctx, w, h);
     destroy_swapchain(true);
-    if (r != VK_SUCCESS) {
-        log("native renderer: vkCreateSwapchainKHR failed (%d)", int(r));
-        return false;
-    }
-    sc.chain = chain;
-    sc.extent = ext;
-    uint32_t n = 0;
-    vkGetSwapchainImagesKHR(ctx.device, chain, &n, nullptr);
-    sc.images.resize(n);
-    vkGetSwapchainImagesKHR(ctx.device, chain, &n, sc.images.data());
-    VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-    sc.ready.resize(n);
+    if (!made) return false;
+    sc.adopt(ctx, made);
+    const VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    sc.ready.resize(sc.images.size());
     for (auto& x : sc.ready) vkCreateSemaphore(ctx.device, &si, nullptr, &x);
     sc.acquired.resize(opt.frames_in_flight + 2);
     sc.acquire_serial.assign(sc.acquired.size(), 0);
-    sc.slot = 0;
     for (auto& x : sc.acquired) vkCreateSemaphore(ctx.device, &si, nullptr, &x);
-    sc.want_w = w, sc.want_h = h, sc.stale = false;
-    log("native renderer: swapchain %ux%u, %u images", ext.width, ext.height, n);
     return true;
 }
 
@@ -4927,11 +4844,10 @@ void Renderer::destroy_swapchain(bool keep_surface) {
     sc.output.forget_targets(ctx.device);
     for (auto x : sc.ready) vkDestroySemaphore(ctx.device, x, nullptr);
     for (auto x : sc.acquired) vkDestroySemaphore(ctx.device, x, nullptr);
-    sc.ready.clear(), sc.acquired.clear(), sc.acquire_serial.clear(), sc.images.clear();
+    sc.ready.clear(), sc.acquired.clear(), sc.acquire_serial.clear();
     sc.slot = 0;
-    if (sc.chain) vkDestroySwapchainKHR(ctx.device, sc.chain, nullptr);
-    sc.chain = VK_NULL_HANDLE;
-    if (!keep_surface && sc.surface) vkDestroySurfaceKHR(ctx.instance, sc.surface, nullptr), sc.surface = VK_NULL_HANDLE;
+    if (keep_surface) sc.retire(ctx);
+    else sc.close(ctx);
 }
 
 VkFormat unorm_of(VkFormat f) {
@@ -4951,8 +4867,8 @@ void Renderer::present(uint64_t addr) {
     uint32_t ww = 0, wh = 0;
     opt.window_size(ww, wh);
     if (!ww || !wh) return;  // minimised
-    if (!sc.chain || sc.stale || ww != sc.want_w || wh != sc.want_h)
-        if (!make_swapchain(ww, wh)) return;
+    if (sc.surface_lost) destroy_swapchain(false);
+    if (sc.stale(ww, wh) && !make_swapchain(ww, wh)) return;
     const uint32_t slot = sc.slot;
     // Binary acquire semaphores cannot be reused while a previous GPU wait is
     // pending. Track actual submission completion rather than assuming cycling
@@ -4972,18 +4888,7 @@ void Renderer::present(uint64_t addr) {
     m.lock();
     st.t_acquire += acquire_ns;
     st.max_acquire = std::max(st.max_acquire, acquire_ns);
-    if (r == VK_ERROR_OUT_OF_DATE_KHR) {
-        submit();
-        sc.stale = true;
-        return;
-    }
-    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
-        static int logged = 0;
-        if (logged++ < 5) log("native renderer: vkAcquireNextImageKHR failed (%d)", int(r));
-        submit();
-        if (r == VK_ERROR_SURFACE_LOST_KHR) destroy_swapchain(false);
-        return;
-    }
+    if (!sc.shown(r, "vkAcquireNextImageKHR")) return submit();
     sc.slot = (slot + 1) % uint32_t(sc.acquired.size());
     end_pass();
     order_attachments(&src, 1);  // (what rendered it, before the copy or blit reads it)
@@ -5031,11 +4936,7 @@ void Renderer::present(uint64_t addr) {
     m.lock();
     st.t_present_call += present_ns;
     st.max_present_call = std::max(st.max_present_call, present_ns);
-    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) sc.stale = r == VK_ERROR_OUT_OF_DATE_KHR;
-    else if (r != VK_SUCCESS) {
-        static int logged = 0;
-        if (logged++ < 5) log("native renderer: vkQueuePresentKHR failed (%d)", int(r));
-    }
+    sc.shown(r, "vkQueuePresentKHR");
 }
 
 // Written next to the game's data whenever enough new pipelines were built (the process ends

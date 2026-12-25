@@ -1,6 +1,7 @@
 // Native SDL2 window and Vulkan surface handles.
 #pragma once
 #include <cstdint>
+#include <vector>
 
 namespace d1::frontend {
 
@@ -13,7 +14,13 @@ struct Handles {
 
 // Opens the game window (main thread). False when D1_WINDOW=0, there is no display, or SDL
 // fails; the game then runs without a window.
-bool open(int width, int height, bool fullscreen);
+enum class Mode { kWindow, kBorderless, kExclusive };
+bool open(int width, int height, Mode mode, int refresh_rate);
+// Another mode (any thread; done by the window's). refresh_rate: exclusive fullscreen's, 0 the highest.
+void set_mode(Mode mode, int refresh_rate);
+Mode mode();
+// The refresh rates the window's display has at the desktop's resolution, highest first.
+std::vector<int> refresh_rates();
 bool handles(Handles& out);
 // Drawable size in pixels (0 x 0 while minimised).
 void drawable_size(uint32_t& w, uint32_t& h);
