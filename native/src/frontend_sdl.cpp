@@ -26,6 +26,7 @@
 #include "settings_menu.h"
 #include "stats_overlay.h"
 #include "pc_frontend.h"
+#include "../gfx/backend/camera_latch.h"
 #include "../gfx/backend/low_latency.h"
 #include "../gfx/backend/window_wish.h"
 #include "../gfx/nrender.h"
@@ -942,6 +943,7 @@ bool open(int width, int height, Mode mode, int refresh_rate) {
         return false;
     }
     // The keyboard and mouse: raw input on a thread of its own (Windows). No fallback to cursor input.
+    d1::input::watch_mouse([](int32_t x, int32_t y) { d1::nb::camera_latch().mouse(x, y); });
     if (!d1::input::start_raw_input()) {
         d1::os::error_box("Windows refused raw keyboard and mouse input.\n\nDetails are in d1-native.log.");
         std::_Exit(1);

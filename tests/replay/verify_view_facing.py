@@ -1,10 +1,12 @@
 """omaha/player_control/view_facing.cpp (view_facing, 00920240) against the original (native replay, replay.py),
-and its enhanced override (P0083).
+and its enhanced override (P0083, P0147).
 
 The two callees are recorders; the facing snapshot is the probe's. The original and the reconstruction must
 make the same calls. The enhanced function must make them with the mouse motion that came in since the frame's
 input added, scaled as the frame's look was, on each axis whose look came out as asked, and exactly the
 original's otherwise (no motion, no mouse look this frame, another slot's, a limited axis, a pitch near the pole).
+What it leaves for the GPU's late latch (P0147) is checked too: which camera it is for, the mouse's totals, and how far
+that camera may still turn.
 """
 import ctypes as C
 import struct

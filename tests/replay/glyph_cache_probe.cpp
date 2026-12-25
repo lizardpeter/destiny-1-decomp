@@ -12,10 +12,10 @@ namespace {
 uint64_t g_log[1 << 16];
 uint32_t g_log_n;
 // cache at 0, T#s at 0x400, staging at 0x1000.., textures at 0x40000..; below 2^40, as a T#'s base
-// (address >> 8 in 32 bits) can only name memory there
+// (address >> 8 in 32 bits) can only name memory there, and far above where a process may have its heap
 constexpr size_t kMem = 0x80000;
 uint8_t* const g_mem = [] {
-    void* p = mmap(reinterpret_cast<void*>(0x3D000000ull), kMem, PROT_READ | PROT_WRITE,
+    void* p = mmap(reinterpret_cast<void*>(0x3D00000000ull), kMem, PROT_READ | PROT_WRITE,
                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
     return static_cast<uint8_t*>(p == MAP_FAILED ? nullptr : p);
 }();

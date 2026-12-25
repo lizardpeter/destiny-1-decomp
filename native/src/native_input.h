@@ -55,6 +55,10 @@ uint64_t mouse_reports();
 bool take_mouse_motion(int64_t& dx, int64_t& dy);
 // The motion the next take_mouse_motion will have at least, left where it is.
 bool pending_mouse_motion(int64_t& dx, int64_t& dy);
+// All motion reported so far (device counts, wrapping), and who is told of each report, on the reporting thread: the late
+// latch (gfx/backend/camera_latch.h).
+void mouse_totals(int32_t& x, int32_t& y);
+void watch_mouse(void (*moved)(int32_t x, int32_t y));
 // Drops the mouse motion not yet taken (the menu pointer took over the mouse, or gave it back).
 void discard_motion();
 // True while the keyboard and mouse were the last devices used (prompts, device choice).

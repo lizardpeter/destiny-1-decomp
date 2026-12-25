@@ -54,6 +54,8 @@ struct Settings {
     bool overlay = false;
     // what keeps frames from waiting in line for the GPU: "auto", "off", "built-in", "reflex", "reflex-boost", "anti-lag"
     std::string low_latency = "auto";
+    // the mouse of the last moment in the camera: 0 off, 1 as the camera is made, 2 also by the GPU before it draws
+    int late_latch = 2;
     // frame-rate cap (the enhanced main loop's frame pacing); 0 = unlimited
     int fps = 0;
     // simulation ticks per second (the console's 30 until the systems tuned for 30 are fixed)

@@ -28,26 +28,75 @@ Look get() {
     std::lock_guard lock(g_mutex);
     return g_look;
 }
+
+namespace {
+Latch g_latches[4];  // (a frame's camera is made while the ones before it are still being drawn)
+uint32_t g_made = 0;
+}  // namespace
+void set_latch(const Latch& latch) {
+    std::lock_guard lock(g_mutex);
+    g_latches[g_made++ % 4] = latch;
+}
+Latch latch_for(const float* forward) {
+    std::lock_guard lock(g_mutex);
+    // Its own camera's, to the bit or nearly; else the newest, for a camera that shakes or is kicked after it has its
+    // direction: a frame's scene is made before the next frame's camera.
+    constexpr float kSame = 1.0f - 1e-6f, kShaken = 0.978f;  // (12 degrees)
+    for (uint32_t i = 1; i <= 4 && i <= g_made; ++i) {
+        const Latch& l = g_latches[(g_made - i) % 4];
+        if (l.forward[0] * forward[0] + l.forward[1] * forward[1] + l.forward[2] * forward[2] > kSame) return l;
+    }
+    if (!g_made) return {};
+    const Latch& l = g_latches[(g_made - 1) % 4];
+    return l.forward[0] * forward[0] + l.forward[1] * forward[1] + l.forward[2] * forward[2] > kShaken ? l : Latch{};
+}
+float latch_most() {
+    std::lock_guard lock(g_mutex);
+    return g_made ? g_latches[(g_made - 1) % 4].most : 0.0f;
+}
 }  // namespace late_look
 
-D1_GAME_ABI void view_facing_enhanced(int32_t slot, float* direction) {
+void late_look::facing(int32_t slot, float* direction, bool first_person) {
     const int32_t player = game_function<D1_GAME_ABI int32_t(int32_t)>(0x009236b0)(slot);
     const uint8_t* snapshot = image_global<const uint8_t*>(0x0273eb28) + 0x1d8 + int64_t(slot) * 0xc0;
     float facing[2];  // yaw, pitch
     __builtin_memcpy(facing, snapshot, sizeof facing);
     const late_look::Look look = late_look::get();
     float late[2] = {0.0f, 0.0f};
-    if (look.live && look.slot == slot && render::pending_mouse_look(late[0], late[1])) {
+    Latch latch;
+    if (look.live && look.slot == slot) {
         constexpr float kTurn = 6.2831853f, kAsAsked = 1e-3f, kSteepest = 1.55f;
+        int32_t before[2];
+        do {  // (the counts that aren't in the facing yet, and the totals they lead up to)
+            render::mouse_totals(before[0], before[1]);
+            if (!render::pending_mouse_look(late[0], late[1])) late[0] = late[1] = 0.0f;
+            render::mouse_totals(latch.counts[0], latch.counts[1]);
+        } while (before[0] != latch.counts[0] || before[1] != latch.counts[1]);
+        float turn[2];
+        render::mouse_turn(turn[0], turn[1]);
+        latch.live = first_person && render::late_latch() == render::LateLatch::Gpu;
+        // It may turn a degree and twice what this frame turned, at most 12 degrees.
+        latch.most = std::min(0.0175f + 2.0f * std::max(std::fabs(look.turn[0]), std::fabs(look.turn[1])), 0.21f);
         for (int i = 0; i < 2; ++i) {
             const float off = std::remainder(facing[i] - look.before[i] - look.turn[i], kTurn);
             if (!(std::fabs(off) < kAsAsked)) continue;
+            latch.turn[i] = turn[i] * look.scale[i], latch.low[i] = -latch.most, latch.high[i] = latch.most;
             const float turned = facing[i] + late[i] * look.scale[i];
             if (i == 0) facing[0] = turned;
             else if (std::fabs(turned) < kSteepest) facing[1] = turned;
         }
+        latch.low[1] = std::min(0.0f, std::max(latch.low[1], -kSteepest - facing[1]));
+        latch.high[1] = std::max(0.0f, std::min(latch.high[1], kSteepest - facing[1]));
     }
     game_function<D1_GAME_ABI void(float, float, int32_t, float*)>(0x00914460)(facing[1], facing[0], player, direction);
+    if (!first_person) return;
+    std::copy(direction, direction + 3, latch.forward);
+    set_latch(latch);
+}
+D1_GAME_ABI void view_facing_enhanced(int32_t slot, float* direction) {
+    // The first-person camera (008e6980) looks from the eye along this direction, so it can still be turned later.
+    const uint64_t asks = uint64_t(__builtin_return_address(0)) - kImageBase;
+    late_look::facing(slot, direction, asks >= 0x008e6980 && asks < 0x008e77e0);
 }
 D1_ENHANCED(00920240, view_facing_enhanced);
 

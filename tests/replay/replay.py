@@ -147,7 +147,8 @@ def build(probe, out_dir, sources=(), trap_native=False):
     so = out_dir / (pathlib.Path(probe).stem + ".so")
     cxx = shutil.which("clang++") or "g++"
     flags = ["-std=c++20", "-O2", "-ffp-contract=off", "-fPIC", "-Wall", "-Wextra", "-Werror",
-             f"-I{ROOT / 'include'}", f"-I{ROOT / 'src'}", f"-I{ROOT / 'native' / 'src'}"]
+             f"-I{ROOT / 'include'}", f"-I{ROOT / 'src'}", f"-I{ROOT / 'native' / 'src'}",
+             f"-I{ROOT / 'native' / 'gfx'}"]
     # (paths are relative to src/; an enhanced/ override is named "../enhanced/...". native/src is on the
     # include path for the platform interfaces enhanced code reads, which the probe defines.)
     files = [ROOT / "tests" / "replay" / probe, *[ROOT / "src" / f for f in sources]]

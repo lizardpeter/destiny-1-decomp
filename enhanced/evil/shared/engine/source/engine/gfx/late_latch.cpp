@@ -1,0 +1,257 @@
+// The late latch on the engine's side (late_latch.h).
+#include "late_latch.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <vector>
+
+#include "../../omaha/player_control/late_look.h"
+#include "backend/latch_row.h"
+#include "device_lists.h"
+#include "pc_frontend.h"
+
+namespace d1::engine::gfx::late_latch {
+namespace {
+constexpr int kTurns = 5;  // +yaw, -yaw, +pitch, -pitch, both; each by the most the camera may turn
+constexpr int kViewBlock = 2, kShadowBlock = 6, kModelBlock = 14;  // the machine's blocks that hold something of the camera
+constexpr size_t kViewFloats = 0x2a0 / 4, kShadowFloats = 0x130 / 4, kModelFloats = 0x40 / 4;
+constexpr size_t kViewCamera = 8;        // in the View block: world to camera
+constexpr size_t kViewWorld = 0xa * 4;   // and back
+// The Shadow block's camera to shadow map (what the other two make), world to shadow map and camera to world (008a7a70).
+constexpr size_t kCameraToShadow = 7 * 4, kWorldToShadow = 0xb * 4, kShadowWorld = 0xf * 4;
+
+using Square = double[4][4];
+void multiply(const Square& a, const Square& b, Square& out) {
+    Square r;
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) r[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j] + a[i][3] * b[3][j];
+    std::memcpy(out, r, sizeof r);
+}
+bool invert(const Square& m, Square& out) {
+    double a[4][8];
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 8; ++j) a[i][j] = j < 4 ? m[i][j] : double(j - 4 == i);
+    for (int c = 0; c < 4; ++c) {
+        int p = c;
+        for (int i = c + 1; i < 4; ++i)
+            if (std::fabs(a[i][c]) > std::fabs(a[p][c])) p = i;
+        if (!(std::fabs(a[p][c]) > 1e-30)) return false;
+        std::swap(a[p], a[c]);
+        const double d = 1.0 / a[c][c];
+        for (double& v : a[c]) v *= d;
+        for (int i = 0; i < 4; ++i) {
+            if (i == c) continue;
+            const double f = a[i][c];
+            for (int j = 0; j < 8; ++j) a[i][j] -= f * a[c][j];
+        }
+    }
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) out[i][j] = a[i][j + 4];
+    return true;
+}
+void load(const float* m, Square& out) {
+    for (int i = 0; i < 16; ++i) out[i / 4][i % 4] = m[i];
+}
+
+// The View block for the scene's camera at one target size, and for the turned ones.
+struct Blocks {
+    alignas(16) float block[1 + kTurns][kViewFloats];
+};
+struct Scene {
+    const void* renderer = nullptr;  // the frame's: consecutive frames may have the same camera, not the same turn
+    alignas(16) ViewMatrices matrices[1 + kTurns];
+    Square clip[kTurns];  // a clip-space point of the straight camera to the turned one's
+    float most = 0;
+    nb::LatchFrame frame{};
+    std::once_flag begun;
+    uint32_t slot = 0;  // the GPU's
+    std::mutex m;
+    std::vector<std::unique_ptr<const Blocks>> blocks;  // by the target's size
+};
+std::mutex g_mutex;
+std::shared_ptr<Scene> g_scenes[4];  // (frames overlap)
+uint32_t g_made = 0;
+
+// The world as the camera sees it, turned: yaw about the world's z through the eye, then pitch about the camera's x.
+void turned(const Matrix& from, double yaw, double pitch, Matrix& out) {
+    double r[4][3], t[4][3];
+    for (int i = 0; i < 4; ++i)
+        for (int k = 0; k < 3; ++k) r[i][k] = from[i][k];
+    double eye[3];
+    for (int i = 0; i < 3; ++i) eye[i] = -(r[3][0] * r[i][0] + r[3][1] * r[i][1] + r[3][2] * r[i][2]);
+    const double c = std::cos(yaw), s = std::sin(yaw);
+    for (int k = 0; k < 3; ++k) t[0][k] = c * r[0][k] - s * r[1][k], t[1][k] = s * r[0][k] + c * r[1][k], t[2][k] = r[2][k];
+    for (int k = 0; k < 3; ++k) t[3][k] = -(eye[0] * t[0][k] + eye[1] * t[1][k] + eye[2] * t[2][k]);
+    const double cp = std::cos(pitch), sp = std::sin(pitch);
+    for (int i = 0; i < 4; ++i) {
+        out[i][0] = float(t[i][0]), out[i][1] = float(cp * t[i][1] - sp * t[i][2]), out[i][2] = float(sp * t[i][1] + cp * t[i][2]);
+        out[i][3] = from[i][3];
+    }
+}
+
+std::shared_ptr<Scene> scene_of(const void* renderer, const float* view_block) {
+    std::lock_guard l(g_mutex);
+    for (uint32_t i = 1; i <= 4 && i <= g_made; ++i) {
+        const auto& s = g_scenes[(g_made - i) % 4];
+        if (s && s->renderer == renderer && !std::memcmp(view_block + kViewCamera, s->matrices[0].world_to_camera, sizeof(Matrix))) return s;
+    }
+    return nullptr;
+}
+// The scene's blocks for the target size of this one; null if it isn't that camera's as 00831810 fills it.
+const Blocks* blocks_of(Scene& s, const float* view_block) {
+    std::lock_guard l(s.m);
+    for (const auto& b : s.blocks)
+        if (b->block[0][0] == view_block[0] && b->block[0][1] == view_block[1]) return !std::memcmp(b->block[0], view_block, sizeof b->block[0]) ? b.get() : nullptr;
+    auto made = std::make_unique<Blocks>();
+    const uint16_t w = uint16_t(view_block[0]), h = uint16_t(view_block[1]);
+    for (int k = 0; k <= kTurns; ++k) {
+        alignas(16) ViewMatrices m = s.matrices[k];
+        if (m.width != w || m.height != h) game_function<D1_GAME_ABI void(ViewMatrices*, uint16_t, uint16_t)>(0x00813db0)(&m, w, h);
+        std::memset(made->block[k], 0, sizeof made->block[k]);
+        game_function<D1_GAME_ABI void(const ViewMatrices*, float*)>(0x00831810)(&m, made->block[k]);
+    }
+    s.blocks.push_back(std::move(made));
+    const Blocks* const b = s.blocks.back().get();
+    return !std::memcmp(b->block[0], view_block, sizeof b->block[0]) ? b : nullptr;
+}
+
+// Which of the camera's blocks a program reads, a bit each. Its operations are a byte, with one or two after it.
+uint32_t reads(const uint8_t* code, int64_t bytes) {
+    uint32_t found = 0;
+    for (int64_t i = 0; i < bytes;) {
+        const uint8_t op = code[i];
+        if (op >= 0x3c && op <= 0x40) {
+            if (const uint8_t block = code[i + 1]; op <= 0x3e && (block == kViewBlock || block == kShadowBlock || block == kModelBlock)) found |= 1u << block;
+            i += 3;
+        } else i += op == 0x22 || op >= 0x34 ? 2 : 1;
+    }
+    return found;
+}
+}  // namespace
+
+bool scene(const RenderView& view, const void* renderer, float& most) {
+    if (view.kind != kSceneView || render::late_latch() != render::LateLatch::Gpu) return false;
+    // (a camera looks along its third axis or against it: the projection's w says which)
+    const float along = view.projection[2][3] < 0 ? -1.0f : 1.0f;
+    const float forward[3] = {along * view.world_to_camera[0][2], along * view.world_to_camera[1][2], along * view.world_to_camera[2][2]};
+    const omaha::late_look::Latch latch = omaha::late_look::latch_for(forward);
+    if (!latch.live) return false;
+    auto s = std::make_shared<Scene>();
+    s->renderer = renderer, s->most = most = latch.most;
+    for (int i = 0; i < 2; ++i) s->frame.counts[i] = latch.counts[i], s->frame.turn[i] = latch.turn[i], s->frame.low[i] = latch.low[i], s->frame.high[i] = latch.high[i];
+    std::memcpy(static_cast<void*>(&s->matrices[0]), &view.matrices, sizeof(ViewMatrices));
+    // (what the engine makes a view's matrices from: 0x100 bytes of the view from its camera on)
+    constexpr size_t kCamera = 0x100;
+    alignas(16) uint8_t camera[kCamera];
+    static_assert(offsetof(RenderView, world_to_camera) + kCamera <= sizeof(RenderView));
+    const double a[kTurns][2] = {{most, 0}, {-most, 0}, {0, most}, {0, -most}, {most, most}};
+    Square world, projection, back;
+    load(&view.matrices.camera_to_clip[0][0], projection);
+    if (!invert(projection, back)) return false;
+    load(&view.world_to_camera[0][0], world);
+    for (int k = 0; k < kTurns; ++k) {
+        std::memcpy(camera, view.world_to_camera, kCamera);
+        turned(view.world_to_camera, a[k][0], a[k][1], *reinterpret_cast<Matrix*>(camera));
+        s->matrices[1 + k] = s->matrices[0];
+        game_function<D1_GAME_ABI void(ViewMatrices*, const uint8_t*)>(0x00813320)(&s->matrices[1 + k], camera);
+        // between the two cameras there is only a rotation: straight's transposed, times the turned one
+        Square t{}, now;
+        load(reinterpret_cast<const float*>(camera), now);
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) t[i][j] = world[0][i] * now[0][j] + world[1][i] * now[1][j] + world[2][i] * now[2][j];
+        t[3][3] = 1;
+        multiply(back, t, s->clip[k]);
+        multiply(s->clip[k], projection, s->clip[k]);
+    }
+    std::lock_guard l(g_mutex);
+    g_scenes[g_made++ % 4] = std::move(s);
+    return true;
+}
+
+void widen(Matrix& projection, float most) {
+    const float along = projection[2][3] < 0 ? -1.0f : 1.0f;
+    for (int i = 0; i < 2; ++i) {
+        const float scale = std::fabs(projection[i][i]), off = projection[2][i] * along;  // (the picture's middle may be off the axis)
+        float farthest = 1;
+        for (const float side : {-1.0f, 1.0f}) {
+            const float angle = std::atan((1.0f - side * off) / scale) + most;
+            farthest = std::max(farthest, std::tan(std::min(angle, 1.5f)) * scale + side * off);
+        }
+        projection[i][i] /= farthest, projection[2][i] /= farthest;
+    }
+}
+
+void constants(RenderContext* context, const StageProgram* program, float* out) {
+    const float* const view_block = context->block[kViewBlock];
+    if (!view_block || !out) return;
+    const uint32_t read = reads(program->code.data(), program->code.count);
+    if (!read || render::late_latch() != render::LateLatch::Gpu) return;
+    const std::shared_ptr<Scene> s = scene_of(context->renderer, view_block);
+    if (!s) return;
+    const Blocks* const b = blocks_of(*s, view_block);
+    if (!b) return;
+    const size_t n = size_t(int32_t(program->constants.count));
+    thread_local std::vector<float> room;
+    room.resize(kTurns * n * 4 + 8);
+    float* const results = reinterpret_cast<float*>((reinterpret_cast<uintptr_t>(room.data()) + 31) & ~uintptr_t(31));
+    alignas(16) float shadow[kShadowFloats], model[kModelFloats];
+    const float *const shadow_was = context->block[kShadowBlock], *const model_was = context->block[kModelBlock];
+    // (a shadow seen from another camera than the scene's isn't this one's to turn)
+    const bool shadows = (read >> kShadowBlock & 1) && shadow_was && !std::memcmp(shadow_was + kShadowWorld, view_block + kViewWorld, sizeof(Matrix));
+    const bool models = (read >> kModelBlock & 1) && model_was;
+    for (int k = 0; k < kTurns; ++k) {
+        context->block[kViewBlock] = b->block[1 + k];
+        Square m;
+        if (shadows) {
+            std::memcpy(shadow, shadow_was, sizeof shadow);
+            std::memcpy(shadow + kShadowWorld, b->block[1 + k] + kViewWorld, sizeof(Matrix));
+            Square world;
+            load(shadow + kShadowWorld, world), load(shadow + kWorldToShadow, m), multiply(world, m, m);
+            for (int i = 0; i < 16; ++i) shadow[kCameraToShadow + size_t(i)] = float(m[i / 4][i % 4]);
+            context->block[kShadowBlock] = shadow;
+        }
+        if (models) {
+            load(model_was, m), multiply(m, s->clip[k], m);
+            for (int i = 0; i < 16; ++i) model[i] = float(m[i / 4][i % 4]);
+            context->block[kModelBlock] = model;
+        }
+        float* const r = results + size_t(k) * n * 4;
+        std::memcpy(r, program->constants.data(), n * 16);
+        run_program(context, program, r);
+    }
+    context->block[kViewBlock] = view_block, context->block[kShadowBlock] = shadow_was, context->block[kModelBlock] = model_was;
+
+    const float* which[256];
+    uint32_t rows = 0;
+    for (size_t i = 0; i < n && rows < 256; ++i) {
+        bool moves = false, sound = true;
+        for (int k = 0; k < kTurns; ++k) {
+            const float* const r = results + (size_t(k) * n + i) * 4;
+            moves |= std::memcmp(r, out + i * 4, 16) != 0;
+            for (int c = 0; c < 4; ++c) sound &= std::isfinite(r[c]) && std::isfinite(out[i * 4 + size_t(c)]);
+        }
+        if (moves && sound) which[rows++] = out + i * 4;
+    }
+    if (!rows) return;
+    std::call_once(s->begun, [&] { s->slot = native_latch_scene(s->frame); });
+    nb::LatchRow* const row = native_latch_rows(uint64_t(context->device), s->slot, rows, which);
+    if (!row) return;
+    const double h = s->most;
+    for (uint32_t j = 0; j < rows; ++j) {
+        const size_t at = size_t(which[j] - out);
+        for (size_t c = 0; c < 4; ++c) {
+            const auto r = [&](int k) { return double(results[size_t(k) * n * 4 + at + c]); };
+            const double f = which[j][c], yaw = (r(0) - r(1)) / (2 * h), pitch = (r(2) - r(3)) / (2 * h);
+            const double yaw2 = ((r(0) + r(1)) / 2 - f) / (h * h), pitch2 = ((r(2) + r(3)) / 2 - f) / (h * h);
+            const double both = (r(4) - f) / (h * h) - (yaw + pitch) / h - yaw2 - pitch2;
+            const double all[6] = {f, yaw, pitch, yaw2, pitch2, both};
+            for (int p = 0; p < 6; ++p) row[j].c[p][c] = float(all[p]);
+        }
+    }
+}
+
+}  // namespace d1::engine::gfx::late_latch

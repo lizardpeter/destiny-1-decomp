@@ -23,6 +23,8 @@
 #include <tuple>
 #include <mutex>
 #include "port.h"
+#include "../gfx/backend/camera_latch.h"
+#include "native_input.h"
 #include "native_system.h"
 #include "os.h"
 #include "pc_frontend.h"
@@ -533,7 +535,14 @@ bool mouse_look(float& yaw, float& pitch) {
     if (!announced) { announced = true; log("input: mouse look active (%.3g sensitivity)", mouse_settings().sensitivity); }
     return true;
 }
+LateLatch late_latch() {
+    const int wish = __atomic_load_n(&settings().late_latch, __ATOMIC_RELAXED);
+    return wish == 0 ? LateLatch::Off : wish == 2 && nb::camera_latch().ready() ? LateLatch::Gpu : LateLatch::Camera;
+}
+void mouse_turn(float& yaw, float& pitch) { look_of(1, 1, yaw, pitch); }
+void mouse_totals(int32_t& x, int32_t& y) { d1::input::mouse_totals(x, y); }
 bool pending_mouse_look(float& yaw, float& pitch) {
+    if (late_latch() == LateLatch::Off) return false;
     int32_t dx = 0, dy = 0;
     if (!pending_mouse_motion(dx, dy)) return false;
     look_of(dx, dy, yaw, pitch);

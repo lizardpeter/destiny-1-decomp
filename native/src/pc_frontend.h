@@ -38,6 +38,13 @@ bool mouse_look(float& yaw, float& pitch);
 // late look (P0083). False when there is none.
 bool pending_mouse_look(float& yaw, float& pitch);
 bool pending_mouse_motion(int32_t& dx, int32_t& dy);
+// How the camera takes the motion of the last moment (late_latch in d1-native.cfg): not at all, as it is made (P0083), or
+// also by the GPU right before it draws the scene (P0147; Camera where the GPU can't).
+enum class LateLatch { Off, Camera, Gpu };
+LateLatch late_latch();
+// The look one count of the mouse gives (radians), and all the counts there have been (wrapping).
+void mouse_turn(float& yaw, float& pitch);
+void mouse_totals(int32_t& x, int32_t& y);
 // The exponent on the zoom slowdown for mouse look (mouse_zoom_scale; 1 = the game's own slowdown).
 float mouse_zoom_exponent();
 float mouse_ads_sensitivity();  // multiplies mouse look while zoomed (ads_sensitivity)

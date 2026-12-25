@@ -193,6 +193,8 @@ inline SettingsMenu settings_menu(const std::vector<int>& rates, const std::stri
     if (reflex) list.push_back({"reflex", "NVIDIA Reflex"}), list.push_back({"reflex-boost", "NVIDIA Reflex + Boost"});
     if (anti_lag) list.push_back({"anti-lag", "AMD Anti-Lag 2"});
     choice("low_latency", "Low latency mode", "Keeps frames from waiting in line for the graphics card with old input.", list);
+    choice("late_latch", "Late latch", "Turns the finished camera by the mouse's newest movement, last thing before it is drawn.",
+           {{"off", "Off"}, {"cpu", "On the processor"}, {"gpu", "On the graphics card"}});
     list = {{"0", "Unlimited"}};
     for (int f : {30, 60, 72, 90, 117, 120, 138, 141, 144, 160, 165, 180, 224, 237, 240, 300, 354, 360, 480}) list.push_back({std::to_string(f), std::to_string(f)});
     choice("fps", "Frame rate limit", "With G-Sync or FreeSync, a few below the refresh rate avoids tearing.", list);

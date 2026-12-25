@@ -29,6 +29,7 @@
 #include "nrender.h"
 #include "backend/render_targets.h"
 #include "backend/displays.h"
+#include "backend/camera_latch.h"
 #include "backend/low_latency.h"
 #include "backend/window_wish.h"
 #include "backend/context.h"
@@ -1123,6 +1124,10 @@ void native_predicate_begin(uint64_t device, const uint64_t* counters, bool visi
 void native_predicate_end(uint64_t device) { nd::ctx_pred_off(field<uint64_t>(device, 0x50)); }
 void native_bind_constants(uint64_t device, uint32_t stage, uint32_t slot, const void* addr, uint32_t bytes) {
     nd::bind_constants(field<uint64_t>(device, 0x50), stage, slot, uint64_t(addr), bytes);
+}
+nb::LatchRow* native_latch_rows(uint64_t device, uint32_t scene, uint32_t n, const float* const* addresses) {
+    ng::ListRecording* const list = nd_recording(device);
+    return list ? nb::camera_latch().rows(scene, list, n, addresses) : nullptr;
 }
 uint64_t native_alloc_constants(uint64_t device, uint32_t stage, uint32_t slot, uint32_t bytes) {
     return r_alloc_constants(device, stage, slot, bytes);

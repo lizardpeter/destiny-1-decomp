@@ -16,4 +16,21 @@ void set(const Look& look);
 void clear();  // no look this frame: a menu, a cinematic, the controller
 Look get();
 
+// What the renderer needs to turn the finished camera by what the mouse did since (P0147).
+struct Latch {
+    bool live = false;
+    float forward[3] = {};           // where the camera it is for looks
+    int32_t counts[2] = {};          // the mouse's totals in it
+    float turn[2] = {};              // yaw, pitch of one count more
+    float low[2] = {}, high[2] = {}; // how far it may turn yet (yaw, pitch, radians)
+    float most = 0;                  // the largest of these: how much wider the scene is culled
+};
+void set_latch(const Latch& latch);
+// The newest latch for a camera that looks this way; one that isn't live if there is none.
+Latch latch_for(const float* forward);
+float latch_most();  // the newest one's
+
+// view_facing with the late look; for the first-person camera it leaves a latch.
+void facing(int32_t slot, float* direction, bool first_person);
+
 }  // namespace d1::omaha::late_look

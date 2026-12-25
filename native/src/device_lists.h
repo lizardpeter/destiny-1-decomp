@@ -5,6 +5,8 @@
 // context's work to the engine's command-list record.
 #include <cstdint>
 
+#include "backend/latch_row.h"
+
 namespace d1 {
 struct NativeSubmission;
 // A list starts on the device's context (before the record registers it with the ordering system).
@@ -120,6 +122,9 @@ struct NativeClearValues { float color[4]; float depth; uint8_t stencil, stencil
 void native_clear(uint64_t device, uint32_t mask, const NativeClearValues& values);
 uint64_t native_alloc_constants(uint64_t device, uint32_t stage, uint32_t slot, uint32_t bytes);
 // Constant memory on the device's context (the list's arena; align_log2 as the engine passes it).
+// Rows for the late latch (backend/camera_latch.h) with the device's list; null: none.
+nb::LatchRow* native_latch_rows(uint64_t device, uint32_t scene, uint32_t n, const float* const* addresses);
+uint32_t native_latch_scene(const nb::LatchFrame& frame);
 void* native_alloc_constants_raw(uint64_t device, uint32_t bytes, uint32_t align_log2);
 // The device context's end-of-pipe interrupt (the list signals its completion when the GPU finishes it).
 void native_end_of_pipe_interrupt(uint64_t device);

@@ -17,6 +17,9 @@ float mouse_zoom_exponent() { return g_exponent; }
 float mouse_ads_sensitivity() { return g_ads; }
 float field_of_view() { return 72.0f; }
 bool pending_mouse_look(float&, float&) { return false; }
+void mouse_totals(int32_t& x, int32_t& y) { x = y = 0; }
+void mouse_turn(float& yaw, float& pitch) { yaw = pitch = 0; }
+LateLatch late_latch() { return LateLatch::Off; }
 }  // namespace render
 }  // namespace d1
 

@@ -626,7 +626,7 @@ D1_GAME_ABI void player_control_update_player(float dt, float f2, int32_t slot, 
             fn<D1_GAME_ABI void(float, float, int32_t, void*)>(0x00914460)(control_float(pc, 0x1c), control_float(pc, 0x18), id, basis_out);
             __m128 basis = fn<D1_GAME_ABI __m128(const void*)>(0x00090ae0)(basis_out);
             if (on_platform && *reinterpret_cast<int32_t*>(pc) != -1) {
-                alignas(16) float own_q[4];
+                alignas(16) float own_q[8];  // (008e7990 gives the rotation and the place)
                 fn<D1_GAME_ABI void(float*, int32_t, int32_t)>(0x008e7990)(own_q, *reinterpret_cast<int32_t*>(pc), 0);
                 basis = platform_basis(basis, _mm_load_ps(platform_q), own_q);
             }

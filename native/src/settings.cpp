@@ -78,6 +78,12 @@ overlay = false                # [D1_OVERLAY=1]
 #   off
 low_latency = auto             # [D1_LOW_LATENCY]
 
+# Late latch: the camera takes the mouse movement that comes in after a frame has begun.
+#   gpu   until the graphics card starts to draw the scene (the default)
+#   cpu   until the camera is made
+#   off
+late_latch = gpu               # [D1_LATE_LATCH]
+
 # Frame-rate cap: 0 = unlimited (the default), e.g. 141 to stay under a 144 Hz G-Sync/FreeSync
 # display. Frames are paced apart from the simulation: your look and the camera follow the
 # mouse every frame, the world advances on its own fixed tick (tick_rate).
@@ -231,6 +237,7 @@ static void finish_mouse_settings(MouseSettings& m) {
         m.sensitivity * kDegreesPerCount, turn, m.vertical, m.ads, m.zoom_scale, m.invert ? ", inverted" : "");
 }
 
+static int late_latch_of(const std::string& v) { return v == "off" ? 0 : v == "cpu" ? 1 : 2; }
 static void apply_setting(const std::string& key, const std::string& v) {
     auto& s = g_settings;
     if (key == "game_dir") s.game_dir = v;
@@ -246,6 +253,7 @@ static void apply_setting(const std::string& key, const std::string& v) {
     else if (key == "overlay") s.overlay = truthy(v);
     else if (key == "voice_chat") s.voice_chat = v;
     else if (key == "low_latency") s.low_latency = v;
+    else if (key == "late_latch") __atomic_store_n(&s.late_latch, late_latch_of(v), __ATOMIC_RELAXED);
     else if (key == "fps") s.fps = std::atoi(v.c_str());
     else if (key == "tick_rate") s.tick_rate = std::atoi(v.c_str());
     else if (key == "fov") s.fov = static_cast<float>(std::atof(v.c_str()));
@@ -387,6 +395,7 @@ void load_settings(const std::string& path) {
     if (const char* v = getenv("D1_REFRESH_RATE")) s.refresh_rate = std::max(0, std::atoi(v));
     if (const char* v = getenv("D1_VSYNC")) s.vsync = v;
     if (const char* v = getenv("D1_LOW_LATENCY")) s.low_latency = v;
+    if (const char* v = getenv("D1_LATE_LATCH")) s.late_latch = late_latch_of(v);
     if (const char* v = getenv("D1_FPS")) s.fps = std::atoi(v);
     if (const char* v = getenv("D1_TICK_RATE")) s.tick_rate = std::atoi(v);
     if (s.fps < 0) s.fps = 0;
@@ -441,6 +450,7 @@ std::string running_setting_text(const std::string& key) {
     if (key == "render_resolution") return std::to_string(s.render_width) + "x" + std::to_string(s.render_height);
     if (key == "vsync") return s.vsync;
     if (key == "low_latency") return s.low_latency;
+    if (key == "late_latch") return s.late_latch == 0 ? "off" : s.late_latch == 1 ? "cpu" : "gpu";
     if (key == "fps") return std::to_string(s.fps);
     if (key == "fov") return number_text(double(s.fov));
     if (key == "sensitivity") return number_text(m.sensitivity);

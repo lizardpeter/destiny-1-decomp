@@ -154,6 +154,7 @@ R void r8e7990(float* out, int32_t u, int32_t z) {
     const float x = rf(48), y = rf(49), zz = rf(50), w = 0.75f;
     const float n = 1.0f / std::sqrt(x * x + y * y + zz * zz + w * w);
     out[0] = x * n, out[1] = y * n, out[2] = zz * n, out[3] = w * n;
+    for (int i = 4; i < 8; ++i) out[i] = rf(48, i);  // (and the place it is at)
 }
 R void r901580(int32_t s, uint8_t* pc, int32_t one, const float* basis, float* move, float* a0, float* a1) {
     log({41, uint32_t(s), rel(pc), uint32_t(one), fb(basis[0]), fb(basis[1]), fb(basis[2]), fb(basis[3]), rel(a0), rel(a1)});

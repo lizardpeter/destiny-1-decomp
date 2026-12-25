@@ -19,6 +19,7 @@
 #include "backend/descriptors.h"
 #include "backend/samplers.h"
 #include "backend/displays.h"
+#include "backend/camera_latch.h"
 #include "backend/low_latency.h"
 #include "backend/window_chain.h"
 #include "backend/images.h"
@@ -86,39 +87,6 @@ using nb::kSemanticBase; using nb::kSemanticCount; using nb::engine_shader; usin
 using nb::engine_shader_desc; using nb::engine_shader_register; using nb::engine_shader_bind;
 using nb::engine_shaders_released; using nb::ShaderVariant;
 
-// ---------------------------------------------------------------------------- formats
-VkFormat vertex_format(uint32_t d, uint32_t n) {
-    struct F { VkFormat un, sn, us, ss, ui, si, fl; };
-    static const F t[15] = {
-        {},
-        {VK_FORMAT_R8_UNORM, VK_FORMAT_R8_SNORM, VK_FORMAT_R8_USCALED, VK_FORMAT_R8_SSCALED, VK_FORMAT_R8_UINT, VK_FORMAT_R8_SINT, {}},
-        {VK_FORMAT_R16_UNORM, VK_FORMAT_R16_SNORM, VK_FORMAT_R16_USCALED, VK_FORMAT_R16_SSCALED, VK_FORMAT_R16_UINT, VK_FORMAT_R16_SINT, VK_FORMAT_R16_SFLOAT},
-        {VK_FORMAT_R8G8_UNORM, VK_FORMAT_R8G8_SNORM, VK_FORMAT_R8G8_USCALED, VK_FORMAT_R8G8_SSCALED, VK_FORMAT_R8G8_UINT, VK_FORMAT_R8G8_SINT, {}},
-        {{}, {}, {}, {}, VK_FORMAT_R32_UINT, VK_FORMAT_R32_SINT, VK_FORMAT_R32_SFLOAT},
-        {VK_FORMAT_R16G16_UNORM, VK_FORMAT_R16G16_SNORM, VK_FORMAT_R16G16_USCALED, VK_FORMAT_R16G16_SSCALED, VK_FORMAT_R16G16_UINT, VK_FORMAT_R16G16_SINT, VK_FORMAT_R16G16_SFLOAT},
-        {{}, {}, {}, {}, {}, {}, VK_FORMAT_B10G11R11_UFLOAT_PACK32},
-        {{}, {}, {}, {}, {}, {}, VK_FORMAT_B10G11R11_UFLOAT_PACK32},
-        {VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_FORMAT_A2B10G10R10_SNORM_PACK32, VK_FORMAT_A2B10G10R10_USCALED_PACK32, VK_FORMAT_A2B10G10R10_SSCALED_PACK32, VK_FORMAT_A2B10G10R10_UINT_PACK32, VK_FORMAT_A2B10G10R10_SINT_PACK32, {}},
-        {VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_FORMAT_A2B10G10R10_SNORM_PACK32, VK_FORMAT_A2B10G10R10_USCALED_PACK32, VK_FORMAT_A2B10G10R10_SSCALED_PACK32, VK_FORMAT_A2B10G10R10_UINT_PACK32, VK_FORMAT_A2B10G10R10_SINT_PACK32, {}},
-        {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SNORM, VK_FORMAT_R8G8B8A8_USCALED, VK_FORMAT_R8G8B8A8_SSCALED, VK_FORMAT_R8G8B8A8_UINT, VK_FORMAT_R8G8B8A8_SINT, {}},
-        {{}, {}, {}, {}, VK_FORMAT_R32G32_UINT, VK_FORMAT_R32G32_SINT, VK_FORMAT_R32G32_SFLOAT},
-        {VK_FORMAT_R16G16B16A16_UNORM, VK_FORMAT_R16G16B16A16_SNORM, VK_FORMAT_R16G16B16A16_USCALED, VK_FORMAT_R16G16B16A16_SSCALED, VK_FORMAT_R16G16B16A16_UINT, VK_FORMAT_R16G16B16A16_SINT, VK_FORMAT_R16G16B16A16_SFLOAT},
-        {{}, {}, {}, {}, VK_FORMAT_R32G32B32_UINT, VK_FORMAT_R32G32B32_SINT, VK_FORMAT_R32G32B32_SFLOAT},
-        {{}, {}, {}, {}, VK_FORMAT_R32G32B32A32_UINT, VK_FORMAT_R32G32B32A32_SINT, VK_FORMAT_R32G32B32A32_SFLOAT},
-    };
-    if (d == 0 || d > 14) return VK_FORMAT_UNDEFINED;
-    const F& f = t[d];
-    switch (n) {
-    case 0: return f.un;
-    case 1: return f.sn;
-    case 2: return f.us;
-    case 3: return f.ss;
-    case 4: return f.ui;
-    case 5: return f.si;
-    case 7: return f.fl;
-    default: return VK_FORMAT_UNDEFINED;
-    }
-}
 
 VkComponentSwizzle swz(uint32_t sel) {
     switch (sel) {
@@ -892,11 +860,11 @@ struct Renderer {
     // integers and converted in the shader (scaled_u / scaled_s)
     VkFormat vertex_format_here(uint32_t dfmt, uint32_t nfmt, bool& scaled_u, bool& scaled_s) {
         scaled_u = scaled_s = false;
-        VkFormat f = vertex_format(dfmt, nfmt);
+        VkFormat f = fmt::vertex_format(dfmt, nfmt);
         if (f == VK_FORMAT_UNDEFINED) return VK_FORMAT_R32G32B32A32_SFLOAT;
         if (vertex_ok(f)) return f;
         if (nfmt == 2 || nfmt == 3) {
-            const VkFormat i = vertex_format(dfmt, nfmt == 2 ? 4 : 5);
+            const VkFormat i = fmt::vertex_format(dfmt, nfmt == 2 ? 4 : 5);
             if (i != VK_FORMAT_UNDEFINED && vertex_ok(i)) {
                 (nfmt == 2 ? scaled_u : scaled_s) = true;
                 static std::atomic<int> told{0};
@@ -1491,7 +1459,7 @@ uint64_t Renderer::constant_memory(void* base, uint64_t size) {
     ebi.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
     VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &ebi};
     bci.size = size;
-    bci.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    bci.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     if (vkCreateBuffer(ctx.device, &bci, nullptr, &cmem_buf) != VK_SUCCESS) return refuse("vkCreateBuffer failed");
     VkMemoryRequirements req;
@@ -1514,6 +1482,7 @@ uint64_t Renderer::constant_memory(void* base, uint64_t size) {
         return refuse("importing it failed");
     }
     cmem_base = uint64_t(base), cmem_size = size;
+    nb::camera_latch().open(ctx, heap, cmem_buf, cmem_base, size);
     log("native renderer: game constant memory at %p (%llu MiB) imported (memory type %u): draws read their constants in place",
         base, (unsigned long long)(size >> 20), type);
     return size;
@@ -4507,6 +4476,7 @@ void Renderer::submit_recorded(const std::vector<uint32_t>& handles) {
         submit();
         tr = prev_tr;
     }
+    if (nb::camera_latch().due(handles)) begin_record(), nb::camera_latch().record(rc().cmd, handles), submit();
     // Preserve logical per-list serials and completion results while
     // avoiding one host/driver crossing for each already-recorded list.
     std::array<uint32_t,32> group;
@@ -4524,6 +4494,7 @@ void Renderer::submit_recorded(const std::vector<uint32_t>& handles) {
 
 void Renderer::discard_recorded(uint32_t h) {
     if (h >= subs.size() || subs[h].state != Sub::Recorded) return;
+    nb::camera_latch().dropped(h);
     Sub& sb = subs[h];
     sb.zrecs.clear(), sb.q_used = 0;
     for (auto& b : sb.staging) free_buffer(b);
@@ -5221,13 +5192,14 @@ bool recording_end(ListRecording* l, uint32_t& handle) {
     if (!g || !l) return false;
     auto* r = reinterpret_cast<Renderer::ListRecording*>(l);
     const bool ok = g->recording_end(*r, handle);
+    nb::camera_latch().recorded(l, ok ? handle : UINT32_MAX);
     recording_free(r);
     return ok;
 }
 void recording_abort(ListRecording* l) {
     if (!g || !l) return;
     auto* r = reinterpret_cast<Renderer::ListRecording*>(l);
-    g->recording_abort(*r);
+    g->recording_abort(*r), nb::camera_latch().recorded(l, UINT32_MAX);
     recording_free(r);
 }
 void engine_texture_bind(void* obj, uint32_t handle, uint64_t address, bool repoint) {

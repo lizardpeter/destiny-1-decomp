@@ -314,7 +314,7 @@ one adds the look of the motion that has come in since, scaled as the frame's lo
 taking it from the counters: the next frame's input counts the same motion into the facing, so the view and the
 aim stay one. An axis is left as it is when the frame's look didn't come out as asked (a limit, a platform, a
 scripted turn), and nothing is added in menus, cinematics or with the controller.
-`tests/replay/verify_view_facing.py` checks both.
+`tests/replay/verify_view_facing.py` checks both. The GPU can take what comes in after that, too: [late-latch.md](late-latch.md) (P0147).
 
 In-game check (Linux, X11 window, real X events, 12,000 counts at sensitivity 2, `D1_TIMING_TRACE=1`): each frame's facing
 turned by exactly the counts that frame took (726 -> 726.01, 1366 -> 1365.98, ...), with later motion in the view.
