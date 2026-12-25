@@ -720,3 +720,5 @@ ps4-0133	0082fbf0	matches	src/evil/shared/engine/source/engine/gfx/render_target
 ps4-0133	00812d70	matches	src/evil/shared/engine/source/engine/gfx/render_view.cpp	render_view_final; tests/replay/verify_render_view.py (20,000 cases); its enhanced override (P0147) reached in Earth patrol
 ps4-0133	00813310	matches	src/evil/shared/engine/source/engine/gfx/render_view.cpp	view_matrices_from; tests/replay/verify_render_view.py (20,000 cases); its enhanced override (P0147) reached in Earth patrol
 ps4-0133	0082bd10	matches	src/evil/shared/engine/source/engine/gfx/shader_constants.cpp	stage_bind; tests/replay/verify_shader_constants.py (20,000 cases); its enhanced override (P0147) reached in Earth patrol
+ps4-0133	00f52c30	matches	src/external_libraries/umbra/frustum_query.cpp	query_frustum; tests/replay/verify_frustum_query.py (40,000 cases, mutation-checked); its enhanced override is P0149
+ps4-0133	01220cc0	matches	src/external_libraries/umbra/frustum_query.cpp	box_visible; tests/replay/verify_frustum_query.py (160,000 boxes, 0 to 22 planes, NaN)

@@ -16,7 +16,7 @@ Build output path in the binary:
 build stamp `56578.17.04.12.1251.evil`.
 
 Third-party libraries linked in: CRIWARE, DemonWare, FreeType, Havok, libtomcrypt, Oodle, the SCE NP
-toolkit, SpeedTree and Wwise.
+toolkit, SpeedTree, Umbra (docs/visibility.md) and Wwise.
 
 ## Evidence levels
 
