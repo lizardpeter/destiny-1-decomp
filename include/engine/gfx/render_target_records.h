@@ -95,6 +95,36 @@ D1_GAME_ABI void render_target_set_from_records(uint8_t* table, RenderTargetSet*
                                                 uint32_t c1, uint32_t c2, uint32_t c3);
 D1_GAME_ABI uint32_t render_target_allocate_b(uint32_t a, uint32_t b, const RenderTargetDescriptor* desc);
 
+// The region the engine places its targets in (names made up): 20 slots of fixed sizes first, then the memory of the
+// targets it makes and drops each frame, then the table's first records.
+constexpr uint32_t kSurfaceSlots = 20;
+constexpr uint32_t kFrameSurfaceBytes = 0xF00000;       // for the targets of a frame
+constexpr uint32_t kSurfaceRegionBytes = 0x1C200000;    // the region
+struct SurfaceSlotSize {     // 018dea40, one per slot
+    uint32_t type;           // +0x00
+    uint32_t lends;          // +0x04 1: a frame target with no memory left may lie in it while nobody has it
+    uint32_t split;          // +0x08 in 1, 2 or 4 parts, one above the other (015d165c)
+    uint32_t unknown_0c;
+    uint32_t kind;           // +0x10 of target (kRenderTargetFormats)
+    uint32_t width, height;  // +0x14 in all its parts
+};
+static_assert(sizeof(SurfaceSlotSize) == 0x1C);
+inline const SurfaceSlotSize& surface_slot_size(uint32_t slot) { return image_global<const SurfaceSlotSize>(0x018dea40 + slot * 0x1CULL); }
+
+// 0081a8f0: the region's memory, and that of the targets the CPU reads.
+D1_GAME_ABI void surface_region_create(uint8_t* table);
+void surface_region_create_sized(uint8_t* table, uint32_t bytes);
+// 0081ab80: lays slot `slot` out at the region's end, with its halves (parts 1, 2) and quarters (3 to 6).
+D1_GAME_ABI void surface_slot_place(uint8_t* table, int32_t slot);
+void surface_slot_place_sized(uint8_t* table, int32_t slot, uint32_t width, uint32_t height);  // (shared with the enhanced one)
+// 0081a980: the slots, the frame's memory after them and the first 20 records.
+D1_GAME_ABI void surface_table_init(uint8_t* table);
+void surface_table_init_sized(uint8_t* table, uint32_t frame_bytes);
+// 007ed1c0: the size the 3D scene is drawn at (width, height, 1), within 320x240 and 1920x1080.
+D1_GAME_ABI void scene_size(uint16_t* size);
+// 0082fbf0: a render view's size held to 2048 x 2048; whether it was larger.
+D1_GAME_ABI bool view_size_limit(uint16_t* width, uint16_t* height);
+
 // What a record's blocks and T# hold natively (enhanced): no console words, only the fill they name (0xD2 << 24 |
 // fill reference), which the engine carries along wherever it copies them; and the reference in a block (~0u: none).
 constexpr uint32_t native_target_mark(uint32_t reference) { return 0xD2000000u | (reference & 0xFFFFF); }

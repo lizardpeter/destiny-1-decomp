@@ -1835,7 +1835,8 @@ Veteran test characters (`D1B_PROLOGUE_DONE=1`): 836 true, 2838 false, plus 98, 
   and clamp immediates at 0x7ED1DA / 0x7ED200): 960x540 renders a correct world at 960x540
   (wrun.sh). Above 1920x1080 the game crashes in a job at the title screen (eboot+0xFF000,
   job pointer 0x19C2F) - some per-frame buffer is sized for 1080p; the scene is capped at
-  1920x1080 until that is found.
+  1920x1080 until that is found. (Found 2026-12-25, B0281: it was the game stopping itself, its table of target slots and
+  the 15 MB for a frame's targets being sized for that screen. P0145.)
 - **Level, Light, grimoire**: 0x80801923 {f32, i32, i16} is not {progress, level, light}:
   checked on screen with distinct values, it is the nameplate's progress bar towards the
   next level, the **grimoire score** (the stacked-cards number on the character screen) and

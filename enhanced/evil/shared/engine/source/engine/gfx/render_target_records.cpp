@@ -3,9 +3,11 @@
 // the fill's name.
 #include "engine/gfx/render_target_records.h"
 
+#include <algorithm>
 #include <cstring>
 
 #include "device_lists.h"
+#include "native_submission.h"
 
 namespace d1::engine::gfx {
 
@@ -49,6 +51,77 @@ D1_GAME_ABI uint64_t render_target_memory_enhanced(uint16_t w, uint16_t h, uint1
     return 0x100ull << 32 | ((bytes + 0xFF) & 0xFFFFFF00);
 }
 D1_ENHANCED(00819d20, render_target_memory_enhanced);
+
+// The scene and the engine's target region at the render resolution (P0145). The slots' sizes and the memory for a
+// frame's targets are the console's, for a 1920x1080 screen: a larger screen's targets don't fit, the engine puts them in
+// slots that are free for the moment, and stops when such a slot is asked for by name (B0281).
+namespace {
+struct ScreenSize {
+    uint32_t width = 0, height = 0;
+    ScreenSize() { native_display_size(width, height); }
+};
+constexpr uint32_t scaled(uint32_t v, uint32_t screen, uint32_t console) {  // (never below the console's)
+    return screen <= console ? v : uint32_t((uint64_t(v) * screen + console - 1) / console);
+}
+}  // namespace
+
+// 007ed1c0: the scene is drawn at the render resolution.
+D1_GAME_ABI void scene_size_enhanced(uint16_t* size) {
+    const ScreenSize screen;
+    size[0] = uint16_t(screen.width), size[1] = uint16_t(screen.height), size[2] = 1;
+}
+D1_ENHANCED(007ed1c0, scene_size_enhanced);
+
+// 0082fbf0: the render views (the scene, the backgrounds behind the menus) as large as a target can be on a PC's GPU. Held
+// to 2048, a view of a wider screen filled only a part of it.
+D1_GAME_ABI bool view_size_limit_enhanced(uint16_t* width, uint16_t* height) {
+    constexpr uint16_t kMost = 16384;
+    const bool larger = *width > kMost || *height > kMost;
+    *width = std::min(*width, kMost), *height = std::min(*height, kMost);
+    return larger;
+}
+D1_ENHANCED(0082fbf0, view_size_limit_enhanced);
+
+// How large a slot is: one of the screen's size, or a part of it, grows with it; the shadow maps (2048 x 2048) do not.
+namespace {
+struct SlotExtent { uint32_t width, height; };
+SlotExtent slot_extent(const SurfaceSlotSize& size, const ScreenSize& screen) {
+    if (size.width == 2048) return {size.width, size.height};
+    return {scaled(size.width, screen.width, 1920), scaled(size.height, screen.height, 1080)};
+}
+// A frame's targets have room for as many screens as on the console.
+uint32_t frame_bytes(const ScreenSize& screen) {
+    const uint64_t rows = std::max(screen.height, 1080u), wide = std::max(screen.width, 1920u);
+    return uint32_t((kFrameSurfaceBytes * rows * wide / (1920 * 1080) + 0xFFFF) & 0xFFFF0000);
+}
+}  // namespace
+
+// 0081a8f0: a region that holds them, the console's (450 MB, of which it uses 324 at 1920x1080) where that is enough. The
+// targets' images have memory of their own: nothing is read or written there but what the CPU writes itself.
+D1_GAME_ABI void surface_region_create_enhanced(uint8_t* table) {
+    const ScreenSize screen;
+    uint64_t bytes = frame_bytes(screen) + (16u << 20) + uint64_t(screen.width) * screen.height * 4;  // (and the first records)
+    for (uint32_t i = 0; i < kSurfaceSlots; ++i) {
+        const SurfaceSlotSize& size = surface_slot_size(i);
+        const SlotExtent e = slot_extent(size, screen);
+        const uint32_t parts = image_global<const uint32_t>(0x015d165c + uint64_t(size.split) * 4);
+        const uint64_t part = uint32_t(render_target_memory_enhanced(uint16_t(e.width), uint16_t((e.height + (1u << parts) - 1) / parts), 1, size.kind, 0, nullptr));
+        bytes += parts * ((part + 0xFFFF) & ~0xFFFFull);
+    }
+    surface_region_create_sized(table, uint32_t(std::clamp<uint64_t>((bytes + 0xFFFF) & ~0xFFFFull, kSurfaceRegionBytes, 0xFFFE0000)));
+}
+D1_ENHANCED(0081a8f0, surface_region_create_enhanced);
+
+// 0081ab80
+D1_GAME_ABI void surface_slot_place_enhanced(uint8_t* table, int32_t slot) {
+    const SlotExtent e = slot_extent(surface_slot_size(uint32_t(slot)), ScreenSize());
+    surface_slot_place_sized(table, slot, e.width, e.height);
+}
+D1_ENHANCED(0081ab80, surface_slot_place_enhanced);
+
+// 0081a980
+D1_GAME_ABI void surface_table_init_enhanced(uint8_t* table) { surface_table_init_sized(table, frame_bytes(ScreenSize())); }
+D1_ENHANCED(0081a980, surface_table_init_enhanced);
 
 // 0081a330: what the record's users sample, by the engine's own choice: the stencil plane (format kind 1), its
 // target, or, for a record without one, its memory. No T# is built.

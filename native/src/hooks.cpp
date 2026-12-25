@@ -3168,36 +3168,6 @@ void install_game_hooks() {
         replace_function(exe.base + 0x2EBD40, reinterpret_cast<const void*>(&transport_failed));
         log("hooks: DemonWare transport reported as started");
     }
-    // Internal render resolution: the GPU device init (gfx_device_init, 0x7E40A0, enhanced: P0042) takes
-    // the display size from the setting and sizes the display buffers and render targets from it.
-    if (settings().render_width != 1920 || settings().render_height != 1080) {
-        log("hooks: internal render resolution %ux%u", settings().render_width, settings().render_height);
-        // The 3D scene has its own size: 0x7ED1C0 returns the globals 0x18DCC58 / 0x18DCC5C
-        // (u16 1920, 1080) clamped to 320..1920 x 240..1080, and the scene's render targets
-        // are sized from it. Without this the world stays 1920x1080 and is scaled to the
-        // display size. The globals get the render size and the clamps' upper bounds (`mov cx,
-        // 1920` / `cmp ax, 1920` and the same for 1080) become it.
-        auto* clamp = reinterpret_cast<uint8_t*>(exe.base + 0x7ED1DA);
-        const uint8_t expect[] = {0x66, 0xB9, 0x80, 0x07, 0x66, 0x3D, 0x80, 0x07};
-        const uint8_t expect_h[] = {0x66, 0xB9, 0x38, 0x04, 0x66, 0x3D, 0x38, 0x04};
-        auto* clamp_h = reinterpret_cast<uint8_t*>(exe.base + 0x7ED200);
-        if (const char* v = getenv("D1_SCENE_RESOLUTION"); v && std::strcmp(v, "0") == 0) {
-            log("hooks: 3D scene resolution left at 1920x1080 (D1_SCENE_RESOLUTION=0)");
-        } else if (std::memcmp(clamp, expect, 8) == 0 && std::memcmp(clamp_h, expect_h, 8) == 0) {
-            // Above 1920x1080 the game crashes in a job at the title screen (eboot+0xFF000:
-            // something sized for at most 1080p, not found yet), so the scene stays at most
-            // 1920x1080; smaller render resolutions render the scene smaller too.
-            const uint16_t sw = uint16_t(std::min(settings().render_width, 1920));
-            const uint16_t sh = uint16_t(std::min(settings().render_height, 1080));
-            std::memcpy(clamp + 2, &sw, 2), std::memcpy(clamp + 6, &sw, 2);
-            std::memcpy(clamp_h + 2, &sh, 2), std::memcpy(clamp_h + 6, &sh, 2);
-            *reinterpret_cast<uint16_t*>(exe.base + 0x18DCC58) = sw;
-            *reinterpret_cast<uint16_t*>(exe.base + 0x18DCC5C) = sh;
-            log("hooks: 3D scene resolution %ux%u", sw, sh);
-        } else {
-            log("hooks: scene resolution patch FAILED (unexpected bytes)");
-        }
-    }
     g_pc_orig = reinterpret_cast<PlayerControlFn>(hook_function(exe.base + 0x91B500, reinterpret_cast<const void*>(&player_control_hook)));
     if (!g_pc_orig) log("hooks: player control hook FAILED");
     // PC button prompts (key names instead of DualShock 4 glyphs while on keyboard and mouse)

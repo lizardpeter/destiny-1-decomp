@@ -86,7 +86,7 @@ with commented defaults. Environment variables override it:
 | `window_width`, `window_height` | `D1_WINDOW_SIZE=1920x1080` | window size in pixels (default 1280x720); the picture is scaled to fit, letterboxed |
 | `fullscreen` | `D1_FULLSCREEN=0` | borderless fullscreen (default `true`); `false` opens a window of `window_width` x `window_height`. F11 or Alt+Enter toggles while running |
 | `overlay` | `D1_OVERLAY=1` | stats overlay (FPS, frame time, where a frame's time goes, render and window resolution, v-sync, GPU, game state); F3 toggles it while running. The same breakdown is logged every 10 s as a `perf:` line |
-| `render_resolution` | `D1_RENDER_RESOLUTION=2560x1440` | the game's own internal resolution (1920x1080 on the console): display buffers and UI at this size; the 3D scene follows it up to 1920x1080 (above that the game crashes in a job at the title screen; `D1_SCENE_RESOLUTION=0` keeps the scene at 1920x1080) |
+| `render_resolution` | `D1_RENDER_RESOLUTION=2560x1440` | the game's own internal resolution (1920x1080 on the console): the display buffers, the UI and the 3D scene, whatever the size (P0145) |
 | `vsync` | `D1_VSYNC` | `off-tearing` (default: Immediate, lowest latency, may tear), `off` (Mailbox: newest frame at the next refresh, no tearing), `on` (Fifo) |
 | `fps` | `D1_FPS` | frame-rate cap: 0 = unlimited (default). Frames are paced apart from the simulation: look and the camera follow the mouse every frame, the world advances on its own tick |
 | `tick_rate` | `D1_TICK_RATE` | simulation ticks per second (default 120; the console's is 30; 30-1000). Speeds and times are the same at any rate ([frame-scheduler.md](../docs/frame-scheduler.md)). Lower it if the processor can't keep up; the same for everyone in a fireteam |

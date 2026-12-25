@@ -91,6 +91,18 @@ R uint64_t r_colour(uint16_t w, uint16_t h, uint16_t s, uint32_t code, uint32_t*
 }
 R uint64_t r_depth(uint16_t w, uint16_t h, uint32_t code, uint32_t* t, uint64_t at) { log({37, w, h, code, at}), scribble(t, 12, 37); return mix(37); }
 R void r8199c0(void* set) { log({24, rel(set)}); static_cast<uint32_t*>(set)[1] ^= uint32_t(mix(24)); }
+// (the region's set-up: its allocations, a slot's halves and quarters and the first records)
+R uint64_t r_heap(uint64_t bytes, uint32_t id) { log({40, bytes, id}); return mix(40, bytes) & 0x7FFFFFFFFF; }
+R uint64_t r_heap_b(uint64_t bytes, uint32_t id) { log({41, bytes, id}); return mix(41, bytes) & 0x7FFFFFFFFF; }
+R uint64_t r_memory(uint16_t w, uint16_t h, uint16_t s, uint32_t kind, uint16_t flags, uint32_t* pitch) {
+    log({42, w, h, s, kind, flags, pitch != nullptr});
+    return mix(42, uint64_t(w) << 32 | uint64_t(h) << 16 | kind) & 0xFFFFFF;
+}
+R void r_slot_init(uint8_t* slot, const void* size, uint32_t type) { log({43, rel(slot), rel(size), type}); std::memset(slot, 0, 0xB8); }
+R void r_slot(uint8_t* table, int32_t slot) { log({44, rel(table), uint64_t(slot)}); *reinterpret_cast<uint32_t*>(table + 0x155D8) += uint32_t(mix(44, slot)) & 0xFFFFFF; }
+R void r_record(void* rec, uint32_t id, const void* desc, uint32_t n) { log({45, rel(rec), id, uint64_t(desc), n}); }
+R uint64_t r_view(uint32_t id, const void* f) { log({46, id, uint64_t(f)}); return id; }
+R uint64_t r_fill(uint32_t id, const void* f) { log({47, id, uint64_t(f)}); return id; }
 #undef R
 }  // namespace
 
@@ -107,6 +119,8 @@ uint32_t native_render_target_view(const NativeTargetFill& t, NativeTargetSource
 uint32_t native_display_record(uint32_t index, uint32_t w, uint32_t h) { log({102, index, w, h}); return reference(); }
 void native_render_target_slice(uint32_t id, uint32_t slice) { log({103, id, slice}); }
 void native_render_target_read_back(uint64_t device, uint32_t src, uint64_t memory, uint32_t pitch) { log({104, device, src, memory, pitch}); }
+uint32_t g_screen[2];
+void native_display_size(uint32_t& w, uint32_t& h) { w = g_screen[0], h = g_screen[1]; }
 uint32_t native_render_target_binding(uint32_t) { return ~0u; }
 uint32_t native_render_target_fill(uint32_t) { return ~0u; }
 namespace engine::gfx {
@@ -116,10 +130,32 @@ D1_GAME_ABI void render_target_select_slice_enhanced(RenderTargetRecord*, uint32
 D1_GAME_ABI uint64_t render_target_memory_enhanced(uint16_t, uint16_t, uint16_t, uint32_t, uint16_t, uint32_t*);
 D1_GAME_ABI void render_target_display_enhanced(uint8_t*, const RenderTargetRegs*);
 D1_GAME_ABI void render_target_read_back_enhanced(GfxDevice*, const RenderTargetRecord*);
+D1_GAME_ABI void surface_region_create_enhanced(uint8_t*);
+D1_GAME_ABI void surface_slot_place_enhanced(uint8_t*, int32_t);
+D1_GAME_ABI void surface_table_init_enhanced(uint8_t*);
+D1_GAME_ABI void scene_size_enhanced(uint16_t*);
+D1_GAME_ABI bool view_size_limit_enhanced(uint16_t*, uint16_t*);
 }  // namespace engine::gfx
 }  // namespace d1
 
 extern "C" {
+uint64_t surface_hook(int i) {
+    const void* fns[] = {(const void*)&r_heap, (const void*)&r_heap_b, (const void*)&r_memory, (const void*)&r_slot_init,
+                         (const void*)&r_slot, (const void*)&r_record, (const void*)&r_view, (const void*)&r_fill};
+    return uint64_t(fns[i]);
+}
+const void* surface_memory() { return (const void*)&d1::engine::gfx::render_target_memory_enhanced; }
+const void* surface_slot_enhanced() { return (const void*)&d1::engine::gfx::surface_slot_place_enhanced; }
+int view_limit(int enhanced, uint16_t* w, uint16_t* h) { return (enhanced ? d1::engine::gfx::view_size_limit_enhanced : d1::engine::gfx::view_size_limit)(w, h); }
+void surface_screen(uint32_t w, uint32_t h) { d1::g_screen[0] = w, d1::g_screen[1] = h; }
+void surface_call(int enhanced, int which, void* p, int32_t slot) {
+    using namespace d1::engine::gfx;
+    auto* t = static_cast<uint8_t*>(p);
+    if (which == 0) (enhanced ? surface_region_create_enhanced : surface_region_create)(t);
+    if (which == 1) (enhanced ? surface_slot_place_enhanced : surface_slot_place)(t, slot);
+    if (which == 2) (enhanced ? surface_table_init_enhanced : surface_table_init)(t);
+    if (which == 3) (enhanced ? scene_size_enhanced : scene_size)(static_cast<uint16_t*>(p));
+}
 uint32_t probe_reference() { return d1::reference(); }
 void enhanced_fill(int which, void* rec, const void* arg) {
     using namespace d1::engine::gfx;

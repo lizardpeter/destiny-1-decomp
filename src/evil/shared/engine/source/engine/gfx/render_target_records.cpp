@@ -203,6 +203,90 @@ D1_GAME_ABI uint64_t render_target_memory(uint16_t w, uint16_t h, uint16_t slice
 }
 D1_FAITHFUL(00819d20, render_target_memory);
 
+namespace {
+template <class T>
+T& at(uint8_t* table, uint64_t offset) { return *reinterpret_cast<T*>(table + offset); }
+// (the region's fields in the table)
+constexpr uint64_t kSlots = 0x5428, kSlotStride = 0xB8, kRegion = 0x155D0, kRegionUsed = 0x155D8, kRegionSize = 0x155DC,
+                   kRegionPeak = 0x155E0, kReadMemory = 0x155E8, kReadSize = 0x155F4;
+constexpr uint32_t align64k(uint32_t v) { return (v + 0xFFFF) & 0xFFFF0000; }
+void place_part(uint8_t* slot, int part, uint64_t address, uint32_t bytes) {
+    at<uint64_t>(slot, 8 + part * 0x18) = address, at<uint32_t>(slot, 0x14 + part * 0x18) = bytes;
+}
+}  // namespace
+
+void surface_region_create_sized(uint8_t* table, uint32_t bytes) {
+    at<uint64_t>(table, kRegion) = (game_function<D1_GAME_ABI uint64_t(uint64_t, uint32_t)>(0x000b4a60)(uint64_t(bytes) + 0x10000, 0xE) + 0xFFFF) & ~0xFFFFull;
+    at<uint32_t>(table, kRegionSize) = bytes;
+    at<uint64_t>(table, kReadMemory) = (game_function<D1_GAME_ABI uint64_t(uint64_t, uint32_t)>(0x000b49b0)(0x74000, 0xE) + 0xFFFF) & ~0xFFFFull;
+    at<uint32_t>(table, kReadSize) = 0x64000;
+}
+D1_GAME_ABI void surface_region_create(uint8_t* table) { surface_region_create_sized(table, kSurfaceRegionBytes); }
+D1_FAITHFUL(0081a8f0, surface_region_create);
+
+void surface_slot_place_sized(uint8_t* table, int32_t index, uint32_t width, uint32_t height) {
+    const SurfaceSlotSize& size = surface_slot_size(uint32_t(index));
+    const uint32_t parts = image_global<const uint32_t>(0x015d165c + uint64_t(size.split) * 4);
+    const int32_t rows = int32_t((~0u << (parts & 31)) & (height + (1u << (parts & 31)) - 1)) / int32_t(parts);
+    const uint32_t flags = uint32_t(index - 0x11) > 1 ? 0x4000 : 0;
+    const uint32_t part = align64k(uint32_t(game_function<D1_GAME_ABI uint64_t(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t*)>(0x00819d20)(
+        width, uint32_t(rows), 1, size.kind, flags, nullptr)));
+    uint8_t* const slot = table + kSlots + int64_t(index) * int64_t(kSlotStride);
+    game_function<D1_GAME_ABI void(uint8_t*, const SurfaceSlotSize*, uint32_t)>(0x0081cd00)(slot, &size, size.type);
+    const uint32_t start = align64k(at<uint32_t>(table, kRegionUsed)), end = start + parts * part;
+    at<uint32_t>(table, kRegionUsed) = end;
+    if (at<uint32_t>(table, kRegionPeak) < end) at<uint32_t>(table, kRegionPeak) = end;
+    const uint64_t base = at<uint64_t>(table, kRegion) + start;
+    place_part(slot, 0, base, parts * part);
+    if (int32_t(size.split) <= 0) return;
+    const uint32_t half = part << (size.split == 2);
+    place_part(slot, 1, base, half), place_part(slot, 2, base + half, half);
+    if (size.split == 2)
+        for (uint32_t i = 0; i < 4; ++i) place_part(slot, 3 + int(i), base + uint32_t(i * part), part);
+}
+D1_GAME_ABI void surface_slot_place(uint8_t* table, int32_t slot) {
+    const SurfaceSlotSize& size = surface_slot_size(uint32_t(slot));
+    surface_slot_place_sized(table, slot, size.width, size.height);
+}
+D1_FAITHFUL(0081ab80, surface_slot_place);
+
+void surface_table_init_sized(uint8_t* table, uint32_t frame_bytes) {
+    at<uint32_t>(table, 0x6534) = 0;
+    for (int32_t i = 0; i < int32_t(kSurfaceSlots); ++i) game_function<D1_GAME_ABI void(uint8_t*, int32_t)>(0x0081ab80)(table, i);
+    const uint32_t used = at<uint32_t>(table, kRegionUsed), end = align64k(used + frame_bytes);
+    at<uint32_t>(table, kRegionUsed) = end;
+    if (at<uint32_t>(table, kRegionPeak) < end) at<uint32_t>(table, kRegionPeak) = end;
+    at<uint64_t>(table, 0x65B8) = align64k(used) + at<uint64_t>(table, kRegion);  // the frame's memory: address,
+    at<uint32_t>(table, 0x65C0) = 0, at<uint32_t>(table, 0x65C4) = frame_bytes;     // used, size,
+    at<uint32_t>(table, 0x65C8) = 0;                                                // most used
+    for (uint32_t id = 1; id <= kSurfaceSlots; ++id) {
+        const uint8_t* const desc = image_global<const uint8_t*>(0x02707c38 + (id - 1) * 8ULL);
+        game_function<D1_GAME_ABI void(uint8_t*, uint32_t, const uint8_t*, uint32_t)>(0x00819b70)(table + 0x18 + id * sizeof(RenderTargetRecord), id, desc, 2);
+        game_function<D1_GAME_ABI uint64_t(uint32_t, const uint8_t*)>(0x00818370)(id, desc + 0x1C);
+        game_function<D1_GAME_ABI uint64_t(uint32_t, const uint8_t*)>(0x00818340)(id, desc + 0x18);
+    }
+    *table = 1;
+}
+D1_GAME_ABI void surface_table_init(uint8_t* table) { surface_table_init_sized(table, kFrameSurfaceBytes); }
+D1_FAITHFUL(0081a980, surface_table_init);
+
+D1_GAME_ABI void scene_size(uint16_t* size) {
+    const uint16_t w = image_global<const uint16_t>(0x018dcc58), h = image_global<const uint16_t>(0x018dcc5c);
+    size[0] = w < 320 ? 320 : w > 1920 ? 1920 : w;
+    size[1] = h < 240 ? 240 : h > 1080 ? 1080 : h;
+    size[2] = 1;
+}
+D1_FAITHFUL(007ed1c0, scene_size);
+
+D1_GAME_ABI bool view_size_limit(uint16_t* width, uint16_t* height) {
+    const bool wide = *width > 2048;
+    if (wide) *width = 2048;
+    const bool high = *height > 2048;
+    if (high) *height = 2048;
+    return high || wide;
+}
+D1_FAITHFUL(0082fbf0, view_size_limit);
+
 // 0081b500: display buffer `target` becomes record 1's target: its descriptor (the table's default one), size, block
 // and T#, and its memory.
 D1_GAME_ABI void render_target_display(uint8_t* table, const RenderTargetRegs* target) {

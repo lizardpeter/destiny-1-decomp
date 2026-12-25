@@ -24,7 +24,10 @@ FUNCTIONS = [("ps4-0133", "00819f20", "render_target_fill"), ("ps4-0133", "0081a
              ("ps4-0133", "0081c4b0", "render_target_copy_tsharp_in"), ("ps4-0133", "00818db0", "render_target_copy_tsharp"),
              ("ps4-0133", "0081b130", "render_target_set_from_records"),
              ("ps4-0133", "00819d20", "render_target_memory"),
-             ("ps4-0133", "0081b500", "render_target_display"), ("ps4-0133", "007dffc0", "render_target_read_back")]
+             ("ps4-0133", "0081b500", "render_target_display"), ("ps4-0133", "007dffc0", "render_target_read_back"),
+             ("ps4-0133", "0081a8f0", "surface_region_create"), ("ps4-0133", "0081ab80", "surface_slot_place"),
+             ("ps4-0133", "0081a980", "surface_table_init"), ("ps4-0133", "007ed1c0", "scene_size"),
+             ("ps4-0133", "0082fbf0", "view_size_limit")]
 HOOKS = [0x81a0e0, 0x819f80, 0xf7e4b0, 0xf83530, 0x079280, 0xf841b0, 0xf84200, 0x263ef0, 0xf83e80, 0xf839e0,
          0x81a480, 0x81c5a0, 0x81a2b0, 0x7e1510, 0x81a5a0, 0x81b830, 0x81bba0, 0x81be00, 0x81b920, 0x81bfe0]
 SET_CLEAR = 0x8199c0  # (hooked for the target-set phase: index len(HOOKS) + len(CALLED))
@@ -69,6 +72,85 @@ def memory(lib, mem, rng, log):
         if r != 0x100 << 32 | (size + 255) // 256 * 256 & 0xFFFFFFFF or pitch.value != (w * texel[kind] if case % 5 else 9):
             raise AssertionError(("enhanced memory", case, w, h, slices, kind, hex(r), pitch.value))
     print(f"render_target_memory: {CASES} cases identical; enhanced: {CASES}, by the texels alone", flush=True)
+
+
+# The region the targets lie in and the scene's size. The enhanced ones at the console's screen are the originals (the scene
+# aside); at a larger one the slots are the screen's, a frame has room for as many screens, and all of it fits.
+def surfaces(lib, mem, rng, log):
+    lib.surface_hook.restype = lib.surface_memory.restype = lib.surface_slot_enhanced.restype = C.c_uint64
+    lib.view_limit.argtypes = [C.c_int, C.c_void_p, C.c_void_p]
+    lib.surface_call.argtypes = [C.c_int, C.c_int, C.c_void_p, C.c_int32]
+    one, two = C.CFUNCTYPE(None, C.c_void_p), C.CFUNCTYPE(None, C.c_void_p, C.c_int32)
+    originals = {va: bytes(mem[va:va + 12]) for va in (0x81ab80, 0x819d20)}
+    orig = [one(mem.addr + 0x81a8f0), two(mem.addr + 0x81ab80), one(mem.addr + 0x81a980), one(mem.addr + 0x7ed1c0)]
+    for i, va in ((0, 0xb4a60), (1, 0xb49b0), (2, 0x819d20), (3, 0x81cd00), (5, 0x819b70), (6, 0x818370), (7, 0x818340)):
+        hook(mem, va, lib.surface_hook(i))
+    HEAD, END = 0x5400, 0x155F8
+    ranges = [(0, 8), (HEAD, 0x6600), (0x155C0, 0x15600)]
+    counts = [0] * 4
+    def snapshot(): return [bytes(mem[TABLE + a:TABLE + b]) for a, b in ranges]
+    for case in range(CASES):
+        which = rng.randrange(4)
+        if which == 2: hook(mem, 0x81ab80, lib.surface_hook(4))  # (the slots apart)
+        else: mem[0x81ab80:0x81ab80 + 12] = originals[0x81ab80]
+        prior = [bytes(rng.getrandbits(8) for _ in range(b - a)) for a, b in ranges]
+        used, peak, base = rng.getrandbits(28), rng.getrandbits(28), rng.getrandbits(40)
+        descs = [rng.getrandbits(40) for _ in range(20)]
+        scene = (rng.choice((0, 319, 320, 1919, 1920, 1921, rng.getrandbits(16))), rng.choice((0, 239, 240, 1080, 1081, rng.getrandbits(16))))
+        slot, seed, results = rng.randrange(20), rng.getrandbits(64), []
+        lib.surface_screen(1920, 1080)
+        for side in (0, 1, 2):
+            if side == 2 and which == 0: continue  # (its own check below)
+            for (a, b), v in zip(ranges, prior): mem[TABLE + a:TABLE + b] = v
+            struct.pack_into("<Q", mem.view, TABLE + 0x155D0, base)
+            struct.pack_into("<I", mem.view, TABLE + 0x155D8, used)
+            struct.pack_into("<I", mem.view, TABLE + 0x155E0, peak)
+            struct.pack_into("<20Q", mem.view, 0x02707c38, *descs)
+            keep = bytes(mem[0x18dcc58:0x18dcc60])
+            struct.pack_into("<H", mem.view, 0x18dcc58, scene[0] if side < 2 else 1920)
+            struct.pack_into("<H", mem.view, 0x18dcc5c, scene[1] if side < 2 else 1080)
+            size = (C.c_uint16 * 4)(7, 7, 7, 7)
+            arg = C.addressof(size) if which == 3 else mem.addr + TABLE
+            lib.probe_case(seed, mem.addr)
+            if side == 0: orig[which](*((arg, slot) if which == 1 else (arg,)))
+            else: lib.surface_call(side - 1, which, arg, slot)
+            results.append((list(log[:lib.probe_log(log)]), snapshot(), tuple(size)))
+            mem[0x18dcc58:0x18dcc60] = keep
+        if results[0] != results[1]: raise AssertionError(("surfaces", which, case, results[0][0], results[1][0], results[0][2], results[1][2]))
+        if which == 3:
+            if results[2][2] != (1920, 1080, 1, 7): raise AssertionError(("scene", results[2]))
+        elif which != 0 and results[2] != results[0]: raise AssertionError(("surfaces at 1920x1080", which, case))
+        counts[which] += 1
+    limit = C.CFUNCTYPE(C.c_bool, C.c_void_p, C.c_void_p)(mem.addr + 0x82fbf0)
+    for case in range(CASES):
+        w, h = (rng.choice((rng.getrandbits(16), rng.randrange(2040, 2056), rng.randrange(16380, 16390))) for _ in range(2))
+        results = []
+        for side in (limit, lambda *a: lib.view_limit(0, *a), lambda *a: lib.view_limit(1, *a)):
+            size = (C.c_uint16 * 2)(w, h)
+            results.append((int(side(C.addressof(size), C.addressof(size) + 2)), size[0], size[1]))
+        if results[0] != results[1]: raise AssertionError(("view limit", w, h, results))
+        if results[2] != (int(max(w, h) > 16384), min(w, 16384), min(h, 16384)): raise AssertionError(("view limit, enhanced", w, h, results))
+    # The enhanced set-up as a whole, with the enhanced target sizes: every size the settings take.
+    mem[0x819d20:0x819d20 + 12] = originals[0x819d20]
+    hook(mem, 0x819d20, lib.surface_memory())
+    hook(mem, 0x81ab80, lib.surface_slot_enhanced())
+    for w, h in [(640, 360), (1280, 720), (1920, 1080), (1920, 1200), (2560, 1080), (2560, 1440), (3440, 1440), (3840, 2160), (5120, 1440), (7680, 4320)]:
+        lib.surface_screen(w, h)
+        for a, b in ranges: mem[TABLE + a:TABLE + b] = bytes(b - a)
+        size = (C.c_uint16 * 4)()
+        for which, arg in ((0, mem.addr + TABLE), (2, mem.addr + TABLE), (3, C.addressof(size))):
+            lib.probe_case(1, mem.addr)
+            lib.surface_call(1, which, arg, 0)
+        word = lambda at: struct.unpack_from("<I", mem.view, TABLE + at)[0]
+        screen = w * h * 4
+        if tuple(size)[:3] != (w, h, 1): raise AssertionError(("scene", w, h, tuple(size)))
+        if word(0x65C4) * 1920 * 1080 < 0xF00000 * w * h: raise AssertionError(("a frame's room", w, h, hex(word(0x65C4))))
+        if word(0x155D8) + screen + (9 << 20) > word(0x155DC): raise AssertionError(("the region", w, h, hex(word(0x155D8)), hex(word(0x155DC))))
+        for i in range(20):  # (a slot of the screen's size holds the screen)
+            _, _, split, _, kind, sw, sh = struct.unpack_from("<7I", mem.view, 0x18dea40 + i * 0x1C)
+            need = (w * h if (sw, sh) == (1920, 1080) else 2048 * 2048 if sw == 2048 else 0) * [1, 2, 4, 4, 4, 4, 4, 4, 4, 4, 8, 8, 16][kind]
+            if word(0x543C + i * 0xB8) < need: raise AssertionError(("slot", i, w, h))
+    print("surface region: " + ", ".join(f"{n} {c}" for n, c in zip(("create", "slot", "table", "scene size"), counts)) + " cases identical; enhanced: 10 screens fit", flush=True)
 
 
 def enhanced(lib, mem, rng, log, name):
@@ -319,6 +401,7 @@ def main(eboot):
                     counts[kind] = counts.get(kind, 0) + 1
             memory(lib, mem, rng, log)
             enhanced(lib, mem, rng, log, name)
+            surfaces(lib, mem, rng, log)
             print("render target records: " + ", ".join(f"{k} {v}" for k, v in counts.items()) + " cases identical", flush=True)
 
 
