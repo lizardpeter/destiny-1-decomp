@@ -8,6 +8,7 @@
 // - no aim friction (the console's aim assist slowdown near targets): mouse look is counts x sensitivity,
 //   as on Destiny 2 PC. The controller (stick mode) keeps it;
 // - the zoom slowdown raised to mouse_zoom_scale (1, the default, is the game's own slowdown).
+// And P0005: a field of view changed in the settings panel is seen at once (refresh_zoom).
 // Everything else is the faithful code (include/omaha/player_control/player_control_player.h).
 #include <emmintrin.h>
 
@@ -15,6 +16,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "engine/tag/tag_object.h"
 #include "late_look.h"
 #include "omaha/player_control/player_control_player.h"
 #include "pc_frontend.h"
@@ -45,6 +47,23 @@ void mouse_zoom_rates(uint8_t* pc, float rate[2], float scale[2]) {
     rate[1] = py * rate[1];
     scale[0] = fy, scale[1] = py;
 }
+
+// P0005: the unit's zoom record (handle at +0x7b0 of the object its weapon is on) holds the view angles it moves
+// between, and works them out (006befb0) only while a zoom is under way. When the player zooms in or out the game does
+// so at once and marks the record's object as changed (the ends of 006beba0 and 006bfad0); a field of view changed
+// while playing does the same.
+void refresh_zoom(int32_t unit) {
+    static float seen = render::field_of_view();
+    const float now = render::field_of_view();
+    if (now == seen || unit == -1) return;
+    const uint8_t* held = object_datum(uint32_t(def_i32(object_datum(uint32_t(unit)), 0x68)));
+    const int32_t zoom = def_i32(held, 0x7b0);
+    if (zoom == -1) return;
+    uint8_t* record = engine::tag_object(uint32_t(zoom));
+    fn<D1_GAME_ABI bool(float, uint8_t*)>(0x006befb0)(fn<D1_GAME_ABI float()>(0x00591b80)(), record);
+    if (def_i32(record, 0x2c) != -1) fn<D1_GAME_ABI void(int32_t)>(0x002d94f0)(def_i32(record, 0x24));
+    seen = now;
+}
 }  // namespace
 
 D1_GAME_ABI void player_control_update_player_enhanced(float dt, float f2, int32_t slot, uint32_t player,
@@ -70,6 +89,7 @@ D1_GAME_ABI void player_control_update_player_enhanced(float dt, float f2, int32
     const int32_t id = fn<D1_GAME_ABI int32_t(int32_t)>(0x009230f0)(slot);
     if (player <= 3) {
         uint8_t* pc = globals + 0x20 + int64_t(slot) * 0x1a0;
+        if (player == 0) refresh_zoom(*reinterpret_cast<int32_t*>(pc));  // P0005
         InputAbstractionPlayer* look = fn<D1_GAME_ABI InputAbstractionPlayer*(uint32_t)>(0x00928560)(player);
         const bool locked = (image_global<uint8_t*>(0x0273eb28)[0xc] & 1) || fn<D1_GAME_ABI bool()>(0x00591b30)();
         if (locked) {

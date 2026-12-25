@@ -17,7 +17,7 @@ recording draws is 9 ms. Open, in priority order:
 3. Recording still waits on the renderer lock (6.6 ms per frame).
 4. Draws are skipped: about 2,000 per session for a null vertex buffer, some because the upload ring is full.
 5. Textures are re-uploaded in place about 45,000 times per session; confirm whether sky and trees still jump.
-6. Field of view has only been run at the default.
+6. Done: the field of view has been run at 79, 92 and 105, set before the start and changed while playing.
 7. Renderer CPU target: under 3 ms per frame and under 400 ns per draw.
 8. The census of CPU writes into GPU-read memory (docs/gpu-memory-census.md) is unfinished: Tower,
    inventory, director and strikes are not surveyed.

@@ -11,6 +11,7 @@
 #include <cmath>
 #include <atomic>
 #include <cstdlib>
+#include <memory>
 #include <mutex>
 #include <cctype>
 #include <cstring>
@@ -22,6 +23,7 @@
 #include "native_voice.h"
 #include "os.h"
 #include "settings.h"
+#include "settings_menu.h"
 #include "stats_overlay.h"
 #include "pc_frontend.h"
 #include "../gfx/backend/window_wish.h"
@@ -69,6 +71,8 @@ uint32_t g_rumble_ms = 0;
 // aim hook, so a count reaches the game at most ~1 ms after SDL sees it.
 std::atomic<bool> g_captured{false};
 std::atomic<bool> g_pointer_mode{false};  // the menu pointer (P0022, below)
+
+std::atomic<bool> g_menu_open{false};     // the settings panel
 
 bool g_focused = false;
 // SDL's mouse buttons to the bindings' Mouse1-5 (left, right, middle, back, forward)
@@ -489,7 +493,7 @@ void bound_input(BoundInput& out) {
     const uint32_t now = SDL_GetTicks();
     static uint32_t tap_until[kActionCount] = {};
     static bool toggled[kActionCount] = {};
-    static const bool aim_toggle = d1::settings().aim_toggle;
+    const bool aim_toggle = __atomic_load_n(&d1::settings().aim_toggle, __ATOMIC_RELAXED);
     for (int a = 0; a < kActionCount; ++a) {
         bool on = false;
         int presses = 0;
@@ -601,7 +605,7 @@ bool read_controller(d1::controller::State& out) {
     if (!g_window) return false;
     std::lock_guard lk(g_pad_mutex);
     if (!g_state_valid) return false;
-    out = g_state;
+    out = g_menu_open ? d1::controller::State{} : g_state;  // (the settings panel has it)
     return true;
 }
 
@@ -610,6 +614,123 @@ void controller_feedback(float large, float small, float r, float g, float b) {
     g_feedback = {large, small, r, g, b};
 }
 
+namespace {
+// ---- the settings panel (F1, settings_menu.h): while it is open the keyboard, the mouse and the controller are its own
+std::unique_ptr<d1::SettingsMenu> g_menu;  // [window thread] open: not null
+bool g_menu_gives_back = false;            // the mouse was the game's
+uint32_t g_menu_saved = 0;                 // SDL_GetTicks of the last change not yet in the file (0: none)
+
+void menu_picture() {
+    uint32_t w = g_w, h = g_h;
+    if (g_menu && w && h) d1::ng::notices().sheet(g_menu->picture(std::clamp(d1::ng::notice_scale(w, h), 0.5, 4.0)));
+}
+void close_menu() {
+    if (!g_menu) return;
+    g_menu.reset();
+    g_menu_open = false;
+    d1::ng::notices().sheet(nullptr);
+    d1::save_settings(), g_menu_saved = 0;
+    if (g_menu_gives_back && g_focused) set_capture(true);
+    else d1::input::set_focus(g_focused, g_captured);
+}
+void open_menu() {
+    SDL_DisplayMode desktop{};
+    std::string size;
+    if (SDL_GetDesktopDisplayMode(std::max(0, SDL_GetWindowDisplayIndex(g_window)), &desktop) == 0) size = std::to_string(desktop.w) + "x" + std::to_string(desktop.h);
+    // (F3 and F11 change these too)
+    const auto running = [](const std::string& key) -> std::string {
+        if (key == "overlay") return d1::stats_overlay::shown() ? "true" : "false";
+        if (key == "fullscreen") return d1::frontend::mode() == d1::frontend::Mode::kWindow ? "window" : d1::frontend::mode() == d1::frontend::Mode::kBorderless ? "borderless" : "exclusive";
+        return d1::running_setting_text(key);
+    };
+    const auto saved = [&](const std::string& key) { return key == "overlay" || key == "fullscreen" ? running(key) : d1::setting_text(key); };
+    g_menu = std::make_unique<d1::SettingsMenu>(d1::settings_menu(d1::frontend::refresh_rates(), size, saved, running));
+    g_menu_gives_back = g_captured;
+    set_capture(false);
+    d1::input::set_focus(false, false);  // (every key goes up for the game)
+    g_menu_open = true;
+    menu_picture();
+}
+void menu_changed(const std::string& key, const std::string& value) {
+    d1::change_setting(key, value);
+    g_menu_saved = SDL_GetTicks() | 1;
+    if (key == "fullscreen" || key == "refresh_rate") {
+        const std::string mode = key == "fullscreen" ? value : d1::setting_text("fullscreen");
+        const int rate = std::atoi(d1::setting_text("refresh_rate").c_str());
+        if (key == "fullscreen" || mode == "exclusive")
+            d1::frontend::set_mode(mode == "exclusive" ? d1::frontend::Mode::kExclusive : mode == "borderless" ? d1::frontend::Mode::kBorderless : d1::frontend::Mode::kWindow, rate);
+    }
+    if (key == "vsync")
+        d1::nb::window_wish().mode = value == "on" ? d1::nb::PresentMode::Fifo : value == "off" ? d1::nb::PresentMode::Mailbox : d1::nb::PresentMode::Immediate;
+    if (key == "overlay") d1::stats_overlay::show(value == "true");
+}
+// An event while the panel is open. True: it was the panel's.
+bool menu_event(const SDL_Event& e) {
+    const auto change = [](int by, bool fine) {
+        if (!g_menu->change(by, fine)) return;
+        const d1::MenuItem& m = g_menu->items[size_t(g_menu->chosen)];
+        menu_changed(m.key, m.value);
+    };
+    const auto pointer = [](int x, int y) {
+        int w = 1, h = 1;
+        SDL_GetWindowSize(g_window, &w, &h);
+        return g_menu->hit(int(int64_t(x) * g_w / std::max(1, w)), int(int64_t(y) * g_h / std::max(1, h)), g_w, g_h);
+    };
+    const bool fine = SDL_GetModState() & KMOD_SHIFT;
+    switch (e.type) {
+    case SDL_KEYDOWN:
+        switch (e.key.keysym.sym) {
+        case SDLK_F1:
+            if (!e.key.repeat) close_menu();
+            return true;
+        case SDLK_ESCAPE: return true;  // (closes when it is let go: the game would take the rest of the press)
+        case SDLK_UP: case SDLK_w: g_menu->move(-1); break;
+        case SDLK_DOWN: case SDLK_s: g_menu->move(1); break;
+        case SDLK_LEFT: case SDLK_a: change(-1, fine); break;
+        case SDLK_RIGHT: case SDLK_d: change(1, fine); break;
+        case SDLK_F3: case SDLK_F11: close_menu(); return false;  // (their own keys)
+        default: return !(e.key.keysym.sym == SDLK_RETURN && (e.key.keysym.mod & KMOD_ALT)) || (close_menu(), false);
+        }
+        break;
+    case SDL_KEYUP:
+        if (e.key.keysym.sym == SDLK_ESCAPE) close_menu();
+        return true;
+    case SDL_CONTROLLERBUTTONUP:
+        if (e.cbutton.button == SDL_CONTROLLER_BUTTON_B) close_menu();
+        return true;
+    case SDL_TEXTINPUT: case SDL_MOUSEBUTTONUP: return true;
+    case SDL_MOUSEMOTION: {
+        const auto at = pointer(e.motion.x, e.motion.y);
+        if (at.row < 0 || at.row == g_menu->chosen) return true;
+        g_menu->chosen = at.row;
+        break;
+    }
+    case SDL_MOUSEBUTTONDOWN: {
+        const auto at = pointer(e.button.x, e.button.y);
+        if (at.row < 0) return true;
+        g_menu->chosen = at.row;
+        if (at.side && (e.button.button == SDL_BUTTON_LEFT || e.button.button == SDL_BUTTON_RIGHT)) change(at.side, fine);
+        break;
+    }
+    case SDL_MOUSEWHEEL:
+        if (e.wheel.y) change(e.wheel.y > 0 ? 1 : -1, fine);
+        break;
+    case SDL_CONTROLLERBUTTONDOWN:
+        switch (e.cbutton.button) {
+        case SDL_CONTROLLER_BUTTON_DPAD_UP: g_menu->move(-1); break;
+        case SDL_CONTROLLER_BUTTON_DPAD_DOWN: g_menu->move(1); break;
+        case SDL_CONTROLLER_BUTTON_DPAD_LEFT: change(-1, false); break;
+        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: change(1, false); break;
+        default: return true;
+        }
+        break;
+    default: return false;
+    }
+    menu_picture();
+    return true;
+}
+}  // namespace
+
 void run_window_loop() {
     if (!g_window) return;
     d1::stats_overlay::start();
@@ -617,13 +738,15 @@ void run_window_loop() {
         update_pointer();
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
+            if (g_menu && menu_event(e)) continue;
             switch (e.type) {
             case SDL_QUIT:
+                d1::save_settings();
                 return;
             case SDL_WINDOWEVENT:
                 if (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_MINIMIZED ||
                     e.window.event == SDL_WINDOWEVENT_RESTORED || e.window.event == SDL_WINDOWEVENT_MAXIMIZED)
-                    update_drawable_size();
+                    update_drawable_size(), menu_picture();
                 if (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
                     g_focused = false;
                     set_capture(false);
@@ -632,7 +755,7 @@ void run_window_loop() {
                 if (e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
                     g_focused = true;
                     d1::reload_mouse_settings();
-                    d1::input::set_focus(true, g_captured);
+                    if (!g_menu) d1::input::set_focus(true, g_captured);
                 }
                 break;
             case SDL_CONTROLLERBUTTONDOWN:
@@ -668,6 +791,7 @@ void run_window_loop() {
 #ifndef _WIN32
                 if (!e.key.repeat) d1::input::key_event(int(e.key.keysym.scancode), true);
 #endif
+                if (!e.key.repeat && e.key.keysym.sym == SDLK_F1) open_menu();
                 if (!e.key.repeat && e.key.keysym.sym == SDLK_F2) set_capture(!g_captured);
                 if (!e.key.repeat && e.key.keysym.sym == SDLK_F3) d1::stats_overlay::toggle();
                 if (!e.key.repeat && e.key.keysym.sym == SDLK_F6) d1::native_invitation_answer(true);   // (nothing without an
@@ -694,6 +818,7 @@ void run_window_loop() {
             }
         }
         d1::frontend::apply_wanted_mode();
+        if (g_menu_saved && SDL_GetTicks() - g_menu_saved > 1000) d1::save_settings(), g_menu_saved = 0;
         poll_input();
         scripted_keys();
         {

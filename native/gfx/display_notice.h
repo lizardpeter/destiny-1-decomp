@@ -37,6 +37,15 @@ public:
         std::lock_guard l(lock_);
         return panel_;
     }
+    // The sheet: a picture in the middle of the window, over everything (the settings panel).
+    void sheet(std::shared_ptr<const Notice> s) {
+        std::lock_guard l(lock_);
+        sheet_ = std::move(s);
+    }
+    std::shared_ptr<const Notice> sheet() {
+        std::lock_guard l(lock_);
+        return sheet_;
+    }
     Shown now(Clock::time_point t) {
         std::lock_guard l(lock_);
         if (waiting_.empty()) return {};
@@ -53,7 +62,7 @@ public:
 private:
     std::mutex lock_;
     std::deque<std::shared_ptr<const Notice>> waiting_;  // the first is shown
-    std::shared_ptr<const Notice> panel_;
+    std::shared_ptr<const Notice> panel_, sheet_;
     Clock::time_point since_{};
     bool started_ = false;
 };
@@ -79,5 +88,12 @@ inline NoticePlace notice_place(uint32_t w, uint32_t h, float part, uint32_t ww,
     const auto y = int32_t(under * s + 0.5) + margin;
     if (y + int32_t(high) > int32_t(wh)) return {0, 0, 0, 0, full};
     return {x, y, std::min(full, uint32_t(int32_t(ww) - x)), high, full};
+}
+// Where the sheet goes: the middle, its own size by the window's, smaller where that doesn't fit.
+inline NoticePlace sheet_place(uint32_t w, uint32_t h, uint32_t ww, uint32_t wh) {
+    if (!w || !h || !ww || !wh) return {0, 0, 0, 0, 0};
+    const double s = std::min({notice_scale(ww, wh), 0.96 * ww / w, 0.96 * wh / h});
+    const auto full = uint32_t(w * s + 0.5), high = uint32_t(h * s + 0.5);
+    return {int32_t(ww - full) / 2, int32_t(wh - high) / 2, full, high, full};
 }
 }  // namespace d1::ng

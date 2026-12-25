@@ -92,8 +92,11 @@ private:
             else ++i;
         const std::shared_ptr<const Notice> panel = notices().panel();
         const Notices::Shown now = notices().now(Notices::Clock::now());
-        put(ctx, cmd, to, layout, slots, panel_, panel, 1, 0);
-        put(ctx, cmd, to, layout, slots, card_, now.notice, now.part, panel ? panel->h + 16 : 0);
+        const std::shared_ptr<const Notice> sheet = notices().sheet();
+        const uint32_t ww = to.extent.width, wh = to.extent.height;
+        put(ctx, cmd, to, layout, slots, panel_, panel, panel ? notice_place(panel->w, panel->h, 1, ww, wh) : NoticePlace{});
+        put(ctx, cmd, to, layout, slots, card_, now.notice, now.notice ? notice_place(now.notice->w, now.notice->h, now.part, ww, wh, panel ? panel->h + 16 : 0) : NoticePlace{});
+        put(ctx, cmd, to, layout, slots, sheet_, sheet, sheet ? sheet_place(sheet->w, sheet->h, ww, wh) : NoticePlace{});
         transition(cmd, to.image, layout, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     }
     struct Card {
@@ -106,7 +109,7 @@ private:
         uint64_t uploads = 0, last = 0;
     };
     void put(const Context& ctx, VkCommandBuffer cmd, Target to, VkImageLayout& layout, uint32_t slots, Card& card,
-             const std::shared_ptr<const Notice>& n, float part, uint32_t under) {
+             const std::shared_ptr<const Notice>& n, NoticePlace p) {
         if (n != card.shown) {
             // (an image of the same size is used again: the panel's changes often)
             if (card.buffer && (!n || n->pixels_w != card.w || n->pixels_h != card.h)) drop(card);
@@ -115,7 +118,6 @@ private:
         }
         if (!card.image || !n) return;
         constexpr VkImageLayout kCopy = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        const NoticePlace p = notice_place(n->w, n->h, part, to.extent.width, to.extent.height, under);
         const auto seen = p.w ? int32_t(uint64_t(card.w) * p.w / p.full) : 0;
         if (seen <= 0) return;
         transition(cmd, to.image, layout, kCopy);
@@ -302,7 +304,7 @@ private:
     bool failed_ = false;
 
     uint64_t frame_ = 0;
-    Card card_, panel_;
+    Card card_, panel_, sheet_;
     std::vector<Card> old_;
 };
 

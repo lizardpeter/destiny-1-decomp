@@ -94,9 +94,11 @@ with commented defaults. Environment variables override it:
 | `aim` | `D1_AIM=toggle` | aim down sights: `hold` (default) or `toggle` (press to aim, press again to stop) |
 | `discord`, `discord_app_id` | `D1_DISCORD=0`, `D1_DISCORD_APP_ID` | Discord Rich Presence over Discord's local IPC socket; needs the Discord desktop app and an application id |
 
-The game draws its render targets at 1080p whatever display resolution it is told about, so
-the window size is the output resolution; changing the internal resolution needs an
-engine-side patch (not done yet).
+F1 opens a settings panel over the picture (`settings_menu.h`): the screen mode, refresh rate, render resolution, v-sync,
+frame limit, field of view, mouse and aiming, world updates and the stats overlay, with the arrow keys or the mouse.
+Changes apply at once and are written to `d1-native.cfg` with its comments kept; F1, Esc or the controller's B close it. The render
+resolution and world updates say that they need a restart. An environment variable still wins over the file at the next
+start. The game's own Settings screen is unchanged.
 
 ### Environment
 

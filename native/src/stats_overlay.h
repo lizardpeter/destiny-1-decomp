@@ -3,4 +3,6 @@
 namespace d1::stats_overlay {
 void start();   // on if the setting says so
 void toggle();
+void show(bool on);
+bool shown();
 }

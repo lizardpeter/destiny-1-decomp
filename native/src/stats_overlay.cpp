@@ -9,6 +9,7 @@
 #include <string>
 #include <thread>
 
+#include "../gfx/backend/window_wish.h"
 #include "../gfx/nrender.h"
 #include "frame_latency.h"
 #include "frontend.h"
@@ -36,7 +37,6 @@ void run() {
     os::set_thread_name("stats overlay");
     State& s = state();
     const Settings& st = settings();
-    const std::string vsync = st.vsync == "on" ? "on" : st.vsync == "off" ? "off, no tearing" : "off, may tear";
     const auto wait = std::chrono::milliseconds(250);
     uint64_t reports = 0;
     double recent[4] = {};  // the mouse's last second, by quarters: the busiest is its rate while it moves
@@ -58,6 +58,8 @@ void run() {
         uint32_t w = 0, h = 0;
         frontend::drawable_size(w, h);
         if (w && h) {
+            const nb::PresentMode mode = nb::window_wish().mode;
+            const std::string vsync = mode == nb::PresentMode::Fifo ? "on" : mode == nb::PresentMode::Mailbox ? "off, no tearing" : "off, may tear";
             char output[128];
             std::snprintf(output, sizeof output, "%dx%d in %ux%u", st.render_width, st.render_height, w, h);
             const FrameSummary f = frame_latency::recent();
@@ -82,6 +84,11 @@ void set(bool on) {
 
 void start() {
     if (settings().overlay) set(true);
+}
+void show(bool on) { set(on); }
+bool shown() {
+    std::lock_guard l(state().m);
+    return state().on;
 }
 void toggle() {
     bool on;

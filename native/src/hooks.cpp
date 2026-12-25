@@ -565,6 +565,11 @@ WeaponRequest take_weapon_request() {
 }
 float mouse_zoom_exponent() { return float(mouse_settings().zoom_scale); }
 float mouse_ads_sensitivity() { return float(mouse_settings().ads); }
+float field_of_view() {
+    float fov;
+    __atomic_load(&settings().fov, &fov, __ATOMIC_RELAXED);
+    return fov;
+}
 }  // namespace render
 
 // ---- loading-cinematic suppression (eboot+0x766750): investment activity selection
@@ -3004,7 +3009,7 @@ static float read_scaled_world_fov_rad(bool allow_debug_global) {
     uint32_t bits = 0;
     std::memcpy(&bits, &rad, 4);
     if ((bits & 0x7F800000u) == 0x7F800000u || rad < 0.017453292f || rad > 2.6179938f) rad = 1.3439035f;
-    const float cfg_fov = settings().fov;
+    const float cfg_fov = render::field_of_view();
     if (cfg_fov > 0.0f && cfg_fov != 72.0f) {
         // Scale relative to the PS4 72 deg baseline (or direct radians when tag is at default 72 deg),
         // clamped to the engine validator 0x5270A0 upper bound (2.6179938 rad = 150 deg).

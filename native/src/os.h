@@ -67,7 +67,7 @@ struct TextBox {
     bool password;
 };
 bool text_box(const TextBox& box, std::u16string& text, const std::atomic<bool>& close);
-// A line of text in the system's font, white on nothing: a byte of coverage a pixel. Empty on Linux.
+// A line of text in the system's font, white on nothing: a byte of coverage a pixel. Empty on Linux without FreeType.
 struct TextPicture {
     int w = 0, h = 0;
     std::vector<uint8_t> coverage;

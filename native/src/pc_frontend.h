@@ -41,6 +41,7 @@ bool pending_mouse_motion(int32_t& dx, int32_t& dy);
 // The exponent on the zoom slowdown for mouse look (mouse_zoom_scale; 1 = the game's own slowdown).
 float mouse_zoom_exponent();
 float mouse_ads_sensitivity();  // multiplies mouse look while zoomed (ads_sensitivity)
+float field_of_view();          // the fov setting in degrees as it is now (the settings panel changes it)
 // The menu cursor as a mouse pointer (P0022), called by the enhanced menu cursor update each frame a menu
 // cursor is on screen. While it keeps being called the mouse is released from look capture (the OS pointer
 // hidden over the window, the game drawing its own cursor) and the mouse buttons select (left) and go back

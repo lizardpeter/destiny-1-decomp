@@ -2896,3 +2896,9 @@ The slots (slot, offset, functions):
 - The audio thread mixes 187.5 times a second in place of 46.9. In the Earth patrol it takes 4.0% of a core (two cores, both busy drawing).
 - No sound of a motion device exists on the PC (`0294d0b8` is 0), so the voices of 8 samples a frame aren't used; they are patched to 2 all the same.
 - `00e9e950` puts a piece of music on the nearest frame only when it is ahead; one that is late stays where it is.
+
+## 2026-12-25: the field of view while playing
+
+- The camera's view angle comes from the zoom record of the unit (handle at +0x7b0 of the object at the unit's +0x68): +0x44 the angle it goes to, +0x64
+  the one it comes from, +0x88 how far. `006befb0(dt, record)` works it out from `005270e0`, and runs only while a zoom is under way, so a changed
+  setting showed at the next aim. `002d94f0` with the record's object doesn't make it run; the ends of `006beba0` and `006bfad0` call both.

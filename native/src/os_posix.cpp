@@ -161,7 +161,7 @@ bool text_box(const TextBox& box, std::u16string& text, const std::atomic<bool>&
     return true;
 }
 
-TextPicture text_picture(const std::string&, int, bool) { return {}; }
+__attribute__((weak)) TextPicture text_picture(const std::string&, int, bool) { return {}; }  // (os_posix_text.cpp's where that is built)
 
 std::string user_language() {
     for (const char* name : {"LC_ALL", "LC_MESSAGES", "LANG"})

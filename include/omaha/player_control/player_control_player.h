@@ -29,6 +29,8 @@ struct LookFrame {
 };
 
 int32_t& control_unit(uint8_t* control);
+const uint8_t* object_datum(uint32_t handle);           // an object (handle & 0x1fff in the table at 026897f8)
+int32_t def_i32(const uint8_t* def, int off);           // the 32 bits at an offset of one
 float& control_float(uint8_t* control, int off);
 
 // Section 1: stick look (stick mode only): the sticks, snap, response curves and the axes.

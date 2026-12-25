@@ -7,6 +7,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <string_view>
 #include <mutex>
 #include <sstream>
 
@@ -27,7 +29,8 @@ static const char* kDefaultFile = R"(# d1-native settings. Environment variables
 # A path relative to this folder, or a full path such as D:/Games/CUSA00219.
 game_dir = game                # [D1_GAME_DIR]
 
-# Keys of the window: F2 lets go of the mouse (and takes it again), F3 the stats overlay, F11 or Alt+Enter
+# Keys of the window: F1 the settings panel (most of what is in this file, changed while you play and saved here),
+# F2 lets go of the mouse (and takes it again), F3 the stats overlay, F11 or Alt+Enter
 # fullscreen or a window.
 
 # Your name in the game (PSN online id): 3-16 letters, digits, - or _.
@@ -336,6 +339,8 @@ void reload_mouse_settings() {
     set_mouse_settings(m, time);
 }
 
+static bool replace_file(const std::string& text);
+
 void load_settings(const std::string& path) {
     g_path = path;
     // (only where there is none: one that can't be read just now is the player's all the same)
@@ -352,13 +357,7 @@ void load_settings(const std::string& path) {
     std::string text(std::istreambuf_iterator<char>(in), {});
     in.close();
     if (std::string now = today(text); in && now != text) {
-        // (beside it first: a write that fails leaves the player's file whole)
-        const std::string beside = g_path + ".new";
-        if (std::ofstream out(beside, std::ios::binary); out << now << std::flush) {
-            out.close();
-            std::filesystem::rename(beside, g_path, ec);
-        }
-        if (std::error_code none; ec) std::filesystem::remove(beside, none);
+        replace_file(now);
         log("settings: tick_rate was the old default, 30; it is today's now");
         text = std::move(now);
     }
@@ -414,9 +413,122 @@ void load_settings(const std::string& path) {
         !s.discord ? "off" : s.discord_app_id.empty() ? "no app id" : "on");
 }
 
+// ---- the settings panel's changes
+static std::map<std::string, std::string> g_changed;  // since the file was written
+static std::map<std::string, std::string> g_later;    // for the next start
+static std::string number_text(double v) {
+    char b[32];
+    std::snprintf(b, sizeof b, "%.4f", v);
+    std::string s = b;
+    while (s.back() == '0') s.pop_back();
+    if (s.back() == '.') s.pop_back();
+    return s;
+}
+std::string running_setting_text(const std::string& key) {
+    const Settings& s = g_settings;
+    const MouseSettings m = mouse_settings();
+    if (key == "fullscreen") return s.screen == Settings::Screen::kExclusive ? "exclusive" : s.screen == Settings::Screen::kBorderless ? "borderless" : "window";
+    if (key == "refresh_rate") return std::to_string(s.refresh_rate);
+    if (key == "render_resolution") return std::to_string(s.render_width) + "x" + std::to_string(s.render_height);
+    if (key == "vsync") return s.vsync;
+    if (key == "fps") return std::to_string(s.fps);
+    if (key == "fov") return number_text(double(s.fov));
+    if (key == "sensitivity") return number_text(m.sensitivity);
+    if (key == "ads_sensitivity") return number_text(m.ads);
+    if (key == "mouse_vertical") return number_text(m.vertical);
+    if (key == "mouse_zoom_scale") return number_text(m.zoom_scale);
+    if (key == "mouse_invert") return m.invert ? "true" : "false";
+    if (key == "aim") return s.aim_toggle ? "toggle" : "hold";
+    if (key == "tick_rate") return std::to_string(s.tick_rate);
+    if (key == "overlay") return s.overlay ? "true" : "false";
+    return {};
+}
+std::string setting_text(const std::string& key) {
+    const auto later = g_later.find(key);
+    return later != g_later.end() ? later->second : running_setting_text(key);
+}
+void change_setting(const std::string& key, const std::string& value) {
+    g_changed[key] = value;
+    log("settings: %s = %s (the settings panel)", key.c_str(), value.c_str());
+    if (key == "render_resolution" || key == "tick_rate") {  // (sizes and constants the engine was set up with)
+        g_later[key] = value;
+        return;
+    }
+    // (read by the game's threads: whole values, or under the lock)
+    if (key == "fps") return __atomic_store_n(&g_settings.fps, std::max(0, std::atoi(value.c_str())), __ATOMIC_RELAXED);
+    if (key == "fov") {
+        float fov = float(std::atof(value.c_str()));
+        return __atomic_store(&g_settings.fov, &fov, __ATOMIC_RELAXED);
+    }
+    if (key == "aim") return __atomic_store_n(&g_settings.aim_toggle, value == "toggle", __ATOMIC_RELAXED);
+    std::lock_guard lock(g_mouse_mutex);
+    if (!apply_mouse_setting(g_mouse, key, value)) {
+        apply_setting(key, value);
+        return;
+    }
+    if (key == "sensitivity" && g_mouse.cm_per_360 > 0) g_mouse.cm_per_360 = 0, g_changed["cm_per_360"] = "0";  // (it would set it again)
+}
+std::string with_setting(const std::string& file, const std::string& key, const std::string& value) {
+    size_t from = std::string::npos, to = 0, line_end = 0;  // the value's place on the last line that sets it
+    for (size_t at = 0; at < file.size();) {
+        const size_t end = std::min(file.find('\n', at), file.size());
+        std::string_view line(file.data() + at, end - at);
+        line = line.substr(0, line.find('#'));
+        const size_t eq = line.find('=');
+        if (eq != std::string_view::npos) {
+            const auto space = [](char c) { return c == ' ' || c == '\t' || c == '\r'; };
+            size_t a = 0, b = eq;
+            while (a < b && space(line[a])) ++a;
+            while (b > a && space(line[b - 1])) --b;
+            if (line.substr(a, b - a) == key) {
+                size_t v = eq + 1, e = line.size();
+                while (v < e && space(line[v])) ++v;
+                while (e > v && space(line[e - 1])) --e;
+                from = at + v, to = at + e, line_end = at + line.size();
+            }
+        }
+        at = end + 1;
+    }
+    if (from == std::string::npos) {
+        const bool crlf = file.find("\r\n") != std::string::npos;
+        const std::string nl = crlf ? "\r\n" : "\n";
+        return file + (file.empty() || file.back() == '\n' ? "" : nl) + key + " = " + value + nl;
+    }
+    // (the comment after it stays in its column where there is room)
+    const bool comment = line_end < file.size() && file[line_end] == '#';
+    size_t gap = line_end - to;
+    const size_t was = to - from;
+    if (comment) gap = value.size() < was + gap ? was + gap - value.size() : 1;
+    return file.substr(0, from) + value + (comment ? std::string(gap, ' ') : file.substr(to, line_end - to)) + file.substr(line_end);
+}
+// (beside it first: a write that fails leaves the player's file whole)
+static bool replace_file(const std::string& text) {
+    std::error_code ec;
+    const std::string beside = g_path + ".new";
+    if (std::ofstream out(beside, std::ios::binary); !(out << text << std::flush)) ec = std::make_error_code(std::errc::io_error);
+    if (!ec) std::filesystem::rename(beside, g_path, ec);
+    if (std::error_code none; ec) std::filesystem::remove(beside, none);
+    return !ec;
+}
+void save_settings() {
+    if (g_changed.empty()) return;
+    std::ifstream in(g_path, std::ios::binary);
+    if (!in) return log("settings: %s can't be read: the panel's changes are not saved", g_path.c_str());
+    std::string text(std::istreambuf_iterator<char>(in), {});
+    in.close();
+    for (const auto& [key, value] : g_changed) text = with_setting(text, key, value);
+    if (!replace_file(text)) return log("settings: %s can't be written: the panel's changes are not saved", g_path.c_str());
+    log("settings: %d changed settings saved to %s", int(g_changed.size()), g_path.c_str());
+    g_changed.clear();
+    std::error_code ec;
+    const auto time = std::filesystem::last_write_time(g_path, ec);
+    std::lock_guard lock(g_mouse_mutex);
+    if (!ec) g_mouse_file_time = time;  // (its own write: nothing to read again)
+}
+
 namespace render {
 int64_t frame_period_us() {
-    const int fps = settings().fps;
+    const int fps = __atomic_load_n(&settings().fps, __ATOMIC_RELAXED);
     return fps > 0 ? (1000000 + fps / 2) / fps : 0;
 }
 }  // namespace render

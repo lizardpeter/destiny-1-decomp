@@ -81,5 +81,14 @@ MouseSettings mouse_settings();
 void reload_mouse_settings();
 const Settings& settings();
 std::string settings_path();
+// The settings panel's (settings_menu.h): a setting's text as the file has or will have it, and as the game runs with it
+// (they differ for what takes effect at the next start); a change, in effect at once where it can be, in the file with
+// save_settings. The window's thread.
+std::string setting_text(const std::string& key);
+std::string running_setting_text(const std::string& key);
+void change_setting(const std::string& key, const std::string& value);
+void save_settings();  // (nothing changed: nothing written)
+// `file` with `key = value`: on the line that sets it, whose comment stays, else on one of its own at the end.
+std::string with_setting(const std::string& file, const std::string& key, const std::string& value);
 
 }  // namespace d1
