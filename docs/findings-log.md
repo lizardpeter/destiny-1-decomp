@@ -2437,6 +2437,9 @@ scripts drive it.
 - Validation here needs `VK_LAYER_DISABLES=VK_VALIDATION_FEATURE_DISABLE_UNIQUE_HANDLES_EXT` beside `D1_VK_VALIDATION=1`: the
   layer Ubuntu 24.04 ships (1.3.275) doesn't know Vulkan 1.4's `vkCmdPushDescriptorSet` and passes its own handles on to the
   driver, which crashes. 08600, 08718, 08719 and 06061 are then its not knowing push descriptors and local reads.
+- Not explained: one of three such patrols (2026-12-25) also had 49 `InvalidImageLayout` errors at submission (an image expected
+  in GENERAL, still UNDEFINED); the other two, 1 and 2.5 minutes of world, none. New images are set up on the upload list, sent
+  ahead of every list, or on the main recorder; no list was sent while that one was open. If seen again: which image.
 
 ## 2026-12-22: voice chat
 
