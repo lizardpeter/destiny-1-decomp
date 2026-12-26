@@ -1,7 +1,9 @@
 #include "context.h"
+#include "assets.h"
 #include "device_lists.h"
 #include "../native_buffer_binding.h"
 #include <algorithm>
+#include <atomic>
 #include <memory>
 #include <stdexcept>
 
@@ -30,10 +32,41 @@ constexpr Format formats[] = {
     {16, X, X, DXGI_FORMAT_R32G32B32A32_UINT, DXGI_FORMAT_R32G32B32A32_SINT, DXGI_FORMAT_R32G32B32A32_FLOAT}
 };
 }
-Material::Material(Device& device, const VertexProgram& v, const Layout& l, D3D12_SHADER_BYTECODE pixel,
-                   const NativeFixedState& state)
-    : vertex(&v), layout(&l), pso(device.pipeline(v.code, pixel, {l.inputs.data(), l.count}, state)),
-      stencil_ref(state.stencil_ref) {}
+// Shader fetch locations and declaration indices are independent. Resolve
+// them once here, before the command list can use the pipeline.
+void Pipelines::prepare(const gfx::VsWrapper* vertex, const void* pixel, const Layout& layout,
+                        const NativeFixedState& state) {
+    PipelineKey key(shader_handle(vertex, true), shader_handle(pixel, false), layout.id, state);
+    if (entries.contains(key)) return;
+    const Program& vs = programs.get(package_key(vertex, true), true);
+    const Program& ps = programs.get(package_key(pixel, false), false);
+    Requirements requirements(vs.header, ps.header);
+    std::array<D3D12_INPUT_ELEMENT_DESC, 32> inputs{};
+    UINT n = 0, vertices = 0, instances = 0;
+    for (const auto& a : vs.inputs) {
+        if (a.element >= layout.count || (a.index != 0 && a.index != 3))
+            throw std::invalid_argument("unsupported DX12 fetch stream or divisor");
+        auto input = layout.inputs[a.element];
+        const auto format = ng::vertex_format(layout.elements[a.element].format);
+        if (a.format != 0xff && (a.format != format.dfmt || a.number != format.nfmt))
+            throw std::invalid_argument("DX12 fetch needs a different typed format");
+        const auto slot = input.InputSlot;
+        if (uint64_t(input.AlignedByteOffset) + a.offset + formats[format.dfmt].bytes > layout.stride[slot])
+            throw std::invalid_argument("DX12 fetch crosses the vertex stride");
+        input.AlignedByteOffset += a.offset;
+        input.SemanticIndex = a.location;
+        if (a.index == 3) {
+            input.InputSlotClass = D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA;
+            input.InstanceDataStepRate = 1;
+            instances |= 1u << slot;
+        } else vertices |= 1u << slot;
+        inputs[n++] = input;
+    }
+    if (vertices & instances) throw std::invalid_argument("mixed DX12 stream input rates");
+    auto pso = device.pipeline({vs.code.data(), vs.code.size()}, {ps.code.data(), ps.code.size()},
+                               {inputs.data(), n}, state);
+    entries.emplace(key, Pipeline{std::move(pso), requirements, vertices, instances});
+}
 
 void Geometry::publish(Device& device, uint32_t& ref, uint64_t owner, const void* data, uint64_t bytes, bool index) {
     if (!owner || bytes > UINT_MAX) throw std::invalid_argument("bad geometry");
@@ -61,7 +94,8 @@ void Geometry::release(Device& device, uint32_t ref, uint64_t owner) {
     free.push_back(ref);
 }
 
-Context::Context(Device& d, Geometry& g, gfx::GfxDevice& engine) : device(d), geometry(g), owner(uint64_t(&engine)), mesh{} {
+Context::Context(Device& d, Geometry& g, const Pipelines& cache, gfx::GfxDevice& engine)
+    : device(d), geometry(g), pipelines(cache), owner(uint64_t(&engine)), mesh{} {
     if (recording) throw std::logic_error("nested DX12 recording");
     recording = this;
 }
@@ -73,6 +107,7 @@ Context& Context::active() {
 void Context::set_layout(const Layout* l) {
     if (layout == l) return;
     layout = l;
+    selected = nullptr;
     bound = mesh.stream_count = 0;
     mesh.streams = {};
 }
@@ -93,33 +128,53 @@ void Context::indices(const Buffer& ib, bool wide) {
     mesh.indices = {ib.resource->GetGPUVirtualAddress(), ib.bytes, wide ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT};
 }
 void* Context::allocate(UINT stage, UINT slot, UINT bytes) {
-    if (slot >= 16 || (stage != 1 && stage != 2)) throw std::invalid_argument("bad DX12 constant slot");
-    const UINT index = slot + (stage == 1 ? 16 : 0);
+    const UINT index = slot_index(stage, slot);
     void* p = device.allocate_constant(bytes, constants[index]);
     used |= 1u << index;
     dirty = true;
     return p;
 }
+void Context::bind_constants(UINT stage, UINT slot, const void* data, UINT bytes) {
+    if (!data) {
+        used &= ~(1u << slot_index(stage, slot));
+        return;
+    }
+    std::memcpy(allocate(stage, slot, bytes), data, bytes);
+}
+void Context::set_fixed(const NativeFixedState& state) {
+    auto next = state;
+    next.stencil_ref = fixed.stencil_ref;
+    if (std::memcmp(&next, &fixed, sizeof fixed)) selected = nullptr;
+    fixed = state;
+}
 void Context::draw(UINT primitive, UINT first, UINT count, UINT instances, bool indexed) {
     if (!enabled || !count || !instances) return;
-    if (!layout || !vs || !ps || ps->vertex != vs || ps->layout != layout || (layout->streams & ~bound))
-        throw std::logic_error("incomplete DX12 draw bindings");
+    if (!layout || !vs || !ps) throw std::logic_error("incomplete DX12 draw bindings");
     if (primitive != 3) throw std::invalid_argument("DX12 needs triangle-list geometry");
+    if (!selected) selected = &pipelines.get({vs, ps, layout->id, fixed});
+    const auto& pipeline = *selected;
+    bindings.require(pipeline.resources, used);
+    if ((pipeline.vertex_streams | pipeline.instance_streams) & ~bound)
+        throw std::logic_error("missing DX12 input stream");
     const uint64_t end = uint64_t(first) + count;
-    if (indexed) {
-        if (end * (mesh.indices.Format == DXGI_FORMAT_R32_UINT ? 4 : 2) > mesh.indices.SizeInBytes)
-            throw std::out_of_range("DX12 index range");
-    } else {
-        for (UINT i = 0; i < mesh.stream_count; ++i)
-            if ((layout->streams & (1u << i)) && end * mesh.streams[i].StrideInBytes > mesh.streams[i].SizeInBytes)
-                throw std::out_of_range("DX12 vertex range");
+    if (indexed && end * (mesh.indices.Format == DXGI_FORMAT_R32_UINT ? 4 : 2) > mesh.indices.SizeInBytes)
+        throw std::out_of_range("DX12 index range");
+    for (UINT i = 0; i < mesh.stream_count; ++i) {
+        const uint64_t records = (pipeline.instance_streams >> i & 1) ? instances :
+                                 (!indexed && (pipeline.vertex_streams >> i & 1)) ? end : 0;
+        if (records * mesh.streams[i].StrideInBytes > mesh.streams[i].SizeInBytes)
+            throw std::out_of_range("DX12 vertex or instance range");
     }
-    if (dirty) {
+    if (dirty && used) {
         device.constants(constants, used);
         dirty = false;
     }
-    device.stencil_ref(ps->stencil_ref);
-    device.draw(ps->pso.Get(), mesh, count, instances, first, indexed);
+    if (bindings.dirty) {
+        device.bind(bindings.words, bindings.dirty);
+        bindings.dirty = 0;
+    }
+    device.stencil_ref(fixed.stencil_ref);
+    device.draw(pipeline.pso.Get(), mesh, count, instances, first, indexed);
 }
 }
 
@@ -128,6 +183,8 @@ using dx12::Context;
 void* native_vertex_layout_create(const void* elements, int32_t count, const uint32_t* strides) {
     if (count < 0 || count > 32 || !strides || (count && !elements)) throw std::invalid_argument("bad DX12 layout");
     auto layout = std::make_unique<dx12::Layout>();
+    static std::atomic<uint64_t> next_id{1};
+    layout->id = next_id.fetch_add(1, std::memory_order_relaxed);
     layout->count = UINT(count);
     std::memcpy(layout->stride, strides, sizeof layout->stride);
     if (count) std::memcpy(layout->elements, elements, count * sizeof layout->elements[0]);
@@ -140,7 +197,6 @@ void* native_vertex_layout_create(const void* elements, int32_t count, const uin
         if (stream >= 4 || types[fmt.nfmt] == dx12::X || e.offset + f.bytes > strides[stream] || strides[stream] > 2048)
             throw std::invalid_argument("unsupported DX12 vertex element");
         layout->inputs[i] = {"TEXCOORD", UINT(i), types[fmt.nfmt], stream, e.offset};
-        layout->streams |= 1u << stream;
     }
     return static_cast<engine::gfx::VertexLayout*>(layout.release());
 }
@@ -152,8 +208,32 @@ void native_ctx_layout(uint64_t dev, const void* p) {
 }
 void native_ctx_shaders(uint64_t dev, const void* vs, const void* ps) {
     auto& c = Context::current(dev);
-    c.vs = static_cast<const dx12::VertexProgram*>(static_cast<const engine::gfx::VsWrapper*>(vs));
-    c.ps = static_cast<const dx12::Material*>(ps);
+    const auto vertex = dx12::shader_handle(vs, true);
+    const auto pixel = dx12::shader_handle(ps, false);
+    if (vertex != c.vs || pixel != c.ps) c.selected = nullptr;
+    c.vs = vertex;
+    c.ps = pixel;
+}
+void native_ctx_fixed(uint64_t dev, const NativeFixedState* state) { Context::current(dev).set_fixed(*state); }
+void native_ctx_texture(uint64_t dev, uint32_t stage, uint32_t slot, const void* texture) {
+    const auto* t = static_cast<const dx12::Texture*>(texture);
+    if (t && !t->resource) throw std::invalid_argument("missing DX12 texture");
+    Context::current(dev).bindings.set(stage, slot, false, t ? t->descriptor : 0, t != nullptr);
+}
+void native_sampler_loaded(void* descriptor) { Context::active().device.load_sampler(descriptor); }
+void native_ctx_sampler(uint64_t dev, uint32_t stage, uint32_t slot, const void* sampler) {
+    dx12::Sampler s{};
+    if (sampler) {
+        std::memcpy(&s, sampler, sizeof s);
+        if (s.mark != dx12::Sampler::tag) throw std::invalid_argument("unpublished DX12 sampler");
+    }
+    Context::current(dev).bindings.set(stage, slot, true, s.descriptor, sampler != nullptr);
+}
+void native_ctx_textures_clear(uint64_t dev) {
+    Context::current(dev).bindings = {};
+}
+void native_bind_constants(uint64_t dev, uint32_t stage, uint32_t slot, const void* data, uint32_t bytes) {
+    Context::current(dev).bind_constants(stage, slot, data, bytes);
 }
 void native_buffer_bound(void* object, uint32_t, bool index, bool) {
     auto& c = Context::active();

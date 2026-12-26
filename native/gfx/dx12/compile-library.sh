@@ -6,3 +6,4 @@ for path in "$3"/*.hlsl; do
     stem=${path%.hlsl}
     dxc -E main -T "${stem##*.}_6_0" -Fo "$stem.dxil" "$path"
 done
+"$1" "$2" "$3" --pack

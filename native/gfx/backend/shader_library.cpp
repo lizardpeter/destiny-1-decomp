@@ -20,24 +20,6 @@ ShaderVariant ShaderVariant::for_slots(uint16_t mask) const {
     return v;
 }
 
-uint64_t shader_content(const GnmShader& g) {
-    if (!g.code || !g.code_size) return 0;
-    uint64_t h = mix(hash_bytes(g.code, g.code_size), g.fetch && g.fetch_size ? hash_bytes(g.fetch, g.fetch_size) : 0);
-    h = mix(h, uint64_t(g.user_sgprs) | (uint64_t(g.ps_input_addr) << 32));
-    for (const auto& u : g.slots)
-        h = mix(h, uint64_t(u.type) | uint64_t(u.api_slot) << 8 | uint64_t(u.start_reg) << 16 | uint64_t(u.flags) << 24);
-    h = mix(h, g.slots.size());
-    for (uint16_t semantic : g.semantics) h = mix(h, semantic);
-    return mix(h, g.semantics.size()) | 1ull;
-}
-
-uint64_t shader_key(uint64_t content, bool vs, const ShaderVariant& v, bool fixed, uint64_t link) {
-    uint64_t k = mix(mix(content, vs), hash_bytes(v.dims.data(), sizeof v.dims));
-    k = mix(mix(k, hash_bytes(v.kinds.data(), sizeof v.kinds)), uint64_t(v.uint_in) | uint64_t(v.sint_in) << 32);
-    if (v.scaled_in) k = mix(k, v.scaled_in);
-    return mix(k, fixed ? 0x5E3Aull : (vs ? 0 : link));
-}
-
 gcn::ShaderDesc shader_desc(const GnmShader& g, bool vs, const ShaderVariant& v, bool fixed, const GnmShader* vertex) {
     gcn::ShaderDesc d;
     d.stage = vs ? gcn::Stage::Vertex : gcn::Stage::Pixel;

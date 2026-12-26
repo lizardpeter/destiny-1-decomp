@@ -1,4 +1,5 @@
-// Windows integration. Run in the directory containing the three generated DXIL files.
+// Windows integration. Run beside the offline shader package.
+#include "dx12_fixture.h"
 #include "../gfx/dx12/context.h"
 #include "engine/gfx/device_draw.h"
 #include <memory>
@@ -6,16 +7,6 @@
 #include <fstream>
 #include <stdexcept>
 using namespace d1::dx12;
-struct Shader {
-    std::vector<char> bytes;
-    explicit Shader(const char* name) {
-        std::ifstream f(name, std::ios::binary);
-        bytes.assign(std::istreambuf_iterator<char>(f), {});
-        if (bytes.empty()) throw std::runtime_error(name);
-    }
-    operator D3D12_SHADER_BYTECODE() const { return {bytes.data(), bytes.size()}; }
-};
-
 int main(int argc, char** argv) try {
     bool warp = argc == 2 && !std::strcmp(argv[1], "--warp");
     HWND window = CreateWindowExW(0, L"STATIC", L"D1 DX12", WS_OVERLAPPEDWINDOW, 0, 0, 320, 240,
@@ -40,9 +31,13 @@ int main(int argc, char** argv) try {
         std::unique_ptr<gfx::VertexLayout, decltype(&gfx::vertex_layout_destroy_enhanced)> layout(
             gfx::vertex_layout_create_enhanced(&element, 1, strides), &gfx::vertex_layout_destroy_enhanced);
         auto& declaration = *static_cast<Layout*>(layout.get());
-        Shader vs("mesh.dxil"), ps("color.dxil"), sample("sample.dxil");
-        VertexProgram vertex{};
-        vertex.code = vs;
+        std::ifstream package("shaders.d1dx", std::ios::binary);
+        Programs programs(package);
+        Pipelines pipelines(device, programs);
+        Fixture fixture;
+        auto* vertex = fixture.vertex();
+        auto* solid = fixture.color.data();
+        auto* textured = fixture.sample.data();
         d1::NativeFixedState state{};
         state.flags = state.DepthTest | state.DepthWrite | state.StencilTest;
         state.depth_compare = 1;  // LESS: a second draw at the same depth must fail
@@ -50,25 +45,30 @@ int main(int argc, char** argv) try {
         state.stencil_compare_mask = 255;
         state.stencil_ref = 17;
         state.write_mask = 15;
-        Material solid(device, vertex, declaration, ps, state);
-        Material textured(device, vertex, declaration, sample, state);
+        pipelines.prepare(vertex, solid, declaration, state);
+        pipelines.prepare(vertex, textured, declaration, state);
         state.stencil_ref = 18;
-        Material rejected(device, vertex, declaration, ps, state);
-        ComPtr<ID3D12Resource> texture;
-        std::array<UINT, 32> slots{};
-        slots[16] = 7;
+        pipelines.prepare(vertex, solid, declaration, state);
+        if (pipelines.size() != 2) return 6;
+        Texture texture{7, {}};
+        std::array<uint32_t, 4> sampler{0x92u, 0u, 0u, 0u};  // clamp, point
+        auto duplicate = sampler;
         const float red[4] = {1,0,0,1};
         const float clear[] = {0,0,1,1};
         for (UINT i = 0; i < 12; ++i) {
             UINT size = i < 6 ? 128 : 97;
             device.resize(size, size);
             device.begin(clear, 1.0f, 17);
-            if (!i) texture = device.upload_rgba(7, 1, 1, std::array<uint32_t,1>{0xff00ff00});
-            device.bind(slots);
+            if (!i) texture.resource = device.upload_rgba(texture.descriptor, 1, 1, std::array<uint32_t,1>{0xff00ff00});
             {
                 gfx::GfxDevice engine{};
                 engine.flag_26 = 1;
-                Context context(device, geometry, engine);
+                Context context(device, geometry, pipelines, engine);
+                d1::native_ctx_texture(uint64_t(&engine), 1, 0, &texture);
+                d1::native_sampler_loaded(sampler.data());
+                d1::native_sampler_loaded(duplicate.data());
+                if (sampler != duplicate || sampler[3] != Sampler::tag) return 7;
+                d1::native_ctx_sampler(uint64_t(&engine), 1, 0, sampler.data());
                 if (!i) {
                     d1::native_buffer_bound(&vb, 1, false, false);
                     d1::native_buffer_bound(&ib, 2, true, false);
@@ -81,19 +81,23 @@ int main(int argc, char** argv) try {
                 }
                 gfx::set_viewport_enhanced(&engine, 0, 0, size, size, 0.0f, 1.0f);
                 gfx::set_vertex_layout_enhanced(&engine, layout.get());
-                gfx::set_vs_enhanced(&engine, &vertex);
+                gfx::set_vs_enhanced(&engine, vertex);
                 d1::native_vertex_stream(uint64_t(&engine), 0, 1, &vb, 0, 3);
                 d1::native_index_buffer(uint64_t(&engine), 2, &ib);
                 auto* tint = gfx::alloc_constant_buffer_enhanced(&engine, 1, 0, sizeof red);
                 std::memcpy(tint, red, sizeof red);
                 // Wrong stencil value. A broken stencil test leaves red even on green frames.
-                gfx::set_ps_enhanced(&engine, &rejected);
+                state.stencil_ref = 18;
+                d1::native_ctx_fixed(uint64_t(&engine), &state);
+                gfx::set_ps_enhanced(&engine, solid);
                 gfx::draw_enhanced(&engine, 3, 3);
-                gfx::set_ps_enhanced(&engine, i & 1 ? &textured : &solid);
+                state.stencil_ref = 17;
+                d1::native_ctx_fixed(uint64_t(&engine), &state);
+                gfx::set_ps_enhanced(&engine, i & 1 ? textured : solid);
                 if (i & 1) gfx::draw_instanced_enhanced(&engine, 3, 3, 0, 1);
                 else gfx::draw_indexed_instanced_enhanced(&engine, 3, 3, 0, 0, 0, 1);
                 // Equal depth, opposite color. This draw must be rejected by depth testing.
-                gfx::set_ps_enhanced(&engine, i & 1 ? &solid : &textured);
+                gfx::set_ps_enhanced(&engine, i & 1 ? solid : textured);
                 gfx::draw_indexed_enhanced(&engine, 3, 0, 1, 3);
                 if (i == 11) {
                     d1::native_buffer_free(ib.native_buffer, uint64_t(&ib));

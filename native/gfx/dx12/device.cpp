@@ -57,13 +57,6 @@ Device::Device(HWND hwnd, UINT w, UINT h, bool warp) : width(w), height(h) {
     resources.Type = D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER;
     resources.NumDescriptors = gcn::kMaxBindlessSamplers;
     check(gpu->CreateDescriptorHeap(&resources, IID_PPV_ARGS(&samplers)));
-    D3D12_SAMPLER_DESC nearest{};
-    nearest.AddressU = nearest.AddressV = nearest.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    nearest.MaxLOD = D3D12_FLOAT32_MAX;
-    nearest.MaxAnisotropy = 1;
-    nearest.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
-    gpu->CreateSampler(&nearest, samplers->GetCPUDescriptorHandleForHeapStart());
-
     D3D12_ROOT_PARAMETER params[4]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants = {0, 1, gcn::kSlotWordsBytes / 4};
@@ -313,8 +306,47 @@ ComPtr<ID3D12Resource> Device::upload_rgba(UINT slot, UINT w, UINT h, std::span<
     gpu->CreateShaderResourceView(texture.Get(), nullptr, handle);
     return texture;
 }
-void Device::bind(const std::array<UINT, 32>& slots) {
-    list->SetGraphicsRoot32BitConstants(0, UINT(slots.size()), slots.data(), 0);
+void Device::load_sampler(void* asset) {
+    if (!asset) throw std::invalid_argument("null DX12 sampler");
+    Sampler handle;
+    std::memcpy(&handle, asset, sizeof handle);
+    if (handle.mark == Sampler::tag) return;
+    const auto state = SamplerState::asset(asset);
+    const auto it = std::find(sampler_states.begin(), sampler_states.end(), state);
+    const UINT index = UINT(it - sampler_states.begin());
+    if (it == sampler_states.end()) {
+        if (index >= gcn::kMaxBindlessSamplers) throw std::overflow_error("DX12 sampler heap exhausted");
+        constexpr D3D12_TEXTURE_ADDRESS_MODE modes[] = {
+            D3D12_TEXTURE_ADDRESS_MODE_WRAP, D3D12_TEXTURE_ADDRESS_MODE_MIRROR, D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+            D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE, D3D12_TEXTURE_ADDRESS_MODE_BORDER
+        };
+        D3D12_SAMPLER_DESC d{};
+        d.AddressU = modes[state.address[0]];
+        d.AddressV = modes[state.address[1]];
+        d.AddressW = modes[state.address[2]];
+        d.MaxAnisotropy = state.anisotropy;
+        d.Filter = state.anisotropy > 1 ? D3D12_FILTER_ANISOTROPIC :
+            D3D12_FILTER((state.min_linear << 4) | (state.mag_linear << 2) | state.mip_linear);
+        d.MinLOD = state.low / 256.0f;
+        d.MaxLOD = state.high / 256.0f;
+        d.MipLODBias = state.bias / 256.0f;
+        d.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+        if (state.border == 2) std::fill_n(d.BorderColor, 4, 1.0f);
+        if (state.border == 1) d.BorderColor[3] = 1.0f;
+        auto dest = samplers->GetCPUDescriptorHandleForHeapStart();
+        dest.ptr += index * gpu->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+        gpu->CreateSampler(&d, dest);
+        sampler_states.push_back(state);
+    }
+    handle = {index, {}, Sampler::tag};
+    std::memcpy(asset, &handle, sizeof handle);
+}
+void Device::bind(const std::array<UINT, 32>& slots, UINT dirty) {
+    // One root update covering only the changed slots.
+    if (!dirty) return;
+    const UINT first = std::countr_zero(dirty);
+    const UINT end = 32 - std::countl_zero(dirty);
+    list->SetGraphicsRoot32BitConstants(0, end - first, slots.data() + first, first);
 }
 void Device::constants(const std::array<D3D12_CONSTANT_BUFFER_VIEW_DESC, 32>& table, uint32_t used) {
     auto& frame = frames[current];

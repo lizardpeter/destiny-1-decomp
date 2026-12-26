@@ -10,6 +10,7 @@
 #include <span>
 #include <vector>
 #include "../../src/native_fixed_state.h"
+#include "sampler.h"
 
 namespace d1::dx12 {
 using Microsoft::WRL::ComPtr;
@@ -42,7 +43,8 @@ struct Device {
     // During recording. The caller owns the returned texture until its last
     // frame completes. Publish only into an unused or retired descriptor slot.
     ComPtr<ID3D12Resource> upload_rgba(UINT slot, UINT w, UINT h, std::span<const uint32_t> pixels);
-    void bind(const std::array<UINT, 32>& slots);
+    void load_sampler(void* asset);
+    void bind(const std::array<UINT, 32>& slots, UINT dirty);
     // One descriptor table per changed set. Buffers must remain alive
     // through frame completion. Pixel cb0 starts at slot 16.
     void constants(const std::array<D3D12_CONSTANT_BUFFER_VIEW_DESC, 32>& table, uint32_t used);
@@ -68,6 +70,7 @@ private:
         std::vector<Buffer> uploads;
         UINT64 done = 0;
     };
+    std::vector<SamplerState> sampler_states;
     std::array<Frame, count> frames;
     ComPtr<ID3D12Device> gpu;
     ComPtr<ID3D12CommandQueue> queue;

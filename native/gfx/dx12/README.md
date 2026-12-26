@@ -11,31 +11,45 @@ surface or Vulkan shader runtime is involved.
 Run the **Independent DX12** workflow or use Linux with absolute paths to the
 tool versions in that workflow, DXC on PATH and LLVM_MINGW and SPIRV_CROSS set.
 From the checkout root run `bash native/gfx/dx12/build-test.sh`. Copy
-`build/dx12/dx12.exe` and its three adjacent DXIL files together to Windows.
+`build/dx12/dx12.exe` and the adjacent `shaders.d1dx` package together to Windows.
 From that directory run `.\dx12.exe` on hardware or `.\dx12.exe --warp`
 on software. The test uses a hidden window. It checks the clear and center
 pixels after drawing indexed and textured geometry, before and after resize.
 It uses synthetic gfx7 shaders and no game files.
 
-The Windows test now enters the same enhanced draw, shader, layout,
-viewport and constant allocation functions as the game. Link-time definitions
-of the device calls in context.cpp record D3D12 commands. The test supplies
-prepared materials, synthetic geometry and one recording context. It exercises
-16-bit to 32-bit index buffer replacement, a stencil rejection and a depth
-rejection. The Linux entry-point test checks the host ABI and arguments only.
+## Material binding
 
-The device supports triangle lists, up to four vertex streams, one RGBA8
-target with D32/S8, a subset of fixed state, RGBA8 uploads, constant tables
-and point sampling. Buffer publication and release currently require an active
-recording scope on one thread. Bindings must be set anew for each recording.
-The caller must drain before destroying persistent assets. Do not pass retail
-shader pointers into the test backend. It expects a prepared VertexProgram
-and Material, with the pipeline built before recording.
+The test uses the engine shader registry on both sides of the package.
+The offline build converts synthetic shader assets with the normal package
+scanner's variant generation. Windows registers those assets independently.
+During preparation, `Pipelines::prepare` resolves each shader's content key,
+matches fetch attributes to layout elements, and creates the D3D12 pipeline.
+The pipeline cache uses generation-qualified engine shader IDs, a layout ID
+and immutable fixed state. Stencil references remain dynamic.
 
-Remaining work includes engine material creation and selection, worker list
-ordering, cross-thread asset lifetimes, other primitives and render targets,
-attachment reads, queries, shader variants and display settings. Do not route
-missing operations through Vulkan.
+Enhanced shader, layout, viewport, constant allocation and draw calls link
+directly to the DX12 context. Draws use the prepared pipeline and check the
+required shader bindings. Missing variants and resources are errors. No draw
+opens files or compiles shaders. The host tests cover the binary package,
+stage validation, shader ID reuse, descriptor slots and cache keys. The
+Windows test checks indexed and textured draws, 16-bit to 32-bit index
+buffer replacement, stencil and depth rejection and resizing.
+
+## Current limits
+
+The caller still enumerates pipeline combinations before recording. The
+runtime selects the fixed-semantics float-input variant with 2D textures.
+Triangle lists, up to four streams, one RGBA8 target with D32/S8, a subset
+of fixed state, RGBA8 uploads and constant tables are implemented. Sampler
+tags become permanent heap entries during loading. Texture slots still
+require DX12 texture objects supplied by the caller. Geometry publication
+and sampler loading require an active recording scope on one thread.
+Rebind state for each recording and drain before destroying assets.
+
+Game integration still needs material discovery, texture streaming, worker
+list submission, cross-thread lifetimes, additional shader variants, other
+primitives and render targets, attachment reads, queries and display settings.
+Do not route missing operations through Vulkan.
 
 ## Offline game library conversion
 
@@ -47,6 +61,6 @@ bash native/gfx/dx12/compile-library.sh build/dx12/dx12-export /path/to/shader-l
 ```
 
 Use a trusted library produced with the packed uint4 slot layout. The reader
-never opens it for writing. Output filenames preserve the 64-bit variant key
-and stage. An unsupported shader or incomplete cache gives a nonzero exit.
+never opens it for writing. The final `shaders.d1dx` contains DXIL, stage, 64-bit variant
+key, fetch metadata and resource masks. Intermediate files retain keyed names. An unsupported shader or incomplete cache gives a nonzero exit.
 Discard partial output after a failure. Keep game shaders outside the checkout.

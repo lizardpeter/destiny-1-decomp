@@ -32,7 +32,7 @@ jobs:
         with:
           name: dx12-test
           path: |
-            build/dx12/*.dxil
+            build/dx12/shaders.d1dx
             build/dx12/dx12.exe
   pixels:
     needs: compile

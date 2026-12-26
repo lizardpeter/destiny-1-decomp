@@ -1,5 +1,6 @@
 #pragma once
 #include "device.h"
+#include "material.h"
 #include "engine/gfx/device_context.h"
 
 namespace d1::dx12 {
@@ -9,17 +10,28 @@ namespace gfx = engine::gfx;
 // The D3D input elements are produced once at vertex_layout_create.
 struct Layout final : gfx::VertexLayout {
     std::array<D3D12_INPUT_ELEMENT_DESC, 32> inputs{};
-    UINT streams = 0;
+    uint64_t id = 0;
 };
-struct VertexProgram final : gfx::VsWrapper {
-    D3D12_SHADER_BYTECODE code{};
+struct Texture {
+    UINT descriptor;
+    ComPtr<ID3D12Resource> resource;
 };
-struct Material {
-    const VertexProgram* vertex;
-    const Layout* layout;
+
+
+struct Pipeline {
     ComPtr<ID3D12PipelineState> pso;
-    UINT stencil_ref;
-    Material(Device&, const VertexProgram&, const Layout&, D3D12_SHADER_BYTECODE pixel, const NativeFixedState&);
+    Requirements resources;
+    UINT vertex_streams, instance_streams;
+};
+class Pipelines {
+    Device& device;
+    const Programs& programs;
+    std::unordered_map<PipelineKey, Pipeline, PipelineKey::Hash> entries;
+public:
+    Pipelines(Device& d, const Programs& p) : device(d), programs(p) {}
+    void prepare(const gfx::VsWrapper*, const void*, const Layout&, const NativeFixedState&);
+    const Pipeline& get(const PipelineKey& key) const { return entries.at(key); }
+    size_t size() const { return entries.size(); }
 };
 
 // A device-local handle table. Engine objects store the handle directly.
@@ -40,9 +52,9 @@ private:
 };
 
 // One scope per recording. Its state never survives the allocator fence.
-// Material, layout and static buffer objects are owned by the asset caller.
+// Pipeline, layout and static buffer objects are owned by the asset caller.
 struct Context {
-    Context(Device&, Geometry&, gfx::GfxDevice&);
+    Context(Device&, Geometry&, const Pipelines&, gfx::GfxDevice&);
     static Context& active();
     void set_layout(const Layout* l);
     ~Context();
@@ -57,8 +69,13 @@ struct Context {
     Device& device;
     Geometry& geometry;
     const Layout* layout = nullptr;
-    const VertexProgram* vs = nullptr;
-    const Material* ps = nullptr;
+    uint64_t vs = 0, ps = 0;
+    const Pipelines& pipelines;
+    const Pipeline* selected = nullptr;
+    NativeFixedState fixed{};
+    Bindings bindings;
+    void set_fixed(const NativeFixedState& state);
+    void bind_constants(UINT stage, UINT slot, const void* data, UINT bytes);
     bool enabled = true;
 private:
     uint64_t owner;

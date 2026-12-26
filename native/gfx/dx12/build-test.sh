@@ -12,10 +12,12 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 out=$PWD
 cd "$work"
-g++ -std=c++20 -O0 -c -I"$gfx" -I"$SPIRV_CROSS" -DD1_RECOMPILER_HASH='"dx12-test"' \
+assets=("$gfx/dx12/assets.cpp" "$gfx/backend/engine_shaders.cpp" "$gfx/gcn_decode.cpp")
+includes=(-I"$root/include" -I"$root/native/src" -I"$gfx")
+g++ -std=c++20 -O0 -c "${includes[@]}" -I"$SPIRV_CROSS" -DD1_RECOMPILER_HASH='"dx12-test"' \
     "$SPIRV_CROSS"/{spirv_cross,spirv_parser,spirv_cross_parsed_ir,spirv_cfg,spirv_glsl,spirv_hlsl}.cpp \
-    "$gfx"/{spirv,gcn_decode,recompile}.cpp "$gfx/dx12/shader.cpp" "$gfx"/backend/{engine_shaders,shader_library}.cpp
-g++ -std=c++20 -I"$gfx" "$tests/dx12_shaders.cpp" ./*.o -lzstd -o shaders
+    "$gfx"/{spirv,recompile}.cpp "$gfx/dx12/shader.cpp" "$gfx/backend/shader_library.cpp" "${assets[@]}"
+g++ -std=c++20 "${includes[@]}" "$tests/dx12_shaders.cpp" ./*.o -lzstd -o shaders
 g++ -std=c++20 -I"$gfx" "$gfx/dx12/export.cpp" ./*.o -lzstd -o "$out/dx12-export"
 ./shaders
 sha256sum fixture.library >before
@@ -23,12 +25,12 @@ bash "$gfx/dx12/compile-library.sh" "$out/dx12-export" fixture.library compiled
 sha256sum -c before
 head -c -1 fixture.library >bad.library
 if "$out/dx12-export" bad.library invalid; then exit 1; fi
-cp compiled/0000000000000001.vs.dxil "$out/mesh.dxil"
-cp compiled/0000000000000002.ps.dxil "$out/color.dxil"
-cp compiled/0000000000000003.ps.dxil "$out/sample.dxil"
+g++ -std=c++20 -Wall -Wextra -Werror -O2 "${includes[@]}" "$tests/dx12_library.cpp" assets.o engine_shaders.o gcn_decode.o -o library-test
+./library-test compiled/shaders.d1dx
+cp compiled/shaders.d1dx "$out/"
 cd "$out"
 "$LLVM_MINGW/bin/x86_64-w64-mingw32-clang++" -std=c++20 -Wall -static \
-    -I"$root/include" -I"$root/native/src" -I"$gfx" -I"$root/enhanced/evil/shared/engine/source" \
+    "${includes[@]}" "${assets[@]}" -I"$root/enhanced/evil/shared/engine/source" \
     "$gfx/dx12/device.cpp" "$gfx/dx12/context.cpp" "$tests/dx12_device.cpp" -ld3d12 -ldxgi -o dx12.exe
 "$LLVM_MINGW/bin/llvm-objdump" -p dx12.exe >imports.txt
 if grep -qi 'DLL Name:.*vulkan' imports.txt; then exit 1; fi
