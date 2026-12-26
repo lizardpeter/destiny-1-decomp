@@ -66,7 +66,7 @@ Device::Device(HWND hwnd, UINT w, UINT h, bool warp) : width(w), height(h) {
     resources.Type = D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER;
     resources.NumDescriptors = gcn::kMaxBindlessSamplers;
     check(gpu->CreateDescriptorHeap(&resources, IID_PPV_ARGS(&samplers)));
-    D3D12_ROOT_PARAMETER params[4]{};
+    D3D12_ROOT_PARAMETER params[5]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants = {0, 1, gcn::kSlotWordsBytes / 4};
     D3D12_DESCRIPTOR_RANGE views[gcn::kBindlessImageBindings]{};
@@ -77,7 +77,10 @@ Device::Device(HWND hwnd, UINT w, UINT h, bool warp) : width(w), height(h) {
     params[1].DescriptorTable = {gcn::kBindlessImageBindings, views};
     params[2].DescriptorTable = {1, &samplers};
     params[3].DescriptorTable = {1, &constants};
-    D3D12_ROOT_SIGNATURE_DESC signature{4, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+    D3D12_DESCRIPTOR_RANGE local{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, gcn::kBindlessImageBindings, 0};
+    params[4].DescriptorTable = {1, &local};
+    params[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    D3D12_ROOT_SIGNATURE_DESC signature{5, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
     ComPtr<ID3DBlob> bytes, error;
     HRESULT result = D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1, &bytes, &error);
     if (FAILED(result) && error) throw std::runtime_error(static_cast<const char*>(error->GetBufferPointer()));

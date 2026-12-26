@@ -129,7 +129,10 @@ and optional D32/S8 depth. Prepare pipelines for the corresponding format
 set, depth bias and primitive class. Each pass returns offscreen attachments
 to shader-read state before another list uses them. Whole copies support
 matching surfaces including depth/stencil. Region copies require matching
-color formats. Sampling a currently writable attachment is rejected.
+color formats. When a sampled texture aliases an active offscreen color target, the
+device copies its contents to a private texture before the draw. Slots
+that alias the same target share a copy. The next draw restores the
+original bindings. Depth feedback and sampling the display are unsupported.
 
 Package version 2 stores vertex output masks. Rebuild older packages.
 The compiler generates one geometry shader per distinct output mask for
@@ -178,7 +181,7 @@ tests cover stale tickets, rejected ranges, counter wrap and clamping.
 The test prepares material combinations explicitly. The current shader
 variant uses fixed semantics, float inputs and 2D textures. The device
 supports triangle lists, rectangles and non-indexed quad lists. Array
-sampling, stencil-plane sampling, attachment feedback, depth bounds and
+sampling, stencil-plane sampling, depth feedback, depth bounds and
 partial stencil clear masks still require work. Offscreen fills are frame
 local. Texture publication is restricted to the upload phase.
 
@@ -190,6 +193,37 @@ implementation in a host link. Linking both would duplicate engine symbols. Veri
 before exposing a launch selector. Keep the renderer independent of Vulkan.
 
 ## Offline game library conversion
+
+The test build produces `dx12-import` and `dx12-export`. To check the
+01.33 UI bootflow package with DXC on PATH, run
+
+```bash
+bash native/tests/dx12_startup.sh /path/to/packages /path/to/eboot.bin build/dx12
+```
+
+This reads the package ID from the unnumbered startup file header, checks
+stored block hashes, and pairs vertex and pixel headers with their payloads.
+The importer bounds fetch instructions by the stored bytes. After DXC runs,
+`dx12-import --verify` registers each input again and checks its runtime
+lookup and required rectangle shader. This test deletes the temporary
+stream, library and compiled output on exit.
+
+For a larger scan, repeat `--package` or omit it to scan the directory.
+Use a new working directory outside the repository.
+
+```bash
+set -eo pipefail
+python3 -B tools/packages/dx12_shaders.py "$packages" "$eboot" >"$work/input.stream"
+build/dx12/dx12-import "$work/game.library" <"$work/input.stream"
+bash native/gfx/dx12/compile-library.sh build/dx12/dx12-export "$work/game.library" "$work/output"
+build/dx12/dx12-import --verify "$work/output/shaders.d1dx" <"$work/input.stream"
+```
+
+The three startup packages (0042, 0049, 0179) contain 333 vertex and pixel
+assets. In the 01.33 test, 447 of 458 variants compiled individually.
+Unresolved buffer accesses and relative vector moves blocked the remaining
+11. The full conversion fails in this case. The smaller 0049 package
+passed with five game shaders and one generated rectangle shader.
 
 The build script needs libzstd development files and also builds
 `build/dx12/dx12-export`. With DXC on PATH, run

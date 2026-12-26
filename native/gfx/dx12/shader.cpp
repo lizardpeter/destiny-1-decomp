@@ -3,14 +3,69 @@
 #include <stdexcept>
 
 namespace d1::dx12 {
+namespace {
+// The recompiler uses an explicit execution mask. WaveReadLaneFirst
+// alone would choose the wrong lane when that mask excludes lane zero.
+class Hlsl final : public spirv_cross::CompilerHLSL {
+public:
+    using CompilerHLSL::CompilerHLSL;
+    bool ballot = false;
+private:
+    void emit_subgroup_op(const spirv_cross::Instruction& instruction) override {
+        const auto* a = stream(instruction);
+        if (evaluate_constant_u32(a[2]) != spv::ScopeSubgroup)
+            throw std::runtime_error("unexpected wave scope");
+        switch (instruction.op) {
+        case spv::OpGroupNonUniformQuadBroadcast:
+            emit_binary_func_op(a[0], a[1], a[3], a[4], "QuadReadLaneAt");
+            break;
+        case spv::OpGroupNonUniformAny:
+            emit_unary_func_op(a[0], a[1], a[3], "WaveActiveAnyTrue");
+            break;
+        case spv::OpGroupNonUniformBallot:
+            emit_unary_func_op(a[0], a[1], a[3], "WaveActiveBallot");
+            break;
+        case spv::OpGroupNonUniformBallotFindLSB:
+            ballot = true;
+            emit_unary_func_op(a[0], a[1], a[3], "d1FirstLane");
+            break;
+        case spv::OpGroupNonUniformShuffle:
+            emit_binary_func_op(a[0], a[1], a[3], a[4], "WaveReadLaneAt");
+            break;
+        default: throw std::runtime_error("unsupported DX12 wave operation");
+        }
+    }
+};
+constexpr auto wave = R"(
+uint d1FirstLane(uint4 mask) {
+    if (mask.x) return firstbitlow(mask.x);
+    if (mask.y) return 32u + firstbitlow(mask.y);
+    if (mask.z) return 64u + firstbitlow(mask.z);
+    return mask.w ? 96u + firstbitlow(mask.w) : 0u;
+}
+)";
+// SPIRV-Cross emits this GLSL intrinsic for OpUMulExtended. Split
+// into 16-bit products so SM6 devices need no optional int64 support.
+constexpr auto multiply = R"(
+void umulExtended(uint x, uint y, out uint hi, out uint lo) {
+    uint a = x & 65535u, b = x >> 16, c = y & 65535u, d = y >> 16;
+    uint ac = a*c, ad = a*d, bc = b*c;
+    uint carry = ((ac >> 16) + (ad & 65535u) + (bc & 65535u)) >> 16;
+    hi = b*d + (ad >> 16) + (bc >> 16) + carry;
+    lo = x*y;
+}
+)";
+}
 std::string hlsl(const gcn::Result& program) {
     if (!program.problems.empty()) throw std::runtime_error(program.problems.front());
-    spirv_cross::CompilerHLSL compiler(program.spirv);
+    Hlsl compiler(program.spirv);
     auto options = compiler.get_hlsl_options();
     options.shader_model = 60;
     compiler.set_hlsl_options(options);
-    if (!compiler.get_shader_resources().subpass_inputs.empty())
-        throw std::runtime_error("DX12 needs an explicit attachment snapshot for local reads");
+    for (auto& input : compiler.get_shader_resources().subpass_inputs) {
+        if (compiler.get_decoration(input.id, spv::DecorationInputAttachmentIndex) != 1)
+            throw std::runtime_error("unexpected local read attachment");
+    }
     // Each typed image array starts at t0 in its own space. They can alias the
     // same GPU heap offsets. Samplers occupy the separate sampler heap.
     spirv_cross::HLSLResourceBinding map{};
@@ -21,6 +76,10 @@ std::string hlsl(const gcn::Result& program) {
         map.sampler = {0, 0};
         compiler.add_hlsl_resource_binding(map);
     }
+    map.desc_set = gcn::kInputAttachmentSet;
+    map.binding = 1;
+    map.srv = {gcn::kBindlessImageBindings, 0};
+    compiler.add_hlsl_resource_binding(map);
     map.desc_set = gcn::kConstBufferSet;
     for (unsigned i = 0; i < 32; ++i) {
         map.binding = i;
@@ -31,6 +90,9 @@ std::string hlsl(const gcn::Result& program) {
     map.binding = spirv_cross::ResourceBindingPushConstantBinding;
     map.cbv = {1, 0};
     compiler.add_hlsl_resource_binding(map);
-    return compiler.compile();
+    auto source = compiler.compile();
+    if (compiler.ballot) source.insert(0, wave);
+    if (source.find("umulExtended(") != std::string::npos) source.insert(0, multiply);
+    return source;
 }
 }

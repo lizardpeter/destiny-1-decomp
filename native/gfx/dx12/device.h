@@ -81,7 +81,8 @@ struct Device {
     Commands& open_list();
     void close_list(Commands&, Record&);
     bool finish_frame(engine::gfx::GfxGlobals&);
-    UINT fill(UINT id, UINT width, UINT height, bool depth, UINT code, bool display = false, UINT slices = 1);
+    UINT fill(UINT id, UINT width, UINT height, bool depth, UINT code, bool display = false, UINT slices = 1, bool publish = true);
+    UINT snapshot(Commands&, UINT attachment);
     void select_slice(UINT id, UINT slice);
     UINT binding(UINT id) const;
     void write_target(Commands*, UINT id, const void*, UINT pitch);
@@ -129,7 +130,7 @@ private:
         UINT ref = 0, width = 0, height = 0, code = 0, srv = 0;
         bool depth = false, display = false;
         UINT slices = 1;
-        mutable UINT selected = 0;
+        mutable UINT selected = 0, snapshot = 0;
         D3D12_CPU_DESCRIPTOR_HANDLE cpu{};
         ComPtr<ID3D12Resource> surface;
         ID3D12Resource* resource = nullptr;
@@ -138,6 +139,7 @@ private:
     static DXGI_FORMAT texture_format(Surface);
     std::array<std::atomic<UINT>, 96> latest{};
     std::atomic<UINT> next_fill{0};
+    std::mutex snapshot_creation;
     struct Queries {
         ComPtr<ID3D12QueryHeap> heap;
         ComPtr<ID3D12Resource> predicate;

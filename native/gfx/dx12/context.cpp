@@ -302,16 +302,32 @@ void Context::draw(UINT primitive, UINT first, UINT count, UINT instances, bool 
         if (records * input.streams[i].StrideInBytes > input.streams[i].SizeInBytes)
             throw std::out_of_range("DX12 vertex or instance range");
     }
+    UINT feedback = 0;
     for (auto mask = pipeline.resources.textures; mask; mask &= mask - 1) {
         const UINT id = bindings.words[std::countr_zero(mask)] & 0xffff;
         if (id && std::find(cmd.active_views.begin(), cmd.active_views.end(), id) != cmd.active_views.end())
-            throw std::logic_error("DX12 cannot sample a writable attachment");
+            feedback |= mask & -mask;
+    }
+    if (feedback) {
+        auto words = bindings.words;
+        UINT views[4]{};
+        for (auto mask = feedback; mask; mask &= mask - 1) {
+            auto& word = words[std::countr_zero(mask)];
+            const auto& active = cmd.active_views;
+            const auto index = std::find(active.begin(), active.end(), word & 0xffff) - active.begin();
+            if (index >= 4) throw std::logic_error("DX12 depth feedback requires a read-only depth view");
+            if (!views[index]) views[index] = device.snapshot(cmd, UINT(index));
+            word = (word & 0xffff0000u) | views[index];
+        }
+        device.bind(cmd, words, bindings.dirty | feedback);
+        // Restore the original texture slots on the next ordinary draw.
+        bindings.dirty = feedback;
     }
     if (dirty && used) {
         device.constants(cmd, constants, used);
         dirty = false;
     }
-    if (bindings.dirty) {
+    if (!feedback && bindings.dirty) {
         device.bind(cmd, bindings.words, bindings.dirty);
         bindings.dirty = 0;
     }

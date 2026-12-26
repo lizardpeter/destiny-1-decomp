@@ -20,9 +20,15 @@ g++ -std=c++20 -O0 -c "${includes[@]}" -I"$SPIRV_CROSS" -DD1_RECOMPILER_HASH='"d
     "$gfx"/{spirv,recompile}.cpp "$gfx/dx12/shader.cpp" "$gfx/backend/shader_library.cpp" "${assets[@]}"
 g++ -std=c++20 "${includes[@]}" "$tests/dx12_shaders.cpp" ./*.o -lzstd -o shaders
 g++ -std=c++20 -I"$gfx" "$gfx/dx12/export.cpp" ./*.o -lzstd -o "$out/dx12-export"
+g++ -std=c++20 -I"$gfx" "$gfx/dx12/import.cpp" ./*.o -lzstd -o "$out/dx12-import"
 ./shaders
-sha256sum fixture.library >before
-bash "$gfx/dx12/compile-library.sh" "$out/dx12-export" fixture.library compiled
+"$out/dx12-import" imported.library <fixture.stream
+head -c -1 fixture.stream >truncated.stream
+if "$out/dx12-import" truncated.library <truncated.stream; then exit 1; fi
+test ! -e truncated.library
+sha256sum imported.library >before
+bash "$gfx/dx12/compile-library.sh" "$out/dx12-export" imported.library compiled
+"$out/dx12-import" --verify compiled/shaders.d1dx <fixture.stream
 sha256sum -c before
 head -c -1 fixture.library >bad.library
 if "$out/dx12-export" bad.library invalid; then exit 1; fi

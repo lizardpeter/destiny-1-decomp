@@ -17,6 +17,38 @@ with open(sys.argv[1], "wb") as out:
     out.write(record(0x80800001, data))
 data[15] = 0xb0
 assert record(1, data) is None
+
+from pathlib import Path
+import hashlib
+import io
+import tiger
+from dx12_shaders import emit
+
+directory = Path(sys.argv[1]).parent
+path = directory / "ps4_ui_bootflow_unp4_0.pkg"
+raw = bytes(range(80))
+b = bytearray(0x180)
+struct.pack_into("<HHH", b, 0, 24, 0, 0x49)
+struct.pack_into("<II", b, 0xb4, 2, 0x140)
+struct.pack_into("<II", b, 0xd0, 1, 0x160)
+struct.pack_into("<IIQ", b, 0x140, tiger.file_hash(73, 1), 32 | 8 << 24, 64 << 28)
+struct.pack_into("<IIQ", b, 0x150, 0, 1 | 8 << 24, (4 << 14) | (16 << 28))
+struct.pack_into("<IIHH20s", b, 0x160, 0x180, len(raw), 0, 0, hashlib.sha1(raw).digest())
+path.write_bytes(b + raw)
+assert not tiger.Packages(directory).ids()
+packages = tiger.Packages(directory, include_startup=True)
+assert packages.ids() == [73]
+stream = io.BytesIO()
+emit(packages, stream)
+assert stream.getvalue() == (struct.pack("<4I", tiger.file_hash(73, 0), 8, 64, 16)
+                             + raw + struct.pack("<4I", 0, 0, 1, 0))
+path.write_bytes(b + raw[:-1] + b"x")
+try:
+    emit(packages, io.BytesIO())
+except ValueError as exc:
+    assert "SHA-1" in str(exc)
+else:
+    raise AssertionError("accepted corrupted shader block")
 PY
 "${CXX:-g++}" -std=c++20 -Wall -Wextra -Werror -O2 "${@}" native/tests/dx12_package.cpp native/gfx/tiling.cpp -o "$work/test"
 "$work/test" "$work/test.d1tx"

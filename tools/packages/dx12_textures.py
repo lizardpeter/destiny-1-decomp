@@ -11,7 +11,8 @@ def record(key, data):
     if len(data) < 0x36:
         raise ValueError(f"short texture header {key:#x}")
     _, fmt, size, layout, extent, layers = struct.unpack_from("<6I", data)
-    if layout >> 28 != 9 or (layout >> 12) & 15 or layers & 0x3ffffff or extent & 8191:
+    # The 2D backend represents 1D lookup tables with a single row.
+    if layout >> 28 not in (8, 9) or (layout >> 12) & 15 or layers & 0x3ffffff or extent & 8191:
         return None  # only base-level 2D, non-array views
     code = (fmt >> 20) & 63
     kind = (fmt >> 26) & 15
@@ -23,6 +24,8 @@ def record(key, data):
         return None
     native = code | (kind << 8) | (selectors << 12)
     width, height = (size & 16383) + 1, ((size >> 14) & 16383) + 1
+    if layout >> 28 == 8 and height != 1:
+        return None
     initial = (native, width, height, ((layout >> 16) & 15) + 1)
     full = (native, *struct.unpack_from("<HH", data, 0x28), data[0x31])
     flags = (layout >> 25) & 1
@@ -40,7 +43,7 @@ def main():
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     oodle.init(args.eboot)
-    source = tiger.Packages(args.packages)
+    source = tiger.Packages(args.packages, include_startup=True)
     rows = []
     skipped = 0
     for pid in source.ids():
@@ -52,6 +55,7 @@ def main():
                     skipped += 1
                 else:
                     rows.append(item)
+        source.release(pid)
     if not rows:
         raise SystemExit("no supported texture headers")
     with args.output.open("xb") as out:

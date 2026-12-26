@@ -289,6 +289,12 @@ int main(int argc, char** argv) try {
                         gfx::set_ps_enhanced(&engine, solid);
                         gfx::draw_enhanced(&engine, 3, 3);
                     } else if (pass == 1) {
+                        if (i == 11) {
+                            const std::array<uint32_t, 8> feedback{gfx::native_target_mark(extra)};
+                            d1::native_ctx_texture(uint64_t(&engine), 1, 0, feedback.data());
+                            // Clear only attachment one. Sampling its snapshot must yield green.
+                            d1::native_clear(uint64_t(&engine), 8, {{0,1,0,1}, 1, 17, 255});
+                        }
                         gfx::set_ps_enhanced(&engine, i & 1 ? textured : solid);
                         if (i == 2) d1::native_draw_fullscreen(uint64_t(&engine), 0);
                         else if (i == 4) d1::native_draw_inline(uint64_t(&engine), 3, 1, positions, sizeof positions[0], 0);

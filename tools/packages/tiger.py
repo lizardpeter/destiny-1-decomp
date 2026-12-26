@@ -127,7 +127,8 @@ def _open(path):
 
 
 class Package:
-    def __init__(self, directory, base, package_id, patches):
+    def __init__(self, directory, base, package_id, patches, *, startup=False):
+        self.startup = startup
         self.directory, self.base, self.id = directory, base, package_id
         self.patches = sorted(patches)
         latest = self.path(self.patches[-1])
@@ -172,7 +173,8 @@ class Package:
         self._cache = OrderedDict()
 
     def path(self, patch):
-        name = f"{self.base}_{self.id:04x}_{patch}.pkg"
+        prefix = self.base if self.startup else f"{self.base}_{self.id:04x}"
+        name = f"{prefix}_{patch}.pkg"
         if isinstance(self.directory, str):  # a URL prefix (Packages.remote)
             return self.directory + urllib.parse.quote(name)
         return self.directory / name
@@ -216,11 +218,20 @@ class Package:
 class Packages:
     """Every package in a directory, by id (one language: language-specific variants are skipped)."""
 
-    def __init__(self, directory, eboot=None):
+    def __init__(self, directory, eboot=None, *, include_startup=False):
         if eboot:
             oodle.init(eboot)
         groups = {}
+        self._startup = set()
         for p in Path(directory).glob("*.pkg"):
+            if include_startup and (u := re.fullmatch(r"(.+_unp4)_(\d+)\.pkg", p.name)):
+                with p.open("rb") as f:
+                    version, _, pid = struct.unpack("<HHH", f.read(6))
+                if version != 24:
+                    raise ValueError(f"{p}: unsupported startup package version {version}")
+                groups.setdefault((u[1], pid), []).append(int(u[2]))
+                self._startup.add(pid)
+                continue
             m = _NAME.match(p.name)
             if not m:
                 continue
@@ -229,6 +240,8 @@ class Packages:
         self.directory = Path(directory)
         self._groups = {}
         for (base, pid), patches in groups.items():
+            if pid in self._startup and pid in self._groups:
+                raise ValueError(f"ambiguous startup package id {pid:#x}")
             self._groups.setdefault(pid, (base, patches))
         self._open = {}
 
@@ -240,10 +253,23 @@ class Packages:
             oodle.init(eboot)
         self = cls.__new__(cls)
         self.directory, self._groups, self._open = url, {}, {}
+        self._startup = set()
         for n in names:
             m = _NAME.match(n)
             self._groups[int(m["id"], 16)] = (m["base"], [int(m["patch"])])
         return self
+
+    def release_all(self):
+        for pid in list(self._open):
+            self.release(pid)
+
+    def release(self, pid):
+        """Release cached blocks and file handles after an offline package scan."""
+        package = self._open.pop(pid, None)
+        if package:
+            for f in package._files.values():
+                if hasattr(f, "close"):
+                    f.close()
 
     def ids(self):
         return sorted(self._groups)
@@ -251,7 +277,7 @@ class Packages:
     def package(self, pid):
         if pid not in self._open:
             base, patches = self._groups[pid]
-            self._open[pid] = Package(self.directory, base, pid, patches)
+            self._open[pid] = Package(self.directory, base, pid, patches, startup=pid in self._startup)
         return self._open[pid]
 
     def has(self, h):

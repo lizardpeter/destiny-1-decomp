@@ -20,7 +20,7 @@ void barrier(Commands& c, ID3D12Resource* resource, D3D12_RESOURCE_STATES from, 
 
 // A fill holds a stable slot for the entire frame. Reusing a record ID
 // never changes a previously saved pass. Recycle storage after its fence.
-UINT Device::fill(UINT id, UINT w, UINT h, bool depth, UINT code, bool display, UINT slices) {
+UINT Device::fill(UINT id, UINT w, UINT h, bool depth, UINT code, bool display, UINT slices, bool publish) {
     if (phase != Phase::Upload && phase != Phase::Recording)
         throw std::logic_error("DX12 fill outside a frame");
     if (!id || id >= latest.size() || !w || !h || w > 16384 || h > 16384)
@@ -40,7 +40,7 @@ UINT Device::fill(UINT id, UINT w, UINT h, bool depth, UINT code, bool display, 
     for (UINT slot = base; slot < base + slices; ++slot) {
         auto& t = frame.pool[slot];
         t.slices = slot == base ? slices : 1;
-        t.selected = 0;
+        t.selected = t.snapshot = 0;
         if (display) {
             t.surface.Reset();
             t.resource = frame.target.Get();
@@ -89,8 +89,36 @@ UINT Device::fill(UINT id, UINT w, UINT h, bool depth, UINT code, bool display, 
         frame.lookup[fill].store(slot + 1, std::memory_order_release);
     }
     const UINT ref = frame.pool[base].ref;
-    latest[id].store(ref, std::memory_order_release);
+    if (publish) latest[id].store(ref, std::memory_order_release);
     return ref;
+}
+// Copy the previous contents before this draw. All lists on the direct
+// queue agree on the boundary state. Reuse one private sibling per fill,
+// including when multiple workers record this same attachment in parallel.
+UINT Device::snapshot(Commands& c, UINT attachment) {
+    if (attachment >= 4 || !c.in_pass) throw std::logic_error("unsupported DX12 feedback plane");
+    const auto pass = c.targets;
+    const auto* src = target(pass.colors[attachment]);
+    if (!src || src->display || src->depth) throw std::logic_error("unsampleable DX12 attachment");
+    std::atomic_ref saved(src->snapshot);
+    auto ref = saved.load(std::memory_order_acquire);
+    if (!ref) {
+        std::lock_guard guard(snapshot_creation);
+        ref = saved.load(std::memory_order_relaxed);
+        if (!ref) {
+            ref = fill(src->ref & 255, src->width, src->height, false, src->code, false, 1, false);
+            saved.store(ref, std::memory_order_release);
+        }
+    }
+    copy(c, src->ref, ref, nullptr);
+    begin_pass(c, pass);
+    const auto view = target_view(ref);
+    if (attachment == 1) {
+        auto handle = views->GetGPUDescriptorHandleForHeapStart();
+        handle.ptr += view * gpu->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        c.list->SetGraphicsRootDescriptorTable(4, handle);
+    }
+    return view;
 }
 void Device::select_slice(UINT id, UINT slice) {
     auto* t = target(current_fill(id));
