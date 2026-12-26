@@ -76,6 +76,14 @@ for repeated rows and padded source pitches. The gear builder supplies
 linear BC1 through BC7 blocks with explicit mip ranges. Supply every mip
 before sampling. The resource uses the engine's component selectors.
 
+## Geometry
+
+Static vertex and index creation publishes device-local storage during
+upload. Each dynamic vertex write gets a fresh mapped allocation under
+the same handle. Already recorded streams keep their old GPU addresses
+until the frame fence completes. The device caches up to 64 MiB of
+retired allocations by exact requested size.
+
 The Windows test records one view and three worker lists. It exercises
 ring wraparound, reverse recording, inherited bindings, stale views,
 texture replacement, split BC1 uploads, inline triangles, quads, clear
@@ -115,7 +123,7 @@ partial stencil clear masks still require work. Offscreen fills are frame
 local. Texture publication is restricted to the upload phase.
 
 Game launch requires startup and context ownership on game threads,
-package texture ingestion, streaming and buffer publication, dynamic
+package texture ingestion, cross-thread asset publication, dynamic
 image uploads and readback, camera late latching, gamma controls, material
 discovery and additional shader variants. Verify game frames on Windows
 before exposing a launch selector. Keep the renderer independent of Vulkan.

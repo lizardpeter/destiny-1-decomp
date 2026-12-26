@@ -75,7 +75,9 @@ void Pipelines::prepare(const gfx::VsWrapper* vertex, const void* pixel, const L
 
 void Geometry::publish(Device& device, uint32_t& ref, uint64_t owner, const void* data, uint64_t bytes, bool index) {
     if (!owner || bytes > UINT_MAX) throw std::invalid_argument("bad geometry");
-    auto next = device.geometry(data, UINT(bytes), index);
+    replace(device, ref, owner, device.geometry(data, UINT(bytes), index), index);
+}
+void Geometry::replace(Device& device, uint32_t& ref, uint64_t owner, Buffer&& next, bool index) {
     if (ref && ref < entries.size() && entries[ref].owner == owner) {
         device.retire(std::move(entries[ref].buffer));
     } else if (!free.empty()) {
@@ -100,9 +102,17 @@ void Geometry::release(Device& device, uint32_t ref, uint64_t owner) {
 }
 
 Context::Context(Device& d, Geometry& g, const Pipelines& cache, gfx::GfxDevice& engine)
-    : device(d), geometry(g), pipelines(cache), owner(uint64_t(&engine)), mesh{} {
+    : device(d), geometry(g), publication(g.publication, std::defer_lock), pipelines(cache), owner(uint64_t(&engine)), mesh{} {
     if (recording) throw std::logic_error("nested DX12 recording");
     recording = this;
+}
+std::unique_lock<std::shared_mutex> Context::writer() {
+    if (publication.owns_lock()) return {};
+    return std::unique_lock(geometry.publication);
+}
+std::shared_lock<std::shared_mutex> Context::reader() {
+    if (publication.owns_lock()) return {};
+    return std::shared_lock(geometry.publication);
 }
 Context::~Context() { recording = nullptr; }
 Commands& Context::commands() const {
@@ -427,8 +437,22 @@ void native_ctx_textures_clear(uint64_t dev) {
 void native_bind_constants(uint64_t dev, uint32_t stage, uint32_t slot, const void* data, uint32_t bytes) {
     Context::current(dev).bind_constants(stage, slot, data, bytes);
 }
+// Keep lock scope at publication and stream binding. Draws only use the
+// GPU addresses already recorded on their context.
+void native_resource_publish_begin() { Context::active().publication.lock(); }
+void native_resource_publish_end() { Context::active().publication.unlock(); }
+void* native_vertex_buffer_memory(void* object, uint32_t* ref, uint64_t bytes) {
+    if (!object || !ref || !bytes || bytes > UINT_MAX) throw std::invalid_argument("bad dynamic vertex allocation");
+    auto& c = Context::active();
+    auto guard = c.writer();
+    auto next = c.device.writable(UINT(bytes));
+    auto* mapped = next.mapped;
+    c.geometry.replace(c.device, *ref, uint64_t(object), std::move(next), false);
+    return mapped;
+}
 void native_buffer_bound(void* object, uint32_t, bool index, bool) {
     auto& c = Context::active();
+    auto guard = c.writer();
     if (!object) throw std::invalid_argument("null geometry");
     if (index) {
         auto& ib = *static_cast<engine::gfx::IndexBufferData*>(object);
@@ -441,16 +465,19 @@ void native_buffer_bound(void* object, uint32_t, bool index, bool) {
 }
 void native_buffer_free(uint32_t ref, uint64_t object) {
     auto& c = Context::active();
+    auto guard = c.writer();
     c.geometry.release(c.device, ref, object);
 }
 void native_vertex_stream(uint64_t dev, uint32_t slot, uint32_t, const void* object, uint32_t offset, uint32_t vertices) {
     auto& c = Context::current(dev);
+    auto guard = c.reader();
     if (!object) throw std::invalid_argument("null vertex stream");
     const auto& vb = *static_cast<const engine::gfx::VertexBufferData*>(object);
     c.stream(slot, c.geometry.get(vb.native_buffer, uint64_t(object), false), offset, vertices);
 }
 void native_index_buffer(uint64_t dev, uint32_t, const void* object) {
     auto& c = Context::current(dev);
+    auto guard = c.reader();
     if (!object) return c.clear_indices();
     const auto& ib = *static_cast<const engine::gfx::IndexBufferData*>(object);
     c.indices(c.geometry.get(ib.native_buffer, uint64_t(object), true), ib.wide != 0);

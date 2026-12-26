@@ -1,6 +1,7 @@
 #pragma once
 #include "device.h"
 #include "material.h"
+#include <shared_mutex>
 #include "engine/gfx/device_context.h"
 
 namespace d1::dx12 {
@@ -32,6 +33,8 @@ public:
 // Retired allocations remain owned by the recording frame until its fence.
 class Geometry {
 public:
+    std::shared_mutex publication;
+    void replace(Device&, uint32_t& ref, uint64_t owner, Buffer&& next, bool index);
     void publish(Device&, uint32_t& ref, uint64_t owner, const void* data, uint64_t bytes, bool index);
     const Buffer& get(uint32_t ref, uint64_t owner, bool index) const;
     void release(Device&, uint32_t ref, uint64_t owner);
@@ -74,6 +77,9 @@ struct Context {
     void* allocate(UINT stage, UINT slot, UINT bytes);
     Device& device;
     Geometry& geometry;
+    std::unique_lock<std::shared_mutex> publication;
+    std::unique_lock<std::shared_mutex> writer();
+    std::shared_lock<std::shared_mutex> reader();
     const Layout* layout = nullptr;
     uint64_t vs = 0, ps = 0;
     const Pipelines& pipelines;

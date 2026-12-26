@@ -13,6 +13,9 @@
 #include <cstring>
 
 #include "device_lists.h"
+#ifdef D1_DX12
+#include "engine/tag/tag_object.h"
+#endif
 #include "engine/gfx/device_context.h"
 
 namespace d1::engine::gfx {
@@ -20,7 +23,13 @@ namespace d1::engine::gfx {
 D1_GAME_ABI uint32_t vertex_buffer_create_enhanced(int32_t kind, int32_t stride, int32_t count, const void* data,
                                                    uint32_t flags) {
     const uint32_t tag = vertex_buffer_create(kind, stride, count, data, flags);
+#ifdef D1_DX12
+    // Publish the object at creation. Writable vertex buffers already
+    // received their mapped allocation from vertex_buffer_memory.
+    if (tag != 0xFFFFFFFF && kind != 1) native_buffer_bound(tag_object(tag), tag, false, false);
+#else
     if (tag != 0xFFFFFFFF) native_vertex_buffer_created(tag);
+#endif
     return tag;
 }
 D1_ENHANCED(007d3fc0, vertex_buffer_create_enhanced);

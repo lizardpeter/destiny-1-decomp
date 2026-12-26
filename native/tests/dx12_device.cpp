@@ -32,6 +32,8 @@ int main(int argc, char** argv) try {
         vb.address = uint64_t(positions);
         vb.stride = 16;
         vb.vertices = 3;
+        gfx::VertexBufferData dynamic = vb;
+        dynamic.kind = 1;
         gfx::IndexBufferData ib{};
         ib.count = 4;
         ib.address = uint64_t(indices);
@@ -121,7 +123,9 @@ int main(int argc, char** argv) try {
                 d1::native_sampler_loaded(duplicate.data());
                 if (sampler != duplicate || sampler[3] != Sampler::tag) return 7;
                 if (!i) {
+                    d1::native_resource_publish_begin();
                     d1::native_buffer_bound(&vb, 1, false, false);
+                    d1::native_resource_publish_end();
                     d1::native_buffer_bound(&ib, 2, true, false);
                 } else if (i == 2) {
                     auto ref = ib.native_buffer;
@@ -178,7 +182,19 @@ int main(int argc, char** argv) try {
                     if (!pass) d1::native_clear(uint64_t(&engine), 0xcc, {{0,0,1,1}, 1, 17, 255});
                     gfx::set_vertex_layout_enhanced(&engine, layout.get());
                     gfx::set_vs_enhanced(&engine, vertex);
-                    d1::native_vertex_stream(uint64_t(&engine), 0, 1, &vb, 0, 3);
+                    if (pass == 1) {
+                        const auto ref = dynamic.native_buffer;
+                        auto* data = d1::native_vertex_buffer_memory(&dynamic, &dynamic.native_buffer, dynamic.bytes);
+                        if (ref && ref != dynamic.native_buffer) throw std::runtime_error("changed dynamic handle");
+                        std::memcpy(data, positions, sizeof positions);
+                        dynamic.address = uint64_t(data);
+                        d1::native_vertex_stream(uint64_t(&engine), 0, 1, &dynamic, 0, 3);
+                        // Discard immediately. The bound address must remain valid until the frame fence.
+                        auto* replacement = d1::native_vertex_buffer_memory(&dynamic, &dynamic.native_buffer, dynamic.bytes);
+                        if (replacement == data) throw std::runtime_error("reused live vertex allocation");
+                        std::memset(replacement, 0, dynamic.bytes);
+                        dynamic.address = uint64_t(replacement);
+                    } else d1::native_vertex_stream(uint64_t(&engine), 0, 1, &vb, 0, 3);
                     d1::native_index_buffer(uint64_t(&engine), 2, &ib);
                     if (pass != 1) {
                         auto* tint = gfx::alloc_constant_buffer_enhanced(&engine, 1, 0, sizeof red);
@@ -260,6 +276,7 @@ int main(int argc, char** argv) try {
                 d1::native_engine_texture_freed(page.data());
                 d1::native_buffer_free(ib.native_buffer, uint64_t(&ib));
                 d1::native_buffer_free(vb.native_buffer, uint64_t(&vb));
+                d1::native_buffer_free(dynamic.native_buffer, uint64_t(&dynamic));
             }
             if (i % 6 < 4) {
                 d1::native_dx12_present(i + 1, &completed, i + 1);

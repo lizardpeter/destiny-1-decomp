@@ -154,8 +154,28 @@ Buffer Device::buffer(UINT bytes, D3D12_HEAP_TYPE type, const void* initial) {
     return result;
 }
 
+Buffer Device::writable(UINT bytes) {
+    if (phase != Phase::Upload && phase != Phase::Recording)
+        throw std::logic_error("DX12 dynamic vertex allocation outside frame");
+    if (auto it = writable_pool.find(bytes); it != writable_pool.end()) {
+        auto next = std::move(it->second);
+        writable_pool.erase(it);
+        pooled_bytes -= bytes;
+        return next;
+    }
+    auto next = buffer(bytes, D3D12_HEAP_TYPE_UPLOAD);
+    D3D12_RANGE none{};
+    check(next.resource->Map(0, &none, &next.mapped));
+    return next;
+}
+
 void Device::retire(Buffer&& buffer) {
-    if (phase != Phase::Upload && phase != Phase::Finished) throw std::logic_error("DX12 retirement during recording");
+    if (phase == Phase::Idle) throw std::logic_error("DX12 retirement outside frame");
+    if (buffer.mapped) {
+        frames[current].discarded.push_back(std::move(buffer));
+        return;
+    }
+    if (phase == Phase::Recording) throw std::logic_error("DX12 static retirement during recording");
     frames[current].uploads.push_back(std::move(buffer));
 }
 Buffer Device::geometry(const void* source, UINT bytes, bool index) {
@@ -289,6 +309,12 @@ void Device::begin(const float clear[4], float depth, uint8_t stencil) {
     publish_queries(current, f.done);
     f.queries.used.store(0, std::memory_order_relaxed);
     f.uploads.clear();
+    for (auto& b : f.discarded) {
+        if (pooled_bytes + b.bytes > 64ull * 1024 * 1024) continue;
+        pooled_bytes += b.bytes;
+        writable_pool.emplace(b.bytes, std::move(b));
+    }
+    f.discarded.clear();
     f.used.store(0, std::memory_order_relaxed);
     for (auto& entry : f.lookup) entry.store(0, std::memory_order_relaxed);
     for (auto& ref : latest) ref.store(0, std::memory_order_relaxed);

@@ -6,13 +6,20 @@
 #include "engine/gfx/index_buffer.h"
 
 #include "device_lists.h"
+#ifdef D1_DX12
+#include "engine/tag/tag_object.h"
+#endif
 
 namespace d1::engine::gfx {
 
 D1_GAME_ABI uint32_t index_buffer_create_enhanced(int32_t kind, int32_t usage, int32_t index_size, int32_t count,
                                                   const void* data, uint32_t flags) {
     const uint32_t tag = index_buffer_create(kind, usage, index_size, count, data, flags);
+#ifdef D1_DX12
+    if (tag != 0xFFFFFFFF) native_buffer_bound(tag_object(tag), tag, true, false);
+#else
     if (tag != 0xFFFFFFFF) native_index_buffer_created(tag);
+#endif
     return tag;
 }
 D1_ENHANCED(007d4150, index_buffer_create_enhanced);

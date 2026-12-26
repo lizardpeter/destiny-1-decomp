@@ -25,6 +25,7 @@ void check(HRESULT result);
 struct Buffer {
     ComPtr<ID3D12Resource> resource;
     UINT bytes;
+    void* mapped = nullptr;
 };
 struct Mesh {
     std::array<D3D12_VERTEX_BUFFER_VIEW, 4> streams{};
@@ -56,6 +57,7 @@ struct Device {
     Device(const Device&) = delete;
     void resize(UINT width, UINT height);
     Buffer buffer(UINT bytes, D3D12_HEAP_TYPE type, const void* initial = nullptr);
+    Buffer writable(UINT bytes);
     Buffer geometry(const void* source, UINT bytes, bool index);
     void retire(Buffer&& buffer);
     ComPtr<ID3D12PipelineState> pipeline(D3D12_SHADER_BYTECODE vs, D3D12_SHADER_BYTECODE ps,
@@ -136,7 +138,7 @@ private:
         ComPtr<ID3D12CommandAllocator> allocator;
         ComPtr<ID3D12Resource> target;
         D3D12_CPU_DESCRIPTOR_HANDLE rtv{};
-        std::vector<Buffer> uploads;
+        std::vector<Buffer> uploads, discarded;
         std::vector<UINT> retired;
         UINT64 done = 0;
     };
@@ -150,6 +152,9 @@ private:
     std::vector<UINT> available;
     std::unordered_map<UINT, Texture> textures;
     void copy_levels(Image&, const uint8_t*, UINT first, UINT levels, UINT stride, UINT bytes, UINT rows);
+    // Exact-size reuse only after the last reading frame has retired.
+    std::unordered_multimap<UINT, Buffer> writable_pool;
+    UINT64 pooled_bytes = 0;
     std::vector<SamplerState> sampler_states;
     std::array<Frame, count> frames;
     ComPtr<ID3D12Device> gpu;
