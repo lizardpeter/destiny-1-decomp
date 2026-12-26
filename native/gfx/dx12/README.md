@@ -17,12 +17,25 @@ on software. The test uses a hidden window. It checks the clear and center
 pixels after drawing indexed and textured geometry, before and after resize.
 It uses synthetic gfx7 shaders and no game files.
 
-The initial device supports one RGBA8 target, a single vertex stream, a subset
-of fixed state, RGBA8 uploads, constant buffer tables and point sampling. Remaining game work includes
-binding the engine's device contexts and command lists, asset and descriptor
-lifetimes, depth/stencil, multiple render targets,
-attachment reads, remaining shader variants, queries and display settings.
-Do not route missing operations through Vulkan.
+The Windows test now enters the same enhanced draw, shader, layout,
+viewport and constant allocation functions as the game. Link-time definitions
+of the device calls in context.cpp record D3D12 commands. The test supplies
+prepared materials, synthetic geometry and one recording context. It exercises
+16-bit to 32-bit index buffer replacement, a stencil rejection and a depth
+rejection. The Linux entry-point test checks the host ABI and arguments only.
+
+The device supports triangle lists, up to four vertex streams, one RGBA8
+target with D32/S8, a subset of fixed state, RGBA8 uploads, constant tables
+and point sampling. Buffer publication and release currently require an active
+recording scope on one thread. Bindings must be set anew for each recording.
+The caller must drain before destroying persistent assets. Do not pass retail
+shader pointers into the test backend. It expects a prepared VertexProgram
+and Material, with the pipeline built before recording.
+
+Remaining work includes engine material creation and selection, worker list
+ordering, cross-thread asset lifetimes, other primitives and render targets,
+attachment reads, queries, shader variants and display settings. Do not route
+missing operations through Vulkan.
 
 ## Offline game library conversion
 

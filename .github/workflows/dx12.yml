@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['native/gfx/**', 'native/src/native_fixed_state.h', 'native/tests/dx12*', '.github/workflows/dx12.yml']
+    paths: ['native/gfx/**', 'native/src/native_fixed_state.h', 'native/tests/dx12*', 'native/tests/device_draw_test.cpp', 'native/src/device_lists.h', 'enhanced/**/gfx/device_draw.h', 'include/engine/gfx/device_context.h', '.github/workflows/dx12.yml']
   pull_request:
-    paths: ['native/gfx/**', 'native/src/native_fixed_state.h', 'native/tests/dx12*', '.github/workflows/dx12.yml']
+    paths: ['native/gfx/**', 'native/src/native_fixed_state.h', 'native/tests/dx12*', 'native/tests/device_draw_test.cpp', 'native/src/device_lists.h', 'enhanced/**/gfx/device_draw.h', 'include/engine/gfx/device_context.h', '.github/workflows/dx12.yml']
 permissions:
   contents: read
 jobs:
@@ -13,6 +13,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Run shared engine draw entry points
+        run: |
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Inative/src -Inative/gfx -Ienhanced/evil/shared/engine/source native/tests/device_draw_test.cpp -o draw-test
+          ./draw-test
       - uses: actions/checkout@v4
         with:
           repository: KhronosGroup/SPIRV-Cross

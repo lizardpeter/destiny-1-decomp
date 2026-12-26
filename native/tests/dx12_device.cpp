@@ -1,5 +1,7 @@
 // Windows integration. Run in the directory containing the three generated DXIL files.
-#include "../gfx/dx12/device.h"
+#include "../gfx/dx12/context.h"
+#include "engine/gfx/device_draw.h"
+#include <memory>
 #include <cstdio>
 #include <fstream>
 #include <stdexcept>
@@ -22,35 +24,82 @@ int main(int argc, char** argv) try {
     {
         Device device(window, 128, 128, warp);
         const float positions[][4] = {{-0.75f,-0.75f,0,1}, {0,0.75f,0,1}, {0.75f,-0.75f,0,1}};
-        const uint16_t indices[] = {0,1,2};
-        auto vb = device.buffer(sizeof positions, D3D12_HEAP_TYPE_UPLOAD, positions);
-        auto ib = device.buffer(sizeof indices, D3D12_HEAP_TYPE_UPLOAD, indices);
-        Mesh mesh{{vb.resource->GetGPUVirtualAddress(), vb.bytes, 16},
-                  {ib.resource->GetGPUVirtualAddress(), ib.bytes, DXGI_FORMAT_R16_UINT}};
-        d1::NativeFixedState state{};
-        state.write_mask = 15;
-        D3D12_INPUT_ELEMENT_DESC layout[] = {{"TEXCOORD", 0, DXGI_FORMAT_R32G32B32A32_FLOAT}};
+        const uint16_t indices[] = {0,0,1,2};
+        Geometry geometry;
+        gfx::VertexBufferData vb{};
+        vb.bytes = sizeof positions;
+        vb.address = uint64_t(positions);
+        vb.stride = 16;
+        vb.vertices = 3;
+        gfx::IndexBufferData ib{};
+        ib.count = 4;
+        ib.address = uint64_t(indices);
+        const uint32_t wide_indices[] = {0,0,1,2};
+        gfx::VertexLayout::Element element{0x70e, 0, 0, {}};
+        const uint32_t strides[] = {16,0,0,0};
+        std::unique_ptr<gfx::VertexLayout, decltype(&gfx::vertex_layout_destroy_enhanced)> layout(
+            gfx::vertex_layout_create_enhanced(&element, 1, strides), &gfx::vertex_layout_destroy_enhanced);
+        auto& declaration = *static_cast<Layout*>(layout.get());
         Shader vs("mesh.dxil"), ps("color.dxil"), sample("sample.dxil");
-        auto solid = device.pipeline(vs, ps, layout, state);
-        auto textured = device.pipeline(vs, sample, layout, state);
+        VertexProgram vertex{};
+        vertex.code = vs;
+        d1::NativeFixedState state{};
+        state.flags = state.DepthTest | state.DepthWrite | state.StencilTest;
+        state.depth_compare = 1;  // LESS: a second draw at the same depth must fail
+        state.front_zfail_cmp = state.back_zfail_cmp = 2 << 4;  // EQUAL
+        state.stencil_compare_mask = 255;
+        state.stencil_ref = 17;
+        state.write_mask = 15;
+        Material solid(device, vertex, declaration, ps, state);
+        Material textured(device, vertex, declaration, sample, state);
+        state.stencil_ref = 18;
+        Material rejected(device, vertex, declaration, ps, state);
         ComPtr<ID3D12Resource> texture;
         std::array<UINT, 32> slots{};
         slots[16] = 7;
-        const float red[64] = {1,0,0,1};
-        auto tint = device.buffer(sizeof red, D3D12_HEAP_TYPE_UPLOAD, red);
-        std::array<D3D12_CONSTANT_BUFFER_VIEW_DESC, 32> constants{};
-        constants[16] = {tint.resource->GetGPUVirtualAddress(), tint.bytes};
+        const float red[4] = {1,0,0,1};
         const float clear[] = {0,0,1,1};
         for (UINT i = 0; i < 12; ++i) {
             UINT size = i < 6 ? 128 : 97;
             device.resize(size, size);
-            device.begin(clear);
+            device.begin(clear, 1.0f, 17);
             if (!i) texture = device.upload_rgba(7, 1, 1, std::array<uint32_t,1>{0xff00ff00});
             device.bind(slots);
-            device.constants(constants, 1u << 16);
-            if (i & 1) mesh.indices = {};
-            else mesh.indices = {ib.resource->GetGPUVirtualAddress(), ib.bytes, DXGI_FORMAT_R16_UINT};
-            device.draw(i & 1 ? textured.Get() : solid.Get(), mesh, 3, 1, 0, 0);
+            {
+                gfx::GfxDevice engine{};
+                engine.flag_26 = 1;
+                Context context(device, geometry, engine);
+                if (!i) {
+                    d1::native_buffer_bound(&vb, 1, false, false);
+                    d1::native_buffer_bound(&ib, 2, true, false);
+                } else if (i == 2) {
+                    auto ref = ib.native_buffer;
+                    ib.wide = 1;
+                    ib.address = uint64_t(wide_indices);
+                    d1::native_buffer_bound(&ib, 2, true, true);
+                    if (ib.native_buffer != ref) return 5;
+                }
+                gfx::set_viewport_enhanced(&engine, 0, 0, size, size, 0.0f, 1.0f);
+                gfx::set_vertex_layout_enhanced(&engine, layout.get());
+                gfx::set_vs_enhanced(&engine, &vertex);
+                d1::native_vertex_stream(uint64_t(&engine), 0, 1, &vb, 0, 3);
+                d1::native_index_buffer(uint64_t(&engine), 2, &ib);
+                auto* tint = gfx::alloc_constant_buffer_enhanced(&engine, 1, 0, sizeof red);
+                std::memcpy(tint, red, sizeof red);
+                // Wrong stencil value. A broken stencil test leaves red even on green frames.
+                gfx::set_ps_enhanced(&engine, &rejected);
+                gfx::draw_enhanced(&engine, 3, 3);
+                gfx::set_ps_enhanced(&engine, i & 1 ? &textured : &solid);
+                if (i & 1) gfx::draw_instanced_enhanced(&engine, 3, 3, 0, 1);
+                else gfx::draw_indexed_instanced_enhanced(&engine, 3, 3, 0, 0, 0, 1);
+                // Equal depth, opposite color. This draw must be rejected by depth testing.
+                gfx::set_ps_enhanced(&engine, i & 1 ? &solid : &textured);
+                gfx::draw_indexed_enhanced(&engine, 3, 0, 1, 3);
+                if (i == 11) {
+                    d1::native_buffer_free(ib.native_buffer, uint64_t(&ib));
+                    d1::native_buffer_free(vb.native_buffer, uint64_t(&vb));
+                }
+            }
             if (i % 6 < 4) {
                 device.present(false);
                 continue;

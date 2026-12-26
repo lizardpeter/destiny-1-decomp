@@ -42,6 +42,8 @@ Device::Device(HWND hwnd, UINT w, UINT h, bool warp) : width(w), height(h) {
     check(factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER));
     D3D12_DESCRIPTOR_HEAP_DESC heap{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, count};
     check(gpu->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&rtvs)));
+    heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
+    check(gpu->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&dsvs)));
     for (auto& frame : frames)
         check(gpu->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&frame.allocator)));
     check(gpu->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, frames[0].allocator.Get(), nullptr, IID_PPV_ARGS(&list)));
@@ -82,11 +84,28 @@ Device::Device(HWND hwnd, UINT w, UINT h, bool warp) : width(w), height(h) {
 }
 
 void Device::targets() {
+    D3D12_RESOURCE_DESC depth{};
+    depth.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    depth.Width = width;
+    depth.Height = height;
+    depth.MipLevels = depth.DepthOrArraySize = depth.SampleDesc.Count = 1;
+    depth.Format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+    depth.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
+    D3D12_HEAP_PROPERTIES local{D3D12_HEAP_TYPE_DEFAULT};
+    D3D12_CLEAR_VALUE clear{};
+    clear.Format = depth.Format;
+    clear.DepthStencil.Depth = 1.0f;
+    auto dsv = dsvs->GetCPUDescriptorHandleForHeapStart();
     auto rtv = rtvs->GetCPUDescriptorHandleForHeapStart();
     for (UINT i = 0; i < count; ++i) {
         auto& f = frames[i];
         check(chain->GetBuffer(i, IID_PPV_ARGS(&f.target)));
         gpu->CreateRenderTargetView(f.target.Get(), nullptr, rtv);
+        check(gpu->CreateCommittedResource(&local, D3D12_HEAP_FLAG_NONE, &depth, D3D12_RESOURCE_STATE_DEPTH_WRITE,
+                                           &clear, IID_PPV_ARGS(&f.depth)));
+        gpu->CreateDepthStencilView(f.depth.Get(), nullptr, dsv);
+        f.dsv = dsv;
+        dsv.ptr += gpu->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
         f.rtv = rtv;
         rtv.ptr += gpu->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     }
@@ -94,7 +113,7 @@ void Device::targets() {
 void Device::resize(UINT w, UINT h) {
     if (!w || !h || (w == width && h == height)) return;
     drain();
-    for (auto& f : frames) f.target.Reset();
+    for (auto& f : frames) f.target.Reset(), f.depth.Reset();
     check(chain->ResizeBuffers(count, w, h, format, flags));
     width = w;
     height = h;
@@ -133,10 +152,26 @@ Buffer Device::buffer(UINT bytes, D3D12_HEAP_TYPE type, const void* initial) {
     return result;
 }
 
+Buffer Device::geometry(const void* source, UINT bytes, bool index) {
+    if (!source || !bytes) throw std::invalid_argument("empty geometry");
+    auto& upload = frames[current].uploads.emplace_back(buffer(bytes, D3D12_HEAP_TYPE_UPLOAD, source));
+    D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT};
+    auto desc = upload.resource->GetDesc();
+    Buffer result{{}, bytes};
+    check(gpu->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST,
+                                       nullptr, IID_PPV_ARGS(&result.resource)));
+    list->CopyBufferRegion(result.resource.Get(), 0, upload.resource.Get(), 0, bytes);
+    D3D12_RESOURCE_BARRIER ready{};
+    ready.Transition = {result.resource.Get(), 0, D3D12_RESOURCE_STATE_COPY_DEST,
+                        index ? D3D12_RESOURCE_STATE_INDEX_BUFFER : D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER};
+    list->ResourceBarrier(1, &ready);
+    return result;
+}
+
 ComPtr<ID3D12PipelineState> Device::pipeline(D3D12_SHADER_BYTECODE vs, D3D12_SHADER_BYTECODE ps,
         std::span<const D3D12_INPUT_ELEMENT_DESC> inputs, const NativeFixedState& state) {
     using F = NativeFixedState;
-    if ((state.flags & ~(F::CullFront | F::CullBack | F::Blend)) ||
+    if ((state.flags & (F::DepthBounds | F::DepthBias)) ||
         (state.flags & F::CullBack && state.flags & F::CullFront))
         throw std::invalid_argument("unsupported DX12 raster/depth state");
     D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
@@ -149,6 +184,23 @@ ComPtr<ID3D12PipelineState> Device::pipeline(D3D12_SHADER_BYTECODE vs, D3D12_SHA
                                  state.flags & F::CullBack ? D3D12_CULL_MODE_BACK : D3D12_CULL_MODE_NONE;
     d.RasterizerState.FrontCounterClockwise = TRUE;
     d.RasterizerState.DepthClipEnable = TRUE;
+    d.DSVFormat = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+    auto& ds = d.DepthStencilState;
+    ds.DepthEnable = (state.flags & F::DepthTest) != 0;
+    ds.DepthWriteMask = state.flags & F::DepthWrite ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
+    if (state.depth_compare > 7) throw std::invalid_argument("bad depth compare");
+    ds.DepthFunc = D3D12_COMPARISON_FUNC(state.depth_compare + 1);
+    ds.StencilEnable = (state.flags & F::StencilTest) != 0;
+    ds.StencilReadMask = state.stencil_compare_mask;
+    ds.StencilWriteMask = state.stencil_write_mask;
+    auto face = [](uint8_t ops, uint8_t zcmp) {
+        if ((ops | zcmp) & 0x88) throw std::invalid_argument("bad stencil state");
+        return D3D12_DEPTH_STENCILOP_DESC{D3D12_STENCIL_OP((ops & 7) + 1),
+            D3D12_STENCIL_OP((zcmp & 7) + 1), D3D12_STENCIL_OP((ops >> 4) + 1),
+            D3D12_COMPARISON_FUNC((zcmp >> 4) + 1)};
+    };
+    ds.FrontFace = face(state.front_ops, state.front_zfail_cmp);
+    ds.BackFace = face(state.back_ops, state.back_zfail_cmp);
     auto& b = d.BlendState.RenderTarget[0];
     b.RenderTargetWriteMask = state.write_mask & 15;
     if (state.flags & F::Blend) {
@@ -179,12 +231,37 @@ void Device::transition(D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to) {
     barrier.Transition = {frames[current].target.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, from, to};
     list->ResourceBarrier(1, &barrier);
 }
-void Device::begin(const float clear[4]) {
+void Device::viewport(const uint32_t xywh[4], float near_z, float far_z) {
+    D3D12_VIEWPORT vp{float(int32_t(xywh[0])), float(int32_t(xywh[1])), float(xywh[2]), float(xywh[3]), near_z, far_z};
+    list->RSSetViewports(1, &vp);
+}
+void* Device::allocate_constant(UINT bytes, D3D12_CONSTANT_BUFFER_VIEW_DESC& result) {
+    if (!bytes || bytes > gcn::kConstBufferBytes) throw std::invalid_argument("bad constant size");
+    auto& f = frames[current];
+    const UINT size = (bytes + 255u) & ~255u;
+    constexpr UINT capacity = 1024 * 1024;
+    if (f.offset + size > capacity) ++f.page, f.offset = 0;
+    if (f.page == f.pages.size()) {
+        Page p{buffer(capacity, D3D12_HEAP_TYPE_UPLOAD), nullptr};
+        D3D12_RANGE none{};
+        void* mapped;
+        check(p.upload.resource->Map(0, &none, &mapped));
+        p.mapped = static_cast<uint8_t*>(mapped);
+        f.pages.push_back(std::move(p));
+    }
+    const auto& p = f.pages[f.page];
+    result = {p.upload.resource->GetGPUVirtualAddress() + f.offset, size};
+    auto* dest = p.mapped + f.offset;
+    f.offset += size;
+    std::memset(dest + bytes, 0, size - bytes);
+    return dest;
+}
+void Device::begin(const float clear[4], float depth, uint8_t stencil) {
     current = chain->GetCurrentBackBufferIndex();
     auto& f = frames[current];
     wait(f.done);
     f.uploads.clear();
-    f.tables = 0;
+    f.tables = f.page = f.offset = 0;
     check(f.allocator->Reset());
     check(list->Reset(f.allocator.Get(), nullptr));
     transition(D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -193,7 +270,12 @@ void Device::begin(const float clear[4]) {
     D3D12_RECT scissor{0, 0, LONG(width), LONG(height)};
     list->RSSetViewports(1, &viewport);
     list->RSSetScissorRects(1, &scissor);
-    list->OMSetRenderTargets(1, &f.rtv, FALSE, nullptr);
+    list->OMSetRenderTargets(1, &f.rtv, FALSE, &f.dsv);
+    list->ClearDepthStencilView(f.dsv, D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, depth, stencil, 0, nullptr);
+    ID3D12DescriptorHeap* heaps[] = {views.Get(), samplers.Get()};
+    list->SetDescriptorHeaps(2, heaps);
+    list->SetGraphicsRootDescriptorTable(1, views->GetGPUDescriptorHandleForHeapStart());
+    list->SetGraphicsRootDescriptorTable(2, samplers->GetGPUDescriptorHandleForHeapStart());
     list->ClearRenderTargetView(f.rtv, clear, 0, nullptr);
 }
 ComPtr<ID3D12Resource> Device::upload_rgba(UINT slot, UINT w, UINT h, std::span<const uint32_t> pixels) {
@@ -232,11 +314,7 @@ ComPtr<ID3D12Resource> Device::upload_rgba(UINT slot, UINT w, UINT h, std::span<
     return texture;
 }
 void Device::bind(const std::array<UINT, 32>& slots) {
-    ID3D12DescriptorHeap* heaps[] = {views.Get(), samplers.Get()};
-    list->SetDescriptorHeaps(2, heaps);
     list->SetGraphicsRoot32BitConstants(0, UINT(slots.size()), slots.data(), 0);
-    list->SetGraphicsRootDescriptorTable(1, views->GetGPUDescriptorHandleForHeapStart());
-    list->SetGraphicsRootDescriptorTable(2, samplers->GetGPUDescriptorHandleForHeapStart());
 }
 void Device::constants(const std::array<D3D12_CONSTANT_BUFFER_VIEW_DESC, 32>& table, uint32_t used) {
     auto& frame = frames[current];
@@ -256,13 +334,13 @@ void Device::constants(const std::array<D3D12_CONSTANT_BUFFER_VIEW_DESC, 32>& ta
     }
     list->SetGraphicsRootDescriptorTable(3, address);
 }
-void Device::draw(ID3D12PipelineState* pso, const Mesh& mesh, UINT n, UINT instances, UINT first, INT base) {
+void Device::draw(ID3D12PipelineState* pso, const Mesh& mesh, UINT n, UINT instances, UINT first, bool indexed) {
     list->SetPipelineState(pso);
     list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    list->IASetVertexBuffers(0, 1, &mesh.vertices);
-    if (mesh.indices.BufferLocation) {
+    list->IASetVertexBuffers(0, mesh.stream_count, mesh.streams.data());
+    if (indexed) {
         list->IASetIndexBuffer(&mesh.indices);
-        list->DrawIndexedInstanced(n, instances, first, base, 0);
+        list->DrawIndexedInstanced(n, instances, first, 0, 0);
     } else list->DrawInstanced(n, instances, first, 0);
 }
 void Device::present(bool vsync, Buffer* readback) {

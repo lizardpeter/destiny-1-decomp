@@ -16,6 +16,7 @@
 #include <utility>
 
 #include "device_lists.h"
+#include "device_draw.h"
 #include "native_fixed_state.h"
 #include "engine/gfx/builtin_shaders.h"
 #include "frame_latency.h"
@@ -254,28 +255,12 @@ D1_ENHANCED(007e0430, restore_viewport_and_targets_enhanced);
 // The draws, clears and resource setters: the native renderer's (P0025). The console command-buffer writes
 // the faithful functions make (primitive type, index buffer and size, instance count, the constant engine's
 // pre- and post-draw, V#s, the draw packets) are not made at all.
-D1_GAME_ABI void draw_indexed_enhanced(GfxDevice* device, uint32_t prim, uint64_t, int32_t first_index, uint32_t count) {
-    if (device->flag_26 == 0) return;
-    native_draw_indexed(uint64_t(device), prim, first_index, count, 1, uint64_t(__builtin_return_address(0)));
-}
 D1_ENHANCED(007e15d0, draw_indexed_enhanced);
 
-D1_GAME_ABI void draw_indexed_instanced_enhanced(GfxDevice* device, uint32_t prim, uint32_t count, uint64_t,
-                                                 uint32_t instances, uint64_t, int32_t first_index) {
-    if (device->flag_26 == 0) return;
-    native_draw_indexed(uint64_t(device), prim, first_index, count, instances ? instances : 1,
-                        uint64_t(__builtin_return_address(0)));
-}
 D1_ENHANCED(007e16a0, draw_indexed_instanced_enhanced);
 
-D1_GAME_ABI void draw_instanced_enhanced(GfxDevice* device, uint32_t prim, uint32_t count, uint64_t, uint32_t instances) {
-    native_draw(uint64_t(device), prim, count, instances, uint64_t(__builtin_return_address(0)));
-}
 D1_ENHANCED(007e1710, draw_instanced_enhanced);
 
-D1_GAME_ABI void draw_enhanced(GfxDevice* device, uint32_t prim, uint32_t count) {
-    native_draw(uint64_t(device), prim, count, 1, uint64_t(__builtin_return_address(0)));
-}
 D1_ENHANCED(007e17c0, draw_enhanced);
 
 D1_GAME_ABI void draw_quads_enhanced(GfxDevice* device, uint32_t prim, uint32_t first, int32_t prims) {
@@ -300,9 +285,6 @@ D1_GAME_ABI void clear_enhanced(GfxDevice* device, uint32_t mask) {
 }
 D1_ENHANCED(007e2a00, clear_enhanced);
 
-D1_GAME_ABI void* alloc_constant_buffer_enhanced(GfxDevice* device, uint32_t stage, uint32_t slot, uint32_t bytes) {
-    return reinterpret_cast<void*>(native_alloc_constants(uint64_t(device), stage, slot, bytes));
-}
 D1_ENHANCED(007df630, alloc_constant_buffer_enhanced);
 
 // The faithful setter, with the buffer handed to the native context in place of the V#s it builds (P0069).
@@ -356,9 +338,7 @@ void* alloc(GfxDevice* device, uint32_t bytes, int32_t align) {  // (the native 
 }
 }  // namespace
 
-D1_GAME_ABI void set_ps_enhanced(GfxDevice* device, const void* ps) { device->ps = ps, native_ctx_shaders(uint64_t(device), device->vs, ps); }
 D1_ENHANCED(007de7b0, set_ps_enhanced);
-D1_GAME_ABI void set_vs_enhanced(GfxDevice* device, const VsWrapper* vs) { device->vs = vs, native_ctx_shaders(uint64_t(device), vs, device->ps); }
 D1_ENHANCED(007de800, set_vs_enhanced);
 
 D1_GAME_ABI void set_texture_enhanced(GfxDevice* device, int32_t api_stage, uint32_t slot, const void* t) {
@@ -521,20 +501,8 @@ D1_GAME_ABI void set_index_reset_enhanced(GfxDevice* device, uint8_t on) {
 }
 D1_ENHANCED(007e2a80, set_index_reset_enhanced);
 
-D1_GAME_ABI void set_viewport_scissor_enhanced(GfxDevice* device, uint32_t x, uint32_t y, uint32_t w, uint32_t h, float zmin,
-                                               float zmax) {
-    device->viewport_xywh[0] = x, device->viewport_xywh[1] = y, device->viewport_xywh[2] = w, device->viewport_xywh[3] = h;
-    device->viewport_z[0] = zmin, device->viewport_z[1] = zmax;
-    device->scissor[0] = x, device->scissor[1] = y, device->scissor[2] = w, device->scissor[3] = h;
-    native_ctx_viewport(uint64_t(device), device->viewport_xywh, zmin, zmax);
-}
 D1_ENHANCED(007dfac0, set_viewport_scissor_enhanced);
 
-D1_GAME_ABI void set_viewport_enhanced(GfxDevice* device, uint32_t x, uint32_t y, uint32_t w, uint32_t h, float zmin, float zmax) {
-    device->viewport_xywh[0] = x, device->viewport_xywh[1] = y, device->viewport_xywh[2] = w, device->viewport_xywh[3] = h;
-    device->viewport_z[0] = zmin, device->viewport_z[1] = zmax;
-    native_ctx_viewport(uint64_t(device), device->viewport_xywh, zmin, zmax);
-}
 D1_ENHANCED(007de370, set_viewport_enhanced);
 
 D1_GAME_ABI void reset_device_state_enhanced(GfxDevice* device, uint8_t full) {
@@ -1069,24 +1037,11 @@ D1_GAME_ABI void device_default_resources_enhanced(GfxDevice* device) {
 D1_ENHANCED(007dc7b0, device_default_resources_enhanced);
 
 // P0052: set_vertex_layout as the faithful function, and the layout handed to the native context.
-D1_GAME_ABI void set_vertex_layout_enhanced(GfxDevice* device, const VertexLayout* layout) {
-    if (layout == nullptr || device->layout == layout) return;
-    device->layout = layout;
-    for (int i = 0; i < 32; i++) {
-        device->stream_handle[i] = 0xFFFFFFFF;
-        device->stream_offset[i] = 0xFFFFFFFF;
-    }
-    native_ctx_layout(uint64_t(device), layout);
-}
 D1_ENHANCED(007deb70, set_vertex_layout_enhanced);
 
 // P0064: a vertex layout is the native backend's (backend/vertex_layouts: the engine's header, then each
 // element's vertex format converted once), made and freed here; the layout container is not used.
-D1_GAME_ABI VertexLayout* vertex_layout_create_enhanced(const VertexLayout::Element* elements, int32_t count, const uint32_t* strides) {
-    return static_cast<VertexLayout*>(native_vertex_layout_create(elements, count, strides));
-}
 D1_ENHANCED(007e5860, vertex_layout_create_enhanced);
-D1_GAME_ABI void vertex_layout_destroy_enhanced(VertexLayout* layout) { native_vertex_layout_destroy(layout); }
 D1_ENHANCED(007e58f0, vertex_layout_destroy_enhanced);
 
 }  // namespace d1::engine::gfx

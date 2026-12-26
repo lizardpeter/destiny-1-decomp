@@ -28,6 +28,7 @@ cp compiled/0000000000000002.ps.dxil "$out/color.dxil"
 cp compiled/0000000000000003.ps.dxil "$out/sample.dxil"
 cd "$out"
 "$LLVM_MINGW/bin/x86_64-w64-mingw32-clang++" -std=c++20 -Wall -static \
-    "$gfx/dx12/device.cpp" "$tests/dx12_device.cpp" -ld3d12 -ldxgi -o dx12.exe
+    -I"$root/include" -I"$root/native/src" -I"$gfx" -I"$root/enhanced/evil/shared/engine/source" \
+    "$gfx/dx12/device.cpp" "$gfx/dx12/context.cpp" "$tests/dx12_device.cpp" -ld3d12 -ldxgi -o dx12.exe
 "$LLVM_MINGW/bin/llvm-objdump" -p dx12.exe >imports.txt
 if grep -qi 'DLL Name:.*vulkan' imports.txt; then exit 1; fi
