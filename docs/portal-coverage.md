@@ -3,8 +3,8 @@
 The [visibility](visibility.md) walk at 00f5e470 can draw a portal at
 00f5f4f6 or merge an existing coverage mask at 00f5f507. Both return whether
 the destination gained any pixels. This change covers the merge and the
-depth and coverage operations below. The rasterizer at 00f615f0 and the
-walk still run from the image.
+depth and coverage operations below. [Portal rasterization](portal-raster.md)
+covers 00f615f0 (P0205). The walk still runs from the image.
 
 ## Mask and depth layout
 

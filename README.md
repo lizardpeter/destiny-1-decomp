@@ -26,11 +26,11 @@ give caller evidence, replay commands and timings, including slower cases.
 
 | Area | Measured work |
 |---|---|
-| Visibility | [Frustum and distance tests](docs/visibility.md), [six planes](docs/render-bounds.md), [eight packed planes](docs/packed-render-bounds.md), [list insertion](docs/visibility-append.md), [three-span visibility jobs](docs/visibility-records.md), [portal coverage](docs/portal-coverage.md), [box occlusion](docs/occlusion.md) |
+| Visibility | [Frustum and distance tests](docs/visibility.md), [six planes](docs/render-bounds.md), [eight packed planes](docs/packed-render-bounds.md), [list insertion](docs/visibility-append.md), [three-span visibility jobs](docs/visibility-records.md), [portal coverage](docs/portal-coverage.md), [box occlusion](docs/occlusion.md), [portal rasterization](docs/portal-raster.md) |
 | Rendering | [Mesh draws](docs/mesh-draw.md), [visibility and occlusion flags](docs/mesh-visibility.md), [sphere fitting](docs/sphere-nine.md), [camera transforms](docs/transform-composition.md), [point projection](docs/point-projection.md) |
-| Animation | [Interpolation](docs/frame-scheduler.md), [remapping](docs/bone-remap.md), [missing poses](docs/bone-chain.md), [world poses](docs/world-bones.md), [stored poses](docs/stored-bones.md), [component ranges](docs/pose-ranges.md), [float and compressed track sampling](docs/track-sample.md) |
-| Havok | [Transform chains](docs/havok-transform.md), [vertices and spheres](docs/havok-support.md), [convex hulls through transformed shapes](docs/havok-convex-vertices.md), [indexed hull points and spheres](docs/havok-hull-points.md), [transform products](docs/havok-products.md), [tree broad phase](docs/havok-broadphase.md) |
-| World geometry | [Object bounds](docs/object-bounds.md), [sphere exits](docs/sphere-segment.md), [polygon queries](docs/polygon-batch.md) |
+| Animation | [Interpolation](docs/frame-scheduler.md), [remapping](docs/bone-remap.md), [missing poses](docs/bone-chain.md), [world poses](docs/world-bones.md), [stored poses](docs/stored-bones.md), [component ranges](docs/pose-ranges.md), [float and compressed track sampling](docs/track-sample.md), [blend selection](docs/blend-selection.md) |
+| Havok | [Transform chains](docs/havok-transform.md), [vertices and spheres](docs/havok-support.md), [convex hulls through transformed shapes](docs/havok-convex-vertices.md), [indexed hull points and spheres](docs/havok-hull-points.md), [transform products](docs/havok-products.md), [tree broad phase](docs/havok-broadphase.md), [hull ray casts](docs/havok-hull-ray.md) |
+| World geometry | [Object bounds](docs/object-bounds.md), [sphere exits](docs/sphere-segment.md), [polygon queries](docs/polygon-batch.md), [extruded volumes](docs/prism-volume.md) |
 
 The [oriented box experiment](docs/packed-bounds.md) explains why that path
 stayed unchanged. CPU speedups depend on the workload. For a matched gameplay

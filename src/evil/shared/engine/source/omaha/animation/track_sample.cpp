@@ -1,4 +1,4 @@
-// Float and unsigned 16-bit pose sampling. See tests/replay/verify_track_sample.py.
+// Float and compressed pose sampling. See tests/replay/verify_track_sample.py.
 #include "omaha/animation/track_sample.h"
 #include "engine/math/ordered.h"
 #include <cstring>
@@ -11,9 +11,9 @@ using engine::ordered::add;
 using engine::ordered::mul;
 using V = __m128;
 
-V select(V mask, V yes, V no) {
-    return _mm_or_ps(_mm_and_ps(mask, yes), _mm_andnot_ps(mask, no));
-}
+using track_math::normalize;
+using track_math::rotation;
+using track_math::select;
 
 void merge(Transform& t, V mask, V value) {
     V before;
@@ -21,27 +21,6 @@ void merge(Transform& t, V mask, V value) {
     std::memcpy(&before, row, sizeof before);
     const V after = select(mask, value, before);
     std::memcpy(row, &after, sizeof after);
-}
-
-__attribute__((target("avx"))) V sum(V v) {
-    const V pairs = add(v, _mm_shuffle_ps(v, v, 0x4e));
-    return add(pairs, _mm_shuffle_ps(pairs, pairs, 0x93));
-}
-
-template<bool packed = false>
-__attribute__((target("avx"))) V rotation(V a, V b, V weight) {
-    const V zero = _mm_setzero_ps(), half = _mm_set1_ps(0.5f);
-    const V flip = _mm_cmplt_ps(sum(mul(a, b)), zero);
-    const V end = select(flip, _mm_sub_ps(zero, b), b);
-    // The packed format multiplies the delta on the left (NaN payloads).
-    const V delta = _mm_sub_ps(end, a);
-    const V q = add(a, packed ? mul(delta, weight) : mul(weight, delta));
-    const V length2 = sum(mul(q, q));
-    const V estimate = _mm_rsqrt_ps(length2);
-    const V error = _mm_sub_ps(half, mul(mul(estimate, estimate), mul(length2, half)));
-    const V refined = add(estimate, mul(estimate, error));
-    const V inverse = select(_mm_cmpeq_ps(refined, refined), refined, estimate);
-    return _mm_andnot_ps(_mm_cmpeq_ps(inverse, _mm_set1_ps(std::numeric_limits<float>::infinity())), mul(q, inverse));
 }
 
 template<class Map>
@@ -199,5 +178,120 @@ D1_GAME_ABI void sample_uniform_lists(const UniformClip* clip, const SampleFrame
     sample_packed(*clip, *f, *scales, *rotations, *positions, out);
 }
 D1_FAITHFUL(001cb870, sample_uniform_lists);
+
+D1_GAME_ABI bool locate_curve_segment(const SampleFrames* f, int count, const uint8_t* durations,
+                                      int* segment, float* fraction) {
+    return CurveClip::locate(*f, count, durations, *segment, *fraction);
+}
+D1_FAITHFUL(001ca960, locate_curve_segment);
+
+namespace {
+using Channel = CurveChannel;
+
+// 001cac30. Words store W, X (whose low bit signs Z) and Y.
+V signed_rotation(const int16_t* words) {
+    constexpr float unit = 1.0f / 32767.0f;
+    const float w = words[0] * unit, x = (words[1] & ~1) * unit, y = words[2] * unit;
+    const float z2 = ((1.0f - w*w) - x*x) - y*y;
+    const float z = _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(z2 >= 0 ? z2 : 0)));
+    return _mm_setr_ps(x, y, z * ((words[1] & 1) ? -1.0f : 1.0f), w);
+}
+
+template<Channel channel>
+__attribute__((target("avx"))) V signed_key(const CurveKeys& keys, const int16_t* words) {
+    if constexpr (channel == Channel::rotation) return signed_rotation(words);
+    constexpr unsigned width = channel == Channel::scale ? 1 : 3;
+    alignas(16) float values[4]{};
+    for (unsigned i = 0; i < width; ++i) {
+        const V raw = _mm_set_ss(words[i] * (1.0f / 32767.0f));
+        values[i] = _mm_cvtss_f32(add(mul(raw, _mm_set_ss(keys.span)), _mm_set_ss(keys.offset)));
+    }
+    return _mm_load_ps(values);
+}
+
+// 001ca5e0, 001ca660 and 001ca7b0. Each nibble biases the slope
+// from the endpoint difference. Code 7 leaves the difference alone.
+float bias(int code) {
+    const float x = float(code - 7) / 7.0f;
+    return (x * 0.3f) * (x < 0 ? -x : x);
+}
+
+template<unsigned width>
+__attribute__((target("avx"))) V hermite(V a, V b, const CurveKeys& keys) {
+    alignas(16) float left[4]{}, right[4]{};
+    for (unsigned i = 0; i < width; ++i) {
+        left[i] = bias(keys.tangents[i] >> 4);
+        right[i] = bias(keys.tangents[i] & 15);
+    }
+    const V delta = _mm_sub_ps(b, a);
+    const V m0 = add(delta, _mm_load_ps(left)), m1 = add(delta, _mm_load_ps(right));
+    // Same evaluation order as 001ca4f0 for each component.
+    const V t = _mm_set1_ps(keys.fraction), t2 = mul(t, t), t3 = mul(t2, t);
+    const V three = mul(t2, _mm_set1_ps(3));
+    const V h0 = add(_mm_sub_ps(add(t3, t3), three), _mm_set1_ps(1));
+    const V h1 = add(three, mul(t3, _mm_set1_ps(-2)));
+    const V h2 = add(_mm_sub_ps(t3, add(t2, t2)), t), h3 = _mm_sub_ps(t3, t2);
+    const V result = add(add(add(mul(h0, a), mul(h2, m0)), mul(h1, b)), mul(h3, m1));
+    if constexpr (width == 3) return _mm_blend_ps(result, _mm_setzero_ps(), 8);
+    return result;
+}
+
+template<Channel channel>
+__attribute__((target("avx"))) void curve(const CurveClip& clip, uint32_t track, const SampleFrames& f, Transform& out) {
+    const CurveKeys keys = clip.resolve<channel>(track, f);
+    // B0362. Do not consume the undefined temporary on failed segment lookup.
+    if (!keys.first) return;
+    const V a = signed_key<channel>(keys, keys.first), b = signed_key<channel>(keys, keys.second);
+    if constexpr (channel == Channel::rotation) {
+        const V q = keys.tangents ? normalize(hermite<4>(a, b, keys)) : rotation<true>(a, b, f.weight);
+        _mm_store_ps(out.rotation, q);
+    } else if constexpr (channel == Channel::position) {
+        const V p = keys.tangents ? hermite<3>(a, b, keys) : add(a, mul(_mm_sub_ps(b, a), f.weight));
+        merge(out, image_global<V>(0x01ac62f0), p);
+    } else {
+        // Unlike formats 0, 2 and 3, this path broadcasts the *result* of the X lane.
+        const V s = keys.tangents ? hermite<1>(a, b, keys) : add(mul(a, f.complement), mul(b, f.weight));
+        merge(out, image_global<V>(0x01ac62b0), _mm_permute_ps(s, 0));
+    }
+}
+
+template<class Map>
+void curves(const CurveClip* clip, const SampleFrames* f, const Map& scales, const Map& rotations,
+            const Map& positions, Transform* out) {
+    for (uint32_t i = 0; i < scales.size(); ++i)
+        sample_curve_scale(clip, scales.source(i), f, out + scales.destination(i));
+    for (uint32_t i = 0; i < rotations.size(); ++i)
+        sample_curve_rotation(clip, rotations.source(i), f, out + rotations.destination(i));
+    for (uint32_t i = 0; i < positions.size(); ++i)
+        sample_curve_position(clip, positions.source(i), f, out + positions.destination(i));
+}
+}  // namespace
+
+D1_GAME_ABI void sample_curve_scale(const CurveClip* clip, uint32_t track, const SampleFrames* f, Transform* out) {
+    curve<Channel::scale>(*clip, track, *f, *out);
+}
+D1_FAITHFUL(001c9e60, sample_curve_scale);
+
+D1_GAME_ABI void sample_curve_rotation(const CurveClip* clip, uint32_t track, const SampleFrames* f, Transform* out) {
+    curve<Channel::rotation>(*clip, track, *f, *out);
+}
+D1_FAITHFUL(001c9aa0, sample_curve_rotation);
+
+D1_GAME_ABI void sample_curve_position(const CurveClip* clip, uint32_t track, const SampleFrames* f, Transform* out) {
+    curve<Channel::position>(*clip, track, *f, *out);
+}
+D1_FAITHFUL(001c9c90, sample_curve_position);
+
+D1_GAME_ABI void sample_curve_ranges(const CurveClip* clip, const SampleFrames* f,
+                                     const TrackRange* ranges, Transform* out) {
+    curves(clip, f, ranges[0], ranges[1], ranges[2], out);
+}
+D1_FAITHFUL(001ca0e0, sample_curve_ranges);
+
+D1_GAME_ABI void sample_curve_lists(const CurveClip* clip, const SampleFrames* f, const TrackList* scales,
+                                    const TrackList* rotations, const TrackList* positions, Transform* out) {
+    curves(clip, f, *scales, *rotations, *positions, out);
+}
+D1_FAITHFUL(001ca210, sample_curve_lists);
 
 }  // namespace d1::omaha

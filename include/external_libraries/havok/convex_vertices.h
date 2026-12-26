@@ -19,10 +19,15 @@ struct ConvexVertices {
     int32_t count;  // groups, including a partially filled last group
     uint8_t unknown_4c[4];
     int32_t vertex_count;
+    uint8_t unknown_54[4];
+    const __m128* planes;
+    int32_t plane_count;
 };
 static_assert(sizeof(VertexGroup) == 0x30 && offsetof(VertexGroup, y) == 16 && offsetof(VertexGroup, z) == 32);
 static_assert(offsetof(ConvexVertices, groups) == 0x40 && offsetof(ConvexVertices, count) == 0x48);
 static_assert(offsetof(ConvexVertices, radius) == 0x18 && offsetof(ConvexVertices, vertex_count) == 0x50);
+
+static_assert(offsetof(ConvexVertices, planes) == 0x58 && offsetof(ConvexVertices, plane_count) == 0x60);
 
 // Signatures shared with the +0x50 and +0x68 dispatches in support_points.h.
 using HullVertices = D1_GAME_ABI void(void*, const uint16_t*, int32_t, __m128*);
