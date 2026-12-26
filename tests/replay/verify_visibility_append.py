@@ -6,7 +6,7 @@ import sys
 
 import replay
 
-FUNCTIONS = [("ps4-0133", "00837380", "visibility_append")]
+FUNCTIONS = [("ps4-0133", "00837380", "visibility_append"), ("ps4-0133", "0083eb90", "visibility_store_item")]
 FILE = "evil/shared/engine/source/engine/gfx/visibility_append.cpp"
 CASES = 30000
 
@@ -29,6 +29,11 @@ def main(eboot, bench=False):
         lib = replay.build("visibility_append_probe.cpp", tmp, [FILE, "../enhanced/" + FILE])
         guard = C.c_uint64(0x37380)
         struct.pack_into("<Q", image.view, 0x1a1f100, C.addressof(guard))
+        lib.verify_store.argtypes = [C.c_uint]
+        lib.verify_store.restype = C.c_uint
+        if bad := lib.verify_store(CASES):
+            raise AssertionError(f"visibility store case {bad-1} differs")
+        print(f"visibility store: {CASES} cases identical", flush=True)
         lib.verify_append.argtypes = [C.c_uint, C.POINTER(C.c_uint)]
         lib.verify_append.restype = C.c_uint
         accepted = C.c_uint()

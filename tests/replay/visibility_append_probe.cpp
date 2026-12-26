@@ -42,6 +42,37 @@ struct Inputs {
 };
 }  // namespace
 
+// Exercise the writer directly with overlapping object, sphere and ID
+// inputs. Compare the entire allocation, including both item guards.
+extern "C" unsigned verify_store(unsigned cases) {
+    Store* faithful = nullptr;
+    for (auto* e = d1::reconstructed_functions(); e; e = e->next)
+        if (e->va == 0x0083eb90 && !e->enhanced)
+            faithful = reinterpret_cast<Store*>(const_cast<void*>(e->fn));
+    if (!faithful) return UINT32_MAX;
+    uint32_t seed = 183;
+    auto rng = [&]() {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        return seed;
+    };
+    for (unsigned i = 0; i < cases; ++i) {
+        alignas(16) uint32_t a[40], b[40];
+        for (auto& x : a) x = rng();
+        std::memcpy(b, a, sizeof a);
+        const unsigned id = rng() % 40, obj = rng() % 137, sphere = 16*(rng() % 10);
+        const auto flags = rng();
+        const auto distance = std::bit_cast<float>(uint32_t(rng()));
+        auto* x = reinterpret_cast<uint8_t*>(a);
+        auto* y = reinterpret_cast<uint8_t*>(b);
+        d1::game_function<Store>(0x0083eb90)(x + 48, a + id, x + obj, x + sphere, flags, distance);
+        faithful(y + 48, b + id, y + obj, y + sphere, flags, distance);
+        if (std::memcmp(a, b, sizeof a)) return i + 1;
+    }
+    return 0;
+}
+
 extern "C" unsigned verify_append(unsigned cases, unsigned* accepted) {
     std::mt19937 rng(177);
     Inputs in;

@@ -2,13 +2,21 @@
 
 namespace d1::engine::gfx::visibility {
 namespace {
-void add_counts(uint8_t* counters, const uint8_t* increments, const uint8_t*) {
-    accumulate(counters, increments, 0);
+D1_GAME_ABI void visibility_store_item(uint8_t* item, const uint32_t* id, const uint8_t* object,
+                                       const uint8_t* sphere, uint32_t, float distance) {
+    store_item(item, id, object, sphere, distance);
+}
+D1_FAITHFUL(0083eb90, visibility_store_item);
+
+void store_and_add(uint8_t* counters, uint8_t* item, const uint32_t* id, const uint8_t* object,
+                   const uint8_t* sphere, uint32_t flags, float distance) {
+    visibility_store_item(item, id, object, sphere, flags, distance);
+    accumulate(counters, item + 29, 0);
 }
 
 D1_GAME_ABI void visibility_append(uint8_t* state, const uint8_t* sphere, const uint8_t* view,
                                    uint32_t flags, uint32_t id, List* list) {
-    append<add_counts>(state, sphere, view, flags, id, list);
+    append<store_and_add>(state, sphere, view, flags, id, list);
 }
 D1_FAITHFUL(00837380, visibility_append);
 }  // namespace

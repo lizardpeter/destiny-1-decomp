@@ -65,6 +65,12 @@ extern "C" unsigned verify_bounds(unsigned cases, unsigned* hits, unsigned mode)
                 b.sphere = _mm_or_ps(_mm_and_ps(b.sphere, _mm_castsi128_ps(_mm_setr_epi32(-1,-1,-1,0))), _mm_setr_ps(0,0,0,1));
                 b.extents = _mm_set1_ps(2);
             }
+        } else if (i == 180) {
+            // P0182. At the smallest normal distance, a negative subnormal
+            // offset moves the box one ULP outside unless flushed before addition.
+            cube(view);
+            view.planes[0] = _mm_setr_ps(0, 1, 0, -0x1p-149f);
+            b = {_mm_setr_ps(0, -0x1p-126f, 0, 1), _mm_setr_ps(0, 0x1p-126f, 0, 0)};
         } else {
             const bool odd = i % 3 == 0;
             for (auto& p : view.planes) p = row(odd);

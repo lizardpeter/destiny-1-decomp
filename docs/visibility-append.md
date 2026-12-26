@@ -1,4 +1,4 @@
-# Visibility list insertion (P0177)
+# Visibility list insertion (P0177, P0183)
 
 In the PS4 01.33 visibility job `0083c0e0`, the loop at `0083cc90` traverses
 the objects linked to each query result. After view-mask checks it calls
@@ -9,20 +9,21 @@ These are static sites. The number of calls per frame is unknown.
 `00837530` selects one of two lists. `00837360` always uses the second.
 Both tail-call `00837380`, which handles capacity, invalid IDs, distance
 and radius thresholds, item insertion and 19 wrapping counter additions.
-Both reconstructions retain the original engine helpers for camera distance
-(`00813000`) and item construction (`0083eb90`). Even when there is no
+Camera distance still uses the original `00813000`. P0183 reconstructs the
+item writer `0083eb90` and inlines its work in the enhanced insertion. Even when there is no
 distance threshold, the distance is stored at item offset `0x14`.
 
 ## Reusing the counts
 
 At `0083ebad` through `0083ebc7`, the helper copies 19 bytes from object
 offset 5 into the last 19 bytes of a 48-byte item. The original loop at
-`008374f0` reads them back one by one. The enhanced function loads the first
-16 bytes from the object, avoiding a wide read across two recent stores.
-It zero-extends them to 16-bit lanes, adds with wraparound and finishes
-the last three counters in order. If the item could have overwritten that
-source, or counters could overwrite a later input in the vector, it uses
-the original sequential order for all 19. No read extends past the item.
+`008374f0` reads them back one by one. P0183 takes the 16 bytes
+already in a register for the copy and widens them into 16 AVX2 lanes.
+The writer preserves source read order, including the final two qwords
+read before either is stored. This works even when the object overlaps
+the item. Counter additions wrap. The last three increments are read in
+order after the vector store. If the first 16 counter writes could change
+a later vector input, all 19 additions run sequentially.
 
 ## Verification
 
@@ -34,13 +35,32 @@ bytes. It covers both choices of list, full lists, invalid handles, signed
 type indices, radius equality and one-ULP offsets, random float bits,
 camera indirection and overlapping buffers.
 
-GCC 14 and Clang 19 each passed 200,000 cases at both `-O2` and `-O3`,
+For P0177, GCC 14 and Clang 19 each passed 200,000 cases at both `-O2` and `-O3`,
 including 104,096 insertions. Both source files also cross-compiled for
 Windows x64. Saturating the counter addition failed case 0. Removing the
 counter overlap check failed case 20 and removing the source overwrite
 check failed case 285.
 
-## Whole-function timings
+For P0183 the probe also calls the item writer directly, varying overlaps
+among the sphere, ID, source object and output within 160 guarded bytes.
+Changing the last increment source from byte 23 to 22 failed case 0.
+GCC 14 and Clang 19 each passed 200,000 writer and 200,000 insertion
+cases at `-O3` in each of gradual, FTZ, DAZ and combined modes.
+
+## P0183 compared with P0177
+
+In the same whole-function benchmark below, substituting the enhanced
+implementation from `91ea77b` for the original gives these median speedups
+across three runs on an EPYC 9V74 VM. Rejected items skip the writer.
+
+| Workload | GCC -O2 | GCC -O3 | Clang -O2 | Clang -O3 |
+|---|---:|---:|---:|---:|
+| No threshold | 1.12× | 1.11× | 1.14× | 1.14× |
+| Distance threshold | 1.08× | 1.10× | 1.12× | 1.12× |
+| Rejected by distance | 1.00× | 1.02× | 1.00× | 1.02× |
+| Mixed | 1.07× | 1.09× | 1.10× | 1.11× |
+
+## P0177 whole-function timings
 
 On an AMD EPYC 9V74 Linux host, 81 samples rotated the order of the
 executable, faithful and enhanced functions. Each measurement covers 80

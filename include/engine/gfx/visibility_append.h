@@ -4,6 +4,7 @@
 #include "d1/image.h"
 #include <cstddef>
 #include <cstring>
+#include <emmintrin.h>
 
 namespace d1::engine::gfx::visibility {
 struct List {
@@ -35,7 +36,30 @@ inline float radius_floor(float floor, float radius) {
     return floor - radius >= 0.f ? floor : radius;
 }
 
-template<auto AddCounts>
+using Store = D1_GAME_ABI void(uint8_t*, const uint32_t*, const uint8_t*, const uint8_t*, uint32_t, float);
+
+// 0083eb90. Keep the order of reads and writes even for overlapping
+// inputs. Both final qwords are read before either one is written.
+template<class T> inline void copy_field(uint8_t* dst, const uint8_t* src) {
+    const T v = read<T>(src);
+    std::memcpy(dst, &v, sizeof v);
+}
+
+inline __m128i store_item(uint8_t* item, const uint32_t* id, const uint8_t* object,
+                           const uint8_t* sphere, float distance) {
+    copy_field<uint32_t>(item + 24, reinterpret_cast<const uint8_t*>(id));
+    item[28] = object[4];
+    copy_field<uint32_t>(item + 16, object);
+    copy_field<__m128i>(item, sphere);
+    std::memcpy(item + 20, &distance, 4);
+    item[47] = object[23];
+    copy_field<uint16_t>(item + 45, object + 21);
+    const auto counts = read<__m128i>(object + 5);
+    std::memcpy(item + 29, &counts, sizeof counts);
+    return counts;
+}
+
+template<auto StoreAndAdd>
 inline void append(uint8_t* state, const uint8_t* sphere, const uint8_t* view,
                    uint32_t flags, uint32_t id, List* list) {
     if (list->capacity == list->count || id == UINT32_MAX) return;
@@ -57,8 +81,6 @@ inline void append(uint8_t* state, const uint8_t* sphere, const uint8_t* view,
     }
     const auto index = list->count++;
     uint8_t* item = list->items + index*0x30;
-    using Store = D1_GAME_ABI void(uint8_t*, const uint32_t*, const uint8_t*, const uint8_t*, uint32_t, float);
-    game_function<Store>(0x0083eb90)(item, &id, object, sphere, flags & 0xff, distance);
-    AddCounts(state + 0xf0, item + 0x1d, object + 5);
+    StoreAndAdd(state + 0xf0, item, &id, object, sphere, flags & 0xff, distance);
 }
 }  // namespace d1::engine::gfx::visibility

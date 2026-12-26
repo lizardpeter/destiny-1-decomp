@@ -17,11 +17,11 @@ D1_GAME_ABI __attribute__((target("avx2"))) bool render_bounds_visible_enhanced(
     const __m256 z = _mm256_shuffle_ps(zw, c, 0xa8), w = _mm256_shuffle_ps(zw, c, 0xfd);
     const __m256 zero = _mm256_setzero_ps();
     // All four original distance lanes have the same comparison result.
-    // Keep lane 0's (x + z) + (w + y), including the multiplication by 1
-    // in case a subnormal w is flushed by the original multiplication.
-    const __m256 one = _mm256_broadcast_ss(&image_global<const float>(0x016633cc));
+    // P0182. Keep (x + z) + (w + y). Adding +0 applies DAZ and FTZ to w
+    // just like multiplying by the pinned 1, without loading that constant.
+    // The sign of an exact zero cannot affect the final strict comparison.
     const __m256 xz = _mm256_add_ps(_mm256_mul_ps(x, _mm256_broadcast_ss(sphere + 0)), _mm256_mul_ps(z, _mm256_broadcast_ss(sphere + 2)));
-    const __m256 wy = _mm256_add_ps(_mm256_mul_ps(w, one), _mm256_mul_ps(y, _mm256_broadcast_ss(sphere + 1)));
+    const __m256 wy = _mm256_add_ps(_mm256_add_ps(w, zero), _mm256_mul_ps(y, _mm256_broadcast_ss(sphere + 1)));
     const __m256 negative = _mm256_sub_ps(zero, _mm256_add_ps(xz, wy));
     const __m256 dx = _mm256_mul_ps(_mm256_max_ps(_mm256_sub_ps(zero, x), x), _mm256_broadcast_ss(extent_xyz + 0));
     const __m256 dy = _mm256_mul_ps(_mm256_max_ps(_mm256_sub_ps(zero, y), y), _mm256_broadcast_ss(extent_xyz + 1));

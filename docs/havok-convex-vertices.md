@@ -1,4 +1,4 @@
-# Havok convex hull support queries (P0167)
+# Havok convex hull support queries (P0167, P0181)
 
 At `00c693e0`, the game returns the vertex farthest along a direction, with
 its integer ID bits in the fourth lane. The name `supporting_vertex` is a
@@ -33,8 +33,12 @@ between those winners, always keeping the left side on a tie or unordered
 comparison. This can favor a larger ID. For example, vertex 12 beats vertex
 9 when both tie for the largest finite projection.
 
-Up to 12 groups use a four-lane scan because the stream merge costs more
-than it saves on short hulls. Counts above 2^29 groups also use four lanes
+Up to nine groups keep all four winning vertices in registers. P0181
+tracks just four scores and IDs for 10 to 12 groups and reads the winning
+vertex after reduction. This saves three coordinate blends per iteration
+and avoids merging two streams. Smaller shapes can lose time waiting for
+that last load through the transformed-shape caller. Above 12 groups the
+eight-lane scan takes over. Counts above 2^29 groups use four lanes
 to keep the signed ID comparison in the merge valid. This preserves the
 original wrapping ID arithmetic without adding a count limit.
 
@@ -112,3 +116,26 @@ median of three runs and their range. The small differences at 52 and
 | 256 | 1.32× | 1.26–1.35× |
 | 512 | 1.48× | 1.42–1.50× |
 | 1024 | 1.61× | 1.53–1.67× |
+
+
+## Mid-size hulls (P0181)
+
+The tables above describe P0167. The measurements below compare the two
+enhanced versions directly, using the same probe timing functions with
+the old source from `91ea77b` and the new source compiled separately.
+On an AMD EPYC 9V74 VM at `-O2 -ffp-contract=off`, each cell spans two
+runs of paired median speedups (old time / new time). Each run randomized
+the order over 41 rounds for the direct query and 51 for the transformed
+caller. GCC 14 used `-fno-gnu-unique` in the parent benchmark to isolate
+the two libraries' function registries.
+
+| Vertices | Direct GCC 14 | Direct Clang 19 | Parent GCC 14 | Parent Clang 19 |
+|---:|---:|---:|---:|---:|
+| 40 | 1.250–1.294× | 1.119–1.122× | 1.013–1.015× | 0.988–1.002× |
+| 44 | 1.243–1.278× | 1.132–1.146× | 1.025–1.027× | 0.991–1.000× |
+| 48 | 1.257× | 0.976–1.048× | 1.040× | 1.005–1.031× |
+
+The dependent parent call shows much smaller gains and some slowdowns.
+Live hull sizes and query frequency remain unknown. Both compilers passed
+the `run_geometry.py --stress --o3` checks for `havok_convex` (500,000
+cases) and `havok_transformed_hull` (4,194,304 queries) against the original.

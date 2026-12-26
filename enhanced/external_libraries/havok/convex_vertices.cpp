@@ -48,8 +48,9 @@ HULL_AVX2 D1_GAME_ABI void supporting_vertex_paired(
     const auto& first = groups[0];
     const auto d = *direction;
     const int32_t n = shape->count;
-    // Four lanes cost less to reduce on short hulls. Keep IDs in signed range for the stream merge.
-    if (n <= 12 || n > 0x20000000) {
+    // Very short hulls avoid a second load of the winning coordinates.
+    // Large counts need the coordinates too: IDs wrap and scan uses a signed comparison.
+    if (n <= 9 || n > 0x20000000) {
         Four best{project(d, first), first.x, first.y, first.z, _mm_castsi128_ps(_mm_setr_epi32(0, 1, 2, 3))};
         auto index = _mm_setr_epi32(0, 1, 2, 3);
         for (int32_t i = 1; i < n; ++i) {
@@ -74,7 +75,21 @@ HULL_AVX2 D1_GAME_ABI void supporting_vertex_paired(
         return;
     }
     Best best{project(d, first), _mm_castsi128_ps(_mm_setr_epi32(0, 1, 2, 3))};
-    best = scan(groups, n, d, best);
+    // P0181. Short hulls save three coordinate blends per group and avoid the
+    // two-stream merge. Both scans read back just the winning vertex.
+    if (n <= 12) {
+        auto index = _mm_castps_si128(best.ids);
+        #pragma GCC unroll 2
+        for (int32_t i = 1; i < n; ++i) {
+            const auto dots = project(d, groups[i]);
+            const auto better = _mm_cmplt_ps(best.dots, dots);
+            index = _mm_add_epi32(index, _mm_set1_epi32(4));
+            best.ids = _mm_blendv_ps(best.ids, _mm_castsi128_ps(index), better);
+            best.dots = _mm_max_ps(dots, best.dots);
+        }
+    } else {
+        best = scan(groups, n, d, best);
+    }
     const auto other = shuffle<0xb1>(best.dots);
     const auto diff = _mm_cmplt_ps(best.dots, other);
     const auto which = _mm_blendv_ps(best.ids, shuffle<0xb1>(best.ids), diff);
