@@ -48,17 +48,17 @@ void Pipelines::prepare(const gfx::VsWrapper* vertex, const void* pixel, const L
                         const NativeFixedState& state, Formats attachments, bool rectangle, Bias bias) {
     const auto& shader = nb::engine_shader_desc(reinterpret_cast<const uint8_t*>(vertex), true);
     if (!shader.code || !nb::fixed_semantics(shader)) throw std::invalid_argument("unlinked DX12 shader");
-    resolve({variant(nb::shader_content(shader), true, 0, 0, &layout), pixel ? package_key(pixel, false) : 0, layout.id,
+    resolve({variant(nb::shader_content(shader), true, 0, 0, 0, &layout), pixel ? package_key(pixel, false) : 0, layout.id,
              state, attachments, rectangle, bias}, layout, state);
 }
 // The engine also constructs combinations dynamically. Resolve them from
 // immutable DXIL with the actual formats. No object pointers survive a bind.
-uint64_t Pipelines::variant(uint64_t content, bool vertex, UINT volumes, UINT cubes, const Layout* layout) const {
+uint64_t Pipelines::variant(uint64_t content, bool vertex, UINT volumes, UINT cubes, UINT stencil, const Layout* layout) const {
     if (!content) return 0;
     nb::ShaderVariant variant;
     const auto flat = nb::shader_key(content, vertex, variant, true, 0);
     const bool integers = layout && (layout->uint_elements | layout->sint_elements);
-    if (!integers && !(volumes | cubes)) return flat;
+    if (!integers && !(volumes | cubes | stencil)) return flat;
     const auto& program = programs.get(flat, vertex);
     // Vertex declarations are indexed by fetch element. Shader masks are
     // indexed by input location, which need not follow declaration order.
@@ -73,7 +73,10 @@ uint64_t Pipelines::variant(uint64_t content, bool vertex, UINT volumes, UINT cu
     const UINT used = program.header.textures;
     volumes &= used;
     cubes &= used;
-    if (!(volumes | cubes | variant.uint_in | variant.sint_in)) return flat;
+    stencil &= used;
+    if (!(volumes | cubes | stencil | variant.uint_in | variant.sint_in)) return flat;
+    for (; stencil; stencil &= stencil - 1)
+        variant.kinds[std::countr_zero(stencil)] = 1;
     for (; cubes; cubes &= cubes - 1)
         variant.dims[std::countr_zero(cubes)] = gcn::TexDim::Cube;
     for (; volumes; volumes &= volumes - 1)
@@ -123,7 +126,7 @@ const Pipeline& Pipelines::resolve(const PipelineKey& key, const Layout& layout,
     D3D12_SHADER_BYTECODE pixel{};
     if (ps) pixel = {ps->code.data(), ps->code.size()};
     auto pso = device.pipeline({vs.code.data(), vs.code.size()}, pixel,
-                               {inputs.data(), n}, state, key.formats, gs, key.bias);
+                               {inputs.data(), n}, state, key.formats, gs, key.bias, key.assembly);
     return entries.emplace(key, Pipeline{std::move(pso), requirements, vertices, instances}).first->second;
 }
 
@@ -184,7 +187,7 @@ void Context::begin_list() {
     if (current_list) throw std::logic_error("nested DX12 command list");
     current_list = &device.open_list();
     if (fixed.flags & NativeFixedState::DepthBounds) depth_bounds(min_depth, max_depth);
-    if (has_viewport) current_list->list->RSSetViewports(1, &vp);
+    if (has_viewport) viewport(vp);
     dirty = used != 0;
     bindings.dirty = bindings.images | bindings.samplers;
 }
@@ -216,7 +219,10 @@ void Context::end_pass() {
 void Context::viewport(D3D12_VIEWPORT value) {
     vp = value;
     has_viewport = true;
-    if (current_list) current_list->list->RSSetViewports(1, &vp);
+    if (current_list) {
+        current_list->viewport = value;
+        current_list->list->RSSetViewports(1, &vp);
+    }
 }
 // Every GPU address here belongs to the recording frame. Saving a view
 // copies only immutable bindings. It never shares an allocator or cursor.
@@ -284,6 +290,7 @@ void Context::stream(UINT slot, const Buffer& vb, UINT offset, UINT vertices) {
 }
 void Context::indices(const Buffer& ib, bool wide) {
     if (!ib.resource || ib.bytes % (wide ? 4 : 2)) throw std::invalid_argument("invalid DX12 index buffer");
+    mesh.index_data = ib.index_data.empty() ? nullptr : ib.index_data.data();
     mesh.indices = {ib.resource->GetGPUVirtualAddress(), ib.bytes, wide ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT};
 }
 void* Context::allocate(UINT stage, UINT slot, UINT bytes) {
@@ -320,19 +327,20 @@ void Context::draw(UINT primitive, UINT first, UINT count, UINT instances, bool 
     if (!vs) throw std::logic_error("incomplete DX12 draw bindings");
     const bool quads = primitive == 7;
     const bool rect = primitive == 6;
-    if (primitive != 3 && !rect && !quads) throw std::invalid_argument("unsupported DX12 topology");
-    if (quads && (indexed || count % 4 || count / 4 > quad_capacity || first > INT_MAX))
+    const auto mode = assembly(primitive, indexed, mesh.indices.Format == DXGI_FORMAT_R32_UINT);
+    if (quads && (count % 4 || (!indexed && first > INT_MAX)))
         throw std::invalid_argument("bad DX12 quad range");
     begin_pass();
     auto& cmd = commands();
-    if (!selected || rect != selected_rect) {
+    if (!selected || rect != selected_rect || mode != selected_assembly) {
         // Fullscreen vertex-ID draws do not have a vertex declaration.
         static const Layout empty{};
         const auto& input = layout ? *layout : empty;
-        const auto vertex = pipelines.variant(vs, true, bindings.volumes & 0xffff, bindings.cubes & 0xffff, &input);
-        const auto pixel = pipelines.variant(ps, false, bindings.volumes >> 16, bindings.cubes >> 16);
-        selected = &pipelines.resolve({vertex, pixel, input.id, fixed, cmd.formats, rect, bias}, input, fixed);
+        const auto vertex = pipelines.variant(vs, true, bindings.volumes & 0xffff, bindings.cubes & 0xffff, bindings.stencil & 0xffff, &input);
+        const auto pixel = pipelines.variant(ps, false, bindings.volumes >> 16, bindings.cubes >> 16, bindings.stencil >> 16);
+        selected = &pipelines.resolve({vertex, pixel, input.id, fixed, cmd.formats, rect, bias, mode}, input, fixed);
         selected_rect = rect;
+        selected_assembly = mode;
     }
     const auto& pipeline = *selected;
     bindings.require(pipeline.resources, used);
@@ -373,12 +381,12 @@ void Context::draw(UINT primitive, UINT first, UINT count, UINT instances, bool 
     }
     if (feedback) {
         auto words = bindings.words;
-        UINT views[4]{};
+        std::array<UINT, 7> views{};
         for (auto mask = feedback; mask; mask &= mask - 1) {
             auto& word = words[std::countr_zero(mask)];
             const auto& active = cmd.active_views;
             const auto index = std::find(active.begin(), active.end(), word & 0xffff) - active.begin();
-            if (index >= 4) throw std::logic_error("DX12 depth feedback requires a read-only depth view");
+            if (index >= 7) throw std::logic_error("invalid DX12 feedback attachment");
             if (!views[index]) views[index] = device.snapshot(cmd, UINT(index));
             word = (word & 0xffff0000u) | views[index];
         }
@@ -395,7 +403,7 @@ void Context::draw(UINT primitive, UINT first, UINT count, UINT instances, bool 
         bindings.dirty = 0;
     }
     device.stencil_ref(cmd, fixed.stencil_ref);
-    device.draw(cmd, pipeline.pso.Get(), input, count, instances, first, indexed, quads);
+    device.draw(cmd, pipeline.pso.Get(), input, count, instances, first, indexed, primitive);
 }
 }
 
@@ -530,6 +538,9 @@ void native_ctx_texture(uint64_t dev, uint32_t stage, uint32_t slot, const void*
     const auto ref = target_name(texture);
     const auto id = ref ? c.device.target_view(ref) : texture ? c.device.descriptor(dx12::Texture::read(texture)) : 0;
     const UINT bit = 1u << dx12::slot_index(stage, slot);
+    const UINT stencil = (ref & dx12::Device::stencil_plane) ? bit : 0;
+    if ((c.bindings.stencil & bit) != stencil) c.selected = nullptr;
+    c.bindings.stencil = (c.bindings.stencil & ~bit) | stencil;
     const UINT cube = !ref && id && c.device.cube(id) ? bit : 0;
     if ((c.bindings.cubes & bit) != cube) c.selected = nullptr;
     c.bindings.cubes = (c.bindings.cubes & ~bit) | cube;
@@ -565,7 +576,7 @@ void native_ctx_sampler(uint64_t dev, uint32_t stage, uint32_t slot, const void*
 }
 void native_ctx_textures_clear(uint64_t dev) {
     auto& c = Context::current(dev);
-    if (c.bindings.volumes || c.bindings.cubes) c.selected = nullptr;
+    if (c.bindings.volumes || c.bindings.cubes || c.bindings.stencil) c.selected = nullptr;
     c.bindings = {};
 }
 void native_bind_constants(uint64_t dev, uint32_t stage, uint32_t slot, const void* data, uint32_t bytes) {

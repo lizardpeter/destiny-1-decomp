@@ -168,7 +168,15 @@ The Windows test records one view and three worker lists. It exercises
 ring wraparound, reverse recording, inherited bindings, stale views,
 texture replacement, split BC1 uploads, inline triangles, quads, clear
 masks, flip events and completion labels. The host tests independently
-exercise ring gaps, duplicate records, quad indices and texture layouts.
+exercise ring gaps, duplicate records, index expansion and texture layouts.
+
+The engine selects point lists, line lists and strips, triangle lists,
+fans and strips, rectangles and quads. Strip pipelines use the bound index
+width for restart. Fans expand to triangles with a new anchor after each
+restart. Indexed quads use the engine's original vertex indices. The
+backend retains a CPU copy of each index buffer for these expansions.
+The expanded indices live in a fence-owned upload page. Ordinary quad
+draws still use the shared GPU index buffer.
 
 ## Render passes and visibility
 
@@ -181,7 +189,12 @@ matching surfaces including depth/stencil. Region copies require matching
 color formats. When a sampled texture aliases an active offscreen color target, the
 device copies its contents to a private texture before the draw. Slots
 that alias the same target share a copy. The next draw restores the
-original bindings. Depth feedback and sampling the display are unsupported.
+original bindings. Depth and stencil feedback copy the whole depth resource
+and use separate float and unsigned shader views. Display sampling copies
+the back buffer into the frame's gamma source before the consuming draw.
+Masked stencil clears draw a fullscreen triangle with color writes disabled.
+The Windows fixture checks the preserved stencil bits and exercises the
+feedback copies. Real scene output still requires validation on Windows.
 
 Package version 2 stores vertex output masks. Rebuild older packages.
 The compiler generates one geometry shader per distinct output mask for
@@ -233,8 +246,7 @@ Resource publication is serialized with upload submission. Resources
 released while recording remain alive through their frame fence.
 
 The separate startup check only covers three packages and built-ins.
-Tessellation, remapped package handles, depth feedback,
-array and stencil-plane sampling and partial stencil clears need further
+Tessellation, remapped package handles and array sampling still require
 work or verification. Depth bounds require adapter support. Missing
 variants fail explicitly. Validate actual game frames and level changes
 on Windows before treating this as a gameplay release.

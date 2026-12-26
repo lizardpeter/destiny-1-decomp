@@ -29,6 +29,40 @@ void Device::prepare_gamma() {
     check(gpu->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&gamma_pipeline)));
 }
 
+// D3D12 clear commands always replace all stencil bits. A depth-only
+// fullscreen draw applies the engine's write mask without touching color.
+void Device::clear_stencil(Commands& c, uint8_t value, uint8_t mask) {
+    ID3D12PipelineState* clear;
+    {
+        std::lock_guard lock(clear_creation);
+        auto& state = masked_clear[mask];
+        if (!state) {
+            NativeFixedState s{};
+            s.flags = NativeFixedState::StencilTest;
+            s.stencil_write_mask = mask;
+            s.front_ops = s.back_ops = 2 << 4; // pass: replace
+            s.front_zfail_cmp = s.back_zfail_cmp = 7 << 4; // always
+            state = pipeline({gamma_vs, sizeof gamma_vs}, {}, {}, s, Formats{{}, true}, {}, {}, Assembly::Triangles);
+        }
+        clear = state.Get();
+    }
+    const auto* t = target(c.targets.depth);
+    const UINT w = t ? t->width : width, h = t ? t->height : height;
+    const D3D12_VIEWPORT full{0, 0, float(w), float(h), 0, 1};
+    const D3D12_RECT bounds{0, 0, LONG(w), LONG(h)}, previous{0, 0, LONG(width), LONG(height)};
+    c.list->OMSetRenderTargets(0, nullptr, FALSE, &c.ds);
+    c.list->RSSetViewports(1, &full);
+    c.list->RSSetScissorRects(1, &bounds);
+    c.list->SetPipelineState(clear);
+    c.list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    c.list->OMSetStencilRef(value);
+    c.list->DrawInstanced(3, 1, 0, 0);
+    c.list->OMSetRenderTargets(c.formats.count(), c.rt, FALSE, &c.ds);
+    c.list->RSSetViewports(1, &c.viewport);
+    c.list->RSSetScissorRects(1, &previous);
+    // The regular draw binds its pipeline, topology and stencil reference.
+}
+
 void Device::draw_overlays(Frame& frame) {
     auto& notices = ng::notices();
     auto panel = notices.panel();
@@ -44,7 +78,7 @@ void Device::draw_overlays(Frame& frame) {
         const UINT w = picture->pixels_w, h = picture->pixels_h;
         if (!w || !h || w > 16384 || h > 16384 || picture->rgba.size() != size_t(w) * h * 4)
             throw std::invalid_argument("invalid DX12 overlay dimensions");
-        const UINT index = gcn::kMaxBindlessViews - count * (max_targets + 4) + current * 3 + layer;
+        const UINT index = gcn::kMaxBindlessViews - count * (2 * max_targets + 4) + current * 3 + layer;
         if (cache.picture != picture) {
             // This frame's fence retired before begin(). Other back buffers
             // retain independent textures, descriptors and upload lifetimes.
@@ -98,11 +132,14 @@ void Device::draw_overlays(Frame& frame) {
     draw(2, sheet, sheet ? ng::sheet_place(sheet->w, sheet->h, width, height) : ng::NoticePlace{});
 }
 
-void Device::apply_gamma(Frame& frame) {
-    const float exponent = gamma.load(std::memory_order_relaxed);
-    if (exponent == 1.0f) return;
-    const UINT slot = gcn::kMaxBindlessViews - count * (max_targets + 1) + current;
-    constexpr auto read = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+UINT Device::display_view() const {
+    return gcn::kMaxBindlessViews - count * (2 * max_targets + 1) + current;
+}
+// Reuse the frame's gamma source for game draws that sample the display.
+// Each copy and its consumer run in sequence on the same direct queue.
+void Device::copy_display(Frame& frame, ID3D12GraphicsCommandList* list) {
+    const UINT slot = display_view();
+    constexpr auto read = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
     if (!frame.gamma_source) {
         auto desc = frame.target->GetDesc();
         desc.Flags = D3D12_RESOURCE_FLAG_NONE;
@@ -113,7 +150,6 @@ void Device::apply_gamma(Frame& frame) {
         view.ptr += slot * gpu->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         gpu->CreateShaderResourceView(frame.gamma_source.Get(), nullptr, view);
     }
-    auto* list = frame.tail.Get();
     D3D12_RESOURCE_BARRIER barriers[2]{};
     barriers[0].Transition = {frame.target.Get(), 0, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE};
     barriers[1].Transition = {frame.gamma_source.Get(), 0, read, D3D12_RESOURCE_STATE_COPY_DEST};
@@ -121,6 +157,13 @@ void Device::apply_gamma(Frame& frame) {
     list->CopyResource(frame.gamma_source.Get(), frame.target.Get());
     for (auto& b : barriers) std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
     list->ResourceBarrier(2, barriers);
+}
+void Device::apply_gamma(Frame& frame) {
+    const float exponent = gamma.load(std::memory_order_relaxed);
+    if (exponent == 1.0f) return;
+    const UINT slot = display_view();
+    auto* list = frame.tail.Get();
+    copy_display(frame, list);
     ID3D12DescriptorHeap* heaps[]{views.Get()};
     list->SetDescriptorHeaps(1, heaps);
     list->SetGraphicsRootSignature(root.Get());

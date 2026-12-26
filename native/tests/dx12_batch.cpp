@@ -149,6 +149,38 @@ int main() {
         constexpr unsigned corners[] = {0, 1, 2, 0, 2, 3};
         CHECK(indices[i] == (i / 6) * 4 + corners[i % 6]);
     }
+    constexpr uint32_t expected[] = {7, 14, 8, 21, 9, 9, 21, 28};
+    for (uint32_t type = 0; type < 8; ++type) {
+        CHECK(vertex_count(type, 7) == expected[type]);
+        CHECK(!vertex_count(type, 0));
+    }
+    CHECK(assembly(0, false, false) == Assembly::Points);
+    CHECK(assembly(2, false, true) == Assembly::Lines);
+    CHECK(assembly(2, true, false) == Assembly::Lines16);
+    CHECK(assembly(5, true, true) == Assembly::Triangles32);
+    CHECK(assembly(5, true, false) == Assembly::Triangles16);
+    CHECK(assembly(7, true, true) == Assembly::Triangles);
+    CHECK(refused([] { assembly(8, false, false); }));
+    CHECK(refused([] { expanded_capacity(true, UINT32_MAX); }));
+    CHECK(refused([] { expanded_capacity(false, 7); }));
+    const uint16_t fan[] = {9, 10, 11, 12, 65535, 8, 65535, 14, 15, 16};
+    const uint32_t wide[] = {99999, 65535, 2, UINT32_MAX, 1, 2, 3};
+    const uint32_t corners[] = {7, 3, 8, 6};
+    uint32_t output[24]{};
+    auto bytes = [](const auto* p) { return reinterpret_cast<const uint8_t*>(p); };
+    CHECK(expand_triangles<uint16_t>(output, bytes(fan), 10, true) == 9);
+    const uint32_t f[] = {9,10,11,9,11,12,14,15,16};
+    CHECK(std::equal(f, f + 9, output));
+    CHECK(expand_triangles<uint32_t>(output, bytes(wide), 7, true) == 6);
+    const uint32_t w[] = {99999,65535,2,1,2,3};
+    CHECK(std::equal(w, w + 6, output));
+    CHECK(expand_triangles<uint32_t>(output, bytes(corners), 4, false) == 6);
+    const uint32_t q[] = {7,3,8,7,8,6};
+    CHECK(std::equal(q, q + 6, output));
+    CHECK(expand_triangles<uint16_t>(output, nullptr, 4, true) == 6);
+    const uint32_t seq[] = {0,1,2,0,2,3};
+    CHECK(std::equal(seq, seq + 6, output));
+    CHECK(refused([&] { expand_triangles<uint32_t>({}, bytes(corners), 4, false); }));
     CHECK(vertex_count(3, 7) == 21 && vertex_count(7, 7) == 28);
     CHECK(refused([] { vertex_count(7, INT32_MAX); }));
     CHECK(refused([] { vertex_count(3, -1); }));

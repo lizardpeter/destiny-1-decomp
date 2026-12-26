@@ -39,7 +39,7 @@ public:
         if (!vs || (!ps && pair.pixel != UINT32_MAX)) throw std::invalid_argument("unloaded DX12 material shader");
         prepare(vs, ps, layout, state, attachments, rectangle, bias);
     }
-    uint64_t variant(uint64_t content, bool vertex, UINT volumes, UINT cubes, const Layout* layout = nullptr) const;
+    uint64_t variant(uint64_t content, bool vertex, UINT volumes, UINT cubes, UINT stencil, const Layout* layout = nullptr) const;
     const Pipeline& resolve(const PipelineKey&, const Layout&, const NativeFixedState&) const;
     const Pipeline& get(const PipelineKey& key) const { std::shared_lock guard(lock); return entries.at(key); }
     size_t size() const { std::shared_lock guard(lock); return entries.size(); }
@@ -89,7 +89,7 @@ struct Context {
     Context& operator=(const Context&) = delete;
     static Context& current(uint64_t owner);
     void stream(UINT slot, const Buffer&, UINT offset, UINT vertices);
-    void clear_indices() { mesh.indices = {}; }
+    void clear_indices() { mesh.indices = {}; mesh.index_data = nullptr; }
     void indices(const Buffer&, bool wide);
     void draw(UINT primitive, UINT first, UINT count, UINT instances, bool indexed,
               const void* vertices = nullptr, UINT stride = 0);
@@ -103,6 +103,7 @@ struct Context {
     uint64_t vs = 0, ps = 0, vertex_generation = 0, pixel_generation = 0;
     const Pipelines& pipelines;
     bool selected_rect = false;
+    Assembly selected_assembly = Assembly::Triangles;
     const Pipeline* selected = nullptr;
     NativeFixedState fixed{};
     Bindings bindings;

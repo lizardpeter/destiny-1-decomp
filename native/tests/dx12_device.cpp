@@ -275,7 +275,23 @@ int main(int argc, char** argv) try {
                     d1::device_list_begin(uint64_t(&engine));
                     d1::device_list_inherit(uint64_t(&engine), uint64_t(&saved));
                     d1::device_list_new_pass(uint64_t(&engine));
-                    if (!pass) d1::native_clear(uint64_t(&engine), 0xcc, {{0,0,(i == 5 || i == 10) ? 0.5f : 1.0f,1}, 1, 17, 255});
+                    if (!pass) {
+                        d1::native_clear(uint64_t(&engine), 0xcc, {{0,0,(i == 5 || i == 10) ? 0.5f : 1.0f,1}, 1, 16, 255});
+                        // The low nibble becomes one. The high nibble must survive for pass 1.
+                        d1::native_clear(uint64_t(&engine), 0x80, {{}, 1, 1, 15});
+                        if (offscreen) {
+                            const auto side = uint16_t(size);
+                            const auto stencil = d1::native_render_target_view({3,side,side,1,true,0x204704,0},
+                                                                              d1::NativeTargetSource::Stencil);
+                            auto& cmd = Context::current(uint64_t(&engine)).commands();
+                            const auto depth_copy = device.snapshot(cmd, 4);
+                            const auto stencil_copy = device.snapshot(cmd, 5);
+                            if (device.snapshot(cmd, 6) != device.target_view(dest))
+                                throw std::logic_error("wrong display snapshot view");
+                            if (device.target_view(stencil) != cmd.active_views[5] || depth_copy == stencil_copy)
+                                throw std::logic_error("depth and stencil views alias");
+                        }
+                    }
                     gfx::set_vertex_layout_enhanced(&engine, layout.get());
                     gfx::set_vs_enhanced(&engine, vertex);
                     if (pass == 1) {
@@ -312,6 +328,8 @@ int main(int argc, char** argv) try {
                         // Wrong stencil reference must reject yellow.
                         gfx::set_ps_enhanced(&engine, solid);
                         gfx::draw_enhanced(&engine, 3, 3);
+                        for (unsigned prim : {0u, 1u, 2u, 5u})
+                            gfx::draw_indexed_enhanced(&engine, prim, 0, 1, 3);
                     } else if (pass == 1) {
                         if (i == 11) {
                             const std::array<uint32_t, 8> feedback{gfx::native_target_mark(extra)};
@@ -321,6 +339,7 @@ int main(int argc, char** argv) try {
                         }
                         gfx::set_ps_enhanced(&engine, i & 1 ? textured : solid);
                         if (i == 2) d1::native_draw_fullscreen(uint64_t(&engine), 0);
+                        else if (i == 3 || i == 9) gfx::draw_indexed_enhanced(&engine, 4, 0, 1, 3);
                         else if (i == 4) d1::native_draw_inline(uint64_t(&engine), 3, 1, positions, sizeof positions[0], 0);
                         else if (i == 5) d1::native_draw_quads(uint64_t(&engine), 3, 0, 1, 0);
                         else if (i == 10) {

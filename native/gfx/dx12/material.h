@@ -1,5 +1,6 @@
 #pragma once
 #include "library.h"
+#include "primitives.h"
 #include "targets.h"
 #include "../content_hash.h"
 #include "../../src/native_fixed_state.h"
@@ -12,9 +13,10 @@ struct PipelineKey {
     std::array<uint8_t, sizeof(NativeFixedState)> state;
     Formats formats;
     bool rectangle;
+    Assembly assembly;
     Bias bias;
-    PipelineKey(uint64_t v, uint64_t p, uint64_t l, NativeFixedState s, Formats f = {}, bool rect = false, Bias b = {})
-        : vertex(v), pixel(p), layout(l), formats(f), rectangle(rect), bias(s.flags & NativeFixedState::DepthBias ? b : Bias{}) {
+    PipelineKey(uint64_t v, uint64_t p, uint64_t l, NativeFixedState s, Formats f = {}, bool rect = false, Bias b = {}, Assembly mode = Assembly::Triangles)
+        : vertex(v), pixel(p), layout(l), formats(f), rectangle(rect), assembly(mode), bias(s.flags & NativeFixedState::DepthBias ? b : Bias{}) {
         s.stencil_ref = s.stencil_writes = 0;
         std::fill_n(s.pad, sizeof s.pad, 0);
         s.write_mask &= (1u << (4 * formats.count())) - 1;
@@ -25,7 +27,7 @@ struct PipelineKey {
         size_t operator()(const PipelineKey& k) const {
             auto h = hash_bytes(k.state.data(), k.state.size(), mix(mix(k.vertex, k.pixel), k.layout));
             h = mix(h, uint64_t(k.bias.slope_bits) << 32 | uint32_t(k.bias.units));
-            return hash_bytes(k.formats.colors.data(), sizeof k.formats.colors, mix(h, k.formats.depth | unsigned(k.rectangle) << 1));
+            return hash_bytes(k.formats.colors.data(), sizeof k.formats.colors, mix(h, k.formats.depth | unsigned(k.rectangle) << 1 | unsigned(k.assembly) << 2));
         }
     };
 };
@@ -46,7 +48,7 @@ inline unsigned slot_index(unsigned stage, unsigned slot) {
 
 struct Bindings {
     std::array<uint32_t, 32> words{};
-    uint32_t images = 0, samplers = 0, dirty = 0, volumes = 0, cubes = 0;
+    uint32_t images = 0, samplers = 0, dirty = 0, volumes = 0, cubes = 0, stencil = 0;
     void set(unsigned stage, unsigned slot, bool sampler, unsigned id, bool present) {
         const unsigned i = slot_index(stage, slot);
         if (id >= (sampler ? 1024u : 16384u)) throw std::out_of_range("DX12 descriptor index");

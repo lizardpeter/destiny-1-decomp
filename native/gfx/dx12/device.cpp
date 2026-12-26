@@ -192,6 +192,12 @@ Buffer Device::geometry(const void* source, UINT bytes, bool index) {
     Buffer result{{}, bytes};
     check(gpu->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST,
                                        nullptr, IID_PPV_ARGS(&result.resource)));
+    // Fans and indexed quads require source indices for expansion. The
+    // snapshot moves with the GPU buffer into frame-fenced retirement.
+    if (index) {
+        const auto* data = static_cast<const uint8_t*>(source);
+        result.index_data.assign(data, data + bytes);
+    }
     auto& list = frames[current].list;
     list->CopyBufferRegion(result.resource.Get(), 0, upload.resource.Get(), 0, bytes);
     D3D12_RESOURCE_BARRIER ready{};
@@ -216,6 +222,7 @@ struct BoundsStream {
     Part<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT, D3D12_INPUT_LAYOUT_DESC> inputs;
     Part<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, D3D12_RASTERIZER_DESC> raster;
     Part<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, D3D12_BLEND_DESC> blend;
+    Part<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_IB_STRIP_CUT_VALUE, D3D12_INDEX_BUFFER_STRIP_CUT_VALUE> cut;
     Part<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY, D3D12_PRIMITIVE_TOPOLOGY_TYPE> topology;
     Part<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS, D3D12_RT_FORMAT_ARRAY> colors;
     Part<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, DXGI_FORMAT> depth;
@@ -224,7 +231,7 @@ struct BoundsStream {
 }
 ComPtr<ID3D12PipelineState> Device::pipeline(D3D12_SHADER_BYTECODE vs, D3D12_SHADER_BYTECODE ps,
         std::span<const D3D12_INPUT_ELEMENT_DESC> inputs, const NativeFixedState& state, Formats formats,
-        D3D12_SHADER_BYTECODE gs, Bias bias) {
+        D3D12_SHADER_BYTECODE gs, Bias bias, Assembly mode) {
     using F = NativeFixedState;
     if (((state.flags & F::DepthBounds) && !formats.depth) ||
         (state.flags & F::CullBack && state.flags & F::CullFront))
@@ -279,7 +286,13 @@ ComPtr<ID3D12PipelineState> Device::pipeline(D3D12_SHADER_BYTECODE vs, D3D12_SHA
     }
     d.SampleMask = UINT_MAX;
     d.SampleDesc.Count = 1;
-    d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    d.PrimitiveTopologyType = mode == Assembly::Points ? D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT :
+        mode == Assembly::Lines || mode == Assembly::Lines16 || mode == Assembly::Lines32 ?
+        D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE : D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    if (mode == Assembly::Lines16 || mode == Assembly::Triangles16)
+        d.IBStripCutValue = D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFF;
+    if (mode == Assembly::Lines32 || mode == Assembly::Triangles32)
+        d.IBStripCutValue = D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFFFFFF;
     d.NumRenderTargets = formats.count();
     d.BlendState.IndependentBlendEnable = d.NumRenderTargets > 1;
     for (UINT i = 0; i < d.NumRenderTargets; ++i) {
@@ -300,6 +313,7 @@ ComPtr<ID3D12PipelineState> Device::pipeline(D3D12_SHADER_BYTECODE vs, D3D12_SHA
         stream.inputs.data = d.InputLayout;
         stream.raster.data = d.RasterizerState;
         stream.blend.data = d.BlendState;
+        stream.cut.data = d.IBStripCutValue;
         stream.topology.data = d.PrimitiveTopologyType;
         stream.colors.data.NumRenderTargets = d.NumRenderTargets;
         std::copy_n(d.RTVFormats, d.NumRenderTargets, stream.colors.data.RTFormats);
@@ -424,6 +438,7 @@ Commands& Device::open_list() {
     c.list->SetGraphicsRootSignature(root.Get());
     D3D12_VIEWPORT viewport{0, 0, float(width), float(height), 0, 1};
     D3D12_RECT scissor{0, 0, LONG(width), LONG(height)};
+    c.viewport = viewport;
     c.list->RSSetViewports(1, &viewport);
     c.list->RSSetScissorRects(1, &scissor);
     c.in_pass = false;
@@ -467,13 +482,12 @@ bool Device::finish_frame(engine::gfx::GfxGlobals& ring) {
 }
 
 void Device::clear(Commands& c, UINT mask, const float color[4], float depth, uint8_t stencil, uint8_t write_mask) {
-    if ((mask & 0x80) && write_mask && write_mask != 255)
-        throw std::invalid_argument("partial DX12 stencil clear needs a masked pass");
     for (UINT i = 0; i < c.formats.count(); ++i)
         if (mask & (4u << i)) c.list->ClearRenderTargetView(c.rt[i], color, 0, nullptr);
     if (!c.formats.depth) return;
     UINT flags = mask & 0x40 ? D3D12_CLEAR_FLAG_DEPTH : 0;
-    if ((mask & 0x80) && write_mask) flags |= D3D12_CLEAR_FLAG_STENCIL;
+    if ((mask & 0x80) && write_mask == 255) flags |= D3D12_CLEAR_FLAG_STENCIL;
+    else if ((mask & 0x80) && write_mask) clear_stencil(c, stencil, write_mask);
     if (flags) c.list->ClearDepthStencilView(c.ds, D3D12_CLEAR_FLAGS(flags), depth, stencil, 0, nullptr);
 }
 DXGI_FORMAT Device::texture_format(Surface s) {
@@ -504,7 +518,7 @@ bool Device::create_texture(void* object, UINT handle, const Surface& s, UINT vo
     ensure_upload();
     if (phase == Phase::Finished) throw std::logic_error("DX12 texture after submission");
     if (!object || !s.bytes() || handle == UINT_MAX) return false;
-    if (available.empty() && images.size() >= gcn::kMaxBindlessViews - count * (max_targets + 4)) return false;
+    if (available.empty() && images.size() >= gcn::kMaxBindlessViews - count * (2 * max_targets + 4)) return false;
     D3D12_RESOURCE_DESC d{};
     if (cube && (volume_depth || s.width != s.height)) return false;
     if (volume_depth > 2048 || (volume_depth && (s.blocks() || s.width > 2048 || s.height > 2048))) return false;
@@ -708,11 +722,32 @@ void Device::constants(Commands& commands, const std::array<D3D12_CONSTANT_BUFFE
     }
     commands.list->SetGraphicsRootDescriptorTable(3, address);
 }
-void Device::draw(Commands& commands, ID3D12PipelineState* pso, const Mesh& mesh, UINT n, UINT instances, UINT first, bool indexed, bool quads) {
+void Device::draw(Commands& commands, ID3D12PipelineState* pso, const Mesh& mesh, UINT n, UINT instances, UINT first, bool indexed, UINT primitive) {
     commands.list->SetPipelineState(pso);
-    commands.list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    static constexpr D3D12_PRIMITIVE_TOPOLOGY topologies[] = {
+        D3D_PRIMITIVE_TOPOLOGY_POINTLIST, D3D_PRIMITIVE_TOPOLOGY_LINELIST, D3D_PRIMITIVE_TOPOLOGY_LINESTRIP,
+        D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP,
+        D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST};
+    commands.list->IASetPrimitiveTopology(topologies[primitive]);
     commands.list->IASetVertexBuffers(0, mesh.stream_count, mesh.streams.data());
-    if (quads) {
+    if (primitive == 4 || (primitive == 7 && (indexed || n / 4 > quad_capacity))) {
+        const bool fan = primitive == 4;
+        const UINT capacity = expanded_capacity(fan, n);
+        if (!capacity) return;
+        if (indexed && !mesh.index_data) throw std::logic_error("missing DX12 index data");
+        if (!indexed && first > INT_MAX) throw std::out_of_range("DX12 base vertex");
+        const bool wide = mesh.indices.Format == DXGI_FORMAT_R32_UINT;
+        const auto* src = indexed ? mesh.index_data + size_t(first) * (wide ? 4 : 2) : nullptr;
+        D3D12_GPU_VIRTUAL_ADDRESS address;
+        auto* data = static_cast<uint32_t*>(transient(commands, capacity * 4, address));
+        std::span<uint32_t> out(data, capacity);
+        const UINT used = wide ? expand_triangles<uint32_t>(out, src, n, fan) :
+                                 expand_triangles<uint16_t>(out, src, n, fan);
+        if (!used) return;
+        const D3D12_INDEX_BUFFER_VIEW view{address, used * 4, DXGI_FORMAT_R32_UINT};
+        commands.list->IASetIndexBuffer(&view);
+        commands.list->DrawIndexedInstanced(used, instances, 0, indexed ? 0 : INT(first), 0);
+    } else if (primitive == 7) {
         const D3D12_INDEX_BUFFER_VIEW view{quad_indices.resource->GetGPUVirtualAddress(), quad_indices.bytes,
                                            DXGI_FORMAT_R16_UINT};
         commands.list->IASetIndexBuffer(&view);

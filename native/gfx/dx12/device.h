@@ -28,6 +28,7 @@ struct Buffer {
     ComPtr<ID3D12Resource> resource;
     UINT bytes;
     void* mapped = nullptr;
+    std::vector<uint8_t> index_data{};
 };
 struct TargetRead {
     Buffer storage;
@@ -39,6 +40,7 @@ struct Mesh {
     std::array<D3D12_VERTEX_BUFFER_VIEW, 4> streams{};
     UINT stream_count = 0;
     D3D12_INDEX_BUFFER_VIEW indices{};
+    const uint8_t* index_data = nullptr;
 };
 // Each direct list owns its allocator and upload pages until its frame's
 // fence signals. The device never redirects a shared command-list pointer.
@@ -50,7 +52,8 @@ struct alignas(64) Commands {
     Formats formats{};
     bool in_pass = false;
     D3D12_CPU_DESCRIPTOR_HANDLE rt[4]{}, ds{};
-    std::array<UINT, 5> active_views{};
+    std::array<UINT, 7> active_views{};
+    D3D12_VIEWPORT viewport{};
     struct Page { Buffer upload; uint8_t* mapped; };
     std::vector<Page> pages;
     UINT page = 0, offset = 0, slot = 0;
@@ -70,6 +73,8 @@ struct Device {
     std::atomic<float> gamma{1};
     CameraScenes scenes;
     static constexpr UINT count = 3;
+    // Target IDs are below 96. Bit 7 of a sampled reference selects its stencil plane.
+    static constexpr UINT stencil_plane = 0x80;
     static constexpr DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM;
     Device(HWND window, UINT width, UINT height, bool warp);
     ~Device();
@@ -81,7 +86,7 @@ struct Device {
     void retire(Buffer&& buffer);
     ComPtr<ID3D12PipelineState> pipeline(D3D12_SHADER_BYTECODE vs, D3D12_SHADER_BYTECODE ps,
                                        std::span<const D3D12_INPUT_ELEMENT_DESC> inputs, const NativeFixedState& state, Formats formats,
-                                       D3D12_SHADER_BYTECODE gs, Bias bias);
+                                       D3D12_SHADER_BYTECODE gs, Bias bias, Assembly assembly);
     void begin(const float clear[4], float depth = 1.0f, uint8_t stencil = 0);
     void ensure_upload();
     void release_pool(UINT pool);
@@ -127,7 +132,7 @@ struct Device {
     // One descriptor table per changed set. Buffers must remain alive
     // through frame completion. Pixel cb0 starts at slot 16.
     void constants(Commands& commands, const std::array<D3D12_CONSTANT_BUFFER_VIEW_DESC, 32>& table, uint32_t used);
-    void draw(Commands& commands, ID3D12PipelineState* pipeline, const Mesh& mesh, UINT indices, UINT instances, UINT first, bool indexed, bool quads);
+    void draw(Commands& commands, ID3D12PipelineState* pipeline, const Mesh& mesh, UINT indices, UINT instances, UINT first, bool indexed, UINT primitive);
     UINT64 present(bool vsync, Buffer* readback = nullptr, bool tear = true);
     void drain();
     void size(UINT& w, UINT& h) const { w = width; h = height; }
@@ -215,7 +220,12 @@ private:
     UINT64 serial = 0;
     UINT current = 0, width = 0, height = 0, flags = 0;
     ComPtr<ID3D12PipelineState> gamma_pipeline;
+    std::array<ComPtr<ID3D12PipelineState>, 256> masked_clear;
+    std::mutex clear_creation;
+    void clear_stencil(Commands&, uint8_t value, uint8_t mask);
     void prepare_gamma();
+    UINT display_view() const;
+    void copy_display(Frame&, ID3D12GraphicsCommandList*);
     void apply_gamma(Frame&);
     void draw_overlays(Frame&);
     void create_queries(Frame&);

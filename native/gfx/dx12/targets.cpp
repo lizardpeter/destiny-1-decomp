@@ -45,7 +45,7 @@ UINT Device::fill(UINT id, UINT w, UINT h, bool depth, UINT code, bool display, 
             t.surface.Reset();
             t.resource = frame.target.Get();
             t.cpu = frame.rtv;
-            t.srv = 0;
+            t.srv = display_view();
         } else if (!t.surface || w != t.width || h != t.height || depth != t.depth || code != t.code) {
             D3D12_RESOURCE_DESC d{};
             d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
@@ -78,6 +78,13 @@ UINT Device::fill(UINT id, UINT w, UINT h, bool depth, UINT code, bool display, 
             srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
             srv.Texture2D.MipLevels = 1;
             gpu->CreateShaderResourceView(t.resource, &srv, view);
+            if (depth) {
+                view.ptr -= count * max_targets * gpu->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+                srv.Format = DXGI_FORMAT_X32_TYPELESS_G8X24_UINT;
+                srv.Texture2D.PlaneSlice = 1;
+                srv.Shader4ComponentMapping = D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(1, 4, 4, 5);
+                gpu->CreateShaderResourceView(t.resource, &srv, view);
+            }
         }
         t.width = w;
         t.height = h;
@@ -96,23 +103,32 @@ UINT Device::fill(UINT id, UINT w, UINT h, bool depth, UINT code, bool display, 
 // queue agree on the boundary state. Reuse one private sibling per fill,
 // including when multiple workers record this same attachment in parallel.
 UINT Device::snapshot(Commands& c, UINT attachment) {
-    if (attachment >= 4 || !c.in_pass) throw std::logic_error("unsupported DX12 feedback plane");
+    if (attachment >= c.active_views.size() || !c.in_pass) throw std::logic_error("unsupported DX12 feedback plane");
     const auto pass = c.targets;
-    const auto* src = target(pass.colors[attachment]);
-    if (!src || src->display || src->depth) throw std::logic_error("unsampleable DX12 attachment");
+    if (attachment == 6) {
+        end_pass(c);
+        {
+            std::lock_guard guard(snapshot_creation);
+            copy_display(frames[current], c.list.Get());
+        }
+        begin_pass(c, pass);
+        return display_view();
+    }
+    const auto* src = target(attachment >= 4 ? pass.depth : pass.colors[attachment]);
+    if (!src || src->display || src->depth != (attachment >= 4)) throw std::logic_error("unsampleable DX12 attachment");
     std::atomic_ref saved(src->snapshot);
     auto ref = saved.load(std::memory_order_acquire);
     if (!ref) {
         std::lock_guard guard(snapshot_creation);
         ref = saved.load(std::memory_order_relaxed);
         if (!ref) {
-            ref = fill(src->ref & 255, src->width, src->height, false, src->code, false, 1, false);
+            ref = fill(src->ref & 255, src->width, src->height, src->depth, src->code, false, 1, false);
             saved.store(ref, std::memory_order_release);
         }
     }
     copy(c, src->ref, ref, nullptr);
     begin_pass(c, pass);
-    const auto view = target_view(ref);
+    const auto view = target_view(attachment == 5 ? ref | stencil_plane : ref);
     if (attachment == 1) {
         auto handle = views->GetGPUDescriptorHandleForHeapStart();
         handle.ptr += view * gpu->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -140,11 +156,15 @@ const Device::Target* Device::target(UINT ref) const {
     if (!index || f.pool[index - 1].ref != ref) return nullptr;
     return &f.pool[index - 1];
 }
-bool Device::bound(UINT ref) const { return target(ref) != nullptr; }
+bool Device::bound(UINT ref) const {
+    auto* t = target(ref & ~stencil_plane);
+    return t && (!(ref & stencil_plane) || t->depth);
+}
 UINT Device::target_view(UINT ref) const {
-    auto* t = target(ref);
-    if (!t || !t->srv) throw std::invalid_argument("DX12 target has no sampled view");
-    return t->srv;
+    auto* t = target(ref & ~stencil_plane);
+    if (!t || !t->srv || ((ref & stencil_plane) && !t->depth))
+        throw std::invalid_argument("DX12 target has no sampled view");
+    return t->srv - ((ref & stencil_plane) ? count * max_targets : 0);
 }
 
 // Lists enter and leave with every offscreen resource shader-readable.
@@ -163,6 +183,7 @@ void Device::begin_pass(Commands& c, const Attachments& a) {
     end_pass(c);
     c.targets = a;
     c.active_views = {};
+    c.active_views[6] = display_view();
     auto& frame = frames[current];
     c.formats.colors = {};
     c.formats.depth = a.depth != 0;
@@ -177,7 +198,7 @@ void Device::begin_pass(Commands& c, const Attachments& a) {
             if (!t || t->depth) throw std::logic_error("invalid DX12 color target");
             c.rt[i] = t->cpu;
             c.formats.colors[i] = t->code;
-            c.active_views[i] = t->srv;
+            if (!t->display) c.active_views[i] = t->srv;
         }
         for (UINT j = 0; j < i; ++j)
             if (a.colors[j] && c.rt[i].ptr == c.rt[j].ptr) throw std::logic_error("duplicate DX12 color target");
@@ -189,6 +210,7 @@ void Device::begin_pass(Commands& c, const Attachments& a) {
         if (!t || !t->depth) throw std::logic_error("invalid DX12 depth target");
         c.ds = t->cpu;
         c.active_views[4] = t->srv;
+        c.active_views[5] = t->srv - count * max_targets;
         barrier(c, t->resource, read_state, depth_state);
     }
     for (auto ref : a.colors)
@@ -235,9 +257,11 @@ uint32_t native_display_record(uint32_t index, uint32_t w, uint32_t h) {
 }
 uint32_t native_render_target_view(const NativeTargetFill& t, NativeTargetSource source) {
     if (source == NativeTargetSource::Memory) return native_render_target_filled(t);
-    if (source != NativeTargetSource::Target) throw std::invalid_argument("unsupported DX12 target plane");
+    if (source != NativeTargetSource::Target && source != NativeTargetSource::Stencil)
+        throw std::invalid_argument("unknown DX12 target plane");
     auto& dev = Context::active().device;
-    const auto ref = dev.current_fill(t.id);
+    auto ref = dev.current_fill(t.id);
+    if (source == NativeTargetSource::Stencil) ref |= dx12::Device::stencil_plane;
     dev.target_view(ref);
     return ref;
 }
