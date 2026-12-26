@@ -722,6 +722,7 @@ ps4-0133	00813310	matches	src/evil/shared/engine/source/engine/gfx/render_view.c
 ps4-0133	0082bd10	matches	src/evil/shared/engine/source/engine/gfx/shader_constants.cpp	stage_bind; tests/replay/verify_shader_constants.py (20,000 cases); its enhanced override (P0147) reached in Earth patrol
 ps4-0133	00f52c30	matches	src/external_libraries/umbra/frustum_query.cpp	query_frustum; tests/replay/verify_frustum_query.py (40,000 cases, mutation-checked); its enhanced override is P0149
 ps4-0133	01220cc0	matches	src/external_libraries/umbra/frustum_query.cpp	box_visible; tests/replay/verify_frustum_query.py (160,000 boxes, 0 to 22 planes, NaN)
+ps4-0133	00845f10	matches	src/evil/shared/engine/source/engine/gfx/mesh_draw.cpp	mesh_draw; tests/replay/verify_mesh_draw.py (20,000 meshes); its enhanced override (P0148) reached in Earth patrol
 ps4-0133	00f30690	matches	src/external_libraries/wwise/vorbis.cpp	floor_apply; tests/replay/verify_vorbis.py (40,000 cases; mutation-checked); its enhanced override (P0150) gives the same bits
 ps4-0133	00f30870	matches	src/external_libraries/wwise/vorbis.cpp	mdct_backward; tests/replay/verify_vorbis.py (28,000 cases, 64 to 4096 samples; mutation-checked); its enhanced override (P0150) gives the same bits
 ps4-0133	00f318c0	matches	src/external_libraries/wwise/vorbis.cpp	mdct_keep_right; tests/replay/verify_vorbis.py (20,000 cases; mutation-checked); its enhanced override (P0150) gives the same bits

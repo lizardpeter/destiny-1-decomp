@@ -226,7 +226,7 @@ assist. Settings in `d1-native.cfg`:
 
 Game controllers work through SDL's controller mapping (hot-plug supported). Any Vulkan 1.3 device works, including lavapipe.
 
-The x86-64 host CPU must support AVX, BMI1, MOVBE and LZCNT (Haswell / Zen or
+The x86-64 host CPU must support AVX2, BMI1, MOVBE and LZCNT (Haswell / Zen or
 newer).
 
 ## Status

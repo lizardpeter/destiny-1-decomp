@@ -1,0 +1,42 @@
+"""engine/gfx/mesh_draw.cpp (mesh_draw, 00845f10) against the original (native replay, replay.py), and its enhanced
+override (P0148).
+
+Random meshes: up to three sets of parts, up to 300 parts of up to 200 instances each, flags of every kind, materials
+and buffers shared by some parts, objects with and without a vertex stream of their own, every pass. All it calls are
+recorders. The original and both of ours must make the same calls with the same arguments in the same order, with the
+same matrix in place at each; the enhanced one writes an instance's matrix itself, where the original calls 0081fe10.
+"""
+import ctypes as C
+import struct
+import sys
+
+import replay
+
+FUNCTIONS = [("ps4-0133", "00845f10", "mesh_draw")]
+GFX = "evil/shared/engine/source/engine/gfx/"
+CALLEES = [0x82b940, 0x82b900, 0x12aa7c0, 0x844d00, 0x844e40, 0x82e420, 0x7deb70, 0x82b850, 0x82b8a0, 0x7dee30, 0x7dec20, 0x7e0f70,
+           0x7e10e0, 0x82cb90, 0x81fe10, 0x7e15d0, 0x7de460, 0x82b930, 0x82ba20]
+GUARD = 0x1a1f100
+CASES = 20000
+
+
+def main(eboot):
+    with replay.tempdir() as tmp:
+        lib = replay.build("mesh_draw_probe.cpp", tmp, [GFX + "mesh_draw.cpp", "../enhanced/" + GFX + "mesh_draw.cpp"], trap_native=True)
+        u64 = C.c_uint64
+        lib.probe_fn.restype = lib.probe_run.restype = u64
+        lib.probe_run.argtypes = [u64, u64, u64, C.POINTER(u64)]
+        lib.probe_report.restype = C.c_char_p
+        with replay.map_image(eboot) as mem:
+            for i, va in enumerate(CALLEES):
+                mem[va:va + 12] = b"\x48\xb8" + struct.pack("<Q", lib.probe_fn(i)) + b"\xff\xe0"
+            struct.pack_into("<Q", mem.view, GUARD, lib.probe_fn(len(CALLEES)))
+            draws = u64()
+            bad = lib.probe_run(mem.addr + 0x845f10, 13, CASES, C.byref(draws))
+            if bad:
+                raise AssertionError(f"mesh_draw case {bad - 1}: " + lib.probe_report().decode(errors="replace"))
+            print(f"mesh_draw: {CASES} meshes identical, faithful and enhanced ({draws.value} draws)", flush=True)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

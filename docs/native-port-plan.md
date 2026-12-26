@@ -1434,6 +1434,19 @@ engine's own code, 30% ours, 17% the kernel's (threads put to sleep and woken).
 
 What a real driver takes for its calls is not measured, nor what a frame waits for with more cores than two.
 
+Then the engine's own code, where SIMD or fetching ahead can help (P0148 to P0150, all to the bit the original's results):
+
+- `mesh_draw` (`00845f10`): a call looked at some 230 instances one by one to draw 22. Their flags are read 32 at a time,
+  and what the next draws need is fetched ahead. Its own time and that of the two small functions it took in: about 5%
+  of all CPU time before, 2.8% after.
+- Culling without occlusion ([visibility.md](visibility.md)): eight objects at a time.
+- Music and voices ([findings-log.md](findings-log.md), Vorbis): on the sound thread. In 300 s of the game with both decoders run
+  side by side, 88 million calls and no difference.
+
+The machine's speed changed by up to 20% from run to run, more than the gain, so parts are compared with a job nothing changed
+(`0023c9b0`), two runs each: the render jobs (`00810660`) took 1.49 and 1.57 of its time before, 1.45 and 1.43 after; the visibility job
+(`00838d50`) 0.28 before, 0.21 after. The sound thread took 1.2 and 1.7 ms a frame before, 0.92 and 0.98 after.
+
 ## No console surface layout (P0093)
 
 The console library's texture layout was still computed in three places, and nothing read the results but a memory size:
