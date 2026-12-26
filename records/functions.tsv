@@ -2790,3 +2790,4 @@ ps4-0133	000f74c0	matches	src/evil/shared/engine/source/engine/core/sync_handles
 ps4-0133	00c975c0	matches	src/external_libraries/havok/transform_chain.cpp	unwrap_transforms; tests/replay/verify_havok_transform.py (100,000 chains of depth 0 to 4, returned pointer and all output bytes, mutation-checked)
 ps4-0133	00c826a0	matches	src/external_libraries/havok/support_points.cpp	transform_vertices; tests/replay/verify_havok_support.py (30,000 cases, child arguments and all output bytes, mutation-checked)
 ps4-0133	00c829b0	matches	src/external_libraries/havok/support_points.cpp	transform_spheres; tests/replay/verify_havok_support.py (30,000 cases, child calls, returned pointer and overlapping buffers, mutation-checked)
+ps4-0133	0031d650	matches	src/evil/shared/engine/source/omaha/animation/bone_chain.cpp	fill_bone_chain; tests/replay/verify_bone_chain.py (20,000 bone ranges and 500 zero-mask cases against the executable, faithful and enhanced; mutation-checked)

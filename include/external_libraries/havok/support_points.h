@@ -3,9 +3,12 @@
 #pragma once
 
 #include "external_libraries/havok/platform.h"
-#include "external_libraries/havok/transform_chain.h"  // ordered vector add and mul
+#include "engine/math/ordered.h"
 
 namespace d1::havok::collision {
+
+using engine::ordered::add;
+using engine::ordered::mul;
 
 struct ConvexTransform {
     uint8_t unknown_00[0x18];
