@@ -722,3 +722,11 @@ ps4-0133	00813310	matches	src/evil/shared/engine/source/engine/gfx/render_view.c
 ps4-0133	0082bd10	matches	src/evil/shared/engine/source/engine/gfx/shader_constants.cpp	stage_bind; tests/replay/verify_shader_constants.py (20,000 cases); its enhanced override (P0147) reached in Earth patrol
 ps4-0133	00f52c30	matches	src/external_libraries/umbra/frustum_query.cpp	query_frustum; tests/replay/verify_frustum_query.py (40,000 cases, mutation-checked); its enhanced override is P0149
 ps4-0133	01220cc0	matches	src/external_libraries/umbra/frustum_query.cpp	box_visible; tests/replay/verify_frustum_query.py (160,000 boxes, 0 to 22 planes, NaN)
+ps4-0133	00f30690	matches	src/external_libraries/wwise/vorbis.cpp	floor_apply; tests/replay/verify_vorbis.py (40,000 cases; mutation-checked); its enhanced override (P0150) gives the same bits
+ps4-0133	00f30870	matches	src/external_libraries/wwise/vorbis.cpp	mdct_backward; tests/replay/verify_vorbis.py (28,000 cases, 64 to 4096 samples; mutation-checked); its enhanced override (P0150) gives the same bits
+ps4-0133	00f318c0	matches	src/external_libraries/wwise/vorbis.cpp	mdct_keep_right; tests/replay/verify_vorbis.py (20,000 cases; mutation-checked); its enhanced override (P0150) gives the same bits
+ps4-0133	00f318f0	matches	src/external_libraries/wwise/vorbis.cpp	mdct_unroll_lap; tests/replay/verify_vorbis.py (40,000 cases, every pair of sizes with a window; mutation-checked); its enhanced override (P0150) gives the same bits
+ps4-0133	00f329e0	matches	src/external_libraries/wwise/vorbis.cpp	book_entry; tests/replay/verify_vorbis.py (80,000 cases with the other three of its codebook; mutation-checked); its enhanced override (P0150) gives the same bits
+ps4-0133	00f32bd0	matches	src/external_libraries/wwise/vorbis.cpp	book_values; tests/replay/verify_vorbis.py (80,000 cases with the other three of its codebook; mutation-checked)
+ps4-0133	00f32d00	matches	src/external_libraries/wwise/vorbis.cpp	book_add; tests/replay/verify_vorbis.py (80,000 cases with the other three of its codebook; mutation-checked); its enhanced override (P0150) gives the same bits
+ps4-0133	00f32db0	matches	src/external_libraries/wwise/vorbis.cpp	book_add_stereo; tests/replay/verify_vorbis.py (80,000 cases with the other three of its codebook; mutation-checked); its enhanced override (P0150) gives the same bits

@@ -2902,3 +2902,38 @@ The slots (slot, offset, functions):
 - The camera's view angle comes from the zoom record of the unit (handle at +0x7b0 of the object at the unit's +0x68): +0x44 the angle it goes to, +0x64
   the one it comes from, +0x88 how far. `006befb0(dt, record)` works it out from `005270e0`, and runs only while a zoom is under way, so a changed
   setting showed at the next aim. `002d94f0` with the record's object doesn't make it run; the ends of `006beba0` and `006bfad0` call both.
+
+## 2026-12-25: Wwise's Vorbis decoder, and its floating-point part on AVX2 (P0150)
+
+- All music and speech is Wwise Vorbis. The decoder (`00f2c940`..`00f32e70`) is Tremor, the integer decoder of Xiph's, in its low-memory
+  branch, with floats from the floor on: the functions match its `mdct.c`, `floor1.c` and `codebook.c` step by step, tables and all.
+  `00f30690` floor1_inverse2, `00f30870` mdct_backward, `00f318c0` mdct_shift_right, `00f318f0` mdct_unroll_lap, `00f329e0`
+  decode_packed_entry_number, `00f32bd0` decode_map, `00f32d00` / `00f32db0` vorbis_book_decodev(v)_add, `00f2e470` / `00f2e500`
+  oggpack_look / adv, `00f31d90` the codebooks' unpacking. Residues are integers up to the floor, which makes floats of them.
+- The transform works for blocks of 64 to 4096 samples; there are windows for 256 to 4096 (`018fda00`..`018ff800`). 8192 is broken (B0284).
+- `enhanced/external_libraries/wwise/vorbis.cpp` does the same operations in the same order on each value, eight at a time, without
+  FMA, so every output is the original's to the bit (208,000 random cases, with the console's denormals-are-zero mode and without).
+  - Transform: two groups of a stage at a time; a stage's blocks go inside its twiddles; the bit reversal is no pass of its own but the
+    order in which the next step reads a buffer (8 KB of stack).
+  - Floor: a line's heights are a fixed-point product rather than Bresenham's error term, exact for lines up to 2048 long. A gather
+    instruction was twice as slow as eight loads.
+  - Codewords: the same trees, followed bit by bit as before, but a run of them without a call, stack guard or look at the bit reader for each.
+- Measured outside the game (Xeon at 2.8 GHz, the least of 60 runs, two or three times over), ns a call, the original and P0150:
+
+  | | original | P0150 |
+  |---|---|---|
+  | transform, 256 samples | 693 | 295 |
+  | transform, 1024 | 3,290 | 1,250 |
+  | transform, 2048 | 7,210 | 2,430 to 2,510 |
+  | transform, 4096 | 16,200 | 5,510 |
+  | overlap, 256 samples out of 2048-blocks, one channel | 567 | 106 |
+  | the same, one of two channels | 567 | 195 |
+  | floor, 1024 lines, 24 points | 2,425 | 600 |
+  | keeping the right half, 2048 | 310 | 44 |
+  | a codeword in a run (made-up books, 1.5 to 6 bits on average) | 22 to 50 | 10 to 31 |
+  | a codeword alone | 13 to 25 | 9 to 21 |
+
+- Left: a codeword still costs a step for each bit and a mispredicted branch. A table for the first 8 bits would do most in one step, but it has
+  to be made and kept with each codebook (`00f31d90`). The transform is held back by shuffles; values kept in columns (eight blocks or
+  groups at once) might take another third off it.
+- Not tested: in the running game, with its own codebooks (the test's are random), on a real CPU of AMD's, on Windows (it compiles for it).
