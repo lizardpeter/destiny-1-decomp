@@ -17,9 +17,85 @@ void Device::prepare_gamma() {
     d.SampleDesc.Count = 1;
     d.NumRenderTargets = 1;
     d.RTVFormats[0] = format;
-    d.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    auto& blend = d.BlendState.RenderTarget[0];
+    blend.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    blend.BlendEnable = TRUE;
+    blend.SrcBlend = D3D12_BLEND_SRC_ALPHA;
+    blend.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+    blend.SrcBlendAlpha = D3D12_BLEND_ONE;
+    blend.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+    blend.BlendOp = blend.BlendOpAlpha = D3D12_BLEND_OP_ADD;
     d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     check(gpu->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&gamma_pipeline)));
+}
+
+void Device::draw_overlays(Frame& frame) {
+    auto& notices = ng::notices();
+    auto panel = notices.panel();
+    auto message = notices.now(ng::Notices::Clock::now());
+    auto sheet = notices.sheet();
+    auto* list = frame.tail.Get();
+    auto draw = [&](UINT layer, const std::shared_ptr<const ng::Notice>& picture, ng::NoticePlace place) {
+        auto& cache = frame.overlays[layer];
+        if (!picture || !place.w || !place.h) {
+            cache = {};
+            return;
+        }
+        const UINT w = picture->pixels_w, h = picture->pixels_h;
+        if (!w || !h || w > 16384 || h > 16384 || picture->rgba.size() != size_t(w) * h * 4)
+            throw std::invalid_argument("invalid DX12 overlay dimensions");
+        const UINT index = gcn::kMaxBindlessViews - count * (max_targets + 4) + current * 3 + layer;
+        if (cache.picture != picture) {
+            // This frame's fence retired before begin(). Other back buffers
+            // retain independent textures, descriptors and upload lifetimes.
+            auto desc = frame.target->GetDesc();
+            desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+            desc.Width = w;
+            desc.Height = h;
+            D3D12_HEAP_PROPERTIES props{D3D12_HEAP_TYPE_DEFAULT};
+            ComPtr<ID3D12Resource> image;
+            check(gpu->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST,
+                                               nullptr, IID_PPV_ARGS(&image)));
+            const UINT row = (w * 4 + 255) & ~255u;
+            auto& upload = frame.uploads.emplace_back(buffer(row * h, D3D12_HEAP_TYPE_UPLOAD));
+            D3D12_RANGE none{};
+            void* data;
+            check(upload.resource->Map(0, &none, &data));
+            for (UINT y = 0; y < h; ++y)
+                std::memcpy(static_cast<uint8_t*>(data) + y * row, picture->rgba.data() + y * w * 4, w * 4);
+            upload.resource->Unmap(0, nullptr);
+            D3D12_TEXTURE_COPY_LOCATION src{upload.resource.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+            src.PlacedFootprint.Footprint = {format, w, h, 1, row};
+            D3D12_TEXTURE_COPY_LOCATION dst{image.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+            list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+            D3D12_RESOURCE_BARRIER barrier{};
+            barrier.Transition = {image.Get(), 0, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE};
+            list->ResourceBarrier(1, &barrier);
+            auto handle = views->GetCPUDescriptorHandleForHeapStart();
+            handle.ptr += index * gpu->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            gpu->CreateShaderResourceView(image.Get(), nullptr, handle);
+            cache = {picture, std::move(image)};
+        }
+        ID3D12DescriptorHeap* heaps[]{views.Get()};
+        list->SetDescriptorHeaps(1, heaps);
+        list->SetGraphicsRootSignature(root.Get());
+        list->SetPipelineState(gamma_pipeline.Get());
+        const UINT values[]{index, 0, UINT(place.x), UINT(place.y),
+            std::bit_cast<UINT>(float(w) / place.full), std::bit_cast<UINT>(float(h) / place.h)};
+        list->SetGraphicsRoot32BitConstants(0, 6, values, 0);
+        list->SetGraphicsRootDescriptorTable(1, views->GetGPUDescriptorHandleForHeapStart());
+        list->OMSetRenderTargets(1, &frame.rtv, FALSE, nullptr);
+        D3D12_VIEWPORT view{float(place.x), float(place.y), float(place.w), float(place.h), 0, 1};
+        D3D12_RECT area{0, 0, LONG(width), LONG(height)};
+        list->RSSetViewports(1, &view);
+        list->RSSetScissorRects(1, &area);
+        list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        list->DrawInstanced(3, 1, 0, 0);
+    };
+    draw(0, panel, panel ? ng::notice_place(panel->w, panel->h, 1, width, height) : ng::NoticePlace{});
+    auto& card = message.notice;
+    draw(1, card, card ? ng::notice_place(card->w, card->h, message.part, width, height, panel ? panel->h : 0) : ng::NoticePlace{});
+    draw(2, sheet, sheet ? ng::sheet_place(sheet->w, sheet->h, width, height) : ng::NoticePlace{});
 }
 
 void Device::apply_gamma(Frame& frame) {

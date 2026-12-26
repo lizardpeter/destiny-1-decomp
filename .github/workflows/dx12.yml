@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['native/gfx/**', 'tools/packages/**', 'native/src/hooks.cpp', 'native/src/frame_*.h', 'native/src/engine_memory.cpp', 'native/src/native_input.*', 'enhanced/**/frame/main_loop.cpp', 'enhanced/**/tag/tag_resource_event.cpp', 'native/src/native_fixed_state.h', 'native/src/native_submission.h', 'native/src/os_tsc.h', 'native/tests/dx12*', 'native/tests/device_draw_test.cpp', 'native/src/device_lists.h', 'enhanced/**/gfx/*', 'native/src/native_query_result.h', 'include/engine/gfx/device_context.h', 'include/engine/gfx/device_ring.h', '.github/workflows/dx12.yml']
+    paths: ['native/CMakeLists.txt', 'native/src/main.cpp', 'native/src/frontend_sdl.cpp', 'native/src/stats_overlay.cpp', 'native/gfx/**', 'tools/packages/**', 'native/src/hooks.cpp', 'native/src/frame_*.h', 'native/src/engine_memory.cpp', 'native/src/native_input.*', 'enhanced/**/frame/main_loop.cpp', 'enhanced/**/tag/tag_resource_event.cpp', 'native/src/native_fixed_state.h', 'native/src/native_submission.h', 'native/src/os_tsc.h', 'native/tests/dx12*', 'native/tests/device_draw_test.cpp', 'native/src/device_lists.h', 'enhanced/**/gfx/*', 'native/src/native_query_result.h', 'include/engine/gfx/device_context.h', 'include/engine/gfx/device_ring.h', '.github/workflows/dx12.yml']
   pull_request:
-    paths: ['native/gfx/**', 'tools/packages/**', 'native/src/hooks.cpp', 'native/src/frame_*.h', 'native/src/engine_memory.cpp', 'native/src/native_input.*', 'enhanced/**/frame/main_loop.cpp', 'enhanced/**/tag/tag_resource_event.cpp', 'native/src/native_fixed_state.h', 'native/src/native_submission.h', 'native/src/os_tsc.h', 'native/tests/dx12*', 'native/tests/device_draw_test.cpp', 'native/src/device_lists.h', 'enhanced/**/gfx/*', 'native/src/native_query_result.h', 'include/engine/gfx/device_context.h', 'include/engine/gfx/device_ring.h', '.github/workflows/dx12.yml']
+    paths: ['native/CMakeLists.txt', 'native/src/main.cpp', 'native/src/frontend_sdl.cpp', 'native/src/stats_overlay.cpp', 'native/gfx/**', 'tools/packages/**', 'native/src/hooks.cpp', 'native/src/frame_*.h', 'native/src/engine_memory.cpp', 'native/src/native_input.*', 'enhanced/**/frame/main_loop.cpp', 'enhanced/**/tag/tag_resource_event.cpp', 'native/src/native_fixed_state.h', 'native/src/native_submission.h', 'native/src/os_tsc.h', 'native/tests/dx12*', 'native/tests/device_draw_test.cpp', 'native/src/device_lists.h', 'enhanced/**/gfx/*', 'native/src/native_query_result.h', 'include/engine/gfx/device_context.h', 'include/engine/gfx/device_ring.h', '.github/workflows/dx12.yml']
 permissions:
   contents: read
 jobs:
@@ -32,6 +32,23 @@ jobs:
           SPIRV_CROSS="$PWD/cross" LLVM_MINGW="$PWD/llvm" PATH="$PWD/dxc/bin:$PATH" bash native/gfx/dx12/build-test.sh
       - name: Audit enhanced graphics calls
         run: LLVM_MINGW="$PWD/llvm" bash native/gfx/dx12/check-engine.sh
+      - name: Link the complete Windows game host without Vulkan
+        run: |
+          curl -fsSL https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-mingw.tar.gz | tar xz
+          export PATH="$PWD/dxc/bin:$PATH" LLVM_MINGW="$PWD/llvm"
+          cmake -S native -B build/game -G Ninja -DD1_DX12=ON -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/native/cmake/windows-llvm-mingw.cmake" \
+            -DCMAKE_PREFIX_PATH="$PWD/SDL2-2.32.10/x86_64-w64-mingw32"
+          cmake --build build/game --target d1-native --parallel 4
+          llvm/bin/llvm-objdump -p build/game/d1-dx12.exe > build/game/imports.txt
+          grep -qi 'DLL Name: d3d12.dll' build/game/imports.txt
+          if grep -qi 'DLL Name:.*vulkan' build/game/imports.txt; then exit 1; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dx12-host
+          path: |
+            build/game/d1-dx12.exe
+            build/game/imports.txt
       - uses: actions/upload-artifact@v4
         with:
           name: dx12-test

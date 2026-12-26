@@ -18,6 +18,7 @@ public:
     static Display& active();
     Device& device;
     Pacing pacing;
+    bool follow_settings = false;
     void present(int64_t arg, uint32_t* label, uint32_t value, Buffer* pixels = nullptr);
     NativeFlipCompletion status();
     void wait_event();

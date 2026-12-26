@@ -221,7 +221,7 @@ int main(int argc, char** argv) {
         cxx_runtime_init(rt().modules[0].base, rt().modules[0].size, rt().modules[0].eh_frame_hdr);
         file_device::prepare(rt().app0, rt().data_root);
         install_game_hooks();
-        if (!native_gfx_install()) throw std::runtime_error("Native Vulkan device initialization or required device hooks failed");
+        if (!native_gfx_install()) throw std::runtime_error("Graphics device initialization or required device hooks failed");
         seal_code();
     } catch (const std::exception& e) {
         log("load failed: %s", e.what());
@@ -237,6 +237,7 @@ int main(int argc, char** argv) {
     pthread_attr_setstacksize(&a, 16 << 20);  // PS4 main thread default is smaller; be generous
     pthread_t t;
     pthread_create(&t, &a, main_thread, nullptr);
+#ifndef D1_DX12
     if (const char* w = getenv("D1_PKG_SCAN")) {  // research: read every shader straight from the packages
         std::thread([secs = unsigned(atoi(w))] {
             std::this_thread::sleep_for(std::chrono::seconds(secs));
@@ -265,6 +266,7 @@ int main(int argc, char** argv) {
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), kinds.c_str());
         }).detach();
     }
+#endif
     if (const char* w = getenv("D1_WATCHDOG")) {  // seconds: dump every guest thread, then exit
         std::thread([secs = unsigned(atoi(w))] {
             std::this_thread::sleep_for(std::chrono::seconds(secs));

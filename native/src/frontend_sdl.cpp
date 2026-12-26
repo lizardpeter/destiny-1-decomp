@@ -26,10 +26,17 @@
 #include "settings_menu.h"
 #include "stats_overlay.h"
 #include "pc_frontend.h"
+#ifndef D1_DX12
 #include "../gfx/backend/camera_latch.h"
 #include "../gfx/backend/low_latency.h"
+#else
+#include "../gfx/dx12/pacing.h"
+#endif
 #include "../gfx/backend/window_wish.h"
+#include "../gfx/display_notice.h"
+#ifndef D1_DX12
 #include "../gfx/nrender.h"
+#endif
 
 #ifdef _WIN32
 #include <windows.h>
@@ -646,7 +653,11 @@ void open_menu() {
         return d1::running_setting_text(key);
     };
     const auto saved = [&](const std::string& key) { return key == "overlay" || key == "fullscreen" ? running(key) : d1::setting_text(key); };
+#ifndef D1_DX12
     g_menu = std::make_unique<d1::SettingsMenu>(d1::settings_menu(d1::frontend::refresh_rates(), size, saved, running, d1::nb::low_latency().has_reflex(), d1::nb::low_latency().has_anti_lag()));
+#else
+    g_menu = std::make_unique<d1::SettingsMenu>(d1::settings_menu(d1::frontend::refresh_rates(), size, saved, running, false, false));
+#endif
     g_menu_gives_back = g_captured;
     set_capture(false);
     d1::input::set_focus(false, false);  // (every key goes up for the game)
@@ -664,7 +675,11 @@ void menu_changed(const std::string& key, const std::string& value) {
     }
     if (key == "vsync")
         d1::nb::window_wish().mode = value == "on" ? d1::nb::PresentMode::Fifo : value == "off" ? d1::nb::PresentMode::Mailbox : d1::nb::PresentMode::Immediate;
+#ifndef D1_DX12
     if (key == "low_latency") d1::nb::low_latency().wish(d1::nb::low_latency_wish(value));
+#else
+    if (key == "low_latency") d1::dx12::set_pacing(value != "off");
+#endif
     if (key == "overlay") d1::stats_overlay::show(value == "true");
 }
 // An event while the panel is open. True: it was the panel's.
@@ -943,7 +958,9 @@ bool open(int width, int height, Mode mode, int refresh_rate) {
         return false;
     }
     // The keyboard and mouse: raw input on a thread of its own (Windows). No fallback to cursor input.
+#ifndef D1_DX12
     d1::input::watch_mouse([](int32_t x, int32_t y) { d1::nb::camera_latch().mouse(x, y); });
+#endif
     if (!d1::input::start_raw_input()) {
         d1::os::error_box("Windows refused raw keyboard and mouse input.\n\nDetails are in d1-native.log.");
         std::_Exit(1);

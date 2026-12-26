@@ -46,11 +46,35 @@ constexpr Format formats[] = {
 // them once here, before the command list can use the pipeline.
 void Pipelines::prepare(const gfx::VsWrapper* vertex, const void* pixel, const Layout& layout,
                         const NativeFixedState& state, Formats attachments, bool rectangle, Bias bias) {
-    PipelineKey key(shader_handle(vertex, true), shader_handle(pixel, false), layout.id, state, attachments, rectangle, bias);
-    if (entries.contains(key)) return;
-    const Program& vs = programs.get(package_key(vertex, true), true);
-    const Program& ps = programs.get(package_key(pixel, false), false);
-    Requirements requirements(vs.header, ps.header);
+    resolve({package_key(vertex, true), pixel ? package_key(pixel, false) : 0, layout.id,
+             state, attachments, rectangle, bias}, layout, state);
+}
+// The engine also constructs combinations dynamically. Resolve them from
+// immutable DXIL with the actual formats. No object pointers survive a bind.
+uint64_t Pipelines::variant(uint64_t content, bool vertex, UINT volumes) const {
+    if (!content) return 0;
+    nb::ShaderVariant variant;
+    const auto flat = nb::shader_key(content, vertex, variant, true, 0);
+    if (!volumes) return flat;
+    volumes &= programs.get(flat, vertex).header.textures;
+    if (!volumes) return flat;
+    for (; volumes; volumes &= volumes - 1)
+        variant.dims[std::countr_zero(volumes)] = gcn::TexDim::Tex3D;
+    return nb::shader_key(content, vertex, variant, true, 0);
+}
+const Pipeline& Pipelines::resolve(const PipelineKey& key, const Layout& layout, const NativeFixedState& state) const {
+    {
+        std::shared_lock guard(lock);
+        auto it = entries.find(key);
+        if (it != entries.end()) return it->second;
+    }
+    std::unique_lock guard(lock);
+    if (auto it = entries.find(key); it != entries.end()) return it->second;
+    const Program& vs = programs.get(key.vertex, true);
+    if (!key.pixel && (!key.formats.depth || key.formats.count()))
+        throw std::invalid_argument("missing DX12 pixel shader outside depth-only pass");
+    const Program* ps = key.pixel ? &programs.get(key.pixel, false) : nullptr;
+    Requirements requirements(vs.header, ps ? ps->header : ProgramHeader{});
     std::array<D3D12_INPUT_ELEMENT_DESC, 32> inputs{};
     UINT n = 0, vertices = 0, instances = 0;
     for (const auto& a : vs.inputs) {
@@ -74,18 +98,21 @@ void Pipelines::prepare(const gfx::VsWrapper* vertex, const void* pixel, const L
     }
     if (vertices & instances) throw std::invalid_argument("mixed DX12 stream input rates");
     D3D12_SHADER_BYTECODE gs{};
-    if (rectangle) {
+    if (key.rectangle) {
         const auto& program = programs.rectangle(vs.header.outputs);
         gs = {program.code.data(), program.code.size()};
     }
-    auto pso = device.pipeline({vs.code.data(), vs.code.size()}, {ps.code.data(), ps.code.size()},
-                               {inputs.data(), n}, state, attachments, gs, key.bias);
-    entries.emplace(key, Pipeline{std::move(pso), requirements, vertices, instances});
+    D3D12_SHADER_BYTECODE pixel{};
+    if (ps) pixel = {ps->code.data(), ps->code.size()};
+    auto pso = device.pipeline({vs.code.data(), vs.code.size()}, pixel,
+                               {inputs.data(), n}, state, key.formats, gs, key.bias);
+    return entries.emplace(key, Pipeline{std::move(pso), requirements, vertices, instances}).first->second;
 }
 
-void Geometry::publish(Device& device, uint32_t& ref, uint64_t owner, const void* data, uint64_t bytes, bool index) {
+void Geometry::publish(Device& device, uint32_t& ref, uint64_t owner, const void* data, uint64_t bytes, bool index, UINT handle) {
     if (!owner || bytes > UINT_MAX) throw std::invalid_argument("bad geometry");
     replace(device, ref, owner, device.geometry(data, UINT(bytes), index), index);
+    entries[ref].handle = handle;
 }
 void Geometry::replace(Device& device, uint32_t& ref, uint64_t owner, Buffer&& next, bool index) {
     if (ref && ref < entries.size() && entries[ref].owner == owner) {
@@ -103,6 +130,10 @@ const Buffer& Geometry::get(uint32_t ref, uint64_t owner, bool index) const {
     if (!ref || ref >= entries.size() || !owner || entries[ref].owner != owner || entries[ref].index != index)
         throw std::invalid_argument("stale DX12 geometry handle");
     return entries[ref].buffer;
+}
+void Geometry::release_pool(Device& device, UINT pool) {
+    for (UINT i = 1; i < entries.size(); ++i)
+        if (in_pool(entries[i].handle, pool)) release(device, i, entries[i].owner);
 }
 void Geometry::release(Device& device, uint32_t ref, uint64_t owner) {
     if (!ref || ref >= entries.size() || !owner || entries[ref].owner != owner) return;
@@ -134,6 +165,7 @@ Commands& Context::commands() const {
 void Context::begin_list() {
     if (current_list) throw std::logic_error("nested DX12 command list");
     current_list = &device.open_list();
+    if (fixed.flags & NativeFixedState::DepthBounds) depth_bounds(min_depth, max_depth);
     if (has_viewport) current_list->list->RSSetViewports(1, &vp);
     dirty = used != 0;
     bindings.dirty = bindings.images | bindings.samplers;
@@ -150,7 +182,7 @@ void Context::attach(const void* context) {
         bindings = {};
         selected = nullptr;
         layout = nullptr;
-        vs = ps = 0;
+        vertex_generation = pixel_generation = vs = ps = 0;
         targets = {};
         bias = {};
     }
@@ -250,6 +282,14 @@ void Context::bind_constants(UINT stage, UINT slot, const void* data, UINT bytes
     }
     std::memcpy(allocate(stage, slot, bytes), data, bytes);
 }
+void Context::depth_bounds(float lo, float hi) {
+    min_depth = lo;
+    max_depth = hi;
+    if (!current_list) return;
+    ComPtr<ID3D12GraphicsCommandList1> extended;
+    check(current_list->list.As(&extended));
+    extended->OMSetDepthBounds(lo, hi);
+}
 void Context::set_fixed(const NativeFixedState& state) {
     auto next = state;
     next.stencil_ref = fixed.stencil_ref;
@@ -259,7 +299,7 @@ void Context::set_fixed(const NativeFixedState& state) {
 void Context::draw(UINT primitive, UINT first, UINT count, UINT instances, bool indexed,
                    const void* vertices, UINT stride) {
     if (!enabled || !count || !instances) return;
-    if (!layout || !vs || !ps) throw std::logic_error("incomplete DX12 draw bindings");
+    if (!vs) throw std::logic_error("incomplete DX12 draw bindings");
     const bool quads = primitive == 7;
     const bool rect = primitive == 6;
     if (primitive != 3 && !rect && !quads) throw std::invalid_argument("unsupported DX12 topology");
@@ -268,7 +308,12 @@ void Context::draw(UINT primitive, UINT first, UINT count, UINT instances, bool 
     begin_pass();
     auto& cmd = commands();
     if (!selected || rect != selected_rect) {
-        selected = &pipelines.get({vs, ps, layout->id, fixed, cmd.formats, rect, bias});
+        // Fullscreen vertex-ID draws do not have a vertex declaration.
+        static const Layout empty{};
+        const auto& input = layout ? *layout : empty;
+        const auto vertex = pipelines.variant(vs, true, bindings.volumes & 0xffff);
+        const auto pixel = pipelines.variant(ps, false, bindings.volumes >> 16);
+        selected = &pipelines.resolve({vertex, pixel, input.id, fixed, cmd.formats, rect, bias}, input, fixed);
         selected_rect = rect;
     }
     const auto& pipeline = *selected;
@@ -388,9 +433,23 @@ void native_ctx_shaders(uint64_t dev, const void* vs, const void* ps) {
     auto& c = Context::current(dev);
     const auto vertex = dx12::shader_handle(vs, true);
     const auto pixel = dx12::shader_handle(ps, false);
-    if (vertex != c.vs || pixel != c.ps) c.selected = nullptr;
-    c.vs = vertex;
-    c.ps = pixel;
+    if ((vs && !vertex) || (ps && !pixel)) throw std::invalid_argument("unregistered DX12 shader");
+    if (vertex == c.vertex_generation && pixel == c.pixel_generation) return;
+    // Hash each immutable shader generation just once per recording worker.
+    thread_local std::unordered_map<uint64_t, uint64_t> keys;
+    auto resolve = [](uint64_t generation, const void* object, bool vertex) -> uint64_t {
+        if (!generation) return 0;
+        if (auto it = keys.find(generation); it != keys.end()) return it->second;
+        const auto& shader = nb::engine_shader_desc(static_cast<const uint8_t*>(object), vertex);
+        if (!nb::fixed_semantics(shader)) throw std::invalid_argument("unlinked DX12 shader");
+        return keys.emplace(generation, nb::shader_content(shader)).first->second;
+    };
+    const auto v = resolve(vertex, vs, true), p = resolve(pixel, ps, false);
+    if (v != c.vs || p != c.ps) c.selected = nullptr;
+    c.vs = v;
+    c.ps = p;
+    c.vertex_generation = vertex;
+    c.pixel_generation = pixel;
 }
 void native_clear(uint64_t dev, uint32_t mask, const NativeClearValues& v) {
     auto& c = Context::current(dev);
@@ -404,8 +463,10 @@ void native_ctx_raster(uint64_t dev, float units, float scale) {
     if (c.bias != bias) c.selected = nullptr;
     c.bias = bias;
 }
+void native_ctx_depth_bounds(uint64_t dev, float lo, float hi) { Context::current(dev).depth_bounds(lo, hi); }
 void native_ctx_fixed(uint64_t dev, const NativeFixedState* state) { Context::current(dev).set_fixed(*state); }
 bool native_engine_texture_described(const void* object) {
+    auto guard = Context::active().reader();
     return Context::active().device.resident(dx12::Texture::read(object));
 }
 static uint32_t target_name(const void* object) {
@@ -421,27 +482,37 @@ uint64_t native_texture_bytes(uint32_t format, uint32_t w, uint32_t h, uint32_t 
     return dx12::Surface{format, w, h, mips}.bytes();
 }
 bool native_engine_texture_create(void* object, uint32_t handle, uint32_t format, uint32_t w, uint32_t h, uint32_t mips) {
+    auto guard = Context::active().writer();
     return Context::active().device.create_texture(object, handle, {format, w, h, mips});
 }
 void native_engine_texture_write(const void* object, const uint8_t* src, uint32_t stride, uint32_t bytes, uint32_t rows) {
+    auto guard = Context::active().writer();
     Context::active().device.write_texture(dx12::Texture::read(object), src, stride, bytes, rows);
 }
 void native_engine_texture_freed(const void* object) {
+    auto guard = Context::active().writer();
     Context::active().device.free_texture(dx12::Texture::read(object));
 }
 bool native_texture_build_size(uint32_t handle, uint32_t* w, uint32_t* h) {
+    auto guard = Context::active().reader();
     return Context::active().device.texture_size(handle, w, h);
 }
 uint64_t native_texture_build_mip_bytes(uint32_t bytes, uint32_t w, uint32_t h, uint32_t level) {
     return uint64_t(bytes) * dx12::Surface::extent(w, level, true) * dx12::Surface::extent(h, level, true);
 }
 void native_texture_built(uint32_t handle, const uint8_t* blocks, uint32_t first, uint32_t levels) {
+    auto guard = Context::active().writer();
     Context::active().device.build_texture(handle, blocks, first, levels);
 }
 void native_ctx_texture(uint64_t dev, uint32_t stage, uint32_t slot, const void* texture) {
     auto& c = Context::current(dev);
+    auto guard = c.reader();
     const auto ref = target_name(texture);
     const auto id = ref ? c.device.target_view(ref) : texture ? c.device.descriptor(dx12::Texture::read(texture)) : 0;
+    const UINT bit = 1u << dx12::slot_index(stage, slot);
+    const UINT volume = !ref && id && c.device.volume(id) ? bit : 0;
+    if ((c.bindings.volumes & bit) != volume) c.selected = nullptr;
+    c.bindings.volumes = (c.bindings.volumes & ~bit) | volume;
     c.bindings.set(stage, slot, false, id, texture != nullptr);
 }
 void native_ctx_resources(uint64_t dev, const void* textures, const void* samplers) {
@@ -456,7 +527,11 @@ void native_ctx_resources(uint64_t dev, const void* textures, const void* sample
 void native_ctx_index(uint64_t dev, uint32_t handle, const void* object) {
     native_index_buffer(dev, handle, object);
 }
-void native_sampler_loaded(void* descriptor) { Context::active().device.load_sampler(descriptor); }
+void native_sampler_loaded(void* descriptor) {
+    auto& c = Context::active();
+    auto guard = c.writer();
+    c.device.load_sampler(descriptor);
+}
 void native_ctx_sampler(uint64_t dev, uint32_t stage, uint32_t slot, const void* sampler) {
     dx12::Sampler s{};
     if (sampler) {
@@ -466,13 +541,28 @@ void native_ctx_sampler(uint64_t dev, uint32_t stage, uint32_t slot, const void*
     Context::current(dev).bindings.set(stage, slot, true, s.descriptor, sampler != nullptr);
 }
 void native_ctx_textures_clear(uint64_t dev) {
-    Context::current(dev).bindings = {};
+    auto& c = Context::current(dev);
+    if (c.bindings.volumes) c.selected = nullptr;
+    c.bindings = {};
 }
 void native_bind_constants(uint64_t dev, uint32_t stage, uint32_t slot, const void* data, uint32_t bytes) {
     Context::current(dev).bind_constants(stage, slot, data, bytes);
 }
 // Keep lock scope at publication and stream binding. Draws only use the
 // GPU addresses already recorded on their context.
+bool native_resource_pool_destroying(uint32_t) {
+    // Finish any publication that could still be reading pool storage.
+    auto guard = Context::active().writer();
+    return true;
+}
+void native_resource_pool_destroyed(uint32_t pool, bool retiring) {
+    if (!retiring) return;
+    auto& c = Context::active();
+    auto guard = c.writer();
+    c.geometry.release_pool(c.device, pool);
+    c.device.release_pool(pool);
+    nb::engine_shaders_released(pool);
+}
 void native_resource_publish_begin() { Context::active().publication.lock(); }
 void native_resource_publish_end() { Context::active().publication.unlock(); }
 void* native_vertex_buffer_memory(void* object, uint32_t* ref, uint64_t bytes) {
@@ -484,17 +574,17 @@ void* native_vertex_buffer_memory(void* object, uint32_t* ref, uint64_t bytes) {
     c.geometry.replace(c.device, *ref, uint64_t(object), std::move(next), false);
     return mapped;
 }
-void native_buffer_bound(void* object, uint32_t, bool index, bool) {
+void native_buffer_bound(void* object, uint32_t handle, bool index, bool) {
     auto& c = Context::active();
     auto guard = c.writer();
     if (!object) throw std::invalid_argument("null geometry");
     if (index) {
         auto& ib = *static_cast<engine::gfx::IndexBufferData*>(object);
         c.geometry.publish(c.device, ib.native_buffer, uint64_t(object), reinterpret_cast<void*>(ib.address),
-                           uint64_t(ib.count) * (ib.wide ? 4 : 2), true);
+                           uint64_t(ib.count) * (ib.wide ? 4 : 2), true, handle);
     } else {
         auto& vb = *static_cast<engine::gfx::VertexBufferData*>(object);
-        c.geometry.publish(c.device, vb.native_buffer, uint64_t(object), reinterpret_cast<void*>(vb.address), vb.bytes, false);
+        c.geometry.publish(c.device, vb.native_buffer, uint64_t(object), reinterpret_cast<void*>(vb.address), vb.bytes, false, handle);
     }
 }
 void native_buffer_free(uint32_t ref, uint64_t object) {

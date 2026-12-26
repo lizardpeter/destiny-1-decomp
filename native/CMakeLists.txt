@@ -29,6 +29,12 @@ add_custom_command(
 # layer. Vulkan headers: Khronos Vulkan-Headers (header-only, fetched at configure time); the
 # loader is opened at run time.
 include(FetchContent)
+option(D1_DX12 "Build the standalone Windows D3D12 game host" OFF)
+option(D1_ENHANCED "Link enhanced/ overrides over the faithful reconstruction" ON)
+if(D1_DX12 AND (NOT WIN32 OR NOT D1_ENHANCED))
+  message(FATAL_ERROR "D1_DX12 requires Windows and the enhanced engine")
+endif()
+if(NOT D1_DX12)
 FetchContent_Declare(vulkan_headers
   GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers.git
   GIT_TAG v1.4.365
@@ -50,6 +56,7 @@ FetchContent_Declare(zstd
   GIT_SHALLOW TRUE
   SOURCE_SUBDIR build/cmake)
 FetchContent_MakeAvailable(zstd)
+endif()
 # mimalloc (MIT): the PC heap behind the game's malloc family (src/host_heap.cpp). Not an override of the
 # host C runtime's allocator: native code keeps that one.
 set(MI_OVERRIDE OFF CACHE BOOL "" FORCE)
@@ -75,6 +82,27 @@ FetchContent_Declare(opus
   GIT_TAG v1.5.2
   GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(opus)
+if(D1_DX12)
+  find_program(D1_DXC dxc REQUIRED)
+  foreach(stage vs ps)
+    if(stage STREQUAL "vs")
+      set(entry vertex)
+    else()
+      set(entry pixel)
+    endif()
+    add_custom_command(OUTPUT gamma_${stage}.h
+      COMMAND ${D1_DXC} -T ${stage}_6_0 -E ${entry} -Vn gamma_${stage} -Fh gamma_${stage}.h
+              ${CMAKE_CURRENT_SOURCE_DIR}/gfx/dx12/gamma.hlsl
+      DEPENDS gfx/dx12/gamma.hlsl VERBATIM)
+  endforeach()
+  add_library(d1_gfx STATIC gamma_vs.h gamma_ps.h
+    gfx/dx12/assets.cpp gfx/dx12/context.cpp gfx/dx12/device.cpp gfx/dx12/display.cpp
+    gfx/dx12/gamma.cpp gfx/dx12/package.cpp gfx/dx12/queries.cpp gfx/dx12/targets.cpp
+    gfx/backend/engine_shaders.cpp gfx/gcn_decode.cpp gfx/tiling.cpp)
+  target_compile_definitions(d1_gfx PUBLIC D1_DX12)
+  target_include_directories(d1_gfx PUBLIC gfx PRIVATE src ../include ${CMAKE_CURRENT_BINARY_DIR})
+  target_link_libraries(d1_gfx PUBLIC d3d12 dxgi)
+else()
 add_library(d1_gfx STATIC
   gfx/gcn_decode.cpp
   gfx/spirv.cpp
@@ -122,6 +150,8 @@ if(NOT WIN32)
   target_link_libraries(d1_gfx PUBLIC ${CMAKE_DL_LIBS})
 endif()
 
+endif()
+
 add_executable(d1-native
   src/main.cpp
   src/loader.cpp
@@ -156,17 +186,19 @@ add_executable(d1-native
   src/stats_overlay.cpp
   src/native_controller.cpp
   src/native_input.cpp
-  src/presenter.cpp
   src/native_audio.cpp
   src/native_voice.cpp
-  src/frame_latency.cpp
   src/pc_http.cpp
   src/hooks.cpp
-  src/native_gfx.cpp
   src/settings.cpp
   src/discord.cpp
-  src/package_scan.cpp
   ${IMPORT_NAMES})
+if(D1_DX12)
+  target_sources(d1-native PRIVATE gfx/dx12/host.cpp)
+  set_target_properties(d1-native PROPERTIES OUTPUT_NAME d1-dx12)
+else()
+  target_sources(d1-native PRIVATE src/presenter.cpp src/native_gfx.cpp src/frame_latency.cpp src/package_scan.cpp)
+endif()
 if(WIN32)
   target_sources(d1-native PRIVATE src/os_win.cpp src/os_win_text.cpp src/audio_wasapi.cpp src/voice_wasapi.cpp win/d1-native.rc)
   # One self-contained .exe: C/C++ runtime and winpthreads linked in statically.
@@ -180,7 +212,6 @@ target_include_directories(d1-native PRIVATE src ${CMAKE_CURRENT_BINARY_DIR})
 # The decompilation: the faithful reconstruction (../src) and, in the enhanced build (the default), its
 # overrides (../enhanced). Each function registers itself and is put in place of the original at its
 # address (include/d1/image.h, install_reconstructed in hooks.cpp).
-option(D1_ENHANCED "Link enhanced/ overrides over the faithful reconstruction" ON)
 file(GLOB_RECURSE D1_FAITHFUL_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/../src/*.cpp)
 target_sources(d1-native PRIVATE ${D1_FAITHFUL_SOURCES})
 if(D1_ENHANCED)
@@ -211,6 +242,13 @@ if(D1_NATIVE_WINDOW)
   endif()
 else()
   target_sources(d1-native PRIVATE src/frontend_headless.cpp)
+endif()
+
+if(D1_DX12)
+  if(NOT D1_NATIVE_WINDOW)
+    message(FATAL_ERROR "D1_DX12 requires the SDL window")
+  endif()
+  return()
 endif()
 
 # Development tool for the native shader recompiler (decode, disassemble, survey, recompile, check).

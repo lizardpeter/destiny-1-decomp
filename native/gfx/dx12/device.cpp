@@ -117,8 +117,8 @@ void Device::targets() {
     }
 }
 void Device::resize(UINT w, UINT h) {
-    if (phase != Phase::Idle) throw std::logic_error("resize during DX12 recording");
     if (!w || !h || (w == width && h == height)) return;
+    if (phase != Phase::Idle) throw std::logic_error("resize during DX12 recording");
     drain();
     for (auto& f : frames) f.target.Reset(), f.depth.Reset(), f.gamma_source.Reset();
     check(chain->ResizeBuffers(count, w, h, format, flags));
@@ -175,16 +175,16 @@ Buffer Device::writable(UINT bytes) {
 }
 
 void Device::retire(Buffer&& buffer) {
-    if (phase == Phase::Idle) throw std::logic_error("DX12 retirement outside frame");
+    ensure_upload();
     if (buffer.mapped) {
         frames[current].discarded.push_back(std::move(buffer));
         return;
     }
-    if (phase == Phase::Recording) throw std::logic_error("DX12 static retirement during recording");
     frames[current].uploads.push_back(std::move(buffer));
 }
 Buffer Device::geometry(const void* source, UINT bytes, bool index) {
-    if (phase != Phase::Upload) throw std::logic_error("DX12 geometry outside upload phase");
+    ensure_upload();
+    if (phase == Phase::Finished) throw std::logic_error("DX12 geometry after submission");
     if (!source || !bytes) throw std::invalid_argument("empty geometry");
     auto& upload = frames[current].uploads.emplace_back(buffer(bytes, D3D12_HEAP_TYPE_UPLOAD, source));
     D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT};
@@ -201,11 +201,32 @@ Buffer Device::geometry(const void* source, UINT bytes, bool index) {
     return result;
 }
 
+namespace {
+// Subobjects in a pipeline state stream must start at pointer alignment.
+template<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE Kind, class T>
+struct alignas(void*) Part {
+    D3D12_PIPELINE_STATE_SUBOBJECT_TYPE kind = Kind;
+    T data;
+};
+struct BoundsStream {
+    Part<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE, ID3D12RootSignature*> root;
+    Part<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS, D3D12_SHADER_BYTECODE> vs;
+    Part<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, D3D12_SHADER_BYTECODE> ps;
+    Part<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_GS, D3D12_SHADER_BYTECODE> gs;
+    Part<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT, D3D12_INPUT_LAYOUT_DESC> inputs;
+    Part<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, D3D12_RASTERIZER_DESC> raster;
+    Part<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, D3D12_BLEND_DESC> blend;
+    Part<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY, D3D12_PRIMITIVE_TOPOLOGY_TYPE> topology;
+    Part<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS, D3D12_RT_FORMAT_ARRAY> colors;
+    Part<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, DXGI_FORMAT> depth;
+    Part<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL1, D3D12_DEPTH_STENCIL_DESC1> tests;
+};
+}
 ComPtr<ID3D12PipelineState> Device::pipeline(D3D12_SHADER_BYTECODE vs, D3D12_SHADER_BYTECODE ps,
         std::span<const D3D12_INPUT_ELEMENT_DESC> inputs, const NativeFixedState& state, Formats formats,
         D3D12_SHADER_BYTECODE gs, Bias bias) {
     using F = NativeFixedState;
-    if ((state.flags & F::DepthBounds) ||
+    if (((state.flags & F::DepthBounds) && !formats.depth) ||
         (state.flags & F::CullBack && state.flags & F::CullFront))
         throw std::invalid_argument("unsupported DX12 raster/depth state");
     D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
@@ -267,7 +288,29 @@ ComPtr<ID3D12PipelineState> Device::pipeline(D3D12_SHADER_BYTECODE vs, D3D12_SHA
         d.BlendState.RenderTarget[i].RenderTargetWriteMask = (state.write_mask >> (4 * i)) & 15;
     }
     ComPtr<ID3D12PipelineState> pso;
-    check(gpu->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso)));
+    if (state.flags & F::DepthBounds) {
+        D3D12_FEATURE_DATA_D3D12_OPTIONS2 options{};
+        check(gpu->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS2, &options, sizeof options));
+        if (!options.DepthBoundsTestSupported) throw std::runtime_error("DX12 adapter lacks depth bounds testing");
+        BoundsStream stream{};
+        stream.root.data = d.pRootSignature;
+        stream.vs.data = d.VS;
+        stream.ps.data = d.PS;
+        stream.gs.data = d.GS;
+        stream.inputs.data = d.InputLayout;
+        stream.raster.data = d.RasterizerState;
+        stream.blend.data = d.BlendState;
+        stream.topology.data = d.PrimitiveTopologyType;
+        stream.colors.data.NumRenderTargets = d.NumRenderTargets;
+        std::copy_n(d.RTVFormats, d.NumRenderTargets, stream.colors.data.RTFormats);
+        stream.depth.data = d.DSVFormat;
+        stream.tests.data = {ds.DepthEnable, ds.DepthWriteMask, ds.DepthFunc, ds.StencilEnable,
+                             ds.StencilReadMask, ds.StencilWriteMask, ds.FrontFace, ds.BackFace, TRUE};
+        D3D12_PIPELINE_STATE_STREAM_DESC description{sizeof stream, &stream};
+        ComPtr<ID3D12Device2> extended;
+        check(gpu.As(&extended));
+        check(extended->CreatePipelineState(&description, IID_PPV_ARGS(&pso)));
+    } else check(gpu->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso)));
     return pso;
 }
 void Device::transition(ID3D12GraphicsCommandList* cmd, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to) {
@@ -340,18 +383,22 @@ void Device::begin(const float clear[4], float depth, uint8_t stencil) {
     phase = Phase::Upload;
 }
 
-void Device::begin_recording() {
+void Device::ensure_upload() {
     if (phase == Phase::Idle) {
         constexpr float black[4] = {0, 0, 0, 1};
         begin(black);
     }
+}
+void Device::begin_recording() {
+    ensure_upload();
     start_lists();
 }
 
 // Publish immutable targets and geometry before dispatching the engine jobs.
 void Device::start_lists(UINT n) {
     if (phase != Phase::Upload || n > Batch::capacity) throw std::logic_error("invalid DX12 list count or phase");
-    check(frames[current].list->Close());
+    // Asset writers append to the upload list while workers record on
+    // their own allocators. Seal uploads under the publication lock at submit.
     batch.start(n);
     phase = Phase::Recording;
 }
@@ -402,6 +449,7 @@ bool Device::finish_frame(engine::gfx::GfxGlobals& ring) {
     unsigned n;
     if (!batch.take_frame(ring, slots, n)) return false;
     auto& f = frames[current];
+    check(f.list->Close());
     list_count = 0;
     ordered[list_count++] = f.list.Get();
     interrupt = false;
@@ -452,19 +500,23 @@ DXGI_FORMAT Device::texture_format(Surface s) {
     }
 }
 
-bool Device::create_texture(void* object, UINT handle, const Surface& s) {
-    if (phase != Phase::Upload) throw std::logic_error("DX12 texture outside upload phase");
+bool Device::create_texture(void* object, UINT handle, const Surface& s, UINT volume_depth) {
+    ensure_upload();
+    if (phase == Phase::Finished) throw std::logic_error("DX12 texture after submission");
     if (!object || !s.bytes() || handle == UINT_MAX) return false;
-    if (available.empty() && images.size() >= gcn::kMaxBindlessViews - count * (max_targets + 1)) return false;
+    if (available.empty() && images.size() >= gcn::kMaxBindlessViews - count * (max_targets + 4)) return false;
     D3D12_RESOURCE_DESC d{};
-    d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    if (volume_depth > 2048 || (volume_depth && (s.blocks() || s.width > 2048 || s.height > 2048))) return false;
+    d.Dimension = volume_depth ? D3D12_RESOURCE_DIMENSION_TEXTURE3D : D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     d.Width = s.width;
     d.Height = s.height;
     d.MipLevels = UINT16(s.mips);
     d.Format = texture_format(s);
-    d.DepthOrArraySize = d.SampleDesc.Count = 1;
+    d.SampleDesc.Count = 1;
+    d.DepthOrArraySize = UINT16(std::max(1u, volume_depth));
     D3D12_HEAP_PROPERTIES props{D3D12_HEAP_TYPE_DEFAULT};
     Image image{};
+    image.volume = volume_depth != 0;
     image.surface = s;
     image.handle = handle;
     check(gpu->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &d,
@@ -478,9 +530,10 @@ bool Device::create_texture(void* object, UINT handle, const Surface& s) {
     } else images.emplace_back();
     D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
     srv.Format = d.Format;
-    srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    srv.ViewDimension = volume_depth ? D3D12_SRV_DIMENSION_TEXTURE3D : D3D12_SRV_DIMENSION_TEXTURE2D;
     srv.Shader4ComponentMapping = s.mapping();
-    srv.Texture2D.MipLevels = s.mips;
+    if (volume_depth) srv.Texture3D.MipLevels = s.mips;
+    else srv.Texture2D.MipLevels = s.mips;
     auto cpu = views->GetCPUDescriptorHandleForHeapStart();
     cpu.ptr += slot * gpu->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     gpu->CreateShaderResourceView(image.resource.Get(), &srv, cpu);
@@ -502,9 +555,15 @@ UINT Device::descriptor(Texture t) const {
         throw std::logic_error("incomplete DX12 mip chain");
     return t.slot;
 }
+void Device::release_pool(UINT pool) {
+    for (auto it = textures.begin(); it != textures.end();) {
+        auto [handle, t] = *it++;
+        if (in_pool(handle, pool)) free_texture(t);
+    }
+}
 void Device::free_texture(Texture t) {
     if (!resident(t)) return;
-    if (phase != Phase::Upload && phase != Phase::Finished) throw std::logic_error("DX12 eviction during recording");
+    ensure_upload();
     frames[current].retired.push_back(t.slot);
     textures.erase(images[t.slot].handle);
     images[t.slot].generation = 0;
@@ -533,7 +592,8 @@ void Device::build_texture(UINT handle, const uint8_t* src, UINT first, UINT lev
 // and subresource offsets. All updates and draws use the same direct queue.
 void Device::copy_levels(Image& image, const uint8_t* src, UINT first, UINT levels,
                          UINT stride, UINT bytes, UINT rows) {
-    if (phase != Phase::Upload) throw std::logic_error("DX12 write outside upload phase");
+    ensure_upload();
+    if (phase == Phase::Finished) throw std::logic_error("DX12 write after submission");
     const auto& s = image.surface;
     if (!src || !levels || first >= s.mips || levels > s.mips - first)
         throw std::invalid_argument("invalid DX12 mip range");
@@ -551,7 +611,7 @@ void Device::copy_levels(Image& image, const uint8_t* src, UINT first, UINT leve
         auto* out = static_cast<uint8_t*>(data) + places[i].Offset;
         const UINT pitch = places[i].Footprint.RowPitch;
         const UINT n = bytes ? bytes : s.pitch(first + i);
-        const UINT h = rows ? rows : s.rows(first + i);
+        const UINT h = rows ? rows : s.rows(first + i) * places[i].Footprint.Depth;
         for (UINT y = 0; y < h; ++y)
             std::memcpy(out + size_t(y) * pitch, src + size_t(y) * (bytes ? stride : n), n);
         if (!bytes) src += size_t(n) * h;
@@ -578,7 +638,6 @@ void Device::copy_levels(Image& image, const uint8_t* src, UINT first, UINT leve
 }
 
 void Device::load_sampler(void* asset) {
-    if (phase != Phase::Upload) throw std::logic_error("DX12 sampler outside upload phase");
     if (!asset) throw std::invalid_argument("null DX12 sampler");
     Sampler handle;
     std::memcpy(&handle, asset, sizeof handle);
@@ -651,10 +710,11 @@ void Device::draw(Commands& commands, ID3D12PipelineState* pso, const Mesh& mesh
         commands.list->DrawIndexedInstanced(n, instances, first, 0, 0);
     } else commands.list->DrawInstanced(n, instances, first, 0);
 }
-UINT64 Device::present(bool vsync, Buffer* readback) {
+UINT64 Device::present(bool vsync, Buffer* readback, bool tear) {
     if (phase != Phase::Finished) throw std::logic_error("DX12 lists not ready");
     read_queries(frames[current]);
     apply_gamma(frames[current]);
+    draw_overlays(frames[current]);
     auto& tail = frames[current].tail;
     auto before = D3D12_RESOURCE_STATE_RENDER_TARGET;
     if (readback) {
@@ -678,7 +738,7 @@ UINT64 Device::present(bool vsync, Buffer* readback) {
             frames[current].workers[i].camera.apply(scenes, x, y);
     }
     queue->ExecuteCommandLists(list_count, ordered.data());
-    const HRESULT shown = chain->Present(vsync ? 1 : 0, !vsync && flags ? DXGI_PRESENT_ALLOW_TEARING : 0);
+    const HRESULT shown = chain->Present(vsync ? 1 : 0, !vsync && tear && flags ? DXGI_PRESENT_ALLOW_TEARING : 0);
     check(queue->Signal(fence.Get(), ++serial));
     frames[current].done = serial;
     {

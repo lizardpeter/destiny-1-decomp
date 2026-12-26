@@ -1,6 +1,7 @@
 // Offline input from tools/packages/dx12_shaders.py. Never follow pointer
 // fields in a package header. Bind only the bytes in the verified payload.
 #include "assets.h"
+#include "engine/gfx/fetch_shader.h"
 #include "library.h"
 #include "material_index.h"
 #include <algorithm>
@@ -67,15 +68,28 @@ int main(int argc, char** argv) try {
                     throw std::runtime_error("bad shader stream footer");
                 break;
             }
-            if ((key[1] != 8 && key[1] != 9) || key[2] > 65536 || key[3] > (16u << 20))
+            if ((key[1] != 8 && key[1] != 9 && key[1] != 0x109) || key[2] > 65536 || key[3] > (16u << 20))
                 throw std::runtime_error("invalid shader record");
             std::vector<uint8_t> header(key[2]), payload(key[3]);
             read(header.data(), header.size());
             read(payload.data(), payload.size());
             ++assets;
             try {
-                const bool vs = key[1] == 9;
+                const bool vs = key[1] != 8;
                 auto shader = describe(header, payload, vs);
+                std::vector<uint32_t> fetch;
+                if (key[1] == 0x109) {
+                    // Keep the exact byte count used by builtin_vertex_shader_enhanced,
+                    // including its zero padding. This participates in the content key.
+                    const auto* h = reinterpret_cast<const uint32_t*>(header.data() + 20);
+                    if (header[56] > 32) throw std::runtime_error("oversized built-in input table");
+                    const auto bytes = d1::engine::gfx::fetch_shader_size(h);
+                    if (!bytes || bytes > 1024) throw std::runtime_error("bad built-in fetch length");
+                    fetch.resize((bytes + 3) / 4 + 1);
+                    d1::engine::gfx::fetch_shader_generate(fetch.data(), reinterpret_cast<uint32_t*>(header.data()), h, nullptr);
+                    shader.fetch = reinterpret_cast<const uint8_t*>(fetch.data());
+                    shader.fetch_size = uint32_t(bytes);
+                }
                 if (verify) {
                     // Check the exact key the runtime obtains after registering
                     // the stored shader, independently of the compiler's index.

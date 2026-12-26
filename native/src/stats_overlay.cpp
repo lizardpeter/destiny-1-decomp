@@ -9,9 +9,14 @@
 #include <string>
 #include <thread>
 
+#ifndef D1_DX12
 #include "../gfx/backend/low_latency.h"
+#endif
 #include "../gfx/backend/window_wish.h"
+#include "../gfx/display_notice.h"
+#ifndef D1_DX12
 #include "../gfx/nrender.h"
+#endif
 #include "frame_latency.h"
 #include "frontend.h"
 #include "port.h"
@@ -64,8 +69,13 @@ void run() {
             char output[128];
             std::snprintf(output, sizeof output, "%dx%d in %ux%u", st.render_width, st.render_height, w, h);
             const FrameSummary f = frame_latency::recent();
+#ifndef D1_DX12
             ng::notices().panel(stats_panel(stats_text(f, *std::max_element(recent, recent + 4), audio::output_delay_ms(), output, vsync, nb::LowLatencyModes::name(nb::low_latency().mode()), ng::gpu_name()), f.times,
                                             std::clamp(ng::notice_scale(w, h), 0.5, 4.0)));
+#else
+            ng::notices().panel(stats_panel(stats_text(f, *std::max_element(recent, recent + 4), audio::output_delay_ms(), output, vsync, st.low_latency == "off" ? "off" : "built in", "Direct3D 12"), f.times,
+                                            std::clamp(ng::notice_scale(w, h), 0.5, 4.0)));
+#endif
         }
         std::unique_lock l(s.m);
         s.cv.wait_for(l, wait, [&] { return !s.on; });

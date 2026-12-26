@@ -12,8 +12,10 @@ def record(key, data):
         raise ValueError(f"short texture header {key:#x}")
     _, fmt, size, layout, extent, layers = struct.unpack_from("<6I", data)
     # The 2D backend represents 1D lookup tables with a single row.
-    if layout >> 28 not in (8, 9) or (layout >> 12) & 15 or layers & 0x3ffffff or extent & 8191:
-        return None  # only base-level 2D, non-array views
+    volume = layout >> 28 == 10
+    depth = (extent & 8191) + 1
+    if layout >> 28 not in (8, 9, 10) or (layout >> 12) & 15 or layers & 0x3ffffff or (not volume and depth != 1):
+        return None  # base-level, non-array views
     code = (fmt >> 20) & 63
     kind = (fmt >> 26) & 15
     selectors = layout & 4095
@@ -33,6 +35,10 @@ def record(key, data):
         flags |= 2 | (4 if data[0x35] else 0)
     else:
         full = initial
+    if volume:
+        if flags & 2 or (code >= 35 and (code, kind) != (39, 0)) or max(width, height, depth) > 2048:
+            return None
+        flags |= depth << 8
     return struct.pack("<12I", key, *initial, *full, (layout >> 20) & 31, ((extent >> 13) & 16383) + 1, flags)
 
 

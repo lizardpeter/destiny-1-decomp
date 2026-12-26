@@ -7,6 +7,7 @@
 #include <mutex>
 
 namespace d1::dx12 {
+void set_pacing(bool enabled);
 // Pair input and ready times on the submit thread. Carry them with the
 // exact fence so even a completion during Present cannot lose a sample.
 class Pacing {

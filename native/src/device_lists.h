@@ -50,6 +50,9 @@ void native_ctx_raster(uint64_t device, uint32_t preset);
 #endif
 // The fixed-function setters' native state (blend, depth, stencil, cull, depth bounds), after each change.
 struct NativeFixedState;
+#ifdef D1_DX12
+void native_ctx_depth_bounds(uint64_t device, float lo, float hi);
+#endif
 void native_ctx_fixed(uint64_t device, const NativeFixedState* state);
 void native_ctx_draws_on(uint64_t device, uint8_t on);
 // The engine context the device records on now (device->context; 0: none): set where the device sets it.

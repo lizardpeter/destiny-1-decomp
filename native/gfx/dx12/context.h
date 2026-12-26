@@ -22,7 +22,9 @@ struct Pipeline {
 class Pipelines {
     Device& device;
     const Programs& programs;
-    std::unordered_map<PipelineKey, Pipeline, PipelineKey::Hash> entries;
+    mutable std::shared_mutex lock;
+    // No erases. A published entry remains stable across rehashes.
+    mutable std::unordered_map<PipelineKey, Pipeline, PipelineKey::Hash> entries;
 public:
     Pipelines(Device& d, const Programs& p) : device(d), programs(p) {}
     void prepare(const gfx::VsWrapper*, const void*, const Layout&, const NativeFixedState&, Formats = {}, bool rectangle = false, Bias = {});
@@ -30,14 +32,16 @@ public:
     void prepare_material(const MaterialIndex& index, uint32_t tag, Lookup lookup, const Layout& layout,
                           const NativeFixedState& state, Formats attachments = {}, bool rectangle = false, Bias bias = {}) {
         const auto& pair = index.get(tag);
-        if (pair.pixel == UINT32_MAX) throw std::invalid_argument("vertex-only DX12 technique");
+
         const auto* vs = static_cast<const gfx::VsWrapper*>(lookup(pair.vertex, true));
-        const void* ps = lookup(pair.pixel, false);
-        if (!vs || !ps) throw std::invalid_argument("unloaded DX12 material shader");
+        const void* ps = pair.pixel == UINT32_MAX ? nullptr : lookup(pair.pixel, false);
+        if (!vs || (!ps && pair.pixel != UINT32_MAX)) throw std::invalid_argument("unloaded DX12 material shader");
         prepare(vs, ps, layout, state, attachments, rectangle, bias);
     }
-    const Pipeline& get(const PipelineKey& key) const { return entries.at(key); }
-    size_t size() const { return entries.size(); }
+    uint64_t variant(uint64_t content, bool vertex, UINT volumes) const;
+    const Pipeline& resolve(const PipelineKey&, const Layout&, const NativeFixedState&) const;
+    const Pipeline& get(const PipelineKey& key) const { std::shared_lock guard(lock); return entries.at(key); }
+    size_t size() const { std::shared_lock guard(lock); return entries.size(); }
 };
 
 // A device-local handle table. Engine objects store the handle directly.
@@ -46,14 +50,16 @@ class Geometry {
 public:
     std::shared_mutex publication;
     void replace(Device&, uint32_t& ref, uint64_t owner, Buffer&& next, bool index);
-    void publish(Device&, uint32_t& ref, uint64_t owner, const void* data, uint64_t bytes, bool index);
+    void publish(Device&, uint32_t& ref, uint64_t owner, const void* data, uint64_t bytes, bool index, UINT handle = UINT_MAX);
     const Buffer& get(uint32_t ref, uint64_t owner, bool index) const;
+    void release_pool(Device&, UINT pool);
     void release(Device&, uint32_t ref, uint64_t owner);
 private:
     struct Entry {
         Buffer buffer{};
         uint64_t owner = 0;
         bool index = false;
+        UINT handle = UINT_MAX;
     };
     std::vector<Entry> entries{1};
     std::vector<uint32_t> free;
@@ -93,12 +99,14 @@ struct Context {
     std::unique_lock<std::shared_mutex> writer();
     std::shared_lock<std::shared_mutex> reader();
     const Layout* layout = nullptr;
-    uint64_t vs = 0, ps = 0;
+    uint64_t vs = 0, ps = 0, vertex_generation = 0, pixel_generation = 0;
     const Pipelines& pipelines;
     bool selected_rect = false;
     const Pipeline* selected = nullptr;
     NativeFixedState fixed{};
     Bindings bindings;
+    float min_depth = 0, max_depth = 1;
+    void depth_bounds(float lo, float hi);
     void set_fixed(const NativeFixedState& state);
     void bind_constants(UINT stage, UINT slot, const void* data, UINT bytes);
     bool enabled = true;

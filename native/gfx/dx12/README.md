@@ -1,7 +1,27 @@
-# Direct3D 12 backend in development
+# Direct3D 12 Windows game build
 
-The Windows renderer builds independently. The game still uses Vulkan.
-There is no DX12 game launch option yet.
+Build `d1-dx12.exe` separately from the default Vulkan `d1-native.exe`.
+Both use the same game installation, configuration and save directory.
+This experimental build still needs Windows gameplay validation.
+
+From the repository root on Linux, build the offline tools as described
+below. Keep DXC on PATH, set SDL2_ROOT to the extracted MinGW SDL2 directory
+and export LLVM_MINGW pointing to the toolchain. Then run
+
+```bash
+cmake -S native -B build/game -G Ninja -DD1_DX12=ON -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_TOOLCHAIN_FILE="$PWD/native/cmake/windows-llvm-mingw.cmake" \
+  -DCMAKE_PREFIX_PATH="$SDL2_ROOT/x86_64-w64-mingw32"
+cmake --build build/game --target d1-native
+bash native/gfx/dx12/package-game.sh build/game/d1-dx12.exe /path/to/packages /path/to/eboot.bin build/dx12 /new/private/directory
+```
+
+Copy the executable and its adjacent `dx12` directory into a Windows
+installation alongside `d1-native.cfg`. Run `d1-dx12.exe` with an existing
+01.33 installation or specify `--game "D:\Destiny"` pointing to the
+folder containing eboot.bin and packages. Leave d1-backend.exe in place
+for local servers. Inspect d1-native.log after each run. Keep derived assets
+private. A conversion of startup packages alone covers only those assets.
 
 The offline compiler takes the game recompiler's intermediate SPIR-V in memory,
 emits HLSL with SPIRV-Cross and builds shader model 6.0 DXIL with DXC. The
@@ -32,8 +52,8 @@ The offline build converts synthetic shader assets with the normal package
 scanner's variant generation. Windows registers those assets independently.
 During preparation, `Pipelines::prepare` resolves each shader's content key,
 matches fetch attributes to layout elements, and creates the D3D12 pipeline.
-The pipeline cache uses generation-qualified engine shader IDs, a layout ID
-and immutable fixed state. Stencil references remain dynamic.
+The cache keys include shader content, texture variants, layout and fixed state.
+A new combination can incur pipeline creation cost on its first draw. Stencil references remain dynamic.
 
 Enhanced shader, layout, viewport, constant allocation and draw calls link
 directly to the DX12 context. Draws use the prepared pipeline and check the
@@ -55,7 +75,7 @@ units and list their remaining renderer imports in
 `missing-graphics-calls.txt`. A separate check compares archive imports
 against the host input and memory objects and checks frame pacing and
 paired mip callbacks. All three reports must be empty. These are symbol
-checks. The game executable still links the Vulkan runtime.
+checks. The separate game build also checks the final executable imports.
 
 Create one `dx12::Runtime` with the HWND, dimensions, adapter and sync
 preferences, DXIL stream and optional D1TX stream. Start workers after
@@ -91,7 +111,7 @@ before sampling. The resource uses the engine's component selectors.
 
 ## Package textures
 
-On Linux x86-64 use the installed 01.33 files to index 2D layouts offline.
+On Linux x86-64 use the installed 01.33 files to index 2D and supported volume layouts offline.
 
 ```bash
 python3 tools/packages/dx12_textures.py /path/to/packages /path/to/eboot.bin textures.d1tx
@@ -178,21 +198,17 @@ tests cover stale tickets, rejected ranges, counter wrap and clamping.
 
 ## Current limits
 
-The test prepares indexed shader pairs with explicit layout, render state
-and target formats. Vertex-only techniques are indexed but require a
-separate pass path. The current shader
-variant uses fixed semantics, float inputs and 2D textures. The device
-supports triangle lists, rectangles and non-indexed quad lists. Array
-sampling, stencil-plane sampling, depth feedback, depth bounds and
-partial stencil clear masks still require work. Offscreen fills are frame
-local. Texture publication is restricted to the upload phase.
+The host installs the DX12 runtime on the SDL window and presents through
+DXGI. Menu, stats and notifications are composited in the final pass.
+Resource publication is serialized with upload submission. Resources
+released while recording remain alive through their frame fence.
 
-Game launch still requires host selection and graphics hook installation,
-frontend and overlay integration, remapped package handle registration,
-cross-thread asset publication, material load callbacks and additional shader
-variants. The DX12 archive replaces the Vulkan presenter and frame latency
-implementation in a host link. Linking both would duplicate engine symbols. Verify game frames on Windows
-before exposing a launch selector. Keep the renderer independent of Vulkan.
+The startup check covers three packages and the executable's built-in
+shaders. Full content coverage, remapped package handles, depth feedback,
+array and stencil-plane sampling and partial stencil clears need further
+work or verification. Depth bounds require adapter support. Missing
+variants fail explicitly. Validate actual game frames and level changes
+on Windows before treating this as a gameplay release.
 
 ## Offline game library conversion
 
@@ -215,15 +231,16 @@ Use a new working directory outside the repository.
 
 ```bash
 set -eo pipefail
-python3 -B tools/packages/dx12_shaders.py "$packages" "$eboot" --materials "$work/materials.d1mt" >"$work/input.stream"
+python3 -B tools/packages/dx12_shaders.py "$packages" "$eboot" --builtins --materials "$work/materials.d1mt" >"$work/input.stream"
 build/dx12/dx12-import "$work/game.library" <"$work/input.stream"
 bash native/gfx/dx12/compile-library.sh build/dx12/dx12-export "$work/game.library" "$work/output"
 build/dx12/dx12-import --verify "$work/output/shaders.d1dx" "$work/materials.d1mt" <"$work/input.stream"
 ```
 
 The three startup packages (0042, 0049, 0179) contain 333 vertex and pixel
-assets. The 01.33 test produced 458 game variants and one generated
-rectangle shader. All 459 passed DXIL validation. DXC emitted bit-shift and gradient
+assets. The 01.33 executable adds 26 built-ins. The combined test produced
+486 game variants and one generated rectangle shader. All 487 passed DXIL
+validation. The texture index covered all 60 startup layouts. DXC emitted bit-shift and gradient
 warnings for some wave-sensitive pixel shaders. Verify those on hardware.
 
 The optional D1MT index contains material, vertex and pixel tag hashes.

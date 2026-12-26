@@ -1,4 +1,6 @@
 #include "display.h"
+#include "context.h"
+#include "../backend/window_wish.h"
 #include "os_tsc.h"
 #include "frame_latency.h"
 #include <chrono>
@@ -7,6 +9,14 @@ namespace {
 double frame_ms() {
     using namespace std::chrono;
     return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
+}
+}
+namespace d1 {
+namespace nb {
+WindowWish& window_wish() {
+    static WindowWish wish;
+    return wish;
+}
 }
 }
 namespace d1::frame_latency {
@@ -47,7 +57,9 @@ void Display::present(int64_t arg, uint32_t* label, uint32_t value, Buffer* pixe
     check_worker();
     guard.unlock();
     const auto sample = pacing.submit(frame_ms());
-    const auto serial = device.present(vsync, pixels);
+    const auto mode = nb::window_wish().mode.load(std::memory_order_relaxed);
+    const auto serial = device.present(follow_settings ? mode == nb::PresentMode::Fifo : vsync,
+                                       pixels, !follow_settings || mode == nb::PresentMode::Immediate);
     guard.lock();
     check_worker();
     pending[sent % pending.size()] = {serial, arg, label, value, device.interrupt, device.current, sample};
@@ -137,11 +149,16 @@ void native_display_register_buffers(const uint64_t*, int count, uint32_t w, uin
         throw std::invalid_argument("invalid DX12 display buffers");
     Display::active().device.resize(w, h);
 }
-void native_dx12_frame_begin() { Display::active().device.begin_recording(); }
+void native_dx12_frame_begin() {
+    auto guard = dx12::Context::active().writer();
+    Display::active().device.begin_recording();
+}
 bool native_dx12_finish_frame(engine::gfx::GfxGlobals& ring) {
+    auto guard = dx12::Context::active().writer();
     return ring.ring_tail != ring.ring_head && Display::active().device.finish_frame(ring);
 }
 void native_dx12_present(int64_t arg, uint32_t* label, uint32_t value) {
+    auto guard = dx12::Context::active().writer();
     Display::active().present(arg, label, value);
 }
 }

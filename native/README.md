@@ -1,8 +1,8 @@
 # d1-native — Destiny 1 running natively on an x86-64 host
 
 Transitional native PC port: the original x86-64 game machine code still runs directly
-on the host. The PC executable requires its own Vulkan renderer; no external console
-renderer or null-GPU interpreter is compiled in. The loader still needs the
+on the host. The default executable uses Vulkan. Windows also has an experimental
+[independent Direct3D 12 executable](gfx/dx12/README.md) named `d1-dx12.exe`. The loader still needs the
 original `eboot.bin`. No Sony module is loaded: the C and C++ runtime is native.
 Recovered functions are being migrated into independently compiled native code. This
 is not yet a source-complete standalone game. See the mandatory

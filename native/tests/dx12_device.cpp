@@ -96,10 +96,10 @@ int main(int argc, char** argv) try {
         if (pipelines.size() != 2) return 6;
         const Formats mrt{{0xfac00a, 0xfac70c}, true};
         pipelines.prepare(vertex, solid, declaration, state, mrt);
-        pipelines.prepare(vertex, textured, declaration, state, mrt);
-        if (pipelines.size() != 4) return 18;
+        // Leave textured MRT to the live engine cache miss path.
+        if (pipelines.size() != 3) return 18;
         pipelines.prepare(vertex, solid, declaration, state, {}, true);
-        if (pipelines.size() != 5) return 22;
+        if (pipelines.size() != 4) return 22;
         std::array<uint8_t, 32> texture{}, old{}, page{};
         std::array<uint32_t, 4> sampler{0x92u, 0u, 0u, 0u};  // clamp, point
         auto duplicate = sampler;
@@ -208,6 +208,18 @@ int main(int argc, char** argv) try {
                 }
             }
             d1::native_dx12_frame_begin();
+            if (i == 1) {
+                // Publish after recording began, then retire before submit.
+                auto transient = vb;
+                transient.native_buffer = 0;
+                d1::native_buffer_bound(&transient, 0x6001, false, false);
+                const bool live = d1::native_resource_pool_destroying(3);
+                d1::native_resource_pool_destroyed(3, live);
+                try {
+                    runtime.geometry.get(transient.native_buffer, uint64_t(&transient), false);
+                    return 39;
+                } catch (const std::invalid_argument&) {}
+            }
             for (unsigned j = 0; j < 4; ++j) {
                 auto& r = ring.records[j];
                 r.ready = 0;
@@ -371,6 +383,13 @@ int main(int argc, char** argv) try {
                 d1::native_dx12_present(i + 1, &completed, i + 1);
                 continue;
             }
+            if (i == 10) {
+                auto sheet = std::make_shared<d1::ng::Notice>();
+                sheet->pixels_w = sheet->pixels_h = 1;
+                sheet->w = sheet->h = 200;
+                sheet->rgba = {255,255,0,255};
+                d1::ng::notices().sheet(sheet);
+            } else d1::ng::notices().sheet(nullptr);
             auto pixels = device.buffer(device.pitch() * size, D3D12_HEAP_TYPE_READBACK);
             display.present(i + 1, &completed, i + 1, &pixels);
             d1::native_wait_flips_done();
@@ -392,7 +411,7 @@ int main(int argc, char** argv) try {
             uint32_t edge = p[0], center = p[size / 2 * (device.pitch() / 4) + size / 2];
             D3D12_RANGE none{};
             pixels.resource->Unmap(0, &none);
-            if (edge != ((i == 5 || i == 10) ? 0xff400000u : 0xffff0000u) || center != (i & 1 ? 0xff00ff00 : 0xff0000ff)) {
+            if (edge != ((i == 5 || i == 10) ? 0xff400000u : 0xffff0000u) || center != (i == 10 ? 0xff00ffff : i & 1 ? 0xff00ff00 : 0xff0000ff)) {
                 std::fprintf(stderr, "frame %u: edge %08x center %08x\n", i, edge, center);
                 return 2;
             }

@@ -35,7 +35,14 @@ int sample_index(int64_t n) { return int(int32_t(n)) % 8; }  // (C remainder of 
 
 namespace {
 // The fixed-function setters' native state handed to the native context after each change (P0084).
-void push_fixed(GfxDevice* d) { native_ctx_fixed(uint64_t(d), &fixed_state(d->state_25d0)); }
+void push_fixed(GfxDevice* d) {
+    const auto& state = fixed_state(d->state_25d0);
+    native_ctx_fixed(uint64_t(d), &state);
+#ifdef D1_DX12
+    if (state.flags & NativeFixedState::DepthBounds)
+        native_ctx_depth_bounds(uint64_t(d), d->depth_bounds[0], d->depth_bounds[1]);
+#endif
+}
 // The device's whole draw state handed to the native context (the setters that change several parts,
 // or call the engine's functions that do).
 void push_raster(GfxDevice* d) {

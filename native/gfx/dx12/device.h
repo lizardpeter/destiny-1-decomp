@@ -11,6 +11,7 @@
 #include <vector>
 #include "../../src/native_fixed_state.h"
 #include "sampler.h"
+#include "../display_notice.h"
 #include "batch.h"
 #include "latch.h"
 #include "package.h"
@@ -59,6 +60,12 @@ struct alignas(64) Commands {
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> list;
 };
+// Same pool identity as the engine's signed tag handles. Built-in
+// resources have no pool and outlive package unloads.
+inline bool in_pool(UINT handle, UINT pool) {
+    const auto hi = int32_t(handle) >> 13;
+    return handle != UINT_MAX && ((uint32_t(hi) >> 18 | 0x3ffu) & uint32_t(hi)) == pool;
+}
 struct Device {
     std::atomic<float> gamma{1};
     CameraScenes scenes;
@@ -76,6 +83,8 @@ struct Device {
                                        std::span<const D3D12_INPUT_ELEMENT_DESC> inputs, const NativeFixedState& state, Formats formats,
                                        D3D12_SHADER_BYTECODE gs, Bias bias);
     void begin(const float clear[4], float depth = 1.0f, uint8_t stencil = 0);
+    void ensure_upload();
+    void release_pool(UINT pool);
     void start_lists(UINT capacity = Batch::capacity);
     uint64_t generation_id() const { return batch.generation_id(); }
     Commands& open_list();
@@ -100,7 +109,8 @@ struct Device {
     void stencil_ref(Commands& commands, UINT ref) { commands.list->OMSetStencilRef(ref); }
     void* transient(Commands&, UINT bytes, D3D12_GPU_VIRTUAL_ADDRESS&);
     void* allocate_constant(Commands& commands, UINT bytes, D3D12_CONSTANT_BUFFER_VIEW_DESC& result);
-    bool create_texture(void* object, UINT handle, const Surface&);
+    bool create_texture(void* object, UINT handle, const Surface&, UINT volume_depth = 0);
+    bool volume(UINT slot) const { return images.at(slot).volume; }
     TextureIndex texture_index;
     bool owns_texture(UINT handle, Texture t) const { return resident(t) && images[t.slot].handle == handle; }
     void load_package_texture(void*, UINT handle, UINT64 address, bool initial, bool high);
@@ -117,7 +127,7 @@ struct Device {
     // through frame completion. Pixel cb0 starts at slot 16.
     void constants(Commands& commands, const std::array<D3D12_CONSTANT_BUFFER_VIEW_DESC, 32>& table, uint32_t used);
     void draw(Commands& commands, ID3D12PipelineState* pipeline, const Mesh& mesh, UINT indices, UINT instances, UINT first, bool indexed, bool quads);
-    UINT64 present(bool vsync, Buffer* readback = nullptr);
+    UINT64 present(bool vsync, Buffer* readback = nullptr, bool tear = true);
     void drain();
     void size(UINT& w, UINT& h) const { w = width; h = height; }
     void begin_recording();
@@ -149,7 +159,12 @@ private:
         std::mutex lock;
         UINT64 serial = 0;
     };
+    struct Overlay {
+        std::shared_ptr<const ng::Notice> picture;
+        ComPtr<ID3D12Resource> image;
+    };
     struct Frame {
+        std::array<Overlay, 3> overlays;
         Queries queries;
         std::vector<TargetRead> reads;
         std::vector<Target> pool = std::vector<Target>(max_targets);
@@ -170,6 +185,7 @@ private:
     struct Image {
         Surface surface{};
         UINT handle = 0, initialized = 0;
+        bool volume = false;
         uint64_t generation = 0;
         ComPtr<ID3D12Resource> resource;
     };
@@ -200,6 +216,7 @@ private:
     ComPtr<ID3D12PipelineState> gamma_pipeline;
     void prepare_gamma();
     void apply_gamma(Frame&);
+    void draw_overlays(Frame&);
     void create_queries(Frame&);
     void read_queries(Frame&);
     void publish_queries(UINT index, UINT64 serial);

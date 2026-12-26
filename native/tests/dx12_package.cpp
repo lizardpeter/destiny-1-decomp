@@ -32,6 +32,19 @@ int main(int argc, char** argv) {
             } catch (const std::invalid_argument&) {}
         }
     }
+    // Two slices, both BC4 interpolation modes and different channel indices.
+    Surface bc5{0xfac027, 4, 4, 1};
+    std::vector<uint8_t> blocks(32);
+    blocks[0] = 210;
+    blocks[2] = 2;
+    blocks[8] = 1;
+    blocks[9] = 5;
+    blocks[10] = 7;
+    blocks[16] = 42;
+    blocks[24] = 11;
+    auto rg = PackageTexture::expand_bc5(bc5, 2, blocks);
+    if (bc5.code() != 3 || rg.size() != 64 || rg[0] != 180 || rg[1] != 255 ||
+        rg[2] != 210 || rg[3] != 1 || rg[32] != 42 || rg[33] != 11) return 20;
     std::ifstream fixture(argv[1], std::ios::binary);
     std::string data{std::istreambuf_iterator<char>(fixture), {}};
     for (auto bad : {data.substr(0, 11), data.substr(0, data.size()-1), data+"x"}) {

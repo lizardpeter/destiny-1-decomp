@@ -1,6 +1,7 @@
 #pragma once
 #include "context.h"
 #include "display.h"
+#include <optional>
 
 namespace d1::dx12 {
 // One application window. Construct before starting recording workers,
@@ -14,6 +15,7 @@ public:
     Geometry geometry;
     Pipelines pipelines;
     Display display;
+    std::optional<MaterialIndex> materials;
 
     Runtime(HWND window, UINT width, UINT height, bool warp, bool vsync,
             std::istream& shaders, std::istream* textures = nullptr)

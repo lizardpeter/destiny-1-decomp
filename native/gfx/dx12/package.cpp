@@ -5,12 +5,13 @@
 namespace d1::dx12 {
 void Device::load_package_texture(void* object, UINT handle, UINT64 address, bool initial, bool high) {
     const auto& asset = texture_index.at(handle);
-    const auto s = initial ? asset.initial : high ? asset.full : asset.low();
+    auto s = initial ? asset.initial : high ? asset.full : asset.low();
     const auto source = asset.layout(s, initial);
     if (!address || !guest_readable_range(address, source.total_size))
         throw std::invalid_argument("missing DX12 texture payload");
     auto linear = PackageTexture::unpack(s, source, reinterpret_cast<const uint8_t*>(address), source.total_size);
-    if (!create_texture(object, handle, s)) throw std::runtime_error("could not publish DX12 package image");
+    if (asset.volume_depth() && s.blocks()) linear = asset.expand_bc5(s, asset.volume_depth(), linear);
+    if (!create_texture(object, handle, s, asset.volume_depth())) throw std::runtime_error("could not publish DX12 package image");
     auto& image = images[textures.at(handle).slot];
     copy_levels(image, linear.data(), 0, s.mips, 0, 0, 0);
 }
@@ -64,12 +65,16 @@ void native_texture_mips_pair_end() {
 }
 void native_texture_bound(void* object, uint32_t handle, uint64_t address, bool repoint) {
     if (!object || (pairing && !repoint)) return;
-    auto& device = dx12::Context::active().device;
+    auto& c = dx12::Context::active();
+    auto guard = c.writer();
+    auto& device = c.device;
     if (repoint && device.owns_texture(handle, dx12::Texture::read(object))) return;
     device.load_package_texture(object, handle, address, true, false);
 }
 void native_texture_mips(void* object, uint32_t handle, uint64_t low, uint64_t high) {
-    auto& device = dx12::Context::active().device;
+    auto& c = dx12::Context::active();
+    auto guard = c.writer();
+    auto& device = c.device;
     if (!low && !high) return device.drop_top(object, handle);
     device.load_package_texture(object, handle, high ? high : low, false, high != 0);
 }
