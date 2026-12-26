@@ -1,10 +1,12 @@
 // The probe for verify_mesh_draw.py: mesh_draw (00845f10) against the original, and its enhanced override (P0148, P0158).
-// Meshes, their tags and the flags are the probe's; every function it calls is a recorder.
+// Meshes, their tags and the flags are the probe's; the integrated pass also runs the actual visibility filters.
 #include <climits>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
+#include "engine/gfx/mesh_visibility.h"
 
 #include "backend/latch_row.h"
 #include "device_lists.h"
@@ -25,6 +27,12 @@ uint32_t below(uint32_t n) { return uint32_t(next() % n); }
 // The separate timing harness disables recording and hashing while it times the draw loop.
 bool g_record = true;
 std::string g_log, g_report;
+// In the integrated pass, save a small batch of device traces with the
+// original filters, then replay the same meshes with the PC filters.
+int g_filter_phase;
+std::vector<std::string> g_traces;
+MeshVisibilityBit g_bits[2048];
+uint8_t g_visible[65536], g_occluders[65536];
 alignas(64) uint8_t g_transform[64], g_constants[64];
 bool g_pending;  // (a constant buffer handed out, its contents not written yet)
 uint64_t g_case;
@@ -114,6 +122,15 @@ uint64_t native_alloc_constants(uint64_t d, uint32_t stage, uint32_t slot, uint3
 }  // namespace d1
 
 extern "C" {
+uint64_t probe_override(uint64_t va) {
+    for (auto* f = d1::reconstructed_head(); f; f = f->next)
+        if (f->va == va && f->enhanced) return uint64_t(f->fn);
+    return 0;
+}
+void probe_filter_phase(int phase) {
+    g_filter_phase = phase;
+    if (phase != 2) g_traces.clear();
+}
 uint64_t probe_fn(int i) {
     const void* f[] = {(void*)&r82b940, (void*)&r82b900, (void*)&r_copy,  (void*)&r844d00, (void*)&r844e40, (void*)&r82e420, (void*)&r7deb70,
                        (void*)&r82b850, (void*)&r82b8a0, (void*)&r7dee30, (void*)&r7dec20, (void*)&r7e0f70, (void*)&r7e10e0, (void*)&r82cb90,
@@ -131,6 +148,10 @@ uint64_t probe_run(uint64_t original, uint64_t seed, uint64_t cases, uint64_t* d
     d1::image_global<const uint8_t* const*>(0x01a238a0) = &g_pool_pointer;
     static uint8_t objects[64 * 0x40];
     d1::image_global<const uint8_t*>(0x02709938) = objects, d1::image_global<uint32_t>(0x02709940) = 0x40;
+    if (g_filter_phase) {
+        for (auto& b : g_visible) b = uint8_t(next());
+        for (auto& b : g_occluders) b = uint8_t(next());
+    }
     for (g_case = 0; g_case < cases; ++g_case) {
         g_tags = 0, g_used = 0;
         for (auto& x : objects) x = uint8_t(next());
@@ -139,7 +160,7 @@ uint64_t probe_run(uint64_t original, uint64_t seed, uint64_t cases, uint64_t* d
         for (size_t i : {0x25b8, 0x25e8}) g_device[i] = uint8_t(next());
         uint8_t* const c = reinterpret_cast<uint8_t*>(&g_context);
         c[0x15d1] = uint8_t(next()), g_renderer[0x191f4] = uint8_t(below(2));
-        const void* occluders = below(2) ? g_renderer : nullptr;
+        const void* occluders = below(2) ? (g_filter_phase ? g_occluders : g_renderer) : nullptr;
         std::memcpy(g_renderer + 0x1fba8, &occluders, 8);
         uint8_t* const scope = make<uint8_t>(0x130);
         for (int i = 0; i < 0x130; ++i) scope[i] = uint8_t(next());
@@ -200,14 +221,27 @@ uint64_t probe_run(uint64_t original, uint64_t seed, uint64_t cases, uint64_t* d
         const uint32_t object = below(64) | below(8) << 13;
         const uint8_t occlusion = uint8_t(below(2));
 
+        const void* state = flags + 1;
+        const void* visible = flags + 2;
+        if (g_filter_phase) {
+            for (uint32_t i = 0; i < instances; ++i)
+                g_bits[i] = {uint16_t(next()), uint8_t(1u << below(8)), 0};
+            state = g_bits;
+            visible = g_visible;
+        }
         const auto run = [&](auto f) {
             g_log.clear(), g_pending = false, std::memset(g_transform, 0, 64), c[0x15d4] = 0x77;
-            const uint64_t r = f(&mesh, &g_context, 0, flags, pass, flags + 1, flags + 2, g_renderer, object, occlusion);
+            const uint64_t r = f(&mesh, &g_context, 0, flags, pass, state, visible, g_renderer, object, occlusion);
             note("= %llu %d", (unsigned long long)r, c[0x15d4]);
             return g_log;
         };
         const std::string a = run(reinterpret_cast<R uint64_t (*)(const Mesh*, RenderContext*, uint64_t, const uint8_t*, uint32_t, const void*, const void*,
                                                                    const uint8_t*, uint32_t, uint8_t)>(original));
+        if (g_filter_phase == 1) g_traces.push_back(a);
+        if (g_filter_phase == 2 && (g_case >= g_traces.size() || g_traces[g_case] != a)) {
+            g_report = "device trace changed after installing the enhanced mesh filters";
+            return g_case + 1;
+        }
         for (int e = 0; e < 2; ++e) {
             const std::string b = run(e ? mesh_draw_enhanced : mesh_draw);
             if (a == b) continue;

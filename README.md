@@ -22,7 +22,8 @@ The production architecture is native x86-64, Vulkan and host platform services.
 ### CPU performance in the enhanced build
 
 The AVX2 paths cover [visibility and distance limits](docs/visibility.md),
-[mesh instance filtering](docs/mesh-draw.md), [bone interpolation](docs/frame-scheduler.md),
+[mesh instance filtering](docs/mesh-draw.md), [visibility flags](docs/mesh-visibility.md),
+[bone interpolation](docs/frame-scheduler.md), [missing poses](docs/bone-chain.md),
 [Havok collision transforms](docs/havok-transform.md) and [convex shape
 vertices and spheres](docs/havok-support.md). Each page gives
 the workload and comparison method. The timings measure individual CPU routines.
@@ -31,3 +32,9 @@ In-game FPS still needs a matched scene and real graphics hardware.
 The native CTest suite includes `frustum-loop` and `mesh-flags` without any
 game data. For comparisons against the original, use the replay commands on
 the linked pages with the 01.33 executable.
+
+To run the geometry checks on Linux with the pinned executable, use
+`python3 tests/replay/run_geometry.py "$EBOOT"`. Add `--o3 --stress` to
+compile at the release optimization level and use larger randomized suites.
+Use `--only mesh_draw` to run a single suite. The harness prefers Clang++
+when available and otherwise uses G++.

@@ -26,6 +26,9 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 EBOOT_SHA256 = "672f03411c0503dfbcda804cbb9fb27cdd9a8d73a8bcb71bf0c4f688073b0833"  # ps4-0133 (target.toml)
 IMAGE_BASE = 0x800000000
 
+# The geometry stress runner sets this in its isolated worker processes.
+OPTIMIZATION = "-O2"
+
 _libc = ctypes.CDLL(None, use_errno=True)
 _libc.mmap.restype = ctypes.c_void_p
 _libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
@@ -146,7 +149,7 @@ def build(probe, out_dir, sources=(), trap_native=False):
     out_dir = pathlib.Path(out_dir)
     so = out_dir / (pathlib.Path(probe).stem + ".so")
     cxx = shutil.which("clang++") or "g++"
-    flags = ["-std=c++20", "-O2", "-ffp-contract=off", "-fPIC", "-Wall", "-Wextra", "-Werror",
+    flags = ["-std=c++20", OPTIMIZATION, "-ffp-contract=off", "-fPIC", "-Wall", "-Wextra", "-Werror",
              f"-I{ROOT / 'include'}", f"-I{ROOT / 'src'}", f"-I{ROOT / 'native' / 'src'}",
              f"-I{ROOT / 'native' / 'gfx'}"]
     # (paths are relative to src/; an enhanced/ override is named "../enhanced/...". native/src is on the

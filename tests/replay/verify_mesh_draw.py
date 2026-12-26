@@ -2,9 +2,10 @@
 override (P0148, P0158).
 
 Random meshes: up to three sets of parts, up to 300 parts of up to 200 instances each, flags of every kind, materials
-and buffers shared by some parts, objects with and without a vertex stream of their own, every pass. All it calls are
+and buffers shared by some parts, objects with and without a vertex stream of their own, every pass. In the first pass all it calls are
 recorders. The original and both of ours must make the same calls with the same arguments in the same order, with the
 same matrix in place at each; the enhanced one writes an instance's matrix itself, where the original calls 0081fe10.
+A second pass compares the traces from the original and enhanced filter pair on the same meshes.
 """
 import ctypes as C
 import struct
@@ -27,20 +28,50 @@ def install_recorders(lib, mem):
     struct.pack_into("<Q", mem.view, GUARD, lib.probe_fn(len(CALLEES)))
 
 
+def integrated(lib, mem, originals):
+    """Compare both filters as a pair inside mesh_draw, with identical draw traces."""
+    lib.probe_override.restype = C.c_uint64
+    lib.probe_override.argtypes = [C.c_uint64]
+    lib.probe_filter_phase.argtypes = [C.c_int]
+    lib.probe_filter_phase.restype = None
+    overrides = {}
+    for va in originals:
+        address = lib.probe_override(va)
+        if not address:
+            raise AssertionError(f"missing enhanced filter {va:x}")
+        overrides[va] = b"\x48\xb8" + struct.pack("<Q", address) + b"\xff\xe0"
+    draws = C.c_uint64()
+    for batch in range(32):
+        for phase, entries in enumerate((originals, overrides), 1):
+            for va, entry in entries.items():
+                mem[va:va + len(entry)] = entry
+            lib.probe_filter_phase(phase)
+            bad = lib.probe_run(mem.addr + 0x845f10, 101 + batch, 64, C.byref(draws))
+            if bad:
+                raise AssertionError(f"filter batch {batch} case {bad - 1}: " + lib.probe_report().decode(errors="replace"))
+    lib.probe_filter_phase(0)
+    if not draws.value:
+        raise AssertionError("integrated test produced no draws")
+    print(f"2048 meshes with original and enhanced filters matched ({draws.value // 2} draws)", flush=True)
+
+
 def main(eboot):
     with replay.tempdir() as tmp:
-        lib = replay.build("mesh_draw_probe.cpp", tmp, [GFX + "mesh_draw.cpp", "../enhanced/" + GFX + "mesh_draw.cpp"], trap_native=True)
+        sources = [prefix + GFX + name for prefix in ("", "../enhanced/") for name in ("mesh_draw.cpp", "mesh_visibility.cpp")]
+        lib = replay.build("mesh_draw_probe.cpp", tmp, sources, trap_native=True)
         u64 = C.c_uint64
         lib.probe_run.restype = u64
         lib.probe_run.argtypes = [u64, u64, u64, C.POINTER(u64)]
         lib.probe_report.restype = C.c_char_p
         with replay.map_image(eboot) as mem:
+            originals = {va: bytes(mem[va:va + 12]) for va in (0x844d00, 0x844e40)}
             install_recorders(lib, mem)
             draws = u64()
             bad = lib.probe_run(mem.addr + 0x845f10, 13, CASES, C.byref(draws))
             if bad:
                 raise AssertionError(f"mesh_draw case {bad - 1}: " + lib.probe_report().decode(errors="replace"))
             print(f"mesh_draw: {CASES} meshes identical, faithful and enhanced ({draws.value} draws)", flush=True)
+            integrated(lib, mem, originals)
 
 
 if __name__ == "__main__":
