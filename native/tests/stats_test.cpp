@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <fstream>
 
+#include "../src/frame_intervals.h"
 #include "../src/stats_panel.h"
 
 namespace d1 {
@@ -14,6 +15,27 @@ static int g_failed;
 static bool near(double a, double b, double by = 0.01) { return std::fabs(a - b) <= by; }
 
 int main(int argc, char** argv) {
+    frame_latency::IntervalWindow intervals;
+    CHECK(intervals.take().fps() == 0);
+    intervals.add(0, 3);
+    auto first = intervals.take();
+    CHECK(first.starts.count == 0 && first.ready.count == 1 && first.ready.p99 == 3);
+    double time = 0;
+    for (int i = 100; i > 0; --i) {
+        time += i;
+        intervals.add(time, time + 5);
+    }
+    auto window = intervals.take();
+    CHECK(window.starts.count == 100 && near(window.starts.mean, 50.5));
+    CHECK(window.starts.p50 == 50 && window.starts.p95 == 95 && window.starts.p99 == 99);
+    CHECK(near(window.fps(), 1000.0 / 50.5) && window.ready.count == 100 && window.ready.p99 == 5);
+    intervals.gap();
+    intervals.add(time + 500, time + 499);  // unmatched ready timestamp
+    intervals.add(time + 510, time + 513);
+    window = intervals.take();
+    CHECK(window.starts.count == 1 && window.fps() == 100 && window.starts.p99 == 10);
+    CHECK(window.ready.count == 1 && window.ready.mean == 3 && intervals.take().starts.count == 0);
+
     FrameHistory h;
     CHECK(!h.summary(0).any && h.summary(0).times.empty());
     h.add({100, 5, 3});

@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <deque>
 #include <mutex>
 #include <thread>
@@ -12,6 +13,7 @@
 
 #include "../gfx/backend/low_latency.h"
 #include "../gfx/nrender.h"
+#include "frame_intervals.h"
 #include "frame_pace.h"
 #include "port.h"
 #include "os.h"
@@ -52,6 +54,9 @@ void watch() {
     State& s = state();
     std::vector<double> ms;
     Pace pace;
+    // P0178. Reuse recorded timestamps, outside the scheduling and queue locks.
+    const bool detailed = std::getenv("D1_NG_STATS") != nullptr;
+    IntervalWindow intervals;
     const auto at = [&](Clock::time_point t) { return std::chrono::duration<double, std::milli>(t - s.zero).count(); };
     double before = 0;  // when the GPU finished the last frame
     Clock::time_point reported = Clock::now();
@@ -70,7 +75,11 @@ void watch() {
             std::lock_guard lk(s.m);
             s.finishing = false;
         }
-        if (!done) continue;
+        if (!done) {
+            intervals.gap();
+            continue;
+        }
+        if (detailed) intervals.add(at(f.start), at(f.ready));
         pace.finished(at(f.ready), before, at(now));
         before = at(now);
         s.interval = pace.interval();
@@ -92,6 +101,15 @@ void watch() {
         log("frame delay: %.1f ms on average from a frame's start (its input) to the GPU finishing it, %.1f ms at worst "
             "1 in 100; %.1f ms between frames, %.1f ms of it the GPU's, up to %zu frames at once",
             sum / double(ms.size()), ms[(ms.size() - 1) * 99 / 100], secs * 1000.0 / double(ms.size()), pace.gpu(), most);
+        if (detailed) {
+            const auto window = intervals.take();
+            const auto& a = window.starts;
+            const auto& b = window.ready;
+            log("frame starts: %zu intervals, %.2f fps, mean %.3f ms, p50 %.3f ms, p95 %.3f ms, p99 %.3f ms",
+                a.count, window.fps(), a.mean, a.p50, a.p95, a.p99);
+            log("frame start to first ready: %zu frames, mean %.3f ms, p50 %.3f ms, p95 %.3f ms, p99 %.3f ms",
+                b.count, b.mean, b.p50, b.p95, b.p99);
+        }
         ms.clear();
         reported = now;
     }

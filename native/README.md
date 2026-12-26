@@ -86,7 +86,7 @@ with commented defaults. Environment variables override it:
 | `window_width`, `window_height` | `D1_WINDOW_SIZE=1920x1080` | window size in pixels (default 1280x720); the picture is scaled to fit, letterboxed |
 | `fullscreen` | `D1_FULLSCREEN=exclusive` | `borderless` (default): fullscreen at the desktop's resolution and refresh rate; `exclusive`: the display to itself (VK_EXT_full_screen_exclusive), at `refresh_rate`; `window`: `window_width` x `window_height`. F11 or Alt+Enter goes between a window and fullscreen while running |
 | `refresh_rate` | `D1_REFRESH_RATE=240` | exclusive fullscreen's refresh rate; 0 (default): the highest the display has at the desktop's resolution |
-| `overlay` | `D1_OVERLAY=1` | stats overlay (FPS, frame time, where a frame's time goes, render and window resolution, v-sync, GPU, game state); F3 toggles it while running. The same breakdown is logged every 10 s as a `perf:` line |
+| `overlay` | `D1_OVERLAY=1` | stats overlay (FPS, frame time, where a frame's time goes, render and window resolution, v-sync, GPU, game state); F3 toggles it while running. See the frame timing diagnostics below. |
 | `render_resolution` | `D1_RENDER_RESOLUTION=2560x1440` | the game's own internal resolution (1920x1080 on the console): the display buffers, the UI and the 3D scene, whatever the size (P0145) |
 | `vsync` | `D1_VSYNC` | `off-tearing` (default: Immediate, lowest latency, may tear), `off` (Mailbox: newest frame at the next refresh, no tearing), `on` (Fifo) |
 | `low_latency` | `D1_LOW_LATENCY=reflex` | what keeps frames from waiting in line for the GPU with old input: `auto` (default: NVIDIA Reflex or AMD Anti-Lag 2 where the GPU has it, else `built-in`), `reflex`, `reflex-boost`, `anti-lag`, `built-in`, `off` ([low-latency.md](../docs/low-latency.md)) |
@@ -137,13 +137,36 @@ Native renderer (`native/gfx`): the native asset loader is mandatory; engine obj
 | `D1_PC_PTHREAD_KEYS=1` | experimental native guest key registry with a single host exit-notification key; guest destructor/cancellation behavior still needs live validation |
 | `D1_NATIVE_FRAME_TRACE=1` | optional scheduler instrumentation: observe published 0x591D40 frame records, including follow-up steps and aggregate timing channels; reports every 10 seconds. |
 | `D1_NG_READBACK=<pixels>` | largest never-sampled render target written back to guest memory for the CPU (default 4096, 0 off); `D1_NG_LOG_READBACK=1` lists the decisions |
-| `D1_NG_STATS=1` | renderer statistics every 5 s instead of 15 s |
+| `D1_NG_STATS=1` | renderer statistics every 5 s instead of 15 s, plus frame timing distributions every 15 s |
 | `D1_NG_FRAMES=<dir>` + `D1_NG_DUMP_EVERY=<n>` / `D1_NG_TARGETS=1` / `D1_NG_TARGETS_MAXPIX=<n>` | write presented frames (and the render targets a frame used) as PPM |
 | `D1_NG_SNAP=<state prefix>:<s>` | `<s>` seconds after the game enters that state: draw every frame and dump the next; `D1_NG_SNAP_FRAMES=<n>` dumps n more frames |
 | `D1_NG_ID_MAP=1` | G-buffer shaders that output black write their shader object's address bytes instead (who draws the black pixels) |
 | `D1_NG_PROBE=<ps>:<v>,<v>,<v>,<v>` | that pixel shader's MRT0 gets those VGPRs as they are at the final export |
 | `D1_NG_SKIP_PS=<ps>,..` / `D1_NG_GETLOD0=1` / `D1_NG_LANE_BRANCH=1` | experiments: leave pixel shaders out, IMAGE_GET_LOD returns 0, per-lane SCC/VCC branches |
 | `D1_VK_VALIDATION=1` | Khronos validation layer |
+
+## Frame timing diagnostics
+
+Set `D1_NG_STATS=1` at launch. The existing frame watcher logs two additional
+lines every 15 seconds (P0178). Each line includes sample count, mean, median,
+95th percentile and 99th percentile in milliseconds. The percentiles use the
+nearest rank. The watcher reuses recorded timestamps after GPU completion.
+
+- `frame starts` measures elapsed time between starts of frames observed by
+  the watcher. FPS here is 1,000 divided by the mean interval. It measures
+  engine cadence. For display pacing, also capture presentation timestamps.
+- `frame start to first ready` measures elapsed time from the input boundary
+  to the first ready work for that frame, or handoff if the ready stamp is
+  absent. It includes scheduling and waits. It can exclude later CPU work.
+  The separate `frame delay` line extends to observed GPU completion.
+
+To compare two builds, keep the same save, view, hardware, driver, resolution,
+frame cap, tick rate, sync and latency settings. Use a warmed scene and exclude
+loading and cutscenes. Alternate builds and compare several complete windows
+from each. Record the build IDs and counts. Keep per-window percentiles
+separate, since averaging them cannot recover a whole-run percentile.
+For earlier revisions without P0178, apply just the timing diagnostics to both
+builds before comparing those lines.
 
 ## How it works
 
