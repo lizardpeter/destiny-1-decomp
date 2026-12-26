@@ -132,34 +132,67 @@ int main() {
         _mm_setcsr(saved);
         std::puts("40000 randomized queries and 2304 mask/capacity cases passed");
     }
+    // One box touches the camera boundary. The other seven are strictly outside.
+    // When the touching box is skipped, no active box needs a plane test.
+    auto saved_rng = rng;
+    for (int axis = 0; axis < 3; ++axis) {
+        for (int side : {-1, 1}) {
+            Scene s(8, 6, false, false, 100);
+            for (auto &plane : s.camera.test_planes)
+                plane[3] = 1000;
+            for (auto &b : s.boxes)
+                b.min[axis] = b.max[axis] = side * 101.f;
+            for (int i = 0; i < 8; ++i) {
+                auto &b = s.boxes[i];
+                (side < 0 ? b.max : b.min)[axis] = side * 100.f;
+                for (unsigned mask = 0; mask < 256; ++mask) {
+                    s.skip[0] = mask;
+                    check(s.t, 8, 0);
+                }
+                b.min[axis] = b.max[axis] = side * 101.f;
+            }
+        }
+    }
+    rng = saved_rng;
+    std::puts("12288 camera boundary and skip cases passed");
 #ifdef COMPARE_BASELINE
     // Alternate both loops to reduce bias from clock changes. Ratio is the
     // median of paired samples, not a ratio of the two printed medians.
-    for (bool ranged : {false, true})
-        for (unsigned density : {10u, 50u, 100u}) {
-            Scene s(4096, 6, ranged, false, density);
-            std::vector<int32_t> out(s.t.count);
-            ObjectList list{out.data(), s.t.count, 0};
-            double times[3][51];
-            for (int i = 0; i < 51; i++) {
-                for (int k = 0; k < 2; k++) {
-                    int v = (i + k) % 2;
-                    auto fn = v ? umbra::test_objects_wide : umbra::baseline;
-                    const auto start = std::clock();
-                    for (int j = 0; j < 80; j++) {
-                        list.count = 0;
-                        fn(s.t, &list);
-                        asm volatile("" : : "r"(out.data()) : "memory");
+    for (int layout : {0, 1, 2, 3}) {
+        for (bool ranged : {false, true})
+            for (unsigned density : {10u, 50u, 100u}) {
+                Scene s(4096, 6, ranged, false, density);
+                // Move whole clusters or alternate individual boxes beyond the camera's X bound.
+                for (int i = 0; i < s.t.count; ++i) {
+                    if (layout == 2 || (layout == 1 && (i / 32) % 2) || (layout == 3 && i % 2)) {
+                        s.boxes[i].min[0] += 200;
+                        s.boxes[i].max[0] += 200;
                     }
-                    times[v][i] = 1e6 * double(std::clock() - start) / CLOCKS_PER_SEC / 80;
                 }
-                times[2][i] = times[1][i] / times[0][i];
+                check(s.t, s.t.count, 0);
+                std::vector<int32_t> out(s.t.count);
+                ObjectList list{out.data(), s.t.count, 0};
+                double times[3][51];
+                for (int i = 0; i < 51; i++) {
+                    for (int k = 0; k < 2; k++) {
+                        int v = (i + k) % 2;
+                        auto fn = v ? umbra::test_objects_wide : umbra::baseline;
+                        const auto start = std::clock();
+                        for (int j = 0; j < 80; j++) {
+                            list.count = 0;
+                            fn(s.t, &list);
+                            asm volatile("" : : "r"(out.data()) : "memory");
+                        }
+                        times[v][i] = 1e6 * double(std::clock() - start) / CLOCKS_PER_SEC / 80;
+                    }
+                    times[2][i] = times[1][i] / times[0][i];
+                }
+                for (auto &a : times)
+                    std::sort(a, a + 51);
+                std::printf("layout=%d ranges=%d density=%u hits=%d baseline=%.2fus candidate=%.2fus time_ratio=%.3f\n", layout, ranged,
+                            density, list.count, times[0][25], times[1][25], times[2][25]);
             }
-            for (auto &a : times)
-                std::sort(a, a + 51);
-            std::printf("ranges=%d density=%u hits=%d baseline=%.2fus candidate=%.2fus time_ratio=%.3f\n", ranged,
-                        density, list.count, times[0][25], times[1][25], times[2][25]);
-        }
+    }
 #endif
     return 0;
 }

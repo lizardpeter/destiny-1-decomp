@@ -2,6 +2,7 @@
 
     python3 tests/replay/bench_frustum.py fb576c2
 """
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -21,7 +22,7 @@ void baseline(const ObjectTests& t, ObjectList* out) { test_objects_wide(t, out)
 }
 """)
         exe = Path(folder) / "frustum"
-        subprocess.run(["g++", "-std=c++20", "-O3", "-march=x86-64-v3", "-ffp-contract=off",
+        subprocess.run([os.environ.get("CXX", "g++"), "-std=c++20", "-O3", "-march=x86-64-v3", "-ffp-contract=off",
                         "-Iinclude", "-DCOMPARE_BASELINE", "tests/replay/frustum_loop_test.cpp",
                         previous, "-o", exe], cwd=ROOT, check=True)
         subprocess.run([exe], check=True)

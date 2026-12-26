@@ -19,6 +19,9 @@ STRESS_CASES = {
     "sphere_segment": 500_000,
     "compose": 1_000_000,
     "polygon_batch": 50_000,
+    "render_bounds": 500_000,
+    "havok_convex": 500_000,
+    "bone_remap": 100_000,
 }
 
 

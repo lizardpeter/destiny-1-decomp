@@ -91,3 +91,51 @@ execution order, and takes the median. Baseline is P0149 at
 Sparse and unrestricted runs varied from 0.955 to 1.134, including small
 regressions. The improvement depends on how many objects have ranges and survive the plane
 test. Frame time and the distribution of real queries remain unmeasured.
+
+## Rejecting outside groups before the planes (P0170)
+
+The camera setup at `00f579b0` writes a box at offsets 0x530 and 0x540.
+Some cameras use the full float range. For cameras with tighter bounds,
+the enhanced query intersects the eight camera-box results with the active
+object mask before evaluating planes. When the intersection is empty, a
+NaN in a later plane cannot bring a box back into view. With no planes,
+the original bypasses both tests and the loop still does so. Skipping
+plane arithmetic can change floating-point status flags.
+
+The standalone test now checks all 256 skip masks with each of eight
+boxes touching each of six faces while the other seven sit beyond the face.
+The 12,288 new cases passed under AddressSanitizer and UBSan. The randomized
+replay now draws camera parameters in a fixed order across compilers.
+With five million box tests and five million complete queries per compiler,
+GCC 14 and Clang 19 both matched the original, including 12,089,597 returned
+objects per compiler.
+
+### Whole query measurements
+
+```sh
+python3 tests/replay/bench_frustum_camera.py "$EBOOT" fb576c2
+python3 tests/replay/bench_frustum_camera.py "$EBOOT" a60fbec
+```
+
+These measurements use the original camera setup, query bookkeeping and output
+handling. Each of 51 synthetic views includes 4,096 objects and runs 80 times
+per implementation in alternating order. Before timing, both revisions must
+return the same ordered list as the original. Layout 0 distributes objects
+within 100 units of the origin on each axis. Layout 1 moves alternate
+clusters of 32 objects by 1,000 units in X. Layout 2 moves all objects.
+The separate loop benchmark also tests interleaved individual boxes (layout 3).
+
+The table shows candidate CPU time divided by baseline CPU time on an AMD EPYC
+9V74 VM at `-O3 -ffp-contract=off`. Each entry spans the medians for perspective
+and orthographic views, with and without ranges, on GCC 14 and Clang 19.
+Each combination takes the median of three runs of paired medians.
+A value below one is faster.
+
+| Baseline | Near origin | Half displaced | All displaced |
+|---|---:|---:|---:|
+| Before this branch (`fb576c2`) | 0.881–1.025 | 0.657–0.745 | 0.368–0.435 |
+| Before early rejection (`a60fbec`) | 0.927–1.019 | 0.628–0.760 | 0.353–0.427 |
+
+The all-near workload can be slightly slower. The proportion and clustering
+of objects outside the camera bounds in gameplay remain unknown. These are
+whole-query measurements, not frame times.

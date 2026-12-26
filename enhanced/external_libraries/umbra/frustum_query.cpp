@@ -48,14 +48,17 @@ UMBRA_INLINE __m256 distance_along(const Side& s, const Corners& c) {
     return _mm256_add_ps(_mm256_add_ps(x, y), _mm256_add_ps(z, _mm256_broadcast_ss(&s.plane[3])));
 }
 
-// Which of the eight 01220cc0 says no to. It keeps the planes' least distance in four lanes: plane i in lane i % 4, but
+// Which active boxes 01220cc0 accepts. It keeps the planes' least distance in four lanes: plane i in lane i % 4, but
 // the last count % 4 in all. That shows with a NaN, which makes a lane forget the planes before it.
-UMBRA_INLINE __m256 outside(const CullCamera& camera, const Side* sides, int32_t count, const Corners& c) {
+UMBRA_INLINE uint32_t inside(const CullCamera& camera, const Side* sides, int32_t count, const Corners& c, uint32_t active) {
     __m256 out = _mm256_setzero_ps();
     for (int i = 0; i < 3; ++i) {
         out = _mm256_or_ps(out, lt(c.v[3 + i], _mm256_broadcast_ss(&camera.bounds_min[i])));
         out = _mm256_or_ps(out, lt(_mm256_broadcast_ss(&camera.bounds_max[i]), c.v[i]));
     }
+    // P0170. A NaN plane can clear earlier plane failures, but never a camera bounds failure.
+    active &= ~uint32_t(_mm256_movemask_ps(out));
+    if (!active) return 0;
     const __m256 zero = _mm256_setzero_ps();
     __m256 least[4] = {zero, zero, zero, zero}, behind = zero;
     const Side* const end = sides + count;
@@ -67,7 +70,7 @@ UMBRA_INLINE __m256 outside(const CullCamera& camera, const Side* sides, int32_t
         const __m256 d = distance_along(*sides, c);
         behind = _mm256_or_ps(_mm256_and_ps(behind, _mm256_cmp_ps(d, d, _CMP_ORD_Q)), lt(d, zero));
     }
-    return _mm256_or_ps(out, behind);
+    return active & ~uint32_t(_mm256_movemask_ps(behind));
 }
 
 // Whether an object is in its range of distances.
@@ -150,7 +153,7 @@ UMBRA_AVX2 void test_objects_wide(const ObjectTests& t, ObjectList* visible) {
         if (planes) {
             Corners c;
             load(boxes, c);
-            in &= ~uint32_t(_mm256_movemask_ps(outside(camera, sides, planes, c)));
+            in = inside(camera, sides, planes, c, in);
         }
         if (t.ranges) {
             if (left >= kWide && __builtin_popcount(in) >= 3) {

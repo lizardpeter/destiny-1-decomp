@@ -74,7 +74,9 @@ const std::vector<uint8_t>* g_tome;
 D1_GAME_ABI void any_camera(CullCamera* c, const int32_t*) {
     const uint64_t was = g_seed;
     g_seed = g_fill_seed;
-    fill_camera(*c, int32_t(below(kMostPlanes + 1)), below(3) ? 0 : 40, false);
+    // Consume random values in the same order on GCC and Clang.
+    const int32_t planes = int32_t(below(kMostPlanes + 1));
+    fill_camera(*c, planes, below(3) ? 0 : 40, false);
     const Tome& t = *reinterpret_cast<const Tome*>(g_tome->data());
     for (int i = 0; i < 8 && t.object_count; ++i) {
         const ObjectBox& b = reinterpret_cast<const ObjectBox*>(g_tome->data() + 0x100)[below(uint32_t(t.object_count))];
@@ -209,7 +211,11 @@ uint64_t probe_queries(uint64_t seed, uint64_t cases, uint64_t* visible) {
         if (below(50) == 0) s.visibility[0] = 0;
         if (below(50) == 0) reinterpret_cast<Tome*>(s.tome.data())->boxes_at = 0;
         if (below(100) == 0) std::memset(s.query, 0, 8);
-        s.look(real(0, 6.28f), real(-1.5f, 1.5f), real(0.5f, 3), below(3) == 0, rare, below(2) ? 0 : int32_t(below(17)));
+        const float yaw = real(0, 6.28f);
+        const float pitch = real(-1.5f, 1.5f);
+        const float zoom = real(0.5f, 3);
+        const bool ortho = below(3) == 0;
+        s.look(yaw, pitch, zoom, ortho, rare, below(2) ? 0 : int32_t(below(17)));
         if (below(4) == 0) {
             const float eye[3] = {number(-50, 50, rare), number(-50, 50, rare), number(-50, 50, rare)};
             std::memcpy(s.camera + 0x140, eye, sizeof eye);
