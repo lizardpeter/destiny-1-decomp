@@ -12,6 +12,7 @@
 #include "../../src/native_fixed_state.h"
 #include "sampler.h"
 #include "batch.h"
+#include "latch.h"
 #include "texture.h"
 #include "targets.h"
 #include "primitives.h"
@@ -35,6 +36,7 @@ struct Mesh {
 // Each direct list owns its allocator and upload pages until its frame's
 // fence signals. The device never redirects a shared command-list pointer.
 struct alignas(64) Commands {
+    CameraRows camera;
     Attachments targets{};
     Formats formats{};
     bool in_pass = false;
@@ -50,6 +52,7 @@ struct alignas(64) Commands {
     ComPtr<ID3D12GraphicsCommandList> list;
 };
 struct Device {
+    CameraScenes scenes;
     static constexpr UINT count = 3;
     static constexpr DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM;
     Device(HWND window, UINT width, UINT height, bool warp);

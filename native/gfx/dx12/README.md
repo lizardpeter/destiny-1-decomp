@@ -113,6 +113,19 @@ completion thread publishes CPU results after the fence using the engine
 mapping identity. The Windows pixel test covers a zero-sample predicate,
 positive samples, offscreen passes, two color attachments and copies.
 
+## Camera late latching
+
+The submitting thread samples native mouse totals immediately before
+ExecuteCommandLists and updates the registered constant rows in mapped
+upload memory. This is CPU late latching. Input arriving after submission
+will affect a later frame. A frame supports 64 scenes and each worker
+can register 32768 rows. Only rows within that list's current constant
+allocations qualify. Rejected rows retain the original engine values.
+
+The Windows test substitutes a fixed mouse sample. Its solid draw must
+inherit a constant that changes from black to red at submission. Host
+tests cover stale tickets, rejected ranges, counter wrap and clamping.
+
 ## Current limits
 
 The test prepares material combinations explicitly. The current shader
@@ -124,7 +137,7 @@ local. Texture publication is restricted to the upload phase.
 
 Game launch requires startup and context ownership on game threads,
 package texture ingestion, cross-thread asset publication, dynamic
-image uploads and readback, camera late latching, gamma controls, material
+image uploads and readback, gamma controls, material
 discovery and additional shader variants. Verify game frames on Windows
 before exposing a launch selector. Keep the renderer independent of Vulkan.
 

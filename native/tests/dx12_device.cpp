@@ -8,6 +8,9 @@
 #include <future>
 #include <exception>
 #include "device_lists.h"
+#include "native_input.h"
+// Deterministic input sample at queue submission.
+void d1::input::mouse_totals(int32_t& x, int32_t& y) { x = 2; y = 0; }
 #include <cstdio>
 #include <fstream>
 #include <stdexcept>
@@ -162,7 +165,17 @@ int main(int argc, char** argv) try {
                 engine.textures[1][0] = i < 6 ? texture.data() : page.data();
                 engine.samplers[1][0] = sampler.data();
                 d1::native_ctx_resources(uint64_t(&engine), engine.textures, engine.samplers);
-                d1::native_bind_constants(uint64_t(&engine), 1, 0, red, sizeof red);
+                // The winning solid draw inherits this row. It stays black
+                // unless submission applies the last two mouse counts.
+                auto* tint = gfx::alloc_constant_buffer_enhanced(&engine, 1, 0, sizeof red);
+                const float black[] = {0,0,0,1};
+                std::memcpy(tint, black, sizeof black);
+                const auto scene = d1::native_latch_scene({{0,0}, {0.5f,1}, {-1,-1}, {1,1}});
+                const float* which[] = {static_cast<const float*>(tint)};
+                auto* row = d1::native_latch_rows(uint64_t(&engine), scene, 1, which);
+                if (!row) throw std::runtime_error("camera row rejected");
+                std::memcpy(row->c[0], black, sizeof black);
+                row->c[1][0] = 1;
                 d1::device_list_save(uint64_t(&engine), uint64_t(&saved));
                 d1::native_ctx_textures_clear(uint64_t(&engine));
                 d1::device_list_close(uint64_t(&engine), uint64_t(&ring.records[0]));

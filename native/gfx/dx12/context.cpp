@@ -311,6 +311,13 @@ void Context::draw(UINT primitive, UINT first, UINT count, UINT instances, bool 
 
 namespace d1 {
 using dx12::Context;
+uint32_t native_latch_scene(const nb::LatchFrame& frame) {
+    return Context::active().device.scenes.add(frame);
+}
+nb::LatchRow* native_latch_rows(uint64_t dev, uint32_t scene, uint32_t count, const float* const* addresses) {
+    auto& c = Context::current(dev);
+    return c.commands().camera.reserve(c.device.scenes, scene, count, addresses);
+}
 void native_end_of_pipe_interrupt(uint64_t dev) { Context::current(dev).commands().interrupt = true; }
 void device_list_begin(uint64_t dev) { Context::current(dev).begin_list(); }
 void device_list_save(uint64_t dev, uint64_t saved) {

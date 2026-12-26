@@ -1,4 +1,5 @@
 #include "../gfx/dx12/batch.h"
+#include "../gfx/dx12/latch.h"
 #include "../gfx/dx12/texture.h"
 #include "../src/native_query_result.h"
 #include "../gfx/dx12/primitives.h"
@@ -16,6 +17,34 @@ template<class F> static bool refused(F f) {
 }
 
 int main() {
+    {
+        CameraScenes scenes;
+        CameraRows rows;
+        alignas(16) float constants[12] = {};
+        rows.track(reinterpret_cast<unsigned char*>(constants), 32);
+        const float* valid[] = {constants + 4, constants};
+        const float* invalid[] = {constants, constants + 8};
+        const float* unaligned[] = {constants + 1};
+        const auto ticket = scenes.add({{INT32_MAX, 7}, {1, 1}, {-2,-2}, {2,2}});
+        CHECK(!rows.reserve(scenes, ticket, 2, invalid));
+        CHECK(!rows.reserve(scenes, ticket, 1, unaligned));
+        auto* pair = rows.reserve(scenes, ticket, 2, valid);
+        CHECK(pair);
+        for (int j = 0; j < 6; ++j) pair[0].c[j][0] = float(j + 1);
+        pair[1].c[1][3] = 3;
+        rows.apply(scenes, INT32_MAX, 7);
+        CHECK(constants[4] == 0);
+        rows.apply(scenes, INT32_MIN, 2);
+        // Yaw wraps to +1. Pitch clamps to -2.
+        CHECK(constants[4] == 1 + 2 - 6 + 4 + 20 - 12);
+        CHECK(constants[3] == 3 && constants[8] == 0);
+        scenes.reset();
+        CHECK(!rows.reserve(scenes, ticket, 1, valid));
+        rows.apply(scenes, 2, 7);
+        CHECK(constants[3] == 3);
+        rows.reset();
+        CHECK(!rows.reserve(scenes, scenes.add({}), 1, valid));
+    }
     Batch batch;
     TablePool pool;
     std::array<Record, Batch::capacity> records{};

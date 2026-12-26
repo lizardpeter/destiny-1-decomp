@@ -1,4 +1,5 @@
 #include "device.h"
+#include "native_input.h"
 #include "../recompile.h"
 #include <cstdio>
 #include <bit>
@@ -275,6 +276,7 @@ void* Device::allocate_constant(Commands& commands, UINT bytes, D3D12_CONSTANT_B
     const UINT size = (bytes + 255u) & ~255u;
     D3D12_GPU_VIRTUAL_ADDRESS address;
     auto* dest = static_cast<uint8_t*>(transient(commands, size, address));
+    commands.camera.track(dest, bytes);
     result = {address, size};
     std::memset(dest + bytes, 0, size - bytes);
     return dest;
@@ -308,6 +310,7 @@ void Device::begin(const float clear[4], float depth, uint8_t stencil) {
     wait(f.done);
     publish_queries(current, f.done);
     f.queries.used.store(0, std::memory_order_relaxed);
+    scenes.reset();
     f.uploads.clear();
     for (auto& b : f.discarded) {
         if (pooled_bytes + b.bytes > 64ull * 1024 * 1024) continue;
@@ -361,6 +364,7 @@ Commands& Device::open_list() {
     }
     c.tables = {};
     c.interrupt = false;
+    c.camera.reset();
     c.page = c.offset = 0;
     check(c.allocator->Reset());
     check(c.list->Reset(c.allocator.Get(), nullptr));
@@ -657,6 +661,12 @@ UINT64 Device::present(bool vsync, Buffer* readback) {
     transition(tail.Get(), before, D3D12_RESOURCE_STATE_PRESENT);
     check(tail->Close());
     ordered[list_count++] = tail.Get();
+    if (!scenes.empty()) {
+        int32_t x, y;
+        input::mouse_totals(x, y);
+        for (UINT i = 0; i < list_count - 2; ++i)
+            frames[current].workers[i].camera.apply(scenes, x, y);
+    }
     queue->ExecuteCommandLists(list_count, ordered.data());
     const HRESULT shown = chain->Present(vsync ? 1 : 0, !vsync && flags ? DXGI_PRESENT_ALLOW_TEARING : 0);
     check(queue->Signal(fence.Get(), ++serial));
