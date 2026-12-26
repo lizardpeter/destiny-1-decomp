@@ -23,8 +23,8 @@ inline void make_quad_indices(std::span<uint16_t> out) {
 // Ordinary draws already supply the number of vertices or indices.
 inline uint32_t vertex_count(uint32_t primitive, int32_t primitives) {
     if (primitives < 0) throw std::invalid_argument("negative primitive count");
-    if (primitive != 3 && primitive != 7) throw std::invalid_argument("unsupported DX12 primitive");
-    const uint64_t n = uint64_t(primitives) * (primitive == 3 ? 3 : 4);
+    if (primitive != 3 && primitive != 6 && primitive != 7) throw std::invalid_argument("unsupported DX12 primitive");
+    const uint64_t n = uint64_t(primitives) * (primitive == 7 ? 4 : 3);
     if (n > std::numeric_limits<uint32_t>::max()) throw std::overflow_error("DX12 vertex count");
     return uint32_t(n);
 }

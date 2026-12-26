@@ -495,7 +495,7 @@ D1_GAME_ABI void unbind_texture_everywhere(GfxDevice* device, const void* textur
 // An occlusion query as the engine keeps it (name made up).
 struct OcclusionQuery {
     int32_t busy;                 // +0x00 nonzero: in flight, begin and end do nothing
-    uint8_t unknown_04[4];
+    uint32_t native_query;        // +0x04 DX12 frame and heap slot, formerly padding
     uint64_t* counters;           // +0x08 16 counters the GPU writes
 };
 static_assert(offsetof(OcclusionQuery, counters) == 8);

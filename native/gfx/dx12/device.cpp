@@ -40,11 +40,12 @@ Device::Device(HWND hwnd, UINT w, UINT h, bool warp) : width(w), height(h) {
     check(factory->CreateSwapChainForHwnd(queue.Get(), hwnd, &desc, nullptr, nullptr, &created));
     check(created.As(&chain));
     check(factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER));
-    D3D12_DESCRIPTOR_HEAP_DESC heap{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, count};
+    D3D12_DESCRIPTOR_HEAP_DESC heap{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, count * (1 + max_targets)};
     check(gpu->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&rtvs)));
     heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
     check(gpu->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&dsvs)));
     for (auto& frame : frames) {
+        create_queries(frame);
         check(gpu->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&frame.allocator)));
         for (auto* cmd : {frame.list.GetAddressOf(), frame.tail.GetAddressOf()}) {
             check(gpu->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, frame.allocator.Get(), nullptr,
@@ -176,14 +177,16 @@ Buffer Device::geometry(const void* source, UINT bytes, bool index) {
 }
 
 ComPtr<ID3D12PipelineState> Device::pipeline(D3D12_SHADER_BYTECODE vs, D3D12_SHADER_BYTECODE ps,
-        std::span<const D3D12_INPUT_ELEMENT_DESC> inputs, const NativeFixedState& state) {
+        std::span<const D3D12_INPUT_ELEMENT_DESC> inputs, const NativeFixedState& state, Formats formats,
+        D3D12_SHADER_BYTECODE gs, Bias bias) {
     using F = NativeFixedState;
-    if ((state.flags & (F::DepthBounds | F::DepthBias)) ||
+    if ((state.flags & F::DepthBounds) ||
         (state.flags & F::CullBack && state.flags & F::CullFront))
         throw std::invalid_argument("unsupported DX12 raster/depth state");
     D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
     d.pRootSignature = root.Get();
     d.VS = vs;
+    d.GS = gs;
     d.PS = ps;
     d.InputLayout = {inputs.data(), UINT(inputs.size())};
     d.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
@@ -191,7 +194,11 @@ ComPtr<ID3D12PipelineState> Device::pipeline(D3D12_SHADER_BYTECODE vs, D3D12_SHA
                                  state.flags & F::CullBack ? D3D12_CULL_MODE_BACK : D3D12_CULL_MODE_NONE;
     d.RasterizerState.FrontCounterClockwise = TRUE;
     d.RasterizerState.DepthClipEnable = TRUE;
-    d.DSVFormat = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+    d.RasterizerState.DepthBias = bias.units;
+    d.RasterizerState.SlopeScaledDepthBias = std::bit_cast<float>(bias.slope_bits);
+    if (!formats.depth && (state.flags & (F::DepthTest | F::DepthWrite | F::StencilTest)))
+        throw std::invalid_argument("depth state requires a DX12 attachment");
+    d.DSVFormat = formats.depth ? DXGI_FORMAT_D32_FLOAT_S8X24_UINT : DXGI_FORMAT_UNKNOWN;
     auto& ds = d.DepthStencilState;
     ds.DepthEnable = (state.flags & F::DepthTest) != 0;
     ds.DepthWriteMask = state.flags & F::DepthWrite ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
@@ -227,8 +234,13 @@ ComPtr<ID3D12PipelineState> Device::pipeline(D3D12_SHADER_BYTECODE vs, D3D12_SHA
     d.SampleMask = UINT_MAX;
     d.SampleDesc.Count = 1;
     d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-    d.NumRenderTargets = 1;
-    d.RTVFormats[0] = format;
+    d.NumRenderTargets = formats.count();
+    d.BlendState.IndependentBlendEnable = d.NumRenderTargets > 1;
+    for (UINT i = 0; i < d.NumRenderTargets; ++i) {
+        d.RTVFormats[i] = texture_format({formats.colors[i], 1, 1, 1});
+        if (i) d.BlendState.RenderTarget[i] = b;
+        d.BlendState.RenderTarget[i].RenderTargetWriteMask = (state.write_mask >> (4 * i)) & 15;
+    }
     ComPtr<ID3D12PipelineState> pso;
     check(gpu->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso)));
     return pso;
@@ -274,7 +286,12 @@ void Device::begin(const float clear[4], float depth, uint8_t stencil) {
     current = chain->GetCurrentBackBufferIndex();
     auto& f = frames[current];
     wait(f.done);
+    publish_queries(current, f.done);
+    f.queries.used.store(0, std::memory_order_relaxed);
     f.uploads.clear();
+    f.used.store(0, std::memory_order_relaxed);
+    for (auto& entry : f.lookup) entry.store(0, std::memory_order_relaxed);
+    for (auto& ref : latest) ref.store(0, std::memory_order_relaxed);
     for (auto slot : f.retired) {
         images[slot] = {};
         available.push_back(slot);
@@ -326,7 +343,7 @@ Commands& Device::open_list() {
     D3D12_RECT scissor{0, 0, LONG(width), LONG(height)};
     c.list->RSSetViewports(1, &viewport);
     c.list->RSSetScissorRects(1, &scissor);
-    c.list->OMSetRenderTargets(1, &f.rtv, FALSE, &f.dsv);
+    c.in_pass = false;
     ID3D12DescriptorHeap* heaps[] = {views.Get(), samplers.Get()};
     c.list->SetDescriptorHeaps(2, heaps);
     c.list->SetGraphicsRootDescriptorTable(1, views->GetGPUDescriptorHandleForHeapStart());
@@ -335,6 +352,8 @@ Commands& Device::open_list() {
 }
 
 void Device::close_list(Commands& c, Record& record) {
+    if (c.query || c.predicating) throw std::logic_error("unclosed DX12 query or predicate");
+    end_pass(c);
     check(c.list->Close());
     batch.close(c.slot, record);
 }
@@ -363,13 +382,14 @@ bool Device::finish_frame(engine::gfx::GfxGlobals& ring) {
 void Device::clear(Commands& c, UINT mask, const float color[4], float depth, uint8_t stencil, uint8_t write_mask) {
     if ((mask & 0x80) && write_mask && write_mask != 255)
         throw std::invalid_argument("partial DX12 stencil clear needs a masked pass");
-    auto& f = frames[current];
-    if (mask & 4) c.list->ClearRenderTargetView(f.rtv, color, 0, nullptr);
+    for (UINT i = 0; i < c.formats.count(); ++i)
+        if (mask & (4u << i)) c.list->ClearRenderTargetView(c.rt[i], color, 0, nullptr);
+    if (!c.formats.depth) return;
     UINT flags = mask & 0x40 ? D3D12_CLEAR_FLAG_DEPTH : 0;
     if ((mask & 0x80) && write_mask) flags |= D3D12_CLEAR_FLAG_STENCIL;
-    if (flags) c.list->ClearDepthStencilView(f.dsv, D3D12_CLEAR_FLAGS(flags), depth, stencil, 0, nullptr);
+    if (flags) c.list->ClearDepthStencilView(c.ds, D3D12_CLEAR_FLAGS(flags), depth, stencil, 0, nullptr);
 }
-static DXGI_FORMAT texture_format(Surface s) {
+DXGI_FORMAT Device::texture_format(Surface s) {
     const bool srgb = s.type() == 9, sn = s.type() == 1, fp = s.type() == 7;
     switch (s.code()) {
     case 1: return sn ? DXGI_FORMAT_R8_SNORM : DXGI_FORMAT_R8_UNORM;
@@ -377,6 +397,8 @@ static DXGI_FORMAT texture_format(Surface s) {
     case 3: return sn ? DXGI_FORMAT_R8G8_SNORM : DXGI_FORMAT_R8G8_UNORM;
     case 4: return DXGI_FORMAT_R32_FLOAT;
     case 5: return fp ? DXGI_FORMAT_R16G16_FLOAT : sn ? DXGI_FORMAT_R16G16_SNORM : DXGI_FORMAT_R16G16_UNORM;
+    case 9: return DXGI_FORMAT_R10G10B10A2_UNORM;
+    case 11: return DXGI_FORMAT_R32G32_FLOAT;
     case 10: return srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : sn ? DXGI_FORMAT_R8G8B8A8_SNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
     case 12: return fp ? DXGI_FORMAT_R16G16B16A16_FLOAT : sn ? DXGI_FORMAT_R16G16B16A16_SNORM : DXGI_FORMAT_R16G16B16A16_UNORM;
     case 14: return DXGI_FORMAT_R32G32B32A32_FLOAT;
@@ -394,7 +416,7 @@ static DXGI_FORMAT texture_format(Surface s) {
 bool Device::create_texture(void* object, UINT handle, const Surface& s) {
     if (phase != Phase::Upload) throw std::logic_error("DX12 texture outside upload phase");
     if (!object || !s.bytes() || handle == UINT_MAX) return false;
-    if (available.empty() && images.size() >= gcn::kMaxBindlessViews) return false;
+    if (available.empty() && images.size() >= gcn::kMaxBindlessViews - count * max_targets) return false;
     D3D12_RESOURCE_DESC d{};
     d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     d.Width = s.width;
@@ -592,6 +614,7 @@ void Device::draw(Commands& commands, ID3D12PipelineState* pso, const Mesh& mesh
 }
 UINT64 Device::present(bool vsync, Buffer* readback) {
     if (phase != Phase::Finished) throw std::logic_error("DX12 lists not ready");
+    read_queries(frames[current]);
     auto& tail = frames[current].tail;
     auto before = D3D12_RESOURCE_STATE_RENDER_TARGET;
     if (readback) {
@@ -612,6 +635,11 @@ UINT64 Device::present(bool vsync, Buffer* readback) {
     const HRESULT shown = chain->Present(vsync ? 1 : 0, !vsync && flags ? DXGI_PRESENT_ALLOW_TEARING : 0);
     check(queue->Signal(fence.Get(), ++serial));
     frames[current].done = serial;
+    {
+        auto& q = frames[current].queries;
+        std::lock_guard guard(q.lock);
+        q.serial = serial;
+    }
     phase = Phase::Idle;
     check(shown);
     if (readback) wait(serial);

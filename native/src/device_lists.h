@@ -4,6 +4,9 @@
 // enhanced/). The engine's own record ring orders the lists; these attach the renderer's list of the
 // context's work to the engine's command-list record.
 #include <cstdint>
+#ifdef D1_DX12
+#include "native_query_result.h"
+#endif
 
 #include "backend/latch_row.h"
 
@@ -40,7 +43,11 @@ void native_ctx_texture(uint64_t device, uint32_t stage, uint32_t slot, const vo
 void native_ctx_sampler(uint64_t device, uint32_t stage, uint32_t slot, const void* sampler);
 void native_ctx_textures_clear(uint64_t device);  // (every texture and sampler: none)
 void native_ctx_viewport(uint64_t device, const uint32_t* xywh, float zmin, float zmax);
+#ifdef D1_DX12
+void native_ctx_raster(uint64_t device, float units, float scale);
+#else
 void native_ctx_raster(uint64_t device, uint32_t preset);
+#endif
 // The fixed-function setters' native state (blend, depth, stencil, cull, depth bounds), after each change.
 struct NativeFixedState;
 void native_ctx_fixed(uint64_t device, const NativeFixedState* state);
@@ -131,9 +138,14 @@ void* native_alloc_constants_raw(uint64_t device, uint32_t bytes, uint32_t align
 // The device context's end-of-pipe interrupt (the list signals its completion when the GPU finishes it).
 void native_end_of_pipe_interrupt(uint64_t device);
 // Occlusion: the samples the draws pass from here (end false) to here (end true), written to counters.
+#ifdef D1_DX12
+void native_occlusion_counters(uint64_t device, bool end, uint32_t& ticket, NativeQueryResult result);
+void native_predicate_begin(uint64_t device, uint32_t ticket, bool visible);
+#else
 void native_occlusion_counters(uint64_t device, bool end, uint64_t* counters);
 // Predication: the draws until native_predicate_end run only if the query's samples passed (visible).
 void native_predicate_begin(uint64_t device, const uint64_t* counters, bool visible);
+#endif
 void native_predicate_end(uint64_t device);
 // The engine created an index buffer from its own data (index_buffer_create): the buffer is an engine
 // resource from here, its native allocation filled once with the bytes it was created with.

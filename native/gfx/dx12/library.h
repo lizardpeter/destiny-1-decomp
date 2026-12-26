@@ -16,7 +16,7 @@ struct ProgramHeader {
     uint64_t key;
     uint32_t bytes;
     uint16_t textures, samplers, constants;
-    uint8_t vertex, input_count;
+    uint8_t stage, input_count;  // DXIL kind: pixel 0, vertex 1, geometry 2
     uint32_t outputs;
 };
 struct Input {
@@ -24,9 +24,9 @@ struct Input {
     uint8_t format, number, components, index;
 };
 static_assert(std::endian::native == std::endian::little && sizeof(ProgramHeader) == 24 && sizeof(Input) == 16);
-inline constexpr std::array<char, 8> package_id{'D','1','D','X','I','L',1,0};
+inline constexpr std::array<char, 8> package_id{'D','1','D','X','I','L',2,0};
 
-inline void validate_container(std::span<const uint8_t> bytes, bool vertex) {
+inline void validate_container(std::span<const uint8_t> bytes, unsigned stage) {
     auto word = [&](size_t off) {
         if (off > bytes.size() || bytes.size() - off < 4) throw std::runtime_error("short DXIL container");
         uint32_t value;
@@ -42,7 +42,7 @@ inline void validate_container(std::span<const uint8_t> bytes, bool vertex) {
         const size_t length = word(off + 4);
         if (off < 32 + 4 * count || length > bytes.size() - off - 8) throw std::runtime_error("bad DXBC part");
         if (word(off) != 0x4c495844) continue;
-        if (found || length < 24 || word(off + 8) >> 16 != unsigned(vertex) || word(off + 16) != 0x4c495844)
+        if (found || length < 24 || word(off + 8) >> 16 != stage || word(off + 16) != 0x4c495844)
             throw std::runtime_error("invalid DXIL program or shader stage");
         found = true;
     }
@@ -54,8 +54,8 @@ struct Program {
     std::vector<Input> inputs;
     std::vector<uint8_t> code;
     void validate() const {
-        if (header.vertex > 1 || header.input_count != inputs.size() || inputs.size() > 32 ||
-            (!header.vertex && !inputs.empty()) || header.bytes != code.size())
+        if (header.stage > 2 || header.input_count != inputs.size() || inputs.size() > 32 ||
+            (header.stage != 1 && !inputs.empty()) || header.bytes != code.size())
             throw std::runtime_error("invalid DX12 shader metadata");
         uint32_t locations = 0;
         for (auto a : inputs) {
@@ -63,7 +63,7 @@ struct Program {
                 (locations & (1u << a.location))) throw std::runtime_error("bad vertex fetch metadata");
             locations |= 1u << a.location;
         }
-        validate_container(code, header.vertex);
+        validate_container(code, header.stage);
     }
     void write(std::ostream& out) const {
         validate();
@@ -75,7 +75,7 @@ struct Program {
 };
 
 class Programs {
-    std::unordered_map<uint64_t, Program> entries;
+    std::unordered_map<uint64_t, Program> entries, rectangles;
 public:
     explicit Programs(std::istream& in) {
         auto read = [&](void* p, size_t bytes) {
@@ -91,7 +91,7 @@ public:
             ProgramHeader h;
             read(&h, sizeof h);
             if (h.input_count > 32 || h.bytes > 64u * 1024 * 1024) throw std::runtime_error("oversized DXIL record");
-            auto [it, inserted] = entries.try_emplace(h.key);
+            auto [it, inserted] = (h.stage == 2 ? rectangles : entries).try_emplace(h.key);
             if (!inserted) throw std::runtime_error("duplicate shader variant key");
             Program& p = it->second;
             p.header = h;
@@ -105,9 +105,10 @@ public:
     }
     const Program& get(uint64_t key, bool vertex) const {
         const auto& p = entries.at(key);
-        if (p.header.vertex != vertex) throw std::invalid_argument("wrong DX12 shader stage");
+        if (p.header.stage != unsigned(vertex)) throw std::invalid_argument("wrong DX12 shader stage");
         return p;
     }
+    const Program& rectangle(uint32_t outputs) const { return rectangles.at(outputs); }
     size_t size() const { return entries.size(); }
 };
 }

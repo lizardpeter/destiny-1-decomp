@@ -30,6 +30,7 @@ private:
         uint32_t* label;
         uint32_t value;
         bool interrupt;
+        UINT frame;
     };
     void run();
     void check_worker() const;

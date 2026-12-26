@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['native/gfx/**', 'native/src/native_fixed_state.h', 'native/src/native_submission.h', 'native/src/os_tsc.h', 'native/tests/dx12*', 'native/tests/device_draw_test.cpp', 'native/src/device_lists.h', 'enhanced/**/gfx/device_draw.h', 'include/engine/gfx/device_context.h', 'include/engine/gfx/device_ring.h', 'enhanced/**/gfx/device_context.cpp', '.github/workflows/dx12.yml']
+    paths: ['native/gfx/**', 'native/src/native_fixed_state.h', 'native/src/native_submission.h', 'native/src/os_tsc.h', 'native/tests/dx12*', 'native/tests/device_draw_test.cpp', 'native/src/device_lists.h', 'enhanced/**/gfx/*', 'native/src/native_query_result.h', 'include/engine/gfx/device_context.h', 'include/engine/gfx/device_ring.h', '.github/workflows/dx12.yml']
   pull_request:
-    paths: ['native/gfx/**', 'native/src/native_fixed_state.h', 'native/src/native_submission.h', 'native/src/os_tsc.h', 'native/tests/dx12*', 'native/tests/device_draw_test.cpp', 'native/src/device_lists.h', 'enhanced/**/gfx/device_draw.h', 'include/engine/gfx/device_context.h', 'include/engine/gfx/device_ring.h', 'enhanced/**/gfx/device_context.cpp', '.github/workflows/dx12.yml']
+    paths: ['native/gfx/**', 'native/src/native_fixed_state.h', 'native/src/native_submission.h', 'native/src/os_tsc.h', 'native/tests/dx12*', 'native/tests/device_draw_test.cpp', 'native/src/device_lists.h', 'enhanced/**/gfx/*', 'native/src/native_query_result.h', 'include/engine/gfx/device_context.h', 'include/engine/gfx/device_ring.h', '.github/workflows/dx12.yml']
 permissions:
   contents: read
 jobs:
@@ -30,6 +30,8 @@ jobs:
           curl -fsSL https://github.com/mstorsjo/llvm-mingw/releases/download/20250114/llvm-mingw-20250114-ucrt-ubuntu-20.04-x86_64.tar.xz | tar -xJ -C llvm --strip-components=1
           curl -fsSL https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.8.2505.1/linux_dxc_2025_07_14.x86_64.tar.gz | tar xz -C dxc
           SPIRV_CROSS="$PWD/cross" LLVM_MINGW="$PWD/llvm" PATH="$PWD/dxc/bin:$PATH" bash native/gfx/dx12/build-test.sh
+      - name: Audit enhanced graphics calls
+        run: LLVM_MINGW="$PWD/llvm" bash native/gfx/dx12/check-engine.sh
       - uses: actions/upload-artifact@v4
         with:
           name: dx12-test
@@ -37,6 +39,7 @@ jobs:
             build/dx12/shaders.d1dx
             build/dx12/dx12.exe
             build/dx12/missing-device-calls.txt
+            build/dx12/missing-graphics-calls.txt
   pixels:
     needs: compile
     runs-on: windows-2025

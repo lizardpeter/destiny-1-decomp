@@ -35,7 +35,7 @@ void Display::present(int64_t arg, uint32_t* label, uint32_t value, Buffer* pixe
     const auto serial = device.present(vsync, pixels);
     guard.lock();
     check_worker();
-    pending[sent % pending.size()] = {serial, arg, label, value, device.interrupt};
+    pending[sent % pending.size()] = {serial, arg, label, value, device.interrupt, device.current};
     ++sent;
     guard.unlock();
     changed.notify_all();
@@ -48,6 +48,7 @@ void Display::run() try {
         const auto job = pending[done % pending.size()];
         guard.unlock();
         device.wait(job.fence);
+        device.publish_queries(job.frame, job.fence);
         guard.lock();
         if (job.label) std::atomic_ref(*job.label).store(job.value, std::memory_order_release);
         ++done;

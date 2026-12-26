@@ -22,6 +22,9 @@
 #include "engine/gfx/builtin_shaders.h"
 #include "frame_latency.h"
 #include "native_submission.h"
+#ifdef D1_DX12
+#include "host_memory.h"
+#endif
 
 namespace d1::engine::gfx {
 
@@ -35,6 +38,17 @@ namespace {
 void push_fixed(GfxDevice* d) { native_ctx_fixed(uint64_t(d), &fixed_state(d->state_25d0)); }
 // The device's whole draw state handed to the native context (the setters that change several parts,
 // or call the engine's functions that do).
+void push_raster(GfxDevice* d) {
+#ifdef D1_DX12
+    const uint8_t* row = &image_global<uint8_t>(0x015d2420) + uint64_t(d->poly_offset_preset) * 0xC;
+    float units, scale;
+    std::memcpy(&units, row + 4, sizeof units);
+    std::memcpy(&scale, row + 8, sizeof scale);
+    native_ctx_raster(uint64_t(d), units + units, scale * image_global<float>(0x0165fe78));
+#else
+    native_ctx_raster(uint64_t(d), d->poly_offset_preset);
+#endif
+}
 void push_ctx(GfxDevice* d) {
     const uint64_t dev = uint64_t(d);
     push_fixed(d);
@@ -43,7 +57,7 @@ void push_ctx(GfxDevice* d) {
     native_ctx_index(dev, d->index_handle, d->index_buffer);
     native_ctx_resources(dev, d->textures, d->samplers);
     native_ctx_viewport(dev, d->viewport_xywh, d->viewport_z[0], d->viewport_z[1]);
-    native_ctx_raster(dev, d->poly_offset_preset);
+    push_raster(d);
     native_ctx_draws_on(dev, d->flag_26);
     native_ctx_context(dev, d->context);
 }
@@ -428,7 +442,7 @@ D1_GAME_ABI void set_poly_offset_preset_enhanced(GfxDevice* device, uint32_t pre
     fixed::poly_offset(fixed_state(device->state_25d0), (units + units) != 0.0f);
     device->poly_offset_preset = preset;
     push_fixed(device);
-    native_ctx_raster(uint64_t(device), preset);
+    push_raster(device);
 }
 D1_ENHANCED(007de640, set_poly_offset_preset_enhanced);
 
@@ -649,14 +663,29 @@ D1_GAME_ABI void occlusion_begin_enhanced(GfxDevice* device, OcclusionQuery* con
     OcclusionQuery* q = *query;
     if (q->busy != 0 || device->context == nullptr) return;
     for (int i = 0; i < 16; i++) q->counters[i] = 0;
+#ifdef D1_DX12
+    const auto address = uint64_t(q->counters);
+    const auto identity = guest_mapping_identity(address, 16 * sizeof(uint64_t));
+    native_occlusion_counters(uint64_t(device), false, q->native_query,
+        {address, identity, [](uint64_t dest, uint64_t mapping, uint64_t samples) {
+            if (mapping) guest_write_current_mapping(dest, 16 * sizeof(uint64_t), mapping,
+                [](void* out, void* data) { publish_samples(static_cast<uint64_t*>(out), *static_cast<uint64_t*>(data)); },
+                &samples);
+        }});
+#else
     native_occlusion_counters(uint64_t(device), false, q->counters);
+#endif
 }
 D1_ENHANCED(007e12c0, occlusion_begin_enhanced);
 
 D1_GAME_ABI void occlusion_end_enhanced(GfxDevice* device, OcclusionQuery* const* query) {
     OcclusionQuery* q = *query;
     if (q->busy != 0 || device->context == nullptr) return;
+#ifdef D1_DX12
+    native_occlusion_counters(uint64_t(device), true, q->native_query, {});
+#else
     native_occlusion_counters(uint64_t(device), true, q->counters);
+#endif
 }
 D1_ENHANCED(007e1390, occlusion_end_enhanced);
 
@@ -664,7 +693,11 @@ D1_ENHANCED(007e1390, occlusion_end_enhanced);
 D1_GAME_ABI void predicate_begin_enhanced(GfxDevice* device, OcclusionQuery* const* query) {
     OcclusionQuery* q = *query;
     if (q->busy != 0) return;
+#ifdef D1_DX12
+    native_predicate_begin(uint64_t(device), q->native_query, true);
+#else
     native_predicate_begin(uint64_t(device), q->counters, true);
+#endif
 }
 D1_ENHANCED(007e14b0, predicate_begin_enhanced);
 D1_GAME_ABI void predicate_end_enhanced(GfxDevice* device, OcclusionQuery* const* query) {

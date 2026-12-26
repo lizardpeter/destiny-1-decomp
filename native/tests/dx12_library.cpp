@@ -23,6 +23,10 @@ int main(int argc, char** argv) {
     auto color_key = package_key(fixture.color.data(), false);
     auto sample_key = package_key(fixture.sample.data(), false);
     const auto& vs = package.get(mesh_key, true);
+    const auto& gs = package.rectangle(vs.header.outputs);
+    CHECK(gs.header.stage == 2 && !gs.code.empty());
+    CHECK(rejected([&] { validate_container(gs.code, 1); }));
+    CHECK(rejected([&] { package.rectangle(~vs.header.outputs); }));
     const auto& ps = package.get(color_key, false);
     const auto& sample = package.get(sample_key, false);
     CHECK(vs.inputs.size() == 1 && vs.inputs.front().element == 0 && vs.inputs.front().components == 4);
@@ -76,10 +80,27 @@ int main(int argc, char** argv) {
     d1::NativeFixedState state{};
     PipelineKey base(mesh_key, color_key, 1, state);
     std::unordered_map<PipelineKey, int, PipelineKey::Hash> cache{{base, 1}};
+    CHECK(!cache.contains({mesh_key, color_key, 1, state, {}, true}));
+    Formats two{{0xfac00a, 0xfac70c}, true};
+    CHECK(!cache.contains({mesh_key, color_key, 1, state, two}));
+    CHECK(!cache.contains({mesh_key, color_key, 1, state, Formats{{0xfac00a}, false}}));
+    CHECK(rejected([] { Formats{{0, 0xfac00a}, true}.count(); }));
+    Region crop{1, 2, 7, 6, 0, 0};
+    CHECK(crop.fits(8, 8, 7, 6));
+    CHECK(!crop.fits(8, 8, 6, 6));
+    crop.dx = INT32_MAX;
+    CHECK(!crop.fits(8, 8, 8, 8));
+    crop.dx = -1;
+    CHECK(!crop.fits(8, 8, 8, 8));
     state.stencil_ref = 17;
     CHECK(cache.contains({mesh_key, color_key, 1, state}));
     CHECK(!cache.contains({mesh_key, sample_key, 1, state}));
     CHECK(!cache.contains({mesh_key, color_key, 2, state}));
+    state.flags = state.DepthBias;
+    const auto bias = Bias::make(2.0f, 1.5f);
+    const PipelineKey biased(mesh_key, color_key, 1, state, {}, false, bias);
+    CHECK(biased != PipelineKey(mesh_key, color_key, 1, state));
+    CHECK(rejected([] { Bias::make(1e30f, 0); }));
     state.flags = state.DepthTest;
     CHECK(!cache.contains({mesh_key, color_key, 1, state}));
     // Exercise a package bind, a relocation, then the same id reused by a

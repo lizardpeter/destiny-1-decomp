@@ -31,7 +31,7 @@ cp compiled/shaders.d1dx "$out/"
 cd "$out"
 "$LLVM_MINGW/bin/x86_64-w64-mingw32-clang++" -std=c++20 -DD1_DX12 -Wall -static \
     "${includes[@]}" "${assets[@]}" -I"$root/enhanced/evil/shared/engine/source" \
-    "$gfx/dx12/device.cpp" "$gfx/dx12/context.cpp" "$gfx/dx12/display.cpp" "$tests/dx12_device.cpp" -ld3d12 -ldxgi -o dx12.exe
+    "$gfx/dx12/device.cpp" "$gfx/dx12/context.cpp" "$gfx/dx12/display.cpp" "$gfx/dx12/targets.cpp" "$gfx/dx12/queries.cpp" "$tests/dx12_device.cpp" -ld3d12 -ldxgi -o dx12.exe
 "$LLVM_MINGW/bin/llvm-objdump" -p dx12.exe >imports.txt
 if grep -qi 'DLL Name:.*vulkan' imports.txt; then exit 1; fi
 

@@ -1,5 +1,6 @@
 #include "../gfx/dx12/batch.h"
 #include "../gfx/dx12/texture.h"
+#include "../src/native_query_result.h"
 #include "../gfx/dx12/primitives.h"
 #include <algorithm>
 #include <barrier>
@@ -81,6 +82,15 @@ int main() {
     CHECK(refused([&] { batch.take(Order(order.data(), 1)); }));
     order[0] = &records[0];
     CHECK(batch.take(Order(order.data(), 1))[0] == slot);
+    for (uint32_t slot = 0; slot < query_count; ++slot) {
+        const auto ticket = query_token(621, slot);
+        CHECK(query_slot(621, ticket) == slot);
+        CHECK(refused([&] { query_slot(622, ticket); }));
+    }
+    uint64_t counters[16]{};
+    d1::publish_samples(counters, 317);
+    for (int i = 0; i < 16; ++i)
+        CHECK(counters[i] == ((1ull << 63) | (i == 1 ? 317 : 0)));
     std::vector<uint16_t> indices(quad_capacity * 6);
     make_quad_indices(indices);
     for (unsigned i = 0; i < indices.size(); ++i) {
@@ -90,7 +100,8 @@ int main() {
     CHECK(vertex_count(3, 7) == 21 && vertex_count(7, 7) == 28);
     CHECK(refused([] { vertex_count(7, INT32_MAX); }));
     CHECK(refused([] { vertex_count(3, -1); }));
-    CHECK(refused([] { vertex_count(6, 1); }));
+    CHECK(vertex_count(6, 1) == 3);
+    CHECK(refused([] { vertex_count(8, 1); }));
     namespace gfx = d1::engine::gfx;
     gfx::GfxGlobals ring{};
     ring.ring_head = ring.ring_tail = UINT32_MAX - 1;

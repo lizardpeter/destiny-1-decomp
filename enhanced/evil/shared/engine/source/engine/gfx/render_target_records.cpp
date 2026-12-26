@@ -18,7 +18,11 @@ NativeTargetFill described(const RenderTargetRecord* rec, uint32_t format) {
 // The T# slot of a record: valid (word 3's top bit) and naming the fill, nothing else.
 void name_view(RenderTargetRecord* rec, uint32_t reference) {
     std::memset(rec->tsharp, 0, sizeof rec->tsharp);
+#ifdef D1_DX12
+    if (reference != ~0u) rec->tsharp[0] = native_target_mark(reference);
+#else
     if (reference != ~0u) rec->tsharp[3] = 0x80000000u, rec->tsharp[7] = native_target_mark(reference);
+#endif
 }
 }  // namespace
 

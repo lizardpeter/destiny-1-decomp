@@ -1,5 +1,6 @@
 #pragma once
 #include "library.h"
+#include "targets.h"
 #include "../content_hash.h"
 #include "../../src/native_fixed_state.h"
 #include <algorithm>
@@ -9,16 +10,22 @@ namespace d1::dx12 {
 struct PipelineKey {
     uint64_t vertex, pixel, layout;
     std::array<uint8_t, sizeof(NativeFixedState)> state;
-    PipelineKey(uint64_t v, uint64_t p, uint64_t l, NativeFixedState s) : vertex(v), pixel(p), layout(l) {
+    Formats formats;
+    bool rectangle;
+    Bias bias;
+    PipelineKey(uint64_t v, uint64_t p, uint64_t l, NativeFixedState s, Formats f = {}, bool rect = false, Bias b = {})
+        : vertex(v), pixel(p), layout(l), formats(f), rectangle(rect), bias(s.flags & NativeFixedState::DepthBias ? b : Bias{}) {
         s.stencil_ref = s.stencil_writes = 0;
         std::fill_n(s.pad, sizeof s.pad, 0);
-        s.write_mask &= 15; // one color target
+        s.write_mask &= (1u << (4 * formats.count())) - 1;
         state = std::bit_cast<decltype(state)>(s);
     }
     bool operator==(const PipelineKey&) const = default;
     struct Hash {
         size_t operator()(const PipelineKey& k) const {
-            return hash_bytes(k.state.data(), k.state.size(), mix(mix(k.vertex, k.pixel), k.layout));
+            auto h = hash_bytes(k.state.data(), k.state.size(), mix(mix(k.vertex, k.pixel), k.layout));
+            h = mix(h, uint64_t(k.bias.slope_bits) << 32 | uint32_t(k.bias.units));
+            return hash_bytes(k.formats.colors.data(), sizeof k.formats.colors, mix(h, k.formats.depth | unsigned(k.rectangle) << 1));
         }
     };
 };
@@ -29,7 +36,7 @@ struct Requirements {
         : textures(vs.textures | (uint32_t(ps.textures) << 16)),
           samplers(vs.samplers | (uint32_t(ps.samplers) << 16)),
           constants(vs.constants | (uint32_t(ps.constants) << 16)) {
-        if (!vs.vertex || ps.vertex || (ps.outputs & ~1u)) throw std::invalid_argument("unsupported DX12 pipeline stages or MRT");
+        if (vs.stage != 1 || ps.stage != 0 || (ps.outputs & ~15u)) throw std::invalid_argument("unsupported DX12 pipeline stages or MRT");
     }
 };
 inline unsigned slot_index(unsigned stage, unsigned slot) {

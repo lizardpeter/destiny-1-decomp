@@ -3,6 +3,7 @@
 #include "../gfx/dx12/display.h"
 #include "../gfx/dx12/context.h"
 #include "engine/gfx/device_draw.h"
+#include "engine/gfx/render_target_records.h"
 #include <memory>
 #include <future>
 #include <exception>
@@ -19,6 +20,7 @@ int main(int argc, char** argv) try {
     {
         Device device(window, 128, 128, warp);
         uint32_t completed = 0;
+        std::array<std::array<std::array<uint64_t, 16>, 2>, 12> results{};
         Display display(device, false);
         if (d1::native_display_open() != 1 || d1::native_flip_completion().arg != -1) return 16;
         d1::native_display_register_buffers(nullptr, 3, 128, 128, 128);
@@ -58,6 +60,12 @@ int main(int argc, char** argv) try {
         state.stencil_ref = 18;
         pipelines.prepare(vertex, solid, declaration, state);
         if (pipelines.size() != 2) return 6;
+        const Formats mrt{{0xfac00a, 0xfac70c}, true};
+        pipelines.prepare(vertex, solid, declaration, state, mrt);
+        pipelines.prepare(vertex, textured, declaration, state, mrt);
+        if (pipelines.size() != 4) return 18;
+        pipelines.prepare(vertex, solid, declaration, state, {}, true);
+        if (pipelines.size() != 5) return 22;
         std::array<uint8_t, 32> texture{}, old{}, page{};
         std::array<uint32_t, 4> sampler{0x92u, 0u, 0u, 0u};  // clamp, point
         auto duplicate = sampler;
@@ -70,10 +78,26 @@ int main(int argc, char** argv) try {
             UINT size = i < 6 ? 128 : 97;
             device.resize(size, size);
             device.begin(clear, 0.0f, 18);
+            const bool offscreen = i >= 4;
+            UINT output = 0, dest = 0, depth = 0, extra = 0, intermediate = 0;
             {
                 gfx::GfxDevice engine{};
                 engine.flag_26 = 1;
                 Context context(device, geometry, pipelines, engine);
+                if (offscreen) {
+                    const auto side = uint16_t(size);
+                    dest = d1::native_display_record(i % 3, size, size);
+                    d1::NativeTargetFill t{2, side, side, 1, false, 0xfac00a, 0};
+                    output = d1::native_render_target_filled(t);
+                    intermediate = d1::native_render_target_filled(t);
+                    if (output == intermediate || !d1::native_render_target_bound(output) ||
+                        d1::native_render_target_binding(2) != intermediate) return 19;
+                    const auto view = gfx::native_target_mark(d1::native_render_target_view(t, d1::NativeTargetSource::Target));
+                    const std::array<uint32_t, 8> sampled{view};
+                    if (!d1::native_texture_named(sampled.data())) return 20;
+                    depth = d1::native_render_target_filled({3, side, side, 1, true, 0x204704, 0});
+                    if (i >= 10) extra = d1::native_render_target_filled({4, side, side, 1, false, 0xfac70c, 0});
+                }
                 if (!i || i == 4 || i == 7) {
                     old = texture;
                     if (!d1::native_engine_texture_create(texture.data(), 7, 0xfac00a, 3, 2, 1)) return 10;
@@ -126,6 +150,11 @@ int main(int argc, char** argv) try {
                         return 15;
                     } catch (const std::logic_error&) {}
                 }
+                if (offscreen) {
+                    const UINT colors[4] = {output, extra};
+                    d1::device_list_targets(uint64_t(&engine), colors, depth);
+                    if (d1::device_list_depth(uint64_t(&engine)) != depth) return 21;
+                }
                 engine.textures[1][0] = i < 6 ? texture.data() : page.data();
                 engine.samplers[1][0] = sampler.data();
                 d1::native_ctx_resources(uint64_t(&engine), engine.textures, engine.samplers);
@@ -141,9 +170,12 @@ int main(int argc, char** argv) try {
                     gfx::GfxDevice engine{};
                     engine.flag_26 = 1;
                     Context context(device, geometry, pipelines, engine);
+                    d1::native_ctx_context(uint64_t(&engine), &engine.contexts[0]);
+                    d1::native_ctx_raster(uint64_t(&engine), 0.0f, 0.0f);
                     d1::device_list_begin(uint64_t(&engine));
-                    if (!pass) d1::native_clear(uint64_t(&engine), 0xc4, {{0,0,1,1}, 1, 17, 255});
                     d1::device_list_inherit(uint64_t(&engine), uint64_t(&saved));
+                    d1::device_list_new_pass(uint64_t(&engine));
+                    if (!pass) d1::native_clear(uint64_t(&engine), 0xcc, {{0,0,1,1}, 1, 17, 255});
                     gfx::set_vertex_layout_enhanced(&engine, layout.get());
                     gfx::set_vs_enhanced(&engine, vertex);
                     d1::native_vertex_stream(uint64_t(&engine), 0, 1, &vb, 0, 3);
@@ -156,13 +188,22 @@ int main(int argc, char** argv) try {
                     auto fixed = state;
                     fixed.stencil_ref = pass == 0 ? 18 : 17;
                     d1::native_ctx_fixed(uint64_t(&engine), &fixed);
+                    uint32_t ticket = 0;
+                    if (pass < 2) {
+                        auto& counters = results[i][pass];
+                        d1::native_occlusion_counters(uint64_t(&engine), false, ticket,
+                            {uint64_t(counters.data()), 1, [](uint64_t ptr, uint64_t, uint64_t samples) {
+                                d1::publish_samples(reinterpret_cast<uint64_t*>(ptr), samples);
+                            }});
+                    }
                     if (pass == 0) {
                         // Wrong stencil reference must reject yellow.
                         gfx::set_ps_enhanced(&engine, solid);
                         gfx::draw_enhanced(&engine, 3, 3);
                     } else if (pass == 1) {
                         gfx::set_ps_enhanced(&engine, i & 1 ? textured : solid);
-                        if (i == 4) d1::native_draw_inline(uint64_t(&engine), 3, 1, positions, sizeof positions[0], 0);
+                        if (i == 2) d1::native_draw_fullscreen(uint64_t(&engine), 0);
+                        else if (i == 4) d1::native_draw_inline(uint64_t(&engine), 3, 1, positions, sizeof positions[0], 0);
                         else if (i == 5) d1::native_draw_quads(uint64_t(&engine), 3, 0, 1, 0);
                         else if (i == 10) {
                             const float quad[][4] = {{-0.75f,-0.75f,0,1},{-0.75f,0.75f,0,1},
@@ -175,9 +216,25 @@ int main(int argc, char** argv) try {
                         gfx::set_ps_enhanced(&engine, i & 1 ? solid : textured);
                         gfx::draw_indexed_enhanced(&engine, 3, 0, 1, 3);
                     }
+                    if (pass < 2) d1::native_occlusion_counters(uint64_t(&engine), true, ticket, {});
+                    if (!pass) {
+                        // The stencil-rejected query has zero samples. If predication
+                        // fails the yellow draw wins depth before pass 1.
+                        fixed.stencil_ref = 17;
+                        d1::native_ctx_fixed(uint64_t(&engine), &fixed);
+                        d1::native_predicate_begin(uint64_t(&engine), ticket, true);
+                        gfx::draw_enhanced(&engine, 3, 3);
+                        d1::native_predicate_end(uint64_t(&engine));
+                    }
+                    if (pass == 2 && offscreen) {
+                        d1::native_gpu_sync(uint64_t(&engine));
+                        d1::native_render_target_copy(uint64_t(&engine), output, intermediate);
+                        d1::native_compute_copy(uint64_t(&engine), intermediate, 0, 0, size, size, dest, 0, 0);
+                    }
                     if (pass == 2) d1::native_end_of_pipe_interrupt(uint64_t(&engine));
                     d1::device_list_close(uint64_t(&engine), uint64_t(&ring.records[pass + 1]));
                     gfx::publish_record(ring.records[pass + 1]);
+                    d1::native_ctx_context(uint64_t(&engine), nullptr);
                 } catch (...) {
                     errors[pass] = std::current_exception();
                 }
@@ -211,6 +268,9 @@ int main(int argc, char** argv) try {
             auto pixels = device.buffer(device.pitch() * size, D3D12_HEAP_TYPE_READBACK);
             display.present(i + 1, &completed, i + 1, &pixels);
             d1::native_wait_flips_done();
+            constexpr auto valid = 1ull << 63;
+            if (results[i][0][1] != valid || results[i][1][1] <= valid || results[i][1][15] != valid)
+                return 23;
             const auto flip = d1::native_flip_completion();
             if (flip.pending_count || flip.arg != i + 1 || !flip.tsc || completed != i + 1 ||
                 d1::native_gpu_finished() != i + 1) return 17;

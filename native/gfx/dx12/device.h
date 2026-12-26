@@ -13,8 +13,11 @@
 #include "sampler.h"
 #include "batch.h"
 #include "texture.h"
+#include "targets.h"
 #include "primitives.h"
 #include <unordered_map>
+#include <mutex>
+#include "../../src/native_query_result.h"
 
 namespace d1::dx12 {
 using Microsoft::WRL::ComPtr;
@@ -31,11 +34,17 @@ struct Mesh {
 // Each direct list owns its allocator and upload pages until its frame's
 // fence signals. The device never redirects a shared command-list pointer.
 struct alignas(64) Commands {
+    Attachments targets{};
+    Formats formats{};
+    bool in_pass = false;
+    D3D12_CPU_DESCRIPTOR_HANDLE rt[4]{}, ds{};
+    std::array<UINT, 5> active_views{};
     struct Page { Buffer upload; uint8_t* mapped; };
     std::vector<Page> pages;
     UINT page = 0, offset = 0, slot = 0;
     TablePool::Cursor tables;
-    bool interrupt = false;
+    bool interrupt = false, predicating = false;
+    UINT query = 0;
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> list;
 };
@@ -50,13 +59,23 @@ struct Device {
     Buffer geometry(const void* source, UINT bytes, bool index);
     void retire(Buffer&& buffer);
     ComPtr<ID3D12PipelineState> pipeline(D3D12_SHADER_BYTECODE vs, D3D12_SHADER_BYTECODE ps,
-                                       std::span<const D3D12_INPUT_ELEMENT_DESC> inputs, const NativeFixedState& state);
+                                       std::span<const D3D12_INPUT_ELEMENT_DESC> inputs, const NativeFixedState& state, Formats formats,
+                                       D3D12_SHADER_BYTECODE gs, Bias bias);
     void begin(const float clear[4], float depth = 1.0f, uint8_t stencil = 0);
     void start_lists(UINT capacity = Batch::capacity);
     uint64_t generation_id() const { return batch.generation_id(); }
     Commands& open_list();
     void close_list(Commands&, Record&);
     bool finish_frame(engine::gfx::GfxGlobals&);
+    UINT fill(UINT id, UINT width, UINT height, bool depth, UINT code, bool display = false);
+    UINT current_fill(UINT id) const;
+    bool bound(UINT ref) const;
+    UINT target_view(UINT ref) const;
+    void begin_pass(Commands&, const Attachments&);
+    void end_pass(Commands&);
+    void copy(Commands&, UINT src, UINT dst, const Region*);
+    void query(Commands&, bool end, UINT& ticket, NativeQueryResult result);
+    void predicate(Commands&, UINT ticket, bool visible, bool end);
     void clear(Commands&, UINT mask, const float color[4], float depth, uint8_t stencil, uint8_t write_mask);
 
     void stencil_ref(Commands& commands, UINT ref) { commands.list->OMSetStencilRef(ref); }
@@ -83,7 +102,32 @@ struct Device {
 private:
     friend class Display;
     static constexpr UINT tables_per_frame = TablePool::capacity;
+    static constexpr UINT max_targets = 256;
+    struct Target {
+        UINT ref = 0, width = 0, height = 0, code = 0, srv = 0;
+        bool depth = false, display = false;
+        D3D12_CPU_DESCRIPTOR_HANDLE cpu{};
+        ComPtr<ID3D12Resource> surface;
+        ID3D12Resource* resource = nullptr;
+    };
+    const Target* target(UINT ref) const;
+    static DXGI_FORMAT texture_format(Surface);
+    std::array<std::atomic<UINT>, 96> latest{};
+    std::atomic<UINT> next_fill{0};
+    struct Queries {
+        ComPtr<ID3D12QueryHeap> heap;
+        ComPtr<ID3D12Resource> predicate;
+        Buffer readback;
+        std::atomic<UINT> used{0};
+        std::vector<NativeQueryResult> results = std::vector<NativeQueryResult>(query_count);
+        std::mutex lock;
+        UINT64 serial = 0;
+    };
     struct Frame {
+        Queries queries;
+        std::vector<Target> pool = std::vector<Target>(max_targets);
+        std::array<std::atomic<UINT>, 4096> lookup{};
+        std::atomic<UINT> used{0};
         ComPtr<ID3D12GraphicsCommandList> list, tail;
         TablePool tables;
         std::array<Commands, Batch::capacity> workers;
@@ -123,6 +167,9 @@ private:
     ComPtr<ID3D12Fence> fence;
     UINT64 serial = 0;
     UINT current = 0, width = 0, height = 0, flags = 0;
+    void create_queries(Frame&);
+    void read_queries(Frame&);
+    void publish_queries(UINT index, UINT64 serial);
     void targets();
     void wait(UINT64 value);
     void transition(ID3D12GraphicsCommandList* cmd, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to);

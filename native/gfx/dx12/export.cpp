@@ -9,6 +9,34 @@
 
 namespace d1 { void log(const char*, ...) {} }
 
+// Match the engine rect-list expansion. The two endpoints of the longest
+// edge span the diagonal. Interpolate each exported float4 at the fourth
+// corner, then emit the same strip order as the engine shader compiler.
+static std::string rectangle(uint32_t mask) {
+    std::string fields, values;
+    for (unsigned i = 0; i < 32; ++i) if ((mask >> i) & 1u) {
+        const auto n = std::to_string(i);
+        fields += "float4 p" + n + " : TEXCOORD" + n + ";\n";
+        values += "D.p" + n + "=A.p" + n + "+B.p" + n + "-C.p" + n + ";\n";
+    }
+    return "struct V { float4 pos : SV_Position;\n" + fields + R"(};
+float dist2(float4 a, float4 b) { float2 d = a.xy-b.xy; return dot(d,d); }
+[maxvertexcount(4)]
+void main(triangle V v[3], inout TriangleStream<V> output) {
+    float x=dist2(v[0].pos,v[1].pos), y=dist2(v[1].pos,v[2].pos), z=dist2(v[2].pos,v[0].pos);
+    uint c = y>=x && y>=z ? 0 : z>=x ? 1 : 2;
+    V A=v[c==0 ? 1 : 0], B=v[c==2 ? 1 : 2], C=v[c], D;
+    D.pos=A.pos+B.pos-C.pos;
+)" + values + R"(
+    output.Append(A);
+    output.Append(C);
+    output.Append(D);
+    output.Append(B);
+    output.RestartStrip();
+}
+)";
+}
+
 int main(int argc, char** argv) try {
     const bool pack = argc == 4 && std::string(argv[3]) == "--pack";
     if (!pack && argc != 3) throw std::runtime_error("usage: dx12-export library output-directory");
@@ -18,6 +46,7 @@ int main(int argc, char** argv) try {
     using namespace d1::dx12;
     std::ofstream out;
     std::unordered_set<uint64_t> seen;
+    std::unordered_set<uint32_t> masks;
     uint32_t count = 0;
     if (pack) {
         out.exceptions(std::ios::failbit | std::ios::badbit);
@@ -29,6 +58,7 @@ int main(int argc, char** argv) try {
     bool valid = d1::nb::ShaderLibrary::visit_file(argv[1], [&](uint64_t key, bool vs, const d1::gcn::Result& program) {
         // Multiple workers can append the same content-addressed variant.
         if (!seen.insert(key).second) return;
+        if (vs) masks.insert(program.param_exports);
         char name[48];
         std::snprintf(name, sizeof name, "%016llx.%s.hlsl", (unsigned long long)key, vs ? "vs" : "ps");
         if (pack) {
@@ -37,7 +67,7 @@ int main(int argc, char** argv) try {
             if (size > 64u * 1024 * 1024 || program.attribs.size() > 32) throw std::runtime_error("oversized program");
             Program p;
             p.header = {key, uint32_t(size), program.tex_mask, program.samp_mask, program.cb_mask,
-                        uint8_t(vs), uint8_t(program.attribs.size()), program.color_outputs};
+                        uint8_t(vs), uint8_t(program.attribs.size()), vs ? program.param_exports : program.color_outputs};
             for (const auto& a : program.attribs)
                 p.inputs.push_back({a.location, a.vb_slot, a.offset, a.dfmt, a.nfmt, a.components, a.index_vgpr});
             p.code.resize(size);
@@ -60,6 +90,26 @@ int main(int argc, char** argv) try {
         }
     });
     if (!valid) throw std::runtime_error("empty, invalid or truncated shader library");
+    for (auto mask : masks) {
+        auto stem = "rect-" + std::to_string(mask) + ".gs";
+        if (pack) {
+            const auto path = dir / (stem + ".dxil");
+            const auto n = fs::file_size(path);
+            if (!n || n > 64u * 1024 * 1024) throw std::runtime_error("invalid rect program size");
+            Program p;
+            p.header = {mask, uint32_t(n), 0, 0, 0, 2, 0, mask};
+            p.code.resize(n);
+            std::ifstream input(path, std::ios::binary);
+            if (!input.read(reinterpret_cast<char*>(p.code.data()), n)) throw std::runtime_error("rect program read failed");
+            p.write(out);
+            ++count;
+        } else {
+            std::ofstream output(dir / (stem + ".hlsl"));
+            output.exceptions(std::ios::failbit | std::ios::badbit);
+            output << rectangle(mask);
+            output.close();
+        }
+    }
     if (pack) {
         out.seekp(package_id.size());
         out.write(reinterpret_cast<const char*>(&count), sizeof count);

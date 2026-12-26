@@ -23,7 +23,7 @@ class Pipelines {
     std::unordered_map<PipelineKey, Pipeline, PipelineKey::Hash> entries;
 public:
     Pipelines(Device& d, const Programs& p) : device(d), programs(p) {}
-    void prepare(const gfx::VsWrapper*, const void*, const Layout&, const NativeFixedState&);
+    void prepare(const gfx::VsWrapper*, const void*, const Layout&, const NativeFixedState&, Formats = {}, bool rectangle = false, Bias = {});
     const Pipeline& get(const PipelineKey& key) const { return entries.at(key); }
     size_t size() const { return entries.size(); }
 };
@@ -51,7 +51,12 @@ struct Context {
     Context(Device&, Geometry&, const Pipelines&, gfx::GfxDevice&);
     static Context& active();
     Commands& commands() const;
+    Attachments targets{};
+    Bias bias{};
+    void attach(const void* context);
     void begin_list();
+    void begin_pass();
+    void end_pass();
     void viewport(D3D12_VIEWPORT vp);
     void save(gfx::SavedDeviceState&) const;
     void inherit(const gfx::SavedDeviceState*);
@@ -72,6 +77,7 @@ struct Context {
     const Layout* layout = nullptr;
     uint64_t vs = 0, ps = 0;
     const Pipelines& pipelines;
+    bool selected_rect = false;
     const Pipeline* selected = nullptr;
     NativeFixedState fixed{};
     Bindings bindings;
@@ -81,6 +87,7 @@ struct Context {
 private:
     D3D12_VIEWPORT vp{};
     bool has_viewport = false;
+    const void* attached = nullptr;
     Commands* current_list = nullptr;
     uint64_t owner;
     Mesh mesh;

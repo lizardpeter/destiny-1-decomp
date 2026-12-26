@@ -41,8 +41,11 @@ The enhanced device source now has a compile-time `D1_DX12` path for
 frame begin, view save and submission. The build compiles that translation
 unit separately. It writes `missing-device-calls.txt` by comparing its
 external `native_*` and `device_list_*` symbols with the Windows test
-executable. This check covers that one translation unit. The game executable
-still links the Vulkan runtime.
+executable. Run `bash native/gfx/dx12/check-engine.sh` with the same
+LLVM_MINGW and DX12_OUT settings to compile all enhanced engine graphics
+units and list their remaining renderer imports in
+`missing-graphics-calls.txt`. These symbol checks establish interface
+coverage only. The game executable still links the Vulkan runtime.
 
 Create a `Display` for the main window's device and keep it alive until
 all jobs finish. Call `Device::begin` for clears and uploads before
@@ -79,20 +82,43 @@ texture replacement, split BC1 uploads, inline triangles, quads, clear
 masks, flip events and completion labels. The host tests independently
 exercise ring gaps, duplicate records, quad indices and texture layouts.
 
+## Render passes and visibility
+
+Each frame owns up to 256 target fills. Reusing a record ID preserves
+previous fills until the frame fence. Bind up to four contiguous colors
+and optional D32/S8 depth. Prepare pipelines for the corresponding format
+set, depth bias and primitive class. Each pass returns offscreen attachments
+to shader-read state before another list uses them. Whole copies support
+matching surfaces including depth/stencil. Region copies require matching
+color formats. Sampling a currently writable attachment is rejected.
+
+Package version 2 stores vertex output masks. Rebuild older packages.
+The compiler generates one geometry shader per distinct output mask for
+three-vertex rectangles. It computes the fourth corner and exported
+attributes before emitting a four-vertex strip. The device creates these
+pipelines during preparation.
+
+Each frame supports 1024 occlusion queries. Begin and end must be paired
+on one command list. Predicate draws require a resolved query earlier in
+submission order in the same frame. The GPU evaluates the predicate. The
+completion thread publishes CPU results after the fence using the engine
+mapping identity. The Windows pixel test covers a zero-sample predicate,
+positive samples, offscreen passes, two color attachments and copies.
+
 ## Current limits
 
 The test prepares material combinations explicitly. The current shader
-variant uses fixed semantics, float inputs and 2D textures. The device draws
-triangle lists and non-indexed quad lists with up to four streams into one
-RGBA8 target with D32/S8. Partial stencil write masks need a separate clear
-pass. Engine-created textures and the gear builder are distinct from the
-package streaming system, which still needs DX12 asset ingestion.
+variant uses fixed semantics, float inputs and 2D textures. The device
+supports triangle lists, rectangles and non-indexed quad lists. Array
+slices, stencil-plane sampling, attachment feedback, depth bounds and
+partial stencil clear masks still require work. Offscreen fills are frame
+local. Texture publication is restricted to the upload phase.
 
-Game launch requires the remaining device calls, runtime startup and
-context ownership on game threads, material discovery, additional shader
-variants, offscreen targets and attachment reads, GPU queries, and the
-remaining platform integrations. The normal game build has no DX12
-selector. Do not route missing operations through Vulkan.
+Game launch requires startup and context ownership on game threads,
+package texture ingestion, streaming and buffer publication, dynamic
+image uploads and readback, camera late latching, gamma controls, material
+discovery and additional shader variants. Verify game frames on Windows
+before exposing a launch selector. Keep the renderer independent of Vulkan.
 
 ## Offline game library conversion
 
