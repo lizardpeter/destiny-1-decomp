@@ -22,8 +22,9 @@ The production architecture is native x86-64, Vulkan and host platform services.
 ### CPU performance in the enhanced build
 
 The AVX2 paths cover [visibility and distance limits](docs/visibility.md),
-[mesh instance filtering](docs/mesh-draw.md), [bone interpolation](docs/frame-scheduler.md)
-and [Havok collision transforms](docs/havok-transform.md). Each page gives
+[mesh instance filtering](docs/mesh-draw.md), [bone interpolation](docs/frame-scheduler.md),
+[Havok collision transforms](docs/havok-transform.md) and [convex shape
+vertices and spheres](docs/havok-support.md). Each page gives
 the workload and comparison method. The timings measure individual CPU routines.
 In-game FPS still needs a matched scene and real graphics hardware.
 
