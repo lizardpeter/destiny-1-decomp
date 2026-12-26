@@ -35,6 +35,22 @@ stage validation, shader ID reuse, descriptor slots and cache keys. The
 Windows test checks indexed and textured draws, 16-bit to 32-bit index
 buffer replacement, stencil and depth rejection and resizing.
 
+## Parallel command recording
+
+Call `begin` on the submission thread for clears and uploads, then
+`start_lists(n)` before dispatching jobs. Each of up to 32 lists gets a
+direct command allocator, mapped constant pages and a local descriptor
+cursor. Workers call `device_list_begin` and `device_list_close` with their
+own context and record. Keep geometry, textures and pipelines stable while
+the jobs run. After joining, pass the records in engine ring order to
+`finish_lists`. It rejects incomplete, stale or duplicate records before
+submission. `present` submits the clear, workers and final transitions in
+one queue call. The back buffer fence protects all of that frame's storage.
+
+The host test permutes record order across four threads. The Windows test
+records three lists per frame and forces reverse recording on selected
+readback frames. A depth test makes the center pixel depend on list order.
+
 ## Current limits
 
 The caller still enumerates pipeline combinations before recording. The
@@ -43,11 +59,11 @@ Triangle lists, up to four streams, one RGBA8 target with D32/S8, a subset
 of fixed state, RGBA8 uploads and constant tables are implemented. Sampler
 tags become permanent heap entries during loading. Texture slots still
 require DX12 texture objects supplied by the caller. Geometry publication
-and sampler loading require an active recording scope on one thread.
+and sampler loading run on the submission thread during upload.
 Rebind state for each recording and drain before destroying assets.
 
-Game integration still needs material discovery, texture streaming, worker
-list submission, cross-thread lifetimes, additional shader variants, other
+Game integration still needs material discovery, texture streaming, connection to
+the game submission loop, inherited view state, streaming lifetimes, additional shader variants, other
 primitives and render targets, attachment reads, queries and display settings.
 Do not route missing operations through Vulkan.
 

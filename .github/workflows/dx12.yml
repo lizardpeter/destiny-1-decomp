@@ -17,6 +17,8 @@ jobs:
         run: |
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Inative/src -Inative/gfx -Ienhanced/evil/shared/engine/source native/tests/device_draw_test.cpp -o draw-test
           ./draw-test
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -Iinclude native/tests/dx12_batch.cpp -o batch-test
+          ./batch-test
       - uses: actions/checkout@v4
         with:
           repository: KhronosGroup/SPIRV-Cross

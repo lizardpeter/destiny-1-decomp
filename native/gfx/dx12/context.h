@@ -56,6 +56,9 @@ private:
 struct Context {
     Context(Device&, Geometry&, const Pipelines&, gfx::GfxDevice&);
     static Context& active();
+    Commands& commands() const;
+    void begin_list();
+    void close_list(Record& record);
     void set_layout(const Layout* l);
     ~Context();
     Context(const Context&) = delete;
@@ -78,6 +81,7 @@ struct Context {
     void bind_constants(UINT stage, UINT slot, const void* data, UINT bytes);
     bool enabled = true;
 private:
+    Commands* current_list = nullptr;
     uint64_t owner;
     Mesh mesh;
     UINT bound = 0;

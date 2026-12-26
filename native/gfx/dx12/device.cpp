@@ -44,10 +44,14 @@ Device::Device(HWND hwnd, UINT w, UINT h, bool warp) : width(w), height(h) {
     check(gpu->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&rtvs)));
     heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
     check(gpu->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&dsvs)));
-    for (auto& frame : frames)
+    for (auto& frame : frames) {
         check(gpu->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&frame.allocator)));
-    check(gpu->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, frames[0].allocator.Get(), nullptr, IID_PPV_ARGS(&list)));
-    check(list->Close());
+        for (auto* cmd : {frame.list.GetAddressOf(), frame.tail.GetAddressOf()}) {
+            check(gpu->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, frame.allocator.Get(), nullptr,
+                                         IID_PPV_ARGS(cmd)));
+            check((*cmd)->Close());
+        }
+    }
     targets();
 
     D3D12_DESCRIPTOR_HEAP_DESC resources{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
@@ -104,6 +108,7 @@ void Device::targets() {
     }
 }
 void Device::resize(UINT w, UINT h) {
+    if (phase != Phase::Idle) throw std::logic_error("resize during DX12 recording");
     if (!w || !h || (w == width && h == height)) return;
     drain();
     for (auto& f : frames) f.target.Reset(), f.depth.Reset();
@@ -145,7 +150,12 @@ Buffer Device::buffer(UINT bytes, D3D12_HEAP_TYPE type, const void* initial) {
     return result;
 }
 
+void Device::retire(Buffer&& buffer) {
+    if (phase != Phase::Upload && phase != Phase::Finished) throw std::logic_error("DX12 retirement during recording");
+    frames[current].uploads.push_back(std::move(buffer));
+}
 Buffer Device::geometry(const void* source, UINT bytes, bool index) {
+    if (phase != Phase::Upload) throw std::logic_error("DX12 geometry outside upload phase");
     if (!source || !bytes) throw std::invalid_argument("empty geometry");
     auto& upload = frames[current].uploads.emplace_back(buffer(bytes, D3D12_HEAP_TYPE_UPLOAD, source));
     D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT};
@@ -153,6 +163,7 @@ Buffer Device::geometry(const void* source, UINT bytes, bool index) {
     Buffer result{{}, bytes};
     check(gpu->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST,
                                        nullptr, IID_PPV_ARGS(&result.resource)));
+    auto& list = frames[current].list;
     list->CopyBufferRegion(result.resource.Get(), 0, upload.resource.Get(), 0, bytes);
     D3D12_RESOURCE_BARRIER ready{};
     ready.Transition = {result.resource.Get(), 0, D3D12_RESOURCE_STATE_COPY_DEST,
@@ -219,23 +230,23 @@ ComPtr<ID3D12PipelineState> Device::pipeline(D3D12_SHADER_BYTECODE vs, D3D12_SHA
     check(gpu->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso)));
     return pso;
 }
-void Device::transition(D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to) {
+void Device::transition(ID3D12GraphicsCommandList* cmd, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to) {
     D3D12_RESOURCE_BARRIER barrier{};
     barrier.Transition = {frames[current].target.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, from, to};
-    list->ResourceBarrier(1, &barrier);
+    cmd->ResourceBarrier(1, &barrier);
 }
-void Device::viewport(const uint32_t xywh[4], float near_z, float far_z) {
+void Device::viewport(Commands& commands, const uint32_t xywh[4], float near_z, float far_z) {
     D3D12_VIEWPORT vp{float(int32_t(xywh[0])), float(int32_t(xywh[1])), float(xywh[2]), float(xywh[3]), near_z, far_z};
-    list->RSSetViewports(1, &vp);
+    commands.list->RSSetViewports(1, &vp);
 }
-void* Device::allocate_constant(UINT bytes, D3D12_CONSTANT_BUFFER_VIEW_DESC& result) {
+void* Device::allocate_constant(Commands& commands, UINT bytes, D3D12_CONSTANT_BUFFER_VIEW_DESC& result) {
     if (!bytes || bytes > gcn::kConstBufferBytes) throw std::invalid_argument("bad constant size");
-    auto& f = frames[current];
+    auto& f = commands;
     const UINT size = (bytes + 255u) & ~255u;
-    constexpr UINT capacity = 1024 * 1024;
+    constexpr UINT capacity = 256 * 1024;
     if (f.offset + size > capacity) ++f.page, f.offset = 0;
     if (f.page == f.pages.size()) {
-        Page p{buffer(capacity, D3D12_HEAP_TYPE_UPLOAD), nullptr};
+        Commands::Page p{buffer(capacity, D3D12_HEAP_TYPE_UPLOAD), nullptr};
         D3D12_RANGE none{};
         void* mapped;
         check(p.upload.resource->Map(0, &none, &mapped));
@@ -250,28 +261,77 @@ void* Device::allocate_constant(UINT bytes, D3D12_CONSTANT_BUFFER_VIEW_DESC& res
     return dest;
 }
 void Device::begin(const float clear[4], float depth, uint8_t stencil) {
+    if (phase != Phase::Idle) throw std::logic_error("DX12 frame already open");
     current = chain->GetCurrentBackBufferIndex();
     auto& f = frames[current];
     wait(f.done);
     f.uploads.clear();
-    f.tables = f.page = f.offset = 0;
+    f.tables.next.store(0, std::memory_order_relaxed);
     check(f.allocator->Reset());
+    auto& list = f.list;
     check(list->Reset(f.allocator.Get(), nullptr));
-    transition(D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    list->SetGraphicsRootSignature(root.Get());
+    transition(list.Get(), D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    list->ClearDepthStencilView(f.dsv, D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, depth, stencil, 0, nullptr);
+    list->ClearRenderTargetView(f.rtv, clear, 0, nullptr);
+    phase = Phase::Upload;
+}
+
+// Publish immutable targets and geometry before dispatching the engine jobs.
+void Device::start_lists(UINT n) {
+    if (phase != Phase::Upload || n > Batch::capacity) throw std::logic_error("invalid DX12 list count or phase");
+    check(frames[current].list->Close());
+    auto& f = frames[current];
+    for (UINT i = 0; i < n; ++i) {
+        auto& c = f.workers[i];
+        if (c.list) continue;
+        c.slot = i;
+        check(gpu->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&c.allocator)));
+        check(gpu->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, c.allocator.Get(), nullptr, IID_PPV_ARGS(&c.list)));
+        check(c.list->Close());
+    }
+    batch.start(n);
+    phase = Phase::Recording;
+}
+
+Commands& Device::open_list() {
+    auto& f = frames[current];
+    auto& c = f.workers[batch.claim()];
+    c.tables = {};
+    c.page = c.offset = 0;
+    check(c.allocator->Reset());
+    check(c.list->Reset(c.allocator.Get(), nullptr));
+    c.list->SetGraphicsRootSignature(root.Get());
     D3D12_VIEWPORT viewport{0, 0, float(width), float(height), 0, 1};
     D3D12_RECT scissor{0, 0, LONG(width), LONG(height)};
-    list->RSSetViewports(1, &viewport);
-    list->RSSetScissorRects(1, &scissor);
-    list->OMSetRenderTargets(1, &f.rtv, FALSE, &f.dsv);
-    list->ClearDepthStencilView(f.dsv, D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, depth, stencil, 0, nullptr);
+    c.list->RSSetViewports(1, &viewport);
+    c.list->RSSetScissorRects(1, &scissor);
+    c.list->OMSetRenderTargets(1, &f.rtv, FALSE, &f.dsv);
     ID3D12DescriptorHeap* heaps[] = {views.Get(), samplers.Get()};
-    list->SetDescriptorHeaps(2, heaps);
-    list->SetGraphicsRootDescriptorTable(1, views->GetGPUDescriptorHandleForHeapStart());
-    list->SetGraphicsRootDescriptorTable(2, samplers->GetGPUDescriptorHandleForHeapStart());
-    list->ClearRenderTargetView(f.rtv, clear, 0, nullptr);
+    c.list->SetDescriptorHeaps(2, heaps);
+    c.list->SetGraphicsRootDescriptorTable(1, views->GetGPUDescriptorHandleForHeapStart());
+    c.list->SetGraphicsRootDescriptorTable(2, samplers->GetGPUDescriptorHandleForHeapStart());
+    return c;
+}
+
+void Device::close_list(Commands& c, Record& record) {
+    check(c.list->Close());
+    batch.close(c.slot, record);
+}
+
+// The upload/clear list always runs first. Only the engine order determines
+// which worker list runs next. The final list owns readback and presentation.
+void Device::finish_lists(Order order) {
+    if (phase != Phase::Recording) throw std::logic_error("no DX12 lists to submit");
+    const auto slots = batch.take(order);
+    auto& f = frames[current];
+    list_count = 0;
+    ordered[list_count++] = f.list.Get();
+    for (UINT i = 0; i < order.size(); ++i) ordered[list_count++] = f.workers[slots[i]].list.Get();
+    check(f.tail->Reset(f.allocator.Get(), nullptr));
+    phase = Phase::Finished;
 }
 ComPtr<ID3D12Resource> Device::upload_rgba(UINT slot, UINT w, UINT h, std::span<const uint32_t> pixels) {
+    if (phase != Phase::Upload) throw std::logic_error("DX12 texture outside upload phase");
     if (slot >= gcn::kMaxBindlessViews || !w || !h || w > 16384 || h > 16384 || pixels.size() != size_t(w) * h)
         throw std::invalid_argument("bad RGBA upload");
     D3D12_RESOURCE_DESC d{};
@@ -297,6 +357,7 @@ ComPtr<ID3D12Resource> Device::upload_rgba(UINT slot, UINT w, UINT h, std::span<
     for (UINT y = 0; y < h; ++y)
         std::memcpy(static_cast<char*>(data) + y * src.PlacedFootprint.Footprint.RowPitch, pixels.data() + y * w, w * 4);
     src.pResource->Unmap(0, nullptr);
+    auto& list = frames[current].list;
     list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
     D3D12_RESOURCE_BARRIER b{};
     b.Transition = {texture.Get(), 0, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE};
@@ -307,6 +368,7 @@ ComPtr<ID3D12Resource> Device::upload_rgba(UINT slot, UINT w, UINT h, std::span<
     return texture;
 }
 void Device::load_sampler(void* asset) {
+    if (phase != Phase::Upload) throw std::logic_error("DX12 sampler outside upload phase");
     if (!asset) throw std::invalid_argument("null DX12 sampler");
     Sampler handle;
     std::memcpy(&handle, asset, sizeof handle);
@@ -341,17 +403,16 @@ void Device::load_sampler(void* asset) {
     handle = {index, {}, Sampler::tag};
     std::memcpy(asset, &handle, sizeof handle);
 }
-void Device::bind(const std::array<UINT, 32>& slots, UINT dirty) {
+void Device::bind(Commands& commands, const std::array<UINT, 32>& slots, UINT dirty) {
     // One root update covering only the changed slots.
     if (!dirty) return;
     const UINT first = std::countr_zero(dirty);
     const UINT end = 32 - std::countl_zero(dirty);
-    list->SetGraphicsRoot32BitConstants(0, end - first, slots.data() + first, first);
+    commands.list->SetGraphicsRoot32BitConstants(0, end - first, slots.data() + first, first);
 }
-void Device::constants(const std::array<D3D12_CONSTANT_BUFFER_VIEW_DESC, 32>& table, uint32_t used) {
+void Device::constants(Commands& commands, const std::array<D3D12_CONSTANT_BUFFER_VIEW_DESC, 32>& table, uint32_t used) {
     auto& frame = frames[current];
-    if (frame.tables >= tables_per_frame) throw std::overflow_error("DX12 constant descriptor arena full");
-    const UINT first = gcn::kMaxBindlessViews + 32 * (current * tables_per_frame + frame.tables++);
+    const UINT first = gcn::kMaxBindlessViews + 32 * (current * tables_per_frame + commands.tables.acquire(frame.tables));
     const UINT step = gpu->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     auto cpu = views->GetCPUDescriptorHandleForHeapStart();
     auto address = views->GetGPUDescriptorHandleForHeapStart();
@@ -364,37 +425,41 @@ void Device::constants(const std::array<D3D12_CONSTANT_BUFFER_VIEW_DESC, 32>& ta
             throw std::invalid_argument("invalid constant buffer binding");
         gpu->CreateConstantBufferView(&cb, {cpu.ptr + (first + slot) * step});
     }
-    list->SetGraphicsRootDescriptorTable(3, address);
+    commands.list->SetGraphicsRootDescriptorTable(3, address);
 }
-void Device::draw(ID3D12PipelineState* pso, const Mesh& mesh, UINT n, UINT instances, UINT first, bool indexed) {
-    list->SetPipelineState(pso);
-    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    list->IASetVertexBuffers(0, mesh.stream_count, mesh.streams.data());
+void Device::draw(Commands& commands, ID3D12PipelineState* pso, const Mesh& mesh, UINT n, UINT instances, UINT first, bool indexed) {
+    commands.list->SetPipelineState(pso);
+    commands.list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    commands.list->IASetVertexBuffers(0, mesh.stream_count, mesh.streams.data());
     if (indexed) {
-        list->IASetIndexBuffer(&mesh.indices);
-        list->DrawIndexedInstanced(n, instances, first, 0, 0);
-    } else list->DrawInstanced(n, instances, first, 0);
+        commands.list->IASetIndexBuffer(&mesh.indices);
+        commands.list->DrawIndexedInstanced(n, instances, first, 0, 0);
+    } else commands.list->DrawInstanced(n, instances, first, 0);
 }
 void Device::present(bool vsync, Buffer* readback) {
+    if (phase != Phase::Finished) throw std::logic_error("DX12 lists not ready");
+    auto& tail = frames[current].tail;
     auto before = D3D12_RESOURCE_STATE_RENDER_TARGET;
     if (readback) {
         if (readback->bytes < UINT64(pitch()) * height) throw std::invalid_argument("short readback");
-        transition(before, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        transition(tail.Get(), before, D3D12_RESOURCE_STATE_COPY_SOURCE);
         before = D3D12_RESOURCE_STATE_COPY_SOURCE;
         D3D12_TEXTURE_COPY_LOCATION src{}, dst{};
         src.pResource = frames[current].target.Get();
         dst.pResource = readback->resource.Get();
         dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
         dst.PlacedFootprint.Footprint = {format, width, height, 1, pitch()};
-        list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+        tail->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
     }
-    transition(before, D3D12_RESOURCE_STATE_PRESENT);
-    check(list->Close());
-    ID3D12CommandList* lists[] = {list.Get()};
-    queue->ExecuteCommandLists(1, lists);
-    check(chain->Present(vsync ? 1 : 0, !vsync && flags ? DXGI_PRESENT_ALLOW_TEARING : 0));
+    transition(tail.Get(), before, D3D12_RESOURCE_STATE_PRESENT);
+    check(tail->Close());
+    ordered[list_count++] = tail.Get();
+    queue->ExecuteCommandLists(list_count, ordered.data());
+    const HRESULT shown = chain->Present(vsync ? 1 : 0, !vsync && flags ? DXGI_PRESENT_ALLOW_TEARING : 0);
     check(queue->Signal(fence.Get(), ++serial));
     frames[current].done = serial;
+    phase = Phase::Idle;
+    check(shown);
     if (readback) wait(serial);
 }
 }

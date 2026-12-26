@@ -100,6 +100,20 @@ Context::Context(Device& d, Geometry& g, const Pipelines& cache, gfx::GfxDevice&
     recording = this;
 }
 Context::~Context() { recording = nullptr; }
+Commands& Context::commands() const {
+    if (!current_list) throw std::logic_error("DX12 command outside an engine list");
+    return *current_list;
+}
+void Context::begin_list() {
+    if (current_list) throw std::logic_error("nested DX12 command list");
+    current_list = &device.open_list();
+    dirty = used != 0;
+    bindings.dirty = bindings.images | bindings.samplers;
+}
+void Context::close_list(Record& record) {
+    device.close_list(commands(), record);
+    current_list = nullptr;
+}
 Context& Context::active() {
     if (!recording) throw std::logic_error("geometry operation outside DX12 recording");
     return *recording;
@@ -129,7 +143,7 @@ void Context::indices(const Buffer& ib, bool wide) {
 }
 void* Context::allocate(UINT stage, UINT slot, UINT bytes) {
     const UINT index = slot_index(stage, slot);
-    void* p = device.allocate_constant(bytes, constants[index]);
+    void* p = device.allocate_constant(commands(), bytes, constants[index]);
     used |= 1u << index;
     dirty = true;
     return p;
@@ -165,21 +179,27 @@ void Context::draw(UINT primitive, UINT first, UINT count, UINT instances, bool 
         if (records * mesh.streams[i].StrideInBytes > mesh.streams[i].SizeInBytes)
             throw std::out_of_range("DX12 vertex or instance range");
     }
+    auto& cmd = commands();
     if (dirty && used) {
-        device.constants(constants, used);
+        device.constants(cmd, constants, used);
         dirty = false;
     }
     if (bindings.dirty) {
-        device.bind(bindings.words, bindings.dirty);
+        device.bind(cmd, bindings.words, bindings.dirty);
         bindings.dirty = 0;
     }
-    device.stencil_ref(fixed.stencil_ref);
-    device.draw(pipeline.pso.Get(), mesh, count, instances, first, indexed);
+    device.stencil_ref(cmd, fixed.stencil_ref);
+    device.draw(cmd, pipeline.pso.Get(), mesh, count, instances, first, indexed);
 }
 }
 
 namespace d1 {
 using dx12::Context;
+void device_list_begin(uint64_t dev) { Context::current(dev).begin_list(); }
+void device_list_close(uint64_t dev, uint64_t record) {
+    if (!record) throw std::invalid_argument("null DX12 command record");
+    Context::current(dev).close_list(*reinterpret_cast<dx12::Record*>(record));
+}
 void* native_vertex_layout_create(const void* elements, int32_t count, const uint32_t* strides) {
     if (count < 0 || count > 32 || !strides || (count && !elements)) throw std::invalid_argument("bad DX12 layout");
     auto layout = std::make_unique<dx12::Layout>();
@@ -265,7 +285,8 @@ void native_index_buffer(uint64_t dev, uint32_t, const void* object) {
 }
 void native_ctx_draws_on(uint64_t dev, uint8_t on) { Context::current(dev).enabled = on != 0; }
 void native_ctx_viewport(uint64_t dev, const uint32_t* xywh, float zmin, float zmax) {
-    Context::current(dev).device.viewport(xywh, zmin, zmax);
+    auto& c = Context::current(dev);
+    c.device.viewport(c.commands(), xywh, zmin, zmax);
 }
 uint64_t native_alloc_constants(uint64_t dev, uint32_t stage, uint32_t slot, uint32_t bytes) {
     return uint64_t(Context::current(dev).allocate(stage, slot, bytes));

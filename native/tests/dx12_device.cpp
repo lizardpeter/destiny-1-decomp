@@ -3,6 +3,9 @@
 #include "../gfx/dx12/context.h"
 #include "engine/gfx/device_draw.h"
 #include <memory>
+#include <future>
+#include <exception>
+#include "device_lists.h"
 #include <cstdio>
 #include <fstream>
 #include <stdexcept>
@@ -64,11 +67,9 @@ int main(int argc, char** argv) try {
                 gfx::GfxDevice engine{};
                 engine.flag_26 = 1;
                 Context context(device, geometry, pipelines, engine);
-                d1::native_ctx_texture(uint64_t(&engine), 1, 0, &texture);
                 d1::native_sampler_loaded(sampler.data());
                 d1::native_sampler_loaded(duplicate.data());
                 if (sampler != duplicate || sampler[3] != Sampler::tag) return 7;
-                d1::native_ctx_sampler(uint64_t(&engine), 1, 0, sampler.data());
                 if (!i) {
                     d1::native_buffer_bound(&vb, 1, false, false);
                     d1::native_buffer_bound(&ib, 2, true, false);
@@ -79,30 +80,67 @@ int main(int argc, char** argv) try {
                     d1::native_buffer_bound(&ib, 2, true, true);
                     if (ib.native_buffer != ref) return 5;
                 }
-                gfx::set_viewport_enhanced(&engine, 0, 0, size, size, 0.0f, 1.0f);
-                gfx::set_vertex_layout_enhanced(&engine, layout.get());
-                gfx::set_vs_enhanced(&engine, vertex);
-                d1::native_vertex_stream(uint64_t(&engine), 0, 1, &vb, 0, 3);
-                d1::native_index_buffer(uint64_t(&engine), 2, &ib);
-                auto* tint = gfx::alloc_constant_buffer_enhanced(&engine, 1, 0, sizeof red);
-                std::memcpy(tint, red, sizeof red);
-                // Wrong stencil value. A broken stencil test leaves red even on green frames.
-                state.stencil_ref = 18;
-                d1::native_ctx_fixed(uint64_t(&engine), &state);
-                gfx::set_ps_enhanced(&engine, solid);
-                gfx::draw_enhanced(&engine, 3, 3);
-                state.stencil_ref = 17;
-                d1::native_ctx_fixed(uint64_t(&engine), &state);
-                gfx::set_ps_enhanced(&engine, i & 1 ? textured : solid);
-                if (i & 1) gfx::draw_instanced_enhanced(&engine, 3, 3, 0, 1);
-                else gfx::draw_indexed_instanced_enhanced(&engine, 3, 3, 0, 0, 0, 1);
-                // Equal depth, opposite color. This draw must be rejected by depth testing.
-                gfx::set_ps_enhanced(&engine, i & 1 ? solid : textured);
-                gfx::draw_indexed_enhanced(&engine, 3, 0, 1, 3);
-                if (i == 11) {
-                    d1::native_buffer_free(ib.native_buffer, uint64_t(&ib));
-                    d1::native_buffer_free(vb.native_buffer, uint64_t(&vb));
+            }
+            device.start_lists(3);
+            std::array<Record, 3> records{};
+            std::array<Record*, 3> order{&records[0], &records[1], &records[2]};
+            std::array<std::exception_ptr, 3> errors{};
+            auto record = [&](unsigned pass) {
+                try {
+                    gfx::GfxDevice engine{};
+                    engine.flag_26 = 1;
+                    Context context(device, geometry, pipelines, engine);
+                    d1::device_list_begin(uint64_t(&engine));
+                    d1::native_ctx_texture(uint64_t(&engine), 1, 0, &texture);
+                    d1::native_ctx_sampler(uint64_t(&engine), 1, 0, sampler.data());
+                    gfx::set_viewport_enhanced(&engine, 0, 0, size, size, 0.0f, 1.0f);
+                    gfx::set_vertex_layout_enhanced(&engine, layout.get());
+                    gfx::set_vs_enhanced(&engine, vertex);
+                    d1::native_vertex_stream(uint64_t(&engine), 0, 1, &vb, 0, 3);
+                    d1::native_index_buffer(uint64_t(&engine), 2, &ib);
+                    auto* tint = gfx::alloc_constant_buffer_enhanced(&engine, 1, 0, sizeof red);
+                    const float yellow[4] = {1,1,0,1};
+                    std::memcpy(tint, pass == 1 ? red : yellow, sizeof red);
+                    auto fixed = state;
+                    fixed.stencil_ref = pass == 0 ? 18 : 17;
+                    d1::native_ctx_fixed(uint64_t(&engine), &fixed);
+                    if (pass == 0) {
+                        // Wrong stencil reference must reject yellow.
+                        gfx::set_ps_enhanced(&engine, solid);
+                        gfx::draw_enhanced(&engine, 3, 3);
+                    } else if (pass == 1) {
+                        gfx::set_ps_enhanced(&engine, i & 1 ? textured : solid);
+                        if (i & 1) gfx::draw_instanced_enhanced(&engine, 3, 3, 0, 1);
+                        else gfx::draw_indexed_instanced_enhanced(&engine, 3, 3, 0, 0, 0, 1);
+                    } else {
+                        // This wins at equal depth if submitted before pass 1.
+                        gfx::set_ps_enhanced(&engine, i & 1 ? solid : textured);
+                        gfx::draw_indexed_enhanced(&engine, 3, 0, 1, 3);
+                    }
+                    d1::device_list_close(uint64_t(&engine), uint64_t(&records[pass]));
+                } catch (...) {
+                    errors[pass] = std::current_exception();
                 }
+            };
+            if (i % 6 == 4) {
+                // Force reverse claim and completion order on a readback frame.
+                record(2);
+                record(1);
+                record(0);
+            } else {
+                auto last = std::async(std::launch::async, record, 2);
+                auto middle = std::async(std::launch::async, record, 1);
+                record(0);
+                middle.get();
+                last.get();
+            }
+            for (auto& error : errors) if (error) std::rethrow_exception(error);
+            device.finish_lists(order);
+            if (i == 11) {
+                gfx::GfxDevice engine{};
+                Context context(device, geometry, pipelines, engine);
+                d1::native_buffer_free(ib.native_buffer, uint64_t(&ib));
+                d1::native_buffer_free(vb.native_buffer, uint64_t(&vb));
             }
             if (i % 6 < 4) {
                 device.present(false);
