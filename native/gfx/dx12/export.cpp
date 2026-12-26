@@ -5,6 +5,9 @@
 #include <unordered_set>
 #include <filesystem>
 #include <fstream>
+#include <atomic>
+#include <thread>
+#include <algorithm>
 #include <stdexcept>
 
 namespace d1 { void log(const char*, ...) {} }
@@ -55,6 +58,41 @@ int main(int argc, char** argv) try {
         out.write(reinterpret_cast<const char*>(&count), sizeof count);
     }
     size_t converted = 0, failed = 0;
+    // Bound live SPIR-V memory and keep the binary pack pass deterministic.
+    struct Job { fs::path path; d1::gcn::Result program; };
+    std::vector<Job> jobs;
+    size_t batch_bytes = 0;
+    auto flush = [&] {
+        if (jobs.empty()) return;
+        std::atomic<size_t> next{}, errors{};
+        auto worker = [&] {
+            for (;;) {
+                const size_t index = next.fetch_add(1);
+                if (index >= jobs.size()) return;
+                const auto& job = jobs[index];
+                try {
+                    const auto source = d1::dx12::hlsl(job.program);
+                    std::ofstream output(job.path);
+                    output.exceptions(std::ios::failbit | std::ios::badbit);
+                    output << source;
+                    output.close();
+                } catch (const std::exception& e) {
+                    std::fprintf(stderr, "%s: %s\n", job.path.filename().string().c_str(), e.what());
+                    ++errors;
+                }
+            }
+        };
+        {
+            std::vector<std::jthread> threads;
+            auto n = std::min<size_t>({jobs.size(), std::thread::hardware_concurrency(), 8});
+            for (size_t i = 1; i < n; ++i) threads.emplace_back(worker);
+            worker();
+        }
+        failed += errors.load();
+        converted += jobs.size() - errors.load();
+        jobs.clear();
+        batch_bytes = 0;
+    };
     bool valid = d1::nb::ShaderLibrary::visit_file(argv[1], [&](uint64_t key, bool vs, const d1::gcn::Result& program) {
         // Multiple workers can append the same content-addressed variant.
         if (!seen.insert(key).second) return;
@@ -77,18 +115,11 @@ int main(int argc, char** argv) try {
             ++count;
             return;
         }
-        try {
-            const auto source = d1::dx12::hlsl(program);
-            std::ofstream output(dir / name);
-            output.exceptions(std::ios::failbit | std::ios::badbit);
-            output << source;
-            output.close();
-            ++converted;
-        } catch (const std::exception& e) {
-            std::fprintf(stderr, "%s: %s\n", name, e.what());
-            ++failed;
-        }
+        jobs.push_back({dir / name, program});
+        batch_bytes += program.spirv.size() * sizeof(uint32_t);
+        if (jobs.size() >= 256 || batch_bytes >= (32u << 20)) flush();
     });
+    flush();
     if (!valid) throw std::runtime_error("empty, invalid or truncated shader library");
     for (auto mask : masks) {
         auto stem = "rect-" + std::to_string(mask) + ".gs";

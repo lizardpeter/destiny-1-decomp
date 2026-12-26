@@ -13,6 +13,7 @@ namespace gfx = engine::gfx;
 struct Layout final : gfx::VertexLayout {
     std::array<D3D12_INPUT_ELEMENT_DESC, 32> inputs{};
     uint64_t id = 0;
+    UINT uint_elements = 0, sint_elements = 0;
 };
 struct Pipeline {
     ComPtr<ID3D12PipelineState> pso;
@@ -38,7 +39,7 @@ public:
         if (!vs || (!ps && pair.pixel != UINT32_MAX)) throw std::invalid_argument("unloaded DX12 material shader");
         prepare(vs, ps, layout, state, attachments, rectangle, bias);
     }
-    uint64_t variant(uint64_t content, bool vertex, UINT volumes) const;
+    uint64_t variant(uint64_t content, bool vertex, UINT volumes, UINT cubes, const Layout* layout = nullptr) const;
     const Pipeline& resolve(const PipelineKey&, const Layout&, const NativeFixedState&) const;
     const Pipeline& get(const PipelineKey& key) const { std::shared_lock guard(lock); return entries.at(key); }
     size_t size() const { std::shared_lock guard(lock); return entries.size(); }

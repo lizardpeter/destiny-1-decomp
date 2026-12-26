@@ -32,6 +32,22 @@ int main(int argc, char** argv) {
             } catch (const std::invalid_argument&) {}
         }
     }
+    // All six faces persist at every mip, unlike a shrinking volume.
+    auto cube = t;
+    cube.flags |= PackageTexture::cube;
+    Surface face{0xfac023, 64, 64, 7};
+    auto raw = cube.layout(face, false);
+    if (raw.layers != 6 || raw.depth != 1) return 21;
+    std::vector<uint8_t> cubeBytes(face.bytes() * 6), tiles(raw.total_size);
+    size_t cursor = 0;
+    for (unsigned level = 0; level < face.mips; ++level) {
+        size_t n = face.pitch(level) * face.rows(level);
+        for (unsigned slice = 0; slice < 6; ++slice)
+            std::fill_n(cubeBytes.data() + cursor + slice * n, n, uint8_t(7*slice + level));
+        d1::tiling::tile(raw, level, cubeBytes.data() + cursor, tiles.data());
+        cursor += 6*n;
+    }
+    if (PackageTexture::unpack(face, raw, tiles.data(), tiles.size()) != cubeBytes) return 22;
     // Two slices, both BC4 interpolation modes and different channel indices.
     Surface bc5{0xfac027, 4, 4, 1};
     std::vector<uint8_t> blocks(32);

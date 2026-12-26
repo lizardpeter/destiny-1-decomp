@@ -46,7 +46,7 @@ inline unsigned slot_index(unsigned stage, unsigned slot) {
 
 struct Bindings {
     std::array<uint32_t, 32> words{};
-    uint32_t images = 0, samplers = 0, dirty = 0, volumes = 0;
+    uint32_t images = 0, samplers = 0, dirty = 0, volumes = 0, cubes = 0;
     void set(unsigned stage, unsigned slot, bool sampler, unsigned id, bool present) {
         const unsigned i = slot_index(stage, slot);
         if (id >= (sampler ? 1024u : 16384u)) throw std::out_of_range("DX12 descriptor index");

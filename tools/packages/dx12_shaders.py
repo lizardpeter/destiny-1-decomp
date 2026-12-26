@@ -87,5 +87,5 @@ if __name__ == "__main__":
     parser.add_argument("--materials", type=Path, help="write 01.33 material shader references")
     parser.add_argument("--builtins", action="store_true", help="also import 01.33 executable graphics shaders")
     args = parser.parse_args()
-    emit(tiger.Packages(args.packages, args.eboot, include_startup=True), sys.stdout.buffer, args.package, args.materials,
+    emit(tiger.Packages(args.packages, args.eboot, include_startup=True, include_english=True), sys.stdout.buffer, args.package, args.materials,
          args.eboot if args.builtins else None)

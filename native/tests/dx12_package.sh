@@ -17,12 +17,37 @@ with open(sys.argv[1], "wb") as out:
     out.write(record(0x80800001, data))
 data[15] = 0xb0
 assert record(1, data) is None
+struct.pack_into("<I", data, 20, 5 << 13)
+assert struct.unpack("<12I", record(1, data))[-1] & 8
+struct.pack_into("<I", data, 20, 4 << 13)
+assert record(1, data) is None
 
 from pathlib import Path
 import hashlib
 import io
 import tiger
 from dx12_shaders import emit, material_record
+from dx12_raster import technique
+
+class Tags:
+    def has(self, h):
+        return h in (8, 9, 11, 12)
+    def entry(self, h):
+        return type("Entry", (), {"type": 32, "subtype": h})
+
+def classify(tag, *stages):
+    return technique(Tags(), tag, bytes(40) + struct.pack("<I156xI156xI156xI156xI", *stages))[0]
+
+empty = 0xffffffff
+assert classify(0x80800001, 9, empty, empty, empty, 8) == "raster"
+assert classify(0x80800001, 11, 12, 9, empty, empty) == "tessellation"
+assert classify(0x80b004e5, 4, empty, empty, empty, 8) == "unresolved"
+try:
+    classify(0x80800001, 11, empty, 9, empty, 8)
+except ValueError:
+    pass
+else:
+    raise AssertionError("accepted a missing hull shader")
 
 directory = Path(sys.argv[1]).parent
 path = directory / "ps4_ui_bootflow_unp4_0.pkg"

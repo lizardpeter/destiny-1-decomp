@@ -127,8 +127,9 @@ def _open(path):
 
 
 class Package:
-    def __init__(self, directory, base, package_id, patches, *, startup=False):
+    def __init__(self, directory, base, package_id, patches, *, startup=False, language=None):
         self.startup = startup
+        self.language_suffix = "_" + language if language else ""
         self.directory, self.base, self.id = directory, base, package_id
         self.patches = sorted(patches)
         latest = self.path(self.patches[-1])
@@ -173,7 +174,7 @@ class Package:
         self._cache = OrderedDict()
 
     def path(self, patch):
-        prefix = self.base if self.startup else f"{self.base}_{self.id:04x}"
+        prefix = self.base if self.startup else f"{self.base}_{self.id:04x}{self.language_suffix}"
         name = f"{prefix}_{patch}.pkg"
         if isinstance(self.directory, str):  # a URL prefix (Packages.remote)
             return self.directory + urllib.parse.quote(name)
@@ -216,13 +217,14 @@ class Package:
 
 
 class Packages:
-    """Every package in a directory, by id (one language: language-specific variants are skipped)."""
+    """Index by ID. Include English packages on request, rejecting ambiguous IDs."""
 
-    def __init__(self, directory, eboot=None, *, include_startup=False):
+    def __init__(self, directory, eboot=None, *, include_startup=False, include_english=False):
         if eboot:
             oodle.init(eboot)
         groups = {}
         self._startup = set()
+        self._english = set()
         for p in Path(directory).glob("*.pkg"):
             if include_startup and (u := re.fullmatch(r"(.+_unp4)_(\d+)\.pkg", p.name)):
                 with p.open("rb") as f:
@@ -232,6 +234,11 @@ class Packages:
                 groups.setdefault((u[1], pid), []).append(int(u[2]))
                 self._startup.add(pid)
                 continue
+            if include_english and (en := re.fullmatch(r"(.+)_([0-9a-f]{4})_en_(\d+)\.pkg", p.name)):
+                pid = int(en[2], 16)
+                self._english.add(pid)
+                groups.setdefault((en[1], pid, "en"), []).append(int(en[3]))
+                continue
             m = _NAME.match(p.name)
             if not m:
                 continue
@@ -239,9 +246,9 @@ class Packages:
             groups.setdefault(key, []).append(int(m["patch"]))
         self.directory = Path(directory)
         self._groups = {}
-        for (base, pid), patches in groups.items():
-            if pid in self._startup and pid in self._groups:
-                raise ValueError(f"ambiguous startup package id {pid:#x}")
+        for (base, pid, *_), patches in groups.items():
+            if (pid in self._startup or pid in self._english) and pid in self._groups:
+                raise ValueError(f"ambiguous package id {pid:#x}")
             self._groups.setdefault(pid, (base, patches))
         self._open = {}
 
@@ -254,6 +261,7 @@ class Packages:
         self = cls.__new__(cls)
         self.directory, self._groups, self._open = url, {}, {}
         self._startup = set()
+        self._english = set()
         for n in names:
             m = _NAME.match(n)
             self._groups[int(m["id"], 16)] = (m["base"], [int(m["patch"])])
@@ -271,13 +279,17 @@ class Packages:
                 if hasattr(f, "close"):
                     f.close()
 
+    def language(self, pid):
+        return "en" if pid in self._english else None
+
     def ids(self):
         return sorted(self._groups)
 
     def package(self, pid):
         if pid not in self._open:
             base, patches = self._groups[pid]
-            self._open[pid] = Package(self.directory, base, pid, patches, startup=pid in self._startup)
+            self._open[pid] = Package(self.directory, base, pid, patches, startup=pid in self._startup,
+                                      language=self.language(pid))
         return self._open[pid]
 
     def has(self, h):

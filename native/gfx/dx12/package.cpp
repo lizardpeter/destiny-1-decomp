@@ -11,7 +11,7 @@ void Device::load_package_texture(void* object, UINT handle, UINT64 address, boo
         throw std::invalid_argument("missing DX12 texture payload");
     auto linear = PackageTexture::unpack(s, source, reinterpret_cast<const uint8_t*>(address), source.total_size);
     if (asset.volume_depth() && s.blocks()) linear = asset.expand_bc5(s, asset.volume_depth(), linear);
-    if (!create_texture(object, handle, s, asset.volume_depth())) throw std::runtime_error("could not publish DX12 package image");
+    if (!create_texture(object, handle, s, asset.volume_depth(), asset.flags & PackageTexture::cube)) throw std::runtime_error("could not publish DX12 package image");
     auto& image = images[textures.at(handle).slot];
     copy_levels(image, linear.data(), 0, s.mips, 0, 0, 0);
 }
@@ -29,7 +29,8 @@ void Device::drop_top(void* object, UINT handle) {
     // Keep reading from the old GPU allocation through the frame fence.
     // This callback runs after the engine releases the high CPU payload.
     auto* source = images[old.slot].resource.Get();
-    if (!create_texture(object, handle, low)) throw std::runtime_error("DX12 mip eviction failed");
+    const bool cube = asset.flags & PackageTexture::cube;
+    if (!create_texture(object, handle, low, 0, cube)) throw std::runtime_error("DX12 mip eviction failed");
     auto& dest = images[textures.at(handle).slot];
     auto* list = frames[current].list.Get();
     D3D12_RESOURCE_BARRIER b[2]{};
@@ -41,9 +42,10 @@ void Device::drop_top(void* object, UINT handle) {
     D3D12_TEXTURE_COPY_LOCATION src{}, dst{};
     src.pResource = source;
     dst.pResource = dest.resource.Get();
-    for (UINT i = 0; i < low.mips; ++i) {
-        src.SubresourceIndex = i + 1;
-        dst.SubresourceIndex = i;
+    for (UINT sub = 0; sub < low.mips * (cube ? 6u : 1u); ++sub) {
+        const UINT i = sub % low.mips;
+        src.SubresourceIndex = (sub / low.mips) * full.mips + i + 1;
+        dst.SubresourceIndex = sub;
         list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
         dest.initialized |= 1u << i;
     }

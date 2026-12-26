@@ -19,7 +19,7 @@ g++ -std=c++20 -O0 -c "${includes[@]}" -I"$SPIRV_CROSS" -DD1_RECOMPILER_HASH='"d
     "$SPIRV_CROSS"/{spirv_cross,spirv_parser,spirv_cross_parsed_ir,spirv_cfg,spirv_glsl,spirv_hlsl}.cpp \
     "$gfx"/{spirv,recompile}.cpp "$gfx/dx12/shader.cpp" "$gfx/backend/shader_library.cpp" "${assets[@]}"
 g++ -std=c++20 "${includes[@]}" "$tests/dx12_shaders.cpp" ./*.o -lzstd -o shaders
-g++ -std=c++20 -I"$gfx" "$gfx/dx12/export.cpp" ./*.o -lzstd -o "$out/dx12-export"
+g++ -std=c++20 -pthread -I"$gfx" "$gfx/dx12/export.cpp" ./*.o -lzstd -o "$out/dx12-export"
 g++ -std=c++20 "${includes[@]}" "$gfx/dx12/import.cpp" "$root/src/evil/shared/engine/source/engine/gfx/fetch_shader.cpp" ./*.o -lzstd -o "$out/dx12-import"
 ./shaders
 "$out/dx12-import" imported.library <fixture.stream

@@ -13,7 +13,7 @@ cmake -S native -B build/game -G Ninja -DD1_DX12=ON -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE="$PWD/native/cmake/windows-llvm-mingw.cmake" \
   -DCMAKE_PREFIX_PATH="$SDL2_ROOT/x86_64-w64-mingw32"
 cmake --build build/game --target d1-native
-bash native/gfx/dx12/package-game.sh build/game/d1-dx12.exe /path/to/packages /path/to/eboot.bin build/dx12 /new/private/directory
+bash native/gfx/dx12/package-game.sh --raster-test build/game/d1-dx12.exe /path/to/packages /path/to/eboot.bin build/dx12 /new/private/directory
 ```
 
 Copy the executable and its adjacent `dx12` directory into a Windows
@@ -21,7 +21,36 @@ installation alongside `d1-native.cfg`. Run `d1-dx12.exe` with an existing
 01.33 installation or specify `--game "D:\Destiny"` pointing to the
 folder containing eboot.bin and packages. Leave d1-backend.exe in place
 for local servers. Inspect d1-native.log after each run. Keep derived assets
-private. A conversion of startup packages alone covers only those assets.
+private. Use `--raster-test` for a test build covering the full English 01.33
+installation. It requires the 408 logical packages in the checked-in index
+and the earlier patch files containing referenced blocks. The output
+includes `dx12/unsupported.tsv` with the exact excluded tags. Do not use
+this build as evidence of gameplay parity. Without that flag the converter
+requires every scanned technique to be a supported vertex/pixel pair.
+
+## 01.33 package coverage
+
+The full scan reads 340 neutral and 68 English package tables and verifies
+the stored hashes of each block it consumes. On this installation it found
+
+| Resource | Result |
+| --- | --- |
+| Texture layouts | 59,340 including 223 cubes, 6 volumes and 27,914 streamed textures |
+| Raster techniques | 227,025 vertex/pixel or vertex-only records |
+| Raster shader inputs | 38,146 package assets plus 26 executable built-ins |
+| Tessellation | 3,967 techniques excluded, with 177 local, 123 hull and 79 domain shader assets |
+| Development fallback package 0180 | 13 unresolved techniques excluded |
+
+Tessellation techniques have a local shader at byte 40, hull at 200,
+domain at 360 and optional pixel at 680. Domain headers share subtype 9
+with vertex shaders but have stage field 2 at byte 16. Ordinary vertex
+input layouts cannot implement these stages. Missing shader references
+outside the development fallback package abort the scan.
+
+Cube resources use a six-layer layout throughout the mip chain. The copy
+step maps each mip and face to its D3D12 subresource. Vertex pipeline
+selection maps integer declaration elements to actual shader input
+locations. Cached variants include cube and volume bindings.
 
 The offline compiler takes the game recompiler's intermediate SPIR-V in memory,
 emits HLSL with SPIRV-Cross and builds shader model 6.0 DXIL with DXC. The
@@ -111,7 +140,7 @@ before sampling. The resource uses the engine's component selectors.
 
 ## Package textures
 
-On Linux x86-64 use the installed 01.33 files to index 2D and supported volume layouts offline.
+On Linux x86-64 use the installed 01.33 files to index 2D, cube and supported volume layouts offline.
 
 ```bash
 python3 tools/packages/dx12_textures.py /path/to/packages /path/to/eboot.bin textures.d1tx
@@ -203,8 +232,8 @@ DXGI. Menu, stats and notifications are composited in the final pass.
 Resource publication is serialized with upload submission. Resources
 released while recording remain alive through their frame fence.
 
-The startup check covers three packages and the executable's built-in
-shaders. Full content coverage, remapped package handles, depth feedback,
+The separate startup check only covers three packages and built-ins.
+Tessellation, remapped package handles, depth feedback,
 array and stencil-plane sampling and partial stencil clears need further
 work or verification. Depth bounds require adapter support. Missing
 variants fail explicitly. Validate actual game frames and level changes

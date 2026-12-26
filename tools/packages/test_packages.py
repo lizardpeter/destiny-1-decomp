@@ -124,6 +124,14 @@ def synthetic():
         assert tiger.split_hash(tiger.file_hash(0x42, 7)) == (0x42, 7)
         assert pkgs.has(tiger.file_hash(0x42, 2)) and not pkgs.has(tiger.file_hash(0x42, 3))
         assert not pkgs.has(0x12345678)
+        # English packages use the same ID and language suffix on earlier patches.
+        for patch in (0, 1):
+            build_package(Path(tmp) / f"test_local_0043_en_{patch}.pkg", 0x43, patch, entries[:1],
+                          [(0, b0, 0x4000 if patch else None)])
+        assert tiger.Packages(tmp).ids() == [0x42]
+        localized = tiger.Packages(tmp, include_english=True)
+        assert localized.ids() == [0x42, 0x43]
+        assert localized.read(tiger.file_hash(0x43, 0)) == b0[0x10:0x110]
         # A stored block that no longer matches its SHA-1 is refused.
         f = Path(tmp) / "test_pkg_0042_1.pkg"
         raw = bytearray(f.read_bytes())

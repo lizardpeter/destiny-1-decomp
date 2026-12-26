@@ -13,8 +13,11 @@ def record(key, data):
     _, fmt, size, layout, extent, layers = struct.unpack_from("<6I", data)
     # The 2D backend represents 1D lookup tables with a single row.
     volume = layout >> 28 == 10
+    cube = layout >> 28 == 11
     depth = (extent & 8191) + 1
-    if layout >> 28 not in (8, 9, 10) or (layout >> 12) & 15 or layers & 0x3ffffff or (not volume and depth != 1):
+    if layout >> 28 not in (8, 9, 10, 11) or (layout >> 12) & 15 or (not volume and depth != 1):
+        return None
+    if layers & 0x3ffffff != (5 << 13 if cube else 0):
         return None  # base-level, non-array views
     code = (fmt >> 20) & 63
     kind = (fmt >> 26) & 15
@@ -35,6 +38,10 @@ def record(key, data):
         flags |= 2 | (4 if data[0x35] else 0)
     else:
         full = initial
+    if cube:
+        if width != height or full[1] != full[2]:
+            return None
+        flags |= 8
     if volume:
         if flags & 2 or (code >= 35 and (code, kind) != (39, 0)) or max(width, height, depth) > 2048:
             return None
@@ -49,7 +56,7 @@ def main():
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     oodle.init(args.eboot)
-    source = tiger.Packages(args.packages, include_startup=True)
+    source = tiger.Packages(args.packages, include_startup=True, include_english=True)
     rows = []
     skipped = 0
     for pid in source.ids():

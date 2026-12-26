@@ -10,7 +10,7 @@ namespace d1::dx12 {
 struct PackageTexture {
     Surface initial, full;
     uint32_t tile, pitch, flags;
-    static constexpr uint32_t pow2 = 1, streamed = 2, rounded = 4;
+    static constexpr uint32_t pow2 = 1, streamed = 2, rounded = 4, cube = 8;
     uint32_t volume_depth() const { return flags >> 8; }
     Surface low() const {
         if (!(flags & streamed) || full.mips < 2) throw std::invalid_argument("no lower mip chain");
@@ -21,13 +21,15 @@ struct PackageTexture {
         return {full.format, half(full.width), half(full.height), full.mips - 1};
     }
     tiling::Surface layout(const Surface& s, bool original) const {
-        if (!s.bytes() || tile > 31 || (flags & 0xf8) || volume_depth() > 2048 ||
+        if (!s.bytes() || tile > 31 || (flags & 0xf0) ||
+            ((flags & cube) && (volume_depth() || s.width != s.height)) || volume_depth() > 2048 ||
             (volume_depth() && ((flags & streamed) || (s.blocks() && (s.code() != 39 || s.type())) || s.width > 2048 || s.height > 2048)) || (original && (pitch < s.width || pitch > 16384)))
             throw std::invalid_argument("invalid DX12 package texture layout");
         tiling::Surface raw{};
         raw.tile_mode = tile;
         raw.width = s.width;
         raw.height = s.height;
+        raw.layers = flags & cube ? 6 : 1;
         raw.depth = std::max(1u, volume_depth());
         raw.pitch = original ? pitch : 0;
         raw.bpp = 8 * s.unit();
@@ -77,17 +79,17 @@ struct PackageTexture {
     }
     static std::vector<uint8_t> unpack(const Surface& s, const tiling::Surface& raw,
                                        const uint8_t* src, uint64_t bytes) {
-        if (!src || bytes < raw.total_size || raw.levels != s.mips)
+        if ((raw.layers != 1 && raw.layers != 6) || (raw.layers == 6 && raw.depth != 1) || !src || bytes < raw.total_size || raw.levels != s.mips)
             throw std::invalid_argument("truncated DX12 package texture");
         uint64_t total = 0;
         for (unsigned i = 0; i < s.mips; ++i)
-            total += uint64_t(s.pitch(i)) * s.rows(i) * std::max(1u, raw.depth >> i);
+            total += uint64_t(s.pitch(i)) * s.rows(i) * std::max(1u, raw.depth >> i) * raw.layers;
         if (total > raw.total_size) throw std::invalid_argument("undersized tiled volume");
         std::vector<uint8_t> result(total);
         auto* out = result.data();
         for (unsigned i = 0; i < s.mips; ++i) {
             tiling::detile(raw, i, src, out);
-            out += size_t(s.pitch(i)) * s.rows(i) * std::max(1u, raw.depth >> i);
+            out += size_t(s.pitch(i)) * s.rows(i) * std::max(1u, raw.depth >> i) * raw.layers;
         }
         return result;
     }

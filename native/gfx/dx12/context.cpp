@@ -46,18 +46,36 @@ constexpr Format formats[] = {
 // them once here, before the command list can use the pipeline.
 void Pipelines::prepare(const gfx::VsWrapper* vertex, const void* pixel, const Layout& layout,
                         const NativeFixedState& state, Formats attachments, bool rectangle, Bias bias) {
-    resolve({package_key(vertex, true), pixel ? package_key(pixel, false) : 0, layout.id,
+    const auto& shader = nb::engine_shader_desc(reinterpret_cast<const uint8_t*>(vertex), true);
+    if (!shader.code || !nb::fixed_semantics(shader)) throw std::invalid_argument("unlinked DX12 shader");
+    resolve({variant(nb::shader_content(shader), true, 0, 0, &layout), pixel ? package_key(pixel, false) : 0, layout.id,
              state, attachments, rectangle, bias}, layout, state);
 }
 // The engine also constructs combinations dynamically. Resolve them from
 // immutable DXIL with the actual formats. No object pointers survive a bind.
-uint64_t Pipelines::variant(uint64_t content, bool vertex, UINT volumes) const {
+uint64_t Pipelines::variant(uint64_t content, bool vertex, UINT volumes, UINT cubes, const Layout* layout) const {
     if (!content) return 0;
     nb::ShaderVariant variant;
     const auto flat = nb::shader_key(content, vertex, variant, true, 0);
-    if (!volumes) return flat;
-    volumes &= programs.get(flat, vertex).header.textures;
-    if (!volumes) return flat;
+    const bool integers = layout && (layout->uint_elements | layout->sint_elements);
+    if (!integers && !(volumes | cubes)) return flat;
+    const auto& program = programs.get(flat, vertex);
+    // Vertex declarations are indexed by fetch element. Shader masks are
+    // indexed by input location, which need not follow declaration order.
+    if (integers) {
+        for (const auto& a : program.inputs) {
+            if (a.element >= layout->count || a.location >= 32)
+                throw std::invalid_argument("invalid DX12 integer fetch");
+            if (layout->uint_elements & (1u << a.element)) variant.uint_in |= 1u << a.location;
+            if (layout->sint_elements & (1u << a.element)) variant.sint_in |= 1u << a.location;
+        }
+    }
+    const UINT used = program.header.textures;
+    volumes &= used;
+    cubes &= used;
+    if (!(volumes | cubes | variant.uint_in | variant.sint_in)) return flat;
+    for (; cubes; cubes &= cubes - 1)
+        variant.dims[std::countr_zero(cubes)] = gcn::TexDim::Cube;
     for (; volumes; volumes &= volumes - 1)
         variant.dims[std::countr_zero(volumes)] = gcn::TexDim::Tex3D;
     return nb::shader_key(content, vertex, variant, true, 0);
@@ -311,8 +329,8 @@ void Context::draw(UINT primitive, UINT first, UINT count, UINT instances, bool 
         // Fullscreen vertex-ID draws do not have a vertex declaration.
         static const Layout empty{};
         const auto& input = layout ? *layout : empty;
-        const auto vertex = pipelines.variant(vs, true, bindings.volumes & 0xffff);
-        const auto pixel = pipelines.variant(ps, false, bindings.volumes >> 16);
+        const auto vertex = pipelines.variant(vs, true, bindings.volumes & 0xffff, bindings.cubes & 0xffff, &input);
+        const auto pixel = pipelines.variant(ps, false, bindings.volumes >> 16, bindings.cubes >> 16);
         selected = &pipelines.resolve({vertex, pixel, input.id, fixed, cmd.formats, rect, bias}, input, fixed);
         selected_rect = rect;
     }
@@ -419,6 +437,8 @@ void* native_vertex_layout_create(const void* elements, int32_t count, const uin
         const UINT stream = e.stream & 31;
         if (stream >= 4 || types[fmt.nfmt] == dx12::X || e.offset + f.bytes > strides[stream] || strides[stream] > 2048)
             throw std::invalid_argument("unsupported DX12 vertex element");
+        if (fmt.nfmt == 4) layout->uint_elements |= 1u << i;
+        if (fmt.nfmt == 5) layout->sint_elements |= 1u << i;
         layout->inputs[i] = {"TEXCOORD", UINT(i), types[fmt.nfmt], stream, e.offset};
     }
     return static_cast<engine::gfx::VertexLayout*>(layout.release());
@@ -510,6 +530,9 @@ void native_ctx_texture(uint64_t dev, uint32_t stage, uint32_t slot, const void*
     const auto ref = target_name(texture);
     const auto id = ref ? c.device.target_view(ref) : texture ? c.device.descriptor(dx12::Texture::read(texture)) : 0;
     const UINT bit = 1u << dx12::slot_index(stage, slot);
+    const UINT cube = !ref && id && c.device.cube(id) ? bit : 0;
+    if ((c.bindings.cubes & bit) != cube) c.selected = nullptr;
+    c.bindings.cubes = (c.bindings.cubes & ~bit) | cube;
     const UINT volume = !ref && id && c.device.volume(id) ? bit : 0;
     if ((c.bindings.volumes & bit) != volume) c.selected = nullptr;
     c.bindings.volumes = (c.bindings.volumes & ~bit) | volume;
@@ -542,7 +565,7 @@ void native_ctx_sampler(uint64_t dev, uint32_t stage, uint32_t slot, const void*
 }
 void native_ctx_textures_clear(uint64_t dev) {
     auto& c = Context::current(dev);
-    if (c.bindings.volumes) c.selected = nullptr;
+    if (c.bindings.volumes || c.bindings.cubes) c.selected = nullptr;
     c.bindings = {};
 }
 void native_bind_constants(uint64_t dev, uint32_t stage, uint32_t slot, const void* data, uint32_t bytes) {

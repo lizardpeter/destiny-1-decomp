@@ -500,12 +500,13 @@ DXGI_FORMAT Device::texture_format(Surface s) {
     }
 }
 
-bool Device::create_texture(void* object, UINT handle, const Surface& s, UINT volume_depth) {
+bool Device::create_texture(void* object, UINT handle, const Surface& s, UINT volume_depth, bool cube) {
     ensure_upload();
     if (phase == Phase::Finished) throw std::logic_error("DX12 texture after submission");
     if (!object || !s.bytes() || handle == UINT_MAX) return false;
     if (available.empty() && images.size() >= gcn::kMaxBindlessViews - count * (max_targets + 4)) return false;
     D3D12_RESOURCE_DESC d{};
+    if (cube && (volume_depth || s.width != s.height)) return false;
     if (volume_depth > 2048 || (volume_depth && (s.blocks() || s.width > 2048 || s.height > 2048))) return false;
     d.Dimension = volume_depth ? D3D12_RESOURCE_DIMENSION_TEXTURE3D : D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     d.Width = s.width;
@@ -513,9 +514,10 @@ bool Device::create_texture(void* object, UINT handle, const Surface& s, UINT vo
     d.MipLevels = UINT16(s.mips);
     d.Format = texture_format(s);
     d.SampleDesc.Count = 1;
-    d.DepthOrArraySize = UINT16(std::max(1u, volume_depth));
+    d.DepthOrArraySize = cube ? 6 : UINT16(std::max(1u, volume_depth));
     D3D12_HEAP_PROPERTIES props{D3D12_HEAP_TYPE_DEFAULT};
     Image image{};
+    image.cube = cube;
     image.volume = volume_depth != 0;
     image.surface = s;
     image.handle = handle;
@@ -530,9 +532,10 @@ bool Device::create_texture(void* object, UINT handle, const Surface& s, UINT vo
     } else images.emplace_back();
     D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
     srv.Format = d.Format;
-    srv.ViewDimension = volume_depth ? D3D12_SRV_DIMENSION_TEXTURE3D : D3D12_SRV_DIMENSION_TEXTURE2D;
+    srv.ViewDimension = cube ? D3D12_SRV_DIMENSION_TEXTURECUBE : volume_depth ? D3D12_SRV_DIMENSION_TEXTURE3D : D3D12_SRV_DIMENSION_TEXTURE2D;
     srv.Shader4ComponentMapping = s.mapping();
-    if (volume_depth) srv.Texture3D.MipLevels = s.mips;
+    if (cube) srv.TextureCube.MipLevels = s.mips;
+    else if (volume_depth) srv.Texture3D.MipLevels = s.mips;
     else srv.Texture2D.MipLevels = s.mips;
     auto cpu = views->GetCPUDescriptorHandleForHeapStart();
     cpu.ptr += slot * gpu->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -597,10 +600,15 @@ void Device::copy_levels(Image& image, const uint8_t* src, UINT first, UINT leve
     const auto& s = image.surface;
     if (!src || !levels || first >= s.mips || levels > s.mips - first)
         throw std::invalid_argument("invalid DX12 mip range");
-    D3D12_PLACED_SUBRESOURCE_FOOTPRINT places[15]{};
+    // D3D12 subresources are face-major. The detiler returns mip-major faces.
+    if (image.cube && (first || levels != s.mips || bytes))
+        throw std::invalid_argument("incomplete cube upload");
+    const UINT faces = image.cube ? 6 : 1;
+    const UINT count = faces * levels;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT places[15 * 6]{};
     UINT64 total = 0;
     auto d = image.resource->GetDesc();
-    gpu->GetCopyableFootprints(&d, first, levels, 0, places, nullptr, nullptr, &total);
+    gpu->GetCopyableFootprints(&d, first, count, 0, places, nullptr, nullptr, &total);
     if (!total || total > UINT_MAX) throw std::overflow_error("DX12 texture upload too large");
     auto& f = frames[current];
     auto& staging = f.uploads.emplace_back(buffer(UINT(total), D3D12_HEAP_TYPE_UPLOAD));
@@ -608,30 +616,34 @@ void Device::copy_levels(Image& image, const uint8_t* src, UINT first, UINT leve
     void* data;
     check(staging.resource->Map(0, &none, &data));
     for (UINT i = 0; i < levels; ++i) {
-        auto* out = static_cast<uint8_t*>(data) + places[i].Offset;
-        const UINT pitch = places[i].Footprint.RowPitch;
-        const UINT n = bytes ? bytes : s.pitch(first + i);
-        const UINT h = rows ? rows : s.rows(first + i) * places[i].Footprint.Depth;
-        for (UINT y = 0; y < h; ++y)
-            std::memcpy(out + size_t(y) * pitch, src + size_t(y) * (bytes ? stride : n), n);
-        if (!bytes) src += size_t(n) * h;
+        for (UINT face = 0; face < faces; ++face) {
+            const auto& place = places[face * levels + i];
+            auto* out = static_cast<uint8_t*>(data) + place.Offset;
+            const UINT pitch = place.Footprint.RowPitch;
+            const UINT n = bytes ? bytes : s.pitch(first + i);
+            const UINT h = rows ? rows : s.rows(first + i) * place.Footprint.Depth;
+            for (UINT y = 0; y < h; ++y)
+                std::memcpy(out + size_t(y) * pitch, src + size_t(y) * (bytes ? stride : n), n);
+            if (!bytes) src += size_t(n) * h;
+        }
     }
     staging.resource->Unmap(0, nullptr);
     D3D12_RESOURCE_BARRIER b{};
     b.Transition = {image.resource.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
                     D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST};
     f.list->ResourceBarrier(1, &b);
-    for (UINT i = 0; i < levels; ++i) {
+    for (UINT i = 0; i < count; ++i) {
+        const UINT mip = first + i % levels;
         D3D12_TEXTURE_COPY_LOCATION from{}, to{};
         from.pResource = staging.resource.Get();
         from.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
         from.PlacedFootprint = places[i];
         to.pResource = image.resource.Get();
         to.SubresourceIndex = first + i;
-        D3D12_BOX box{0, 0, 0, bytes ? bytes / s.unit() : std::max(1u, s.width >> (first+i)),
-                      rows ? rows : std::max(1u, s.height >> (first+i)), 1};
+        D3D12_BOX box{0, 0, 0, bytes ? bytes / s.unit() : std::max(1u, s.width >> mip),
+                      rows ? rows : std::max(1u, s.height >> mip), 1};
         f.list->CopyTextureRegion(&to, 0, 0, 0, &from, bytes ? &box : nullptr);
-        image.initialized |= 1u << (first + i);
+        image.initialized |= 1u << mip;
     }
     std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
     f.list->ResourceBarrier(1, &b);

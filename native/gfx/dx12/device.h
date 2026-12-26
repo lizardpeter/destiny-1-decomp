@@ -109,7 +109,8 @@ struct Device {
     void stencil_ref(Commands& commands, UINT ref) { commands.list->OMSetStencilRef(ref); }
     void* transient(Commands&, UINT bytes, D3D12_GPU_VIRTUAL_ADDRESS&);
     void* allocate_constant(Commands& commands, UINT bytes, D3D12_CONSTANT_BUFFER_VIEW_DESC& result);
-    bool create_texture(void* object, UINT handle, const Surface&, UINT volume_depth = 0);
+    bool create_texture(void* object, UINT handle, const Surface&, UINT volume_depth = 0, bool cube = false);
+    bool cube(UINT slot) const { return images.at(slot).cube; }
     bool volume(UINT slot) const { return images.at(slot).volume; }
     TextureIndex texture_index;
     bool owns_texture(UINT handle, Texture t) const { return resident(t) && images[t.slot].handle == handle; }
@@ -185,7 +186,7 @@ private:
     struct Image {
         Surface surface{};
         UINT handle = 0, initialized = 0;
-        bool volume = false;
+        bool volume = false, cube = false;
         uint64_t generation = 0;
         ComPtr<ID3D12Resource> resource;
     };

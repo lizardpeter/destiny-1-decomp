@@ -144,8 +144,9 @@ int main(int argc, char** argv) try {
                     d1::native_render_target_slice(5, 0);
                     if (d1::native_render_target_binding(5) != first) return 25;
                 }
-                if (!i) {
-                    const PackageTexture asset{{0xfac00a,8,8,4},{0xfac00a,8,8,4},13,8,2};
+                if (!i) for (const bool cube : {false, true}) {
+                    const PackageTexture asset{{0xfac00a,8,8,4},{0xfac00a,8,8,4},13,8,
+                        PackageTexture::streamed | (cube ? PackageTexture::cube : 0u)};
                     const uint32_t header[]{0x58543144,1,1,0x80800001};
                     std::stringstream index;
                     index.write(reinterpret_cast<const char*>(header), sizeof header);
@@ -157,6 +158,7 @@ int main(int argc, char** argv) try {
                     std::array<uint32_t,16> tag{};
                     const auto address = uint64_t(payload.data());
                     d1::native_texture_bound(tag.data(), 77, address, false);
+                    if (device.cube(device.descriptor(Texture::read(tag.data()))) != cube) return 41;
                     auto previous = tag;
                     d1::native_texture_bound(tag.data(), 77, address, true);
                     if (previous != tag) return 27;
@@ -168,6 +170,7 @@ int main(int argc, char** argv) try {
                     if (d1::native_texture_resident(previous.data())) return 29;
                     payload.clear();
                     d1::native_texture_mips(tag.data(), 77, 0, 0);
+                    if (device.cube(device.descriptor(Texture::read(tag.data()))) != cube) return 42;
                     UINT w, h;
                     if (!d1::native_texture_build_size(77, &w, &h) || w != 4 || h != 4) return 30;
                     d1::native_engine_texture_freed(tag.data());
