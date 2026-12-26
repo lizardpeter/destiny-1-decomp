@@ -21,6 +21,9 @@ g++ -std=c++20 -O0 -c "${includes[@]}" -I"$SPIRV_CROSS" -DD1_RECOMPILER_HASH='"d
 g++ -std=c++20 "${includes[@]}" "$tests/dx12_shaders.cpp" ./*.o -lzstd -o shaders
 g++ -std=c++20 -pthread -I"$gfx" "$gfx/dx12/export.cpp" ./*.o -lzstd -o "$out/dx12-export"
 g++ -std=c++20 "${includes[@]}" "$gfx/dx12/import.cpp" "$root/src/evil/shared/engine/source/engine/gfx/fetch_shader.cpp" ./*.o -lzstd -o "$out/dx12-import"
+g++ -std=c++20 -I"$gfx" "$gfx/dx12/control_points.cpp" shader.o spirv_*.o recompile.o spirv.o gcn_decode.o -o "$out/dx12-points"
+g++ -std=c++20 -I"$gfx" "$gfx/dx12/patch_stages.cpp" gcn_decode.o -o "$out/dx12-patches"
+g++ -std=c++20 -I"$gfx" "$tests/dx12_patch_library.cpp" -o "$out/dx12-check-patches"
 ./shaders
 "$out/dx12-import" imported.library <fixture.stream
 head -c -1 fixture.stream >truncated.stream
@@ -36,10 +39,11 @@ g++ -std=c++20 -Wall -Wextra -Werror -O2 "${includes[@]}" "$tests/dx12_library.c
 ./library-test compiled/shaders.d1dx
 cp compiled/shaders.d1dx "$out/"
 cd "$out"
+bash "$tests/dx12_patch.sh" "$work"
 DX12_OUT="$out" bash "$gfx/dx12/build-runtime.sh"
 "$LLVM_MINGW/bin/x86_64-w64-mingw32-clang++" -std=c++20 -DD1_DX12 -Wall -Werror -static \
     "${includes[@]}" -I"$root/enhanced/evil/shared/engine/source" \
-    "$tests/dx12_device.cpp" libd1_dx12.a -ld3d12 -ldxgi -o dx12.exe
+    -I"$work" "$tests/dx12_device.cpp" libd1_dx12.a -ld3d12 -ldxgi -o dx12.exe
 "$LLVM_MINGW/bin/llvm-objdump" -p dx12.exe >imports.txt
 if grep -qi 'DLL Name:.*vulkan' imports.txt; then exit 1; fi
 

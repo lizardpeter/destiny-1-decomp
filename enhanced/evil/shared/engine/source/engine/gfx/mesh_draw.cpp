@@ -1,4 +1,4 @@
-// Enhanced mesh_draw (00845f10), P0148, P0158. In Earth patrol a call looks at some 230 instances of parts and draws 22. The
+// Enhanced mesh_draw (00845f10), P0148, P0158, P0214. In Earth patrol a call looks at some 230 instances of parts and draws 22. The
 // original goes through them one by one and looks a mesh's data up as it needs it, most of it in memory no cache holds.
 // Here the flags are tested 32 at a time, what is left is listed, and what the next draws read is fetched while the ones
 // before them are made. The device calls are the original's, in its order.
@@ -111,6 +111,9 @@ D1_GAME_ABI uint64_t mesh_draw_enhanced(const Mesh* mesh, RenderContext* context
         uint32_t material_is = ~0u, layout_is = ~0u, prim = 3, instance = 0;
         uint8_t stencil_is = kNoStencil;
         bool ready = false, wanted = true;
+#ifdef D1_DX12
+        uint32_t patch_tag = 0;
+#endif
 
         constexpr int kList = 64, kNext = 3;  // (how many draws ahead)
         const auto matrix_of = [&](const MeshPart* p, uint32_t i) { return transforms + int64_t(int32_t(p->transform + i)) * 0x40; };
@@ -152,6 +155,12 @@ D1_GAME_ABI uint64_t mesh_draw_enhanced(const Mesh* mesh, RenderContext* context
                     const MeshMaterial& m = materials[part->material];
                     ready = false;
                     if (m.shaders != -1 && (shaders = tag<uint8_t>(m.shaders)) != nullptr) {
+#ifdef D1_DX12
+                        // The first instance can lack its extra stream. Cache
+                        // the bound material even when that instance skips
+                        // the visibility update at the draw site.
+                        patch_tag = (shaders[8] & 0xfe) == 4 ? uint32_t(m.shaders) : 0;
+#endif
                         if (part->layout == layout_is) {
                             ready = fn<D1_GAME_ABI uint8_t(RenderContext*, const uint8_t*)>(0x0082b8a0)(context, shaders) & 1;
                         } else {
@@ -193,6 +202,14 @@ D1_GAME_ABI uint64_t mesh_draw_enhanced(const Mesh* mesh, RenderContext* context
                     else if (!renderer[0x191f4]) wanted = false;
                     prim = hidden ? 0x12 : 3;
                 }
+#ifdef D1_DX12
+                if (patch_tag) {
+                    if (wanted && renderer[0x191f4] && device->flag_26)
+                        native_draw_indexed_patch(uint64_t(device), patch_tag, bound->first, bound->count);
+                    continue;
+                }
+                prim = 3;
+#endif
                 if (wanted)
                     fn<D1_GAME_ABI void(GfxDevice*, uint32_t, uint64_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t)>(0x007e15d0)(
                         device, prim, 0, bound->first, bound->count, part->material_lod, part->unknown_0e, 0);

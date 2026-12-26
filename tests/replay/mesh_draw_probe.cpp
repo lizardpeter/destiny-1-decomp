@@ -82,6 +82,11 @@ struct MeshContext : RenderContext { uint8_t tail[8]; } g_context;
 alignas(16) uint8_t g_device[0x3000];
 uint8_t g_renderer[0x20000];
 int32_t g_scope;
+#ifdef D1_DX12
+const uint8_t* bound_material;
+int patch_calls, stale_topologies;
+bool dx12_run;
+#endif
 
 // ---- recorders
 #define R D1_GAME_ABI
@@ -98,8 +103,16 @@ R void r844d00(const Mesh* mesh, const void* a, const void* b, uint32_t mask, ui
 R void r844e40(const Mesh* mesh, const void* a, const void* b, uint32_t mask, uint8_t* of) { note("occluded %p %p %x;", a, b, mask); change(of, mesh->flag_count, 2); }
 R uint64_t r82e420(int32_t layout) { note("layout %d;", layout); return uint64_t(layout) + 0x100; }
 R void r7deb70(void* d, uint64_t layout, uint32_t z) { note("set layout %d %llx %u;", DEV(d), (unsigned long long)layout, z); }
-R uint64_t r82b850(RenderContext*, const uint8_t* s) { note("shaders %d %08x;", int(s - g_data), sum(g_transform, 64)); return 0xabcdef00u | ((s[1] + g_case) % 9 != 0); }
-R uint64_t r82b8a0(RenderContext*, const uint8_t* s) { note("resources %d %08x;", int(s - g_data), sum(g_transform, 64)); return 0xabcdef00u | ((s[1] + g_case) % 7 != 0); }
+R uint64_t r82b850(RenderContext*, const uint8_t* s) {
+#ifdef D1_DX12
+    bound_material = s;
+#endif
+    note("shaders %d %08x;", int(s - g_data), sum(g_transform, 64)); return 0xabcdef00u | ((s[1] + g_case) % 9 != 0); }
+R uint64_t r82b8a0(RenderContext*, const uint8_t* s) {
+#ifdef D1_DX12
+    bound_material = s;
+#endif
+    note("resources %d %08x;", int(s - g_data), sum(g_transform, 64)); return 0xabcdef00u | ((s[1] + g_case) % 7 != 0); }
 R void r7dee30(void* d, int32_t h) { note("indices %d %d;", DEV(d), h); }
 R void r7dec20(void* d, int32_t h, uint32_t s, uint32_t o, uint32_t n) { note("stream %d %d %u %u %u;", DEV(d), h, s & 0xffff, o, n); }
 R void r7e0f70(void* d, uint32_t v) { note("stencil %d %u;", DEV(d), v & 0xff); }
@@ -107,6 +120,21 @@ R void r7e10e0(void* d, uint32_t v, uint32_t m) { note("reference %d %u %u;", DE
 R void* r82cb90(int32_t i) { return i == 9 && g_scope != -1 ? const_cast<uint8_t*>(g_elements + g_scope * 0x10 - *reinterpret_cast<uint64_t*>(g_elements + g_scope * 0x10 + 8)) : nullptr; }
 R void r81fe10(RenderContext*, const uint8_t* scope, void* d) { note("constants %d 2 %u 64;", DEV(d), *reinterpret_cast<const uint32_t*>(scope + 0x120)), note("%08x;", sum(g_transform, 64)); }
 R void r7e15d0(void* d, uint32_t prim, uint64_t z, uint32_t first, uint32_t count, uint32_t a, uint32_t b, uint32_t e) {
+#ifdef D1_DX12
+    // A skipped extra stream can leave the reference using the previous
+    // topology with a new material. Count those separately. The DX12 trace
+    // must select the currently bound material without any adjustment.
+    if (!dx12_run) {
+        const bool patch = (bound_material[8] & 0xfe) == 4;
+        if (patch != (prim == 0x12)) {
+            ++stale_topologies;
+            prim = patch ? 0x12 : 3;
+            if (patch && !g_renderer[0x191f4]) return;
+        }
+    } else if (prim != 0x12 && (bound_material[8] & 0xfe) == 4) note("missing patch draw;");
+    // The original indexed draw ignores these two mesh LOD arguments.
+    if (prim == 0x12) a = b = 0;
+#endif
     note("draw %d %u %llu %u %u %u %u %u %08x;", DEV(d), prim, (unsigned long long)z, first, count, a, b, e, sum(g_transform, 64));
 }
 R void r7de460(void* d, uint32_t a, uint32_t b) { note("back %d %u %u;", DEV(d), a, b); }
@@ -114,6 +142,20 @@ R void r82b930(RenderContext*) { note("scope end;"); }
 R void r82ba20(RenderContext*, uint32_t id, uint64_t n) { note("block end %u %llu;", id, (unsigned long long)n); }
 uint64_t g_guard = 0x5151515151515151;
 }  // namespace
+#ifdef D1_DX12
+extern "C" int probe_stale_topologies() { return stale_topologies; }
+extern "C" int probe_patch_draws() { return patch_calls; }
+namespace d1 {
+void native_draw_indexed_patch(uint64_t d, uint32_t tag, uint32_t first, uint32_t count) {
+    const auto* element = g_elements + (tag & 0x1fff) * 0x10;
+    const auto* material = reinterpret_cast<const uint8_t*>(uint64_t(element) - *reinterpret_cast<const uint64_t*>(element + 8));
+    if (material != bound_material || (material[8] & 0xfe) != 4 || !g_renderer[0x191f4])
+        note("incorrect patch material %d %d type %d %d enabled %u;", int(material - g_data), int(bound_material - g_data), material[8], bound_material[8], g_renderer[0x191f4]);
+    ++patch_calls;
+    r7e15d0(reinterpret_cast<void*>(d), 0x12, 0, first, count, 0, 0, 0);
+}
+}
+#endif
 namespace d1 {
 uint64_t native_alloc_constants(uint64_t d, uint32_t stage, uint32_t slot, uint32_t bytes) {
     note("constants %d %u %u %u;", DEV(d), stage, slot, bytes);
@@ -157,6 +199,9 @@ uint64_t probe_run(uint64_t original, uint64_t seed, uint64_t cases, uint64_t* d
         for (auto& x : objects) x = uint8_t(next());
         for (int i = 0; i < 64; ++i) if (below(3) == 0) std::memset(objects + i * 0x40 + 8, 0xff, 4);
         g_context.device = reinterpret_cast<GfxDevice*>(g_device);
+#ifdef D1_DX12
+        g_context.device->flag_26 = 1;
+#endif
         for (size_t i : {0x25b8, 0x25e8}) g_device[i] = uint8_t(next());
         uint8_t* const c = reinterpret_cast<uint8_t*>(&g_context);
         c[0x15d1] = uint8_t(next()), g_renderer[0x191f4] = uint8_t(below(2));
@@ -230,6 +275,9 @@ uint64_t probe_run(uint64_t original, uint64_t seed, uint64_t cases, uint64_t* d
             visible = g_visible;
         }
         const auto run = [&](auto f) {
+#ifdef D1_DX12
+            dx12_run = f == mesh_draw_enhanced;
+#endif
             g_log.clear(), g_pending = false, std::memset(g_transform, 0, 64), c[0x15d4] = 0x77;
             const uint64_t r = f(&mesh, &g_context, 0, flags, pass, state, visible, g_renderer, object, occlusion);
             note("= %llu %d", (unsigned long long)r, c[0x15d4]);

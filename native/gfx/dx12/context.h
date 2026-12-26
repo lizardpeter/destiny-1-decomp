@@ -2,6 +2,8 @@
 #include "device.h"
 #include "material.h"
 #include "material_index.h"
+#include "patch_library.h"
+#include <optional>
 #include <shared_mutex>
 #include "engine/gfx/device_context.h"
 
@@ -23,11 +25,17 @@ struct Pipeline {
 class Pipelines {
     Device& device;
     const Programs& programs;
+    std::optional<PatchLibrary> patch_library;
     mutable std::shared_mutex lock;
     // No erases. A published entry remains stable across rehashes.
     mutable std::unordered_map<PipelineKey, Pipeline, PipelineKey::Hash> entries;
 public:
     Pipelines(Device& d, const Programs& p) : device(d), programs(p) {}
+    size_t load_patches(std::istream& file) {
+        if (patch_library || !entries.empty()) throw std::logic_error("patches must precede pipeline creation");
+        return patch_library.emplace(file, programs).size();
+    }
+    const PatchLibrary& patches() const { return patch_library.value(); }
     void prepare(const gfx::VsWrapper*, const void*, const Layout&, const NativeFixedState&, Formats = {}, bool rectangle = false, Bias = {});
     template<class Lookup>
     void prepare_material(const MaterialIndex& index, uint32_t tag, Lookup lookup, const Layout& layout,
@@ -92,7 +100,11 @@ struct Context {
     void clear_indices() { mesh.indices = {}; mesh.index_data = nullptr; }
     void indices(const Buffer&, bool wide);
     void draw(UINT primitive, UINT first, UINT count, UINT instances, bool indexed,
-              const void* vertices = nullptr, UINT stride = 0);
+              const void* vertices = nullptr, UINT stride = 0, UINT patch_tag = 0);
+    void draw_patches(UINT tag, UINT first, UINT count, UINT instances, bool indexed) {
+        if (!tag) throw std::invalid_argument("missing patch technique");
+        draw(3, first, count, instances, indexed, nullptr, 0, tag);
+    }
     void* allocate(UINT stage, UINT slot, UINT bytes);
     Device& device;
     Geometry& geometry;
@@ -103,6 +115,7 @@ struct Context {
     uint64_t vs = 0, ps = 0, vertex_generation = 0, pixel_generation = 0;
     const Pipelines& pipelines;
     bool selected_rect = false;
+    UINT selected_patch = 0;
     Assembly selected_assembly = Assembly::Triangles;
     const Pipeline* selected = nullptr;
     NativeFixedState fixed{};

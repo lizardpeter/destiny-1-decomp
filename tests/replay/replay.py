@@ -141,7 +141,7 @@ def map_libc(eboot, guard_slot=0xb4498):
     return mem
 
 
-def build(probe, out_dir, sources=(), trap_native=False):
+def build(probe, out_dir, sources=(), trap_native=False, *, cxxflags=()):
     """Compile tests/replay/<probe> and the src/ files it tests (paths relative to src/) into one shared library,
     with the flags d1-native uses for them (no contraction of multiplies and adds).
 
@@ -156,7 +156,7 @@ def build(probe, out_dir, sources=(), trap_native=False):
     # (paths are relative to src/; an enhanced/ override is named "../enhanced/...". native/src is on the
     # include path for the platform interfaces enhanced code reads, which the probe defines.)
     files = [ROOT / "tests" / "replay" / probe, *[ROOT / "src" / f for f in sources]]
-    subprocess.run([cxx, *flags, "-shared", *map(str, files), "-o", str(so)], check=True)
+    subprocess.run([cxx, *flags, *cxxflags, "-shared", *map(str, files), "-o", str(so)], check=True)
     if trap_native:
         undefined = subprocess.run(["nm", "-u", str(so)], check=True, capture_output=True, text=True).stdout.split()
         traps = sorted(n for n in undefined if n.startswith("_ZN2d1"))
@@ -164,7 +164,7 @@ def build(probe, out_dir, sources=(), trap_native=False):
             stub = out_dir / "native_traps.S"
             stub.write_text("".join(f".globl {n}\n.type {n},@function\n{n}:\n  ud2\n" for n in traps) +
                             ".section .note.GNU-stack,\"\",@progbits\n")
-            subprocess.run([cxx, *flags, "-shared", *map(str, files), str(stub), "-o", str(so)], check=True)
+            subprocess.run([cxx, *flags, *cxxflags, "-shared", *map(str, files), str(stub), "-o", str(so)], check=True)
     return ctypes.CDLL(str(so))
 
 

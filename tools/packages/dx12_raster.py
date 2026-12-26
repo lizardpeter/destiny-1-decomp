@@ -1,9 +1,10 @@
-"""Build the 01.33 DX12 raster test inputs. Report every excluded stage and technique."""
+"""Build the 01.33 DX12 raster and patch shader inputs."""
 import argparse
 import collections
 import struct
 from pathlib import Path
 
+import dx12_patches
 import dx12_shaders as shaders
 import dx12_textures as textures
 import package_index
@@ -83,8 +84,9 @@ def scan(packages, eboot, directory):
     counts = collections.Counter()
     materials, images = [], []
     historical = {}
+    stages, patches = {}, []
     raster_tags, domains, required_domains = set(), set(), set()
-    with (directory / "assets").open("xb") as stream, (directory / "unsupported.tsv").open("x") as report:
+    with (directory / "assets").open("xb") as stream, (directory / "patch-stages.tsv").open("x") as report:
         report.write("tag\tkind\treferences\n")
 
         def shader(key, kind, header, payload):
@@ -102,7 +104,10 @@ def scan(packages, eboot, directory):
             for i, entry in enumerate(package.entries):
                 key = tiger.file_hash(pid, i)
                 if (entry.type, entry.subtype, entry.reference) == (16, 0, 0x80801ad7):
-                    kind, tags = technique(packages, key, package.read(i))
+                    data = package.read(i)
+                    kind, tags = technique(packages, key, data)
+                    if (kind == "tessellation") != ((data[8] & 0xfe) == 4):
+                        raise ValueError(f"{key:#x}: inconsistent mesh patch flag")
                     if kind == "unresolved":
                         if tags[1:4] != (0xffffffff,) * 3:
                             raise ValueError(f"{key:#x}: unexpected development stages")
@@ -117,6 +122,7 @@ def scan(packages, eboot, directory):
                     else:
                         if kind == "tessellation":
                             required_domains.add(tags[2])
+                            patches.append((key, tags))
                         report.write(f"{key:08x}\t{kind}\t" + " ".join(f"{t:08x}" for t in tags) + "\n")
                 if entry.type != 32:
                     continue
@@ -138,6 +144,7 @@ def scan(packages, eboot, directory):
                 if kind == "domain":
                     domains.add(key)
                 if kind:
+                    stages[key] = kind, header, payload
                     counts[kind] += 1
                     report.write(f"{key:08x}\t{kind}\t{entry.reference:08x}\n")
                 else:
@@ -163,10 +170,11 @@ def scan(packages, eboot, directory):
         for row in shaders.builtins(eboot):
             shader(*row)
         stream.write(struct.pack("<4I", 0, 0, counts["shaders"], 0))
+    dx12_patches.link(directory, stages, patches, raster_tags)
     write_index(directory / "materials.d1mt", b"D1MT", materials)
     write_index(directory / "textures.d1tx", b"D1TX", images)
     print(f"{len(ids)} packages, {len(images)} textures, {dict(counts)}")
-    print("Raster test only. Excluded assets are listed in unsupported.tsv.")
+    print("Patch shader inputs are listed in patch-stages.tsv.")
 
 
 if __name__ == "__main__":

@@ -46,7 +46,7 @@ nb::GnmShader describe(std::vector<uint8_t>& header, const std::vector<uint8_t>&
 
 int main(int argc, char** argv) try {
     namespace fs = std::filesystem;
-    const bool verify = (argc == 3 || argc == 4) && std::string(argv[1]) == "--verify";
+    const bool verify = (argc >= 3 && argc <= 5) && std::string(argv[1]) == "--verify";
     if (!verify && (argc != 2 || fs::exists(argv[1]))) throw std::runtime_error("expected a new library path");
     std::optional<d1::dx12::Programs> programs;
     const auto tmp = std::string(argv[1]) + ".partial";
@@ -113,11 +113,18 @@ int main(int argc, char** argv) try {
         std::printf("%u shader assets, %zu unique variants, %u rejected\n", assets, verify ? programs->size() : lib.size(), failed);
     }
     if (failed) return 1;
-    if (verify && argc == 4) {
+    if (verify && argc >= 4) {
         std::ifstream file(argv[3], std::ios::binary);
         d1::dx12::MaterialIndex materials(file);
         materials.verify([&](uint32_t tag, bool vs) { programs->get(variants.at(tag), vs); });
         std::printf("%zu material records verified\n", materials.size());
+    }
+    if (verify && argc == 5) {
+        if (fs::exists(argv[4])) throw std::runtime_error("expected new shader key index");
+        std::ofstream keys(argv[4]);
+        keys.exceptions(std::ios::failbit | std::ios::badbit);
+        for (const auto& [tag, key] : variants) keys << tag << " " << key << "\n";
+        keys.close();
     }
     if (!verify) fs::rename(tmp, argv[1]);
     return 0;

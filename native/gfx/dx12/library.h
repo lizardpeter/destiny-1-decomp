@@ -16,7 +16,7 @@ struct ProgramHeader {
     uint64_t key;
     uint32_t bytes;
     uint16_t textures, samplers, constants;
-    uint8_t stage, input_count;  // DXIL kind: pixel 0, vertex 1, geometry 2
+    uint8_t stage, input_count;  // DXIL kind: pixel 0, vertex 1, geometry 2, hull 3, domain 4
     uint32_t outputs;
 };
 struct Input {
@@ -53,8 +53,8 @@ struct Program {
     ProgramHeader header{};
     std::vector<Input> inputs;
     std::vector<uint8_t> code;
-    void validate() const {
-        if (header.stage > 2 || header.input_count != inputs.size() || inputs.size() > 32 ||
+    void validate(bool patch = false) const {
+        if (header.stage > (patch ? 4 : 2) || header.input_count != inputs.size() || inputs.size() > 32 ||
             (header.stage != 1 && !inputs.empty()) || header.bytes != code.size())
             throw std::runtime_error("invalid DX12 shader metadata");
         uint32_t locations = 0;
@@ -65,8 +65,8 @@ struct Program {
         }
         validate_container(code, header.stage);
     }
-    void write(std::ostream& out) const {
-        validate();
+    void write(std::ostream& out, bool patch = false) const {
+        validate(patch);
         out.write(reinterpret_cast<const char*>(&header), sizeof header);
         if (!inputs.empty()) out.write(reinterpret_cast<const char*>(inputs.data()), inputs.size() * sizeof(Input));
         out.write(reinterpret_cast<const char*>(code.data()), code.size());

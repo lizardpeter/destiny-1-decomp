@@ -218,6 +218,8 @@ struct BoundsStream {
     Part<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE, ID3D12RootSignature*> root;
     Part<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS, D3D12_SHADER_BYTECODE> vs;
     Part<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, D3D12_SHADER_BYTECODE> ps;
+    Part<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_HS, D3D12_SHADER_BYTECODE> hs;
+    Part<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DS, D3D12_SHADER_BYTECODE> ds;
     Part<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_GS, D3D12_SHADER_BYTECODE> gs;
     Part<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT, D3D12_INPUT_LAYOUT_DESC> inputs;
     Part<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, D3D12_RASTERIZER_DESC> raster;
@@ -231,7 +233,11 @@ struct BoundsStream {
 }
 ComPtr<ID3D12PipelineState> Device::pipeline(D3D12_SHADER_BYTECODE vs, D3D12_SHADER_BYTECODE ps,
         std::span<const D3D12_INPUT_ELEMENT_DESC> inputs, const NativeFixedState& state, Formats formats,
-        D3D12_SHADER_BYTECODE gs, Bias bias, Assembly mode) {
+        D3D12_SHADER_BYTECODE gs, Bias bias, Assembly mode, PatchStages stages) {
+    const bool patches = mode == Assembly::TrianglePatches;
+    for (const auto& stage : {stages.hull, stages.domain})
+        if (bool(stage.pShaderBytecode) != patches || bool(stage.BytecodeLength) != patches)
+            throw std::invalid_argument("patch topology requires both hull and domain stages");
     using F = NativeFixedState;
     if (((state.flags & F::DepthBounds) && !formats.depth) ||
         (state.flags & F::CullBack && state.flags & F::CullFront))
@@ -239,6 +245,8 @@ ComPtr<ID3D12PipelineState> Device::pipeline(D3D12_SHADER_BYTECODE vs, D3D12_SHA
     D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
     d.pRootSignature = root.Get();
     d.VS = vs;
+    d.HS = stages.hull;
+    d.DS = stages.domain;
     d.GS = gs;
     d.PS = ps;
     d.InputLayout = {inputs.data(), UINT(inputs.size())};
@@ -286,7 +294,8 @@ ComPtr<ID3D12PipelineState> Device::pipeline(D3D12_SHADER_BYTECODE vs, D3D12_SHA
     }
     d.SampleMask = UINT_MAX;
     d.SampleDesc.Count = 1;
-    d.PrimitiveTopologyType = mode == Assembly::Points ? D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT :
+    d.PrimitiveTopologyType = patches ? D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH :
+        mode == Assembly::Points ? D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT :
         mode == Assembly::Lines || mode == Assembly::Lines16 || mode == Assembly::Lines32 ?
         D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE : D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     if (mode == Assembly::Lines16 || mode == Assembly::Triangles16)
@@ -308,6 +317,8 @@ ComPtr<ID3D12PipelineState> Device::pipeline(D3D12_SHADER_BYTECODE vs, D3D12_SHA
         BoundsStream stream{};
         stream.root.data = d.pRootSignature;
         stream.vs.data = d.VS;
+        stream.hs.data = d.HS;
+        stream.ds.data = d.DS;
         stream.ps.data = d.PS;
         stream.gs.data = d.GS;
         stream.inputs.data = d.InputLayout;
@@ -722,6 +733,26 @@ void Device::constants(Commands& commands, const std::array<D3D12_CONSTANT_BUFFE
     }
     commands.list->SetGraphicsRootDescriptorTable(3, address);
 }
+// The patch contract is explicit. Ordinary triangle lists must retain
+// their original assembly even when a patch uses the same vertex streams.
+void Device::draw_patches(Commands& commands, ID3D12PipelineState* pso, const Mesh& mesh,
+                          UINT n, UINT instances, UINT first, bool indexed) {
+    if (indexed && mesh.indices.Format != DXGI_FORMAT_R16_UINT && mesh.indices.Format != DXGI_FORMAT_R32_UINT)
+        throw std::invalid_argument("invalid patch index format");
+    check_triangle_patch(n, indexed, first, mesh.indices.SizeInBytes / (mesh.indices.Format == DXGI_FORMAT_R32_UINT ? 4 : 2));
+    if (!n || !instances) return;
+    if (!pso || !commands.in_pass || mesh.stream_count > mesh.streams.size())
+        throw std::invalid_argument("invalid patch draw state");
+    auto* list = commands.list.Get();
+    list->SetPipelineState(pso);
+    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST);
+    list->IASetVertexBuffers(0, mesh.stream_count, mesh.streams.data());
+    if (indexed) {
+        list->IASetIndexBuffer(&mesh.indices);
+        list->DrawIndexedInstanced(n, instances, first, 0, 0);
+    } else list->DrawInstanced(n, instances, first, 0);
+}
+
 void Device::draw(Commands& commands, ID3D12PipelineState* pso, const Mesh& mesh, UINT n, UINT instances, UINT first, bool indexed, UINT primitive) {
     commands.list->SetPipelineState(pso);
     static constexpr D3D12_PRIMITIVE_TOPOLOGY topologies[] = {

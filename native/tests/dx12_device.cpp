@@ -36,6 +36,88 @@ void d1::input::mouse_totals(int32_t& x, int32_t& y) { x = 2; y = 0; }
 #include <fstream>
 #include <stdexcept>
 using namespace d1::dx12;
+#include "patch_vs.h"
+#include "patch_hs.h"
+#include "patch_ds.h"
+#include "patch_ps.h"
+
+static bool test_patches(Device& device) {
+    d1::NativeFixedState state{};
+    state.write_mask = 15;
+    const PatchStages stages{{patch_hs, sizeof patch_hs}, {patch_ds, sizeof patch_ds}};
+    auto make = [&](Assembly assembly, PatchStages shaders) {
+        return device.pipeline({patch_vs, sizeof patch_vs}, {patch_ps, sizeof patch_ps}, {}, state, {},
+                               {}, {}, assembly, shaders);
+    };
+    try { make(Assembly::TrianglePatches, {stages.hull, {}}); return false; }
+    catch (const std::invalid_argument&) {}
+    try { make(Assembly::Triangles, stages); return false; }
+    catch (const std::invalid_argument&) {}
+    // Exercise the same packed library, technique lookup, input checks and
+    // pipeline cache as the game. The fixture only supplies shader bytecode.
+    auto program = [](std::ostream& stream, unsigned key, uint8_t stage, std::span<const uint8_t> code) {
+        Program p;
+        p.header = {key, uint32_t(code.size()), 0, 0, 0, stage, 0, stage == 0 ? 1u : 0u};
+        p.code.assign(code.begin(), code.end());
+        p.write(stream, stage >= 3);
+    };
+    std::stringstream shaders, patches;
+    const uint32_t count = 1, programs = 3;
+    shaders.write(package_id.data(), package_id.size());
+    shaders.write(reinterpret_cast<const char*>(&count), sizeof count);
+    program(shaders, 4, 0, patch_ps);
+    Programs raster(shaders);
+    patches.write("D1PATCH1", 8);
+    patches.write(reinterpret_cast<const char*>(&programs), sizeof programs);
+    patches.write(reinterpret_cast<const char*>(&count), sizeof count);
+    program(patches, 1, 1, patch_vs);
+    program(patches, 2, 3, patch_hs);
+    program(patches, 3, 4, patch_ds);
+    const PatchLibrary::Technique material{100, 1, 2, 3, 4};
+    patches.write(reinterpret_cast<const char*>(&material), sizeof material);
+    Pipelines cache(device, raster);
+    cache.load_patches(patches);
+    Geometry geometry;
+    Context context(device, geometry, cache, 0);
+    context.set_fixed(state);
+    constexpr UINT size = 128;
+    device.resize(size, size);
+    gfx::GfxGlobals ring{};
+    const uint16_t small[]{0, 0, 1, 2};
+    const uint32_t wide[]{0, 0, 1, 2};
+    auto a = device.buffer(sizeof small, D3D12_HEAP_TYPE_UPLOAD, small);
+    auto b = device.buffer(sizeof wide, D3D12_HEAP_TYPE_UPLOAD, wide);
+    auto pixels = device.buffer(device.pitch() * size, D3D12_HEAP_TYPE_READBACK);
+    for (unsigned i = 0; i < 3; ++i) {
+        const float clear[]{0,0,0,1};
+        device.begin(clear);
+        context.begin_list();
+        if (i == 1) context.indices(a, false);
+        if (i == 2) context.indices(b, true);
+        context.draw_patches(material.tag, i ? 1 : 0, 3, 1, i != 0);
+        if (cache.size() != 1) return false;
+        auto& record = ring.records[i];
+        record.final_close = 1;
+        gfx::queue_record(ring, record);
+        context.close_list(record);
+        gfx::publish_record(record);
+        if (!device.finish_frame(ring)) return false;
+        device.present(false, &pixels);
+        void* ptr;
+        check(pixels.resource->Map(0, nullptr, &ptr));
+        const auto* data = static_cast<const uint32_t*>(ptr);
+        const auto center = data[(size / 2) * (device.pitch() / 4) + size / 2];
+        const auto corner = data[0];
+        D3D12_RANGE none{};
+        pixels.resource->Unmap(0, &none);
+        if (center != 0xff00ff00 || corner != 0xff000000) {
+            std::fprintf(stderr, "patch %u center %08x corner %08x\n", i, center, corner);
+            return false;
+        }
+    }
+    return true;
+}
+
 int main(int argc, char** argv) try {
     bool warp = argc == 2 && !std::strcmp(argv[1], "--warp");
     HWND window = CreateWindowExW(0, L"STATIC", L"D1 DX12", WS_OVERLAPPEDWINDOW, 0, 0, 320, 240,
@@ -440,10 +522,11 @@ int main(int argc, char** argv) try {
         }
         device.drain();
         if (!d1::frame_latency::recent().any) return 31;
+        if (!test_patches(device)) return 45;
     }
     DestroyWindow(window);
     if (GetModuleHandleW(L"vulkan-1.dll")) return 3;
-    std::puts("DX12 mesh, texture, clear, resize and readback passed");
+    std::puts("DX12 triangle patches, mesh, texture, clear, resize and readback passed");
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "%s\n", e.what());

@@ -34,6 +34,10 @@ bool native_gfx_install() {
     static auto& runtime = *new dx12::Runtime(reinterpret_cast<HWND>(handles.window),
         st.render_width, st.render_height, false, st.vsync == "on", shaders, &textures);
     runtime.materials.emplace(materials);
+    if (std::filesystem::exists(directory / "patches.d1pt")) {
+        auto patches = asset(directory / "patches.d1pt");
+        log("DX12: %zu triangle patch techniques", runtime.pipelines.load_patches(patches));
+    }
     runtime.display.pacing.enabled = st.low_latency != "off";
     runtime.display.follow_settings = true;
     log("DX12: %u x %u, %zu techniques", st.render_width, st.render_height, runtime.materials->size());

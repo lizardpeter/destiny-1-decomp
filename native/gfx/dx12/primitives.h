@@ -34,7 +34,12 @@ inline uint32_t vertex_count(uint32_t primitive, int32_t primitives) {
 
 // Engine order from the 01.33 primitive table. Fans and quads lower to
 // triangle lists. Only strips need hardware restart in the pipeline.
-enum class Assembly : uint8_t { Triangles, Points, Lines, Lines16, Lines32, Triangles16, Triangles32 };
+enum class Assembly : uint8_t { Triangles, Points, Lines, Lines16, Lines32, Triangles16, Triangles32, TrianglePatches };
+inline void check_triangle_patch(uint32_t n, bool indexed, uint32_t first, uint32_t available) {
+    if (n % 3) throw std::invalid_argument("incomplete triangle patch");
+    if (indexed && (first > available || n > available - first))
+        throw std::out_of_range("patch indices exceed buffer");
+}
 inline Assembly assembly(uint32_t prim, bool indexed, bool wide) {
     switch (prim) {
     case 0: return Assembly::Points;

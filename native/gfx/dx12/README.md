@@ -13,7 +13,7 @@ cmake -S native -B build/game -G Ninja -DD1_DX12=ON -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE="$PWD/native/cmake/windows-llvm-mingw.cmake" \
   -DCMAKE_PREFIX_PATH="$SDL2_ROOT/x86_64-w64-mingw32"
 cmake --build build/game --target d1-native
-bash native/gfx/dx12/package-game.sh --raster-test build/game/d1-dx12.exe /path/to/packages /path/to/eboot.bin build/dx12 /new/private/directory
+bash native/gfx/dx12/package-game.sh build/game/d1-dx12.exe /path/to/packages /path/to/eboot.bin build/dx12 /new/private/directory
 ```
 
 Copy the executable and its adjacent `dx12` directory into a Windows
@@ -21,12 +21,13 @@ installation alongside `d1-native.cfg`. Run `d1-dx12.exe` with an existing
 01.33 installation or specify `--game "D:\Destiny"` pointing to the
 folder containing eboot.bin and packages. Leave d1-backend.exe in place
 for local servers. Inspect d1-native.log after each run. Keep derived assets
-private. Use `--raster-test` for a test build covering the full English 01.33
+private. The default build covers the full English 01.33
 installation. It requires the 408 logical packages in the checked-in index
 and the earlier patch files containing referenced blocks. The output
-includes `dx12/unsupported.tsv` with the exact excluded tags. Do not use
-this build as evidence of gameplay parity. Without that flag the converter
-requires every scanned technique to be a supported vertex/pixel pair.
+includes `dx12/patches.d1pt` and the patch stage inventory. Do not use
+this build as evidence of gameplay parity. The older `--raster-test` invocation
+also runs the full scan. Use `--pairs-only` only for a diagnostic subset
+where every technique is a supported vertex/pixel pair.
 
 ## 01.33 package coverage
 
@@ -38,7 +39,7 @@ the stored hashes of each block it consumes. On this installation it found
 | Texture layouts | 59,340 including 223 cubes, 6 volumes and 27,914 streamed textures |
 | Raster techniques | 227,038 vertex/pixel or vertex-only records |
 | Raster shader inputs | 38,165 package assets plus 26 executable built-ins |
-| Tessellation | 3,967 techniques excluded, with 177 local, 123 hull and 79 domain shader assets |
+| Tessellation | 3,967 technique records with 177 vertex, 180 hull and 79 domain DXIL variants |
 | Development fallback package 0180 | 13 techniques resolved from original shader records |
 
 Tessellation techniques have a local shader at byte 40, hull at 200,
@@ -50,6 +51,33 @@ Five original shaders match current records byte for byte. The converter
 imports the other 19 into the offline shader library. Missing references
 and conflicting shader definitions abort the scan. This verifies the
 material index only. Live engine binding still requires a Windows test.
+
+### Mesh tessellation
+
+The full build links 177 local, 123 hull and 79 domain shader assets by
+technique. Hull variants specialize the input stride, output stride and
+patch constant size. The offline compiler converts local writes into
+control point outputs and hull writes into patch constants. A hull shader
+with a barrier emits a separate control point phase. All scanned hull
+headers use three input and output points and the 0x49 tessellation mode.
+The domain shader uses barycentric inputs and the material's export table.
+The renderer validates the DXIL stage and pixel key for every record.
+
+P0214 passes the technique tag directly from the enhanced mesh draw to
+the DX12 context. It keeps the original visibility decision point. When
+a missing extra stream prevented the previous topology update, DX12 uses
+the current material and still respects the renderer enable bit.
+Run `python3 tests/replay/verify_mesh_draw.py EBOOT --dx12` to compare
+draw order, material identity and index ranges. This mode counts stale
+reference topologies separately and compares against the bound material.
+Run without the flag for the unchanged reference comparison.
+
+`dx12.exe --warp` exercises the packed patch pipeline with synthetic
+data and checks pixels after unindexed, 16-bit and 32-bit indexed draws.
+Validate real material constants, texture slots, displacement and winding
+on Windows. Offline checks cannot establish visual equivalence. Other
+engine draw sites still need an explicit technique identity to issue
+patches. Do not infer a material from an ordinary triangle list.
 
 Cube resources use a six-layer layout throughout the mip chain. The copy
 step maps each mip and face to its D3D12 subresource. Vertex pipeline
@@ -250,7 +278,7 @@ Resource publication is serialized with upload submission. Resources
 released while recording remain alive through their frame fence.
 
 The separate startup check only covers three packages and built-ins.
-Tessellation, remapped package handles and array sampling still require
+Live patch bindings, remapped package handles and array sampling still require
 work or verification. Depth bounds require adapter support. Missing
 variants fail explicitly. Validate actual game frames and level changes
 on Windows before treating this as a gameplay release.

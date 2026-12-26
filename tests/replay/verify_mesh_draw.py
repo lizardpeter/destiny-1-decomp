@@ -55,10 +55,10 @@ def integrated(lib, mem, originals):
     print(f"2048 meshes with original and enhanced filters matched ({draws.value // 2} draws)", flush=True)
 
 
-def main(eboot):
+def main(eboot, dx12=False):
     with replay.tempdir() as tmp:
         sources = [prefix + GFX + name for prefix in ("", "../enhanced/") for name in ("mesh_draw.cpp", "mesh_visibility.cpp")]
-        lib = replay.build("mesh_draw_probe.cpp", tmp, sources, trap_native=True)
+        lib = replay.build("mesh_draw_probe.cpp", tmp, sources, trap_native=True, cxxflags=("-DD1_DX12",) if dx12 else ())
         u64 = C.c_uint64
         lib.probe_run.restype = u64
         lib.probe_run.argtypes = [u64, u64, u64, C.POINTER(u64)]
@@ -70,9 +70,15 @@ def main(eboot):
             bad = lib.probe_run(mem.addr + 0x845f10, 13, CASES, C.byref(draws))
             if bad:
                 raise AssertionError(f"mesh_draw case {bad - 1}: " + lib.probe_report().decode(errors="replace"))
-            print(f"mesh_draw: {CASES} meshes identical, faithful and enhanced ({draws.value} draws)", flush=True)
+            label = "DX12 material-aware comparison" if dx12 else "faithful and enhanced"
+            print(f"mesh_draw: {CASES} meshes matched, {label} ({draws.value} draws)", flush=True)
             integrated(lib, mem, originals)
+            if dx12:
+                count = lib.probe_patch_draws()
+                if count <= 0:
+                    raise AssertionError("no DX12 patch draws")
+                print(f"DX12 patch calls validated: {count}, stale reference topologies corrected: {lib.probe_stale_topologies()}")
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(sys.argv[1], "--dx12" in sys.argv[2:])

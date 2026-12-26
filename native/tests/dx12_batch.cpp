@@ -161,6 +161,11 @@ int main() {
     CHECK(assembly(5, true, false) == Assembly::Triangles16);
     CHECK(assembly(7, true, true) == Assembly::Triangles);
     CHECK(refused([] { assembly(8, false, false); }));
+    check_triangle_patch(3, true, 1, 4);
+    check_triangle_patch(6, false, 0, 0);
+    CHECK(refused([] { check_triangle_patch(4, false, 0, 0); }));
+    CHECK(refused([] { check_triangle_patch(3, true, UINT32_MAX, 4); }));
+    CHECK(refused([] { check_triangle_patch(6, true, 1, 6); }));
     CHECK(refused([] { expanded_capacity(true, UINT32_MAX); }));
     CHECK(refused([] { expanded_capacity(false, 7); }));
     const uint16_t fan[] = {9, 10, 11, 12, 65535, 8, 65535, 14, 15, 16};

@@ -91,11 +91,24 @@ const Pipeline& Pipelines::resolve(const PipelineKey& key, const Layout& layout,
     }
     std::unique_lock guard(lock);
     if (auto it = entries.find(key); it != entries.end()) return it->second;
-    const Program& vs = programs.get(key.vertex, true);
+    const auto* patch = key.assembly == Assembly::TrianglePatches ? &patches().get(uint32_t(key.vertex)) : nullptr;
+    const Program& vs = patch ? patches().stage(patch->vertex) : programs.get(key.vertex, true);
     if (!key.pixel && (!key.formats.depth || key.formats.count()))
         throw std::invalid_argument("missing DX12 pixel shader outside depth-only pass");
     const Program* ps = key.pixel ? &programs.get(key.pixel, false) : nullptr;
     Requirements requirements(vs.header, ps ? ps->header : ProgramHeader{});
+    PatchStages stages{};
+    if (patch) {
+        if (key.rectangle || patch->pixel != key.pixel) throw std::logic_error("mismatched patch pipeline");
+        auto bind = [&](uint32_t id) {
+            const auto& p = patches().stage(id);
+            requirements.constants |= p.header.constants;
+            requirements.textures |= p.header.textures;
+            requirements.samplers |= p.header.samplers;
+            return D3D12_SHADER_BYTECODE{p.code.data(), p.code.size()};
+        };
+        stages = {bind(patch->hull), bind(patch->domain)};
+    }
     std::array<D3D12_INPUT_ELEMENT_DESC, 32> inputs{};
     UINT n = 0, vertices = 0, instances = 0;
     for (const auto& a : vs.inputs) {
@@ -126,7 +139,7 @@ const Pipeline& Pipelines::resolve(const PipelineKey& key, const Layout& layout,
     D3D12_SHADER_BYTECODE pixel{};
     if (ps) pixel = {ps->code.data(), ps->code.size()};
     auto pso = device.pipeline({vs.code.data(), vs.code.size()}, pixel,
-                               {inputs.data(), n}, state, key.formats, gs, key.bias, key.assembly);
+                               {inputs.data(), n}, state, key.formats, gs, key.bias, key.assembly, stages);
     return entries.emplace(key, Pipeline{std::move(pso), requirements, vertices, instances}).first->second;
 }
 
@@ -322,23 +335,24 @@ void Context::set_fixed(const NativeFixedState& state) {
     fixed = state;
 }
 void Context::draw(UINT primitive, UINT first, UINT count, UINT instances, bool indexed,
-                   const void* vertices, UINT stride) {
+                   const void* vertices, UINT stride, UINT patch_tag) {
     if (!enabled || !count || !instances) return;
-    if (!vs) throw std::logic_error("incomplete DX12 draw bindings");
+    if (!patch_tag && !vs) throw std::logic_error("incomplete DX12 draw bindings");
     const bool quads = primitive == 7;
     const bool rect = primitive == 6;
-    const auto mode = assembly(primitive, indexed, mesh.indices.Format == DXGI_FORMAT_R32_UINT);
+    const auto mode = patch_tag ? Assembly::TrianglePatches : assembly(primitive, indexed, mesh.indices.Format == DXGI_FORMAT_R32_UINT);
     if (quads && (count % 4 || (!indexed && first > INT_MAX)))
         throw std::invalid_argument("bad DX12 quad range");
     begin_pass();
     auto& cmd = commands();
-    if (!selected || rect != selected_rect || mode != selected_assembly) {
+    if (!selected || patch_tag != selected_patch || rect != selected_rect || mode != selected_assembly) {
         // Fullscreen vertex-ID draws do not have a vertex declaration.
         static const Layout empty{};
         const auto& input = layout ? *layout : empty;
-        const auto vertex = pipelines.variant(vs, true, bindings.volumes & 0xffff, bindings.cubes & 0xffff, bindings.stencil & 0xffff, &input);
-        const auto pixel = pipelines.variant(ps, false, bindings.volumes >> 16, bindings.cubes >> 16, bindings.stencil >> 16);
+        const auto vertex = patch_tag ? patch_tag : pipelines.variant(vs, true, bindings.volumes & 0xffff, bindings.cubes & 0xffff, bindings.stencil & 0xffff, &input);
+        const auto pixel = patch_tag ? pipelines.patches().get(patch_tag).pixel : pipelines.variant(ps, false, bindings.volumes >> 16, bindings.cubes >> 16, bindings.stencil >> 16);
         selected = &pipelines.resolve({vertex, pixel, input.id, fixed, cmd.formats, rect, bias, mode}, input, fixed);
+        selected_patch = patch_tag;
         selected_rect = rect;
         selected_assembly = mode;
     }
@@ -403,7 +417,8 @@ void Context::draw(UINT primitive, UINT first, UINT count, UINT instances, bool 
         bindings.dirty = 0;
     }
     device.stencil_ref(cmd, fixed.stencil_ref);
-    device.draw(cmd, pipeline.pso.Get(), input, count, instances, first, indexed, primitive);
+    if (patch_tag) device.draw_patches(cmd, pipeline.pso.Get(), input, count, instances, first, indexed);
+    else device.draw(cmd, pipeline.pso.Get(), input, count, instances, first, indexed, primitive);
 }
 }
 
@@ -671,6 +686,9 @@ void native_draw_quads(uint64_t dev, uint32_t prim, uint32_t first, int32_t prim
 }
 void native_draw(uint64_t dev, uint32_t prim, uint32_t n, uint32_t instances, uint64_t) {
     Context::current(dev).draw(prim, 0, n, instances, false);
+}
+void native_draw_indexed_patch(uint64_t dev, uint32_t technique, uint32_t first, uint32_t count) {
+    Context::current(dev).draw_patches(technique, first, count, 1, true);
 }
 void native_draw_indexed(uint64_t dev, uint32_t prim, int32_t first, uint32_t n, uint32_t instances, uint64_t) {
     if (first < 0) throw std::out_of_range("negative DX12 first index");

@@ -141,6 +141,8 @@ struct Result {
 };
 
 Result recompile(const ShaderDesc& d);
+// Offline local shader conversion. Vertex attributes feed the hull stage.
+Result recompile_control_point(const ShaderDesc& d, uint32_t stride);
 
 // Identifies the translator by the content of its sources and the compiler (a hash made by
 // CMakeLists.txt): the shader cache on disk and the precompile marker are used by every build with the

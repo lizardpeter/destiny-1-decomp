@@ -36,6 +36,9 @@ struct TargetRead {
     UINT pitch, stride, bytes, rows;
     void publish();
 };
+struct PatchStages {
+    D3D12_SHADER_BYTECODE hull{}, domain{};
+};
 struct Mesh {
     std::array<D3D12_VERTEX_BUFFER_VIEW, 4> streams{};
     UINT stream_count = 0;
@@ -86,7 +89,7 @@ struct Device {
     void retire(Buffer&& buffer);
     ComPtr<ID3D12PipelineState> pipeline(D3D12_SHADER_BYTECODE vs, D3D12_SHADER_BYTECODE ps,
                                        std::span<const D3D12_INPUT_ELEMENT_DESC> inputs, const NativeFixedState& state, Formats formats,
-                                       D3D12_SHADER_BYTECODE gs, Bias bias, Assembly assembly);
+                                       D3D12_SHADER_BYTECODE gs, Bias bias, Assembly assembly, PatchStages stages = {});
     void begin(const float clear[4], float depth = 1.0f, uint8_t stencil = 0);
     void ensure_upload();
     void release_pool(UINT pool);
@@ -132,6 +135,7 @@ struct Device {
     // One descriptor table per changed set. Buffers must remain alive
     // through frame completion. Pixel cb0 starts at slot 16.
     void constants(Commands& commands, const std::array<D3D12_CONSTANT_BUFFER_VIEW_DESC, 32>& table, uint32_t used);
+    void draw_patches(Commands&, ID3D12PipelineState*, const Mesh&, UINT count, UINT instances, UINT first, bool indexed);
     void draw(Commands& commands, ID3D12PipelineState* pipeline, const Mesh& mesh, UINT indices, UINT instances, UINT first, bool indexed, UINT primitive);
     UINT64 present(bool vsync, Buffer* readback = nullptr, bool tear = true);
     void drain();

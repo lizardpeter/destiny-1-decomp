@@ -38,7 +38,7 @@ struct ResRef {
 
 class Recompiler {
 public:
-    Recompiler(const ShaderDesc& d, Result& r) : d_(d), r_(r) {}
+    Recompiler(const ShaderDesc& d, Result& r, uint32_t stride = 0) : point_stride_(stride), d_(d), r_(r) {}
     void run();
 
 private:
@@ -206,6 +206,7 @@ private:
     std::vector<size_t> own_first_write_;
     Id input_vars_[kMaxLocalReadAttachments] = {};
 
+    const uint32_t point_stride_;
     const ShaderDesc& d_;
     Result& r_;
     Module m_;
@@ -1337,6 +1338,22 @@ void Recompiler::emit(const Inst& in, size_t index) {
     case Enc::EXP: return emit_exp(in);
     case Enc::MTBUF: case Enc::MUBUF: return emit_buffer_load(in, index);
     case Enc::DS:
+        if (point_stride_ && in.op == Op::DS_WRITE2_B32) {
+            // Local v1 addresses this invocation's own control point. The
+            // two offsets are independent dword indices, not a vector pair.
+            if (in.src[0].code != 257 || in.ds_offset0 >= point_stride_ / 4 || in.ds_offset1 >= point_stride_ / 4) {
+                problem("invalid local shader output address");
+                return;
+            }
+            auto store = [&](uint32_t word, const Operand& src) {
+                const Id dst = m_.op_r(OpAccessChain, m_.t_ptr(SCOutput, tf_),
+                                      {vs_output(word / 4), m_.c_u32(word % 4)});
+                st(dst, u2f(ld(vreg(src.vgpr()), tu_)));
+            };
+            store(in.ds_offset0, in.src[1]);
+            store(in.ds_offset1, in.src[2]);
+            return;
+        }
         if (in.op == Op::DS_SWIZZLE_B32) {
             const uint32_t off = uint32_t(in.ds_offset1) << 8 | in.ds_offset0;
             const uint32_t sel = off & 3;
@@ -2135,6 +2152,18 @@ void Recompiler::build() {
 
 std::string recompiler_build_id() {
     return D1_RECOMPILER_HASH;  // content hash of the translator sources (CMakeLists.txt)
+}
+
+Result recompile_control_point(const ShaderDesc& d, uint32_t stride) {
+    Result r;
+    if (d.stage != Stage::Vertex || (stride != 80 && stride != 96)) {
+        r.problems.push_back("invalid control point layout");
+        return r;
+    }
+    Recompiler t(d, r, stride);
+    t.run();
+    if (!r.param_exports) r.problems.push_back("missing control point outputs");
+    return r;
 }
 
 Result recompile(const ShaderDesc& d) {
