@@ -53,7 +53,9 @@ After the plane test, a complete group with three or more candidates now checks
 all eight distance ranges at once. The loop transposes each half of the eight
 32-byte ranges into X, Y, Z and a squared limit. A point on the near boundary
 passes and a point on the far boundary fails. Ordered comparisons preserve the
-original handling of NaNs. Skipped range fields are masked before floating-point operations, including a regression case with a signaling NaN. The output loop still emits set bits in order and
+original handling of NaNs. Skipped lanes mask the range fields and the camera point before arithmetic (P0172).
+Regression tests cover a signaling NaN and a large point whose squared
+distance from zero would overflow in disabled lanes. The output loop still emits set bits in order and
 counts past capacity without writing there.
 
 Sparse groups and short tails retain the single-object calculation. A scene
@@ -133,8 +135,8 @@ A value below one is faster.
 
 | Baseline | Near origin | Half displaced | All displaced |
 |---|---:|---:|---:|
-| Before this branch (`fb576c2`) | 0.881–1.025 | 0.657–0.745 | 0.368–0.435 |
-| Before early rejection (`a60fbec`) | 0.927–1.019 | 0.628–0.760 | 0.353–0.427 |
+| Before this branch (`fb576c2`) | 0.903–1.019 | 0.658–0.767 | 0.385–0.425 |
+| Before early rejection (`a60fbec`) | 0.925–1.014 | 0.639–0.776 | 0.351–0.421 |
 
 The all-near workload can be slightly slower. The proportion and clustering
 of objects outside the camera bounds in gameplay remain unknown. These are

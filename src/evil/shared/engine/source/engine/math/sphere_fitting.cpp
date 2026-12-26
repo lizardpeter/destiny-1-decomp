@@ -2,6 +2,7 @@
 #include <xmmintrin.h>
 
 #include "d1/image.h"
+#include "engine/math/ordered.h"
 
 namespace d1 {
 namespace {
@@ -53,11 +54,14 @@ V initial_sphere(const V* candidates, int count) {
         }
     }
     const V half = table(0x01ac63c0);
-    const V midpoint = _mm_add_ps(b, _mm_mul_ps(_mm_sub_ps(a, b), half));
+    // Preserve the left NaN payload of VADDPS at 000a6208 (000a6109 for the extrema path).
+    const V midpoint = engine::ordered::add(b, _mm_mul_ps(_mm_sub_ps(a, b), half));
     const V span = _mm_sqrt_ps(best);
     const V radius = _mm_add_ps(_mm_mul_ps(half, span), pad(span));
     return select(table(0x01ac62b0), radius, midpoint);
 }
+
+}  // namespace
 
 D1_GAME_ABI void fit_bounding_sphere(V* out, const V* points, int count) {
     // B0334: any negative count takes the one-point branch.
@@ -80,7 +84,8 @@ D1_GAME_ABI void fit_bounding_sphere(V* out, const V* points, int count) {
         const V radius = w(sphere), outside = _mm_cmplt_ps(_mm_mul_ps(radius, radius), d2);
         const V total = _mm_add_ps(radius, distance);
         const V half = _mm_mul_ps(total, table(0x01ac63c0));
-        const V center = _mm_add_ps(p, _mm_div_ps(_mm_mul_ps(delta, half), distance));
+        // The point remains the first operand at 000a62c9.
+        const V center = engine::ordered::add(p, _mm_div_ps(_mm_mul_ps(delta, half), distance));
         const V expanded = select(table(0x01ac62b0), _mm_add_ps(half, pad(total)), center);
         sphere = select(outside, expanded, sphere);
         *out = sphere;
@@ -88,6 +93,7 @@ D1_GAME_ABI void fit_bounding_sphere(V* out, const V* points, int count) {
 }
 D1_FAITHFUL(000a5eb0, fit_bounding_sphere);
 
+namespace {
 V refined_length(V delta) {
     const V d2 = length_squared(delta);
     const V half = table(0x016127c0), estimate = _mm_rsqrt_ps(d2);

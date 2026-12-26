@@ -129,6 +129,18 @@ int main() {
             std::fputs("skipped signaling NaN raised invalid\n", stderr);
             return 1;
         }
+        // Zeroing only the skipped range would square a huge distance and
+        // then multiply infinity by a scale that underflowed to zero.
+        s.t.point[0] = 1.e30f;
+        s.t.scale = 1.e-30f;
+        for (int i = 0; i < 3; ++i)
+            s.ranges[i] = {{1.e30f, 0, 0}, 0, {1.e30f, 0, 0}, 15};
+        _mm_setcsr(saved & ~_MM_EXCEPT_MASK);
+        check(s.t, 8, 0);
+        if (_mm_getcsr() & (_MM_EXCEPT_OVERFLOW | _MM_EXCEPT_INVALID)) {
+            std::fputs("skipped distance overflowed\n", stderr);
+            return 1;
+        }
         _mm_setcsr(saved);
         std::puts("40000 randomized queries and 2304 mask/capacity cases passed");
     }

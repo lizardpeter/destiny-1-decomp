@@ -22,7 +22,8 @@ The production architecture is native x86-64, Vulkan and host platform services.
 ### CPU performance in the enhanced build
 
 The AVX2 paths cover [visibility and distance limits](docs/visibility.md),
-[six-plane bounds](docs/render-bounds.md), [mesh instance filtering](docs/mesh-draw.md), [visibility flags](docs/mesh-visibility.md),
+[six-plane bounds](docs/render-bounds.md), [bounding sphere fitting](docs/sphere-nine.md),
+[mesh instance filtering](docs/mesh-draw.md), [visibility flags](docs/mesh-visibility.md),
 [bone interpolation](docs/frame-scheduler.md), [bone remapping](docs/bone-remap.md), [missing poses](docs/bone-chain.md),
 [world object bounds](docs/object-bounds.md), [sphere exits](docs/sphere-segment.md),
 [polygon queries](docs/polygon-batch.md), [camera transforms](docs/transform-composition.md),

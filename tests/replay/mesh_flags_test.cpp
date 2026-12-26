@@ -9,6 +9,15 @@ uint64_t native_alloc_constants(uint64_t, uint32_t, uint32_t, uint32_t) { __buil
 
 int main() {
     using namespace d1::engine::gfx;
+    // The invalid-count guard must return before using any device or game memory.
+    for (int n : {-1, INT32_MIN, int(kFlags) + 1, INT32_MAX}) {
+        Mesh mesh{};
+        mesh.flag_count = n;
+        for (int pass : {0, 1}) {
+            mesh.pass[0].pass = int8_t(pass);
+            if (mesh_draw_enhanced(&mesh, nullptr, 0, nullptr, pass, nullptr, nullptr, nullptr, 0, 1) != 0) return 1;
+        }
+    }
     alignas(32) uint8_t flags[kFlags + 64];
     uint64_t bits[kFlags / 64 + 1];
     unsigned cases = 0;

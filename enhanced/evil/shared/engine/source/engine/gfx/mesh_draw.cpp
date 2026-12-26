@@ -58,6 +58,10 @@ struct Draw {
 
 D1_GAME_ABI uint64_t mesh_draw_enhanced(const Mesh* mesh, RenderContext* context, uint64_t, const uint8_t* flags, uint32_t pass,
                                         const void* state, const void* visible, const uint8_t* renderer, uint32_t object, uint8_t occlusion) {
+    // B0360 / P0173. Both filters take the count from the mesh itself.
+    // Reject invalid lengths before touching the context or allocating a transform block.
+    const size_t flag_count = size_t(mesh->flag_count);
+    if (flag_count > kFlags) return 0;
     const Mesh::Pass* made = mesh->pass;
     for (int i = 0; made->pass != int8_t(pass); ++made)
         if (++i > 4) return 0;
@@ -75,7 +79,6 @@ D1_GAME_ABI uint64_t mesh_draw_enhanced(const Mesh* mesh, RenderContext* context
     const uint8_t* const transforms = tag<uint8_t>(mesh->transforms);
     const uint32_t plain_stencil = c[0x15d1] & 0x80 ? c[0x15d1] & 0x7fu : 2u;
     alignas(32) uint8_t of[kFlags + 64];
-    const size_t flag_count = std::min(size_t(std::max(mesh->flag_count, 0)), kFlags);
     std::memcpy(of, flags, flag_count);
     const uint32_t mask = pass == 0xc ? 0xdf : 0x9f;
     if (pass > 0xc || !(0x1041u >> pass & 1))

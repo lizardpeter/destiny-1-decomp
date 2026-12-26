@@ -49,3 +49,37 @@ three runs against the previous enhanced implementation at `fb576c2`.
 Longer and denser groups changed little. Some runs slowed by about 1%. The replay
 recorders skip logging and hashing during timing. These measurements exclude real driver work and
 do not establish the distribution of mesh types, overall frame time or FPS in gameplay.
+
+## Filters and drawing together
+
+The two additional modes below keep the device recorders silent as above and
+exercise the complete mesh loop. They compare the previous enhanced draw
+with the original filter against the new enhanced draw and filter together.
+Pass 1 uses visibility. Pass 0 uses occlusion. Each mode uses a 65,536-byte
+table, a random index and a single bit per instance. The benchmark sets
+the filter entry before warming up and starting the timer.
+
+```sh
+python3 tests/replay/bench_mesh_draw.py "$EBOOT" fb576c2 visibility
+python3 tests/replay/bench_mesh_draw.py "$EBOOT" fb576c2 occlusion
+```
+
+The following speedups span GCC 14 and Clang 19, each taking the median of
+three runs of 101 paired samples at `-O2` on the same AMD EPYC 9V74 VM.
+Each sample uses 1,000 calls. Eligibility is the flag probability before filtering.
+
+| Instances per part | Eligible | Visibility | Occlusion |
+|---|---:|---:|---:|
+| 1 | 0% | 6.07–6.37× | 6.55–7.32× |
+| 1 | 12% | 1.55–2.14× | 1.58–1.97× |
+| Mixed | 12% | 1.50–1.70× | 1.52–1.64× |
+| Mixed | 65% | 1.31–1.33× | 1.17× |
+| 23 | 100% | 1.22–1.23× | 1.12–1.13× |
+
+The replay independently checks draw traces with both live filters over 2,048
+meshes and 102,236 draws. These measurements exclude device and GPU work.
+
+P0173 rejects a negative or over-2,048 flag count before touching the device.
+Limiting only the copy left both filters reading the original count from the
+mesh (B0360). No such mesh has been observed in gameplay. The standalone
+test checks both affected passes and all valid flag counts.

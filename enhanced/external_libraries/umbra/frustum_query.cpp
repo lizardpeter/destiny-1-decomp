@@ -113,9 +113,11 @@ UMBRA_INLINE uint32_t outside_ranges(const ObjectRange* r, const float* point, f
     high.y = _mm256_and_ps(high.y, enabled);
     high.z = _mm256_and_ps(high.z, enabled);
     high.limit = _mm256_and_ps(high.limit, enabled);
-    const __m256 x = squared_gap(low.x, high.x, _mm256_broadcast_ss(point));
-    const __m256 y = squared_gap(low.y, high.y, _mm256_broadcast_ss(point + 1));
-    const __m256 z = squared_gap(low.z, high.z, _mm256_broadcast_ss(point + 2));
+    // P0172. Match the zeroed bounds with a zero point in disabled lanes.
+    // Otherwise a large point can overflow or produce infinity times zero.
+    const __m256 x = squared_gap(low.x, high.x, _mm256_and_ps(_mm256_broadcast_ss(point), enabled));
+    const __m256 y = squared_gap(low.y, high.y, _mm256_and_ps(_mm256_broadcast_ss(point + 1), enabled));
+    const __m256 z = squared_gap(low.z, high.z, _mm256_and_ps(_mm256_broadcast_ss(point + 2), enabled));
     const __m256 d = _mm256_mul_ps(_mm256_set1_ps(scale_squared), _mm256_add_ps(_mm256_add_ps(x, y), z));
     return _mm256_movemask_ps(_mm256_or_ps(lt(d, low.limit), _mm256_cmp_ps(high.limit, d, _CMP_LE_OQ)));
 }
