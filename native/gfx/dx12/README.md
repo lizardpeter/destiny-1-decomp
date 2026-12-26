@@ -1,12 +1,20 @@
 # Direct3D 12 backend in development
 
-This is a standalone Windows renderer test. The game still uses Vulkan.
+The Windows renderer builds independently. The game still uses Vulkan.
 There is no DX12 game launch option yet.
 
 The offline compiler takes the game recompiler's intermediate SPIR-V in memory,
 emits HLSL with SPIRV-Cross and builds shader model 6.0 DXIL with DXC. The
 Windows device uses only DXIL, D3D12 and DXGI. No Vulkan device, loader, shared
 surface or Vulkan shader runtime is involved.
+
+## Build and validation
+
+To build just the renderer archive, set LLVM_MINGW to the toolchain root,
+put DXC on PATH and run `bash native/gfx/dx12/build-runtime.sh`. This emits
+`build/dx12/libd1_dx12.a`. The host must provide native input and memory
+mapping services. Link against D3D12 and DXGI. The archive includes the
+precompiled gamma shaders. No test fixtures or Vulkan SDK are needed.
 
 Run the **Independent DX12** workflow or use Linux with absolute paths to the
 tool versions in that workflow, DXC on PATH and LLVM_MINGW and SPIRV_CROSS set.
@@ -40,15 +48,20 @@ buffer replacement, stencil and depth rejection and resizing.
 The enhanced device source now has a compile-time `D1_DX12` path for
 frame begin, view save and submission. The build compiles that translation
 unit separately. It writes `missing-device-calls.txt` by comparing its
-external `native_*` and `device_list_*` symbols with the Windows test
-executable. Run `bash native/gfx/dx12/check-engine.sh` with the same
+external `native_*` and `device_list_*` symbols with the Windows renderer
+archive. Run `bash native/gfx/dx12/check-engine.sh` with the same
 LLVM_MINGW and DX12_OUT settings to compile all enhanced engine graphics
 units and list their remaining renderer imports in
-`missing-graphics-calls.txt`. These symbol checks establish interface
-coverage only. The game executable still links the Vulkan runtime.
+`missing-graphics-calls.txt`. A separate check compares archive imports
+against the host input and memory objects and checks frame pacing and
+paired mip callbacks. All three reports must be empty. These are symbol
+checks. The game executable still links the Vulkan runtime.
 
-Create a `Display` for the main window's device and keep it alive until
-all jobs finish. Call `Device::begin` for clears and uploads before
+Create one `dx12::Runtime` with the HWND, dimensions, adapter and sync
+preferences, DXIL stream and optional D1TX stream. Start workers after
+construction and join them before teardown. Each worker acquires its
+context from the current engine device. Switching owners while a list or
+publication is open is an error. Call `Device::begin` for clears and uploads before
 `native_dx12_frame_begin`. Without an upload phase the latter opens the
 frame itself. Each of up to 32 lists owns a direct command allocator, mapped
 upload pages and a descriptor cursor. Keep geometry, textures and prepared
@@ -75,6 +88,24 @@ resource and its descriptor before reuse. Linear rows support stride zero
 for repeated rows and padded source pitches. The gear builder supplies
 linear BC1 through BC7 blocks with explicit mip ranges. Supply every mip
 before sampling. The resource uses the engine's component selectors.
+
+## Package textures
+
+On Linux x86-64 use the installed 01.33 files to index 2D layouts offline.
+
+```bash
+python3 tools/packages/dx12_textures.py /path/to/packages /path/to/eboot.bin textures.d1tx
+```
+
+The index contains dimensions, mip counts, format and storage layout by
+package file hash. It contains no image payloads. The converter reports
+skipped formats. A loader using remapped handles must call
+`texture_index.associate(handle, file_hash)` before first publication.
+The upload phase checks the supplied mapping, unpacks the resident chain
+and records GPU copies. Repointing an existing image retains its slot.
+Paired updates publish only at mip apply. Dropping the high mip copies
+the remaining levels on the GPU without touching released engine memory.
+The host round-trip test uses synthetic headers, RGBA, BC1 and BC7.
 
 ## Geometry
 
@@ -113,6 +144,22 @@ completion thread publishes CPU results after the fence using the engine
 mapping identity. The Windows pixel test covers a zero-sample predicate,
 positive samples, offscreen passes, two color attachments and copies.
 
+Each color slice gets a separate 2D resource and binding, within the
+256-fill frame budget. The engine's saved binding survives later slice
+selection. CPU writes take a pitched snapshot at unlock. Readback keeps
+the destination mapping identity, copies visible row bytes after fence
+completion in submission order and leaves padding untouched. Remapped
+destinations receive no writes.
+
+## Display and pacing
+
+SDR gamma 1 bypasses postprocessing. Other positive exponents use a
+frame-owned copy and fullscreen DXIL pass before readback and Present.
+DX12 carries the input start and queue-ready times with the submitted
+fence. The completion worker feeds the shared built-in frame pacing
+algorithm and history. Set `display.pacing.enabled` to false to disable
+the pacing delay. No vendor latency extension is used.
+
 ## Camera late latching
 
 The submitting thread samples native mouse totals immediately before
@@ -131,14 +178,15 @@ tests cover stale tickets, rejected ranges, counter wrap and clamping.
 The test prepares material combinations explicitly. The current shader
 variant uses fixed semantics, float inputs and 2D textures. The device
 supports triangle lists, rectangles and non-indexed quad lists. Array
-slices, stencil-plane sampling, attachment feedback, depth bounds and
+sampling, stencil-plane sampling, attachment feedback, depth bounds and
 partial stencil clear masks still require work. Offscreen fills are frame
 local. Texture publication is restricted to the upload phase.
 
-Game launch requires startup and context ownership on game threads,
-package texture ingestion, cross-thread asset publication, dynamic
-image uploads and readback, gamma controls, material
-discovery and additional shader variants. Verify game frames on Windows
+Game launch still requires host selection and graphics hook installation,
+frontend and overlay integration, remapped package handle registration,
+cross-thread asset publication, material discovery and additional shader
+variants. The DX12 archive replaces the Vulkan presenter and frame latency
+implementation in a host link. Linking both would duplicate engine symbols. Verify game frames on Windows
 before exposing a launch selector. Keep the renderer independent of Vulkan.
 
 ## Offline game library conversion

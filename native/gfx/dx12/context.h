@@ -51,9 +51,10 @@ private:
 // One scope per recording. Its state never survives the allocator fence.
 // Pipeline, layout and static buffer objects are owned by the asset caller.
 struct Context {
-    Context(Device&, Geometry&, const Pipelines&, gfx::GfxDevice&);
+    Context(Device&, Geometry&, const Pipelines&, uint64_t owner);
     static Context& active();
     Commands& commands() const;
+    Commands* recording_list() const { return current_list; }
     Attachments targets{};
     Bias bias{};
     void attach(const void* context);

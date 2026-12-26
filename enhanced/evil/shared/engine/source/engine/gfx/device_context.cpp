@@ -859,11 +859,11 @@ D1_GAME_ABI bool device_submit_queued_enhanced(GfxDevice* device) {
                 i = (i + 1) % 8;
             } while (i != start);
             native_flip_rate_hint(g->flip_rate);  // P0023
-            frame_latency::handed_over();         // P0087
 #ifdef D1_DX12
+            // The DX12 display carries timing with the fence it enqueues.
             native_dx12_present(arg + 1, image_global<uint32_t*>(0x026e4860), g->last_label);
-            frame_latency::submitted();
 #else
+            frame_latency::handed_over();         // P0087
             native_queue_submit(native_device_capture_record(uint64_t(r)), true, device->globals->display_buffer, arg + 1);
 #endif
         }

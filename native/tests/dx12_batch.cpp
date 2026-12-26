@@ -1,5 +1,6 @@
 #include "../gfx/dx12/batch.h"
 #include "../gfx/dx12/latch.h"
+#include "../gfx/dx12/pacing.h"
 #include "../gfx/dx12/texture.h"
 #include "../src/native_query_result.h"
 #include "../gfx/dx12/primitives.h"
@@ -44,6 +45,28 @@ int main() {
         CHECK(constants[3] == 3);
         rows.reset();
         CHECK(!rows.reserve(scenes, scenes.add({}), 1, valid));
+    }
+    {
+        Pacing pacing;
+        pacing.finish(pacing.submit(1), 2); // boot present
+        for (unsigned i = 1; i <= 12; ++i) {
+            double at = 10.0 * i;
+            pacing.start(at);
+            pacing.ready(at + 1);
+            pacing.ready(at + 2);
+            auto frame = pacing.submit(at + 3);
+            CHECK(frame.number == i && frame.ready == at + 1);
+            if (i == 12) {
+                CHECK(pacing.next(100) > 100);
+                pacing.enabled = false;
+                CHECK(pacing.next(100) == 100);
+                pacing.enabled = true;
+            }
+            pacing.finish(frame, at + 8);
+            CHECK(pacing.next(100) == 100);
+        }
+        auto summary = pacing.recent(129);
+        CHECK(summary.any && summary.fps == 100 && summary.delay > 7.999999 && summary.delay < 8.000001 && summary.gpu == 7);
     }
     Batch batch;
     TablePool pool;

@@ -23,7 +23,9 @@
 #include <tuple>
 #include <mutex>
 #include "port.h"
+#ifndef D1_DX12
 #include "../gfx/backend/camera_latch.h"
+#endif
 #include "native_input.h"
 #include "native_system.h"
 #include "os.h"
@@ -537,7 +539,12 @@ bool mouse_look(float& yaw, float& pitch) {
 }
 LateLatch late_latch() {
     const int wish = __atomic_load_n(&settings().late_latch, __ATOMIC_RELAXED);
+#ifdef D1_DX12
+    // The same engine row builder feeds DX12's pre-submit CPU update.
+    return wish == 0 ? LateLatch::Off : wish == 2 ? LateLatch::Gpu : LateLatch::Camera;
+#else
     return wish == 0 ? LateLatch::Off : wish == 2 && nb::camera_latch().ready() ? LateLatch::Gpu : LateLatch::Camera;
+#endif
 }
 void mouse_turn(float& yaw, float& pitch) { look_of(1, 1, yaw, pitch); }
 void mouse_totals(int32_t& x, int32_t& y) { d1::input::mouse_totals(x, y); }

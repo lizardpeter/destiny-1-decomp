@@ -1,4 +1,5 @@
-#include "context.h"
+#include "runtime.h"
+#include <optional>
 #include "assets.h"
 #include "device_lists.h"
 #include "../native_buffer_binding.h"
@@ -9,7 +10,16 @@
 
 namespace d1::dx12 {
 namespace {
-thread_local Context* recording = nullptr;
+thread_local std::optional<Context> recording;
+Context& acquire(uint64_t owner) {
+    if (recording) {
+        if (recording->recording_list() || recording->publication.owns_lock())
+            throw std::logic_error("DX12 worker switched devices during a list or publication");
+        recording.reset();
+    }
+    auto& runtime = Runtime::active();
+    return recording.emplace(runtime.device, runtime.geometry, runtime.pipelines, owner);
+}
 struct Format {
     UINT bytes;
     DXGI_FORMAT unorm, snorm, u, i, f;
@@ -101,10 +111,12 @@ void Geometry::release(Device& device, uint32_t ref, uint64_t owner) {
     free.push_back(ref);
 }
 
-Context::Context(Device& d, Geometry& g, const Pipelines& cache, gfx::GfxDevice& engine)
-    : device(d), geometry(g), publication(g.publication, std::defer_lock), pipelines(cache), owner(uint64_t(&engine)), mesh{} {
-    if (recording) throw std::logic_error("nested DX12 recording");
-    recording = this;
+Context::Context(Device& d, Geometry& g, const Pipelines& cache, uint64_t engine)
+    : device(d), geometry(g), publication(g.publication, std::defer_lock), pipelines(cache), owner(engine), mesh{} {}
+Runtime::~Runtime() {
+    recording.reset();
+    installed = nullptr;
+    // Display::~Display joins its fence worker before geometry is destroyed.
 }
 std::unique_lock<std::shared_mutex> Context::writer() {
     if (publication.owns_lock()) return {};
@@ -114,7 +126,7 @@ std::shared_lock<std::shared_mutex> Context::reader() {
     if (publication.owns_lock()) return {};
     return std::shared_lock(geometry.publication);
 }
-Context::~Context() { recording = nullptr; }
+Context::~Context() = default;
 Commands& Context::commands() const {
     if (!current_list) throw std::logic_error("DX12 command outside an engine list");
     return *current_list;
@@ -199,8 +211,7 @@ void Context::close_list(Record& record) {
     current_list = nullptr;
 }
 Context& Context::active() {
-    if (!recording) throw std::logic_error("geometry operation outside DX12 recording");
-    return *recording;
+    return recording ? *recording : acquire(0);
 }
 void Context::set_layout(const Layout* l) {
     if (layout == l) return;
@@ -210,8 +221,8 @@ void Context::set_layout(const Layout* l) {
     mesh.streams = {};
 }
 Context& Context::current(uint64_t owner) {
-    if (!recording || recording->owner != owner) throw std::logic_error("wrong DX12 recording context");
-    return *recording;
+    if (!owner) throw std::invalid_argument("null DX12 engine device");
+    return recording && recording->owner == owner ? *recording : acquire(owner);
 }
 void Context::stream(UINT slot, const Buffer& vb, UINT offset, UINT vertices) {
     if (!layout || slot >= 4 || !layout->stride[slot] || !vb.resource ||

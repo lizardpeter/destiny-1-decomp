@@ -1,5 +1,6 @@
 #pragma once
 #include "device.h"
+#include "pacing.h"
 #include "native_submission.h"
 #include <condition_variable>
 #include <mutex>
@@ -16,6 +17,7 @@ public:
     Display(const Display&) = delete;
     static Display& active();
     Device& device;
+    Pacing pacing;
     void present(int64_t arg, uint32_t* label, uint32_t value, Buffer* pixels = nullptr);
     NativeFlipCompletion status();
     void wait_event();
@@ -31,6 +33,7 @@ private:
         uint32_t value;
         bool interrupt;
         UINT frame;
+        Pacing::Sample sample;
     };
     void run();
     void check_worker() const;

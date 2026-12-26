@@ -83,6 +83,7 @@ Device::Device(HWND hwnd, UINT w, UINT h, bool warp) : width(w), height(h) {
     if (FAILED(result) && error) throw std::runtime_error(static_cast<const char*>(error->GetBufferPointer()));
     check(result);
     check(gpu->CreateRootSignature(0, bytes->GetBufferPointer(), bytes->GetBufferSize(), IID_PPV_ARGS(&root)));
+    prepare_gamma();
 }
 
 void Device::targets() {
@@ -116,7 +117,7 @@ void Device::resize(UINT w, UINT h) {
     if (phase != Phase::Idle) throw std::logic_error("resize during DX12 recording");
     if (!w || !h || (w == width && h == height)) return;
     drain();
-    for (auto& f : frames) f.target.Reset(), f.depth.Reset();
+    for (auto& f : frames) f.target.Reset(), f.depth.Reset(), f.gamma_source.Reset();
     check(chain->ResizeBuffers(count, w, h, format, flags));
     width = w;
     height = h;
@@ -365,6 +366,8 @@ Commands& Device::open_list() {
     c.tables = {};
     c.interrupt = false;
     c.camera.reset();
+    c.writes.clear();
+    c.reads.clear();
     c.page = c.offset = 0;
     check(c.allocator->Reset());
     check(c.list->Reset(c.allocator.Get(), nullptr));
@@ -402,6 +405,9 @@ bool Device::finish_frame(engine::gfx::GfxGlobals& ring) {
     for (UINT i = 0; i < n; ++i) {
         auto& c = f.workers[slots[i]];
         interrupt |= c.interrupt;
+        // Publish overlapping destinations in engine submission order.
+        for (auto& r : c.reads) f.reads.push_back(std::move(r));
+        c.reads.clear();
         ordered[list_count++] = c.list.Get();
     }
     check(f.tail->Reset(f.allocator.Get(), nullptr));
@@ -446,7 +452,7 @@ DXGI_FORMAT Device::texture_format(Surface s) {
 bool Device::create_texture(void* object, UINT handle, const Surface& s) {
     if (phase != Phase::Upload) throw std::logic_error("DX12 texture outside upload phase");
     if (!object || !s.bytes() || handle == UINT_MAX) return false;
-    if (available.empty() && images.size() >= gcn::kMaxBindlessViews - count * max_targets) return false;
+    if (available.empty() && images.size() >= gcn::kMaxBindlessViews - count * (max_targets + 1)) return false;
     D3D12_RESOURCE_DESC d{};
     d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     d.Width = s.width;
@@ -645,6 +651,7 @@ void Device::draw(Commands& commands, ID3D12PipelineState* pso, const Mesh& mesh
 UINT64 Device::present(bool vsync, Buffer* readback) {
     if (phase != Phase::Finished) throw std::logic_error("DX12 lists not ready");
     read_queries(frames[current]);
+    apply_gamma(frames[current]);
     auto& tail = frames[current].tail;
     auto before = D3D12_RESOURCE_STATE_RENDER_TARGET;
     if (readback) {

@@ -80,6 +80,8 @@ void Device::publish_queries(UINT index, UINT64 serial) {
         D3D12_RANGE none{};
         q.readback.resource->Unmap(0, &none);
     }
+    for (auto& read : frames[index].reads) read.publish();
+    frames[index].reads.clear();
     q.serial = 0;
 }
 }

@@ -13,7 +13,7 @@
 #include "sampler.h"
 #include "batch.h"
 #include "latch.h"
-#include "texture.h"
+#include "package.h"
 #include "targets.h"
 #include "primitives.h"
 #include <unordered_map>
@@ -28,6 +28,12 @@ struct Buffer {
     UINT bytes;
     void* mapped = nullptr;
 };
+struct TargetRead {
+    Buffer storage;
+    UINT64 address, mapping, span;
+    UINT pitch, stride, bytes, rows;
+    void publish();
+};
 struct Mesh {
     std::array<D3D12_VERTEX_BUFFER_VIEW, 4> streams{};
     UINT stream_count = 0;
@@ -37,6 +43,8 @@ struct Mesh {
 // fence signals. The device never redirects a shared command-list pointer.
 struct alignas(64) Commands {
     CameraRows camera;
+    std::vector<Buffer> writes;
+    std::vector<TargetRead> reads;
     Attachments targets{};
     Formats formats{};
     bool in_pass = false;
@@ -52,6 +60,7 @@ struct alignas(64) Commands {
     ComPtr<ID3D12GraphicsCommandList> list;
 };
 struct Device {
+    std::atomic<float> gamma{1};
     CameraScenes scenes;
     static constexpr UINT count = 3;
     static constexpr DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -72,7 +81,11 @@ struct Device {
     Commands& open_list();
     void close_list(Commands&, Record&);
     bool finish_frame(engine::gfx::GfxGlobals&);
-    UINT fill(UINT id, UINT width, UINT height, bool depth, UINT code, bool display = false);
+    UINT fill(UINT id, UINT width, UINT height, bool depth, UINT code, bool display = false, UINT slices = 1);
+    void select_slice(UINT id, UINT slice);
+    UINT binding(UINT id) const;
+    void write_target(Commands*, UINT id, const void*, UINT pitch);
+    void read_target(Commands&, UINT ref, UINT64 address, UINT pitch);
     UINT current_fill(UINT id) const;
     bool bound(UINT ref) const;
     UINT target_view(UINT ref) const;
@@ -87,6 +100,10 @@ struct Device {
     void* transient(Commands&, UINT bytes, D3D12_GPU_VIRTUAL_ADDRESS&);
     void* allocate_constant(Commands& commands, UINT bytes, D3D12_CONSTANT_BUFFER_VIEW_DESC& result);
     bool create_texture(void* object, UINT handle, const Surface&);
+    TextureIndex texture_index;
+    bool owns_texture(UINT handle, Texture t) const { return resident(t) && images[t.slot].handle == handle; }
+    void load_package_texture(void*, UINT handle, UINT64 address, bool initial, bool high);
+    void drop_top(void*, UINT handle);
     void free_texture(Texture);
     bool resident(Texture) const;
     UINT descriptor(Texture) const;
@@ -111,6 +128,8 @@ private:
     struct Target {
         UINT ref = 0, width = 0, height = 0, code = 0, srv = 0;
         bool depth = false, display = false;
+        UINT slices = 1;
+        mutable UINT selected = 0;
         D3D12_CPU_DESCRIPTOR_HANDLE cpu{};
         ComPtr<ID3D12Resource> surface;
         ID3D12Resource* resource = nullptr;
@@ -130,6 +149,7 @@ private:
     };
     struct Frame {
         Queries queries;
+        std::vector<TargetRead> reads;
         std::vector<Target> pool = std::vector<Target>(max_targets);
         std::array<std::atomic<UINT>, 4096> lookup{};
         std::atomic<UINT> used{0};
@@ -139,7 +159,7 @@ private:
         ComPtr<ID3D12Resource> depth;
         D3D12_CPU_DESCRIPTOR_HANDLE dsv{};
         ComPtr<ID3D12CommandAllocator> allocator;
-        ComPtr<ID3D12Resource> target;
+        ComPtr<ID3D12Resource> target, gamma_source;
         D3D12_CPU_DESCRIPTOR_HANDLE rtv{};
         std::vector<Buffer> uploads, discarded;
         std::vector<UINT> retired;
@@ -175,6 +195,9 @@ private:
     ComPtr<ID3D12Fence> fence;
     UINT64 serial = 0;
     UINT current = 0, width = 0, height = 0, flags = 0;
+    ComPtr<ID3D12PipelineState> gamma_pipeline;
+    void prepare_gamma();
+    void apply_gamma(Frame&);
     void create_queries(Frame&);
     void read_queries(Frame&);
     void publish_queries(UINT index, UINT64 serial);

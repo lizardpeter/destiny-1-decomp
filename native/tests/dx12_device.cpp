@@ -1,7 +1,7 @@
 // Windows integration. Run beside the offline shader package.
 #include "dx12_fixture.h"
 #include "../gfx/dx12/display.h"
-#include "../gfx/dx12/context.h"
+#include "../gfx/dx12/runtime.h"
 #include "engine/gfx/device_draw.h"
 #include "engine/gfx/render_target_records.h"
 #include <memory>
@@ -9,6 +9,27 @@
 #include <exception>
 #include "device_lists.h"
 #include "native_input.h"
+#include "frame_latency.h"
+#include "host_memory.h"
+#include <sstream>
+static std::vector<uint8_t> payload;
+bool d1::guest_readable_range(uint64_t address, uint64_t bytes) {
+    return address == uint64_t(payload.data()) && bytes <= payload.size();
+}
+// Simulate destination recycling between recording and fence completion.
+static uint32_t read_rows[2][8];
+static uint64_t identity[2]{1, 1};
+uint64_t d1::guest_mapping_identity(uint64_t addr, uint64_t size) {
+    for (unsigned i = 0; i < 2; ++i)
+        if (addr == uint64_t(read_rows[i]) && size <= sizeof read_rows[i]) return identity[i];
+    return 0;
+}
+bool d1::guest_write_current_mapping(uint64_t addr, uint64_t size, uint64_t token,
+                                     void (*write)(void*, void*), void* context) {
+    if (!token || token != guest_mapping_identity(addr, size)) return false;
+    write(reinterpret_cast<void*>(addr), context);
+    return true;
+}
 // Deterministic input sample at queue submission.
 void d1::input::mouse_totals(int32_t& x, int32_t& y) { x = 2; y = 0; }
 #include <cstdio>
@@ -21,15 +42,17 @@ int main(int argc, char** argv) try {
                                   nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!window) return 1;
     {
-        Device device(window, 128, 128, warp);
         uint32_t completed = 0;
         std::array<std::array<std::array<uint64_t, 16>, 2>, 12> results{};
-        Display display(device, false);
+        std::ifstream package("shaders.d1dx", std::ios::binary);
+        Runtime runtime(window, 128, 128, warp, false, package);
+        auto& device = runtime.device;
+        auto& display = runtime.display;
+        auto& pipelines = runtime.pipelines;
         if (d1::native_display_open() != 1 || d1::native_flip_completion().arg != -1) return 16;
         d1::native_display_register_buffers(nullptr, 3, 128, 128, 128);
         const float positions[][4] = {{-0.75f,-0.75f,0,1}, {0,0.75f,0,1}, {0.75f,-0.75f,0,1}};
         const uint16_t indices[] = {0,0,1,2};
-        Geometry geometry;
         gfx::VertexBufferData vb{};
         vb.bytes = sizeof positions;
         vb.address = uint64_t(positions);
@@ -46,9 +69,6 @@ int main(int argc, char** argv) try {
         std::unique_ptr<gfx::VertexLayout, decltype(&gfx::vertex_layout_destroy_enhanced)> layout(
             gfx::vertex_layout_create_enhanced(&element, 1, strides), &gfx::vertex_layout_destroy_enhanced);
         auto& declaration = *static_cast<Layout*>(layout.get());
-        std::ifstream package("shaders.d1dx", std::ios::binary);
-        Programs programs(package);
-        Pipelines pipelines(device, programs);
         Fixture fixture;
         auto* vertex = fixture.vertex();
         auto* solid = fixture.color.data();
@@ -82,13 +102,14 @@ int main(int argc, char** argv) try {
         for (UINT i = 0; i < 12; ++i) {
             UINT size = i < 6 ? 128 : 97;
             device.resize(size, size);
+            d1::native_display_gamma(i == 5 || i == 10 ? 2.0f : 1.0f);
+            d1::frame_latency::start();
             device.begin(clear, 0.0f, 18);
             const bool offscreen = i >= 4;
+            UINT cpu = 0;
             UINT output = 0, dest = 0, depth = 0, extra = 0, intermediate = 0;
             {
-                gfx::GfxDevice engine{};
-                engine.flag_26 = 1;
-                Context context(device, geometry, pipelines, engine);
+
                 if (offscreen) {
                     const auto side = uint16_t(size);
                     dest = d1::native_display_record(i % 3, size, size);
@@ -102,6 +123,45 @@ int main(int argc, char** argv) try {
                     if (!d1::native_texture_named(sampled.data())) return 20;
                     depth = d1::native_render_target_filled({3, side, side, 1, true, 0x204704, 0});
                     if (i >= 10) extra = d1::native_render_target_filled({4, side, side, 1, false, 0xfac70c, 0});
+                }
+                if (i == 4) {
+                    auto first = d1::native_render_target_view({5, 3, 2, 2, false, 0xfac00a, 0},
+                                                             d1::NativeTargetSource::Memory);
+                    d1::native_render_target_slice(5, 1);
+                    cpu = d1::native_render_target_binding(5);
+                    if (!cpu || cpu == first) return 24;
+                    const uint32_t data[8]{1,2,3,99,4,5,6,99};
+                    d1::native_render_target_written(5, data, 16);
+                    d1::native_render_target_slice(5, 0);
+                    if (d1::native_render_target_binding(5) != first) return 25;
+                }
+                if (!i) {
+                    const PackageTexture asset{{0xfac00a,8,8,4},{0xfac00a,8,8,4},13,8,2};
+                    const uint32_t header[]{0x58543144,1,1,0x80800001};
+                    std::stringstream index;
+                    index.write(reinterpret_cast<const char*>(header), sizeof header);
+                    index.write(reinterpret_cast<const char*>(&asset), sizeof asset);
+                    device.texture_index.load(index);
+                    device.texture_index.associate(77, header[3]);
+                    const auto raw = asset.layout(asset.full, false);
+                    payload.resize(raw.total_size);
+                    std::array<uint32_t,16> tag{};
+                    const auto address = uint64_t(payload.data());
+                    d1::native_texture_bound(tag.data(), 77, address, false);
+                    auto previous = tag;
+                    d1::native_texture_bound(tag.data(), 77, address, true);
+                    if (previous != tag) return 27;
+                    d1::native_texture_mips_pair_begin();
+                    d1::native_texture_bound(tag.data(), 77, address, false);
+                    if (previous != tag) return 28;
+                    d1::native_texture_mips(tag.data(), 77, 0, address);
+                    d1::native_texture_mips_pair_end();
+                    if (d1::native_texture_resident(previous.data())) return 29;
+                    payload.clear();
+                    d1::native_texture_mips(tag.data(), 77, 0, 0);
+                    UINT w, h;
+                    if (!d1::native_texture_build_size(77, &w, &h) || w != 4 || h != 4) return 30;
+                    d1::native_engine_texture_freed(tag.data());
                 }
                 if (!i || i == 4 || i == 7) {
                     old = texture;
@@ -148,7 +208,6 @@ int main(int argc, char** argv) try {
             if (d1::native_dx12_finish_frame(ring)) return 8;
             {
                 gfx::GfxDevice engine{};
-                Context context(device, geometry, pipelines, engine);
                 gfx::set_viewport_enhanced(&engine, 0, 0, size, size, 0.0f, 1.0f);
                 d1::device_list_begin(uint64_t(&engine));
                 if (i) {
@@ -180,19 +239,19 @@ int main(int argc, char** argv) try {
                 d1::native_ctx_textures_clear(uint64_t(&engine));
                 d1::device_list_close(uint64_t(&engine), uint64_t(&ring.records[0]));
                 gfx::publish_record(ring.records[0]);
+                d1::native_ctx_context(uint64_t(&engine), nullptr);
             }
             std::array<std::exception_ptr, 3> errors{};
             auto record = [&](unsigned pass) {
                 try {
                     gfx::GfxDevice engine{};
                     engine.flag_26 = 1;
-                    Context context(device, geometry, pipelines, engine);
                     d1::native_ctx_context(uint64_t(&engine), &engine.contexts[0]);
                     d1::native_ctx_raster(uint64_t(&engine), 0.0f, 0.0f);
                     d1::device_list_begin(uint64_t(&engine));
                     d1::device_list_inherit(uint64_t(&engine), uint64_t(&saved));
                     d1::device_list_new_pass(uint64_t(&engine));
-                    if (!pass) d1::native_clear(uint64_t(&engine), 0xcc, {{0,0,1,1}, 1, 17, 255});
+                    if (!pass) d1::native_clear(uint64_t(&engine), 0xcc, {{0,0,(i == 5 || i == 10) ? 0.5f : 1.0f,1}, 1, 17, 255});
                     gfx::set_vertex_layout_enhanced(&engine, layout.get());
                     gfx::set_vs_enhanced(&engine, vertex);
                     if (pass == 1) {
@@ -256,6 +315,8 @@ int main(int argc, char** argv) try {
                         d1::native_predicate_end(uint64_t(&engine));
                     }
                     if (pass == 2 && offscreen) {
+                        if (cpu) for (auto& rows : read_rows)
+                            d1::native_render_target_read_back(uint64_t(&engine), cpu, uint64_t(rows), 16);
                         d1::native_gpu_sync(uint64_t(&engine));
                         d1::native_render_target_copy(uint64_t(&engine), output, intermediate);
                         d1::native_compute_copy(uint64_t(&engine), intermediate, 0, 0, size, size, dest, 0, 0);
@@ -282,9 +343,9 @@ int main(int argc, char** argv) try {
             }
             for (auto& error : errors) if (error) std::rethrow_exception(error);
             if (!d1::native_dx12_finish_frame(ring) || ring.ring_head != ring.ring_tail) return 9;
+            d1::frame_latency::ready();
+            if (cpu) ++identity[1];
             if (i == 11) {
-                gfx::GfxDevice engine{};
-                Context context(device, geometry, pipelines, engine);
                 d1::native_engine_texture_freed(texture.data());
                 d1::native_engine_texture_freed(page.data());
                 d1::native_buffer_free(ib.native_buffer, uint64_t(&ib));
@@ -298,6 +359,10 @@ int main(int argc, char** argv) try {
             auto pixels = device.buffer(device.pitch() * size, D3D12_HEAP_TYPE_READBACK);
             display.present(i + 1, &completed, i + 1, &pixels);
             d1::native_wait_flips_done();
+            if (cpu) {
+                const uint32_t expected[2][8]{{1,2,3,0,4,5,6,0}, {}};
+                if (std::memcmp(read_rows, expected, sizeof expected)) return 26;
+            }
             constexpr auto valid = 1ull << 63;
             if (results[i][0][1] != valid || results[i][1][1] <= valid || results[i][1][15] != valid)
                 return 23;
@@ -312,12 +377,13 @@ int main(int argc, char** argv) try {
             uint32_t edge = p[0], center = p[size / 2 * (device.pitch() / 4) + size / 2];
             D3D12_RANGE none{};
             pixels.resource->Unmap(0, &none);
-            if (edge != 0xffff0000 || center != (i & 1 ? 0xff00ff00 : 0xff0000ff)) {
+            if (edge != ((i == 5 || i == 10) ? 0xff400000u : 0xffff0000u) || center != (i & 1 ? 0xff00ff00 : 0xff0000ff)) {
                 std::fprintf(stderr, "frame %u: edge %08x center %08x\n", i, edge, center);
                 return 2;
             }
         }
         device.drain();
+        if (!d1::frame_latency::recent().any) return 31;
     }
     DestroyWindow(window);
     if (GetModuleHandleW(L"vulkan-1.dll")) return 3;

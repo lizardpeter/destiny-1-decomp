@@ -1,7 +1,21 @@
 #include "display.h"
 #include "os_tsc.h"
+#include "frame_latency.h"
 #include <chrono>
 
+namespace {
+double frame_ms() {
+    using namespace std::chrono;
+    return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
+}
+}
+namespace d1::frame_latency {
+bool start() { dx12::Display::active().pacing.start(frame_ms()); return false; }
+int64_t next_start(int64_t last) { return dx12::Display::active().pacing.next(last); }
+void ready() { dx12::Display::active().pacing.ready(frame_ms()); }
+uint64_t drawing() { return dx12::Display::active().pacing.drawing(); }
+FrameSummary recent() { return dx12::Display::active().pacing.recent(frame_ms()); }
+}
 namespace d1::dx12 {
 namespace {
 Display* display = nullptr;
@@ -32,10 +46,11 @@ void Display::present(int64_t arg, uint32_t* label, uint32_t value, Buffer* pixe
     changed.wait(guard, [&] { return failed || sent - done < pending.size(); });
     check_worker();
     guard.unlock();
+    const auto sample = pacing.submit(frame_ms());
     const auto serial = device.present(vsync, pixels);
     guard.lock();
     check_worker();
-    pending[sent % pending.size()] = {serial, arg, label, value, device.interrupt, device.current};
+    pending[sent % pending.size()] = {serial, arg, label, value, device.interrupt, device.current, sample};
     ++sent;
     guard.unlock();
     changed.notify_all();
@@ -48,6 +63,7 @@ void Display::run() try {
         const auto job = pending[done % pending.size()];
         guard.unlock();
         device.wait(job.fence);
+        pacing.finish(job.sample, frame_ms());
         device.publish_queries(job.frame, job.fence);
         guard.lock();
         if (job.label) std::atomic_ref(*job.label).store(job.value, std::memory_order_release);

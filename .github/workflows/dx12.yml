@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['native/gfx/**', 'native/src/native_fixed_state.h', 'native/src/native_submission.h', 'native/src/os_tsc.h', 'native/tests/dx12*', 'native/tests/device_draw_test.cpp', 'native/src/device_lists.h', 'enhanced/**/gfx/*', 'native/src/native_query_result.h', 'include/engine/gfx/device_context.h', 'include/engine/gfx/device_ring.h', '.github/workflows/dx12.yml']
+    paths: ['native/gfx/**', 'tools/packages/**', 'native/src/hooks.cpp', 'native/src/frame_*.h', 'native/src/engine_memory.cpp', 'native/src/native_input.*', 'enhanced/**/frame/main_loop.cpp', 'enhanced/**/tag/tag_resource_event.cpp', 'native/src/native_fixed_state.h', 'native/src/native_submission.h', 'native/src/os_tsc.h', 'native/tests/dx12*', 'native/tests/device_draw_test.cpp', 'native/src/device_lists.h', 'enhanced/**/gfx/*', 'native/src/native_query_result.h', 'include/engine/gfx/device_context.h', 'include/engine/gfx/device_ring.h', '.github/workflows/dx12.yml']
   pull_request:
-    paths: ['native/gfx/**', 'native/src/native_fixed_state.h', 'native/src/native_submission.h', 'native/src/os_tsc.h', 'native/tests/dx12*', 'native/tests/device_draw_test.cpp', 'native/src/device_lists.h', 'enhanced/**/gfx/*', 'native/src/native_query_result.h', 'include/engine/gfx/device_context.h', 'include/engine/gfx/device_ring.h', '.github/workflows/dx12.yml']
+    paths: ['native/gfx/**', 'tools/packages/**', 'native/src/hooks.cpp', 'native/src/frame_*.h', 'native/src/engine_memory.cpp', 'native/src/native_input.*', 'enhanced/**/frame/main_loop.cpp', 'enhanced/**/tag/tag_resource_event.cpp', 'native/src/native_fixed_state.h', 'native/src/native_submission.h', 'native/src/os_tsc.h', 'native/tests/dx12*', 'native/tests/device_draw_test.cpp', 'native/src/device_lists.h', 'enhanced/**/gfx/*', 'native/src/native_query_result.h', 'include/engine/gfx/device_context.h', 'include/engine/gfx/device_ring.h', '.github/workflows/dx12.yml']
 permissions:
   contents: read
 jobs:
@@ -40,6 +40,8 @@ jobs:
             build/dx12/dx12.exe
             build/dx12/missing-device-calls.txt
             build/dx12/missing-graphics-calls.txt
+            build/dx12/missing-runtime-calls.txt
+            build/dx12/libd1_dx12.a
   pixels:
     needs: compile
     runs-on: windows-2025
