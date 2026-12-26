@@ -42,9 +42,36 @@ struct FileOperation {
 };
 static_assert(sizeof(FileOperation) == 0x20);
 
-// A request of the generic file layer (the request pool's element).
+// The generic file layer's queue fields. The block descriptor starts at request+0x34.
+#pragma pack(push, 2)
+struct FileRequestMetadata {
+    uint8_t unknown_32[2];
+    uint8_t block[0x20];
+    int32_t priority;
+    int32_t unknown_58;
+    int32_t type;
+    int32_t group;
+    uint32_t retries;
+};
+#pragma pack(pop)
+static_assert(sizeof(FileRequestMetadata) == 0x36 && offsetof(FileRequestMetadata, priority) == 0x22);
+static_assert(offsetof(FileRequestMetadata, type) == 0x2a && offsetof(FileRequestMetadata, retries) == 0x32);
+
+struct FileRequestFlags {
+    int32_t cancelled;
+    int32_t completed;
+};
+struct FileRequestIdentity {
+    uint32_t unknown_00;
+    int32_t unknown_04;
+};
+
+// The platform-facing prefix of the queue's 0xb8-byte element.
 struct FileRequest {
-    uint8_t unknown_00[8];
+    union {
+        uint8_t unknown_00[8];
+        FileRequestIdentity identity;
+    };
     int32_t file;            // +0x08 the file object's tag handle (-1: none)
     int32_t base;            // +0x0c where the request's bytes start in the file
     uint32_t size;           // +0x10 bytes wanted
@@ -55,9 +82,15 @@ struct FileRequest {
     uint8_t unknown_24[4];
     uint8_t* destination;    // +0x28
     uint16_t buffer;         // +0x30 its read buffer (0xffff: none)
-    uint8_t unknown_32[0x36];
+    union {
+        uint8_t unknown_32[0x36];
+        FileRequestMetadata metadata;
+    };
     int32_t busy;            // +0x68 an operation is in flight
-    uint8_t unknown_6c[8];
+    union {
+        uint8_t unknown_6c[8];
+        FileRequestFlags flags;
+    };
     FileOperation operation; // +0x74
     int32_t status;          // +0x94 the platform's status of the last operation
 };
@@ -65,12 +98,29 @@ struct FileRequest {
 static_assert(offsetof(FileRequest, file) == 0x08 && offsetof(FileRequest, actual) == 0x18);
 static_assert(offsetof(FileRequest, destination) == 0x28 && offsetof(FileRequest, buffer) == 0x30);
 static_assert(offsetof(FileRequest, busy) == 0x68 && offsetof(FileRequest, operation) == 0x74);
-static_assert(offsetof(FileRequest, status) == 0x94);
+static_assert(offsetof(FileRequest, status) == 0x94 && sizeof(FileRequest) == 0x98);
+static_assert(offsetof(FileRequest, metadata) == 0x32 && offsetof(FileRequest, flags) == 0x6c);
+
+// The request queue (0007bc20) uses this full stride. The platform layer needs only the prefix.
+struct FileRequestEntry {
+    FileRequest base;
+    uint64_t timestamp;
+    float delay;
+    uint8_t unknown_a4[4];
+    uint64_t callback;
+    uint64_t context;
+};
+static_assert(offsetof(FileRequestEntry, timestamp) == 0x98 && offsetof(FileRequestEntry, delay) == 0xa0);
+static_assert(offsetof(FileRequestEntry, callback) == 0xa8 && offsetof(FileRequestEntry, context) == 0xb0);
+static_assert(sizeof(FileRequestEntry) == 0xb8);
 
 // A read buffer of the buffer pool.
 struct FileBuffer {
     uint8_t* data;      // +0x00
-    uint8_t unknown_08[4];
+    union {
+        uint8_t unknown_08[4];
+        uint32_t capacity;
+    };
     int32_t handle;     // +0x0c the platform file whose bytes it holds (0: none)
     uint32_t offset;    // +0x10 and where they start
     int32_t count;      // +0x14 and how many

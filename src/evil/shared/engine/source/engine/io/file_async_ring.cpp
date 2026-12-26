@@ -7,33 +7,12 @@
 
 namespace d1::engine::slots {
 namespace {
-// The generic file request, followed by the callback fields used by the block reader.
-struct BlockRequest {
-    FileRequest base;
-    uint8_t unknown_98[0x10];
-    uint64_t callback;
-    uint64_t context;
-
-    FileAsyncBlock block() const {
-        FileAsyncBlock b;
-        std::memcpy(&b, base.unknown_32 + 2, sizeof(b));
-        return b;
-    }
-
-    int32_t priority() const {
-        int32_t value;
-        std::memcpy(&value, base.unknown_32 + 0x22, sizeof(value));
-        return value;
-    }
-
-    bool cancelled() const {
-        uint32_t value;
-        std::memcpy(&value, base.unknown_6c, sizeof(value));
-        return value != 0;
-    }
-};
-static_assert(offsetof(FileRequest, unknown_32) + 2 == 0x34 && offsetof(FileRequest, unknown_6c) == 0x6c);
-static_assert(offsetof(BlockRequest, callback) == 0xa8 && offsetof(BlockRequest, context) == 0xb0);
+FileAsyncBlock block(const FileRequestEntry& entry) {
+    FileAsyncBlock b;
+    static_assert(sizeof(b) == sizeof(entry.base.metadata.block));
+    std::memcpy(&b, entry.base.metadata.block, sizeof(b));
+    return b;
+}
 
 using Read = D1_GAME_ABI uint32_t(float, uint32_t, uint64_t, uint32_t, uint32_t, int32_t, uint64_t, uint64_t);
 using Finish = D1_GAME_ABI void(uint64_t, uint32_t, bool, int32_t);
@@ -42,8 +21,8 @@ using Remove = D1_GAME_ABI void(void*, uint32_t, void*);
 using Copy = D1_GAME_ABI void*(void*, const void*, uint64_t);
 
 void* queue() { return &image_global<uint8_t>(kFileRequestQueue); }
-BlockRequest& request(uint16_t id) {
-    return *game_function<D1_GAME_ABI BlockRequest*(uint64_t)>(0x0007c280)(id);
+FileRequestEntry& request(uint16_t id) {
+    return *game_function<D1_GAME_ABI FileRequestEntry*(uint64_t)>(0x0007c280)(id);
 }
 uint16_t next(uint16_t id) {
     return image_global<IndexListPool*>(kFileRequestPool)->links()[id].next;
@@ -86,8 +65,8 @@ void finish_or_retry(FileAsyncSlot& slot) {
     slot.state = 5;
 }
 
-void cancel(FileAsyncDevice& d, uint16_t id, BlockRequest& r) {
-    game_function<D1_GAME_ABI void(uint64_t, BlockRequest*, uint32_t)>(0x0007d050)(id, &r, 4);
+void cancel(FileAsyncDevice& d, uint16_t id, FileRequestEntry& r) {
+    game_function<D1_GAME_ABI void(uint64_t, FileRequestEntry*, uint32_t)>(0x0007d050)(id, &r, 4);
     game_function<Remove>(0x0007bf60)(queue(), id, &d.pending_head);
 }
 
@@ -96,12 +75,12 @@ void gather(FileAsyncDevice& d, FileAsyncSlot& slot, uint16_t* pending) {
     uint16_t id = d.pending_head;
     while (id != kNoNode) {
         auto& r = request(id);
-        if (r.cancelled()) {
+        if (r.base.flags.cancelled) {
             cancel(d, id, r);
             // This path reads the link *after* the queue operation.
             id = next(id);
         } else {
-            if (r.base.file != w.file || r.block().offset != w.block.offset) break;
+            if (r.base.file != w.file || block(r).offset != w.block.offset) break;
             const uint16_t following = next(id);
             game_function<Move>(0x0007bf30)(queue(), id, pending, &w.requests);
             id = following;
@@ -129,7 +108,7 @@ D1_GAME_ABI void file_async_read_completed(uint16_t id, FileAsyncSlot* slot, int
     if (b.done < b.size) {
         // B0329: on a short read both positions advance by the requested size, not the delivered count.
         game_function<Read>(0x00083d40)(0.0f, uint32_t(b.file), uintptr_t(b.destination) + b.size,
-            uint32_t(b.base) + b.size, b.size - b.done, r.priority(), r.callback, r.context);
+            uint32_t(b.base) + b.size, b.size - b.done, r.base.metadata.priority, r.callback, r.context);
         return;
     }
     if (slot->work.block.flags & 1) {
@@ -194,17 +173,17 @@ D1_GAME_ABI bool file_async_fill_slots(FileAsyncDevice* d) {
         const uint16_t id = d->pending_head;
         if (id == kNoNode) continue;
         auto& r = request(id);
-        if (r.cancelled()) {
+        if (r.base.flags.cancelled) {
             cancel(*d, id, r);
             continue;
         }
         auto& slot = d->slots[(d->head + d->count) % d->slot_capacity];
         ++d->count;
-        slot.work.block = r.block();
+        slot.work.block = block(r);
         slot.work.context = r.context;
         slot.state = 1;
         slot.work.file = r.base.file;
-        slot.work.priority = r.priority();
+        slot.work.priority = r.base.metadata.priority;
         game_function<Move>(0x0007bf30)(queue(), id, pending, &slot.work.requests);
         gather(*d, slot, pending);
         issue_read(slot);

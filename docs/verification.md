@@ -91,6 +91,20 @@ tests use controlled callbacks for queue operations and I/O. They establish the 
 transitions and call order for the covered inputs. They do not measure disk throughput
 or demonstrate that the game boots.
 
+### Synchronization, dispatch and numerical edge cases
+
+`verify_sync_handles.py` covers the six synchronization tables, including activation and
+reverse teardown. It uses test-owned memory for the thread-relative fields. The queue
+callbacks can replace the manager during a flush, so the replay checks which object
+receives each write. `verify_sync_records.py` logs dependency order and tests both
+success and failure of the platform operations without blocking on a real mutex or event.
+
+The file request and memory pool dispatch suites use the original switch tables in the
+mapped executable. The file tests record retries, callback order and transferred bytes.
+The allocation tests compare named fields and surrounding storage through moves,
+compaction and exhaustion. The geometry suites also compare signed zeros and NaN bits
+where floating-point operations have more than one possible NaN result.
+
 ## Faithful and enhanced
 
 The enhanced build is the default d1-native (`D1_ENHANCED=ON`). It links `enhanced/` over `src/`: for an address defined in both, the enhanced definition is installed. `-DD1_ENHANCED=OFF` links the faithful code alone, to check that it compiles; it does not run in d1-native, whose memory and renderer are the overrides.
