@@ -7,9 +7,12 @@
 
 namespace {
 using namespace d1::engine::gfx::visibility;
-using Choose = D1_GAME_ABI void(uint8_t*, uint32_t, const uint8_t*, const uint8_t*, uint32_t,
-                                uint32_t, uint32_t, uint32_t);
-using Secondary = D1_GAME_ABI void(uint8_t*, uint32_t, const uint8_t*, const uint8_t*, uint32_t);
+template<class F> F* faithful_at(uint64_t va) {
+    for (auto* e = d1::reconstructed_functions(); e; e = e->next)
+        if (e->va == va && !e->enhanced)
+            return reinterpret_cast<F*>(const_cast<void*>(e->fn));
+    return nullptr;
+}
 
 Append* find(bool enhanced) {
     Append* f = nullptr;
@@ -79,7 +82,10 @@ extern "C" unsigned verify_append(unsigned cases, unsigned* accepted) {
     Output out{};
     auto* faithful = find(false);
     auto* enhanced = find(true);
-    if (!faithful || !enhanced) return ~0u;
+    const auto choose = faithful_at<Choose>(0x00837530);
+    const auto secondary = faithful_at<Secondary>(0x00837360);
+    const auto distance = faithful_at<Distance>(0x00813000);
+    if (!faithful || !enhanced || !choose || !secondary || !distance) return ~0u;
     for (unsigned i = 0; i < cases; ++i) {
         const auto sample = [&]() {
             if (i % 5 == 4) return std::bit_cast<float>(uint32_t(rng()));
@@ -129,13 +135,23 @@ extern "C" unsigned verify_append(unsigned cases, unsigned* accepted) {
         }
         d1::image_global<const uint8_t*>(0x026e6028) = pool;
         const uint32_t flags = rng();
+        const auto first = (flags & ~255u) | (which ? 0 : 1 + i % 255);
+        const auto reference = d1::game_function<Distance>(0x00813000)(in.camera, sphere);
+        if (std::bit_cast<uint32_t>(reference) != std::bit_cast<uint32_t>(distance(in.camera, sphere))) {
+            std::fprintf(stderr, "eye distance differs at %u\n", i);
+            return i + 1;
+        }
         const Output before = out;
         if (i % 3 == 0)
             d1::game_function<Secondary>(0x00837360)(out.start(), id, sphere, in.view, flags);
         else
-            d1::game_function<Choose>(0x00837530)(out.start(), id, in.view, sphere, flags, 0, 0, !which);
+            d1::game_function<Choose>(0x00837530)(out.start(), id, in.view, sphere, flags, 0, 0, first);
         *accepted += out.lists[which].count != count;
         const Output expected = out;
+        out = before;
+        if (i % 3 == 0) secondary(out.start(), id, sphere, in.view, flags);
+        else choose(out.start(), id, in.view, sphere, flags, 0, 0, first);
+        if (std::memcmp(&out, &expected, sizeof out)) return i + 1;
         for (auto* fn : {faithful, enhanced}) {
             out = before;
             fn(out.start(), sphere, in.view, flags, id, out.lists + which);

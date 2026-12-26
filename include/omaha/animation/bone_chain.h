@@ -23,13 +23,16 @@ struct BoneLink {
 static_assert(offsetof(BoneLink, parent) == 4 && sizeof(BoneLink) == 16);
 
 struct Skeleton {
-    uint8_t unknown_00[0x90];
+    uint8_t unknown_00[0x88];
+    int32_t bone_count;
+    uint32_t unknown_8c;
     int64_t links_at;
     uint8_t unknown_98[8];
     int64_t reference_at;
     uint8_t unknown_a8[8];
     int64_t inverse_at;
 };
+static_assert(offsetof(Skeleton, bone_count) == 0x88);
 static_assert(offsetof(Skeleton, links_at) == 0x90 && offsetof(Skeleton, reference_at) == 0xa0);
 static_assert(offsetof(Skeleton, inverse_at) == 0xb0);
 

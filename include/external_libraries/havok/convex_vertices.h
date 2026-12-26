@@ -12,12 +12,26 @@ struct VertexGroup {
     __m128 x, y, z;
 };
 struct ConvexVertices {
-    uint8_t unknown_00[0x40];
+    uint8_t unknown_00[0x18];
+    float radius;
+    uint8_t unknown_1c[0x24];
     const VertexGroup* groups;
-    int32_t count;
+    int32_t count;  // groups, including a partially filled last group
+    uint8_t unknown_4c[4];
+    int32_t vertex_count;
 };
 static_assert(sizeof(VertexGroup) == 0x30 && offsetof(VertexGroup, y) == 16 && offsetof(VertexGroup, z) == 32);
 static_assert(offsetof(ConvexVertices, groups) == 0x40 && offsetof(ConvexVertices, count) == 0x48);
+static_assert(offsetof(ConvexVertices, radius) == 0x18 && offsetof(ConvexVertices, vertex_count) == 0x50);
+
+// Signatures shared with the +0x50 and +0x68 dispatches in support_points.h.
+using HullVertices = D1_GAME_ABI void(void*, const uint16_t*, int32_t, __m128*);
+using HullSpheres = D1_GAME_ABI const __m128*(void*, __m128*);
+HullVertices hull_vertices;
+HullVertices hull_vertices_indexed;
+HullSpheres hull_spheres;
+HullSpheres hull_spheres_paired;
+
 using SupportQuery = D1_GAME_ABI void(const ConvexVertices*, const __m128*, __m128*);
 SupportQuery supporting_vertex;
 SupportQuery supporting_vertex_paired;

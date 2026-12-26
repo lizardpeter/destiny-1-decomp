@@ -39,9 +39,12 @@ struct RenderView {
     uint8_t unknown_448[0xc];
     uint8_t stages[0x8c];    // +0x454
     int32_t kind;            // +0x4e0 2 the first-person weapon, 5 the scene, 6 a shadow map, 7 the interface
-    uint8_t unknown_4e4[0xc];
+    uint8_t unknown_4e4[4];
+    const RenderView* distance_view;  // +0x4e8 optional eye used by 00813000
     ViewMatrices matrices;   // +0x4f0
 };
+static_assert(offsetof(RenderView, eye) == 0xd0);
+static_assert(offsetof(RenderView, distance_view) == 0x4e8);
 static_assert(offsetof(RenderView, volumes) == 0x100);
 static_assert(offsetof(RenderView, stages) == 0x454);
 static_assert(offsetof(RenderView, kind) == 0x4e0);

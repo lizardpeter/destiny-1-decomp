@@ -6,7 +6,9 @@ import sys
 
 import replay
 
-FUNCTIONS = [("ps4-0133", "00837380", "visibility_append"), ("ps4-0133", "0083eb90", "visibility_store_item")]
+FUNCTIONS = [("ps4-0133", "00837380", "visibility_append"), ("ps4-0133", "0083eb90", "visibility_store_item"),
+             ("ps4-0133", "00813000", "visibility_eye_distance"), ("ps4-0133", "00837530", "visibility_choose_list"),
+             ("ps4-0133", "00837360", "visibility_secondary")]
 FILE = "evil/shared/engine/source/engine/gfx/visibility_append.cpp"
 CASES = 30000
 

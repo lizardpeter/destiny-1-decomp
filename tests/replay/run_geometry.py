@@ -13,6 +13,12 @@ MODES = {"gradual": 0, "daz": 0x40, "ftz": 0x8000, "both": 0x8040}
 STRESS_CASES = {
     "frustum_query": 500_000,
     "visibility_append": 200_000,
+    "visibility_records": 50_000,
+    "point_projection": 250_000,
+    "stored_bones": 100_000,
+    "pose_ranges": 100_000,
+    "havok_hull_points": 100_000,
+    "havok_product": 500_000,
     "mesh_draw": 100_000,
     "object_draw": 500_000,
     "havok_transform": 1_000_000,

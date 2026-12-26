@@ -26,10 +26,10 @@ give caller evidence, replay commands and timings, including slower cases.
 
 | Area | Measured work |
 |---|---|
-| Visibility | [Frustum and distance tests](docs/visibility.md), [six planes](docs/render-bounds.md), [eight packed planes](docs/packed-render-bounds.md), [list insertion](docs/visibility-append.md) |
-| Rendering | [Mesh draws](docs/mesh-draw.md), [visibility and occlusion flags](docs/mesh-visibility.md), [sphere fitting](docs/sphere-nine.md), [camera transforms](docs/transform-composition.md) |
-| Animation | [Interpolation](docs/frame-scheduler.md), [remapping](docs/bone-remap.md), [missing poses](docs/bone-chain.md), [world poses](docs/world-bones.md) |
-| Havok | [Transform chains](docs/havok-transform.md), [vertices and spheres](docs/havok-support.md), [convex hulls through transformed shapes](docs/havok-convex-vertices.md) |
+| Visibility | [Frustum and distance tests](docs/visibility.md), [six planes](docs/render-bounds.md), [eight packed planes](docs/packed-render-bounds.md), [list insertion](docs/visibility-append.md), [three-span visibility jobs](docs/visibility-records.md) |
+| Rendering | [Mesh draws](docs/mesh-draw.md), [visibility and occlusion flags](docs/mesh-visibility.md), [sphere fitting](docs/sphere-nine.md), [camera transforms](docs/transform-composition.md), [point projection](docs/point-projection.md) |
+| Animation | [Interpolation](docs/frame-scheduler.md), [remapping](docs/bone-remap.md), [missing poses](docs/bone-chain.md), [world poses](docs/world-bones.md), [stored poses](docs/stored-bones.md), [component ranges](docs/pose-ranges.md) |
+| Havok | [Transform chains](docs/havok-transform.md), [vertices and spheres](docs/havok-support.md), [convex hulls through transformed shapes](docs/havok-convex-vertices.md), [indexed hull points and spheres](docs/havok-hull-points.md), [transform products](docs/havok-products.md) |
 | World geometry | [Object bounds](docs/object-bounds.md), [sphere exits](docs/sphere-segment.md), [polygon queries](docs/polygon-batch.md) |
 
 The [oriented box experiment](docs/packed-bounds.md) explains why that path

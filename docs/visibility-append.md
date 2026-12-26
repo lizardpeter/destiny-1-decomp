@@ -1,4 +1,4 @@
-# Visibility list insertion (P0177, P0183)
+# Visibility list insertion (P0177, P0183, P0187)
 
 In the PS4 01.33 visibility job `0083c0e0`, the loop at `0083cc90` traverses
 the objects linked to each query result. After view-mask checks it calls
@@ -9,9 +9,38 @@ These are static sites. The number of calls per frame is unknown.
 `00837530` selects one of two lists. `00837360` always uses the second.
 Both tail-call `00837380`, which handles capacity, invalid IDs, distance
 and radius thresholds, item insertion and 19 wrapping counter additions.
-Camera distance still uses the original `00813000`. P0183 reconstructs the
-item writer `0083eb90` and inlines its work in the enhanced insertion. Even when there is no
-distance threshold, the distance is stored at item offset `0x14`.
+P0183 reconstructs the item writer `0083eb90`. P0187 reconstructs both
+list selectors and `00813000`, the camera distance stored at item offset
+`0x14` even when there is no distance threshold.
+
+## Eye selection and distance (P0187)
+
+The optional view at camera offset `0x4e8` supplies its own eye at
+`0xd0`. Otherwise the current eye is used. Squared distance adds X and Y
+first, then adds that sum to Z. The executable corrects a reciprocal
+square-root estimate, falls back to the estimate when the correction
+is unordered, and masks the positive-infinity case to zero. Replacing
+this with a square root can change stored float bits. Inlining this work
+also allows the object lookup to overlap the arithmetic.
+
+The differential test compares the distance bits and both list selectors
+directly. It varies the high bits and the low byte of the stack argument.
+Using all 32 bits for list selection failed case 7 and changing the distance
+by one failed case 0. Each compiler passed 200,000 insertion and writer
+cases per denormal mode at `-O3`. GCC UBSan also passed in isolated workers.
+
+Relative to enhanced `f49f904` on the same EPYC host, three runs of the
+whole insertion benchmark below gave these median paired ratios.
+
+| Workload | GCC -O2 | GCC -O3 | Clang -O2 | Clang -O3 |
+|---|---:|---:|---:|---:|
+| No threshold | 1.22× | 1.23× | 1.11× | 1.11× |
+| Distance threshold | 1.17× | 1.18× | 1.11× | 1.11× |
+| Rejected by distance | 1.36× | 1.36× | 1.25× | 1.25× |
+| Mixed | 1.19× | 1.24× | 1.13× | 1.13× |
+
+See [visibility records](visibility-records.md) for the caller with
+eight-object distance batches.
 
 ## Reusing the counts
 
