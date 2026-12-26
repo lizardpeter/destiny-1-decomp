@@ -36,16 +36,20 @@ the stored hashes of each block it consumes. On this installation it found
 | Resource | Result |
 | --- | --- |
 | Texture layouts | 59,340 including 223 cubes, 6 volumes and 27,914 streamed textures |
-| Raster techniques | 227,025 vertex/pixel or vertex-only records |
-| Raster shader inputs | 38,146 package assets plus 26 executable built-ins |
+| Raster techniques | 227,038 vertex/pixel or vertex-only records |
+| Raster shader inputs | 38,165 package assets plus 26 executable built-ins |
 | Tessellation | 3,967 techniques excluded, with 177 local, 123 hull and 79 domain shader assets |
-| Development fallback package 0180 | 13 unresolved techniques excluded |
+| Development fallback package 0180 | 13 techniques resolved from original shader records |
 
 Tessellation techniques have a local shader at byte 40, hull at 200,
 domain at 360 and optional pixel at 680. Domain headers share subtype 9
 with vertex shaders but have stage field 2 at byte 16. Ordinary vertex
-input layouts cannot implement these stages. Missing shader references
-outside the development fallback package abort the scan.
+input layouts cannot implement these stages. The development package still references the original tables for
+013a, 0151 and 0154. Keep their patch-zero files available during conversion.
+Five original shaders match current records byte for byte. The converter
+imports the other 19 into the offline shader library. Missing references
+and conflicting shader definitions abort the scan. This verifies the
+material index only. Live engine binding still requires a Windows test.
 
 Cube resources use a six-layer layout throughout the mip chain. The copy
 step maps each mip and face to its D3D12 subresource. Vertex pipeline

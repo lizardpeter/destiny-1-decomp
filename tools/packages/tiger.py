@@ -173,6 +173,13 @@ class Package:
         self._files = {}
         self._cache = OrderedDict()
 
+    def close(self):
+        for f in self._files.values():
+            if hasattr(f, "close"):
+                f.close()
+        self._files.clear()
+        self._cache.clear()
+
     def path(self, patch):
         prefix = self.base if self.startup else f"{self.base}_{self.id:04x}{self.language_suffix}"
         name = f"{prefix}_{patch}.pkg"
@@ -275,9 +282,7 @@ class Packages:
         """Release cached blocks and file handles after an offline package scan."""
         package = self._open.pop(pid, None)
         if package:
-            for f in package._files.values():
-                if hasattr(f, "close"):
-                    f.close()
+            package.close()
 
     def language(self, pid):
         return "en" if pid in self._english else None

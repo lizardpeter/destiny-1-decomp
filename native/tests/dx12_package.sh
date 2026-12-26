@@ -27,7 +27,7 @@ import hashlib
 import io
 import tiger
 from dx12_shaders import emit, material_record
-from dx12_raster import technique
+from dx12_raster import technique, base_shader
 
 class Tags:
     def has(self, h):
@@ -85,6 +85,31 @@ except ValueError as exc:
     assert "SHA-1" in str(exc)
 else:
     raise AssertionError("accepted corrupted shader block")
+
+# A current non-shader can occupy the old tag. A different current shader
+# cannot share the same key in the shader library.
+from test_packages import build_package
+pid = 0x13a
+tag = tiger.file_hash(pid, 0)
+entries = [(tiger.file_hash(pid, 1), 32 | 8 << 24, 0, 0, 64),
+           (0, 1 | 8 << 24, 0, 64, 16)]
+build_package(directory / "ps4_test_013a_0.pkg", pid, 0, entries, [(0, raw, None)])
+latest = directory / "ps4_test_013a_1.pkg"
+for current, data, mode in (([(0, 16, 0, 0, 64)], raw, "recover"),
+                            (entries, raw, "reuse"), (entries, raw[:-1] + b"x", "collision")):
+    build_package(latest, pid, 1, current, [(1, data, None)])
+    packages, tables = tiger.Packages(directory), {}
+    try:
+        row = base_shader(packages, tables, tag, 8)
+    except ValueError as exc:
+        assert mode == "collision" and "shader collision" in str(exc)
+    else:
+        assert mode != "collision"
+        assert row == ((tag, 8, raw[:64], raw[64:]) if mode == "recover" else None)
+    finally:
+        packages.release_all()
+        for base in tables.values():
+            base.close()
 PY
 "${CXX:-g++}" -std=c++20 -Wall -Wextra -Werror -O2 "${@}" native/tests/dx12_package.cpp native/gfx/tiling.cpp -o "$work/test"
 "$work/test" "$work/test.d1tx"

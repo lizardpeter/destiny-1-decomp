@@ -36,6 +36,39 @@ def technique(packages, key, data):
     raise ValueError(f"{key:#x}: unexpected technique stages {stages}")
 
 
+def base_shader(packages, tables, tag, expected):
+    """0180 retained its patch-zero references when the global packages changed."""
+    location = tiger.split_hash(tag)
+    if not location or expected not in (8, 9):
+        raise ValueError(f"{tag:#x}: invalid development shader")
+    pid, index = location
+    if pid not in (0x13a, 0x151, 0x154):
+        raise ValueError(f"{tag:#x}: unexpected development shader package")
+    if pid not in tables:
+        current = packages.package(pid)
+        tables[pid] = tiger.Package(current.directory, current.base, pid, [0])
+    base = tables[pid]
+    if base.patch_id != 0 or index >= len(base.entries):
+        raise ValueError(f"{tag:#x}: missing base shader")
+    entry = base.entries[index]
+    src = tiger.split_hash(entry.reference)
+    if (entry.type, entry.subtype) != (32, expected) or not src or src[0] != pid or src[1] >= len(base.entries):
+        raise ValueError(f"{tag:#x}: invalid base shader reference")
+    body = base.entries[src[1]]
+    if (body.type, body.subtype) != (1, expected):
+        raise ValueError(f"{tag:#x}: invalid base shader payload")
+    header, payload = base.read(index), base.read(src[1])
+    if len(header) < 60 or not payload or (expected == 9 and struct.unpack_from("<I", header, 16)[0]):
+        raise ValueError(f"{tag:#x}: invalid base shader stage")
+    current_stage = stage(packages, tag)
+    if current_stage in (8, 9, 11, 12):
+        if (current_stage != expected or packages.read(tag) != header or
+                packages.read(packages.entry(tag).reference) != payload):
+            raise ValueError(f"{tag:#x}: shader collision between patch zero and current patch")
+        return None
+    return tag, expected, header, payload
+
+
 def write_index(path, magic, rows):
     with path.open("xb") as stream:
         stream.write(struct.pack("<4sII", magic, 1, len(rows)))
@@ -49,6 +82,7 @@ def scan(packages, eboot, directory):
         raise ValueError("expected all English and neutral 01.33 packages including startup")
     counts = collections.Counter()
     materials, images = [], []
+    historical = {}
     raster_tags, domains, required_domains = set(), set(), set()
     with (directory / "assets").open("xb") as stream, (directory / "unsupported.tsv").open("x") as report:
         report.write("tag\tkind\treferences\n")
@@ -69,6 +103,14 @@ def scan(packages, eboot, directory):
                 key = tiger.file_hash(pid, i)
                 if (entry.type, entry.subtype, entry.reference) == (16, 0, 0x80801ad7):
                     kind, tags = technique(packages, key, package.read(i))
+                    if kind == "unresolved":
+                        if tags[1:4] != (0xffffffff,) * 3:
+                            raise ValueError(f"{key:#x}: unexpected development stages")
+                        for tag, expected_stage in ((tags[0], 9), (tags[4], 8)):
+                            if historical.setdefault(tag, expected_stage) != expected_stage:
+                                raise ValueError(f"{tag:#x}: conflicting shader stages")
+                        counts["patch_zero_pairs"] += 1
+                        kind = "raster"
                     counts[kind] += 1
                     if kind == "raster":
                         materials.append(struct.pack("<III", key, tags[0], tags[4]))
@@ -100,6 +142,17 @@ def scan(packages, eboot, directory):
                     report.write(f"{key:08x}\t{kind}\t{entry.reference:08x}\n")
                 else:
                     shader(key, entry.subtype, header, payload)
+            packages.release_all()
+        tables = {}
+        try:
+            for tag, expected_stage in sorted(historical.items()):
+                row = base_shader(packages, tables, tag, expected_stage)
+                if row:
+                    shader(*row)
+                    counts["patch_zero_shaders"] += 1
+        finally:
+            for base in tables.values():
+                base.close()
             packages.release_all()
         if domains & raster_tags or not required_domains.issubset(domains):
             raise ValueError("domain shader cannot be compiled as a vertex shader")
