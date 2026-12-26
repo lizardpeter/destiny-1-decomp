@@ -1,4 +1,6 @@
 // Offline conversion keeps the engine's variant keys. Input is read-only.
+#include "../backend/engine_shaders.h"
+#include <cctype>
 #include "../backend/shader_library.h"
 #include "shader.h"
 #include "library.h"
@@ -11,6 +13,45 @@
 #include <stdexcept>
 
 namespace d1 { void log(const char*, ...) {} }
+// Check the compiled interface, since DXC can renumber sparse declarations.
+// This contract applies to raster exports only, not control point shaders.
+static void check_linkage(const d1::dx12::Program& program) {
+    program.validate(); // bounds-check the DXBC part table and payloads
+    const auto& code = program.code;
+    auto word = [&](size_t offset) {
+        uint32_t value;
+        std::memcpy(&value, code.data() + offset, sizeof value);
+        return value;
+    };
+    auto check = [&](const char* tag) {
+        for (size_t i = 0; i < word(28); ++i) {
+            const size_t part = word(32 + i * 4);
+            if (std::memcmp(code.data() + part, tag, 4)) continue;
+            const size_t size = word(part + 4), base = part + 8;
+            if (size < 8 || word(base + 4) != 8 || word(base) > (size - 8) / 32)
+                throw std::runtime_error("invalid DXIL signature table");
+            for (size_t j = 0; j < word(base); ++j) {
+                const size_t entry = base + 8 + j * 32;
+                const size_t name = word(entry + 4);
+                if (name >= size) throw std::runtime_error("invalid DXIL semantic offset");
+                const auto* text = reinterpret_cast<const char*>(code.data() + base + name);
+                const auto* end = static_cast<const char*>(std::memchr(text, 0, size - name));
+                if (!end) throw std::runtime_error("unterminated DXIL semantic");
+                std::string semantic(text, end);
+                for (char& c : semantic) c = char(std::toupper(static_cast<unsigned char>(c)));
+                const auto index = word(entry + 8), reg = word(entry + 20);
+                if ((semantic == "TEXCOORD" && (index >= d1::nb::kSemanticCount || reg != index)) ||
+                    (semantic == "SV_POSITION" && reg != d1::nb::kSemanticCount))
+                    throw std::runtime_error("DXIL register mismatch for " + semantic + std::to_string(index)
+                        + " in program " + std::to_string(program.header.key));
+            }
+            return;
+        }
+        throw std::runtime_error("missing DXIL raster signature");
+    };
+    if (program.header.stage != 1) check("ISG1");
+    if (program.header.stage != 0) check("OSG1");
+}
 
 // Match the engine rect-list expansion. The two endpoints of the longest
 // edge span the diagonal. Interpolate each exported float4 at the fourth
@@ -22,7 +63,7 @@ static std::string rectangle(uint32_t mask) {
         fields += "float4 p" + n + " : TEXCOORD" + n + ";\n";
         values += "D.p" + n + "=A.p" + n + "+B.p" + n + "-C.p" + n + ";\n";
     }
-    return "struct V { float4 pos : SV_Position;\n" + fields + R"(};
+    return "struct V {\n" + fields + R"(float4 pos : SV_Position;};
 float dist2(float4 a, float4 b) { float2 d = a.xy-b.xy; return dot(d,d); }
 [maxvertexcount(4)]
 void main(triangle V v[3], inout TriangleStream<V> output) {
@@ -111,6 +152,7 @@ int main(int argc, char** argv) try {
             p.code.resize(size);
             std::ifstream input(path, std::ios::binary);
             if (!input.read(reinterpret_cast<char*>(p.code.data()), size)) throw std::runtime_error("DXIL read failed");
+            check_linkage(p);
             p.write(out);
             ++count;
             return;
@@ -132,6 +174,7 @@ int main(int argc, char** argv) try {
             p.code.resize(n);
             std::ifstream input(path, std::ios::binary);
             if (!input.read(reinterpret_cast<char*>(p.code.data()), n)) throw std::runtime_error("rect program read failed");
+            check_linkage(p);
             p.write(out);
             ++count;
         } else {

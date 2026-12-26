@@ -1,9 +1,43 @@
 #include "shader.h"
+#include "../backend/engine_shaders.h"
 #include <spirv_hlsl.hpp>
 #include <stdexcept>
 
 namespace d1::dx12 {
 namespace {
+// DXC assigns registers in declaration order. Vertex and domain programs
+// export all eight fixed semantics, then SV_Position. Keep unused columns
+// before each live pixel input so the two signatures agree at PSO creation.
+void align_pixel_inputs(std::string& source) {
+    auto start = source.find("struct SPIRV_Cross_Input\n{\n");
+    if (start == std::string::npos) return; // no inputs
+    start = source.find("{\n", start) + 2;
+    const auto end = source.find("};", start);
+    if (end == std::string::npos) throw std::runtime_error("missing pixel input terminator");
+    std::string fields;
+    unsigned next = 0;
+    for (size_t pos = start; pos < end;) {
+        const auto newline = source.find('\n', pos);
+        if (newline >= end) throw std::runtime_error("malformed pixel input");
+        const auto line = source.substr(pos, newline + 1 - pos);
+        auto semantic = line.find(": TEXCOORD");
+        if (semantic != std::string::npos || line.find(": SV_Position;") != std::string::npos) {
+            const unsigned location = semantic == std::string::npos ? nb::kSemanticCount :
+                unsigned(std::stoul(line.substr(semantic + 10)));
+            if (location < next || location > nb::kSemanticCount)
+                throw std::runtime_error("unexpected pixel semantic order");
+            for (; next < location; ++next) {
+                const auto index = std::to_string(next);
+                fields += "    float4 d1_unused" + index + " : TEXCOORD" + index + ";\n";
+            }
+            ++next;
+        }
+        fields += line;
+        pos = newline + 1;
+    }
+    source.replace(start, end - start, fields);
+}
+
 // The recompiler uses an explicit execution mask. WaveReadLaneFirst
 // alone would choose the wrong lane when that mask excludes lane zero.
 class Hlsl final : public spirv_cross::CompilerHLSL {
@@ -91,6 +125,7 @@ std::string hlsl(const gcn::Result& program) {
     map.cbv = {1, 0};
     compiler.add_hlsl_resource_binding(map);
     auto source = compiler.compile();
+    if (map.stage == spv::ExecutionModelFragment) align_pixel_inputs(source);
     if (compiler.ballot) source.insert(0, wave);
     if (source.find("umulExtended(") != std::string::npos) source.insert(0, multiply);
     return source;

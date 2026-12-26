@@ -32,6 +32,17 @@ test ! -e truncated.library
 sha256sum imported.library >before
 bash "$gfx/dx12/compile-library.sh" "$out/dx12-export" imported.library compiled
 "$out/dx12-import" --verify compiled/shaders.d1dx <fixture.stream
+# Regression: a valid DXIL container may still be impossible to link to
+# the fixed vertex and domain outputs. DXC packs TEXCOORD3 into register 0.
+mkdir sparse
+cp compiled/*.dxil sparse/
+printf '%s\n' 'float4 main(float4 v : TEXCOORD3) : SV_Target { return v; }' >sparse.hlsl
+for pixel in sparse/*.ps.dxil; do
+    dxc -E main -T ps_6_0 -Fo "$pixel" sparse.hlsl
+done
+if "$out/dx12-export" imported.library sparse --pack 2>sparse.log; then exit 1; fi
+grep -q 'DXIL register mismatch for TEXCOORD3' sparse.log
+test ! -e sparse/shaders.d1dx
 sha256sum -c before
 head -c -1 fixture.library >bad.library
 if "$out/dx12-export" bad.library invalid; then exit 1; fi
